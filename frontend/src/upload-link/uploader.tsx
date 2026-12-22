@@ -1,14 +1,28 @@
+import { Check, ExternalLink } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { DirectFallback } from "@/api/attachment-transfer";
-import { ApiError, LimitExceededError } from "@/api/client";
 import { isBlockedFileName } from "@/api/server-features";
+import { Button } from "@/components/ui/button";
+import { UploadRow } from "@/components/upload-row";
+import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useT } from "@/i18n/locale-provider";
 import type { UIText } from "@/i18n/ui-text";
-import { SegmentCoreUnavailable } from "@/lib/engram-core";
-import { heading } from "@/lib/ui-classes";
+import { intlLocale } from "@/lib/intl-locale";
+import { destructiveAlert } from "@/lib/ui-classes";
+import { cn } from "@/lib/utils";
+import { ROUTES } from "@/routes";
 import { formatBytes } from "@/viewer/attachment-preview";
+import { ChatPicker, HeldButton, SavesTo, useFocusKept, useTouch } from "./chat-parts";
+import { Destination } from "./destination";
+import { IDLE_MINUTES, linkExpiry, nearLimit } from "./link-facts";
+import { isLost, linkFailure } from "./link-failure";
+import type { HostBridge } from "./mcp-app";
+import { isNoteName, quotedName } from "./names";
 import type { LinkSession } from "./redeem";
-import { isExists, uploadIntoFolder } from "./upload-file";
+import { steadily } from "./steady-upload";
+import { isResumable } from "./unfinished";
+import { uploadIntoFolder } from "./upload-file";
+import { ScrollingList, ShortList } from "./upload-list";
+import { FilePicker, UploadHeader } from "./upload-parts";
 
 type FileState = "queued" | "uploading" | "done" | "failed";
 
@@ -19,54 +33,32 @@ interface Row {
 	sent: number;
 	/** Name it landed under (after any `(n)` suffix). */
 	name: string;
-	error?: string;
+	error?: UIText;
+	retry?: boolean;
+	/** The connection is lost and another try follows. */
+	waiting?: boolean;
+	/** Upload sessions opened for it: each used one of the link's files. */
+	sessions?: number;
+	/** The next try goes on with the last of those. */
+	resumable?: boolean;
 }
+
+/** Saved files the model is told by name; the rest are a count. */
+const TOLD_NAMES = 50;
+
+/** Refused files named one by one; the rest are a count. */
+const REFUSED_SHOWN = 3;
+
+const ROW_LOOK = {
+	queued: "waiting",
+	uploading: "active",
+	done: "done",
+	failed: "failed",
+} as const;
 
 /** Same name, size and modified time: the same file picked again. */
 function fileKey(file: File): string {
 	return `${file.name}\u0000${file.size}\u0000${file.lastModified}`;
-}
-
-interface PickerProps {
-	onFiles: (files: File[]) => void;
-	/** One file per pick: the input drops `multiple`. */
-	single: boolean;
-	/** The picker came back empty, so switch to one-at-a-time. */
-	onSingle: () => void;
-	disabled?: boolean;
-}
-
-/** The file input shared by the /upload page and the MCP Apps widget. The
- *  Claude mobile app returns an EMPTY FileList for a multi-select (anthropics/
- *  claude-ai-mcp#416); a change with no files means that, since a cancelled
- *  pick fires no change event. Then ask for one file at a time. */
-function FilePicker({ onFiles, single, onSingle, disabled }: PickerProps) {
-	const { t } = useT();
-	return (
-		<>
-			<label className="block cursor-pointer rounded-lg border border-dashed p-6 text-sm">
-				{t("Drop files here or choose files")}
-				<input
-					type="file"
-					multiple={!single}
-					className="mt-2 block w-full"
-					disabled={disabled}
-					onChange={(e) => {
-						const files = Array.from(e.target.files ?? []);
-						e.target.value = "";
-						if (files.length === 0) {
-							onSingle();
-						} else {
-							onFiles(files);
-						}
-					}}
-				/>
-			</label>
-			{single ? (
-				<p>{t("Your device can only pick one file at a time. Add files one at a time.")}</p>
-			) : null}
-		</>
-	);
 }
 
 interface UploaderProps {
@@ -76,142 +68,224 @@ interface UploaderProps {
 	/** Files the user already chose before the link was redeemed (the MCP
 	 *  Apps widget redeems on the first drop); taken once, on mount. */
 	initialFiles?: File[];
+	/** The in-chat box: its own small layout, nothing of the page's card. */
+	compact?: boolean;
+	/** The chat the box is in. */
+	host?: HostBridge;
+	/** Files saved through this link so far, after each one. */
+	onSaved?: (files: number) => void;
+}
+
+/** Files of the link this row has used, saved or not. */
+const slots = (r: Row) => Math.max(r.sessions ?? 0, r.state === "done" ? 1 : 0);
+
+/** What the assistant is told, in English like the tool's own results. */
+function savedReport(folder: string, names: string[]): string {
+	const files = names.length === 1 ? "1 file" : `${names.length} files`;
+	const place = folder ? `the folder ${quotedName(folder)}` : "the top folder";
+	const listed = names.slice(0, TOLD_NAMES).map(quotedName).join(", ");
+	const rest = names.length > TOLD_NAMES ? ` and ${names.length - TOLD_NAMES} more` : "";
+	return `I uploaded ${files} to ${place} of my Engram vault: ${listed}${rest}`;
+}
+
+/** Closing or reloading loses the single-use session, so the browser asks. */
+function useLeaveWarning(on: boolean) {
+	useEffect(() => {
+		if (!on) {
+			return;
+		}
+		const ask = (e: BeforeUnloadEvent) => e.preventDefault();
+		window.addEventListener("beforeunload", ask);
+		return () => window.removeEventListener("beforeunload", ask);
+	}, [on]);
 }
 
 /** The upload form for a redeemed link session, shared by the /upload page
  *  and the MCP Apps widget: per-file progress, the link's remaining files
  *  and bytes, `name (n).ext` retries, and the stop messages. */
-function Uploader({ session, initialFiles, initialSingle = false }: UploaderProps) {
-	const { t, tn } = useT();
+function Uploader({
+	session,
+	initialFiles,
+	initialSingle = false,
+	compact = false,
+	host,
+	onSaved,
+}: UploaderProps) {
+	const { t, tn, renderedLocale } = useT();
+	const locale = intlLocale(renderedLocale);
 	const [rows, setRows] = useState<Row[]>([]);
+	const touch = useTouch();
 	const [busy, setBusy] = useState(false);
+	const [batch, setBatch] = useState(0);
 	const [notice, setNotice] = useState<string | null>(null);
 	const [stopped, setStopped] = useState(false);
+	const [overLimit, setOverLimit] = useState(false);
 	const [rejected, setRejected] = useState<UIText[]>([]);
+	const [told, setTold] = useState(false);
 	const [single, setSingle] = useState(initialSingle);
 
 	const done = rows.filter((r) => r.state === "done");
-	const doneBytes = done.reduce((sum, r) => sum + r.file.size, 0);
-	const remainingFiles = Math.max(0, session.max_files - session.used_files - done.length);
-	const remainingBytes = Math.max(0, session.max_bytes - session.used_bytes - doneBytes);
+	const usedFiles = rows.reduce((sum, r) => sum + slots(r), session.used_files);
+	const usedBytes = rows.reduce((sum, r) => sum + slots(r) * r.file.size, session.used_bytes);
+	const remainingFiles = Math.max(0, session.max_files - usedFiles);
+	const remainingBytes = Math.max(0, session.max_bytes - usedBytes);
 	const { folder } = session;
-	const vault = session.vault.name;
-	const expires = new Date(session.session_expires_at).toLocaleString();
+
+	const heading = useRef<HTMLHeadingElement>(null);
+	// The box keeps focus itself, from before it has files.
+	useFocusKept(heading, !compact);
 
 	const patch = (id: number, change: Partial<Row>) =>
 		setRows((all) => all.map((r) => (r.id === id ? { ...r, ...change } : r)));
 
-	function failureText(e: unknown): { text: string; stop: boolean } {
-		if (e instanceof SegmentCoreUnavailable) {
-			return { text: t("This browser cannot prepare uploads."), stop: true };
-		}
-		if (e instanceof DirectFallback) {
-			return e.cause instanceof SegmentCoreUnavailable
-				? { text: t("This browser cannot prepare uploads."), stop: true }
-				: { text: t("Uploads from this link stopped. Ask the assistant again."), stop: true };
-		}
-		if (isExists(e)) {
-			return {
-				text: t("A file with this name and five numbered copies already exist."),
-				stop: false,
-			};
-		}
-		if (e instanceof LimitExceededError) {
-			return { text: t("Over the limit for this account."), stop: false };
-		}
-		if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
-			return { text: t("This link expired. Ask the assistant for a new one."), stop: true };
-		}
-		return { text: t("Upload failed."), stop: false };
-	}
+	const countSession = (id: number) =>
+		setRows((all) => all.map((r) => (r.id === id ? { ...r, sessions: (r.sessions ?? 0) + 1 } : r)));
+
+	// Names in the vault, over all batches: each model update replaces the last.
+	const saved = useRef<string[]>([]);
 
 	async function run(list: Row[]) {
 		setBusy(true);
+		setTold(false);
+		setBatch((n) => n + 1);
+		// Once a file used up its tries, the next ones get one each until
+		// something works again.
+		let down = false;
+		const before = saved.current.length;
 		for (const row of list) {
-			patch(row.id, { state: "uploading" });
+			patch(row.id, { state: "uploading", sent: 0, error: undefined });
 			try {
-				const { name } = await uploadIntoFolder(row.file, folder, {
-					onProgress: (sent) => patch(row.id, { sent }),
-				});
+				const { name } = await steadily(
+					() =>
+						uploadIntoFolder(row.file, folder, {
+							onProgress: (sent) => patch(row.id, { sent }),
+							onSession: () => countSession(row.id),
+						}),
+					{ tries: down ? 1 : undefined, onWait: (waiting) => patch(row.id, { waiting }) },
+				);
+				down = false;
 				patch(row.id, { state: "done", sent: row.file.size, name });
+				saved.current.push(name);
+				onSaved?.(saved.current.length);
 			} catch (e) {
-				const { text, stop } = failureText(e);
-				patch(row.id, { state: "failed", error: text });
+				down = isLost(e);
+				const { text, stop, retry } = linkFailure(e, t);
+				patch(row.id, {
+					state: "failed",
+					error: stop ? t("Not uploaded") : text,
+					retry,
+					resumable: isResumable(row.file),
+				});
 				if (stop) {
 					setStopped(true);
 					setNotice(text);
+					// The rest of the batch looks the same: none of it can upload now.
+					setRows((all) =>
+						all.map((r) =>
+							r.state === "queued" ? { ...r, state: "failed", error: t("Not uploaded") } : r,
+						),
+					);
 					break;
 				}
 			}
 		}
+		if (saved.current.length > before) {
+			host?.updateContext(savedReport(folder, saved.current));
+		}
 		setBusy(false);
 	}
 
+	useLeaveWarning(busy);
+
 	function accept(files: File[]) {
 		const bad: UIText[] = [];
+		let over = false;
 		let filesLeft =
 			remainingFiles - rows.filter((r) => r.state !== "failed" && r.state !== "done").length;
 		let bytesLeft = remainingBytes;
 		const good: Row[] = [];
+		const again: Row[] = [];
 		// One file at a time makes picking the same file twice easy; a second
 		// copy would land as `name (1).ext` and spend a slot of the link's cap.
-		// A failed row does not count, so picking it again retries.
-		const seen = new Set(rows.filter((r) => r.state !== "failed").map((r) => fileKey(r.file)));
+		// A failed one picked again goes on in its own row, with its first File.
+		const listed = new Map(rows.map((r) => [fileKey(r.file), r]));
+		const seen = new Set<string>();
+		let skipped = 0;
 		for (const file of files) {
 			const key = fileKey(file);
-			if (seen.has(key)) {
+			const row = listed.get(key);
+			if (seen.has(key) || (row && row.state !== "failed")) {
+				skipped += 1;
 				continue;
 			}
 			seen.add(key);
 			if (isBlockedFileName(file.name)) {
 				bad.push(t("{name}: this file type is not allowed.", { name: file.name }));
+			} else if (isNoteName(file.name)) {
+				bad.push(
+					t("{name}: {reason}", {
+						name: file.name,
+						reason: t("Markdown and canvas files are notes, not attachments."),
+					}),
+				);
+			} else if (row?.resumable) {
+				again.push(row);
 			} else if (filesLeft < 1 || file.size > bytesLeft) {
+				over = true;
 				bad.push(t("{name}: over this link's limit.", { name: file.name }));
 			} else {
 				filesLeft -= 1;
 				bytesLeft -= file.size;
-				good.push({
-					id: rows.length + good.length,
-					file,
-					state: "queued",
-					sent: 0,
-					name: file.name,
-				});
+				if (row) {
+					again.push(row);
+				} else {
+					good.push({
+						id: rows.length + good.length,
+						file,
+						state: "queued",
+						sent: 0,
+						name: file.name,
+					});
+				}
 			}
 		}
+		if (skipped > 0) {
+			bad.unshift(
+				tn(
+					{
+						one: "{count} file not added: already in the list with the same name and size.",
+						other: "{count} files not added: already in the list with the same names and sizes.",
+					},
+					skipped,
+				),
+			);
+		}
 		setRejected(bad);
-		if (good.length === 0) {
+		setOverLimit(over);
+		if (good.length + again.length === 0) {
 			return;
 		}
 		setRows((all) => [...all, ...good]);
-		// run() reports every failure on its row; nothing reaches this catch.
-		run(good).catch(() => undefined);
+		start([...again, ...good]);
 	}
 
-	// The whole page is the drop zone: a file dropped anywhere is taken (or
-	// ignored while busy) instead of the browser navigating to it, which would
-	// lose this single-use session.
-	const onDrop = useRef<(files: File[]) => void>(() => undefined);
-	useEffect(() => {
-		onDrop.current = (files) => {
-			if (!(busy || stopped)) {
-				accept(files);
-			}
-		};
+	/** Rows already in the list, one after another. */
+	function start(list: Row[]) {
+		const ids = new Set(list.map((r) => r.id));
+		setRows((all) =>
+			all.map((r) => (ids.has(r.id) ? { ...r, state: "queued", sent: 0, error: undefined } : r)),
+		);
+		// run() reports every failure on its row; nothing reaches this catch.
+		run(list).catch(() => undefined);
+	}
+
+	// Always on: while busy or stopped a drop is ignored, never a navigation,
+	// which would lose this single-use session.
+	const { dragging, take } = useWindowFileDrop((files) => {
+		if (!(busy || stopped)) {
+			accept(files);
+		}
 	});
-	useEffect(() => {
-		const over = (e: globalThis.DragEvent) => e.preventDefault();
-		const drop = (e: globalThis.DragEvent) => {
-			e.preventDefault();
-			onDrop.current(Array.from(e.dataTransfer?.files ?? []));
-		};
-		window.addEventListener("dragover", over);
-		window.addEventListener("drop", drop);
-		return () => {
-			window.removeEventListener("dragover", over);
-			window.removeEventListener("drop", drop);
-		};
-	}, []);
 
 	// Taken once: StrictMode runs effects twice, and a second take would
 	// upload the same files again.
@@ -221,74 +295,276 @@ function Uploader({ session, initialFiles, initialSingle = false }: UploaderProp
 			return;
 		}
 		tookInitial.current = true;
-		onDrop.current(initialFiles);
-	}, [initialFiles]);
+		take(initialFiles);
+	}, [initialFiles, take]);
 
-	const title = folder
-		? t("Uploading to {vault} / {folder} (owner {owner})", {
-				vault,
-				folder,
-				owner: session.owner_hint,
-			})
-		: t("Uploading to {vault} (owner {owner})", { vault, owner: session.owner_hint });
-	const finished = rows.length > 0 && !busy && rows.every((r) => r.state === "done");
+	const settled = rows.length > 0 && !busy;
+	const finished = settled && done.length === rows.length;
+	const canAdd = !stopped && remainingFiles > 0 && remainingBytes > 0;
+	const size = (bytes: number) => formatBytes(bytes, locale);
+	const showLimits = overLimit || nearLimit(remainingFiles, remainingBytes, session.max_bytes);
+	const limits = t("{files} and {bytes} left", {
+		files: tn({ one: "{count} file", other: "{count} files" }, remainingFiles),
+		bytes: size(remainingBytes),
+	});
+	const summary = finished
+		? tn({ one: "{count} file saved", other: "{count} files saved" }, done.length)
+		: settled
+			? t("{done} of {total} files saved", { done: done.length, total: rows.length })
+			: null;
 
-	return (
-		<main className="mx-auto max-w-xl space-y-4 p-6">
-			<h1 className={heading}>{title}</h1>
-			{finished ? (
-				<p role="status">
-					{tn(
-						{
-							one: "{count} file added to {folder}. You can close this tab and tell the assistant.",
-							other:
-								"{count} files added to {folder}. You can close this tab and tell the assistant.",
-						},
-						done.length,
-						{ count: done.length, folder: folder || vault },
-					)}
-				</p>
-			) : null}
-			{finished && !single ? null : (
-				<FilePicker
+	function rowStatus(r: Row): UIText {
+		switch (r.state) {
+			case "done":
+				return r.name === r.file.name ? t("Saved") : t("Saved as {name}", { name: r.name });
+			case "failed":
+				return r.error ?? t("Upload failed.");
+			case "uploading":
+				if (r.waiting) {
+					return t("Waiting for your connection…");
+				}
+				return r.sent >= r.file.size ? t("Finishing…") : t("Uploading…");
+			default:
+				return t("Waiting");
+		}
+	}
+
+	const canRetry = (r: Row) =>
+		r.state === "failed" &&
+		r.retry === true &&
+		!stopped &&
+		(r.resumable === true || (canAdd && r.file.size <= remainingBytes));
+	const failed = busy ? [] : rows.filter(canRetry);
+
+	const items = rows.map((r) => ({
+		id: r.id,
+		state: r.state,
+		row: (
+			<UploadRow
+				key={r.id}
+				rowId={r.id}
+				compact={compact}
+				file={r.file}
+				detail={size(r.file.size)}
+				status={rowStatus(r)}
+				state={ROW_LOOK[r.state]}
+				pct={r.file.size > 0 ? Math.floor((r.sent / r.file.size) * 100) : undefined}
+			>
+				{!compact && canRetry(r) ? (
+					<HeldButton
+						variant="outline"
+						size={touch ? "lg" : "sm"}
+						held={busy}
+						aria-label={t("Try again: {name}", { name: r.file.name })}
+						onClick={() => start([r])}
+					>
+						{t("Try again")}
+					</HeldButton>
+				) : null}
+			</UploadRow>
+		),
+	}));
+
+	const refused = [
+		...rejected.slice(0, REFUSED_SHOWN),
+		...(rejected.length > REFUSED_SHOWN
+			? [
+					tn(
+						{ one: "{count} more file refused.", other: "{count} more files refused." },
+						rejected.length - REFUSED_SHOWN,
+					),
+				]
+			: []),
+	];
+	// Always mounted, so a screen reader hears the change.
+	const announced = (
+		<p role="status" className="sr-only">
+			{summary}
+		</p>
+	);
+
+	if (compact) {
+		const place = folder.split("/").filter(Boolean).at(-1) ?? session.vault.name;
+		const canTell = settled && done.length > 0 && !told && host?.canMessage() === true;
+		const tell = () => {
+			setTold(true);
+			host?.message(savedReport(folder, saved.current)).then(setTold);
+		};
+		return (
+			<>
+				{announced}
+				{notice ? (
+					<p role="alert" className="text-destructive">
+						{notice}
+					</p>
+				) : null}
+				{refused.length > 0 ? (
+					<ul role="alert" className="wrap-anywhere text-destructive">
+						{refused.map((r) => (
+							<li key={r}>{r}</li>
+						))}
+					</ul>
+				) : null}
+				<ChatPicker
 					single={single}
 					onSingle={() => setSingle(true)}
 					disabled={busy || stopped}
 					onFiles={accept}
-				/>
-			)}
-			{notice ? <p role="alert">{notice}</p> : null}
-			{rejected.length > 0 && (
-				<ul role="alert">
-					{rejected.map((r) => (
+					zone={rows.length === 0}
+					dragging={dragging && canAdd && !busy}
+					folder={folder}
+					limits={showLimits ? limits : null}
+					addMore={settled && canAdd ? t("Add more files") : undefined}
+					action={
+						failed.length > 0 ? (
+							<Button type="button" size={touch ? "lg" : "sm"} onClick={() => start(failed)}>
+								{t("Try again")}
+							</Button>
+						) : canTell ? (
+							<Button type="button" size={touch ? "lg" : "sm"} onClick={tell}>
+								{t("Tell the assistant")}
+							</Button>
+						) : null
+					}
+				>
+					{rows.length > 0 ? (
+						<>
+							{settled ? (
+								<p className="flex items-center gap-1.5 font-medium text-foreground">
+									{finished ? (
+										<Check
+											aria-hidden="true"
+											className="size-4 shrink-0 rounded-full bg-success p-0.5 text-success-foreground"
+										/>
+									) : null}
+									<span className="truncate" title={place}>
+										{finished
+											? tn(
+													{
+														one: "{count} file saved to {place}",
+														other: "{count} files saved to {place}",
+													},
+													done.length,
+													{ place },
+												)
+											: t("{done} of {total} files saved to {place}", {
+													done: done.length,
+													total: rows.length,
+													place,
+												})}
+									</span>
+								</p>
+							) : (
+								<SavesTo folder={folder} />
+							)}
+							<ShortList items={items} maxHeight={host?.maxHeight()} />
+							{showLimits && !stopped ? <p className="text-muted-foreground">{limits}</p> : null}
+						</>
+					) : null}
+				</ChatPicker>
+			</>
+		);
+	}
+
+	return (
+		<>
+			<UploadHeader
+				ref={heading}
+				done={finished}
+				title={
+					summary && done.length > 0
+						? summary
+						: session.max_files === 1
+							? t("Upload a file to")
+							: t("Upload files to")
+				}
+			>
+				<Destination vault={session.vault.name} folder={folder} short={rows.length > 0} />
+				{finished ? (
+					<p className="text-foreground text-sm">
+						{canAdd
+							? t("Tell the assistant you are done, or add more files.")
+							: t("Tell the assistant you are done.")}
+					</p>
+				) : (
+					<>
+						<p className="text-foreground text-sm">
+							{t("This link works until {when}, or {minutes} minutes without activity.", {
+								when: linkExpiry(session.session_expires_at, locale),
+								minutes: IDLE_MINUTES,
+							})}
+						</p>
+						<p className="wrap-anywhere text-muted-foreground text-sm">
+							{t("Vault owner: {owner}", { owner: session.owner_hint })}
+						</p>
+					</>
+				)}
+			</UploadHeader>
+			{announced}
+			{notice ? (
+				<p role="alert" className={cn(destructiveAlert, "p-3 text-foreground")}>
+					{notice}
+				</p>
+			) : null}
+			{refused.length > 0 ? (
+				<ul
+					role="alert"
+					className={cn(destructiveAlert, "wrap-anywhere space-y-1 p-3 text-foreground")}
+				>
+					{refused.map((r) => (
 						<li key={r}>{r}</li>
 					))}
 				</ul>
-			)}
-			<p>
-				{t("{files} files and {bytes} left. Link expires {when}.", {
-					files: remainingFiles,
-					bytes: formatBytes(remainingBytes),
-					when: expires,
-				})}
-			</p>
-			{rows.length > 0 && (
-				<ol className="space-y-2">
-					{rows.map((r) => (
-						<li key={r.id}>
-							<label className="block text-sm">
-								{r.name}
-								<progress className="block w-full" max={r.file.size || 1} value={r.sent}>
-									{r.sent}
-								</progress>
-							</label>
-							{r.error ? <span role="alert">{r.error}</span> : null}
-						</li>
-					))}
-				</ol>
-			)}
-		</main>
+			) : null}
+			<FilePicker
+				single={single}
+				onSingle={() => setSingle(true)}
+				disabled={busy || stopped}
+				onFiles={accept}
+				zone={rows.length === 0}
+				dragging={dragging && canAdd && !busy}
+				limits={showLimits ? limits : null}
+				label={
+					busy
+						? t("Uploading…")
+						: canAdd
+							? rows.length > 0
+								? t("Add more files")
+								: t("Choose files")
+							: undefined
+				}
+				after={
+					failed.length > 1 ? (
+						<Button
+							type="button"
+							size={touch ? "lg" : "default"}
+							onClick={() => start(failed)}
+							className="flex-1"
+						>
+							{t("Try all files again")}
+						</Button>
+					) : settled ? (
+						<Button asChild size={touch ? "lg" : "default"} className="flex-1">
+							{/* A new tab: leaving this one ends the single-use session. */}
+							<a href={ROUTES.HOME} target="_blank" rel="noopener noreferrer">
+								{t("Open Engram")}
+								<ExternalLink aria-hidden="true" data-icon="inline-end" />
+							</a>
+						</Button>
+					) : null
+				}
+			>
+				{rows.length > 0 ? (
+					<>
+						<ScrollingList items={items} batch={batch} />
+						{showLimits && !stopped ? (
+							<p className="text-muted-foreground text-sm">{limits}</p>
+						) : null}
+					</>
+				) : null}
+			</FilePicker>
+		</>
 	);
 }
 
-export { FilePicker, Uploader };
+export { Uploader };

@@ -49,16 +49,15 @@ defmodule Engram.Notes.CrdtCompactionTest do
   # The client-id accretion this exists for: every write under a fresh
   # random client id, each adding and removing one character, so the text is
   # unchanged and the state grows by an id, a struct section and a delete set
-  # per write. Written straight onto the row, as the writers left it.
+  # per write. Written straight onto the row, as the writers left it. The
+  # writes touch the body only, never the properties.
   defp bloat!(user, note, rounds \\ 300) do
-    state = stored_state(user, note.id)
-    opts = CrdtBridge.merge_opts(@path)
-
     bloated =
-      Enum.reduce(1..rounds, state, fn _, acc ->
+      Enum.reduce(1..rounds, stored_state(user, note.id), fn _, acc ->
         {:ok, doc} = CrdtBridge.doc_from_state(acc)
-        {:ok, _} = CrdtBridge.merge_plaintext_into_doc(doc, @body <> "x", opts)
-        {:ok, _} = CrdtBridge.merge_plaintext_into_doc(doc, @body, opts)
+        body = Yex.Doc.get_text(doc, "content")
+        :ok = Yex.Text.insert(body, 0, "x")
+        :ok = Yex.Text.delete(body, 0, 1)
         {:ok, next} = Yex.encode_state_as_update(doc)
         next
       end)
@@ -113,18 +112,7 @@ defmodule Engram.Notes.CrdtCompactionTest do
       )
 
     :ok = Links.replace_links(user, vault, source.id, Parser.extract(@linker_body))
-    opts = CrdtBridge.merge_opts(@linker)
-
-    bloated =
-      Enum.reduce(1..300, stored_state(user, source.id), fn _, acc ->
-        {:ok, doc} = CrdtBridge.doc_from_state(acc)
-        {:ok, _} = CrdtBridge.merge_plaintext_into_doc(doc, @linker_body <> "x", opts)
-        {:ok, _} = CrdtBridge.merge_plaintext_into_doc(doc, @linker_body, opts)
-        {:ok, next} = Yex.encode_state_as_update(doc)
-        next
-      end)
-
-    put_state!(user, source.id, bloated)
+    bloat!(user, source)
     {:ok, target} = Rewriter.build_target(user, vault, :note, renamed.id, "Old.md")
     %{source: source, target: target}
   end
@@ -179,6 +167,50 @@ defmodule Engram.Notes.CrdtCompactionTest do
     Repo.delete_all(from(a in CrdtLineageArchive, where: a.note_id == ^note.id),
       skip_tenant_check: true
     )
+  end
+
+  # Property values whose saved YAML used to read back as something else, or
+  # as nothing (#3140).
+  @misread_props %{
+    "every" => "  a\n  b\n",
+    "first" => "  a\nb\n",
+    "colon" => ":,x"
+  }
+
+  defp props_note!(user, vault, props) do
+    block = Enum.map_join(props, "", fn {k, v} -> "#{k}: #{Jason.encode!(v)}\n" end)
+    attrs = %{"path" => @path, "content" => "---\n" <> block <> "---\n" <> @body}
+    {:ok, note} = Notes.upsert_note(user, vault, attrs, actor: "api")
+    note
+  end
+
+  defp stored_props(user, note_id) do
+    {:ok, doc} = CrdtBridge.doc_from_state(stored_state(user, note_id))
+    {_order, values} = CrdtBridge.frontmatter_of(doc)
+    Map.new(values, fn {k, json} -> {k, Jason.decode!(json)} end)
+  end
+
+  describe "property text that starts with spaces or a colon (#3140)" do
+    for key <- Map.keys(@misread_props) do
+      test "a rebuild from the saved text keeps it: #{key}", %{user: user, vault: vault} do
+        props = Map.take(@misread_props, [unquote(key)])
+        note = props_note!(user, vault, props)
+        bloat!(user, note)
+        assert stored_props(user, note.id) == props
+
+        assert {:ok, %{generation: 1}} = CrdtCompaction.compact(user, note.id, @opts)
+        assert stored_props(user, note.id) == props
+      end
+
+      test "a save of the whole text keeps it: #{key}", %{user: user, vault: vault} do
+        props = Map.take(@misread_props, [unquote(key)])
+        note = props_note!(user, vault, props)
+        attrs = %{"path" => @path, "content" => served_text(user, vault) <> "more\n"}
+
+        assert {:ok, _} = Notes.upsert_note(user, vault, attrs, actor: "api")
+        assert stored_props(user, note.id) == props
+      end
+    end
   end
 
   describe "compact/3" do

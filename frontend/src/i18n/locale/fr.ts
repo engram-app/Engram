@@ -469,6 +469,8 @@ export default {
 	"Payment due {date}": "Paiement dû {date}",
 	"Next billing {date}": "Prochain prélèvement {date}",
 	Clear: "Effacer",
+	"{pct}%": "{pct}%",
+	"Uploading {name}": "Téléchargement de {name}",
 	"Search vaults": "Rechercher des coffres",
 	Read: "Lecture",
 	Write: "Écrire",
@@ -1348,39 +1350,110 @@ export default {
 	"Theme: light": "Thème : clair",
 	"Theme: dark": "Thème : sombre",
 	"Theme: system": "Thème : système",
-	"Opening your upload link...": "Ouverture de ton lien de téléchargement...",
-	"Link unavailable": "Lien indisponible",
-	"This link was already used or has expired. Ask the assistant for a new one.":
-		"Ce lien a déjà été utilisé ou a expiré. Demande un nouveau lien à l'assistant.",
-	"Drop files here or choose files": "Glisse tes fichiers ici ou choisis-les",
+	"Saves to {place}": "Sauvegardes vers {place}",
+	"Saves to your vault": "Sauvegardes vers ton coffre",
+	"Drop to upload": "Fais glisser pour télécharger",
+	"Drop files here": "Fais glisser les fichiers ici",
+	"Choose files": "Choisir les fichiers",
 	"Your device can only pick one file at a time. Add files one at a time.":
 		"Ton appareil ne peut sélectionner qu'un seul fichier à la fois. Ajoute les fichiers un par un.",
+	"Vault:": "Coffre :",
+	"Path:": "Chemin :",
 	"This browser cannot prepare uploads.": "Ce navigateur ne peut pas préparer les téléchargements.",
-	"Uploads from this link stopped. Ask the assistant again.":
-		"Les téléchargements via ce lien sont terminés. Redemande à l'assistant.",
+	"This file is too big to upload.": "Ce fichier est trop volumineux pour être téléchargé.",
+	"Connection lost.": "Connexion perdue.",
 	"A file with this name and five numbered copies already exist.":
 		"Un fichier avec ce nom et cinq copies numérotées existent déjà.",
-	"Over the limit for this account.": "Dépassement de la limite pour ce compte.",
-	"This link expired. Ask the assistant for a new one.":
-		"Ce lien a expiré. Demande un nouveau lien à l'assistant.",
+	"This account is suspended. Contact support.": "Ce compte est suspendu. Contacte le support.",
+	"This vault is read-only for this link.": "Ce coffre est en lecture seule pour cette connexion.",
+	"This link expired or was turned off. Ask the assistant for a new one.":
+		"Ce lien a expiré ou a été désactivé. Demande un nouveau lien à l'assistant.",
+	"Uploads from this link stopped. Ask the assistant for a new one.":
+		"Les téléchargements depuis ce lien sont interrompus. Demande à l'assistant un nouveau lien.",
+	"Executable files can't be uploaded.":
+		"Les fichiers exécutables ne peuvent pas être téléchargés.",
 	"Upload failed.": "Téléchargement échoué.",
+	"{count} more files": {
+		one: "{count} fichier de plus",
+		many: "{count} fichiers supplémentaires",
+		other: "{count} autres fichiers",
+	},
+	"Opening your upload link...": "Ouverture de ton lien de téléchargement...",
+	"Link unavailable": "Lien indisponible",
+	"Can't reach Engram": "Impossible de contacter Engram",
+	"Too many tries. Wait a minute and reload.":
+		"Trop de tentatives. Attends une minute et recharge.",
+	"Check your connection, then open the link again.":
+		"Vérifie ta connexion, puis ouvre le lien à nouveau.",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"Ce lien a déjà été utilisé ou a expiré. Demande un nouveau lien à l'assistant.",
+	"Tap to choose files": "Appuie pour choisir les fichiers",
+	"Not uploaded": "Non téléchargé",
 	"{name}: this file type is not allowed.": "{name}: ce type de fichier n'est pas autorisé.",
+	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"Les fichiers Markdown et les fichiers canvas sont des notes, pas des pièces jointes.",
 	"{name}: over this link's limit.": "{name}: dépassement de la limite de ce lien.",
-	"Uploading to {vault} / {folder} (owner {owner})":
-		"Téléchargement vers {vault} / {folder} (propriétaire {owner})",
-	"Uploading to {vault} (owner {owner})": "Téléchargement vers {vault} (propriétaire {owner})",
-	"{files} files and {bytes} left. Link expires {when}.":
-		"{files} fichiers et {bytes} restants. Le lien expire dans {when}.",
-	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
-		one: "{count} fichier ajouté à {folder}. Tu peux fermer cet onglet et demander à l'assistant.",
-		many: "{count} de fichiers ajoutés à {folder}. Tu peux fermer cet onglet et informer l'assistant.",
+	"{files} and {bytes} left": "{files} et {bytes} restants",
+	"{done} of {total} files saved": "{done} fichiers sur {total} sauvegardés",
+	Saved: "Enregistré",
+	"Saved as {name}": "Enregistré sous {name}",
+	"Waiting for your connection…": "En attente de ta connexion…",
+	"Finishing…": "Finalisation…",
+	"Uploading…": "En cours de chargement…",
+	Waiting: "En attente",
+	"Try again: {name}": "Réessayer : {name}",
+	"Add more files": "Ajouter d'autres fichiers",
+	"Tell the assistant": "Dis à l'assistant",
+	"{done} of {total} files saved to {place}":
+		"{done} fichiers sauvegardés dans {place} sur {total}",
+	"Upload a file to": "Téléverser un fichier vers",
+	"Upload files to": "Téléverser des fichiers vers",
+	"Tell the assistant you are done, or add more files.":
+		"Dis à l'assistant que tu as terminé, ou ajoute d'autres fichiers.",
+	"Tell the assistant you are done.": "Dis à l'assistant que tu as terminé.",
+	"This link works until {when}, or {minutes} minutes without activity.":
+		"Ce lien fonctionne jusqu'à {when}, ou pendant {minutes} minutes sans activité.",
+	"Vault owner: {owner}": "Propriétaire du coffre : {owner}",
+	"Try all files again": "Réessayer tous les fichiers",
+	"{count} files not added: already in the list with the same names and sizes.": {
+		one: "{count} fichier non ajouté : déjà présent dans la liste avec les mêmes noms et tailles.",
+		many: "{count} fichiers non ajoutés : déjà présents dans la liste avec les mêmes noms et tailles.",
 		other:
-			"{count} fichiers ajoutés à {folder}. Tu peux fermer cet onglet et demander à l'assistant.",
+			"{count} fichiers non ajoutés : déjà présents dans la liste avec les mêmes noms et tailles.",
+	},
+	"{count} files saved": {
+		one: "{count} fichier enregistré",
+		many: "{count} de fichiers sauvegardés",
+		other: "{count} fichiers enregistrés",
+	},
+	"{count} more files refused.": {
+		one: "{count} fichier supplémentaire refusé.",
+		many: "{count} autres fichiers refusés.",
+		other: "{count} autres fichiers refusés.",
+	},
+	"{count} files saved to {place}": {
+		one: "{count} fichier enregistré dans {place}",
+		many: "{count} de fichiers enregistrés dans {place}",
+		other: "{count} fichiers enregistrés dans {place}",
 	},
 	"Open upload page": "Ouvrir la page de téléchargement",
-	"Waiting for the assistant...": "En attente de l'assistant...",
-	"Uploads cannot run inside this chat. Open the upload page instead.":
-		"Les téléchargements ne peuvent pas s'effectuer dans cette conversation. Ouvre la page de téléchargement à la place.",
+	"Upload files to Engram": "Télécharge des fichiers vers Engram",
+	"Still waiting for your upload link. If none comes, ask the assistant again.":
+		"J'attends toujours ton lien de téléchargement. Si tu ne le reçois pas, demande à l'assistant à nouveau.",
+	"Waiting for your upload link...": "J'attends ton lien de téléchargement...",
+	"No upload box was made. Ask again.": "Aucune boîte de téléchargement n'a été créée. Redemande.",
+	"This upload link has expired. Ask for a new one.":
+		"Ce lien de téléchargement a expiré. Demande un nouveau lien.",
+	"Uploads can't run in this chat.":
+		"Les téléchargements ne peuvent pas être effectués dans cette conversation.",
+	"Too many tries. Wait a minute and try again.":
+		"Trop de tentatives. Attends une minute et réessaie.",
+	"This upload link was already used. {count} files were saved.": {
+		one: "Ce lien de téléchargement a déjà été utilisé. {count} fichier a été enregistré.",
+		many: "Ce lien de téléchargement a déjà été utilisé. {count} fichiers ont été enregistrés.",
+		other: "Ce lien de téléchargement a déjà été utilisé. {count} fichiers ont été enregistrés.",
+	},
 	"Click to rename": "Clique pour renommer",
 	"File details": "Détails du fichier",
 	Size: "Taille",
@@ -1431,15 +1504,12 @@ export default {
 		many: "Téléchargé {count} fichiers",
 		other: "{count} fichiers téléchargés",
 	},
-	"Uploading…": "En cours de chargement…",
 	"Waiting to retry": "En attente de nouvelle tentative",
-	"{size} · {type}": "{size} · {type}",
-	unknown: "inconnu",
 	"Upload attachments": "Télécharger les pièces jointes",
 	"No folders yet. Files go to the top of your vault.":
 		"Aucun dossier pour l'instant. Les fichiers vont en haut de ton coffre.",
-	"Uploading {name}": "Téléchargement de {name}",
-	"{pct}%": "{pct}%",
+	"{size} · {type}": "{size} · {type}",
+	unknown: "inconnu",
 	"Upload more": "Télécharger plus",
 	Upload: "Téléverser",
 	"Upgrade to upload attachments": "Mettre à niveau pour télécharger les pièces jointes",
@@ -1447,10 +1517,11 @@ export default {
 	"This file is over your plan's size limit.":
 		"Ce fichier dépasse la limite de taille de ton abonnement.",
 	"Your storage is full.": "Ton espace de stockage est plein.",
-	"Upgrade required": "Mise à niveau requise",
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"Ce lien ne peut plus recevoir de fichiers. Demande un nouveau lien à l'assistant.",
+	"This file can't be uploaded.": "Ce fichier ne peut pas être téléchargé.",
 	"Executable files don't sync.": "Les fichiers exécutables ne sont pas synchronisés.",
 	"Upload failed. Try again.": "Échec du chargement. Réessaie.",
-	"{name}: {reason}": "{name}: {reason}",
 	"Files too large": "Fichiers trop volumineux",
 	"Not enough storage": "Espace de stockage insuffisant",
 	"There isn't enough room left on your {plan} plan for this file.":

@@ -32,6 +32,7 @@ SECONDS = {
     "test_49_cross_auth_sync.py": 7,
     "test_crlf_frontmatter.py": 140,
     "test_live_bound_both_ends.py": 48,
+    "test_cold_heal_room_budget.py": 45,
     "test_frontmatter_bidirectional.py": 37,
     "test_own_create_merge.py": 34,
     "test_crdt_sync.py": 20,

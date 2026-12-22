@@ -13,14 +13,22 @@ endpoint and no write path for it.
 ## Keys
 
 Exactly the schema's properties (`Overrides.flag_keys/0`; change both
-together): `client_logs_stop_writes`, `plugin_floor_enabled`,
+together): `keyword_reconcile`, `client_logs_stop_writes`, `plugin_floor_enabled`,
 `plugin_floor`, `paused_accounts`, `folder_path_hash_drop`,
-`notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `notes_path_contract`, `path_write_stop`, `chunks_write_stop`, `analytics_raw_retention`, `body_drift_audit`, `canvas_shape_heal`, `keyword_read`, and the other DataMigration kill switches
+`notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `notes_path_contract`, `path_write_stop`, `chunks_write_stop`, `analytics_raw_retention`, `body_drift_audit`, `canvas_shape_heal`, `keyword_read`, `keyword_sparse_write`, and the other DataMigration kill switches
 (`attachment_name_key`, `folder_table_backfill`, `name_terms_backfill`, `note_meta_backfill`,
 `note_name_backfill`, `root_refs`; `FlagKeysTest` fails on any DataMigration kill switch left out). One map in `Overrides` (`@flags`) holds
 them and marks the flags-only ones, so a flags-only key cannot miss the flag-key list. Every key is optional; absent means the
 env value (app config / runtime.exs), then the caller's code default. Values are checked with the same validator
 as a DB override (`Overrides.validate/2`).
+
+`keyword_reconcile` (boolean, default ON, DB row fallback on self-host) is the
+off switch of the kwsearch repair (`Engram.Workers.ReconcileKeywordIndex`):
+`false` stops it before its next job (a job runs at most about 4 minutes). It
+also stops loading a new index, so leave it off only while something is wrong.
+
+It needs a property in the engram-infra `service_flags/schema.json` before a PR
+can set it.
 
 `canvas_shape_heal` (boolean, default OFF, DB row fallback on self-host) gates the
 canvas heal: the `CanvasShape` DataMigration sweep and the bind-time heal in
@@ -126,9 +134,15 @@ flip PR.
 sparse; DB row fallback on self-host) is the store keyword searches read
 (`Engram.KeywordStore.read/0`). `"tantivy"` reads kwsearch only on a node whose
 feed is on (`KEYWORD_FEED=on`); a kwsearch error, timeout or `not_ready` falls
-back to the sparse store, which is still written. Flip it by a reviewed flags
+back to the sparse store while that is still written. Flip it by a reviewed flags
 PR with its revert PR open; rollback is `"sparse"` (or removing the key). The
 engram-infra `service_flags/schema.json` needs the property before the flip PR.
+
+`keyword_sparse_write` (boolean, default true; DB row fallback on self-host):
+`false` stops the keyword vector writes to the sparse store
+(`Engram.KeywordStore.sparse_written?/0`). Ignored unless reads are `tantivy`.
+Runbook, and the irreversible drop that follows:
+`docs/context/qdrant-keyword-vector-drop.md`.
 
 `name_reads` (retired in release P, with `path_write_stop`: once P's drop
 has run there is no stored path key to read, so names are always on) was release

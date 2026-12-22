@@ -8,7 +8,7 @@ Backend side ready in PR #2717; the host itself comes with an engram-infra PR. P
 
 ## The binary
 
-- CI (`verify.yml` `native` job, `ci/bin/kwsearch-arm64`) cross-builds `native/kwsearch` for `aarch64-unknown-linux-gnu` against glibc 2.34 (AL2023's) with Zig + cargo-zigbuild, and uploads `kwsearch` + `kwsearch.sha256` as the `kwsearch-aarch64-linux-gnu` artifact on every run where `native/` or CI changed.
+- CI (`verify.yml` `native-cross` job, `ci/bin/kwsearch-arm64`, restoring the cache `kwsearch-arm64-main` saves) cross-builds `native/kwsearch` for `aarch64-unknown-linux-gnu` against glibc 2.34 (AL2023's) with Zig + cargo-zigbuild, and uploads `kwsearch` + `kwsearch.sha256` as the `kwsearch-aarch64-linux-gnu` artifact on every PR and queue run where `native/` or CI changed (on main `kwsearch-arm64-main` uploads it).
 - Not musl: `trim_heap` needs glibc's `malloc_trim` (without it closed writers' arenas stay mapped), and musl's allocator fragments under Tantivy indexing. It links only glibc, libm and libgcc_s.
 - On main, `kwsearch-arm64-main` + `kwsearch-arm64-s3` upload to `s3://$KWSEARCH_S3_BUCKET/kwsearch/<commit sha>/{kwsearch,kwsearch.sha256}` via OIDC role `KWSEARCH_S3_PUSH_ROLE_ARN`. Both repo variables are unset until infra exists, so the jobs do not run. A release tag points at a main commit: deploy `kwsearch/<tag's sha>/`.
 

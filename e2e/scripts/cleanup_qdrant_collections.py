@@ -25,6 +25,7 @@ import logging
 import os
 import re
 import sys
+import time
 
 import requests
 
@@ -35,6 +36,9 @@ logger = logging.getLogger(__name__)
 # `ci_crdt_<id>`, or the bare `ci_test_notes` compose default (no id).
 _CI_COLLECTION_RE = re.compile(r"^ci_(?:test|crdt)_")
 _RUN_ID_RE = re.compile(r"^ci_(?:test|crdt)_(\d+)")
+
+
+RETRY_PAUSES = (10, 30, 60)
 
 
 def is_ci_collection(name: str) -> bool:
@@ -70,9 +74,18 @@ def orphaned_ci_collections(names: list[str], active_run_ids: set[str]) -> list[
 
 
 def list_collections(session: requests.Session, qdrant_url: str) -> list[str]:
-    resp = session.get(f"{qdrant_url}/collections", timeout=15)
-    resp.raise_for_status()
-    return [c["name"] for c in resp.json()["result"]["collections"]]
+    # The shared host is slow to answer under load (nightlies of 2026-12-15, 17).
+    for pause in (*RETRY_PAUSES, None):
+        try:
+            resp = session.get(f"{qdrant_url}/collections", timeout=15)
+            resp.raise_for_status()
+            return [c["name"] for c in resp.json()["result"]["collections"]]
+        except requests.RequestException as exc:
+            if pause is None:
+                raise
+            logger.warning("listing collections failed (%s); retrying in %s s", exc, pause)
+            time.sleep(pause)
+    raise AssertionError("unreachable")
 
 
 def fetch_active_run_ids(session: requests.Session, repo: str, token: str) -> set[str]:

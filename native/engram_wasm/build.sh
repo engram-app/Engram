@@ -2,7 +2,7 @@
 # Rebuild frontend/src/wasm/engram_core.wasm from native/engram_wasm. The
 # module is COMMITTED: the frontend builds (Vite, the Docker image, the saas
 # deploy) run with bun only, so they must not need Rust. The verify.yml
-# `native` job reruns this and fails if the committed bytes differ.
+# `native-cross` job reruns this and fails if the committed bytes differ.
 #
 # engram_core pulls in ring and zstd, which compile C; for wasm32 that needs a
 # clang with the wasm backend, so CC/AR must point at the pinned wasi-sdk

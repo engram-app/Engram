@@ -22,7 +22,6 @@ from __future__ import annotations
 import logging
 import os
 import secrets
-import subprocess
 from datetime import datetime
 
 import pytest
@@ -31,6 +30,7 @@ from helpers.api import ApiClient
 from helpers.clerk import ClerkClient, e2e_email
 from helpers.clerk_auth import provision_clerk_user
 from helpers.vault import TINY_PNG
+from helpers.sql import psql_checked
 
 logger = logging.getLogger(__name__)
 
@@ -48,9 +48,6 @@ def _ts() -> str:
     return datetime.now().strftime("%Y%m%d%H%M%S%f")
 
 
-CI_POSTGRES_CONTAINER = os.environ.get("CI_POSTGRES_CONTAINER", "engram-postgres-1")
-
-
 def _revoke_all_types(email: str) -> None:
     """Turn attachments_all_types OFF for one user via an operator override.
 
@@ -66,15 +63,7 @@ def _revoke_all_types(email: str) -> None:
         f"ON CONFLICT (user_id, key) DO UPDATE "
         f"SET value = EXCLUDED.value, set_at = NOW()"
     )
-    result = subprocess.run(
-        [
-            "docker", "exec", "-i", CI_POSTGRES_CONTAINER,
-            "psql", "-U", "engram", "-d", "engram", "-c", sql,
-        ],
-        capture_output=True, text=True, timeout=10,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"_revoke_all_types failed: {result.stderr.strip()}")
+    psql_checked(sql, "_revoke_all_types")
 
 
 def test_free_attachment_uploads_and_402_shape():

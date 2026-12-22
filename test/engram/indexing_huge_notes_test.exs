@@ -196,7 +196,6 @@ defmodule Engram.IndexingHugeNotesTest do
   # shows it, merged (paid) and floored (CJK, several floor points).
   describe "deep-section search (real Qdrant)" do
     @describetag :qdrant_integration
-    @describetag timeout: 120_000
 
     setup %{user: user} do
       url = System.get_env("QDRANT_URL") || Application.get_env(:engram, :qdrant_url)
@@ -274,7 +273,6 @@ defmodule Engram.IndexingHugeNotesTest do
   # index pass: 3 MB is ~120k wikilinks and embeds.
   @tag :huge
   @tag shard: rem(length(@huge_cases) + 1, @huge_shards)
-  @tag timeout: 120_000
   test "3 MB of wikilinks: extract and store the edges", %{user: user, vault: vault} do
     {content, _} = generate(:wikilinks, 3 * @mib, false, 1)
     note = Engram.Fixtures.insert_note!(user, vault, %{path: "Links.md", content: "x"})

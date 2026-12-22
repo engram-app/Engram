@@ -468,6 +468,8 @@ export default {
 	"Payment due {date}": "Splatnost platby {date}",
 	"Next billing {date}": "Další faktura {date}",
 	Clear: "Vymazat",
+	"{pct}%": "{pct}%",
+	"Uploading {name}": "Nahrávání {name}",
 	"Search vaults": "Vyhledávání trezorů",
 	Read: "Čtení",
 	Write: "Zápis",
@@ -1382,40 +1384,113 @@ export default {
 	"Theme: light": "Motiv: světlý",
 	"Theme: dark": "Motiv: tmavý",
 	"Theme: system": "Motiv: systémový",
-	"Opening your upload link...": "Otevírám odkaz pro nahrávání...",
-	"Link unavailable": "Odkaz není dostupný",
-	"This link was already used or has expired. Ask the assistant for a new one.":
-		"Tento odkaz byl již použit nebo vypršel. Požádejte asistenta o nový.",
-	"Drop files here or choose files": "Přetáhněte soubory sem nebo vyberte soubory",
+	"Saves to {place}": "Ukládá do {place}",
+	"Saves to your vault": "Ukládá do vašeho trezoru",
+	"Drop to upload": "Přetáhněte pro nahrání",
+	"Drop files here": "Přetáhněte soubory sem",
+	"Choose files": "Vybrat soubory",
 	"Your device can only pick one file at a time. Add files one at a time.":
 		"Vaše zařízení může vybrat pouze jeden soubor najednou. Přidávejte soubory postupně.",
+	"Vault:": "Trezor:",
+	"Path:": "Cesta:",
 	"This browser cannot prepare uploads.": "Tento prohlížeč nemůže připravit nahrávání.",
-	"Uploads from this link stopped. Ask the assistant again.":
-		"Nahrávání z tohoto odkazu bylo zastaveno. Zeptejte se asistenta znovu.",
+	"This file is too big to upload.": "Tento soubor je příliš velký pro nahrání.",
+	"Connection lost.": "Připojení ztraceno.",
 	"A file with this name and five numbered copies already exist.":
 		"Soubor se stejným názvem a pěti čísly již existuje.",
-	"Over the limit for this account.": "Překročeno limit pro tento účet.",
-	"This link expired. Ask the assistant for a new one.":
-		"Tento odkaz vypršel. Požádejte asistenta o nový.",
+	"This account is suspended. Contact support.": "Tento účet je pozastaven. Kontaktujte podporu.",
+	"This vault is read-only for this link.": "Tento trezor je pro toto připojení pouze pro čtení.",
+	"This link expired or was turned off. Ask the assistant for a new one.":
+		"Tento odkaz vypršel nebo byl deaktivován. Požádejte asistenta o nový.",
+	"Uploads from this link stopped. Ask the assistant for a new one.":
+		"Nahrávání z tohoto odkazu bylo zastaveno. Požádejte asistenta o nový.",
+	"Executable files can't be uploaded.": "Soubory spustitelného kódu nelze nahrávat.",
 	"Upload failed.": "Nahrávání selhalo.",
+	"{count} more files": {
+		one: "Ještě {count} soubor",
+		few: "Ještě {count} soubory",
+		many: "{count} dalších souborů",
+		other: "Ještě {count} souborů",
+	},
+	"Opening your upload link...": "Otevírám odkaz pro nahrávání...",
+	"Link unavailable": "Odkaz není dostupný",
+	"Can't reach Engram": "Nelze se připojit k Engram",
+	"Too many tries. Wait a minute and reload.":
+		"Příliš mnoho pokusů. Počkejte minutu a načtěte znovu.",
+	"Check your connection, then open the link again.":
+		"Zkontrolujte připojení a zkuste odkaz znovu.",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"Tento odkaz byl již použit nebo vypršel. Požádejte asistenta o nový.",
+	"Tap to choose files": "Klepněte pro výběr souborů",
+	"Not uploaded": "Nenahráno",
 	"{name}: this file type is not allowed.": "{name}: tento typ souboru není povolen.",
+	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"Soubory Markdown a canvas jsou poznámky, nikoli přílohy.",
 	"{name}: over this link's limit.": "{name}: překročeno omezení tohoto odkazu.",
-	"Uploading to {vault} / {folder} (owner {owner})":
-		"Nahrává se do {vault} / {folder} (vlastník {owner})",
-	"Uploading to {vault} (owner {owner})": "Nahrávání do {vault} (vlastník {owner})",
-	"{files} files and {bytes} left. Link expires {when}.":
-		"{files} souborů a {bytes} zbývá. Odkaz vyprší {when}.",
-	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
-		one: "Přidán {count} soubor do {folder}. Můžete zavřít tuto záložku a informovat asistenta.",
-		few: "Přidáno {count} soubory do {folder}. Můžete zavřít tuto záložku a informovat asistenta.",
-		many: "Do {folder} bylo přidáno {count} souborů. Můžete zavřít tuto záložku a informovat asistenta.",
-		other:
-			"Přidáno {count} souborů do {folder}. Můžete zavřít tuto záložku a informovat asistenta.",
+	"{files} and {bytes} left": "Zbývá {files} a {bytes}",
+	"{done} of {total} files saved": "Uloženo {done} ze {total} souborů",
+	Saved: "Uloženo",
+	"Saved as {name}": "Uloženo jako {name}",
+	"Waiting for your connection…": "Čekám na vaše připojení…",
+	"Finishing…": "Dokončování…",
+	"Uploading…": "Nahrávání…",
+	Waiting: "Čekání",
+	"Try again: {name}": "Zkuste to znovu: {name}",
+	"Add more files": "Přidejte další soubory",
+	"Tell the assistant": "Řekněte asistentovi",
+	"{done} of {total} files saved to {place}": "{done} ze {total} souborů uloženo do {place}",
+	"Upload a file to": "Nahrajte soubor do",
+	"Upload files to": "Nahrajte soubory do",
+	"Tell the assistant you are done, or add more files.":
+		"Dejte asistentovi vědět, že jste hotovi, nebo přidejte další soubory.",
+	"Tell the assistant you are done.": "Dejte asistentovi vědět, že jste hotovi.",
+	"This link works until {when}, or {minutes} minutes without activity.":
+		"Tento odkaz platí do {when} nebo {minutes} minut bez aktivity.",
+	"Vault owner: {owner}": "Vlastník trezoru: {owner}",
+	"Try all files again": "Zkusit znovu všechny soubory",
+	"{count} files not added: already in the list with the same names and sizes.": {
+		one: "{count} soubor nebyl přidán: již je v seznamu se stejným názvem a velikostí.",
+		few: "{count} soubory nebyly přidány: již jsou v seznamu se stejnými názvy a velikostmi.",
+		many: "{count} soubory nebyly přidány: již jsou v seznamu se stejnými názvy a velikostmi.",
+		other: "{count} souborů nebylo přidáno: již jsou v seznamu se stejnými názvy a velikostmi.",
+	},
+	"{count} files saved": {
+		one: "{count} soubor uložen",
+		few: "{count} soubory uloženo",
+		many: "{count} uložených souborů",
+		other: "{count} souborů uloženo",
+	},
+	"{count} more files refused.": {
+		one: "Další soubor zamítnut.",
+		few: "Další {count} soubory byly odmítnuty.",
+		many: "{count} dalších souborů zamítnuto.",
+		other: "Dalších {count} souborů zamítnuto.",
+	},
+	"{count} files saved to {place}": {
+		one: "{count} soubor uložen do {place}",
+		few: "{count} soubory uloženo do {place}",
+		many: "{count} souborů uloženo do {place}",
+		other: "{count} souborů uloženo do {place}",
 	},
 	"Open upload page": "Otevřít stránku pro nahrávání",
-	"Waiting for the assistant...": "Čekání na asistenta...",
-	"Uploads cannot run inside this chat. Open the upload page instead.":
-		"Nahrávání nelze provádět v tomto chatu. Otevřete stránku pro nahrávání.",
+	"Upload files to Engram": "Nahrajte soubory do Engram",
+	"Still waiting for your upload link. If none comes, ask the assistant again.":
+		"Stále čekám na odkaz pro nahrání. Pokud se neobjeví, zeptejte se asistenta znovu.",
+	"Waiting for your upload link...": "Čekám na odkaz pro nahrání...",
+	"No upload box was made. Ask again.":
+		"Nebyla vytvořena žádná možnost nahrávání. Zkuste to znovu.",
+	"This upload link has expired. Ask for a new one.":
+		"Tento odkaz pro nahrávání vypršel. Požádejte o nový.",
+	"Uploads can't run in this chat.": "Nahrávání nelze provádět v této konverzaci.",
+	"Too many tries. Wait a minute and try again.":
+		"Příliš mnoho pokusů. Počkejte minutu a zkuste to znovu.",
+	"This upload link was already used. {count} files were saved.": {
+		one: "Tento odkaz pro nahrávání byl již použit. Byla uložena {count} soubor.",
+		few: "Tento odkaz pro nahrávání byl již použit. Bylo uloženo {count} soubory.",
+		many: "Tento odkaz pro nahrávání byl již použit. Bylo uloženo {count} souborů.",
+		other: "Tento odkaz pro nahrávání byl již použit. Bylo uloženo {count} souborů.",
+	},
 	"Click to rename": "Klikněte pro přejmenování",
 	"File details": "Podrobnosti souboru",
 	Size: "Velikost",
@@ -1467,15 +1542,12 @@ export default {
 		many: "Nahráno {count} souborů",
 		other: "Nahráno {count} souborů",
 	},
-	"Uploading…": "Nahrávání…",
 	"Waiting to retry": "Čekání na opakování",
-	"{size} · {type}": "{size} · {type}",
-	unknown: "Neznámé",
 	"Upload attachments": "Nahrát přílohy",
 	"No folders yet. Files go to the top of your vault.":
 		"Zatím žádné složky. Soubory se zobrazují v horní části vašeho trezoru.",
-	"Uploading {name}": "Nahrávání {name}",
-	"{pct}%": "{pct}%",
+	"{size} · {type}": "{size} · {type}",
+	unknown: "Neznámé",
 	"Upload more": "Nahrát další",
 	Upload: "Nahrát",
 	"Upgrade to upload attachments": "Upgradujte pro nahrávání příloh",
@@ -1483,10 +1555,11 @@ export default {
 	"This file is over your plan's size limit.":
 		"Tento soubor překračuje limit velikosti vašeho plánu.",
 	"Your storage is full.": "Vaše úložiště je plné.",
-	"Upgrade required": "Je vyžadována aktualizace",
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"Tento odkaz nemůže přijmout žádné další soubory. Požádejte asistenta o nový odkaz.",
+	"This file can't be uploaded.": "Tento soubor nelze nahrát.",
 	"Executable files don't sync.": "Spustitelné soubory se nesynchronizují.",
 	"Upload failed. Try again.": "Nahrání selhalo. Zkuste to znovu.",
-	"{name}: {reason}": "{name}: {reason}",
 	"Files too large": "Soubory jsou příliš velké",
 	"Not enough storage": "Nedostatek místa",
 	"There isn't enough room left on your {plan} plan for this file.":

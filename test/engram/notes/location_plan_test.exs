@@ -26,7 +26,7 @@ defmodule Engram.Notes.LocationPlanTest do
               actor: "api"
             )
 
-    for _ <- 1..300, do: insert(:note, user: user, vault: vault)
+    Engram.Fixtures.insert_built!(build_list(300, :note, user: user, vault: vault))
 
     # Siblings at every level, so a probe by parent alone reads many rows
     # and the planner weighs the name.

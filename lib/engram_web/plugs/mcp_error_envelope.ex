@@ -82,9 +82,10 @@ defmodule EngramWeb.Plugs.McpErrorEnvelope do
       "error" => %{
         "code" => @server_error,
         "message" => message_for(body, status),
-        # The original body, unaltered. Anything a REST caller could read off
-        # the top level is still here, one level down — `resume_url` included.
-        "data" => body
+        # The original body: anything a REST caller could read off the top
+        # level is still here, one level down, `resume_url` included. Only the
+        # checkout link goes: MCP output carries no upgrade pitch.
+        "data" => Map.delete(body, "upgrade_url")
       }
     })
   end

@@ -29,6 +29,11 @@ defmodule EngramWeb.AttachmentsControllerTest do
     %{conn: authed, user: user, vault: vault}
   end
 
+  defp assert_note_path_refused(conn) do
+    assert %{"error" => "note_path", "message" => message} = json_response(conn, 422)
+    assert message =~ "notes"
+  end
+
   # ---------------------------------------------------------------------------
   # POST /attachments — Upload / Upsert
   # ---------------------------------------------------------------------------
@@ -377,7 +382,7 @@ defmodule EngramWeb.AttachmentsControllerTest do
       assert Map.has_key?(body, "upgrade_url")
     end
 
-    test "Free user CAN upload a text/markdown attachment", %{conn: conn, user: user} do
+    test "Free user CAN upload a text attachment", %{conn: conn, user: user} do
       sub =
         Engram.Repo.get_by(Engram.Billing.Subscription, [user_id: user.id],
           skip_tenant_check: true
@@ -387,14 +392,52 @@ defmodule EngramWeb.AttachmentsControllerTest do
 
       conn =
         post(conn, "/api/attachments", %{
-          path: "notes/readme.md",
-          content_base64: Base.encode64("# Free can attach text"),
+          path: "notes/readme.txt",
+          content_base64: Base.encode64("Free can attach text"),
           mtime: 1.0
         })
 
       assert %{"attachment" => att} = json_response(conn, 200)
-      assert att["path"] == "notes/readme.md"
-      assert att["mime_type"] == "text/markdown"
+      assert att["path"] == "notes/readme.txt"
+      assert att["mime_type"] == "text/plain"
+    end
+
+    test "a note path is refused 422 note_path", %{conn: conn} do
+      body = %{path: "notes/todo.md", content_base64: @sample_base64, mtime: 1.0}
+      assert_note_path_refused(post(conn, "/api/attachments", body))
+    end
+
+    test "a raw body at a note path is refused 422 note_path", %{conn: conn} do
+      conn
+      |> put_req_header("content-type", "application/octet-stream")
+      |> post("/api/attachments?path=todo.md&mtime=1", "# todo")
+      |> assert_note_path_refused()
+    end
+
+    test "a raw body at a note path is refused before it is read", %{conn: conn} do
+      # Read, or its length judged, this would be a 413.
+      conn
+      |> put_req_header("content-type", "application/octet-stream")
+      |> put_req_header("content-length", "50000000")
+      |> post("/api/attachments?path=todo.md&mtime=1", "# todo")
+      |> assert_note_path_refused()
+    end
+
+    test "a rename onto a note path is refused 422 note_path",
+         %{conn: conn, user: user, vault: vault} do
+      {:ok, _} = Attachments.upsert_attachment(user, vault, %{path: "a.txt", content: "x"})
+      body = %{old_path: "a.txt", new_path: "a.canvas"}
+      assert_note_path_refused(post(conn, "/api/attachments/rename", body))
+    end
+
+    test "a batch move of a note-path row is refused 422 note_path",
+         %{conn: conn, user: user, vault: vault} do
+      Engram.Fixtures.note_path_attachment!(user, vault, "todo.md")
+
+      conn
+      |> put_req_header("x-idempotency-key", Ecto.UUID.generate())
+      |> post("/api/attachments/batch-move", %{paths: ["todo.md"], target_folder: "b"})
+      |> assert_note_path_refused()
     end
 
     test "returns 401 without auth", %{conn: conn} do

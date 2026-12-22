@@ -267,7 +267,8 @@ defmodule Engram.Attachments.Direct do
       assembled; complete it;
     * `{:committed, att}`: a retried start of a completed session;
     * `{:error, reason}`: this file refused (`:via_server` with the flag
-      off, `:direct_refused_unverified`, a plan or quota refusal,
+      off, `:direct_refused_unverified`, `:note_path` (a file at a
+      note's path), a plan or quota refusal,
       `:bad_segment_plan`, `{:format_unsupported, why}` for a new v3 file
       the write flag, the verify lane or the hourly budget refuses, ...).
 
@@ -629,6 +630,7 @@ defmodule Engram.Attachments.Direct do
 
     with :ok <- Attachments.plan_gate(user, mime),
          :ok <- MimeWhitelist.check(mime, r.path),
+         :ok <- Attachments.note_path_gate(r.path),
          :ok <- Attachments.validate_size(r.size_bytes, user),
          :ok <- in_link_folder(scope, r.path) do
       {:ok, Map.merge(r, %{mime_type: mime, path_hmac: Crypto.hmac_field(filter_key, r.path)})}
@@ -788,12 +790,12 @@ defmodule Engram.Attachments.Direct do
     failed = for {:error, r, err} <- created, into: %{}, do: {r.id, err}
 
     case insert_sessions(user, vault, keys, ready) do
-      {:ok, inserted} ->
-        abort_unless(ready, &match?({:ok, _}, inserted[&1.id]))
+      {:ok, results, opened} ->
+        abort_unless(ready, &MapSet.member?(opened, &1.id))
 
         {:ok,
          Enum.map(classified, fn
-           {:new, r} -> refusals[r.id] || failed[r.id] || inserted[r.id]
+           {:new, r} -> refusals[r.id] || failed[r.id] || results[r.id]
            other -> other
          end)}
 
@@ -897,8 +899,11 @@ defmodule Engram.Attachments.Direct do
   # cannot both pass the shared quota), the rotation gate under the users
   # row share lock, the drain, the capacity again, one multi-row insert.
   # `ON CONFLICT DO NOTHING`: an id another session holds (any tenant's) is
-  # not inserted, and answers `:upload_id_conflict`.
-  defp insert_sessions(_user, _vault, _keys, []), do: {:ok, %{}}
+  # not inserted, and answers `:upload_id_conflict`. An id this user already
+  # has a session for (a retry that overtook its own first start) is answered
+  # from that session before anything is charged.
+  # `{:ok, results by id, ids of the sessions opened here}`.
+  defp insert_sessions(_user, _vault, _keys, []), do: {:ok, %{}, MapSet.new()}
 
   defp insert_sessions(user, vault, {dek, dek_version, link}, rs) do
     Repo.with_tenant(user.id, fn ->
@@ -906,29 +911,46 @@ defmodule Engram.Attachments.Direct do
 
       with :ok <- Attachments.rotation_gate(user, dek_version),
            :ok <- not_draining(user) do
-        {fit, refusals} = capacity(user, rs)
+        replayed = replay_opened(user, vault, dek, link, rs)
+        {fit, refusals} = capacity(user, Enum.reject(rs, &is_map_key(replayed, &1.id)))
         {fit, refusals} = reserve_link(link, fit, refusals)
         rows = Enum.map(fit, &session_row(user, vault, {dek, dek_version, link}, &1))
         {_n, inserted} = Repo.insert_all(Upload, rows, on_conflict: :nothing, returning: true)
         by_id = Map.new(inserted, &{&1.id, &1})
 
-        {:ok,
-         Map.new(rs, fn r ->
-           result =
-             case by_id[r.id] do
-               %Upload{} = up -> {:ok, session(up, r.sums)}
-               nil -> refusals[r.id] || {:error, :upload_id_conflict}
-             end
+        results =
+          Map.new(rs, fn r ->
+            result =
+              case by_id[r.id] do
+                %Upload{} = up -> {:ok, session(up, r.sums)}
+                nil -> replayed[r.id] || refusals[r.id] || {:error, :upload_id_conflict}
+              end
 
-           {r.id, result}
-         end)}
+            {r.id, result}
+          end)
+
+        {:ok, {results, MapSet.new(Map.keys(by_id))}}
       end
     end)
     |> case do
-      {:ok, {:ok, map}} -> {:ok, map}
+      {:ok, {:ok, {results, opened}}} -> {:ok, results, opened}
       {:ok, {:error, _} = err} -> err
       {:error, _} = err -> err
     end
+  end
+
+  # Under the start lock: what the ids opened since `classify/7` read them
+  # answer. Another vault's or credential's session is a conflict.
+  defp replay_opened(user, vault, dek, link, rs) do
+    by_id = Map.new(rs, &{&1.id, &1})
+
+    from(u in Upload, where: u.user_id == ^user.id and u.id in ^Map.keys(by_id))
+    |> Repo.all()
+    |> Map.new(fn up ->
+      if up.vault_id == vault.id and owns?(up, link) == :ok,
+        do: {up.id, replay(user, vault, dek, up, by_id[up.id])},
+        else: {up.id, {:error, :upload_id_conflict}}
+    end)
   end
 
   # An upload link's counters, per file in request order, under the same
@@ -1443,6 +1465,7 @@ defmodule Engram.Attachments.Direct do
     with :ok <- terminal(user, vault, up, Uploads.quota(user, vault, up)),
          {:ok, dek} <- Crypto.get_dek(user),
          {:ok, path} <- Uploads.decrypt_path(up, dek),
+         :ok <- terminal(user, vault, up, Attachments.note_path_gate(path)),
          :ok <- Attachments.settle(user, vault, [path]) do
       existing = Attachments.fetch_existing(user, vault.id, up.path_hmac)
 
@@ -1507,6 +1530,10 @@ defmodule Engram.Attachments.Direct do
 
       # An upload link's session over a file written since start.
       {:error, :exists} = err ->
+        terminal(user, vault, up, err)
+
+      # A session opened at a note's path before that was refused.
+      {:error, :note_path} = err ->
         terminal(user, vault, up, err)
 
       {:error, :rotation_in_progress} ->

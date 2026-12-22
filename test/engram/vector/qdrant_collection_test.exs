@@ -498,6 +498,49 @@ defmodule Engram.Vector.QdrantCollectionTest do
     assert :ok = Qdrant.ensure_collection("c1", 1024)
   end
 
+  # The keyword vector can be dropped once kwsearch serves keyword reads
+  # (docs/context/qdrant-keyword-vector-drop.md). Without the feed (self-host)
+  # nothing else holds the keyword data, so a collection without it is still
+  # refused.
+  test "409 + dense-only GET: accepted while the kwsearch feed is on, refused without it",
+       %{bypass: bypass} do
+    stub_indexes(bypass, "c1")
+
+    Bypass.expect(bypass, "PUT", "/collections/c1", fn conn ->
+      conn
+      |> Plug.Conn.put_resp_content_type("application/json")
+      |> Plug.Conn.send_resp(409, ~s({"status":{"error":"already exists"}}))
+    end)
+
+    for sparse <- [%{}, nil] do
+      body =
+        Jason.encode!(%{
+          result: %{
+            config: %{
+              params: %{
+                vectors: %{"dense" => %{size: 1024, distance: "Cosine"}},
+                sparse_vectors: sparse
+              }
+            }
+          }
+        })
+
+      Bypass.expect(bypass, "GET", "/collections/c1", fn conn ->
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.send_resp(200, body)
+      end)
+
+      ServiceConfig.put_override(:keyword_feed, true)
+      assert :ok = Qdrant.ensure_collection("c1", 1024)
+
+      ServiceConfig.put_override(:keyword_feed, false)
+
+      assert {:error, {:incompatible_collection_schema, "c1"}} =
+               Qdrant.ensure_collection("c1", 1024)
+    end
+  end
+
   test "409 + legacy-shape GET → {:error, :incompatible_collection_schema}", %{bypass: bypass} do
     Bypass.expect_once(bypass, "PUT", "/collections/c1", fn conn ->
       conn

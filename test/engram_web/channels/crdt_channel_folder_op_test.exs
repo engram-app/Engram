@@ -8,7 +8,7 @@ defmodule EngramWeb.CrdtChannelFolderOpTest do
 
   setup do
     EngramWeb.RateLimiter.reset_buckets!()
-    on_exit(fn -> EngramWeb.RateLimiter.reset_buckets!() end)
+    on_exit(fn -> EngramWeb.RateLimiter.clear_buckets!() end)
 
     user = insert(:user)
     {:ok, user} = Crypto.ensure_user_dek(user)

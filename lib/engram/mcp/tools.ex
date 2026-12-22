@@ -48,20 +48,16 @@ defmodule Engram.MCP.Tools do
         "vault. Call list_vaults if a name does not resolve."
   }
 
-  # How long a delete stays undoable, from the plan catalog (#609). Static
-  # because tools/list is not per user; each delete's result carries the
-  # caller's own `restorable_until`.
-  @trash_window "restorable with restore_deleted for " <>
-                  "#{Engram.Billing.LimitKeys.default_for(:trash_retention_days, :free)} days on " <>
-                  "Free and " <>
-                  "#{Engram.Billing.LimitKeys.default_for(:trash_retention_days, :pro)} on paid " <>
-                  "plans, following your plan at the time (a downgrade shortens it; the result " <>
-                  "says until when)."
+  # The window depends on the plan (#609), and tools/list is not per user:
+  # each delete's result carries the caller's own `restorable_until`.
+  @trash_window "restorable with restore_deleted for a limited time (the result says until when)."
 
   @undo_properties %{
     "delete_op_id" => %{
       "type" => ["string", "null"],
-      "description" => "Pass to restore_deleted to undo this call; null when nothing was removed"
+      "description" =>
+        "Pass to restore_deleted to undo this call; null when nothing was removed or it " <>
+          "cannot be restored"
     },
     "restorable_until" => %{
       "type" => ["string", "null"],
@@ -89,13 +85,16 @@ defmodule Engram.MCP.Tools do
 
   # MCP tool annotations, keyed by tool name. The Claude and ChatGPT app
   # directories reject a server without them, and clients use `readOnlyHint` to
-  # skip the confirmation prompt. `destructive` = overwrites or removes content
-  # the user wrote. No tool is `openWorldHint`: every one stays inside the
-  # caller's own vaults. A tool missing here crashes `list/0`, which is the point.
+  # skip the confirmation prompt. `destructive` = any write that is not purely
+  # additive (it overwrites, removes, renames or moves) or a send that cannot
+  # be taken back: OpenAI's plugin guidelines 6.3, where being undoable does
+  # not make a write non-destructive. No tool is `openWorldHint`: every one stays inside the
+  # caller's own vaults, or (`send_feedback`) reaches only the Engram team.
+  # A tool missing here crashes `list/0`, which is the point.
   # Each value: {title, readOnlyHint, destructiveHint, idempotentHint}.
   @annotations %{
     "list_vaults" => {"List Vaults", true, false, true},
-    "send_feedback" => {"Send Feedback", false, false, false},
+    "send_feedback" => {"Send Feedback", false, true, false},
     "set_vault" => {"Check Vault", true, false, true},
     "search_notes" => {"Search Notes", true, false, true},
     "list_tags" => {"List Tags", true, false, true},
@@ -112,11 +111,11 @@ defmodule Engram.MCP.Tools do
     "edit_note" => {"Edit Note", false, true, false},
     "patch_note" => {"Find and Replace in Note", false, true, false},
     "update_section" => {"Replace Note Section", false, true, true},
-    "rename_note" => {"Rename Note", false, false, false},
-    "rename_folder" => {"Rename Folder", false, false, false},
+    "rename_note" => {"Rename Note", false, true, false},
+    "rename_folder" => {"Rename Folder", false, true, false},
     "delete_note" => {"Delete Note", false, true, true},
     "delete_folder" => {"Delete Folder", false, true, true},
-    "move_attachment" => {"Move Attachment", false, false, false},
+    "move_attachment" => {"Move Attachment", false, true, false},
     "delete_attachment" => {"Delete Attachment", false, true, true},
     # Undoes a delete; brings back only what that delete removed, and a repeat
     # restores nothing more. Writes vault data, so not read-only.
@@ -1587,7 +1586,8 @@ defmodule Engram.MCP.Tools do
       name: "get_attachment_upload_target",
       description:
         "Get the endpoints and this account's limits for uploading an attachment " <>
-          "(any file type except executables). Returns how to send the file yourself " <>
+          "(any file type except executables; .md and .canvas are notes, use create_note " <>
+          "or write_note). Returns how to send the file yourself " <>
           "using the credential already authorizing this connection: one raw request " <>
           "for small files, a resumable parts protocol above max_body_bytes, and " <>
           "direct-to-storage for large files when offered. The bytes " <>
@@ -1682,7 +1682,8 @@ defmodule Engram.MCP.Tools do
       name: "create_upload_link",
       description:
         "Let the user add files from their own device (images, PDFs, documents, any type " <>
-          "except executables) to one folder of this vault. Call it directly, without " <>
+          "except executables; .md and .canvas are refused, use create_note or write_note " <>
+          "for those) to one folder of this vault. Call it directly, without " <>
           "asking which upload method to use, whenever the user wants to save, upload or " <>
           "import files that are on their side and you cannot send yourself. Where this " <>
           "chat shows apps, an upload box appears inline with the result; otherwise give " <>
@@ -1704,7 +1705,7 @@ defmodule Engram.MCP.Tools do
             "type" => "integer",
             "minimum" => 1,
             "maximum" => 50,
-            "description" => "Most files the link accepts (default 20)."
+            "description" => "Most files the link accepts (default 50)."
           },
           "max_total_bytes" => %{
             "type" => "integer",
@@ -1734,8 +1735,10 @@ defmodule Engram.MCP.Tools do
     }
   end
 
-  # One file object as ChatGPT sends it for `openai/fileParams` (fields past
-  # these may arrive; items accept them).
+  # ChatGPT's file object for `openai/fileParams`. Its tool scan rejects a
+  # schema that omits any of these four properties or whose `required` is not
+  # exactly these two (developers.openai.com/plugins, "Define file inputs").
+  # Extra fields may arrive; items accept them.
   @chat_file_item %{
     "type" => "object",
     "properties" => %{
@@ -1744,7 +1747,7 @@ defmodule Engram.MCP.Tools do
         "description" => "Filled by ChatGPT: a temporary link to the file"
       },
       "file_id" => %{"type" => "string", "description" => "Filled by ChatGPT: the file's id"},
-      "name" => %{"type" => "string", "description" => "The file's name, when known"},
+      "file_name" => %{"type" => "string", "description" => "The file's name, when known"},
       "mime_type" => %{"type" => "string", "description" => "The file's type, when known"}
     },
     "required" => ["download_url", "file_id"]
@@ -1759,8 +1762,9 @@ defmodule Engram.MCP.Tools do
           "offering other upload methods, whenever the user wants such files saved, " <>
           "uploaded, imported or kept: ChatGPT fills `files` for you, and one call takes up " <>
           "to 20 files, so import a whole Library selection in a single call. Existing " <>
-          "files are never replaced (a taken name is reported), executables are refused " <>
-          "and plan limits apply. The reply gives each file's status after a few seconds; " <>
+          "files are never replaced (a taken name is reported), executables are refused, " <>
+          ".md and .canvas too (use create_note or write_note), and plan limits apply. " <>
+          "The reply gives each file's status after a few seconds; " <>
           "if some are still importing, call it again with the same files to get the " <>
           "result. Clients that cannot fill `files` from the chat (anything but ChatGPT) " <>
           "must call create_upload_link instead, which gives the user a link to upload " <>
@@ -1830,7 +1834,7 @@ defmodule Engram.MCP.Tools do
         "properties" => %{
           "files" => %{
             "type" => "array",
-            "items" => %{"type" => "object"},
+            "items" => @chat_file_item,
             "description" => "The chat or Library files (filled by ChatGPT)"
           }
         },
@@ -1922,7 +1926,8 @@ defmodule Engram.MCP.Tools do
         "Undo a delete_note, delete_folder or delete_attachment call: pass the " <>
           "delete_op_id it returned and everything that call removed comes back at its " <>
           "old path, while still in trash. An item whose path is now taken by another " <>
-          "file, or whose trash window has passed, is skipped and listed. Safe to repeat: " <>
+          "file, or whose trash window has passed, is skipped and listed, as is an " <>
+          "attachment stored under a .md or .canvas name. Safe to repeat: " <>
           "a second call restores nothing more. Refused if restoring would pass a plan limit.",
       inputSchema: %{
         "type" => "object",
@@ -1947,7 +1952,8 @@ defmodule Engram.MCP.Tools do
                 "Items not restored and why: path_taken (another file holds the path), " <>
                   "expired (past trash retention), unavailable (attachment bytes already " <>
                   "reaped), changed (the item changed since the delete), conflict (a file " <>
-                  "left under a moved folder holds the path; retry), unreadable",
+                  "left under a moved folder holds the path; retry), note_path (an attachment " <>
+                  "stored under a .md or .canvas name), unreadable",
               "items" => %{
                 "type" => "object",
                 "properties" => %{

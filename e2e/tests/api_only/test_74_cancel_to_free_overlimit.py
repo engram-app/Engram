@@ -42,7 +42,6 @@ import json
 import logging
 import os
 import secrets
-import subprocess
 import time
 from datetime import datetime
 
@@ -53,6 +52,7 @@ from helpers.api import ApiClient
 from helpers.billing import grant_test_plan
 from helpers.clerk import ClerkClient, e2e_email
 from helpers.clerk_auth import provision_clerk_user
+from helpers.sql import psql_one
 
 logger = logging.getLogger(__name__)
 
@@ -66,7 +66,6 @@ CLERK_SECRET = os.environ.get("E2E_CLERK_SECRET_KEY", "")
 PADDLE_NOTIFICATION_SECRET = os.environ.get(
     "PADDLE_NOTIFICATION_SECRET", "pdl_ntfn_e2e_fake"
 )
-CI_POSTGRES_CONTAINER = os.environ.get("CI_POSTGRES_CONTAINER", "engram-postgres-1")
 
 pytestmark = pytest.mark.skipif(
     not CLERK_SECRET,
@@ -79,20 +78,6 @@ SEED_NOTES_COUNT = 4_000
 
 def _ts() -> str:
     return datetime.now().strftime("%Y%m%d%H%M%S%f")
-
-
-def _psql(sql: str) -> str:
-    """Run a one-shot SQL against the CI postgres container, return stdout."""
-    result = subprocess.run(
-        [
-            "docker", "exec", "-i", CI_POSTGRES_CONTAINER,
-            "psql", "-U", "engram", "-d", "engram", "-tA", "-c", sql,
-        ],
-        capture_output=True, text=True, timeout=10,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"psql failed: {result.stderr.strip()}\nSQL: {sql}")
-    return result.stdout.strip()
 
 
 def _seed_pro_subscription(user_id: str, sub_id: str) -> None:
@@ -112,7 +97,7 @@ def _seed_pro_subscription(user_id: str, sub_id: str) -> None:
         "SET paddle_subscription_id = EXCLUDED.paddle_subscription_id, "
         "    tier = 'pro', status = 'active', updated_at = NOW()"
     )
-    _psql(sql)
+    psql_one(sql, f"psql [{sql}]")
 
 
 def _set_notes_count(user_id: str, count: int) -> None:
@@ -127,7 +112,7 @@ def _set_notes_count(user_id: str, count: int) -> None:
         "ON CONFLICT (user_id) DO UPDATE "
         f"SET notes_count = {count}, updated_at = NOW()"
     )
-    _psql(sql)
+    psql_one(sql, f"psql [{sql}]")
 
 
 def _sign_payload(secret: str, body: bytes) -> str:
@@ -187,10 +172,11 @@ def test_cancel_pro_to_free_over_limit():
     user_id = grant_test_plan(email)
     # grant_test_plan lifts notes_cap for every other test; this one asserts
     # the cap, so drop that single override again.
-    _psql(
+    drop_cap = (
         "DELETE FROM user_limit_overrides "
         f"WHERE user_id = '{user_id}' AND key = 'notes_cap'"
     )
+    psql_one(drop_cap, f"psql [{drop_cap}]")
 
     # Onboarding (Free was the path; we'll overwrite to Pro next).
     api.session.post(f"{api.base_url}/onboarding/accept_free_tier", timeout=10)

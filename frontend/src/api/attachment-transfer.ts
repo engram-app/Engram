@@ -30,7 +30,6 @@ import {
 	nextBatch,
 	type PlannedPart,
 	partPutOk,
-	partsFrom,
 	planOf,
 	READ_FORMATS,
 	segmentGetOk,
@@ -86,6 +85,13 @@ function attachmentOf(item: Item): AttachmentSummary {
 function itemError(item: Item): Error {
 	const r = itemRefusal(item);
 	return r.limit ? limitExceeded(r.limit) : new ApiError(r.status, r.code, r.retryAfterS, r.code);
+}
+
+/** An upload answer that sends the file elsewhere; a 5xx one keeps its status
+ *  as the cause (the server or its storage failed, not this session). */
+function itemFallbackError(reason: string, item: Item): DirectFallback {
+	const down = typeof item.status === "number" && item.status >= 500;
+	return new DirectFallback(reason, down ? { cause: itemError(item) } : undefined);
 }
 
 /** A thrown error as the core's rules see it (`ApiError.message` is the
@@ -165,6 +171,12 @@ const EMPTY_SHA256 = "47DEQpj8HBSa+/TImW+5JCeuQeRkm5NMpJWZG3hSuFU=";
 
 // ── Direct upload ────────────────────────────────────────────────────
 
+/** Reasons without a cause that leave a session able to go on: a part storage
+ *  refused or dropped twice, an answer without what it should carry. */
+const RESUMABLE_REASONS = new Set(["part_put", "missing_part_url", "bad_reply"]);
+/** Complete's 404s that stored nothing. */
+const GONE_REASONS = new Set(["not_found", "upload_gone"]);
+
 interface SealedPart {
 	n: number;
 	sealed: Bytes;
@@ -183,6 +195,9 @@ const partOf = async (n: number, sealed: Bytes): Promise<SealedPart> => ({
  *  match the checksum already signed into its URL). Format v2: part n is
  *  segment n - 1. Format v3: part n is the plan's segments (`V3Sealer`). */
 class Sealer {
+	/** Part numbers storage took: a resumed upload sends only the others. */
+	readonly stored = new Set<number>();
+
 	constructor(
 		protected readonly core: SegmentCore,
 		protected readonly key: CryptoKey,
@@ -221,12 +236,12 @@ class Sealer {
 		return partOf(n, sealed);
 	}
 
-	/** Parts `from..` until the next would pass the batch bound (at least one). */
-	batch(from: number): Promise<SealedPart[]> {
-		return this.sealWhile(partsFrom(from, this.parts));
+	/** Part numbers not stored yet, in order. */
+	pending(): number[] {
+		return Array.from({ length: this.parts }, (_, i) => i + 1).filter((n) => !this.stored.has(n));
 	}
 
-	/** `batch` over a list of part numbers, from `ns[at]`. */
+	/** Parts `ns[at]..` until the next would pass the batch bound (at least one). */
 	batchOf(ns: readonly number[], at: number): Promise<SealedPart[]> {
 		return this.sealWhile((k) => ns[at + k]);
 	}
@@ -352,6 +367,7 @@ async function putParts(
 	uploadId: string,
 	parts: SealedPart[],
 	urls: unknown,
+	stored: Set<number>,
 	signal?: AbortSignal,
 ): Promise<void> {
 	const byN = urlsByPart(urls);
@@ -368,6 +384,7 @@ async function putParts(
 		if (!ok) {
 			throw new DirectFallback("part_put");
 		}
+		stored.add(part.n);
 		// Release the sealed bytes as soon as storage holds them.
 		part.sealed = new Uint8Array(0);
 	}
@@ -384,7 +401,7 @@ async function resealMissing(
 ): Promise<void> {
 	for (let at = 0; at < missing.length; ) {
 		const parts = await sealer.batchOf(missing, at);
-		await putParts(uploadId, parts, await partUrls(uploadId, parts, signal), signal);
+		await putParts(uploadId, parts, await partUrls(uploadId, parts, signal), sealer.stored, signal);
 		at += parts.length;
 	}
 }
@@ -424,7 +441,7 @@ async function complete(
 			case "superseded":
 				return { attachment: null };
 			case "fallback":
-				throw new DirectFallback(verdict.reason);
+				throw itemFallbackError(verdict.reason, item);
 			case "retry":
 				opts.onRetry?.(itemError(item));
 				await sleep(verdict.waitMs, signal);
@@ -606,19 +623,75 @@ async function readPinned(
  *  back to the server route. */
 const V3_SEAL_ATTEMPTS = 2;
 
+/** The connection, the server or the storage failed, so an open session can go
+ *  on later. Everything else is an answer about this file or session. */
+function resumable(e: unknown): boolean {
+	const root = rootCause(e);
+	if (root instanceof ApiError) {
+		return startMayHaveOpened(failureOf(root)) || root.status === 429;
+	}
+	return root instanceof DirectFallback
+		? RESUMABLE_REASONS.has(root.reason)
+		: // What fetch rejects with when there is no answer.
+			root instanceof TypeError;
+}
+
+/** 409 codes that say a session cannot take or save this file any more. */
+const DEAD_SESSION = new Set(["upload_too_old", "upload_id_conflict", "upload_not_open"]);
+
+/** The resumed session is gone (or the file no longer matches it): only a new
+ *  one can store the file. */
+function sessionGone(e: unknown): boolean {
+	const root = rootCause(e);
+	if (root instanceof ApiError) {
+		return root.status === 404 || (root.status === 409 && DEAD_SESSION.has(root.message));
+	}
+	return (
+		root instanceof SealedLengthChanged ||
+		(root instanceof DirectFallback && GONE_REASONS.has(root.reason))
+	);
+}
+
+/** Opens one session, or asks again about one whose first answer was lost: the
+ *  id and key stay the same, which the server answers from the session it has.
+ *  `again` repeats the whole step. */
+interface Opening {
+	uploadId: string;
+	again: (opts: UploadOpts) => Promise<UploadResult | null>;
+	/** `onSession` was told. */
+	told?: boolean;
+}
+
 /** A start answer's item, or the error that ends the file. A start lost in
  *  transport or failed with a 5xx may have opened the session first (the id
- *  is ours, so it can be named): it is aborted before the fallback, or its
- *  declared bytes would count against the quota twice. */
-async function startSession(uploadId: string, body: Item, signal?: AbortSignal): Promise<Item> {
+ *  is ours, so it can be named): it is kept to ask again when the caller
+ *  resumes, else aborted before the fallback, or its declared bytes would
+ *  count against the quota twice. */
+async function startSession(opening: Opening, body: Item, opts: UploadOpts): Promise<Item> {
+	const opened = () => {
+		if (!opening.told) {
+			opening.told = true;
+			opts.onSession?.();
+		}
+	};
 	try {
-		return firstItem(
-			await directPost("/attachment-uploads/direct", { uploads: [body] }, signal),
+		const item = firstItem(
+			await directPost("/attachment-uploads/direct", { uploads: [body] }, opts.signal),
 			"uploads",
 		);
+		if (item.status === 201) {
+			opened();
+		}
+		return item;
 	} catch (e) {
 		if (e instanceof DirectFallback && startMayHaveOpened(failureOf(e.cause))) {
-			await abortSession(uploadId);
+			opened();
+			if (opts.resume) {
+				opts.resume.again = opening.again;
+				opts.resume.uploadId = opening.uploadId;
+			} else {
+				await abortSession(opening.uploadId);
+			}
 		}
 		throw e;
 	}
@@ -634,12 +707,13 @@ const startFields = (file: File, path: string, uploadId: string, raw: Bytes): It
 	file_key: toB64(raw),
 });
 
-/** PUTs every part of an opened session (`first`, already presigned by
- *  start, when given; none when storage already `assembled` it), then
- *  completes it. Every answer that ends the upload
- *  aborts its session: an open session's declared bytes count against the
- *  quota for 24 h, so the fallback (or a retry of the same file) would see
- *  them twice. A no-op on a session that did complete. */
+/** PUTs every part of an opened session storage lacks (`first`, already
+ *  presigned by start, when given; none when storage already `assembled` it),
+ *  then completes it. A lost connection keeps the session for a caller that
+ *  resumes. Every other answer that ends the upload aborts it: an open
+ *  session's declared bytes count against the quota for 24 h, so the fallback
+ *  (or a new upload of the same file) would see them twice. A no-op on a
+ *  session that did complete. */
 async function transfer(
 	uploadId: string,
 	sealer: Sealer,
@@ -647,31 +721,46 @@ async function transfer(
 	digest: () => string,
 	opts: UploadOpts,
 ): Promise<UploadResult> {
-	const { signal, onProgress } = opts;
+	const { signal, onProgress, resume } = opts;
 	try {
 		// part-urls presigns one batch at a time, so at most one batch is held
 		// sealed.
 		let done = 0;
-		const put = async (parts: SealedPart[], urls: unknown) => {
-			await putParts(uploadId, parts, urls, signal);
-			for (const p of parts) {
-				done += sealer.plainLen(p.n);
+		const count = (ns: Iterable<number>) => {
+			for (const n of ns) {
+				done += sealer.plainLen(n);
 			}
 			onProgress?.(done, sealer.layout.size);
 		};
-		let next = first === "assembled" ? sealer.parts + 1 : 1;
+		const put = async (parts: SealedPart[], urls: unknown) => {
+			await putParts(uploadId, parts, urls, sealer.stored, signal);
+			count(parts.map((p) => p.n));
+		};
+		const pending = first === "assembled" ? [] : sealer.pending();
+		if (sealer.stored.size > 0) {
+			count(sealer.stored);
+		}
+		let at = 0;
 		if (first && first !== "assembled") {
 			await put(first.parts, first.urls);
-			next += first.parts.length;
+			at = first.parts.length;
 		}
-		while (next <= sealer.parts) {
-			const batch = await sealer.batch(next);
+		while (at < pending.length) {
+			const batch = await sealer.batchOf(pending, at);
 			await put(batch, await partUrls(uploadId, batch, signal));
-			next += batch.length;
+			at += batch.length;
 		}
 		return await complete(uploadId, digest(), sealer, opts);
 	} catch (e) {
-		await abortSession(uploadId);
+		if (resume && resumable(e)) {
+			resume.again = (next) => transfer(uploadId, sealer, null, digest, next);
+			resume.uploadId = uploadId;
+		} else {
+			if (resume) {
+				resume.again = undefined;
+			}
+			await abortSession(uploadId);
+		}
 		if (e instanceof DirectFallback || e instanceof SealedLengthChanged || !fallbackWorthy(e)) {
 			throw e;
 		}
@@ -697,25 +786,29 @@ async function uploadV2(
 	const sealer = new Sealer(core, key, uuidBytes(uploadId), layout, file, batchBytes);
 	// One SHA-256 pass over the file, a chunk at a time.
 	const digest = toB64(await plaintextDigest(core, file));
-	const first = await sealer.batch(1);
-	const item = await startSession(
-		uploadId,
-		{ ...startFields(file, path, uploadId, raw), part_sha256: first.map((p) => p.sha256) },
-		opts.signal,
-	);
-	const verdict = startVerdict(item);
-	switch (verdict.kind) {
-		case "fallback":
-			throw new DirectFallback(verdict.reason);
-		case "completed":
-			return { attachment: attachmentOf(item) };
-		case "put":
-			return transfer(uploadId, sealer, { parts: first, urls: item.urls }, () => digest, opts);
-		case "assembled":
-			return transfer(uploadId, sealer, "assembled", () => digest, opts);
-		default:
-			throw itemError(item);
-	}
+	const open = async (o: UploadOpts): Promise<UploadResult> => {
+		const first = await sealer.batchOf(sealer.pending(), 0);
+		const item = await startSession(
+			opening,
+			{ ...startFields(file, path, uploadId, raw), part_sha256: first.map((p) => p.sha256) },
+			o,
+		);
+		const verdict = startVerdict(item);
+		switch (verdict.kind) {
+			case "fallback":
+				throw itemFallbackError(verdict.reason, item);
+			case "completed":
+				return { attachment: attachmentOf(item) };
+			case "put":
+				return transfer(uploadId, sealer, { parts: first, urls: item.urls }, () => digest, o);
+			case "assembled":
+				return transfer(uploadId, sealer, "assembled", () => digest, o);
+			default:
+				throw itemError(item);
+		}
+	};
+	const opening: Opening = { uploadId, again: open };
+	return open(opts);
 }
 
 /** Format v3, one session: pass 1 measures every segment's sealed length,
@@ -733,15 +826,28 @@ async function uploadV3Once(
 	const sealedLens = await sealedLensOff(core, file);
 	const uploadId = crypto.randomUUID();
 	const { raw, key } = await newFileKey();
-	const item = await startSession(
-		uploadId,
-		{ ...startFields(file, path, uploadId, raw), format: 3, sealed_lens: sealedLens },
-		opts.signal,
-	);
+	const body = { ...startFields(file, path, uploadId, raw), format: 3, sealed_lens: sealedLens };
+	const open = async (o: UploadOpts): Promise<UploadResult | null> =>
+		openedV3(core, layout, file, { uploadId, key, sealedLens }, await start(o), o);
+	const opening: Opening = { uploadId, again: open };
+	const start = (o: UploadOpts) => startSession(opening, body, o);
+	return open(opts);
+}
+
+/** What follows a v3 start's answer. */
+async function openedV3(
+	core: SegmentCore,
+	layout: SegmentLayout,
+	file: File,
+	sealed: { uploadId: string; key: CryptoKey; sealedLens: number[] },
+	item: Item,
+	opts: UploadOpts,
+): Promise<UploadResult | null> {
+	const { uploadId, key, sealedLens } = sealed;
 	const verdict = startVerdict(item);
 	switch (verdict.kind) {
 		case "fallback":
-			throw new DirectFallback(verdict.reason);
+			throw itemFallbackError(verdict.reason, item);
 		case "completed":
 			return { attachment: attachmentOf(item) };
 		case "v2":
@@ -805,6 +911,59 @@ async function uploadV3(
 	}
 }
 
+/** The file is still the one its stored parts came from: a browser refuses to
+ *  read a File that changed on disk. Old and new parts must never mix. */
+async function sameFile(file: File, resume: UploadResume): Promise<boolean> {
+	const { size, lastModified } = resume.of ?? file;
+	if (size !== file.size || lastModified !== file.lastModified) {
+		return false;
+	}
+	try {
+		await file.slice(0, 1).arrayBuffer();
+		return true;
+	} catch {
+		return false;
+	}
+}
+
+/** Goes on with the upload a lost connection left, or null when there is none
+ *  to go on with (the server dropped its session, or it goes v2). */
+async function resumed(file: File, opts: UploadOpts): Promise<UploadResult | null> {
+	const { resume } = opts;
+	if (!resume?.again) {
+		return null;
+	}
+	if (!(await sameFile(file, resume))) {
+		resume.again = undefined;
+		if (resume.uploadId) {
+			await abortSession(resume.uploadId);
+		}
+		return null;
+	}
+	try {
+		return await resume.again(opts);
+	} catch (e) {
+		if (!sessionGone(e)) {
+			throw e;
+		}
+		resume.again = undefined;
+		return null;
+	}
+}
+
+/** One file as a new session, v3 first when the server lists it. */
+async function newUpload(file: File, path: string, opts: UploadOpts): Promise<UploadResult> {
+	const core = await directCore();
+	if (writeFormat(attachmentFormats()) === 3) {
+		const v3 = await uploadV3(core, file, path, opts);
+		if (v3) {
+			return v3;
+		}
+		rlog().info("attachments", "Direct upload sealed as v2 | reason=format_unsupported");
+	}
+	return uploadV2(core, file, path, opts);
+}
+
 // ── Public API ───────────────────────────────────────────────────────
 
 /** A fresh upload answers 503 until the server's read-back verifies it.
@@ -845,10 +1004,22 @@ export class DirectFallback extends Error {
 	}
 }
 
+/** The failure under any DirectFallback that wraps it. */
+export function rootCause(e: unknown): unknown {
+	return e instanceof DirectFallback && e.cause !== undefined ? rootCause(e.cause) : e;
+}
+
 export interface UploadOpts {
 	signal?: AbortSignal;
 	onProgress?: (done: number, total: number) => void;
 	onRetry?: (err: unknown) => void;
+	/** Keeps an upload whose connection was lost: pass the same object (and the
+	 *  same file and path) again to go on with it. Without one, a lost upload's
+	 *  session is aborted, for the server route. */
+	resume?: UploadResume;
+	/** A session was opened, or may have been (its answer was lost): once per
+	 *  session, which is what an upload link counts. */
+	onSession?: () => void;
 	/** Test seam: sealed bytes per start or part-urls call. */
 	batchBytes?: number;
 	/** Test seam: the first complete retry's wait. */
@@ -856,6 +1027,16 @@ export interface UploadOpts {
 	/** Test seam: a part size other than the part-size rule's (8 MiB), so a
 	 *  multi-part upload fits a unit test's memory. */
 	partSize?: number;
+}
+
+/** An upload kept across tries: its session, key and stored parts. */
+export interface UploadResume {
+	/** Set while there is something to go on with. */
+	again?: (opts: UploadOpts) => Promise<UploadResult | null>;
+	/** The session `again` goes on with. */
+	uploadId?: string;
+	/** The file as it was then. */
+	of?: { size: number; lastModified: number };
 }
 
 export interface DownloadOpts {
@@ -877,21 +1058,28 @@ export interface UploadResult {
  *  socket lists it, else (or when the server refuses v3 for this file) v2.
  *  Throws DirectFallback for the spec's fallback triggers, after aborting any
  *  session it opened; any other error is the upload's own (and its session
- *  is aborted too). */
+ *  is aborted too). `opts.resume` keeps a lost one instead. */
 export async function directUpload(
 	file: File,
 	path: string,
 	opts: UploadOpts = {},
 ): Promise<UploadResult> {
-	const core = await directCore();
-	if (writeFormat(attachmentFormats()) === 3) {
-		const v3 = await uploadV3(core, file, path, opts);
-		if (v3) {
-			return v3;
+	const { resume } = opts;
+	try {
+		const result = (await resumed(file, opts)) ?? (await newUpload(file, path, opts));
+		if (resume) {
+			resume.again = undefined;
 		}
-		rlog().info("attachments", "Direct upload sealed as v2 | reason=format_unsupported");
+		return result;
+	} catch (e) {
+		if (resume) {
+			resume.of = { size: file.size, lastModified: file.lastModified };
+			if (!resumable(e)) {
+				resume.again = undefined;
+			}
+		}
+		throw e;
 	}
-	return uploadV2(core, file, path, opts);
 }
 
 /** Download one attachment straight from storage and open it here. Throws

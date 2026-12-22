@@ -476,6 +476,8 @@ export default {
 	"Payment due {date}": "Оплата к {date}",
 	"Next billing {date}": "Следующий платёж {date}",
 	Clear: "Очистить",
+	"{pct}%": "{pct}%",
+	"Uploading {name}": "Загрузка {name}",
 	"Search vaults": "Поиск хранилищ",
 	Read: "Чтение",
 	Write: "Запись",
@@ -1402,40 +1404,114 @@ export default {
 	"Theme: light": "Тема: светлая",
 	"Theme: dark": "Тема: темная",
 	"Theme: system": "Тема: системная",
-	"Opening your upload link...": "Открытие ссылки для загрузки...",
-	"Link unavailable": "Ссылка недоступна",
-	"This link was already used or has expired. Ask the assistant for a new one.":
-		"Эта ссылка уже использована или истекла. Попросите у ассистента новую.",
-	"Drop files here or choose files": "Перетащите файлы сюда или выберите их",
+	"Saves to {place}": "Сохраняется в {place}",
+	"Saves to your vault": "Сохраняется в вашем хранилище",
+	"Drop to upload": "Перетащите для загрузки",
+	"Drop files here": "Перетащите файлы сюда",
+	"Choose files": "Выбрать файлы",
 	"Your device can only pick one file at a time. Add files one at a time.":
 		"Ваше устройство может выбирать только один файл за раз. Добавляйте файлы по одному.",
+	"Vault:": "Хранилище:",
+	"Path:": "Путь:",
 	"This browser cannot prepare uploads.": "Этот браузер не может подготовить загрузку.",
-	"Uploads from this link stopped. Ask the assistant again.":
-		"Загрузка по этой ссылке остановлена. Попросите ассистента повторить.",
+	"This file is too big to upload.": "Этот файл слишком большой для загрузки.",
+	"Connection lost.": "Соединение потеряно.",
 	"A file with this name and five numbered copies already exist.":
 		"Файл с таким именем и пятью нумерованными копиями уже существует.",
-	"Over the limit for this account.": "Превышен лимит для этой учётной записи.",
-	"This link expired. Ask the assistant for a new one.":
-		"Эта ссылка истекла. Попросите у ассистента новую.",
+	"This account is suspended. Contact support.":
+		"Эта учётная запись заблокирована. Обратитесь в службу поддержки.",
+	"This vault is read-only for this link.":
+		"Это хранилище доступно только для чтения по этой ссылке.",
+	"This link expired or was turned off. Ask the assistant for a new one.":
+		"Эта ссылка истекла или была отключена. Попросите у ассистента новую ссылку.",
+	"Uploads from this link stopped. Ask the assistant for a new one.":
+		"Загрузка по этой ссылке остановлена. Попросите у ассистента новую ссылку.",
+	"Executable files can't be uploaded.": "Исполняемые файлы нельзя загружать.",
 	"Upload failed.": "Загрузка не удалась.",
+	"{count} more files": {
+		one: "Еще {count} файл",
+		few: "Еще {count} файла",
+		many: "Еще {count} файлов",
+		other: "{count} ещё файлов",
+	},
+	"Opening your upload link...": "Открытие ссылки для загрузки...",
+	"Link unavailable": "Ссылка недоступна",
+	"Can't reach Engram": "Не удалось подключиться к Engram",
+	"Too many tries. Wait a minute and reload.":
+		"Слишком много попыток. Подождите минуту и перезагрузите.",
+	"Check your connection, then open the link again.":
+		"Проверьте подключение, затем откройте ссылку снова.",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"Эта ссылка уже использована или истекла. Попросите у ассистента новую.",
+	"Tap to choose files": "Нажмите для выбора файлов",
+	"Not uploaded": "Не загружено",
 	"{name}: this file type is not allowed.": "{name}: этот тип файла не разрешен.",
+	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"Файлы Markdown и canvas — это заметки, а не вложения.",
 	"{name}: over this link's limit.": "{name}: превышен лимит для этой ссылки.",
-	"Uploading to {vault} / {folder} (owner {owner})":
-		"Загрузка в {vault} / {folder} (владелец {owner})",
-	"Uploading to {vault} (owner {owner})": "Загрузка в {vault} (владелец {owner})",
-	"{files} files and {bytes} left. Link expires {when}.":
-		"{files} файлов загружено, осталось {bytes}. Ссылка истекает {when}.",
-	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
-		one: "Добавлено {count} файл в {folder}. Вы можете закрыть эту вкладку и сообщить об этом помощнику.",
-		few: "Добавлено {count} файла в {folder}. Вы можете закрыть эту вкладку и сообщить об этом помощнику.",
-		many: "Добавлено {count} файлов в {folder}. Вы можете закрыть эту вкладку и сообщить помощнику.",
-		other:
-			"{count} файлов добавлено в {folder}. Вы можете закрыть эту вкладку и сообщить помощнику.",
+	"{files} and {bytes} left": "Осталось {files} из {bytes}",
+	"{done} of {total} files saved": "Сохранено {done} из {total} файлов",
+	Saved: "Сохранено",
+	"Saved as {name}": "Сохранено как {name}",
+	"Waiting for your connection…": "Ожидание подключения…",
+	"Finishing…": "Завершение…",
+	"Uploading…": "Загрузка…",
+	Waiting: "Ожидание",
+	"Try again: {name}": "Повторить попытку: {name}",
+	"Add more files": "Добавить больше файлов",
+	"Tell the assistant": "Сообщите ассистенту",
+	"{done} of {total} files saved to {place}": "{done} из {total} файлов сохранено в {place}",
+	"Upload a file to": "Загрузить файл в",
+	"Upload files to": "Загрузить файлы в",
+	"Tell the assistant you are done, or add more files.":
+		"Сообщите помощнику, что закончили, или добавьте больше файлов.",
+	"Tell the assistant you are done.": "Сообщите помощнику, что закончили.",
+	"This link works until {when}, or {minutes} minutes without activity.":
+		"Эта ссылка действительна до {when} или {minutes} минут бездействия.",
+	"Vault owner: {owner}": "Владелец хранилища: {owner}",
+	"Try all files again": "Повторить загрузку всех файлов",
+	"{count} files not added: already in the list with the same names and sizes.": {
+		one: "{count} файл не добавлен: уже есть в списке с такими же именами и размерами.",
+		few: "{count} файла не добавлены: уже есть в списке с такими же именами и размерами.",
+		many: "{count} файлов не добавлены: они уже есть в списке с такими же именами и размерами.",
+		other: "{count} файла не добавлены: уже есть в списке с такими же именами и размерами.",
+	},
+	"{count} files saved": {
+		one: "{count} файл сохранено",
+		few: "{count} файла сохранены",
+		many: "Сохранено {count} файлов",
+		other: "{count} файлов сохранено",
+	},
+	"{count} more files refused.": {
+		one: "Отказ в обработке ещё {count} файла.",
+		few: "Отказ в обработке ещё {count} файлов.",
+		many: "Отказ в обработке ещё {count} файлов.",
+		other: "{count} файлов отклонено.",
+	},
+	"{count} files saved to {place}": {
+		one: "Сохранено {count} файл в {place}",
+		few: "Сохранено {count} файла в {place}",
+		many: "Сохранено {count} файлов в {place}",
+		other: "{count} файлов сохранено в {place}",
 	},
 	"Open upload page": "Открыть страницу загрузки",
-	"Waiting for the assistant...": "Ожидание помощника...",
-	"Uploads cannot run inside this chat. Open the upload page instead.":
-		"Загрузка не может выполняться в этом чате. Откройте страницу загрузки.",
+	"Upload files to Engram": "Загрузить файлы в Engram",
+	"Still waiting for your upload link. If none comes, ask the assistant again.":
+		"Все еще жду ссылку для загрузки. Если ссылка не придет, попросите ассистента еще раз.",
+	"Waiting for your upload link...": "Ожидание ссылки для загрузки...",
+	"No upload box was made. Ask again.": "Окно загрузки не создано. Попробуйте ещё раз.",
+	"This upload link has expired. Ask for a new one.":
+		"Ссылка для загрузки истекла. Попросите новую.",
+	"Uploads can't run in this chat.": "Загрузка невозможна в этом чате.",
+	"Too many tries. Wait a minute and try again.":
+		"Слишком много попыток. Подождите минуту и попробуйте снова.",
+	"This upload link was already used. {count} files were saved.": {
+		one: "Эта ссылка для загрузки уже использовалась. Сохранено {count} файл.",
+		few: "Эта ссылка для загрузки уже использовалась. Сохранено {count} файла.",
+		many: "Эта ссылка для загрузки уже использовалась. Сохранено {count} файлов.",
+		other: "Эта ссылка для загрузки уже использовалась. Сохранено {count} файлов.",
+	},
 	"Click to rename": "Нажмите, чтобы переименовать",
 	"File details": "Информация о файле",
 	Size: "Размер",
@@ -1488,25 +1564,23 @@ export default {
 		many: "Загружено {count} файлов",
 		other: "Загружено {count} файлов",
 	},
-	"Uploading…": "Загрузка…",
 	"Waiting to retry": "Ожидание повторной попытки",
-	"{size} · {type}": "{size} · {type}",
-	unknown: "неизвестно",
 	"Upload attachments": "Загрузить вложения",
 	"No folders yet. Files go to the top of your vault.":
 		"Пока нет папок. Файлы отображаются вверху вашего хранилища.",
-	"Uploading {name}": "Загрузка {name}",
-	"{pct}%": "{pct}%",
+	"{size} · {type}": "{size} · {type}",
+	unknown: "неизвестно",
 	"Upload more": "Загрузить ещё",
 	Upload: "Загрузить",
 	"Upgrade to upload attachments": "Обновите подписку, чтобы загружать вложения",
 	"Free tier: text files only": "Бесплатный тариф: только текстовые файлы",
 	"This file is over your plan's size limit.": "Этот файл превышает лимит размера вашего плана.",
 	"Your storage is full.": "Ваше хранилище заполнено.",
-	"Upgrade required": "Требуется обновление подписки",
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"Эта ссылка не может принимать больше файлов. Попросите помощника предоставить новую ссылку.",
+	"This file can't be uploaded.": "Этот файл нельзя загрузить.",
 	"Executable files don't sync.": "Исполняемые файлы не синхронизируются.",
 	"Upload failed. Try again.": "Ошибка при отправке. Попробуйте еще раз.",
-	"{name}: {reason}": "{name}: {reason}",
 	"Files too large": "Файлы слишком большие",
 	"Not enough storage": "Недостаточно места",
 	"There isn't enough room left on your {plan} plan for this file.":

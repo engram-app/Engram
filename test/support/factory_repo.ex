@@ -25,7 +25,8 @@ defmodule Engram.FactoryRepo do
 
   def insert!(%Note{kind: "note", folder_ref_id: nil} = note, opts) do
     note = with_vault(note)
-    insert!(%{note | folder_ref_id: root!(note.vault_id)}, opts)
+    :ok = ensure_roots!([note.vault_id])
+    insert!(%{note | folder_ref_id: Rows.root_id(note.vault_id)}, opts)
   end
 
   def insert!(struct_or_changeset, opts) do
@@ -57,21 +58,32 @@ defmodule Engram.FactoryRepo do
   defp same_user?(%{id: id}, %{id: id}), do: id != nil
   defp same_user?(_, _), do: false
 
-  # The root row: the app's (`Rows.ensure_root/2`) for a user with a DEK, so
-  # a test mixing factory notes and app writes reads a real root name;
-  # else a placeholder one (factory users have no DEK).
-  defp root!(vault_id) do
-    user =
-      Repo.one!(
-        from(u in User, join: v in Vault, on: v.user_id == u.id, where: v.id == ^vault_id),
+  @doc """
+  The root row of each vault (kept where one exists): the app's
+  (`Rows.ensure_root/2`) for a user with a DEK, so a test mixing factory
+  notes and app writes reads a real root name; else a placeholder one
+  (factory users have no DEK), all of those in one statement.
+  """
+  def ensure_roots!(vault_ids) do
+    owners =
+      Repo.all(
+        from(u in User,
+          join: v in Vault,
+          on: v.user_id == u.id,
+          where: v.id in ^vault_ids,
+          select: {v.id, u}
+        ),
         skip_tenant_check: true
       )
 
-    if user.encrypted_dek do
-      {:ok, id} = Repo.with_tenant!(user.id, fn -> Rows.ensure_root(user, vault_id) end)
-      id
-    else
-      Engram.FolderRows.insert_placeholder_root!(vault_id)
-    end
+    {keyed, bare} = Enum.split_with(owners, fn {_, user} -> user.encrypted_dek end)
+
+    for {vault_id, user} <- keyed,
+        do: {:ok, _} = Repo.with_tenant!(user.id, fn -> Rows.ensure_root(user, vault_id) end)
+
+    if bare != [],
+      do: Engram.FolderRows.insert_placeholder_roots!(Enum.map(bare, &elem(&1, 0)))
+
+    :ok
   end
 end

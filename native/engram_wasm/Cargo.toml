@@ -2,7 +2,7 @@
 # with a plain extern "C" ABI and no JS glue. engram_core is a path
 # dependency, so the NIF and the web app always run the same source. The
 # built module is committed at frontend/src/wasm/engram_core.wasm by
-# engram_wasm/build.sh; the verify.yml `native` job rebuilds it and fails if
+# engram_wasm/build.sh; the verify.yml `native-cross` job rebuilds it and fails if
 # the committed bytes differ.
 [package]
 name = "engram_wasm"

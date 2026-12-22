@@ -5,17 +5,18 @@
 # core. The suite is split into SHARDS * PER_SHARD partitions; this shard runs
 # its PER_SHARD of them at once, each in its own BEAM and database
 # (config/runtime.exs appends MIX_TEST_PARTITION to the database name).
+# ci/bin/exunit-plan picks each partition's files, balanced by recorded time.
 #
 # Always the whole suite: `--stale` once let a Repo-crashing test reach main.
 # No --slowest: it implies --trace, which runs every test serially. Slow
 # modules come from Engram.Test.SlowModules instead.
 #
 # Usage: exunit-shard <shard 1..SHARDS>
-# Env: SHARDS PER_SHARD PARTITION_MEMORY DATABASE_URL, QDRANT_*
+# Env: SHARDS PER_SHARD PARTITION_MEMORY DATABASE_URL PG_CONTAINER, QDRANT_*
 set -euo pipefail
 
 shard="${1:?usage: exunit-shard <shard>}"
-: "${SHARDS:?}" "${PER_SHARD:?}" "${PARTITION_MEMORY:?}"
+: "${SHARDS:?}" "${PER_SHARD:?}" "${PARTITION_MEMORY:?}" "${DATABASE_URL:?}" "${PG_CONTAINER:?}"
 if [ "$shard" -lt 1 ] || [ "$shard" -gt "$SHARDS" ]; then
   echo "exunit-shard: shard $shard is outside 1..$SHARDS" >&2
   exit 2
@@ -26,15 +27,26 @@ first=$(((shard - 1) * PER_SHARD + 1))
 last=$((shard * PER_SHARD))
 echo "shard $shard/$SHARDS: partitions $first-$last of $total"
 
-for p in $(seq "$first" "$last"); do
-  MIX_TEST_PARTITION=$p mix do ecto.create + engram.prepare_database + ecto.migrate > "migrate-$p.log" 2>&1 ||
-    { cat "migrate-$p.log"; echo "::error::migrating partition $p failed"; exit 1; }
+MIX_TEST_PARTITION=$first mix do ecto.create + engram.prepare_database + ecto.migrate > migrate.log 2>&1 ||
+  { cat migrate.log; echo "::error::migrating partition $first failed"; exit 1; }
+# The others are copies. A copy lacks grants on the database itself; the `test`
+# alias runs prepare_database again in each.
+db=${DATABASE_URL##*/}
+for p in $(seq "$((first + 1))" "$last"); do
+  docker exec "$PG_CONTAINER" psql -qU engram -d postgres -v ON_ERROR_STOP=1 \
+    -c "CREATE DATABASE \"$db$p\" TEMPLATE \"$db$first\"" ||
+    { echo "::error::copying the migrated database to partition $p failed"; exit 1; }
 done
 
 declare -A pids
 for p in $(seq "$first" "$last"); do
-  MIXW_MEMORY="$PARTITION_MEMORY" MIX_TEST_PARTITION=$p \
-    mix test --warnings-as-errors --partitions "$total" > "partition-$p.log" 2>&1 &
+  # Its own statement, so a failed plan stops the shard: `mix test` with no
+  # files would run the whole suite.
+  list=$("${BASH_SOURCE[0]%/*}/exunit-plan" "$p" "$total")
+  mapfile -t files <<<"$list"
+  echo "partition $p: ${#files[@]} files"
+  EXUNIT_FILE_TIMES=1 MIXW_MEMORY="$PARTITION_MEMORY" MIX_TEST_PARTITION=$p \
+    mix test --warnings-as-errors "${files[@]}" > "partition-$p.log" 2>&1 &
   pids[$p]=$!
 done
 
