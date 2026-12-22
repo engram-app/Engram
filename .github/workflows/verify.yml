@@ -2762,6 +2762,7 @@ jobs:
       MIX_ENV: test
       SHARDS: "8"  # length of matrix.shard; ci_shards_test.sh pins it
       PER_SHARD: "3"
+      PG_CONTAINER: pg
       # Per-partition container cap (ci/bin/mix MIXW_MEMORY). A partition that
       # outgrows it fails alone, named in its log (#2876). Measured peak 1.8 GB
       # with 3 partitions; smaller partitions hold less.
@@ -4031,6 +4032,9 @@ jobs:
       - name: CI shards self-check
         # Every partition runs once per CPU, and each collector goes red with a shard.
         run: bash test/scripts/ci_shards_test.sh
+
+      - name: pre-push hook self-check
+        run: bash test/scripts/pre_push_hook_test.sh
 
       - name: main push e2e self-check
         # e2e skips after a merge, but not on nightly or the release gate.

@@ -134,10 +134,11 @@ cat > "$TMP/bin/mix" <<'SH'
 for f in "$@"; do case "$f" in *_test.exs) echo "$MIX_TEST_PARTITION $f" >> "$RAN" ;; esac; done
 [ "$MIX_TEST_PARTITION" != "${FAIL_PARTITION:-}" ]
 SH
-chmod +x "$TMP/bin/mix"
+printf '#!/bin/sh\necho "$*" >> "$RAN.db"\n' > "$TMP/bin/docker"
+chmod +x "$TMP/bin/mix" "$TMP/bin/docker"
 shard() { # <shard>
   (cd "$TMP" && PATH="$TMP/bin:$PATH" RAN="$TMP/ran" SHARDS=5 PER_SHARD=3 PARTITION_MEMORY=2g \
-    GITHUB_STEP_SUMMARY=/dev/null "$ROOT/ci/bin/exunit-shard" "$1" > /dev/null 2>&1)
+    DATABASE_URL=postgresql://h/engram_test PG_CONTAINER=pg GITHUB_STEP_SUMMARY=/dev/null "$ROOT/ci/bin/exunit-shard" "$1" > /dev/null 2>&1)
 }
 fail() { echo "FAIL: $1"; exit 1; }
 
@@ -147,6 +148,9 @@ for s in 1 2 3 4 5; do shard "$s" || fail "shard $s exits 0 when its partitions 
   fail "shards 1-5 together run every test file exactly once"
 [ "$(cut -d' ' -f1 "$TMP/ran" | sort -un | wc -l)" = 15 ] || fail "all 15 partitions run"
 echo "ok: shards 1-5 run every test file exactly once"
+[ "$(grep -c 'CREATE DATABASE' "$TMP/ran.db")" = 10 ] && grep -q '"engram_test6" TEMPLATE "engram_test4"' "$TMP/ran.db" ||
+  fail "each shard copies its first partition's database to its other two"
+echo "ok: a shard migrates once and copies"
 
 "$ROOT/ci/bin/exunit-plan" --summary 24 | awk '{ n = $4; if (min == "" || n < min) min = n; if (n > max) max = n } END { exit !(min > 0 && max <= 2 * min) }' ||
   fail "the real timings parse, and no partition gets over twice the files of another"
