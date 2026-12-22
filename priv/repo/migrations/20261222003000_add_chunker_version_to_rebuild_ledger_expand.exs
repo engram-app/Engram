@@ -23,13 +23,13 @@ defmodule Engram.Repo.Migrations.AddChunkerVersionToRebuildLedgerExpand do
 
   def up do
     LockTimeoutRetry.with_lock_timeout(repo(), [
-      "ALTER TABLE rebuild_ledger ADD COLUMN IF NOT EXISTS chunker_version integer"
+      "ALTER TABLE rebuild_ledger ADD COLUMN IF NOT EXISTS chunker_version bigint"
     ])
   end
 
   def down do
     alter table(:rebuild_ledger) do
-      remove_if_exists :chunker_version, :integer
+      remove_if_exists :chunker_version, :bigint
     end
   end
 end
