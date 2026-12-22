@@ -109,7 +109,7 @@ an e2e suite that waited for lint finished last.
   `ci/bin/exunit-plan --refresh <logs>`. `unit-tests` is the required check: it
   collects the shards and `db-gates` (OpenAPI drift, splinter, squawk,
   rollback, the self-host vector-store pin).
-- **GitHub-hosted**: `fingerprint`, the e2e collectors, the marker recorders, `exunit`, `db-gates`, `lint`, `frontend-shard`, `frontend-lint`, and the
+- **GitHub-hosted**: `fingerprint`, the e2e collectors, the marker recorders, `exunit`, `db-gates`, `lint`, `frontend-shard`, `frontend-lint`, the release image build, `kwsearch-arm64-main`, and the
   small `unit-tests`, `version-check`, `e2e-lint`, `static-checks`, `ci`. Free while
   this repo is public; if it goes private these minutes are billed. The Elixir ones share
   `.github/actions/hosted-mix` (GitHub cache, not the LAN one) and do not wait

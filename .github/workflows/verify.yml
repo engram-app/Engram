@@ -2874,6 +2874,11 @@ jobs:
             ~/.cache/engram-kwsearch-arm64-target
           key: kwsearch-arm64-${{ hashFiles('native/Cargo.lock', 'native/rust-toolchain.toml', 'ci/bin/kwsearch-arm64') }}
 
+      # As .github/actions/native-arm64: cargo compares mtimes, so a cache an
+      # overlapping older run saved must never pass for this commit's binary.
+      - name: Make the sources newer than the restored builds
+        run: git ls-files -z native | xargs -0 touch
+
       - name: Build
         run: ci/bin/kwsearch-arm64 "$RUNNER_TEMP/kwsearch-arm64"
 
@@ -5953,7 +5958,8 @@ jobs:
   #                        would delay every staging and prod publish.
   # mirror-image-to-ecr joins the two digests into one index.
   #
-  # The buildx layer cache is the GHCR tag `buildcache-arm64`. Only main writes
+  # The buildx layer cache is the GHCR tag `buildcache-arm64` (the amd64 half
+  # has its own, `buildcache-amd64`). Only main writes
   # it; PRs read it.
   image-arm64:
     needs: fingerprint
