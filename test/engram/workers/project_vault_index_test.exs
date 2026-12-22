@@ -1070,7 +1070,8 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
       assert release_jobs() == [], "a repeat inside the window must not enqueue a release"
       assert_receive {:projection, %{released: 0, release_skipped: 3}, _}, 2_000
 
-      Process.sleep(Engram.Cache.Registry.fetch!(:released_index_claims).ttl + 50)
+      # The window passes (the entries expire).
+      for id <- ids, do: Engram.Cache.evict_local(:released_index_claims, {ctx.vault.id, id})
 
       assert :ok = run(ctx)
       assert [job] = release_jobs()

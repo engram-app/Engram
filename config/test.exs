@@ -14,6 +14,10 @@ config :engram, Engram.Native, features: ["test-hooks"]
 # The RateLimitTest validates the 10-req limit explicitly, with per-test resets.
 config :engram, :rate_limit_override, 10_000
 
+# bcrypt's cheapest cost. At the default (12) one hash takes ~290 ms on CI, in
+# the setup of every password test. Only here: bcrypt_test_cost_test.exs.
+config :bcrypt_elixir, log_rounds: 4
+
 # The S3 name reads run as in prod, where the `note_name` ledger is done
 # (`Engram.Notes.Location.on?/0`). A test of the fallback puts a per-process
 # `ServiceConfig.put_override(:name_reads_ledger, :read)`: the ledger row,

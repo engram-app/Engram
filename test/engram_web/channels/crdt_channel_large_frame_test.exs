@@ -20,7 +20,7 @@ defmodule EngramWeb.CrdtChannelLargeFrameTest do
 
   setup do
     EngramWeb.RateLimiter.reset_buckets!()
-    on_exit(fn -> EngramWeb.RateLimiter.reset_buckets!() end)
+    on_exit(fn -> EngramWeb.RateLimiter.clear_buckets!() end)
 
     {:ok, user} = Crypto.ensure_user_dek(insert(:user))
     {:ok, vault, _} = Vaults.register_vault(user, "LargeFrame", Ecto.UUID.generate())
