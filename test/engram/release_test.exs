@@ -596,7 +596,9 @@ defmodule Engram.ReleaseTest do
   describe "do_prepare_database/1 app role CREATE on public (#3097)" do
     defmodule FailingCheckRepo do
       def query!(sql, params), do: Engram.Repo.query!(sql, params)
-      def query(_sql, _params), do: {:error, %RuntimeError{message: "check blew up"}}
+
+      def query("DO " <> _ = sql, params), do: Engram.Repo.query(sql, params)
+      def query(_check, _params), do: {:error, %RuntimeError{message: "check blew up"}}
     end
 
     setup do
@@ -653,6 +655,27 @@ defmodule Engram.ReleaseTest do
       Repo.query!("ALTER SCHEMA public OWNER TO engram_app")
 
       assert boot_log() =~ "engram_app can still create objects (schema ownership)"
+    end
+
+    # A REVOKE without CASCADE errors while engram_app has granted the right on.
+    test "a failed revoke does not stop boot, and reports what is left" do
+      Repo.query!("CREATE ROLE release_test_dependent")
+      Repo.query!("GRANT CREATE ON SCHEMA public TO engram_app WITH GRANT OPTION")
+
+      Repo.transaction(fn ->
+        Repo.query!("SET LOCAL ROLE engram_app")
+        Repo.query!("GRANT CREATE ON SCHEMA public TO release_test_dependent")
+        Repo.query!("RESET ROLE")
+      end)
+
+      grant_database_create("engram_app")
+
+      log = boot_log()
+
+      assert log =~ "could not revoke a create right from engram_app"
+      assert log =~ "engram_app can still create objects (schema CREATE)"
+      # The other revoke still went through.
+      refute database_create?("engram_app")
     end
 
     test "a failed check warns and does not stop boot" do

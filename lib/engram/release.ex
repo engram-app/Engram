@@ -181,12 +181,23 @@ defmodule Engram.Release do
   # PG15 still grants. Temp tables are unaffected (pg_temp). Skipped when the
   # connecting role IS engram_app (a single-login install that owns its own
   # schema). A role with no right to revoke gets only a Postgres warning, which
-  # nothing logs, so `revoke_app_schema_create/1` checks the outcome.
+  # nothing logs, so `revoke_app_schema_create/1` checks the outcome. A revoke
+  # that errors (engram_app granted the right onward) must not stop boot either:
+  # one statement each, so a failed one does not undo the other.
   @revoke_app_schema_create_sql """
   DO $$
   BEGIN
     IF current_user <> 'engram_app' THEN
       REVOKE CREATE ON SCHEMA public FROM engram_app, PUBLIC;
+    END IF;
+  END
+  $$;
+  """
+
+  @revoke_app_database_create_sql """
+  DO $$
+  BEGIN
+    IF current_user <> 'engram_app' THEN
       EXECUTE format('REVOKE CREATE ON DATABASE %I FROM engram_app', current_database());
     END IF;
   END
@@ -761,12 +772,19 @@ defmodule Engram.Release do
     :ok
   end
 
-  # Revokes, then checks: an error line (it pages) names what is left. The check
-  # never fails boot, since the app itself works the same with the extra right.
+  # Revokes, then checks: an error line (it pages) names what is left. Neither
+  # step fails boot, since the app itself works the same with the extra right.
   # Public only so it can be tested as another role; not an API.
   @doc false
   def revoke_app_schema_create(repo) do
-    repo.query!(@revoke_app_schema_create_sql, [])
+    Enum.each([@revoke_app_schema_create_sql, @revoke_app_database_create_sql], fn sql ->
+      with {:error, error} <- repo.query(sql, []) do
+        Logger.error(
+          "could not revoke a create right from engram_app: #{Exception.message(error)}",
+          Metadata.with_category(:error, :boot, [])
+        )
+      end
+    end)
 
     case repo.query(@app_create_left_sql, []) do
       {:ok, %{rows: [[[_ | _] = left]]}} ->
