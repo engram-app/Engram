@@ -479,6 +479,32 @@ defmodule Engram.Notes.CanvasShapeTest do
       end
     end
 
+    # A device can save its blank-looking canvas with top-level keys and no
+    # card. The doc then projects those keys, not the blank canvas.
+    test "a save of top-level keys only keeps it", %{user: u, vault: v, id: id} do
+      history_off!()
+
+      for on? <- [false, true] do
+        Application.put_env(:engram, :history_recording, on?)
+        doc = room_doc(u, id)
+        :ok = CanvasCodec.seed_into(doc, ~s({"metadata":{"version":"1.0"},"nodes":[],"edges":[]}))
+        :ok = CrdtCheckpoint.checkpoint(u.id, v.id, id, doc)
+        assert stored_nodes(u, id) == ["n1", "n2"]
+      end
+    end
+
+    test "top-level keys still save on a canvas with no board", %{user: u, vault: v} do
+      history_off!()
+      board = &~s({"metadata":{"version":"#{&1}"},"nodes":[],"edges":[]})
+      note = write(u, v, "B/empty.canvas", board.("1.0"))
+      doc = room_doc(u, note.id)
+      :ok = CanvasCodec.seed_into(doc, board.("2.0"))
+      :ok = CrdtCheckpoint.checkpoint(u.id, v.id, note.id, doc)
+
+      assert get!(u, v, "B/empty.canvas").content =~ "2.0"
+      assert stored_nodes(u, note.id) == []
+    end
+
     test "the canvas repair sweep puts it in the doc", %{user: u, vault: v, id: id} do
       ServiceConfig.put_override(:canvas_shape_heal, true)
 

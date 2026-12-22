@@ -24,6 +24,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
 
   alias Engram.Notes.{
     BodyDrift,
+    CanvasCodec,
     CrdtBloat,
     CrdtBridge,
     CrdtDeliver,
@@ -651,8 +652,8 @@ defmodule Engram.Notes.CrdtCheckpoint do
   # at the last checkpoint, or `CanvasHeal` seeded the board and the user
   # emptied it then (`CrdtBridge.seeded?/1`). The stored body is read only
   # when the union doc and the row's state are both blank and the row's hash
-  # is not the blank board's (a DEK rotation leaves the hash on the old key, so the hash alone
-  # cannot decide).
+  # is not the blank board's (a DEK rotation leaves the hash on the old key, so the hash
+  # alone cannot decide).
   defp ensure_board_kept(%Note{} = note, doc, text, user) do
     with true <- CrdtBridge.shape(note.path) == :canvas and CrdtBridge.blank?(doc, note.path),
          {:ok, key} <- Crypto.dek_content_hash_key(user),
@@ -663,11 +664,33 @@ defmodule Engram.Notes.CrdtCheckpoint do
          false <- CrdtBridge.seeded?(doc),
          {:ok, %Note{content: stored}} <-
            note |> with_stored_body() |> Crypto.decrypt_note_body_stored(user),
-         :canvas_blank_with_body <- BodyDrift.classify(text, stored || "", :canvas) do
+         true <- board_lost?(text, stored || "") do
       {:skip, :board_only_in_body}
     else
       {:error, _} = err -> err
       _ -> :ok
+    end
+  end
+
+  # Whether storing `text`, a board with no card or edge, would drop the one
+  # `stored` holds. A doc can hold top-level keys and no board (a device saved
+  # its blank-looking canvas with a `metadata` key): that text is not the blank
+  # canvas, so `BodyDrift` calls it `:unexplained`, and the stored board decides.
+  defp board_lost?(text, stored) do
+    case BodyDrift.classify(text, stored, :canvas) do
+      :canvas_blank_with_body -> true
+      :unexplained -> holds_board?(stored)
+      _ -> false
+    end
+  end
+
+  # Text that is not a canvas counts: a write of it keeps its bytes only there
+  # (`Notes.doc_text/3`).
+  defp holds_board?(stored) do
+    case CanvasCodec.parse(stored) do
+      {:ok, %{nodes: [], edges: []}} -> false
+      {:ok, _} -> true
+      :error -> String.trim(stored) != ""
     end
   end
 
