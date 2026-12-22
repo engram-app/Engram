@@ -1654,4 +1654,50 @@ mod tests {
         let docs: u64 = a.index.all().map(|s| s.live_docs()).sum();
         assert_eq!(docs, rows.len() as u64);
     }
+
+    // The same stop landing halfway: held here at shard `CUT` by its lock.
+    // No shard's cursor may be ahead of its docs, and the resume point stays
+    // put, so the next start applies the rest without a new epoch.
+    #[test]
+    fn a_round_stopped_halfway_is_finished_by_the_next_start() {
+        const CUT: usize = 4;
+        let gens = [1, 2];
+        let dir = crate::shard_tests::tmp();
+        let (a, r) = app_gens(dir.path(), &gens);
+        for g in gens {
+            assert!(a.index.finish_rebuild(g, &a.index.epoch(g).id).unwrap());
+        }
+        let epochs = gens.map(|g| a.index.epoch(g));
+        let before = a.index.resume();
+        let rows = txn_every_shard(4, &gens);
+        let last = rows.last().map(|r| (r.xid, r.seq)).unwrap();
+        let cfg = feed_cfg();
+        let finished = std::thread::scope(|s| {
+            let cut = a.index.gens[&1].shards[CUT].state.lock().unwrap();
+            let round =
+                s.spawn(|| crate::feed::apply_round(&a.index, &cfg, &a.stats, &rows, last, 0, 0));
+            while a.stats.commits.load(Relaxed) < CUT as u64 && !round.is_finished() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            cfg.stop.set();
+            drop(cut);
+            round.join().unwrap()
+        });
+        assert!(!finished);
+        // The held shard may still commit; no later one starts.
+        let commits = a.stats.commits.load(Relaxed);
+        assert!((CUT as u64..=CUT as u64 + 1).contains(&commits));
+        drop((a, r));
+
+        let (a, _r) = app_gens(dir.path(), &gens);
+        assert_eq!(a.index.resume(), before);
+        for s in a.index.all() {
+            assert_eq!(s.live_docs(), u64::from(s.cursor() == last));
+        }
+        let kept: u64 = a.index.all().map(|s| s.live_docs()).sum();
+        assert_eq!(kept, commits);
+        round(&a, &after_resume(&a, &rows), true);
+        assert!(a.index.all().all(|s| s.live_docs() == 1));
+        assert_eq!(gens.map(|g| a.index.epoch(g)), epochs);
+    }
 }
