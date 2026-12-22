@@ -92,6 +92,7 @@ defmodule Engram.Notes.BodyDriftTest do
           {"after a multi-line value", "a: |\n  x\n# c\n"},
           {"with no text", "a: 1 #\n"},
           {"beside a value with a #", "a: 'x#y' # c\n"},
+          {"beside an escape spelled in the value", ~S(a: "\\\x7823" # c) <> "\n"},
           {"beside an escaped #", ~S(a: "x\x23y" # c) <> "\n"},
           {"beside a repeated value with a #", "a: 'x#y'\na: 'x#y' # c\n"}
         ] do
@@ -117,16 +118,54 @@ defmodule Engram.Notes.BodyDriftTest do
       end
     end
 
-    test "an alias is not proven equal" do
-      assert fm_class("a: &x 1\nb: *x\n") == :frontmatter_lost_other_text
+    for {name, block} <- [
+          {"an alias", "a: &x 1\nb: *x\n"},
+          {"an unused anchor", "a: &keep x\n"},
+          {"an anchor on a value like one", "a: &keep '&x'\n"},
+          {"a tag", "a: !!str x\n"}
+        ] do
+      test "#{name} is not proven equal" do
+        assert fm_class(unquote(block)) == :frontmatter_lost_other_text
+      end
+    end
+
+    # For a version, a postcode or an id the characters are the value.
+    for {name, block} <- [
+          {"a trailing zero", "v: 1.10\n"},
+          {"a leading zero", "zip: 01234\n"},
+          {"a plus sign", "a: +5\n"},
+          {"more digits than a float holds", "a: 3.14159265358979323846\n"},
+          {"hex", "a: 0x1F\n"},
+          {"octal", "a: 0o17\n"},
+          {"1e3", "a: 1e3\n"},
+          {"no digit before the point", "a: .5\n"},
+          {"in a flow list", "a: [1.10, 2]\n"},
+          {"in a block list", "a:\n  - 2\n  - 007\n"},
+          {"in a nested map", "a:\n  b: 1.10\n"},
+          {"beside a number we spell as is", "a: 1.1\nb: 1.10\n"},
+          {"in a repeat of the same value", "a: 1.1\na: 1.10\n"}
+        ] do
+      test "a number's own spelling: #{name}" do
+        assert fm_class(unquote(block)) == :frontmatter_lost_number_text
+      end
+    end
+
+    # Text to the parser, so the emit keeps every character: nothing to lose.
+    for value <- ~w(1_000 2024-01-05 2024-1-5 12:30 1:30 12:30:45 2024-01-05T10:00:00Z
+                    2024-01-05T10:00:00.50+02:00) ++ ["2024-01-05 10:00:00"] do
+      test "#{value} is emitted as written, and another quoting is format only" do
+        {:ok, order, values, []} = Frontmatter.parse("a: #{unquote(value)}\n")
+        assert Frontmatter.emit(order, values) == "a: #{unquote(value)}\n"
+        assert fm_class(~s(a: "#{unquote(value)}"\n)) == :frontmatter_format_only
+      end
     end
 
     for {name, block} <- [
           {"null", "a: null\n"},
           {"~", "a: ~\n"},
-          {"a trailing zero", "a: 1.50\n"},
           {"True", "a: True\n"},
-          {"a plus sign", "a: +5\n"},
+          {"FALSE", "a: FALSE\n"},
+          {"a number list in flow style", "a: [1, 2.5]\n"},
           {"an escaped quote", ~S(a: "x \"y\" z") <> "\n"},
           {"folded text", "a: >\n  x\n  y\n"},
           {"a flow map as the whole block", "{a: 1, b: 2}\n"},
@@ -277,6 +316,7 @@ defmodule Engram.Notes.BodyDriftTest do
                :canvas_blank,
                :frontmatter_lost_comment,
                :frontmatter_lost_repeated_key,
+               :frontmatter_lost_number_text,
                :frontmatter_lost_other_text,
                :canvas_blank_with_body
              ]

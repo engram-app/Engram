@@ -45,7 +45,7 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   `engram_prom_ex_notes_body_audit_*`. A run that died has `started`, no
   ending, and `body_audit_completed` 0 (or no series). It passed when it
   completed with `unexplained`, `tail_unexplained`, `canvas_blank_with_body`,
-  the three `frontmatter_lost_*`, `errors` (unreadable) and
+  the four `frontmatter_lost_*`, `errors` (unreadable) and
   `null_state_with_content` 0 and `scanned` matching `live`. Each of those
   gates logs its first notes as `body drift audit mismatch`, HMAC'd.
 
@@ -77,7 +77,8 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   def measurements,
     do: ~w(live scanned compared matched mismatched unexplained tail tail_unexplained tail_only
          not_projectable empty canvas_blank_with_body frontmatter_lost_comment
-         frontmatter_lost_repeated_key frontmatter_lost_other_text null_state_with_content errors
+         frontmatter_lost_repeated_key frontmatter_lost_number_text
+         frontmatter_lost_other_text null_state_with_content errors
          completed started_at_unix)a
 
   @impl Oban.Worker

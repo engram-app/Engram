@@ -18,10 +18,11 @@ defmodule Engram.Notes.BodyDrift do
       flow list (`tags: [a, b]`) where the CRDT emits a block list. The
       CRDT, and every client that reads it, already shows the derived form.
     * `:frontmatter_lost_comment`, `:frontmatter_lost_repeated_key`,
-      `:frontmatter_lost_other_text` (markdown): the same parsed frontmatter,
-      but the stored YAML holds text parsing drops
-      (`Frontmatter.dropped_text/1`): a comment, another value of a repeated
-      key, or something the check cannot read. Only `content_ct` has it.
+      `:frontmatter_lost_number_text`, `:frontmatter_lost_other_text`
+      (markdown): the same parsed frontmatter, but the stored YAML holds text
+      the derived one lacks (`Frontmatter.dropped_text/2`): a comment, another
+      value of a repeated key, a number's own spelling (`1.10`, `01234`), or
+      something the check cannot read. Only `content_ct` has it.
     * `:canvas_blank` (canvas): the doc has no board and the stored body is
       an empty board too (`{}`, `{"nodes":[],"edges":[]}`, or ""), only
       written differently.
@@ -42,6 +43,7 @@ defmodule Engram.Notes.BodyDrift do
           | :frontmatter_format_only
           | :frontmatter_lost_comment
           | :frontmatter_lost_repeated_key
+          | :frontmatter_lost_number_text
           | :frontmatter_lost_other_text
           | :canvas_blank
           | :canvas_blank_with_body
@@ -50,6 +52,7 @@ defmodule Engram.Notes.BodyDrift do
   @only_stored [
     :frontmatter_lost_comment,
     :frontmatter_lost_repeated_key,
+    :frontmatter_lost_number_text,
     :frontmatter_lost_other_text,
     :canvas_blank_with_body
   ]
@@ -105,10 +108,11 @@ defmodule Engram.Notes.BodyDrift do
          {s_block, ^d_body} when is_binary(s_block) <- Frontmatter.split(stored),
          {:ok, parsed} <- parsed(d_block),
          {:ok, ^parsed} <- parsed(s_block) do
-      case Frontmatter.dropped_text(s_block) do
+      case Frontmatter.dropped_text(s_block, d_block) do
         nil -> :frontmatter_format_only
         :comment -> :frontmatter_lost_comment
         :repeated_key -> :frontmatter_lost_repeated_key
+        :number_text -> :frontmatter_lost_number_text
         :other_text -> :frontmatter_lost_other_text
       end
     else

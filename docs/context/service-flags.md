@@ -50,18 +50,22 @@ flip PR.
 - Pass, all of: completed; `unexplained`, `tail_unexplained`,
   `canvas_blank_with_body` (the board is only in the stored body),
   `frontmatter_lost_comment`, `frontmatter_lost_repeated_key`,
-  `frontmatter_lost_other_text` (below), `errors`
+  `frontmatter_lost_number_text`, `frontmatter_lost_other_text` (below), `errors`
   and `null_state_with_content` 0; `scanned` equal to `live` but for the notes
   created or trashed during the run, and neither 0. (`unreadable` and
   `null_state` in the log line; `error_reasons` says why, `classes` counts the
   explained mismatches.) Up to 20 notes per failing gate log
   `body drift audit mismatch` with `note_hmac` and the gate as `reason`.
-- The parsed frontmatter is equal in all three `frontmatter_lost_*`, but the
+- The parsed frontmatter is equal in all four `frontmatter_lost_*`, but the
   stored YAML holds text the CRDT does not. `comment`: a `#` comment.
   `repeated_key`: a key, at any depth, repeated with another value (the first
-  one won). `other_text`: the check could not read it (an alias, or frontmatter
-  over 32 KB), so loss is possible, not proven. Another spelling of the same
-  value (`null`, `1.50`, quotes, spacing) is `frontmatter_format_only`, no gate.
+  one won). `number_text`: a number written with other characters than ours,
+  which for a version, a postcode or an id is the value (`1.10` became `1.1`,
+  `01234` became `1234`). `other_text`: an anchor, an alias or a tag, or a block
+  the check cannot read (over 32 KB), so loss is possible, not proven. Quotes,
+  spacing, list style and the spelling of null, true and false are
+  `frontmatter_format_only`, no gate. Dates and times are text to our parser,
+  so theirs never changes.
 - A `done` line without the `frontmatter_lost_*` counts is NOT a pass: an older
   build wrote it.
 - Deploying a build with newer gates while the flag is on drops the older

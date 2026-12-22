@@ -75,6 +75,9 @@ defmodule Engram.Notes.Frontmatter do
   # says why.
   @yaml_max_bytes 32 * 1024
 
+  # An anchor or a tag, where one can start.
+  @node_mark ~r/(?<![^\s,\[\]{}:"'])[&!][^\s,\[\]{}]/
+
   # YamlElixir's own options, called directly because its maps have lost the
   # key order. `detailed_constr` keeps each key's node, so its place too.
   @yamerl_options [
@@ -121,19 +124,22 @@ defmodule Engram.Notes.Frontmatter do
   end
 
   defp read_pairs(pairs, block) do
-    # Codepoints by line and column: each key is looked up in O(its length).
-    # Walking its line instead took 18 s on a 30 KB one-line `{1: a, 2: a}`.
-    lines =
-      block
-      |> String.split(["\r\n", "\n", "\r"])
-      |> Enum.map(&(&1 |> String.codepoints() |> List.to_tuple()))
-      |> List.to_tuple()
+    lines = source_lines(block)
 
     # Not one odd key: its name would hold a value, and names are stored in
     # the plaintext `parse_reason`.
     if joined_key?(pairs, lines),
       do: :error,
       else: read_keys(pairs, lines)
+  end
+
+  # Codepoints by line and column: each key is looked up in O(its length).
+  # Walking its line instead took 18 s on a 30 KB one-line `{1: a, 2: a}`.
+  defp source_lines(block) do
+    block
+    |> String.split(["\r\n", "\n", "\r"])
+    |> Enum.map(&(&1 |> String.codepoints() |> List.to_tuple()))
+    |> List.to_tuple()
   end
 
   defp read_keys(pairs, lines) do
@@ -170,19 +176,21 @@ defmodule Engram.Notes.Frontmatter do
 
   defp key_name({type, _, _, at, value}, lines)
        when type in [:yamerl_int, :yamerl_float, :yamerl_bool] do
-    source = source_word(elem(lines, at[:line] - 1), at[:column] - 1)
+    source = source_word(lines, at, [":", " ", "\t", ",", "}"])
     if source =~ ~r/\A[\w.+-]+\z/, do: source, else: to_string(value)
   end
 
   defp key_name(_key, _lines), do: nil
 
-  # The source from `from` up to what can end a plain number or boolean.
-  defp source_word(line, from) do
-    from
+  # The source at `at` up to what can end it.
+  defp source_word(lines, at, ends) do
+    line = elem(lines, at[:line] - 1)
+
+    (at[:column] - 1)
     |> Stream.iterate(&(&1 + 1))
     |> Stream.take_while(&(&1 < tuple_size(line)))
     |> Stream.map(&elem(line, &1))
-    |> Enum.take_while(&(&1 not in [":", " ", "\t", ",", "}"]))
+    |> Enum.take_while(&(&1 not in ends))
     |> Enum.join()
   end
 
@@ -253,42 +261,57 @@ defmodule Engram.Notes.Frontmatter do
   end
 
   @doc """
-  What `parse/1` drops from a block it reads, or nil when only the spelling
-  (quotes, spacing, list style, `null`, `1.50`) can differ from our own emit:
+  What saving a block as `emitted`, our own emit of its parsed values, drops
+  from it. Nil when they differ only in quotes, spacing, list style or the
+  spelling of null, true and false:
 
     * `:comment`,
     * `:repeated_key`: a key, at any depth, repeated with another value (the
       first one wins; a repeat of the same value loses nothing),
-    * `:other_text`: not readable here (an alias, not one map, over the size
-      yamerl gets), so not proven.
+    * `:number_text`: a number emitted with other characters. For a version,
+      a postcode or an id (`1.10`, `01234`) those are the value,
+    * `:other_text`: an anchor, an alias, a tag, or a block not readable here
+      (not one map, or over the size yamerl gets), so not proven.
 
   Always yamerl, so for a check of a few notes, not for a read or a save.
   """
-  @spec dropped_text(String.t()) :: nil | :comment | :repeated_key | :other_text
-  def dropped_text(block) when byte_size(block) > @yaml_max_bytes, do: :other_text
+  @spec dropped_text(String.t(), String.t()) ::
+          nil | :comment | :repeated_key | :number_text | :other_text
+  def dropped_text(block, emitted) do
+    with {:ok, pairs} <- raw_pairs(block) do
+      cond do
+        more_marks?(block, pairs, ~r/#/, ~r/#|\\(?:x|u00|U000000)23/) -> :comment
+        lossy_repeat?(pairs) -> :repeated_key
+        number_respelled?(block, pairs, emitted) -> :number_text
+        more_marks?(block, pairs, @node_mark, @node_mark) -> :other_text
+        true -> nil
+      end
+    else
+      :error -> :other_text
+    end
+  end
 
-  def dropped_text(block) do
+  # The block's top-level yamerl pairs. Not a block with an alias: it repeats
+  # its anchor's text in the parsed map but not in the block.
+  defp raw_pairs(block) when byte_size(block) > @yaml_max_bytes, do: :error
+
+  defp raw_pairs(block) do
     case not alias?(block) and yaml_documents(block) do
-      [] -> dropped_text(block, [])
-      [{:yamerl_doc, {:yamerl_null, _, _, _}}] -> dropped_text(block, [])
-      [{:yamerl_doc, {:yamerl_map, _, _, _, pairs}}] -> dropped_text(block, pairs)
-      _ -> :other_text
+      [] -> {:ok, []}
+      [{:yamerl_doc, {:yamerl_null, _, _, _}}] -> {:ok, []}
+      [{:yamerl_doc, {:yamerl_map, _, _, _, pairs}}] -> {:ok, pairs}
+      _ -> :error
     end
   end
 
-  # yamerl does not report comments: a `#` no key or value holds is one.
-  defp dropped_text(block, pairs) do
-    cond do
-      hashes(block) > pairs |> texts() |> Enum.map(&hashes/1) |> Enum.sum() -> :comment
-      lossy_repeat?(pairs) -> :repeated_key
-      true -> nil
-    end
+  # yamerl reports no comment, anchor or tag: a mark in the block that no key
+  # or value holds is one. An escaped `#` in the block counts too, so a value
+  # holding it cannot hide a comment.
+  defp more_marks?(block, pairs, in_text, in_block) do
+    count = fn text, regex -> regex |> Regex.scan(text) |> length() end
+    count.(block, in_block) > pairs |> texts() |> Enum.map(&count.(&1, in_text)) |> Enum.sum()
   end
 
-  # An escaped `#` is one too: a value holding it must not hide a comment.
-  defp hashes(text), do: ~r/#|\\(?:x|u00|U000000)23/ |> Regex.scan(text) |> length()
-
-  # An alias repeats its anchor's text in the parsed map but not in the block.
   defp alias?(block) do
     names = fn regex -> regex |> Regex.scan(block, capture: :all_but_first) |> MapSet.new() end
 
@@ -297,6 +320,43 @@ defmodule Engram.Notes.Frontmatter do
         names.(~r/(?<![^\s,\[\]{}:])&([^\s,\[\]{}]++)/),
         names.(~r/\*([^\s,\[\]{}]+)/)
       )
+  end
+
+  # Our emit spells a value one way, so a number spelled as some number in it
+  # is spelled as its own.
+  defp number_respelled?(block, pairs, emitted) do
+    case odd_numbers(block, pairs) do
+      [] ->
+        false
+
+      odd ->
+        kept = with {:ok, pairs} <- raw_pairs(emitted), do: odd_numbers(emitted, pairs)
+        kept == :error or Enum.any?(odd, &(&1 not in kept))
+    end
+  end
+
+  # The source of each number not written as a plain integer. A top-level
+  # number key keeps its spelling (`key_name/2`); a nested one is saved as text.
+  defp odd_numbers(block, pairs) do
+    lines = source_lines(block)
+    Enum.flat_map(pairs, fn {_key, value} -> odd_numbers_in(value, lines) end)
+  end
+
+  defp odd_numbers_in({:yamerl_map, _, _, _, pairs}, lines),
+    do:
+      Enum.flat_map(pairs, fn {k, v} -> odd_numbers_in(k, lines) ++ odd_numbers_in(v, lines) end)
+
+  defp odd_numbers_in({:yamerl_seq, _, _, _, items, _count}, lines),
+    do: Enum.flat_map(items, &odd_numbers_in(&1, lines))
+
+  defp odd_numbers_in({:yamerl_null, _, _, _}, _lines), do: []
+  defp odd_numbers_in({type, _, _, _, _}, _lines) when type in [:yamerl_str, :yamerl_bool], do: []
+
+  # A number. (yamerl reads a date or a time as a string, so its text stays;
+  # a type that did not would land here, and be gated too.)
+  defp odd_numbers_in(node, lines) do
+    source = source_word(lines, elem(node, 3), [" ", "\t", ",", "]", "}"])
+    if source == inspect(term(node)), do: [], else: [source]
   end
 
   # Every key and scalar as text, repeats included.

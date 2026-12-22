@@ -32,9 +32,10 @@ defmodule Engram.Notes.BodyDriftAudit do
       `content_ct`. Explained, but dropping `content_ct` would lose the
       board, so it must be 0 too.
     * `frontmatter_lost_comment`, `frontmatter_lost_repeated_key`,
-      `frontmatter_lost_other_text`: notes, tail or not, whose YAML comment,
-      other value of a repeated key, or text the check cannot read is only in
-      `content_ct`. Each must be 0 too.
+      `frontmatter_lost_number_text`, `frontmatter_lost_other_text`: notes,
+      tail or not, whose YAML comment, other value of a repeated key, number
+      as written, or text the check cannot read is only in `content_ct`. Each
+      must be 0 too.
     * `tail_only`: no state, tail rows and no stored body (genesis inserts,
       #1339): nothing to compare until a checkpoint, and nothing to lose.
     * `null_state_with_content`: live projectable notes with no state and a
@@ -192,6 +193,7 @@ defmodule Engram.Notes.BodyDriftAudit do
       canvas_blank_with_body: 0,
       frontmatter_lost_comment: 0,
       frontmatter_lost_repeated_key: 0,
+      frontmatter_lost_number_text: 0,
       frontmatter_lost_other_text: 0,
       errors: %{},
       decode: %{},
@@ -565,7 +567,7 @@ defmodule Engram.Notes.BodyDriftAudit do
   @counters ~w(scanned compared matched mismatched unexplained tail_only null_state_with_content
                not_projectable empty live canvas_blank_with_body
                frontmatter_lost_comment frontmatter_lost_repeated_key
-               frontmatter_lost_other_text)a
+               frontmatter_lost_number_text frontmatter_lost_other_text)a
   @tail ~w(matched mismatched unexplained)a
 
   defp snapshot(acc) do
@@ -639,6 +641,7 @@ defmodule Engram.Notes.BodyDriftAudit do
       canvas_blank_with_body: snapshot["canvas_blank_with_body"],
       frontmatter_lost_comment: snapshot["frontmatter_lost_comment"],
       frontmatter_lost_repeated_key: snapshot["frontmatter_lost_repeated_key"],
+      frontmatter_lost_number_text: snapshot["frontmatter_lost_number_text"],
       frontmatter_lost_other_text: snapshot["frontmatter_lost_other_text"],
       unreadable: errors(snapshot),
       classes: labels(snapshot["classes"]),
