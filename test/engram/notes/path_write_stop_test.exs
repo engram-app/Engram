@@ -5,6 +5,8 @@ defmodule Engram.Notes.PathWriteStopTest do
   # (release M's readers, N's rollback target). Tombstones keep their path.
   use Engram.DataCase, async: false
 
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   alias Engram.{Crypto, Fixtures, KeylessNotes, Notes, ServiceConfig, Vaults}
   alias Engram.Crypto.NameKeys
   alias Engram.Notes.PathWrites

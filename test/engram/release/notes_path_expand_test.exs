@@ -15,6 +15,8 @@ defmodule Engram.Release.NotesPathExpandTest do
   """
   use Engram.DataCase, async: false
 
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   import Engram.ServiceFlagsHelpers, only: [use_source: 1]
   import ExUnit.CaptureLog
 

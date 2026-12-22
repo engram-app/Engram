@@ -13,6 +13,8 @@ defmodule Engram.DataMigrations.SelfHostJumpTest do
   """
   use Engram.DataCase, async: false
 
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   alias Engram.Backfill.IdWindows
   alias Engram.DataMigrations
   alias Engram.DataMigrations.NoteSplit

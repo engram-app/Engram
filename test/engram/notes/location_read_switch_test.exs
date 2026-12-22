@@ -13,6 +13,8 @@ defmodule Engram.Notes.LocationReadSwitchTest do
   # CHECK swap below takes a table lock.
   use Engram.DataCase, async: false
 
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   alias Engram.Crypto
   alias Engram.Folders.Rows
   alias Engram.Notes

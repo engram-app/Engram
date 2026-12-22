@@ -20,6 +20,8 @@ defmodule Engram.Notes.LocationRlsPlanTest do
   # Not async: ALTER TABLE and the role drop.
   use Engram.DataCase, async: false
 
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   alias Engram.{Crypto, DataMigrations, Notes}
   alias Engram.QueryPlan
   alias Engram.QueryRecorder

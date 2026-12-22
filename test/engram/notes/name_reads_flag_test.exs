@@ -6,6 +6,8 @@ defmodule Engram.Notes.NameReadsFlagTest do
   # async: false: the flags live in node-wide `:persistent_term`.
   use Engram.DataCase, async: false
 
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   import Engram.ServiceFlagsHelpers, only: [start_flags: 1]
 
   alias Engram.{Crypto, Notes, Repo}

@@ -1119,6 +1119,14 @@ defmodule Engram.Fixtures do
   """
   def keyed_paths! do
     Engram.Repo.query!("DROP INDEX IF EXISTS #{Engram.Release.NotesPathExpand.unique_index()}")
+    keyed_writes!()
+  end
+
+  @doc """
+  `keyed_paths!/0` without the index drop, for a suite that commits its rows:
+  a `notes` lock held by the sandbox would block them.
+  """
+  def keyed_writes! do
     :ok = Engram.ServiceConfig.put_override(:path_contracted, false)
     :ok = Engram.ServiceConfig.put_override(:path_write_gate, false)
     false = Engram.Notes.PathWrites.stop?()
