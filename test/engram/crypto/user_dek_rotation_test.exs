@@ -566,11 +566,11 @@ defmodule Engram.Crypto.UserDekRotationTest do
       refute Map.get(hit, :stale, false)
     end
 
-    # Cutting notes is CPU work. In a transaction it could outlast the pool's
-    # timeout, after the notes moved to a key that is not saved yet.
-    test "notes are cut outside a transaction, in chunks bounded by bytes", %{user: user} do
+    # A window of big notes in one transaction could outlast the pool's
+    # timeout, with notes already under a key that is not saved yet.
+    test "notes are rewrapped and cut in chunks bounded by bytes", %{user: user} do
       env = Application.get_env(:engram, UserDekRotation, [])
-      Application.put_env(:engram, UserDekRotation, slice_sum_chunk_bytes: 1)
+      Application.put_env(:engram, UserDekRotation, chunk_bytes: 1)
       on_exit(fn -> Application.put_env(:engram, UserDekRotation, env) end)
 
       vault = Engram.Fixtures.insert_vault!(user, "ChunkedVault")
@@ -598,19 +598,25 @@ defmodule Engram.Crypto.UserDekRotationTest do
 
       {:ok, queries} = QueryRecorder.record(fn -> UserDekRotation.rotate_user(user.id) end)
 
-      # Each write enters the tenant itself, so it is a transaction of its own:
-      # none was open from the read before it, through the cut.
+      # A step right after `:enter` opened a transaction of its own. For a
+      # checksum write that means none was open from the read before it,
+      # through the cut.
       steps =
         queries
         |> Enum.map(fn %{sql: sql} ->
           cond do
             sql =~ ~r/^UPDATE "chunk_points".*"slice_sum" = /s -> :write
             sql =~ "app.current_tenant" -> :enter
+            sql =~ ~r/^SELECT .* FROM "notes" AS n0 WHERE .*"id" = ANY.* FOR UPDATE$/s -> :lock
             sql =~ ~r/^SELECT .*"content_ct".*"note_bodies"/s -> :read
             true -> nil
           end
         end)
         |> Enum.reject(&is_nil/1)
+
+      # The notes sweep: each note is locked in a transaction of its own.
+      locks = for {:lock, i} <- Enum.with_index(steps), do: Enum.at(steps, i - 1)
+      assert locks == [:enter, :enter]
 
       first = Enum.find_index(steps, &(&1 == :write))
       last = length(steps) - 1 - Enum.find_index(Enum.reverse(steps), &(&1 == :write))
