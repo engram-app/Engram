@@ -6,7 +6,9 @@
 Also prints one `E2E_JOB {json}` line, so runs can be compared from their logs.
 A file that does not exist is a suite that never reported, which is a failure.
 Test names and outcomes only: failure text can quote tokens and note content.
-Env: E2E_JOB_START (epoch of the job's first step), GITHUB_STEP_SUMMARY.
+The files alone cannot prove a pass: a session that aborts writes only the tests
+it reached, and a failed setup step writes none. So the step must have passed too.
+Env: TESTS_OUTCOME (outcome of the test step), E2E_JOB_START (epoch of the job's first step), GITHUB_STEP_SUMMARY.
 """
 import json
 import os
@@ -43,8 +45,10 @@ for path in sys.argv[1:]:
 
 count = {k: sum(r[0] == k for r in rows) for k in ("pass", "fail", "skip")}
 job_start = os.environ.get("E2E_JOB_START")
+tests_step = os.environ.get("TESTS_OUTCOME") or "unknown"
 facts = {
-    "result": "pass" if count["pass"] and not count["fail"] and not missing else "fail",
+    "result": "pass" if tests_step == "success" and count["pass"] and not count["fail"] and not missing else "fail",
+    "tests_step": tests_step,
     "setup_s": round(min(starts) - int(job_start)) if starts and job_start else None,
     "test_s": round(seconds),
     **count,

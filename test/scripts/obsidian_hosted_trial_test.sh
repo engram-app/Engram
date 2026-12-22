@@ -46,6 +46,13 @@ expect(trial["permissions"] == {"contents": "read"} and not any("permissions" in
 expect("record.sh" not in text and "marker_put" not in text, "it never writes a pass marker")
 expect(not re.search(r"\$\{\{[^}]*\bsecrets\b", text), "it is given no secret: its files are public")
 
+# A step that failed after its tests passed is no pass, in both jobs.
+for name, j in (("trial", job), ("real job", real)):
+    summary = next(s for s in j["steps"] if s.get("name") == "Job summary")
+    ran = next(s for s in j["steps"] if s.get("uses") == "./.github/actions/obsidian-crdt-tests")
+    expect(ran.get("id") == "tests" and summary.get("env") == {"TESTS_OUTCOME": "${{ steps.tests.outcome }}"},
+           f"the {name}'s summary knows how the test step ended")
+
 # Hosted, and off our network.
 expect(all(j["runs-on"] == "ubuntu-24.04" for j in jobs.values()), "every job is GitHub-hosted")
 code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
@@ -62,7 +69,10 @@ expect(args["run-api-tests"] == "true" and args["run-crdt-tests"] == "true" and 
 
 # It stops by itself, and one run at a time.
 expect(trial["concurrency"] == {"group": "obsidian-hosted-trial", "cancel-in-progress": False}, "one trial at a time")
-expect(all(j.get("timeout-minutes", 999) <= 30 for j in jobs.values()), "every job has a timeout")
+expect(all(j.get("timeout-minutes", 999) <= 45 for j in jobs.values()), "every job has a timeout")
+# A job that times out is cancelled: a red check on main and no summary.
+limits = sum(s.get("timeout-minutes", 0) for s in job["steps"])
+expect(limits + 5 <= job["timeout-minutes"], f"the step limits ({limits} min) end before the job's")
 def plan_runs(n):
     return truthy(ev(jobs["plan"]["if"], {"github": {"run_number": n}}))
 expect(plan_runs(1) and plan_runs(40) and not plan_runs(41), "run 40 is the last one")

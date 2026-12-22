@@ -1943,6 +1943,7 @@ jobs:
           embedder-url: http://10.0.20.214:11434
 
       - name: Run the local-auth API and CRDT E2E tests
+        id: tests
         # Requires the stack: see "Run Obsidian E2E tests".
         if: ${{ !cancelled() && steps.stack.outcome == 'success' }}
         uses: ./.github/actions/obsidian-crdt-tests
@@ -1961,6 +1962,8 @@ jobs:
       - name: Job summary
         if: ${{ !cancelled() }}
         continue-on-error: true  # a report must not fail the suite
+        env:
+          TESTS_OUTCOME: ${{ steps.tests.outcome }}
         run: python3 ci/bin/e2e-job-summary "$RUNNER_TEMP"/e2e-*.xml  # shard 2 has no API tests
 
       # ------------------------------------------------------------------

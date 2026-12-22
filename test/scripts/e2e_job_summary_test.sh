@@ -17,7 +17,7 @@ cat > "$TMP/crdt.xml" <<'XML'
 XML
 summary() {
   : > "$TMP/sum"
-  E2E_JOB_START=$(date -ud 2026-12-22T00:00:00Z +%s) GITHUB_STEP_SUMMARY="$TMP/sum" \
+  TESTS_OUTCOME="${OUTCOME-success}" E2E_JOB_START=$(date -ud 2026-12-22T00:00:00Z +%s) GITHUB_STEP_SUMMARY="$TMP/sum" \
     python3 "$ROOT/ci/bin/e2e-job-summary" "$@" > "$TMP/log"
 }
 in_file() { grep -qF "$2" "$1" || fail "$3: $(cat "$1")"; }
@@ -34,4 +34,8 @@ summary "$TMP/api.xml"
 in_file "$TMP/log" '"result": "pass"' "all tests passed is a pass"
 summary "$TMP/api.xml" "$TMP/missing.xml"
 in_file "$TMP/log" '"result": "fail"' "a suite that never reported is a fail"
+for OUTCOME in failure skipped cancelled ""; do
+  summary "$TMP/api.xml"
+  in_file "$TMP/log" '"result": "fail"' "passed tests are no pass when the test step was '$OUTCOME'"
+done
 echo "ok: e2e-job-summary"
