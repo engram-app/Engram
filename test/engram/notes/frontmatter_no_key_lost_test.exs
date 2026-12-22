@@ -244,25 +244,47 @@ defmodule Engram.Notes.FrontmatterNoKeyLostTest do
     end
   end
 
-  test "three saves through the write path keep the property" do
-    user = insert(:user)
-    insert(:user_limit_override, user: user, key: "vaults_cap", value: %{"v" => -1})
-    {:ok, user} = Crypto.ensure_user_dek(user)
-    {:ok, vault, _} = Vaults.register_vault(user, "Keys", Ecto.UUID.generate())
+  describe "through the write path" do
+    setup do
+      user = insert(:user)
+      insert(:user_limit_override, user: user, key: "vaults_cap", value: %{"v" => -1})
+      {:ok, user} = Crypto.ensure_user_dek(user)
+      {:ok, vault, _} = Vaults.register_vault(user, "Keys", Ecto.UUID.generate())
 
-    save = fn content ->
-      {:ok, _} =
-        Notes.upsert_note(user, vault, %{"path" => "k.md", "content" => content}, actor: "api")
+      save = fn content ->
+        {:ok, _} =
+          Notes.upsert_note(user, vault, %{"path" => "k.md", "content" => content}, actor: "api")
 
-      {:ok, note} = Notes.get_note(user, vault, "k.md")
-      {:ok, stored} = Notes.authoritative_content(user, note)
-      stored
+        {:ok, note} = Notes.get_note(user, vault, "k.md")
+        {:ok, stored} = Notes.authoritative_content(user, note)
+        stored
+      end
+
+      %{save: save}
     end
 
-    first = save.(note("yes: 1\n2024: x\ntitle: t\n"))
-    assert first == note("'yes': 1\n'2024': x\ntitle: t\n")
-    second = save.(first <> "one\n")
-    assert second == first <> "one\n"
-    assert save.(second <> "two\n") == second <> "two\n"
+    test "three saves keep the property", %{save: save} do
+      first = save.(note("yes: 1\n2024: x\ntitle: t\n"))
+      assert first == note("'yes': 1\n'2024': x\ntitle: t\n")
+      second = save.(first <> "one\n")
+      assert second == first <> "one\n"
+      assert save.(second <> "two\n") == second <> "two\n"
+    end
+
+    # Such a key used to reach `KeyAliases.canonical/1`, which takes text only:
+    # the save raised and nothing was stored.
+    for {key, shown} <- [{"2024", "'2024'"}, {"true", "'true'"}, {"1.5", "'1.5'"}] do
+      test "a bare `#{key}:` is saved as a property", %{save: save} do
+        assert save.(note("#{unquote(key)}: x\n")) == note("#{unquote(shown)}: x\n")
+      end
+    end
+
+    # No property can have such a name: the note is saved as it was written.
+    for key <- ["null", "[a, b]", "{a: b}"] do
+      test "a `#{key}:` key is saved as text", %{save: save} do
+        text = note("#{unquote(key)}: x\ntitle: t\n")
+        assert save.(text) == text
+      end
+    end
   end
 end
