@@ -3538,8 +3538,9 @@ jobs:
         with:
           mix-env: dev
 
-      - name: Cache Dialyzer PLT
-        uses: runs-on/cache@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+      - name: Restore Dialyzer PLT
+        id: plt
+        uses: runs-on/cache/restore@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
         with:
           path: priv/plts
           key: ${{ runner.os }}-dialyzer-v2-${{ steps.mix.outputs.beam }}-${{ hashFiles('mix.lock') }}
@@ -3740,6 +3741,7 @@ jobs:
           PY
 
       - name: Dialyzer
+        id: dialyzer-result
         # Also after another check failed, so one run reports every finding.
         if: ${{ !cancelled() && steps.dialyzer.outcome == 'success' }}
         timeout-minutes: 20
@@ -3747,6 +3749,17 @@ jobs:
           until [ -s "$RUNNER_TEMP/dialyzer.rc" ]; do sleep 1; done
           cat "$RUNNER_TEMP/dialyzer.log"
           exit "$(cat "$RUNNER_TEMP/dialyzer.rc")"
+
+      # Not the one-step cache action: it saves only when the whole job is
+      # green, so a red Credo made the next push build the PLT again (4 min).
+      - name: Save Dialyzer PLT
+        if: ${{ !cancelled() && steps.dialyzer-result.outcome == 'success' && steps.plt.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: runs-on/cache/save@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+        with:
+          path: priv/plts
+          key: ${{ steps.plt.outputs.cache-primary-key }}
+
       - name: Save deps + _build/dev
         if: ${{ !cancelled() && steps.mix.outcome == 'success' && steps.mix.outputs.save == 'true' }}
         continue-on-error: true

@@ -17,7 +17,7 @@ defmodule Engram.Test.SlowModulesTest do
   end
 
   test "lists at most 15 modules" do
-    totals = for i <- 1..20, into: %{}, do: {:"M#{i}", {i * 1_000_000, 1, true}}
+    totals = for i <- 1..20, into: %{}, do: {i, {i * 1_000_000, 1, true}}
     lines = SlowModules.lines(totals)
     assert length(lines) == 15
     assert hd(lines) =~ "20.0s"

@@ -44,7 +44,7 @@ for part in ("!cancelled()", "github.event_name != 'schedule'", "e2e-target-suit
     expect(part in rg["if"], f"record-gates' if: keeps {part}")
 expect("record-gates" in jobs["ci"]["needs"], "ci waits for the markers, so a merge never beats them")
 for job in ("exunit", "lint"):
-    save = next(s for s in jobs[job]["steps"] if "cache/save@" in str(s.get("uses", "")))
+    save = next(s for s in jobs[job]["steps"] if str(s.get("name", "")).startswith("Save deps"))
     expect("steps.mix.outcome == 'success'" in save["if"], f"{job} never caches a failed compile")
 
 for suite in ("e2e-clerk", "e2e-crdt"):
@@ -60,6 +60,10 @@ for suite in ("e2e-clerk", "e2e-crdt"):
     recorders = [j for j, d in jobs.items()
                  if any(f"record.sh record {suite}" in str(s.get("run", "")) for s in d.get("steps", []))]
     expect(recorders == [suite], f"only {suite} records its marker (got {recorders})")
+
+plt = next((s for s in jobs["lint"]["steps"] if s.get("name") == "Save Dialyzer PLT"), {"if": ""})
+expect("!cancelled()" in plt["if"] and "steps.dialyzer-result.outcome == 'success'" in plt["if"],
+       "a red lint check does not throw away the Dialyzer PLT")
 
 finish("shards")
 PY
