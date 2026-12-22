@@ -261,12 +261,13 @@ defmodule Engram.Cache.Registry do
     # index only ever appears, and a minute of the payload-only filter path is
     # correct, just without the subtree folder match.
     %{name: :note_id_filter, ttl: 60_000, cache_nil: false, evict_match: :key, pg_channel: nil},
-    # `{Qdrant base URL, collection}` => it has its `keyword` vector
-    # (`Qdrant.keyword_vector?/1`). It goes once, by an operator's drop, after
-    # every node stopped using it; the TTL bounds seeing it come back.
+    # `{Qdrant base URL, collection}` => `{it has its keyword vector, when this
+    # node last asked}`. No TTL: `Qdrant.keyword_vector?/1` refreshes it each
+    # minute and keeps the last answer when Qdrant gives none. One row per
+    # collection.
     %{
       name: :qdrant_keyword_vector,
-      ttl: 60_000,
+      ttl: :infinity,
       cache_nil: false,
       evict_match: :key,
       pg_channel: nil

@@ -103,27 +103,66 @@ defmodule Engram.Vector.Qdrant do
 
   defp n_index_key(col), do: {:n_index, base_url(), col}
 
+  @keyword_probe_ms 60_000
+
   @doc """
-  Whether the collection has its sparse `keyword` vector, cached per node for
-  a minute. False only once `drop_keyword_vector/2` removed it. A collection
-  that cannot be read counts as having it, cached too: a Qdrant outage costs
-  callers one slow read a minute, not one each.
+  Whether the collection has its sparse `keyword` vector. False only once
+  `drop_keyword_vector/2` removed it. Searches ask, so it never waits for
+  Qdrant: it answers what this node last read (true before the first read)
+  and, at most once a minute, has a background task read it again. Boot reads
+  it too (`ensure_collection/2`).
   """
   @spec keyword_vector?(String.t() | nil) :: boolean()
   def keyword_vector?(col \\ nil) do
     col = col || collection()
 
     if ServiceConfig.get(:qdrant_keyword_probe, true) do
-      Engram.Cache.fetch(:qdrant_keyword_vector, {base_url(), col}, fn ->
-        case collection_info(col, :search) do
-          {:ok, %{"config" => %{"params" => params}}} -> has_keyword_vector?(params)
-          _ -> true
-        end
-      end)
+      {known, read_at} = last_keyword_vector(col)
+
+      if read_at == nil or now_ms() - read_at >= @keyword_probe_ms do
+        # Marked read before the task starts, so the next caller starts none.
+        _ = put_keyword_vector(col, known)
+
+        _ =
+          Task.Supervisor.start_child(Engram.TaskSupervisor, fn -> probe_keyword_vector(col) end)
+      end
+
+      known
     else
       true
     end
   end
+
+  @doc """
+  Read now whether the collection has its `keyword` vector and remember it
+  for `keyword_vector?/1`. A failed read keeps the last answer: after the
+  drop, guessing "there" would send searches and writes to a vector Qdrant
+  answers 400 for.
+  """
+  @spec probe_keyword_vector(String.t()) :: boolean()
+  def probe_keyword_vector(col) do
+    case collection_info(col, :search) do
+      {:ok, %{"config" => %{"params" => params}}} ->
+        put_keyword_vector(col, has_keyword_vector?(params))
+
+      _ ->
+        elem(last_keyword_vector(col), 0)
+    end
+  end
+
+  defp last_keyword_vector(col) do
+    case Engram.Cache.get(:qdrant_keyword_vector, {base_url(), col}) do
+      {:ok, last} -> last
+      :miss -> {true, nil}
+    end
+  end
+
+  defp put_keyword_vector(col, known) do
+    :ok = Engram.Cache.put(:qdrant_keyword_vector, {base_url(), col}, {known, now_ms()})
+    known
+  end
+
+  defp now_ms, do: System.monotonic_time(:millisecond)
 
   defp has_keyword_vector?(params), do: is_map_key(params["sparse_vectors"] || %{}, "keyword")
 
@@ -134,12 +173,14 @@ defmodule Engram.Vector.Qdrant do
   @doc """
   Delete the `keyword` vector from the collection and every point
   (`DELETE /collections/{col}/vectors/keyword`). IRREVERSIBLE: call it through
-  `Engram.KeywordStore.drop_sparse_vectors/1`, which checks that nothing uses
+  `Engram.KeywordStore.drop_sparse_vectors/2`, which checks that nothing uses
   it. `:ok` when it is already gone.
 
   Refused on a server older than #{@min_drop_version} or of unknown version,
-  and with `prevent_unoptimized` on: until 1.20.4 that combination can block
-  the server's consensus thread for good (qdrant#12140).
+  while the collection is not green with its optimizer ok (a segment being
+  optimized keeps its files until that ends), and with `prevent_unoptimized`
+  on: until 1.20.4 that combination can block the server's consensus thread
+  for good (qdrant#12140).
   """
   @spec drop_keyword_vector(String.t()) :: :ok | {:error, term()}
   def drop_keyword_vector(col), do: drop_keyword_vector(col, server_version())
@@ -148,13 +189,16 @@ defmodule Engram.Vector.Qdrant do
   @spec drop_keyword_vector(String.t(), Version.t() | nil) :: :ok | {:error, term()}
   def drop_keyword_vector(col, version) do
     with :ok <- droppable_version(version),
-         {:ok, %{"params" => params} = config} <- readable_config(col) do
+         {:ok, %{"config" => config} = info} <- readable_info(col) do
       cond do
-        not has_keyword_vector?(params) ->
+        not has_keyword_vector?(config["params"]) ->
           :ok
 
         get_in(config, ["optimizer_config", "prevent_unoptimized"]) ->
           {:error, :prevent_unoptimized}
+
+        not match?(%{"status" => "green", "optimizer_status" => "ok"}, info) ->
+          {:error, {:not_settled, info["status"], info["optimizer_status"]}}
 
         true ->
           delete_keyword_vector(col)
@@ -170,21 +214,29 @@ defmodule Engram.Vector.Qdrant do
       else: :ok
   end
 
-  defp readable_config(col) do
+  defp readable_info(col) do
     case collection_info(col) do
-      {:ok, %{"config" => %{"params" => _} = config}} -> {:ok, config}
+      {:ok, %{"config" => %{"params" => _}} = info} -> {:ok, info}
       _ -> {:error, :collection_unreadable}
     end
   end
 
-  # Waits until every segment removed its files, so it gets its own timeout.
+  # Waits until every segment removed its files, so it gets its own timeouts:
+  # without `timeout` a clustered Qdrant stops waiting after 10 s and answers
+  # an error while it goes on. Sent once: the operator reads the collection
+  # before asking again.
   defp delete_keyword_vector(col) do
-    opts = Keyword.merge(req_opts(), params: [wait: true], receive_timeout: 120_000)
+    opts =
+      Keyword.merge(req_opts(),
+        params: [wait: true, timeout: 110],
+        receive_timeout: 120_000,
+        retry: false
+      )
 
     instrument(:delete_vector_name, fn ->
       case Req.delete("#{base_url()}/collections/#{col}/vectors/keyword", opts) do
         {:ok, %{status: 200}} ->
-          Engram.Cache.put(:qdrant_keyword_vector, {base_url(), col}, false)
+          _ = put_keyword_vector(col, false)
           :ok
 
         {:ok, %{status: status, body: body}} ->
@@ -610,6 +662,7 @@ defmodule Engram.Vector.Qdrant do
     case collection_info(col) do
       {:ok, %{"config" => %{"params" => params}} = info} ->
         vectors = params["vectors"] || %{}
+        _ = put_keyword_vector(col, has_keyword_vector?(params))
 
         if is_map(vectors) and Map.has_key?(vectors, "dense") and
              (has_keyword_vector?(params) or Engram.KeywordStore.feed?()) do

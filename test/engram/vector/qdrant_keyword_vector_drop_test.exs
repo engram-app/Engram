@@ -48,6 +48,18 @@ defmodule Engram.Vector.QdrantKeywordVectorDropTest do
       payload: %{"u" => Engram.Vector.FilterId.uuid(@user_id)}
     }
 
+  # The drop refuses a collection that is still optimizing.
+  defp drop(col, tries \\ 100) do
+    case Qdrant.drop_keyword_vector(col) do
+      {:error, {:not_settled, _, _}} when tries > 0 ->
+        Process.sleep(100)
+        drop(col, tries - 1)
+
+      result ->
+        result
+    end
+  end
+
   defp info(col) do
     {:ok, info} = Qdrant.collection_info(col)
     info
@@ -64,11 +76,11 @@ defmodule Engram.Vector.QdrantKeywordVectorDropTest do
 
   test "the drop frees the keyword data at once and keeps every point", ctx do
     %{col: col, bare: bare} = ctx
-    assert Qdrant.keyword_vector?(col)
+    assert Qdrant.probe_keyword_vector(col)
     assert {:ok, [_ | _]} = Qdrant.sparse_search(col, @sparse, @opts)
     assert sparse_disk_bytes(col) > 0
 
-    assert :ok = Qdrant.drop_keyword_vector(col)
+    assert :ok = drop(col)
 
     refute Qdrant.keyword_vector?(col)
     assert sparse_disk_bytes(col) == 0
@@ -91,7 +103,7 @@ defmodule Engram.Vector.QdrantKeywordVectorDropTest do
 
   test "after the drop: dense and vector-less points are written, a keyword vector is refused",
        %{col: col} do
-    :ok = Qdrant.drop_keyword_vector(col)
+    :ok = drop(col)
 
     empty = point(%{})
     assert :ok = Qdrant.upsert_points(col, [empty, point(%{"dense" => vector()})])
@@ -106,6 +118,32 @@ defmodule Engram.Vector.QdrantKeywordVectorDropTest do
     assert {:error, _} = Qdrant.sparse_search(col, @sparse, @opts)
   end
 
+  test "points written while the drop runs are all kept", %{col: col} do
+    test_pid = self()
+
+    writers =
+      for _ <- 1..4 do
+        Task.async(fn ->
+          for i <- 1..40 do
+            if i == 5, do: send(test_pid, :writing)
+            p = point(%{"dense" => vector()})
+            :ok = Qdrant.upsert_points(col, [p])
+            p.id
+          end
+        end)
+      end
+
+    for _ <- writers, do: assert_receive(:writing, 10_000)
+    assert :ok = drop(col)
+    ids = Enum.flat_map(writers, &Task.await(&1, 30_000))
+
+    assert {:ok, %{points: found}} =
+             Qdrant.scroll(col, filter: %{must: [%{has_id: ids}]}, limit: 1000)
+
+    assert length(found) == length(ids)
+    assert {:ok, [_ | _]} = Qdrant.search(col, vector(), @opts)
+  end
+
   test "a vector-less point is accepted while the keyword vector exists (writes stopped, no drop)",
        %{col: col} do
     empty = point(%{})
@@ -117,7 +155,7 @@ defmodule Engram.Vector.QdrantKeywordVectorDropTest do
 
   test "the way back: the vector is created again empty, then filled in place", ctx do
     %{col: col, dense: [first | _]} = ctx
-    :ok = Qdrant.drop_keyword_vector(col)
+    :ok = drop(col)
 
     # The documented request (the runbook's "Undo").
     assert {:ok, %{status: 200}} =
@@ -125,8 +163,7 @@ defmodule Engram.Vector.QdrantKeywordVectorDropTest do
                json: %{sparse: %{modifier: "idf"}}
              )
 
-    Engram.Cache.clear_local(:qdrant_keyword_vector)
-    assert Qdrant.keyword_vector?(col)
+    assert Qdrant.probe_keyword_vector(col)
     assert {:ok, []} = Qdrant.sparse_search(col, @sparse, @opts)
 
     assert :ok = Qdrant.update_vectors(col, [%{id: first.id, vector: %{"keyword" => @sparse}}])

@@ -46,9 +46,12 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
           _ -> %{result: true, status: "ok"}
         end
 
+      # Creating the collection: it exists, as on every boot but the first.
+      exists? = {conn.method, conn.request_path} == {"PUT", "/collections/engram_notes"}
+
       conn
       |> Plug.Conn.put_resp_content_type("application/json")
-      |> Plug.Conn.send_resp(200, Jason.encode!(reply))
+      |> Plug.Conn.send_resp(if(exists?, do: 409, else: 200), Jason.encode!(reply))
     end)
 
     stub(Engram.MockEmbedder, :embed_texts, fn texts ->
@@ -149,7 +152,9 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
           params: %{vectors: %{dense: %{size: 3}}, sparse_vectors: sparse_vectors},
           optimizer_config: optimizer
         },
-        payload_schema: %{}
+        payload_schema: %{},
+        status: "green",
+        optimizer_status: "ok"
       }
     end)
   end
@@ -161,6 +166,9 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
     Engram.Cache.clear_local(:qdrant_keyword_vector)
     on_exit(fn -> Engram.Cache.clear_local(:qdrant_keyword_vector) end)
   end
+
+  # A node's boot check: the read of the collection that nothing waits for.
+  defp boot, do: Qdrant.ensure_collection(Qdrant.collection_name(), 3)
 
   describe "writers" do
     test "an index pass writes the dense vector only; the feed gets every chunk", ctx do
@@ -281,7 +289,7 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
     setup ctx do
       probe_on()
       collection(ctx, %{})
-      :ok
+      boot()
     end
 
     # Qdrant answers 400 to a write or search that names a vector the
@@ -302,26 +310,65 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
 
     test "with the vector back, both flags work again", ctx do
       collection(ctx, %{keyword: %{modifier: "idf"}})
+      :ok = boot()
       ServiceConfig.put_override(:keyword_read, :sparse)
       assert KeywordStore.read() == :sparse
       assert KeywordStore.sparse_written?()
     end
 
     test "the feed off is never probed (self-host pays no request)" do
+      Engram.Cache.clear_local(:qdrant_keyword_vector)
+      _ = sent()
       ServiceConfig.put_override(:keyword_feed, false)
       assert KeywordStore.read() == :sparse
       assert KeywordStore.sparse_written?()
-      refute_received {:qdrant, "GET", _, _}
+      refute_receive {:qdrant, "GET", _, _}, 50
     end
 
-    test "an unreadable collection counts as having it", ctx do
+    test "a collection never read yet counts as having it", ctx do
+      Engram.Cache.clear_local(:qdrant_keyword_vector)
       Agent.update(ctx.info, fn _ -> nil end)
       ServiceConfig.put_override(:keyword_read, :sparse)
+      :ok = boot()
       assert KeywordStore.read() == :sparse
+    end
+
+    # Counting it as there would send a minute of searches and writes to a
+    # vector Qdrant answers 400 for.
+    test "a failed read keeps the last answer: the vector is still gone", ctx do
+      Agent.update(ctx.info, fn _ -> nil end)
+      :ok = boot()
+      ServiceConfig.put_override(:keyword_read, :sparse)
+      assert KeywordStore.read() == :tantivy
+      refute KeywordStore.sparse_written?()
+    end
+
+    # Every search asks (`sparse_written?/0`), so a hung Qdrant must not hold it.
+    test "asking never waits for Qdrant, and starts one read", ctx do
+      Engram.Cache.clear_local(:qdrant_keyword_vector)
+      test_pid = self()
+
+      Bypass.stub(ctx.bypass, "GET", "/collections/engram_notes", fn conn ->
+        send(test_pid, {:probed, self()})
+
+        receive do
+          :go -> :ok
+        after
+          2_000 -> send(test_pid, :gave_up)
+        end
+
+        Plug.Conn.send_resp(conn, 500, "")
+      end)
+
+      for _ <- 1..5, do: assert(Qdrant.keyword_vector?())
+      refute_received :gave_up
+      assert_receive {:probed, held}, 1_000
+      refute_receive {:probed, _}, 50
+      send(held, :go)
     end
   end
 
-  describe "drop_sparse_vectors/1" do
+  describe "drop_sparse_vectors/2" do
     setup ctx do
       collection(ctx, %{keyword: %{modifier: "idf"}})
       :ok
@@ -346,6 +393,64 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
       ServiceConfig.put_override(:keyword_feed, false)
       assert KeywordStore.drop_sparse_vectors(@col) == {:error, :sparse_store_in_use}
       refute_received {:qdrant, "DELETE", _, _}
+    end
+
+    @peer :"engram@10.0.0.9"
+
+    # The flags are read per node: a peer that has not polled them, or runs a
+    # release without them, still writes or reads the vectors.
+    test "refuses while any other node still uses them, or cannot say" do
+      for {answer, reason} <- [
+            {{:ok, 0}, {:peer_behind, @peer}},
+            {{:error, {:exception, :undef, []}}, {:peer_behind, @peer}},
+            {{:error, {:erpc, :timeout}}, {:peer_unreachable, @peer}}
+          ] do
+        opts = [peers: fn -> [@peer] end, multicall: fn [@peer] -> [answer] end]
+        assert KeywordStore.drop_sparse_vectors(@col, opts) == {:error, reason}
+      end
+
+      opts = [role: :web, peers: fn -> [] end, sync: fn -> :ok end]
+      assert KeywordStore.drop_sparse_vectors(@col, opts) == {:error, {:members_missing, nil}}
+      refute_received {:qdrant, "DELETE", _, _}
+
+      opts = [peers: fn -> [@peer] end, multicall: fn [@peer] -> [{:ok, 1}] end]
+      assert KeywordStore.drop_sparse_vectors(@col, opts) == :ok
+      assert_received {:qdrant, "DELETE", @drop, _}
+    end
+
+    test "what a node answers its peers: 1 only when it neither reads nor writes them" do
+      assert KeywordStore.sparse_unused() == 1
+      ServiceConfig.put_override(:keyword_sparse_write, true)
+      assert KeywordStore.sparse_unused() == 0
+      ServiceConfig.put_override(:keyword_sparse_write, false)
+      ServiceConfig.put_override(:keyword_read, :sparse)
+      assert KeywordStore.sparse_unused() == 0
+    end
+
+    test "refuses a collection that is not idle and healthy", ctx do
+      for {key, value} <- [status: "yellow", status: "red", optimizer_status: %{error: "disk"}] do
+        collection(ctx, %{keyword: %{modifier: "idf"}})
+        Agent.update(ctx.info, &Map.put(&1, key, value))
+        assert {:error, {:not_settled, _, _}} = KeywordStore.drop_sparse_vectors(@col)
+      end
+
+      refute_received {:qdrant, "DELETE", _, _}
+    end
+
+    # The indexing profile would send it four times, 120 s each.
+    test "is sent once when Qdrant fails", ctx do
+      ServiceConfig.put_override(:qdrant_retry, :transient)
+      test_pid = self()
+
+      Bypass.stub(ctx.bypass, "DELETE", @drop, fn conn ->
+        send(test_pid, {:drop, Plug.Conn.fetch_query_params(conn).query_params})
+        Plug.Conn.send_resp(conn, 500, "")
+      end)
+
+      assert {:error, {500, _}} = KeywordStore.drop_sparse_vectors(@col)
+      # Without a timeout of its own Qdrant stops waiting after 10 s.
+      assert_received {:drop, %{"wait" => "true", "timeout" => "110"}}
+      refute_received {:drop, _}
     end
 
     test "refuses without the collection's name typed out" do

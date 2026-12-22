@@ -27,7 +27,7 @@ defmodule Engram.KeywordStore do
       flip while it is still written. Which kwsearch index a read asks
       for is `:kwsearch_read_gen` (`Tantivy.Gens`), a separate key.
 
-  `drop_sparse_vectors/1` then deletes the stored vectors, which has no undo
+  `drop_sparse_vectors/2` then deletes the stored vectors, which has no undo
   short of rewriting them all (`docs/context/qdrant-keyword-vector-drop.md`).
   Qdrant answers 400 to a write or search naming a vector the collection
   does not have, so with the feed on both `read/0` and `sparse_written?/0`
@@ -67,6 +67,7 @@ defmodule Engram.KeywordStore do
   keyed by the chunk's point id, the id space fusion merges on.
   """
 
+  alias Engram.Cluster.Readiness
   alias Engram.KeywordIndex
   alias Engram.KeywordStore.FeedKey
   alias Engram.KeywordStore.Shadow
@@ -153,9 +154,12 @@ defmodule Engram.KeywordStore do
   The `keyword_sparse_write` flag (default true) set to false stops the
   writes, and is IGNORED unless `read/0` is `:tantivy`: the store searches
   read is always written. Moving reads back to `:sparse` resumes the writes
-  by itself, but notes written in between hold no sparse vector until they
-  are refreshed (the runbook named in the moduledoc). Neither flip
-  re-embeds: chunk fingerprints do not cover the keyword vector.
+  by itself, but notes written in between hold no sparse vector, and those of
+  a user whose DEK was rotated one under the retired key. They are stamped
+  current all the same (the refresh also keeps the feed right), so only a full
+  refresh finds them: BEFORE reads move back (the runbook named in the
+  moduledoc). Neither flip re-embeds: chunk fingerprints do not cover the
+  keyword vector.
   """
   @spec sparse_written?() :: boolean()
   def sparse_written? do
@@ -169,19 +173,36 @@ defmodule Engram.KeywordStore do
   @doc """
   Delete every stored sparse vector (`Qdrant.drop_keyword_vector/2`).
   IRREVERSIBLE: follow `docs/context/qdrant-keyword-vector-drop.md`.
-  `confirm` is the collection's name, typed out. Refused while this node
-  still reads or writes them.
+  `confirm` is the collection's name, typed out. Refused while this node or
+  any other still reads or writes them: each node polls the flags for itself,
+  and an older release does not know them. `opts` as
+  `Engram.Cluster.Readiness.peers_report/4`, whose refusals it returns.
   """
-  @spec drop_sparse_vectors(String.t()) :: :ok | {:error, term()}
-  def drop_sparse_vectors(confirm) do
+  @spec drop_sparse_vectors(String.t(), keyword()) :: :ok | {:error, term()}
+  def drop_sparse_vectors(confirm, opts \\ []) do
     col = Qdrant.collection_name()
 
     cond do
-      confirm != col -> {:error, {:confirm_with, col}}
-      sparse_written?() -> {:error, :sparse_store_in_use}
-      true -> Qdrant.drop_keyword_vector(col)
+      confirm != col ->
+        {:error, {:confirm_with, col}}
+
+      sparse_written?() ->
+        {:error, :sparse_store_in_use}
+
+      true ->
+        case Readiness.peers_report(__MODULE__, :sparse_unused, 1, opts) do
+          :ok -> Qdrant.drop_keyword_vector(col)
+          blocked -> {:error, blocked}
+        end
     end
   end
+
+  @doc """
+  1 when this node neither reads nor writes the sparse store, else 0: what
+  `drop_sparse_vectors/2` asks every other node.
+  """
+  @spec sparse_unused() :: 0 | 1
+  def sparse_unused, do: if(sparse_written?(), do: 0, else: 1)
 
   @doc """
   The store searches read: `:sparse` (default) or `:tantivy`.
