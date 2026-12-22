@@ -66,7 +66,7 @@ defmodule Engram.Mailer do
     end
   end
 
-  # `opts` reach the provider: the sweep and the account-deleted job pass
+  # `opts` reach the provider: the sweep and the delete-notice jobs pass
   # `:idempotency_key`.
   def send_inactivity_warning_60(%User{email: email} = user, opts \\ []) do
     l = I18n.locale_for(user)
@@ -145,7 +145,8 @@ defmodule Engram.Mailer do
         %User{email: email} = user,
         vault_name,
         %Date{} = purge_date,
-        manage_url
+        manage_url,
+        opts \\ []
       ) do
     l = I18n.locale_for(user)
 
@@ -156,7 +157,7 @@ defmodule Engram.Mailer do
     <mj-text>#{t(l, "No action is needed if you want it gone; it will be cleaned up automatically.")}</mj-text>
     """
 
-    render_and_deliver(email, I18n.t(l, "Your Engram vault was deleted"), body, l)
+    render_and_deliver(email, I18n.t(l, "Your Engram vault was deleted"), body, l, opts)
   end
 
   @doc """
@@ -416,9 +417,9 @@ defmodule Engram.Mailer do
 
   # Render an MJML body to HTML, then deliver. A render failure becomes a
   # {:error, {:render_failed, reason}} return rather than a raise.
-  defp render_and_deliver(email, subject, body, locale) do
+  defp render_and_deliver(email, subject, body, locale, opts \\ []) do
     case Template.render(body, locale) do
-      {:ok, html} -> deliver(email, subject, html, [])
+      {:ok, html} -> deliver(email, subject, html, opts)
       {:error, reason} -> {:error, {:render_failed, reason}}
     end
   end
