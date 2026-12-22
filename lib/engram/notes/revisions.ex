@@ -160,6 +160,104 @@ defmodule Engram.Notes.Revisions do
   @doc "How many copies `keep_drifted/2` keeps of one note."
   def max_drift_copies, do: @max_drift_copies
 
+  @doc """
+  A closed version holding `text` of `note`, whatever the tier's history
+  setting: what a repair saw, or is about to write. `attrs` names its writer,
+  origin and, for a linked pair, `restored_from_id`. The row's `content_hash`
+  is `text`'s, under the user's current key.
+  """
+  @spec keep_text(Note.t(), User.t(), String.t(), map()) :: {:ok, Ecto.UUID.t()} | :error
+  def keep_text(%Note{} = note, %User{} = user, text, attrs) when is_binary(text) do
+    with {:ok, dek} <- Crypto.get_dek(user),
+         {:ok, key} <- Crypto.dek_content_hash_key(user) do
+      {ct, nonce} = Envelope.encrypt(text, dek, Crypto.aad_for_row(:notes, :content, note.id))
+
+      copy = %{
+        pending_ciphertext: ct,
+        pending_nonce: nonce,
+        pending_dek_version: Crypto.row_version_aad_bound(),
+        content_hash: Crypto.hmac_content_hash(key, text)
+      }
+
+      now = DateTime.utc_now()
+
+      %{
+        note_id: note.id,
+        user_id: note.user_id,
+        vault_id: note.vault_id,
+        session_started_at: note.updated_at || now,
+        closed_at: now
+      }
+      |> Map.merge(copy)
+      |> Map.merge(attrs)
+      |> Revision.closed_copy_changeset()
+      |> Repo.insert(@savepoint)
+      |> case do
+        {:ok, rev} -> {:ok, rev.id}
+        {:error, _changeset} -> refused(note.id)
+      end
+    else
+      _ -> refused(note.id)
+    end
+  rescue
+    e ->
+      Logger.error(
+        "history keep_text failed note_id=#{note.id} err=#{Metadata.safe_reason(e)} " <>
+          "at=#{Metadata.format_location(__STACKTRACE__)}",
+        Metadata.with_category(:error, :sync, note_id: note.id)
+      )
+
+      :error
+  end
+
+  @doc "Whether `actor` already kept this linked before/after pair of the note."
+  @spec pair_kept?(Ecto.UUID.t(), String.t(), String.t(), String.t()) :: boolean()
+  def pair_kept?(note_id, actor, before_hash, after_hash) do
+    Repo.exists?(
+      from(a in Revision,
+        join: b in Revision,
+        on: b.id == a.restored_from_id,
+        where:
+          a.note_id == ^note_id and a.actor == ^actor and a.content_hash == ^after_hash and
+            b.content_hash == ^before_hash
+      )
+    )
+  end
+
+  @doc """
+  A version's text, from its outbox copy or from storage, checked against the
+  `content_hash` it was kept with. Inside the user's tenant.
+  """
+  @spec read_text(Revision.t(), User.t()) :: {:ok, String.t()} | {:error, term()}
+  def read_text(%Revision{} = rev, %User{} = user) do
+    with {:ok, text} <- copy_text(rev, user),
+         {:ok, key} <- Crypto.dek_content_hash_key(user),
+         true <- Crypto.hmac_content_hash(key, text) == rev.content_hash do
+      {:ok, text}
+    else
+      false -> {:error, :hash_mismatch}
+      error -> error
+    end
+  end
+
+  defp copy_text(%Revision{pending_ciphertext: ct} = rev, user) when is_binary(ct),
+    do: decrypt_pending(rev, user)
+
+  defp copy_text(%Revision{storage_key: key, blob_nonce: nonce} = rev, user)
+       when is_binary(key) do
+    with {:ok, blob} <- Engram.Storage.adapter().get(key),
+         {:ok, dek} <- Crypto.get_dek(user),
+         aad = Crypto.aad_for_row(:note_revisions, :content, rev.id),
+         {:ok, text} <- Envelope.decrypt(blob, nonce, dek, aad) do
+      {:ok, text}
+    else
+      :error -> {:error, :decrypt_failed}
+      error -> error
+    end
+  end
+
+  defp copy_text(%Revision{}, _user), do: {:error, :no_copy}
+
   defp drift_copies(note_id) do
     Revision
     |> where([r], r.note_id == ^note_id and r.origin == "drift")

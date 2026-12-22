@@ -60,7 +60,10 @@ node through the room, and the REST JSON is gone from the user's point of view.
   `.md` gates, so `notes.content` holds the board's JSON. A canvas stored as
   "" is rebuilt from the doc on read until a checkpoint stores it.
 - Heal: `CanvasHeal` on bind and the `CanvasShape` sweep, both behind
-  `canvas_shape_heal` (default OFF), each after a history snapshot.
+  `canvas_shape_heal` (default OFF). Before a change, two linked history rows:
+  the stored body (actor `canvas_heal`) and the board the heal writes (actor
+  `canvas_heal_result`, `restored_from_id` -> the first). An empty stored body
+  gets neither.
   They also seed a doc that never held an op from a board only the stored
   body has (`body_seeded`, #3136): a card added to that blank-looking canvas
   replaced the board. A board the user emptied keeps its ops, so it is not
@@ -69,6 +72,17 @@ node through the room, and the REST JSON is gone from the user's point of view.
   (another value, or a card only the body has): counted `conflict_skipped`,
   logged by hashed id (`canvas heal skipped`), left for a person. It stays
   shown empty on devices.
+  Contradiction also covers: an element with no id or an id twice, and two
+  overlapping cards of both copies stacked the other way round.
+- A `reprojected` board keeps its CRDT state bytes; only `content_ct` is filled.
+- Sweep brakes: `Throttle.pressure/0` before a pass, each window and each heal,
+  and a 200 ms pause per heal.
+- Undo (by hand, `canvas_shape_heal` off first):
+  `bin/engram rpc 'IO.inspect Engram.Notes.CanvasUndo.run(since: ~U[...])'`
+  (or `note_id:`), dry run unless `dry_run: false`. Writes the old stored body
+  back through the normal save; never touches a board changed since the heal;
+  cards only the state held are removed (kept in history). No force option.
+  After a key rotation the old copies count `copy_unreadable` (#1713).
 - A move of a canvas keeps its doc as is (`unedited_canvas/3`): re-ingesting a
   stale stored body would delete nodes added since.
 - A blind (no `base_hash`) MCP or API-key write to an existing canvas is

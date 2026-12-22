@@ -612,7 +612,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
          :ok <- ensure_board_kept(note, union_doc, text, user),
          {:ok, raw_state} <- encode(union_doc),
          :ok <- emit_doc_stats(union_doc, raw_state, text),
-         {:ok, {ct, nonce}} <- Crypto.encrypt_crdt_state(raw_state, user, note_id),
+         {:ok, {ct, nonce}} <- state_to_write(note, raw_state, user, prune, opts),
          {:ok, key} <- Crypto.dek_content_hash_key(user) do
       content_hash = Crypto.hmac_content_hash(key, text)
 
@@ -735,6 +735,16 @@ defmodule Engram.Notes.CrdtCheckpoint do
   # fresh scratch doc (Yjs union — idempotent, shared lineage). Absent stored
   # state (legacy/lazy row) degrades to the live state alone; an UNREADABLE
   # stored state is an error, never a degrade.
+  # `keep_state:` (a re-projection, `CanvasHeal`): with no tail to fold, the
+  # stored state is the doc, so its bytes are written back untouched. Encoding
+  # it again would reorder map keys.
+  defp state_to_write(note, raw_state, user, prune, opts) do
+    if Keyword.get(opts, :keep_state, false) and prune == {:ids, []} and
+         is_binary(note.crdt_state_ciphertext),
+       do: {:ok, {note.crdt_state_ciphertext, note.crdt_state_nonce}},
+       else: Crypto.encrypt_crdt_state(raw_state, user, note.id)
+  end
+
   defp union_with_row_state(nil, live_state), do: CrdtBridge.doc_from_state(live_state)
 
   defp union_with_row_state(row_state, live_state) do

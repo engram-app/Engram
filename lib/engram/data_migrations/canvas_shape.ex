@@ -22,8 +22,11 @@ defmodule Engram.DataMigrations.CanvasShape do
   A canvas is only known by its encrypted path, so the walk reads every live
   AAD-bound note with CRDT state and decrypts the path of each (the body only
   for canvases): `IdWindows.heal_pass/4` over `notes` by primary key, on the
-  maintenance pool on SaaS (per tenant elsewhere), 200-id windows, at most
-  500 heals a pass. Idempotent: a healed room has no text and a projected row
+  maintenance pool on SaaS (per tenant elsewhere), 200-id windows. A pass
+  stops after the window that reaches 500 heals (so at most 699). Brakes: the
+  database pressure gate (`Engram.Backfill.Throttle.pressure/0`) before a pass,
+  each window and each heal, and a pause after each heal, which pushes the board
+  to the vault's devices and queues its embed. Idempotent: a healed room has no text and a projected row
   a body, so `:done` is the first complete walk that fixes nothing.
 
   Kill switch: `enabled?/0` is the `canvas_shape_heal` service override,
@@ -36,7 +39,7 @@ defmodule Engram.DataMigrations.CanvasShape do
   import Ecto.Query
 
   alias Engram.Accounts.User
-  alias Engram.Backfill.IdWindows
+  alias Engram.Backfill.{IdWindows, Throttle}
   alias Engram.Crypto
   alias Engram.Crypto.RotationGate
   alias Engram.DataMigrations.IndexVersions
@@ -45,6 +48,7 @@ defmodule Engram.DataMigrations.CanvasShape do
 
   @batch 200
   @max_fixed 500
+  @pause_ms 200
 
   @impl true
   def name, do: "canvas_shape"
@@ -61,6 +65,13 @@ defmodule Engram.DataMigrations.CanvasShape do
 
   @doc false
   def run_pass(opts) do
+    case Throttle.pressure() do
+      nil -> walk(opts)
+      _held -> {:more, rows: 0}
+    end
+  end
+
+  defp walk(opts) do
     IdWindows.heal_pass(name(), Note, &heal_window/2,
       batch_size: Keyword.get(opts, :batch, @batch),
       max_fixed: Keyword.get(opts, :max_fixed, @max_fixed),
@@ -81,6 +92,11 @@ defmodule Engram.DataMigrations.CanvasShape do
   @doc "Heals the canvases among `ids`. Returns `{fixed, left?}`."
   @spec heal_window([Ecto.UUID.t()], IdWindows.ctx()) :: {non_neg_integer(), boolean()}
   def heal_window(ids, ctx) do
+    # Held: the window's work is left, so the walk comes round again.
+    if Throttle.pressure(), do: {0, true}, else: heal_ids(ids, ctx)
+  end
+
+  defp heal_ids(ids, ctx) do
     by_user = ids |> read(ctx) |> Enum.group_by(&elem(&1, 1), &{elem(&1, 0), elem(&1, 2)})
     users = Map.new(owners(Map.keys(by_user)), &{&1.id, &1})
 
@@ -99,14 +115,29 @@ defmodule Engram.DataMigrations.CanvasShape do
   defp owners([]), do: []
   defp owners(user_ids), do: Repo.all(from(u in User, where: u.id in ^user_ids))
 
+  # A window can hold 200 canvases: the gate is asked before each heal too.
+  defp heal_one(user, vault_id, note_id) do
+    if Throttle.pressure(), do: :left, else: CanvasHeal.heal_swept(user, vault_id, note_id)
+  end
+
   defp heal_user(user, notes) do
     with %User{} = user <- user,
          :ok <- RotationGate.check_user(user) do
-      Enum.reduce(notes, {0, false}, fn {id, vault_id}, {fixed, left} ->
-        case CanvasHeal.heal_swept(user, vault_id, id) do
-          :fixed -> {fixed + 1, left}
-          :ok -> {fixed, left}
-          :left -> {fixed, true}
+      canvases = MapSet.new(CanvasHeal.canvases(user, Enum.map(notes, &elem(&1, 0))))
+
+      notes
+      |> Enum.filter(&MapSet.member?(canvases, elem(&1, 0)))
+      |> Enum.reduce({0, false}, fn {id, vault_id}, {fixed, left} ->
+        case heal_one(user, vault_id, id) do
+          :fixed ->
+            Process.sleep(Application.get_env(:engram, :canvas_heal_pause_ms, @pause_ms))
+            {fixed + 1, left}
+
+          :ok ->
+            {fixed, left}
+
+          :left ->
+            {fixed, true}
         end
       end)
     else

@@ -214,9 +214,11 @@ defmodule Engram.Notes.BodyDrift do
   @doc """
   Whether two copies of a canvas contradict each other: `stored`
   (`content_ct`) holds a card, edge or top-level key that `held`, the doc's
-  projection, lacks or holds with another value, or is text that cannot be
-  compared. More in `held` is no contradiction, nor is an empty `stored`.
-  A repair never picks a winner between such copies (`CanvasHeal`).
+  projection, lacks or holds with another value; two cards of both copies that
+  overlap are stacked the other way round; or `stored` cannot be compared
+  (not JSON, an element with no id, an id twice). More in `held` is no
+  contradiction, nor is an empty `stored`. A repair never picks a winner
+  between such copies (`CanvasHeal`).
   """
   @spec contradicts?(String.t(), String.t()) :: boolean()
   def contradicts?(held, stored) do
@@ -227,12 +229,66 @@ defmodule Engram.Notes.BodyDrift do
       end
   end
 
-  # `==`, as `same_data?/2`: `200` and `200.0` are one number.
-  defp within?({key, elements}, held) when key in ["nodes", "edges"] and is_list(elements) do
-    Enum.all?(elements, fn element -> Enum.any?(List.wrap(held[key]), &(&1 == element)) end)
+  # More cards than this in another order count as a conflict unchecked.
+  @max_order_check 500
+
+  # One pass by id. `==`, as `same_data?/2`: `200` and `200.0` are one number.
+  # `null` is the empty list.
+  defp within?({key, elements}, held) when key in ["nodes", "edges"] do
+    with {:ok, stored} <- by_id(elements || []),
+         {:ok, held_by_id} <- by_id(held[key] || []),
+         true <- Enum.all?(stored, fn {id, element} -> held_by_id[id] == element end) do
+      key == "edges" or same_stacking?(elements || [], held[key] || [], stored, held_by_id)
+    else
+      _ -> false
+    end
   end
 
   defp within?({key, value}, held), do: Map.has_key?(held, key) and held[key] == value
+
+  # `%{id => element}`, `:error` unless every element has its own string id.
+  defp by_id(elements) when is_list(elements) do
+    Enum.reduce_while(elements, {:ok, %{}}, fn
+      %{"id" => id} = element, {:ok, acc} when is_binary(id) and not is_map_key(acc, id) ->
+        {:cont, {:ok, Map.put(acc, id, element)}}
+
+      _, _ ->
+        {:halt, :error}
+    end)
+  end
+
+  defp by_id(_), do: :error
+
+  # Array order is z-order: it shows only where two cards overlap. Extra cards
+  # of the state between them change nothing.
+  defp same_stacking?(stored, held, stored_by_id, held_by_id) do
+    order = Enum.map(stored, & &1["id"])
+    shared = for %{"id" => id} <- held, is_map_key(stored_by_id, id), do: id
+
+    cond do
+      order == shared -> true
+      length(order) > @max_order_check -> false
+      true -> not swapped_overlap?(order, Map.new(Enum.with_index(shared)), held_by_id)
+    end
+  end
+
+  defp swapped_overlap?([], _rank, _cards), do: false
+
+  defp swapped_overlap?([id | above], rank, cards) do
+    Enum.any?(above, &(rank[&1] < rank[id] and overlap?(cards[id], cards[&1]))) or
+      swapped_overlap?(above, rank, cards)
+  end
+
+  # Missing or non-numeric geometry counts as overlapping.
+  defp overlap?(
+         %{"x" => ax, "y" => ay, "width" => aw, "height" => ah},
+         %{"x" => bx, "y" => by, "width" => bw, "height" => bh}
+       )
+       when is_number(ax) and is_number(ay) and is_number(aw) and is_number(ah) and
+              is_number(bx) and is_number(by) and is_number(bw) and is_number(bh),
+       do: ax < bx + bw and bx < ax + aw and ay < by + bh and by < ay + ah
+
+  defp overlap?(_, _), do: true
 
   @doc """
   A canvas's JSON as data, `nodes` and `edges` always there, unrounded.

@@ -20,6 +20,7 @@ defmodule Engram.Notes.CanvasShapeTest do
   alias Engram.Notes.{
     CanvasCodec,
     CanvasHeal,
+    CanvasUndo,
     CrdtBridge,
     CrdtCheckpoint,
     CrdtPersistence,
@@ -297,9 +298,7 @@ defmodule Engram.Notes.CanvasShapeTest do
 
       [rev] =
         Repo.with_tenant!(u.id, fn ->
-          Repo.all(
-            from(r in Revision, where: r.note_id == ^note.id and not is_nil(r.pending_ciphertext))
-          )
+          Repo.all(from(r in Revision, where: r.note_id == ^note.id and r.origin == "baseline"))
         end)
 
       assert {:ok, ^before} = Revisions.decrypt_pending(rev, u)
@@ -387,6 +386,333 @@ defmodule Engram.Notes.CanvasShapeTest do
     end
   end
 
+  describe "undo of a repair (#3136)" do
+    @card ~s({"id":"n1","type":"text","text":"hello","x":0,"y":0})
+    @meta ~s("metadata":{"v":"1.0"})
+    # The stored body holds less than the state, so the repair changes what the
+    # board holds. Both carry an unknown top-level key.
+    @older ~s({#{@meta},"nodes":[#{@card}],"edges":[]})
+    @newer String.replace(@json, ~s({"nodes"), ~s({#{@meta},"nodes"))
+
+    setup do
+      history_off!()
+      ServiceConfig.put_override(:canvas_shape_heal, true)
+      %{since: DateTime.add(DateTime.utc_now(), -60)}
+    end
+
+    defp repaired!(user, vault, stored, path \\ "u.canvas") do
+      note = write(user, vault, path, stored)
+      {:ok, %{state: state}} = CrdtBridge.merge_plaintext(nil, @newer)
+      {:ok, doc} = CrdtBridge.doc_from_state(state)
+      put_state!(user, note.id, doc)
+      :fixed = CanvasHeal.heal_swept(user, vault.id, note.id)
+      note
+    end
+
+    defp board(user, vault, path \\ "u.canvas"),
+      do: Jason.decode!(get!(user, vault, path).content)
+
+    defp pair(user, note_id) do
+      [before, after_] =
+        Repo.with_tenant!(user.id, fn ->
+          Repo.all(
+            from(r in Revision,
+              where: r.note_id == ^note_id and r.actor in ["canvas_heal", "canvas_heal_result"],
+              order_by: r.id
+            )
+          )
+        end)
+
+      {before, after_}
+    end
+
+    defp version(user, vault), do: get!(user, vault, "u.canvas").version
+
+    test "dry run reports by hashed id and writes nothing", %{user: u, vault: v, since: since} do
+      note = repaired!(u, v, @older)
+      healed = version(u, v)
+
+      assert %{dry_run: true, counts: %{would_restore: 1}, stopped: nil} =
+               report = CanvasUndo.run(since: since)
+
+      assert report.notes.would_restore == [Engram.Crypto.HMAC.hash_id(note.id)]
+      refute inspect(report) =~ note.id
+      assert report.note =~ "nothing to undo"
+      assert version(u, v) == healed
+    end
+
+    test "round trip: the same cards, edges and unknown keys; twice is harmless",
+         %{user: u, vault: v} do
+      note = repaired!(u, v, @older)
+      healed = board(u, v)
+      assert Enum.map(healed["nodes"], & &1["id"]) == ["n1", "n2"]
+
+      assert %{counts: %{restored: 1}} = CanvasUndo.run(note_id: note.id, dry_run: false)
+      assert board(u, v) == Jason.decode!(@older)
+      assert CrdtBridge.body_of(room_doc(u, note.id)) == ""
+      assert Jason.decode!(CanvasCodec.project(room_doc(u, note.id))) == Jason.decode!(@older)
+
+      # The replaced board is in history, so the undo can be undone.
+      kept =
+        Repo.with_tenant!(u.id, fn ->
+          [rev] =
+            Repo.all(
+              from(r in Revision, where: r.note_id == ^note.id and r.actor == "maintenance")
+            )
+
+          {:ok, text} = Revisions.read_text(rev, u)
+          Jason.decode!(text)
+        end)
+
+      assert kept == healed
+
+      restored = version(u, v)
+      assert %{counts: %{same_as_before: 1}} = CanvasUndo.run(note_id: note.id, dry_run: false)
+      assert version(u, v) == restored
+      # And the repair does not redo itself on the restored board.
+      assert CanvasHeal.heal_swept(u, v.id, note.id) == :ok
+      assert board(u, v) == Jason.decode!(@older)
+    end
+
+    test "a board the repair did not change in content needs no write",
+         %{user: u, vault: v} do
+      note = repaired!(u, v, @newer)
+      healed = version(u, v)
+
+      assert %{counts: %{same_as_before: 1}} = CanvasUndo.run(note_id: note.id, dry_run: false)
+      assert version(u, v) == healed
+      assert board(u, v) == Jason.decode!(@newer)
+    end
+
+    test "copies relabelled drift by a later save are still found",
+         %{user: u, vault: v, since: since} do
+      note = repaired!(u, v, @older)
+
+      Repo.with_tenant!(u.id, fn ->
+        Repo.update_all(from(r in Revision, where: r.note_id == ^note.id), set: [origin: "drift"])
+      end)
+
+      assert %{counts: %{would_restore: 1}} = CanvasUndo.run(since: since)
+    end
+
+    test "a board changed after the repair is left alone", %{user: u, vault: v, since: since} do
+      repaired!(u, v, @older)
+      write(u, v, "u.canvas", ~s({"nodes":[{"id":"new"}],"edges":[]}))
+      newer = board(u, v)
+
+      assert %{counts: %{changed_since: 1}} = CanvasUndo.run(since: since, dry_run: false)
+      assert board(u, v) == newer
+    end
+
+    test "an edit still in the update log of a live room counts as changed",
+         %{user: u, vault: v, since: since} do
+      note = repaired!(u, v, @older)
+      {:ok, room} = CrdtRegistry.ensure_started(u.id, v.id, note.id)
+
+      SharedDoc.update_doc(room, fn doc ->
+        Yex.Map.set(Yex.Doc.get_map(doc, "nodes"), "new", %{"id" => "new", "type" => "text"})
+      end)
+
+      # Barrier: the room has appended the update.
+      _ = SharedDoc.get_doc(room)
+
+      assert %{counts: %{changed_since: 1}} = CanvasUndo.run(since: since, dry_run: false)
+      assert "new" in nodes(get!(u, v, "u.canvas").content)
+    end
+
+    test "a copy already moved to storage still restores", %{user: u, vault: v} do
+      note = repaired!(u, v, @older)
+      {before, after_} = pair(u, note.id)
+
+      for rev <- [before, after_],
+          do: :ok = Engram.Workers.FinalizeRevision.finalize_one(rev.id, u)
+
+      assert %{counts: %{restored: 1}} = CanvasUndo.run(note_id: note.id, dry_run: false)
+      assert board(u, v) == Jason.decode!(@older)
+    end
+
+    test "a missing or unreadable copy is skipped and counted",
+         %{user: u, vault: v, since: since} do
+      gone = repaired!(u, v, @older)
+      bad = repaired!(u, v, @older, "bad.canvas")
+      {gone_before, _} = pair(u, gone.id)
+      {bad_before, _} = pair(u, bad.id)
+
+      Repo.with_tenant!(u.id, fn ->
+        Repo.delete!(gone_before)
+
+        Repo.update_all(from(r in Revision, where: r.id == ^bad_before.id),
+          set: [content_hash: "not-what-the-repair-saw"]
+        )
+      end)
+
+      assert %{counts: %{copy_missing: 1, copy_unreadable: 1}} =
+               CanvasUndo.run(since: since, dry_run: false)
+
+      assert length(board(u, v)["nodes"]) == 2
+      assert length(board(u, v, "bad.canvas")["nodes"]) == 2
+    end
+
+    test "a write limit stops and returns where to resume", %{user: u, vault: v, since: since} do
+      repaired!(u, v, @older)
+      repaired!(u, v, @older, "two.canvas")
+
+      assert %{counts: %{restored: 1}, stopped: :limit, next: next} =
+               CanvasUndo.run(since: since, dry_run: false, limit: 1)
+
+      assert %{counts: %{restored: 1}} =
+               CanvasUndo.run(since: since, dry_run: false, from: next)
+
+      assert board(u, v, "two.canvas") == Jason.decode!(@older)
+    end
+
+    test "an empty old body: the state is untouched and there is nothing to undo",
+         %{user: u, vault: v, since: since} do
+      note = plugin_canvas!(u, v, "u.canvas")
+
+      state = fn ->
+        {:ok, raw} = Repo.with_tenant(u.id, fn -> Engram.Fixtures.raw_note(note.id) end)
+        {:ok, bytes} = Crypto.decrypt_crdt_state(raw, u)
+        bytes
+      end
+
+      before = state.()
+      :fixed = CanvasHeal.heal_swept(u, v.id, note.id)
+
+      assert state.() == before
+      assert %{counts: counts} = CanvasUndo.run(since: since, dry_run: false)
+      assert counts == %{}
+    end
+
+    test "it needs a board or a run" do
+      assert_raise ArgumentError, fn -> CanvasUndo.run(dry_run: false) end
+    end
+  end
+
+  describe "the repair's copy and brakes (#3136)" do
+    setup do
+      history_off!()
+      ServiceConfig.put_override(:canvas_shape_heal, true)
+      :ok
+    end
+
+    test "a body changed within the history session gap is copied again",
+         %{user: u, vault: v} do
+      second =
+        ~s({"nodes":[{"id":"n2","type":"text","text":"world","x":200,"y":0}],"edges":[]})
+
+      first =
+        ~s({"nodes":[{"id":"n1","type":"text","text":"hello","x":0,"y":0}],"edges":[]})
+
+      note = text_beside!(u, v, first)
+      _ = bind(u, note)
+      # From an empty doc, so the save stores `second` alone, not a union with
+      # the text the first state still holds.
+      put_state!(u, note.id, CrdtBridge.new_doc())
+      _ = text_beside!(u, v, second)
+      _ = bind(u, note)
+
+      kept =
+        Repo.with_tenant!(u.id, fn ->
+          from(r in Revision, where: r.note_id == ^note.id and r.actor == "canvas_heal")
+          |> Repo.all()
+          |> Enum.map(fn rev ->
+            {:ok, text} = Revisions.read_text(rev, u)
+            nodes(text)
+          end)
+        end)
+
+      assert Enum.sort(kept) == [["n1"], ["n2"]]
+    end
+
+    test "database pressure holds the sweep", %{user: u, vault: v} do
+      note = bad_shape!(u, v, "b.canvas")
+      Engram.Test.FakePressure.set(%{xact_s: 100_000})
+      on_exit(&Engram.Test.FakePressure.reset/0)
+
+      assert {:more, _} = CanvasShape.run_pass(batch: 1)
+      assert CrdtBridge.body_of(room_doc(u, note.id)) == @json
+      refute_received {:canvas_healed, _, _}
+    end
+
+    test "the walk reads no body of a note that is not a canvas", %{user: u, vault: v} do
+      md = write(u, v, "note.md", "# just markdown")
+      canvas = write(u, v, "b.canvas", @json)
+
+      assert CanvasHeal.canvases(u, [md.id, canvas.id]) == [canvas.id]
+
+      refute :content_ciphertext in body_fields_read(fn ->
+               assert CanvasHeal.heal_swept(u, v.id, md.id) == :ok
+             end)
+
+      assert :content_ciphertext in body_fields_read(fn ->
+               assert CanvasHeal.heal_swept(u, v.id, canvas.id) == :ok
+             end)
+    end
+  end
+
+  # Every column `NoteBody.get/2` was asked for while `fun` ran.
+  defp body_fields_read(fun) do
+    test_pid = self()
+    tracer = spawn_link(fn -> collect_fields(test_pid, []) end)
+    mfa = {Engram.Notes.NoteBody, :get, 2}
+    :erlang.trace_pattern(mfa, true, [:local])
+    :erlang.trace(test_pid, true, [:call, {:tracer, tracer}])
+
+    fun.()
+
+    :erlang.trace(test_pid, false, [:call])
+    :erlang.trace_pattern(mfa, false, [:local])
+    ref = :erlang.trace_delivered(test_pid)
+    assert_receive {:trace_delivered, ^test_pid, ^ref}
+    send(tracer, :done)
+    assert_receive {:fields, fields}
+    fields
+  end
+
+  defp collect_fields(test_pid, acc) do
+    receive do
+      {:trace, ^test_pid, :call, {_, :get, [_id, fields]}} ->
+        collect_fields(test_pid, fields ++ acc)
+
+      :done ->
+        send(test_pid, {:fields, acc})
+    end
+  end
+
+  describe "two copies that contradict: ids and stacking (#3136)" do
+    alias Engram.Notes.BodyDrift
+
+    defp card(id, x), do: %{"id" => id, "x" => x, "y" => 0, "width" => 100, "height" => 100}
+    defp cards(list), do: Jason.encode!(%{"nodes" => list, "edges" => []})
+
+    test "overlapping cards swapped contradict; apart, or with extras between, not" do
+      over = [card("a", 0), card("b", 50)]
+      apart = [card("a", 0), card("b", 500)]
+
+      assert BodyDrift.contradicts?(cards(Enum.reverse(over)), cards(over))
+      refute BodyDrift.contradicts?(cards(Enum.reverse(apart)), cards(apart))
+
+      [a, b] = over
+      refute BodyDrift.contradicts?(cards([a, card("new", 10), b]), cards(over))
+    end
+
+    test "a swapped pair without geometry counts as overlapping" do
+      bare = [%{"id" => "a"}, %{"id" => "b"}]
+      assert BodyDrift.contradicts?(cards(Enum.reverse(bare)), cards(bare))
+    end
+
+    test "no id and an id twice contradict" do
+      for bad <- [[%{"x" => 1}], [card("a", 0), card("a", 0)]] do
+        assert BodyDrift.contradicts?(cards(bad), cards(bad))
+      end
+    end
+
+    test "null nodes and edges are empty lists" do
+      refute BodyDrift.contradicts?(cards([card("a", 0)]), ~s({"nodes":null,"edges":null}))
+    end
+  end
+
   describe "heal snapshot failure" do
     setup do
       Application.put_env(:engram, :canvas_heal_snapshot, fn _note -> :error end)
@@ -461,9 +787,7 @@ defmodule Engram.Notes.CanvasShapeTest do
 
       [rev] =
         Repo.with_tenant!(u.id, fn ->
-          Repo.all(
-            from(r in Revision, where: r.note_id == ^bad.id and not is_nil(r.pending_ciphertext))
-          )
+          Repo.all(from(r in Revision, where: r.note_id == ^bad.id and r.origin == "baseline"))
         end)
 
       assert {:ok, ^before} = Revisions.decrypt_pending(rev, u)
@@ -711,9 +1035,7 @@ defmodule Engram.Notes.CanvasShapeTest do
 
       [rev] =
         Repo.with_tenant!(u.id, fn ->
-          Repo.all(
-            from(r in Revision, where: r.note_id == ^note.id and not is_nil(r.pending_ciphertext))
-          )
+          Repo.all(from(r in Revision, where: r.note_id == ^note.id and r.origin == "baseline"))
         end)
 
       assert {:ok, text} = Revisions.decrypt_pending(rev, u)
@@ -728,9 +1050,7 @@ defmodule Engram.Notes.CanvasShapeTest do
 
       [rev] =
         Repo.with_tenant!(u.id, fn ->
-          Repo.all(
-            from(r in Revision, where: r.note_id == ^note.id and not is_nil(r.pending_ciphertext))
-          )
+          Repo.all(from(r in Revision, where: r.note_id == ^note.id and r.origin == "baseline"))
         end)
 
       assert {:ok, text} = Revisions.decrypt_pending(rev, u)

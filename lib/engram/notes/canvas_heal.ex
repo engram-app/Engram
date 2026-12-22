@@ -36,10 +36,15 @@ defmodule Engram.Notes.CanvasHeal do
   the seed is saved wins over it. A row with no stored state is left: its
   lineage starts elsewhere (`CrdtBridge.doc_from_state/2`).
 
-  Before a `text_seeded` or `body_seeded` heal changes a room, the note's
-  current body is snapshotted into version history
-  through `Revisions.record_write/4`, the path every content write takes,
-  so a bad heal is reversible from history. No snapshot, no heal.
+  Before a `text_seeded` or `body_seeded` heal changes a room, two linked
+  versions go into history (`Revisions.keep_text/4`): the stored body as the
+  heal saw it, and the board the heal will write, pointing at the first by
+  `restored_from_id`. `Engram.Notes.CanvasUndo` restores from that link only.
+  The copy is the old board text, not the old CRDT state: an undo writes the
+  text's contents back and does not rebuild the old doc.
+  No snapshot, no heal. A note whose stored body is empty gets neither: there
+  is nothing to go back to. A `reprojected` board is not changed, so it has
+  nothing to undo.
 
   Accepted risk: the heal (like `CanvasCodec.project/1`) unions the text's
   JSON into the maps, so a node a device deleted while the JSON still sat in
@@ -68,10 +73,20 @@ defmodule Engram.Notes.CanvasHeal do
 
   alias Engram.Workers.CheckpointNote
 
+  import Ecto.Query, only: [from: 2]
+
   require Logger
 
   @event [:engram, :notes, :canvas_healed]
   @actor "canvas_heal"
+
+  # The board a heal writes. Its own actor, not an origin: a later save can
+  # relabel any copy `drift` (`Revisions.keep_drifted/2`).
+  @result_actor "canvas_heal_result"
+
+  @doc "The history actor of the board a heal wrote."
+  @spec result_actor() :: String.t()
+  def result_actor, do: @result_actor
 
   @doc "Kill switch, shared with the sweep: `Engram.DataMigrations.CanvasShape.enabled?/0`."
   @spec enabled?() :: boolean()
@@ -145,7 +160,7 @@ defmodule Engram.Notes.CanvasHeal do
 
       {:ok, :none} ->
         if note.content in [nil, ""] and not CanvasCodec.empty?(doc),
-          do: written(token, "reprojected"),
+          do: written(token, "reprojected", keep_state: true),
           else: :ok
 
       _snapshot_failed_or_error ->
@@ -154,11 +169,14 @@ defmodule Engram.Notes.CanvasHeal do
   end
 
   # Counted only once the checkpoint committed the healed doc.
-  defp written(%{user_id: u, vault_id: v, note_id: n, doc: doc, prune_ids: ids} = token, kind) do
-    case CrdtCheckpoint.checkpoint_pruning(u, v, n, doc,
-           prune_ids: ids,
-           generation: Map.get(token, :generation, 0)
-         ) do
+  defp written(
+         %{user_id: u, vault_id: v, note_id: n, doc: doc, prune_ids: ids} = token,
+         kind,
+         extra \\ []
+       ) do
+    opts = [prune_ids: ids, generation: Map.get(token, :generation, 0)] ++ extra
+
+    case CrdtCheckpoint.checkpoint_pruning(u, v, n, doc, opts) do
       {:written, _pruned, _kind} ->
         emit(kind, "sweep")
         :fixed
@@ -168,19 +186,48 @@ defmodule Engram.Notes.CanvasHeal do
     end
   end
 
-  # The note, decrypted, when it is a canvas. The body is decrypted for
-  # canvases only: every other row of the walk pays the path alone. The
-  # STORED body (`content_ct`), never the B2 derived text: the sweep
+  @doc """
+  The ids among `ids` (the user's notes) whose path is a canvas, from one
+  query that reads no body and no CRDT state. A row whose path does not
+  decrypt is kept, so `heal_swept/3` reports it.
+  """
+  @spec canvases(User.t(), [Ecto.UUID.t()]) :: [Ecto.UUID.t()]
+  def canvases(user, ids) do
+    {:ok, found} =
+      Engram.Repo.with_tenant(user.id, fn ->
+        from(n in Note, where: n.id in ^ids)
+        |> NoteBody.select_note(meta_fields())
+        |> Engram.Repo.all()
+        |> Enum.filter(&(canvas_meta(user, &1) != :not_canvas))
+        |> Enum.map(& &1.id)
+      end)
+
+    found
+  end
+
+  defp meta_fields,
+    do: NoteBody.without_crdt() -- [:content_ciphertext, :content_nonce]
+
+  # `{:ok, meta}` for a canvas row, `:not_canvas`, or the decrypt error.
+  defp canvas_meta(user, row) do
+    with {:ok, meta} <- Crypto.maybe_decrypt_note_meta(row, user),
+         %Note{path: path} = meta <- Engram.Notes.Location.with_keyless_path(user, meta) do
+      if CrdtBridge.shape(path) == :canvas, do: {:ok, meta}, else: :not_canvas
+    end
+  end
+
+  # The note, decrypted, when it is a canvas: the body is read for canvases
+  # only. The STORED body (`content_ct`), never the B2 derived text: the sweep
   # re-projects a canvas whose stored body is empty, which a read from the
   # state would hide.
   defp read_canvas(user, note_id) do
     {:ok, read} =
       Engram.Repo.with_tenant(user.id, fn ->
-        with %Note{} = raw <- NoteBody.get(note_id),
-             {:ok, meta} <- Crypto.maybe_decrypt_note_meta(raw, user),
-             %Note{path: path} = meta <- Engram.Notes.Location.with_keyless_path(user, meta),
-             true <- CrdtBridge.shape(path) == :canvas || :not_canvas do
-          Crypto.decrypt_note_body_stored(meta, user)
+        with %Note{} = row <- NoteBody.get(note_id, meta_fields()),
+             {:ok, meta} <- canvas_meta(user, row),
+             %Note{} = raw <- NoteBody.get(note_id),
+             {:ok, %Note{content: content}} <- Crypto.decrypt_note_body_stored(raw, user) do
+          {:ok, %{meta | content: content}}
         else
           nil -> :not_canvas
           other -> other
@@ -203,8 +250,9 @@ defmodule Engram.Notes.CanvasHeal do
   defp heal_parsed_text(user, note_id, doc) do
     with %Note{} = raw <- NoteBody.get(note_id),
          {:ok, %Note{content: stored}} <- Crypto.decrypt_note_body_stored(raw, user),
-         false <- BodyDrift.contradicts?(CanvasCodec.project(doc), stored || ""),
-         :ok <- snapshot_fun().(raw) do
+         board = CanvasCodec.project(doc),
+         false <- BodyDrift.contradicts?(board, stored || ""),
+         :ok <- snapshot(raw, user, stored || "", board) do
       :healed = CanvasCodec.heal_text_seeded(doc)
     else
       true ->
@@ -238,9 +286,10 @@ defmodule Engram.Notes.CanvasHeal do
            not BodyDrift.no_board?(CanvasCodec.project(seed)) or
              BodyDrift.canvas_data(stored) != :repeated_key,
          {:ok, update} <- Yex.encode_state_as_update(seed) do
-      if snapshot_fun().(raw) == :ok and Yex.apply_update(doc, update) == :ok,
-        do: :healed,
-        else: :snapshot_failed
+      if snapshot(raw, user, stored, CanvasCodec.project(seed)) == :ok and
+           Yex.apply_update(doc, update) == :ok,
+         do: :healed,
+         else: :snapshot_failed
     else
       {:error, _} -> :snapshot_failed
       _ -> :unparseable
@@ -248,20 +297,46 @@ defmodule Engram.Notes.CanvasHeal do
   end
 
   # The pre-heal body goes into version history whatever the tier's history
-  # setting (`snapshot_fun/0`): this copy is the undo of a heal, not a user
-  # feature.
+  # setting: this copy is the undo of a heal, not a user feature.
 
   # Test seam: compiled in only where `:canvas_heal_test_seams` is set at
   # compile time (config/test.exs), so no runtime config can swap the history
   # write in prod. There, `:canvas_heal_snapshot` stands in for it so a test
   # can prove a failed snapshot blocks the heal.
   if Application.compile_env(:engram, :canvas_heal_test_seams, false) do
-    defp snapshot_fun,
-      do:
-        Application.get_env(:engram, :canvas_heal_snapshot) ||
-          (&Revisions.record_write(&1, @actor, true))
+    defp snapshot(raw, user, before, board) do
+      case Application.get_env(:engram, :canvas_heal_snapshot) do
+        nil -> keep_pair(raw, user, before, board)
+        fun -> fun.(raw)
+      end
+    end
   else
-    defp snapshot_fun, do: &Revisions.record_write(&1, @actor, true)
+    defp snapshot(raw, user, before, board), do: keep_pair(raw, user, before, board)
+  end
+
+  defp keep_pair(_raw, _user, "", _board), do: :ok
+
+  # A heal whose checkpoint failed runs again: one pair per (body, board).
+  defp keep_pair(raw, user, before, board) do
+    with {:ok, key} <- Crypto.dek_content_hash_key(user),
+         false <-
+           Revisions.pair_kept?(
+             raw.id,
+             @result_actor,
+             Crypto.hmac_content_hash(key, before),
+             Crypto.hmac_content_hash(key, board)
+           ) do
+      keep = &Revisions.keep_text(raw, user, &1, &2)
+
+      with {:ok, id} <- keep.(before, %{actor: @actor, origin: "baseline"}),
+           {:ok, _} <-
+             keep.(board, %{actor: @result_actor, origin: "edit", restored_from_id: id}) do
+        :ok
+      end
+    else
+      true -> :ok
+      error -> error
+    end
   end
 
   defp emit(kind, source),
