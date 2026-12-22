@@ -68,8 +68,29 @@ defmodule EngramWeb.CrdtChannelDrainTest do
     {:ok, {:sync_step1, sv}} = Yex.Sync.get_sync_step1(client)
     {:ok, frame} = Yex.Sync.message_encode({:sync, {:sync_step1, sv}})
 
-    push(socket, "crdt_msg", %{"doc_id" => note.id, "b64" => Base.encode64(frame)})
+    # The reply, not the pushed frame, proves THIS handshake ran: the room
+    # answers a STEP1 with several frames, so a second handshake would match the
+    # first one's leftover before the channel has re-opened the room.
+    ref = push(socket, "crdt_msg", %{"doc_id" => note.id, "b64" => Base.encode64(frame)})
+    assert_reply ref, :ok, _, 3_000
     assert_push "crdt_msg", %{"doc_id" => _, "b64" => _}, 3_000
+  end
+
+  # Apply the frames pushed to the client until its text is `expected`.
+  defp assert_client_text(client, expected) do
+    assert_push "crdt_msg", %{"b64" => b64}, 3_000
+
+    case Yex.Sync.message_decode(Base.decode64!(b64)) do
+      {:ok, {:sync, {kind, update}}} when kind in [:sync_step2, :sync_update] ->
+        :ok = Yex.apply_update(client, update)
+
+      # The server's own STEP1, or an awareness frame: no text in it.
+      {:ok, _} ->
+        :ok
+    end
+
+    if CrdtBridge.body_of(client) != expected,
+      do: assert_client_text(client, expected)
   end
 
   # A sync_update frame carrying `content` as the note's full plaintext.
@@ -328,6 +349,43 @@ defmodule EngramWeb.CrdtChannelDrainTest do
     assert_broadcast "crdt_doc_ready", %{"doc_id" => _}, 3_000
   end
 
+  # #3190: a page that keeps the note open must learn it lost its room, or it
+  # ignores the announce for the next remote change and shows stale text.
+  test "a drained client is told, and a later write reaches it once it re-attaches", ctx do
+    %{socket: socket, user: user, vault: vault, note: %{id: id} = note} = ctx
+    {client, room} = open_room(socket, note)
+
+    send(socket.channel_pid, {:crdt_room_drain, room})
+    assert_push "crdt_room_closed", %{"doc_id" => ^id}, 3_000
+
+    {:ok, _} =
+      Notes.upsert_note(user, vault, %{"path" => "p.md", "content" => "REMOTE"}, actor: "api")
+
+    # Detached: the announce is the only signal it gets.
+    assert_broadcast "crdt_doc_ready", %{"doc_id" => ^id}, 3_000
+
+    push_step1(socket, note, client)
+    assert Map.has_key?(:sys.get_state(socket.channel_pid).assigns.rooms, id)
+    assert_client_text(client, "REMOTE")
+  end
+
+  test "a client is told when its room dies", ctx do
+    %{socket: socket, note: %{id: id} = note} = ctx
+    {_client, room} = open_room(socket, note)
+
+    send(socket.channel_pid, {:DOWN, make_ref(), :process, room, :crashed})
+    assert_push "crdt_room_closed", %{"doc_id" => ^id}, 3_000
+  end
+
+  test "a client that released the room itself is not told", ctx do
+    %{socket: socket, note: note} = ctx
+    {_client, _room} = open_room(socket, note)
+
+    ref = push(socket, "crdt_release", %{"doc_id" => note.id})
+    assert_reply ref, :ok, _, 3_000
+    refute_push "crdt_room_closed", _, 300
+  end
+
   # Suppression is consumed once per drain, not latched: a crash-shaped
   # eviction still announces, because THAT peer state is genuinely unknown.
   test "only the drain-induced re-spin is suppressed, not every later open", ctx do
@@ -392,6 +450,8 @@ defmodule EngramWeb.CrdtChannelDrainTest do
 
       send(socket.channel_pid, {:crdt_room_drain, room})
       assert_receive {:drain_telemetry, _, %{phase: :skipped_unresponsive}}, 2_000
+      # Still subscribed, so the client must not be told otherwise.
+      refute_push "crdt_room_closed", _, 100
 
       # THE assertion: ask again. If the first drain had evicted the pid, this
       # second one would hit the "not ours" no-op and emit nothing at all.

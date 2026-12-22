@@ -1567,28 +1567,30 @@ defmodule EngramWeb.McpControllerTest do
     # rename_note runs outside the request transaction, so it waits on the
     # vault's SeqGate and can shed. That is load, not a crash: the model gets
     # a retryable rate_limited tool error, and no error log is written.
-    test "a shed write is a rate_limited tool error with a retry hint" do
-      busy = %{
-        name: "rename_note",
-        handler: fn _user, _vault, _args -> raise Engram.Vaults.SeqGate.BusyError end
-      }
+    for error <- [Engram.Vaults.SeqGate.BusyError, Engram.Crypto.RotationInProgressError] do
+      test "a write refused by #{inspect(error)} is a rate_limited tool error with a retry hint" do
+        busy = %{
+          name: "rename_note",
+          handler: fn _user, _vault, _args -> raise unquote(error) end
+        }
 
-      {{result, status, _bytes}, log} =
-        ExUnit.CaptureLog.with_log(fn ->
-          EngramWeb.McpController.run_tool_handler(busy, :user, :vault, %{})
-        end)
+        {{result, status, _bytes}, log} =
+          ExUnit.CaptureLog.with_log(fn ->
+            EngramWeb.McpController.run_tool_handler(busy, :user, :vault, %{})
+          end)
 
-      assert status == :error
-      {:ok, payload} = result
-      assert payload["isError"] == true
-      assert payload["_meta"]["engram.page/error_code"] == "rate_limited"
-      text = hd(payload["content"])["text"]
-      assert text =~ "retry"
-      # A gated tool may have committed part of its work before the shed (a
-      # rename's index claim), so it must not claim nothing changed.
-      refute text =~ "Nothing was changed"
-      assert payload["_meta"]["engram.page/retry_after_s"] == 2
-      refute log =~ "mcp tool dispatch trapped"
+        assert status == :error
+        {:ok, payload} = result
+        assert payload["isError"] == true
+        assert payload["_meta"]["engram.page/error_code"] == "rate_limited"
+        text = hd(payload["content"])["text"]
+        assert text =~ "retry"
+        # A gated tool may have committed part of its work before the shed (a
+        # rename's index claim), so it must not claim nothing changed.
+        refute text =~ "Nothing was changed"
+        assert payload["_meta"]["engram.page/retry_after_s"] == 2
+        refute log =~ "mcp tool dispatch trapped"
+      end
     end
   end
 

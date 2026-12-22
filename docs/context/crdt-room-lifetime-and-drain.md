@@ -101,6 +101,14 @@ on exactly that re-spin, consuming the mark so a *later* drain is suppressed ind
 to the drain path on purpose — a crash re-spin still announces, because there the peer state really
 is unknown.
 
+**The other half: a drained client must know it was drained (#3190).** The suppression assumes a
+detached client answers the next `crdt_doc_ready`. The web client did not: it enrolls a note once,
+so a page left open and idle ignored that announce and showed stale text until refocus, reconnect or
+reopen. The channel now pushes `crdt_room_closed` `{doc_id}` when the server takes a room away (idle
+drain or room death), and the web client re-arms (`CrdtEnrollment.roomClosed`). It does not
+handshake on the close itself, or no idle room could stay closed. Do not "fix" this by
+re-handshaking on every `crdt_doc_ready` instead: checkpoints announce during ordinary typing.
+
 **There is a second announce source that masks this in tests.** `CrdtCheckpoint` announces
 `crdt_doc_ready` on every content-*changing* checkpoint (`crdt_checkpoint.ex`, gated on
 `prev_hash != new_hash`). So:

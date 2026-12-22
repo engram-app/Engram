@@ -190,6 +190,44 @@ defmodule Engram.Crypto.UserDekRotationRlsTest do
              """
     end
 
+    # Under the prod role: a check with no tenant would see no copy and rotate.
+    test "is refused while a drift copy exists, and leaves the user unlocked",
+         %{user: user, note: note} do
+      {:ok, :kept} =
+        Repo.with_tenant(user.id, fn ->
+          Engram.Notes.Revisions.keep_drifted(reload_note(note.id), "hash")
+        end)
+
+      refused = {:error, :drift_copies_held}
+      assert as_prod_role_committing(fn -> UserDekRotation.rotate_user(user.id) end) == refused
+
+      assert %User{dek_version: 1, dek_rotation_locked_at: nil} = reload_user(user.id)
+
+      assert {:discard, :drift_copies_held} =
+               Oban.Testing.perform_job(Engram.Workers.RotateUserDek, %{"user_id" => user.id},
+                 repo: Repo
+               )
+    end
+
+    # A crashed rotation's lock: only a person may clear it.
+    test "a refusal never clears a stale lock", %{user: user, note: note} do
+      stale = DateTime.add(DateTime.utc_now(:microsecond), -3600, :second)
+
+      Repo.update_all(
+        from(u in User, where: u.id == ^user.id),
+        [set: [dek_rotation_locked_at: stale]],
+        skip_tenant_check: true
+      )
+
+      {:ok, :kept} =
+        Repo.with_tenant(user.id, fn ->
+          Engram.Notes.Revisions.keep_drifted(reload_note(note.id), "hash")
+        end)
+
+      assert {:error, :drift_copies_held} = UserDekRotation.rotate_user(user.id)
+      assert %User{dek_rotation_locked_at: ^stale} = reload_user(user.id)
+    end
+
     test "the note still decrypts after a rotation that reported success",
          %{user: user, note: note} do
       _ = as_prod_role_committing(fn -> UserDekRotation.rotate_user(user.id) end)

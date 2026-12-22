@@ -1,0 +1,125 @@
+name: Obsidian CRDT tests
+description: >
+  Runs one shard of the e2e-crdt suite against the stack obsidian-stack
+  started. Shared by verify.yml's e2e-crdt-shard and obsidian-hosted-trial.yml.
+  Reads the caller's job env: CI_PROJECT, MARKER_PREFIX, QDRANT_COLLECTION,
+  E2E_SHARD, E2E_SHARDS, E2E_VAULT_PREFIX, E2E_CONFIG_PREFIX.
+
+inputs:
+  engram-port:
+    description: obsidian-stack's engram_port
+    required: true
+  qdrant-port:
+    description: obsidian-stack's qdrant_port
+    required: true
+  display-base:
+    description: Highest Xvfb display the caller owns
+    required: true
+  embedder-url:
+    description: Ollama base URL, as seen from the runner
+    required: true
+  run-api-tests:
+    description: "'true' to run the local-auth API tests first"
+    required: true
+  run-crdt-tests:
+    description: "'true' to run the shard of tests/crdt"
+    required: true
+  pattern:
+    description: pytest -k pattern of a targeted run; empty runs everything
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    # PYTEST_ADDOPTS writes the result files ci/bin/e2e-job-summary reads.
+    - name: Run local-auth API tests
+      if: inputs.run-api-tests == 'true'
+      shell: bash
+      working-directory: e2e
+      env:
+        PYTEST_ADDOPTS: --junitxml=${{ runner.temp }}/e2e-api.xml
+        ENGRAM_API_URL: http://localhost:${{ inputs.engram-port }}/api
+        AUTH_PROVIDER: local
+        CI_POSTGRES_CONTAINER: ${{ env.CI_PROJECT }}-postgres-1
+        CI_ENGRAM_CONTAINER: ${{ env.CI_PROJECT }}-engram-1
+        QDRANT_URL: http://127.0.0.1:${{ inputs.qdrant-port }}
+        OLLAMA_URL: ${{ inputs.embedder-url }}
+        E2E_PATTERN: ${{ inputs.pattern }}
+      run: |
+        # Phase 4: inject `-k <pattern>` when [e2e: local/<pattern>] targeted; empty => full.
+        # E2E_PATTERN arrives via env: (charset-restricted at source), never
+        # template-interpolated into this script — no command-injection surface.
+        E2E_K="${E2E_PATTERN:-}"
+        K_ARGS=(); [ -n "$E2E_K" ] && K_ARGS=(-k "$E2E_K")
+        # Only the local-auth-specific tests. The rest of tests/api_only/ is
+        # auth-agnostic and already runs in e2e-clerk; re-running it here cost
+        # ~130s of this job's critical path (embedding waits in test_50, 67,
+        # 76, 77) for zero extra coverage. test_61 is the explicit
+        # "same behavior under either provider" check, so it stays.
+        python3 -m pytest tests/api_only/local/ tests/api_only/test_61_auth_agnostic.py \
+          "${K_ARGS[@]}" -v --timeout=600 -p no:cacheprovider --no-header
+
+    # !cancelled(): a local-auth API failure above must not mask the CRDT suite's
+    # signal (the job still fails on the failed step).
+    - name: Wait for plugin + Playwright
+      if: ${{ !cancelled() }}
+      shell: bash
+      run: |
+        echo "Waiting for plugin build..."
+        for i in $(seq 1 300); do
+          if [ -f "${MARKER_PREFIX}-plugin.marker" ]; then echo "Plugin ready"; break; fi
+          if [ -f "${MARKER_PREFIX}-plugin-failed.marker" ]; then
+            echo "Plugin build failed. Logs:"; cat "${MARKER_PREFIX}-plugin.log"; exit 1
+          fi
+          sleep 1
+        done
+        if [ ! -f "${MARKER_PREFIX}-plugin.marker" ]; then
+          echo "Plugin build timed out. Logs:"; cat "${MARKER_PREFIX}-plugin.log"; exit 1
+        fi
+
+        echo "Waiting for Playwright..."
+        for i in $(seq 1 300); do
+          if [ -f "${MARKER_PREFIX}-playwright.marker" ]; then echo "Playwright ready"; break; fi
+          sleep 1
+        done
+        if [ ! -f "${MARKER_PREFIX}-playwright.marker" ]; then
+          echo "Playwright install timed out. Logs:"; cat "${MARKER_PREFIX}-playwright.log"; exit 1
+        fi
+
+        # Add bun to PATH for E2E tests (already installed by plugin build)
+        echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+
+    - name: Run CRDT E2E tests
+      if: ${{ !cancelled() && inputs.run-crdt-tests == 'true' }}
+      shell: bash
+      working-directory: e2e
+      # Single-process (no -n): the CRDT suite runs serially. It stays green
+      # this way, and is the stability reference the e2e-clerk suite matches
+      # (E2E_WORKERS default 1, #355).
+      env:
+        PYTEST_ADDOPTS: --junitxml=${{ runner.temp }}/e2e-crdt.xml
+        E2E_PATTERN: ${{ inputs.pattern }}
+        ENGRAM_API_URL: http://localhost:${{ inputs.engram-port }}/api
+        ENGRAM_PLUGIN_SRC: ${{ github.workspace }}/plugin-src
+        CI_POSTGRES_CONTAINER: ${{ env.CI_PROJECT }}-postgres-1
+        CI_ENGRAM_CONTAINER: ${{ env.CI_PROJECT }}-engram-1
+        AUTH_PROVIDER: local
+        E2E_DISPLAY_BASE: ${{ inputs.display-base }}
+      run: |
+        # tests/crdt/ is the CRDT suite (spec §12a). It uses
+        # eventually-consistent assertions.
+        # Phase 4: inject `-k <pattern>` when [e2e: crdt/<pattern>] targeted; empty => full.
+        # E2E_PATTERN arrives via env: (charset-restricted at source), never
+        # template-interpolated into this script — no command-injection surface.
+        E2E_K="${E2E_PATTERN:-}"
+        K_ARGS=(); [ -n "$E2E_K" ] && K_ARGS=(-k "$E2E_K")
+        # 12 = seconds of local-auth API tests shard 1 also runs.
+        FILES=$(python3 scripts/shard_tests.py tests/crdt "$E2E_SHARD" "$E2E_SHARDS" 12)
+        echo "$FILES"
+        rc=0
+        # shellcheck disable=SC2086  # one word per file, no spaces in names
+        python3 -m pytest $FILES "${K_ARGS[@]}" -v --timeout=600 -p no:cacheprovider --no-header || rc=$?
+        # Exit 5 = no test collected: normal for a targeted run whose pattern
+        # matches nothing in this shard, a failure on a full run.
+        [ "$rc" -eq 5 ] && [ -n "$E2E_K" ] && rc=0
+        exit "$rc"

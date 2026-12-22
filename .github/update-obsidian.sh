@@ -34,7 +34,8 @@ command -v jq >/dev/null || {
 # exit 1 so the weekly cron alert fires, while "upstream genuinely has no AppImage
 # in the window" exits 0. Collapsing them is how a scheduled job goes green for
 # months while doing nothing (which is the other half of this commit).
-RELEASES=$(curl -sfL --retry 3 --retry-delay 5 \
+# GH_TOKEN is optional: GitHub-hosted runners share the anonymous per-IP limit.
+RELEASES=$(curl -sfL --retry 3 --retry-delay 5 ${GH_TOKEN:+-H "Authorization: Bearer $GH_TOKEN"} \
   'https://api.github.com/repos/obsidianmd/obsidian-releases/releases?per_page=20') || {
   echo "ERROR: could not reach the GitHub releases API — Obsidian NOT updated" >&2
   exit 1

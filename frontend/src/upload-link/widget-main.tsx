@@ -3,13 +3,15 @@
 // inlined, since a host sandbox loads nothing else: the script, the styles
 // and the engram_core WASM (bytes handed to the core, never fetched).
 import "../main.css";
+import "./widget.css";
 import wasmBase64 from "virtual:engram-core-wasm";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { setApiBase } from "../api/base";
 import { setSealWorkerFactory } from "../api/v3-seal-client";
 import { setSegmentCoreBytes } from "../lib/engram-core";
-import { reportSize } from "./mcp-app";
+import { followHostTheme } from "./host-theme";
+import { connectHost, reportSize } from "./mcp-app";
 import { UploadWidget } from "./widget";
 
 /** The backend fills this in per deployment when it serves the resource. */
@@ -36,8 +38,9 @@ setSegmentCoreBytes(wasm);
 setSealWorkerFactory(null);
 
 reportSize();
+const host = connectHost(window, followHostTheme().apply);
 createRoot(document.body).render(
 	<StrictMode>
-		<UploadWidget storageProbe={storageProbe} />
+		<UploadWidget host={host} storageProbe={storageProbe} />
 	</StrictMode>,
 );

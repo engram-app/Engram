@@ -218,6 +218,9 @@ done
 printf 'x FILETIME 1000 sync test/a/slow_test.exs\nFILETIME 1000 async test/a/mid_test.exs\nFILETIME 1 sync test/a/fast_test.exs\nFILETIME 1 sync test/a/new_test.exs\n' > "$TMP/log"
 plan --refresh "$TMP/log" >/dev/null
 [ "$(cut -f1 "$TMP/tree/ci/exunit-timings.tsv" | tr '\n' ' ')" = "1 500 1 1000 " ] || fail "--refresh reads FILETIME lines"
+sed 's/ 1000 sync/ 9000 sync/' "$TMP/log" > "$TMP/log2"; sed 's/ 1000 sync/ 2000 sync/' "$TMP/log" > "$TMP/log3"
+plan --refresh "$TMP/log" "$TMP/log2" "$TMP/log3" >/dev/null
+[ "$(cut -f1 "$TMP/tree/ci/exunit-timings.tsv" | tr '\n' ' ')" = "1 500 1 2000 " ] || fail "--refresh over several runs takes the median"
 head -1 "$TMP/log" > "$TMP/log1"
 if plan --refresh "$TMP/log1" >/dev/null 2>&1; then fail "--refresh must refuse a log that lacks most files"; fi
 echo "ok: exunit-plan places new files, ignores deleted ones, refuses bad input"
