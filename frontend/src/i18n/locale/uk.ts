@@ -474,6 +474,8 @@ export default {
 	"Payment due {date}": "Оплата до {date}",
 	"Next billing {date}": "Наступне списання {date}",
 	Clear: "Очистити",
+	"{pct}%": "{pct}%",
+	"Uploading {name}": "Завантаження {name}",
 	"Search vaults": "Пошук сховищ",
 	Read: "Читати",
 	Write: "Записувати",
@@ -1396,42 +1398,115 @@ export default {
 	"Theme: light": "Тема: світла",
 	"Theme: dark": "Тема: темна",
 	"Theme: system": "Тема: системна",
-	"Opening your upload link...": "Відкриття вашого посилання для завантаження...",
-	"Link unavailable": "Посилання недоступне",
-	"This link was already used or has expired. Ask the assistant for a new one.":
-		"Це посилання вже було використано або закінчилося термін його дії. Попросіть асистента надати вам нове.",
-	"Drop files here or choose files": "Перетягніть файли сюди або виберіть файли",
+	"Saves to {place}": "Збережено в {place}",
+	"Saves to your vault": "Збережено у вашому сховищі",
+	"Drop to upload": "Перетягніть для завантаження",
+	"Drop files here": "Перетягніть файли сюди",
+	"Choose files": "Вибрати файли",
 	"Your device can only pick one file at a time. Add files one at a time.":
 		"Ваш пристрій може вибирати лише один файл за раз. Додавайте файли по одному.",
+	"Vault:": "Сховище:",
+	"Path:": "Шлях:",
 	"This browser cannot prepare uploads.": "Цей браузер не може підготувати завантаження.",
-	"Uploads from this link stopped. Ask the assistant again.":
-		"Завантаження з цього посилання припинено. Зверніться до асистента ще раз.",
+	"This file is too big to upload.": "Цей файл занадто великий для завантаження.",
+	"Connection lost.": "З'єднання втрачено.",
 	"A file with this name and five numbered copies already exist.":
 		"Файл з такою назвою та п'ятьма копіями вже існує.",
-	"Over the limit for this account.": "Досягнуто ліміт для цього облікового запису.",
-	"This link expired. Ask the assistant for a new one.":
-		"Термін дії цього посилання закінчився. Попросіть асистента надати вам нове.",
-	"Markdown and canvas files are notes, not attachments.":
-		"Файли Markdown та canvas – це замітка, а не вкладення.",
+	"This account is suspended. Contact support.":
+		"Цей обліковий запис заблоковано. Зв'яжіться зі службою підтримки.",
+	"This vault is read-only for this link.":
+		"Це сховище доступне лише для читання для цього з'єднання.",
+	"This link expired or was turned off. Ask the assistant for a new one.":
+		"Цей лінк закінчився терміном дії або був деактивований. Попросіть асистента надати новий.",
+	"Uploads from this link stopped. Ask the assistant for a new one.":
+		"Завантаження з цього посилання припинено. Попросіть асистента надати нове.",
+	"Executable files can't be uploaded.": "Виконані файли не можна завантажувати.",
 	"Upload failed.": "Завантаження не вдалося.",
+	"{count} more files": {
+		one: "Ще {count} файл",
+		few: "Ще {count} файли",
+		many: "Ще {count} файлів",
+		other: "{count} більше файлів",
+	},
+	"Opening your upload link...": "Відкриття вашого посилання для завантаження...",
+	"Link unavailable": "Посилання недоступне",
+	"Can't reach Engram": "Не вдалося з'єднатися з Engram",
+	"Too many tries. Wait a minute and reload.":
+		"Занадто багато спроб. Зачекайте хвилину та перезавантажте.",
+	"Check your connection, then open the link again.":
+		"Перевірте ваше з'єднання, а потім спробуйте відкрити посилання ще раз.",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"Це посилання вже було використано або закінчилося термін його дії. Попросіть асистента надати вам нове.",
+	"Tap to choose files": "Натисніть, щоб вибрати файли",
+	"Not uploaded": "Не завантажено",
 	"{name}: this file type is not allowed.": "{name}: цей тип файлу заборонено.",
+	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"Файли Markdown та canvas – це замітки, а не вкладення.",
 	"{name}: over this link's limit.": "{name}: перевищено ліміт для цього посилання.",
-	"Uploading to {vault} / {folder} (owner {owner})":
-		"Завантаження до {vault} / {folder} (власник {owner})",
-	"Uploading to {vault} (owner {owner})": "Завантаження до {vault} (власник {owner})",
-	"{files} files and {bytes} left. Link expires {when}.":
-		"{files} файлів завантажено, залишилося {bytes}. Посилання закінчується {when}.",
-	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
-		one: "Додано {count} файл до {folder}. Ви можете закрити цю вкладку та повідомити асистенту.",
-		few: "Додано {count} файли до {folder}. Ви можете закрити цю вкладку та повідомити асистенту.",
-		many: "Додано {count} файлів до {folder}. Ви можете закрити цю вкладку та повідомити асистенту.",
-		other:
-			"До {folder} додано {count} файлів. Ви можете закрити цю вкладку та повідомити асистенту.",
+	"{files} and {bytes} left": "Залишилося {files} з {bytes}",
+	"{done} of {total} files saved": "Збережено {done} з {total} файлів",
+	Saved: "Збережено",
+	"Saved as {name}": "Збережено як {name}",
+	"Waiting for your connection…": "Очікування вашого з'єднання…",
+	"Finishing…": "Завершення…",
+	"Uploading…": "Завантаження…",
+	Waiting: "Очікування",
+	"Try again: {name}": "Спробувати ще раз: {name}",
+	"Add more files": "Додати більше файлів",
+	"Tell the assistant": "Повідомте асистенту",
+	"{done} of {total} files saved to {place}": "З {total} файлів збережено {done} у {place}",
+	"Upload a file to": "Завантажити файл до",
+	"Upload files to": "Завантажити файли до",
+	"Tell the assistant you are done, or add more files.":
+		"Повідомте асистенту, що ви закінчили, або додайте більше файлів.",
+	"Tell the assistant you are done.": "Повідомте асистенту, що ви закінчили.",
+	"This link works until {when}, or {minutes} minutes without activity.":
+		"Цей посилання працює до {when} або {minutes} хвилин без активності.",
+	"Vault owner: {owner}": "Власник сховища: {owner}",
+	"Try all files again": "Спробувати всі файли ще раз",
+	"{count} files not added: already in the list with the same names and sizes.": {
+		one: "{count} файл не додано: вже є у списку з такими ж назвами та розмірами.",
+		few: "{count} файли не додано: вони вже є у списку з такими ж назвами та розмірами.",
+		many: "{count} файлів не додано: вони вже є у списку з такими ж назвами та розмірами.",
+		other: "{count} файли не додано: вони вже є у списку з такими ж назвами та розмірами.",
+	},
+	"{count} files saved": {
+		one: "{count} файл збережено",
+		few: "{count} файли збережено",
+		many: "{count} файлів збережено",
+		other: "{count} файлів збережено",
+	},
+	"{count} more files refused.": {
+		one: "Ще {count} файл не вдалося обробити.",
+		few: "Ще {count} файли відхилено.",
+		many: "Ще {count} файлів відхилено.",
+		other: "{count} файлів відхилено.",
+	},
+	"{count} files saved to {place}": {
+		one: "{count} файл збережено у {place}",
+		few: "{count} файли збережено у {place}",
+		many: "{count} файлів збережено у {place}",
+		other: "{count} файлів збережено у {place}",
 	},
 	"Open upload page": "Відкрити сторінку завантаження",
-	"Waiting for the assistant...": "Очікування асистента...",
-	"Uploads cannot run inside this chat. Open the upload page instead.":
-		"Завантаження неможливе в цьому чаті. Відкрийте сторінку завантаження.",
+	"Upload files to Engram": "Завантажте файли в Engram",
+	"Still waiting for your upload link. If none comes, ask the assistant again.":
+		"Все ще чекаємо на посилання для завантаження. Якщо воно не з'явиться, зверніться до асистента ще раз.",
+	"Waiting for your upload link...": "Чекаємо на посилання для завантаження...",
+	"No upload box was made. Ask again.":
+		"Не вдалося створити поле для завантаження. Спробуйте ще раз.",
+	"This upload link has expired. Ask for a new one.":
+		"Цей посилання для завантаження закінчилося термін дії. Попросіть нове.",
+	"Uploads can't run in this chat.": "Завантаження неможливе в цьому чаті.",
+	"Too many tries. Wait a minute and try again.":
+		"Занадто багато спроб. Зачекайте хвилину та спробуйте ще раз.",
+	"This upload link was already used. {count} files were saved.": {
+		one: "Це посилання для завантаження вже використано. Збережено {count} файл.",
+		few: "Це посилання для завантаження вже використано. Збережено {count} файли.",
+		many: "Це посилання для завантаження вже використано. Збережено {count} файлів.",
+		other: "Це посилання для завантаження вже використано. Збережено {count} файлів.",
+	},
 	"Click to rename": "Натисніть, щоб перейменувати",
 	"File details": "Деталі файлу",
 	Size: "Розмір",
@@ -1485,25 +1560,23 @@ export default {
 		many: "Завантажено {count} файлів",
 		other: "Завантажено {count} файлів",
 	},
-	"Uploading…": "Завантаження…",
 	"Waiting to retry": "Очікування повторної спроби",
-	"{size} · {type}": "{size} · {type}",
-	unknown: "невідомо",
 	"Upload attachments": "Завантажити вкладення",
 	"No folders yet. Files go to the top of your vault.":
 		"Поки що немає папок. Файли відображаються у верхній частині вашого сховища.",
-	"Uploading {name}": "Завантаження {name}",
-	"{pct}%": "{pct}%",
+	"{size} · {type}": "{size} · {type}",
+	unknown: "невідомо",
 	"Upload more": "Завантажити ще",
 	Upload: "Завантажити",
 	"Upgrade to upload attachments": "Оновіть підписку, щоб завантажувати вкладення",
 	"Free tier: text files only": "Безкоштовний тариф: лише текстові файли",
 	"This file is over your plan's size limit.": "Цей файл перевищує ліміт розміру вашого плану.",
 	"Your storage is full.": "Ваше сховище заповнене.",
-	"Upgrade required": "Потрібне оновлення",
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"Це посилання не може приймати більше файлів. Запитайте у помічника нове посилання.",
+	"This file can't be uploaded.": "Цей файл неможливо завантажити.",
 	"Executable files don't sync.": "Виконані файли не синхронізуються.",
 	"Upload failed. Try again.": "Помилка завантаження. Спробуйте ще раз.",
-	"{name}: {reason}": "{name}: {reason}",
 	"Files too large": "Файли занадто великі",
 	"Not enough storage": "Недостатньо місця для зберігання",
 	"There isn't enough room left on your {plan} plan for this file.":

@@ -1352,6 +1352,11 @@ defmodule EngramWeb.McpController do
     :error, %Engram.Repo.ShedError{code: :lock_not_available} ->
       busy_result(tool, :lock_not_available)
 
+    # A key rotation that began after `RotationLockCheck` let the call through:
+    # the write stopped (`Engram.Notes.DriftedBody`) and works once it is done.
+    :error, %Engram.Crypto.RotationInProgressError{} ->
+      busy_result(tool, :rotation_in_progress)
+
     # A statement past its bound is not load (it would time out again), so it
     # says so instead of inviting a retry.
     :error, %Engram.Repo.ShedError{code: code} ->

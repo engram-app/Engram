@@ -454,6 +454,8 @@ export default {
 	"Payment due {date}": "Hạn thanh toán {date}",
 	"Next billing {date}": "Lần thanh toán tiếp theo {date}",
 	Clear: "Xóa",
+	"{pct}%": "{pct}%",
+	"Uploading {name}": "Đang tải lên {name}",
 	"Search vaults": "Tìm kiếm kho lưu trữ",
 	Read: "Đọc",
 	Write: "Viết",
@@ -1300,39 +1302,93 @@ export default {
 	"Theme: light": "Chủ đề: sáng",
 	"Theme: dark": "Chủ đề: tối",
 	"Theme: system": "Chủ đề: hệ thống",
-	"Opening your upload link...": "Đang mở liên kết tải lên của bạn...",
-	"Link unavailable": "Liên kết không khả dụng",
-	"This link was already used or has expired. Ask the assistant for a new one.":
-		"Liên kết này đã được sử dụng hoặc đã hết hạn. Hãy hỏi trợ lý để lấy một liên kết mới.",
-	"Drop files here or choose files": "Kéo thả tệp vào đây hoặc chọn tệp",
+	"Saves to {place}": "Lưu vào {place}",
+	"Saves to your vault": "Lưu vào kho lưu trữ của bạn",
+	"Drop to upload": "Kéo thả để tải lên",
+	"Drop files here": "Kéo thả các tệp vào đây",
+	"Choose files": "Chọn tệp",
 	"Your device can only pick one file at a time. Add files one at a time.":
 		"Thiết bị của bạn chỉ có thể chọn một tệp tại một thời điểm. Thêm tệp từng cái một.",
+	"Vault:": "Kho lưu trữ:",
+	"Path:": "Đường dẫn:",
 	"This browser cannot prepare uploads.": "Trình duyệt này không thể chuẩn bị để tải lên.",
-	"Uploads from this link stopped. Ask the assistant again.":
-		"Việc tải lên từ liên kết này đã dừng lại. Hãy hỏi trợ lý lại.",
+	"This file is too big to upload.": "Tệp này quá lớn để tải lên.",
+	"Connection lost.": "Mất kết nối.",
 	"A file with this name and five numbered copies already exist.":
 		"Đã có một tệp với tên này và năm bản sao được đánh số.",
-	"Over the limit for this account.": "Vượt quá giới hạn cho tài khoản này.",
-	"This link expired. Ask the assistant for a new one.":
-		"Liên kết này đã hết hạn. Hãy hỏi trợ lý để lấy một liên kết mới.",
+	"This account is suspended. Contact support.":
+		"Tài khoản này đã bị đình chỉ. Liên hệ với bộ phận hỗ trợ.",
+	"This vault is read-only for this link.": "Liên kết này chỉ cho phép đọc dữ liệu từ kho lưu trữ.",
+	"This link expired or was turned off. Ask the assistant for a new one.":
+		"Liên kết này đã hết hạn hoặc bị tắt. Yêu cầu trợ lý tạo một liên kết mới.",
+	"Uploads from this link stopped. Ask the assistant for a new one.":
+		"Việc tải lên từ liên kết này đã dừng. Hãy hỏi trợ lý để lấy một liên kết mới.",
+	"Executable files can't be uploaded.": "Không thể tải lên các tệp thực thi.",
+	"Upload failed.": "Tải lên thất bại.",
+	"{count} more files": { one: "{count} tệp khác", other: "{count} tệp khác" },
+	"Opening your upload link...": "Đang mở liên kết tải lên của bạn...",
+	"Link unavailable": "Liên kết không khả dụng",
+	"Can't reach Engram": "Không thể kết nối đến Engram",
+	"Too many tries. Wait a minute and reload.": "Đã thử quá nhiều lần. Chờ một phút rồi tải lại.",
+	"Check your connection, then open the link again.":
+		"Kiểm tra kết nối của bạn, sau đó mở lại liên kết.",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"Liên kết này đã được sử dụng hoặc đã hết hạn. Hãy hỏi trợ lý để lấy một liên kết mới.",
+	"Tap to choose files": "Nhấn để chọn tệp",
+	"Not uploaded": "Chưa tải lên",
+	"{name}: this file type is not allowed.": "{name}: loại tệp này không được phép.",
+	"{name}: {reason}": "{name}: {reason}",
 	"Markdown and canvas files are notes, not attachments.":
 		"Các tệp Markdown và canvas là ghi chú, không phải tệp đính kèm.",
-	"Upload failed.": "Tải lên thất bại.",
-	"{name}: this file type is not allowed.": "{name}: loại tệp này không được phép.",
 	"{name}: over this link's limit.": "{name}: vượt quá giới hạn của liên kết này.",
-	"Uploading to {vault} / {folder} (owner {owner})":
-		"Đang tải lên {vault} / {folder} (chủ sở hữu {owner})",
-	"Uploading to {vault} (owner {owner})": "Đang tải lên {vault} (chủ sở hữu {owner})",
-	"{files} files and {bytes} left. Link expires {when}.":
-		"Còn {files} tệp và {bytes} dung lượng. Liên kết hết hạn sau {when}.",
-	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
-		one: "{count} tệp đã được thêm vào {folder}. Bạn có thể đóng tab này và nói với trợ lý.",
-		other: "Đã thêm {count} tệp vào {folder}. Bạn có thể đóng tab này và thông báo cho trợ lý.",
+	"{files} and {bytes} left": "Còn lại {files} và {bytes}",
+	"{done} of {total} files saved": "Đã lưu {done} trong số {total} tệp",
+	Saved: "Đã lưu",
+	"Saved as {name}": "Lưu dưới dạng {name}",
+	"Waiting for your connection…": "Đang chờ kết nối của bạn…",
+	"Finishing…": "Đang hoàn thành…",
+	"Uploading…": "Đang tải lên…",
+	Waiting: "Đang chờ",
+	"Try again: {name}": "Thử lại: {name}",
+	"Add more files": "Thêm nhiều tệp hơn",
+	"Tell the assistant": "Yêu cầu trợ lý",
+	"{done} of {total} files saved to {place}": "{done} trong {total} tệp đã được lưu vào {place}",
+	"Upload a file to": "Tải lên một tệp vào",
+	"Upload files to": "Tải lên các tệp vào",
+	"Tell the assistant you are done, or add more files.":
+		"Cho trợ lý biết bạn đã xong, hoặc thêm nhiều tệp hơn.",
+	"Tell the assistant you are done.": "Cho trợ lý biết bạn đã xong.",
+	"This link works until {when}, or {minutes} minutes without activity.":
+		"Liên kết này có hiệu lực đến {when}, hoặc {minutes} phút nếu không có hoạt động.",
+	"Vault owner: {owner}": "Chủ sở hữu kho lưu trữ: {owner}",
+	"Try all files again": "Thử lại tất cả các tệp",
+	"{count} files not added: already in the list with the same names and sizes.": {
+		one: "{count} tệp không được thêm: đã có trong danh sách với cùng tên và kích thước.",
+		other: "{count} tệp không được thêm: đã có trong danh sách với cùng tên và kích thước.",
+	},
+	"{count} files saved": { one: "{count} tệp đã lưu", other: "{count} tệp đã lưu" },
+	"{count} more files refused.": {
+		one: "{count} tệp khác bị từ chối.",
+		other: "{count} tệp khác bị từ chối.",
+	},
+	"{count} files saved to {place}": {
+		one: "{count} tệp đã lưu vào {place}",
+		other: "{count} tệp đã lưu vào {place}",
 	},
 	"Open upload page": "Mở trang tải lên",
-	"Waiting for the assistant...": "Đang chờ trợ lý...",
-	"Uploads cannot run inside this chat. Open the upload page instead.":
-		"Việc tải lên không thể thực hiện trong cuộc trò chuyện này. Hãy mở trang tải lên.",
+	"Upload files to Engram": "Tải lên tệp vào Engram",
+	"Still waiting for your upload link. If none comes, ask the assistant again.":
+		"Vẫn đang chờ liên kết tải lên của bạn. Nếu không có, hãy hỏi trợ lý lại.",
+	"Waiting for your upload link...": "Đang chờ liên kết tải lên của bạn...",
+	"No upload box was made. Ask again.": "Không có hộp tải lên nào được tạo. Hãy thử lại.",
+	"This upload link has expired. Ask for a new one.":
+		"Liên kết tải lên này đã hết hạn. Yêu cầu một liên kết mới.",
+	"Uploads can't run in this chat.": "Không thể tải lên trong cuộc trò chuyện này.",
+	"Too many tries. Wait a minute and try again.": "Đã thử quá nhiều lần. Chờ một phút rồi thử lại.",
+	"This upload link was already used. {count} files were saved.": {
+		one: "Liên kết tải lên này đã được sử dụng. {count} tệp đã được lưu.",
+		other: "Liên kết tải lên này đã được sử dụng. {count} tệp đã được lưu.",
+	},
 	"Click to rename": "Nhấp để đổi tên",
 	"File details": "Chi tiết tệp",
 	Size: "Kích thước",
@@ -1378,15 +1434,12 @@ export default {
 		other: "Đã tải lên {count} tệp vào {folder}",
 	},
 	"Uploaded {count} files": { one: "Đã tải lên {count} tệp", other: "Đã tải lên {count} tệp" },
-	"Uploading…": "Đang tải lên…",
 	"Waiting to retry": "Đang chờ thử lại",
-	"{size} · {type}": "{size} · {type}",
-	unknown: "không xác định",
 	"Upload attachments": "Tải tệp đính kèm",
 	"No folders yet. Files go to the top of your vault.":
 		"Hiện tại chưa có thư mục nào. Các tệp sẽ nằm ở đầu kho lưu trữ của bạn.",
-	"Uploading {name}": "Đang tải lên {name}",
-	"{pct}%": "{pct}%",
+	"{size} · {type}": "{size} · {type}",
+	unknown: "không xác định",
 	"Upload more": "Tải thêm",
 	Upload: "Tải lên",
 	"Upgrade to upload attachments": "Nâng cấp để tải tệp đính kèm",
@@ -1394,10 +1447,11 @@ export default {
 	"This file is over your plan's size limit.":
 		"Tệp này vượt quá giới hạn kích thước của gói của bạn.",
 	"Your storage is full.": "Bộ nhớ của bạn đã đầy.",
-	"Upgrade required": "Cần nâng cấp",
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"Liên kết này không thể tải thêm tệp. Hãy hỏi trợ lý để lấy liên kết mới.",
+	"This file can't be uploaded.": "Không thể tải lên tệp này.",
 	"Executable files don't sync.": "Các tệp thực thi không được đồng bộ hóa.",
 	"Upload failed. Try again.": "Tải lên thất bại. Thử lại.",
-	"{name}: {reason}": "{name}: {reason}",
 	"Files too large": "Tệp quá lớn",
 	"Not enough storage": "Không đủ dung lượng",
 	"There isn't enough room left on your {plan} plan for this file.":

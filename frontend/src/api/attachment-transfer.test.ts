@@ -13,6 +13,7 @@ import {
 	directDownload,
 	directUpload,
 	fetchAttachmentBlob,
+	type UploadResume,
 	uploadAttachment,
 } from "./attachment-transfer";
 import { ApiError } from "./client";
@@ -138,7 +139,8 @@ class Fake {
 				return this.startV3(u);
 			}
 			const size = u.size_bytes as number;
-			const s: Session = {
+			// A retried id answers from its session, as the server's `replay`.
+			const s: Session = this.sessions.get(u.client_upload_id as string) ?? {
 				id: u.client_upload_id as string,
 				path: u.path as string,
 				size,
@@ -526,6 +528,152 @@ describe("direct upload", () => {
 		expect([...new Headers(init.headers).keys()]).toEqual(["x-amz-checksum-sha256"]);
 		expect(init).toMatchObject({ credentials: "omit", referrerPolicy: "no-referrer" });
 	});
+});
+
+describe("an upload resumed after a lost connection", () => {
+	const opts = { partSize: PART, batchBytes: 1, retryMs: 0 };
+	const lost = () => {
+		throw new TypeError("Failed to fetch");
+	};
+	/** Every PUT of part `n` is lost until the returned function runs. */
+	const losePart = (n: number) => {
+		let down = true;
+		vi.stubGlobal("fetch", (url: string, init: RequestInit) =>
+			down && url.includes(`partNumber=${n}&`) ? Promise.reject(lost) : fake.fetch(url, init),
+		);
+		return () => {
+			down = false;
+		};
+	};
+	const bytes = async (path: string) =>
+		new Uint8Array(await (await directDownload(path)).arrayBuffer());
+
+	test("the same session goes on, with only the parts storage lacks", async () => {
+		const back = losePart(2);
+		const resume: UploadResume = {};
+		const onSession = vi.fn();
+		const f = file(2 * PART + 5);
+		await expect(directUpload(f, "big.bin", { ...opts, resume, onSession })).rejects.toThrow();
+		expect(del).not.toHaveBeenCalled();
+		expect(resume.again).toBeDefined();
+		back();
+		const onProgress = vi.fn();
+		await directUpload(f, "big.bin", { ...opts, resume, onSession, onProgress });
+		expect(fake.starts).toHaveLength(1);
+		expect(fake.sessions.size).toBe(1);
+		expect(onSession).toHaveBeenCalledTimes(1);
+		expect(fake.puts).toEqual([1, 2, 3]);
+		expect(onProgress).toHaveBeenNthCalledWith(1, PART, f.size);
+		expect(resume.again).toBeUndefined();
+		expect(await bytes("big.bin")).toEqual(new Uint8Array(await f.arrayBuffer()));
+	});
+
+	test("a start whose answer was lost is asked again under its own id", async () => {
+		const resume: UploadResume = {};
+		const onSession = vi.fn();
+		post.mockImplementationOnce(async (route, body) => {
+			await fake.api(route, body);
+			lost();
+		});
+		const f = file(PART + 5);
+		await expect(directUpload(f, "a.bin", { ...opts, resume, onSession })).rejects.toThrow();
+		expect(del).not.toHaveBeenCalled();
+		await directUpload(f, "a.bin", { ...opts, resume, onSession });
+		expect(fake.starts).toHaveLength(2);
+		expect(fake.sessions.size).toBe(1);
+		expect(onSession).toHaveBeenCalledTimes(1);
+		expect(await bytes("a.bin")).toEqual(new Uint8Array(await f.arrayBuffer()));
+	});
+
+	test("a save whose answer was lost is asked about, never sent again", async () => {
+		const resume: UploadResume = {};
+		fake.onComplete = lost;
+		const f = file(10);
+		await expect(directUpload(f, "a.bin", { ...opts, resume })).rejects.toThrow();
+		fake.onComplete = (s) => ({
+			uploads: [{ status: 200, attachment: { id: "a1", path: s.path } }],
+		});
+		const out = await directUpload(f, "a.bin", { ...opts, resume });
+		expect(out.attachment).toMatchObject({ id: "a1" });
+		expect(fake.starts).toHaveLength(1);
+		expect(fake.puts).toEqual([1]);
+	});
+
+	test("a session the server no longer has starts over", async () => {
+		const resume: UploadResume = {};
+		fake.onComplete = lost;
+		const f = file(10);
+		await expect(directUpload(f, "a.bin", { ...opts, resume })).rejects.toThrow();
+		const [first] = fake.sessions.keys();
+		fake.onComplete = (s) =>
+			s.id === first ? { uploads: [{ status: 404, error: "not_found" }] } : null;
+		const out = await directUpload(f, "a.bin", { ...opts, resume });
+		expect(out.attachment).toMatchObject({ id: "a1" });
+		expect(fake.sessions.size).toBe(2);
+	});
+
+	test.each([
+		["can no longer be read", true, {}],
+		["has another time", false, { lastModified: { value: 5 } }],
+	])("a file that %s starts over, never mixed with old parts", async (_name, broken, change) => {
+		const back = losePart(2);
+		const resume: UploadResume = {};
+		const f = file(2 * PART + 5);
+		await expect(directUpload(f, "big.bin", { ...opts, resume })).rejects.toThrow();
+		const [first] = fake.sessions.keys();
+		back();
+		const slice = f.slice.bind(f);
+		let reads = 0;
+		Object.defineProperties(f, {
+			...change,
+			slice: {
+				value: (from: number, to: number) => {
+					reads++;
+					if (broken && reads === 1) {
+						throw new DOMException("changed", "NotReadableError");
+					}
+					return slice(from, to);
+				},
+			},
+		});
+		await directUpload(f, "big.bin", { ...opts, resume });
+		expect(fake.sessions.size).toBe(2);
+		expect(fake.puts).toEqual([1, 1, 2, 3]);
+		expect(del.mock.calls).toEqual([[`/attachment-uploads/${first}`]]);
+	});
+
+	test("storage trouble at the save keeps the session", async () => {
+		const resume: UploadResume = {};
+		fake.onComplete = () => ({ uploads: [{ status: 503, error: "storage_unavailable" }] });
+		const f = file(10);
+		await expect(directUpload(f, "a.bin", { ...opts, resume })).rejects.toThrow();
+		expect(del).not.toHaveBeenCalled();
+		fake.onComplete = null;
+		await directUpload(f, "a.bin", { ...opts, resume });
+		expect(fake.sessions.size).toBe(1);
+	});
+
+	test("a final refusal ends the session, and nothing is kept", async () => {
+		const resume: UploadResume = {};
+		fake.onComplete = () => ({ uploads: [{ status: 402, reason: "storage_cap_reached" }] });
+		await expect(directUpload(file(10), "a.bin", { ...opts, resume })).rejects.toThrow();
+		expect(del).toHaveBeenCalledTimes(1);
+		expect(resume.again).toBeUndefined();
+	});
+
+	test("format 3: the same plan goes on and the digest covers every part", async () => {
+		captureServerFeatures({ features: { direct_attachments: true, attachment_formats: [2, 3] } });
+		const back = losePart(2);
+		const resume: UploadResume = {};
+		const f = file(8 * MiB + 500, "m.bin");
+		await expect(directUpload(f, "m.bin", { resume, retryMs: 0 })).rejects.toThrow();
+		back();
+		await directUpload(f, "m.bin", { resume, retryMs: 0 });
+		expect(fake.starts).toHaveLength(1);
+		expect(fake.puts).toEqual([1, 2]);
+		const back8 = await bytes("m.bin");
+		expect(Buffer.compare(back8, new Uint8Array(await f.arrayBuffer()))).toBe(0);
+	}, 60_000);
 });
 
 describe("fallback to the server routes", () => {

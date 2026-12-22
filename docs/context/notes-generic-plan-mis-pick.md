@@ -1,6 +1,6 @@
 # Keyed `notes` lookups run unnamed: the generic-plan mis-pick
 
-_Last verified: 2026-11-16_
+_Last verified: 2026-12-21_
 
 ## What this is
 
@@ -189,3 +189,29 @@ separates them.
   (no VACUUM, no all-visible setup), as `engram_app`, custom + generic. Any
   index sharing a keyed lookup's leading columns must also carry the key
   column, or it ties.
+
+## Sixth instance: a lookup by id that also names the vault (2026-12-21, Engram#3170)
+
+- Prod, a burst of creates: `Notes.put_frame_times/5` and the re-read after a
+  create's insert (`refind/4`) averaged 71 and 75 ms a call.
+- Both filtered on `id` AND `vault_id`. Locally (2,000 notes in the vault, as
+  `engram_app`, release P's indexes) that ties `notes_pkey` with the vault-led
+  indexes, and the losing plan reads the vault: 227-231 buffers against 3-6.
+- Which plan loses depends on the statistics. Analyzed vault: the GENERIC plan
+  of `put_frame_times`. Vault no ANALYZE has seen (a first sync): the CUSTOM
+  plan of both, since a vault outside the most-common-values list is estimated
+  at one row. So `prepare: :unnamed` is not the fix here: it pins the plan that
+  is wrong during a first sync.
+- Fix: `Notes.scoped_live_id/3` checks the tenant as `(column = value) IS TRUE`,
+  which no index can serve. Statements stay named, so no planning is added.
+- `change_by_id/3` (28 buffers, the vault's seq index) and
+  `authoritative_doc/2` (124) had the same filter on a never-analyzed vault of
+  1,000 notes; both now use the same check (16 and 12, whatever the vault).
+- Limit: with no statistics on `notes` at all (a new database before its first
+  ANALYZE) the planner takes a partial index such as `notes_name_live` for
+  about one row and walks it whole. Rewording the tenant check cannot fix that.
+- Not covered: `id IN (...)` reads that also name the vault (a batch delete)
+  and the operator audits (`LineageAudit`, `BodyDriftAudit`).
+- Rule: a lookup by primary key composes from `scoped_live_id/3`. Test keyed
+  lookups on a never-analyzed vault too, not only at the 40-tenant shape.
+- Not measured in prod: which plan the burst really ran.

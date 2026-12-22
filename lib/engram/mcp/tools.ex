@@ -1705,7 +1705,7 @@ defmodule Engram.MCP.Tools do
             "type" => "integer",
             "minimum" => 1,
             "maximum" => 50,
-            "description" => "Most files the link accepts (default 20)."
+            "description" => "Most files the link accepts (default 50)."
           },
           "max_total_bytes" => %{
             "type" => "integer",

@@ -62,7 +62,11 @@ function singleFile(fileName: string): Plugin {
 					source = source.replace(tag, () => `<script type="module">${code}</script>`);
 				} else if (o.type === "asset" && o.fileName.endsWith(".css")) {
 					const tag = new RegExp(`<link[^>]*href="[^"]*${escapeRegExp(o.fileName)}"[^>]*>`);
-					const css = String(o.source).replace(/<\/style/giu, "<\\/style");
+					// The widget uses the host's system font, and the font files are
+					// dropped below, so their rules would only request dead URLs.
+					const css = String(o.source)
+						.replace(/@font-face\s*\{[^}]*\}/gu, "")
+						.replace(/<\/style/giu, "<\\/style");
 					source = source.replace(tag, () => `<style>${css}</style>`);
 				}
 			}

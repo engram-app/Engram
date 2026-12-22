@@ -79,6 +79,10 @@ defmodule Engram.Workers.RotateUserDek do
       {:error, :half_state_pending} ->
         {:discard, :half_state_pending}
 
+      # No retry helps: a person must first rewrap or restore them (#1713).
+      {:error, :drift_copies_held} ->
+        {:discard, :drift_copies_held}
+
       # Another rotation holds the lock, or attachment verifies are pending
       # (`RotationLock.acquire/1` waits for them; the drain bounds the wait).
       {:error, reason} when reason in [:rotation_in_progress, :verify_pending] ->
