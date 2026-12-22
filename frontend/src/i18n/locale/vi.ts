@@ -1325,7 +1325,7 @@ export default {
 		"Việc tải lên từ liên kết này đã dừng. Hãy hỏi trợ lý để lấy một liên kết mới.",
 	"Executable files can't be uploaded.": "Không thể tải lên các tệp thực thi.",
 	"Upload failed.": "Tải lên thất bại.",
-	"{count} more files": { other: "{count} tệp khác" },
+	"{count} more files": { one: "{count} tệp khác", other: "{count} tệp khác" },
 	"Opening your upload link...": "Đang mở liên kết tải lên của bạn...",
 	"Link unavailable": "Liên kết không khả dụng",
 	"Can't reach Engram": "Không thể kết nối đến Engram",
@@ -1363,11 +1363,18 @@ export default {
 	"Vault owner: {owner}": "Chủ sở hữu kho lưu trữ: {owner}",
 	"Try all files again": "Thử lại tất cả các tệp",
 	"{count} files not added: already in the list with the same names and sizes.": {
+		one: "{count} tệp không được thêm: đã có trong danh sách với cùng tên và kích thước.",
 		other: "{count} tệp không được thêm: đã có trong danh sách với cùng tên và kích thước.",
 	},
-	"{count} files saved": { other: "{count} tệp đã lưu" },
-	"{count} more files refused.": { other: "{count} tệp tin khác bị từ chối." },
-	"{count} files saved to {place}": { other: "{count} tệp đã lưu vào {place}" },
+	"{count} files saved": { one: "{count} tệp đã lưu", other: "{count} tệp đã lưu" },
+	"{count} more files refused.": {
+		one: "{count} tệp khác bị từ chối.",
+		other: "{count} tệp khác bị từ chối.",
+	},
+	"{count} files saved to {place}": {
+		one: "{count} tệp đã lưu vào {place}",
+		other: "{count} tệp đã lưu vào {place}",
+	},
 	"Open upload page": "Mở trang tải lên",
 	"Upload files to Engram": "Tải lên tệp vào Engram",
 	"Still waiting for your upload link. If none comes, ask the assistant again.":
@@ -1379,6 +1386,7 @@ export default {
 	"Uploads can't run in this chat.": "Không thể tải lên trong cuộc trò chuyện này.",
 	"Too many tries. Wait a minute and try again.": "Đã thử quá nhiều lần. Chờ một phút rồi thử lại.",
 	"This upload link was already used. {count} files were saved.": {
+		one: "Liên kết tải lên này đã được sử dụng. {count} tệp đã được lưu.",
 		other: "Liên kết tải lên này đã được sử dụng. {count} tệp đã được lưu.",
 	},
 	"Click to rename": "Nhấp để đổi tên",
