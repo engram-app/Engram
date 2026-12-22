@@ -281,11 +281,11 @@ defmodule Engram.Workers.RewriteNoteLinksFolderTest do
     {:ok, _} =
       Notes.upsert_note(user, vault, %{"path" => "Old.md", "content" => "#"}, actor: "api")
 
-    src = seed_source!(user, vault, "S.md", "see [[Old]]")
     {:ok, renamed} = Notes.rename_note(user, vault, "Old.md", "Fresh.md")
     [new_job] = all_enqueued(worker: RewriteNoteLinks)
     assert new_job.queue == "link_rewrite"
     Repo.delete_all(from(j in Oban.Job, where: j.worker == "Engram.Workers.RewriteNoteLinks"))
+    src = seed_source!(user, vault, "S.md", "see [[Old]]")
 
     # Exactly the row an old node inserts: per-note args, :indexing queue.
     {:ok, _} = new_job.args |> RewriteNoteLinks.new(queue: :indexing) |> Oban.insert()
@@ -298,12 +298,6 @@ defmodule Engram.Workers.RewriteNoteLinksFolderTest do
   test "a late edge to a folder-moved note is repaired from the folder chain's row", ctx do
     %{user: user, vault: vault} = ctx
     [n1 | _] = seed_folder!(user, vault, "docs", 2)
-    # Written before the rename, indexed after it.
-    {:ok, late} =
-      Notes.upsert_note(user, vault, %{"path" => "Late.md", "content" => "see [[docs/n1]]"},
-        actor: "api"
-      )
-
     {:ok, _} = Notes.rename_folder(user, vault, "docs", "archive")
     [folder_job] = all_enqueued(worker: RewriteNoteLinks)
 
@@ -311,6 +305,11 @@ defmodule Engram.Workers.RewriteNoteLinksFolderTest do
       from(j in Oban.Job, where: j.worker == "Engram.Workers.RewriteNoteLinks"),
       set: [state: "completed", completed_at: DateTime.utc_now()]
     )
+
+    {:ok, late} =
+      Notes.upsert_note(user, vault, %{"path" => "Late.md", "content" => "see [[docs/n1]]"},
+        actor: "api"
+      )
 
     assert :ok = perform_job(ExtractNoteLinks, %{note_id: late.id})
     assert [repair] = all_enqueued(worker: RewriteNoteLinks)

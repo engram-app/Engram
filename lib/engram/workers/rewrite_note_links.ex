@@ -76,11 +76,12 @@ defmodule Engram.Workers.RewriteNoteLinks do
   under pressure snoozes a page the same way (`under_pressure/0`).
 
   Reused names (#3155): a job can run long after its rename (database
-  pressure, the kill switch). It changes only links first written before
-  `renamed_at` (`Engram.Links.LinkAge`); newer ones stay as typed. While an
-  earlier rename of the same old path still waits, it also leaves the links
-  older than that one: they meant the note that held the path then
-  (`earlier_renames/2`, one `oban_jobs` read per page).
+  pressure, the kill switch). It changes the links first written before
+  `renamed_at` (`Engram.Links.LinkAge`), and newer ones only while no other row
+  has taken the old name since (`taken_since?/4`); otherwise they stay as
+  typed. While an earlier rename of the same old path still waits, it also
+  leaves the links older than that one: they meant the note that held the path
+  then (`earlier_renames/2`, one `oban_jobs` read per page).
 
   Args carry ids + base64 HMACs only (T3.2/H3 — plaintext in
   `oban_jobs.args` JSONB defeats at-rest encryption). The old plaintext
@@ -104,6 +105,7 @@ defmodule Engram.Workers.RewriteNoteLinks do
   alias Engram.Crypto
   alias Engram.Crypto.Envelope
   alias Engram.Crypto.RotationGate
+  alias Engram.Links
   alias Engram.Links.Rewriter
   alias Engram.Logger.Metadata
   alias Engram.Repo
@@ -126,6 +128,7 @@ defmodule Engram.Workers.RewriteNoteLinks do
   # (oban-scheduling-model.md rule 5).
   @pressure_snooze 60
   @pressure_snooze_max 600
+  @waiting_states ~w(available scheduled executing retryable)
   @folder_priority 1
 
   # The tagged error atoms the rewrite pipeline actually produces
@@ -348,7 +351,7 @@ defmodule Engram.Workers.RewriteNoteLinks do
       end)
       |> Enum.reject(fn {_id, ts} -> ts == [] end)
       |> Enum.map(fn {id, ts} ->
-        {id, Enum.map(ts, &aged(&1, id, older, args, earlier[path_hmacs[&1.id]]))}
+        {id, Enum.map(ts, &aged(user, vault, &1, id, older, args, earlier[path_hmacs[&1.id]]))}
       end)
       |> then(&rewrite_each(user, vault, &1))
 
@@ -384,7 +387,13 @@ defmodule Engram.Workers.RewriteNoteLinks do
         |> Rewriter.older_links()
 
       since = earlier_renames(args, %{old_path_hmac_b64 => target_id})[old_path_hmac_b64]
-      rewrite_each(user, vault, Enum.map(ids, &{&1, aged(target, &1, older, args, since)}))
+
+      rewrite_each(
+        user,
+        vault,
+        Enum.map(ids, &{&1, aged(user, vault, target, &1, older, args, since)})
+      )
+
       continue(args, ids, batch_size)
     end
   end
@@ -598,74 +607,100 @@ defmodule Engram.Workers.RewriteNoteLinks do
 
   defp args_old_path(_user, _args), do: {:discard, :old_path_unrecoverable}
 
-  # The target as `source_id` may take it: only its links first written before
-  # this rename, and not before an earlier one of the same path that waits.
-  defp aged(target, source_id, older, args, since) do
+  # The target as `source_id` may take it: how many of its links are old enough
+  # for this rename (`:older_links`), and how many if the name stayed free
+  # (`:free_links`). Neither counts links older than an earlier rename of the
+  # same path that still waits (`since`).
+  defp aged(user, vault, target, source_id, older, args, since) do
     case renamed_at(args) do
       nil ->
         target
 
       until ->
-        counts =
-          older
-          |> Map.get({source_id, target.old_basename_hmac}, %{})
-          |> Map.new(fn {spelling, times} ->
-            {spelling, Enum.count(times, &written_in?(&1, since, until))}
-          end)
+        times = Map.get(older, {source_id, target.old_basename_hmac}, %{})
 
-        Map.merge(target, %{older_links: counts, source_note_id: source_id})
+        Map.merge(target, %{
+          older_links: counts(times, &(not before?(&1, since) and before?(&1, until))),
+          free_links: counts(times, &(not before?(&1, since))),
+          taken_since: fn -> taken_since?(user, vault, target, until) end,
+          source_note_id: source_id
+        })
     end
   end
 
-  defp written_in?(at, since, until),
-    do:
-      DateTime.compare(at, until) == :lt and
-        (is_nil(since) or DateTime.compare(at, since) != :lt)
+  defp counts(times, fun),
+    do: Map.new(times, fn {spelling, at} -> {spelling, Enum.count(at, fun)} end)
+
+  defp before?(_at, nil), do: false
+  defp before?(at, bound), do: DateTime.compare(at, bound) == :lt
+
+  # Whether another row took the old name since the rename and has let it go:
+  # deleted or REST-renamed (a tombstone), or moved in place by a rename that
+  # queued its own rewrite. An Obsidian move in place leaves no trace.
+  defp taken_since?(user, vault, target, until) do
+    Links.basename_deleted_since?(
+      user,
+      vault,
+      target.kind,
+      target.old_basename_hmac,
+      target.id,
+      until
+    ) or
+      vault.id
+      |> rewrite_entries("old_basename_hmac", [Base.encode64(target.old_basename_hmac)])
+      |> Enum.any?(fn {_hmac, id, at, _state} ->
+        id != target.id and DateTime.compare(at, until) == :gt
+      end)
+  end
+
+  # `{key value, target_id, renamed_at, state}` for each entry of the vault's
+  # rewrite jobs whose `key` is in `values`: a single job's args, or each of a
+  # folder chain's targets.
+  defp rewrite_entries(vault_id, key, values) do
+    from(j in Oban.Job,
+      cross_lateral_join:
+        e in fragment(
+          "jsonb_array_elements(COALESCE(? -> 'targets', jsonb_build_array(?)))",
+          j.args,
+          j.args
+        ),
+      on: true,
+      where: j.queue == "link_rewrite",
+      where: j.worker == "Engram.Workers.RewriteNoteLinks",
+      where: fragment("? ->> 'vault_id' = ?", j.args, ^vault_id),
+      where:
+        fragment(
+          "? ->> ? = ANY(?)",
+          e.value,
+          type(^key, :string),
+          type(^values, {:array, :string})
+        ),
+      select:
+        {fragment("? ->> ?", e.value, type(^key, :string)),
+         fragment("? ->> 'target_id'", e.value), fragment("? ->> 'renamed_at'", j.args),
+         j.inserted_at, j.state}
+    )
+    |> Repo.all()
+    |> Enum.map(fn {value, id, iso, inserted_at, state} ->
+      {value, id, renamed_at(%{"renamed_at" => iso}) || inserted_at, state}
+    end)
+  end
 
   # `%{old_path_hmac => renamed_at}` of the newest rename of each path by
   # ANOTHER row that is older than this job's and still waiting (a chain, its
   # successor or its sweep). A second job for the same row never bounds it.
-  # One read for the page, over the vault's pending rewrite jobs. `own` is
-  # this job's `%{old_path_hmac => target_id}`.
+  # One read for the page. `own` is this job's `%{old_path_hmac => target_id}`.
   defp earlier_renames(%{"vault_id" => vault_id} = args, own) do
-    path_hmacs = Map.keys(own)
-
     case renamed_at(args) do
       nil ->
         %{}
 
       until ->
-        from(j in Oban.Job,
-          cross_lateral_join:
-            e in fragment(
-              "jsonb_array_elements(COALESCE(? -> 'targets', jsonb_build_array(?)))",
-              j.args,
-              j.args
-            ),
-          on: true,
-          where: j.queue == "link_rewrite",
-          where: j.worker == "Engram.Workers.RewriteNoteLinks",
-          where: j.state in ["available", "scheduled", "executing", "retryable"],
-          where: fragment("? ->> 'vault_id' = ?", j.args, ^vault_id),
-          where:
-            fragment(
-              "? ->> 'old_path_hmac' = ANY(?)",
-              e.value,
-              type(^path_hmacs, {:array, :string})
-            ),
-          select:
-            {fragment("? ->> 'old_path_hmac'", e.value), fragment("? ->> 'target_id'", e.value),
-             fragment("? ->> 'renamed_at'", j.args), j.inserted_at}
-        )
-        |> Repo.all()
-        |> Enum.reject(fn {hmac, id, _iso, _inserted_at} -> own[hmac] == id end)
-        |> Enum.reduce(%{}, fn {hmac, _id, iso, inserted_at}, acc ->
-          at = renamed_at(%{"renamed_at" => iso}) || inserted_at
-
-          if DateTime.compare(at, until) == :lt,
-            do: Map.update(acc, hmac, at, &Enum.max([&1, at], DateTime)),
-            else: acc
-        end)
+        for {hmac, id, at, state} <- rewrite_entries(vault_id, "old_path_hmac", Map.keys(own)),
+            state in @waiting_states and own[hmac] != id and before?(at, until),
+            reduce: %{} do
+          acc -> Map.update(acc, hmac, at, &Enum.max([&1, at], DateTime))
+        end
     end
   end
 

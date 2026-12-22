@@ -136,11 +136,9 @@ defmodule Engram.Links.Rewriter do
         Links.pre_rename_winner?(occ.target, target.old_path, target.id, candidates)
       end)
 
-    older = MapSet.new(older_only(occurrences, user, target), & &1.target_start)
-    {kept, newer} = Enum.split_with(winners, &MapSet.member?(older, &1.target_start))
-    :ok = report_reused_name(length(newer), candidates, target)
-
-    Enum.flat_map(kept, fn occ ->
+    winners
+    |> by_age(occurrences, user, candidates, target)
+    |> Enum.flat_map(fn occ ->
       replacement = replacement_target(occ, target)
 
       # Already the new text — idempotent no-op. Compared against the RAW
@@ -160,6 +158,40 @@ defmodule Engram.Links.Rewriter do
     end)
   end
 
+  # A rename job changes the links older than its rename. Newer ones too while
+  # nobody has taken the old name since (a note typed offline that arrives
+  # late); once another row holds or held it, they stay as typed.
+  defp by_age(winners, occurrences, user, candidates, target) do
+    older = among(winners, older_only(occurrences, user, target))
+    newer = length(winners) - length(older)
+
+    cond do
+      newer == 0 ->
+        winners
+
+      name_taken?(candidates, target) ->
+        :ok = report_reused_name(newer, target)
+        older
+
+      true ->
+        free = %{target | older_links: target.free_links}
+        among(winners, older_only(occurrences, user, free))
+    end
+  end
+
+  # `winners` that are also in `eligible`, in order.
+  defp among(winners, eligible) do
+    starts = MapSet.new(eligible, & &1.target_start)
+    Enum.filter(winners, &MapSet.member?(starts, &1.target_start))
+  end
+
+  # Held now (the candidate sets have it), or taken and freed since the rename.
+  defp name_taken?(candidates, target) do
+    holders = candidates.notes.sorted ++ candidates.attachments.sorted
+
+    Enum.any?(holders, fn {id, _path} -> id != target.id end) or target.taken_since.()
+  end
+
   # A rename job's target carries the note's `:older_links`; without it (a
   # direct walk) every occurrence is eligible.
   defp older_only(occurrences, user, %{older_links: older}) do
@@ -169,28 +201,19 @@ defmodule Engram.Links.Rewriter do
 
   defp older_only(occurrences, _user, _target), do: occurrences
 
-  # How often a rename job meets a reused name (#3155): links newer than the
-  # rename, while another row holds the old basename. Counted per pass, so a
+  # How often a rename job meets a reused name (#3155). Counted per pass, so a
   # link left by the walk is counted again by its sweep. Hashed ids, no names.
-  defp report_reused_name(0, _candidates, _target), do: :ok
+  defp report_reused_name(count, %{source_note_id: source_id} = target) do
+    :telemetry.execute([:engram, :links, :rewrite, :reused_name_left], %{count: count}, %{})
 
-  defp report_reused_name(count, candidates, %{source_note_id: source_id} = target) do
-    holders = candidates.notes.sorted ++ candidates.attachments.sorted
-
-    if Enum.any?(holders, fn {id, _path} -> id != target.id end) do
-      :telemetry.execute([:engram, :links, :rewrite, :reused_name_left], %{count: count}, %{})
-
-      Logger.warning(
-        "link rewrite left links whose name another note now holds",
-        Metadata.with_category(:warning, :sync,
-          note_id: HMAC.hash_id(source_id),
-          target_id: HMAC.hash_id(target.id),
-          total_count: count
-        )
+    Logger.warning(
+      "link rewrite left links whose name another note now holds",
+      Metadata.with_category(:warning, :sync,
+        note_id: HMAC.hash_id(source_id),
+        target_id: HMAC.hash_id(target.id),
+        total_count: count
       )
-    end
-
-    :ok
+    )
   end
 
   defp decoded(:markdown, replacement), do: URI.decode(replacement)

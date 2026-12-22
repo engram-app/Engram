@@ -225,6 +225,40 @@ defmodule Engram.Workers.RewriteNoteLinksTest do
       refute_received {@reused_name_left, ^ref, _, _}
     end
 
+    # Typed before the rename on an offline device, it arrives after it.
+    for {label, take, expected} <- [
+          {"is rewritten while the name is free", :nothing, "[[Archive]]"},
+          {"is left once another note holds the name", :create, "[[Inbox]]"},
+          {"is left when the name was taken and the note deleted", :delete, "[[Inbox]]"},
+          {"is left when the name was taken and the note renamed", :rename, "[[Inbox]]"},
+          {"is left when the name was taken and the note moved in place", :relocate, "[[Inbox]]"}
+        ] do
+      test "a link that arrives after the rename #{label}", ctx do
+        %{user: user, vault: vault} = ctx
+        write!(user, vault, "Inbox.md", "# old")
+        job = rename!(user, vault, "Inbox.md", "Archive.md")
+        take_name!(user, vault, unquote(take))
+        source = seed_source!(user, vault, "Offline.md", "[[Inbox]]")
+
+        run!(job)
+
+        assert authoritative!(user, source.id) == unquote(expected)
+      end
+    end
+
+    defp take_name!(_user, _vault, :nothing), do: :ok
+
+    defp take_name!(user, vault, how) do
+      note = write!(user, vault, "Inbox.md", "# new")
+
+      case how do
+        :create -> :ok
+        :delete -> :ok = Notes.delete_note(user, vault, "Inbox.md")
+        :rename -> {:ok, _} = Notes.rename_note(user, vault, "Inbox.md", "Later.md")
+        :relocate -> {:ok, _} = Notes.genesis_crdt_note(user, vault, note.id, "Later.md")
+      end
+    end
+
     test "an old link survives later writes to its note that keep it", ctx do
       %{user: user, vault: vault} = ctx
       write!(user, vault, "Inbox.md", "# old")
@@ -272,6 +306,7 @@ defmodule Engram.Workers.RewriteNoteLinksTest do
       source = seed_source!(user, vault, "Src.md", "[[Inbox]]")
       job = rename!(user, vault, "Inbox.md", "Archive.md")
       seed_source!(user, vault, "Src.md", "[[Inbox]] [[Inbox]]")
+      write!(user, vault, "Inbox.md", "# new")
 
       run!(job)
 
@@ -290,12 +325,13 @@ defmodule Engram.Workers.RewriteNoteLinksTest do
       assert authoritative!(user, source.id) == "[[Archive]]"
     end
 
-    test "a link in a note saved again before its first indexing is left", ctx do
+    test "a note saved again before its first indexing is left once the name is taken", ctx do
       %{user: user, vault: vault} = ctx
       write!(user, vault, "Inbox.md", "# old")
       write!(user, vault, "Src.md", "[[Inbox]]")
       job = rename!(user, vault, "Inbox.md", "Archive.md")
       source = seed_source!(user, vault, "Src.md", "[[Inbox]] more")
+      write!(user, vault, "Inbox.md", "# new")
 
       run!(job)
 
@@ -703,8 +739,8 @@ defmodule Engram.Workers.RewriteNoteLinksTest do
     user: user,
     vault: vault
   } do
-    sources = for i <- 1..3, do: seed_source!(user, vault, "S#{i}.md", "see [[Old]] #{i}")
     {_old_id, renamed} = seed_rename!(user, vault)
+    sources = for i <- 1..3, do: seed_source!(user, vault, "S#{i}.md", "see [[Old]] #{i}")
 
     {:ok, _job} =
       args_for(user, vault, renamed)

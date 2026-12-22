@@ -296,6 +296,32 @@ defmodule Engram.Links do
   end
 
   @doc """
+  Whether a `kind` row other than `except_id` holding this basename was deleted
+  (or renamed away, which leaves a tombstone) at or after `since`.
+  """
+  @spec basename_deleted_since?(
+          map(),
+          map(),
+          :note | :attachment,
+          binary(),
+          binary(),
+          DateTime.t()
+        ) :: boolean()
+  def basename_deleted_since?(user, vault, kind, basename_hmac, except_id, since) do
+    schema = if kind == :note, do: Note, else: Attachment
+
+    Repo.with_tenant!(user.id, fn ->
+      Repo.exists?(
+        from(r in schema,
+          where:
+            r.user_id == ^user.id and r.vault_id == ^vault.id and r.deleted_at >= ^since and
+              r.basename_hmac == ^basename_hmac and r.id != ^except_id
+        )
+      )
+    end)
+  end
+
+  @doc """
   `replace_links_basenames/4`, also saying whether the stored edges changed
   (false: they already matched `parsed` and nothing was written).
 
