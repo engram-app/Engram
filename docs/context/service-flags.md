@@ -180,7 +180,7 @@ fit defers to the next boot. Each pending step logs
 | `notes_name_unique_build` | release L's build of `notes_name_live`; default OFF, `true` builds it (only once S5 drift is retired) |
 | `notes_manifest_name_build` | release L's build of `notes_manifest_name` |
 | `notes_path_contract` | release P's drop of the live `notes.path_*` indexes and link-key columns (`Engram.Release.NotesPathContract`) |
-| `index_contract` | SQL phase 2 T2a's old index drops and `name_terms`/`chunk_points` key swaps (`Engram.Release.IndexContract`) |
+| `index_contract` | SQL phase 2 T2a's old index drops (`Engram.Release.IndexContract`) |
 
 `reindex_c3` is flags-only, default OFF, and not a boot step: `true` lets the
 one-off `Engram.Release.IndexWindow` rebuild SQL phase 2's C3 indexes, `false`

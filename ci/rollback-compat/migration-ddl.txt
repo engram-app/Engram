@@ -204,10 +204,9 @@
 
 # index_contract_drops (SQL phase 2 T2a, Engram#3045): `up` is a no-op; the
 # DDL is Engram.Release.IndexContract's boot step, run on the migrator right
-# after the migrations: two DROP INDEX CONCURRENTLY. The REINDEX of the two
-# link-key indexes is skipped under 1 MB (a fresh rollback-compat database).
-# The primary key swaps are NOT run at boot (IndexContract.swap_keys/0, by
-# hand). Object identities NOT yet confirmed by a run.
+# after the migrations: two DROP INDEX CONCURRENTLY.
+# The primary key swaps are NOT run at boot (IndexContract.swap_keys/1,
+# in the index window). Object identities NOT yet confirmed by a run.
 20261221120000 DROP index public.notes_reconcile_due_v2
 20261221120000 DROP index public.chunk_points_note_id_position_index
 

@@ -18,7 +18,7 @@ defmodule Engram.Repo.Migrations.IndexContractDrops do
   it the lookup reads the vault's attachments,
   `Engram.Attachments.LocationRlsPlanTest`), `attachments_folder_ref_live`, the two
   `*_link_keys_stale_index`es (the bookkeeping drain probes are served by
-  them; `Engram.Release.IndexContract` reindexes them instead),
+  them; the W1 index window reindexes them),
   `vault_daily_metrics_user_id_index` (the `user_id` FK cascade index) and
   `notes_user_id_vault_id_folder_hmac_index` (self-host still reads folder
   markers by `folder_hmac`; needs a prod scan re-check).
@@ -26,7 +26,7 @@ defmodule Engram.Repo.Migrations.IndexContractDrops do
   `up` is a no-op guard. The SQL is `@statements`, run after the migrations
   by `Engram.Release.IndexContract` (never fails or blocks boot, ledger
   `index_contract`; the `name_terms` and `chunk_points` primary key swaps are a separate
-  by-hand call, `IndexContract.swap_keys/0`). The step parses this file and
+  window call, `IndexContract.swap_keys/1`). The step parses this file and
   never loads it.
 
   `down` recreates the two indexes (a schema restore for a code rollback

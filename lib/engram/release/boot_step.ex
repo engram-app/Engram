@@ -44,7 +44,7 @@ defmodule Engram.Release.BootStep do
   require Logger
 
   @enforce_keys [:name, :version, :flag, :apply]
-  defstruct @enforce_keys ++ [default: true, max_statement_ms: nil]
+  defstruct @enforce_keys ++ [default: true]
 
   @typedoc """
   `apply` runs the step in its session (`t:session/0`): `:ok` (done, the
@@ -56,11 +56,13 @@ defmodule Engram.Release.BootStep do
           version: pos_integer(),
           flag: atom(),
           apply: (session() -> :ok | {:defer, term()}),
-          default: boolean(),
-          max_statement_ms: pos_integer() | nil
+          default: boolean()
         }
 
-  @typedoc "A step's pinned connection and the boot's deadline (monotonic ms)."
+  @typedoc """
+  A step's pinned connection and the boot's deadline (monotonic ms).
+  `max_statement_ms` raises the per-statement cap for work run by hand.
+  """
   @type session :: %{
           required(:repo) => module(),
           required(:deadline) => integer(),
@@ -137,11 +139,7 @@ defmodule Engram.Release.BootStep do
   defp apply_step(repo, step, deadline) do
     started = now()
 
-    case in_session(repo, step, %{
-           repo: repo,
-           deadline: deadline,
-           max_statement_ms: step.max_statement_ms || @max_statement_ms
-         }) do
+    case in_session(repo, step.name, %{repo: repo, deadline: deadline}, step.apply) do
       :ok ->
         :ok = DataMigrations.mark_done(step.name, step.version)
 
@@ -168,17 +166,23 @@ defmodule Engram.Release.BootStep do
   # One pinned connection: the advisory lock, then the session's lock and
   # statement bounds, reset afterwards. No checkout deadline: each statement
   # carries its own bound, and DBConnection's default would cover the block.
-  defp in_session(repo, step, session) do
+  @doc """
+  Runs `fun` on one pinned connection of `repo`, under the session advisory
+  lock of `name` and the 5 s `lock_timeout`. `:busy` when the lock is held.
+  """
+  @spec in_session(module(), String.t(), session(), (session() -> out)) :: out | :busy
+        when out: var
+  def in_session(repo, name, session, fun) do
     repo.checkout(
       fn ->
-        key = lock_key(step.name)
+        key = lock_key(name)
 
         case repo.query!("SELECT pg_try_advisory_lock($1)", [key], log: false) do
           %{rows: [[true]]} ->
             repo.query!("SET lock_timeout = '#{@lock_timeout}'")
 
             try do
-              step.apply.(session)
+              fun.(session)
             after
               repo.query!("RESET lock_timeout")
               repo.query!("RESET statement_timeout")

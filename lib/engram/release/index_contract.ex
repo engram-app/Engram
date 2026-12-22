@@ -1,28 +1,25 @@
 defmodule Engram.Release.IndexContract do
   @moduledoc """
   SQL phase 2 T2a's owner-run boot step (Engram#3045), the contract of the
-  T1a indexes (the drops and the reindex; the key swap is `swap_keys/0`). `Engram.Release.migrate/0` runs it after the migrations (ledger
+  T1a indexes: the drops at boot, the key swap in the window (`swap_keys/1`).
+  `Engram.Release.migrate/0` runs the step after the migrations (ledger
   `index_contract` v1, flag `index_contract`, default on, never fails boot:
-  `Engram.Release.BootStep`). In order:
+  `Engram.Release.BootStep`).
 
-    1. The two drops of migration 20261221120000 (`DROP INDEX
-       CONCURRENTLY`, no table lock). `notes_reconcile_due_v2` and
-       `chunk_points_note_id_position_index` go only while their replacement
-       (`notes_reconcile_due_v3`, `chunk_points_note_position_cover`) is
-       valid; otherwise the step defers.
-    2. `REINDEX INDEX CONCURRENTLY` of the two `*_link_keys_stale_index`es
-       when over 1 MB (21.6 MB for 0 entries on prod). They are not dropped:
-       the bookkeeping drain probes are served by them. A REINDEX that fails
-       or times out leaves an INVALID `<index>_ccnew<n>` (or `_ccold<n>`) copy that every
-       write still maintains; it is dropped at once, and any left by an
-       earlier boot before the next attempt (as `BootStep.build_index/3`).
+  The step is the two drops of migration 20261221120000 (`DROP INDEX
+  CONCURRENTLY`, no table lock). `notes_reconcile_due_v2` and
+  `chunk_points_note_id_position_index` go only while their replacement
+  (`notes_reconcile_due_v3`, `chunk_points_note_position_cover`) is valid;
+  otherwise the step defers.
+
+  The `*_link_keys_stale_index`es are not dropped (the bookkeeping drain
+  probes are served by them); the W1 window reindexes them
+  (`entrypoint.sh index-window`, Engram#3147).
 
   The primary key swap of `name_terms` and `chunk_points` onto the T1a
-  covering unique indexes is NOT a boot step: `swap_keys/0` runs it by hand
-  in the quiet window (`bin/engram eval "Engram.Release.IndexContract.swap_keys()"`,
-  eval not rpc: it needs the owner credential), as its own ledger
-  `index_key_swap` v1 with a 120 s statement timeout, because the validation
-  scans the heap (an estimated 4 to 12 s on prod, too close to the boot cap).
+  covering unique indexes is NOT a boot step: `swap_keys/1` runs it in the
+  quiet window, with a 120 s statement timeout, because the validation scans
+  the heap (an estimated 4 to 12 s on prod, too close to the boot cap).
   Per table: a combined `CHECK (key IS NOT NULL) NOT VALID`, then `VALIDATE`
   (no exclusive lock), so the swap's `SET NOT NULL` is proven by the check
   and does not scan under ACCESS EXCLUSIVE (`chunk_points.point_id` is NOT
@@ -35,8 +32,8 @@ defmodule Engram.Release.IndexContract do
   exist afterwards. Nothing references either key (no foreign keys).
 
   Every statement is idempotent or guarded, so a deferred step (either one)
-  resumes from any point. A rollback to T1 reads through the same indexes; below T1 plans
-  are slower but correct.
+  resumes from any point. A rollback to T1 reads through the same indexes;
+  below T1 plans are slower but correct.
   """
 
   alias Engram.Release.BootStep
@@ -47,9 +44,6 @@ defmodule Engram.Release.IndexContract do
     "notes_reconcile_due_v2" => "notes_reconcile_due_v3",
     "chunk_points_note_id_position_index" => "chunk_points_note_position_cover"
   }
-
-  @reindex ~w(note_links_link_keys_stale_index attachments_link_keys_stale_index)
-  @reindex_over_bytes 1_048_576
 
   @swaps [
     %{
@@ -66,6 +60,10 @@ defmodule Engram.Release.IndexContract do
     }
   ]
 
+  @swap_name "index_key_swap"
+  @swap_statement_ms 120_000
+  @swap_budget_ms 300_000
+
   @doc "The ledger name."
   def name, do: "index_contract"
 
@@ -76,35 +74,24 @@ defmodule Engram.Release.IndexContract do
   @swap_statement_ms 120_000
   @swap_budget_ms 300_000
 
-  @doc "The key swap step (ledger `index_key_swap`), run by `swap_keys/0`."
-  @spec swap_step() :: BootStep.t()
-  def swap_step do
-    %BootStep{
-      name: "index_key_swap",
-      version: 1,
-      flag: :index_contract,
-      apply: &swap_all/1,
+  @doc """
+  The key swap, on `repo` (a migrator-credential repo), for the quiet window:
+  the second step of the index window (Engram#3147), never a boot step.
+  `{:defer, reason}` is safe to repeat (it resumes). Needs the T1a covering
+  indexes (the release's boot builds them).
+  """
+  @spec swap_keys(module()) :: :ok | {:defer, term()}
+  def swap_keys(repo) do
+    session = %{
+      repo: repo,
+      deadline: System.monotonic_time(:millisecond) + @swap_budget_ms,
       max_statement_ms: @swap_statement_ms
     }
-  end
 
-  @doc """
-  The one-off key swap, for the quiet window: `bin/engram eval
-  "Engram.Release.IndexContract.swap_keys()"`. Returns `[{"index_key_swap",
-  :done | :deferred | :skipped | :disabled | :busy}]`; a deferred run is safe
-  to repeat (it resumes). Needs the T1a covering indexes (run after the
-  release's boot has built them).
-  """
-  @spec swap_keys() :: [{String.t(), BootStep.result()}]
-  def swap_keys, do: Engram.Release.run_owner_steps([swap_step()], budget_ms: @swap_budget_ms)
-
-  @doc """
-  `swap_keys/0` on `repo` (a migrator-credential repo), for tests.
-  """
-  @spec swap_keys(module()) :: BootStep.result()
-  def swap_keys(repo) do
-    [{_, result}] = BootStep.run_all(repo, [swap_step()], budget_ms: @swap_budget_ms)
-    result
+    case BootStep.in_session(repo, @swap_name, session, &swap_all/1) do
+      :busy -> {:defer, :busy}
+      result -> result
+    end
   end
 
   @doc "The migration's `@statements`, in order."
@@ -135,7 +122,7 @@ defmodule Engram.Release.IndexContract do
   end
 
   defp contract(session) do
-    with :ok <- drop_old(session), do: reindex(session)
+    drop_old(session)
   end
 
   defp swap_all(session) do
@@ -167,65 +154,6 @@ defmodule Engram.Release.IndexContract do
       true -> if valid?(session, cover), do: :ok, else: {:defer, {:replacement_not_valid, cover}}
       {:defer, _} = defer -> defer
       _ -> :ok
-    end
-  end
-
-  defp reindex(session) do
-    Enum.reduce_while(@reindex, :ok, fn index, :ok ->
-      # An earlier boot's leftover goes first, whatever the size now.
-      with :ok <- drop_ccnew(session, index, []),
-           :ok <- reindex_if_large(session, index) do
-        {:cont, :ok}
-      else
-        defer -> {:halt, defer}
-      end
-    end)
-  end
-
-  defp reindex_if_large(session, index) do
-    sql = "SELECT COALESCE(pg_relation_size(to_regclass($1)) > $2, false)"
-
-    case one(session, sql, [index, @reindex_over_bytes]) do
-      true -> reindex_one(session, index)
-      false -> :ok
-      {:defer, _} = defer -> defer
-    end
-  end
-
-  defp reindex_one(session, index) do
-    case BootStep.exec(session, ["REINDEX INDEX CONCURRENTLY #{index}"]) do
-      :ok ->
-        :ok
-
-      defer ->
-        _ = drop_ccnew(session, index, cleanup: true)
-        defer
-    end
-  end
-
-  # The INVALID copies a failed `REINDEX CONCURRENTLY` of `index` leaves
-  # (`<index>_ccnew`, `<index>_ccnew1`, ..., or `_ccold` when it failed
-  # after the swap): writes keep maintaining them.
-  defp drop_ccnew(session, index, opts) do
-    case BootStep.query(
-           session,
-           """
-           SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
-           JOIN pg_namespace n ON n.oid = c.relnamespace
-           WHERE n.nspname = 'public' AND NOT i.indisvalid AND c.relname ~ $1
-           """,
-           ["^" <> index <> "_cc(new|old)[0-9]*$"],
-           opts
-         ) do
-      {:ok, %{rows: rows}} ->
-        BootStep.exec(
-          session,
-          Enum.map(rows, fn [n] -> "DROP INDEX CONCURRENTLY IF EXISTS #{n}" end),
-          opts
-        )
-
-      {:error, e} ->
-        {:defer, e}
     end
   end
 
