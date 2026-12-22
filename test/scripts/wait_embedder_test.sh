@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# ci/bin/wait-embedder with a fake curl, and its use in verify.yml.
+# ci/bin/wait-embedder with a fake curl, and its use in both Obsidian suites.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
@@ -26,6 +26,7 @@ if run 9999 1; then fail "a dead embedder fails"; fi
 grep -q '^::error::' "$TMP/out" || fail "and says so"
 echo "ok: waits for a restart, fails on a dead embedder"
 
-[ "$(grep -c 'ci/bin/wait-embedder http' "$ROOT/.github/workflows/verify.yml")" = 2 ] ||
+grep -q 'ci/bin/wait-embedder http' "$ROOT/.github/workflows/verify.yml" &&
+  grep -qF 'ci/bin/wait-embedder "$EMBEDDER_URL"' "$ROOT/.github/actions/obsidian-stack/action.yml" ||
   fail "both Obsidian suites use wait-embedder"
 echo "ok: both Obsidian suites use it"

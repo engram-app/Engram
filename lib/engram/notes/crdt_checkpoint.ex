@@ -649,18 +649,18 @@ defmodule Engram.Notes.CrdtCheckpoint do
   # is not an edit and must not replace the only copy. The row's own state
   # tells it from a board the user emptied: that state still held the board
   # at the last checkpoint, or `CanvasHeal` seeded the board and the user
-  # emptied it then (`CrdtBridge.seeded?/1`). The stored body is read only
-  # when the union doc and the row's state are both blank and the row's hash
-  # is not the blank board's (a DEK rotation leaves the hash on the old key, so the hash
-  # alone cannot decide).
+  # emptied it then (`BodyDrift.never_held_board?/2`). "No board" is asked of the
+  # projections (`BodyDrift.no_board?/1`), so top-level keys count as none
+  # wherever the doc holds them, the old `content` text included. The stored
+  # body is read only when neither the union doc nor the row's state has a
+  # board and the row's hash is not this text's (a DEK rotation leaves the
+  # hash on the old key, so the hash alone cannot decide).
   defp ensure_board_kept(%Note{} = note, doc, text, user) do
-    with true <- CrdtBridge.shape(note.path) == :canvas and CrdtBridge.blank?(doc, note.path),
+    with true <- CrdtBridge.shape(note.path) == :canvas and BodyDrift.no_board?(text),
          {:ok, key} <- Crypto.dek_content_hash_key(user),
          false <- note.content_hash == Crypto.hmac_content_hash(key, text),
-         {:ok, state} when is_binary(state) <- Crypto.decrypt_crdt_state(note, user),
-         {:ok, row_doc} <- CrdtBridge.doc_from_state(state),
-         true <- CrdtBridge.blank?(row_doc, note.path),
-         false <- CrdtBridge.seeded?(doc),
+         {:ok, state} <- Crypto.decrypt_crdt_state(note, user),
+         true <- BodyDrift.never_held_board?(doc, state),
          {:ok, %Note{content: stored}} <-
            note |> with_stored_body() |> Crypto.decrypt_note_body_stored(user),
          true <- BodyDrift.board_lost?(text, stored || "") do

@@ -53,6 +53,8 @@ storage-database Dockerfile boots-the-release-image
 unit-tests native Run-Elixir-unit-tests-compiles-the-Rust-NIF
 unit-tests .github/actions/hosted-mix exunit-and-db-gates-setup
 lint .github/actions/hosted-mix lint-setup
+e2e-crdt .github/actions/obsidian-stack e2e-crdt-setup
+e2e-crdt .github/actions/obsidian-crdt-tests e2e-crdt-tests
 lint native Compile-warnings-as-errors
 storage-database native boots-the-release-image
 native native Rust-lint-+-unit-tests

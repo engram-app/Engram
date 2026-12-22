@@ -1,0 +1,150 @@
+name: Obsidian hosted trial
+
+# Can the Obsidian e2e groups leave our own runners? Runs group 1 of e2e-crdt
+# on a GitHub-hosted runner, from main, and records times and results in the
+# job summary. The same summary is on verify.yml's e2e-crdt-shard jobs.
+#
+# A measurement only: nothing waits for it, it holds no secret, writes no pass
+# marker, and stays green when tests fail (read the summary, not the colour).
+# It stops after 40 runs or END_DATE, whichever is first. Then delete it.
+# Checked by test/scripts/obsidian_hosted_trial_test.sh.
+
+on:
+  schedule:
+    - cron: '23 */3 * * *'  # 8 a day: about 20 results in 3 days
+  workflow_dispatch:
+
+concurrency:
+  group: obsidian-hosted-trial
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    # Past the limit no runner starts at all.
+    if: github.run_number <= 40
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    continue-on-error: true
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      image: ${{ steps.plan.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # the plan looks for the last commit with an image
+          persist-credentials: false
+
+      - name: Stop at the limit, else find the published image
+        id: plan
+        env:
+          END_DATE: "2027-01-08"
+        run: |
+          DEPLOYABLE_PATHS=$(yq -r .env.DEPLOYABLE_PATHS .github/workflows/verify.yml) \
+            bash ci/bin/obsidian-trial-plan
+
+  e2e-crdt:
+    name: Obsidian on a hosted runner (e2e-crdt group 1)
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45  # above the sum of the step limits, or no summary is written
+    continue-on-error: true
+    # As in verify.yml's e2e-crdt-shard, for shard 1.
+    env:
+      E2E_SHARD: "1"
+      E2E_SHARDS: "2"
+      CI_PROJECT: engram-ci-crdt-${{ github.run_id }}-s1
+      QDRANT_COLLECTION: ci_crdt_${{ github.run_id }}_s1
+      MARKER_PREFIX: /tmp/ci-crdt-${{ github.run_id }}-s1
+      E2E_VAULT_PREFIX: /tmp/e2e-crdt-vault-${{ github.run_id }}-s1
+      E2E_CONFIG_PREFIX: /tmp/e2e-crdt-obsidian-config-${{ github.run_id }}-s1
+      # Public package, so no login. Main builds it from the same Dockerfile as
+      # the LAN CI image; every test setting is runtime env in ci/compose*.yml.
+      ENGRAM_CI_IMAGE: ${{ needs.plan.outputs.image }}
+      # Throwaway values, never secrets: this job's files are public.
+      ENCRYPTION_MASTER_KEY: AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
+      # ci/compose.yml requires these to parse; ci/compose.hosted.yml uses no S3.
+      CI_MINIO_ACCESS_KEY: unused
+      CI_MINIO_SECRET_KEY: unused
+    steps:
+      - name: Note the start time
+        run: echo "E2E_JOB_START=$(date +%s)" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Checkout plugin (main)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: engram-app/Engram-obsidian
+          ref: main
+          path: plugin-src
+          persist-credentials: false
+
+      # Steps, not only the job, continue on error: a red job would still put a
+      # red check on main's commit.
+      - name: Install what our runners have
+        id: prep
+        continue-on-error: true
+        timeout-minutes: 8
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ci/bin/hosted-obsidian-prep
+
+      - name: Claim a display window for this job
+        id: display
+        timeout-minutes: 1
+        run: ci/bin/claim-display-window crdt 6 4005 15 >> "$GITHUB_OUTPUT"
+
+      - name: Start the stack, plugin build and browsers
+        id: stack
+        if: steps.prep.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 10
+        uses: ./.github/actions/obsidian-stack
+        with:
+          display-base: ${{ steps.display.outputs.base }}
+          npm-registry: https://registry.npmjs.org
+          embedder-url: http://127.0.0.1:11434
+          compose-overlay: ci/compose.hosted.yml
+
+      - name: Run the local-auth API and CRDT E2E tests
+        id: tests
+        if: steps.stack.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 15
+        uses: ./.github/actions/obsidian-crdt-tests
+        with:
+          engram-port: ${{ steps.stack.outputs.engram_port }}
+          qdrant-port: ${{ steps.stack.outputs.qdrant_port }}
+          display-base: ${{ steps.display.outputs.base }}
+          embedder-url: http://127.0.0.1:11434
+          run-api-tests: "true"
+          run-crdt-tests: "true"
+
+      - name: Job summary
+        if: ${{ !cancelled() }}
+        env:
+          TESTS_OUTCOME: ${{ steps.tests.outcome }}
+        run: python3 ci/bin/e2e-job-summary "$RUNNER_TEMP/e2e-api.xml" "$RUNNER_TEMP/e2e-crdt.xml"
+
+      - name: Collect failure logs
+        id: debug
+        if: ${{ !cancelled() && steps.tests.outcome != 'success' }}
+        continue-on-error: true
+        run: |
+          ci/bin/e2e-crdt-debug-files
+          cp "$RUNNER_TEMP"/*.log ci-artifacts/
+
+      - name: Upload failure artifacts
+        if: ${{ !cancelled() && steps.debug.outcome == 'success' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: obsidian-hosted-debug-${{ github.run_id }}
+          path: ci-artifacts/
+          retention-days: 7
