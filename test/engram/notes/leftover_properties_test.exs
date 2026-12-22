@@ -6,6 +6,7 @@ defmodule Engram.Notes.LeftoverPropertiesTest do
   alias Engram.Crypto
   alias Engram.Notes
   alias Engram.Notes.{BodyDriftAudit, CrdtBridge, CrdtRegistry, CrdtUpdateLog, LeftoverProperties}
+  alias Engram.Oban.SafeEngine
 
   # A markdown doc showing `shown`, with `leftovers` stored but not in the order.
   defp doc(shown, leftovers, map \\ "frontmatter") do
@@ -19,6 +20,8 @@ defmodule Engram.Notes.LeftoverPropertiesTest do
     for key <- leftovers, do: Yex.Map.set(Yex.Doc.get_map(doc, map), key, "1")
     doc
   end
+
+  def traceable(_event, _counts, _meta, _config), do: Process.flag(:sensitive, false)
 
   defp found(counts), do: Map.merge(%{reserved_name: 0, other: 0, raw_text: 0}, Map.new(counts))
 
@@ -245,6 +248,96 @@ defmodule Engram.Notes.LeftoverPropertiesTest do
         end)
 
       refute log =~ "secretkey"
+    end
+
+    test "a crash while tallying holds no note text and no property name",
+         %{user: user, vault: vault} do
+      content = "---\nshownkey: s\nbodykey: s\n---\nbodytext\n"
+
+      {:ok, n} =
+        Notes.upsert_note(user, vault, %{path: "crash.md", content: content}, actor: "api")
+
+      on_exit(fn -> CrdtRegistry.terminate_room(n.id) end)
+      CrdtRegistry.terminate_room(n.id)
+      state = doc(["shownkey"], ["bodykey", "leftkey", "yes"])
+      Yex.Text.insert(Yex.Doc.get_text(state, "content"), 0, "statetext\n")
+      plant_state!(user, n.id, state)
+
+      # A saved tally without one of its counts: adding to it raises.
+      broken = update_in(BodyDriftAudit.new(leftovers: true)["leftovers"], &Map.take(&1, ["any"]))
+      opts = [user_id: user.id, settle_s: 0]
+
+      {calls, {error, stack}} =
+        tally_calls(fn ->
+          capture_log(fn ->
+            try do
+              BodyDriftAudit.advance(broken, opts)
+              flunk("the broken tally did not raise")
+            rescue
+              e in KeyError -> send(self(), {:crash, {e, __STACKTRACE__}})
+            end
+          end)
+
+          assert_received {:crash, crash}
+          crash
+        end)
+
+      job = %Oban.Job{
+        attempt: 1,
+        unsaved_error: %{kind: :error, reason: error, stacktrace: stack}
+      }
+
+      # As Oban formats it, before and after the sanitizer.
+      %{error: raw} = Oban.Job.format_attempt(job)
+      %{error: stored} = job |> SafeEngine.sanitize_job() |> Oban.Job.format_attempt()
+      assert raw =~ "KeyError"
+      assert stored =~ "KeyError"
+
+      # The most any crash there can show: what the tally is handed, whole.
+      assert [:leftovers, :record] = calls |> Enum.map(&elem(&1, 0)) |> Enum.sort()
+      whole = [limit: :infinity, printable_limit: :infinity, structs: false]
+      handed = Enum.map(calls, fn {_fun, args} -> inspect(args, whole) end)
+
+      for text <- [raw, stored | handed],
+          secret <- ~w(shownkey bodykey leftkey bodytext statetext),
+          do: refute(text =~ secret)
+    end
+
+    # What `record/3` and `leftovers/3` are called with while `fun` runs.
+    defp tally_calls(fun) do
+      parent = self()
+      collector = spawn_link(fn -> collect(parent, []) end)
+      mfas = for name <- [:record, :leftovers], do: {BodyDriftAudit, name, 3}
+      for mfa <- mfas, do: 1 = :erlang.trace_pattern(mfa, true, [:local])
+      :erlang.trace(self(), true, [:call, {:tracer, collector}])
+
+      # Each decrypt marks the process `:sensitive`, which hides its calls from
+      # a trace. The compare comes after the last one and before the tally.
+      handler = {__MODULE__, make_ref()}
+      event = [:engram, :nif, :call, :stop]
+      :ok = :telemetry.attach(handler, event, &__MODULE__.traceable/4, nil)
+
+      result =
+        try do
+          fun.()
+        after
+          :telemetry.detach(handler)
+          :erlang.trace(self(), false, [:call])
+          for mfa <- mfas, do: :erlang.trace_pattern(mfa, false, [:local])
+        end
+
+      ref = :erlang.trace_delivered(self())
+      assert_receive {:trace_delivered, _, ^ref}
+      send(collector, :done)
+      assert_receive {:calls, calls}
+      {calls, result}
+    end
+
+    defp collect(parent, calls) do
+      receive do
+        {:trace, _pid, :call, {_module, name, args}} -> collect(parent, [{name, args} | calls])
+        :done -> send(parent, {:calls, calls})
+      end
     end
 
     test "a tail of another vault logs hashed ids only", %{user: user, vault: vault} do

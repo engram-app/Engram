@@ -571,21 +571,28 @@ defmodule Engram.Notes.BodyDriftAudit do
          {:ok, state} <- decrypt(Crypto.decrypt_crdt_state(note, user)),
          plain = Location.with_keyless_path(user, plain),
          {:ok, outcome} <- compare_note(plain, state, tail?, note.id) do
-      if leftovers? and CrdtText.kind(plain.path) == :text and (is_binary(state) or tail?),
-        do:
-          {:ok, Map.put(outcome, :leftovers, find_leftovers(plain, state, tail?, user, outcome))},
-        else: {:ok, outcome}
+      # The text stops here: what is tallied runs outside `NoteScan.safe/1`,
+      # and an error there is stored with its arguments.
+      {text, outcome} = Map.pop(outcome, :text)
+
+      if leftovers? and CrdtText.kind(plain.path) == :text and (is_binary(state) or tail?) do
+        only_in_body = only_in_body(plain, outcome.class, text)
+        found = find_leftovers(plain, state, tail?, user, only_in_body)
+        {:ok, Map.put(outcome, :leftovers, found)}
+      else
+        {:ok, outcome}
+      end
     end
   end
 
   # Read apart from the compare, under its own rescue: a tail row this cannot
   # read must not fail the drift compare.
-  defp find_leftovers(note, state, tail?, user, outcome) do
+  defp find_leftovers(note, state, tail?, user, only_in_body) do
     found =
       NoteScan.safe(fn ->
         with {:ok, doc} <-
                CrdtPersistence.strict_doc(state, user, note.id, tail(note, tail?, user)),
-             do: {:ok, LeftoverProperties.find(doc, only_in_body(note, outcome))}
+             do: {:ok, LeftoverProperties.find(doc, only_in_body)}
       end)
 
     case found do
@@ -601,10 +608,10 @@ defmodule Engram.Notes.BodyDriftAudit do
 
   # The names the stored body shows and the state's text does not, which are
   # counted as `properties_only_in_body`.
-  defp only_in_body(note, %{class: :unexplained, text: text}),
+  defp only_in_body(note, :unexplained, text),
     do: DriftReason.only_in_body(text, note.content || "")
 
-  defp only_in_body(_note, _outcome), do: []
+  defp only_in_body(_note, _class, _text), do: []
 
   defp leftovers(acc, %{leftovers: found}, note),
     do:
