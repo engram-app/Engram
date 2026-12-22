@@ -247,6 +247,10 @@ defmodule Engram.KeywordStore.Tantivy do
          do: Qdrant.fuse(nil, legs, Keyword.get(search_opts, :limit, 5), search_opts)
   end
 
+  # The longest a hybrid search waits for `on_down`. Its own limit, not
+  # kwsearch's: lowering `KWSEARCH_TIMEOUT_MS` must not cut the fallback too.
+  @down_timeout_ms 1_100
+
   @doc """
   `hybrid_search/4`'s legs (dense, then keyword), unfused. A failed kwsearch
   leg is replaced by `on_down`'s hits (`outcome: :hybrid_sparse`); only when
@@ -254,7 +258,9 @@ defmodule Engram.KeywordStore.Tantivy do
 
   Added latency: with the breaker open `on_down` runs beside the dense leg,
   so none past the slower of the two. Else it starts once kwsearch has
-  failed, at worst after its timeout, and may take one more such timeout.
+  failed, at worst after its timeout, and may take #{@down_timeout_ms} ms more: about 2.2 s
+  in all by default, in one search-gate slot. A kwsearch that is slow but
+  answers now and then keeps the breaker closed, so this can repeat.
   """
   @spec hybrid_legs(term(), map(), keyword(), on_down()) :: {:ok, [[map()]]} | {:error, term()}
   def hybrid_legs(dense, sparse, search_opts, on_down \\ nil) do
@@ -278,24 +284,23 @@ defmodule Engram.KeywordStore.Tantivy do
     end
   end
 
-  # `on_down` for a hybrid leg, in a task of its own bounded as the kwsearch
-  # leg is: a sparse store that is slow, busy or raising must cost the search
-  # its keyword hits, never its dense answer.
+  # `on_down` for a hybrid leg, in a bounded task of its own: a sparse store
+  # that is slow, busy or raising must cost the search its keyword hits,
+  # never its dense answer.
   defp start_down(nil), do: nil
   defp start_down(on_down), do: Task.Supervisor.async_nolink(Engram.TaskSupervisor, on_down)
 
   defp await_down(nil), do: {:dense_only, []}
 
   defp await_down(task) do
-    case yield_leg(task) do
+    case yield_leg(task, @down_timeout_ms) do
       {:ok, {:ok, hits}} -> {:hybrid_sparse, [hits]}
       _failed -> {:dense_only, []}
     end
   end
 
-  # A leg's task result, `{:exit, _}`, or nil past the client timeout.
-  defp yield_leg(task),
-    do: Task.yield(task, timeout() + 100) || Task.shutdown(task, :brutal_kill)
+  # A leg's task result, `{:exit, _}`, or nil past `ms`.
+  defp yield_leg(task, ms), do: Task.yield(task, ms) || Task.shutdown(task, :brutal_kill)
 
   # The kwsearch leg of a live search, keyword-only and hybrid alike: in an
   # unlinked task bounded by the client timeout, so a raise (Finch raises on
@@ -322,7 +327,7 @@ defmodule Engram.KeywordStore.Tantivy do
 
   defp await_leg({ticket, task}) do
     leg =
-      case yield_leg(task) do
+      case yield_leg(task, timeout() + 100) do
         {:ok, :no_request} -> :no_request
         {:ok, {:ok, _hits} = ok} -> ok
         other -> {:error, reason(other)}

@@ -189,6 +189,7 @@ defmodule Engram.KeywordStore.TantivySearchTest do
 
       cond do
         body["using"] == "dense" ->
+          send(test_pid, {:dense_query, body})
           reply(conn, 200, %{"result" => %{"points" => hits}})
 
         is_function(sparse) ->
@@ -237,6 +238,13 @@ defmodule Engram.KeywordStore.TantivySearchTest do
                      %{outcome: :hybrid_sparse, reason: "status_503"}}
 
     refute_received {[:engram, :search, :keyword_fallback], ^ref, _, _}
+
+    # The same tenant, vault and note scope, and page size, on both legs.
+    assert_received {:dense_query, dense_query}
+    assert_received {:sparse_query, sparse_query}
+    assert sparse_query["filter"] == dense_query["filter"]
+    assert sparse_query["filter"]["must"] != []
+    assert sparse_query["limit"] == dense_query["limit"]
   end
 
   test "kwsearch unreachable: hybrid still answers, with the sparse store's keyword leg",
@@ -267,6 +275,27 @@ defmodule Engram.KeywordStore.TantivySearchTest do
 
     assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
                      %{outcome: :dense_only, reason: "status_503"}}
+  end
+
+  test "the sparse leg has its own time limit, not kwsearch's",
+       %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, _m, z}} do
+    ServiceConfig.put_override(:kwsearch,
+      url: "http://localhost:#{kw.port}",
+      allow_http: true,
+      token_keys: [@key],
+      timeout_ms: 50
+    )
+
+    embed_ok()
+    Bypass.down(kw)
+
+    dense_and_sparse(dense, [%{"id" => a, "score" => 0.8}], fn conn ->
+      Process.sleep(400)
+      reply(conn, 200, %{"result" => %{"points" => [%{"id" => z, "score" => 9.0}]}})
+    end)
+
+    {{:ok, results}, _ref} = hybrid_search(user, vault)
+    assert Enum.sort(Enum.map(results, & &1.title)) == ["alpha", "zulu"]
   end
 
   test "a sparse leg slower than the leg timeout costs hybrid its keyword hits only",
