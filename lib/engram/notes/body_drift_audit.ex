@@ -515,7 +515,7 @@ defmodule Engram.Notes.BodyDriftAudit do
   # Whether a note that did not read was hard-deleted since its page. Asked on
   # the maintenance pool, so a row only hidden from its tenant stays an error.
   defp gone?(note_id) do
-    row = from(n in Note, where: n.id == ^note_id)
+    row = from(n in Note, where: n.id == ^note_id and n.kind == "note")
 
     NoteScan.safe(fn -> Repo.cross_tenant(fn -> Repo.maintenance().exists?(row) end) end) ==
       false
