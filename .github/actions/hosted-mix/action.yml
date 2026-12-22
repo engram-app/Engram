@@ -15,6 +15,12 @@ outputs:
   cache-key:
     description: Key to save deps + _build + priv/native under (one job per env and CPU saves)
     value: ${{ inputs.mix-env == 'dev' && steps.keys.outputs.build-dev || steps.keys.outputs.build-test }}
+  save:
+    description: >
+      'true' when this run should save. A branch saves once and later pushes
+      build on that; the merge queue never does (its branches are single-use).
+      GitHub's cache holds 10 GB for the whole repo.
+    value: ${{ steps.save.outputs.save }}
   beam:
     description: Cache namespace for this CPU and builder image
     value: ${{ steps.mix.outputs.beam }}
@@ -59,6 +65,7 @@ runs:
       run: ci/bin/build-cache-keys
 
     - name: Restore deps + _build
+      id: restore
       uses: runs-on/cache/restore@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
       with:
         path: |
@@ -67,6 +74,22 @@ runs:
           priv/native
         key: ${{ inputs.mix-env == 'dev' && steps.keys.outputs.build-dev || steps.keys.outputs.build-test }}
         restore-keys: ${{ inputs.mix-env == 'dev' && steps.keys.outputs.build-dev-restore || steps.keys.outputs.build-test-restore }}
+
+    - name: Decide whether to save
+      id: save
+      shell: bash
+      env:
+        MATCHED: ${{ steps.restore.outputs.cache-matched-key }}
+        KEY: ${{ inputs.mix-env == 'dev' && steps.keys.outputs.build-dev || steps.keys.outputs.build-test }}
+      run: |
+        save=true
+        case "$GITHUB_EVENT_NAME" in
+          merge_group) save=false ;;
+          schedule) ;;
+          *) [ -n "$MATCHED" ] && [ "${MATCHED%-*}" = "${KEY%-*}" ] && save=false ;;
+        esac
+        echo "restored '${MATCHED:-nothing}', save=$save"
+        echo "save=$save" >> "$GITHUB_OUTPUT"
 
     - name: Fetch and compile (incl. Rust NIF)
       shell: bash

@@ -118,8 +118,9 @@ an e2e suite that waited for lint finished last.
 - **e2e does not wait for `lint`.** It did from 2026-12-06, to save the
   ~1 in 8 runs where lint is red, at 3-9 min on every other run.
 - **`heavy`** is for e2e and `native`. One run's e2e fills 6 heavy runners;
-  with several runs active, e2e queues and the gate does not. `gamingpc-*` is
-  off while the PC is in use, which leaves 4.
+  with several runs active, e2e queues. `gamingpc-*` is off while the PC is in
+  use, which leaves 4. One gate shares the pool: `native`, which runs only
+  when `native/` changed, so a Rust PR can wait behind another run's e2e.
 - **`light`**: short jobs. FastRaid is 3-5x slower than the other hosts on CPU
   work, so nothing CPU-bound belongs there.
 - `prebuild-mix` follows fingerprint's `mix-pool` output (`ci/bin/mix-pool`):
