@@ -210,3 +210,11 @@
 # rebuilt with source_note_id, then the old one dropped.
 20261222114000 CREATE INDEX public.note_links_basename_source_idx
 20261222114000 DROP index public.note_links_basename_idx
+
+# index_contract_drops (SQL phase 2 T2a, Engram#3045): `up` is a no-op; the
+# DDL is Engram.Release.IndexContract's boot step, run on the migrator right
+# after the migrations: two DROP INDEX CONCURRENTLY.
+# The primary key swaps are NOT run at boot (IndexContract.swap_keys/1,
+# in the index window). Object identities NOT yet confirmed by a run.
+20261222150000 DROP index public.notes_reconcile_due_v2
+20261222150000 DROP index public.chunk_points_note_id_position_index

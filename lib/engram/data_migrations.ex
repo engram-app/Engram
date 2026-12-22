@@ -89,6 +89,16 @@ defmodule Engram.DataMigrations do
     Engram.Notes.Location.done_everywhere(name)
   end
 
+  @doc "True when `name` was started at `version` and is not done: `note_open/2` ran, `mark_done/2` did not."
+  @spec open?(String.t(), pos_integer()) :: boolean()
+  def open?(name, version) do
+    Repo.exists?(
+      from(e in Entry,
+        where: e.name == ^name and e.version == ^version and is_nil(e.completed_at)
+      )
+    )
+  end
+
   @doc """
   Records that a pass left `name` unfinished and returns the row. `opened_at`
   is set on insert and whenever the work (re)opens (a higher version, or a
