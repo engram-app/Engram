@@ -7727,7 +7727,13 @@ defmodule Engram.Notes do
     {decrypted, budget_cut} = decrypt_within_budget(page, user, fields, max_bytes)
     # One folder read for the page, before anything looks at a path (the
     # stale resolution below picks its notes by extension).
-    decrypted = Location.put_paths(user, decrypted, chains)
+    # `with_paths/2` after it: a names ledger reopened between the page's two
+    # `Location.on?/0` checks leaves a keyless page with no chains, and a row
+    # served with no path is one the cursor passes. No statement when every
+    # row has a path.
+    decrypted =
+      user |> Location.put_paths(decrypted, chains) |> then(&Location.with_paths(user, &1))
+
     has_more = has_more or budget_cut
 
     # #1339: `notes.content` is a FAÇADE that materializes at checkpoint, so a
@@ -9371,7 +9377,9 @@ defmodule Engram.Notes do
         {notes, Location.page_chains(rows, notes)}
       end)
 
-    {:ok, Location.put_paths(user, decrypt_stored!(notes, user), chains)}
+    # `with_paths/2`: as in `serve_feed/7`.
+    shown = Location.put_paths(user, decrypt_stored!(notes, user), chains)
+    {:ok, Location.with_paths(user, shown)}
   end
 
   @doc """

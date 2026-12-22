@@ -73,6 +73,72 @@ defmodule Engram.Notes.PathsPerPageTest do
     assert length(twenty) == length(one), QueryRecorder.format(twenty)
   end
 
+  # Runs `fun` once, right after this process's first statement matching `sql`.
+  defp once_after(sql, fun) do
+    me = self()
+    ref = "paths-#{System.unique_integer()}"
+
+    :ok =
+      :telemetry.attach(
+        ref,
+        [:engram, :repo, :query],
+        fn _, _, %{query: query}, _ ->
+          if self() == me and query =~ sql and is_nil(Process.put(:once_after, true)), do: fun.()
+        end,
+        nil
+      )
+
+    on_exit(fn -> :telemetry.detach(ref) end)
+  end
+
+  describe "a names ledger reopened between the page's two checks" do
+    setup %{user: u, vault: v} do
+      # Names only for the page statement: it drops the keyless probe.
+      :ok = Engram.ServiceConfig.put_override(:path_contracted, true)
+      note = write!(u, v, "F/in.md")
+      :ok = KeylessNotes.keyless!(note.id)
+      :ok
+    end
+
+    defp reopen! do
+      :ok = Engram.ServiceConfig.put_override(:path_contracted, false)
+      :ok = Engram.ServiceConfig.put_override(:name_reads_ledger, :read)
+    end
+
+    test "the feed still serves the path", %{user: u, vault: v} do
+      once_after("notes_cascaded", &reopen!/0)
+
+      assert {:ok, %{changes: [%{path: "F/in.md"}]}} = feed(u, v)
+      assert Process.get(:once_after), "the reopen never ran"
+    end
+
+    test "recent notes still carry the path", %{user: u, vault: v} do
+      once_after("notes_cascaded", &reopen!/0)
+
+      assert {:ok, [%{path: "F/in.md"}]} = Notes.list_recent_notes(u, v, 10)
+      assert Process.get(:once_after), "the reopen never ran"
+    end
+  end
+
+  # The page's path is reused for a row re-read for stale text only while the
+  # note is where the page saw it.
+  for {what, to} <- [{"moved", "G/e.md"}, {"renamed", "F/other.md"}] do
+    test "a note #{what} between the page read and the re-read is served at its new path",
+         %{user: u, vault: v} do
+      # An empty body is read again after the page.
+      {:ok, _} = Notes.upsert_note(u, v, %{"path" => "F/e.md", "content" => ""}, actor: "api")
+
+      Application.put_env(:engram, :checkpoint_interleave_hook, fn
+        :feed_after_page_read -> {:ok, _} = Notes.rename_note(u, v, "F/e.md", unquote(to))
+        _ -> :ok
+      end)
+
+      on_exit(fn -> Application.delete_env(:engram, :checkpoint_interleave_hook) end)
+
+      assert {:ok, %{changes: [%{path: unquote(to)}]}} = feed(u, v)
+    end
+  end
+
   describe "what is served does not change" do
     setup %{user: u, vault: v} do
       write!(u, v, "root.md")
