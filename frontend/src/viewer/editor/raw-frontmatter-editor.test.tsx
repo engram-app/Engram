@@ -206,14 +206,14 @@ describe("RawFrontmatterEditor", () => {
 
 	test("fixing a property that was not YAML keeps the fix and the other properties", async () => {
 		vi.useFakeTimers();
-		const doc = docOf(["n", "bad"], { n: '".5"' }, { bad: "bad: [unclosed\n" });
+		const doc = docOf(["n", "bad"], { n: "1.0E2" }, { bad: "bad: [unclosed\n" });
 		const { container } = await mount(doc);
 		const { values, order } = frontmatterMaps(doc);
-		type(container, "n: .5\nbad: [x]\n");
+		type(container, "n: 100.0\nbad: [x]\n");
 		values.set("d", "4");
 		order.push(["d"]);
 		settle();
-		expect(values.toJSON()).toEqual({ n: '".5"', bad: '["x"]', d: "4" });
+		expect(values.toJSON()).toEqual({ n: "1.0E2", bad: '["x"]', d: "4" });
 		expect(rawMap(doc).toJSON()).toEqual({});
 	});
 
