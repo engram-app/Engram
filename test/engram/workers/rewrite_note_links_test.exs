@@ -110,7 +110,11 @@ defmodule Engram.Workers.RewriteNoteLinksTest do
       job
     end
 
-    defp run!(job), do: assert(:ok = perform_job(RewriteNoteLinks, job.args))
+    # Deleted once run, as a completed job no longer waits.
+    defp run!(job) do
+      assert :ok = perform_job(RewriteNoteLinks, job.args)
+      Repo.delete!(job)
+    end
 
     defp link_times(user, note_id) do
       Repo.with_tenant!(user.id, fn ->
@@ -141,25 +145,40 @@ defmodule Engram.Workers.RewriteNoteLinksTest do
       assert authoritative!(user, after_.id) == "[[Later]]"
     end
 
-    # Known gap: two notes held one name in turn, both jobs waiting, and the
-    # second runs first. It takes the first note's links too, as it did before
-    # the age rule. Both orders are pinned here.
-    for {label, order, expected} <- [
-          {"the second job first", :desc, "[[Later]]"},
-          {"the jobs in order", :asc, "[[Archive]]"}
-        ] do
-      test "a link to the first of two same-named notes, #{label}", ctx do
+    # Two notes held one name in turn, both jobs waiting. The later rename
+    # leaves the links written before the earlier one to it.
+    for {label, order} <- [{"the second job first", :desc}, {"the jobs in order", :asc}] do
+      test "links to two same-named notes each follow their own note, #{label}", ctx do
         %{user: user, vault: vault} = ctx
         write!(user, vault, "Inbox.md", "# first")
-        source = seed_source!(user, vault, "Src.md", "[[Inbox]]")
+        old = seed_source!(user, vault, "Old.md", "[[Inbox]]")
         first = rename!(user, vault, "Inbox.md", "Archive.md")
         write!(user, vault, "Inbox.md", "# second")
+        new = seed_source!(user, vault, "New.md", "[[Inbox]]")
         second = rename!(user, vault, "Inbox.md", "Later.md")
 
         [first, second] |> Enum.sort_by(& &1.id, unquote(order)) |> Enum.each(&run!/1)
 
-        assert authoritative!(user, source.id) == unquote(expected)
+        assert authoritative!(user, old.id) == "[[Archive]]"
+        assert authoritative!(user, new.id) == "[[Later]]"
       end
+    end
+
+    test "a folder rename leaves older links to the earlier job of the same path", ctx do
+      %{user: user, vault: vault} = ctx
+      write!(user, vault, "docs/Guide.md", "# first")
+      old = seed_source!(user, vault, "Old.md", "[[docs/Guide]]")
+      first = rename!(user, vault, "docs/Guide.md", "Archive.md")
+      write!(user, vault, "docs/Guide.md", "# second")
+      new = seed_source!(user, vault, "New.md", "[[docs/Guide]]")
+      {:ok, _} = Folders.rename(user, vault, "docs", "later")
+
+      folder = all_enqueued(worker: RewriteNoteLinks) |> Enum.find(& &1.args["targets"])
+      run!(folder)
+      run!(first)
+
+      assert authoritative!(user, old.id) == "[[Archive]]"
+      assert authoritative!(user, new.id) == "[[later/Guide]]"
     end
 
     test "a link to a new note reusing the name stays after that note is deleted", ctx do

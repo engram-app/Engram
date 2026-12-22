@@ -27,9 +27,13 @@ The link stays as typed, possibly dangling. It is never pointed somewhere else.
   the deploy. Rows from before the deploy are older than any later rename, so no
   backfill is needed.
 
-## Known limit
+## Two notes that held one path in turn
 
-Two different notes that held one name in turn, with both rename jobs still
-waiting and the **second run first**: the second job also takes the links that
-meant the first note. The queue runs one job at a time in insert order, so this
-needs the first job to be held while the second is not.
+Both rename jobs may still be waiting, in either order. The later rename changes
+only links written after the earlier one (`earlier_renames/2`), so each link
+follows its own note. One `oban_jobs` read per page of 100 linking notes, over
+the vault's waiting rewrite jobs.
+
+Still left as typed or taken by the later note: a note holding the same spelling
+for both notes (which copy meant which is unknown), and two same-named notes at
+*different* paths.

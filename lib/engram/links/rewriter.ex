@@ -553,12 +553,11 @@ defmodule Engram.Links.Rewriter do
   `source_note_ids/5` page) for the basenames in `hmacs`: which moved notes
   each linking note may name. One probe of the source-id index per page.
   """
-  @spec linked_basenames(map(), map(), [binary()], [binary()], DateTime.t() | nil) ::
-          [{binary(), binary(), binary() | nil, non_neg_integer()}]
-  def linked_basenames(_user, _vault, [], _hmacs, _renamed_at), do: []
+  @spec linked_basenames(map(), map(), [binary()], [binary()]) ::
+          [{binary(), binary(), binary() | nil, [DateTime.t()]}]
+  def linked_basenames(_user, _vault, [], _hmacs), do: []
 
-  def linked_basenames(user, vault, source_ids, hmacs, renamed_at) do
-    before = renamed_at || DateTime.utc_now()
+  def linked_basenames(user, vault, source_ids, hmacs) do
     version = Links.link_keys_version()
 
     Repo.with_tenant!(user.id, fn ->
@@ -581,7 +580,7 @@ defmodule Engram.Links.Rewriter do
               ),
               :spelling
             ),
-            filter(count(), l.inserted_at < ^before)
+            fragment("array_agg(?)", l.inserted_at)
           }
         )
       )
@@ -589,14 +588,14 @@ defmodule Engram.Links.Rewriter do
   end
 
   @doc """
-  `%{{source_note_id, basename_hmac} => %{spelling => count}}` from
-  `linked_basenames/5`: what `rewrite_source_note/5` needs, as each target's
-  `:older_links`, to leave links written after the rename alone.
+  `%{{source_note_id, basename_hmac} => %{spelling => times}}` from
+  `linked_basenames/4`: when each of a note's links was first written, from
+  which a rename job takes each target's `:older_links` counts.
   """
-  @spec older_links([{binary(), binary(), binary() | nil, non_neg_integer()}]) :: map()
+  @spec older_links([{binary(), binary(), binary() | nil, [DateTime.t()]}]) :: map()
   def older_links(linked) do
-    Enum.reduce(linked, %{}, fn {id, hmac, spelling, n}, acc ->
-      Map.update(acc, {id, hmac}, %{spelling => n}, &Map.put(&1, spelling, n))
+    Enum.reduce(linked, %{}, fn {id, hmac, spelling, times}, acc ->
+      Map.update(acc, {id, hmac}, %{spelling => times}, &Map.put(&1, spelling, times))
     end)
   end
 

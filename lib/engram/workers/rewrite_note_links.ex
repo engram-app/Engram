@@ -77,7 +77,10 @@ defmodule Engram.Workers.RewriteNoteLinks do
 
   Reused names (#3155): a job can run long after its rename (database
   pressure, the kill switch). It changes only links first written before
-  `renamed_at` (`Engram.Links.LinkAge`); newer ones stay as typed.
+  `renamed_at` (`Engram.Links.LinkAge`); newer ones stay as typed. While an
+  earlier rename of the same old path still waits, it also leaves the links
+  older than that one: they meant the note that held the path then
+  (`earlier_renames/2`, one `oban_jobs` read per page).
 
   Args carry ids + base64 HMACs only (T3.2/H3 — plaintext in
   `oban_jobs.args` JSONB defeats at-rest encryption). The old plaintext
@@ -94,6 +97,8 @@ defmodule Engram.Workers.RewriteNoteLinks do
   # comes from the rewrite itself: already-rewritten occurrences plan no
   # edits, so a duplicate job converges as a no-op pass.
   use Oban.Worker, queue: :link_rewrite, max_attempts: 3
+
+  import Ecto.Query
 
   alias Engram.Backfill.Throttle
   alias Engram.Crypto
@@ -273,7 +278,7 @@ defmodule Engram.Workers.RewriteNoteLinks do
 
   defp stamp_renamed_at(args, _), do: args
 
-  defp renamed_at(%{"renamed_at" => iso}) do
+  defp renamed_at(%{"renamed_at" => iso}) when is_binary(iso) do
     {:ok, at, _} = DateTime.from_iso8601(iso)
     at
   end
@@ -318,8 +323,10 @@ defmodule Engram.Workers.RewriteNoteLinks do
       by_hmac = entries |> decoded_entries(args) |> Enum.group_by(& &1.basename_hmac)
       hmacs = Map.keys(by_hmac)
       ids = Rewriter.source_note_ids(user, vault, hmacs, cursor, batch_size)
-      linked = Rewriter.linked_basenames(user, vault, ids, hmacs, renamed_at(args))
+      linked = Rewriter.linked_basenames(user, vault, ids, hmacs)
       older = Rewriter.older_links(linked)
+      earlier = earlier_renames(args, Enum.map(entries, & &1["old_path_hmac"]))
+      path_hmacs = Map.new(entries, &{&1["target_id"], &1["old_path_hmac"]})
 
       targets =
         linked
@@ -340,7 +347,9 @@ defmodule Engram.Workers.RewriteNoteLinks do
         {id, wanted |> Map.get(id, []) |> Enum.flat_map(&Map.get(targets, &1, []))}
       end)
       |> Enum.reject(fn {_id, ts} -> ts == [] end)
-      |> Enum.map(fn {id, ts} -> {id, Enum.map(ts, &aged(&1, id, older, args))} end)
+      |> Enum.map(fn {id, ts} ->
+        {id, Enum.map(ts, &aged(&1, id, older, args, earlier[path_hmacs[&1.id]]))}
+      end)
       |> then(&rewrite_each(user, vault, &1))
 
       continue(args, ids, batch_size)
@@ -369,11 +378,9 @@ defmodule Engram.Workers.RewriteNoteLinks do
          {:ok, target} <- build_target(user, vault, kind, target_id, old_path) do
       ids = Rewriter.source_note_ids(user, vault, old_basename_hmac, cursor, batch_size)
 
-      linked =
-        Rewriter.linked_basenames(user, vault, ids, [old_basename_hmac], renamed_at(args))
-
-      older = Rewriter.older_links(linked)
-      rewrite_each(user, vault, Enum.map(ids, &{&1, aged(target, &1, older, args)}))
+      older = user |> Rewriter.linked_basenames(vault, ids, [old_basename_hmac]) |> Rewriter.older_links()
+      since = earlier_renames(args, [old_path_hmac_b64])[old_path_hmac_b64]
+      rewrite_each(user, vault, Enum.map(ids, &{&1, aged(target, &1, older, args, since)}))
       continue(args, ids, batch_size)
     end
   end
@@ -587,16 +594,70 @@ defmodule Engram.Workers.RewriteNoteLinks do
 
   defp args_old_path(_user, _args), do: {:discard, :old_path_unrecoverable}
 
-  # The target as `source_id` may take it: only its links older than the rename.
-  defp aged(target, source_id, older, args) do
-    if renamed_at(args),
-      do:
-        Map.put(
-          target,
-          :older_links,
-          Map.get(older, {source_id, target.old_basename_hmac}, %{})
-        ),
-      else: target
+  # The target as `source_id` may take it: only its links first written before
+  # this rename, and not before an earlier one of the same path that waits.
+  defp aged(target, source_id, older, args, since) do
+    case renamed_at(args) do
+      nil ->
+        target
+
+      until ->
+        counts =
+          older
+          |> Map.get({source_id, target.old_basename_hmac}, %{})
+          |> Map.new(fn {spelling, times} ->
+            {spelling, Enum.count(times, &written_in?(&1, since, until))}
+          end)
+
+        Map.merge(target, %{older_links: counts, source_note_id: source_id})
+    end
+  end
+
+  defp written_in?(at, since, until),
+    do:
+      DateTime.compare(at, until) == :lt and
+        (is_nil(since) or DateTime.compare(at, since) != :lt)
+
+  # `%{old_path_hmac => renamed_at}` of the newest rename of each path that is
+  # older than this job's and still waiting (a chain, its successor or its
+  # sweep). One read for the page, over the vault's pending rewrite jobs.
+  defp earlier_renames(%{"vault_id" => vault_id} = args, path_hmacs) do
+    case renamed_at(args) do
+      nil ->
+        %{}
+
+      until ->
+        from(j in Oban.Job,
+          cross_lateral_join:
+            e in fragment(
+              "jsonb_array_elements(COALESCE(? -> 'targets', jsonb_build_array(?)))",
+              j.args,
+              j.args
+            ),
+          on: true,
+          where: j.queue == "link_rewrite",
+          where: j.worker == "Engram.Workers.RewriteNoteLinks",
+          where: j.state in ["available", "scheduled", "executing", "retryable"],
+          where: fragment("? ->> 'vault_id' = ?", j.args, ^vault_id),
+          where:
+            fragment(
+              "? ->> 'old_path_hmac' = ANY(?)",
+              e.value,
+              type(^path_hmacs, {:array, :string})
+            ),
+          select:
+            {fragment("? ->> 'old_path_hmac'", e.value), fragment("? ->> 'renamed_at'", j.args),
+             j.inserted_at}
+        )
+        |> Repo.all()
+        |> Enum.reduce(%{}, fn {hmac, iso, inserted_at}, acc ->
+          at = renamed_at(%{"renamed_at" => iso}) || inserted_at
+
+          if DateTime.compare(at, until) == :lt,
+            do: Map.update(acc, hmac, at, &Enum.max([&1, at], DateTime)),
+            else: acc
+        end)
+    end
   end
 
   # `{source_id, target_or_targets}` pairs: each linking note is written once.
