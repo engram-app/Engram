@@ -788,6 +788,18 @@ config :engram, :client_logs_persist_all, false
 # two vaults at once shares the one budget.
 config :engram, :folder_create_rate_limit, limit: 120, period_ms: 60_000
 
+# Folder-create calls in flight at once (Engram.Folders.CreateGate, #2161),
+# PER NODE. Creates of one vault serialize on its change_seq row, so more in
+# flight only hold more connections; `limit` is half a web node's pool of 10.
+# A caller waits up to `acquire_timeout` ms, then gets the budget's 429.
+config :engram, :folder_create_gate,
+  limit: 5,
+  per_user: 2,
+  acquire_timeout: 2_500,
+  max_waiting: 64,
+  max_waiting_per_user: 32,
+  retry_after_ms: 1_000
+
 # GET /api/billing/checkout-transactions/:id makes one live Paddle call per
 # request, against the API quota the webhook follow-ups and reconciliation
 # share. The SPA calls it once per "Try again". Keyed per user.
