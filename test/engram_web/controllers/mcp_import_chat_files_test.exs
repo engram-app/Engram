@@ -126,14 +126,18 @@ defmodule EngramWeb.McpImportChatFilesTest do
     CHECK (worker <> 'Engram.Workers.ImportRemoteAttachments') NOT VALID
     """)
 
-    capture_log(fn ->
-      body =
-        conn
-        |> call_tool("import_chat_files", %{"folder" => "Inbox", "files" => files(1)})
-        |> json_response(200)
+    log =
+      capture_log(fn ->
+        body =
+          conn
+          |> call_tool("import_chat_files", %{"folder" => "Inbox", "files" => files(1)})
+          |> json_response(200)
 
-      assert body["result"]["isError"]
-    end)
+        assert body["result"]["isError"]
+      end)
+
+    # The insert itself failed, not an earlier refusal.
+    assert log =~ "mcp tool dispatch trapped"
 
     assert Repo.all(UploadLink, skip_tenant_check: true) == []
   end

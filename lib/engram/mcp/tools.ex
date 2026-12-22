@@ -48,15 +48,9 @@ defmodule Engram.MCP.Tools do
         "vault. Call list_vaults if a name does not resolve."
   }
 
-  # How long a delete stays undoable, from the plan catalog (#609). Static
-  # because tools/list is not per user; each delete's result carries the
-  # caller's own `restorable_until`.
-  @trash_window "restorable with restore_deleted for " <>
-                  "#{Engram.Billing.LimitKeys.default_for(:trash_retention_days, :free)} days on " <>
-                  "Free and " <>
-                  "#{Engram.Billing.LimitKeys.default_for(:trash_retention_days, :pro)} on paid " <>
-                  "plans, following your plan at the time (a downgrade shortens it; the result " <>
-                  "says until when)."
+  # The window depends on the plan (#609), and tools/list is not per user:
+  # each delete's result carries the caller's own `restorable_until`.
+  @trash_window "restorable with restore_deleted for a limited time (the result says until when)."
 
   @undo_properties %{
     "delete_op_id" => %{

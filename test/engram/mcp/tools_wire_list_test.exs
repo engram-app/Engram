@@ -62,6 +62,14 @@ defmodule Engram.MCP.ToolsWireListTest do
     refute "import_chat_files" in Enum.map(snapshot, & &1["name"])
   end
 
+  test "no tool description compares plans or pitches an upgrade" do
+    # The Anthropic and OpenAI directories bar tools that promote a product.
+    for t <- Tools.wire_list(fn _name -> true end) do
+      refute t["description"] =~ ~r/\b(paid plans?|on free|starter|upgrade your|billing)\b/i,
+             t["name"]
+    end
+  end
+
   test "every ChatGPT file param declares the file object ChatGPT requires" do
     # ChatGPT's tool scan rejects a missing or renamed property.
     tools = Enum.filter(Tools.wire_list(fn _name -> true end), &(&1["_meta"] != nil))
