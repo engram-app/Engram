@@ -704,7 +704,7 @@ class CdpClient:
         proves a device received an announcement it then chose to ignore, which
         nothing on disk can show. Full paths stay in the renderer; the plugin's
         own log lines carry only per-session labels. Re-arm after a plugin
-        reload, which builds a new engine.
+        reload, which builds a new engine. Pair with `disarm_change_spy`.
         """
         await self.evaluate(
             f"(() => {{ const e = {ENGINE_PATH};"
@@ -719,6 +719,15 @@ class CdpClient:
             "  };"
             " }"
             " return true; })()"
+        )
+
+    async def disarm_change_spy(self) -> None:
+        """Take the wrappers of `arm_change_spy` off the engine and drop the
+        recording. Safe when it was never armed."""
+        await self.evaluate(
+            f"(() => {{ const e = {ENGINE_PATH};"
+            " delete e.handleStreamEvent; delete e.applySyncChange;"
+            " window.__e2eChanges = null; return true; })()"
         )
 
     async def wait_for_change(

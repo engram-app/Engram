@@ -15,12 +15,13 @@ database, so they need no staging. Deletes go through the normal REST route.
 import asyncio
 import json
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
 from helpers.backend_rpc import backend_rpc, vault_user_expr
-from helpers.cdp import PLUGIN_PATH
+from helpers.cdp import ENGINE_PATH, PLUGIN_PATH
 from helpers.latency import DELIVERY_TIMEOUT
 from helpers.sql import psql_one
 from helpers.vault import (
@@ -32,6 +33,16 @@ from helpers.vault import (
 
 ROOT = "E2E/NoteGuard112"
 KINDS = ["md", "canvas"]
+
+
+@pytest.fixture(autouse=True)
+async def _spies_off(cdp_a, cdp_b):
+    """The devices outlive this file, so the spies come off even when a test
+    fails halfway."""
+    yield
+    for cdp in (cdp_a, cdp_b):
+        await cdp.disarm_vault_spy()
+        await cdp.disarm_change_spy()
 
 
 def _body(kind: str, text: str) -> str:
@@ -286,6 +297,13 @@ async def test_leftover_attachment_record_survives_restart(
     The second note is the control: same server state, but its record proves
     the server once held it as a note, so the pass must trash it. That shows
     the pass really ran over both.
+
+    `lastSync` is staged too. The socket-era plugin never advances it, so it is
+    empty on a fresh test device and every startup sweep then re-uploads every
+    file. On 1.45.1 that upload raced the pass: the note was back on the server
+    in time, or was trashed and downloaded again, and the test saw no loss. A
+    device upgraded from an older plugin has a `lastSync`, and its sweep skips
+    a recorded note that did not change since, so the pass trashed the only copy.
     """
     folder = f"{ROOT}/restart-{kind}"
     path = f"{folder}/Guarded.{kind}"
@@ -295,32 +313,39 @@ async def test_leftover_attachment_record_survives_restart(
     _wait_for_body(vault_b, control, kind, _body(kind, "control"))
     await cdp_b.trigger_full_sync()
     await cdp_b.persist_plugin_data()
+    last_sync = await cdp_b.get_last_sync()
 
     obsidian_b.stop(keep_config=True)
     try:
         for doomed in (path, control):
             _delete_note_without_a_trace(api_sync, doomed)
+            # Else A's old copy would pass for the upload checked at the end.
+            wait_for_file_gone(vault_a, doomed)
 
         def as_old_plugin_left_it(data):
             rows = data["syncState"]
             assert path in rows and control in rows, f"no sync rows: {sorted(rows)}"
             rows[path] = {"hash": 7, "serverHash": "left-by-an-attachment-row"}
             rows[control]["serverNote"] = True
+            data["lastSync"] = datetime.now(UTC).isoformat()
 
         obsidian_b.mutate_data_json(as_old_plugin_left_it)
     finally:
         await obsidian_b.async_start(restart=True)
 
-    await cdp_b.wait_for_stream_connected()
-    await cdp_b.trigger_full_sync()
-    wait_for_file_gone(vault_b, control)
-    assert (vault_b / path).exists(), "B trashed the note after the restart"
-
-    # The kept note is uploaded by a sweep after the pass that kept it.
-    deadline = time.monotonic() + DELIVERY_TIMEOUT
-    while api_sync.get_note(path) is None and time.monotonic() < deadline:
+    try:
+        await cdp_b.wait_for_stream_connected()
         await cdp_b.trigger_full_sync()
-        await asyncio.sleep(1)
-    _wait_for_server_body(api_sync, path, kind, want)
-    _wait_for_body(vault_b, path, kind, want)
-    _wait_for_body(vault_a, path, kind, want)
+        wait_for_file_gone(vault_b, control)
+        assert (vault_b / path).exists(), "B trashed the note after the restart"
+
+        # The kept note is uploaded by a sweep after the pass that kept it.
+        deadline = time.monotonic() + DELIVERY_TIMEOUT
+        while api_sync.get_note(path) is None and time.monotonic() < deadline:
+            await cdp_b.trigger_full_sync()
+            await asyncio.sleep(1)
+        _wait_for_server_body(api_sync, path, kind, want)
+        _wait_for_body(vault_b, path, kind, want)
+        _wait_for_body(vault_a, path, kind, want)
+    finally:
+        await cdp_b.evaluate(f"{ENGINE_PATH}.setLastSync({json.dumps(last_sync or '')})")

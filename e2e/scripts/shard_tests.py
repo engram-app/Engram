@@ -17,9 +17,9 @@ DEFAULT_SECONDS = 4
 # Measured on run 156822423931 / 156822423977 (2026-12-21). Rough is fine.
 SECONDS = {
     "test_108_uncascaded_folder_moves.py": 159,
-    "test_112_attachment_row_at_note_path.py": 90,  # estimate
     "test_107_plugin_folder_ops.py": 61,
     "test_77_bulk_first_sync.py": 31,
+    "test_112_attachment_row_at_note_path.py": 30,  # run 51016221416
     "test_110_outside_vault_files.py": 25,
     "test_88_rename_link_rewrite.py": 16,
     "test_82_resumed_device_stale_idmap.py": 14,
