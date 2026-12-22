@@ -724,7 +724,7 @@ defmodule Engram.Folders do
        %{
          notes: length(n.restored),
          # Markers stopped, a revived folder is its row, not a marker.
-         folders: folders + Enum.count(explicit, &(&1.name not in notes.folders)),
+         folders: folders + length(explicit),
          attachments: length(a.restored),
          skipped: notes.skipped ++ atts.skipped ++ n.skipped ++ a.skipped
        }}
