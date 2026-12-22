@@ -1,6 +1,6 @@
 import { defaultKeymap } from "@codemirror/commands";
 import { yaml } from "@codemirror/lang-yaml";
-import { EditorState } from "@codemirror/state";
+import { Annotation, EditorState } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
 import { useEffect, useRef, useState } from "react";
 import type * as Y from "yjs";
@@ -13,28 +13,32 @@ import {
 } from "../../crdt/frontmatter-doc";
 import { type FrontmatterEmit, frontmatterEmitter } from "../../lib/engram-core";
 
+/** Marks a re-seed from the doc: shown, never committed back. */
+const Reseed = Annotation.define<boolean>();
+
+const asBlock = (text: string) => (text === "" || text.endsWith("\n") ? text : `${text}\n`);
+
 export const COMMIT_DEBOUNCE_MS = 400;
 
 /**
  * Parse `text` as a frontmatter block and apply it to the doc's frontmatter
  * Y.Map. Returns "invalid" and leaves the Y.Map untouched on a parse
  * failure — last-valid state stays authoritative until the user fixes the
- * YAML.
+ * YAML. `base` is the text the edit started from: only what differs from it
+ * is written (`applyParsedFrontmatter`).
  */
-export function commitYaml(doc: Y.Doc, text: string): "ok" | "invalid" {
-	const block = text.endsWith("\n") ? text : `${text}\n`;
-	const parsed = parseFrontmatter(block);
+export function commitYaml(doc: Y.Doc, text: string, base?: string): "ok" | "invalid" {
+	const parsed = parseFrontmatter(asBlock(text));
 	if (parsed === null) {
 		return "invalid";
 	}
-	applyParsedFrontmatter(doc, parsed);
+	applyParsedFrontmatter(doc, parsed, base === undefined ? null : parseFrontmatter(asBlock(base)));
 	return "ok";
 }
 
 export function RawFrontmatterEditor({ doc }: { doc: Y.Doc }) {
 	const { t } = useT();
 	const hostRef = useRef<HTMLDivElement>(null);
-	const viewRef = useRef<EditorView | null>(null);
 	const [invalid, setInvalid] = useState(false);
 	// The writer is engram_core.wasm: it loads once per page, and may be refused
 	// (no WebAssembly, e.g. iOS Lockdown Mode).
@@ -58,46 +62,57 @@ export function RawFrontmatterEditor({ doc }: { doc: Y.Doc }) {
 			return;
 		}
 
+		const render = () => emitFrontmatterText(doc, emit);
+		// The text the doc and this editor last agreed on.
+		let base = render();
+		const commit = (text: string) => {
+			const result = commitYaml(doc, text, base);
+			timer.current = null;
+			setInvalid(result === "invalid");
+			if (result === "ok") {
+				base = text;
+				refresh();
+			}
+		};
 		const view = new EditorView({
 			state: EditorState.create({
-				doc: emitFrontmatterText(doc, emit),
+				doc: base,
 				extensions: [
 					yaml(),
 					keymap.of(defaultKeymap),
 					EditorView.updateListener.of((update) => {
-						if (!update.docChanged) {
+						if (!update.docChanged || update.transactions.some((tr) => tr.annotation(Reseed))) {
 							return;
 						}
 						if (timer.current) {
 							clearTimeout(timer.current);
 						}
 						const text = update.state.doc.toString();
-						timer.current = setTimeout(() => {
-							setInvalid(commitYaml(doc, text) === "invalid");
-						}, COMMIT_DEBOUNCE_MS);
+						timer.current = setTimeout(() => commit(text), COMMIT_DEBOUNCE_MS);
 					}),
 				],
 			}),
 			parent,
 		});
-		viewRef.current = view;
 
 		// Re-seed from the maps on remote changes, but only while the editor is
-		// unfocused — otherwise a remote pill edit yanks the caret mid-type.
-		// Local edits always win over a re-seed.
+		// unfocused with nothing left to commit: otherwise a remote pill edit
+		// yanks the caret mid-type. `commit` re-seeds once it has merged.
 		const { values, order } = frontmatterMaps(doc);
-		const refresh = () => {
-			const { current } = viewRef;
-			if (!current || current.hasFocus) {
+		function refresh() {
+			if (view.hasFocus || timer.current) {
 				return;
 			}
-			const next = emitFrontmatterText(doc, emit);
-			if (next !== current.state.doc.toString()) {
-				current.dispatch({
-					changes: { from: 0, to: current.state.doc.length, insert: next },
+			const next = render();
+			if (next !== view.state.doc.toString()) {
+				base = next;
+				setInvalid(false);
+				view.dispatch({
+					changes: { from: 0, to: view.state.doc.length, insert: next },
+					annotations: Reseed.of(true),
 				});
 			}
-		};
+		}
 		values.observeDeep(refresh);
 		order.observe(refresh);
 
@@ -106,9 +121,9 @@ export function RawFrontmatterEditor({ doc }: { doc: Y.Doc }) {
 			order.unobserve(refresh);
 			if (timer.current) {
 				clearTimeout(timer.current);
+				timer.current = null;
 			}
 			view.destroy();
-			viewRef.current = null;
 		};
 	}, [doc, emit]);
 

@@ -2,14 +2,20 @@ import { EditorView } from "@codemirror/view";
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import * as Y from "yjs";
-import { readRows } from "../../crdt/frontmatter-doc";
-import { frontmatterEmitter, setSegmentCoreBytes } from "../../lib/engram-core";
-import { wasmBytes } from "../../lib/engram-core-wasm.test-support";
+import { parseFrontmatter } from "../../crdt/frontmatter-codec";
+import { emitFrontmatterText, frontmatterMaps, rawMap, readRows } from "../../crdt/frontmatter-doc";
+import {
+	type FrontmatterEmit,
+	frontmatterEmitter,
+	setSegmentCoreBytes,
+} from "../../lib/engram-core";
+import { coreFixture, wasmBytes } from "../../lib/engram-core-wasm.test-support";
 import { commitYaml, RawFrontmatterEditor } from "./raw-frontmatter-editor";
 
+let emit: FrontmatterEmit;
 beforeAll(async () => {
 	setSegmentCoreBytes(wasmBytes());
-	await frontmatterEmitter();
+	emit = await frontmatterEmitter();
 });
 
 /** Mounts and lets the (already loaded) emitter reach the editor. */
@@ -56,7 +62,113 @@ describe("commitYaml", () => {
 	});
 });
 
+/** A doc holding these properties, as the server stores them. */
+function docOf(order: string[], values: Record<string, string>, raws: Record<string, string> = {}) {
+	const doc = new Y.Doc();
+	const maps = frontmatterMaps(doc);
+	maps.order.insert(0, order);
+	for (const [k, v] of Object.entries(values)) {
+		maps.values.set(k, v);
+	}
+	for (const [k, v] of Object.entries(raws)) {
+		rawMap(doc).set(k, v);
+	}
+	return doc;
+}
+
+describe("editing one property leaves the others alone", () => {
+	interface Case {
+		name: string;
+		order: string[];
+		values: Record<string, string>;
+		raws?: Record<string, string>;
+	}
+	test.each([
+		...coreFixture<Case[]>("frontmatter_canonical.json"),
+		{
+			name: "text a YAML reader takes for a number",
+			order: ["a", "b", ".5"],
+			values: { a: '".5"', b: '["5."]', ".5": "1" },
+		},
+	])("$name", ({ order, values, raws }) => {
+		const doc = docOf(order, values, raws);
+		const before = emitFrontmatterText(doc, emit);
+		const stored = frontmatterMaps(doc).values.toJSON();
+		// A degraded span can be no YAML at all: the edit is refused whole.
+		const readable = parseFrontmatter(before) !== null;
+		expect(commitYaml(doc, `${before}zz_new: 1\n`, before)).toBe(readable ? "ok" : "invalid");
+		if (!readable) {
+			expect(emitFrontmatterText(doc, emit)).toBe(before);
+			return;
+		}
+		expect(frontmatterMaps(doc).values.toJSON()).toEqual({ ...stored, zz_new: "1" });
+		const after = emitFrontmatterText(doc, emit);
+		expect(after.replace("zz_new: 1\n", "")).toBe(before);
+	});
+
+	test("text that did not change writes nothing", () => {
+		const doc = docOf(["yes", "n", "yes"], { yes: "1", n: '{"b": 1.0E2}' });
+		const text = emitFrontmatterText(doc, emit);
+		let updates = 0;
+		doc.on("update", () => {
+			updates += 1;
+		});
+		expect(commitYaml(doc, text, text)).toBe("ok");
+		expect(updates).toBe(0);
+	});
+
+	test("a property another client changed, added or removed meanwhile stays so", () => {
+		const doc = docOf(["a", "b", "c"], { a: "1", b: "1", c: "1" });
+		const base = emitFrontmatterText(doc, emit);
+		const { values, order } = frontmatterMaps(doc);
+		values.set("b", "2");
+		values.set("d", "4");
+		order.push(["d"]);
+		values.delete("c");
+		order.delete(2, 1);
+		expect(commitYaml(doc, "a: 9\nb: 1\nc: 1\ne: 5\n", base)).toBe("ok");
+		expect(emitFrontmatterText(doc, emit)).toBe("a: 9\nb: 2\ne: 5\nd: 4\n");
+	});
+
+	test("a removed property goes, a rewritten degraded one takes the edit", () => {
+		const doc = docOf(["a", "bad"], { a: "1" }, { bad: "bad: .nan" });
+		const base = emitFrontmatterText(doc, emit);
+		expect(commitYaml(doc, "bad: 3\n", base)).toBe("ok");
+		expect(emitFrontmatterText(doc, emit)).toBe("bad: 3\n");
+	});
+});
+
 describe("RawFrontmatterEditor", () => {
+	test("a remote change is shown and never written back", async () => {
+		vi.useFakeTimers();
+		const doc = docOf(["yes", "v"], { yes: "1", v: "1.0" });
+		const { container } = await mount(doc);
+		doc.transact(() => frontmatterMaps(doc).values.set("yes", "2"));
+		expect(container.querySelector(".cm-content")?.textContent).toContain("'yes': 2");
+		let updates = 0;
+		doc.on("update", () => {
+			updates += 1;
+		});
+		act(() => {
+			vi.advanceTimersByTime(1000);
+		});
+		expect(updates).toBe(0);
+	});
+
+	test("a remote change during a pending edit is merged, not reverted", async () => {
+		vi.useFakeTimers();
+		const doc = docOf(["a", "b"], { a: "1", b: "1" });
+		const { container } = await mount(doc);
+		const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement);
+		view!.dispatch({ changes: { from: 0, to: 4, insert: "a: 9" } });
+		frontmatterMaps(doc).values.set("b", "2");
+		act(() => {
+			vi.advanceTimersByTime(400);
+		});
+		expect(emitFrontmatterText(doc, emit)).toBe("a: 9\nb: 2\n");
+		expect(view!.state.doc.toString()).toBe("a: 9\nb: 2\n");
+	});
+
 	test("seeds the CodeMirror editor from the Y.Map on mount", async () => {
 		const doc = new Y.Doc();
 		doc.transact(() => {
@@ -115,6 +227,18 @@ describe("RawFrontmatterEditor", () => {
 		const { container, findByText } = render(<RawFrontmatterEditor doc={new Y.Doc()} />);
 		expect(await findByText("Something went wrong")).toBeTruthy();
 		expect(container.querySelector(".cm-editor")).toBeNull();
+		setSegmentCoreBytes(wasmBytes());
+	});
+
+	test("a dropped wasm request is retried on the next open", async () => {
+		setSegmentCoreBytes();
+		const fetched = vi
+			.spyOn(globalThis, "fetch")
+			.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+			.mockImplementation(async () => new Response(wasmBytes()));
+		await expect(frontmatterEmitter()).rejects.toThrow("unavailable");
+		await expect(frontmatterEmitter()).resolves.toBeTypeOf("function");
+		fetched.mockRestore();
 		setSegmentCoreBytes(wasmBytes());
 	});
 });

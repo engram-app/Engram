@@ -6,7 +6,7 @@
 // of the Rust fence rule (native/engram_core/src/frontmatter.rs); the fixture
 // table native/engram_core/fixtures/frontmatter_fence.json pins both. (The
 // plugin's copy still opens only on LF: a follow-up there.)
-import { parse as yamlParse } from "yaml";
+import { isMap, isNode, isScalar, parseDocument } from "yaml";
 import type { FrontmatterEmit } from "../lib/engram-core";
 
 const FENCE = "---";
@@ -18,29 +18,48 @@ function sortDeep(v: unknown): unknown {
 		return v.map(sortDeep);
 	}
 	if (v !== null && typeof v === "object") {
-		const rec: Record<string, unknown> = Object.fromEntries(Object.entries(v));
-		const out: Record<string, unknown> = {};
-		for (const k of Object.keys(rec).sort()) {
-			out[k] = sortDeep(rec[k]);
-		}
-		return out;
+		const entries = Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1));
+		return Object.fromEntries(entries.map(([k, x]) => [k, sortDeep(x)]));
 	}
 	return v;
 }
 
-function topLevelKeyOrder(block: string, map: Record<string, unknown>): string[] {
-	const order: string[] = [];
-	for (const line of block.split("\n")) {
-		const m = line.match(/^(?<key>[^\s:][^:]*):/);
-		if (!m) {
-			continue;
-		}
-		const { key } = m.groups ?? {};
-		if (key !== undefined && Object.hasOwn(map, key) && !order.includes(key)) {
-			order.push(key);
-		}
+/** A float's JSON, still a float to the emitter: `1.0` never becomes `1`. */
+function floatJson(n: number): string {
+	if (!Number.isFinite(n)) {
+		return "null";
 	}
-	return order;
+	const text = Object.is(n, -0) ? "-0" : String(n);
+	return /[.e]/.test(text) ? text : `${text}.0`;
+}
+
+/** JSON for a value `parseDocument` read with `intAsBigInt`: an integer is a
+ *  bigint (every digit kept), so any `number` here is a float. */
+function toJson(v: unknown): string {
+	if (typeof v === "bigint") {
+		return v.toString();
+	}
+	if (typeof v === "number") {
+		return floatJson(v);
+	}
+	if (Array.isArray(v)) {
+		return `[${v.map(toJson).join(",")}]`;
+	}
+	if (v !== null && typeof v === "object") {
+		return `{${Object.entries(v)
+			.map(([k, x]) => `${JSON.stringify(k)}:${toJson(x)}`)
+			.join(",")}}`;
+	}
+	return JSON.stringify(v ?? null);
+}
+
+/** A top-level key as text. A number, date or boolean key keeps its source
+ *  spelling (`1.0` is not renamed to `1`); null for a key that is no scalar. */
+function keyText(key: unknown): string | null {
+	if (!isScalar(key)) {
+		return null;
+	}
+	return typeof key.value === "string" ? key.value : (key.source ?? null);
 }
 
 // Length of an opening fence (`---` then LF or CRLF) at the start of `s`, else 0.
@@ -79,32 +98,40 @@ export function splitFrontmatter(raw: string): { fmBlock: string | null; body: s
 	return { fmBlock: null, body: raw };
 }
 
-export function canonicalJson(value: unknown): string {
-	return JSON.stringify(sortDeep(value));
+export interface ParsedFrontmatter {
+	order: string[];
+	values: Record<string, string>;
 }
 
-export function parseFrontmatter(
-	fmBlock: string,
-): { order: string[]; values: Record<string, string> } | null {
+/** The block's keys in source order, read off the YAML document itself, so a
+ *  quoted key or one holding a colon keeps its place (a line regex skipped
+ *  them, and a key missing from the order is never written). Null when the
+ *  block is not a map with scalar keys. */
+export function parseFrontmatter(fmBlock: string): ParsedFrontmatter | null {
 	if (fmBlock === "") {
 		return { order: [], values: {} };
 	}
-	let doc: unknown;
+	const doc = parseDocument(fmBlock, { intAsBigInt: true });
+	if (doc.errors.length > 0 || !isMap(doc.contents)) {
+		return null;
+	}
+	const entries: [string, string][] = [];
 	try {
-		doc = yamlParse(fmBlock);
+		for (const { key, value } of doc.contents.items) {
+			const name = keyText(key);
+			if (name === null) {
+				return null;
+			}
+			entries.push([name, toJson(sortDeep(isNode(value) ? value.toJS(doc) : value))]);
+		}
 	} catch {
+		// An alias with no anchor, or one that expands without bound.
 		return null;
 	}
-	if (!doc || typeof doc !== "object" || Array.isArray(doc)) {
-		return null;
-	}
-	const map: Record<string, unknown> = Object.fromEntries(Object.entries(doc));
-	const order = topLevelKeyOrder(fmBlock, map);
-	const values: Record<string, string> = {};
-	for (const k of Object.keys(map)) {
-		values[k] = canonicalJson(map[k]);
-	}
-	return { order, values };
+	const values = Object.fromEntries(entries);
+	const order = entries.map(([name]) => name);
+	// `1` and `"1"` are two YAML keys but one property name.
+	return Object.keys(values).length === order.length ? { order, values } : null;
 }
 
 export function projectNote(

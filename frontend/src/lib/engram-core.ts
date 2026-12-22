@@ -314,7 +314,13 @@ class SegmentCoreUnavailable extends Error {
 
 /** The module, loaded once per page. Rejects with SegmentCoreUnavailable. */
 function loadCore(): Promise<Core> {
-	loading ??= fetchModule().then(instantiate);
+	loading ??= fetchModule()
+		.catch((e: unknown) => {
+			// A dropped request is not a refusal: the next caller fetches again.
+			loading = undefined;
+			throw e;
+		})
+		.then(instantiate);
 	return loading.catch(() => {
 		throw new SegmentCoreUnavailable();
 	});

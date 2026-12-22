@@ -23,6 +23,9 @@ Repeated top-level keys keep the FIRST value and position: YamlElixir (yamerl) d
 ## Cost of a format-only change
 A pass over a note whose text changed only in frontmatter format sends nothing to Voyage: body chunk fingerprints exclude byte offsets, and the raw frontmatter chunk is keyword-only (BM25, computed locally). The properties-only dense chunk reads parsed values, so it is unchanged too. Pinned by "a frontmatter format-only change" in `test/engram/indexing_chunk_reuse_test.exs`.
 
+## Reading the block back in the web app
+The raw editor parses the text it was shown, and a YAML reader does not always get the stored value back: the text `.5` is written plain and reads as a number, and a plain JS number would lose the digits of a long integer or turn `1.0` into `1` (hence `intAsBigInt`). So `applyParsedFrontmatter` compares against the text the edit started from and writes only the keys that differ. Key order comes from the YAML document, never from a `^key:` line regex, which skips the quoted keys this serializer writes.
+
 ## Not yet
 - The plugin still renders with the `yaml` npm package until it switches to the WASM build (#3036 PR B).
 - Stored `content_ct` written under older rules (keys written twice in August 2026, verbatim flow lists) is rewritten by the off-peak normalization pass, #3065, gated on the plugin release.
