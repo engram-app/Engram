@@ -98,9 +98,15 @@ defmodule Engram.Notes.FrontmatterNoKeyLostTest do
           "a: 1.5\n...\nb: 2\n",
           # A missing space: yamerl joins the lines into one key.
           "date:2024\nb: 1\n",
+          "date:2024\n\nb: 1\n",
+          "date:2024\r\n\r\nb: 1\r\n",
+          "a:\n  date:2024\n  b: 1\n",
+          "a:\n  - date:2024\n\n    b: 1\n",
           # yamerl reads this alias as the list's first item.
           "a: &x [p, q]\nb: *x\n",
-          "a: &x {p: 1}\nb: *x\n"
+          "a: &x {p: 1}\nb: *x\n",
+          "a: &x[p, q]\nb: *x\n",
+          "{\"a\":&x [p, q], b: *x}\n"
         ] do
       doc = ingested(note(block))
       assert CrdtBridge.frontmatter_of(doc) == {[], %{}}
@@ -110,8 +116,13 @@ defmodule Engram.Notes.FrontmatterNoKeyLostTest do
 
   test "a key joined from two lines is invalid YAML, its value never reported" do
     assert Frontmatter.parse("date:2024\nb: 1\n") == :error
+    assert Frontmatter.parse("date:2024\n\nb: 1\n") == :error
+    assert Frontmatter.parse("a:\n  date:2024\n  b: 1\n") == :error
     # The same shapes spelled as YAML allows are read.
     assert {:ok, ["a b", "c d"], _, _} = Frontmatter.parse("a b : 1\n'c d' : 2\n")
+
+    assert {:ok, ["a"], %{"a" => ~s({"b c":1,"d":[{"e f":2}]})}, _} =
+             Frontmatter.parse("a:\n  b c: 1\n  d:\n    - e f: 2\n")
   end
 
   test "an alias of a block collection or a scalar is read, and a lone & or * is text" do

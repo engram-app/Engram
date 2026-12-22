@@ -100,13 +100,14 @@ defmodule Engram.Notes.Frontmatter do
   end
 
   # yamerl reads an alias of a flow collection (`a: &x [p, q]`, `b: *x`) as
-  # the collection's first item, so `b` would be saved as `p`.
+  # the collection's first item, so `b` would be saved as `p`. An anchor never
+  # starts inside a word: trying each `&` of a 32 KB run of them took 2 s.
   defp flow_alias?(block) do
     names = fn regex -> regex |> Regex.scan(block, capture: :all_but_first) |> MapSet.new() end
 
     String.contains?(block, "&") and String.contains?(block, "*") and
       not MapSet.disjoint?(
-        names.(~r/&([^\s,\[\]{}]+)\s+(?:!\S*\s+)?[\[{]/),
+        names.(~r/(?<![^\s,\[\]{}:])&([^\s,\[\]{}]++)\s*+(?:!\S*+\s++)?[\[{]/),
         names.(~r/\*([^\s,\[\]{}]+)/)
       )
   end
@@ -130,7 +131,7 @@ defmodule Engram.Notes.Frontmatter do
 
     # Not one odd key: its name would hold a value, and names are stored in
     # the plaintext `parse_reason`.
-    if Enum.any?(pairs, fn {key, _} -> joined_lines?(key, lines) end),
+    if joined_key?(pairs, lines),
       do: :error,
       else: read_keys(pairs, lines)
   end
@@ -185,14 +186,30 @@ defmodule Engram.Notes.Frontmatter do
     |> Enum.join()
   end
 
-  # yamerl reads `date:2024` above `b: 1` as ONE key, `date:2024 b`, where
+  # Whether a key at any depth is two lines joined: a nested one is saved
+  # inside its property's value.
+  defp joined_key?(pairs, lines) when is_list(pairs) do
+    Enum.any?(pairs, fn {key, value} ->
+      joined_lines?(key, lines) or joined_key?(value, lines)
+    end)
+  end
+
+  defp joined_key?({:yamerl_map, _, _, _, pairs}, lines), do: joined_key?(pairs, lines)
+
+  defp joined_key?({:yamerl_seq, _, _, _, items, _count}, lines),
+    do: Enum.any?(items, &joined_key?(&1, lines))
+
+  defp joined_key?(_scalar, _lines), do: false
+
+  # yamerl reads `date:2024` above `b: 1` as ONE key, `date:2024 b` (a line
+  # break instead of the space when a blank line is between them), where
   # YAML (and the plugin and web parsers) see an error. Such a plain key is
   # not on its line as spelled; a quoted or `|` key may differ from its source.
   defp joined_lines?({:yamerl_str, _, _, at, text}, lines) do
     line = elem(lines, at[:line] - 1)
     from = at[:column] - 1
 
-    String.contains?(text, " ") and from < tuple_size(line) and
+    String.contains?(text, [" ", "\n"]) and from < tuple_size(line) and
       elem(line, from) not in ["\"", "'", "|", ">"] and
       text
       |> String.codepoints()
