@@ -664,12 +664,24 @@ defmodule Engram.Notes.CrdtCheckpoint do
          lineage = CrdtBridge.lineage(note),
          false <-
            CrdtBridge.server_clock(doc, lineage) > CrdtBridge.server_clock(row_doc, lineage),
-         {:ok, %Note{content: stored}} <- Crypto.decrypt_note_body_stored(note, user),
+         {:ok, %Note{content: stored}} <-
+           note |> with_stored_body() |> Crypto.decrypt_note_body_stored(user),
          :canvas_blank_with_body <- BodyDrift.classify(text, stored || "", :canvas) do
       {:skip, :board_only_in_body}
     else
       {:error, _} = err -> err
       _ -> :ok
+    end
+  end
+
+  # `row_fields/1` leaves the stored body out while history is not recording
+  # (the prod default), and a body that was never fetched reads as an empty
+  # one. Read here, with the nonce and key version that open it.
+  @stored_body [:content_ciphertext, :content_nonce, :dek_version]
+  defp with_stored_body(%Note{} = note) do
+    case NoteBody.get(note.id, @stored_body) do
+      %Note{} = row -> struct!(note, Map.take(row, @stored_body))
+      nil -> note
     end
   end
 

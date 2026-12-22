@@ -104,6 +104,13 @@ defmodule Engram.Notes.CanvasShapeTest do
     room
   end
 
+  # Prod's setting (`HISTORY_RECORDING` unset).
+  defp history_off! do
+    previous = Application.get_env(:engram, :history_recording)
+    Application.put_env(:engram, :history_recording, false)
+    on_exit(fn -> Application.put_env(:engram, :history_recording, previous) end)
+  end
+
   defp nodes(text), do: text |> Jason.decode!() |> Map.fetch!("nodes") |> Enum.map(& &1["id"])
 
   defp get!(user, vault, path) do
@@ -460,6 +467,18 @@ defmodule Engram.Notes.CanvasShapeTest do
       end
     end
 
+    # Prod records no history, and the checkpoint then does not fetch the
+    # stored body, so the guard must read it itself.
+    test "a joined room's checkpoint keeps it with history off", %{user: u, vault: v, id: id} do
+      history_off!()
+
+      for on? <- [true, false] do
+        ServiceConfig.put_override(:body_from_state, on?)
+        :ok = CrdtCheckpoint.checkpoint(u.id, v.id, id, room_doc(u, id))
+        assert stored_nodes(u, id) == ["n1", "n2"]
+      end
+    end
+
     test "the canvas repair sweep puts it in the doc", %{user: u, vault: v, id: id} do
       ServiceConfig.put_override(:canvas_shape_heal, true)
 
@@ -524,6 +543,23 @@ defmodule Engram.Notes.CanvasShapeTest do
 
       assert {:ok, text} = Revisions.decrypt_pending(rev, u)
       assert nodes(text) == nodes(before)
+    end
+
+    # The heal's copy does not depend on the history switch.
+    test "history off: still copied, then seeded", %{user: u, note: note} do
+      history_off!()
+
+      assert shown(open(u, note)) == ["n1", "n2"]
+
+      [rev] =
+        Repo.with_tenant!(u.id, fn ->
+          Repo.all(
+            from(r in Revision, where: r.note_id == ^note.id and not is_nil(r.pending_ciphertext))
+          )
+        end)
+
+      assert {:ok, text} = Revisions.decrypt_pending(rev, u)
+      assert nodes(text) == ["n1", "n2"]
     end
 
     test "no snapshot, no seed", %{user: u, note: note} do
