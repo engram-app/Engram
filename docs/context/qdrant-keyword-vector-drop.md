@@ -32,7 +32,10 @@ What stays the same:
   does not hold, so leaving those points out would rewrite them forever.
 - **Repair sweeps.** None of them looks at the stored vector. They compare
   Postgres stamps (`embed_hash`, `chunker_version`, `keyword_version`) and point
-  ids. A keyword refresh still runs, feeds kwsearch and stamps the note.
+  ids. A keyword refresh still runs and feeds kwsearch. It, like an index pass,
+  then stamps `keyword_version` NEGATIVE (`-4` = encoding 4, in kwsearch only,
+  `Engram.KeywordStore.SparseGap`). While the writes are stopped that counts as
+  current, so no sweep loops on it.
 - **Voyage.** Chunk fingerprints do not cover the keyword vector, so neither
   flip re-embeds anything.
 - **MMR, excerpts, counts.** They read the dense vector, Postgres text and
@@ -49,17 +52,20 @@ shadow compare stops too.
 1. Set the flag to `true`. KEEP `keyword_read` on `tantivy`: moving it to
    `sparse` now also resumes the writes, but searches would at once read the
    vectors that are missing or wrong.
-2. Refresh EVERY live note, "Undo after the drop" steps 3 and 4. Not just the
-   notes written since the stop: they cannot be told apart. A skipped write
-   still stamps `keyword_version` as current, on purpose, because the same
-   refresh keeps kwsearch right (a pause or a missing stamp would break its
-   re-key after a DEK rotation, or loop). A user whose DEK was rotated since the
-   stop is worse than missing: the whole vault's Qdrant keyword vectors are
-   under the retired key and match nothing.
-3. Only then move `keyword_read`.
+2. Wait. A negative stamp is now behind, so the notes whose write was skipped
+   are refreshed, and only those: edited or created since the stop, plus every
+   note of a user whose DEK was rotated since (their old vectors are under the
+   retired key and match nothing). $0 at Voyage. It starts by itself at the next
+   `ReconcileEmbeddings` run (every 3 hours, and at boot); `kick/0` there starts
+   it now. Pace: about 7,800 notes in 15 minutes with the disk gate open
+   (2026-10-30).
+3. Only when `Engram.DataMigrations.IndexVersions.run_pass()` answers `:done`
+   (read only; `:more` = notes left), move `keyword_read`. Still `:more` with no
+   `RefreshKeywordVectors` job left: `ReconcileEmbeddings.version_check()` runs
+   it again.
 
-So the quick way back ends with the stop, not with the drop: after it, count on
-the same 12 to 24 hours ($0 at Voyage).
+Rolling back to a release without this feature resumes the writes but does not
+start the refresh; it runs once a release with the feature is back.
 
 ## Step 2: drop the stored vectors
 
@@ -76,14 +82,18 @@ Stop at the first one that does not hold.
    `sum by (outcome, reason) (increase(engram_prom_ex_search_keyword_fallback_total{env="prod"}[24h]))`
    is empty or 0.
 2. **kwsearch is complete.** After the drop a chunk missing there is found by
-   no keyword search until it is repaired. The daily walk (about 01:50 UTC)
-   compares every user with Postgres; the last finished one must have repaired
-   nothing:
-   `sum(increase(engram_prom_ex_search_keyword_reconcile_repaired_total{env="prod"}[24h]))`
-   is 0. On 2026-12-22 it was 192 notes, the same every day; Engram#3157 is the
-   fix. A fix needs one walk to repair and a second to show 0, so a release on
-   Thu 12-24 proves this on Sat 12-26 at about 01:50 UTC, not on Friday. Going
-   earlier means accepting that those notes stay partly unfindable by keyword.
+   no keyword search until it is repaired. All three must hold, whatever the
+   date:
+   - Two finished walks in a row repaired 0 and skipped 0 notes.
+   - The second of them is a daily one (about 01:50 UTC, every user compared
+     with Postgres), not only the hourly repair of Engram#3157.
+   - The 24 hours before the drop had no failed kwsearch read (the query in 1).
+
+   Per walk: `keyword_reconcile_runs_total{outcome="done"}` went up while
+   `keyword_reconcile_repaired_total` and `keyword_reconcile_skipped_total` did
+   not (all `engram_prom_ex_search_...{env="prod"}`). A repair starts the count
+   again. On 2026-12-22 every daily walk still repaired the same 192 notes;
+   Engram#3157 is the fix and must be running first.
 3. **The writes are stopped.** `keyword_sparse_write` has been `false` for at
    least 10 minutes, so no job still holds a keyword vector. (A late write is
    refused with a 400 and retried, which can re-embed that note.) The drop asks
@@ -190,6 +200,9 @@ have been the keyword one: ordinary work, one merge at a time.
 
 ## Undo after the drop
 
+Not the same as undoing the stop: notes indexed BEFORE the stop lose their vector
+in the drop but keep a positive stamp, so nothing refreshes them by itself.
+
 1. Check that the `keyword_read` flag says `tantivy`: with it on `sparse`,
    searches read the empty vector as soon as it exists. Then create it again:
    `PUT /collections/engram_notes/vectors/keyword?wait=true` with
@@ -197,11 +210,11 @@ have been the keyword one: ordinary work, one merge at a time.
 2. Set `keyword_sparse_write: true` and wait until `sparse_written?/0` is true
    on every task (about 2 minutes).
 3. Clear `keyword_version` on every live note, per tenant, in batches (a prod
-   data step, own yes; no function does this yet, it has to be written and
-   tested on staging first), then
-   `ReconcileEmbeddings.request_version_check/2`. The paced sweep refreshes each
-   note (`RefreshKeywordVectors`). $0 at Voyage.
-4. Only when no note is left with a NULL stamp, move `keyword_read` to `sparse`.
+   data step, own yes). **No function does this yet**: it has to be written and
+   tested on staging first. Then `ReconcileEmbeddings.version_check()`. The paced
+   sweep refreshes each note (`RefreshKeywordVectors`). $0 at Voyage.
+4. Only when `IndexVersions.run_pass()` answers `:done`, move `keyword_read` to
+   `sparse`.
 
 Cost: no money. Time: estimated 12 to 24 hours for about 370,000 notes. Basis:
 the 2026-10-30 sweep did about 7,800 notes in 15 minutes with the disk gate
