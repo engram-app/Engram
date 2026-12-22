@@ -3932,6 +3932,7 @@ jobs:
           bash test/scripts/deploy_prod_floor_wiring_test.sh
           bash test/scripts/release_gate_verdict_test.sh
           bash test/scripts/marker_store_test.sh
+          bash test/scripts/mix_builder_test.sh
           # cron.yml's cargo audit needs a warm index or skips yanked crates.
           bash test/scripts/cargo_audit_index_test.sh
 
@@ -6416,6 +6417,39 @@ jobs:
         with:
           path: priv/plts
           key: ${{ steps.plt.outputs.cache-primary-key }}
+
+  # The mix-builder image for GitHub-hosted jobs, which have no layer cache
+  # (ci/mix-builder/setup.sh). Its own job, not warm-hosted-caches: that one
+  # compiles deps, and their build scripts must not hold a packages: write token.
+  publish-mix-builder:
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'schedule'
+    name: publish mix builder (${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86, arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish the builder image if missing
+        env:
+          HEX_MIRROR: https://repo.hex.pm
+          MIX_BUILDER_PUBLISH: "1"
+        run: |
+          IMG=$(bash ci/bin/mix-builder-image)
+          MIX_BUILDER_REPO=$(bash ci/bin/ghcr-image) bash ci/mix-builder/setup.sh "$IMG"
 
   # Submit the Hex SBOM to GitHub's dependency-submission API after merge.
   # GitHub's static mix.lock parser silently fails on this repo (verified

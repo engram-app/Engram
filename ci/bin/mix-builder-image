@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# ci/bin/mix-builder-image: prints the mix-builder's base image, pinned in
+# verify.yml's prebuild-mix, for jobs that cannot wait on that job's output.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+img="$(sed -n 's/^ *MIX_BUILDER_IMAGE: "\(.*\)"$/\1/p' "$root/.github/workflows/verify.yml" | head -1)"
+[ -n "$img" ] || { echo "::error::no MIX_BUILDER_IMAGE in verify.yml" >&2; exit 1; }
+echo "$img"
