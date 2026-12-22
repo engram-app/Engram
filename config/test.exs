@@ -340,6 +340,10 @@ config :engram, :reconcile_qdrant_gate, false
 # Post-flip Qdrant sweep retries without waiting in tests.
 config :engram, Engram.Crypto.UserDekRotation, qdrant_retry_ms: 0
 
+# DEK rotation is refused unless switched on (#3198). The suite tests it, so it
+# is on here; `Engram.Crypto.DekRotationGuardTest` switches it off.
+config :engram, :dek_rotation_enabled, true
+
 # Runtime config overrides (`Engram.ServiceConfig.Overrides`): off for the
 # suite, so a flag read never queries `service_overrides` from a process the
 # sandbox does not own and no test sees another's cached override. Its own

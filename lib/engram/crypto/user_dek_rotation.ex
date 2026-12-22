@@ -17,6 +17,11 @@ defmodule Engram.Crypto.UserDekRotation do
   The rotation lock prevents concurrent calls; a stale lock (> 10 min) is taken
   over automatically.
 
+  ## Refused unless switched on
+
+  `{:error, :rotation_disabled}`: refused before anything is read or written,
+  because `DEK_ROTATION_ENABLED` is not `true` (#3198).
+
   ## Refused while the user has drift copies
 
   `{:error, :drift_copies_held}`: version history is not rewrapped yet (#1713),
@@ -101,7 +106,8 @@ defmodule Engram.Crypto.UserDekRotation do
     # lock (a crashed rotation's) it would have taken over; then under it, for
     # a copy a save made in between. A locked user makes no more: the lock
     # waits for a save in flight (`DriftedBody.keep/1` holds the user row).
-    with {:ok, user} <- load_user(user_id),
+    with :ok <- refuse_unless_enabled(),
+         {:ok, user} <- load_user(user_id),
          :ok <- refuse_drift_copies(user_id),
          {:ok, _locked_at} <- RotationLock.acquire(user_id),
          :ok <- release_if_refused(refuse_drift_copies(user_id), user_id) do
@@ -150,6 +156,16 @@ defmodule Engram.Crypto.UserDekRotation do
     else
       {:error, _} = err -> err
     end
+  end
+
+  # A run that stops halfway loses the new key, and the rows already under it
+  # with it (#3198). Until a rerun can finish such a run, rotation is off
+  # unless an operator sets `DEK_ROTATION_ENABLED=true`. Every entry point
+  # (worker, mix task, rpc) comes through here, before anything is read.
+  defp refuse_unless_enabled do
+    if Application.get_env(:engram, :dek_rotation_enabled) == true,
+      do: :ok,
+      else: {:error, :rotation_disabled}
   end
 
   # The sweep is now a writer of the CRDT state (a fresh `crdt_state_nonce`),
