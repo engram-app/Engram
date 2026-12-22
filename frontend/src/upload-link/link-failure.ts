@@ -1,4 +1,4 @@
-import { DirectFallback } from "@/api/attachment-transfer";
+import { DirectFallback, rootCause } from "@/api/attachment-transfer";
 import { ApiError, LimitExceededError } from "@/api/client";
 import type { Translate } from "@/i18n/translate";
 import type { UIText } from "@/i18n/ui-text";
@@ -14,20 +14,21 @@ interface LinkFailure {
 	retry?: boolean;
 }
 
-/** `directUpload` wraps what went wrong in DirectFallback (its other callers
- *  then take the server route, which a link session has not). The cause says
- *  what it was; a DirectFallback without one is its own answer. */
-function rootOf(e: unknown): unknown {
-	return e instanceof DirectFallback && e.cause !== undefined ? rootOf(e.cause) : e;
-}
-
-/** DirectFallback reasons that sending the file again cannot change. */
-const FINAL_REASONS = new Set(["forbidden", "too_large", "no_webcrypto"]);
+/** DirectFallback reasons that sending the file again at once cannot change. */
+const FINAL_REASONS = new Set([
+	"forbidden",
+	"too_large",
+	"no_webcrypto",
+	"bad_plan",
+	"sealed_length_changed",
+]);
 
 /** The connection, the server or the storage failed, not this file: the same
- *  upload can work in a moment. */
+ *  upload can work in a moment. `directUpload` wraps what went wrong in
+ *  DirectFallback (its other callers then take the server route, which a link
+ *  session has not), so the cause says what it was. */
 function isLost(e: unknown): boolean {
-	const root = rootOf(e);
+	const root = rootCause(e);
 	if (root instanceof ApiError) {
 		return root.status >= 500 || root.status === 429;
 	}
@@ -42,7 +43,7 @@ const READ_ONLY = new Set(["read_only_vault", "read_only_grant"]);
 
 /** What to tell the user about a failed file, by its cause. */
 function linkFailure(e: unknown, t: Translate): LinkFailure {
-	const root = rootOf(e);
+	const root = rootCause(e);
 	const reason = root instanceof DirectFallback ? root.reason : null;
 	if (root instanceof SegmentCoreUnavailable || reason === "no_webcrypto") {
 		return { text: t("This browser cannot prepare uploads."), stop: true };

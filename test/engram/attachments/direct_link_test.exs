@@ -267,6 +267,30 @@ defmodule Engram.Attachments.DirectLinkTest do
       assert %{used_files: 20} = Repo.get!(UploadLink, link.id, skip_tenant_check: true)
     end
 
+    # What the upload page relies on after a lost connection: it asks again
+    # with the same id and key instead of opening a second session.
+    test "a retried start on a full link is the same session, charged once",
+         %{user: user, vault: vault} do
+      link = link!(user, vault, "in", max_files: 1)
+      file = sealed("hello")
+      assert {:ok, %{upload_id: id}} = start(user, vault, file, "in/a.txt", link)
+
+      for _ <- 1..3 do
+        assert {:ok, %{upload_id: ^id}} = start(user, vault, file, "in/a.txt", link)
+      end
+
+      {:ok, session} = start(user, vault, file, "in/a.txt", link)
+      :ok = put_all!(session, file)
+      assert {:ok, %Attachment{}} = complete(user, vault, file, link)
+      # The lost answer of a complete is asked for again too.
+      assert {:ok, %Attachment{}} = complete(user, vault, file, link)
+
+      assert %{used_files: 1, used_bytes: 5} =
+               Repo.get!(UploadLink, link.id, skip_tenant_check: true)
+
+      assert {:error, {:link_limit, :files}} = start(user, vault, sealed("x"), "in/b.txt", link)
+    end
+
     test "bytes over the link's total are `link_bytes`", %{user: user, vault: vault} do
       link = link!(user, vault, "in", max_total_bytes: 10)
       assert {:ok, _} = start(user, vault, sealed("123456"), "in/a.txt", link)
