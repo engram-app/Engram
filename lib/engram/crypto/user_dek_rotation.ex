@@ -281,68 +281,79 @@ defmodule Engram.Crypto.UserDekRotation do
 
         each_byte_chunk(user_id, window_ids, size, fn batch_ids ->
           Repo.with_tenant!(user_id, fn ->
-            # Lock the rows (no body column, so the `notes` copy is never
-            # de-TOASTed), then read their bodies from `note_bodies` in a
-            # fresh statement: a single statement that waits on the row lock
-            # re-fetches only the locked relation (EvalPlanQual), so a joined
-            # body would be the pre-wait version (see `Notes.one_locked/1`).
-            locked =
-              from(n in Engram.Notes.Note,
-                where: n.id in ^batch_ids,
-                select:
-                  struct(n, ^(Engram.Notes.Note.__schema__(:fields) -- NoteBody.body_fields())),
-                lock: "FOR UPDATE"
-              )
-              |> Repo.all(skip_tenant_check: true)
-
-            bodies = NoteBody.locked_bodies(Enum.map(locked, & &1.id), skip_tenant_check: true)
-            notes = Enum.map(locked, &struct(&1, Map.get(bodies, &1.id, %{})))
-
-            rewrap_crdt_tail(batch_ids, old_dek, new_dek)
-            rewrap_crdt_archive(batch_ids, old_dek, new_dek)
-
-            written =
-              Enum.map(notes, fn note ->
-                updates =
-                  rewrap_note_columns(note, old_dek, new_dek, new_filter_key, new_dek_version)
-
-                if updates != [] do
-                  case from(n in Engram.Notes.Note, where: n.id == ^note.id)
-                       |> Repo.update_all(
-                         [set: NoteBody.notes_row(updates) ++ [dek_version: new_dek_version]],
-                         skip_tenant_check: true
-                       ) do
-                    {1, _} ->
-                      :ok
-
-                    {0, _} ->
-                      Logger.error(
-                        "T3.7 sweep_notes: row vanished during rotation",
-                        Metadata.with_category(:error, :crypto,
-                          user_id: user_id,
-                          table: :notes,
-                          row_id: note.id,
-                          phase: :sweep_notes
-                        )
-                      )
-
-                      raise "T3.7 sweep_notes: row vanished mid-rotation table=notes row_id=#{note.id}"
-                  end
-                end
-
-                {note.id, updates}
-              end)
-
-            # The rewrapped values, in this transaction, for the whole batch: a
-            # column left alone (`:already_rotated`, a resumed run) keeps its
-            # body, whatever its `notes` copy holds. A note with nothing to
-            # rewrap still has its key version kept in step.
-            _ = NoteBody.put!(written)
+            rewrap_note_chunk(
+              user_id,
+              batch_ids,
+              old_dek,
+              new_dek,
+              new_filter_key,
+              new_dek_version
+            )
           end)
         end)
       end,
       fun_in_tenant: false
     )
+  end
+
+  # The notes `batch_ids`, inside the caller's tenant transaction.
+  defp rewrap_note_chunk(user_id, batch_ids, old_dek, new_dek, new_filter_key, new_dek_version) do
+    # Lock the rows (no body column, so the `notes` copy is never
+    # de-TOASTed), then read their bodies from `note_bodies` in a
+    # fresh statement: a single statement that waits on the row lock
+    # re-fetches only the locked relation (EvalPlanQual), so a joined
+    # body would be the pre-wait version (see `Notes.one_locked/1`).
+    locked =
+      from(n in Engram.Notes.Note,
+        where: n.id in ^batch_ids,
+        select: struct(n, ^(Engram.Notes.Note.__schema__(:fields) -- NoteBody.body_fields())),
+        lock: "FOR UPDATE"
+      )
+      |> Repo.all(skip_tenant_check: true)
+
+    bodies = NoteBody.locked_bodies(Enum.map(locked, & &1.id), skip_tenant_check: true)
+    notes = Enum.map(locked, &struct(&1, Map.get(bodies, &1.id, %{})))
+
+    rewrap_crdt_tail(batch_ids, old_dek, new_dek)
+    rewrap_crdt_archive(batch_ids, old_dek, new_dek)
+
+    written =
+      Enum.map(notes, fn note ->
+        updates =
+          rewrap_note_columns(note, old_dek, new_dek, new_filter_key, new_dek_version)
+
+        if updates != [] do
+          case from(n in Engram.Notes.Note, where: n.id == ^note.id)
+               |> Repo.update_all(
+                 [set: NoteBody.notes_row(updates) ++ [dek_version: new_dek_version]],
+                 skip_tenant_check: true
+               ) do
+            {1, _} ->
+              :ok
+
+            {0, _} ->
+              Logger.error(
+                "T3.7 sweep_notes: row vanished during rotation",
+                Metadata.with_category(:error, :crypto,
+                  user_id: user_id,
+                  table: :notes,
+                  row_id: note.id,
+                  phase: :sweep_notes
+                )
+              )
+
+              raise "T3.7 sweep_notes: row vanished mid-rotation table=notes row_id=#{note.id}"
+          end
+        end
+
+        {note.id, updates}
+      end)
+
+    # The rewrapped values, in this transaction, for the whole batch: a
+    # column left alone (`:already_rotated`, a resumed run) keeps its
+    # body, whatever its `notes` copy holds. A note with nothing to
+    # rewrap still has its key version kept in step.
+    _ = NoteBody.put!(written)
   end
 
   # ---------------------------------------------------------------------------

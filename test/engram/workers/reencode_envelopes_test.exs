@@ -9,6 +9,7 @@ defmodule Engram.Workers.ReencodeEnvelopesTest do
   import ExUnit.CaptureLog
 
   alias Engram.Accounts.User
+  alias Engram.Backfill.IdWindows
   alias Engram.{Crypto, Notes}
   alias Engram.Crypto.{Envelope, RotationLock}
   alias Engram.Notes.{CrdtUpdateLog, Note, VaultIndexState, VaultIndexUpdateLog}
@@ -654,9 +655,9 @@ defmodule Engram.Workers.ReencodeEnvelopesTest do
     test "chunk_by_bytes packs by stored bytes, a lone row over budget is its own chunk" do
       sizes = [{:a, 40}, {:b, 50}, {:c, 500}, {:d, 10}, {:e, 10}]
 
-      assert Engram.Backfill.IdWindows.chunk_by_bytes(sizes, 100) == [[:a, :b], [:c], [:d, :e]]
-      assert Engram.Backfill.IdWindows.chunk_by_bytes(sizes, 1) == [[:a], [:b], [:c], [:d], [:e]]
-      assert Engram.Backfill.IdWindows.chunk_by_bytes([], 100) == []
+      assert IdWindows.chunk_by_bytes(sizes, 100) == [[:a, :b], [:c], [:d, :e]]
+      assert IdWindows.chunk_by_bytes(sizes, 1) == [[:a], [:b], [:c], [:d], [:e]]
+      assert IdWindows.chunk_by_bytes([], 100) == []
     end
 
     test "a batch is split by the byte budget and each chunk commits on its own",
