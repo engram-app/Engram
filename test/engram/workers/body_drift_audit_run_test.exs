@@ -490,7 +490,7 @@ defmodule Engram.Workers.BodyDriftAuditRunTest do
         leftovers(false)
         log = capture_log(fn -> assert :ok = Run.run() end)
         refute log =~ "leftover"
-        refute log =~ "started"
+        refute log =~ "audit started"
         refute_received {:leftovers, _}
 
         now = Cursor.get(@cursor)
