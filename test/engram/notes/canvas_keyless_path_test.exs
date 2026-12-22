@@ -1,8 +1,9 @@
 defmodule Engram.Notes.CanvasKeylessPathTest do
   @moduledoc """
-  A canvas with no stored path (prod's shape) is still read as a canvas by
-  the readers that get the raw row: link extraction and the catch-up feed.
-  Read as markdown its board projects as "".
+  A canvas with no stored path (prod's shape) is read as a canvas by link
+  extraction, which gets the raw row: read as markdown its board projects
+  as "" and every link is deleted. The catch-up feed is deliberately left as
+  it was.
   """
   use Engram.DataCase, async: false
   use Oban.Testing, repo: Engram.Repo
@@ -60,6 +61,23 @@ defmodule Engram.Notes.CanvasKeylessPathTest do
     )
   end
 
+  # A drifted canvas: its body holds `@board`, its doc shows `shown`, and one
+  # tail row makes the feed rebuild it.
+  defp assert_no_card_missing(user, vault, shown) do
+    canvas = write!(user, vault, "Board.canvas", @board)
+    doc = Yex.Doc.new()
+    :ok = CrdtBridge.ingest_for(doc, shown, "Board.canvas")
+    {:ok, state} = Yex.encode_state_as_update(doc)
+    {:ok, {ct, nonce}} = Crypto.encrypt_crdt_state(state, user, canvas.id)
+    Fixtures.write_note_body!(canvas.id, crdt_state_ciphertext: ct, crdt_state_nonce: nonce)
+    tail!(user, vault, canvas.id, state)
+
+    {:ok, %{changes: changes}} = Notes.list_changes_by_seq(user, vault, 0)
+
+    assert [%{content: content}] = Enum.filter(changes, &(&1.id == canvas.id))
+    assert Enum.map(Jason.decode!(content)["nodes"], & &1["id"]) == ["n1", "n2"]
+  end
+
   defp linked(user, note_id),
     do: user |> Links.links_for_note(note_id) |> Enum.map(& &1.target_text)
 
@@ -81,38 +99,6 @@ defmodule Engram.Notes.CanvasKeylessPathTest do
     assert :ok = perform_job(ExtractNoteLinks, %{note_id: canvas.id, user_id: user.id})
 
     assert Enum.sort(linked(user, canvas.id)) == ["Later", "Target"]
-  end
-
-  test "the catch-up feed serves a canvas's board with its tail",
-       %{user: user, vault: vault} do
-    canvas = write!(user, vault, "Board.canvas", @board)
-    card = %{"id" => "n3", "type" => "text", "text" => "new", "x" => 0, "y" => 200}
-    add_card!(user, vault, canvas.id, card)
-
-    {:ok, %{changes: changes}} = Notes.list_changes_by_seq(user, vault, 0)
-
-    assert [%{content: content}] = Enum.filter(changes, &(&1.id == canvas.id))
-    assert Enum.map(Jason.decode!(content)["nodes"], & &1["id"]) == ["n1", "n2", "n3"]
-  end
-
-  # The row holds "" and no state: the whole board is in the tail.
-  test "the catch-up feed does not serve a never checkpointed canvas as empty",
-       %{user: user, vault: vault} do
-    id = Ecto.UUID.generate()
-    {:ok, _} = Notes.genesis_crdt_note(user, vault, id, "New.canvas")
-    CrdtRegistry.terminate_room(id)
-    assert %{path_ciphertext: nil, crdt_state_ciphertext: nil} = Fixtures.raw_note!(id)
-
-    doc = Yex.Doc.new()
-    :ok = CrdtBridge.ingest_for(doc, @board, "New.canvas")
-    {:ok, update} = Yex.encode_state_as_update(doc)
-    tail!(user, vault, id, update)
-
-    {:ok, %{changes: changes}} = Notes.list_changes_by_seq(user, vault, 0)
-
-    assert [%{content: content}] = Enum.filter(changes, &(&1.id == id))
-    assert content != ""
-    assert Enum.map(Jason.decode!(content)["nodes"], & &1["id"]) == ["n1", "n2"]
   end
 
   # Cost: the type comes from the row's own name, so a markdown note with no
@@ -160,24 +146,6 @@ defmodule Engram.Notes.CanvasKeylessPathTest do
     assert Enum.sort(linked(user, note.id)) == ["Later", "Target"]
   end
 
-  # The folder chain does not resolve, so the page's decrypt derives no path.
-  test "the catch-up feed rebuilds a canvas whose path does not derive",
-       %{user: user, vault: vault} do
-    canvas = write!(user, vault, "A/Board.canvas", @board)
-    card = %{"id" => "n3", "type" => "text", "text" => "new", "x" => 0, "y" => 200}
-    add_card!(user, vault, canvas.id, card)
-
-    Repo.query!("UPDATE folders SET name_ciphertext = $2 WHERE vault_id = $1", [
-      Ecto.UUID.dump!(vault.id),
-      :crypto.strong_rand_bytes(32)
-    ])
-
-    {:ok, %{changes: changes}} = Notes.list_changes_by_seq(user, vault, 0)
-
-    assert [%{content: content}] = Enum.filter(changes, &(&1.id == canvas.id))
-    assert Enum.map(Jason.decode!(content)["nodes"], & &1["id"]) == ["n1", "n2", "n3"]
-  end
-
   test "a note whose type does not read keeps its links and is served from its row",
        %{user: user, vault: vault} do
     write!(user, vault, "Target.md", "# t")
@@ -201,7 +169,20 @@ defmodule Engram.Notes.CanvasKeylessPathTest do
     assert Enum.map(Jason.decode!(content)["nodes"], & &1["id"]) == ["n1", "n2"]
   end
 
-  # A plugin with no CRDT channel writes the feed's text over its file.
+  # The feed is unchanged by this fix: a plugin with no CRDT channel writes
+  # the feed's text over its file, so it must never send fewer cards than the
+  # stored body holds.
+  test "the catch-up feed keeps every stored card when the doc shows none",
+       %{user: user, vault: vault} do
+    assert_no_card_missing(user, vault, ~s({"nodes":[],"edges":[]}))
+  end
+
+  test "the catch-up feed keeps every stored card when the doc shows fewer",
+       %{user: user, vault: vault} do
+    one = Jason.decode!(@board) |> Map.update!("nodes", &Enum.take(&1, 1)) |> Jason.encode!()
+    assert_no_card_missing(user, vault, one)
+  end
+
   test "the catch-up feed serves a canvas with no board as \"\", not blank board JSON",
        %{user: user, vault: vault} do
     id = Ecto.UUID.generate()

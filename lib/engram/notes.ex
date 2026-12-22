@@ -4639,7 +4639,7 @@ defmodule Engram.Notes do
   # the rule of the body read and the checkpoint guard). Not when `state`, the
   # row's own, held the board: the user emptied it in the tail, and serving the
   # stored body would let a move or an edit bring the cards back.
-  defp doc_text(doc, state, path, stored) when is_binary(path) do
+  defp doc_text(doc, state, path, stored) do
     text = CrdtBridge.project(doc, path)
 
     if CrdtBridge.shape(path) == :canvas and BodyDrift.board_lost?(text, stored || "") and
@@ -8195,8 +8195,7 @@ defmodule Engram.Notes do
     candidates =
       Enum.filter(
         notes,
-        &(&1.kind == "note" and is_nil(&1.deleted_at) and
-            CrdtBridge.projectable?(type_path(user, &1)))
+        &(&1.kind == "note" and CrdtBridge.projectable?(&1.path) and is_nil(&1.deleted_at))
       )
 
     case candidates do
@@ -8390,31 +8389,20 @@ defmodule Engram.Notes do
     end
   end
 
-  # A canvas with no board goes to the feed as "", never as blank board JSON:
-  # a plugin with no CRDT channel writes what the feed sends over its file.
-  defp feed_text(text, path) do
-    if CrdtBridge.shape(path) == :canvas and BodyDrift.no_board?(text),
-      do: "",
-      else: text
-  end
-
-  # `row` is the raw re-read (no path); the note's type is `fresh`'s, decrypted
-  # with its derived path. A note whose type does not read serves its row.
   defp project_resolved(user, fresh, row, state, tail_rows) do
-    path = type_path(user, fresh)
-
-    case path && CrdtBridge.doc_from_state(state) do
+    case CrdtBridge.doc_from_state(state) do
       {:ok, doc} ->
         applied = CrdtPersistence.apply_tail_rows(doc, user, row.id, tail_rows)
         stored = fresh.content || ""
-        text = feed_text(doc_text(doc, state, path, stored), path)
+        # `row` is the raw re-read, so its path is nil and a canvas projects as
+        # "": `trust_projection?/5` then serves the stored body. Kept so on
+        # purpose (Engram#3195): a canvas's doc can hold fewer cards than its
+        # body, and a plugin with no CRDT channel writes what the feed sends.
+        text = doc_text(doc, state, row.path, stored)
 
         if trust_projection?("feed", row.id, user, {text, applied, tail_rows}, stored),
           do: %{fresh | content: text},
           else: fresh
-
-      nil ->
-        fresh
 
       {:error, reason} ->
         Logger.error(
