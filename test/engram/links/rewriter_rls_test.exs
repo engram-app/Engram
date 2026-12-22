@@ -147,7 +147,7 @@ defmodule Engram.Links.RewriterRlsTest do
     # linking notes name. Filtered, the page would rewrite nothing.
     test "linked_basenames/4 sees the page's edges",
          %{user: user, vault: vault, source: source, old_basename_hmac: hmac} do
-      assert {:returned, [{source_id, ^hmac}]} =
+      assert {:returned, [{source_id, ^hmac, _spelling, [_written_at]}]} =
                as_prod_role(fn -> Rewriter.linked_basenames(user, vault, [source.id], [hmac]) end)
 
       assert source_id == source.id

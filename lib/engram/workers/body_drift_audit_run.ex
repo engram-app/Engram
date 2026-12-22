@@ -54,6 +54,22 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   (not enough to drop `content_ct`). Each of those gates logs its first notes
   as `body drift audit mismatch`, HMAC'd.
 
+  ## Leftover properties, a switch of their own
+
+  With the flags-only `body_audit_leftovers` key on too, a run also counts
+  leftover properties (`Engram.Notes.LeftoverProperties`): a finding, not part
+  of the pass. Off (the default) a run is the plain audit: no work, no
+  `leftover_*` in the log line, the row or the metrics
+  (`engram_prom_ex_notes_body_audit_leftovers_*`). Absent means not counted.
+
+  Whether a run counts them is fixed when it starts and stored in its row:
+
+    * turned on: a row without them is dropped (`re-armed`, or `stopped` with
+      `result=leftovers_on`) and the audit starts over, counting. So turn it on
+      only once every worker runs a build that knows it.
+    * turned off: the row loses them at the next hop or tick. The audit's own
+      result stands or goes on, and nothing starts over.
+
   Counts and HMAC'd ids only. The raw cursor stays in the state row.
   """
   use Oban.Worker,
@@ -66,7 +82,7 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   alias Engram.DataMigration
   alias Engram.Logger.Metadata
   alias Engram.Maintenance.Cursor
-  alias Engram.Notes.BodyDriftAudit
+  alias Engram.Notes.{BodyDriftAudit, LeftoverProperties}
   alias Engram.ServiceConfig
   alias Engram.ServiceConfig.Flags
 
@@ -75,6 +91,7 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   @cursor "body_drift_audit"
   @event [:engram, :notes, :body_audit]
   @reason_event [:engram, :notes, :body_audit_reason]
+  @leftover_event [:engram, :notes, :body_audit_leftovers]
   @hop_ms 20_000
   @gap_s 10
 
@@ -98,6 +115,10 @@ defmodule Engram.Workers.BodyDriftAuditRun do
          frontmatter_lost_other_text null_state_with_content errors
          completed started_at_unix)a ++
         BodyDriftAudit.at_risk_counts() ++ Map.keys(@trashed)
+
+  @doc "The measurements of `[:engram, :notes, :body_audit_leftovers]`, each a gauge."
+  # No @spec, same reason as `measurements/0`.
+  def leftover_measurements, do: [:completed | LeftoverProperties.measurements()]
 
   @impl Oban.Worker
   def timeout(_job), do: :timer.minutes(5)
@@ -124,18 +145,39 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   defp row(flag) do
     row = Cursor.get(@cursor)
 
-    if row && flag != :unknown && not BodyDriftAudit.complete?(row["snapshot"]) do
-      # The counts it lacks as 0, only to withdraw it as any other row.
-      :ok =
+    cond do
+      row == nil or flag == :unknown ->
         row
-        |> Map.update!("snapshot", &filled/1)
-        |> reset(:older_build)
 
-      nil
-    else
-      row
+      not BodyDriftAudit.complete?(row["snapshot"]) ->
+        # The counts it lacks as 0, only to withdraw it as any other row.
+        :ok =
+          row
+          |> Map.update!("snapshot", &filled/1)
+          |> reset(:older_build)
+
+        nil
+
+      true ->
+        switched(
+          row,
+          flag,
+          flag(:body_audit_leftovers),
+          BodyDriftAudit.leftovers?(row["snapshot"])
+        )
     end
   end
+
+  # The row as the leftovers switch wants it.
+  defp switched(row, :on, :on, false) do
+    :ok = reset(row, :leftovers_on)
+    nil
+  end
+
+  defp switched(row, _flag, :off, true),
+    do: store(row, row["state"], BodyDriftAudit.drop_leftovers(row["snapshot"]))
+
+  defp switched(row, _flag, _switch, _counted?), do: row
 
   defp filled(snapshot) do
     Map.merge(BodyDriftAudit.new(), snapshot, fn
@@ -144,9 +186,9 @@ defmodule Engram.Workers.BodyDriftAuditRun do
     end)
   end
 
-  defp flag do
+  defp flag(key \\ :body_drift_audit) do
     cond do
-      ServiceConfig.get(:body_drift_audit, false) == true -> :on
+      ServiceConfig.get(key, false) == true -> :on
       Flags.configured?() and not Flags.loaded?() -> :unknown
       true -> :off
     end
@@ -159,7 +201,7 @@ defmodule Engram.Workers.BodyDriftAuditRun do
       store(
         %{"run_id" => Ecto.UUID.generate(), "started_at" => System.system_time(:second)},
         "running",
-        BodyDriftAudit.new()
+        BodyDriftAudit.new(leftovers: flag(:body_audit_leftovers) == :on)
       )
 
     Logger.info("body drift audit started", DataMigration.progress_metadata(run_meta(row)))
@@ -235,6 +277,12 @@ defmodule Engram.Workers.BodyDriftAuditRun do
       end)
 
     :telemetry.execute(@event, counts, %{})
+
+    # No event for a run that did not count them: no series, not a 0.
+    if BodyDriftAudit.leftovers?(snapshot) do
+      leftovers = snapshot |> BodyDriftAudit.leftover_counts() |> Map.new()
+      :telemetry.execute(@leftover_event, Map.put(leftovers, :completed, completed), %{})
+    end
 
     # Every label each time, so one a new run no longer finds goes back to 0.
     for {scope, tally} <- [live: snapshot, trashed: snapshot["trashed"]],

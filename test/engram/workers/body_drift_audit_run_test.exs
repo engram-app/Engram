@@ -62,6 +62,8 @@ defmodule Engram.Workers.BodyDriftAuditRunTest do
 
   def forward(_event, counts, _meta, pid), do: send(pid, {:audit, counts})
 
+  def forward_leftovers(_event, counts, _meta, pid), do: send(pid, {:leftovers, counts})
+
   defp flag(value), do: ServiceConfig.put_override(:body_drift_audit, value)
   defp state, do: (Cursor.get(@cursor) || %{})["state"]
 
@@ -409,6 +411,106 @@ defmodule Engram.Workers.BodyDriftAuditRunTest do
 
     assert_received {:audit, %{completed: 0}}
     assert Cursor.get(@cursor) == nil
+  end
+
+  describe "the leftovers switch" do
+    setup do
+      handler = {__MODULE__, :leftovers, make_ref()}
+      event = [:engram, :notes, :body_audit_leftovers]
+      :ok = :telemetry.attach(handler, event, &__MODULE__.forward_leftovers/4, self())
+      on_exit(fn -> :telemetry.detach(handler) end)
+    end
+
+    defp leftovers(value), do: ServiceConfig.put_override(:body_audit_leftovers, value)
+
+    test "off: a run has no trace of the count, and its saved result outlives a deploy" do
+      flag(true)
+      log = capture_log(fn -> assert :ok = Run.run() end)
+      refute log =~ "leftover"
+      refute_received {:leftovers, _}
+
+      # The next tick, on this build, of a row without the count: main's.
+      row = Cursor.get(@cursor)
+      refute is_map_key(row["snapshot"], "leftovers")
+      parent = self()
+      on_derive(fn -> send(parent, :scanned) end)
+      refute capture_log(fn -> assert :ok = Run.run() end) =~ "body drift audit"
+      assert Cursor.get(@cursor) == row
+      refute_received :scanned
+    end
+
+    test "off: a run half way goes on where it was" do
+      flag(true)
+      capture_log(fn -> assert {:snooze, _} = Run.run(@one_page) end)
+      %{"run_id" => id, "snapshot" => %{"met" => 1}} = Cursor.get(@cursor)
+
+      capture_log(fn -> assert :ok = Run.run() end)
+      assert %{"run_id" => ^id, "state" => "done", "snapshot" => all} = Cursor.get(@cursor)
+      assert %{"met" => 3, "scanned" => 3} = all
+    end
+
+    test "turned on: a saved result or a run half way starts over, counting" do
+      for {opts, line} <- [{[], "re-armed"}, {@one_page, "result=leftovers_on"}] do
+        flag(true)
+        leftovers(false)
+        capture_log(fn -> Run.run(opts) end)
+        %{"run_id" => old} = Cursor.get(@cursor)
+        refute_received {:leftovers, _}
+
+        leftovers(true)
+        log = capture_log(fn -> assert :ok = Run.run() end)
+        assert log =~ line
+        assert log =~ "leftover_any_notes=0"
+        assert %{"run_id" => new, "state" => "done", "snapshot" => snapshot} = Cursor.get(@cursor)
+        assert new != old
+        assert %{"scanned" => 3, "leftovers" => %{}} = snapshot
+        assert_received {:leftovers, %{completed: 0}}
+        assert_received {:leftovers, %{completed: 1, leftover_any_notes: 0}}
+
+        # Once: the next tick only repeats it.
+        capture_log(fn -> assert :ok = Run.run() end)
+        assert %{"run_id" => ^new} = Cursor.get(@cursor)
+        assert_received {:leftovers, %{completed: 1}}
+
+        flag(false)
+        capture_log(fn -> assert :ok = Run.run() end)
+        assert_received {:leftovers, %{completed: 0}}
+      end
+    end
+
+    test "turned off: the count goes, the audit's result or progress stays" do
+      for opts <- [[], @one_page] do
+        flag(true)
+        leftovers(true)
+        capture_log(fn -> Run.run(opts) end)
+        row = Cursor.get(@cursor)
+        assert is_map_key(row["snapshot"], "leftovers")
+        flush()
+
+        leftovers(false)
+        log = capture_log(fn -> assert :ok = Run.run() end)
+        refute log =~ "leftover"
+        refute log =~ "audit started"
+        refute_received {:leftovers, _}
+
+        now = Cursor.get(@cursor)
+        assert now["run_id"] == row["run_id"]
+        refute is_map_key(now["snapshot"], "leftovers")
+        assert now["snapshot"]["met"] == 3
+        if opts == [], do: assert(now["snapshot"] == Map.delete(row["snapshot"], "leftovers"))
+
+        flag(false)
+        capture_log(fn -> assert :ok = Run.run() end)
+      end
+    end
+
+    defp flush do
+      receive do
+        _ -> flush()
+      after
+        0 -> :ok
+      end
+    end
   end
 
   test "a second node cannot queue a second run, even while the first executes" do

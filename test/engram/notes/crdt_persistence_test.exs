@@ -1130,4 +1130,49 @@ defmodule Engram.Notes.CrdtPersistenceTest do
       assert Enum.sort(tail_ids(user, note.id)) == Enum.sort([bad.id, foreign])
     end
   end
+
+  describe "strict_doc/4" do
+    # One level past the walker's cap: y_ex itself still reads it, so a missing
+    # check shows up here without crashing the test node.
+    defp too_deep do
+      doc = CrdtBridge.new_doc()
+      nested = Enum.reduce(1..65, 1, fn _, inner -> [inner] end)
+      Yex.Map.set(Yex.Doc.get_map(doc, "frontmatter"), "k", nested)
+      {:ok, update} = Yex.encode_state_as_update(doc)
+      update
+    end
+
+    defp row(bytes, user, note_id) do
+      {:ok, {ct, nonce}} = Crypto.encrypt_crdt_state(bytes, user, note_id)
+      %CrdtUpdateLog{note_id: note_id, update_ciphertext: ct, update_nonce: nonce}
+    end
+
+    test "refuses unsafe bytes in the state and in a tail row before y_ex reads them",
+         %{user: user, note: note} do
+      assert {:ok, _} = CrdtBridge.doc_from_state(too_deep())
+
+      assert {:error, :unsafe} = CrdtPersistence.strict_doc(too_deep(), user, note.id, [])
+
+      assert {:error, :unsafe} =
+               CrdtPersistence.strict_doc(nil, user, note.id, [row(too_deep(), user, note.id)])
+    end
+
+    test "applies the state and every row, and tells a row that will not decrypt",
+         %{user: user, note: note} do
+      doc = CrdtBridge.new_doc()
+      Yex.Text.insert(Yex.Doc.get_text(doc, CrdtBridge.text_name()), 0, "hello")
+      {:ok, update} = Yex.encode_state_as_update(doc)
+
+      assert {:ok, empty} = CrdtPersistence.strict_doc(nil, user, note.id, [])
+      assert CrdtBridge.body_of(empty) == ""
+
+      for {state, rows} <- [{update, []}, {nil, [row(update, user, note.id)]}] do
+        assert {:ok, read} = CrdtPersistence.strict_doc(state, user, note.id, rows)
+        assert CrdtBridge.body_of(read) == "hello"
+      end
+
+      other = row(update, user, Ecto.UUID.generate())
+      assert {:error, :decrypt} = CrdtPersistence.strict_doc(update, user, note.id, [other])
+    end
+  end
 end

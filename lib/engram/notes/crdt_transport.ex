@@ -148,6 +148,18 @@ defmodule Engram.Notes.CrdtTransport do
   @spec safe_wire_frame?(binary()) :: boolean()
   def safe_wire_frame?(frame), do: Engram.Native.yjs_frame_ok?(frame)
 
+  @doc """
+  `safe_wire_frame?/1` for a bare update or stored state, outside any frame.
+  """
+  @spec safe_update?(binary()) :: boolean()
+  def safe_update?(update) when is_binary(update),
+    do: safe_wire_frame?(<<0, 2>> <> leb128(byte_size(update)) <> update)
+
+  defp leb128(n) when n < 0x80, do: <<n>>
+
+  defp leb128(n),
+    do: <<Bitwise.bor(Bitwise.band(n, 0x7F), 0x80)>> <> leb128(Bitwise.bsr(n, 7))
+
   # LEB128 varuint reader, capped at 10 continuation bytes (enough for any
   # 64-bit value) so a run of 0x80 bytes can't loop unbounded either.
   # Public (@doc false) so CrdtBridge.client_count/1 shares the bounded
