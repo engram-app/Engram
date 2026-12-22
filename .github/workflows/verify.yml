@@ -5722,7 +5722,7 @@ jobs:
     needs: [fingerprint, ci]
     environment: release  # release credentials; admits main + release-v* only
     # GitHub-hosted, like its arm64 twin: on our heavy pool it waited 2.5 to
-    # 14.5 min for a runner on each merge (2026-12-22), and staging waited
+    # 8 min for a runner on each merge (2026-12-22), and staging waited
     # with it. It also pushes from GitHub's network, not our ~1 MB/s uplink.
     runs-on: ubuntu-24.04
     timeout-minutes: 60
