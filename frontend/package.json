@@ -108,7 +108,7 @@
 		"yjs": "^13.6.33"
 	},
 	"devDependencies": {
-		"@biomejs/biome": "2.6.11",
+		"@biomejs/biome": "2.6.10",
 		"@clerk/testing": "^2.3.22",
 		"@modelcontextprotocol/sdk": "^1.32.3",
 		"@playwright/test": "^1.66.0",
