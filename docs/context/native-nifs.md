@@ -258,7 +258,8 @@ the NIF locally.
 CI: verify.yml `native-tests` and `native-cross`, collected by `native`
 (fingerprint group `native`: native/ plus the test/support/fixtures goldens;
 GitHub-hosted). `native-tests` runs `cargo fmt --all`, `clippy --workspace
---all-features` and `cargo test --workspace --all-features` in native/;
+--all-features`, `cargo test --workspace --all-features` and the ignored benches
+(the same flags plus a name filter, so nothing rebuilds) in native/;
 `native-cross` runs a wasm guard. An rlib has no import section (imports exist only once something
 is linked), so the guard links `native/wasm_guard`, a CI-only cdylib that
 exports one function running the envelope seal and open, for
