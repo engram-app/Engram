@@ -1,4 +1,4 @@
-// i18n-core 867b4484
+// i18n-core ff570940
 // The translategemma run loop shared by every repo's `scripts/i18n-translate.ts`.
 // Diff-only: per locale it fills keys the catalog lacks, retries failed keys, heals
 // entries that fail a current check, and redoes everything when the fingerprint
@@ -233,7 +233,7 @@ async function run<T extends string>(opts: RunOptions<T>): Promise<LocaleResult[
 		fresh: Catalog,
 	): Promise<void> {
 		const forms: PluralForms = {};
-		// One form only (ja, zh, vi): no grammar to pick, so {count} stays a masked
+		// One form only (ja, zh, id): no grammar to pick, so {count} stays a masked
 		// placeholder. A sample number next to other tokens got swapped for one.
 		const description = tr.descriptions[entry.key];
 		if (pluralCategories(code).length === 1) {

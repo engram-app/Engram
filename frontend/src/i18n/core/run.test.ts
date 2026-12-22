@@ -9,13 +9,13 @@ import {
 } from "./core";
 import { type RunIo, type RunOptions, run } from "./run";
 
-type Code = "de" | "fr" | "vi" | "ru";
+type Code = "de" | "fr" | "id" | "ru";
 const profile: Profile<Code> = {
 	subject: "a test app",
 	specs: {
 		de: { name: "German", tone: "du", formal: /\bSie\b/u },
 		fr: { name: "French", tone: "tu" },
-		vi: { name: "Vietnamese", tone: "bạn" },
+		id: { name: "Indonesian", tone: "Anda" },
 		ru: { name: "Russian", tone: "вы" },
 	},
 	brands: ["Engram"],
@@ -34,7 +34,7 @@ const DE: Record<string, string> = {
 	"1 file": "1 Datei",
 	"1 note": "Eine Notiz",
 	"22 notes": "22 Notizen",
-	"{0} files": "{0} tệp",
+	"{0} files": "{0} berkas",
 	"Copied wikilink": "Скопирована вики-ссылка",
 	"Copied 21 wikilinks": "Скопирована 21 вики-ссылка",
 	"Copied 22 wikilinks": "Скопировано 22 вики-ссылки",
@@ -278,11 +278,12 @@ describe("run", () => {
 	});
 
 	it("translates a single-form language's plural with {count} as a placeholder", async () => {
-		const h = harness({ vi: {} });
+		// Not vi: ICU 79 gives it a `one`, so it is single-form only on older runtimes.
+		const h = harness({ id: {} });
 		await run(
-			opts([{ key: "{count} files", plural: { one: "{count} file" } }], h.io, { targets: ["vi"] }),
+			opts([{ key: "{count} files", plural: { one: "{count} file" } }], h.io, { targets: ["id"] }),
 		);
-		expect(h.files.vi).toEqual({ "{count} files": { other: "{count} tệp" } });
+		expect(h.files.id).toEqual({ "{count} files": { other: "{count} berkas" } });
 	});
 
 	it("translates `one` from the counted form where it also covers 21", async () => {
