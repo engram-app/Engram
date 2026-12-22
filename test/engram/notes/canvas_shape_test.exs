@@ -23,6 +23,7 @@ defmodule Engram.Notes.CanvasShapeTest do
     CrdtCheckpoint,
     CrdtPersistence,
     CrdtRegistry,
+    CrdtUpdateLog,
     Revision,
     Revisions
   }
@@ -521,6 +522,49 @@ defmodule Engram.Notes.CanvasShapeTest do
       assert stored_nodes(u, id) == ["n1", "n2"]
     end
 
+    # The pre-codec REST path kept a canvas's JSON in the `content` text. With
+    # top-level keys there and no card, the doc is not `blank?`, but it has no
+    # board either.
+    for state? <- [true, false] do
+      test "top-level keys in the old text never empty it (row state: #{state?})",
+           %{user: u, vault: v, id: id} do
+        history_off!()
+        ServiceConfig.put_override(:body_from_state, false)
+        doc = keys_in_text()
+
+        if unquote(state?),
+          do: put_state!(u, id, doc),
+          else:
+            Engram.Fixtures.write_note_body!(id,
+              crdt_state_ciphertext: nil,
+              crdt_state_nonce: nil
+            )
+
+        :ok = CrdtCheckpoint.checkpoint(u.id, v.id, id, doc)
+        assert stored_nodes(u, id) == ["n1", "n2"]
+      end
+    end
+
+    test "top-level keys in the old text: moved and edited without losing it",
+         %{user: u, vault: v, id: id} do
+      put_state!(u, id, keys_in_text())
+      assert {:ok, _} = Notes.genesis_crdt_note(u, v, id, "B/keys.canvas")
+      assert stored_nodes(u, id) == ["n1", "n2"]
+
+      put_state!(u, id, keys_in_text())
+      edit = &String.replace(&1, "hello", "edited")
+      assert {{:ok, _}, _} = Notes.rmw_note(u, v, "B/keys.canvas", edit, actor: "mcp")
+      assert stored_nodes(u, id) == ["n1", "n2"]
+      assert get!(u, v, "B/keys.canvas").content =~ "edited"
+    end
+
+    defp keys_in_text do
+      keys = ~s({"metadata":{"version":"1.0"},"nodes":[],"edges":[]})
+      {:ok, %{state: state}} = CrdtBridge.merge_plaintext(nil, keys)
+      {:ok, doc} = CrdtBridge.doc_from_state(state)
+      doc
+    end
+
     test "top-level keys still save on a canvas with no board", %{user: u, vault: v} do
       history_off!()
       board = &~s({"metadata":{"version":"#{&1}"},"nodes":[],"edges":[]})
@@ -693,6 +737,78 @@ defmodule Engram.Notes.CanvasShapeTest do
 
       assert nodes(CanvasCodec.project(bind(u, note))) == []
       refute_received {:canvas_healed, _, _}
+    end
+  end
+
+  # The row still holds the board; only the tail says the user emptied it.
+  describe "a board emptied since the last checkpoint" do
+    setup %{user: u, vault: v} do
+      note = write(u, v, "E/tail.canvas", @json)
+      CrdtRegistry.terminate_room(note.id)
+      edited!(u, v, note.id, room_doc(u, note.id), ~s({"nodes":[],"edges":[]}))
+      %{id: note.id}
+    end
+
+    # A device whose copy is `doc` makes the board `json`: its update is a row
+    # of the note's tail.
+    defp edited!(user, vault, note_id, doc, json) do
+      before = Yex.encode_state_vector!(doc)
+      :ok = CrdtBridge.ingest_for(doc, json, "E/tail.canvas")
+      {:ok, update} = Yex.encode_state_as_update(doc, before)
+      {:ok, {ct, nonce}} = Crypto.encrypt_crdt_state(update, user, note_id)
+
+      Repo.insert!(
+        %CrdtUpdateLog{
+          note_id: note_id,
+          user_id: user.id,
+          vault_id: vault.id,
+          update_ciphertext: ct,
+          update_nonce: nonce,
+          inserted_at: DateTime.utc_now()
+        },
+        skip_tenant_check: true
+      )
+    end
+
+    test "reads empty", %{user: u, vault: v} do
+      assert nodes(get!(u, v, "E/tail.canvas").content) == []
+    end
+
+    test "a device's move leaves it empty", %{user: u, vault: v, id: id} do
+      assert {:ok, _} = Notes.genesis_crdt_note(u, v, id, "E/moved.canvas")
+      assert nodes(get!(u, v, "E/moved.canvas").content) == []
+      assert nodes(CanvasCodec.project(room_doc(u, id))) == []
+    end
+
+    test "an MCP edit reads it empty and brings no card back", %{user: u, vault: v, id: id} do
+      me = self()
+      card = ~s({"nodes":[{"id":"n3","type":"text","text":"new","x":0,"y":0}],"edges":[]})
+
+      edit = fn text ->
+        send(me, {:read, nodes(text)})
+        card
+      end
+
+      assert {{:ok, _}, _} = Notes.rmw_note(u, v, "E/tail.canvas", edit, actor: "mcp")
+      assert_received {:read, []}
+      assert nodes(CanvasCodec.project(room_doc(u, id))) == ["n3"]
+    end
+
+    test "a stale device's new card is the only one left", %{user: u, vault: v, id: id} do
+      # Its copy is the row's: it never saw the board emptied.
+      stale = room_doc(u, id)
+      board = Jason.decode!(CanvasCodec.project(stale))
+      card = %{"id" => "n3", "type" => "text", "text" => "new", "x" => 0, "y" => 0}
+      edited!(u, v, id, stale, Jason.encode!(%{board | "nodes" => board["nodes"] ++ [card]}))
+      assert nodes(CanvasCodec.project(stale)) == ["n1", "n2", "n3"]
+
+      assert nodes(get!(u, v, "E/tail.canvas").content) == ["n3"]
+
+      assert {:ok, _} = Notes.genesis_crdt_note(u, v, id, "E/moved.canvas")
+      moved = Jason.decode!(get!(u, v, "E/moved.canvas").content)
+      assert Enum.map(moved["nodes"], & &1["id"]) == ["n3"]
+      assert moved["edges"] == []
+      assert nodes(CanvasCodec.project(room_doc(u, id))) == ["n3"]
     end
   end
 
