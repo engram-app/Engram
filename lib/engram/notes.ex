@@ -9635,21 +9635,21 @@ defmodule Engram.Notes do
   @marker_rename_cols [:folder_ciphertext, :folder_nonce, :folder_hmac]
 
   # Every column a note's metadata decrypt reads (`lock_delete_rows/1`).
-  @envelope_fields [
-    :dek_version,
-    :title_ciphertext,
-    :title_nonce,
-    :tags_ciphertext,
-    :tags_nonce,
-    :path_ciphertext,
-    :path_nonce,
-    :folder_ciphertext,
-    :folder_nonce,
-    :name_ciphertext,
-    :name_nonce,
-    :type_ciphertext,
-    :type_nonce
-  ]
+  @envelope_fields Location.select_fields([
+                     :dek_version,
+                     :title_ciphertext,
+                     :title_nonce,
+                     :tags_ciphertext,
+                     :tags_nonce,
+                     :path_ciphertext,
+                     :path_nonce,
+                     :folder_ciphertext,
+                     :folder_nonce,
+                     :name_ciphertext,
+                     :name_nonce,
+                     :type_ciphertext,
+                     :type_nonce
+                   ])
 
   @doc """
   S5 of the O(1) folder rename plan (Engram#2523, `Engram.Folders.WriteStop`):
@@ -10776,10 +10776,10 @@ defmodule Engram.Notes do
             # seq is allocated inside the txn that holds the vault row lock; the
             # tombstone rows are built from in-memory data (no re-query of committed
             # state) so they fold cleanly into the same transaction.
-            # Every ciphertext is built BEFORE the transaction: the cascade
-            # re-encrypts each moved row's path/folder (full content for legacy
-            # v1 rows) and each tombstone's fields, and none of it reads state
-            # the lock protects. Under the vault lock only the writes remain.
+            # Ciphertext for bound rows and tombstones is built BEFORE the
+            # transaction: none of it reads state the lock protects. Legacy rows
+            # alone are sealed under the lock (`seal_legacy_rows/2`), from what
+            # they hold then.
             #
             # Batched write side: rows are partitioned by the column set each
             # class updates and applied as chunked `UPDATE ... FROM (VALUES ...)`:

@@ -146,24 +146,6 @@ defmodule Engram.Crypto.RowUpgradeRaceTest do
     :ok
   end
 
-  defp keyless_v1!(u, v) do
-    :ok = Engram.KeylessNotes.install_shape!()
-    note = Fixtures.insert_note!(u, v, %{path: "A/n.md", content: "body"})
-    :ok = Fixtures.name_notes!(u, v)
-    :ok = Engram.KeylessNotes.keyless!(note.id)
-    note
-  end
-
-  defp edit!(u, v, path) do
-    {:ok, _} =
-      Notes.upsert_note(
-        u,
-        v,
-        %{"path" => path, "content" => "edited", "mtime" => 2_000_000_000.0},
-        actor: "test"
-      )
-  end
-
   for {moved, path} <- [{false, "A/n.md"}, {true, "B/n.md"}] do
     test "batch delete of a note with no stored path, upgraded in between (moved: #{moved})",
          %{user: u, vault: v} do
