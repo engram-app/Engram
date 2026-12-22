@@ -7,7 +7,7 @@ import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { IndexeddbPersistence } from "y-indexeddb";
 import * as syncProtocol from "y-protocols/sync";
-import { applyUpdate, Doc, encodeStateAsUpdate } from "yjs";
+import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector } from "yjs";
 import { englishT } from "@/i18n/translate";
 import { applyParsedFrontmatter } from "../crdt/frontmatter-doc";
 import { rememberCrdtDb } from "../crdt/idb-registry";
@@ -17,8 +17,6 @@ import { createIndexedDbPersister } from "../crdt/op-queue-persist";
 import { closeDoc, openDoc } from "../crdt/session";
 import { uuid7 } from "../crdt/uuid7";
 import { fromB64, toB64 } from "../lib/base64";
-import { setSegmentCoreBytes } from "../lib/engram-core";
-import { wasmBytes } from "../lib/engram-core-wasm.test-support";
 import { setActiveVaultId } from "./active-vault";
 import { connectChannel, disconnectChannel } from "./channel";
 import { ApiError } from "./client";
@@ -44,8 +42,8 @@ interface Row {
 	path: string;
 	updated_at: string;
 	doc: Doc;
-	/** The text in the note's row. Typing gets here seconds later than into `doc`. */
-	content: string;
+	/** What the row was saved with. Typing gets there seconds later than into `doc`. */
+	saved: string;
 }
 type Reply = (status: "ok" | "error" | "timeout", resp?: unknown) => void;
 
@@ -65,7 +63,9 @@ const h = vi.hoisted(() => ({
 	deletes: [] as string[],
 	source: Promise.resolve(),
 	/** Runs while the server answers a read of the live document. */
-	onDocState: vi.fn(),
+	onRefused: vi.fn(),
+	/** A server that does not say whether typing is still unsaved (0.123.0). */
+	oldServer: false,
 }));
 const server = h.server as Map<string, Row>;
 
@@ -86,18 +86,19 @@ function serve(
 		reply("ok", { doc_id: p.doc_id });
 	} else if (event === "crdt_delete") {
 		if (row && p.base_sv && decodesToEdits(encodeStateAsUpdate(row.doc, fromB64(p.base_sv)))) {
-			const { path, updated_at, content } = row;
-			reply("error", { reason: "stale_base", change: { path, updated_at, content } });
+			// As the real server: the text is the live one, the date is the row's.
+			const { path, updated_at } = row;
+			const change = { path, updated_at, content: text(row.id) };
+			const more = {
+				state_vector: toB64(encodeStateVector(row.doc)),
+				unsaved_edits: stateOf(row.doc) !== row.saved,
+			};
+			reply("error", { reason: "stale_base", change, ...(h.oldServer ? {} : more) });
+			h.onRefused();
 			return;
 		}
 		server.delete(p.doc_id);
 		reply("ok", { doc_id: p.doc_id });
-	} else if (event === "crdt_doc_state") {
-		h.onDocState();
-		reply(
-			row ? "ok" : "error",
-			row ? { b64: toB64(encodeStateAsUpdate(row.doc)), gen: 0 } : { reason: "note_not_found" },
-		);
 	} else if (event === "crdt_msg" && p.b64) {
 		if (!row) {
 			reply("error", { reason: "note_not_found" });
@@ -209,10 +210,17 @@ function put(
 	path: string,
 	updated_at = "2027-01-01T00:00:00Z",
 	doc = new Doc(),
-	content = doc.getText("content").toString(),
+	saved = stateOf(doc),
 ) {
-	server.set(id, { id, path, updated_at, doc, content });
+	server.set(id, { id, path, updated_at, doc, saved });
 }
+/** All content of a note, a canvas's board included. */
+const stateOf = (doc: Doc) =>
+	JSON.stringify([
+		doc.getText("content").toString(),
+		doc.getMap("frontmatter").toJSON(),
+		doc.getMap("nodes").toJSON(),
+	]);
 /** The first number of an update counts the clients with edits in it. */
 const decodesToEdits = (update: Uint8Array) =>
 	decoding.readVarUint(decoding.createDecoder(update)) > 0;
@@ -295,7 +303,8 @@ beforeEach(() => {
 	h.refuse.clear();
 	h.deletes.length = 0;
 	h.toast.mockClear();
-	h.onDocState.mockReset();
+	h.onRefused.mockReset();
+	h.oldServer = false;
 });
 afterEach(() => {
 	disconnectChannel();
@@ -932,6 +941,31 @@ it("an empty new note whose create was never answered can be deleted", async () 
 	expect(h.toast).not.toHaveBeenCalled();
 });
 
+it.each([false, true])(
+	"a new blank note deleted while connected, its create unanswered, stays deleted. Opened: %s",
+	async (opened) => {
+		const page = await openPage();
+		await page.connect();
+		h.hold.add("crdt_create");
+		act(() => page.result.current.create.mutate({ folder: "", id: NEW() }));
+		await settle();
+		if (opened) {
+			await openDoc(NEW());
+			closeDoc(NEW());
+		}
+		put(NEW(), "Untitled.md", "2027-01-01T00:00:09Z"); // made, with the server's own date
+		act(() => page.result.current.del.mutate({ id: NEW(), path: "Untitled.md" }));
+		await settle();
+		act(() => h.drops.at(-1)?.());
+		act(() => creates()[0]?.reply("timeout"));
+		await settle();
+		h.hold.clear();
+		await page.connect();
+		expect(server.size).toBe(0);
+		expect(h.toast).not.toHaveBeenCalled();
+	},
+);
+
 it("deleting 50 notes does not read the whole list 50 times", async () => {
 	const ids = Array.from({ length: 50 }, (_, i) => `n${i}`);
 	for (const id of ids) {
@@ -1086,15 +1120,13 @@ describe("a delete before the connection is up, of a note nobody changed since t
 		expect(server.size).toBe(0);
 	});
 
-	it("goes through with properties and Windows line ends", async () => {
-		setSegmentCoreBytes(wasmBytes());
+	it("goes through with properties", async () => {
 		const doc = body("Line one.\nLine two.");
 		applyParsedFrontmatter(doc, {
 			order: ["title", "nums"],
 			values: { title: '"Hi"', nums: "[1,2]" },
 		});
-		const content = "---\r\ntitle: Hi\r\nnums:\r\n  - 1\r\n  - 2\r\n---\r\nLine one.\r\nLine two.";
-		put(id(), "old.md", undefined, doc, content);
+		put(id(), "old.md", undefined, doc);
 		await deleteAtPageLoad();
 		expect(server.size).toBe(0);
 	});
@@ -1110,24 +1142,33 @@ describe("a delete before the connection is up, of a note nobody changed since t
 		expect(h.toast.mock.calls[0]?.[0]).toContain("may have changed");
 	});
 
-	it("keeps a note changed between the comparison and the delete", async () => {
+	it("keeps it when the server does not say whether typing is unsaved", async () => {
+		h.oldServer = true;
+		put(id(), "old.md", undefined, body("Theirs."));
+		await deleteAtPageLoad();
+		expect(text(id())).toBe("Theirs.");
+		expect(h.toast.mock.calls[0]?.[0]).toContain("may have changed");
+	});
+
+	it("keeps a note changed between the server's answer and the second delete", async () => {
 		const doc = body("Theirs.");
 		put(id(), "old.md", undefined, doc);
-		h.onDocState.mockImplementation(() => {
-			setTimeout(() => doc.getText("content").insert(0, "Now. "), 0);
-		});
+		h.onRefused.mockImplementationOnce(() => doc.getText("content").insert(0, "Now. "));
 		await deleteAtPageLoad();
 		expect(text(id())).toBe("Now. Theirs.");
 		expect(h.toast).toHaveBeenCalledTimes(1);
 	});
 
-	it("keeps a canvas, whose content cannot be compared here, and says so", async () => {
+	it.each([false, true])("a canvas, with a card being added: %s", async (editing) => {
 		const doc = new Doc();
 		doc.getMap("nodes").set("n1", "a card");
-		put(id(), "board.canvas", undefined, doc, "");
+		put(id(), "board.canvas", undefined, doc);
+		if (editing) {
+			doc.getMap("nodes").set("n2", "another");
+		}
 		await deleteAtPageLoad("board.canvas");
-		expect(server.size).toBe(1);
-		expect(h.toast.mock.calls[0]?.[0]).toContain("may have changed");
+		expect(server.size).toBe(editing ? 1 : 0);
+		expect(h.toast).toHaveBeenCalledTimes(editing ? 1 : 0);
 	});
 });
 

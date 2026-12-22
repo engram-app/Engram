@@ -62,6 +62,22 @@ describe("createIndexedDbPersister", () => {
 		expect((await b.load()).map((o) => o.docId)).toEqual(["a"]);
 	});
 
+	it("a save asked for before another tab's op was taken over does not remove that op", async () => {
+		const ours = createIndexedDbPersister("u1", "v1");
+		await ours.save([op("a")]);
+		const other = createIndexedDbPersister("u1", "v1");
+		await other.load();
+		await other.save([{ ...op("a"), id: "text-op", kind: "text" }]);
+		// Saves run one after the other, so the last one writes after `adopt` has read.
+		const saves = [ours.save([op("a")]), ours.save([op("a")]), ours.save([op("a")])];
+		expect((await ours.adopt("a"))?.id).toBe("text-op");
+		await Promise.all(saves);
+		expect(await ours.takenOver("text-op")).toBe(false);
+		// It is ours now: a save asked for from here on may finish it.
+		await ours.save([]);
+		expect(await ours.load()).toEqual([]);
+	});
+
 	it("clear() removes the persisted queue", async () => {
 		const p = createIndexedDbPersister("u1", "v1");
 		await p.save([op("a")]);

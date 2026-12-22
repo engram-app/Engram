@@ -27,7 +27,7 @@
 import { CrdtOpError } from "../api/crdt-ops";
 import { opPath } from "./held-ops";
 import type { CrdtOp, SendResult } from "./op-queue";
-import { EMPTY_SV, liveRowOf, stateIfUnchanged } from "./seen-version";
+import { EMPTY_SV, refusalOf } from "./seen-version";
 
 /** Replies to a note's text that sending the same bytes again cannot change. */
 const TEXT_REFUSALS: ReadonlySet<string> = new Set([
@@ -43,7 +43,7 @@ async function judgeLate(
 	op: CrdtOp,
 	row: ServerRow | null,
 	hooks: CrdtSendHooks,
-): Promise<{ do: "send"; baseSv?: string } | { do: "done" } | { do: "stale" }> {
+): Promise<{ do: "send"; baseSv?: string } | { do: "done" } | { do: "stale"; reason?: string }> {
 	if (op.kind === "delete") {
 		if (!row) {
 			return { do: "done" };
@@ -55,8 +55,15 @@ async function judgeLate(
 		if (!baseSv && op.seen !== undefined && row.updated_at !== op.seen) {
 			return { do: "stale" };
 		}
-		// No text here to go by: the server refuses unless the note is empty, and
-		// `deleteLate` compares it with what the user saw.
+		if (!baseSv && op.seen === undefined && !(await hooks.isBlank?.(op.docId))) {
+			// Saved by an earlier version: nothing says what the user saw. The server
+			// only checks the note's document, and there are notes whose text is in the
+			// row alone.
+			return { do: "stale", reason: UNSURE_OP };
+		}
+		// No text here to go by. Without a base the server deletes whatever it has;
+		// with an empty one it refuses unless the note is empty, and its refusal
+		// has what `deleteLate` needs to compare.
 		return { do: "send", baseSv: baseSv ?? EMPTY_SV };
 	}
 	if (!row) {
@@ -91,8 +98,6 @@ export interface CrdtOpChannel {
 	crdtCreate(docId: string, path: string): Promise<string>;
 	/** `baseSv`: refuse (`stale_base`) if the note holds edits outside it. */
 	crdtDelete(docId: string, baseSv?: string): Promise<{ doc_id: string }>;
-	/** The note's live document as the server has it (a base64 update). */
-	liveState?(docId: string): Promise<string>;
 	/** Send what this browser has of the note's text; resolves once the server
 	 *  has stored it. */
 	sendText?(docId: string): Promise<void>;
@@ -118,6 +123,8 @@ export interface CrdtSendHooks {
 	/** The note as the server has it now, null if it does not. Asked before an op
 	 *  that waited is sent. A throw holds the op for a retry. */
 	serverRow?: (docId: string) => Promise<ServerRow | null>;
+	/** The server has no text for the note, in its row or its document. */
+	isBlank?: (docId: string) => Promise<boolean>;
 	/** What this browser has seen of the note's text (a base64 state vector), or
 	 *  null if it never had the text. */
 	stateVector?: (docId: string) => string | null | Promise<string | null>;
@@ -178,8 +185,9 @@ export function makeCrdtOpSend(hooks: CrdtSendHooks): (op: CrdtOp) => Promise<Se
 
 	/** A delete that waited. `baseSv` is what this browser had of the text, and that
 	 *  can be older than the list the user looked at. So a refusal is no answer yet:
-	 *  if the row is the one the user saw and the live text is still that row's, the
-	 *  delete goes out once more, now based on that live state. */
+	 *  if the row has the date the user saw, and all of the live text is in that row,
+	 *  the delete goes out once more, based on that text. Whatever is typed after the
+	 *  server's answer is not in that base, so the server refuses again. */
 	const deleteLate = async (op: CrdtOp, ch: CrdtOpChannel, baseSv: string): Promise<SendResult> => {
 		try {
 			await ch.crdtDelete(op.docId, baseSv);
@@ -187,20 +195,18 @@ export function makeCrdtOpSend(hooks: CrdtSendHooks): (op: CrdtOp) => Promise<Se
 			if (!(err instanceof CrdtOpError && err.reason === STALE_OP)) {
 				throw err;
 			}
-			const row = liveRowOf(err.reply);
-			if (row && op.seen !== undefined && row.updated_at !== op.seen) {
+			const { updatedAt, savedSv } = refusalOf(err.reply);
+			if (updatedAt !== undefined && op.seen !== undefined && updatedAt !== op.seen) {
 				return stale(op);
 			}
-			const state = row && op.seen !== undefined ? await ch.liveState?.(op.docId) : undefined;
-			const seenSv = row && state !== undefined ? await stateIfUnchanged(row, state) : null;
-			if (seenSv === null) {
+			if (updatedAt === undefined || op.seen === undefined || savedSv === undefined) {
 				return stale(op, UNSURE_OP);
 			}
 			const now = connection(op);
 			if (typeof now === "string") {
 				return now;
 			}
-			await now.crdtDelete(op.docId, seenSv);
+			await now.crdtDelete(op.docId, savedSv);
 		}
 		hooks.onDeleted?.(op.docId);
 		return "ok";
@@ -215,7 +221,7 @@ export function makeCrdtOpSend(hooks: CrdtSendHooks): (op: CrdtOp) => Promise<Se
 		if (op.held && op.kind !== "text" && hooks.serverRow) {
 			const verdict = await judgeLate(op, await hooks.serverRow(op.docId), hooks);
 			if (verdict.do === "stale") {
-				return stale(op);
+				return stale(op, verdict.reason);
 			}
 			if (verdict.do === "done") {
 				if (op.kind === "delete") {

@@ -2,6 +2,7 @@ import type { ServerRow } from "../crdt/op-dispatch";
 import { getActiveVaultId } from "./active-vault";
 import { api } from "./client";
 import type { VaultTree } from "./queries";
+import { withVault } from "./request-vault";
 
 /** How long one tree answers for ops sent right after each other. */
 const TREE_MS = 5000;
@@ -22,4 +23,12 @@ export function makeServerRow(vaultId: string): (noteId: string) => Promise<Serv
 		}
 		return tree.rows.get(noteId) ?? null;
 	};
+}
+
+/** Whether the server has no text at all for the note, typing not yet saved included. */
+export async function isBlankNote(vaultId: string, noteId: string): Promise<boolean> {
+	const note = await withVault(vaultId, () =>
+		api.get<{ content?: string }>(`/notes/by-id/${encodeURIComponent(noteId)}`),
+	);
+	return note.content === "";
 }

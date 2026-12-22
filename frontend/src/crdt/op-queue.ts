@@ -40,7 +40,7 @@ function supersede(prev: CrdtOp, next: CrdtOp): CrdtOp | null {
 		}
 		return prev.kind === "text" ? next : null;
 	}
-	if (next.kind === "delete" && prev.genesis && next.baseSv === null) {
+	if (next.kind === "delete" && madeHere(prev) && next.baseSv === null) {
 		// The server may have made the note without us hearing of it. It is empty:
 		// this browser never had text for it.
 		return { ...next, baseSv: EMPTY_SV };
@@ -68,6 +68,11 @@ function supersede(prev: CrdtOp, next: CrdtOp): CrdtOp | null {
 			]),
 		],
 	};
+}
+
+/** The note was made in this browser, and the server has not confirmed all of it. */
+export function madeHere(op: CrdtOp): boolean {
+	return op.kind === "text" || op.genesis === true || op.owesText === true;
 }
 
 /** One outbound CRDT op. `attempts` counts failed send attempts so far. */

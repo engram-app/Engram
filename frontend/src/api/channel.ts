@@ -41,7 +41,7 @@ import {
 import { applyVaultTreeEvents, invalidateVaultTree, type VaultTree } from "./queries";
 import { requestVaultId } from "./request-vault";
 import { captureServerFeatures } from "./server-features";
-import { makeServerRow } from "./server-row";
+import { isBlankNote, makeServerRow } from "./server-row";
 import { createUserSocket } from "./user-socket";
 import {
 	type AttachmentEvent,
@@ -835,11 +835,6 @@ export async function connectChannel({
 						scope: ch.topic.replace(/^crdt:/u, ""),
 						crdtCreate: (id, p) => sendCrdtCreate(ch, id, p),
 						crdtDelete: (id, baseSv) => sendCrdtDelete(ch, id, baseSv),
-						liveState: async (id) => {
-							// `adopt`: whatever lineage it is, no local doc gets these bytes.
-							const request = { doc_id: id, adopt: true };
-							return (await pushRequest<{ b64: string }>(ch, "crdt_doc_state", request)).b64;
-						},
 						sendText: async (id) => {
 							const frame = await newNoteFrame(id);
 							if (frame) {
@@ -850,6 +845,7 @@ export async function connectChannel({
 				: null;
 		},
 		serverRow: (id) => serverRow(id),
+		isBlank: (id) => isBlankNote(vaultId, id),
 		stateVector: localStateVector,
 		nextPath: (path, id) => nextFreePath(readTree(), path, id),
 		remapId: () => {

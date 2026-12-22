@@ -29,6 +29,7 @@ import {
 	type CrdtOpQueueOptions,
 	type DropReason,
 	MAX_ATTEMPTS,
+	madeHere,
 } from "./op-queue";
 import type { Persister } from "./op-queue-persist";
 
@@ -78,6 +79,7 @@ export interface CrdtOpQueueControllerDeps {
 	/** The server will not take a new note or its text. It stays queued. */
 	onRefused?: (op: CrdtOp, reason: string) => void;
 	serverRow?: (docId: string) => Promise<ServerRow | null>;
+	isBlank?: (docId: string) => Promise<boolean>;
 	/** Not a promise if the note is open, so later edits cannot get in. With
 	 *  `openOnly`, undefined for a note that is not. */
 	stateVector?: (
@@ -125,6 +127,7 @@ export class CrdtOpQueueController {
 		const hooks: CrdtSendHooks = {
 			channel: deps.channel,
 			serverRow: deps.serverRow,
+			isBlank: deps.isBlank,
 			stateVector: async (docId) => (await deps.stateVector?.(docId)) ?? null,
 			onNameTaken: (op) => this.retryAtNextPath(op),
 			onRefused: deps.onRefused,
@@ -303,9 +306,12 @@ export class CrdtOpQueueController {
 
 	/** The state vector for a delete being made now. A note that is not open is
 	 *  read from disk, and the op gets it a moment later. While connected that is
-	 *  left out: the op needs it only if it ends up waiting, and reads it then. */
+	 *  left out, as the op needs it only if it ends up waiting, and reads it then.
+	 *  Not for a note made here that the server has not confirmed: the date of
+	 *  that one is ours, so its text is all there is to go by later. */
 	private whatUserHas(docId: string): Pick<CrdtOp, "baseSv"> {
-		const sv = this.stateVector?.(docId, this.queue.isJoined());
+		const unanswered = this.queue.all().some((o) => o.docId === docId && madeHere(o));
+		const sv = this.stateVector?.(docId, this.queue.isJoined() && !unanswered);
 		if (!(sv instanceof Promise)) {
 			return { baseSv: sv };
 		}

@@ -115,7 +115,9 @@ describe("crdtCreateNote / crdtDeleteNote — offline gate", () => {
 
 		h.joins.ok?.(); // topic joins → queue flushes held ops
 		await expect(p).resolves.toEqual({ doc_id: "n1" });
-		expect(h.crdtPush).toHaveBeenCalledWith("crdt_delete", { doc_id: "n1" });
+		// This browser never had the note's text, so the base is an empty document
+		// ("AA=="). Without a base the server would delete whatever it has now.
+		expect(h.crdtPush).toHaveBeenCalledWith("crdt_delete", { doc_id: "n1", base_sv: "AA==" });
 	});
 });
 

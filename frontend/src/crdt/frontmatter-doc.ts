@@ -6,12 +6,7 @@ import { isMember } from "@/lib/is-member";
 import { msg } from "../i18n/msg";
 import type { FrontmatterEmit } from "../lib/engram-core";
 import { coerceValue, type PropertyType } from "../viewer/property-types";
-import {
-	type ParsedFrontmatter,
-	parseFrontmatter,
-	projectNote,
-	uniqueKeys,
-} from "./frontmatter-codec";
+import { type ParsedFrontmatter, parseFrontmatter, uniqueKeys } from "./frontmatter-codec";
 
 const EMPTY_DEFAULT: Record<PropertyType, unknown> = {
 	text: "",
@@ -404,12 +399,6 @@ export function emitFrontmatterText(doc: Y.Doc, emit: FrontmatterEmit): string {
 		valuesRec[k] = v;
 	});
 	return emit(keyOrder(doc), valuesRec, readRaws(doc));
-}
-
-/** The whole note as markdown, the way the server writes it from the same doc. */
-export function docMarkdown(doc: Y.Doc, emit: FrontmatterEmit): string {
-	const body = doc.getText(CONTENT_KEY).toString();
-	return projectNote([], {}, body, () => emitFrontmatterText(doc, emit));
 }
 
 /**

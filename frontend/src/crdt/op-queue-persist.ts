@@ -82,12 +82,14 @@ function savedOps(raw: unknown): CrdtOp[] {
 
 /** Write `ops` over the ones we know, in ONE transaction, so two tabs saving at
  *  once cannot lose each other's. An op we saved before that is missing now was
- *  finished by another tab, so it does not go back in. */
+ *  finished by another tab, so it does not go back in. One in `adopted` was taken
+ *  over after `ops` was put together: missing there does not mean it is done. */
 function merge(
 	db: IDBDatabase,
 	key: string,
 	known: ReadonlySet<string>,
 	ops: readonly CrdtOp[],
+	adopted: ReadonlySet<string>,
 ): Promise<void> {
 	return new Promise((resolve, reject) => {
 		const transaction = db.transaction(STORE, "readwrite");
@@ -98,7 +100,7 @@ function merge(
 			const present = new Set(saved.map((op) => op.id));
 			const ours = ops.filter((op) => present.has(op.id) || !known.has(op.id));
 			const ids = new Set([...known, ...ours.map((op) => op.id)]);
-			const next = [...saved.filter((op) => !ids.has(op.id)), ...ours];
+			const next = [...saved.filter((op) => !ids.has(op.id) || adopted.has(op.id)), ...ours];
 			if (next.length > 0) {
 				store.put(next, key);
 			} else {
@@ -187,6 +189,8 @@ export function createIndexedDbPersister(userId: string, vaultId: string): Persi
 	const key = `v2:${oldKey}`;
 	/** Every op this tab has loaded or saved. */
 	const known = new Set<string>();
+	/** For each save not finished: the ops taken over since it was asked for. */
+	const adoptedSince = new Set<Set<string>>();
 	// One save at a time, so each sees what the one before it wrote.
 	let saving: Promise<void> = Promise.resolve();
 	const read = async (db: IDBDatabase) =>
@@ -219,18 +223,25 @@ export function createIndexedDbPersister(userId: string, vaultId: string): Persi
 			const op = ops.find((o) => o.docId === docId);
 			if (op) {
 				known.add(op.id);
+				for (const adopted of adoptedSince) {
+					adopted.add(op.id);
+				}
 			}
 			return op;
 		},
 		save(ops: CrdtOp[]): Promise<void> {
-			saving = saving.then(() =>
-				withDb<void>(undefined, async (db) => {
-					await merge(db, key, known, ops);
-					for (const op of ops) {
-						known.add(op.id);
-					}
-				}),
-			);
+			const adopted = new Set<string>();
+			adoptedSince.add(adopted);
+			saving = saving
+				.then(() =>
+					withDb<void>(undefined, async (db) => {
+						await merge(db, key, known, ops, adopted);
+						for (const op of ops) {
+							known.add(op.id);
+						}
+					}),
+				)
+				.finally(() => adoptedSince.delete(adopted));
 			return saving;
 		},
 		clear(): Promise<void> {
