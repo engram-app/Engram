@@ -5200,7 +5200,7 @@ jobs:
         run: |
           set -o pipefail
           # Without the credentials the [clerk] tests skip themselves and pass.
-          if [ "$SUITE" = other ] && { [ -z "$VITE_CLERK_PUBLISHABLE_KEY" ] || [ -z "$E2E_CLERK_SECRET_KEY" ]; }; then
+          if [ "$SUITE" = clerk ] && { [ -z "$VITE_CLERK_PUBLISHABLE_KEY" ] || [ -z "$E2E_CLERK_SECRET_KEY" ]; }; then
             echo "::error::Clerk credentials are missing: the [clerk] tests would be skipped"
             exit 1
           fi
@@ -6413,6 +6413,7 @@ jobs:
 
       - name: Save deps + _build
         if: steps.mix.outputs.save == 'true'
+        continue-on-error: true
         uses: runs-on/cache/save@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
         with:
           path: |
@@ -6439,6 +6440,7 @@ jobs:
 
       - name: Save Dialyzer PLT
         if: matrix.env == 'dev' && steps.plt.outputs.cache-hit != 'true'
+        continue-on-error: true
         uses: runs-on/cache/save@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
         with:
           path: priv/plts

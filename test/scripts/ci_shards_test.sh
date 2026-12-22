@@ -76,6 +76,12 @@ for project, parts in ran.items():
     n = int(parts[0].split("/")[1])
     expect(sorted(parts) == [f"{i}/{n}" for i in range(1, n + 1)], f"[{project}] runs parts 1..{n} once each (got {parts})")
 expect(collect["if"] == shard["if"], "e2e-browser skips exactly when its shards do")
+# Without credentials the [clerk] tests skip themselves and the job is green.
+clerk = next(r["suite"] for r in shard["strategy"]["matrix"]["include"] if "--project=clerk" in r["args"])
+run = next(s for s in shard["steps"] if s.get("name") == "Run Playwright tests")
+expect(f'[ "$SUITE" = {clerk} ]' in run["run"], "missing Clerk credentials fail the job that runs the [clerk] tests")
+expect(all(f"matrix.suite == '{clerk}' &&" in run["env"][k] for k in ("VITE_CLERK_PUBLISHABLE_KEY", "E2E_CLERK_SECRET_KEY", "CLERK_JWKS_URL", "CLERK_ISSUER")),
+       "Clerk settings reach only that job")
 expect('"${{ needs.e2e-browser-shard.result }}" = success' in collect["steps"][0]["run"], "e2e-browser fails unless every shard succeeded")
 
 plt = next((s for s in jobs["lint"]["steps"] if s.get("name") == "Save Dialyzer PLT"), {"if": ""})
