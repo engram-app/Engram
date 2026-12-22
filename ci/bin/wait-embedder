@@ -13,7 +13,8 @@ end=$((SECONDS + ${2:-180}))
 while :; do
   left=$((end - SECONDS))
   [ "$left" -gt 0 ] || break
-  if curl -sf --max-time "$left" "$url/api/embed" \
+  # Capped, so a request that hangs on a dying server leaves time for another.
+  if curl -sf --max-time "$((left < 60 ? left : 60))" "$url/api/embed" \
     -d '{"model":"mxbai-embed-large","input":"warm","keep_alive":"30m"}' > /dev/null; then
     echo "embedder OK"
     exit 0

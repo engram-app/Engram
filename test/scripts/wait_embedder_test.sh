@@ -8,7 +8,7 @@ fail() { echo "FAIL: $1"; exit 1; }
 mkdir "$TMP/bin"
 cat > "$TMP/bin/curl" <<'SH'
 #!/bin/sh
-echo x >> "$CALLS"
+echo "$*" | head -1 >> "$CALLS"
 [ "$(wc -l < "$CALLS")" -gt "$DOWN_FOR" ]
 SH
 chmod +x "$TMP/bin/curl"
@@ -21,6 +21,7 @@ run() { # <failed calls first> <max seconds>
 run 0 5 || fail "a working embedder passes"
 run 3 5 || fail "an embedder that comes back is waited for"
 [ "$(wc -l < "$TMP/calls")" = 4 ] || fail "it stops at the first embed"
+run 0 180 && grep -q -- '--max-time 60 ' "$TMP/calls" || fail "one hung request cannot use up the whole wait"
 if run 9999 1; then fail "a dead embedder fails"; fi
 grep -q '^::error::' "$TMP/out" || fail "and says so"
 echo "ok: waits for a restart, fails on a dead embedder"
