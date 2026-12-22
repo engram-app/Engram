@@ -70,13 +70,6 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     assert Engram.Workers.ReconcileKeywordIndex.enabled?()
   end
 
-  test "paying to re-embed in that repair is a typed flag key, default off" do
-    assert {:ok, :keyword_repair_reembed} = Overrides.flag_key("keyword_repair_reembed")
-    assert :ok = Overrides.validate(:keyword_repair_reembed, true)
-    assert {:error, _} = Overrides.validate(:keyword_repair_reembed, "on")
-    refute Engram.KeywordStore.Tantivy.Unmatched.reembed?()
-  end
-
   # Prod and staging flip keyword reads by a reviewed flags PR (with its
   # revert PR), never by an unreviewed DB row; self-host has no kwsearch.
   test "the keyword read switch is a typed flag key with a DB fallback, default sparse" do

@@ -117,15 +117,11 @@ defmodule Engram.PromEx.SearchTest do
       metrics =
         PromExMetrics.of(SearchPlugin) |> List.wrap() |> Enum.flat_map(& &1.metrics)
 
-      sums =
-        Enum.filter(metrics, &(&1.event_name == [:engram, :keyword_reconcile, :unmatched]))
+      assert [%Telemetry.Metrics.Sum{tags: [:outcome]} = m] =
+               Enum.filter(metrics, &(&1.event_name == [:engram, :keyword_reconcile, :unmatched]))
 
-      assert Enum.all?(sums, &match?(%Telemetry.Metrics.Sum{tags: [:outcome]}, &1))
-
-      assert Enum.map(sums, &{Enum.at(&1.name, 3), &1.measurement}) == [
-               {:keyword_reconcile_unmatched, :notes},
-               {:keyword_reconcile_unmatched_tokens, :tokens}
-             ]
+      assert m.name == [:engram, :prom_ex, :search, :keyword_reconcile_unmatched, :total]
+      assert m.measurement == :notes
     end
 
     # The kwsearch circuit breaker (`Tantivy.Breaker`): transitions by state

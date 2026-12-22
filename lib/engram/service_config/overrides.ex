@@ -71,8 +71,6 @@ defmodule Engram.ServiceConfig.Overrides do
     # The kwsearch reconcile's kill switch, and the shadow compare's sample
     # rate in per mille (search storage roadmap P2; review M1).
     keyword_reconcile: :boolean,
-    # Whether that repair may pay to re-embed a note (`Tantivy.Unmatched`).
-    keyword_repair_reembed: :boolean,
     keyword_shadow_permille: {:integer, 0..1000},
     # The store keyword searches read (`Engram.KeywordStore.read/0`): a flag
     # key, so prod moves by a reviewed flags PR. Reads kwsearch only while
@@ -306,8 +304,6 @@ defmodule Engram.ServiceConfig.Overrides do
     # The kwsearch reconcile's off switch (`ReconcileKeywordIndex.enabled?/0`),
     # default on: a reviewed flags PR stops the repair on prod and staging.
     keyword_reconcile: :db_fallback,
-    # The same repair's paid part, default off: spending is a reviewed yes.
-    keyword_repair_reembed: :db_fallback,
     # Every other DataMigration kill switch (each `enabled?/0` reading a
     # ServiceConfig key) is a flag key too, so a prod stop is a reviewed
     # flags PR, never an rpc. FlagKeysTest fails on any one left out.

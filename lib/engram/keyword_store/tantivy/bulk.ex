@@ -85,7 +85,7 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
         end
       end)
 
-    :ok = handle_unmatched(user, notes, read.notes)
+    :ok = report_unmatched(user, notes, read.notes)
 
     notes
     |> Enum.reverse()
@@ -109,17 +109,14 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
     end)
   end
 
-  # The pushed notes with a chunk row that matched nothing, against the rest.
-  defp handle_unmatched(user, notes, decrypted) do
-    {short, whole} = Enum.split_with(notes, &(&1.unmatched > 0))
-
-    short =
-      Map.new(short, fn %{note: id} = n ->
+  defp report_unmatched(user, notes, decrypted) do
+    Unmatched.report(
+      user,
+      for %{note: id, unmatched: n} when n > 0 <- notes do
         {:ok, note} = Map.fetch!(decrypted, id)
-        {id, {note, n.unmatched}}
-      end)
-
-    Unmatched.handle(user, short, Enum.map(whole, & &1.note))
+        {note, n}
+      end
+    )
   end
 
   @doc """

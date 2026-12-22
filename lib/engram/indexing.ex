@@ -3899,13 +3899,18 @@ defmodule Engram.Indexing do
       docs = for {chunk, id} <- matched, do: keyword_entry(%{id: id}, chunk, nil)
 
       covered =
-        if note.content_hash != nil and note.content_hash == note.embed_hash,
+        if content_indexed?(note),
           do: cover_rows(rows, chunks, matched),
           else: []
 
       {:ok, docs ++ covered, FeedKey.new(filter_key, languages)}
     end
   end
+
+  @doc "Whether `note`'s chunk rows were built from its current content."
+  @spec content_indexed?(map()) :: boolean()
+  def content_indexed?(%{content_hash: hash, embed_hash: indexed}),
+    do: hash != nil and hash == indexed
 
   # A doc for every row outside `matched`, from the chunks outside it. The
   # content is the one the rows were indexed from, so the row a chunk goes to

@@ -40,9 +40,8 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
     * a release that repairs notes the older one could not bumps `@recheck`:
       a finished cursor without it is due at the next hourly run. The walk
       stores it, so that is once per generation, whatever restarts after.
-    * a diff that repaired a note runs again about an hour later, because a
-      re-index it queued (`Tantivy.Unmatched`) feeds kwsearch only the chunks
-      it embedded: at most #{3} times in a row, counted until a walk repairs
+    * a diff that repaired a note runs again about an hour later, to prove the
+      repair held (no walk re-indexes or embeds anything): at most #{3} times in a row, counted until a walk repairs
       nothing. A note that never heals so costs one walk a day, not 24.
 
   ## Per generation, and the verify pass before a side load serves
