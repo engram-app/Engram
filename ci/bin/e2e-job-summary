@@ -1,0 +1,62 @@
+#!/usr/bin/env python3
+"""Job summary of an Obsidian e2e job: machine, setup and test time, every test.
+
+    e2e-job-summary <junit xml>...
+
+Also prints one `E2E_JOB {json}` line, so runs can be compared from their logs.
+A file that does not exist is a suite that never reported, which is a failure.
+Test names and outcomes only: failure text can quote tokens and note content.
+Env: E2E_JOB_START (epoch of the job's first step), GITHUB_STEP_SUMMARY.
+"""
+import json
+import os
+import sys
+import xml.etree.ElementTree as ET
+from datetime import datetime
+from pathlib import Path
+
+
+def outcome(case):
+    kinds = {child.tag for child in case}
+    if kinds & {"failure", "error"}:
+        return "fail"
+    return "skip" if "skipped" in kinds else "pass"
+
+
+def first_line(path, prefix=""):
+    try:
+        lines = Path(path).read_text().splitlines()
+    except OSError:
+        return "unknown"
+    return next((l.split(":")[-1].strip() for l in lines if l.startswith(prefix)), "unknown")
+
+
+rows, starts, seconds, missing = [], [], 0.0, []
+for path in sys.argv[1:]:
+    if not os.path.exists(path):
+        missing.append(Path(path).name)
+        continue
+    for suite in ET.parse(path).getroot().iter("testsuite"):
+        starts.append(datetime.fromisoformat(suite.get("timestamp")).timestamp())
+        seconds += float(suite.get("time"))
+        rows += [(outcome(c), f"{c.get('classname')}::{c.get('name')}", float(c.get("time"))) for c in suite.iter("testcase")]
+
+count = {k: sum(r[0] == k for r in rows) for k in ("pass", "fail", "skip")}
+job_start = os.environ.get("E2E_JOB_START")
+facts = {
+    "result": "pass" if count["pass"] and not count["fail"] and not missing else "fail",
+    "setup_s": round(min(starts) - int(job_start)) if starts and job_start else None,
+    "test_s": round(seconds),
+    **count,
+    "no_report": missing,
+    "runner": os.environ.get("RUNNER_NAME", "unknown"),
+    "cpus": os.cpu_count(),
+    "cpu": first_line("/proc/cpuinfo", "model name"),
+    "obsidian": first_line(Path.home() / "Applications/.obsidian-version"),
+    "image": os.environ.get("ENGRAM_CI_IMAGE", "unknown").rsplit(":", 1)[-1],
+    "run": os.environ.get("GITHUB_RUN_ID"),
+}
+print("E2E_JOB " + json.dumps(facts))
+with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as out:
+    print("| | |\n|---|---|", *(f"| {k} | {v} |" for k, v in facts.items()), sep="\n", file=out)
+    print("\n| result | test | seconds |\n|---|---|---|", *(f"| {r} | {n} | {s:.1f} |" for r, n, s in rows), sep="\n", file=out)

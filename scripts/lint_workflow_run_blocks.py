@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-r"""Syntax-check every `run:` script in the given workflow files.
+r"""Syntax-check every `run:` script in the given workflow and action files.
 
 Usage:
-    lint_workflow_run_blocks.py .github/workflows/*.yml
+    lint_workflow_run_blocks.py .github/workflows/*.yml .github/actions/*/action.yml
 
 YAML linting proves a workflow file PARSES. It says nothing about whether
 the shell inside `run:` is valid — a `run:` block is just an opaque string
@@ -109,7 +109,9 @@ def main(paths: list[str]) -> int:
         if not doc:
             continue
 
-        for job_name, job in (doc.get("jobs") or {}).items():
+        # A composite action has its steps under `runs`, not in jobs.
+        jobs = doc.get("jobs") or {"runs": doc.get("runs") or {}}
+        for job_name, job in jobs.items():
             for idx, step in enumerate(job.get("steps") or []):
                 script = step.get("run")
                 if not script or step.get("shell") not in SHELL_OK:
