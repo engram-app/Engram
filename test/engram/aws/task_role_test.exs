@@ -37,6 +37,9 @@ defmodule Engram.Aws.TaskRoleTest do
     prev_uri = System.get_env(@uri_env)
     prev_metadata = Application.get_env(:ex_aws, :metadata)
     prev_retry = Application.get_env(:engram, :task_role_retry_ms)
+    # ex_aws's timers name the process, so they outlive a cache restart. Long
+    # enough that none of ours fires during a later test.
+    Application.put_env(:engram, :task_role_retry_ms, 600_000)
     System.put_env(@uri_env, "/v2/credentials/test")
 
     initial = %{respond: fn _n -> {:status, 500} end, calls: 0, test_pid: self()}
@@ -63,7 +66,7 @@ defmodule Engram.Aws.TaskRoleTest do
   defp restore_env(app, key, nil), do: Application.delete_env(app, key)
   defp restore_env(app, key, value), do: Application.put_env(app, key, value)
 
-  # An empty cache and no pending refresh timers, as on a fresh node.
+  # An empty cache, as on a fresh node.
   defp reset_cache do
     {:ok, _} = Application.ensure_all_started(:ex_aws)
     :ok = Supervisor.terminate_child(ExAws.Supervisor, AuthCache)
@@ -122,6 +125,15 @@ defmodule Engram.Aws.TaskRoleTest do
       assert key_id() == "A"
     end
 
+    test "an already expired answer is a failure, not a set to serve or a busy loop",
+         %{script: script} do
+      respond(script, fn _ -> creds("A", -60) end)
+
+      capture_log(fn -> assert catch_failure() == :instance_meta end)
+      Process.sleep(50)
+      assert calls(script) == 4
+    end
+
     test "the shipped limits reach Req and fit ex_aws's 30 s call timeout",
          %{script: script} do
       Application.put_env(
@@ -156,6 +168,7 @@ defmodule Engram.Aws.TaskRoleTest do
       Application.put_env(:engram, :task_role_retry_ms, 200)
       reset_retry_clock()
       respond(script, fn _ -> {:error, :econnrefused} end)
+      started = System.monotonic_time(:millisecond)
 
       log =
         capture_log(fn ->
@@ -170,8 +183,9 @@ defmodule Engram.Aws.TaskRoleTest do
         end)
 
       assert Process.whereis(AuthCache) == pid
-      # About 0.5 s at one try per 200 ms, for 100 callers.
-      assert calls(script) in 1..6
+      # One try per 200 ms, for 100 callers. Measured, so a slow runner passes.
+      elapsed_ms = System.monotonic_time(:millisecond) - started
+      assert calls(script) in 1..(div(elapsed_ms, 200) + 2)
       assert log =~ "aws task-role refresh failed"
       refute log =~ "secret-A"
       refute log =~ "token-A"
@@ -191,6 +205,22 @@ defmodule Engram.Aws.TaskRoleTest do
       {:ok, _} = Supervisor.restart_child(ExAws.Supervisor, AuthCache)
 
       capture_log(fn -> assert key_id() == "A" end)
+    end
+
+    test "an already expired or unusable answer never replaces them", %{script: script} do
+      respond(script, fn _ -> creds("A", 600) end)
+      assert key_id() == "A"
+
+      no_token = ~s({"AccessKeyId":"B","SecretAccessKey":"s","Expiration":"2999-01-01T00:00:00Z"})
+
+      for answer <- [creds("B", -60), {:body, no_token}] do
+        respond(script, fn _ -> answer end)
+        log = capture_log(fn -> reset_retry_clock() end)
+
+        assert key_id() == "A"
+        assert calls(script) == 1
+        assert log =~ "aws task-role refresh failed"
+      end
     end
 
     test "expired credentials are never served", %{script: script} do
@@ -247,7 +277,7 @@ defmodule Engram.Aws.TaskRoleTest do
     assert calls(script) == 0
   end
 
-  # The hold from the first fetch uses the default interval; drop it so the
+  # The hold from the first fetch lasts a long interval; drop it so the
   # refresh is due now, as if that interval had passed.
   defp reset_retry_clock do
     if held = :persistent_term.get(TaskRole, nil),

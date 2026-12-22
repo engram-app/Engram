@@ -101,12 +101,22 @@ defmodule Engram.Aws.TaskRole do
   defp retry?(_req, %Req.Response{status: 200, body: body}), do: parse(body) == :error
   defp retry?(_req, _response_or_error), do: true
 
+  # An expired set is a failed answer too: AWS refuses it, it must not replace a
+  # held set that still works, and ex_aws would ask again with no pause.
   defp parse(body) do
     with {:ok,
-          %{"AccessKeyId" => id, "SecretAccessKey" => secret, "Expiration" => expiration} = doc}
-         when is_binary(id) and is_binary(secret) and is_binary(expiration) <- Jason.decode(body),
-         {:ok, expires_at, _offset} <- DateTime.from_iso8601(expiration) do
-      {:ok, Map.take(doc, @fields), DateTime.to_unix(expires_at, :millisecond)}
+          %{
+            "AccessKeyId" => id,
+            "SecretAccessKey" => secret,
+            "Token" => token,
+            "Expiration" => expiration
+          } = doc}
+         when is_binary(id) and is_binary(secret) and is_binary(token) and is_binary(expiration) <-
+           Jason.decode(body),
+         {:ok, at, _offset} <- DateTime.from_iso8601(expiration),
+         expires_at = DateTime.to_unix(at, :millisecond),
+         true <- expires_at > now() do
+      {:ok, Map.take(doc, @fields), expires_at}
     else
       _ -> :error
     end
