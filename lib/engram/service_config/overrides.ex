@@ -295,7 +295,7 @@ defmodule Engram.ServiceConfig.Overrides do
     # (collection and backup) and, apart from it, the confirmation.
     keyword_vector_drop: :vector_drop_order,
     keyword_vector_drop_confirm: :vector_drop_confirm,
-    # `Engram.Workers.RebuildReport`'s half-hourly state line, flags-only,
+    # `Engram.Workers.RebuildReport`'s hourly state line, flags-only,
     # default OFF.
     rebuild_report: :boolean,
     # Flags-only (`Engram.ServiceConfig.Flags.paused?/1`, `Engram.ClientGate`):
@@ -482,7 +482,7 @@ defmodule Engram.ServiceConfig.Overrides do
   the key as DB-only). A no-op where no flags source is configured: there the
   row is the live switch, and the operator's.
   """
-  @spec pin_for_rollback(atom(), term()) :: :ok | {:error, term()}
+  @spec pin_for_rollback(atom(), term()) :: :ok | {:error, {:invalid_value, atom(), term()}}
   def pin_for_rollback(key, value) do
     with true <- managed?(key), :ok <- validate(key, value) do
       _ = write(key, {:set, value}, "rollback-pin")

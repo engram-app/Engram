@@ -155,6 +155,18 @@ defmodule Engram.Workers.DropKeywordVectorsTest do
              ServiceConfig.override(:keyword_vector_drop, order(), by: "t")
   end
 
+  test "the job queues its own next look only while armed" do
+    path = start_flags(%{})
+    assert :ok = perform_job(Drop, %{})
+    refute_enqueued(worker: Drop)
+
+    write_flags(path, both())
+    capture_log(fn -> assert :ok = perform_job(Drop, %{}) end)
+    assert state() == "armed"
+    assert [%{scheduled_at: at}] = all_enqueued(worker: Drop)
+    assert DateTime.diff(at, DateTime.utc_now()) in 590..600
+  end
+
   test "a malformed value never becomes a flag" do
     capture_log(fn ->
       path = start_flags(%{})

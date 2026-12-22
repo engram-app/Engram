@@ -84,12 +84,12 @@ defmodule Engram.Jobs do
       period: :infinity,
       states: :incomplete
     ],
-    # One at a time fleet-wide, `executing` included; the worker's stored
-    # state is what makes the drop itself run once.
+    # Not `executing`: an armed run queues its own next one. The worker's
+    # stored state, not this, is what makes the drop run once.
     Engram.Workers.DropKeywordVectors => [
       fields: [:worker],
       period: :infinity,
-      states: :incomplete
+      states: [:available, :scheduled, :retryable]
     ],
     Engram.Workers.RebuildReport => [period: 600, states: :incomplete],
     Engram.Workers.BookkeepingCanary => [period: 3000, states: :incomplete],

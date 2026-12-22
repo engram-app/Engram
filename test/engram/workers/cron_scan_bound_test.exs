@@ -53,7 +53,7 @@ defmodule Engram.Workers.CronScanBoundTest do
     Engram.Workers.DropKeywordVectors =>
       "one maintenance_cursors row by name; off unless both keyword_vector_drop flags are set",
     Engram.Workers.RebuildReport =>
-      "one count over live notes and one over rebuild_manifest per half hour, 60 s timeout; off unless the rebuild_report flag is on, for the days of a rebuild",
+      "one count over live notes and one over rebuild_manifest per hour, 60 s timeout; off unless the rebuild_report flag is on, for the days of a rebuild",
     Engram.Workers.CrdtCompact =>
       "note_index_state (narrow) once NoteSizes is done, 100-row LIMIT, 25 compacted per run, daily; archive purge by expires_at (index); off unless the crdt_compaction flag is on",
     Engram.Workers.InstallPingsPruner => "11-row table, delete by age",

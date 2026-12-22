@@ -8,11 +8,11 @@ defmodule Engram.Workers.DropKeywordVectors do
 
   Both flags of `Engram.KeywordStore.DropOrder`, read from the LOADED flags
   only: no env value, DB row or default can order a drop, and a node that has
-  not loaded its flags does nothing. The cron entry runs every 10 minutes on a
-  worker node:
+  not loaded its flags does nothing. The cron entry runs hourly on a worker
+  node, and once armed the job queues its own next look 10 minutes on:
 
-    1. First tick with both flags and every check passed: `armed`, one log line.
-    2. A tick at least 9 minutes later checks everything again, logs what it is
+    1. First look with both flags and every check passed: `armed`, one log line.
+    2. A look at least 9 minutes later checks everything again, logs what it is
        about to delete, stores `called`, and sends the one request.
 
   Taking either flag away before that request cancels it: the flags are read
@@ -28,7 +28,7 @@ defmodule Engram.Workers.DropKeywordVectors do
   walk that repaired or skipped anything (or none in 26 hours, or one running),
   any node that still reads or writes the vectors or does not answer, and a
   collection that is not idle and healthy. Refused is not failed: the next
-  tick looks again. Everything but the last starts the wait over.
+  look tries again. Everything but the last starts the wait over.
 
   ## Once
 
@@ -59,6 +59,7 @@ defmodule Engram.Workers.DropKeywordVectors do
 
   @cursor "keyword_vector_drop"
   @wait_s 9 * 60
+  @next_s 10 * 60
   # The daily walk plus slack.
   @max_walk_age_s 26 * 3600
 
@@ -66,7 +67,24 @@ defmodule Engram.Workers.DropKeywordVectors do
   def timeout(_job), do: :timer.minutes(4)
 
   @impl Oban.Worker
-  def perform(%Oban.Job{}), do: run()
+  def perform(%Oban.Job{}) do
+    :ok = run()
+
+    _ =
+      if look_soon?(Cursor.get(@cursor)),
+        do: {:ok, _} = Oban.insert(new(%{}, schedule_in: @next_s))
+
+    :ok
+  end
+
+  # While armed, and right after the request to read how it ended. A request
+  # that did not take effect is left to the hourly run.
+  defp look_soon?(%{"state" => "armed"}), do: true
+
+  defp look_soon?(%{"state" => "called", "at" => at}),
+    do: System.system_time(:second) - at < @next_s
+
+  defp look_soon?(_row), do: false
 
   @doc false
   # Options: `:now` (a DateTime), and those of `KeywordStore.drop_sparse_vectors/2`.
@@ -212,7 +230,7 @@ defmodule Engram.Workers.DropKeywordVectors do
     refused(reason)
   end
 
-  defp refused(reason), do: info("refused, looks again in 10 minutes", reason: safe(reason))
+  defp refused(reason), do: info("refused, looks again later", reason: safe(reason))
 
   defp about(order) do
     [

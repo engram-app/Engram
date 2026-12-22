@@ -174,14 +174,15 @@ the second one last. Neither does anything alone. On staging the collection is
 checks that a name is there and the time is recent**: that the backup exists, is
 complete and was taken after the stop is yours to check (step 5).
 
-`Engram.Workers.DropKeywordVectors` looks every 10 minutes (minutes 6, 16, ...).
+`Engram.Workers.DropKeywordVectors` looks every hour at minute 30 (not 10:30
+UTC), and every 10 minutes once armed.
 Follow it in Loki, `keyword vector drop`:
 
 1. `armed`: every check passed. **You have about 10 minutes**: removing either
    flag cancels.
 2. `deleting the stored keyword vectors, no undo`, with the collection, points
    count and backup, then `done`.
-3. `refused` names the reason; it looks again in 10 minutes. It also wants the
+3. `refused` names the reason; it looks again at the next hourly run. It also wants the
    last kwsearch repair walk finished within 26 hours with 0 repaired (trashed
    notes included) and 0 skipped: stricter than step 2 above per walk, but it
    sees one walk only, so the two in a row and the read failures are yours.
@@ -205,8 +206,8 @@ What `drop_sparse_vectors/2` answers: `:ok` = done (also when it was already gon
 
 Any other error (a timeout, a 5xx) does not mean it failed: it is sent once, and
 Qdrant may still be working on it. The job stores that it called and reads the
-collection at its next run: gone = `done`; still there = an error line every 10
-minutes and no second call until the order names a new `backup_at`.
+collection at its next run: gone = `done`; still there = an error line every
+hour and no second call until the order names a new `backup_at`.
 
 ### What Qdrant does (`DELETE /collections/{name}/vectors/{vector}`)
 

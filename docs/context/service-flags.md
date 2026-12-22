@@ -30,7 +30,7 @@ also stops loading a new index, so leave it off only while something is wrong.
 `index_rebuild` (`off`, `dry_run`, `on`; env `INDEX_REBUILD`) and
 `rebuild_max_disk_percent` (1..100, default 75; 1 pauses the pass) steer the paid
 index rebuild; `rebuild_report` (boolean, default OFF, flags-only) logs its state
-every half hour (`index-version-self-heal.md`). `keyword_vector_drop` and
+every hour (`index-version-self-heal.md`). `keyword_vector_drop` and
 `keyword_vector_drop_confirm` (both flags-only) order a deletion with NO undo
 (`qdrant-keyword-vector-drop.md`).
 

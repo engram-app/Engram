@@ -1,6 +1,6 @@
 defmodule Engram.Workers.RebuildReport do
   @moduledoc """
-  One log line about the index rebuild, every half hour while the flags-only
+  One log line about the index rebuild, every hour while the flags-only
   `rebuild_report` flag is on: prod has no rpc access, so this is how an
   operator reads the state before each step of
   `docs/context/index-version-self-heal.md`.
