@@ -232,6 +232,23 @@ defmodule Engram.Notes.PathSanitizer do
     normalized |> String.replace(@ignorable, "") |> String.downcase()
   end
 
+  @note_extensions ~w(.md .canvas)
+
+  @doc "Extensions of the files that sync as notes: lowercase, leading dot."
+  @spec note_extensions() :: [String.t()]
+  def note_extensions, do: @note_extensions
+
+  @doc """
+  Whether a file at `path` is a note (markdown or canvas) on some device.
+  Judged as `check/1` judges a segment (case, Unicode compatibility forms,
+  characters HFS+ ignores), and behind trailing dots or spaces: some
+  filesystem resolves each of those to the file `todo.md`.
+  """
+  @spec note_file?(String.t()) :: boolean()
+  def note_file?(path) when is_binary(path) do
+    path |> canonical_segment() |> trim_windows() |> String.ends_with?(@note_extensions)
+  end
+
   # Windows drops trailing dots and spaces when it resolves a name.
   defp trim_windows(part), do: String.replace(part, ~r/[. ]+\z/, "")
 

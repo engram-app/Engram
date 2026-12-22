@@ -342,7 +342,7 @@ defmodule Engram.Attachments.RemoteImport do
       {:ok, %Upload{} = up} ->
         case Uploads.staged_status(up) do
           %{status: "committed"} -> Map.put(r, "status", "committed")
-          %{status: "failed"} -> Map.put(r, "status", "seal_failed")
+          %{status: "failed"} = s -> Map.put(r, "status", seal_code(s))
           %{status: "superseded"} -> Map.put(r, "status", "superseded")
           _ -> r
         end
@@ -963,8 +963,12 @@ defmodule Engram.Attachments.RemoteImport do
     do: %{"status" => "committed", "upload_id" => id}
 
   defp staged_outcome(%{status: "sealing"}, id), do: %{"status" => "sealing", "upload_id" => id}
-  defp staged_outcome(%{status: "failed"}, _id), do: %{"status" => "seal_failed"}
+  defp staged_outcome(%{status: "failed"} = s, _id), do: %{"status" => seal_code(s)}
   defp staged_outcome(%{status: other}, _id), do: %{"status" => other}
+
+  # A refusal the user can act on keeps its own code.
+  defp seal_code(%{seal_error: "note_path"}), do: "note_path"
+  defp seal_code(_status), do: "seal_failed"
 
   # A failed attempt's staged session (if it opened) is aborted through the
   # staged session's own abort path, and its link reservation given back.

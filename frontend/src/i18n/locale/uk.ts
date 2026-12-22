@@ -1502,6 +1502,8 @@ export default {
 	"Executable files don't sync.": "Виконані файли не синхронізуються.",
 	"Upload failed. Try again.": "Помилка завантаження. Спробуйте ще раз.",
 	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"Файли Markdown та canvas – це замітка, а не вкладення.",
 	"Files too large": "Файли занадто великі",
 	"Not enough storage": "Недостатньо місця для зберігання",
 	"There isn't enough room left on your {plan} plan for this file.":

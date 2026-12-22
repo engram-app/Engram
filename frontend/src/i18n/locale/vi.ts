@@ -1396,6 +1396,8 @@ export default {
 	"Executable files don't sync.": "Các tệp thực thi không được đồng bộ hóa.",
 	"Upload failed. Try again.": "Tải lên thất bại. Thử lại.",
 	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"Các tệp Markdown và canvas là ghi chú, không phải tệp đính kèm.",
 	"Files too large": "Tệp quá lớn",
 	"Not enough storage": "Không đủ dung lượng",
 	"There isn't enough room left on your {plan} plan for this file.":

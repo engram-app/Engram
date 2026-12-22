@@ -1390,6 +1390,8 @@ export default {
 	"Executable files don't sync.": "実行ファイルは同期されません。",
 	"Upload failed. Try again.": "アップロードに失敗しました。再試行してください。",
 	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"Markdownファイルとキャンバスファイルは、添付ファイルではなくノートです。",
 	"Files too large": "ファイルが大きすぎます",
 	"Not enough storage": "ストレージ容量が不足しています",
 	"There isn't enough room left on your {plan} plan for this file.":
