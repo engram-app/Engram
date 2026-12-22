@@ -348,6 +348,50 @@ defmodule Engram.Workers.BodyDriftAuditRunTest do
     end
   end
 
+  # The row release 0.121.0 left in prod: a done run with `unexplained` notes.
+  test "the first prod run's row is dropped and a new run starts on the same tick" do
+    flag(true)
+
+    old = %{
+      "run_id" => Ecto.UUID.generate(),
+      "started_at" => System.system_time(:second) - 3600,
+      "state" => "done",
+      "snapshot" => %{
+        "scanned" => 9,
+        "compared" => 8,
+        "matched" => 5,
+        "mismatched" => 3,
+        "unexplained" => 2,
+        "tail_only" => 0,
+        "null_state_with_content" => 0,
+        "not_projectable" => 1,
+        "empty" => 0,
+        "live" => 9,
+        "canvas_blank_with_body" => 0,
+        "tail" => %{"matched" => 0, "mismatched" => 0, "unexplained" => 0},
+        "classes" => %{"unexplained" => 2, "canvas_blank" => 1},
+        "errors" => %{},
+        "last_id" => Ecto.UUID.generate()
+      }
+    }
+
+    :ok = Cursor.put(@cursor, old)
+    log = capture_log(fn -> assert :ok = Run.run() end)
+
+    assert log =~ "body drift audit re-armed"
+    assert log =~ "body drift audit started"
+    assert_received {:audit, %{completed: 0, unexplained: 2}}
+
+    assert %{
+             "state" => "done",
+             "run_id" => id,
+             "snapshot" => %{"scanned" => 3, "unexplained" => 0}
+           } =
+             Cursor.get(@cursor)
+
+    assert id != old["run_id"]
+  end
+
   test "an older build's result is withdrawn with the flag off too" do
     flag(true)
     capture_log(fn -> assert :ok = Run.run() end)
