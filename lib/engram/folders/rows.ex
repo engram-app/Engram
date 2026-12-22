@@ -1836,8 +1836,7 @@ defmodule Engram.Folders.Rows do
   @spec move_bare_explicit(map(), Ecto.UUID.t(), String.t(), String.t()) ::
           {:ok, 0 | 1} | {:error, term()}
   def move_bare_explicit(user, vault_id, old, new) do
-    with %{^old => id} when is_binary(id) <- ids_by_path(user, vault_id, [old]),
-         true <- Repo.exists?(from(f in Folder, where: f.id == ^id and f.explicit)) do
+    with id when is_binary(id) <- explicit_id(user, vault_id, old) do
       _ = Engram.Vaults.next_seq!(vault_id)
 
       if bare?(user, vault_id, old),
@@ -1901,6 +1900,21 @@ defmodule Engram.Folders.Rows do
   end
 
   @doc """
+  The id of the live row at `folder` when it is explicit (made on purpose, the
+  job a folder marker did), else nil. Runs inside the caller's tenant
+  transaction.
+  """
+  @spec explicit_id(Engram.Accounts.User.t(), Ecto.UUID.t(), String.t()) :: Ecto.UUID.t() | nil
+  def explicit_id(user, vault_id, folder) do
+    with %{^folder => id} when is_binary(id) <- ids_by_path(user, vault_id, [folder]),
+         true <- Repo.exists?(from(f in Folder, where: f.id == ^id and f.explicit)) do
+      id
+    else
+      _ -> nil
+    end
+  end
+
+  @doc """
   Clears the explicit flag of the live row at `folder` when it is set, with
   no marker involved: `true` if it was explicit (after bumping the vault seq,
   which the listings' caches and etags key on), `false`, touching nothing,
@@ -1909,8 +1923,7 @@ defmodule Engram.Folders.Rows do
   """
   @spec clear_explicit(Engram.Accounts.User.t(), Ecto.UUID.t(), String.t()) :: boolean()
   def clear_explicit(user, vault_id, folder) do
-    with %{^folder => id} when is_binary(id) <- ids_by_path(user, vault_id, [folder]),
-         true <- Repo.exists?(from(f in Folder, where: f.id == ^id and f.explicit)) do
+    with id when is_binary(id) <- explicit_id(user, vault_id, folder) do
       _ = Engram.Vaults.next_seq!(vault_id)
 
       from(f in Folder, where: f.id == ^id and f.explicit)

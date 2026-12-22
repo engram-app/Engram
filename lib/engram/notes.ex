@@ -10224,7 +10224,8 @@ defmodule Engram.Notes do
           select: %{id: n.id}
         )
 
-      Repo.one(from(u in subquery(union_all(notes, ^markers)), select: true, limit: 1)) == true
+      Repo.one(from(u in subquery(union_all(notes, ^markers)), select: true, limit: 1)) == true or
+        Rows.explicit_id(user, vault.id, folder) != nil
     end)
   end
 
