@@ -7,6 +7,7 @@ defmodule Engram.Attachments.DirectLinkTest do
   use Engram.DataCase, async: false
 
   import Ecto.Query
+  import Mox
 
   alias Engram.Attachments
   alias Engram.Attachments.Attachment
@@ -289,6 +290,35 @@ defmodule Engram.Attachments.DirectLinkTest do
                Repo.get!(UploadLink, link.id, skip_tenant_check: true)
 
       assert {:error, {:link_limit, :files}} = start(user, vault, sealed("x"), "in/b.txt", link)
+    end
+
+    test "a retry that overtakes its own first start is that session, charged once",
+         %{user: user, vault: vault} do
+      prev = Application.get_env(:engram, :storage)
+      Application.put_env(:engram, :storage, Engram.MockStorage)
+      on_exit(fn -> Application.put_env(:engram, :storage, prev) end)
+      stub_with(Engram.MockStorage, InMemory)
+
+      link = link!(user, vault, "in", max_files: 1)
+      file = sealed("hello")
+      calls = :atomics.new(1, [])
+
+      # Both starts found no session; the other one inserts first.
+      stub(Engram.MockStorage, :start_multipart, fn key, opts ->
+        if :atomics.add_get(calls, 1, 1) == 1,
+          do: {:ok, _} = start(user, vault, file, "in/a.txt", link)
+
+        InMemory.start_multipart(key, opts)
+      end)
+
+      assert {:ok, session} = start(user, vault, file, "in/a.txt", link)
+      assert :atomics.get(calls, 1) == 2
+
+      assert %{used_files: 1, used_bytes: 5} =
+               Repo.get!(UploadLink, link.id, skip_tenant_check: true)
+
+      :ok = put_all!(session, file)
+      assert {:ok, %Attachment{}} = complete(user, vault, file, link)
     end
 
     test "bytes over the link's total are `link_bytes`", %{user: user, vault: vault} do
