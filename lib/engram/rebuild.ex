@@ -981,6 +981,22 @@ defmodule Engram.Rebuild do
 
   defp build_chunker, do: elem(build_versions(), 0)
 
+  @doc """
+  The chunker version one index pass of `note` cuts at: the target. An edit
+  of a note stamped below v5 cuts at v5 at most, because `pass_stamp/3` may
+  keep that old stamp and readers cut the note at its stamp; the rebuild pass
+  (`rebuild?`) then takes it to the target.
+  """
+  @spec pass_chunker(map(), boolean()) :: integer()
+  def pass_chunker(note, rebuild?) do
+    {target, _keyword} = target_versions()
+    old = Map.get(note, :chunker_version)
+
+    if not rebuild? and is_integer(old) and old < @fresh_below,
+      do: min(target, @fresh_below),
+      else: target
+  end
+
   @doc false
   # `fun.(repo)` once on the maintenance pool where configured (it sees every
   # tenant), else once per user inside that user's tenant. See

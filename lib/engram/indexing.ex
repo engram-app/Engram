@@ -145,7 +145,7 @@ defmodule Engram.Indexing do
       Keyword.get(opts, :embed_trigger, :edit),
       [actor: Keyword.get(opts, :embed_actor, :system)],
       fn ->
-        with_pass_chunker(opts, fn ->
+        with_pass_chunker(Rebuild.pass_chunker(note, opts[:rebuild] == true), fn ->
           with_pass_model(user, opts, fn ->
             case index_once(note, vault, user, opts) do
               {:error, :frontmatter_keys_gone} -> index_once(note, vault, user, opts)
@@ -161,10 +161,8 @@ defmodule Engram.Indexing do
   @pass_chunker_key {__MODULE__, :pass_chunker}
 
   # The chunker version this pass cuts at, read once so a setting that moves
-  # mid-pass cannot split one note over two layouts. `opts[:chunker]`, else
-  # the target the pass will stamp.
-  defp with_pass_chunker(opts, fun) do
-    version = opts[:chunker] || elem(Rebuild.target_versions(), 0)
+  # mid-pass cannot split one note over two layouts.
+  defp with_pass_chunker(version, fun) do
     prev = Process.put(@pass_chunker_key, version)
 
     try do
@@ -3562,7 +3560,7 @@ defmodule Engram.Indexing do
     with {:ok, note} <- with_path(note, user),
          {:ok, content_key} <- Crypto.dek_content_hash_key(user) do
       # At the BUILD's version: a dry run plans the pass before it is on.
-      with_pass_chunker([chunker: Markdown.chunker_version()], fn ->
+      with_pass_chunker(Markdown.chunker_version(), fn ->
         case parse_chunks(note) do
           [] ->
             {:ok, zero}

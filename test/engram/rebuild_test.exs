@@ -75,6 +75,17 @@ defmodule Engram.RebuildTest do
       assert {6, _} = Rebuild.pass_stamp(note, true, 6)
     end
 
+    # Such a note may keep its old stamp, and readers cut it at that stamp.
+    test "an edit of a note from before v5 stays at the old sizes; the rebuild doubles it" do
+      note = %{chunker_version: 3, keyword_version: 2}
+
+      assert Rebuild.pass_chunker(note, false) == 5
+      assert {3, _} = Rebuild.pass_stamp(note, true, 5)
+      assert Rebuild.pass_chunker(note, true) == 6
+      assert Rebuild.pass_chunker(%{note | chunker_version: 5}, false) == 6
+      assert Rebuild.pass_chunker(%{note | chunker_version: nil}, false) == 6
+    end
+
     test "a pass that cut at the old sizes keeps that stamp when the target moved" do
       note = %{chunker_version: 5, keyword_version: 5}
       assert {5, _} = Rebuild.pass_stamp(note, true, 5)
