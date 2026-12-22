@@ -1789,7 +1789,9 @@ defmodule Engram.AttachmentsTest do
       # REQUEST-boundary guard. The folder cascade is server-internal and
       # must chunk under it, not crash on a big folder.
       Mox.stub(Engram.MockStorage, :delete_many, fn keys -> {:ok, length(keys)} end)
-      for i <- 1..501, do: put_attachment(user, vault, "Big/f#{i}.png")
+      Mox.stub(Engram.MockStorage, :put, fn _key, _bin, _opts -> :ok end)
+      atts = for i <- 1..501, do: %{path: "Big/f#{i}.png"}
+      Engram.Fixtures.insert_attachments!(user, vault, atts, placed: true)
 
       assert {:ok, 501} = Attachments.delete_folder(user, vault, "Big")
       assert live_paths(user, vault) == []
