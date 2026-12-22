@@ -200,4 +200,4 @@ mix sobelow --exit low --skip             # ~5s (--skip honours .sobelow-skips; 
 mix dialyzer                              # ~32s warm; ~8 min the FIRST time in a new worktree (PLT re-key)
 ```
 
-Pre-push hook (`.githooks/pre-push`, activate with `git config core.hooksPath .githooks`) runs format, compile, credo and sobelow; dialyzer is skipped there (too slow), so run it yourself. Ratchet rule: a lint is fixed to zero findings, then made fatal, and new findings fail CI. Deferred ratchets: `Readability.Specs` (`@spec` on every public function, ~225 outstanding) and `Design.DuplicatedCode` (13 outstanding).
+Pre-push hook (`.githooks/pre-push`, activate with `scripts/install-hooks.sh`) runs format and credo on the Elixir files the branch changed, nothing else: run compile, sobelow and dialyzer yourself or let CI. Ratchet rule: a lint is fixed to zero findings, then made fatal, and new findings fail CI. Deferred ratchets: `Readability.Specs` (`@spec` on every public function, ~225 outstanding) and `Design.DuplicatedCode` (13 outstanding).

@@ -10,9 +10,6 @@ inputs:
   push:
     description: "'true' to push the arm64 manifest to GHCR by digest"
     default: "false"
-  cache-to:
-    description: buildx cache-to spec; empty = read-only cache
-    default: ""
   github-token:
     description: token for the GHCR push (only used when push is 'true')
     default: ""
@@ -30,6 +27,19 @@ runs:
       with:
         driver: docker-container
 
+    - name: Image name
+      id: name
+      shell: bash
+      run: echo "ghcr_image=$(bash ci/bin/ghcr-image)" >> "$GITHUB_OUTPUT"
+
+    - name: Login to GHCR
+      if: inputs.push == 'true'
+      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+      with:
+        registry: ghcr.io
+        username: ${{ github.actor }}
+        password: ${{ inputs.github-token }}
+
     # HEX_MIRROR is deliberately not passed: it is a LAN address a
     # GitHub-hosted runner cannot reach, and the Dockerfile falls back to
     # repo.hex.pm when it is empty.
@@ -42,8 +52,12 @@ runs:
         provenance: false
         sbom: false
         tags: engram:arm64-smoke
-        cache-from: type=gha,scope=image-arm64
-        cache-to: ${{ inputs.cache-to }}
+        cache-from: type=registry,ref=${{ steps.name.outputs.ghcr_image }}:buildcache-arm64
+        # One GHCR tag, overwritten by main. In the GitHub cache each main push
+        # added ~1.2 GB and pushed the test caches out of its 10 GB. The package
+        # is public, so PRs (forks too) read it without a login. A failed export
+        # must not fail a publish.
+        cache-to: ${{ inputs.push == 'true' && format('type=registry,ref={0}:buildcache-arm64,mode=max,image-manifest=true,ignore-error=true', steps.name.outputs.ghcr_image) || '' }}
         build-args: |
           VITE_GIT_SHA=${{ github.sha }}
           RELEASE_SHA=${{ github.sha }}
@@ -51,20 +65,6 @@ runs:
     - name: Every NIF loads on arm64
       shell: bash
       run: ci/bin/image-nif-smoke engram:arm64-smoke aarch64
-
-    - name: Image name
-      id: name
-      if: inputs.push == 'true'
-      shell: bash
-      run: echo "ghcr_image=$(bash ci/bin/ghcr-image)" >> "$GITHUB_OUTPUT"
-
-    - name: Login to GHCR
-      if: inputs.push == 'true'
-      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-      with:
-        registry: ghcr.io
-        username: ${{ github.actor }}
-        password: ${{ inputs.github-token }}
 
     # Same inputs as the build above, so every layer is a hit in this
     # builder's local state: this step only exports and pushes.
@@ -78,7 +78,7 @@ runs:
         provenance: false
         sbom: false
         outputs: type=image,name=${{ steps.name.outputs.ghcr_image }},push-by-digest=true,name-canonical=true,push=true
-        cache-from: type=gha,scope=image-arm64
+        cache-from: type=registry,ref=${{ steps.name.outputs.ghcr_image }}:buildcache-arm64
         build-args: |
           VITE_GIT_SHA=${{ github.sha }}
           RELEASE_SHA=${{ github.sha }}

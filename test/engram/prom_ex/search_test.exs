@@ -113,6 +113,17 @@ defmodule Engram.PromEx.SearchTest do
       assert m.measurement == :notes
     end
 
+    test "sums notes with an unmatched chunk row by outcome" do
+      metrics =
+        PromExMetrics.of(SearchPlugin) |> List.wrap() |> Enum.flat_map(& &1.metrics)
+
+      assert [%Telemetry.Metrics.Sum{tags: [:outcome]} = m] =
+               Enum.filter(metrics, &(&1.event_name == [:engram, :keyword_reconcile, :unmatched]))
+
+      assert m.name == [:engram, :prom_ex, :search, :keyword_reconcile_unmatched, :total]
+      assert m.measurement == :notes
+    end
+
     # The kwsearch circuit breaker (`Tantivy.Breaker`): transitions by state
     # and reason, and the per-node state gauge the breaker-open alert reads.
     test "counts breaker transitions and gauges its state on [:engram, :search, :keyword_breaker]" do

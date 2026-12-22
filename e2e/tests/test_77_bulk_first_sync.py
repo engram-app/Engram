@@ -26,12 +26,11 @@ import json
 import logging
 import os
 import shutil
-import threading
 import time
 
 import pytest
 
-from helpers.residency_probe import read_resident_rooms
+from helpers.residency_probe import PeakRoomSampler
 from helpers.room_probe import arm_room_starts, read_room_starts
 from helpers.route_probe import arm_routes, read_routes
 from helpers.vault import write_note
@@ -132,50 +131,6 @@ KICK_SYNC = (
     "e => { window.__e2e77 = {done: true, error: String(e)}; }); true"
 )
 SYNC_STATE = "JSON.stringify(window.__e2e77 || null)"
-
-
-class _PeakResidencySampler:
-    """Poll room residency on a background thread for the whole sync.
-
-    Residency is a burst quantity (see residency_probe): the peak is only
-    trustworthy if sampled continuously ACROSS the import. Sampling between
-    fullSync passes did not do that — one pass usually carries the whole import,
-    so the "running peak" was just a before/after pair. A thread also keeps the
-    probe's docker-exec + rpc cost off the test's own control flow.
-    """
-
-    def __init__(self, interval_s: float = 1.0) -> None:
-        self.peak = 0
-        self._error: BaseException | None = None
-        self._stop = threading.Event()
-        self._interval = interval_s
-        self._thread = threading.Thread(target=self._run, daemon=True)
-
-    def _run(self) -> None:
-        while True:
-            try:
-                self.peak = max(self.peak, read_resident_rooms())
-            except BaseException as e:  # re-raised on the test thread by stop()
-                self._error = e
-                return
-            if self._stop.wait(self._interval):
-                return
-
-    def start(self) -> "_PeakResidencySampler":
-        self._thread.start()
-        return self
-
-    def abort(self) -> None:
-        self._stop.set()
-
-    def stop(self) -> int:
-        """Take one final sample, stop, and return the peak (raises probe errors)."""
-        self._stop.set()
-        self._thread.join(timeout=30)
-        if self._error is not None:
-            raise AssertionError(f"residency probe failed mid-sync: {self._error!r}")
-        self.peak = max(self.peak, read_resident_rooms())
-        return self.peak
 
 
 def _server_bulk_count(api_sync) -> int:
@@ -293,7 +248,7 @@ async def _cleanup_bulk_residue(vault_a, cdp_a, api_sync) -> None:
 @pytest.mark.timeout(SAFETY_CEILING_S + 300)  # ceiling + index wait + probes/cleanup
 @pytest.mark.asyncio
 async def test_bulk_first_sync_timing(vault_a, cdp_a, api_sync):
-    sampler: _PeakResidencySampler | None = None
+    sampler: PeakRoomSampler | None = None
     try:
         # Arm BEFORE the gate work: the counters are cumulative per node and the
         # measured window is a delta, so arming early only widens what is
@@ -342,7 +297,7 @@ async def test_bulk_first_sync_timing(vault_a, cdp_a, api_sync):
         # report a partial count while the remainder lands moments later. So the
         # SERVER manifest is the oracle, and a sync that settled short of it is
         # re-kicked (never stacked on an in-flight one).
-        sampler = _PeakResidencySampler().start()
+        sampler = PeakRoomSampler().start()
         started = time.monotonic()
         last_progress = started
         bulk_count = 0
@@ -432,6 +387,6 @@ async def test_bulk_first_sync_timing(vault_a, cdp_a, api_sync):
             "is #1409's open half — the ratchet only fails when it gets WORSE."
         )
     finally:
-        if sampler is not None:  # failed mid-sync: stop the thread, keep the real error
+        if sampler is not None:  # failed mid-sync: stop the sampler, keep the real error
             sampler.abort()
         await _cleanup_bulk_residue(vault_a, cdp_a, api_sync)

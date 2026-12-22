@@ -1,4 +1,6 @@
-ExUnit.start(assert_receive_timeout: 2_000)
+# `timeout` only stops a hung test. One hosted runner ran everything 3 to 5
+# times slower than the others and hit the 60 s default (run 50983146574).
+ExUnit.start(assert_receive_timeout: 2_000, timeout: 180_000)
 Ecto.Adapters.SQL.Sandbox.mode(Engram.Repo, :manual)
 
 # Own the per-process service-config override table on the long-lived suite
@@ -31,7 +33,9 @@ ExUnit.configure(capture_log: true)
 
 # Peak memory per BEAM, printed as MEMWATCH lines (CI copies them into the job
 # summary). A partition runs under a container memory cap; see MemoryWatch.
-ExUnit.configure(formatters: [ExUnit.CLIFormatter, Engram.Test.MemoryWatch])
+ExUnit.configure(
+  formatters: [ExUnit.CLIFormatter, Engram.Test.MemoryWatch, Engram.Test.SlowModules]
+)
 
 # Preload every module, as prod's embedded-mode release does. Tests run in
 # interactive mode, so a module's first use goes through the single code

@@ -67,7 +67,7 @@ defmodule Engram.Links do
           by_path: %{String.t() => {non_neg_integer(), binary()}}
         }
 
-  @note_exts ~w(.md .canvas)
+  @note_exts Engram.Notes.PathSanitizer.note_extensions()
 
   # What the read paths need of an edge; the full row (17 columns, 5 uuids)
   # cost 28 us per edge to load against 7 for the decrypt.

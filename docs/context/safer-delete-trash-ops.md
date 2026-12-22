@@ -34,7 +34,8 @@ attachments and only S3 versioning saved the blobs (#2159).
   `attachment_bytes_cap`, then restores markers (through the create path, which
   revives in place), notes, attachments. Skips, with a reason: `:path_taken`
   (a live row holds the path), `:expired` (past retention), `:unavailable` (blob
-  claimed or reaped by the GC), `:changed` (row moved since the plan).
+  claimed or reaped by the GC), `:note_path` (an attachment stored at a `.md` or
+  `.canvas` path: reviving it would overwrite the note on devices), `:changed` (row moved since the plan).
 - **Notes** come back through `move_note/7`, the same resurrect leg an id-keyed
   re-push uses, minus the delete-wins window (`recent_same_path_tombstone?`).
   Paths are claimed in the index authority BEFORE the row transactions

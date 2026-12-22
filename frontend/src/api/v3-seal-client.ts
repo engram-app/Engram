@@ -205,13 +205,15 @@ export async function sealPartOff(
 	return out;
 }
 
-/** Test seam: how a worker is made (null: none). Resets the shared state,
- *  dropping any request still held. */
-export function setSealWorkerFactory(f?: () => WorkerLike | null): void {
+/** How a worker is made. `null`: never, seal on the page by choice, so
+ *  nothing is logged (the upload widget, whose sandbox cannot load one).
+ *  Omitted: the default. Resets the shared state, dropping any request still
+ *  held. */
+export function setSealWorkerFactory(f?: (() => WorkerLike | null) | null): void {
 	stop();
 	pending.clear();
 	factory = f ?? defaultFactory;
-	broken = false;
+	broken = f === null;
 }
 
 export { STALL_BASE_MS, STALL_MIN_BYTES_PER_MS };

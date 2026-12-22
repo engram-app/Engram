@@ -7,7 +7,7 @@
 # is therefore part of the saved key, and restore-keys only name two scopes:
 #   1. the caller's own scope (its own earlier pushes)
 #   2. main (always warm, always reviewed code)
-# Scope "main" is only ever produced by a push to main; every other ref gets
+# Scope "main" is only ever produced by a push to main or its nightly; every other ref gets
 # "b" + a hash of its branch name, so the two cannot collide (a fork branch
 # named "main" still hashes).
 #
@@ -21,7 +21,9 @@ set -euo pipefail
 HEAD_REF="${HEAD_REF:-}"
 OUT="${GITHUB_OUTPUT:-/dev/stdout}"
 
-if [ "$EVENT_NAME" = "push" ] && [ "$REF_NAME" = "main" ]; then
+# The nightly counts as main: marker hits skip most compiles on a main push, so
+# without it nothing would refresh the scope every new branch starts from.
+if [ "$REF_NAME" = "main" ] && { [ "$EVENT_NAME" = "push" ] || [ "$EVENT_NAME" = "schedule" ]; }; then
   SCOPE="main"
 else
   # pull_request: head_ref is the branch; merge_group/others: ref_name.

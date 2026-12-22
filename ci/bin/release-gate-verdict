@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Whether a force_full verify.yml run proves a release: every job below must be
+# present and `success`. A skip or an absent job is a failure: force_full skips
+# nothing. Used by deploy-prod.yml's release gate, for a fresh run and to decide
+# whether a finished one can be reused.
+#
+# `unit-tests` (Todd, 2026-12-21): the gate read only the e2e jobs, so a red
+# ExUnit suite on a release tag did not stop the deploy.
+#
+# Usage: release-gate-verdict JOBS_JSON   (gh run view --json jobs)
+set -euo pipefail
+required=(e2e-clerk e2e-crdt e2e-browser unit-tests)
+rc=0
+for job in "${required[@]}"; do
+  concl=$(jq -r --arg j "$job" '[.jobs[] | select(.name == $j)] | (first | .conclusion) // "absent"' "$1")
+  echo "$job=$concl"
+  [ "$concl" = success ] || rc=1
+done
+exit "$rc"

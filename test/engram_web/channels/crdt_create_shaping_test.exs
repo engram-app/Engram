@@ -19,9 +19,9 @@ defmodule EngramWeb.CrdtCreateShapingTest do
   alias Engram.Workers.{EmbedNote, ExtractNoteLinks, NoteCommitted}
   alias EngramWeb.SyncRateLimit
 
-  # Every burst below is a handful of creates; 9 s keeps the whole test in
-  # one 10 s window so no fixed window rolls mid-burst.
-  @burst_ms 9_000
+  # Every burst below is a handful of creates, well under a second. 3 s ahead
+  # keeps it in one 10 s window; 9 s made nine calls in ten sleep, ~4 s each.
+  @burst_ms 3_000
 
   setup do
     prev = Application.get_env(:engram, :vault_create_rate_limit_override)

@@ -18,10 +18,13 @@ room alive (an observer process holds it) so no rebind heals the damage until
 
 from __future__ import annotations
 
+import asyncio
 import json
+import time
 from dataclasses import dataclass
 
 from helpers.backend_rpc import LOAD_DOC_EXPR, backend_rpc, vault_user_expr
+from helpers.latency import DELIVERY_TIMEOUT
 
 _FM = "Engram.Notes.CrdtBridge"
 
@@ -69,6 +72,17 @@ def read_server_doc(vault_id: str, note_id: str) -> ServerDoc:
     assert line, f"server doc probe returned {out!r}"
     raw = json.loads(line.removeprefix("DOC\t"))
     return ServerDoc(raw["order"], raw["values"], raw["body"], raw["sv"])
+
+
+async def wait_server_doc(vault_id: str, note_id: str, done, what: str):
+    """Poll the server doc until `done(doc)`; fail with the last doc seen."""
+    deadline = time.monotonic() + DELIVERY_TIMEOUT
+    doc = read_server_doc(vault_id, note_id)
+    while not done(doc) and time.monotonic() < deadline:
+        await asyncio.sleep(1)
+        doc = read_server_doc(vault_id, note_id)
+    assert done(doc), f"server doc never reached: {what}\nlast doc: {doc}"
+    return doc
 
 
 def _in_room(vault_id: str, note_id: str, fun: str, pin: bool) -> None:

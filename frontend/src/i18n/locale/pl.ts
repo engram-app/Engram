@@ -1399,6 +1399,8 @@ export default {
 	"Over the limit for this account.": "Osiągnięto limit dla tego konta.",
 	"This link expired. Ask the assistant for a new one.":
 		"Ten link wygasł. Poproś asystenta o nowy.",
+	"Markdown and canvas files are notes, not attachments.":
+		"Pliki Markdown i canvas to notatki, a nie załączniki.",
 	"Upload failed.": "Przesyłanie nie powiodło się.",
 	"{name}: this file type is not allowed.": "{name}: ten typ pliku nie jest dozwolony.",
 	"{name}: over this link's limit.": "{name}: przekroczono limit tego linku.",
@@ -1794,11 +1796,11 @@ export default {
 	"Keep both to move them with a number added to the name.":
 		"Zachowaj oba pliki i przenieś je, dodając numer do nazwy.",
 	"Keep both": "Zachowaj oba",
-	"{folder} already has files with these {count} names": {
+	"{count} files have names already used in {folder}": {
 		one: "{folder} już ma plik o tej nazwie",
-		few: "{folder} już ma pliki o tych {count} nazwach",
-		many: "{folder} ma już pliki o tych {count} nazwach",
-		other: "{folder} już zawiera pliki o takich nazwach ({count})",
+		few: "{count} pliki mają nazwy już używane w {folder}",
+		many: "{count} plików ma nazwy już używane w {folder}",
+		other: "{count} pliki mają nazwy już używane w {folder}",
 	},
 	"These {count} files would share a name with others in {folder}": {
 		one: "Ten plik miałby taką samą nazwę jak inny w {folder}",

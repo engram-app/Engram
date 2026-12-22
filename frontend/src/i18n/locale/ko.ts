@@ -1289,6 +1289,8 @@ export default {
 	"Over the limit for this account.": "이 계정의 제한을 초과했습니다.",
 	"This link expired. Ask the assistant for a new one.":
 		"이 링크가 만료되었습니다. 어시스턴트에게 새 링크를 요청하세요.",
+	"Markdown and canvas files are notes, not attachments.":
+		"마크다운 및 캔버스 파일은 첨부 파일이 아닌 노트입니다.",
 	"Upload failed.": "업로드에 실패했습니다.",
 	"{name}: this file type is not allowed.": "{name}: 이 파일 형식은 허용되지 않습니다.",
 	"{name}: over this link's limit.": "{name}: 이 링크의 제한을 초과했습니다.",
@@ -1641,8 +1643,8 @@ export default {
 	Move: "이동",
 	"Keep both to move them with a number added to the name.": "이름을 변경하여 함께 이동합니다.",
 	"Keep both": "둘 다 유지하세요",
-	"{folder} already has files with these {count} names": {
-		other: '"{folder}"에는 이미 이러한 이름의 {count} 파일이 있습니다',
+	"{count} files have names already used in {folder}": {
+		other: "{count}개의 파일이 {folder}에서 이미 사용된 이름과 같습니다",
 	},
 	"These {count} files would share a name with others in {folder}": {
 		other: "이 {count} 파일들은 {folder} 내의 다른 파일들과 동일한 이름을 가질 수 있습니다",

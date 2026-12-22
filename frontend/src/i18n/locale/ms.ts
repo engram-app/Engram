@@ -1314,6 +1314,8 @@ export default {
 	"Over the limit for this account.": "Melebihi had untuk akaun ini.",
 	"This link expired. Ask the assistant for a new one.":
 		"Pautan ini telah tamat tempoh. Minta pembantu untuk pautan baru.",
+	"Markdown and canvas files are notes, not attachments.":
+		"Fail Markdown dan kanvas ialah nota, bukan lampiran.",
 	"Upload failed.": "Muat naik gagal.",
 	"{name}: this file type is not allowed.": "{name}: jenis fail ini tidak dibenarkan.",
 	"{name}: over this link's limit.": "{name}: melebihi had pautan ini.",
@@ -1665,8 +1667,8 @@ export default {
 	"Keep both to move them with a number added to the name.":
 		"Simpan kedua-duanya dan pindahkan dengan menambahkan nombor pada nama.",
 	"Keep both": "Kekalkan keduanya",
-	"{folder} already has files with these {count} names": {
-		other: "{folder} sudah mempunyai fail dengan nama {count} tersebut",
+	"{count} files have names already used in {folder}": {
+		other: "{count} fail mempunyai nama yang sudah digunakan dalam {folder}",
 	},
 	"These {count} files would share a name with others in {folder}": {
 		other: "Fail-fail {count} ini akan berkongsi nama dengan fail lain dalam {folder}",

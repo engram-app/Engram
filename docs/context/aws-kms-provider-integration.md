@@ -136,6 +136,12 @@ end
 
 ExAws merges service-scoped config into the global namespace at request time, so both credential sets coexist. (See the `KEY_PROVIDER` block in `config/runtime.exs`.)
 
+## Task-Role Credentials: Endpoint Failures
+
+`ExAws.Config.AuthCache` raises on one failed metadata request and loses the credentials it held; repeated crashes stop the node. `Engram.Aws.TaskRole` (called by `Engram.Aws.ReqClient`) keeps the last good set until it expires. Its moduledoc has the timings.
+
+Trap: `config :ex_aws, :metadata, http_opts: [receive_timeout: ...]` has no effect. `ExAws.Request.Req` overwrites it with 30 s; use `recv_timeout`.
+
 ## Provider Tag Byte `0xAA` Rationale
 
 Local provider uses `0x01` and `0x02` as version bytes within its own namespace. To make blobs self-identify across providers at the top level:

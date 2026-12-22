@@ -9,7 +9,7 @@ Audit complete. Read-only pass over origin/main on 2026-11-11. Nothing here was 
 Which web-app and plugin logic is worth moving into Rust/WASM, which is not, and the build pattern to use if we do. Written so nobody repeats the audit.
 
 ## What ships today
-- The web app loads one WASM module (since 2026-12-12): `native/engram_wasm`, a no-glue wasm32 build of `native/engram_core`'s attachment format v2 (segment AAD, layout, part-size rule, digest framing) for direct-to-S3 transfer. Path dependency, committed at `frontend/src/wasm/engram_core.wasm`, rebuilt and byte-compared by the verify.yml `native` job (`native/engram_wasm/build.sh`). Loaded by `frontend/src/lib/engram-core.ts`; CSP `script-src` gained `'wasm-unsafe-eval'` for it. No TS fallback by design: without the module, attachments take the server routes.
+- The web app loads one WASM module (since 2026-12-12): `native/engram_wasm`, a no-glue wasm32 build of `native/engram_core`'s attachment format v2 (segment AAD, layout, part-size rule, digest framing) for direct-to-S3 transfer. Path dependency, committed at `frontend/src/wasm/engram_core.wasm`, rebuilt and byte-compared by the verify.yml `native-cross` job (`native/engram_wasm/build.sh`). Loaded by `frontend/src/lib/engram-core.ts`; CSP `script-src` gained `'wasm-unsafe-eval'` for it. No TS fallback by design: without the module, attachments take the server routes.
 - `native/engram_core` is also used by the backend NIF and by the `wasm_guard` CI link check.
 - The plugin ships its own ~1 KB Rust core: plain `extern "C"`, no wasm-bindgen, the `.wasm` is committed and inlined into `main.js`, and CI rebuilds it and compares.
 - Plugin's own numbers: FNV hash is 1.0-1.4x faster than JS; native `toBase64` beats WASM base64 by about 10x.

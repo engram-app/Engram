@@ -44,7 +44,7 @@ DELIVERY_TIMEOUT = float(os.environ.get("E2E_DELIVERY_TIMEOUT", "120"))
 #   = whole-request ceiling ........  ~55s
 #   SEARCH_TIMEOUT (this) ..........  60s  ← must exceed the WHOLE request…
 #   caller poll windows ............  90s  (test_77 `_poll_search`, test_67)
-#   pytest-timeout per test ........ 180s  (e2e/pytest.ini)
+#   pytest-timeout per test ........ 600s  (e2e/pytest.ini)
 #
 # Above the server so the CLIENT is never the first to give up — otherwise a
 # server-side failure reaches us as an ambiguous ReadTimeout instead of the real
@@ -65,9 +65,9 @@ SEARCH_TIMEOUT = float(os.environ.get("E2E_SEARCH_TIMEOUT", "60"))
 # Non-search MCP tools (get_note, write_note, list_folders, …) are cheap
 # DB/Qdrant round-trips — normally sub-second. They must NOT inherit
 # DELIVERY_TIMEOUT: that is a polling-loop budget, not a single-request read
-# budget, and at 120s two wedged calls (test_46 makes five) exceed the 180s
+# budget, and at 120s five wedged calls (test_46) use up the 600s
 # pytest-timeout, so the suite dies with a SIGALRM traceback instead of a clean
 # ReadTimeout — the wrong-diagnosis outcome this module argues against.
 # 30s is a true-breakage bound for a sub-second call and still lets five of them
-# fail inside one test's 180s.
+# fail inside one test's 600s.
 MCP_TIMEOUT = float(os.environ.get("E2E_MCP_TIMEOUT", "30"))

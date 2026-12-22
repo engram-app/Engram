@@ -22,7 +22,7 @@ defmodule Engram.Notes.BodyDrift do
       written differently.
     * `:canvas_blank_with_body` (canvas): the doc has no board while the
       row holds a real one; today's read keeps the stored body there
-      (`Notes.doc_text/3`), so it is a known shape, not drift.
+      (`Notes.doc_text/4`), so it is a known shape, not drift.
     * `:unexplained`: anything else. The gate is 0 of these (standing rule:
       an unexplained mismatch is a fail).
 
@@ -95,6 +95,62 @@ defmodule Engram.Notes.BodyDrift do
 
       blank ->
         blank
+    end
+  end
+
+  @doc """
+  Whether `projected`, a canvas doc's projection, has no card and no edge:
+  the blank canvas, or top-level keys (`metadata`) alone. The projection
+  writes its keys first, then `nodes` and `edges`, so such a text ends as the
+  blank canvas does. No parse: every canvas read asks.
+  """
+  @spec no_board?(String.t()) :: boolean()
+  def no_board?(projected) do
+    "{" <> ending = blank_canvas()
+    String.ends_with?(projected, ending)
+  end
+
+  @doc """
+  Whether taking `projected`, a canvas doc's projection, for the note would
+  lose the board only `stored` (`content_ct`) holds. The one rule for the read
+  (`Engram.Notes.BodyRead`), a doc rebuilt with its tail (`Notes.doc_text/4`)
+  and the checkpoint guard (`Engram.Notes.CrdtCheckpoint`). `stored` text that is not a canvas counts:
+  a write of it keeps its bytes only there (`Notes.doc_text/4`). A projection
+  of top-level keys alone is `:unexplained` to `classify/3`, so there the
+  stored board decides.
+  """
+  @spec board_lost?(String.t(), String.t()) :: boolean()
+  def board_lost?(projected, stored) do
+    no_board?(projected) and
+      case classify(projected, stored, :canvas) do
+        :canvas_blank_with_body -> true
+        :unexplained -> holds_board?(stored)
+        _ -> false
+      end
+  end
+
+  @doc """
+  Whether a canvas `doc` with no board (snapshot plus tail) never held one,
+  given `row_state`, the row's decrypted CRDT state (nil: none): then a stored
+  board is the only copy (`board_lost?/2`). If the row's state holds a board,
+  or `Engram.Notes.CanvasHeal` seeded it, the user emptied it and the stored
+  body only lags until the next checkpoint. A state that does not load keeps
+  the stored board.
+  """
+  @spec never_held_board?(Yex.Doc.t(), binary() | nil) :: boolean()
+  def never_held_board?(doc, row_state) do
+    not CrdtBridge.seeded?(doc) and
+      case CrdtBridge.doc_from_state(row_state) do
+        {:ok, row_doc} -> no_board?(CanvasCodec.project(row_doc))
+        {:error, _} -> true
+      end
+  end
+
+  defp holds_board?(stored) do
+    case CanvasCodec.parse(stored) do
+      {:ok, %{nodes: [], edges: []}} -> false
+      {:ok, _} -> true
+      :error -> String.trim(stored) != ""
     end
   end
 

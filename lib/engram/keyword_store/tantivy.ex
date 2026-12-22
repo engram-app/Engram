@@ -12,18 +12,18 @@ defmodule Engram.KeywordStore.Tantivy do
   `hybrid_search/3` runs the dense leg (the vector collection) and the
   keyword leg (kwsearch) in parallel and fuses them by point id
   (`Engram.Vector.Qdrant.fuse/4`). A keyword leg that fails or times out
-  leaves the search dense-only and counts
-  `[:engram, :search, :keyword_fallback]`; `search/3` (keyword mode) reads
-  its `on_down` store instead (the sparse store, while it is written:
-  `Engram.KeywordStore.search/2`), or with none returns
-  `{:error, :keyword_degraded}`, never an empty list. While the kwsearch
-  circuit breaker is open (`Tantivy.Breaker`) no leg starts: the same
-  fallback runs at once, counted with reason `breaker_open`.
+  reads the caller's `on_down` store instead (the sparse store, while it is
+  written: `Engram.KeywordStore`) and counts
+  `[:engram, :search, :keyword_fallback]`. With no `on_down`, `search/3`
+  (keyword mode) returns `{:error, :keyword_degraded}`, never an empty list,
+  and hybrid goes dense-only, as it does when `on_down` fails too. While the
+  kwsearch circuit breaker is open (`Tantivy.Breaker`) no leg starts: the
+  same fallback runs at once, counted with reason `breaker_open`.
 
   Written beside the sparse store while `:keyword_feed` is on (dual-write)
   and read while `:keyword_read` is `:tantivy` (`Engram.KeywordStore`). Not
-  a sparse store itself: the sparse store is always written. SaaS only;
-  self-host sets neither key (roadmap D11, P2 task 7).
+  a sparse store itself: `Engram.KeywordStore.sparse_written?/0` says whether
+  the sparse store is written too. SaaS only; self-host sets neither key (roadmap D11, P2 task 7).
   """
 
   alias Engram.KeywordStore.FeedKey
@@ -39,6 +39,9 @@ defmodule Engram.KeywordStore.Tantivy do
   alias Engram.Vector.Qdrant
 
   require Logger
+
+  @typedoc "Reads the store that answers while kwsearch is down; nil when there is none."
+  @type on_down :: (-> {:ok, [map()]} | {:error, term()}) | nil
 
   @doc """
   Term counts per new chunk (before the transaction); `in_commit/3` writes
@@ -195,8 +198,7 @@ defmodule Engram.KeywordStore.Tantivy do
   or raised, as Finch does on a saturated pool) runs `on_down` and counts `outcome: :sparse`; with no `on_down` it
   returns `{:error, :keyword_degraded}` and counts that outcome.
   """
-  @spec search(map(), keyword(), (-> {:ok, [map()]} | {:error, term()}) | nil) ::
-          {:ok, [map()]} | {:error, term()}
+  @spec search(map(), keyword(), on_down()) :: {:ok, [map()]} | {:error, term()}
   def search(sparse, search_opts, on_down \\ nil) do
     case sparse |> start_leg(search_opts) |> await_leg() do
       {:ok, hits} ->
@@ -239,30 +241,66 @@ defmodule Engram.KeywordStore.Tantivy do
     end
   end
 
-  @spec hybrid_search(term(), map(), keyword()) :: {:ok, [map()]} | {:error, term()}
-  def hybrid_search(dense, sparse, search_opts) do
-    with {:ok, legs} <- hybrid_legs(dense, sparse, search_opts),
+  @spec hybrid_search(term(), map(), keyword(), on_down()) :: {:ok, [map()]} | {:error, term()}
+  def hybrid_search(dense, sparse, search_opts, on_down \\ nil) do
+    with {:ok, legs} <- hybrid_legs(dense, sparse, search_opts, on_down),
          do: Qdrant.fuse(nil, legs, Keyword.get(search_opts, :limit, 5), search_opts)
   end
 
-  @doc "`hybrid_search/3`'s legs (dense, then keyword unless it failed), unfused."
-  @spec hybrid_legs(term(), map(), keyword()) :: {:ok, [[map()]]} | {:error, term()}
-  def hybrid_legs(dense, sparse, search_opts) do
+  # The longest a hybrid search waits for `on_down`. Its own limit, not
+  # kwsearch's: lowering `KWSEARCH_TIMEOUT_MS` must not cut the fallback too.
+  @down_timeout_ms 1_100
+
+  @doc """
+  `hybrid_search/4`'s legs (dense, then keyword), unfused. A failed kwsearch
+  leg is replaced by `on_down`'s hits (`outcome: :hybrid_sparse`); only when
+  that fails too, or is nil, is the dense leg alone (`:dense_only`).
+
+  Added latency: with the breaker open `on_down` runs beside the dense leg,
+  so none past the slower of the two. Else it starts once kwsearch has
+  failed, at worst after its timeout, and may take #{@down_timeout_ms} ms more: about 2.2 s
+  in all by default, in one search-gate slot. A kwsearch that is slow but
+  answers now and then keeps the breaker closed, so this can repeat.
+  """
+  @spec hybrid_legs(term(), map(), keyword(), on_down()) :: {:ok, [[map()]]} | {:error, term()}
+  def hybrid_legs(dense, sparse, search_opts, on_down \\ nil) do
     keyword = start_leg(sparse, search_opts)
+    down = if keyword == :breaker_open, do: start_down(on_down)
     dense_leg = Qdrant.search(nil, dense, Keyword.put(search_opts, :with_vector, false))
     keyword = await_leg(keyword)
 
-    with {:ok, dense_hits} <- dense_leg do
-      case keyword do
-        {:ok, hits} ->
-          {:ok, [dense_hits, hits]}
+    case {dense_leg, keyword} do
+      {{:ok, dense_hits}, {:ok, hits}} ->
+        {:ok, [dense_hits, hits]}
 
-        {:error, reason} ->
-          _ = fallback(reason, :dense_only)
-          {:ok, [dense_hits]}
-      end
+      {{:ok, dense_hits}, {:error, reason}} ->
+        {outcome, legs} = await_down(down || start_down(on_down))
+        _ = fallback(reason, outcome)
+        {:ok, [dense_hits | legs]}
+
+      {error, _keyword} ->
+        _ = if down, do: Task.shutdown(down, :brutal_kill)
+        error
     end
   end
+
+  # `on_down` for a hybrid leg, in a bounded task of its own: a sparse store
+  # that is slow, busy or raising must cost the search its keyword hits,
+  # never its dense answer.
+  defp start_down(nil), do: nil
+  defp start_down(on_down), do: Task.Supervisor.async_nolink(Engram.TaskSupervisor, on_down)
+
+  defp await_down(nil), do: {:dense_only, []}
+
+  defp await_down(task) do
+    case yield_leg(task, @down_timeout_ms) do
+      {:ok, {:ok, hits}} -> {:hybrid_sparse, [hits]}
+      _failed -> {:dense_only, []}
+    end
+  end
+
+  # A leg's task result, `{:exit, _}`, or nil past `ms`.
+  defp yield_leg(task, ms), do: Task.yield(task, ms) || Task.shutdown(task, :brutal_kill)
 
   # The kwsearch leg of a live search, keyword-only and hybrid alike: in an
   # unlinked task bounded by the client timeout, so a raise (Finch raises on
@@ -289,7 +327,7 @@ defmodule Engram.KeywordStore.Tantivy do
 
   defp await_leg({ticket, task}) do
     leg =
-      case Task.yield(task, timeout() + 100) || Task.shutdown(task, :brutal_kill) do
+      case yield_leg(task, timeout() + 100) do
         {:ok, :no_request} -> :no_request
         {:ok, {:ok, _hits} = ok} -> ok
         other -> {:error, reason(other)}

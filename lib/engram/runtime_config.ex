@@ -208,8 +208,9 @@ defmodule Engram.RuntimeConfig do
 
   @doc """
   The keyword store config (roadmap P2 task 8), as `{key, value}` pairs for
-  `config :engram`. Writes and reads are set apart, and the sparse store is
-  always written (there is no stop-sparse mode yet):
+  `config :engram`. Writes and reads are set apart. No variable
+  stops the sparse store's writes; the `keyword_sparse_write` flag does
+  (`Engram.KeywordStore.sparse_written?/0`):
 
     * nothing set: `[]`, the sparse store only (self-host, default SaaS);
     * `KEYWORD_FEED=on`: dual-write, also the kwsearch feed (`:keyword_feed`
@@ -233,7 +234,7 @@ defmodule Engram.RuntimeConfig do
     unless blank?(getenv.("KEYWORD_STORE")),
       do:
         raise(
-          "KEYWORD_STORE is gone: set KEYWORD_FEED=on and KEYWORD_READ (sparse writes never stop)"
+          "KEYWORD_STORE is gone: set KEYWORD_FEED=on and KEYWORD_READ (keyword_sparse_write stops sparse writes)"
         )
 
     feed? =

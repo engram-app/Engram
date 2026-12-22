@@ -7,6 +7,8 @@ defmodule Engram.DataMigrations.CanvasShape do
     * `text_seeded`: JSON in the room's Y.Text (the pre-codec REST/MCP/web
       write). History snapshot of the body, then the JSON's missing elements
       into the maps and the text cleared (never a delete), then a checkpoint.
+    * `body_seeded`: a board only `content_ct` holds, beside a doc that never
+      held an op (#3136). History snapshot, the doc seeded, then a checkpoint.
     * `reprojected`: a plugin canvas whose `notes.content` is "" (the old
       structural checkpoint never projected it). A checkpoint writes it.
 

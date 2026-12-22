@@ -17,6 +17,8 @@ m="$(run push main)"
 check "$m" "build-test=mix-build-test-v2-otp27-abc-main-sha1"
 check "$m" "mix-build-test-v2-otp27-abc-main-"
 
+check "$(run schedule main)" "build-test=mix-build-test-v2-otp27-abc-main-sha1"
+
 pr="$(run pull_request 123/merge feat/x)"
 nocheck "$pr" "-main-sha1"
 check "$pr" "mix-build-test-v2-otp27-abc-main-"

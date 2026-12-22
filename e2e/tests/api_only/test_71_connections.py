@@ -22,7 +22,6 @@ import json
 import logging
 import os
 import secrets
-import subprocess
 from datetime import datetime
 from urllib.parse import parse_qs, urlparse
 
@@ -31,6 +30,7 @@ import requests
 
 from helpers.billing import grant_test_plan, grant_vault_headroom
 from helpers.clerk import e2e_email
+from helpers.sql import psql_checked
 
 logger = logging.getLogger(__name__)
 
@@ -40,7 +40,6 @@ API_URL = os.environ.get("ENGRAM_API_URL", "http://localhost:8100/api")
 OAUTH_BASE = API_URL[: -len("/api")] if API_URL.endswith("/api") else API_URL.rsplit("/api", 1)[0]
 
 CLERK_SECRET = os.environ.get("E2E_CLERK_SECRET_KEY", "")
-CI_POSTGRES_CONTAINER = os.environ.get("CI_POSTGRES_CONTAINER", "engram-postgres-1")
 
 pytestmark = pytest.mark.skipif(
     not CLERK_SECRET,
@@ -614,7 +613,7 @@ def revoke_device(jwt_token: str, family_id: str) -> int:
 
 
 def _set_obsidian_cap(email: str, cap: int) -> None:
-    """Pin BOTH obsidian device caps for a user, via docker exec SQL.
+    """Pin BOTH obsidian device caps for a user, via SQL.
 
     `obsidian_connections_cap` and `concurrent_devices` count the same thing
     (`Connections.count_active(user_id, :obsidian)`) but gate two different
@@ -638,15 +637,7 @@ def _set_obsidian_cap(email: str, cap: int) -> None:
         f"ON CONFLICT (user_id, key) DO UPDATE "
         f"SET value = EXCLUDED.value, set_at = NOW()"
     )
-    result = subprocess.run(
-        [
-            "docker", "exec", "-i", CI_POSTGRES_CONTAINER,
-            "psql", "-U", "engram", "-d", "engram", "-c", sql,
-        ],
-        capture_output=True, text=True, timeout=10,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"_set_obsidian_cap failed: {result.stderr.strip()}")
+    psql_checked(sql, "_set_obsidian_cap")
 
 
 def _lift_rps_cap(email: str) -> None:
@@ -657,15 +648,7 @@ def _lift_rps_cap(email: str) -> None:
         f"'api_rps_cap', '{{\"v\": 1000}}'::jsonb, 'e2e-test', 'e2e') "
         f"ON CONFLICT (user_id, key) DO UPDATE SET value = EXCLUDED.value, set_at = NOW()"
     )
-    result = subprocess.run(
-        [
-            "docker", "exec", "-i", CI_POSTGRES_CONTAINER,
-            "psql", "-U", "engram", "-d", "engram", "-c", sql,
-        ],
-        capture_output=True, text=True, timeout=10,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"_lift_rps_cap failed: {result.stderr.strip()}")
+    psql_checked(sql, "_lift_rps_cap")
 
 
 # ── Device-flow tests ─────────────────────────────────────────────────────────

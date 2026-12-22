@@ -35,6 +35,7 @@ from helpers.crdt_doc_probe import (
     damage_server_doc,
     read_server_doc,
     release_room,
+    wait_server_doc,
 )
 from helpers.frontmatter_first_sync import fm_keys
 from helpers.latency import DELIVERY_TIMEOUT
@@ -93,17 +94,6 @@ def _assert_one_note(folder: str, path: str, api_sync, *vaults: Path) -> None:
         )
     on_server = [n["path"] for n in api_sync.get_manifest()["notes"] if n["path"].startswith(folder)]
     assert on_server == [path], f"server holds {on_server} under {folder}, expected one note"
-
-
-async def _wait_server_doc(vault_id: str, note_id: str, done, what: str):
-    """Poll the server doc until `done(doc)`; fail with the last doc seen."""
-    deadline = time.monotonic() + DELIVERY_TIMEOUT
-    doc = read_server_doc(vault_id, note_id)
-    while not done(doc) and time.monotonic() < deadline:
-        await asyncio.sleep(1)
-        doc = read_server_doc(vault_id, note_id)
-    assert done(doc), f"server doc never reached: {what}\nlast doc: {doc}"
-    return doc
 
 
 def _properties_are_properties(doc, values: dict[str, str]) -> bool:
@@ -177,7 +167,7 @@ async def _damaged_note_on_both(
         api_sync.create_note(path, note)
         note_id = api_sync.wait_for_note_id(path)
         damage_server_doc(sync_vault_id, note_id, note)
-        await _wait_server_doc(
+        await wait_server_doc(
             sync_vault_id,
             note_id,
             # The room heals the CRs of a live update the moment it applies it
@@ -212,7 +202,7 @@ async def test_crlf_note_syncs_with_properties_as_properties(
     await cdp_b.trigger_full_sync()
     wait_for_content(vault_b, path, "body line two", timeout=DELIVERY_TIMEOUT)
 
-    await _wait_server_doc(
+    await wait_server_doc(
         sync_vault_id,
         note_id,
         lambda d: _properties_are_properties(d, {"title": "Crlf note", "status": "draft"}),
@@ -220,8 +210,10 @@ async def test_crlf_note_syncs_with_properties_as_properties(
     )
     assert read_server_doc(sync_vault_id, note_id).body == _lf(BODY)
 
-    await _hold_bytes(vault_a, path, CRLF_NOTE, "sync damaged A's own file", exact=False)
-    await _hold_bytes(vault_b, path, _lf(CRLF_NOTE), "B's file is not the LF projection")
+    await asyncio.gather(
+        _hold_bytes(vault_a, path, CRLF_NOTE, "sync damaged A's own file", exact=False),
+        _hold_bytes(vault_b, path, _lf(CRLF_NOTE), "B's file is not the LF projection"),
+    )
     await _assert_no_copies(folder, cdp_a, cdp_b)
     _assert_one_note(folder, path, api_sync, vault_a, vault_b)
 
@@ -245,7 +237,7 @@ async def test_crlf_property_edit_reaches_b(
     await cdp_b.trigger_full_sync()
     wait_for_content(vault_b, path, "status: published", timeout=DELIVERY_TIMEOUT)
 
-    doc = await _wait_server_doc(
+    doc = await wait_server_doc(
         sync_vault_id,
         note_id,
         lambda d: _properties_are_properties(d, {"status": "published"}),
@@ -253,8 +245,10 @@ async def test_crlf_property_edit_reaches_b(
     )
     assert doc.body == _lf(BODY), f"server body changed by a property edit: {doc.body!r}"
 
-    await _hold_bytes(vault_a, path, edited, "sync damaged A's own file", exact=False)
-    await _hold_bytes(vault_b, path, _lf(edited), "B's file is not the LF projection")
+    await asyncio.gather(
+        _hold_bytes(vault_a, path, edited, "sync damaged A's own file", exact=False),
+        _hold_bytes(vault_b, path, _lf(edited), "B's file is not the LF projection"),
+    )
     await _assert_no_copies(folder, cdp_a, cdp_b)
     _assert_one_note(folder, path, api_sync, vault_a, vault_b)
 
@@ -275,7 +269,7 @@ async def test_damaged_crlf_note_heals_on_open(
     try:
         print(f"\nbefore open: {read_server_doc(sync_vault_id, note_id)}")
         await cdp_a.open_in_editor(path)
-        doc = await _wait_server_doc(
+        doc = await wait_server_doc(
             sync_vault_id,
             note_id,
             lambda d: _properties_are_properties(d, {"title": "Crlf note", "status": "draft"}),
@@ -284,8 +278,10 @@ async def test_damaged_crlf_note_heals_on_open(
         print(f"healed: order={doc.order}")
         assert doc.body == _lf(BODY), f"heal changed the body: {doc.body!r}"
 
-        await _hold_bytes(vault_a, path, CRLF_NOTE, "healing damaged A's file", exact=False)
-        await _hold_bytes(vault_b, path, _lf(CRLF_NOTE), "B's file is not the LF projection")
+        await asyncio.gather(
+            _hold_bytes(vault_a, path, CRLF_NOTE, "healing damaged A's file", exact=False),
+            _hold_bytes(vault_b, path, _lf(CRLF_NOTE), "B's file is not the LF projection"),
+        )
         _assert_probe_sees_writers(sync_vault_id, folder)
         _assert_keys_once(vault_a, path)
         _assert_keys_once(vault_b, path)
@@ -317,7 +313,7 @@ async def test_concurrent_heal_of_damaged_crlf_note(
             cdp_b.open_in_editor(path),
             asyncio.to_thread(bind_room, sync_vault_id, note_id),
         )
-        doc = await _wait_server_doc(
+        doc = await wait_server_doc(
             sync_vault_id,
             note_id,
             lambda d: _properties_are_properties(d, {"title": "Crlf note", "status": "draft"}),
@@ -330,8 +326,10 @@ async def test_concurrent_heal_of_damaged_crlf_note(
         assert doc.unique_order == KEYS, f"server doc: {doc}"
         assert doc.body == _lf(LIST_BODY), f"the concurrent heal ate body characters: {doc.body!r}"
 
-        await _hold_bytes(vault_a, path, note, "the heal damaged A's file", exact=False)
-        await _hold_bytes(vault_b, path, note, "the heal damaged B's file", exact=False)
+        await asyncio.gather(
+            _hold_bytes(vault_a, path, note, "the heal damaged A's file", exact=False),
+            _hold_bytes(vault_b, path, note, "the heal damaged B's file", exact=False),
+        )
         _assert_probe_sees_writers(sync_vault_id, folder)
         _assert_keys_once(vault_a, path)
         _assert_keys_once(vault_b, path)
@@ -357,7 +355,7 @@ async def test_duplicate_order_key_projects_once_and_mints_nothing(
         wait_for_content(vault, path, "body", timeout=DELIVERY_TIMEOUT)
 
     append_order_key(sync_vault_id, note_id, "title")
-    await _wait_server_doc(
+    await wait_server_doc(
         sync_vault_id,
         note_id,
         lambda d: d.order == [*KEYS, "title"],
@@ -366,11 +364,11 @@ async def test_duplicate_order_key_projects_once_and_mints_nothing(
     await await_quiescent(cdp_a, api_sync)
     await await_quiescent(cdp_b, api_sync)
 
-    for vault in (vault_a, vault_b):
-        deadline = time.monotonic() + SETTLE_S
-        while time.monotonic() < deadline:
+    deadline = time.monotonic() + SETTLE_S
+    while time.monotonic() < deadline:
+        for vault in (vault_a, vault_b):
             _assert_keys_once(vault, path)
-            await asyncio.sleep(0.5)
+        await asyncio.sleep(0.5)
 
     before = read_server_doc(sync_vault_id, note_id).state_vector
     await cdp_a.open_in_editor(path)
@@ -415,12 +413,14 @@ async def test_close_after_remote_edit_keeps_the_doc_lf(
     await await_quiescent(cdp_a, api_sync)
 
     want = _lf(BODY).replace("body line two\n", "body line two\nremote line\n")
-    doc = await _wait_server_doc(
+    doc = await wait_server_doc(
         sync_vault_id, note_id, lambda d: d.body == want, "the remote edit, once, in LF"
     )
     assert doc.unique_order == KEYS, f"server doc: {doc}"
-    await _hold_bytes(vault_a, path, edited, "A's file after close", exact=False)
-    await _hold_bytes(vault_b, path, edited, "B's file is not the LF projection")
+    await asyncio.gather(
+        _hold_bytes(vault_a, path, edited, "A's file after close", exact=False),
+        _hold_bytes(vault_b, path, edited, "B's file is not the LF projection"),
+    )
     _assert_keys_once(vault_a, path)
     await _assert_no_copies(folder, cdp_a, cdp_b)
     _assert_one_note(folder, path, api_sync, vault_a, vault_b)

@@ -3,14 +3,13 @@
 from __future__ import annotations
 
 import logging
-import os
 import re
 import shutil
-import subprocess
 from datetime import datetime
 from pathlib import Path
 
 from helpers.clerk_constants import is_e2e_clerk_email
+from helpers.sql import CI_POSTGRES_CONTAINER, psql
 
 logger = logging.getLogger(__name__)
 
@@ -52,15 +51,11 @@ CONFIG_PATHS = [
     Path("/tmp/e2e-obsidian-config-c"),
 ]
 
-# CI compose project name — matches the directory name where ci/compose.yml lives
-CI_POSTGRES_CONTAINER = os.environ.get("CI_POSTGRES_CONTAINER", "engram-postgres-1")
-
-
 _SAFE_EMAIL_PATTERN = re.compile(r"^[a-zA-Z0-9._@%+-]+$")
 
 
 def cleanup_test_data(email_pattern: str = "e2e-%@example.com") -> None:
-    """Run cleanup SQL via docker exec against the local CI postgres container.
+    """Run cleanup SQL against the local CI postgres container.
 
     Deletes all users/notes/attachments/api_keys matching the email pattern.
     FK-safe deletion order. Uses psql variable binding to avoid SQL injection.
@@ -89,13 +84,8 @@ def cleanup_test_data(email_pattern: str = "e2e-%@example.com") -> None:
         "DELETE FROM users WHERE email LIKE :'pat';\n"
     )
 
-    cmd = [
-        "docker", "exec", "-i", CI_POSTGRES_CONTAINER,
-        "psql", "-U", "engram", "-d", "engram",
-    ]
-
     logger.info("Running cleanup SQL on %s (pattern: %s)", CI_POSTGRES_CONTAINER, email_pattern)
-    result = subprocess.run(cmd, input=sql_script, capture_output=True, text=True, timeout=30)
+    result = psql(sql_script, stdin=True)
 
     if result.returncode != 0:
         stderr = result.stderr.strip()

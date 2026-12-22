@@ -15,6 +15,31 @@ defmodule Engram.ReleaseTest do
   alias Engram.Release
   alias Engram.Repo
 
+  # A repo whose ALTER ROLE fails the way Postgres does when the master
+  # holds no ADMIN OPTION on a hand-made role (PG16+), with the statement
+  # (and so the verifier) carried in the error, as Postgrex does.
+  defmodule AlterFailsRepo do
+    def query!(sql, params, opts \\ [])
+
+    def query!("SELECT EXISTS" <> _, [_role], _opts), do: %{rows: [[true]]}
+
+    def query!("ALTER ROLE" <> _ = sql, [], opts) do
+      send(self(), {:alter_role, sql, opts})
+
+      # The struct as Postgrex returns it from a query (exception/1 would
+      # drop :query, the field that carries the verifier into the message).
+      raise %Postgrex.Error{
+        query: sql,
+        postgres: %{
+          code: :insufficient_privilege,
+          pg_code: "42501",
+          severity: "ERROR",
+          message: "permission denied to alter role"
+        }
+      }
+    end
+  end
+
   describe "legacy_integer_pk?/2" do
     test "returns false for the current uuid `terms_versions` schema" do
       refute Release.legacy_integer_pk?(Repo, "terms_versions")
@@ -489,27 +514,6 @@ defmodule Engram.ReleaseTest do
                Repo.query!("SELECT rolpassword FROM pg_authid WHERE rolname = 'engram_app'")
     end
 
-    # A repo whose ALTER ROLE fails the way Postgres does when the master
-    # holds no ADMIN OPTION on a hand-made role (PG16+), with the statement
-    # (and so the verifier) carried in the error, as Postgrex does.
-    defmodule AlterFailsRepo do
-      def query!("SELECT EXISTS" <> _, [_role]), do: %{rows: [[true]]}
-
-      def query!("ALTER ROLE" <> _ = sql, []) do
-        # The struct as Postgrex returns it from a query (exception/1 would
-        # drop :query, the field that carries the verifier into the message).
-        raise %Postgrex.Error{
-          query: sql,
-          postgres: %{
-            code: :insufficient_privilege,
-            pg_code: "42501",
-            severity: "ERROR",
-            message: "permission denied to alter role"
-          }
-        }
-      end
-    end
-
     test "an ALTER failure on the optional role warns and never fails boot or logs the verifier" do
       System.put_env("ENGRAM_METRICS_DB_PASSWORD", "metrics-plaintext-marker")
 
@@ -542,6 +546,49 @@ defmodule Engram.ReleaseTest do
       assert :ok = Release.set_engram_metrics_ro_password(Repo)
       assert encodes?(metrics_verifier(), "rotated-value")
       refute encodes?(metrics_verifier(), "stable-value")
+    end
+  end
+
+  describe "a password that cannot be applied to a role the app needs" do
+    @secret "boot-plaintext-marker"
+
+    for {setter, role, env_var} <- [
+          {:set_engram_app_password, "engram_app", "ENGRAM_APP_DB_PASSWORD"},
+          {:set_engram_maintenance_password, "engram_maintenance",
+           "ENGRAM_MAINTENANCE_DB_PASSWORD"}
+        ] do
+      test "#{role}: still fails boot, naming only the role and error code" do
+        System.put_env(unquote(env_var), @secret)
+        on_exit(fn -> System.delete_env(unquote(env_var)) end)
+        metadata = Logger.metadata()
+
+        {error, stacktrace} =
+          try do
+            apply(Release, unquote(setter), [AlterFailsRepo])
+            flunk("boot did not fail")
+          rescue
+            e in RuntimeError -> {e, __STACKTRACE__}
+          end
+
+        assert error.message =~ unquote(role)
+        assert error.message =~ "42501"
+
+        # Everything a crash report renders: the struct, its formatted form,
+        # the frames (with any argument lists) and the process metadata.
+        report =
+          Exception.format(:error, error, stacktrace) <>
+            inspect({error, stacktrace, Logger.metadata()}, limit: :infinity)
+
+        for leak <- ["SCRAM-SHA-256", "ALTER ROLE", @secret] do
+          refute report =~ leak
+        end
+
+        assert Logger.metadata() == metadata
+
+        # Ecto must not log the statement either.
+        assert_received {:alter_role, _sql, opts}
+        assert opts[:log] == false
+      end
     end
   end
 

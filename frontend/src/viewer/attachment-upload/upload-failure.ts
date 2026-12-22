@@ -8,6 +8,10 @@ const isLimit = (err: unknown): err is LimitExceededError =>
 const isApi = (err: unknown): err is ApiError =>
 	err instanceof ApiError || (err instanceof Error && err.name === "ApiError");
 
+/** The server refused a `.md` or `.canvas` path: final, no retry can store it. */
+export const isNotePath = (err: unknown): boolean =>
+	isApi(err) && (err.code === "note_path" || err.message === "note_path");
+
 export interface UploadFailure {
 	text: UIText;
 	/** Set when raising the plan fixes it: the reason the upgrade dialog explains. */
@@ -34,6 +38,9 @@ export function uploadFailure(err: unknown, t: Translate): UploadFailure {
 	}
 	if (isApi(err) && err.status === 415) {
 		return { text: t("Executable files don't sync.") };
+	}
+	if (isNotePath(err)) {
+		return { text: t("Markdown and canvas files are notes, not attachments.") };
 	}
 	return { text: t("Upload failed. Try again."), retry: true };
 }

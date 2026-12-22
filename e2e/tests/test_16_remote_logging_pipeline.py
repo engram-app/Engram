@@ -8,12 +8,11 @@ Two test paths:
 3. Multi-tenant isolation: user C cannot see sync-user's logs.
 """
 
-import time
 from datetime import datetime, timezone
 
 import pytest
 
-from helpers.vault import write_note
+from helpers.plugin_logs import wait_for_own_log_line
 
 
 def _now_iso() -> str:
@@ -22,51 +21,19 @@ def _now_iso() -> str:
 
 
 @pytest.mark.asyncio
-async def test_remote_logging_plugin_pipeline(vault_a, cdp_a, api_sync):
+async def test_remote_logging_plugin_pipeline(cdp_a, api_sync):
     """Plugin rlog entries flow through flush → POST /logs → GET /logs."""
     # Enable remote logging through the real plugin settings path
     await cdp_a.enable_remote_logging()
 
-    # Create a note to trigger push → generates rlog entries
-    # (push start, push ok, etc.)
-    write_note(vault_a, "E2E/Rlog16/trigger.md", "# Rlog trigger\nForce rlog entries")
-    api_sync.wait_for_note("E2E/Rlog16/trigger.md")
+    log = await wait_for_own_log_line(cdp_a, api_sync, "E2E/Rlog16")
 
-    # Trigger a full sync — generates pull started/done rlog entries
-    await cdp_a.trigger_full_sync()
-
-    # Force flush via visibilitychange simulation
-    await cdp_a.flush_remote_logs()
-
-    # Poll GET /logs for plugin-generated entries (retry for timing)
-    plugin_categories = {"push", "pull", "lifecycle", "channel"}
-    plugin_logs = []
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        logs_resp = api_sync.get_logs(limit=100)
-        logs = logs_resp.get("logs", [])
-        plugin_logs = [
-            l for l in logs
-            if l.get("category") in plugin_categories
-            and l.get("plugin_version")
-        ]
-        if plugin_logs:
-            break
-        # Retry flush in case first attempt hit a timing edge
-        await cdp_a.flush_remote_logs()
-
-    assert len(plugin_logs) >= 1, (
-        f"Expected at least 1 plugin-generated rlog entry, got {len(plugin_logs)}. "
-        f"All log categories: {[l.get('category') for l in logs]}"
-    )
-
-    # Verify rlog entry fields match RemoteLogEntry shape
-    for log in plugin_logs:
-        assert "id" in log, "Log entry should have id"
-        assert "ts" in log, "Log entry should have timestamp"
-        assert log["level"] in ("info", "warn", "error"), f"Bad level: {log['level']}"
-        assert log.get("platform") in ("desktop", "mobile"), f"Bad platform: {log.get('platform')}"
-        assert log.get("plugin_version"), "Plugin-generated log must have plugin_version"
+    # Verify the entry matches the RemoteLogEntry shape
+    assert "id" in log, "Log entry should have id"
+    assert "ts" in log, "Log entry should have timestamp"
+    assert log["level"] in ("info", "warn", "error"), f"Bad level: {log['level']}"
+    assert log.get("platform") in ("desktop", "mobile"), f"Bad platform: {log.get('platform')}"
+    assert log.get("plugin_version"), "Plugin-generated log must have plugin_version"
 
 
 @pytest.mark.asyncio

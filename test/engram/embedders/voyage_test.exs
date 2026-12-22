@@ -336,14 +336,15 @@ defmodule Engram.Embedders.VoyageTest do
 
       Bypass.stub(bypass, "POST", "/v1/embeddings", fn conn ->
         Agent.update(counter, &(&1 + 1))
-        Process.sleep(300)
+        Process.sleep(1_500)
         Plug.Conn.send_resp(conn, 200, ~s({"data":[{"embedding":[0.1]}]}))
       end)
 
       assert {:error, %Req.TransportError{reason: :timeout}} =
-               Voyage.embed_texts(["x"], purpose: :maintenance, receive_timeout: 50)
+               Voyage.embed_texts(["x"], purpose: :maintenance, receive_timeout: 500)
 
-      Process.sleep(350)
+      # Past Req's 1 s backoff, so a retry would have reached the stub.
+      Process.sleep(1_200)
       assert Agent.get(counter, & &1) == 1
       # The client hung up on the sleeping handler; that is the point.
       Bypass.pass(bypass)
@@ -402,6 +403,8 @@ defmodule Engram.Embedders.VoyageTest do
       # sharing the EngramWeb.RateLimiter ETS table.
       key = "voyage_embed_test_#{:erlang.unique_integer([:positive])}"
       ServiceConfig.put_override(:voyage_throttle_key, key)
+      # Two calls across a minute edge land in two windows, and both pass.
+      EngramWeb.RateLimiter.await_fresh_window!()
       :ok
     end
 
