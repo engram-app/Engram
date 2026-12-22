@@ -164,6 +164,23 @@ defmodule Engram.Notes.CrdtBridge do
   @spec server_doc(lineage()) :: Yex.Doc.t()
   def server_doc(lineage), do: Yex.Doc.with_options(doc_options(server_client_id(lineage)))
 
+  # The client id `Engram.Notes.CanvasHeal` seeds a board under, for every
+  # note. Not the note's server id: a server write that lands before the seed
+  # is saved starts that id at clock 0 too, and devices holding the seed would
+  # drop the write as ops they already have. Fixed, so a seed repeated after a
+  # crash is the same ops and merges as a no-op. The lowest id yjs peers can
+  # hold (0 is `doc_options/0`'s special case), because the higher id wins
+  # concurrent sets of one map key: any edit beats the seed.
+  @seed_client_id 1
+
+  @doc "A fresh Y.Doc that mints under the seed client id."
+  @spec seed_doc() :: Yex.Doc.t()
+  def seed_doc, do: Yex.Doc.with_options(doc_options(@seed_client_id))
+
+  @doc "Whether `doc` holds ops a `seed_doc/0` minted, deleted ones included."
+  @spec seeded?(Yex.Doc.t()) :: boolean()
+  def seeded?(%Yex.Doc{} = doc), do: clock_of(doc, @seed_client_id) > 0
+
   @doc """
   A fresh Y.Doc, with `state` (a v1 update binary) applied when present. Its
   client id is random: use it for docs that read, fold or answer, and for

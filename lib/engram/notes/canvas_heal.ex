@@ -25,9 +25,10 @@ defmodule Engram.Notes.CanvasHeal do
   A board the user emptied is never seeded. Its doc still holds the ops that
   made and deleted the cards (a Yjs state vector never shrinks), so only a doc
   that never held one op (`CrdtBridge.client_count/1` 0, snapshot and tail) is
-  seeded. The seed itself is minted under the note's server client id, so a
-  board emptied right after it is told from one never seeded
-  (`CrdtCheckpoint`'s board guard). A row with no stored state is left: its
+  seeded. The seed is minted under its own client id
+  (`CrdtBridge.seed_doc/0`), so a board emptied right after it is told from
+  one never seeded (`CrdtCheckpoint`'s board guard), and an edit made before
+  the seed is saved wins over it. A row with no stored state is left: its
   lineage starts elsewhere (`CrdtBridge.doc_from_state/2`).
 
   Before a `text_seeded` or `body_seeded` heal changes a room, the note's
@@ -188,8 +189,8 @@ defmodule Engram.Notes.CanvasHeal do
   end
 
   # `doc` never held an op. Seed it with the board the stored body holds, if
-  # it holds one: snapshot, then seed, as heal_text/2. Minted in a server doc
-  # and applied as an update, so the ops carry the note's server id. An empty
+  # it holds one: snapshot, then seed, as heal_text/2. Minted in a seed doc
+  # and applied as an update, so the ops carry the seed's client id. An empty
   # stored board and text that is not a canvas are `:unparseable`: nothing to
   # seed.
   defp seed_body(user, note_id, doc) do
@@ -197,7 +198,7 @@ defmodule Engram.Notes.CanvasHeal do
          {:ok, %Note{content: stored}} when is_binary(stored) <-
            Crypto.decrypt_note_body_stored(raw, user),
          :canvas_blank_with_body <- BodyDrift.classify(BodyDrift.blank_canvas(), stored, :canvas),
-         seed = CrdtBridge.server_doc(CrdtBridge.lineage(raw)),
+         seed = CrdtBridge.seed_doc(),
          :ok <- CanvasCodec.seed_into(seed, stored),
          {:ok, update} <- Yex.encode_state_as_update(seed) do
       if snapshot_fun().(raw) == :ok and Yex.apply_update(doc, update) == :ok,

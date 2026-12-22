@@ -562,6 +562,46 @@ defmodule Engram.Notes.CanvasShapeTest do
       assert nodes(text) == ["n1", "n2"]
     end
 
+    # `bind/2` runs no room, so the seed is in the doc and not in the tail:
+    # a device got it, the server has not saved it.
+    test "an MCP edit before the seed is saved reaches a device that has the seed",
+         %{user: u, vault: v, note: note} do
+      device = bind(u, note)
+      assert nodes(CanvasCodec.project(device)) == ["n1", "n2"]
+
+      edit = &String.replace(&1, "hello", "edited")
+      assert {{:ok, _}, _} = Notes.rmw_note(u, v, "open.canvas", edit, actor: "mcp")
+
+      {:ok, state} = Yex.encode_state_as_update(room_doc(u, note.id))
+      :ok = Yex.apply_update(device, state)
+      assert nodes(CanvasCodec.project(device)) == ["n1", "n2"]
+      assert CanvasCodec.project(device) =~ "edited"
+
+      # The device's copy folded back in: the edit still wins.
+      :ok = CrdtCheckpoint.checkpoint(u.id, note.vault_id, note.id, device)
+      assert get!(u, v, "open.canvas").content =~ "edited"
+      assert stored_nodes(u, note.id) == ["n1", "n2"]
+    end
+
+    test "a crash after the seed reached a device: the next open seeds the same ops",
+         %{user: u, note: note} do
+      device = bind(u, note)
+      Yex.Map.set(Yex.Doc.get_map(device, "nodes"), "new", %{"id" => "new", "type" => "text"})
+
+      # Nothing was saved: the next room starts from the blank row again.
+      assert CrdtBridge.client_count(room_doc(u, note.id)) == 0
+      room = open(u, note)
+      assert shown(room) == ["n1", "n2"]
+
+      {:ok, update} = Yex.encode_state_as_update(device)
+      Yex.Sync.SharedDoc.update_doc(room, &(:ok = Yex.apply_update(&1, update)))
+
+      doc = Yex.Sync.SharedDoc.get_doc(room)
+      assert Yex.Array.to_list(Yex.Doc.get_array(doc, "nodes_order")) == ["n1", "n2"]
+      save(u, note, room)
+      assert Enum.sort(stored_nodes(u, note.id)) == ["n1", "n2", "new"]
+    end
+
     test "no snapshot, no seed", %{user: u, note: note} do
       Application.put_env(:engram, :canvas_heal_snapshot, fn _note -> :error end)
       on_exit(fn -> Application.delete_env(:engram, :canvas_heal_snapshot) end)
