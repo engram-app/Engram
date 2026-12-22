@@ -16,7 +16,7 @@ defmodule Engram.Notes.WriteMetric do
   @event [:engram, :notes, :write]
   @causes ~w(sync mcp api link_rewrite maintenance system checkpoint)
 
-  @spec event() :: [atom()]
+  # No @spec: dialyzer's :underspecs flags [atom()] against the literal list.
   def event, do: @event
 
   @doc "Count one update by `actor` (`Notes.upsert_note/4`'s, or `\"checkpoint\"`)."
