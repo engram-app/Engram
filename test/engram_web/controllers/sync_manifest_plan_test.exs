@@ -32,11 +32,12 @@ defmodule EngramWeb.SyncManifestPlanTest do
     {:ok, _} =
       Engram.Notes.upsert_note(user, vault, %{"path" => "A.md", "content" => "a"}, actor: "api")
 
-    for _ <- 1..300, do: insert(:note, user: user, vault: vault)
-    for _ <- 1..300, do: insert(:attachment, user: user, vault: vault)
+    Engram.Fixtures.insert_built!(build_list(300, :note, user: user, vault: vault))
+    big = build_list(300, :attachment, user: user, vault: vault)
     # A second vault, so the usage sum's `user_id` prefix spans vaults.
     other = insert(:vault, user: user)
-    for _ <- 1..50, do: insert(:attachment, user: user, vault: other)
+    small = build_list(50, :attachment, user: user, vault: other)
+    Engram.Fixtures.insert_built!(big ++ small)
 
     %{conn: put_req_header(conn, "authorization", "Bearer #{api_key}"), user: user, vault: vault}
   end

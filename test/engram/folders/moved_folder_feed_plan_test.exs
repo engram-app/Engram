@@ -12,7 +12,7 @@ defmodule Engram.Folders.MovedFolderFeedPlanTest do
 
   import Ecto.Query
 
-  alias Engram.{Crypto, Folders, Notes, QueryPlan, Repo}
+  alias Engram.{Crypto, Fixtures, Folders, Notes, QueryPlan, Repo}
   alias Engram.Folders.Folder
   alias Engram.Notes.MovedFeedSql
 
@@ -40,12 +40,15 @@ defmodule Engram.Folders.MovedFolderFeedPlanTest do
     # UUIDv7), so the dead leg walks past them: its `seq > move` rejects
     # them from the index tuple.
     {:ok, old} = Notes.get_note(user, vault, "B/y/n3.md")
-    clone!(old.id, 1_000, %{"deleted_at" => "2026-11-01T00:00:00Z", "seq" => 1})
+    fresh = [fresh_path: true]
+    before = %{"deleted_at" => "2026-11-01T00:00:00Z", "seq" => 1}
+    Fixtures.clone_row!("notes", old.id, 1_000, before, fresh)
 
     for f <- ~w(x y) do
       {:ok, note} = Notes.get_note(user, vault, "B/#{f}/n2.md")
-      clone!(note.id, 1_500, %{})
-      clone!(note.id, 1_500, %{"deleted_at" => "2026-11-17T00:00:00Z", "seq" => seq + 1})
+      Fixtures.clone_row!("notes", note.id, 1_500, %{}, fresh)
+      dead = %{"deleted_at" => "2026-11-17T00:00:00Z", "seq" => seq + 1}
+      Fixtures.clone_row!("notes", note.id, 1_500, dead, fresh)
     end
 
     # Prod-sized folder table for the walk plans: a tenant's folders are
@@ -76,20 +79,6 @@ defmodule Engram.Folders.MovedFolderFeedPlanTest do
 
     QueryPlan.fresh!("notes")
     %{user: user, vault: vault, seq: seq}
-  end
-
-  defp clone!(id, n, set) do
-    Repo.query!(
-      """
-      INSERT INTO notes
-      SELECT (jsonb_populate_record(r, jsonb_build_object('id', uuidv7(),
-               'path_hmac', '\\x' || encode(sha256(convert_to(g::text || r.id::text, 'UTF8')), 'hex'))
-               || $3::jsonb)).*
-      FROM notes r, generate_series(1, $2) g
-      WHERE r.id = $1
-      """,
-      [Ecto.UUID.dump!(id), n, set]
-    )
   end
 
   # `fun`'s one recorded statement matching `pattern`, planned as prod runs it.

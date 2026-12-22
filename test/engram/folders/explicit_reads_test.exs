@@ -102,7 +102,7 @@ defmodule Engram.Folders.ExplicitReadsTest do
   # `folders_user`, every folder of the tenant
   # (docs/context/notes-generic-plan-mis-pick.md, third instance).
   test "plan: the explicit read is the partial index under RLS", %{user: u, vault: v} do
-    for i <- 1..400, do: put_note(u, v, "F#{i}/n.md")
+    Engram.Fixtures.insert_notes!(u, v, for(i <- 1..400, do: %{path: "F#{i}/n.md"}))
     {:ok, _} = Notes.create_folder_markers(u, v, ["E1", "E2"])
 
     assert_vault_bound_plans!(u, fn -> Notes.list_explicit_folders(u, v) end, fn s ->
@@ -316,7 +316,7 @@ defmodule Engram.Folders.ExplicitReadsTest do
 
   # The #2639 review, L2: the folder counts' explicit leg as the app role.
   test "plan: the counts' explicit leg is the partial index under RLS", %{user: u, vault: v} do
-    for i <- 1..400, do: put_note(u, v, "F#{i}/n.md")
+    Engram.Fixtures.insert_notes!(u, v, for(i <- 1..400, do: %{path: "F#{i}/n.md"}))
     {:ok, _} = Notes.create_folder_markers(u, v, ["E1", "E2"])
 
     assert_vault_bound_plans!(

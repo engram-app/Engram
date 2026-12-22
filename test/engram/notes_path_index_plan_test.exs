@@ -27,7 +27,7 @@ defmodule Engram.NotesPathIndexPlanTest do
     {:ok, _} = Notes.create_folder_marker(user, vault, "Folder")
     # A vault with more than a handful of notes, so the planner's choice
     # reflects selectivity rather than a near-empty table's cost ties.
-    for _ <- 1..300, do: insert(:note, user: user, vault: vault)
+    Engram.Fixtures.insert_built!(build_list(300, :note, user: user, vault: vault))
     %{user: user, vault: vault}
   end
 
@@ -76,7 +76,8 @@ defmodule Engram.NotesPathIndexPlanTest do
     # wins (`notes_path_tomb` matches on vault_id alone here) flipped with
     # the test order on CI.
     now = DateTime.utc_now()
-    for _ <- 1..200, do: insert(:note, user: u, vault: v, deleted_at: now)
+    dead = build_list(200, :note, user: u, vault: v, deleted_at: now)
+    Engram.Fixtures.insert_built!(dead)
 
     {_, queries} =
       QueryRecorder.record(fn ->
