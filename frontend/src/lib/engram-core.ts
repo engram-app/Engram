@@ -57,19 +57,17 @@ interface Exports {
 const HASH_LEN = 32;
 const UPLOAD_ID = 16;
 
-/** The canonical frontmatter block for `order` (no fences), "" when nothing
- *  is left: each key once at its first position, a degraded key's raw span
- *  verbatim over its value. The rule is engram_core's `frontmatter_emit`. */
-export type FrontmatterEmit = (
-	order: readonly string[],
-	values: Record<string, string>,
-	raws?: Record<string, string>,
-) => string;
-
 // A record's kind in `fm_emit`'s input (engram_wasm's FM_* constants).
 const FM_VALUE = 0;
 const FM_RAW = 1;
 const FM_ABSENT = 2;
+
+function recordKind(raw: string | undefined, value: string | undefined): number {
+	if (raw === undefined) {
+		return value === undefined ? FM_ABSENT : FM_VALUE;
+	}
+	return FM_RAW;
+}
 
 /** `fm_emit`'s input: per key `len | key | kind | len | payload`. */
 function frontmatterRecords(
@@ -91,9 +89,7 @@ function frontmatterRecords(
 		const raw = own(raws, key);
 		const value = own(values, key);
 		str(key);
-		parts.push(
-			Uint8Array.of(raw !== undefined ? FM_RAW : value !== undefined ? FM_VALUE : FM_ABSENT),
-		);
+		parts.push(Uint8Array.of(recordKind(raw, value)));
 		str(raw ?? value ?? "");
 	}
 	const input = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
@@ -309,7 +305,7 @@ async function instantiate(bytes: BufferSource): Promise<Core> {
 
 /** The wasm core could not load (no WebAssembly, a CSP, a failed self-check,
  *  a module missing an export): no client-sealed format can run, so the caller takes the server route. */
-export class SegmentCoreUnavailable extends Error {
+class SegmentCoreUnavailable extends Error {
 	constructor() {
 		super("engram_core.wasm unavailable");
 		this.name = "SegmentCoreUnavailable";
@@ -323,6 +319,17 @@ function loadCore(): Promise<Core> {
 		throw new SegmentCoreUnavailable();
 	});
 }
+
+/** The canonical frontmatter block for `order` (no fences), "" when nothing
+ *  is left: each key once at its first position, a degraded key's raw span
+ *  verbatim over its value. The rule is engram_core's `frontmatter_emit`. */
+export type FrontmatterEmit = (
+	order: readonly string[],
+	values: Record<string, string>,
+	raws?: Record<string, string>,
+) => string;
+
+export { SegmentCoreUnavailable };
 
 /** The attachment formats' core. Rejects with SegmentCoreUnavailable. */
 export const segmentCore = (): Promise<SegmentCore> => loadCore().then((c) => c.segments);

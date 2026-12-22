@@ -4,8 +4,8 @@ import { LOCALES, type Locale } from "@/i18n/locales";
 import type { MsgKey } from "@/i18n/ui-text";
 import { isMember } from "@/lib/is-member";
 import { msg } from "../i18n/msg";
-import { coerceValue, type PropertyType } from "../viewer/property-types";
 import type { FrontmatterEmit } from "../lib/engram-core";
+import { coerceValue, type PropertyType } from "../viewer/property-types";
 import { uniqueKeys } from "./frontmatter-codec";
 
 const EMPTY_DEFAULT: Record<PropertyType, unknown> = {

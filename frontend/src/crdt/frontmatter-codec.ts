@@ -9,11 +9,6 @@
 import { parse as yamlParse } from "yaml";
 import type { FrontmatterEmit } from "../lib/engram-core";
 
-/** The order with each key once, at its first position (as the emitter does). */
-export function uniqueKeys(order: readonly string[]): string[] {
-	return [...new Set(order)];
-}
-
 const FENCE = "---";
 const CLOSE_MID = /\n---[ \t]*\r?\n/;
 const CLOSE_EOF = /\n---[ \t]*\r?$/;
@@ -54,6 +49,11 @@ function openFence(s: string): number {
 		return FENCE.length + 2;
 	}
 	return s.startsWith(`${FENCE}\n`) ? FENCE.length + 1 : 0;
+}
+
+/** The order with each key once, at its first position (as the emitter does). */
+export function uniqueKeys(order: readonly string[]): string[] {
+	return [...new Set(order)];
 }
 
 export function splitFrontmatter(raw: string): { fmBlock: string | null; body: string } {
