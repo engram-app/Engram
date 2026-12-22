@@ -68,8 +68,28 @@ defmodule EngramWeb.CrdtChannelDrainTest do
     {:ok, {:sync_step1, sv}} = Yex.Sync.get_sync_step1(client)
     {:ok, frame} = Yex.Sync.message_encode({:sync, {:sync_step1, sv}})
 
-    push(socket, "crdt_msg", %{"doc_id" => note.id, "b64" => Base.encode64(frame)})
+    # The reply, not the pushed frame, proves THIS handshake ran: the room
+    # answers a STEP1 with two frames, so a second handshake would match the
+    # first one's leftover before the channel has re-opened the room.
+    ref = push(socket, "crdt_msg", %{"doc_id" => note.id, "b64" => Base.encode64(frame)})
+    assert_reply ref, :ok, _, 3_000
     assert_push "crdt_msg", %{"doc_id" => _, "b64" => _}, 3_000
+  end
+
+  # Apply the frames pushed to the client until its text is `expected`.
+  defp assert_client_text(client, expected) do
+    assert_push "crdt_msg", %{"b64" => b64}, 3_000
+
+    case Yex.Sync.message_decode(Base.decode64!(b64)) do
+      {:ok, {:sync, {kind, update}}} when kind in [:sync_step2, :sync_update] ->
+        :ok = Yex.apply_update(client, update)
+
+      {:ok, {:sync, {:sync_step1, _server_sv}}} ->
+        :ok
+    end
+
+    if CrdtBridge.body_of(client) != expected,
+      do: assert_client_text(client, expected)
   end
 
   # A sync_update frame carrying `content` as the note's full plaintext.
@@ -344,8 +364,8 @@ defmodule EngramWeb.CrdtChannelDrainTest do
     assert_broadcast "crdt_doc_ready", %{"doc_id" => ^id}, 3_000
 
     push_step1(socket, note, client)
-    assert is_pid(CrdtRegistry.lookup(id))
     assert Map.has_key?(:sys.get_state(socket.channel_pid).assigns.rooms, id)
+    assert_client_text(client, "REMOTE")
   end
 
   test "a client is told when its room dies", ctx do

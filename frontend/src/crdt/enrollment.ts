@@ -1,8 +1,9 @@
 import { rlog } from "../observability/remote-log";
 
 /** How long before a "room closed" an ignored announce still counts as racing
- *  it. A room only closes after a long quiet period, so this never matches
- *  ordinary editing. */
+ *  it. An idle room closes after a long quiet period, so this rarely matches.
+ *  A node over its room cap can also close a room that was just edited; the
+ *  match then costs one handshake and re-subscribes the page at once. */
 const CLOSE_RACE_MS = 2000;
 
 export class CrdtEnrollment {
