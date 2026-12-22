@@ -1,8 +1,8 @@
 """Database + Qdrant probes for at-rest encryption assertions.
 
 Used by E2E tests that need to verify ciphertext is actually at rest
-(not just that the API returns plaintext). Mirrors the docker-exec psql
-pattern from cleanup.py.
+(not just that the API returns plaintext). SQL goes through
+helpers/sql.py.
 
 Phase B.4: toggle helpers (`wait_for_encryption_status`, `backdate_*`,
 `set_user_cooldown_days`, `assert_note_plaintext_at_rest`) and the
@@ -26,11 +26,12 @@ import time
 
 import requests
 
+from helpers.sql import psql_checked, psql_one
+
 logger = logging.getLogger(__name__)
 
 QDRANT_URL = os.environ.get("QDRANT_URL", "http://localhost:6333")
 QDRANT_COLLECTION = os.environ.get("QDRANT_COLLECTION", "ci_test_notes")
-CI_POSTGRES_CONTAINER = os.environ.get("CI_POSTGRES_CONTAINER", "engram-postgres-1")
 
 _UUID_RE = re.compile(r"^[0-9a-fA-F-]{36}$")
 
@@ -89,17 +90,6 @@ def note_id_for(vault_id: str, path_hmac_b64: str) -> str | None:
         "AND kind = 'note' AND deleted_at IS NULL LIMIT 1;"
     )
     return psql_one(sql, f"note_id_for({vault_id})") or None
-
-
-def psql_one(sql: str, what: str) -> str:
-    result = subprocess.run(
-        ["docker", "exec", "-i", CI_POSTGRES_CONTAINER,
-         "psql", "-U", "engram", "-d", "engram", "-tA", "-c", sql],
-        capture_output=True, text=True, timeout=10,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"{what} failed: {result.stderr.strip()}")
-    return result.stdout.strip()
 
 
 def db_now() -> str:
@@ -180,14 +170,7 @@ def _embed_job_state(vault_id: str, path_hmac_b64: str) -> tuple[str | None, str
         "AND j.worker = 'Engram.Workers.EmbedNote' "
         "ORDER BY j.id DESC LIMIT 1;"
     )
-    result = subprocess.run(
-        ["docker", "exec", "-i", CI_POSTGRES_CONTAINER,
-         "psql", "-U", "engram", "-d", "engram", "-tA", "-F", "\t", "-c", sql],
-        capture_output=True, text=True, timeout=10,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"_embed_job_state({vault_id}) failed: {result.stderr.strip()}")
-    out = result.stdout.strip()
+    out = psql_checked(sql, f"_embed_job_state({vault_id})", "-tA", "-F", "\t").strip()
     if not out:
         return None, ""
     state, _, errors = out.partition("\t")
@@ -216,6 +199,9 @@ def wait_for_qdrant_indexed(
     idle_deadline = start + timeout
     state: str | None = None
     while True:
+        # Give up only after a check that began past the deadline: one slow
+        # `docker exec` can outlast `timeout` by itself.
+        polled_at = time.monotonic()
         if _qdrant_has_point(vault_id, path_hmac_b64):
             return
         state, errors = _embed_job_state(vault_id, path_hmac_b64)
@@ -229,7 +215,7 @@ def wait_for_qdrant_indexed(
             idle_deadline = now + timeout
             if now - start >= hard_cap:
                 break
-        elif now >= idle_deadline:
+        elif polled_at >= idle_deadline:
             break
         time.sleep(1)
     raise TimeoutError(
@@ -262,18 +248,12 @@ def wait_for_chunks_committed(
         f"AND n.path_hmac = decode('{path_hmac_b64}', 'base64');"
     )
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        result = subprocess.run(
-            ["docker", "exec", "-i", CI_POSTGRES_CONTAINER,
-             "psql", "-U", "engram", "-d", "engram", "-tA", "-c", sql],
-            capture_output=True, text=True, timeout=10,
-        )
-        if result.returncode != 0:
-            raise RuntimeError(
-                f"wait_for_chunks_committed({vault_id}) failed: {result.stderr.strip()}"
-            )
-        if int(result.stdout.strip() or 0) > 0:
+    while True:
+        polled_at = time.monotonic()  # see wait_for_qdrant_indexed
+        if int(psql_one(sql, f"wait_for_chunks_committed({vault_id})") or 0) > 0:
             return
+        if polled_at >= deadline:
+            break
         time.sleep(1)
     raise TimeoutError(
         f"chunk rows never committed for vault_id={vault_id} path={path!r} "

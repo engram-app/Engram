@@ -29,7 +29,7 @@ from pathlib import Path
 
 from helpers.backend_rpc import backend_rpc
 from helpers.cdp import ENGINE_PATH
-from helpers.crypto_probe import psql_one
+from helpers.sql import psql_one
 from helpers.latency import DELIVERY_TIMEOUT
 from helpers.vault import files_under
 
