@@ -75,6 +75,10 @@ defmodule Engram.Workers.RewriteNoteLinks do
   off, every job snoozes before any read, nothing is dropped. A database
   under pressure snoozes a page the same way (`under_pressure/0`).
 
+  Reused names (#3155): a job can run long after its rename (database
+  pressure, the kill switch). It changes only links first written before
+  `renamed_at` (`Engram.Links.LinkAge`); newer ones stay as typed.
+
   Args carry ids + base64 HMACs only (T3.2/H3 — plaintext in
   `oban_jobs.args` JSONB defeats at-rest encryption). The old plaintext
   path is recovered at run time from one of two sources: the rename
@@ -193,6 +197,7 @@ defmodule Engram.Workers.RewriteNoteLinks do
           end)
       }
       |> Map.merge(folder_move)
+      |> Map.put("renamed_at", now())
       |> new(priority: @folder_priority)
     end)
   end
@@ -241,7 +246,8 @@ defmodule Engram.Workers.RewriteNoteLinks do
       "target_id" => target_id,
       "old_path_hmac" => old_path_hmac_b64,
       "old_basename_hmac" => old_basename_hmac_b64,
-      "cursor" => @start_cursor
+      "cursor" => @start_cursor,
+      "renamed_at" => now()
     }
 
     args =
@@ -258,14 +264,30 @@ defmodule Engram.Workers.RewriteNoteLinks do
     new(args)
   end
 
+  defp now, do: DateTime.to_iso8601(DateTime.utc_now())
+
+  # A job queued before `renamed_at` existed: its own insert time, which its
+  # successors and sweep then carry.
+  defp stamp_renamed_at(args, %DateTime{} = at),
+    do: Map.put_new(args, "renamed_at", DateTime.to_iso8601(at))
+
+  defp stamp_renamed_at(args, _), do: args
+
+  defp renamed_at(%{"renamed_at" => iso}) do
+    {:ok, at, _} = DateTime.from_iso8601(iso)
+    at
+  end
+
+  defp renamed_at(_), do: nil
+
   @impl Oban.Worker
-  def perform(%Oban.Job{args: args, meta: meta}) do
+  def perform(%Oban.Job{args: args, meta: meta, inserted_at: inserted_at}) do
     with :ok <- if(enabled?(), do: :ok, else: {:snooze, @paused_snooze}),
          :ok <- under_pressure(meta["snoozed"] || 0) do
       case RotationGate.check(args["user_id"]) do
         {:error, :rotation_in_progress} -> {:snooze, 60}
         {:error, :user_not_found} -> {:discard, :user_deleted}
-        :ok -> run(args)
+        :ok -> run(stamp_renamed_at(args, inserted_at))
       end
     end
   end
@@ -296,7 +318,8 @@ defmodule Engram.Workers.RewriteNoteLinks do
       by_hmac = entries |> decoded_entries(args) |> Enum.group_by(& &1.basename_hmac)
       hmacs = Map.keys(by_hmac)
       ids = Rewriter.source_note_ids(user, vault, hmacs, cursor, batch_size)
-      linked = Rewriter.linked_basenames(user, vault, ids, hmacs)
+      linked = Rewriter.linked_basenames(user, vault, ids, hmacs, renamed_at(args))
+      older = Rewriter.older_links(linked)
 
       targets =
         linked
@@ -306,13 +329,18 @@ defmodule Engram.Workers.RewriteNoteLinks do
         |> then(&folder_targets(user, vault, &1, args["folder_move"]))
         |> Enum.group_by(& &1.old_basename_hmac)
 
-      wanted = Enum.group_by(linked, &elem(&1, 0), &elem(&1, 1))
+      wanted =
+        linked
+        |> Enum.map(&{elem(&1, 0), elem(&1, 1)})
+        |> Enum.uniq()
+        |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
 
       ids
       |> Enum.map(fn id ->
         {id, wanted |> Map.get(id, []) |> Enum.flat_map(&Map.get(targets, &1, []))}
       end)
       |> Enum.reject(fn {_id, ts} -> ts == [] end)
+      |> Enum.map(fn {id, ts} -> {id, Enum.map(ts, &aged(&1, id, older, args))} end)
       |> then(&rewrite_each(user, vault, &1))
 
       continue(args, ids, batch_size)
@@ -340,7 +368,12 @@ defmodule Engram.Workers.RewriteNoteLinks do
          {:ok, old_path} <- recover_old_path(user, vault, kind, old_path_hmac, args),
          {:ok, target} <- build_target(user, vault, kind, target_id, old_path) do
       ids = Rewriter.source_note_ids(user, vault, old_basename_hmac, cursor, batch_size)
-      rewrite_each(user, vault, Enum.map(ids, &{&1, target}))
+
+      linked =
+        Rewriter.linked_basenames(user, vault, ids, [old_basename_hmac], renamed_at(args))
+
+      older = Rewriter.older_links(linked)
+      rewrite_each(user, vault, Enum.map(ids, &{&1, aged(target, &1, older, args)}))
       continue(args, ids, batch_size)
     end
   end
@@ -553,6 +586,18 @@ defmodule Engram.Workers.RewriteNoteLinks do
   end
 
   defp args_old_path(_user, _args), do: {:discard, :old_path_unrecoverable}
+
+  # The target as `source_id` may take it: only its links older than the rename.
+  defp aged(target, source_id, older, args) do
+    if renamed_at(args),
+      do:
+        Map.put(
+          target,
+          :older_links,
+          Map.get(older, {source_id, target.old_basename_hmac}, %{})
+        ),
+      else: target
+  end
 
   # `{source_id, target_or_targets}` pairs: each linking note is written once.
   defp rewrite_each(user, vault, pairs) do

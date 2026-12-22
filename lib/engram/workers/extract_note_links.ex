@@ -265,9 +265,12 @@ defmodule Engram.Workers.ExtractNoteLinks do
           where: fragment("? ->> 'vault_id' = ?", j.args, ^to_string(vault_id)),
           distinct: fragment("? ->> 'old_basename_hmac'", j.args),
           order_by: [desc: j.inserted_at],
-          select: j.args
+          select: {j.args, j.inserted_at}
         )
       )
+      |> Enum.map(fn {args, inserted_at} ->
+        Map.put_new(args, "renamed_at", DateTime.to_iso8601(inserted_at))
+      end)
 
     (note_rows ++ folder_rename_job_args(hmacs_b64, user_id, vault_id, cutoff))
     |> Enum.uniq_by(& &1["old_basename_hmac"])
@@ -298,11 +301,18 @@ defmodule Engram.Workers.ExtractNoteLinks do
         ),
       distinct: fragment("? ->> 'old_basename_hmac'", t.value),
       order_by: [desc: j.inserted_at],
-      select: t.value
+      # The chain's rename time rides along (#3155), its insert time for a
+      # chain queued before there was one.
+      select: {t.value, fragment("? ->> 'renamed_at'", j.args), j.inserted_at}
     )
     |> Repo.all()
     # Entries carry their own target_kind; "note" is the pre-kind default.
-    |> Enum.map(&Map.merge(Map.put(head(user_id, vault_id), "target_kind", "note"), &1))
+    |> Enum.map(fn {entry, renamed_at, inserted_at} ->
+      head(user_id, vault_id)
+      |> Map.put("target_kind", "note")
+      |> Map.put("renamed_at", renamed_at || DateTime.to_iso8601(inserted_at))
+      |> Map.merge(entry)
+    end)
   end
 
   defp head(user_id, vault_id),

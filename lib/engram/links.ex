@@ -48,6 +48,7 @@ defmodule Engram.Links do
   alias Engram.Crypto
   alias Engram.Crypto.Envelope
   alias Engram.Folders.WalkSql
+  alias Engram.Links.LinkAge
   alias Engram.Links.NoteLink
   alias Engram.Links.Parser
   alias Engram.Logger.DecryptFailure
@@ -274,9 +275,9 @@ defmodule Engram.Links do
   from `parsed` (as produced by `Engram.Links.Parser.extract/1`).
   Idempotent — safe to call on every note write.
   """
-  @spec replace_links(map(), map(), binary(), [map()]) :: :ok
-  def replace_links(user, vault, source_note_id, parsed) do
-    _ = replace_links_basenames(user, vault, source_note_id, parsed)
+  @spec replace_links(map(), map(), binary(), [map()], keyword()) :: :ok
+  def replace_links(user, vault, source_note_id, parsed, opts \\ []) do
+    {_changed?, _basenames} = sync_links(user, vault, source_note_id, parsed, opts)
     :ok
   end
 
@@ -297,9 +298,12 @@ defmodule Engram.Links do
   @doc """
   `replace_links_basenames/4`, also saying whether the stored edges changed
   (false: they already matched `parsed` and nothing was written).
+
+  `respelled: [{old_target, new_target}]`: links a rename rewrite changed,
+  which keep their age (`Engram.Links.LinkAge`).
   """
-  @spec sync_links(map(), map(), binary(), [map()]) :: {boolean(), [binary()]}
-  def sync_links(user, vault, source_note_id, parsed) do
+  @spec sync_links(map(), map(), binary(), [map()], keyword()) :: {boolean(), [binary()]}
+  def sync_links(user, vault, source_note_id, parsed, opts \\ []) do
     {:ok, dek} = Crypto.get_dek(user)
     {:ok, filter_key} = Crypto.dek_filter_key(user)
 
@@ -344,7 +348,8 @@ defmodule Engram.Links do
               l.vault_id == ^vault.id
         )
 
-      changed? = stored_edges(links_query, dek) != Enum.sort(edges)
+      stored = stored_edges(links_query, dek)
+      changed? = stored |> Enum.map(&elem(&1, 0)) |> Enum.sort() != Enum.sort(edges)
 
       if changed? do
         Repo.delete_all(links_query, skip_tenant_check: true)
@@ -358,10 +363,14 @@ defmodule Engram.Links do
         # note costs a pooled connection and takes the whole extraction down
         # with it. Observed on a real vault at 145792 params (8576 links).
         # @insert_chunk keeps the worst case at 34k.
-        now = DateTime.utc_now()
+        times =
+          link_times(edges, stored, filter_key, opts, fn ->
+            last_write_at(user, vault, source_note_id)
+          end)
 
         edges
-        |> Enum.map(&link_row(&1, user, vault, source_note_id, dek, now))
+        |> Enum.zip(times)
+        |> Enum.map(fn {edge, at} -> link_row(edge, user, vault, source_note_id, dek, at) end)
         |> Enum.chunk_every(@insert_chunk)
         |> Enum.each(&Repo.insert_all(NoteLink, &1, skip_tenant_check: true))
       end
@@ -425,21 +434,58 @@ defmodule Engram.Links do
           do: l.target_key_hmac,
           else: :stale
 
-      {
-        l.position,
-        l.link_type,
-        l.target_basename_hmac,
-        key,
-        decrypt.(l.target_text_ciphertext, l.target_text_nonce, :target_text),
-        decrypt.(l.alias_ciphertext, l.alias_nonce, :alias),
-        decrypt.(l.anchor_ciphertext, l.anchor_nonce, :anchor),
-        l.dek_version
-      }
+      {{
+         l.position,
+         l.link_type,
+         l.target_basename_hmac,
+         key,
+         decrypt.(l.target_text_ciphertext, l.target_text_nonce, :target_text),
+         decrypt.(l.alias_ciphertext, l.alias_nonce, :alias),
+         decrypt.(l.anchor_ciphertext, l.anchor_nonce, :anchor),
+         l.dek_version
+       }, l.inserted_at}
     end)
-    |> Enum.sort()
   end
 
-  defp link_row(edge, user, vault, source_note_id, dek, now) do
+  # `inserted_at` of each new edge (`LinkAge.carry/4`). Spellings come from the
+  # decrypted target, so a row with a stale or missing key still hands on.
+  defp link_times(edges, stored, filter_key, opts, written_at) do
+    spelling = &target_key_hmac(filter_key, &1)
+
+    old =
+      for {{_, _, _, _, target, _, _, _}, at} <- stored,
+          is_binary(target),
+          do: {spelling.(target), at}
+
+    respelled =
+      for {from, to} <- Keyword.get(opts, :respelled, []), do: {spelling.(from), spelling.(to)}
+
+    LinkAge.carry(Enum.map(edges, &elem(&1, 3)), old, respelled, written_at)
+  end
+
+  # The note's last write: its row, or a newer CRDT update not yet checkpointed.
+  # One read per note, and only when a link has no older row to take after.
+  # Both sides are compared as UTC without a zone (`updated_at`'s type), so
+  # the session time zone never shifts the answer.
+  defp last_write_at(user, vault, note_id) do
+    Repo.one(
+      from(n in Note,
+        where: n.id == ^note_id and n.user_id == ^user.id and n.vault_id == ^vault.id,
+        select:
+          type(
+            fragment(
+              "GREATEST(?, (SELECT max(l.inserted_at) AT TIME ZONE 'UTC' FROM crdt_update_log l WHERE l.note_id = ? AND l.vault_id = ?))",
+              n.updated_at,
+              n.id,
+              n.vault_id
+            ),
+            :utc_datetime_usec
+          )
+      )
+    ) || DateTime.utc_now()
+  end
+
+  defp link_row(edge, user, vault, source_note_id, dek, written_at) do
     {position, link_type, hmac, key_hmac, target, alias_text, anchor_text, dek_version} = edge
 
     id = Engram.Notes.mint_id()
@@ -462,7 +508,7 @@ defmodule Engram.Links do
       link_type: link_type,
       position: position,
       dek_version: dek_version,
-      inserted_at: now
+      inserted_at: written_at
     }
     |> put_optional_envelope(:alias, alias_text, dek, id)
     |> put_optional_envelope(:anchor, anchor_text, dek, id)

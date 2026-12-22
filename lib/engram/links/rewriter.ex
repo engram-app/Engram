@@ -51,6 +51,7 @@ defmodule Engram.Links.Rewriter do
   alias Engram.Attachments.Location, as: AttLocation
   alias Engram.{Crypto, Repo}
   alias Engram.Links
+  alias Engram.Links.LinkAge
   alias Engram.Links.Parser
   alias Engram.Logger.Metadata
   alias Engram.Native
@@ -130,6 +131,7 @@ defmodule Engram.Links.Rewriter do
       end)
 
     occurrences
+    |> older_only(user, target)
     |> Enum.filter(fn occ ->
       Links.pre_rename_winner?(occ.target, target.old_path, target.id, candidates)
     end)
@@ -146,11 +148,26 @@ defmodule Engram.Links.Rewriter do
             rel_start: occ.target_start,
             len: occ.target_len,
             old: occ.target_raw,
-            new: replacement
+            new: replacement,
+            respelled: {occ.target, decoded(occ.form, replacement)}
           }
         ]
     end)
   end
+
+  # A rename job's target carries the note's `:older_links`; without it (a
+  # direct walk) every occurrence is eligible.
+  defp older_only(occurrences, user, %{older_links: older}) do
+    {:ok, filter_key} = Crypto.dek_filter_key(user)
+    LinkAge.older_only(occurrences, older, &Links.target_key_hmac(filter_key, &1.target))
+  end
+
+  defp older_only(occurrences, _user, _target), do: occurrences
+
+  defp decoded(:markdown, replacement), do: URI.decode(replacement)
+  defp decoded(_form, replacement), do: replacement
+
+  defp respellings(edits), do: [respelled: Enum.map(edits, & &1.respelled)]
 
   @doc false
   @spec splice(String.t(), [map()]) :: String.t()
@@ -536,20 +553,50 @@ defmodule Engram.Links.Rewriter do
   `source_note_ids/5` page) for the basenames in `hmacs`: which moved notes
   each linking note may name. One probe of the source-id index per page.
   """
-  @spec linked_basenames(map(), map(), [binary()], [binary()]) :: [{binary(), binary()}]
-  def linked_basenames(_user, _vault, [], _hmacs), do: []
+  @spec linked_basenames(map(), map(), [binary()], [binary()], DateTime.t() | nil) ::
+          [{binary(), binary(), binary() | nil, non_neg_integer()}]
+  def linked_basenames(_user, _vault, [], _hmacs, _renamed_at), do: []
 
-  def linked_basenames(user, vault, source_ids, hmacs) do
+  def linked_basenames(user, vault, source_ids, hmacs, renamed_at) do
+    before = renamed_at || DateTime.utc_now()
+    version = Links.link_keys_version()
+
     Repo.with_tenant!(user.id, fn ->
       Repo.all(
         from(l in Engram.Links.NoteLink,
           where:
             l.user_id == ^user.id and l.vault_id == ^vault.id and
               l.source_note_id in ^source_ids and l.target_basename_hmac in ^hmacs,
-          distinct: true,
-          select: {l.source_note_id, l.target_basename_hmac}
+          group_by: [l.source_note_id, l.target_basename_hmac, selected_as(:spelling)],
+          select: {
+            l.source_note_id,
+            l.target_basename_hmac,
+            selected_as(
+              fragment(
+                "CASE WHEN ? = ? || ?::bytea THEN ? END",
+                l.link_keys_stamp,
+                l.target_text_nonce,
+                ^version,
+                l.target_key_hmac
+              ),
+              :spelling
+            ),
+            filter(count(), l.inserted_at < ^before)
+          }
         )
       )
+    end)
+  end
+
+  @doc """
+  `%{{source_note_id, basename_hmac} => %{spelling => count}}` from
+  `linked_basenames/5`: what `rewrite_source_note/5` needs, as each target's
+  `:older_links`, to leave links written after the rename alone.
+  """
+  @spec older_links([{binary(), binary(), binary() | nil, non_neg_integer()}]) :: map()
+  def older_links(linked) do
+    Enum.reduce(linked, %{}, fn {id, hmac, spelling, n}, acc ->
+      Map.update(acc, {id, hmac}, %{spelling => n}, &Map.put(&1, spelling, n))
     end)
   end
 
@@ -624,7 +671,14 @@ defmodule Engram.Links.Rewriter do
             :ok = apply_edits!(doc, body, edits)
             delta = Yex.encode_state_as_update!(doc, sv_before)
             _ = before_persist.()
-            rt = %{target: target, before_persist: before_persist, n: n}
+
+            rt = %{
+              target: target,
+              before_persist: before_persist,
+              n: n,
+              opts: respellings(edits)
+            }
+
             persist(user, vault, note, doc, delta, head, rt)
         end
     end
@@ -737,7 +791,7 @@ defmodule Engram.Links.Rewriter do
             retry_or(user, vault, note.id, rt, {:error, :lineage_moved})
 
           {:applied, _} ->
-            finish(user, vault, note, doc)
+            finish(user, vault, note, doc, rt.opts)
 
           {:error, :room_gone} ->
             # The room died between lookup and this call — no room ever held
@@ -800,7 +854,7 @@ defmodule Engram.Links.Rewriter do
           "crdt_checkpoint"
         )
 
-      finish(user, vault, note, doc)
+      finish(user, vault, note, doc, rt.opts)
     else
       retry_or(user, vault, note.id, rt, {:error, :append_refused})
     end
@@ -815,10 +869,10 @@ defmodule Engram.Links.Rewriter do
   defp generation_of(%Note{crdt_generation: gen}) when is_integer(gen), do: gen
   defp generation_of(_note), do: 0
 
-  defp finish(user, vault, note, doc) do
+  defp finish(user, vault, note, doc, opts) do
     :ok = Engram.Notes.WriteMetric.count("link_rewrite")
     new_full = CrdtBridge.project_doc(doc)
-    :ok = Links.replace_links(user, vault, note.id, Parser.extract(new_full))
+    :ok = Links.replace_links(user, vault, note.id, Parser.extract(new_full), opts)
 
     # The path the note is SHOWN at: under a folder moved without a cascade
     # (S5) its stored path is the old one, and a plugin handed that path
@@ -854,7 +908,8 @@ defmodule Engram.Links.Rewriter do
                  # (unparseable) canvas keeps them, never refused (#2295).
                  keep_opaque_canvas: match?({:error, _}, CanvasCodec.validate(content))
                ) do
-          :ok = Links.replace_links(user, vault, note.id, Parser.extract(new_text))
+          parsed = Parser.extract(new_text)
+          :ok = Links.replace_links(user, vault, note.id, parsed, respellings(edits))
           {:ok, :rewritten}
         else
           nil -> {:error, :path_undecryptable}
