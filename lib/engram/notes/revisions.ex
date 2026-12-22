@@ -108,6 +108,48 @@ defmodule Engram.Notes.Revisions do
       :error
   end
 
+  @doc """
+  Keep the stored body of `existing` before a save replaces text only it holds
+  (`Engram.Notes.DriftedBody`), whatever the tier's history setting. Unlike
+  `record_write/4` it always makes a copy and says when it could not, so the
+  caller can refuse the save. `hash` is the stored body's own content hash:
+  a body already in history (`:already`) is not copied twice.
+
+  Its origin is `drift`: the only copy of text the user never deleted, so
+  retention (#1712) must skip it.
+  """
+  @spec keep_drifted(Note.t(), String.t() | nil) :: :kept | :already | :failed
+  def keep_drifted(%Note{} = existing, hash) do
+    if in_history?(existing.id, hash) do
+      :already
+    else
+      attrs = %{actor: "maintenance", origin: "drift", content_hash: hash}
+
+      case insert_copy(existing, attrs, DateTime.utc_now()) do
+        :ok -> :kept
+        :error -> :failed
+      end
+    end
+  rescue
+    e ->
+      Logger.error(
+        "history keep_drifted failed note_id=#{existing.id} err=#{Metadata.safe_reason(e)} " <>
+          "at=#{Metadata.format_location(__STACKTRACE__)}",
+        Metadata.with_category(:error, :sync, note_id: existing.id)
+      )
+
+      :failed
+  end
+
+  defp in_history?(_note_id, nil), do: false
+
+  defp in_history?(note_id, hash) do
+    Revision
+    |> where([r], r.note_id == ^note_id and r.content_hash == ^hash)
+    |> where([r], not is_nil(r.pending_ciphertext) or not is_nil(r.storage_key))
+    |> Repo.exists?(@savepoint)
+  end
+
   # ONE statement whatever the case: the touch of the common write (same
   # writer, inside the session gap) is a data-modifying CTE, and the same
   # statement returns the open version, so a miss decides from it without a
@@ -220,17 +262,20 @@ defmodule Engram.Notes.Revisions do
     |> insert(existing.id)
   end
 
-  defp insert_baseline(existing, now) do
+  defp insert_baseline(existing, now),
+    do: insert_copy(existing, %{actor: "baseline", origin: "baseline"}, now)
+
+  # A version born closed. `attrs` names its writer and may name its hash.
+  defp insert_copy(existing, attrs, now) do
     %{
       note_id: existing.id,
       user_id: existing.user_id,
       vault_id: existing.vault_id,
-      actor: "baseline",
-      origin: "baseline",
       session_started_at: existing.updated_at || now,
       closed_at: now
     }
     |> Map.merge(copy_of(existing))
+    |> Map.merge(attrs)
     |> Revision.closed_copy_changeset()
     |> insert(existing.id)
   end

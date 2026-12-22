@@ -29,6 +29,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
     CrdtDeliver,
     CrdtTransport,
     CrdtUpdateLog,
+    DriftedBody,
     Helpers,
     Location,
     Note,
@@ -587,7 +588,8 @@ defmodule Engram.Notes.CrdtCheckpoint do
   end
 
   defp do_markdown_checkpoint_union(note, vault_id, note_id, live_state, prune, opts, user) do
-    with {:ok, union_doc} <- union_with_row_state(note, live_state, user),
+    with {:ok, row_state} <- row_state(note, user),
+         {:ok, union_doc} <- union_with_row_state(row_state, live_state),
          text = CrdtBridge.project(union_doc, note.path),
          :ok <- ensure_projection_safe(note, union_doc, text),
          :ok <- ensure_board_kept(note, union_doc, text, user),
@@ -604,6 +606,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
         nonce: nonce,
         user: user,
         content_key: key,
+        row_state: row_state,
         fanout: {raw_state, CrdtTransport.head_marker(union_doc)}
       })
     else
@@ -661,24 +664,14 @@ defmodule Engram.Notes.CrdtCheckpoint do
          false <- note.content_hash == Crypto.hmac_content_hash(key, text),
          {:ok, state} <- Crypto.decrypt_crdt_state(note, user),
          true <- BodyDrift.never_held_board?(doc, state),
+         # `row_fields/1` leaves it out while history is not recording.
          {:ok, %Note{content: stored}} <-
-           note |> with_stored_body() |> Crypto.decrypt_note_body_stored(user),
+           note |> DriftedBody.with_stored_body() |> Crypto.decrypt_note_body_stored(user),
          true <- BodyDrift.board_lost?(text, stored || "") do
       {:skip, :board_only_in_body}
     else
       {:error, _} = err -> err
       _ -> :ok
-    end
-  end
-
-  # `row_fields/1` leaves the stored body out while history is not recording
-  # (the prod default), and a body that was never fetched reads as an empty
-  # one. Read here, with the nonce and key version that open it.
-  @stored_body [:content_ciphertext, :content_nonce, :dek_version]
-  defp with_stored_body(%Note{} = note) do
-    case NoteBody.get(note.id, @stored_body) do
-      %Note{} = row -> struct!(note, Map.take(row, @stored_body))
-      nil -> note
     end
   end
 
@@ -697,7 +690,8 @@ defmodule Engram.Notes.CrdtCheckpoint do
   end
 
   defp do_structural_checkpoint_bound(note, vault_id, note_id, live_state, prune, user) do
-    with {:ok, union_doc} <- union_with_row_state(note, live_state, user),
+    with {:ok, row_state} <- row_state(note, user),
+         {:ok, union_doc} <- union_with_row_state(row_state, live_state),
          {:ok, raw_state} <- encode(union_doc),
          {:ok, {ct, nonce}} <- Crypto.encrypt_crdt_state(raw_state, user, note_id) do
       case fenced_update_all(snapshot_fence(note_id, note), note,
@@ -724,22 +718,22 @@ defmodule Engram.Notes.CrdtCheckpoint do
   # fresh scratch doc (Yjs union — idempotent, shared lineage). Absent stored
   # state (legacy/lazy row) degrades to the live state alone; an UNREADABLE
   # stored state is an error, never a degrade.
-  defp union_with_row_state(%Note{crdt_state_ciphertext: nil}, live_state, _user),
-    do: CrdtBridge.doc_from_state(live_state)
+  defp union_with_row_state(nil, live_state), do: CrdtBridge.doc_from_state(live_state)
 
-  defp union_with_row_state(%Note{} = note, live_state, user) do
+  defp union_with_row_state(row_state, live_state) do
+    with {:ok, union_doc} <- CrdtBridge.doc_from_state(row_state),
+         :ok <- Yex.apply_update(union_doc, live_state) do
+      {:ok, union_doc}
+    end
+  end
+
+  # The row's decrypted state, or nil for a row without one.
+  defp row_state(%Note{crdt_state_ciphertext: nil}, _user), do: {:ok, nil}
+
+  defp row_state(%Note{} = note, user) do
     case Crypto.decrypt_crdt_state(note, user) do
-      {:ok, row_state} when is_binary(row_state) ->
-        with {:ok, union_doc} <- CrdtBridge.doc_from_state(row_state),
-             :ok <- Yex.apply_update(union_doc, live_state) do
-          {:ok, union_doc}
-        end
-
-      {:ok, nil} ->
-        CrdtBridge.doc_from_state(live_state)
-
-      {:error, reason} ->
-        {:error, {:row_state_unreadable, reason}}
+      {:ok, state} -> {:ok, state}
+      {:error, reason} -> {:error, {:row_state_unreadable, reason}}
     end
   end
 
@@ -815,6 +809,12 @@ defmodule Engram.Notes.CrdtCheckpoint do
         # there is no unfenced write path left (#1360). The field set is derived through
         # Note.changeset (identical casting to the previous Repo.update!) and
         # applied via a version-fenced update_all, mirroring the compaction branch.
+        # Before the seq bump: it derives, and may read the stored body.
+        drifted =
+          if Keyword.get(opts, :body_checked, false),
+            do: :clean,
+            else: DriftedBody.check(note, m[:row_state], user, m.content_key)
+
         captured = Keyword.get(opts, :captured_version)
         fence_version = captured || note.version
 
@@ -868,7 +868,19 @@ defmodule Engram.Notes.CrdtCheckpoint do
           |> Map.put(:updated_at, DateTime.utc_now())
           |> Map.to_list()
 
-        case fenced_update_all(fenced_query, note, set: NoteBody.notes_row(set)) do
+        # After the seq bump, before the write: see `DriftedBody`.
+        kept = DriftedBody.keep(drifted)
+
+        written =
+          if kept == :ok,
+            do: fenced_update_all(fenced_query, note, set: NoteBody.notes_row(set)),
+            else: kept
+
+        case written do
+          {:error, _} ->
+            :ok = NoteCommitted.discard!(job)
+            {:abort, kept}
+
           {1, _} ->
             _ = NoteBody.put!({note_id, set})
             pruned = prune_tail(note_id, vault_id, prune)

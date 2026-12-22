@@ -35,6 +35,7 @@ defmodule Engram.Notes do
     CrdtPersistence,
     CrdtTransport,
     CrdtUpdateLog,
+    DriftedBody,
     EffectiveDates,
     Enqueue,
     FlatFields,
@@ -3384,6 +3385,7 @@ defmodule Engram.Notes do
                   ]
               )
 
+        crdt = Map.put(crdt, :drifted, drifted_body(prior, nil, crdt, user))
         seq = Engram.Vaults.next_seq!(prior.vault_id)
 
         case check.() do
@@ -3448,7 +3450,11 @@ defmodule Engram.Notes do
     # (docs/context/rls-enforcement-testing-traps.md, trap 8).
     db_opts = Keyword.put_new(db_opts, :mode, :savepoint)
 
-    case fenced_update(snapshot_fenced(changeset, prior), prior, :move, db_opts) do
+    written =
+      with :ok <- DriftedBody.keep(crdt.drifted),
+           do: fenced_update(snapshot_fenced(changeset, prior), prior, :move, db_opts)
+
+    case written do
       {:ok, updated} ->
         _ =
           if was_tombstoned do
@@ -4131,7 +4137,11 @@ defmodule Engram.Notes do
       # to exactly the writer it needs to catch: replay_tail finds the pruned
       # rows gone, the merge silently uses the stale snapshot, the version
       # still matches, and the checkpoint's ops are destroyed.
-      case fenced_update(snapshot_fenced(changeset, existing), existing, :rest, db_opts) do
+      written =
+        with :ok <- DriftedBody.keep(crdt.drifted),
+             do: fenced_update(snapshot_fenced(changeset, existing), existing, :rest, db_opts)
+
+      case written do
         # Thread crdt.content_hash (HMAC of projection) alongside merged_text
         # so callers can include the stored hash in broadcast digests without
         # re-deriving it.
@@ -4152,8 +4162,9 @@ defmodule Engram.Notes do
 
           {:ok, {existing.content_hash, updated, crdt.merged_text, crdt.content_hash}}
 
-        {:error, changeset} ->
-          {:error, changeset}
+        # A changeset, or `:drifted_body_not_kept`.
+        {:error, _} = error ->
+          error
 
         :stale_snapshot ->
           :stale_snapshot
@@ -4202,7 +4213,31 @@ defmodule Engram.Notes do
         |> Map.put(:crdt_state_ciphertext, crdt.crdt_state_ciphertext)
         |> Map.put(:crdt_state_nonce, crdt.crdt_state_nonce)
 
-      {:ok, {crdt, phase_b}}
+      {:ok,
+       {Map.put(crdt, :drifted, drifted_body(existing, sanitized_path, crdt, user)), phase_b}}
+    end
+  end
+
+  # What a REST, MCP or move write must keep before it replaces the body.
+  # `crdt.shown` is the doc's own text just before this write's edit, never the
+  # text a caller read (that can be the stored body itself, `doc_text/4`). If
+  # it hashes as the stored body, the edit was made against all of it, pending
+  # tail edits or not, and nothing is built twice. Otherwise the row's state
+  # alone decides.
+  # `path`: what the note is now, nil to derive it. A move's target may be
+  # another kind of file, and a row read by id carries no path.
+  defp drifted_body(%Note{content_hash: hash}, _path, %{content_hash: hash}, _user), do: :clean
+
+  defp drifted_body(%Note{} = existing, path, %{shown: shown}, user) do
+    with {:ok, key} <- Crypto.dek_content_hash_key(user),
+         false <- DriftedBody.stored?(existing, shown, key),
+         {:ok, state} <- Crypto.decrypt_crdt_state(existing, user) do
+      path = path || Location.with_keyless_path(user, existing).path
+      DriftedBody.check(%{existing | path: path}, state, user, key)
+    else
+      true -> :clean
+      # The merge read both a moment ago: refuse nothing, keep the body.
+      _ -> {:keep, DriftedBody.with_stored_body(existing), existing.content_hash}
     end
   end
 
@@ -4338,6 +4373,9 @@ defmodule Engram.Notes do
        ) do
     lineage = CrdtBridge.lineage(existing)
 
+    # Before the merge changes the doc.
+    shown = CrdtBridge.project(doc, path)
+
     with {:ok, stored_clock} <- stored_server_clock(existing, user, lineage),
          {:ok, merged} <-
            CrdtBridge.merge_plaintext_into_doc(
@@ -4345,7 +4383,10 @@ defmodule Engram.Notes do
              incoming_content,
              CrdtBridge.merge_opts(path, note_id)
            ),
-         do: crdt_merge_result(merged, user, note_id, path, {lineage, stored_clock})
+         do:
+           merged
+           |> Map.put(:shown, shown)
+           |> crdt_merge_result(user, note_id, path, {lineage, stored_clock})
   end
 
   # A genesis insert with the client's doc: stored as the client built it, no
@@ -4474,16 +4515,21 @@ defmodule Engram.Notes do
     case CrdtBridge.doc_from_state(prior_state, lineage) do
       {:ok, snapshot_doc} ->
         stored_clock = {lineage, CrdtBridge.server_clock(snapshot_doc, lineage)}
+        # Before the merge changes the doc.
+        shown = CrdtBridge.project(snapshot_doc, path)
 
-        {merge_snapshot_doc(
-           snapshot_doc,
-           prior_state,
-           incoming_content,
-           user,
-           note_id,
-           vault_id,
-           path
-         ), stored_clock}
+        merged =
+          merge_snapshot_doc(
+            snapshot_doc,
+            prior_state,
+            incoming_content,
+            user,
+            note_id,
+            vault_id,
+            path
+          )
+
+        {with({:ok, merged} <- merged, do: {:ok, Map.put(merged, :shown, shown)}), stored_clock}
 
       {:error, _} = err ->
         {err, 0}
@@ -4556,7 +4602,7 @@ defmodule Engram.Notes do
     do: crdt_merge_result(merged, user, note_id, path, {note_id, 0})
 
   defp crdt_merge_result(
-         %{state: new_state, text: merged_text, doc: doc},
+         %{state: new_state, text: merged_text, doc: doc} = merged,
          user,
          note_id,
          path,
@@ -4572,6 +4618,8 @@ defmodule Engram.Notes do
          crdt_state_ciphertext: ct,
          crdt_state_nonce: nonce,
          merged_text: merged_text,
+         # The text the merge started from (`drifted_body/4`).
+         shown: Map.get(merged, :shown),
          content_hash: Crypto.hmac_content_hash(key, merged_text),
          title: title,
          tags: tags

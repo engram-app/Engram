@@ -486,7 +486,7 @@ defmodule Engram.Notes.CrdtCheckpointTimer do
     # is not in the list, so it stays. Same rule #1391 set for the index room.
     # The room's lineage generation rides with its state: the checkpoint
     # refuses a row of another lineage (`CrdtGeneration`).
-    with {:ok, encoded, ids, failures, {times, generation}} <-
+    with {:ok, encoded, ids, failures, {times, generation, body_checked?}} <-
            room_snapshot(room_pid, room_log_meta(state)),
          :ok <- interleave_hook(:after_room_snapshot),
          {:written, pruned} <-
@@ -497,6 +497,7 @@ defmodule Engram.Notes.CrdtCheckpointTimer do
              encoded,
              prune_ids: ids,
              file_times: times,
+             body_checked: body_checked?,
              generation: generation
            ) do
       # The snapshot is durable: the room stops offering the pruned rows (rows
@@ -590,7 +591,8 @@ defmodule Engram.Notes.CrdtCheckpointTimer do
         parent,
         {ref, Yex.encode_state_as_update(doc), CrdtPersistence.known_tail_ids(),
          CrdtPersistence.append_failures(),
-         {CrdtPersistence.file_times(), CrdtGeneration.room_generation()}}
+         {CrdtPersistence.file_times(), CrdtGeneration.room_generation(),
+          CrdtPersistence.body_checked?()}}
       )
     end
 
