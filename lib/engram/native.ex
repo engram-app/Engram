@@ -311,7 +311,7 @@ defmodule Engram.Native do
   @doc """
   The common shape of a frontmatter YAML block, parsed natively:
   `[{key, json_value}]` in source order, or nil when the block uses any
-  YAML the native rules do not cover (the caller then runs YamlElixir).
+  YAML the native rules do not cover (the caller then runs yamerl).
   Valid UTF-8 only.
   """
   def frontmatter_parse(block), do: sized(:frontmatter_parse, block, [block])

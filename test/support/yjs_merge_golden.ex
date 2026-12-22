@@ -4,7 +4,7 @@ defmodule Engram.YjsMergeGolden do
   `test/engram/native/yjs_merge_golden_test.exs`. Every client id is pinned, so
   the encoded update is a pure function of the yrs build. The committed
   `test/support/fixtures/yjs_merge_golden.json` was generated on x86; the arm64
-  CI job (`arm64-exunit`) must reproduce it byte for byte.
+  CI job (`exunit`) must reproduce it byte for byte.
 
   Regenerate (x86, only when the yrs/y_ex dependency changes the encoding on
   purpose): `MIX_ENV=test mix run test/support/fixtures/yjs_merge_golden.gen.exs`

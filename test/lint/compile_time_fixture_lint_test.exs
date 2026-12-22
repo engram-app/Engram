@@ -20,13 +20,15 @@ defmodule Engram.Lint.CompileTimeFixtureLintTest do
   @file_reads [:read!, :read, :stream!]
 
   test "no test reads a fixture over 64 KB into a module attribute" do
+    this_file = Path.relative_to_cwd(__ENV__.file)
+
     offenders =
       for path <- Path.wildcard("test/**/*.{exs,ex}"),
-          path != __ENV__.file |> Path.relative_to_cwd(),
+          path != this_file,
           src = File.read!(path),
-          # A read names one of these. Parsing all 1,300 files instead passed
-          # the 60 s limit on a busy runner; about 150 are left.
-          String.contains?(src, ["File", "GoldenFixture"]),
+          # Parsing all 1,300 files timed out on a loaded CI runner. A read
+          # needs one of these names, so about 110 files are left to parse.
+          src =~ ~r/\bFile\b|GoldenFixture/,
           {attr, file} <- compile_time_reads(src),
           big?(file, Path.dirname(path)),
           do: "#{path}: @#{attr} reads #{file}"

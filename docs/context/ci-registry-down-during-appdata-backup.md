@@ -140,7 +140,9 @@ guard is expected occasionally, not every day).
 "this content already went green", so CI skips `prebuild-ci-image`. A marker
 that outlives its image makes CI skip the build, then fail pulling with
 `manifest unknown`. Markers are written after their image, so images get
-`KEEP_DAYS + 1`. Expiring a marker is always safe: CI reads its absence as "not
+`KEEP_DAYS + 1`. Pass markers now live on GHCR, which nothing prunes, so
+`ci/fingerprint/store.sh` ignores one older than `MARKER_MAX_DAYS` (14);
+`marker_store_test.sh` keeps that below the image window. Expiring a marker is always safe: CI reads its absence as "not
 cached" and re-runs. Marker repos fail open, image repos fail closed.
 
 **Never GC near a push.** A push reports complete before its tag link is

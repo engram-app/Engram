@@ -7,17 +7,21 @@ defmodule EngramWeb.UploadLinkRoutesTest do
   """
   use EngramWeb.ConnCase, async: false
 
+  import Ecto.Query
   import ExUnit.CaptureLog
 
   alias Engram.Attachments.SegmentedCipher
+  alias Engram.Attachments.UploadLink
   alias Engram.Attachments.UploadLinks
+  alias Engram.Repo
   alias Engram.ServiceConfig
 
   # The only routes that declare `token_surface: :upload_link`.
   @allowed [
     {:post, "/api/attachment-uploads/direct"},
     {:post, "/api/attachment-uploads/complete"},
-    {:post, "/api/attachment-uploads/:id/part-urls"}
+    {:post, "/api/attachment-uploads/:id/part-urls"},
+    {:post, "/api/logs"}
   ]
 
   setup do
@@ -118,11 +122,63 @@ defmodule EngramWeb.UploadLinkRoutesTest do
       assert conn.status == 404
     end
 
+    # The upload widget's warn/error lines (#3120): write only, `GET /api/logs`
+    # is in the 401 sweep below.
+    test "writes client logs for the link's vault, under the line budget", ctx do
+      previous = Application.fetch_env(:engram, :client_log_line_budget_override)
+      Application.put_env(:engram, :client_log_line_budget_override, 1)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, v} -> Application.put_env(:engram, :client_log_line_budget_override, v)
+          :error -> Application.delete_env(:engram, :client_log_line_budget_override)
+        end
+      end)
+
+      session = session!(ctx.conn, ctx.link_token)
+      line = %{"level" => "error", "category" => "upload", "message" => "widget failed"}
+
+      post_log = fn vault ->
+        build_conn()
+        |> as(session, vault)
+        |> post("/api/logs", %{"logs" => [line]})
+      end
+
+      assert post_log.(ctx.other).status == 404
+      assert %{"ok" => true, "count" => 1} = json_response(post_log.(ctx.vault), 200)
+      assert %{"count" => 0, "throttled" => true} = json_response(post_log.(ctx.vault), 200)
+
+      # Exactly one row: the owner's, in the link's vault.
+      assert {:ok, [row]} = Engram.Logs.list_logs(ctx.user)
+      assert row.user_id == ctx.user.id
+      assert row.vault_id == ctx.vault.id
+      assert row.message == "widget failed"
+    end
+
+    test "an expired session writes no client logs", ctx do
+      session = session!(ctx.conn, ctx.link_token)
+
+      {1, _} =
+        Repo.update_all(
+          from(l in UploadLink, where: l.user_id == ^ctx.user.id),
+          [set: [session_expires_at: DateTime.add(DateTime.utc_now(:second), -1)]],
+          skip_tenant_check: true
+        )
+
+      conn =
+        build_conn()
+        |> as(session, ctx.vault)
+        |> post("/api/logs", %{"logs" => [%{"level" => "error", "message" => "late"}]})
+
+      assert conn.status == 401
+      assert {:ok, []} = Engram.Logs.list_logs(ctx.user)
+    end
+
     test "is 401 on every other authenticated route in the router", ctx do
       session = session!(ctx.conn, ctx.link_token)
       routes = authed_routes()
 
-      # The three allowed routes are authenticated routes too: the filter
+      # The allowed routes are authenticated routes too: the filter
       # below is not vacuous.
       for allowed <- @allowed, do: assert(allowed in routes, "#{inspect(allowed)} not found")
       assert length(routes) > 50

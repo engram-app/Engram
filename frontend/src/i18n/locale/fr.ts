@@ -1751,10 +1751,10 @@ export default {
 	"Keep both to move them with a number added to the name.":
 		"Conserve les deux et ajoute un numéro au nom pour les déplacer.",
 	"Keep both": "Garde les deux",
-	"{folder} already has files with these {count} names": {
-		one: "{folder} contient déjà des fichiers avec ces {count} noms",
-		many: "{folder} contient déjà des fichiers avec ces {count} noms",
-		other: "{folder} contient déjà des fichiers avec ces {count} noms",
+	"{count} files have names already used in {folder}": {
+		one: "{count} fichier a un nom déjà utilisé dans {folder}",
+		many: "{count} fichiers ont des noms déjà utilisés dans {folder}",
+		other: "{count} fichiers ont des noms déjà utilisés dans {folder}",
 	},
 	"These {count} files would share a name with others in {folder}": {
 		one: "Ces {count} fichiers auraient le même nom que d'autres dans {folder}",

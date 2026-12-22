@@ -4307,7 +4307,11 @@ defmodule Engram.Notes do
 
     with {:ok, stored_clock} <- stored_server_clock(existing, user, lineage),
          {:ok, merged} <-
-           CrdtBridge.merge_plaintext_into_doc(doc, incoming_content, CrdtBridge.merge_opts(path)),
+           CrdtBridge.merge_plaintext_into_doc(
+             doc,
+             incoming_content,
+             CrdtBridge.merge_opts(path, note_id)
+           ),
          do: crdt_merge_result(merged, user, note_id, path, {lineage, stored_clock})
   end
 
@@ -4339,7 +4343,7 @@ defmodule Engram.Notes do
                CrdtBridge.merge_plaintext_into_doc(
                  doc,
                  incoming_content,
-                 CrdtBridge.merge_opts(path)
+                 CrdtBridge.merge_opts(path, note_id)
                ),
              do: crdt_merge_result(merged, user, note_id, path, 0)
 
@@ -4387,7 +4391,11 @@ defmodule Engram.Notes do
           # Brand-new insert: no note row, no tail rows can exist yet. Skip the
           # replay entirely and call merge_plaintext/2 directly (restores the
           # simple two-way path that predates tail-aware merging).
-          {CrdtBridge.merge_plaintext(nil, incoming_content, CrdtBridge.merge_opts(path)), 0}
+          {CrdtBridge.merge_plaintext(
+             nil,
+             incoming_content,
+             CrdtBridge.merge_opts(path, note_id)
+           ), 0}
 
         is_nil(prior_state) ->
           # Pre-CRDT note (existing %Note{} with nil crdt_state columns): tail
@@ -4400,7 +4408,7 @@ defmodule Engram.Notes do
           {CrdtBridge.merge_plaintext_into_doc(
              doc,
              incoming_content,
-             CrdtBridge.merge_opts(path)
+             CrdtBridge.merge_opts(path, note_id)
            ), 0}
 
         true ->
@@ -4472,7 +4480,7 @@ defmodule Engram.Notes do
       CrdtBridge.merge_plaintext_into_doc(
         snapshot_doc,
         incoming_content,
-        CrdtBridge.merge_opts(path)
+        CrdtBridge.merge_opts(path, note_id)
       )
     else
       # Two independent docs from the same snapshot:
@@ -4492,7 +4500,7 @@ defmodule Engram.Notes do
           snapshot_doc,
           tail_doc,
           incoming_content,
-          CrdtBridge.merge_opts(path)
+          CrdtBridge.merge_opts(path, note_id)
         )
       end
     end

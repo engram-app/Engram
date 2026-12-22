@@ -1,5 +1,6 @@
-//! Attachment formats v2 and v3 for the web app, as numbers a wasm32 ABI can
-//! carry. Every rule (AAD layout, framing, the part-size rule, the plaintext
+//! engram_core for the web app: attachment formats v2 and v3, and the
+//! canonical frontmatter block (`frontmatter_block`), as numbers a wasm32 ABI
+//! can carry. Every rule (AAD layout, framing, the part-size rule, the plaintext
 //! digest framing, v3's codec choice, ratio cap, index and reader rules) is
 //! `engram_core::segment`'s: this crate only converts sizes between `u64`
 //! and the `f64` numbers JS holds, refuses anything a JS number cannot
@@ -7,12 +8,14 @@
 //! chunk SHA-256s run in WebCrypto; the ABI itself is `abi.rs` (wasm32
 //! only).
 
+use engram_core::frontmatter_emit;
 pub use engram_core::segment::{
     aad, aad_v3, frame_v3, index_aad, of_chunk_hashes, part_size_for, sealed_len_v3, Index, Layout,
     PlainReader, ReaderV3, AAD_LEN, AAD_V3_LEN, HASH_CHUNK, INDEX_AAD_LEN, MAX_PARTS, OVERHEAD,
     OVERHEAD_V3, PART_SIZE, UPLOAD_ID,
 };
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 /// Bytes of one chunk hash in `of_chunk_hashes` input.
 pub const HASH_LEN: usize = 32;
@@ -132,12 +135,89 @@ pub fn index_sealed_len(size: f64) -> Option<u64> {
     Some(Index::sealed_len(l.count()) as u64)
 }
 
+/// What a `frontmatter_block` record carries for its key.
+pub const FM_VALUE: u8 = 0;
+pub const FM_RAW: u8 = 1;
+pub const FM_ABSENT: u8 = 2;
+
+/// A `u32` big-endian length, then that many bytes of UTF-8.
+fn take_str<'a>(input: &mut &'a [u8]) -> Option<&'a str> {
+    let (len, rest) = input.split_first_chunk::<4>()?;
+    let (s, rest) = rest.split_at_checked(u32::from_be_bytes(*len) as usize)?;
+    *input = rest;
+    std::str::from_utf8(s).ok()
+}
+
+/// The canonical frontmatter block (`engram_core::frontmatter_emit`) from
+/// JS's input: one record per key of the order, `key | kind | payload`, the
+/// payload a JSON value (`FM_VALUE`), a verbatim span (`FM_RAW`) or empty
+/// (`FM_ABSENT`). `None` if the input is malformed.
+pub fn frontmatter_block(mut input: &[u8]) -> Option<String> {
+    let mut order = Vec::new();
+    let mut entries = HashMap::new();
+    while !input.is_empty() {
+        let key = take_str(&mut input)?;
+        let (&kind, rest) = input.split_first()?;
+        input = rest;
+        let payload = take_str(&mut input)?;
+        if kind > FM_ABSENT {
+            return None;
+        }
+        order.push(key);
+        entries.insert(key, (kind, payload));
+    }
+    let of = |want: u8| {
+        let entries = &entries;
+        move |key: &str| {
+            entries
+                .get(key)
+                .filter(|(kind, _)| *kind == want)
+                .map(|(_, payload)| *payload)
+        }
+    };
+    Some(frontmatter_emit::emit(&order, of(FM_VALUE), of(FM_RAW)))
+}
+
 #[cfg(target_arch = "wasm32")]
 mod abi;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn record(out: &mut Vec<u8>, key: &str, kind: u8, payload: &str) {
+        out.extend_from_slice(&(key.len() as u32).to_be_bytes());
+        out.extend_from_slice(key.as_bytes());
+        out.push(kind);
+        out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        out.extend_from_slice(payload.as_bytes());
+    }
+
+    #[test]
+    fn frontmatter_block_is_engram_cores() {
+        let mut input = Vec::new();
+        record(&mut input, "b", FM_VALUE, "[\"x\"]");
+        record(&mut input, "a", FM_RAW, "a: !!binary abc");
+        record(&mut input, "none", FM_ABSENT, "");
+        record(&mut input, "b", FM_VALUE, "[\"x\"]");
+        assert_eq!(
+            frontmatter_block(&input).as_deref(),
+            Some("b:\n  - x\na: !!binary abc\n")
+        );
+        assert_eq!(frontmatter_block(&[]).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn frontmatter_block_refuses_malformed_input() {
+        let mut input = Vec::new();
+        record(&mut input, "a", FM_VALUE, "1");
+        assert!(frontmatter_block(&input[..input.len() - 1]).is_none());
+        assert!(frontmatter_block(&[0, 0]).is_none());
+        let mut bad_kind = Vec::new();
+        record(&mut bad_kind, "a", 9, "1");
+        assert!(frontmatter_block(&bad_kind).is_none());
+        assert!(frontmatter_block(&[0, 0, 0, 1, 0xff, FM_ABSENT, 0, 0, 0, 0]).is_none());
+    }
 
     #[test]
     fn sizes_round_trip_only_when_exact() {

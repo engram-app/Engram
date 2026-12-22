@@ -11,8 +11,9 @@ defmodule Engram.Attachments.UploadLinks do
       transcript) is single use: `redeem/1` takes it once, within
       #{div(900, 60)} minutes of the mint;
     * redeeming returns a session token (`eul_`) that lives only in the
-      page's memory and reaches exactly the three direct upload routes
-      (`EngramWeb.Router`, surface `:upload_link`), for #{div(21_600, 3600)} h
+      page's memory and reaches exactly the three direct upload routes and
+      the write-only `POST /api/logs` (`EngramWeb.Router`, surface
+      `:upload_link`), for #{div(21_600, 3600)} h
       at most and #{div(1800, 60)} minutes idle.
 
   Both carry their owner's user id (22 URL-safe characters) before 32

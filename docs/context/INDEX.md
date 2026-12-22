@@ -42,7 +42,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - Making a route edge-cacheable, or adding a host/path to the Cloudflare Cache Rule (headers that vary by request poison a shared entry; `Vary` is ignored) → `docs/context/edge-cache-request-varying-headers.md`
 
 **Sync & CRDT**
-- Changing how frontmatter is WRITTEN (YAML quoting, list style, key order or dedupe, float format, Ymlr), or the plugin/web/backend render a property differently, or a format-only change re-embeds → `docs/context/canonical-frontmatter.md`
+- Changing how frontmatter is WRITTEN (YAML quoting, list style, key order or dedupe, float format, Ymlr), or the plugin/web/backend render a property differently, or a property vanishes on save (quoted or numeric key, `frontmatter_order`), or a format-only change re-embeds → `docs/context/canonical-frontmatter.md`
 - Changing the frontmatter fence rule (`---` open/close, BOM, CRLF), or web/backend/Obsidian disagree on what is frontmatter (Rust copy, TS copy, shared fixture table) → `docs/context/frontmatter-fence-rule.md`
 - Writing a delete/rename tombstone, broadcast or old path built from a note's stored `path_*` after folders can move without cascading (folder write stop, issue 2523 stage S5): use `Location.shown_path/3`, because the plugin applies catch-up deletes BY PATH and a stale path trashes an unrelated note → `docs/context/tombstone-shown-path-plugin-deletes-by-path.md`
 - Server-side sync protocol: seq change-log, `crdt_catchup_since` page builder, manifest, realtime channel (start here for sync work) → `docs/context/sync-protocol.md`
@@ -209,7 +209,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - Local Qdrant dies mid-upsert with `Req.TransportError: socket closed` while `docker inspect` still says healthy (SIGILL, not OOM — this host has no AVX2; read `RestartCount`, not `oom`) → `docs/context/local-qdrant-sigill-no-avx2.md`
 - PG18/UUIDv7 prod crash-loop root cause — in-place engine bump vs specced taint+recreate; `verify_schema_baseline/0` guard → `docs/context/pg18-uuidv7-prod-crashloop-2026-06-11.md`
 - A test fails or passes strangely on one branch right after another branch changed the Rust NIF (shared CARGO_TARGET_DIR loads the other branch's .so) → `docs/context/native-nifs.md`
-- Deriving note text from `crdt_ct` instead of `content_ct` (store body once, `crdt_text`, `CrdtText.derive/3`, `BodyDriftAudit`) → `docs/context/native-nifs.md` "Note text from the CRDT state"
+- Deriving note text from `crdt_ct` instead of `content_ct` (store body once, `crdt_text`, `CrdtText.derive/3`, `BodyDriftAudit`) → `docs/context/native-nifs.md` "Note text from the CRDT state"; running the full body audit in prod (`body_drift_audit` flag) → `docs/context/service-flags.md`
 - Changing how a note's title or chunks are parsed (`note_title`, `chunk`, `{:derive, fallback}`, parse once, the title lookahead) → `docs/context/native-nifs.md` "Parse once"
 - A JSON reply carrying note bodies (MCP tool results, REST note reads) is slow or grows process heap, or Jason escape shows in a profile (`json_string`, `Engram.JsonStrings`) → `docs/context/native-nifs.md` "JSON string escape"
 - Adding a path that takes Yjs bytes from a client (channel frame, upload, state vector), or bumping yrs/y_ex (the bounds walk must match the decoder) → `docs/context/native-nifs.md` "Client Yjs bytes"

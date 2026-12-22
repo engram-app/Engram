@@ -256,6 +256,10 @@ defmodule Engram.ServiceConfig.Overrides do
     # 1,000 for the derived-text shadow compare. Default 0: off (the kill
     # switch). Metrics only, never changes a read.
     body_shadow_permille: {:integer, 0..1000},
+    # The one-off full body audit (`Engram.Workers.BodyDriftAuditRun`),
+    # flags-only, default OFF: `true` runs it once, `false` or absent stops a
+    # running one after the note in hand and re-arms it.
+    body_drift_audit: :boolean,
     # SQL phase 2 B2 (`Engram.Notes.BodyRead`): note text reads derive from
     # the CRDT state instead of decrypting `content_ct`. Default false (the
     # kill switch); writes still store both columns.
@@ -347,6 +351,7 @@ defmodule Engram.ServiceConfig.Overrides do
     notes_path_contract: :flags_only,
     chunks_contract: :flags_only,
     notes_repack: :flags_only,
+    body_drift_audit: :flags_only,
     path_write_stop: :flags_only,
     analytics_raw_retention: :flags_only,
     trash_purge: :flags_only,

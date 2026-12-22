@@ -1,5 +1,6 @@
 # ci/fingerprint/compute.sh
 . "$(dirname "${BASH_SOURCE[0]}")/groups.sh"
+. "$(dirname "${BASH_SOURCE[0]}")/store.sh"
 # job -> groups (SUPERSETS; see spec). plugin handled via PLUGIN_SHA.
 job_names() { echo "lint unit-tests native storage-database e2e-clerk e2e-crdt e2e-browser n1-compat build-and-publish-image frontend-lint"; }
 job_groups() {
@@ -29,29 +30,23 @@ job_hash() {
   done
   printf '%s' "$acc" | sha256sum | cut -d' ' -f1
 }
-marker_exists() { # ci-<job>:<hash>
-  [ -n "${LOCAL_REGISTRY:-}" ] || return 1
-  local body; body=$(curl -s --max-time 5 -H "Accept: application/vnd.docker.distribution.manifest.v2+json" \
-    "http://${LOCAL_REGISTRY}/v2/ci-$1/manifests/$2" || true)
-  printf '%s' "$body" | jq -e 'type=="object" and has("schemaVersion")' >/dev/null 2>&1
-}
 emit_skips() { # writes skip-<job>/hash-<job> to GITHUB_OUTPUT
-  local job h skip
+  local job hits
+  hits=$(mktemp -d)
+  # Full runs (nightly / [ci-full] / force_full) NEVER skip, whatever is
+  # recorded. The lookups run in parallel: ten round trips, one wait.
   for job in $(job_names); do
-    h=$(job_hash "$job")
-    # Full runs (main / [ci-full] / force_full) NEVER skip: main is the safety
-    # net that re-runs everything and re-seeds markers, so force skip=false there
-    # regardless of marker presence. PRs skip only when a marker already exists.
-    if [ "${IS_FULL_RUN:-false}" = true ]; then
-      skip=false
-    elif marker_exists "$job" "$h"; then
-      skip=true
-    else
-      skip=false
+    job_hash "$job" > "$hits/$job.hash" || { rm -rf "$hits"; return 1; }
+    if [ "${IS_FULL_RUN:-false}" != true ]; then
+      { marker_has "$job" "$(cat "$hits/$job.hash")" && : > "$hits/$job.hit"; } &
     fi
-    echo "skip-$job=$skip" >> "$GITHUB_OUTPUT"
-    echo "hash-$job=$h"    >> "$GITHUB_OUTPUT"
   done
+  wait
+  for job in $(job_names); do
+    if [ -e "$hits/$job.hit" ]; then echo "skip-$job=true"; else echo "skip-$job=false"; fi
+    echo "hash-$job=$(cat "$hits/$job.hash")"
+  done >> "$GITHUB_OUTPUT"
+  rm -rf "$hits"
 }
 # `if` (not `&& ... || true`) so a real emit failure propagates while sourcing
 # this file with no args stays exit-0 (source-safe for compute_test / record.sh).

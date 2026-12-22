@@ -48,7 +48,7 @@ defmodule EngramWeb.McpInteractionsCapTest do
     assert text =~ "Engram tool calls a day"
     assert text =~ ~r/\b2\b/
     assert text =~ ~r/00:00 UTC \(in about \d+h\)/
-    assert text =~ Engram.Billing.LimitCopy.upgrade_url(:mcp)
+    refute text =~ ~r/upgrad|https?:/i
   end
 
   # The machine-readable key a client routes on ("upgrade", not "retry"), the
