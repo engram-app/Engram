@@ -8407,10 +8407,11 @@ defmodule Engram.Notes do
       {:ok, doc} ->
         applied = CrdtPersistence.apply_tail_rows(doc, user, row.id, tail_rows)
         stored = fresh.content || ""
-        # `row` is the raw re-read, so its path is nil and a canvas projects as
-        # "": `trust_projection?/5` then serves the stored body. Kept so on
-        # purpose (Engram#3195): a canvas's doc can hold fewer cards than its
-        # body, and a plugin with no CRDT channel writes what the feed sends.
+        # From the feed, `row` is the raw re-read: its path is nil, a canvas
+        # projects as "" and `trust_projection?/5` serves the stored body. Kept
+        # so on purpose (Engram#3195): a canvas's doc can hold fewer cards than
+        # its body, and a plugin with no CRDT channel writes what the feed
+        # sends. A GET gets here with a path (`rebuilt_note/3`).
         text = doc_text(doc, state, row.path, stored)
 
         if trust_projection?("feed", row.id, user, {text, applied, tail_rows}, stored),
