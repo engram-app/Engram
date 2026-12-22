@@ -121,6 +121,14 @@ defmodule Engram.Links.DeletedNamesTest do
     {_, queries} =
       QueryRecorder.record(fn -> Links.names_deleted_since(user, vault, kind, since_seq) end)
 
+    # Sorts off for the read, and only for it (the plans below assume so).
+    assert [["off", "off"], [_, _]] =
+             for(
+               %{sql: sql, params: params} <- queries,
+               sql =~ "set_config('enable_sort'",
+               do: params
+             )
+
     assert [{sql, params}] =
              for(
                %{sql: sql, params: params} <- queries,
@@ -129,7 +137,7 @@ defmodule Engram.Links.DeletedNamesTest do
                do: {sql, params}
              )
 
-    for {mode, plan} <- QueryPlan.rls_plans(user.id, sql, params) do
+    for {mode, plan} <- QueryPlan.rls_plans(user.id, sql, params, sort: false) do
       note = "#{mode} since=#{since_seq}:\n#{plan}"
       assert plan =~ "#{table}_vault_id_seq_id_index", note
       refute plan =~ "Sort", note

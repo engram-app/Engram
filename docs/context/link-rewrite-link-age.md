@@ -42,7 +42,9 @@ notes for all of the page's targets. Three reads, none growing with the vault:
   at most 1,000 of each, on `(vault_id, seq, id)`. The rename's own rows are at
   or below that `seq`. No other account's rows are read, and no vault-sized
   read: an index by deletion time (`notes_trashed_deleted_at`) serves every
-  account and was picked for a large user, so it is not used.
+  account and was picked for a large user, so it is not used. The read runs
+  with sorts off (`Repo.index_order_only/2`): without that the planner read a
+  whole 1,500-row vault and sorted it.
 - Jobs: this vault's rewrite jobs (`args @> {"rewrite_vault": ...}` on
   `oban_jobs_args_index`), so bounded by job retention, not by other accounts.
 

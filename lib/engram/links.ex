@@ -306,8 +306,10 @@ defmodule Engram.Links do
   `seq`). The caller then treats every name as taken.
 
   Reads the vault's rows with a higher `seq` on `(vault_id, seq, id)`: at most
-  the limit plus one, whatever the vault or the other accounts hold. A rename's
-  own rows are at or below its `seq`. Rename tombstones of later renames are
+  the limit plus one, whatever the vault or the other accounts hold. Sorts are
+  off (`Repo.index_order_only/2`), or the planner, which takes the user and
+  vault filters for independent and so expects few rows, may read the whole
+  vault and sort it. A rename's own rows are at or below its `seq`. Rename tombstones of later renames are
   left out (their rename's job says who holds the name).
   """
   @spec names_deleted_since(map(), map(), :note | :attachment, integer() | nil) ::
@@ -316,7 +318,11 @@ defmodule Engram.Links do
 
   def names_deleted_since(user, vault, kind, seq) do
     limit = deleted_names_limit()
-    rows = Repo.with_tenant!(user.id, fn -> changed_since(user, vault, kind, seq, limit + 1) end)
+
+    rows =
+      Repo.with_tenant!(user.id, fn ->
+        Repo.index_order_only(fn -> changed_since(user, vault, kind, seq, limit + 1) end)
+      end)
 
     if length(rows) > limit,
       do: :unknown,
@@ -331,13 +337,13 @@ defmodule Engram.Links do
   defp changed_since(user, vault, :note, seq, limit) do
     changed(Note, user, vault, seq, limit)
     |> select([r], {r.basename_hmac, r.id, r.deleted_at, r.content_hash})
-    |> Repo.all()
+    |> Repo.all(prepare: :unnamed)
   end
 
   defp changed_since(user, vault, :attachment, seq, limit) do
     changed(Attachment, user, vault, seq, limit)
     |> select([r], {r.basename_hmac, r.id, r.deleted_at, r.storage_key})
-    |> Repo.all()
+    |> Repo.all(prepare: :unnamed)
   end
 
   defp changed(schema, user, vault, seq, limit) do

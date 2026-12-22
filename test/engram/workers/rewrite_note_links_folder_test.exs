@@ -467,7 +467,10 @@ defmodule Engram.Workers.RewriteNoteLinksFolderTest do
         queries
       end
 
-      trashed = fn queries -> Enum.count(queries, &(&1.sql =~ ~r/content_hash" != ''/)) end
+      # The "was the name taken" read of notes.
+      trashed = fn queries ->
+        Enum.count(queries, &(&1.sql =~ ~r/FROM "notes" .*ORDER BY \w+\."seq" DESC/s))
+      end
 
       # Warm the key caches first.
       _ = run.(2)
