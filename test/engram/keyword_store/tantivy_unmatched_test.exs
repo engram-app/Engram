@@ -249,6 +249,26 @@ defmodule Engram.KeywordStore.TantivyUnmatchedTest do
       assert held(ctx, note) == points(note)
     end
 
+    # Nothing ties these rows to a chunk (another path in the fingerprint, no
+    # checksum), and splitting the note by today's rules gives other groups.
+    test "renamed, with no stored checksum: covered for free, every section findable",
+         %{note: note, path: path} = ctx do
+      Repo.update_all(from(c in ChunkPoint, where: c.note_id == ^note.id), [set: [slice_sum: nil]],
+        skip_tenant_check: true
+      )
+
+      assert {:ok, _} = Notes.rename_note(ctx.user, ctx.vault, path, "Z/b.md")
+      ExUnit.CaptureLog.capture_log(fn -> :ok = walk!(ctx, "full") end)
+      assert held(ctx, note) == points(note)
+      refute_enqueued(worker: RebuildStaleNote)
+
+      rows = Indexing.stored_rows_by_note(ctx.user.id, [note.id])[note.id]
+      {:ok, docs, _key} = Indexing.keyword_docs(fresh(note, ctx), ctx.user, rows)
+      assert length(docs) == length(rows)
+      words = Enum.map_join(docs, "\n", &IO.iodata_to_binary(Map.get(&1, :text, "")))
+      for i <- 1..500, do: assert(words =~ "section#{i} body")
+    end
+
     test "each doc is its own point's text, not a neighbour's", %{note: note} = ctx do
       rows = Indexing.stored_rows_by_note(ctx.user.id, [note.id])[note.id]
       {:ok, docs, _key} = Indexing.keyword_docs(fresh(note, ctx), ctx.user, rows)
@@ -304,6 +324,7 @@ defmodule Engram.KeywordStore.TantivyUnmatchedTest do
     test "edited since: no row gets the new text", %{note: note} = ctx do
       rows = Indexing.stored_rows_by_note(ctx.user.id, [note.id])[note.id]
       edited = Map.update!(fresh(note, ctx), :content, &String.replace(&1, "word", "drow"))
+      edited = %{edited | content_hash: "edited"}
       assert {:ok, [], _key} = Indexing.keyword_docs(edited, ctx.user, rows)
     end
   end
@@ -327,50 +348,95 @@ defmodule Engram.KeywordStore.TantivyUnmatchedTest do
       %{note: note, ref: ref}
     end
 
-    test "the rest is indexed, the row is counted and logged, one re-index heals it",
+    test "by default the release walk and its repeats cover it for free: no re-index, no Voyage call",
          %{note: note, ref: ref} = ctx do
-      log = ExUnit.CaptureLog.capture_log(fn -> :ok = walk!(ctx) end)
+      repair = [:engram, :keyword_reconcile, :repair]
+      ref2 = :telemetry_test.attach_event_handlers(self(), [repair])
+      epoch = %{id: "e1", rebuilding: false}
+      # kwsearch as the release before left it: every matched row, not this one.
+      :ok = hold!(ctx, note, points(note) -- [point_at(note, 1)])
+      :ok = Cursor.put("keyword_reconcile", %{"target" => "e1:1", "done_at" => 0})
+      clear_vector_cache()
 
-      assert length(held(ctx, note)) == 2
-      assert_received {@event, ^ref, %{notes: 1, points: 1}, %{outcome: :reindex}}
-      assert log =~ "keyword docs missing for stored chunks"
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          for n <- 0..4, do: ReconcileKeywordIndex.run(epoch, 100 + n * 3_600)
+          for day <- 1..3, do: ReconcileKeywordIndex.run(epoch, 20_000 + day * 86_400)
+        end)
+
+      assert held(ctx, note) == points(note)
+      # Healed by the first walk: no later one pushes it, so no repair alert.
+      assert_received {^repair, ^ref2, %{notes: 1}, _}
+      refute_received {^repair, ^ref2, _, _}
+
+      assert_received {@event, ^ref, measured, %{outcome: :covered}}
+      assert %{notes: 1, points: 1, chunks: 1, tokens: tokens} = measured
+      assert tokens in 100..200
+      refute_received {@event, ^ref, _, _}
+
+      usd = :erlang.float_to_binary(tokens * 0.12 / 1.0e6, decimals: 6)
+      assert log =~ "would embed 1 chunks, #{tokens} tokens, $#{usd}"
       assert log =~ note.id
       refute log =~ "Beta"
       refute log =~ "Iron.md"
 
+      refute_enqueued(worker: RebuildStaleNote)
+      refute_enqueued(worker: EmbedNote)
+      assert flush_voyage() == 0
+    end
+
+    test "the covering doc is the note's unmatched text, once", %{note: note} = ctx do
+      rows = Indexing.stored_rows_by_note(ctx.user.id, [note.id])[note.id]
+      {:ok, docs, _key} = Indexing.keyword_docs(fresh(note, ctx), ctx.user, rows)
+      text = Map.new(docs, &{&1.id, IO.iodata_to_binary(&1.text)})
+
+      assert Map.keys(text) |> Enum.sort() == points(note)
+      assert text[point_at(note, 1)] =~ "Beta filler"
+      for i <- [0, 2], do: refute(text[point_at(note, i)] =~ "Beta filler")
+      assert [%{id: id}] = Enum.filter(docs, &Map.get(&1, :covered))
+      assert id == point_at(note, 1)
+    end
+
+    test "the would-embed count is what the re-index embeds", %{note: note, ref: ref} = ctx do
+      ServiceConfig.put_override(:keyword_repair_reembed, true)
+      ExUnit.CaptureLog.capture_log(fn -> :ok = walk!(ctx) end)
+
+      # Searchable at once, whatever becomes of the job.
+      assert held(ctx, note) == points(note)
+      assert_received {@event, ^ref, %{points: 1, chunks: chunks}, %{outcome: :reindex}}
+
       assert [job] = all_enqueued(worker: RebuildStaleNote)
       assert job.args["note_id"] == note.id
       assert flush_voyage() == 0
-
-      # The cost bound, with nothing in the vector cache (as for an old note):
-      # only the unmatched chunk is embedded.
+      # With nothing in the vector cache, as for an old note.
       clear_vector_cache()
       assert :ok = perform_job(RebuildStaleNote, job.args)
-      assert flush_voyage() == 1
+      assert flush_voyage() == chunks
 
-      :ok = walk!(ctx)
+      :ok = walk!(ctx, "full")
       assert held(ctx, note) == points(note)
       assert Cursor.get("keyword_unmatched") == %{}
     end
 
     test "a try that did not help is repeated on two later days, then left alone",
          %{note: note, ref: ref} = ctx do
+      ServiceConfig.put_override(:keyword_repair_reembed, true)
       ExUnit.CaptureLog.capture_log(fn ->
         for _day <- 1..3 do
-          :ok = walk!(ctx)
+          :ok = walk!(ctx, "full")
           assert_received {@event, ^ref, %{notes: 1, points: 1}, %{outcome: :reindex}}
           assert [_job] = all_enqueued(worker: RebuildStaleNote)
 
           # Another generation's walk the same day adds nothing.
           Repo.delete_all(Oban.Job)
-          :ok = walk!(ctx)
+          :ok = walk!(ctx, "full")
           assert_received {@event, ^ref, _, %{outcome: :tried}}
           refute_enqueued(worker: RebuildStaleNote)
           age_tries!(1)
         end
 
         for _day <- 1..3 do
-          :ok = walk!(ctx)
+          :ok = walk!(ctx, "full")
           assert_received {@event, ^ref, %{notes: 1, points: 1}, %{outcome: :tried}}
         end
 
@@ -383,13 +449,14 @@ defmodule Engram.KeywordStore.TantivyUnmatchedTest do
           skip_tenant_check: true
         )
 
-        :ok = walk!(ctx)
+        :ok = walk!(ctx, "full")
         assert_received {@event, ^ref, _, %{outcome: :reindex}}
       end)
     end
 
     test "a repeat after a try that ran costs no embedding", %{note: note} = ctx do
-      ExUnit.CaptureLog.capture_log(fn -> :ok = walk!(ctx) end)
+      ServiceConfig.put_override(:keyword_repair_reembed, true)
+      ExUnit.CaptureLog.capture_log(fn -> :ok = walk!(ctx, "full") end)
       assert [job] = all_enqueued(worker: RebuildStaleNote)
       clear_vector_cache()
       assert :ok = perform_job(RebuildStaleNote, job.args)
@@ -402,8 +469,9 @@ defmodule Engram.KeywordStore.TantivyUnmatchedTest do
     end
 
     test "past the tracked-notes cap nothing more is queued", %{ref: ref} = ctx do
+      ServiceConfig.put_override(:keyword_repair_reembed, true)
       :ok = Cursor.put("keyword_unmatched", tried(1..1_000, 0))
-      ExUnit.CaptureLog.capture_log(fn -> :ok = walk!(ctx) end)
+      ExUnit.CaptureLog.capture_log(fn -> :ok = walk!(ctx, "full") end)
       assert_received {@event, ^ref, _, %{outcome: :capped}}
       refute_enqueued(worker: RebuildStaleNote)
     end
@@ -413,6 +481,7 @@ defmodule Engram.KeywordStore.TantivyUnmatchedTest do
     # nothing but age frees their entries.
     test "entries of notes no walk pushes any more free their place under the cap",
          %{note: note, ref: ref} = ctx do
+      ServiceConfig.put_override(:keyword_repair_reembed, true)
       deleted = ctx |> put("Gone.md", "# Gone\n\nZinc is low.") |> embed!(ctx)
       :ok = Notes.delete_note(ctx.user, ctx.vault, "Gone.md")
 
@@ -422,11 +491,11 @@ defmodule Engram.KeywordStore.TantivyUnmatchedTest do
       :ok = Cursor.put("keyword_unmatched", full)
 
       ExUnit.CaptureLog.capture_log(fn ->
-        :ok = walk!(ctx)
+        :ok = walk!(ctx, "full")
         assert_received {@event, ^ref, _, %{outcome: :capped}}
 
         age_tries!(31)
-        :ok = walk!(ctx)
+        :ok = walk!(ctx, "full")
         assert_received {@event, ^ref, _, %{outcome: :reindex}}
       end)
 
@@ -435,12 +504,13 @@ defmodule Engram.KeywordStore.TantivyUnmatchedTest do
 
     test "past the day's token cap a re-index that costs is held, then runs the next day",
          %{ref: ref} = ctx do
+      ServiceConfig.put_override(:keyword_repair_reembed, true)
       today = days_ago(0)
       cap = Engram.KeywordStore.Tantivy.Unmatched.daily_tokens()
       :ok = Cursor.put("keyword_unmatched_tokens", %{"on" => today, "tokens" => cap})
 
       ExUnit.CaptureLog.capture_log(fn ->
-        :ok = walk!(ctx)
+        :ok = walk!(ctx, "full")
         assert_received {@event, ^ref, _, %{outcome: :held}}
         refute_enqueued(worker: RebuildStaleNote)
         # Not a try: nothing was queued.
@@ -448,7 +518,7 @@ defmodule Engram.KeywordStore.TantivyUnmatchedTest do
 
         spent = %{"on" => days_ago(1), "tokens" => cap}
         :ok = Cursor.put("keyword_unmatched_tokens", spent)
-        :ok = walk!(ctx)
+        :ok = walk!(ctx, "full")
         assert_received {@event, ^ref, _, %{outcome: :reindex}}
         assert [_job] = all_enqueued(worker: RebuildStaleNote)
       end)
@@ -457,6 +527,20 @@ defmodule Engram.KeywordStore.TantivyUnmatchedTest do
       assert %{"on" => ^today, "tokens" => tokens} = Cursor.get("keyword_unmatched_tokens")
       assert tokens in 100..200
     end
+
+    defp point_at(note, position) do
+      Repo.one!(
+        from(c in ChunkPoint,
+          where: c.note_id == ^note.id and c.position == ^position,
+          select: c.point_id
+        ),
+        skip_tenant_check: true
+      )
+      |> to_string()
+    end
+
+    defp hold!(ctx, note, points),
+      do: Agent.update(ctx.held, &Map.put(&1, note.id, {ctx.vault.id, points}))
 
     defp tried(range, days),
       do: Map.new(range, &{"note-#{&1}", %{"tag" => "x", "on" => days_ago(days), "tries" => 1}})
@@ -482,7 +566,7 @@ defmodule Engram.KeywordStore.TantivyUnmatchedTest do
     log = ExUnit.CaptureLog.capture_log(fn -> :ok = walk!(ctx) end)
 
     assert_received {@event, ^ref, %{notes: 1, points: 1}, %{outcome: :edited}}
-    refute log =~ "keyword docs missing"
+    refute log =~ "keyword docs:"
     refute_enqueued(worker: RebuildStaleNote, args: %{note_id: note.id})
   end
 end

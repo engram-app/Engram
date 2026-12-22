@@ -3855,8 +3855,14 @@ defmodule Engram.Indexing do
   matches them; a floored note's rows by its floor plan's offsets. Returns
   `{:ok, docs, key}`: `[%{id: point_id, text: context_text}]` for every row
   this content still matches (a seed section as `%{id, terms: ""}`,
-  `keyword_entry/3`), and the note's `FeedKey`. Writes nothing. A row with
-  no doc is the caller's to handle (`Tantivy.Unmatched`).
+  `keyword_entry/3`), and the note's `FeedKey`. Writes nothing.
+
+  A row no chunk matches, of a note whose indexed content is its current one
+  (`embed_hash`), is covered instead: the chunks no row matched are shared
+  out over those rows by offset (`cover_rows/3`), marked `covered: true`. So
+  every word of the note is in the keyword index, with no new vector. A row
+  of an edited note gets no doc: its own index pass is due
+  (`Tantivy.Unmatched` counts both).
   """
   @spec keyword_docs(map(), map(), list()) ::
           {:ok,
@@ -3864,7 +3870,9 @@ defmodule Engram.Indexing do
              %{
                required(:id) => String.t(),
                optional(:text) => iodata(),
-               optional(:terms) => binary()
+               optional(:terms) => binary(),
+               optional(:merged) => boolean(),
+               optional(:covered) => true
              }
            ], FeedKey.t() | nil}
           | {:error, term()}
@@ -3888,8 +3896,66 @@ defmodule Engram.Indexing do
 
       {matched, _unmatched} = match_stored_points(rows, chunks, content_key, note)
 
-      {:ok, for({chunk, id} <- matched, do: keyword_entry(%{id: id}, chunk, nil)),
-       FeedKey.new(filter_key, languages)}
+      docs = for {chunk, id} <- matched, do: keyword_entry(%{id: id}, chunk, nil)
+
+      covered =
+        if note.content_hash != nil and note.content_hash == note.embed_hash,
+          do: cover_rows(rows, chunks, matched),
+          else: []
+
+      {:ok, docs ++ covered, FeedKey.new(filter_key, languages)}
+    end
+  end
+
+  # A doc for every row outside `matched`, from the chunks outside it. The
+  # content is the one the rows were indexed from, so the row a chunk goes to
+  # (`covering/2`) held that text, whatever its checksum says. A row no chunk
+  # goes to gets an empty doc, as a seed section does: kwsearch's point set
+  # has to equal the chunk rows.
+  defp cover_rows(rows, chunks, matched) do
+    {done_chunks, done_ids} = Enum.unzip(matched)
+    done_ids = MapSet.new(done_ids)
+    done = MapSet.new(done_chunks, & &1.position)
+
+    case Enum.reject(rows, &MapSet.member?(done_ids, elem(&1, 1))) do
+      [] ->
+        []
+
+      rows ->
+        spans =
+          rows
+          |> Enum.map(fn {_hmac, id, {position, from, to}, _sum} -> {from, to, position, id} end)
+          |> Enum.sort()
+
+        members =
+          chunks
+          |> Enum.reject(&MapSet.member?(done, &1.position))
+          |> Enum.group_by(&covering(spans, &1))
+
+        for {_from, _to, _position, id} <- spans,
+            do: %{id: id, covered: true} |> Map.merge(members_entry(Map.get(members, id, [])))
+    end
+  end
+
+  # The first row whose offsets hold `chunk`, else the last that starts at or
+  # before it, else the first: no chunk is left out.
+  defp covering([{_, _, _, first} | _] = spans, %{char_start: s, char_end: e}) do
+    holds = Enum.find(spans, fn {from, to, _, _} -> from <= s and e <= to end)
+
+    case holds || spans |> Enum.take_while(&(elem(&1, 0) <= s)) |> List.last() do
+      {_, _, _, id} -> id
+      nil -> first
+    end
+  end
+
+  # What `members` feed as one doc: each its own `keyword_entry/3`, so a seed
+  # section stays out here too.
+  defp members_entry([chunk]), do: keyword_entry(%{}, chunk, nil)
+
+  defp members_entry(members) do
+    case for(%{text: text} <- Enum.map(members, &keyword_entry(%{}, &1, nil)), do: text) do
+      [] -> %{terms: <<>>}
+      texts -> %{text: Enum.intersperse(texts, "\n\n"), merged: true}
     end
   end
 

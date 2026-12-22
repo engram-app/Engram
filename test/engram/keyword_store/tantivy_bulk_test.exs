@@ -829,6 +829,33 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
       assert Enum.all?(docs, &(&1["terms_b64"] == ""))
     end
 
+    test "rows that match no chunk are covered without seed text", %{
+      kw: kw,
+      user: user,
+      vault: vault
+    } do
+      note = indexed_note!(user, vault, WelcomeNote.path(), WelcomeNote.content())
+
+      Repo.query!(
+        "UPDATE chunk_points SET context_hmac = 'unknown', slice_sum = 1 WHERE note_id = $1",
+        [Ecto.UUID.dump!(note.id)]
+      )
+
+      Repo.query!("UPDATE notes SET embed_hash = content_hash WHERE id = $1", [
+        Ecto.UUID.dump!(note.id)
+      ])
+
+      kwsearch(kw)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "full")
+      end)
+
+      assert [%{"docs" => docs}] = pushed_notes()
+      assert Enum.sort(Enum.map(docs, & &1["point"])) == chunk_points(note)
+      assert Enum.all?(docs, &(&1["terms_b64"] == ""))
+    end
+
     test "edited: only the changed section gets terms; the untouched ones are not re-fed",
          %{kw: kw, user: user, vault: vault} do
       seed = WelcomeNote.content()

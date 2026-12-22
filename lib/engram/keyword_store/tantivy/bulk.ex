@@ -28,8 +28,9 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
 
   A note that is gone or trashed when read is pushed with an empty point set
   (the reconcile's orphan repair); one never seen anywhere is skipped. A
-  chunk row the note's content yields no text for stays in the note's `keep`
-  with no doc, and `Tantivy.Unmatched` counts it and queues a re-index. Every
+  chunk row that matches none of the note's chunks is covered by the text no
+  row matched (`Indexing.keyword_docs/3`); an edited note's stays in `keep`
+  with no doc until its own pass. `Tantivy.Unmatched` counts both. Every
   query runs in `Repo.with_tenant/2` for the batch's user (security F7).
   """
 
@@ -108,14 +109,14 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
     end)
   end
 
-  # The pushed notes with a chunk row that got no doc, against the rest.
+  # The pushed notes with a chunk row that matched nothing, against the rest.
   defp handle_unmatched(user, notes, decrypted) do
-    {short, whole} = Enum.split_with(notes, &(length(&1.docs) < length(&1.keep)))
+    {short, whole} = Enum.split_with(notes, &(&1.unmatched > 0))
 
     short =
       Map.new(short, fn %{note: id} = n ->
         {:ok, note} = Map.fetch!(decrypted, id)
-        {id, {note, length(n.keep) - length(n.docs)}}
+        {id, {note, n.unmatched}}
       end)
 
     Unmatched.handle(user, short, Enum.map(whole, & &1.note))
@@ -181,7 +182,7 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
   end
 
   defp gone(nil, _base), do: :skip
-  defp gone(vault, base), do: {:ok, Map.merge(base, %{vault: vault, keep: [], docs: []})}
+  defp gone(vault, base), do: {:ok, Map.merge(base, %{vault: vault, keep: [], docs: [], unmatched: 0})}
 
   defp live(user, id, decrypted, rows, base, gen) do
     keep = Enum.map(rows, &elem(&1, 1))
@@ -192,6 +193,7 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
        Map.merge(base, %{
          vault: note.vault_id,
          keep: keep,
+         unmatched: length(keep) - Enum.count(docs, &(not is_map_key(&1, :covered))),
          docs: Tantivy.feed_terms(docs, for_gen(key, gen))
        })}
     else

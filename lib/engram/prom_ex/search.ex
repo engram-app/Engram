@@ -292,15 +292,22 @@ defmodule Engram.PromEx.Search do
           description: "Notes the kwsearch reconcile's diff walk repaired (should be 0).",
           tags: [:mode]
         ),
-        # Pushed notes with a chunk row that got no doc, by what was done
-        # about it (`Tantivy.Unmatched`: `reindex`, `tried`, `capped`,
-        # `held`, `edited`). `tried` or `capped` staying above 0 is a note that will
-        # not heal by itself.
+        # Pushed notes with a chunk row no current chunk matches, by what was
+        # done about it (`Tantivy.Unmatched`). `covered` is healed for free;
+        # `reindex`, `tried`, `capped` and `held` only while the paid re-index
+        # is switched on. The tokens are what a re-index would embed.
         sum(
           metric_prefix ++ [:keyword_reconcile_unmatched, :total],
           event_name: @keyword_unmatched_event,
           measurement: :notes,
-          description: "Pushed notes with a stored chunk kwsearch got no doc for, by outcome.",
+          description: "Pushed notes with a stored chunk that matches no current one, by outcome.",
+          tags: [:outcome]
+        ),
+        sum(
+          metric_prefix ++ [:keyword_reconcile_unmatched_tokens, :total],
+          event_name: @keyword_unmatched_event,
+          measurement: :tokens,
+          description: "Estimated tokens a re-index of those notes would embed, by outcome.",
           tags: [:outcome]
         ),
         sum(
