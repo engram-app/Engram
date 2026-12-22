@@ -1975,7 +1975,7 @@ defmodule Engram.Notes do
               n.id == ^row.id and is_nil(n.deleted_at) and n.path_hmac == ^row.path_hmac and
                 n.folder_ref_id == ^row.folder_ref_id
           ),
-          set: phase_b_path_folder_for(user, row.id, shown, Helpers.extract_folder(shown))
+          set: phase_b_path_folder_for(user, row, shown, Helpers.extract_folder(shown))
         )
 
       if freed == 1, do: :freed, else: :none
@@ -10474,7 +10474,7 @@ defmodule Engram.Notes do
   end
 
   # Per-class column sets for the folder-rename batch UPDATE. Each list MUST
-  # equal the keys the matching kw builder returns (folder_only_aad_bound /
+  # equal the keys the matching kw builder returns (marker_folder_cols /
   # phase_b_path_folder_for / full_aad_bound_kw), plus the `folder_ref_id` the
   # cascade adds for notes (markers have no reference) — values are fetched
   # from the kw by these names when the VALUES rows are built.
@@ -10541,7 +10541,7 @@ defmodule Engram.Notes do
           into: %{},
           do:
             {row.id,
-             phase_b_path_folder_for(user, row.id, path, Helpers.extract_folder(path), :keyed)}
+             phase_b_path_folder_for(user, row, path, Helpers.extract_folder(path), :keyed)}
 
     :ok = BulkRename.update!(Enum.to_list(kws), @repath_cols, seq, now)
     Enum.map(rows, &if(kw = kws[&1.id], do: Map.merge(&1, Map.new(kw)), else: &1))
@@ -10560,7 +10560,7 @@ defmodule Engram.Notes do
     path = path || Location.tombstone_path(user, row)
 
     Keyword.take(
-      phase_b_path_folder_for(user, row.id, path, Helpers.extract_folder(path), :keyed),
+      phase_b_path_folder_for(user, row, path, Helpers.extract_folder(path), :keyed),
       @repath_cols
     )
   end
@@ -11027,13 +11027,13 @@ defmodule Engram.Notes do
       case note.kind do
         "folder" ->
           {ct, nonce, hmac} =
-            folder_only_aad_bound(user, note.id, new_note_folder, note.dek_version)
+            marker_folder_cols(user, note, new_note_folder)
 
           {:marker, {note.id, [folder_ciphertext: ct, folder_nonce: nonce, folder_hmac: hmac]}}
 
         _ ->
           if note.dek_version == Crypto.row_version_aad_bound() do
-            {:v2, {note.id, phase_b_path_folder_for(user, note.id, new_path, new_note_folder)}}
+            {:v2, {note.id, phase_b_path_folder_for(user, note, new_path, new_note_folder)}}
           else
             {:v1,
              {note.id,
@@ -12638,7 +12638,14 @@ defmodule Engram.Notes do
     path_cols =
       if stored_path?(stored, filter_key, path),
         do: [],
-        else: phase_b_path_folder_for(user, note_id, path, folder, row)
+        else:
+          phase_b_path_folder_for(
+            user,
+            %{id: note_id, dek_version: Crypto.row_version_aad_bound()},
+            path,
+            folder,
+            row
+          )
 
     path_cols ++
       [
@@ -12649,17 +12656,14 @@ defmodule Engram.Notes do
       ]
   end
 
-  # Marker-only rename helper. Re-encrypts JUST the folder envelope under the
-  # row-id-bound AAD and recomputes the folder_hmac. Returns
-  # `{ciphertext, nonce, hmac}` — caller splices into Repo.update_all `set:`.
-  # No content/title/path/tags work because markers have none of those.
-
-  defp folder_only_aad_bound(user, row_id, folder, _dek_version) do
+  # A folder marker's rewritten folder envelope, in the row's own format (a
+  # legacy marker has no AAD and its `dek_version` is not bumped here), with
+  # its `folder_hmac`. No content, title, path or tags: markers have none.
+  defp marker_folder_cols(user, marker, folder) do
     {:ok, dek} = Crypto.get_dek(user)
     {:ok, filter_key} = Crypto.dek_filter_key(user)
-
-    {ct, nonce} =
-      Envelope.encrypt(folder, dek, Crypto.aad_for_row(:notes, :folder, row_id))
+    aad = row_aad(:notes, :folder, marker.id, marker.dek_version)
+    {ct, nonce} = Envelope.encrypt(folder, dek, aad)
 
     {ct, nonce, Crypto.hmac_field(filter_key, folder)}
   end
@@ -12713,7 +12717,7 @@ defmodule Engram.Notes do
         folder_nonce: folder_n,
         # A note carries no folder hash (release Q2): nothing at or above the
         # rollback floor reads one; its folder is its `folder_ref_id`. A
-        # marker keeps its hash (`folder_only_aad_bound/4`).
+        # marker keeps its hash (`marker_folder_cols/3`).
         folder_hmac: nil,
         tags_ciphertext: tags_ct,
         tags_nonce: tags_n,
@@ -12726,13 +12730,23 @@ defmodule Engram.Notes do
   # rename paths that don't change tags — preserves the existing tags_hmac /
   # tags_ciphertext on the row.
   # `row`: `:live`, or `:keyed` (always stores its path, `path_kw/5`).
-  defp phase_b_path_folder_for(user, note_id, path, folder, row \\ :live) do
+  # `note`: the row being rewritten (`id`, `dek_version`). Its other envelopes
+  # are not rewritten, so these keep its format: a legacy row has no AAD, and
+  # one AAD-bound envelope on it would make the whole row unreadable.
+  defp phase_b_path_folder_for(user, note, path, folder, row \\ :live) do
     {:ok, dek} = Crypto.get_dek(user)
     {:ok, filter_key} = Crypto.dek_filter_key(user)
-    folder_aad = Crypto.aad_for_row(:notes, :folder, note_id)
+    folder_aad = row_aad(:notes, :folder, note.id, note.dek_version)
     {folder_ct, folder_n} = Envelope.encrypt(folder, dek, folder_aad)
 
-    path_kw(dek, filter_key, note_id, path, row) ++
+    path_kw(
+      dek,
+      filter_key,
+      note.id,
+      path,
+      row,
+      row_aad(:notes, :path, note.id, note.dek_version)
+    ) ++
       [
         folder_ciphertext: folder_ct,
         folder_nonce: folder_n,
@@ -12753,10 +12767,10 @@ defmodule Engram.Notes do
   # path: a tombstone (the shape CHECK needs it on a deleted note).
   # Public for `Engram.Fixtures`, which writes rows in the writers' shape.
   @doc false
-  def path_kw(dek, filter_key, note_id, path, row) do
+  def path_kw(dek, filter_key, note_id, path, row, path_aad \\ nil) do
     if row == :live and PathWrites.stop?(),
       do: keyless_kw(dek, filter_key, note_id, path),
-      else: keyed_kw(dek, filter_key, note_id, path)
+      else: keyed_kw(dek, filter_key, note_id, path, path_aad)
   end
 
   defp keyless_kw(dek, filter_key, note_id, path) do
@@ -12769,8 +12783,9 @@ defmodule Engram.Notes do
     ] ++ Name.keys(:notes, dek, filter_key, note_id, path, nil)
   end
 
-  defp keyed_kw(dek, filter_key, note_id, path) do
-    {path_ct, path_n} = Envelope.encrypt(path, dek, Crypto.aad_for_row(:notes, :path, note_id))
+  defp keyed_kw(dek, filter_key, note_id, path, path_aad) do
+    path_aad = path_aad || Crypto.aad_for_row(:notes, :path, note_id)
+    {path_ct, path_n} = Envelope.encrypt(path, dek, path_aad)
 
     [
       path_ciphertext: path_ct,

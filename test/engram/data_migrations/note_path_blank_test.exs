@@ -56,6 +56,16 @@ defmodule Engram.DataMigrations.NotePathBlankTest do
     end
   end
 
+  test "a legacy (dek_version 1) note keeps its stored path", %{user: u, vault: v} do
+    n = put(u, v, "A/n.md")
+    Repo.query!("UPDATE notes SET dek_version = 1 WHERE id = $1", [Ecto.UUID.dump!(n.id)])
+    contracted!()
+    ServiceConfig.put_override(:note_path_blank, true)
+
+    assert :done = NotePathBlank.run_pass()
+    assert shape(n.id) == :keyed
+  end
+
   test "ships off: the runner writes nothing until the owner switches it on",
        %{user: u, vault: v} do
     n = put(u, v, "A/n.md")
