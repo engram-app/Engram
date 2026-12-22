@@ -44,7 +44,7 @@ defmodule Engram.Release.BootStep do
   require Logger
 
   @enforce_keys [:name, :version, :flag, :apply]
-  defstruct @enforce_keys ++ [default: true]
+  defstruct @enforce_keys ++ [default: true, on_unreadable: nil]
 
   @typedoc """
   `apply` runs the step in its session (`t:session/0`): `:ok` (done, the
@@ -56,7 +56,8 @@ defmodule Engram.Release.BootStep do
           version: pos_integer(),
           flag: atom(),
           apply: (session() -> :ok | {:defer, term()}),
-          default: boolean()
+          default: boolean(),
+          on_unreadable: boolean() | nil
         }
 
   @typedoc """
@@ -239,12 +240,15 @@ defmodule Engram.Release.BootStep do
     do: flags_read(step, source, Map.get(flags, step.flag, :absent))
 
   defp enabled?(step, {:error, _source, reason}) do
+    # A step that cannot be undone by the next boot sets `on_unreadable: false`.
+    run? = if is_nil(step.on_unreadable), do: step.default, else: step.on_unreadable
+
     Logger.warning(
-      "#{step.name} flags unreadable; running with the default (#{on_off(step.default)})",
+      "#{step.name} flags unreadable; running with the default (#{on_off(run?)})",
       Metadata.with_category(:warning, :boot, migration: step.name, reason: safe(reason))
     )
 
-    step.default
+    run?
   end
 
   # The positive proof the kill switch was read. Values are a boolean or

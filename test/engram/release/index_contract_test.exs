@@ -10,7 +10,7 @@ defmodule Engram.Release.IndexContractTest do
   """
   use Engram.DataCase, async: false
 
-  import Engram.ServiceFlagsHelpers, only: [start_flags: 1]
+  import Engram.ServiceFlagsHelpers, only: [start_flags: 1, use_source: 1]
 
   import ExUnit.CaptureLog
 
@@ -294,6 +294,18 @@ defmodule Engram.Release.IndexContractTest do
 
   test "the kill switch (flag index_contract=false) stops the step" do
     _ = start_flags(%{"index_contract" => false})
+    assert run() == :disabled
+    assert indexes(@dropped) |> Enum.sort() == Enum.sort(@dropped)
+  end
+
+  # A drop cannot be undone by the next boot: a switch nobody can read is
+  # not treated as on.
+  test "an unreadable flags source stops the drops" do
+    path = Path.join(System.tmp_dir!(), "idx_flags_#{System.unique_integer([:positive])}.json")
+    File.write!(path, "not json")
+    on_exit(fn -> File.rm(path) end)
+    use_source({:file, path})
+
     assert run() == :disabled
     assert indexes(@dropped) |> Enum.sort() == Enum.sort(@dropped)
   end

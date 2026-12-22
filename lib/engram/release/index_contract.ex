@@ -3,10 +3,11 @@ defmodule Engram.Release.IndexContract do
   SQL phase 2 T2a's owner-run boot step (Engram#3045), the contract of the
   T1a indexes: the drops at boot, the key swap in the index window (`swap_keys/1`).
   `Engram.Release.migrate/0` runs the step after the migrations (ledger
-  `index_contract` v1, flag `index_contract`, default on, never fails boot:
-  `Engram.Release.BootStep`).
+  `index_contract` v1, flag `index_contract`, never fails boot:
+  `Engram.Release.BootStep`). On when the flag is absent; off when the flags
+  source cannot be read, because the next boot cannot undo a drop.
 
-  The step is the two drops of migration 20261221120000 (`DROP INDEX
+  The step is the two drops of migration 20261222150000 (`DROP INDEX
   CONCURRENTLY`, no table lock). `notes_reconcile_due_v2` and
   `chunk_points_note_id_position_index` go only while their replacement
   (`notes_reconcile_due_v3`, `chunk_points_note_position_cover`) is valid;
@@ -38,7 +39,7 @@ defmodule Engram.Release.IndexContract do
 
   alias Engram.Release.BootStep
 
-  @migration_file "priv/repo/migrations/20261221120000_index_contract_drops.exs"
+  @migration_file "priv/repo/migrations/20261222150000_index_contract_drops.exs"
 
   @replacements %{
     "notes_reconcile_due_v2" => "notes_reconcile_due_v3",
@@ -69,7 +70,15 @@ defmodule Engram.Release.IndexContract do
 
   @doc "The step, for `Engram.Release.boot_steps/0`."
   @spec step() :: BootStep.t()
-  def step, do: %BootStep{name: name(), version: 1, flag: :index_contract, apply: &contract/1}
+  def step do
+    %BootStep{
+      name: name(),
+      version: 1,
+      flag: :index_contract,
+      on_unreadable: false,
+      apply: &contract/1
+    }
+  end
 
   @doc """
   The key swap, on `repo` (a migrator-credential repo), for the quiet window:
