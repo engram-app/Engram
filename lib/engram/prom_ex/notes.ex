@@ -35,9 +35,10 @@ defmodule Engram.PromEx.Notes do
       `.canvas` room healed into the codec's shape (`Engram.Notes.CanvasHeal`).
 
     * `[:engram, :notes, :drifted_body]`: `%{count: 1}`, metadata `%{result:
-      "kept" | "already" | "failed", kind: :text | :canvas | :unknown}`. A save found
-      text only the stored body held (`Engram.Notes.DriftedBody`). `failed`
-      refused the save: alert on it.
+      "kept" | "already" | "full" | "failed", kind: :text | :canvas | :unknown}`. A
+      save found text only the stored body held (`Engram.Notes.DriftedBody`).
+      `failed` refused the save: alert on it. `full` saved without a copy: the
+      note is at its maximum.
 
     * `[:engram, :notes, :canvas_unreadable]`: `%{count: 1}`, no metadata. A
       canvas entry the BEAM cannot read (a yjs Infinity/NaN), read as a stub.

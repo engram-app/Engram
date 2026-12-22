@@ -46,7 +46,7 @@ defmodule Engram.Notes.Revisions do
   alias Engram.Accounts.User
   alias Engram.Billing
   alias Engram.Crypto
-  alias Engram.Crypto.Envelope
+  alias Engram.Crypto.{Envelope, HMAC}
   alias Engram.Logger.Metadata
   alias Engram.Notes.{Note, Revision}
   alias Engram.Repo
@@ -54,6 +54,9 @@ defmodule Engram.Notes.Revisions do
   require Logger
 
   @savepoint [mode: :savepoint]
+  # A drifted note is copied about once. This bounds a note some path would
+  # find drifted at every save: nothing prunes these copies.
+  @max_drift_copies 20
 
   @doc """
   True when history is recorded for `user`: the global switch AND the tier key.
@@ -117,19 +120,31 @@ defmodule Engram.Notes.Revisions do
   (`:already`).
 
   Its origin is `drift`: the only copy of text the user never deleted, so
-  retention (#1712) must skip it.
+  retention (#1712) must skip it. A note holds at most `max_drift_copies/0`:
+  past that a new body is not copied (`:full`, logged) and the save goes on.
+  Callers hold the vault seq lock, so the count cannot race.
   """
-  @spec keep_drifted(Note.t(), String.t() | nil) :: :kept | :already | :failed
+  @spec keep_drifted(Note.t(), String.t() | nil) :: :kept | :already | :full | :failed
   def keep_drifted(%Note{} = existing, hash) do
-    if claimed_from_history?(existing.id, hash) do
-      :already
-    else
-      attrs = %{actor: "maintenance", origin: "drift", content_hash: hash}
+    cond do
+      claimed_from_history?(existing.id, hash) ->
+        :already
 
-      case insert_copy(existing, attrs, DateTime.utc_now()) do
-        :ok -> :kept
-        :error -> :failed
-      end
+      drift_copies(existing.id) >= @max_drift_copies ->
+        Logger.warning(
+          "history drift copies full note=#{HMAC.hash_id(existing.id)} max=#{@max_drift_copies}",
+          Metadata.with_category(:warning, :sync)
+        )
+
+        :full
+
+      true ->
+        attrs = %{actor: "maintenance", origin: "drift", content_hash: hash}
+
+        case insert_copy(existing, attrs, DateTime.utc_now()) do
+          :ok -> :kept
+          :error -> :failed
+        end
     end
   rescue
     e ->
@@ -140,6 +155,16 @@ defmodule Engram.Notes.Revisions do
       )
 
       :failed
+  end
+
+  @doc "How many copies `keep_drifted/2` keeps of one note."
+  @spec max_drift_copies() :: pos_integer()
+  def max_drift_copies, do: @max_drift_copies
+
+  defp drift_copies(note_id) do
+    Revision
+    |> where([r], r.note_id == ^note_id and r.origin == "drift")
+    |> Repo.aggregate(:count, @savepoint)
   end
 
   @doc "Whether the user has a copy `keep_drifted/2` made. In the user's tenant."

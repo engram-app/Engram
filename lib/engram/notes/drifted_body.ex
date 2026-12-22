@@ -33,6 +33,8 @@ defmodule Engram.Notes.DriftedBody do
   counts (`result: "failed"`) and logs, so a note stuck on one is seen.
 
   A stored body that cannot be decrypted is copied as it is and never blocks.
+  Nor does a full history: past `Revisions.max_drift_copies/0` copies of one
+  note the save goes through without one (`result: "full"`, logged).
 
   Kill switch: the `drifted_body_copy` service override, default ON.
   """

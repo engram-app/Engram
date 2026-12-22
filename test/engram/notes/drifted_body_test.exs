@@ -575,6 +575,35 @@ defmodule Engram.Notes.DriftedBodyTest do
     assert copies(u, id) == [@drifted]
   end
 
+  test "a note at its maximum of copies saves without another", %{user: u, vault: v} do
+    id = make(u, v, "full.md", @text, @drifted)
+    max = Revisions.max_drift_copies()
+
+    {:ok, _} =
+      Repo.with_tenant(u.id, fn ->
+        for i <- 1..(max - 1), do: :kept = Revisions.keep_drifted(raw(u, id), "other-#{i}")
+      end)
+
+    # The last free place is used, then the same body needs none.
+    save(u, v, id, &type/1)
+    assert length(revisions(u, id)) == max
+    drift!(u, id, @drifted)
+    refute capture_log(fn -> save(u, v, id, &type/1) end) =~ "copies full"
+
+    drift!(u, id, @drifted <> "SECRET 2\n")
+    log = capture_log(fn -> save(u, v, id, &type/1) end)
+    assert [line] = for(l <- String.split(log, "\n"), l =~ "history drift copies full", do: l)
+    refute line =~ id
+    refute log =~ "SECRET"
+    refute stored(u, id) =~ "SECRET 2"
+    assert length(revisions(u, id)) == max
+
+    # Another note of the user is not affected.
+    other = make(u, v, "free.md", @text, @drifted)
+    save(u, v, other, &type/1)
+    assert copies(u, other) == [@drifted]
+  end
+
   test "a version that already holds the body becomes the copy", %{user: u, vault: v} do
     id = make(u, v, "h.md", @text, @drifted)
     save(u, v, id, &type/1)

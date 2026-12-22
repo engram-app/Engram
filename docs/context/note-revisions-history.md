@@ -30,6 +30,8 @@ A lost fence may leave its copy behind: the retry finds it by content hash.
 - **Retention (#1712) must skip `origin = "drift"`.** A version that already
   held the body becomes `drift` instead of a second copy. Nothing prunes history
   today, so a copy lives until its note is hard-deleted.
+- **At most `Revisions.max_drift_copies/0` (20) per note.** Past that the save
+  goes through without a copy, logged as `history drift copies full`.
 - **DEK rotation (#1713) does not rewrap history yet**, so a user's rotation
   is refused (`:drift_copies_held`) while he has such a copy.
 - Nothing reads history back yet (#1711): a restore is by hand.
