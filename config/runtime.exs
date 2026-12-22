@@ -1466,7 +1466,7 @@ end
 
 # Per-user DEK rotation is refused unless this is exactly `true`: an
 # interrupted run cannot be finished yet and loses the new key (#3198).
-if System.get_env("DEK_ROTATION_ENABLED") == "true" do
+if Engram.RuntimeConfig.dek_rotation_enabled?(&System.get_env/1) do
   config :engram, :dek_rotation_enabled, true
 end
 

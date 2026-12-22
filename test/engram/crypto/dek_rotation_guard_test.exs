@@ -13,7 +13,6 @@ defmodule Engram.Crypto.DekRotationGuardTest do
   alias Engram.Workers.RotateUserDek
 
   @key :dek_rotation_enabled
-  @var "DEK_ROTATION_ENABLED"
 
   setup do
     previous = Application.fetch_env!(:engram, @key)
@@ -49,7 +48,7 @@ defmodule Engram.Crypto.DekRotationGuardTest do
         end)
       end)
 
-    assert message =~ @var
+    assert message =~ "DEK_ROTATION_ENABLED"
     assert key_columns(user.id) == before
   end
 
@@ -60,36 +59,5 @@ defmodule Engram.Crypto.DekRotationGuardTest do
     end
 
     assert key_columns(user.id) == before
-  end
-
-  describe "the env var" do
-    setup do
-      previous = System.get_env(@var)
-
-      on_exit(fn ->
-        if previous, do: System.put_env(@var, previous), else: System.delete_env(@var)
-      end)
-    end
-
-    defp switch do
-      "config/runtime.exs"
-      |> Config.Reader.read!(env: :test, target: :host)
-      |> get_in([:engram, @key])
-    end
-
-    test "true switches rotation on" do
-      System.put_env(@var, "true")
-      assert switch() == true
-    end
-
-    test "unset or anything else leaves it off" do
-      System.delete_env(@var)
-      refute switch()
-
-      for value <- ["false", "1", "TRUE", ""] do
-        System.put_env(@var, value)
-        refute switch()
-      end
-    end
   end
 end

@@ -385,7 +385,7 @@ The orchestrator chooses the new dek_version internally (`current + 1`). Operato
 
 ### Rotation is off by default
 
-Every way in (Mix task, rpc, Oban worker) refuses with `:rotation_disabled` and changes nothing unless the node runs with `DEK_ROTATION_ENABLED=true`. Reason: a run that stops halfway loses the new key, and with it every row it already converted (#3198). Switching it on needs the owner's yes and a database snapshot first. The Mix task exits 8; the worker discards its job, so a queued job does not start by itself once the switch is on. Unset the variable again after the rotation.
+Every way in (Mix task, rpc, Oban worker) refuses with `:rotation_disabled` and changes nothing unless the node runs with `DEK_ROTATION_ENABLED=true` (exactly `true`; `TRUE`, `1` or an empty value refuse). Reason: a run that stops halfway (restart, deploy, error) loses the new key, and with it every row it already converted (#3198). **It is not safe to switch on until #3198 is done.** If a leaked key leaves no choice, take a database snapshot first and get the owner's yes: the snapshot is the only way back. The Mix task exits 8; the worker discards its job, so a queued job does not start by itself once the switch is on. Unset the variable again after the rotation.
 
 ### Pre-rotation checks
 
