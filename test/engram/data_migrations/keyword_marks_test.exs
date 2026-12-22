@@ -26,6 +26,7 @@ defmodule Engram.DataMigrations.KeywordMarksTest do
   # Over 512 B: the min512 merge leaves each section its own chunk.
   @pad String.duplicate("filler words here ", 30)
   @cursor "keyword_covered_marks"
+  @other_sum 1
 
   setup do
     vectors = Bypass.open()
@@ -83,20 +84,22 @@ defmodule Engram.DataMigrations.KeywordMarksTest do
   defp indexed!(ctx, path), do: ctx |> put(path, content()) |> embed!(ctx)
 
   # As 0.122.0 leaves a note it covered: the row at position 1 matches no
-  # current chunk and still has its own checksum. With its real fingerprint.
+  # current chunk, by fingerprint or by text, and has the checksum of the text
+  # it was built from. (The chunk's own checksum would match it by its text.)
+  # Returns the note and the row's real fingerprint.
   defp covered!(ctx, path) do
     note = indexed!(ctx, path)
     [_, {1, sum, hmac}, _] = rows(note)
-    assert is_integer(sum) and sum != 0, "HARNESS: no real checksum"
-    fingerprint!(note, "unknown")
+    assert sum not in [nil, 0, @other_sum], "HARNESS: no real checksum"
+    set!(note, context_hmac: "unknown", slice_sum: @other_sum)
     {note, hmac}
   end
 
-  defp fingerprint!(note, hmac) do
+  defp set!(note, fields) do
     {1, _} =
       Repo.update_all(
         from(c in ChunkPoint, where: c.note_id == ^note.id and c.position == 1),
-        [set: [context_hmac: hmac]],
+        [set: fields],
         skip_tenant_check: true
       )
   end
@@ -171,7 +174,7 @@ defmodule Engram.DataMigrations.KeywordMarksTest do
          %{walked: walked?} = ctx do
       {note, hmac} = covered!(ctx, "Iron.md")
       if walked?, do: assert({:done, _} = pass())
-      fingerprint!(note, hmac)
+      set!(note, context_hmac: hmac)
 
       kept =
         Repo.one!(
