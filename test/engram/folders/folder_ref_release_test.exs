@@ -17,7 +17,6 @@ defmodule Engram.Folders.FolderRefReleaseTest do
   alias Engram.Attachments
   alias Engram.Bookkeeping.Drain
   alias Engram.DataMigrations.FolderTable
-  alias Engram.Fixtures
   alias Engram.FolderRows
   alias Engram.Folders.Rows
   alias Engram.Notes
@@ -133,7 +132,17 @@ defmodule Engram.Folders.FolderRefReleaseTest do
   # live attachments in many folders, as in prod, so a lookup by folder is not
   # a tie with walking every live attachment.
   defp clone_live_attachments!(att, n, folders) do
-    Fixtures.clone_row!("attachments", att.id, n, %{}, folders: folders, fresh_path: true)
+    Repo.query!(
+      """
+      INSERT INTO attachments
+      SELECT (jsonb_populate_record(r, jsonb_build_object('id', uuidv7(),
+               'folder_ref_id', ($3::uuid[])[1 + g % cardinality($3::uuid[])],
+               'path_hmac', '\\x' || encode(sha256(convert_to(g::text, 'UTF8')), 'hex')))).*
+      FROM attachments r, generate_series(1, $2) g
+      WHERE r.id = $1
+      """,
+      [dump(att.id), n, Enum.map(folders, &dump/1)]
+    )
   end
 
   defp folder_rows!(u, v, n),
@@ -153,7 +162,15 @@ defmodule Engram.Folders.FolderRefReleaseTest do
          )}
       end)
 
-    Fixtures.clone_row!(table, id, n, Map.put_new(set, "deleted_at", "now"))
+    Repo.query!(
+      """
+      INSERT INTO #{table}
+      SELECT (jsonb_populate_record(r, jsonb_build_object('id', uuidv7(), 'deleted_at', now()) || $3::jsonb)).*
+      FROM #{table} r, generate_series(1, $2)
+      WHERE r.id = $1
+      """,
+      [dump(id), n, set]
+    )
   end
 
   describe "soft-deleting a folder row releases the references to it" do
