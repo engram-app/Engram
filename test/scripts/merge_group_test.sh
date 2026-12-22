@@ -56,6 +56,10 @@ for need in jobs["ci"]["needs"]:
         continue
     expect(job_runs(need, QUEUE), f"ci dependency '{need}' runs on merge_group")
 
+# A collector in `ci.needs` proves nothing unless its parts run there too.
+for part in jobs["native"]["needs"]:
+    expect(job_runs(part, QUEUE), f"native's part '{part}' runs on merge_group")
+
 # 4. ...and `ci` treats none of those as an intended skip there.
 for gate, expr in gate_args(jobs):
     expect(ev(expr, QUEUE) is False, f"ci does not count a merge_group skip of '{gate}' as intended")

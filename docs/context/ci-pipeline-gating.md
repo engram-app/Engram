@@ -61,7 +61,7 @@ e2e matrix.
 |---|---|
 | `version-check` | mix.exs is valid semver (branches only; skipped on main / dependabot) |
 | `unit-tests` | `mix test` — includes the CRDT head-consistency property test (deterministic convergence proof) |
-| `native` | Rust checks for native/: rustfmt, two release clippy passes, cargo tests + benches, wasm32 no-import guard. Own fingerprint group `native` (native/ + test/support/fixtures), so an Elixir-only PR skips it. Split out of `unit-tests` 2026-12-06; `mix test` never depended on it (the NIF loads from the prebuild-mix cache) |
+| `native` | Collects `native-tests` (rustfmt, two release clippy passes, cargo tests + benches) and `native-cross` (wasm32 no-import guard, committed wasm rebuild, kwsearch arm64 binary). Own fingerprint group `native` (native/ + test/support/fixtures), so an Elixir-only PR skips it. Split out of `unit-tests` 2026-12-06; `mix test` never depended on it (the NIF loads from the prebuild-mix cache) |
 | `lint` | format + credo + compile-warnings-as-errors |
 | `frontend-shard` / `frontend-lint` | SPA build/lint + legal-manifest hash, vitest in 2 shards; `frontend-lint` collects them (skipped on cross-repo dispatch) |
 | `e2e-lint` | lint of the e2e harness |
@@ -110,7 +110,7 @@ an e2e suite that waited for lint finished last.
   collects the shards and `db-gates` (OpenAPI drift, splinter, squawk,
   rollback, the self-host vector-store pin).
 - **GitHub-hosted**: `fingerprint`, the e2e collectors, the marker recorders, `exunit`, `db-gates`, `lint`, `frontend-shard`, `frontend-lint`, the release image build, `kwsearch-arm64-main`, and the
-  small `unit-tests`, `version-check`, `e2e-lint`, `static-checks`, `ci`. Free while
+  `native` jobs, the small `unit-tests`, `version-check`, `e2e-lint`, `static-checks`, `ci`. Free while
   this repo is public; if it goes private these minutes are billed. The Elixir ones share
   `.github/actions/hosted-mix` (GitHub cache, not the LAN one) and do not wait
   for `prebuild-mix`. `record-gates` saves their markers on GHCR
@@ -126,10 +126,14 @@ an e2e suite that waited for lint finished last.
   specs on one machine starve each other. `e2e-browser` collects them.
 - **e2e does not wait for `lint`.** It did from 2026-12-06, to save the
   ~1 in 8 runs where lint is red, at 3-9 min on every other run.
-- **`heavy`** is for e2e and `native`. One run's e2e fills 6 heavy runners;
-  with several runs active, e2e queues. `gamingpc-*` is off while the PC is in
-  use, which leaves 4. One gate shares the pool: `native`, which runs only
-  when `native/` changed, so a Rust PR can wait behind another run's e2e.
+- **`heavy`** is for e2e. One run's e2e fills 6 heavy runners; with several runs
+  active, e2e queues. `gamingpc-*` is off while the PC is in use, which leaves 4.
+- **The `native` jobs left `heavy` on 2026-12-22**: they run under 2 min but
+  waited 4-5 min for a slot and finished the gate last. `native-tests` and
+  `native-arm64` restore crates.io builds that `warm-native` saves on main
+  (`.github/actions/native-rust`); `native-cross` restores the cache of
+  `kwsearch-arm64-main`, which runs only while `KWSEARCH_S3_BUCKET` is set
+  (unset, the cross build is always cold).
 - **Any LAN runner** (no weight label): `storage-database`,
   `headless-protocol`. They need the LAN registry or stack,
   not a host. `fingerprint` left the LAN: it waited 14-22 min there on

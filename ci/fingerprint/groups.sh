@@ -16,7 +16,7 @@ group_paths() {
     # The rest are files a test reads from outside test/ (groups_test.sh scans
     # the sources and fails on one that is missing here).
     unit-tests)  echo "test openapi.json .squawk.toml .env.example certs/rds-global-bundle.pem ci/exunit-timings.tsv ci/rollback-compat/boot-ddl.txt docker-compose.dev.yml docs/context/environment-variables.md e2e/headless/run.ts e2e/helpers/billing.py e2e/load/grant.sql entrypoint.sh frontend/src/analytics/events.ts frontend/src/spa-routes.json server.json" ;;
-    # The verify.yml `native` job (cargo fmt/clippy/test, wasm32 guard). Its
+    # The verify.yml `native` jobs (cargo fmt/clippy/test, wasm32 guard). Its
     # Rust tests include_str! goldens under test/support/fixtures, so those
     # are inputs too, and so is the committed web wasm module the job
     # rebuilds and compares (frontend/src/wasm).
@@ -40,7 +40,7 @@ group_paths() {
     # The CI logic itself: a change to the workflow or the fingerprint scripts
     # must bust EVERY job's hash (mirrors BACKEND_HASH including verify.yml), so
     # a CI-config change is never skipped by a stale per-job marker.
-    ci-meta)     echo ".github/workflows/verify.yml ci/fingerprint ci/bin ci/mix-builder .github/actions/hosted-mix .github/actions/native-arm64" ;;
+    ci-meta)     echo ".github/workflows/verify.yml ci/fingerprint ci/bin ci/mix-builder .github/actions/hosted-mix .github/actions/native-rust" ;;
     *) echo "unknown group: $1" >&2; return 2 ;;
   esac
 }

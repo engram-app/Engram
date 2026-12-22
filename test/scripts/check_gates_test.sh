@@ -108,14 +108,54 @@ PY
 echo "ok: the native marker needs both CPUs green"
 
 # cargo skips a crate whose sources are older than its cached build.
-python3 - "$ROOT/.github/actions/native-arm64/action.yml" <<'PY' || fail "native-arm64 can test a cached build of older sources"
+python3 - "$ROOT/.github/actions/native-rust/action.yml" <<'PY' || fail "native-rust can test a cached build of older sources"
 import sys, yaml
 steps = yaml.safe_load(open(sys.argv[1]))["runs"]["steps"]
 restore = next(i for i, s in enumerate(steps) if "cache/restore" in s.get("uses", ""))
 touch = "git ls-files -z native test/support/fixtures | xargs -0 touch"
 sys.exit(0 if any(s.get("run") == touch and "if" not in s for s in steps[restore + 1:]) else 1)
 PY
-echo "ok: native-arm64 rebuilds the workspace crates after a restore"
+echo "ok: native-rust rebuilds the workspace crates after a restore"
+
+# `native` collects the x86 Rust jobs: `ci` and the pass marker read only it,
+# so it must be red unless every part succeeded.
+PYTHONPATH="$ROOT/test/scripts" python3 - "$WF" <<'PY' || fail "the native collector can pass without every part"
+import itertools, re, subprocess, sys, yaml
+from verify_wf import expect, finish
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+parts = ["native-tests", "native-cross"]
+gate = jobs["native"]
+expect(gate["needs"] == ["fingerprint", *parts], "native needs both parts")
+skip = "github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-native != 'true'"
+for part in parts:
+    expect(jobs.get(part, {}).get("if") == skip, f"{part} skips exactly when native does")
+    expect(not any(s.get("continue-on-error") for s in jobs.get(part, {}).get("steps", [])), f"{part} hides no step failure")
+expect(gate.get("if") == "${{ !cancelled() && " + skip + " }}", "native still reports when a part fails")
+run = "\n".join(s.get("run", "") for s in gate["steps"])
+results = ["success", "failure", "cancelled", "skipped"]
+for combo in itertools.product(results, repeat=len(parts)):
+    by = dict(zip(parts, combo))
+    script = re.sub(r"\$\{\{ needs\.([\w-]+)\.result \}\}", lambda m: by[m.group(1)], run)
+    green = subprocess.run(["bash", "-eo", "pipefail", "-c", script], capture_output=True).returncode == 0
+    if green != (set(combo) == {"success"}):
+        expect(False, f"native is {'green' if green else 'red'} for {by}")
+
+# The cross job builds what ships: the committed wasm and the prod kwsearch
+# binary are LTO builds, so it must not take the test profile overrides.
+cross = jobs.get("native-cross", {})
+text = yaml.safe_dump(cross)
+expect(bool(cross) and "CARGO_PROFILE_" not in text and "actions/native-rust" not in text,
+       "native-cross keeps the release profile")
+
+# It reads main's kwsearch cache, under the same key and paths, and never saves.
+def cache(job):
+    return next((s for s in jobs.get(job, {}).get("steps", []) if "runs-on/cache" in s.get("uses", "")), {})
+mine, main = cache("native-cross"), cache("kwsearch-arm64-main")
+expect("cache/restore@" in mine.get("uses", ""), "native-cross only restores")
+expect({k: mine.get("with", {}).get(k) for k in ("path", "key")} == {k: main["with"][k] for k in ("path", "key")},
+       "native-cross restores what kwsearch-arm64-main saves")
+finish("native-collector")
+PY
 
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 mutant() { # mutant <label> <python replace-expr on s>

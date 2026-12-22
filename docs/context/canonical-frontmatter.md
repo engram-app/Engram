@@ -6,7 +6,7 @@ _Last verified: 2026-12-21 (#3036, quoted keys)_
 - `native/engram_core/src/frontmatter_emit.rs`: `emit(order, value, raw)`, `emit_key`, `unique_keys`, `erlang_float`. Pure, no deps, so the plugin can run it as wasm32.
 - Backend: `Engram.Notes.Frontmatter.emit/3` (NIF `frontmatter_emit`), so `project/4`, `CrdtBridge.project` and `CrdtText.derive` all render through it. Ymlr is a test-only dependency, kept as the oracle.
 - The contract: `native/engram_core/fixtures/frontmatter_canonical.json`, GENERATED from the Rust module (`ENGRAM_REGEN_FIXTURES=1 cargo test -p engram_core frontmatter_emit`, then review the diff). The Rust test fails when the file is stale; `test/engram/native/frontmatter_canonical_test.exs` asserts the backend against it; the web app runs the same Rust as wasm (`fm_emit` in `native/engram_wasm`, `frontmatterEmitter()` in `frontend/src/lib/engram-core.ts`) and asserts the file in `frontmatter-canonical.test.ts`; the plugin (WASM) must assert the same file.
-- After changing the emitter, rebuild the committed web module (`native/engram_wasm/build.sh`, or take the `engram-core-wasm` artifact from the failed CI `native` job).
+- After changing the emitter, rebuild the committed web module (`native/engram_wasm/build.sh`, or take the `engram-core-wasm` artifact from the failed CI `native-cross` job).
 
 ## The form
 - Each key once, at its FIRST position in the order (the CRDT order array can hold a key twice after concurrent lifts).
