@@ -67,6 +67,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   alias Engram.DataMigrations.IndexVersions
   alias Engram.DataMigrations.NoteSizes
   alias Engram.Indexing
+  alias Engram.KeywordStore.SparseGap
   alias Engram.Logger.Metadata
   alias Engram.Maintenance.Cursor
   alias Engram.Notes.{ChunkPoint, IndexState, Note, NoteIndexState}
@@ -329,6 +330,9 @@ defmodule Engram.Workers.ReconcileEmbeddings do
     # migration name; a halt between the two reads only makes this run
     # skip rebuilds, never queue extra ones.
     versions = Rebuild.target_versions()
+
+    # Sparse keyword writes back on after a stop: ask for the check read next.
+    :ok = SparseGap.heal()
 
     # Pending version-check requests (`version_check/1`): one indexed read of a
     # tiny table, every run, so a restore's plain kick sees its request.

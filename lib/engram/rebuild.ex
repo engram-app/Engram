@@ -79,6 +79,7 @@ defmodule Engram.Rebuild do
   alias Engram.Cache
   alias Engram.EmbedModels
   alias Engram.KeywordIndex
+  alias Engram.KeywordStore.SparseGap
   alias Engram.Logger.Metadata
   alias Engram.Notes.IndexState
   alias Engram.Notes.Note
@@ -224,12 +225,19 @@ defmodule Engram.Rebuild do
       already matches the current chunker by fingerprint, and staying behind
       would loop the version rebuild.
 
-  `laid_out` is the chunker version the pass cut its chunks at. When the
-  target moved to other sizes during the pass, it wins: readers of stored
-  points cut the note at its stamp (`Markdown.sizes/1`).
+  `how` says what the pass did, by name:
+
+    * `:laid_out`: the chunker version it cut its chunks at. When the target
+      moved to other sizes during the pass, it wins: readers of stored points
+      cut the note at its stamp (`Markdown.sizes/1`).
+    * `:sparse?`: false when it skipped the sparse store, which the keyword
+      stamp records (`Engram.KeywordStore.SparseGap`).
   """
-  @spec pass_stamp(map(), boolean(), integer() | nil) :: {integer() | nil, integer() | nil}
-  def pass_stamp(note, reused?, laid_out \\ nil) do
+  @spec pass_stamp(map(), boolean(), laid_out: integer() | nil, sparse?: boolean()) ::
+          {integer() | nil, integer() | nil}
+  def pass_stamp(note, reused?, how \\ []) do
+    how = Keyword.validate!(how, laid_out: nil, sparse?: true)
+    laid_out = how[:laid_out]
     {target, keyword} = target_versions()
 
     chunker =
@@ -243,7 +251,11 @@ defmodule Engram.Rebuild do
     {if(reused? and mode() == :on and behind?(old_chunker, min(chunker, @fresh_below)),
        do: old_chunker,
        else: chunker
-     ), if(reused? and behind?(old_keyword, keyword), do: old_keyword, else: keyword)}
+     ),
+     if(reused? and behind?(old_keyword, keyword),
+       do: old_keyword,
+       else: SparseGap.stamp(keyword, how[:sparse?])
+     )}
   end
 
   @doc """
