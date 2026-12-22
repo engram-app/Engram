@@ -31,6 +31,17 @@ defmodule Engram.Notes.BodyDriftAudit do
     * `canvas_blank_with_body`: notes, tail or not, whose board is only in
       `content_ct`. Explained, but dropping `content_ct` would lose the
       board, so it must be 0 too.
+    * `canvas_board_only_in_body`: the canvases at risk, tail or not: no card
+      or edge in the state, some in `content_ct` (`canvas_blank_with_body` and
+      boards beside top-level keys). A write that takes the state's text
+      drops the whole board.
+    * `canvas_cards_only_in_body`: the state has cards, but not all that
+      `content_ct` has. The next checkpoint, move or MCP edit drops the rest,
+      unless the user deleted them there.
+    * `property_only_in_body`: notes, tail or not, with a property that only
+      `content_ct` shows. (#3139 counts the values left in the state, whatever
+      the body shows.) These three are orientation, not gates: each such note
+      already fails one.
     * `frontmatter_lost_comment`, `frontmatter_lost_repeated_key`,
       `frontmatter_lost_number_text`, `frontmatter_lost_other_text`: notes,
       tail or not, whose YAML comment, other value of a repeated key, number
@@ -90,7 +101,14 @@ defmodule Engram.Notes.BodyDriftAudit do
 
   A note that fails a gate logs one `body drift audit mismatch` warning
   (`note_hmac`, `reason`: the gate, `trashed_` in front for a trashed note),
-  the first #{20} per gate and run.
+  the first #{20} per gate and run, and for `unexplained` the first 20 of each
+  reason; a text note, or a canvas with cards only in the stored body, the
+  first 200. A compared note's line also says why, in
+  `drift_reason` and counts (`Engram.Notes.DriftReason`), and for a canvas
+  whether a device shows it with no card today (`device_empty`: the doc holds
+  its cards only in the old text, or not at all). `drift_reasons` counts
+  every unexplained note, tail or not and past the logged ones too, as
+  `kind.reason.age`: `before_2026_12` when it was created before 2026-12-01.
 
   Paced and gated: `batch:` notes per page (default #{100}), then
   `pause_ms:` (default #{50}), and before each page
@@ -113,8 +131,8 @@ defmodule Engram.Notes.BodyDriftAudit do
   alias Engram.Crypto.HMAC
   alias Engram.DataMigration
   alias Engram.Logger.Metadata
-  alias Engram.Notes.{BodyDrift, BodyShadow, CrdtText, CrdtUpdateLog, Location, Note}
-  alias Engram.Notes.{NoteBody, NoteScan}
+  alias Engram.Notes.{BodyDrift, BodyShadow, CanvasCodec, CrdtBridge, CrdtText, CrdtUpdateLog}
+  alias Engram.Notes.{DriftReason, Location, Note, NoteBody, NoteScan}
   alias Engram.Repo
 
   require Logger
@@ -130,6 +148,10 @@ defmodule Engram.Notes.BodyDriftAudit do
   @max_mismatch_ids 100
   # The counts go on past it; the log only has to name notes to look at.
   @max_logged_per_gate 20
+  @max_logged_at_risk 200
+  # Canvases are stored as structure, and so projected, since then (#2737).
+  @ages [:before_2026_12, :since_2026_12]
+  @age_cut ~U[2026-12-01 00:00:00Z]
   @only_stored BodyDrift.only_stored()
 
   @size_buckets [
@@ -252,6 +274,10 @@ defmodule Engram.Notes.BodyDriftAudit do
       not_projectable: 0,
       empty: 0,
       canvas_blank_with_body: 0,
+      canvas_board_only_in_body: 0,
+      canvas_cards_only_in_body: 0,
+      property_only_in_body: 0,
+      reasons: %{},
       frontmatter_lost_comment: 0,
       frontmatter_lost_repeated_key: 0,
       frontmatter_lost_number_text: 0,
@@ -514,11 +540,17 @@ defmodule Engram.Notes.BodyDriftAudit do
 
     base = %{
       kind: kind || :other,
+      age: age(plain.created_at),
       bytes: byte_size(content),
       bucket: size_bucket(byte_size(content))
     }
 
     compare(base, kind, state, tail?, content, note_id)
+  end
+
+  defp age(created) do
+    [before, since] = @ages
+    if DateTime.compare(created, @age_cut) == :lt, do: before, else: since
   end
 
   defp decrypt({:ok, value}), do: {:ok, value}
@@ -540,8 +572,36 @@ defmodule Engram.Notes.BodyDriftAudit do
       peak = Process.get({__MODULE__, :peak}, 0)
       class = BodyDrift.classify(text, content, kind)
 
-      {:ok, Map.merge(base, %{class: class, tail?: tail?, us: us, peak: peak, clients: clients})}
+      why = why(class, text, content, kind, state)
+
+      {:ok,
+       Map.merge(base, %{
+         class: class,
+         why: why,
+         tail?: tail?,
+         us: us,
+         peak: peak,
+         clients: clients
+       })}
     end
+  end
+
+  # Only for a mismatch, so its extra parses cost a run nothing.
+  defp why(:match, _text, _content, _kind, _state), do: nil
+
+  defp why(_class, text, content, :text, state) do
+    {:ok, doc} = CrdtBridge.doc_from_state(state)
+    {_order, values} = CrdtBridge.frontmatter_of(doc)
+    held = Map.keys(values) ++ Map.keys(CrdtBridge.raw_frontmatter_of(doc))
+    DriftReason.of(text, content, :text, held)
+  end
+
+  defp why(_class, text, content, :canvas, state) do
+    {:ok, doc} = CrdtBridge.doc_from_state(state)
+
+    text
+    |> DriftReason.of(content, :canvas)
+    |> Map.put(:device_empty, CanvasCodec.empty?(doc))
   end
 
   defp record(acc, %{kind: kind, bytes: bytes} = o, note_id) do
@@ -564,9 +624,54 @@ defmodule Engram.Notes.BodyDriftAudit do
         gate(acc, :null_state_with_content, o, note_id)
 
       c ->
-        acc |> timing(o) |> stored_only(c, o, note_id) |> outcome(c, o, note_id)
+        # How many notes of its reason came before this one, for the log's cap.
+        o = Map.put(o, :seen, reason_count(acc, o))
+
+        acc
+        |> timing(o)
+        |> at_risk(o.why)
+        |> reason(o)
+        |> stored_only(c, o, note_id)
+        |> outcome(c, o, note_id)
     end
   end
+
+  # Why each unexplained note differs, with or without a tail: no cap, so the
+  # reasons add up to `unexplained` plus `tail.unexplained`.
+  defp reason(acc, %{class: :unexplained} = o) do
+    label = reason_label(o.kind, o.why.drift_reason, o.age)
+    %{acc | reasons: Map.update(acc.reasons, label, 1, &(&1 + 1))}
+  end
+
+  defp reason(acc, _explained), do: acc
+
+  defp reason_count(acc, %{class: :unexplained, kind: kind, why: %{drift_reason: reason}}),
+    do: Enum.sum(for age <- @ages, do: Map.get(acc.reasons, reason_label(kind, reason, age), 0))
+
+  defp reason_count(_acc, _explained), do: 0
+
+  # A string from the start: a hop restores it from JSON as one.
+  defp reason_label(kind, reason, age), do: "#{kind}.#{reason}.#{age}"
+
+  @doc "Every `{label, tags}` the reasons can be counted under, for the gauges."
+  # No @spec, same reason as `errors/1`.
+  def reason_labels do
+    for kind <- [:canvas, :text],
+        reason <- DriftReason.reasons(kind),
+        age <- @ages,
+        do: {reason_label(kind, reason, age), %{kind: kind, reason: reason, age: age}}
+  end
+
+  defp at_risk(acc, %{drift_reason: :board_only_in_body}),
+    do: bump(acc, :canvas_board_only_in_body)
+
+  defp at_risk(acc, %{drift_reason: :cards_only_in_body}),
+    do: bump(acc, :canvas_cards_only_in_body)
+
+  defp at_risk(acc, %{properties_only_in_body: n}) when n > 0,
+    do: bump(acc, :property_only_in_body)
+
+  defp at_risk(acc, _why), do: acc
 
   # Text only `content_ct` holds: counted with or without a tail.
   defp stored_only(acc, class, o, note_id) when class in @only_stored,
@@ -586,8 +691,7 @@ defmodule Engram.Notes.BodyDriftAudit do
           bump(acc.tail, :matched)
 
         :unexplained ->
-          :ok =
-            warn_mismatch(acc.tail.unexplained, gate_name(acc, :tail_unexplained), o, note_id)
+          :ok = warn_mismatch(o.seen, gate_name(acc, :tail_unexplained), o, note_id)
 
           acc.tail |> bump(:mismatched) |> bump(:unexplained)
 
@@ -615,7 +719,7 @@ defmodule Engram.Notes.BodyDriftAudit do
   defp bump(map, key), do: Map.update!(map, key, &(&1 + 1))
 
   defp unexplained(acc, o, note_id) do
-    :ok = warn_mismatch(acc.unexplained, gate_name(acc, :unexplained), o, note_id)
+    :ok = warn_mismatch(o.seen, gate_name(acc, :unexplained), o, note_id)
 
     %{
       acc
@@ -633,12 +737,30 @@ defmodule Engram.Notes.BodyDriftAudit do
   defp gate_name(%{scope: :trashed}, gate), do: "trashed_#{gate}"
 
   defp warn_mismatch(seen, gate, o, note_id),
-    do: warn_gate(seen, gate, note_id, kind: o.kind, size_bucket: o.bucket)
+    do:
+      warn_gate(
+        seen,
+        gate,
+        note_id,
+        [kind: o.kind, size_bucket: o.bucket, created: o.age] ++ Map.to_list(o[:why] || %{}),
+        max_logged(o)
+      )
 
-  # `seen`: how many notes failed this gate before it.
-  defp warn_gate(seen, _gate, _note_id, _extra) when seen >= @max_logged_per_gate, do: :ok
+  # Text notes, and cards only the stored body holds, are what may be lost: they
+  # get room of their own, so no number of alike canvases can crowd them out.
+  defp max_logged(%{class: :unexplained, kind: :text}), do: @max_logged_at_risk
 
-  defp warn_gate(_seen, gate, note_id, extra) do
+  defp max_logged(%{why: %{drift_reason: reason}})
+       when reason in [:board_only_in_body, :cards_only_in_body],
+       do: @max_logged_at_risk
+
+  defp max_logged(_o), do: @max_logged_per_gate
+
+  # `seen`: how many notes failed this gate, for this reason, before it.
+  defp warn_gate(seen, gate, note_id, extra, max \\ @max_logged_per_gate)
+  defp warn_gate(seen, _gate, _note_id, _extra, max) when seen >= max, do: :ok
+
+  defp warn_gate(_seen, gate, note_id, extra, _max) do
     Logger.warning(
       "body drift audit mismatch",
       Metadata.with_category(
@@ -731,6 +853,7 @@ defmodule Engram.Notes.BodyDriftAudit do
   # alone (an unexplained id is logged when it is found).
   @counters ~w(scanned compared matched mismatched unexplained tail_only null_state_with_content
                not_projectable empty canvas_blank_with_body
+               canvas_board_only_in_body canvas_cards_only_in_body property_only_in_body
                frontmatter_lost_comment frontmatter_lost_repeated_key
                frontmatter_lost_number_text frontmatter_lost_other_text)a
   # Of the whole walk, not of live or trashed notes.
@@ -756,6 +879,7 @@ defmodule Engram.Notes.BodyDriftAudit do
     |> Map.merge(%{
       "tail" => by_label(acc.tail),
       "classes" => by_label(acc.classes),
+      "reasons" => acc.reasons,
       "errors" => by_label(acc.errors)
     })
   end
@@ -798,6 +922,7 @@ defmodule Engram.Notes.BodyDriftAudit do
       tail: Map.new(@tail, &{&1, Map.fetch!(snapshot["tail"], to_string(&1))}),
       # Labels stay strings: `by_label/1` merges them with this hop's atoms.
       classes: snapshot["classes"],
+      reasons: snapshot["reasons"],
       errors: snapshot["errors"]
     })
   end
@@ -850,9 +975,12 @@ defmodule Engram.Notes.BodyDriftAudit do
   @trashed_keys Map.new(
                   ~w(scanned compared matched mismatched unexplained tail_matched
                      tail_mismatched tail_unexplained tail_only not_projectable empty null_state
-                     canvas_blank_with_body frontmatter_lost_comment
+                     canvas_blank_with_body canvas_board_only_in_body
+                     canvas_cards_only_in_body property_only_in_body
+                     frontmatter_lost_comment
                      frontmatter_lost_repeated_key frontmatter_lost_number_text
-                     frontmatter_lost_other_text unreadable classes error_reasons)a,
+                     frontmatter_lost_other_text unreadable classes drift_reasons
+                     error_reasons)a,
                   &{&1, :"trashed_#{&1}"}
                 )
 
@@ -874,12 +1002,16 @@ defmodule Engram.Notes.BodyDriftAudit do
       empty: snapshot["empty"],
       null_state: snapshot["null_state_with_content"],
       canvas_blank_with_body: snapshot["canvas_blank_with_body"],
+      canvas_board_only_in_body: snapshot["canvas_board_only_in_body"],
+      canvas_cards_only_in_body: snapshot["canvas_cards_only_in_body"],
+      property_only_in_body: snapshot["property_only_in_body"],
       frontmatter_lost_comment: snapshot["frontmatter_lost_comment"],
       frontmatter_lost_repeated_key: snapshot["frontmatter_lost_repeated_key"],
       frontmatter_lost_number_text: snapshot["frontmatter_lost_number_text"],
       frontmatter_lost_other_text: snapshot["frontmatter_lost_other_text"],
       unreadable: errors(snapshot),
       classes: labels(snapshot["classes"]),
+      drift_reasons: labels(snapshot["reasons"]),
       error_reasons: labels(snapshot["errors"])
     ]
   end

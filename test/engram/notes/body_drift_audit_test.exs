@@ -102,6 +102,146 @@ defmodule Engram.Notes.BodyDriftAuditTest do
     refute log =~ "body drift audit mismatch"
   end
 
+  # Cards only the stored body holds are the boards a write can drop. The log
+  # says so per note in fixed names and counts.
+  test "each drifted canvas says why, and the boards at risk are counted apart",
+       %{user: user, vault: vault} do
+    card = &~s({"id":"SECRET#{&1}","type":"text","text":"SECRET"})
+    board = &~s({"nodes":[#{Enum.map_join(&1, ",", card)}],"edges":[]})
+    keys = ~s({"SECRETkey":1,"nodes":[],"edges":[]})
+
+    for {name, state, body} <- [
+          {"keys", keys, board.([1, 2])},
+          {"blank", ~s({"nodes":[],"edges":[]}), board.([1])},
+          {"some", board.([1]), board.([1, 2])},
+          {"unwritten", board.([1]), ""},
+          {"format", board.([1]), board.([1])}
+        ] do
+      n = note(user, vault, "R/#{name}.canvas", state)
+      drift!(user, n.id, body)
+    end
+
+    log =
+      capture_log(fn ->
+        assert {:ok, result} = BodyDriftAudit.run(user_id: user.id)
+        assert %{unexplained: 4, canvas_blank_with_body: 1} = result
+        assert %{canvas_board_only_in_body: 2, canvas_cards_only_in_body: 1} = result
+        assert %{canvas_board_only_in_body: 0} = result.trashed
+
+        assert result.reasons == %{
+                 "canvas.board_only_in_body.since_2026_12" => 1,
+                 "canvas.cards_only_in_body.since_2026_12" => 1,
+                 "canvas.body_never_written.since_2026_12" => 1,
+                 "canvas.format_only.since_2026_12" => 1
+               }
+      end)
+
+    assert [line] = log |> String.split("\n") |> Enum.filter(&(&1 =~ "keys_only=true"))
+
+    for field <- ~w(drift_reason=board_only_in_body only_in_body=2 only_in_state=0 nodes_state=0
+                    nodes_body=2 edges_body=0 device_empty=true),
+        do: assert(line =~ field)
+
+    assert log =~ "canvas_board_only_in_body=2"
+    assert log =~ "canvas.body_never_written.since_2026_12=1"
+    refute log =~ "SECRET"
+  end
+
+  # 400 alike canvases once filled the log and hid the rest.
+  test "every unexplained note is counted by reason and age; the log keeps room for the rare",
+       %{user: user, vault: vault} do
+    board = ~s({"nodes":[{"id":"n1","type":"text"}],"edges":[]})
+
+    old =
+      for i <- 1..22 do
+        n = note(user, vault, "Q/#{i}.canvas", board)
+        drift!(user, n.id, "")
+        n.id
+      end
+
+    {22, _} =
+      Engram.Repo.update_all(
+        from(n in Note, where: n.id in ^old),
+        [set: [created_at: ~U[2026-11-30 23:59:59.000000Z]]],
+        skip_tenant_check: true
+      )
+
+    rare = note(user, vault, "Q/rare.canvas", ~s({"nodes":[],"edges":[]}))
+    drift!(user, rare.id, board)
+    keys = note(user, vault, "Q/keys.canvas", ~s({"k":1,"nodes":[],"edges":[]}))
+    drift!(user, keys.id, board)
+
+    texts =
+      for i <- 1..21 do
+        n = note(user, vault, "Q/#{i}.md", "a\n")
+        drift!(user, n.id, "b\n")
+        n
+      end
+
+    log =
+      capture_log(fn ->
+        assert {:ok, result} = BodyDriftAudit.run(user_id: user.id)
+
+        assert result.reasons == %{
+                 "canvas.body_never_written.before_2026_12" => 22,
+                 "canvas.board_only_in_body.since_2026_12" => 1,
+                 "text.text_on_both_sides.since_2026_12" => 21
+               }
+
+        assert result.unexplained == 44
+      end)
+
+    lines = log |> String.split("\n") |> Enum.filter(&(&1 =~ "body drift audit mismatch"))
+    assert Enum.count(lines, &(&1 =~ "drift_reason=body_never_written")) == 20
+    assert Enum.count(lines, &(&1 =~ "created=before_2026_12")) == 20
+    for n <- [rare, keys | texts], do: assert(log =~ HMAC.hash_id(n.id))
+  end
+
+  # The key order once skipped names like `yes` (#3139), so the state's text
+  # lacks the property while the stored body still shows it.
+  test "a property only the stored body shows has its own reason and count",
+       %{user: user, vault: vault} do
+    n = note(user, vault, "P/prop.md", "---\nc: 3\n---\nbody\n")
+    {:ok, raw} = Engram.Repo.with_tenant(user.id, fn -> Engram.Fixtures.raw_note(n.id) end)
+    {:ok, state} = Crypto.decrypt_crdt_state(raw, user)
+    {:ok, doc} = CrdtBridge.doc_from_state(state)
+    Yex.Map.set(Yex.Doc.get_map(doc, "frontmatter"), "yes", "1")
+    {:ok, state} = Yex.encode_state_as_update(doc)
+    {:ok, {ct, nonce}} = Crypto.encrypt_crdt_state(state, user, n.id)
+    Engram.Fixtures.write_note_body!(n.id, crdt_state_ciphertext: ct, crdt_state_nonce: nonce)
+    drift!(user, n.id, "---\n\"yes\": SECRET\nc: 3\n---\nbody\n")
+
+    log =
+      capture_log(fn ->
+        assert {:ok, %{unexplained: 1, property_only_in_body: 1}} =
+                 BodyDriftAudit.run(user_id: user.id)
+      end)
+
+    assert log =~ "drift_reason=property_only_in_body"
+    assert log =~ "properties_unshown=1"
+    refute log =~ "SECRET"
+  end
+
+  # The room the old REST path left: a device reads the maps, never that text.
+  test "a board the state holds only as old text shows empty on a device",
+       %{user: user, vault: vault} do
+    json = ~s({"nodes":[{"id":"n1","type":"text","text":"a"}],"edges":[]})
+    n = note(user, vault, "R/old.canvas", json)
+    {:ok, %{state: state}} = CrdtBridge.merge_plaintext(nil, json)
+    {:ok, {ct, nonce}} = Crypto.encrypt_crdt_state(state, user, n.id)
+    Engram.Fixtures.write_note_body!(n.id, crdt_state_ciphertext: ct, crdt_state_nonce: nonce)
+    drift!(user, n.id, json)
+
+    log =
+      capture_log(fn ->
+        assert {:ok, %{unexplained: 1, canvas_board_only_in_body: 0}} =
+                 BodyDriftAudit.run(user_id: user.id)
+      end)
+
+    assert log =~ "drift_reason=format_only"
+    assert log =~ "device_empty=true"
+  end
+
   test "a live note with no state, no tail and a body is the read-switch blocker",
        %{user: user, vault: vault} do
     n = note(user, vault, "C/Legacy.md", "legacy body\n")

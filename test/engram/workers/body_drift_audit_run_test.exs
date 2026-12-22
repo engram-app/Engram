@@ -137,6 +137,18 @@ defmodule Engram.Workers.BodyDriftAuditRunTest do
     )
 
     flag(true)
+    parent = self()
+    handler = {__MODULE__, :reason, make_ref()}
+
+    :ok =
+      :telemetry.attach(
+        handler,
+        [:engram, :notes, :body_audit_reason],
+        fn _event, %{count: n}, tags, _ -> if n > 0, do: send(parent, {:reason, n, tags}) end,
+        nil
+      )
+
+    on_exit(fn -> :telemetry.detach(handler) end)
 
     # Over hops, so the labels cross the stored JSON too.
     assert {:snooze, _} = Run.run(@one_page)
@@ -147,8 +159,14 @@ defmodule Engram.Workers.BodyDriftAuditRunTest do
 
     assert_received {:audit, %{completed: 1, compared: 2, matched: 1, unexplained: 1, errors: 1}}
 
-    assert %{"classes" => %{"unexplained" => 1}, "errors" => %{"decrypt" => 1}} =
-             Cursor.get(@cursor)["snapshot"]
+    tags = %{scope: :live, kind: :text, reason: :text_on_both_sides, age: :since_2026_12}
+    assert_received {:reason, 1, ^tags}
+
+    assert %{
+             "classes" => %{"unexplained" => 1},
+             "reasons" => %{"text.text_on_both_sides.since_2026_12" => 1},
+             "errors" => %{"decrypt" => 1}
+           } = Cursor.get(@cursor)["snapshot"]
   end
 
   test "every live note is accounted for next to the live total",

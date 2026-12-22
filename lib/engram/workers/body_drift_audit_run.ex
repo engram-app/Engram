@@ -74,12 +74,14 @@ defmodule Engram.Workers.BodyDriftAuditRun do
 
   @cursor "body_drift_audit"
   @event [:engram, :notes, :body_audit]
+  @reason_event [:engram, :notes, :body_audit_reason]
   @hop_ms 20_000
   @gap_s 10
 
   # `trashed_<name>`: the same count over the trashed notes.
   @trashed Map.new(
              ~w(scanned total no_body unexplained tail_unexplained canvas_blank_with_body
+                canvas_board_only_in_body canvas_cards_only_in_body property_only_in_body
                 frontmatter_lost_comment frontmatter_lost_repeated_key
                 frontmatter_lost_number_text frontmatter_lost_other_text
                 null_state_with_content errors)a,
@@ -91,7 +93,8 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   def measurements,
     do:
       ~w(total total_end met unmet counted_under_pressure gone live scanned compared matched mismatched unexplained tail tail_unexplained tail_only
-         not_projectable empty canvas_blank_with_body frontmatter_lost_comment
+         not_projectable empty canvas_blank_with_body canvas_board_only_in_body
+         canvas_cards_only_in_body property_only_in_body frontmatter_lost_comment
          frontmatter_lost_repeated_key frontmatter_lost_number_text
          frontmatter_lost_other_text null_state_with_content errors
          completed started_at_unix)a ++ Map.keys(@trashed)
@@ -232,6 +235,15 @@ defmodule Engram.Workers.BodyDriftAuditRun do
       end)
 
     :telemetry.execute(@event, counts, %{})
+
+    # Every label each time, so one a new run no longer finds goes back to 0.
+    for {scope, tally} <- [live: snapshot, trashed: snapshot["trashed"]],
+        {label, tags} <- BodyDriftAudit.reason_labels() do
+      count = Map.get(tally["reasons"], label, 0)
+      :telemetry.execute(@reason_event, %{count: count}, Map.put(tags, :scope, scope))
+    end
+
+    :ok
   end
 
   defp count(snapshot, :unmet), do: BodyDriftAudit.unmet(snapshot)

@@ -1,0 +1,156 @@
+defmodule Engram.Notes.DriftReasonTest do
+  use ExUnit.Case, async: true
+
+  alias Engram.Notes.{CanvasCodec, CrdtBridge, DriftReason}
+
+  defp state(json) do
+    doc = CrdtBridge.new_doc()
+    :ok = CanvasCodec.seed_into(doc, json)
+    CanvasCodec.project(doc)
+  end
+
+  defp board(ids, opts \\ []) do
+    nodes = Enum.map(ids, &%{"id" => &1, "type" => "text", "text" => "SECRET #{&1}", "x" => 200})
+    Jason.encode!(Map.merge(%{"nodes" => nodes, "edges" => []}, Map.new(opts)))
+  end
+
+  defp canvas(derived, stored), do: DriftReason.of(derived, stored, :canvas)
+  defp text(derived, stored), do: DriftReason.of(derived, stored, :text)
+
+  describe "canvas" do
+    test "the same board in other JSON" do
+      json = board(["n2", "n1"])
+      assert %{drift_reason: :format_only, only_in_body: 0} = canvas(state(json), json)
+      floats = String.replace(json, "200", "200.0")
+      assert canvas(state(json), floats).drift_reason == :format_only
+    end
+
+    test "a stored body that was never written" do
+      assert %{drift_reason: :body_never_written, nodes_state: 2, nodes_body: 0, body_bytes: 0} =
+               canvas(state(board(["n1", "n2"])), "")
+    end
+
+    test "cards only the stored body holds, beside keys or nothing" do
+      for state <- [
+            ~s({"nodes":[],"edges":[]}),
+            ~s({"metadata":{"v":1},"nodes":[],"edges":[]})
+          ] do
+        diagnosis = canvas(state(state), board(["n1", "n2"]))
+        assert %{drift_reason: :board_only_in_body, only_in_body: 2, nodes_state: 0} = diagnosis
+        assert diagnosis.keys_only == (state =~ "metadata")
+      end
+    end
+
+    test "some cards or edges on one side only" do
+      both = state(board(["n1", "n2"]))
+      assert %{drift_reason: :cards_only_in_state, only_in_state: 1} = canvas(both, board(["n1"]))
+
+      assert %{drift_reason: :cards_only_in_body, only_in_body: 1, only_in_state: 1} =
+               canvas(both, board(["n1", "n3"]))
+
+      # An edge may carry a node's id.
+      edge = %{"id" => "n1", "fromNode" => "n1", "toNode" => "n2"}
+
+      assert %{drift_reason: :cards_only_in_body, only_in_body: 1, edges_body: 1, edges_state: 0} =
+               canvas(both, board(["n1", "n2"], [{"edges", [edge]}]))
+    end
+
+    test "a repeated id whose first card the state dropped" do
+      twins =
+        ~s({"nodes":[{"id":"n1","text":"SECRET"},{"id":"n1","text":"SECRET 2"}],"edges":[]})
+
+      assert %{drift_reason: :repeated_card_id, nodes_state: 1, nodes_body: 2} =
+               canvas(state(twins), twins)
+
+      same = ~s({"nodes":[{"id":"n1"},{"id":"n1"}],"edges":[]})
+      assert canvas(state(same), same).drift_reason == :format_only
+    end
+
+    test "the same cards with other fields, order or top-level keys" do
+      both = state(board(["n1", "n2"]))
+      other = String.replace(board(["n1", "n2"]), "SECRET n1", "SECRET x")
+      assert canvas(both, other).drift_reason == :card_fields
+      assert canvas(both, board(["n2", "n1"])).drift_reason == :card_order
+      assert canvas(both, board(["n1", "n2"], [{"SECRET", 1}])).drift_reason == :top_level_keys
+    end
+
+    test "no card on either side, and a body that is no canvas" do
+      keys = ~s({"metadata":1,"nodes":[],"edges":[]})
+      assert %{drift_reason: :no_cards, keys_only: true} = canvas(state(keys), keys)
+      assert canvas(state(keys), "").drift_reason == :no_cards
+      assert canvas(state(board(["n1"])), "SECRET {").drift_reason == :body_not_a_canvas
+    end
+  end
+
+  describe "text" do
+    test "line endings, alone or with YAML formatting" do
+      assert %{drift_reason: :line_endings, only_in_body: 0, only_in_state: 0} =
+               text("a\nb\n", "a\r\nb\r\n")
+
+      assert text("---\nt:\n  - a\n---\nb\n", "---\r\nt: [a]\r\n---\r\nb\r\n").drift_reason ==
+               :line_endings
+    end
+
+    test "properties" do
+      assert text("---\na: 1\n---\nb\n", "---\na: 1\nc: 2\n---\nb\n").drift_reason ==
+               :property_only_in_body
+
+      assert text("---\na: 1\nc: 2\n---\nb\n", "---\na: 1\n---\nb\n").drift_reason ==
+               :property_only_in_state
+
+      assert text("---\na: 1\n---\nb\n", "---\na: 2\n---\nb\n").drift_reason == :property_value
+
+      assert text("---\na: 1\nc: 2\n---\nb\n", "---\nc: 2\na: 1\n---\nb\n").drift_reason ==
+               :property_order
+
+      assert text("b\n", "---\na: 1\n---\nb\n").drift_reason == :property_only_in_body
+      assert text("---\na: 1\n---\nb\n", "b\n").drift_reason == :property_only_in_state
+      assert text("b\n", "---\n---\nb\n").drift_reason == :empty_frontmatter
+
+      assert text("---\na: 1\n---\nb\n", "---\na: {{x}}: y\n  z\n---\nb\n").drift_reason ==
+               :frontmatter_unreadable
+    end
+
+    test "a property only the body shows is counted beside any reason" do
+      stored = "---\n\"yes\": 1\nSECRET: 2\nc: 3\n---\nb\nmore\n"
+      diagnosis = DriftReason.of("---\nc: 3\n---\nb\n", stored, :text, ["yes", "c"])
+
+      assert %{
+               drift_reason: :text_only_in_body,
+               properties_only_in_body: 2,
+               properties_unshown: 1
+             } = diagnosis
+
+      refute inspect(diagnosis) =~ "SECRET"
+      assert text("a\n", "a\nb\n").properties_only_in_body == 0
+    end
+
+    test "body text" do
+      assert %{drift_reason: :text_only_in_body, only_in_body: 1, only_in_state: 0} =
+               text("a\n", "a\nSECRET\n")
+
+      # A line held twice counts twice.
+      assert %{drift_reason: :text_only_in_state, only_in_state: 1} = text("a\na\n", "a\n")
+      assert text("a\nc\n", "a\nb\n").drift_reason == :text_on_both_sides
+      assert text("a\nb\n", "b\na\n").drift_reason == :line_order
+      assert text("a\nb\n", "a \n\nb").drift_reason == :whitespace
+    end
+  end
+
+  test "every reason is in the fixed list, and nothing of the note is in the result" do
+    pairs = [
+      {state(board(["n1"])), board(["n2"], [{"SECRET", 1}]), :canvas},
+      {"---\nSECRET: 1\n---\nSECRET\n", "---\nSECRET: 2\n---\nb\n", :text}
+    ]
+
+    for {derived, stored, kind} <- pairs do
+      diagnosis = DriftReason.of(derived, stored, kind)
+      assert diagnosis.drift_reason in DriftReason.reasons(kind)
+      refute inspect(diagnosis) =~ "SECRET"
+      refute inspect(diagnosis) =~ "n1"
+
+      for {_key, value} <- diagnosis,
+          do: assert(is_atom(value) or is_integer(value) or is_boolean(value))
+    end
+  end
+end

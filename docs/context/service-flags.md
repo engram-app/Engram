@@ -57,6 +57,23 @@ flip PR.
   `null_state` in the log line; `error_reasons` says why, `classes` counts the
   explained mismatches.) Up to 20 notes per failing gate log
   `body drift audit mismatch` with `note_hmac` and the gate as `reason`.
+- Why a note differs is in that same line, as a fixed name and counts, never
+  its text, ids or keys: `drift_reason` (each name: `Engram.Notes.DriftReason`),
+  `only_in_body` and `only_in_state` (cards and edges, or lines, one side
+  lacks), `nodes_*`, `edges_*` and `*_bytes` per side, `keys_only` (the state
+  holds top-level keys and no card) and `device_empty` (a device shows that
+  canvas with no card today). `created` is `before_2026_12` or `since_2026_12`.
+- Every unexplained note is counted by why, past the logged ones too:
+  `drift_reasons` in the `done` line (`kind.reason.age=count`, adding up to
+  `unexplained` plus `tail_unexplained`), `reasons` in the saved row, and
+  `engram_prom_ex_notes_body_audit_unexplained_by_reason{scope,kind,reason,age}`.
+  The log takes 20 notes per reason, 200 for a text note or a canvas with cards
+  only in the stored body.
+- Canvases at risk: `canvas_board_only_in_body` (no card in the CRDT copy, cards
+  in the stored body) and `canvas_cards_only_in_body` (the CRDT copy lacks some).
+  Notes at risk: `property_only_in_body` (a property only the stored body
+  shows; per note, `properties_unshown` of them still have a value in the CRDT).
+  Not gates of their own: each such note already fails one.
 - The parsed frontmatter is equal in all four `frontmatter_lost_*`, but the
   stored YAML holds text the CRDT does not. `comment`: a `#` comment.
   `repeated_key`: a key, at any depth, repeated with another value (the first
