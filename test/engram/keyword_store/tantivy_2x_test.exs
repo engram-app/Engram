@@ -15,9 +15,12 @@ defmodule Engram.KeywordStore.Tantivy2xTest do
 
   alias Engram.Crypto
   alias Engram.Indexing
+  alias Engram.Indexing.ChunkRows
   alias Engram.KeywordStore.Tantivy
+  alias Engram.KeywordStore.Tantivy.Bulk
   alias Engram.Notes
   alias Engram.Notes.ChunkPoint
+  alias Engram.Parsers.Markdown
   alias Engram.Rebuild
   alias Engram.ServiceConfig
   alias Engram.Workers.EmbedNote
@@ -114,6 +117,52 @@ defmodule Engram.KeywordStore.Tantivy2xTest do
     end
   end
 
+  # The rows keep their checksums, so only the bulk load's mark tells the pass
+  # that a point it keeps holds covering text. A note without a stamp (a DEK
+  # rotation, a forced rebuild) is read at the target sizes: its 1x pieces of
+  # one section then match nothing, and the first gets the whole section.
+  test "a covered 1x note with every checksum goes to 2x: no doc keeps covering text", ctx do
+    kwsearch!()
+    content = content(:split)
+    note = put(ctx, content)
+    index!(ctx, note)
+
+    # Section 1 (words `qbx...`): whole at 2x, several pieces at 1x.
+    pieces =
+      for %{text: text} <- Markdown.parse(content, @path, chunker: 5), text =~ "qbx", do: text
+
+    assert [piece, _ | _] = pieces
+
+    chunk_2x!()
+
+    Repo.update_all(
+      from(n in Notes.Note, where: n.id == ^note.id),
+      [set: [chunker_version: nil]],
+      skip_tenant_check: true
+    )
+
+    held = load!(ctx, note)
+    assert Enum.any?(rows(ctx, note), &(elem(&1, 3) == ChunkRows.covered_sum()))
+    assert_own_words(ctx, note, docs(ctx, note), content)
+
+    # The edit leaves the section with the text of its first piece, which that
+    # piece's row still fits: the pass keeps the point.
+    {from, size} = :binary.match(content, piece)
+    rest = binary_part(content, from + size, byte_size(content) - from - size)
+    [_cut, rest] = String.split(rest, "\n\n## ", parts: 2)
+    edited = binary_part(content, 0, from + size) <> "\n\n## " <> rest
+
+    {now_held, sent} = edit!(ctx, note, edited, held)
+    now = docs(ctx, note)
+    refute Enum.any?(now, & &1[:covered])
+    assert_own_words(ctx, note, now, edited)
+    kept = Enum.filter(now, &is_map_key(held, &1.id))
+    assert Enum.any?(kept, &MapSet.equal?(doc_words(&1), words(piece))), "HARNESS: not kept"
+
+    assert sent == now |> Enum.map(& &1.id) |> Enum.sort()
+    assert now_held == terms(ctx, note)
+  end
+
   # The pass writes every point anew, so every doc goes, old note or not.
   for old? <- [true, false] do
     test "the rebuild pass takes a 1x note to 2x: every doc is sent once (old: #{old?})", ctx do
@@ -198,6 +247,46 @@ defmodule Engram.KeywordStore.Tantivy2xTest do
   # The real job, so the note carries its index stamps.
   defp index!(ctx, note),
     do: assert(:ok = perform_job(EmbedNote, %{note_id: note.id, user_id: ctx.user.id}))
+
+  # The real bulk load: what kwsearch holds after it, terms by point.
+  defp load!(ctx, note) do
+    user = Repo.reload!(ctx.user, skip_tenant_check: true)
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      assert {:ok, %{applied: 1}} = Bulk.push(user, [note.id])
+    end)
+
+    assert_received {:bulk, docs}
+    docs
+  end
+
+  defp kwsearch! do
+    kw = Bypass.open()
+    test_pid = self()
+
+    ServiceConfig.put_override(:kwsearch,
+      url: "http://localhost:#{kw.port}",
+      allow_http: true,
+      token_keys: ["test-token-key-0123456789abcdef01234567"],
+      timeout_ms: 5_000
+    )
+
+    Bypass.stub(kw, "POST", "/bulk", fn conn ->
+      {:ok, raw, conn} = Plug.Conn.read_body(conn, length: 50_000_000)
+
+      docs =
+        for n <- Jason.decode!(raw)["notes"],
+            d <- n["docs"],
+            into: %{},
+            do: {d["point"], Base.decode64!(d["terms_b64"])}
+
+      send(test_pid, {:bulk, docs})
+
+      conn
+      |> Plug.Conn.put_resp_content_type("application/json")
+      |> Plug.Conn.send_resp(200, ~s({"applied": 1, "stale": 0, "tomb": 0, "malformed": 0}))
+    end)
+  end
 
   # Every other row as one nothing ties to a chunk: an unknown fingerprint and
   # no checksum. Returns their point ids.

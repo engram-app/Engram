@@ -3059,8 +3059,9 @@ defmodule Engram.Indexing do
   # Whether a bulk load may have fed one of `rows` text other than its own
   # (`cover_rows/3`): only a row it could not tie to a chunk, so one of a note
   # with a row missing its checksum (or, in `plan_chunks/5`, matched by pre-R3c
-  # inputs). Its reused points are then fed again. Once per note: this pass
-  # writes every row's checksum and today's fingerprint. Not by the chunker
+  # inputs). A covered row reads as one without: the bulk load marked it
+  # (`ChunkRows.mark_covered!/3`). The reused points are then fed again. Once
+  # per note: this pass writes every row's checksum and today's fingerprint. Not by the chunker
   # stamp: checksums came with chunker 5, so a row an older one cut has none,
   # and while a rebuild is `on` a pass keeps an old stamp (`Rebuild.pass_stamp/3`),
   # which would feed the whole note on every edit.

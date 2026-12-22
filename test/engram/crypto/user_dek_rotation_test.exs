@@ -572,6 +572,35 @@ defmodule Engram.Crypto.UserDekRotationTest do
                Enum.map(~w(first second third), &Engram.Indexing.text_sum(new_ck, &1))
     end
 
+    # `ChunkRows.mark_covered!/3`: re-summed, the note's next pass would keep
+    # the row's covering keyword doc.
+    test "a covered row keeps its mark", %{user: user} do
+      vault = Engram.Fixtures.insert_vault!(user, "MarkVault")
+      content = "# Iron\n\nFerritin levels are low."
+      note = Engram.Fixtures.insert_note!(user, vault, %{path: "m.md", content: content})
+      mark = Engram.Indexing.ChunkRows.covered_sum()
+
+      {:ok, _} =
+        Repo.with_tenant(user.id, fn ->
+          Repo.insert!(%Engram.Notes.ChunkPoint{
+            point_id: Ecto.UUID.generate(),
+            note_id: note.id,
+            user_id: user.id,
+            position: 0,
+            slice_sum: mark
+          })
+        end)
+
+      assert :ok = UserDekRotation.rotate_user(user.id)
+
+      {:ok, rows} =
+        Repo.with_tenant(user.id, fn ->
+          Repo.all(from(c in Engram.Notes.ChunkPoint, where: c.note_id == ^note.id))
+        end)
+
+      assert [%{slice_sum: ^mark}] = rows
+    end
+
     test "a checksum-only row is re-summed under the new DEK, so search still shows it",
          %{user: user} do
       vault = Engram.Fixtures.insert_vault!(user, "SliceVault")

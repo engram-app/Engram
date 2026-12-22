@@ -1387,6 +1387,10 @@ defmodule Engram.Crypto.UserDekRotation do
       Enum.each(rows, fn row ->
         sum =
           cond do
+            # Marked, not a checksum: the note's next pass has to see it.
+            row.sum == ChunkRows.covered_sum() ->
+              row.sum
+
             row.sum in [old_floor, new_floor] ->
               new_floor
 
