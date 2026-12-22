@@ -201,3 +201,7 @@
 20261218150100 ALTER TABLE public.attachment_uploads
 20261218150100 ALTER TABLE public.attachment_uploads
 20261218150100 CREATE INDEX public.attachment_uploads_upload_link_id
+
+# add_chunker_version_to_rebuild_ledger_expand (Engram#3135): one ALTER
+# TABLE ... ADD COLUMN through LockTimeoutRetry.
+20261222003000 ALTER TABLE public.rebuild_ledger

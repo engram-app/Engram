@@ -19,6 +19,7 @@ defmodule Engram.IndexingV5RebuildTest do
   alias Engram.Indexing
   alias Engram.Indexing.PointId
   alias Engram.Notes.{ChunkPoint, Note, NoteAttr}
+  alias Engram.Parsers.Markdown
   alias Engram.ServiceConfig
   alias Engram.UsageMeters
   alias Engram.Workers.EmbedNote
@@ -388,11 +389,28 @@ defmodule Engram.IndexingV5RebuildTest do
 
   describe "the 2x pass (chunker 5 to 6)" do
     # One section that is the same chunk at both sizes, and one long one
-    # (cut apart at v5, fewer and larger chunks at v6).
+    # (cut apart at v5, fewer and larger chunks at v6). Plain words, each
+    # sentence different: a token with a digit in it (`word17`) is not a word
+    # to the chunker, and a section of those is data, keyword-only.
     defp mixed do
       same = String.duplicate("a plain sentence of filler. ", 60)
-      long = Enum.map_join(1..1_500, " ", &"word#{&1}")
-      "## Same\n\n#{same}\n\n## Long\n\n#{long}"
+
+      long =
+        for who <- ~w(gardener baker sailor teacher painter miller),
+            verb <- ~w(repairs carries studies measures borrows),
+            what <- ~w(ladder basket window journal lantern compass kettle),
+            do: "The #{who} #{verb} an old #{what} before the long walk home."
+
+      "## Same\n\n#{same}\n\n## Long\n\n#{Enum.join(long, " ")}"
+    end
+
+    # What the chunker cuts at a version's sizes, straight from the parser.
+    defp cut(chunker), do: Markdown.parse(mixed(), "Big.md", chunker: chunker)
+
+    # The dense inputs only the 2x layout has: exactly what the pass must send.
+    defp resized do
+      old = MapSet.new(cut(5), & &1.embed_text)
+      for c <- cut(6), c.embed_text not in old, do: c.embed_text
     end
 
     defp stamp!(note, chunker) do
@@ -426,14 +444,29 @@ defmodule Engram.IndexingV5RebuildTest do
       %{note: note}
     end
 
+    test "the test note is all prose and splits differently at the two sizes" do
+      {one, two} = {cut(5), cut(6)}
+
+      assert Enum.all?(one ++ two, &Markdown.dense_kind?(&1.kind))
+      assert Enum.all?(one, &(byte_size(&1.text) <= 2_048))
+      assert Enum.all?(two, &(byte_size(&1.text) <= 4_096))
+      assert Enum.any?(two, &(byte_size(&1.text) > 2_048))
+      assert length(two) < length(one)
+      assert hd(one).text == hd(two).text
+      assert Enum.map(one, & &1.char_end) != Enum.map(two, & &1.char_end)
+      assert resized() != []
+    end
+
     test "copies an unchanged chunk's vector and embeds only the resized ones", ctx do
       before = length(rows(ctx.note))
+      assert before == length(cut(5))
 
       assert {:ok, count, tokens, true} = rebuild(ctx.note, ctx.vault, ctx.user)
       sent = embedded()
 
-      assert count < before
+      assert count == length(cut(6)) and count < before
       assert tokens > 0 and sent != []
+      assert Enum.sort(sent) == Enum.sort(resized())
       refute Enum.any?(sent, &(&1 =~ "plain sentence of filler")), "the same chunk was paid again"
       assert MapSet.new(Map.keys(points(ctx.store))) == MapSet.new(rows(ctx.note), & &1.point_id)
     end
@@ -442,7 +475,7 @@ defmodule Engram.IndexingV5RebuildTest do
       texts = hit_texts(ctx, ctx.note)
 
       assert length(texts) == length(rows(ctx.note))
-      assert Enum.all?(texts, &(is_binary(&1) and &1 != "" and byte_size(&1) <= 2_048))
+      assert Enum.sort(texts) == Enum.sort(Enum.map(cut(5), & &1.text))
     end
 
     test "a rebuilt note shows the larger chunks once it is stamped 6", ctx do
@@ -454,6 +487,35 @@ defmodule Engram.IndexingV5RebuildTest do
       assert Enum.any?(texts, &(byte_size(&1) > 2_048))
     end
 
+    # Flag, sizes, Rust call, plan and stamp, through the worker that runs in
+    # prod: a note is never stamped 6 over points cut at the old sizes.
+    test "the worker re-cuts the note and only then stamps it 6", ctx do
+      tenant(ctx.user, fn ->
+        Repo.update_all(from(n in Note, where: n.id == ^ctx.note.id),
+          set: [
+            embed_hash: ctx.note.content_hash,
+            dense_indexed_hash: ctx.note.content_hash,
+            embed_model: Indexing.embed_model(),
+            keyword_version: elem(Engram.Rebuild.target_versions(), 1)
+          ]
+        )
+      end)
+
+      args = %{note_id: ctx.note.id, user_id: ctx.user.id}
+      assert :ok = perform_job(EmbedNote, args)
+
+      assert Enum.sort(embedded()) == Enum.sort(resized())
+      row = reload(ctx.note)
+      assert row.chunker_version == 6
+      assert length(rows(ctx.note)) == length(cut(6))
+      note = %{ctx.note | chunker_version: 6}
+      assert Enum.sort(hit_texts(ctx, note)) == Enum.sort(Enum.map(cut(6), & &1.text))
+
+      # Settled: a second run has nothing to send.
+      assert :ok = perform_job(EmbedNote, args)
+      assert embedded() == []
+    end
+
     test "the dry run plans at the build's sizes before the pass is on", ctx do
       ServiceConfig.put_override(:index_rebuild, "dry_run")
       {:ok, est} = tenant(ctx.user, fn -> Indexing.rebuild_estimate(ctx.note, ctx.user) end)
@@ -461,6 +523,8 @@ defmodule Engram.IndexingV5RebuildTest do
 
       assert {:ok, _, _, true} = rebuild(ctx.note, ctx.vault, ctx.user)
       assert est.est_tokens > 0
+
+      assert est.est_tokens == resized() |> Enum.map(&UsageMeters.estimate_tokens/1) |> Enum.sum()
 
       assert est.est_tokens ==
                embedded() |> Enum.map(&UsageMeters.estimate_tokens/1) |> Enum.sum()

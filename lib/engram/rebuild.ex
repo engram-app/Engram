@@ -987,7 +987,7 @@ defmodule Engram.Rebuild do
   keep that old stamp and readers cut the note at its stamp; the rebuild pass
   (`rebuild?`) then takes it to the target.
   """
-  @spec pass_chunker(map(), boolean()) :: integer()
+  @spec pass_chunker(map(), boolean()) :: pos_integer()
   def pass_chunker(note, rebuild?) do
     {target, _keyword} = target_versions()
     old = Map.get(note, :chunker_version)
