@@ -4,6 +4,7 @@ defmodule Engram.Workers.InactivityCleanupTest do
 
   import Ecto.Query
   import Mox
+  import Engram.Test.ObanEmail, only: [deliver_account_notices: 0]
 
   alias Engram.Accounts
   alias Engram.Repo
@@ -51,6 +52,14 @@ defmodule Engram.Workers.InactivityCleanupTest do
   # default, so the soft-delete sweep may delete them.
   defp final_noticed_user(days \\ 11) do
     insert(:user, inactivity_warning_80_at: DateTime.add(DateTime.utc_now(), -days * 86_400))
+  end
+
+  defp idle_users(n, days \\ 65) do
+    for _ <- 1..n do
+      user = insert(:user)
+      set_last_active(user.id, days)
+      user
+    end
   end
 
   describe "60-day warning sweep" do
@@ -172,6 +181,7 @@ defmodule Engram.Workers.InactivityCleanupTest do
       # Qdrant call goes to live HTTP; in tests we run without a Qdrant URL,
       # which causes the call to fail. The worker catches that as best-effort.
       InactivityCleanup.__sweep_soft__()
+      deliver_account_notices()
 
       reloaded = Accounts.get_user!(user.id)
       assert %DateTime{} = reloaded.deleted_at
@@ -300,6 +310,7 @@ defmodule Engram.Workers.InactivityCleanupTest do
       expect(Engram.Email.ProviderMock, :send, fn _to, _subject, _html, _opts -> :ok end)
 
       InactivityCleanup.__sweep_soft__()
+      deliver_account_notices()
 
       assert %DateTime{} = Repo.reload!(user).deleted_at
     end
@@ -478,6 +489,7 @@ defmodule Engram.Workers.InactivityCleanupTest do
       expect(Engram.Email.ProviderMock, :send, fn _to, _subject, _html, _opts -> :ok end)
 
       InactivityCleanup.__sweep_soft__()
+      deliver_account_notices()
 
       reloaded = Accounts.get_user!(user.id)
       assert %DateTime{} = reloaded.deleted_at
@@ -497,6 +509,7 @@ defmodule Engram.Workers.InactivityCleanupTest do
         ])
 
       InactivityCleanup.__sweep_soft__()
+      deliver_account_notices()
 
       assert_receive {[:engram, :account, :soft_deleted], ^ref, _, %{reason: :inactivity}}
     end
@@ -527,10 +540,14 @@ defmodule Engram.Workers.InactivityCleanupTest do
       set_last_active(a.id, 95)
       set_last_active(b.id, 95)
 
-      # Both raise, so the order the sweep visits them in cannot matter.
-      stub(Engram.Email.ProviderMock, :send, fn _to, _subject, _html, _opts ->
-        raise "provider down"
-      end)
+      # Both blow up, so the order the sweep visits them in cannot matter. An
+      # exit: `soft_delete/2` rescues raises from the index drop.
+      Engram.KeywordStoreRecorder.install(
+        on_call: fn
+          :delete_user, _ -> exit(:index_down)
+          _, _ -> :ok
+        end
+      )
 
       ref =
         :telemetry_test.attach_event_handlers(self(), [
@@ -539,14 +556,14 @@ defmodule Engram.Workers.InactivityCleanupTest do
 
       ExUnit.CaptureLog.capture_log(fn -> InactivityCleanup.__sweep_soft__() end)
 
-      assert %DateTime{} = Repo.reload!(a).deleted_at
-      assert %DateTime{} = Repo.reload!(b).deleted_at
+      assert is_nil(Repo.reload!(a).deleted_at)
+      assert is_nil(Repo.reload!(b).deleted_at)
 
       for _ <- 1..2,
           do:
             assert_receive(
               {[:engram, :abuse, :inactivity_sweep_failed], ^ref, _,
-               %{step: :soft_delete, kind: :error}}
+               %{step: :soft_delete, kind: :exit}}
             )
     end
 
@@ -611,6 +628,7 @@ defmodule Engram.Workers.InactivityCleanupTest do
         ])
 
       InactivityCleanup.__sweep_soft__()
+      deliver_account_notices()
 
       assert_receive {[:engram, :abuse, :inactivity_soft_delete], ^ref, _, _}
     end
@@ -659,15 +677,19 @@ defmodule Engram.Workers.InactivityCleanupTest do
       users = for _ <- 1..2, do: final_noticed_user()
       Enum.each(users, &set_last_active(&1.id, 95))
 
-      {handler, succeeded} = first_call_fails(fn -> raise "provider down" end, fn _ -> :ok end)
-      stub(Engram.Email.ProviderMock, :send, fn to, _subject, _html, _opts -> handler.(to) end)
+      {handler, succeeded} = first_call_fails(fn -> exit(:index_down) end, fn _ -> :ok end)
+
+      Engram.KeywordStoreRecorder.install(
+        on_call: fn
+          :delete_user, [user_id, _] -> handler.(user_id)
+          _, _ -> :ok
+        end
+      )
 
       ExUnit.CaptureLog.capture_log(fn -> InactivityCleanup.__sweep_soft__() end)
 
-      # The deleted-account notice is the soft delete's last step: reaching it
-      # means the second user's soft delete ran to completion.
-      assert [email] = succeeded.()
-      healthy = Enum.find(users, &(&1.email == email))
+      assert [user_id] = succeeded.()
+      healthy = Enum.find(users, &(to_string(&1.id) == user_id))
       assert %DateTime{} = Repo.reload!(healthy).deleted_at
     end
 
@@ -694,6 +716,124 @@ defmodule Engram.Workers.InactivityCleanupTest do
     end
   end
 
+  describe "bounded queries" do
+    setup do
+      prev = Application.get_env(:engram, :inactivity_page_size)
+      Application.put_env(:engram, :inactivity_page_size, 2)
+
+      on_exit(fn ->
+        if prev,
+          do: Application.put_env(:engram, :inactivity_page_size, prev),
+          else: Application.delete_env(:engram, :inactivity_page_size)
+      end)
+
+      stub(Engram.Email.ProviderMock, :send, fn _to, _s, _h, _o -> :ok end)
+      :ok
+    end
+
+    # The row count of every SELECT on `users` that `fun` runs.
+    defp user_read_sizes(fun) do
+      test_pid = self()
+      handler = "user-reads-#{System.unique_integer([:positive])}"
+
+      :telemetry.attach(
+        handler,
+        [:engram, :repo, :query],
+        fn _event, _measurements, meta, _config ->
+          with "users" <- meta.source,
+               {:ok, %{command: :select, num_rows: n}} <- meta.result,
+               do: send(test_pid, {:user_read, n})
+        end,
+        nil
+      )
+
+      try do
+        fun.()
+      after
+        :telemetry.detach(handler)
+      end
+
+      collect_sizes([])
+    end
+
+    defp collect_sizes(acc) do
+      receive do
+        {:user_read, n} -> collect_sizes([n | acc])
+      after
+        0 -> acc
+      end
+    end
+
+    defp soft_deleted_users(n) do
+      deleted_at = DateTime.add(DateTime.utc_now(), -31 * 86_400)
+      for _ <- 1..n, do: insert(:user, deleted_at: deleted_at, external_id: nil)
+    end
+
+    defp remaining(users),
+      do: Enum.count(users, &Repo.get(Engram.Accounts.User, &1.id, skip_tenant_check: true))
+
+    test "the warning rung reads users a page at a time and still reaches all of them" do
+      users = for days <- 61..65, do: hd(idle_users(1, days))
+
+      sizes = user_read_sizes(fn -> InactivityCleanup.__sweep_60__() end)
+
+      assert Enum.max(sizes) <= 2
+      assert Enum.all?(users, &Repo.reload!(&1).inactivity_warning_60_at)
+    end
+
+    test "exempt users at the head of a rung do not starve the ones behind them" do
+      for user <- idle_users(3, 75),
+          do: insert(:subscription, user: user, tier: "starter", status: "active")
+
+      [free] = idle_users(1, 62)
+
+      InactivityCleanup.__sweep_60__()
+
+      assert Repo.reload!(free).inactivity_warning_60_at
+    end
+
+    test "the soft-delete rung reads a page at a time and stops at the delete cap" do
+      Engram.ServiceConfig.put_override(:inactivity_delete_cap_per_run, 3)
+
+      users =
+        for _ <- 1..5 do
+          user = final_noticed_user()
+          set_last_active(user.id, 95)
+          user
+        end
+
+      deleted = fn -> Enum.count(users, &Repo.reload!(&1).deleted_at) end
+
+      sizes =
+        user_read_sizes(fn ->
+          ExUnit.CaptureLog.capture_log(fn -> InactivityCleanup.__sweep_soft__() end)
+        end)
+
+      assert Enum.max(sizes) <= 2
+      assert deleted.() == 3
+
+      ExUnit.CaptureLog.capture_log(fn -> InactivityCleanup.__sweep_soft__() end)
+      assert deleted.() == 5
+    end
+
+    test "the hard-delete rung reads a page at a time and stops at the delete cap" do
+      Engram.ServiceConfig.put_override(:inactivity_delete_cap_per_run, 3)
+      users = soft_deleted_users(5)
+
+      sizes =
+        user_read_sizes(fn ->
+          ExUnit.CaptureLog.capture_log(fn -> InactivityCleanup.__sweep_hard__() end)
+        end)
+
+      # The per-user re-reads inside the delete return one row each.
+      assert Enum.max(sizes) <= 2
+      assert remaining(users) == 2
+
+      ExUnit.CaptureLog.capture_log(fn -> InactivityCleanup.__sweep_hard__() end)
+      assert remaining(users) == 0
+    end
+  end
+
   # Engram #3117, 2026-12-19: the sweep mailed in a tight loop, Resend
   # answered 429 (10 requests a second), and 23 users went unwarned that run.
   describe "sending under the provider's limit" do
@@ -706,14 +846,6 @@ defmodule Engram.Workers.InactivityCleanupTest do
           do: Application.delete_env(:engram, :email_retry_base_ms),
           else: Application.put_env(:engram, :email_retry_base_ms, prev)
       end)
-    end
-
-    defp idle_users(n, days \\ 65) do
-      for _ <- 1..n do
-        user = insert(:user)
-        set_last_active(user.id, days)
-        user
-      end
     end
 
     defp recorder do

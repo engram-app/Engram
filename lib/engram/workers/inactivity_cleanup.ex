@@ -19,6 +19,11 @@ defmodule Engram.Workers.InactivityCleanup do
   Paid-tier users (subscription.status in active/past_due/trialing) are
   exempt — they paid for the storage.
 
+  Each rung reads its users a keyset page at a time, oldest first. A warning
+  rung stops reading once the run's mail is spent, and each delete rung stops
+  deleting at `inactivity_delete_cap_per_run` (`Engram.ServiceConfig`,
+  default 1000); the rest wait for the next run.
+
   All sweeps are idempotent: re-running the cron mid-day re-finds nothing
   because the warning timestamps and `deleted_at` prevent re-firing.
 
@@ -38,6 +43,7 @@ defmodule Engram.Workers.InactivityCleanup do
   use Oban.Worker, queue: :maintenance, max_attempts: 3
 
   import Ecto.Query
+  import Engram.Pager, only: [keyset_gt: 4]
 
   alias Engram.Accounts.Lifecycle
   alias Engram.Accounts.User
@@ -63,6 +69,8 @@ defmodule Engram.Workers.InactivityCleanup do
   @soft_delete_sql_floor_days 30
 
   @default_email_cap 1000
+  @default_delete_cap 1000
+  @page_size 500
   # A rate-limit 429 is retried this many times, waiting Retry-After or a
   # doubling backoff (whichever is longer), each wait capped.
   @rate_limit_retries 3
@@ -120,32 +128,82 @@ defmodule Engram.Workers.InactivityCleanup do
     cutoff = days_ago(days)
     floor_cutoff = days_ago(floor_days)
 
-    users =
-      Repo.all(
-        from(u in User,
-          join: m in "usage_meters",
-          on: m.user_id == u.id,
-          # Already final-noticed this idle period (the soft-delete sweep,
-          # which runs first, under a delete override below 80): no
-          # milder warning after it.
-          where:
-            is_nil(u.deleted_at) and
-              is_nil(field(u, ^warned_field)) and
-              (is_nil(u.inactivity_warning_80_at) or
-                 u.inactivity_warning_80_at < m.last_active_at) and
-              m.last_active_at < ^cutoff and
-              m.last_active_at >= ^floor_cutoff,
-          # Oldest first: under the mail cap, the users nearest to ageing out
-          # of this rung are mailed before newer ones.
-          order_by: [asc: m.last_active_at]
-        ),
-        skip_tenant_check: true
+    query =
+      from(u in User,
+        join: m in "usage_meters",
+        on: m.user_id == u.id,
+        # Already final-noticed this idle period (the soft-delete sweep,
+        # which runs first, under a delete override below 80): no
+        # milder warning after it.
+        where:
+          is_nil(u.deleted_at) and
+            is_nil(field(u, ^warned_field)) and
+            (is_nil(u.inactivity_warning_80_at) or
+               u.inactivity_warning_80_at < m.last_active_at) and
+            m.last_active_at < ^cutoff and
+            m.last_active_at >= ^floor_cutoff,
+        # Oldest first: under the mail cap, the users nearest to ageing out
+        # of this rung are mailed before newer ones.
+        order_by: [asc: m.last_active_at, asc: u.id],
+        select: {u, m.last_active_at}
       )
 
-    Enum.each(users, fn user ->
-      if warn_enabled?(user),
-        do: per_user(user, step, fn -> warn(user, days, warned_field, mailer_fun) end)
-    end)
+    each_page(
+      &after_last_active(query, &1),
+      :ok,
+      fn {user, _last_active_at}, acc ->
+        if warn_enabled?(user),
+          do: per_user(user, step, fn -> warn(user, days, warned_field, mailer_fun) end)
+
+        acc
+      end,
+      fn _ -> mail_open?() end
+    )
+  end
+
+  # Runs `fun` over the rows of `page_query`, `@page_size` at a time, threading
+  # `acc`. Rows are `{user, sort_value}`; `page_query` takes the last row's
+  # `{sort_value, user_id}` (nil first). Keyset, not offset: rows leave the set
+  # as they are stamped or deleted. `more?` is asked before each further page.
+  defp each_page(page_query, acc, fun, more?, cursor \\ nil) do
+    size = Application.get_env(:engram, :inactivity_page_size, @page_size)
+    rows = Repo.all(limit(page_query.(cursor), ^size), skip_tenant_check: true)
+    acc = Enum.reduce(rows, acc, fun)
+
+    if length(rows) == size and more?.(acc) do
+      {user, sort_value} = List.last(rows)
+      each_page(page_query, acc, fun, more?, {sort_value, user.id})
+    else
+      acc
+    end
+  end
+
+  defp after_last_active(query, nil), do: query
+
+  defp after_last_active(query, {last_active_at, id}),
+    do: where(query, [u, m], keyset_gt(m.last_active_at, u.id, last_active_at, id))
+
+  defp after_deleted_at(query, nil), do: query
+
+  defp after_deleted_at(query, {deleted_at, id}),
+    do: where(query, [u], keyset_gt(u.deleted_at, u.id, deleted_at, id))
+
+  defp mail_open? do
+    budget = Process.get(@mail_key) || new_mail_budget()
+    not budget.halted and budget.left > 0
+  end
+
+  defp delete_cap,
+    do: Engram.ServiceConfig.get(:inactivity_delete_cap_per_run, @default_delete_cap)
+
+  # One delete against the run's cap; only a delete that happened spends it.
+  defp capped_delete(0, _user, _step, _fun), do: 0
+
+  defp capped_delete(left, user, step, fun) do
+    case per_user(user, step, fun) do
+      :error -> left
+      :ok -> left - 1
+    end
   end
 
   # A failed send is not stamped: the stamp is the proof the notice went out,
@@ -235,7 +293,7 @@ defmodule Engram.Workers.InactivityCleanup do
     case Process.get(@mail_key) do
       %{deferred: n, halted: halted} when n > 0 ->
         Logger.warning(
-          "Inactivity sweep deferred #{n} notices to the next run",
+          "Inactivity sweep deferred at least #{n} notices to the next run",
           Metadata.with_category(:warning, :lifecycle,
             reason_label: :inactivity_mail_deferred,
             deferred: n,
@@ -269,29 +327,30 @@ defmodule Engram.Workers.InactivityCleanup do
     floor_cutoff = days_ago(@soft_delete_sql_floor_days)
     now = DateTime.utc_now()
 
-    candidates =
-      Repo.all(
-        from(u in User,
-          join: m in "usage_meters",
-          on: m.user_id == u.id,
-          where: is_nil(u.deleted_at) and m.last_active_at < ^floor_cutoff,
-          select: {u, m.last_active_at}
-        ),
-        skip_tenant_check: true
+    query =
+      from(u in User,
+        join: m in "usage_meters",
+        on: m.user_id == u.id,
+        where: is_nil(u.deleted_at) and m.last_active_at < ^floor_cutoff,
+        order_by: [asc: m.last_active_at, asc: u.id],
+        select: {u, m.last_active_at}
       )
 
-    Enum.each(candidates, fn {user, last_active_at} ->
-      case delete_after_days(user) do
-        days when is_integer(days) and days > 0 ->
-          cutoff = DateTime.add(now, -days * 86_400, :second)
-
-          if compare_lt?(last_active_at, cutoff),
-            do: soft_delete_once_warned(user, last_active_at)
-
-        _ ->
-          :skip
-      end
-    end)
+    each_page(
+      &after_last_active(query, &1),
+      delete_cap(),
+      fn {user, last_active_at}, left ->
+        with days when is_integer(days) and days > 0 <- delete_after_days(user),
+             cutoff = DateTime.add(now, -days * 86_400, :second),
+             true <- compare_lt?(last_active_at, cutoff) do
+          soft_delete_once_warned(user, last_active_at, left)
+        else
+          _ -> left
+        end
+      end,
+      # A spent delete cap still leaves final notices to send, and the reverse.
+      fn left -> left > 0 or mail_open?() end
+    )
   end
 
   # Never deletes without a final notice sent in THIS idle period (stamped at
@@ -299,18 +358,20 @@ defmodule Engram.Workers.InactivityCleanup do
   # back) that has aged past the grace period. One missing gets sent now, as
   # the 80-day rung would have, so the grace period runs from its stamp. A
   # user exempt from warnings is never mailed, so never deleted here.
-  defp soft_delete_once_warned(user, last_active_at) do
+  # Returns the delete cap left.
+  defp soft_delete_once_warned(user, last_active_at, left) do
     stamp = user.inactivity_warning_80_at
 
     cond do
       is_nil(stamp) or compare_lt?(stamp, Utc.to_utc(last_active_at)) ->
         if warn_enabled?(user), do: per_user(user, :warning_80, fn -> final_notice(user) end)
+        left
 
       compare_lt?(stamp, days_ago(grace_days())) ->
-        per_user(user, :soft_delete, fn -> soft_delete(user) end)
+        capped_delete(left, user, :soft_delete, fn -> soft_delete(user) end)
 
       true ->
-        :in_grace
+        left
     end
   end
 
@@ -345,13 +406,21 @@ defmodule Engram.Workers.InactivityCleanup do
   defp sweep_hard_delete do
     cutoff = days_ago(@hard_delete_after_days)
 
-    users =
-      Repo.all(
-        from(u in User, where: not is_nil(u.deleted_at) and u.deleted_at < ^cutoff),
-        skip_tenant_check: true
+    query =
+      from(u in User,
+        where: not is_nil(u.deleted_at) and u.deleted_at < ^cutoff,
+        order_by: [asc: u.deleted_at, asc: u.id],
+        select: {u, u.deleted_at}
       )
 
-    Enum.each(users, fn user -> per_user(user, :hard_delete, fn -> hard_delete(user) end) end)
+    each_page(
+      &after_deleted_at(query, &1),
+      delete_cap(),
+      fn {user, _deleted_at}, left ->
+        capped_delete(left, user, :hard_delete, fn -> hard_delete(user) end)
+      end,
+      &(&1 > 0)
+    )
   end
 
   # Every sweep's per-user step runs through here. One user's failure must not
