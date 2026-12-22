@@ -287,15 +287,17 @@ defmodule Engram.MCP.Tools do
   # `OPENAI_FILE_HOSTS` is set every pull is refused, so only the probe (which
   # measures the argument shape and the download host) is offered; after it,
   # only the import.
-  defp listed?("import_chat_files"), do: file_import_listed?(:import)
-  defp listed?("probe_chat_files"), do: file_import_listed?(:probe)
+  defp listed?("import_chat_files"),
+    do:
+      Engram.Attachments.RemoteImport.enabled?() and
+        Engram.Attachments.RemoteFetch.allowed_hosts() != []
+
+  defp listed?("probe_chat_files"),
+    do:
+      Engram.Attachments.RemoteImport.enabled?() and
+        Engram.Attachments.RemoteFetch.allowed_hosts() == []
 
   defp listed?(_name), do: true
-
-  defp file_import_listed?(tool) do
-    Engram.Attachments.RemoteImport.enabled?() and
-      (Engram.Attachments.RemoteFetch.allowed_hosts() == []) == (tool == :probe)
-  end
 
   defp with_annotations(%{name: name} = tool) do
     {title, read_only, destructive, idempotent} = Map.fetch!(@annotations, name)
