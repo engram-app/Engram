@@ -38,7 +38,7 @@ defmodule Engram.Workers.BodyKeepRun do
   @gap_s 10
 
   @doc "The measurements of `[:engram, :notes, :body_keep]`, each a gauge."
-  @spec measurements() :: [atom(), ...]
+  @spec measurements() :: [:completed | :dry_run | :started_at_unix | BodyKeep.count(), ...]
   def measurements,
     do: [:completed, :dry_run, :started_at_unix | BodyKeep.counts()]
 

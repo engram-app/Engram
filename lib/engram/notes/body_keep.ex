@@ -59,8 +59,11 @@ defmodule Engram.Notes.BodyKeep do
   @max_logged 200
   @counts ~w(met empty equal would_save saved already_saved not_saved gone)a
 
+  @type count ::
+          :met | :empty | :equal | :would_save | :saved | :already_saved | :not_saved | :gone
+
   @doc "The counts of a run: the keys of its snapshot, as strings there (JSON)."
-  @spec counts() :: [atom(), ...]
+  @spec counts() :: [count(), ...]
   def counts, do: @counts
 
   @doc "The snapshot of a run that has met nothing."
