@@ -604,6 +604,34 @@ defmodule Engram.Notes.Frontmatter do
   defp deep_sort(value), do: value
 
   @doc """
+  `block` (a block a client wrote) with every property it left alone in the
+  spelling of `held`. Left alone: character for character as in `served`, the
+  block the client was given. `served` is a note's stored text and `held`
+  what its CRDT state projects; the two can spell one text differently (`.5`
+  before 0.122.0, `'.5'` now), and read anew the old spelling is a number.
+
+  Works on the text, so it also covers a line no parser reads. A property
+  whose key stands twice, or is spelled another way, is left as written.
+  """
+  @spec keep_unchanged(String.t(), String.t(), String.t()) :: String.t()
+  def keep_unchanged(block, served, held) do
+    [served, held] = Enum.map([served, held], &(&1 |> spans() |> by_key()))
+    written = spans(block)
+    once = by_key(written)
+
+    Enum.map_join(written, fn span ->
+      with key when is_binary(key) <- span_key(span),
+           %{^key => ^span} <- once,
+           %{^key => ^span} <- served,
+           %{^key => held_span} <- held do
+        held_span
+      else
+        _ -> span
+      end
+    end)
+  end
+
+  @doc """
   Whether `stored` is `emitted` (a block of ours) but for the single quotes
   around some values of one line: the same keys in the same order, and each
   differing value is text in `emitted` whose exact characters `stored` holds
@@ -639,6 +667,13 @@ defmodule Engram.Notes.Frontmatter do
       [key] -> key
       nil -> nil
     end
+  end
+
+  # Without a key that stands twice.
+  defp by_key(spans) do
+    for {key, [span]} when is_binary(key) <- Enum.group_by(spans, &span_key/1),
+        into: %{},
+        do: {key, span}
   end
 
   @doc """

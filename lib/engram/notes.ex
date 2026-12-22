@@ -4357,7 +4357,21 @@ defmodule Engram.Notes do
   # base note is merged byte-exact.
   defp maybe_merge_crdt(existing, incoming_content, user, note_id, vault_id, path, merge_doc) do
     incoming = LineEndings.for_path(incoming_content, path)
-    merge_crdt(existing, incoming, user, note_id, vault_id, path, merge_doc)
+    opts = CrdtBridge.merge_opts(path, note_id) ++ served_opt(existing, user, path)
+    merge_crdt(existing, incoming, user, {note_id, opts}, vault_id, path, merge_doc)
+  end
+
+  # What a reader was given for this note, for the properties a whole-text
+  # write left alone (`CrdtBridge.ingest_plaintext/3`).
+  defp served_opt(nil, _user, _path), do: []
+
+  defp served_opt(%Note{} = existing, user, path) do
+    served = fn shown ->
+      text = DriftedBody.served(existing, shown, user)
+      text && LineEndings.for_path(text, path)
+    end
+
+    [served: served]
   end
 
   # A markdown merge diffs against the doc's LF view, so it never emits an op
@@ -4376,7 +4390,7 @@ defmodule Engram.Notes do
          %Note{} = existing,
          incoming_content,
          user,
-         note_id,
+         {note_id, opts},
          _vault_id,
          path,
          %Yex.Doc{} = doc
@@ -4391,7 +4405,7 @@ defmodule Engram.Notes do
            CrdtBridge.merge_plaintext_into_doc(
              doc,
              incoming_content,
-             CrdtBridge.merge_opts(path, note_id)
+             opts
            ),
          do:
            merged
@@ -4402,7 +4416,7 @@ defmodule Engram.Notes do
   # A genesis insert with the client's doc: stored as the client built it, no
   # diff (re-ingesting would add server ops for nothing). Its own lineage, so
   # a retried frame merges as a no-op instead of doubling (#846).
-  defp merge_crdt(nil, _incoming, user, note_id, _vault_id, path, %Yex.Doc{} = doc) do
+  defp merge_crdt(nil, _incoming, user, {note_id, _opts}, _vault_id, path, %Yex.Doc{} = doc) do
     with {:ok, state} <- Yex.encode_state_as_update(doc),
          do:
            crdt_merge_result(
@@ -4418,7 +4432,7 @@ defmodule Engram.Notes do
   # when the new text was derived. A tail that appears since (a room's client
   # seed plus keystrokes) is text the rebuild never saw, and diffing into it
   # would delete those keystrokes: refuse, so the caller reads again.
-  defp merge_crdt(%Note{}, incoming_content, user, note_id, vault_id, path, :empty_tail) do
+  defp merge_crdt(%Note{}, incoming_content, user, {note_id, opts}, vault_id, path, :empty_tail) do
     {:ok, doc} = CrdtBridge.doc_from_state(nil)
 
     case CrdtPersistence.replay_tail(doc, user, note_id, vault_id) do
@@ -4427,7 +4441,7 @@ defmodule Engram.Notes do
                CrdtBridge.merge_plaintext_into_doc(
                  doc,
                  incoming_content,
-                 CrdtBridge.merge_opts(path, note_id)
+                 opts
                ),
              do: crdt_merge_result(merged, user, note_id, path, 0)
 
@@ -4436,7 +4450,7 @@ defmodule Engram.Notes do
     end
   end
 
-  defp merge_crdt(existing, incoming_content, user, note_id, vault_id, path, nil) do
+  defp merge_crdt(existing, incoming_content, user, {note_id, opts}, vault_id, path, nil) do
     prior_state =
       case existing do
         %Note{} = note ->
@@ -4478,7 +4492,7 @@ defmodule Engram.Notes do
           {CrdtBridge.merge_plaintext(
              nil,
              incoming_content,
-             CrdtBridge.merge_opts(path, note_id)
+             opts
            ), 0}
 
         is_nil(prior_state) ->
@@ -4492,7 +4506,7 @@ defmodule Engram.Notes do
           {CrdtBridge.merge_plaintext_into_doc(
              doc,
              incoming_content,
-             CrdtBridge.merge_opts(path, note_id)
+             opts
            ), 0}
 
         true ->
@@ -4500,7 +4514,7 @@ defmodule Engram.Notes do
             prior_state,
             incoming_content,
             user,
-            {note_id, CrdtBridge.lineage(existing)},
+            {note_id, CrdtBridge.lineage(existing), opts},
             vault_id,
             path
           )
@@ -4518,7 +4532,7 @@ defmodule Engram.Notes do
          prior_state,
          incoming_content,
          user,
-         {note_id, lineage},
+         {note_id, lineage, opts},
          vault_id,
          path
        ) do
@@ -4534,7 +4548,7 @@ defmodule Engram.Notes do
             prior_state,
             incoming_content,
             user,
-            note_id,
+            {note_id, opts},
             vault_id,
             path
           )
@@ -4551,7 +4565,7 @@ defmodule Engram.Notes do
          prior_state,
          incoming_content,
          user,
-         note_id,
+         {note_id, opts},
          vault_id,
          path
        ) do
@@ -4569,7 +4583,7 @@ defmodule Engram.Notes do
       CrdtBridge.merge_plaintext_into_doc(
         snapshot_doc,
         incoming_content,
-        CrdtBridge.merge_opts(path, note_id)
+        opts
       )
     else
       # Two independent docs from the same snapshot:
@@ -4589,7 +4603,7 @@ defmodule Engram.Notes do
           snapshot_doc,
           tail_doc,
           incoming_content,
-          CrdtBridge.merge_opts(path, note_id)
+          opts
         )
       end
     end

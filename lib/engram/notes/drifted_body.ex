@@ -42,7 +42,18 @@ defmodule Engram.Notes.DriftedBody do
   alias Engram.Accounts.User
   alias Engram.Crypto
   alias Engram.Crypto.{Envelope, RotationGate, RotationInProgressError}
-  alias Engram.Notes.{BodyDrift, CrdtText, LineEndings, Location, Note, NoteBody, NoteScan}
+
+  alias Engram.Notes.{
+    BodyDrift,
+    BodyRead,
+    CrdtText,
+    LineEndings,
+    Location,
+    Note,
+    NoteBody,
+    NoteScan
+  }
+
   alias Engram.Notes.Revisions
   alias Engram.{Repo, ServiceConfig}
 
@@ -86,6 +97,22 @@ defmodule Engram.Notes.DriftedBody do
     case CrdtText.derive(state, [], kind, note_id: note.id) do
       {:ok, text, _clients} -> text
       {:error, _reason} -> nil
+    end
+  end
+
+  @doc """
+  The text reads serve for the row when it is not `shown`, what its doc
+  projects: the stored body, unless reads derive from the state. nil when they
+  are the same, or it cannot be read. A read only where the hashes differ.
+  """
+  @spec served(Note.t(), String.t(), User.t()) :: String.t() | nil
+  def served(%Note{} = note, shown, %User{} = user) do
+    with false <- BodyRead.on?(),
+         {:ok, key} <- Crypto.dek_content_hash_key(user),
+         false <- stored?(note, shown, key) do
+      note |> with_stored_body() |> stored_text(user)
+    else
+      _ -> nil
     end
   end
 
