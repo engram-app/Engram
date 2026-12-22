@@ -3137,7 +3137,7 @@ jobs:
   # Skip on cross-repo plugin dispatch: plugin can't regress backend ExUnit.
   # The marker means the WHOLE suite passed on both CPUs for this exact
   # elixir-src+test+priv+openapi+squawk-config content, so a later skip replays
-  # a full pass, on main as much as on a PR. Only this job records it.
+  # a full pass, on main as much as on a PR. `record-gates` saves it when this job is green.
   unit-tests:
     needs: [fingerprint, exunit, db-gates]
     if: ${{ !cancelled() && github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-unit-tests != 'true' }}
@@ -3759,8 +3759,9 @@ jobs:
           key: ${{ steps.mix.outputs.cache-key }}
 
   # Fingerprint markers for the gates that run on GitHub's runners: the marker
-  # registry is LAN-only. Apart from record-pass, which waits for e2e. `ci` does
-  # not wait for this: a merge that beats it reruns these gates on main.
+  # registry is LAN-only. Apart from record-pass, which waits for e2e. `ci`
+  # waits for this (not for its result): a merge that beat the markers would
+  # rerun these gates on main, where one flake blocks the image.
   record-gates:
     needs: [fingerprint, lint, frontend-lint, unit-tests]
     if: ${{ !cancelled() && github.event_name != 'schedule' && needs.fingerprint.outputs.e2e-target-suite == '' && (needs.lint.result == 'success' || needs.unit-tests.result == 'success' || needs.frontend-lint.outputs.ran == 'true') }}
@@ -5302,8 +5303,8 @@ jobs:
     # "e2e passed".
     # prebuild-ci-image is here only so its result is readable below. When
     # storage-database skips by its own `if:` while the image still builds,
-    # `ci` now waits for that build too.
-    needs: [fingerprint, prebuild-ci-image, version-check, unit-tests, native, native-arm64, image-arm64, exunit, db-gates, lint, frontend-lint, e2e-lint, storage-database, migration-gates, static-checks]
+    # `ci` now waits for that build too. record-gates: see that job.
+    needs: [fingerprint, prebuild-ci-image, version-check, unit-tests, native, native-arm64, image-arm64, exunit, db-gates, lint, frontend-lint, e2e-lint, storage-database, migration-gates, static-checks, record-gates]
     runs-on: ubuntu-24.04
     steps:
       # Needs ci/bin/check-gates. Same leak guard as the other checkouts: a

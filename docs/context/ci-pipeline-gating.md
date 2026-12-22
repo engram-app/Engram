@@ -110,9 +110,9 @@ an e2e suite that waited for lint finished last.
   this repo is public; if it goes private these minutes are billed. The Elixir ones share
   `.github/actions/hosted-mix` (GitHub cache, not the LAN one) and do not wait
   for `prebuild-mix`. `record-gates` saves their markers, because the
-  marker registry is LAN-only; a merge that beats it reruns them on main. After
-  a `mix.lock` change, new branches compile cold until main saves a cache (that
-  rerun, or the nightly).
+  marker registry is LAN-only; `ci` waits for it, so a merge finds them. After
+  a `mix.lock` change, new branches compile cold until main saves a cache
+  (the nightly, at the latest).
 - **`e2e-clerk-shard` (3) and `e2e-crdt-shard` (2)**: whole files, split by
   `e2e/scripts/shard_tests.py`. Every shard has its own stack, vaults and Clerk
   users (`E2E_SHARD`). The `e2e-clerk` and `e2e-crdt` jobs collect them; the
@@ -130,7 +130,7 @@ an e2e suite that waited for lint finished last.
   `ci/mix-builder` match main, else `heavy`.
 
 `test/scripts/ci_shards_test.sh` and `runner_pool_test.sh` (static checks) pin
-all of this. The slowest test modules are in each shard's job summary
+the shard sets, collectors, markers and runner placement. The slowest test modules are in each shard's job summary
 (`SLOWMOD` lines, `Engram.Test.SlowModules`).
 
 ## Why `ci` is the only required check
@@ -141,9 +141,10 @@ not in branch protection. The ruleset says "`ci` must pass"; the `ci` job
 internally decides a flaky e2e is a `::warning::` while a red unit-test is
 `::error::`. So the de-gate was a workflow edit, never a ruleset edit.
 
-`ci`'s `needs` (verified 2026-12-06): `[fingerprint, prebuild-ci-image,
-version-check, unit-tests, native, lint, frontend-lint, e2e-lint,
-storage-database, migration-gates, static-checks]`. It exits non-zero if a
+`ci`'s `needs` (verified 2026-12-21): `[fingerprint, prebuild-ci-image,
+version-check, unit-tests, native, native-arm64, image-arm64, exunit, db-gates,
+lint, frontend-lint, e2e-lint, storage-database, migration-gates,
+static-checks, record-gates]` (the last for its timing, not its result). It exits non-zero if a
 **deterministic** need failed, if `fingerprint` itself did not succeed (every
 gate skipped, nothing verified), or if `e2e-target-suite` is set (a targeted
 `[e2e: ...]` run is never mergeable).

@@ -66,7 +66,7 @@ args = dict(gate_args(jobs))
 tok = re.compile(r"needs\.fingerprint\.outputs\.[\w-]+|github\.(?:event_name|ref|actor)")
 as_list = lambda v: [v] if isinstance(v, str) else (v or [])
 errs = []
-gates = set(as_list(ci["needs"])) - {"fingerprint", "version-check", "prebuild-ci-image"}
+gates = set(as_list(ci["needs"])) - {"fingerprint", "version-check", "prebuild-ci-image", "record-gates"}
 if gates != set(args):
     errs.append(f"ci.needs gates {sorted(gates)} != check-gates args {sorted(args)}")
 for name, expr in args.items():

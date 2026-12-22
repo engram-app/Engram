@@ -37,6 +37,12 @@ recorders = [j for j, d in jobs.items()
 expect(recorders == ["record-gates"], f"only record-gates records the unit-tests marker (got {recorders})")
 rec = next(s for s in jobs["record-gates"]["steps"] if "record unit-tests" in str(s.get("run", "")))
 expect(rec["if"] == "needs.unit-tests.result == 'success'", "the unit-tests marker needs a green unit-tests")
+rg = jobs["record-gates"]
+expect({"unit-tests", "lint", "frontend-lint"} <= set(rg["needs"]), "record-gates needs every gate it records")
+for part in ("!cancelled()", "github.event_name != 'schedule'", "e2e-target-suite == ''", "needs.unit-tests.result == 'success'",
+             "needs.lint.result == 'success'"):
+    expect(part in rg["if"], f"record-gates' if: keeps {part}")
+expect("record-gates" in jobs["ci"]["needs"], "ci waits for the markers, so a merge never beats them")
 for job in ("exunit", "lint"):
     save = next(s for s in jobs[job]["steps"] if "cache/save@" in str(s.get("uses", "")))
     expect("steps.mix.outcome == 'success'" in save["if"], f"{job} never caches a failed compile")
@@ -57,6 +63,28 @@ for suite in ("e2e-clerk", "e2e-crdt"):
 
 finish("shards")
 PY
+
+# hosted-mix's save rule: once per branch, always on the nightly, never where
+# no other ref can read the cache.
+python3 - "$ROOT/.github/actions/hosted-mix/action.yml" > "$TMP/save.sh" <<'PY'
+import sys, yaml
+print(next(s for s in yaml.safe_load(open(sys.argv[1]))["runs"]["steps"] if s.get("id") == "save")["run"])
+PY
+while read -r event matched key want; do
+  [ "$matched" = none ] && matched=""
+  got=$(GITHUB_EVENT_NAME=$event MATCHED=$matched KEY=$key GITHUB_OUTPUT=/dev/null bash -eo pipefail "$TMP/save.sh")
+  case "$got" in
+    *"save=$want") echo "ok: $event after '${matched}' saves=$want" ;;
+    *) echo "FAIL: $event after '${matched}' should give save=$want, got: $got"; exit 1 ;;
+  esac
+done <<'CASES'
+push none k-b1-2 true
+push k-main-1 k-b1-2 true
+push k-b1-1 k-b1-2 false
+schedule k-main-1 k-main-2 true
+merge_group none k-b2-1 false
+workflow_dispatch none k-b3-1 false
+CASES
 
 # exunit-shard with a fake `mix`: the partitions it runs, and its exit code.
 mkdir "$TMP/bin"
