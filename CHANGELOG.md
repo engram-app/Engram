@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.122.0](https://github.com/engram-app/Engram/compare/0.121.0...0.122.0) (2026-12-22)
+
+
+### Features
+
+* **i18n:** translate new web-app and email strings ([#3181](https://github.com/engram-app/Engram/issues/3181)) ([0b0e3e4](https://github.com/engram-app/Engram/commit/0b0e3e4984b962535128e15aaab6cf4e7a63064b))
+* **i18n:** translate new web-app and email strings ([#3200](https://github.com/engram-app/Engram/issues/3200)) ([1c85354](https://github.com/engram-app/Engram/commit/1c85354d97a77f12ccda8208ec69fd1bfcb75d98))
+* keyword write stop for the vector store ([#3156](https://github.com/engram-app/Engram/issues/3156)) ([cdae2e8](https://github.com/engram-app/Engram/commit/cdae2e82da306b9315466e3c7577ed2d61dcbc58))
+* redesign upload page and chat box ([#3197](https://github.com/engram-app/Engram/issues/3197)) ([63009c0](https://github.com/engram-app/Engram/commit/63009c0596bca18ed05edfca242facc983052090))
+
+
+### Bug Fixes
+
+* account-deleted mail job, bounded sweep ([#3131](https://github.com/engram-app/Engram/issues/3131)) ([e6c9915](https://github.com/engram-app/Engram/commit/e6c991582560e0803c0f52b9bbd1e49b1ada5b2f))
+* keep a drifted body before a save ([#3199](https://github.com/engram-app/Engram/issues/3199)) ([4220fb6](https://github.com/engram-app/Engram/commit/4220fb6382ac187cfb91838843ccb6d7e9a81cf7))
+* keep AWS role credentials through an outage ([#3154](https://github.com/engram-app/Engram/issues/3154)) ([9070a7a](https://github.com/engram-app/Engram/commit/9070a7a5b61ca3646923856be33b5c890182684f))
+* keep canvas cards the stored body holds ([#3187](https://github.com/engram-app/Engram/issues/3187)) ([aeefce6](https://github.com/engram-app/Engram/commit/aeefce6c06ded9a3b2458a884f5af8f5fc78fc7b))
+* keep property text that starts indented ([#3163](https://github.com/engram-app/Engram/issues/3163)) ([826e800](https://github.com/engram-app/Engram/commit/826e80023664640bf4d9350d8de1b9f030e0557f))
+* keyword repair converges, hybrid falls back ([#3157](https://github.com/engram-app/Engram/issues/3157)) ([65b2f6a](https://github.com/engram-app/Engram/commit/65b2f6ae6aa634642ec73e7580869794dfd17e30))
+* make ChatGPT file import work ([#3161](https://github.com/engram-app/Engram/issues/3161)) ([4652181](https://github.com/engram-app/Engram/commit/46521817d96489685cdf6f7f0d6d842c066f9c6e))
+* **notes:** read a keyless canvas as a canvas ([#3201](https://github.com/engram-app/Engram/issues/3201)) ([6c8cb07](https://github.com/engram-app/Engram/commit/6c8cb073f4079c5f292c1c6f27149785b839f98c))
+* **notes:** read a note by id on its primary key ([#3185](https://github.com/engram-app/Engram/issues/3185)) ([4909aea](https://github.com/engram-app/Engram/commit/4909aea229a5574f40b9ccfc55ce2b0fe37aadb2))
+* refuse note files as attachments ([#3174](https://github.com/engram-app/Engram/issues/3174)) ([162f277](https://github.com/engram-app/Engram/commit/162f277c4fefd4bac0b3289c5492f4b6a36db69b))
+* sample room peak inside the backend ([#3173](https://github.com/engram-app/Engram/issues/3173)) ([3f25269](https://github.com/engram-app/Engram/commit/3f252696eb26a6014fcf3e3b7d5ef743160d2417))
+* **web:** idle open note misses remote edits ([#3192](https://github.com/engram-app/Engram/issues/3192)) ([ec616c9](https://github.com/engram-app/Engram/commit/ec616c99b28188a5a338af9acd10cec098166ecf))
+
 ## [0.121.0](https://github.com/engram-app/Engram/compare/0.120.0...0.121.0) (2026-12-22)
 
 
