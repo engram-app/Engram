@@ -3873,10 +3873,10 @@ defmodule Engram.Indexing do
   end
 
   defp located_keyword_docs(note, user, rows) do
+    chunks = Markdown.parse(note.content || "", note.path)
+
     with {:ok, content_key} <- Crypto.dek_content_hash_key(user),
          {:ok, filter_key} <- Crypto.dek_filter_key(user) do
-      chunks = Markdown.parse(note.content || "", note.path)
-
       {chunks, languages} =
         if floor_tier(note) do
           plan = floor_plan(note, chunks)
