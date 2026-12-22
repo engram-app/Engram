@@ -283,10 +283,15 @@ defmodule Engram.MCP.Tools do
   def dark?(name), do: name in @dark
 
   defp listed?("create_upload_link"), do: Engram.Attachments.UploadLinks.enabled?()
-  defp listed?("import_chat_files"), do: Engram.Attachments.RemoteImport.enabled?()
+  # The import and the probe are never listed together: until
+  # `OPENAI_FILE_HOSTS` is set every pull is refused, so only the probe (which
+  # measures the argument shape and the download host) is offered; after it,
+  # only the import.
+  defp listed?("import_chat_files"),
+    do:
+      Engram.Attachments.RemoteImport.enabled?() and
+        Engram.Attachments.RemoteFetch.allowed_hosts() != []
 
-  # The probe is for measuring the argument shape and the download host
-  # before they are configured: listed only until `OPENAI_FILE_HOSTS` is set.
   defp listed?("probe_chat_files"),
     do:
       Engram.Attachments.RemoteImport.enabled?() and

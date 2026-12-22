@@ -5,7 +5,7 @@ defmodule Engram.MixProject do
     [
       app: :engram,
       # x-release-please-start-version
-      version: "0.119.1",
+      version: "0.120.0",
       # x-release-please-end-version
       # 1.16+: Engram.Text uses String.replace_invalid/1.
       elixir: "~> 1.16",
@@ -106,6 +106,9 @@ defmodule Engram.MixProject do
 
       # YAML parsing and generation for frontmatter codec
       {:yaml_elixir, "~> 2.11"},
+      # yaml_elixir's parser, called directly by Notes.Frontmatter: its nodes
+      # still have the key order that a YamlElixir map has lost.
+      {:yamerl, "~> 0.10"},
       # Test-only: the oracle the canonical Rust emit is diffed against
       # (frontmatter_canonical_test.exs). Prod renders in Rust (#3036).
       {:ymlr, "~> 5.1", only: :test},
@@ -113,7 +116,7 @@ defmodule Engram.MixProject do
       # Yjs CRDT engine (Rust `yrs` via Rustler NIF). Stock Hex release with
       # precompiled binaries — NO fork, NO DirtyCpu (Gate 0 spike proved
       # bounded docs stay under the 1ms NIF budget). v1 wire format only.
-      {:y_ex, "~> 0.14.0"},
+      {:y_ex, "~> 0.15.0"},
 
       # Email template rendering (MJML → responsive HTML, via mrml Rust NIF)
       {:mjml, "~> 6.0"},

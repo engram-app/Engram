@@ -220,8 +220,10 @@ async def test_crlf_note_syncs_with_properties_as_properties(
     )
     assert read_server_doc(sync_vault_id, note_id).body == _lf(BODY)
 
-    await _hold_bytes(vault_a, path, CRLF_NOTE, "sync damaged A's own file", exact=False)
-    await _hold_bytes(vault_b, path, _lf(CRLF_NOTE), "B's file is not the LF projection")
+    await asyncio.gather(
+        _hold_bytes(vault_a, path, CRLF_NOTE, "sync damaged A's own file", exact=False),
+        _hold_bytes(vault_b, path, _lf(CRLF_NOTE), "B's file is not the LF projection"),
+    )
     await _assert_no_copies(folder, cdp_a, cdp_b)
     _assert_one_note(folder, path, api_sync, vault_a, vault_b)
 
@@ -253,8 +255,10 @@ async def test_crlf_property_edit_reaches_b(
     )
     assert doc.body == _lf(BODY), f"server body changed by a property edit: {doc.body!r}"
 
-    await _hold_bytes(vault_a, path, edited, "sync damaged A's own file", exact=False)
-    await _hold_bytes(vault_b, path, _lf(edited), "B's file is not the LF projection")
+    await asyncio.gather(
+        _hold_bytes(vault_a, path, edited, "sync damaged A's own file", exact=False),
+        _hold_bytes(vault_b, path, _lf(edited), "B's file is not the LF projection"),
+    )
     await _assert_no_copies(folder, cdp_a, cdp_b)
     _assert_one_note(folder, path, api_sync, vault_a, vault_b)
 
@@ -284,8 +288,10 @@ async def test_damaged_crlf_note_heals_on_open(
         print(f"healed: order={doc.order}")
         assert doc.body == _lf(BODY), f"heal changed the body: {doc.body!r}"
 
-        await _hold_bytes(vault_a, path, CRLF_NOTE, "healing damaged A's file", exact=False)
-        await _hold_bytes(vault_b, path, _lf(CRLF_NOTE), "B's file is not the LF projection")
+        await asyncio.gather(
+            _hold_bytes(vault_a, path, CRLF_NOTE, "healing damaged A's file", exact=False),
+            _hold_bytes(vault_b, path, _lf(CRLF_NOTE), "B's file is not the LF projection"),
+        )
         _assert_probe_sees_writers(sync_vault_id, folder)
         _assert_keys_once(vault_a, path)
         _assert_keys_once(vault_b, path)
@@ -330,8 +336,10 @@ async def test_concurrent_heal_of_damaged_crlf_note(
         assert doc.unique_order == KEYS, f"server doc: {doc}"
         assert doc.body == _lf(LIST_BODY), f"the concurrent heal ate body characters: {doc.body!r}"
 
-        await _hold_bytes(vault_a, path, note, "the heal damaged A's file", exact=False)
-        await _hold_bytes(vault_b, path, note, "the heal damaged B's file", exact=False)
+        await asyncio.gather(
+            _hold_bytes(vault_a, path, note, "the heal damaged A's file", exact=False),
+            _hold_bytes(vault_b, path, note, "the heal damaged B's file", exact=False),
+        )
         _assert_probe_sees_writers(sync_vault_id, folder)
         _assert_keys_once(vault_a, path)
         _assert_keys_once(vault_b, path)
@@ -366,11 +374,11 @@ async def test_duplicate_order_key_projects_once_and_mints_nothing(
     await await_quiescent(cdp_a, api_sync)
     await await_quiescent(cdp_b, api_sync)
 
-    for vault in (vault_a, vault_b):
-        deadline = time.monotonic() + SETTLE_S
-        while time.monotonic() < deadline:
+    deadline = time.monotonic() + SETTLE_S
+    while time.monotonic() < deadline:
+        for vault in (vault_a, vault_b):
             _assert_keys_once(vault, path)
-            await asyncio.sleep(0.5)
+        await asyncio.sleep(0.5)
 
     before = read_server_doc(sync_vault_id, note_id).state_vector
     await cdp_a.open_in_editor(path)
@@ -419,8 +427,10 @@ async def test_close_after_remote_edit_keeps_the_doc_lf(
         sync_vault_id, note_id, lambda d: d.body == want, "the remote edit, once, in LF"
     )
     assert doc.unique_order == KEYS, f"server doc: {doc}"
-    await _hold_bytes(vault_a, path, edited, "A's file after close", exact=False)
-    await _hold_bytes(vault_b, path, edited, "B's file is not the LF projection")
+    await asyncio.gather(
+        _hold_bytes(vault_a, path, edited, "A's file after close", exact=False),
+        _hold_bytes(vault_b, path, edited, "B's file is not the LF projection"),
+    )
     _assert_keys_once(vault_a, path)
     await _assert_no_copies(folder, cdp_a, cdp_b)
     _assert_one_note(folder, path, api_sync, vault_a, vault_b)

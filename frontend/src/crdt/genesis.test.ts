@@ -1,10 +1,18 @@
 import * as decoding from "lib0/decoding";
 import * as encoding from "lib0/encoding";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
+import { type FrontmatterEmit, frontmatterEmitter, setSegmentCoreBytes } from "../lib/engram-core";
+import { wasmBytes } from "../lib/engram-core-wasm.test-support";
 import { emitFrontmatterText } from "./frontmatter-doc";
 import { buildGenesisFrame } from "./genesis";
+
+let emit: FrontmatterEmit;
+beforeAll(async () => {
+	setSegmentCoreBytes(wasmBytes());
+	emit = await frontmatterEmitter();
+});
 
 const MESSAGE_SYNC = 0;
 
@@ -19,7 +27,7 @@ function applyAndRead(frameB64: string): string {
 	const replyEncoder = encoding.createEncoder();
 	encoding.writeVarUint(replyEncoder, MESSAGE_SYNC);
 	syncProtocol.readSyncMessage(decoder, replyEncoder, doc, "test");
-	return emitFrontmatterText(doc) + doc.getText("content").toString();
+	return emitFrontmatterText(doc, emit) + doc.getText("content").toString();
 }
 
 describe("buildGenesisFrame", () => {

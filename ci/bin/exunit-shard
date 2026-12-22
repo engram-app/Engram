@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Runs one CI shard of the whole ExUnit suite (verify.yml `exunit`).
+#
+# Most tests are async: false, so one BEAM spends most of the run on a single
+# core. The suite is split into SHARDS * PER_SHARD partitions; this shard runs
+# its PER_SHARD of them at once, each in its own BEAM and database
+# (config/runtime.exs appends MIX_TEST_PARTITION to the database name).
+# ci/bin/exunit-plan picks each partition's files, balanced by recorded time.
+#
+# Always the whole suite: `--stale` once let a Repo-crashing test reach main.
+# No --slowest: it implies --trace, which runs every test serially. Slow
+# modules come from Engram.Test.SlowModules instead.
+#
+# Usage: exunit-shard <shard 1..SHARDS>
+# Env: SHARDS PER_SHARD PARTITION_MEMORY DATABASE_URL, QDRANT_*
+set -euo pipefail
+
+shard="${1:?usage: exunit-shard <shard>}"
+: "${SHARDS:?}" "${PER_SHARD:?}" "${PARTITION_MEMORY:?}"
+if [ "$shard" -lt 1 ] || [ "$shard" -gt "$SHARDS" ]; then
+  echo "exunit-shard: shard $shard is outside 1..$SHARDS" >&2
+  exit 2
+fi
+
+total=$((SHARDS * PER_SHARD))
+first=$(((shard - 1) * PER_SHARD + 1))
+last=$((shard * PER_SHARD))
+echo "shard $shard/$SHARDS: partitions $first-$last of $total"
+
+for p in $(seq "$first" "$last"); do
+  MIX_TEST_PARTITION=$p mix do ecto.create + engram.prepare_database + ecto.migrate > "migrate-$p.log" 2>&1 ||
+    { cat "migrate-$p.log"; echo "::error::migrating partition $p failed"; exit 1; }
+done
+
+declare -A pids
+for p in $(seq "$first" "$last"); do
+  # Its own statement, so a failed plan stops the shard: `mix test` with no
+  # files would run the whole suite.
+  list=$("${BASH_SOURCE[0]%/*}/exunit-plan" "$p" "$total")
+  mapfile -t files <<<"$list"
+  echo "partition $p: ${#files[@]} files"
+  EXUNIT_FILE_TIMES=1 MIXW_MEMORY="$PARTITION_MEMORY" MIX_TEST_PARTITION=$p \
+    mix test --warnings-as-errors "${files[@]}" > "partition-$p.log" 2>&1 &
+  pids[$p]=$!
+done
+
+rc=0
+for p in $(seq "$first" "$last"); do
+  prc=0
+  wait "${pids[$p]}" || prc=$?
+  if [ "$prc" -eq 137 ]; then
+    rc=1
+    echo "::error::test partition $p was SIGKILLed (exit 137): over its $PARTITION_MEMORY cap, the OOM killer, or a cancel; its last tests are at the end of its log"
+  elif [ "$prc" -ne 0 ]; then
+    rc=1
+    echo "::error::test partition $p failed"
+  fi
+  echo "::group::partition $p"
+  cat "partition-$p.log"
+  echo "::endgroup::"
+done
+
+{
+  echo "### Shard $shard: memory (cap $PARTITION_MEMORY each) and slowest modules"
+  echo '```'
+  grep -hE '^(MEMWATCH|SLOWMOD)' partition-*.log || echo "no MEMWATCH or SLOWMOD lines"
+  echo '```'
+} >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+# Repeat the failures last, where a reader of a red job looks first.
+[ "$rc" -eq 0 ] || grep -hE -A30 '^\s+[0-9]+\) (test|property) ' partition-*.log || true
+exit "$rc"

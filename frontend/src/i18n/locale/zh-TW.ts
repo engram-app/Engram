@@ -1596,8 +1596,8 @@ export default {
 	"Keep both to move them with a number added to the name.":
 		"保留兩個檔案，並在名稱後加上數字以進行移動。",
 	"Keep both": "保持兩者",
-	"{folder} already has files with these {count} names": {
-		other: "{folder} 已經有以這些 {count} 命名的檔案",
+	"{count} files have names already used in {folder}": {
+		other: "{count} 個檔案的名稱已在 {folder} 中使用過",
 	},
 	"These {count} files would share a name with others in {folder}": {
 		other: "這些 {count} 檔案會與 {folder} 中的其他檔案使用相同的名稱",

@@ -1807,11 +1807,17 @@ export default {
 	"Keep both to move them with a number added to the name.":
 		"Збережіть обидва, щоб перемістити їх, додавши номер до назви.",
 	"Keep both": "Зберігайте обидва",
+	"{count} files have names already used in {folder}": {
+		one: "{count} файл має назви, які вже використовуються в {folder}",
+		few: "{count} файли мають назви, які вже використовуються в {folder}",
+		many: "{count} файлів мають назви, які вже використовуються в {folder}",
+		other: "{count} файли мають назви, які вже використовуються в {folder}",
+	},
 	"These {count} files would share a name with others in {folder}": {
 		one: "Ці {count} файли матимуть таку саму назву, як і інші у {folder}",
 		few: "Ці {count} файли матимуть таку саму назву, як і інші у {folder}",
 		many: "Ці {count} файлів матимуть таку саму назву, як і інші у {folder}",
-		other: "Ці файли формату {count} матимуть таку ж назву, як і інші у {folder}",
+		other: "Ці {count} файли матимуть таку саму назву, як і інші у {folder}",
 	},
 	"Rename file": "Перейменувати файл",
 	"Rename folder": "Перейменувати папку",

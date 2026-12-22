@@ -94,7 +94,7 @@ defmodule Engram.Notes.CrdtIndexDoc do
   @doc """
   Start the index room for `vault_id`, registered `{:global, {:crdt_index, id}}`.
   """
-  @spec start_link(keyword()) :: {:ok, pid()} | {:error, term()} | :ignore
+  @spec start_link(keyword()) :: {:ok, pid()} | {:error, term()}
   def start_link(opts) do
     vault_id = Keyword.fetch!(opts, :vault_id)
     user_id = Keyword.fetch!(opts, :user_id)

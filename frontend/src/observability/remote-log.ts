@@ -13,7 +13,7 @@
 // Transport: batched, keepalive fetch, fire-and-forget, `pagehide` flush,
 // never throws into a caller.
 import { getActiveVaultId } from "../api/active-vault";
-import { getApiBase } from "../api/base";
+import { getApiBase, joinApiUrl } from "../api/base";
 import { getAuthToken } from "../api/client";
 import { getDeviceId } from "../api/device-id";
 
@@ -103,7 +103,7 @@ export class RemoteLogBuffer {
 			if (!transport?.token) {
 				return; // signed out / not ready: drop silently, never network
 			}
-			await fetch(`${transport.url}/api/logs`, {
+			await fetch(joinApiUrl(transport.url, "/api/logs"), {
 				method: "POST",
 				keepalive: true,
 				headers: {
