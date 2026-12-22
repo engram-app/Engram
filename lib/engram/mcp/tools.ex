@@ -1734,11 +1734,10 @@ defmodule Engram.MCP.Tools do
     }
   end
 
-  # One file object as ChatGPT sends it for `openai/fileParams` (fields past
-  # these may arrive; items accept them).
-  # ChatGPT's file object. It fills a file param only when the schema declares
-  # exactly these four names and requires these two, and its tool scan rejects
-  # any other shape (developers.openai.com/plugins, "Define file inputs").
+  # ChatGPT's file object for `openai/fileParams`. Its tool scan rejects a
+  # schema that omits any of these four properties or whose `required` is not
+  # exactly these two (developers.openai.com/plugins, "Define file inputs").
+  # Extra fields may arrive; items accept them.
   @chat_file_item %{
     "type" => "object",
     "properties" => %{

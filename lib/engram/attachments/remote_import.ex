@@ -123,7 +123,7 @@ defmodule Engram.Attachments.RemoteImport do
     }
   end
 
-  def shape(_files), do: %{items: 0, fields: [], hosts: []}
+  def shape(files), do: %{items: 0, fields: ["files:#{json_type(files)}"], hosts: []}
 
   defp field_shapes(%{} = item) do
     Enum.map(item, fn
@@ -193,9 +193,9 @@ defmodule Engram.Attachments.RemoteImport do
   @doc """
   The `files` argument, checked: 1 to #{@max_files} objects, each with a
   `download_url` that passes `RemoteFetch.validate/1` (shape and host, no
-  DNS) and a unique non-empty `file_id`; `name` and `mime_type` are kept as
-  optional strings (the name is sanitized at import, the type is never
-  trusted). `{:ok, files}`, `{:error, {:invalid, field}}` or `{:error,
+  DNS) and a unique non-empty `file_id`; `file_name` (returned as `name`)
+  and `mime_type` are kept as optional strings (the name is sanitized at
+  import, the type is never trusted). `{:ok, files}`, `{:error, {:invalid, field}}` or `{:error,
   {:refused, reason}}` for a URL the rules refuse.
   """
   @spec cast_files(term()) :: {:ok, [map()]} | {:error, term()}

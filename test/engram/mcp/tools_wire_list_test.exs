@@ -63,7 +63,7 @@ defmodule Engram.MCP.ToolsWireListTest do
   end
 
   test "every ChatGPT file param declares the file object ChatGPT requires" do
-    # ChatGPT leaves the param unfilled when a property is missing or renamed.
+    # ChatGPT's tool scan rejects a missing or renamed property.
     tools = Enum.filter(Tools.wire_list(fn _name -> true end), &(&1["_meta"] != nil))
     assert Enum.sort(Enum.map(tools, & &1["name"])) == ~w(import_chat_files probe_chat_files)
 

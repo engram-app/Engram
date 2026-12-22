@@ -9,6 +9,7 @@ defmodule EngramWeb.McpController do
 
   alias Engram.Abuse.OriginStats
   alias Engram.Analytics.McpClient
+  alias Engram.Attachments.RemoteImport
   alias Engram.Attachments.UploadLinks
   alias Engram.Crypto
   alias Engram.DailyBudget
@@ -817,6 +818,7 @@ defmodule EngramWeb.McpController do
         # validate_tool_args threads the tool name through its own error
         # value rather than relying on an outer `tool` binding here.
         emit_rejected_call_telemetry(conn.assigns.current_user, tool_name, start_mono, msg)
+        record_rejected_files(tool_name, args)
 
         # A Tool Execution Error, not a Protocol Error. The spec reserves
         # protocol errors for an unknown tool or a malformed request, and
@@ -953,6 +955,16 @@ defmodule EngramWeb.McpController do
 
     emit_tool_analytics(user, tool_atom, :invalid_args)
   end
+
+  # ChatGPT fills `files` itself, so a rejected call is our only evidence of
+  # what it sent: record the shape (types and names, never a value).
+  defp record_rejected_files(tool_name, %{} = args)
+       when tool_name in ~w(import_chat_files probe_chat_files) do
+    if RemoteImport.enabled?(), do: RemoteImport.record_shape(tool_name, args["files"])
+    :ok
+  end
+
+  defp record_rejected_files(_tool_name, _args), do: :ok
 
   # #1491/#1492 — the JSON-RPC layer never checked a call's arguments against
   # the tool's own advertised inputSchema, so a caller using the wrong key

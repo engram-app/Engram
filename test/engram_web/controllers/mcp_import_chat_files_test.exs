@@ -63,7 +63,8 @@ defmodule EngramWeb.McpImportChatFilesTest do
     assert length(rows) == 20
     assert Enum.all?(rows, &(&1["status"] == "pending"))
     # The name comes from ChatGPT's `file_name`.
-    assert Enum.sort(Enum.map(rows, & &1["name"])) == Enum.sort(for i <- 1..20, do: "doc-#{i}.pdf")
+    assert Enum.sort(Enum.map(rows, & &1["name"])) ==
+             Enum.sort(for i <- 1..20, do: "doc-#{i}.pdf")
 
     [link] = Repo.all(UploadLink, skip_tenant_check: true)
     assert link.kind == "import" and link.user_id == user.id
@@ -127,6 +128,21 @@ defmodule EngramWeb.McpImportChatFilesTest do
 
     assert body["result"]["isError"]
     assert Repo.all(UploadLink, skip_tenant_check: true) == []
+  end
+
+  test "a rejected call records what `files` was, never its value", %{conn: conn} do
+    ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :mcp, :file_params]])
+
+    for {files, field} <- [{["file-SECRET"], "item:string"}, {nil, "files:null"}] do
+      body =
+        conn
+        |> recycle()
+        |> call_tool("probe_chat_files", %{"files" => files})
+        |> json_response(200)
+
+      assert body["result"]["isError"]
+      assert_received {[:engram, :mcp, :file_params], ^ref, _, %{fields: [^field]}}
+    end
   end
 
   test "the probe stores and fetches nothing, and records only shape and host",
