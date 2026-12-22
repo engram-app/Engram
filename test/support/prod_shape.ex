@@ -44,11 +44,13 @@ defmodule Engram.ProdShape do
     after
       Application.put_env(:engram, :contract_floors, floors)
 
-      Enum.each(opened, fn {n, _} ->
+      # `done?/2` cached these in this VM, which the suite goes on to use.
+      # Erased here, not with `reset_cache/0`: that also calls a process of
+      # the app, which has not started yet.
+      Enum.each(opened, fn {n, v} ->
         repo.query!("DELETE FROM data_migrations WHERE name = $1", [n])
+        :persistent_term.erase({DataMigrations, n, v})
       end)
-
-      DataMigrations.reset_cache()
     end
   end
 
