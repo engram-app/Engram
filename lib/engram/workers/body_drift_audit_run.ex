@@ -1,6 +1,7 @@
 defmodule Engram.Workers.BodyDriftAuditRun do
   @moduledoc """
-  Runs the read-only `Engram.Notes.BodyDriftAudit` over every live note once
+  Runs the read-only `Engram.Notes.BodyDriftAudit` over every live note,
+  then every trashed note with a stored body, once
   per flip of the flags-only `body_drift_audit` key (Engram#3035): prod has no
   rpc access, so a reviewed flags PR is the trigger. Default off.
 
@@ -46,7 +47,10 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   ending, and `body_audit_completed` 0 (or no series). It passed when it
   completed with `unexplained`, `tail_unexplained`, `canvas_blank_with_body`,
   the four `frontmatter_lost_*`, `errors` (unreadable) and
-  `null_state_with_content` 0 and `scanned` matching `live`. Each of those
+  `null_state_with_content` 0 and `scanned` matching `live`, and the same
+  gates with `trashed_` in front 0 with `trashed_scanned` not below
+  `trashed_total`. A result without the `trashed_*` counts is an older build's
+  and proves nothing about the trash (not enough to drop `content_ct`). Each of those
   gates logs its first notes as `body drift audit mismatch`, HMAC'd.
 
   Counts and HMAC'd ids only. The raw cursor stays in the state row.
@@ -72,6 +76,15 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   @hop_ms 20_000
   @gap_s 10
 
+  # `trashed_<name>`: the same count over the trashed notes.
+  @trashed Map.new(
+             ~w(scanned total unexplained tail_unexplained canvas_blank_with_body
+                frontmatter_lost_comment frontmatter_lost_repeated_key
+                frontmatter_lost_number_text frontmatter_lost_other_text
+                null_state_with_content errors)a,
+             &{:"trashed_#{&1}", &1}
+           )
+
   @doc "The measurements of `[:engram, :notes, :body_audit]`, each a gauge."
   # No @spec: dialyzer's :underspecs flags `[atom()]` against the literal list.
   def measurements,
@@ -79,7 +92,7 @@ defmodule Engram.Workers.BodyDriftAuditRun do
          not_projectable empty canvas_blank_with_body frontmatter_lost_comment
          frontmatter_lost_repeated_key frontmatter_lost_number_text
          frontmatter_lost_other_text null_state_with_content errors
-         completed started_at_unix)a
+         completed started_at_unix)a ++ Map.keys(@trashed)
 
   @impl Oban.Worker
   def timeout(_job), do: :timer.minutes(5)
@@ -110,13 +123,20 @@ defmodule Engram.Workers.BodyDriftAuditRun do
       # The counts it lacks as 0, only to withdraw it as any other row.
       :ok =
         row
-        |> Map.update!("snapshot", &Map.merge(BodyDriftAudit.new(), &1))
+        |> Map.update!("snapshot", &filled/1)
         |> reset(:older_build)
 
       nil
     else
       row
     end
+  end
+
+  defp filled(snapshot) do
+    Map.merge(BodyDriftAudit.new(), snapshot, fn
+      "trashed", zeros, stored -> Map.merge(zeros, stored)
+      _key, _zero, stored -> stored
+    end)
   end
 
   defp flag do
@@ -205,12 +225,15 @@ defmodule Engram.Workers.BodyDriftAuditRun do
       Map.new(measurements(), fn
         :completed -> {:completed, completed}
         :started_at_unix -> {:started_at_unix, row["started_at"]}
-        :errors -> {:errors, BodyDriftAudit.errors(snapshot)}
-        :tail -> {:tail, BodyDriftAudit.tail(snapshot)}
-        :tail_unexplained -> {:tail_unexplained, BodyDriftAudit.tail_unexplained(snapshot)}
-        key -> {key, Map.fetch!(snapshot, to_string(key))}
+        key when is_map_key(@trashed, key) -> {key, count(snapshot["trashed"], @trashed[key])}
+        key -> {key, count(snapshot, key)}
       end)
 
     :telemetry.execute(@event, counts, %{})
   end
+
+  defp count(snapshot, :errors), do: BodyDriftAudit.errors(snapshot)
+  defp count(snapshot, :tail), do: BodyDriftAudit.tail(snapshot)
+  defp count(snapshot, :tail_unexplained), do: BodyDriftAudit.tail_unexplained(snapshot)
+  defp count(snapshot, key), do: Map.fetch!(snapshot, to_string(key))
 end

@@ -5395,18 +5395,28 @@ defmodule Engram.Notes do
   """
   @spec fetch_note_with_tail_for_worker(String.t(), String.t()) ::
           {:ok, Note.t(), [map()]} | {:discard, String.t()}
-  def fetch_note_with_tail_for_worker(note_id, user_id) when is_binary(user_id) do
+  def fetch_note_with_tail_for_worker(note_id, user_id) do
+    with {:error, missing} <- fetch_note_with_tail(note_id, user_id),
+         do: discard(note_id, missing)
+  end
+
+  @doc """
+  `fetch_note_with_tail_for_worker/2`, with why there is no live note:
+  `:trashed`, or `:not_found` (hard-deleted, not committed yet, or another
+  tenant's).
+  """
+  @spec fetch_note_with_tail(String.t(), String.t()) ::
+          {:ok, Note.t(), [map()]} | {:error, :trashed | :not_found}
+  def fetch_note_with_tail(note_id, user_id) when is_binary(user_id) do
     query = from(n in Note, where: n.id == ^note_id)
 
     row =
       Repo.with_tenant!(user_id, fn -> query |> with_tail() |> Repo.one() |> tail_result() end)
 
     case row do
-      {note, tail} ->
-        with {:ok, note} <- classify_worker_note(note_id, note), do: {:ok, note, tail}
-
-      nil ->
-        {:discard, "note #{note_id} not found"}
+      {%Note{deleted_at: nil} = note, tail} -> {:ok, note, tail}
+      {%Note{}, _tail} -> {:error, :trashed}
+      nil -> {:error, :not_found}
     end
   end
 
@@ -5434,10 +5444,13 @@ defmodule Engram.Notes do
     classify_worker_note(note_id, note)
   end
 
-  defp classify_worker_note(note_id, nil), do: {:discard, "note #{note_id} not found"}
+  defp discard(note_id, :not_found), do: {:discard, "note #{note_id} not found"}
+  defp discard(note_id, :trashed), do: {:discard, "note #{note_id} is soft-deleted"}
+
+  defp classify_worker_note(note_id, nil), do: discard(note_id, :not_found)
 
   defp classify_worker_note(note_id, %Note{deleted_at: deleted_at}) when deleted_at != nil,
-    do: {:discard, "note #{note_id} is soft-deleted"}
+    do: discard(note_id, :trashed)
 
   defp classify_worker_note(_note_id, %Note{} = note), do: {:ok, note}
 

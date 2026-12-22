@@ -27,17 +27,18 @@ defmodule Engram.Notes.NoteScan do
   Runs `query` (selecting `{user_id, vault_id, note_id}`) on the maintenance
   pool and returns `{user, vault, note_id}`, each owner struct loaded once in
   two batched reads, never one per note. A user or vault gone mid-run is
-  `nil`: the caller reports it `:owner_missing` rather than raising.
+  `nil`: the caller reports it `:owner_missing` rather than raising. `opts`
+  are the page read's repo options.
   """
-  @spec owned(Ecto.Query.t()) :: [{User.t() | nil, Vault.t() | nil, Ecto.UUID.t()}]
-  def owned(query) do
+  @spec owned(Ecto.Query.t(), keyword()) :: [{User.t() | nil, Vault.t() | nil, Ecto.UUID.t()}]
+  def owned(query, opts \\ []) do
     repo = Repo.maintenance()
 
     # `cross_tenant/1` is a no-op on the maintenance pool and load-bearing on
     # the `Repo` fallback (RLS not enforced), as in `OrphanSweep`.
     {rows, users, vaults} =
       Repo.cross_tenant(fn ->
-        rows = repo.all(query)
+        rows = repo.all(query, opts)
 
         {rows, by_id(repo, User, Enum.map(rows, &elem(&1, 0))),
          by_id(repo, Vault, Enum.map(rows, &elem(&1, 1)))}

@@ -23,7 +23,7 @@ defmodule Engram.Notes.BodyShadow do
   while the B2 read switch (`Engram.Notes.BodyRead`) is on.
 
   The task re-reads the row and its `crdt_update_log` tail in one statement
-  (`Notes.fetch_note_with_tail_for_worker/2`), so `content_ct` and `crdt_ct`
+  (`Notes.fetch_note_with_tail/2`), so `content_ct` and `crdt_ct`
   come from the same snapshot (written together by `NoteBody.put!/2`) and a
   write racing the request cannot read as drift. As in the audit, a note
   with a tail compares its state-only text (the stored body lags the tail by
@@ -43,8 +43,10 @@ defmodule Engram.Notes.BodyShadow do
   (`:text`, `:canvas`, `:other`, `:unknown`) and `tail` (`:tail`,
   `:no_tail`), counted by `Engram.PromEx.Notes`. `class` is a `BodyDrift` class or `:tail_only`,
   `:empty`, `:null_state_with_content`, `:other` (not projectable),
-  `:unsafe` / `:undecodable` (state refused), `:decrypt`, `:gone` (deleted
-  since the read), `:error` (a raise) or `:busy` (dropped). An
+  `:unsafe` / `:undecodable` (state refused), `:decrypt`, `:trashed`
+  (soft-deleted: a catch-up page or a restore reads those; only the audit
+  compares them), `:not_found` (hard-deleted since the read, or read inside
+  the transaction that creates it), `:error` (a raise) or `:busy` (dropped). An
   `:unexplained` note logs one warning with its id as an HMAC digest only.
   Note text, titles and paths are never logged.
   """
@@ -121,9 +123,9 @@ defmodule Engram.Notes.BodyShadow do
   end
 
   defp check(user, note_id) do
-    case Notes.fetch_note_with_tail_for_worker(note_id, user.id) do
+    case Notes.fetch_note_with_tail(note_id, user.id) do
       {:ok, raw, tail} -> check_row(user, note_id, raw, tail)
-      _ -> {:gone, :unknown, false}
+      {:error, missing} -> {missing, :unknown, false}
     end
   end
 

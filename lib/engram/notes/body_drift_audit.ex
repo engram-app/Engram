@@ -2,7 +2,8 @@ defmodule Engram.Notes.BodyDriftAudit do
   @moduledoc """
   Read-only drift audit for "store the note body once" (SQL phase 2, B0
   gate; spec `docs/superpowers/specs/2026-12-12-sql-phase2-db-cleanup-perf-design.md`
-  section 3). For every live note it derives the text from the stored CRDT
+  section 3). For every live note, then every trashed note that still has a
+  stored body, it derives the text from the stored CRDT
   state (`Engram.Notes.CrdtText`, one native call) and compares it with the
   decrypted `content_ct`. Each mismatch is classified by
   `Engram.Notes.BodyDrift.classify/3` (the classifier the B1 read-path
@@ -50,12 +51,22 @@ defmodule Engram.Notes.BodyDriftAudit do
     * `errors`: reason => count (`:decrypt`, `:unsafe`, `:undecodable`,
       `:owner_missing`, `:no_path` when neither path nor name gives one, so
       its kind is unknown, `:error` for a raise).
+    * `gone`: notes hard-deleted, or stripped by the trash purge, between
+      their page and their read. No longer there to lose: not in `scanned`,
+      not an error.
+    * `trashed`: the same counts for soft-deleted notes with a `content_ct`,
+      walked after the live ones and never mixed into them. A restore reads
+      that body, so every gate must be 0 here too. `total` counts those
+      trashed before their walk began (`trashed_from`) and still there at its
+      end; `scanned` also holds later ones, so `scanned` below `total` is a
+      gap. A rename's old-path tombstone holds an empty body: `empty`.
     * `decode`: per size bucket, derive time p50/p99/max (log2 bins, so the
       percentiles are bin upper bounds) and the largest native peak;
       `decode_by_clients` the same by client-id count (bloated states).
 
   A note that fails a gate logs one `body drift audit mismatch` warning
-  (`note_hmac`, `reason`: the gate), the first #{20} per gate and run.
+  (`note_hmac`, `reason`: the gate, `trashed_` in front for a trashed note),
+  the first #{20} per gate and run.
 
   Paced and gated: `batch:` notes per page (default #{100}), then
   `pause_ms:` (default #{50}), and before each page
@@ -104,20 +115,31 @@ defmodule Engram.Notes.BodyDriftAudit do
   @client_buckets [{1, "1"}, {9, "2-9"}, {99, "10-99"}, {999, "100-999"}]
 
   @doc """
-  Scan every live note, or one user's (`user_id:`). `after_id:` starts past
-  an id and `limit:` caps the notes scanned, so `last_id` of one run resumes
-  the next. Options: `batch:`, `pause_ms:`, `hold_ms:` (wait while the
+  Scan every live note then every trashed one with a body, or one user's
+  (`user_id:`). `after_id:` starts past a live id, `trashed_after_id:` past a
+  trashed one with the live walk skipped, and `limit:` caps the notes scanned
+  over both, so `last_id` (or `trashed.last_id`) of one run resumes the next.
+  Options: `batch:`, `pause_ms:`, `hold_ms:` (wait while the
   database is under pressure), `progress_every:`.
   """
   # No @spec: dialyzer's :underspecs flags `{:ok, map()}` against the result map.
   def run(opts \\ []) do
-    with {:ok, {status, acc}} <- scan(opts, empty(), Keyword.get(opts, :after_id)) do
+    with {:ok, {status, acc}} <- scan(opts, start(opts)) do
       log_summary(snapshot(acc), if(status == :walked, do: :completed, else: :limited))
       {:ok, finish(acc)}
     end
   end
 
-  defp scan(opts, acc, after_id) do
+  defp start(opts) do
+    acc = %{empty() | last_id: opts[:after_id]}
+
+    case opts[:trashed_after_id] do
+      nil -> acc
+      id -> %{acc | trashed_from: now(), trashed: %{acc.trashed | last_id: id}}
+    end
+  end
+
+  defp scan(opts, acc) do
     with :ok <- NoteScan.guard() do
       # Every note is compared here; its reads are not shadow samples.
       :ok = BodyShadow.skip_in_this_process()
@@ -128,7 +150,7 @@ defmodule Engram.Notes.BodyDriftAudit do
         :telemetry.attach(handler, [:engram, :nif, :call, :stop], &__MODULE__.peak_handler/4, me)
 
       try do
-        {:ok, walk(opts, acc, after_id, Keyword.get(opts, :limit))}
+        {:ok, walk_live(opts, acc, Keyword.get(opts, :limit))}
       after
         _ = :telemetry.detach(handler)
       end
@@ -144,8 +166,8 @@ defmodule Engram.Notes.BodyDriftAudit do
   @doc """
   One hop of a resumable run: scans on from `snapshot` (first `new/0`) and
   returns the new cumulative snapshot, a small JSON map of counts plus the raw
-  `last_id` cursor (to store, never to log). `:walked` means every live note
-  was scanned; `:stopped` that a hook ended the hop first.
+  `last_id` cursors (to store, never to log). `:walked` means every live and
+  trashed note was scanned; `:stopped` that a hook ended the hop first.
 
   Hooks, both 0-arity: `continue?:` is asked before each page, both after
   each NOTE (100 large notes can outlast a hop, a deploy's grace and the job
@@ -157,10 +179,10 @@ defmodule Engram.Notes.BodyDriftAudit do
   def advance(snapshot, opts \\ []) do
     acc = restore(snapshot)
 
-    with {:ok, {status, acc}} <- scan(opts, acc, acc.last_id), do: {status, snapshot(acc)}
+    with {:ok, {status, acc}} <- scan(opts, acc), do: {status, snapshot(acc)}
   end
 
-  @doc "The summary line of a run that scanned every live note."
+  @doc "The summary line of a run that scanned every note."
   @spec log_completed(map(), keyword()) :: :ok
   def log_completed(snapshot, extra \\ []), do: log_summary(snapshot, :completed, extra)
 
@@ -174,8 +196,20 @@ defmodule Engram.Notes.BodyDriftAudit do
   def peak_handler(_event, _measurements, _meta, _pid), do: :ok
 
   defp empty do
+    Map.merge(empty_tally(:live), %{
+      live: 0,
+      # When the live walk ended and the trashed one began; nil before.
+      trashed_from: nil,
+      trashed: Map.put(empty_tally(:trashed), :total, 0)
+    })
+  end
+
+  # What one walk counts. `scope` names whose notes they are.
+  defp empty_tally(scope) do
     %{
+      scope: scope,
       scanned: 0,
+      gone: 0,
       kinds: %{},
       compared: 0,
       matched: 0,
@@ -189,7 +223,6 @@ defmodule Engram.Notes.BodyDriftAudit do
       null_state_with_content: 0,
       not_projectable: 0,
       empty: 0,
-      live: 0,
       canvas_blank_with_body: 0,
       frontmatter_lost_comment: 0,
       frontmatter_lost_repeated_key: 0,
@@ -201,6 +234,37 @@ defmodule Engram.Notes.BodyDriftAudit do
       last_id: nil
     }
   end
+
+  # The live notes, then the trashed ones, under one limit and the same hooks.
+  # The end of the live walk is in the accumulator (`trashed_from`), so a
+  # resumed run goes on in the walk it stopped in.
+  defp walk_live(opts, %{trashed_from: nil} = acc, limit) do
+    case walk(opts, acc, acc.last_id, limit) do
+      {:walked, walked} ->
+        left = limit && max(limit - (seen(walked) - seen(acc)), 0)
+        live = count(live_notes(opts))
+        walk_trashed(opts, %{walked | live: live, trashed_from: now()}, left)
+
+      stopped ->
+        stopped
+    end
+  end
+
+  defp walk_live(opts, acc, limit), do: walk_trashed(opts, acc, limit)
+
+  defp walk_trashed(opts, acc, limit) do
+    case walk(opts, acc.trashed, acc.trashed.last_id, limit) do
+      {:walked, trashed} ->
+        before = where(trashed_notes(opts), [n], n.deleted_at <= ^acc.trashed_from)
+        {:walked, %{acc | trashed: %{trashed | total: count(before)}}}
+
+      {:stopped, trashed} ->
+        {:stopped, %{acc | trashed: trashed}}
+    end
+  end
+
+  defp seen(acc), do: acc.scanned + acc.gone
+  defp now, do: DateTime.utc_now()
 
   # `{:walked, acc}` past the last note, `{:stopped, acc}` when the limit or
   # a hook of `advance/2` ended the walk first.
@@ -216,9 +280,9 @@ defmodule Engram.Notes.BodyDriftAudit do
     batch = NoteScan.positive(opts, :batch, @batch)
     batch = if limit, do: min(batch, limit), else: batch
 
-    case page(opts, after_id, batch) do
+    case page(notes(acc.scope, opts), after_id, batch) do
       [] ->
-        {:walked, %{acc | live: count_live(opts)}}
+        {:walked, acc}
 
       rows ->
         case tally_page(rows, acc, opts) do
@@ -267,24 +331,39 @@ defmodule Engram.Notes.BodyDriftAudit do
     end
   end
 
-  defp live_notes(opts) do
-    query = from(n in Note, where: n.kind == "note" and is_nil(n.deleted_at))
+  defp notes(:live, opts), do: live_notes(opts)
+  defp notes(:trashed, opts), do: trashed_notes(opts)
+
+  defp live_notes(opts), do: where(all_notes(opts), [n], is_nil(n.deleted_at))
+
+  # Whatever put it in the trash (not `HardDelete.user_trashed/0`, which
+  # leaves out a note with no content hash): the stored body is what counts.
+  defp trashed_notes(opts) do
+    opts
+    |> all_notes()
+    |> where([n], not is_nil(n.deleted_at))
+    |> NoteBody.join()
+    |> where([note_body: b], not is_nil(b.content_ct))
+  end
+
+  defp all_notes(opts) do
+    query = from(n in Note, where: n.kind == "note")
     if id = opts[:user_id], do: where(query, [n], n.user_id == ^id), else: query
   end
 
-  # One O(live notes) count per finished walk, never per page.
-  defp count_live(opts) do
+  # One O(notes) count per finished walk, never per page.
+  defp count(query) do
     Repo.cross_tenant(fn ->
-      Repo.maintenance().aggregate(live_notes(opts), :count, timeout: @count_timeout_ms)
+      Repo.maintenance().aggregate(query, :count, timeout: @count_timeout_ms)
     end)
   end
 
   # One keyset page of `{user, vault, note_id, has_tail}` off the maintenance
   # pool (RLS would hide other tenants): owners (`NoteScan.owned/1`) and tail
   # presence in batched reads, never one per note.
-  defp page(opts, after_id, batch) do
+  defp page(notes, after_id, batch) do
     query =
-      from(n in live_notes(opts),
+      from(n in notes,
         order_by: n.id,
         limit: ^batch,
         select: {n.user_id, n.vault_id, n.id}
@@ -292,7 +371,8 @@ defmodule Engram.Notes.BodyDriftAudit do
 
     query = if after_id, do: where(query, [n], n.id > ^after_id), else: query
 
-    rows = NoteScan.owned(query)
+    # A page of trashed notes reads past the live ones between them.
+    rows = NoteScan.owned(query, timeout: @count_timeout_ms)
     ids = Enum.map(rows, &elem(&1, 2))
 
     tails =
@@ -310,19 +390,41 @@ defmodule Engram.Notes.BodyDriftAudit do
     # A raise is counted as `:error` for this note and the run goes on.
     acc =
       case NoteScan.safe(fn -> check(user, vault, note_id, tail?) end) do
-        {:ok, outcome} -> record(acc, outcome, note_id)
-        {:error, reason} -> unreadable(acc, reason, note_id)
+        {:ok, outcome} ->
+          acc |> record(outcome, note_id) |> scanned(opts)
+
+        {:error, reason} ->
+          if gone?(note_id),
+            do: bump(acc, :gone),
+            else: acc |> unreadable(reason, note_id) |> scanned(opts)
       end
 
-    acc = %{acc | scanned: acc.scanned + 1, last_id: note_id}
+    %{acc | last_id: note_id}
+  end
+
+  defp scanned(acc, opts) do
+    acc = bump(acc, :scanned)
     every = NoteScan.positive(opts, :progress_every, @progress_every)
     if rem(acc.scanned, every) == 0, do: progress(acc)
     acc
   end
 
+  # Whether a note that did not read was hard-deleted, or stripped in the
+  # trash, since its page. Asked on the maintenance pool, so a row that is
+  # only hidden from its tenant's read stays an error.
+  defp gone?(note_id) do
+    left =
+      from(n in Note, where: n.id == ^note_id)
+      |> NoteBody.join()
+      |> where([n, note_body: b], is_nil(n.deleted_at) or not is_nil(b.content_ct))
+
+    NoteScan.safe(fn -> Repo.cross_tenant(fn -> Repo.maintenance().exists?(left) end) end) ==
+      false
+  end
+
   defp unreadable(acc, reason, note_id) do
     seen = acc.errors |> Map.values() |> Enum.sum()
-    :ok = warn_gate(seen, :unreadable, note_id, reason_label: reason)
+    :ok = warn_gate(seen, gate_name(acc, :unreadable), note_id, reason_label: reason)
     %{acc | errors: Map.update(acc.errors, reason, 1, &(&1 + 1))}
   end
 
@@ -337,7 +439,7 @@ defmodule Engram.Notes.BodyDriftAudit do
         |> Repo.one()
       end)
 
-    with %Note{} <- note,
+    with %Note{} <- unless_stripped(note),
          {:ok, plain} <- decrypt(Crypto.decrypt_note_fields_stored(note, user)),
          {:ok, state} <- decrypt(Crypto.decrypt_crdt_state(note, user)) do
       user |> Location.with_keyless_path(plain) |> compare_note(state, tail?, note_id)
@@ -346,6 +448,10 @@ defmodule Engram.Notes.BodyDriftAudit do
       {:error, _} = err -> err
     end
   end
+
+  # The trash purge emptied it since its page: reading "" is not a compare.
+  defp unless_stripped(%Note{deleted_at: %DateTime{}, content_ciphertext: nil}), do: nil
+  defp unless_stripped(note), do: note
 
   # No path, no kind: a markdown note would pass as "not projectable".
   defp compare_note(%Note{path: nil}, _state, _tail?, _note_id), do: {:error, :no_path}
@@ -417,7 +523,7 @@ defmodule Engram.Notes.BodyDriftAudit do
   defp stored_only(acc, _class, _o, _note_id), do: acc
 
   defp gate(acc, gate, o, note_id) do
-    :ok = warn_mismatch(Map.fetch!(acc, gate), gate, o, note_id)
+    :ok = warn_mismatch(Map.fetch!(acc, gate), gate_name(acc, gate), o, note_id)
     bump(acc, gate)
   end
 
@@ -428,7 +534,9 @@ defmodule Engram.Notes.BodyDriftAudit do
           bump(acc.tail, :matched)
 
         :unexplained ->
-          :ok = warn_mismatch(acc.tail.unexplained, :tail_unexplained, o, note_id)
+          :ok =
+            warn_mismatch(acc.tail.unexplained, gate_name(acc, :tail_unexplained), o, note_id)
+
           acc.tail |> bump(:mismatched) |> bump(:unexplained)
 
         _explained ->
@@ -455,7 +563,7 @@ defmodule Engram.Notes.BodyDriftAudit do
   defp bump(map, key), do: Map.update!(map, key, &(&1 + 1))
 
   defp unexplained(acc, o, note_id) do
-    :ok = warn_mismatch(acc.unexplained, :unexplained, o, note_id)
+    :ok = warn_mismatch(acc.unexplained, gate_name(acc, :unexplained), o, note_id)
 
     %{
       acc
@@ -468,6 +576,9 @@ defmodule Engram.Notes.BodyDriftAudit do
           )
     }
   end
+
+  defp gate_name(%{scope: :live}, gate), do: gate
+  defp gate_name(%{scope: :trashed}, gate), do: "trashed_#{gate}"
 
   defp warn_mismatch(seen, gate, o, note_id),
     do: warn_gate(seen, gate, note_id, kind: o.kind, size_bucket: o.bucket)
@@ -543,7 +654,9 @@ defmodule Engram.Notes.BodyDriftAudit do
     end
   end
 
-  defp finish(acc) do
+  defp finish(acc), do: %{finish_tally(acc) | trashed: finish_tally(acc.trashed)}
+
+  defp finish_tally(acc) do
     %{
       acc
       | kinds: Map.new(acc.kinds, fn {k, {n, b}} -> {k, %{notes: n, bytes: b}} end),
@@ -564,13 +677,23 @@ defmodule Engram.Notes.BodyDriftAudit do
   # The resumable part of the accumulator: every count the summary line and
   # the metrics report. Timings, kinds and the hashed id list are `run/1`'s
   # alone (an unexplained id is logged when it is found).
-  @counters ~w(scanned compared matched mismatched unexplained tail_only null_state_with_content
-               not_projectable empty live canvas_blank_with_body
+  @counters ~w(scanned gone compared matched mismatched unexplained tail_only null_state_with_content
+               not_projectable empty canvas_blank_with_body
                frontmatter_lost_comment frontmatter_lost_repeated_key
                frontmatter_lost_number_text frontmatter_lost_other_text)a
   @tail ~w(matched mismatched unexplained)a
 
   defp snapshot(acc) do
+    acc
+    |> snapshot_tally()
+    |> Map.merge(%{
+      "live" => acc.live,
+      "trashed_from" => acc.trashed_from && DateTime.to_iso8601(acc.trashed_from),
+      "trashed" => Map.put(snapshot_tally(acc.trashed), "total", acc.trashed.total)
+    })
+  end
+
+  defp snapshot_tally(acc) do
     acc
     |> Map.take(@counters)
     |> Map.new(fn {key, n} -> {to_string(key), n} end)
@@ -583,14 +706,40 @@ defmodule Engram.Notes.BodyDriftAudit do
   end
 
   @doc """
-  Whether `snapshot` has every count this build reports. One an older build
-  stored lacks the newer gates, so it can neither pass nor be resumed.
+  Whether `snapshot` has every count this build reports, the trashed notes'
+  included. One an older build stored lacks the newer gates, so it can neither
+  pass nor be resumed.
   """
   @spec complete?(map()) :: boolean()
-  def complete?(snapshot), do: Enum.all?(@counters, &is_map_key(snapshot, to_string(&1)))
+  def complete?(snapshot) do
+    keys = Enum.map(@counters, &to_string/1)
+    trashed = snapshot["trashed"] || %{}
+
+    Enum.all?(["live" | keys], &is_map_key(snapshot, &1)) and
+      Enum.all?(["total" | keys], &is_map_key(trashed, &1))
+  end
 
   defp restore(snapshot) do
+    trashed = snapshot["trashed"]
+
     empty()
+    |> restore_tally(snapshot)
+    |> Map.merge(%{
+      live: snapshot["live"],
+      trashed_from: restore_time(snapshot["trashed_from"]),
+      trashed: %{restore_tally(empty().trashed, trashed) | total: trashed["total"]}
+    })
+  end
+
+  defp restore_time(nil), do: nil
+
+  defp restore_time(iso) do
+    {:ok, at, 0} = DateTime.from_iso8601(iso)
+    at
+  end
+
+  defp restore_tally(acc, snapshot) do
+    acc
     |> Map.merge(Map.new(@counters, &{&1, Map.fetch!(snapshot, to_string(&1))}))
     |> Map.merge(%{
       tail: Map.new(@tail, &{&1, Map.fetch!(snapshot["tail"], to_string(&1))}),
@@ -610,9 +759,13 @@ defmodule Engram.Notes.BodyDriftAudit do
   defp progress(acc) do
     Logger.info(
       "body drift audit progress",
-      DataMigration.progress_metadata(counts(snapshot(acc)))
+      DataMigration.progress_metadata(progress_counts(acc))
     )
   end
+
+  # The walk in hand: the other one's counts stand still.
+  defp progress_counts(%{scope: :live} = acc), do: tally_counts(snapshot_tally(acc))
+  defp progress_counts(%{scope: :trashed} = acc), do: trashed_counts(snapshot_tally(acc))
 
   defp log_summary(snapshot, result, extra \\ []) do
     Logger.info(
@@ -621,12 +774,32 @@ defmodule Engram.Notes.BodyDriftAudit do
     )
   end
 
-  @doc "A snapshot's counts as log metadata: numbers, class names and an HMAC'd cursor."
+  @doc """
+  A snapshot's counts as log metadata: numbers, class names and HMAC'd
+  cursors. The trashed notes' are the same names with `trashed_` in front.
+  """
   @spec counts(map()) :: keyword()
-  def counts(snapshot) do
+  def counts(%{"trashed" => trashed} = snapshot) do
+    [live: snapshot["live"]] ++
+      tally_counts(snapshot) ++ [trashed_total: trashed["total"]] ++ trashed_counts(trashed)
+  end
+
+  @trashed_keys Map.new(
+                  ~w(scanned gone compared matched mismatched unexplained tail_matched
+                     tail_mismatched tail_unexplained tail_only not_projectable empty null_state
+                     canvas_blank_with_body frontmatter_lost_comment
+                     frontmatter_lost_repeated_key frontmatter_lost_number_text
+                     frontmatter_lost_other_text unreadable classes error_reasons last_id_hmac)a,
+                  &{&1, :"trashed_#{&1}"}
+                )
+
+  defp trashed_counts(tally),
+    do: Enum.map(tally_counts(tally), fn {key, n} -> {Map.fetch!(@trashed_keys, key), n} end)
+
+  defp tally_counts(snapshot) do
     [
-      live: snapshot["live"],
       scanned: snapshot["scanned"],
+      gone: snapshot["gone"],
       compared: snapshot["compared"],
       matched: snapshot["matched"],
       mismatched: snapshot["mismatched"],

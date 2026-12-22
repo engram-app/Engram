@@ -176,6 +176,39 @@ defmodule Engram.Workers.BodyDriftAuditRunTest do
                r.null_state_with_content + r.errors
   end
 
+  test "trashed notes resume over hops and reach the done line and the metrics apart",
+       %{user: user, vault: vault, ids: [only, _, _]} do
+    for i <- 1..2, do: :ok = Notes.delete_note(user, vault, "Secret/#{i}.md")
+
+    trashed =
+      Repo.all(from(n in Engram.Notes.Note, where: not is_nil(n.deleted_at), select: n.id),
+        skip_tenant_check: true
+      )
+
+    assert only in trashed
+    Engram.Fixtures.write_note_body!(only, crdt_state_ciphertext: nil, crdt_state_nonce: nil)
+
+    flag(true)
+    # The live note, then one trashed note: the second hop stops in the trash.
+    assert {:snooze, _} = Run.run(@one_page)
+    assert {:snooze, _} = Run.run(@one_page)
+    assert_received {:audit, %{completed: 0, scanned: 1, trashed_scanned: 0}}
+    assert_received {:audit, %{completed: 0, scanned: 1, trashed_scanned: 1, trashed_total: 0}}
+    log = capture_log(fn -> assert :ok = Run.run() end)
+
+    assert log =~ "trashed_scanned=2"
+    assert log =~ "trashed_total=2"
+    assert_received {:audit, %{completed: 1} = r}
+    assert %{live: 1, scanned: 1, null_state_with_content: 0, errors: 0} = r
+
+    assert %{
+             trashed_total: 2,
+             trashed_scanned: 2,
+             trashed_null_state_with_content: 1,
+             trashed_errors: 0
+           } = r
+  end
+
   # `BodyRead` reads the state alone, tail or not, so both of these would
   # change or lose text once `content_ct` goes: neither may read as a pass.
   test "drift under a tail and a board only in the stored body reach the metrics",
@@ -271,9 +304,10 @@ defmodule Engram.Workers.BodyDriftAuditRunTest do
     flag(true)
     capture_log(fn -> assert :ok = Run.run() end)
     row = Cursor.get(@cursor)
-    old = Map.update!(row, "snapshot", &Map.delete(&1, "frontmatter_lost_comment"))
 
-    for {state, line} <- [{"done", "re-armed"}, {"running", "result=older_build"}] do
+    for lacks <- ["frontmatter_lost_comment", "trashed"],
+        {state, line} <- [{"done", "re-armed"}, {"running", "result=older_build"}] do
+      old = Map.update!(row, "snapshot", &Map.delete(&1, lacks))
       :ok = Cursor.put(@cursor, %{old | "state" => state})
       log = capture_log(fn -> assert :ok = Run.run() end)
 
@@ -281,7 +315,7 @@ defmodule Engram.Workers.BodyDriftAuditRunTest do
       assert log =~ "body drift audit started"
       assert %{"state" => "done", "run_id" => id, "snapshot" => snapshot} = Cursor.get(@cursor)
       assert id != row["run_id"]
-      assert %{"scanned" => 3, "frontmatter_lost_comment" => 0} = snapshot
+      assert %{"scanned" => 3, "frontmatter_lost_comment" => 0, "trashed" => %{}} = snapshot
     end
   end
 

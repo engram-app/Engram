@@ -7,7 +7,7 @@ defmodule Engram.Notes.BodyDriftAuditTest do
   alias Engram.Crypto.HMAC
   alias Engram.Notes
   alias Engram.Notes.{BodyDriftAudit, CanvasCodec, CrdtBridge, CrdtCheckpoint}
-  alias Engram.Notes.{CrdtRegistry, CrdtUpdateLog}
+  alias Engram.Notes.{CrdtRegistry, CrdtUpdateLog, HardDelete, Note}
 
   setup do
     user = insert(:user)
@@ -217,6 +217,163 @@ defmodule Engram.Notes.BodyDriftAuditTest do
         },
         skip_tenant_check: true
       )
+    end
+  end
+
+  # A restore reads the stored body, so the trash is gated like a live note.
+  describe "trashed notes" do
+    test "are walked after the live ones and counted apart", %{user: user, vault: vault} do
+      note(user, vault, "T/Live.md", "live\n")
+      note(user, vault, "T/Dead.md", "dead\n")
+      trash!(user, vault, "T/Dead.md")
+
+      assert {:ok, result} = BodyDriftAudit.run(user_id: user.id, pause_ms: 0)
+      assert %{live: 1, scanned: 1, matched: 1, kinds: %{text: %{notes: 1}}} = result
+      assert %{total: 1, scanned: 1, matched: 1, unexplained: 0} = result.trashed
+    end
+
+    test "with text only in the stored body fail a gate, and no live one",
+         %{user: user, vault: vault} do
+      n = note(user, vault, "T/Only.md", "SECRET only copy\n")
+      trash!(user, vault, "T/Only.md")
+      Engram.Fixtures.write_note_body!(n.id, crdt_state_ciphertext: nil, crdt_state_nonce: nil)
+
+      log =
+        capture_log(fn ->
+          assert {:ok, result} = BodyDriftAudit.run(user_id: user.id, pause_ms: 0)
+          assert %{live: 0, scanned: 0, null_state_with_content: 0} = result
+          assert %{total: 1, scanned: 1, null_state_with_content: 1} = result.trashed
+        end)
+
+      assert log =~ "reason=trashed_null_state_with_content"
+      assert log =~ HMAC.hash_id(n.id)
+      refute log =~ n.id
+      refute log =~ "SECRET"
+    end
+
+    test "that drifted are unexplained, in the trashed counts only",
+         %{user: user, vault: vault} do
+      n = note(user, vault, "T/Drift.md", "the real body\n")
+      trash!(user, vault, "T/Drift.md")
+      drift!(user, n.id, "another body\n")
+
+      assert {:ok, %{unexplained: 0, trashed: %{unexplained: 1}}} =
+               BodyDriftAudit.run(user_id: user.id, pause_ms: 0)
+    end
+
+    test "already stripped have nothing to lose and are not walked",
+         %{user: user, vault: vault} do
+      n = note(user, vault, "T/Purged.md", "purged\n")
+      trash!(user, vault, "T/Purged.md")
+      strip!(user, n.id)
+
+      assert {:ok, %{trashed: %{total: 0, scanned: 0, gone: 0}}} =
+               BodyDriftAudit.run(user_id: user.id, pause_ms: 0)
+    end
+
+    test "stripped or deleted for good between the page and the read are gone, not errors",
+         %{user: user, vault: vault} do
+      ids =
+        for i <- 1..3 do
+          n = note(user, vault, "T/#{i}.md", "n#{i}\n")
+          trash!(user, vault, "T/#{i}.md")
+          n.id
+        end
+
+      # All three are on the page; the first one's compare removes the others.
+      [_first, stripped, deleted] = Enum.sort(ids)
+
+      once_on_derive(fn ->
+        strip!(user, stripped)
+        delete_row!(deleted)
+      end)
+
+      assert {:ok, %{trashed: trashed}} = BodyDriftAudit.run(user_id: user.id, pause_ms: 0)
+      assert %{scanned: 1, matched: 1, gone: 2, total: 1, errors: errors} = trashed
+      assert errors == %{}
+    end
+
+    test "a live note deleted for good mid-run is gone too", %{user: user, vault: vault} do
+      ids = for i <- 1..2, do: note(user, vault, "L/#{i}.md", "n#{i}\n").id
+      [_first, deleted] = Enum.sort(ids)
+      once_on_derive(fn -> delete_row!(deleted) end)
+
+      assert {:ok, %{scanned: 1, live: 1, gone: 1, errors: errors}} =
+               BodyDriftAudit.run(user_id: user.id, pause_ms: 0)
+
+      assert errors == %{}
+    end
+
+    test "trashed after their walk began are not in the total", %{user: user, vault: vault} do
+      note(user, vault, "T/Early.md", "early\n")
+      note(user, vault, "T/Late.md", "late\n")
+      trash!(user, vault, "T/Early.md")
+
+      # The live note derives first, the trashed one second.
+      calls = :counters.new(1, [])
+
+      on_derive(fn ->
+        :counters.add(calls, 1, 1)
+        if :counters.get(calls, 1) == 2, do: trash!(user, vault, "T/Late.md")
+      end)
+
+      assert {:ok, %{live: 1, scanned: 1, trashed: %{total: 1, scanned: seen}}} =
+               BodyDriftAudit.run(user_id: user.id, pause_ms: 0)
+
+      assert seen >= 1
+    end
+
+    test "limit runs on into the trash, and trashed_after_id resumes there",
+         %{user: user, vault: vault} do
+      note(user, vault, "R/Live.md", "live\n")
+
+      ids =
+        for i <- 1..2 do
+          n = note(user, vault, "R/#{i}.md", "n#{i}\n")
+          trash!(user, vault, "R/#{i}.md")
+          n.id
+        end
+
+      [a, b] = Enum.sort(ids)
+
+      assert {:ok, %{scanned: 1, live: 1, trashed: %{scanned: 1, last_id: ^a, total: 0}}} =
+               BodyDriftAudit.run(user_id: user.id, limit: 2, pause_ms: 0)
+
+      assert {:ok, %{scanned: 0, trashed: %{scanned: 1, last_id: ^b}}} =
+               BodyDriftAudit.run(user_id: user.id, trashed_after_id: a, pause_ms: 0)
+    end
+
+    defp trash!(user, vault, path), do: :ok = Notes.delete_note(user, vault, path)
+
+    defp strip!(user, id),
+      do: Repo.with_tenant!(user.id, fn -> HardDelete.strip_rows!(user.id, [id]) end)
+
+    defp delete_row!(id) do
+      {1, _} = Repo.delete_all(from(n in Note, where: n.id == ^id), skip_tenant_check: true)
+    end
+
+    defp once_on_derive(fun) do
+      calls = :counters.new(1, [])
+
+      on_derive(fn ->
+        :counters.add(calls, 1, 1)
+        if :counters.get(calls, 1) == 1, do: fun.()
+      end)
+    end
+
+    # Runs `fun` in the scanning process on every derived note.
+    defp on_derive(fun) do
+      handler = {__MODULE__, make_ref()}
+
+      :ok =
+        :telemetry.attach(
+          handler,
+          [:engram, :nif, :call, :stop],
+          fn _event, _measurements, meta, _config -> if meta.nif == :crdt_text, do: fun.() end,
+          nil
+        )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
     end
   end
 

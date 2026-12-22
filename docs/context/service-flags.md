@@ -28,7 +28,8 @@ canvas heal: the `CanvasShape` DataMigration sweep and the bind-time heal in
 on only by a reviewed flags PR, after a staging proof.
 
 `body_drift_audit` (boolean, default OFF, flags-only) runs the read-only
-`Engram.Notes.BodyDriftAudit` over every live note once per flip
+`Engram.Notes.BodyDriftAudit` over every live note, then every trashed note that still has a stored body,
+once per flip
 (`Engram.Workers.BodyDriftAuditRun`, a worker-node job; starts at the next
 :37, except 10:37 UTC, which is the daily reindex's). A deploy or restart
 resumes it; `false` or absent stops it after the note in hand, forgets its
@@ -51,7 +52,9 @@ flip PR.
   `canvas_blank_with_body` (the board is only in the stored body),
   `frontmatter_lost_comment`, `frontmatter_lost_repeated_key`,
   `frontmatter_lost_number_text`, `frontmatter_lost_other_text` (below), `errors`
-  and `null_state_with_content` 0; `scanned` equal to `live` but for the notes
+  and `null_state_with_content` 0; the same gates over the trashed notes
+  (`trashed_unexplained`, `trashed_null_state_with_content`, ...) 0, with
+  `trashed_scanned` not below `trashed_total`; `scanned` equal to `live` but for the notes
   created or trashed during the run, and neither 0. (`unreadable` and
   `null_state` in the log line; `error_reasons` says why, `classes` counts the
   explained mismatches.) Up to 20 notes per failing gate log
@@ -66,8 +69,13 @@ flip PR.
   spacing, list style and the spelling of null, true and false are
   `frontmatter_format_only`, no gate. Dates and times are text to our parser,
   so theirs never changes.
-- A `done` line without the `frontmatter_lost_*` counts is NOT a pass: an older
-  build wrote it.
+- A `done` line without the `frontmatter_lost_*` or the `trashed_*` counts is
+  NOT a pass: an older build wrote it. Without `trashed_scanned` and
+  `trashed_total` the trash was never read, and a restored note's only text can
+  be in `content_ct`: not enough to stop writing or drop it (Engram#3039).
+- `trashed_total` is the notes trashed before the trashed walk began and still
+  there at its end; `trashed_scanned` also holds later ones. `gone` and
+  `trashed_gone` are notes deleted for good while the run was on them: no gate.
 - Deploying a build with newer gates while the flag is on drops the older
   build's row (`re-armed`, or `stopped` with `result=older_build`) and starts
   the audit again with no new flip. During a rolling deploy that can repeat
@@ -75,8 +83,7 @@ flip PR.
 - Not compared, so not proven by a pass: `scanned` minus `compared` is
   `tail` (edits not yet checkpointed; only their last checkpoint is
   compared) + `tail_only` (no state and no stored body) + `not_projectable` + `empty` +
-  `null_state_with_content` + `errors`. Trashed notes are not
-  scanned at all.
+  `null_state_with_content` + `errors`; the same for `trashed_*`.
 
 `keyword_read` (`"sparse"` or `"tantivy"`, default env `KEYWORD_READ`, then
 sparse; DB row fallback on self-host) is the store keyword searches read
