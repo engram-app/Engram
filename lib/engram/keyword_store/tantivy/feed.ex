@@ -16,6 +16,25 @@ defmodule Engram.KeywordStore.Tantivy.Feed do
   Every note-scoped transaction writes `delete_note_except(keep)` FIRST, keep
   being the note's full point set (roadmap P2 task 4a); a pass applied out of
   xid order is resolved against the newer pass's set.
+
+  ## A generation written beside the first one cannot fail the write
+
+  The first of `Gens.write_gens/0` (gen 1 until it is dropped) commits or
+  fails with the caller's transaction. A generation beside it goes in under a
+  savepoint with a statement timeout and bounded inserts (Engram#3115). When
+  Postgres refuses it, the transaction goes on with NO row of that generation
+  (`drop_gen/3`), counted (`[:engram, :keyword_feed, :gen_lost]`) and logged.
+
+  All or nothing per transaction is what keeps the loss from being silent:
+  kwsearch takes a held generation out of service when a feed transaction
+  wrote another one but not it (`feed::Index::check_writes`), and the
+  reconcile reloads it in full under a new epoch. One surviving row would
+  hide the loss. The cost: one lost op reloads the whole generation, and
+  while it is the read one, searches fall back until that load ends.
+
+  Tombstones (`delete_vault/2`, `delete_user/1`) stay all or nothing across
+  generations: the reload walks live users only, so it could not remove a
+  purged user's docs. They run in purge jobs, which retry.
   """
 
   import Ecto.Query
@@ -24,7 +43,19 @@ defmodule Engram.KeywordStore.Tantivy.Feed do
   alias Engram.KeywordStore.Tantivy.DeletionRow
   alias Engram.KeywordStore.Tantivy.FeedRow
   alias Engram.KeywordStore.Tantivy.Gens
+  alias Engram.Logger.Metadata
   alias Engram.Repo
+
+  require Logger
+
+  # One insert: at most this many rows and, beside the first generation,
+  # about this many bytes of terms and keep sets (a bigger row goes alone).
+  @insert_rows 1_000
+  @beside_bytes 8_000_000
+  # `statement_timeout` of each insert beside the first generation. Under
+  # DBConnection's 15 s client timeout, which would drop the connection and
+  # the caller's transaction with it.
+  @beside_ms 5_000
 
   # kwfeed op codes.
   @upsert 1
@@ -111,13 +142,11 @@ defmodule Engram.KeywordStore.Tantivy.Feed do
   @spec delete_vault(String.t(), String.t()) :: :ok
   def delete_vault(user_id, vault_id) do
     in_tenant(user_id, fn ->
-      insert_feed([
-        %{
-          user_id: uuid(user_id),
-          vault_id: uuid(vault_id),
-          op: @delete_vault
-        }
-      ])
+      insert_tombstone(%{
+        user_id: uuid(user_id),
+        vault_id: uuid(vault_id),
+        op: @delete_vault
+      })
 
       log_deletion(user_id, @delete_vault, vault_id, nil)
     end)
@@ -139,7 +168,7 @@ defmodule Engram.KeywordStore.Tantivy.Feed do
       if logged? do
         :ok
       else
-        insert_feed([%{user_id: uuid(user_id), op: @delete_user}])
+        insert_tombstone(%{user_id: uuid(user_id), op: @delete_user})
         log_deletion(user_id, @delete_user, nil, nil)
       end
     end)
@@ -182,20 +211,133 @@ defmodule Engram.KeywordStore.Tantivy.Feed do
   # write the served one gets, at the same stamps, so nothing written during
   # its load is missing once reads switch to it. An upsert's `terms` is one
   # binary for every generation, or a map of generation to that format's
-  # terms.
+  # terms. Only the first generation can fail the caller (moduledoc).
   defp insert_feed(rows) do
+    [first | beside] = Gens.write_gens()
+    insert_gen(rows, first)
+    Enum.each(beside, &insert_beside(rows, &1))
+  end
+
+  # A purge's row: every generation gets it or the purge fails (moduledoc).
+  defp insert_tombstone(row), do: Enum.each(Gens.write_gens(), &insert_gen([row], &1))
+
+  defp insert_gen(rows, gen) do
+    rows |> gen_rows(gen) |> Enum.chunk_every(@insert_rows) |> insert_batches()
+  end
+
+  defp insert_batches(batches), do: Enum.each(batches, &Repo.insert_all(FeedRow, &1))
+
+  # Only what Postgres refused is rescued. A bug here still raises, and so
+  # does a lost connection, which took the whole transaction with it.
+  defp insert_beside(rows, gen) do
+    if dropped?(gen) do
+      :ok
+    else
+      Repo.savepoint(fn ->
+        with_statement_timeout(fn ->
+          rows |> gen_rows(gen) |> bounded_batches() |> insert_batches()
+        end)
+      end)
+    end
+  rescue
+    e in Postgrex.Error -> drop_gen(hd(rows), gen, e)
+  end
+
+  # The generation gets no row from this transaction: the rows an earlier op
+  # of it wrote go, and later ops skip it (`dropped?/1`).
+  defp drop_gen(row, gen, error) do
+    _ =
+      Repo.delete_all(
+        from(f in FeedRow,
+          where: f.index_set == ^gen and fragment("xid = pg_current_xact_id()")
+        )
+      )
+
+    _ = Process.put({__MODULE__, :dropped, gen}, current_xid())
+
+    :telemetry.execute([:engram, :keyword_feed, :gen_lost], %{count: 1}, %{
+      gen: gen,
+      reason: sqlstate(error)
+    })
+
+    Logger.warning(
+      "keyword feed: gen #{gen} rows lost, the write goes on; kwsearch reloads the generation",
+      Metadata.with_category(:warning, :search,
+        user_id: row.user_id,
+        note_id: Map.get(row, :note_id),
+        reason: Metadata.safe_reason(error)
+      )
+    )
+
+    :ok
+  end
+
+  # Keyed by transaction id, so a mark left by a finished transaction never
+  # counts. The id is read only while a mark exists: a normal write pays
+  # nothing.
+  defp dropped?(gen) do
+    key = {__MODULE__, :dropped, gen}
+
+    case Process.get(key) do
+      nil ->
+        false
+
+      xid ->
+        same? = xid == current_xid()
+        _ = if not same?, do: Process.delete(key)
+        same?
+    end
+  end
+
+  defp current_xid do
+    %{rows: [[xid]]} = Repo.query!("SELECT pg_current_xact_id()::text")
+    xid
+  end
+
+  defp sqlstate(%Postgrex.Error{postgres: %{code: code}}), do: code
+  defp sqlstate(error), do: Engram.Telemetry.error_kind(error)
+
+  # Transaction-local, and put back for the caller's later statements. On an
+  # error the savepoint's rollback puts it back.
+  defp with_statement_timeout(fun) do
+    ms = Application.get_env(:engram, :keyword_feed_beside_timeout_ms, @beside_ms)
+
+    # MATERIALIZED: the previous value is read before the switch.
+    %{rows: [[previous, _]]} =
+      Repo.query!(
+        "WITH prev AS MATERIALIZED (SELECT current_setting('statement_timeout') AS t) " <>
+          "SELECT t, set_config('statement_timeout', $1, true) FROM prev",
+        [to_string(ms)]
+      )
+
+    fun.()
+    _ = Repo.query!("SELECT set_config('statement_timeout', $1, true)", [previous])
+    :ok
+  end
+
+  defp gen_rows(rows, gen) do
     # Same column set on every row (insert_all wants one shape).
     keys = ~w(user_id vault_id note_id point_id stamp index_set op terms keep)a
 
-    rows =
-      for gen <- Gens.write_gens(), r <- rows do
-        r = r |> Map.put(:index_set, gen) |> Map.update(:terms, nil, &terms_for(&1, gen))
-        Map.new(keys, &{&1, Map.get(r, &1, default(&1))})
-      end
+    for r <- rows do
+      r = r |> Map.put(:index_set, gen) |> Map.update(:terms, nil, &terms_for(&1, gen))
+      Map.new(keys, &{&1, Map.get(r, &1, default(&1))})
+    end
+  end
 
-    rows
-    |> Enum.chunk_every(1_000)
-    |> Enum.each(&Repo.insert_all(FeedRow, &1))
+  defp bounded_batches(rows) do
+    Enum.chunk_while(
+      rows,
+      {[], 0, 0},
+      fn row, {batch, count, bytes} ->
+        size = byte_size(row.terms || <<>>) + 16 * length(row.keep || [])
+
+        if batch != [] and (count == @insert_rows or bytes + size > @beside_bytes),
+          do: {:cont, Enum.reverse(batch), {[row], 1, size}},
+          else: {:cont, {[row | batch], count + 1, bytes + size}}
+      end,
+      fn {batch, _, _} -> {:cont, Enum.reverse(batch), nil} end
+    )
   end
 
   defp terms_for(terms, gen) when is_map(terms), do: Map.fetch!(terms, gen)
