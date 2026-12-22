@@ -1388,7 +1388,7 @@ defmodule Engram.Indexing do
           # rows, then its note_index_state row. The tier stamp writes that row (through
           # the notes trigger), so it follows the chunk writes.
           content_current!(note)
-          write_point_rows(note, Map.get(prepared, :point_rows))
+          write_point_rows(note, prepared)
           # After the rows, before the tier stamp takes the state row.
           _ = ChunkRows.recount!([note.id])
 
@@ -1446,15 +1446,28 @@ defmodule Engram.Indexing do
   # `chunk_points` as they are. ponytail: wholesale, unlike `chunks`: its
   # primary key is the point id, so a position diff would collide when a
   # kept point moves; off in prod until the v5 pass, diff it by point id then.
-  defp write_point_rows(_note, nil), do: :ok
+  #
+  # A bulk load can mark a row (`ChunkRows.mark_covered!/3`) after this pass
+  # planned. Unless the pass fed its kept points again (`refed?`), such a row
+  # keeps the mark: its keyword doc still holds covering text, and the mark is
+  # all that tells the next pass. Read off the delete, under the note's lock.
+  defp write_point_rows(note, %{point_rows: rows} = prepared) when is_list(rows) do
+    {_, old} =
+      from(p in ChunkPoint, where: p.note_id == ^note.id, select: {p.point_id, p.slice_sum})
+      |> Repo.delete_all(skip_tenant_check: true)
 
-  defp write_point_rows(note, rows) do
-    Repo.delete_all(from(p in ChunkPoint, where: p.note_id == ^note.id), skip_tenant_check: true)
+    kept = if Map.get(prepared, :refed?, false), do: [], else: prepared.reused_point_ids
+    kept = MapSet.new(kept, &to_string/1)
+    covered = ChunkRows.covered_sum()
+    marked = for {id, ^covered} <- old, id in kept, into: MapSet.new(), do: id
 
     rows
+    |> Enum.map(&if(to_string(&1.point_id) in marked, do: %{&1 | slice_sum: covered}, else: &1))
     |> Enum.chunk_every(@insert_batch)
     |> Enum.each(&Repo.insert_all(ChunkPoint, &1, skip_tenant_check: true))
   end
+
+  defp write_point_rows(_note, _prepared), do: :ok
 
   # The note's index is committed, so a Voyage payment for it is spent:
   # a later rebuild pass may pay again. Unconditional: the loaded row can
@@ -4372,6 +4385,7 @@ defmodule Engram.Indexing do
            {:ok,
             Map.merge(prepared, %{
               keyword_pending: pending,
+              refed?: refeed != [],
               # Asked before and after: a flag flipped in between counts as skipped.
               keyword_sparse?: built == [] or (sparse? and KeywordStore.sparse_written?())
             })}

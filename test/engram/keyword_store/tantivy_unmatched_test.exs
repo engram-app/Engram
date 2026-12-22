@@ -451,6 +451,28 @@ defmodule Engram.KeywordStore.TantivyUnmatchedTest do
       refute Enum.any?(marks(note), &(elem(&1, 1) in [0, nil]))
     end
 
+    test "a pass planned before the mark does not clear it", %{note: note} = ctx do
+      user = Engram.Accounts.get_user_with_subscription!(ctx.user.id)
+      read = fresh(note, ctx)
+      stored = Indexing.stored_rows_by_note(user.id, [note.id])[note.id]
+      kept = point_at(note, 0)
+      sum = Enum.find_value(stored, fn {_, id, _, sum} -> to_string(id) == kept && sum end)
+
+      {:ok, prepared} = Indexing.prepare_index(read, ctx.vault, user, [])
+      assert kept in Enum.map(prepared.reused_point_ids, &to_string/1), "HARNESS: not kept"
+      assert ChunkRows.mark_covered!(user.id, read, [{kept, sum}]) == :ok
+      assert {:ok, 3} = Indexing.commit_index(prepared)
+      # That row alone: the pass's other rows take their real checksums.
+      assert [{0, 0, _}, {1, beta, _}, {2, gamma, _}] = marks(note)
+      assert beta not in [0, 1, nil] and gamma not in [0, nil]
+
+      Repo.query!("DELETE FROM keyword_feed")
+      _ = put(ctx, "Iron.md", read.content <> "\n\n## Delta\n\nDelta #{@pad}")
+      embed!(note, ctx)
+      assert kept in fed_points(note)
+      refute Enum.any?(marks(note), &(elem(&1, 1) in [0, nil]))
+    end
+
     test "the mark loses to anything written since the read", %{note: note} = ctx do
       read = fresh(note, ctx)
       stored = Indexing.stored_rows_by_note(ctx.user.id, [note.id])[note.id]
