@@ -3,14 +3,20 @@ import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import * as Y from "yjs";
 import { parseFrontmatter } from "../../crdt/frontmatter-codec";
-import { emitFrontmatterText, frontmatterMaps, rawMap, readRows } from "../../crdt/frontmatter-doc";
+import {
+	emitFrontmatterText,
+	frontmatterMaps,
+	rawMap,
+	readEmitted,
+	readRows,
+} from "../../crdt/frontmatter-doc";
 import {
 	type FrontmatterEmit,
 	frontmatterEmitter,
 	setSegmentCoreBytes,
 } from "../../lib/engram-core";
 import { coreFixture, wasmBytes } from "../../lib/engram-core-wasm.test-support";
-import { commitYaml, RawFrontmatterEditor } from "./raw-frontmatter-editor";
+import { COMMIT_DEBOUNCE_MS, commitYaml, RawFrontmatterEditor } from "./raw-frontmatter-editor";
 
 let emit: FrontmatterEmit;
 beforeAll(async () => {
@@ -96,7 +102,9 @@ describe("editing one property leaves the others alone", () => {
 		const stored = frontmatterMaps(doc).values.toJSON();
 		// A degraded span can be no YAML at all: the edit is refused whole.
 		const readable = parseFrontmatter(before) !== null;
-		expect(commitYaml(doc, `${before}zz_new: 1\n`, before)).toBe(readable ? "ok" : "invalid");
+		expect(commitYaml(doc, `${before}zz_new: 1\n`, readEmitted(doc, emit))).toBe(
+			readable ? "ok" : "invalid",
+		);
 		if (!readable) {
 			expect(emitFrontmatterText(doc, emit)).toBe(before);
 			return;
@@ -113,13 +121,13 @@ describe("editing one property leaves the others alone", () => {
 		doc.on("update", () => {
 			updates += 1;
 		});
-		expect(commitYaml(doc, text, text)).toBe("ok");
+		expect(commitYaml(doc, text, readEmitted(doc, emit))).toBe("ok");
 		expect(updates).toBe(0);
 	});
 
 	test("a property another client changed, added or removed meanwhile stays so", () => {
 		const doc = docOf(["a", "b", "c"], { a: "1", b: "1", c: "1" });
-		const base = emitFrontmatterText(doc, emit);
+		const base = readEmitted(doc, emit);
 		const { values, order } = frontmatterMaps(doc);
 		values.set("b", "2");
 		values.set("d", "4");
@@ -130,9 +138,23 @@ describe("editing one property leaves the others alone", () => {
 		expect(emitFrontmatterText(doc, emit)).toBe("a: 9\nb: 2\ne: 5\nd: 4\n");
 	});
 
+	test("blank text removes every property", () => {
+		const doc = docOf(["a", "b"], { a: "1", b: "2" });
+		const base = readEmitted(doc, emit);
+		expect(commitYaml(doc, "\n", base)).toBe("ok");
+		expect(emitFrontmatterText(doc, emit)).toBe("");
+	});
+
+	test("a removed degraded property leaves no span behind", () => {
+		const doc = docOf(["a", "bad"], { a: "1" }, { bad: "bad: .nan" });
+		const base = readEmitted(doc, emit);
+		expect(commitYaml(doc, "a: 1\n", base)).toBe("ok");
+		expect(rawMap(doc).toJSON()).toEqual({});
+	});
+
 	test("a removed property goes, a rewritten degraded one takes the edit", () => {
 		const doc = docOf(["a", "bad"], { a: "1" }, { bad: "bad: .nan" });
-		const base = emitFrontmatterText(doc, emit);
+		const base = readEmitted(doc, emit);
 		expect(commitYaml(doc, "bad: 3\n", base)).toBe("ok");
 		expect(emitFrontmatterText(doc, emit)).toBe("bad: 3\n");
 	});
@@ -167,6 +189,53 @@ describe("RawFrontmatterEditor", () => {
 		});
 		expect(emitFrontmatterText(doc, emit)).toBe("a: 9\nb: 2\n");
 		expect(view!.state.doc.toString()).toBe("a: 9\nb: 2\n");
+	});
+
+	/** Replaces the whole text, as typing would. */
+	function type(container: HTMLElement, insert: string) {
+		const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+		view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert } });
+		return view;
+	}
+
+	const settle = () =>
+		act(() => {
+			vi.advanceTimersByTime(COMMIT_DEBOUNCE_MS);
+		});
+
+	test("fixing a property that was not YAML keeps the fix and the other properties", async () => {
+		vi.useFakeTimers();
+		const doc = docOf(["n", "bad"], { n: '".5"' }, { bad: "bad: [unclosed\n" });
+		const { container } = await mount(doc);
+		const { values, order } = frontmatterMaps(doc);
+		type(container, "n: .5\nbad: [x]\n");
+		values.set("d", "4");
+		order.push(["d"]);
+		settle();
+		expect(values.toJSON()).toEqual({ n: '".5"', bad: '["x"]', d: "4" });
+		expect(rawMap(doc).toJSON()).toEqual({});
+	});
+
+	test("a remote change does not wipe text that is not valid YAML yet", async () => {
+		vi.useFakeTimers();
+		const doc = docOf(["a", "b"], { a: "1", b: "1" });
+		const { container } = await mount(doc);
+		const view = type(container, "a: [9\nb: 1\n");
+		settle();
+		frontmatterMaps(doc).values.set("b", "2");
+		expect(view.state.doc.toString()).toBe("a: [9\nb: 1\n");
+		type(container, "a: [9]\nb: 1\n");
+		settle();
+		expect(frontmatterMaps(doc).values.toJSON()).toEqual({ a: "[9]", b: "2" });
+	});
+
+	test("an edit still waiting is saved when the editor closes", async () => {
+		vi.useFakeTimers();
+		const doc = docOf(["a"], { a: "1" });
+		const { container, unmount } = await mount(doc);
+		type(container, "a: 2\n");
+		unmount();
+		expect(frontmatterMaps(doc).values.toJSON()).toEqual({ a: "2" });
 	});
 
 	test("seeds the CodeMirror editor from the Y.Map on mount", async () => {

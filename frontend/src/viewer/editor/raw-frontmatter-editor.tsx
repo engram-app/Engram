@@ -5,18 +5,25 @@ import { EditorView, keymap } from "@codemirror/view";
 import { useEffect, useRef, useState } from "react";
 import type * as Y from "yjs";
 import { useT } from "@/i18n/locale-provider";
-import { parseFrontmatter } from "../../crdt/frontmatter-codec";
+import { type ParsedFrontmatter, parseFrontmatter } from "../../crdt/frontmatter-codec";
 import {
 	applyParsedFrontmatter,
 	emitFrontmatterText,
 	frontmatterMaps,
+	readEmitted,
 } from "../../crdt/frontmatter-doc";
 import { type FrontmatterEmit, frontmatterEmitter } from "../../lib/engram-core";
 
 /** Marks a re-seed from the doc: shown, never committed back. */
 const Reseed = Annotation.define<boolean>();
 
-const asBlock = (text: string) => (text === "" || text.endsWith("\n") ? text : `${text}\n`);
+/** Blank text is an empty block (every property removed), not invalid YAML. */
+function asBlock(text: string): string {
+	if (text.trim() === "") {
+		return "";
+	}
+	return text.endsWith("\n") ? text : `${text}\n`;
+}
 
 export const COMMIT_DEBOUNCE_MS = 400;
 
@@ -24,15 +31,19 @@ export const COMMIT_DEBOUNCE_MS = 400;
  * Parse `text` as a frontmatter block and apply it to the doc's frontmatter
  * Y.Map. Returns "invalid" and leaves the Y.Map untouched on a parse
  * failure — last-valid state stays authoritative until the user fixes the
- * YAML. `base` is the text the edit started from: only what differs from it
+ * YAML. `base` is the block the edit started from: only what differs from it
  * is written (`applyParsedFrontmatter`).
  */
-export function commitYaml(doc: Y.Doc, text: string, base?: string): "ok" | "invalid" {
+export function commitYaml(
+	doc: Y.Doc,
+	text: string,
+	base: ParsedFrontmatter | null = null,
+): "ok" | "invalid" {
 	const parsed = parseFrontmatter(asBlock(text));
 	if (parsed === null) {
 		return "invalid";
 	}
-	applyParsedFrontmatter(doc, parsed, base === undefined ? null : parseFrontmatter(asBlock(base)));
+	applyParsedFrontmatter(doc, parsed, base);
 	return "ok";
 }
 
@@ -63,20 +74,24 @@ export function RawFrontmatterEditor({ doc }: { doc: Y.Doc }) {
 		}
 
 		const render = () => emitFrontmatterText(doc, emit);
-		// The text the doc and this editor last agreed on.
-		let base = render();
+		const readBase = () => readEmitted(doc, emit);
+		// The block the doc and this editor last agreed on.
+		let base = readBase();
+		// The shown text is not valid YAML, so only this editor holds it.
+		let unsaved = false;
 		const commit = (text: string) => {
 			const result = commitYaml(doc, text, base);
 			timer.current = null;
-			setInvalid(result === "invalid");
-			if (result === "ok") {
-				base = text;
+			unsaved = result === "invalid";
+			setInvalid(unsaved);
+			if (!unsaved) {
+				base = parseFrontmatter(asBlock(text)) ?? base;
 				refresh();
 			}
 		};
 		const view = new EditorView({
 			state: EditorState.create({
-				doc: base,
+				doc: render(),
 				extensions: [
 					yaml(),
 					keymap.of(defaultKeymap),
@@ -100,13 +115,12 @@ export function RawFrontmatterEditor({ doc }: { doc: Y.Doc }) {
 		// yanks the caret mid-type. `commit` re-seeds once it has merged.
 		const { values, order } = frontmatterMaps(doc);
 		function refresh() {
-			if (view.hasFocus || timer.current) {
+			if (view.hasFocus || timer.current || unsaved) {
 				return;
 			}
 			const next = render();
 			if (next !== view.state.doc.toString()) {
-				base = next;
-				setInvalid(false);
+				base = readBase();
 				view.dispatch({
 					changes: { from: 0, to: view.state.doc.length, insert: next },
 					annotations: Reseed.of(true),
@@ -120,8 +134,10 @@ export function RawFrontmatterEditor({ doc }: { doc: Y.Doc }) {
 			values.unobserveDeep(refresh);
 			order.unobserve(refresh);
 			if (timer.current) {
+				// Closed before the debounce ran: save now, or the edit is lost.
 				clearTimeout(timer.current);
 				timer.current = null;
+				commitYaml(doc, view.state.doc.toString(), base);
 			}
 			view.destroy();
 		};
