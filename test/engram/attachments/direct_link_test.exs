@@ -241,7 +241,7 @@ defmodule Engram.Attachments.DirectLinkTest do
 
   describe "counters" do
     test "the 21st file on a 20-file link is `link_files`", %{user: user, vault: vault} do
-      link = link!(user, vault, "in")
+      link = link!(user, vault, "in", max_files: 20)
       files = for i <- 1..21, do: {sealed("f#{i}"), "in/f#{i}.txt"}
 
       {:ok, results} =
