@@ -32,10 +32,11 @@ defmodule Engram.Notes.BodyDriftAudit do
     * `canvas_blank_with_body`: notes, tail or not, whose board is only in
       `content_ct`. Explained, but dropping `content_ct` would lose the
       board, so it must be 0 too.
-    * `tail_only`: no state, tail rows (genesis inserts, #1339): nothing to
-      compare until a checkpoint.
-    * `null_state_with_content`: live projectable notes with no state, no
-      tail and a non-empty body. Must be 0 before the read switch (item 6).
+    * `tail_only`: no state, tail rows and no stored body (genesis inserts,
+      #1339): nothing to compare until a checkpoint, and nothing to lose.
+    * `null_state_with_content`: live projectable notes with no state and a
+      non-empty body, tail or not: the body may be the only copy. Must be 0
+      before the read switch (item 6).
     * `not_projectable` / `empty`: live notes with nothing to compare (kept in
       `content_ct`, or no state and no body).
     * `live`: every live note, counted on its own once the walk reached the

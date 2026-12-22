@@ -56,13 +56,18 @@ defmodule Engram.Notes.BodyDrift do
   decrypted CRDT state, `tail?` whether update-log rows exist and `stored`
   the decrypted `content_ct`. The audit and the shadow both start here, so
   their no-compare classes mean the same thing.
+
+  With no state, a stored body is `:null_state_with_content` even beside
+  update-log rows: nothing here proves those rows hold it (a device's save of
+  top-level canvas keys does not), so `content_ct` may be the only copy.
+  `:tail_only` is a genesis row, whose stored body is "".
   """
   @spec uncompared(atom() | nil, binary() | nil, boolean(), String.t()) ::
           :other | :tail_only | :empty | :null_state_with_content | nil
   def uncompared(nil, _state, _tail?, _stored), do: :other
-  def uncompared(_kind, nil, true, _stored), do: :tail_only
+  def uncompared(_kind, nil, true, ""), do: :tail_only
   def uncompared(_kind, nil, false, ""), do: :empty
-  def uncompared(_kind, nil, false, _stored), do: :null_state_with_content
+  def uncompared(_kind, nil, _tail?, _stored), do: :null_state_with_content
   def uncompared(_kind, _state, _tail?, _stored), do: nil
 
   @doc "The class of `derived` (from the state) against `stored` (`content_ct`)."

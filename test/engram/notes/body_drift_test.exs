@@ -184,7 +184,9 @@ defmodule Engram.Notes.BodyDriftTest do
   test "uncompared/4: the no-compare outcomes, nil when a derive is due" do
     assert BodyDrift.uncompared(nil, "state", false, "body") == :other
     assert BodyDrift.uncompared(nil, nil, true, "") == :other
-    assert BodyDrift.uncompared(:text, nil, true, "body") == :tail_only
+    assert BodyDrift.uncompared(:text, nil, true, "") == :tail_only
+    assert BodyDrift.uncompared(:text, nil, true, "body") == :null_state_with_content
+    assert BodyDrift.uncompared(:canvas, nil, true, "{}") == :null_state_with_content
     assert BodyDrift.uncompared(:text, nil, false, "") == :empty
     assert BodyDrift.uncompared(:canvas, nil, false, "{}") == :null_state_with_content
     assert BodyDrift.uncompared(:text, "state", false, "body") == nil

@@ -55,7 +55,7 @@ flip PR.
   explained mismatches.)
 - Not compared, so not proven by a pass: `scanned` minus `compared` is
   `tail` (edits not yet checkpointed; only their last checkpoint is
-  compared) + `tail_only` + `not_projectable` + `empty` +
+  compared) + `tail_only` (no state and no stored body) + `not_projectable` + `empty` +
   `null_state_with_content` + `errors`. Trashed notes are not
   scanned at all.
 

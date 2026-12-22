@@ -6,7 +6,8 @@ defmodule Engram.Notes.BodyDriftAuditTest do
   alias Engram.Crypto
   alias Engram.Crypto.HMAC
   alias Engram.Notes
-  alias Engram.Notes.{BodyDriftAudit, CrdtRegistry}
+  alias Engram.Notes.{BodyDriftAudit, CanvasCodec, CrdtBridge, CrdtCheckpoint}
+  alias Engram.Notes.{CrdtRegistry, CrdtUpdateLog}
 
   setup do
     user = insert(:user)
@@ -108,6 +109,58 @@ defmodule Engram.Notes.BodyDriftAuditTest do
 
     assert {:ok, %{null_state_with_content: 1, compared: 0}} =
              BodyDriftAudit.run(user_id: user.id)
+  end
+
+  # No state, only update-log rows: the checkpoint refuses a doc that projects
+  # nothing (`:no_crdt_state`), so the stored body stays the only copy.
+  describe "no state, a tail" do
+    test "a board only the stored body holds fails a gate", %{user: user, vault: vault} do
+      card = ~s({"nodes":[{"id":"n1","type":"text","text":"a","x":0,"y":0}],"edges":[]})
+      %{id: id} = note(user, vault, "Board.canvas", card)
+
+      doc = CrdtBridge.new_doc()
+      keys = ~s({"metadata":{"version":"1.0"},"nodes":[],"edges":[]})
+      :ok = CanvasCodec.seed_into(doc, keys)
+      tail_only!(user, vault, id, doc)
+      :ok = CrdtCheckpoint.checkpoint(user.id, vault.id, id, doc)
+
+      assert {:ok, %{null_state_with_content: 1, tail_only: 0}} = audit(user)
+    end
+
+    test "a text only the stored body holds fails a gate", %{user: user, vault: vault} do
+      %{id: id} = note(user, vault, "Plain.md", "the only copy\n")
+      tail_only!(user, vault, id, CrdtBridge.new_doc())
+
+      assert {:ok, %{null_state_with_content: 1, tail_only: 0}} = audit(user)
+    end
+
+    test "with no stored body (a genesis row) is tail_only", %{user: user, vault: vault} do
+      %{id: id} = note(user, vault, "Genesis.md", "")
+      tail_only!(user, vault, id, CrdtBridge.new_doc())
+
+      assert {:ok, %{null_state_with_content: 0, tail_only: 1}} = audit(user)
+    end
+
+    defp audit(user), do: BodyDriftAudit.run(user_id: user.id, pause_ms: 0)
+
+    # Drops the note's state and leaves `doc` as its one update-log row.
+    defp tail_only!(user, vault, note_id, doc) do
+      Engram.Fixtures.write_note_body!(note_id, crdt_state_ciphertext: nil, crdt_state_nonce: nil)
+      {:ok, update} = Yex.encode_state_as_update(doc)
+      {:ok, {ct, nonce}} = Crypto.encrypt_crdt_state(update, user, note_id)
+
+      Repo.insert!(
+        %CrdtUpdateLog{
+          note_id: note_id,
+          user_id: user.id,
+          vault_id: vault.id,
+          update_ciphertext: ct,
+          update_nonce: nonce,
+          inserted_at: DateTime.utc_now()
+        },
+        skip_tenant_check: true
+      )
+    end
   end
 
   test "an unreadable state is an error by reason, and the run goes on",
