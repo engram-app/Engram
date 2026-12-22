@@ -745,25 +745,29 @@ defmodule Engram.Notes.CanvasShapeTest do
     setup %{user: u, vault: v} do
       note = write(u, v, "E/tail.canvas", @json)
       CrdtRegistry.terminate_room(note.id)
-      doc = room_doc(u, note.id)
+      edited!(u, v, note.id, room_doc(u, note.id), ~s({"nodes":[],"edges":[]}))
+      %{id: note.id}
+    end
+
+    # A device whose copy is `doc` makes the board `json`: its update is a row
+    # of the note's tail.
+    defp edited!(user, vault, note_id, doc, json) do
       before = Yex.encode_state_vector!(doc)
-      :ok = CrdtBridge.ingest_for(doc, ~s({"nodes":[],"edges":[]}), "E/tail.canvas")
+      :ok = CrdtBridge.ingest_for(doc, json, "E/tail.canvas")
       {:ok, update} = Yex.encode_state_as_update(doc, before)
-      {:ok, {ct, nonce}} = Crypto.encrypt_crdt_state(update, u, note.id)
+      {:ok, {ct, nonce}} = Crypto.encrypt_crdt_state(update, user, note_id)
 
       Repo.insert!(
         %CrdtUpdateLog{
-          note_id: note.id,
-          user_id: u.id,
-          vault_id: v.id,
+          note_id: note_id,
+          user_id: user.id,
+          vault_id: vault.id,
           update_ciphertext: ct,
           update_nonce: nonce,
           inserted_at: DateTime.utc_now()
         },
         skip_tenant_check: true
       )
-
-      %{id: note.id}
     end
 
     test "reads empty", %{user: u, vault: v} do
@@ -787,6 +791,23 @@ defmodule Engram.Notes.CanvasShapeTest do
 
       assert {{:ok, _}, _} = Notes.rmw_note(u, v, "E/tail.canvas", edit, actor: "mcp")
       assert_received {:read, []}
+      assert nodes(CanvasCodec.project(room_doc(u, id))) == ["n3"]
+    end
+
+    test "a stale device's new card is the only one left", %{user: u, vault: v, id: id} do
+      # Its copy is the row's: it never saw the board emptied.
+      stale = room_doc(u, id)
+      board = Jason.decode!(CanvasCodec.project(stale))
+      card = %{"id" => "n3", "type" => "text", "text" => "new", "x" => 0, "y" => 0}
+      edited!(u, v, id, stale, Jason.encode!(%{board | "nodes" => board["nodes"] ++ [card]}))
+      assert nodes(CanvasCodec.project(stale)) == ["n1", "n2", "n3"]
+
+      assert nodes(get!(u, v, "E/tail.canvas").content) == ["n3"]
+
+      assert {:ok, _} = Notes.genesis_crdt_note(u, v, id, "E/moved.canvas")
+      moved = Jason.decode!(get!(u, v, "E/moved.canvas").content)
+      assert Enum.map(moved["nodes"], & &1["id"]) == ["n3"]
+      assert moved["edges"] == []
       assert nodes(CanvasCodec.project(room_doc(u, id))) == ["n3"]
     end
   end
