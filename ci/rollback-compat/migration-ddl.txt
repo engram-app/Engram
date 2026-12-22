@@ -205,3 +205,8 @@
 # add_chunker_version_to_rebuild_ledger_expand (Engram#3135): one ALTER
 # TABLE ... ADD COLUMN through LockTimeoutRetry.
 20261222003000 ALTER TABLE public.rebuild_ledger
+
+# index_note_links_basename_source_expand (Engram#3060): the basename index
+# rebuilt with source_note_id, then the old one dropped.
+20261222114000 CREATE INDEX public.note_links_basename_source_idx
+20261222114000 DROP index public.note_links_basename_idx
