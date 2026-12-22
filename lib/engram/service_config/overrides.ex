@@ -254,7 +254,7 @@ defmodule Engram.ServiceConfig.Overrides do
     body_shadow_permille: {:integer, 0..1000},
     # The one-off full body audit (`Engram.Workers.BodyDriftAuditRun`),
     # flags-only, default OFF: `true` runs it once, `false` or absent stops a
-    # running one between pages and re-arms it.
+    # running one after the note in hand and re-arms it.
     body_drift_audit: :boolean,
     # SQL phase 2 B2 (`Engram.Notes.BodyRead`): note text reads derive from
     # the CRDT state instead of decrypting `content_ct`. Default false (the

@@ -30,21 +30,31 @@ on only by a reviewed flags PR, after a staging proof.
 `body_drift_audit` (boolean, default OFF, flags-only) runs the read-only
 `Engram.Notes.BodyDriftAudit` over every live note once per flip
 (`Engram.Workers.BodyDriftAuditRun`, a worker-node job; starts at the next
-:37). A deploy or restart resumes it; `false` or absent stops it between
-pages, forgets its progress and re-arms it. To run it again after a finished
-run, leave the flag off past :37 first.
+:37). A deploy or restart resumes it; `false` or absent stops it after the
+note in hand, forgets its progress and re-arms it. To run it again after a
+finished run, leave the flag off until `body drift audit re-armed` is logged
+(the next :37 tick); turned on sooner, the old result stands and nothing runs.
+The engram-infra `service_flags/schema.json` needs the property before the
+flip PR.
 
 - Loki: `{service_name="engram", env="prod"} |= "body drift audit"`. Expect
   `started`, `progress` every 1,000 notes, then `done` with
   `result=completed` (or `stopped` with `result=flag_off`). `started` with
   neither ending: still running, or it died. `started` and the ending carry
-  `run_id` and `started_at`, so two runs cannot be confused (in Prometheus:
-  `..._body_audit_started_at_unix`).
-- Prometheus: `max(engram_prom_ex_notes_body_audit_completed)` is 1 once it
-  finished; only then read `..._body_audit_{compared,matched,mismatched,unexplained,errors,null_state_with_content}`.
-- Pass: completed, `unexplained` 0 and `errors` 0 (`unreadable` in the log
-  line; `error_reasons` says why, `classes` counts the explained mismatches,
-  `null_state` is `null_state_with_content`).
+  `run_id` and `started_at`, so two runs cannot be confused.
+- Prometheus: `engram_prom_ex_notes_body_audit_completed` is 1 once it
+  finished. Trust it only from an instance whose
+  `..._body_audit_started_at_unix` is later than your flip: a second worker
+  node can still report an earlier run.
+- Pass, all of: completed; `unexplained`, `errors` and
+  `null_state_with_content` 0; `scanned` equal to `live` but for the notes
+  created or trashed during the run, and neither 0. (`unreadable` and
+  `null_state` in the log line; `error_reasons` says why, `classes` counts the
+  explained mismatches.)
+- Not compared, so not proven by a pass: `scanned` minus `compared` is
+  `tail` (edits not yet checkpointed) + `tail_only` + `not_projectable` +
+  `empty` + `null_state_with_content` + `errors`. Trashed notes are not
+  scanned at all.
 
 `keyword_read` (`"sparse"` or `"tantivy"`, default env `KEYWORD_READ`, then
 sparse; DB row fallback on self-host) is the store keyword searches read

@@ -59,7 +59,7 @@ defmodule Engram.Workers.BodyDriftAuditRunTest do
       FakePressure.reset()
     end)
 
-    %{user: user, ids: Enum.sort(ids)}
+    %{user: user, vault: vault, ids: Enum.sort(ids)}
   end
 
   def forward(_event, counts, _meta, pid), do: send(pid, {:audit, counts})
@@ -151,6 +151,60 @@ defmodule Engram.Workers.BodyDriftAuditRunTest do
 
     assert %{"classes" => %{"unexplained" => 1}, "errors" => %{"decrypt" => 1}} =
              Cursor.get(@cursor)["snapshot"]
+  end
+
+  test "every live note is accounted for next to the live total",
+       %{user: user, vault: vault, ids: [no_state, _, _]} do
+    {:ok, other} =
+      Notes.upsert_note(user, vault, %{path: "Secret/data.txt", content: "raw\n"}, actor: "api")
+
+    on_exit(fn -> CrdtRegistry.terminate_room(other.id) end)
+
+    Engram.Fixtures.write_note_body!(no_state, crdt_state_ciphertext: nil, crdt_state_nonce: nil)
+
+    flag(true)
+    # Over a hop, so the new counts cross the stored JSON too.
+    assert {:snooze, _} = Run.run(@one_page)
+    assert_received {:audit, %{completed: 0, live: 0, scanned: 1}}
+    log = capture_log(fn -> assert :ok = Run.run() end)
+
+    assert log =~ "live=4"
+    assert_received {:audit, %{completed: 1} = r}
+    assert %{live: 4, scanned: 4, compared: 2, not_projectable: 1} = r
+    assert r.null_state_with_content == 1
+
+    assert r.scanned ==
+             r.compared + r.tail + r.tail_only + r.not_projectable + r.empty +
+               r.null_state_with_content + r.errors
+  end
+
+  test "flag off and the hop's end both stop inside a page, losing no note" do
+    flag(true)
+    # The default page holds all three notes.
+    assert {:snooze, _} = Run.run(hop_ms: -1)
+    assert %{"scanned" => 1} = Cursor.get(@cursor)["snapshot"]
+    assert :ok = Run.run()
+    assert_received {:audit, %{completed: 1, compared: 3, live: 3}}
+
+    flag(false)
+    assert :ok = Run.run()
+    flag(true)
+    on_derive(fn -> flag(false) end)
+    log = capture_log(fn -> assert :ok = Run.run() end)
+    assert log =~ "body drift audit stopped"
+    assert log =~ "scanned=1"
+    assert Cursor.get(@cursor) == nil
+  end
+
+  test "flag off after a finished run says it re-armed and withdraws the result" do
+    flag(true)
+    assert :ok = Run.run()
+    assert_received {:audit, %{completed: 1}}
+
+    flag(false)
+    assert capture_log(fn -> assert :ok = Run.run() end) =~ "body drift audit re-armed"
+    assert_received {:audit, %{completed: 0, compared: 3}}
+    refute_received {:audit, %{completed: 1}}
   end
 
   test "a second node cannot queue a second run, even while the first executes" do

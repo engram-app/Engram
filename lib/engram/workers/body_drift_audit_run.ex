@@ -18,7 +18,8 @@ defmodule Engram.Workers.BodyDriftAuditRun do
 
   Flag off deletes the row, which stops and forgets a running run and re-arms
   a done one. A done run is re-armed only by a tick that sees "off", so leave
-  the flag off past :37 before turning it on again. A node that has not loaded
+  the flag off until that tick logs `body drift audit re-armed` (and drops
+  `completed` to 0) before turning it on again. A node that has not loaded
   its flags yet (`Flags.loaded?/0`) has not seen "off" and touches nothing.
 
   ## Hops and restarts
@@ -28,7 +29,7 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   from the last snapshot. A hop killed half way stored nothing: its pages are
   scanned again from the previous cursor with the previous counts, so no note
   is counted twice or missed. Its job is rescued by Oban's Lifeline (up to an
-  hour later). The flag is read before every page.
+  hour later). The flag is read after every note.
 
   ## Reading the result
 
@@ -38,7 +39,8 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   run's own `run_id` and `started_at`. Metrics:
   `engram_prom_ex_notes_body_audit_*`. A run that died has `started`, no
   ending, and `body_audit_completed` 0 (or no series). It passed when it
-  completed with `unexplained` 0 and no unreadable notes (`errors`).
+  completed with `unexplained`, `errors` (unreadable) and
+  `null_state_with_content` 0 and `scanned` matching `live`.
 
   Counts and HMAC'd ids only. The raw cursor stays in the state row.
   """
@@ -66,8 +68,8 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   @doc "The measurements of `[:engram, :notes, :body_audit]`, each a gauge."
   # No @spec: dialyzer's :underspecs flags `[atom()]` against the literal list.
   def measurements,
-    do: ~w(compared matched mismatched unexplained errors null_state_with_content completed
-         started_at_unix)a
+    do: ~w(live scanned compared matched mismatched unexplained tail tail_only not_projectable
+         empty null_state_with_content errors completed started_at_unix)a
 
   @impl Oban.Worker
   def timeout(_job), do: :timer.minutes(5)
@@ -160,8 +162,12 @@ defmodule Engram.Workers.BodyDriftAuditRun do
           [result: :flag_off] ++ BodyDriftAudit.counts(snapshot) ++ run_meta(row)
         )
       )
+    else
+      Logger.info("body drift audit re-armed", DataMigration.progress_metadata(run_meta(row)))
     end
 
+    # The forgotten result must not read as the next run's.
+    :ok = emit(row, 0)
     Cursor.reset(@cursor)
   end
 
@@ -171,6 +177,7 @@ defmodule Engram.Workers.BodyDriftAuditRun do
         :completed -> {:completed, completed}
         :started_at_unix -> {:started_at_unix, row["started_at"]}
         :errors -> {:errors, BodyDriftAudit.errors(snapshot)}
+        :tail -> {:tail, BodyDriftAudit.tail(snapshot)}
         key -> {key, Map.fetch!(snapshot, to_string(key))}
       end)
 

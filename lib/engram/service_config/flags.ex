@@ -74,12 +74,12 @@ defmodule Engram.ServiceConfig.Flags do
   def current, do: :persistent_term.get(@flags_key, %{})
 
   @doc """
-  Whether this node holds any flags. Until the first load a flag key reads its
+  Whether this node has loaded its flags, an empty document included. Until the first load a flag key reads its
   default, so a caller for which "off" is an action (not just idle) asks this
   first: a node that just booted has not been told "off".
   """
   @spec loaded?() :: boolean()
-  def loaded?, do: map_size(current()) > 0
+  def loaded?, do: :persistent_term.get(@flags_key, nil) != nil
 
   @spec fetch(atom()) :: {:ok, term()} | :error
   def fetch(key), do: Map.fetch(current(), key)
@@ -300,8 +300,10 @@ defmodule Engram.ServiceConfig.Flags do
 
     if flags != old do
       :ok = log_changes(old, flags, kind(state))
-      :persistent_term.put(@flags_key, flags)
     end
+
+    # The first load stores even an empty map (`loaded?/0`).
+    if flags != old or not loaded?(), do: :persistent_term.put(@flags_key, flags), else: :ok
 
     paused = paused_map(flags)
 
