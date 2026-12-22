@@ -15,7 +15,9 @@ defmodule Engram.Folders.CreateGate do
   process while `fun` runs. A caller that gets no slot within
   `:acquire_timeout` ms, or finds the queue full, gets
   `{:error, {:rate_limited, retry_after_ms}}`, the error a spent budget
-  gives, so every client already backs off on it. `fun` did not run.
+  gives, so every client already backs off on it. `fun` did not run. Each
+  refusal counts as purpose `:folder_create_gate`, result `:deny`, in the rate
+  limiter metric (admitted calls are counted by the budget itself).
 
   Never call it inside a transaction: the wait would hold the connection it
   exists to save. If the gate process is down, creates are refused until it
@@ -26,6 +28,7 @@ defmodule Engram.Folders.CreateGate do
 
   alias Engram.ConcurrencyGate
   alias Engram.ServiceConfig
+  alias EngramWeb.RateLimiter
 
   def child_spec(opts), do: %{id: __MODULE__, start: {__MODULE__, :start_link, [opts]}}
 
@@ -33,13 +36,7 @@ defmodule Engram.Folders.CreateGate do
   def start_link(opts \\ []) do
     config = Keyword.merge(Application.fetch_env!(:engram, :folder_create_gate), opts)
 
-    ConcurrencyGate.start_link(
-      limit: Keyword.fetch!(config, :limit),
-      per_key: Keyword.fetch!(config, :per_user),
-      max_waiting: Keyword.fetch!(config, :max_waiting),
-      max_waiting_per_key: Keyword.fetch!(config, :max_waiting_per_user),
-      name: Keyword.get(config, :name, __MODULE__)
-    )
+    ConcurrencyGate.start_per_user(config, __MODULE__)
   end
 
   @doc "Run one folder-create call of `user_id` in a slot (see the moduledoc)."
@@ -56,13 +53,10 @@ defmodule Engram.Folders.CreateGate do
 
     case ConcurrencyGate.acquire(gate, user_id, Keyword.fetch!(config, :acquire_timeout)) do
       :ok ->
-        try do
-          fun.()
-        after
-          ConcurrencyGate.release(gate)
-        end
+        ConcurrencyGate.hold(gate, fun)
 
       :busy ->
+        RateLimiter.count(:folder_create_gate, :deny)
         {:error, {:rate_limited, Keyword.fetch!(config, :retry_after_ms)}}
     end
   end

@@ -62,6 +62,42 @@ defmodule EngramWeb.FoldersCreateGateTest do
     assert conn |> post(~p"/api/folders/batch", %{folders: ["A", "B"]}) |> json_response(201)
   end
 
+  test "a refusal is counted in the rate limiter metric", %{conn: conn, user: user, gate: gate} do
+    ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :rate_limiter, :hit]])
+    on_exit(fn -> :telemetry.detach(ref) end)
+
+    hold(gate, user)
+    assert conn |> post(~p"/api/folders", %{folder: "A"}) |> json_response(429)
+
+    assert_received {[:engram, :rate_limiter, :hit], ^ref, %{count: 1},
+                     %{purpose: :folder_create_gate, result: :deny}}
+  end
+
+  test "the app gate never binds for the async suite" do
+    # Shared by every async test: 100 creates of one user in flight at once
+    # must all get a slot, or an unrelated folder test 429s under load.
+    test = self()
+
+    # `acquire/3` on the registered gate: `run/2` would use setup's override.
+    tasks =
+      for _ <- 1..100 do
+        Task.async(fn ->
+          send(test, {:slot, ConcurrencyGate.acquire(CreateGate, "suite", 1_000)})
+          receive do: (:go -> :ok)
+        end)
+      end
+
+    slots =
+      for _ <- tasks do
+        assert_receive {:slot, status}, 5_000
+        status
+      end
+
+    Enum.each(tasks, &send(&1.pid, :go))
+    Task.await_many(tasks)
+    assert Enum.uniq(slots) == [:ok]
+  end
+
   test "another user is not held up", %{user: user, gate: gate} do
     hold(gate, user)
     %{conn: other} = authed_api_conn(%{conn: build_conn()})
@@ -86,6 +122,13 @@ defmodule EngramWeb.FoldersCreateGateTest do
 
     assert {:error, "rate limited: " <> _} =
              Engram.MCP.Handlers.handle("create_folder", user, vault, %{"folder" => "A"})
+  end
+
+  test "the socket folder op is refused rate_limited, not failed",
+       %{user: user, vault: vault, gate: gate} do
+    hold(gate, user)
+    op = %{"op" => "create", "op_id" => "1", "parent_id" => nil, "name" => "A"}
+    assert Engram.Folders.Wire.apply_op(user, vault, op, nil) == {:error, "rate_limited"}
   end
 
   test "a burst never runs more than per_user at once" do
