@@ -89,16 +89,24 @@ defmodule Engram.Accounts.Lifecycle do
     # every path (own delete included: its retry of `DELETE /api/me` rides a
     # session token, never an OAuth one), in the lock order
     # `Accounts.mark_deleted_in_transaction!/1` defines for every delete path.
-    # Grant events run after the commit.
-    {:ok, %Oban.Job{}} =
+    # Grant events run after the commit. Only the delete that made the mark
+    # queues the notice: a racing one (a double click, the Clerk webhook, the
+    # sweep) would mail the user twice.
+    {:ok, outcome} =
       Repo.transaction_after_commit(fn ->
-        _ = Accounts.mark_deleted_in_transaction!(user)
-        AccountDeletedEmail.enqueue!(user, reason)
+        with {:marked, marked} <- Accounts.mark_deleted_in_transaction!(user) do
+          _ = AccountDeletedEmail.enqueue!(marked, reason)
+          :marked
+        end
       end)
 
     Accounts.evict_user(user.id)
     if revoke?, do: Accounts.revoke_all_user_tokens(user)
+    if outcome == :marked, do: announce_soft_deleted(user, reason)
+    :ok
+  end
 
+  defp announce_soft_deleted(user, reason) do
     :telemetry.execute(
       [:engram, :account, :soft_deleted],
       %{count: 1},
@@ -109,8 +117,6 @@ defmodule Engram.Accounts.Lifecycle do
       "account soft-deleted",
       Metadata.with_category(:info, :lifecycle, user_id: user.id, reason: reason)
     )
-
-    :ok
   end
 
   @doc """

@@ -57,6 +57,27 @@ defmodule Engram.Workers.AccountDeletedEmailTest do
     assert key =~ user.id
   end
 
+  test "two deletes racing on one account queue one notice" do
+    # Both callers loaded the user before either marked it.
+    user = insert(:user, external_id: nil)
+
+    assert :ok = Lifecycle.soft_delete(user, :user)
+    first = Repo.reload!(user, skip_tenant_check: true).deleted_at
+    assert :ok = Lifecycle.soft_delete(user, :inactivity)
+
+    assert [%{args: %{"reason" => "user"}}] = all_enqueued(worker: AccountDeletedEmail)
+    assert Repo.reload!(user, skip_tenant_check: true).deleted_at == first
+  end
+
+  test "a delete that loses to a finished one succeeds and queues nothing more" do
+    user = insert(:user, external_id: nil)
+
+    assert :ok = Lifecycle.delete_account(user, :user)
+    assert :ok = Lifecycle.delete_account(user, :clerk)
+
+    assert [_one] = all_enqueued(worker: AccountDeletedEmail)
+  end
+
   test "the queued job holds no readable address" do
     user = insert(:user, email: "private@example.com")
 
