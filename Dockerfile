@@ -71,8 +71,11 @@ COPY frontend/ ./
 # serves as `ui://engram/upload` (frontend/vite.widget.config.ts). A separate
 # command, not part of build:selfhost, because CI passes `-- --outDir` to that
 # script and the extra argument must reach the app build only.
+# The limits (normal: under 15 s, 105 s on a busy runner) are here, not only on
+# the CI job: builds on one daemon share a running step, so one hung build held
+# every later one until it was killed (#3219).
 RUN --mount=type=secret,id=sentry_auth_token,env=SENTRY_AUTH_TOKEN \
-    bun run build:selfhost && bun run build:widget
+    timeout -k 10 300 bun run build:selfhost && timeout -k 10 300 bun run build:widget
 
 # ─── Elixir toolchain + compiled deps ─────────────────────────────────────
 FROM ${BUILDER_IMAGE} AS deps
