@@ -89,7 +89,7 @@ defmodule Engram.Vector.QdrantTenantLayoutTest do
   # not equality. The bug it guards is the m 0 one: with no global graph a
   # user split across formats is two disconnected subgraphs. An m 0 control
   # measured 0.8 / 0.6 / 0.55 on CI once and 0.9 the next run, so it was too
-  # flaky to assert and was dropped; the m 16 run has measured 1.0 every time.
+  # flaky to assert and was dropped; the m 16 run measures 1.0 in most rounds.
   #
   # Thresholds are per segment and in KB of vectors (Qdrant default segment
   # count is the CPU count), so the vectors must be wide enough that each

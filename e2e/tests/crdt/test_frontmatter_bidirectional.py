@@ -42,8 +42,8 @@ from helpers.vault import read_note, wait_for_content, write_note
 CRDT_TIMEOUT = DELIVERY_TIMEOUT
 MS = CRDT_TIMEOUT * 1_000
 # Long enough for a post-unbind flush to land, short enough that several of
-# these nest inside pytest.ini's 180s cap. A full CRDT_TIMEOUT here would blow
-# the per-test budget on its own and report as a SIGALRM traceback rather than
+# these nest inside pytest.ini's 600s cap. A full CRDT_TIMEOUT each would blow
+# the per-test budget and report as a SIGALRM traceback rather than
 # the assertion, which is the wrong-diagnosis outcome helpers/latency.py exists
 # to prevent.
 SETTLE_SECONDS = 15
