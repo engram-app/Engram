@@ -604,6 +604,44 @@ defmodule Engram.Notes.Frontmatter do
   defp deep_sort(value), do: value
 
   @doc """
+  Whether `stored` is `emitted` (a block of ours) but for the single quotes
+  around some values of one line: the same keys in the same order, and each
+  differing value is text in `emitted` whose exact characters `stored` holds
+  bare. A bare one can read as a number, so this is no proof of equal values.
+  Quotes inside a list or map, and any other difference, are false.
+  """
+  @spec quotes_only?(String.t(), String.t()) :: boolean()
+  def quotes_only?(emitted, stored) do
+    {emitted, stored} = {spans(emitted), spans(stored)}
+
+    emitted != stored and length(emitted) == length(stored) and
+      Enum.all?(Enum.zip(emitted, stored), fn {ours, old} -> ours == old or bare?(ours, old) end)
+  end
+
+  defp bare?(ours, old) do
+    key = span_key(ours)
+
+    key != nil and
+      case Regex.run(~r/\A '([^'\n]+)'\n\z/, String.replace_prefix(ours, key, "")) do
+        [_, text] -> old == "#{key} #{text}\n"
+        nil -> false
+      end
+  end
+
+  # The block cut before each line that can start a top-level key: not one that
+  # is indented, blank, a comment, a list item or the end of a flow value.
+  defp spans(block),
+    do: String.split(block, ~r/(?<=\n)(?=[^\s#\]}-]|-\S)/, trim: true)
+
+  # The key as spelled, its colon included.
+  defp span_key(span) do
+    case Regex.run(~r/\A(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\n]|'')*'|[^\n]*?):(?=\s|\z)/, span) do
+      [key] -> key
+      nil -> nil
+    end
+  end
+
+  @doc """
   The key order with each key once, at its FIRST position. Concurrent lifts of
   one fence each append to the `frontmatter_order` Y.Array and the CRDT keeps
   both inserts, so every reader of the order dedupes it. The rule is

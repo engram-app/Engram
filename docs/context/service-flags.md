@@ -112,6 +112,11 @@ flip PR.
   the next save removes for good. `properties_unreadable`: notes whose properties
   cannot be compared. Each also as `trashed_*`; none is a gate of its own, each
   such note already fails one.
+- `frontmatter_quotes_only` (own gauge, `trashed_*` too; no gate): the stored
+  YAML holds a text value without the quotes the CRDT copy writes (`.5`). No
+  character is lost, but it is a type change: readers of the stored body see a
+  number. Before 0.122.0 we wrote it so. A result stored before this class
+  existed reads 0 here and counts such notes as `unexplained`.
 - A canvas with the same data in other JSON is `canvas_format_only`, no gate.
   `canvas_shown_empty`: canvases with cards that a device shows with none.
   With `canvas_shape_heal` off it is the only count of a board the state holds

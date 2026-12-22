@@ -630,6 +630,10 @@ defmodule Engram.Notes.BodyDriftAudit do
   # Only for a mismatch, so its extra parses cost a run nothing.
   defp why(:match, _text, _content, _kind, _state), do: nil
 
+  # Every character is in the state, so no save drops any.
+  defp why(:frontmatter_quotes_only, text, content, kind, state),
+    do: %{why(:unexplained, text, content, kind, state) | at_risk: false}
+
   defp why(_class, text, content, :text, state) do
     {:ok, doc} = CrdtBridge.doc_from_state(state)
     {_order, values} = CrdtBridge.frontmatter_of(doc)
