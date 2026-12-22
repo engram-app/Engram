@@ -48,11 +48,14 @@ flip PR.
   `..._body_audit_started_at_unix` is later than your flip: a second worker
   node can still report an earlier run.
 - Pass, all of: completed; `unexplained`, `tail_unexplained`,
-  `canvas_blank_with_body` (the board is only in the stored body), `errors`
+  `canvas_blank_with_body` (the board is only in the stored body),
+  `frontmatter_text_lost` (a YAML comment, or a repeated key's other value, is
+  only in the stored body), `errors`
   and `null_state_with_content` 0; `scanned` equal to `live` but for the notes
   created or trashed during the run, and neither 0. (`unreadable` and
   `null_state` in the log line; `error_reasons` says why, `classes` counts the
-  explained mismatches.)
+  explained mismatches.) Up to 20 notes per failing gate log
+  `body drift audit mismatch` with `note_hmac` and the gate as `reason`.
 - Not compared, so not proven by a pass: `scanned` minus `compared` is
   `tail` (edits not yet checkpointed; only their last checkpoint is
   compared) + `tail_only` (no state and no stored body) + `not_projectable` + `empty` +

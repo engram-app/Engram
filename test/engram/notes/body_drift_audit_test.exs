@@ -111,6 +111,63 @@ defmodule Engram.Notes.BodyDriftAuditTest do
              BodyDriftAudit.run(user_id: user.id)
   end
 
+  test "a comment only the stored YAML holds fails its own gate", %{user: user, vault: vault} do
+    n = note(user, vault, "F/Comment.md", "---\na: 1\n---\nbody\n")
+    drift!(user, n.id, "---\n# SECRET\na: 1\n---\nbody\n")
+
+    log =
+      capture_log(fn ->
+        assert {:ok, %{frontmatter_text_lost: 1, unexplained: 0}} =
+                 BodyDriftAudit.run(user_id: user.id)
+      end)
+
+    assert log =~ "reason=frontmatter_text_lost"
+    assert log =~ "note_hmac=#{HMAC.hash_id(n.id)}"
+    refute log =~ "SECRET"
+    refute log =~ n.id
+  end
+
+  test "a failing gate names its first 20 notes, hashed, and counts them all",
+       %{user: user, vault: vault} do
+    ids =
+      for i <- 1..21 do
+        n = note(user, vault, "N/#{i}.md", "legacy\n")
+        Engram.Fixtures.write_note_body!(n.id, crdt_state_ciphertext: nil, crdt_state_nonce: nil)
+        n.id
+      end
+
+    log =
+      capture_log(fn ->
+        assert {:ok, %{null_state_with_content: 21}} =
+                 BodyDriftAudit.run(user_id: user.id, pause_ms: 0)
+      end)
+
+    assert length(String.split(log, "reason=null_state_with_content")) == 21
+    assert Enum.count(ids, &(log =~ HMAC.hash_id(&1))) == 20
+    refute Enum.any?(ids, &(log =~ &1))
+  end
+
+  # Kind comes from the path: without one, a markdown note would count as
+  # not projectable and pass unread.
+  test "a note with no path is an error, not a pass", %{user: user, vault: vault} do
+    n = note(user, vault, "P/Lost.md", "body\n")
+
+    Repo.update_all(
+      from(x in Engram.Notes.Note, where: x.id == ^n.id),
+      [set: [path_ciphertext: nil, path_nonce: nil, name_ciphertext: nil, name_nonce: nil]],
+      skip_tenant_check: true
+    )
+
+    log =
+      capture_log(fn ->
+        assert {:ok, %{errors: %{no_path: 1}, not_projectable: 0}} =
+                 BodyDriftAudit.run(user_id: user.id)
+      end)
+
+    assert log =~ "reason=unreadable"
+    assert log =~ HMAC.hash_id(n.id)
+  end
+
   # No state, only update-log rows: the checkpoint refuses a doc that projects
   # nothing (`:no_crdt_state`), so the stored body stays the only copy.
   describe "no state, a tail" do

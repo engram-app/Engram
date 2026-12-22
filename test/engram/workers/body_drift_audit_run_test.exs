@@ -266,6 +266,25 @@ defmodule Engram.Workers.BodyDriftAuditRunTest do
     refute_received {:audit, %{completed: 1}}
   end
 
+  # An older build's row has no count for this build's newer gates.
+  test "a result without this build's gates is dropped, and the audit runs again" do
+    flag(true)
+    capture_log(fn -> assert :ok = Run.run() end)
+    row = Cursor.get(@cursor)
+    old = Map.update!(row, "snapshot", &Map.delete(&1, "frontmatter_text_lost"))
+
+    for state <- ["done", "running"] do
+      :ok = Cursor.put(@cursor, %{old | "state" => state})
+      log = capture_log(fn -> assert :ok = Run.run() end)
+
+      assert log =~ "body drift audit re-armed"
+      assert log =~ "body drift audit started"
+      assert %{"state" => "done", "run_id" => id, "snapshot" => snapshot} = Cursor.get(@cursor)
+      assert id != row["run_id"]
+      assert %{"scanned" => 3, "frontmatter_text_lost" => 0} = snapshot
+    end
+  end
+
   test "a second node cannot queue a second run, even while the first executes" do
     assert {:ok, %{conflict?: false, id: id}} = Oban.insert(Run.new(%{}))
     assert {:ok, %{conflict?: true, id: ^id}} = Oban.insert(Run.new(%{}))

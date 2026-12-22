@@ -72,6 +72,46 @@ defmodule Engram.Notes.BodyDriftTest do
     end
   end
 
+  # Parsing drops these, so equal parsed values do not mean equal text.
+  describe "frontmatter text only the stored body holds" do
+    @derived "---\na: 1\ntags:\n  - x\n  - \"y z\"\n---\nbody\n"
+
+    defp fm_class(block), do: class(@derived, "---\n" <> block <> "---\nbody\n")
+
+    for {name, block} <- [
+          {"a comment line first", "# keep\na: 1\ntags: [x, y z]\n"},
+          {"a comment line between keys", "a: 1\n# keep\ntags: [x, y z]\n"},
+          {"a comment line in a list", "a: 1\ntags:\n  - x\n  # keep\n  - y z\n"},
+          {"a comment line last", "a: 1\ntags: [x, y z]\n# keep\n"},
+          {"a comment after a value", "a: 1 # keep\ntags: [x, y z]\n"},
+          {"another value of a repeated key", "a: 1\ntags: [x, y z]\na: 2\n"},
+          {"a repeated key's other list", "a: 1\ntags: [x, y z]\ntags: [x]\n"},
+          {"a repeated key's value of another type", "a: 1\ntags: [x, y z]\na: \"1\"\n"},
+          {"a repeated key's value split elsewhere", "a: 1\ntags: [x, y z]\ntags: [xy, z]\n"}
+        ] do
+      test name do
+        assert fm_class(unquote(block)) == :frontmatter_text_lost
+      end
+    end
+
+    for {name, block} <- [
+          {"a flow list", "a: 1\ntags: [x, y z]\n"},
+          {"other quotes", "a: 1\ntags: ['x', \"y z\"]\n"},
+          {"list items at column 0", "a: 1\ntags:\n- x\n- y z\n"},
+          {"spacing and blank lines", "a:   1\n\ntags:   [ x,  y z ]\n\n"},
+          {"every key twice, same values", "a: 1\ntags: [x, y z]\na: 1\ntags: [x, y z]\n"}
+        ] do
+      test "#{name} is format only" do
+        assert fm_class(unquote(block)) == :frontmatter_format_only
+      end
+    end
+
+    test "a # inside a value is not a comment" do
+      derived = "---\na: \"x #y\"\n---\nbody\n"
+      assert class(derived, "---\na: 'x #y'\n---\nbody\n") == :frontmatter_format_only
+    end
+  end
+
   describe "bucket C: blank canvas" do
     test "every way of writing an empty board" do
       {:ok, state} = Yex.encode_state_as_update(CrdtBridge.new_doc())
@@ -195,8 +235,14 @@ defmodule Engram.Notes.BodyDriftTest do
 
   test "the explained classes are exactly the root-caused ones" do
     assert BodyDrift.explained() ==
-             [:frontmatter_format_only, :canvas_blank, :canvas_blank_with_body]
+             [
+               :frontmatter_format_only,
+               :canvas_blank,
+               :frontmatter_text_lost,
+               :canvas_blank_with_body
+             ]
 
+    assert BodyDrift.only_stored() == [:frontmatter_text_lost, :canvas_blank_with_body]
     assert :unexplained in BodyDrift.classes()
   end
 end

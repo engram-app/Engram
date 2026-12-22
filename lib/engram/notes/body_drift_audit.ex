@@ -20,8 +20,7 @@ defmodule Engram.Notes.BodyDriftAudit do
       `:canvas`, `:other` for non-projectable paths, which keep `content_ct`).
     * `compared` / `matched` / `mismatched`: projectable notes with a state
       and no tail. `classes` counts the mismatches by class
-      (`:frontmatter_format_only`, `:canvas_blank`, `:canvas_blank_with_body`,
-      `:unexplained`).
+      (`t:Engram.Notes.BodyDrift.class/0`).
     * `unexplained`: the gate metric, mismatches no known cause explains.
       `mismatches` breaks them down by kind and size bucket and
       `mismatch_ids` lists the first #{100} as HMAC digests.
@@ -32,6 +31,8 @@ defmodule Engram.Notes.BodyDriftAudit do
     * `canvas_blank_with_body`: notes, tail or not, whose board is only in
       `content_ct`. Explained, but dropping `content_ct` would lose the
       board, so it must be 0 too.
+    * `frontmatter_text_lost`: notes, tail or not, whose YAML comment or
+      other value of a repeated key is only in `content_ct`. Must be 0 too.
     * `tail_only`: no state, tail rows and no stored body (genesis inserts,
       #1339): nothing to compare until a checkpoint, and nothing to lose.
     * `null_state_with_content`: live projectable notes with no state and a
@@ -44,10 +45,14 @@ defmodule Engram.Notes.BodyDriftAudit do
       `tail`, `tail_only`, `not_projectable`, `empty`,
       `null_state_with_content` and `errors`; `scanned` below `live` is a gap.
     * `errors`: reason => count (`:decrypt`, `:unsafe`, `:undecodable`,
-      `:owner_missing`, `:error` for a raise).
+      `:owner_missing`, `:no_path` when neither path nor name gives one, so
+      its kind is unknown, `:error` for a raise).
     * `decode`: per size bucket, derive time p50/p99/max (log2 bins, so the
       percentiles are bin upper bounds) and the largest native peak;
       `decode_by_clients` the same by client-id count (bloated states).
+
+  A note that fails a gate logs one `body drift audit mismatch` warning
+  (`note_hmac`, `reason`: the gate), the first #{20} per gate and run.
 
   Paced and gated: `batch:` notes per page (default #{100}), then
   `pause_ms:` (default #{50}), and before each page
@@ -83,6 +88,9 @@ defmodule Engram.Notes.BodyDriftAudit do
   @count_timeout_ms 60_000
   # Hashed ids kept (and logged) for root-causing; the count is exact anyway.
   @max_mismatch_ids 100
+  # The counts go on past it; the log only has to name notes to look at.
+  @max_logged_per_gate 20
+  @only_stored BodyDrift.only_stored()
 
   @size_buckets [
     {4_096, "<4KB"},
@@ -180,6 +188,7 @@ defmodule Engram.Notes.BodyDriftAudit do
       empty: 0,
       live: 0,
       canvas_blank_with_body: 0,
+      frontmatter_text_lost: 0,
       errors: %{},
       decode: %{},
       decode_by_clients: %{},
@@ -296,13 +305,19 @@ defmodule Engram.Notes.BodyDriftAudit do
     acc =
       case NoteScan.safe(fn -> check(user, vault, note_id, tail?) end) do
         {:ok, outcome} -> record(acc, outcome, note_id)
-        {:error, reason} -> %{acc | errors: Map.update(acc.errors, reason, 1, &(&1 + 1))}
+        {:error, reason} -> unreadable(acc, reason, note_id)
       end
 
     acc = %{acc | scanned: acc.scanned + 1, last_id: note_id}
     every = NoteScan.positive(opts, :progress_every, @progress_every)
     if rem(acc.scanned, every) == 0, do: progress(acc)
     acc
+  end
+
+  defp unreadable(acc, reason, note_id) do
+    seen = acc.errors |> Map.values() |> Enum.sum()
+    :ok = warn_gate(seen, :unreadable, note_id, reason_label: reason)
+    %{acc | errors: Map.update(acc.errors, reason, 1, &(&1 + 1))}
   end
 
   defp check(user, vault, _note_id, _tail?) when is_nil(user) or is_nil(vault),
@@ -319,21 +334,27 @@ defmodule Engram.Notes.BodyDriftAudit do
     with %Note{} <- note,
          {:ok, plain} <- decrypt(Crypto.decrypt_note_fields_stored(note, user)),
          {:ok, state} <- decrypt(Crypto.decrypt_crdt_state(note, user)) do
-      plain = Location.with_keyless_path(user, plain)
-      content = plain.content || ""
-      kind = CrdtText.kind(plain.path)
-
-      base = %{
-        kind: kind || :other,
-        bytes: byte_size(content),
-        bucket: size_bucket(byte_size(content))
-      }
-
-      compare(base, kind, state, tail?, content, note_id)
+      user |> Location.with_keyless_path(plain) |> compare_note(state, tail?, note_id)
     else
       nil -> {:error, :not_found}
       {:error, _} = err -> err
     end
+  end
+
+  # No path, no kind: a markdown note would pass as "not projectable".
+  defp compare_note(%Note{path: nil}, _state, _tail?, _note_id), do: {:error, :no_path}
+
+  defp compare_note(%Note{} = plain, state, tail?, note_id) do
+    content = plain.content || ""
+    kind = CrdtText.kind(plain.path)
+
+    base = %{
+      kind: kind || :other,
+      bytes: byte_size(content),
+      bucket: size_bucket(byte_size(content))
+    }
+
+    compare(base, kind, state, tail?, content, note_id)
   end
 
   defp decrypt({:ok, value}), do: {:ok, value}
@@ -376,16 +397,23 @@ defmodule Engram.Notes.BodyDriftAudit do
         %{acc | tail_only: acc.tail_only + 1}
 
       :null_state_with_content ->
-        %{acc | null_state_with_content: acc.null_state_with_content + 1}
+        gate(acc, :null_state_with_content, o, note_id)
 
       c ->
-        acc |> timing(o) |> stored_only(c) |> outcome(c, o, note_id)
+        acc |> timing(o) |> stored_only(c, o, note_id) |> outcome(c, o, note_id)
     end
   end
 
-  # The board is only in `content_ct`: counted with or without a tail.
-  defp stored_only(acc, :canvas_blank_with_body), do: bump(acc, :canvas_blank_with_body)
-  defp stored_only(acc, _class), do: acc
+  # Text only `content_ct` holds: counted with or without a tail.
+  defp stored_only(acc, class, o, note_id) when class in @only_stored,
+    do: gate(acc, class, o, note_id)
+
+  defp stored_only(acc, _class, _o, _note_id), do: acc
+
+  defp gate(acc, gate, o, note_id) do
+    :ok = warn_mismatch(Map.fetch!(acc, gate), gate, o, note_id)
+    bump(acc, gate)
+  end
 
   defp outcome(acc, class, %{tail?: true} = o, note_id) do
     tail =
@@ -394,7 +422,7 @@ defmodule Engram.Notes.BodyDriftAudit do
           bump(acc.tail, :matched)
 
         :unexplained ->
-          :ok = warn_mismatch(acc.tail.unexplained, o, HMAC.hash_id(note_id))
+          :ok = warn_mismatch(acc.tail.unexplained, :tail_unexplained, o, note_id)
           acc.tail |> bump(:mismatched) |> bump(:unexplained)
 
         _explained ->
@@ -421,9 +449,7 @@ defmodule Engram.Notes.BodyDriftAudit do
   defp bump(map, key), do: Map.update!(map, key, &(&1 + 1))
 
   defp unexplained(acc, o, note_id) do
-    hashed = HMAC.hash_id(note_id)
-
-    :ok = warn_mismatch(acc.unexplained, o, hashed)
+    :ok = warn_mismatch(acc.unexplained, :unexplained, o, note_id)
 
     %{
       acc
@@ -431,22 +457,25 @@ defmodule Engram.Notes.BodyDriftAudit do
         mismatches: Map.update(acc.mismatches, {o.kind, o.bucket}, 1, &(&1 + 1)),
         mismatch_ids:
           if(acc.unexplained < @max_mismatch_ids,
-            do: [hashed | acc.mismatch_ids],
+            do: [HMAC.hash_id(note_id) | acc.mismatch_ids],
             else: acc.mismatch_ids
           )
     }
   end
 
-  # `seen`: how many of its kind (tail or not) were logged before it.
-  defp warn_mismatch(seen, _o, _hashed) when seen >= @max_mismatch_ids, do: :ok
+  defp warn_mismatch(seen, gate, o, note_id),
+    do: warn_gate(seen, gate, note_id, kind: o.kind, size_bucket: o.bucket)
 
-  defp warn_mismatch(_seen, o, hashed) do
+  # `seen`: how many notes failed this gate before it.
+  defp warn_gate(seen, _gate, _note_id, _extra) when seen >= @max_logged_per_gate, do: :ok
+
+  defp warn_gate(_seen, gate, note_id, extra) do
     Logger.warning(
       "body drift audit mismatch",
-      Metadata.with_category(:warning, :data,
-        note_hmac: hashed,
-        kind: o.kind,
-        size_bucket: o.bucket
+      Metadata.with_category(
+        :warning,
+        :data,
+        [note_hmac: HMAC.hash_id(note_id), reason: gate] ++ extra
       )
       |> Metadata.ship_to_loki()
     )
@@ -530,7 +559,7 @@ defmodule Engram.Notes.BodyDriftAudit do
   # the metrics report. Timings, kinds and the hashed id list are `run/1`'s
   # alone (an unexplained id is logged when it is found).
   @counters ~w(scanned compared matched mismatched unexplained tail_only null_state_with_content
-               not_projectable empty live canvas_blank_with_body)a
+               not_projectable empty live canvas_blank_with_body frontmatter_text_lost)a
   @tail ~w(matched mismatched unexplained)a
 
   defp snapshot(acc) do
@@ -544,6 +573,13 @@ defmodule Engram.Notes.BodyDriftAudit do
       "last_id" => acc.last_id
     })
   end
+
+  @doc """
+  Whether `snapshot` has every count this build reports. One an older build
+  stored lacks the newer gates, so it can neither pass nor be resumed.
+  """
+  @spec complete?(map()) :: boolean()
+  def complete?(snapshot), do: Enum.all?(@counters, &is_map_key(snapshot, to_string(&1)))
 
   defp restore(snapshot) do
     empty()
@@ -595,6 +631,7 @@ defmodule Engram.Notes.BodyDriftAudit do
       empty: snapshot["empty"],
       null_state: snapshot["null_state_with_content"],
       canvas_blank_with_body: snapshot["canvas_blank_with_body"],
+      frontmatter_text_lost: snapshot["frontmatter_text_lost"],
       unreadable: errors(snapshot),
       classes: labels(snapshot["classes"]),
       error_reasons: labels(snapshot["errors"]),
