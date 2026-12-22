@@ -38,22 +38,21 @@ new note, keeps the old link's time and is rewritten.
 Asked only when a newer link would really change, once per page of 100 linking
 notes for all of the page's targets. Three reads, none growing with the vault:
 
-- Notes: the user's deletes since `renamed_at`
-  (`notes_trashed_user_deleted_at`), at most 1,000 rows.
-- Attachments: the vault's rows changed after the rename's `seq`, at most
-  1,000 (`attachments_vault_id_seq_id_index`). The rename's own rows and
-  tombstones are at or below that `seq`, so they are not read.
+- Notes and attachments: the vault's rows changed after the rename's `seq`,
+  at most 1,000 of each, on `(vault_id, seq, id)`. The rename's own rows are at
+  or below that `seq`. No other account's rows are read, and no vault-sized
+  read: an index by deletion time (`notes_trashed_deleted_at`) serves every
+  account and was picked for a large user, so it is not used.
 - Jobs: this vault's rewrite jobs (`args @> {"rewrite_vault": ...}` on
   `oban_jobs_args_index`), so bounded by job retention, not by other accounts.
 
-Over 1,000 deletes (notes) or changes (attachments) since the rename, every name
-counts as taken and newer links stay as typed. A job runs within seconds to 10
-minutes of its rename, so an ordinary vault stays far below that. It no longer
-suffices if users who bulk-delete during a rename report offline links left
-behind.
+Over 1,000 changed rows since the rename (any write counts, the rewrites of a
+large rename included), every name counts as taken: a late offline link keeps
+the old name. It is never pointed at another file. A job runs within seconds to
+10 minutes of its rename, so an ordinary vault stays below that.
 
 Jobs queued before this shipped have no `rewrite_vault` key, so neither lookup
-sees them, and no `seq`, so for an attachment every name counts as taken; gone
+sees them, and no `seq`, so every name counts as taken; gone
 once they have run.
 
 ## Left unchanged on purpose (the safe side)

@@ -52,7 +52,6 @@ defmodule Engram.Links do
   alias Engram.Links.NoteLink
   alias Engram.Links.Parser
   alias Engram.Logger.DecryptFailure
-  alias Engram.Notes.HardDelete
   alias Engram.Notes.Location
   alias Engram.Notes.Note
   alias Engram.Repo
@@ -301,57 +300,52 @@ defmodule Engram.Links do
   @deleted_names_limit 1_000
 
   @doc """
-  `{basename_hmac, id}` of the `kind` rows of this vault deleted since the
-  rename, or `:unknown` when more than `:link_deleted_names_limit` (1,000)
-  rows would have to be read, or when an attachment rename carries no `seq`.
-  A read bounded by that limit on an existing index, whatever the vault's size
-  (docs/context/link-rewrite-link-age.md).
+  `{basename_hmac, id}` of the `kind` rows of this vault deleted after the
+  rename with change `seq`, or `:unknown` when more than
+  `:link_deleted_names_limit` (1,000) rows changed since (or the job carries no
+  `seq`). The caller then treats every name as taken.
 
-  Notes: `since` is the rename's time; the user's trashed notes from then,
-  `notes_trashed_user_deleted_at` (a rename's own tombstone is not trash).
-  Attachments: `since` is the rename's `seq`; the vault's rows changed after
-  it. A rename's own rows, its tombstones included, are at or below it.
+  Reads the vault's rows with a higher `seq` on `(vault_id, seq, id)`: at most
+  the limit plus one, whatever the vault or the other accounts hold. A rename's
+  own rows are at or below its `seq`. Rename tombstones of later renames are
+  left out (their rename's job says who holds the name).
   """
-  @spec names_deleted_since(map(), map(), :note | :attachment, DateTime.t() | integer() | nil) ::
+  @spec names_deleted_since(map(), map(), :note | :attachment, integer() | nil) ::
           [{binary(), binary()}] | :unknown
-  def names_deleted_since(user, vault, :note, since) do
-    limit = deleted_names_limit()
+  def names_deleted_since(_user, _vault, _kind, nil), do: :unknown
 
-    rows =
-      Repo.with_tenant!(user.id, fn ->
-        HardDelete.user_trashed()
-        |> where([n], n.user_id == ^user.id and n.deleted_at >= ^since)
-        |> order_by([n], n.deleted_at)
-        |> limit(^(limit + 1))
-        |> select([n], {n.basename_hmac, n.id, n.vault_id})
-        |> Repo.all()
-      end)
+  def names_deleted_since(user, vault, kind, seq) do
+    limit = deleted_names_limit()
+    rows = Repo.with_tenant!(user.id, fn -> changed_since(user, vault, kind, seq, limit + 1) end)
 
     if length(rows) > limit,
       do: :unknown,
-      else: for({hmac, id, vault_id} <- rows, vault_id == vault.id, do: {hmac, id})
+      else:
+        for({hmac, id, %{} = _deleted_at, mark} <- rows, mark not in ["", nil], do: {hmac, id})
   end
 
-  def names_deleted_since(_user, _vault, :attachment, nil), do: :unknown
+  # `mark` is what only a user's delete keeps: a rename's tombstone has an empty
+  # content hash (note) or no blob (attachment). No `kind` filter on notes: it
+  # would let the read pass the limit, and a folder marker can only make a name
+  # count as taken.
+  defp changed_since(user, vault, :note, seq, limit) do
+    changed(Note, user, vault, seq, limit)
+    |> select([r], {r.basename_hmac, r.id, r.deleted_at, r.content_hash})
+    |> Repo.all()
+  end
 
-  def names_deleted_since(user, vault, :attachment, since_seq) do
-    limit = deleted_names_limit()
+  defp changed_since(user, vault, :attachment, seq, limit) do
+    changed(Attachment, user, vault, seq, limit)
+    |> select([r], {r.basename_hmac, r.id, r.deleted_at, r.storage_key})
+    |> Repo.all()
+  end
 
-    rows =
-      Repo.with_tenant!(user.id, fn ->
-        Repo.all(
-          from(a in Attachment,
-            where: a.user_id == ^user.id and a.vault_id == ^vault.id and a.seq > ^since_seq,
-            order_by: [desc: a.seq, desc: a.id],
-            limit: ^(limit + 1),
-            select: {a.basename_hmac, a.id, a.deleted_at}
-          )
-        )
-      end)
-
-    if length(rows) > limit,
-      do: :unknown,
-      else: for({hmac, id, %DateTime{}} <- rows, do: {hmac, id})
+  defp changed(schema, user, vault, seq, limit) do
+    from(r in schema,
+      where: r.user_id == ^user.id and r.vault_id == ^vault.id and r.seq > ^seq,
+      order_by: [desc: r.seq, desc: r.id],
+      limit: ^limit
+    )
   end
 
   defp deleted_names_limit,

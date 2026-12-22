@@ -2672,7 +2672,7 @@ defmodule Engram.Notes do
                   # relocate; Enqueue.enqueue never raises.
                   _ =
                     if crdt_rename_rewrites?(origin) do
-                      enqueue_crdt_rename_rewrite(user, vault, moved.id, decrypted.path)
+                      enqueue_crdt_rename_rewrite(user, vault, moved, decrypted.path)
                     end
 
                   # Carry the OLD path so the post-commit handler can fan an
@@ -2721,7 +2721,7 @@ defmodule Engram.Notes do
   # this very function), but this runs INSIDE the relocate transaction and
   # a rewrite failure must never fail the rename — so an error skips the
   # enqueue (ids-only warning) instead of crashing the transaction.
-  defp enqueue_crdt_rename_rewrite(user, vault, note_id, old_path) do
+  defp enqueue_crdt_rename_rewrite(user, vault, %{id: note_id, seq: seq}, old_path) do
     case Crypto.get_dek(user) do
       {:ok, dek} ->
         aad = Crypto.aad_for_row("oban_rewrite_note_links", "old_path", note_id)
@@ -2736,7 +2736,8 @@ defmodule Engram.Notes do
             old_path_hmac_b64!(user, old_path),
             Base.encode64(Links.basename_hmac(user, Links.basename_key(old_path))),
             old_path_ciphertext: Base.encode64(ct),
-            old_path_nonce: Base.encode64(nonce)
+            old_path_nonce: Base.encode64(nonce),
+            seq: seq
           ),
           "rewrite_note_links"
         )
@@ -2935,7 +2936,7 @@ defmodule Engram.Notes do
             # left no old-path tombstone for the worker to read.
             _ =
               if renamed? and crdt_rename_rewrites?(origin) do
-                enqueue_crdt_rename_rewrite(user, vault, decrypted.id, prior.path)
+                enqueue_crdt_rename_rewrite(user, vault, decrypted, prior.path)
               end
 
             # A rename-restore carries the OLD (tombstone) path so peers clear
@@ -6272,7 +6273,8 @@ defmodule Engram.Notes do
               :note,
               note.id,
               old_path_hmac_b64!(user, old_path),
-              Base.encode64(Links.basename_hmac(user, Links.basename_key(old_path)))
+              Base.encode64(Links.basename_hmac(user, Links.basename_key(old_path))),
+              seq: note.seq
             ),
             "rewrite_note_links"
           )
@@ -10873,7 +10875,7 @@ defmodule Engram.Notes do
 
                 # The link-rewrite fan-out commits with the rows it
                 # covers (bulk inserts, bounded by Engram.Batch.insert_rows/0).
-                enqueue_rename_cascade_jobs(user, vault, moves)
+                enqueue_rename_cascade_jobs(user, vault, moves, seq)
 
                 seq
               end)
@@ -10973,14 +10975,14 @@ defmodule Engram.Notes do
   # plugin never calls the folder-rename REST surface, so every caller here
   # is web/MCP and must rewrite. Gated on a real move: the idempotent
   # same-folder branch reaches this with old == new.
-  defp enqueue_rename_cascade_jobs(user, vault, moves) do
+  defp enqueue_rename_cascade_jobs(user, vault, moves, seq) do
     moves
     |> Enum.filter(fn {_n, old, new, _f, _h} -> old != new end)
     |> Enum.map(fn {note, old, _new, _folder, old_hmac} ->
       {:note, note.id, old_hmac,
        Base.encode64(Links.basename_hmac(user, Links.basename_key(old)))}
     end)
-    |> then(&RewriteNoteLinks.new_for_folder(user.id, vault.id, &1))
+    |> then(&RewriteNoteLinks.new_for_folder(user.id, vault.id, &1, seq: seq))
     |> Enqueue.enqueue_all("rewrite_note_links")
   end
 

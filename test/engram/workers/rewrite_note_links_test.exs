@@ -274,6 +274,24 @@ defmodule Engram.Workers.RewriteNoteLinksTest do
       assert authoritative!(user, source.id) == "[[Inbox]]"
     end
 
+    # The cap cuts the read off before it reaches the delete that took the name:
+    # the link stays as typed, never pointed at the renamed note.
+    test "a delete beyond the read limit still leaves the link as typed", ctx do
+      %{user: user, vault: vault} = ctx
+      Application.put_env(:engram, :link_deleted_names_limit, 2)
+      on_exit(fn -> Application.delete_env(:engram, :link_deleted_names_limit) end)
+      write!(user, vault, "Inbox.md", "# old")
+      job = rename!(user, vault, "Inbox.md", "Archive.md")
+      write!(user, vault, "Inbox.md", "# new")
+      :ok = Notes.delete_note(user, vault, "Inbox.md")
+      for name <- ~w(a b c), do: write!(user, vault, "#{name}.md", name)
+      source = seed_source!(user, vault, "Offline.md", "[[Inbox]]")
+
+      run!(job)
+
+      assert authoritative!(user, source.id) == "[[Inbox]]"
+    end
+
     # A rename leaves a tombstone under the old name (attachments: a new row,
     # its own name, stamped in the same second). That is not another file.
     for {label, limit, move} <- [

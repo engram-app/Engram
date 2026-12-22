@@ -281,8 +281,8 @@ defmodule Engram.Workers.RewriteNoteLinks do
 
   defp now, do: DateTime.to_iso8601(DateTime.utc_now())
 
-  # The rename's change `seq`, when it moved or could strand an attachment:
-  # deletes after the rename are read by it (`Links.names_deleted_since/4`).
+  # The rename's change `seq`: deletes after the rename are read by it
+  # (`Links.names_deleted_since/4`).
   defp put_seq(args, nil), do: args
   defp put_seq(args, seq), do: Map.put(args, "seq", seq)
 
@@ -668,11 +668,10 @@ defmodule Engram.Workers.RewriteNoteLinks do
 
   defp taken_since(user, vault, targets, args) do
     until = renamed_at(args)
-    since = %{note: until, attachment: args["seq"]}
 
     deleted =
       Map.new(Enum.uniq_by(targets, & &1.kind), fn %{kind: kind} ->
-        {kind, Links.names_deleted_since(user, vault, kind, since[kind])}
+        {kind, Links.names_deleted_since(user, vault, kind, args["seq"])}
       end)
 
     names = targets |> Enum.map(&Base.encode64(&1.old_basename_hmac)) |> Enum.uniq()

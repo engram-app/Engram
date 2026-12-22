@@ -5,6 +5,8 @@ defmodule Engram.Links.DeletedNamesTest do
   use Engram.DataCase, async: false
   use Oban.Testing, repo: Engram.Repo
 
+  @moduletag timeout: :timer.minutes(5)
+
   alias Engram.Attachments
   alias Engram.Links
   alias Engram.Links.Parser
@@ -16,14 +18,10 @@ defmodule Engram.Links.DeletedNamesTest do
   setup do
     {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
     vault = insert(:vault, user: user)
-    %{user: user, vault: vault, since: DateTime.utc_now()}
+    %{user: user, vault: vault}
   end
 
-  # A note read is by time, an attachment read by the vault's change seq.
-  defp mark(:note, _ctx), do: DateTime.utc_now()
-
-  defp mark(:attachment, %{user: user, vault: vault}),
-    do: Engram.Vaults.current_seq(user.id, vault.id)
+  defp mark(%{user: user, vault: vault}), do: Engram.Vaults.current_seq(user.id, vault.id)
 
   defp deleted_note!(user, vault, path) do
     {:ok, note} =
@@ -56,19 +54,19 @@ defmodule Engram.Links.DeletedNamesTest do
       ] do
     test "#{kind}: lists what was deleted since, and only that", ctx do
       %{user: user, vault: vault} = ctx
-      since = mark(unquote(kind), ctx)
+      since = mark(ctx)
       row = deleted(unquote(make), user, vault, unquote(name))
 
       assert [{_hmac, id}] = Links.names_deleted_since(user, vault, unquote(kind), since)
       assert id == row.id
 
-      later = mark(unquote(kind), ctx)
+      later = mark(ctx)
       assert Links.names_deleted_since(user, vault, unquote(kind), later) == []
     end
 
     test "#{kind}: more rows than the limit is unknown, not a partial answer", ctx do
       %{user: user, vault: vault} = ctx
-      since = mark(unquote(kind), ctx)
+      since = mark(ctx)
       deleted(unquote(make), user, vault, "1" <> unquote(name))
       deleted(unquote(make), user, vault, "2" <> unquote(name))
       limit!(1)
@@ -82,46 +80,95 @@ defmodule Engram.Links.DeletedNamesTest do
   defp deleted(:deleted_attachment!, user, vault, path),
     do: deleted_attachment!(user, vault, path)
 
-  defp plan(queries, pattern, table) do
-    assert [sql] = for(%{sql: sql} <- queries, sql =~ pattern, uniq: true, do: sql)
-    QueryPlan.generic_plan(sql, analyze: [table], fresh: true)
-  end
-
-  # `n` more rows of the vault, copies of one attachment as tombstones. On an
-  # empty table every vault_id index costs the same and the pick is arbitrary.
-  defp seed_attachments!(user, vault, n) do
-    row = deleted_attachment!(user, vault, "seed.png")
-
+  # `n` more tombstones of `row_id` in `vault` (and its owner), at seqs 1..n.
+  defp copy_rows!(table, row_id, vault, n) do
     Repo.query!(
       """
-      INSERT INTO attachments
-      SELECT (jsonb_populate_record(a, jsonb_build_object(
-        'id', gen_random_uuid(), 'seq', a.seq + i))).*
-      FROM attachments AS a, generate_series(1, $2) AS i
-      WHERE a.id = $1
+      INSERT INTO #{table}
+      SELECT (jsonb_populate_record(r, jsonb_build_object(
+        'id', gen_random_uuid(), 'user_id', $4::uuid, 'vault_id', $2::uuid, 'seq', i,
+        'folder_ref_id', NULL::uuid,
+        'deleted_at', (now() at time zone 'utc') - make_interval(secs => i)))).*
+      FROM #{table} AS r, generate_series(1, $3) AS i
+      WHERE r.id = $1
       """,
-      [Ecto.UUID.dump!(row.id), n]
+      [Ecto.UUID.dump!(row_id), Ecto.UUID.dump!(vault.id), n, Ecto.UUID.dump!(vault.user_id)],
+      timeout: :infinity
     )
   end
 
-  test "each read is served by its index", ctx do
-    %{user: user, vault: vault} = ctx
-    seed_attachments!(user, vault, 3_000)
+  defp person do
+    {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
+    {user, insert(:vault, user: user)}
+  end
 
-    for {kind, table, pattern, index} <- [
-          {:note, "notes", ~r/FROM "notes"/, "notes_trashed_user_deleted_at"},
-          {:attachment, "attachments", ~r/FROM "attachments"/,
-           "attachments_vault_id_seq_id_index"}
-        ] do
-      since = mark(kind, ctx)
+  # One `copy_rows!` per `{owner, size}`, then statistics as prod has them: a
+  # generic plan costs `user_id = $n` and `vault_id = $n` as one of hundreds
+  # (notes-generic-plan-mis-pick.md). ALTER and ANALYZE roll back.
+  defp seed!(table, row_id, shape) do
+    for {{_user, vault}, n} <- shape, do: copy_rows!(table, row_id, vault, n)
 
-      {_, queries} =
-        QueryRecorder.record(fn -> Links.names_deleted_since(user, vault, kind, since) end)
+    for column <- ~w(user_id vault_id) do
+      Repo.query!("ALTER TABLE #{table} ALTER COLUMN #{column} SET (n_distinct = 400)")
+    end
 
-      plan = plan(queries, pattern, table)
-      assert plan =~ index
-      # The attachment read stops at its limit only if the index orders it.
-      if kind == :attachment, do: refute(plan =~ "Sort")
+    Repo.query!("ANALYZE #{table}")
+  end
+
+  # The recorded read as prod runs it (`engram_app` under RLS, custom and
+  # generic plan): the seq index, in order, and never more rows than its limit.
+  defp assert_capped_read(kind, table, {user, vault}, since_seq) do
+    {_, queries} =
+      QueryRecorder.record(fn -> Links.names_deleted_since(user, vault, kind, since_seq) end)
+
+    assert [{sql, params}] =
+             for(
+               %{sql: sql, params: params} <- queries,
+               sql =~ ~s(FROM "#{table}"),
+               uniq: true,
+               do: {sql, params}
+             )
+
+    for {mode, plan} <- QueryPlan.rls_plans(user.id, sql, params) do
+      note = "#{mode} since=#{since_seq}:\n#{plan}"
+      assert plan =~ "#{table}_vault_id_seq_id_index", note
+      refute plan =~ "Sort", note
+
+      read =
+        ~r/(?:on #{table} \w+ \(actual rows=|Rows Removed by Filter: )(\d+)/
+        |> Regex.scan(plan)
+        |> Enum.map(fn [_, n] -> String.to_integer(n) end)
+        |> Enum.sum()
+
+      assert read <= 1_001, note
+    end
+  end
+
+  for {kind, table, make, name} <- [
+        {:note, "notes", :deleted_note!, "seed.md"},
+        {:attachment, "attachments", :deleted_attachment!, "seed.png"}
+      ] do
+    test "#{kind}: the read is capped when 21 users hold alike", ctx do
+      %{user: user, vault: vault} = ctx
+      row = deleted(unquote(make), user, vault, unquote(name))
+      one = person()
+      seed!(unquote(table), row.id, [{one, 1_500} | for(_ <- 1..20, do: {person(), 1_500})])
+
+      for since <- [0, 1_300],
+          do: assert_capped_read(unquote(kind), unquote(table), one, since)
+    end
+
+    test "#{kind}: the read is capped for one big user and for a small one", ctx do
+      %{user: user, vault: vault} = ctx
+      row = deleted(unquote(make), user, vault, unquote(name))
+      big = person()
+      [small | _] = smalls = for _ <- 1..20, do: person()
+      seed!(unquote(table), row.id, [{big, 20_000} | Enum.map(smalls, &{&1, 5})])
+
+      for since <- [0, 19_700],
+          do: assert_capped_read(unquote(kind), unquote(table), big, since)
+
+      assert_capped_read(unquote(kind), unquote(table), small, 0)
     end
   end
 
