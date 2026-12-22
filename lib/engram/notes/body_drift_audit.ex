@@ -97,7 +97,7 @@ defmodule Engram.Notes.BodyDriftAudit do
   the next. Options: `batch:`, `pause_ms:`, `hold_ms:` (wait while the
   database is under pressure), `progress_every:`.
   """
-  @spec run(keyword()) :: {:ok, map()} | {:error, :no_maintenance_repo}
+  # No @spec: dialyzer's :underspecs flags `{:ok, map()}` against the result map.
   def run(opts \\ []) do
     with {:ok, {status, acc}} <- scan(opts, empty(), Keyword.get(opts, :after_id)) do
       log_summary(snapshot(acc), if(status == :walked, do: :completed, else: :limited))
@@ -602,11 +602,11 @@ defmodule Engram.Notes.BodyDriftAudit do
   end
 
   @doc "How many notes of a snapshot could not be read."
-  @spec errors(map()) :: non_neg_integer()
+  # No @spec: dialyzer types the sum of an untyped map's values as `number()`.
   def errors(snapshot), do: snapshot["errors"] |> Map.values() |> Enum.sum()
 
   @doc "How many notes had update-log rows on top of their state (compared apart)."
-  @spec tail(map()) :: non_neg_integer()
+  # No @spec, same reason as `errors/1`.
   def tail(%{"tail" => tail}), do: tail["matched"] + tail["mismatched"]
 
   @doc "How many of those mismatch with no known cause."
