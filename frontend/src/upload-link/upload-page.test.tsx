@@ -276,7 +276,10 @@ describe("Uploader states", () => {
 		expect((await screen.findByRole("alert")).textContent).toBe(
 			"This link expired or was turned off. Ask the assistant for a new one.",
 		);
-		expect(screen.getAllByText("Not uploaded")).toHaveLength(2);
+		const unsent = screen.getAllByText("Not uploaded");
+		expect(unsent).toHaveLength(2);
+		expect(new Set(unsent.map((el) => el.className)).size).toBe(1);
+		expect(unsent[0]?.className).toContain("destructive");
 		expect(screen.queryByRole("button", { name: "Add more files" })).toBe(null);
 	});
 
@@ -499,11 +502,12 @@ describe("Uploader when things go wrong", () => {
 
 	it("refuses note files before upload", async () => {
 		render(<Uploader session={roomy} />);
-		pick("Plan.MD", "a.txt");
+		pick("Plan.MD", "Board.canvas", "a.txt");
 		await screen.findByRole("heading", { name: "1 file saved" });
-		expect(screen.getByRole("alert").textContent).toBe(
-			"Plan.MD: notes can't be uploaded here. Ask the assistant to save it as a note.",
-		);
+		expect(screen.getAllByText(/Markdown and canvas files/u).map((li) => li.textContent)).toEqual([
+			"Plan.MD: Markdown and canvas files are notes, not attachments.",
+			"Board.canvas: Markdown and canvas files are notes, not attachments.",
+		]);
 		expect(upload).toHaveBeenCalledTimes(1);
 	});
 

@@ -439,6 +439,29 @@ async function complete(
 	}
 }
 
+/** What became of an upload whose complete lost its answer: the upload when it
+ *  is saved, null when it never will be (start over). Complete is idempotent
+ *  and answers a saved session with its row, so asking again also finishes one
+ *  that only lacked the request. Throws while there is no verdict yet. */
+async function settledUpload(uploadId: string, digest: string): Promise<UploadResult | null> {
+	const resp = await directPost("/attachment-uploads/complete", {
+		uploads: [{ upload_id: uploadId, plaintext_digest: digest }],
+	});
+	const item = firstItem(resp, "uploads");
+	const verdict = completeVerdict(item, 1, false);
+	if (verdict.kind === "done") {
+		return { attachment: attachmentOf(item) };
+	}
+	if (verdict.kind === "superseded") {
+		return { attachment: null };
+	}
+	// Still saving, or the server or its storage is in trouble.
+	if (item.assembled === true || (typeof item.status === "number" && item.status >= 500)) {
+		throw itemError(item);
+	}
+	return null;
+}
+
 /** Abort before fallback (spec section 5): frees the session's declared
  *  bytes before the server route's start counts them. Best effort: the 24 h
  *  sweep reclaims a session this cannot reach. */
@@ -669,7 +692,9 @@ async function transfer(
 			await put(batch, await partUrls(uploadId, batch, signal));
 			next += batch.length;
 		}
-		return await complete(uploadId, digest(), sealer, opts);
+		const plaintext = digest();
+		opts.onCompleting?.(() => settledUpload(uploadId, plaintext));
+		return await complete(uploadId, plaintext, sealer, opts);
 	} catch (e) {
 		await abortSession(uploadId);
 		if (e instanceof DirectFallback || e instanceof SealedLengthChanged || !fallbackWorthy(e)) {
@@ -849,6 +874,9 @@ export interface UploadOpts {
 	signal?: AbortSignal;
 	onProgress?: (done: number, total: number) => void;
 	onRetry?: (err: unknown) => void;
+	/** Every byte is stored and the save is about to be asked for. If its
+	 *  answer is lost, `check` says whether it happened (see settledUpload). */
+	onCompleting?: (check: () => Promise<UploadResult | null>) => void;
 	/** Test seam: sealed bytes per start or part-urls call. */
 	batchBytes?: number;
 	/** Test seam: the first complete retry's wait. */

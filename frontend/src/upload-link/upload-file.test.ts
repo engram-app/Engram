@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import type { UploadOpts, UploadResult } from "../api/attachment-transfer";
 import { ApiError } from "../api/client";
 import { suffixedName } from "./names";
 import { uploadIntoFolder } from "./upload-file";
@@ -37,6 +38,41 @@ describe("uploadIntoFolder", () => {
 		await expect(uploadIntoFolder(file, "", {}, upload)).rejects.toMatchObject({ status: 409 });
 		expect(upload).toHaveBeenCalledTimes(6);
 		expect(upload.mock.calls[5]?.[1]).toBe("report.final (5).pdf");
+	});
+
+	/** An upload whose connection drops while the server saves it. */
+	const droppedAtSave = (check: () => Promise<unknown>) =>
+		vi.fn(async (_file: File, _path: string, opts?: UploadOpts) => {
+			opts?.onCompleting?.(check as () => Promise<UploadResult | null>);
+			throw new TypeError("Failed to fetch");
+		});
+
+	it("a file saved before the connection dropped is not saved again", async () => {
+		const f = new File(["x"], "a.pdf");
+		const check = vi
+			.fn()
+			.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+			.mockResolvedValueOnce({ attachment: null });
+		const upload = droppedAtSave(check);
+		await expect(uploadIntoFolder(f, "in", {}, upload)).rejects.toBeInstanceOf(TypeError);
+		await expect(uploadIntoFolder(f, "in", {}, upload)).rejects.toBeInstanceOf(TypeError);
+		await expect(uploadIntoFolder(f, "in", {}, upload)).resolves.toEqual({ name: "a.pdf" });
+		expect(upload).toHaveBeenCalledTimes(1);
+	});
+
+	it("a file the server did not save is sent again under its own name", async () => {
+		const f = new File(["x"], "a.pdf");
+		await expect(
+			uploadIntoFolder(
+				f,
+				"in",
+				{},
+				droppedAtSave(() => Promise.resolve(null)),
+			),
+		).rejects.toBeInstanceOf(TypeError);
+		const again = vi.fn().mockResolvedValue({ attachment: null });
+		await expect(uploadIntoFolder(f, "in", {}, again)).resolves.toEqual({ name: "a.pdf" });
+		expect(again).toHaveBeenCalledTimes(1);
 	});
 
 	it("does not retry other errors", async () => {

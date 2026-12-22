@@ -13,6 +13,7 @@ import {
 	directDownload,
 	directUpload,
 	fetchAttachmentBlob,
+	type UploadResult,
 	uploadAttachment,
 } from "./attachment-transfer";
 import { ApiError } from "./client";
@@ -412,6 +413,59 @@ describe("direct upload", () => {
 		expect(del).toHaveBeenCalledTimes(1);
 		expect(postRaw).toHaveBeenCalledTimes(1);
 		expect(out.attachment).toMatchObject({ id: "srv" });
+	});
+
+	test("a complete whose answer was lost can be asked about later", async () => {
+		let committed = false;
+		fake.onComplete = (s) => {
+			if (committed) {
+				return { uploads: [{ status: 200, attachment: { id: "a1", path: s.path } }] };
+			}
+			throw new TypeError("Failed to fetch");
+		};
+		let settle: (() => Promise<UploadResult | null>) | undefined;
+		const lost = directUpload(file(10), "a.bin", {
+			partSize: PART,
+			retryMs: 0,
+			onCompleting: (check) => {
+				settle = check;
+			},
+		});
+		await expect(lost).rejects.toBeInstanceOf(DirectFallback);
+		// Still no connection: no verdict, so the caller must ask again.
+		await expect(settle?.()).rejects.toBeInstanceOf(DirectFallback);
+		committed = true;
+		await expect(settle?.()).resolves.toMatchObject({ attachment: { id: "a1" } });
+		expect(fake.starts).toHaveLength(1);
+	});
+
+	test.each([
+		["gone", { status: 404, error: "not_found" }, null],
+		["parts missing", { status: 409, error: "missing_parts", missing: [1] }, null],
+		["replaced since", { status: 404, error: "upload_superseded" }, { attachment: null }],
+	])("asking about a session that is %s", async (_name, item, answer) => {
+		fake.onComplete = (_s, n) => (n > 3 ? { uploads: [item] } : null);
+		let settle: (() => Promise<UploadResult | null>) | undefined;
+		await directUpload(file(10), "a.bin", {
+			partSize: PART,
+			onCompleting: (check) => {
+				settle = check;
+			},
+		});
+		fake.completeCalls = 3;
+		await expect(settle?.()).resolves.toEqual(answer);
+	});
+
+	test("asking about a session still being saved is no verdict", async () => {
+		let settle: (() => Promise<UploadResult | null>) | undefined;
+		await directUpload(file(10), "a.bin", {
+			partSize: PART,
+			onCompleting: (check) => {
+				settle = check;
+			},
+		});
+		fake.onComplete = () => ({ uploads: [{ status: 503, error: "busy", assembled: true }] });
+		await expect(settle?.()).rejects.toMatchObject({ status: 503 });
 	});
 
 	test("a 404 on a retried complete means done, never a second write", async () => {

@@ -14,7 +14,7 @@ export function linkPath(folder: string, name: string): string {
 	return folder ? `${folder}/${name}` : name;
 }
 
-/** A note, which goes through the note tools and never lands as a file. */
+/** A note's name (the server's `note_path` refusal), told before any upload. */
 export function isNoteName(name: string): boolean {
-	return /\.md$/iu.test(name.trimEnd());
+	return /\.(?:md|canvas)$/iu.test(name.trimEnd());
 }

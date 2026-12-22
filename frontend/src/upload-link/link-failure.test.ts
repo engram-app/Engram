@@ -61,12 +61,14 @@ describe("linkFailure", () => {
 			true,
 		],
 		["too large", new DirectFallback("too_large"), /too big/u, false],
+		["a note", new ApiError(422, "note_path"), /^Markdown and canvas files are notes/u, false],
+		["an executable", new ApiError(415, "extension_not_allowed"), /can't be uploaded\.$/u, false],
 		["lost", wrapped(new TypeError("Failed to fetch")), /^Connection lost/u, false],
 		["an unknown code", new ApiError(422, "something_new"), /^Upload failed/u, false],
 	])("%s says its own cause", (_name, error, text, stop) => {
 		const f = linkFailure(error, t);
 		expect(f.text).toMatch(text);
 		expect(f.stop ?? false).toBe(stop);
-		expect(f.text).not.toMatch(/Upgrade required/u);
+		expect(f.text).not.toMatch(/Upgrade required|sync/u);
 	});
 });

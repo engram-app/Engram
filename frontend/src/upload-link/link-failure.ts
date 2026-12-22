@@ -3,7 +3,7 @@ import { ApiError, LimitExceededError } from "@/api/client";
 import type { Translate } from "@/i18n/translate";
 import type { UIText } from "@/i18n/ui-text";
 import { SegmentCoreUnavailable } from "@/lib/engram-core";
-import { uploadFailure } from "@/viewer/attachment-upload/upload-failure";
+import { isNotePath, uploadFailure } from "@/viewer/attachment-upload/upload-failure";
 import { isExists } from "./upload-file";
 
 interface LinkFailure {
@@ -77,7 +77,10 @@ function linkFailure(e: unknown, t: Translate): LinkFailure {
 			stop: true,
 		};
 	}
-	if (root instanceof LimitExceededError || status === 415) {
+	if (status === 415) {
+		return { text: t("Executable files can't be uploaded.") };
+	}
+	if (root instanceof LimitExceededError || isNotePath(root)) {
 		return { text: uploadFailure(root, t).text };
 	}
 	return { text: t("Upload failed."), retry: true };

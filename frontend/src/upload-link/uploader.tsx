@@ -152,6 +152,12 @@ function Uploader({
 				if (stop) {
 					setStopped(true);
 					setNotice(text);
+					// The rest of the batch looks the same: none of it can upload now.
+					setRows((all) =>
+						all.map((r) =>
+							r.state === "queued" ? { ...r, state: "failed", error: t("Not uploaded") } : r,
+						),
+					);
 					break;
 				}
 			}
@@ -185,8 +191,9 @@ function Uploader({
 				bad.push(t("{name}: this file type is not allowed.", { name: file.name }));
 			} else if (isNoteName(file.name)) {
 				bad.push(
-					t("{name}: notes can't be uploaded here. Ask the assistant to save it as a note.", {
+					t("{name}: {reason}", {
 						name: file.name,
+						reason: t("Markdown and canvas files are notes, not attachments."),
 					}),
 				);
 			} else if (filesLeft < 1 || file.size > bytesLeft) {
@@ -260,7 +267,7 @@ function Uploader({
 				}
 				return r.sent >= r.file.size ? t("Finishing…") : t("Uploading…");
 			default:
-				return stopped ? t("Not uploaded") : t("Waiting");
+				return t("Waiting");
 		}
 	}
 
