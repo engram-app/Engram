@@ -27,6 +27,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
     CrdtBloat,
     CrdtBridge,
     CrdtDeliver,
+    CrdtText,
     CrdtTransport,
     CrdtUpdateLog,
     DriftedBody,
@@ -103,16 +104,18 @@ defmodule Engram.Notes.CrdtCheckpoint do
 
   @doc """
   `checkpoint/5`, telling the caller whether the doc's state was committed:
-  `{:written, pruned_ids}` (the tail rows it pruned, `[]` for a `:watermark`
-  prune), `:stale` (lost the snapshot fence: a newer write committed between
-  the row read and the write, so retrying re-reads, merges and lands it), or
+  `{:written, pruned_ids, kind}` (the tail rows it pruned, `[]` for a
+  `:watermark` prune; the kind of file whose text it left alike in both copies,
+  nil for one it stores no text of), `:stale` (lost the snapshot fence: a
+  newer write committed between the row read and the write, so retrying
+  re-reads, merges and lands it), or
   `:skipped` (skipped or aborted; retrying would not help). `live`
   is the doc or its already-encoded state, so a caller that encoded the doc
   inside its room (the checkpoint timer) need not rebuild one. A room uses the
   answer to stop offering pruned rows and to learn its doc is durable.
   """
   @spec checkpoint_pruning(String.t(), String.t(), String.t(), Yex.Doc.t() | binary(), keyword()) ::
-          {:written, [Ecto.UUID.t()]} | :stale | :skipped
+          {:written, [Ecto.UUID.t()], CrdtText.kind() | nil} | :stale | :skipped
   def checkpoint_pruning(user_id, vault_id, note_id, live, opts \\ [])
       when is_binary(live) or is_struct(live, Yex.Doc) do
     # Deleted user/note are EXPECTED lifecycle states here (vault force-purge
@@ -289,7 +292,8 @@ defmodule Engram.Notes.CrdtCheckpoint do
           end)
 
         case outcome do
-          {prev_hash, new_hash, {path, moved_row}, _embed_priority, renamed_title, pruned, fanout} ->
+          {prev_hash, new_hash, {path, moved_row, kind}, _embed_priority, renamed_title, pruned,
+           fanout} ->
             :ok =
               post_commit(note_id, fn ->
                 interleave_hook(:post_commit)
@@ -335,7 +339,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
             case pruned do
               :not_written -> :stale
               :deleted -> :skipped
-              ids -> {:written, ids}
+              ids -> {:written, ids, kind}
             end
 
           {:skip, reason} ->
@@ -469,7 +473,8 @@ defmodule Engram.Notes.CrdtCheckpoint do
   # post-commit name-index announce). Anything else passes through.
   # `path` out is `{shown, moved_row}`: the path the note is shown at (read
   # before the lock), and the pre-write row when the vault holds a moved
-  # folder (nil otherwise), for `reresolve/4`.
+  # folder (nil otherwise), for `reresolve/4`, with the kind of file it was
+  # written as.
   defp carry_out({prev_hash, new_hash, path, title, pruned}, note, shown),
     do: carry_out({prev_hash, new_hash, path, title, pruned, nil}, note, shown)
 
@@ -479,11 +484,16 @@ defmodule Engram.Notes.CrdtCheckpoint do
          note,
          {shown, moved?}
        ) do
-    {prev_hash, new_hash, {shown || path, if(moved?, do: note)}, EmbedNote.priority_for(note),
-     if(title && title != note.title, do: title), pruned, fanout}
+    {prev_hash, new_hash, {shown || path, if(moved?, do: note), CrdtText.kind(path)},
+     EmbedNote.priority_for(note), if(title && title != note.title, do: title), pruned, fanout}
   end
 
   defp carry_out(other, _note, _shown), do: other
+
+  # The room saw the two copies alike as this kind of file. A note renamed to
+  # another kind in an open room is judged anew: its body is another text.
+  defp body_checked?(nil, _path), do: false
+  defp body_checked?(kind, path), do: kind == CrdtText.kind(path)
 
   # The rank of a content checkpoint's jobs. An embedded note's edit is
   # live (`EmbedNote.priority_for/1`). A never-embedded one is a person
@@ -811,7 +821,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
         # applied via a version-fenced update_all, mirroring the compaction branch.
         # Before the seq bump: it derives, and may read the stored body.
         drifted =
-          if Keyword.get(opts, :body_checked, false),
+          if body_checked?(opts[:body_checked], note.path),
             do: :clean,
             else: DriftedBody.check(note, m[:row_state], user, m.content_key)
 

@@ -424,6 +424,25 @@ defmodule Engram.Notes.DriftedBodyTest do
     end
   end
 
+  # A `.txt` room's checkpoint stores no text, so it says nothing about the
+  # body the note is judged by once it is a `.md`.
+  test "a room asks again when its note becomes another kind of file", %{user: u, vault: v} do
+    id = make(u, v, "s.txt", @text, @drifted)
+    {:ok, room} = CrdtRegistry.ensure_started(u.id, v.id, id)
+    on_exit(fn -> CrdtRegistry.terminate_room(id) end)
+    before = raw(u, id).crdt_state_nonce
+    SharedDoc.update_doc(room, &type/1)
+    send(timer(room), :tick)
+    assert eventually(fn -> raw(u, id).crdt_state_nonce != before end)
+    assert stored(u, id) == @drifted
+
+    {:ok, _} = Notes.rename_note(u, v, "s.txt", "s.md")
+    SharedDoc.update_doc(room, &type/1)
+    send(timer(room), :tick)
+    assert eventually(fn -> stored(u, id) =~ "typed typed" end)
+    assert copies(u, id) == [@drifted]
+  end
+
   defp timer(room) do
     parent = self()
     SharedDoc.update_doc(room, fn _ -> send(parent, {:timer, Process.get(:crdt_timer_pid)}) end)
