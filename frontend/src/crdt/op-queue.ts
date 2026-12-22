@@ -21,28 +21,62 @@
  * create + delete ride this queue.
  */
 
-/** No limit may drop `op`. A new note's text exists only in this browser, under
- *  the id this create would have made; a dropped delete brings the note back. A
- *  late one is safe: a taken path gets another name, and a delete that waited is
- *  checked first (`CrdtSendHooks.lateDelete`). */
+import { opPath } from "./held-ops";
+
+/** No limit may drop `op`. A new note and its text exist only in this browser; a
+ *  dropped delete brings the note back. Late ones are safe: they are checked
+ *  against the server's current state first (`makeCrdtOpSend`). */
 function mustDeliver(op: CrdtOp): boolean {
-	return op.kind === "delete" || op.genesis === true;
+	return op.kind !== "create" || op.genesis === true || op.owesText === true;
+}
+
+/** `next` replaces `prev` for the same note. What `prev` still owed carries over.
+ *  Null: `prev` stays, because it leads to `next` anyway. */
+function supersede(prev: CrdtOp, next: CrdtOp): CrdtOp | null {
+	if (next.kind === "text") {
+		if (prev.kind === "create") {
+			prev.owesText = true;
+		}
+		return prev.kind === "text" ? next : null;
+	}
+	if (next.kind === "delete" || prev.kind === "delete") {
+		return next;
+	}
+	if (prev.kind === "text") {
+		return { ...next, owesText: true };
+	}
+	// A rename of a note not created yet IS its create, at the new path. `prev`
+	// may have reached the server without an answer, so its path is one the
+	// server can have.
+	const path = opPath(prev);
+	return {
+		...next,
+		genesis: next.genesis || prev.genesis,
+		owesText: next.owesText || prev.owesText,
+		from: [...(prev.from ?? []), ...(path === null ? [] : [path])],
+	};
 }
 
 /** One outbound CRDT op. `attempts` counts failed send attempts so far. */
 export interface CrdtOp {
 	id: string;
-	kind: "create" | "delete";
+	/** `text`: the note was made, its text is not confirmed by the server yet. */
+	kind: "create" | "delete" | "text";
 	docId: string;
 	payload: unknown;
 	enqueuedAt: number;
 	attempts: number;
+	/** `user:vault` the op was made for. It is never sent anywhere else. */
+	scope?: string;
 	/** A create that makes a NEW note, not a rename or move of one. */
 	genesis?: boolean;
-	/** Delete only: the note's `updated_at` when the user deleted it, so a
-	 *  delete that waited can tell whether the note changed since. */
+	/** A rename or move of a note whose text is still owed. */
+	owesText?: boolean;
+	/** Rename or move: the paths the note can have if nobody else moved it. */
+	from?: string[];
+	/** Delete only: the note's `updated_at` in the user's list. */
 	seen?: string;
-	/** The op waited for a connection, or was restored after a reload. */
+	/** The op waited: for a connection, for a reload, or for long. */
 	held?: boolean;
 }
 
@@ -50,7 +84,16 @@ export interface CrdtOp {
 export type DropReason = "ttl" | "overflow" | "max-attempts" | "refused";
 
 /** Result of an outbound send attempt. */
-export type SendResult = "ok" | "error" | "timeout";
+export type SendResult =
+	| "ok"
+	| "error"
+	| "timeout"
+	/** Not for this connection: keep it, untouched. */
+	| "held"
+	/** A plan limit: no new note can be made until something changes. */
+	| "limit"
+	/** The server will not take this op as it is. */
+	| "refused";
 
 /** Max distinct pending docId ops. Bounds memory across long offline spells;
  *  overflow drops the oldest op that may be dropped (not a `mustDeliver` one). */
@@ -71,6 +114,14 @@ export const BASE_BACKOFF_MS = 500;
 /** Ceiling on retry backoff so a persistently-failing op still gets retried
  *  roughly twice a minute rather than backing off into hours. */
 export const MAX_BACKOFF_MS = 30_000;
+
+/** After `MAX_ATTEMPTS` failures in a row the whole queue pauses, then tries ONE
+ *  op per pause, and the pause doubles up to this. A server that is down gets a
+ *  handful of sends an hour from a client, however much it has queued. */
+export const MAX_PAUSE_MS = 10 * 60 * 1000;
+
+/** An op this old is checked like one that waited for a connection. */
+export const LATE_AFTER_MS = 60_000;
 
 /** Default persist debounce. Zero still makes one write out of a burst (all
  *  mutations of one task), and a page closed right after a click keeps the op. */
@@ -93,6 +144,9 @@ export interface CrdtOpQueueDeps {
 	onDrop?: (op: CrdtOp, reason: DropReason) => void;
 	/** A `mustDeliver` op used up `maxAttempts` and keeps retrying. */
 	onStuck?: (op: CrdtOp) => void;
+	/** The op stays queued but is not retried before the next connection. */
+	onRest?: (op: CrdtOp) => void;
+	random?: () => number;
 	options?: Partial<CrdtOpQueueOptions>;
 	persistDelayMs?: number;
 }
@@ -109,6 +163,8 @@ export const DEFAULT_OPTIONS: CrdtOpQueueOptions = {
 export interface Entry {
 	op: CrdtOp;
 	nextAttemptAt: number;
+	/** Why it is not retried for now. */
+	resting?: "limit" | "refused";
 }
 
 export class CrdtOpQueue {
@@ -119,12 +175,20 @@ export class CrdtOpQueue {
 	private heldSince: number | null;
 	/** Re-entrancy guard so overlapping flush/tick calls don't double-send. */
 	private flushing = false;
+	private stopped = false;
+	/** Failed sends in a row, over all ops. */
+	private failures = 0;
+	private pausedUntil = 0;
+	/** The user was told that ops are stuck; once until the queue is empty. */
+	private stuckTold = false;
 
 	private readonly send: (op: CrdtOp) => Promise<SendResult>;
 	private readonly now: () => number;
 	private readonly onAck?: (op: CrdtOp) => void;
 	private readonly onDrop?: (op: CrdtOp, reason: DropReason) => void;
 	private readonly onStuck?: (op: CrdtOp) => void;
+	private readonly onRest?: (op: CrdtOp) => void;
+	private readonly random: () => number;
 	private readonly opts: CrdtOpQueueOptions;
 
 	private persistFn: ((ops: CrdtOp[]) => Promise<void> | void) | null = null;
@@ -137,6 +201,8 @@ export class CrdtOpQueue {
 		this.onAck = deps.onAck;
 		this.onDrop = deps.onDrop;
 		this.onStuck = deps.onStuck;
+		this.onRest = deps.onRest;
+		this.random = deps.random ?? Math.random;
 		this.heldSince = deps.now();
 		this.opts = { ...DEFAULT_OPTIONS, ...deps.options };
 		this.persistDelayMs = deps.persistDelayMs ?? PERSIST_DELAY_MS;
@@ -155,6 +221,9 @@ export class CrdtOpQueue {
 	/** Register a callback to persist the flat pending op list. */
 	setPersist(fn: (ops: CrdtOp[]) => Promise<void> | void): void {
 		this.persistFn = fn;
+		if (this.entries.size > 0) {
+			this.schedulePersist();
+		}
 	}
 
 	/**
@@ -168,11 +237,7 @@ export class CrdtOpQueue {
 		this.entries.clear();
 		const now = this.now();
 		for (const op of ops) {
-			this.makeRoom();
-			this.entries.set(op.docId, {
-				op: { ...op, enqueuedAt: now, attempts: 0, held: true },
-				nextAttemptAt: 0,
-			});
+			this.put({ ...op, enqueuedAt: now, attempts: 0, held: true });
 		}
 		for (const { op } of fresh) {
 			this.put(op);
@@ -189,8 +254,11 @@ export class CrdtOpQueue {
 		this.schedulePersist();
 	}
 
-	/** Write a pending persist now. Call on teardown / vault switch. */
-	dispose(): void {
+	/** Send nothing more, also from a flush that is running, and write a pending
+	 *  persist now. Call on teardown / vault switch. */
+	stop(): void {
+		this.stopped = true;
+		this.onLeft();
 		if (this.persistTimer !== null) {
 			clearTimeout(this.persistTimer);
 			this.persistNow();
@@ -205,6 +273,13 @@ export class CrdtOpQueue {
 	 */
 	enqueue(op: CrdtOp): void {
 		this.put(op);
+		this.pausedUntil = 0; // the user is here: try now, once
+		this.schedulePersist();
+	}
+
+	/** `op` takes the place of the one just acked for its note. */
+	follow(op: CrdtOp): void {
+		this.entries.set(op.docId, { op, nextAttemptAt: 0 });
 		this.schedulePersist();
 	}
 
@@ -212,9 +287,10 @@ export class CrdtOpQueue {
 		const existing = this.entries.get(op.docId);
 		if (existing) {
 			// Supersede in place; Map keeps the original FIFO slot for this docId.
-			// A rename of a note not created yet IS its create, at the new path.
-			const genesis = op.kind === "create" && (op.genesis || existing.op.genesis);
-			this.entries.set(op.docId, { op: genesis ? { ...op, genesis } : op, nextAttemptAt: 0 });
+			const next = supersede(existing.op, op);
+			if (next) {
+				this.entries.set(op.docId, { op: next, nextAttemptAt: 0 });
+			}
 			return;
 		}
 		this.makeRoom();
@@ -224,6 +300,9 @@ export class CrdtOpQueue {
 	/** Channel joined: flush all held ops FIFO, retrying failures via backoff.
 	 *  Time without a connection is credited back to each op's age. */
 	async onJoined(): Promise<void> {
+		if (this.stopped) {
+			return;
+		}
 		this.joined = true;
 		if (this.heldSince !== null) {
 			const now = this.now();
@@ -231,7 +310,10 @@ export class CrdtOpQueue {
 				entry.op.enqueuedAt += now - Math.max(this.heldSince, entry.op.enqueuedAt);
 				entry.op.held = true;
 				entry.nextAttemptAt = 0;
+				entry.resting = undefined;
 			}
+			this.failures = 0;
+			this.pausedUntil = 0;
 			this.heldSince = null;
 			this.schedulePersist();
 		}
@@ -306,19 +388,25 @@ export class CrdtOpQueue {
 	private backoffFor(attempts: number): number {
 		// attempts = number of failures so far (>=1): base, base*2, base*4, ...
 		const delay = this.opts.baseBackoffMs * 2 ** (attempts - 1);
-		return Math.min(delay, this.opts.maxBackoffMs);
+		return this.jittered(Math.min(delay, this.opts.maxBackoffMs));
+	}
+
+	/** Between half of `ms` and all of it, so clients that failed together do not
+	 *  come back together. */
+	private jittered(ms: number): number {
+		return ms * (1 - this.random() / 2);
 	}
 
 	private async flush(): Promise<void> {
-		if (!this.joined || this.flushing) {
+		if (!this.joined || this.flushing || this.now() < this.pausedUntil) {
 			return;
 		}
 		this.flushing = true;
 		try {
 			// Snapshot keys so eviction/supersede during iteration is safe.
-			for (const docId of [...this.entries.keys()]) {
-				if (!this.joined) {
-					break; // dropped mid-pass: the rest would only burn attempts
+			for (const docId of this.sendOrder()) {
+				if (!this.joined || this.now() < this.pausedUntil) {
+					break; // dropped or paused mid-pass: the rest would only burn attempts
 				}
 				const entry = this.entries.get(docId);
 				if (!entry) {
@@ -327,7 +415,7 @@ export class CrdtOpQueue {
 				if (this.dropIfExpired(docId, entry)) {
 					continue;
 				}
-				if (entry.nextAttemptAt > this.now()) {
+				if (entry.resting || entry.nextAttemptAt > this.now()) {
 					continue;
 				}
 				await this.attempt(docId, entry);
@@ -337,26 +425,80 @@ export class CrdtOpQueue {
 		}
 	}
 
+	/** FIFO. While the queue is pausing, the least tried op first, so one that can
+	 *  never succeed does not keep the others from showing the server is back. */
+	private sendOrder(): string[] {
+		const entries = [...this.entries];
+		if (this.failures >= this.opts.maxAttempts) {
+			entries.sort(([, a], [, b]) => a.op.attempts - b.op.attempts);
+		}
+		return entries.map(([docId]) => docId);
+	}
+
 	private async attempt(docId: string, entry: Entry): Promise<void> {
+		if (this.now() - entry.op.enqueuedAt > LATE_AFTER_MS) {
+			entry.op.held = true;
+		}
 		const result = await this.send(entry.op);
+		if (result === "ok") {
+			this.failures = 0;
+			if (entry.op.kind === "delete") {
+				this.wake("limit"); // a note less: a new one may fit now
+			}
+		}
 		// The op may have been superseded/evicted while send was in flight; only
 		// act on it if this exact entry is still the pending one.
 		if (this.entries.get(docId) !== entry) {
 			return;
 		}
-
 		if (result === "ok") {
 			this.entries.delete(docId);
+			this.stuckTold &&= this.entries.size > 0;
 			this.onAck?.(entry.op);
 			this.schedulePersist();
-			return;
+		} else if (result === "limit" && mustDeliver(entry.op)) {
+			this.rest(entry, "limit");
+			for (const other of this.entries.values()) {
+				if (other.op.genesis) {
+					this.rest(other, "limit");
+				}
+			}
+		} else if (result === "refused") {
+			this.rest(entry, "refused");
+		} else if (result !== "held" && !this.stopped) {
+			this.failed(docId, entry);
 		}
+	}
+
+	private rest(entry: Entry, why: "limit" | "refused"): void {
+		if (!entry.resting) {
+			entry.resting = why;
+			this.onRest?.(entry.op);
+		}
+	}
+
+	private wake(why: "limit" | "refused"): void {
+		for (const entry of this.entries.values()) {
+			if (entry.resting === why) {
+				entry.resting = undefined;
+			}
+		}
+	}
+
+	private failed(docId: string, entry: Entry): void {
+		const { maxAttempts, maxBackoffMs } = this.opts;
 		entry.op.attempts += 1;
+		this.failures += 1;
+		if (this.failures >= maxAttempts) {
+			const pause = maxBackoffMs * 2 ** (this.failures - maxAttempts);
+			this.pausedUntil = this.now() + this.jittered(Math.min(pause, MAX_PAUSE_MS));
+		}
 		if (mustDeliver(entry.op)) {
-			if (entry.op.attempts === this.opts.maxAttempts) {
+			if (!this.stuckTold && Math.max(entry.op.attempts, this.failures) >= maxAttempts) {
+				this.stuckTold = true;
 				this.onStuck?.(entry.op);
 			}
-		} else if (entry.op.attempts >= this.opts.maxAttempts) {
+		} else if (entry.op.attempts >= maxAttempts) {
 			this.entries.delete(docId);
 			this.onDrop?.(entry.op, "max-attempts");
 			this.schedulePersist();

@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { englishT } from "@/i18n/translate";
+import { setActiveVaultId } from "./active-vault";
 import {
 	connectChannel,
 	crdtCreateNote,
@@ -21,11 +22,13 @@ const h = vi.hoisted(() => {
 			onError: vi.fn(),
 			onOpen: vi.fn(),
 			isConnected: () => true,
-			channel: vi.fn((_topic: string, params?: { crdt_proto?: number }) => {
+			channel: vi.fn((topic: string, params?: { crdt_proto?: number }) => {
 				const isCrdt = params?.crdt_proto === 2;
 				return {
+					topic,
 					on: vi.fn(),
 					leave: vi.fn(),
+					onError: vi.fn(),
 					push: isCrdt
 						? crdtPush
 						: vi.fn(() => ({
@@ -52,6 +55,11 @@ const h = vi.hoisted(() => {
 });
 
 vi.mock("phoenix", () => ({ Socket: h.socketCtor, Channel: vi.fn() }));
+// The server's tree, which an op that waited is checked against.
+vi.mock("./client", async () => ({
+	...(await vi.importActual<object>("./client")),
+	api: { get: async () => ({ notes: [{ id: "n1", updated_at: "t1" }] }) },
+}));
 
 afterEach(() => {
 	disconnectChannel();
@@ -89,6 +97,7 @@ describe("crdtCreateNote / crdtDeleteNote — offline gate", () => {
 		// Durable op queue (#1030): a terminal op issued before the topic is joined
 		// is buffered and flushed on join — NOT rejected/dropped like the old
 		// reject-fast gate.
+		setActiveVaultId(opts.vaultId);
 		await connectChannel(opts);
 		h.joins.error?.({}); // crdt channel join failed → sync status "error"
 		h.crdtPush.mockReturnValue({
@@ -100,7 +109,7 @@ describe("crdtCreateNote / crdtDeleteNote — offline gate", () => {
 			},
 		});
 
-		const p = crdtDeleteNote("n1");
+		const p = crdtDeleteNote("n1", { path: "n1.md", updated_at: "t1" });
 		await Promise.resolve();
 		expect(h.crdtPush).not.toHaveBeenCalled(); // held — not joined
 

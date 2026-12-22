@@ -117,7 +117,11 @@ export function applyHeldOps(tree: VaultTree, ops: readonly CrdtOp[]): VaultTree
 	let next = deletes.length > 0 ? removeNotes(tree, deletes) : tree;
 	for (const op of ops) {
 		const path = opPath(op);
-		if (op.genesis && path !== null && !next.notes.some((n) => n.id === op.docId)) {
+		if (
+			(op.genesis || op.kind === "text") &&
+			path !== null &&
+			!next.notes.some((n) => n.id === op.docId)
+		) {
 			const at = new Date(op.enqueuedAt).toISOString();
 			const row = { id: op.docId, path, pending: true, created_at: at, updated_at: at };
 			next = upsertNote(next, row);

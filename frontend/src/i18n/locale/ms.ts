@@ -3,8 +3,12 @@ import type { Catalog } from "../translate";
 export default {
 	"“{name}” was changed after you deleted it, so it was kept.":
 		'"{name}" telah diubah selepas anda memadamnya, jadi ia disimpan.',
-	"Couldn't create the note. Try again.": "Tidak dapat mencipta nota. Cuba lagi.",
+	"“{name}” was moved, renamed or deleted elsewhere, so your change was not made.":
+		'"{name}" telah dipindahkan, ditukar namanya atau dipadamkan di tempat lain, jadi perubahan anda tidak disimpan.',
 	"Delete failed.": "Pemadaman gagal.",
+	"Rename failed.": "Penamaan semula gagal.",
+	"The server did not accept “{name}”. It is still in this browser: rename or copy it.":
+		'Pelayan tidak menerima "{name}". Ia masih ada dalam penyemak imbas ini: tukar nama atau salin ia.',
 	"“{name}” isn't saved on the server yet. Still trying.":
 		'"{name}" belum disimpan di pelayan lagi. Masih cuba.',
 	"“{name}” isn't deleted on the server yet. Still trying.":
@@ -21,9 +25,9 @@ export default {
 	"Note no longer exists.": "Nota tidak wujud lagi.",
 	"Folder no longer exists.": "Folder tidak wujud lagi.",
 	"File no longer exists.": "Fail tidak wujud lagi.",
-	"Rename failed.": "Penamaan semula gagal.",
 	"Reconnecting — can't create notes while offline.":
 		"Menyambung semula — tidak boleh mencipta nota semasa luar talian.",
+	"Couldn't create the note. Try again.": "Tidak dapat mencipta nota. Cuba lagi.",
 	"That folder name isn't allowed.": "Nama folder itu tidak dibenarkan.",
 	"You don't have permission to create folders here.":
 		"Anda tidak mempunyai kebenaran untuk mencipta folder di sini.",

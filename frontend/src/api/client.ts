@@ -390,6 +390,11 @@ export class ApiError extends Error {
 	}
 }
 
+/** A 404 for a note that this browser has not sent yet. A page loaded on its
+ *  address asks before the list and the saved ops are there; `useNote` takes
+ *  over once the list shows the note. */
+export class UnsentNoteError extends Error {}
+
 /** The resource is gone (deleted, or never existed) rather than some other
  *  failure (network, auth, server error) — the distinction every "show a
  *  missing-state fallback" call site needs. */

@@ -6,16 +6,18 @@ import * as encoding from "lib0/encoding";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as syncProtocol from "y-protocols/sync";
-import { Doc } from "yjs";
+import { Doc, encodeStateAsUpdate } from "yjs";
 import { englishT } from "@/i18n/translate";
-import type { CrdtOp } from "../crdt/op-queue";
+import { type CrdtOp, CrdtOpQueue } from "../crdt/op-queue";
+import { CrdtOpQueueController } from "../crdt/op-queue-controller";
 import { createIndexedDbPersister } from "../crdt/op-queue-persist";
 import { closeDoc, openDoc } from "../crdt/session";
 import { fromB64, toB64 } from "../lib/base64";
 import { setActiveVaultId } from "./active-vault";
 import { connectChannel, disconnectChannel } from "./channel";
+import { ApiError } from "./client";
 import type { VaultTree } from "./queries";
-import { useCreateNote, useDeleteNote, useRenameNote, useVaultNotes } from "./queries";
+import { useCreateNote, useDeleteNote, useNote, useRenameNote, useVaultNotes } from "./queries";
 
 // #3223: what a user does without a connection must reach the server later. The
 // hooks, connection wiring, op queue, saved queue and local document store are
@@ -26,16 +28,27 @@ interface Row {
 	updated_at: string;
 	doc: Doc;
 }
-type Reply = (status: "ok" | "error", resp: unknown) => void;
+type Reply = (status: "ok" | "error" | "timeout", resp?: unknown) => void;
 
 const h = vi.hoisted(() => ({
 	server: new Map<string, unknown>(),
 	joins: [] as (() => void)[],
+	/** The connection of each page load, lost. */
+	drops: [] as (() => void)[],
+	/** Every push: where it went, and a way to answer one that is on hold. */
+	pushes: [] as { topic: string; event: string; id: string; reply: Reply }[],
+	/** Events the server does not answer, and events it refuses (with why). */
+	hold: new Set<string>(),
+	refuse: new Map<string, string>(),
 	toast: vi.fn(),
 }));
 const server = h.server as Map<string, Row>;
 
-function serve(event: string, p: { doc_id: string; path?: string; b64?: string }, reply: Reply) {
+function serve(
+	event: string,
+	p: { doc_id: string; path?: string; b64?: string; base_sv?: string },
+	reply: Reply,
+) {
 	const row = server.get(p.doc_id);
 	if (event === "crdt_create" && p.path) {
 		const holder = [...server.values()].find((r) => r.path === p.path && r.id !== p.doc_id);
@@ -47,11 +60,15 @@ function serve(event: string, p: { doc_id: string; path?: string; b64?: string }
 		put(p.doc_id, p.path, row?.updated_at, row?.doc);
 		reply("ok", { doc_id: p.doc_id });
 	} else if (event === "crdt_delete") {
+		if (row && p.base_sv && decodesToEdits(encodeStateAsUpdate(row.doc, fromB64(p.base_sv)))) {
+			reply("error", { reason: "stale_base" });
+			return;
+		}
 		server.delete(p.doc_id);
 		reply("ok", { doc_id: p.doc_id });
 	} else if (event === "crdt_msg" && p.b64) {
 		if (!row) {
-			reply("error", { reason: "not_found" });
+			reply("error", { reason: "note_not_found" });
 			return;
 		}
 		const decoder = decoding.createDecoder(fromB64(p.b64));
@@ -98,10 +115,18 @@ vi.mock("phoenix", () => {
 				return {
 					topic,
 					on: (event: string, cb: (p: unknown) => void) => handlers.set(event, cb),
+					onError: (cb: () => void) => crdt && h.drops.push(cb),
 					leave() {},
 					push: (event: string, payload: { doc_id: string }) => {
 						const cbs = new Map<string, (r?: unknown) => void>();
-						setTimeout(() => serve(event, payload, (s, r) => cbs.get(s)?.(r)), 0);
+						const reply: Reply = (s, r) => cbs.get(s)?.(r);
+						h.pushes.push({ topic, event, id: payload.doc_id, reply });
+						const reason = h.refuse.get(event);
+						if (reason) {
+							setTimeout(() => reply("error", { reason }), 0);
+						} else if (!h.hold.has(event)) {
+							setTimeout(() => serve(event, payload, reply), 0);
+						}
 						return receiver((s, cb) => cbs.set(s, cb));
 					},
 					join: () => receiver((s, cb) => crdt && s === "ok" && h.joins.push(() => cb())),
@@ -114,7 +139,19 @@ vi.mock("react-router", () => ({ useNavigate: () => vi.fn() }));
 vi.mock("@/lib/notify", () => ({ notify: { error: h.toast, success: vi.fn() } }));
 vi.mock("./client", async () => ({
 	...(await vi.importActual<object>("./client")),
-	api: { get: async () => tree() },
+	api: {
+		get: async (path: string) => {
+			const [, id] = path.split("/notes/by-id/");
+			if (id === undefined) {
+				return tree();
+			}
+			const row = server.get(id);
+			if (!row) {
+				throw new ApiError(404, "not found");
+			}
+			return { id, path: row.path, folder: "", content: text(id) };
+		},
+	},
 }));
 
 const tree = (): VaultTree => ({
@@ -130,6 +167,9 @@ const tree = (): VaultTree => ({
 function put(id: string, path: string, updated_at = "2027-01-01T00:00:00Z", doc = new Doc()) {
 	server.set(id, { id, path, updated_at, doc });
 }
+/** The first number of an update counts the clients with edits in it. */
+const decodesToEdits = (update: Uint8Array) =>
+	decoding.readVarUint(decoding.createDecoder(update)) > 0;
 const settle = () => act(() => new Promise<void>((r) => setTimeout(r, 60)));
 const text = (id: string) => server.get(id)?.doc.getText("content").toString();
 
@@ -138,12 +178,12 @@ let runs = 0;
 const NEW = () => `0190aaaa-0000-7000-8000-0000000001${String(runs).padStart(2, "0")}`;
 
 /** The app as one page load sees it, not connected yet. */
-async function openPage() {
-	const qc = new QueryClient();
+async function openPage({ noteId = null as string | null, userId = "u" } = {}) {
+	const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 	qc.setQueryData(["vault-tree", vaultId], tree());
 	h.joins.length = 0;
 	await connectChannel({
-		userId: "u",
+		userId,
 		vaultId,
 		getToken: async () => "tok",
 		queryClient: qc,
@@ -155,6 +195,7 @@ async function openPage() {
 			del: useDeleteNote(),
 			rename: useRenameNote(),
 			notes: useVaultNotes(),
+			note: useNote(noteId),
 		}),
 		{
 			wrapper: ({ children }: { children: ReactNode }) => (
@@ -171,8 +212,9 @@ async function openPage() {
 			for (const join of h.joins) {
 				join();
 			}
-			await settle();
-			await settle();
+			for (let i = 0; i < 5; i++) {
+				await settle();
+			}
 		},
 		close: () => {
 			unmount();
@@ -197,6 +239,9 @@ beforeEach(() => {
 	vaultId = `vault-${runs}`;
 	setActiveVaultId(vaultId);
 	server.clear();
+	h.pushes.length = 0;
+	h.hold.clear();
+	h.refuse.clear();
 	h.toast.mockClear();
 });
 afterEach(() => {
@@ -272,6 +317,18 @@ describe.each([
 		expect(text("theirs")).toBe("");
 		expect(page.list()?.sort()).toEqual(["Untitled 1.md", "Untitled.md"]);
 	});
+});
+
+it("opens an unsent note at its own address after a reload", async () => {
+	let page = await openPage();
+	await createAndType(page);
+	page.close();
+	page = await openPage({ noteId: NEW() }); // asks the server first, and gets a 404
+	expect(page.result.current.note.error).toBeNull();
+	expect(page.result.current.note.data).toMatchObject({ id: NEW(), path: "Untitled.md" });
+	expect((await openDoc(NEW()))?.ytext.toString()).toBe("One. Two. Three.");
+	await page.connect();
+	expect(page.result.current.note.data).toMatchObject({ content: "One. Two. Three." });
 });
 
 it("sends the text of a new note that is no longer open", async () => {
@@ -355,4 +412,336 @@ describe("two tabs without a connection", () => {
 		expect(page.list()).toEqual([]);
 		expect(h.toast).not.toHaveBeenCalled();
 	});
+});
+
+const OTHER = "0190cccc-0000-7000-8000-000000000001";
+const creates = () => h.pushes.filter((p) => p.event === "crdt_create");
+const savedDocs = async (userId: string, vault: string) =>
+	(await createIndexedDbPersister(userId, vault).load()).map((o) => o.docId);
+
+describe("a switch while an op is being sent", () => {
+	it.each([
+		{ what: "vault", userId: "u", vault: "another-vault" },
+		{ what: "user", userId: "someone-else", vault: "their-vault" },
+	])("keeps the rest for its own $what", async ({ userId, vault }) => {
+		const mine = vaultId;
+		let page = await openPage();
+		await createAndType(page);
+		act(() => page.result.current.create.mutate({ folder: "", id: OTHER, name: "Next.md" }));
+		await settle();
+		h.hold.add("crdt_create");
+		await page.connect();
+		expect(creates().map((p) => p.id)).toEqual([NEW()]); // on the wire, unanswered
+		page.close();
+		vaultId = vault;
+		setActiveVaultId(vault);
+		const next = await openPage({ userId });
+		h.hold.clear();
+		await next.connect();
+		act(() => creates()[0]?.reply("timeout"));
+		await settle();
+		expect(creates().filter((p) => p.topic !== `crdt:u:${mine}`)).toEqual([]);
+		expect(server.size).toBe(0);
+		expect((await savedDocs("u", mine)).sort()).toEqual([NEW(), OTHER].sort());
+
+		next.close();
+		vaultId = mine;
+		setActiveVaultId(mine);
+		page = await openPage();
+		await page.connect();
+		expect([...server.keys()].sort()).toEqual([NEW(), OTHER].sort());
+		expect(text(NEW())).toBe("One. Two. Three.");
+	});
+});
+
+describe("a rename that waited for weeks", () => {
+	const renameOffline = async () => {
+		put("old", "old.md");
+		const page = await openPage();
+		act(() =>
+			page.result.current.rename.mutate({ id: "old", old_path: "old.md", new_path: "mine.md" }),
+		);
+		await settle();
+		page.close();
+		later(60 * 24 * 30);
+	};
+	const told = [["“old” was moved, renamed or deleted elsewhere, so your change was not made."]];
+
+	it("is made if the note is still where the user saw it", async () => {
+		await renameOffline();
+		put("old", "old.md", "2027-02-02T00:00:00Z"); // edited since, not moved
+		await (await openPage()).connect();
+		expect(server.get("old")?.path).toBe("mine.md");
+		expect(h.toast).not.toHaveBeenCalled();
+	});
+
+	it("does not undo a newer rename", async () => {
+		await renameOffline();
+		put("old", "newer.md");
+		await (await openPage()).connect();
+		expect(server.get("old")?.path).toBe("newer.md");
+		expect(h.toast.mock.calls).toEqual(told);
+	});
+
+	it("does not bring back a deleted note", async () => {
+		await renameOffline();
+		server.clear();
+		await (await openPage()).connect();
+		expect(server.size).toBe(0);
+		expect(h.toast.mock.calls).toEqual(told);
+	});
+});
+
+describe("the user's own edits are not somebody else's change", () => {
+	it("deletes after a busy reply", async () => {
+		put("old", "old.md");
+		const page = await openPage();
+		await page.connect();
+		put("old", "old.md", "2027-01-01T00:05:00Z"); // their typing was saved, the list not told
+		h.refuse.set("crdt_delete", "busy");
+		act(() => page.result.current.del.mutate({ id: "old", path: "old.md" }));
+		await settle();
+		h.refuse.clear();
+		later(1);
+		await act(() => new Promise<void>((r) => setTimeout(r, 5500)));
+		expect(server.size).toBe(0);
+		expect(h.toast).not.toHaveBeenCalled();
+	}, 20_000);
+
+	it("deletes offline what they had just typed, but not an edit they never saw", async () => {
+		const page = await openPage();
+		await createAndType(page);
+		await page.connect();
+		const row = server.get(NEW());
+		for (const seen of [true, false]) {
+			act(() => h.drops.at(-1)?.());
+			act(() => page.result.current.del.mutate({ id: NEW(), path: "Untitled.md" }));
+			await settle();
+			if (!seen) {
+				row?.doc.getText("content").insert(0, "Theirs. ");
+			}
+			put(NEW(), "Untitled.md", `2027-03-0${seen ? 1 : 2}T00:00:00Z`, row?.doc);
+			await page.connect();
+			expect(server.has(NEW())).toBe(!seen);
+			put(NEW(), "Untitled.md", "2027-03-03T00:00:00Z", row?.doc);
+			await page.connect();
+		}
+		expect(h.toast).toHaveBeenCalledTimes(1);
+	});
+
+	it("deletes a note whose create was made but never answered", async () => {
+		const page = await openPage();
+		await createAndType(page);
+		h.hold.add("crdt_create");
+		await page.connect();
+		put(NEW(), "Untitled.md");
+		act(() => h.drops.at(-1)?.());
+		act(() => creates()[0]?.reply("timeout"));
+		await settle();
+		h.hold.clear();
+		act(() => page.result.current.del.mutate({ id: NEW(), path: "Untitled.md" }));
+		await settle();
+		await page.connect();
+		expect(server.size).toBe(0);
+		expect(h.toast).not.toHaveBeenCalled();
+	});
+});
+
+describe("the text counts as sent when the server has the TEXT", () => {
+	it("survives a page closed right after the create was answered", async () => {
+		let page = await openPage();
+		await createAndType(page);
+		page.close();
+		h.hold.add("crdt_msg");
+		page = await openPage();
+		await page.connect();
+		expect(server.has(NEW())).toBe(true);
+		page.close();
+		h.hold.clear();
+		page = await openPage();
+		await page.connect();
+		expect(text(NEW())).toBe("One. Two. Three.");
+		expect(await savedDocs("u", vaultId)).toEqual([]);
+	});
+
+	it("survives a connection lost right after it, with the note closed and renamed", async () => {
+		const page = await openPage();
+		await createAndType(page);
+		closeDoc(NEW());
+		h.hold.add("crdt_msg");
+		await page.connect();
+		act(() => h.drops.at(-1)?.());
+		act(() => h.pushes.at(-1)?.reply("timeout"));
+		await settle();
+		act(() =>
+			page.result.current.rename.mutate({
+				id: NEW(),
+				old_path: "Untitled.md",
+				new_path: "Trip.md",
+			}),
+		);
+		await settle();
+		h.hold.clear();
+		await page.connect();
+		expect(server.get(NEW())?.path).toBe("Trip.md");
+		expect(text(NEW())).toBe("One. Two. Three.");
+	});
+});
+
+describe("a new note the server refuses", () => {
+	it.each(["bad_doc_id", "id_conflict"])(
+		"stays in the list with its text (%s), and goes out once renamed",
+		async (reason) => {
+			let page = await openPage();
+			await createAndType(page);
+			page.close();
+			page = await openPage();
+			h.refuse.set("crdt_create", reason);
+			await page.connect();
+			await settle();
+			await settle();
+			const tries = creates().length;
+			expect(tries).toBeLessThan(12);
+			expect(page.list()).toHaveLength(1);
+			expect(h.toast).toHaveBeenCalledTimes(1);
+			later(60);
+			await settle();
+			expect(creates()).toHaveLength(tries); // not retried on its own
+			expect((await openDoc(NEW()))?.ytext.toString()).toBe("One. Two. Three.");
+			h.refuse.clear();
+			act(() =>
+				page.result.current.rename.mutate({ id: NEW(), old_path: "", new_path: "Good.md" }),
+			);
+			await settle();
+			await settle();
+			expect(server.get(NEW())?.path).toBe("Good.md");
+			expect(text(NEW())).toBe("One. Two. Three.");
+		},
+	);
+
+	it("over the plan limit: one message, one try, and it goes out after a delete", async () => {
+		put("old", "old.md");
+		const page = await openPage();
+		for (let i = 0; i < 50; i++) {
+			act(() => page.result.current.create.mutate({ folder: "", id: `n${i}`, name: `n${i}.md` }));
+		}
+		await settle();
+		h.refuse.set("crdt_create", "notes_cap_reached");
+		await page.connect();
+		await settle();
+		expect(creates()).toHaveLength(1);
+		expect(h.toast).toHaveBeenCalledTimes(1);
+		expect(page.list()).toHaveLength(51);
+		h.refuse.clear();
+		act(() => page.result.current.del.mutate({ id: "old", path: "old.md" }));
+		await act(() => new Promise<void>((r) => setTimeout(r, 6000)));
+		expect(server.size).toBe(50);
+	}, 20_000);
+});
+
+describe("two tabs: what one deleted, the other does not recreate", () => {
+	it.each([
+		{ notes: 2, ownOp: false },
+		{ notes: 1, ownOp: true },
+	])("%o", async ({ notes, ownOp }) => {
+		const id = (n: number) => `0190dddd-0000-7000-8000-00000000000${n}`;
+		const op = (n: number, path: string): CrdtOp => ({
+			id: `op-${n}`,
+			kind: "create",
+			docId: id(n),
+			payload: { path },
+			genesis: true,
+			enqueuedAt: Date.now(),
+			attempts: 0,
+		});
+		const other = createIndexedDbPersister("u", vaultId);
+		await other.load();
+		await other.save([op(1, "One.md"), op(2, "Two.md")].slice(0, notes));
+		const page = await openPage();
+		await other.save([]); // sent, then deleted, over there
+		if (ownOp) {
+			await createAndType(page);
+		}
+		await page.connect();
+		expect([...server.keys()]).toEqual(ownOp ? [NEW()] : []);
+	});
+});
+
+describe("saved queues", () => {
+	it("from the previous version still deliver a new note whose name was taken", async () => {
+		await createIndexedDbPersister("u", vaultId).save([
+			{
+				id: "x",
+				kind: "create",
+				docId: NEW(),
+				payload: { path: "Untitled.md" },
+				enqueuedAt: Date.now(),
+				attempts: 0,
+			},
+		]);
+		put("theirs", "Untitled.md");
+		await (await openPage()).connect();
+		expect(server.get(NEW())?.path).toBe("Untitled 1.md");
+	});
+
+	it("include an op made while the queue was loading", async () => {
+		const queue = new CrdtOpQueueController({
+			channel: () => null,
+			remapId: () => undefined,
+			onDropSurfaced: () => undefined,
+			onLimitSurfaced: () => undefined,
+			persister: createIndexedDbPersister("u", vaultId),
+			mintId: () => "early-op",
+		});
+		const started = queue.start();
+		queue.enqueueCreate("early", "E.md", { genesis: true }).catch(() => undefined);
+		await started;
+		await settle();
+		queue.stop();
+		expect(await savedDocs("u", vaultId)).toEqual(["early"]);
+	});
+});
+
+it("200 failing notes make a handful of sends an hour, not thousands", async () => {
+	let now = 0;
+	let sends = 0;
+	const queue = new CrdtOpQueue({
+		now: () => now,
+		send: async () => {
+			sends += 1;
+			return "error";
+		},
+	});
+	await queue.onJoined();
+	for (let i = 0; i < 200; i++) {
+		queue.enqueue({
+			id: `${i}`,
+			kind: "create",
+			docId: `${i}`,
+			payload: { path: `${i}.md` },
+			enqueuedAt: 0,
+			attempts: 0,
+			genesis: true,
+		});
+	}
+	for (; now < 3_600_000; now += 5000) {
+		await queue.tick();
+	}
+	expect(sends).toBeLessThan(40);
+	expect(queue.size()).toBe(200);
+});
+
+it("sends nothing into a dropped connection, where it would go out unchecked later", async () => {
+	put("old", "old.md");
+	const page = await openPage();
+	await page.connect();
+	act(() => h.drops.at(-1)?.());
+	h.pushes.length = 0;
+	act(() => page.result.current.del.mutate({ id: "old", path: "old.md" }));
+	await settle();
+	expect(h.pushes.filter((p) => p.event === "crdt_delete")).toEqual([]);
+	server.get("old")?.doc.getText("content").insert(0, "Theirs.");
+	put("old", "old.md", "2027-02-02T00:00:00Z", server.get("old")?.doc);
+	await page.connect();
+	expect(server.has("old")).toBe(true);
 });

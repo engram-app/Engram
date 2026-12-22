@@ -3,8 +3,12 @@ import type { Catalog } from "../translate";
 export default {
 	"“{name}” was changed after you deleted it, so it was kept.":
 		"“{name}” è stato modificato dopo che l'hai eliminato, quindi è stato conservato.",
-	"Couldn't create the note. Try again.": "Impossibile creare la nota. Riprova.",
+	"“{name}” was moved, renamed or deleted elsewhere, so your change was not made.":
+		"“{name}” è stato spostato, rinominato o eliminato altrove, quindi la tua modifica non è stata applicata.",
 	"Delete failed.": "Eliminazione fallita.",
+	"Rename failed.": "Rinomina fallita.",
+	"The server did not accept “{name}”. It is still in this browser: rename or copy it.":
+		"Il server non ha accettato “{name}”. È ancora in questo browser: rinominalo o copialo.",
 	"“{name}” isn't saved on the server yet. Still trying.":
 		"“{name}” non è ancora stato salvato sul server. Sto ancora provando.",
 	"“{name}” isn't deleted on the server yet. Still trying.":
@@ -21,9 +25,9 @@ export default {
 	"Note no longer exists.": "La nota non esiste più.",
 	"Folder no longer exists.": "La cartella non esiste più.",
 	"File no longer exists.": "Il file non esiste più.",
-	"Rename failed.": "Rinomina fallita.",
 	"Reconnecting — can't create notes while offline.":
 		"Riconnessione — impossibile creare note offline.",
+	"Couldn't create the note. Try again.": "Impossibile creare la nota. Riprova.",
 	"That folder name isn't allowed.": "Quel nome di cartella non è valido.",
 	"You don't have permission to create folders here.":
 		"Non hai il permesso di creare cartelle qui.",

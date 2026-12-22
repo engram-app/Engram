@@ -1,11 +1,10 @@
 import { Awareness } from "y-protocols/awareness";
-import type * as Y from "yjs";
+import * as Y from "yjs";
 import { toB64 } from "../lib/base64";
 import { rlog } from "../observability/remote-log";
-import { CrdtChannel } from "./channel";
+import { CrdtChannel, updateFrame } from "./channel";
 import { CrdtEnrollment } from "./enrollment";
-import { knownCrdtDbs } from "./idb-registry";
-import { CRDT_IDB_PREFIX, CrdtManager } from "./manager";
+import { CrdtManager } from "./manager";
 import { crdtMark } from "./perf";
 
 interface Session {
@@ -210,6 +209,25 @@ async function adopt(s: Session, noteId: string, gen: number): Promise<void> {
 		// Recovery materialized it; a background note keeps no live doc.
 		s.manager.closeDoc(noteId);
 	}
+}
+
+/** Read a note's local doc, open or only stored in this browser. A doc nobody has
+ *  open is closed again: background notes keep no live doc. */
+async function readLocalDoc<T>(noteId: string, read: (s: Session, doc: Y.Doc) => T): Promise<T> {
+	const s = session;
+	if (!s) {
+		throw new Error("no CRDT session");
+	}
+	const live = s.manager.hasDoc(noteId);
+	const doc = await s.manager.getDoc(noteId);
+	if (session !== s || !s.manager.hasDoc(noteId)) {
+		throw new Error("CRDT session ended or doc closed");
+	}
+	const result = read(s, doc);
+	if (!(live || s.openNoteIds.has(noteId))) {
+		s.manager.closeDoc(noteId);
+	}
+	return result;
 }
 
 /** What woke the resync. Both paths do identical work, but they are very
@@ -430,25 +448,26 @@ export async function openDoc(
 	return { ytext, awareness, doc: ytext.doc! };
 }
 
-/** The server just made this note. Send it the text typed before it existed:
- *  the open doc again, or what this browser stored, also with the note closed. */
-export async function syncNewNote(noteId: string): Promise<void> {
-	const s = session;
-	if (!s) {
-		return;
-	}
-	if (!s.manager.hasDoc(noteId)) {
-		// Asking for the doc creates its database, so look first.
-		if (!knownCrdtDbs().includes(CRDT_IDB_PREFIX + noteId)) {
-			return; // never opened here: nothing was typed
+/** All the text this browser has of a note the server just made, as one sync
+ *  frame; null if there is none. An open note also starts its live sync. */
+export function newNoteFrame(noteId: string): Promise<{ b64: string; gen: number } | null> {
+	return readLocalDoc(noteId, (s, doc) => {
+		if (s.openNoteIds.has(noteId)) {
+			s.enrollment.reset(noteId);
+			s.enrollment.enroll(noteId);
 		}
-		await s.manager.getDoc(noteId);
-		if (session !== s) {
-			return;
-		}
-	}
-	s.enrollment.reset(noteId);
-	s.enrollment.enroll(noteId);
+		return Y.encodeStateVector(doc).length > 1
+			? { b64: updateFrame(Y.encodeStateAsUpdate(doc)), gen: s.manager.getGen(noteId) }
+			: null;
+	});
+}
+
+/** What this browser has seen of a note, or null if it never held its text. */
+export function localStateVector(noteId: string): Promise<string | null> {
+	return readLocalDoc(noteId, (_s, doc) => {
+		const sv = Y.encodeStateVector(doc);
+		return sv.length > 1 ? toB64(sv) : null;
+	});
 }
 
 export function closeDoc(noteId: string): void {

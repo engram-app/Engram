@@ -79,12 +79,13 @@ function savedOps(raw: unknown): CrdtOp[] {
 	return Array.isArray(raw) ? raw : [];
 }
 
-/** Swap the `before` ops in the saved list for `ops`, in ONE transaction, so two
- *  tabs saving at once cannot lose each other's. An empty list leaves no key. */
+/** Write `ops` over the ones we know, in ONE transaction, so two tabs saving at
+ *  once cannot lose each other's. An op we saved before that is missing now was
+ *  finished by another tab, so it does not go back in. */
 function merge(
 	db: IDBDatabase,
 	key: string,
-	before: ReadonlySet<string>,
+	known: ReadonlySet<string>,
 	ops: readonly CrdtOp[],
 ): Promise<void> {
 	return new Promise((resolve, reject) => {
@@ -92,8 +93,11 @@ function merge(
 		const store = transaction.objectStore(STORE);
 		const req = store.get(key);
 		req.onsuccess = () => {
-			const ours = new Set([...before, ...ops.map((op) => op.id)]);
-			const next = [...savedOps(req.result).filter((op) => !ours.has(op.id)), ...ops];
+			const saved = savedOps(req.result);
+			const present = new Set(saved.map((op) => op.id));
+			const ours = ops.filter((op) => present.has(op.id) || !known.has(op.id));
+			const ids = new Set([...known, ...ours.map((op) => op.id)]);
+			const next = [...saved.filter((op) => !ids.has(op.id)), ...ours];
 			if (next.length > 0) {
 				store.put(next, key);
 			} else {
@@ -106,13 +110,24 @@ function merge(
 	});
 }
 
+/** Whether some saved queue holds the create of this note: the server does not
+ *  have it because it was never sent. */
+export function isUnsentNote(noteId: string): Promise<boolean> {
+	return withDb(false, async (db) => {
+		const lists = await tx<unknown[]>(db, "readonly", (s) => s.getAll());
+		return lists
+			.flatMap(savedOps)
+			.some((op) => op.docId === noteId && (op.genesis || op.kind === "text"));
+	});
+}
+
 /** A load/save target for the queue's persisted op list. */
 export interface Persister {
 	load(): Promise<CrdtOp[]>;
 	/** Replace the ops this persister loaded or saved before with `ops`. */
 	save(ops: CrdtOp[]): Promise<void>;
-	/** False once another tab sent, replaced or dropped the op. */
-	has(opId: string): Promise<boolean>;
+	/** Whether another tab sent, replaced or dropped an op this one saved. */
+	takenOver(opId: string): Promise<boolean>;
 	clear(): Promise<void>;
 }
 
@@ -123,26 +138,38 @@ export interface Persister {
  */
 export function createIndexedDbPersister(userId: string, vaultId: string): Persister {
 	const key = `${userId}:${vaultId}`;
-	let known = new Set<string>();
+	/** Every op this tab has loaded or saved. */
+	const known = new Set<string>();
+	// One save at a time, so each sees what the one before it wrote.
+	let saving: Promise<void> = Promise.resolve();
 	const read = async (db: IDBDatabase) =>
 		savedOps(await tx<unknown>(db, "readonly", (s) => s.get(key)));
 	return {
 		load(): Promise<CrdtOp[]> {
 			return withDb<CrdtOp[]>([], async (db) => {
 				const ops = await read(db);
-				known = new Set(ops.map((op) => op.id));
+				for (const op of ops) {
+					known.add(op.id);
+				}
 				return ops;
 			});
 		},
-		has(opId: string): Promise<boolean> {
-			return withDb(true, async (db) => (await read(db)).some((op) => op.id === opId));
+		async takenOver(opId: string): Promise<boolean> {
+			await saving;
+			return known.has(opId)
+				? await withDb(false, async (db) => !(await read(db)).some((op) => op.id === opId))
+				: false;
 		},
 		save(ops: CrdtOp[]): Promise<void> {
-			return withDb<void>(undefined, async (db) => {
-				const before = known;
-				known = new Set(ops.map((op) => op.id));
-				await merge(db, key, before, ops);
-			});
+			saving = saving.then(() =>
+				withDb<void>(undefined, async (db) => {
+					await merge(db, key, known, ops);
+					for (const op of ops) {
+						known.add(op.id);
+					}
+				}),
+			);
+			return saving;
 		},
 		clear(): Promise<void> {
 			return withDb<void>(undefined, async (db) => {

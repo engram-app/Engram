@@ -3,8 +3,12 @@ import type { Catalog } from "../translate";
 export default {
 	"“{name}” was changed after you deleted it, so it was kept.":
 		"„{name}“ byla změněna poté, co jste ji smazali, takže byla ponechána.",
-	"Couldn't create the note. Try again.": "Poznámku nelze vytvořit. Zkuste to znovu.",
+	"“{name}” was moved, renamed or deleted elsewhere, so your change was not made.":
+		"„{name}“ byl přesunut přejmenován nebo smazán jinde takže vaše změna nebyla provedena.",
 	"Delete failed.": "Smazání selhalo.",
+	"Rename failed.": "Přejmenování selhalo.",
+	"The server did not accept “{name}”. It is still in this browser: rename or copy it.":
+		"Server nepřijal „{name}“. Stále je v tomto prohlížeči: přejmenujte ho nebo ho zkopírujte.",
 	"“{name}” isn't saved on the server yet. Still trying.":
 		"„{name}“ ještě nebyla uložena na serveru. Stále se to pokouším.",
 	"“{name}” isn't deleted on the server yet. Still trying.":
@@ -21,9 +25,9 @@ export default {
 	"Note no longer exists.": "Poznámka již neexistuje.",
 	"Folder no longer exists.": "Složka již neexistuje.",
 	"File no longer exists.": "Soubor již neexistuje.",
-	"Rename failed.": "Přejmenování selhalo.",
 	"Reconnecting — can't create notes while offline.":
 		"Navazuji spojení – nelze vytvářet poznámky v režimu offline.",
+	"Couldn't create the note. Try again.": "Poznámku nelze vytvořit. Zkuste to znovu.",
 	"That folder name isn't allowed.": "Tento název složky není povolen.",
 	"You don't have permission to create folders here.": "Nemáte oprávnění vytvářet složky zde.",
 	"Couldn't create the folder. Try again.": "Nepodařilo se vytvořit složku. Zkuste to znovu.",

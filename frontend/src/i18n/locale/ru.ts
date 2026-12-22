@@ -3,8 +3,12 @@ import type { Catalog } from "../translate";
 export default {
 	"“{name}” was changed after you deleted it, so it was kept.":
 		"“{name}” была изменена после того, как вы её удалили, поэтому она была сохранена.",
-	"Couldn't create the note. Try again.": "Не удалось создать заметку. Попробуйте ещё раз.",
+	"“{name}” was moved, renamed or deleted elsewhere, so your change was not made.":
+		"“{name}” был перемещен, переименован или удален в другом месте, поэтому ваше изменение не было применено.",
 	"Delete failed.": "Удаление не удалось.",
+	"Rename failed.": "Переименование не удалось.",
+	"The server did not accept “{name}”. It is still in this browser: rename or copy it.":
+		"Сервер не принял “{name}”. Он все еще есть в этом браузере: переименуйте или скопируйте его.",
 	"“{name}” isn't saved on the server yet. Still trying.":
 		"“{name}” ещё не сохранена на сервере. Попытка продолжается.",
 	"“{name}” isn't deleted on the server yet. Still trying.":
@@ -21,9 +25,9 @@ export default {
 	"Note no longer exists.": "Заметка больше не существует.",
 	"Folder no longer exists.": "Папка больше не существует.",
 	"File no longer exists.": "Файл больше не существует.",
-	"Rename failed.": "Переименование не удалось.",
 	"Reconnecting — can't create notes while offline.":
 		"Повторное подключение — создание заметок невозможно в автономном режиме.",
+	"Couldn't create the note. Try again.": "Не удалось создать заметку. Попробуйте ещё раз.",
 	"That folder name isn't allowed.": "Это имя папки недопустимо.",
 	"You don't have permission to create folders here.":
 		"У вас нет разрешения на создание папок здесь.",

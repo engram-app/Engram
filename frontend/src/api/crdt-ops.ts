@@ -161,6 +161,10 @@ export function sendCrdtCreateWithContent(
 export function sendCrdtDelete(
 	channel: PushChannel | null,
 	docId: string,
+	baseSv?: string,
 ): Promise<{ doc_id: string }> {
-	return pushRequest<{ doc_id: string }>(channel, "crdt_delete", { doc_id: docId });
+	return pushRequest<{ doc_id: string }>(channel, "crdt_delete", {
+		doc_id: docId,
+		...(baseSv ? { base_sv: baseSv } : {}),
+	});
 }

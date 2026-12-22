@@ -3,8 +3,12 @@ import type { Catalog } from "../translate";
 export default {
 	"“{name}” was changed after you deleted it, so it was kept.":
 		"“{name}” は削除後に変更されたため、保持されました。",
-	"Couldn't create the note. Try again.": "ノートの作成に失敗しました。もう一度お試しください。",
+	"“{name}” was moved, renamed or deleted elsewhere, so your change was not made.":
+		"「{name}」が別の場所で移動、改名、または削除されたため、変更が適用されませんでした。",
 	"Delete failed.": "削除に失敗しました。",
+	"Rename failed.": "名前変更に失敗しました。",
+	"The server did not accept “{name}”. It is still in this browser: rename or copy it.":
+		"サーバーが「{name}」を受け付けませんでした。このブラウザに残っています。名前を変更するか、コピーしてください。",
 	"“{name}” isn't saved on the server yet. Still trying.":
 		"“{name}” はまだサーバーに保存されていません。試行中です。",
 	"“{name}” isn't deleted on the server yet. Still trying.":
@@ -21,9 +25,9 @@ export default {
 	"Note no longer exists.": "そのノートは存在しません。",
 	"Folder no longer exists.": "そのフォルダは存在しません。",
 	"File no longer exists.": "ファイルはもう存在しません。",
-	"Rename failed.": "名前変更に失敗しました。",
 	"Reconnecting — can't create notes while offline.":
 		"再接続中 — オフライン時はノートを作成できません。",
+	"Couldn't create the note. Try again.": "ノートの作成に失敗しました。もう一度お試しください。",
 	"That folder name isn't allowed.": "そのフォルダ名は使用できません。",
 	"You don't have permission to create folders here.":
 		"ここではフォルダを作成する権限がありません。",

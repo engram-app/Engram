@@ -18,8 +18,9 @@ import { encodePathSegments } from "@/lib/path";
 import { randomUuid } from "@/lib/random-uuid";
 import type { PaddleClientConfig } from "../billing/paddle-checkout";
 import { heldOps } from "../crdt/held-ops";
-import { STALE_DELETE } from "../crdt/op-dispatch";
+import { STALE_OP } from "../crdt/op-dispatch";
 import { OP_SAVED } from "../crdt/op-queue-controller";
+import { isUnsentNote } from "../crdt/op-queue-persist";
 import { uuid7 } from "../crdt/uuid7";
 import { noteHref } from "../routes";
 import type { PlanLimits } from "../viewer/attachment-upload/upload-limits";
@@ -33,7 +34,7 @@ import type { NoteLinkEdge } from "../viewer/wiki-link";
 import { reconcileActiveVault, useActiveVaultId } from "./active-vault";
 import { type UploadResult, uploadAttachment } from "./attachment-transfer";
 import { crdtCreateNote, crdtCreateNoteWithContent, crdtDeleteNote } from "./channel";
-import { ApiError, api } from "./client";
+import { ApiError, api, isNotFound, UnsentNoteError } from "./client";
 import { CrdtOpError, isNameTaken, isPermanentJoinRefusal, toastJoinRefused } from "./crdt-ops";
 import {
 	type AttachmentEvent,
@@ -134,9 +135,9 @@ function joinRefused(err: unknown, t: Translate): boolean {
 
 // Nothing to report or undo here: a newer op for the same note took over (a
 // delete or rename of a note not created yet), the op is saved for the next
-// connection, or a delete that waited found the note changed, which
+// connection, or an op that waited found the note changed, which
 // `api/channel` already told the user.
-const NOT_FAILED = new Set(["superseded", OP_SAVED, STALE_DELETE]);
+const NOT_FAILED = new Set(["superseded", OP_SAVED, STALE_OP]);
 
 function settledElsewhere(err: unknown): boolean {
 	return err instanceof CrdtOpError && NOT_FAILED.has(err.reason);
@@ -938,7 +939,13 @@ export function invalidateVaultTree(qc: QueryClient, vaultId: string | null | un
 export function noteQueryOptions(vaultId: string | null, id: string) {
 	return {
 		queryKey: ["note", vaultId, id] as const,
-		queryFn: () => fetchNoteById(id),
+		queryFn: async () => {
+			try {
+				return await fetchNoteById(id);
+			} catch (err) {
+				throw isNotFound(err) && (await isUnsentNote(id)) ? new UnsentNoteError() : err;
+			}
+		},
 	};
 }
 
@@ -974,6 +981,8 @@ export function useNote(id: string | null) {
 
 	return useQuery({
 		...noteQueryOptions(vaultId, id ?? ""),
+		// Its own entry, so a 404 from before the list knew does not stick.
+		...(unsent ? { queryKey: ["note", vaultId, id, "unsent"] } : {}),
 		enabled: id !== null && !unsent,
 		select: withTreePath,
 		// Two different blank-outs, one setting.
@@ -1108,7 +1117,7 @@ export function useCreateNote() {
 					// the ok reply echoes our minted note_id. The id is stable across
 					// retries — a collision rejects the PATH, never the id, and the
 					// optimistic row is already rendering under it.
-					await crdtCreateNote(id, path, true);
+					await crdtCreateNote(id, path, { genesis: true });
 					return { path, id };
 				} catch (err) {
 					// The path is already owned (`isNameTaken`) or was
@@ -2257,7 +2266,7 @@ export function useRenameNote() {
 		// back as id_conflict (create_failed from older servers; `isNameTaken`).
 		// Replaces POST /notes/rename.
 		mutationFn: async ({ id, old_path, new_path }) => {
-			await crdtCreateNote(id, new_path);
+			await crdtCreateNote(id, new_path, { from: old_path });
 			return { renamed: true, old_path, new_path };
 		},
 		// Only the tree is patched. `useNote` reads a note's path off the tree
@@ -2601,7 +2610,7 @@ export function useBatchMoveNotes() {
 					if (cur === undefined) {
 						return Promise.resolve();
 					}
-					return crdtCreateNote(id, joinPath(target_folder, baseOf(cur)));
+					return crdtCreateNote(id, joinPath(target_folder, baseOf(cur)), { from: cur });
 				}),
 			);
 			return { moved: ids.length };

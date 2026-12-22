@@ -77,7 +77,7 @@ describe("makeCrdtOpSend — error taxonomy", () => {
 		);
 	});
 
-	it("limit reason → error (retryable) AND onLimit fires once across retries", async () => {
+	it("limit reason → limit (kept) AND onLimit fires once across retries", async () => {
 		const onLimit = vi.fn();
 		const { ch } = sendThatRejects("notes_cap_reached");
 		const send = makeCrdtOpSend({
@@ -87,8 +87,8 @@ describe("makeCrdtOpSend — error taxonomy", () => {
 			onLimit,
 		});
 		const o = op("create");
-		expect(await send(o)).toBe("error");
-		expect(await send(o)).toBe("error"); // retry
+		expect(await send(o)).toBe("limit");
+		expect(await send(o)).toBe("limit"); // retry
 		expect(onLimit).toHaveBeenCalledTimes(1); // surfaced once per op
 	});
 

@@ -16,7 +16,7 @@ const memPersister = (): Persister => {
 		save: async (o) => {
 			ops = o;
 		},
-		has: async (id) => ops.some((o) => o.id === id),
+		takenOver: async () => false,
 		clear: async () => {
 			ops = [];
 		},
@@ -118,7 +118,7 @@ describe("CrdtOpQueueController — settlement", () => {
 		};
 		const { ctrl } = makeController({ channel: () => slow });
 		await ctrl.joined();
-		const create = ctrl.enqueueCreate("a", "a.md", true);
+		const create = ctrl.enqueueCreate("a", "a.md", { genesis: true });
 		const del = ctrl.enqueueDelete("a"); // while the create is on the wire
 		await expect(create).rejects.toMatchObject({ reason: "superseded" });
 		ack();
@@ -160,12 +160,13 @@ describe("CrdtOpQueueController — settlement", () => {
 				settled = true;
 			},
 		);
-		await Promise.resolve();
-		expect(settled).toBe(false); // still pending — will retry
-		expect(onLimitSurfaced).toHaveBeenCalledWith(
-			expect.objectContaining({ docId: "a" }),
-			"notes_cap_reached",
+		await vi.waitFor(() =>
+			expect(onLimitSurfaced).toHaveBeenCalledWith(
+				expect.objectContaining({ docId: "a" }),
+				"notes_cap_reached",
+			),
 		);
+		expect(settled).toBe(false); // still pending, will retry
 		expect(ctrl.size()).toBe(1);
 	});
 

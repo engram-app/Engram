@@ -54,10 +54,12 @@ describe("createIndexedDbPersister", () => {
 		await Promise.all([a.load(), b.load()]);
 		await Promise.all([a.save([op("a")]), b.save([op("b")])]);
 		expect((await a.load()).map((o) => o.docId).sort()).toEqual(["a", "b"]);
-		expect(await a.has("op-b")).toBe(true);
+		expect(await a.takenOver("op-b")).toBe(false);
 		await b.save([]);
-		expect(await a.has("op-b")).toBe(false);
-		expect(await a.has("op-a")).toBe(true);
+		expect(await a.takenOver("op-b")).toBe(true);
+		expect(await a.takenOver("op-a")).toBe(false);
+		await a.save([op("a"), op("b")]); // still held in memory over here
+		expect((await b.load()).map((o) => o.docId)).toEqual(["a"]);
 	});
 
 	it("clear() removes the persisted queue", async () => {
