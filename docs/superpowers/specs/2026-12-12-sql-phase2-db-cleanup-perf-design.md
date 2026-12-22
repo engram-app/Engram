@@ -448,6 +448,9 @@ wording above:**
 - **Rollback floor: B3's own release, not B2.** Raise it before
   `body_write_stop` is turned on. On B2 a DEK rotation raises on a marked
   row and version history skips it.
+- **One more audit gate for B3 and B4:** `tail_only` is 0, or every such note
+  is explained. Those notes have no CRDT state to compare, so the other counts
+  pass while a body exists only in `content_ct`.
 
 The B4 drop does not trust the prod audit alone: self-host installs jump
 releases and never run it. The drop migration runs a ledger check on that
