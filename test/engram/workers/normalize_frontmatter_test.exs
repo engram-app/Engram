@@ -1,0 +1,221 @@
+defmodule Engram.Workers.NormalizeFrontmatterTest do
+  @moduledoc """
+  #3065: the off-peak pass rewrites stored frontmatter into the canonical
+  form through the CRDT checkpoint, stamps the embed hashes forward and
+  queues no embed; it is idempotent, resumes a crashed page from its cursor,
+  keeps the first value of a repeated key, and skips notes being edited.
+
+  async: false: the window and batch are application env.
+  """
+  use Engram.DataCase, async: false
+  use Oban.Testing, repo: Engram.Repo
+
+  import ExUnit.CaptureLog
+
+  alias Engram.Crypto
+  alias Engram.Notes
+  alias Engram.Notes.{CrdtRegistry, NoteBody}
+  alias Engram.ServiceConfig
+  alias Engram.Workers.NormalizeFrontmatter
+
+  setup do
+    user = insert(:user)
+    insert(:user_limit_override, user: user, key: "vaults_cap", value: %{"v" => -1})
+    {:ok, user} = Crypto.ensure_user_dek(user)
+    {:ok, vault, _} = Engram.Vaults.register_vault(user, "Normalize", Ecto.UUID.generate())
+
+    Application.put_env(:engram, :frontmatter_normalize_window, {0, 24 * 60})
+
+    on_exit(fn ->
+      Application.delete_env(:engram, :frontmatter_normalize_window)
+      Application.delete_env(:engram, :frontmatter_normalize_batch)
+    end)
+
+    %{user: user, vault: vault}
+  end
+
+  defp note(user, vault, path, content) do
+    {:ok, note} = Notes.upsert_note(user, vault, %{path: path, content: content}, actor: "api")
+    on_exit(fn -> CrdtRegistry.terminate_room(note.id) end)
+    CrdtRegistry.terminate_room(note.id)
+    note
+  end
+
+  # A note written before #2579/#3074: `stored` sealed into content_ct with
+  # its own hash, fully embedded at that hash, last edited an hour ago.
+  defp old_format!(user, note_id, stored, opts \\ []) do
+    {:ok, enc} = Crypto.encrypt_note_fields(%{content: stored}, user, note_id)
+    {:ok, key} = Crypto.dek_content_hash_key(user)
+    hash = Crypto.hmac_content_hash(key, stored)
+    ago = DateTime.add(DateTime.utc_now(), -Keyword.get(opts, :age_s, 3600), :second)
+
+    Engram.Fixtures.write_note_body!(note_id,
+      content_ciphertext: enc.content_ciphertext,
+      content_nonce: enc.content_nonce,
+      content_hash: hash,
+      embed_hash: Keyword.get(opts, :embed_hash, hash),
+      dense_indexed_hash: hash,
+      updated_at: ago
+    )
+
+    hash
+  end
+
+  defp row(user, note_id) do
+    note = Repo.with_tenant!(user.id, fn -> NoteBody.get(note_id) end)
+    {:ok, plain} = Crypto.decrypt_note_fields_stored(note, user)
+    %{note | content: plain.content}
+  end
+
+  defp hash_of(user, text) do
+    {:ok, key} = Crypto.dek_content_hash_key(user)
+    Crypto.hmac_content_hash(key, text)
+  end
+
+  defp clear_jobs, do: Repo.delete_all(Oban.Job)
+
+  defp enqueued_workers, do: all_enqueued() |> Enum.map(& &1.worker) |> Enum.uniq()
+
+  defp on!, do: ServiceConfig.put_override(:frontmatter_normalize, true)
+
+  @canonical "---\ntitle: Hi\ntags:\n  - a\n  - b\n---\nbody text\n"
+  @old "---\ntitle: Hi\ntags: [a, b]\ntitle: Hi\n---\nbody text\n"
+
+  test "off by default: the job snoozes before any read", %{user: user, vault: vault} do
+    refute NormalizeFrontmatter.enabled?()
+    n = note(user, vault, "A/Off.md", @canonical)
+    old_hash = old_format!(user, n.id, @old)
+
+    assert {:snooze, _} = perform_job(NormalizeFrontmatter, %{"user_id" => user.id})
+    assert row(user, n.id).content_hash == old_hash
+  end
+
+  test "an old-format note becomes canonical with 0 embed jobs, hashes stamped",
+       %{user: user, vault: vault} do
+    on!()
+    n = note(user, vault, "A/Old.md", @canonical)
+    assert row(user, n.id).content == @canonical
+    old_format!(user, n.id, @old)
+    before = row(user, n.id)
+    clear_jobs()
+
+    log =
+      capture_log(fn ->
+        assert :ok = perform_job(NormalizeFrontmatter, %{"user_id" => user.id})
+      end)
+
+    after_row = row(user, n.id)
+    assert after_row.content == @canonical
+    assert after_row.content_hash == hash_of(user, @canonical)
+    assert after_row.embed_hash == after_row.content_hash
+    assert after_row.dense_indexed_hash == after_row.content_hash
+    assert after_row.version == before.version + 1
+    assert after_row.seq > before.seq
+
+    # No embed, dense, link or dispatcher job: only the chain's next page.
+    assert enqueued_workers() == ["Engram.Workers.NormalizeFrontmatter"]
+    assert [%{args: %{"after_id" => last}}] = all_enqueued(worker: NormalizeFrontmatter)
+    assert last == n.id
+
+    refute log =~ "body text"
+    refute log =~ "Old.md"
+    refute log =~ n.id
+  end
+
+  test "idempotent: a second run writes nothing", %{user: user, vault: vault} do
+    on!()
+    n = note(user, vault, "A/Twice.md", @canonical)
+    old_format!(user, n.id, @old)
+
+    assert NormalizeFrontmatter.normalize_note(user, vault, n.id) == :normalized
+    once = row(user, n.id)
+    clear_jobs()
+
+    assert NormalizeFrontmatter.normalize_note(user, vault, n.id) == :match
+    assert :ok = perform_job(NormalizeFrontmatter, %{"user_id" => user.id})
+
+    twice = row(user, n.id)
+    assert twice.version == once.version
+    assert twice.content_hash == once.content_hash
+    assert enqueued_workers() == ["Engram.Workers.NormalizeFrontmatter"]
+  end
+
+  test "repeated keys keep the first value", %{user: user, vault: vault} do
+    on!()
+    dup = "---\nstatus: draft\nstatus: done\n---\nbody\n"
+    n = note(user, vault, "A/Dup.md", dup)
+    old_format!(user, n.id, dup)
+
+    assert NormalizeFrontmatter.normalize_note(user, vault, n.id) == :normalized
+    assert row(user, n.id).content == "---\nstatus: draft\n---\nbody\n"
+  end
+
+  test "a crash mid-page resumes from the same cursor", %{user: user, vault: vault} do
+    on!()
+    Application.put_env(:engram, :frontmatter_normalize_batch, 10)
+
+    ids =
+      for i <- 1..3 do
+        n = note(user, vault, "C/N#{i}.md", @canonical)
+        old_format!(user, n.id, @old)
+        n.id
+      end
+      |> Enum.sort()
+
+    # The crashed attempt wrote the page's first note and died before it
+    # queued the next page; Oban retries the job with the same args.
+    [first | _] = ids
+    assert NormalizeFrontmatter.normalize_note(user, vault, first) == :normalized
+    first_version = row(user, first).version
+    clear_jobs()
+
+    assert :ok = perform_job(NormalizeFrontmatter, %{"user_id" => user.id})
+
+    for id <- ids do
+      r = row(user, id)
+      assert r.content == @canonical
+      assert r.embed_hash == r.content_hash
+    end
+
+    # Written once, not twice.
+    assert row(user, first).version == first_version
+    assert [%{args: %{"after_id" => last}}] = all_enqueued(worker: NormalizeFrontmatter)
+    assert last == List.last(ids)
+    assert enqueued_workers() == ["Engram.Workers.NormalizeFrontmatter"]
+  end
+
+  test "skips notes being edited or not yet indexed", %{user: user, vault: vault} do
+    on!()
+    recent = note(user, vault, "D/Recent.md", @canonical)
+    recent_hash = old_format!(user, recent.id, @old, age_s: 5)
+    pending = note(user, vault, "D/Pending.md", @canonical)
+    pending_hash = old_format!(user, pending.id, @old, embed_hash: "behind")
+
+    assert :ok = perform_job(NormalizeFrontmatter, %{"user_id" => user.id})
+
+    assert row(user, recent.id).content_hash == recent_hash
+    assert row(user, pending.id).content_hash == pending_hash
+  end
+
+  test "a real drift is never rewritten", %{user: user, vault: vault} do
+    on!()
+    n = note(user, vault, "E/Drift.md", "---\ntitle: Hi\n---\nreal body\n")
+    hash = old_format!(user, n.id, "---\ntitle: Hi\n---\nother body\n")
+
+    assert NormalizeFrontmatter.normalize_note(user, vault, n.id) == :not_format_only
+    assert row(user, n.id).content_hash == hash
+  end
+
+  test "outside the off-peak window the job snoozes", %{user: user} do
+    on!()
+    Application.put_env(:engram, :frontmatter_normalize_window, {600, 675})
+    assert NormalizeFrontmatter.in_window?(~U[2026-12-21 10:00:00Z])
+    assert NormalizeFrontmatter.in_window?(~U[2026-12-21 11:14:59Z])
+    refute NormalizeFrontmatter.in_window?(~U[2026-12-21 11:15:00Z])
+    refute NormalizeFrontmatter.in_window?(~U[2026-12-21 09:59:59Z])
+
+    Application.put_env(:engram, :frontmatter_normalize_window, {0, 0})
+    assert {:snooze, s} = perform_job(NormalizeFrontmatter, %{"user_id" => user.id})
+    assert s in 1..86_400
+  end
+end
