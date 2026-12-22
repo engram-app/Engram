@@ -8,7 +8,7 @@ import subprocess
 
 import pytest
 
-from helpers import billing, sql
+from helpers import billing, crypto_probe, sql
 
 
 @pytest.fixture
@@ -62,3 +62,36 @@ def test_stdin_script_is_fed_to_psql_unchecked(calls):
     argv, kwargs = calls[0]
     assert "-c" not in argv
     assert kwargs["input"] == "\\set pat 'x'\n"
+
+
+@pytest.fixture
+def slow_first_poll(monkeypatch):
+    """A fake clock, and a probe whose first call takes 45 s and finds
+    nothing; every later call is instant and finds the row."""
+    clock = {"now": 0.0}
+    monkeypatch.setattr(crypto_probe.time, "monotonic", lambda: clock["now"])
+    monkeypatch.setattr(
+        crypto_probe.time, "sleep", lambda s: clock.__setitem__("now", clock["now"] + s)
+    )
+
+    def probe(*_args):
+        if clock["now"] == 0:
+            clock["now"] = 45.0
+            return False
+        return True
+
+    return probe
+
+
+VAULT_ID = "00000000-0000-0000-0000-000000000001"
+
+
+def test_slow_first_poll_does_not_use_up_the_chunk_wait(monkeypatch, slow_first_poll):
+    monkeypatch.setattr(crypto_probe, "psql_one", lambda *a: str(int(slow_first_poll())))
+    crypto_probe.wait_for_chunks_committed(VAULT_ID, "abc123==", timeout=30)
+
+
+def test_slow_first_poll_does_not_use_up_the_index_wait(monkeypatch, slow_first_poll):
+    monkeypatch.setattr(crypto_probe, "_qdrant_has_point", slow_first_poll)
+    monkeypatch.setattr(crypto_probe, "_embed_job_state", lambda *a: ("completed", ""))
+    crypto_probe.wait_for_qdrant_indexed(VAULT_ID, "abc123==", timeout=30)

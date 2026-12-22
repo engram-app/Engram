@@ -52,7 +52,7 @@ def _set_vault_limit(user_id: str, limit: int) -> None:
         f"ON CONFLICT (user_id, key) DO UPDATE SET "
         f"value = '{{\"v\": {limit}}}'::jsonb, set_at = NOW()"
     )
-    psql_checked(sql, "Failed to set vault limit")
+    psql_checked(sql, "_set_vault_limit")
 
 
 def _register_test_user(ts: int):
