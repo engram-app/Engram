@@ -109,9 +109,9 @@ Stop at the first one that does not hold.
    refused with a 400 and retried, which can re-embed that note.) The drop asks
    every node itself and refuses if one still uses the vectors.
 4. **The rollback floor is raised.** After the drop, the first release that is
-   safe to roll back to is the first one containing this feature (expected
-   0.120.0, the Thu 2026-12-24 cut; confirm that its changelog lists "keyword
-   write stop"). Every older release, 0.119.x and below, refuses the collection
+   safe to roll back to is the first one containing this feature: the first
+   whose changelog lists "keyword write stop". **Not 0.120.0**, which was cut
+   without it. Every older release, 0.120.0 and below, refuses the collection
    at boot (`incompatible_collection_schema`), stops indexing, and still writes
    the dropped vector. So, once that release's tag exists and prod runs it,
    merge a PR that sets `priv/release_floor` to that tag and adds this feature's
