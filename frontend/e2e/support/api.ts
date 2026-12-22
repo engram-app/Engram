@@ -132,6 +132,13 @@ export async function signIn(page: Page, email: string, password = PASS): Promis
 	await expect(page).not.toHaveURL(/\/sign-in/u, { timeout: 15_000 });
 }
 
+// "/" is a transient URL: VaultRedirect replaces it with /v/:slug once the vault
+// list loads. Asserting toHaveURL("/") races that redirect (passes only if seen
+// before it). Wait for the settled vault home instead; bounded by expect.timeout.
+export async function expectVaultHome(page: Page): Promise<void> {
+	await expect(page).toHaveURL(/\/v\/[^/]+/u);
+}
+
 // Navigates straight to the legacy /note/:id, which the AuthGuard redirects to
 // /sign-in. Seeds localStorage["engram.activeVaultId"] on the sign-in page
 // BEFORE completing sign-in, not after, so the value survives the
