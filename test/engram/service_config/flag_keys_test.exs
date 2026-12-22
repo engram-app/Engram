@@ -62,6 +62,14 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     refute RemoteImport.enabled?()
   end
 
+  test "the kwsearch repair's off switch is a typed flag key, default on" do
+    assert {:ok, :keyword_reconcile} = Overrides.flag_key("keyword_reconcile")
+    refute :keyword_reconcile in Overrides.flags_only()
+    assert :ok = Overrides.validate(:keyword_reconcile, false)
+    assert {:error, _} = Overrides.validate(:keyword_reconcile, "off")
+    assert Engram.Workers.ReconcileKeywordIndex.enabled?()
+  end
+
   # Prod and staging flip keyword reads by a reviewed flags PR (with its
   # revert PR), never by an unreviewed DB row; self-host has no kwsearch.
   test "the keyword read switch is a typed flag key with a DB fallback, default sparse" do

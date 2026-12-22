@@ -294,7 +294,7 @@ defmodule Engram.PromEx.Search do
         ),
         # Pushed notes with a chunk row that got no doc, by what was done
         # about it (`Tantivy.Unmatched`: `reindex`, `tried`, `capped`,
-        # `edited`). `tried` or `capped` staying above 0 is a note that will
+        # `held`, `edited`). `tried` or `capped` staying above 0 is a note that will
         # not heal by itself.
         sum(
           metric_prefix ++ [:keyword_reconcile_unmatched, :total],

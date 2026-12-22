@@ -433,6 +433,31 @@ defmodule Engram.KeywordStore.TantivyUnmatchedTest do
       assert Map.keys(Cursor.get("keyword_unmatched")) == [note.id]
     end
 
+    test "past the day's token cap a re-index that costs is held, then runs the next day",
+         %{ref: ref} = ctx do
+      today = days_ago(0)
+      cap = Engram.KeywordStore.Tantivy.Unmatched.daily_tokens()
+      :ok = Cursor.put("keyword_unmatched_tokens", %{"on" => today, "tokens" => cap})
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        :ok = walk!(ctx)
+        assert_received {@event, ^ref, _, %{outcome: :held}}
+        refute_enqueued(worker: RebuildStaleNote)
+        # Not a try: nothing was queued.
+        assert (Cursor.get("keyword_unmatched") || %{}) == %{}
+
+        spent = %{"on" => days_ago(1), "tokens" => cap}
+        :ok = Cursor.put("keyword_unmatched_tokens", spent)
+        :ok = walk!(ctx)
+        assert_received {@event, ^ref, _, %{outcome: :reindex}}
+        assert [_job] = all_enqueued(worker: RebuildStaleNote)
+      end)
+
+      # Booked: the one unmatched chunk (about 550 bytes), not the whole note.
+      assert %{"on" => ^today, "tokens" => tokens} = Cursor.get("keyword_unmatched_tokens")
+      assert tokens in 100..200
+    end
+
     defp tried(range, days),
       do: Map.new(range, &{"note-#{&1}", %{"tag" => "x", "on" => days_ago(days), "tries" => 1}})
 
