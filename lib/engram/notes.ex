@@ -9856,6 +9856,7 @@ defmodule Engram.Notes do
 
         user.id
         |> RewriteNoteLinks.new_for_folder(vault.id, links,
+          seq: seq,
           folder_move: RewriteNoteLinks.folder_move_args(user, folder_id, old_folder)
         )
         |> Enqueue.enqueue_all("rewrite_note_links")

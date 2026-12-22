@@ -40,8 +40,9 @@ notes for all of the page's targets. Three reads, none growing with the vault:
 
 - Notes: the user's deletes since `renamed_at`
   (`notes_trashed_user_deleted_at`), at most 1,000 rows.
-- Attachments: the vault's newest 1,000 changes
-  (`attachments_vault_id_seq_id_index`).
+- Attachments: the vault's rows changed after the rename's `seq`, at most
+  1,000 (`attachments_vault_id_seq_id_index`). The rename's own rows and
+  tombstones are at or below that `seq`, so they are not read.
 - Jobs: this vault's rewrite jobs (`args @> {"rewrite_vault": ...}` on
   `oban_jobs_args_index`), so bounded by job retention, not by other accounts.
 
@@ -52,7 +53,8 @@ suffices if users who bulk-delete during a rename report offline links left
 behind.
 
 Jobs queued before this shipped have no `rewrite_vault` key, so neither lookup
-sees them; gone once they have run.
+sees them, and no `seq`, so for an attachment every name counts as taken; gone
+once they have run.
 
 ## Left unchanged on purpose (the safe side)
 

@@ -49,8 +49,8 @@ defmodule Engram.Links.Rewriter do
 
   alias Engram.Attachments.Attachment
   alias Engram.Attachments.Location, as: AttLocation
-  alias Engram.Crypto.HMAC
   alias Engram.{Crypto, Repo}
+  alias Engram.Crypto.HMAC
   alias Engram.Links
   alias Engram.Links.LinkAge
   alias Engram.Links.Parser

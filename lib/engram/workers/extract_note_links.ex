@@ -309,14 +309,17 @@ defmodule Engram.Workers.ExtractNoteLinks do
       order_by: [desc: j.inserted_at],
       # The chain's rename time rides along (#3155), its insert time for a
       # chain queued before there was one.
-      select: {t.value, fragment("? ->> 'renamed_at'", j.args), j.inserted_at}
+      select:
+        {t.value, fragment("? ->> 'renamed_at'", j.args), fragment("? -> 'seq'", j.args),
+         j.inserted_at}
     )
     |> Repo.all()
     # Entries carry their own target_kind; "note" is the pre-kind default.
-    |> Enum.map(fn {entry, renamed_at, inserted_at} ->
+    |> Enum.map(fn {entry, renamed_at, seq, inserted_at} ->
       head(user_id, vault_id)
       |> Map.put("target_kind", "note")
       |> Map.put("renamed_at", renamed_at || DateTime.to_iso8601(inserted_at))
+      |> Map.put("seq", seq)
       |> Map.merge(entry)
     end)
   end
@@ -334,6 +337,7 @@ defmodule Engram.Workers.ExtractNoteLinks do
     args
     |> Map.put("cursor", @start_cursor)
     |> Map.put("sweep", true)
+    |> Map.put(RewriteNoteLinks.vault_key(), args["vault_id"])
     |> RewriteNoteLinks.new(
       unique: Engram.Jobs.unique({RewriteNoteLinks, :repair}, period: @repair_window_seconds)
     )

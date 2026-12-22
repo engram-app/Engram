@@ -301,16 +301,18 @@ defmodule Engram.Links do
   @deleted_names_limit 1_000
 
   @doc """
-  `{basename_hmac, id}` of the `kind` rows of this vault deleted at or after
-  `since`, or `:unknown` when more than `:link_deleted_names_limit` (1,000)
-  rows would have to be read. A read bounded by that limit on an existing
-  index, whatever the vault's size (docs/context/link-rewrite-link-age.md).
+  `{basename_hmac, id}` of the `kind` rows of this vault deleted since the
+  rename, or `:unknown` when more than `:link_deleted_names_limit` (1,000)
+  rows would have to be read, or when an attachment rename carries no `seq`.
+  A read bounded by that limit on an existing index, whatever the vault's size
+  (docs/context/link-rewrite-link-age.md).
 
-  Notes: the user's trashed notes since then, `notes_trashed_user_deleted_at`.
-  Attachments have no index by deletion time, so: the vault's newest changes by
-  `seq`, which must reach back to before `since`.
+  Notes: `since` is the rename's time; the user's trashed notes from then,
+  `notes_trashed_user_deleted_at` (a rename's own tombstone is not trash).
+  Attachments: `since` is the rename's `seq`; the vault's rows changed after
+  it. A rename's own rows, its tombstones included, are at or below it.
   """
-  @spec names_deleted_since(map(), map(), :note | :attachment, DateTime.t()) ::
+  @spec names_deleted_since(map(), map(), :note | :attachment, DateTime.t() | integer() | nil) ::
           [{binary(), binary()}] | :unknown
   def names_deleted_since(user, vault, :note, since) do
     limit = deleted_names_limit()
@@ -330,30 +332,26 @@ defmodule Engram.Links do
       else: for({hmac, id, vault_id} <- rows, vault_id == vault.id, do: {hmac, id})
   end
 
-  def names_deleted_since(user, vault, :attachment, since) do
+  def names_deleted_since(_user, _vault, :attachment, nil), do: :unknown
+
+  def names_deleted_since(user, vault, :attachment, since_seq) do
     limit = deleted_names_limit()
-    # The column keeps whole seconds; rounding down only finds more.
-    since = DateTime.truncate(since, :second)
 
     rows =
       Repo.with_tenant!(user.id, fn ->
         Repo.all(
           from(a in Attachment,
-            where: a.user_id == ^user.id and a.vault_id == ^vault.id and not is_nil(a.seq),
+            where: a.user_id == ^user.id and a.vault_id == ^vault.id and a.seq > ^since_seq,
             order_by: [desc: a.seq, desc: a.id],
             limit: ^(limit + 1),
-            select: {a.basename_hmac, a.id, a.deleted_at, a.updated_at}
+            select: {a.basename_hmac, a.id, a.deleted_at}
           )
         )
       end)
 
-    if length(rows) > limit and DateTime.compare(elem(List.last(rows), 3), since) != :lt do
-      :unknown
-    else
-      for {hmac, id, %DateTime{} = at, _} <- rows,
-          DateTime.compare(at, since) != :lt,
-          do: {hmac, id}
-    end
+    if length(rows) > limit,
+      do: :unknown,
+      else: for({hmac, id, %DateTime{}} <- rows, do: {hmac, id})
   end
 
   defp deleted_names_limit,

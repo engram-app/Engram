@@ -19,6 +19,12 @@ defmodule Engram.Links.DeletedNamesTest do
     %{user: user, vault: vault, since: DateTime.utc_now()}
   end
 
+  # A note read is by time, an attachment read by the vault's change seq.
+  defp mark(:note, _ctx), do: DateTime.utc_now()
+
+  defp mark(:attachment, %{user: user, vault: vault}),
+    do: Engram.Vaults.current_seq(user.id, vault.id)
+
   defp deleted_note!(user, vault, path) do
     {:ok, note} =
       Notes.upsert_note(user, vault, %{"path" => path, "content" => "x"}, actor: "api")
@@ -49,18 +55,20 @@ defmodule Engram.Links.DeletedNamesTest do
         {:attachment, :deleted_attachment!, "a.png"}
       ] do
     test "#{kind}: lists what was deleted since, and only that", ctx do
-      %{user: user, vault: vault, since: since} = ctx
+      %{user: user, vault: vault} = ctx
+      since = mark(unquote(kind), ctx)
       row = deleted(unquote(make), user, vault, unquote(name))
 
       assert [{_hmac, id}] = Links.names_deleted_since(user, vault, unquote(kind), since)
       assert id == row.id
 
-      later = DateTime.add(DateTime.utc_now(), 2, :second)
+      later = mark(unquote(kind), ctx)
       assert Links.names_deleted_since(user, vault, unquote(kind), later) == []
     end
 
     test "#{kind}: more rows than the limit is unknown, not a partial answer", ctx do
-      %{user: user, vault: vault, since: since} = ctx
+      %{user: user, vault: vault} = ctx
+      since = mark(unquote(kind), ctx)
       deleted(unquote(make), user, vault, "1" <> unquote(name))
       deleted(unquote(make), user, vault, "2" <> unquote(name))
       limit!(1)
@@ -80,13 +88,15 @@ defmodule Engram.Links.DeletedNamesTest do
   end
 
   test "each read is served by its index", ctx do
-    %{user: user, vault: vault, since: since} = ctx
+    %{user: user, vault: vault} = ctx
 
     for {kind, table, pattern, index} <- [
           {:note, "notes", ~r/FROM "notes"/, "notes_trashed_user_deleted_at"},
           {:attachment, "attachments", ~r/FROM "attachments"/,
            "attachments_vault_id_seq_id_index"}
         ] do
+      since = mark(kind, ctx)
+
       {_, queries} =
         QueryRecorder.record(fn -> Links.names_deleted_since(user, vault, kind, since) end)
 

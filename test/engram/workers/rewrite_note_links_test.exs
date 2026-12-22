@@ -274,6 +274,48 @@ defmodule Engram.Workers.RewriteNoteLinksTest do
       assert authoritative!(user, source.id) == "[[Inbox]]"
     end
 
+    # A rename leaves a tombstone under the old name (attachments: a new row,
+    # its own name, stamped in the same second). That is not another file.
+    for {label, limit, move} <- [
+          {"a renamed attachment", 1_000, :file},
+          {"a folder of renamed attachments past the read limit", 1, :folder}
+        ] do
+      test "a late embed of #{label} is rewritten", ctx do
+        %{user: user, vault: vault} = ctx
+        Application.put_env(:engram, :link_deleted_names_limit, unquote(limit))
+        on_exit(fn -> Application.delete_env(:engram, :link_deleted_names_limit) end)
+
+        for name <- ~w(a b c) do
+          {:ok, _} =
+            Engram.Attachments.upsert_attachment(user, vault, %{
+              "path" => "docs/#{name}.png",
+              "content_base64" => Base.encode64(name),
+              "mtime" => 1.0
+            })
+        end
+
+        expected =
+          case unquote(move) do
+            :file ->
+              {:ok, _} =
+                Engram.Attachments.move_attachment(user, vault, "docs/a.png", "docs/z.png")
+
+              "![[docs/z.png]]"
+
+            :folder ->
+              {:ok, _} = Engram.Attachments.rename_folder(user, vault, "docs", "later")
+              "![[later/a.png]]"
+          end
+
+        [job] = all_enqueued(worker: RewriteNoteLinks)
+        source = seed_source!(user, vault, "Offline.md", "![[docs/a.png]]")
+
+        run!(job)
+
+        assert authoritative!(user, source.id) == expected
+      end
+    end
+
     test "an old link survives later writes to its note that keep it", ctx do
       %{user: user, vault: vault} = ctx
       write!(user, vault, "Inbox.md", "# old")
