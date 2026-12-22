@@ -649,7 +649,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
   # is not an edit and must not replace the only copy. The row's own state
   # tells it from a board the user emptied: that state still held the board
   # at the last checkpoint, or `CanvasHeal` seeded the board and the user
-  # emptied it then (`CrdtBridge.seeded?/1`). "No board" is asked of the
+  # emptied it then (`BodyDrift.never_held_board?/2`). "No board" is asked of the
   # projections (`BodyDrift.no_board?/1`), so top-level keys count as none
   # wherever the doc holds them, the old `content` text included. The stored
   # body is read only when neither the union doc nor the row's state has a
@@ -660,9 +660,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
          {:ok, key} <- Crypto.dek_content_hash_key(user),
          false <- note.content_hash == Crypto.hmac_content_hash(key, text),
          {:ok, state} <- Crypto.decrypt_crdt_state(note, user),
-         {:ok, row_doc} <- CrdtBridge.doc_from_state(state),
-         true <- BodyDrift.no_board?(CrdtBridge.project(row_doc, note.path)),
-         false <- CrdtBridge.seeded?(doc),
+         true <- BodyDrift.never_held_board?(doc, state),
          {:ok, %Note{content: stored}} <-
            note |> with_stored_body() |> Crypto.decrypt_note_body_stored(user),
          true <- BodyDrift.board_lost?(text, stored || "") do

@@ -3498,7 +3498,7 @@ defmodule Engram.Notes do
          {:ok, doc} <- CrdtBridge.doc_from_state(state, CrdtBridge.lineage(prior)) do
       rows = CrdtPersistence.tail_rows(prior.id, prior.vault_id)
       _applied = CrdtPersistence.apply_tail_rows(doc, user, prior.id, rows)
-      {doc_text(doc, prior.path, content), doc}
+      {doc_text(doc, state, prior.path, content), doc}
     else
       _ -> {content, nil}
     end
@@ -4599,13 +4599,16 @@ defmodule Engram.Notes do
   # A doc's text for a row whose stored body is `stored`. A canvas doc with
   # no board serves the stored body when that holds one, or text that is not a
   # canvas (`CrdtBridge` `:opaque`): its only copy (`BodyDrift.board_lost?/2`,
-  # the rule of the body read and the checkpoint guard).
-  defp doc_text(doc, path, stored) do
+  # the rule of the body read and the checkpoint guard). Not when `state`, the
+  # row's own, held the board: the user emptied it in the tail, and serving the
+  # stored body would let a move or an edit bring the cards back.
+  defp doc_text(doc, state, path, stored) do
     text = CrdtBridge.project(doc, path)
 
-    if CrdtBridge.shape(path) == :canvas and BodyDrift.board_lost?(text, stored || ""),
-      do: stored,
-      else: text
+    if CrdtBridge.shape(path) == :canvas and BodyDrift.board_lost?(text, stored || "") and
+         BodyDrift.never_held_board?(doc, state),
+       do: stored,
+       else: text
   end
 
   defp rebuilt_note(user, note, tail) do
@@ -5169,7 +5172,7 @@ defmodule Engram.Notes do
       {:ok, state} ->
         with {:ok, doc} <- CrdtBridge.doc_from_state(state, CrdtBridge.lineage(note)) do
           _replayed = CrdtPersistence.apply_tail_rows(doc, user, note.id, tail)
-          {:ok, doc_text(doc, note.path, note.content), doc}
+          {:ok, doc_text(doc, state, note.path, note.content), doc}
         end
 
       {:error, _} = err ->
@@ -5186,7 +5189,7 @@ defmodule Engram.Notes do
 
     if CrdtPersistence.apply_tail_rows(doc, user, note.id, tail) == [],
       do: {:ok, note.content || "", nil},
-      else: {:ok, doc_text(doc, note.path, note.content), doc}
+      else: {:ok, doc_text(doc, nil, note.path, note.content), doc}
   end
 
   @doc """
@@ -8115,7 +8118,7 @@ defmodule Engram.Notes do
 
   defp resolve_stale_page(user, notes, :all) do
     # Projectable docs only (`CrdtBridge.projectable?/1`): markdown, and a
-    # canvas through its codec (an empty doc serves the façade, `doc_text/3`).
+    # canvas through its codec (an empty doc serves the façade, `doc_text/4`).
     #
     # Tombstones are excluded in the same pass: they never prune their tail
     # (`delete_note/4` only sets deleted_at; the FK cascade is hard-delete
@@ -8324,7 +8327,7 @@ defmodule Engram.Notes do
       {:ok, doc} ->
         applied = CrdtPersistence.apply_tail_rows(doc, user, row.id, tail_rows)
         stored = fresh.content || ""
-        text = doc_text(doc, row.path, stored)
+        text = doc_text(doc, state, row.path, stored)
 
         if trust_projection?("feed", row.id, user, {text, applied, tail_rows}, stored),
           do: %{fresh | content: text},

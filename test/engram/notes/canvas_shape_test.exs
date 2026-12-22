@@ -23,6 +23,7 @@ defmodule Engram.Notes.CanvasShapeTest do
     CrdtCheckpoint,
     CrdtPersistence,
     CrdtRegistry,
+    CrdtUpdateLog,
     Revision,
     Revisions
   }
@@ -736,6 +737,57 @@ defmodule Engram.Notes.CanvasShapeTest do
 
       assert nodes(CanvasCodec.project(bind(u, note))) == []
       refute_received {:canvas_healed, _, _}
+    end
+  end
+
+  # The row still holds the board; only the tail says the user emptied it.
+  describe "a board emptied since the last checkpoint" do
+    setup %{user: u, vault: v} do
+      note = write(u, v, "E/tail.canvas", @json)
+      CrdtRegistry.terminate_room(note.id)
+      doc = room_doc(u, note.id)
+      before = Yex.encode_state_vector!(doc)
+      :ok = CrdtBridge.ingest_for(doc, ~s({"nodes":[],"edges":[]}), "E/tail.canvas")
+      {:ok, update} = Yex.encode_state_as_update(doc, before)
+      {:ok, {ct, nonce}} = Crypto.encrypt_crdt_state(update, u, note.id)
+
+      Repo.insert!(
+        %CrdtUpdateLog{
+          note_id: note.id,
+          user_id: u.id,
+          vault_id: v.id,
+          update_ciphertext: ct,
+          update_nonce: nonce,
+          inserted_at: DateTime.utc_now()
+        },
+        skip_tenant_check: true
+      )
+
+      %{id: note.id}
+    end
+
+    test "reads empty", %{user: u, vault: v} do
+      assert nodes(get!(u, v, "E/tail.canvas").content) == []
+    end
+
+    test "a device's move leaves it empty", %{user: u, vault: v, id: id} do
+      assert {:ok, _} = Notes.genesis_crdt_note(u, v, id, "E/moved.canvas")
+      assert nodes(get!(u, v, "E/moved.canvas").content) == []
+      assert nodes(CanvasCodec.project(room_doc(u, id))) == []
+    end
+
+    test "an MCP edit reads it empty and brings no card back", %{user: u, vault: v, id: id} do
+      me = self()
+      card = ~s({"nodes":[{"id":"n3","type":"text","text":"new","x":0,"y":0}],"edges":[]})
+
+      edit = fn text ->
+        send(me, {:read, nodes(text)})
+        card
+      end
+
+      assert {{:ok, _}, _} = Notes.rmw_note(u, v, "E/tail.canvas", edit, actor: "mcp")
+      assert_received {:read, []}
+      assert nodes(CanvasCodec.project(room_doc(u, id))) == ["n3"]
     end
   end
 
