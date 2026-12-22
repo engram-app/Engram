@@ -366,6 +366,17 @@ defmodule Engram.RebuildTest do
       assert manifest(user.id) == [before]
     end
 
+    test "a planner job for another chunker cancels and its user is planned again",
+         %{user: user, vault: vault} do
+      _ = stale_note!(user, vault, "A.md", "# Alpha\n\nsome words here")
+      mode!("dry_run")
+
+      assert {:cancel, :other_chunker} =
+               perform_job(RebuildDryRun, %{"user_id" => user.id, "chunker" => 6})
+
+      assert manifest(user.id) == []
+    end
+
     test "a planner cancels once the mode leaves dry_run", %{user: user, vault: vault} do
       _ = stale_note!(user, vault, "A.md", "# Alpha\n\nsome words here")
       mode!("on")
