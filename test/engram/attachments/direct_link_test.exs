@@ -321,6 +321,56 @@ defmodule Engram.Attachments.DirectLinkTest do
       assert {:ok, %Attachment{}} = complete(user, vault, file, link)
     end
 
+    # The replayed file keeps its place in the answer and costs nothing; the
+    # new ones are charged in request order until the link is full.
+    test "a batch of an overtaken retry and new files charges only the new ones",
+         %{user: user, vault: vault} do
+      prev = Application.get_env(:engram, :storage)
+      Application.put_env(:engram, :storage, Engram.MockStorage)
+      on_exit(fn -> Application.put_env(:engram, :storage, prev) end)
+      stub_with(Engram.MockStorage, InMemory)
+      test = self()
+
+      link = link!(user, vault, "in", max_files: 2)
+      [again, fits, over] = files = for bytes <- ["hello", "abc", "x"], do: sealed(bytes)
+      calls = :atomics.new(1, [])
+
+      # The first start of `again` inserts while this batch opens its uploads.
+      stub(Engram.MockStorage, :start_multipart, fn key, opts ->
+        if :atomics.add_get(calls, 1, 1) == 1,
+          do: {:ok, _} = start(user, vault, again, "in/0.txt", link)
+
+        InMemory.start_multipart(key, opts)
+      end)
+
+      stub(Engram.MockStorage, :abort_multipart_upload, fn key, id ->
+        send(test, :aborted)
+        InMemory.abort_multipart_upload(key, id)
+      end)
+
+      items = for {file, i} <- Enum.with_index(files), do: item(file, "in/#{i}.txt")
+
+      assert {:ok, [{:ok, replayed}, {:ok, opened}, {:error, {:link_limit, :files}}]} =
+               Direct.start(user, vault, items, link: link)
+
+      assert replayed.upload_id == again.id
+      assert opened.upload_id == fits.id
+      refute Repo.get(Upload, over.id, skip_tenant_check: true)
+
+      # The spare uploads of the replayed and the refused file, no other.
+      assert_received :aborted
+      assert_received :aborted
+      refute_received :aborted
+
+      assert %{used_files: 2, used_bytes: 8} =
+               Repo.get!(UploadLink, link.id, skip_tenant_check: true)
+
+      for {session, file} <- [{replayed, again}, {opened, fits}] do
+        :ok = put_all!(session, file)
+        assert {:ok, %Attachment{}} = complete(user, vault, file, link)
+      end
+    end
+
     test "bytes over the link's total are `link_bytes`", %{user: user, vault: vault} do
       link = link!(user, vault, "in", max_total_bytes: 10)
       assert {:ok, _} = start(user, vault, sealed("123456"), "in/a.txt", link)
