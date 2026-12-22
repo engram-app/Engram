@@ -1,7 +1,7 @@
 defmodule Engram.IndexingEmbedInputsPinnedTest do
   @moduledoc """
   Pins every byte an indexing pass hands the embedder (chunk text plus the
-  dense prefix) and the chunk text search re-derives (`display_chunks/3`),
+  dense prefix) and the chunk text search re-derives (`display_chunks/4`),
   for a fixed set of notes. A change that moves any of them re-embeds every
   note, so it must ride the one planned re-embed (label `embed-bundle`).
 
@@ -87,7 +87,7 @@ defmodule Engram.IndexingEmbedInputsPinnedTest do
 
     display =
       content
-      |> Indexing.display_chunks(path, count)
+      |> Indexing.display_chunks(path, count, nil)
       |> Enum.sort()
       |> Enum.map(fn {pos, %{text: text, heading_path: hp}} ->
         [to_string(pos), text, inspect(hp)]

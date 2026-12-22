@@ -55,6 +55,38 @@ defmodule Engram.Native.ChunkerTest do
   # Stamped 5 by the bundled one-time re-chunk (PR-17); see markdown.ex.
   test "chunker_version is 5: prod rebuilds once, with the bundled re-chunk" do
     assert Markdown.chunker_version() == 5
+    assert Markdown.max_chunk() == 2_048
+  end
+
+  describe "doubled chunk sizes (chunker 6)" do
+    @long "## Long\n\n" <> Enum.map_join(1..3_000, " ", &"word#{&1}")
+
+    test "chunk_2x is the only thing that makes the build 6" do
+      Engram.ServiceConfig.put_override(:chunk_2x, true)
+
+      assert Markdown.chunker_version() == 6
+      assert Markdown.max_chunk() == 4_096
+    end
+
+    test "parse cuts at the asked version's sizes, whatever the setting says" do
+      v5 = Markdown.parse(@long, "a.md")
+      v6 = Markdown.parse(@long, "a.md", chunker: 6)
+
+      assert Enum.all?(v5, &(byte_size(&1.text) <= 2_048))
+      assert Enum.all?(v6, &(byte_size(&1.text) <= 4_096))
+      assert Enum.any?(v6, &(byte_size(&1.text) > 2_048))
+      assert length(v6) < length(v5)
+
+      Engram.ServiceConfig.put_override(:chunk_2x, true)
+      assert Markdown.parse(@long, "a.md") == v5
+      for old <- [nil, 3, 5], do: assert(Markdown.parse(@long, "a.md", chunker: old) == v5)
+    end
+
+    test "the native call refuses sizes that could loop" do
+      assert_raise ArgumentError, fn ->
+        Engram.Native.chunk(@long, "", "T", [], nil, {false, {2_048, 512, 1_024, 0}})
+      end
+    end
   end
 
   # Over 512 B: the min512 merge (chunker v5) leaves such a section alone,
@@ -147,7 +179,9 @@ defmodule Engram.Native.ChunkerTest do
             "![i](data:image/png;base64," <>
               Base.encode64(:crypto.strong_rand_bytes(1_500_000)) <> ")"
           ] do
-        {_chunks, peak} = Engram.Native.chunk_dirty_nif(content, "f", "T", [], nil, false)
+        {_chunks, peak} =
+          Engram.Native.chunk_dirty_nif(content, "f", "T", [], nil, {false, Markdown.sizes(5)})
+
         # Measured 0.5-1.8x; 3x catches a regression the 10x standard would not.
         assert peak <= 3 * byte_size(content), "#{peak} for #{binary_part(content, 0, 20)}"
       end
@@ -206,11 +240,12 @@ defmodule Engram.Native.ChunkerTest do
         assert byte_size(content) > 262_144
         ref = Engram.NativeScheduled.attach_nif_events()
 
-        for legacy <- [true, false] do
-          sliced = Engram.Native.chunk(content, "f", "T", ["al"], "Type: d", legacy)
+        for legacy <- [true, false], version <- [5, 6] do
+          layout = {legacy, Markdown.sizes(version)}
+          sliced = Engram.Native.chunk(content, "f", "T", ["al"], "Type: d", layout)
 
           {whole, _peak} =
-            Engram.Native.chunk_dirty_nif(content, "f", "T", ["al"], "Type: d", legacy)
+            Engram.Native.chunk_dirty_nif(content, "f", "T", ["al"], "Type: d", layout)
 
           assert sliced == whole
         end
@@ -227,7 +262,7 @@ defmodule Engram.Native.ChunkerTest do
         "T",
         ["x"],
         "lead",
-        false
+        {false, Markdown.sizes(5)}
       ]
 
       Engram.NativeLeak.assert_no_leak(fn -> apply(Engram.Native, :chunk_nif, args) end)
@@ -320,7 +355,14 @@ defmodule Engram.Native.ChunkerTest do
   test "16 KB runs on the calling scheduler, a byte more dirty" do
     Engram.NativeScheduled.assert_scheduled(
       :chunk,
-      &Engram.Native.chunk(String.duplicate("a", &1), "f", "T")
+      &Engram.Native.chunk(
+        String.duplicate("a", &1),
+        "f",
+        "T",
+        [],
+        nil,
+        {false, Markdown.sizes(5)}
+      )
     )
   end
 end

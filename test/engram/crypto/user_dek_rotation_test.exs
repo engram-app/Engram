@@ -524,7 +524,7 @@ defmodule Engram.Crypto.UserDekRotationTest do
       note = Engram.Fixtures.insert_note!(user, vault, %{path: "e.md", content: content})
       {:ok, old_dek} = Crypto.get_dek(user)
       old_ck = Crypto.dek_content_hash_key_from_bytes(old_dek)
-      [{0, %{text: text}}] = Enum.to_list(Engram.Indexing.display_chunks(content, "e.md", 1))
+      [{0, %{text: text}}] = Enum.to_list(Engram.Indexing.display_chunks(content, "e.md", 1, 5))
       point_id = Ecto.UUID.generate()
 
       {:ok, _} =
@@ -660,6 +660,105 @@ defmodule Engram.Crypto.UserDekRotationTest do
                Engram.Indexing.stored_rows_by_note(user.id, [note.id])[note.id]
     end
 
+    # `ChunkRows.mark_covered!/3`: re-summed, the note's next pass would keep
+    # the row's covering keyword doc.
+    # `enveloped`: indexed before indexing stopped writing `display_ct`.
+    for enveloped? <- [false, true] do
+      @tag enveloped: enveloped?
+      test "a covered row keeps its mark (old text envelope: #{enveloped?})",
+           %{user: user, enveloped: enveloped?} do
+        vault = Engram.Fixtures.insert_vault!(user, "MarkVault")
+        content = "# Iron\n\nFerritin levels are low."
+        note = Engram.Fixtures.insert_note!(user, vault, %{path: "m.md", content: content})
+        mark = Engram.Indexing.ChunkRows.covered_sum()
+        point_id = Ecto.UUID.generate()
+        {:ok, dek} = Crypto.get_dek(user)
+
+        {:ok, _} =
+          Repo.with_tenant(user.id, fn ->
+            %Engram.Notes.ChunkPoint{
+              point_id: point_id,
+              note_id: note.id,
+              user_id: user.id,
+              position: 0,
+              slice_sum: mark
+            }
+            |> Repo.insert!()
+          end)
+
+        sealed = Engram.LegacyDisplay.envelope(content, "Iron", dek, point_id)
+        if enveloped?, do: :ok = Engram.LegacyDisplay.seal!(user.id, point_id, sealed)
+
+        assert :ok = UserDekRotation.rotate_user(user.id)
+
+        {:ok, rows} =
+          Repo.with_tenant(user.id, fn ->
+            Repo.all(from(c in Engram.Notes.ChunkPoint, where: c.note_id == ^note.id))
+          end)
+
+        assert [%{slice_sum: ^mark}] = rows
+        if enveloped?, do: assert(Engram.LegacyDisplay.display_ct(user.id, point_id) == sealed)
+      end
+    end
+
+    # Its rows were cut at the 2x sizes (chunker 6) while the target is 5: cut
+    # at the target's sizes, no row's text would match its checksum.
+    test "a note cut at the 2x sizes is re-summed at its own sizes", %{user: user} do
+      vault = Engram.Fixtures.insert_vault!(user, "TwoXVault")
+      content = "# Iron\n\n" <> Enum.map_join(1..1_650, " ", &"ferritin#{&1}")
+      note = Engram.Fixtures.insert_note!(user, vault, %{path: "t.md", content: content})
+      {:ok, old_dek} = Crypto.get_dek(user)
+      old_ck = Crypto.dek_content_hash_key_from_bytes(old_dek)
+
+      cut = &Engram.Indexing.display_chunks(content, "t.md", 100, &1)
+      texts = Map.new(cut.(6), fn {position, %{text: text}} -> {position, text} end)
+      assert map_size(texts) < map_size(cut.(5)), "HARNESS: 2x cuts this note like 1x"
+      assert elem(Engram.Rebuild.target_versions(), 0) == 5, "HARNESS: 2x is the target"
+
+      points =
+        Map.new(texts, fn {position, text} ->
+          point_id = Ecto.UUID.generate()
+
+          {:ok, _} =
+            Repo.with_tenant(user.id, fn ->
+              Repo.insert!(%Engram.Notes.ChunkPoint{
+                point_id: point_id,
+                note_id: note.id,
+                user_id: user.id,
+                position: position,
+                char_start: 0,
+                char_end: byte_size(content),
+                slice_sum: Engram.Indexing.text_sum(old_ck, text)
+              })
+            end)
+
+          {point_id, position}
+        end)
+
+      from(n in Engram.Notes.Note, where: n.id == ^note.id)
+      |> Repo.update_all([set: [chunker_version: 6]], skip_tenant_check: true)
+
+      assert :ok = UserDekRotation.rotate_user(user.id)
+
+      reloaded = Repo.reload!(user, skip_tenant_check: true)
+      {:ok, new_dek} = Crypto.get_dek(reloaded)
+      new_ck = Crypto.dek_content_hash_key_from_bytes(new_dek)
+      rows = Engram.Indexing.stored_rows_by_note(user.id, [note.id])[note.id]
+      sums = Map.new(rows, fn {_hmac, _id, {position, _, _}, sum} -> {position, sum} end)
+
+      assert sums ==
+               Map.new(texts, fn {position, text} ->
+                 {position, Engram.Indexing.text_sum(new_ck, text)}
+               end)
+
+      {:ok, hits} = Engram.Notes.search_hits_by_qdrant_points(reloaded, Map.keys(points))
+
+      for {point_id, position} <- points do
+        assert hits[point_id].text == texts[position]
+        refute Map.get(hits[point_id], :stale, false)
+      end
+    end
+
     test "a checksum-only row is re-summed under the new DEK, so search still shows it",
          %{user: user} do
       vault = Engram.Fixtures.insert_vault!(user, "SliceVault")
@@ -667,7 +766,7 @@ defmodule Engram.Crypto.UserDekRotationTest do
       note = Engram.Fixtures.insert_note!(user, vault, %{path: "s.md", content: content})
       {:ok, old_dek} = Crypto.get_dek(user)
       old_ck = Crypto.dek_content_hash_key_from_bytes(old_dek)
-      [{0, %{text: text}}] = Enum.to_list(Engram.Indexing.display_chunks(content, "s.md", 1))
+      [{0, %{text: text}}] = Enum.to_list(Engram.Indexing.display_chunks(content, "s.md", 1, 5))
       point_id = Ecto.UUID.generate()
 
       {:ok, _} =

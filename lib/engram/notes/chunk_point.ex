@@ -6,6 +6,8 @@ defmodule Engram.Notes.ChunkPoint do
 
   `slice_sum` is the keyed checksum of the chunk's display text (`Indexing.text_sum/2`);
   search re-derives a small note's chunk from its content and checks it.
+  0 marks a row whose keyword doc holds covering text
+  (`Engram.Indexing.ChunkRows.mark_covered!/3`).
   The table still holds a `display_ct` column (a sealed second copy of old
   big-note chunks, no longer written or read); this schema does not name it,
   so the contract release can drop it without breaking a struct select from

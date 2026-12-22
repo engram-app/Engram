@@ -269,7 +269,7 @@ defmodule Engram.Notes do
   Display text (notes-chunks-hyperopt 2.4b), from `chunk_points`:
     * a row with `slice_sum` re-derives its chunk from the note content,
       decrypted once per note, chunked once per note
-      (`Engram.Indexing.display_chunks/3`), at the row's position. The
+      (`Engram.Indexing.display_chunks/4`), at the row's position. The
       heading comes from the same re-derivation (rows store none). A chunk
       whose checksum differs (the note was edited since its index) still
       shows the current chunk at that position, counted
@@ -348,7 +348,7 @@ defmodule Engram.Notes do
            note_id: p.note_id,
            position: p.position,
            slice_sum: p.slice_sum
-         }, struct(n, @note_meta_fields)}
+         }, struct(n, ^[:chunker_version | @note_meta_fields])}
     )
   end
 
@@ -428,6 +428,7 @@ defmodule Engram.Notes do
               :kind,
               :user_id,
               :dek_version,
+              :chunker_version,
               :content_ciphertext,
               :content_nonce
             ]),
@@ -448,7 +449,7 @@ defmodule Engram.Notes do
       |> Enum.zip_with(Enum.zip(structs, counts), fn decrypted, {n, count} ->
         case decrypted do
           {:ok, %{content: content}} ->
-            {n.id, Engram.Indexing.display_chunks(content || "", paths[n.id], count)}
+            {n.id, display_chunks(content, paths[n.id], count, n)}
 
           {:error, _} ->
             {n.id, :error}
@@ -457,6 +458,9 @@ defmodule Engram.Notes do
       |> Map.new()
     end
   end
+
+  defp display_chunks(content, path, count, note),
+    do: Engram.Indexing.display_chunks(content || "", path, count, note.chunker_version)
 
   defp search_hit({:ok, %{deleted_at: %DateTime{}}}, _chunk, _keys), do: :deleted
   defp search_hit({:error, _}, _chunk, _keys), do: :note_undecryptable
@@ -468,6 +472,7 @@ defmodule Engram.Notes do
       source_path: note.path,
       title: note.title,
       tags: note.tags || [],
+      chunker_version: note.chunker_version,
       text: nil,
       heading_path: nil
     }
@@ -5528,18 +5533,28 @@ defmodule Engram.Notes do
   """
   @spec fetch_note_with_tail_for_worker(String.t(), String.t()) ::
           {:ok, Note.t(), [map()]} | {:discard, String.t()}
-  def fetch_note_with_tail_for_worker(note_id, user_id) when is_binary(user_id) do
+  def fetch_note_with_tail_for_worker(note_id, user_id) do
+    with {:error, missing} <- fetch_note_with_tail(note_id, user_id),
+         do: discard(note_id, missing)
+  end
+
+  @doc """
+  `fetch_note_with_tail_for_worker/2`, with why there is no live note:
+  `:trashed`, or `:not_found` (hard-deleted, not committed yet, or another
+  tenant's).
+  """
+  @spec fetch_note_with_tail(String.t(), String.t()) ::
+          {:ok, Note.t(), [map()]} | {:error, :trashed | :not_found}
+  def fetch_note_with_tail(note_id, user_id) when is_binary(user_id) do
     query = from(n in Note, where: n.id == ^note_id)
 
     row =
       Repo.with_tenant!(user_id, fn -> query |> with_tail() |> Repo.one() |> tail_result() end)
 
     case row do
-      {note, tail} ->
-        with {:ok, note} <- classify_worker_note(note_id, note), do: {:ok, note, tail}
-
-      nil ->
-        {:discard, "note #{note_id} not found"}
+      {%Note{deleted_at: nil} = note, tail} -> {:ok, note, tail}
+      {%Note{}, _tail} -> {:error, :trashed}
+      nil -> {:error, :not_found}
     end
   end
 
@@ -5567,10 +5582,13 @@ defmodule Engram.Notes do
     classify_worker_note(note_id, note)
   end
 
-  defp classify_worker_note(note_id, nil), do: {:discard, "note #{note_id} not found"}
+  defp discard(note_id, :not_found), do: {:discard, "note #{note_id} not found"}
+  defp discard(note_id, :trashed), do: {:discard, "note #{note_id} is soft-deleted"}
+
+  defp classify_worker_note(note_id, nil), do: discard(note_id, :not_found)
 
   defp classify_worker_note(note_id, %Note{deleted_at: deleted_at}) when deleted_at != nil,
-    do: {:discard, "note #{note_id} is soft-deleted"}
+    do: discard(note_id, :trashed)
 
   defp classify_worker_note(_note_id, %Note{} = note), do: {:ok, note}
 
@@ -10205,7 +10223,8 @@ defmodule Engram.Notes do
     target_hmac = Crypto.hmac_field(filter_key, folder)
 
     # The notes leg and the marker leg in ONE statement, each arm on its own
-    # index, in one snapshot with the drift read.
+    # index, in one snapshot with the drift read; then the explicit folder row,
+    # all an empty folder has once markers stop.
     Repo.with_tenant_snapshot!(user.id, fn ->
       live = scoped_live(user, vault)
       drift = drift || placed_drift(user, vault)
@@ -10224,7 +10243,8 @@ defmodule Engram.Notes do
           select: %{id: n.id}
         )
 
-      Repo.one(from(u in subquery(union_all(notes, ^markers)), select: true, limit: 1)) == true
+      Repo.one(from(u in subquery(union_all(notes, ^markers)), select: true, limit: 1)) == true or
+        Rows.explicit_id(user, vault.id, folder) != nil
     end)
   end
 

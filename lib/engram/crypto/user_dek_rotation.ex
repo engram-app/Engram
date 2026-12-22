@@ -1345,12 +1345,14 @@ defmodule Engram.Crypto.UserDekRotation do
   # `slice_sum` is keyed by the content-hash subkey (`Indexing.text_sum/2`),
   # so every row is re-summed under the new key from its own text: the note
   # content (already swept, so under the new DEK) cut the way the note's rows
-  # were built (`Indexing.stored_texts/4`). Which piece of a split section a
+  # were built (`Indexing.stored_texts/5`), at the sizes of the note's own
+  # `chunker_version`. Which piece of a split section a
   # merged row holds is told only by its checksum, so the cut reads the sums
   # under the OLD key, from all rows of the note, before any is rewritten.
   # Rows still holding the retired `display_ct` envelope (SQL phase 2, C1) are
   # re-summed like every other row. A floor row's text is "" by construction
-  # (never re-derived). A row whose text the note no longer holds (edited
+  # (never re-derived), and a covered row's mark (`ChunkRows.covered_sum/0`) is
+  # no checksum, so it stays. A row whose text the note no longer holds (edited
   # since its index), or a note that does not decrypt, keeps its sum: search
   # then shows it stale or not at all, and its next index pass writes a fresh
   # one.
@@ -1366,6 +1368,8 @@ defmodule Engram.Crypto.UserDekRotation do
 
     resum = fn sum, text ->
       cond do
+        # Marked, not a checksum: the note's next pass has to see it.
+        sum == ChunkRows.covered_sum() -> sum
         sum in [old_floor, new_floor] -> new_floor
         text && Indexing.text_sum(old_ck, text) == sum -> Indexing.text_sum(new_ck, text)
         true -> sum
@@ -1435,7 +1439,7 @@ defmodule Engram.Crypto.UserDekRotation do
         Engram.Notes.Note
         |> where([n], n.id in ^Map.keys(rows_by_note))
         |> NoteBody.select_map(
-          Location.select_fields([:content_ciphertext, :content_nonce]),
+          Location.select_fields([:content_ciphertext, :content_nonce, :chunker_version]),
           %{}
         )
         |> Repo.all()
@@ -1451,6 +1455,7 @@ defmodule Engram.Crypto.UserDekRotation do
                           id: id,
                           content_ciphertext: content_ct,
                           content_nonce: content_nonce,
+                          chunker_version: chunker,
                           path_ciphertext: path_ct,
                           path_nonce: path_nonce
                         } ->
@@ -1463,7 +1468,8 @@ defmodule Engram.Crypto.UserDekRotation do
                Crypto.aad_for_row(:notes, :content, id)
              ),
            {:ok, path} <- display_path(id, path_ct, path_nonce, dek, keyless) do
-        [{id, Indexing.stored_texts(content, path, Map.fetch!(rows_by_note, id), old_ck)}]
+        rows = Map.fetch!(rows_by_note, id)
+        [{id, Indexing.stored_texts(content, path, rows, old_ck, chunker)}]
       else
         _ -> []
       end

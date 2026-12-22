@@ -27,9 +27,10 @@ defmodule Engram.Notes.NoteScan do
   Runs `query` (selecting `{user_id, vault_id, note_id}`) on the maintenance
   pool and returns `{user, vault, note_id}`, each owner struct loaded once in
   two batched reads, never one per note. A user or vault gone mid-run is
-  `nil`: the caller reports it `:owner_missing` rather than raising.
+  `nil`: the caller reports it `:owner_missing` rather than raising. The third
+  element is passed through, so a caller may select more than the id there.
   """
-  @spec owned(Ecto.Query.t()) :: [{User.t() | nil, Vault.t() | nil, Ecto.UUID.t()}]
+  @spec owned(Ecto.Query.t()) :: [{User.t() | nil, Vault.t() | nil, term()}]
   def owned(query) do
     repo = Repo.maintenance()
 

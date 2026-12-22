@@ -145,17 +145,48 @@ defmodule Engram.Indexing do
       Keyword.get(opts, :embed_trigger, :edit),
       [actor: Keyword.get(opts, :embed_actor, :system)],
       fn ->
-        with_pass_model(user, opts, fn ->
-          case index_once(note, vault, user, opts) do
-            {:error, :frontmatter_keys_gone} -> index_once(note, vault, user, opts)
-            other -> other
-          end
+        with_pass_chunker(Rebuild.pass_chunker(note, opts[:rebuild] == true), fn ->
+          with_pass_model(user, opts, fn ->
+            case index_once(note, vault, user, opts) do
+              {:error, :frontmatter_keys_gone} -> index_once(note, vault, user, opts)
+              other -> other
+            end
+          end)
         end)
       end
     )
   end
 
   @pass_model_key {__MODULE__, :pass_model}
+  @pass_chunker_key {__MODULE__, :pass_chunker}
+
+  # The chunker version this pass cuts at, read once so a setting that moves
+  # mid-pass cannot split one note over two layouts.
+  defp with_pass_chunker(version, fun) do
+    prev = Process.put(@pass_chunker_key, version)
+
+    try do
+      fun.()
+    after
+      if prev, do: Process.put(@pass_chunker_key, prev), else: Process.delete(@pass_chunker_key)
+    end
+  end
+
+  # The version a note's chunks are cut at: the pass's inside one, else the
+  # note's own stamp, which is what its stored points were cut at. NULL (a
+  # forced rebuild) reads as the target.
+  defp chunker_of(note) do
+    Process.get(@pass_chunker_key) || Map.get(note, :chunker_version) ||
+      elem(Rebuild.target_versions(), 0)
+  end
+
+  defp parse_chunks(note, opts \\ []),
+    do:
+      Markdown.parse(
+        note.content || "",
+        note.path,
+        Keyword.put(opts, :chunker, chunker_of(note))
+      )
 
   # The doc model of this pass, by the owner's plan (`Engram.EmbedModels`):
   # `opts[:doc_model]` (EmbedNote stamps the same one) or resolved here.
@@ -317,7 +348,7 @@ defmodule Engram.Indexing do
     # timestamp heal and the filter fields (`build_prepared/6`); each used to
     # parse it again.
     frontmatter = FlatFields.frontmatter(note.content)
-    chunks = Markdown.parse(note.content || "", note.path, frontmatter: frontmatter)
+    chunks = parse_chunks(note, frontmatter: frontmatter)
 
     # An empty note needs no identity at all, so that branch stays ahead of the
     # fetch. Everything past it does: the embed below wants the `%User{}`,
@@ -418,6 +449,7 @@ defmodule Engram.Indexing do
          deferred_tokens: Map.get(plan, :deferred_tokens, 0),
          next_deferred_tokens: Map.get(plan, :next_deferred_tokens),
          index_tier: tier,
+         chunker: Process.get(@pass_chunker_key),
          okf_healed?: okf_healed?,
          # Every pass writes before it deletes (review L1): purging by path
          # filter first let a stale pass, about to roll back as superseded,
@@ -1208,6 +1240,7 @@ defmodule Engram.Indexing do
   defp pass_info(prepared) do
     %{
       index_tier: Map.get(prepared, :index_tier),
+      chunker: Map.get(prepared, :chunker),
       held_model: Map.get(prepared, :held_model),
       merged?: Map.get(prepared, :merged?, false),
       deferred_tokens: Map.get(prepared, :deferred_tokens, 0),
@@ -1355,7 +1388,7 @@ defmodule Engram.Indexing do
           # rows, then its note_index_state row. The tier stamp writes that row (through
           # the notes trigger), so it follows the chunk writes.
           content_current!(note)
-          write_point_rows(note, Map.get(prepared, :point_rows))
+          write_point_rows(note, prepared)
           # After the rows, before the tier stamp takes the state row.
           _ = ChunkRows.recount!([note.id])
 
@@ -1400,10 +1433,29 @@ defmodule Engram.Indexing do
 
   # The note is gone (`content_current!/1`): delete the points this pass
   # upserted, which may have landed after the account's PurgeUserVectors.
-  # Reused points predate the pass, so the purge or the note delete already
-  # covered them. A failed delete leaves them for OrphanSweep, as before.
+  # Reused points predate the pass, so the purge or the note delete covers
+  # them: `DeleteNoteIndex` drops every point its rows name and every point
+  # filed under the note id. A failed delete leaves them for OrphanSweep.
+  #
+  # A trashed note can be restored before this delete, and point ids are a
+  # function of the content, so a new pass writes the same ids. An EmbedNote
+  # pass cannot overlap this one (its `CrashGuard` stamp stands until this
+  # returns), but `RefreshKeywordVectors` takes no stamp. So, as in
+  # `delete_note_index/2`: a note found live after the delete is re-embedded.
+  # Not closed: beside an unstamped pass's cleanup, a restored note's EmbedNote
+  # can write before this delete and commit after this flag, which stamps
+  # `embed_hash` over missing points. OrphanSweep's missing-point pass finds it.
+  defp drop_written_if_deleted({:error, :note_deleted} = err, _note, []), do: err
+
   defp drop_written_if_deleted({:error, :note_deleted} = err, note, points) do
     _ = delete_points(note.user_id, Enum.map(points, & &1.id))
+
+    {:ok, _} =
+      Repo.with_tenant(note.user_id, fn ->
+        :ok = ChunkRows.lock_notes!([note.id])
+        if live_note?(note.id), do: flag_notes_for_rebuild([note.id], Repo)
+      end)
+
     err
   end
 
@@ -1413,15 +1465,28 @@ defmodule Engram.Indexing do
   # `chunk_points` as they are. ponytail: wholesale, unlike `chunks`: its
   # primary key is the point id, so a position diff would collide when a
   # kept point moves; off in prod until the v5 pass, diff it by point id then.
-  defp write_point_rows(_note, nil), do: :ok
+  #
+  # A bulk load can mark a row (`ChunkRows.mark_covered!/3`) after this pass
+  # planned. Unless the pass fed its kept points again (`refed?`), such a row
+  # keeps the mark: its keyword doc still holds covering text, and the mark is
+  # all that tells the next pass. Read off the delete, under the note's lock.
+  defp write_point_rows(note, %{point_rows: rows} = prepared) when is_list(rows) do
+    {_, old} =
+      from(p in ChunkPoint, where: p.note_id == ^note.id, select: {p.point_id, p.slice_sum})
+      |> Repo.delete_all(skip_tenant_check: true)
 
-  defp write_point_rows(note, rows) do
-    Repo.delete_all(from(p in ChunkPoint, where: p.note_id == ^note.id), skip_tenant_check: true)
+    kept = if Map.get(prepared, :refed?, false), do: [], else: prepared.reused_point_ids
+    kept = MapSet.new(kept, &to_string/1)
+    covered = ChunkRows.covered_sum()
+    marked = for {id, ^covered} <- old, id in kept, into: MapSet.new(), do: id
 
     rows
+    |> Enum.map(&if(to_string(&1.point_id) in marked, do: %{&1 | slice_sum: covered}, else: &1))
     |> Enum.chunk_every(@insert_batch)
     |> Enum.each(&Repo.insert_all(ChunkPoint, &1, skip_tenant_check: true))
   end
+
+  defp write_point_rows(_note, _prepared), do: :ok
 
   # The note's index is committed, so a Voyage payment for it is spent:
   # a later rebuild pass may pay again. Unconditional: the loaded row can
@@ -1525,20 +1590,24 @@ defmodule Engram.Indexing do
   # Voyage embedded, #2800) rolls back with `:note_deleted`, and
   # `commit_index/2` removes the points this pass just wrote: the account's
   # PurgeUserVectors may already have run, so nothing else would before the
-  # daily OrphanSweep. The lock is also the note lock `ChunkRows` takes first.
+  # daily OrphanSweep. A note trashed meanwhile counts as deleted: its
+  # `DeleteNoteIndex` may have run too, and this commit would bring its rows,
+  # points and keyword docs back. A restore queues a new pass. The lock is
+  # also the note lock `ChunkRows` takes first.
   defp content_current!(note) do
     current =
       Repo.one(
         from(n in Note,
           where: n.id == ^note.id and n.kind == "note",
-          select: {n.content_hash},
+          select: {n.content_hash, n.deleted_at},
           lock: "FOR UPDATE"
         )
       )
 
     case {current, note.content_hash} do
       {nil, _} -> Repo.rollback(:note_deleted)
-      {{now}, hash} when is_binary(hash) and now not in [nil, hash] -> Repo.rollback(:superseded)
+      {{_, trashed_at}, _} when trashed_at != nil -> Repo.rollback(:note_deleted)
+      {{db, _}, hash} when is_binary(hash) and db not in [nil, hash] -> Repo.rollback(:superseded)
       _ -> :ok
     end
   end
@@ -3026,10 +3095,11 @@ defmodule Engram.Indexing do
   # Whether a bulk load may have fed one of `rows` text other than its own
   # (`cover_rows/3`): only a row it could not tie to a chunk, so one of a note
   # with a row missing its checksum (or, in `plan_chunks/5`, matched by pre-R3c
-  # inputs). Its reused points are then fed again. Once per note: this pass
-  # writes every row's checksum and today's fingerprint. Not by the chunker
+  # inputs). A covered row reads as one without: the bulk load marked it
+  # (`ChunkRows.mark_covered!/3`). The reused points are then fed again. Once
+  # per note: this pass writes every row's checksum and today's fingerprint. Not by the chunker
   # stamp: checksums came with chunker 5, so a row an older one cut has none,
-  # and while a rebuild is `on` a pass keeps an old stamp (`Rebuild.pass_stamp/2`),
+  # and while a rebuild is `on` a pass keeps an old stamp (`Rebuild.pass_stamp/3`),
   # which would feed the whole note on every edit.
   defp maybe_covered?(rows),
     do: Enum.any?(rows, fn {_hmac, id, _tokens, _members, sum} -> id != nil and sum == nil end)
@@ -3221,7 +3291,7 @@ defmodule Engram.Indexing do
   # offsets and text. The twin is the new chunk with the legacy inputs (a
   # merged one: the legacy group, keeping the new chunk's `sparse_only`).
   defp legacy_twins(chunks, note) do
-    old = Markdown.parse(note.content || "", note.path, legacy: true)
+    old = parse_chunks(note, legacy: true)
 
     old =
       if Enum.any?(chunks, &Map.get(&1, :merged, false)),
@@ -3540,15 +3610,18 @@ defmodule Engram.Indexing do
     # The owner's plan model: the reuse fingerprints name it, as in the pass.
     with {:ok, note} <- with_path(note, user),
          {:ok, content_key} <- Crypto.dek_content_hash_key(user) do
-      case Markdown.parse(note.content || "", note.path) do
-        [] ->
-          {:ok, zero}
+      # At the BUILD's version: a dry run plans the pass before it is on.
+      with_pass_chunker(Markdown.chunker_version(), fn ->
+        case parse_chunks(note) do
+          [] ->
+            {:ok, zero}
 
-        chunks ->
-          with_pass_model(user, [], fn ->
-            {:ok, estimate_chunks(note, user, chunks, content_key, zero)}
-          end)
-      end
+          chunks ->
+            with_pass_model(user, [], fn ->
+              {:ok, estimate_chunks(note, user, chunks, content_key, zero)}
+            end)
+        end
+      end)
     end
   end
 
@@ -3733,7 +3806,7 @@ defmodule Engram.Indexing do
   """
   def resparse_note(note, user) do
     with {:ok, note} <- with_path(note, user) do
-      chunks = Markdown.parse(note.content || "", note.path)
+      chunks = parse_chunks(note)
 
       if floor_tier(note), do: refloor(note, user, chunks), else: resparse(note, user, chunks)
     end
@@ -3895,7 +3968,7 @@ defmodule Engram.Indexing do
   end
 
   defp located_keyword_docs(note, user, rows) do
-    chunks = Markdown.parse(note.content || "", note.path)
+    chunks = parse_chunks(note)
 
     with {:ok, content_key} <- Crypto.dek_content_hash_key(user),
          {:ok, filter_key} <- Crypto.dek_filter_key(user) do
@@ -4336,6 +4409,7 @@ defmodule Engram.Indexing do
            {:ok,
             Map.merge(prepared, %{
               keyword_pending: pending,
+              refed?: refeed != [],
               # Asked before and after: a flag flipped in between counts as skipped.
               keyword_sparse?: built == [] or (sparse? and KeywordStore.sparse_written?())
             })}
@@ -4441,7 +4515,7 @@ defmodule Engram.Indexing do
   # gets a `chunk_points` row (written in the same transaction as its
   # `chunks` row, `commit_index/2`) carrying `slice_sum`, the checksum of its
   # chunk's display text; search derives the text from the note content
-  # (`display_chunks/3`), for every note size. The old `display_ct` column
+  # (`display_chunks/4`), for every note size. The old `display_ct` column
   # (a second encrypted copy, once kept for notes >= 32 KB) is neither
   # written, read nor named (SQL phase 2, C1); a contract release drops it.
   # ponytail: search re-chunks each distinct hit note serially over the
@@ -4492,13 +4566,14 @@ defmodule Engram.Indexing do
   note is regrouped the way `resparse_note/2` does (`merged_like/2`, from
   the stored row count). A position missing from the map, or a chunk whose
   `text_sum/2` differs from the row's, means the note changed since it was
-  indexed.
+  indexed. `chunker` is the note's `chunker_version` stamp: its rows were
+  cut at that version's sizes.
   """
-  @spec display_chunks(binary(), String.t(), non_neg_integer()) :: %{
+  @spec display_chunks(binary(), String.t(), non_neg_integer(), integer() | nil) :: %{
           non_neg_integer() => %{text: binary(), heading_path: term()}
         }
-  def display_chunks(content, path, row_count) do
-    chunks = Markdown.parse(content, path)
+  def display_chunks(content, path, row_count, chunker) do
+    chunks = parse_chunks(%{content: content, path: path, chunker_version: chunker})
 
     chunks =
       (row_count < length(chunks) and merged_like(chunks, row_count)) || chunks
@@ -4509,14 +4584,20 @@ defmodule Engram.Indexing do
   @doc """
   The text of each stored point of a note, by position: `content` cut the way
   `rows` (all of the note's `stored_rows_by_note/2` rows) were built. Unlike
-  `display_chunks/3`, which has only the row count, this reads a merged note's
+  `display_chunks/4`, which has only the row count, this reads a merged note's
   groups off the rows, so it also holds for groups an older release closed on
-  other sizes. `content_key` is the key the rows' checksums are under.
+  other sizes. `content_key` is the key the rows' checksums are under, `chunker`
+  the note's `chunker_version` stamp, as in `display_chunks/4`.
   """
-  @spec stored_texts(binary(), String.t(), list(), binary()) :: %{non_neg_integer() => iodata()}
-  def stored_texts(content, path, rows, content_key) do
+  @spec stored_texts(binary(), String.t(), list(), binary(), integer() | nil) :: %{
+          non_neg_integer() => iodata()
+        }
+  def stored_texts(content, path, rows, content_key, chunker) do
     rows
-    |> stored_shape(Markdown.parse(content, path), content_key)
+    |> stored_shape(
+      parse_chunks(%{content: content, path: path, chunker_version: chunker}),
+      content_key
+    )
     |> Map.new(&{&1.position, &1.text})
   end
 
@@ -4637,7 +4718,7 @@ defmodule Engram.Indexing do
         {:error, reason} -> raise ArgumentError, "rekey_fingerprints #{note.id}: #{reason}"
       end
 
-    case Markdown.parse(note.content || "", note.path) do
+    case parse_chunks(note) do
       [] ->
         %{}
 

@@ -723,7 +723,8 @@ defmodule Engram.Folders do
       {:ok,
        %{
          notes: length(n.restored),
-         folders: folders,
+         # Markers stopped, a revived folder is its row, not a marker.
+         folders: folders + length(explicit),
          attachments: length(a.restored),
          skipped: notes.skipped ++ atts.skipped ++ n.skipped ++ a.skipped
        }}

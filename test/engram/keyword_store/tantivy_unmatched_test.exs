@@ -16,6 +16,7 @@ defmodule Engram.KeywordStore.TantivyUnmatchedTest do
   import Mox
 
   alias Engram.Indexing
+  alias Engram.Indexing.ChunkRows
   alias Engram.KeywordStore.Tantivy
   alias Engram.KeywordStore.Tantivy.Digest
   alias Engram.Maintenance.Cursor
@@ -330,7 +331,7 @@ defmodule Engram.KeywordStore.TantivyUnmatchedTest do
     # rows would get a neighbour's checksum, and nothing repairs that.
     test "rotated since: every row still gets its own point's text",
          %{note: note, legacy: legacy} = ctx do
-      today = Indexing.display_chunks(fresh(note, ctx).content, note.path, length(legacy))
+      today = Indexing.display_chunks(fresh(note, ctx).content, note.path, length(legacy), nil)
 
       assert Enum.any?(legacy, &(get_in(today, [&1.position, :text]) != &1.text)),
              "HARNESS: today's rules give these rows their own text"
@@ -434,6 +435,117 @@ defmodule Engram.KeywordStore.TantivyUnmatchedTest do
       for i <- [0, 2], do: refute(text[point_at(note, i)] =~ "Beta filler")
       assert [%{id: id}] = Enum.filter(docs, &Map.get(&1, :covered))
       assert id == point_at(note, 1)
+    end
+
+    # The mark must not read as a difference between Postgres and kwsearch.
+    test "a covered row is marked once; the daily walk then repairs and covers nothing",
+         %{note: note, ref: ref} = ctx do
+      repair = [:engram, :keyword_reconcile, :repair]
+      ref2 = :telemetry_test.attach_event_handlers(self(), [repair])
+      :ok = hold!(ctx, note, points(note) -- [point_at(note, 1)])
+      before = marks(note)
+
+      ExUnit.CaptureLog.capture_log(fn -> :ok = walk!(ctx) end)
+      assert_received {^repair, ^ref2, %{notes: 1}, _}
+      assert_received {@event, ^ref, %{points: 1}, %{outcome: :covered}}
+      marked = marks(note)
+      assert [{0, _, _}, {1, 0, _}, {2, _, _}] = marked
+      # Exactly that row: the others are the same row versions as before.
+      assert List.delete_at(marked, 1) == List.delete_at(before, 1)
+
+      for _day <- 1..3, do: assert(:ok = walk!(ctx))
+      refute_received {^repair, ^ref2, _, _}
+      refute_received {@event, ^ref, _, _}
+      assert held(ctx, note) == points(note)
+      assert marks(note) == marked
+
+      # A full load covers it again, and writes no row.
+      ExUnit.CaptureLog.capture_log(fn -> :ok = walk!(ctx, "full") end)
+      assert held(ctx, note) == points(note)
+      assert marks(note) == marked
+    end
+
+    test "a search hit on a marked row still shows its text", %{note: note} = ctx do
+      ExUnit.CaptureLog.capture_log(fn -> :ok = walk!(ctx, "full") end)
+      assert [_, {1, 0, _}, _] = marks(note)
+
+      id = point_at(note, 1)
+      user = Repo.reload!(ctx.user, skip_tenant_check: true)
+      {:ok, hits} = Notes.search_hits_by_qdrant_points(user, [id])
+      assert hits[id].text =~ "Beta filler"
+    end
+
+    test "the note's next pass feeds its kept rows again and clears the mark",
+         %{note: note} = ctx do
+      ExUnit.CaptureLog.capture_log(fn -> :ok = walk!(ctx, "full") end)
+      Repo.query!("DELETE FROM keyword_feed")
+
+      content = fresh(note, ctx).content
+      _ = put(ctx, "Iron.md", content <> "\n\n## Delta\n\nDelta #{@pad}")
+      embed!(note, ctx)
+
+      assert fed_points(note) == points(note)
+      refute Enum.any?(marks(note), &(elem(&1, 1) in [0, nil]))
+    end
+
+    test "a pass planned before the mark does not clear it", %{note: note} = ctx do
+      user = Engram.Accounts.get_user_with_subscription!(ctx.user.id)
+      read = fresh(note, ctx)
+      stored = Indexing.stored_rows_by_note(user.id, [note.id])[note.id]
+      kept = point_at(note, 0)
+      sum = Enum.find_value(stored, fn {_, id, _, sum} -> to_string(id) == kept && sum end)
+
+      {:ok, prepared} = Indexing.prepare_index(read, ctx.vault, user, [])
+      assert kept in Enum.map(prepared.reused_point_ids, &to_string/1), "HARNESS: not kept"
+      assert ChunkRows.mark_covered!(user.id, read, [{kept, sum}]) == :ok
+      assert {:ok, 3} = Indexing.commit_index(prepared)
+      # That row alone: the pass's other rows take their real checksums.
+      assert [{0, 0, _}, {1, beta, _}, {2, gamma, _}] = marks(note)
+      assert beta not in [0, 1, nil] and gamma not in [0, nil]
+
+      Repo.query!("DELETE FROM keyword_feed")
+      _ = put(ctx, "Iron.md", read.content <> "\n\n## Delta\n\nDelta #{@pad}")
+      embed!(note, ctx)
+      assert kept in fed_points(note)
+      refute Enum.any?(marks(note), &(elem(&1, 1) in [0, nil]))
+    end
+
+    test "the mark loses to anything written since the read", %{note: note} = ctx do
+      read = fresh(note, ctx)
+      stored = Indexing.stored_rows_by_note(ctx.user.id, [note.id])[note.id]
+      rows = for {_hmac, id, _place, sum} <- stored, do: {id, sum}
+      before = marks(note)
+      mark = &ChunkRows.mark_covered!/3
+
+      # A pass that wrote new checksums, an edit, or that edit's index.
+      assert mark.(ctx.user.id, read, for({id, sum} <- rows, do: {id, sum + 1})) == :changed
+      assert mark.(ctx.user.id, %{read | content_hash: "older"}, rows) == :changed
+      assert mark.(ctx.user.id, %{read | embed_hash: "older"}, rows) == :changed
+      # Another tenant's load reaches no row.
+      assert mark.(insert(:user).id, read, rows) == :changed
+      assert marks(note) == before
+
+      assert mark.(ctx.user.id, read, Enum.take(rows, 1)) == :ok
+      # Marked already, or without a checksum: nothing to write.
+      assert mark.(ctx.user.id, read, for({id, _} <- rows, sum <- [0, nil], do: {id, sum})) == :ok
+    end
+
+    # {position, checksum, row version} of each row: any write moves `ctid`.
+    defp marks(note) do
+      Repo.query!(
+        "SELECT position, slice_sum, ctid::text FROM chunk_points WHERE note_id = $1 ORDER BY position",
+        [Ecto.UUID.dump!(note.id)]
+      ).rows
+      |> Enum.map(&List.to_tuple/1)
+    end
+
+    defp fed_points(note) do
+      Repo.query!(
+        "SELECT point_id::text FROM keyword_feed WHERE note_id = $1 AND terms IS NOT NULL",
+        [Ecto.UUID.dump!(note.id)]
+      ).rows
+      |> List.flatten()
+      |> Enum.sort()
     end
 
     defp point_at(note, position) do

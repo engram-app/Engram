@@ -72,6 +72,10 @@ defmodule Engram.PromEx.Notes do
       (`Engram.Workers.BodyDriftAuditRun`), after every hop, and hourly from
       the stored result once done.
 
+    * `[:engram, :notes, :body_audit_reason]`: `%{count: notes}`, metadata
+      `%{scope, kind, reason, age}`, beside each `:body_audit`: that run's
+      unexplained notes by why (`Engram.Notes.DriftReason`), all of them.
+
     * `[:engram, :notes, :crdt_derive_bad_row]`: `%{count: rows}`, metadata
       `%{reason}`. `Engram.Notes.CrdtText` refused a state (`unsafe`,
       `undecodable`) or skipped tail rows (`tail_skipped`, `tail_decrypt`).
@@ -115,6 +119,7 @@ defmodule Engram.PromEx.Notes do
   @trash_purge_failed_event [:engram, :trash_purge, :failed]
   @body_shadow_event [:engram, :notes, :body_shadow]
   @body_audit_event [:engram, :notes, :body_audit]
+  @body_audit_reason_event [:engram, :notes, :body_audit_reason]
   @crdt_derive_bad_row_event [:engram, :notes, :crdt_derive_bad_row]
   @body_read_event [:engram, :notes, :body_read]
 
@@ -202,6 +207,13 @@ defmodule Engram.PromEx.Notes do
           description:
             "B2 note text reads: derived from the CRDT state, or content_ct by fallback reason.",
           tags: [:source, :reason, :kind]
+        ),
+        last_value(
+          metric_prefix ++ [:body_audit, :unexplained_by_reason],
+          event_name: @body_audit_reason_event,
+          measurement: :count,
+          description: "Flag-run body audit: unexplained notes by reason, cumulative.",
+          tags: [:scope, :kind, :reason, :age]
         ),
         sum(
           metric_prefix ++ [:crdt_derive_bad_rows, :total],

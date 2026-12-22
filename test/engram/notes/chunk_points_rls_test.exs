@@ -104,7 +104,7 @@ defmodule Engram.Notes.ChunkPointsRlsTest do
         actor: "api"
       )
 
-    [{0, %{text: text}}] = Enum.to_list(Engram.Indexing.display_chunks(content, "s.md", 1))
+    [{0, %{text: text}}] = Enum.to_list(Engram.Indexing.display_chunks(content, "s.md", 1, 5))
     {:ok, dek} = Crypto.get_dek(ctx.a.user)
     ck = Crypto.dek_content_hash_key_from_bytes(dek)
     id = Ecto.UUID.generate()

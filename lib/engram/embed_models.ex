@@ -86,9 +86,12 @@ defmodule Engram.EmbedModels do
 
   @doc """
   Doc models a note of a `:free` or `:paid` owner may keep without a
-  re-embed: its plan's, or any plan model priced at least as high (a
-  downgrade keeps large vectors). A paid owner needs the cheaper of the
-  Starter and Pro models, so neither paid plan loops.
+  re-embed: its plan's, or any plan or priced API model at least as dear (a
+  downgrade keeps large vectors, and so does moving a plan to a cheaper
+  model: large vectors stay acceptable after every plan embeds with lite). A
+  paid owner needs the cheaper of the Starter and Pro models, so neither paid
+  plan loops. On voyage-4-nano (price 0) only the plan models count, so an
+  install that moves to nano still re-embeds.
   """
   @spec acceptable(:free | :paid) :: [String.t()]
   def acceptable(class) do
@@ -106,7 +109,9 @@ defmodule Engram.EmbedModels do
           )
       end
 
-    models |> Enum.filter(&(price(&1) >= floor)) |> Enum.uniq()
+    family = if floor > 0, do: Map.keys(prices()), else: []
+
+    (models ++ family) |> Enum.filter(&(price(&1) >= floor)) |> Enum.uniq()
   end
 
   @doc """
@@ -148,9 +153,11 @@ defmodule Engram.EmbedModels do
   end
 
   defp api_price(model) do
-    prices = Application.get_env(:engram, :voyage_prices, @prices)
+    prices = prices()
     Map.get(prices, model) || Map.get(prices, @large) || Map.fetch!(@prices, @large)
   end
+
+  defp prices, do: Application.get_env(:engram, :voyage_prices, @prices)
 
   @doc "`tokens` of `model` as voyage-4-large tokens of equal cost, rounded up."
   @spec large_tokens(non_neg_integer(), String.t() | nil) :: non_neg_integer()

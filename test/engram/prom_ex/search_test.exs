@@ -106,7 +106,7 @@ defmodule Engram.PromEx.SearchTest do
       metrics =
         PromExMetrics.of(SearchPlugin) |> List.wrap() |> Enum.flat_map(& &1.metrics)
 
-      assert [%Telemetry.Metrics.Sum{tags: [:mode]} = m] =
+      assert [%Telemetry.Metrics.Sum{tags: [:mode, :note]} = m] =
                Enum.filter(metrics, &(&1.event_name == [:engram, :keyword_reconcile, :repair]))
 
       assert m.name == [:engram, :prom_ex, :search, :keyword_reconcile_repaired, :total]
