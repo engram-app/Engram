@@ -27,7 +27,11 @@ def _rpc_argv(expr: str) -> list[str]:
     return ["ssh", "-o", "BatchMode=yes", E2E_RPC_SSH, shlex.join(argv)]
 
 
-def backend_rpc(expr: str, timeout: int = 20) -> str:
+# Each call boots an Erlang VM, which took over 20 s on a loaded runner (#3171).
+RPC_TIMEOUT_S = 90
+
+
+def backend_rpc(expr: str, timeout: int = RPC_TIMEOUT_S) -> str:
     """Evaluate `expr` on the running backend node; returns stdout.
 
     Raises on a non-zero exit so a mis-staged test fails loudly at the stage

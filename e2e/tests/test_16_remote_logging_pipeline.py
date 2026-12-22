@@ -29,6 +29,8 @@ async def test_remote_logging_plugin_pipeline(vault_a, cdp_a, api_sync):
 
     # Create a note to trigger push → generates rlog entries
     # (push start, push ok, etc.)
+    # The newest 100 rows were once 98 server rows (run 50962663003).
+    since = _now_iso()
     write_note(vault_a, "E2E/Rlog16/trigger.md", "# Rlog trigger\nForce rlog entries")
     api_sync.wait_for_note("E2E/Rlog16/trigger.md")
 
@@ -41,9 +43,9 @@ async def test_remote_logging_plugin_pipeline(vault_a, cdp_a, api_sync):
     # Poll GET /logs for plugin-generated entries (retry for timing)
     plugin_categories = {"push", "pull", "lifecycle", "channel"}
     plugin_logs = []
-    deadline = time.monotonic() + 10
+    deadline = time.monotonic() + 30
     while time.monotonic() < deadline:
-        logs_resp = api_sync.get_logs(limit=100)
+        logs_resp = api_sync.get_logs(since=since, limit=1000)
         logs = logs_resp.get("logs", [])
         plugin_logs = [
             l for l in logs
