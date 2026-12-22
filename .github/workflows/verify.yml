@@ -207,7 +207,7 @@ jobs:
     # This lets a plugin-only change (same backend, different plugin SHA) miss the
     # e2e cache and re-run integration, while still hitting the backend cache so
     # pure backend jobs skip.
-    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
+    runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
     outputs:
       backend-hash: ${{ steps.compute.outputs.backend-hash }}
       e2e-hash: ${{ steps.compute.outputs.e2e-hash }}
@@ -1775,7 +1775,7 @@ jobs:
     needs: [fingerprint, prebuild-ci-image, e2e-clerk-shard]
     # Same condition as the shards, so it skips only when they do.
     if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.prebuild-ci-image.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-clerk != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'clerk') }}
-    runs-on: [self-hosted, linux, x64, isolated, light]
+    runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
     timeout-minutes: 5
     steps:
       - name: Every shard passed
@@ -2354,7 +2354,7 @@ jobs:
     needs: [fingerprint, prebuild-ci-image, e2e-crdt-shard]
     # Same condition as the shards, so it skips only when they do.
     if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.prebuild-ci-image.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
-    runs-on: [self-hosted, linux, x64, isolated, light]
+    runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
     timeout-minutes: 5
     steps:
       - name: Every shard passed
@@ -2381,7 +2381,7 @@ jobs:
     needs: [fingerprint, prebuild-ci-image]
     # bot-pr guard: see the fingerprint job's `bot-pr` output.
     if: ${{ !cancelled() && needs.prebuild-ci-image.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
-    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
+    runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
     timeout-minutes: 8
     env:
       CI_PROJECT: engram-ci-headless-${{ github.run_id }}
@@ -3381,7 +3381,7 @@ jobs:
     # fingerprint skip (skip-storage-database = elixir-src+migrations+docker-image;
     # forced false on full runs).
     if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-storage-database != 'true'
-    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
+    runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
 
     env:
       CI_PROJECT: engram-ci-db-${{ github.run_id }}
@@ -3787,7 +3787,7 @@ jobs:
   record-gates:
     needs: [fingerprint, lint, frontend-lint, unit-tests]
     if: ${{ !cancelled() && github.event_name != 'schedule' && needs.fingerprint.outputs.e2e-target-suite == '' && (needs.lint.result == 'success' || needs.unit-tests.result == 'success' || needs.frontend-lint.outputs.ran == 'true') }}
-    runs-on: [self-hosted, linux, x64, isolated, light]
+    runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -3835,7 +3835,8 @@ jobs:
     #     there; create-github-app-token ERRORS rather than skips, and
     #     Dependabot never touches legal docs)
     if: github.event_name != 'repository_dispatch'
-    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - name: Reset sparse-checkout leaked from cross-repo jobs
         run: |
@@ -3850,6 +3851,10 @@ jobs:
           # check + the audit path-filter guard). depth=50 is plenty for
           # PR-sized diffs and avoids the full clone cost.
           fetch-depth: 50
+
+      # The self-checks parse this workflow with PyYAML.
+      - name: PyYAML is available
+        run: python3 -c 'import yaml' || python3 -m pip install --quiet --break-system-packages pyyaml==6.0.3
 
       - name: Forbid TODO*.md files
         run: |
@@ -5423,7 +5428,7 @@ jobs:
   ledger-append:
     if: always() && github.event_name == 'schedule'
     needs: [e2e-clerk, e2e-crdt, e2e-browser, headless-protocol]
-    runs-on: [self-hosted, linux, x64, isolated, light]
+    runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
     permissions:
       contents: write
       issues: write   # auto-open/close a flaky-suite issue when a suite crosses the threshold
@@ -5605,7 +5610,7 @@ jobs:
   record-pass:
     if: always() && needs.ci.result == 'success' && github.event_name != 'schedule'
     needs: [fingerprint, ci, e2e-clerk, e2e-crdt, e2e-browser]
-    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
+    runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
     steps:
       # Markers live in LOCAL_REGISTRY (FastRaid 10.0.20.214:5001) as tiny
       # `FROM scratch` images, NOT actions/cache — see fingerprint job for
@@ -5668,7 +5673,7 @@ jobs:
   report-e2e-to-plugin:
     if: always() && github.event_name == 'repository_dispatch'
     needs: [e2e-clerk, e2e-crdt, e2e-browser]
-    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
+    runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
     steps:
       - name: Generate App token
         id: app-token
@@ -6469,7 +6474,7 @@ jobs:
       && github.event_name == 'push'
       && (needs.ci.result == 'success' || (needs.fingerprint.outputs.backend-cache-hit == 'true' && needs.fingerprint.outputs.e2e-cache-hit == 'true'))
     needs: [fingerprint, ci]
-    runs-on: [self-hosted, linux, x64, isolated, light]  # cheap: pin to FastRaid (bringup #15)
+    runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
     permissions:
       contents: write
     steps:
@@ -6650,7 +6655,7 @@ jobs:
   alert-ci-failure:
     if: always() && needs.ci.result == 'failure' && (github.ref == 'refs/heads/main' || github.event_name == 'schedule')
     needs: [ci]
-    runs-on: [self-hosted, linux, x64, isolated, light]
+    runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
     # Without a cap a hung step would hold the alert for the 6 h default.
     timeout-minutes: 10
     # actions: read lets GITHUB_TOKEN list this run's jobs and fetch job logs.

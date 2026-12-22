@@ -106,7 +106,7 @@ an e2e suite that waited for lint finished last.
   collects the shards and `db-gates` (OpenAPI drift, splinter, squawk,
   rollback, the self-host vector-store pin).
 - **GitHub-hosted**: `exunit`, `db-gates`, `lint`, `frontend-lint`, and the
-  small `unit-tests`, `version-check`, `e2e-lint`, `ci`. Free while
+  small `unit-tests`, `version-check`, `e2e-lint`, `static-checks`, `ci`. Free while
   this repo is public; if it goes private these minutes are billed. The Elixir ones share
   `.github/actions/hosted-mix` (GitHub cache, not the LAN one) and do not wait
   for `prebuild-mix`. `record-gates` saves their markers, because the
@@ -123,8 +123,12 @@ an e2e suite that waited for lint finished last.
   with several runs active, e2e queues. `gamingpc-*` is off while the PC is in
   use, which leaves 4. One gate shares the pool: `native`, which runs only
   when `native/` changed, so a Rust PR can wait behind another run's e2e.
-- **`light`**: short jobs. FastRaid is 3-5x slower than the other hosts on CPU
-  work, so nothing CPU-bound belongs there.
+- **Any LAN runner** (no weight label): `fingerprint`, `storage-database`,
+  `headless-protocol`, the collectors and the recorders. They need the LAN
+  registry or stack, not a host. Pinned to `light`, `fingerprint` waited
+  14-22 min on 2026-12-22 while the heavy runners were idle.
+- **`light`**: only `prebuild-mix`, when its cache is warm. FastRaid is 3-5x
+  slower than the other hosts on CPU work.
 - `prebuild-mix` follows fingerprint's `mix-pool` output (`ci/bin/mix-pool`):
   `light` only when `skip-native == 'true'` and `mix.lock` plus
   `ci/mix-builder` match main, else `heavy`.

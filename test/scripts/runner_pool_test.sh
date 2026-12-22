@@ -8,6 +8,7 @@
 #     _build cache is warm (ci/bin/mix-pool), `heavy` when it may compile
 #     cold: NIF without a passing marker, changed mix.lock, full run.
 #   - native and the e2e suites stay on `heavy`.
+#   - every other LAN job takes any idle runner, `light` or `heavy`.
 #   - the gates e2e would starve (lint, db-gates, frontend-lint; the ExUnit
 #     shards, see ci_shards_test.sh) run on GitHub-hosted VMs.
 set -euo pipefail
@@ -91,11 +92,17 @@ for job in ("e2e-clerk-shard", "e2e-crdt-shard", "e2e-browser", "native"):
     for mix_pool in ("light", "heavy"):
         expect(pool(job, mix_pool) == "heavy", f"{job} stays on heavy (mix-pool={mix_pool})")
 
-for job in ("lint", "db-gates", "frontend-lint", "unit-tests", "version-check", "e2e-lint", "ci"):
+for job in ("lint", "db-gates", "frontend-lint", "unit-tests", "version-check", "e2e-lint", "ci", "static-checks"):
     expect(jobs[job]["runs-on"] == "ubuntu-24.04", f"{job} is GitHub-hosted, off the pool e2e fills")
     expect("prebuild-mix" not in jobs[job].get("needs", []), f"{job} does not wait for the LAN prebuild")
     expect(not any("record.sh" in str(s.get("run", "")) for s in jobs[job]["steps"]),
            f"{job} records no marker itself: the registry is LAN-only")
+
+# Measured 2026-12-22: fingerprint waited 14-22 min for a
+# `light` runner while all heavy runners were idle.
+for job in ("fingerprint", "storage-database", "headless-protocol", "record-pass", "record-gates", "e2e-clerk", "e2e-crdt"):
+    expect(jobs[job]["runs-on"] == ["self-hosted", "linux", "x64", "isolated"], f"{job} takes any idle LAN runner")
+expect(not [j for j, d in jobs.items() if "light" in d["runs-on"]], "no job is pinned to `light` (prebuild-mix may choose it)")
 
 finish("runner-pool")
 PY
