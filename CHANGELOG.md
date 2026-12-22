@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.120.0](https://github.com/engram-app/Engram/compare/0.119.1...0.120.0) (2026-12-22)
+
+
+### Features
+
+* **web:** canonical frontmatter through wasm ([#3133](https://github.com/engram-app/Engram/issues/3133)) ([602c334](https://github.com/engram-app/Engram/commit/602c334f62c489971fedc83f94b9584701694e72))
+
+
+### Bug Fixes
+
+* chat import listing and widget logs ([#3126](https://github.com/engram-app/Engram/issues/3126)) ([7a3cd4b](https://github.com/engram-app/Engram/commit/7a3cd4bf5779d544effc2c8766556c51935e21e2))
+* flags file accepts kwsearch gens and ranking knobs ([#3122](https://github.com/engram-app/Engram/issues/3122)) ([08483a0](https://github.com/engram-app/Engram/commit/08483a06447470fc0c3188879b3bdf509c90781e))
+* keep every frontmatter key on save ([#3142](https://github.com/engram-app/Engram/issues/3142)) ([d31493f](https://github.com/engram-app/Engram/commit/d31493f15d52d2df01f6f037b8b7b5bd28761cdb))
+* keep statement text out of role errors ([#3129](https://github.com/engram-app/Engram/issues/3129)) ([7b881ac](https://github.com/engram-app/Engram/commit/7b881ac68056db92d95d547d5d1cab6728f8745d))
+
 ## [0.119.1](https://github.com/engram-app/Engram/compare/0.119.0...0.119.1) (2026-12-22)
 
 

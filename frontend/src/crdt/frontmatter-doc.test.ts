@@ -1,5 +1,7 @@
-import { describe, expect, test } from "vitest";
+import { beforeAll, describe, expect, test } from "vitest";
 import * as Y from "yjs";
+import { type FrontmatterEmit, frontmatterEmitter, setSegmentCoreBytes } from "../lib/engram-core";
+import { wasmBytes } from "../lib/engram-core-wasm.test-support";
 import {
 	addKey,
 	applyParsedFrontmatter,
@@ -20,6 +22,12 @@ import {
 	setValue,
 	TYPES_KEY,
 } from "./frontmatter-doc";
+
+let emit: FrontmatterEmit;
+beforeAll(async () => {
+	setSegmentCoreBytes(wasmBytes());
+	emit = await frontmatterEmitter();
+});
 
 function seed(doc: Y.Doc) {
 	doc.transact(() => {
@@ -239,8 +247,8 @@ describe("frontmatter apply-diff", () => {
 	test("emitFrontmatterText renders live values verbatim, and raw spans verbatim over the live value", () => {
 		const doc = new Y.Doc();
 		seed(doc);
-		expect(emitFrontmatterText(doc)).toContain("title:");
-		expect(emitFrontmatterText(doc)).toContain("tags:");
+		expect(emitFrontmatterText(doc, emit)).toContain("title:");
+		expect(emitFrontmatterText(doc, emit)).toContain("tags:");
 
 		// A key with BOTH a live value and a raw span renders the raw text
 		// verbatim (preserving unparseable/exotic YAML), not the re-encoded value.
@@ -248,7 +256,7 @@ describe("frontmatter apply-diff", () => {
 		values.set("weird", JSON.stringify("!!binary abc"));
 		order.push(["weird"]);
 		rawMap(doc).set("weird", "weird: !!binary abc\n");
-		expect(emitFrontmatterText(doc)).toContain("weird: !!binary abc");
+		expect(emitFrontmatterText(doc, emit)).toContain("weird: !!binary abc");
 	});
 });
 
@@ -414,7 +422,7 @@ describe("frontmatter_order holding a key twice", () => {
 	test("the emitted block holds the key once", () => {
 		const doc = new Y.Doc();
 		dup(doc);
-		expect(emitFrontmatterText(doc)).toBe("title: Hi\ntags:\n  - a\n  - b\n");
+		expect(emitFrontmatterText(doc, emit)).toBe("title: Hi\ntags:\n  - a\n  - b\n");
 	});
 
 	test("removeKey removes every copy", () => {

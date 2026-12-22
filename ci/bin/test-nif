@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Keeps :test's own build of the Rust NIF inside _build/test, for its cache.
+#
+# prebuild-mix compiles :dev and :test side by side, each with its own priv/,
+# and both caches hold the real priv/native: :dev's library. Mix records the
+# library's digest, so a restored :test build saw another file and rebuilt the
+# crate and the ~40 modules behind it (2-6 min instead of 20 s).
+#
+#   save FROM     after compiling :test, FROM/native holds its library
+#   restore INTO  before using _build/test, put it in INTO/native (no-op when
+#                 the cache predates this script)
+set -euo pipefail
+
+keep=_build/test/.nif
+case "${1:-}" in
+  save)
+    rm -rf "$keep" && mkdir -p "$keep"
+    cp -a "${2:?dir}/native/engram_native.so" "$keep/"
+    ;;
+  restore)
+    [ -f "$keep/engram_native.so" ] || { echo "no kept :test NIF; mix builds it if needed"; exit 0; }
+    mkdir -p "${2:?dir}/native"
+    cp -a "$keep/engram_native.so" "$2/native/"
+    ;;
+  *) echo "usage: test-nif save|restore DIR" >&2; exit 2 ;;
+esac

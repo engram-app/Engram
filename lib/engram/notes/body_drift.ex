@@ -98,6 +98,45 @@ defmodule Engram.Notes.BodyDrift do
     end
   end
 
+  @doc """
+  Whether `projected`, a canvas doc's projection, has no card and no edge:
+  the blank canvas, or top-level keys (`metadata`) alone. The projection
+  writes its keys first, then `nodes` and `edges`, so such a text ends as the
+  blank canvas does. No parse: every canvas read asks.
+  """
+  @spec no_board?(String.t()) :: boolean()
+  def no_board?(projected) do
+    "{" <> ending = blank_canvas()
+    String.ends_with?(projected, ending)
+  end
+
+  @doc """
+  Whether taking `projected`, a canvas doc's projection, for the note would
+  lose the board only `stored` (`content_ct`) holds. The one rule for the read
+  (`Engram.Notes.BodyRead`) and the checkpoint guard
+  (`Engram.Notes.CrdtCheckpoint`). `stored` text that is not a canvas counts:
+  a write of it keeps its bytes only there (`Notes.doc_text/3`). A projection
+  of top-level keys alone is `:unexplained` to `classify/3`, so there the
+  stored board decides.
+  """
+  @spec board_lost?(String.t(), String.t()) :: boolean()
+  def board_lost?(projected, stored) do
+    no_board?(projected) and
+      case classify(projected, stored, :canvas) do
+        :canvas_blank_with_body -> true
+        :unexplained -> holds_board?(stored)
+        _ -> false
+      end
+  end
+
+  defp holds_board?(stored) do
+    case CanvasCodec.parse(stored) do
+      {:ok, %{nodes: [], edges: []}} -> false
+      {:ok, _} -> true
+      :error -> String.trim(stored) != ""
+    end
+  end
+
   # An empty board however it is written: no text, or a JSON object whose
   # only keys are `nodes` and `edges`, both empty.
   defp blank_board?(stored) do

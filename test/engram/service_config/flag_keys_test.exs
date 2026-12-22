@@ -26,6 +26,14 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     end
   end
 
+  test "the body audit's trigger is a flags-only boolean, default off" do
+    assert {:ok, :body_drift_audit} = Overrides.flag_key("body_drift_audit")
+    assert :body_drift_audit in Overrides.flags_only()
+    assert :ok = Overrides.validate(:body_drift_audit, true)
+    assert {:error, _} = Overrides.validate(:body_drift_audit, "on")
+    assert Engram.ServiceConfig.get(:body_drift_audit, false) == false
+  end
+
   test "release P retired the name_reads kill switch" do
     refute :name_reads in Overrides.flag_keys()
   end

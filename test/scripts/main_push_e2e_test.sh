@@ -27,7 +27,7 @@ CASES = [
 ]
 for label, event, ref, want in CASES:
     ctx = context(jobs, event, ref)
-    for job in ("e2e-clerk", "e2e-crdt", "e2e-browser"):
+    for job in ("e2e-clerk-shard", "e2e-clerk", "e2e-crdt-shard", "e2e-crdt", "e2e-browser"):
         # e2e-browser has always skipped plugin dispatches.
         runs = want and not (job == "e2e-browser" and event == "repository_dispatch")
         expect(job_runs(job, ctx) == runs, f"{job} {'runs' if runs else 'skips'} on {label}")

@@ -51,6 +51,8 @@ frontend-lint lib/engram/mailer.ex frontend-lint-path-guard
 frontend-lint priv/i18n/email frontend-lint-path-guard
 storage-database Dockerfile boots-the-release-image
 unit-tests native Run-Elixir-unit-tests-compiles-the-Rust-NIF
+unit-tests .github/actions/hosted-mix exunit-and-db-gates-setup
+lint .github/actions/hosted-mix lint-setup
 lint native Compile-warnings-as-errors
 storage-database native boots-the-release-image
 native native Rust-lint-+-unit-tests

@@ -36,11 +36,14 @@ defmodule Engram.Notes.BodyRead do
     * `:not_projectable`: not markdown or canvas (its stored text is not its
       doc's projection, spec item 4),
     * `:no_kind`: neither path nor name decrypts,
+    * `:blank_canvas`: a canvas whose doc has no board while `content_ct`
+      holds text (`BodyDrift` `:canvas_blank_with_body`): the only copy,
     * `:state_decrypt`: the state does not decrypt,
     * `:derive_failed`: the derive refused the state (`CrdtText` already
       warns and counts the bad row).
 
-  The last three also log one warning with the note id as an HMAC digest.
+  `:no_kind`, `:state_decrypt` and `:derive_failed` also log one warning with
+  the note id as an HMAC digest.
   Never note text, titles or paths.
 
   ## Output
@@ -54,7 +57,7 @@ defmodule Engram.Notes.BodyRead do
   alias Engram.Crypto
   alias Engram.Crypto.HMAC
   alias Engram.Logger.Metadata
-  alias Engram.Notes.{CrdtText, Name, Note}
+  alias Engram.Notes.{BodyDrift, CrdtText, Name, Note}
   alias Engram.ServiceConfig
 
   require Logger
@@ -94,14 +97,37 @@ defmodule Engram.Notes.BodyRead do
 
   defp from_state(note, dek) do
     case derive(note, dek) do
+      {:ok, text, :canvas} ->
+        if BodyDrift.no_board?(text),
+          do: blank_canvas(note, text, dek),
+          else: derived(note, text, :canvas)
+
       {:ok, text, kind} ->
-        emit(:state, :derived, kind)
-        {:ok, %{note | content: text}}
+        derived(note, text, kind)
 
       {:fallback, reason, kind} ->
         emit(:stored, reason, kind)
         if reason in @logged, do: warn(note.id, reason, kind)
         Crypto.decrypt_stored_content(note, dek)
+    end
+  end
+
+  defp derived(note, text, kind) do
+    emit(:state, :derived, kind)
+    {:ok, %{note | content: text}}
+  end
+
+  # A doc with no board may stand beside a real one that only `content_ct`
+  # holds: that body is the note, and a rename or move writes back what it
+  # reads.
+  defp blank_canvas(note, text, dek) do
+    with {:ok, %{content: stored}} = kept <- Crypto.decrypt_stored_content(note, dek) do
+      if BodyDrift.board_lost?(text, stored || "") do
+        emit(:stored, :blank_canvas, :canvas)
+        kept
+      else
+        derived(note, text, :canvas)
+      end
     end
   end
 

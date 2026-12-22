@@ -1,0 +1,118 @@
+#!/usr/bin/env bash
+# test/scripts/ci_shards_test.sh
+#
+# Every ExUnit partition must run exactly once, on both CPUs, and the required
+# `unit-tests` check must go red when a shard does. A shard missing from the
+# matrix would otherwise drop its tests with every check green. The same for
+# the e2e shards, whose collectors keep the names the prod release gate reads.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+WF="${VERIFY_WF:-$ROOT/.github/workflows/verify.yml}"
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+
+PYTHONPATH="$ROOT/test/scripts" python3 - "$WF" <<'PY'
+import sys, yaml
+from verify_wf import expect, finish
+
+jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
+ex, unit = jobs["exunit"], jobs["unit-tests"]
+matrix = ex["strategy"]["matrix"]
+shards = int(ex["env"]["SHARDS"])
+expect(matrix["shard"] == list(range(1, shards + 1)), f"matrix.shard is 1..SHARDS ({shards})")
+expect(sorted(matrix["arch"]) == ["arm64", "x86"], "the suite runs on x86 and arm64")
+expect(not {"include", "exclude"} & set(matrix), "no matrix include/exclude changes the shard set")
+skip = "github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-unit-tests != 'true'"
+for job in ("exunit", "db-gates"):
+    expect(jobs[job]["if"] == skip, f"{job} skips exactly when unit-tests does")
+    expect(job in unit["needs"], f"unit-tests needs {job}")
+expect(unit["if"] == "${{ !cancelled() && " + skip + " }}",
+       "unit-tests runs (and fails) when a shard failed, instead of skipping")
+verdict = unit["steps"][0]["run"]
+for job in ("exunit", "db-gates"):
+    expect('"${{ needs.%s.result }}" = success' % job in verdict, f"unit-tests fails unless {job} succeeded")
+recorders = [j for j, d in jobs.items()
+             if any("record.sh record unit-tests" in str(s.get("run", "")) for s in d.get("steps", []))]
+expect(recorders == ["record-gates"], f"only record-gates records the unit-tests marker (got {recorders})")
+rec = next(s for s in jobs["record-gates"]["steps"] if "record unit-tests" in str(s.get("run", "")))
+expect(rec["if"] == "needs.unit-tests.result == 'success'", "the unit-tests marker needs a green unit-tests")
+rg = jobs["record-gates"]
+expect({"unit-tests", "lint", "frontend-lint"} <= set(rg["needs"]), "record-gates needs every gate it records")
+for part in ("!cancelled()", "github.event_name != 'schedule'", "e2e-target-suite == ''", "needs.unit-tests.result == 'success'",
+             "needs.lint.result == 'success'"):
+    expect(part in rg["if"], f"record-gates' if: keeps {part}")
+expect("record-gates" in jobs["ci"]["needs"], "ci waits for the markers, so a merge never beats them")
+for job in ("exunit", "lint"):
+    save = next(s for s in jobs[job]["steps"] if str(s.get("name", "")).startswith("Save deps"))
+    expect("steps.mix.outcome == 'success'" in save["if"], f"{job} never caches a failed compile")
+
+for suite in ("e2e-clerk", "e2e-crdt"):
+    shard, collect = jobs[suite + "-shard"], jobs[suite]
+    n = int(shard["env"]["E2E_SHARDS"])
+    expect(shard["strategy"]["matrix"] == {"shard": list(range(1, n + 1))}, f"{suite} matrix is 1..E2E_SHARDS ({n})")
+    expect(collect["if"] == shard["if"], f"{suite} skips exactly when its shards do")
+    expect('"${{ needs.%s-shard.result }}" = success' % suite in collect["steps"][0]["run"],
+           f"{suite} fails unless every shard succeeded")
+    expect(set(shard["needs"]) <= set(collect["needs"]), f"{suite} can read every result its if: names")
+    for var in ("CI_PROJECT", "MARKER_PREFIX", "E2E_VAULT_PREFIX", "E2E_CONFIG_PREFIX", "QDRANT_COLLECTION"):
+        expect("matrix.shard" in shard["env"][var], f"{suite} shards on one host do not share {var}")
+    recorders = [j for j, d in jobs.items()
+                 if any(f"record.sh record {suite}" in str(s.get("run", "")) for s in d.get("steps", []))]
+    expect(recorders == [suite], f"only {suite} records its marker (got {recorders})")
+
+plt = next((s for s in jobs["lint"]["steps"] if s.get("name") == "Save Dialyzer PLT"), {"if": ""})
+expect("!cancelled()" in plt["if"] and "steps.dialyzer-result.outcome == 'success'" in plt["if"],
+       "a red lint check does not throw away the Dialyzer PLT")
+
+finish("shards")
+PY
+
+# hosted-mix's save rule: once per branch, always on the nightly, never where
+# no other ref can read the cache.
+python3 - "$ROOT/.github/actions/hosted-mix/action.yml" > "$TMP/save.sh" <<'PY'
+import sys, yaml
+print(next(s for s in yaml.safe_load(open(sys.argv[1]))["runs"]["steps"] if s.get("id") == "save")["run"])
+PY
+while read -r event matched key want; do
+  [ "$matched" = none ] && matched=""
+  got=$(GITHUB_EVENT_NAME=$event MATCHED=$matched KEY=$key GITHUB_OUTPUT=/dev/null bash -eo pipefail "$TMP/save.sh")
+  case "$got" in
+    *"save=$want") echo "ok: $event after '${matched}' saves=$want" ;;
+    *) echo "FAIL: $event after '${matched}' should give save=$want, got: $got"; exit 1 ;;
+  esac
+done <<'CASES'
+push none k-b1-2 true
+push k-main-1 k-b1-2 true
+push k-b1-1 k-b1-2 false
+schedule k-main-1 k-main-2 true
+merge_group none k-b2-1 false
+workflow_dispatch none k-b3-1 false
+CASES
+
+# exunit-shard with a fake `mix`: the partitions it runs, and its exit code.
+mkdir "$TMP/bin"
+cat > "$TMP/bin/mix" <<'SH'
+#!/usr/bin/env bash
+[ "$1" = test ] || exit 0
+echo "$MIX_TEST_PARTITION of ${*: -1}" >> "$RAN"
+[ "$MIX_TEST_PARTITION" != "${FAIL_PARTITION:-}" ]
+SH
+chmod +x "$TMP/bin/mix"
+shard() { # <shard>
+  (cd "$TMP" && PATH="$TMP/bin:$PATH" RAN="$TMP/ran" SHARDS=5 PER_SHARD=3 PARTITION_MEMORY=2g \
+    GITHUB_STEP_SUMMARY=/dev/null "$ROOT/ci/bin/exunit-shard" "$1" > /dev/null 2>&1)
+}
+fail() { echo "FAIL: $1"; exit 1; }
+
+for s in 1 2 3 4 5; do shard "$s" || fail "shard $s exits 0 when its partitions pass"; done
+want=$(for p in $(seq 1 15); do echo "$p of 15"; done)
+[ "$(sort -n "$TMP/ran")" = "$want" ] || fail "15 partitions run once each, got: $(sort -n "$TMP/ran")"
+echo "ok: shards 1-5 run partitions 1-15 once each"
+
+if FAIL_PARTITION=5 shard 2; then fail "a failed partition must fail its shard"; fi
+echo "ok: a failed partition fails its shard"
+FAIL_PARTITION=5 shard 1 || fail "another shard's failed partition must not fail this one"
+echo "ok: a shard answers only for its own partitions"
+if shard 6; then fail "a shard outside 1..SHARDS must be refused"; fi
+echo "ok: a shard outside 1..SHARDS is refused"
