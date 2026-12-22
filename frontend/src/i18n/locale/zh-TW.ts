@@ -1257,6 +1257,7 @@ export default {
 		"此連結已過期或已關閉。請詢問助理以取得新的連結。",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"來自此連結的上傳已停止。請向助理詢問新的連結。",
+	"Executable files can't be uploaded.": "不支援上傳可執行檔案。",
 	"Upload failed.": "上傳失敗。",
 	"{count} more files": { other: "{count} 個檔案更多" },
 	"Opening your upload link...": "正在開啟上傳連結...",
@@ -1269,8 +1270,6 @@ export default {
 	"Tap to choose files": "點擊選擇檔案",
 	"Not uploaded": "尚未上傳",
 	"{name}: this file type is not allowed.": "{name}: 此檔案類型不受支援。",
-	"{name}: notes can't be uploaded here. Ask the assistant to save it as a note.":
-		"{name}：無法在此處上傳筆記。請請助理將其儲存為筆記。",
 	"{name}: over this link's limit.": "{name}: 已超過此連結的限制。",
 	"{files} and {bytes} left": "還有 {files} 個 {bytes} 檔案",
 	"{done} of {total} files saved": "已儲存 {done} 個 {total} 檔案",

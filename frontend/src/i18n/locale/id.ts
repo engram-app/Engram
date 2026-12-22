@@ -1316,6 +1316,7 @@ export default {
 		"Tautan ini telah kedaluwarsa atau dinonaktifkan. Minta asisten untuk tautan baru.",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"Unggahan dari tautan ini telah dihentikan. Minta asisten untuk tautan baru.",
+	"Executable files can't be uploaded.": "File yang dapat dieksekusi tidak dapat diunggah.",
 	"Upload failed.": "Unggahan gagal.",
 	"{count} more files": { other: "{count} berkas lagi" },
 	"Opening your upload link...": "Membuka tautan unggah Anda...",
@@ -1330,8 +1331,6 @@ export default {
 	"Tap to choose files": "Ketuk untuk memilih file",
 	"Not uploaded": "Belum diunggah",
 	"{name}: this file type is not allowed.": "{name}: jenis file ini tidak diizinkan.",
-	"{name}: notes can't be uploaded here. Ask the assistant to save it as a note.":
-		"{name}: catatan tidak dapat diunggah di sini. Minta asisten untuk menyimpannya sebagai catatan.",
 	"{name}: over this link's limit.": "{name}: melebihi batas tautan ini.",
 	"{files} and {bytes} left": "Tersisa {files} dari {bytes}",
 	"{done} of {total} files saved": "{done} dari {total} file telah disimpan",

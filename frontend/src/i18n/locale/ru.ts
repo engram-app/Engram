@@ -1426,6 +1426,7 @@ export default {
 		"Эта ссылка истекла или была отключена. Попросите у ассистента новую ссылку.",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"Загрузка по этой ссылке остановлена. Попросите у ассистента новую ссылку.",
+	"Executable files can't be uploaded.": "Исполняемые файлы нельзя загружать.",
 	"Upload failed.": "Загрузка не удалась.",
 	"{count} more files": {
 		one: "Еще {count} файл",
@@ -1445,8 +1446,6 @@ export default {
 	"Tap to choose files": "Нажмите для выбора файлов",
 	"Not uploaded": "Не загружено",
 	"{name}: this file type is not allowed.": "{name}: этот тип файла не разрешен.",
-	"{name}: notes can't be uploaded here. Ask the assistant to save it as a note.":
-		"{name}: заметки нельзя загрузить сюда. Попросите ассистента сохранить это как заметку.",
 	"{name}: over this link's limit.": "{name}: превышен лимит для этой ссылки.",
 	"{files} and {bytes} left": "Осталось {files} из {bytes}",
 	"{done} of {total} files saved": "Сохранено {done} из {total} файлов",

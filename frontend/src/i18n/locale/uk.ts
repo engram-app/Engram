@@ -1420,6 +1420,7 @@ export default {
 		"Цей лінк закінчився терміном дії або був деактивований. Попросіть асистента надати новий.",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"Завантаження з цього посилання припинено. Попросіть асистента надати нове.",
+	"Executable files can't be uploaded.": "Виконані файли не можна завантажувати.",
 	"Upload failed.": "Завантаження не вдалося.",
 	"{count} more files": {
 		one: "Ще {count} файл",
@@ -1439,8 +1440,6 @@ export default {
 	"Tap to choose files": "Натисніть, щоб вибрати файли",
 	"Not uploaded": "Не завантажено",
 	"{name}: this file type is not allowed.": "{name}: цей тип файлу заборонено.",
-	"{name}: notes can't be uploaded here. Ask the assistant to save it as a note.":
-		"{name}: замітку неможливо завантажити сюди. Попросіть асистента зберегти її як замітку.",
 	"{name}: over this link's limit.": "{name}: перевищено ліміт для цього посилання.",
 	"{files} and {bytes} left": "Залишилося {files} з {bytes}",
 	"{done} of {total} files saved": "Збережено {done} з {total} файлів",

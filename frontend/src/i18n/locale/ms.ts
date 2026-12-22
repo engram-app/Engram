@@ -1321,6 +1321,7 @@ export default {
 		"Pautan ini telah tamat tempoh atau telah dimatikan. Minta pembantu untuk pautan baru.",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"Pemulihan fail dari pautan ini telah dihentikan. Tanya pembantu untuk pautan baru.",
+	"Executable files can't be uploaded.": "Fail boleh laksana tidak boleh dimuat naik.",
 	"Upload failed.": "Muat naik gagal.",
 	"{count} more files": { other: "{count} fail lagi" },
 	"Opening your upload link...": "Membuka pautan muat naik anda...",
@@ -1335,8 +1336,6 @@ export default {
 	"Tap to choose files": "Ketik untuk memilih fail",
 	"Not uploaded": "Belum dimuat naik",
 	"{name}: this file type is not allowed.": "{name}: jenis fail ini tidak dibenarkan.",
-	"{name}: notes can't be uploaded here. Ask the assistant to save it as a note.":
-		"{name}: nota tidak boleh dimuat naik di sini. Minta pembantu untuk menyimpannya sebagai nota.",
 	"{name}: over this link's limit.": "{name}: melebihi had pautan ini.",
 	"{files} and {bytes} left": "{files} dan {bytes} lagi",
 	"{done} of {total} files saved": "{done} daripada {total} fail telah disimpan",

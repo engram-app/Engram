@@ -1354,6 +1354,7 @@ export default {
 		"Dieser Link ist abgelaufen oder wurde deaktiviert. Frage den Assistenten nach einem neuen Link.",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"Uploads von diesem Link wurden gestoppt. Frage den Assistenten nach einem neuen Link.",
+	"Executable files can't be uploaded.": "Ausführbare Dateien können nicht hochgeladen werden.",
 	"Upload failed.": "Upload fehlgeschlagen.",
 	"{count} more files": { one: "{count} weitere Datei", other: "{count} weitere Dateien" },
 	"Opening your upload link...": "Öffne deinen Upload-Link...",
@@ -1368,8 +1369,6 @@ export default {
 	"Tap to choose files": "Tippen, um Dateien auszuwählen",
 	"Not uploaded": "Nicht hochgeladen",
 	"{name}: this file type is not allowed.": "{name}: Dieser Dateityp ist nicht erlaubt.",
-	"{name}: notes can't be uploaded here. Ask the assistant to save it as a note.":
-		"{name}: Notizen können hier nicht hochgeladen werden. Bitte den Assistenten, sie als Notiz zu speichern.",
 	"{name}: over this link's limit.": "{name}: Limit für diesen Link überschritten.",
 	"{files} and {bytes} left": "{files} und {bytes} übrig",
 	"{done} of {total} files saved": "{done} von {total} Dateien gespeichert",

@@ -1365,6 +1365,7 @@ export default {
 		"Este link expirou ou foi desativado. Peça ao assistente um novo.",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"O envio através deste link foi interrompido. Peça ao assistente um novo link.",
+	"Executable files can't be uploaded.": "Arquivos executáveis não podem ser enviados.",
 	"Upload failed.": "Upload falhou.",
 	"{count} more files": {
 		one: "{count} arquivo a mais",
@@ -1382,8 +1383,6 @@ export default {
 	"Tap to choose files": "Toque para escolher arquivos",
 	"Not uploaded": "Não enviado",
 	"{name}: this file type is not allowed.": "{name}: este tipo de arquivo não é permitido.",
-	"{name}: notes can't be uploaded here. Ask the assistant to save it as a note.":
-		"{name}: as notas não podem ser enviadas aqui. Peça ao assistente para salvar como uma nota.",
 	"{name}: over this link's limit.": "{name}: ultrapassou o limite deste link.",
 	"{files} and {bytes} left": "Restam {files} e {bytes}",
 	"{done} of {total} files saved": "{done} de {total} arquivos salvos",

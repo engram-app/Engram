@@ -1374,6 +1374,7 @@ export default {
 		"Este enlace ha expirado o fue desactivado. Pídele al asistente uno nuevo.",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"La subida desde este enlace se detuvo. Pide al asistente uno nuevo.",
+	"Executable files can't be uploaded.": "No se pueden subir archivos ejecutables.",
 	"Upload failed.": "La subida falló.",
 	"{count} more files": {
 		one: "{count} archivo más",
@@ -1392,8 +1393,6 @@ export default {
 	"Tap to choose files": "Toca para elegir archivos",
 	"Not uploaded": "No subido",
 	"{name}: this file type is not allowed.": "{name}: este tipo de archivo no está permitido.",
-	"{name}: notes can't be uploaded here. Ask the assistant to save it as a note.":
-		"{name}: las notas no se pueden subir aquí. Pídele al asistente que la guarde como una nota.",
 	"{name}: over this link's limit.": "{name}: has superado el límite de este enlace.",
 	"{files} and {bytes} left": "Quedan {files} y {bytes}",
 	"{done} of {total} files saved": "{done} de {total} archivos guardados",

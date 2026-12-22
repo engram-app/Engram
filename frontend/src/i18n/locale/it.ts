@@ -1370,6 +1370,7 @@ export default {
 		"Questo collegamento è scaduto o è stato disattivato. Chiedi all'assistente un nuovo collegamento.",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"Caricamenti da questo link interrotti. Chiedi all'assistente un nuovo link.",
+	"Executable files can't be uploaded.": "I file eseguibili non possono essere caricati.",
 	"Upload failed.": "Caricamento fallito.",
 	"{count} more files": {
 		one: "{count} altro file",
@@ -1387,8 +1388,6 @@ export default {
 	"Tap to choose files": "Tocca per scegliere i file",
 	"Not uploaded": "Non caricato",
 	"{name}: this file type is not allowed.": "{name}: questo tipo di file non è consentito.",
-	"{name}: notes can't be uploaded here. Ask the assistant to save it as a note.":
-		"{name}: le note non possono essere caricate qui. Chiedi all'assistente di salvarle come nota.",
 	"{name}: over this link's limit.": "{name}: superato il limite di questo link.",
 	"{files} and {bytes} left": "Rimangono {files} e {bytes}",
 	"{done} of {total} files saved": "Salvati {done} di {total} file",

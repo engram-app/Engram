@@ -1408,6 +1408,7 @@ export default {
 		"To połączenie wygasło lub zostało wyłączone. Poproś asystenta o nowe.",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"Przesyłanie z tego linku zostało zatrzymane. Poproś asystenta o nowy link.",
+	"Executable files can't be uploaded.": "Nie można przesyłać plików wykonywalnych.",
 	"Upload failed.": "Przesyłanie nie powiodło się.",
 	"{count} more files": {
 		one: "{count} więcej plików",
@@ -1426,8 +1427,6 @@ export default {
 	"Tap to choose files": "Dotknij, aby wybrać pliki",
 	"Not uploaded": "Nie przesłano",
 	"{name}: this file type is not allowed.": "{name}: ten typ pliku nie jest dozwolony.",
-	"{name}: notes can't be uploaded here. Ask the assistant to save it as a note.":
-		"{name}: notatki nie mogą być zapisywane tutaj. Poproś asystenta, aby zapisał je jako notatkę.",
 	"{name}: over this link's limit.": "{name}: przekroczono limit tego linku.",
 	"{files} and {bytes} left": "Pozostało {files} z {bytes}",
 	"{done} of {total} files saved": "Zapisano {done} z {total} plików",

@@ -1404,6 +1404,7 @@ export default {
 		"Tento odkaz vypršel nebo byl deaktivován. Požádejte asistenta o nový.",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"Nahrávání z tohoto odkazu bylo zastaveno. Požádejte asistenta o nový.",
+	"Executable files can't be uploaded.": "Soubory spustitelného kódu nelze nahrávat.",
 	"Upload failed.": "Nahrávání selhalo.",
 	"{count} more files": {
 		one: "Ještě {count} soubor",
@@ -1423,8 +1424,6 @@ export default {
 	"Tap to choose files": "Klepněte pro výběr souborů",
 	"Not uploaded": "Nenahráno",
 	"{name}: this file type is not allowed.": "{name}: tento typ souboru není povolen.",
-	"{name}: notes can't be uploaded here. Ask the assistant to save it as a note.":
-		"{name}: poznámky nelze zde nahrát. Požádejte asistenta, aby je uložil jako poznámku.",
 	"{name}: over this link's limit.": "{name}: překročeno omezení tohoto odkazu.",
 	"{files} and {bytes} left": "Zbývá {files} a {bytes}",
 	"{done} of {total} files saved": "Uloženo {done} ze {total} souborů",

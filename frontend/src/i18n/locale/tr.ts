@@ -1324,6 +1324,7 @@ export default {
 		"Bu bağlantı süresi doldu veya kapatıldı. Yeni bir bağlantı için asistana sorun.",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"Bu bağlantıdan yapılan yüklemeler durduruldu. Yeni bir bağlantı için asistana sorun.",
+	"Executable files can't be uploaded.": "Çalıştırılabilir dosyalar yüklenemez.",
 	"Upload failed.": "Yükleme başarısız oldu.",
 	"{count} more files": { one: "{count} tane daha dosya", other: "{count} dosya daha" },
 	"Opening your upload link...": "Yükleme bağlantınız açılıyor...",
@@ -1338,8 +1339,6 @@ export default {
 	"Tap to choose files": "Dosya seçmek için dokunun",
 	"Not uploaded": "Yüklenmedi",
 	"{name}: this file type is not allowed.": "{name}: Bu dosya türü izin verilmiyor.",
-	"{name}: notes can't be uploaded here. Ask the assistant to save it as a note.":
-		"{name}: notlar buraya yüklenemiyor. Asistandan not olarak kaydetmesini isteyin.",
 	"{name}: over this link's limit.": "{name}: Bu bağlantının sınırını aştınız.",
 	"{files} and {bytes} left": "{files} ve {bytes} dosya kaldı",
 	"{done} of {total} files saved": "{total} dosyanın {done} tanesi kaydedildi",

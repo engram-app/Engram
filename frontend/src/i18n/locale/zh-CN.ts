@@ -1255,6 +1255,7 @@ export default {
 		"此链接已过期或已关闭。请向助手请求新的链接。",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"从此链接上传已停止。请向助手询问新的链接。",
+	"Executable files can't be uploaded.": "无法上传可执行文件。",
 	"Upload failed.": "上传失败。",
 	"{count} more files": { other: "{count} 个文件更多" },
 	"Opening your upload link...": "正在打开上传链接...",
@@ -1267,8 +1268,6 @@ export default {
 	"Tap to choose files": "点击选择文件",
 	"Not uploaded": "未上传",
 	"{name}: this file type is not allowed.": "{name}: 这种文件类型不允许。",
-	"{name}: notes can't be uploaded here. Ask the assistant to save it as a note.":
-		"{name}: 笔记无法在此处上传。请让助手将其保存为笔记。",
 	"{name}: over this link's limit.": "{name}: 超过此链接的限制。",
 	"{files} and {bytes} left": "剩余 {files} 个，{bytes} 个",
 	"{done} of {total} files saved": "已保存 {done} 个，共 {total} 个文件",

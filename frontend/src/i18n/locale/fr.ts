@@ -1370,6 +1370,8 @@ export default {
 		"Ce lien a expiré ou a été désactivé. Demande un nouveau lien à l'assistant.",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"Les téléchargements depuis ce lien sont interrompus. Demande à l'assistant un nouveau lien.",
+	"Executable files can't be uploaded.":
+		"Les fichiers exécutables ne peuvent pas être téléchargés.",
 	"Upload failed.": "Téléchargement échoué.",
 	"{count} more files": {
 		one: "{count} fichier de plus",
@@ -1388,8 +1390,6 @@ export default {
 	"Tap to choose files": "Appuie pour choisir les fichiers",
 	"Not uploaded": "Non téléchargé",
 	"{name}: this file type is not allowed.": "{name}: ce type de fichier n'est pas autorisé.",
-	"{name}: notes can't be uploaded here. Ask the assistant to save it as a note.":
-		"{name} : les notes ne peuvent pas être téléchargées ici. Demande à l'assistant de les enregistrer en tant que note.",
 	"{name}: over this link's limit.": "{name}: dépassement de la limite de ce lien.",
 	"{files} and {bytes} left": "{files} et {bytes} restants",
 	"{done} of {total} files saved": "{done} fichiers sur {total} sauvegardés",

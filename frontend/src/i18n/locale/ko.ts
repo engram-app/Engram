@@ -1296,6 +1296,7 @@ export default {
 		"이 링크가 만료되었거나 비활성화되었습니다. 어시스턴트에게 새 링크를 요청하세요.",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"이 링크를 통한 업로드가 중단되었습니다. 어시스턴트에게 새 링크를 요청하세요.",
+	"Executable files can't be uploaded.": "실행 파일은 업로드할 수 없습니다.",
 	"Upload failed.": "업로드에 실패했습니다.",
 	"{count} more files": { other: "{count} 개의 파일 더" },
 	"Opening your upload link...": "업로드 링크를 엽니다...",
@@ -1310,8 +1311,6 @@ export default {
 	"Tap to choose files": "파일을 선택하려면 탭하세요",
 	"Not uploaded": "업로드되지 않음",
 	"{name}: this file type is not allowed.": "{name}: 이 파일 형식은 허용되지 않습니다.",
-	"{name}: notes can't be uploaded here. Ask the assistant to save it as a note.":
-		"{name}: 노트를 여기에 업로드할 수 없습니다. 어시스턴트에게 노트로 저장하도록 요청하세요.",
 	"{name}: over this link's limit.": "{name}: 이 링크의 제한을 초과했습니다.",
 	"{files} and {bytes} left": "{files}개, {bytes}개 남음",
 	"{done} of {total} files saved": "{total}개 중 {done}개 저장됨",

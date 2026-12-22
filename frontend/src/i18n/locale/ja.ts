@@ -1318,6 +1318,7 @@ export default {
 		"このリンクは期限切れ、または無効になっています。アシスタントに新しいものを要求してください。",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"このリンクからのアップロードは停止しました。アシスタントに新しいものを依頼してください。",
+	"Executable files can't be uploaded.": "実行ファイルはアップロードできません。",
 	"Upload failed.": "アップロードに失敗しました。",
 	"{count} more files": { other: "{count} 個のファイルを追加" },
 	"Opening your upload link...": "アップロードリンクを開いています...",
@@ -1331,8 +1332,6 @@ export default {
 	"Tap to choose files": "ファイルを選択",
 	"Not uploaded": "アップロードされていません",
 	"{name}: this file type is not allowed.": "{name}: このファイル形式は許可されていません。",
-	"{name}: notes can't be uploaded here. Ask the assistant to save it as a note.":
-		"{name}: ここにはノートとして保存できません。アシスタントにノートとして保存するように指示してください。",
 	"{name}: over this link's limit.": "{name}: このリンクの制限を超えています。",
 	"{files} and {bytes} left": "{files} と {bytes} 残り",
 	"{done} of {total} files saved": "{total} 個のファイルのうち、{done} 個が保存されました",

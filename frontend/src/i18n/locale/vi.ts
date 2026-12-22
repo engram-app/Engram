@@ -1323,6 +1323,7 @@ export default {
 		"Liên kết này đã hết hạn hoặc bị tắt. Yêu cầu trợ lý tạo một liên kết mới.",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"Việc tải lên từ liên kết này đã dừng. Hãy hỏi trợ lý để lấy một liên kết mới.",
+	"Executable files can't be uploaded.": "Không thể tải lên các tệp thực thi.",
 	"Upload failed.": "Tải lên thất bại.",
 	"{count} more files": { other: "{count} tệp khác" },
 	"Opening your upload link...": "Đang mở liên kết tải lên của bạn...",
@@ -1336,8 +1337,6 @@ export default {
 	"Tap to choose files": "Nhấn để chọn tệp",
 	"Not uploaded": "Chưa tải lên",
 	"{name}: this file type is not allowed.": "{name}: loại tệp này không được phép.",
-	"{name}: notes can't be uploaded here. Ask the assistant to save it as a note.":
-		"{name}: không thể tải ghi chú ở đây. Yêu cầu trợ lý lưu nó dưới dạng ghi chú.",
 	"{name}: over this link's limit.": "{name}: vượt quá giới hạn của liên kết này.",
 	"{files} and {bytes} left": "Còn lại {files} và {bytes}",
 	"{done} of {total} files saved": "Đã lưu {done} trong số {total} tệp",
