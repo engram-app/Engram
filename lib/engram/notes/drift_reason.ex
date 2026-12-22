@@ -73,6 +73,19 @@ defmodule Engram.Notes.DriftReason do
     |> Map.merge(%{state_bytes: byte_size(derived), body_bytes: byte_size(stored)})
   end
 
+  @doc """
+  The properties only `stored` shows, by name: those `of/4` counts as
+  `properties_only_in_body`. None when one side cannot be read whole. A name is
+  note text: never log it.
+  """
+  @spec only_in_body(String.t(), String.t()) :: [String.t()]
+  def only_in_body(derived, stored) do
+    case properties_only_in(lf(stored), lf(derived)) do
+      :error -> []
+      names -> names
+    end
+  end
+
   defp compare(derived, stored, :canvas, _held) do
     state = board(derived)
     body = board(stored)

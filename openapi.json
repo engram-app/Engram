@@ -5090,7 +5090,7 @@
                 }
               }
             },
-            "description": "`rate_limited`: the per-user folder-create budget is spent (one unit per call); retry after `retry-after` seconds"
+            "description": "`rate_limited`: the per-user folder-create budget is spent, or too many creates are in flight (one unit per call); retry after `retry-after` seconds"
           }
         },
         "summary": "Create many folders",
@@ -5934,7 +5934,7 @@
                 }
               }
             },
-            "description": "`rate_limited`: the per-user folder-create budget is spent; retry after `retry-after` seconds"
+            "description": "`rate_limited`: the per-user folder-create budget is spent, or too many creates are in flight; retry after `retry-after` seconds"
           }
         },
         "summary": "Create a folder",
