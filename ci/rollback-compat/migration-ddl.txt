@@ -201,3 +201,8 @@
 20261218150100 ALTER TABLE public.attachment_uploads
 20261218150100 ALTER TABLE public.attachment_uploads
 20261218150100 CREATE INDEX public.attachment_uploads_upload_link_id
+
+# index_note_links_basename_source_expand (Engram#3060): the basename index
+# rebuilt with source_note_id, then the old one dropped.
+20261221120000 CREATE INDEX public.note_links_basename_source_idx
+20261221120000 DROP index public.note_links_basename_idx

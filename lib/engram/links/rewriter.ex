@@ -488,13 +488,13 @@ defmodule Engram.Links.Rewriter do
   basenames, given a list). Keyed on the hmac (indexed), which a rename
   never rewrites, so this set is stable.
 
-  Cost per page: one `= ANY` descent of `note_links_basename_idx` per
-  basename, then a sort of every matching edge past `cursor` for the
-  `DISTINCT ... ORDER BY source_note_id LIMIT`. So a page reads the
-  remaining edges to its basenames, not just `limit` rows.
+  Cost per page: one `= ANY` descent of `note_links_basename_source_idx` per
+  basename, starting at `cursor`, then a sort of those edges for the
+  `DISTINCT ... ORDER BY source_note_id LIMIT`. So a multi-basename page
+  reads the remaining edges to its basenames, not just `limit` rows.
   """
   # ponytail: the sort is O(edges to the moved basenames past the cursor) per
-  # page; #2523 S5 item 5 (source_note_id on the basename index) bounds it.
+  # page; a per-basename merge would bound it if that ever shows up.
   @spec source_note_ids(map(), map(), binary() | [binary()], binary(), pos_integer()) ::
           [binary()]
   def source_note_ids(user, vault, old_basename_hmacs, cursor, limit) do

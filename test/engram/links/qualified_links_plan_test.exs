@@ -4,7 +4,7 @@ defmodule Engram.Links.QualifiedLinksPlanTest do
   # a custom AND a forced generic plan (`QueryPlan.rls_plans/3`,
   # docs/context/rls-leakproof-index-quals.md).
   #
-  # It must descend `note_links_basename_idx` on (user_id, vault_id,
+  # It must descend `note_links_basename_source_idx` on (user_id, vault_id,
   # target_basename_hmac), plain column quals RLS cannot bar, and read only
   # the moved basename's links, never the vault's. The bare-key test and the
   # stale arm are row filters on that basename's rows. `n_distinct = 40` on
@@ -91,7 +91,7 @@ defmodule Engram.Links.QualifiedLinksPlanTest do
     %{user: user, vault: vault, source: source}
   end
 
-  test "reads note_links_basename_idx, the basename's rows only, in both plan modes", %{
+  test "reads note_links_basename_source_idx, the basename's rows only, in both plan modes", %{
     user: user,
     vault: vault
   } do
@@ -108,7 +108,7 @@ defmodule Engram.Links.QualifiedLinksPlanTest do
     %{custom: custom, generic: generic} = QueryPlan.rls_plans(user.id, sql, params)
 
     for {mode, plan} <- [custom: custom, generic: generic] do
-      assert plan =~ "note_links_basename_idx", "#{mode} plan:\n#{plan}"
+      assert plan =~ "note_links_basename_source_idx", "#{mode} plan:\n#{plan}"
       refute plan =~ "Seq Scan", "#{mode} plan:\n#{plan}"
       refute plan =~ "note_links_vault_id_index", "#{mode} plan:\n#{plan}"
       refute plan =~ "note_links_user_id_vault_id_source_note_id_index", "#{mode} plan:\n#{plan}"
@@ -123,7 +123,7 @@ defmodule Engram.Links.QualifiedLinksPlanTest do
   # custom and generic plans. A qual RLS cannot see through (non-leakproof
   # function on a column) would turn the descent into a vault scan, as the
   # notes by-path lookup did on 0.84.0 (`notes-generic-plan-mis-pick.md`).
-  test "a hot basename (628 links) still descends note_links_basename_idx under RLS", %{
+  test "a hot basename (628 links) still descends note_links_basename_source_idx under RLS", %{
     user: user,
     vault: vault,
     source: source
@@ -146,7 +146,7 @@ defmodule Engram.Links.QualifiedLinksPlanTest do
     %{custom: custom, generic: generic} = QueryPlan.rls_plans(user.id, sql, params)
 
     for {mode, plan} <- [custom: custom, generic: generic] do
-      assert plan =~ "note_links_basename_idx", "#{mode} plan:\n#{plan}"
+      assert plan =~ "note_links_basename_source_idx", "#{mode} plan:\n#{plan}"
       refute plan =~ "Seq Scan", "#{mode} plan:\n#{plan}"
       refute plan =~ "notes_user_vault_live", "#{mode} plan:\n#{plan}"
       refute plan =~ "note_links_vault_id_index", "#{mode} plan:\n#{plan}"
@@ -154,6 +154,34 @@ defmodule Engram.Links.QualifiedLinksPlanTest do
       # Measured 20 locally (staging's scattered rows read 368); 40 leaves
       # 2x margin and still sits below a scan of the vault's 3,628 links.
       assert QueryPlan.buffers(plan) <= 40, "#{mode}:\n#{plan}"
+    end
+  end
+
+  # S5 item 5 (#3060): a folder-rename page keysets on `source_note_id`, so
+  # the basename index carries it and the cursor bounds the descent instead of
+  # filtering every edge to the basename.
+  test "a linking-note page descends the basename index from the cursor", %{
+    user: user,
+    vault: vault
+  } do
+    query =
+      from(l in Engram.Links.NoteLink,
+        where:
+          l.user_id == ^user.id and l.vault_id == ^vault.id and
+            l.target_basename_hmac in ^[@basename] and
+            l.source_note_id > ^Ecto.UUID.generate(),
+        distinct: true,
+        select: l.source_note_id,
+        order_by: [asc: l.source_note_id],
+        limit: 100
+      )
+
+    {sql, params} = Repo.to_sql(:all, query)
+    %{custom: custom, generic: generic} = QueryPlan.rls_plans(user.id, sql, params)
+
+    for {mode, plan} <- [custom: custom, generic: generic] do
+      assert plan =~ "note_links_basename_source_idx", "#{mode} plan:\n#{plan}"
+      assert plan =~ ~r/Index Cond: .*source_note_id >/, "#{mode} plan:\n#{plan}"
     end
   end
 end

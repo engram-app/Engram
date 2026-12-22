@@ -229,7 +229,7 @@ defmodule Engram.Links do
   its key is current AND one of `bare_hmacs`. A NULL key (not computed) or a
   stale stamp (the `LinkResolutionKeys` ledger reopened, a Unicode bump) is
   not trusted, so the row counts as qualified and S5 queues its rewrite
-  rather than skip it. One descent of `note_links_basename_idx`, the rest
+  rather than skip it. One descent of `note_links_basename_source_idx`, the rest
   row filters on that basename's links (`QualifiedLinksPlanTest`).
 
   A query for the caller to select, page or wrap in EXISTS, inside its own
