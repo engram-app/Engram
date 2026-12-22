@@ -579,7 +579,7 @@ defmodule Engram.Crypto.UserDekRotationTest do
       note = Engram.Fixtures.insert_note!(user, vault, %{path: "s.md", content: content})
       {:ok, old_dek} = Crypto.get_dek(user)
       old_ck = Crypto.dek_content_hash_key_from_bytes(old_dek)
-      [{0, %{text: text}}] = Enum.to_list(Engram.Indexing.display_chunks(content, "s.md", 1))
+      [{0, %{text: text}}] = Enum.to_list(Engram.Indexing.display_chunks(content, "s.md", 1, 5))
       point_id = Ecto.UUID.generate()
 
       {:ok, _} =

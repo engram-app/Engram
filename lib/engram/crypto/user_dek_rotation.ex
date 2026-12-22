@@ -1355,7 +1355,7 @@ defmodule Engram.Crypto.UserDekRotation do
   # `slice_sum` is keyed by the content-hash subkey (`Indexing.text_sum/2`),
   # so every checksum-only row is re-summed under the new key from the text
   # search would show for it: the note content (already swept, so under the
-  # new DEK) re-chunked as the read path does (`Indexing.display_chunks/3`).
+  # new DEK) re-chunked as the read path does (`Indexing.display_chunks/4`).
   # An envelope row was re-summed with its rewrap above. A floor row's text
   # is "" by construction (never re-derived). Resumable: a row already
   # re-summed recomputes to the same value. A note that does not decrypt
@@ -1410,7 +1410,7 @@ defmodule Engram.Crypto.UserDekRotation do
       Engram.Notes.Note
       |> where([n], n.id in ^note_ids)
       |> NoteBody.select_map(
-        Location.select_fields([:content_ciphertext, :content_nonce]),
+        Location.select_fields([:content_ciphertext, :content_nonce, :chunker_version]),
         %{
           points__:
             dynamic(
@@ -1431,6 +1431,7 @@ defmodule Engram.Crypto.UserDekRotation do
                           id: id,
                           content_ciphertext: content_ct,
                           content_nonce: content_nonce,
+                          chunker_version: chunker,
                           path_ciphertext: path_ct,
                           path_nonce: path_nonce,
                           points__: count
@@ -1444,7 +1445,7 @@ defmodule Engram.Crypto.UserDekRotation do
                Crypto.aad_for_row(:notes, :content, id)
              ),
            {:ok, path} <- display_path(id, path_ct, path_nonce, dek, keyless) do
-        [{id, Indexing.display_chunks(content, path, count)}]
+        [{id, Indexing.display_chunks(content, path, count, chunker)}]
       else
         _ -> []
       end

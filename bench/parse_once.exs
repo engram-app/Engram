@@ -53,7 +53,7 @@ before = fn raw ->
     end
 
   content
-  |> Engram.Native.chunk("", title, Markdown.aliases(fm, title), Markdown.lead(fm), false)
+  |> Engram.Native.chunk("", title, Markdown.aliases(fm, title), Markdown.lead(fm), {false, Markdown.sizes(5)})
   |> Enum.with_index(fn {text, ctx, emb, {hs, n}, s, e, kind}, i ->
     %{position: i, text: text, context_text: ctx, embed_text: emb, headings: hs}
     |> Map.merge(%{heading_path: Enum.join(hs, " > "), section_count: n})

@@ -373,6 +373,28 @@ The gate verdict is cached 30 s per node, so a disk-percent change lands
 within 15 s + 30 s. `Engram.ServiceConfig.list()` shows what is set. Self-host
 leaves all three unset: the defaults (on, 10,000, 75) apply.
 
+## The 2x chunk sizes are a setting (chunker 6)
+
+`chunk_2x` (service flag, default off) makes this build chunker 6: the same
+chunker with every size doubled (`Markdown.sizes/1`, passed to Rust as an
+argument). It is a setting and not an `@chunker_version` bump because prod
+runs with `INDEX_REBUILD=on`: a bump would start a paid pass on deploy.
+
+- **The flag alone embeds nothing.** `rebuild_ledger.chunker_version` names
+  the chunker a budget was sealed for (NULL is 5). While it is not the
+  build's, `Rebuild.mode/0` reads `off` and the target stays the last
+  completed pass.
+- **Order:** `INDEX_REBUILD=dry_run`, then `chunk_2x`, then wait for the dry
+  run to seal (it first drops the old manifest, pins and ledger), then `on`.
+- **An index pass** cuts at the target version and stamps what it cut. **A
+  reader of stored points** (search text, keyword feed, resparse, key
+  rotation) cuts at the note's own `chunker_version`. Give a new caller of
+  `Markdown.parse/3` the right one: the wrong sizes match no stored row.
+- **Rollback:** `chunk_2x` off. v6 notes stay valid (`<`, not `!=`) and keep
+  their text; an edit re-cuts that one note at v5.
+- `rebuild_tokens_per_minute` (default 150,000) is the pass's Voyage pace. The
+  Grafana token-rate alert is set from the default: raise both together.
+
 ## Measuring disk
 
 - **Staging per-point numbers do not predict prod.** Staging (SlowRaid

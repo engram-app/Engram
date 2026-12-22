@@ -1367,7 +1367,8 @@ defmodule Engram.Workers.EmbedNote do
     # ponytail: read at stamp time, so an off->on flip DURING this index
     # stamps the build for a pass that did not use the pinned avgdl; capture
     # the target before indexing if that window ever matters.
-    {chunker, keyword} = Rebuild.pass_stamp(note, Map.get(pass, :reused, 0) > 0)
+    {chunker, keyword} =
+      Rebuild.pass_stamp(note, Map.get(pass, :reused, 0) > 0, Map.get(pass, :chunker))
 
     set =
       [

@@ -63,6 +63,25 @@ defmodule Engram.RebuildTest do
   end
 
   # #2199: a pass that kept points in place must not stamp past them.
+  describe "pass_stamp/3 for chunker 6" do
+    setup do
+      ServiceConfig.put_override(:chunk_2x, true)
+      :ok = Rebuild.set_budget(1_000)
+      ServiceConfig.put_override(:index_rebuild, "on")
+    end
+
+    test "a v5 note with reused points is stamped 6; its points are v5 already" do
+      note = %{chunker_version: 5, keyword_version: 5}
+      assert {6, _} = Rebuild.pass_stamp(note, true, 6)
+    end
+
+    test "a pass that cut at the old sizes keeps that stamp when the target moved" do
+      note = %{chunker_version: 5, keyword_version: 5}
+      assert {5, _} = Rebuild.pass_stamp(note, true, 5)
+      assert {5, _} = Rebuild.pass_stamp(note, false, 5)
+    end
+  end
+
   describe "pass_stamp/2" do
     test "off: a reused pass keeps a behind keyword stamp, stamps the chunker" do
       {chunker, keyword} = Rebuild.target_versions()
@@ -313,6 +332,28 @@ defmodule Engram.RebuildTest do
 
       assert :ok = perform_job(RebuildDryRun, %{})
       refute Enum.any?(planner_jobs(user), &(&1.state == "available"))
+    end
+
+    # The v5 manifest, pins and ledger would make the next dry run skip every
+    # note they name and keep the old budget.
+    test "a dry run for a newer chunker replaces the old pass's plan and budget",
+         %{user: user, vault: vault} do
+      _ = stale_note!(user, vault, "A.md", "# Alpha\n\n" <> String.duplicate("alpha words ", 400))
+      mode!("dry_run")
+      dry_run!()
+      [%{new_points: old_points}] = manifest(user.id)
+      Repo.query!("UPDATE rebuild_ledger SET spent_tokens = 7")
+      assert Rebuild.sealed?()
+
+      ServiceConfig.put_override(:chunk_2x, true)
+      refute Rebuild.sealed?()
+      dry_run!()
+
+      assert Rebuild.sealed?()
+      assert [%{new_points: new_points, est_tokens: tokens}] = manifest(user.id)
+      assert new_points < old_points
+      assert %{spent_tokens: 0, budget_tokens: budget} = Rebuild.ledger()
+      assert budget == div(115 * tokens + 99, 100)
     end
 
     test "a planner re-run skips notes already in the manifest", %{user: user, vault: vault} do

@@ -63,6 +63,7 @@ defmodule Engram.Workers.RebuildDryRun do
   end
 
   defp coordinate(self_id) do
+    :ok = Rebuild.drop_old_pass()
     queued = MapSet.new(planner_user_ids())
     missing = Enum.reject(TenantScan.stream_user_ids(), &MapSet.member?(queued, &1))
 

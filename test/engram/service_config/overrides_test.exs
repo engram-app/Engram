@@ -288,6 +288,18 @@ defmodule Engram.ServiceConfig.OverridesTest do
       end
     end
 
+    test "the 2x re-chunk switch and the rebuild's token pace are range-checked" do
+      assert :ok = ServiceConfig.override(:chunk_2x, true, by: "t")
+      assert :ok = ServiceConfig.override(:rebuild_tokens_per_minute, 300_000, by: "t")
+      assert ServiceConfig.get(:chunk_2x, false) == true
+      assert ServiceConfig.get(:rebuild_tokens_per_minute, 150_000) == 300_000
+
+      for bad <- [0, 999, 10_000_001, "300000"] do
+        assert {:error, {:invalid_value, :rebuild_tokens_per_minute, ^bad}} =
+                 ServiceConfig.override(:rebuild_tokens_per_minute, bad, by: "t")
+      end
+    end
+
     # The keyword sweep's brake and its two tuning knobs move without a deploy.
     test "the keyword sweep knobs are overridable and range-checked" do
       assert :ok = ServiceConfig.override(:keyword_refresh, false, by: "t")

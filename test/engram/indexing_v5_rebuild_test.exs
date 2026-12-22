@@ -386,6 +386,87 @@ defmodule Engram.IndexingV5RebuildTest do
     assert Engram.Rebuild.ledger().spent_tokens == 0
   end
 
+  describe "the 2x pass (chunker 5 to 6)" do
+    # One section that is the same chunk at both sizes, and one long one
+    # (cut apart at v5, fewer and larger chunks at v6).
+    defp mixed do
+      same = String.duplicate("a plain sentence of filler. ", 60)
+      long = Enum.map_join(1..1_500, " ", &"word#{&1}")
+      "## Same\n\n#{same}\n\n## Long\n\n#{long}"
+    end
+
+    defp stamp!(note, chunker) do
+      tenant(%{id: note.user_id}, fn ->
+        Repo.update_all(from(n in Note, where: n.id == ^note.id), set: [chunker_version: chunker])
+      end)
+
+      %{note | chunker_version: reload(note).chunker_version}
+    end
+
+    # Search places each hit's text by its stored row.
+    defp hit_texts(ctx, note) do
+      ids = Enum.map(rows(note), & &1.point_id)
+      {:ok, hits} = Engram.Notes.search_hits_by_qdrant_points(ctx.user, ids)
+      hits |> Map.values() |> Enum.map(& &1.text)
+    end
+
+    setup ctx do
+      note = insert_note(ctx.user, ctx.vault, mixed())
+      {:ok, _, _, true} = Indexing.index_note_with_usage(note, ctx.vault, ctx.user)
+      _ = embedded()
+      clear_vector_cache()
+      note = stamp!(note, 5)
+
+      Repo.query!("DELETE FROM rebuild_ledger")
+      Engram.Cache.clear_local(:rebuild)
+      ServiceConfig.put_override(:chunk_2x, true)
+      Engram.Rebuild.set_budget(1_000_000)
+      ServiceConfig.put_override(:index_rebuild, "on")
+      assert elem(Engram.Rebuild.target_versions(), 0) == 6
+      %{note: note}
+    end
+
+    test "copies an unchanged chunk's vector and embeds only the resized ones", ctx do
+      before = length(rows(ctx.note))
+
+      assert {:ok, count, tokens, true} = rebuild(ctx.note, ctx.vault, ctx.user)
+      sent = embedded()
+
+      assert count < before
+      assert tokens > 0 and sent != []
+      refute Enum.any?(sent, &(&1 =~ "plain sentence of filler")), "the same chunk was paid again"
+      assert MapSet.new(Map.keys(points(ctx.store))) == MapSet.new(rows(ctx.note), & &1.point_id)
+    end
+
+    test "a note the pass has not reached still shows the text of every hit", ctx do
+      texts = hit_texts(ctx, ctx.note)
+
+      assert length(texts) == length(rows(ctx.note))
+      assert Enum.all?(texts, &(is_binary(&1) and &1 != "" and byte_size(&1) <= 2_048))
+    end
+
+    test "a rebuilt note shows the larger chunks once it is stamped 6", ctx do
+      assert {:ok, _, _, true} = rebuild(ctx.note, ctx.vault, ctx.user)
+      note = stamp!(ctx.note, 6)
+
+      texts = hit_texts(ctx, note)
+      assert length(texts) == length(rows(note))
+      assert Enum.any?(texts, &(byte_size(&1) > 2_048))
+    end
+
+    test "the dry run plans at the build's sizes before the pass is on", ctx do
+      ServiceConfig.put_override(:index_rebuild, "dry_run")
+      {:ok, est} = tenant(ctx.user, fn -> Indexing.rebuild_estimate(ctx.note, ctx.user) end)
+      ServiceConfig.put_override(:index_rebuild, "on")
+
+      assert {:ok, _, _, true} = rebuild(ctx.note, ctx.vault, ctx.user)
+      assert est.est_tokens > 0
+
+      assert est.est_tokens ==
+               embedded() |> Enum.map(&UsageMeters.estimate_tokens/1) |> Enum.sum()
+    end
+  end
+
   test "a capped group of all-dense members gets a unit-norm mean and 0 tokens", ctx do
     note = indexed(ctx, 200)
 

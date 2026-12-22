@@ -685,7 +685,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   # is sealed there is nothing left for it to do, so it is not queued again.
   defp maybe_dry_run do
     _ =
-      if Rebuild.mode() == :dry_run and Rebuild.ledger() == nil do
+      if Rebuild.mode() == :dry_run and not Rebuild.sealed?() do
         {:ok, _job} = Oban.insert(RebuildDryRun.new(%{}))
       end
 

@@ -239,24 +239,26 @@ defmodule Engram.Native do
   (aliases in every prefix), byte for byte, for old reuse fingerprints.
   `title` is the caller's, or `{:derive, fallback}`: `note_title(content) ||
   fallback`, read off the chunk call's own heading parse (parse once).
+  `layout` is `{legacy, sizes}`, the sizes in bytes as
+  `Engram.Parsers.Markdown.sizes/1` gives them; bad ones raise.
   """
-  def chunk(content, folder, title, aliases \\ [], lead \\ nil, legacy \\ false)
+  def chunk(content, folder, title, aliases, lead, layout)
 
   @slice_from 262_144
 
   # Over @slice_from, a note chunks one heading segment (64 KB) per dirty
   # call, so it never holds the one dirty CPU scheduler for its whole run
   # (4.5 MB of heading tree held it for 8 s). The chunks are the same.
-  def chunk(content, folder, title, aliases, lead, legacy)
+  def chunk(content, folder, title, aliases, lead, layout)
       when byte_size(content) > @slice_from do
     call(:chunk, content, %{dirty: true, sliced: true}, fn ->
-      {job, peak} = chunk_job_nif(content, folder, title, aliases, lead, legacy)
+      {job, peak} = chunk_job_nif(content, folder, title, aliases, lead, layout)
       chunk_steps(job, [], peak)
     end)
   end
 
-  def chunk(content, folder, title, aliases, lead, legacy),
-    do: sized(:chunk, content, [content, folder, title, aliases, lead, legacy])
+  def chunk(content, folder, title, aliases, lead, layout),
+    do: sized(:chunk, content, [content, folder, title, aliases, lead, layout])
 
   # `cleared`: the body passed its chunk budget and is being chunked again,
   # coalesced; what earlier steps returned is dropped.
