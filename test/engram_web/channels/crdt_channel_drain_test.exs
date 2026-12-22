@@ -69,7 +69,7 @@ defmodule EngramWeb.CrdtChannelDrainTest do
     {:ok, frame} = Yex.Sync.message_encode({:sync, {:sync_step1, sv}})
 
     # The reply, not the pushed frame, proves THIS handshake ran: the room
-    # answers a STEP1 with two frames, so a second handshake would match the
+    # answers a STEP1 with several frames, so a second handshake would match the
     # first one's leftover before the channel has re-opened the room.
     ref = push(socket, "crdt_msg", %{"doc_id" => note.id, "b64" => Base.encode64(frame)})
     assert_reply ref, :ok, _, 3_000
@@ -84,7 +84,8 @@ defmodule EngramWeb.CrdtChannelDrainTest do
       {:ok, {:sync, {kind, update}}} when kind in [:sync_step2, :sync_update] ->
         :ok = Yex.apply_update(client, update)
 
-      {:ok, {:sync, {:sync_step1, _server_sv}}} ->
+      # The server's own STEP1, or an awareness frame: no text in it.
+      {:ok, _} ->
         :ok
     end
 
