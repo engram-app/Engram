@@ -1,0 +1,297 @@
+defmodule Engram.Release.IndexWindowTest do
+  @moduledoc """
+  `Engram.Release.IndexWindow`: the index steps of the owner-login one-off.
+  Runs unboxed (CONCURRENTLY cannot run in a transaction). A REINDEX leaves
+  the same index under the same name, so the shared test DB keeps its shape;
+  each test removes its ledger rows and any invalid copy.
+  """
+  use Engram.DataCase, async: false
+
+  import ExUnit.CaptureLog
+
+  alias Ecto.Adapters.SQL.Sandbox
+  alias Engram.DataMigrations
+  alias Engram.Release
+  alias Engram.Release.IndexWindow
+  alias Engram.Release.NotesRepack
+  alias Engram.Repo
+
+  @step "reindex_c3"
+  @indexes ~w(note_attrs_vault_id_key_id_h_index note_links_pkey
+              note_links_source_note_id_position_index note_attrs_pkey)
+  @fast [tick_ms: 50, cleanup_lock_ms: 300]
+
+  defp unboxed(fun), do: Sandbox.unboxed_run(Repo, fun)
+
+  defp clean! do
+    unboxed(fn ->
+      Repo.query!("DELETE FROM data_migrations WHERE name LIKE 'reindex_c3%'")
+      for n <- invalid(), do: Repo.query!("DROP INDEX CONCURRENTLY IF EXISTS #{n}")
+    end)
+
+    DataMigrations.reset_cache()
+  end
+
+  setup do
+    clean!()
+    on_exit(&clean!/0)
+    :ok
+  end
+
+  defp run(steps, opts \\ []) do
+    opts = Keyword.merge([steps: steps, flag: flags(fn -> true end)] ++ @fast, opts)
+    unboxed(fn -> IndexWindow.run(Repo, opts) end)
+  end
+
+  # The step's switch from `step`, the abort flag from `abort`.
+  defp flags(step, abort \\ fn -> :absent end) do
+    fn
+      :index_window_abort -> abort.()
+      :reindex_c3 -> step.()
+    end
+  end
+
+  # Runs inside `unboxed/1`.
+  defp invalid do
+    Repo.query!(
+      "SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid " <>
+        "WHERE NOT i.indisvalid AND c.relname ~ '_cc(new|old)[0-9]*$' ORDER BY 1"
+    ).rows
+    |> List.flatten()
+  end
+
+  defp filenodes do
+    unboxed(fn ->
+      for i <- @indexes, into: %{} do
+        %{rows: [[node]]} =
+          Repo.query!("SELECT pg_relation_filenode(to_regclass($1))", ["public." <> i])
+
+        {i, node}
+      end
+    end)
+  end
+
+  defp ledger do
+    unboxed(fn ->
+      Repo.query!(
+        "SELECT name FROM data_migrations WHERE name LIKE 'reindex_c3%' " <>
+          "AND completed_at IS NOT NULL ORDER BY 1"
+      ).rows
+      |> List.flatten()
+    end)
+  end
+
+  # `first` for the first `n` reads, then `later`.
+  defp switch_after(n, first, later) do
+    counter = :counters.new(1, [])
+
+    fn ->
+      :counters.add(counter, 1, 1)
+      if :counters.get(counter, 1) <= n, do: first, else: later
+    end
+  end
+
+  defp true_times(n), do: flags(switch_after(n, true, false))
+
+  # Runs `fun` while another session holds a write lock on `table`, which a
+  # CONCURRENTLY build has to wait for.
+  defp while_locked(table, fun) do
+    Release.with_lock_session(Repo.config(), fn conn ->
+      Postgrex.query!(conn, "BEGIN", [])
+      Postgrex.query!(conn, "LOCK TABLE #{table} IN ROW EXCLUSIVE MODE", [])
+      result = fun.(conn)
+      Postgrex.query!(conn, "ROLLBACK", [])
+      result
+    end)
+  end
+
+  # A run cancelled for real: the abort flag goes on once the build's invalid
+  # copy exists, the step's switch staying true. The holder also blocks the
+  # final drop, so the copy survives.
+  defp run_cancelled(conn) do
+    building? = fn ->
+      Postgrex.query!(
+        conn,
+        "SELECT count(*) FROM pg_class WHERE relname ~ '^note_attrs.*_ccnew'",
+        []
+      ).rows != [[0]]
+    end
+
+    run([@step], flag: flags(fn -> true end, building?))
+  end
+
+  test "C3 is exactly the four planned indexes" do
+    assert IndexWindow.c3_indexes() == @indexes
+  end
+
+  test "a selected step rebuilds every C3 index and closes its ledger" do
+    before = filenodes()
+
+    assert run([@step]) == [{@step, :done}]
+
+    now = filenodes()
+    for i <- @indexes, do: assert(now[i] != before[i], "#{i} was not rebuilt")
+    assert unboxed(&invalid/0) == []
+    assert @step in ledger()
+  end
+
+  test "a rerun after done rebuilds nothing" do
+    assert run([@step]) == [{@step, :done}]
+    before = filenodes()
+    assert run([@step]) == [{@step, :skipped}]
+    assert filenodes() == before
+  end
+
+  test "an unselected step never runs, whatever its flag says" do
+    before = filenodes()
+    assert run([]) == []
+    assert filenodes() == before
+    assert ledger() == []
+  end
+
+  test "a selected step whose flag is off, absent or unreadable does not run" do
+    before = filenodes()
+
+    for {value, result} <- [
+          {false, :disabled},
+          {:absent, :disabled},
+          {:unreadable, {:error, :flag_unreadable}}
+        ] do
+      capture_log(fn ->
+        assert run([@step], flag: flags(fn -> value end)) == [{@step, result}]
+      end)
+    end
+
+    assert filenodes() == before
+    assert ledger() == []
+  end
+
+  test "the abort flag wins over a true switch at the start" do
+    before = filenodes()
+
+    capture_log(fn ->
+      assert run([@step], flag: flags(fn -> true end, fn -> true end)) ==
+               [{@step, {:error, :abort_flag}}]
+    end)
+
+    assert filenodes() == before
+  end
+
+  test "an abort flag that is false stops nothing" do
+    assert run([@step], flag: flags(fn -> true end, fn -> false end)) == [{@step, :done}]
+  end
+
+  test "the abort flag going on between indexes stops before the next one" do
+    before = filenodes()
+    abort = switch_after(3, :absent, true)
+
+    capture_log(fn ->
+      assert run([@step], flag: flags(fn -> true end, abort), tick_ms: 60_000) ==
+               [{@step, {:error, :abort_flag}}]
+    end)
+
+    now = filenodes()
+    [a, b, c, d] = @indexes
+    assert now[a] != before[a] and now[b] != before[b]
+    assert now[c] == before[c] and now[d] == before[d]
+  end
+
+  test "an unknown step is refused before anything runs" do
+    before = filenodes()
+
+    capture_log(fn ->
+      assert run([@step, "drop_everything"]) == {:error, {:unknown_steps, ["drop_everything"]}}
+    end)
+
+    assert filenodes() == before
+  end
+
+  test "the flag going false between indexes stops there; the rerun resumes" do
+    before = filenodes()
+
+    # Read 1 starts the step, reads 2 and 3 precede the first two indexes.
+    # A long tick keeps the watcher from spending reads.
+    capture_log(fn ->
+      assert run([@step], flag: true_times(3), tick_ms: 60_000) ==
+               [{@step, {:error, :flag_off}}]
+    end)
+
+    middle = filenodes()
+    [a, b, c, d] = @indexes
+    assert middle[a] != before[a] and middle[b] != before[b]
+    assert middle[c] == before[c] and middle[d] == before[d]
+    refute @step in ledger()
+
+    assert run([@step]) == [{@step, :done}]
+    last = filenodes()
+    assert last[a] == middle[a] and last[b] == middle[b], "a finished index was rebuilt again"
+    assert last[c] != middle[c] and last[d] != middle[d]
+  end
+
+  test "a REINDEX cancelled mid-build leaves an invalid copy, and the retry removes it first" do
+    before = filenodes()
+    [first | _] = @indexes
+
+    log =
+      capture_log(fn ->
+        # The holder also blocks the drop, so the leftover survives this run.
+        result = while_locked("note_attrs", &run_cancelled/1)
+        assert result == [{@step, {:error, :abort_flag}}]
+      end)
+
+    assert log =~ "aborted reason=:abort_flag"
+    assert [leftover] = unboxed(&invalid/0)
+    assert leftover == first <> "_ccnew"
+    assert filenodes() == before, "the original index must stay in place"
+
+    log = capture_log(fn -> assert run([@step]) == [{@step, :done}] end)
+    assert log =~ "dropped invalid #{leftover}"
+    assert unboxed(&invalid/0) == []
+  end
+
+  test "a run with no step selected still removes a dead run's invalid copy" do
+    capture_log(fn ->
+      while_locked("note_attrs", &run_cancelled/1)
+    end)
+
+    assert [_] = unboxed(&invalid/0)
+    capture_log(fn -> assert run([]) == [] end)
+    assert unboxed(&invalid/0) == []
+  end
+
+  test "a leftover that cannot be dropped stops the run before a new build" do
+    capture_log(fn ->
+      while_locked("note_attrs", fn conn ->
+        run_cancelled(conn)
+        assert {:error, {:cleanup, _}} = run([@step])
+      end)
+    end)
+
+    assert [_] = unboxed(&invalid/0)
+  end
+
+  test "it shares the repack's lock, so a repack, a deploy's migrations and it never overlap" do
+    before = filenodes()
+
+    Release.with_lock_session(Repo.config(), fn conn ->
+      Postgrex.query!(conn, "SELECT pg_advisory_lock($1)", [NotesRepack.lock_key()])
+      assert run([@step]) == :busy
+    end)
+
+    assert filenodes() == before
+  end
+
+  test "exit 0 only when every selected step is done, now or before" do
+    assert IndexWindow.exit_code([]) == 0
+    assert IndexWindow.exit_code([{"a", :done}, {"b", :skipped}]) == 0
+    assert IndexWindow.exit_code([{"a", :done}, {"b", :disabled}]) == 1
+    assert IndexWindow.exit_code([{"a", {:error, :flag_off}}]) == 1
+    assert IndexWindow.exit_code(:busy) == 1
+    assert IndexWindow.exit_code({:error, {:unknown_steps, ["x"]}}) == 1
+  end
+
+  test "no index step runs at boot" do
+    boot = Enum.map(Release.boot_steps(), & &1.name)
+    for name <- IndexWindow.step_names(), do: refute(name in boot)
+  end
+end

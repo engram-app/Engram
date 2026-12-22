@@ -26,6 +26,14 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     end
   end
 
+  test "the index window's switch and abort are flags-only flag keys" do
+    for key <- [:reindex_c3, :index_window_abort] do
+      assert key in Overrides.flags_only()
+      assert {:ok, ^key} = Overrides.flag_key(Atom.to_string(key))
+      assert :ok = Overrides.validate(key, true)
+    end
+  end
+
   test "release P retired the name_reads kill switch" do
     refute :name_reads in Overrides.flag_keys()
   end

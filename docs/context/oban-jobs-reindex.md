@@ -86,6 +86,25 @@ oban_jobs index sizes once a day, after the 10:37 UTC Reindexer run (read-only
 as `engram_audit_ro`; the post-check query above). Daily sizes that stay
 roughly flat mean daily is enough; growth between runs means it is not.
 
+## Reviewed one-off for other tables (`index-window`)
+
+For a one-time REINDEX of a table `engram_app` cannot rebuild, no login by
+hand: `entrypoint.sh index-window` runs `Engram.Release.IndexWindow` on the
+owner login in a one-off ECS task (the path `notes-repack` uses,
+`Engram.Release.OwnerOneoff`). `INDEX_WINDOW_STEPS` selects the steps; each
+has its own flags-only switch (default off) and ledger. Today: `reindex_c3`,
+four `note_attrs` and `note_links` indexes (Engram#3040).
+
+- Abort: `index_window_abort: true`. It wins over the step's switch. The run
+  reads both before each step and index and every 10 s, cancels the build and
+  drops the invalid copy. The flag itself needs infra CI first. It is its own
+  key so the prepared abort PR merges cleanly after the trigger PR.
+- A task that died leaves an invalid copy; the next run drops it before it
+  builds, also a run with no steps selected.
+- It holds the repack's lock, so a deploy with pending migrations is refused
+  until it ends.
+- Loki: `|= "index_window"`.
+
 ## If a run fails midway (manual or the daily Reindexer)
 
 A cancelled or timed-out concurrent build leaves an invalid copy named

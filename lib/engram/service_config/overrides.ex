@@ -232,6 +232,12 @@ defmodule Engram.ServiceConfig.Overrides do
     # flags-only, default OFF: `true` lets the run start, `false` or absent
     # aborts a running one.
     notes_repack: :boolean,
+    # The one-off REINDEX of SQL phase 2 batch C3 (`Engram.Release.IndexWindow`),
+    # flags-only, default OFF, same rules as `notes_repack`.
+    reindex_c3: :boolean,
+    # Stops every `IndexWindow` step, whatever its own switch says. A key of
+    # its own so the abort PR never touches the trigger PR's lines.
+    index_window_abort: :boolean,
     # Release N's note path write stop (`Engram.Notes.PathWrites.stop?/0`),
     # flags-only, default on: `false` writes `notes.path_*` again, until
     # release P's drop has run (then ignored).
@@ -326,6 +332,8 @@ defmodule Engram.ServiceConfig.Overrides do
     notes_path_contract: :flags_only,
     chunks_contract: :flags_only,
     notes_repack: :flags_only,
+    reindex_c3: :flags_only,
+    index_window_abort: :flags_only,
     path_write_stop: :flags_only,
     analytics_raw_retention: :flags_only,
     trash_purge: :flags_only,
