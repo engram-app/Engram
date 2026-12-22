@@ -389,13 +389,21 @@ describe("batchText / parseBatch", () => {
 });
 
 describe("pluralSamples / fromSample", () => {
-	it("gives one integer per category, a decimal for a fraction-only one", () => {
+	it("gives one integer per category, two digits where the category has one", () => {
 		expect(pluralSamples("de")).toEqual([
 			{ category: "one", sample: "1" },
-			{ category: "other", sample: "2" },
+			{ category: "other", sample: "22" },
 		]);
-		expect(pluralSamples("ru").find((s) => s.category === "other")?.sample).toBe("1.5");
-		expect(pluralSamples("ja")).toEqual([{ category: "other", sample: "2" }]);
+		expect(pluralSamples("ja")).toEqual([{ category: "other", sample: "22" }]);
+	});
+
+	it("gives a fraction-only category the sample of `few`, never a decimal", () => {
+		// By category: their order differs between ICU versions.
+		const samples = (code: string) =>
+			Object.fromEntries(pluralSamples(code).map((s) => [s.category, s.sample]));
+		expect(samples("ru")).toEqual({ one: "21", few: "22", many: "25", other: "22" });
+		// Czech: `few` is only 2 to 4, and `many` is the fraction-only one.
+		expect(samples("cs")).toEqual({ one: "1", few: "2", many: "2", other: "22" });
 	});
 
 	it("samples `many` with a million where only big numbers use it (pt, fr)", () => {
@@ -410,8 +418,6 @@ describe("pluralSamples / fromSample", () => {
 
 	it("puts {count} back where the one sample number landed", () => {
 		expect(fromSample("5 файлов", "5")).toBe("{count} файлов");
-		expect(fromSample("1,5 файла", "1.5")).toBe("{count} файла");
-		expect(fromSample("1. 5 файла", "1.5")).toBe("{count} файла");
 		expect(fromSample("1.000.000 de arquivos", "1000000")).toBe("{count} de arquivos");
 		expect(fromSample("1 000 000 fichiers", "1000000")).toBe("{count} fichiers");
 		expect(fromSample("файлов", "5")).toBeNull();

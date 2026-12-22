@@ -1,4 +1,4 @@
-// i18n-core df603bbe
+// i18n-core 867b4484
 // The translategemma run loop shared by every repo's `scripts/i18n-translate.ts`.
 // Diff-only: per locale it fills keys the catalog lacks, retries failed keys, heals
 // entries that fail a current check, and redoes everything when the fingerprint
@@ -243,7 +243,14 @@ async function run<T extends string>(opts: RunOptions<T>): Promise<LocaleResult[
 			}
 			return;
 		}
+		const bySample = new Map<string, string>();
 		for (const { category, sample } of pluralSamples(code)) {
+			// A fraction-only category shares another's sample, so it repeats that form.
+			const known = bySample.get(sample);
+			if (known !== undefined) {
+				forms[category] = known;
+				continue;
+			}
 			// The English singular only where `one` means exactly 1. Where it also
 			// renders 21 (ru), "Copied wikilink" would read "one" for 21: translate
 			// the counted form with the sample instead.
@@ -272,6 +279,7 @@ async function run<T extends string>(opts: RunOptions<T>): Promise<LocaleResult[
 				return;
 			}
 			forms[category] = form;
+			bySample.set(sample, form);
 		}
 		// The whole entry must pass the gate, not only each form.
 		if (tr.entryProblems(entry, forms, code).length === 0) {

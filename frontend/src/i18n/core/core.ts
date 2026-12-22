@@ -1,4 +1,4 @@
-// i18n-core 67cc4d4f
+// i18n-core 907195dc
 // The translategemma pipeline shared by the web app, the Obsidian plugin and the
 // marketing site: prompts, the checks an answer must pass, and catalog state.
 // Canonical copy: engram-app/Engram frontend/src/i18n/core/. The other repos
@@ -747,31 +747,42 @@ function parseBatch(response: string, n: number): (string | undefined)[] {
 	return out;
 }
 
-// One number per plural category: translating "5 files" lets the model pick the
-// case form, then fromSample() swaps {count} back in.
+// One number per plural category: translating "25 files" lets the model pick the
+// case form, then fromSample() swaps {count} back in. Two digits where the category
+// has such a number: the model spells small ones out ("2 names" -> "двумя именами"),
+// which leaves no digit to swap.
 function pluralSamples(code: string): { category: Intl.LDMLPluralRule; sample: string }[] {
 	const rules = new Intl.PluralRules(code);
-	return pluralCategories(code).map((category) => {
+	const categories = pluralCategories(code);
+	const wholeNumber = (category: Intl.LDMLPluralRule): number | undefined => {
 		// `one` gets 1 where it means only 1. Where it also covers 21 (ru) it gets 21,
 		// so the model keeps the digit instead of writing "Одна". Anything else
 		// starts at 2, so "1 days" never reaches the model.
-		const candidates = category === "one" && exactOne(code) ? [1] : [];
-		for (let n = 2; n <= 200; n++) {
+		const candidates = category === "one" ? [exactOne(code) ? 1 : 21] : [];
+		for (let n = 22; n <= 200; n++) {
+			candidates.push(n);
+		}
+		for (let n = 2; n < 22; n++) {
 			candidates.push(n);
 		}
 		// `many` in pt/fr/es/it is for a million and up; `one` in pt is 0 and 1.
 		candidates.push(1_000_000, 1, 0);
-		const n = candidates.find((c) => rules.select(c) === category);
-		return { category, sample: n === undefined ? "1.5" : String(n) };
-	});
+		return candidates.find((c) => rules.select(c) === category);
+	};
+	// A category only fractions select (ru, uk, pl `other`; cs `many`) is never shown,
+	// since a count is a whole number, but the entry must have it. It takes the `few`
+	// sample: "these 1.5 files" came back as "files of 1.5 MB".
+	const fallback = wholeNumber("few") ?? 22;
+	return categories.map((category) => ({
+		category,
+		sample: String(wholeNumber(category) ?? fallback),
+	}));
 }
 
 function fromSample(out: string, sample: string): string | null {
 	// The leading group stands in for a lookbehind (not a digit, comma or dot).
-	// "1.5" may come back as "1,5" or "1. 5", and 1000000 as "1.000.000" or "1 000 000".
-	const digits = sample.includes(".")
-		? sample.replace(".", "\\s?[.,]\\s?")
-		: sample.replace(/\B(?=(?:\d{3})+$)/gu, "[.,\\u00a0\\u202f ]?");
+	// 1000000 may come back as "1.000.000" or "1 000 000".
+	const digits = sample.replace(/\B(?=(?:\d{3})+$)/gu, "[.,\\u00a0\\u202f ]?");
 	const pattern = new RegExp(`(^|[^\\d.,])${digits}(?![\\d]|[.,]\\d)`, "gu");
 	const hits = out.match(pattern) ?? [];
 	return hits.length === 1 ? out.replace(pattern, "$1{count}") : null;
