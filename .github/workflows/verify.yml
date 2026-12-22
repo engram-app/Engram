@@ -2522,24 +2522,28 @@ jobs:
         run: |
           cargo fmt --all --check
           ../ci/bin/native-clippy
-          cargo test --workspace --release --locked --all-features
+          # One set of flags for every run: a bench with another package set
+          # (`-p`) selects other dependency features and rebuilds them (50 s).
+          # test/scripts/native_bench_test.sh pins what each filter selects.
+          suite() { cargo test --workspace --release --locked --all-features "$@"; }
+          suite
           # Keyword encode throughput and peak (ns/byte, bytes) in the log,
           # for before/after reads on native perf PRs. Seconds; it asserts no
           # timing, so it only fails on a real encode bug.
-          cargo test -p engram_native --release --locked --all-features keyword_encode_bench -- --ignored --nocapture
+          suite keyword_encode_bench -- --ignored --nocapture
           # Chunking with the title read off its own parse, against
           # note_title then chunk (before/after per note shape).
-          cargo test -p engram_native --release --locked --all-features parse_once_bench -- --ignored --nocapture
+          suite parse_once_bench -- --ignored --nocapture
           # JSON string escape (MCP get_notes replies) throughput.
-          cargo test -p engram_native --release --locked --all-features json_string_bench -- --ignored --nocapture
+          suite json_string_bench -- --ignored --nocapture
           # Reply gzip: time and size per level.
-          cargo test -p engram_native --release --locked --all-features gzip_bench -- --ignored --nocapture
+          suite gzip_bench -- --ignored --nocapture
           # Note text derived from the CRDT state (SQL phase 2 B0 gate): p50/p99
           # per size bucket against today's content_ct read, and native peak.
-          cargo test -p engram_native --release --locked --all-features crdt_text_bench -- --ignored --nocapture
+          suite crdt_text_bench -- --ignored --nocapture
           # Language detection per call (built per call vs shared) and its
           # agreement with the replaced hex lingua NIF, per sample size.
-          cargo test -p engram_native --release --locked --all-features lang_detect_ -- --ignored --nocapture
+          suite lang_detect_ -- --ignored --nocapture
 
   # The wasm32 builds and the arm64 kwsearch binary: release-profile builds
   # with their own toolchains.
@@ -3933,6 +3937,7 @@ jobs:
           bash test/scripts/release_gate_verdict_test.sh
           bash test/scripts/marker_store_test.sh
           bash test/scripts/mix_builder_test.sh
+          bash test/scripts/native_bench_test.sh
           # cron.yml's cargo audit needs a warm index or skips yanked crates.
           bash test/scripts/cargo_audit_index_test.sh
 
