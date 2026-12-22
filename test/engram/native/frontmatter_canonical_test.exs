@@ -13,9 +13,8 @@ defmodule Engram.Native.FrontmatterCanonicalTest do
   # the canonical form chooses instead of following the BEAM (object keys in
   # bytewise order past 32 keys, JSON deeper than 64 levels, map keys with a
   # line break, which Ymlr writes as Elixir's inspect/1, sometimes a
-  # `<<9, ...>>` byte list, and multi-line text that starts indented, which
-  # Ymlr writes as a block no reader gets back, #3140) are excluded from the
-  # diff and pinned in the Rust
+  # `<<9, ...>>` byte list, and the strings of `ymlr_misread?/2`, #3140) are
+  # excluded from the diff and pinned in the Rust
   # tests and the fixture.
 
   @fixture "native/engram_core/fixtures/frontmatter_canonical.json"
@@ -138,27 +137,35 @@ defmodule Engram.Native.FrontmatterCanonicalTest do
   defp nested_multiline_key?(l) when is_list(l), do: Enum.any?(l, &nested_multiline_key?/1)
   defp nested_multiline_key?(_), do: false
 
-  # Multi-line text whose first non-empty line starts with a space, anywhere
-  # in the value (#3140).
-  defp indented_text?(json) do
-    case Jason.decode(json) do
-      {:ok, term} -> nested_indented_text?(term)
-      _ -> nested_indented_text?(json)
-    end
+  # Strings Ymlr writes in a form YAML readers misread (#3140): a key or text
+  # that starts with a colon and a flow character, and multi-line text whose
+  # first non-empty line starts with a space.
+  defp ymlr_misread?(key, json) do
+    term =
+      case Jason.decode(json) do
+        {:ok, term} -> term
+        _ -> json
+      end
+
+    colon_flow?(key) or misread_term?(term)
   end
 
-  defp nested_indented_text?(s) when is_binary(s),
+  defp misread_term?(s) when is_binary(s), do: colon_flow?(s) or indented_text?(s)
+
+  defp misread_term?(m) when is_map(m),
+    do: Enum.any?(m, fn {k, v} -> colon_flow?(k) or misread_term?(v) end)
+
+  defp misread_term?(l) when is_list(l), do: Enum.any?(l, &misread_term?/1)
+  defp misread_term?(_), do: false
+
+  defp colon_flow?(s), do: String.starts_with?(s, [":,", ":[", ":]", ":}"])
+
+  defp indented_text?(s),
     do: String.contains?(s, "\n") and s |> String.trim_leading("\n") |> String.starts_with?(" ")
-
-  defp nested_indented_text?(m) when is_map(m),
-    do: m |> Map.values() |> Enum.any?(&nested_indented_text?/1)
-
-  defp nested_indented_text?(l) when is_list(l), do: Enum.any?(l, &nested_indented_text?/1)
-  defp nested_indented_text?(_), do: false
 
   defp mismatches(pairs) do
     pairs
-    |> Enum.reject(fn {k, v} -> multiline_key?(k, v) or indented_text?(v) end)
+    |> Enum.reject(fn {k, v} -> multiline_key?(k, v) or ymlr_misread?(k, v) end)
     |> Enum.flat_map(fn {k, v} ->
       got = native(k, v)
       want = ymlr(k, v)
@@ -202,6 +209,13 @@ defmodule Engram.Native.FrontmatterCanonicalTest do
       for key <- ["a\nb", "a\tb\n", "\u0001x\ny", "q\"uote\n", "\u2028\nz"] do
         out = Frontmatter.emit([key], %{key => "1"})
         assert {:ok, %{^key => 1}} = YamlElixir.read_from_string(out), inspect(out)
+      end
+    end
+
+    test "text and keys that start with `:,` `:[` `:]` or `:}` read back as themselves (#3140)" do
+      for s <- [":,", ":[x", ":]it's", ":}\"q\""], value <- [s, [s], %{s => s}] do
+        out = Frontmatter.emit([s, "t"], %{s => Jason.encode!(value), "t" => "1"})
+        assert YamlElixir.read_from_string(out) == {:ok, %{s => value, "t" => 1}}, inspect(out)
       end
     end
 

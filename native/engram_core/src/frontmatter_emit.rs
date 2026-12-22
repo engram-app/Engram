@@ -26,8 +26,10 @@
 //! than `MAX_DEPTH` is not JSON (Ymlr has no limit), and a map key holding a
 //! line break is double-quoted with YAML escapes (Ymlr writes Elixir's
 //! `inspect/1` of it, which for a key with control chars is a `<<9, ...>>`
-//! byte list, not YAML). One more fixes a Ymlr bug: a multi-line string whose
-//! first non-empty line starts with a space is double-quoted (#3140), because
+//! byte list, not YAML). Two more fix Ymlr output that YAML readers misread
+//! (#3140). A string or key that starts with `:,`, `:[`, `:]` or `:}` is
+//! quoted, because yamerl cannot read it plain. A multi-line string whose
+//! first non-empty line starts with a space is double-quoted, because
 //! a literal block without an indentation indicator loses that space or does
 //! not parse. Outside those, the output equals Ymlr byte for byte;
 //! `content_hash` is taken over it, so the backend test diffs it against Ymlr
@@ -462,8 +464,8 @@ const EXACT_SINGLE: &[&str] = &[
 
 const START_SINGLE: &[&str] = &[
     " ", "\t", "!", "&", "*", "{", "}", "[", "]", ",", "#", "|", ">", "@", "`", "\"", "- ", ": ",
-    ":{", "%", "? ", "0b", "0o", "0x", ".inf", ".Inf", ".INF", "+.inf", "+.Inf", "+.INF", "-.inf",
-    "-.Inf", "-.INF", ".nan", ".Nan", ".NAN",
+    ":{", ":,", ":[", ":]", ":}", "%", "? ", "0b", "0o", "0x", ".inf", ".Inf", ".INF", "+.inf",
+    "+.Inf", "+.INF", "-.inf", "-.Inf", "-.INF", ".nan", ".Nan", ".NAN",
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -917,6 +919,23 @@ mod tests {
                     ("d", r#"["  one\ntwo",{"k":" one\ntwo"}]"#),
                     ("e", r#""one\n  two\n""#),
                     ("f", r#""\tone\ntwo""#),
+                ]),
+                none(),
+            ),
+            (
+                "text and keys that start with a colon and a flow character are quoted",
+                s(&["a", "b", "c", "d", "e", ":,k", ":[k", ":]k", ":}k", ":ok"]),
+                m(&[
+                    ("a", r#"":,x""#),
+                    ("b", r#"":[x""#),
+                    ("c", r#"":]it's""#),
+                    ("d", r#"[":}x",{":,n":1}]"#),
+                    ("e", r#""x:,y""#),
+                    (":,k", "1"),
+                    (":[k", "1"),
+                    (":]k", "1"),
+                    (":}k", "1"),
+                    (":ok", r#"":ok""#),
                 ]),
                 none(),
             ),

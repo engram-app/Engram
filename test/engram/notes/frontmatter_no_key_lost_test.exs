@@ -158,9 +158,6 @@ defmodule Engram.Notes.FrontmatterNoKeyLostTest do
       |> member_of()
       |> list_of(min_length: 1, max_length: 8)
       |> map(&Enum.join/1)
-      # The emit writes some keys that start with a colon (`:,`) unquoted,
-      # which no parser reads as a key: the block then stays text.
-      |> filter(&(not String.starts_with?(&1, ":")))
 
     check all(
             keys <- uniq_list_of(key, min_length: 1, max_length: 5),

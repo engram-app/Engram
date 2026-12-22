@@ -346,5 +346,33 @@
       "f": "\"\\tone\\ntwo\""
     },
     "block": "a: \"  one\\ntwo\\n\"\nb: \"\\n  one\\ntwo\"\nc: \"  say \\\"hi\\\"\\n\\tback\\\\slash\\n \"\nd:\n  - \"  one\\ntwo\"\n  - k: \" one\\ntwo\"\ne: |\n  one\n    two\nf: |-\n  \tone\n  two\n"
+  },
+  {
+    "name": "text and keys that start with a colon and a flow character are quoted",
+    "order": [
+      "a",
+      "b",
+      "c",
+      "d",
+      "e",
+      ":,k",
+      ":[k",
+      ":]k",
+      ":}k",
+      ":ok"
+    ],
+    "values": {
+      ":,k": "1",
+      ":[k": "1",
+      ":]k": "1",
+      ":ok": "\":ok\"",
+      ":}k": "1",
+      "a": "\":,x\"",
+      "b": "\":[x\"",
+      "c": "\":]it's\"",
+      "d": "[\":}x\",{\":,n\":1}]",
+      "e": "\"x:,y\""
+    },
+    "block": "a: ':,x'\nb: ':[x'\nc: \":]it's\"\nd:\n  - ':}x'\n  - ':,n': 1\ne: x:,y\n':,k': 1\n':[k': 1\n':]k': 1\n':}k': 1\n:ok: :ok\n"
   }
 ]

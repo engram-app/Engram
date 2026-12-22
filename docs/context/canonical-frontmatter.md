@@ -13,6 +13,7 @@ _Last verified: 2026-12-21 (#3036, quoted keys)_
 - A degraded key's raw span is copied verbatim and wins over a value.
 - Everything else is Ymlr 5.1's render: dash lists indented two spaces (what Obsidian's Properties editor writes), quoting only where YAML needs it, Erlang float format, LF between lines, one trailing newline. A CR inside a multi-line value stays in its literal block, as Ymlr wrote it (a YAML reader folds it to LF), so the block is not always CR-free.
 - Where Ymlr followed the BEAM rather than a rule, the canonical form chooses: object keys always in bytewise order (Ymlr used hash order past 32 keys), JSON deeper than 64 levels is written as a plain string, and a map key with a line break is double-quoted YAML (Ymlr wrote `inspect/1` of it).
+- Text or a key that starts with `:,`, `:[`, `:]` or `:}` is quoted (#3140): yamerl cannot read it plain.
 - Multi-line text whose first non-empty line starts with a space is double-quoted (#3140). Ymlr's literal block has no indentation indicator, so readers dropped the spaces or failed on the block. Not `|2`: the `yaml` npm package misreads it when the last line is only spaces.
 
 ## Why byte-identical to Ymlr
