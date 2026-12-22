@@ -12,12 +12,17 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
   import Mox
 
   alias Engram.Crypto
+  alias Engram.DataMigrations
+  alias Engram.DataMigrations.IndexVersions
   alias Engram.Indexing
   alias Engram.KeywordStore
   alias Engram.KeywordStore.Tantivy.Feed
+  alias Engram.Maintenance.Cursor
   alias Engram.Notes
   alias Engram.ServiceConfig
   alias Engram.Vector.Qdrant
+  alias Engram.Workers.EmbedNote
+  alias Engram.Workers.ReconcileEmbeddings
   alias Engram.Workers.RefreshKeywordVectors
 
   setup :set_mox_global
@@ -170,6 +175,23 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
   # A node's boot check: the read of the collection that nothing waits for.
   defp boot, do: Qdrant.ensure_collection(Qdrant.collection_name(), 3)
 
+  defp target, do: elem(Engram.Rebuild.target_versions(), 1)
+
+  defp stamp(note) do
+    sql = "SELECT keyword_version FROM notes WHERE id = $1"
+    [[version]] = Repo.query!(sql, [Ecto.UUID.dump!(note.id)]).rows
+    version
+  end
+
+  defp embed(ctx, note),
+    do: perform_job(EmbedNote, %{"note_id" => note.id, "user_id" => ctx.user.id})
+
+  # The notes one plain reconcile run queues for a keyword refresh.
+  defp swept do
+    assert :ok = perform_job(ReconcileEmbeddings, %{})
+    for job <- all_enqueued(worker: RefreshKeywordVectors), do: job.args["note_id"]
+  end
+
   describe "writers" do
     test "an index pass writes the dense vector only; the feed gets every chunk", ctx do
       note = write(ctx, @content)
@@ -222,13 +244,56 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
       assert length(fed_point_ids(note)) == count
       assert embeds() == 0
 
-      # Stamped, so the sweep does not pick the note again.
-      target = elem(Engram.Rebuild.target_versions(), 1)
+      # Stamped, for the feed only.
+      assert stamp(note) == -target()
+    end
+  end
 
-      assert [[^target]] =
-               Repo.query!("SELECT keyword_version FROM notes WHERE id = $1", [
-                 Ecto.UUID.dump!(note.id)
-               ]).rows
+  describe "a note written during the stop" do
+    # The version pass is closed, as in prod: nothing sweeps by itself.
+    setup do
+      :ok = DataMigrations.mark_done(IndexVersions.name(), IndexVersions.version())
+    end
+
+    test "is left alone while stopped, and refreshed by itself once writes are back", ctx do
+      ServiceConfig.put_override(:keyword_sparse_write, true)
+      before = write(ctx, @content, "before.md")
+      :ok = embed(ctx, before)
+      assert stamp(before) == target()
+
+      ServiceConfig.put_override(:keyword_sparse_write, false)
+      during = write(ctx, @content <> "\n\nDuring the stop.", "during.md")
+      :ok = embed(ctx, during)
+      assert stamp(during) == -target()
+
+      # Even a fleet version check leaves it while stopped: no loop.
+      {:ok, _} = ReconcileEmbeddings.version_check()
+      assert swept() == []
+      assert IndexVersions.run_pass() == :done
+
+      ServiceConfig.put_override(:keyword_sparse_write, true)
+      assert IndexVersions.run_pass() == :more
+      _ = {sent(), embeds()}
+
+      # The plain 3-hour run, with no operator step.
+      assert swept() == [during.id]
+      assert :ok = refresh(ctx, during)
+
+      {[], [_ | _] = rewrites} = sent()
+      assert Enum.all?(rewrites, &(Map.keys(&1["vector"]) == ["keyword"]))
+      assert embeds() == 0
+      assert stamp(during) == target()
+      assert IndexVersions.run_pass() == :done
+      assert Cursor.get("keyword:sparse_gap") == nil
+    end
+
+    test "an edit after the stop does not vouch for the points it kept", ctx do
+      note = write(ctx, @content)
+      :ok = embed(ctx, note)
+
+      ServiceConfig.put_override(:keyword_sparse_write, true)
+      :ok = embed(ctx, write(ctx, @content <> "\n\n## More\n\nRollback steps."))
+      assert stamp(note) == -target()
     end
   end
 

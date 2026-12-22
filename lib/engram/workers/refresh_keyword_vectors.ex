@@ -51,6 +51,8 @@ defmodule Engram.Workers.RefreshKeywordVectors do
   alias Engram.Crypto
   alias Engram.Crypto.RotationGate
   alias Engram.Indexing
+  alias Engram.KeywordStore
+  alias Engram.KeywordStore.SparseGap
   alias Engram.Logger.Metadata
   alias Engram.Notes.IndexState
   alias Engram.Notes.Note
@@ -92,9 +94,11 @@ defmodule Engram.Workers.RefreshKeywordVectors do
          user = Engram.Accounts.get_user!(note.user_id),
          {:ok, note} <- Crypto.maybe_decrypt_note_fields(note, user),
          note = Engram.Notes.Location.with_keyless_path(user, note),
+         sparse? = KeywordStore.sparse_written?(),
          {:ok, _updated, unmatched} <- Indexing.resparse_note(note, user) do
       if unmatched > 0, do: log_unmatched(note, unmatched)
-      stamp_keyword_version(note)
+      # Asked before and after: a flag flipped in between counts as skipped.
+      stamp_keyword_version(note, sparse? and KeywordStore.sparse_written?())
     else
       {:snooze, _} = snooze -> snooze
       {:discard, _} = discard -> discard
@@ -114,7 +118,9 @@ defmodule Engram.Workers.RefreshKeywordVectors do
   # stamp it read, as EmbedNote's (#2216 L1): a DEK rotation's flip or a
   # payload-drift heal NULLs it while our resparse encoded under the retired
   # filter key, and stamping over that NULL would keep those vectors for good.
-  defp stamp_keyword_version(note) do
+  defp stamp_keyword_version(note, sparse?) do
+    version = SparseGap.stamp(elem(Engram.Rebuild.target_versions(), 1), sparse?)
+
     {:ok, _} =
       Repo.with_tenant(note.user_id, fn ->
         IndexState.update_all(
@@ -127,7 +133,7 @@ defmodule Engram.Workers.RefreshKeywordVectors do
                   type(^note.keyword_version, :integer)
                 )
           ),
-          set: [keyword_version: elem(Engram.Rebuild.target_versions(), 1)]
+          set: [keyword_version: version]
         )
       end)
 

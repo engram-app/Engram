@@ -155,9 +155,9 @@ defmodule Engram.KeywordStore do
   writes, and is IGNORED unless `read/0` is `:tantivy`: the store searches
   read is always written. Moving reads back to `:sparse` resumes the writes
   by itself, but notes written in between hold no sparse vector, and those of
-  a user whose DEK was rotated one under the retired key. They are stamped
-  current all the same (the refresh also keeps the feed right), so only a full
-  refresh finds them: BEFORE reads move back (the runbook named in the
+  a user whose DEK was rotated one under the retired key. Their stamp says so
+  (`Engram.KeywordStore.SparseGap`) and they are refreshed once writes are
+  back on: wait for that BEFORE reads move back (the runbook named in the
   moduledoc). Neither flip re-embeds: chunk fingerprints do not cover the
   keyword vector.
   """

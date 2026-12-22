@@ -68,6 +68,7 @@ defmodule Engram.Rebuild do
   alias Engram.Cache
   alias Engram.EmbedModels
   alias Engram.KeywordIndex
+  alias Engram.KeywordStore.SparseGap
   alias Engram.Logger.Metadata
   alias Engram.Notes.IndexState
   alias Engram.Notes.Note
@@ -206,9 +207,12 @@ defmodule Engram.Rebuild do
       target is stamped: a reused point's text already matches the current
       chunker by fingerprint, and staying behind would loop the version
       rebuild.
+
+  `sparse?` false: the pass skipped the sparse store, which the keyword stamp
+  records (`Engram.KeywordStore.SparseGap`).
   """
-  @spec pass_stamp(map(), boolean()) :: {integer() | nil, integer() | nil}
-  def pass_stamp(note, reused?) do
+  @spec pass_stamp(map(), boolean(), boolean()) :: {integer() | nil, integer() | nil}
+  def pass_stamp(note, reused?, sparse? \\ true) do
     {chunker, keyword} = target_versions()
     old_chunker = Map.get(note, :chunker_version)
     old_keyword = Map.get(note, :keyword_version)
@@ -216,7 +220,11 @@ defmodule Engram.Rebuild do
     {if(reused? and mode() == :on and behind?(old_chunker, chunker),
        do: old_chunker,
        else: chunker
-     ), if(reused? and behind?(old_keyword, keyword), do: old_keyword, else: keyword)}
+     ),
+     if(reused? and behind?(old_keyword, keyword),
+       do: old_keyword,
+       else: SparseGap.stamp(keyword, sparse?)
+     )}
   end
 
   @doc """
