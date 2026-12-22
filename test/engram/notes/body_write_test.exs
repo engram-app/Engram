@@ -181,10 +181,12 @@ defmodule Engram.Notes.BodyWriteTest do
     test "a save after its note was trashed", %{user: u, vault: v} do
       write(u, v, "w.md", "trashed text\n")
       :ok = Notes.delete_note(u, v, "w.md")
-      write(u, v, "w.md", "trashed text\n")
+      # New text: the same text within a minute of the delete is refused as a
+      # stale re-push (`:recently_deleted`).
+      write(u, v, "w.md", "written after the delete\n")
 
       {:ok, live} = Notes.get_note(u, v, "w.md")
-      assert live.content == "trashed text\n"
+      assert live.content == "written after the delete\n"
       assert stamped?(u, live.id)
     end
 
