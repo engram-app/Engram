@@ -9,11 +9,12 @@ defmodule Engram.Native.FrontmatterCanonicalTest do
   # The canonical frontmatter block (#3036) is rendered in Rust
   # (native/engram_core/src/frontmatter_emit.rs). content_hash is taken over
   # it, so it must stay byte-identical to the Ymlr render it replaced: Ymlr is
-  # kept as a test-only dependency to be the live oracle here. The two places
+  # kept as a test-only dependency to be the live oracle here. The places
   # the canonical form chooses instead of following the BEAM (object keys in
   # bytewise order past 32 keys, JSON deeper than 64 levels, map keys with a
   # line break, which Ymlr writes as Elixir's inspect/1, sometimes a
-  # `<<9, ...>>` byte list) are excluded from the diff and pinned in the Rust
+  # `<<9, ...>>` byte list, and text Ymlr writes in a form that does
+  # not read back, #3140) are excluded from the diff and pinned in the Rust
   # tests and the fixture.
 
   @fixture "native/engram_core/fixtures/frontmatter_canonical.json"
@@ -109,7 +110,7 @@ defmodule Engram.Native.FrontmatterCanonicalTest do
     json =
       case :rand.uniform(20) do
         1 ->
-          pick(["not json", "{bad", "1.0", "-0", "1e400", " \"x\" ", "\"\\ud800\"", ""])
+          pick(["not json", "{bad", "1.0", "-0", "1e400", " \"x\" ", ""])
 
         2 ->
           pick([~s({"a":1,"a":2}), ~s([1,{"b":2,"b":[3]}]), "1E2", "-0.0", " [ 1 , 2 ] "])
@@ -136,13 +137,30 @@ defmodule Engram.Native.FrontmatterCanonicalTest do
   defp nested_multiline_key?(l) when is_list(l), do: Enum.any?(l, &nested_multiline_key?/1)
   defp nested_multiline_key?(_), do: false
 
+  # Whether YAML gives `json` under `key` back from `block`. The emit may
+  # differ from Ymlr only where Ymlr's own text does not (#3140, #3165).
+  defp reads_back?(block, key, json) do
+    want =
+      case Jason.decode(json) do
+        {:ok, term} -> term
+        _ -> json
+      end
+
+    not js_misreads?(block) and YamlElixir.read_from_string(block) == {:ok, %{key => want}}
+  end
+
+  # What yamerl reads back and the web and plugin do not: a raw control char,
+  # and a number past the largest double (Infinity there).
+  defp js_misreads?(block),
+    do: block =~ ~r/[\x00-\x08\x0B-\x1F\x7F]|(^|[ ])[-+]?\d+(\.\d+)?[eE]\+?\d{3,}(:|$)/m
+
   defp mismatches(pairs) do
     pairs
     |> Enum.reject(fn {k, v} -> multiline_key?(k, v) end)
     |> Enum.flat_map(fn {k, v} ->
       got = native(k, v)
       want = ymlr(k, v)
-      if got == want, do: [], else: [{k, v, got, want}]
+      if got == want or not reads_back?(want, k, v), do: [], else: [{k, v, got, want}]
     end)
   end
 
@@ -182,6 +200,31 @@ defmodule Engram.Native.FrontmatterCanonicalTest do
       for key <- ["a\nb", "a\tb\n", "\u0001x\ny", "q\"uote\n", "\u2028\nz"] do
         out = Frontmatter.emit([key], %{key => "1"})
         assert {:ok, %{^key => 1}} = YamlElixir.read_from_string(out), inspect(out)
+      end
+    end
+
+    # Jason refuses it, which used to put the raw JSON in the note. U+FFFD is
+    # what a JS client writes for it too, so no two writers disagree.
+    test "half an emoji, which a JS string can hold, becomes U+FFFD" do
+      assert Frontmatter.emit(["k"], %{"k" => ~S("a\ud83d b")}) == "k: a\uFFFD b\n"
+      assert Frontmatter.emit(["k"], %{"k" => ~S(["\ude00"])}) == "k:\n  - \uFFFD\n"
+    end
+
+    test "text and keys that start with `:,` `:[` `:]` or `:}` read back as themselves (#3140)" do
+      for s <- [":,", ":[x", ":]it's", ":}\"q\""], value <- [s, [s], %{s => s}] do
+        out = Frontmatter.emit([s, "t"], %{s => Jason.encode!(value), "t" => "1"})
+        assert YamlElixir.read_from_string(out) == {:ok, %{s => value, "t" => 1}}, inspect(out)
+      end
+    end
+
+    test "multi-line text that starts indented reads back as itself (#3140)" do
+      for text <- ["  a\nb\n", "\n  a\nb", "   \nx", " \n ", "  a\n \n\n", " \"q\"\n\\\t\r\n"],
+          value <- [text, [text], %{"n" => text}, [%{"n" => [text, "z"]}]] do
+        out = Frontmatter.emit(["k", "t"], %{"k" => Jason.encode!(value), "t" => "1"})
+        assert YamlElixir.read_from_string(out) == {:ok, %{"k" => value, "t" => 1}}, inspect(out)
+        assert {:ok, ["k", "t"], values, raws} = Frontmatter.parse_for_ingest(out)
+        assert Jason.decode!(values["k"]) == value
+        assert raws == %{}
       end
     end
   end
