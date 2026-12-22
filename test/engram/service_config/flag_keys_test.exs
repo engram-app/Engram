@@ -19,7 +19,7 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
   test "release L's, P's and R5's boot-step kill switches are flags-only flag keys" do
     for key <-
           ~w(notes_shape_relax notes_name_unique_build notes_manifest_name_build notes_path_contract
-             chunks_contract)a do
+             chunks_contract index_contract)a do
       assert key in Overrides.flags_only(), "#{key} not flags-only"
       assert {:ok, ^key} = Overrides.flag_key(Atom.to_string(key))
       assert :ok = Overrides.validate(key, false)
@@ -27,7 +27,7 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
   end
 
   test "the index window's switch and abort are flags-only flag keys" do
-    for key <- [:reindex_c3, :index_window_abort] do
+    for key <- [:reindex_c3, :index_key_swap, :index_window_abort, :index_window_check] do
       assert key in Overrides.flags_only()
       assert {:ok, ^key} = Overrides.flag_key(Atom.to_string(key))
       assert :ok = Overrides.validate(key, true)
