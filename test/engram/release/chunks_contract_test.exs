@@ -47,7 +47,8 @@ defmodule Engram.Release.ChunksContractTest do
       owners = Agent.get(agent, & &1)
       Agent.stop(agent)
       delete_owners!(Enum.map(owners, &Ecto.UUID.dump!/1))
-      unboxed(fn -> Enum.each(restore, &Repo.query!/1) end)
+      # `delete_owners!` is done, so the table goes back to dropped (prod).
+      unboxed(fn -> Engram.ProdShape.recontract!(Repo, ChunksContract) end)
       clear_ledgers!()
       for [n, v] <- found, do: unboxed(fn -> :ok = DataMigrations.mark_done(n, v) end)
     end)

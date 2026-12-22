@@ -43,6 +43,8 @@ defmodule Engram.Release.NotesPathContractTest do
   end
 
   setup %{restore: restore} do
+    # This suite starts from release O's shape, with the columns back.
+    unboxed(fn -> Enum.each(restore, &Repo.query!/1) end)
     guard? = index(NotesPathExpand.unique_index()) == :valid
 
     unboxed(fn ->
@@ -70,7 +72,7 @@ defmodule Engram.Release.NotesPathContractTest do
       owners = Agent.get(agent, & &1)
       Agent.stop(agent)
       delete_owners!(Enum.map(owners, &Ecto.UUID.dump!/1))
-      unboxed(fn -> Enum.each(restore, &Repo.query!/1) end)
+      unboxed(fn -> Engram.ProdShape.recontract!(Repo, NotesPathContract) end)
 
       unless guard?,
         do:
