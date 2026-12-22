@@ -54,6 +54,9 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   (not enough to drop `content_ct`). Each of those gates logs its first notes
   as `body drift audit mismatch`, HMAC'd.
 
+  The `leftover_*` counts (`Engram.Notes.LeftoverProperties`) are a finding, not
+  part of the pass.
+
   Counts and HMAC'd ids only. The raw cursor stays in the state row.
   """
   use Oban.Worker,
@@ -66,7 +69,7 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   alias Engram.DataMigration
   alias Engram.Logger.Metadata
   alias Engram.Maintenance.Cursor
-  alias Engram.Notes.BodyDriftAudit
+  alias Engram.Notes.{BodyDriftAudit, LeftoverProperties}
   alias Engram.ServiceConfig
   alias Engram.ServiceConfig.Flags
 
@@ -97,7 +100,8 @@ defmodule Engram.Workers.BodyDriftAuditRun do
          frontmatter_lost_repeated_key frontmatter_lost_number_text
          frontmatter_lost_other_text null_state_with_content errors
          completed started_at_unix)a ++
-        BodyDriftAudit.at_risk_counts() ++ Map.keys(@trashed)
+        BodyDriftAudit.at_risk_counts() ++
+        Map.keys(@trashed) ++ LeftoverProperties.measurements()
 
   @impl Oban.Worker
   def timeout(_job), do: :timer.minutes(5)
@@ -226,8 +230,11 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   end
 
   defp emit(%{"snapshot" => snapshot} = row, completed) do
+    leftovers = Map.new(LeftoverProperties.counts(snapshot["leftovers"]))
+
     counts =
       Map.new(measurements(), fn
+        key when is_map_key(leftovers, key) -> {key, leftovers[key]}
         :completed -> {:completed, completed}
         :started_at_unix -> {:started_at_unix, row["started_at"]}
         key when is_map_key(@trashed, key) -> {key, count(snapshot["trashed"], @trashed[key])}

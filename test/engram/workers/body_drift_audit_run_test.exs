@@ -334,7 +334,7 @@ defmodule Engram.Workers.BodyDriftAuditRunTest do
     capture_log(fn -> assert :ok = Run.run() end)
     row = Cursor.get(@cursor)
 
-    for lacks <- ["frontmatter_lost_comment", "trashed", "met_total"],
+    for lacks <- ["frontmatter_lost_comment", "trashed", "met_total", "leftovers"],
         {state, line} <- [{"done", "re-armed"}, {"running", "result=older_build"}] do
       old = Map.update!(row, "snapshot", &Map.delete(&1, lacks))
       :ok = Cursor.put(@cursor, %{old | "state" => state})

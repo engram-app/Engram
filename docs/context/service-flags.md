@@ -131,6 +131,18 @@ flip PR.
   build's row (`re-armed`, or `stopped` with `result=older_build`) and starts
   the audit again with no new flip. During a rolling deploy that can repeat
   until the last old node is gone. Read-only, but judge only the last `done`.
+- `leftover_*` (log line and gauges `..._body_audit_leftover_*`): property
+  values stored that neither the CRDT text nor the stored body shows (#3139; one
+  the body still shows is in `properties_unshown`, never in both), live notes only, as
+  notes, properties, users and vaults, each for `reserved_name` (a name the old
+  code skipped), `other`, `raw_text` and `any`. A finding, no gate. It does not
+  prove a loss: a delete or rename racing an edit leaves one too, and so does the
+  web's Remove button on a property kept as raw text. It can also be too low:
+  later saves, rebuilds and compaction erase leftovers, so 0 where
+  `crdt_compaction` is on (staging) proves nothing. `leftover_unreadable`: notes
+  with edits that could not all be read; they are in no other count, nor are the
+  notes in `errors`. A `done` line without `leftover_*` never counted them, and
+  the zeros of `result=older_build` or of a run not completed are not a result.
 - Not compared, so not proven by a pass: `scanned` minus `compared` is
   `tail` (edits not yet checkpointed; only their last checkpoint is
   compared) + `tail_only` (no state and no stored body) + `not_projectable` + `empty` +

@@ -73,6 +73,21 @@ defmodule Engram.Notes.DriftReason do
     |> Map.merge(%{state_bytes: byte_size(derived), body_bytes: byte_size(stored)})
   end
 
+  @doc """
+  The names `of/4` counts as `properties_unshown`, for a count that must leave
+  them out (`Engram.Notes.LeftoverProperties`). Names are note text: never log
+  them.
+  """
+  @spec unshown(String.t(), String.t(), [String.t()]) :: [String.t()]
+  def unshown(derived, stored, held) do
+    case properties_only_in(lf(stored), lf(derived)) do
+      :error -> []
+      names -> held(names, held)
+    end
+  end
+
+  defp held(names, held), do: Enum.filter(names, &(&1 in held))
+
   defp compare(derived, stored, :canvas, _held) do
     state = board(derived)
     body = board(stored)
@@ -136,7 +151,7 @@ defmodule Engram.Notes.DriftReason do
       only_in_body: only_in_body,
       only_in_state: only_in_state,
       properties_only_in_body: length(missing),
-      properties_unshown: Enum.count(missing, &(&1 in held)),
+      properties_unshown: length(held(missing, held)),
       properties_unreadable: unreadable?,
       at_risk: not (holds_lines?(state, body) and holds_properties?(state, body))
     }
