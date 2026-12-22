@@ -5990,9 +5990,8 @@ jobs:
   #                        would delay every staging and prod publish.
   # mirror-image-to-ecr joins the two digests into one index.
   #
-  # The buildx layer cache is the GitHub cache (type=gha). Only main writes
-  # it, so PRs read main's warm cache without each adding its own ~1 GB entry
-  # to the repo's 10 GB cache budget.
+  # The buildx layer cache is the GHCR tag `buildcache-arm64`. Only main writes
+  # it; PRs read it.
   image-arm64:
     needs: fingerprint
     if: |
@@ -6026,7 +6025,6 @@ jobs:
         uses: ./.github/actions/arm64-image
         with:
           push: "true"
-          cache-to: type=gha,scope=image-arm64,mode=max
           github-token: ${{ secrets.GITHUB_TOKEN }}
 
   # ---------------------------------------------------------------------------

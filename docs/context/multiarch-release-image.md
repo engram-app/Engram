@@ -19,7 +19,7 @@ architecture pull the same tag.
   repo would pay per minute), build the arm64 image and run
   `ci/bin/image-nif-smoke`, which loads every NIF (`Engram.Native`, mjml,
   y_ex, bcrypt) inside the image. The publish job also pushes the arm64
-  manifest by digest. Layer cache: GitHub cache (`type=gha`), written by main
+  manifest by digest. Layer cache: the GHCR tag `buildcache-arm64`, written by main
   only.
 - `mirror-image-to-ecr` joins the two digests into one index under `<sha7>`
   (written once, never moved), moves `<version>` + `latest` forward only,
