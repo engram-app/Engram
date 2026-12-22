@@ -11,7 +11,7 @@ defmodule Engram.Crypto.UserDekRotationNamesTest do
 
   alias Engram.Attachments
   alias Engram.Crypto
-  alias Engram.Crypto.{Envelope, NameKeys, UserDekRotation}
+  alias Engram.Crypto.{Envelope, UserDekRotation}
   alias Engram.Folders.Folder
   alias Engram.Notes
   alias Engram.Notes.Name

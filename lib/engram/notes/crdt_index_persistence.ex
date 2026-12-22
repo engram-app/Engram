@@ -309,7 +309,20 @@ defmodule Engram.Notes.CrdtIndexPersistence do
         :skipped
 
       _ ->
-        do_append_tail(user, vault_id, update, after_id)
+        gated_append_tail(user, vault_id, update, after_id)
+    end
+  end
+
+  # A rotation can start after the check above. `do_append_tail/4` rescues
+  # everything, so its refusal arrives as a value too.
+  defp gated_append_tail(user, vault_id, update, after_id) do
+    case RotationGate.run(fn -> do_append_tail(user, vault_id, update, after_id) end) do
+      {:error, %Engram.Crypto.RotationInProgressError{}} ->
+        emit_tail(:skipped_rotation)
+        :skipped
+
+      result ->
+        result
     end
   end
 
@@ -551,7 +564,14 @@ defmodule Engram.Notes.CrdtIndexPersistence do
     #
     # `check/1`: `user` comes from the `:user` cache, which learns of a lock
     # taken on another node only when its eviction lands.
-    case RotationGate.check(user.id) do
+    #
+    # And gated: a rotation can start between the check and the write.
+    with :ok <- not_rotating(user.id),
+         {:error, :rotation_in_progress} = refused <-
+           RotationGate.run(fn -> write_snapshot(user, vault_id, encoded, ids, project?) end) do
+      refused
+    end
+    |> case do
       {:error, :rotation_in_progress} ->
         emit_checkpoint(:skipped_rotation)
 
@@ -562,9 +582,14 @@ defmodule Engram.Notes.CrdtIndexPersistence do
 
         :ok
 
-      _ ->
-        write_snapshot(user, vault_id, encoded, ids, project?)
+      result ->
+        result
     end
+  end
+
+  # As before, only a rotation skips: a missing user fails in the write.
+  defp not_rotating(user_id) do
+    with {:error, :user_not_found} <- RotationGate.check(user_id), do: :ok
   end
 
   defp emit_checkpoint(phase) do

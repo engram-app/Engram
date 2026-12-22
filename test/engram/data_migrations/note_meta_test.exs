@@ -355,4 +355,14 @@ defmodule Engram.DataMigrations.NoteMetaTest do
       assert decrypted(note, ctx.user).title == elem(derived(@content), 0)
     end
   end
+
+  test "a rotation that starts after the check refuses the heal", ctx do
+    note = stale_note(ctx)
+    locked? = Engram.RotationRace.lock_after_check(ctx.user)
+
+    assert NoteMeta.run_pass(batch: 50) != :done
+    assert locked?.()
+    assert decrypted(note, ctx.user).title == "old title"
+    assert links(note) == []
+  end
 end

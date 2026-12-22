@@ -859,7 +859,7 @@ defmodule Engram.Crypto.UserDekRotationTest do
 
       {:ok, new_dek} = Crypto.get_dek(reloaded_user)
       new_filter_key = Crypto.dek_filter_key_from_bytes(new_dek)
-      expected_path_hmac = Crypto.hmac_field(new_filter_key, "gone.md")
+      expected_path_hmac = Crypto.hmac_field(new_filter_key, "alpha.md")
 
       assert reloaded_note.path_hmac == expected_path_hmac
     end
@@ -1923,7 +1923,7 @@ defmodule Engram.Crypto.UserDekRotationTest do
       user: user,
       vault: vault
     } do
-      {:ok, note} =
+      {:ok, _note} =
         Engram.Notes.upsert_note(
           user,
           vault,

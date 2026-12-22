@@ -134,6 +134,14 @@ defmodule Engram.DataMigrations.NoteMeta do
     do: Repo.with_tenant!(user_id, fn -> Repo.all(select(stale(ids), [n], {n.id, n.user_id})) end)
 
   defp heal_user(user, note_ids) do
+    case RotationGate.run(fn -> heal_gated(user, note_ids) end) do
+      # What was healed before the refusal stays; the pass comes again.
+      {:error, :rotation_in_progress} -> {0, true}
+      result -> result
+    end
+  end
+
+  defp heal_gated(user, note_ids) do
     with %User{} = user <- user,
          :ok <- RotationGate.check_user(user) do
       Enum.reduce(note_ids, {0, false}, fn id, {fixed, left} ->

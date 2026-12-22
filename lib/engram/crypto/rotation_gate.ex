@@ -106,6 +106,19 @@ defmodule Engram.Crypto.RotationGate do
     end
   end
 
+  @doc """
+  `gated/1` for a unit of work that waits the rotation out: a refused write
+  answers `{:error, :rotation_in_progress}`. A job wraps its whole run in it:
+  one check at the start says nothing about a rotation that starts later. What
+  committed before the refusal stays, so the run must be safe to repeat.
+  """
+  @spec run((-> result)) :: result | {:error, :rotation_in_progress} when result: term()
+  def run(fun) do
+    gated(fun)
+  rescue
+    Engram.Crypto.RotationInProgressError -> {:error, :rotation_in_progress}
+  end
+
   @doc "Ends the gate of a unit of work, and forgets the keys it loaded."
   @spec close() :: :ok
   def close do
@@ -117,6 +130,9 @@ defmodule Engram.Crypto.RotationGate do
   @doc false
   # `dek_write_gate`'s row, right after the transaction took the lock.
   @spec entered!(Ecto.UUID.t(), [term()]) :: :ok
+  # No such user: nothing to rotate, and the write fails or misses on its own.
+  def entered!(_user_id, [_open, _locked, nil]), do: :ok
+
   def entered!(user_id, [open, locked, generation]) do
     # Not open: a rotation is taking the lock.
     if locked || !open, do: refuse!()

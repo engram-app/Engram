@@ -65,6 +65,17 @@ defmodule EngramWeb.CrdtChannelFolderOpTest do
       assert id_of(user, vault, "B/A") == a
     end
 
+    test "a folder op that meets a key rotation is told to wait", ctx do
+      %{user: user, vault: vault, a: a, b: b} = ctx
+      socket = join!(user, vault)
+      :ok = Engram.RotationRace.lock!(user)
+
+      ref = push(socket, "folder_op", move(a, b, "A"))
+      # Any other reason is final for the plugin, and the move would be lost.
+      assert_reply ref, :error, %{reason: "rate_limited", retry_after_ms: _}
+      assert id_of(user, vault, "A") == a
+    end
+
     test "the join replies advertise folder_ops", %{user: user, vault: vault} do
       {:ok, reply, _} = subscribe_and_join(user_socket(user), "user:#{user.id}", %{})
       assert reply.features.folder_ops == true

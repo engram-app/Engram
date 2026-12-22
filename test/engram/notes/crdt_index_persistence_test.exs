@@ -920,6 +920,36 @@ defmodule Engram.Notes.CrdtIndexPersistenceTest do
       assert persisted_entries(ctx) == rows + 1
     end
 
+    test "a rotation that starts after the check refuses the append", ctx do
+      {state, doc} = bind_fresh(ctx)
+      Process.delete(:index_replay_echoes)
+      update = claim_update("race.md")
+      :ok = Yex.apply_update(doc, update)
+
+      locked? = Engram.RotationRace.lock_after_check(ctx.user)
+      _state = CrdtIndexPersistence.update_v1(state, update, "i", doc)
+
+      assert locked?.()
+      assert tail_count(ctx.user, ctx.vault.id) == 0
+    end
+
+    test "a rotation that starts after the check refuses the snapshot", ctx do
+      {state, doc} = bind_fresh(ctx)
+      Process.delete(:index_replay_echoes)
+      update = claim_update("race.md")
+      :ok = Yex.apply_update(doc, update)
+      state = CrdtIndexPersistence.update_v1(state, update, "i", doc)
+      assert tail_count(ctx.user, ctx.vault.id) == 1
+
+      locked? = Engram.RotationRace.lock_after_check(ctx.user)
+      CrdtIndexPersistence.unbind(state, "i", doc)
+
+      assert locked?.()
+      refute tenant_get(ctx.user, ctx.vault.id)
+      # The change is still in the tail, which the rotation re-seals.
+      assert tail_count(ctx.user, ctx.vault.id) == 1
+    end
+
     # Delta review M3. A row that decrypts but is not a Yjs update can never
     # apply, so keeping it buys nothing, and (with the "nothing after a skip"
     # rule) it blocked pruning of every row behind it forever. It is dropped at

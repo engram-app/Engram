@@ -84,9 +84,13 @@ defmodule Engram.Workers.ExtractNoteLinks do
         # deleted user cascades their notes, so the fetch above discards first.
         user = Accounts.get_user!(note.user_id)
 
-        case RotationGate.check_user(user) do
+        with :ok <- RotationGate.check_user(user),
+             {:error, :rotation_in_progress} <-
+               RotationGate.run(fn -> extract(note, tail, user, vault) end) do
+          {:snooze, 60}
+        else
           {:error, :rotation_in_progress} -> {:snooze, 60}
-          :ok -> extract(note, tail, user, vault)
+          result -> result
         end
     end
   end

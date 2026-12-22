@@ -9,6 +9,9 @@ ExUnit.after_suite(fn _ ->
   end)
 end)
 
+# No job, channel or request may write a sealed column past a key rotation.
+Engram.SealedWriteProbe.attach()
+
 # Own the per-process service-config override table on the long-lived suite
 # runner so a finishing async test can't destroy a concurrent test's overrides.
 # See Engram.ServiceConfig.

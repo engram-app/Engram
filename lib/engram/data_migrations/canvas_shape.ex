@@ -121,6 +121,14 @@ defmodule Engram.DataMigrations.CanvasShape do
   end
 
   defp heal_user(user, notes) do
+    case RotationGate.run(fn -> heal_gated(user, notes) end) do
+      # What was healed before the refusal stays; the pass comes again.
+      {:error, :rotation_in_progress} -> {0, true}
+      result -> result
+    end
+  end
+
+  defp heal_gated(user, notes) do
     with %User{} = user <- user,
          :ok <- RotationGate.check_user(user) do
       canvases = MapSet.new(CanvasHeal.canvases(user, Enum.map(notes, &elem(&1, 0))))

@@ -645,4 +645,18 @@ defmodule Engram.Notes.IdentityTest do
                "unclaimed new note is benign and claiming here only adds orphan risk"
     end
   end
+
+  test "a rotation that starts after the check refuses the claim", ctx do
+    n = note(ctx, "race.md")
+    seed_index(ctx, [{"race.md", entry_for(n.id)}])
+
+    locked? = Engram.RotationRace.lock_after_check(ctx.user)
+
+    assert {:error, :rotation_in_progress} =
+             Notes.rename_note(ctx.user, ctx.vault, "race.md", "race-moved.md")
+
+    assert locked?.()
+    assert path_of(ctx, n.id) == "race.md"
+    assert index_entries(ctx)["race.md"]["note_id"] == n.id
+  end
 end

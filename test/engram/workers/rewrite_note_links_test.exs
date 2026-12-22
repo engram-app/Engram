@@ -1005,4 +1005,14 @@ defmodule Engram.Workers.RewriteNoteLinksTest do
     assert :ok = perform_job(RewriteNoteLinks, job.args)
     assert authoritative!(user, source.id) =~ "[[Rt-new]]"
   end
+
+  test "a rotation that starts after the check refuses the rewrite", %{user: user, vault: vault} do
+    {_id, renamed} = seed_rename!(user, vault)
+    source = seed_source!(user, vault, "S.md", "see [[Old]]")
+
+    locked? = Engram.RotationRace.lock_after_check(user)
+    assert {:snooze, 60} = perform_job(RewriteNoteLinks, args_for(user, vault, renamed))
+    assert locked?.()
+    assert authoritative!(user, source.id) == "see [[Old]]"
+  end
 end

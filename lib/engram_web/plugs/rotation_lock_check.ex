@@ -53,7 +53,8 @@ defmodule EngramWeb.Plugs.RotationLockCheck do
           conn.path_info == ["api", "mcp"] ->
             case RotationGate.check(user_id) do
               {:error, :rotation_in_progress} -> halt_rotating(conn)
-              _ -> conn
+              # And gated: a rotation can start after this check.
+              _ -> gate_request(conn)
             end
 
           # REST: the write's own tenant transaction reads the lock in its

@@ -281,10 +281,10 @@ defmodule Engram.Notes.Identity do
             result
         end
 
-      # apply_targets/4 gated microseconds ago; only the room-failure
-      # fallbacks above re-gate, since time has passed there.
+      # apply_targets/4 checked just now, but only the gate holds a rotation
+      # off until the write commits.
       :undefined ->
-        do_via_snapshot(user, vault_id, targets, op)
+        gated_snapshot(user, vault_id, targets, op)
     end
   end
 
@@ -352,13 +352,25 @@ defmodule Engram.Notes.Identity do
   defp via_snapshot(user, vault_id, targets, op) do
     case rotation_gate(user) do
       :ok ->
-        do_via_snapshot(user, vault_id, targets, op)
+        gated_snapshot(user, vault_id, targets, op)
 
       {:error, :rotation_in_progress} = err ->
-        emit(op, :snapshot, :rotation, targets)
-        log(user, vault_id, op, "refused — dek rotation in progress")
-        err
+        refused(user, vault_id, targets, op, err)
     end
+  end
+
+  # A rotation can start between the check and the write.
+  defp gated_snapshot(user, vault_id, targets, op) do
+    case RotationGate.run(fn -> do_via_snapshot(user, vault_id, targets, op) end) do
+      {:error, :rotation_in_progress} = err -> refused(user, vault_id, targets, op, err)
+      result -> result
+    end
+  end
+
+  defp refused(user, vault_id, targets, op, err) do
+    emit(op, :snapshot, :rotation, targets)
+    log(user, vault_id, op, "refused — dek rotation in progress")
+    err
   end
 
   # Reads the lock fresh: a socket's user struct is from connect time and

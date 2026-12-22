@@ -2511,4 +2511,25 @@ defmodule Engram.Workers.EmbedNoteTest do
       assert MapSet.disjoint?(MapSet.new(before), MapSet.new(after_ids))
     end
   end
+
+  test "a rotation that starts after the check refuses the embed", ctx do
+    %{note: note, user: user, bypass: bypass} = ctx
+    parent = self()
+
+    stub(Engram.MockEmbedder, :embed_texts, fn texts ->
+      send(parent, :paid)
+      {:ok, Enum.map(texts, fn _ -> List.duplicate(0.1, 3) end)}
+    end)
+
+    stub_qdrant_optional(bypass)
+    locked? = Engram.RotationRace.lock_after_check(user)
+
+    assert {:snooze, 60} = perform_job(EmbedNote, %{note_id: note.id})
+    assert locked?.()
+    refute_received :paid
+
+    row = Engram.Fixtures.raw_note!(note.id)
+    assert row.embed_hash == nil
+    assert row.embed_started_at == nil
+  end
 end
