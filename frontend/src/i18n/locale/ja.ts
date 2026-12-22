@@ -1310,6 +1310,8 @@ export default {
 	"Over the limit for this account.": "このアカウントの制限を超えています。",
 	"This link expired. Ask the assistant for a new one.":
 		"このリンクは期限切れです。アシスタントに新しいものを依頼してください。",
+	"Markdown and canvas files are notes, not attachments.":
+		"Markdownファイルとキャンバスファイルは、添付ファイルではなくノートです。",
 	"Upload failed.": "アップロードに失敗しました。",
 	"{name}: this file type is not allowed.": "{name}: このファイル形式は許可されていません。",
 	"{name}: over this link's limit.": "{name}: このリンクの制限を超えています。",
@@ -1390,8 +1392,6 @@ export default {
 	"Executable files don't sync.": "実行ファイルは同期されません。",
 	"Upload failed. Try again.": "アップロードに失敗しました。再試行してください。",
 	"{name}: {reason}": "{name}: {reason}",
-	"Markdown and canvas files are notes, not attachments.":
-		"Markdownファイルとキャンバスファイルは、添付ファイルではなくノートです。",
 	"Files too large": "ファイルが大きすぎます",
 	"Not enough storage": "ストレージ容量が不足しています",
 	"There isn't enough room left on your {plan} plan for this file.":

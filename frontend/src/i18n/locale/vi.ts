@@ -1315,6 +1315,8 @@ export default {
 	"Over the limit for this account.": "Vượt quá giới hạn cho tài khoản này.",
 	"This link expired. Ask the assistant for a new one.":
 		"Liên kết này đã hết hạn. Hãy hỏi trợ lý để lấy một liên kết mới.",
+	"Markdown and canvas files are notes, not attachments.":
+		"Các tệp Markdown và canvas là ghi chú, không phải tệp đính kèm.",
 	"Upload failed.": "Tải lên thất bại.",
 	"{name}: this file type is not allowed.": "{name}: loại tệp này không được phép.",
 	"{name}: over this link's limit.": "{name}: vượt quá giới hạn của liên kết này.",
@@ -1396,8 +1398,6 @@ export default {
 	"Executable files don't sync.": "Các tệp thực thi không được đồng bộ hóa.",
 	"Upload failed. Try again.": "Tải lên thất bại. Thử lại.",
 	"{name}: {reason}": "{name}: {reason}",
-	"Markdown and canvas files are notes, not attachments.":
-		"Các tệp Markdown và canvas là ghi chú, không phải tệp đính kèm.",
 	"Files too large": "Tệp quá lớn",
 	"Not enough storage": "Không đủ dung lượng",
 	"There isn't enough room left on your {plan} plan for this file.":

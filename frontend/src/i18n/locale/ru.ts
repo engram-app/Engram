@@ -1417,6 +1417,8 @@ export default {
 	"Over the limit for this account.": "Превышен лимит для этой учётной записи.",
 	"This link expired. Ask the assistant for a new one.":
 		"Эта ссылка истекла. Попросите у ассистента новую.",
+	"Markdown and canvas files are notes, not attachments.":
+		"Файлы Markdown и canvas — это заметки, а не вложения.",
 	"Upload failed.": "Загрузка не удалась.",
 	"{name}: this file type is not allowed.": "{name}: этот тип файла не разрешен.",
 	"{name}: over this link's limit.": "{name}: превышен лимит для этой ссылки.",
@@ -1507,8 +1509,6 @@ export default {
 	"Executable files don't sync.": "Исполняемые файлы не синхронизируются.",
 	"Upload failed. Try again.": "Ошибка при отправке. Попробуйте еще раз.",
 	"{name}: {reason}": "{name}: {reason}",
-	"Markdown and canvas files are notes, not attachments.":
-		"Файлы Markdown и canvas — это заметки, а не вложения.",
 	"Files too large": "Файлы слишком большие",
 	"Not enough storage": "Недостаточно места",
 	"There isn't enough room left on your {plan} plan for this file.":
