@@ -152,6 +152,15 @@ defmodule Engram.ServiceConfig.OverridesTest do
       assert ServiceConfig.list() == []
     end
 
+    # Read by `Engram.Workers.InactivityCleanup`; unregistered, prod refused it.
+    test "the inactivity sweep's delete cap can be set by an operator" do
+      capture_log(fn ->
+        assert :ok = ServiceConfig.override(:inactivity_delete_cap_per_run, 0, by: "test")
+      end)
+
+      assert ServiceConfig.get(:inactivity_delete_cap_per_run, 1000) == 0
+    end
+
     test "a value of the wrong type is rejected" do
       assert {:error, {:invalid_value, :tenant_idf, "yes"}} =
                ServiceConfig.override(:tenant_idf, "yes", by: "test")
