@@ -1,6 +1,8 @@
 import type { Catalog } from "../translate";
 
 export default {
+	"“{name}” may have changed after you deleted it, so it was kept. Delete it again if you still want to.":
+		"“{name}” a peut-être changé après que tu l'aies supprimé, donc il a été conservé. Supprime-le à nouveau si tu le souhaites.",
 	"“{name}” was changed after you deleted it, so it was kept.":
 		"“{name}” a été modifié après que tu l'aies supprimé, il a donc été conservé.",
 	"“{name}” was moved, renamed or deleted elsewhere, so your change was not made.":

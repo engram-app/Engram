@@ -466,15 +466,25 @@ export async function newNoteFrame(noteId: string): Promise<{ b64: string; gen: 
 }
 
 /** What this browser has seen of a note's text, or null if it never held it. An
- *  open note answers at once; another is read from disk. */
-export function localStateVector(noteId: string): string | null | Promise<string | null> {
+ *  open note answers at once; another is read from disk, or with `openOnly` not
+ *  at all (undefined). */
+export function localStateVector(
+	noteId: string,
+	openOnly = false,
+): string | null | undefined | Promise<string | null> {
 	const live = session?.manager.liveDoc(noteId);
 	if (live) {
 		return toB64(Y.encodeStateVector(live));
 	}
-	return knownCrdtDbs().includes(CRDT_IDB_PREFIX + noteId)
-		? readLocalDoc(noteId, (_s, doc) => toB64(Y.encodeStateVector(doc)))
-		: null;
+	if (openOnly) {
+		return undefined;
+	}
+	if (!knownCrdtDbs().includes(CRDT_IDB_PREFIX + noteId)) {
+		return null;
+	}
+	return session
+		? session.manager.readStored(noteId, (doc) => toB64(Y.encodeStateVector(doc)))
+		: Promise.reject(new Error("no CRDT session"));
 }
 
 export function closeDoc(noteId: string): void {

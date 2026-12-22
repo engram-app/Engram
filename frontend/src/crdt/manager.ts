@@ -130,17 +130,24 @@ export class CrdtManager {
 		return this.docs.get(this.docId(noteId))?.doc;
 	}
 
+	/** Read what this browser stored of a note, without opening the note: loading
+	 *  a doc into an entry sends its bytes to the server. */
+	async readStored<T>(noteId: string, read: (doc: Y.Doc) => T): Promise<T> {
+		const stored = new Y.Doc();
+		const persistence = new IndexeddbPersistence(CRDT_IDB_PREFIX + this.docId(noteId), stored);
+		await persistence.whenSynced;
+		const result = read(stored);
+		await persistence.destroy();
+		stored.destroy();
+		return result;
+	}
+
 	/** Bring what other tabs stored for an open note into its doc. */
 	async pullStored(noteId: string): Promise<void> {
 		if (!this.hasDoc(noteId)) {
 			return;
 		}
-		const stored = new Y.Doc();
-		const persistence = new IndexeddbPersistence(CRDT_IDB_PREFIX + this.docId(noteId), stored);
-		await persistence.whenSynced;
-		const update = Y.encodeStateAsUpdate(stored);
-		await persistence.destroy();
-		stored.destroy();
+		const update = await this.readStored(noteId, Y.encodeStateAsUpdate);
 		if (this.hasDoc(noteId)) {
 			await this.applyRemoteUpdate(noteId, update);
 		}

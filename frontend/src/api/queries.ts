@@ -20,7 +20,7 @@ import { encodePathSegments } from "@/lib/path";
 import { randomUuid } from "@/lib/random-uuid";
 import type { PaddleClientConfig } from "../billing/paddle-checkout";
 import { heldOps } from "../crdt/held-ops";
-import { STALE_OP } from "../crdt/op-dispatch";
+import { STALE_OP, UNSURE_OP } from "../crdt/op-dispatch";
 import { OP_SAVED } from "../crdt/op-queue-controller";
 import { isUnsentNote } from "../crdt/op-queue-persist";
 import { uuid7 } from "../crdt/uuid7";
@@ -141,7 +141,7 @@ function joinRefused(err: unknown, t: Translate): boolean {
 // delete or rename of a note not created yet), the op is saved for the next
 // connection, or an op that waited found the note changed, which
 // `api/channel` already told the user.
-const NOT_FAILED = new Set(["superseded", OP_SAVED, STALE_OP]);
+const NOT_FAILED = new Set(["superseded", OP_SAVED, STALE_OP, UNSURE_OP]);
 
 function settledElsewhere(err: unknown): boolean {
 	return err instanceof CrdtOpError && NOT_FAILED.has(err.reason);

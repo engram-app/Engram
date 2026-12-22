@@ -27,6 +27,7 @@
 import { CrdtOpError } from "../api/crdt-ops";
 import { opPath } from "./held-ops";
 import type { CrdtOp, SendResult } from "./op-queue";
+import { EMPTY_SV, liveRowOf, stateIfUnchanged } from "./seen-version";
 
 /** Replies to a note's text that sending the same bytes again cannot change. */
 const TEXT_REFUSALS: ReadonlySet<string> = new Set([
@@ -51,10 +52,12 @@ async function judgeLate(
 		// The server can tell best: it refuses if it holds an edit not in `baseSv`.
 		// That is what the user had when deleting, not what has synced in since.
 		const baseSv = op.baseSv === undefined ? await hooks.stateVector?.(op.docId) : op.baseSv;
-		if (baseSv) {
-			return { do: "send", baseSv };
+		if (!baseSv && op.seen !== undefined && row.updated_at !== op.seen) {
+			return { do: "stale" };
 		}
-		return { do: row.updated_at === op.seen ? "send" : "stale" };
+		// No text here to go by: the server refuses unless the note is empty, and
+		// `deleteLate` compares it with what the user saw.
+		return { do: "send", baseSv: baseSv ?? EMPTY_SV };
 	}
 	if (!row) {
 		// Saved by a version that marked neither new notes nor old paths.
@@ -88,6 +91,8 @@ export interface CrdtOpChannel {
 	crdtCreate(docId: string, path: string): Promise<string>;
 	/** `baseSv`: refuse (`stale_base`) if the note holds edits outside it. */
 	crdtDelete(docId: string, baseSv?: string): Promise<{ doc_id: string }>;
+	/** The note's live document as the server has it (a base64 update). */
+	liveState?(docId: string): Promise<string>;
 	/** Send what this browser has of the note's text; resolves once the server
 	 *  has stored it. */
 	sendText?(docId: string): Promise<void>;
@@ -102,6 +107,10 @@ export interface ServerRow {
 /** The op waited and the server's state is no longer the one the user acted on,
  *  so nothing was sent. */
 export const STALE_OP = "stale_base";
+
+/** As `STALE_OP`, for a delete where the server's text could not be proven to be
+ *  what the user saw. */
+export const UNSURE_OP = "stale_unsure";
 
 export interface CrdtSendHooks {
 	/** The current channel, or null when no socket is up (→ hold + retry). */
@@ -152,8 +161,8 @@ export function makeCrdtOpSend(hooks: CrdtSendHooks): (op: CrdtOp) => Promise<Se
 		once(op, () => hooks.onRefused?.(op, reason));
 		return "refused";
 	};
-	const stale = (op: CrdtOp): SendResult => {
-		hooks.onTerminal(op, STALE_OP);
+	const stale = (op: CrdtOp, reason = STALE_OP): SendResult => {
+		hooks.onTerminal(op, reason);
 		return "ok"; // remove from the queue; the server's state stays
 	};
 
@@ -165,6 +174,36 @@ export function makeCrdtOpSend(hooks: CrdtSendHooks): (op: CrdtOp) => Promise<Se
 			return "error"; // no socket yet — hold and retry on the next tick
 		}
 		return op.scope !== undefined && ch.scope !== op.scope ? "held" : ch;
+	};
+
+	/** A delete that waited. `baseSv` is what this browser had of the text, and that
+	 *  can be older than the list the user looked at. So a refusal is no answer yet:
+	 *  if the row is the one the user saw and the live text is still that row's, the
+	 *  delete goes out once more, now based on that live state. */
+	const deleteLate = async (op: CrdtOp, ch: CrdtOpChannel, baseSv: string): Promise<SendResult> => {
+		try {
+			await ch.crdtDelete(op.docId, baseSv);
+		} catch (err) {
+			if (!(err instanceof CrdtOpError && err.reason === STALE_OP)) {
+				throw err;
+			}
+			const row = liveRowOf(err.reply);
+			if (row && op.seen !== undefined && row.updated_at !== op.seen) {
+				return stale(op);
+			}
+			const state = row && op.seen !== undefined ? await ch.liveState?.(op.docId) : undefined;
+			const seenSv = row && state !== undefined ? await stateIfUnchanged(row, state) : null;
+			if (seenSv === null) {
+				return stale(op, UNSURE_OP);
+			}
+			const now = connection(op);
+			if (typeof now === "string") {
+				return now;
+			}
+			await now.crdtDelete(op.docId, seenSv);
+		}
+		hooks.onDeleted?.(op.docId);
+		return "ok";
 	};
 
 	const dispatch = async (op: CrdtOp): Promise<SendResult> => {
@@ -198,7 +237,10 @@ export function makeCrdtOpSend(hooks: CrdtSendHooks): (op: CrdtOp) => Promise<Se
 			return "ok";
 		}
 		if (op.kind === "delete") {
-			await (baseSv ? ch.crdtDelete(op.docId, baseSv) : ch.crdtDelete(op.docId));
+			if (baseSv) {
+				return await deleteLate(op, ch, baseSv);
+			}
+			await ch.crdtDelete(op.docId);
 			hooks.onDeleted?.(op.docId);
 			return "ok";
 		}
@@ -227,7 +269,7 @@ export function makeCrdtOpSend(hooks: CrdtSendHooks): (op: CrdtOp) => Promise<Se
 				return "limit";
 			}
 			if (op.kind === "delete" && (reason === STALE_OP || reason === "bad_base")) {
-				return stale(op);
+				return stale(op, reason === STALE_OP ? STALE_OP : UNSURE_OP);
 			}
 			if (op.kind === "text" && reason === "note_not_found") {
 				return stale(op); // deleted since it was made

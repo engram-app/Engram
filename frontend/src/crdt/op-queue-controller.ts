@@ -21,6 +21,7 @@ import {
 	makeCrdtOpSend,
 	type ServerRow,
 	STALE_OP,
+	UNSURE_OP,
 } from "./op-dispatch";
 import {
 	type CrdtOp,
@@ -60,7 +61,7 @@ export interface CrdtOpQueueControllerDeps {
 	 *  differs from the minted localId). */
 	remapId: (localId: string, serverId: string) => void;
 	/** An op dropped without delivery — surface it (log + reconcile cache). */
-	onDropSurfaced: (op: CrdtOp, reason: DropReason | "terminal" | "stale") => void;
+	onDropSurfaced: (op: CrdtOp, reason: DropReason | "terminal" | "stale" | "unsure") => void;
 	/** A dropped op that no caller waits for (restored after a reload). */
 	onUnclaimedDrop?: (op: CrdtOp) => void;
 	/** `user:vault`. Every op is stamped with it and sent nowhere else. */
@@ -77,8 +78,12 @@ export interface CrdtOpQueueControllerDeps {
 	/** The server will not take a new note or its text. It stays queued. */
 	onRefused?: (op: CrdtOp, reason: string) => void;
 	serverRow?: (docId: string) => Promise<ServerRow | null>;
-	/** Not a promise if the note is open, so later edits cannot get in. */
-	stateVector?: (docId: string) => string | null | Promise<string | null>;
+	/** Not a promise if the note is open, so later edits cannot get in. With
+	 *  `openOnly`, undefined for a note that is not. */
+	stateVector?: (
+		docId: string,
+		openOnly?: boolean,
+	) => string | null | undefined | Promise<string | null>;
 	/** A pass over the queue ended. */
 	onFlushed?: () => void;
 	/** A transient plan-limit block — surface once (upgrade toast). */
@@ -120,7 +125,7 @@ export class CrdtOpQueueController {
 		const hooks: CrdtSendHooks = {
 			channel: deps.channel,
 			serverRow: deps.serverRow,
-			stateVector: deps.stateVector,
+			stateVector: async (docId) => (await deps.stateVector?.(docId)) ?? null,
 			onNameTaken: (op) => this.retryAtNextPath(op),
 			onRefused: deps.onRefused,
 			onCreated: (localId, serverId) => {
@@ -136,8 +141,10 @@ export class CrdtOpQueueController {
 					return; // a newer op took over, and its caller is the one waiting
 				}
 				const claimed = this.settleReject(op.docId, new CrdtOpError(reason, opEvent(op)));
-				deps.onDropSurfaced(op, reason === STALE_OP ? "stale" : "terminal");
-				if (!claimed && reason !== STALE_OP) {
+				const kept = { [STALE_OP]: "stale", [UNSURE_OP]: "unsure" } as const;
+				const why = reason === STALE_OP || reason === UNSURE_OP ? kept[reason] : "terminal";
+				deps.onDropSurfaced(op, why);
+				if (!claimed && why === "terminal") {
 					deps.onUnclaimedDrop?.(op);
 				}
 				this.queueText(op);
@@ -295,9 +302,10 @@ export class CrdtOpQueueController {
 	}
 
 	/** The state vector for a delete being made now. A note that is not open is
-	 *  read from disk, and the op gets it a moment later. */
+	 *  read from disk, and the op gets it a moment later. While connected that is
+	 *  left out: the op needs it only if it ends up waiting, and reads it then. */
 	private whatUserHas(docId: string): Pick<CrdtOp, "baseSv"> {
-		const sv = this.stateVector?.(docId);
+		const sv = this.stateVector?.(docId, this.queue.isJoined());
 		if (!(sv instanceof Promise)) {
 			return { baseSv: sv };
 		}

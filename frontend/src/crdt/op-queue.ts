@@ -22,6 +22,7 @@
  */
 
 import { opPath } from "./held-ops";
+import { EMPTY_SV } from "./seen-version";
 
 /** No limit may drop `op`. A new note and its text exist only in this browser; a
  *  dropped delete brings the note back. Late ones are safe: they are checked
@@ -39,6 +40,11 @@ function supersede(prev: CrdtOp, next: CrdtOp): CrdtOp | null {
 		}
 		return prev.kind === "text" ? next : null;
 	}
+	if (next.kind === "delete" && prev.genesis && next.baseSv === null) {
+		// The server may have made the note without us hearing of it. It is empty:
+		// this browser never had text for it.
+		return { ...next, baseSv: EMPTY_SV };
+	}
 	if (next.kind === "delete" || prev.kind === "delete") {
 		return next;
 	}
@@ -53,7 +59,14 @@ function supersede(prev: CrdtOp, next: CrdtOp): CrdtOp | null {
 		...next,
 		genesis: next.genesis || prev.genesis,
 		owesText: next.owesText || prev.owesText,
-		from: [...(prev.from ?? []), ...(path === null ? [] : [path])],
+		from: [
+			...new Set([
+				...(prev.from ?? []),
+				...(path === null ? [] : [path]),
+				// An earlier version's op names no `from`; then this is where it was.
+				...(next.from ?? []),
+			]),
+		],
 	};
 }
 
@@ -307,6 +320,11 @@ export class CrdtOpQueue {
 	/** Write the pending ops again: one was changed in place. */
 	touch(): void {
 		this.schedulePersist();
+	}
+
+	/** Ops go out now, rather than wait for a connection. */
+	isJoined(): boolean {
+		return this.joined;
 	}
 
 	/** A pass is running, so `onFlushed` is still to come. */

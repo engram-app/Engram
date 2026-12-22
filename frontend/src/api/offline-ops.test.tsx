@@ -9,11 +9,16 @@ import { IndexeddbPersistence } from "y-indexeddb";
 import * as syncProtocol from "y-protocols/sync";
 import { applyUpdate, Doc, encodeStateAsUpdate } from "yjs";
 import { englishT } from "@/i18n/translate";
+import { applyParsedFrontmatter } from "../crdt/frontmatter-doc";
+import { rememberCrdtDb } from "../crdt/idb-registry";
 import { type CrdtOp, CrdtOpQueue } from "../crdt/op-queue";
 import { CrdtOpQueueController } from "../crdt/op-queue-controller";
 import { createIndexedDbPersister } from "../crdt/op-queue-persist";
 import { closeDoc, openDoc } from "../crdt/session";
+import { uuid7 } from "../crdt/uuid7";
 import { fromB64, toB64 } from "../lib/base64";
+import { setSegmentCoreBytes } from "../lib/engram-core";
+import { wasmBytes } from "../lib/engram-core-wasm.test-support";
 import { setActiveVaultId } from "./active-vault";
 import { connectChannel, disconnectChannel } from "./channel";
 import { ApiError } from "./client";
@@ -39,6 +44,8 @@ interface Row {
 	path: string;
 	updated_at: string;
 	doc: Doc;
+	/** The text in the note's row. Typing gets here seconds later than into `doc`. */
+	content: string;
 }
 type Reply = (status: "ok" | "error" | "timeout", resp?: unknown) => void;
 
@@ -57,6 +64,8 @@ const h = vi.hoisted(() => ({
 	treeReads: 0,
 	deletes: [] as string[],
 	source: Promise.resolve(),
+	/** Runs while the server answers a read of the live document. */
+	onDocState: vi.fn(),
 }));
 const server = h.server as Map<string, Row>;
 
@@ -77,11 +86,18 @@ function serve(
 		reply("ok", { doc_id: p.doc_id });
 	} else if (event === "crdt_delete") {
 		if (row && p.base_sv && decodesToEdits(encodeStateAsUpdate(row.doc, fromB64(p.base_sv)))) {
-			reply("error", { reason: "stale_base" });
+			const { path, updated_at, content } = row;
+			reply("error", { reason: "stale_base", change: { path, updated_at, content } });
 			return;
 		}
 		server.delete(p.doc_id);
 		reply("ok", { doc_id: p.doc_id });
+	} else if (event === "crdt_doc_state") {
+		h.onDocState();
+		reply(
+			row ? "ok" : "error",
+			row ? { b64: toB64(encodeStateAsUpdate(row.doc)), gen: 0 } : { reason: "note_not_found" },
+		);
 	} else if (event === "crdt_msg" && p.b64) {
 		if (!row) {
 			reply("error", { reason: "note_not_found" });
@@ -188,8 +204,14 @@ const tree = (): VaultTree => ({
 		created_at: "2027-01-01T00:00:00Z",
 	})),
 });
-function put(id: string, path: string, updated_at = "2027-01-01T00:00:00Z", doc = new Doc()) {
-	server.set(id, { id, path, updated_at, doc });
+function put(
+	id: string,
+	path: string,
+	updated_at = "2027-01-01T00:00:00Z",
+	doc = new Doc(),
+	content = doc.getText("content").toString(),
+) {
+	server.set(id, { id, path, updated_at, doc, content });
 }
 /** The first number of an update counts the clients with edits in it. */
 const decodesToEdits = (update: Uint8Array) =>
@@ -273,6 +295,7 @@ beforeEach(() => {
 	h.refuse.clear();
 	h.deletes.length = 0;
 	h.toast.mockClear();
+	h.onDocState.mockReset();
 });
 afterEach(() => {
 	disconnectChannel();
@@ -973,18 +996,6 @@ describe("another tab", () => {
 	});
 
 	it("of the previous version neither reads nor wipes what this one saved", async () => {
-		const store = async (run: (s: IDBObjectStore) => IDBRequest) => {
-			const db = await new Promise<IDBDatabase>((resolve) => {
-				const req = indexedDB.open("engram-crdt-queue", 1);
-				req.onsuccess = () => resolve(req.result);
-			});
-			const req = run(db.transaction("ops", "readwrite").objectStore("ops"));
-			await new Promise((resolve) => {
-				req.onsuccess = resolve;
-			});
-			db.close();
-			return req.result as unknown;
-		};
 		const page = await openPage();
 		await createAndType(page);
 		expect(await store((s) => s.get(`u:${vaultId}`))).toBeUndefined();
@@ -1001,3 +1012,211 @@ describe("another tab", () => {
 		expect(await store((s) => s.get(`u:${vaultId}`))).toBeUndefined();
 	});
 });
+
+const body = (words: string) => {
+	const doc = new Doc();
+	doc.getText("content").insert(0, words);
+	return doc;
+};
+/** What this browser stored of a note when it was last open here. */
+async function storeHere(id: string, doc: Doc) {
+	rememberCrdtDb(`engram-crdt/${id}`);
+	const copy = new Doc();
+	applyUpdate(copy, encodeStateAsUpdate(doc));
+	const stored = new IndexeddbPersistence(`engram-crdt/${id}`, copy);
+	await stored.whenSynced;
+	await settle();
+	await stored.destroy();
+}
+const store = async (run: (s: IDBObjectStore) => IDBRequest) => {
+	const db = await new Promise<IDBDatabase>((resolve) => {
+		const req = indexedDB.open("engram-crdt-queue", 1);
+		req.onupgradeneeded = () => req.result.createObjectStore("ops");
+		req.onsuccess = () => resolve(req.result);
+	});
+	const req = run(db.transaction("ops", "readwrite").objectStore("ops"));
+	await new Promise((resolve) => {
+		req.onsuccess = resolve;
+	});
+	db.close();
+	return req.result as unknown;
+};
+
+describe("a delete before the connection is up, of a note nobody changed since the list", () => {
+	const id = () => `old-${runs}`;
+	/** Loads the page, deletes the note, then connects. */
+	async function deleteAtPageLoad(path = "old.md", before = async () => {}) {
+		const page = await openPage();
+		await before();
+		act(() => page.result.current.del.mutate({ id: id(), path }));
+		await settle();
+		await page.connect();
+	}
+
+	it("goes through when this browser holds an older copy", async () => {
+		const doc = body("First.");
+		await storeHere(id(), doc);
+		doc.getText("content").insert(6, " Edited in Obsidian.");
+		put(id(), "old.md", undefined, doc);
+		await deleteAtPageLoad();
+		expect(server.size).toBe(0);
+		expect(h.toast).not.toHaveBeenCalled();
+	});
+
+	it("goes through when it was opened here for the first time, still blank", async () => {
+		put(id(), "old.md", undefined, body("Theirs."));
+		await deleteAtPageLoad("old.md", async () => {
+			await openDoc(id());
+		});
+		expect(server.size).toBe(0);
+	});
+
+	it("goes through when it was never opened here", async () => {
+		put(id(), "old.md", undefined, body("Theirs."));
+		await deleteAtPageLoad();
+		expect(server.size).toBe(0);
+	});
+
+	it("goes through after the server compacted it", async () => {
+		await storeHere(id(), body("The text."));
+		put(id(), "old.md", undefined, body("The text."));
+		await deleteAtPageLoad();
+		// The old copy's bytes stay here: they belong to a history the server dropped.
+		expect(h.pushes.map((p) => p.event)).not.toContain("crdt_msg");
+		expect(server.size).toBe(0);
+	});
+
+	it("goes through with properties and Windows line ends", async () => {
+		setSegmentCoreBytes(wasmBytes());
+		const doc = body("Line one.\nLine two.");
+		applyParsedFrontmatter(doc, {
+			order: ["title", "nums"],
+			values: { title: '"Hi"', nums: "[1,2]" },
+		});
+		const content = "---\r\ntitle: Hi\r\nnums:\r\n  - 1\r\n  - 2\r\n---\r\nLine one.\r\nLine two.";
+		put(id(), "old.md", undefined, doc, content);
+		await deleteAtPageLoad();
+		expect(server.size).toBe(0);
+	});
+
+	// The row, with its date, is written up to a minute after the typing.
+	it("keeps a note somebody is typing in, though its date is still the same", async () => {
+		const doc = body("Theirs.");
+		put(id(), "old.md", undefined, doc);
+		doc.getText("content").insert(7, " Typed just now.");
+		await deleteAtPageLoad();
+		expect(text(id())).toBe("Theirs. Typed just now.");
+		expect(h.toast).toHaveBeenCalledTimes(1);
+		expect(h.toast.mock.calls[0]?.[0]).toContain("may have changed");
+	});
+
+	it("keeps a note changed between the comparison and the delete", async () => {
+		const doc = body("Theirs.");
+		put(id(), "old.md", undefined, doc);
+		h.onDocState.mockImplementation(() => {
+			setTimeout(() => doc.getText("content").insert(0, "Now. "), 0);
+		});
+		await deleteAtPageLoad();
+		expect(text(id())).toBe("Now. Theirs.");
+		expect(h.toast).toHaveBeenCalledTimes(1);
+	});
+
+	it("keeps a canvas, whose content cannot be compared here, and says so", async () => {
+		const doc = new Doc();
+		doc.getMap("nodes").set("n1", "a card");
+		put(id(), "board.canvas", undefined, doc, "");
+		await deleteAtPageLoad("board.canvas");
+		expect(server.size).toBe(1);
+		expect(h.toast.mock.calls[0]?.[0]).toContain("may have changed");
+	});
+});
+
+it("a new note that was never opened, its create never answered, can be deleted", async () => {
+	const page = await openPage();
+	act(() => page.result.current.create.mutate({ folder: "", id: NEW() }));
+	await settle();
+	h.hold.add("crdt_create");
+	await page.connect();
+	put(NEW(), "Untitled.md");
+	act(() => h.drops.at(-1)?.());
+	act(() => creates()[0]?.reply("timeout"));
+	await settle();
+	h.hold.clear();
+	act(() => page.result.current.del.mutate({ id: NEW(), path: "Untitled.md" }));
+	await settle();
+	await page.connect();
+	expect(server.size).toBe(0);
+	expect(h.toast).not.toHaveBeenCalled();
+});
+
+describe("the previous version's list beside ours", () => {
+	const oldOp = (id: string, kind: "create" | "delete", path?: string) => ({
+		id,
+		kind,
+		docId: "old",
+		payload: path ? { path } : {},
+		enqueuedAt: Date.now(),
+		attempts: 0,
+	});
+	const renameHere = async () => {
+		const page = await openPage();
+		act(() =>
+			page.result.current.rename.mutate({ id: "old", old_path: "old.md", new_path: "mine.md" }),
+		);
+		await settle();
+		page.close();
+	};
+
+	it("a delete made there after our rename wins", async () => {
+		put("old", "old.md");
+		await renameHere();
+		later(60);
+		await store((s) => s.put([oldOp(uuid7(), "delete")], `u:${vaultId}`));
+		await (await openPage()).connect();
+		expect(server.size).toBe(0);
+	});
+
+	// A page load and every connection move an op's saved time forward.
+	it("our later rename wins over theirs, whatever the saved times say", async () => {
+		put("old", "old.md");
+		const id = uuid7();
+		later(5);
+		await renameHere();
+		later(60);
+		await store((s) => s.put([oldOp(id, "create", "theirs.md")], `u:${vaultId}`));
+		await (await openPage()).connect();
+		expect(server.get("old")?.path).toBe("mine.md");
+	});
+
+	it("does not hide ours when it cannot be moved", async () => {
+		const ours = { ...oldOp(uuid7(), "create", "ours.md"), docId: "d2" };
+		await store((s) => s.put([ours], `v2:u:${vaultId}`));
+		await store((s) => s.put([oldOp(uuid7(), "create", "theirs.md")], `u:${vaultId}`));
+		const full = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+			this: IDBObjectStore,
+		) {
+			this.transaction.abort();
+			throw new Error("quota");
+		});
+		const loaded = await createIndexedDbPersister("u", vaultId).load();
+		full.mockRestore();
+		expect(loaded.map((op) => op.docId)).toEqual(["d2"]);
+		expect(await store((s) => s.get(`u:${vaultId}`))).toHaveLength(1);
+	});
+});
+
+it("deleting while connected opens no stored copy", async () => {
+	const ids = Array.from({ length: 20 }, (_, i) => `k${i}`);
+	for (const id of ids) {
+		put(id, `${id}.md`);
+		rememberCrdtDb(`engram-crdt/${id}`);
+	}
+	const page = await openPage();
+	await page.connect();
+	const open = vi.spyOn(indexedDB, "open");
+	act(() => page.result.current.batchDelete.mutate({ ids }));
+	await act(() => vi.waitFor(() => expect(server.size).toBe(0), 10_000));
+	const copies = open.mock.calls.filter(([name]) => name.startsWith("engram-crdt/"));
+	open.mockRestore();
+	expect(copies).toEqual([]);
+}, 15_000);

@@ -835,6 +835,11 @@ export async function connectChannel({
 						scope: ch.topic.replace(/^crdt:/u, ""),
 						crdtCreate: (id, p) => sendCrdtCreate(ch, id, p),
 						crdtDelete: (id, baseSv) => sendCrdtDelete(ch, id, baseSv),
+						liveState: async (id) => {
+							// `adopt`: whatever lineage it is, no local doc gets these bytes.
+							const request = { doc_id: id, adopt: true };
+							return (await pushRequest<{ b64: string }>(ch, "crdt_doc_state", request)).b64;
+						},
 						sendText: async (id) => {
 							const frame = await newNoteFrame(id);
 							if (frame) {
@@ -854,7 +859,14 @@ export async function connectChannel({
 		onDropSurfaced: (op, reason) => {
 			rlog().warn("crdt", `crdt_${op.kind} dropped (${reason}) undelivered: ${op.docId}`);
 			const name = noteName(op.from?.[0] ?? opPath(op) ?? "");
-			if (reason === "stale" && name) {
+			if (reason === "unsure" && name) {
+				notify.error(
+					t(
+						"“{name}” may have changed after you deleted it, so it was kept. Delete it again if you still want to.",
+						{ name },
+					),
+				);
+			} else if (reason === "stale" && name) {
 				notify.error(
 					op.kind === "delete"
 						? t("“{name}” was changed after you deleted it, so it was kept.", { name })

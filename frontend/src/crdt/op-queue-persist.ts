@@ -13,6 +13,7 @@
  * queue simply loses durability-across-reloads, keeping its in-memory guarantee.
  */
 
+import { rlog } from "../observability/remote-log";
 import type { CrdtOp } from "./op-queue";
 
 const DB_NAME = "engram-crdt-queue";
@@ -110,7 +111,16 @@ function merge(
 	});
 }
 
-/** Put an earlier version's list in front of ours, in ONE transaction. */
+/** Both lists as one, older ops of the same note first: the queue lets a later op
+ *  replace an earlier one. Ids (UUIDv7) are in the order the ops were made;
+ *  `enqueuedAt` is not, as a page load and a connection move it forward. */
+function inOrder(old: readonly CrdtOp[], ours: readonly CrdtOp[]): CrdtOp[] {
+	const oursById = new Map(ours.map((op) => [op.docId, op.id]));
+	const isNewer = (op: CrdtOp) => op.id > (oursById.get(op.docId) ?? op.id);
+	return [...old.filter((op) => !isNewer(op)), ...ours, ...old.filter(isNewer)];
+}
+
+/** Move an earlier version's list into ours, in ONE transaction. */
 function adoptOldList(db: IDBDatabase, oldKey: string, key: string): Promise<void> {
 	return new Promise((resolve, reject) => {
 		const transaction = db.transaction(STORE, "readwrite");
@@ -125,7 +135,13 @@ function adoptOldList(db: IDBDatabase, oldKey: string, key: string): Promise<voi
 			ours.onsuccess = () => {
 				const saved = savedOps(ours.result);
 				const ids = new Set(saved.map((op) => op.id));
-				store.put([...ops.filter((op) => !ids.has(op.id)), ...saved], key);
+				store.put(
+					inOrder(
+						ops.filter((op) => !ids.has(op.id)),
+						saved,
+					),
+					key,
+				);
 				store.delete(oldKey);
 			};
 		};
@@ -178,7 +194,13 @@ export function createIndexedDbPersister(userId: string, vaultId: string): Persi
 	return {
 		load(): Promise<CrdtOp[]> {
 			return withDb<CrdtOp[]>([], async (db) => {
-				await adoptOldList(db, oldKey, key);
+				try {
+					await adoptOldList(db, oldKey, key);
+				} catch (err) {
+					// Both lists are as they were. Ours still counts, and the next load
+					// tries again.
+					rlog().warn("crdt", `earlier op list not taken over: ${String(err)}`);
+				}
 				const ops = await read(db);
 				for (const op of ops) {
 					known.add(op.id);
