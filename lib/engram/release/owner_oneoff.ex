@@ -14,8 +14,6 @@ defmodule Engram.Release.OwnerOneoff do
 
   alias Engram.Release.BootStep
 
-  require Logger
-
   @commands %{
     "notes-repack" => Engram.Release.NotesRepack,
     "index-window" => Engram.Release.IndexWindow
