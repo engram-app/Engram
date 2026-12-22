@@ -197,8 +197,9 @@ defmodule Engram.Links.QualifiedLinksPlanTest do
       assert plan =~ scan, "#{mode} plan:\n#{plan}"
       [_, read] = Regex.run(scan, plan)
       assert plan =~ ~r/Index Cond: .*source_note_id >/, "#{mode} plan:\n#{plan}"
-      # 5 notes of 30 links, plus the row that ends the page.
-      assert String.to_integer(read) <= 151, "#{mode} plan:\n#{plan}"
+      # Four whole notes and the first link of the fifth: 121, or 161 when the
+      # note holding setup's 40 is one of the four (its id is random).
+      assert String.to_integer(read) <= 161, "#{mode} plan:\n#{plan}"
     end
   end
 end
