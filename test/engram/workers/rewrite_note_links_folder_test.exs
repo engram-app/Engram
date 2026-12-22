@@ -185,6 +185,39 @@ defmodule Engram.Workers.RewriteNoteLinksFolderTest do
     end
   end
 
+  # S5 gate 7 (#3060): the staging shape that failed (1k moved notes, one
+  # index note written 1,000 times). Several linkers, paged, so every linking
+  # note is checked across successors and the sweep.
+  @tag timeout: :timer.minutes(10)
+  test "a 1,000-note folder move: one chain on a capped queue, each linker written once", ctx do
+    %{user: user, vault: vault} = ctx
+    seed_folder!(user, vault, "docs", 1_000)
+
+    linkers =
+      for {path, range} <- [{"Index.md", 1..1_000}, {"A.md", 1..3}, {"B.md", 998..1_000}] do
+        content = Enum.map_join(range, " ", &"[[docs/n#{&1}]]")
+        note = seed_source!(user, vault, path, content)
+        {note, content, writes(user, note)}
+      end
+
+    {:ok, 1_000} = Notes.rename_folder(user, vault, "docs", "archive")
+
+    assert Application.fetch_env!(:engram, Oban)[:queues][:link_rewrite] == 1
+    assert [%{queue: "link_rewrite"} = job] = all_enqueued(worker: RewriteNoteLinks)
+    assert length(job.args["targets"]) == 1_000
+
+    # Page size 2: the three linkers take a head page and one successor.
+    Repo.delete_all(from(j in Oban.Job, where: j.id == ^job.id))
+    assert :ok = perform_job(RewriteNoteLinks, Map.put(job.args, "batch_size", 2))
+    assert [_successor] = all_enqueued(worker: RewriteNoteLinks)
+    drain!()
+
+    for {note, content, before} <- linkers do
+      assert authoritative!(user, note.id) == String.replace(content, "docs/", "archive/")
+      assert writes(user, note) - before == 1, "each linking note is written exactly once"
+    end
+  end
+
   test "kill switch off: the job snoozes and rewrites nothing; on again, it lands", ctx do
     %{user: user, vault: vault} = ctx
     seed_folder!(user, vault, "docs", 2)
