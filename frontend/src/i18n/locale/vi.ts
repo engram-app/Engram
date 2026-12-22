@@ -1,6 +1,14 @@
 import type { Catalog } from "../translate";
 
 export default {
+	"“{name}” was changed after you deleted it, so it was kept.":
+		'"{name}" đã được thay đổi sau khi bạn xóa nó, vì vậy nó vẫn được giữ lại.',
+	"Couldn't create the note. Try again.": "Không thể tạo ghi chú. Thử lại.",
+	"Delete failed.": "Xóa thất bại.",
+	"“{name}” isn't saved on the server yet. Still trying.":
+		'"{name}" chưa được lưu trên máy chủ. Đang thử lại.',
+	"“{name}” isn't deleted on the server yet. Still trying.":
+		'"{name}" chưa được xóa khỏi máy chủ. Đang thử lại.',
 	"You've hit your note limit — upgrade to add more.":
 		"Bạn đã đạt giới hạn ghi chú — nâng cấp để thêm nhiều hơn.",
 	"Changes can't be saved: your account can't sync right now.":
@@ -14,10 +22,8 @@ export default {
 	"Folder no longer exists.": "Thư mục này không còn tồn tại.",
 	"File no longer exists.": "Tệp không còn tồn tại.",
 	"Rename failed.": "Đổi tên thất bại.",
-	"Delete failed.": "Xóa thất bại.",
 	"Reconnecting — can't create notes while offline.":
 		"Đang kết nối lại — không thể tạo ghi chú khi ngoại tuyến.",
-	"Couldn't create the note. Try again.": "Không thể tạo ghi chú. Thử lại.",
 	"That folder name isn't allowed.": "Tên thư mục này không được phép.",
 	"You don't have permission to create folders here.": "Bạn không có quyền tạo thư mục ở đây.",
 	"Couldn't create the folder. Try again.": "Không thể tạo thư mục. Thử lại.",

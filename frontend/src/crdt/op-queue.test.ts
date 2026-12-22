@@ -161,26 +161,70 @@ describe("CrdtOpQueue — coalesce + bounds", () => {
 });
 
 describe("CrdtOpQueue — TTL", () => {
-	it("drops an op past its TTL on flush instead of sending it (onDrop 'ttl')", async () => {
-		const dropped: string[] = [];
-		const send = vi.fn(async (): Promise<SendResult> => "ok");
-		const q = new CrdtOpQueue({
+	const queue = (dropped: string[], send = vi.fn(async (): Promise<SendResult> => "ok")) => ({
+		send,
+		q: new CrdtOpQueue({
 			send,
 			now,
-			onDrop: (o, r) => r === "ttl" && dropped.push(o.docId),
+			onDrop: (o, r) => dropped.push(`${o.docId}:${r}`),
 			options: { opTtlMs: 1000 },
-		});
+		}),
+	});
+
+	it("does not count time without a connection", async () => {
+		const dropped: string[] = [];
+		const { q, send } = queue(dropped);
 		q.enqueue(op("a", "create", 0));
-		clock = 1001; // aged past TTL while offline
+		clock = 60_000;
 		await q.onJoined();
-		expect(send).not.toHaveBeenCalled();
-		expect(dropped).toEqual(["a"]);
-		expect(q.size()).toBe(0);
+		expect(send).toHaveBeenCalledTimes(1);
+		expect(dropped).toEqual([]);
+	});
+
+	it("counts connected time on both sides of an outage", async () => {
+		const dropped: string[] = [];
+		const { q } = queue(
+			dropped,
+			vi.fn(async (): Promise<SendResult> => "error"),
+		);
+		await q.onJoined();
+		q.enqueue(op("a", "create", clock));
+		clock += 600;
+		q.onLeft();
+		clock += 60_000;
+		await q.onJoined();
+		expect(dropped).toEqual([]);
+		clock += 500; // 1100 connected
+		await q.tick();
+		expect(dropped).toEqual(["a:ttl"]);
+	});
+
+	it("never drops a delete or a new note, whatever the limit", async () => {
+		const dropped: string[] = [];
+		const stuck: string[] = [];
+		const q = new CrdtOpQueue({
+			send: async () => "error",
+			now,
+			onDrop: (o) => dropped.push(o.docId),
+			onStuck: (o) => stuck.push(o.docId),
+			options: { opTtlMs: 1000, maxAttempts: 2, maxQueue: 2 },
+		});
+		await q.onJoined();
+		q.enqueue({ ...op("new", "create", clock), genesis: true });
+		q.enqueue(op("gone", "delete", clock));
+		q.enqueue(op("moved", "create", clock)); // over maxQueue, and nothing may go
+		for (let i = 0; i < 6; i++) {
+			clock += 60_000;
+			await q.tick();
+		}
+		expect(dropped).toEqual(["moved"]);
+		expect(stuck.sort()).toEqual(["gone", "new"]); // told once each
+		expect(q.size()).toBe(2);
 	});
 });
 
 describe("CrdtOpQueue — load (restore)", () => {
-	it("prunes TTL-expired ops, resets attempts, and honors maxQueue", async () => {
+	it("keeps old ops, resets attempts, and honors maxQueue", async () => {
 		const dropped: { docId: string; reason: string }[] = [];
 		const send = vi.fn(async (): Promise<SendResult> => "ok");
 		clock = 10_000;
@@ -191,16 +235,23 @@ describe("CrdtOpQueue — load (restore)", () => {
 			options: { opTtlMs: 5000, maxQueue: 2 },
 		});
 		q.load([
-			{ ...op("stale", "create", 0), attempts: 4 }, // 10s old > 5s TTL → pruned
+			{ ...op("old", "delete", 0), attempts: 4 }, // 10s old > 5s TTL
 			{ ...op("x", "create", 8000), attempts: 4 },
-			{ ...op("y", "create", 9000), attempts: 4 },
-			{ ...op("z", "create", 9500), attempts: 4 }, // over maxQueue → evict oldest kept
+			{ ...op("y", "create", 9000), attempts: 4 }, // over maxQueue → oldest move goes
 		]);
-		expect(dropped).toContainEqual({ docId: "stale", reason: "ttl" });
-		expect(q.size()).toBe(2);
+		expect(dropped).toEqual([{ docId: "x", reason: "overflow" }]);
 		// attempts reset → all deliver in one joined flush
 		await q.onJoined();
+		expect(send).toHaveBeenCalledTimes(2);
 		expect(q.size()).toBe(0);
+	});
+
+	it("keeps an op made while the saved ones were loading", () => {
+		const q = new CrdtOpQueue({ send: async () => "ok", now });
+		q.enqueue(op("a", "delete"));
+		q.enqueue(op("b"));
+		q.load([op("a", "create")]);
+		expect(q.all().map((o) => `${o.docId}:${o.kind}`)).toEqual(["a:delete", "b:create"]);
 	});
 });
 

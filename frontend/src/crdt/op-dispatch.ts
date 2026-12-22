@@ -20,11 +20,12 @@
  *      BUT routed through onTerminal so it is logged, never silently vanished:
  *      id_conflict, version_conflict, bad_doc_id, implausible_state_vector.
  *
- * A stuck retryable/limit op is still bounded: the queue drops it after
- * MAX_ATTEMPTS or OP_TTL_MS, so nothing retries forever.
+ * A stuck rename or move is still bounded (MAX_ATTEMPTS, OP_TTL_MS). A new
+ * note and a delete keep retrying, at most twice a minute (`mustDeliver`).
  */
 
 import { CrdtOpError } from "../api/crdt-ops";
+import { opPath } from "./held-ops";
 import type { CrdtOp, SendResult } from "./op-queue";
 
 /** Server reasons where a retry cannot succeed. Remove the op (surfaced). */
@@ -47,7 +48,16 @@ export interface CrdtOpChannel {
 	crdtDelete(docId: string): Promise<{ doc_id: string }>;
 }
 
+/** What happened to a note while its delete waited. */
+export type LateDeleteVerdict = "gone" | "changed" | "unchanged";
+
+/** A delete that waited was not sent: the note changed since. */
+export const STALE_DELETE = "stale_base";
+
 export interface CrdtSendHooks {
+	/** Asked before a delete that waited or failed before is sent, so it never
+	 *  removes a note someone changed since. A throw holds it for a retry. */
+	lateDelete?: (op: CrdtOp) => Promise<LateDeleteVerdict>;
 	/** The current channel, or null when no socket is up (→ hold + retry). */
 	channel: () => CrdtOpChannel | null;
 	/** A create acked: serverId is AUTHORITATIVE (differs on ADOPT). Resolves the
@@ -80,14 +90,7 @@ export function makeCrdtOpSend(hooks: CrdtSendHooks): (op: CrdtOp) => Promise<Se
 		}
 		try {
 			if (op.kind === "create") {
-				const { payload } = op;
-				const path =
-					typeof payload === "object" &&
-					payload !== null &&
-					"path" in payload &&
-					typeof payload.path === "string"
-						? payload.path
-						: "";
+				const path = opPath(op) ?? "";
 				const serverId = await ch.crdtCreate(op.docId, path);
 				try {
 					await hooks.onCreated(op.docId, serverId, path);
@@ -97,7 +100,15 @@ export function makeCrdtOpSend(hooks: CrdtSendHooks): (op: CrdtOp) => Promise<Se
 					// duplicate/misroute the row. The body self-heals on the next edit.
 				}
 			} else {
-				await ch.crdtDelete(op.docId);
+				const late = op.held || op.attempts > 0;
+				const verdict = late && hooks.lateDelete ? await hooks.lateDelete(op) : "unchanged";
+				if (verdict === "changed") {
+					hooks.onTerminal(op, STALE_DELETE);
+					return "ok"; // remove from the queue: the note stays
+				}
+				if (verdict === "unchanged") {
+					await ch.crdtDelete(op.docId);
+				}
 				hooks.onDeleted?.(op.docId);
 			}
 			return "ok";

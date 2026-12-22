@@ -1,6 +1,14 @@
 import type { Catalog } from "../translate";
 
 export default {
+	"“{name}” was changed after you deleted it, so it was kept.":
+		'"{name}"은 삭제 후 변경되었으므로 보존되었습니다.',
+	"Couldn't create the note. Try again.": "노트 생성에 실패했습니다. 다시 시도해 주세요.",
+	"Delete failed.": "삭제에 실패했습니다.",
+	"“{name}” isn't saved on the server yet. Still trying.":
+		'"{name}"은 아직 서버에 저장되지 않았습니다. 계속 시도 중입니다.',
+	"“{name}” isn't deleted on the server yet. Still trying.":
+		'"{name}"은 아직 서버에서 삭제되지 않았습니다. 계속 시도 중입니다.',
 	"You've hit your note limit — upgrade to add more.":
 		"노트 제한에 도달했습니다. 더 많은 노트를 사용하려면 업그레이드하세요.",
 	"Changes can't be saved: your account can't sync right now.":
@@ -14,10 +22,8 @@ export default {
 	"Folder no longer exists.": "해당 폴더는 더 이상 존재하지 않습니다.",
 	"File no longer exists.": "파일이 더 이상 존재하지 않습니다.",
 	"Rename failed.": "이름 변경에 실패했습니다.",
-	"Delete failed.": "삭제에 실패했습니다.",
 	"Reconnecting — can't create notes while offline.":
 		"다시 연결 중입니다. 오프라인 상태에서는 노트를 만들 수 없습니다.",
-	"Couldn't create the note. Try again.": "노트 생성에 실패했습니다. 다시 시도해 주세요.",
 	"That folder name isn't allowed.": "해당 폴더 이름은 사용할 수 없습니다.",
 	"You don't have permission to create folders here.": "여기에서 폴더를 만들 권한이 없습니다.",
 	"Couldn't create the folder. Try again.": "폴더 생성에 실패했습니다. 다시 시도해 주세요.",

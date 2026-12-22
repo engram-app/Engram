@@ -2,7 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import { CrdtOpError } from "../api/crdt-ops";
 import type { CrdtOpChannel } from "./op-dispatch";
 import type { CrdtOp } from "./op-queue";
-import { CrdtOpQueueController, type CrdtOpQueueControllerDeps } from "./op-queue-controller";
+import {
+	CrdtOpQueueController,
+	type CrdtOpQueueControllerDeps,
+	OP_SAVED,
+} from "./op-queue-controller";
 import type { Persister } from "./op-queue-persist";
 
 const memPersister = (): Persister => {
@@ -102,6 +106,26 @@ describe("CrdtOpQueueController — settlement", () => {
 		await expect(del).resolves.toEqual({ doc_id: "a" });
 	});
 
+	it("an ack for a replaced op does not settle the newer op's caller", async () => {
+		let ack: () => void = () => undefined;
+		const slow: CrdtOpChannel = {
+			crdtCreate: (id) =>
+				new Promise((resolve) => {
+					ack = () => resolve(id);
+				}),
+			crdtDelete: async (d) => ({ doc_id: d }),
+		};
+		const { ctrl } = makeController({ channel: () => slow });
+		await ctrl.joined();
+		const create = ctrl.enqueueCreate("a", "a.md", true);
+		const del = ctrl.enqueueDelete("a"); // while the create is on the wire
+		await expect(create).rejects.toMatchObject({ reason: "superseded" });
+		ack();
+		await new Promise((r) => setTimeout(r, 0));
+		await ctrl.joined();
+		await expect(del).resolves.toEqual({ doc_id: "a" });
+	});
+
 	it("rejects a dropped op (overflow) and surfaces the drop", async () => {
 		const { ctrl, onDropSurfaced } = makeController({ queueOptions: { maxQueue: 1 } });
 		const first = ctrl.enqueueCreate("a", "a.md"); // held
@@ -144,11 +168,11 @@ describe("CrdtOpQueueController — settlement", () => {
 		expect(ctrl.size()).toBe(1);
 	});
 
-	it("stop() rejects still-pending callers as disconnected", async () => {
+	it("stop() tells still-pending callers their op is saved", async () => {
 		const { ctrl } = makeController();
 		const p = ctrl.enqueueCreate("a", "a.md"); // held
 		ctrl.stop();
-		await expect(p).rejects.toMatchObject({ reason: "disconnected" });
+		await expect(p).rejects.toMatchObject({ reason: OP_SAVED });
 	});
 
 	it("start() restores persisted ops", async () => {

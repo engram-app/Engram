@@ -1,6 +1,14 @@
 import type { Catalog } from "../translate";
 
 export default {
+	"“{name}” was changed after you deleted it, so it was kept.":
+		"「{name}」在您刪除後被修改，因此已保留。",
+	"Couldn't create the note. Try again.": "建立筆記失敗。請再試一次。",
+	"Delete failed.": "刪除失敗。",
+	"“{name}” isn't saved on the server yet. Still trying.":
+		"「{name}」尚未儲存到伺服器。正在嘗試中。",
+	"“{name}” isn't deleted on the server yet. Still trying.":
+		"「{name}」尚未從伺服器刪除。正在嘗試中。",
 	"You've hit your note limit — upgrade to add more.": "您已達到筆記數量上限，升級以增加上限。",
 	"Changes can't be saved: your account can't sync right now.":
 		"無法儲存變更：您的帳戶目前無法同步。",
@@ -12,9 +20,7 @@ export default {
 	"Folder no longer exists.": "資料夾已不存在。",
 	"File no longer exists.": "檔案已不存在。",
 	"Rename failed.": "重新命名失敗。",
-	"Delete failed.": "刪除失敗。",
 	"Reconnecting — can't create notes while offline.": "重新連線 — 離線時無法建立筆記。",
-	"Couldn't create the note. Try again.": "建立筆記失敗。請再試一次。",
 	"That folder name isn't allowed.": "此資料夾名稱無效。",
 	"You don't have permission to create folders here.": "您沒有在此處建立資料夾的權限。",
 	"Couldn't create the folder. Try again.": "建立資料夾失敗。請再試一次。",

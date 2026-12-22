@@ -1,6 +1,14 @@
 import type { Catalog } from "../translate";
 
 export default {
+	"“{name}” was changed after you deleted it, so it was kept.":
+		'"{name}" telah diubah selepas anda memadamnya, jadi ia disimpan.',
+	"Couldn't create the note. Try again.": "Tidak dapat mencipta nota. Cuba lagi.",
+	"Delete failed.": "Pemadaman gagal.",
+	"“{name}” isn't saved on the server yet. Still trying.":
+		'"{name}" belum disimpan di pelayan lagi. Masih cuba.',
+	"“{name}” isn't deleted on the server yet. Still trying.":
+		'"{name}" belum dipadam di pelayan lagi. Masih cuba.',
 	"You've hit your note limit — upgrade to add more.":
 		"Anda telah mencapai had nota anda — tingkatkan untuk menambah lebih banyak.",
 	"Changes can't be saved: your account can't sync right now.":
@@ -14,10 +22,8 @@ export default {
 	"Folder no longer exists.": "Folder tidak wujud lagi.",
 	"File no longer exists.": "Fail tidak wujud lagi.",
 	"Rename failed.": "Penamaan semula gagal.",
-	"Delete failed.": "Pemadaman gagal.",
 	"Reconnecting — can't create notes while offline.":
 		"Menyambung semula — tidak boleh mencipta nota semasa luar talian.",
-	"Couldn't create the note. Try again.": "Tidak dapat mencipta nota. Cuba lagi.",
 	"That folder name isn't allowed.": "Nama folder itu tidak dibenarkan.",
 	"You don't have permission to create folders here.":
 		"Anda tidak mempunyai kebenaran untuk mencipta folder di sini.",

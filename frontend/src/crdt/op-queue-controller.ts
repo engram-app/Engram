@@ -5,14 +5,23 @@
  * id for create), reject on terminal drop (ttl / overflow / max-attempts /
  * terminal server reason). So the TanStack mutations keep their optimistic /
  * rollback shape: the promise just stays pending while offline (the op is HELD)
- * and completes on reconnect instead of rejecting.
+ * and completes on reconnect instead of rejecting. After a reload an op has no
+ * caller; `onDelivered` and `onUnclaimedDrop` do what the caller would have.
  *
  * The queue + dispatch + persister are all deterministic/injected, so this
  * controller is unit-testable without a real socket or IndexedDB.
  */
 
 import { CrdtOpError } from "../api/crdt-ops";
-import { type CrdtOpChannel, type CrdtSendHooks, makeCrdtOpSend } from "./op-dispatch";
+import { rlog } from "../observability/remote-log";
+import { opPath } from "./held-ops";
+import {
+	type CrdtOpChannel,
+	type CrdtSendHooks,
+	type LateDeleteVerdict,
+	makeCrdtOpSend,
+	STALE_DELETE,
+} from "./op-dispatch";
 import { type CrdtOp, CrdtOpQueue, type CrdtOpQueueOptions, type DropReason } from "./op-queue";
 import type { Persister } from "./op-queue-persist";
 
@@ -28,6 +37,10 @@ function opEvent(op: Pick<CrdtOp, "kind">): string {
 /** How often (ms) to drive queued retries while joined. Matches the plugin. */
 export const TICK_MS = 5000;
 
+/** The connection went away with the op still queued. It is saved, and is sent
+ *  when this vault is next connected: not a failure to report or undo. */
+export const OP_SAVED = "op_saved";
+
 export interface CrdtOpQueueControllerDeps {
 	/** The joined channel adapter, or null when no socket is up. */
 	channel: () => CrdtOpChannel | null;
@@ -35,7 +48,17 @@ export interface CrdtOpQueueControllerDeps {
 	 *  differs from the minted localId). */
 	remapId: (localId: string, serverId: string) => void;
 	/** An op dropped without delivery — surface it (log + reconcile cache). */
-	onDropSurfaced: (op: CrdtOp, reason: DropReason | "terminal") => void;
+	onDropSurfaced: (op: CrdtOp, reason: DropReason | "terminal" | "stale") => void;
+	/** A dropped op that no caller waits for (restored after a reload). */
+	onUnclaimedDrop?: (op: CrdtOp) => void;
+	/** An op reached the server. */
+	onDelivered?: (op: CrdtOp) => void;
+	/** Another note took a new note's path: the next one to try. Without this the
+	 *  caller gets the other note's id. */
+	nextPath?: (path: string) => string;
+	/** A new note or a delete keeps failing and keeps being retried. */
+	onStuck?: (op: CrdtOp) => void;
+	lateDelete?: (op: CrdtOp) => Promise<LateDeleteVerdict>;
 	/** A transient plan-limit block — surface once (upgrade toast). */
 	onLimitSurfaced: (op: CrdtOp, reason: string) => void;
 	persister: Persister;
@@ -49,6 +72,10 @@ export class CrdtOpQueueController {
 	private readonly queue: CrdtOpQueue;
 	private readonly deferreds = new Map<string, Deferred<unknown>>();
 	private readonly persister: Persister;
+	private readonly onDelivered: CrdtOpQueueControllerDeps["onDelivered"];
+	private readonly nextPath: CrdtOpQueueControllerDeps["nextPath"];
+	/** The op being sent, so its ack can be matched to it. */
+	private sending: CrdtOp | null = null;
 	private readonly mintId: () => string;
 	private readonly now: () => number;
 	private readonly tickMs: number;
@@ -58,35 +85,55 @@ export class CrdtOpQueueController {
 
 	constructor(deps: CrdtOpQueueControllerDeps) {
 		this.persister = deps.persister;
+		this.onDelivered = deps.onDelivered;
+		this.nextPath = deps.nextPath;
 		this.mintId = deps.mintId;
 		this.now = deps.now ?? (() => Date.now());
 		this.tickMs = deps.tickMs ?? TICK_MS;
 
 		const hooks: CrdtSendHooks = {
 			channel: deps.channel,
+			lateDelete: deps.lateDelete,
 			onCreated: (localId, serverId) => {
+				if (serverId !== localId && this.retryAtNextPath(serverId)) {
+					return;
+				}
 				if (serverId !== localId) {
 					deps.remapId(localId, serverId);
 				}
-				this.settleResolve(localId, serverId);
+				this.delivered(serverId);
 			},
-			onDeleted: (docId) => this.settleResolve(docId, { doc_id: docId }),
+			onDeleted: (docId) => this.delivered({ doc_id: docId }),
 			onTerminal: (op, reason) => {
-				this.settleReject(op.docId, new CrdtOpError(reason, opEvent(op)));
-				deps.onDropSurfaced(op, "terminal");
+				if (!this.isCurrent(op)) {
+					return; // a newer op took over, and its caller is the one waiting
+				}
+				const claimed = this.settleReject(op.docId, new CrdtOpError(reason, opEvent(op)));
+				deps.onDropSurfaced(op, reason === STALE_DELETE ? "stale" : "terminal");
+				if (!claimed && reason !== STALE_DELETE) {
+					deps.onUnclaimedDrop?.(op);
+				}
 			},
 			onLimit: (op, reason) => deps.onLimitSurfaced(op, reason),
 		};
 
+		const send = makeCrdtOpSend(hooks);
 		this.queue = new CrdtOpQueue({
-			send: makeCrdtOpSend(hooks),
+			send: (op) => {
+				this.sending = op;
+				return send(op);
+			},
 			now: this.now,
 			options: deps.queueOptions,
+			onStuck: deps.onStuck,
 			onDrop: (op, reason) => {
 				// A refusal settles callers with the server's reason, not "refused".
 				const settled = reason === "refused" ? (this.refusedReason ?? reason) : reason;
-				this.settleReject(op.docId, new CrdtOpError(settled, opEvent(op)));
+				const claimed = this.settleReject(op.docId, new CrdtOpError(settled, opEvent(op)));
 				deps.onDropSurfaced(op, reason);
+				if (!claimed) {
+					deps.onUnclaimedDrop?.(op);
+				}
 			},
 		});
 	}
@@ -140,6 +187,11 @@ export class CrdtOpQueueController {
 		this.refusedReason = null;
 	}
 
+	/** The ops not delivered yet, oldest first. */
+	pending(): CrdtOp[] {
+		return this.queue.all();
+	}
+
 	/** Number of pending ops (for diagnostics / tests). */
 	size(): number {
 		return this.queue.size();
@@ -157,14 +209,15 @@ export class CrdtOpQueueController {
 		}
 		this.queue.dispose();
 		for (const [docId, d] of this.deferreds) {
-			d.reject(new CrdtOpError("disconnected", `crdt_op:${docId}`));
+			d.reject(new CrdtOpError(OP_SAVED, `crdt_op:${docId}`));
 		}
 		this.deferreds.clear();
 	}
 
-	/** Enqueue a genesis create; resolves with the authoritative server id. */
-	enqueueCreate(docId: string, path: string): Promise<string> {
-		return this.enqueue({ kind: "create", docId, payload: { path } }, (v) => {
+	/** Enqueue a create, or a rename / move of a note that exists; resolves with
+	 *  the authoritative server id. `genesis`: this makes a new note. */
+	enqueueCreate(docId: string, path: string, genesis = false): Promise<string> {
+		return this.enqueue({ kind: "create", docId, payload: { path }, genesis }, (v) => {
 			if (typeof v !== "string") {
 				throw new CrdtOpError("bad_ack", `crdt_op:${docId}`);
 			}
@@ -172,9 +225,14 @@ export class CrdtOpQueueController {
 		});
 	}
 
-	/** Enqueue a delete; resolves once the server acks. */
-	enqueueDelete(docId: string): Promise<{ doc_id: string }> {
-		return this.enqueue({ kind: "delete", docId, payload: {} }, (v) => {
+	/** Enqueue a delete; resolves once the server acks. `row` is the note as the
+	 *  user saw it: its path for messages, `updated_at` for the late check. */
+	enqueueDelete(
+		docId: string,
+		row?: { path: string; updated_at: string },
+	): Promise<{ doc_id: string }> {
+		const payload = row ? { path: row.path } : {};
+		return this.enqueue({ kind: "delete", docId, payload, seen: row?.updated_at }, (v) => {
 			if (typeof v !== "object" || v === null || !("doc_id" in v) || typeof v.doc_id !== "string") {
 				throw new CrdtOpError("bad_ack", `crdt_op:${docId}`);
 			}
@@ -186,7 +244,7 @@ export class CrdtOpQueueController {
 	// Deferred<unknown>, and each caller says how to turn an ack into its own T.
 	// A malformed ack rejects the op instead of resolving it with a wrong shape.
 	private enqueue<T>(
-		spec: Pick<CrdtOp, "kind" | "docId" | "payload">,
+		spec: Pick<CrdtOp, "kind" | "docId" | "payload" | "genesis" | "seen">,
 		parse: (v: unknown) => T,
 	): Promise<T> {
 		if (this.refusedReason !== null) {
@@ -200,10 +258,8 @@ export class CrdtOpQueueController {
 			prior.reject(new CrdtOpError("superseded", `crdt_op:${spec.docId}`));
 		}
 		const op: CrdtOp = {
+			...spec,
 			id: this.mintId(),
-			kind: spec.kind,
-			docId: spec.docId,
-			payload: spec.payload,
 			enqueuedAt: this.now(),
 			attempts: 0,
 		};
@@ -225,6 +281,44 @@ export class CrdtOpQueueController {
 		});
 	}
 
+	/** Whether `op` is still the one to deliver, not replaced while it was sent. */
+	private isCurrent(op: CrdtOp): boolean {
+		return this.queue.all().includes(op);
+	}
+
+	/** The op being sent was acked. If a newer op replaced it meanwhile, the
+	 *  waiting caller is that one's, so leave it alone. */
+	private delivered(value: unknown): void {
+		const op = this.sending;
+		if (op && this.isCurrent(op)) {
+			this.settleResolve(op.docId, value);
+			this.onDelivered?.(op);
+		}
+	}
+
+	/** The server answered a new note's create with `serverId`, the note that
+	 *  already has the path. Ours was not made and its text is under our id, so
+	 *  queue it again at another path; its caller keeps waiting. */
+	private retryAtNextPath(serverId: string): boolean {
+		const op = this.sending;
+		const path = op ? opPath(op) : null;
+		if (!(op?.genesis && path !== null && this.nextPath)) {
+			return false;
+		}
+		if (this.isCurrent(op)) {
+			rlog().info("crdt", `path taken note=${op.docId} by=${serverId}: trying the next name`);
+			this.queue.enqueue({
+				...op,
+				id: this.mintId(),
+				payload: { path: this.nextPath(path) },
+				attempts: 0,
+			});
+			// This runs inside a flush, where a kick is ignored.
+			setTimeout(() => this.kickTick(), 0);
+		}
+		return true;
+	}
+
 	private settleResolve(docId: string, value: unknown): void {
 		const d = this.deferreds.get(docId);
 		if (d) {
@@ -233,11 +327,11 @@ export class CrdtOpQueueController {
 		}
 	}
 
-	private settleReject(docId: string, err: unknown): void {
+	/** False when no caller waits for `docId`. */
+	private settleReject(docId: string, err: unknown): boolean {
 		const d = this.deferreds.get(docId);
-		if (d) {
-			this.deferreds.delete(docId);
-			d.reject(err);
-		}
+		this.deferreds.delete(docId);
+		d?.reject(err);
+		return d !== undefined;
 	}
 }

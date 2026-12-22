@@ -1,6 +1,14 @@
 import type { Catalog } from "../translate";
 
 export default {
+	"“{name}” was changed after you deleted it, so it was kept.":
+		"“{name}” foi alterado depois que você o excluiu, então foi mantido.",
+	"Couldn't create the note. Try again.": "Não foi possível criar a nota. Tente novamente.",
+	"Delete failed.": "Falha ao excluir.",
+	"“{name}” isn't saved on the server yet. Still trying.":
+		"“{name}” ainda não foi salvo no servidor. Tentando novamente.",
+	"“{name}” isn't deleted on the server yet. Still trying.":
+		"“{name}” ainda não foi excluído do servidor. Tentando novamente.",
 	"You've hit your note limit — upgrade to add more.":
 		"Você atingiu o limite de notas — faça um upgrade para adicionar mais.",
 	"Changes can't be saved: your account can't sync right now.":
@@ -14,10 +22,8 @@ export default {
 	"Folder no longer exists.": "A pasta não existe mais.",
 	"File no longer exists.": "Arquivo não existe mais.",
 	"Rename failed.": "Falha ao renomear.",
-	"Delete failed.": "Falha ao excluir.",
 	"Reconnecting — can't create notes while offline.":
 		"Reconectando — não é possível criar notas offline.",
-	"Couldn't create the note. Try again.": "Não foi possível criar a nota. Tente novamente.",
 	"That folder name isn't allowed.": "Esse nome de pasta não é permitido.",
 	"You don't have permission to create folders here.":
 		"Você não tem permissão para criar pastas aqui.",

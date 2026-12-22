@@ -1,6 +1,14 @@
 import type { Catalog } from "../translate";
 
 export default {
+	"“{name}” was changed after you deleted it, so it was kept.":
+		"“{name}” была изменена после того, как вы её удалили, поэтому она была сохранена.",
+	"Couldn't create the note. Try again.": "Не удалось создать заметку. Попробуйте ещё раз.",
+	"Delete failed.": "Удаление не удалось.",
+	"“{name}” isn't saved on the server yet. Still trying.":
+		"“{name}” ещё не сохранена на сервере. Попытка продолжается.",
+	"“{name}” isn't deleted on the server yet. Still trying.":
+		"“{name}” ещё не удалена с сервера. Попытка продолжается.",
 	"You've hit your note limit — upgrade to add more.":
 		"Вы достигли лимита заметок — обновите подписку, чтобы добавить больше.",
 	"Changes can't be saved: your account can't sync right now.":
@@ -14,10 +22,8 @@ export default {
 	"Folder no longer exists.": "Папка больше не существует.",
 	"File no longer exists.": "Файл больше не существует.",
 	"Rename failed.": "Переименование не удалось.",
-	"Delete failed.": "Удаление не удалось.",
 	"Reconnecting — can't create notes while offline.":
 		"Повторное подключение — создание заметок невозможно в автономном режиме.",
-	"Couldn't create the note. Try again.": "Не удалось создать заметку. Попробуйте ещё раз.",
 	"That folder name isn't allowed.": "Это имя папки недопустимо.",
 	"You don't have permission to create folders here.":
 		"У вас нет разрешения на создание папок здесь.",

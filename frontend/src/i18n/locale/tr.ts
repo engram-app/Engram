@@ -1,6 +1,14 @@
 import type { Catalog } from "../translate";
 
 export default {
+	"“{name}” was changed after you deleted it, so it was kept.":
+		'"{name}", silmenizden sonra değiştirildi, bu yüzden korundu.',
+	"Couldn't create the note. Try again.": "Not oluşturulamadı. Lütfen tekrar deneyin.",
+	"Delete failed.": "Silme başarısız oldu.",
+	"“{name}” isn't saved on the server yet. Still trying.":
+		'"{name}" henüz sunucuya kaydedilmedi. Hala deniyor.',
+	"“{name}” isn't deleted on the server yet. Still trying.":
+		'"{name}" henüz sunucudan silinmedi. Hala deniyor.',
 	"You've hit your note limit — upgrade to add more.":
 		"Not sayınızın limiti aşıldı — daha fazla not için yükseltin.",
 	"Changes can't be saved: your account can't sync right now.":
@@ -14,10 +22,8 @@ export default {
 	"Folder no longer exists.": "Klasör artık mevcut değil.",
 	"File no longer exists.": "Dosya artık mevcut değil.",
 	"Rename failed.": "Yeniden adlandırma başarısız oldu.",
-	"Delete failed.": "Silme başarısız oldu.",
 	"Reconnecting — can't create notes while offline.":
 		"Bağlantı kuruluyor — çevrimdışı olduğunuzda not oluşturamazsınız.",
-	"Couldn't create the note. Try again.": "Not oluşturulamadı. Lütfen tekrar deneyin.",
 	"That folder name isn't allowed.": "Bu klasör adı izin verilmiyor.",
 	"You don't have permission to create folders here.": "Burada klasör oluşturma izniniz yok.",
 	"Couldn't create the folder. Try again.": "Klasörü oluşturulamadı. Lütfen tekrar deneyin.",

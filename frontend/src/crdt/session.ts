@@ -4,7 +4,8 @@ import { toB64 } from "../lib/base64";
 import { rlog } from "../observability/remote-log";
 import { CrdtChannel } from "./channel";
 import { CrdtEnrollment } from "./enrollment";
-import { CrdtManager } from "./manager";
+import { knownCrdtDbs } from "./idb-registry";
+import { CRDT_IDB_PREFIX, CrdtManager } from "./manager";
 import { crdtMark } from "./perf";
 
 interface Session {
@@ -427,6 +428,27 @@ export async function openDoc(
 	}
 	crdtMark(noteId, "open:resolved");
 	return { ytext, awareness, doc: ytext.doc! };
+}
+
+/** The server just made this note. Send it the text typed before it existed:
+ *  the open doc again, or what this browser stored, also with the note closed. */
+export async function syncNewNote(noteId: string): Promise<void> {
+	const s = session;
+	if (!s) {
+		return;
+	}
+	if (!s.manager.hasDoc(noteId)) {
+		// Asking for the doc creates its database, so look first.
+		if (!knownCrdtDbs().includes(CRDT_IDB_PREFIX + noteId)) {
+			return; // never opened here: nothing was typed
+		}
+		await s.manager.getDoc(noteId);
+		if (session !== s) {
+			return;
+		}
+	}
+	s.enrollment.reset(noteId);
+	s.enrollment.enroll(noteId);
 }
 
 export function closeDoc(noteId: string): void {

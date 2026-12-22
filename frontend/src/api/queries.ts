@@ -17,6 +17,9 @@ import { notify } from "@/lib/notify";
 import { encodePathSegments } from "@/lib/path";
 import { randomUuid } from "@/lib/random-uuid";
 import type { PaddleClientConfig } from "../billing/paddle-checkout";
+import { heldOps } from "../crdt/held-ops";
+import { STALE_DELETE } from "../crdt/op-dispatch";
+import { OP_SAVED } from "../crdt/op-queue-controller";
 import { uuid7 } from "../crdt/uuid7";
 import { noteHref } from "../routes";
 import type { PlanLimits } from "../viewer/attachment-upload/upload-limits";
@@ -36,6 +39,7 @@ import {
 	type AttachmentEvent,
 	applyAttachmentEvents,
 	applyFolderMarkers,
+	applyHeldOps,
 	applyNoteEvents,
 	baseOf,
 	type FolderMarkerEvent,
@@ -126,6 +130,26 @@ function joinRefused(err: unknown, t: Translate): boolean {
 		return true;
 	}
 	return false;
+}
+
+// Nothing to report or undo here: a newer op for the same note took over (a
+// delete or rename of a note not created yet), the op is saved for the next
+// connection, or a delete that waited found the note changed, which
+// `api/channel` already told the user.
+const NOT_FAILED = new Set(["superseded", OP_SAVED, STALE_DELETE]);
+
+function settledElsewhere(err: unknown): boolean {
+	return err instanceof CrdtOpError && NOT_FAILED.has(err.reason);
+}
+
+/** The rows a delete takes off the tree, kept by `onMutate` for its
+ *  `mutationFn`, which runs after. Keyed by the mutation's variables object. */
+const deletedRows = new WeakMap<object, ReadonlyMap<string, VaultTreeNote>>();
+
+function rememberRows(vars: object, tree: VaultTree | undefined, ids: readonly string[]): void {
+	const wanted = new Set(ids);
+	const rows = (tree?.notes ?? []).filter((n) => wanted.has(n.id));
+	deletedRows.set(vars, new Map(rows.map((n) => [n.id, n])));
 }
 
 // 409/404/etc → human-grade toast copy. Centralised so all four
@@ -393,10 +417,13 @@ function rebasePendingTreeWrites(
 	const pending = client
 		.getMutationCache()
 		.findAll({ mutationKey: [TREE_WRITE_KEY, vaultId], status: "pending" });
-	return pending.reduce((t, m) => {
-		const rebase = m.options.meta?.rebase;
-		return typeof rebase === "function" ? rebase(t, m.state.variables) : t;
-	}, tree);
+	return pending.reduce(
+		(t, m) => {
+			const rebase = m.options.meta?.rebase;
+			return typeof rebase === "function" ? rebase(t, m.state.variables) : t;
+		},
+		applyHeldOps(tree, heldOps(vaultId)),
+	);
 }
 
 /**
@@ -918,10 +945,6 @@ export function noteQueryOptions(vaultId: string | null, id: string) {
 export function useNote(id: string | null) {
 	const vaultId = useActiveVaultId();
 	const qc = useQueryClient();
-	const placeholder = useCallback(
-		(prev: Note | undefined) => prev ?? noteFromVaultTree(qc, vaultId, id),
-		[qc, vaultId, id],
-	);
 
 	// WHERE the note lives comes from the tree, always. The body response
 	// carries a `path` too, but it is a snapshot from whenever the body was
@@ -937,6 +960,13 @@ export function useNote(id: string | null) {
 	// tree change, not an O(notes) walk on every render of an open note.
 	const { data: notes } = useVaultNotes({ enabled: id !== null });
 	const row = useMemo(() => (id ? notes?.find((n) => n.id === id) : undefined), [notes, id]);
+	// Not on the server yet: a fetch would 404 and close the page. Its text is in
+	// this browser's doc store, and the tree's row is enough to open that.
+	const unsent = row?.pending === true;
+	const placeholder = useCallback(
+		(prev: Note | undefined) => (unsent ? undefined : prev) ?? noteFromVaultTree(qc, vaultId, id),
+		[qc, vaultId, id, unsent],
+	);
 	const withTreePath = useCallback(
 		(note: Note): Note => (row ? { ...note, path: row.path, folder: row.folder } : note),
 		[row],
@@ -944,7 +974,7 @@ export function useNote(id: string | null) {
 
 	return useQuery({
 		...noteQueryOptions(vaultId, id ?? ""),
-		enabled: id !== null,
+		enabled: id !== null && !unsent,
 		select: withTreePath,
 		// Two different blank-outs, one setting.
 		//
@@ -1078,7 +1108,7 @@ export function useCreateNote() {
 					// the ok reply echoes our minted note_id. The id is stable across
 					// retries — a collision rejects the PATH, never the id, and the
 					// optimistic row is already rendering under it.
-					await crdtCreateNote(id, path);
+					await crdtCreateNote(id, path, true);
 					return { path, id };
 				} catch (err) {
 					// The path is already owned (`isNameTaken`) or was
@@ -1096,6 +1126,9 @@ export function useCreateNote() {
 			}
 			throw new ApiError(500, "useCreateNote: exceeded race retries");
 		},
+		// Offline too: only the op queue survives a reload. React Query would hold
+		// the mutation in memory until the browser is back online.
+		networkMode: "always",
 		// Drop a pending row into the tree so the note appears instantly
 		// (on-disk feel), then settle it to the server's path on success.
 		onMutate: async ({ folder, id, name: desiredName = "Untitled.md" }) => {
@@ -1149,6 +1182,9 @@ export function useCreateNote() {
 			});
 		},
 		onError: (err, _vars, ctx) => {
+			if (settledElsewhere(err)) {
+				return; // the newer op's own patch is what the list should show
+			}
 			restoreTree(qc, vaultId, ctx?.tree, ctx?.patched);
 			if (joinRefused(err, t)) {
 				return;
@@ -2236,6 +2272,9 @@ export function useRenameNote() {
 			return { tree, patched };
 		},
 		onError: (err, _vars, ctx) => {
+			if (settledElsewhere(err)) {
+				return;
+			}
 			restoreTree(qc, vaultId, ctx?.tree, ctx?.patched);
 			renameErrorToast(err, "file", t);
 		},
@@ -2306,12 +2345,15 @@ export function useDeleteNote() {
 	>({
 		// Delete over the live crdt channel (replaces DELETE /notes/by-id). The ack
 		// is idempotent — resolving means durably deleted (even if already gone).
-		mutationFn: async ({ id }) => {
-			await crdtDeleteNote(id);
+		mutationFn: async (vars) => {
+			await crdtDeleteNote(vars.id, deletedRows.get(vars)?.get(vars.id));
 			return { deleted: true };
 		},
-		onMutate: async ({ id }) => {
+		networkMode: "always", // as in useCreateNote
+		onMutate: async (vars) => {
+			const { id } = vars;
 			const tree = await snapshotTree(qc, vaultId);
+			rememberRows(vars, tree, [id]);
 			const noteKey = ["note", vaultId, id] as const;
 			await qc.cancelQueries({ queryKey: noteKey });
 			const prevNote = qc.getQueryData<Note>(noteKey);
@@ -2338,7 +2380,9 @@ export function useDeleteNote() {
 			if (ctx.prevNote !== undefined) {
 				qc.setQueryData(["note", vaultId, ctx.noteId], ctx.prevNote);
 			}
-			deleteErrorToast(err, "file", t);
+			if (!settledElsewhere(err)) {
+				deleteErrorToast(err, "file", t);
+			}
 		},
 		onSettled: () => {
 			invalidateVaultTree(qc, vaultId);
@@ -2493,12 +2537,16 @@ export function useBatchDeleteNotes() {
 		meta: {
 			rebase: (prev: VaultTree, v: { ids: string[] }) => removeNotes(prev, v.ids),
 		} satisfies TreeWriteMeta,
-		mutationFn: async ({ ids }) => {
-			await Promise.all(ids.map((id) => crdtDeleteNote(id)));
-			return { deleted: ids.length };
+		mutationFn: async (vars) => {
+			const rows = deletedRows.get(vars);
+			await Promise.all(vars.ids.map((id) => crdtDeleteNote(id, rows?.get(id))));
+			return { deleted: vars.ids.length };
 		},
-		onMutate: async ({ ids }) => {
+		networkMode: "always", // as in useCreateNote
+		onMutate: async (vars) => {
+			const { ids } = vars;
 			const tree = await snapshotTree(qc, vaultId);
+			rememberRows(vars, tree, ids);
 			const patched = patchTree(qc, vaultId, (prev) => removeNotes(prev, ids));
 			// invalidateQueries, not removeQueries: removeQueries destroys the
 			// cached Query object outright, which orphans any CURRENTLY MOUNTED
@@ -2512,7 +2560,7 @@ export function useBatchDeleteNotes() {
 		},
 		onError: (err, _vars, ctx) => {
 			restoreTree(qc, vaultId, ctx?.tree, ctx?.patched);
-			if (!joinRefused(err, t)) {
+			if (!(settledElsewhere(err) || joinRefused(err, t))) {
 				notify.error(t("Batch delete failed."));
 			}
 		},
@@ -2572,6 +2620,9 @@ export function useBatchMoveNotes() {
 			return { tree, patched };
 		},
 		onError: (err, _vars, ctx) => {
+			if (settledElsewhere(err)) {
+				return;
+			}
 			restoreTree(qc, vaultId, ctx?.tree, ctx?.patched);
 			if (!joinRefused(err, t)) {
 				notify.error(t("Batch move failed."));
