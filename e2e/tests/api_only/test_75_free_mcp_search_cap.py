@@ -27,20 +27,18 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-import subprocess
 
 import pytest
 
 from helpers.api import ApiClient
 from helpers.clerk import ClerkClient
 from helpers.oauth import provision_oauth_tokens
+from helpers.sql import psql_checked
 
 logger = logging.getLogger(__name__)
 
 API_URL = os.environ.get("ENGRAM_API_URL", "http://localhost:8100/api")
 CLERK_SECRET = os.environ.get("E2E_CLERK_SECRET_KEY", "")
-CI_POSTGRES_CONTAINER = os.environ.get("CI_POSTGRES_CONTAINER", "engram-postgres-1")
-
 pytestmark = pytest.mark.skipif(
     not CLERK_SECRET,
     reason="E2E_CLERK_SECRET_KEY not set — Clerk auth required for Free MCP search cap test",
@@ -67,28 +65,9 @@ def _set_search_cap(clerk_user_id: str, value: int) -> None:
         "ON CONFLICT (user_id, key) DO UPDATE "
         "SET value = EXCLUDED.value, set_at = NOW()"
     )
-    result = subprocess.run(
-        [
-            "docker",
-            "exec",
-            "-i",
-            CI_POSTGRES_CONTAINER,
-            "psql",
-            "-U",
-            "engram",
-            "-d",
-            "engram",
-            "-c",
-            sql,
-        ],
-        capture_output=True,
-        text=True,
-        timeout=10,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(f"_set_search_cap failed: {result.stderr.strip()}")
-    assert "INSERT 0 1" in result.stdout, (
-        f"override did not apply (user not found?): {result.stdout.strip()}"
+    stdout = psql_checked(sql, "_set_search_cap")
+    assert "INSERT 0 1" in stdout, (
+        f"override did not apply (user not found?): {stdout.strip()}"
     )
 
 

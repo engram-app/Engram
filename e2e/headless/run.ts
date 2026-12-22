@@ -151,7 +151,8 @@ function grantTestPlan(email: string): void {
 	execFileSync(
 		"docker",
 		["exec", "-i", CI_POSTGRES_CONTAINER, "psql", "-U", "engram", "-d", "engram", "-tA", "-c", sql],
-		{ timeout: 10_000 },
+		// Covers `docker exec` start-up on a busy runner (helpers/sql.py).
+		{ timeout: 60_000 },
 	);
 }
 
