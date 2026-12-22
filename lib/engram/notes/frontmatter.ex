@@ -679,8 +679,17 @@ defmodule Engram.Notes.Frontmatter do
     if span =~ ~r/[|>][-+0-9]*[ \t]*(#.*)?$/m do
       {span, ""}
     else
-      [trail] = Regex.run(~r/(?:(?<=\n)(?:#[^\n]*|[ \t\r]*)(?:\n|\z))*\z/, span)
-      {String.replace_suffix(span, trail, ""), trail}
+      # Line by line from the end: one pattern for all of them tries again at
+      # every line, quadratic on a long run of comments.
+      trail =
+        span
+        |> String.split("\n")
+        |> Enum.reverse()
+        |> Enum.take_while(&(&1 =~ ~r/\A(?:#|[ \t\r]*\z)/))
+        |> Enum.reverse()
+        |> Enum.join("\n")
+
+      {binary_part(span, 0, byte_size(span) - byte_size(trail)), trail}
     end
   end
 
@@ -731,7 +740,10 @@ defmodule Engram.Notes.Frontmatter do
   defp spans(block),
     do: String.split(block, ~r/(?<=\n)(?=[^\s#\]}-]|-\S)/, trim: true)
 
-  # The key as spelled, its colon included.
+  # The key as spelled, its colon included. A comment above the first key is a
+  # span of its own and has none, whatever it says.
+  defp span_key("#" <> _comment), do: nil
+
   defp span_key(span) do
     case Regex.run(~r/\A(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\n]|'')*'|[^\n]*?):(?=\s|\z)/, span) do
       [key] -> key

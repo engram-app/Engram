@@ -419,6 +419,28 @@ defmodule Engram.Notes.PropertyCopiesTest do
     end
   end
 
+  test "a comment above the first property is not a property", %{user: u, vault: v} do
+    {id, old} = old!(u, v, "C/top.md", [{"p", ".5"}, {"q", "x"}])
+    write!(:rest, u, v, "C/top.md", String.replace(old, "---\np:", "---\n# note: one\np:"))
+    assert held(u, id) == [{"p", ".5"}, {"q", "x"}]
+  end
+
+  # Inside the write's transaction, so it may not grow with the square.
+  test "a long run of comments or blank lines inside a value costs little" do
+    for line <- ["# c\n", "\n", "  # c\n"] do
+      value = "p:\n" <> String.duplicate(line, 10_000) <> "  - .5\n"
+      held = "p:\n  - '.5'\nq: x\n"
+
+      {us, out} =
+        :timer.tc(fn ->
+          Frontmatter.keep_unchanged(value <> "q: y\n", value <> "q: x\n", held)
+        end)
+
+      assert out == "p:\n  - '.5'\nq: y\n"
+      assert us < 5_000_000
+    end
+  end
+
   # With an edit waiting in the update log, reads serve the state's own text.
   # Taking the quotes away from that is the client's change.
   test "quotes the client was served and removed stay removed", %{user: u, vault: v} do
