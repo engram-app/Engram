@@ -212,6 +212,9 @@ fn count_terms(
         out.extend(
             pair_tf
                 .into_iter()
+                .filter(|((a, b), _)| {
+                    tokenizer::pair_kept(tokens[*a as usize], tokens[*b as usize])
+                })
                 .map(|((a, b), n)| (pair_dim(keyed, tokens[a as usize], tokens[b as usize]), n)),
         );
     }
@@ -2402,6 +2405,41 @@ mod tests {
         assert_eq!(adjacent, vec![pair_dim(&k, "shoe", "for")]);
         assert!(doc.pairs.iter().any(|p| p.0 == quoted[0]));
         assert!(doc.pairs.iter().any(|p| p.0 == adjacent[0]));
+    }
+
+    // Junk pairs (index shrink 2026-12-20): two stopwords, or a word past
+    // PAIR_WORD_MAX_CHARS, make no pair term in the document or the query.
+    // Numbers keep theirs (dropping them cost exact queries). A skipped pair
+    // still moves the chain: "of the shoe" pairs "the shoe".
+    #[test]
+    fn junk_pairs_are_skipped_on_both_sides() {
+        let k = keyed(&KEY);
+        let at_max = "x".repeat(tokenizer::PAIR_WORD_MAX_CHARS);
+        let past_max = "y".repeat(tokenizer::PAIR_WORD_MAX_CHARS + 1);
+        let text = format!("of the shoe 2024 12 {at_max} run {past_max} fast");
+        let got = tokenizer::phrase_pairs(&text, None);
+        let want: Vec<(String, String)> = [
+            ("the", "shoe"),
+            ("shoe", "2024"),
+            ("2024", "12"),
+            ("12", at_max.as_str()),
+            (at_max.as_str(), "run"),
+        ]
+        .iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
+        assert_eq!(got, want);
+        let (mut memo, mut buf) = (HashMap::new(), String::new());
+        let mut pairs = Vec::new();
+        count_terms(&text, &k, None, &mut memo, &mut buf, Some(&mut pairs));
+        let mut ids: Vec<u32> = pairs.iter().map(|p| p.0).collect();
+        ids.sort_unstable();
+        let mut want_ids: Vec<u32> = want.iter().map(|(a, b)| pair_dim(&k, a, b)).collect();
+        want_ids.sort_unstable();
+        assert_eq!(ids, want_ids);
+        let (q, a) = query_pairs("of the shoe", &k, None, &["of the".to_string()]);
+        assert!(q.is_empty());
+        assert_eq!(a, vec![pair_dim(&k, "the", "shoe")]);
     }
 
     // A query adds at most MAX_QUERY_PAIRS pair clauses, quoted first, each

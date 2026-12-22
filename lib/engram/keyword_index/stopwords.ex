@@ -6,19 +6,18 @@ defmodule Engram.KeywordIndex.Stopwords do
   any length that are not on the list are kept (no length rule).
 
   The sparse keyword leg keeps stopwords on purpose (BM25's idf already
-  discounts them), so it does not use this list.
+  discounts them), so it does not use this list. kwsearch gen 2 skips a word
+  pair whose two words are both on it (`tokenizer::pair_kept` in
+  `engram_native`, which reads the same file).
   """
 
   alias Engram.KeywordIndex.Tokenizer
 
-  @words ~w(a about above after again against all am an and any are as at be because been
-            before being below between both but by can did do does doing down during each
-            few for from further had has have having he her here hers herself him himself
-            his how i if in into is it its itself just me more most my myself no nor not now
-            of off on once only or other our ours ourselves out over own same she should so
-            some such than that the their theirs them themselves then there these they this
-            those through to too under until up very was we were what when where which while
-            who whom why will with you your yours yourself yourselves)
+  # One list for both sides: the Rust word-pair rule (`tokenizer::pair_kept`)
+  # reads the same file, so the name gate and the pair rule never drift.
+  @words_file Path.expand("../../../native/engram_native/src/stopwords_en.txt", __DIR__)
+  @external_resource @words_file
+  @words @words_file |> File.read!() |> String.split()
 
   @set MapSet.new(@words)
 

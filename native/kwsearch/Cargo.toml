@@ -10,7 +10,7 @@ publish = false
 # note text or HMAC keys: rows carry hashed term ids (kwfeed codec).
 [dependencies]
 kwfeed = { path = "../kwfeed" }
-tantivy = { version = "0.27", default-features = false, features = ["mmap"] }
+tantivy = { version = "0.27", default-features = false, features = ["mmap", "lz4-compression"] }
 postgres = { version = "0.19", features = ["with-uuid-1"] }
 tokio-postgres-rustls = "0.13"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
