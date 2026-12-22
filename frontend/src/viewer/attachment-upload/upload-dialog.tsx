@@ -4,10 +4,14 @@ import { useUpgradeDialog } from "@/billing/upgrade-dialog-provider";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { ScrollArea } from "@/components/ui/scroll-area";
+import { UploadRow } from "@/components/upload-row";
 import { useConfig } from "@/config-context";
 import { useT } from "@/i18n/locale-provider";
 import type { Translate } from "@/i18n/translate";
+import type { UIText } from "@/i18n/ui-text";
+import { intlLocale } from "@/lib/intl-locale";
 import { cn } from "@/lib/utils";
+import { formatBytes } from "../attachment-preview";
 import { FolderPicker } from "./folder-picker";
 import { type UploadFailure, uploadFailure } from "./upload-failure";
 import { claimUploadPath, withoutBlocked } from "./upload-files";
@@ -39,17 +43,7 @@ interface Props {
 	onClose: () => void;
 }
 
-function humanSize(bytes: number): string {
-	if (bytes < 1024) {
-		return `${bytes} B`;
-	}
-	if (bytes < 1024 * 1024) {
-		return `${(bytes / 1024).toFixed(1)} KB`;
-	}
-	return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-}
-
-function statusText(row: Row, t: Translate): string {
+function statusText(row: Row, t: Translate): UIText | "" {
 	switch (row.status) {
 		case "error":
 			return row.error?.text ?? "";
@@ -60,12 +54,17 @@ function statusText(row: Row, t: Translate): string {
 		case "done":
 			return t("Done");
 		default:
-			return t("{size} · {type}", {
-				size: humanSize(row.file.size),
-				type: row.file.type || t("unknown"),
-			});
+			return "";
 	}
 }
+
+const ROW_LOOK = {
+	pending: "waiting",
+	uploading: "active",
+	waiting: "active",
+	done: "done",
+	error: "failed",
+} as const;
 
 const patch = (rows: Row[], i: number, next: Partial<Row>): Row[] =>
 	rows.map((row, idx) => (idx === i ? { ...row, ...next } : row));
@@ -78,7 +77,8 @@ export function AttachmentUploadDialog({
 	defaultFolder,
 	onClose,
 }: Props) {
-	const { t } = useT();
+	const { t, renderedLocale } = useT();
+	const size = (file: File) => formatBytes(file.size, intlLocale(renderedLocale));
 	const [rows, setRows] = useState<Row[]>(() =>
 		initialFiles.map((file): Row => ({ file, status: "pending" })),
 	);
@@ -190,47 +190,41 @@ export function AttachmentUploadDialog({
 					)}
 				</section>
 
-				<ScrollArea className="shrink-0 border-border border-t" viewportClassName="max-h-40">
-					<ul className="px-4">
+				<ScrollArea className="shrink-0 border-border border-t" viewportClassName="max-h-52">
+					<ul className="divide-y divide-border/50 px-4">
 						{rows.map((row, i) => (
-							<li
+							<UploadRow
 								key={`${row.file.name}-${row.file.size}-${row.file.lastModified}`}
-								className="flex items-center justify-between border-border/50 border-b py-1.5 text-sm last:border-b-0"
+								file={row.file}
+								detail={
+									row.status === "pending"
+										? t("{size} · {type}", {
+												size: size(row.file),
+												type: row.file.type || t("unknown"),
+											})
+										: size(row.file)
+								}
+								status={statusText(row, t)}
+								state={ROW_LOOK[row.status]}
+								pct={row.pct}
 							>
-								<span className="truncate">{row.file.name}</span>
-								<span className="ml-2 flex shrink-0 items-center gap-2 text-muted-foreground text-xs">
-									{/* Only the status text is announced; the controls stay outside the live region. */}
-									<output className={row.status === "error" ? "text-destructive" : undefined}>
-										{statusText(row, t)}
-									</output>
-									{row.status === "uploading" || row.status === "waiting" ? (
-										<>
-											<progress
-												aria-label={t("Uploading {name}", { name: row.file.name })}
-												value={row.pct}
-												max={100}
-											/>
-											{row.pct === undefined ? null : t("{pct}%", { pct: row.pct })}
-										</>
-									) : null}
-									{row.status === "error" &&
-									row.error?.upgradeReason !== undefined &&
-									billingEnabled ? (
-										<Button
-											variant="link"
-											size="sm"
-											onClick={() => showUpgrade(row.error?.upgradeReason ?? "")}
-										>
-											{t("Upgrade")}
-										</Button>
-									) : null}
-									{row.status === "error" && row.error?.retry ? (
-										<Button variant="link" size="sm" disabled={busy} onClick={() => retryRow(i)}>
-											{t("Try again")}
-										</Button>
-									) : null}
-								</span>
-							</li>
+								{row.status === "error" &&
+								row.error?.upgradeReason !== undefined &&
+								billingEnabled ? (
+									<Button
+										variant="link"
+										size="sm"
+										onClick={() => showUpgrade(row.error?.upgradeReason ?? "")}
+									>
+										{t("Upgrade")}
+									</Button>
+								) : null}
+								{row.status === "error" && row.error?.retry ? (
+									<Button variant="link" size="sm" disabled={busy} onClick={() => retryRow(i)}>
+										{t("Try again")}
+									</Button>
+								) : null}
+							</UploadRow>
 						))}
 					</ul>
 				</ScrollArea>
