@@ -453,9 +453,13 @@ Rotation clears `keyword_version`, and the resparse rewrites every keyword doc u
 
 ### Retired chunk text copies under the old key
 
-Until the contract release drops `chunk_points.display_ct`, rows indexed before 2026-12-03 can still hold a sealed copy of old big-note chunk text there. The rotation does not re-key it (Engram#3051) and nothing reads it, so after a rotation a leaked old key still opens it. Clear it right after the rotation:
+Until the contract release drops `chunk_points.display_ct`, rows indexed before 2026-12-03 can still hold a sealed copy of old big-note chunk text there. The rotation does not re-key it (Engram#3051) and nothing reads it, so after a rotation a leaked old key still opens it.
 
-    /app/bin/engram rpc 'Engram.Repo.with_tenant("<ID>", fn -> Engram.Repo.query!("UPDATE chunk_points SET display_ct = NULL WHERE user_id = $1 AND display_ct IS NOT NULL", [Ecto.UUID.dump!("<ID>")], timeout: :infinity) end)'
+**Prod data step: needs Todd's typed yes before it runs, every time.** It erases data and has no undo. Once "Verify completion" holds, clear the copies:
+
+    /app/bin/engram rpc 'id = "<ID>"; {:ok, r} = Engram.Repo.with_tenant(id, fn -> Engram.Repo.query!("UPDATE chunk_points SET display_ct = NULL WHERE user_id = $1 AND display_ct IS NOT NULL", [Ecto.UUID.dump!(id)], timeout: :infinity) end); IO.puts("cleared #{r.num_rows}")'
+
+Run it from a shell inside the container (ECS Exec with `--command "/bin/sh"`). Inside the double-quoted `--command` form above, your local shell would expand `$1`. It prints the number of rows cleared; run it again and it must print `cleared 0`. A first run that prints 0 means the user had no such rows or the id is wrong: check the id. Not yet run on any environment (checked by reading the code only).
 
 The update walks the partial index `chunk_points_with_display_index` (`user_id` first). It is safe on every release from 0.116.0 on (0.115.1 and older show the column as search text). Postgres PITR and backups keep the old copies until they expire, and so do dead tuples until vacuum. Delete this section with the column.
 
