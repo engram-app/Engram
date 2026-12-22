@@ -5203,7 +5203,7 @@ defmodule Engram.Notes do
   it: the same text `authoritative_content/3` gives.
 
     * A tail and a CRDT state: the doc (state + tail). The body is not
-      decrypted.
+      decrypted, except a canvas's (`with_canvas_body/2`).
     * An empty tail on a markdown row: the stored body (`stored_current?/2`,
       the rule `get_note/3` serves). The state is not decrypted or rebuilt.
     * Anything else (no state, a canvas): decrypted, then resolved through
@@ -5213,15 +5213,28 @@ defmodule Engram.Notes do
   @spec current_text(map(), Note.t(), [map()]) :: {:ok, String.t()} | {:error, term()}
   def current_text(user, %Note{crdt_state_ciphertext: state} = note, [_ | _] = tail)
       when is_binary(state) do
-    with {:ok, text, _doc} <- authority(user, note, tail), do: {:ok, text}
+    with {:ok, note} <- with_canvas_body(user, note),
+         {:ok, text, _doc} <- authority(user, note, tail),
+         do: {:ok, text}
   end
 
   def current_text(user, %Note{} = note, tail) when is_list(tail) do
     with {:ok, decrypted} <- Crypto.maybe_decrypt_note_fields(note, user) do
-      if stored_current?(decrypted, tail),
+      if stored_current?(%{decrypted | path: type_path(user, decrypted)}, tail),
         do: {:ok, decrypted.content || ""},
         else: authoritative_content(user, decrypted, tail)
     end
+  end
+
+  # A canvas doc with no board is read against the stored body (`doc_text/4`),
+  # which on a raw row is still encrypted: read as empty, it made the board
+  # blank and every link went. Markdown keeps the body undecrypted.
+  defp with_canvas_body(user, note) do
+    path = type_path(user, note)
+
+    if path && CrdtBridge.shape(path) == :canvas,
+      do: Crypto.maybe_decrypt_note_fields(note, user),
+      else: {:ok, note}
   end
 
   @doc """
@@ -5249,7 +5262,36 @@ defmodule Engram.Notes do
   # come from the same statement as `note` (or be read while it is locked).
   # The doc is a read-modify-write's `merge_doc:`, so it mints under the
   # note's server id (`CrdtBridge.doc_from_state/2`).
+  # The one read of a note's text from its doc. The doc's shape comes from the
+  # note's type, so a row with no stored path (a worker's raw row) gives it
+  # here: read as markdown, a canvas projects as "" (Engram#3195).
   defp authority(user, note, tail) do
+    case type_path(user, note) do
+      nil -> {:error, :unknown_note_type}
+      path -> authority_of(user, %{note | path: path}, tail)
+    end
+  end
+
+  # What gives a note's type, nil when nothing does: its path, the stored one
+  # decrypted on a raw row (a row may have one and no name yet), else its name
+  # (`Name.type_path/2`).
+  defp type_path(_user, %Note{path: path}) when is_binary(path), do: path
+
+  defp type_path(user, %Note{path_ciphertext: ct} = note) when is_binary(ct) do
+    case Crypto.maybe_decrypt_note_meta(note, user) do
+      {:ok, %{path: path}} -> path
+      {:error, _} -> nil
+    end
+  end
+
+  defp type_path(user, %Note{} = note) do
+    case Crypto.get_dek(user) do
+      {:ok, dek} -> Name.type_path(note, dek)
+      _ -> nil
+    end
+  end
+
+  defp authority_of(user, note, tail) do
     case Crypto.decrypt_crdt_state(note, user) do
       {:ok, nil} ->
         legacy_authority(user, note, tail)
@@ -8413,6 +8455,11 @@ defmodule Engram.Notes do
       {:ok, doc} ->
         applied = CrdtPersistence.apply_tail_rows(doc, user, row.id, tail_rows)
         stored = fresh.content || ""
+        # From the feed, `row` is the raw re-read: its path is nil, a canvas
+        # projects as "" and `trust_projection?/5` serves the stored body. Kept
+        # so on purpose (Engram#3195): a canvas's doc can hold fewer cards than
+        # its body, and a plugin with no CRDT channel writes what the feed
+        # sends. A GET gets here with a path (`rebuilt_note/3`).
         text = doc_text(doc, state, row.path, stored)
 
         if trust_projection?("feed", row.id, user, {text, applied, tail_rows}, stored),
