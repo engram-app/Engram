@@ -42,7 +42,8 @@ defmodule Engram.Notes.DriftedBody do
   alias Engram.Accounts.User
   alias Engram.Crypto
   alias Engram.Crypto.{Envelope, RotationGate, RotationInProgressError}
-  alias Engram.Notes.{BodyDrift, CrdtText, LineEndings, Note, NoteBody, Revisions}
+  alias Engram.Notes.{BodyDrift, CrdtText, LineEndings, Location, Note, NoteBody, NoteScan}
+  alias Engram.Notes.Revisions
   alias Engram.{Repo, ServiceConfig}
 
   @event [:engram, :notes, :drifted_body]
@@ -151,11 +152,83 @@ defmodule Engram.Notes.DriftedBody do
   @spec keep(verdict()) :: :ok | {:error, :drifted_body_not_kept}
   def keep(:clean), do: :ok
 
-  def keep({:keep, %Note{} = note, hash}) do
+  def keep(verdict),
+    do: if(copy(verdict) == :failed, do: {:error, :drifted_body_not_kept}, else: :ok)
+
+  @doc "`keep/1` for a caller that must know what became of the copy."
+  @spec copy({:keep, Note.t(), String.t() | nil}) :: :kept | :already | :full | :failed
+  def copy({:keep, %Note{} = note, hash}) do
     :ok = hold_off_rotation!(note.user_id)
     result = copy_fun().(note, hash)
     :telemetry.execute(@event, %{count: 1}, %{result: to_string(result), kind: kind(note.path)})
-    if result == :failed, do: {:error, :drifted_body_not_kept}, else: :ok
+    result
+  end
+
+  @doc """
+  What `Engram.Notes.BodyKeep` must do with a whole row, `check/4` without its
+  shortcuts: the stored text itself is read (not its hash), whatever the kill
+  switch says and whatever the file type. Only a text proven to be what the
+  state alone projects is `:equal`; whatever cannot be compared is kept, with
+  why: `:no_state`, `:no_path`, `:other_file` (its state is not its text),
+  `:underivable`, else `:differs`. `{:error, :unreadable}`: no text to keep.
+  """
+  @spec judge(Note.t(), User.t(), binary()) ::
+          :empty
+          | :equal
+          | {atom(), {:keep, Note.t(), String.t()}}
+          | {:error, :unreadable}
+  def judge(%Note{} = note, %User{} = user, key) do
+    case stored_fields(note, user) do
+      {:ok, %Note{content: text}} when text in [nil, ""] ->
+        :empty
+
+      {:ok, %Note{content: stored} = plain} ->
+        note = %{note | path: Location.with_keyless_path(user, plain).path}
+
+        case why_kept(note, stored, user) do
+          :equal -> :equal
+          why -> {why, {:keep, note, Crypto.hmac_content_hash(key, stored)}}
+        end
+
+      _ ->
+        {:error, :unreadable}
+    end
+  end
+
+  defp stored_fields(note, user), do: Crypto.decrypt_note_fields_stored(note, user)
+
+  defp why_kept(note, stored, user) do
+    kind = kind(note.path)
+
+    cond do
+      kind == :unknown -> :no_path
+      kind == nil -> :other_file
+      is_nil(note.crdt_state_ciphertext) -> :no_state
+      true -> note |> derived(kind, user) |> compared(stored, kind)
+    end
+  end
+
+  # A state no reader can derive proves nothing, a crashing derive included.
+  defp derived(note, kind, user) do
+    NoteScan.safe(fn ->
+      with {:ok, state} <- Crypto.decrypt_crdt_state(note, user), do: shown(note, state, kind)
+    end)
+  end
+
+  defp compared(text, stored, kind) when is_binary(text),
+    do: if(formatting_only?(text, stored, kind), do: :equal, else: :differs)
+
+  defp compared(_no_text, _stored, _kind), do: :underivable
+
+  @doc """
+  Whether the row still holds the body and state `note` was read with. Under
+  the vault seq lock no save can change that until the caller commits.
+  """
+  @spec unchanged?(Note.t()) :: boolean()
+  def unchanged?(%Note{} = note) do
+    held = [:content_nonce | @fence]
+    now = NoteBody.get(note.id, held ++ [:content_ciphertext])
+    now != nil and Map.take(now, held) == Map.take(note, held)
   end
 
   # A rotation does not rewrap copies, so it asks for them once it holds the
