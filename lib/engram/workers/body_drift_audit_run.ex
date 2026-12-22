@@ -39,8 +39,9 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   run's own `run_id` and `started_at`. Metrics:
   `engram_prom_ex_notes_body_audit_*`. A run that died has `started`, no
   ending, and `body_audit_completed` 0 (or no series). It passed when it
-  completed with `unexplained`, `errors` (unreadable) and
-  `null_state_with_content` 0 and `scanned` matching `live`.
+  completed with `unexplained`, `tail_unexplained`, `canvas_blank_with_body`,
+  `errors` (unreadable) and `null_state_with_content` 0 and `scanned`
+  matching `live`.
 
   Counts and HMAC'd ids only. The raw cursor stays in the state row.
   """
@@ -68,8 +69,9 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   @doc "The measurements of `[:engram, :notes, :body_audit]`, each a gauge."
   # No @spec: dialyzer's :underspecs flags `[atom()]` against the literal list.
   def measurements,
-    do: ~w(live scanned compared matched mismatched unexplained tail tail_only not_projectable
-         empty null_state_with_content errors completed started_at_unix)a
+    do: ~w(live scanned compared matched mismatched unexplained tail tail_unexplained tail_only
+         not_projectable empty canvas_blank_with_body null_state_with_content errors
+         completed started_at_unix)a
 
   @impl Oban.Worker
   def timeout(_job), do: :timer.minutes(5)
@@ -178,6 +180,7 @@ defmodule Engram.Workers.BodyDriftAuditRun do
         :started_at_unix -> {:started_at_unix, row["started_at"]}
         :errors -> {:errors, BodyDriftAudit.errors(snapshot)}
         :tail -> {:tail, BodyDriftAudit.tail(snapshot)}
+        :tail_unexplained -> {:tail_unexplained, BodyDriftAudit.tail_unexplained(snapshot)}
         key -> {key, Map.fetch!(snapshot, to_string(key))}
       end)
 

@@ -178,6 +178,67 @@ defmodule Engram.Workers.BodyDriftAuditRunTest do
                r.null_state_with_content + r.errors
   end
 
+  # `BodyRead` reads the state alone, tail or not, so both of these would
+  # change or lose text once `content_ct` goes: neither may read as a pass.
+  test "drift under a tail and a board only in the stored body reach the metrics",
+       %{user: user, vault: vault, ids: [tailed, _, _]} do
+    seal = fn id, text ->
+      {:ok, enc} = Crypto.encrypt_note_fields(%{content: text}, user, id)
+
+      Engram.Fixtures.write_note_body!(id,
+        content_ciphertext: enc.content_ciphertext,
+        content_nonce: enc.content_nonce
+      )
+    end
+
+    seal.(tailed, "SECRET drift\n")
+
+    {:ok, _} =
+      Repo.with_tenant(user.id, fn ->
+        Repo.insert!(%Engram.Notes.CrdtUpdateLog{
+          note_id: tailed,
+          user_id: user.id,
+          vault_id: vault.id,
+          update_ciphertext: :crypto.strong_rand_bytes(32),
+          update_nonce: :crypto.strong_rand_bytes(12),
+          inserted_at: DateTime.utc_now()
+        })
+      end)
+
+    {:ok, board} =
+      Notes.upsert_note(
+        user,
+        vault,
+        %{path: "Secret/b.canvas", content: ~s({"nodes":[],"edges":[]})},
+        actor: "api"
+      )
+
+    on_exit(fn -> CrdtRegistry.terminate_room(board.id) end)
+    CrdtRegistry.terminate_room(board.id)
+
+    seal.(
+      board.id,
+      ~s({"nodes":[{"id":"a","type":"text","text":"x","x":0,"y":0}],"edges":[]})
+    )
+
+    flag(true)
+    # Over a hop, so both counts cross the stored JSON.
+    assert {:snooze, _} = Run.run(@one_page)
+    log = capture_log(fn -> assert :ok = Run.run() end)
+
+    assert log =~ "tail_unexplained=1"
+    assert log =~ "canvas_blank_with_body=1"
+
+    assert_received {:audit,
+                     %{
+                       completed: 1,
+                       unexplained: 0,
+                       tail: 1,
+                       tail_unexplained: 1,
+                       canvas_blank_with_body: 1
+                     }}
+  end
+
   test "flag off and the hop's end both stop inside a page, losing no note" do
     flag(true)
     # The default page holds all three notes.

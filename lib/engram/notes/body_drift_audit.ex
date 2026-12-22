@@ -27,7 +27,11 @@ defmodule Engram.Notes.BodyDriftAudit do
       `mismatch_ids` lists the first #{100} as HMAC digests.
     * `tail`: notes with state AND update-log rows. The stored body lags the
       tail by design, so these compare the state-only text and count apart
-      (`matched`, `mismatched`, `unexplained`).
+      (`matched`, `mismatched`, `unexplained`). A checkpoint writes both
+      columns together, so `tail.unexplained` is drift too: it must be 0.
+    * `canvas_blank_with_body`: notes, tail or not, whose board is only in
+      `content_ct`. Explained, but dropping `content_ct` would lose the
+      board, so it must be 0 too.
     * `tail_only`: no state, tail rows (genesis inserts, #1339): nothing to
       compare until a checkpoint.
     * `null_state_with_content`: live projectable notes with no state, no
@@ -174,6 +178,7 @@ defmodule Engram.Notes.BodyDriftAudit do
       not_projectable: 0,
       empty: 0,
       live: 0,
+      canvas_blank_with_body: 0,
       errors: %{},
       decode: %{},
       decode_by_clients: %{},
@@ -373,16 +378,26 @@ defmodule Engram.Notes.BodyDriftAudit do
         %{acc | null_state_with_content: acc.null_state_with_content + 1}
 
       c ->
-        acc |> timing(o) |> outcome(c, o, note_id)
+        acc |> timing(o) |> stored_only(c) |> outcome(c, o, note_id)
     end
   end
 
-  defp outcome(acc, class, %{tail?: true}, _note_id) do
+  # The board is only in `content_ct`: counted with or without a tail.
+  defp stored_only(acc, :canvas_blank_with_body), do: bump(acc, :canvas_blank_with_body)
+  defp stored_only(acc, _class), do: acc
+
+  defp outcome(acc, class, %{tail?: true} = o, note_id) do
     tail =
       case class do
-        :match -> Map.update!(acc.tail, :matched, &(&1 + 1))
-        :unexplained -> acc.tail |> bump(:mismatched) |> bump(:unexplained)
-        _explained -> bump(acc.tail, :mismatched)
+        :match ->
+          bump(acc.tail, :matched)
+
+        :unexplained ->
+          :ok = warn_mismatch(acc.tail.unexplained, o, HMAC.hash_id(note_id))
+          acc.tail |> bump(:mismatched) |> bump(:unexplained)
+
+        _explained ->
+          bump(acc.tail, :mismatched)
       end
 
     %{acc | tail: tail}
@@ -407,17 +422,7 @@ defmodule Engram.Notes.BodyDriftAudit do
   defp unexplained(acc, o, note_id) do
     hashed = HMAC.hash_id(note_id)
 
-    if acc.unexplained < @max_mismatch_ids do
-      Logger.warning(
-        "body drift audit mismatch",
-        Metadata.with_category(:warning, :data,
-          note_hmac: hashed,
-          kind: o.kind,
-          size_bucket: o.bucket
-        )
-        |> Metadata.ship_to_loki()
-      )
-    end
+    :ok = warn_mismatch(acc.unexplained, o, hashed)
 
     %{
       acc
@@ -429,6 +434,21 @@ defmodule Engram.Notes.BodyDriftAudit do
             else: acc.mismatch_ids
           )
     }
+  end
+
+  # `seen`: how many of its kind (tail or not) were logged before it.
+  defp warn_mismatch(seen, _o, _hashed) when seen >= @max_mismatch_ids, do: :ok
+
+  defp warn_mismatch(_seen, o, hashed) do
+    Logger.warning(
+      "body drift audit mismatch",
+      Metadata.with_category(:warning, :data,
+        note_hmac: hashed,
+        kind: o.kind,
+        size_bucket: o.bucket
+      )
+      |> Metadata.ship_to_loki()
+    )
   end
 
   defp timing(acc, %{us: us, peak: peak, bucket: bucket, clients: clients}) do
@@ -509,7 +529,7 @@ defmodule Engram.Notes.BodyDriftAudit do
   # the metrics report. Timings, kinds and the hashed id list are `run/1`'s
   # alone (an unexplained id is logged when it is found).
   @counters ~w(scanned compared matched mismatched unexplained tail_only null_state_with_content
-               not_projectable empty live)a
+               not_projectable empty live canvas_blank_with_body)a
   @tail ~w(matched mismatched unexplained)a
 
   defp snapshot(acc) do
@@ -568,10 +588,12 @@ defmodule Engram.Notes.BodyDriftAudit do
       unexplained: snapshot["unexplained"],
       tail_matched: snapshot["tail"]["matched"],
       tail_mismatched: snapshot["tail"]["mismatched"],
+      tail_unexplained: tail_unexplained(snapshot),
       tail_only: snapshot["tail_only"],
       not_projectable: snapshot["not_projectable"],
       empty: snapshot["empty"],
       null_state: snapshot["null_state_with_content"],
+      canvas_blank_with_body: snapshot["canvas_blank_with_body"],
       unreadable: errors(snapshot),
       classes: labels(snapshot["classes"]),
       error_reasons: labels(snapshot["errors"]),
@@ -586,6 +608,10 @@ defmodule Engram.Notes.BodyDriftAudit do
   @doc "How many notes had update-log rows on top of their state (compared apart)."
   @spec tail(map()) :: non_neg_integer()
   def tail(%{"tail" => tail}), do: tail["matched"] + tail["mismatched"]
+
+  @doc "How many of those mismatch with no known cause."
+  @spec tail_unexplained(map()) :: non_neg_integer()
+  def tail_unexplained(%{"tail" => tail}), do: tail["unexplained"]
 
   defp labels(counts), do: Enum.map_join(Enum.sort(counts), " ", fn {k, n} -> "#{k}=#{n}" end)
 end

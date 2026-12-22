@@ -46,14 +46,16 @@ flip PR.
   finished. Trust it only from an instance whose
   `..._body_audit_started_at_unix` is later than your flip: a second worker
   node can still report an earlier run.
-- Pass, all of: completed; `unexplained`, `errors` and
-  `null_state_with_content` 0; `scanned` equal to `live` but for the notes
+- Pass, all of: completed; `unexplained`, `tail_unexplained`,
+  `canvas_blank_with_body` (the board is only in the stored body), `errors`
+  and `null_state_with_content` 0; `scanned` equal to `live` but for the notes
   created or trashed during the run, and neither 0. (`unreadable` and
   `null_state` in the log line; `error_reasons` says why, `classes` counts the
   explained mismatches.)
 - Not compared, so not proven by a pass: `scanned` minus `compared` is
-  `tail` (edits not yet checkpointed) + `tail_only` + `not_projectable` +
-  `empty` + `null_state_with_content` + `errors`. Trashed notes are not
+  `tail` (edits not yet checkpointed; only their last checkpoint is
+  compared) + `tail_only` + `not_projectable` + `empty` +
+  `null_state_with_content` + `errors`. Trashed notes are not
   scanned at all.
 
 `keyword_read` (`"sparse"` or `"tantivy"`, default env `KEYWORD_READ`, then
