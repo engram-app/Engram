@@ -33,7 +33,9 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   with an empty point set, the Tantivy orphan pass (index docs vs chunk
   rows). Every note a diff pushes is a repair the feed should have made:
   `[:engram, :keyword_reconcile, :repair]` (`notes`) and a warning with
-  the user and note ids.
+  the user and note ids, one of each per `note` state: `live`, or `gone`
+  (trashed or missing: leftovers no search shows). Users miss results only
+  through a `live` one.
 
   Two things bring the next diff forward (Engram#3157):
 
@@ -477,6 +479,7 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
           mode,
           groups(candidates(mode, pg, index), pg, Map.get(budget, :read_bytes, @read_bytes)),
           index,
+          MapSet.new(pg, &elem(&1, 0)),
           budget
         )
         |> finish_page(until)
@@ -495,8 +498,9 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   defp finish_page({:error, _} = error, _until), do: error
 
   # Read groups in note-id order; stops between groups once the job budget
-  # is spent, resuming after the last pushed note.
-  defp push_groups(user, mode, groups, index, budget) do
+  # is spent, resuming after the last pushed note. `live`: the ids of the
+  # page's live notes in Postgres.
+  defp push_groups(user, mode, groups, index, live, budget) do
     Enum.reduce_while(groups, {:ok, :all, budget, @nothing}, fn
       {ids, bytes}, {:ok, _, budget, got} ->
         if spent?(budget) and got.pushed + got.skipped > 0 do
@@ -509,7 +513,7 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
               # Stale or tombstoned: a newer feed write won, a race, not
               # a repair.
               applied = length(ids) - counts.skipped - counts.stale - counts.tomb
-              repaired = repaired(mode, user, ids, applied)
+              repaired = repaired(mode, user, Enum.split_with(ids, &(&1 in live)), applied)
 
               got = %{
                 pushed: got.pushed + length(ids) - counts.skipped,
@@ -533,17 +537,34 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   # kwsearch, so any note a diff pushes means a feed row went missing (or a
   # race with a write still in the feed): a bug to see, not routine. Ids
   # only, never content.
-  defp repaired("diff", user, ids, pushed) when pushed > 0 do
-    :telemetry.execute([:engram, :keyword_reconcile, :repair], %{notes: pushed}, %{mode: "diff"})
+  #
+  # kwsearch reports how many notes it applied, not which. When it refused
+  # some of a mixed group, the live count is an upper bound: a live repair is
+  # never reported as `gone`.
+  defp repaired("diff", user, {live, gone}, pushed) when pushed > 0 do
+    live_count = min(length(live), pushed)
 
-    Logger.warning(
-      "keyword reconcile repaired notes",
-      # One string: every formatter prints it (the text one drops lists).
-      Metadata.with_category(:warning, :search,
-        user_id: user.id,
-        note_ids: Enum.join(ids, " ")
+    for {state, ids, count} <- [
+          {:live, live, live_count},
+          {:gone, gone, pushed - live_count}
+        ],
+        count > 0 do
+      :telemetry.execute([:engram, :keyword_reconcile, :repair], %{notes: count}, %{
+        mode: "diff",
+        note: state
+      })
+
+      Logger.warning(
+        "keyword reconcile repaired notes",
+        # One string: every formatter prints it (the text one drops lists).
+        Metadata.with_category(:warning, :search,
+          user_id: user.id,
+          note_ids: Enum.join(ids, " "),
+          total_count: count,
+          reason: state
+        )
       )
-    )
+    end
 
     pushed
   end
@@ -694,7 +715,7 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   @spec page_query(String.t(), String.t() | nil, pos_integer()) :: Ecto.Query.t()
   def page_query(user_id, after_note, size) do
     # The note's chunk rows: count and point digest (`Digest`), one
-    # aggregate over `chunk_points_note_id_position_index` per note.
+    # aggregate over `chunk_points_note_position_cover` per note.
     chunks =
       from(p in ChunkPoint,
         where: p.note_id == parent_as(:body).note_id,

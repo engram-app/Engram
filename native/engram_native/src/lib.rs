@@ -1023,7 +1023,7 @@ fn chunk<'a>(
     title: TitleArg,
     aliases: Vec<String>,
     lead: Option<String>,
-    legacy: bool,
+    layout: chunker::Layout,
 ) -> (Vec<Term<'a>>, usize) {
     memory::measured(|| {
         let mut out = Terms::new(env);
@@ -1033,7 +1033,7 @@ fn chunk<'a>(
             title.as_title(),
             &aliases,
             lead.as_deref(),
-            legacy,
+            layout,
             &mut out,
         );
         out.out
@@ -1088,7 +1088,7 @@ fn chunk_job_nif(
     title: TitleArg,
     aliases: Vec<String>,
     lead: Option<String>,
-    legacy: bool,
+    layout: chunker::Layout,
 ) -> (ResourceArc<ChunkJob>, usize) {
     memory::measured(|| {
         let job = chunker::Job::new(
@@ -1097,7 +1097,7 @@ fn chunk_job_nif(
             title.as_title(),
             &aliases,
             lead.as_deref(),
-            legacy,
+            layout,
         );
         ResourceArc::new(ChunkJob(std::sync::Mutex::new(job.into_owned())))
     })
@@ -1123,7 +1123,7 @@ fn chunk_step_nif<'a>(env: Env<'a>, job: ResourceArc<ChunkJob>) -> NifResult<(St
     Ok(((done, terms.cleared, terms.out), peak))
 }
 
-sized_nif!(chunk, chunk_nif, chunk_dirty_nif, <'a>(env, content: &str, folder: &str, title: TitleArg, aliases: Vec<String>, lead: Option<String>, legacy: bool) [content, folder, title, aliases, lead, legacy] -> (Vec<Term<'a>>, usize));
+sized_nif!(chunk, chunk_nif, chunk_dirty_nif, <'a>(env, content: &str, folder: &str, title: TitleArg, aliases: Vec<String>, lead: Option<String>, layout: chunker::Layout) [content, folder, title, aliases, lead, layout] -> (Vec<Term<'a>>, usize));
 
 /// `Frontmatter.split/1` as offsets: nil, or {block_start, block_end,
 /// body_start, add_newline}, with the native peak. Takes raw bytes: invalid

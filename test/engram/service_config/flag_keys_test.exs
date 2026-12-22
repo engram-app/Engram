@@ -19,10 +19,18 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
   test "release L's, P's and R5's boot-step kill switches are flags-only flag keys" do
     for key <-
           ~w(notes_shape_relax notes_name_unique_build notes_manifest_name_build notes_path_contract
-             chunks_contract)a do
+             chunks_contract index_contract)a do
       assert key in Overrides.flags_only(), "#{key} not flags-only"
       assert {:ok, ^key} = Overrides.flag_key(Atom.to_string(key))
       assert :ok = Overrides.validate(key, false)
+    end
+  end
+
+  test "the index window's switch and abort are flags-only flag keys" do
+    for key <- [:reindex_c3, :index_key_swap, :index_window_abort, :index_window_check] do
+      assert key in Overrides.flags_only()
+      assert {:ok, ^key} = Overrides.flag_key(Atom.to_string(key))
+      assert :ok = Overrides.validate(key, true)
     end
   end
 
@@ -32,6 +40,14 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     assert :ok = Overrides.validate(:body_drift_audit, true)
     assert {:error, _} = Overrides.validate(:body_drift_audit, "on")
     assert Engram.ServiceConfig.get(:body_drift_audit, false) == false
+  end
+
+  test "the leftover count's switch is a flags-only boolean, default off" do
+    assert {:ok, :body_audit_leftovers} = Overrides.flag_key("body_audit_leftovers")
+    assert :body_audit_leftovers in Overrides.flags_only()
+    assert :ok = Overrides.validate(:body_audit_leftovers, true)
+    assert {:error, _} = Overrides.validate(:body_audit_leftovers, "on")
+    assert Engram.ServiceConfig.get(:body_audit_leftovers, false) == false
   end
 
   test "release P retired the name_reads kill switch" do

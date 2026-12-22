@@ -35,6 +35,7 @@ defmodule Engram.Notes do
     CrdtPersistence,
     CrdtTransport,
     CrdtUpdateLog,
+    DriftedBody,
     EffectiveDates,
     Enqueue,
     FlatFields,
@@ -55,7 +56,8 @@ defmodule Engram.Notes do
     PreImageFence,
     Revisions,
     TagsTerm,
-    VaultScanCache
+    VaultScanCache,
+    WriteMetric
   }
 
   alias Engram.Folders.Drift
@@ -221,6 +223,44 @@ defmodule Engram.Notes do
   end
 
   @doc """
+  The one live row with `id`, if it is `user`'s and in `vault`: the rows of
+  `scoped_live/2` with that id. A lookup by id composes from here, never from
+  `scoped_live/2`.
+
+  The tenant is checked as `(column = value) IS TRUE`, which no index can
+  serve, so `notes_pkey` drives the read once `notes` has statistics (a new
+  database has none until its first ANALYZE). As plain equalities they
+  offer every `(user_id, vault_id, ...)` and `(vault_id, ...)` index, which
+  ties with the primary key at an estimated one row and then reads the whole
+  vault: in a generic plan (an average vault), and in a CUSTOM plan of a vault
+  no ANALYZE has seen, which is every first sync. So running it unnamed
+  (`Engram.Notes.Keys.lookup?/1`) would not help.
+  `docs/context/notes-generic-plan-mis-pick.md`, sixth instance.
+  """
+  @spec scoped_live_id(map(), map() | term(), Ecto.UUID.t()) :: Ecto.Query.t()
+  def scoped_live_id(user, vault, id) do
+    from(n in scoped_id(user, vault, id), where: is_nil(n.deleted_at))
+  end
+
+  # `scoped_live_id/3` with tombstones: the rows of `scoped/2` with that id.
+  # A nil tenant raises, as `==` does: `(column = NULL) IS TRUE` would answer
+  # "not found".
+  defp scoped_id(%{id: user_id}, vault, id) when is_binary(user_id) do
+    from(n in Note,
+      where: n.id == ^id,
+      where: fragment("(? = ?) IS TRUE", n.user_id, type(^user_id, Ecto.UUID)),
+      where: ^checked_in_vault(vault)
+    )
+  end
+
+  # `vault_id == ^vault_id` as a check on a row read by id, never an index
+  # condition (`scoped_live_id/3`).
+  defp checked_in_vault(%{id: vault_id}), do: checked_in_vault(vault_id)
+
+  defp checked_in_vault(vault_id) when is_binary(vault_id),
+    do: dynamic([n], fragment("(? = ?) IS TRUE", n.vault_id, type(^vault_id, Ecto.UUID)))
+
+  @doc """
   Task 11.3: everything a search hit shows, from Postgres, keyed by the hits'
   point ids: the hit's vault (from its note), its display text and heading,
   and the note's display fields. ONE query for the hits (`chunk_points`, joined
@@ -230,7 +270,7 @@ defmodule Engram.Notes do
   Display text (notes-chunks-hyperopt 2.4b), from `chunk_points`:
     * a row with `slice_sum` re-derives its chunk from the note content,
       decrypted once per note, chunked once per note
-      (`Engram.Indexing.display_chunks/3`), at the row's position. The
+      (`Engram.Indexing.display_chunks/4`), at the row's position. The
       heading comes from the same re-derivation (rows store none). A chunk
       whose checksum differs (the note was edited since its index) still
       shows the current chunk at that position, counted
@@ -309,7 +349,7 @@ defmodule Engram.Notes do
            note_id: p.note_id,
            position: p.position,
            slice_sum: p.slice_sum
-         }, struct(n, @note_meta_fields)}
+         }, struct(n, ^[:chunker_version | @note_meta_fields])}
     )
   end
 
@@ -389,6 +429,7 @@ defmodule Engram.Notes do
               :kind,
               :user_id,
               :dek_version,
+              :chunker_version,
               :content_ciphertext,
               :content_nonce
             ]),
@@ -409,7 +450,7 @@ defmodule Engram.Notes do
       |> Enum.zip_with(Enum.zip(structs, counts), fn decrypted, {n, count} ->
         case decrypted do
           {:ok, %{content: content}} ->
-            {n.id, Engram.Indexing.display_chunks(content || "", paths[n.id], count)}
+            {n.id, display_chunks(content, paths[n.id], count, n)}
 
           {:error, _} ->
             {n.id, :error}
@@ -418,6 +459,9 @@ defmodule Engram.Notes do
       |> Map.new()
     end
   end
+
+  defp display_chunks(content, path, count, note),
+    do: Engram.Indexing.display_chunks(content || "", path, count, note.chunker_version)
 
   defp search_hit({:ok, %{deleted_at: %DateTime{}}}, _chunk, _keys), do: :deleted
   defp search_hit({:error, _}, _chunk, _keys), do: :note_undecryptable
@@ -429,6 +473,7 @@ defmodule Engram.Notes do
       source_path: note.path,
       title: note.title,
       tags: note.tags || [],
+      chunker_version: note.chunker_version,
       text: nil,
       heading_path: nil
     }
@@ -1472,8 +1517,8 @@ defmodule Engram.Notes do
       |> Enum.reject(fn {_k, v} -> is_nil(v) end)
 
     query =
-      from(n in scoped_live(user, vault),
-        where: n.id == ^note_id and n.kind == "note",
+      from(n in scoped_live_id(user, vault, note_id),
+        where: n.kind == "note",
         where: ^dynamic(^mtime_changed or ^ctime_changed),
         update: [set: ^set]
       )
@@ -1786,9 +1831,8 @@ defmodule Engram.Notes do
     if is_nil(Ecto.Changeset.get_field(changeset, :path_hmac)) do
       ours_query =
         from(n in exclude(lookup_query, :where),
-          where:
-            n.id == ^note_id and n.content_nonce == ^ours and
-              n.vault_id == ^Ecto.Changeset.get_field(changeset, :vault_id)
+          where: n.id == ^note_id and n.content_nonce == ^ours,
+          where: ^checked_in_vault(Ecto.Changeset.get_field(changeset, :vault_id))
         )
 
       Repo.one(ours_query) || Repo.one(lookup_query) || name_holder(lookup_query, changeset)
@@ -2628,7 +2672,7 @@ defmodule Engram.Notes do
                   # relocate; Enqueue.enqueue never raises.
                   _ =
                     if crdt_rename_rewrites?(origin) do
-                      enqueue_crdt_rename_rewrite(user, vault, moved.id, decrypted.path)
+                      enqueue_crdt_rename_rewrite(user, vault, moved, decrypted.path)
                     end
 
                   # Carry the OLD path so the post-commit handler can fan an
@@ -2677,7 +2721,7 @@ defmodule Engram.Notes do
   # this very function), but this runs INSIDE the relocate transaction and
   # a rewrite failure must never fail the rename — so an error skips the
   # enqueue (ids-only warning) instead of crashing the transaction.
-  defp enqueue_crdt_rename_rewrite(user, vault, note_id, old_path) do
+  defp enqueue_crdt_rename_rewrite(user, vault, %{id: note_id, seq: seq}, old_path) do
     case Crypto.get_dek(user) do
       {:ok, dek} ->
         aad = Crypto.aad_for_row("oban_rewrite_note_links", "old_path", note_id)
@@ -2692,7 +2736,8 @@ defmodule Engram.Notes do
             old_path_hmac_b64!(user, old_path),
             Base.encode64(Links.basename_hmac(user, Links.basename_key(old_path))),
             old_path_ciphertext: Base.encode64(ct),
-            old_path_nonce: Base.encode64(nonce)
+            old_path_nonce: Base.encode64(nonce),
+            seq: seq
           ),
           "rewrite_note_links"
         )
@@ -2891,7 +2936,7 @@ defmodule Engram.Notes do
             # left no old-path tombstone for the worker to read.
             _ =
               if renamed? and crdt_rename_rewrites?(origin) do
-                enqueue_crdt_rename_rewrite(user, vault, decrypted.id, prior.path)
+                enqueue_crdt_rename_rewrite(user, vault, decrypted, prior.path)
               end
 
             # A rename-restore carries the OLD (tombstone) path so peers clear
@@ -3347,6 +3392,7 @@ defmodule Engram.Notes do
                   ]
               )
 
+        crdt = Map.put(crdt, :drifted, drifted_body(prior, nil, crdt, user))
         seq = Engram.Vaults.next_seq!(prior.vault_id)
 
         case check.() do
@@ -3411,7 +3457,11 @@ defmodule Engram.Notes do
     # (docs/context/rls-enforcement-testing-traps.md, trap 8).
     db_opts = Keyword.put_new(db_opts, :mode, :savepoint)
 
-    case fenced_update(snapshot_fenced(changeset, prior), prior, :move, db_opts) do
+    written =
+      with :ok <- DriftedBody.keep(crdt.drifted),
+           do: fenced_update(snapshot_fenced(changeset, prior), prior, :move, db_opts)
+
+    case written do
       {:ok, updated} ->
         _ =
           if was_tombstoned do
@@ -3434,6 +3484,8 @@ defmodule Engram.Notes do
         _ =
           if prior.content_hash != crdt.content_hash,
             do: Revisions.record_write(prior, actor, recording)
+
+        :ok = WriteMetric.count(actor)
 
         # A queued job means the returned prev hash is the new one, so a
         # caller that queues on a hash change does not queue twice.
@@ -4094,7 +4146,11 @@ defmodule Engram.Notes do
       # to exactly the writer it needs to catch: replay_tail finds the pruned
       # rows gone, the merge silently uses the stale snapshot, the version
       # still matches, and the checkpoint's ops are destroyed.
-      case fenced_update(snapshot_fenced(changeset, existing), existing, :rest, db_opts) do
+      written =
+        with :ok <- DriftedBody.keep(crdt.drifted),
+             do: fenced_update(snapshot_fenced(changeset, existing), existing, :rest, db_opts)
+
+      case written do
         # Thread crdt.content_hash (HMAC of projection) alongside merged_text
         # so callers can include the stored hash in broadcast digests without
         # re-deriving it.
@@ -4113,10 +4169,12 @@ defmodule Engram.Notes do
                   Keyword.fetch!(opts, :recording)
                 )
 
+          :ok = WriteMetric.count(Keyword.fetch!(opts, :actor))
           {:ok, {existing.content_hash, updated, crdt.merged_text, crdt.content_hash}}
 
-        {:error, changeset} ->
-          {:error, changeset}
+        # A changeset, or `:drifted_body_not_kept`.
+        {:error, _} = error ->
+          error
 
         :stale_snapshot ->
           :stale_snapshot
@@ -4165,7 +4223,31 @@ defmodule Engram.Notes do
         |> Map.put(:crdt_state_ciphertext, crdt.crdt_state_ciphertext)
         |> Map.put(:crdt_state_nonce, crdt.crdt_state_nonce)
 
-      {:ok, {crdt, phase_b}}
+      {:ok,
+       {Map.put(crdt, :drifted, drifted_body(existing, sanitized_path, crdt, user)), phase_b}}
+    end
+  end
+
+  # What a REST, MCP or move write must keep before it replaces the body.
+  # `crdt.shown` is the doc's own text just before this write's edit, never the
+  # text a caller read (that can be the stored body itself, `doc_text/4`). If
+  # it hashes as the stored body, the edit was made against all of it, pending
+  # tail edits or not, and nothing is built twice. Otherwise the row's state
+  # alone decides.
+  # `path`: what the note is now, nil to derive it. A move's target may be
+  # another kind of file, and a row read by id carries no path.
+  defp drifted_body(%Note{content_hash: hash}, _path, %{content_hash: hash}, _user), do: :clean
+
+  defp drifted_body(%Note{} = existing, path, %{shown: shown}, user) do
+    with {:ok, key} <- Crypto.dek_content_hash_key(user),
+         false <- DriftedBody.stored?(existing, shown, key),
+         {:ok, state} <- Crypto.decrypt_crdt_state(existing, user) do
+      path = path || Location.with_keyless_path(user, existing).path
+      DriftedBody.check(%{existing | path: path}, state, user, key)
+    else
+      true -> :clean
+      # The merge read both a moment ago: refuse nothing, keep the body.
+      _ -> DriftedBody.unjudged(existing)
     end
   end
 
@@ -4301,6 +4383,9 @@ defmodule Engram.Notes do
        ) do
     lineage = CrdtBridge.lineage(existing)
 
+    # Before the merge changes the doc.
+    shown = CrdtBridge.project(doc, path)
+
     with {:ok, stored_clock} <- stored_server_clock(existing, user, lineage),
          {:ok, merged} <-
            CrdtBridge.merge_plaintext_into_doc(
@@ -4308,7 +4393,10 @@ defmodule Engram.Notes do
              incoming_content,
              CrdtBridge.merge_opts(path, note_id)
            ),
-         do: crdt_merge_result(merged, user, note_id, path, {lineage, stored_clock})
+         do:
+           merged
+           |> Map.put(:shown, shown)
+           |> crdt_merge_result(user, note_id, path, {lineage, stored_clock})
   end
 
   # A genesis insert with the client's doc: stored as the client built it, no
@@ -4437,16 +4525,21 @@ defmodule Engram.Notes do
     case CrdtBridge.doc_from_state(prior_state, lineage) do
       {:ok, snapshot_doc} ->
         stored_clock = {lineage, CrdtBridge.server_clock(snapshot_doc, lineage)}
+        # Before the merge changes the doc.
+        shown = CrdtBridge.project(snapshot_doc, path)
 
-        {merge_snapshot_doc(
-           snapshot_doc,
-           prior_state,
-           incoming_content,
-           user,
-           note_id,
-           vault_id,
-           path
-         ), stored_clock}
+        merged =
+          merge_snapshot_doc(
+            snapshot_doc,
+            prior_state,
+            incoming_content,
+            user,
+            note_id,
+            vault_id,
+            path
+          )
+
+        {with({:ok, merged} <- merged, do: {:ok, Map.put(merged, :shown, shown)}), stored_clock}
 
       {:error, _} = err ->
         {err, 0}
@@ -4519,7 +4612,7 @@ defmodule Engram.Notes do
     do: crdt_merge_result(merged, user, note_id, path, {note_id, 0})
 
   defp crdt_merge_result(
-         %{state: new_state, text: merged_text, doc: doc},
+         %{state: new_state, text: merged_text, doc: doc} = merged,
          user,
          note_id,
          path,
@@ -4535,6 +4628,8 @@ defmodule Engram.Notes do
          crdt_state_ciphertext: ct,
          crdt_state_nonce: nonce,
          merged_text: merged_text,
+         # The text the merge started from (`drifted_body/4`).
+         shown: Map.get(merged, :shown),
          content_hash: Crypto.hmac_content_hash(key, merged_text),
          title: title,
          tags: tags
@@ -5118,7 +5213,7 @@ defmodule Engram.Notes do
   it: the same text `authoritative_content/3` gives.
 
     * A tail and a CRDT state: the doc (state + tail). The body is not
-      decrypted.
+      decrypted, except a canvas's (`with_canvas_body/2`).
     * An empty tail on a markdown row: the stored body (`stored_current?/2`,
       the rule `get_note/3` serves). The state is not decrypted or rebuilt.
     * Anything else (no state, a canvas): decrypted, then resolved through
@@ -5128,15 +5223,28 @@ defmodule Engram.Notes do
   @spec current_text(map(), Note.t(), [map()]) :: {:ok, String.t()} | {:error, term()}
   def current_text(user, %Note{crdt_state_ciphertext: state} = note, [_ | _] = tail)
       when is_binary(state) do
-    with {:ok, text, _doc} <- authority(user, note, tail), do: {:ok, text}
+    with {:ok, note} <- with_canvas_body(user, note),
+         {:ok, text, _doc} <- authority(user, note, tail),
+         do: {:ok, text}
   end
 
   def current_text(user, %Note{} = note, tail) when is_list(tail) do
     with {:ok, decrypted} <- Crypto.maybe_decrypt_note_fields(note, user) do
-      if stored_current?(decrypted, tail),
+      if stored_current?(%{decrypted | path: type_path(user, decrypted)}, tail),
         do: {:ok, decrypted.content || ""},
         else: authoritative_content(user, decrypted, tail)
     end
+  end
+
+  # A canvas doc with no board is read against the stored body (`doc_text/4`),
+  # which on a raw row is still encrypted: read as empty, it made the board
+  # blank and every link went. Markdown keeps the body undecrypted.
+  defp with_canvas_body(user, note) do
+    path = type_path(user, note)
+
+    if path && CrdtBridge.shape(path) == :canvas,
+      do: Crypto.maybe_decrypt_note_fields(note, user),
+      else: {:ok, note}
   end
 
   @doc """
@@ -5151,7 +5259,7 @@ defmodule Engram.Notes do
   def authoritative_doc(user, %Note{} = note) do
     # The caller's row may predate a checkpoint, so read the snapshot again,
     # with the tail, in one statement (with_tail/1).
-    query = from(n in Note, where: n.id == ^note.id and n.vault_id == ^note.vault_id)
+    query = from(n in Note, where: n.id == ^note.id, where: ^checked_in_vault(note.vault_id))
 
     case Repo.with_tenant(user.id, fn -> query |> with_tail() |> Repo.one() |> tail_result() end) do
       {:ok, {%Note{} = fresh, tail}} -> authority(user, decrypt_or_raise!(fresh, user), tail)
@@ -5164,7 +5272,36 @@ defmodule Engram.Notes do
   # come from the same statement as `note` (or be read while it is locked).
   # The doc is a read-modify-write's `merge_doc:`, so it mints under the
   # note's server id (`CrdtBridge.doc_from_state/2`).
+  # The one read of a note's text from its doc. The doc's shape comes from the
+  # note's type, so a row with no stored path (a worker's raw row) gives it
+  # here: read as markdown, a canvas projects as "" (Engram#3195).
   defp authority(user, note, tail) do
+    case type_path(user, note) do
+      nil -> {:error, :unknown_note_type}
+      path -> authority_of(user, %{note | path: path}, tail)
+    end
+  end
+
+  # What gives a note's type, nil when nothing does: its path, the stored one
+  # decrypted on a raw row (a row may have one and no name yet), else its name
+  # (`Name.type_path/2`).
+  defp type_path(_user, %Note{path: path}) when is_binary(path), do: path
+
+  defp type_path(user, %Note{path_ciphertext: ct} = note) when is_binary(ct) do
+    case Crypto.maybe_decrypt_note_meta(note, user) do
+      {:ok, %{path: path}} -> path
+      {:error, _} -> nil
+    end
+  end
+
+  defp type_path(user, %Note{} = note) do
+    case Crypto.get_dek(user) do
+      {:ok, dek} -> Name.type_path(note, dek)
+      _ -> nil
+    end
+  end
+
+  defp authority_of(user, note, tail) do
     case Crypto.decrypt_crdt_state(note, user) do
       {:ok, nil} ->
         legacy_authority(user, note, tail)
@@ -5401,18 +5538,28 @@ defmodule Engram.Notes do
   """
   @spec fetch_note_with_tail_for_worker(String.t(), String.t()) ::
           {:ok, Note.t(), [map()]} | {:discard, String.t()}
-  def fetch_note_with_tail_for_worker(note_id, user_id) when is_binary(user_id) do
+  def fetch_note_with_tail_for_worker(note_id, user_id) do
+    with {:error, missing} <- fetch_note_with_tail(note_id, user_id),
+         do: discard(note_id, missing)
+  end
+
+  @doc """
+  `fetch_note_with_tail_for_worker/2`, with why there is no live note:
+  `:trashed`, or `:not_found` (hard-deleted, not committed yet, or another
+  tenant's).
+  """
+  @spec fetch_note_with_tail(String.t(), String.t()) ::
+          {:ok, Note.t(), [map()]} | {:error, :trashed | :not_found}
+  def fetch_note_with_tail(note_id, user_id) when is_binary(user_id) do
     query = from(n in Note, where: n.id == ^note_id)
 
     row =
       Repo.with_tenant!(user_id, fn -> query |> with_tail() |> Repo.one() |> tail_result() end)
 
     case row do
-      {note, tail} ->
-        with {:ok, note} <- classify_worker_note(note_id, note), do: {:ok, note, tail}
-
-      nil ->
-        {:discard, "note #{note_id} not found"}
+      {%Note{deleted_at: nil} = note, tail} -> {:ok, note, tail}
+      {%Note{}, _tail} -> {:error, :trashed}
+      nil -> {:error, :not_found}
     end
   end
 
@@ -5440,10 +5587,13 @@ defmodule Engram.Notes do
     classify_worker_note(note_id, note)
   end
 
-  defp classify_worker_note(note_id, nil), do: {:discard, "note #{note_id} not found"}
+  defp discard(note_id, :not_found), do: {:discard, "note #{note_id} not found"}
+  defp discard(note_id, :trashed), do: {:discard, "note #{note_id} is soft-deleted"}
+
+  defp classify_worker_note(note_id, nil), do: discard(note_id, :not_found)
 
   defp classify_worker_note(note_id, %Note{deleted_at: deleted_at}) when deleted_at != nil,
-    do: {:discard, "note #{note_id} is soft-deleted"}
+    do: discard(note_id, :trashed)
 
   defp classify_worker_note(_note_id, %Note{} = note), do: {:ok, note}
 
@@ -5457,7 +5607,7 @@ defmodule Engram.Notes do
   """
   @spec note_in_vault?(map(), Ecto.UUID.t(), Ecto.UUID.t()) :: boolean()
   def note_in_vault?(user, vault_id, note_id) do
-    query = from(n in scoped_live(user, vault_id), where: n.id == ^note_id)
+    query = scoped_live_id(user, vault_id, note_id)
 
     case Repo.with_tenant(user.id, fn -> Repo.exists?(query) end) do
       {:ok, exists?} -> exists?
@@ -5477,8 +5627,7 @@ defmodule Engram.Notes do
           {:ok, String.t() | nil} | {:error, :not_found}
   def live_note_path(user, vault, note_id) do
     query =
-      from(n in scoped_live(user, vault),
-        where: n.id == ^note_id,
+      from(n in scoped_live_id(user, vault, note_id),
         select:
           {struct(n, ^Location.select_fields()), WalkSql.named_probe(type(^vault.id, Ecto.UUID))}
       )
@@ -5520,7 +5669,7 @@ defmodule Engram.Notes do
   # folder marker).
   defp fetch_note_by_id(user, vault, id, fields) when is_binary(id) do
     with {:ok, user} <- Crypto.ensure_user_dek(user) do
-      base = from(n in scoped_live(user, vault), where: n.id == ^id and n.kind == "note")
+      base = from(n in scoped_live_id(user, vault, id), where: n.kind == "note")
 
       query =
         case fields do
@@ -5572,7 +5721,7 @@ defmodule Engram.Notes do
   def note_id_exists?(user, vault, id) when is_binary(id) do
     {:ok, found} =
       Repo.with_tenant(user.id, fn ->
-        Repo.exists?(from(n in scoped_live(user, vault), where: n.id == ^id and n.kind == "note"))
+        Repo.exists?(from(n in scoped_live_id(user, vault, id), where: n.kind == "note"))
       end)
 
     found
@@ -5599,7 +5748,7 @@ defmodule Engram.Notes do
   @spec live_id?(Engram.Accounts.User.t(), map(), Ecto.UUID.t()) :: boolean()
   def live_id?(user, vault, id) do
     Repo.with_tenant!(user.id, fn ->
-      Repo.exists?(from(n in scoped_live(user, vault), where: n.id == ^id and n.kind == "note"))
+      Repo.exists?(from(n in scoped_live_id(user, vault, id), where: n.kind == "note"))
     end)
   end
 
@@ -6137,7 +6286,8 @@ defmodule Engram.Notes do
               :note,
               note.id,
               old_path_hmac_b64!(user, old_path),
-              Base.encode64(Links.basename_hmac(user, Links.basename_key(old_path)))
+              Base.encode64(Links.basename_hmac(user, Links.basename_key(old_path))),
+              seq: note.seq
             ),
             "rewrite_note_links"
           )
@@ -6239,7 +6389,7 @@ defmodule Engram.Notes do
       full_aad_bound_kw(
         user,
         note.id,
-        decrypted_note.content || "",
+        stored_body!(note, user),
         new_title,
         new_path,
         new_folder,
@@ -6536,7 +6686,7 @@ defmodule Engram.Notes do
       fn ->
         Repo.with_tenant!(user.id, fn ->
           query =
-            from(n in scoped_live(user, vault), where: n.id == ^id and n.kind == "note")
+            from(n in scoped_live_id(user, vault, id), where: n.kind == "note")
             |> select([n], struct(n, ^@note_core_fields))
 
           with %Note{} = note <- Repo.one(query),
@@ -6615,7 +6765,7 @@ defmodule Engram.Notes do
   """
   @spec change_by_id(map(), map(), String.t()) :: map() | nil
   def change_by_id(user, vault, id) do
-    base = from(n in feed_rows(user, vault), where: n.id == ^id)
+    base = feed_rows(scoped_id(user, vault, id))
 
     case serve_feed(user, vault, base, 1, :all, page_max_bytes(), nil) do
       {[change], _} -> change
@@ -6781,7 +6931,7 @@ defmodule Engram.Notes do
   end
 
   defp repath_batch!(user, notes, seq, now) do
-    shown = notes |> decrypt_or_raise!(user) |> then(&Location.put_paths(user, &1))
+    shown = notes |> decrypt_stored!(user) |> then(&Location.put_paths(user, &1))
     path_of = Map.new(shown, &{&1.id, &1.path})
     repath_shown!(user, Enum.map(notes, &%{&1 | path: path_of[&1.id]}), seq, now)
   end
@@ -7224,8 +7374,10 @@ defmodule Engram.Notes do
 
   # The rows the op-log feed serves: every note row with a seq except folder
   # rows. One definition for the page and for its head (`feed_head_seq/2`).
-  defp feed_rows(user, vault),
-    do: from(n in scoped(user, vault), where: not is_nil(n.seq) and n.kind != "folder")
+  defp feed_rows(user, vault), do: feed_rows(scoped(user, vault))
+
+  defp feed_rows(query),
+    do: from(n in query, where: not is_nil(n.seq) and n.kind != "folder")
 
   @doc """
   The highest seq `list_changes_by_seq/4` can serve, or 0. Lower than the
@@ -7573,6 +7725,15 @@ defmodule Engram.Notes do
       end
 
     {decrypted, budget_cut} = decrypt_within_budget(page, user, fields, max_bytes)
+    # One folder read for the page, before anything looks at a path (the
+    # stale resolution below picks its notes by extension).
+    # `with_paths/2` after it: a names ledger reopened between the page's two
+    # `Location.on?/0` checks leaves a keyless page with no chains, and a row
+    # served with no path is one the cursor passes. No statement when every
+    # row has a path.
+    decrypted =
+      user |> Location.put_paths(decrypted, chains) |> then(&Location.with_paths(user, &1))
+
     has_more = has_more or budget_cut
 
     # #1339: `notes.content` is a FAÇADE that materializes at checkpoint, so a
@@ -7696,7 +7857,7 @@ defmodule Engram.Notes do
     {kept, _used, cut} =
       Enum.reduce_while(page, {[], 0, false}, fn row, {acc, used, _cut} ->
         # Single-struct clause: no per-row telemetry. One event per page below.
-        note = decrypt_or_raise!(row, user)
+        note = decrypt_stored!(row, user)
         size = byte_size(note.content || "")
 
         if acc != [] and used + size > max_bytes,
@@ -7721,7 +7882,7 @@ defmodule Engram.Notes do
   end
 
   defp decrypt_within_budget(page, user, _fields, _max_bytes),
-    do: {decrypt_or_raise!(page, user), false}
+    do: {decrypt_stored!(page, user), false}
 
   # Default ceiling on the note content one catch-up page may carry. 4 MB keeps
   # a typical vault a single page (a 316-note real vault measured 1.5 MB) while
@@ -8262,7 +8423,14 @@ defmodule Engram.Notes do
     # pool-exhaustion shape in
     # `../engram-workspace/docs/context/crdt-sync-pool-exhaustion-loop-2026-07-09.md`.
     raw_by_id = Map.new(fresh_rows, &{&1.id, &1})
-    fresh_by_id = Map.new(decrypt_or_raise!(fresh_rows, user), &{&1.id, &1})
+    # A row still under the name and folder the page saw is at the page's
+    # path. Only one that moved since is read again.
+    fresh_by_id =
+      fresh_rows
+      |> decrypt_stored!(user)
+      |> Enum.map(&at_page_path(&1, by_id[&1.id]))
+      |> then(&Location.with_paths(user, &1))
+      |> Map.new(&{&1.id, &1})
 
     Enum.reduce(Map.keys(raw_by_id), %{}, fn id, acc ->
       case Map.fetch(fresh_by_id, id) do
@@ -8282,6 +8450,15 @@ defmodule Engram.Notes do
       end
     end)
   end
+
+  defp at_page_path(
+         %{path: nil, folder_ref_id: ref, name_ciphertext: name} = fresh,
+         %{folder_ref_id: ref, name_ciphertext: name, path: path}
+       )
+       when is_binary(path),
+       do: Location.found_at(fresh, path)
+
+  defp at_page_path(fresh, _page), do: fresh
 
   # Every path returns a NOTE — the freshly-read one, with `content` replaced by
   # the resolved body where there was one to resolve. Returning the whole row
@@ -8327,6 +8504,11 @@ defmodule Engram.Notes do
       {:ok, doc} ->
         applied = CrdtPersistence.apply_tail_rows(doc, user, row.id, tail_rows)
         stored = fresh.content || ""
+        # From the feed, `row` is the raw re-read: its path is nil, a canvas
+        # projects as "" and `trust_projection?/5` serves the stored body. Kept
+        # so on purpose (Engram#3195): a canvas's doc can hold fewer cards than
+        # its body, and a plugin with no CRDT channel writes what the feed
+        # sends. A GET gets here with a path (`rebuilt_note/3`).
         text = doc_text(doc, state, row.path, stored)
 
         if trust_projection?("feed", row.id, user, {text, applied, tail_rows}, stored),
@@ -9195,7 +9377,9 @@ defmodule Engram.Notes do
         {notes, Location.page_chains(rows, notes)}
       end)
 
-    {:ok, Location.put_paths(user, decrypt_or_raise!(notes, user), chains)}
+    # `with_paths/2`: as in `serve_feed/7`.
+    shown = Location.put_paths(user, decrypt_stored!(notes, user), chains)
+    {:ok, Location.with_paths(user, shown)}
   end
 
   @doc """
@@ -9263,7 +9447,7 @@ defmodule Engram.Notes do
         # concatenated pages.
         notes =
           page
-          |> decrypt_or_raise!(user)
+          |> decrypt_stored!(user)
           |> then(&Location.put_paths(user, &1, chains))
           |> Enum.sort_by(& &1.title)
 
@@ -9719,6 +9903,7 @@ defmodule Engram.Notes do
 
         user.id
         |> RewriteNoteLinks.new_for_folder(vault.id, links,
+          seq: seq,
           folder_move: RewriteNoteLinks.folder_move_args(user, folder_id, old_folder)
         )
         |> Enqueue.enqueue_all("rewrite_note_links")
@@ -10072,7 +10257,8 @@ defmodule Engram.Notes do
     target_hmac = Crypto.hmac_field(filter_key, folder)
 
     # The notes leg and the marker leg in ONE statement, each arm on its own
-    # index, in one snapshot with the drift read.
+    # index, in one snapshot with the drift read; then the explicit folder row,
+    # all an empty folder has once markers stop.
     Repo.with_tenant_snapshot!(user.id, fn ->
       live = scoped_live(user, vault)
       drift = drift || placed_drift(user, vault)
@@ -10091,7 +10277,8 @@ defmodule Engram.Notes do
           select: %{id: n.id}
         )
 
-      Repo.one(from(u in subquery(union_all(notes, ^markers)), select: true, limit: 1)) == true
+      Repo.one(from(u in subquery(union_all(notes, ^markers)), select: true, limit: 1)) == true or
+        Rows.explicit_id(user, vault.id, folder) != nil
     end)
   end
 
@@ -10273,7 +10460,7 @@ defmodule Engram.Notes do
     # a folder moved without a cascade (S5) the stored path is the old one,
     # and filtering on it would drop the very notes this op must move or
     # delete.
-    real = Location.put_paths(user, decrypt_or_raise!(real, user), chains)
+    real = Location.put_paths(user, decrypt_stored!(real, user), chains)
 
     rows =
       (Enum.map(markers, &hydrate_folder_marker(&1, dek)) ++ real)
@@ -10730,7 +10917,7 @@ defmodule Engram.Notes do
 
                 # The link-rewrite fan-out commits with the rows it
                 # covers (bulk inserts, bounded by Engram.Batch.insert_rows/0).
-                enqueue_rename_cascade_jobs(user, vault, moves)
+                enqueue_rename_cascade_jobs(user, vault, moves, seq)
 
                 seq
               end)
@@ -10830,14 +11017,14 @@ defmodule Engram.Notes do
   # plugin never calls the folder-rename REST surface, so every caller here
   # is web/MCP and must rewrite. Gated on a real move: the idempotent
   # same-folder branch reaches this with old == new.
-  defp enqueue_rename_cascade_jobs(user, vault, moves) do
+  defp enqueue_rename_cascade_jobs(user, vault, moves, seq) do
     moves
     |> Enum.filter(fn {_n, old, new, _f, _h} -> old != new end)
     |> Enum.map(fn {note, old, _new, _folder, old_hmac} ->
       {:note, note.id, old_hmac,
        Base.encode64(Links.basename_hmac(user, Links.basename_key(old)))}
     end)
-    |> then(&RewriteNoteLinks.new_for_folder(user.id, vault.id, &1))
+    |> then(&RewriteNoteLinks.new_for_folder(user.id, vault.id, &1, seq: seq))
     |> Enqueue.enqueue_all("rewrite_note_links")
   end
 
@@ -11962,7 +12149,7 @@ defmodule Engram.Notes do
   #   raw rows for an id, hash or existence check; it never decrypts, so
   #   no path is shown from it.
   defp decrypt_at(note, user, path),
-    do: note |> decrypt_or_raise!(user) |> Location.found_at(path)
+    do: note |> decrypt_stored!(user) |> Location.found_at(path)
 
   # Phase B.3: decryption MUST raise on failure. Returning the un-decrypted
   # struct (with virtual path/folder/tags = nil) silently serializes
@@ -11975,35 +12162,49 @@ defmodule Engram.Notes do
   # Release M: a note with no stored path (release N's shape) comes back
   # with its derived path (`Location.with_keyless_path/3`, `with_paths/2`), so every
   # read here that shows, compares or re-writes a path has one; a note with
-  # a stored path costs nothing more.
-  defp decrypt_or_raise!(%Note{} = note, user) do
+  # a stored path costs nothing more. A read that places its notes itself
+  # (`Location.put_paths/3`, `found_at/2`) takes `decrypt_stored!/2` instead,
+  # or the folders are walked once per note (#3202).
+  defp decrypt_or_raise!(%Note{} = note, user),
+    do: Location.with_keyless_path(user, decrypt_stored!(note, user))
+
+  defp decrypt_or_raise!(notes, user) when is_list(notes),
+    do: Location.with_paths(user, decrypt_stored!(notes, user))
+
+  # Decrypted with the path the row stores: nil for a keyless one.
+  defp decrypt_stored!(%Note{} = note, user) do
     case Crypto.maybe_decrypt_note_fields(note, user) do
-      {:ok, decrypted} ->
-        Location.with_keyless_path(user, decrypted)
-
-      {:error, reason} ->
-        DecryptFailure.log("decrypt_failed", reason, user_id: user.id, note_id: note.id)
-
-        raise "Phase B note decryption failed (user_id=#{user.id} " <>
-                "note_id=#{note.id} error_kind=#{Telemetry.error_kind(reason)})"
+      {:ok, decrypted} -> decrypted
+      {:error, reason} -> raise_undecryptable!(note, user, reason)
     end
   end
 
-  defp decrypt_or_raise!(notes, user) when is_list(notes) do
+  defp decrypt_stored!(notes, user) when is_list(notes) do
     notes
     |> Crypto.decrypt_notes_batch(user)
     |> Enum.zip(notes)
     |> Enum.map(fn
-      {{:ok, decrypted}, _note} ->
-        decrypted
-
-      {{:error, reason}, note} ->
-        DecryptFailure.log("decrypt_failed", reason, user_id: user.id, note_id: note.id)
-
-        raise "Phase B note decryption failed (user_id=#{user.id} " <>
-                "note_id=#{note.id} error_kind=#{Telemetry.error_kind(reason)})"
+      {{:ok, decrypted}, _note} -> decrypted
+      {{:error, reason}, note} -> raise_undecryptable!(note, user, reason)
     end)
-    |> then(&Location.with_paths(user, &1))
+  end
+
+  # The text a rename writes back under the row's new AAD: the stored body,
+  # never the text a read may derive from the CRDT state (`:body_from_state`).
+  # A rename edits no text, so what only the stored body holds stays there.
+  defp stored_body!(%Note{} = note, user) do
+    case Crypto.decrypt_note_body_stored(note, user) do
+      {:ok, %Note{content: stored}} -> stored || ""
+      {:error, reason} -> raise_undecryptable!(note, user, reason)
+    end
+  end
+
+  @spec raise_undecryptable!(Note.t(), Engram.Accounts.User.t(), term()) :: no_return()
+  defp raise_undecryptable!(note, user, reason) do
+    DecryptFailure.log("decrypt_failed", reason, user_id: user.id, note_id: note.id)
+
+    raise "Phase B note decryption failed (user_id=#{user.id} " <>
+            "note_id=#{note.id} error_kind=#{Telemetry.error_kind(reason)})"
   end
 
   # Decrypts an envelope (ciphertext + nonce) with the user's DEK and the

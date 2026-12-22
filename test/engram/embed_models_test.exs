@@ -329,6 +329,22 @@ defmodule Engram.EmbedModelsTest do
       assert Enum.sort(EmbedModels.acceptable(:free)) == [@large, @lite]
       assert EmbedModels.acceptable(:paid) == [@large]
     end
+
+    # The 2x pass embeds paid docs with lite. Without this, the config change
+    # alone would make every large-stamped paid note stale: a second paid pass.
+    test "acceptable/1: paid plans on lite docs keep their large vectors" do
+      saas!()
+      prev = Application.get_env(:engram, :plan_doc_embed_models)
+      on_exit(fn -> Application.put_env(:engram, :plan_doc_embed_models, prev || %{}) end)
+      all_lite = %{free: @lite, starter: @lite, pro: @lite}
+      Application.put_env(:engram, :plan_doc_embed_models, all_lite)
+
+      assert Enum.sort(EmbedModels.acceptable(:paid)) == [@large, @lite]
+      assert Enum.sort(EmbedModels.acceptable(:free)) == [@large, @lite]
+      paid = paid_user()
+      refute EmbedNote.version_stale?(indexed_note(paid, @large))
+      refute EmbedNote.version_stale?(indexed_note(paid, @lite))
+    end
   end
 
   describe "runtime.exs per-plan env" do

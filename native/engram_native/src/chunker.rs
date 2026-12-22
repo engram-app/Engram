@@ -10,22 +10,90 @@ use crate::links::{range_at, Segments, SEGMENT};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 use std::collections::VecDeque;
 
-/// ~4 bytes per token: 512 tokens.
-pub const MAX_CHUNK: usize = 2048;
 /// The breadcrumb before the text, `folder > title > h1 > h2`.
 const MAX_PREFIX: usize = 512;
-/// Sections under this many bytes join their neighbours (min512, v5): a
-/// tiny section alone is a weak dense vector and a wasted point.
-const MIN_CHUNK: usize = 512;
-/// An oversized section is cut after a unit whose hash beats every other
-/// unit ending within WINDOW bytes either side (a local maximum). A cut
-/// depends only on the text within WINDOW of it, so an edit or a deleted
-/// paragraph re-chunks only its neighbourhood and the rest of the note keeps
-/// its embeddings (#1594). Cuts are at least WINDOW apart; a gap over
-/// MAX_CHUNK is packed greedily, which stays local to that gap.
-const WINDOW: usize = 1024;
-/// A forced cut never leaves a piece this small: it rides with the next unit.
-const RUNT: usize = 512;
+
+/// A chunk layout's sizes in bytes. The caller picks them: the values per
+/// chunker version live in `Engram.Parsers.Markdown.sizes/1`, their one
+/// source (v5 is 2048/512/1024/512, v6 doubles all four).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sizes {
+    /// Most bytes of text in one chunk (~4 bytes per token).
+    pub max: usize,
+    /// Sections under this many bytes join their neighbours: a tiny section
+    /// alone is a weak dense vector and a wasted point.
+    pub min: usize,
+    /// An oversized section is cut after a unit whose hash beats every other
+    /// unit ending within `window` bytes either side (a local maximum). A
+    /// cut depends only on the text within `window` of it, so an edit or a
+    /// deleted paragraph re-chunks only its neighbourhood and the rest of
+    /// the note keeps its embeddings (#1594). Cuts are at least `window`
+    /// apart; a gap over `max` is packed greedily, which stays local to that
+    /// gap.
+    pub window: usize,
+    /// A forced cut never leaves a piece this small: it rides with the next
+    /// unit.
+    pub runt: usize,
+}
+
+impl Sizes {
+    /// None unless 0 < runt <= window < max, 0 < min < max and max <= 64 KB:
+    /// anything else could loop, divide by zero or pass Voyage's input cap.
+    pub fn new(max: usize, min: usize, window: usize, runt: usize) -> Option<Self> {
+        let ok = runt > 0 && runt <= window && window < max && min > 0 && min < max;
+        (ok && max <= 65_536).then_some(Sizes {
+            max,
+            min,
+            window,
+            runt,
+        })
+    }
+
+    /// Most chunks a body of `len` bytes may produce before its tiny
+    /// sections coalesce: 2,000, or one per `runt` bytes. Prose splits at >=
+    /// `window`, so only a note of tiny sections passes it (10 MB of `# h`
+    /// and `x` lines was 1.7M chunks: 466 MB of terms and ~13k Voyage
+    /// calls).
+    fn budget(self, len: usize) -> usize {
+        2_000.max(len / self.runt)
+    }
+}
+
+/// How a note is chunked: `legacy` is the pre-R3c inputs (`each_chunk`).
+#[derive(Clone, Copy, Debug)]
+pub struct Layout {
+    pub legacy: bool,
+    pub sizes: Sizes,
+}
+
+/// `{legacy, {max, min, window, runt}}` from Elixir; bad sizes are an
+/// ArgumentError.
+impl<'a> rustler::Decoder<'a> for Layout {
+    fn decode(term: rustler::Term<'a>) -> rustler::NifResult<Self> {
+        let (legacy, (max, min, window, runt)) = term.decode()?;
+        let sizes = Sizes::new(max, min, window, runt).ok_or(rustler::Error::BadArg)?;
+        Ok(Layout { legacy, sizes })
+    }
+}
+
+/// The v5 sizes the tests chunk at unless they name others.
+#[cfg(test)]
+const V5: Sizes = Sizes {
+    max: 2048,
+    min: 512,
+    window: 1024,
+    runt: 512,
+};
+#[cfg(test)]
+const MAX_CHUNK: usize = V5.max;
+
+/// `legacy` alone, at the v5 sizes.
+#[cfg(test)]
+impl From<bool> for Layout {
+    fn from(legacy: bool) -> Self {
+        Layout { legacy, sizes: V5 }
+    }
+}
 
 /// One chunk: (text, context_text, embed_text, heading_path, char_start,
 /// char_end, kind). context_text carries the folder for keyword search
@@ -122,15 +190,6 @@ impl<S: Sink> Sink for Leading<'_, S> {
     }
 }
 
-/// Most chunks a body of `len` bytes may produce before its tiny sections
-/// coalesce: 2,000, or one per 512 bytes. Prose splits at >= WINDOW, so only
-/// a note of tiny sections passes it (10 MB of `# h\nx\n` was 1.7M chunks:
-/// 466 MB of terms and ~13k Voyage calls). Notes under it chunk exactly as
-/// before, so their embeddings do not move.
-fn budget(len: usize) -> usize {
-    2_000.max(len / RUNT)
-}
-
 /// 2,000 sections need at least this much body (`# h\nx\n` is 6 bytes):
 /// below it the budget is not checked.
 const COUNT_FROM: usize = 16 * 1024;
@@ -167,7 +226,7 @@ const TITLE_LOOKAHEAD: usize = 4;
 /// 16 KB twice.)
 /// `lead` (`Type: description`, one line, built by the caller) is a line
 /// after the prefix of the first chunk only, in its dense and keyword
-/// inputs; it is not note text and does not count toward MAX_CHUNK.
+/// inputs; it is not note text and does not count toward `Sizes::max`.
 /// `aliases` (from the frontmatter, cleaned by the caller) join the lead:
 /// `Type: description (aka A, B)` (R3c), so an alias edit changes one
 /// chunk, not all of them.
@@ -181,10 +240,10 @@ pub fn each_chunk<'t>(
     title: impl Into<Title<'t>>,
     aliases: &[String],
     lead: Option<&str>,
-    legacy: bool,
+    layout: impl Into<Layout>,
     sink: &mut impl Sink,
 ) {
-    let mut job = Job::new(content, folder, title, aliases, lead, legacy);
+    let mut job = Job::new(content, folder, title, aliases, lead, layout);
     while !job.step(sink, usize::MAX) {}
 }
 
@@ -213,7 +272,7 @@ impl<'a> Job<'a> {
         title: impl Into<Title<'t>>,
         aliases: &[String],
         lead: Option<&str>,
-        legacy: bool,
+        layout: impl Into<Layout>,
     ) -> Self {
         Self::new_in(
             content,
@@ -221,7 +280,7 @@ impl<'a> Job<'a> {
             title.into(),
             aliases,
             lead,
-            legacy,
+            layout.into(),
             SEGMENT,
         )
     }
@@ -233,9 +292,10 @@ impl<'a> Job<'a> {
         title: Title,
         aliases: &[String],
         lead: Option<&str>,
-        legacy: bool,
+        layout: Layout,
         segment: usize,
     ) -> Self {
+        let Layout { legacy, sizes } = layout;
         let note = content;
         // A BOM before the fence still opens frontmatter here. Only for
         // chunking: the shared splitter (CRDT ingest, normalize) keeps its
@@ -244,7 +304,7 @@ impl<'a> Job<'a> {
         let (block, body) = crate::frontmatter::parts(content);
         let body = excalidraw(block.as_deref(), body);
         let headings = may_have_heading(&body);
-        let mut pass = Pass::new(false, usize::MAX, segment);
+        let mut pass = Pass::new(false, usize::MAX, segment, sizes);
         let title = match title {
             Title::Given(t) => t.to_string(),
             Title::Derive(fallback) => derive_title(note, &body, headings, &mut pass)
@@ -267,7 +327,7 @@ impl<'a> Job<'a> {
         }
         .map(|l| cut(&l, MAX_LEAD).to_string());
         let limit = if body.len() >= COUNT_FROM {
-            budget(body.len())
+            sizes.budget(body.len())
         } else {
             usize::MAX
         };
@@ -323,7 +383,7 @@ impl<'a> Job<'a> {
         let ended = loop {
             if self.pass.over {
                 emit.clear();
-                self.pass = Pass::new(true, usize::MAX, self.segment);
+                self.pass = Pass::new(true, usize::MAX, self.segment, self.pass.sizes);
             }
             let next = if self.headings {
                 self.pass.headings(body)
@@ -358,6 +418,7 @@ impl<'a> Job<'a> {
                 self.block.as_deref(),
                 &self.note,
                 self.pass.emitted,
+                self.pass.sizes,
                 &mut emit,
             );
             self.done = true;
@@ -375,6 +436,7 @@ fn tail(
     block: Option<&str>,
     note: &Note,
     emitted: bool,
+    sizes: Sizes,
     emit: &mut Leading<impl Sink>,
 ) {
     // Every section was a bare heading (a stub, a daily-note template): keep
@@ -383,7 +445,7 @@ fn tail(
         let rest = strip_blobs(body);
         if !markup_only(&rest) {
             let path = [note.title.to_string()];
-            for (t, kind) in classified(split(&normalize("", &rest))) {
+            for (t, kind) in classified(split(&normalize("", &rest), sizes)) {
                 emit.push(make(note, &path, t, 0, body.len(), kind));
             }
         }
@@ -396,7 +458,7 @@ fn tail(
     if let Some(block) = block.filter(|b| !b.is_empty()) {
         let text = normalize("", &strip_blobs(block));
         let path = [note.title.to_string(), "frontmatter".to_string()];
-        for t in word_split(&text, MAX_CHUNK)
+        for t in word_split(&text, sizes.max)
             .into_iter()
             .filter(|t| !t.is_empty())
         {
@@ -580,14 +642,16 @@ struct Pass {
     emitted: bool,
     title_seen: bool,
     /// Over budget: sections that fit in one chunk are joined into one
-    /// until it would pass MAX_CHUNK, whatever their size or kind.
+    /// until it would pass `Sizes::max`, whatever their size or kind.
     coalesce: bool,
+    sizes: Sizes,
     pending: Option<Pending>,
 }
 
 impl Pass {
-    fn new(coalesce: bool, limit: usize, segment: usize) -> Self {
+    fn new(coalesce: bool, limit: usize, segment: usize, sizes: Sizes) -> Self {
         Pass {
+            sizes,
             segments: Segments::new(segment),
             ahead: VecDeque::new(),
             limit,
@@ -757,12 +821,12 @@ impl<S: Sink> Sections<'_, '_, S> {
         }
         let text = normalize(&self.body[self.p.start..head_end], &rest);
         let path = heading_path(&self.note.title, &self.p.stack);
-        if text.len() <= MAX_CHUNK {
+        if text.len() <= self.p.sizes.max {
             self.pend(text, path, end);
             return;
         }
         self.flush();
-        for (t, kind) in classified(split(&text)) {
+        for (t, kind) in classified(split(&text, self.p.sizes)) {
             self.out(make(self.note, &path, t, self.p.start, end, kind));
         }
     }
@@ -788,7 +852,7 @@ impl<S: Sink> Sections<'_, '_, S> {
     }
 
     /// Joins a section that fits in one chunk to the ones before it while
-    /// either side is under MIN_CHUNK, the kinds match, the sum fits and
+    /// either side is under `Sizes::min`, the kinds match, the sum fits and
     /// the last member is not a content-defined `boundary` (over budget:
     /// whenever it fits). A member under other headings than the one before
     /// it starts with a breadcrumb line, `A > B` (the path without the
@@ -799,8 +863,9 @@ impl<S: Sink> Sections<'_, '_, S> {
         let closes = boundary(&text);
         if let Some(p) = &mut self.p.pending {
             let (add, first, crumb) = Self::joined(p, &path, &text);
-            let fits = p.text.len() + add <= MAX_CHUNK;
-            let small = p.text.len() < MIN_CHUNK || text.len() < MIN_CHUNK;
+            let Sizes { max, min, .. } = self.p.sizes;
+            let fits = p.text.len() + add <= max;
+            let small = p.text.len() < min || text.len() < min;
             let open = !p.closed && small && p.kind == kind;
             if fits && (self.p.coalesce || open) {
                 p.crumbs += add - 2 - text.len();
@@ -1418,11 +1483,11 @@ fn encoded(run: &str) -> bool {
     u as f64 >= len * 0.2 && l as f64 >= len * 0.2 && d as f64 >= len * 0.05
 }
 
-/// Chunks of at most MAX_CHUNK bytes, each a run of whole units (see
-/// `units`), cut at local hash maxima (see WINDOW). Chunks with no letter or
+/// Chunks of at most `sizes.max` bytes, each a run of whole units (see
+/// `units`), cut at local hash maxima (see `Sizes::window`). Chunks with no letter or
 /// digit are dropped.
-fn split(text: &str) -> Vec<&str> {
-    if text.len() <= MAX_CHUNK {
+fn split(text: &str, sizes: Sizes) -> Vec<&str> {
+    if text.len() <= sizes.max {
         return vec![text];
     }
     let mut pack = Packer {
@@ -1430,9 +1495,10 @@ fn split(text: &str) -> Vec<&str> {
         out: Vec::new(),
         from: 0,
         to: 0,
+        sizes,
     };
-    let mut cuts = LocalMax::new(text.len());
-    units(text, 0, 0, &mut |s, e| {
+    let mut cuts = LocalMax::new(text.len(), sizes.window);
+    units(text, 0, 0, sizes.max, &mut |s, e| {
         cuts.push(s, e, hash(&text[s..e]), &mut |s, e, cut| {
             pack.unit(s, e, cut)
         });
@@ -1450,6 +1516,7 @@ fn split(text: &str) -> Vec<&str> {
 /// Greedy packing between cuts.
 struct Packer<'a> {
     text: &'a str,
+    sizes: Sizes,
     out: Vec<&'a str>,
     from: usize,
     to: usize,
@@ -1458,19 +1525,20 @@ struct Packer<'a> {
 impl Packer<'_> {
     fn unit(&mut self, s: usize, e: usize, cut: bool) {
         let text = self.text;
-        if e - self.from > MAX_CHUNK && self.to > self.from {
+        let Sizes { max, runt, .. } = self.sizes;
+        if e - self.from > max && self.to > self.from {
             let at = if cut {
-                // The gap ends here and holds at most 2 * MAX_CHUNK: halve
+                // The gap ends here and holds at most 2 * max: halve
                 // it at a word break, so neither piece is a runt.
                 let mid = floor_boundary(text, (self.from + e) / 2);
-                let lo = floor_boundary(text, e - MAX_CHUNK);
+                let lo = floor_boundary(text, e - max);
                 word_break(text, lo, mid).unwrap_or(mid)
-            } else if self.to - self.from >= RUNT {
+            } else if self.to - self.from >= runt {
                 self.to
             } else {
                 // A runt (a heading before a long run) rides with the unit,
                 // cut at its last word break that fits.
-                let at = floor_boundary(text, self.from + MAX_CHUNK);
+                let at = floor_boundary(text, self.from + max);
                 word_break(text, s, at).unwrap_or(at)
             };
             self.out.push(&text[self.from..at]);
@@ -1492,12 +1560,13 @@ struct Unit {
     right: bool,
 }
 
-/// Streams units in order and decides, WINDOW bytes later, whether each is
-/// a cut: a strict maximum of the hash among units ending within WINDOW
-/// either side, and at least WINDOW from both ends of the text (no runt at
-/// either end). Holds only the units of the last WINDOW bytes.
+/// Streams units in order and decides, `window` bytes later, whether each is
+/// a cut: a strict maximum of the hash among units ending within `window`
+/// either side, and at least `window` from both ends of the text (no runt at
+/// either end). Holds only the units of the last `window` bytes.
 struct LocalMax {
     len: usize,
+    window: usize,
     lag: std::collections::VecDeque<Unit>,
     /// Ids of `lag`, hash strictly decreasing: the sliding-window maximum.
     mono: std::collections::VecDeque<usize>,
@@ -1505,9 +1574,10 @@ struct LocalMax {
 }
 
 impl LocalMax {
-    fn new(len: usize) -> Self {
+    fn new(len: usize, window: usize) -> Self {
         Self {
             len,
+            window,
             lag: Default::default(),
             mono: Default::default(),
             base: 0,
@@ -1515,7 +1585,7 @@ impl LocalMax {
     }
 
     fn push(&mut self, s: usize, e: usize, h: u64, emit: &mut impl FnMut(usize, usize, bool)) {
-        while self.lag.front().is_some_and(|u| u.e + WINDOW <= e) {
+        while self.lag.front().is_some_and(|u| u.e + self.window <= e) {
             self.pop(emit);
         }
         let left = self
@@ -1546,7 +1616,7 @@ impl LocalMax {
             self.mono.pop_front();
         }
         self.base += 1;
-        let cut = u.left && u.right && u.e >= WINDOW && u.e + WINDOW <= self.len;
+        let cut = u.left && u.right && u.e >= self.window && u.e + self.window <= self.len;
         emit(u.s, u.e, cut);
     }
 
@@ -1568,23 +1638,23 @@ fn hash(unit: &str) -> u64 {
 
 const SEPARATORS: [&str; 4] = ["\n\n", "\n", ". ", " "];
 
-/// Hands `unit(start, end)` contiguous ranges of at most MAX_CHUNK bytes
+/// Hands `unit(start, end)` contiguous ranges of at most `max` bytes
 /// covering `text`, in order: paragraphs, else lines, sentences, words, then
 /// char-boundary cuts. Each unit keeps its trailing separator.
-fn units(text: &str, base: usize, level: usize, unit: &mut impl FnMut(usize, usize)) {
-    if text.len() <= MAX_CHUNK {
+fn units(text: &str, base: usize, level: usize, max: usize, unit: &mut impl FnMut(usize, usize)) {
+    if text.len() <= max {
         return unit(base, base + text.len());
     }
     let mut at = base;
     match SEPARATORS.get(level) {
         Some(sep) => {
             for part in text.split_inclusive(*sep) {
-                units(part, at, level + 1, unit);
+                units(part, at, level + 1, max, unit);
                 at += part.len();
             }
         }
         None => {
-            for piece in word_split(text, MAX_CHUNK) {
+            for piece in word_split(text, max) {
                 unit(at, at + piece.len());
                 at += piece.len();
             }
@@ -1646,7 +1716,15 @@ pub fn heading_spans(body: &str, segment: usize) -> (Vec<(usize, usize, usize, S
 pub fn assert_derived_title(content: &str, segment: usize, legacy: bool) {
     let run = |title: Title| {
         let al = ["Al".to_string()];
-        let mut job = Job::new_in(content, "f", title, &al, Some("T: d"), legacy, segment);
+        let mut job = Job::new_in(
+            content,
+            "f",
+            title,
+            &al,
+            Some("T: d"),
+            legacy.into(),
+            segment,
+        );
         let mut out: Vec<Chunk> = Vec::new();
         while !job.step(&mut out, 1) {}
         (job.note.title, out)
@@ -1687,7 +1765,7 @@ mod tests {
         // 60,000 tiny sections: over the budget, coalesced.
         let over: String = (0..60_000).map(|i| format!("# h{i}\nword{i}\n")).collect();
         let (reads, chunks) = closed(&over);
-        assert!(chunks <= budget(over.len()), "{chunks} chunks");
+        assert!(chunks <= V5.budget(over.len()), "{chunks} chunks");
         assert!(reads < 2 * 60_001, "{reads} section reads");
     }
 
@@ -1759,7 +1837,7 @@ mod tests {
     fn tiny_sections_coalesce_past_the_budget() {
         let note = "# h\nx\n".repeat(200_000);
         let cs = chunk(&note, "", "T");
-        let budget = super::budget(note.len());
+        let budget = V5.budget(note.len());
         assert!(cs.len() <= budget, "{} chunks, budget {budget}", cs.len());
         assert!(cs.iter().all(|c| c.0.len() <= MAX_CHUNK));
         // Nothing dropped: every section's text is in some chunk.
@@ -2534,7 +2612,7 @@ mod tests {
     #[test]
     fn minified_js_in_a_fence_gets_no_dense_vector() {
         let cs = chunk(&minified_js(200_000), "", "T");
-        assert!(cs.len() > 50 && cs.len() <= budget(200_000));
+        assert!(cs.len() > 50 && cs.len() <= V5.budget(200_000));
         assert!(cs.iter().all(|c| c.6 == "data"));
     }
 
@@ -2643,7 +2721,7 @@ mod tests {
     fn ten_thousand_headings_stay_bounded() {
         let note: String = (0..10_000).map(|i| format!("## h{i}\nx\n")).collect();
         let cs = within(2_000, || chunk(&note, "", "T"));
-        assert!(cs.len() <= budget(note.len()), "{}", cs.len());
+        assert!(cs.len() <= V5.budget(note.len()), "{}", cs.len());
         assert_eq!(
             cs.iter().map(|c| c.0.matches("\nx").count()).sum::<usize>(),
             10_000
@@ -3021,7 +3099,7 @@ mod tests {
         for seg in [1, 16, SEGMENT] {
             assert_derived_title(&note, seg, false);
         }
-        let mut job = Job::new_in(&note, "", Title::Derive(""), &[], None, false, 16);
+        let mut job = Job::new_in(&note, "", Title::Derive(""), &[], None, false.into(), 16);
         assert_eq!(job.note.title, "Deep");
         assert!(job.pass.ahead.len() <= TITLE_LOOKAHEAD);
         let mut out: Vec<Chunk> = Vec::new();
@@ -3113,6 +3191,94 @@ mod tests {
                 "parse_once {shape}: {mb:.2} MB, before {before:?}, after {after:?}, {:.0}% less",
                 100.0 * (1.0 - after.as_secs_f64() / before.as_secs_f64())
             );
+        }
+    }
+
+    /// v6: every size doubled (`Engram.Parsers.Markdown.sizes/1`).
+    const V6: Sizes = Sizes {
+        max: 4096,
+        min: 1024,
+        window: 2048,
+        runt: 1024,
+    };
+
+    fn chunk_at(content: &str, sizes: Sizes) -> Vec<Chunk> {
+        let layout = Layout {
+            legacy: false,
+            sizes,
+        };
+        let mut out = Vec::new();
+        each_chunk(content, "", "T", &[], None, layout, &mut out);
+        out
+    }
+
+    #[test]
+    fn doubled_sizes_make_fewer_larger_chunks_that_keep_every_word() {
+        let words: Vec<String> = (0..4_000).map(|i| format!("word{i}")).collect();
+        let body = format!("## Long\n\n{}", words.join(" "));
+        let (one, two) = (chunk_at(&body, V5), chunk_at(&body, V6));
+
+        assert!(one.iter().all(|c| c.0.len() <= V5.max));
+        assert!(two.iter().all(|c| c.0.len() <= V6.max));
+        assert!(two.iter().any(|c| c.0.len() > V5.max), "no larger chunk");
+        assert!(two.len() < one.len(), "{} vs {}", two.len(), one.len());
+        let kept: Vec<&str> = two
+            .iter()
+            .flat_map(|c| c.0.split_whitespace())
+            .filter(|w| w.starts_with("word"))
+            .collect();
+        assert_eq!(kept, words);
+    }
+
+    /// Voyage refuses an input over 32,000 tokens and a token is never under
+    /// a byte, so a byte bound holds for any script. The prefix rides on top.
+    #[test]
+    fn doubled_sizes_stay_bounded_for_cjk_tables_and_code() {
+        let rows: String = (0..400)
+            .map(|i| format!("| row {i} | some plain words | more |\n"))
+            .collect();
+        let lines: String = (0..400)
+            .map(|i| format!("    let value_{i} = compute(value, {i});\n"))
+            .collect();
+        for body in [
+            "漢字かな交じりの長い文章です。".repeat(800),
+            format!("| a | b | c |\n|---|---|---|\n{rows}"),
+            format!("```rust\nfn f() {{\n{lines}}}\n```\n"),
+        ] {
+            let cs = chunk_at(&format!("## H\n\n{body}"), V6);
+            assert!(cs.iter().any(|c| c.0.len() > V5.max), "no larger chunk");
+            for c in &cs {
+                assert!(c.0.len() <= V6.max, "{} bytes", c.0.len());
+                assert!(c.2.len() <= V6.max + MAX_PREFIX + 2, "{}", c.2.len());
+            }
+        }
+    }
+
+    /// A section over the v5 minimum stands alone at v5 and may join its
+    /// neighbour at v6; one large section is the same chunk at both, so its
+    /// vector is reused.
+    #[test]
+    fn a_note_that_fits_one_chunk_is_the_same_at_both_sizes() {
+        let body = format!("## Only\n\n{}", "plain words here. ".repeat(80));
+        assert!(body.len() > V5.min && body.len() < V5.max);
+        assert_eq!(chunk_at(&body, V5), chunk_at(&body, V6));
+    }
+
+    #[test]
+    fn sizes_that_could_loop_or_overflow_are_refused() {
+        assert_eq!(Sizes::new(2048, 512, 1024, 512), Some(V5));
+        assert_eq!(Sizes::new(4096, 1024, 2048, 1024), Some(V6));
+        for (max, min, window, runt) in [
+            (0, 0, 0, 0),
+            (2048, 512, 1024, 0),
+            (2048, 512, 512, 1024),
+            (2048, 512, 2048, 512),
+            (2048, 2048, 1024, 512),
+            (2048, 0, 1024, 512),
+            (65_537, 1024, 2048, 1024),
+        ] {
+            let bad = Sizes::new(max, min, window, runt);
+            assert_eq!(bad, None, "{max} {min} {window} {runt}");
         }
     }
 }

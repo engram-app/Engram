@@ -64,8 +64,9 @@ defmodule Engram.Phase2PerfIndexesTest do
 
   # The predicate, evaluated on real rows: a due note is in it, a floor-tier
   # (keyword-only) note with unchanged content is not, and neither is an
-  # unchanged budget park. `notes_reconcile_due_v2` holds the floor note,
-  # which is the dead weight A1 removes.
+  # unchanged budget park. (`notes_reconcile_due_v2`, which held the floor
+  # note, is dropped by `Engram.Release.IndexContract`, which the test DB's
+  # setup runs; its test creates the old index back.)
   test "notes_reconcile_due_v3 holds due notes, not floor notes or unchanged parks" do
     user = insert(:user)
     vault = insert(:vault, user: user)
@@ -101,8 +102,6 @@ defmodule Engram.Phase2PerfIndexesTest do
     assert MapSet.equal?(v3, MapSet.new([due.id, dense_missing.id]))
     refute MapSet.member?(v3, floor.id)
     refute MapSet.member?(v3, parked.id)
-
-    assert MapSet.member?(in_index.("notes_reconcile_due_v2"), floor.id)
   end
 
   test "notes keeps 30% of each page free for HOT updates" do

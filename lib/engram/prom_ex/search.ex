@@ -289,8 +289,10 @@ defmodule Engram.PromEx.Search do
           metric_prefix ++ [:keyword_reconcile_repaired, :total],
           event_name: @keyword_repair_event,
           measurement: :notes,
-          description: "Notes the kwsearch reconcile's diff walk repaired (should be 0).",
-          tags: [:mode]
+          description:
+            "Notes the kwsearch reconcile's diff walk repaired (should be 0), " <>
+              "live or gone (trashed or missing).",
+          tags: [:mode, :note]
         ),
         # Pushed notes with a chunk row no current chunk matches, by outcome
         # (`Tantivy.Unmatched`): `covered` is healed by that push, `edited`

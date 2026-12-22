@@ -142,7 +142,8 @@ defmodule EngramWeb.FoldersController do
       created: {"Created", "application/json", Schemas.FolderResponse},
       unprocessable_entity: {"Empty/root folder rejected", "application/json", Schemas.Error},
       too_many_requests:
-        {"`rate_limited`: the per-user folder-create budget is spent; retry after " <>
+        {"`rate_limited`: the per-user folder-create budget is spent, or too many creates " <>
+           "are in flight; retry after " <>
            "`retry-after` seconds", "application/json", Schemas.Error}
     ]
   )
@@ -195,7 +196,8 @@ defmodule EngramWeb.FoldersController do
       unprocessable_entity:
         {"Invalid input or too many folders", "application/json", Schemas.Error},
       too_many_requests:
-        {"`rate_limited`: the per-user folder-create budget is spent (one unit per call); " <>
+        {"`rate_limited`: the per-user folder-create budget is spent, or too many creates " <>
+           "are in flight (one unit per call); " <>
            "retry after `retry-after` seconds", "application/json", Schemas.Error}
     ]
   )

@@ -34,6 +34,12 @@ defmodule Engram.PromEx.Notes do
       `%{kind: "text_seeded" | "body_seeded" | "reprojected", source: "bind" | "sweep"}`. A
       `.canvas` room healed into the codec's shape (`Engram.Notes.CanvasHeal`).
 
+    * `[:engram, :notes, :drifted_body]`: `%{count: 1}`, metadata `%{result:
+      "kept" | "already" | "full" | "failed", kind: :text | :canvas | :unknown}`. A
+      save found text only the stored body held (`Engram.Notes.DriftedBody`).
+      `failed` refused the save: alert on it. `full` saved without a copy: the
+      note is at its maximum.
+
     * `[:engram, :notes, :canvas_unreadable]`: `%{count: 1}`, no metadata. A
       canvas entry the BEAM cannot read (a yjs Infinity/NaN), read as a stub.
 
@@ -66,16 +72,27 @@ defmodule Engram.PromEx.Notes do
       (`Engram.Workers.BodyDriftAuditRun`), after every hop, and hourly from
       the stored result once done.
 
+    * `[:engram, :notes, :body_audit_reason]`: `%{count: notes}`, metadata
+      `%{scope, kind, reason, age}`, beside each `:body_audit`: that run's
+      unexplained notes by why (`Engram.Notes.DriftReason`), all of them.
+
     * `[:engram, :notes, :crdt_derive_bad_row]`: `%{count: rows}`, metadata
       `%{reason}`. `Engram.Notes.CrdtText` refused a state (`unsafe`,
       `undecodable`) or skipped tail rows (`tail_skipped`, `tail_decrypt`).
 
+    * `[:engram, :notes, :write]`: `%{count: 1}`, metadata `%{cause}`. One
+      note row update, first inserts excluded (`Engram.Notes.WriteMetric`,
+      which lists the causes).
+
   Metrics:
+
+    * `engram_prom_ex_notes_writes_total`: tags `[:cause]`.
 
     * `engram_prom_ex_notes_utf8_scrub_total` — tags `[:boundary]`.
     * `engram_prom_ex_notes_read_rebuild_total`: no tags.
     * `engram_prom_ex_notes_body_sync_wrote_rows_total`: no tags.
     * `engram_prom_ex_notes_canvas_healed_total`: tags `[:kind, :source]`.
+    * `engram_prom_ex_notes_drifted_body_total`: tags `[:result, :kind]`.
     * `engram_prom_ex_notes_canvas_unreadable_total`: no tags.
     * `engram_prom_ex_notes_link_resolve_decrypts` (histogram) and
       `engram_prom_ex_notes_link_resolve_hub_total` (batches past 50): no tags.
@@ -84,6 +101,9 @@ defmodule Engram.PromEx.Notes do
     * `engram_prom_ex_notes_body_audit_<count>` (gauges), one per
       `BodyDriftAuditRun.measurements/0`: no tags. A result counts only where
       `engram_prom_ex_notes_body_audit_completed` is 1.
+    * `engram_prom_ex_notes_body_audit_leftovers_<count>` (gauges), one per
+      `BodyDriftAuditRun.leftover_measurements/0`: no tags. No series: not
+      counted. A result only where its own `..._leftovers_completed` is 1.
     * `engram_prom_ex_notes_crdt_derive_bad_rows_total`: tags `[:reason]`.
     * `engram_prom_ex_notes_body_read_total`: tags `[:source, :reason, :kind]`.
 
@@ -102,11 +122,14 @@ defmodule Engram.PromEx.Notes do
   @body_sync_wrote_event [:engram, :note_body, :sync_wrote]
   @keyless_unanchored_event [:engram, :location, :keyless_unanchored]
   @canvas_healed_event [:engram, :notes, :canvas_healed]
+  @drifted_body_event [:engram, :notes, :drifted_body]
   @canvas_unreadable_event [:engram, :notes, :canvas_unreadable]
   @link_resolve_event [:engram, :links, :resolve]
   @trash_purge_failed_event [:engram, :trash_purge, :failed]
   @body_shadow_event [:engram, :notes, :body_shadow]
   @body_audit_event [:engram, :notes, :body_audit]
+  @body_audit_reason_event [:engram, :notes, :body_audit_reason]
+  @body_audit_leftovers_event [:engram, :notes, :body_audit_leftovers]
   @crdt_derive_bad_row_event [:engram, :notes, :crdt_derive_bad_row]
   @body_read_event [:engram, :notes, :body_read]
 
@@ -130,6 +153,13 @@ defmodule Engram.PromEx.Notes do
           event_name: @canvas_healed_event,
           description: "Canvas rooms healed into the structural shape, by kind and source.",
           tags: [:kind, :source]
+        ),
+        sum(
+          metric_prefix ++ [:writes, :total],
+          event_name: Engram.Notes.WriteMetric.event(),
+          measurement: :count,
+          description: "Note row updates by cause (the save rate, attributed). Inserts excluded.",
+          tags: [:cause]
         ),
         counter(
           metric_prefix ++ [:canvas_unreadable, :total],
@@ -176,6 +206,12 @@ defmodule Engram.PromEx.Notes do
           tags: [:reason]
         ),
         counter(
+          metric_prefix ++ [:drifted_body, :total],
+          event_name: @drifted_body_event,
+          description: "Saves that found text only the stored body held, by result of the copy.",
+          tags: [:result, :kind]
+        ),
+        counter(
           metric_prefix ++ [:body_shadow, :total],
           event_name: @body_shadow_event,
           description:
@@ -188,6 +224,13 @@ defmodule Engram.PromEx.Notes do
           description:
             "B2 note text reads: derived from the CRDT state, or content_ct by fallback reason.",
           tags: [:source, :reason, :kind]
+        ),
+        last_value(
+          metric_prefix ++ [:body_audit, :unexplained_by_reason],
+          event_name: @body_audit_reason_event,
+          measurement: :count,
+          description: "Flag-run body audit: unexplained notes by reason, cumulative.",
+          tags: [:scope, :kind, :reason, :age]
         ),
         sum(
           metric_prefix ++ [:crdt_derive_bad_rows, :total],
@@ -210,7 +253,16 @@ defmodule Engram.PromEx.Notes do
         description:
           "Flag-run body audit, cumulative: #{key}. Valid once body_audit_completed is 1."
       )
-    end
+    end ++
+      for key <- Engram.Workers.BodyDriftAuditRun.leftover_measurements() do
+        last_value(
+          metric_prefix ++ [:body_audit_leftovers, key],
+          event_name: @body_audit_leftovers_event,
+          measurement: key,
+          description:
+            "Leftover properties counted by the body audit: #{key}. Valid once body_audit_leftovers_completed is 1."
+        )
+      end
   end
 end
 

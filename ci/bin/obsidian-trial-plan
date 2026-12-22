@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Decides whether the hosted Obsidian trial (obsidian-hosted-trial.yml) runs,
+# and with which published backend image. Writes run=true|false and image=<ref>
+# to $GITHUB_OUTPUT. Always exits 0: a trial that cannot start is a skipped one.
+#
+# The image must hold this commit's own bytes. Merges that change none of
+# DEPLOYABLE_PATHS publish nothing, so the search goes back to the last commit
+# that did change them and no further. Right after a deployable merge its image
+# is not out yet; the next scheduled run gets it.
+#
+# Env: END_DATE (last day, UTC), DEPLOYABLE_PATHS (verify.yml's list),
+# GITHUB_REPOSITORY_OWNER. Needs full history.
+set -euo pipefail
+
+skip() {
+  echo "::notice::trial skipped: $1"
+  echo "run=false" >> "$GITHUB_OUTPUT"
+  exit 0
+}
+
+[[ "$(date -u +%F)" > "$END_DATE" ]] && skip "it ended on $END_DATE; delete the workflow"
+
+read -ra paths <<< "${DEPLOYABLE_PATHS:?}"
+image=$(bash ci/bin/ghcr-image)
+last=$(git log -1 --first-parent --format=%H -- "${paths[@]}")
+for sha in $(git rev-list --first-parent HEAD "^$last") "$last"; do
+  if [ "$(bash ci/bin/ghcr-tag-state "$image:${sha::7}")" = exists ]; then
+    { echo "run=true"; echo "image=$image:${sha::7}"; } | tee -a "$GITHUB_OUTPUT"
+    exit 0
+  fi
+done
+skip "no published image has the bytes of $(git rev-parse --short=7 HEAD) yet"

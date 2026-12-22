@@ -2,9 +2,9 @@ defmodule Engram.ConcurrencyGate do
   @moduledoc """
   A counting semaphore process: at most `:limit` holders at once, optionally
   at most `:per_key` of them per key, with a FIFO wait queue. The one server
-  behind `Engram.Sync.PageGate`, `Engram.MCP.ParseGate` and
-  `Engram.Search.Gate`; each of those owns only its caller policy (degrade
-  open, run in a task, refuse busy).
+  behind `Engram.Sync.PageGate`, `Engram.MCP.ParseGate`, `Engram.Search.Gate`
+  and `Engram.Folders.CreateGate`; each of those owns only its caller policy
+  (degrade open, run in a task, refuse busy).
 
   The holder is the process that called `acquire/3`. It is monitored, so its
   slot comes back on `release/1`, on `cancel/1`, or when it dies, whichever is
@@ -16,7 +16,7 @@ defmodule Engram.ConcurrencyGate do
   ParseGate: the head of the queue always fits, and PageGate's queue is
   unbounded). With a `:per_key` limit it scans for the oldest waiter whose
   key is under its cap, which is O(queue), so a per-key gate must also set
-  `:max_waiting` (Search.Gate: 32). Withdrawing a waiter (its timeout or its
+  `:max_waiting` (Search.Gate: 32, Folders.CreateGate: 64). Withdrawing a waiter (its timeout or its
   death) is O(queue), and only happens to waiters.
 
   NOT re-entrant: one slot per holder pid. A second `acquire/3` from a pid
@@ -49,6 +49,22 @@ defmodule Engram.ConcurrencyGate do
       nil -> GenServer.start_link(__MODULE__, limits)
       name -> GenServer.start_link(__MODULE__, limits, name: name)
     end
+  end
+
+  @doc """
+  Start a per-user gate from an app config keyword list (`:limit`, `:per_user`,
+  `:max_waiting`, `:max_waiting_per_user`, all required), registered as its
+  `:name`, else `default_name`.
+  """
+  @spec start_per_user(keyword(), atom()) :: GenServer.on_start()
+  def start_per_user(config, default_name) do
+    start_link(
+      limit: Keyword.fetch!(config, :limit),
+      per_key: Keyword.fetch!(config, :per_user),
+      max_waiting: Keyword.fetch!(config, :max_waiting),
+      max_waiting_per_key: Keyword.fetch!(config, :max_waiting_per_user),
+      name: Keyword.get(config, :name, default_name)
+    )
   end
 
   @doc """
@@ -91,6 +107,17 @@ defmodule Engram.ConcurrencyGate do
       :reentrant -> raise ArgumentError, "#{inspect(self())} already holds a slot of this gate"
       status -> status
     end
+  end
+
+  @doc """
+  Run `fun` in the slot the calling process already took, and give the slot
+  back when `fun` returns, raises, throws or exits.
+  """
+  @spec hold(gate(), (-> result)) :: result when result: var
+  def hold(gate, fun) do
+    fun.()
+  after
+    release(gate)
   end
 
   @doc "Give back the calling process's slot."

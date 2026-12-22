@@ -467,6 +467,8 @@ export default {
 	"Payment due {date}": "Zahlung fällig {date}",
 	"Next billing {date}": "Nächste Abrechnung {date}",
 	Clear: "Löschen",
+	"{pct}%": "{pct}%",
+	"Uploading {name}": "Hochladen von {name}",
 	"Search vaults": "Vaults suchen",
 	Read: "Lesen",
 	Write: "Schreiben",
@@ -1331,40 +1333,96 @@ export default {
 	"Theme: light": "Design: hell",
 	"Theme: dark": "Design: dunkel",
 	"Theme: system": "Design: System",
-	"Opening your upload link...": "Öffne deinen Upload-Link...",
-	"Link unavailable": "Link nicht verfügbar",
-	"This link was already used or has expired. Ask the assistant for a new one.":
-		"Dieser Link wurde bereits verwendet oder ist abgelaufen. Frage den Assistenten nach einem neuen Link.",
-	"Drop files here or choose files": "Hier Dateien per Drag & Drop ablegen oder Dateien auswählen",
+	"Saves to {place}": "Speichert in {place}",
+	"Saves to your vault": "Speichert in deinem Vault",
+	"Drop to upload": "Hierher ziehen, um hochzuladen",
+	"Drop files here": "Dateien hierhin ziehen",
+	"Choose files": "Dateien auswählen",
 	"Your device can only pick one file at a time. Add files one at a time.":
 		"Dein Gerät kann jeweils nur eine Datei auswählen. Füge Dateien einzeln hinzu.",
+	"Vault:": "Vault:",
+	"Path:": "Pfad:",
 	"This browser cannot prepare uploads.": "Dieser Browser kann keine Uploads vorbereiten.",
-	"Uploads from this link stopped. Ask the assistant again.":
-		"Uploads von diesem Link wurden gestoppt. Frage den Assistenten erneut.",
+	"This file is too big to upload.": "Diese Datei ist zu groß zum Hochladen.",
+	"Connection lost.": "Verbindung verloren.",
 	"A file with this name and five numbered copies already exist.":
 		"Eine Datei mit diesem Namen und fünf nummerierten Kopien existiert bereits.",
-	"Over the limit for this account.": "Limit für dieses Konto überschritten.",
-	"This link expired. Ask the assistant for a new one.":
-		"Dieser Link ist abgelaufen. Frage den Assistenten nach einem neuen Link.",
+	"This account is suspended. Contact support.":
+		"Dieses Konto ist gesperrt. Kontaktiere den Support.",
+	"This vault is read-only for this link.": "Dieser Vault ist für diesen Link schreibgeschützt.",
+	"This link expired or was turned off. Ask the assistant for a new one.":
+		"Dieser Link ist abgelaufen oder wurde deaktiviert. Frage den Assistenten nach einem neuen Link.",
+	"Uploads from this link stopped. Ask the assistant for a new one.":
+		"Uploads von diesem Link wurden gestoppt. Frage den Assistenten nach einem neuen Link.",
+	"Executable files can't be uploaded.": "Ausführbare Dateien können nicht hochgeladen werden.",
+	"Upload failed.": "Upload fehlgeschlagen.",
+	"{count} more files": { one: "{count} weitere Datei", other: "{count} weitere Dateien" },
+	"Opening your upload link...": "Öffne deinen Upload-Link...",
+	"Link unavailable": "Link nicht verfügbar",
+	"Can't reach Engram": "Verbindung zu Engram konnte nicht hergestellt werden",
+	"Too many tries. Wait a minute and reload.":
+		"Zu viele Versuche. Warte eine Minute und lade die Seite neu.",
+	"Check your connection, then open the link again.":
+		"Überprüfe deine Verbindung und öffne den Link erneut.",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"Dieser Link wurde bereits verwendet oder ist abgelaufen. Frage den Assistenten nach einem neuen Link.",
+	"Tap to choose files": "Tippen, um Dateien auszuwählen",
+	"Not uploaded": "Nicht hochgeladen",
+	"{name}: this file type is not allowed.": "{name}: Dieser Dateityp ist nicht erlaubt.",
+	"{name}: {reason}": "{name}: {reason}",
 	"Markdown and canvas files are notes, not attachments.":
 		"Markdown- und Canvas-Dateien sind Notizen, keine Anhänge.",
-	"Upload failed.": "Upload fehlgeschlagen.",
-	"{name}: this file type is not allowed.": "{name}: Dieser Dateityp ist nicht erlaubt.",
 	"{name}: over this link's limit.": "{name}: Limit für diesen Link überschritten.",
-	"Uploading to {vault} / {folder} (owner {owner})":
-		"Hochladen nach {vault} / {folder} (Eigentümer {owner})",
-	"Uploading to {vault} (owner {owner})": "Hochladen nach {vault} (Eigentümer: {owner})",
-	"{files} files and {bytes} left. Link expires {when}.":
-		"{files} Dateien und {bytes} Slots verbleibend. Link läuft ab in {when}.",
-	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
-		one: "{count} Datei zu {folder} hinzugefügt. Du kannst diesen Tab schließen und dem Assistenten Bescheid geben.",
-		other:
-			"{count} Dateien zu {folder} hinzugefügt. Du kannst diesen Tab schließen und dem Assistenten Bescheid geben.",
+	"{files} and {bytes} left": "{files} und {bytes} übrig",
+	"{done} of {total} files saved": "{done} von {total} Dateien gespeichert",
+	Saved: "Gespeichert",
+	"Saved as {name}": "Als {name} gespeichert",
+	"Waiting for your connection…": "Warte auf deine Verbindung…",
+	"Finishing…": "Fertigstellen…",
+	"Uploading…": "Hochladen…",
+	Waiting: "Wartet",
+	"Try again: {name}": "Erneut versuchen: {name}",
+	"Add more files": "Weitere Dateien hinzufügen",
+	"Tell the assistant": "Sag dem Assistenten",
+	"{done} of {total} files saved to {place}": "{done} von {total} Dateien in {place} gespeichert",
+	"Upload a file to": "Lade eine Datei hoch zu",
+	"Upload files to": "Lade Dateien hoch zu",
+	"Tell the assistant you are done, or add more files.":
+		"Sage dem Assistenten, dass du fertig bist, oder füge weitere Dateien hinzu.",
+	"Tell the assistant you are done.": "Sage dem Assistenten, dass du fertig bist.",
+	"This link works until {when}, or {minutes} minutes without activity.":
+		"Dieser Link ist gültig bis {when} oder {minutes} Minuten ohne Aktivität.",
+	"Vault owner: {owner}": "Vault-Besitzer: {owner}",
+	"Try all files again": "Alle Dateien erneut versuchen",
+	"{count} files not added: already in the list with the same names and sizes.": {
+		one: "{count} Datei nicht hinzugefügt: bereits mit demselben Namen und der gleichen Größe in der Liste.",
+		other: "{count} Dateien nicht hinzugefügt: bereits mit gleichen Namen und Größen in der Liste.",
+	},
+	"{count} files saved": { one: "{count} Datei gespeichert", other: "{count} Dateien gespeichert" },
+	"{count} more files refused.": {
+		one: "{count} weitere Datei abgelehnt.",
+		other: "{count} weitere Dateien abgelehnt.",
+	},
+	"{count} files saved to {place}": {
+		one: "{count} Datei in {place} gespeichert",
+		other: "{count} Dateien in {place} gespeichert",
 	},
 	"Open upload page": "Upload-Seite öffnen",
-	"Waiting for the assistant...": "Warte auf den Assistenten...",
-	"Uploads cannot run inside this chat. Open the upload page instead.":
-		"Uploads können nicht in diesem Chat ausgeführt werden. Öffne stattdessen die Upload-Seite.",
+	"Upload files to Engram": "Dateien zu Engram hochladen",
+	"Still waiting for your upload link. If none comes, ask the assistant again.":
+		"Warte noch auf deinen Upload-Link. Wenn keiner kommt, frage den Assistenten erneut.",
+	"Waiting for your upload link...": "Warte auf deinen Upload-Link...",
+	"No upload box was made. Ask again.":
+		"Es wurde kein Upload-Feld erstellt. Bitte versuche es erneut.",
+	"This upload link has expired. Ask for a new one.":
+		"Dieser Upload-Link ist abgelaufen. Bitte fordere einen neuen an.",
+	"Uploads can't run in this chat.": "Uploads können in diesem Chat nicht ausgeführt werden.",
+	"Too many tries. Wait a minute and try again.":
+		"Zu viele Versuche. Warte eine Minute und versuche es erneut.",
+	"This upload link was already used. {count} files were saved.": {
+		one: "Dieser Upload-Link wurde bereits verwendet. {count} Datei wurde gespeichert.",
+		other: "Dieser Upload-Link wurde bereits verwendet. {count} Dateien wurden gespeichert.",
+	},
 	"Click to rename": "Zum Umbenennen anklicken",
 	"File details": "Dateiinformationen",
 	Size: "Größe",
@@ -1414,15 +1472,12 @@ export default {
 		one: "{count} Datei hochgeladen",
 		other: "{count} Dateien hochgeladen",
 	},
-	"Uploading…": "Hochladen…",
 	"Waiting to retry": "Warten auf erneuten Versuch",
-	"{size} · {type}": "{size} · {type}",
-	unknown: "unbekannt",
 	"Upload attachments": "Anhänge hochladen",
 	"No folders yet. Files go to the top of your vault.":
 		"Noch keine Ordner. Dateien werden oben in deinem Vault angezeigt.",
-	"Uploading {name}": "Hochladen von {name}",
-	"{pct}%": "{pct}%",
+	"{size} · {type}": "{size} · {type}",
+	unknown: "unbekannt",
 	"Upload more": "Mehr hochladen",
 	Upload: "Hochladen",
 	"Upgrade to upload attachments": "Upgrade, um Anhänge hochzuladen",
@@ -1430,10 +1485,11 @@ export default {
 	"This file is over your plan's size limit.":
 		"Diese Datei überschreitet das Größenlimit deines Abos.",
 	"Your storage is full.": "Dein Speicher ist voll.",
-	"Upgrade required": "Upgrade erforderlich",
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"Dieser Link kann keine weiteren Dateien verarbeiten. Frage den Assistenten nach einem neuen Link.",
+	"This file can't be uploaded.": "Diese Datei kann nicht hochgeladen werden.",
 	"Executable files don't sync.": "Ausführbare Dateien werden nicht synchronisiert.",
 	"Upload failed. Try again.": "Upload fehlgeschlagen. Versuche es erneut.",
-	"{name}: {reason}": "{name}: {reason}",
 	"Files too large": "Dateien zu groß",
 	"Not enough storage": "Nicht genügend Speicherplatz",
 	"There isn't enough room left on your {plan} plan for this file.":

@@ -51,6 +51,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - Unit-suite flake `could not checkout the connection owned by #PID` (sandbox shares the owner's connection — `pool_size` is NOT the lever) → `docs/context/channel-parallelism-db-pool.md`
 - FanoutPacer hot/cold rules, why a note won't warm to HOT, testing it without flaking → `docs/context/fanout-pacer-hot-cold-and-testing.md`
 - A web-app rename reverts to its old path, or you are adding a write path that moves a note's row → `docs/context/crdt-create-is-a-rename.md`
+- A rename rewrite changed a link it should not have, left one unchanged, or you are writing `note_links` rows or reading their `inserted_at` → `docs/context/link-rewrite-link-age.md`
 - Who owns note→path identity (`filemeta_v0` map is authoritative; claim before the row moves, outside any transaction) → `docs/context/crdt-identity-authority.md`
 - The per-vault index room (`filemeta_v0`): wire, projection onto `notes.path_*`, why it drains with no off switch → `docs/context/crdt-index-room.md`
 - Web tasks OOM-kill in a loop minutes after start, binary memory jumps to ~1 GB with flat heap (CRDT index room tail replay on bind; do not deploy during a bulk sync) → `docs/context/web-oom-index-room-tail-replay-2026-10-29.md`
@@ -197,7 +198,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 **Deploy & Infra**
 - Release image is amd64+arm64: how `image-arm64` / `mirror-image-to-ecr` build the index, an arm-only CI failure, a NIF that will not load on arm64, rolling prod back to a pre-multi-arch image → `docs/context/multiarch-release-image.md`
 - Looking for client logs on SaaS (Loki vs the `client_logs` table, `client_logs_stop_writes`, LogQL replacements) → `docs/context/client-logs-loki-only-on-saas.md`
-- `oban_jobs` index bloat, the daily `Oban.Reindexer`, a manual `REINDEX CONCURRENTLY`, or leftover invalid `_ccnew` indexes → `docs/context/oban-jobs-reindex.md`
+- `oban_jobs` index bloat, the daily `Oban.Reindexer`, a manual `REINDEX CONCURRENTLY`, leftover invalid `_ccnew` indexes, or the owner-login one-off `index-window` (`Engram.Release.IndexWindow`, `OwnerOneoff`) → `docs/context/oban-jobs-reindex.md`
 - Every boot crash-loops on `checked out the connection for longer than 15000ms` with no slow query, writing a data migration that loops over users (checkout timeout, RLS pre-check, never log-and-continue, real boot budget), a group on one shared network gets 429s, testing a per-minute limiter, or a planned patch release shipped as a minor (any `feat:` commit) → `docs/context/boot-migration-and-shared-ip-limits.md`
 - AWS ECS deploy, backups, observability, security checklist → `docs/context/deploy-prod.md`
 - Shipping a change an older release cannot read, rolling prod back below a release, raising the rollback floor, or `release-floor-gate` / engram-infra `engram-rollback-floor` is red (`priv/release_floor`, `Engram.Release.Floor`, `[allow-below-floor]`) → `docs/context/rollback-floor.md`
@@ -228,6 +229,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - A plan test passes but staging reads the whole vault, an expression index unused under RLS, or a predicate applying `||`/`uuid_send`/a cast to a column (non-leakproof quals cannot drive an index under FORCE RLS; superuser plan tests hide it; test with `QueryPlan.rls_plans/3` as `engram_app`) → `docs/context/rls-leakproof-index-quals.md`
 - Adding `prepare: :named` to a query, a keyed `notes` lookup reading a vault-led index, or a union whose planning outweighs its execution (generic plans pick `notes_user_vault_live` at 40 tenants; the link-target union stays unnamed; prune empty parts instead) → `docs/context/notes-generic-plan-mis-pick.md`
 - A folder walk probe reads every sibling (`folders_live_parent_id`/`folders_parent` with `name_hmac` a Filter), or two indexes share leading keys and the wrong one wins on height → `docs/context/notes-generic-plan-mis-pick.md` (fourth and fifth instances; the fifth is an unvacuumed table where parent-only indexes tie)
+- Writing a `notes` lookup by id that also checks `user_id`/`vault_id`, or one that reads a whole vault during a first sync → `docs/context/notes-generic-plan-mis-pick.md` (sixth instance: compose from `Notes.scoped_live_id/3`)
 - Prod RDS SwapUsage alert while RAM looks fine, finding which job/query loaded the DB (RDSOSMetrics processList, slow log, PI group names), or adding a cron/maintenance job (no O(table) scans, no index on a save-written column, `cron_scan_bound_test`) → `docs/context/maintenance-job-db-load.md`
 - Read-path decrypt perf — parallel_map economics, when it helps vs hurts → `docs/context/read-path-decrypt-perf.md`
 - Perf caches + invalidation contracts (2026-06-12 audit wave) → `docs/context/perf-caching-invalidation.md`

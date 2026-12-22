@@ -169,8 +169,7 @@ defmodule Engram.Notes.LineageAudit do
     with %Note{} <- note,
          {:ok, snapshot} <- decrypt(note, user),
          :ok <- present(snapshot, rows),
-         {:ok, doc} <- doc(snapshot),
-         :ok <- replay(doc, user, note_id, rows),
+         {:ok, doc} <- CrdtPersistence.strict_doc(snapshot, user, note_id, rows),
          {:ok, update} <- Yex.encode_state_as_update(doc) do
       {:ok, update}
     else
@@ -187,34 +186,10 @@ defmodule Engram.Notes.LineageAudit do
   defp present(nil, []), do: {:error, :not_found}
   defp present(_snapshot, _rows), do: :ok
 
-  # Row by row, as `CrdtPersistence.apply_tail_rows/4` does, but telling the
-  # two failures apart: a row that will not decrypt is `:decrypt`, one that
-  # decrypts but will not apply is `:undecodable`. Either leaves the doc short.
-  defp replay(doc, user, note_id, rows) do
-    Enum.reduce_while(rows, :ok, fn row, :ok ->
-      case CrdtPersistence.decrypt_tail_row(row, user, note_id) do
-        {:ok, update} when is_binary(update) ->
-          if Yex.apply_update(doc, update) == :ok,
-            do: {:cont, :ok},
-            else: {:halt, {:error, :undecodable}}
-
-        _ ->
-          {:halt, {:error, :decrypt}}
-      end
-    end)
-  end
-
   defp decrypt(note, user) do
     case Crypto.decrypt_crdt_state(note, user) do
       {:ok, snapshot} -> {:ok, snapshot}
       _ -> {:error, :decrypt}
-    end
-  end
-
-  defp doc(snapshot) do
-    case CrdtBridge.doc_from_state(snapshot) do
-      {:ok, doc} -> {:ok, doc}
-      _ -> {:error, :undecodable}
     end
   end
 

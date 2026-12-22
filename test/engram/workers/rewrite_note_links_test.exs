@@ -94,6 +94,361 @@ defmodule Engram.Workers.RewriteNoteLinksTest do
     end
   end
 
+  @reused_name_left [:engram, :links, :rewrite, :reused_name_left]
+
+  # #3155: a rename job can run long after its rename. It changes only links
+  # first written before the rename (`Engram.Links.LinkAge`).
+  describe "a link is rewritten only if it is older than the rename" do
+    defp write!(user, vault, path, content) do
+      {:ok, note} =
+        Notes.upsert_note(user, vault, %{"path" => path, "content" => content}, actor: "api")
+
+      note
+    end
+
+    defp rename!(user, vault, old, new) do
+      {:ok, _} = Notes.rename_note(user, vault, old, new)
+      [job | _] = all_enqueued(worker: RewriteNoteLinks) |> Enum.sort_by(& &1.id, :desc)
+      job
+    end
+
+    # Deleted once run, as a completed job no longer waits.
+    defp run!(job) do
+      assert :ok = perform_job(RewriteNoteLinks, job.args)
+      Repo.delete!(job)
+    end
+
+    defp link_times(user, note_id) do
+      Repo.with_tenant!(user.id, fn ->
+        Repo.all(
+          from(l in Engram.Links.NoteLink,
+            where: l.source_note_id == ^note_id,
+            order_by: l.position,
+            select: l.inserted_at
+          )
+        )
+      end)
+    end
+
+    test "a link to a new note reusing the name follows that note's own rename", ctx do
+      %{user: user, vault: vault} = ctx
+      write!(user, vault, "Inbox.md", "# old")
+      before = seed_source!(user, vault, "Before.md", "[[Inbox]]")
+      first = rename!(user, vault, "Inbox.md", "Archive.md")
+
+      write!(user, vault, "Inbox.md", "# new")
+      after_ = seed_source!(user, vault, "After.md", "[[Inbox]]")
+      second = rename!(user, vault, "Inbox.md", "Later.md")
+
+      run!(first)
+      run!(second)
+
+      assert authoritative!(user, before.id) == "[[Archive]]"
+      assert authoritative!(user, after_.id) == "[[Later]]"
+    end
+
+    # Two notes held one name in turn, both jobs waiting. The later rename
+    # leaves the links written before the earlier one to it.
+    for {label, order} <- [{"the second job first", :desc}, {"the jobs in order", :asc}] do
+      test "links to two same-named notes each follow their own note, #{label}", ctx do
+        %{user: user, vault: vault} = ctx
+        write!(user, vault, "Inbox.md", "# first")
+        old = seed_source!(user, vault, "Old.md", "[[Inbox]]")
+        first = rename!(user, vault, "Inbox.md", "Archive.md")
+        write!(user, vault, "Inbox.md", "# second")
+        new = seed_source!(user, vault, "New.md", "[[Inbox]]")
+        second = rename!(user, vault, "Inbox.md", "Later.md")
+
+        [first, second] |> Enum.sort_by(& &1.id, unquote(order)) |> Enum.each(&run!/1)
+
+        assert authoritative!(user, old.id) == "[[Archive]]"
+        assert authoritative!(user, new.id) == "[[Later]]"
+      end
+    end
+
+    test "a folder rename leaves older links to the earlier job of the same path", ctx do
+      %{user: user, vault: vault} = ctx
+      write!(user, vault, "docs/Guide.md", "# first")
+      old = seed_source!(user, vault, "Old.md", "[[docs/Guide]]")
+      first = rename!(user, vault, "docs/Guide.md", "Archive.md")
+      write!(user, vault, "docs/Guide.md", "# second")
+      new = seed_source!(user, vault, "New.md", "[[docs/Guide]]")
+      {:ok, _} = Folders.rename(user, vault, "docs", "later")
+
+      folder = all_enqueued(worker: RewriteNoteLinks) |> Enum.find(& &1.args["targets"])
+      run!(folder)
+      run!(first)
+
+      assert authoritative!(user, old.id) == "[[Archive]]"
+      assert authoritative!(user, new.id) == "[[later/Guide]]"
+    end
+
+    test "a link to a new note reusing the name stays after that note is deleted", ctx do
+      %{user: user, vault: vault} = ctx
+      write!(user, vault, "Inbox.md", "# old")
+      job = rename!(user, vault, "Inbox.md", "Archive.md")
+
+      write!(user, vault, "Inbox.md", "# new")
+      after_ = seed_source!(user, vault, "After.md", "[[Inbox]]")
+      :ok = Notes.delete_note(user, vault, "Inbox.md")
+
+      run!(job)
+
+      assert authoritative!(user, after_.id) == "[[Inbox]]"
+    end
+
+    test "a link left because another note took the name is counted and logged", ctx do
+      %{user: user, vault: vault} = ctx
+      write!(user, vault, "Inbox.md", "# old")
+      job = rename!(user, vault, "Inbox.md", "Archive.md")
+      write!(user, vault, "Inbox.md", "# new")
+      source = seed_source!(user, vault, "After.md", "[[Inbox]] [[Inbox]]")
+
+      ref = :telemetry_test.attach_event_handlers(self(), [@reused_name_left])
+      log = ExUnit.CaptureLog.capture_log(fn -> run!(job) end)
+
+      assert_received {@reused_name_left, ^ref, %{count: 2}, _}
+      assert log =~ "another note now holds"
+      refute log =~ "Inbox"
+      refute log =~ source.id
+    end
+
+    test "a newer link is not counted while the name is free", ctx do
+      %{user: user, vault: vault} = ctx
+      write!(user, vault, "Inbox.md", "# old")
+      job = rename!(user, vault, "Inbox.md", "Archive.md")
+      seed_source!(user, vault, "After.md", "[[Inbox]]")
+
+      ref = :telemetry_test.attach_event_handlers(self(), [@reused_name_left])
+      run!(job)
+
+      refute_received {@reused_name_left, ^ref, _, _}
+    end
+
+    # Typed before the rename on an offline device, it arrives after it.
+    for {label, take, expected} <- [
+          {"is rewritten while the name is free", :nothing, "[[Archive]]"},
+          {"is left once another note holds the name", :create, "[[Inbox]]"},
+          {"is left when the name was taken and the note deleted", :delete, "[[Inbox]]"},
+          {"is left when the name was taken and the note renamed", :rename, "[[Inbox]]"},
+          {"is left when the name was taken and the note moved in place", :relocate, "[[Inbox]]"}
+        ] do
+      test "a link that arrives after the rename #{label}", ctx do
+        %{user: user, vault: vault} = ctx
+        write!(user, vault, "Inbox.md", "# old")
+        job = rename!(user, vault, "Inbox.md", "Archive.md")
+        take_name!(user, vault, unquote(take))
+        source = seed_source!(user, vault, "Offline.md", "[[Inbox]]")
+
+        run!(job)
+
+        assert authoritative!(user, source.id) == unquote(expected)
+      end
+    end
+
+    defp take_name!(_user, _vault, :nothing), do: :ok
+
+    defp take_name!(user, vault, how) do
+      note = write!(user, vault, "Inbox.md", "# new")
+
+      case how do
+        :create -> :ok
+        :delete -> :ok = Notes.delete_note(user, vault, "Inbox.md")
+        :rename -> {:ok, _} = Notes.rename_note(user, vault, "Inbox.md", "Later.md")
+        :relocate -> {:ok, _} = Notes.genesis_crdt_note(user, vault, note.id, "Later.md")
+      end
+    end
+
+    test "too many deletes to read: every name counts as taken", ctx do
+      %{user: user, vault: vault} = ctx
+      Application.put_env(:engram, :link_deleted_names_limit, 0)
+      on_exit(fn -> Application.delete_env(:engram, :link_deleted_names_limit) end)
+      write!(user, vault, "Inbox.md", "# old")
+      job = rename!(user, vault, "Inbox.md", "Archive.md")
+      write!(user, vault, "Unrelated.md", "x")
+      :ok = Notes.delete_note(user, vault, "Unrelated.md")
+      source = seed_source!(user, vault, "Offline.md", "[[Inbox]]")
+
+      run!(job)
+
+      assert authoritative!(user, source.id) == "[[Inbox]]"
+    end
+
+    # The cap cuts the read off before it reaches the delete that took the name:
+    # the link stays as typed, never pointed at the renamed note.
+    test "a delete beyond the read limit still leaves the link as typed", ctx do
+      %{user: user, vault: vault} = ctx
+      Application.put_env(:engram, :link_deleted_names_limit, 2)
+      on_exit(fn -> Application.delete_env(:engram, :link_deleted_names_limit) end)
+      write!(user, vault, "Inbox.md", "# old")
+      job = rename!(user, vault, "Inbox.md", "Archive.md")
+      write!(user, vault, "Inbox.md", "# new")
+      :ok = Notes.delete_note(user, vault, "Inbox.md")
+      for name <- ~w(a b c), do: write!(user, vault, "#{name}.md", name)
+      source = seed_source!(user, vault, "Offline.md", "[[Inbox]]")
+
+      run!(job)
+
+      assert authoritative!(user, source.id) == "[[Inbox]]"
+    end
+
+    # A rename leaves a tombstone under the old name (attachments: a new row,
+    # its own name, stamped in the same second). That is not another file.
+    for {label, limit, move} <- [
+          {"a renamed attachment", 1_000, :file},
+          {"a folder of renamed attachments past the read limit", 1, :folder}
+        ] do
+      test "a late embed of #{label} is rewritten", ctx do
+        %{user: user, vault: vault} = ctx
+        Application.put_env(:engram, :link_deleted_names_limit, unquote(limit))
+        on_exit(fn -> Application.delete_env(:engram, :link_deleted_names_limit) end)
+
+        for name <- ~w(a b c) do
+          {:ok, _} =
+            Engram.Attachments.upsert_attachment(user, vault, %{
+              "path" => "docs/#{name}.png",
+              "content_base64" => Base.encode64(name),
+              "mtime" => 1.0
+            })
+        end
+
+        expected =
+          case unquote(move) do
+            :file ->
+              {:ok, _} =
+                Engram.Attachments.move_attachment(user, vault, "docs/a.png", "docs/z.png")
+
+              "![[docs/z.png]]"
+
+            :folder ->
+              {:ok, _} = Engram.Attachments.rename_folder(user, vault, "docs", "later")
+              "![[later/a.png]]"
+          end
+
+        [job] = all_enqueued(worker: RewriteNoteLinks)
+        source = seed_source!(user, vault, "Offline.md", "![[docs/a.png]]")
+
+        run!(job)
+
+        assert authoritative!(user, source.id) == expected
+      end
+    end
+
+    test "an old link survives later writes to its note that keep it", ctx do
+      %{user: user, vault: vault} = ctx
+      write!(user, vault, "Inbox.md", "# old")
+      source = seed_source!(user, vault, "Src.md", "[[Inbox]]")
+      job = rename!(user, vault, "Inbox.md", "Archive.md")
+
+      # Another link is added, so every row is re-inserted and the note's own
+      # write time is now newer than the rename.
+      seed_source!(user, vault, "Src.md", "[[Other]] [[Inbox]] more")
+
+      run!(job)
+
+      assert authoritative!(user, source.id) == "[[Other]] [[Archive]] more"
+    end
+
+    for {label, order} <- [{"in order", :asc}, {"newest first", :desc}] do
+      test "two renames with both jobs waiting end at the last name, run #{label}", ctx do
+        %{user: user, vault: vault} = ctx
+        write!(user, vault, "Inbox.md", "# old")
+        source = seed_source!(user, vault, "Src.md", "[[Inbox]]")
+        first = rename!(user, vault, "Inbox.md", "Archive.md")
+        second = rename!(user, vault, "Archive.md", "Final.md")
+
+        [first, second] |> Enum.sort_by(& &1.id, unquote(order)) |> Enum.each(&run!/1)
+
+        assert authoritative!(user, source.id) == "[[Final]]"
+      end
+    end
+
+    test "a rewritten link keeps the time it was first written", ctx do
+      %{user: user, vault: vault} = ctx
+      write!(user, vault, "Inbox.md", "# old")
+      source = seed_source!(user, vault, "Src.md", "[[Inbox]]")
+      [written] = link_times(user, source.id)
+
+      run!(rename!(user, vault, "Inbox.md", "Archive.md"))
+
+      assert authoritative!(user, source.id) == "[[Archive]]"
+      assert link_times(user, source.id) == [written]
+    end
+
+    test "a spelling with one old and one new copy leaves both alone", ctx do
+      %{user: user, vault: vault} = ctx
+      write!(user, vault, "Inbox.md", "# old")
+      source = seed_source!(user, vault, "Src.md", "[[Inbox]]")
+      job = rename!(user, vault, "Inbox.md", "Archive.md")
+      seed_source!(user, vault, "Src.md", "[[Inbox]] [[Inbox]]")
+      write!(user, vault, "Inbox.md", "# new")
+
+      run!(job)
+
+      assert authoritative!(user, source.id) == "[[Inbox]] [[Inbox]]"
+    end
+
+    test "a link written before the rename and indexed after it is rewritten", ctx do
+      %{user: user, vault: vault} = ctx
+      write!(user, vault, "Inbox.md", "# old")
+      source = write!(user, vault, "Src.md", "[[Inbox]]")
+      job = rename!(user, vault, "Inbox.md", "Archive.md")
+      :ok = Links.replace_links(user, vault, source.id, Parser.extract("[[Inbox]]"))
+
+      run!(job)
+
+      assert authoritative!(user, source.id) == "[[Archive]]"
+    end
+
+    test "a note saved again before its first indexing is left once the name is taken", ctx do
+      %{user: user, vault: vault} = ctx
+      write!(user, vault, "Inbox.md", "# old")
+      write!(user, vault, "Src.md", "[[Inbox]]")
+      job = rename!(user, vault, "Inbox.md", "Archive.md")
+      source = seed_source!(user, vault, "Src.md", "[[Inbox]] more")
+      write!(user, vault, "Inbox.md", "# new")
+
+      run!(job)
+
+      assert authoritative!(user, source.id) == "[[Inbox]] more"
+    end
+
+    test "indexing reads the note's write time once per note, and only for a new link", ctx do
+      %{user: user, vault: vault} = ctx
+      links = Enum.map_join(1..30, " ", &"[[N#{&1}]]")
+      source = write!(user, vault, "Src.md", links)
+
+      index = fn text ->
+        count_write_time_reads(fn ->
+          :ok = Links.replace_links(user, vault, source.id, Parser.extract(text))
+        end)
+      end
+
+      assert index.(links) == 1
+      assert index.(links) == 0
+      assert index.(links <> " [[More]]") == 1
+      assert index.("[[More]]") == 0
+    end
+
+    defp count_write_time_reads(fun) do
+      {:ok, seen} = Agent.start_link(fn -> 0 end)
+      id = {__MODULE__, make_ref()}
+
+      :telemetry.attach(
+        id,
+        [:engram, :repo, :query],
+        fn _, _, %{query: query}, _ ->
+          if query =~ "GREATEST", do: Agent.update(seen, &(&1 + 1))
+        end,
+        nil
+      )
+
+      fun.()
+      :telemetry.detach(id)
+      Agent.get(seen, & &1)
+    end
+  end
+
   describe "folder rename round trip (Phase 3, #1231)" do
     test "rewrites qualified links, preserves bare links, edges + danglers resolve", %{
       user: user,
@@ -465,6 +820,9 @@ defmodule Engram.Workers.RewriteNoteLinksTest do
     {:ok, _job} =
       args_for(user, vault, renamed)
       |> Map.put("batch_size", 1)
+      # As every enqueue site does. Without it the job dates its rename by
+      # `inserted_at`, the sandbox transaction's start, before the rename.
+      |> Map.put("renamed_at", DateTime.to_iso8601(DateTime.utc_now()))
       |> RewriteNoteLinks.new()
       |> Oban.insert()
 

@@ -19,9 +19,12 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
   alias Engram.KeywordStore.Tantivy.Feed
   alias Engram.Maintenance.Cursor
   alias Engram.Notes
+  alias Engram.Parsers.Markdown
+  alias Engram.Rebuild
   alias Engram.ServiceConfig
   alias Engram.Vector.Qdrant
   alias Engram.Workers.EmbedNote
+  alias Engram.Workers.RebuildStaleNote
   alias Engram.Workers.ReconcileEmbeddings
   alias Engram.Workers.RefreshKeywordVectors
 
@@ -203,7 +206,7 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
   # A node's boot check: the read of the collection that nothing waits for.
   defp boot, do: Qdrant.ensure_collection(Qdrant.collection_name(), 3)
 
-  defp target, do: elem(Engram.Rebuild.target_versions(), 1)
+  defp target, do: elem(Rebuild.target_versions(), 1)
 
   defp stamp(note) do
     sql = "SELECT keyword_version FROM notes WHERE id = $1"
@@ -361,6 +364,82 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
       ServiceConfig.put_override(:keyword_sparse_write, true)
       :ok = embed(ctx, write(ctx, @content <> "\n\n## More\n\nRollback steps."))
       assert stamp(note) == -target()
+    end
+  end
+
+  # Both facts about one pass: cut at 2x (chunker 6) and not in the sparse
+  # store (a negative keyword stamp). The heal must read the first to undo
+  # the second: cut at the 1x sizes, the note would not match its points.
+  describe "a 2x note written during the stop" do
+    setup ctx do
+      Repo.query!("DELETE FROM rebuild_ledger")
+      Engram.Cache.clear_local(:rebuild)
+      on_exit(fn -> Engram.Cache.clear_local(:rebuild) end)
+      ServiceConfig.put_override(:chunk_2x, true)
+      :ok = Rebuild.set_budget(1_000_000)
+      ServiceConfig.put_override(:index_rebuild, "on")
+      :ok = DataMigrations.mark_done(IndexVersions.name(), IndexVersions.version())
+
+      sentences =
+        for who <- ~w(gardener baker sailor teacher painter miller),
+            verb <- ~w(repairs carries studies measures borrows),
+            what <- ~w(ladder basket window journal lantern compass kettle),
+            do: "The #{who} #{verb} an old #{what} before the long walk home."
+
+      content = "# Plan\n\n" <> Enum.join(sentences, " ")
+      note = write(ctx, content)
+      :ok = embed(ctx, note)
+
+      cut = &length(Markdown.parse(content, "plan.md", chunker: &1))
+      assert length(stored_point_ids(note)) == cut.(6)
+      assert cut.(6) < cut.(5), "HARNESS: both sizes cut this note alike"
+      assert stamps(note) == {6, -target()}
+
+      Repo.delete_all(Oban.Job)
+      _ = {sent(), embeds()}
+      %{note: note}
+    end
+
+    test "is refreshed once writes are back, as 2x and for free", %{note: note} = ctx do
+      ServiceConfig.put_override(:keyword_sparse_write, true)
+      assert IndexVersions.run_pass() == :more
+      assert swept() == [note.id]
+      # Behind in the sparse store only, not a 1x note the rebuild has to do.
+      refute_enqueued(worker: RebuildStaleNote)
+      refute_enqueued(worker: EmbedNote)
+
+      assert :ok = refresh(ctx, note)
+      assert_refreshed(note)
+      assert IndexVersions.run_pass() == :done
+
+      # Settled: indexing it again sends nothing.
+      assert :ok = embed(ctx, note)
+      assert sent() == {[], []}
+      assert embeds() == 0
+      assert stamps(note) == {6, target()}
+    end
+
+    test "is refreshed as 2x after chunk_2x went off too", %{note: note} = ctx do
+      ServiceConfig.put_override(:chunk_2x, false)
+      ServiceConfig.put_override(:keyword_sparse_write, true)
+
+      assert :ok = refresh(ctx, note)
+      assert_refreshed(note)
+    end
+
+    # Every point got its keyword vector, and none was paid for.
+    defp assert_refreshed(note) do
+      {[], rewrites} = sent()
+      assert rewrites |> Enum.map(& &1["id"]) |> Enum.sort() == stored_point_ids(note)
+      assert Enum.all?(rewrites, &(Map.keys(&1["vector"]) == ["keyword"]))
+      assert embeds() == 0
+      assert stamps(note) == {6, target()}
+    end
+
+    defp stamps(note) do
+      sql = "SELECT chunker_version FROM notes WHERE id = $1"
+      [[chunker]] = Repo.query!(sql, [Ecto.UUID.dump!(note.id)]).rows
+      {chunker, stamp(note)}
     end
   end
 

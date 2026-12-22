@@ -4,15 +4,18 @@
 # file from NEW's own commit, so each pair subtracts the baseline NEW actually
 # has; a NEW without this file predates it and has the legacy baseline (4
 # ALTER DEFAULT PRIVILEGES, 5 GRANTs). Event triggers do not log CREATE ROLE,
-# ALTER ROLE or GRANT role TO role (global objects); GRANT on a schema or
-# table logs "GRANT -". ReleaseTest fails when this drifts from the code.
+# ALTER ROLE or GRANT role TO role (global objects); GRANT or REVOKE on a
+# schema or table logs "GRANT -" or "REVOKE -". ReleaseTest fails when this
+# drifts from the code.
 #
 # engram_app: schema USAGE, default privileges on tables and sequences.
 GRANT -
 ALTER DEFAULT PRIVILEGES -
 ALTER DEFAULT PRIVILEGES -
-# engram_analytics_owner: schema CREATE.
+# engram_analytics_owner: schema USAGE, CREATE.
 GRANT -
+# engram_app and PUBLIC: no CREATE on the schema.
+REVOKE -
 # engram_maintenance: schema USAGE, all tables, all sequences, and default
 # privileges on tables and sequences.
 GRANT -

@@ -257,6 +257,123 @@ defmodule Engram.NotesGenericPlanTest do
     assert plan =~ "notes_path_live", plan
   end
 
+  # Prod 2026-12-22, a burst of creates: `put_frame_times/5` and the re-read
+  # after the insert, each once per create, took over 70 ms a call. Filtering
+  # on the id AND the vault, they tied `notes_pkey` with every vault-led index
+  # and walked the vault. The mode that goes wrong depends on the statistics:
+  # the generic plan of an analyzed vault (`put_frame_times/5`), the CUSTOM
+  # plan of a vault no ANALYZE has seen (both), so each statement is held to
+  # the primary key in both modes and both shapes. As engram_app under RLS,
+  # release P's indexes, no page all-visible.
+  describe "a lookup by id reads notes_pkey, custom and generic" do
+    setup %{user: u, vault: v} do
+      :ok = Engram.KeylessNotes.install_shape!()
+      :ok = Engram.Fixtures.name_live_index!()
+      :ok = Engram.Fixtures.path_contract!()
+
+      {:ok, fresh, _} = Engram.Vaults.register_vault(u, "Fresh", Ecto.UUID.generate())
+      seed_notes!(u, fresh)
+      %{vaults: [analyzed: v, never_analyzed: fresh]}
+    end
+
+    test "put_frame_times/5", %{user: u, vaults: vaults} do
+      for {shape, v} <- vaults do
+        note = genesis!(u, v)
+        now = System.os_time(:second)
+
+        assert_pkey!(u, shape, ~r/^UPDATE "notes".*GREATEST/s, fn ->
+          assert {:ok, 1} = Notes.put_frame_times(u, v, note.id, now - 60, now - 90)
+        end)
+      end
+    end
+
+    test "the re-read after a create's insert", %{user: u, vaults: vaults} do
+      for {shape, v} <- vaults,
+          do:
+            assert_pkey!(u, shape, ~r/^SELECT n0\."id".*"content_nonce" = \$/s, fn ->
+              genesis!(u, v)
+            end)
+    end
+
+    test "every other read of one live note by id", %{user: u, vaults: vaults} do
+      for {shape, v} <- vaults do
+        %{id: id} = note = genesis!(u, v)
+        by_id = ~r/^SELECT .*FROM "notes" AS n0.*n0\."id" = \$/s
+
+        for read <- [
+              fn -> assert Notes.note_in_vault?(u, v.id, id) end,
+              fn -> assert Notes.live_id?(u, v, id) end,
+              fn -> assert Notes.note_id_exists?(u, v, id) end,
+              fn -> assert {:ok, _} = Notes.live_note_path(u, v, id) end,
+              fn -> assert {:ok, _} = Notes.get_note_by_id(u, v, id) end,
+              fn -> assert %{id: ^id} = Notes.change_by_id(u, v, id) end,
+              fn -> assert {:ok, _, _} = Notes.authoritative_doc(u, note) end,
+              fn -> assert :ok = Notes.delete_note_by_id(u, v, id) end
+            ],
+            do: assert_pkey!(u, shape, by_id, read)
+      end
+    end
+
+    test "another vault's or user's note is not found by its id", %{user: u, vaults: vaults} do
+      [analyzed: v, never_analyzed: other] = vaults
+      id = genesis!(u, v).id
+      now = System.os_time(:second)
+
+      refute Notes.live_id?(u, other, id)
+      refute Notes.live_id?(insert(:user), v, id)
+      assert {:ok, 0} = Notes.put_frame_times(u, other, id, now, now)
+      assert Notes.change_by_id(u, other, id) == nil
+      assert Notes.change_by_id(insert(:user), v, id) == nil
+    end
+
+    test "a deleted note is out of scoped_live_id/3, and change_by_id/3 still serves it",
+         %{user: u, vault: v} do
+      id = genesis!(u, v).id
+      :ok = Notes.delete_note_by_id(u, v, id)
+
+      refute Notes.live_id?(u, v, id)
+      assert %{id: ^id, deleted: true} = Notes.change_by_id(u, v, id)
+    end
+
+    # `(column = NULL) IS TRUE` is false, so a lost tenant would read as "not
+    # found" (a delete answers that as done) where `==` raises.
+    test "a nil user or vault raises instead of finding nothing", %{user: u, vault: v} do
+      id = Ecto.UUID.generate()
+
+      for {user, vault} <- [{u, nil}, {u, %{id: nil}}, {%{id: nil}, v}] do
+        assert_raise FunctionClauseError, fn -> Notes.scoped_live_id(user, vault, id) end
+      end
+    end
+
+    defp genesis!(u, v) do
+      path = "New-#{System.unique_integer([:positive])}.md"
+      {:ok, note} = Notes.genesis_crdt_note(u, v, Ecto.UUID.generate(), path)
+      note
+    end
+
+    # The statements of `fun` matching `pattern`, as engram_app: both plans
+    # read the note (`n0`, `sn0` in a subquery) by its primary key alone. The
+    # vault walk is over 100 buffers here; the largest right plan is 16.
+    defp assert_pkey!(u, shape, pattern, fun) do
+      {_, queries} = Engram.QueryRecorder.record(fun)
+      me = self()
+      sent = Enum.filter(queries, &(&1.pid == me and &1.sql =~ pattern))
+      assert sent != [], "#{shape}: no statement matched #{inspect(pattern)}"
+
+      for %{sql: sql, params: params} <- sent,
+          {mode, plan} <- QueryPlan.rls_plans(u.id, sql, params) do
+        diag = "#{shape} vault, #{mode} plan\n#{sql}\n#{plan}"
+
+        scans =
+          Regex.scan(~r/Scan (?:using (\S+) )?on notes s*n0 /, plan, capture: :all_but_first)
+
+        assert Enum.uniq(scans) == [["notes_pkey"]], diag
+        QueryPlan.assert_notes_reads_bound!(plan, diag)
+        assert QueryPlan.buffers(plan) <= 40, diag
+      end
+    end
+  end
+
   test "a whole-vault read stays a named (cached) statement" do
     # Only key lookups pay for a plan per call.
     refute Notes.Keys.lookup?(

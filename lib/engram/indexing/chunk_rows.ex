@@ -35,11 +35,70 @@ defmodule Engram.Indexing.ChunkRows do
   alias Engram.Notes.{ChunkPoint, Note}
   alias Engram.Repo
 
+  # `slice_sum` of a row whose keyword doc a bulk load made up from the note's
+  # unmatched text (`mark_covered!/3`). Not NULL: search shows no text for a
+  # row without a checksum, while one that differs from its chunk's still shows
+  # the note's current chunk at that position. A real checksum is 0 once in
+  # 2^32 rows; such a note only feeds its kept rows again on each pass.
+  @covered_sum 0
+
+  @doc "The `slice_sum` of a row marked by `mark_covered!/3`."
+  @spec covered_sum() :: 0
+  def covered_sum, do: @covered_sum
+
+  @doc """
+  Marks the rows of `note` (decrypted, as the bulk load read it) that got
+  covering text, given as `{point_id, slice_sum}` as read, so the note's next
+  index pass feeds the points it keeps again (`Indexing.keyword_docs/3`).
+
+  Compare-and-set on the note's content and on each row's own checksum: a row
+  an index pass wrote since the read keeps its new one, and the answer is then
+  `:changed`: the covering text must not be fed, because that pass did not see
+  the mark. A row already without a usable checksum is not written. One
+  statement under the note's lock, by its `(note_id, position)` rows.
+  """
+  @spec mark_covered!(Ecto.UUID.t(), Note.t(), [{Ecto.UUID.t(), integer() | nil}]) ::
+          :ok | :changed
+  def mark_covered!(user_id, note, rows) do
+    case Enum.reject(rows, fn {_id, sum} -> sum in [nil, @covered_sum] end) do
+      [] ->
+        :ok
+
+      rows ->
+        {ids, sums} = Enum.unzip(rows)
+        ids = Enum.map(ids, &Ecto.UUID.dump!/1)
+
+        Repo.with_tenant!(user_id, fn ->
+          :ok = lock_notes!([note.id])
+
+          {n, _} =
+            from(p in ChunkPoint,
+              join:
+                v in fragment(
+                  "SELECT * FROM unnest(?::uuid[], ?::int[]) AS v(id, sum)",
+                  ^ids,
+                  ^sums
+                ),
+              on: v.id == p.point_id and v.sum == p.slice_sum,
+              join: n in Note,
+              on: n.id == p.note_id,
+              where:
+                p.note_id == ^note.id and p.user_id == ^user_id and n.kind == "note" and
+                  n.content_hash == ^note.content_hash and n.embed_hash == ^note.embed_hash
+            )
+            |> Repo.update_all(set: [slice_sum: @covered_sum])
+
+          if n == length(rows), do: :ok, else: :changed
+        end)
+    end
+  end
+
   @doc """
   `note_id`'s `chunk_points` rows, as maps of `point_id`, `position`,
   `char_start`, `char_end`, `token_count`, `context_hmac`, `member_hmacs`
   (`member_fps` read back as 16-hex prefixes) and `slice_sum` (nil when
-  the point has no checksum). In the caller's tenant.
+  the point has no checksum, or was marked by `mark_covered!/3`: neither
+  says what text the point's keyword doc holds). In the caller's tenant.
   """
   @spec note_rows(Ecto.UUID.t()) :: [map()]
   def note_rows(note_id) do
@@ -57,8 +116,13 @@ defmodule Engram.Indexing.ChunkRows do
       }
     )
     |> Repo.all()
-    |> Enum.map(&%{&1 | member_hmacs: member_hexes(&1.member_hmacs)})
+    |> Enum.map(
+      &%{&1 | member_hmacs: member_hexes(&1.member_hmacs), slice_sum: known_sum(&1.slice_sum)}
+    )
   end
+
+  defp known_sum(@covered_sum), do: nil
+  defp known_sum(sum), do: sum
 
   # `chunk_points.member_fps`: 8-byte prefixes concatenated, read back as
   # 16 lowercase hex chars each (`Engram.Native.hmac_hex_many/3`'s form).

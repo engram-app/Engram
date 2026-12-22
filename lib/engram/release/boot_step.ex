@@ -44,7 +44,7 @@ defmodule Engram.Release.BootStep do
   require Logger
 
   @enforce_keys [:name, :version, :flag, :apply]
-  defstruct @enforce_keys ++ [default: true]
+  defstruct @enforce_keys ++ [default: true, on_unreadable: nil]
 
   @typedoc """
   `apply` runs the step in its session (`t:session/0`): `:ok` (done, the
@@ -56,11 +56,19 @@ defmodule Engram.Release.BootStep do
           version: pos_integer(),
           flag: atom(),
           apply: (session() -> :ok | {:defer, term()}),
-          default: boolean()
+          default: boolean(),
+          on_unreadable: boolean() | nil
         }
 
-  @typedoc "A step's pinned connection and the boot's deadline (monotonic ms)."
-  @type session :: %{repo: module(), deadline: integer()}
+  @typedoc """
+  A step's pinned connection and the boot's deadline (monotonic ms).
+  `max_statement_ms` raises the per-statement cap for work run by hand.
+  """
+  @type session :: %{
+          required(:repo) => module(),
+          required(:deadline) => integer(),
+          optional(:max_statement_ms) => pos_integer()
+        }
 
   @type result :: :skipped | :disabled | :done | :deferred | :busy
 
@@ -132,7 +140,7 @@ defmodule Engram.Release.BootStep do
   defp apply_step(repo, step, deadline) do
     started = now()
 
-    case in_session(repo, step, %{repo: repo, deadline: deadline}) do
+    case in_session(repo, step.name, %{repo: repo, deadline: deadline}, step.apply) do
       :ok ->
         :ok = DataMigrations.mark_done(step.name, step.version)
 
@@ -159,17 +167,23 @@ defmodule Engram.Release.BootStep do
   # One pinned connection: the advisory lock, then the session's lock and
   # statement bounds, reset afterwards. No checkout deadline: each statement
   # carries its own bound, and DBConnection's default would cover the block.
-  defp in_session(repo, step, session) do
+  @doc """
+  Runs `fun` on one pinned connection of `repo`, under the session advisory
+  lock of `name` and the 5 s `lock_timeout`. `:busy` when the lock is held.
+  """
+  @spec in_session(module(), String.t(), session(), (session() -> out)) :: out | :busy
+        when out: var
+  def in_session(repo, name, session, fun) do
     repo.checkout(
       fn ->
-        key = lock_key(step.name)
+        key = lock_key(name)
 
         case repo.query!("SELECT pg_try_advisory_lock($1)", [key], log: false) do
           %{rows: [[true]]} ->
             repo.query!("SET lock_timeout = '#{@lock_timeout}'")
 
             try do
-              step.apply.(session)
+              fun.(session)
             after
               repo.query!("RESET lock_timeout")
               repo.query!("RESET statement_timeout")
@@ -226,12 +240,15 @@ defmodule Engram.Release.BootStep do
     do: flags_read(step, source, Map.get(flags, step.flag, :absent))
 
   defp enabled?(step, {:error, _source, reason}) do
+    # A step that cannot be undone by the next boot sets `on_unreadable: false`.
+    run? = if is_nil(step.on_unreadable), do: step.default, else: step.on_unreadable
+
     Logger.warning(
-      "#{step.name} flags unreadable; running with the default (#{on_off(step.default)})",
+      "#{step.name} flags unreadable; running with the default (#{on_off(run?)})",
       Metadata.with_category(:warning, :boot, migration: step.name, reason: safe(reason))
     )
 
-    step.default
+    run?
   end
 
   # The positive proof the kill switch was read. Values are a boolean or
@@ -394,7 +411,8 @@ defmodule Engram.Release.BootStep do
   boot budget, at most #{@max_statement_ms} ms.
   """
   @spec statement_ms(session()) :: number()
-  def statement_ms(session), do: min(session.deadline - now(), @max_statement_ms)
+  def statement_ms(session),
+    do: min(session.deadline - now(), Map.get(session, :max_statement_ms, @max_statement_ms))
 
   @doc """
   `:valid`, `:invalid` (a failed or killed CONCURRENTLY build: never done)

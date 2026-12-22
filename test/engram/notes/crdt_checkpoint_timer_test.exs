@@ -208,7 +208,7 @@ defmodule Engram.Notes.CrdtCheckpointTimerTest do
 
     log =
       ExUnit.CaptureLog.capture_log([level: :warning], fn ->
-        assert :ok = CrdtCheckpointTimer.mark_checkpointed(room, ["x"], 0)
+        assert :ok = CrdtCheckpointTimer.mark_checkpointed(room, {["x"], 0, :text})
       end)
 
     # This module is async, so other tests' logs land here too: look for ours.
