@@ -10,6 +10,7 @@ import {
 	enrollIfLive as crdtEnrollIfLive,
 	handleFrame as crdtHandleFrame,
 	handleLineageStale as crdtHandleLineageStale,
+	handleRoomClosed as crdtHandleRoomClosed,
 	getCrdtSyncStatus,
 	notifyCrdtChannelError,
 	notifyCrdtChannelJoined,
@@ -829,6 +830,9 @@ export async function connectChannel({
 	});
 	crdtChannel.on("crdt_doc_ready", (p: { doc_id: string }) => {
 		crdtEnrollIfLive(p.doc_id);
+	});
+	crdtChannel.on("crdt_room_closed", (p: { doc_id: string }) => {
+		crdtHandleRoomClosed(p.doc_id);
 	});
 	// Phoenix rejoins on every join error, so a permanent refusal repeats every
 	// few seconds; toast it once per refused stretch, not per rejoin.
