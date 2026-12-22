@@ -179,7 +179,9 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
   end
 
   defp gone(nil, _base), do: :skip
-  defp gone(vault, base), do: {:ok, Map.merge(base, %{vault: vault, keep: [], docs: [], unmatched: 0})}
+
+  defp gone(vault, base),
+    do: {:ok, Map.merge(base, %{vault: vault, keep: [], docs: [], unmatched: 0})}
 
   defp live(user, id, decrypted, rows, base, gen) do
     keep = Enum.map(rows, &elem(&1, 1))
