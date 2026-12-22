@@ -34,6 +34,9 @@ defmodule Engram.Crypto.UserDekRotationTest do
   # tests (which don't seed Qdrant points) pass through the sweep_qdrant phase
   # without a real Qdrant instance. Tests in the "Qdrant sweep" describe block
   # create their own Bypass and override the :qdrant_url env in their own setup.
+  # Old shape until #3198 (the resumable rotation rework) moves this suite to prod's.
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   setup do
     bypass = Bypass.open()
     Application.put_env(:engram, :qdrant_url, "http://localhost:#{bypass.port}")

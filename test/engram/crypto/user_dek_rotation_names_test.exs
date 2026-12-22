@@ -16,6 +16,9 @@ defmodule Engram.Crypto.UserDekRotationNamesTest do
   alias Engram.Notes.Name
   alias Engram.Repo
 
+  # Old shape until #3198 (the resumable rotation rework) moves this suite to prod's.
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   setup do
     bypass = Bypass.open()
     Application.put_env(:engram, :qdrant_url, "http://localhost:#{bypass.port}")

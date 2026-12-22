@@ -24,6 +24,9 @@ defmodule Engram.DataMigrations.RootRefsFleetTest do
     jobs_before =
       Sandbox.unboxed_run(Repo, fn -> Repo.one(from(j in Oban.Job, select: max(j.id))) || 0 end)
 
+    # A note with no reference only exists with a stored path (the old shape).
+    Engram.Fixtures.keyed_writes!()
+
     # Committed rows below: lifted on real connections, restored on exit.
     Engram.LegacyNullRefs.allow_committed!(:unboxed)
 

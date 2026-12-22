@@ -588,6 +588,31 @@ defmodule Engram.Fixtures do
   end
 
   @doc """
+  Trashes live notes as a delete leaves them: `deleted_at` plus the path
+  columns a tombstone must hold (`notes_kind_shape`), which a live row on
+  prod's shape does not have. For a test that needs only the row state, not
+  the delete's side effects. `ids` are note ids of any tenant.
+  """
+  def trash_notes!(ids, at \\ DateTime.utc_now()) do
+    for id <- List.wrap(ids) do
+      %{user_id: user_id, vault_id: vault_id} = Repo.get!(Note, id, skip_tenant_check: true)
+      user = Repo.get!(User, user_id, skip_tenant_check: true)
+      vault = Repo.get!(Vault, vault_id, skip_tenant_check: true)
+      {:ok, %{path: path}} = Engram.Notes.get_note_by_id(user, vault, id)
+      {:ok, dek} = Engram.Crypto.get_dek(user)
+      {:ok, filter_key} = Engram.Crypto.dek_filter_key(user)
+      set = [deleted_at: at] ++ Engram.Notes.path_kw(dek, filter_key, id, path, :keyed)
+
+      {:ok, {1, _}} =
+        Repo.with_tenant(user_id, fn ->
+          Repo.update_all(from(n in Note, where: n.id == ^id), set: set)
+        end)
+    end
+
+    :ok
+  end
+
+  @doc """
   Phase B.3 helper — fetches the raw (un-decrypted) Note row by plaintext
   path. Tests that previously called `Repo.get_by!(Note, path: ..., user_id:
   ...)` no longer work because `path` is virtual. This translates the
@@ -600,12 +625,31 @@ defmodule Engram.Fixtures do
 
     {:ok, note} =
       Repo.with_tenant(user.id, fn ->
-        from(n in Note, where: n.user_id == ^user.id and n.path_hmac == ^hmac)
+        # A tombstone or a mid-upgrade row holds its path; a live row on prod's
+        # shape holds none, and only the product's own lookup finds it.
+        where =
+          case live_id_by_path(user, path) do
+            nil -> dynamic([n], n.path_hmac == ^hmac)
+            id -> dynamic([n], n.id == ^id)
+          end
+
+        from(n in Note, where: n.user_id == ^user.id, where: ^where)
         |> NoteBody.select_note()
         |> Repo.one!()
       end)
 
     note
+  end
+
+  defp live_id_by_path(user, path) do
+    from(v in Engram.Vaults.Vault, where: v.user_id == ^user.id)
+    |> Repo.all()
+    |> Enum.find_value(fn vault ->
+      case Engram.Notes.get_note(user, vault, path) do
+        {:ok, note} -> note.id
+        _ -> nil
+      end
+    end)
   end
 
   @doc """

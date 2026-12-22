@@ -142,6 +142,8 @@ defmodule Engram.Bookkeeping.DrainTest do
       user: u,
       vault: v
     } do
+      # A live note with no folder row only exists with a stored path.
+      Engram.Fixtures.keyed_writes!()
       n = write!(u, v, "Lost/n.md")
       root = write!(u, v, "root2.md")
       Engram.LegacyNullRefs.allow!()
@@ -247,6 +249,8 @@ defmodule Engram.Bookkeeping.DrainTest do
     end
 
     test "an open FolderTable ledger is left to the hourly runner", %{user: u, vault: v} do
+      # A live note with no folder row only exists with a stored path.
+      Engram.Fixtures.keyed_writes!()
       write!(u, v, "Open/n.md")
       Engram.LegacyNullRefs.allow!()
       sql!("UPDATE notes SET folder_ref_id = NULL")
@@ -330,6 +334,8 @@ defmodule Engram.Bookkeeping.DrainTest do
     user: u,
     vault: v
   } do
+    # A live note with no folder row only exists with a stored path.
+    Engram.Fixtures.keyed_writes!()
     for i <- 1..150, do: write!(u, v, "F#{rem(i, 5)}/n#{i}.md")
     lost = write!(u, v, "Lost/x.md")
     Engram.LegacyNullRefs.allow!()

@@ -203,11 +203,10 @@ defmodule Engram.Release.ChunksContractTest do
     p1 = legacy_chunk!(live, 1)
     _ = legacy_chunk!(trashed, 0)
 
-    [live_id, user_id, trashed_id] =
-      Enum.map([live.id, live.user_id, trashed.id], &Ecto.UUID.dump!/1)
+    [live_id, user_id] = Enum.map([live.id, live.user_id], &Ecto.UUID.dump!/1)
 
     unboxed(fn ->
-      Repo.query!("UPDATE notes SET deleted_at = now() WHERE id = $1", [trashed_id])
+      Engram.Fixtures.trash_notes!(trashed.id)
 
       # Position 1 already has a twin (re-indexed under R4): kept as is.
       Repo.query!(

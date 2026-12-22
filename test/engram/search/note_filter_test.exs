@@ -165,6 +165,8 @@ defmodule Engram.Search.NoteFilterTest do
     for split <- [false, true] do
       test "folder: a note whose folder has no row yet (ids: #{split})", ctx do
         Engram.LegacyNullRefs.allow!()
+        # A keyless note must name a folder row, so this state holds a path.
+        Engram.Fixtures.keyed_writes!()
         if unquote(split), do: note_split_done!()
         x = note!(ctx, "A/x.md")
         _other = note!(ctx, "B/y.md")
@@ -359,7 +361,7 @@ defmodule Engram.Search.NoteFilterTest do
       for i <- 1..3, do: note!(ctx, "u#{i}.md")
       gone = hd(tagged)
       note!(ctx, "u4.md")
-      set_note!(ctx, gone, deleted_at: DateTime.utc_now())
+      Engram.Fixtures.trash_notes!(gone.id)
 
       # 2 tagged + 4 untagged live notes; the sample reads at most 4 of them.
       assert {:too_wide, {matched, 4}} = resolve(ctx, %{tags: ["t"]}, cap: 1, sample: 4)

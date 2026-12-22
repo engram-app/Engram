@@ -13,7 +13,7 @@ defmodule Engram.RepoTenantTest do
       # writes are unsafe post-B.3 — schema requires ciphertext/hmac/nonce.
       vault_a = insert(:vault, user: user_a)
 
-      {:ok, _} =
+      {:ok, written} =
         Engram.Notes.upsert_note(
           user_a,
           vault_a,
@@ -41,9 +41,7 @@ defmodule Engram.RepoTenantTest do
 
       assert length(notes) == 1
       hd_note = hd(notes)
-      reloaded_user_a = Engram.Repo.get!(Engram.Accounts.User, user_a.id)
-      {:ok, decrypted} = Engram.Crypto.maybe_decrypt_note_fields(hd_note, reloaded_user_a)
-      assert decrypted.path == "secret.md"
+      assert hd_note.id == written.id
     end
 
     test "returns the result of the function" do

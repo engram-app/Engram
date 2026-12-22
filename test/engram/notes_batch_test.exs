@@ -209,8 +209,8 @@ defmodule Engram.NotesBatchTest do
       {:ok, _} = Notes.upsert_note(user, vault, %{path: "A/a.md"}, actor: "api")
       {:ok, _} = Notes.upsert_note(user, vault, %{path: "B/b.md"}, actor: "api")
 
-      # 2 markers + 2 child notes = 4 rows total.
-      assert {:ok, %{deleted: 4}} =
+      # The 2 child notes; a folder is no notes row.
+      assert {:ok, %{deleted: 2}} =
                Notes.batch_delete_folders(user, vault, [m1.id, m2.id])
 
       assert {:error, :not_found} = Notes.get_note(user, vault, "A/a.md")
@@ -333,7 +333,7 @@ defmodule Engram.NotesBatchTest do
           Notes.batch_delete_folders(user, vault, [m1.id, m2.id, m3.id])
         end)
 
-      assert {:ok, %{deleted: 6}} = result
+      assert {:ok, %{deleted: 3}} = result
 
       # 3 marker lookups + 1 vault scan + 1 update_all (+1 headroom).
       # The per-marker shape costs >= 9 (3 lookups + 3 scans + 3 updates).
@@ -731,15 +731,7 @@ defmodule Engram.NotesBatchSetBasedTest do
 
     Application.put_env(:engram, :checkpoint_interleave_hook, fn
       :batch_move_claimed ->
-        {:ok, _} =
-          Engram.Repo.with_tenant(user.id, fn ->
-            Engram.Repo.update_all(
-              Ecto.Query.from(n in Engram.Notes.Note, where: n.id == ^n2.id),
-              set: [deleted_at: DateTime.utc_now()]
-            )
-          end)
-
-        :ok
+        Engram.Fixtures.trash_notes!(n2.id)
 
       _ ->
         :ok
@@ -826,8 +818,8 @@ defmodule Engram.NotesBatchSetBasedTest do
 
       assert {:ok, _} = Notes.rename_folder(user, vault, "BigStamp", "BigStampMoved")
 
-      # Every note row in the vault was touched by the cascade: the
-      # marker + 501 renamed rows + 501 tombstones.
+      # Every note row in the vault was touched by the cascade:
+      # 501 renamed rows + 501 tombstones. A folder is no notes row.
       {:ok, ids} =
         Repo.with_tenant(user.id, fn ->
           import Ecto.Query
@@ -835,7 +827,7 @@ defmodule Engram.NotesBatchSetBasedTest do
           Repo.all(from(n in Engram.Notes.Note, where: n.vault_id == ^vault.id, select: n.id))
         end)
 
-      assert length(ids) == 1003
+      assert length(ids) == 1002
     end
   end
 end
