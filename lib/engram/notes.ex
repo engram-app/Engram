@@ -4364,18 +4364,25 @@ defmodule Engram.Notes do
   # What a reader was given for this note, for the properties a whole-text
   # write left alone (`CrdtBridge.ingest_plaintext/3`). A doc to merge into is
   # there because the writer saw that doc's own text (`base_merge/5`,
-  # `projection/1`): what it spells another way, it changed.
+  # `projection/1`): what it spells another way, it changed. The same with an
+  # edit waiting in the update log: reads serve the doc's text then, not the
+  # stored one.
   defp served_opt(nil, _user, _path, _merge_doc), do: []
   defp served_opt(_existing, _user, _path, %Yex.Doc{}), do: []
 
   defp served_opt(%Note{} = existing, user, path, _merge_doc) do
     served = fn shown ->
-      text = DriftedBody.served(existing, shown, user)
-      text && LineEndings.for_path(text, path)
+      with text when is_binary(text) <- DriftedBody.served(existing, shown, user),
+           [] <- waiting_edits(existing, user),
+           do: LineEndings.for_path(text, path),
+           else: (_ -> nil)
     end
 
     [served: served]
   end
+
+  defp waiting_edits(note, user),
+    do: Repo.with_tenant!(user.id, fn -> CrdtPersistence.tail_rows(note.id, note.vault_id) end)
 
   # A markdown merge diffs against the doc's LF view, so it never emits an op
   # on a CR already in the doc: only the room heals those (LineEndings).

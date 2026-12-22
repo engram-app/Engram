@@ -6,6 +6,7 @@ defmodule Engram.Notes.PropertyCopiesTest do
   """
   use Engram.DataCase, async: false
   use Oban.Testing, repo: Engram.Repo
+  use ExUnitProperties
 
   import Ecto.Query, only: [from: 2]
   import ExUnit.CaptureLog
@@ -425,37 +426,168 @@ defmodule Engram.Notes.PropertyCopiesTest do
     assert held(u, id) == [{"p", ".5"}, {"q", "x"}]
   end
 
-  # Inside the write's transaction, so it may not grow with the square.
-  test "a long run of comments or blank lines inside a value costs little" do
-    for line <- ["# c\n", "\n", "  # c\n"] do
-      value = "p:\n" <> String.duplicate(line, 10_000) <> "  - .5\n"
-      held = "p:\n  - '.5'\nq: x\n"
+  # A line can be the inside of another value, or its value come from another
+  # line. Then nothing is kept: the write does what it did before this rule.
+  test "what cannot be told for certain is the client's change", %{user: u, vault: v} do
+    for {{clean, old, new, want}, i} <-
+          Enum.with_index([
+            {"p: 'a #b'", ~s(p: "a\n#b"), ~s(p: "a\n#c"), [{"p", "a #c"}]},
+            {"p: 'a #b'", "p: 'a\n#b'", "p: 'a\n#c'", [{"p", "a #c"}]},
+            {"p:\n  - 'a #b'", ~s(p:\n  - "a\n#b"), ~s(p:\n  - "a\n#c"), [{"p", ["a #c"]}]},
+            {"a: 1\nb: 1", "a: &x 1\nb: *x", "a: &x 2\nb: *x", [{"a", 2}, {"b", 2}]},
+            {"p: '.5'", "p: .5", "p: .5\n  - x", [{"p", ".5 - x"}]}
+          ]) do
+      path = "U/#{i}.md"
+      text = &"---\n#{&1}\nz: 1\n---\nbody\n"
+      id = stored_as!(u, v, path, text.(clean), text.(old))
+      for door <- [:rest, :mcp], do: write!(door, u, v, path, text.(new))
+      assert {new, held(u, id)} == {new, want ++ [{"z", 1}]}
+    end
+  end
 
-      {us, out} =
-        :timer.tc(fn ->
-          Frontmatter.keep_unchanged(value <> "q: y\n", value <> "q: x\n", held)
-        end)
+  test "a line inside a value of the served block was never a property" do
+    for text <- [~s("a\np: .5\nb"), "[a,\np: .5\n]", "{a: 1,\np: .5\n}"],
+        do:
+          assert(Frontmatter.keep_unchanged("p: .5\n", "x: #{text}\n", "p: '.5'\n") == "p: .5\n")
+  end
 
-      assert out == "p:\n  - '.5'\nq: y\n"
-      assert us < 5_000_000
+  test "a block over the size limit is taken as sent" do
+    big = &("p: #{&1}\n" <> String.duplicate("# c\n", &2))
+    keep = &Frontmatter.keep_unchanged(big.(".5", &1), big.(".5", &1), "p: '.5'\n")
+    assert keep.(1_000) == big.("'.5'", 1_000)
+    assert keep.(17_000) == big.(".5", 17_000)
+  end
+
+  # Shapes of one property: `{spelling served, spelling of ours, sure?}`. `sure`
+  # ones are the texts an old release stored bare; the rest must act as if the
+  # rule were not there.
+  @shapes for(t <- @bare ++ [":[x", "12e3"], do: {t, "'#{t}'", true}) ++
+            [
+              {"x", "x", false},
+              {"1", "1", false},
+              {"'.5'", "'.5'", false},
+              {"[a, b]", "\n  - a\n  - b", false},
+              {"\n- .5\n- a", "\n  - '.5'\n  - a", false},
+              {"\n  a: .5\n  # c\n  b: x", "\n  a: '.5'\n  b: x", false},
+              {"\"a\n#b\"", "'a #b'", false},
+              {"\"a\nk1: .5\"", "'a k1: .5'", false},
+              {"'a\n  b'", "a b", false},
+              {"[a,\nb]", "\n  - a\n  - b", false},
+              {"{a: 1,\nb: 2}", "\n  a: 1\n  b: 2", false},
+              {"|\n  a\n  # b", "|\n  a\n  # b", false},
+              {">-\n  a\n  b", "a b", false},
+              {"&x 1", "1", false},
+              {"&x .5", "'.5'", false},
+              {"!!str 1", "'1'", false},
+              {"a\n  b", "a b", false},
+              {"x # c", "x", false},
+              {"[x", "'[x'", false},
+              {"*x", "'*x'", false},
+              {"\"x", "'\"x'", false}
+            ]
+
+  # What stands in the property's place after the edit.
+  defp edited(:same, key, old), do: "#{key}: #{old}\n"
+  defp edited(:gone, _key, _old), do: ""
+  defp edited(:comment_below, key, old), do: "#{key}: #{old}\n# n: 1\n\n"
+  defp edited(:comment_beside, key, old), do: "#{key}: #{old} # n\n"
+  defp edited(:goes_on, key, old), do: "#{key}: #{old}\n  - x\n"
+  defp edited(:quoted_key, key, old), do: "\"#{key}\": #{old}\n"
+  defp edited(:twice, key, old), do: "#{key}: #{old}\n#{key}: .7\n"
+  defp edited(:number, key, _old), do: "#{key}: 0.7\n"
+  defp edited(:open_quote, key, _old), do: "#{key}: \"a\n"
+  defp edited(:alias, key, _old), do: "#{key}: *x\n"
+  defp edited(:hash, key, old), do: "#{key}: #{String.replace(old, "#b", "#c")}\n"
+
+  # Another property's line, now the inside of this one's value.
+  defp edited(:holds_k0, key, _old), do: "#{key}: \"a\nk0: .5\nb\"\n"
+
+  # No bare text holds `#b`, so `:hash` changes none of them.
+  defp left_alone?(edit), do: edit in [:same, :comment_below, :hash]
+
+  # Main's own reading of the sent block is the judge. Only a property in an
+  # allowed spelling whose line was sent back as it was may differ from it.
+  property "a write differs from a plain read only in bare texts left alone" do
+    edits =
+      [:same, :same, :same, :gone, :comment_below, :comment_beside, :goes_on] ++
+        [:quoted_key, :twice, :number, :open_quote, :alias, :hash, :holds_k0]
+
+    check all(
+            picks <-
+              list_of({member_of(@shapes), member_of(edits)}, min_length: 1, max_length: 5),
+            # Often enough: k0 is `.5` and gone, so its line can stand elsewhere.
+            picks <-
+              member_of([picks, [{hd(@shapes), :gone} | picks]]),
+            new_order <- member_of([:kept, :reversed]),
+            max_runs: 3_000
+          ) do
+      picks = for {{shape, edit}, i} <- Enum.with_index(picks), do: {"k#{i}", shape, edit}
+      served = Enum.map_join(picks, fn {k, {old, _, _}, _} -> "#{k}: #{old}\n" end)
+      ours = Enum.map_join(picks, fn {k, {_, ours, _}, _} -> "#{k}: #{ours}\n" end)
+      lines = for {k, {old, _, _}, edit} <- picks, do: edited(edit, k, old)
+      sent = Enum.join(if new_order == :kept, do: lines, else: Enum.reverse(lines))
+
+      stored = Frontmatter.keep_unchanged(sent, served, ours)
+
+      sure =
+        for {k, {old, _, true}, edit} <- picks, left_alone?(edit), into: %{} do
+          {k, Jason.encode!(old)}
+        end
+
+      if stored != sent do
+        # Exactly the sure lines, and nothing else, are spelled another way.
+        for {was, now} <- Enum.zip(String.split(sent, "\n"), String.split(stored, "\n")),
+            was != now do
+          [key, text] = String.split(was, ": ", parts: 2)
+          assert {sent, sure[key]} == {sent, Jason.encode!(text)}
+          assert now == "#{key}: '#{text}'"
+        end
+
+        assert {:ok, order, values, raws} = Frontmatter.parse_for_ingest(stored)
+
+        case Frontmatter.parse_for_ingest(sent) do
+          {:ok, sent_order, sent_values, sent_raws} ->
+            assert {sent, order} == {sent, sent_order}
+            keys = Map.keys(sure)
+            assert {sent, Map.drop(values, keys)} == {sent, Map.drop(sent_values, keys)}
+            assert Map.drop(raws, keys) == Map.drop(sent_raws, keys)
+
+          # A bare text no reader takes: main keeps the block as body text.
+          :error ->
+            :ok
+        end
+
+        assert {sent, Map.take(values, Map.keys(sure))} == {sent, sure}
+      end
+
+      # Where each property is a sure one or plain, it must be kept.
+      plain? = fn {_, {old, _, sure?}, edit} ->
+        (sure? or old in ["x", "1", "'.5'", "[a, b]"]) and
+          edit in [:same, :gone, :comment_below, :number]
+      end
+
+      if Enum.all?(picks, plain?) and sure != %{} do
+        {:ok, _, values, _} = Frontmatter.parse_for_ingest(stored)
+        assert {sent, Map.take(values, Map.keys(sure))} == {sent, sure}
+      end
     end
   end
 
   # With an edit waiting in the update log, reads serve the state's own text.
   # Taking the quotes away from that is the client's change.
   test "quotes the client was served and removed stay removed", %{user: u, vault: v} do
-    for door <- [:rest, :mcp] do
+    for door <- [:rest, :mcp, :rest_no_hash] do
       path = "T/#{door}.md"
       {id, _old} = old!(u, v, path, [{"p", ".5"}, {"q", "x"}])
       log_body!(u, v, id, "body\ntyped\n")
       {:ok, %{content: served, content_hash: base}} = Notes.get_note(u, v, path)
       assert served =~ "p: '.5'\n"
       args = %{"path" => path, "content" => String.replace(served, "'.5'", ".5")}
-      args = Map.put(args, "base_hash", base)
+      args = if door == :rest_no_hash, do: args, else: Map.put(args, "base_hash", base)
 
-      if door == :rest,
-        do: assert({:ok, _} = Notes.upsert_note(u, v, args, actor: "api")),
-        else: mcp!(u, v, "write_note", args)
+      if door == :mcp,
+        do: mcp!(u, v, "write_note", args),
+        else: assert({:ok, _} = Notes.upsert_note(u, v, args, actor: "api"))
 
       assert {door, held(u, id)} == {door, [{"p", 0.5}, {"q", "x"}]}
     end
