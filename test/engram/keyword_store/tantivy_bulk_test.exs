@@ -388,7 +388,8 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
           :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "diff")
         end)
 
-      assert_received {[:engram, :keyword_reconcile, :repair], ^ref, %{notes: 1}, %{mode: "diff"}}
+      assert_received {[:engram, :keyword_reconcile, :repair], ^ref, %{notes: 1},
+                       %{mode: "diff", note: :live}}
 
       assert log =~ "keyword reconcile repaired notes"
       assert log =~ b.id and log =~ to_string(user.id)
@@ -399,6 +400,41 @@ defmodule Engram.KeywordStore.TantivyBulkTest do
       :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "full")
       assert [_ | _] = pushed_notes()
       refute_received {[:engram, :keyword_reconcile, :repair], ^ref, _, _}
+    end
+
+    test "a repair counts live notes apart from trashed and missing ones",
+         %{kw: kw, user: user, vault: vault} do
+      a = indexed_note!(user, vault, "A.md", "# A\n\nFerritin.")
+      b = indexed_note!(user, vault, "B.md", "# B\n\nMagnesium.")
+      :ok = Notes.delete_note(user, vault, "B.md")
+      missing = Ecto.UUID.generate()
+      kwsearch(kw, [[b.id, vault.id, 1], [missing, vault.id, 2]])
+
+      event = [:engram, :keyword_reconcile, :repair]
+      ref = :telemetry_test.attach_event_handlers(self(), [event])
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "diff")
+        end)
+
+      assert_received {^event, ^ref, %{notes: 1}, %{note: :live}}
+      assert_received {^event, ^ref, %{notes: 2}, %{note: :gone}}
+      refute_received {^event, ^ref, _, _}
+
+      lines =
+        log |> String.split("\n") |> Enum.filter(&(&1 =~ "keyword reconcile repaired notes"))
+
+      assert [_, _] = lines
+      # The live note's line names it alone.
+      assert [live] = Enum.filter(lines, &(&1 =~ a.id))
+      refute live =~ b.id or live =~ missing
+
+      # Only leftovers: no live repair.
+      kwsearch(kw, [listed(a, vault), [missing, vault.id, 2]])
+      :ok = ReconcileKeywordIndex.sync_user(to_string(user.id), "diff")
+      assert_received {^event, ^ref, %{notes: 1}, %{note: :gone}}
+      refute_received {^event, ^ref, _, _}
     end
 
     test "a diff push kwsearch refuses as stale (a newer feed write won) is not a repair",
