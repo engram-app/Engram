@@ -5,6 +5,10 @@ defmodule Engram.Crypto.UserDekRotation do
   (notes / folders / vaults / attachments / note_links / Qdrant payloads) under the
   new key, then atomically flips `users.encrypted_dek`.
 
+  Not re-keyed: the retired `chunk_points.display_ct`, which nothing reads.
+  After a key leak the operator clears it by hand until the column is dropped
+  (docs/context/encryption-operations.md, "Retired chunk text copies").
+
   The user is locked (read + write) for the duration via
   `Engram.Crypto.RotationLock`; clients receive HTTP 503 with
   `Retry-After: 60` until the rotation completes.

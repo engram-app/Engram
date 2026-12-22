@@ -451,6 +451,14 @@ If `dek_version` did not advance OR `dek_rotation_locked_at` is still set, rotat
 
 Rotation clears `keyword_version`, and the resparse rewrites every keyword doc under the new key. Where the kwsearch (Tantivy) keyword store is on, each rewrite replaces a doc whose point id is unchanged but whose terms differ; kwsearch records that re-key and, once no re-keyed upsert has arrived for 10 minutes (`REKEY_SETTLE_S`), force-merges the shard so the old-key docs leave the disk (`kwsearch_oldest_unpurged_delete_seconds` drops back). Old-key terms still live, for their own retention, in: `keyword_feed` rows (48 h at most), Postgres PITR and backups, and kwsearch EBS snapshots (30 days). A leaked key keeps decoding those copies until they expire; say so in the incident write-up.
 
+### Retired chunk text copies under the old key
+
+Until the contract release drops `chunk_points.display_ct`, rows indexed before 2026-12-03 can still hold a sealed copy of old big-note chunk text there. The rotation does not re-key it (Engram#3051) and nothing reads it, so after a rotation a leaked old key still opens it. Clear it right after the rotation:
+
+    /app/bin/engram rpc 'Engram.Repo.with_tenant("<ID>", fn -> Engram.Repo.query!("UPDATE chunk_points SET display_ct = NULL WHERE user_id = $1 AND display_ct IS NOT NULL", [Ecto.UUID.dump!("<ID>")], timeout: :infinity) end)'
+
+The update walks the partial index `chunk_points_with_display_index` (`user_id` first). It is safe on every release from 0.116.0 on (0.115.1 and older show the column as search text). Postgres PITR and backups keep the old copies until they expire, and so do dead tuples until vacuum. Delete this section with the column.
+
 ### Rollback
 
 DEK rotation has NO clean rollback once `users.encrypted_dek` is flipped (final phase of the orchestrator). Pre-flip rollback: re-acquire the lock, manually clear `attachments.dek_version_pending` and revert any partially-rotated rows from a backup. Post-flip rollback: not supported. Restore from a database snapshot taken before the rotation if absolutely required.
