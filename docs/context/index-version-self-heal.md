@@ -401,8 +401,11 @@ runs with `INDEX_REBUILD=on`: a bump would start a paid pass on deploy.
 - **How big a stored chunk can be** also comes from the note's stamp
   (`Markdown.max_chunk/1`: the search window, the recap token estimate), never
   from the flag, which a rollback turns off while v6 notes remain.
-- **Rollback:** `chunk_2x` off. v6 notes stay valid (`<`, not `!=`) and keep
-  their text; an edit re-cuts that one note at v5.
+- **Rollback:** before the pass, anything goes. During or after it: turn
+  `INDEX_REBUILD` off, **leave `chunk_2x` on**, and stay on a release that has
+  chunker 6 (`priv/release_floor`); notes at 6 then stay at 6 when edited.
+  With `chunk_2x` off they stay valid (`<`, not `!=`) and keep their text, but
+  an edit re-cuts that note at v5 and pays for its resized chunks.
 - `rebuild_tokens_per_minute` (default 150,000) is the pass's Voyage pace. The
   Grafana token-rate alert is set from the default: raise both together.
 

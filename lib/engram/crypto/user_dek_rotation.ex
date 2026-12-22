@@ -1326,9 +1326,14 @@ defmodule Engram.Crypto.UserDekRotation do
       case Crypto.decrypt_chunk_text(chunk, old_dek, chunk.point_id) do
         {:ok, {text, heading}} ->
           new_ck = Crypto.dek_content_hash_key_from_bytes(new_dek)
+          covered = ChunkRows.covered_sum()
+
+          # A covered row's mark is no checksum, as in `sweep_slice_sums/3`.
+          sum =
+            if chunk.slice_sum == covered, do: covered, else: Indexing.text_sum(new_ck, text)
 
           Map.to_list(Crypto.encrypt_chunk_text(text, heading, new_dek, chunk.point_id)) ++
-            [slice_sum: Indexing.text_sum(new_ck, text)]
+            [slice_sum: sum]
 
         :error ->
           case Crypto.decrypt_chunk_text(chunk, new_dek, chunk.point_id) do

@@ -574,31 +574,48 @@ defmodule Engram.Crypto.UserDekRotationTest do
 
     # `ChunkRows.mark_covered!/3`: re-summed, the note's next pass would keep
     # the row's covering keyword doc.
-    test "a covered row keeps its mark", %{user: user} do
-      vault = Engram.Fixtures.insert_vault!(user, "MarkVault")
-      content = "# Iron\n\nFerritin levels are low."
-      note = Engram.Fixtures.insert_note!(user, vault, %{path: "m.md", content: content})
-      mark = Engram.Indexing.ChunkRows.covered_sum()
+    # `enveloped`: indexed before indexing stopped writing `display_ct`.
+    for enveloped? <- [false, true] do
+      @tag enveloped: enveloped?
+      test "a covered row keeps its mark (old text envelope: #{enveloped?})",
+           %{user: user, enveloped: enveloped?} do
+        vault = Engram.Fixtures.insert_vault!(user, "MarkVault")
+        content = "# Iron\n\nFerritin levels are low."
+        note = Engram.Fixtures.insert_note!(user, vault, %{path: "m.md", content: content})
+        mark = Engram.Indexing.ChunkRows.covered_sum()
+        point_id = Ecto.UUID.generate()
+        {:ok, dek} = Crypto.get_dek(user)
 
-      {:ok, _} =
-        Repo.with_tenant(user.id, fn ->
-          Repo.insert!(%Engram.Notes.ChunkPoint{
-            point_id: Ecto.UUID.generate(),
-            note_id: note.id,
-            user_id: user.id,
-            position: 0,
-            slice_sum: mark
-          })
-        end)
+        envelope =
+          if enveloped?, do: Crypto.encrypt_chunk_text(content, "Iron", dek, point_id), else: %{}
 
-      assert :ok = UserDekRotation.rotate_user(user.id)
+        {:ok, _} =
+          Repo.with_tenant(user.id, fn ->
+            %Engram.Notes.ChunkPoint{
+              point_id: point_id,
+              note_id: note.id,
+              user_id: user.id,
+              position: 0,
+              slice_sum: mark
+            }
+            |> struct!(envelope)
+            |> Repo.insert!()
+          end)
 
-      {:ok, rows} =
-        Repo.with_tenant(user.id, fn ->
-          Repo.all(from(c in Engram.Notes.ChunkPoint, where: c.note_id == ^note.id))
-        end)
+        assert :ok = UserDekRotation.rotate_user(user.id)
 
-      assert [%{slice_sum: ^mark}] = rows
+        {:ok, rows} =
+          Repo.with_tenant(user.id, fn ->
+            Repo.all(from(c in Engram.Notes.ChunkPoint, where: c.note_id == ^note.id))
+          end)
+
+        assert [%{slice_sum: ^mark} = row] = rows
+
+        if enveloped? do
+          {:ok, new_dek} = user |> Repo.reload!(skip_tenant_check: true) |> Crypto.get_dek()
+          assert {:ok, {^content, "Iron"}} = Crypto.decrypt_chunk_text(row, new_dek, point_id)
+        end
+      end
     end
 
     test "a checksum-only row is re-summed under the new DEK, so search still shows it",
