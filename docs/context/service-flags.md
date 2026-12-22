@@ -15,7 +15,7 @@ endpoint and no write path for it.
 Exactly the schema's properties (`Overrides.flag_keys/0`; change both
 together): `keyword_reconcile`, `client_logs_stop_writes`, `plugin_floor_enabled`,
 `plugin_floor`, `paused_accounts`, `folder_path_hash_drop`,
-`notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `notes_path_contract`, `path_write_stop`, `chunks_write_stop`, `analytics_raw_retention`, `body_drift_audit`, `canvas_shape_heal`, `reindex_c3`, `index_window_abort`, `keyword_read`, `keyword_sparse_write`, and the other DataMigration kill switches
+`notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `notes_path_contract`, `path_write_stop`, `chunks_write_stop`, `analytics_raw_retention`, `body_drift_audit`, `body_audit_leftovers`, `canvas_shape_heal`, `reindex_c3`, `index_key_swap`, `index_window_abort`, `keyword_read`, `keyword_sparse_write`, and the other DataMigration kill switches
 (`attachment_name_key`, `folder_table_backfill`, `name_terms_backfill`, `note_meta_backfill`,
 `note_name_backfill`, `root_refs`; `FlagKeysTest` fails on any DataMigration kill switch left out). One map in `Overrides` (`@flags`) holds
 them and marks the flags-only ones, so a flags-only key cannot miss the flag-key list. Every key is optional; absent means the
@@ -136,6 +136,37 @@ flip PR.
   compared) + `tail_only` (no state and no stored body) + `not_projectable` + `empty` +
   `null_state_with_content` + `errors`; the same for `trashed_*`.
 
+`body_audit_leftovers` (boolean, default OFF, flags-only) makes the
+`body_drift_audit` run also count leftover properties: values stored in the
+CRDT copy that the note's text does not show (#3139,
+`Engram.Notes.LeftoverProperties`). It does nothing while `body_drift_audit` is
+off. In prod it needs Todd's yes.
+
+- Off: no extra work per note and no `leftover_*` anywhere. A `done` line or a
+  row without them did NOT count them; that is never a 0. A deploy, or turning
+  it off, keeps the audit's result and never starts the audit over.
+- Turning it on starts the audit over, counting, also after a finished run
+  (`re-armed`, or `stopped` with `result=leftovers_on`). Do it only once every
+  worker runs a build that knows the flag: an older worker drops the count from
+  the row, and the audit starts over again.
+- Turned off, the row loses the count at the next hop or tick. Its gauges keep
+  their last value until that worker restarts.
+- Result: `leftover_*` in the `done` line, and the gauges
+  `..._body_audit_leftovers_leftover_*`, valid where
+  `..._body_audit_leftovers_completed` is 1. Live notes only, as notes,
+  properties, users and vaults, each for `reserved_name` (a name the old code
+  skipped), `other`, `raw_text` and `any`. `leftover_unreadable`: notes with
+  edits that could not all be read; they are in no other count, nor are the
+  notes in `errors`. No gate of the audit.
+- Not proof of a loss: a delete or rename racing an edit leaves one too, and so
+  does the web's Remove button on a property kept as raw text. It can also be too
+  low: later saves, rebuilds and compaction erase leftovers, so 0 where
+  `crdt_compaction` is on (staging) proves nothing.
+- A value the stored body shows and the CRDT text does not is in
+  `properties_only_in_body`, never in both. The stored body may still show a
+  value counted here when a side's properties cannot be read whole, or when only
+  an edit not yet checkpointed hides it.
+
 `keyword_read` (`"sparse"` or `"tantivy"`, default env `KEYWORD_READ`, then
 sparse; DB row fallback on self-host) is the store keyword searches read
 (`Engram.KeywordStore.read/0`). `"tantivy"` reads kwsearch only on a node whose
@@ -180,12 +211,14 @@ fit defers to the next boot. Each pending step logs
 | `notes_name_unique_build` | release L's build of `notes_name_live`; default OFF, `true` builds it (only once S5 drift is retired) |
 | `notes_manifest_name_build` | release L's build of `notes_manifest_name` |
 | `notes_path_contract` | release P's drop of the live `notes.path_*` indexes and link-key columns (`Engram.Release.NotesPathContract`) |
+| `index_contract` | SQL phase 2 T2a's old index drops (`Engram.Release.IndexContract`); they also wait while the flags source is unreadable |
 
-`reindex_c3` is flags-only, default OFF, and not a boot step: `true` lets the
-one-off `Engram.Release.IndexWindow` rebuild SQL phase 2's C3 indexes, `false`
-or absent stops a running one. `index_window_abort: true` stops it too and
-wins over `reindex_c3` (`docs/context/oban-jobs-reindex.md`, "Reviewed
-one-off").
+`reindex_c3` and `index_key_swap` are flags-only, default OFF, and not boot
+steps: `true` lets the one-off `Engram.Release.IndexWindow` rebuild SQL phase
+2's C3 indexes, or swap the `name_terms`/`chunk_points` primary keys onto
+their covering indexes. `false` or absent stops a running rebuild; a running
+swap reads no flag. `index_window_abort: true` wins over both switches
+(`docs/context/oban-jobs-reindex.md`, "Reviewed one-off").
 
 `path_write_stop` is flags-only but read at runtime, per write (not a boot
 step): default on, release N's live note writes store no `notes.path_*`

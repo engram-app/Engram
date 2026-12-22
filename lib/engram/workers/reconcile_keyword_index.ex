@@ -715,7 +715,7 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   @spec page_query(String.t(), String.t() | nil, pos_integer()) :: Ecto.Query.t()
   def page_query(user_id, after_note, size) do
     # The note's chunk rows: count and point digest (`Digest`), one
-    # aggregate over `chunk_points_note_id_position_index` per note.
+    # aggregate over `chunk_points_note_position_cover` per note.
     chunks =
       from(p in ChunkPoint,
         where: p.note_id == parent_as(:body).note_id,

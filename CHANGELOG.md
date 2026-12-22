@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.123.0](https://github.com/engram-app/Engram/compare/0.122.0...0.123.0) (2026-12-22)
+
+
+### Features
+
+* add 2x chunk sizes behind a flag ([#3135](https://github.com/engram-app/Engram/issues/3135)) ([af66aa3](https://github.com/engram-app/Engram/commit/af66aa39c496475b29ceb5804b013da5bed22023))
+* **release:** owner one-off for the C3 reindex ([#3147](https://github.com/engram-app/Engram/issues/3147)) ([d873185](https://github.com/engram-app/Engram/commit/d873185634eb47745ed486acd05117cde5706968))
+
+
+### Bug Fixes
+
+* close the body audit's pass gaps ([#3168](https://github.com/engram-app/Engram/issues/3168)) ([efb9a65](https://github.com/engram-app/Engram/commit/efb9a65d1520aee89fd87d0a2fe43ffb5a80ac93))
+* **db:** source id on link basename index ([#3144](https://github.com/engram-app/Engram/issues/3144)) ([043c7fc](https://github.com/engram-app/Engram/commit/043c7fc779fb4080bdc7baed068bf0e5c0ce6724))
+* drop index of a note trashed mid-job ([#3203](https://github.com/engram-app/Engram/issues/3203)) ([b3c9865](https://github.com/engram-app/Engram/commit/b3c9865587f2caf2a6cd1c3b7d7af1de40a89b03))
+* empty folders after the marker stop ([#3215](https://github.com/engram-app/Engram/issues/3215)) ([a2a007e](https://github.com/engram-app/Engram/commit/a2a007e1533a5610797da4cfa7e0701507b89b9f))
+* refuse key rotation unless switched on ([#3217](https://github.com/engram-app/Engram/issues/3217)) ([eaf3bd1](https://github.com/engram-app/Engram/commit/eaf3bd1cd45184e4e62c6ab676f4675f314a9beb))
+* revoke app role CREATE on schema public ([#3148](https://github.com/engram-app/Engram/issues/3148)) ([cc3a1fb](https://github.com/engram-app/Engram/commit/cc3a1fbbed07b38bd8c1a5163df78c6469bb5383))
+
 ## [0.122.0](https://github.com/engram-app/Engram/compare/0.121.0...0.122.0) (2026-12-22)
 
 

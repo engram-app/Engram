@@ -38,6 +38,7 @@ defmodule EngramWeb.RateLimiter do
           | :feedback
           | :client_logs
           | :folder_create
+          | :folder_create_gate
           | :rest_write
           | :vault_create
           | :checkout_status
@@ -65,13 +66,21 @@ defmodule EngramWeb.RateLimiter do
           EngramWeb.RateLimiter.ETS.hit(key, scale_ms, limit, increment)
       end
 
+    count(purpose, elem(result, 0))
+    result
+  end
+
+  @doc """
+  Emit `[:engram, :rate_limiter, :hit]` for one decision. Public for a refusal
+  made without a bucket (`Engram.Folders.CreateGate`).
+  """
+  @spec count(purpose(), :allow | :deny) :: :ok
+  def count(purpose, result) do
     :telemetry.execute(
       [:engram, :rate_limiter, :hit],
       %{count: 1},
-      %{purpose: purpose, result: elem(result, 0)}
+      %{purpose: purpose, result: result}
     )
-
-    result
   end
 
   @doc """

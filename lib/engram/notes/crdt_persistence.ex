@@ -34,6 +34,7 @@ defmodule Engram.Notes.CrdtPersistence do
 
   import Ecto.Query
   alias Engram.{Accounts, Crypto, Native, Repo}
+  alias Engram.Crypto.HMAC
   alias Engram.Logger.Metadata
 
   alias Engram.Notes.{
@@ -729,8 +730,9 @@ defmodule Engram.Notes.CrdtPersistence do
     Logger.warning(
       "crdt tail rows exist for this note but ALL belong to another vault — " <>
         "they can neither be folded nor pruned (#1318 corruption shape): " <>
-        "note_id=#{note_id} vault_id=#{vault_id} hidden_rows=#{hidden}",
-      Metadata.with_category(:warning, :sync, note_id: note_id)
+        "note_hmac=#{HMAC.hash_id(note_id)} vault_hmac=#{HMAC.hash_id(vault_id)} " <>
+        "hidden_rows=#{hidden}",
+      Metadata.with_category(:warning, :sync, note_hmac: HMAC.hash_id(note_id))
     )
   end
 
@@ -821,6 +823,44 @@ defmodule Engram.Notes.CrdtPersistence do
       },
       user
     )
+  end
+
+  @doc """
+  The doc of a stored `state` with its tail `rows` applied, or why it cannot
+  be had in full. For a reader that must not judge a partial doc, where
+  `apply_tail_rows/4` skips a bad row. Logs nothing.
+
+  Every stored byte passes `CrdtTransport.safe_update?/1` before y_ex sees it
+  (`:unsafe`): crafted bytes can end the whole BEAM, which no rescue stops.
+  """
+  @spec strict_doc(binary() | nil, map(), String.t(), [struct()]) ::
+          {:ok, Yex.Doc.t()} | {:error, :unsafe | :undecodable | :decrypt}
+  def strict_doc(state, user, note_id, rows) do
+    doc = CrdtBridge.new_doc()
+
+    with :ok <- if(state, do: apply_strict(doc, state), else: :ok),
+         :ok <- replay_strict(doc, user, note_id, rows),
+         do: {:ok, doc}
+  end
+
+  defp replay_strict(doc, user, note_id, rows) do
+    Enum.reduce_while(rows, :ok, fn row, :ok ->
+      with {:ok, update} when is_binary(update) <- decrypt_tail_row(row, user, note_id),
+           :ok <- apply_strict(doc, update) do
+        {:cont, :ok}
+      else
+        {:error, reason} when reason in [:unsafe, :undecodable] -> {:halt, {:error, reason}}
+        _ -> {:halt, {:error, :decrypt}}
+      end
+    end)
+  end
+
+  defp apply_strict(doc, update) do
+    cond do
+      not CrdtTransport.safe_update?(update) -> {:error, :unsafe}
+      Yex.apply_update(doc, update) == :ok -> :ok
+      true -> {:error, :undecodable}
+    end
   end
 
   # apply_tail_rows/4 in @load_origin transactions: the applied row ids.

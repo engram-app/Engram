@@ -487,7 +487,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
       end
     end
 
-    # The version term defeats the `notes_reconcile_due_v2` partial index,
+    # The version term defeats the `notes_reconcile_due_v3` partial index,
     # so while it is on the sweep asks one id window at a time (#2276); once
     # IndexVersions is done the index serves it (with `due_only/3`), one
     # statement per page.
@@ -1562,7 +1562,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
     do: fn -> Repo.with_tenant!(user_id, fn -> page_counts(page.(repo, ids), handle) end) end
 
   # The eligible notes' ids, oldest `updated_at` first. Unwindowed,
-  # `notes_reconcile_due_v2` serves it (with `due_only/3`) once IndexVersions
+  # `notes_reconcile_due_v3` serves it (with `due_only/3`) once IndexVersions
   # is done; over an id window the rows were read by primary key
   # (`IndexVersions.live_notes/1`).
   defp oldest_ids(eligible, limit),

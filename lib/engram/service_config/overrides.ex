@@ -240,6 +240,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # Release R5's owner-run boot drop of the `chunks` table
     # (`Engram.Release.ChunksContract`), default on. Flag-owned the same way.
     chunks_contract: :boolean,
+    # SQL phase 2 T2a's owner-run boot step (`Engram.Release.IndexContract`):
+    # old index drops, default on.
+    index_contract: :boolean,
     # The one-off `pg_repack` of `notes` (`Engram.Release.NotesRepack`),
     # flags-only, default OFF: `true` lets the run start, `false` or absent
     # aborts a running one.
@@ -247,9 +250,13 @@ defmodule Engram.ServiceConfig.Overrides do
     # The one-off REINDEX of SQL phase 2 batch C3 (`Engram.Release.IndexWindow`),
     # flags-only, default OFF, same rules as `notes_repack`.
     reindex_c3: :boolean,
+    # The window's `name_terms`/`chunk_points` primary key swap
+    # (`IndexContract.swap_keys/1`), flags-only, default OFF.
+    index_key_swap: :boolean,
     # Stops every `IndexWindow` step, whatever its own switch says. A key of
     # its own so the abort PR never touches the trigger PR's lines.
     index_window_abort: :boolean,
+    index_window_check: :boolean,
     # Release N's note path write stop (`Engram.Notes.PathWrites.stop?/0`),
     # flags-only, default on: `false` writes `notes.path_*` again, until
     # release P's drop has run (then ignored).
@@ -274,6 +281,10 @@ defmodule Engram.ServiceConfig.Overrides do
     # flags-only, default OFF: `true` runs it once, `false` or absent stops a
     # running one after the note in hand and re-arms it.
     body_drift_audit: :boolean,
+    # Whether that audit also counts leftover properties
+    # (`Engram.Notes.LeftoverProperties`), flags-only, default OFF. Turning it
+    # on starts the audit over; off never does.
+    body_audit_leftovers: :boolean,
     # SQL phase 2 B2 (`Engram.Notes.BodyRead`): note text reads derive from
     # the CRDT state instead of decrypting `content_ct`. Default false (the
     # kill switch); writes still store both columns.
@@ -372,10 +383,14 @@ defmodule Engram.ServiceConfig.Overrides do
     notes_manifest_name_build: :flags_only,
     notes_path_contract: :flags_only,
     chunks_contract: :flags_only,
+    index_contract: :flags_only,
     notes_repack: :flags_only,
     reindex_c3: :flags_only,
+    index_key_swap: :flags_only,
     index_window_abort: :flags_only,
+    index_window_check: :flags_only,
     body_drift_audit: :flags_only,
+    body_audit_leftovers: :flags_only,
     path_write_stop: :flags_only,
     analytics_raw_retention: :flags_only,
     trash_purge: :flags_only,

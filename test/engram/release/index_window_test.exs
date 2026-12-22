@@ -348,22 +348,64 @@ defmodule Engram.Release.IndexWindowTest do
     assert unboxed(&invalid/0) == []
   end
 
-  test "an invalid copy of any planned index is dropped, no other index is" do
-    # Stand-ins with a REINDEX leftover's name; the catalog is marked by hand.
-    # `clean!/0` drops whatever is left.
-    copies = Enum.map(@indexes, &(&1 <> "_ccnew"))
-    other = "window_test_other_ccnew"
-
+  # Stand-ins with a REINDEX leftover's name; the catalog is marked by hand.
+  # `clean!/0` drops whatever is left.
+  defp fake_copies(names) do
     unboxed(fn ->
-      for name <- [other | copies] do
+      for name <- names do
         Repo.query!("CREATE INDEX #{name} ON note_links (id)")
-
         mark_valid(name, false)
       end
     end)
+  end
+
+  test "an invalid copy of any index this run had started is dropped, no other index's is" do
+    copies = Enum.map(@indexes, &(&1 <> "_ccnew"))
+    other = "window_test_other_ccnew"
+    fake_copies([other | copies])
+    unboxed(fn -> for i <- @indexes, do: DataMigrations.note_open("#{@step}/#{i}", 1) end)
+
+    log = capture_log(fn -> assert run([]) == [] end)
+    assert log =~ "leftover copies ours=#{Enum.join(copies, ",")} other=none"
+    assert unboxed(&invalid/0) == [other]
+  end
+
+  test "a run with no step selected drops nothing when no build was ever started" do
+    copies = Enum.map(@indexes, &(&1 <> "_ccold"))
+    fake_copies(copies)
+
+    log = capture_log(fn -> assert run([]) == [] end)
+    assert log =~ "leftover copies ours=none other=#{Enum.join(copies, ",")}"
+    refute log =~ "dropped invalid"
+    assert unboxed(&invalid/0) == Enum.sort(copies)
+    assert ledger() == []
+  end
+
+  test "a copy this command did not make stops that index's build and stays" do
+    before = filenodes()
+    [first | _] = @indexes
+    copy = first <> "_ccnew"
+    fake_copies([copy])
+
+    capture_log(fn ->
+      assert run([@step]) == [{@step, {:error, {:copy_not_ours, copy}}}]
+    end)
+
+    assert unboxed(&invalid/0) == [copy]
+    assert filenodes() == before
+
+    # A second run must not take it for its own either.
+    capture_log(fn -> assert run([]) == [] end)
+    assert unboxed(&invalid/0) == [copy]
+  end
+
+  test "a finished index's record no longer claims a copy" do
+    [first | _] = @indexes
+    assert run([@step]) == [{@step, :done}]
+    fake_copies([first <> "_ccnew"])
 
     capture_log(fn -> assert run([]) == [] end)
-    assert unboxed(&invalid/0) == [other]
+    assert unboxed(&invalid/0) == [first <> "_ccnew"]
   end
 
   test "a cancelled run drops its own invalid copy before it ends" do
