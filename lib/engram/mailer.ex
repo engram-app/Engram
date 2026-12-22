@@ -66,7 +66,8 @@ defmodule Engram.Mailer do
     end
   end
 
-  # `opts` reach the provider: the sweep passes `:idempotency_key`.
+  # `opts` reach the provider: the sweep and the account-deleted job pass
+  # `:idempotency_key`.
   def send_inactivity_warning_60(%User{email: email} = user, opts \\ []) do
     l = I18n.locale_for(user)
 
@@ -107,11 +108,11 @@ defmodule Engram.Mailer do
     * `:user`       — user-initiated delete
     * `:clerk`      — Clerk-side delete (auth provider)
   """
-  def send_account_deleted_notice(%User{email: email} = user, reason)
+  def send_account_deleted_notice(%User{email: email} = user, reason, opts \\ [])
       when reason in [:inactivity, :user, :clerk] do
     l = I18n.locale_for(user)
     {subject, text} = account_deleted_copy(l, reason)
-    deliver(email, subject, "<p>#{t(l, "Hi,")}</p>\n<p>#{text}</p>\n<p>Engram</p>\n", [])
+    deliver(email, subject, "<p>#{t(l, "Hi,")}</p>\n<p>#{text}</p>\n<p>Engram</p>\n", opts)
   end
 
   defp account_deleted_copy(l, :inactivity) do

@@ -21,10 +21,10 @@ defmodule Engram.Accounts.Lifecycle do
   alias Engram.Crypto.HMAC
   alias Engram.Indexing
   alias Engram.Logger.Metadata
-  alias Engram.Mailer
   alias Engram.OAuth
   alias Engram.Repo
   alias Engram.Storage
+  alias Engram.Workers.AccountDeletedEmail
   alias Engram.Workers.PaddleCancelSubscription
   alias Engram.Workers.PurgeUserVectors
 
@@ -34,7 +34,7 @@ defmodule Engram.Accounts.Lifecycle do
 
   @doc """
   Soft-deletes a user: drops Qdrant points, stamps `users.deleted_at`,
-  revokes refresh tokens, and emails the account-deleted notice.
+  revokes refresh tokens, and queues the account-deleted notice.
 
   No-op on a user that already carries `deleted_at` — idempotent.
 
@@ -90,12 +90,14 @@ defmodule Engram.Accounts.Lifecycle do
     # session token, never an OAuth one), in the lock order
     # `Accounts.mark_deleted_in_transaction!/1` defines for every delete path.
     # Grant events run after the commit.
-    {:ok, %User{}} =
-      Repo.transaction_after_commit(fn -> Accounts.mark_deleted_in_transaction!(user) end)
+    {:ok, %Oban.Job{}} =
+      Repo.transaction_after_commit(fn ->
+        _ = Accounts.mark_deleted_in_transaction!(user)
+        AccountDeletedEmail.enqueue!(user, reason)
+      end)
 
     Accounts.evict_user(user.id)
     if revoke?, do: Accounts.revoke_all_user_tokens(user)
-    _ = Mailer.send_account_deleted_notice(user, reason)
 
     :telemetry.execute(
       [:engram, :account, :soft_deleted],
