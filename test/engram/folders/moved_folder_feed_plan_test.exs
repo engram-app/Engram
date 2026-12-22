@@ -40,15 +40,14 @@ defmodule Engram.Folders.MovedFolderFeedPlanTest do
     # UUIDv7), so the dead leg walks past them: its `seq > move` rejects
     # them from the index tuple.
     {:ok, old} = Notes.get_note(user, vault, "B/y/n3.md")
-    fresh = [fresh_path: true]
     before = %{"deleted_at" => "2026-11-01T00:00:00Z", "seq" => 1}
-    Fixtures.clone_row!("notes", old.id, 1_000, before, fresh)
+    Fixtures.clone_note!(old.id, 1_000, before)
 
     for f <- ~w(x y) do
       {:ok, note} = Notes.get_note(user, vault, "B/#{f}/n2.md")
-      Fixtures.clone_row!("notes", note.id, 1_500, %{}, fresh)
+      Fixtures.clone_note!(note.id, 1_500)
       dead = %{"deleted_at" => "2026-11-17T00:00:00Z", "seq" => seq + 1}
-      Fixtures.clone_row!("notes", note.id, 1_500, dead, fresh)
+      Fixtures.clone_note!(note.id, 1_500, dead)
     end
 
     # Prod-sized folder table for the walk plans: a tenant's folders are

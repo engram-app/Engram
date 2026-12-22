@@ -259,36 +259,26 @@ defmodule Engram.Fixtures do
   end
 
   @doc """
-  `n` copies of row `id` of `table` ("notes" or "attachments") in one
-  statement, without `n` writes through the app. `set` overrides columns
-  (a bytea as its `\\x` text, as `to_jsonb` writes it). Each copy has a
-  fresh UUIDv7. `fresh_path: true` gives each its own `path_hmac` too, as
-  live copies need (the live-path unique indexes). `folders:` spreads them
-  round-robin over those folder row ids. No body rows.
+  `n` copies of note `id` in one statement, without `n` writes through the
+  app. `set` overrides columns (a bytea as its `\\x` text, as `to_jsonb`
+  writes it). Each copy has a fresh UUIDv7 and its own `path_hmac`, as live
+  copies need (the live-path unique indexes). No body rows.
   """
-  def clone_row!(table, id, n, set \\ %{}, opts \\ []) when table in ["notes", "attachments"] do
-    folders = opts |> Keyword.get(:folders, []) |> Enum.map(&Ecto.UUID.dump!/1)
-
+  def clone_note!(id, n, set \\ %{}) do
     # The record is built once a row (LATERAL): `(f(r)).*` calls `f` once
-    # for every column. The id names `g`, or Postgres builds one record for
-    # all `n` copies when nothing else in it does.
+    # for every column. It must name `g` (the `path_hmac` does), or Postgres
+    # builds one record, with one id, for all `n` copies.
     Repo.query!(
       """
-      INSERT INTO #{table}
-      SELECT c.* FROM #{table} r, generate_series(1, $2::int) g,
+      INSERT INTO notes
+      SELECT c.* FROM notes r, generate_series(1, $2::int) g,
         LATERAL jsonb_populate_record(r,
-          jsonb_build_object('id', CASE WHEN g > 0 THEN uuidv7() END)
-          || CASE WHEN $5::boolean
-               THEN jsonb_build_object('path_hmac',
-                 '\\x' || encode(sha256(convert_to(g::text || r.id::text, 'UTF8')), 'hex'))
-               ELSE '{}' END
-          || CASE WHEN cardinality($4::uuid[]) > 0
-               THEN jsonb_build_object('folder_ref_id', ($4::uuid[])[1 + g % cardinality($4::uuid[])])
-               ELSE '{}' END
+          jsonb_build_object('id', uuidv7(), 'path_hmac',
+            '\\x' || encode(sha256(convert_to(g::text || r.id::text, 'UTF8')), 'hex'))
           || $3::jsonb) c
       WHERE r.id = $1
       """,
-      [Ecto.UUID.dump!(id), n, set, folders, Keyword.get(opts, :fresh_path, false)]
+      [Ecto.UUID.dump!(id), n, set]
     )
 
     :ok
