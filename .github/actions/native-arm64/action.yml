@@ -3,8 +3,8 @@ description: >
   Pinned Rust toolchain plus the cached crates.io builds for native/'s tests on
   a GitHub-hosted arm64 runner. Shared by the native-arm64 job, which only
   reads the cache, and warm-native-arm64, which saves it on main. The workspace
-  crates always rebuild: cargo compares mtimes, and a checkout is newer than
-  any cache.
+  crates always rebuild: cargo compares mtimes, and the last step makes every
+  source newer than the cache.
 
 outputs:
   cache-hit:
@@ -44,3 +44,9 @@ runs:
           native/target
         key: native-arm64-v1-${{ hashFiles('native/rust-toolchain.toml') }}-${{ hashFiles('native/Cargo.lock') }}
         restore-keys: native-arm64-v1-${{ hashFiles('native/rust-toolchain.toml') }}-
+
+    # A cache saved while this job was starting can be newer than its checkout;
+    # cargo would then test the cached build instead of these sources.
+    - name: Make the sources newer than the restored builds
+      shell: bash
+      run: git ls-files -z native test/support/fixtures | xargs -0 touch
