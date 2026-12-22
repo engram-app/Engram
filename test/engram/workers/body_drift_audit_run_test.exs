@@ -605,6 +605,137 @@ defmodule Engram.Workers.BodyDriftAuditRunTest do
     assert_received {:audit, %{completed: 1, compared: 3, matched: 3}}
   end
 
+  # What prod does: hundreds of unexplained notes, several reasons and both ages,
+  # with a stored snapshot between the hops and a node that dies half way.
+  test "the counts per reason add up over many hops and a killed one, live and trashed apart",
+       %{user: user, vault: vault} do
+    cards = fn ids ->
+      ~s({"nodes":[#{Enum.map_join(ids, ",", &~s({"id":"n#{&1}","type":"text","text":"t"}))}],"edges":[]})
+    end
+
+    drifts = [
+      {"text.text_on_both_sides", "md", "a\n", "b\n"},
+      {"text.text_only_in_body", "md", "a\n", "a\nb\n"},
+      {"canvas.board_only_in_body", "canvas", ~s({"k":1,"nodes":[],"edges":[]}), cards.([1])},
+      {"canvas.cards_only_in_body", "canvas", cards.([1]), cards.([1, 2])}
+    ]
+
+    # Mixed on purpose, so every stretch of the walk holds several labels, live
+    # and trashed.
+    notes =
+      for round <- 1..4,
+          {{reason, ext, state, body}, i} <- Enum.with_index(drifts, 1),
+          round <= i,
+          scope <- [:live, :trashed],
+          scope == :live or i > 1 do
+        path = "Secret/r#{round}-#{i}-#{scope}.#{ext}"
+        {:ok, n} = Notes.upsert_note(user, vault, %{path: path, content: state}, actor: "api")
+        on_exit(fn -> CrdtRegistry.terminate_room(n.id) end)
+        CrdtRegistry.terminate_room(n.id)
+        if scope == :trashed, do: :ok = Notes.delete_note(user, vault, path)
+        {:ok, enc} = Crypto.encrypt_note_fields(%{content: body}, user, n.id)
+
+        Engram.Fixtures.write_note_body!(n.id,
+          content_ciphertext: enc.content_ciphertext,
+          content_nonce: enc.content_nonce
+        )
+
+        age = if round == 1, do: "before_2026_12", else: "since_2026_12"
+        {n.id, scope, "#{reason}.#{age}"}
+      end
+
+    old = for {id, _scope, label} <- notes, label =~ "before", do: id
+
+    Repo.update_all(
+      from(n in Engram.Notes.Note, where: n.id in ^old),
+      [set: [created_at: ~U[2026-11-30 23:59:59.000000Z]]],
+      skip_tenant_check: true
+    )
+
+    want = fn scope -> for({_, ^scope, label} <- notes, do: label) |> Enum.frequencies() end
+    assert map_size(want.(:live)) == 7
+    assert map_size(want.(:trashed)) == 6
+
+    flag(true)
+    hops = fn n -> for _ <- 1..n, do: assert({:snooze, _} = Run.run(@one_page)) end
+    hops.(5)
+    before = Cursor.get(@cursor)
+    assert before["snapshot"]["unexplained"] > 0
+
+    # The node dies after it has counted six more notes in memory, canvases too
+    # (only the text notes pass this event).
+    parent = self()
+
+    handler =
+      on_derive(fn ->
+        seen = Process.get(:derived, 0) + 1
+        Process.put(:derived, seen)
+
+        if seen == 3 do
+          send(parent, :died_scanning)
+          Process.exit(self(), :kill)
+        end
+      end)
+
+    capture_log(fn ->
+      {pid, ref} =
+        spawn_monitor(fn ->
+          Process.put(:"$callers", [parent])
+          Run.run(batch: 1, pause_ms: 0)
+        end)
+
+      assert_receive {:DOWN, ^ref, :process, ^pid, :killed}, 5_000
+    end)
+
+    :telemetry.detach(handler)
+    assert_received :died_scanning
+    assert Cursor.get(@cursor) == before
+
+    hops.(8)
+    reasons = {__MODULE__, :reasons, make_ref()}
+
+    :ok =
+      :telemetry.attach(
+        reasons,
+        [:engram, :notes, :body_audit_reason],
+        fn _event, %{count: n}, tags, _ -> if n > 0, do: send(parent, {:reason, n, tags}) end,
+        nil
+      )
+
+    on_exit(fn -> :telemetry.detach(reasons) end)
+    capture_log(fn -> assert :ok = Run.run() end)
+
+    assert %{"state" => "done", "snapshot" => live} = Cursor.get(@cursor)
+    trashed = live["trashed"]
+    assert live["met"] == length(notes) + 3
+
+    for {scope, tally} <- [live: live, trashed: trashed] do
+      assert tally["reasons"] == want.(scope)
+      assert tally["unexplained"] == tally["reasons"] |> Map.values() |> Enum.sum()
+      assert tally["unexplained"] == Enum.count(notes, &(elem(&1, 1) == scope))
+    end
+
+    # The gauges of the last hop say the same.
+    gauges = received_reasons()
+
+    for scope <- [:live, :trashed] do
+      assert want.(scope) ==
+               for(
+                 {n, %{scope: ^scope} = t} <- gauges,
+                 into: %{},
+                 do: {"#{t.kind}.#{t.reason}.#{t.age}", n}
+               )
+    end
+  end
+
+  defp received_reasons do
+    receive do
+      {:reason, n, tags} -> [{n, tags} | received_reasons()]
+    after
+      0 -> []
+    end
+  end
+
   test "database pressure holds the hop, and never past its time" do
     flag(true)
     FakePressure.set(%{queue_ms: 10_000})
