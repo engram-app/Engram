@@ -1,13 +1,17 @@
 import { useEffect, useState } from "react";
 import { useT } from "@/i18n/locale-provider";
-import { heading } from "@/lib/ui-classes";
+import { destructiveAlert } from "@/lib/ui-classes";
+import { cn } from "@/lib/utils";
+import AuthPanel from "../layout/auth-panel";
+import AuthShell from "../layout/auth-shell";
 import { wireLinkSession } from "./link-session";
-import { type LinkSession, redeemFromLocation } from "./redeem";
+import { type LinkSession, type RedeemFailure, redeemFromLocation } from "./redeem";
+import { UploadHeader, UploadSkeleton } from "./upload-parts";
 import { Uploader } from "./uploader";
 
 type Load =
 	| { status: "loading" }
-	| { status: "unavailable" }
+	| { status: "failed"; reason: RedeemFailure }
 	| { status: "ready"; session: LinkSession };
 
 /** Wire the shared upload modules to this link's session. */
@@ -20,7 +24,7 @@ function useLinkSession(): Load {
 				return;
 			}
 			if (!r.ok) {
-				setLoad({ status: "unavailable" });
+				setLoad({ status: "failed", reason: r.reason });
 				return;
 			}
 			wireLinkSession(r.session);
@@ -33,28 +37,35 @@ function useLinkSession(): Load {
 	return load;
 }
 
+/** In the OAuth consent screen's shell and card: a user sees that screen
+ *  minutes before this one. */
 function UploadPage() {
 	const { t } = useT();
 	const load = useLinkSession();
 
-	if (load.status === "loading") {
-		return (
-			<main className="mx-auto max-w-xl p-6">
-				<p role="status">{t("Opening your upload link...")}</p>
-			</main>
-		);
-	}
-	if (load.status === "unavailable") {
-		return (
-			<main className="mx-auto max-w-xl p-6">
-				<h1 className={heading}>{t("Link unavailable")}</h1>
-				<p role="alert">
-					{t("This link was already used or has expired. Ask the assistant for a new one.")}
-				</p>
-			</main>
-		);
-	}
-	return <Uploader session={load.session} />;
+	return (
+		<AuthShell>
+			{/* The consent card's layout: only the file list shrinks and scrolls. */}
+			<AuthPanel scroll={false} className="gap-4 overflow-y-auto">
+				{load.status === "loading" ? (
+					<UploadSkeleton label={t("Opening your upload link...")} />
+				) : load.status === "failed" ? (
+					<>
+						<UploadHeader
+							title={load.reason === "network" ? t("Can't reach Engram") : t("Link unavailable")}
+						/>
+						<p role="alert" className={cn(destructiveAlert, "text-foreground")}>
+							{load.reason === "network"
+								? t("Check your connection, then open the link again.")
+								: t("This link was already used or has expired. Ask the assistant for a new one.")}
+						</p>
+					</>
+				) : (
+					<Uploader session={load.session} />
+				)}
+			</AuthPanel>
+		</AuthShell>
+	);
 }
 
 export default UploadPage;

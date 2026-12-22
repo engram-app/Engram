@@ -1,15 +1,26 @@
+import { ExternalLink } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { DirectFallback } from "@/api/attachment-transfer";
 import { ApiError, LimitExceededError } from "@/api/client";
 import { isBlockedFileName } from "@/api/server-features";
+import { Button } from "@/components/ui/button";
+import { UploadRow } from "@/components/upload-row";
+import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useT } from "@/i18n/locale-provider";
 import type { UIText } from "@/i18n/ui-text";
 import { SegmentCoreUnavailable } from "@/lib/engram-core";
-import { heading } from "@/lib/ui-classes";
+import { intlLocale } from "@/lib/intl-locale";
+import { destructiveAlert } from "@/lib/ui-classes";
+import { cn } from "@/lib/utils";
+import { ROUTES } from "@/routes";
 import { formatBytes } from "@/viewer/attachment-preview";
-import { isNotePath } from "@/viewer/attachment-upload/upload-failure";
+import { isNotePath, uploadFailure } from "@/viewer/attachment-upload/upload-failure";
+import { Destination } from "./destination";
+import { linkExpiry, nearLimit } from "./link-facts";
 import type { LinkSession } from "./redeem";
 import { isExists, uploadIntoFolder } from "./upload-file";
+import { ScrollingList, ShortList } from "./upload-list";
+import { FilePicker, UploadHeader } from "./upload-parts";
 
 type FileState = "queued" | "uploading" | "done" | "failed";
 
@@ -20,54 +31,31 @@ interface Row {
 	sent: number;
 	/** Name it landed under (after any `(n)` suffix). */
 	name: string;
-	error?: string;
+	error?: UIText;
+	retry?: boolean;
 }
+
+/** Refused files named one by one; the rest are a count. */
+const REFUSED_SHOWN = 3;
+
+const ROW_LOOK = {
+	queued: "waiting",
+	uploading: "active",
+	done: "done",
+	failed: "failed",
+} as const;
 
 /** Same name, size and modified time: the same file picked again. */
 function fileKey(file: File): string {
 	return `${file.name}\u0000${file.size}\u0000${file.lastModified}`;
 }
 
-interface PickerProps {
-	onFiles: (files: File[]) => void;
-	/** One file per pick: the input drops `multiple`. */
-	single: boolean;
-	/** The picker came back empty, so switch to one-at-a-time. */
-	onSingle: () => void;
-	disabled?: boolean;
-}
-
-/** The file input shared by the /upload page and the MCP Apps widget. The
- *  Claude mobile app returns an EMPTY FileList for a multi-select (anthropics/
- *  claude-ai-mcp#416); a change with no files means that, since a cancelled
- *  pick fires no change event. Then ask for one file at a time. */
-function FilePicker({ onFiles, single, onSingle, disabled }: PickerProps) {
-	const { t } = useT();
-	return (
-		<>
-			<label className="block cursor-pointer rounded-lg border border-dashed p-6 text-sm">
-				{t("Drop files here or choose files")}
-				<input
-					type="file"
-					multiple={!single}
-					className="mt-2 block w-full"
-					disabled={disabled}
-					onChange={(e) => {
-						const files = Array.from(e.target.files ?? []);
-						e.target.value = "";
-						if (files.length === 0) {
-							onSingle();
-						} else {
-							onFiles(files);
-						}
-					}}
-				/>
-			</label>
-			{single ? (
-				<p>{t("Your device can only pick one file at a time. Add files one at a time.")}</p>
-			) : null}
-		</>
-	);
+interface Settled {
+	text: UIText;
+	/** The link itself is finished: nothing after this can upload. */
+	stop?: boolean;
+	/** Sending the same file again can work. */
+	retry?: boolean;
 }
 
 interface UploaderProps {
@@ -77,17 +65,27 @@ interface UploaderProps {
 	/** Files the user already chose before the link was redeemed (the MCP
 	 *  Apps widget redeems on the first drop); taken once, on mount. */
 	initialFiles?: File[];
+	/** The chat box: host text sizes and no link to the app. */
+	compact?: boolean;
 }
 
 /** The upload form for a redeemed link session, shared by the /upload page
  *  and the MCP Apps widget: per-file progress, the link's remaining files
  *  and bytes, `name (n).ext` retries, and the stop messages. */
-function Uploader({ session, initialFiles, initialSingle = false }: UploaderProps) {
-	const { t, tn } = useT();
+function Uploader({
+	session,
+	initialFiles,
+	initialSingle = false,
+	compact = false,
+}: UploaderProps) {
+	const { t, tn, renderedLocale } = useT();
+	const locale = intlLocale(renderedLocale);
 	const [rows, setRows] = useState<Row[]>([]);
 	const [busy, setBusy] = useState(false);
+	const [batch, setBatch] = useState(0);
 	const [notice, setNotice] = useState<string | null>(null);
 	const [stopped, setStopped] = useState(false);
+	const [overLimit, setOverLimit] = useState(false);
 	const [rejected, setRejected] = useState<UIText[]>([]);
 	const [single, setSingle] = useState(initialSingle);
 
@@ -96,54 +94,51 @@ function Uploader({ session, initialFiles, initialSingle = false }: UploaderProp
 	const remainingFiles = Math.max(0, session.max_files - session.used_files - done.length);
 	const remainingBytes = Math.max(0, session.max_bytes - session.used_bytes - doneBytes);
 	const { folder } = session;
-	const vault = session.vault.name;
-	const expires = new Date(session.session_expires_at).toLocaleString();
 
 	const patch = (id: number, change: Partial<Row>) =>
 		setRows((all) => all.map((r) => (r.id === id ? { ...r, ...change } : r)));
 
-	function failureText(e: unknown): { text: string; stop: boolean } {
-		if (e instanceof SegmentCoreUnavailable) {
+	function failure(e: unknown): Settled {
+		if (
+			e instanceof SegmentCoreUnavailable ||
+			(e instanceof DirectFallback && e.cause instanceof SegmentCoreUnavailable)
+		) {
 			return { text: t("This browser cannot prepare uploads."), stop: true };
 		}
 		if (e instanceof DirectFallback) {
-			return e.cause instanceof SegmentCoreUnavailable
-				? { text: t("This browser cannot prepare uploads."), stop: true }
-				: { text: t("Uploads from this link stopped. Ask the assistant again."), stop: true };
-		}
-		if (isExists(e)) {
 			return {
-				text: t("A file with this name and five numbered copies already exist."),
-				stop: false,
+				text: t("Uploads from this link stopped. Ask the assistant for a new one."),
+				stop: true,
 			};
 		}
-		if (e instanceof LimitExceededError) {
-			return { text: t("Over the limit for this account."), stop: false };
+		if (isExists(e)) {
+			return { text: t("A file with this name and five numbered copies already exist.") };
+		}
+		if (e instanceof LimitExceededError || (e instanceof ApiError && e.status === 415)) {
+			return { text: uploadFailure(e, t).text };
 		}
 		if (e instanceof ApiError && (e.status === 401 || e.status === 403)) {
 			return { text: t("This link expired. Ask the assistant for a new one."), stop: true };
 		}
 		if (isNotePath(e)) {
-			return {
-				text: t("Markdown and canvas files are notes, not attachments."),
-				stop: false,
-			};
+			return { text: t("Markdown and canvas files are notes, not attachments.") };
 		}
-		return { text: t("Upload failed."), stop: false };
+		return { text: t("Upload failed."), retry: true };
 	}
 
 	async function run(list: Row[]) {
 		setBusy(true);
+		setBatch((n) => n + 1);
 		for (const row of list) {
-			patch(row.id, { state: "uploading" });
+			patch(row.id, { state: "uploading", sent: 0, error: undefined });
 			try {
 				const { name } = await uploadIntoFolder(row.file, folder, {
 					onProgress: (sent) => patch(row.id, { sent }),
 				});
 				patch(row.id, { state: "done", sent: row.file.size, name });
 			} catch (e) {
-				const { text, stop } = failureText(e);
-				patch(row.id, { state: "failed", error: text });
+				const { text, stop, retry } = failure(e);
+				patch(row.id, { state: "failed", error: stop ? t("Not uploaded") : text, retry });
 				if (stop) {
 					setStopped(true);
 					setNotice(text);
@@ -156,6 +151,7 @@ function Uploader({ session, initialFiles, initialSingle = false }: UploaderProp
 
 	function accept(files: File[]) {
 		const bad: UIText[] = [];
+		let over = false;
 		let filesLeft =
 			remainingFiles - rows.filter((r) => r.state !== "failed" && r.state !== "done").length;
 		let bytesLeft = remainingBytes;
@@ -173,6 +169,7 @@ function Uploader({ session, initialFiles, initialSingle = false }: UploaderProp
 			if (isBlockedFileName(file.name)) {
 				bad.push(t("{name}: this file type is not allowed.", { name: file.name }));
 			} else if (filesLeft < 1 || file.size > bytesLeft) {
+				over = true;
 				bad.push(t("{name}: over this link's limit.", { name: file.name }));
 			} else {
 				filesLeft -= 1;
@@ -187,6 +184,7 @@ function Uploader({ session, initialFiles, initialSingle = false }: UploaderProp
 			}
 		}
 		setRejected(bad);
+		setOverLimit(over);
 		if (good.length === 0) {
 			return;
 		}
@@ -195,30 +193,13 @@ function Uploader({ session, initialFiles, initialSingle = false }: UploaderProp
 		run(good).catch(() => undefined);
 	}
 
-	// The whole page is the drop zone: a file dropped anywhere is taken (or
-	// ignored while busy) instead of the browser navigating to it, which would
-	// lose this single-use session.
-	const onDrop = useRef<(files: File[]) => void>(() => undefined);
-	useEffect(() => {
-		onDrop.current = (files) => {
-			if (!(busy || stopped)) {
-				accept(files);
-			}
-		};
+	// Always on: while busy or stopped a drop is ignored, never a navigation,
+	// which would lose this single-use session.
+	const { dragging, take } = useWindowFileDrop((files) => {
+		if (!(busy || stopped)) {
+			accept(files);
+		}
 	});
-	useEffect(() => {
-		const over = (e: globalThis.DragEvent) => e.preventDefault();
-		const drop = (e: globalThis.DragEvent) => {
-			e.preventDefault();
-			onDrop.current(Array.from(e.dataTransfer?.files ?? []));
-		};
-		window.addEventListener("dragover", over);
-		window.addEventListener("drop", drop);
-		return () => {
-			window.removeEventListener("dragover", over);
-			window.removeEventListener("drop", drop);
-		};
-	}, []);
 
 	// Taken once: StrictMode runs effects twice, and a second take would
 	// upload the same files again.
@@ -228,74 +209,175 @@ function Uploader({ session, initialFiles, initialSingle = false }: UploaderProp
 			return;
 		}
 		tookInitial.current = true;
-		onDrop.current(initialFiles);
-	}, [initialFiles]);
+		take(initialFiles);
+	}, [initialFiles, take]);
 
-	const title = folder
-		? t("Uploading to {vault} / {folder} (owner {owner})", {
-				vault,
-				folder,
-				owner: session.owner_hint,
-			})
-		: t("Uploading to {vault} (owner {owner})", { vault, owner: session.owner_hint });
-	const finished = rows.length > 0 && !busy && rows.every((r) => r.state === "done");
+	const settled = rows.length > 0 && !busy;
+	const finished = settled && done.length === rows.length;
+	const canAdd = !stopped && remainingFiles > 0 && remainingBytes > 0;
+	const size = (bytes: number) => formatBytes(bytes, locale);
+	const showLimits = overLimit || nearLimit(remainingFiles, remainingBytes, session.max_bytes);
+	const limits = t("{files} and {bytes} left", {
+		files: tn({ one: "{count} file", other: "{count} files" }, remainingFiles),
+		bytes: size(remainingBytes),
+	});
+	const summary = finished
+		? tn({ one: "{count} file saved", other: "{count} files saved" }, done.length)
+		: settled
+			? t("{done} of {total} files saved", { done: done.length, total: rows.length })
+			: null;
+
+	function rowStatus(r: Row): UIText {
+		switch (r.state) {
+			case "done":
+				return r.name === r.file.name ? t("Saved") : t("Saved as {name}", { name: r.name });
+			case "failed":
+				return r.error ?? t("Upload failed.");
+			case "uploading":
+				return r.sent >= r.file.size ? t("Finishing…") : t("Uploading…");
+			default:
+				return stopped ? t("Not uploaded") : t("Waiting");
+		}
+	}
+
+	const items = rows.map((r) => ({
+		id: r.id,
+		state: r.state,
+		row: (
+			<UploadRow
+				key={r.id}
+				rowId={r.id}
+				file={r.file}
+				detail={size(r.file.size)}
+				status={rowStatus(r)}
+				state={ROW_LOOK[r.state]}
+				pct={r.file.size > 0 ? Math.floor((r.sent / r.file.size) * 100) : undefined}
+			>
+				{r.state === "failed" && r.retry && canAdd && r.file.size <= remainingBytes ? (
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						disabled={busy}
+						aria-label={t("Try again: {name}", { name: r.file.name })}
+						onClick={() => {
+							// run() reports every failure on its row.
+							run([r]).catch(() => undefined);
+						}}
+					>
+						{t("Try again")}
+					</Button>
+				) : null}
+			</UploadRow>
+		),
+	}));
 
 	return (
-		<main className="mx-auto max-w-xl space-y-4 p-6">
-			<h1 className={heading}>{title}</h1>
-			{finished ? (
-				<p role="status">
-					{tn(
-						{
-							one: "{count} file added to {folder}. You can close this tab and tell the assistant.",
-							other:
-								"{count} files added to {folder}. You can close this tab and tell the assistant.",
-						},
-						done.length,
-						{ count: done.length, folder: folder || vault },
-					)}
+		<>
+			<UploadHeader
+				compact={compact}
+				done={finished}
+				title={
+					summary && done.length > 0
+						? summary
+						: session.max_files === 1
+							? t("Upload a file to")
+							: t("Upload files to")
+				}
+			>
+				<Destination
+					vault={session.vault.name}
+					folder={folder}
+					compact={compact}
+					short={rows.length > 0}
+				/>
+				{finished ? (
+					<p className="text-foreground text-sm">
+						{canAdd
+							? t("Tell the assistant you are done, or add more files.")
+							: t("Tell the assistant you are done.")}
+					</p>
+				) : (
+					<>
+						<p className="text-foreground text-sm">
+							{t("This link works until {when}.", {
+								when: linkExpiry(session.session_expires_at, locale),
+							})}
+						</p>
+						<p className="wrap-anywhere text-muted-foreground text-sm">
+							{t("Vault owner: {owner}", { owner: session.owner_hint })}
+						</p>
+					</>
+				)}
+			</UploadHeader>
+			{/* Always mounted, so a screen reader hears the change. */}
+			<p role="status" className="sr-only">
+				{summary}
+			</p>
+			{notice ? (
+				<p role="alert" className={cn(destructiveAlert, "p-3 text-foreground")}>
+					{notice}
 				</p>
 			) : null}
-			{finished && !single ? null : (
-				<FilePicker
-					single={single}
-					onSingle={() => setSingle(true)}
-					disabled={busy || stopped}
-					onFiles={accept}
-				/>
-			)}
-			{notice ? <p role="alert">{notice}</p> : null}
 			{rejected.length > 0 && (
-				<ul role="alert">
-					{rejected.map((r) => (
+				<ul
+					role="alert"
+					className={cn(destructiveAlert, "wrap-anywhere space-y-1 p-3 text-foreground")}
+				>
+					{rejected.slice(0, REFUSED_SHOWN).map((r) => (
 						<li key={r}>{r}</li>
 					))}
+					{rejected.length > REFUSED_SHOWN ? (
+						<li>
+							{tn(
+								{ one: "{count} more file refused.", other: "{count} more files refused." },
+								rejected.length - REFUSED_SHOWN,
+							)}
+						</li>
+					) : null}
 				</ul>
 			)}
-			<p>
-				{t("{files} files and {bytes} left. Link expires {when}.", {
-					files: remainingFiles,
-					bytes: formatBytes(remainingBytes),
-					when: expires,
-				})}
-			</p>
-			{rows.length > 0 && (
-				<ol className="space-y-2">
-					{rows.map((r) => (
-						<li key={r.id}>
-							<label className="block text-sm">
-								{r.name}
-								<progress className="block w-full" max={r.file.size || 1} value={r.sent}>
-									{r.sent}
-								</progress>
-							</label>
-							{r.error ? <span role="alert">{r.error}</span> : null}
-						</li>
-					))}
-				</ol>
-			)}
-		</main>
+			<FilePicker
+				single={single}
+				onSingle={() => setSingle(true)}
+				disabled={busy || stopped}
+				onFiles={accept}
+				zone={rows.length === 0}
+				dragging={dragging && canAdd && !busy}
+				limits={showLimits ? limits : null}
+				compact={compact}
+				label={
+					busy
+						? t("Uploading…")
+						: canAdd
+							? rows.length > 0
+								? t("Add more files")
+								: t("Choose files")
+							: undefined
+				}
+				after={
+					settled && !compact ? (
+						<Button asChild className="flex-1">
+							{/* A new tab: leaving this one ends the single-use session. */}
+							<a href={ROUTES.HOME} target="_blank" rel="noopener noreferrer">
+								{t("Open Engram")}
+								<ExternalLink aria-hidden="true" data-icon="inline-end" />
+							</a>
+						</Button>
+					) : null
+				}
+			>
+				{rows.length > 0 ? (
+					<>
+						{compact ? <ShortList items={items} /> : <ScrollingList items={items} batch={batch} />}
+						{showLimits && !stopped ? (
+							<p className="text-muted-foreground text-sm">{limits}</p>
+						) : null}
+					</>
+				) : null}
+			</FilePicker>
+		</>
 	);
 }
 
-export { FilePicker, Uploader };
+export { Uploader };

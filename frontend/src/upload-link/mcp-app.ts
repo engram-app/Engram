@@ -21,6 +21,11 @@ interface HostLink {
 	token: string;
 	/** The plain /upload link (same token), the fallback for any failure. */
 	url: string;
+	/** What the link allows, when the host passed it on (display only). */
+	folder?: string;
+	maxFiles?: number;
+	maxBytes?: number;
+	expiresAt?: string;
 }
 
 interface HostBridge {
@@ -38,18 +43,33 @@ function str(v: unknown, key: string): string | undefined {
 	return typeof value === "string" ? value : undefined;
 }
 
+function num(v: unknown, key: string): number | undefined {
+	const value: unknown = isObject(v) ? Reflect.get(v, key) : undefined;
+	return typeof value === "number" ? value : undefined;
+}
+
 /** The link in a `CallToolResult`: the token from `_meta` (meant for the
  *  view), else from the url fragment, for a host that drops `_meta`. */
 function linkFromResult(result: unknown): HostLink | null {
 	if (!isObject(result) || Reflect.get(result, "isError") === true) {
 		return null;
 	}
-	const url = str(Reflect.get(result, "structuredContent"), "url");
+	const content: unknown = Reflect.get(result, "structuredContent");
+	const url = str(content, "url");
 	if (!url) {
 		return null;
 	}
 	const token = str(Reflect.get(result, "_meta"), LINK_META) ?? url.split("#")[1] ?? "";
-	return token ? { token, url } : null;
+	return token
+		? {
+				token,
+				url,
+				folder: str(content, "folder"),
+				maxFiles: num(content, "max_files"),
+				maxBytes: num(content, "max_bytes"),
+				expiresAt: str(content, "expires_at"),
+			}
+		: null;
 }
 
 interface Pending {
@@ -57,7 +77,12 @@ interface Pending {
 	reject: (e: Error) => void;
 }
 
-function connectHost(win: Window = window): HostBridge {
+/** `onContext` gets the host's context (theme, colors) at the start and on
+ *  every change. */
+function connectHost(
+	win: Window = window,
+	onContext: (context: unknown) => void = () => undefined,
+): HostBridge {
 	if (win.parent === win) {
 		return {
 			link: Promise.resolve(null),
@@ -106,6 +131,8 @@ function connectHost(win: Window = window): HostBridge {
 			if (found) {
 				resolveLink(found);
 			}
+		} else if (method === "ui/notifications/host-context-changed") {
+			onContext(Reflect.get(msg, "params"));
 		}
 	};
 	win.addEventListener("message", onMessage);
@@ -115,7 +142,10 @@ function connectHost(win: Window = window): HostBridge {
 		appInfo: { name: "engram-upload", version: "1" },
 		appCapabilities: {},
 	}).then(
-		() => post({ method: "ui/notifications/initialized", params: {} }),
+		(result) => {
+			onContext(isObject(result) ? Reflect.get(result, "hostContext") : undefined);
+			post({ method: "ui/notifications/initialized", params: {} });
+		},
 		// A host that refuses initialize still may send the result; the
 		// widget then waits, and its link stays the way out.
 		() => undefined,
@@ -157,11 +187,14 @@ function reportSize(win: Window = window): () => void {
 	}
 	const el = win.document.documentElement;
 	const observer = new ResizeObserver(() => {
+		// The element's own height: scrollHeight is never less than the frame, so
+		// a box the host already grew could not shrink again.
+		const height = Math.ceil(el.getBoundingClientRect().height);
 		win.parent.postMessage(
 			{
 				jsonrpc: "2.0",
 				method: "ui/notifications/size-changed",
-				params: { width: el.scrollWidth, height: el.scrollHeight },
+				params: { width: el.scrollWidth, height },
 			},
 			"*",
 		);

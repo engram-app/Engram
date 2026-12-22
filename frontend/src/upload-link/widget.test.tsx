@@ -35,7 +35,7 @@ function host(link: HostLink | null = LINK): HostBridge {
 const file = () => new File(["hi"], "a.txt", { type: "text/plain" });
 
 async function choose() {
-	const input = await screen.findByLabelText("Drop files here or choose files");
+	const input = await screen.findByLabelText("Choose files");
 	fireEvent.change(input, { target: { files: [file()] } });
 }
 
@@ -49,11 +49,18 @@ describe("UploadWidget", () => {
 		const fetchMock = vi.fn();
 		vi.stubGlobal("fetch", fetchMock);
 		render(<UploadWidget host={host()} loadCore={() => Promise.resolve()} />);
-		await screen.findByLabelText("Drop files here or choose files");
+		await screen.findByLabelText("Choose files");
 		expect(screen.getByRole("link", { name: "Open upload page" }).getAttribute("href")).toBe(
 			LINK.url,
 		);
 		expect(fetchMock).not.toHaveBeenCalled();
+	});
+
+	it("says what the link allows from the host's result, before it is redeemed", async () => {
+		const link = { ...LINK, folder: "a/b", maxFiles: 3, maxBytes: 1024, expiresAt: "2026-12-18" };
+		render(<UploadWidget host={host(link)} loadCore={() => Promise.resolve()} />);
+		await screen.findByText("a / b");
+		expect(screen.getByText("3 files and 1 kB left")).toBeTruthy();
 	});
 
 	it("the link opens through the host when it can", async () => {
@@ -175,7 +182,7 @@ describe("UploadWidget", () => {
 		vi.stubGlobal("fetch", fetchMock);
 		render(<UploadWidget host={host()} loadCore={() => Promise.resolve()} />);
 		await choose();
-		await screen.findByRole("heading", { name: /Uploading to Notes \/ inbox/u });
+		await screen.findByText("Notes");
 		expect(fetchMock.mock.calls[0]?.[0]).toContain("/upload-links/redeem");
 	});
 
@@ -188,9 +195,7 @@ describe("UploadWidget", () => {
 		const fetchMock = vi.fn();
 		vi.stubGlobal("fetch", fetchMock);
 		render(<UploadWidget host={host()} loadCore={() => Promise.resolve()} />);
-		const input = (await screen.findByLabelText(
-			"Drop files here or choose files",
-		)) as HTMLInputElement;
+		const input = (await screen.findByLabelText("Choose files")) as HTMLInputElement;
 		expect(input.multiple).toBe(true);
 		fireEvent.change(input, { target: { files: [] } });
 		expect(input.multiple).toBe(false);
@@ -204,11 +209,11 @@ describe("UploadWidget", () => {
 			vi.fn(async () => new Response(JSON.stringify(session), { status: 200 })),
 		);
 		render(<UploadWidget host={host()} loadCore={() => Promise.resolve()} />);
-		const first = await screen.findByLabelText("Drop files here or choose files");
+		const first = await screen.findByLabelText("Choose files");
 		fireEvent.change(first, { target: { files: [] } });
 		await choose();
-		await screen.findByRole("heading", { name: /Uploading to Notes/u });
-		const next = screen.queryByLabelText("Drop files here or choose files") as HTMLInputElement;
+		await screen.findByText("Notes");
+		const next = screen.queryByLabelText("Choose files") as HTMLInputElement;
 		expect(next.multiple).toBe(false);
 	});
 
@@ -223,7 +228,7 @@ describe("UploadWidget", () => {
 		setApiBase("https://engram.example/api");
 		render(<UploadWidget host={host()} loadCore={() => Promise.resolve()} />);
 		await choose();
-		await screen.findByRole("heading", { name: /Uploading to Notes/u });
+		await screen.findByText("Notes");
 		rlog().warn("upload", "boom");
 		await remoteLog.flush();
 

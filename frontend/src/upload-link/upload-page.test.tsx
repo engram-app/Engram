@@ -1,9 +1,13 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError, LimitExceededError } from "@/api/client";
 import { resetRedeem } from "./redeem";
 import { uploadIntoFolder } from "./upload-file";
 import UploadPage from "./upload-page";
 import { Uploader } from "./uploader";
+
+// Needs ThemeProvider, which the app mounts above the router.
+vi.mock("../theme/theme-toggle", () => ({ default: () => null }));
 
 vi.mock("./upload-file", async (orig) => ({
 	...(await orig<typeof import("./upload-file")>()),
@@ -24,6 +28,12 @@ const session = {
 	session_expires_at: "2026-12-18T20:00:00Z",
 };
 
+/** The Vault and Path lines. */
+const facts = () =>
+	Array.from(document.querySelectorAll("dl > *"), (el) =>
+		el.textContent?.replaceAll("\u00a0", " "),
+	);
+
 beforeEach(() => {
 	resetRedeem();
 	window.history.replaceState(null, "", "/upload#linktoken123");
@@ -43,10 +53,11 @@ describe("UploadPage redeem", () => {
 		});
 		vi.stubGlobal("fetch", fetchMock);
 		render(<UploadPage />);
-		await screen.findByRole("heading", { name: /Uploading to Notes \/ inbox/u });
+		await screen.findByRole("heading", { name: "Upload files to" });
+		expect(facts()).toEqual(["Vault:", "Notes", "Path:", "inbox"]);
 		expect(hashAtFetch).toBe("");
 		expect(fetchMock).toHaveBeenCalledTimes(1);
-		expect(screen.getByRole("heading").textContent).toContain("t***@example.com");
+		expect(screen.getByText("Vault owner: t***@example.com")).toBeTruthy();
 	});
 
 	it("shows the re-ask message on 410", async () => {
@@ -64,11 +75,11 @@ describe("UploadPage redeem", () => {
 });
 
 describe("Uploader picker", () => {
-	const input = () => screen.getByLabelText("Drop files here or choose files") as HTMLInputElement;
+	const input = () => screen.getByLabelText("Choose files") as HTMLInputElement;
 	const pick = (...names: string[]) =>
 		fireEvent.change(input(), { target: { files: names.map((n) => new File(["hi"], n)) } });
 	const listed = () =>
-		Array.from(document.querySelectorAll("ol > li"), (li) => li.textContent?.replace(/\d+$/u, ""));
+		Array.from(document.querySelectorAll("ol > li [title]"), (name) => name.textContent);
 
 	it("a normal multi-select stays multiple and shows no hint", async () => {
 		render(<Uploader session={session} />);
@@ -135,5 +146,222 @@ describe("Uploader picker", () => {
 		await waitFor(() => expect(input().disabled).toBe(false));
 		expect(listed()).toEqual(["a.txt"]);
 		expect(uploadIntoFolder).toHaveBeenCalledTimes(1);
+	});
+});
+
+describe("Uploader states", () => {
+	const upload = vi.mocked(uploadIntoFolder);
+	const pick = (...files: File[]) =>
+		fireEvent.change(screen.getByLabelText("Choose files"), { target: { files } });
+	const file = (name: string, type = "text/plain") => new File(["hi"], name, { type });
+
+	it("says where files go, what fits and when the link ends before anything is picked", () => {
+		render(<Uploader session={{ ...session, folder: "Projects/Kitchen" }} />);
+		expect(screen.getByRole("heading").textContent).toBe("Upload files to");
+		expect(facts()).toEqual(["Vault:", "Notes", "Path:", "Projects / Kitchen"]);
+		expect(screen.getByText("5 files and 1,000 bytes left")).toBeTruthy();
+		expect(screen.getByText(/^This link works until /u)).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Choose files" })).toBeTruthy();
+	});
+
+	it("a one-file link into the top of the vault says so", () => {
+		render(<Uploader session={{ ...session, folder: "", max_files: 1 }} />);
+		expect(screen.getByRole("heading").textContent).toBe("Upload a file to");
+		expect(facts()).toEqual(["Vault:", "Notes", "Path:", "Vault root"]);
+	});
+
+	it("done: success title, place, Open Engram, and more can be added", async () => {
+		render(<Uploader session={session} />);
+		pick(file("a.txt"), file("b.txt"));
+		await screen.findByRole("heading", { name: "2 files saved" });
+		expect(facts()).toEqual(["Vault:", "Notes", "Path:", "inbox"]);
+		expect(screen.getByText("2 files saved", { selector: "[role=status]" })).toBeTruthy();
+		expect(screen.getByRole("link", { name: "Open Engram" }).getAttribute("target")).toBe("_blank");
+		pick(file("c.txt"));
+		await screen.findByRole("heading", { name: "3 files saved" });
+	});
+
+	it("shows what is left only near a limit or after a refusal for it", async () => {
+		const roomy = { ...session, max_files: 50, max_bytes: 100 };
+		const { unmount } = render(<Uploader session={roomy} />);
+		expect(screen.queryByText(/ left$/u)).toBe(null);
+		pick(file("a.txt"));
+		await screen.findByRole("heading", { name: "1 file saved" });
+		expect(screen.queryByText(/ left$/u)).toBe(null);
+		pick(new File(["x".repeat(99)], "big.txt"));
+		expect(screen.getByText("49 files and 98 bytes left")).toBeTruthy();
+		unmount();
+		render(<Uploader session={{ ...roomy, used_bytes: 81 }} />);
+		expect(screen.getByText("50 files and 19 bytes left")).toBeTruthy();
+	});
+
+	it("done with no room left: no way to add more", async () => {
+		render(<Uploader session={{ ...session, max_files: 1 }} />);
+		pick(file("a.txt"));
+		await screen.findByRole("heading", { name: "1 file saved" });
+		expect(screen.queryByRole("button", { name: "Add more files" })).toBe(null);
+		expect(screen.getByText("0 files and 998 bytes left")).toBeTruthy();
+	});
+
+	it("a renamed file says its new name beside the picked one", async () => {
+		upload.mockResolvedValueOnce({ name: "a (1).txt" });
+		render(<Uploader session={session} />);
+		pick(file("a.txt"));
+		await screen.findByText("Saved as a (1).txt");
+		expect(screen.getByTitle("a.txt")).toBeTruthy();
+	});
+
+	it("shows uploading with percent, then finishing, while later files wait", async () => {
+		let progress: (sent: number) => void = () => undefined;
+		upload.mockImplementationOnce((_f, _dir, opts) => {
+			progress = (sent) => opts?.onProgress?.(sent, 2);
+			return new Promise(() => undefined);
+		});
+		render(<Uploader session={session} />);
+		pick(file("a.txt"), file("b.txt"));
+		await screen.findByText("Uploading…", { selector: "output" });
+		expect(screen.getByText("Waiting")).toBeTruthy();
+		act(() => progress(1));
+		expect(screen.getByRole("progressbar", { name: "Uploading a.txt" }).getAttribute("value")).toBe(
+			"50",
+		);
+		act(() => progress(2));
+		expect(screen.getByText("Finishing…")).toBeTruthy();
+	});
+
+	it("a failed upload can be tried again in place", async () => {
+		upload.mockRejectedValueOnce(new Error("network"));
+		render(<Uploader session={session} />);
+		pick(file("a.txt"), file("b.txt"));
+		await screen.findByRole("heading", { name: "1 of 2 files saved" });
+		fireEvent.click(screen.getByRole("button", { name: "Try again: a.txt" }));
+		await screen.findByRole("heading", { name: "2 files saved" });
+	});
+
+	it.each([
+		[
+			"plan limit",
+			new LimitExceededError("file_too_large", null, null, null, null),
+			/plan's size/u,
+		],
+		["blocked type", new ApiError(415, "extension_not_allowed"), /Executable files/u],
+	])("%s: says why and offers no pointless retry", async (_name, error, text) => {
+		upload.mockRejectedValueOnce(error);
+		render(<Uploader session={session} />);
+		pick(file("a.txt"));
+		await screen.findByText(text);
+		expect(screen.queryByRole("button", { name: /^Try again/u })).toBe(null);
+	});
+
+	it("an expired session stops: says the next step and marks the rest not uploaded", async () => {
+		upload.mockRejectedValueOnce(new ApiError(401, "expired"));
+		render(<Uploader session={session} />);
+		pick(file("a.txt"), file("b.txt"));
+		expect((await screen.findByRole("alert")).textContent).toBe(
+			"This link expired. Ask the assistant for a new one.",
+		);
+		expect(screen.getAllByText("Not uploaded")).toHaveLength(2);
+		expect(screen.queryByRole("button", { name: "Add more files" })).toBe(null);
+	});
+
+	it("shows an image's picture and revokes its URL on unmount", async () => {
+		const create = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:pic");
+		const revoke = vi.spyOn(URL, "revokeObjectURL").mockReturnValue(undefined);
+		const { unmount } = render(<Uploader session={session} />);
+		pick(file("a.png", "image/png"), file("b.txt"));
+		await screen.findByRole("heading", { name: "2 files saved" });
+		expect(document.querySelector("li img")?.getAttribute("src")).toBe("blob:pic");
+		expect(create).toHaveBeenCalledTimes(1);
+		unmount();
+		expect(revoke).toHaveBeenCalledWith("blob:pic");
+	});
+
+	it("a drag over the window marks the zone until it leaves", () => {
+		render(<Uploader session={session} />);
+		const over = new Event("dragover", { cancelable: true });
+		Object.assign(over, { dataTransfer: { types: ["Files"] } });
+		act(() => {
+			window.dispatchEvent(over);
+		});
+		expect(screen.getByText("Drop to upload")).toBeTruthy();
+		const leave = Object.assign(new Event("dragleave"), { relatedTarget: null });
+		act(() => {
+			window.dispatchEvent(leave);
+		});
+		expect(screen.queryByText("Drop to upload")).toBe(null);
+	});
+});
+
+describe("UploadPage offline", () => {
+	it("a network failure is not called a used link", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(() => Promise.reject(new TypeError("Failed to fetch"))),
+		);
+		render(<UploadPage />);
+		await screen.findByRole("heading", { name: "Can't reach Engram" });
+	});
+});
+
+describe("Uploader file list", () => {
+	const many = (n: number) => Array.from({ length: n }, (_, i) => new File(["hi"], `f${i}.txt`));
+	const roomy = { ...session, max_files: 50, max_bytes: 1e6 };
+	const pick = (files: File[]) =>
+		fireEvent.change(screen.getByLabelText("Choose files"), { target: { files } });
+
+	/** Uploads that finish when the test says so. */
+	function stepped() {
+		const finish: Array<() => void> = [];
+		vi.mocked(uploadIntoFolder).mockImplementation(
+			(file) => new Promise((resolve) => finish.push(() => resolve({ name: file.name }))),
+		);
+		return async (nth: number) => {
+			await waitFor(() => expect(finish).toHaveLength(nth + 1));
+			await act(async () => finish[nth]?.());
+		};
+	}
+	afterEach(() => {
+		vi.mocked(uploadIntoFolder).mockImplementation(async (file: File) => ({ name: file.name }));
+		vi.restoreAllMocks();
+	});
+
+	it("only the list scrolls: the title and buttons sit outside it", async () => {
+		render(<Uploader session={roomy} />);
+		pick(many(30));
+		const list = await screen.findByRole("region", { name: "Files" });
+		expect(list.tabIndex).toBe(0);
+		expect(list.querySelectorAll("li")).toHaveLength(30);
+		expect(list.contains(screen.getByRole("heading"))).toBe(false);
+		expect(list.contains(screen.getByRole("button"))).toBe(false);
+	});
+
+	it("follows the active file until the user scrolls", async () => {
+		const into = vi.spyOn(Element.prototype, "scrollIntoView").mockReturnValue(undefined);
+		const finish = stepped();
+		render(<Uploader session={roomy} />);
+		pick(many(4));
+		await waitFor(() => expect(into).toHaveBeenCalledTimes(1));
+		await finish(0);
+		await waitFor(() => expect(into).toHaveBeenCalledTimes(2));
+		expect((into.mock.contexts[1] as Element).textContent).toContain("f1.txt");
+		fireEvent.wheel(screen.getByRole("region", { name: "Files" }));
+		await finish(1);
+		await screen.findAllByText("Uploading…", { selector: "output" });
+		expect(into).toHaveBeenCalledTimes(2);
+	});
+
+	it("chat box: shows the rows that matter now, and the rest on request", async () => {
+		const finish = stepped();
+		render(<Uploader session={roomy} compact />);
+		pick(many(8));
+		for (let i = 0; i < 6; i++) {
+			await finish(i);
+		}
+		const names = () =>
+			Array.from(document.querySelectorAll("ol [title]"), (name) => name.textContent);
+		expect(names()).toEqual(["f0.txt", "f1.txt", "f2.txt", "f6.txt", "f7.txt"]);
+		expect(screen.queryByRole("region", { name: "Files" })).toBe(null);
+		fireEvent.click(screen.getByRole("button", { name: "3 more files" }));
+		expect(names()).toHaveLength(8);
 	});
 });

@@ -1,12 +1,19 @@
-import { type MouseEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type MouseEvent, type ReactNode, useEffect, useMemo, useState } from "react";
 import { canReachStorage } from "@/api/attachment-transfer";
+import { Button } from "@/components/ui/button";
+import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useT } from "@/i18n/locale-provider";
 import { segmentCore } from "@/lib/engram-core";
-import { heading } from "@/lib/ui-classes";
+import { destructiveAlert } from "@/lib/ui-classes";
+import { cn } from "@/lib/utils";
+import { formatBytes } from "@/viewer/attachment-preview";
+import { Destination } from "./destination";
+import { linkExpiry, nearLimit } from "./link-facts";
 import { wireLinkSession } from "./link-session";
 import { connectHost, type HostBridge, type HostLink } from "./mcp-app";
 import { type LinkSession, redeem } from "./redeem";
-import { FilePicker, Uploader } from "./uploader";
+import { FilePicker, UploadHeader, UploadSkeleton } from "./upload-parts";
+import { Uploader } from "./uploader";
 
 type Phase =
 	| { s: "waiting" }
@@ -28,16 +35,31 @@ interface WidgetProps {
 
 /** The plain /upload link. Hosts often block navigation from their sandbox,
  *  so it asks the host first (`ui/open-link`) and opens a window otherwise. */
-function OpenLink({ host, url }: { host: HostBridge; url: string }) {
+function OpenLink({ host, url, main }: { host: HostBridge; url: string; main?: boolean }) {
 	const { t } = useT();
 	const open = (e: MouseEvent<HTMLAnchorElement>) => {
 		e.preventDefault();
 		host.openLink(url).catch(() => window.open(url, "_blank", "noopener,noreferrer"));
 	};
 	return (
-		<a href={url} target="_blank" rel="noopener noreferrer" onClick={open} className="underline">
-			{t("Open upload page")}
-		</a>
+		<Button asChild variant={main ? "default" : "outline"} className="flex-1">
+			<a href={url} target="_blank" rel="noopener noreferrer" onClick={open}>
+				{t("Open upload page")}
+			</a>
+		</Button>
+	);
+}
+
+/** The box's content. The host draws the border around it (`prefersBorder`). */
+function Box({ children }: { children: ReactNode }) {
+	return <main className="flex flex-col gap-3 p-4">{children}</main>;
+}
+
+function Problem({ children }: { children: ReactNode }) {
+	return (
+		<p role="alert" className={cn(destructiveAlert, "p-3 text-foreground")}>
+			{children}
+		</p>
 	);
 }
 
@@ -49,7 +71,7 @@ function OpenLink({ host, url }: { host: HostBridge; url: string }) {
  *  the redeem is sent), so each of those leaves the plain link, which still
  *  works. A redeemed token cannot fall back: the link is then spent. */
 function UploadWidget({ host: given, loadCore = segmentCore, storageProbe = "" }: WidgetProps) {
-	const { t } = useT();
+	const { t, tn } = useT();
 	const host = useMemo(() => given ?? connectHost(), [given]);
 	const [phase, setPhase] = useState<Phase>({ s: "waiting" });
 	// Kept here so the uploader that replaces the picker starts in the same mode.
@@ -92,82 +114,98 @@ function UploadWidget({ host: given, loadCore = segmentCore, storageProbe = "" }
 		setPhase({ s: "uploading", session: r.session, files });
 	}
 
-	// Before the uploader mounts (it has its own), a file dropped anywhere is
-	// taken instead of the frame navigating to it. A layout effect, so the
-	// handler is current in the same commit that shows the picker: a passive
-	// effect runs later, and a file chosen in between was silently dropped.
-	const onDrop = useRef<(files: File[]) => void>(() => undefined);
-	useLayoutEffect(() => {
-		onDrop.current = (files) => {
-			if (phase.s === "ready") {
-				start(phase.link, files).catch(() => setPhase({ s: "fallback", link: phase.link }));
-			}
-		};
-	});
-	useEffect(() => {
-		if (phase.s !== "ready") {
-			return;
+	// Until the uploader mounts (it has its own).
+	const { dragging, take } = useWindowFileDrop((files) => {
+		if (phase.s === "ready") {
+			start(phase.link, files).catch(() => setPhase({ s: "fallback", link: phase.link }));
 		}
-		const over = (e: globalThis.DragEvent) => e.preventDefault();
-		const drop = (e: globalThis.DragEvent) => {
-			e.preventDefault();
-			onDrop.current(Array.from(e.dataTransfer?.files ?? []));
-		};
-		window.addEventListener("dragover", over);
-		window.addEventListener("drop", drop);
-		return () => {
-			window.removeEventListener("dragover", over);
-			window.removeEventListener("drop", drop);
-		};
-	}, [phase.s]);
+	}, phase.s === "ready");
 
 	switch (phase.s) {
 		case "uploading":
-			return <Uploader session={phase.session} initialFiles={phase.files} initialSingle={single} />;
+			return (
+				<Box>
+					<Uploader
+						session={phase.session}
+						initialFiles={phase.files}
+						initialSingle={single}
+						compact
+					/>
+				</Box>
+			);
 		case "waiting":
 		case "opening":
 			return (
-				<main className="mx-auto max-w-xl p-4">
-					<p role="status">
-						{phase.s === "waiting"
-							? t("Waiting for the assistant...")
-							: t("Opening your upload link...")}
-					</p>
-				</main>
+				<Box>
+					<UploadSkeleton
+						compact
+						label={
+							phase.s === "waiting"
+								? t("Waiting for the assistant...")
+								: t("Opening your upload link...")
+						}
+					/>
+				</Box>
 			);
 		case "unavailable":
 			return (
-				<main className="mx-auto max-w-xl p-4">
-					<h1 className={heading}>{t("Link unavailable")}</h1>
-					<p role="alert">
+				<Box>
+					<UploadHeader compact title={t("Link unavailable")} />
+					<Problem>
 						{t("This link was already used or has expired. Ask the assistant for a new one.")}
-					</p>
-				</main>
+					</Problem>
+				</Box>
 			);
 		case "fallback":
 			return (
-				<main className="mx-auto max-w-xl space-y-4 p-4">
-					<p role="alert">
+				<Box>
+					<UploadHeader compact title={t("Upload files to Engram")} />
+					<Problem>
 						{t("Uploads cannot run inside this chat. Open the upload page instead.")}
-					</p>
-					<p>
-						<OpenLink host={host} url={phase.link.url} />
-					</p>
-				</main>
+					</Problem>
+					<footer className="flex">
+						<OpenLink host={host} url={phase.link.url} main />
+					</footer>
+				</Box>
 			);
-		default:
+		default: {
+			const { folder, maxFiles, maxBytes, expiresAt, url } = phase.link;
 			return (
-				<main className="mx-auto max-w-xl space-y-4 p-4">
+				<Box>
+					<UploadHeader
+						compact
+						title={maxFiles === 1 ? t("Upload a file to") : t("Upload files to")}
+					>
+						{folder === undefined ? null : <Destination folder={folder} compact />}
+						{expiresAt ? (
+							<p className="text-muted-foreground text-sm">
+								{t("This link works until {when}.", { when: linkExpiry(expiresAt) })}
+							</p>
+						) : null}
+					</UploadHeader>
 					<FilePicker
+						zone
+						compact
+						dragging={dragging}
+						limits={
+							maxFiles === undefined ||
+							maxBytes === undefined ||
+							!nearLimit(maxFiles, maxBytes, maxBytes)
+								? null
+								: t("{files} and {bytes} left", {
+										files: tn({ one: "{count} file", other: "{count} files" }, maxFiles),
+										bytes: formatBytes(maxBytes),
+									})
+						}
+						label={t("Choose files")}
 						single={single}
 						onSingle={() => setSingle(true)}
-						onFiles={(files) => onDrop.current(files)}
+						onFiles={take}
+						before={<OpenLink host={host} url={url} />}
 					/>
-					<p>
-						<OpenLink host={host} url={phase.link.url} />
-					</p>
-				</main>
+				</Box>
 			);
+		}
 	}
 }
 

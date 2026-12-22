@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { connectHost, linkFromResult } from "./mcp-app";
+import { connectHost, linkFromResult, reportSize } from "./mcp-app";
 
 const URL_WITH_TOKEN = "https://app.engram.page/upload#eup_abc";
 
@@ -41,6 +41,22 @@ describe("linkFromResult", () => {
 		expect(linkFromResult({ structuredContent: { url: URL_WITH_TOKEN } })).toEqual({
 			token: "eup_abc",
 			url: URL_WITH_TOKEN,
+		});
+	});
+
+	it("carries what the link allows, for display", () => {
+		const structuredContent = {
+			url: URL_WITH_TOKEN,
+			folder: "inbox",
+			max_files: 5,
+			max_bytes: 9,
+			expires_at: "2026-12-18T20:00:00Z",
+		};
+		expect(linkFromResult({ structuredContent })).toMatchObject({
+			folder: "inbox",
+			maxFiles: 5,
+			maxBytes: 9,
+			expiresAt: "2026-12-18T20:00:00Z",
 		});
 	});
 
@@ -109,5 +125,45 @@ describe("connectHost", () => {
 		expect(req?.params).toEqual({ url: URL_WITH_TOKEN });
 		send({ jsonrpc: "2.0", id: req?.id, error: { code: -32_601, message: "no" } });
 		await expect(opening).rejects.toThrow();
+	});
+
+	it("passes on the host's context at the start and on each change", async () => {
+		const { win, posted, send } = fakeHost();
+		const onContext = vi.fn();
+		connectHost(win, onContext);
+		send({ jsonrpc: "2.0", id: posted[0]?.id, result: { hostContext: { theme: "dark" } } });
+		await vi.waitFor(() => expect(onContext).toHaveBeenCalledWith({ theme: "dark" }));
+		send({
+			jsonrpc: "2.0",
+			method: "ui/notifications/host-context-changed",
+			params: { theme: "light" },
+		});
+		expect(onContext).toHaveBeenLastCalledWith({ theme: "light" });
+	});
+});
+
+describe("reportSize", () => {
+	it("reports the content's height, not the taller frame's", () => {
+		let fire: () => void = () => undefined;
+		vi.stubGlobal(
+			"ResizeObserver",
+			class {
+				constructor(cb: () => void) {
+					fire = cb;
+				}
+				observe() {}
+				disconnect() {}
+			},
+		);
+		const { win, posted } = fakeHost();
+		const documentElement = {
+			scrollWidth: 360,
+			scrollHeight: 900,
+			getBoundingClientRect: () => ({ height: 210.4 }),
+		};
+		reportSize(Object.assign(win, { document: { documentElement } }));
+		fire();
+		expect(posted.at(-1)?.params).toEqual({ width: 360, height: 211 });
+		vi.unstubAllGlobals();
 	});
 });
