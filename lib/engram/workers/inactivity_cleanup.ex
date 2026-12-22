@@ -48,6 +48,7 @@ defmodule Engram.Workers.InactivityCleanup do
   import Ecto.Query
   import Engram.Pager, only: [keyset_gt: 4]
 
+  alias Engram.Accounts
   alias Engram.Accounts.Lifecycle
   alias Engram.Accounts.User
   alias Engram.Billing
@@ -203,14 +204,22 @@ defmodule Engram.Workers.InactivityCleanup do
   # The user as they are now, or nil once they came back or were deleted since
   # the page was read. Without it a returning user is warned, and that stamp
   # then counts as the final notice of their NEXT idle period.
-  defp still_idle(user, last_active_at) do
-    Repo.one(
-      from(u in User,
-        join: m in "usage_meters",
-        on: m.user_id == u.id,
-        where: u.id == ^user.id and is_nil(u.deleted_at) and m.last_active_at == ^last_active_at
-      ),
-      skip_tenant_check: true
+  defp still_idle(user, last_active_at, hold \\ & &1),
+    do: user |> idle_row(last_active_at) |> hold.() |> Repo.one(skip_tenant_check: true)
+
+  # `still_idle/2`, holding the activity row: a stamp landing now waits for the
+  # caller's transaction, so nobody comes back between the check and the mark.
+  defp hold_still_idle(user, last_active_at) do
+    still_idle(user, last_active_at, fn row ->
+      lock(row, [_u, m], fragment("FOR NO KEY UPDATE OF ?", m))
+    end)
+  end
+
+  defp idle_row(user, last_active_at) do
+    from(u in User,
+      join: m in "usage_meters",
+      on: m.user_id == u.id,
+      where: u.id == ^user.id and is_nil(u.deleted_at) and m.last_active_at == ^last_active_at
     )
   end
 
@@ -255,11 +264,16 @@ defmodule Engram.Workers.InactivityCleanup do
   # that stopped the run's mail) is `:deferred`: not stamped, not a failure,
   # retried next run like a failed one. `:skipped` is a user who came back, was
   # deleted, or became exempt since the page was read.
+  #
+  # The stamp carries the time from BEFORE the re-check, so a return the write
+  # cannot see yet is still newer than it and voids it as a final notice.
   defp warn(user, last_active_at, days, warned_field, mailer_fun) do
+    noticed_at = DateTime.utc_now()
+
     case send_notice(user, last_active_at, warned_field, mailer_fun) do
       not_sent when not_sent in [:deferred, :skipped] -> not_sent
       {:error, reason} = error when reason != :suppressed -> error
-      _sent -> stamp_warned(user, days, warned_field)
+      _sent -> stamp_warned(user, last_active_at, days, warned_field, noticed_at)
     end
   end
 
@@ -351,16 +365,23 @@ defmodule Engram.Workers.InactivityCleanup do
     end
   end
 
-  defp stamp_warned(user, days, warned_field) do
-    user
-    |> Ecto.Changeset.change(%{warned_field => DateTime.utc_now()})
-    |> Repo.update!(skip_tenant_check: true)
+  # Only while still idle: the send can wait minutes on the pacer and on 429
+  # retries, and a user who came back meanwhile must not carry this stamp into
+  # their next idle period.
+  defp stamp_warned(user, last_active_at, days, warned_field, noticed_at) do
+    changes = [{warned_field, noticed_at}, updated_at: DateTime.utc_now(:second)]
 
-    :telemetry.execute(
-      [:engram, :abuse, :inactivity_warning],
-      %{count: 1, days: days},
-      %{user_id: user.id}
-    )
+    case Repo.update_all(idle_row(user, last_active_at), [set: changes], skip_tenant_check: true) do
+      {1, _} ->
+        :telemetry.execute(
+          [:engram, :abuse, :inactivity_warning],
+          %{count: 1, days: days},
+          %{user_id: user.id}
+        )
+
+      {0, _} ->
+        :skipped
+    end
   end
 
   defp sweep_soft_delete do
@@ -436,17 +457,25 @@ defmodule Engram.Workers.InactivityCleanup do
   defp compare_lt?(a, %DateTime{} = b), do: DateTime.compare(Utc.to_utc(a), b) == :lt
 
   defp soft_delete(user, last_active_at) do
-    with %User{} = current <- still_idle(user, last_active_at),
-         true <- idle_past?(last_active_at, delete_after_days(current)) do
-      soft_delete_now(current)
+    # Checked twice: before any lock, so a user who came back costs one read,
+    # and again under the locks the mark takes, which no return can split.
+    due? = fn read ->
+      case read.(user, last_active_at) do
+        %User{} = current -> idle_past?(last_active_at, delete_after_days(current))
+        nil -> false
+      end
+    end
+
+    with true <- due?.(&still_idle/2),
+         :ok <-
+           Lifecycle.soft_delete(user, :inactivity, fn _ -> due?.(&hold_still_idle/2) end) do
+      announce_soft_delete(user)
     else
-      _ -> :skipped
+      _not_due -> :skipped
     end
   end
 
-  defp soft_delete_now(user) do
-    :ok = Lifecycle.soft_delete(user, :inactivity)
-
+  defp announce_soft_delete(user) do
     :telemetry.execute(
       [:engram, :abuse, :inactivity_soft_delete],
       %{count: 1},
@@ -555,7 +584,15 @@ defmodule Engram.Workers.InactivityCleanup do
 
   # `{:error, _}` is returned to `per_user/3`, which logs and counts it
   # (`:last_admin` as a `:refused` warning, anything else as an `:error`).
+  # An account restored since the page was read is skipped: this delete is final.
   defp hard_delete(user) do
+    case Accounts.get_user_uncached(user.id) do
+      %User{deleted_at: %DateTime{}} = current -> purge(current)
+      _restored_or_gone -> :skipped
+    end
+  end
+
+  defp purge(user) do
     with :ok <- Lifecycle.hard_delete(user, :inactivity) do
       :telemetry.execute(
         [:engram, :abuse, :inactivity_hard_delete],

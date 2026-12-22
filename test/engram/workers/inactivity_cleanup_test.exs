@@ -54,6 +54,17 @@ defmodule Engram.Workers.InactivityCleanupTest do
     insert(:user, inactivity_warning_80_at: DateTime.add(DateTime.utc_now(), -days * 86_400))
   end
 
+  # Makes Postgres refuse to mark `users` deleted, inside this test's sandbox
+  # transaction: the one step of a soft delete whose failure fails the delete.
+  defp refuse_mark(users) do
+    emails = Enum.map_join(users, ", ", &"'#{&1.email}'")
+
+    Repo.query!(
+      "ALTER TABLE users ADD CONSTRAINT refuse_mark " <>
+        "CHECK (deleted_at IS NULL OR email NOT IN (#{emails})) NOT VALID"
+    )
+  end
+
   defp idle_users(n, days \\ 65) do
     for _ <- 1..n do
       user = insert(:user)
@@ -540,14 +551,8 @@ defmodule Engram.Workers.InactivityCleanupTest do
       set_last_active(a.id, 95)
       set_last_active(b.id, 95)
 
-      # Both blow up, so the order the sweep visits them in cannot matter. An
-      # exit: `soft_delete/2` rescues raises from the index drop.
-      Engram.KeywordStoreRecorder.install(
-        on_call: fn
-          :delete_user, _ -> exit(:index_down)
-          _, _ -> :ok
-        end
-      )
+      # Both blow up, so the order the sweep visits them in cannot matter.
+      refuse_mark([a, b])
 
       ref =
         :telemetry_test.attach_event_handlers(self(), [
@@ -563,8 +568,27 @@ defmodule Engram.Workers.InactivityCleanupTest do
           do:
             assert_receive(
               {[:engram, :abuse, :inactivity_sweep_failed], ^ref, _,
-               %{step: :soft_delete, kind: :exit}}
+               %{step: :soft_delete, kind: :error}}
             )
+    end
+
+    # The index drop runs once the mark is committed, so its failure is not the
+    # delete's: counted as failed, it would never spend the run's delete cap.
+    test "an index drop that exits still counts as a delete against the cap" do
+      Engram.ServiceConfig.put_override(:inactivity_delete_cap_per_run, 1)
+      users = for _ <- 1..2, do: final_noticed_user()
+      Enum.each(users, &set_last_active(&1.id, 95))
+
+      Engram.KeywordStoreRecorder.install(
+        on_call: fn
+          :delete_user, _ -> exit(:index_down)
+          _, _ -> :ok
+        end
+      )
+
+      ExUnit.CaptureLog.capture_log(fn -> InactivityCleanup.__sweep_soft__() end)
+
+      assert Enum.count(users, &Repo.reload!(&1).deleted_at) == 1
     end
 
     # A hard delete that RETURNS an error was only logged, so the sweep-failure
@@ -674,22 +698,19 @@ defmodule Engram.Workers.InactivityCleanupTest do
     end
 
     test "soft-delete sweep" do
-      users = for _ <- 1..2, do: final_noticed_user()
-      Enum.each(users, &set_last_active(&1.id, 95))
-
-      {handler, succeeded} = first_call_fails(fn -> exit(:index_down) end, fn _ -> :ok end)
-
-      Engram.KeywordStoreRecorder.install(
-        on_call: fn
-          :delete_user, [user_id, _] -> handler.(user_id)
-          _, _ -> :ok
+      # Oldest first, so the failing user is the one the sweep reaches first.
+      [failing, healthy] =
+        for days <- [96, 95] do
+          user = final_noticed_user()
+          set_last_active(user.id, days)
+          user
         end
-      )
+
+      refuse_mark([failing])
 
       ExUnit.CaptureLog.capture_log(fn -> InactivityCleanup.__sweep_soft__() end)
 
-      assert [user_id] = succeeded.()
-      healthy = Enum.find(users, &(to_string(&1.id) == user_id))
+      assert is_nil(Repo.reload!(failing).deleted_at)
       assert %DateTime{} = Repo.reload!(healthy).deleted_at
     end
 
@@ -856,6 +877,89 @@ defmodule Engram.Workers.InactivityCleanupTest do
 
       assert Repo.reload!(first).deleted_at
       assert is_nil(Repo.reload!(second).deleted_at)
+    end
+
+    # The page re-check alone left a gap: the vector drop and the grant revoke
+    # ran between it and the mark, seconds on a slow vector store.
+    test "a user who returns while their own delete is running is not deleted" do
+      user = final_noticed_user()
+      set_last_active(user.id, 95)
+      Engram.KeywordStoreRecorder.install()
+
+      on_first_query("oauth", fn -> set_last_active(user.id, 0) end)
+      ExUnit.CaptureLog.capture_log(fn -> InactivityCleanup.__sweep_soft__() end)
+
+      assert_received :returned_mid_delete
+      assert is_nil(Repo.reload!(user).deleted_at)
+      assert [] = all_enqueued(worker: Engram.Workers.AccountDeletedEmail)
+      # A live account keeps its search index.
+      refute_received {:keyword_store, :delete_user, _}
+    end
+
+    # The mail waits on the pacer and on 429 retries, up to minutes. A stamp
+    # newer than the return would pass as the final notice of the next idle
+    # period, and the user would be deleted without one.
+    test "a user who returns while their notice is being sent is not stamped" do
+      user = insert(:user)
+      set_last_active(user.id, 85)
+
+      stub(Engram.Email.ProviderMock, :send, fn _to, _s, _h, _o ->
+        set_last_active(user.id, 0)
+        :ok
+      end)
+
+      InactivityCleanup.__sweep_80__()
+
+      assert is_nil(Repo.reload!(user).inactivity_warning_80_at)
+    end
+
+    test "an account restored after the page was read is not purged" do
+      [first, second] =
+        for days <- [33, 32] do
+          at = DateTime.add(DateTime.utc_now(), -days * 86_400)
+          insert(:user, deleted_at: at, external_id: nil)
+        end
+
+      handler = "restore-#{System.unique_integer([:positive])}"
+
+      :telemetry.attach(
+        handler,
+        [:engram, :abuse, :inactivity_hard_delete],
+        fn _, _, _, _ ->
+          second
+          |> Ecto.Changeset.change(deleted_at: nil)
+          |> Repo.update!(skip_tenant_check: true)
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+      ExUnit.CaptureLog.capture_log(fn -> InactivityCleanup.__sweep_hard__() end)
+
+      assert remaining([first]) == 0
+      assert remaining([second]) == 1
+    end
+
+    # Runs `fun` once, in the sweep's own process, right after its first query
+    # whose SQL names `text`.
+    defp on_first_query(text, fun) do
+      handler = "first-query-#{System.unique_integer([:positive])}"
+      test_pid = self()
+
+      :telemetry.attach(
+        handler,
+        [:engram, :repo, :query],
+        fn _event, _measurements, meta, _config ->
+          if meta.query =~ text do
+            :telemetry.detach(handler)
+            fun.()
+            send(test_pid, :returned_mid_delete)
+          end
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
     end
 
     test "idle paid users cost no query each" do

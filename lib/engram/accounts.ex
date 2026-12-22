@@ -1270,9 +1270,14 @@ defmodule Engram.Accounts do
   `{:marked, user}` for the one caller that made the change. A caller holding
   a stale row (a delete racing it already marked or removed the account) gets
   `{:already_deleted, user}` and must not repeat the delete's side effects.
+
+  `due?` has the last word, asked under the row lock with the live user: false
+  rolls the transaction back with `:not_due`, the grant revoke included. Any
+  row it locks comes after `users` in the order above.
   """
-  @spec mark_deleted_in_transaction!(User.t()) :: {:marked | :already_deleted, User.t()}
-  def mark_deleted_in_transaction!(%User{} = user) do
+  @spec mark_deleted_in_transaction!(User.t(), (User.t() -> boolean())) ::
+          {:marked | :already_deleted, User.t()}
+  def mark_deleted_in_transaction!(%User{} = user, due? \\ fn _user -> true end) do
     :ok = Engram.OAuth.revoke_account_grants(user.id)
 
     # Read under the lock the update takes, so a racing delete is seen.
@@ -1280,6 +1285,8 @@ defmodule Engram.Accounts do
 
     case Repo.one(live, skip_tenant_check: true) do
       %User{deleted_at: nil} = current ->
+        unless due?.(current), do: Repo.rollback(:not_due)
+
         case current
              |> Ecto.Changeset.change(deleted_at: DateTime.utc_now())
              |> Repo.update(skip_tenant_check: true) do
