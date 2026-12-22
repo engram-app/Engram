@@ -688,6 +688,7 @@ async function startSession(opening: Opening, body: Item, opts: UploadOpts): Pro
 			opened();
 			if (opts.resume) {
 				opts.resume.again = opening.again;
+				opts.resume.uploadId = opening.uploadId;
 			} else {
 				await abortSession(opening.uploadId);
 			}
@@ -753,6 +754,7 @@ async function transfer(
 	} catch (e) {
 		if (resume && resumable(e)) {
 			resume.again = (next) => transfer(uploadId, sealer, null, digest, next);
+			resume.uploadId = uploadId;
 		} else {
 			if (resume) {
 				resume.again = undefined;
@@ -933,6 +935,9 @@ async function resumed(file: File, opts: UploadOpts): Promise<UploadResult | nul
 	}
 	if (!(await sameFile(file, resume))) {
 		resume.again = undefined;
+		if (resume.uploadId) {
+			await abortSession(resume.uploadId);
+		}
 		return null;
 	}
 	try {
@@ -1028,6 +1033,8 @@ export interface UploadOpts {
 export interface UploadResume {
 	/** Set while there is something to go on with. */
 	again?: (opts: UploadOpts) => Promise<UploadResult | null>;
+	/** The session `again` goes on with. */
+	uploadId?: string;
 	/** The file as it was then. */
 	of?: { size: number; lastModified: number };
 }

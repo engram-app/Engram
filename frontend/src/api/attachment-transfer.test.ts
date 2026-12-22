@@ -620,6 +620,7 @@ describe("an upload resumed after a lost connection", () => {
 		const resume: UploadResume = {};
 		const f = file(2 * PART + 5);
 		await expect(directUpload(f, "big.bin", { ...opts, resume })).rejects.toThrow();
+		const [first] = fake.sessions.keys();
 		back();
 		const slice = f.slice.bind(f);
 		let reads = 0;
@@ -638,6 +639,7 @@ describe("an upload resumed after a lost connection", () => {
 		await directUpload(f, "big.bin", { ...opts, resume });
 		expect(fake.sessions.size).toBe(2);
 		expect(fake.puts).toEqual([1, 1, 2, 3]);
+		expect(del.mock.calls).toEqual([[`/attachment-uploads/${first}`]]);
 	});
 
 	test("storage trouble at the save keeps the session", async () => {
