@@ -10,6 +10,15 @@ defmodule Engram.SearchSnippetTest do
     assert Search.snippet(text, "anything") == text
   end
 
+  test "with chunk_2x on, an ordinary 4 KB chunk is still returned whole" do
+    text = String.duplicate("a", 4_096)
+    assert String.length(Search.snippet(text, "anything")) == 1_500
+
+    Engram.ServiceConfig.put_override(:chunk_2x, true)
+    assert Search.snippet(text, "anything") == text
+    assert String.length(Search.snippet(text <> "a", "anything")) == 1_500
+  end
+
   test "a merged chunk's text is a window around the best match" do
     text =
       merged(fn

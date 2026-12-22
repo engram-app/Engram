@@ -70,9 +70,11 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   alias Engram.Logger.Metadata
   alias Engram.Maintenance.Cursor
   alias Engram.Notes.{ChunkPoint, IndexState, Note, NoteIndexState}
+  alias Engram.Parsers.Markdown
   alias Engram.Rebuild
   alias Engram.Repo
   alias Engram.ServiceConfig
+  alias Engram.UsageMeters
   alias Engram.Vector.Qdrant
 
   alias Engram.Workers.{
@@ -864,17 +866,18 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   end
 
   # Estimated Voyage tokens a full re-embed of each note costs: its rows at
-  # half a 2 KB chunk's bytes / 4 (an upper bound for most text).
-  @tokens_per_chunk 512
-
+  # a full chunk each (`Markdown.max_chunk/0` bytes / 4, an upper bound for
+  # most text; 512 at the v5 sizes).
   defp chunk_tokens(note_ids) do
+    per_chunk = UsageMeters.estimate_tokens(Markdown.max_chunk())
+
     from(c in ChunkPoint,
       where: c.note_id in ^note_ids,
       group_by: c.note_id,
       select: {c.note_id, count()}
     )
     |> Repo.all()
-    |> Map.new(fn {id, rows} -> {id, rows * @tokens_per_chunk} end)
+    |> Map.new(fn {id, rows} -> {id, rows * per_chunk} end)
   end
 
   # Review M4: both daily (10:02) sweeps together enqueue at most this many
@@ -1364,7 +1367,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
     est = n.chunk_count || max(div(n.span + @chars_per_point - 1, @chars_per_point), 1)
     est = if note_cap, do: min(est, note_cap), else: est
     # A promotion re-embeds the note's whole text: its byte span / 4.
-    tok = Engram.UsageMeters.estimate_tokens(n.span)
+    tok = UsageMeters.estimate_tokens(n.span)
 
     cond do
       floored?(n) ->

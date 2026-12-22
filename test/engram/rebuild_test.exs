@@ -86,6 +86,19 @@ defmodule Engram.RebuildTest do
       assert Rebuild.pass_chunker(%{note | chunker_version: nil}, false) == 6
     end
 
+    test "a budget halt leaves a v6 note at 6; only chunk_2x off cuts it back to 5" do
+      note = %{chunker_version: 6, keyword_version: 5}
+      assert Rebuild.debit(1_001) == :halt
+      assert elem(Rebuild.target_versions(), 0) == 5
+
+      assert Rebuild.pass_chunker(note, false) == 6
+      assert {6, _} = Rebuild.pass_stamp(note, true, 6)
+      assert Rebuild.pass_chunker(%{note | chunker_version: 5}, false) == 5
+
+      ServiceConfig.put_override(:chunk_2x, false)
+      assert Rebuild.pass_chunker(note, false) == 5
+    end
+
     test "a pass that cut at the old sizes keeps that stamp when the target moved" do
       note = %{chunker_version: 5, keyword_version: 5}
       assert {5, _} = Rebuild.pass_stamp(note, true, 5)

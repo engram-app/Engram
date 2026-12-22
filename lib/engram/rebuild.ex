@@ -985,16 +985,21 @@ defmodule Engram.Rebuild do
   The chunker version one index pass of `note` cuts at: the target. An edit
   of a note stamped below v5 cuts at v5 at most, because `pass_stamp/3` may
   keep that old stamp and readers cut the note at its stamp; the rebuild pass
-  (`rebuild?`) then takes it to the target.
+  (`rebuild?`) then takes it to the target. A note already past the target
+  keeps its layout while the build still cuts it: a budget halt drops the
+  target to the last completed pass, and an edit cut back to that would pay
+  for the whole note now and again when the pass resumes.
   """
   @spec pass_chunker(map(), boolean()) :: pos_integer()
   def pass_chunker(note, rebuild?) do
     {target, _keyword} = target_versions()
     old = Map.get(note, :chunker_version)
 
-    if not rebuild? and is_integer(old) and old < @fresh_below,
-      do: min(target, @fresh_below),
-      else: target
+    cond do
+      is_nil(old) -> target
+      old < @fresh_below and not rebuild? -> min(target, @fresh_below)
+      true -> max(target, min(old, build_chunker()))
+    end
   end
 
   @doc false

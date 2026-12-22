@@ -14,6 +14,7 @@ defmodule Engram.Search do
   alias Engram.KeywordStore
   alias Engram.Logger.Metadata
   alias Engram.Notes.Helpers
+  alias Engram.Parsers.Markdown
   alias Engram.Search.FieldFilters
   alias Engram.Search.Fusion
   alias Engram.Search.Gate
@@ -547,22 +548,25 @@ defmodule Engram.Search do
 
   defp window_text(result, _query), do: result
 
-  # The chunker caps a chunk's text at 2,048 bytes, so a longer hit text is a
-  # merged chunk (several chunks in one point under the per-note cap, up to
-  # ~30 KB). Reranking saw all of it; what leaves Search is a window.
-  @chunk_text_max 2_048
+  # The chunker caps a chunk's text at `Markdown.max_chunk/0` bytes, so a
+  # longer hit text is a merged chunk (several chunks in one point under the
+  # per-note cap, up to ~30 KB). Reranking saw all of it; what leaves Search
+  # is a window.
   @snippet_chars 1_500
   # Context kept ahead of the first match.
   @snippet_lead 200
 
   @doc """
   A hit's display text. An ordinary chunk's comes back whole. A merged
-  chunk's (over 2,048 bytes) is a window of at most 1,500 characters: from
+  chunk's (over `Markdown.max_chunk/0`) is a window of at most 1,500 characters: from
   just before the run of query-word matches (case-insensitive) that holds
   the most distinct query words, or with no match, or a non-text query (a
   similar-notes search), its first 1,500 characters.
   """
-  def snippet(text, query) when byte_size(text) > @chunk_text_max do
+  def snippet(text, query),
+    do: if(byte_size(text) > Markdown.max_chunk(), do: window(text, query), else: text)
+
+  defp window(text, query) do
     case best_match(text, query) do
       nil ->
         String.slice(text, 0, @snippet_chars)
@@ -573,8 +577,6 @@ defmodule Engram.Search do
         String.slice(text, start, @snippet_chars)
     end
   end
-
-  def snippet(text, _query), do: text
 
   # Byte offset of the first match in the window (`@snippet_chars -
   # @snippet_lead` bytes) holding the most distinct query words; nil when

@@ -390,6 +390,10 @@ runs with `INDEX_REBUILD=on`: a bump would start a paid pass on deploy.
   reader of stored points** (search text, keyword feed, resparse, key
   rotation) cuts at the note's own `chunker_version`. Give a new caller of
   `Markdown.parse/3` the right one: the wrong sizes match no stored row.
+- **A budget halt** drops the target to 5, but a note already at 6 stays at
+  6 when edited, so the resumed pass does not pay for it twice.
+- **An edit during the pass** of a note still at 5 re-cuts all of it at 6, so
+  the owner's embed bucket is charged for the whole note, not the edit.
 - **Rollback:** `chunk_2x` off. v6 notes stay valid (`<`, not `!=`) and keep
   their text; an edit re-cuts that one note at v5.
 - `rebuild_tokens_per_minute` (default 150,000) is the pass's Voyage pace. The

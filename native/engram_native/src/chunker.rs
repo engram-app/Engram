@@ -3230,6 +3230,30 @@ mod tests {
         assert_eq!(kept, words);
     }
 
+    /// Voyage refuses an input over 32,000 tokens and a token is never under
+    /// a byte, so a byte bound holds for any script. The prefix rides on top.
+    #[test]
+    fn doubled_sizes_stay_bounded_for_cjk_tables_and_code() {
+        let rows: String = (0..400)
+            .map(|i| format!("| row {i} | some plain words | more |\n"))
+            .collect();
+        let lines: String = (0..400)
+            .map(|i| format!("    let value_{i} = compute(value, {i});\n"))
+            .collect();
+        for body in [
+            "漢字かな交じりの長い文章です。".repeat(800),
+            format!("| a | b | c |\n|---|---|---|\n{rows}"),
+            format!("```rust\nfn f() {{\n{lines}}}\n```\n"),
+        ] {
+            let cs = chunk_at(&format!("## H\n\n{body}"), V6);
+            assert!(cs.iter().any(|c| c.0.len() > V5.max), "no larger chunk");
+            for c in &cs {
+                assert!(c.0.len() <= V6.max, "{} bytes", c.0.len());
+                assert!(c.2.len() <= V6.max + MAX_PREFIX + 2, "{}", c.2.len());
+            }
+        }
+    }
+
     /// A section over the v5 minimum stands alone at v5 and may join its
     /// neighbour at v6; one large section is the same chunk at both, so its
     /// vector is reused.

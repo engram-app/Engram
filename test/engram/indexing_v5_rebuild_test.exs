@@ -516,6 +516,28 @@ defmodule Engram.IndexingV5RebuildTest do
       assert embedded() == []
     end
 
+    test "a budget halt: re-indexing a finished note sends nothing", ctx do
+      assert {:ok, _, _, true} = rebuild(ctx.note, ctx.vault, ctx.user)
+      note = stamp!(ctx.note, 6)
+      _ = embedded()
+      clear_vector_cache()
+      assert Engram.Rebuild.debit(2_000_000) == :halt
+      assert Engram.Rebuild.mode() == :off
+
+      assert {:ok, _, _, true} = Indexing.index_note_with_usage(note, ctx.vault, ctx.user)
+      assert embedded() == []
+      assert length(rows(note)) == length(cut(6))
+    end
+
+    test "chunk_2x off mid-pass: both halves of the vault keep their hit text", ctx do
+      assert {:ok, _, _, true} = rebuild(ctx.note, ctx.vault, ctx.user)
+      done = stamp!(ctx.note, 6)
+      ServiceConfig.put_override(:chunk_2x, false)
+
+      assert Engram.Rebuild.mode() == :off
+      assert Enum.sort(hit_texts(ctx, done)) == Enum.sort(Enum.map(cut(6), & &1.text))
+    end
+
     test "the dry run plans at the build's sizes before the pass is on", ctx do
       ServiceConfig.put_override(:index_rebuild, "dry_run")
       {:ok, est} = tenant(ctx.user, fn -> Indexing.rebuild_estimate(ctx.note, ctx.user) end)
