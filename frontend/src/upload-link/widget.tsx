@@ -175,8 +175,8 @@ function UploadWidget({ host: given, loadCore = segmentCore, storageProbe = "" }
 					<p role="status" className="text-muted-foreground">
 						{phase.s === "waiting"
 							? phase.long
-								? t("Still waiting for the assistant. If nothing happens, ask again.")
-								: t("Waiting for the assistant...")
+								? t("Still waiting for your upload link. If none comes, ask the assistant again.")
+								: t("Waiting for your upload link...")
 							: t("Opening your upload link...")}
 					</p>
 				</ChatBox>

@@ -1393,7 +1393,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Dieser Link ist gültig bis {when} oder {minutes} Minuten ohne Aktivität.",
 	"Vault owner: {owner}": "Vault-Besitzer: {owner}",
-	"Try all again": "Versuche es noch einmal",
+	"Try all files again": "Alle Dateien erneut versuchen",
 	"{count} files not added: already in the list with the same names and sizes.": {
 		one: "{count} Datei nicht hinzugefügt: bereits mit demselben Namen und der gleichen Größe in der Liste.",
 		other: "{count} Dateien nicht hinzugefügt: bereits mit gleichen Namen und Größen in der Liste.",
@@ -1409,9 +1409,9 @@ export default {
 	},
 	"Open upload page": "Upload-Seite öffnen",
 	"Upload files to Engram": "Dateien zu Engram hochladen",
-	"Still waiting for the assistant. If nothing happens, ask again.":
-		"Warte noch auf den Assistenten. Wenn nichts passiert, frage erneut.",
-	"Waiting for the assistant...": "Warte auf den Assistenten...",
+	"Still waiting for your upload link. If none comes, ask the assistant again.":
+		"Warte noch auf deinen Upload-Link. Wenn keiner kommt, frage den Assistenten erneut.",
+	"Waiting for your upload link...": "Warte auf deinen Upload-Link...",
 	"No upload box was made. Ask again.":
 		"Es wurde kein Upload-Feld erstellt. Bitte versuche es erneut.",
 	"This upload link has expired. Ask for a new one.":
@@ -1485,8 +1485,8 @@ export default {
 	"This file is over your plan's size limit.":
 		"Diese Datei überschreitet das Größenlimit deines Abos.",
 	"Your storage is full.": "Dein Speicher ist voll.",
-	"This link's limit is reached. Ask the assistant for a new one.":
-		"Die Anzahl der möglichen Links wurde erreicht. Bitte frage den Assistenten nach einem neuen.",
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"Dieser Link kann keine weiteren Dateien verarbeiten. Frage den Assistenten nach einem neuen Link.",
 	"This file can't be uploaded.": "Diese Datei kann nicht hochgeladen werden.",
 	"Executable files don't sync.": "Ausführbare Dateien werden nicht synchronisiert.",
 	"Upload failed. Try again.": "Upload fehlgeschlagen. Versuche es erneut.",

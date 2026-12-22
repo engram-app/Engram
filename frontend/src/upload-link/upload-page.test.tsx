@@ -565,15 +565,15 @@ describe("Uploader when things go wrong", () => {
 		upload.mockRejectedValueOnce(new Error("x")).mockRejectedValueOnce(new Error("x"));
 		render(<Uploader session={roomy} />);
 		choose(picked("a.txt"), picked("b.txt"), picked("c.txt"));
-		const all = await screen.findByRole("button", { name: "Try all again" });
+		const all = await screen.findByRole("button", { name: "Try all files again" });
 		expect(
 			Array.from(document.querySelectorAll("footer :is(a, button)"), (b) => b.textContent),
-		).toEqual(["Add more files", "Try all again"]);
+		).toEqual(["Add more files", "Try all files again"]);
 		all.focus();
 		fireEvent.click(all);
 		await screen.findByRole("heading", { name: "3 files saved" });
 		expect(upload).toHaveBeenCalledTimes(5);
-		expect(screen.queryByRole("button", { name: "Try all again" })).toBe(null);
+		expect(screen.queryByRole("button", { name: "Try all files again" })).toBe(null);
 		expect(screen.getByRole("link", { name: "Open Engram" })).toBeTruthy();
 	});
 

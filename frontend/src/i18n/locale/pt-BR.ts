@@ -1407,7 +1407,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Este link funciona até {when}, ou {minutes} minutos sem atividade.",
 	"Vault owner: {owner}": "Proprietário do Cofre: {owner}",
-	"Try all again": "Tente tudo novamente",
+	"Try all files again": "Tentar todos os arquivos novamente",
 	"{count} files not added: already in the list with the same names and sizes.": {
 		one: "{count} arquivo não adicionado: já está na lista com o mesmo nome e tamanho.",
 		many: "{count} arquivos não adicionados: já estão na lista com os mesmos nomes e tamanhos.",
@@ -1430,9 +1430,9 @@ export default {
 	},
 	"Open upload page": "Abrir página de upload",
 	"Upload files to Engram": "Faça upload de arquivos para o Engram",
-	"Still waiting for the assistant. If nothing happens, ask again.":
-		"Ainda aguardando o assistente. Se nada acontecer, tente novamente.",
-	"Waiting for the assistant...": "Aguardando o assistente...",
+	"Still waiting for your upload link. If none comes, ask the assistant again.":
+		"Ainda aguardando o link de upload. Se não receber, pergunte ao assistente novamente.",
+	"Waiting for your upload link...": "Aguardando o link de upload...",
 	"No upload box was made. Ask again.": "A caixa de upload não foi criada. Tente novamente.",
 	"This upload link has expired. Ask for a new one.":
 		"Este link de upload expirou. Solicite um novo.",
@@ -1508,8 +1508,8 @@ export default {
 	"This file is over your plan's size limit.":
 		"Este arquivo excede o limite de tamanho do seu plano.",
 	"Your storage is full.": "Seu armazenamento está cheio.",
-	"This link's limit is reached. Ask the assistant for a new one.":
-		"O limite deste link foi atingido. Peça ao assistente um novo.",
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"Este link não pode receber mais arquivos. Peça ao assistente um novo link.",
 	"This file can't be uploaded.": "Este arquivo não pode ser carregado.",
 	"Executable files don't sync.": "Arquivos executáveis não são sincronizados.",
 	"Upload failed. Try again.": "Envio falhou. Tente novamente.",

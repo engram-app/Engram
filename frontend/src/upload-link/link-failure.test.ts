@@ -45,8 +45,8 @@ describe("isLost", () => {
 
 describe("linkFailure", () => {
 	it.each([
-		["link files", limit("link_files"), /^This link's limit is reached/u, false],
-		["link bytes", limit("link_bytes"), /^This link's limit is reached/u, false],
+		["link files", limit("link_files"), /^This link can't take any more files/u, false],
+		["link bytes", limit("link_bytes"), /^This link can't take any more files/u, false],
 		["a plan limit", limit("file_too_large"), /plan's size/u, false],
 		["an unknown limit", limit("new_thing"), /can't be uploaded/u, false],
 		["suspended (403)", wrapped(new ApiError(403, "account_suspended")), /suspended/u, true],

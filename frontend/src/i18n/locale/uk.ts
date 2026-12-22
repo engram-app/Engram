@@ -1464,7 +1464,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Цей посилання працює до {when} або {minutes} хвилин без активності.",
 	"Vault owner: {owner}": "Власник сховища: {owner}",
-	"Try all again": "Спробуйте ще раз",
+	"Try all files again": "Спробувати всі файли ще раз",
 	"{count} files not added: already in the list with the same names and sizes.": {
 		one: "{count} файл не додано: вже є у списку з такими ж назвами та розмірами.",
 		few: "{count} файли не додано: вони вже є у списку з такими ж назвами та розмірами.",
@@ -1491,9 +1491,9 @@ export default {
 	},
 	"Open upload page": "Відкрити сторінку завантаження",
 	"Upload files to Engram": "Завантажте файли в Engram",
-	"Still waiting for the assistant. If nothing happens, ask again.":
-		"Все ще чекаємо на асистента. Якщо нічого не відбувається, спробуйте ще раз.",
-	"Waiting for the assistant...": "Очікування асистента...",
+	"Still waiting for your upload link. If none comes, ask the assistant again.":
+		"Все ще чекаємо на посилання для завантаження. Якщо воно не з'явиться, зверніться до асистента ще раз.",
+	"Waiting for your upload link...": "Чекаємо на посилання для завантаження...",
 	"No upload box was made. Ask again.":
 		"Не вдалося створити поле для завантаження. Спробуйте ще раз.",
 	"This upload link has expired. Ask for a new one.":
@@ -1572,8 +1572,8 @@ export default {
 	"Free tier: text files only": "Безкоштовний тариф: лише текстові файли",
 	"This file is over your plan's size limit.": "Цей файл перевищує ліміт розміру вашого плану.",
 	"Your storage is full.": "Ваше сховище заповнене.",
-	"This link's limit is reached. Ask the assistant for a new one.":
-		"Ліміт для цього посилання досягнуто. Попросіть у асистента нове.",
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"Це посилання не може приймати більше файлів. Запитайте у помічника нове посилання.",
 	"This file can't be uploaded.": "Цей файл неможливо завантажити.",
 	"Executable files don't sync.": "Виконані файли не синхронізуються.",
 	"Upload failed. Try again.": "Помилка завантаження. Спробуйте ще раз.",

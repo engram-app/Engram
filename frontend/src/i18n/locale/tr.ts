@@ -1364,7 +1364,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Bu bağlantı, {when} tarihine kadar veya {minutes} dakika işlem yapılmaması durumunda geçerlidir.",
 	"Vault owner: {owner}": "Kasa sahibi: {owner}",
-	"Try all again": "Her şeyi tekrar deneyin",
+	"Try all files again": "Tüm dosyaları tekrar dene",
 	"{count} files not added: already in the list with the same names and sizes.": {
 		one: "{count} dosya eklenemedi: Aynı isim ve boyutta zaten listede.",
 		other: "{count} dosya eklenemedi: Aynı isim ve boyutlara sahip dosyalar zaten listede.",
@@ -1380,9 +1380,9 @@ export default {
 	},
 	"Open upload page": "Yükleme sayfasını aç",
 	"Upload files to Engram": "Dosyaları Engram üzerine yükleyin",
-	"Still waiting for the assistant. If nothing happens, ask again.":
-		"Asistan hala yükleniyor. Bir şey olmazsa, tekrar deneyin.",
-	"Waiting for the assistant...": "Asistanın yüklenmesini bekliyor.",
+	"Still waiting for your upload link. If none comes, ask the assistant again.":
+		"Yükleme bağlantınız hala bekleniyor. Gelmezse, asistanı tekrar sorun.",
+	"Waiting for your upload link...": "Yükleme bağlantısı bekleniyor...",
 	"No upload box was made. Ask again.": "Yükleme alanı oluşturulmadı. Lütfen tekrar deneyin.",
 	"This upload link has expired. Ask for a new one.":
 		"Bu yükleme bağlantası süresi dolmuştur. Yeni bir tane isteyin.",
@@ -1450,8 +1450,8 @@ export default {
 	"Free tier: text files only": "Ücretsiz sürüm: sadece metin dosyaları",
 	"This file is over your plan's size limit.": "Bu dosya, aboneliğinizin boyut sınırını aşıyor.",
 	"Your storage is full.": "Depolama alanınız dolu.",
-	"This link's limit is reached. Ask the assistant for a new one.":
-		"Bu bağlantının kullanım limiti dolmuştur. Asistandan yeni bir tane isteyin.",
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"Bu bağlantı artık dosya kabul etmiyor. Yeni bir bağlantı için asistanı sorun.",
 	"This file can't be uploaded.": "Bu dosya yüklenemiyor.",
 	"Executable files don't sync.": "Çalıştırılabilir dosyalar senkronize edilmiyor.",
 	"Upload failed. Try again.": "Yükleme başarısız oldu. Lütfen tekrar deneyin.",

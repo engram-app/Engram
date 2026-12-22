@@ -1355,7 +1355,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Tautan ini berfungsi hingga {when}, atau {minutes} menit tanpa aktivitas.",
 	"Vault owner: {owner}": "Pemilik Vault: {owner}",
-	"Try all again": "Coba lagi semuanya",
+	"Try all files again": "Coba semua berkas lagi",
 	"{count} files not added: already in the list with the same names and sizes.": {
 		other:
 			"{count} berkas tidak ditambahkan: sudah ada dalam daftar dengan nama dan ukuran yang sama.",
@@ -1365,9 +1365,9 @@ export default {
 	"{count} files saved to {place}": { other: "{count} berkas disimpan ke {place}" },
 	"Open upload page": "Buka halaman unggah",
 	"Upload files to Engram": "Unggah berkas ke Engram",
-	"Still waiting for the assistant. If nothing happens, ask again.":
-		"Masih menunggu asisten. Jika tidak terjadi apa-apa, coba lagi.",
-	"Waiting for the assistant...": "Menunggu asisten...",
+	"Still waiting for your upload link. If none comes, ask the assistant again.":
+		"Masih menunggu tautan unggah Anda. Jika tidak ada, tanyakan lagi ke asisten.",
+	"Waiting for your upload link...": "Menunggu tautan unggah Anda...",
 	"No upload box was made. Ask again.": "Kotak unggah tidak dibuat. Coba lagi.",
 	"This upload link has expired. Ask for a new one.":
 		"Tautan unggah ini telah kedaluwarsa. Minta yang baru.",
@@ -1431,8 +1431,8 @@ export default {
 	"Free tier: text files only": "Paket gratis: hanya berkas teks",
 	"This file is over your plan's size limit.": "Berkas ini melebihi batas ukuran paket Anda.",
 	"Your storage is full.": "Ruang penyimpanan Anda penuh.",
-	"This link's limit is reached. Ask the assistant for a new one.":
-		"Batas tautan ini telah tercapai. Minta asisten untuk tautan baru.",
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"Tautan ini tidak dapat menerima file lagi. Minta tautan baru dari asisten.",
 	"This file can't be uploaded.": "File ini tidak dapat diunggah.",
 	"Executable files don't sync.": "File yang dapat dieksekusi tidak disinkronkan.",
 	"Upload failed. Try again.": "Unggah gagal. Coba lagi.",

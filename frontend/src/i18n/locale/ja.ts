@@ -1357,7 +1357,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"このリンクは{when}まで有効です。または、{minutes}分間操作がない場合。",
 	"Vault owner: {owner}": "保管庫の所有者: {owner}",
-	"Try all again": "もう一度すべてを試してください",
+	"Try all files again": "すべてのファイルを再試行",
 	"{count} files not added: already in the list with the same names and sizes.": {
 		other:
 			"{count} 個のファイルは追加されませんでした。同じ名前とサイズのファイルがすでにリストに存在します。",
@@ -1367,9 +1367,9 @@ export default {
 	"{count} files saved to {place}": { other: "{count} 個のファイルが {place} に保存されました" },
 	"Open upload page": "アップロード画面を開く",
 	"Upload files to Engram": "ファイルを Engram にアップロードします",
-	"Still waiting for the assistant. If nothing happens, ask again.":
-		"アシスタントの応答を待っています。もし何も起こらなければ、再度お試しください。",
-	"Waiting for the assistant...": "アシスタントの待機中...",
+	"Still waiting for your upload link. If none comes, ask the assistant again.":
+		"アップロードリンクを待機中です。もし届かない場合は、アシスタントに再度問い合わせてください。",
+	"Waiting for your upload link...": "アップロードリンクを待機中...",
 	"No upload box was made. Ask again.":
 		"アップロードボックスが作成されませんでした。再度お試しください。",
 	"This upload link has expired. Ask for a new one.":
@@ -1437,8 +1437,8 @@ export default {
 	"Free tier: text files only": "無料版：テキストファイルのみ",
 	"This file is over your plan's size limit.": "このファイルは、プランのサイズ制限を超えています。",
 	"Your storage is full.": "ストレージ容量がいっぱいです。",
-	"This link's limit is reached. Ask the assistant for a new one.":
-		"このリンクの使用回数制限に達しました。アシスタントに新しいものを要求してください。",
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"このリンクはこれ以上ファイルを扱えません。アシスタントに新しいリンクを要求してください。",
 	"This file can't be uploaded.": "このファイルはアップロードできません。",
 	"Executable files don't sync.": "実行ファイルは同期されません。",
 	"Upload failed. Try again.": "アップロードに失敗しました。再試行してください。",

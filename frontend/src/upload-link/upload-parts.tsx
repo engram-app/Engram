@@ -92,7 +92,7 @@ function FilePicker({ zone, dragging, limits, label, after, children, ...input }
 			) : null}
 			<FileInput {...input} id={id} ref={ref} />
 			{label || after ? (
-				<footer className="flex gap-3">
+				<footer className="flex flex-wrap gap-3">
 					{label ? (
 						<HeldButton
 							variant={after ? "outline" : "default"}

@@ -1415,7 +1415,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Ce lien fonctionne jusqu'à {when}, ou pendant {minutes} minutes sans activité.",
 	"Vault owner: {owner}": "Propriétaire du coffre : {owner}",
-	"Try all again": "Réessayer tout",
+	"Try all files again": "Réessayer tous les fichiers",
 	"{count} files not added: already in the list with the same names and sizes.": {
 		one: "{count} fichier non ajouté : déjà présent dans la liste avec les mêmes noms et tailles.",
 		many: "{count} fichiers non ajoutés : déjà présents dans la liste avec les mêmes noms et tailles.",
@@ -1439,9 +1439,9 @@ export default {
 	},
 	"Open upload page": "Ouvrir la page de téléchargement",
 	"Upload files to Engram": "Télécharge des fichiers vers Engram",
-	"Still waiting for the assistant. If nothing happens, ask again.":
-		"Toujours en attente de l'assistant. Si rien ne se passe, redemandez.",
-	"Waiting for the assistant...": "En attente de l'assistant...",
+	"Still waiting for your upload link. If none comes, ask the assistant again.":
+		"J'attends toujours ton lien de téléchargement. Si tu ne le reçois pas, demande à l'assistant à nouveau.",
+	"Waiting for your upload link...": "J'attends ton lien de téléchargement...",
 	"No upload box was made. Ask again.": "Aucune boîte de téléchargement n'a été créée. Redemande.",
 	"This upload link has expired. Ask for a new one.":
 		"Ce lien de téléchargement a expiré. Demande un nouveau lien.",
@@ -1517,8 +1517,8 @@ export default {
 	"This file is over your plan's size limit.":
 		"Ce fichier dépasse la limite de taille de ton abonnement.",
 	"Your storage is full.": "Ton espace de stockage est plein.",
-	"This link's limit is reached. Ask the assistant for a new one.":
-		"La limite de ce lien est atteinte. Demande à l'assistant un nouveau lien.",
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"Ce lien ne peut plus recevoir de fichiers. Demande un nouveau lien à l'assistant.",
 	"This file can't be uploaded.": "Ce fichier ne peut pas être téléchargé.",
 	"Executable files don't sync.": "Les fichiers exécutables ne sont pas synchronisés.",
 	"Upload failed. Try again.": "Échec du chargement. Réessaie.",

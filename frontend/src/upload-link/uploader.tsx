@@ -541,7 +541,7 @@ function Uploader({
 							onClick={() => start(failed)}
 							className="flex-1"
 						>
-							{t("Try all again")}
+							{t("Try all files again")}
 						</Button>
 					) : settled ? (
 						<Button asChild size={touch ? "lg" : "default"} className="flex-1">

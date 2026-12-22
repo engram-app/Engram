@@ -1417,7 +1417,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Este enlace funciona hasta {when}, o {minutes} minutos sin actividad.",
 	"Vault owner: {owner}": "Propietario de la bóveda: {owner}",
-	"Try all again": "Inténtalo de nuevo",
+	"Try all files again": "Volver a intentar todos los archivos",
 	"{count} files not added: already in the list with the same names and sizes.": {
 		one: "{count} archivo no añadido: ya está en la lista con el mismo nombre y tamaño.",
 		many: "{count} archivos no añadidos: ya están en la lista con los mismos nombres y tamaños.",
@@ -1440,9 +1440,9 @@ export default {
 	},
 	"Open upload page": "Abrir página de subida",
 	"Upload files to Engram": "Sube archivos a Engram",
-	"Still waiting for the assistant. If nothing happens, ask again.":
-		"Todavía esperando al asistente. Si no ocurre nada, vuelve a intentarlo.",
-	"Waiting for the assistant...": "Esperando al asistente...",
+	"Still waiting for your upload link. If none comes, ask the assistant again.":
+		"Todavía estoy esperando tu enlace de subida. Si no lo recibes, vuelve a preguntar al asistente.",
+	"Waiting for your upload link...": "Esperando tu enlace de subida...",
 	"No upload box was made. Ask again.": "No se creó ninguna caja de subida. Inténtalo de nuevo.",
 	"This upload link has expired. Ask for a new one.":
 		"Este enlace de subida ha expirado. Solicita uno nuevo.",
@@ -1518,8 +1518,8 @@ export default {
 	"This file is over your plan's size limit.":
 		"Este archivo supera el límite de tamaño de tu plan.",
 	"Your storage is full.": "Tu almacenamiento está lleno.",
-	"This link's limit is reached. Ask the assistant for a new one.":
-		"Se ha alcanzado el límite de este enlace. Pídele al asistente uno nuevo.",
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"Este enlace no puede recibir más archivos. Pide al asistente un enlace nuevo.",
 	"This file can't be uploaded.": "Este archivo no se puede subir.",
 	"Executable files don't sync.": "Los archivos ejecutables no se sincronizan.",
 	"Upload failed. Try again.": "Error al subir. Inténtalo de nuevo.",

@@ -1448,7 +1448,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Tento odkaz platí do {when} nebo {minutes} minut bez aktivity.",
 	"Vault owner: {owner}": "Vlastník trezoru: {owner}",
-	"Try all again": "Zkusit vše znovu",
+	"Try all files again": "Zkusit znovu všechny soubory",
 	"{count} files not added: already in the list with the same names and sizes.": {
 		one: "{count} soubor nebyl přidán: již je v seznamu se stejným názvem a velikostí.",
 		few: "{count} soubory nebyly přidány: již jsou v seznamu se stejnými názvy a velikostmi.",
@@ -1475,9 +1475,9 @@ export default {
 	},
 	"Open upload page": "Otevřít stránku pro nahrávání",
 	"Upload files to Engram": "Nahrajte soubory do Engram",
-	"Still waiting for the assistant. If nothing happens, ask again.":
-		"Stále čekám na asistenta. Pokud se nic nestane, zeptejte se znovu.",
-	"Waiting for the assistant...": "Čekání na asistenta...",
+	"Still waiting for your upload link. If none comes, ask the assistant again.":
+		"Stále čekám na odkaz pro nahrání. Pokud se neobjeví, zeptejte se asistenta znovu.",
+	"Waiting for your upload link...": "Čekám na odkaz pro nahrání...",
 	"No upload box was made. Ask again.":
 		"Nebyla vytvořena žádná možnost nahrávání. Zkuste to znovu.",
 	"This upload link has expired. Ask for a new one.":
@@ -1555,8 +1555,8 @@ export default {
 	"This file is over your plan's size limit.":
 		"Tento soubor překračuje limit velikosti vašeho plánu.",
 	"Your storage is full.": "Vaše úložiště je plné.",
-	"This link's limit is reached. Ask the assistant for a new one.":
-		"Limit tohoto odkazu byl dosažen. Požádejte asistenta o nový.",
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"Tento odkaz nemůže přijmout žádné další soubory. Požádejte asistenta o nový odkaz.",
 	"This file can't be uploaded.": "Tento soubor nelze nahrát.",
 	"Executable files don't sync.": "Spustitelné soubory se nesynchronizují.",
 	"Upload failed. Try again.": "Nahrání selhalo. Zkuste to znovu.",

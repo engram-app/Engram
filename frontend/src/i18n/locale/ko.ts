@@ -1336,7 +1336,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"이 링크는 {when}까지 유효하거나, 활동이 없을 경우 {minutes}분 후에 만료됩니다.",
 	"Vault owner: {owner}": "보관함 소유자: {owner}",
-	"Try all again": "다시 시도해 보세요",
+	"Try all files again": "모든 파일 다시 시도",
 	"{count} files not added: already in the list with the same names and sizes.": {
 		other:
 			"{count} 파일이 추가되지 않았습니다: 동일한 이름과 크기를 가진 파일이 이미 목록에 있습니다.",
@@ -1346,9 +1346,9 @@ export default {
 	"{count} files saved to {place}": { other: "{count}개의 파일이 {place}에 저장되었습니다" },
 	"Open upload page": "업로드 페이지 열기",
 	"Upload files to Engram": "파일을 Engram에 업로드합니다",
-	"Still waiting for the assistant. If nothing happens, ask again.":
-		"여전히 비서가 연결 중입니다. 아무 일도 일어나지 않으면 다시 시도해 주세요.",
-	"Waiting for the assistant...": "비서 연결 중...",
+	"Still waiting for your upload link. If none comes, ask the assistant again.":
+		"업로드 링크를 기다리는 중입니다. 링크가 없으면 어시스턴트에게 다시 문의하세요.",
+	"Waiting for your upload link...": "업로드 링크를 기다리는 중입니다...",
 	"No upload box was made. Ask again.": "업로드 박스가 생성되지 않았습니다. 다시 시도해 주세요.",
 	"This upload link has expired. Ask for a new one.":
 		"이 업로드 링크가 만료되었습니다. 새 링크를 요청하세요.",
@@ -1413,8 +1413,8 @@ export default {
 	"Free tier: text files only": "무료 버전: 텍스트 파일만 가능합니다",
 	"This file is over your plan's size limit.": "이 파일은 구독 제한 용량을 초과했습니다.",
 	"Your storage is full.": "저장 공간이 가득 찼습니다.",
-	"This link's limit is reached. Ask the assistant for a new one.":
-		"이 링크의 사용 제한에 도달했습니다. 어시스턴트에게 새 링크를 요청하세요.",
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"이 링크는 더 이상 파일을 받을 수 없습니다. 새로운 링크를 요청하세요.",
 	"This file can't be uploaded.": "이 파일을 업로드할 수 없습니다.",
 	"Executable files don't sync.": "실행 파일은 동기화되지 않습니다.",
 	"Upload failed. Try again.": "업로드 실패. 다시 시도하세요.",

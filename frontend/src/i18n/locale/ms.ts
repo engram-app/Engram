@@ -1361,7 +1361,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Pautan ini berfungsi sehingga {when}, atau {minutes} minit tanpa aktiviti.",
 	"Vault owner: {owner}": "Pemilik peti nota: {owner}",
-	"Try all again": "Cuba sekali lagi",
+	"Try all files again": "Cuba semua fail semula",
 	"{count} files not added: already in the list with the same names and sizes.": {
 		other:
 			"{count} fail tidak ditambahkan: sudah ada dalam senarai dengan nama dan saiz yang sama.",
@@ -1371,9 +1371,9 @@ export default {
 	"{count} files saved to {place}": { other: "{count} fail disimpan ke dalam {place}" },
 	"Open upload page": "Buka halaman muat naik",
 	"Upload files to Engram": "Muat naik fail ke Engram",
-	"Still waiting for the assistant. If nothing happens, ask again.":
-		"Masih menunggu pembantu. Jika tiada apa yang berlaku, cuba lagi.",
-	"Waiting for the assistant...": "Menunggu pembantu...",
+	"Still waiting for your upload link. If none comes, ask the assistant again.":
+		"Masih menunggu pautan muat naik anda. Jika tiada, tanya pembantu sekali lagi.",
+	"Waiting for your upload link...": "Menunggu pautan muat naik anda...",
 	"No upload box was made. Ask again.": "Kotak muat naik tidak dibuat. Tanya sekali lagi.",
 	"This upload link has expired. Ask for a new one.":
 		"Pautan muat naik ini telah tamat tempoh. Minta yang baharu.",
@@ -1437,8 +1437,8 @@ export default {
 	"Free tier: text files only": "Pakej percuma: hanya fail teks",
 	"This file is over your plan's size limit.": "Fail ini melebihi had saiz langganan anda.",
 	"Your storage is full.": "Ruang penyimpanan anda sudah penuh.",
-	"This link's limit is reached. Ask the assistant for a new one.":
-		"Had pautan ini telah dicapai. Minta pembantu untuk mendapatkan yang baharu.",
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"Pautan ini tidak boleh menerima fail lagi. Tanya pembantu untuk pautan baru.",
 	"This file can't be uploaded.": "Fail ini tidak boleh dimuat naik.",
 	"Executable files don't sync.": "Fail boleh laksana tidak akan disegerakkan.",
 	"Upload failed. Try again.": "Muat naik gagal. Cuba lagi.",

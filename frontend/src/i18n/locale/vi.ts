@@ -1361,7 +1361,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Liên kết này có hiệu lực đến {when}, hoặc {minutes} phút nếu không có hoạt động.",
 	"Vault owner: {owner}": "Chủ sở hữu kho lưu trữ: {owner}",
-	"Try all again": "Thử lại tất cả",
+	"Try all files again": "Thử lại tất cả các tệp",
 	"{count} files not added: already in the list with the same names and sizes.": {
 		other: "{count} tệp không được thêm: đã có trong danh sách với cùng tên và kích thước.",
 	},
@@ -1370,9 +1370,9 @@ export default {
 	"{count} files saved to {place}": { other: "{count} tệp đã lưu vào {place}" },
 	"Open upload page": "Mở trang tải lên",
 	"Upload files to Engram": "Tải lên tệp vào Engram",
-	"Still waiting for the assistant. If nothing happens, ask again.":
-		"Vẫn đang chờ trợ lý. Nếu không có gì xảy ra, hãy thử lại.",
-	"Waiting for the assistant...": "Đang chờ trợ lý...",
+	"Still waiting for your upload link. If none comes, ask the assistant again.":
+		"Vẫn đang chờ liên kết tải lên của bạn. Nếu không có, hãy hỏi trợ lý lại.",
+	"Waiting for your upload link...": "Đang chờ liên kết tải lên của bạn...",
 	"No upload box was made. Ask again.": "Không có hộp tải lên nào được tạo. Hãy thử lại.",
 	"This upload link has expired. Ask for a new one.":
 		"Liên kết tải lên này đã hết hạn. Yêu cầu một liên kết mới.",
@@ -1439,8 +1439,8 @@ export default {
 	"This file is over your plan's size limit.":
 		"Tệp này vượt quá giới hạn kích thước của gói của bạn.",
 	"Your storage is full.": "Bộ nhớ của bạn đã đầy.",
-	"This link's limit is reached. Ask the assistant for a new one.":
-		"Giới hạn của liên kết này đã đạt. Yêu cầu trợ lý cung cấp một liên kết mới.",
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"Liên kết này không thể tải thêm tệp. Hãy hỏi trợ lý để lấy liên kết mới.",
 	"This file can't be uploaded.": "Không thể tải lên tệp này.",
 	"Executable files don't sync.": "Các tệp thực thi không được đồng bộ hóa.",
 	"Upload failed. Try again.": "Tải lên thất bại. Thử lại.",

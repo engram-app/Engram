@@ -108,10 +108,10 @@ describe("UploadWidget", () => {
 				send = resolve;
 			});
 			show(host(LINK, { link }));
-			expect(screen.getByRole("status").textContent).toBe("Waiting for the assistant...");
+			expect(screen.getByRole("status").textContent).toBe("Waiting for your upload link...");
 			await act(() => vi.advanceTimersByTimeAsync(30_000));
 			expect(screen.getByRole("status").textContent).toBe(
-				"Still waiting for the assistant. If nothing happens, ask again.",
+				"Still waiting for your upload link. If none comes, ask the assistant again.",
 			);
 			send(LINK);
 			await screen.findByRole("button", { name: "Choose files" });

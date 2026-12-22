@@ -35,7 +35,9 @@ export function uploadFailure(err: unknown, t: Translate): UploadFailure {
 			case "link_files":
 			case "link_bytes":
 				// The upload link's own cap, which no plan raises.
-				return { text: t("This link's limit is reached. Ask the assistant for a new one.") };
+				return {
+					text: t("This link can't take any more files. Ask the assistant for a new link."),
+				};
 			default:
 				return { text: t("This file can't be uploaded."), upgradeReason: err.reason };
 		}

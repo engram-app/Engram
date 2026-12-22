@@ -1451,7 +1451,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Ten link działa do {when}, lub przez {minutes} minut bez aktywności.",
 	"Vault owner: {owner}": "Właściciel sejfu: {owner}",
-	"Try all again": "Spróbuj jeszcze raz",
+	"Try all files again": "Spróbuj ponownie wszystkie pliki",
 	"{count} files not added: already in the list with the same names and sizes.": {
 		one: "{count} plik nie dodano: już znajduje się na liście o tej samej nazwie i rozmiarze.",
 		few: "{count} pliki nie dodano: już znajdują się na liście o tych samych nazwach i rozmiarach.",
@@ -1479,9 +1479,9 @@ export default {
 	},
 	"Open upload page": "Otwórz stronę przesyłania",
 	"Upload files to Engram": "Prześlij pliki do Engram",
-	"Still waiting for the assistant. If nothing happens, ask again.":
-		"Nadal czekam na asystenta. Jeśli nic się nie dzieje, spróbuj ponownie.",
-	"Waiting for the assistant...": "Czekam na asystenta...",
+	"Still waiting for your upload link. If none comes, ask the assistant again.":
+		"Nadal czekam na link do przesłania. Jeśli go nie otrzymasz, zapytaj asystenta ponownie.",
+	"Waiting for your upload link...": "Czekam na link do przesłania...",
 	"No upload box was made. Ask again.": "Nie utworzono pola do przesyłania. Spróbuj ponownie.",
 	"This upload link has expired. Ask for a new one.":
 		"Ten link do przesyłania wygasł. Poproś o nowy.",
@@ -1558,8 +1558,8 @@ export default {
 	"Free tier: text files only": "Wersja darmowa: tylko pliki tekstowe",
 	"This file is over your plan's size limit.": "Ten plik przekracza limit rozmiaru Twojego planu.",
 	"Your storage is full.": "Twoja przestrzeń dyskowa jest pełna.",
-	"This link's limit is reached. Ask the assistant for a new one.":
-		"Osiągnięto limit tego linku. Poproś asystenta o nowy.",
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"Ten link nie może przyjąć więcej plików. Poproś asystenta o nowy link.",
 	"This file can't be uploaded.": "Ten plik nie może być przesłany.",
 	"Executable files don't sync.": "Pliki wykonywalne nie są synchronizowane.",
 	"Upload failed. Try again.": "Wgranie nie powiodło się. Spróbuj ponownie.",

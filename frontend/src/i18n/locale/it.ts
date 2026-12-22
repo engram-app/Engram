@@ -1412,7 +1412,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Questo link funziona fino a {when}, oppure per {minutes} minuti di inattività.",
 	"Vault owner: {owner}": "Proprietario del vault: {owner}",
-	"Try all again": "Riprova tutto",
+	"Try all files again": "Riprova tutti i file",
 	"{count} files not added: already in the list with the same names and sizes.": {
 		one: "{count} file non aggiunto: già presente nella lista con lo stesso nome e dimensione.",
 		many: "{count} file non aggiunti: già presenti nella lista con gli stessi nomi e dimensioni.",
@@ -1435,9 +1435,9 @@ export default {
 	},
 	"Open upload page": "Apri la pagina di caricamento",
 	"Upload files to Engram": "Carica i file in Engram",
-	"Still waiting for the assistant. If nothing happens, ask again.":
-		"Ancora in attesa dell'assistente. Se non succede nulla, riprova.",
-	"Waiting for the assistant...": "In attesa dell'assistente...",
+	"Still waiting for your upload link. If none comes, ask the assistant again.":
+		"Aspetto ancora il tuo link di caricamento. Se non arriva, chiedi di nuovo all'assistente.",
+	"Waiting for your upload link...": "In attesa del tuo link di caricamento...",
 	"No upload box was made. Ask again.": "Non è stato creato alcun box di caricamento. Riprova.",
 	"This upload link has expired. Ask for a new one.":
 		"Questo link di caricamento è scaduto. Richiedi un nuovo link.",
@@ -1511,8 +1511,8 @@ export default {
 	"This file is over your plan's size limit.":
 		"Questo file supera il limite di dimensione del tuo piano.",
 	"Your storage is full.": "Il tuo spazio di archiviazione è pieno.",
-	"This link's limit is reached. Ask the assistant for a new one.":
-		"Il limite di questo link è stato raggiunto. Chiedi all'assistente un nuovo link.",
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"Questo collegamento non può accettare altri file. Chiedi all'assistente un nuovo collegamento.",
 	"This file can't be uploaded.": "Questo file non può essere caricato.",
 	"Executable files don't sync.": "I file eseguibili non vengono sincronizzati.",
 	"Upload failed. Try again.": "Errore durante il caricamento. Riprova.",

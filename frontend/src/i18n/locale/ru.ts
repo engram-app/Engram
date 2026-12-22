@@ -1470,7 +1470,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Эта ссылка действительна до {when} или {minutes} минут бездействия.",
 	"Vault owner: {owner}": "Владелец хранилища: {owner}",
-	"Try all again": "Попробуйте ещё раз",
+	"Try all files again": "Повторить загрузку всех файлов",
 	"{count} files not added: already in the list with the same names and sizes.": {
 		one: "{count} файл не добавлен: уже есть в списке с такими же именами и размерами.",
 		few: "{count} файла не добавлены: уже есть в списке с такими же именами и размерами.",
@@ -1497,9 +1497,9 @@ export default {
 	},
 	"Open upload page": "Открыть страницу загрузки",
 	"Upload files to Engram": "Загрузить файлы в Engram",
-	"Still waiting for the assistant. If nothing happens, ask again.":
-		"По-прежнему ожидаем ответа от ассистента. Если ничего не происходит, попробуйте ещё раз.",
-	"Waiting for the assistant...": "Ожидание помощника...",
+	"Still waiting for your upload link. If none comes, ask the assistant again.":
+		"Все еще жду ссылку для загрузки. Если ссылка не придет, попросите ассистента еще раз.",
+	"Waiting for your upload link...": "Ожидание ссылки для загрузки...",
 	"No upload box was made. Ask again.": "Окно загрузки не создано. Попробуйте ещё раз.",
 	"This upload link has expired. Ask for a new one.":
 		"Ссылка для загрузки истекла. Попросите новую.",
@@ -1576,8 +1576,8 @@ export default {
 	"Free tier: text files only": "Бесплатный тариф: только текстовые файлы",
 	"This file is over your plan's size limit.": "Этот файл превышает лимит размера вашего плана.",
 	"Your storage is full.": "Ваше хранилище заполнено.",
-	"This link's limit is reached. Ask the assistant for a new one.":
-		"Лимит этой ссылки исчерпан. Попросите у ассистента новую.",
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"Эта ссылка не может принимать больше файлов. Попросите помощника предоставить новую ссылку.",
 	"This file can't be uploaded.": "Этот файл нельзя загрузить.",
 	"Executable files don't sync.": "Исполняемые файлы не синхронизируются.",
 	"Upload failed. Try again.": "Ошибка при отправке. Попробуйте еще раз.",

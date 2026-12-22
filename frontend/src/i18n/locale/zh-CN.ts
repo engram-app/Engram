@@ -1291,7 +1291,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"此链接有效至 {when}，或 {minutes} 分钟无操作。",
 	"Vault owner: {owner}": "仓库所有者: {owner}",
-	"Try all again": "重新尝试所有操作",
+	"Try all files again": "重试所有文件",
 	"{count} files not added: already in the list with the same names and sizes.": {
 		other: "{count} 文件未添加：已存在同名同大小的文件。",
 	},
@@ -1300,9 +1300,9 @@ export default {
 	"{count} files saved to {place}": { other: "{count} 个文件已保存到 {place}" },
 	"Open upload page": "打开上传页面",
 	"Upload files to Engram": "上传文件到 Engram",
-	"Still waiting for the assistant. If nothing happens, ask again.":
-		"仍在等待助手。如果没反应，请重试。",
-	"Waiting for the assistant...": "等待助手...",
+	"Still waiting for your upload link. If none comes, ask the assistant again.":
+		"仍在等待上传链接。如果未收到，请再次询问助手。",
+	"Waiting for your upload link...": "正在等待上传链接...",
 	"No upload box was made. Ask again.": "未创建上传框。请重试。",
 	"This upload link has expired. Ask for a new one.": "此上传链接已过期。请请求新的链接。",
 	"Uploads can't run in this chat.": "无法在此聊天中上传。",
@@ -1362,8 +1362,8 @@ export default {
 	"Free tier: text files only": "免费版：仅支持文本文件",
 	"This file is over your plan's size limit.": "此文件超过了你的套餐限制。",
 	"Your storage is full.": "存储空间已满。",
-	"This link's limit is reached. Ask the assistant for a new one.":
-		"此链接已达到限制。请向助手请求新的链接。",
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"此链接已满。请向助手请求新的链接。",
 	"This file can't be uploaded.": "无法上传此文件。",
 	"Executable files don't sync.": "可执行文件不进行同步。",
 	"Upload failed. Try again.": "上传失败。请重试。",
