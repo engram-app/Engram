@@ -25,17 +25,10 @@ remote="${MIX_BUILDER_REPO:+$MIX_BUILDER_REPO:mix-builder-$(uname -m)-$hash}"
 
 # The network steps (base and Rust images, apt, hex) fail transiently; finished
 # layers are cached, so a retry resumes.
-retry() {
-  local try
-  for try in 1 2 3; do
-    "$@" && return 0
-    [ "$try" = 3 ] || sleep $((try * 5))
-  done
-  return 1
-}
+. "$root/ci/bin/ghcr-retry.sh"
 
 build() {
-  retry docker build -q -t "$tag" \
+  retry_cmd "building $tag" docker build -q -t "$tag" \
     --build-arg "BASE=$base" \
     --build-arg "HEX_MIRROR=${HEX_MIRROR:-}" \
     "$root/ci/mix-builder" >/dev/null
@@ -43,14 +36,17 @@ build() {
 
 if [ -n "${MIX_BUILDER_PUBLISH:-}" ]; then
   : "${remote:?publishing needs MIX_BUILDER_REPO}"
-  if docker manifest inspect "$remote" >/dev/null 2>&1; then
-    echo "already published: $remote" >&2
+  # Only a definite "absent" publishes: an outage read as a missing tag would
+  # replace a live image with a rebuild.
+  state=$(bash "$root/ci/bin/ghcr-tag-state" "$remote")
+  if [ "$state" != absent ]; then
+    echo "not publishing, the tag is $state: $remote" >&2
     exit 0
   fi
   build
   docker tag "$tag" "$remote"
   # Readers build when the tag is missing, so a failed push only costs time.
-  retry docker push -q "$remote" >/dev/null || echo "::warning::could not publish $remote" >&2
+  retry_cmd "pushing $remote" docker push -q "$remote" >/dev/null || echo "::warning::could not publish $remote" >&2
 elif [ -n "$remote" ] && timeout 120 docker pull -q "$remote" >/dev/null; then
   docker tag "$remote" "$tag"
 else

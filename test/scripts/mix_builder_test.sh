@@ -18,7 +18,7 @@ cat > "$TMP/bin/docker" <<'SH'
 echo "$*" >> "$CALLS"
 case "$1" in
   pull) [ "$PULL" = ok ] || { echo "pull: $PULL" >&2; exit 1; } ;;
-  manifest) [ "$PULL" = ok ] || exit 1 ;;
+  manifest) [ "$PULL" = ok ] || { echo "$PULL" >&2; exit 1; } ;;
   push) exit "${PUSH_RC:-0}" ;;
   build) [ "$(grep -c '^build ' "$CALLS")" -gt "${BUILD_FAILS:-0}" ] || exit 1 ;;
 esac
@@ -46,8 +46,9 @@ builder PULL=missing BUILD_FAILS=2; is "a build that fails twice works on the th
 builder PULL=missing BUILD_FAILS=99; is "a build that always fails fails the job after 3 tries" fail 1 3 0
 builder MIX_BUILDER_REPO=; is "without MIX_BUILDER_REPO (our runners) it only builds" 0 0 1 0
 builder MIX_BUILDER_PUBLISH=1; is "publishing leaves an existing tag alone" 0 0 0 0
-builder MIX_BUILDER_PUBLISH=1 PULL=missing; is "publishing builds and pushes a missing tag" 0 0 1 1
-builder MIX_BUILDER_PUBLISH=1 PULL=missing PUSH_RC=1; is "a failed push does not fail the job, after 3 tries" 0 0 1 3
+builder MIX_BUILDER_PUBLISH=1 PULL="503 Service Unavailable"; is "a registry outage never replaces a published tag" 0 0 0 0
+builder MIX_BUILDER_PUBLISH=1 PULL="manifest unknown"; is "publishing builds and pushes a missing tag" 0 0 1 1
+builder MIX_BUILDER_PUBLISH=1 PULL="manifest unknown" PUSH_RC=1; is "a failed push does not fail the job, after 3 tries" 0 0 1 3
 grep -q '::warning::' "$TMP/err" || fail "a failed push must leave a warning"
 
 # Who publishes, and that hosted jobs ask for the same tag.

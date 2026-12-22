@@ -5,7 +5,8 @@
 # when the registry itself said so; a network or auth error after 3 tries is
 # "unreadable", so callers never mistake an outage for a missing tag.
 # Retries via ci/bin/ghcr-retry.sh. Needs a prior `docker login`. Callers:
-# ci/bin/image-build-decision and ci/bin/assemble-release-index.
+# ci/bin/image-build-decision, ci/bin/assemble-release-index and
+# ci/mix-builder/setup.sh.
 set -euo pipefail
 
 ref="${1:?image ref required}"
