@@ -97,6 +97,16 @@ sys.exit(1 if missing else 0)
 PY
 echo "ok: every arm64 check is a ci gate"
 
+# The native marker skips both CPUs, so both must have passed to write it.
+python3 - "$WF" <<'PY' || fail "the native marker can be written without a green arm64 leg"
+import sys, yaml
+rg = yaml.safe_load(open(sys.argv[1]))["jobs"]["record-gates"]
+step = next(s for s in rg["steps"] if "record native" in str(s.get("run", "")))
+both = {f"needs.{j}.result == 'success'" for j in ("native", "native-arm64")}
+sys.exit(0 if set(step["if"].split(" && ")) == both and "native-arm64" in rg["needs"] else 1)
+PY
+echo "ok: the native marker needs both CPUs green"
+
 TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 mutant() { # mutant <label> <python replace-expr on s>
   python3 -c "import sys; s=open(sys.argv[1]).read(); n=$2; assert n!=s, 'mutation did not apply'; open(sys.argv[2],'w').write(n)" "$WF" "$TMP/m.yml"

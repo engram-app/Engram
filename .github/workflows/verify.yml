@@ -2702,38 +2702,50 @@ jobs:
   # GitHub-hosted ON PURPOSE: our runner pools are all x86 VMs, emulating
   # arm64 under QEMU would cost 5-10x the CPU on the shared boxes, and the
   # standard `ubuntu-24.04-arm` runner is free for public repositories (this
-  # one is). Not gated on skip-native: that marker is recorded by the x86 job
-  # alone, so keying on it could skip this leg after an arm-only failure.
+  # one is). Shares the `native` skip: record-gates writes that marker only when
+  # this leg passed too, so an arm-only failure is never skipped later.
   # Skipped on the main push like image-arm64: the merge-queue run already
   # proved this exact tree, and on main `ci` should not wait on a cold build.
   native-arm64:
     needs: fingerprint
-    if: github.event_name != 'repository_dispatch' && !(github.ref == 'refs/heads/main' && github.event_name == 'push')
+    if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-native != 'true' && !(github.ref == 'refs/heads/main' && github.event_name == 'push')
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Rust toolchain (native/ rust-toolchain.toml pin)
-        working-directory: native
-        run: |
-          RUST_VERSION=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
-          command -v rustup >/dev/null || {
-            curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
-              | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
-          }
-          rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
+      - uses: ./.github/actions/native-arm64
 
       - name: Rust unit tests on arm64 (native/ NIFs)
-        env:
-          CARGO_PROFILE_RELEASE_LTO: "false"
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
         working-directory: native
-        run: |
-          test "$(uname -m)" = aarch64
-          cargo test --workspace --release --locked --all-features
+        run: cargo test --workspace --release --locked --all-features
+
+  # Main is the only place that saves native-arm64's cache: every branch and
+  # queue run can read main's, and GitHub holds 10 GB for the whole repo.
+  warm-native-arm64:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - id: native
+        uses: ./.github/actions/native-arm64
+
+      - name: Build the tests
+        if: steps.native.outputs.cache-hit != 'true'
+        working-directory: native
+        run: cargo test --workspace --release --locked --all-features --no-run
+
+      - name: Save crates.io builds
+        if: steps.native.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: runs-on/cache/save@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+        with:
+          path: |
+            ~/.cargo/registry
+            native/target
+          key: ${{ steps.native.outputs.cache-key }}
 
   # The whole ExUnit suite, on x86 and natively on arm64 (prod Fargate web and
   # worker move to arm64, engram-infra#2128). The byte-for-byte goldens
@@ -3752,7 +3764,7 @@ jobs:
   # waits for this (not for its result): a merge that beat the markers would
   # rerun these gates on main, where one flake blocks the image.
   record-gates:
-    needs: [fingerprint, lint, frontend-lint, unit-tests, native, storage-database]
+    needs: [fingerprint, lint, frontend-lint, unit-tests, native, native-arm64, storage-database]
     if: ${{ !cancelled() && github.event_name != 'schedule' && needs.fingerprint.outputs.e2e-target-suite == '' && (needs.lint.result == 'success' || needs.unit-tests.result == 'success' || needs.native.result == 'success' || needs.storage-database.result == 'success' || needs.frontend-lint.outputs.ran == 'true') }}
     runs-on: ubuntu-24.04
     permissions:
@@ -3784,8 +3796,9 @@ jobs:
           MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record frontend-lint
 
+      # Both CPUs: the marker skips both jobs.
       - name: Record native
-        if: needs.native.result == 'success'
+        if: needs.native.result == 'success' && needs.native-arm64.result == 'success'
         env:
           MARKER_HASH: ${{ needs.fingerprint.outputs.hash-native }}
           MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -5365,7 +5378,7 @@ jobs:
           ci/bin/check-gates \
             "unit-tests:${{ needs.unit-tests.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-unit-tests == 'true' }}" \
             "native:${{ needs.native.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-native == 'true' }}" \
-            "native-arm64:${{ needs.native-arm64.result }}:${{ github.event_name == 'repository_dispatch' || (github.ref == 'refs/heads/main' && github.event_name == 'push') }}" \
+            "native-arm64:${{ needs.native-arm64.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-native == 'true' || (github.ref == 'refs/heads/main' && github.event_name == 'push') }}" \
             "image-arm64:${{ needs.image-arm64.result }}:${{ github.event_name == 'repository_dispatch' || github.event_name == 'schedule' || (github.ref == 'refs/heads/main' && github.event_name == 'push') }}" \
             "exunit:${{ needs.exunit.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-unit-tests == 'true' }}" \
             "db-gates:${{ needs.db-gates.result }}:${{ github.event_name == 'repository_dispatch' || needs.fingerprint.outputs.skip-unit-tests == 'true' }}" \

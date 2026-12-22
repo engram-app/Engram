@@ -1,0 +1,46 @@
+name: Native arm64
+description: >
+  Pinned Rust toolchain plus the cached crates.io builds for native/'s tests on
+  a GitHub-hosted arm64 runner. Shared by the native-arm64 job, which only
+  reads the cache, and warm-native-arm64, which saves it on main. The workspace
+  crates always rebuild: cargo compares mtimes, and a checkout is newer than
+  any cache.
+
+outputs:
+  cache-hit:
+    description: "'true' when this Cargo.lock and toolchain are already cached"
+    value: ${{ steps.cache.outputs.cache-hit }}
+  cache-key:
+    description: Key to save native/target and the cargo registry under
+    value: ${{ steps.cache.outputs.cache-primary-key }}
+
+runs:
+  using: composite
+  steps:
+    - name: Rust toolchain (native/ rust-toolchain.toml pin)
+      shell: bash
+      working-directory: native
+      # The profile overrides are part of cargo's cache identity, so they are
+      # set here for every caller.
+      run: |
+        test "$(uname -m)" = aarch64
+        RUST_VERSION=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+        command -v rustup >/dev/null || {
+          curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+        }
+        rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
+        echo "CARGO_PROFILE_RELEASE_LTO=false" >> "$GITHUB_ENV"
+        echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16" >> "$GITHUB_ENV"
+
+    - name: Restore crates.io builds
+      id: cache
+      uses: runs-on/cache/restore@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+      with:
+        path: |
+          ~/.cargo/registry
+          native/target
+        key: native-arm64-v1-${{ hashFiles('native/rust-toolchain.toml') }}-${{ hashFiles('native/Cargo.lock') }}
+        restore-keys: native-arm64-v1-${{ hashFiles('native/rust-toolchain.toml') }}-
