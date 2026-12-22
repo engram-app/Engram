@@ -92,7 +92,10 @@ defmodule Engram.Indexing.VectorCacheRlsTest do
     %{user: user, dek: dek, key: old_key} = ctx
     new_dek = :crypto.strong_rand_bytes(32)
 
-    :ok = as_prod_role_committing(fn -> VectorCache.rotate(user.id, dek, new_dek) end)
+    :ok =
+      as_prod_role_committing(fn ->
+        VectorCache.rotate(user.id, dek, new_dek, %{after: nil, save: fn _key -> :ok end})
+      end)
 
     new_key =
       VectorCache.key(Crypto.dek_content_hash_key_from_bytes(new_dek), "secret text", @opts)

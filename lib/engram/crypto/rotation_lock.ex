@@ -55,13 +55,14 @@ defmodule Engram.Crypto.RotationLock do
   @drain_after_seconds 10 * 60
   @drain_cap_seconds 16 * 3600
 
-  @type run :: %{slice: pos_integer(), user: User.t()}
+  @type run :: %{slice: pos_integer(), user: User.t(), cursor: map()}
 
   @doc """
   Locks the user and saves `sealed`, the new key, or resumes the rotation
   that stopped. `run.user` is the row as committed: its
   `encrypted_dek_pending` is the key to use, which on a resume is not
-  `sealed`. `sealed` may be nil when a saved key was seen before the call.
+  `sealed`, and `run.cursor` the position the stopped run saved
+  (`save_position!/3`). `sealed` may be nil when a saved key was seen before the call.
 
   Waits for pending attachment verifies (#2896): a verify job compares a
   hash made under the current DEK, so a rotation landing under it would
@@ -115,6 +116,19 @@ defmodule Engram.Crypto.RotationLock do
     after
       Process.delete(:engram_dek_rotation_run)
       stop_heartbeat(beater)
+    end
+  end
+
+  @doc """
+  Saves where run `slice` is, inside the caller's tenant transaction: the one
+  that wrote the rows the position covers. Raises `RotationTakenOverError`
+  (which undoes those rows) if another run holds the rotation.
+  """
+  @spec save_position!(Ecto.UUID.t(), pos_integer(), map()) :: :ok
+  def save_position!(user_id, slice, %{} = cursor) do
+    case Repo.update_all(progress(user_id, slice), set: [cursor: cursor]) do
+      {1, _} -> :ok
+      {0, _} -> raise Engram.Crypto.RotationTakenOverError
     end
   end
 
@@ -308,7 +322,7 @@ defmodule Engram.Crypto.RotationLock do
         {:error, :verify_pending}
 
       true ->
-        {:ok, %{slice: 1, user: save_key!(user, sealed)}}
+        {:ok, %{slice: 1, user: save_key!(user, sealed), cursor: %{}}}
     end
   end
 
@@ -326,7 +340,7 @@ defmodule Engram.Crypto.RotationLock do
   end
 
   defp resume(%User{id: user_id} = user) do
-    slice =
+    taken =
       Repo.with_tenant!(user_id, fn ->
         run =
           Repo.one!(from(p in RotationProgress, where: p.user_id == ^user_id, lock: "FOR UPDATE"))
@@ -337,11 +351,11 @@ defmodule Engram.Crypto.RotationLock do
               set: [slice: run.slice + 1, heartbeat_at: DateTime.utc_now()]
             )
 
-          run.slice + 1
+          %{slice: run.slice + 1, user: user, cursor: run.cursor}
         end
       end)
 
-    if slice, do: {:ok, %{slice: slice, user: user}}, else: {:error, :rotation_in_progress}
+    if taken, do: {:ok, taken}, else: {:error, :rotation_in_progress}
   end
 
   # The drain clock is set once and kept, unless older than the cap (an

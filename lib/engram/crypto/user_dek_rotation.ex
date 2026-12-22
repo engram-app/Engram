@@ -108,7 +108,7 @@ defmodule Engram.Crypto.UserDekRotation do
     with :ok <- refuse_unless_enabled(),
          {:ok, user} <- load_user(user_id),
          {:ok, sealed} <- new_key_unless_saved(user),
-         {:ok, %{slice: slice, user: user}} <- RotationLock.acquire(user_id, sealed) do
+         {:ok, %{slice: slice, user: user} = run} <- RotationLock.acquire(user_id, sealed) do
       # T3.7 (#1092): with the lock held, no new crdt: socket can join
       # (RotationGate on join). Drain the ones already open so live WS clients
       # stop writing/encrypting mid-rotation — they reconnect and hit the join
@@ -121,7 +121,7 @@ defmodule Engram.Crypto.UserDekRotation do
       # :throw bypass neither the structured log nor the pause. The user stays
       # locked: the rows are under two keys until a rerun finishes.
       try do
-        with {:error, _} = err <- run_phases(user, slice, new_dek_version) do
+        with {:error, _} = err <- run_phases(run, new_dek_version) do
           :ok = RotationLock.pause(user_id, slice)
           err
         end
@@ -245,14 +245,12 @@ defmodule Engram.Crypto.UserDekRotation do
     end
   end
 
-  defp run_phases(%User{} = user, slice, new_dek_version) do
-    user_id = user.id
-
+  defp run_phases(%{user: %User{id: user_id} = user, slice: slice} = run, new_dek_version) do
     with {:ok, old_dek} <- Crypto.get_dek(user),
          {:ok, new_dek} <- Crypto.open_pending_dek(user),
          :ok <-
            RotationLock.hold(user_id, slice, fn ->
-             run_sweeps(user, old_dek, new_dek, new_dek_version)
+             run_sweeps(run, old_dek, new_dek, new_dek_version)
            end),
          {:ok, guard} <- final_flip(user, slice, new_dek_version) do
       # The index is derived data, so it never fails the rotation: see
@@ -278,28 +276,90 @@ defmodule Engram.Crypto.UserDekRotation do
     end
   end
 
-  defp run_sweeps(%User{id: user_id} = user, old_dek, new_dek, new_dek_version) do
-    new_filter_key = Crypto.dek_filter_key_from_bytes(new_dek)
+  # The sweeps in order, by the name the saved position holds: renaming one
+  # makes a run stopped by the release before do that sweep again, which is
+  # safe (every sweep accepts converted rows).
+  defp run_sweeps(%{user: %User{id: user_id} = user} = run, old_dek, new_dek, new_dek_version) do
+    fk = Crypto.dek_filter_key_from_bytes(new_dek)
+    v = new_dek_version
 
-    # Folders before notes: the order a pre-D trigger needed, kept.
-    with :ok <- sweep_folders(user, old_dek, new_dek, new_filter_key, new_dek_version),
-         :ok <- sweep_notes(user, old_dek, new_dek, new_filter_key, new_dek_version),
-         :ok <- enqueue_crdt_head_rewarm(user),
-         :ok <- sweep_vaults(user, old_dek, new_dek, new_filter_key, new_dek_version),
-         :ok <- sweep_vault_index_states(user, old_dek, new_dek, new_dek_version),
-         :ok <- sweep_vault_index_update_log(user, old_dek, new_dek, new_dek_version),
-         :ok <- sweep_attachments(user, old_dek, new_dek, new_filter_key, new_dek_version),
-         :ok <- sweep_attachment_uploads(user, old_dek, new_dek, new_filter_key, new_dek_version),
-         :ok <- sweep_note_links(user, old_dek, new_dek, new_filter_key, new_dek_version),
-         :ok <- sweep_slice_sums(user, old_dek, new_dek),
-         :ok <- Engram.Indexing.VectorCache.rotate(to_string(user_id), old_dek, new_dek),
-         :ok <- sweep_frontmatter_keys(user, old_dek, new_dek, new_filter_key),
-         :ok <- resync_note_attrs(user, new_dek, new_filter_key),
-         # `name_terms` dims are keyed like the sparse dims: rewritten under the
-         # new key (Postgres only), after the sweeps re-keyed the name hmacs.
-         :ok <- NameTerms.resync(user_id, new_dek, new_filter_key, Engram.Notes.Note) do
-      NameTerms.resync(user_id, new_dek, new_filter_key, Folder)
+    [
+      # Folders before notes: the order a pre-D trigger needed, kept.
+      folders: &sweep_folders(user, old_dek, new_dek, fk, v, &1),
+      notes: &sweep_notes(user, old_dek, new_dek, fk, v, &1),
+      crdt_head: fn _walk -> enqueue_crdt_head_rewarm(user) end,
+      vaults: &sweep_vaults(user, old_dek, new_dek, fk, v, &1),
+      vault_index_states: &sweep_vault_index_states(user, old_dek, new_dek, v, &1),
+      vault_index_update_log: &sweep_vault_index_update_log(user, old_dek, new_dek, v, &1),
+      attachments: &sweep_attachments(user, old_dek, new_dek, fk, v, &1),
+      attachment_uploads: &sweep_attachment_uploads(user, old_dek, new_dek, fk, v, &1),
+      note_links: &sweep_note_links(user, old_dek, new_dek, fk, v, &1),
+      slice_sums: &sweep_slice_sums(user, old_dek, new_dek, &1),
+      vector_cache: &Engram.Indexing.VectorCache.rotate(user_id, old_dek, new_dek, &1),
+      frontmatter_keys: fn _walk -> sweep_frontmatter_keys(user, old_dek, new_dek, fk) end,
+      note_attrs: &resync_note_attrs(user, new_dek, fk, &1),
+      # `name_terms` dims are keyed like the sparse dims: rewritten under the
+      # new key (Postgres only), after the sweeps re-keyed the name hmacs.
+      note_names: &NameTerms.resync(user_id, new_dek, fk, Engram.Notes.Note, &1),
+      folder_names: &NameTerms.resync(user_id, new_dek, fk, Folder, &1)
+    ]
+    |> Enum.reduce_while({:ok, run.cursor}, fn {name, sweep}, {:ok, cursor} ->
+      case run_sweep(run, to_string(name), sweep, cursor) do
+        {:ok, _cursor} = ok -> {:cont, ok}
+        {:error, _} = err -> {:halt, err}
+      end
+    end)
+    |> case do
+      {:ok, _cursor} -> :ok
+      {:error, _} = err -> err
     end
+  end
+
+  # A sweep gets a `walk`: `after`, the last key an earlier run finished (nil:
+  # from the start), and `save`, which it calls with each batch's last key in
+  # that batch's own transaction, so the position never runs ahead of the rows.
+  defp run_sweep(%{user: %User{id: user_id}, slice: slice}, name, sweep, cursor) do
+    done = Map.get(cursor, "done", [])
+
+    if name in done do
+      {:ok, cursor}
+    else
+      walk = %{
+        after: if(cursor["sweep"] == name, do: cursor["after"]),
+        save: fn key ->
+          position = %{"done" => done, "sweep" => name, "after" => key}
+          RotationLock.save_position!(user_id, slice, position)
+        end
+      }
+
+      with :ok <- sweep.(walk) do
+        cursor = %{"done" => done ++ [name]}
+
+        :ok =
+          Repo.with_tenant!(user_id, fn ->
+            RotationLock.save_position!(user_id, slice, cursor)
+          end)
+
+        {:ok, cursor}
+      end
+    end
+  end
+
+  # `IdWindows.each_batch/4` from the walk's position, saving it after each
+  # window. `fun_in_tenant: false`: the rows have committed by then, so a stop
+  # in between repeats at most that window.
+  defp each_batch(user_id, schema, walk, fun, opts \\ []) do
+    save =
+      if Keyword.get(opts, :fun_in_tenant, true),
+        do: walk.save,
+        else: fn key -> Repo.with_tenant!(user_id, fn -> walk.save.(key) end) end
+
+    IdWindows.each_batch(
+      user_id,
+      schema,
+      fn ids -> with :ok <- fun.(ids), do: save.(List.last(ids)) end,
+      Keyword.put(opts, :after, walk.after)
+    )
   end
 
   # ---------------------------------------------------------------------------
@@ -309,7 +369,7 @@ defmodule Engram.Crypto.UserDekRotation do
   # One transaction per byte chunk, not per window: 200 big notes rewrapped in
   # one could outlast the pool's timeout (`each_byte_chunk/4`). A note's CRDT
   # tail and archive go with it; their bytes are not counted.
-  defp sweep_notes(%User{id: user_id}, old_dek, new_dek, new_filter_key, new_dek_version) do
+  defp sweep_notes(%User{id: user_id}, old_dek, new_dek, new_filter_key, new_dek_version, walk) do
     IdWindows.each_batch(
       user_id,
       Engram.Notes.Note,
@@ -326,10 +386,14 @@ defmodule Engram.Crypto.UserDekRotation do
               new_filter_key,
               new_dek_version
             )
+
+            # Ascending ids, chunk by chunk (`each_byte_chunk/4`).
+            walk.save.(List.last(batch_ids))
           end)
         end)
       end,
-      fun_in_tenant: false
+      fun_in_tenant: false,
+      after: walk.after
     )
   end
 
@@ -403,8 +467,8 @@ defmodule Engram.Crypto.UserDekRotation do
   # locked first: a re-keyed name takes its vault's seq
   # (`folders_set_change_seq`), and a writer takes the vault before a folder
   # (LOCK ORDER in `Engram.Vaults`).
-  defp sweep_folders(%User{id: user_id}, old_dek, new_dek, new_filter_key, new_dek_version) do
-    IdWindows.each_batch(user_id, Folder, fn batch_ids ->
+  defp sweep_folders(%User{id: user_id}, old_dek, new_dek, new_filter_key, new_dek_version, walk) do
+    each_batch(user_id, Folder, walk, fn batch_ids ->
       Repo.transaction(fn ->
         from(v in Engram.Vaults.Vault,
           where: v.user_id == ^user_id,
@@ -472,54 +536,50 @@ defmodule Engram.Crypto.UserDekRotation do
   # Vaults sweep
   # ---------------------------------------------------------------------------
 
-  defp sweep_vaults(%User{id: user_id}, old_dek, new_dek, new_filter_key, new_dek_version) do
-    IdWindows.each_batch(
-      user_id,
-      Engram.Vaults.Vault,
-      fn batch_ids ->
-        Repo.transaction(fn ->
-          vaults =
-            from(v in Engram.Vaults.Vault,
-              where: v.id in ^batch_ids,
-              lock: "FOR UPDATE"
-            )
-            |> Repo.all(skip_tenant_check: true)
+  defp sweep_vaults(%User{id: user_id}, old_dek, new_dek, new_filter_key, new_dek_version, walk) do
+    each_batch(user_id, Engram.Vaults.Vault, walk, fn batch_ids ->
+      Repo.transaction(fn ->
+        vaults =
+          from(v in Engram.Vaults.Vault,
+            where: v.id in ^batch_ids,
+            lock: "FOR UPDATE"
+          )
+          |> Repo.all(skip_tenant_check: true)
 
-          Enum.each(vaults, fn vault ->
-            updates =
-              rewrap_vault_columns(vault, old_dek, new_dek, new_filter_key, new_dek_version)
+        Enum.each(vaults, fn vault ->
+          updates =
+            rewrap_vault_columns(vault, old_dek, new_dek, new_filter_key, new_dek_version)
 
-            if updates != [] do
-              case from(v in Engram.Vaults.Vault, where: v.id == ^vault.id)
-                   |> Repo.update_all(
-                     [set: updates ++ [dek_version: new_dek_version]],
-                     skip_tenant_check: true
-                   ) do
-                {1, _} ->
-                  :ok
+          if updates != [] do
+            case from(v in Engram.Vaults.Vault, where: v.id == ^vault.id)
+                 |> Repo.update_all(
+                   [set: updates ++ [dek_version: new_dek_version]],
+                   skip_tenant_check: true
+                 ) do
+              {1, _} ->
+                :ok
 
-                {0, _} ->
-                  Logger.error(
-                    "T3.7 sweep_vaults: row vanished during rotation",
-                    Metadata.with_category(:error, :crypto,
-                      user_id: user_id,
-                      table: :vaults,
-                      row_id: vault.id,
-                      phase: :sweep_vaults
-                    )
+              {0, _} ->
+                Logger.error(
+                  "T3.7 sweep_vaults: row vanished during rotation",
+                  Metadata.with_category(:error, :crypto,
+                    user_id: user_id,
+                    table: :vaults,
+                    row_id: vault.id,
+                    phase: :sweep_vaults
                   )
+                )
 
-                  raise "T3.7 sweep_vaults: row vanished mid-rotation table=vaults row_id=#{vault.id}"
-              end
+                raise "T3.7 sweep_vaults: row vanished mid-rotation table=vaults row_id=#{vault.id}"
             end
-          end)
+          end
         end)
-        |> case do
-          {:ok, _} -> :ok
-          {:error, reason} -> {:error, reason}
-        end
+      end)
+      |> case do
+        {:ok, _} -> :ok
+        {:error, reason} -> {:error, reason}
       end
-    )
+    end)
   end
 
   # slug_hmac is keyed by the same filter key as name_hmac; left on the old key
@@ -699,18 +759,27 @@ defmodule Engram.Crypto.UserDekRotation do
   # already rotated (dek_version == new_dek_version) are naturally skipped by
   # the decrypt-as-discriminator logic in recrypt_blob.
 
-  defp sweep_attachments(%User{id: user_id}, old_dek, new_dek, new_filter_key, new_dek_version) do
+  defp sweep_attachments(
+         %User{id: user_id},
+         old_dek,
+         new_dek,
+         new_filter_key,
+         new_dek_version,
+         walk
+       ) do
     sweep_attachment_loop(
       user_id,
       new_dek_version,
       old_dek,
       new_dek,
       new_filter_key,
-      "00000000-0000-0000-0000-000000000000"
+      walk
     )
   end
 
-  defp sweep_attachment_loop(user_id, new_dek_version, old_dek, new_dek, new_filter_key, last_id) do
+  defp sweep_attachment_loop(user_id, new_dek_version, old_dek, new_dek, new_filter_key, walk) do
+    last_id = walk.after || "00000000-0000-0000-0000-000000000000"
+
     # Cursor only. The per-attachment work below does S3 I/O, which must not
     # run inside a transaction, so each of its DB steps takes its own tenant
     # scope instead of inheriting one from here.
@@ -739,7 +808,8 @@ defmodule Engram.Crypto.UserDekRotation do
                    new_dek_version,
                    old_dek,
                    new_dek,
-                   new_filter_key
+                   new_filter_key,
+                   walk.save
                  ) do
               :ok -> {:cont, :ok}
               {:error, _} = err -> {:halt, err}
@@ -754,7 +824,7 @@ defmodule Engram.Crypto.UserDekRotation do
               old_dek,
               new_dek,
               new_filter_key,
-              List.last(ids)
+              %{walk | after: List.last(ids)}
             )
 
           {:error, _} = err ->
@@ -763,7 +833,15 @@ defmodule Engram.Crypto.UserDekRotation do
     end
   end
 
-  defp rotate_one_attachment(user_id, att_id, new_dek_version, old_dek, new_dek, new_filter_key) do
+  defp rotate_one_attachment(
+         user_id,
+         att_id,
+         new_dek_version,
+         old_dek,
+         new_dek,
+         new_filter_key,
+         save
+       ) do
     with {:ok, _} <- mark_pending(user_id, att_id, new_dek_version),
          {:ok, attachment, recrypt_result} <-
            recrypt_blob(user_id, att_id, old_dek, new_dek, new_dek_version) do
@@ -773,7 +851,8 @@ defmodule Engram.Crypto.UserDekRotation do
         old_dek,
         new_dek,
         new_filter_key,
-        recrypt_result
+        recrypt_result,
+        save
       )
     end
   end
@@ -934,7 +1013,8 @@ defmodule Engram.Crypto.UserDekRotation do
          old_dek,
          new_dek,
          new_filter_key,
-         recrypt_result
+         recrypt_result,
+         save
        ) do
     Repo.with_tenant(attachment.user_id, fn ->
       meta_updates =
@@ -967,7 +1047,7 @@ defmodule Engram.Crypto.UserDekRotation do
              skip_tenant_check: true
            ) do
         {1, _} ->
-          :ok
+          save.(attachment.id)
 
         {0, _} ->
           Logger.error(
@@ -1076,9 +1156,10 @@ defmodule Engram.Crypto.UserDekRotation do
          old_dek,
          new_dek,
          new_filter_key,
-         new_dek_version
+         new_dek_version,
+         walk
        ) do
-    IdWindows.each_batch(user_id, Upload, fn batch_ids ->
+    each_batch(user_id, Upload, walk, fn batch_ids ->
       Repo.transaction(fn ->
         # Completed sessions are skipped: nothing reads their key or path
         # again (a repeat complete reads the committed row), and their file
@@ -1171,54 +1252,57 @@ defmodule Engram.Crypto.UserDekRotation do
   # target_text also carries the basename HMAC used for link resolution.
   # ---------------------------------------------------------------------------
 
-  defp sweep_note_links(%User{id: user_id}, old_dek, new_dek, new_filter_key, new_dek_version) do
-    IdWindows.each_batch(
-      user_id,
-      Engram.Links.NoteLink,
-      fn batch_ids ->
-        Repo.transaction(fn ->
-          links =
-            from(l in Engram.Links.NoteLink,
-              where: l.id in ^batch_ids,
-              lock: "FOR UPDATE"
-            )
-            |> Repo.all(skip_tenant_check: true)
+  defp sweep_note_links(
+         %User{id: user_id},
+         old_dek,
+         new_dek,
+         new_filter_key,
+         new_dek_version,
+         walk
+       ) do
+    each_batch(user_id, Engram.Links.NoteLink, walk, fn batch_ids ->
+      Repo.transaction(fn ->
+        links =
+          from(l in Engram.Links.NoteLink,
+            where: l.id in ^batch_ids,
+            lock: "FOR UPDATE"
+          )
+          |> Repo.all(skip_tenant_check: true)
 
-          Enum.each(links, fn link ->
-            updates =
-              rewrap_note_link_columns(link, old_dek, new_dek, new_filter_key, new_dek_version)
+        Enum.each(links, fn link ->
+          updates =
+            rewrap_note_link_columns(link, old_dek, new_dek, new_filter_key, new_dek_version)
 
-            if updates != [] do
-              case from(l in Engram.Links.NoteLink, where: l.id == ^link.id)
-                   |> Repo.update_all(
-                     [set: updates ++ [dek_version: new_dek_version]],
-                     skip_tenant_check: true
-                   ) do
-                {1, _} ->
-                  :ok
+          if updates != [] do
+            case from(l in Engram.Links.NoteLink, where: l.id == ^link.id)
+                 |> Repo.update_all(
+                   [set: updates ++ [dek_version: new_dek_version]],
+                   skip_tenant_check: true
+                 ) do
+              {1, _} ->
+                :ok
 
-                {0, _} ->
-                  Logger.error(
-                    "T3.7 sweep_note_links: row vanished during rotation",
-                    Metadata.with_category(:error, :crypto,
-                      user_id: user_id,
-                      table: :note_links,
-                      row_id: link.id,
-                      phase: :sweep_note_links
-                    )
+              {0, _} ->
+                Logger.error(
+                  "T3.7 sweep_note_links: row vanished during rotation",
+                  Metadata.with_category(:error, :crypto,
+                    user_id: user_id,
+                    table: :note_links,
+                    row_id: link.id,
+                    phase: :sweep_note_links
                   )
+                )
 
-                  raise "T3.7 sweep_note_links: row vanished mid-rotation table=note_links row_id=#{link.id}"
-              end
+                raise "T3.7 sweep_note_links: row vanished mid-rotation table=note_links row_id=#{link.id}"
             end
-          end)
+          end
         end)
-        |> case do
-          {:ok, _} -> :ok
-          {:error, reason} -> {:error, reason}
-        end
+      end)
+      |> case do
+        {:ok, _} -> :ok
+        {:error, reason} -> {:error, reason}
       end
-    )
+    end)
   end
 
   defp rewrap_note_link_columns(
@@ -1332,10 +1416,11 @@ defmodule Engram.Crypto.UserDekRotation do
   # flip like every other DB sweep (after `sweep_notes` recomputed the row
   # HMACs and `sweep_frontmatter_keys/4` rekeyed the dictionary). Old v3
   # and v5 points keep stale filter keys nothing reads.
-  defp resync_note_attrs(%User{id: user_id}, new_dek, new_filter_key) do
-    IdWindows.each_batch(
+  defp resync_note_attrs(%User{id: user_id}, new_dek, new_filter_key, walk) do
+    each_batch(
       user_id,
       Engram.Notes.Note,
+      walk,
       fn batch_ids ->
         {:ok, notes} =
           Repo.with_tenant(user_id, fn ->
@@ -1408,7 +1493,7 @@ defmodule Engram.Crypto.UserDekRotation do
   # Cutting a note is CPU work, about 145 ms per MB, so no transaction is open
   # while notes are cut: a chunk (`each_byte_chunk/4`) is one short read, the
   # cut, and one UPDATE.
-  defp sweep_slice_sums(%User{id: user_id}, old_dek, new_dek) do
+  defp sweep_slice_sums(%User{id: user_id}, old_dek, new_dek, walk) do
     old_ck = Crypto.dek_content_hash_key_from_bytes(old_dek)
     old_floor = Indexing.text_sum(old_ck, "")
     new_ck = Crypto.dek_content_hash_key_from_bytes(new_dek)
@@ -1425,9 +1510,10 @@ defmodule Engram.Crypto.UserDekRotation do
     end
 
     # By NOTE, so one note decrypts once for all its rows.
-    IdWindows.each_batch(
+    each_batch(
       user_id,
       Engram.Notes.Note,
+      walk,
       fn note_ids ->
         rows_by_note =
           user_id
@@ -2124,27 +2210,23 @@ defmodule Engram.Crypto.UserDekRotation do
   #
   # No HMAC and no filter key: the snapshot is one opaque blob with no lookup
   # column, which is why this takes fewer arguments than its siblings.
-  defp sweep_vault_index_states(%User{id: user_id}, old_dek, new_dek, new_dek_version) do
-    IdWindows.each_batch(
-      user_id,
-      Engram.Notes.VaultIndexState,
-      fn batch_ids ->
-        Repo.transaction(fn ->
-          rows =
-            from(s in Engram.Notes.VaultIndexState,
-              where: s.vault_id in ^batch_ids,
-              lock: "FOR UPDATE"
-            )
-            |> Repo.all(skip_tenant_check: true)
+  defp sweep_vault_index_states(%User{id: user_id}, old_dek, new_dek, new_dek_version, walk) do
+    each_batch(user_id, Engram.Notes.VaultIndexState, walk, fn batch_ids ->
+      Repo.transaction(fn ->
+        rows =
+          from(s in Engram.Notes.VaultIndexState,
+            where: s.vault_id in ^batch_ids,
+            lock: "FOR UPDATE"
+          )
+          |> Repo.all(skip_tenant_check: true)
 
-          Enum.each(rows, &rewrap_index_state(&1, user_id, old_dek, new_dek, new_dek_version))
-        end)
-        |> case do
-          {:ok, _} -> :ok
-          {:error, reason} -> {:error, reason}
-        end
+        Enum.each(rows, &rewrap_index_state(&1, user_id, old_dek, new_dek, new_dek_version))
+      end)
+      |> case do
+        {:ok, _} -> :ok
+        {:error, reason} -> {:error, reason}
       end
-    )
+    end)
   end
 
   defp rewrap_index_state(row, user_id, old_dek, new_dek, new_dek_version) do
@@ -2188,27 +2270,23 @@ defmodule Engram.Crypto.UserDekRotation do
   # decrypting silently long after the rotation reported success.
   #
   # Keyed by the row id (not the vault) because the AAD binds per row.
-  defp sweep_vault_index_update_log(%User{id: user_id}, old_dek, new_dek, new_dek_version) do
-    IdWindows.each_batch(
-      user_id,
-      Engram.Notes.VaultIndexUpdateLog,
-      fn batch_ids ->
-        Repo.transaction(fn ->
-          rows =
-            from(l in Engram.Notes.VaultIndexUpdateLog,
-              where: l.id in ^batch_ids,
-              lock: "FOR UPDATE"
-            )
-            |> Repo.all(skip_tenant_check: true)
+  defp sweep_vault_index_update_log(%User{id: user_id}, old_dek, new_dek, new_dek_version, walk) do
+    each_batch(user_id, Engram.Notes.VaultIndexUpdateLog, walk, fn batch_ids ->
+      Repo.transaction(fn ->
+        rows =
+          from(l in Engram.Notes.VaultIndexUpdateLog,
+            where: l.id in ^batch_ids,
+            lock: "FOR UPDATE"
+          )
+          |> Repo.all(skip_tenant_check: true)
 
-          Enum.each(rows, &rewrap_index_update(&1, user_id, old_dek, new_dek, new_dek_version))
-        end)
-        |> case do
-          {:ok, _} -> :ok
-          {:error, reason} -> {:error, reason}
-        end
+        Enum.each(rows, &rewrap_index_update(&1, user_id, old_dek, new_dek, new_dek_version))
+      end)
+      |> case do
+        {:ok, _} -> :ok
+        {:error, reason} -> {:error, reason}
       end
-    )
+    end)
   end
 
   defp rewrap_index_update(row, user_id, old_dek, new_dek, new_dek_version) do

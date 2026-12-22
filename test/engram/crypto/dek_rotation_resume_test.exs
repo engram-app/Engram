@@ -10,7 +10,15 @@ defmodule Engram.Crypto.DekRotationResumeTest do
   alias Engram.Accounts.User
   alias Engram.Attachments.Uploads
   alias Engram.Crypto
-  alias Engram.Crypto.{Envelope, RotationLock, RotationTakenOverError, UserDekRotation}
+
+  alias Engram.Crypto.{
+    Envelope,
+    RotationLock,
+    RotationProgress,
+    RotationTakenOverError,
+    UserDekRotation
+  }
+
   alias Engram.Indexing
   alias Engram.Indexing.VectorCache
   alias Engram.Links.NoteLink
@@ -295,6 +303,109 @@ defmodule Engram.Crypto.DekRotationResumeTest do
     end
   end
 
+  # A row already converted is made unreadable before the rerun: a sweep that
+  # went over it again would raise, so finishing proves it did not.
+  describe "the saved position" do
+    setup do
+      prev = Application.get_env(:engram, UserDekRotation, [])
+      Application.put_env(:engram, UserDekRotation, Keyword.put(prev, :chunk_bytes, 1))
+      on_exit(fn -> Application.put_env(:engram, UserDekRotation, prev) end)
+
+      Repo.query!("""
+      CREATE FUNCTION stop_rotation() RETURNS trigger LANGUAGE plpgsql AS
+      $$ BEGIN RAISE EXCEPTION 'stopped by the test'; END $$
+      """)
+
+      :ok
+    end
+
+    defp stop_at_row!(user, table, id) do
+      Repo.query!(
+        "CREATE TRIGGER stop_rotation BEFORE UPDATE ON #{table} FOR EACH ROW " <>
+          "WHEN (OLD.id = '#{id}') EXECUTE FUNCTION stop_rotation()"
+      )
+
+      catch_error(UserDekRotation.rotate_user(user.id))
+      Repo.query!("DROP TRIGGER stop_rotation ON #{table}")
+      :ok
+    end
+
+    defp cursor(user) do
+      Repo.with_tenant!(user.id, fn -> Repo.get!(RotationProgress, user.id).cursor end)
+    end
+
+    defp garble!(table, id) do
+      %{num_rows: 1} =
+        Repo.query!("UPDATE #{table} SET title_ciphertext = $2 WHERE id = $1", [
+          Ecto.UUID.dump!(id),
+          :crypto.strong_rand_bytes(32)
+        ])
+    end
+
+    test "covers exactly the converted notes, and the rerun starts after them",
+         %{user: user, vault: vault} do
+      for i <- 1..3 do
+        attrs = %{"path" => "N#{i}.md", "content" => "n#{i}"}
+        {:ok, _} = Notes.upsert_note(user, vault, attrs, actor: "api")
+      end
+
+      [first, second, third | _] =
+        Repo.with_tenant!(user.id, fn ->
+          Repo.all(from(n in Engram.Notes.Note, order_by: n.id, select: n.id))
+        end)
+
+      :ok = stop_at_row!(user, "notes", third)
+
+      assert %{"done" => ["folders"], "sweep" => "notes", "after" => ^second} = cursor(user)
+
+      garble!("notes", first)
+      assert :ok = UserDekRotation.rotate_user(user.id)
+      assert progress(user) == []
+    end
+
+    test "covers exactly the converted attachments: no file is moved twice",
+         %{user: user, vault: vault} do
+      ids =
+        for i <- 1..3,
+            do: Engram.Fixtures.v1_attachment!(user, vault, "f#{i}.bin", "file #{i}").id
+
+      [first, second, third] = Enum.sort(ids)
+      :ok = stop_at_row!(user, "attachments", second)
+
+      assert %{"sweep" => "attachments", "after" => ^first, "done" => done} = cursor(user)
+      assert "notes" in done
+
+      Repo.query!("UPDATE attachments SET path_ciphertext = $2 WHERE id = $1", [
+        Ecto.UUID.dump!(first),
+        :crypto.strong_rand_bytes(32)
+      ])
+
+      assert :ok = UserDekRotation.rotate_user(user.id)
+
+      for id <- [second, third] do
+        att =
+          Repo.get!(Engram.Attachments.Attachment, id, skip_tenant_check: true)
+
+        assert {:ok, %{path: "f" <> _}} =
+                 Crypto.maybe_decrypt_attachment_fields(att, row(user))
+      end
+    end
+
+    test "is refused to a run that was taken over", %{user: user} do
+      {%{slice: 1}, _sealed, _dek} = start!(user)
+      :ok = RotationLock.pause(user.id, 1)
+      {:ok, %{slice: 2, cursor: %{}}} = RotationLock.acquire(user.id, nil)
+
+      assert_raise RotationTakenOverError, fn ->
+        Repo.with_tenant!(user.id, fn ->
+          RotationLock.save_position!(user.id, 1, %{"done" => ["folders"]})
+        end)
+      end
+
+      assert cursor(user) == %{}
+    end
+  end
+
   describe "a run that was taken over" do
     test "writes nothing more and leaves the rotation to the other run", ctx do
       %{user: user, vault: vault} = ctx
@@ -321,20 +432,20 @@ defmodule Engram.Crypto.DekRotationResumeTest do
       seed_every_table!(user, vault)
       links = links(user)
 
-      # Every sweep's first write to `vaults` moves the slice on, as a
-      # takeover committed just before the next transaction would.
+      # Moves the slice on once `vaults` is swept and its position saved, as a
+      # takeover that commits before the next transaction would.
       Repo.query!("""
       CREATE FUNCTION take_over() RETURNS trigger LANGUAGE plpgsql AS
       $$ BEGIN
         UPDATE dek_rotation_progress SET slice = slice + 1, heartbeat_at = NULL
         WHERE user_id = NEW.user_id;
-        RETURN NEW;
+        RETURN NULL;
       END $$
       """)
 
       Repo.query!(
-        "CREATE TRIGGER take_over BEFORE UPDATE ON vaults " <>
-          "FOR EACH ROW EXECUTE FUNCTION take_over()"
+        "CREATE TRIGGER take_over AFTER UPDATE OF cursor ON dek_rotation_progress " <>
+          "FOR EACH ROW WHEN (NEW.cursor->>'sweep' = 'vaults') EXECUTE FUNCTION take_over()"
       )
 
       assert {:error, :rotation_taken_over} = UserDekRotation.rotate_user(user.id)
@@ -343,7 +454,7 @@ defmodule Engram.Crypto.DekRotationResumeTest do
       # Swept after `vaults`: the refused flip alone would leave these changed.
       assert links(user) == links
 
-      Repo.query!("DROP TRIGGER take_over ON vaults")
+      Repo.query!("DROP TRIGGER take_over ON dek_rotation_progress")
       assert :ok = UserDekRotation.rotate_user(user.id)
       assert_finished_and_readable(user, vault)
     end

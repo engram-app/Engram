@@ -315,8 +315,8 @@ defmodule Engram.Indexing.VectorCacheTest do
       new_ck = Crypto.dek_content_hash_key_from_bytes(new_dek)
       put(user, dek, "twice", vector(4))
 
-      :ok = VectorCache.rotate(user.id, dek, new_dek)
-      :ok = VectorCache.rotate(user.id, dek, new_dek)
+      :ok = VectorCache.rotate(user.id, dek, new_dek, %{after: nil, save: fn _key -> :ok end})
+      :ok = VectorCache.rotate(user.id, dek, new_dek, %{after: nil, save: fn _key -> :ok end})
 
       key = VectorCache.key(new_ck, "twice", @opts)
       assert %{^key => _} = VectorCache.get_many(user.id, new_dek, [key])
@@ -355,7 +355,9 @@ defmodule Engram.Indexing.VectorCacheTest do
 
       on_exit(fn -> :telemetry.detach(handler) end)
 
-      assert :ok = VectorCache.rotate(user.id, dek, new_dek)
+      assert :ok =
+               VectorCache.rotate(user.id, dek, new_dek, %{after: nil, save: fn _key -> :ok end})
+
       :telemetry.detach(handler)
       assert Process.get(:deleted_note)
 
