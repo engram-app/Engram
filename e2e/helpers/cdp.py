@@ -695,6 +695,51 @@ class CdpClient:
         """The active editor's text, or None when no editor is open."""
         return await self.evaluate("app.workspace.activeEditor?.editor?.getValue() ?? null")
 
+    async def arm_change_spy(self) -> None:
+        """Record every server change the sync engine takes in from now on.
+
+        Wraps the two inbound doors, the live event (`handleStreamEvent`) and
+        the catch-up feed row (`applySyncChange`), and records each one AFTER
+        the plugin has finished with it. Read with `wait_for_change`. This
+        proves a device received an announcement it then chose to ignore, which
+        nothing on disk can show. Full paths stay in the renderer; the plugin's
+        own log lines carry only per-session labels. Re-arm after a plugin
+        reload, which builds a new engine.
+        """
+        await self.evaluate(
+            f"(() => {{ const e = {ENGINE_PATH};"
+            " window.__e2eChanges = [];"
+            " for (const via of ['handleStreamEvent', 'applySyncChange']) {"
+            "  delete e[via]; const orig = e[via];"
+            "  e[via] = async function (c) {"
+            "   try { return await orig.call(this, c); }"
+            "   finally { window.__e2eChanges.push({via, path: c.path,"
+            "    kind: c.kind ?? c.type ?? 'note', seq: c.seq ?? null,"
+            "    deleted: c.deleted ?? c.event_type === 'delete'}); }"
+            "  };"
+            " }"
+            " return true; })()"
+        )
+
+    async def wait_for_change(
+        self, via: str, timeout: float = DELIVERY_TIMEOUT, **match
+    ) -> dict:
+        """The first change `arm_change_spy` recorded through `via` whose
+        fields equal `match` (path, kind, deleted, seq)."""
+        deadline = time.monotonic() + timeout
+        seen: list[dict] = []
+        while time.monotonic() < deadline:
+            raw = await self.evaluate("JSON.stringify(window.__e2eChanges || [])")
+            seen = json.loads(raw or "[]")
+            for change in seen:
+                if change["via"] == via and all(change[k] == v for k, v in match.items()):
+                    return change
+            await asyncio.sleep(0.3)
+        raise TimeoutError(
+            f"No {via} change matching {match} on CDP port {self.port} after "
+            f"{timeout}s. Recorded: {seen[-20:]}"
+        )
+
     async def arm_vault_spy(self) -> None:
         """Record every vault create, delete and rename from now on, until disarmed.
 
