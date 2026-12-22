@@ -943,8 +943,9 @@ defmodule Engram.Workers.ReconcilePointsBudgetTest do
 
     # Half the real spend would let a day pass twice its token ceiling.
     test "a recap's token estimate follows the chunk size", %{user: user, vault: vault} do
-      full_notes(user, vault, 1, 200)
+      # First, so the note is stamped 6: a recap skips notes behind the build.
       Engram.ServiceConfig.put_override(:chunk_2x, true)
+      full_notes(user, vault, 1, 200)
 
       assert :ok = perform_job(ReconcileEmbeddings, %{"mode" => "reverify"})
       assert [%{args: %{"budget_tokens" => tokens}}] = recap_jobs()

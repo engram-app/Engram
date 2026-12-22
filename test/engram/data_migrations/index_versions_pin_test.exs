@@ -173,13 +173,29 @@ defmodule Engram.DataMigrations.IndexVersionsPinTest do
       :ok
     end
 
+    # `behind` is the control: the same sweep queues a note that IS stale, so
+    # "nothing queued" is never just a sweep that did not run.
     defp assert_nothing_embeds!(note) do
       refute EmbedNote.version_stale?(note)
+      behind = stamped_note(4, 5)
+      spent = Rebuild.ledger().spent_tokens
       expect(Engram.MockEmbedder, :embed_texts, 0, fn _ -> flunk("Voyage called") end)
       assert :ok = perform_job(ReconcileEmbeddings, %{})
 
       for worker <- [EmbedNote, RebuildStaleNote, RefreshKeywordVectors] do
         refute_enqueued(worker: worker, args: %{"note_id" => note.id})
+      end
+
+      assert_enqueued(worker: RebuildStaleNote, args: %{"note_id" => behind.id})
+
+      # A job for the note that is already queued sends nothing either.
+      assert :ok = perform_job(EmbedNote, %{note_id: note.id, user_id: note.user_id})
+      assert Rebuild.ledger().spent_tokens == spent
+    end
+
+    test "no config file turns chunk_2x on" do
+      for file <- Path.wildcard("config/*.exs") do
+        refute File.read!(file) =~ "chunk_2x", "#{file} sets chunk_2x"
       end
     end
 
