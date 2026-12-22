@@ -63,7 +63,7 @@ for gate, expr in gate_args(jobs):
 # 5. Report-only e2e and every publish/deploy/alert job stay out of the queue.
 #    e2e uses the heavy runners and gates nothing (main_push_e2e_test.sh
 #    covers the main push that follows).
-for name in ["e2e-clerk-shard", "e2e-clerk", "e2e-crdt-shard", "e2e-crdt", "headless-protocol", "e2e-browser", "version-check",
+for name in ["e2e-clerk-shard", "e2e-clerk", "e2e-crdt-shard", "e2e-crdt", "headless-protocol", "e2e-browser-shard", "e2e-browser", "version-check",
              "huge-notes", "pg-repack", "build-and-publish-image", "mirror-image-to-ecr",
              "submit-dep-graph", "deploy-frontend", "alert-ci-failure", "ledger-append",
              "report-e2e-to-plugin"]:
