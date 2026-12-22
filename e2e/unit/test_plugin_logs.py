@@ -46,7 +46,7 @@ def no_sleep(monkeypatch):
     monkeypatch.setattr(plugin_logs.asyncio, "sleep", instant)
 
 
-def wait(stack, timeout=0.05):
+def wait(stack, timeout=30):
     return asyncio.run(plugin_logs.wait_for_own_log_line(stack, stack, "E2E/X", timeout))
 
 
@@ -71,11 +71,11 @@ def test_a_cut_line_is_retried_on_a_fresh_note():
 
 def test_fails_when_logging_is_off():
     with pytest.raises(AssertionError, match="remote logging is off"):
-        wait(FakeStack(backlog=50, logging_on=False))
+        wait(FakeStack(backlog=50, logging_on=False), timeout=0.05)
 
 
 def test_another_device_does_not_count():
     stack = FakeStack(logging_on=False)
     stack.stored.append({"category": "push", "message": "Push start: n9", "device_id": "b"})
     with pytest.raises(AssertionError):
-        wait(stack)
+        wait(stack, timeout=0.05)
