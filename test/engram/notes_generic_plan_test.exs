@@ -257,8 +257,8 @@ defmodule Engram.NotesGenericPlanTest do
     assert plan =~ "notes_path_live", plan
   end
 
-  # Prod 2026-12-22, a burst of creates: `put_frame_times/5` and the re-read
-  # after the insert, each once per create, took over 70 ms a call. Filtering
+  # Prod 2026-12-22, a burst of creates: `put_frame_times/5` and a full note
+  # read, each once per create, took about 7 ms a call (Engram#3170). Filtering
   # on the id AND the vault, they tied `notes_pkey` with every vault-led index
   # and walked the vault. The mode that goes wrong depends on the statistics:
   # the generic plan of an analyzed vault (`put_frame_times/5`), the CUSTOM
@@ -293,6 +293,23 @@ defmodule Engram.NotesGenericPlanTest do
             assert_pkey!(u, shape, ~r/^SELECT n0\."id".*"content_nonce" = \$/s, fn ->
               genesis!(u, v)
             end)
+    end
+
+    # Names only: the note is found by the id its name key resolves to, so the
+    # outer read is a lookup by id too. Before a create that id is NULL, and a
+    # vault-led index still read every note to find nothing. Once per create,
+    # so a first sync's reads grew with the square of the vault.
+    test "the lookup by path, with and without a note there", %{user: u, vaults: vaults} do
+      assert Notes.Location.names_only?()
+      by_path = ~r/^SELECT .*FROM "notes" AS n0.*name_key/s
+
+      for {shape, v} <- vaults do
+        assert_pkey!(u, shape, by_path, fn -> genesis!(u, v) end)
+
+        # In the root, and in a folder with no row yet (walked in the statement).
+        for path <- ["None.md", "No/Folder.md"],
+            do: assert_pkey!(u, shape, by_path, fn -> refute Notes.note_exists?(u, v, path) end)
+      end
     end
 
     test "every other read of one live note by id", %{user: u, vaults: vaults} do

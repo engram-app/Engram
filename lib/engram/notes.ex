@@ -245,9 +245,13 @@ defmodule Engram.Notes do
   # `scoped_live_id/3` with tombstones: the rows of `scoped/2` with that id.
   # A nil tenant raises, as `==` does: `(column = NULL) IS TRUE` would answer
   # "not found".
-  defp scoped_id(%{id: user_id}, vault, id) when is_binary(user_id) do
+  defp scoped_id(user, vault, id), do: from(n in scoped_checked(user, vault), where: n.id == ^id)
+
+  # The rows of `scoped/2`, its tenant only checked on rows another condition
+  # finds: for a query that finds its rows by id, never on its own (it would
+  # read the whole table).
+  defp scoped_checked(%{id: user_id}, vault) when is_binary(user_id) do
     from(n in Note,
-      where: n.id == ^id,
       where: fragment("(? = ?) IS TRUE", n.user_id, type(^user_id, Ecto.UUID)),
       where: ^checked_in_vault(vault)
     )
@@ -5775,8 +5779,14 @@ defmodule Engram.Notes do
       ids? = Keys.ids?()
       named? = named?(user, vault, opts)
 
+      # Names only, `at/6` is `n.id == (the id under the name key)`: a lookup by
+      # id, so the tenant is a check (`scoped_live_id/3` has the why). Release
+      # N's `path_id` lookup needs it as an index condition.
+      scope =
+        if Location.names_only?(), do: scoped_checked(user, vault), else: scoped(user, vault)
+
       query =
-        from(n in live_notes(user, vault, ids?),
+        from(n in only_live_notes(scope, ids?),
           where: ^Location.at(user, filter_key, vault_id(vault), path, ids?, named?)
         )
 
@@ -5813,9 +5823,11 @@ defmodule Engram.Notes do
   defp vault_id(%{id: id}), do: id
   defp vault_id(id), do: id
 
-  defp live_notes(user, vault, ids?) do
-    from(n in scoped_live(user, vault),
-      where: n.kind == "note",
+  defp live_notes(user, vault, ids?), do: only_live_notes(scoped(user, vault), ids?)
+
+  defp only_live_notes(scope, ids?) do
+    from(n in scope,
+      where: is_nil(n.deleted_at) and n.kind == "note",
       where: ^Keys.kind_match(:note, ids?)
     )
   end

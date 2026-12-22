@@ -193,7 +193,10 @@ separates them.
 ## Sixth instance: a lookup by id that also names the vault (2026-12-21, Engram#3170)
 
 - Prod, a burst of creates: `Notes.put_frame_times/5` and the re-read after a
-  create's insert (`refind/4`) averaged 71 and 75 ms a call.
+  create's insert (`refind/4`) looked like 71 and 75 ms a call. That was a
+  measuring error: the exporter's counters restarted under a new `task` label
+  and their lifetime totals were counted as new time. The burst really cost
+  about 7 ms a call, and the `SELECT` was the path lookup below, not `refind/4`.
 - Both filtered on `id` AND `vault_id`. Locally (2,000 notes in the vault, as
   `engram_app`, release P's indexes) that ties `notes_pkey` with the vault-led
   indexes, and the losing plan reads the vault: 227-231 buffers against 3-6.
@@ -210,7 +213,13 @@ separates them.
 - Limit: with no statistics on `notes` at all (a new database before its first
   ANALYZE) the planner takes a partial index such as `notes_name_live` for
   about one row and walks it whole. Rewording the tenant check cannot fix that.
-- Not covered: `id IN (...)` reads that also name the vault (a batch delete)
+- The lookup by path (`note_by_path_query`) is one too once names are the only
+  address: `id = (SELECT ... name_key ...)` plus the tenant. On a never-analyzed
+  vault its custom plan, the one it always runs, read the whole vault even with
+  no note at the path: 124 buffers at 1,000 notes, 460 at 4,000, now 2. It runs
+  once per create, so a first sync's reads grew with the square of the vault.
+- Not covered: the batch lookups by path (`located_ids_at/3`, `notes_within/5`;
+  not measured), `id IN (...)` reads that also name the vault (a batch delete)
   and the operator audits (`LineageAudit`, `BodyDriftAudit`).
 - Rule: a lookup by primary key composes from `scoped_live_id/3`. Test keyed
   lookups on a never-analyzed vault too, not only at the 40-tenant shape.
