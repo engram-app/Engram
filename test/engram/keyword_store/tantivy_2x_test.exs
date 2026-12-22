@@ -38,12 +38,21 @@ defmodule Engram.KeywordStore.Tantivy2xTest do
     Engram.Cache.clear_local(:rebuild)
     on_exit(fn -> Engram.Cache.clear_local(:rebuild) end)
 
+    # The vector store: holds what an upsert sends, and answers a point read
+    # as the real one does. The rebuild pass copies the old vectors from it.
+    {:ok, store} = Agent.start_link(fn -> %{} end)
+
     Bypass.stub(bypass, :any, :any, fn conn ->
-      {:ok, _body, conn} = Plug.Conn.read_body(conn, length: 50_000_000)
+      {:ok, raw, conn} = Plug.Conn.read_body(conn, length: 50_000_000)
+
+      result =
+        if String.ends_with?(conn.request_path, "/points"),
+          do: points(conn.method, store, Jason.decode!(raw)),
+          else: true
 
       conn
       |> Plug.Conn.put_resp_content_type("application/json")
-      |> Plug.Conn.send_resp(200, ~s({"result": true, "status": "ok"}))
+      |> Plug.Conn.send_resp(200, Jason.encode!(%{result: result, status: "ok", time: 0.001}))
     end)
 
     embed = fn texts -> {:ok, Enum.map(texts, fn _ -> [0.1, 0.2, 0.3] end)} end
@@ -51,7 +60,19 @@ defmodule Engram.KeywordStore.Tantivy2xTest do
     stub(Engram.MockEmbedder, :embed_texts, fn texts, _opts -> embed.(texts) end)
 
     {:ok, user} = Crypto.ensure_user_dek(insert(:user))
-    %{user: user, vault: insert(:vault, user: user)}
+    %{user: user, vault: insert(:vault, user: user), store: store}
+  end
+
+  defp points("PUT", store, %{"points" => points}) do
+    Agent.update(store, &Enum.into(points, &1, fn p -> {p["id"], p["vector"]} end))
+    %{operation_id: 1, status: "completed"}
+  end
+
+  defp points("POST", store, %{"ids" => ids} = body) do
+    held = Agent.get(store, &Map.take(&1, ids))
+    # Only the named vectors asked for; no caller here reads a payload.
+    names = body["with_vector"] || []
+    for {id, vector} <- held, do: %{id: id, vector: Map.take(vector, names)}
   end
 
   for shape <- [:split, :merged], flag <- [true, false] do
@@ -159,7 +180,7 @@ defmodule Engram.KeywordStore.Tantivy2xTest do
     kept = Enum.filter(now, &is_map_key(held, &1.id))
     assert Enum.any?(kept, &MapSet.equal?(doc_words(&1), words(piece))), "HARNESS: not kept"
 
-    assert sent == now |> Enum.map(& &1.id) |> Enum.sort()
+    assert_sent_once(sent, now)
     assert now_held == terms(ctx, note)
   end
 
@@ -173,16 +194,45 @@ defmodule Engram.KeywordStore.Tantivy2xTest do
       held = terms(ctx, note)
 
       chunk_2x!()
+      old_points = Agent.get(ctx.store, &map_size/1)
+      assert old_points == length(rows(ctx, note)), "HARNESS: the store misses old points"
       {held, sent} = fed(ctx, note, held, fn -> index!(ctx, note) end)
       assert chunker(note) == 6
 
       now = docs(ctx, note)
       refute Enum.any?(now, & &1[:covered])
       assert_own_words(ctx, note, now, content)
-      assert sent == now |> Enum.map(& &1.id) |> Enum.sort()
+      assert_sent_once(sent, now)
       assert held == terms(ctx, note)
 
       assert {^held, []} = fed(ctx, note, held, fn -> index!(ctx, note) end)
+    end
+  end
+
+  # The check above has to see both mistakes, in a real pass's own feed.
+  for {mistake, off, sql} <- [
+        {"twice", 1,
+         "INSERT INTO keyword_feed (user_id, vault_id, note_id, point_id, stamp, op, terms) " <>
+           "SELECT user_id, vault_id, note_id, point_id, stamp, op, terms FROM keyword_feed " <>
+           "WHERE terms IS NOT NULL LIMIT 1"},
+        {"not at all", -1,
+         "DELETE FROM keyword_feed WHERE seq = " <>
+           "(SELECT min(seq) FROM keyword_feed WHERE terms IS NOT NULL)"}
+      ] do
+    test "a doc sent #{mistake} fails the check", ctx do
+      note = put(ctx, content(:split))
+      index!(ctx, note)
+      chunk_2x!()
+
+      {_held, sent} =
+        fed(ctx, note, %{}, fn ->
+          index!(ctx, note)
+          assert %{num_rows: 1} = Repo.query!(unquote(sql))
+        end)
+
+      docs = docs(ctx, note)
+      assert length(sent) == length(docs) + unquote(off), "HARNESS: more than one mistake"
+      assert_raise ExUnit.AssertionError, fn -> assert_sent_once(sent, docs) end
     end
   end
 
@@ -227,6 +277,10 @@ defmodule Engram.KeywordStore.Tantivy2xTest do
     found = Enum.reduce(docs, MapSet.new(), &MapSet.union(doc_words(&1), &2))
     assert MapSet.difference(words(content), found) == MapSet.new()
   end
+
+  # `sent`, from `fed/4`: every doc of the note, each exactly once.
+  defp assert_sent_once(sent, docs),
+    do: assert(sent == docs |> Enum.map(& &1.id) |> Enum.sort())
 
   defp chunk_2x! do
     ServiceConfig.put_override(:chunk_2x, true)

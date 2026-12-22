@@ -114,14 +114,16 @@ defmodule Engram.RebuildTest do
       %{keyword: KeywordIndex.version()}
     end
 
-    for laid_out <- [5, 6], sparse? <- [true, false], reused? <- [true, false] do
+    # `sign`: of the keyword stamp, negative when the sparse write was skipped.
+    for laid_out <- [5, 6],
+        {sparse?, sign} <- [{true, 1}, {false, -1}],
+        reused? <- [true, false] do
       test "cut at #{laid_out}, sparse written: #{sparse?}, reused: #{reused?}", ctx do
-        {laid_out, sparse?} = {unquote(laid_out), unquote(sparse?)}
         note = %{chunker_version: 5, keyword_version: ctx.keyword}
-        how = [laid_out: laid_out, sparse?: sparse?]
-        keyword = if sparse?, do: ctx.keyword, else: -ctx.keyword
+        how = [laid_out: unquote(laid_out), sparse?: unquote(sparse?)]
 
-        assert Rebuild.pass_stamp(note, unquote(reused?), how) == {laid_out, keyword}
+        assert Rebuild.pass_stamp(note, unquote(reused?), how) ==
+                 {unquote(laid_out), unquote(sign) * ctx.keyword}
       end
     end
 
