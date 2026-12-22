@@ -325,8 +325,8 @@ defmodule Engram.Workers.RewriteNoteLinks do
       ids = Rewriter.source_note_ids(user, vault, hmacs, cursor, batch_size)
       linked = Rewriter.linked_basenames(user, vault, ids, hmacs)
       older = Rewriter.older_links(linked)
-      earlier = earlier_renames(args, Enum.map(entries, & &1["old_path_hmac"]))
       path_hmacs = Map.new(entries, &{&1["target_id"], &1["old_path_hmac"]})
+      earlier = earlier_renames(args, Map.new(entries, &{&1["old_path_hmac"], &1["target_id"]}))
 
       targets =
         linked
@@ -383,7 +383,7 @@ defmodule Engram.Workers.RewriteNoteLinks do
         |> Rewriter.linked_basenames(vault, ids, [old_basename_hmac])
         |> Rewriter.older_links()
 
-      since = earlier_renames(args, [old_path_hmac_b64])[old_path_hmac_b64]
+      since = earlier_renames(args, %{old_path_hmac_b64 => target_id})[old_path_hmac_b64]
       rewrite_each(user, vault, Enum.map(ids, &{&1, aged(target, &1, older, args, since)}))
       continue(args, ids, batch_size)
     end
@@ -622,10 +622,14 @@ defmodule Engram.Workers.RewriteNoteLinks do
       DateTime.compare(at, until) == :lt and
         (is_nil(since) or DateTime.compare(at, since) != :lt)
 
-  # `%{old_path_hmac => renamed_at}` of the newest rename of each path that is
-  # older than this job's and still waiting (a chain, its successor or its
-  # sweep). One read for the page, over the vault's pending rewrite jobs.
-  defp earlier_renames(%{"vault_id" => vault_id} = args, path_hmacs) do
+  # `%{old_path_hmac => renamed_at}` of the newest rename of each path by
+  # ANOTHER row that is older than this job's and still waiting (a chain, its
+  # successor or its sweep). A second job for the same row never bounds it.
+  # One read for the page, over the vault's pending rewrite jobs. `own` is
+  # this job's `%{old_path_hmac => target_id}`.
+  defp earlier_renames(%{"vault_id" => vault_id} = args, own) do
+    path_hmacs = Map.keys(own)
+
     case renamed_at(args) do
       nil ->
         %{}
@@ -650,11 +654,12 @@ defmodule Engram.Workers.RewriteNoteLinks do
               type(^path_hmacs, {:array, :string})
             ),
           select:
-            {fragment("? ->> 'old_path_hmac'", e.value), fragment("? ->> 'renamed_at'", j.args),
-             j.inserted_at}
+            {fragment("? ->> 'old_path_hmac'", e.value), fragment("? ->> 'target_id'", e.value),
+             fragment("? ->> 'renamed_at'", j.args), j.inserted_at}
         )
         |> Repo.all()
-        |> Enum.reduce(%{}, fn {hmac, iso, inserted_at}, acc ->
+        |> Enum.reject(fn {hmac, id, _iso, _inserted_at} -> own[hmac] == id end)
+        |> Enum.reduce(%{}, fn {hmac, _id, iso, inserted_at}, acc ->
           at = renamed_at(%{"renamed_at" => iso}) || inserted_at
 
           if DateTime.compare(at, until) == :lt,

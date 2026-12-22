@@ -190,7 +190,7 @@ defmodule Engram.Workers.RewriteNoteLinksTest do
 
       write!(user, vault, "Inbox.md", "# new")
       after_ = seed_source!(user, vault, "After.md", "[[Inbox]]")
-      {:ok, _} = Notes.delete_note(user, vault, "Inbox.md")
+      :ok = Notes.delete_note(user, vault, "Inbox.md")
 
       run!(job)
 
@@ -703,8 +703,8 @@ defmodule Engram.Workers.RewriteNoteLinksTest do
     user: user,
     vault: vault
   } do
-    {_old_id, renamed} = seed_rename!(user, vault)
     sources = for i <- 1..3, do: seed_source!(user, vault, "S#{i}.md", "see [[Old]] #{i}")
+    {_old_id, renamed} = seed_rename!(user, vault)
 
     {:ok, _job} =
       args_for(user, vault, renamed)

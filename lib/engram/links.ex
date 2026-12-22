@@ -289,9 +289,9 @@ defmodule Engram.Links do
   touched no link), the rows are left as they are instead of being deleted
   and re-inserted.
   """
-  @spec replace_links_basenames(map(), map(), binary(), [map()]) :: [binary()]
-  def replace_links_basenames(user, vault, source_note_id, parsed) do
-    {_changed?, basenames} = sync_links(user, vault, source_note_id, parsed)
+  @spec replace_links_basenames(map(), map(), binary(), [map()], keyword()) :: [binary()]
+  def replace_links_basenames(user, vault, source_note_id, parsed, opts \\ []) do
+    {_changed?, basenames} = sync_links(user, vault, source_note_id, parsed, opts)
     basenames
   end
 
@@ -300,7 +300,8 @@ defmodule Engram.Links do
   (false: they already matched `parsed` and nothing was written).
 
   `respelled: [{old_target, new_target}]`: links a rename rewrite changed,
-  which keep their age (`Engram.Links.LinkAge`).
+  which keep their age (`Engram.Links.LinkAge`). `written_at: fun` gives the
+  note's last write when the caller's own read already holds it.
   """
   @spec sync_links(map(), map(), binary(), [map()], keyword()) :: {boolean(), [binary()]}
   def sync_links(user, vault, source_note_id, parsed, opts \\ []) do
@@ -363,10 +364,10 @@ defmodule Engram.Links do
         # note costs a pooled connection and takes the whole extraction down
         # with it. Observed on a real vault at 145792 params (8576 links).
         # @insert_chunk keeps the worst case at 34k.
-        times =
-          link_times(edges, stored, filter_key, opts, fn ->
-            last_write_at(user, vault, source_note_id)
-          end)
+        written_at =
+          opts[:written_at] || fn -> last_write_at(user, vault, source_note_id) end
+
+        times = link_times(edges, stored, filter_key, opts, written_at)
 
         edges
         |> Enum.zip(times)

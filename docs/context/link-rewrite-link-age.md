@@ -20,6 +20,9 @@ There is no "is the name reused" check. A link to a new `Inbox` that is renamed 
 The link stays as typed, possibly dangling. It is never pointed somewhere else.
 
 - A restored or imported note: its links are as new as the restore or import.
+- A note that reaches the server after the rename, even if typed before it on an
+  offline device. The bind-time repair used to rewrite these for 10 minutes; it
+  now repairs only notes the server already held at rename time.
 - A note saved again after the rename, before its first indexing.
 - A note whose links were indexed again while a rewrite of it was in flight.
 - A link past the 20,000 stored per note that repeats a spelling.

@@ -335,6 +335,12 @@ defmodule Engram.Workers.ExtractNoteLinksTest do
       {:ok, _} =
         Notes.upsert_note(user, vault, %{"path" => "Old.md", "content" => "# t"}, actor: "api")
 
+      # Written before the rename, indexed after it.
+      {:ok, late} =
+        Notes.upsert_note(user, vault, %{"path" => "Late.md", "content" => "see [[Old]]"},
+          actor: "api"
+        )
+
       {:ok, _renamed} = Notes.rename_note(user, vault, "Old.md", "Fresh.md")
       [rename_job] = all_enqueued(worker: RewriteNoteLinks)
       clear_jobs!("Engram.Workers.RewriteNoteLinks")
@@ -344,11 +350,6 @@ defmodule Engram.Workers.ExtractNoteLinksTest do
         from(j in Oban.Job, where: j.worker == "Engram.Workers.RewriteNoteLinks"),
         set: [state: "completed", completed_at: DateTime.utc_now()]
       )
-
-      {:ok, late} =
-        Notes.upsert_note(user, vault, %{"path" => "Late.md", "content" => "see [[Old]]"},
-          actor: "api"
-        )
 
       assert :ok = perform_job(ExtractNoteLinks, %{note_id: late.id})
       [repair] = all_enqueued(worker: RewriteNoteLinks)
@@ -362,6 +363,27 @@ defmodule Engram.Workers.ExtractNoteLinksTest do
       assert :ok = perform_job(ExtractNoteLinks, %{note_id: late.id})
       assert [] == all_enqueued(worker: RewriteNoteLinks)
       assert [%{dangling: false}] = Links.links_for_note(user, late.id)
+    end
+
+    test "a note that arrives after the rename keeps the old name as typed", %{
+      user: user,
+      vault: vault
+    } do
+      {:ok, _} =
+        Notes.upsert_note(user, vault, %{"path" => "Old.md", "content" => "# t"}, actor: "api")
+
+      {:ok, _renamed} = Notes.rename_note(user, vault, "Old.md", "Fresh.md")
+
+      {:ok, late} =
+        Notes.upsert_note(user, vault, %{"path" => "Late.md", "content" => "see [[Old]]"},
+          actor: "api"
+        )
+
+      assert :ok = perform_job(ExtractNoteLinks, %{note_id: late.id})
+      repair = Enum.find(all_enqueued(worker: RewriteNoteLinks), & &1.args["sweep"])
+      assert :ok = perform_job(RewriteNoteLinks, repair.args)
+
+      assert [%{dangling: true}] = Links.links_for_note(user, late.id)
     end
 
     test "repair dedups against the rename's still-pending sweep",

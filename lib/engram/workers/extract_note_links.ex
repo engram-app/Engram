@@ -143,7 +143,8 @@ defmodule Engram.Workers.ExtractNoteLinks do
     case current_text(user, note, tail) do
       {:ok, content} ->
         parsed = Parser.extract(content)
-        basenames = Links.replace_links_basenames(user, vault, note.id, parsed)
+        opts = written_at(note, tail)
+        basenames = Links.replace_links_basenames(user, vault, note.id, parsed, opts)
         :ok = repair_rename_danglers(user, vault, parsed, basenames)
         :ok
 
@@ -156,6 +157,11 @@ defmodule Engram.Workers.ExtractNoteLinks do
         {:error, reason}
     end
   end
+
+  # With no tail the row read with the text holds the note's last write, so a
+  # new link's age (`Engram.Links.LinkAge`) costs no second read.
+  defp written_at(note, []), do: [written_at: fn -> note.updated_at end]
+  defp written_at(_note, _tail), do: []
 
   @doc """
   Leading-edge debounced job (~2s, `:link_extract_delay_seconds` app env key),
