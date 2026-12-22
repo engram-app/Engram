@@ -398,6 +398,9 @@ defmodule Engram.ServiceConfig.Overrides do
     plugin_update_email: :boolean,
     # The welcome email (`Engram.Workers.WelcomeEmail`), flags-only, default OFF.
     welcome_email: :boolean,
+    # B3 (`Engram.Notes.BodyWrite`): saves stop storing the text of a note its
+    # state gives back. Default false; no effect unless `body_from_state` is on.
+    body_write_stop: :boolean,
     # Flags-only (`Engram.ServiceConfig.Flags.paused?/1`, `Engram.ClientGate`):
     # `[%{"id" => uuid, "until" => UTC ISO 8601}]`. Never a DB row.
     paused_accounts: :paused_accounts
@@ -515,6 +518,8 @@ defmodule Engram.ServiceConfig.Overrides do
     fusion_rrf_k: :db_fallback,
     fusion_keyword_weight_pct: :db_fallback,
     fusion_exact_keyword_weight_pct: :db_fallback,
+    # The B3 write stop, same shape. Inert without `body_from_state`.
+    body_write_stop: :db_fallback,
     paused_accounts: :flags_only,
     folder_path_hash_drop: :flags_only,
     notes_shape_relax: :flags_only,

@@ -514,7 +514,7 @@ defmodule Engram.Workers.ReencodeEnvelopes do
   defp envelope_select(%{schema: Note}, key, aad_id, ct, nonce) do
     Map.merge(
       %{id: dynamic([r], field(r, ^key)), aad_id: dynamic([r], field(r, ^aad_id))},
-      Map.new(NoteBody.fields([ct, nonce]), fn
+      Map.new(NoteBody.fields([ct, nonce]) |> Map.take([ct, nonce]), fn
         {^ct, expr} -> {:ct, expr}
         {^nonce, expr} -> {:nonce, expr}
       end)

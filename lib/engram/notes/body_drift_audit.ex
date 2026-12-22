@@ -328,6 +328,7 @@ defmodule Engram.Notes.BodyDriftAudit do
       frontmatter_lost_repeated_key: 0,
       frontmatter_lost_number_text: 0,
       frontmatter_lost_other_text: 0,
+      state_only: 0,
       errors: %{},
       decode: %{},
       decode_by_clients: %{}
@@ -702,6 +703,9 @@ defmodule Engram.Notes.BodyDriftAudit do
 
       :tail_only ->
         %{acc | tail_only: acc.tail_only + 1}
+
+      :state_only ->
+        %{acc | state_only: acc.state_only + 1}
 
       :null_state_with_content ->
         gate(acc, :null_state_with_content, o, note_id)

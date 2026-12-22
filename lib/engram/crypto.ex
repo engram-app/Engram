@@ -13,7 +13,7 @@ defmodule Engram.Crypto do
   alias Engram.Crypto.KeyProvider.Resolver
   alias Engram.Logger.DecryptFailure
   alias Engram.Logger.Metadata
-  alias Engram.Notes.{BodyRead, BodyShadow}
+  alias Engram.Notes.{BodyRead, BodyShadow, BodyStamp}
   alias Engram.Repo
 
   require Logger
@@ -908,7 +908,8 @@ defmodule Engram.Crypto do
 
   @doc """
   `content` decrypted from the row's stored body (`content_ct`) under `dek`,
-  unscrubbed. Readers get the body through `Engram.Notes.BodyRead`, which
+  unscrubbed; derived from the CRDT state when the row stores none
+  (`Engram.Notes.BodyStamp`). Readers get the body through `Engram.Notes.BodyRead`, which
   calls this when the text comes from the stored body.
   """
   @spec decrypt_stored_content(Engram.Notes.Note.t(), <<_::256>>) ::
@@ -917,11 +918,33 @@ defmodule Engram.Crypto do
     do: {:ok, note}
 
   def decrypt_stored_content(%Engram.Notes.Note{} = note, dek) do
-    aad = row_aad(note, :notes, :content)
+    if BodyStamp.stamped?(note.content_ciphertext) do
+      BodyRead.derive_content(note, dek)
+    else
+      aad = row_aad(note, :notes, :content)
 
-    case Envelope.decrypt(note.content_ciphertext, note.content_nonce, dek, aad) do
-      {:ok, content} -> {:ok, %{note | content: content}}
-      :error -> {:error, :decrypt_failed}
+      case Envelope.decrypt(note.content_ciphertext, note.content_nonce, dek, aad) do
+        {:ok, content} -> {:ok, %{note | content: content}}
+        :error -> {:error, :decrypt_failed}
+      end
+    end
+  end
+
+  @doc """
+  The row's text as a `{ciphertext, nonce}` envelope under the notes content
+  AAD: the stored one byte for byte, or, for a row whose text is only in its
+  CRDT state (`Engram.Notes.BodyStamp`), the derived text sealed now. For
+  code that keeps a copy of the envelope (version history, export).
+  """
+  @spec content_envelope(Engram.Notes.Note.t(), User.t()) ::
+          {:ok, {binary() | nil, binary() | nil}} | {:error, term()}
+  def content_envelope(%Engram.Notes.Note{} = note, %User{} = user) do
+    if BodyStamp.stamped?(note.content_ciphertext) do
+      with {:ok, dek} <- get_dek(user),
+           {:ok, %{content: text}} <- BodyRead.derive_content(note, dek),
+           do: {:ok, Envelope.encrypt(text, dek, aad_for_row(:notes, :content, note.id))}
+    else
+      {:ok, {note.content_ciphertext, note.content_nonce}}
     end
   end
 

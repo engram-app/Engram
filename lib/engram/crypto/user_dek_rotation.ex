@@ -58,6 +58,7 @@ defmodule Engram.Crypto.UserDekRotation do
   alias Engram.Indexing
   alias Engram.Indexing.ChunkRows
   alias Engram.Logger.Metadata
+  alias Engram.Notes.BodyStamp
   alias Engram.Notes.CrdtLineageArchive
   alias Engram.Notes.CrdtUpdateLog
   alias Engram.Notes.FlatFields
@@ -1523,10 +1524,7 @@ defmodule Engram.Crypto.UserDekRotation do
   # Key ids survive a rotation (`sweep_frontmatter_keys/4` already rekeyed
   # the dictionary), so resolving under the new filter key finds the same ids.
   defp flat_fields(user_id, note, new_dek, new_filter_key) do
-    aad = Crypto.aad_for_row(:notes, :content, note.id)
-
-    case note.content_ciphertext &&
-           Envelope.decrypt(note.content_ciphertext, note.content_nonce, new_dek, aad) do
+    case stored_text(note, new_dek) do
       {:ok, content} ->
         flat = FlatFields.extract(content, new_filter_key)
         {ids, _skipped} = FrontmatterKeys.resolve(user_id, new_dek, flat.names)
@@ -1535,6 +1533,16 @@ defmodule Engram.Crypto.UserDekRotation do
       _ ->
         FlatFields.empty()
     end
+  end
+
+  # A rotated row's text under the new DEK, bound AAD whatever version the
+  # row still carries; from its state when it stores no text (`BodyStamp`).
+  defp stored_text(%{content_ciphertext: nil}, _dek), do: :error
+
+  defp stored_text(note, dek) do
+    note = %{note | dek_version: Crypto.row_version_aad_bound()}
+
+    with {:ok, %{content: text}} <- Crypto.decrypt_stored_content(note, dek), do: {:ok, text}
   end
 
   # `note_attrs` HMACs are under the old key, so the rows are rebuilt from
@@ -1667,20 +1675,13 @@ defmodule Engram.Crypto.UserDekRotation do
     notes
     |> Enum.flat_map(fn %{
                           id: id,
-                          content_ciphertext: content_ct,
-                          content_nonce: content_nonce,
                           chunker_version: chunker,
                           path_ciphertext: path_ct,
                           path_nonce: path_nonce
-                        } ->
-      with true <- is_binary(content_ct),
-           {:ok, content} <-
-             Envelope.decrypt(
-               content_ct,
-               content_nonce,
-               dek,
-               Crypto.aad_for_row(:notes, :content, id)
-             ),
+                        } = row ->
+      {note, _} = NoteBody.to_note(row, [])
+
+      with {:ok, content} <- stored_text(note, dek),
            {:ok, path} <- display_path(id, path_ct, path_nonce, dek, keyless) do
         rows = Map.fetch!(rows_by_note, id)
         [{id, Indexing.stored_texts(content, path, rows, old_ck, chunker)}]
@@ -2457,7 +2458,9 @@ defmodule Engram.Crypto.UserDekRotation do
         ct = Map.get(note, ct_field)
         nonce = Map.get(note, nonce_field)
 
-        if is_nil(ct) or is_nil(nonce) do
+        # A stamp holds no text to rewrap: the state it stands for is
+        # rewrapped below (`rewrap_crdt_state/3`).
+        if is_nil(ct) or is_nil(nonce) or BodyStamp.stamped?(ct) do
           []
         else
           old_aad = old_aad_for(:notes, column, note)

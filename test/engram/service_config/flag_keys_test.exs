@@ -310,6 +310,16 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     assert Engram.ServiceConfig.get(:mcp_direct_downloads, false) == false
   end
 
+  # Body-once B3 (#3038): flipped by a reviewed flags PR on prod, a DB row on
+  # self-host, and inert without `body_from_state`.
+  test "the body write stop is a typed flag key with a DB fallback, default off" do
+    assert {:ok, :body_write_stop} = Overrides.flag_key("body_write_stop")
+    refute :body_write_stop in Overrides.flags_only()
+    assert :ok = Overrides.validate(:body_write_stop, true)
+    assert {:error, _} = Overrides.validate(:body_write_stop, "on")
+    refute Engram.Notes.BodyWrite.on?()
+  end
+
   # `name_reads` and `canvas_shape_heal` each shipped without a flag key, so
   # a flags PR could not flip them (the parser drops unknown keys). Every
   # DataMigration's kill switch, the ServiceConfig key its `enabled?/0`

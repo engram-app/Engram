@@ -1,0 +1,420 @@
+defmodule Engram.Notes.BodyWriteTest do
+  @moduledoc """
+  B3 of "store the note body once" (#3038): with `:body_write_stop` AND
+  `:body_from_state` on, a save of a note whose CRDT state gives its text
+  back stores a `BodyStamp` in `content_ct` instead of the text. Every
+  writer goes through `BodyWrite.store/3`, every reader keeps serving the
+  right text whatever the switches say later, and a row that cannot be read
+  is an error, never blank or old text.
+  """
+  use Engram.DataCase, async: false
+
+  import ExUnit.CaptureLog
+
+  alias Engram.{Crypto, Notes, Repo, ServiceConfig}
+  alias Engram.Crypto.{Envelope, HMAC, UserDekRotation}
+
+  alias Engram.Notes.{
+    BodyDriftAudit,
+    BodyShadow,
+    BodyStamp,
+    BodyWrite,
+    CrdtBridge,
+    CrdtCheckpoint,
+    CrdtRegistry,
+    Note,
+    Revision,
+    Revisions
+  }
+
+  @text "---\ntitle: Once\n---\nthe body stored once\n"
+
+  setup do
+    user = insert(:user)
+    insert(:user_limit_override, user: user, key: "vaults_cap", value: %{"v" => -1})
+    {:ok, user} = Crypto.ensure_user_dek(user)
+    {:ok, vault, _} = Engram.Vaults.register_vault(user, "BodyWrite", Ecto.UUID.generate())
+
+    me = self()
+    id = "body-write-#{System.unique_integer([:positive])}"
+
+    :telemetry.attach(
+      id,
+      [:engram, :notes, :body_write],
+      fn _event, _measurements, meta, _ -> send(me, {:body_write, meta}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(id) end)
+    %{user: user, vault: vault}
+  end
+
+  defp on! do
+    read!(true)
+    stop!(true)
+  end
+
+  defp read!(value), do: ServiceConfig.put_override(:body_from_state, value)
+  defp stop!(value), do: ServiceConfig.put_override(:body_write_stop, value)
+
+  defp write(user, vault, path, content) do
+    {:ok, note} = Notes.upsert_note(user, vault, %{path: path, content: content}, actor: "api")
+    on_exit(fn -> CrdtRegistry.terminate_room(note.id) end)
+    CrdtRegistry.terminate_room(note.id)
+    note
+  end
+
+  defp raw(user, id), do: Repo.with_tenant!(user.id, fn -> Engram.Fixtures.raw_note!(id) end)
+  defp stamped?(user, id), do: BodyStamp.stamped?(raw(user, id).content_ciphertext)
+
+  # The body row as Postgres holds it.
+  defp row(id) do
+    %{rows: [[ct_len, bytes]]} =
+      Repo.query!(
+        "SELECT octet_length(content_ct), content_bytes FROM note_bodies WHERE note_id = $1",
+        [Ecto.UUID.dump!(id)]
+      )
+
+    %{ct_len: ct_len, bytes: bytes}
+  end
+
+  # What every server read serves.
+  defp assert_reads(user, vault, id, path, text) do
+    assert {:ok, %{content: ^text}} = Notes.get_note_by_id(user, vault, id)
+    assert {:ok, %{content: ^text}} = Notes.get_note(user, vault, path)
+
+    [{_, fetch}] = Notes.get_notes_within(user, vault, [path], 1_000_000)
+    assert %{content: ^text} = fetch.()
+
+    {:ok, %{changes: changes}} = Notes.list_changes_by_seq(user, vault, 0)
+    assert %{content: ^text} = Enum.find(changes, &(&1.id == id))
+
+    {:ok, worker} = Notes.fetch_note_for_worker(id, user.id)
+    assert {:ok, %{content: ^text}} = Crypto.maybe_decrypt_note_fields(worker, user)
+  end
+
+  defp checkpoint!(user, vault, id, text) do
+    {:ok, state} = Crypto.decrypt_crdt_state(raw(user, id), user)
+    {:ok, doc} = CrdtBridge.doc_from_state(state)
+    :ok = CrdtBridge.diff_into_text(Yex.Doc.get_text(doc, CrdtBridge.text_name()), text)
+    :ok = CrdtCheckpoint.checkpoint(user.id, vault.id, id, doc)
+  end
+
+  describe "the switch" do
+    test "off by default: the text is stored", %{user: u, vault: v} do
+      read!(true)
+      n = write(u, v, "a.md", @text)
+
+      refute BodyWrite.on?()
+      refute stamped?(u, n.id)
+      refute_received {:body_write, _}
+    end
+
+    test "no effect unless body_from_state is on", %{user: u, vault: v} do
+      stop!(true)
+
+      for read <- [false, nil] do
+        read!(read)
+        refute BodyWrite.on?()
+        n = write(u, v, "alone-#{inspect(read)}.md", @text)
+        refute stamped?(u, n.id)
+      end
+
+      refute_received {:body_write, _}
+    end
+
+    test "both on: no text in content_ct, its size kept, every read right",
+         %{user: u, vault: v} do
+      both = write(u, v, "both.md", @text)
+      on!()
+      n = write(u, v, "once.md", @text)
+
+      assert stamped?(u, n.id)
+      assert row(n.id) == %{ct_len: BodyStamp.merged_bytes(), bytes: row(both.id).bytes}
+      assert_received {:body_write, %{stored: :state, reason: :derived, kind: :text}}
+      assert_reads(u, v, n.id, "once.md", @text)
+    end
+  end
+
+  describe "every writer" do
+    setup %{user: u, vault: v} do
+      stored = write(u, v, "w.md", @text)
+      refute stamped?(u, stored.id)
+      on!()
+      %{id: stored.id}
+    end
+
+    test "rewrite, twice at the same size", %{user: u, vault: v, id: id} do
+      for text <- ["body one\n", "body two\n"] do
+        write(u, v, "w.md", text)
+        assert stamped?(u, id)
+        # The body row and the notes row name the same write.
+        assert Engram.Notes.NoteBody.drift_ids(Repo, [id]) == []
+        assert_reads(u, v, id, "w.md", text)
+      end
+    end
+
+    test "CRDT checkpoint", %{user: u, vault: v, id: id} do
+      checkpoint!(u, v, id, "typed in the editor\n")
+      assert stamped?(u, id)
+
+      {:ok, %{content: text}} = Notes.get_note_by_id(u, v, id)
+      assert text =~ "typed in the editor"
+    end
+
+    test "rename", %{user: u, vault: v, id: id} do
+      {:ok, _} = Notes.rename_note(u, v, "w.md", "sub/renamed.md")
+      assert stamped?(u, id)
+      assert_reads(u, v, id, "sub/renamed.md", @text)
+    end
+
+    test "rename to a type that is not projected stores the text again",
+         %{user: u, vault: v, id: id} do
+      write(u, v, "w.md", "now stored once\n")
+      assert stamped?(u, id)
+
+      {:ok, _} = Notes.rename_note(u, v, "w.md", "w.txt")
+      refute stamped?(u, id)
+      assert_reads(u, v, id, "w.txt", "now stored once\n")
+    end
+
+    test "a save after its note was trashed", %{user: u, vault: v} do
+      write(u, v, "w.md", "trashed text\n")
+      :ok = Notes.delete_note(u, v, "w.md")
+      write(u, v, "w.md", "trashed text\n")
+
+      {:ok, live} = Notes.get_note(u, v, "w.md")
+      assert live.content == "trashed text\n"
+      assert stamped?(u, live.id)
+    end
+
+    test "canvas", %{user: u, vault: v} do
+      board =
+        ~s({"nodes":[{"id":"a","type":"text","text":"Card","x":0,"y":0,"width":9,"height":9}],"edges":[]})
+
+      n = write(u, v, "b.canvas", board)
+      assert {:ok, :canvas, _} = BodyStamp.decode(raw(u, n.id).content_ciphertext)
+      {:ok, %{content: text}} = Notes.get_note_by_id(u, v, n.id)
+      assert Jason.decode!(text)["nodes"] |> hd() |> Map.get("text") == "Card"
+    end
+  end
+
+  describe "what keeps content_ct" do
+    setup do
+      on!()
+      :ok
+    end
+
+    test "a .txt note", %{user: u, vault: v} do
+      n = write(u, v, "data.txt", "plain\n")
+      refute stamped?(u, n.id)
+      assert_received {:body_write, %{stored: :both, reason: :not_projectable}}
+      assert_reads(u, v, n.id, "data.txt", "plain\n")
+    end
+
+    test "an empty note", %{user: u, vault: v} do
+      n = write(u, v, "empty.md", "")
+      refute stamped?(u, n.id)
+      assert_received {:body_write, %{stored: :both, reason: :empty}}
+    end
+
+    test "no state, a state the derive refuses, or one that gives another text",
+         %{user: u, vault: v} do
+      n = write(u, v, "s.md", @text)
+      row = raw(u, n.id)
+      {:ok, enc} = Crypto.encrypt_note_fields(%{content: @text}, u, n.id)
+      body = %{id: n.id, path: "s.md", text: @text}
+      with_row = &Map.put(body, :row, &1)
+
+      no_state = %{row | crdt_state_ciphertext: nil, crdt_state_nonce: nil}
+
+      {:ok, {ct, nonce}} =
+        Crypto.encrypt_crdt_state(<<0xFF, 0xFF, 0xFF, 0xFF, 0x0F>>, u, n.id)
+
+      refused = %{row | crdt_state_ciphertext: ct, crdt_state_nonce: nonce}
+      flush()
+
+      capture_log(fn ->
+        assert BodyWrite.store(enc, u, body) == enc
+        assert_received {:body_write, %{stored: :both, reason: :no_state}}
+        assert BodyWrite.store(enc, u, with_row.(no_state)) == enc
+        assert_received {:body_write, %{stored: :both, reason: :no_state}}
+        assert BodyWrite.store(enc, u, with_row.(refused)) == enc
+        assert_received {:body_write, %{stored: :both, reason: :derive_failed}}
+      end)
+
+      assert BodyWrite.store(enc, u, %{with_row.(row) | text: "other"}) == enc
+      assert_received {:body_write, %{stored: :both, reason: :text_differs}}
+
+      # The control: the same call with the row's own state drops the text.
+      assert BodyStamp.stamped?(BodyWrite.store(enc, u, with_row.(row)).content_ciphertext)
+    end
+  end
+
+  describe "turning the switches off again" do
+    test "body_from_state off: rows saved without text still read right, the next save stores it",
+         %{user: u, vault: v} do
+      n = write(u, v, "back.md", "old text\n")
+      on!()
+      write(u, v, "back.md", @text)
+      assert stamped?(u, n.id)
+
+      read!(false)
+      assert_reads(u, v, n.id, "back.md", @text)
+      # Its code paths that name the stored body.
+      assert {:ok, %{content: @text}} = Crypto.decrypt_note_fields_stored(raw(u, n.id), u)
+      assert {:ok, %{content: @text}} = Crypto.decrypt_note_fields_unscrubbed(raw(u, n.id), u)
+
+      write(u, v, "back.md", "after\n")
+      refute stamped?(u, n.id)
+      assert_reads(u, v, n.id, "back.md", "after\n")
+    end
+
+    test "a state that cannot be read is an error, never blank", %{user: u, vault: v} do
+      on!()
+      n = write(u, v, "lost.md", "SECRET body\n")
+      {:ok, {ct, nonce}} = Crypto.encrypt_crdt_state(<<0xFF, 0xFF, 0xFF, 0xFF, 0x0F>>, u, n.id)
+      Engram.Fixtures.write_note_body!(n.id, crdt_state_ciphertext: ct, crdt_state_nonce: nonce)
+
+      for read <- [true, false] do
+        read!(read)
+
+        log =
+          capture_log(fn ->
+            assert {:error, :decrypt_failed} = Crypto.maybe_decrypt_note_fields(raw(u, n.id), u)
+          end)
+
+        assert log =~ HMAC.hash_id(n.id)
+        refute log =~ "SECRET"
+        refute log =~ "lost.md"
+      end
+    end
+
+    # A release from before the stamp opens `content_ct` as an envelope. It
+    # must fail there: a NULL would read as a blank note.
+    test "an older release gets an error for a stamp, not text", %{user: u, vault: v} do
+      on!()
+      n = write(u, v, "older.md", @text)
+      %Note{content_ciphertext: ct, content_nonce: nonce} = raw(u, n.id)
+      {:ok, dek} = Crypto.get_dek(u)
+
+      assert is_binary(ct) and is_binary(nonce)
+      assert byte_size(ct) < Envelope.tag_bytes()
+      aad = Crypto.aad_for_row(:notes, :content, n.id)
+      assert Envelope.decrypt(ct, nonce, dek, aad) == :error
+    end
+  end
+
+  describe "page byte budgets" do
+    for read <- [true, false] do
+      test "a page of notes with no stored text is still cut (body_from_state #{read})",
+           %{user: u, vault: v} do
+        on!()
+
+        ids =
+          for i <- 1..5 do
+            text = Base.encode64(:crypto.strong_rand_bytes(30 * 1024))
+            write(u, v, "big#{i}.md", text).id
+          end
+
+        assert Enum.all?(ids, &stamped?(u, &1))
+        read!(unquote(read))
+
+        {:ok, %{changes: page, has_more: more}} =
+          Notes.list_changes_by_seq(u, v, 0, limit: 500, max_bytes: 100 * 1024)
+
+        assert more
+        assert length(page) in 1..4
+      end
+    end
+  end
+
+  describe "version history" do
+    test "a write over a note with no stored text records the replaced text",
+         %{user: u, vault: v} do
+      on!()
+      n = write(u, v, "h.md", "first version\n")
+      before = raw(u, n.id)
+      assert BodyStamp.stamped?(before.content_ciphertext)
+
+      assert :ok =
+               Repo.with_tenant!(u.id, fn ->
+                 Revisions.record_write(before, "sync", true, DateTime.utc_now())
+               end)
+
+      revs = Repo.with_tenant!(u.id, fn -> Repo.all(Revision) end)
+      baseline = Enum.find(revs, &(&1.note_id == n.id and &1.origin == "baseline"))
+      assert {:ok, "first version\n"} = Revisions.decrypt_pending(baseline, u)
+      assert baseline.content_hash == before.content_hash
+    end
+  end
+
+  test "a DEK rotation keeps the text readable", %{user: u, vault: v} do
+    on!()
+    n = write(u, v, "rot.md", @text)
+    assert stamped?(u, n.id)
+
+    assert :ok = UserDekRotation.rotate_user(u.id)
+    u = Engram.Accounts.get_user_uncached(u.id)
+
+    assert stamped?(u, n.id)
+    assert {:ok, %{content: @text}} = Notes.get_note_by_id(u, v, n.id)
+  end
+
+  test "content_envelope seals the derived text, or hands the stored one over",
+       %{user: u, vault: v} do
+    kept = raw(u, write(u, v, "kept.md", @text).id)
+    pair = {kept.content_ciphertext, kept.content_nonce}
+    assert Crypto.content_envelope(kept, u) == {:ok, pair}
+
+    on!()
+    once = raw(u, write(u, v, "sealed.md", @text).id)
+    {:ok, {ct, nonce}} = Crypto.content_envelope(once, u)
+    {:ok, dek} = Crypto.get_dek(u)
+    aad = Crypto.aad_for_row(:notes, :content, once.id)
+    assert Envelope.decrypt(ct, nonce, dek, aad) == {:ok, @text}
+  end
+
+  test "the shadow and the audit do not count it as a match", %{user: u, vault: v} do
+    on!()
+    n = write(u, v, "cmp.md", @text)
+
+    assert BodyShadow.compare(u, n.id) == :state_only
+    assert {:ok, result} = BodyDriftAudit.run(user_id: u.id, pause_ms: 0)
+    assert %{state_only: 1, compared: 0, unexplained: 0} = result
+  end
+
+  describe "the stamp" do
+    test "round-trips, and the SQL literal and size function agree with it" do
+      nonce = <<1>> <> :crypto.strong_rand_bytes(12)
+      ct = :crypto.strong_rand_bytes(70_016)
+      stamp = BodyStamp.new(:text, ct, nonce)
+
+      assert BodyStamp.decode(stamp) == {:ok, :text, 70_000}
+      assert BodyStamp.stored_bytes(stamp) == byte_size(ct)
+      merged = Envelope.merge(nonce, stamp)
+      assert byte_size(merged) == BodyStamp.merged_bytes()
+      # `NoteBody.stamped/0` and migration 20261221180000 name it as 26.
+      assert BodyStamp.merged_bytes() == 26
+
+      assert %{rows: [[70_000, 0, 1]]} =
+               Repo.query!(
+                 "SELECT note_body_payload_bytes($1), note_body_payload_bytes($2), note_body_payload_bytes($3)",
+                 [merged, :binary.copy(<<1>>, 29), :binary.copy(<<1>>, 30)]
+               )
+    end
+
+    test "a real envelope or no body is never one" do
+      for ct <- [nil, "", :crypto.strong_rand_bytes(16), <<1>>, <<9, 0::96>>],
+          do: refute(BodyStamp.stamped?(ct))
+    end
+  end
+
+  defp flush do
+    receive do
+      {:body_write, _} -> flush()
+    after
+      0 -> :ok
+    end
+  end
+end
