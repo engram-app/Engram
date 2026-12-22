@@ -22,6 +22,16 @@ defmodule Engram.Rebuild do
       operator sets a new budget (`set_budget/1`). With no budget at all,
       `on` reads `:off` too.
 
+  ## One ledger per chunker version
+
+  The ledger names the build's chunker version it was sealed for. A ledger
+  of an older pass is not a budget: `mode/0` reads `:off` until a dry run at
+  the new version seals one (or `set_budget/1` does). So with `INDEX_REBUILD`
+  left `on` after a pass, as prod does, turning on `:chunk_2x` (chunker 6)
+  spends nothing on what that pass left over. The dry run first drops the
+  old pass's manifest, pins and ledger (`drop_old_pass/0`): it would
+  otherwise skip every note they name and keep their budget.
+
   Resuming is `on` plus a budget (`set_budget/1`) plus
   `Engram.Workers.ReconcileEmbeddings.kick/0`: the per-note version stamps
   say what is left, and the kick queues it within about a minute. The jobs
@@ -48,8 +58,9 @@ defmodule Engram.Rebuild do
   ## Pacing (Task 16.2)
 
   While `on`, each `RebuildStaleNote` job waits (`gate/1`) for two things:
-  room in the maintenance token bucket (150,000 Voyage tokens a minute,
-  debited by each response's `usage.total_tokens`), and a Qdrant that is
+  room in the maintenance token bucket (`:rebuild_tokens_per_minute`,
+  default 150,000 Voyage tokens a minute, debited by each response's
+  `usage.total_tokens`), and a Qdrant that is
   keeping up (green, optimizer ok, at most 100 queued updates,
   `:rebuild_max_queued_points` points awaiting optimization, and disk under
   `:rebuild_max_disk_percent`, `qdrant_pace/1`). The keyword sweep's
@@ -103,6 +114,12 @@ defmodule Engram.Rebuild do
   # The maintenance token bucket (spec pass guard): Voyage tokens a minute.
   @tpm_key "voyage_maintenance_tpm"
   @tpm_tokens 150_000
+
+  # The chunker of a ledger row written before it named one.
+  @unnamed_ledger 5
+  # A pass over notes stamped below this writes every point fresh (the v5
+  # payload), so an edit's reused points must not lift the stamp past it.
+  @fresh_below 5
   @tpm_window_ms 60_000
   # A gated job's first snooze, the ceiling its growing snooze reaches, and
   # the Qdrant update-queue ceiling.
@@ -141,7 +158,7 @@ defmodule Engram.Rebuild do
   def pinned_versions, do: @pinned
 
   @doc "`{chunker, keyword}` versions of this build."
-  # No `@spec`: the body is two compile-time constants, so any integer spec
+  # No `@spec`: the versions are literals, so any integer spec
   # is a dialyzer `contract_supertype` (as `Repo.tenant_tables/0`).
   def build_versions, do: {Markdown.chunker_version(), KeywordIndex.version()}
 
@@ -202,28 +219,42 @@ defmodule Engram.Rebuild do
 
     * keyword: `Engram.Workers.RefreshKeywordVectors` re-encodes every point
       in place, with no embedder call.
-    * chunker, only while `on`: the v5 rebuild rewrites the note, copying
-      dense vectors from the old points, on the ledger. Under `off` the
-      target is stamped: a reused point's text already matches the current
-      chunker by fingerprint, and staying behind would loop the version
-      rebuild.
+    * chunker, only while `on` and below v5: the v5 rebuild rewrites the
+      note, copying dense vectors from the old points, on the ledger. Under
+      `off`, and from v5 up, the target is stamped: a reused point's text
+      already matches the current chunker by fingerprint, and staying behind
+      would loop the version rebuild.
 
-  `sparse?` false: the pass skipped the sparse store, which the keyword stamp
-  records (`Engram.KeywordStore.SparseGap`).
+  `how` says what the pass did, by name:
+
+    * `:laid_out`: the chunker version it cut its chunks at. When the target
+      moved to other sizes during the pass, it wins: readers of stored points
+      cut the note at its stamp (`Markdown.sizes/1`).
+    * `:sparse?`: false when it skipped the sparse store, which the keyword
+      stamp records (`Engram.KeywordStore.SparseGap`).
   """
-  @spec pass_stamp(map(), boolean(), boolean()) :: {integer() | nil, integer() | nil}
-  def pass_stamp(note, reused?, sparse? \\ true) do
-    {chunker, keyword} = target_versions()
+  @spec pass_stamp(map(), boolean(), laid_out: integer() | nil, sparse?: boolean()) ::
+          {integer() | nil, integer() | nil}
+  def pass_stamp(note, reused?, how \\ []) do
+    how = Keyword.validate!(how, laid_out: nil, sparse?: true)
+    laid_out = how[:laid_out]
+    {target, keyword} = target_versions()
+
+    chunker =
+      if laid_out && Markdown.sizes(laid_out) != Markdown.sizes(target),
+        do: laid_out,
+        else: target
+
     old_chunker = Map.get(note, :chunker_version)
     old_keyword = Map.get(note, :keyword_version)
 
-    {if(reused? and mode() == :on and behind?(old_chunker, chunker),
+    {if(reused? and mode() == :on and behind?(old_chunker, min(chunker, @fresh_below)),
        do: old_chunker,
        else: chunker
      ),
      if(reused? and behind?(old_keyword, keyword),
        do: old_keyword,
-       else: SparseGap.stamp(keyword, sparse?)
+       else: SparseGap.stamp(keyword, how[:sparse?])
      )}
   end
 
@@ -281,7 +312,7 @@ defmodule Engram.Rebuild do
       [{spent, true, transition?}] ->
         if transition? == true do
           :telemetry.execute([:engram, :rebuild, :halted], %{count: 1, spent_tokens: spent}, %{})
-          :ok = Cache.evict(:rebuild, :halted)
+          :ok = evict_halted()
         end
 
         :halt
@@ -556,12 +587,15 @@ defmodule Engram.Rebuild do
 
   # A check costs the bucket 1 token (Hammer has no read without a hit).
   defp tpm_room?,
-    do: match?({:allow, _}, RateLimiter.hit(@tpm_key, @tpm_window_ms, @tpm_tokens, :voyage_embed))
+    do:
+      match?({:allow, _}, RateLimiter.hit(@tpm_key, @tpm_window_ms, tpm_tokens(), :voyage_embed))
 
   defp tpm_debit(0), do: :ok
 
   defp tpm_debit(tokens),
-    do: RateLimiter.hit(@tpm_key, @tpm_window_ms, @tpm_tokens, :voyage_embed, tokens)
+    do: RateLimiter.hit(@tpm_key, @tpm_window_ms, tpm_tokens(), :voyage_embed, tokens)
+
+  defp tpm_tokens, do: ServiceConfig.get(:rebuild_tokens_per_minute, @tpm_tokens)
 
   # Cached per node for the snooze interval (`:rebuild` TTL 30 s): every
   # queued job runs this, and a backlog of thousands would otherwise ask
@@ -854,7 +888,9 @@ defmodule Engram.Rebuild do
     budget = div(@budget_pct * est + 99, 100)
 
     {_, _} =
-      Repo.insert_all("rebuild_ledger", [%{id: true, budget_tokens: budget, spent_tokens: 0}],
+      Repo.insert_all(
+        "rebuild_ledger",
+        [%{id: true, budget_tokens: budget, spent_tokens: 0, chunker_version: build_chunker()}],
         on_conflict: :nothing,
         conflict_target: :id
       )
@@ -865,21 +901,52 @@ defmodule Engram.Rebuild do
 
   @doc """
   The operator's lever: sets the pass budget and clears a halt; what was
-  spent stays. Never called by the pass itself.
+  spent stays, unless the ledger is an older pass's, which is dropped first.
+  Never called by the pass itself.
   """
   @spec set_budget(non_neg_integer()) :: :ok
   def set_budget(tokens) when is_integer(tokens) and tokens >= 0 do
+    :ok = drop_old_pass()
+
     {1, _} =
       Repo.insert_all(
         "rebuild_ledger",
-        [%{id: true, budget_tokens: tokens, spent_tokens: 0}],
+        [%{id: true, budget_tokens: tokens, spent_tokens: 0, chunker_version: build_chunker()}],
         on_conflict: [
           set: [budget_tokens: tokens, halted_at: nil, updated_at: DateTime.utc_now()]
         ],
         conflict_target: :id
       )
 
-    Cache.evict(:rebuild, :halted)
+    evict_halted()
+  end
+
+  @doc """
+  Drops the manifest, the pinned `avgdl`s and the ledger of a pass for an
+  older chunker than the build's; `:ok` with nothing to drop. They are plans
+  and counters, never note data. Tenant rows first and the ledger last, so a
+  run that dies midway starts over.
+  """
+  @spec drop_old_pass() :: :ok
+  def drop_old_pass do
+    old =
+      from(l in "rebuild_ledger",
+        where: l.id == true and coalesce(l.chunker_version, @unnamed_ledger) < ^build_chunker()
+      )
+
+    if Repo.exists?(old) do
+      Enum.each(TenantScan.stream_user_ids(), fn user_id ->
+        Repo.with_tenant!(user_id, fn ->
+          Repo.delete_all(Manifest)
+          Repo.delete_all(ManifestVault)
+        end)
+      end)
+
+      Repo.delete_all(old)
+      Cache.evict_all(:rebuild)
+    end
+
+    :ok
   end
 
   @doc "The ledger, or nil before any budget was set."
@@ -897,12 +964,54 @@ defmodule Engram.Rebuild do
     |> Repo.one()
   end
 
-  # No ledger row is halted too: `on` without a sealed budget spends nothing.
+  @doc "Whether a budget was sealed for this build's chunker (or a newer one)."
+  @spec sealed?() :: boolean()
+  def sealed? do
+    from(l in "rebuild_ledger",
+      where: l.id == true and coalesce(l.chunker_version, @unnamed_ledger) >= ^build_chunker()
+    )
+    |> Repo.exists?()
+  end
+
+  # No ledger row is halted too, and so is one sealed for another chunker:
+  # `on` without a budget sealed for this build spends nothing. The version is
+  # in the cache key, so a flip of `:chunk_2x` never reads the other
+  # version's cached verdict.
   defp halted? do
-    Cache.fetch(:rebuild, :halted, fn ->
-      from(l in "rebuild_ledger", where: l.id == true, select: is_nil(l.halted_at))
+    build = build_chunker()
+
+    Cache.fetch(:rebuild, {:halted, build}, fn ->
+      from(l in "rebuild_ledger",
+        where: l.id == true,
+        select: is_nil(l.halted_at) and coalesce(l.chunker_version, @unnamed_ledger) == ^build
+      )
       |> Repo.one() != true
     end)
+  end
+
+  defp evict_halted, do: Cache.evict(:rebuild, {:halted, build_chunker()})
+
+  defp build_chunker, do: elem(build_versions(), 0)
+
+  @doc """
+  The chunker version one index pass of `note` cuts at: the target. An edit
+  of a note stamped below v5 cuts at v5 at most, because `pass_stamp/3` may
+  keep that old stamp and readers cut the note at its stamp; the rebuild pass
+  (`rebuild?`) then takes it to the target. A note already past the target
+  keeps its layout while the build still cuts it: a budget halt drops the
+  target to the last completed pass, and an edit cut back to that would pay
+  for the whole note now and again when the pass resumes.
+  """
+  @spec pass_chunker(map(), boolean()) :: pos_integer()
+  def pass_chunker(note, rebuild?) do
+    {target, _keyword} = target_versions()
+    old = Map.get(note, :chunker_version)
+
+    cond do
+      is_nil(old) -> target
+      old < @fresh_below and not rebuild? -> min(target, @fresh_below)
+      true -> max(target, min(old, build_chunker()))
+    end
   end
 
   @doc false

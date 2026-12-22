@@ -63,7 +63,85 @@ defmodule Engram.RebuildTest do
   end
 
   # #2199: a pass that kept points in place must not stamp past them.
-  describe "pass_stamp/2" do
+  describe "pass_stamp/3 for chunker 6" do
+    setup do
+      ServiceConfig.put_override(:chunk_2x, true)
+      :ok = Rebuild.set_budget(1_000)
+      ServiceConfig.put_override(:index_rebuild, "on")
+    end
+
+    test "a v5 note with reused points is stamped 6; its points are v5 already" do
+      note = %{chunker_version: 5, keyword_version: 5}
+      assert {6, _} = Rebuild.pass_stamp(note, true, laid_out: 6)
+    end
+
+    # Such a note may keep its old stamp, and readers cut it at that stamp.
+    test "an edit of a note from before v5 stays at the old sizes; the rebuild doubles it" do
+      note = %{chunker_version: 3, keyword_version: 2}
+
+      assert Rebuild.pass_chunker(note, false) == 5
+      assert {3, _} = Rebuild.pass_stamp(note, true, laid_out: 5)
+      assert Rebuild.pass_chunker(note, true) == 6
+      assert Rebuild.pass_chunker(%{note | chunker_version: 5}, false) == 6
+      assert Rebuild.pass_chunker(%{note | chunker_version: nil}, false) == 6
+    end
+
+    test "a budget halt leaves a v6 note at 6; only chunk_2x off cuts it back to 5" do
+      note = %{chunker_version: 6, keyword_version: 5}
+      assert Rebuild.debit(1_001) == :halt
+      assert elem(Rebuild.target_versions(), 0) == 5
+
+      assert Rebuild.pass_chunker(note, false) == 6
+      assert {6, _} = Rebuild.pass_stamp(note, true, laid_out: 6)
+      assert Rebuild.pass_chunker(%{note | chunker_version: 5}, false) == 5
+
+      ServiceConfig.put_override(:chunk_2x, false)
+      assert Rebuild.pass_chunker(note, false) == 5
+    end
+
+    test "a pass that cut at the old sizes keeps that stamp when the target moved" do
+      note = %{chunker_version: 5, keyword_version: 5}
+      assert {5, _} = Rebuild.pass_stamp(note, true, laid_out: 5)
+      assert {5, _} = Rebuild.pass_stamp(note, false, laid_out: 5)
+    end
+  end
+
+  describe "pass_stamp/3: the cut and the skipped keyword write are both kept" do
+    setup do
+      ServiceConfig.put_override(:chunk_2x, true)
+      :ok = Rebuild.set_budget(1_000)
+      ServiceConfig.put_override(:index_rebuild, "on")
+      %{keyword: KeywordIndex.version()}
+    end
+
+    # `sign`: of the keyword stamp, negative when the sparse write was skipped.
+    for laid_out <- [5, 6],
+        {sparse?, sign} <- [{true, 1}, {false, -1}],
+        reused? <- [true, false] do
+      test "cut at #{laid_out}, sparse written: #{sparse?}, reused: #{reused?}", ctx do
+        note = %{chunker_version: 5, keyword_version: ctx.keyword}
+        how = [laid_out: unquote(laid_out), sparse?: unquote(sparse?)]
+
+        assert Rebuild.pass_stamp(note, unquote(reused?), how) ==
+                 {unquote(laid_out), unquote(sign) * ctx.keyword}
+      end
+    end
+
+    # The kept points still lack their keyword vectors, whatever this pass wrote.
+    test "a kept point's skipped write is not vouched for by a later pass", ctx do
+      note = %{chunker_version: 6, keyword_version: -ctx.keyword}
+      how = [laid_out: 6, sparse?: true]
+
+      assert Rebuild.pass_stamp(note, true, how) == {6, -ctx.keyword}
+      assert Rebuild.pass_stamp(note, false, how) == {6, ctx.keyword}
+    end
+
+    test "a fact passed by position or under another name raises" do
+      assert_raise ArgumentError, fn -> Rebuild.pass_stamp(%{}, true, sparse: false) end
+    end
+  end
+
+  describe "pass_stamp/3 with neither fact given" do
     test "off: a reused pass keeps a behind keyword stamp, stamps the chunker" do
       {chunker, keyword} = Rebuild.target_versions()
       behind = %{chunker_version: chunker - 1, keyword_version: keyword - 1}
@@ -315,6 +393,28 @@ defmodule Engram.RebuildTest do
       refute Enum.any?(planner_jobs(user), &(&1.state == "available"))
     end
 
+    # The v5 manifest, pins and ledger would make the next dry run skip every
+    # note they name and keep the old budget.
+    test "a dry run for a newer chunker replaces the old pass's plan and budget",
+         %{user: user, vault: vault} do
+      _ = stale_note!(user, vault, "A.md", "# Alpha\n\n" <> String.duplicate("alpha words ", 400))
+      mode!("dry_run")
+      dry_run!()
+      [%{new_points: old_points}] = manifest(user.id)
+      Repo.query!("UPDATE rebuild_ledger SET spent_tokens = 7")
+      assert Rebuild.sealed?()
+
+      ServiceConfig.put_override(:chunk_2x, true)
+      refute Rebuild.sealed?()
+      dry_run!()
+
+      assert Rebuild.sealed?()
+      assert [%{new_points: new_points, est_tokens: tokens}] = manifest(user.id)
+      assert new_points < old_points
+      assert %{spent_tokens: 0, budget_tokens: budget} = Rebuild.ledger()
+      assert budget == div(115 * tokens + 99, 100)
+    end
+
     test "a planner re-run skips notes already in the manifest", %{user: user, vault: vault} do
       _ = stale_note!(user, vault, "A.md", "# Alpha\n\nsome words here")
       mode!("dry_run")
@@ -323,6 +423,17 @@ defmodule Engram.RebuildTest do
 
       assert :ok = perform_job(RebuildDryRun, %{"user_id" => user.id})
       assert manifest(user.id) == [before]
+    end
+
+    test "a planner job for another chunker cancels and its user is planned again",
+         %{user: user, vault: vault} do
+      _ = stale_note!(user, vault, "A.md", "# Alpha\n\nsome words here")
+      mode!("dry_run")
+
+      assert {:cancel, :other_chunker} =
+               perform_job(RebuildDryRun, %{"user_id" => user.id, "chunker" => 6})
+
+      assert manifest(user.id) == []
     end
 
     test "a planner cancels once the mode leaves dry_run", %{user: user, vault: vault} do

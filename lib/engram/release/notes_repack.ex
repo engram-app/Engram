@@ -6,11 +6,11 @@ defmodule Engram.Release.NotesRepack do
   Not a boot step and not an Oban job: it needs the table owner (the
   migrator login), which only the entrypoint's evals hold (`entrypoint.sh`
   unsets it before the BEAM starts), and it runs for minutes. So
-  `entrypoint.sh notes-repack` runs `main/0` as its own eval in a one-off
-  ECS task, launched by engram-infra's `prod-notes-repack.yml` when a
+  `entrypoint.sh notes-repack` runs `oneoff/1` as its own eval
+  (`Engram.Release.OwnerOneoff`) in a one-off ECS task, launched by engram-infra's `prod-notes-repack.yml` when a
   reviewed flags PR changes `notes_repack`. Self-host never runs it.
 
-  A run takes a table list (`:tables`, `NOTES_REPACK_TABLES` in `main/0`,
+  A run takes a table list (`:tables`, `NOTES_REPACK_TABLES` in `oneoff/1`,
   default `["notes"]`; only `tables/0` may appear, so W1 of SQL phase 2
   can repack `note_bodies`). Each table runs steps 3 to 9 below in turn,
   under its own ledger (`name/1`) and its own disk check, with a cleanup
@@ -66,11 +66,14 @@ defmodule Engram.Release.NotesRepack do
   every notes query behind that: hence `exclude_run/3`.
   """
 
+  @behaviour Engram.Release.OwnerOneoff
+
   import SweetXml, only: [sigil_x: 2]
 
   alias Engram.DataMigrations
   alias Engram.Logger.Metadata
   alias Engram.Release.BootStep
+  alias Engram.Release.OwnerOneoff
 
   require Logger
 
@@ -171,35 +174,21 @@ defmodule Engram.Release.NotesRepack do
   def need_bytes(estimate), do: peak_bytes(estimate) + @abort_free_bytes + @margin_bytes
 
   @doc """
-  The eval entry (`entrypoint.sh notes-repack`): starts the repo on the
-  migrator login, runs, halts. `NOTES_REPACK_EXPECT` is the flag value the
-  launching push set (`true`, `false` or `absent`; default `true`);
-  `NOTES_REPACK_TABLES` the tables (`parse_tables/1`). Exit 0
-  only when the result is what that push asked for: `:done` for `true`,
-  `:disabled` (a cleanup-only run) otherwise. Skipped, busy, an unreadable
-  flag or an error exit 1, so the workflow is never falsely green.
+  The one-off's body (`Engram.Release.OwnerOneoff`). `NOTES_REPACK_EXPECT`
+  is the flag value the launching push set (`true`, `false` or `absent`;
+  default `true`); `NOTES_REPACK_TABLES` the tables (`parse_tables/1`).
+  Returns the exit code, 0 only when the result is what that push asked for:
+  `:done` for `true`, `:disabled` (a cleanup-only run) otherwise. Skipped,
+  busy, an unreadable flag or an error is 1, so the workflow is never
+  falsely green.
   """
-  @spec main() :: no_return()
-  def main do
-    _ = Application.load(:engram)
-    {:ok, _} = Application.ensure_all_started([:req, :ex_aws, :sweet_xml])
-    repo = Engram.Repo
-
-    Application.put_env(
-      :engram,
-      repo,
-      Engram.Release.migrator_config(Application.get_env(:engram, repo, []))
-    )
-
-    tables = parse_tables(System.get_env("NOTES_REPACK_TABLES"))
-    {:ok, result, _} = Ecto.Migrator.with_repo(repo, &run(&1, tables: tables), pool_size: 3)
+  @impl Engram.Release.OwnerOneoff
+  def oneoff(repo) do
+    result = run(repo, tables: parse_tables(System.get_env("NOTES_REPACK_TABLES")))
     expect = System.get_env("NOTES_REPACK_EXPECT", "true")
     code = exit_code(expect, result)
     log(:info, "exit expect=#{expect} result=#{inspect_result(result)} code=#{code}")
-    # System.halt/1 does not wait for the log handler: without the flush the
-    # exit line above was lost (staging table Q1 row 8).
-    Logger.flush()
-    System.halt(code)
+    code
   end
 
   @doc false
@@ -242,24 +231,38 @@ defmodule Engram.Release.NotesRepack do
   end
 
   defp locked_run(repo, tables, opts) do
+    with_lock(repo, fn ->
+      repo.query!("SET row_security = off")
+      repo.query!("SET lock_timeout = '5s'")
+
+      try do
+        with :ok <- cleanup(repo, opts), do: run_tables(repo, tables, opts)
+      after
+        _ = cleanup(repo, opts)
+        repo.query!("RESET row_security")
+        repo.query!("RESET lock_timeout")
+      end
+    end)
+  end
+
+  @doc """
+  Runs `fun` on one pinned session holding the run's lock (`lock_key/0`), or
+  returns `:busy`. Every owner one-off takes it (`Engram.Release.IndexWindow`
+  too), so they never overlap each other or a deploy's migrations.
+  """
+  @spec with_lock(module(), (-> result)) :: result | :busy when result: term()
+  def with_lock(repo, fun) do
     repo.checkout(
       fn ->
-        case try_lock(repo) do
-          true ->
-            try do
-              repo.query!("SET row_security = off")
-              repo.query!("SET lock_timeout = '5s'")
-              with :ok <- cleanup(repo, opts), do: run_tables(repo, tables, opts)
-            after
-              _ = cleanup(repo, opts)
-              repo.query!("RESET row_security")
-              repo.query!("RESET lock_timeout")
-              unlock(repo)
-            end
-
-          false ->
-            log(:info, "held by another run or a boot's migrations")
-            :busy
+        if try_lock(repo) do
+          try do
+            fun.()
+          after
+            unlock(repo)
+          end
+        else
+          log(:info, "held by another run or a boot's migrations")
+          :busy
         end
       end,
       timeout: :infinity
@@ -311,8 +314,7 @@ defmodule Engram.Release.NotesRepack do
     {:ok, _} = exclusive!(repo, "ALTER TABLE #{table} NO FORCE ROW LEVEL SECURITY", 15, [table])
 
     with {:ok, est} <- Keyword.get_lazy(opts, :estimate, fn -> estimate(repo, table) end),
-         {:ok, free} <- free_bytes(opts),
-         :ok <- enough_disk(free, est),
+         {:ok, free} <- ensure_disk(est, opts),
          :ok <- Keyword.get(opts, :install, &install/1).(repo) do
       before = relfilenode(repo, table)
       toast_before = toast_bytes(repo, table)
@@ -587,7 +589,7 @@ defmodule Engram.Release.NotesRepack do
       if not held and pending?.() do
         log(
           :error,
-          "a notes repack is running; refusing to migrate until it ends (the deploy fails; retry after the run)"
+          "a notes repack is running; refusing to migrate until it ends (or an index window, same lock; the deploy fails; retry after the run)"
         )
 
         raise "notes repack running: migrations refused"
@@ -599,22 +601,14 @@ defmodule Engram.Release.NotesRepack do
 
   # `true`, `false`, `:absent` or `:unreadable`.
   defp flag(opts) do
-    {source, value} =
+    {source, [value]} =
       case Keyword.fetch(opts, :flag) do
-        {:ok, fun} -> {"opts", fun.()}
-        :error -> read_flag()
+        {:ok, fun} -> {"opts", [fun.()]}
+        :error -> OwnerOneoff.read_flags([@flag])
       end
 
     log(:info, "flags read source=#{source} value=#{value}")
     value
-  end
-
-  defp read_flag do
-    case BootStep.read_flags() do
-      {:ok, source, flags} -> {source, Map.get(flags, @flag, :absent)}
-      :none -> {"none", :absent}
-      {:error, source, _reason} -> {source, :unreadable}
-    end
   end
 
   # Heap + indexes as they are now (the rebuilt ones are smaller) + every
@@ -644,9 +638,19 @@ defmodule Engram.Release.NotesRepack do
     end
   end
 
-  defp enough_disk(free, est) do
+  @doc """
+  The disk check before a rewrite of `est` bytes: `{:ok, free}` when free
+  storage covers `need_bytes/1`, else `{:error, reason}`. Unknown free storage
+  is an error, never a guess. Shared with `Engram.Release.IndexWindow`.
+  """
+  @spec ensure_disk(non_neg_integer(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def ensure_disk(est, opts) do
     need = need_bytes(est)
-    if free >= need, do: :ok, else: {:error, {:low_disk, free, need}}
+
+    case free_bytes(opts) do
+      {:ok, free} when free < need -> {:error, {:low_disk, free, need}}
+      other -> other
+    end
   end
 
   defp free_bytes(opts) do
@@ -1009,14 +1013,17 @@ defmodule Engram.Release.NotesRepack do
     {:error, reason}
   end
 
-  defp safe({:low_disk, free, need}), do: "low_disk free_bytes=#{free} need_bytes=#{need}"
-  defp safe({:low_disk_during_run, free}), do: "low_disk_during_run free_bytes=#{free}"
+  @doc false
+  # An abort reason as log text. Shared with `Engram.Release.IndexWindow`.
+  @spec safe(term()) :: String.t()
+  def safe({:low_disk, free, need}), do: "low_disk free_bytes=#{free} need_bytes=#{need}"
+  def safe({:low_disk_during_run, free}), do: "low_disk_during_run free_bytes=#{free}"
 
-  defp safe({:version_mismatch, rows}), do: "version_mismatch server=#{inspect(rows)}"
-  defp safe({:exit_status, n}), do: "exit_status #{n}"
-  defp safe({:unknown_tables, names}), do: "unknown_tables #{inspect(names)}"
-  defp safe({tag, detail}) when is_atom(tag) and is_binary(detail), do: "#{tag} #{detail}"
-  defp safe(reason), do: Metadata.safe_reason(reason)
+  def safe({:version_mismatch, rows}), do: "version_mismatch server=#{inspect(rows)}"
+  def safe({:exit_status, n}), do: "exit_status #{n}"
+  def safe({:unknown_tables, names}), do: "unknown_tables #{inspect(names)}"
+  def safe({tag, detail}) when is_atom(tag) and is_binary(detail), do: "#{tag} #{detail}"
+  def safe(reason), do: Metadata.safe_reason(reason)
 
   defp log(level, msg) do
     Logger.log(
