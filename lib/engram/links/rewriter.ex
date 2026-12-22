@@ -816,6 +816,7 @@ defmodule Engram.Links.Rewriter do
   defp generation_of(_note), do: 0
 
   defp finish(user, vault, note, doc) do
+    :ok = Engram.Notes.WriteMetric.count("link_rewrite")
     new_full = CrdtBridge.project_doc(doc)
     :ok = Links.replace_links(user, vault, note.id, Parser.extract(new_full))
 

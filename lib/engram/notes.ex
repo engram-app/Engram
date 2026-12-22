@@ -54,7 +54,8 @@ defmodule Engram.Notes do
     PreImageFence,
     Revisions,
     TagsTerm,
-    VaultScanCache
+    VaultScanCache,
+    WriteMetric
   }
 
   alias Engram.Folders.Drift
@@ -3434,6 +3435,8 @@ defmodule Engram.Notes do
           if prior.content_hash != crdt.content_hash,
             do: Revisions.record_write(prior, actor, recording)
 
+        :ok = WriteMetric.count(actor)
+
         # A queued job means the returned prev hash is the new one, so a
         # caller that queues on a hash change does not queue twice.
         prev_hash = if queue?, do: crdt.content_hash, else: prior.content_hash
@@ -4112,6 +4115,7 @@ defmodule Engram.Notes do
                   Keyword.fetch!(opts, :recording)
                 )
 
+          :ok = WriteMetric.count(Keyword.fetch!(opts, :actor))
           {:ok, {existing.content_hash, updated, crdt.merged_text, crdt.content_hash}}
 
         {:error, changeset} ->

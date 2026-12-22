@@ -116,15 +116,24 @@ defmodule Engram.PromEx.Indexing do
       `..._keyword_searches_total` (searches run keyword-only). No per-user
       series, by design.
 
+  `engram_prom_ex_indexing_queue_oldest_age_seconds` (polled, `max`) is the
+  oldest due `:indexing` job's wait, and
+  `engram_prom_ex_indexing_link_rewrite_held_total{reason}` counts rewrite pages
+  held by database pressure.
+
   Cardinality contract: only `:outcome`/`:reason`/`:kind`/`:dense`/`:missed`/`:trigger`
   (closed enums) and `:http_status` (an HTTP status). NEVER add note_id, user_id, or vault_id.
   """
 
   use PromEx.Plugin
 
+  import Ecto.Query, only: [from: 2]
+
   require Logger
 
   @link_rewrite_failed_event [:engram, :links, :rewrite, :failed]
+  @link_rewrite_held_event [:engram, :links, :rewrite, :held]
+  @queue_age_event [:engram, :indexing, :queue_age]
   @stale_points_leaked_event [:engram, :indexing, :stale_points_leaked]
   @rebuild_halted_event [:engram, :rebuild, :halted]
   @rebuild_drift_event [:engram, :rebuild, :drift_parked]
@@ -174,6 +183,20 @@ defmodule Engram.PromEx.Indexing do
         ]
       ),
       Polling.build(
+        :engram_indexing_queue_age_polling_metrics,
+        Keyword.get(opts, :queue_age_poll_rate, :timer.seconds(30)),
+        {__MODULE__, :execute_queue_age, []},
+        [
+          last_value(prefix ++ [:queue_oldest_age_seconds],
+            event_name: @queue_age_event,
+            measurement: :oldest_age_s,
+            description:
+              "Seconds the oldest available :indexing job has been due; 0 when none. " <>
+                "Same DB value on every node: max."
+          )
+        ]
+      ),
+      Polling.build(
         :engram_embed_ceiling_polling_metrics,
         Keyword.get(opts, :embed_ceiling_poll_rate, :timer.seconds(60)),
         {__MODULE__, :execute_embed_ceiling, []},
@@ -197,6 +220,28 @@ defmodule Engram.PromEx.Indexing do
         ]
       )
     ]
+  end
+
+  @doc false
+  # #3060 S5 gate 6: how long other work has waited on `:indexing`. 0 is
+  # emitted when nothing waits, so `last_value` never freezes on an old age.
+  # One index read; a failed one is skipped, as the ledger poll's is.
+  @spec execute_queue_age() :: :ok
+  def execute_queue_age do
+    due =
+      Engram.Repo.one(
+        from(j in Oban.Job,
+          where: j.queue == "indexing" and j.state == "available",
+          select: min(j.scheduled_at)
+        )
+      )
+
+    age = if due, do: max(DateTime.diff(DateTime.utc_now(), due), 0), else: 0
+    :telemetry.execute(@queue_age_event, %{oldest_age_s: age}, %{})
+  rescue
+    e -> poll_skipped("indexing queue age", inspect(e.__struct__))
+  catch
+    kind, _ -> poll_skipped("indexing queue age", Atom.to_string(kind))
   end
 
   @doc false
@@ -306,6 +351,15 @@ defmodule Engram.PromEx.Indexing do
             "Per-source-note link-rewrite failures (rename propagation, #648/#1231). " <>
               ":reason is a closed set — known pipeline error atoms plus " <>
               ":exception/:other buckets (RewriteNoteLinks.telemetry_failure_reason/1).",
+          tags: [:reason]
+        ),
+        sum(
+          metric_prefix ++ [:link_rewrite, :held, :total],
+          event_name: @link_rewrite_held_event,
+          measurement: :count,
+          description:
+            "Link-rewrite pages snoozed because the database was under pressure, by " <>
+              "Throttle.pressure/0 reason.",
           tags: [:reason]
         ),
         sum(

@@ -840,6 +840,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
             # is exactly the text this checkpoint replaced. Every edit that
             # reaches a checkpoint is the user's own CRDT clients: actor "sync".
             _ = Revisions.record_write(note, "sync", Keyword.fetch!(opts, :recording))
+            :ok = Engram.Notes.WriteMetric.count("checkpoint")
 
             # The re-derived title rides out for the post-commit name-index
             # announce (a checkpoint broadcasts nothing else that carries it).
