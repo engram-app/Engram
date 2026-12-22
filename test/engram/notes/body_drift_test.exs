@@ -219,6 +219,48 @@ defmodule Engram.Notes.BodyDriftTest do
                :canvas_blank_with_body
     end
 
+    test "the same data in other JSON is formatting; any difference is not" do
+      derived =
+        canvas_text(~s({"k":1,"nodes":[{"id":"a","x":200,"u":[1]},{"id":"b"}],"edges":[]}))
+
+      class = &class(derived, &1, :canvas)
+
+      assert class.(
+               ~s({\n\t"edges": [],\n\t"nodes": [{"u":[1.0],"x":2e2,"id":"a"},{"id":"b"}],"k":1}\n)
+             ) ==
+               :canvas_format_only
+
+      # No `edges` is no edges.
+      assert class.(~s({"k":1,"nodes":[{"id":"a","x":200,"u":[1]},{"id":"b"}]})) ==
+               :canvas_format_only
+
+      for other <- [
+            ~s({"k":2,"nodes":[{"id":"a","x":200,"u":[1]},{"id":"b"}],"edges":[]}),
+            ~s({"k":1,"nodes":[{"id":"a","x":201,"u":[1]},{"id":"b"}],"edges":[]}),
+            ~s({"k":1,"nodes":[{"id":"a","x":"200","u":[1]},{"id":"b"}],"edges":[]}),
+            ~s({"k":1,"nodes":[{"id":"a","x":200,"u":[1,2]},{"id":"b"}],"edges":[]}),
+            ~s({"k":1,"nodes":[{"id":"a","x":200},{"id":"b"}],"edges":[]}),
+            ~s({"k":1,"nodes":[{"id":"b"},{"id":"a","x":200,"u":[1]}],"edges":[]}),
+            ~s({"k":1,"nodes":[{"id":"a","x":200,"u":[1]},{"id":"b"},{"id":"b"}],"edges":[]}),
+            ~s({"k":1,"nodes":[{"id":"a","x":1,"x":200,"u":[1]},{"id":"b"}],"edges":[]}),
+            ~s({"k":1,"nodes":[{"id":"a","x":200,"u":[1]},{"id":"b"}],"edges":[{"id":"e"}]}),
+            "[]",
+            "{",
+            ""
+          ],
+          do: assert({other, class.(other)} == {other, :unexplained})
+
+      # The state holds a rounded number: the text alone has the digits.
+      long = ~s({"nodes":[{"id":"a","x":9007199254740993}],"edges":[]})
+      assert class(canvas_text(long), long, :canvas) == :unexplained
+    end
+
+    defp canvas_text(json) do
+      doc = CrdtBridge.new_doc()
+      :ok = CanvasCodec.seed_into(doc, json)
+      CanvasCodec.project(doc)
+    end
+
     test "a real board that differs is unexplained" do
       doc = CrdtBridge.new_doc()
 
@@ -317,6 +359,7 @@ defmodule Engram.Notes.BodyDriftTest do
              [
                :frontmatter_format_only,
                :canvas_blank,
+               :canvas_format_only,
                :frontmatter_lost_comment,
                :frontmatter_lost_repeated_key,
                :frontmatter_lost_number_text,
@@ -325,7 +368,8 @@ defmodule Engram.Notes.BodyDriftTest do
              ]
 
     assert BodyDrift.only_stored() ==
-             BodyDrift.explained() -- [:frontmatter_format_only, :canvas_blank]
+             BodyDrift.explained() --
+               [:frontmatter_format_only, :canvas_blank, :canvas_format_only]
 
     assert :unexplained in BodyDrift.classes()
   end

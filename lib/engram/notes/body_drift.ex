@@ -26,6 +26,10 @@ defmodule Engram.Notes.BodyDrift do
     * `:canvas_blank` (canvas): the doc has no board and the stored body is
       an empty board too (`{}`, `{"nodes":[],"edges":[]}`, or ""), only
       written differently.
+    * `:canvas_format_only` (canvas): the same data in other JSON: spacing,
+      order of keys, `200.0` for `200`. The parsed data decides, not the text.
+      Another order of cards, any other field, a key written twice and a
+      number the state had to round all stay `:unexplained`.
     * `:canvas_blank_with_body` (canvas): the doc has no board while the
       row holds a real one; today's read keeps the stored body there
       (`Notes.doc_text/3`), so it is a known shape, not drift.
@@ -46,6 +50,7 @@ defmodule Engram.Notes.BodyDrift do
           | :frontmatter_lost_number_text
           | :frontmatter_lost_other_text
           | :canvas_blank
+          | :canvas_format_only
           | :canvas_blank_with_body
           | :unexplained
 
@@ -56,7 +61,7 @@ defmodule Engram.Notes.BodyDrift do
     :frontmatter_lost_other_text,
     :canvas_blank_with_body
   ]
-  @explained [:frontmatter_format_only, :canvas_blank | @only_stored]
+  @explained [:frontmatter_format_only, :canvas_blank, :canvas_format_only | @only_stored]
   @blank_key {__MODULE__, :blank_canvas}
 
   @doc "Every class `classify/3` returns."
@@ -97,9 +102,14 @@ defmodule Engram.Notes.BodyDrift do
 
   def classify(derived, stored, :canvas) do
     cond do
-      derived != blank_canvas() -> :unexplained
-      blank_board?(stored) -> :canvas_blank
-      true -> :canvas_blank_with_body
+      derived != blank_canvas() ->
+        if same_data?(derived, stored), do: :canvas_format_only, else: :unexplained
+
+      blank_board?(stored) ->
+        :canvas_blank
+
+      true ->
+        :canvas_blank_with_body
     end
   end
 
@@ -173,6 +183,41 @@ defmodule Engram.Notes.BodyDrift do
       :error -> String.trim(stored) != ""
     end
   end
+
+  # `==`, not `===`: `200` and `200.0` are one number to a canvas.
+  defp same_data?(derived, stored) do
+    with {:ok, data} <- canvas_data(derived), {:ok, stored} <- canvas_data(stored) do
+      data == stored
+    else
+      _ -> false
+    end
+  end
+
+  @doc """
+  A canvas's JSON as data, `nodes` and `edges` always there, unrounded.
+  `:repeated_key` where an object has a key twice (a parser keeps one, so the
+  other's value is only in the text), `:error` for text that is no JSON object.
+  """
+  @spec canvas_data(String.t()) :: {:ok, map()} | :repeated_key | :error
+  def canvas_data(json) do
+    case Jason.decode(json, objects: :ordered_objects) do
+      {:ok, %Jason.OrderedObject{} = board} ->
+        {:ok, Map.merge(%{"nodes" => [], "edges" => []}, plain(board))}
+
+      _ ->
+        :error
+    end
+  catch
+    :repeated_key -> :repeated_key
+  end
+
+  defp plain(%Jason.OrderedObject{values: pairs}) do
+    map = Map.new(pairs, fn {key, value} -> {key, plain(value)} end)
+    if map_size(map) == length(pairs), do: map, else: throw(:repeated_key)
+  end
+
+  defp plain(list) when is_list(list), do: Enum.map(list, &plain/1)
+  defp plain(value), do: value
 
   # An empty board however it is written: no text, or a JSON object whose
   # only keys are `nodes` and `edges`, both empty.

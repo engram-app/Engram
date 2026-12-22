@@ -16,11 +16,13 @@ defmodule Engram.Notes.DriftReason do
     * `:board_only_in_body`: cards only in the stored body, none in the state.
     * `:cards_only_in_body`: the state has cards, but not all the body has.
     * `:cards_only_in_state`: the body lacks some, the state lacks none.
-    * `:repeated_card_id`: two different stored cards share an id; the state
-      keeps the last.
+    * `:repeated_card_id`: two stored cards share an id; the state keeps the
+      last (at risk only where they differ).
     * `:card_fields`, `:card_order`, `:top_level_keys`: the same cards.
-    * `:format_only`: the same board, other JSON (order of keys, spacing,
-      number spelling).
+    * `:repeated_key`: a stored object has a key twice, the state one of them.
+    * `:number_precision`: none of these, so a number the state had to round.
+    * `:format_only`: the same data in other JSON. Never of an unexplained
+      note (`BodyDrift` `:canvas_format_only`), so not in `reasons/1`.
 
   Text reasons:
 
@@ -34,17 +36,25 @@ defmodule Engram.Notes.DriftReason do
 
   Beside any text reason, `properties_only_in_body` counts the properties the
   state's text lacks and `properties_unshown` how many of those the state still
-  holds a value of, with no place in the order (#3139).
+  holds a value of, with no place in the order (#3139). `properties_unreadable`:
+  the properties differ and one side's cannot be read whole, so both are 0.
+
+  `at_risk`: a save that takes the state's text may drop something only the
+  stored body holds. "At risk", not lost: what a user deleted before the body
+  caught up looks the same.
   """
 
   alias Engram.Notes.{BodyDrift, CanvasCodec, Frontmatter}
 
   @canvas ~w(body_not_a_canvas no_cards body_never_written board_only_in_body cards_only_in_body
              cards_only_in_state repeated_card_id card_fields card_order top_level_keys
-             format_only)a
+             repeated_key number_precision)a
   @text ~w(line_endings property_only_in_body property_only_in_state property_value
            property_order empty_frontmatter frontmatter_unreadable frontmatter_text whitespace
            line_order text_only_in_body text_only_in_state text_on_both_sides)a
+
+  # The stored body holds text the state lacks, whatever its properties say.
+  @text_at_risk ~w(frontmatter_unreadable frontmatter_text text_only_in_body text_on_both_sides)a
 
   @doc "Every reason `of/4` gives for a kind of note."
   # No @spec: dialyzer's :underspecs flags `[atom()]` against the literal lists.
@@ -76,12 +86,13 @@ defmodule Engram.Notes.DriftReason do
     reason =
       cond do
         body == :error -> :body_not_a_canvas
+        BodyDrift.classify(derived, stored, :canvas) == :canvas_format_only -> :format_only
         MapSet.size(in_state) + MapSet.size(in_body) == 0 -> :no_cards
         String.trim(stored) == "" -> :body_never_written
         MapSet.size(in_state) == 0 -> :board_only_in_body
         only_in_body > 0 -> :cards_only_in_body
         only_in_state > 0 -> :cards_only_in_state
-        true -> same_cards(state, body)
+        true -> same_cards(state, body, stored)
       end
 
     %{
@@ -92,7 +103,8 @@ defmodule Engram.Notes.DriftReason do
       nodes_body: size(body, :nodes),
       edges_state: size(state, :edges),
       edges_body: size(body, :edges),
-      keys_only: MapSet.size(in_state) == 0 and derived != BodyDrift.blank_canvas()
+      keys_only: MapSet.size(in_state) == 0 and derived != BodyDrift.blank_canvas(),
+      at_risk: reason in [:repeated_key, :number_precision] or board_at_risk?(state, body)
     }
   end
 
@@ -104,9 +116,11 @@ defmodule Engram.Notes.DriftReason do
     only_in_body = length(body_lines -- state_lines)
     only_in_state = length(state_lines -- body_lines)
 
+    class = BodyDrift.classify(state, body, :text)
+
     reason =
       cond do
-        BodyDrift.classify(state, body, :text) != :unexplained -> :line_endings
+        class != :unexplained -> :line_endings
         same_body?(state, body) -> frontmatter(state, body)
         squeezed(state) == squeezed(body) -> :whitespace
         only_in_body > 0 and only_in_state > 0 -> :text_on_both_sides
@@ -115,18 +129,37 @@ defmodule Engram.Notes.DriftReason do
         true -> :line_order
       end
 
-    missing = properties_only_in(body, state)
+    {missing, unreadable?} =
+      case properties_only_in(body, state) do
+        :error -> {[], true}
+        names -> {names, false}
+      end
 
     %{
       drift_reason: reason,
       only_in_body: only_in_body,
       only_in_state: only_in_state,
       properties_only_in_body: length(missing),
-      properties_unshown: Enum.count(missing, &(&1 in held))
+      properties_unshown: Enum.count(missing, &(&1 in held)),
+      properties_unreadable: unreadable?,
+      at_risk:
+        reason in @text_at_risk or class in BodyDrift.only_stored() or unreadable? or
+          property_at_risk?(state, body)
     }
   end
 
   # ---- canvas
+
+  # A card, edge or top-level key the state lacks or holds otherwise.
+  defp board_at_risk?(state, body) when :error in [state, body], do: true
+
+  defp board_at_risk?(state, body) do
+    {nodes, edges} = by_id(state)
+
+    Enum.any?(body.nodes, &(nodes[&1["id"]] != &1)) or
+      Enum.any?(body.edges, &(edges[&1["id"]] != &1)) or
+      Enum.any?(body.meta, fn {key, value} -> state.meta[key] != value end)
+  end
 
   defp board(""), do: %{nodes: [], edges: [], meta: %{}}
 
@@ -146,17 +179,18 @@ defmodule Engram.Notes.DriftReason do
   defp size(board, key), do: length(board[key])
 
   # `==`, not `===`: `200` and `200.0` are one number to a canvas.
-  defp same_cards(state, body) do
+  defp same_cards(state, body, stored) do
     cond do
       twins?(body.nodes) or twins?(body.edges) -> :repeated_card_id
       by_id(state) != by_id(body) -> :card_fields
       order(state) != order(body) -> :card_order
       state.meta != body.meta -> :top_level_keys
-      true -> :format_only
+      BodyDrift.canvas_data(stored) == :repeated_key -> :repeated_key
+      true -> :number_precision
     end
   end
 
-  defp twins?(elements), do: length(Enum.uniq(elements)) != map_size(last(elements))
+  defp twins?(elements), do: length(elements) != map_size(last(elements))
   defp by_id(board), do: {last(board.nodes), last(board.edges)}
   defp last(elements), do: Map.new(elements, &{&1["id"], &1})
 
@@ -184,12 +218,27 @@ defmodule Engram.Notes.DriftReason do
     end
   end
 
-  # None where either side cannot be read: `:frontmatter_unreadable` says so.
+  # Equal YAML holds equal properties, readable or not.
   defp properties_only_in(body, state) do
-    with {:ok, {body, _}} <- properties(body), {:ok, {state, _}} <- properties(state) do
+    with false <- block(body) == block(state),
+         {:ok, {body, _}} <- properties(body),
+         {:ok, {state, _}} <- properties(state) do
       body -- state
     else
-      :error -> []
+      true -> []
+      :error -> :error
+    end
+  end
+
+  defp block(text), do: text |> Frontmatter.split() |> elem(0)
+
+  # A property the state lacks or shows with another value.
+  defp property_at_risk?(state, body) do
+    with {:ok, {_, state}} <- properties(state), {:ok, {_, body}} <- properties(body) do
+      Enum.any?(body, fn {name, value} -> Map.fetch(state, name) != {:ok, value} end)
+    else
+      # Unreadable on both sides alike is no difference; otherwise it is counted.
+      :error -> false
     end
   end
 
@@ -205,7 +254,7 @@ defmodule Engram.Notes.DriftReason do
   end
 
   defp properties(text) do
-    case text |> Frontmatter.split() |> elem(0) do
+    case block(text) do
       nil ->
         {:ok, {[], %{}}}
 

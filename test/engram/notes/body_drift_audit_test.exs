@@ -124,15 +124,16 @@ defmodule Engram.Notes.BodyDriftAuditTest do
     log =
       capture_log(fn ->
         assert {:ok, result} = BodyDriftAudit.run(user_id: user.id)
-        assert %{unexplained: 4, canvas_blank_with_body: 1} = result
+        assert %{unexplained: 3, canvas_blank_with_body: 1} = result
+        assert %{canvas_format_only: 1} = result.classes
         assert %{canvas_board_only_in_body: 2, canvas_cards_only_in_body: 1} = result
-        assert %{canvas_board_only_in_body: 0} = result.trashed
+        assert %{canvas_board_beside_keys: 1, canvas_shown_empty: 2, at_risk: 3} = result
+        assert %{canvas_board_only_in_body: 0, at_risk: 0} = result.trashed
 
         assert result.reasons == %{
                  "canvas.board_only_in_body.since_2026_12" => 1,
                  "canvas.cards_only_in_body.since_2026_12" => 1,
-                 "canvas.body_never_written.since_2026_12" => 1,
-                 "canvas.format_only.since_2026_12" => 1
+                 "canvas.body_never_written.since_2026_12" => 1
                }
       end)
 
@@ -142,9 +143,36 @@ defmodule Engram.Notes.BodyDriftAuditTest do
                     nodes_body=2 edges_body=0 device_empty=true),
         do: assert(line =~ field)
 
-    assert log =~ "canvas_board_only_in_body=2"
-    assert log =~ "canvas.body_never_written.since_2026_12=1"
     refute log =~ "SECRET"
+  end
+
+  # Prod notes store no path: `.canvas` is known only from the derived one.
+  test "a note with no stored path is compared by its derived path",
+       %{user: user, vault: vault} do
+    :ok = Engram.KeylessNotes.install_shape!()
+    board = ~s({"nodes":[{"id":"n1","type":"text"}],"edges":[]})
+
+    for {path, state, body} <- [
+          {"K/same.canvas", board, board},
+          {"K/keys.canvas", ~s({"k":1,"nodes":[],"edges":[]}), board},
+          {"K/a.md", "a\n", "b\n"}
+        ] do
+      n = note(user, vault, path, state)
+      drift!(user, n.id, body)
+      :ok = Engram.KeylessNotes.keyless!(n.id)
+      assert %Note{path_ciphertext: nil, path_hmac: nil} = Engram.Fixtures.raw_note!(n.id)
+    end
+
+    capture_log(fn ->
+      assert {:ok, result} = BodyDriftAudit.run(user_id: user.id)
+      assert %{canvas_board_beside_keys: 1, not_projectable: 0, errors: errors} = result
+      assert errors == %{}
+
+      assert result.reasons == %{
+               "canvas.board_only_in_body.since_2026_12" => 1,
+               "text.text_on_both_sides.since_2026_12" => 1
+             }
+    end)
   end
 
   # 400 alike canvases once filled the log and hid the rest.
@@ -211,10 +239,34 @@ defmodule Engram.Notes.BodyDriftAuditTest do
     Engram.Fixtures.write_note_body!(n.id, crdt_state_ciphertext: ct, crdt_state_nonce: nonce)
     drift!(user, n.id, "---\n\"yes\": SECRET\nc: 3\n---\nbody\n")
 
+    # Two properties, one the state never held, beside other text: in the trash.
+    both = note(user, vault, "P/both.md", "a\n")
+    drift!(user, both.id, "---\nSECRETa: 1\nSECRETb: 2\n---\nother\n")
+    trash!(user, vault, "P/both.md")
+    odd = note(user, vault, "P/odd.md", "---\na: 1\n---\nb\n")
+    drift!(user, odd.id, "---\na: {{x}}: y\n  z\n---\nb\n")
+
     log =
       capture_log(fn ->
-        assert {:ok, %{unexplained: 1, property_only_in_body: 1}} =
-                 BodyDriftAudit.run(user_id: user.id)
+        assert {:ok, result} = BodyDriftAudit.run(user_id: user.id)
+
+        assert %{
+                 at_risk: 2,
+                 property_only_in_body: 1,
+                 property_and_text_differ: 0,
+                 properties_only_in_body: 1,
+                 properties_unshown: 1,
+                 properties_unreadable: 1
+               } = result
+
+        assert %{
+                 at_risk: 1,
+                 property_only_in_body: 1,
+                 property_and_text_differ: 1,
+                 properties_only_in_body: 2,
+                 properties_unshown: 0,
+                 properties_unreadable: 0
+               } = result.trashed
       end)
 
     assert log =~ "drift_reason=property_only_in_body"
@@ -234,12 +286,13 @@ defmodule Engram.Notes.BodyDriftAuditTest do
 
     log =
       capture_log(fn ->
-        assert {:ok, %{unexplained: 1, canvas_board_only_in_body: 0}} =
+        assert {:ok, %{canvas_shown_empty: 1, canvas_board_only_in_body: 0} = result} =
                  BodyDriftAudit.run(user_id: user.id)
+
+        assert %{unexplained: 0, at_risk: 0, classes: %{canvas_format_only: 1}} = result
       end)
 
-    assert log =~ "drift_reason=format_only"
-    assert log =~ "device_empty=true"
+    refute log =~ "mismatch"
   end
 
   test "a live note with no state, no tail and a body is the read-switch blocker",

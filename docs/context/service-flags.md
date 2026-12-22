@@ -69,11 +69,20 @@ flip PR.
   `engram_prom_ex_notes_body_audit_unexplained_by_reason{scope,kind,reason,age}`.
   The log takes 20 notes per reason, 200 for a text note or a canvas with cards
   only in the stored body.
-- Canvases at risk: `canvas_board_only_in_body` (no card in the CRDT copy, cards
-  in the stored body) and `canvas_cards_only_in_body` (the CRDT copy lacks some).
-  Notes at risk: `property_only_in_body` (a property only the stored body
-  shows; per note, `properties_unshown` of them still have a value in the CRDT).
-  Not gates of their own: each such note already fails one.
+- `at_risk`: notes a save may drop something of, since only the stored body holds
+  it. At risk, not lost: what a user deleted before the body caught up looks the
+  same. Of them, `canvas_board_only_in_body` (no card in the CRDT copy;
+  `canvas_board_beside_keys` with top-level keys there),
+  `canvas_cards_only_in_body` (the CRDT copy lacks some) and
+  `property_only_in_body` (`property_and_text_differ`: the other text differs
+  too). `properties_only_in_body` less `properties_unshown` is how many properties
+  the next save removes for good. `properties_unreadable`: notes whose properties
+  cannot be compared. Each also as `trashed_*`; none is a gate of its own, each
+  such note already fails one.
+- A canvas with the same data in other JSON is `canvas_format_only`, no gate.
+  `canvas_shown_empty`: canvases with cards that a device shows with none.
+  With `canvas_shape_heal` off it is the only count of a board the state holds
+  just as old text.
 - The parsed frontmatter is equal in all four `frontmatter_lost_*`, but the
   stored YAML holds text the CRDT does not. `comment`: a `#` comment.
   `repeated_key`: a key, at any depth, repeated with another value (the first

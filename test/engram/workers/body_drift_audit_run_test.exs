@@ -156,8 +156,15 @@ defmodule Engram.Workers.BodyDriftAuditRunTest do
     log = capture_log(fn -> assert :ok = Run.run() end)
 
     refute log =~ "SECRET"
+    assert log =~ "text.text_on_both_sides.since_2026_12=1"
+    assert log =~ ~r/[^_]at_risk=1/
+    assert log =~ "trashed_properties_unshown=0"
 
     assert_received {:audit, %{completed: 1, compared: 2, matched: 1, unexplained: 1, errors: 1}}
+
+    assert Cursor.get(@cursor)["snapshot"]["at_risk"] == 1
+    assert Run.measurements() -- Enum.uniq(Run.measurements()) == []
+    for key <- [:at_risk, :trashed_properties_unshown], do: assert(key in Run.measurements())
 
     tags = %{scope: :live, kind: :text, reason: :text_on_both_sides, age: :since_2026_12}
     assert_received {:reason, 1, ^tags}
@@ -279,6 +286,8 @@ defmodule Engram.Workers.BodyDriftAuditRunTest do
 
     assert log =~ "tail_unexplained=1"
     assert log =~ "canvas_blank_with_body=1"
+    assert log =~ "canvas_board_only_in_body=1"
+    assert log =~ "canvas_board_beside_keys=0"
 
     assert_received {:audit,
                      %{

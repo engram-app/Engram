@@ -81,10 +81,9 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   # `trashed_<name>`: the same count over the trashed notes.
   @trashed Map.new(
              ~w(scanned total no_body unexplained tail_unexplained canvas_blank_with_body
-                canvas_board_only_in_body canvas_cards_only_in_body property_only_in_body
                 frontmatter_lost_comment frontmatter_lost_repeated_key
                 frontmatter_lost_number_text frontmatter_lost_other_text
-                null_state_with_content errors)a,
+                null_state_with_content errors)a ++ BodyDriftAudit.at_risk_counts(),
              &{:"trashed_#{&1}", &1}
            )
 
@@ -93,11 +92,12 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   def measurements,
     do:
       ~w(total total_end met unmet counted_under_pressure gone live scanned compared matched mismatched unexplained tail tail_unexplained tail_only
-         not_projectable empty canvas_blank_with_body canvas_board_only_in_body
-         canvas_cards_only_in_body property_only_in_body frontmatter_lost_comment
+         not_projectable empty canvas_blank_with_body
+         frontmatter_lost_comment
          frontmatter_lost_repeated_key frontmatter_lost_number_text
          frontmatter_lost_other_text null_state_with_content errors
-         completed started_at_unix)a ++ Map.keys(@trashed)
+         completed started_at_unix)a ++
+        BodyDriftAudit.at_risk_counts() ++ Map.keys(@trashed)
 
   @impl Oban.Worker
   def timeout(_job), do: :timer.minutes(5)

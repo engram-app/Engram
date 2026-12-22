@@ -18,11 +18,19 @@ defmodule Engram.Notes.DriftReasonTest do
   defp text(derived, stored), do: DriftReason.of(derived, stored, :text)
 
   describe "canvas" do
-    test "the same board in other JSON" do
+    test "the same data in other JSON is not at risk" do
       json = board(["n2", "n1"])
-      assert %{drift_reason: :format_only, only_in_body: 0} = canvas(state(json), json)
       floats = String.replace(json, "200", "200.0")
-      assert canvas(state(json), floats).drift_reason == :format_only
+
+      for stored <- [json, floats],
+          do: assert(%{drift_reason: :format_only, at_risk: false} = canvas(state(json), stored))
+    end
+
+    test "a value the state cannot hold as written" do
+      twice = ~s({"nodes":[{"id":"n1","text":"SECRET","text":"b"}],"edges":[]})
+      assert %{drift_reason: :repeated_key, at_risk: true} = canvas(state(twice), twice)
+      long = ~s({"nodes":[{"id":"n1","x":9007199254740993}],"edges":[]})
+      assert %{drift_reason: :number_precision, at_risk: true} = canvas(state(long), long)
     end
 
     test "a stored body that was never written" do
@@ -63,7 +71,8 @@ defmodule Engram.Notes.DriftReasonTest do
                canvas(state(twins), twins)
 
       same = ~s({"nodes":[{"id":"n1"},{"id":"n1"}],"edges":[]})
-      assert canvas(state(same), same).drift_reason == :format_only
+      assert %{drift_reason: :repeated_card_id, at_risk: false} = canvas(state(same), same)
+      assert canvas(state(twins), twins).at_risk
     end
 
     test "the same cards with other fields, order or top-level keys" do
@@ -123,6 +132,34 @@ defmodule Engram.Notes.DriftReasonTest do
 
       refute inspect(diagnosis) =~ "SECRET"
       assert text("a\n", "a\nb\n").properties_only_in_body == 0
+    end
+
+    test "properties that cannot be compared are said to be, unless their YAML is equal" do
+      odd = "---\na: {{x}}: y\n  z\n---\nb\n"
+      assert %{properties_unreadable: true, at_risk: true} = text("---\na: 1\n---\nb\n", odd)
+      refute text(odd, odd <> "\n\n").properties_unreadable
+      refute text("---\na: 1\n---\nb\n", "---\na: 2\n---\nb\n").properties_unreadable
+    end
+
+    test "at risk is what only the stored body holds" do
+      assert text("a\n", "a\nb\n").at_risk
+      assert text("---\na: 1\n---\nb\n", "---\na: 2\n---\nb\n").at_risk
+      refute text("a\nb\n", "a\n").at_risk
+      refute text("a\nb\n", "a\r\nb\r\n").at_risk
+      # The body lacks a line, and has a property more.
+      assert text("a\nb\n", "---\nc: 1\n---\na\n").at_risk
+
+      assert canvas(state(~s({"nodes":[],"edges":[]})), board(["n1"])).at_risk
+      assert canvas(state(board(["n1"])), "SECRET {").at_risk
+      refute canvas(state(board(["n1"])), "").at_risk
+
+      # More on the state's side hides neither a changed property nor a changed card.
+      assert text("---\na: 1\nz: 1\n---\nb\n", "---\na: 2\n---\nb\n").at_risk
+      refute text("---\na: 1\nz: 1\n---\nb\n", "---\na: 1\n---\nb\n").at_risk
+      card = &~s({"id":"#{&1}","type":"text","text":"#{&2}"})
+      two = ~s({"nodes":[#{card.("n1", "x")},#{card.("n2", "x")}],"edges":[]})
+      assert canvas(state(two), ~s({"nodes":[#{card.("n1", "y")}],"edges":[]})).at_risk
+      refute canvas(state(two), ~s({"nodes":[#{card.("n1", "x")}],"edges":[]})).at_risk
     end
 
     test "body text" do

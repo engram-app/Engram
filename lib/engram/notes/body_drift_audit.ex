@@ -38,10 +38,23 @@ defmodule Engram.Notes.BodyDriftAudit do
     * `canvas_cards_only_in_body`: the state has cards, but not all that
       `content_ct` has. The next checkpoint, move or MCP edit drops the rest,
       unless the user deleted them there.
+    * `canvas_board_beside_keys`: those of the first whose state holds
+      top-level keys, so `canvas_blank_with_body` does not count them.
     * `property_only_in_body`: notes, tail or not, with a property that only
-      `content_ct` shows. (#3139 counts the values left in the state, whatever
-      the body shows.) These three are orientation, not gates: each such note
-      already fails one.
+      `content_ct` shows, whatever else differs; `property_and_text_differ`:
+      those of them whose other text differs too. `properties_only_in_body`
+      sums the properties, `properties_unshown` those the state still holds a
+      value of: the first less the second is gone for good with the next save.
+      `properties_unreadable`: notes whose properties differ and cannot be read
+      whole on both sides, so they are in none of these.
+    * `canvas_shown_empty`: canvases with a card in the stored body that a
+      device shows with none: the state lacks them, or holds them only as the
+      text the old REST path wrote. Counted whatever the class, or
+      `:canvas_format_only` would hide the second kind.
+    * `at_risk`: every note a save may drop something of
+      (`Engram.Notes.DriftReason`). At risk, not lost: what a user deleted
+      before the body caught up looks the same.
+    * None of these is a gate: each such note already fails one.
     * `frontmatter_lost_comment`, `frontmatter_lost_repeated_key`,
       `frontmatter_lost_number_text`, `frontmatter_lost_other_text`: notes,
       tail or not, whose YAML comment, other value of a repeated key, number
@@ -153,6 +166,9 @@ defmodule Engram.Notes.BodyDriftAudit do
   @ages [:before_2026_12, :since_2026_12]
   @age_cut ~U[2026-12-01 00:00:00Z]
   @only_stored BodyDrift.only_stored()
+  @at_risk ~w(at_risk canvas_shown_empty canvas_board_only_in_body canvas_board_beside_keys canvas_cards_only_in_body
+              property_only_in_body property_and_text_differ properties_unreadable
+              properties_only_in_body properties_unshown)a
 
   @size_buckets [
     {4_096, "<4KB"},
@@ -274,9 +290,6 @@ defmodule Engram.Notes.BodyDriftAudit do
       not_projectable: 0,
       empty: 0,
       canvas_blank_with_body: 0,
-      canvas_board_only_in_body: 0,
-      canvas_cards_only_in_body: 0,
-      property_only_in_body: 0,
       reasons: %{},
       frontmatter_lost_comment: 0,
       frontmatter_lost_repeated_key: 0,
@@ -286,6 +299,7 @@ defmodule Engram.Notes.BodyDriftAudit do
       decode: %{},
       decode_by_clients: %{}
     }
+    |> Map.merge(Map.new(@at_risk, &{&1, 0}))
   end
 
   # Counted once, before the first page. Notes younger than `settle_s:`
@@ -662,16 +676,39 @@ defmodule Engram.Notes.BodyDriftAudit do
         do: {reason_label(kind, reason, age), %{kind: kind, reason: reason, age: age}}
   end
 
-  defp at_risk(acc, %{drift_reason: :board_only_in_body}),
-    do: bump(acc, :canvas_board_only_in_body)
+  @doc "The counts of what only the stored body holds, live and trashed alike."
+  # No @spec, same reason as `errors/1`.
+  def at_risk_counts, do: @at_risk
 
-  defp at_risk(acc, %{drift_reason: :cards_only_in_body}),
-    do: bump(acc, :canvas_cards_only_in_body)
+  defp at_risk(acc, nil), do: acc
 
-  defp at_risk(acc, %{properties_only_in_body: n}) when n > 0,
-    do: bump(acc, :property_only_in_body)
+  defp at_risk(acc, why) do
+    reason = why.drift_reason
+    properties = Map.get(why, :properties_only_in_body, 0)
+    property? = properties > 0
 
-  defp at_risk(acc, _why), do: acc
+    Enum.reduce(
+      [
+        at_risk: count_if(why.at_risk),
+        canvas_shown_empty: count_if(Map.get(why, :device_empty, false) and holds_card?(why)),
+        canvas_board_only_in_body: count_if(reason == :board_only_in_body),
+        canvas_board_beside_keys: count_if(reason == :board_only_in_body and why.keys_only),
+        canvas_cards_only_in_body: count_if(reason == :cards_only_in_body),
+        property_only_in_body: count_if(property?),
+        property_and_text_differ: count_if(property? and reason != :property_only_in_body),
+        properties_unreadable: count_if(Map.get(why, :properties_unreadable, false)),
+        properties_only_in_body: properties,
+        properties_unshown: Map.get(why, :properties_unshown, 0)
+      ],
+      acc,
+      fn {key, n}, acc -> Map.update!(acc, key, &(&1 + n)) end
+    )
+  end
+
+  defp holds_card?(why), do: why.nodes_body + why.edges_body > 0
+
+  defp count_if(true), do: 1
+  defp count_if(false), do: 0
 
   # Text only `content_ct` holds: counted with or without a tail.
   defp stored_only(acc, class, o, note_id) when class in @only_stored,
@@ -853,9 +890,8 @@ defmodule Engram.Notes.BodyDriftAudit do
   # alone (an unexplained id is logged when it is found).
   @counters ~w(scanned compared matched mismatched unexplained tail_only null_state_with_content
                not_projectable empty canvas_blank_with_body
-               canvas_board_only_in_body canvas_cards_only_in_body property_only_in_body
                frontmatter_lost_comment frontmatter_lost_repeated_key
-               frontmatter_lost_number_text frontmatter_lost_other_text)a
+               frontmatter_lost_number_text frontmatter_lost_other_text)a ++ @at_risk
   # Of the whole walk, not of live or trashed notes.
   @walk ~w(live gone met total met_total total_end counted_under_pressure)a
   @trashed_only ~w(no_body total)a
@@ -975,12 +1011,10 @@ defmodule Engram.Notes.BodyDriftAudit do
   @trashed_keys Map.new(
                   ~w(scanned compared matched mismatched unexplained tail_matched
                      tail_mismatched tail_unexplained tail_only not_projectable empty null_state
-                     canvas_blank_with_body canvas_board_only_in_body
-                     canvas_cards_only_in_body property_only_in_body
-                     frontmatter_lost_comment
+                     canvas_blank_with_body frontmatter_lost_comment
                      frontmatter_lost_repeated_key frontmatter_lost_number_text
                      frontmatter_lost_other_text unreadable classes drift_reasons
-                     error_reasons)a,
+                     error_reasons)a ++ @at_risk,
                   &{&1, :"trashed_#{&1}"}
                 )
 
@@ -1002,9 +1036,6 @@ defmodule Engram.Notes.BodyDriftAudit do
       empty: snapshot["empty"],
       null_state: snapshot["null_state_with_content"],
       canvas_blank_with_body: snapshot["canvas_blank_with_body"],
-      canvas_board_only_in_body: snapshot["canvas_board_only_in_body"],
-      canvas_cards_only_in_body: snapshot["canvas_cards_only_in_body"],
-      property_only_in_body: snapshot["property_only_in_body"],
       frontmatter_lost_comment: snapshot["frontmatter_lost_comment"],
       frontmatter_lost_repeated_key: snapshot["frontmatter_lost_repeated_key"],
       frontmatter_lost_number_text: snapshot["frontmatter_lost_number_text"],
@@ -1013,7 +1044,7 @@ defmodule Engram.Notes.BodyDriftAudit do
       classes: labels(snapshot["classes"]),
       drift_reasons: labels(snapshot["reasons"]),
       error_reasons: labels(snapshot["errors"])
-    ]
+    ] ++ Enum.map(@at_risk, &{&1, snapshot[to_string(&1)]})
   end
 
   @doc "How many notes of a snapshot could not be read."
