@@ -127,8 +127,6 @@ defmodule Engram.PromEx.Indexing do
 
   use PromEx.Plugin
 
-  import Ecto.Query, only: [from: 2]
-
   require Logger
 
   @link_rewrite_failed_event [:engram, :links, :rewrite, :failed]
@@ -222,21 +220,28 @@ defmodule Engram.PromEx.Indexing do
     ]
   end
 
+  # One probe per priority: the index is (state, queue, priority, scheduled_at),
+  # so a bare `min(scheduled_at)` reads every waiting job. `clock_timestamp/0`,
+  # not `now()`: the age is at read time.
+  @queue_age_sql """
+  SELECT COALESCE(GREATEST(EXTRACT(EPOCH FROM
+    (clock_timestamp() AT TIME ZONE 'utc') - min(j.scheduled_at)), 0), 0)::int
+  FROM generate_series(0, 9) AS p(priority)
+  CROSS JOIN LATERAL (
+    SELECT scheduled_at FROM oban_jobs
+    WHERE state = 'available' AND queue = 'indexing' AND priority = p.priority
+    ORDER BY scheduled_at
+    LIMIT 1
+  ) AS j
+  """
+
   @doc false
   # #3060 S5 gate 6: how long other work has waited on `:indexing`. 0 is
   # emitted when nothing waits, so `last_value` never freezes on an old age.
-  # One index read; a failed one is skipped, as the ledger poll's is.
+  # Ten short index descents; a failed read is skipped, as the ledger poll's is.
   @spec execute_queue_age() :: :ok
   def execute_queue_age do
-    due =
-      Engram.Repo.one(
-        from(j in Oban.Job,
-          where: j.queue == "indexing" and j.state == "available",
-          select: min(j.scheduled_at)
-        )
-      )
-
-    age = if due, do: max(DateTime.diff(DateTime.utc_now(), due), 0), else: 0
+    %{rows: [[age]]} = Engram.Repo.query!(@queue_age_sql)
     :telemetry.execute(@queue_age_event, %{oldest_age_s: age}, %{})
   rescue
     e -> poll_skipped("indexing queue age", inspect(e.__struct__))

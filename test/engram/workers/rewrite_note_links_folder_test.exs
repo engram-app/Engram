@@ -228,7 +228,12 @@ defmodule Engram.Workers.RewriteNoteLinksFolderTest do
 
     on_exit(&FakePressure.reset/0)
     FakePressure.set(%{queue_ms: 10_000})
-    assert {:snooze, 60} = perform_job(RewriteNoteLinks, job.args)
+    assert {:snooze, first} = perform_job(RewriteNoteLinks, job.args)
+    assert first in 60..75
+
+    # The wait grows with the snoozes the job already took, up to the cap.
+    assert {:snooze, later} = perform_job(RewriteNoteLinks, job.args, meta: %{"snoozed" => 3})
+    assert later in 480..600
     assert authoritative!(user, index.id) == links("docs", 2)
 
     FakePressure.reset()

@@ -66,7 +66,8 @@ defmodule Engram.PromEx.Notes do
       `undecodable`) or skipped tail rows (`tail_skipped`, `tail_decrypt`).
 
     * `[:engram, :notes, :write]`: `%{count: 1}`, metadata `%{cause}`. One
-      note write (`Engram.Notes.WriteMetric`, which lists the causes).
+      note row update, first inserts excluded (`Engram.Notes.WriteMetric`,
+      which lists the causes).
 
   Metrics:
 
@@ -131,7 +132,7 @@ defmodule Engram.PromEx.Notes do
           metric_prefix ++ [:writes, :total],
           event_name: Engram.Notes.WriteMetric.event(),
           measurement: :count,
-          description: "Note writes by cause (the save rate, attributed).",
+          description: "Note row updates by cause (the save rate, attributed). Inserts excluded.",
           tags: [:cause]
         ),
         counter(

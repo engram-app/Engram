@@ -15,14 +15,20 @@ defmodule Engram.PromEx.IndexingQueueAgeTest do
     :ok = Indexing.execute_queue_age()
     assert_received {@event, ^ref, %{oldest_age_s: 0}, _}
 
-    due = DateTime.add(DateTime.utc_now(), -120, :second)
-
-    Repo.insert!(
-      Oban.Job.new(%{}, worker: "X", queue: :indexing)
-      |> Ecto.Changeset.change(state: "available", scheduled_at: due)
-    )
+    # The older job is the less urgent one: every priority has to be read.
+    insert_due!(0, 60)
+    insert_due!(9, 600)
 
     :ok = Indexing.execute_queue_age()
-    assert_received {@event, ^ref, %{oldest_age_s: age}, _} when age >= 120
+    assert_received {@event, ^ref, %{oldest_age_s: age}, _} when age >= 600
+  end
+
+  defp insert_due!(priority, seconds_ago) do
+    due = DateTime.add(DateTime.utc_now(), -seconds_ago, :second)
+
+    Repo.insert!(
+      Oban.Job.new(%{}, worker: "X", queue: :indexing, priority: priority)
+      |> Ecto.Changeset.change(state: "available", scheduled_at: due)
+    )
   end
 end

@@ -15,6 +15,7 @@ defmodule Engram.Notes.WriteMetricTest do
     %{user: user, vault: vault, ref: ref} = ctx
     attrs = %{"path" => "a.md", "content" => "one"}
     {:ok, _} = Notes.upsert_note(user, vault, attrs, actor: "mcp")
+    refute_received {[:engram, :notes, :write], ^ref, _, _}
     {:ok, _} = Notes.upsert_note(user, vault, %{attrs | "content" => "two"}, actor: "api:7")
 
     assert_received {[:engram, :notes, :write], ^ref, %{count: 1}, %{cause: "api"}}

@@ -112,8 +112,11 @@ defmodule Engram.Workers.RewriteNoteLinks do
   # Long, so a paused backlog wakes rarely; short enough that "back on"
   # resumes within minutes (RefreshKeywordVectors' kill switch, copied).
   @paused_snooze 300
-  # Short: pool queueing and a long transaction usually clear within a minute.
+  # A pressure hold grows from a minute (pool queueing usually clears by then)
+  # to ten, so a backlog of held renames stops re-probing a slow database
+  # (oban-scheduling-model.md rule 5).
   @pressure_snooze 60
+  @pressure_snooze_max 600
   @folder_priority 1
 
   # The tagged error atoms the rewrite pipeline actually produces
@@ -256,9 +259,9 @@ defmodule Engram.Workers.RewriteNoteLinks do
   end
 
   @impl Oban.Worker
-  def perform(%Oban.Job{args: args}) do
+  def perform(%Oban.Job{args: args, meta: meta}) do
     with :ok <- if(enabled?(), do: :ok, else: {:snooze, @paused_snooze}),
-         :ok <- under_pressure() do
+         :ok <- under_pressure(meta["snoozed"] || 0) do
       case RotationGate.check(args["user_id"]) do
         {:error, :rotation_in_progress} -> {:snooze, 60}
         {:error, :user_not_found} -> {:discard, :user_deleted}
@@ -271,14 +274,16 @@ defmodule Engram.Workers.RewriteNoteLinks do
   # (`Throttle.pressure/0`: app pool queue, oldest open transaction). Checked
   # before each page, successors and the sweep included, so a long chain
   # pauses mid-walk. The job queue's depth is not read.
-  defp under_pressure do
+  defp under_pressure(snoozed) do
     case Throttle.pressure() do
       nil ->
         :ok
 
       reason ->
         :telemetry.execute([:engram, :links, :rewrite, :held], %{count: 1}, %{reason: reason})
-        {:snooze, @pressure_snooze}
+
+        {:snooze,
+         Engram.Jobs.capped_backoff(@pressure_snooze, snoozed, @pressure_snooze_max, 0.25)}
     end
   end
 
