@@ -178,9 +178,10 @@ defmodule Engram.Cache.Registry do
     },
     # {vault_id, change_seq, what} => a decrypted whole-vault aggregate (tags,
     # types, folder counts, attachment folders; Engram.Notes.VaultScanCache).
-    # Never evicted: every write to a note or attachment row takes a new change_seq, so a write moves readers to
-    # a new key instead of invalidating this one, on every node at once. The
-    # TTL only reaps the keys a write left behind.
+    # Never evicted: every write to a note or attachment row takes a new
+    # change_seq, so a write moves readers to a new key instead of invalidating
+    # this one, on every node at once. The TTL only reaps the keys a write left
+    # behind.
     %{name: :vault_scan, ttl: 600_000, cache_nil: false, evict_match: :key, pg_channel: nil},
     # Whether every notes row carries wave 3's 16-byte ids (Engram.Notes.Keys);
     # the NoteSplit ledger, read at most once a minute per node.
