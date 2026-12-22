@@ -797,6 +797,8 @@ defmodule Engram.Notes.CrdtTransportTest do
       for kind <- [1, 2] do
         refute CrdtTransport.safe_wire_frame?(<<0, kind, byte_size(update)>> <> update)
       end
+
+      refute CrdtTransport.safe_update?(update)
     end
 
     test "a message or sync tag longer than one byte is rejected" do
