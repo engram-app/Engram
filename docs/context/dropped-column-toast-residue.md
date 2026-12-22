@@ -90,7 +90,7 @@ A one-off ECS task, not a boot step and not an Oban job:
 - It runs for minutes, far past the boot steps' 15 s shared budget
   (`Engram.Release.BootStep`).
 
-So `entrypoint.sh notes-repack` runs `Engram.Release.NotesRepack.main/0` as an
+So `entrypoint.sh notes-repack` runs `Engram.Release.OwnerOneoff.main/1` as an
 eval on the migrator login, and skips everything else (no migrations, no app).
 engram-infra's `.github/workflows/prod-notes-repack.yml` starts that task
 (`aws ecs run-task`, the web service's task definition and network, like

@@ -89,6 +89,10 @@ defmodule Engram.ServiceConfig.Overrides do
     payload_backfill: :boolean,
     payload_backfill_points_per_min: {:integer, 1..100_000},
     rebuild_max_disk_percent: {:integer, 1..100},
+    # Doubled chunk sizes, chunker version 6 (`Engram.Parsers.Markdown`), and
+    # the version rebuild's Voyage tokens a minute (`Engram.Rebuild`).
+    chunk_2x: :boolean,
+    rebuild_tokens_per_minute: {:integer, 1_000..10_000_000},
     # Emergency plugin-version floor (`Engram.PluginVersion.effective_minimum/0`)
     # and its kill switch (absent = on; false = every lock is ignored). The lock
     # value is a validated JSON map, never free-form.
@@ -240,6 +244,12 @@ defmodule Engram.ServiceConfig.Overrides do
     # flags-only, default OFF: `true` lets the run start, `false` or absent
     # aborts a running one.
     notes_repack: :boolean,
+    # The one-off REINDEX of SQL phase 2 batch C3 (`Engram.Release.IndexWindow`),
+    # flags-only, default OFF, same rules as `notes_repack`.
+    reindex_c3: :boolean,
+    # Stops every `IndexWindow` step, whatever its own switch says. A key of
+    # its own so the abort PR never touches the trigger PR's lines.
+    index_window_abort: :boolean,
     # Release N's note path write stop (`Engram.Notes.PathWrites.stop?/0`),
     # flags-only, default on: `false` writes `notes.path_*` again, until
     # release P's drop has run (then ignored).
@@ -338,6 +348,11 @@ defmodule Engram.ServiceConfig.Overrides do
     # The B2 body read switch: a reviewed flags PR on prod and staging, a DB
     # row on self-host.
     body_from_state: :db_fallback,
+    # The 2x re-chunk's switch, default off, and the rebuild's token pace: a
+    # reviewed flags PR on prod and staging, a DB row on self-host. On alone
+    # it embeds nothing: the pass also needs a budget sealed for chunker 6.
+    chunk_2x: :db_fallback,
+    rebuild_tokens_per_minute: :db_fallback,
     # kwsearch generations and the search-ranking knobs (gen 2 bundle #3095,
     # read switch #3111): a reviewed flags PR on prod and staging, a DB row on
     # self-host. Without these the flags parser dropped them as unknown.
@@ -358,6 +373,8 @@ defmodule Engram.ServiceConfig.Overrides do
     notes_path_contract: :flags_only,
     chunks_contract: :flags_only,
     notes_repack: :flags_only,
+    reindex_c3: :flags_only,
+    index_window_abort: :flags_only,
     body_drift_audit: :flags_only,
     path_write_stop: :flags_only,
     analytics_raw_retention: :flags_only,

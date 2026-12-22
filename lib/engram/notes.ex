@@ -270,7 +270,7 @@ defmodule Engram.Notes do
   Display text (notes-chunks-hyperopt 2.4b), from `chunk_points`:
     * a row with `slice_sum` re-derives its chunk from the note content,
       decrypted once per note, chunked once per note
-      (`Engram.Indexing.display_chunks/3`), at the row's position. The
+      (`Engram.Indexing.display_chunks/4`), at the row's position. The
       heading comes from the same re-derivation (rows store none). A chunk
       whose checksum differs (the note was edited since its index) still
       shows the current chunk at that position, counted
@@ -349,7 +349,7 @@ defmodule Engram.Notes do
            note_id: p.note_id,
            position: p.position,
            slice_sum: p.slice_sum
-         }, struct(n, @note_meta_fields)}
+         }, struct(n, ^[:chunker_version | @note_meta_fields])}
     )
   end
 
@@ -429,6 +429,7 @@ defmodule Engram.Notes do
               :kind,
               :user_id,
               :dek_version,
+              :chunker_version,
               :content_ciphertext,
               :content_nonce
             ]),
@@ -449,7 +450,7 @@ defmodule Engram.Notes do
       |> Enum.zip_with(Enum.zip(structs, counts), fn decrypted, {n, count} ->
         case decrypted do
           {:ok, %{content: content}} ->
-            {n.id, Engram.Indexing.display_chunks(content || "", paths[n.id], count)}
+            {n.id, display_chunks(content, paths[n.id], count, n)}
 
           {:error, _} ->
             {n.id, :error}
@@ -458,6 +459,9 @@ defmodule Engram.Notes do
       |> Map.new()
     end
   end
+
+  defp display_chunks(content, path, count, note),
+    do: Engram.Indexing.display_chunks(content || "", path, count, note.chunker_version)
 
   defp search_hit({:ok, %{deleted_at: %DateTime{}}}, _chunk, _keys), do: :deleted
   defp search_hit({:error, _}, _chunk, _keys), do: :note_undecryptable
@@ -469,6 +473,7 @@ defmodule Engram.Notes do
       source_path: note.path,
       title: note.title,
       tags: note.tags || [],
+      chunker_version: note.chunker_version,
       text: nil,
       heading_path: nil
     }

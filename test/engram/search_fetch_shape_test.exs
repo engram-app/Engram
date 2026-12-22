@@ -116,7 +116,7 @@ defmodule Engram.SearchFetchShapeTest do
 
   # The chunk search derives at position 0 from that content and two rows.
   defp chunk_text(i),
-    do: Engram.Indexing.display_chunks(content(i), "N#{div(i, 2)}.md", 2)[0].text
+    do: Engram.Indexing.display_chunks(content(i), "N#{div(i, 2)}.md", 2, 5)[0].text
 
   # A unit vector near one of four directions, with float32-like noise in
   # every dimension so its JSON is the size Qdrant returns.

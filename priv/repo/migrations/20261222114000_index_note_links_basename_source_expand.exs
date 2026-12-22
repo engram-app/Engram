@@ -27,7 +27,7 @@ defmodule Engram.Repo.Migrations.IndexNoteLinksBasenameSourceExpand do
     started = MigrationLog.now()
 
     BoundedIndexBuild.build!(repo(), [build],
-      lock_key: 20_261_221_130_000,
+      lock_key: 20_261_222_114_000,
       label: "index_note_links_basename_source"
     )
 
