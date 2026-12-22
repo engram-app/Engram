@@ -436,12 +436,13 @@ defmodule Engram.Notes.PropertyCopiesTest do
             {"p:\n  - 'a #b'", ~s(p:\n  - "a\n#b"), ~s(p:\n  - "a\n#c"), [{"p", ["a #c"]}]},
             {"a: 1\nb: 1", "a: &x 1\nb: *x", "a: &x 2\nb: *x", [{"a", 2}, {"b", 2}]},
             {"p: '.5'", "p: .5", "p: .5\n  - x", [{"p", ".5 - x"}]}
-          ]) do
-      path = "U/#{i}.md"
+          ]),
+        door <- [:rest, :mcp] do
+      path = "U/#{door}#{i}.md"
       text = &"---\n#{&1}\nz: 1\n---\nbody\n"
       id = stored_as!(u, v, path, text.(clean), text.(old))
-      for door <- [:rest, :mcp], do: write!(door, u, v, path, text.(new))
-      assert {new, held(u, id)} == {new, want ++ [{"z", 1}]}
+      write!(door, u, v, path, text.(new))
+      assert {door, new, held(u, id)} == {door, new, want ++ [{"z", 1}]}
     end
   end
 
