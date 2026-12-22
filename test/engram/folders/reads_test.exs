@@ -5,6 +5,8 @@ defmodule Engram.Folders.ReadsTest do
   # backfill has not verified is read the old way.
   use Engram.DataCase, async: false
 
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   import Engram.RlsCase
 
   alias Engram.{

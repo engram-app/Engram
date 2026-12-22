@@ -7,6 +7,8 @@ defmodule Engram.Folders.ExplicitReadsTest do
   # by a raw write: the reverse is what the write stop (phase 2) leaves.
   use Engram.DataCase, async: false
 
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   alias Engram.{DataMigrations, FolderRows, Notes, QueryPlan, QueryRecorder, Repo}
   alias Engram.DataMigrations.FolderTable
   alias Engram.Folders.Rows

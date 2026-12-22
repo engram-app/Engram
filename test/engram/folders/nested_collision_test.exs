@@ -7,6 +7,8 @@ defmodule Engram.Folders.NestedCollisionTest do
   # The crdt channel caller is covered in crdt_channel_folder_op_test.exs.
   use EngramWeb.ConnCase, async: false
 
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   alias Engram.{Folders, Notes}
   alias Engram.MCP.Handlers
 

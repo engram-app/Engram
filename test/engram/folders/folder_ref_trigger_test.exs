@@ -3,6 +3,8 @@ defmodule Engram.Folders.FolderRefTriggerTest do
   # D): writers set it, the foreign key nulls it on a hard folder delete.
   use Engram.DataCase, async: false
 
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   alias Engram.Crypto
   alias Engram.Folders.Rows
   alias Engram.Notes

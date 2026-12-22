@@ -9,6 +9,8 @@ defmodule Engram.Folders.CheckpointAnnounceRaceTest do
   # async: false: the interleave seam is global app config.
   use EngramWeb.ConnCase, async: false
 
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   alias Engram.{Crypto, Folders, Notes, Repo}
   alias Engram.Folders.WriteStop
   alias Engram.Notes.{CrdtBridge, CrdtCheckpoint}

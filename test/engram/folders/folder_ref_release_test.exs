@@ -12,6 +12,8 @@ defmodule Engram.Folders.FolderRefReleaseTest do
   # (docs/context/rls-enforcement-testing-traps.md).
   use Engram.DataCase, async: false
 
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   import Engram.RlsCase
 
   alias Engram.Attachments

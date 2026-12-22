@@ -14,6 +14,8 @@ defmodule Engram.Folders.FullPathHmacRetiredTest do
   """
   use Engram.DataCase, async: false
 
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   alias Engram.Crypto.UserDekRotation
   alias Engram.DataMigrations.FolderTable
   alias Engram.Folders

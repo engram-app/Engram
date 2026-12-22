@@ -6,6 +6,8 @@ defmodule Engram.Folders.NoteFolderHashNullTest do
   # release's writes would hit, and drives one reader.
   use Engram.DataCase, async: false
 
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   alias Engram.Bookkeeping.Canary
   alias Engram.DataMigrations.FolderTable
   alias Engram.FolderRows

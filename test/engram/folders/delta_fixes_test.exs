@@ -4,6 +4,8 @@ defmodule Engram.Folders.DeltaFixesTest do
   # bad folder is reported once per listing.
   use Engram.DataCase, async: false
 
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   alias Engram.{Attachments, DataMigrations, Folders, Notes, Repo}
   alias Engram.DataMigrations.FolderTable
   alias Engram.FolderRows

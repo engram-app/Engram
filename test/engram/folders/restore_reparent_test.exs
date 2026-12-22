@@ -3,6 +3,8 @@ defmodule Engram.Folders.RestoreReparentTest do
   # the folders below it: they come back under the live row.
   use Engram.DataCase, async: false
 
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   alias Engram.FolderRows
   alias Engram.{Folders, Notes, Repo}
 

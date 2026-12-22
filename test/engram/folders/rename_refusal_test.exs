@@ -9,6 +9,8 @@ defmodule Engram.Folders.RenameRefusalTest do
   # plus ONE `folder_op refused reason=<r>` line shipped to Loki.
   use EngramWeb.ConnCase, async: false
 
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   import ExUnit.CaptureLog
 
   alias Engram.{Crypto, Folders, Notes, Repo}

@@ -9,6 +9,8 @@ defmodule Engram.Folders.ChainNotHashTest do
   """
   use Engram.DataCase, async: false
 
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   alias Engram.Crypto
   alias Engram.Folders.Rows
   alias Engram.Notes

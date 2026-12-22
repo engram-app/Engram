@@ -4,6 +4,8 @@ defmodule Engram.Folders.ReviewFixesTest do
   # still found, and the backfill and listings survive bad rows.
   use Engram.DataCase, async: false
 
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   import Ecto.Query
 
   alias Engram.{Attachments, Folders, Notes, Repo}

@@ -3,7 +3,9 @@ defmodule Engram.Folders.WriteStopTest do
   # ONE folder row (`notes_cascaded = false`) at one seq, and nothing per
   # note: no note row, no tombstone, no per-note broadcast, one link chain.
   # Every reader then finds the notes where the folder row puts them.
-  use EngramWeb.ConnCase, async: true
+  use EngramWeb.ConnCase, async: false
+
+  setup {Engram.Fixtures, :mid_upgrade_shape}
   use Oban.Testing, repo: Engram.Repo
 
   alias Engram.{Crypto, Folders, Notes, QueryRecorder, Repo}

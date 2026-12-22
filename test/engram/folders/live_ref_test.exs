@@ -7,6 +7,8 @@ defmodule Engram.Folders.LiveRefTest do
   # without blocking anyone else.
   use Engram.DataCase, async: false
 
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   alias Ecto.Adapters.SQL.Sandbox
   alias Engram.{Attachments, Crypto, Notes, Repo, Vaults}
   alias Engram.DataMigrations.FolderTable

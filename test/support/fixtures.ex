@@ -1113,14 +1113,26 @@ defmodule Engram.Fixtures do
 
   @doc """
   The mid-upgrade shape, for a suite about stored paths (a self-host before
-  release P's drop): live writes keep the path, for this test only. Call it
-  in `setup`, before the rows are written.
+  release P's drop): live writes keep the path and `notes_name_live` is not
+  built, for this test only. Call it in `setup`, before the rows are written.
+  Sync suites only: the drop locks `notes` until the sandbox rolls back.
   """
   def keyed_paths! do
+    Engram.Repo.query!("DROP INDEX IF EXISTS #{Engram.Release.NotesPathExpand.unique_index()}")
     :ok = Engram.ServiceConfig.put_override(:path_contracted, false)
     :ok = Engram.ServiceConfig.put_override(:path_write_gate, false)
     false = Engram.Notes.PathWrites.stop?()
     :ok
+  end
+
+  @doc """
+  `setup {Engram.Fixtures, :mid_upgrade_shape}` for a suite about the shape a
+  self-host is on before release P: stored paths (`keyed_paths!/0`) and folder
+  marker rows. Every user of it is a suite prod's shape does not cover.
+  """
+  def mid_upgrade_shape(_context) do
+    :ok = keyed_paths!()
+    :ok = Engram.ServiceConfig.put_override(:folder_marker_stop, false)
   end
 
   @doc """
