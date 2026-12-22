@@ -15,17 +15,27 @@ defmodule Engram.KeywordStore.Tantivy.Unmatched do
     * `:reindex`: queued for one re-index (`RebuildStaleNote.enqueue_reread/2`),
       which rewrites every row from the current content. The next walk pushes
       the note whole.
-    * `:tried`: re-indexed for this content already and still unmatched. Not
-      queued again.
+    * `:tried`: queued today already, or on #{3} days for this content, and
+      still unmatched. Not queued again.
     * `:capped`: #{1_000} notes are already being tracked. Not queued.
 
   ## Cost bound
 
   The re-index reuses the vector of every chunk whose fingerprint still
-  matches (0 Voyage tokens), so it pays for the unmatched chunks at most, and
-  only once per note and content: the tried notes are a persisted map of note
-  id to content hash (`Engram.Maintenance.Cursor`), dropped when the note
-  matches again. The job is paced by the maintenance token bucket.
+  matches (0 Voyage tokens), so it pays for the unmatched chunks at most.
+
+  It runs again on the next #{2} days the note is still unmatched, because a
+  job can be discarded (a Voyage outage past its #{5} attempts). That pays only
+  for what a failed try did not store: after a try that ran, every row has a
+  fingerprint of the current content, so a repeat reuses every vector. Then
+  the note is left alone for #{30} days.
+
+  The tries are a persisted map (`Engram.Maintenance.Cursor`) of note id to
+  content hash, last day and count. An entry goes when a push finds the note
+  whole, else #{30} days after its last try: a re-index writes the note's docs
+  through the feed, so a healed note equals Postgres and no later walk pushes
+  it, and a deleted note is never pushed at all. The jobs are paced by the
+  maintenance token bucket.
   """
 
   alias Engram.Logger.Metadata
@@ -36,8 +46,10 @@ defmodule Engram.KeywordStore.Tantivy.Unmatched do
   require Logger
 
   @cursor "keyword_unmatched"
-  # ponytail: one JSON row, ~100 bytes a note. A table if this ever fills.
+  # ponytail: one JSON row, ~130 bytes a note. A table if this ever fills.
   @max_notes 1_000
+  @max_tries 3
+  @forget_days 30
   @event [:engram, :keyword_reconcile, :unmatched]
 
   @doc """
@@ -49,15 +61,23 @@ defmodule Engram.KeywordStore.Tantivy.Unmatched do
   @spec handle(String.t(), %{String.t() => {Note.t(), pos_integer()}}, [String.t()]) :: :ok
   def handle(user_id, unmatched, matched) do
     before = Cursor.get(@cursor) || %{}
+    today = Date.to_iso8601(Date.utc_today())
+    expired = Date.utc_today() |> Date.add(-@forget_days) |> Date.to_iso8601()
+
+    kept =
+      before
+      |> Map.drop(matched)
+      |> Map.reject(fn {_id, %{"on" => on}} -> on <= expired end)
 
     tried =
-      Enum.reduce(unmatched, Map.drop(before, matched), fn {id, {note, points}}, tried ->
-        outcome = outcome(note, tried)
+      Enum.reduce(unmatched, kept, fn {id, {note, points}}, tried ->
+        tries = tries(tried[id], note)
+        outcome = outcome(note, tried, tries, today)
         report(user_id, id, points, outcome)
 
         if outcome == :reindex do
           :ok = RebuildStaleNote.enqueue_reread(id, user_id)
-          Map.put(tried, id, tag(note))
+          Map.put(tried, id, %{"tag" => tag(note), "on" => today, "tries" => tries + 1})
         else
           tried
         end
@@ -66,10 +86,14 @@ defmodule Engram.KeywordStore.Tantivy.Unmatched do
     if tried == before, do: :ok, else: Cursor.put(@cursor, tried)
   end
 
-  defp outcome(note, tried) do
+  # How often this content was queued before.
+  defp tries(%{"tag" => tag, "tries" => n}, note), do: if(tag == tag(note), do: n, else: 0)
+  defp tries(nil, _note), do: 0
+
+  defp outcome(note, tried, tries, today) do
     cond do
       note.content_hash != note.embed_hash -> :edited
-      Map.get(tried, note.id) == tag(note) -> :tried
+      tries >= @max_tries or (tries > 0 and tried[note.id]["on"] == today) -> :tried
       map_size(tried) >= @max_notes and not is_map_key(tried, note.id) -> :capped
       true -> :reindex
     end

@@ -261,6 +261,53 @@ defmodule Engram.KeywordStore.TantivyUnmatchedTest do
     end
   end
 
+  # The pieces of a split section all carry the section's offsets, so a row's
+  # offsets alone fit several runs of them: only the text checksum tells which.
+  describe "a merged note of split sections indexed before R3c" do
+    setup ctx do
+      path = "Work/A fairly long file name for a very big plan.md"
+
+      content =
+        Enum.map_join(1..60, "\n\n", fn i ->
+          "## S#{i}\n\n" <> Enum.map_join(1..900, " ", &"s#{i}word#{&1 * i}")
+        end)
+
+      note = ctx |> put(path, content) |> embed!(ctx)
+      legacy = groups(content, path, legacy: true)
+
+      shared =
+        legacy |> Enum.frequencies_by(&{&1.char_start, &1.char_end}) |> Map.values() |> Enum.max()
+
+      assert shared > 1, "HARNESS: no two rows share offsets"
+      assert Enum.any?(legacy, &Map.get(&1, :merged, false)), "HARNESS: not merged"
+
+      refute Enum.map(legacy, & &1.text) == Enum.map(groups(content, path, []), & &1.text),
+             "HARNESS: both releases group this note alike"
+
+      pre_r3c_rows!(ctx, note, legacy)
+      %{note: note, legacy: legacy}
+    end
+
+    test "every row gets its own point's text", %{note: note, legacy: legacy} = ctx do
+      rows = Indexing.stored_rows_by_note(ctx.user.id, [note.id])[note.id]
+      {:ok, docs, _key} = Indexing.keyword_docs(fresh(note, ctx), ctx.user, rows)
+      assert length(docs) == length(rows)
+
+      position = Map.new(rows, fn {_hmac, id, {position, _, _}, _sum} -> {id, position} end)
+      text = Map.new(legacy, &{&1.position, &1.text})
+
+      for %{id: id, text: doc} <- docs do
+        assert String.ends_with?(IO.iodata_to_binary(doc), Map.fetch!(text, position[id]))
+      end
+    end
+
+    test "edited since: no row gets the new text", %{note: note} = ctx do
+      rows = Indexing.stored_rows_by_note(ctx.user.id, [note.id])[note.id]
+      edited = Map.update!(fresh(note, ctx), :content, &String.replace(&1, "word", "drow"))
+      assert {:ok, [], _key} = Indexing.keyword_docs(edited, ctx.user, rows)
+    end
+  end
+
   describe "a row no current text matches" do
     setup ctx do
       content =
@@ -306,12 +353,21 @@ defmodule Engram.KeywordStore.TantivyUnmatchedTest do
       assert Cursor.get("keyword_unmatched") == %{}
     end
 
-    test "a note a re-index did not help is never queued again for the same content",
+    test "a try that did not help is repeated on two later days, then left alone",
          %{note: note, ref: ref} = ctx do
       ExUnit.CaptureLog.capture_log(fn ->
-        :ok = walk!(ctx)
-        assert_received {@event, ^ref, _, %{outcome: :reindex}}
-        Repo.delete_all(Oban.Job)
+        for _day <- 1..3 do
+          :ok = walk!(ctx)
+          assert_received {@event, ^ref, %{notes: 1, points: 1}, %{outcome: :reindex}}
+          assert [_job] = all_enqueued(worker: RebuildStaleNote)
+
+          # Another generation's walk the same day adds nothing.
+          Repo.delete_all(Oban.Job)
+          :ok = walk!(ctx)
+          assert_received {@event, ^ref, _, %{outcome: :tried}}
+          refute_enqueued(worker: RebuildStaleNote)
+          age_tries!(1)
+        end
 
         for _day <- 1..3 do
           :ok = walk!(ctx)
@@ -320,7 +376,7 @@ defmodule Engram.KeywordStore.TantivyUnmatchedTest do
 
         refute_enqueued(worker: RebuildStaleNote)
 
-        # New content earns one new try.
+        # New content earns new tries.
         Repo.update_all(
           from(n in Engram.Notes.Note, where: n.id == ^note.id),
           [set: [content_hash: "new", embed_hash: "new"]],
@@ -332,12 +388,65 @@ defmodule Engram.KeywordStore.TantivyUnmatchedTest do
       end)
     end
 
+    test "a repeat after a try that ran costs no embedding", %{note: note} = ctx do
+      ExUnit.CaptureLog.capture_log(fn -> :ok = walk!(ctx) end)
+      assert [job] = all_enqueued(worker: RebuildStaleNote)
+      clear_vector_cache()
+      assert :ok = perform_job(RebuildStaleNote, job.args)
+      assert flush_voyage() == 1
+
+      clear_vector_cache()
+      assert :ok = perform_job(RebuildStaleNote, job.args)
+      assert flush_voyage() == 0
+      assert length(points(note)) == 3
+    end
+
     test "past the tracked-notes cap nothing more is queued", %{ref: ref} = ctx do
-      :ok = Cursor.put("keyword_unmatched", Map.new(1..1_000, &{"note-#{&1}", "x"}))
+      :ok = Cursor.put("keyword_unmatched", tried(1..1_000, 0))
       ExUnit.CaptureLog.capture_log(fn -> :ok = walk!(ctx) end)
       assert_received {@event, ^ref, _, %{outcome: :capped}}
       refute_enqueued(worker: RebuildStaleNote)
     end
+
+    # A healed note equals Postgres (its re-index writes through the feed) and
+    # a deleted one is in neither store: no later walk pushes either, so
+    # nothing but age frees their entries.
+    test "entries of notes no walk pushes any more free their place under the cap",
+         %{note: note, ref: ref} = ctx do
+      deleted = ctx |> put("Gone.md", "# Gone\n\nZinc is low.") |> embed!(ctx)
+      :ok = Notes.delete_note(ctx.user, ctx.vault, "Gone.md")
+
+      full =
+        Map.put(tried(1..999, 0), deleted.id, %{"tag" => "x", "on" => days_ago(0), "tries" => 1})
+
+      :ok = Cursor.put("keyword_unmatched", full)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        :ok = walk!(ctx)
+        assert_received {@event, ^ref, _, %{outcome: :capped}}
+
+        age_tries!(31)
+        :ok = walk!(ctx)
+        assert_received {@event, ^ref, _, %{outcome: :reindex}}
+      end)
+
+      assert Map.keys(Cursor.get("keyword_unmatched")) == [note.id]
+    end
+
+    defp tried(range, days),
+      do: Map.new(range, &{"note-#{&1}", %{"tag" => "x", "on" => days_ago(days), "tries" => 1}})
+
+    defp age_tries!(days) do
+      aged =
+        Map.new(Cursor.get("keyword_unmatched"), fn {id, %{"on" => on} = entry} ->
+          on = on |> Date.from_iso8601!() |> Date.add(-days) |> Date.to_iso8601()
+          {id, %{entry | "on" => on}}
+        end)
+
+      :ok = Cursor.put("keyword_unmatched", aged)
+    end
+
+    defp days_ago(n), do: Date.utc_today() |> Date.add(-n) |> Date.to_iso8601()
   end
 
   test "an edited note waiting for its own index pass is counted, not queued", ctx do
