@@ -1,7 +1,7 @@
 defmodule Engram.Release.IndexContract do
   @moduledoc """
   SQL phase 2 T2a's owner-run boot step (Engram#3045), the contract of the
-  T1a indexes: the drops at boot, the key swap in the window (`swap_keys/1`).
+  T1a indexes: the drops at boot, the key swap in the index window (`swap_keys/1`).
   `Engram.Release.migrate/0` runs the step after the migrations (ledger
   `index_contract` v1, flag `index_contract`, default on, never fails boot:
   `Engram.Release.BootStep`).
@@ -70,9 +70,6 @@ defmodule Engram.Release.IndexContract do
   @doc "The step, for `Engram.Release.boot_steps/0`."
   @spec step() :: BootStep.t()
   def step, do: %BootStep{name: name(), version: 1, flag: :index_contract, apply: &contract/1}
-
-  @swap_statement_ms 120_000
-  @swap_budget_ms 300_000
 
   @doc """
   The key swap, on `repo` (a migrator-credential repo), for the quiet window:

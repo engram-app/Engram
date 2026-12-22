@@ -12,9 +12,13 @@ defmodule Engram.Release.IndexContractTest do
 
   import Engram.ServiceFlagsHelpers, only: [start_flags: 1]
 
+  import ExUnit.CaptureLog
+
   alias Ecto.Adapters.SQL.Sandbox
+  alias Engram.DataMigrations
   alias Engram.Release.BootStep
   alias Engram.Release.IndexContract
+  alias Engram.Release.IndexWindow
   alias Engram.Repo
 
   @dropped ~w(notes_reconcile_due_v2 chunk_points_note_id_position_index)
@@ -24,6 +28,8 @@ defmodule Engram.Release.IndexContractTest do
            note_links_link_keys_stale_index attachments_link_keys_stale_index
            vault_daily_metrics_user_id_index notes_user_id_vault_id_folder_hmac_index)
   @tables ~w(name_terms chunk_points)
+  @swap_step "index_key_swap"
+  @ledgers ["index_contract", @swap_step]
 
   # `mix test` builds the DB through `Engram.Release.migrate/0`, which runs
   # the boot step: the test DB starts in the POST state, without these two.
@@ -75,7 +81,7 @@ defmodule Engram.Release.IndexContractTest do
 
     defs =
       unboxed(fn ->
-        Repo.query!("DELETE FROM data_migrations WHERE name = $1", [IndexContract.name()])
+        Repo.query!("DELETE FROM data_migrations WHERE name = ANY($1)", [@ledgers])
 
         Repo.query!(
           "SELECT indexname, indexdef FROM pg_indexes WHERE indexname = ANY($1) AND NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = indexname)",
@@ -118,7 +124,7 @@ defmodule Engram.Release.IndexContractTest do
 
         for {name, _} <- @old_indexes, do: Repo.query!("DROP INDEX IF EXISTS #{name}")
 
-        Repo.query!("DELETE FROM data_migrations WHERE name = $1", [IndexContract.name()])
+        Repo.query!("DELETE FROM data_migrations WHERE name = ANY($1)", [@ledgers])
       end)
 
       Engram.DataMigrations.reset_cache()
@@ -290,6 +296,48 @@ defmodule Engram.Release.IndexContractTest do
     _ = start_flags(%{"index_contract" => false})
     assert run() == :disabled
     assert indexes(@dropped) |> Enum.sort() == Enum.sort(@dropped)
+  end
+
+  # The window's step (`entrypoint.sh index-window`, Engram#3147).
+  defp window(flag, abort \\ :absent) do
+    flags = fn
+      :index_window_abort -> abort
+      :index_key_swap -> flag
+    end
+
+    unboxed(fn -> IndexWindow.run(Repo, steps: [@swap_step], flag: flags) end)
+  end
+
+  defp swap_done? do
+    DataMigrations.reset_cache()
+    unboxed(fn -> DataMigrations.done?(@swap_step, 1) end)
+  end
+
+  test "the index window swaps the keys and closes its ledger" do
+    assert window(true) == [{@swap_step, :done}]
+    assert {"name_terms_pkey", true} = key_index("name_terms")
+    assert {"chunk_points_pkey", true} = key_index("chunk_points")
+    assert swap_done?()
+    assert window(true) == [{@swap_step, :skipped}]
+  end
+
+  test "the window's swap stays off unless its flag is true, and obeys the abort flag" do
+    assert window(:absent) == [{@swap_step, :disabled}]
+    assert window(false) == [{@swap_step, :disabled}]
+    assert window(true, true) == [{@swap_step, {:error, :abort_flag}}]
+    assert {"name_terms_pkey", false} = key_index("name_terms")
+    refute swap_done?()
+  end
+
+  test "a deferred swap logs aborted, exits 1 and leaves the ledger open" do
+    unboxed(fn -> Repo.query!("DROP INDEX name_terms_key_cover") end)
+
+    {result, log} = with_log(fn -> window(true) end)
+
+    assert [{@swap_step, {:error, {:deferred, _}}}] = result
+    assert IndexWindow.exit_code(result) == 1
+    assert log =~ "index_window aborted reason=deferred cover_missing name_terms_key_cover"
+    refute swap_done?()
   end
 
   test "swap_statements names the key, the cover and a NOT NULL proof" do

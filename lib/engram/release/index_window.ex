@@ -10,14 +10,17 @@ defmodule Engram.Release.IndexWindow do
       time. The two `*_link_keys_stale_index`es are bloat around almost no
       entries; each build reads its whole table, too long for a boot step.
 
-  Engram#3066 adds its primary key swap as the second step.
+    * `index_key_swap`: the `name_terms` and `chunk_points` primary keys move
+      onto their covering indexes (`IndexContract.swap_keys/1`, Engram#3045).
+      The abort flag is read right before it and does not stop it once it
+      runs. A deferred swap is an abort (exit 1); a rerun resumes it.
 
   `INDEX_WINDOW_STEPS` (comma separated) selects the steps; unselected steps
   never run, and an empty list is a cleanup-only run. Each step has:
 
     * its own flags-only switch, default OFF. `false` or absent stops it;
-    * its own ledger row, plus one per index (`reindex_c3/<index>`), so a
-      rerun resumes after the last finished index.
+    * its own ledger row; `reindex_c3` also one per index
+      (`reindex_c3/<index>`), so a rerun resumes after the last finished one.
 
   `index_window_abort: true` stops every step and wins over the switches. Both
   are read together before each step, before each index and every 10 s during
@@ -47,18 +50,20 @@ defmodule Engram.Release.IndexWindow do
   alias Engram.Logger.Metadata
   alias Engram.Release
   alias Engram.Release.BootStep
+  alias Engram.Release.IndexContract
   alias Engram.Release.NotesRepack
   alias Engram.Release.OwnerOneoff
 
   require Logger
 
   @c3 "reindex_c3"
+  @swap "index_key_swap"
   @version 1
   @c3_indexes ~w(note_attrs_vault_id_key_id_h_index note_links_pkey
                  note_links_source_note_id_position_index note_attrs_pkey
                  note_links_link_keys_stale_index attachments_link_keys_stale_index)
   # Step name to its flag, in run order.
-  @steps [{@c3, :reindex_c3}]
+  @steps [{@c3, :reindex_c3}, {@swap, :index_key_swap}]
   @abort_flag :index_window_abort
 
   @tick_ms 10_000
@@ -167,6 +172,19 @@ defmodule Engram.Release.IndexWindow do
       :ok = DataMigrations.mark_done(@c3, @version)
       log(:info, "#{@c3} done")
       :done
+    end
+  end
+
+  # `step/4` has just read the flags; a running swap reads none.
+  defp apply_step(repo, @swap, _flag, _opts) do
+    case IndexContract.swap_keys(repo) do
+      :ok ->
+        :ok = DataMigrations.mark_done(@swap, @version)
+        log(:info, "#{@swap} done")
+        :done
+
+      {:defer, reason} ->
+        abort({:deferred, reason})
     end
   end
 
@@ -374,6 +392,7 @@ defmodule Engram.Release.IndexWindow do
   defp describe(result), do: to_string(result)
 
   defp safe({:unknown_steps, names}), do: "unknown_steps #{inspect(names)}"
+  defp safe({:deferred, why}), do: "deferred " <> safe(why)
   defp safe(reason), do: NotesRepack.safe(reason)
 
   defp log(level, msg) do

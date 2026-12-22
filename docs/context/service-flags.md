@@ -15,7 +15,7 @@ endpoint and no write path for it.
 Exactly the schema's properties (`Overrides.flag_keys/0`; change both
 together): `keyword_reconcile`, `client_logs_stop_writes`, `plugin_floor_enabled`,
 `plugin_floor`, `paused_accounts`, `folder_path_hash_drop`,
-`notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `notes_path_contract`, `path_write_stop`, `chunks_write_stop`, `analytics_raw_retention`, `body_drift_audit`, `canvas_shape_heal`, `reindex_c3`, `index_window_abort`, `keyword_read`, `keyword_sparse_write`, and the other DataMigration kill switches
+`notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `notes_path_contract`, `path_write_stop`, `chunks_write_stop`, `analytics_raw_retention`, `body_drift_audit`, `canvas_shape_heal`, `reindex_c3`, `index_key_swap`, `index_window_abort`, `keyword_read`, `keyword_sparse_write`, and the other DataMigration kill switches
 (`attachment_name_key`, `folder_table_backfill`, `name_terms_backfill`, `note_meta_backfill`,
 `note_name_backfill`, `root_refs`; `FlagKeysTest` fails on any DataMigration kill switch left out). One map in `Overrides` (`@flags`) holds
 them and marks the flags-only ones, so a flags-only key cannot miss the flag-key list. Every key is optional; absent means the
@@ -182,11 +182,12 @@ fit defers to the next boot. Each pending step logs
 | `notes_path_contract` | release P's drop of the live `notes.path_*` indexes and link-key columns (`Engram.Release.NotesPathContract`) |
 | `index_contract` | SQL phase 2 T2a's old index drops (`Engram.Release.IndexContract`) |
 
-`reindex_c3` is flags-only, default OFF, and not a boot step: `true` lets the
-one-off `Engram.Release.IndexWindow` rebuild SQL phase 2's C3 indexes, `false`
-or absent stops a running one. `index_window_abort: true` stops it too and
-wins over `reindex_c3` (`docs/context/oban-jobs-reindex.md`, "Reviewed
-one-off").
+`reindex_c3` and `index_key_swap` are flags-only, default OFF, and not boot
+steps: `true` lets the one-off `Engram.Release.IndexWindow` rebuild SQL phase
+2's C3 indexes, or swap the `name_terms`/`chunk_points` primary keys onto
+their covering indexes. `false` or absent stops a running rebuild; a running
+swap reads no flag. `index_window_abort: true` wins over both switches
+(`docs/context/oban-jobs-reindex.md`, "Reviewed one-off").
 
 `path_write_stop` is flags-only but read at runtime, per write (not a boot
 step): default on, release N's live note writes store no `notes.path_*`

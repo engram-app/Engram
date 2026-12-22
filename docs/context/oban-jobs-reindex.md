@@ -92,8 +92,15 @@ For a one-time REINDEX of a table `engram_app` cannot rebuild, no login by
 hand: `entrypoint.sh index-window` runs `Engram.Release.IndexWindow` on the
 owner login in a one-off ECS task (the path `notes-repack` uses,
 `Engram.Release.OwnerOneoff`). `INDEX_WINDOW_STEPS` selects the steps; each
-has its own flags-only switch (default off) and ledger. Today: `reindex_c3`,
-the six indexes of `IndexWindow.c3_indexes/0` (Engram#3040).
+has its own flags-only switch (default off) and ledger, in this order:
+
+- `reindex_c3`: the six indexes of `IndexWindow.c3_indexes/0` (Engram#3040).
+- `index_key_swap`: the `name_terms` and `chunk_points` primary keys move onto
+  their covering indexes (Engram#3045). ACCESS EXCLUSIVE for the swap itself,
+  1 s lock wait. A deferred swap logs `aborted reason=deferred ...`, exits 1
+  and resumes on a rerun. A swap already running ignores the abort flag.
+
+For every step:
 
 - Abort: `index_window_abort: true`. It wins over the step's switch. The run
   reads both before each step and index and every 10 s, cancels the build and
