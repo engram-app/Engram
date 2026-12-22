@@ -5562,19 +5562,11 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "Decision for ${VERSION} @ ${SHA_SHORT}: ${DECISION}. GHCR tags (${SHA_SHORT}, ${VERSION}, latest) and ECR tags (${SHA_TAG}${VTAG:+, $VTAG}) are written by mirror-image-to-ecr."
 
-      - name: Set up Docker Buildx
+      - name: Buildx + GHCR login
         if: steps.version.outputs.decision == 'build'
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        uses: ./.github/actions/ghcr-buildx
         with:
-          driver: docker-container
-
-      - name: Login to GHCR
-        if: steps.version.outputs.decision == 'build'
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
 
       # ONE build, pushed to GHCR (3 tags) + ECR (1-2 tags). Buildx pushes
       # layers per-registry but the underlying build runs once. Sentry
@@ -5592,11 +5584,9 @@ jobs:
           provenance: false
           sbom: false
           platforms: linux/amd64
-          # One GHCR tag, overwritten by each build, as buildcache-arm64 is. A
-          # failed export must not fail a publish. No HEX_MIRROR: it is a LAN
+          # Read only: export-image-cache writes it. No HEX_MIRROR: it is a LAN
           # address, and the Dockerfile falls back to repo.hex.pm.
           cache-from: type=registry,ref=${{ steps.version.outputs.ghcr_image }}:buildcache-amd64
-          cache-to: type=registry,ref=${{ steps.version.outputs.ghcr_image }}:buildcache-amd64,mode=max,image-manifest=true,ignore-error=true
           # By digest, untagged: see "NO tags here" above.
           outputs: type=image,name=${{ steps.version.outputs.ghcr_image }},push-by-digest=true,name-canonical=true,push=true
           build-args: |
@@ -5712,8 +5702,8 @@ jobs:
   # mirror-image-to-ecr joins the two digests into one index.
   #
   # The buildx layer cache is the GHCR tag `buildcache-arm64` (the amd64 half
-  # has its own, `buildcache-amd64`). Only main writes
-  # it; PRs read it.
+  # has its own, `buildcache-amd64`). Only export-image-cache writes them, on
+  # main; PRs read them.
   image-arm64:
     needs: fingerprint
     if: |
@@ -5748,6 +5738,57 @@ jobs:
         with:
           push: "true"
           github-token: ${{ secrets.GITHUB_TOKEN }}
+
+  # Writes the layer caches both image builds read. The export takes 40-75 s,
+  # and inside those jobs the ECR mirror and staging waited for it. So it is a
+  # second, unpublished build that nothing needs. Overlapping runs are safe:
+  # layers are content-addressed and each tag moves in one write, so the last
+  # writer wins and an older one only costs the next build time.
+  export-image-cache:
+    # Same gate as build-and-publish-image.
+    if: |
+      always()
+      && github.ref == 'refs/heads/main'
+      && github.event_name == 'push'
+      && (needs.ci.result == 'success' || (needs.fingerprint.outputs.backend-cache-hit == 'true' && needs.fingerprint.outputs.e2e-cache-hit == 'true'))
+    needs: [fingerprint, ci]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    continue-on-error: true  # a lost cache only slows the next build
+    permissions:
+      contents: read
+      packages: write   # GHCR buildcache-* tags
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Buildx, image name, GHCR login
+        id: name
+        uses: ./.github/actions/ghcr-buildx
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      # A GHCR tag, not the GitHub cache: there each main push added ~1.2 GB
+      # and pushed the test caches out of its 10 GB.
+      - name: Build and export the layer cache
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/${{ matrix.arch }}
+          provenance: false
+          sbom: false
+          outputs: type=cacheonly
+          cache-from: type=registry,ref=${{ steps.name.outputs.ghcr_image }}:buildcache-${{ matrix.arch }}
+          cache-to: type=registry,ref=${{ steps.name.outputs.ghcr_image }}:buildcache-${{ matrix.arch }},mode=max,image-manifest=true,ignore-error=true
+          # Must match both image builds, or their layer keys differ.
+          build-args: |
+            VITE_GIT_SHA=${{ github.sha }}
+            RELEASE_SHA=${{ github.sha }}
 
   # ---------------------------------------------------------------------------
   # ECR half of the publish (#1290).

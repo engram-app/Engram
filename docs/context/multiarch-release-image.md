@@ -20,7 +20,8 @@ architecture pull the same tag.
   `ci/bin/image-nif-smoke`, which loads every NIF (`Engram.Native`, mjml,
   y_ex, bcrypt) inside the image. The publish job also pushes the arm64
   manifest by digest. Layer caches: the GHCR tags `buildcache-arm64` and
-  `buildcache-amd64`, written by main only. They are not images: never deploy one.
+  `buildcache-amd64`, written on main by `export-image-cache`, a second build
+  that no job waits for. They are not images: never deploy one.
 - `mirror-image-to-ecr` joins the two digests into one index under `<sha7>`
   (written once, never moved), moves `<version>` + `latest` forward only,
   copies it to ECR and checks both sides with `ci/bin/require-multiarch`.
