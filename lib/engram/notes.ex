@@ -35,6 +35,7 @@ defmodule Engram.Notes do
     CrdtPersistence,
     CrdtTransport,
     CrdtUpdateLog,
+    DriftedBody,
     EffectiveDates,
     Enqueue,
     FlatFields,
@@ -3384,6 +3385,7 @@ defmodule Engram.Notes do
                   ]
               )
 
+        crdt = Map.put(crdt, :drifted, drifted_body(prior, nil, crdt, user))
         seq = Engram.Vaults.next_seq!(prior.vault_id)
 
         case check.() do
@@ -3448,7 +3450,11 @@ defmodule Engram.Notes do
     # (docs/context/rls-enforcement-testing-traps.md, trap 8).
     db_opts = Keyword.put_new(db_opts, :mode, :savepoint)
 
-    case fenced_update(snapshot_fenced(changeset, prior), prior, :move, db_opts) do
+    written =
+      with :ok <- DriftedBody.keep(crdt.drifted),
+           do: fenced_update(snapshot_fenced(changeset, prior), prior, :move, db_opts)
+
+    case written do
       {:ok, updated} ->
         _ =
           if was_tombstoned do
@@ -4131,7 +4137,11 @@ defmodule Engram.Notes do
       # to exactly the writer it needs to catch: replay_tail finds the pruned
       # rows gone, the merge silently uses the stale snapshot, the version
       # still matches, and the checkpoint's ops are destroyed.
-      case fenced_update(snapshot_fenced(changeset, existing), existing, :rest, db_opts) do
+      written =
+        with :ok <- DriftedBody.keep(crdt.drifted),
+             do: fenced_update(snapshot_fenced(changeset, existing), existing, :rest, db_opts)
+
+      case written do
         # Thread crdt.content_hash (HMAC of projection) alongside merged_text
         # so callers can include the stored hash in broadcast digests without
         # re-deriving it.
@@ -4152,8 +4162,9 @@ defmodule Engram.Notes do
 
           {:ok, {existing.content_hash, updated, crdt.merged_text, crdt.content_hash}}
 
-        {:error, changeset} ->
-          {:error, changeset}
+        # A changeset, or `:drifted_body_not_kept`.
+        {:error, _} = error ->
+          error
 
         :stale_snapshot ->
           :stale_snapshot
@@ -4202,7 +4213,31 @@ defmodule Engram.Notes do
         |> Map.put(:crdt_state_ciphertext, crdt.crdt_state_ciphertext)
         |> Map.put(:crdt_state_nonce, crdt.crdt_state_nonce)
 
-      {:ok, {crdt, phase_b}}
+      {:ok,
+       {Map.put(crdt, :drifted, drifted_body(existing, sanitized_path, crdt, user)), phase_b}}
+    end
+  end
+
+  # What a REST, MCP or move write must keep before it replaces the body.
+  # `crdt.shown` is the doc's own text just before this write's edit, never the
+  # text a caller read (that can be the stored body itself, `doc_text/4`). If
+  # it hashes as the stored body, the edit was made against all of it, pending
+  # tail edits or not, and nothing is built twice. Otherwise the row's state
+  # alone decides.
+  # `path`: what the note is now, nil to derive it. A move's target may be
+  # another kind of file, and a row read by id carries no path.
+  defp drifted_body(%Note{content_hash: hash}, _path, %{content_hash: hash}, _user), do: :clean
+
+  defp drifted_body(%Note{} = existing, path, %{shown: shown}, user) do
+    with {:ok, key} <- Crypto.dek_content_hash_key(user),
+         false <- DriftedBody.stored?(existing, shown, key),
+         {:ok, state} <- Crypto.decrypt_crdt_state(existing, user) do
+      path = path || Location.with_keyless_path(user, existing).path
+      DriftedBody.check(%{existing | path: path}, state, user, key)
+    else
+      true -> :clean
+      # The merge read both a moment ago: refuse nothing, keep the body.
+      _ -> DriftedBody.unjudged(existing)
     end
   end
 
@@ -4338,6 +4373,9 @@ defmodule Engram.Notes do
        ) do
     lineage = CrdtBridge.lineage(existing)
 
+    # Before the merge changes the doc.
+    shown = CrdtBridge.project(doc, path)
+
     with {:ok, stored_clock} <- stored_server_clock(existing, user, lineage),
          {:ok, merged} <-
            CrdtBridge.merge_plaintext_into_doc(
@@ -4345,7 +4383,10 @@ defmodule Engram.Notes do
              incoming_content,
              CrdtBridge.merge_opts(path, note_id)
            ),
-         do: crdt_merge_result(merged, user, note_id, path, {lineage, stored_clock})
+         do:
+           merged
+           |> Map.put(:shown, shown)
+           |> crdt_merge_result(user, note_id, path, {lineage, stored_clock})
   end
 
   # A genesis insert with the client's doc: stored as the client built it, no
@@ -4474,16 +4515,21 @@ defmodule Engram.Notes do
     case CrdtBridge.doc_from_state(prior_state, lineage) do
       {:ok, snapshot_doc} ->
         stored_clock = {lineage, CrdtBridge.server_clock(snapshot_doc, lineage)}
+        # Before the merge changes the doc.
+        shown = CrdtBridge.project(snapshot_doc, path)
 
-        {merge_snapshot_doc(
-           snapshot_doc,
-           prior_state,
-           incoming_content,
-           user,
-           note_id,
-           vault_id,
-           path
-         ), stored_clock}
+        merged =
+          merge_snapshot_doc(
+            snapshot_doc,
+            prior_state,
+            incoming_content,
+            user,
+            note_id,
+            vault_id,
+            path
+          )
+
+        {with({:ok, merged} <- merged, do: {:ok, Map.put(merged, :shown, shown)}), stored_clock}
 
       {:error, _} = err ->
         {err, 0}
@@ -4556,7 +4602,7 @@ defmodule Engram.Notes do
     do: crdt_merge_result(merged, user, note_id, path, {note_id, 0})
 
   defp crdt_merge_result(
-         %{state: new_state, text: merged_text, doc: doc},
+         %{state: new_state, text: merged_text, doc: doc} = merged,
          user,
          note_id,
          path,
@@ -4572,6 +4618,8 @@ defmodule Engram.Notes do
          crdt_state_ciphertext: ct,
          crdt_state_nonce: nonce,
          merged_text: merged_text,
+         # The text the merge started from (`drifted_body/4`).
+         shown: Map.get(merged, :shown),
          content_hash: Crypto.hmac_content_hash(key, merged_text),
          title: title,
          tags: tags
@@ -5155,7 +5203,7 @@ defmodule Engram.Notes do
   it: the same text `authoritative_content/3` gives.
 
     * A tail and a CRDT state: the doc (state + tail). The body is not
-      decrypted.
+      decrypted, except a canvas's (`with_canvas_body/2`).
     * An empty tail on a markdown row: the stored body (`stored_current?/2`,
       the rule `get_note/3` serves). The state is not decrypted or rebuilt.
     * Anything else (no state, a canvas): decrypted, then resolved through
@@ -5165,15 +5213,28 @@ defmodule Engram.Notes do
   @spec current_text(map(), Note.t(), [map()]) :: {:ok, String.t()} | {:error, term()}
   def current_text(user, %Note{crdt_state_ciphertext: state} = note, [_ | _] = tail)
       when is_binary(state) do
-    with {:ok, text, _doc} <- authority(user, note, tail), do: {:ok, text}
+    with {:ok, note} <- with_canvas_body(user, note),
+         {:ok, text, _doc} <- authority(user, note, tail),
+         do: {:ok, text}
   end
 
   def current_text(user, %Note{} = note, tail) when is_list(tail) do
     with {:ok, decrypted} <- Crypto.maybe_decrypt_note_fields(note, user) do
-      if stored_current?(decrypted, tail),
+      if stored_current?(%{decrypted | path: type_path(user, decrypted)}, tail),
         do: {:ok, decrypted.content || ""},
         else: authoritative_content(user, decrypted, tail)
     end
+  end
+
+  # A canvas doc with no board is read against the stored body (`doc_text/4`),
+  # which on a raw row is still encrypted: read as empty, it made the board
+  # blank and every link went. Markdown keeps the body undecrypted.
+  defp with_canvas_body(user, note) do
+    path = type_path(user, note)
+
+    if path && CrdtBridge.shape(path) == :canvas,
+      do: Crypto.maybe_decrypt_note_fields(note, user),
+      else: {:ok, note}
   end
 
   @doc """
@@ -5201,7 +5262,36 @@ defmodule Engram.Notes do
   # come from the same statement as `note` (or be read while it is locked).
   # The doc is a read-modify-write's `merge_doc:`, so it mints under the
   # note's server id (`CrdtBridge.doc_from_state/2`).
+  # The one read of a note's text from its doc. The doc's shape comes from the
+  # note's type, so a row with no stored path (a worker's raw row) gives it
+  # here: read as markdown, a canvas projects as "" (Engram#3195).
   defp authority(user, note, tail) do
+    case type_path(user, note) do
+      nil -> {:error, :unknown_note_type}
+      path -> authority_of(user, %{note | path: path}, tail)
+    end
+  end
+
+  # What gives a note's type, nil when nothing does: its path, the stored one
+  # decrypted on a raw row (a row may have one and no name yet), else its name
+  # (`Name.type_path/2`).
+  defp type_path(_user, %Note{path: path}) when is_binary(path), do: path
+
+  defp type_path(user, %Note{path_ciphertext: ct} = note) when is_binary(ct) do
+    case Crypto.maybe_decrypt_note_meta(note, user) do
+      {:ok, %{path: path}} -> path
+      {:error, _} -> nil
+    end
+  end
+
+  defp type_path(user, %Note{} = note) do
+    case Crypto.get_dek(user) do
+      {:ok, dek} -> Name.type_path(note, dek)
+      _ -> nil
+    end
+  end
+
+  defp authority_of(user, note, tail) do
     case Crypto.decrypt_crdt_state(note, user) do
       {:ok, nil} ->
         legacy_authority(user, note, tail)
@@ -6288,7 +6378,7 @@ defmodule Engram.Notes do
       full_aad_bound_kw(
         user,
         note.id,
-        decrypted_note.content || "",
+        stored_body!(note, user),
         new_title,
         new_path,
         new_folder,
@@ -8378,6 +8468,11 @@ defmodule Engram.Notes do
       {:ok, doc} ->
         applied = CrdtPersistence.apply_tail_rows(doc, user, row.id, tail_rows)
         stored = fresh.content || ""
+        # From the feed, `row` is the raw re-read: its path is nil, a canvas
+        # projects as "" and `trust_projection?/5` serves the stored body. Kept
+        # so on purpose (Engram#3195): a canvas's doc can hold fewer cards than
+        # its body, and a plugin with no CRDT channel writes what the feed
+        # sends. A GET gets here with a path (`rebuilt_note/3`).
         text = doc_text(doc, state, row.path, stored)
 
         if trust_projection?("feed", row.id, user, {text, applied, tail_rows}, stored),
@@ -12033,10 +12128,7 @@ defmodule Engram.Notes do
         Location.with_keyless_path(user, decrypted)
 
       {:error, reason} ->
-        DecryptFailure.log("decrypt_failed", reason, user_id: user.id, note_id: note.id)
-
-        raise "Phase B note decryption failed (user_id=#{user.id} " <>
-                "note_id=#{note.id} error_kind=#{Telemetry.error_kind(reason)})"
+        raise_undecryptable!(note, user, reason)
     end
   end
 
@@ -12049,12 +12141,27 @@ defmodule Engram.Notes do
         decrypted
 
       {{:error, reason}, note} ->
-        DecryptFailure.log("decrypt_failed", reason, user_id: user.id, note_id: note.id)
-
-        raise "Phase B note decryption failed (user_id=#{user.id} " <>
-                "note_id=#{note.id} error_kind=#{Telemetry.error_kind(reason)})"
+        raise_undecryptable!(note, user, reason)
     end)
     |> then(&Location.with_paths(user, &1))
+  end
+
+  # The text a rename writes back under the row's new AAD: the stored body,
+  # never the text a read may derive from the CRDT state (`:body_from_state`).
+  # A rename edits no text, so what only the stored body holds stays there.
+  defp stored_body!(%Note{} = note, user) do
+    case Crypto.decrypt_note_body_stored(note, user) do
+      {:ok, %Note{content: stored}} -> stored || ""
+      {:error, reason} -> raise_undecryptable!(note, user, reason)
+    end
+  end
+
+  @spec raise_undecryptable!(Note.t(), Engram.Accounts.User.t(), term()) :: no_return()
+  defp raise_undecryptable!(note, user, reason) do
+    DecryptFailure.log("decrypt_failed", reason, user_id: user.id, note_id: note.id)
+
+    raise "Phase B note decryption failed (user_id=#{user.id} " <>
+            "note_id=#{note.id} error_kind=#{Telemetry.error_kind(reason)})"
   end
 
   # Decrypts an envelope (ciphertext + nonce) with the user's DEK and the

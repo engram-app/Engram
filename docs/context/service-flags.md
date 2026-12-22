@@ -35,6 +35,11 @@ canvas heal: the `CanvasShape` DataMigration sweep and the bind-time heal in
 `Engram.Notes.CanvasHeal` (docs/context/rest-canvas-empty-on-device.md). Turn it
 on only by a reviewed flags PR, after a staging proof.
 
+`drifted_body_copy` (boolean, default ON, DB row fallback on self-host) is the
+kill switch of the history copy a save makes before it replaces text only the
+stored body holds (`Engram.Notes.DriftedBody`). A failed copy refuses the save:
+watch `engram_prom_ex_notes_drifted_body_total{result="failed"}`.
+
 `body_drift_audit` (boolean, default OFF, flags-only) runs the read-only
 `Engram.Notes.BodyDriftAudit` over every note, live and trashed, once per flip
 (`Engram.Workers.BodyDriftAuditRun`, a worker-node job; starts at the next

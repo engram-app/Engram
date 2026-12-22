@@ -140,7 +140,7 @@ defmodule Engram.Notes.CanvasHeal do
            prune_ids: ids,
            generation: Map.get(token, :generation, 0)
          ) do
-      {:written, _pruned} ->
+      {:written, _pruned, _kind} ->
         emit(kind, "sweep")
         :fixed
 

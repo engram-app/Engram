@@ -147,20 +147,14 @@ defmodule Engram.Notes.BodyRead do
     end
   end
 
-  # The derive kind from the row's path, or a keyless row's name (release
-  # N's write shape stores no path; the name carries the extension and is
-  # on the row, so no folder chain is read). `:unknown` when neither reads.
-  defp kind_of(%Note{path: path}, _dek) when is_binary(path), do: CrdtText.kind(path)
-
-  defp kind_of(%Note{name_ciphertext: ct, name_nonce: nonce} = note, dek)
-       when is_binary(ct) and is_binary(nonce) do
-    case Name.decrypt(:notes, dek, note.id, ct, nonce) do
-      {:ok, name} -> CrdtText.kind(name)
-      _ -> :unknown
+  # The derive kind from the row's path or name (`Name.type_path/2`).
+  # `:unknown` when neither reads.
+  defp kind_of(note, dek) do
+    case Name.type_path(note, dek) do
+      nil -> :unknown
+      path -> CrdtText.kind(path)
     end
   end
-
-  defp kind_of(_note, _dek), do: :unknown
 
   defp emit(source, reason, kind),
     do: :telemetry.execute(@event, %{count: 1}, %{source: source, reason: reason, kind: kind})
