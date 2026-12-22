@@ -251,6 +251,52 @@ defmodule Engram.Notes.BodyWriteTest do
     end
   end
 
+  # `BodyDrift` `:canvas_blank_with_body`: the doc has no board, the stored
+  # body is the only copy.
+  describe "a canvas whose board is only in content_ct" do
+    @board ~s({"nodes":[{"id":"a","type":"text","text":"Only here","x":0,"y":0,"width":9,"height":9}],"edges":[]})
+
+    setup %{user: u, vault: v} do
+      n = write(u, v, "only.canvas", @board)
+      {:ok, state} = Yex.encode_state_as_update(CrdtBridge.new_doc())
+      {:ok, {ct, nonce}} = Crypto.encrypt_crdt_state(state, u, n.id)
+      Engram.Fixtures.write_note_body!(n.id, crdt_state_ciphertext: ct, crdt_state_nonce: nonce)
+      %{id: n.id}
+    end
+
+    defp stored_board(u, id) do
+      row = raw(u, id)
+      refute BodyStamp.stamped?(row.content_ciphertext)
+      {:ok, %{content: text}} = Crypto.decrypt_note_fields_stored(row, u)
+      text
+    end
+
+    test "is read, renamed and checkpointed without losing it", %{user: u, vault: v, id: id} do
+      stored = stored_board(u, id)
+      assert stored =~ "Only here"
+      on!()
+
+      assert {:ok, %{content: ^stored}} = Crypto.maybe_decrypt_note_fields(raw(u, id), u)
+
+      {:ok, _} = Notes.rename_note(u, v, "only.canvas", "moved.canvas")
+      assert stored_board(u, id) == stored
+
+      :ok = CrdtCheckpoint.checkpoint(u.id, v.id, id, CrdtBridge.new_doc())
+      assert stored_board(u, id) == stored
+    end
+
+    test "a blank doc never drops the text, even when it agrees", %{user: u, id: id} do
+      on!()
+      blank = Engram.Notes.BodyDrift.blank_canvas()
+      {:ok, enc} = Crypto.encrypt_note_fields(%{content: blank}, u, id)
+      flush()
+
+      body = %{id: id, path: "only.canvas", text: blank, row: raw(u, id)}
+      assert BodyWrite.store(enc, u, body) == enc
+      assert_received {:body_write, %{stored: :both, reason: :blank_canvas}}
+    end
+  end
+
   describe "turning the switches off again" do
     test "body_from_state off: rows saved without text still read right, the next save stores it",
          %{user: u, vault: v} do

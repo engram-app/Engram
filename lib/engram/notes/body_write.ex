@@ -22,7 +22,8 @@ defmodule Engram.Notes.BodyWrite do
   counted by reason: `:empty` (nothing to save), `:not_projectable`,
   `:no_state`, `:state_decrypt`, `:derive_failed`, `:no_kind`, `:no_dek`, or
   `:text_differs` (e.g. a canvas write that is not a canvas, whose bytes
-  live only in `content_ct`).
+  live only in `content_ct`), or `:blank_canvas` (a doc with no board never
+  vouches for a canvas: some boards exist only in `content_ct`).
 
   Writers that carry an existing envelope rather than new text do not come
   here: DEK rotation skips a stamp, `ReencodeEnvelopes` never selects one
@@ -38,7 +39,7 @@ defmodule Engram.Notes.BodyWrite do
   """
 
   alias Engram.Crypto
-  alias Engram.Notes.{BodyRead, BodyStamp, Note}
+  alias Engram.Notes.{BodyDrift, BodyRead, BodyStamp, Note}
   alias Engram.ServiceConfig
 
   @event [:engram, :notes, :body_write]
@@ -72,11 +73,16 @@ defmodule Engram.Notes.BodyWrite do
   defp decide(attrs, user, %{text: text} = body) do
     with {:ok, dek} <- Crypto.get_dek(user),
          {:ok, derived, kind} <- BodyRead.derive(state_note(attrs, body), dek) do
-      if derived == text do
-        emit(:state, :derived, kind)
-        replace(attrs, BodyStamp.new(kind, attrs[:content_ciphertext], attrs[:content_nonce]))
-      else
-        keep(attrs, :text_differs, kind)
+      cond do
+        derived != text ->
+          keep(attrs, :text_differs, kind)
+
+        kind == :canvas and derived == BodyDrift.blank_canvas() ->
+          keep(attrs, :blank_canvas, kind)
+
+        true ->
+          emit(:state, :derived, kind)
+          replace(attrs, BodyStamp.new(kind, attrs[:content_ciphertext], attrs[:content_nonce]))
       end
     else
       {:fallback, reason, kind} -> keep(attrs, reason, kind)
