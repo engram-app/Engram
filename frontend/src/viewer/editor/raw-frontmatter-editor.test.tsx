@@ -36,6 +36,18 @@ afterEach(() => {
 	cleanup();
 });
 
+/** Replaces the whole text, as typing would. */
+function type(container: HTMLElement, insert: string) {
+	const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+	view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert } });
+	return view;
+}
+
+const settle = () =>
+	act(() => {
+		vi.advanceTimersByTime(COMMIT_DEBOUNCE_MS);
+	});
+
 describe("commitYaml", () => {
 	test("applies valid YAML as a canonical (non-double-encoded) string value", () => {
 		const doc = new Y.Doc();
@@ -191,18 +203,6 @@ describe("RawFrontmatterEditor", () => {
 		expect(view!.state.doc.toString()).toBe("a: 9\nb: 2\n");
 	});
 
-	/** Replaces the whole text, as typing would. */
-	function type(container: HTMLElement, insert: string) {
-		const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
-		view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert } });
-		return view;
-	}
-
-	const settle = () =>
-		act(() => {
-			vi.advanceTimersByTime(COMMIT_DEBOUNCE_MS);
-		});
-
 	test("fixing a property that was not YAML keeps the fix and the other properties", async () => {
 		vi.useFakeTimers();
 		const doc = docOf(["n", "bad"], { n: '".5"' }, { bad: "bad: [unclosed\n" });
@@ -297,6 +297,7 @@ describe("RawFrontmatterEditor", () => {
 		expect(await findByText("Something went wrong")).toBeTruthy();
 		expect(container.querySelector(".cm-editor")).toBeNull();
 		setSegmentCoreBytes(wasmBytes());
+		await frontmatterEmitter();
 	});
 
 	test("a dropped wasm request is retried on the next open", async () => {
@@ -309,5 +310,69 @@ describe("RawFrontmatterEditor", () => {
 		await expect(frontmatterEmitter()).resolves.toBeTypeOf("function");
 		fetched.mockRestore();
 		setSegmentCoreBytes(wasmBytes());
+		await frontmatterEmitter();
+	});
+});
+
+// A value with no `frontmatter_order` entry is often the last copy of a property
+// the quoted-key bug dropped (Engram#3139). The editor never shows it, so a
+// save must not read its absence from the text as a delete.
+describe("values with no order entry", () => {
+	const orphaned = () => docOf(["a", "b"], { a: "1", b: "2", lost: '"kept"' });
+
+	test.each([
+		["another property is edited", "a: 3\nb: 2\n", { a: "3", b: "2" }],
+		["a property is added", "a: 1\nb: 2\nc: 4\n", { a: "1", b: "2", c: "4" }],
+		["every line is cleared", "", {}],
+	])("a save keeps it, unshown, when %s", async (_name, text, shown) => {
+		vi.useFakeTimers();
+		const doc = orphaned();
+		const { container } = await mount(doc);
+		const view = type(container, text);
+		settle();
+		expect(frontmatterMaps(doc).values.toJSON()).toEqual({ ...shown, lost: '"kept"' });
+		expect(frontmatterMaps(doc).order.toArray()).toEqual(Object.keys(shown));
+		expect(view.state.doc.toString()).not.toContain("lost");
+	});
+
+	test("a save keeps it when the starting text was not readable", async () => {
+		vi.useFakeTimers();
+		const doc = docOf(["a", "bad"], { a: "1", lost: '"kept"' }, { bad: "bad: [unclosed\n" });
+		const { container } = await mount(doc);
+		type(container, "a: 1\nbad: 2\n");
+		settle();
+		expect(frontmatterMaps(doc).values.toJSON()).toEqual({ a: "1", bad: "2", lost: '"kept"' });
+	});
+
+	test("a degraded span with no order entry is kept too", async () => {
+		vi.useFakeTimers();
+		const doc = docOf(["a"], { a: "1" }, { lost: "lost: !!binary abc\n" });
+		const { container } = await mount(doc);
+		type(container, "a: 3\n");
+		settle();
+		expect(rawMap(doc).toJSON()).toEqual({ lost: "lost: !!binary abc\n" });
+	});
+
+	test("removing a property that was in the order still deletes it", async () => {
+		vi.useFakeTimers();
+		const doc = orphaned();
+		const { container } = await mount(doc);
+		type(container, "a: 1\n");
+		settle();
+		expect(frontmatterMaps(doc).values.toJSON()).toEqual({ a: "1", lost: '"kept"' });
+		expect(frontmatterMaps(doc).order.toArray()).toEqual(["a"]);
+	});
+
+	test("a typed key of the same name wins, and is then an ordinary property", async () => {
+		vi.useFakeTimers();
+		const doc = orphaned();
+		const { container } = await mount(doc);
+		type(container, "a: 1\nb: 2\nlost: new\n");
+		settle();
+		expect(frontmatterMaps(doc).values.get("lost")).toBe('"new"');
+		expect(frontmatterMaps(doc).order.toArray()).toEqual(["a", "b", "lost"]);
+		type(container, "a: 1\nb: 2\n");
+		settle();
+		expect(frontmatterMaps(doc).values.has("lost")).toBe(false);
 	});
 });

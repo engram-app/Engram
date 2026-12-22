@@ -436,6 +436,8 @@ export function readEmitted(doc: Y.Doc, emit: FrontmatterEmit): ParsedFrontmatte
  * both was not touched: its stored value stays (reading the emitted text back
  * can change it: the text ".5" is written plain and reads as a number), and a
  * property another client changed, added or removed meanwhile is not undone.
+ * For the same reason a value with no order entry is never taken for removed: it
+ * is in no `base`, and is often the last copy of a dropped property (Engram#3139).
  * Null when there is no base: every key counts as touched.
  *
  * Keys held in frontmatter_raw are preserved unless touched. Types are left to the pills.
