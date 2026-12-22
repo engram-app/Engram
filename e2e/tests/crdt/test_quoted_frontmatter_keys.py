@@ -27,13 +27,14 @@ import uuid
 import pytest
 
 from helpers.cdp import ENGINE_PATH, PLUGIN_PATH
-from helpers.crdt_doc_probe import read_server_doc
+from helpers.crdt_doc_probe import read_server_doc, wait_server_doc
 from helpers.frontmatter_first_sync import fm_keys
 from helpers.latency import DELIVERY_TIMEOUT
 from helpers.quiescence import await_quiescent
 from helpers.vault import read_note, wait_for_content, write_note
 
 KEYS = {"yes", "2024", "status"}
+VALUES = {"yes": "1", "2024": '"x"', "status": '"draft"'}  # JSON, as the doc stores them
 NOTE = '---\n"yes": 1\n2024: x\nstatus: draft\n---\n\nbody line\n'
 
 
@@ -54,6 +55,7 @@ def _missing(note_id, path, api_sync, sync_vault_id, vaults) -> list[str]:
     for key in sorted(KEYS - set(doc.order)):
         kept = "value still in the doc" if key in doc.values else "value gone"
         lost.append(f"server doc order: {key} ({kept})")
+    lost += [f"server doc value: {k}" for k, v in VALUES.items() if doc.values.get(k) != v]
     places = {"server text": note["content"]}
     places |= {f"file on {name}": read_note(v, path) for name, v in vaults.items()}
     for place, text in places.items():
@@ -117,9 +119,11 @@ async def test_quoted_keys_survive_first_sync_and_closed_edit(
 async def test_note_damaged_by_an_old_plugin_keeps_the_key_its_file_has(
     vault_a, vault_b, cdp_a, cdp_b, api_sync, sync_vault_id
 ):
-    """The shape 1.45.0 left behind: the value in the doc, no order entry, and
-    a file that still has the key. Staged in A's own doc, as a local change,
-    then the plugin is reloaded (the update to a fixed version)."""
+    """A note 1.45.0 damaged, on a device whose file still has the key: the
+    value is in the doc, its order entry is gone. (In the 1.45.0 run the
+    author's file lost the key too once sync settled; that case is not covered
+    here.) Staged in A's own doc, as a local change, then the plugin is
+    reloaded (the update to a fixed version)."""
     path = _path()
     note_id = await _first_sync(path, vault_a, vault_b, cdp_a, cdp_b, api_sync)
     where = (note_id, path, api_sync, sync_vault_id, {"A": vault_a, "B": vault_b})
@@ -135,11 +139,14 @@ async def test_note_damaged_by_an_old_plugin_keeps_the_key_its_file_has(
     )
     assert dropped >= 0, "the plugin under test lost `yes` on the first sync already"
 
-    deadline = time.monotonic() + DELIVERY_TIMEOUT
-    while "yes" in read_server_doc(sync_vault_id, note_id).order:
-        assert time.monotonic() < deadline, "the staged damage never reached the server"
-        await asyncio.sleep(1)
+    def damaged(doc) -> bool:
+        return "yes" not in doc.order and "yes" in doc.values
+
+    await wait_server_doc(sync_vault_id, note_id, damaged, "`yes` in the values, not in the order")
     await _settle(api_sync, cdp_a, cdp_b)
+    assert damaged(read_server_doc(sync_vault_id, note_id)), (
+        "fixture: the damage was healed before the plugin reloaded"
+    )
     assert "yes" in _names(read_note(vault_a, path)), (
         "fixture: A's file must still have the key when the plugin reloads"
     )
@@ -154,3 +161,4 @@ async def test_note_damaged_by_an_old_plugin_keeps_the_key_its_file_has(
 
     lost = await _wait_nothing_missing(*where)
     assert lost == [], "properties lost after the update:\n  " + "\n  ".join(lost)
+    assert read_note(vault_a, path) == edited, "sync rewrote the user's own file"
