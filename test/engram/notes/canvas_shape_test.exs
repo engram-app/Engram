@@ -391,6 +391,96 @@ defmodule Engram.Notes.CanvasShapeTest do
     end
   end
 
+  # `BodyDrift` `:canvas_blank_with_body`: the doc has no board, the stored
+  # body is the only copy. With `body_from_state` on, reads derived the empty
+  # board, and a rename wrote it back over that copy.
+  describe "a board only the stored body holds, B2 body read on" do
+    setup %{user: u, vault: v} do
+      note = write(u, v, "B/only.canvas", @json)
+      put_state!(u, note.id, CrdtBridge.new_doc())
+      ServiceConfig.put_override(:body_from_state, true)
+      %{id: note.id}
+    end
+
+    defp stored_nodes(user, note_id) do
+      {:ok, raw} = Repo.with_tenant(user.id, fn -> Engram.Fixtures.raw_note(note_id) end)
+      {:ok, stored} = Crypto.decrypt_note_fields_stored(raw, user)
+      nodes(stored.content)
+    end
+
+    test "reads the board", %{user: u, vault: v} do
+      assert nodes(get!(u, v, "B/only.canvas").content) == ["n1", "n2"]
+    end
+
+    test "a rename keeps it", %{user: u, vault: v, id: id} do
+      assert {:ok, _} = Notes.rename_note(u, v, "B/only.canvas", "B/moved.canvas")
+
+      assert stored_nodes(u, id) == ["n1", "n2"]
+      assert nodes(get!(u, v, "B/moved.canvas").content) == ["n1", "n2"]
+    end
+
+    test "a folder rename keeps it", %{user: u, vault: v, id: id} do
+      assert {:ok, _} = Notes.rename_folder(u, v, "B", "C")
+
+      assert stored_nodes(u, id) == ["n1", "n2"]
+      assert nodes(get!(u, v, "C/only.canvas").content) == ["n1", "n2"]
+    end
+
+    test "a device's move keeps it", %{user: u, vault: v, id: id} do
+      assert {:ok, _} = Notes.genesis_crdt_note(u, v, id, "B/device.canvas")
+
+      assert stored_nodes(u, id) == ["n1", "n2"]
+      assert nodes(get!(u, v, "B/device.canvas").content) == ["n1", "n2"]
+    end
+
+    test "delete and restore keep it", %{user: u, vault: v, id: id} do
+      op = Ecto.UUID.generate()
+      assert {:ok, %{notes: 1}} = Engram.Folders.delete(u, v, "B", recursive: true, op_id: op)
+      {:ok, plan} = Notes.plan_restore(u, v, op, DateTime.add(DateTime.utc_now(), -1, :day))
+      assert {:ok, %{restored: [%{id: ^id}]}} = Notes.restore_notes(u, v, op, plan.notes)
+
+      assert stored_nodes(u, id) == ["n1", "n2"]
+    end
+
+    test "an MCP edit changes the board it read", %{user: u, vault: v, id: id} do
+      edit = &String.replace(&1, "hello", "edited")
+      assert {{:ok, _}, _} = Notes.rmw_note(u, v, "B/only.canvas", edit, actor: "mcp")
+
+      assert stored_nodes(u, id) == ["n1", "n2"]
+      assert get!(u, v, "B/only.canvas").content =~ "edited"
+    end
+
+    # The room a device joins binds the blank doc; its checkpoint projects it.
+    # Not specific to the flag: off, it overwrote the board too.
+    test "a joined room's checkpoint keeps it", %{user: u, vault: v, id: id} do
+      for on? <- [true, false] do
+        ServiceConfig.put_override(:body_from_state, on?)
+        :ok = CrdtCheckpoint.checkpoint(u.id, v.id, id, room_doc(u, id))
+        assert stored_nodes(u, id) == ["n1", "n2"]
+      end
+    end
+
+    test "the canvas repair sweep leaves it", %{user: u, vault: v, id: id} do
+      ServiceConfig.put_override(:canvas_shape_heal, true)
+
+      assert CanvasHeal.heal_swept(u, v.id, id) == :ok
+      assert stored_nodes(u, id) == ["n1", "n2"]
+    end
+  end
+
+  test "a board the user emptied is still stored empty", %{user: u, vault: v} do
+    ServiceConfig.put_override(:body_from_state, true)
+    note = write(u, v, "emptied.canvas", @json)
+    doc = room_doc(u, note.id)
+    :ok = CrdtBridge.ingest_for(doc, ~s({"nodes":[],"edges":[]}), "emptied.canvas")
+
+    :ok = CrdtCheckpoint.checkpoint(u.id, v.id, note.id, doc)
+
+    {:ok, raw} = Repo.with_tenant(u.id, fn -> Engram.Fixtures.raw_note(note.id) end)
+    {:ok, stored} = Crypto.decrypt_note_fields_stored(raw, u)
+    assert nodes(stored.content) == []
+  end
+
   defp drain(0), do: flunk("CanvasShape never finished")
 
   defp drain(n) do

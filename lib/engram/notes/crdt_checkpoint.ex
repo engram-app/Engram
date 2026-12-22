@@ -23,6 +23,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
   alias Engram.Logger.Metadata
 
   alias Engram.Notes.{
+    BodyDrift,
     CrdtBloat,
     CrdtBridge,
     CrdtDeliver,
@@ -589,6 +590,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
     with {:ok, union_doc} <- union_with_row_state(note, live_state, user),
          text = CrdtBridge.project(union_doc, note.path),
          :ok <- ensure_projection_safe(note, union_doc, text),
+         :ok <- ensure_board_kept(note, union_doc, text, user),
          {:ok, raw_state} <- encode(union_doc),
          :ok <- emit_doc_stats(union_doc, raw_state, text),
          {:ok, {ct, nonce}} <- Crypto.encrypt_crdt_state(raw_state, user, note_id),
@@ -641,6 +643,30 @@ defmodule Engram.Notes.CrdtCheckpoint do
   end
 
   defp ensure_projection_safe(_note, _doc, _text), do: :ok
+
+  # A canvas whose board is only in the stored body (`BodyDrift`
+  # `:canvas_blank_with_body`): the doc never held it, so its empty projection
+  # is not an edit and must not replace the only copy. The row's own state
+  # tells it from a board the user emptied: that state still held the board
+  # at the last checkpoint. The stored body is read only when the union doc
+  # and the row's state are both blank and the row's hash is not the blank
+  # board's (a DEK rotation leaves the hash on the old key, so the hash alone
+  # cannot decide).
+  defp ensure_board_kept(%Note{} = note, doc, text, user) do
+    with true <- CrdtBridge.shape(note.path) == :canvas and CrdtBridge.blank?(doc, note.path),
+         {:ok, key} <- Crypto.dek_content_hash_key(user),
+         false <- note.content_hash == Crypto.hmac_content_hash(key, text),
+         {:ok, state} when is_binary(state) <- Crypto.decrypt_crdt_state(note, user),
+         {:ok, row_doc} <- CrdtBridge.doc_from_state(state),
+         true <- CrdtBridge.blank?(row_doc, note.path),
+         {:ok, %Note{content: stored}} <- Crypto.decrypt_note_body_stored(note, user),
+         :canvas_blank_with_body <- BodyDrift.classify(text, stored || "", :canvas) do
+      {:skip, :board_only_in_body}
+    else
+      {:error, _} = err -> err
+      _ -> :ok
+    end
+  end
 
   # Non-projectable checkpoint (`CrdtBridge.projectable?/1` false: neither
   # markdown nor canvas; a canvas projects through its codec in the markdown
