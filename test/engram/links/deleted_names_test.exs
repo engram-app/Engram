@@ -5,8 +5,6 @@ defmodule Engram.Links.DeletedNamesTest do
   use Engram.DataCase, async: false
   use Oban.Testing, repo: Engram.Repo
 
-  @moduletag timeout: :timer.minutes(5)
-
   alias Engram.Attachments
   alias Engram.Links
   alias Engram.Links.Parser
@@ -14,6 +12,8 @@ defmodule Engram.Links.DeletedNamesTest do
   alias Engram.QueryPlan
   alias Engram.QueryRecorder
   alias Engram.Workers.RewriteNoteLinks
+
+  @moduletag timeout: :timer.minutes(5)
 
   setup do
     {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
