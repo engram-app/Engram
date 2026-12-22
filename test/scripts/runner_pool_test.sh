@@ -10,7 +10,8 @@
 #   - native and the e2e suites stay on `heavy`.
 #   - every other LAN job takes any idle runner, `light` or `heavy`.
 #   - the gates e2e would starve (lint, db-gates, frontend-lint; the ExUnit
-#     shards, see ci_shards_test.sh) run on GitHub-hosted VMs.
+#     shards, see ci_shards_test.sh), fingerprint and the marker jobs run on
+#     GitHub-hosted VMs.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -95,13 +96,20 @@ for job in ("e2e-clerk-shard", "e2e-crdt-shard", "e2e-browser", "native"):
 for job in ("lint", "db-gates", "frontend-lint", "unit-tests", "version-check", "e2e-lint", "ci", "static-checks"):
     expect(jobs[job]["runs-on"] == "ubuntu-24.04", f"{job} is GitHub-hosted, off the pool e2e fills")
     expect("prebuild-mix" not in jobs[job].get("needs", []), f"{job} does not wait for the LAN prebuild")
-    expect(not any("record.sh" in str(s.get("run", "")) for s in jobs[job]["steps"]),
-           f"{job} records no marker itself: the registry is LAN-only")
 
-# Measured 2026-12-22: fingerprint waited 14-22 min for a
-# `light` runner while all heavy runners were idle.
-for job in ("fingerprint", "storage-database", "headless-protocol", "record-pass", "record-gates", "e2e-clerk", "e2e-crdt"):
+# Every run waits for `fingerprint`: on our runners it queued up to 22 min
+# (2026-12-22). The pass markers it reads are on GHCR for that reason.
+for job in ("fingerprint", "record-gates", "record-pass"):
+    expect(jobs[job]["runs-on"] == "ubuntu-24.04", f"{job} is GitHub-hosted")
+for job in ("storage-database", "headless-protocol", "e2e-clerk", "e2e-crdt"):
     expect(jobs[job]["runs-on"] == ["self-hosted", "linux", "x64", "isolated"], f"{job} takes any idle LAN runner")
+expect(jobs["fingerprint"].get("permissions", {}).get("packages") == "read", "fingerprint can read the markers")
+for job, d in jobs.items():
+    # A write without either only warns, and then nothing is ever skipped.
+    writes = [st for st in d.get("steps", []) if "record.sh record" in str(st.get("run", "")) or "marker_put" in str(st.get("run", ""))]
+    if writes:
+        expect(d.get("permissions", {}).get("packages") == "write", f"{job} may write markers")
+        expect(all("MARKER_TOKEN" in st.get("env", {}) for st in writes), f"{job} passes the token to every marker write")
 expect(not [j for j, d in jobs.items() if "light" in d["runs-on"]], "no job is pinned to `light` (prebuild-mix may choose it)")
 
 finish("runner-pool")

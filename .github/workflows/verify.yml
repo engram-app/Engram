@@ -207,7 +207,10 @@ jobs:
     # This lets a plugin-only change (same backend, different plugin SHA) miss the
     # e2e cache and re-run integration, while still hitting the backend cache so
     # pure backend jobs skip.
-    runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read  # pass markers (ci/fingerprint/store.sh)
     outputs:
       backend-hash: ${{ steps.compute.outputs.backend-hash }}
       e2e-hash: ${{ steps.compute.outputs.e2e-hash }}
@@ -415,27 +418,12 @@ jobs:
           echo "Backend fingerprint: $BACKEND_HASH"
           echo "E2E fingerprint:     $E2E_HASH (backend + plugin $PLUGIN_SHA)"
 
-      # Marker store = FastRaid local Docker registry (LOCAL_REGISTRY), NOT
-      # actions/cache. actions/cache scopes entries to the writing ref +
-      # default branch, so a PR run's marker (saved on `feat/foo`) was NEVER
-      # visible to the subsequent `main` push triggered by squash-merge —
-      # the merge re-ran full CI even though content was unchanged. The
-      # registry is ref-agnostic: a GET against /v2/ci-pass/manifests/<hash>
-      # returns the manifest regardless of which branch pushed the tag.
-      #
-      # No auth — registry is insecure HTTP, intra-LAN only, already trusted
-      # by every runner's docker daemon (.github/setup-runner.sh).
-      #
-      # PROBE: GET the manifest body (not HEAD) and validate it parses as
-      # a Docker manifest (top-level `schemaVersion` key present). The
-      # FastRaid registry was previously found to return HTTP 200 for
-      # every path under /v2/ci-pass/manifests/, so a HEAD-only probe
-      # produced a universal false-positive cache hit. See engram-app/
-      # Engram#470 for the diagnostic that proved it.
+      # Pass markers: ci/fingerprint/store.sh. Any lookup error is a miss.
       - name: Look up prior backend pass
         id: backend-lookup
         env:
           BACKEND_HASH: ${{ steps.compute.outputs.backend-hash }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # Force-full override: a `[ci-full]` tag in the HEAD commit message, or
           # the workflow_dispatch force_full input, bypasses the fingerprint so a
@@ -446,15 +434,8 @@ jobs:
             echo "cache-hit=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [ -z "${LOCAL_REGISTRY:-}" ]; then
-            echo "::warning::LOCAL_REGISTRY unset — fingerprint short-circuit disabled"
-            echo "cache-hit=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          BODY=$(curl -s --max-time 5 \
-            -H "Accept: application/vnd.docker.distribution.manifest.v2+json" \
-            "http://${LOCAL_REGISTRY}/v2/ci-pass/manifests/${BACKEND_HASH}" || true)
-          if printf '%s' "$BODY" | jq -e 'type=="object" and has("schemaVersion")' >/dev/null 2>&1; then
+          . ci/fingerprint/store.sh
+          if marker_has ci-pass "$BACKEND_HASH"; then
             echo "cache-hit=true" >> "$GITHUB_OUTPUT"
           else
             echo "cache-hit=false" >> "$GITHUB_OUTPUT"
@@ -464,6 +445,7 @@ jobs:
         id: e2e-lookup
         env:
           E2E_HASH: ${{ steps.compute.outputs.e2e-hash }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # Force-full override (see backend-lookup): [ci-full] tag or the
           # force_full dispatch input bypasses the e2e fingerprint too.
@@ -472,14 +454,8 @@ jobs:
             echo "cache-hit=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [ -z "${LOCAL_REGISTRY:-}" ]; then
-            echo "cache-hit=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          BODY=$(curl -s --max-time 5 \
-            -H "Accept: application/vnd.docker.distribution.manifest.v2+json" \
-            "http://${LOCAL_REGISTRY}/v2/ci-e2e-pass/manifests/${E2E_HASH}" || true)
-          if printf '%s' "$BODY" | jq -e 'type=="object" and has("schemaVersion")' >/dev/null 2>&1; then
+          . ci/fingerprint/store.sh
+          if marker_has ci-e2e-pass "$E2E_HASH"; then
             echo "cache-hit=true" >> "$GITHUB_OUTPUT"
           else
             echo "cache-hit=false" >> "$GITHUB_OUTPUT"
@@ -496,12 +472,11 @@ jobs:
         id: skips
         env:
           PLUGIN_SHA: ${{ steps.plugin-sha.outputs.sha }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          # Resolve the BEAM tag (mirrors prebuild-mix) so OTP/Elixir changes bust hashes.
-          OTP=$(erl -eval 'io:format("~s",[erlang:system_info(otp_release)]),halt()' -noshell)
-          ERTS=$(erl -eval 'io:format("~s",[erlang:system_info(version)]),halt()' -noshell)
-          ELX=$(elixir --short-version)
-          export BEAM_TAG="otp${OTP}-erts${ERTS}-elx${ELX}"
+          # The toolchain is the pinned MIX_BUILDER_IMAGE digest plus
+          # ci/mix-builder, both in the ci-meta group. This runner has no erl.
+          export BEAM_TAG=builder-image
           # IS_MAIN is tracked separately from is-full. main is no longer a
           # "full run": the marker store is content-addressed and ref-agnostic
           # precisely so a squash-merge (same tree, new SHA) can reuse the
@@ -1777,6 +1752,9 @@ jobs:
     # Same condition as the shards, so it skips only when they do.
     if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.prebuild-ci-image.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-clerk != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'clerk') }}
     runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
+    permissions:
+      contents: read
+      packages: write  # pass marker
     timeout-minutes: 5
     steps:
       - name: Every shard passed
@@ -1790,6 +1768,7 @@ jobs:
         if: success() && github.event_name != 'schedule' && needs.fingerprint.outputs.e2e-target-suite == ''
         env:
           MARKER_HASH: ${{ needs.fingerprint.outputs.hash-e2e-clerk }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record e2e-clerk
 
   e2e-crdt-shard:
@@ -2356,6 +2335,9 @@ jobs:
     # Same condition as the shards, so it skips only when they do.
     if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.prebuild-ci-image.result != 'failure' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-crdt != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'crdt' || needs.fingerprint.outputs.e2e-target-suite == 'local') }}
     runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
+    permissions:
+      contents: read
+      packages: write  # pass marker
     timeout-minutes: 5
     steps:
       - name: Every shard passed
@@ -2369,6 +2351,7 @@ jobs:
         if: success() && github.event_name != 'schedule' && needs.fingerprint.outputs.e2e-target-suite == ''
         env:
           MARKER_HASH: ${{ needs.fingerprint.outputs.hash-e2e-crdt }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record e2e-crdt
 
   headless-protocol:
@@ -2540,6 +2523,9 @@ jobs:
     # `heavy`: two release-mode clippy builds plus release tests saturate CPU
     # on a cold target dir (same rationale as unit-tests).
     runs-on: [self-hosted, linux, x64, isolated, heavy]
+    permissions:
+      contents: read
+      packages: write  # pass marker
     timeout-minutes: 45
     steps:
       - name: Reset sparse-checkout leaked from cross-repo jobs
@@ -2722,6 +2708,7 @@ jobs:
         if: success() && github.event_name != 'schedule' && needs.fingerprint.outputs.e2e-target-suite == ''
         env:
           MARKER_HASH: ${{ needs.fingerprint.outputs.hash-native }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record native
 
   # The Rust NIF tests again, on arm64, because prod Fargate runs arm64
@@ -3383,6 +3370,9 @@ jobs:
     # forced false on full runs).
     if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-storage-database != 'true'
     runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
+    permissions:
+      contents: read
+      packages: write  # pass marker
 
     env:
       CI_PROJECT: engram-ci-db-${{ github.run_id }}
@@ -3515,6 +3505,7 @@ jobs:
         if: success() && github.event_name != 'schedule' && needs.fingerprint.outputs.e2e-target-suite == ''
         env:
           MARKER_HASH: ${{ needs.fingerprint.outputs.hash-storage-database }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record storage-database
 
 
@@ -3781,14 +3772,17 @@ jobs:
             priv/native
           key: ${{ steps.mix.outputs.cache-key }}
 
-  # Fingerprint markers for the gates that run on GitHub's runners: the marker
-  # registry is LAN-only. Apart from record-pass, which waits for e2e. `ci`
+  # Fingerprint markers for lint, frontend-lint and unit-tests. Apart from
+  # record-pass, which waits for e2e. `ci`
   # waits for this (not for its result): a merge that beat the markers would
   # rerun these gates on main, where one flake blocks the image.
   record-gates:
     needs: [fingerprint, lint, frontend-lint, unit-tests]
     if: ${{ !cancelled() && github.event_name != 'schedule' && needs.fingerprint.outputs.e2e-target-suite == '' && (needs.lint.result == 'success' || needs.unit-tests.result == 'success' || needs.frontend-lint.outputs.ran == 'true') }}
-    runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write  # pass markers (ci/fingerprint/store.sh)
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -3797,12 +3791,14 @@ jobs:
         if: needs.lint.result == 'success'
         env:
           MARKER_HASH: ${{ needs.fingerprint.outputs.hash-lint }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record lint
 
       - name: Record unit-tests
         if: needs.unit-tests.result == 'success'
         env:
           MARKER_HASH: ${{ needs.fingerprint.outputs.hash-unit-tests }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record unit-tests
 
       # `ran`: the job's path guard can skip every check and still be green.
@@ -3810,6 +3806,7 @@ jobs:
         if: needs.frontend-lint.result == 'success' && needs.frontend-lint.outputs.ran == 'true'
         env:
           MARKER_HASH: ${{ needs.fingerprint.outputs.hash-frontend-lint }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record frontend-lint
 
   # ── Hygiene checks (folded from lint.yml + frontend-audit.yml) ──
@@ -3936,6 +3933,7 @@ jobs:
           bash test/scripts/check_floor_tag_on_main_test.sh
           bash test/scripts/deploy_prod_floor_wiring_test.sh
           bash test/scripts/release_gate_verdict_test.sh
+          bash test/scripts/marker_store_test.sh
           # cron.yml's cargo audit needs a warm index or skips yanked crates.
           bash test/scripts/cargo_audit_index_test.sh
 
@@ -5062,6 +5060,9 @@ jobs:
     # Not on a main push: gates nothing there (main_push_e2e_test.sh).
     if: ${{ !cancelled() && !(github.event_name == 'push' && github.ref == 'refs/heads/main') && needs.fingerprint.result == 'success' && needs.prebuild-mix.result == 'success' && github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.bot-pr != 'true' && needs.fingerprint.outputs.skip-e2e-browser != 'true' && (needs.fingerprint.outputs.e2e-target-suite == '' || needs.fingerprint.outputs.e2e-target-suite == 'browser') }}
     runs-on: [self-hosted, linux, x64, isolated, heavy]
+    permissions:
+      contents: read
+      packages: write  # pass marker
 
     env:
       PG_CONTAINER: engram-e2e-browser-${{ github.run_id }}
@@ -5294,6 +5295,7 @@ jobs:
         # nightly, which bypasses markers, so it can never skip them there.
         env:
           MARKER_HASH: ${{ needs.fingerprint.outputs.hash-e2e-browser }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: IS_FULL_RUN=true bash ci/fingerprint/record.sh record e2e-browser
 
   # #360 — prove the legal hashes agree across all three repos. The per-repo
@@ -5612,34 +5614,21 @@ jobs:
   record-pass:
     if: always() && needs.ci.result == 'success' && github.event_name != 'schedule'
     needs: [fingerprint, ci, e2e-clerk, e2e-crdt, e2e-browser]
-    runs-on: [self-hosted, linux, x64, isolated]  # any idle LAN runner
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write  # pass markers (ci/fingerprint/store.sh)
     steps:
-      # Markers live in LOCAL_REGISTRY (FastRaid 10.0.20.214:5001) as tiny
-      # `FROM scratch` images, NOT actions/cache — see fingerprint job for
-      # the ref-scoping bug that motivated the switch. A scratch image with
-      # a single file is ~few KB; the registry GCs orphan blobs but keeps
-      # tagged manifests indefinitely, so a stale marker only consumes the
-      # one referenced blob until a periodic prune job (out of scope).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
       - name: Save backend marker to registry
         if: github.event_name != 'repository_dispatch'
         env:
           BACKEND_HASH: ${{ needs.fingerprint.outputs.backend-hash }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ -z "${LOCAL_REGISTRY:-}" ]; then
-            echo "::warning::LOCAL_REGISTRY unset — backend marker not saved"
-            exit 0
-          fi
-          TAG="${LOCAL_REGISTRY}/ci-pass:${BACKEND_HASH}"
-          WORKDIR=$(mktemp -d)
-          echo "passed at $(date -u +%FT%TZ) on ${GITHUB_SHA}" > "${WORKDIR}/marker.txt"
-          cat > "${WORKDIR}/Dockerfile" <<'EOF'
-          FROM scratch
-          COPY marker.txt /marker.txt
-          EOF
-          docker build -t "$TAG" "$WORKDIR" >/dev/null
-          docker push "$TAG"
-          rm -rf "$WORKDIR"
-          echo "::notice::Saved backend marker $TAG"
+          . ci/fingerprint/store.sh
+          marker_put ci-pass "$BACKEND_HASH" || echo "::warning::backend marker not saved"
 
       # The e2e-hash marker lets a later run skip e2e-clerk, so e2e-clerk must
       # have actually RUN green here, and no other suite may have failed. `ci`
@@ -5653,23 +5642,10 @@ jobs:
           && !contains(fromJSON('["failure","cancelled"]'), needs.e2e-browser.result)
         env:
           E2E_HASH: ${{ needs.fingerprint.outputs.e2e-hash }}
-          PLUGIN_SHA: ${{ needs.fingerprint.outputs.plugin-sha }}
+          MARKER_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ -z "${LOCAL_REGISTRY:-}" ]; then
-            echo "::warning::LOCAL_REGISTRY unset — e2e marker not saved"
-            exit 0
-          fi
-          TAG="${LOCAL_REGISTRY}/ci-e2e-pass:${E2E_HASH}"
-          WORKDIR=$(mktemp -d)
-          echo "passed at $(date -u +%FT%TZ) on ${GITHUB_SHA} (plugin ${PLUGIN_SHA})" > "${WORKDIR}/marker.txt"
-          cat > "${WORKDIR}/Dockerfile" <<'EOF'
-          FROM scratch
-          COPY marker.txt /marker.txt
-          EOF
-          docker build -t "$TAG" "$WORKDIR" >/dev/null
-          docker push "$TAG"
-          rm -rf "$WORKDIR"
-          echo "::notice::Saved e2e marker $TAG"
+          . ci/fingerprint/store.sh
+          marker_put ci-e2e-pass "$E2E_HASH" || echo "::warning::e2e marker not saved"
 
 
   report-e2e-to-plugin:
