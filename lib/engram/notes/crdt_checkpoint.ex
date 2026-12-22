@@ -361,16 +361,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
             :skipped
 
           {:abort, err} ->
-            :telemetry.execute(@abort_event, %{count: 1}, %{phase: :other})
-
-            Logger.error(
-              "crdt checkpoint aborted note_id=#{note_id} reason=#{Metadata.safe_reason(err)}",
-              Metadata.with_category(:error, :sync, note_id: note_id)
-            )
-
-            # A failed history copy can be a blip, and the edit waits in the
-            # tail: worth the caller's capped retry, unlike the rest.
-            if err == {:error, :drifted_body_not_kept}, do: :stale, else: :skipped
+            report_abort(note_id, err)
         end
 
       err ->
@@ -399,6 +390,19 @@ defmodule Engram.Notes.CrdtCheckpoint do
       )
 
       :skipped
+  end
+
+  defp report_abort(note_id, err) do
+    :telemetry.execute(@abort_event, %{count: 1}, %{phase: :other})
+
+    Logger.error(
+      "crdt checkpoint aborted note_id=#{note_id} reason=#{Metadata.safe_reason(err)}",
+      Metadata.with_category(:error, :sync, note_id: note_id)
+    )
+
+    # A failed history copy can be a blip, and the edit waits in the tail:
+    # worth the caller's capped retry, unlike the rest.
+    if err == {:error, :drifted_body_not_kept}, do: :stale, else: :skipped
   end
 
   # The write is committed: a raise or exit in its follow-up work must not

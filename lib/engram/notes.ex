@@ -12096,6 +12096,7 @@ defmodule Engram.Notes do
     end
   end
 
+  @spec raise_undecryptable!(Note.t(), Engram.Accounts.User.t(), term()) :: no_return()
   defp raise_undecryptable!(note, user, reason) do
     DecryptFailure.log("decrypt_failed", reason, user_id: user.id, note_id: note.id)
 

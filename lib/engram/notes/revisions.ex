@@ -158,7 +158,6 @@ defmodule Engram.Notes.Revisions do
   end
 
   @doc "How many copies `keep_drifted/2` keeps of one note."
-  @spec max_drift_copies() :: pos_integer()
   def max_drift_copies, do: @max_drift_copies
 
   defp drift_copies(note_id) do
