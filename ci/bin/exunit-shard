@@ -5,6 +5,7 @@
 # core. The suite is split into SHARDS * PER_SHARD partitions; this shard runs
 # its PER_SHARD of them at once, each in its own BEAM and database
 # (config/runtime.exs appends MIX_TEST_PARTITION to the database name).
+# ci/bin/exunit-plan picks each partition's files, balanced by recorded time.
 #
 # Always the whole suite: `--stale` once let a Repo-crashing test reach main.
 # No --slowest: it implies --trace, which runs every test serially. Slow
@@ -33,8 +34,13 @@ done
 
 declare -A pids
 for p in $(seq "$first" "$last"); do
-  MIXW_MEMORY="$PARTITION_MEMORY" MIX_TEST_PARTITION=$p \
-    mix test --warnings-as-errors --partitions "$total" > "partition-$p.log" 2>&1 &
+  # Its own statement, so a failed plan stops the shard: `mix test` with no
+  # files would run the whole suite.
+  list=$("${BASH_SOURCE[0]%/*}/exunit-plan" "$p" "$total")
+  mapfile -t files <<<"$list"
+  echo "partition $p: ${#files[@]} files"
+  EXUNIT_FILE_TIMES=1 MIXW_MEMORY="$PARTITION_MEMORY" MIX_TEST_PARTITION=$p \
+    mix test --warnings-as-errors "${files[@]}" > "partition-$p.log" 2>&1 &
   pids[$p]=$!
 done
 

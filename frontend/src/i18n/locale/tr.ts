@@ -1685,9 +1685,9 @@ export default {
 	"Keep both to move them with a number added to the name.":
 		"İsimlerine sayı ekleyerek ikisini de taşıyın.",
 	"Keep both": "İkisini de koru",
-	"{folder} already has files with these {count} names": {
-		one: '"{folder}" zaten bu ada sahip bir dosyaya sahip',
-		other: "{folder} zaten bu {count} ada sahip dosyalara sahip",
+	"{count} files have names already used in {folder}": {
+		one: '"{folder}" için zaten aynı isimde bir dosya var',
+		other: "{count} dosyanın adı, {folder} içinde zaten kullanılmış",
 	},
 	"These {count} files would share a name with others in {folder}": {
 		one: "Bu dosya, {folder} içindeki başka bir dosyanın adını paylaşır",

@@ -785,7 +785,8 @@ tombstone-heavy, tail and canvas cases: derive == stored text == Yex
 projection). `crdt_text_bench` (CI's Rust step) prints p50/p99 per size
 bucket against today's `content_ct` open, and the native peak.
 `Engram.Notes.BodyDriftAudit` is the staging/prod drift audit (counts only,
-HMAC'd ids). Sized (inline up to 16 KB of state plus tail, dirty above).
+HMAC'd ids; prod runs it by the `body_drift_audit` flag, see
+`service-flags.md`). Sized (inline up to 16 KB of state plus tail, dirty above).
 
 ### Attachment segments (`segment_*`, 2026-12-09, #2896)
 

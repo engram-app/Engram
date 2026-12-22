@@ -101,32 +101,39 @@ e2e matrix.
 Before: a branch run took 15-22 min. The arm64 ExUnit job (one 15 min job) or
 an e2e suite that waited for lint finished last.
 
-- **`exunit`**: the whole suite on x86 and arm64, 5 shards each, 3 partitions
-  per shard (`ci/bin/exunit-shard`). `unit-tests` is the required check: it
+- **`exunit`**: the whole suite on x86 and arm64, 8 shards each, 3 partitions
+  per shard (`ci/bin/exunit-shard`). `ci/bin/exunit-plan` balances the
+  partitions by the times in `ci/exunit-timings.tsv`; a file with no time still
+  runs. When the slowest and fastest partition drift apart, refresh it:
+  download the logs of one run's x86 `exunit` jobs and run
+  `ci/bin/exunit-plan --refresh <logs>`. `unit-tests` is the required check: it
   collects the shards and `db-gates` (OpenAPI drift, splinter, squawk,
   rollback, the self-host vector-store pin).
-- **GitHub-hosted**: `exunit`, `db-gates`, `lint`, `frontend-lint`, and the
+- **GitHub-hosted**: `fingerprint`, the e2e collectors, the marker recorders, `exunit`, `db-gates`, `lint`, `frontend-lint`, and the
   small `unit-tests`, `version-check`, `e2e-lint`, `static-checks`, `ci`. Free while
   this repo is public; if it goes private these minutes are billed. The Elixir ones share
   `.github/actions/hosted-mix` (GitHub cache, not the LAN one) and do not wait
-  for `prebuild-mix`. `record-gates` saves their markers, because the
-  marker registry is LAN-only; `ci` waits for it, so a merge finds them. After
+  for `prebuild-mix`. `record-gates` saves their markers on GHCR
+  (`ci/fingerprint/store.sh`); `ci` waits for it, so a merge finds them. After
   a `mix.lock` change, new branches compile cold until main saves a cache
   (the nightly, at the latest).
 - **`e2e-clerk-shard` (3) and `e2e-crdt-shard` (2)**: whole files, split by
   `e2e/scripts/shard_tests.py`. Every shard has its own stack, vaults and Clerk
   users (`E2E_SHARD`). The `e2e-clerk` and `e2e-crdt` jobs collect them; the
   release gate (`deploy-prod.yml`) reads those two names.
+- **`e2e-browser-shard` (3, GitHub-hosted)**: the Playwright `local` project in
+  two parts, then `ios`, `lighthouse` and `clerk`. One worker per machine: two
+  specs on one machine starve each other. `e2e-browser` collects them.
 - **e2e does not wait for `lint`.** It did from 2026-12-06, to save the
   ~1 in 8 runs where lint is red, at 3-9 min on every other run.
 - **`heavy`** is for e2e and `native`. One run's e2e fills 6 heavy runners;
   with several runs active, e2e queues. `gamingpc-*` is off while the PC is in
   use, which leaves 4. One gate shares the pool: `native`, which runs only
   when `native/` changed, so a Rust PR can wait behind another run's e2e.
-- **Any LAN runner** (no weight label): `fingerprint`, `storage-database`,
-  `headless-protocol`, the collectors and the recorders. They need the LAN
-  registry or stack, not a host. Pinned to `light`, `fingerprint` waited
-  14-22 min on 2026-12-22 while the heavy runners were idle.
+- **Any LAN runner** (no weight label): `storage-database`,
+  `headless-protocol`. They need the LAN registry or stack,
+  not a host. `fingerprint` left the LAN: it waited 14-22 min there on
+  2026-12-22, and every other job waits for it.
 - **`light`**: only `prebuild-mix`, when its cache is warm. FastRaid is 3-5x
   slower than the other hosts on CPU work.
 - `prebuild-mix` follows fingerprint's `mix-pool` output (`ci/bin/mix-pool`):
