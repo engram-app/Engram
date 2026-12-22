@@ -298,6 +298,12 @@ config :engram, :orphan_sweep_point_grace_seconds, 0
 # near the test that actually caused it. Off here so no marker is ever written.
 # `QdrantEnsureCollectionMemoTest` re-enables it for its own cases.
 config :engram, :ensure_collection_memo, false
+
+# `Qdrant.keyword_vector?/1` would add a collection GET to every suite that
+# turns the kwsearch feed on, cached on a recycled Bypass port. Its own tests
+# turn it on.
+config :engram, :qdrant_keyword_probe, false
+
 # No boot-time ensure_collection against whatever Qdrant URL a test set.
 config :engram, :qdrant_boot_ensure, false
 

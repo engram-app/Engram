@@ -132,7 +132,7 @@ function KeepBoth({
 						? tn(
 								{
 									one: "{folder} already has a file with this name",
-									other: "{folder} already has files with these {count} names",
+									other: "{count} files have names already used in {folder}",
 								},
 								pending.clashes.length,
 								{ folder },

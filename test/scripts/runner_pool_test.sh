@@ -3,11 +3,15 @@
 #
 # Guards which runner pool verify.yml's jobs land on. Only 4 heavy slots are
 # always on (runner-1..3, minipc-1), so a short job pinned to `heavy` queues
-# behind unit-tests and e2e and delays everything after it. Pins:
-#   - prebuild-mix and lint follow fingerprint's mix-pool: `light` when the
-#     _build cache is warm (ci/bin/mix-pool), `heavy` when they may compile
+# behind the e2e suites and delays everything after it. Pins:
+#   - prebuild-mix follows fingerprint's mix-pool: `light` when the
+#     _build cache is warm (ci/bin/mix-pool), `heavy` when it may compile
 #     cold: NIF without a passing marker, changed mix.lock, full run.
-#   - the CPU hogs (unit-tests, e2e suites, native) stay on `heavy`.
+#   - native and the e2e suites stay on `heavy`.
+#   - every other LAN job takes any idle runner, `light` or `heavy`.
+#   - the gates e2e would starve (lint, db-gates, frontend-lint; the ExUnit
+#     shards, see ci_shards_test.sh), fingerprint and the marker jobs run on
+#     GitHub-hosted VMs.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -80,14 +84,37 @@ if os.path.exists(script):
 else:
     expect(False, "ci/bin/mix-pool exists")
 
-for job in ("prebuild-mix", "lint"):
+for job in ("prebuild-mix",):
     for mix_pool in ("light", "heavy"):
         got = pool(job, mix_pool)
         expect(got == mix_pool, f"{job} runs on mix-pool={mix_pool} (got {got})")
 
-for job in ("unit-tests", "e2e-clerk", "e2e-crdt", "e2e-browser", "native"):
+for job in ("e2e-clerk-shard", "e2e-crdt-shard", "native"):
     for mix_pool in ("light", "heavy"):
         expect(pool(job, mix_pool) == "heavy", f"{job} stays on heavy (mix-pool={mix_pool})")
+
+for job in ("lint", "db-gates", "frontend-lint", "unit-tests", "version-check", "e2e-lint", "ci", "static-checks"):
+    expect(jobs[job]["runs-on"] == "ubuntu-24.04", f"{job} is GitHub-hosted, off the pool e2e fills")
+    expect("prebuild-mix" not in jobs[job].get("needs", []), f"{job} does not wait for the LAN prebuild")
+
+# Every run waits for `fingerprint`: on our runners it queued up to 22 min
+# (2026-12-22). The pass markers it reads are on GHCR for that reason.
+for job in ("fingerprint", "record-gates", "record-pass", "e2e-clerk", "e2e-crdt", "e2e-browser", "e2e-browser-shard"):
+    expect(jobs[job]["runs-on"] == "ubuntu-24.04", f"{job} is GitHub-hosted")
+for job in ("storage-database", "headless-protocol"):
+    expect(jobs[job]["runs-on"] == ["self-hosted", "linux", "x64", "isolated"], f"{job} takes any idle LAN runner")
+expect(jobs["fingerprint"].get("permissions", {}).get("packages") == "read", "fingerprint can read the markers")
+# The token is job-wide: a job that also runs build scripts or npm packages
+# would hand them the right to overwrite the published image or a marker.
+writers = {j for j, d in jobs.items() if any("record.sh record" in str(st.get("run", "")) for st in d.get("steps", []))}
+expect(writers == {"record-gates", "e2e-clerk", "e2e-crdt", "e2e-browser"}, f"only the small jobs record markers (got {sorted(writers)})")
+for job, d in jobs.items():
+    # A write without either only warns, and then nothing is ever skipped.
+    writes = [st for st in d.get("steps", []) if "record.sh record" in str(st.get("run", "")) or "marker_put" in str(st.get("run", ""))]
+    if writes:
+        expect(d.get("permissions", {}).get("packages") == "write", f"{job} may write markers")
+        expect(all("MARKER_TOKEN" in st.get("env", {}) for st in writes), f"{job} passes the token to every marker write")
+expect(not [j for j, d in jobs.items() if "light" in d["runs-on"]], "no job is pinned to `light` (prebuild-mix may choose it)")
 
 finish("runner-pool")
 PY

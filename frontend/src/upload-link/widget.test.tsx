@@ -1,6 +1,8 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { STORAGE_PROBE_TIMEOUT_MS } from "@/api/attachment-transfer";
+import { setApiBase } from "@/api/base";
+import { remoteLog, rlog } from "@/observability/remote-log";
 import type { HostBridge, HostLink } from "./mcp-app";
 import { UploadWidget } from "./widget";
 
@@ -38,6 +40,7 @@ async function choose() {
 }
 
 afterEach(() => {
+	setApiBase("");
 	vi.unstubAllGlobals();
 });
 
@@ -207,5 +210,30 @@ describe("UploadWidget", () => {
 		await screen.findByRole("heading", { name: /Uploading to Notes/u });
 		const next = screen.queryByLabelText("Drop files here or choose files") as HTMLInputElement;
 		expect(next.multiple).toBe(false);
+	});
+
+	// The served base already ends in /api (ApiUrl.client_base/0), #3120.
+	it("ships widget logs with the session token, never to a doubled /api path", async () => {
+		const fetchMock = vi.fn(async (url: string, _init?: RequestInit) =>
+			url.endsWith("/upload-links/redeem")
+				? new Response(JSON.stringify(session), { status: 200 })
+				: new Response("{}", { status: 503 }),
+		);
+		vi.stubGlobal("fetch", fetchMock);
+		setApiBase("https://engram.example/api");
+		render(<UploadWidget host={host()} loadCore={() => Promise.resolve()} />);
+		await choose();
+		await screen.findByRole("heading", { name: /Uploading to Notes/u });
+		rlog().warn("upload", "boom");
+		await remoteLog.flush();
+
+		const urls = fetchMock.mock.calls.map(([url]) => url);
+		expect(urls.filter((url) => url.includes("/api/api/"))).toEqual([]);
+		const logs = fetchMock.mock.calls.find(([url]) => url.endsWith("/logs"));
+		expect(logs?.[0]).toBe("https://engram.example/api/logs");
+		expect(logs?.[1]?.headers).toMatchObject({
+			Authorization: "Bearer eul_x",
+			"X-Vault-ID": "v1",
+		});
 	});
 });

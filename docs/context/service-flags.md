@@ -15,7 +15,7 @@ endpoint and no write path for it.
 Exactly the schema's properties (`Overrides.flag_keys/0`; change both
 together): `keyword_reconcile`, `client_logs_stop_writes`, `plugin_floor_enabled`,
 `plugin_floor`, `paused_accounts`, `folder_path_hash_drop`,
-`notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `notes_path_contract`, `path_write_stop`, `chunks_write_stop`, `analytics_raw_retention`, `canvas_shape_heal`, `keyword_read`, and the other DataMigration kill switches
+`notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `notes_path_contract`, `path_write_stop`, `chunks_write_stop`, `analytics_raw_retention`, `body_drift_audit`, `canvas_shape_heal`, `keyword_read`, `keyword_sparse_write`, and the other DataMigration kill switches
 (`attachment_name_key`, `folder_table_backfill`, `name_terms_backfill`, `note_meta_backfill`,
 `note_name_backfill`, `root_refs`; `FlagKeysTest` fails on any DataMigration kill switch left out). One map in `Overrides` (`@flags`) holds
 them and marks the flags-only ones, so a flags-only key cannot miss the flag-key list. Every key is optional; absent means the
@@ -35,13 +35,51 @@ canvas heal: the `CanvasShape` DataMigration sweep and the bind-time heal in
 `Engram.Notes.CanvasHeal` (docs/context/rest-canvas-empty-on-device.md). Turn it
 on only by a reviewed flags PR, after a staging proof.
 
+`body_drift_audit` (boolean, default OFF, flags-only) runs the read-only
+`Engram.Notes.BodyDriftAudit` over every live note once per flip
+(`Engram.Workers.BodyDriftAuditRun`, a worker-node job; starts at the next
+:37, except 10:37 UTC, which is the daily reindex's). A deploy or restart
+resumes it; `false` or absent stops it after the note in hand, forgets its
+progress and re-arms it. To run it again after a
+finished run, leave the flag off until `body drift audit re-armed` is logged
+(the next such tick); turned on sooner, the old result stands and nothing runs.
+The engram-infra `service_flags/schema.json` needs the property before the
+flip PR.
+
+- Loki: `{service_name="engram", env="prod"} |= "body drift audit"`. Expect
+  `started`, `progress` every 1,000 notes, then `done` with
+  `result=completed` (or `stopped` with `result=flag_off`). `started` with
+  neither ending: still running, or it died. `started` and the ending carry
+  `run_id` and `started_at`, so two runs cannot be confused.
+- Prometheus: `engram_prom_ex_notes_body_audit_completed` is 1 once it
+  finished. Trust it only from an instance whose
+  `..._body_audit_started_at_unix` is later than your flip: a second worker
+  node can still report an earlier run.
+- Pass, all of: completed; `unexplained`, `tail_unexplained`,
+  `canvas_blank_with_body` (the board is only in the stored body), `errors`
+  and `null_state_with_content` 0; `scanned` equal to `live` but for the notes
+  created or trashed during the run, and neither 0. (`unreadable` and
+  `null_state` in the log line; `error_reasons` says why, `classes` counts the
+  explained mismatches.)
+- Not compared, so not proven by a pass: `scanned` minus `compared` is
+  `tail` (edits not yet checkpointed; only their last checkpoint is
+  compared) + `tail_only` + `not_projectable` + `empty` +
+  `null_state_with_content` + `errors`. Trashed notes are not
+  scanned at all.
+
 `keyword_read` (`"sparse"` or `"tantivy"`, default env `KEYWORD_READ`, then
 sparse; DB row fallback on self-host) is the store keyword searches read
 (`Engram.KeywordStore.read/0`). `"tantivy"` reads kwsearch only on a node whose
 feed is on (`KEYWORD_FEED=on`); a kwsearch error, timeout or `not_ready` falls
-back to the sparse store, which is still written. Flip it by a reviewed flags
+back to the sparse store while that is still written. Flip it by a reviewed flags
 PR with its revert PR open; rollback is `"sparse"` (or removing the key). The
 engram-infra `service_flags/schema.json` needs the property before the flip PR.
+
+`keyword_sparse_write` (boolean, default true; DB row fallback on self-host):
+`false` stops the keyword vector writes to the sparse store
+(`Engram.KeywordStore.sparse_written?/0`). Ignored unless reads are `tantivy`.
+Runbook, and the irreversible drop that follows:
+`docs/context/qdrant-keyword-vector-drop.md`.
 
 `name_reads` (retired in release P, with `path_write_stop`: once P's drop
 has run there is no stored path key to read, so names are always on) was release

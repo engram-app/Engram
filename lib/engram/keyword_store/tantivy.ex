@@ -22,8 +22,8 @@ defmodule Engram.KeywordStore.Tantivy do
 
   Written beside the sparse store while `:keyword_feed` is on (dual-write)
   and read while `:keyword_read` is `:tantivy` (`Engram.KeywordStore`). Not
-  a sparse store itself: the sparse store is always written. SaaS only;
-  self-host sets neither key (roadmap D11, P2 task 7).
+  a sparse store itself: `Engram.KeywordStore.sparse_written?/0` says whether
+  the sparse store is written too. SaaS only; self-host sets neither key (roadmap D11, P2 task 7).
   """
 
   alias Engram.KeywordStore.FeedKey

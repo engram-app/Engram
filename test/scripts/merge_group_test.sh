@@ -63,7 +63,7 @@ for gate, expr in gate_args(jobs):
 # 5. Report-only e2e and every publish/deploy/alert job stay out of the queue.
 #    e2e uses the heavy runners and gates nothing (main_push_e2e_test.sh
 #    covers the main push that follows).
-for name in ["e2e-clerk", "e2e-crdt", "headless-protocol", "e2e-browser", "version-check",
+for name in ["e2e-clerk-shard", "e2e-clerk", "e2e-crdt-shard", "e2e-crdt", "headless-protocol", "e2e-browser-shard", "e2e-browser", "version-check",
              "huge-notes", "pg-repack", "build-and-publish-image", "mirror-image-to-ecr",
              "submit-dep-graph", "deploy-frontend", "alert-ci-failure", "ledger-append",
              "report-e2e-to-plugin"]:
@@ -107,13 +107,13 @@ expect(open_prs_guarded(vstep["run"]),
 # 10. The evaluator itself must model GitHub's implicit success(): a job
 #     whose `if:` has no status function is skipped when any job it needs
 #     did not succeed. Without that, a change that skips prebuild-mix on
-#     merge_group would read as "lint runs" here while GitHub skips lint,
-#     unit-tests and migration-gates, and `ci` ejects every queue entry.
+#     merge_group would read as "migration-gates runs" here while GitHub
+#     skips it, and `ci` ejects every queue entry.
 import copy
 mutant = copy.deepcopy(jobs)
 mutant["prebuild-mix"]["if"] = "github.event_name != 'merge_group'"
 mq = context(mutant, "merge_group", QUEUE_REF)
-for name in ["lint", "unit-tests", "migration-gates"]:
+for name in ["migration-gates"]:
     expect(mq["needs"][name]["result"] == "skipped",
            f"self-test: '{name}' skips when the prebuild-mix it needs skips (implicit success())")
 

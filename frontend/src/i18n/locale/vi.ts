@@ -1684,11 +1684,13 @@ export default {
 	"Keep both to move them with a number added to the name.":
 		"Giữ cả hai và di chuyển chúng bằng cách thêm số vào tên.",
 	"Keep both": "Giữ cả hai",
-	"{folder} already has files with these {count} names": {
-		other: "{folder} đã có các tệp với tên {count} này",
+	"{count} files have names already used in {folder}": {
+		one: "{count} tệp có tên đã được sử dụng trong {folder}",
+		other: "{count} tệp có tên đã được sử dụng trong {folder}",
 	},
 	"These {count} files would share a name with others in {folder}": {
-		other: "Các tệp {count} này sẽ có cùng tên với các tệp khác trong {folder}",
+		one: "{count} tệp này sẽ có cùng tên với các tệp khác trong {folder}",
+		other: "{count} tệp này sẽ có cùng tên với các tệp khác trong {folder}",
 	},
 	"Rename file": "Đổi tên tệp",
 	"Rename folder": "Đổi tên thư mục",

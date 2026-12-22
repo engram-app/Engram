@@ -103,6 +103,168 @@ defmodule Engram.Vector.Qdrant do
 
   defp n_index_key(col), do: {:n_index, base_url(), col}
 
+  @keyword_probe_ms 60_000
+
+  @doc """
+  Whether the collection has its sparse `keyword` vector. False only once
+  `drop_keyword_vector/2` removed it. Searches ask, so it never waits for
+  Qdrant: it answers what this node last read (true before the first read)
+  and, at most once a minute, has a background task read it again. Boot reads
+  it too (`ensure_collection/2`).
+  """
+  @spec keyword_vector?(String.t() | nil) :: boolean()
+  def keyword_vector?(col \\ nil) do
+    col = col || collection()
+
+    if ServiceConfig.get(:qdrant_keyword_probe, true) do
+      {known, read_at} = last_keyword_vector(col)
+
+      _ =
+        if read_at == nil or now_ms() - read_at >= @keyword_probe_ms do
+          # Marked read before the task starts, so the next caller starts none.
+          _ = put_keyword_vector(col, known)
+          start_keyword_probe(col)
+        end
+
+      known
+    else
+      true
+    end
+  end
+
+  # `BoundedTask`, not a bare `start_child`, which raises in the caller once
+  # the task supervisor is gone: at shutdown Oban's jobs outlive it, and a
+  # job would fail after paying for its embed. Not started = asked again in a
+  # minute, on the last answer until then. One runs at a time in practice; a
+  # task killed mid-run keeps its slot, hence a few.
+  defp start_keyword_probe(col) do
+    case Engram.BoundedTask.start(:qdrant_keyword_probe, 5, fn -> probe_keyword_vector(col) end) do
+      :ok ->
+        :ok
+
+      :busy ->
+        Logger.info(
+          "qdrant keyword vector check not started",
+          Metadata.with_category(:info, :search, reason: :busy)
+        )
+    end
+  end
+
+  @doc """
+  Read now whether the collection has its `keyword` vector and remember it
+  for `keyword_vector?/1`. A failed read keeps the last answer: after the
+  drop, guessing "there" would send searches and writes to a vector Qdrant
+  answers 400 for.
+  """
+  @spec probe_keyword_vector(String.t()) :: boolean()
+  def probe_keyword_vector(col) do
+    case collection_info(col, :search) do
+      {:ok, %{"config" => %{"params" => params}}} ->
+        put_keyword_vector(col, has_keyword_vector?(params))
+
+      _ ->
+        elem(last_keyword_vector(col), 0)
+    end
+  end
+
+  defp last_keyword_vector(col) do
+    case Engram.Cache.get(:qdrant_keyword_vector, {base_url(), col}) do
+      {:ok, last} -> last
+      :miss -> {true, nil}
+    end
+  end
+
+  defp put_keyword_vector(col, known) do
+    :ok = Engram.Cache.put(:qdrant_keyword_vector, {base_url(), col}, {known, now_ms()})
+    known
+  end
+
+  defp now_ms, do: System.monotonic_time(:millisecond)
+
+  defp has_keyword_vector?(params), do: is_map_key(params["sparse_vectors"] || %{}, "keyword")
+
+  # Below 1.19.0 a restart after the drop could lose points still in the
+  # write-ahead log (qdrant#9105).
+  @min_drop_version "1.19.0"
+
+  @doc """
+  Delete the `keyword` vector from the collection and every point
+  (`DELETE /collections/{col}/vectors/keyword`). IRREVERSIBLE: call it through
+  `Engram.KeywordStore.drop_sparse_vectors/2`, which checks that nothing uses
+  it. `:ok` when it is already gone.
+
+  Refused on a server older than #{@min_drop_version} or of unknown version,
+  while the collection is not green with its optimizer ok (a segment being
+  optimized keeps its files until that ends), and with `prevent_unoptimized`
+  on: until 1.20.4 that combination can block the server's consensus thread
+  for good (qdrant#12140).
+  """
+  @spec drop_keyword_vector(String.t()) :: :ok | {:error, term()}
+  def drop_keyword_vector(col), do: drop_keyword_vector(col, server_version())
+
+  @doc false
+  @spec drop_keyword_vector(String.t(), Version.t() | nil) :: :ok | {:error, term()}
+  def drop_keyword_vector(col, version) do
+    with :ok <- droppable_version(version),
+         {:ok, %{"config" => config} = info} <- readable_info(col) do
+      cond do
+        not has_keyword_vector?(config["params"]) ->
+          :ok
+
+        get_in(config, ["optimizer_config", "prevent_unoptimized"]) ->
+          {:error, :prevent_unoptimized}
+
+        not match?(%{"status" => "green", "optimizer_status" => "ok"}, info) ->
+          {:error, {:not_settled, info["status"], info["optimizer_status"]}}
+
+        true ->
+          delete_keyword_vector(col)
+      end
+    end
+  end
+
+  defp droppable_version(nil), do: {:error, {:qdrant_version, nil}}
+
+  defp droppable_version(version) do
+    if Version.compare(version, @min_drop_version) == :lt,
+      do: {:error, {:qdrant_version, to_string(version)}},
+      else: :ok
+  end
+
+  defp readable_info(col) do
+    case collection_info(col) do
+      {:ok, %{"config" => %{"params" => _}} = info} -> {:ok, info}
+      _ -> {:error, :collection_unreadable}
+    end
+  end
+
+  # Waits until every segment removed its files, so it gets its own timeouts:
+  # without `timeout` a clustered Qdrant stops waiting after 10 s and answers
+  # an error while it goes on. Sent once: the operator reads the collection
+  # before asking again.
+  defp delete_keyword_vector(col) do
+    opts =
+      Keyword.merge(req_opts(),
+        params: [wait: true, timeout: 110],
+        receive_timeout: 120_000,
+        retry: false
+      )
+
+    instrument(:delete_vector_name, fn ->
+      case Req.delete("#{base_url()}/collections/#{col}/vectors/keyword", opts) do
+        {:ok, %{status: 200}} ->
+          _ = put_keyword_vector(col, false)
+          :ok
+
+        {:ok, %{status: status, body: body}} ->
+          {:error, {status, body}}
+
+        {:error, reason} ->
+          {:error, reason}
+      end
+    end)
+  end
+
   @doc "Largest point batch one upsert or vector update sends."
   def max_write_batch, do: @max_write_batch
 
@@ -510,14 +672,17 @@ defmodule Engram.Vector.Qdrant do
   # On an existing collection, confirm it has the named `dense` vector + the
   # `keyword` sparse vector this build requires. A legacy single-unnamed-vector
   # collection would otherwise 400 every upsert/search silently. Prod recreates
-  # the collection through a rebuild; this guard catches a stale deploy.
+  # the collection through a rebuild; this guard catches a stale deploy. The
+  # keyword vector may be gone (`drop_keyword_vector/1`) while the kwsearch
+  # feed holds the keyword data; without the feed nothing else does.
   defp verify_collection_shape(col) do
     case collection_info(col) do
       {:ok, %{"config" => %{"params" => params}} = info} ->
         vectors = params["vectors"] || %{}
-        sparse = params["sparse_vectors"] || %{}
+        _ = put_keyword_vector(col, has_keyword_vector?(params))
 
-        if is_map(vectors) and Map.has_key?(vectors, "dense") and Map.has_key?(sparse, "keyword") do
+        if is_map(vectors) and Map.has_key?(vectors, "dense") and
+             (has_keyword_vector?(params) or Engram.KeywordStore.feed?()) do
           {:ok, indexed_fields(info)}
         else
           {:error, {:incompatible_collection_schema, col}}

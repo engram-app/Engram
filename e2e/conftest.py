@@ -27,7 +27,7 @@ from pathlib import Path
 import pytest
 
 from helpers.api import ApiClient
-from helpers.clerk import ClerkQuotaError, e2e_email
+from helpers.clerk import ClerkQuotaError, e2e_email, job_scope
 from helpers.auth_provider import get_auth_provider, ClerkAuthProvider
 from helpers.cdp import SIMULATED_SWITCH_VAULT_ID
 from helpers.billing import grant_test_plan
@@ -294,7 +294,7 @@ _RUN_ID = os.environ.get("GITHUB_RUN_ID", "local")
 # deleted sibling jobs' live Clerk users mid-suite (issue #869 — e2e-api's
 # sweep killed e2e-clerk's users; only test_49 noticed because it is the one
 # mid-suite Clerk session minter). "localjob" outside CI.
-_JOB_ID = os.environ.get("GITHUB_JOB", "localjob")
+_JOB_ID = job_scope(os.environ.get("GITHUB_JOB", "localjob"), os.environ.get("E2E_SHARD", ""))
 
 # Age floor for worker-0's in-suite Clerk sweep. A concurrently-starting
 # sibling xdist worker's just-provisioned user is age ~0s and must survive;

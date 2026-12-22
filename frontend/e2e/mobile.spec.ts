@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { createVault, registerAndLogin, signIn } from "./support/api";
+import { createVault, expectVaultHome, registerAndLogin, signIn } from "./support/api";
 
 test.describe("Mobile layout", () => {
 	test.use({ viewport: { width: 390, height: 844 } });
@@ -15,7 +15,7 @@ test.describe("Mobile layout", () => {
 		const token = await registerAndLogin(base, email);
 		await createVault(base, token, "E2E Vault");
 		await signIn(page, email);
-		await expect(page).toHaveURL("/");
+		await expectVaultHome(page);
 
 		// Desktop resize handles are not rendered on mobile.
 		await expect(page.locator("[data-panel-resize-handle-id]")).toHaveCount(0);

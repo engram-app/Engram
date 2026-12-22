@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Splits the ExUnit files into partitions of about equal run time.
+
+`mix test --partitions` deals files out by name: the slowest of 15 partitions
+took 194 s and the fastest 55 s (2026-12-22). This places the longest file
+first, each on the emptiest partition, by the times in ci/exunit-timings.tsv.
+
+The files come from the tree, never from the timings: a file with no recorded
+time gets the median and still runs; a recorded file that is gone is ignored.
+Every shard computes the whole plan from the same checkout, so each file is in
+exactly one partition.
+
+Usage: exunit-plan <partition 1..TOTAL> <TOTAL>    the partition's files
+       exunit-plan --summary <TOTAL>               expected seconds of each
+       exunit-plan --refresh <log>...              rewrite the timings from the
+                                                   FILETIME lines of exunit job
+                                                   logs (all shards of one CPU)
+"""
+import pathlib
+import re
+import statistics
+import sys
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+TIMINGS = ROOT / "ci" / "exunit-timings.tsv"
+# Async tests share the machine with the other partitions: about two at a time.
+ASYNC_SHARE = 0.5
+# Loading a file and its setup_all are not in the recorded time. Without a cost
+# of their own, all the 0 ms files land in one partition (356 against 40).
+FILE_MS = 100
+
+
+def files():
+    return sorted(str(p.relative_to(ROOT)) for p in (ROOT / "test").rglob("*_test.exs"))
+
+
+def timings():
+    rows = (line.split("\t") for line in TIMINGS.read_text().splitlines() if line)
+    return {path: int(ms) for ms, path in rows}
+
+
+def plan(total):
+    known = timings()
+    default = statistics.median(known.values()) if known else 1
+    weight = {f: known.get(f, default) + FILE_MS for f in files()}
+    load, parts = [0] * total, [[] for _ in range(total)]
+    for f in sorted(weight, key=lambda f: (-weight[f], f)):
+        i = min(range(total), key=lambda i: (load[i], i))
+        load[i] += weight[f]
+        parts[i].append(f)
+    return parts, load
+
+
+def refresh(logs):
+    times = {}
+    for log in logs:
+        text = pathlib.Path(log).read_text(errors="replace")
+        for ms, mode, path in re.findall(r"FILETIME (\d+) (sync|async) (\S+)", text):
+            times[path] = times.get(path, 0) + int(ms) * (ASYNC_SHARE if mode == "async" else 1)
+    missing = [f for f in files() if f not in times]
+    if len(missing) > len(files()) // 10:
+        sys.exit(f"exunit-plan: {len(missing)} files have no time in these logs; pass every shard of one CPU")
+    TIMINGS.write_text("".join(f"{round(ms)}\t{path}\n" for path, ms in sorted(times.items())))
+    print(f"{len(times)} files; {len(missing)} without a time")
+
+
+def main(argv):
+    if len(argv) > 1 and argv[0] == "--refresh":
+        return refresh(argv[1:])
+    if len(argv) != 2 or not all(a.isdigit() for a in argv if a != "--summary"):
+        sys.exit(__doc__)
+    total = int(argv[1])
+    parts, load = plan(total)
+    if argv[0] == "--summary":
+        print("\n".join(f"{i + 1}\t{ms / 1000:.0f} s\t{len(parts[i])} files" for i, ms in enumerate(load)))
+    elif 1 <= int(argv[0]) <= total and parts[int(argv[0]) - 1]:
+        print("\n".join(parts[int(argv[0]) - 1]))
+    else:
+        # `mix test` with no files runs the whole suite.
+        sys.exit(f"exunit-plan: partition {argv[0]} of {total} is out of range or empty")
+
+
+main(sys.argv[1:])

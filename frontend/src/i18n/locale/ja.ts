@@ -1665,8 +1665,8 @@ export default {
 	"Keep both to move them with a number added to the name.":
 		"両方を残し、ファイル名に数字を追加して移動します。",
 	"Keep both": "両方を保持します",
-	"{folder} already has files with these {count} names": {
-		other: "{folder} には、これらの {count} という名前のファイルが既に存在します",
+	"{count} files have names already used in {folder}": {
+		other: "{count} 個のファイル名が、{folder} で既に使われています",
 	},
 	"These {count} files would share a name with others in {folder}": {
 		other: "これらの {count} ファイルは、{folder} 内の他のファイルと同じ名前になります",

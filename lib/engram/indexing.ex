@@ -1214,7 +1214,9 @@ defmodule Engram.Indexing do
       next_deferred_tokens: Map.get(prepared, :next_deferred_tokens),
       # Points kept in place: they keep the vectors they were built with,
       # so the caller's version stamp must not vouch for them (#2199).
-      reused: length(Map.get(prepared, :reused_point_ids, []))
+      reused: length(Map.get(prepared, :reused_point_ids, [])),
+      # False when a new point's sparse keyword vector was skipped.
+      sparse?: Map.get(prepared, :keyword_sparse?, true)
     }
   end
 
@@ -4324,10 +4326,18 @@ defmodule Engram.Indexing do
         do: for({:reuse, c, id, _tokens} <- plan.entries, do: keyword_entry(%{id: id}, c, nil)),
         else: []
 
+    sparse? = built == [] or KeywordStore.sparse_written?()
+
     with {:ok, built, pending} <-
            keyword_index(note, built, key, refeed),
          {:ok, prepared} <- prepared_map(note, plan, built, dek, note_payload, rebuild?, flat),
-         do: {:ok, Map.put(prepared, :keyword_pending, pending)}
+         do:
+           {:ok,
+            Map.merge(prepared, %{
+              keyword_pending: pending,
+              # Asked before and after: a flag flipped in between counts as skipped.
+              keyword_sparse?: built == [] or (sparse? and KeywordStore.sparse_written?())
+            })}
   end
 
   # The note's keyword docs go through the keyword store with their note's

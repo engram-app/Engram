@@ -8,6 +8,7 @@ import {
 	openContextMenu,
 	pickAction,
 	pickMoveTarget,
+	renameFolder,
 	row,
 } from "./support/tree";
 import { openNote, test } from "./support/two-tabs";
@@ -271,6 +272,7 @@ test.describe("web tree ops sync (web to web)", () => {
 		vault,
 		pageA,
 		pageB,
+		folderRenames: _ready,
 	}) => {
 		await createFolder(baseURL!, token, vault.id, "OldName");
 		const { id: childId } = await upsertNote(
@@ -287,13 +289,8 @@ test.describe("web tree ops sync (web to web)", () => {
 		await expect(row(pageA, "OldName")).toBeVisible({ timeout: 10_000 });
 		await expect(row(pageB, "OldName")).toBeVisible({ timeout: 10_000 });
 
-		await openContextMenu(pageA, "OldName");
-		await pickAction(pageA, "Rename");
-		await commitRename(pageA, "NewName");
-
-		// Origin: folder node renamed.
-		await expect(row(pageA, "NewName")).toBeVisible({ timeout: 10_000 });
-		await expect(row(pageA, "OldName")).toHaveCount(0);
+		// Origin: the server accepted it and the folder node is renamed.
+		await renameFolder(pageA, "OldName", "NewName");
 
 		// Convergence: tab B shows the renamed folder, old gone, and the child
 		// is reachable under the new folder.
@@ -529,6 +526,7 @@ test.describe("web tree ops sync (web to web)", () => {
 		vault,
 		pageA,
 		pageB,
+		folderRenames: _ready,
 	}) => {
 		test.setTimeout(60_000);
 		await createFolder(baseURL!, token, vault.id, "OfflineOldName");
@@ -549,11 +547,8 @@ test.describe("web tree ops sync (web to web)", () => {
 
 		await gate.cut();
 
-		await openContextMenu(pageA, "OfflineOldName");
-		await pickAction(pageA, "Rename");
-		await commitRename(pageA, "OfflineNewName");
-		await expect(row(pageA, "OfflineNewName")).toBeVisible({ timeout: 10_000 });
-		await expect(row(pageA, "OfflineOldName")).toHaveCount(0);
+		// Origin: the server accepted it and the folder node is renamed.
+		await renameFolder(pageA, "OfflineOldName", "OfflineNewName");
 
 		gate.restore();
 		await pageB.bringToFront();

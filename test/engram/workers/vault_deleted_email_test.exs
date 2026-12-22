@@ -25,6 +25,29 @@ defmodule Engram.Workers.VaultDeletedEmailTest do
     %{user: user}
   end
 
+  test "a failed send is retried under the same idempotency key", %{user: user} do
+    v = insert(:vault, user: user, deleted_at: DateTime.utc_now())
+    test_pid = self()
+
+    for result <- [{:error, {:rate_limited, 7}}, {:error, :timeout}, :ok] do
+      expect(Engram.Email.ProviderMock, :send, fn _, _, _, opts ->
+        send(test_pid, {:key, opts[:idempotency_key]})
+        result
+      end)
+    end
+
+    job = %Oban.Job{args: %{"user_id" => user.id, "vault_id" => v.id}}
+    assert {:snooze, seconds} = VaultDeletedEmail.perform(job)
+    assert seconds >= 7
+    assert {:error, :timeout} = VaultDeletedEmail.perform(job)
+    assert :ok = VaultDeletedEmail.perform(job)
+
+    assert_received {:key, key}
+    assert key =~ v.id
+    assert_received {:key, ^key}
+    assert_received {:key, ^key}
+  end
+
   test "perform sends the notice for a soft-deleted vault", %{user: user} do
     {:ok, v, _} = Vaults.register_vault(user, "Gone", Ecto.UUID.generate())
     {:ok, _} = Vaults.delete_vault(user, v.id)

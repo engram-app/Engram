@@ -65,6 +65,23 @@ export async function commitRename(page: Page, next: string): Promise<void> {
 	await input.press("Enter");
 }
 
+// Folder rename through the tree, waiting for the server's answer. The new name
+// shows optimistically before the request lands, so the row alone does not
+// prove the rename happened: a refused one is rolled back a moment later.
+export async function renameFolder(page: Page, from: string, to: string): Promise<void> {
+	await openContextMenu(page, from);
+	await pickAction(page, "Rename");
+	const answered = page.waitForResponse(
+		(res) =>
+			res.request().method() === "POST" && new URL(res.url()).pathname === "/api/folders/rename",
+	);
+	await commitRename(page, to);
+	const res = await answered;
+	expect(res.status(), `rename ${from} -> ${to} was refused`).toBe(200);
+	await expect(row(page, to)).toBeVisible();
+	await expect(row(page, from)).toHaveCount(0);
+}
+
 // Move dialog: a combobox listbox. Root option renders as "/ (root)";
 // a folder option renders as its full name. Click the option directly.
 export async function pickMoveTarget(page: Page, folderLabel: string): Promise<void> {
