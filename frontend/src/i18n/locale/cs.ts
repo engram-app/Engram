@@ -1397,6 +1397,8 @@ export default {
 	"Over the limit for this account.": "Překročeno limit pro tento účet.",
 	"This link expired. Ask the assistant for a new one.":
 		"Tento odkaz vypršel. Požádejte asistenta o nový.",
+	"Markdown and canvas files are notes, not attachments.":
+		"Soubory Markdown a canvas jsou poznámky a ne přílohy.",
 	"Upload failed.": "Nahrávání selhalo.",
 	"{name}: this file type is not allowed.": "{name}: tento typ souboru není povolen.",
 	"{name}: over this link's limit.": "{name}: překročeno omezení tohoto odkazu.",
@@ -1487,8 +1489,6 @@ export default {
 	"Executable files don't sync.": "Spustitelné soubory se nesynchronizují.",
 	"Upload failed. Try again.": "Nahrání selhalo. Zkuste to znovu.",
 	"{name}: {reason}": "{name}: {reason}",
-	"Markdown and canvas files are notes, not attachments.":
-		"Soubory Markdown a canvas jsou poznámky a ne přílohy.",
 	"Files too large": "Soubory jsou příliš velké",
 	"Not enough storage": "Nedostatek místa",
 	"There isn't enough room left on your {plan} plan for this file.":

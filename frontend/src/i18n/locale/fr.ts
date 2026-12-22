@@ -1363,6 +1363,8 @@ export default {
 	"Over the limit for this account.": "Dépassement de la limite pour ce compte.",
 	"This link expired. Ask the assistant for a new one.":
 		"Ce lien a expiré. Demande un nouveau lien à l'assistant.",
+	"Markdown and canvas files are notes, not attachments.":
+		"Les fichiers Markdown et les fichiers canvas sont des notes, pas des pièces jointes.",
 	"Upload failed.": "Téléchargement échoué.",
 	"{name}: this file type is not allowed.": "{name}: ce type de fichier n'est pas autorisé.",
 	"{name}: over this link's limit.": "{name}: dépassement de la limite de ce lien.",
@@ -1451,8 +1453,6 @@ export default {
 	"Executable files don't sync.": "Les fichiers exécutables ne sont pas synchronisés.",
 	"Upload failed. Try again.": "Échec du chargement. Réessaie.",
 	"{name}: {reason}": "{name}: {reason}",
-	"Markdown and canvas files are notes, not attachments.":
-		"Les fichiers Markdown et les fichiers canvas sont des notes, pas des pièces jointes.",
 	"Files too large": "Fichiers trop volumineux",
 	"Not enough storage": "Espace de stockage insuffisant",
 	"There isn't enough room left on your {plan} plan for this file.":

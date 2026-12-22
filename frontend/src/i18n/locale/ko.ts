@@ -1289,6 +1289,8 @@ export default {
 	"Over the limit for this account.": "이 계정의 제한을 초과했습니다.",
 	"This link expired. Ask the assistant for a new one.":
 		"이 링크가 만료되었습니다. 어시스턴트에게 새 링크를 요청하세요.",
+	"Markdown and canvas files are notes, not attachments.":
+		"마크다운 및 캔버스 파일은 첨부 파일이 아닌 노트입니다.",
 	"Upload failed.": "업로드에 실패했습니다.",
 	"{name}: this file type is not allowed.": "{name}: 이 파일 형식은 허용되지 않습니다.",
 	"{name}: over this link's limit.": "{name}: 이 링크의 제한을 초과했습니다.",
@@ -1366,8 +1368,6 @@ export default {
 	"Executable files don't sync.": "실행 파일은 동기화되지 않습니다.",
 	"Upload failed. Try again.": "업로드 실패. 다시 시도하세요.",
 	"{name}: {reason}": "{name}: {reason}",
-	"Markdown and canvas files are notes, not attachments.":
-		"마크다운 및 캔버스 파일은 첨부 파일이 아닌 노트입니다.",
 	"Files too large": "파일 크기가 너무 큽니다",
 	"Not enough storage": "저장 공간이 부족합니다",
 	"There isn't enough room left on your {plan} plan for this file.":

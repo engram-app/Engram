@@ -1314,6 +1314,8 @@ export default {
 	"Over the limit for this account.": "Melebihi had untuk akaun ini.",
 	"This link expired. Ask the assistant for a new one.":
 		"Pautan ini telah tamat tempoh. Minta pembantu untuk pautan baru.",
+	"Markdown and canvas files are notes, not attachments.":
+		"Fail Markdown dan kanvas ialah nota, bukan lampiran.",
 	"Upload failed.": "Muat naik gagal.",
 	"{name}: this file type is not allowed.": "{name}: jenis fail ini tidak dibenarkan.",
 	"{name}: over this link's limit.": "{name}: melebihi had pautan ini.",
@@ -1391,8 +1393,6 @@ export default {
 	"Executable files don't sync.": "Fail boleh laksana tidak akan disegerakkan.",
 	"Upload failed. Try again.": "Muat naik gagal. Cuba lagi.",
 	"{name}: {reason}": "{name}: {reason}",
-	"Markdown and canvas files are notes, not attachments.":
-		"Fail Markdown dan kanvas ialah nota, bukan lampiran.",
 	"Files too large": "Fail terlalu besar",
 	"Not enough storage": "Kekurangan ruang penyimpanan",
 	"There isn't enough room left on your {plan} plan for this file.":
