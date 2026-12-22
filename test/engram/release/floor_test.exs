@@ -154,4 +154,30 @@ defmodule Engram.Release.FloorTest do
     assert [line] = Enum.filter(pinned, &String.contains?(&1, "Engram#2824"))
     assert String.starts_with?(line, "64a477f2c9fa6088b709fe9e34dad448ff3a3fda ")
   end
+
+  # SQL phase 2, T3 (Engram#3049): the floor is the T2 release that ran in
+  # prod. 0.119.0 was tagged but its e2e gate refused the deploy, so it is
+  # 0.119.1. The tag must contain what T3 needs on every rollback target
+  # (`priv/release_floor_contains`): the display_ct read stop (3000), the
+  # explicit state writes and note_attrs rebuild (3067), the folder envelope
+  # reader moves (3073) and the CRDT-state body read (3098).
+  #
+  # Not covered: stopping the bookkeeping writes on `notes`. 0.119.x still
+  # READS them from `notes` (`Engram.Notes.IndexState`), so that stop needs a
+  # floor at the later release that switches those reads.
+  test "the floor covers the T2 release" do
+    assert Floor.at_least?("release-v0.119.1")
+
+    pinned = File.read!("priv/release_floor_contains") |> String.split("\n")
+
+    for {pr, sha} <- [
+          {"Engram#3000", "cd5e15f2a7b158ad6144ffb616d1b6ae0cd477e6"},
+          {"Engram#3067", "331d50269fc8192d6fbd3371dd2cd3315558027c"},
+          {"Engram#3073", "07b92a54edc414abd0425c28f36712f992446b8f"},
+          {"Engram#3098", "cba1e8c2a67f8cdb4468af6f7655a337cccbbce2"}
+        ] do
+      assert [line] = Enum.filter(pinned, &String.contains?(&1, pr)), pr
+      assert String.starts_with?(line, sha <> " "), pr
+    end
+  end
 end
