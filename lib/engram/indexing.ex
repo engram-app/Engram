@@ -1409,6 +1409,9 @@ defmodule Engram.Indexing do
   # pass cannot overlap this one (its `CrashGuard` stamp stands until this
   # returns), but `RefreshKeywordVectors` takes no stamp. So, as in
   # `delete_note_index/2`: a note found live after the delete is re-embedded.
+  # Not closed: beside an unstamped pass's cleanup, a restored note's EmbedNote
+  # can write before this delete and commit after this flag, which stamps
+  # `embed_hash` over missing points. OrphanSweep's missing-point pass finds it.
   defp drop_written_if_deleted({:error, :note_deleted} = err, _note, []), do: err
 
   defp drop_written_if_deleted({:error, :note_deleted} = err, note, points) do
@@ -1558,7 +1561,7 @@ defmodule Engram.Indexing do
     case {current, note.content_hash} do
       {nil, _} -> Repo.rollback(:note_deleted)
       {{_, trashed_at}, _} when trashed_at != nil -> Repo.rollback(:note_deleted)
-      {{now, _}, hash} when is_binary(hash) and now not in [nil, hash] -> Repo.rollback(:superseded)
+      {{db, _}, hash} when is_binary(hash) and db not in [nil, hash] -> Repo.rollback(:superseded)
       _ -> :ok
     end
   end

@@ -140,6 +140,21 @@ defmodule Engram.Indexing.TrashDuringIndexTest do
     assert points(ctx) == []
   end
 
+  # No embed call in that pass, so the note is trashed while its upsert waits.
+  test "a note too long to embed, trashed in its keyword-only pass, is discarded", ctx do
+    too_long = {:error, {:permanent, :input_too_long}}
+    stub(Engram.MockEmbedder, :embed_texts, fn _texts -> too_long end)
+    stub(Engram.MockEmbedder, :embed_texts, fn _texts, _opts -> too_long end)
+
+    {job, store_pid} = start_held(ctx, :upsert, fn -> embed_note(ctx) end)
+    trash!(ctx)
+    send(store_pid, :go)
+
+    assert {:discard, :note_deleted} = Task.await(job, 30_000)
+    assert rows(ctx) == []
+    assert points(ctx) == []
+  end
+
   # -- the note ---------------------------------------------------------------
 
   defp put_note!(user, vault, content) do
