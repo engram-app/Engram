@@ -181,20 +181,6 @@ defmodule Engram.PromEx.Indexing do
         ]
       ),
       Polling.build(
-        :engram_indexing_queue_age_polling_metrics,
-        Keyword.get(opts, :queue_age_poll_rate, :timer.seconds(30)),
-        {__MODULE__, :execute_queue_age, []},
-        [
-          last_value(prefix ++ [:queue_oldest_age_seconds],
-            event_name: @queue_age_event,
-            measurement: :oldest_age_s,
-            description:
-              "Seconds the oldest available :indexing job has been due; 0 when none. " <>
-                "Same DB value on every node: max."
-          )
-        ]
-      ),
-      Polling.build(
         :engram_embed_ceiling_polling_metrics,
         Keyword.get(opts, :embed_ceiling_poll_rate, :timer.seconds(60)),
         {__MODULE__, :execute_embed_ceiling, []},
@@ -217,7 +203,33 @@ defmodule Engram.PromEx.Indexing do
           )
         ]
       )
-    ]
+    ] ++ queue_age_polling(prefix, opts)
+  end
+
+  # Off in the test suite (`config/test.exs`): the poller has no sandbox
+  # owner, so it would query on whichever test's connection is shared, and be
+  # cut off mid-query when that test ends.
+  defp queue_age_polling(prefix, opts) do
+    if Application.get_env(:engram, :queue_age_poll, true) do
+      [
+        Polling.build(
+          :engram_indexing_queue_age_polling_metrics,
+          Keyword.get(opts, :queue_age_poll_rate, :timer.seconds(30)),
+          {__MODULE__, :execute_queue_age, []},
+          [
+            last_value(prefix ++ [:queue_oldest_age_seconds],
+              event_name: @queue_age_event,
+              measurement: :oldest_age_s,
+              description:
+                "Seconds the oldest available :indexing job has been due; 0 when none. " <>
+                  "Same DB value on every node: max."
+            )
+          ]
+        )
+      ]
+    else
+      []
+    end
   end
 
   # One probe per priority: the index is (state, queue, priority, scheduled_at),

@@ -315,6 +315,9 @@ config :engram, :qdrant_collection_metrics, false
 # `Engram.PromEx.Reliability`'s 30 s v3 verify lane poll: no sandbox owner
 # for its query. `VerifyLane` tests call `refresh/0` and `behind?/0` directly.
 config :engram, :verify_lane_poll, false
+# `Engram.PromEx.Indexing`'s 30 s :indexing queue age poll: the same.
+# `IndexingQueueAgeTest` calls `execute_queue_age/0` directly.
+config :engram, :queue_age_poll, false
 # EmbedNote's Qdrant pressure preflight: off for the same reason (it GETs
 # /sys_metrics and /metrics); its tests opt in per-process.
 config :engram, :qdrant_backpressure_preflight, false

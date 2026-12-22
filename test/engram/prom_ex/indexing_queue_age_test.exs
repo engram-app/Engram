@@ -11,6 +11,14 @@ defmodule Engram.PromEx.IndexingQueueAgeTest do
     %{ref: ref}
   end
 
+  test "not polled under the suite, which has no sandbox owner for the poller" do
+    measurements =
+      for %{measurements_mfa: {_, fun, _}} <- Indexing.polling_metrics(otp_app: :engram), do: fun
+
+    refute :execute_queue_age in measurements
+    assert :execute_embed_ceiling in measurements
+  end
+
   test "reports the oldest due :indexing job's wait, and 0 when none waits", %{ref: ref} do
     :ok = Indexing.execute_queue_age()
     assert_received {@event, ^ref, %{oldest_age_s: 0}, _}
