@@ -209,7 +209,7 @@ defmodule Engram.Crypto.UserDekRotationRlsTest do
                )
     end
 
-    # A crashed rotation's lock: only a person may clear it.
+    # A lock an older release's crashed run left: only a person may clear it.
     test "a refusal never clears a stale lock", %{user: user, note: note} do
       stale = DateTime.add(DateTime.utc_now(:microsecond), -3600, :second)
 
@@ -224,7 +224,7 @@ defmodule Engram.Crypto.UserDekRotationRlsTest do
           Engram.Notes.Revisions.keep_drifted(reload_note(note.id), "hash")
         end)
 
-      assert {:error, :drift_copies_held} = UserDekRotation.rotate_user(user.id)
+      assert {:error, :half_state_pending} = UserDekRotation.rotate_user(user.id)
       assert %User{dek_rotation_locked_at: ^stale} = reload_user(user.id)
     end
 

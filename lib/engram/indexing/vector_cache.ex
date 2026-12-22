@@ -89,7 +89,7 @@ defmodule Engram.Indexing.VectorCache do
   # Six parameters whatever the row count. Writes nothing while the user's
   # DEK rotation is running or once the DEK version moved past `$6` (nil:
   # no version check), so no row lands under a key being rotated away.
-  # `FOR SHARE` makes the check a lock: `RotationLock.acquire/1` updates the
+  # `FOR SHARE` makes the check a lock: `RotationLock.acquire/2` updates the
   # same users row, so it waits for an in-flight write to commit, and the
   # rotation's scan then sees (and re-keys) that row.
   @put_many_sql """

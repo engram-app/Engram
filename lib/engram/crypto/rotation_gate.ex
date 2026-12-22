@@ -34,7 +34,7 @@ defmodule Engram.Crypto.RotationGate do
 
   @doc """
   Reads the lock fresh. With `share_lock: true` (inside a transaction) the
-  user row is also held `FOR SHARE` until commit: `RotationLock.acquire/1`
+  user row is also held `FOR SHARE` until commit: `RotationLock.acquire/2`
   updates that row, so a rotation starting after this check waits for the
   caller's write to commit, and its sweep then sees the row. Without it, a
   write that passed the check can still commit after the sweep went by.

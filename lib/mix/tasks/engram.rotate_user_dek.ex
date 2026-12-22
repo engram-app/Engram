@@ -114,8 +114,8 @@ defmodule Mix.Tasks.Engram.RotateUserDek do
       {:error, :half_state_pending} ->
         IO.puts(
           :stderr,
-          "FATAL: prior rotation crashed mid-attachment with non-null dek_version_pending; " <>
-            "notes and folders are already under a lost key. Do not clear the lock or retry: restore " <>
+          "FATAL: a rotation by an older release was cut off and its new key was not saved; " <>
+            "rows it converted are under a lost key. Do not clear the lock or retry: restore " <>
             "the database snapshot (Half-state recovery in the encryption operations runbook)"
         )
 

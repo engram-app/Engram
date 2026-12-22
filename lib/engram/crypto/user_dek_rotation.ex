@@ -13,18 +13,18 @@ defmodule Engram.Crypto.UserDekRotation do
   `Engram.Crypto.RotationLock`; clients receive HTTP 503 with
   `Retry-After: 60` until the rotation completes.
 
-  ## Idempotence
+  ## Running it again
 
-  Unlike `MasterRotation` (which is idempotent within a master key generation),
-  this orchestrator generates a **fresh DEK on every call**. There is no
-  "already at target" short-circuit. Operators should not re-run unnecessarily.
-  The rotation lock prevents concurrent calls; a stale lock (> 10 min) is taken
-  over automatically.
+  After a run that finished, a call rotates again to a fresh key: there is no
+  "already at target" short-circuit, so do not re-run without need. After a
+  run that stopped, a call resumes it: the new key is saved, sealed, before
+  the first row is converted (`Engram.Crypto.RotationLock`), and every sweep
+  accepts rows already under it.
 
   ## Refused unless switched on
 
   `{:error, :rotation_disabled}`: refused before anything is read or written,
-  because `DEK_ROTATION_ENABLED` is not `true` (#3198).
+  because `DEK_ROTATION_ENABLED` is not `true` (#3198). Also refuses to resume.
 
   ## Refused while the user has drift copies
 
@@ -66,7 +66,6 @@ defmodule Engram.Crypto.UserDekRotation do
   alias Engram.Notes.Location
   alias Engram.Notes.Name
   alias Engram.Notes.NoteBody
-  alias Engram.Notes.Revisions
   alias Engram.Repo
   alias Engram.Search.NameTerms
   alias Engram.Vector.Qdrant
@@ -106,15 +105,10 @@ defmodule Engram.Crypto.UserDekRotation do
   end
 
   defp do_rotate(user_id) do
-    # Asked twice: first without the lock, so a refusal never releases a stale
-    # lock (a crashed rotation's) it would have taken over; then under it, for
-    # a copy a save made in between. A locked user makes no more: the lock
-    # waits for a save in flight (`DriftedBody.keep/1` holds the user row).
     with :ok <- refuse_unless_enabled(),
          {:ok, user} <- load_user(user_id),
-         :ok <- refuse_drift_copies(user_id),
-         {:ok, _locked_at} <- RotationLock.acquire(user_id),
-         :ok <- release_if_refused(refuse_drift_copies(user_id), user_id) do
+         {:ok, sealed} <- new_key_unless_saved(user),
+         {:ok, %{slice: slice, user: user}} <- RotationLock.acquire(user_id, sealed) do
       # T3.7 (#1092): with the lock held, no new crdt: socket can join
       # (RotationGate on join). Drain the ones already open so live WS clients
       # stop writing/encrypting mid-rotation — they reconnect and hit the join
@@ -124,9 +118,13 @@ defmodule Engram.Crypto.UserDekRotation do
       new_dek_version = (user.dek_version || 1) + 1
 
       # B5: full try/rescue/catch so that :exit (pool exhaustion, SIGTERM) and
-      # :throw bypass neither the structured log nor the lock-retention comment.
+      # :throw bypass neither the structured log nor the pause. The user stays
+      # locked: the rows are under two keys until a rerun finishes.
       try do
-        run_phases(user, new_dek_version)
+        with {:error, _} = err <- run_phases(user, slice, new_dek_version) do
+          :ok = RotationLock.pause(user_id, slice)
+          err
+        end
       rescue
         e ->
           Logger.error(
@@ -135,13 +133,12 @@ defmodule Engram.Crypto.UserDekRotation do
               user_id: user_id,
               new_dek_version: new_dek_version,
               kind: :error,
-              exception_struct: e.__struct__,
+              exception: e.__struct__,
               message: Metadata.safe_reason(e)
             )
           )
 
-          # Lock intentionally NOT released — operator must investigate
-          # before retry. Re-raise so caller sees the failure.
+          pause_after_crash(user_id, slice)
           reraise e, __STACKTRACE__
       catch
         kind, reason when kind in [:exit, :throw] ->
@@ -155,16 +152,45 @@ defmodule Engram.Crypto.UserDekRotation do
             )
           )
 
+          pause_after_crash(user_id, slice)
           :erlang.raise(kind, reason, __STACKTRACE__)
       end
-    else
-      {:error, _} = err -> err
     end
   end
 
-  # A run that stops halfway loses the new key, and the rows already under it
-  # with it (#3198). Until a rerun can finish such a run, rotation is off
-  # unless an operator sets `DEK_ROTATION_ENABLED=true`. Every entry point
+  # Opens the old key first: a user whose key cannot be opened must not end
+  # up locked. Sealed before the lock is taken, so no key service call runs in
+  # that transaction. A saved key is never replaced (`RotationLock.acquire/2`).
+  defp new_key_unless_saved(%User{encrypted_dek_pending: nil, id: user_id} = user) do
+    provider = Resolver.provider_for(user_id)
+
+    with {:ok, _old_dek} <- Crypto.get_dek(user),
+         {:ok, sealed, _dek} <- provider.rotate_dek(user.encrypted_dek, %{user_id: user_id}),
+         do: {:ok, sealed}
+  end
+
+  defp new_key_unless_saved(%User{}), do: {:ok, nil}
+
+  # The database may be what failed. The rerun then waits for the heartbeat
+  # to go stale; the crash itself must reach the caller, not this one.
+  defp pause_after_crash(user_id, slice) do
+    RotationLock.pause(user_id, slice)
+  rescue
+    e ->
+      Logger.warning(
+        "T3.7 rotation could not be marked as stopped",
+        Metadata.with_category(:warning, :crypto,
+          user_id: user_id,
+          message: Metadata.safe_reason(e)
+        )
+      )
+
+      :ok
+  end
+
+  # Rotation is off unless an operator sets `DEK_ROTATION_ENABLED=true`
+  # (#3198): a node on an older release cannot finish a run that stops, so
+  # none may start while one is serving. Every entry point
   # (worker, mix task, rpc) comes through here, before anything is read.
   defp refuse_unless_enabled do
     if Application.get_env(:engram, :dek_rotation_enabled) == true,
@@ -208,22 +234,6 @@ defmodule Engram.Crypto.UserDekRotation do
       :ok
   end
 
-  # The sweeps do not rewrap `note_revisions` (#1713). A drift copy can be the
-  # only copy of a text the user never deleted (`Engram.Notes.DriftedBody`),
-  # and the flip would make it unreadable for good.
-  defp refuse_drift_copies(user_id) do
-    if Repo.with_tenant!(user_id, fn -> Revisions.drift_copies?(user_id) end),
-      do: {:error, :drift_copies_held},
-      else: :ok
-  end
-
-  defp release_if_refused(:ok, _user_id), do: :ok
-
-  defp release_if_refused(refused, user_id) do
-    :ok = RotationLock.release(user_id)
-    refused
-  end
-
   defp load_user(user_id) do
     case Repo.one(from(u in User, where: u.id == ^user_id, select: u), skip_tenant_check: true) do
       nil -> {:error, :not_found}
@@ -231,13 +241,11 @@ defmodule Engram.Crypto.UserDekRotation do
     end
   end
 
-  defp run_phases(%User{} = user, new_dek_version) do
+  defp run_phases(%User{} = user, slice, new_dek_version) do
     user_id = user.id
 
     with {:ok, old_dek} <- Crypto.get_dek(user),
-         provider = Resolver.provider_for(user_id),
-         {:ok, new_wrapped, new_dek} <-
-           provider.rotate_dek(user.encrypted_dek, %{user_id: user_id}),
+         {:ok, new_dek} <- Crypto.open_pending_dek(user),
          new_filter_key = Crypto.dek_filter_key_from_bytes(new_dek),
          # Folders before notes: the order a pre-D trigger needed, kept.
          :ok <- sweep_folders(user, old_dek, new_dek, new_filter_key, new_dek_version),
@@ -257,7 +265,7 @@ defmodule Engram.Crypto.UserDekRotation do
          # new key (Postgres only), after the sweeps re-keyed the name hmacs.
          :ok <- NameTerms.resync(user.id, new_dek, new_filter_key, Engram.Notes.Note),
          :ok <- NameTerms.resync(user.id, new_dek, new_filter_key, Folder),
-         {:ok, guard} <- final_flip(user, new_dek_version, new_wrapped) do
+         {:ok, guard} <- final_flip(user, slice, new_dek_version) do
       # The index is derived data, so it never fails the rotation: see
       # `post_flip_index_repairs/3`. The DB-only remap goes first, while few
       # edits can have landed; an incomplete text sweep then overrides it.
@@ -2691,64 +2699,36 @@ defmodule Engram.Crypto.UserDekRotation do
   defp cancel_text_guard(%Oban.Job{id: id}) when is_integer(id), do: Oban.cancel_job(id)
   defp cancel_text_guard(_conflict), do: :ok
 
-  defp final_flip(%User{} = user, new_dek_version, new_wrapped) do
-    # B4: user-vanish treated as structured {:error, ...} — NOT a raise — so it
-    # propagates up through the with-chain in run_phases and rotate_user emits
-    # telemetry (status=failed) rather than a bare MatchError.
-    #
-    # I1: DekCache.invalidate is deferred OUTSIDE the Repo.transaction block.
-    # If the transaction rolls back (deadlock, advisory-lock contention, etc.),
-    # the cache must not be cleared while encrypted_dek is still the old value.
-    # Pattern mirrors Crypto.ensure_user_dek/1 (T3.1 race fix, PR #74).
-    txn_result =
-      Repo.transaction(fn ->
-        case from(u in User, where: u.id == ^user.id)
-             |> Repo.update_all(
-               [
-                 set: [
-                   encrypted_dek: new_wrapped,
-                   dek_version: new_dek_version,
-                   dek_rotation_locked_at: nil
-                 ]
-               ],
-               skip_tenant_check: true
-             ) do
-          {1, _} ->
-            {:ok, guard} = queue_resparse(user.id, new_dek_version)
-            guard
-
-          {0, _} ->
-            Logger.error(
-              "T3.7 final_flip: user row vanished mid-rotation",
-              Metadata.with_category(:error, :crypto,
-                user_id: user.id,
-                table: :users,
-                row_id: user.id,
-                phase: :final_flip
-              )
-            )
-
-            Repo.rollback({:user_vanished_mid_rotation, user.id})
-        end
+  defp final_flip(%User{id: user_id}, slice, new_dek_version) do
+    flipped =
+      RotationLock.finish(user_id, slice, new_dek_version, fn ->
+        {:ok, guard} = queue_resparse(user_id, new_dek_version)
+        guard
       end)
 
-    case txn_result do
+    case flipped do
       {:ok, guard} ->
         # Only invalidate caches after the txn commits successfully. The
-        # cached user (which carries `encrypted_dek`) goes FIRST: a DekCache
-        # miss between the two would otherwise unwrap the retired blob off it.
-        # (Crypto.get_dek/1 also re-reads the blob from the DB on a miss, which
-        # covers peers whose :user eviction has not landed yet.)
-        Engram.Accounts.evict_user(user.id)
-        DekCache.invalidate(user.id)
+        # cached user (which carries `encrypted_dek`) went FIRST, in `finish/4`:
+        # a DekCache miss between the two would otherwise unwrap the retired
+        # blob off it. (Crypto.get_dek/1 also re-reads the blob from the DB on
+        # a miss, which covers peers whose :user eviction has not landed yet.)
+        DekCache.invalidate(user_id)
         resparse_after_flip()
         {:ok, guard}
 
-      {:error, {:user_vanished_mid_rotation, _uid}} = err ->
-        err
+      {:error, reason} = err ->
+        Logger.error(
+          "T3.7 final_flip refused",
+          Metadata.with_category(:error, :crypto,
+            user_id: user_id,
+            table: :users,
+            phase: :final_flip,
+            reason_label: classify_reason(reason)
+          )
+        )
 
-      {:error, reason} ->
-        {:error, reason}
+        err
     end
   end
 

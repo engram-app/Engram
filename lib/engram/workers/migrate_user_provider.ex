@@ -35,7 +35,7 @@ defmodule Engram.Workers.MigrateUserProvider do
   # resume: `dek_version_pending` is written in its own transaction as a
   # crash marker before the flip, so a retry picks up where it stopped.
   # The ATTACHMENT phase is not — a crash mid-attachment leaves
-  # `:half_state_pending`, which `RotationLock.acquire/1` then refuses
+  # `:half_state_pending`, which `RotationLock.acquire/2` then refuses
   # until an operator clears it by hand. The lock itself never strands:
   # it is a `pg_advisory_xact_lock`, released with its transaction.
   #

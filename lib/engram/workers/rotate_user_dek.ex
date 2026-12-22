@@ -11,20 +11,20 @@ defmodule Engram.Workers.RotateUserDek do
 
   Production-friendly variant of `Mix.Tasks.Engram.RotateUserDek`. Mix
   is preferred for short-lived staging runs (operator gets exit code).
-  Oban is for production runs too long for an rpc call. No route survives
-  a node restart: a run cut off halfway loses the new key (#3198).
+  Oban is for production runs too long for an rpc call. A run that is cut off is
+  resumed by the next one, under the key it saved.
 
   Return-value semantics:
   - `:ok` — rotation succeeded
   - `{:discard, :user_deleted}` — user does not exist; no retry
-  - `{:discard, :half_state_pending}` — prior rotation crashed mid-attachment;
-    an operator restores the database snapshot (runbook, "Half-state
-    recovery"). Retrying would generate a fresh DEK and irreversibly corrupt
-    the half-rotated S3 blobs.
+  - `{:discard, :half_state_pending}` — a rotation by an older release was
+    cut off and did not save its new key; an operator restores the database
+    snapshot (runbook, "Half-state recovery"). A retry cannot open the rows
+    it converted.
   - `{:discard, :rotation_disabled}`: `DEK_ROTATION_ENABLED` is not `true`
     (#3198); nothing was read or written
   - `{:snooze, 60}` — another rotation is in progress, or attachment verifies
-    are pending (`RotationLock.acquire/1`); retry in 60 s
+    are pending (`RotationLock.acquire/2`); retry in 60 s
   - `:ok` after `Engram.Rebuild.hold/1`: the v5 rebuild is `on`; nothing
     written, a held copy runs once it is off
   - `{:error, reason}` — transient failure; Oban retries up to max_attempts
@@ -42,16 +42,8 @@ defmodule Engram.Workers.RotateUserDek do
   # not dead code. Generous because this queue is operator-triggered and
   # not user-facing, so a held slot costs little.
   #
-  # A kill here is not survivable (#3198): the new key lives only in this
-  # process until the final flip, so rows already converted are lost with it
-  # and a retry, which mints another key, raises on them. The lock stays set
-  # (`users.dek_rotation_locked_at`); a crash in the attachment phase also
-  # leaves `:half_state_pending`, which `RotationLock.acquire/1` refuses.
-  #
-  # Note the mismatch this exposes: `RotationLock` treats a lock older
-  # than 10 minutes as stale and steals it, so a rotation running longer
-  # than that is already unprotected regardless of this timeout. See
-  # #1496 for the timeout and #1507 for that gap.
+  # A kill here loses no data: the next run resumes under the saved key, once
+  # the heartbeat of this one is 10 minutes old (`RotationLock.acquire/2`).
   @impl Oban.Worker
   def timeout(_job), do: Engram.Jobs.longest_timeout()
 
@@ -89,7 +81,7 @@ defmodule Engram.Workers.RotateUserDek do
         {:discard, :drift_copies_held}
 
       # Another rotation holds the lock, or attachment verifies are pending
-      # (`RotationLock.acquire/1` waits for them; the drain bounds the wait).
+      # (`RotationLock.acquire/2` waits for them; the drain bounds the wait).
       {:error, reason} when reason in [:rotation_in_progress, :verify_pending] ->
         :telemetry.execute(
           [:engram, :crypto, :rotate, :dek, :snoozed],
@@ -100,9 +92,7 @@ defmodule Engram.Workers.RotateUserDek do
         {:snooze, 60}
 
       # No Qdrant clause: the point sweeps run after the flip and never fail
-      # the rotation. (A snooze here once claimed the retry "resumes
-      # idempotently"; it does not. Once `sweep_notes` ran, the notes are
-      # under this attempt's unsaved DEK and a retry mints another: #1507.)
+      # the rotation. The retry resumes under the key this run saved.
       {:error, reason} ->
         {:error, reason}
     end

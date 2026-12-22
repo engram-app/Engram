@@ -210,7 +210,7 @@ defmodule Engram.Notes.FrontmatterKeys do
   Returns the number deleted.
 
   Per user: the user row is read `FOR SHARE` and a user mid DEK rotation is
-  skipped (the rotation sweep rewrites these rows; `RotationLock.acquire/1`
+  skipped (the rotation sweep rewrites these rows; `RotationLock.acquire/2`
   then waits for this transaction). Candidates are locked `FOR UPDATE`,
   which waits for any index pass holding them `FOR KEY SHARE`
   (`Indexing.hold_key_ids!/2`), and the DELETE re-checks with a fresh
