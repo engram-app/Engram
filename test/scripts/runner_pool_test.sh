@@ -3,11 +3,13 @@
 #
 # Guards which runner pool verify.yml's jobs land on. Only 4 heavy slots are
 # always on (runner-1..3, minipc-1), so a short job pinned to `heavy` queues
-# behind unit-tests and e2e and delays everything after it. Pins:
-#   - prebuild-mix and lint follow fingerprint's mix-pool: `light` when the
-#     _build cache is warm (ci/bin/mix-pool), `heavy` when they may compile
+# behind the e2e suites and delays everything after it. Pins:
+#   - prebuild-mix follows fingerprint's mix-pool: `light` when the
+#     _build cache is warm (ci/bin/mix-pool), `heavy` when it may compile
 #     cold: NIF without a passing marker, changed mix.lock, full run.
-#   - the CPU hogs (unit-tests, e2e suites, native) stay on `heavy`.
+#   - native and the e2e suites stay on `heavy`.
+#   - the gates e2e would starve (lint, db-gates, frontend-lint; the ExUnit
+#     shards, see ci_shards_test.sh) run on GitHub-hosted VMs.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -80,14 +82,20 @@ if os.path.exists(script):
 else:
     expect(False, "ci/bin/mix-pool exists")
 
-for job in ("prebuild-mix", "lint"):
+for job in ("prebuild-mix",):
     for mix_pool in ("light", "heavy"):
         got = pool(job, mix_pool)
         expect(got == mix_pool, f"{job} runs on mix-pool={mix_pool} (got {got})")
 
-for job in ("unit-tests", "e2e-clerk", "e2e-crdt", "e2e-browser", "native"):
+for job in ("e2e-clerk-shard", "e2e-crdt-shard", "e2e-browser", "native"):
     for mix_pool in ("light", "heavy"):
         expect(pool(job, mix_pool) == "heavy", f"{job} stays on heavy (mix-pool={mix_pool})")
+
+for job in ("lint", "db-gates", "frontend-lint"):
+    expect(jobs[job]["runs-on"] == "ubuntu-24.04", f"{job} is GitHub-hosted, off the pool e2e fills")
+    expect("prebuild-mix" not in jobs[job]["needs"], f"{job} does not wait for the LAN prebuild")
+    expect(not any("record.sh" in str(s.get("run", "")) for s in jobs[job]["steps"]),
+           f"{job} records no marker itself: the registry is LAN-only")
 
 finish("runner-pool")
 PY

@@ -1,0 +1,81 @@
+name: Hosted mix
+description: >
+  Compiled `mix` on a GitHub-hosted runner (exunit, db-gates, lint): the pinned
+  builder image on PATH, then deps + _build restored from the GitHub cache and
+  brought up to date. The LAN twin is verify.yml's prebuild-mix, whose S3
+  caches and registry a hosted runner cannot reach. Needs a checkout with
+  fetch-depth 0 (ci/bin/source-mtimes reads last-commit times).
+
+inputs:
+  mix-env:
+    description: MIX_ENV to compile, dev or test
+    required: true
+
+outputs:
+  cache-key:
+    description: Key to save deps + _build + priv/native under (one job per env and CPU saves)
+    value: ${{ inputs.mix-env == 'dev' && steps.keys.outputs.build-dev || steps.keys.outputs.build-test }}
+  beam:
+    description: Cache namespace for this CPU and builder image
+    value: ${{ steps.mix.outputs.beam }}
+
+runs:
+  using: composite
+  steps:
+    - name: Set source mtimes before the _build restore
+      shell: bash
+      run: ci/bin/source-mtimes
+
+    # The SAME trixie/OpenSSL 3.5 builder image prebuild-mix pins (read from
+    # that job, one source), with Rust inside. A bare setup-beam toolchain
+    # links Ubuntu's OpenSSL 3.0 and fails the ML-KEM TLS tests, which is a
+    # toolchain gap, not the CPU: prod runs the trixie image.
+    - name: Containerized mix (same builder image as prebuild-mix)
+      id: mix
+      shell: bash
+      env:
+        HEX_MIRROR: https://repo.hex.pm
+      run: |
+        set -euo pipefail
+        IMG=$(sed -n 's/^ *MIX_BUILDER_IMAGE: "\(.*\)"$/\1/p' .github/workflows/verify.yml | head -1)
+        test -n "$IMG"
+        docker pull -q "$IMG" >/dev/null
+        bash ci/mix-builder/setup.sh "$IMG"
+        echo "beam=hosted-$(uname -m)-$( (echo "$IMG"; cat ci/mix-builder/Dockerfile) | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+    # Same key rules as prebuild-mix (own branch, then main, never another
+    # lockfile). A key per commit, so a run starts from the last build instead
+    # of one frozen at the last lockfile change.
+    - name: Compute cache keys
+      id: keys
+      shell: bash
+      env:
+        BEAM: ${{ steps.mix.outputs.beam }}
+        LOCK_HASH: ${{ hashFiles('mix.lock') }}
+        SHA: ${{ github.sha }}
+        EVENT_NAME: ${{ github.event_name }}
+        REF_NAME: ${{ github.ref_name }}
+        HEAD_REF: ${{ github.head_ref }}
+      run: ci/bin/build-cache-keys
+
+    - name: Restore deps + _build
+      uses: runs-on/cache/restore@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+      with:
+        path: |
+          deps
+          _build/${{ inputs.mix-env }}
+          priv/native
+        key: ${{ inputs.mix-env == 'dev' && steps.keys.outputs.build-dev || steps.keys.outputs.build-test }}
+        restore-keys: ${{ inputs.mix-env == 'dev' && steps.keys.outputs.build-dev-restore || steps.keys.outputs.build-test-restore }}
+
+    - name: Fetch and compile (incl. Rust NIF)
+      shell: bash
+      env:
+        MIX_ENV: ${{ inputs.mix-env }}
+        HEX_MIRROR: https://repo.hex.pm
+        CARGO_PROFILE_RELEASE_LTO: "false"
+        CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      run: |
+        set -euo pipefail
+        mix deps.get
+        mix compile --warnings-as-errors

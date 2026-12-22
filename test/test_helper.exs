@@ -31,7 +31,9 @@ ExUnit.configure(capture_log: true)
 
 # Peak memory per BEAM, printed as MEMWATCH lines (CI copies them into the job
 # summary). A partition runs under a container memory cap; see MemoryWatch.
-ExUnit.configure(formatters: [ExUnit.CLIFormatter, Engram.Test.MemoryWatch])
+ExUnit.configure(
+  formatters: [ExUnit.CLIFormatter, Engram.Test.MemoryWatch, Engram.Test.SlowModules]
+)
 
 # Preload every module, as prod's embedded-mode release does. Tests run in
 # interactive mode, so a module's first use goes through the single code

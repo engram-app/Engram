@@ -91,7 +91,7 @@ PYTHONPATH="$ROOT/test/scripts" python3 - "$WF" <<'PY' || fail "an arm64 check i
 import sys, yaml
 from verify_wf import gate_args
 jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
-missing = {"native-arm64", "image-arm64", "arm64-exunit"} - set(dict(gate_args(jobs)))
+missing = {"native-arm64", "image-arm64", "exunit"} - set(dict(gate_args(jobs)))
 print(f"not gated: {sorted(missing)}" if missing else "", end="")
 sys.exit(1 if missing else 0)
 PY

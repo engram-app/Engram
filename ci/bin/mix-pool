@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Picks the runner pool for prebuild-mix and lint: `light` only when they will
+# Picks the runner pool for prebuild-mix: `light` only when it will
 # restore a warm _build, else `heavy`.
 #
 #   - SKIP_NATIVE=true: native/ has a passing marker.
