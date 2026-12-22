@@ -466,6 +466,15 @@ export function enrollIfLive(noteId: string): void {
 	session.enrollment.enroll(noteId);
 }
 
+/** `crdt_room_closed`: the server no longer sends this client the note's
+ *  changes. The doc stays open and usable; see `CrdtEnrollment.roomClosed`. */
+export function handleRoomClosed(noteId: string): void {
+	if (!session?.manager.hasDoc(noteId)) {
+		return; // closed since: a reopen handshakes on its own
+	}
+	session.enrollment.roomClosed(noteId);
+}
+
 /** Recover from a failed/unacknowledged crdt_msg push by re-running the STEP1
  *  handshake after a delay. The Yjs sync protocol makes this loss-proof: the
  *  server answers STEP2 with exactly the diff it is missing, so a dropped

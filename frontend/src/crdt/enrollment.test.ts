@@ -24,6 +24,37 @@ describe("CrdtEnrollment", () => {
 		expect(resetSync).toHaveBeenCalledWith("note-1");
 	});
 
+	it("roomClosed re-arms without a handshake; the next announce sends one", () => {
+		const startSync = vi.fn().mockResolvedValue(undefined);
+		const e = new CrdtEnrollment({ startSync, resetSync: () => {} });
+		e.enroll("note-1");
+		e.roomClosed("note-1");
+		expect(startSync).toHaveBeenCalledTimes(1);
+		e.enroll("note-1");
+		e.enroll("note-1");
+		expect(startSync).toHaveBeenCalledTimes(2);
+	});
+
+	it("roomClosed handshakes at once when it raced an ignored announce", () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			const startSync = vi.fn().mockResolvedValue(undefined);
+			const e = new CrdtEnrollment({ startSync, resetSync: () => {} });
+			e.enroll("note-1");
+			e.enroll("note-1"); // announce overtook the close
+			e.roomClosed("note-1");
+			expect(startSync).toHaveBeenCalledTimes(2);
+
+			// An old ignored announce is not a race: the room stays closed.
+			e.enroll("note-1");
+			vi.setSystemTime(Date.now() + 60_000);
+			e.roomClosed("note-1");
+			expect(startSync).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("logs a failed startSync by note id, never the error message", async () => {
 		const startSync = vi.fn().mockRejectedValue(new Error("note body text"));
 		const e = new CrdtEnrollment({ startSync, resetSync: () => {} });
