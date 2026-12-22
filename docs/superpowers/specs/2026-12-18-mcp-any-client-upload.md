@@ -418,7 +418,8 @@ The allowlist (7.3) is seeded from it.
 
 - Tool `import_chat_files`, ChatGPT-only by metadata:
   `_meta: {"openai/fileParams": ["files"]}`, input `files` (array, 1 to
-  20, items `{download_url, file_id, name?, mime_type?}` per the probe),
+  20, items `{download_url, file_id, file_name?, mime_type?}`: ChatGPT
+  needs these exact names declared),
   `folder`, `vault_id`. Not read-only. Other hosts list it but cannot fill
   `files` from chat; the description says so and points to
   `create_upload_link`.
@@ -473,7 +474,7 @@ The allowlist (7.3) is seeded from it.
    The cap is `min(Billing.cap(user, :max_file_bytes), link bytes left)`
    and is enforced on bytes actually streamed, so a missing or lying
    length cannot pass it.
-5. Name and type: `name` arg, else `Content-Disposition` filename, else
+5. Name and type: `file_name` arg, else `Content-Disposition` filename, else
    `file_id`; basename only, sanitized like any attachment path. The first
    bytes are sniffed (8.3) before anything is stored.
 6. Up to `BodyLimits.max_bytes` (11,000,000): buffer, then

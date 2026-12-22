@@ -1266,16 +1266,36 @@ defmodule Engram.Accounts do
   `Repo.transaction_after_commit/1`, so both writes commit or neither does
   and the `mcp_oauth_grant_revoked` events wait for that commit. Rolls the
   transaction back on a changeset error.
+
+  `{:marked, user}` for the one caller that made the change. A caller holding
+  a stale row (a delete racing it already marked or removed the account) gets
+  `{:already_deleted, user}` and must not repeat the delete's side effects.
+
+  `due?` has the last word, asked under the row lock with the live user: false
+  rolls the transaction back with `:not_due`, the grant revoke included. Any
+  row it locks comes after `users` in the order above.
   """
-  @spec mark_deleted_in_transaction!(User.t()) :: User.t()
-  def mark_deleted_in_transaction!(%User{} = user) do
+  @spec mark_deleted_in_transaction!(User.t(), (User.t() -> boolean())) ::
+          {:marked | :already_deleted, User.t()}
+  def mark_deleted_in_transaction!(%User{} = user, due? \\ fn _user -> true end) do
     :ok = Engram.OAuth.revoke_account_grants(user.id)
 
-    case user
-         |> Ecto.Changeset.change(deleted_at: DateTime.utc_now())
-         |> Repo.update(skip_tenant_check: true) do
-      {:ok, u} -> u
-      {:error, cs} -> Repo.rollback(cs)
+    # Read under the lock the update takes, so a racing delete is seen.
+    live = from(u in User, where: u.id == ^user.id, lock: "FOR NO KEY UPDATE")
+
+    case Repo.one(live, skip_tenant_check: true) do
+      %User{deleted_at: nil} = current ->
+        unless due?.(current), do: Repo.rollback(:not_due)
+
+        case current
+             |> Ecto.Changeset.change(deleted_at: DateTime.utc_now())
+             |> Repo.update(skip_tenant_check: true) do
+          {:ok, marked} -> {:marked, marked}
+          {:error, cs} -> Repo.rollback(cs)
+        end
+
+      gone_or_deleted ->
+        {:already_deleted, gone_or_deleted || user}
     end
   end
 
@@ -1288,7 +1308,8 @@ defmodule Engram.Accounts do
         if would_orphan_admins?(user) do
           Repo.rollback(:last_admin)
         else
-          mark_deleted_in_transaction!(user)
+          {_, deleted} = mark_deleted_in_transaction!(user)
+          deleted
         end
       end)
 

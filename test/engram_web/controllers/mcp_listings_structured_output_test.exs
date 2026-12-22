@@ -177,9 +177,7 @@ defmodule EngramWeb.McpListingsStructuredOutputTest do
       assert msg =~ ~r/00:00 UTC \(in about \d+h\)/
       # What still works, so a model does not report the vault as locked.
       assert msg =~ "get_notes"
-
-      url = Engram.Billing.LimitCopy.upgrade_url(:mcp)
-      assert msg =~ url
+      refute msg =~ ~r/upgrad|https?:/i
     end
   end
 end

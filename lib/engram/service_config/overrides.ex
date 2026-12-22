@@ -76,6 +76,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # key, so prod moves by a reviewed flags PR. Reads kwsearch only while
     # the feed is on; kwsearch errors fall back to the sparse store.
     keyword_read: {:enum, ~w(sparse tantivy)},
+    # false stops the Qdrant keyword vector writes; ignored unless reads are
+    # `tantivy` (`Engram.KeywordStore.sparse_written?/0`).
+    keyword_sparse_write: :boolean,
     # kwsearch index generations: written (one feed row per listed gen) and
     # read (`Engram.KeywordStore.Tantivy.Gens`). A new format loads as a new
     # generation beside the served one; switching reads is `kwsearch_read_gen`.
@@ -135,6 +138,8 @@ defmodule Engram.ServiceConfig.Overrides do
     inactivity_delete_grace_days: {:integer, 0..365},
     # Most notices one sweep run mails (#3117, default 1,000); the rest wait a day.
     inactivity_email_cap_per_run: {:integer, 0..100_000},
+    # Most accounts each delete rung removes per run (default 1,000); 0 stops both.
+    inactivity_delete_cap_per_run: {:integer, 0..100_000},
     # The `NoteMeta` migration's kill switch (title/tags/links rule heal), default off.
     note_meta_backfill: :boolean,
     # F4 canvas heal (`Engram.Notes.CanvasHeal`): the bind-time heal and the
@@ -285,6 +290,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # a reviewed flags PR (with its revert PR) moves prod and staging reads to
     # kwsearch; self-host never runs kwsearch.
     keyword_read: :db_fallback,
+    # The Qdrant keyword write stop, default true (written): a reviewed flags
+    # PR on prod and staging, once reads are proven on kwsearch.
+    keyword_sparse_write: :db_fallback,
     # Direct attachments' kill switch, default off: a reviewed flags PR on
     # prod and staging, a DB row on self-host (MinIO presigns too).
     direct_attachments: :db_fallback,

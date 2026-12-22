@@ -33,6 +33,7 @@ defmodule Engram.Accounts.LifecycleTest do
   use Oban.Testing, repo: Engram.Repo
 
   import Mox
+  import Engram.Test.ObanEmail, only: [deliver_account_notices: 0]
 
   alias Engram.Accounts.Lifecycle
   alias Engram.Accounts.User
@@ -159,6 +160,7 @@ defmodule Engram.Accounts.LifecycleTest do
         ])
 
       assert :ok = Lifecycle.soft_delete(user, :user)
+      deliver_account_notices()
 
       reloaded = Repo.reload!(user)
       assert %DateTime{} = reloaded.deleted_at
@@ -199,6 +201,7 @@ defmodule Engram.Accounts.LifecycleTest do
       expect(Engram.Email.ProviderMock, :send, fn _to, _subject, _html, _opts -> :ok end)
 
       assert :ok = Lifecycle.soft_delete(user, :user)
+      deliver_account_notices()
 
       reloaded = Repo.get!(Engram.Notes.ChunkPoint, chunk.point_id, skip_tenant_check: true)
       assert is_nil(reloaded.context_hmac)
@@ -219,6 +222,7 @@ defmodule Engram.Accounts.LifecycleTest do
         ])
 
       assert :ok = Lifecycle.soft_delete(user, :clerk)
+      deliver_account_notices()
       assert_receive {[:engram, :account, :soft_deleted], ^ref, _, %{reason: :clerk}}
     end
 
