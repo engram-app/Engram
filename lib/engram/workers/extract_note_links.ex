@@ -143,7 +143,8 @@ defmodule Engram.Workers.ExtractNoteLinks do
     case current_text(user, note, tail) do
       {:ok, content} ->
         parsed = Parser.extract(content)
-        basenames = Links.replace_links_basenames(user, vault, note.id, parsed)
+        opts = written_at(note, tail)
+        basenames = Links.replace_links_basenames(user, vault, note.id, parsed, opts)
         :ok = repair_rename_danglers(user, vault, parsed, basenames)
         :ok
 
@@ -156,6 +157,11 @@ defmodule Engram.Workers.ExtractNoteLinks do
         {:error, reason}
     end
   end
+
+  # With no tail the row read with the text holds the note's last write, so a
+  # new link's age (`Engram.Links.LinkAge`) costs no second read.
+  defp written_at(note, []), do: [written_at: fn -> note.updated_at end]
+  defp written_at(_note, _tail), do: []
 
   @doc """
   Leading-edge debounced job (~2s, `:link_extract_delay_seconds` app env key),
@@ -265,9 +271,12 @@ defmodule Engram.Workers.ExtractNoteLinks do
           where: fragment("? ->> 'vault_id' = ?", j.args, ^to_string(vault_id)),
           distinct: fragment("? ->> 'old_basename_hmac'", j.args),
           order_by: [desc: j.inserted_at],
-          select: j.args
+          select: {j.args, j.inserted_at}
         )
       )
+      |> Enum.map(fn {args, inserted_at} ->
+        Map.put_new(args, "renamed_at", DateTime.to_iso8601(inserted_at))
+      end)
 
     (note_rows ++ folder_rename_job_args(hmacs_b64, user_id, vault_id, cutoff))
     |> Enum.uniq_by(& &1["old_basename_hmac"])
@@ -298,11 +307,21 @@ defmodule Engram.Workers.ExtractNoteLinks do
         ),
       distinct: fragment("? ->> 'old_basename_hmac'", t.value),
       order_by: [desc: j.inserted_at],
-      select: t.value
+      # The chain's rename time rides along (#3155), its insert time for a
+      # chain queued before there was one.
+      select:
+        {t.value, fragment("? ->> 'renamed_at'", j.args), fragment("? -> 'seq'", j.args),
+         j.inserted_at}
     )
     |> Repo.all()
     # Entries carry their own target_kind; "note" is the pre-kind default.
-    |> Enum.map(&Map.merge(Map.put(head(user_id, vault_id), "target_kind", "note"), &1))
+    |> Enum.map(fn {entry, renamed_at, seq, inserted_at} ->
+      head(user_id, vault_id)
+      |> Map.put("target_kind", "note")
+      |> Map.put("renamed_at", renamed_at || DateTime.to_iso8601(inserted_at))
+      |> Map.put("seq", seq)
+      |> Map.merge(entry)
+    end)
   end
 
   defp head(user_id, vault_id),
@@ -318,6 +337,7 @@ defmodule Engram.Workers.ExtractNoteLinks do
     args
     |> Map.put("cursor", @start_cursor)
     |> Map.put("sweep", true)
+    |> Map.put(RewriteNoteLinks.vault_key(), args["vault_id"])
     |> RewriteNoteLinks.new(
       unique: Engram.Jobs.unique({RewriteNoteLinks, :repair}, period: @repair_window_seconds)
     )

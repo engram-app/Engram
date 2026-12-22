@@ -206,6 +206,11 @@
 # TABLE ... ADD COLUMN through LockTimeoutRetry.
 20261222003000 ALTER TABLE public.rebuild_ledger
 
+# index_note_links_basename_source_expand (Engram#3060): the basename index
+# rebuilt with source_note_id, then the old one dropped.
+20261222114000 CREATE INDEX public.note_links_basename_source_idx
+20261222114000 DROP index public.note_links_basename_idx
+
 # index_contract_drops (SQL phase 2 T2a, Engram#3045): `up` is a no-op; the
 # DDL is Engram.Release.IndexContract's boot step, run on the migrator right
 # after the migrations: two DROP INDEX CONCURRENTLY.

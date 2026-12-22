@@ -51,6 +51,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - Unit-suite flake `could not checkout the connection owned by #PID` (sandbox shares the owner's connection — `pool_size` is NOT the lever) → `docs/context/channel-parallelism-db-pool.md`
 - FanoutPacer hot/cold rules, why a note won't warm to HOT, testing it without flaking → `docs/context/fanout-pacer-hot-cold-and-testing.md`
 - A web-app rename reverts to its old path, or you are adding a write path that moves a note's row → `docs/context/crdt-create-is-a-rename.md`
+- A rename rewrite changed a link it should not have, left one unchanged, or you are writing `note_links` rows or reading their `inserted_at` → `docs/context/link-rewrite-link-age.md`
 - Who owns note→path identity (`filemeta_v0` map is authoritative; claim before the row moves, outside any transaction) → `docs/context/crdt-identity-authority.md`
 - The per-vault index room (`filemeta_v0`): wire, projection onto `notes.path_*`, why it drains with no off switch → `docs/context/crdt-index-room.md`
 - Web tasks OOM-kill in a loop minutes after start, binary memory jumps to ~1 GB with flat heap (CRDT index room tail replay on bind; do not deploy during a bulk sync) → `docs/context/web-oom-index-room-tail-replay-2026-10-29.md`

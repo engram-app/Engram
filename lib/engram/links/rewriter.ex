@@ -50,7 +50,9 @@ defmodule Engram.Links.Rewriter do
   alias Engram.Attachments.Attachment
   alias Engram.Attachments.Location, as: AttLocation
   alias Engram.{Crypto, Repo}
+  alias Engram.Crypto.HMAC
   alias Engram.Links
+  alias Engram.Links.LinkAge
   alias Engram.Links.Parser
   alias Engram.Logger.Metadata
   alias Engram.Native
@@ -129,28 +131,92 @@ defmodule Engram.Links.Rewriter do
         user |> pre_rename_candidates(vault, target) |> Links.index_candidate_sets()
       end)
 
-    occurrences
-    |> Enum.filter(fn occ ->
-      Links.pre_rename_winner?(occ.target, target.old_path, target.id, candidates)
-    end)
-    |> Enum.flat_map(fn occ ->
-      replacement = replacement_target(occ, target)
+    # Links that already read as the new text are dropped first (idempotent
+    # no-op), so a page with nothing to change never asks whether the old name
+    # was taken. Compared against the RAW span (not the decoded target) because
+    # that is what gets spliced: a markdown occurrence is percent-encoded here.
+    winners =
+      for occ <- occurrences,
+          Links.pre_rename_winner?(occ.target, target.old_path, target.id, candidates),
+          replacement = replacement_target(occ, target),
+          occ.target_raw != replacement,
+          do: Map.put(occ, :replacement, replacement)
 
-      # Already the new text — idempotent no-op. Compared against the RAW
-      # span (not the decoded target) because that is what gets spliced:
-      # for a markdown occurrence both sides are percent-encoded here.
-      if occ.target_raw == replacement,
-        do: [],
-        else: [
-          %{
-            rel_start: occ.target_start,
-            len: occ.target_len,
-            old: occ.target_raw,
-            new: replacement
-          }
-        ]
+    winners
+    |> by_age(occurrences, user, candidates, target)
+    |> Enum.map(fn occ ->
+      %{
+        rel_start: occ.target_start,
+        len: occ.target_len,
+        old: occ.target_raw,
+        new: occ.replacement,
+        respelled: {occ.target, decoded(occ.form, occ.replacement)}
+      }
     end)
   end
+
+  # A rename job changes the links older than its rename. Newer ones too while
+  # nobody has taken the old name since (a note typed offline that arrives
+  # late); once another row holds or held it, they stay as typed.
+  defp by_age(winners, occurrences, user, candidates, target) do
+    older = among(winners, older_only(occurrences, user, target))
+    newer = length(winners) - length(older)
+
+    cond do
+      newer == 0 ->
+        winners
+
+      name_taken?(candidates, target) ->
+        :ok = report_reused_name(newer, target)
+        older
+
+      true ->
+        free = %{target | older_links: target.free_links}
+        among(winners, older_only(occurrences, user, free))
+    end
+  end
+
+  # `winners` that are also in `eligible`, in order.
+  defp among(winners, eligible) do
+    starts = MapSet.new(eligible, & &1.target_start)
+    Enum.filter(winners, &MapSet.member?(starts, &1.target_start))
+  end
+
+  # Held now (the candidate sets have it), or taken and freed since the rename.
+  defp name_taken?(candidates, target) do
+    holders = candidates.notes.sorted ++ candidates.attachments.sorted
+
+    Enum.any?(holders, fn {id, _path} -> id != target.id end) or target.taken_since.()
+  end
+
+  # A rename job's target carries the note's `:older_links`; without it (a
+  # direct walk) every occurrence is eligible.
+  defp older_only(occurrences, user, %{older_links: older}) do
+    {:ok, filter_key} = Crypto.dek_filter_key(user)
+    LinkAge.older_only(occurrences, older, &Links.target_key_hmac(filter_key, &1.target))
+  end
+
+  defp older_only(occurrences, _user, _target), do: occurrences
+
+  # How often a rename job meets a reused name (#3155). Counted per pass, so a
+  # link left by the walk is counted again by its sweep. Hashed ids, no names.
+  defp report_reused_name(count, %{source_note_id: source_id} = target) do
+    :telemetry.execute([:engram, :links, :rewrite, :reused_name_left], %{count: count}, %{})
+
+    Logger.warning(
+      "link rewrite left links whose name another note now holds",
+      Metadata.with_category(:warning, :sync,
+        note_id: HMAC.hash_id(source_id),
+        target_id: HMAC.hash_id(target.id),
+        total_count: count
+      )
+    )
+  end
+
+  defp decoded(:markdown, replacement), do: URI.decode(replacement)
+  defp decoded(_form, replacement), do: replacement
+
+  defp respellings(edits), do: [respelled: Enum.map(edits, & &1.respelled)]
 
   @doc false
   @spec splice(String.t(), [map()]) :: String.t()
@@ -488,17 +554,28 @@ defmodule Engram.Links.Rewriter do
   basenames, given a list). Keyed on the hmac (indexed), which a rename
   never rewrites, so this set is stable.
 
-  Cost per page: one `= ANY` descent of `note_links_basename_idx` per
-  basename, then a sort of every matching edge past `cursor` for the
-  `DISTINCT ... ORDER BY source_note_id LIMIT`. So a page reads the
-  remaining edges to its basenames, not just `limit` rows.
+  Cost per page: per basename, one descent of `note_links_basename_source_idx`
+  that starts at `cursor` and stops after `limit` notes, then a merge of those
+  short lists. A hub note's page reads its own links, never all that remain.
+  One `= ANY` over every basename cannot do that: the index is ordered by
+  `source_note_id` only within one basename.
   """
-  # ponytail: the sort is O(edges to the moved basenames past the cursor) per
-  # page; #2523 S5 item 5 (source_note_id on the basename index) bounds it.
   @spec source_note_ids(map(), map(), binary() | [binary()], binary(), pos_integer()) ::
           [binary()]
   def source_note_ids(user, vault, old_basename_hmacs, cursor, limit) do
     hmacs = List.wrap(old_basename_hmacs)
+
+    page =
+      from(l in Engram.Links.NoteLink,
+        where:
+          l.user_id == ^user.id and l.vault_id == ^vault.id and
+            l.target_basename_hmac == parent_as(:basename).hmac and
+            l.source_note_id > ^cursor,
+        distinct: true,
+        select: %{source_note_id: l.source_note_id},
+        order_by: [asc: l.source_note_id],
+        limit: ^limit
+      )
 
     # Scoped here rather than at the two call sites (`walk/4` and
     # `Workers.RewriteNoteLinks.run/1`) so both are covered by one guard.
@@ -507,14 +584,13 @@ defmodule Engram.Links.Rewriter do
     # rewrote nothing and terminated as though the work were complete.
     Repo.with_tenant!(user.id, fn ->
       Repo.all(
-        from(l in Engram.Links.NoteLink,
-          where:
-            l.user_id == ^user.id and l.vault_id == ^vault.id and
-              l.target_basename_hmac in ^hmacs and
-              l.source_note_id > ^cursor,
+        from(b in fragment("SELECT unnest(?::bytea[]) AS hmac", ^hmacs),
+          as: :basename,
+          inner_lateral_join: p in subquery(page),
+          on: true,
           distinct: true,
-          select: l.source_note_id,
-          order_by: [asc: l.source_note_id],
+          select: p.source_note_id,
+          order_by: [asc: p.source_note_id],
           limit: ^limit
         )
       )
@@ -526,20 +602,49 @@ defmodule Engram.Links.Rewriter do
   `source_note_ids/5` page) for the basenames in `hmacs`: which moved notes
   each linking note may name. One probe of the source-id index per page.
   """
-  @spec linked_basenames(map(), map(), [binary()], [binary()]) :: [{binary(), binary()}]
+  @spec linked_basenames(map(), map(), [binary()], [binary()]) ::
+          [{binary(), binary(), binary() | nil, [DateTime.t()]}]
   def linked_basenames(_user, _vault, [], _hmacs), do: []
 
   def linked_basenames(user, vault, source_ids, hmacs) do
+    version = Links.link_keys_version()
+
     Repo.with_tenant!(user.id, fn ->
       Repo.all(
         from(l in Engram.Links.NoteLink,
           where:
             l.user_id == ^user.id and l.vault_id == ^vault.id and
               l.source_note_id in ^source_ids and l.target_basename_hmac in ^hmacs,
-          distinct: true,
-          select: {l.source_note_id, l.target_basename_hmac}
+          group_by: [l.source_note_id, l.target_basename_hmac, selected_as(:spelling)],
+          select: {
+            l.source_note_id,
+            l.target_basename_hmac,
+            selected_as(
+              fragment(
+                "CASE WHEN ? = ? || ?::bytea THEN ? END",
+                l.link_keys_stamp,
+                l.target_text_nonce,
+                ^version,
+                l.target_key_hmac
+              ),
+              :spelling
+            ),
+            fragment("array_agg(?)", l.inserted_at)
+          }
         )
       )
+    end)
+  end
+
+  @doc """
+  `%{{source_note_id, basename_hmac} => %{spelling => times}}` from
+  `linked_basenames/4`: when each of a note's links was first written, from
+  which a rename job takes each target's `:older_links` counts.
+  """
+  @spec older_links([{binary(), binary(), binary() | nil, [DateTime.t()]}]) :: map()
+  def older_links(linked) do
+    Enum.reduce(linked, %{}, fn {id, hmac, spelling, times}, acc ->
+      Map.update(acc, {id, hmac}, %{spelling => times}, &Map.put(&1, spelling, times))
     end)
   end
 
@@ -614,7 +719,14 @@ defmodule Engram.Links.Rewriter do
             :ok = apply_edits!(doc, body, edits)
             delta = Yex.encode_state_as_update!(doc, sv_before)
             _ = before_persist.()
-            rt = %{target: target, before_persist: before_persist, n: n}
+
+            rt = %{
+              target: target,
+              before_persist: before_persist,
+              n: n,
+              opts: respellings(edits)
+            }
+
             persist(user, vault, note, doc, delta, head, rt)
         end
     end
@@ -727,7 +839,7 @@ defmodule Engram.Links.Rewriter do
             retry_or(user, vault, note.id, rt, {:error, :lineage_moved})
 
           {:applied, _} ->
-            finish(user, vault, note, doc)
+            finish(user, vault, note, doc, rt.opts)
 
           {:error, :room_gone} ->
             # The room died between lookup and this call — no room ever held
@@ -790,7 +902,7 @@ defmodule Engram.Links.Rewriter do
           "crdt_checkpoint"
         )
 
-      finish(user, vault, note, doc)
+      finish(user, vault, note, doc, rt.opts)
     else
       retry_or(user, vault, note.id, rt, {:error, :append_refused})
     end
@@ -805,9 +917,10 @@ defmodule Engram.Links.Rewriter do
   defp generation_of(%Note{crdt_generation: gen}) when is_integer(gen), do: gen
   defp generation_of(_note), do: 0
 
-  defp finish(user, vault, note, doc) do
+  defp finish(user, vault, note, doc, opts) do
+    :ok = Engram.Notes.WriteMetric.count("link_rewrite")
     new_full = CrdtBridge.project_doc(doc)
-    :ok = Links.replace_links(user, vault, note.id, Parser.extract(new_full))
+    :ok = Links.replace_links(user, vault, note.id, Parser.extract(new_full), opts)
 
     # The path the note is SHOWN at: under a folder moved without a cascade
     # (S5) its stored path is the old one, and a plugin handed that path
@@ -843,7 +956,8 @@ defmodule Engram.Links.Rewriter do
                  # (unparseable) canvas keeps them, never refused (#2295).
                  keep_opaque_canvas: match?({:error, _}, CanvasCodec.validate(content))
                ) do
-          :ok = Links.replace_links(user, vault, note.id, Parser.extract(new_text))
+          parsed = Parser.extract(new_text)
+          :ok = Links.replace_links(user, vault, note.id, parsed, respellings(edits))
           {:ok, :rewritten}
         else
           nil -> {:error, :path_undecryptable}

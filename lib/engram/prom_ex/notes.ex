@@ -80,7 +80,13 @@ defmodule Engram.PromEx.Notes do
       `%{reason}`. `Engram.Notes.CrdtText` refused a state (`unsafe`,
       `undecodable`) or skipped tail rows (`tail_skipped`, `tail_decrypt`).
 
+    * `[:engram, :notes, :write]`: `%{count: 1}`, metadata `%{cause}`. One
+      note row update, first inserts excluded (`Engram.Notes.WriteMetric`,
+      which lists the causes).
+
   Metrics:
+
+    * `engram_prom_ex_notes_writes_total`: tags `[:cause]`.
 
     * `engram_prom_ex_notes_utf8_scrub_total` — tags `[:boundary]`.
     * `engram_prom_ex_notes_read_rebuild_total`: no tags.
@@ -143,6 +149,13 @@ defmodule Engram.PromEx.Notes do
           event_name: @canvas_healed_event,
           description: "Canvas rooms healed into the structural shape, by kind and source.",
           tags: [:kind, :source]
+        ),
+        sum(
+          metric_prefix ++ [:writes, :total],
+          event_name: Engram.Notes.WriteMetric.event(),
+          measurement: :count,
+          description: "Note row updates by cause (the save rate, attributed). Inserts excluded.",
+          tags: [:cause]
         ),
         counter(
           metric_prefix ++ [:canvas_unreadable, :total],

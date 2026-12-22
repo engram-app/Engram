@@ -1905,7 +1905,8 @@ defmodule Engram.Attachments do
                     :attachment,
                     att.id,
                     Base.encode64(old_hmac),
-                    Base.encode64(old_basename_hmac)
+                    Base.encode64(old_basename_hmac),
+                    seq: att.seq
                   ),
                   "rewrite_note_links"
                 )
@@ -2237,7 +2238,9 @@ defmodule Engram.Attachments do
     |> Enum.map(fn {item, _seq, _cols, att} ->
       {att.id, item.old_hmac, item.old_basename_hmac}
     end)
-    |> queue_link_rewrites(user, vault, [])
+    |> queue_link_rewrites(user, vault,
+      seq: moved |> Enum.map(&elem(&1, 1)) |> Enum.max(fn -> nil end)
+    )
 
     Enum.map(moved, fn {item, _seq, _cols, att} -> {item, att} end)
   end
@@ -2267,7 +2270,10 @@ defmodule Engram.Attachments do
       |> Enum.map(fn {id, hmac} ->
         {id, hmac, Crypto.hmac_field(fk, Links.basename_key(by_hmac[hmac]))}
       end)
-      |> queue_link_rewrites(user, vault, folder_move: folder_move)
+      |> queue_link_rewrites(user, vault,
+        folder_move: folder_move,
+        seq: Engram.Vaults.raw_current_seq(vault.id)
+      )
     end)
   end
 
