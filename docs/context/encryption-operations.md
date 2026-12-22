@@ -241,6 +241,11 @@ The master key (`ENCRYPTION_MASTER_KEY`) wraps every user's per-user DEK. Rotati
 - `Engram.Crypto.BootCanary` — boot-time current-key-only verify; raises on mismatch.
 - M4 fallback gate — `_PREVIOUS` consulted only for users still below `ENCRYPTION_MASTER_KEY_VERSION`.
 
+> **Warning: a master key rotation can skip users (#3212).** `users.dek_version` also goes up when a user's own data key is rotated, and the run skips every user whose `dek_version` is already at the target or above. Their data key stays sealed under the old master key, and once that key is gone their notes can't be opened. Until #3212 is fixed:
+>
+> - **Pick a `<TARGET>` above the highest `dek_version` of any user**, not just the next number: `SELECT MAX(dek_version) FROM users WHERE encrypted_dek IS NOT NULL;` Use that same `<TARGET>` for `ENCRYPTION_MASTER_KEY_VERSION`.
+> - **Keep the old master key until every user's data key opens with the new one.** `MIN(dek_version) >= TARGET` in step 3 shows that only if the target was above every user's version before the run. If it was not, a skipped user passes that check too.
+
 ### Pre-rotation checklist
 
 1. **Backup the current master key** (see backup section below).
@@ -280,7 +285,7 @@ The master key (`ENCRYPTION_MASTER_KEY`) wraps every user's per-user DEK. Rotati
    WHERE encrypted_dek IS NOT NULL;
    ```
 
-   `MIN(dek_version) >= TARGET` means rotation is complete.
+   `MIN(dek_version) >= TARGET` means rotation is complete, provided `TARGET` was above every user's `dek_version` before the run (see the warning above). Otherwise skipped users pass it as well: keep the old key.
 
 4. **Rotate the canary**:
 
@@ -385,7 +390,20 @@ The orchestrator chooses the new dek_version internally (`current + 1`). Operato
 
 ### Rotation is off by default
 
-Every way in (Mix task, rpc, Oban worker) refuses with `:rotation_disabled` and changes nothing unless the node runs with `DEK_ROTATION_ENABLED=true` (exactly `true`; `TRUE`, `1` or an empty value refuse). Reason: a run that stops halfway (restart, deploy, error) loses the new key, and with it every row it already converted (#3198). **It is not safe to switch on until #3198 is done.** If a leaked key leaves no choice, take a database snapshot first and get the owner's yes: the snapshot is the only way back. The Mix task exits 8; the worker discards its job, so a queued job does not start by itself once the switch is on. Unset the variable again after the rotation.
+Every way in (Mix task, rpc, Oban worker) refuses with `:rotation_disabled` and changes nothing unless the node runs with `DEK_ROTATION_ENABLED=true` (exactly `true`; `TRUE`, `1` or an empty value refuse). Reason: a run that stops halfway (restart, deploy, error) loses the new key, and with it every row it already converted (#3198). **It is not safe to switch on until #3198 is done.** If a leaked key leaves no choice, take a database snapshot first and get the owner's yes: the snapshot is the only way back. The Mix task exits 8 and the worker discards a job that runs while the switch is off.
+
+**Before switching on, cancel unfinished rotation jobs.** A job that is still waiting, or parked by a rebuild (`suspended`), was never refused and starts by itself once the switch is on. List them:
+
+    SELECT id, state, args FROM oban_jobs
+    WHERE worker = 'Engram.Workers.RotateUserDek'
+      AND state NOT IN ('completed', 'discarded', 'cancelled');
+
+If one is `executing`, a rotation is running: let it finish, because cancelling kills it halfway. Otherwise cancel them in a remote console, then run the query again and expect no rows:
+
+    import Ecto.Query
+    Oban.cancel_all_jobs(from j in Oban.Job, where: j.worker == "Engram.Workers.RotateUserDek")
+
+Unset the variable again after the rotation.
 
 ### Pre-rotation checks
 
@@ -393,7 +411,7 @@ Every way in (Mix task, rpc, Oban worker) refuses with `:rotation_disabled` and 
 
        psql $DATABASE_URL -c "SELECT id, dek_rotation_locked_at FROM users WHERE id = :user_id;"
 
-   If `dek_rotation_locked_at` is non-null and < 10 min ago, a rotation is already running. Wait for it to finish before re-issuing. Stale locks (> 10 min) are auto-takeover'd by `RotationLock.acquire/2`.
+   If `dek_rotation_locked_at` is set, **stop, whatever its age.** Under 10 minutes a rotation is most likely running: let it finish. Older than that, it is either a long run still going or one that was cut off. Do not start another: `RotationLock.acquire/2` would take the old lock over, and a new run cannot open the rows the first one converted (#3198). Find out which it is; a run that was cut off is a restore from the snapshot, see "Folder rows" below.
 
 2. Capture the rollback reference:
 
@@ -417,7 +435,7 @@ Production (release rpc — synchronous, fits short rotations < 1 min). Prod is 
 
     # (Staging on FastRaid: docker exec engram /app/bin/engram rpc "...")
 
-Production (Oban worker — preferred for long rotations that must survive node restarts):
+Production (Oban worker, for rotations too long for an rpc call). It does **not** survive a restart: a deploy or a node restart in the middle loses the new key, like every other way in (#3198). Hold deploys until it is done:
 
     Engram.Workers.RotateUserDek.new(%{"user_id" => <ID>}) |> Oban.insert()
 
@@ -433,11 +451,11 @@ A mid-rotation crash is an operator restore, not a rerun. Every `rotate_user` ca
 
 - 1k notes: ~10s
 - 10k notes: ~60s
-- 100k notes: not yet benchmarked. If > 1 min outage is unacceptable, prefer the Oban worker route and operate during a planned maintenance window.
+- 100k notes: not yet benchmarked. The user is locked out for the whole run on every route, and no route survives a restart (#3198), so use a planned window with deploys on hold.
 
 ### Telemetry to watch
 
-- `[:engram, :crypto, :rotate, :dek]`, one event per rotation, status in metadata. A failed status means investigate immediately.
+- `[:engram, :crypto, :rotate, :dek]`, one event per rotation, status in metadata. A failed status means investigate immediately, except with `reason_label` `rotation_disabled`: that is a refusal by the switch, and nothing was changed.
 - `[:engram, :crypto, :rotate, :dek, :row_failed]`, a row that failed to re-encrypt mid-sweep.
 
 ### Verify completion

@@ -11,8 +11,8 @@ defmodule Engram.Workers.RotateUserDek do
 
   Production-friendly variant of `Mix.Tasks.Engram.RotateUserDek`. Mix
   is preferred for short-lived staging runs (operator gets exit code).
-  Oban is preferred for long-running production runs that must survive
-  node restarts.
+  Oban is for production runs too long for an rpc call. No route survives
+  a node restart: a run cut off halfway loses the new key (#3198).
 
   Return-value semantics:
   - `:ok` — rotation succeeded

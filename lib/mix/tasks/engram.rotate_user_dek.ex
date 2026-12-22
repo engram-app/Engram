@@ -37,7 +37,8 @@ defmodule Mix.Tasks.Engram.RotateUserDek do
 
   - `0` — rotation complete
   - `1` — rotation FAILED — investigate before retry
-  - `2` — lock held by another rotation; retry or wait 10 min for stale-takeover
+  - `2`: lock held: another rotation is running or was cut off; do not retry
+    before you know which (runbook T3.7.4, pre-rotation check 1)
   - `3` — user not found
   - `4` — FATAL: user deleted during rotation; data state may be inconsistent — investigate before retry
   - `5` — FATAL: prior rotation crashed mid-attachment with non-null `dek_version_pending`; restore S3 blobs from versioning + clear pending state + clear lock manually before retry
@@ -90,7 +91,8 @@ defmodule Mix.Tasks.Engram.RotateUserDek do
       {:error, :rotation_in_progress} ->
         IO.puts(
           :stderr,
-          "ERROR: lock held by another rotation; retry or wait 10 min for stale-takeover"
+          "ERROR: lock held: another rotation is running or was cut off; do not retry before " <>
+            "you know which (T3.7.4 in docs/context/encryption-operations.md)"
         )
 
         exit({:shutdown, 2})
@@ -119,8 +121,9 @@ defmodule Mix.Tasks.Engram.RotateUserDek do
       {:error, :rotation_disabled} ->
         IO.puts(
           :stderr,
-          "ERROR: refused, nothing changed: rotation is off because an interrupted run cannot " <>
-            "be finished (#3198); DEK_ROTATION_ENABLED=true switches it on"
+          "ERROR: refused, nothing changed: DEK rotation is off because an interrupted run loses " <>
+            "data (#3198). Before setting DEK_ROTATION_ENABLED, read T3.7.4 in " <>
+            "docs/context/encryption-operations.md"
         )
 
         exit({:shutdown, 8})
