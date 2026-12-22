@@ -87,22 +87,13 @@ defmodule Engram.Backfill.IdWindows do
       limit: ^size,
       select: field(r, ^key)
     )
-    |> narrow(schema)
     |> then(fn q -> if user_id, do: where(q, [r], r.user_id == ^user_id), else: q end)
     |> repo.all(skip_tenant_check: true)
   end
 
   # The key column: `id`, except tables keyed otherwise.
   defp key(Engram.Notes.VaultIndexState), do: :vault_id
-  defp key(Engram.Notes.ChunkPoint), do: :point_id
   defp key(_schema), do: :id
-
-  # Chunk points are swept only for their display envelope (DEK rotation),
-  # so only rows that hold one are visited: notes over the display
-  # threshold, none with the chunk-text write flag off. On the partial index
-  # `chunk_points_with_display_index` (WHERE display_ct IS NOT NULL).
-  defp narrow(q, Engram.Notes.ChunkPoint), do: where(q, [p], not is_nil(p.display_ct))
-  defp narrow(q, _schema), do: q
 
   @doc """
   Folds `fun.(ids, ctx, acc)` over every window of `scope`. `fun` returns

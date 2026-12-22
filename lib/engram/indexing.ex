@@ -4259,10 +4259,9 @@ defmodule Engram.Indexing do
   # gets a `chunk_points` row (written in the same transaction as its
   # `chunks` row, `commit_index/2`) carrying `slice_sum`, the checksum of its
   # chunk's display text; search derives the text from the note content
-  # (`display_chunks/3`), for every note size. `display_ct` (a second
-  # encrypted copy of the text, once kept for notes >= 32 KB) is no longer
-  # written or read for display (SQL phase 2, C1); a contract release drops
-  # the column.
+  # (`display_chunks/3`), for every note size. The old `display_ct` column
+  # (a second encrypted copy, once kept for notes >= 32 KB) is neither
+  # written, read nor named (SQL phase 2, C1); a contract release drops it.
   # ponytail: search re-chunks each distinct hit note serially over the
   # candidate pool (up to 4x the limit): ~145 ms at 1 MB, ~650 ms at 3 MB,
   # ~1.5 s at 10 MB. Slice by char_start/char_end (or Task.async_stream per
@@ -4283,8 +4282,7 @@ defmodule Engram.Indexing do
         context_hmac: row.context_hmac,
         slice_sum: text_sum(ck, chunk.text),
         position: row.position,
-        member_fps: member_fps(row.member_hmacs),
-        display_ct: nil
+        member_fps: member_fps(row.member_hmacs)
       }
     end)
   end

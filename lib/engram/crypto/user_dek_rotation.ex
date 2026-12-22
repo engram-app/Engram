@@ -200,7 +200,6 @@ defmodule Engram.Crypto.UserDekRotation do
          :ok <- sweep_attachments(user, old_dek, new_dek, new_filter_key, new_dek_version),
          :ok <- sweep_attachment_uploads(user, old_dek, new_dek, new_filter_key, new_dek_version),
          :ok <- sweep_note_links(user, old_dek, new_dek, new_filter_key, new_dek_version),
-         :ok <- sweep_chunk_texts(user, old_dek, new_dek),
          :ok <- sweep_slice_sums(user, old_dek, new_dek),
          :ok <- Engram.Indexing.VectorCache.rotate(to_string(user_id), old_dek, new_dek),
          :ok <- sweep_frontmatter_keys(user, old_dek, new_dek, new_filter_key),
@@ -1295,69 +1294,14 @@ defmodule Engram.Crypto.UserDekRotation do
     :ok
   end
 
-  # Task 11.1: a point's display envelope (`chunk_points.display_ct`, only on
-  # rows indexed before indexing stopped writing it), bound to its point id. Only the
-  # envelope is rewrapped: `slice_sum` and the offsets hold no plaintext and
-  # no key. The
-  # AAD does not change across a rotation, only the key. Old-then-new, so a
-  # resumed rotation skips rows it already re-wrapped. A row unreadable under
-  # both keys is NULLed rather than aborting the rotation: search then
-  # re-derives the text from the note content (the next index pass writes
-  # no envelope).
-  defp sweep_chunk_texts(%User{id: user_id}, old_dek, new_dek) do
-    IdWindows.each_batch(user_id, Engram.Notes.ChunkPoint, fn batch_ids ->
-      Repo.transaction(fn ->
-        from(c in Engram.Notes.ChunkPoint,
-          where: c.point_id in ^batch_ids and not is_nil(c.display_ct),
-          lock: "FOR UPDATE"
-        )
-        |> Repo.all(skip_tenant_check: true)
-        |> Enum.each(&rewrap_chunk_text(&1, user_id, old_dek, new_dek))
-      end)
-      |> case do
-        {:ok, _} -> :ok
-        {:error, reason} -> {:error, reason}
-      end
-    end)
-  end
-
-  defp rewrap_chunk_text(chunk, user_id, old_dek, new_dek) do
-    sets =
-      case Crypto.decrypt_chunk_text(chunk, old_dek, chunk.point_id) do
-        {:ok, {text, heading}} ->
-          new_ck = Crypto.dek_content_hash_key_from_bytes(new_dek)
-
-          Map.to_list(Crypto.encrypt_chunk_text(text, heading, new_dek, chunk.point_id)) ++
-            [slice_sum: Indexing.text_sum(new_ck, text)]
-
-        :error ->
-          case Crypto.decrypt_chunk_text(chunk, new_dek, chunk.point_id) do
-            {:ok, _} ->
-              nil
-
-            :error ->
-              _ =
-                both_deks_failed(
-                  table: :chunks,
-                  phase: :sweep_chunk_texts,
-                  log: "T3.7 sweep_chunk_texts: decrypt failed under both old and new DEK",
-                  log_meta: [user_id: user_id, row_id: chunk.point_id],
-                  on_both_failed: {:error, :both_deks_failed}
-                )
-
-              [display_ct: nil]
-          end
-      end
-
-    write_chunk_text(chunk.point_id, sets)
-  end
-
   # `slice_sum` is keyed by the content-hash subkey (`Indexing.text_sum/2`),
-  # so every checksum-only row is re-summed under the new key from the text
-  # search would show for it: the note content (already swept, so under the
-  # new DEK) re-chunked as the read path does (`Indexing.display_chunks/3`).
-  # An envelope row was re-summed with its rewrap above. A floor row's text
-  # is "" by construction (never re-derived). Resumable: a row already
+  # so every row is re-summed under the new key from the text search shows
+  # for it: the note content (already swept, so under the new DEK)
+  # re-chunked as the read path does (`Indexing.display_chunks/3`). That
+  # includes rows still holding the retired `display_ct` envelope (SQL phase
+  # 2, C1): the rotation no longer re-keys the envelope, which used to re-sum
+  # them, and search derives their text like every other row. A floor row's
+  # text is "" by construction (never re-derived). Resumable: a row already
   # re-summed recomputes to the same value. A note that does not decrypt
   # keeps its row as is; search then shows it stale or not at all, and its
   # next index pass writes a fresh sum. ponytail: one UPDATE per row; a
@@ -1367,12 +1311,12 @@ defmodule Engram.Crypto.UserDekRotation do
     new_ck = Crypto.dek_content_hash_key_from_bytes(new_dek)
     new_floor = Indexing.text_sum(new_ck, "")
 
-    # By NOTE: the ChunkPoint cursor (`IdWindows`) visits only envelope
-    # rows, and these are the rows without one. The batch runs in the tenant.
+    # By NOTE, so one note decrypts once for all its rows. The batch runs in
+    # the tenant.
     IdWindows.each_batch(user_id, Engram.Notes.Note, fn note_ids ->
       rows =
         from(c in Engram.Notes.ChunkPoint,
-          where: c.note_id in ^note_ids and is_nil(c.display_ct) and not is_nil(c.slice_sum),
+          where: c.note_id in ^note_ids and not is_nil(c.slice_sum),
           select: %{
             point_id: c.point_id,
             note_id: c.note_id,
@@ -1397,7 +1341,7 @@ defmodule Engram.Crypto.UserDekRotation do
               row.sum
           end
 
-        if sum != row.sum, do: write_chunk_text(row.point_id, slice_sum: sum)
+        if sum != row.sum, do: write_slice_sum(row.point_id, sum)
       end)
     end)
   end
@@ -1462,12 +1406,10 @@ defmodule Engram.Crypto.UserDekRotation do
   defp display_path(id, ct, nonce, dek, _keyless),
     do: Envelope.decrypt(ct, nonce, dek, Crypto.aad_for_row(:notes, :path, id))
 
-  defp write_chunk_text(_id, nil), do: :ok
-
-  defp write_chunk_text(id, sets) do
+  defp write_slice_sum(id, sum) do
     {_, _} =
       from(c in Engram.Notes.ChunkPoint, where: c.point_id == ^id)
-      |> Repo.update_all([set: sets], skip_tenant_check: true)
+      |> Repo.update_all([set: [slice_sum: sum]], skip_tenant_check: true)
 
     :ok
   end
