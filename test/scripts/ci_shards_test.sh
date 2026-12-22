@@ -34,7 +34,12 @@ for job in ("exunit", "db-gates"):
     expect('"${{ needs.%s.result }}" = success' % job in verdict, f"unit-tests fails unless {job} succeeded")
 recorders = [j for j, d in jobs.items()
              if any("record.sh record unit-tests" in str(s.get("run", "")) for s in d.get("steps", []))]
-expect(recorders == ["unit-tests"], f"only unit-tests records the unit-tests marker (got {recorders})")
+expect(recorders == ["record-gates"], f"only record-gates records the unit-tests marker (got {recorders})")
+rec = next(s for s in jobs["record-gates"]["steps"] if "record unit-tests" in str(s.get("run", "")))
+expect(rec["if"] == "needs.unit-tests.result == 'success'", "the unit-tests marker needs a green unit-tests")
+for job in ("exunit", "lint"):
+    save = next(s for s in jobs[job]["steps"] if "cache/save@" in str(s.get("uses", "")))
+    expect("steps.mix.outcome == 'success'" in save["if"], f"{job} never caches a failed compile")
 
 for suite in ("e2e-clerk", "e2e-crdt"):
     shard, collect = jobs[suite + "-shard"], jobs[suite]

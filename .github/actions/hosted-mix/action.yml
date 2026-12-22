@@ -18,7 +18,7 @@ outputs:
   save:
     description: >
       'true' when this run should save. A branch saves once and later pushes
-      build on that; the merge queue never does (its branches are single-use).
+      build on that; the merge queue and dispatches (release tags) never do.
       GitHub's cache holds 10 GB for the whole repo.
     value: ${{ steps.save.outputs.save }}
   beam:
@@ -84,7 +84,7 @@ runs:
       run: |
         save=true
         case "$GITHUB_EVENT_NAME" in
-          merge_group) save=false ;;
+          merge_group|workflow_dispatch) save=false ;;
           schedule) ;;
           *) [ -n "$MATCHED" ] && [ "${MATCHED%-*}" = "${KEY%-*}" ] && save=false ;;
         esac

@@ -104,13 +104,15 @@ an e2e suite that waited for lint finished last.
 - **`exunit`**: the whole suite on x86 and arm64, 5 shards each, 3 partitions
   per shard (`ci/bin/exunit-shard`). `unit-tests` is the required check: it
   collects the shards and `db-gates` (OpenAPI drift, splinter, squawk,
-  rollback, the self-host vector-store pin) and is the only job that records
-  the `unit-tests` marker.
-- **GitHub-hosted**: `exunit`, `db-gates`, `lint`, `frontend-lint`. Free while
-  this repo is public; if it goes private these minutes are billed. They share
+  rollback, the self-host vector-store pin).
+- **GitHub-hosted**: `exunit`, `db-gates`, `lint`, `frontend-lint`, and the
+  small `unit-tests`, `version-check`, `e2e-lint`, `ci`. Free while
+  this repo is public; if it goes private these minutes are billed. The Elixir ones share
   `.github/actions/hosted-mix` (GitHub cache, not the LAN one) and do not wait
-  for `prebuild-mix`. `record-gates` saves the lint and frontend markers,
-  because the marker registry is LAN-only.
+  for `prebuild-mix`. `record-gates` saves their markers, because the
+  marker registry is LAN-only; a merge that beats it reruns them on main. After
+  a `mix.lock` change, new branches compile cold until main saves a cache (that
+  rerun, or the nightly).
 - **`e2e-clerk-shard` (3) and `e2e-crdt-shard` (2)**: whole files, split by
   `e2e/scripts/shard_tests.py`. Every shard has its own stack, vaults and Clerk
   users (`E2E_SHARD`). The `e2e-clerk` and `e2e-crdt` jobs collect them; the

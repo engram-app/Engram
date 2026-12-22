@@ -91,9 +91,9 @@ for job in ("e2e-clerk-shard", "e2e-crdt-shard", "e2e-browser", "native"):
     for mix_pool in ("light", "heavy"):
         expect(pool(job, mix_pool) == "heavy", f"{job} stays on heavy (mix-pool={mix_pool})")
 
-for job in ("lint", "db-gates", "frontend-lint"):
+for job in ("lint", "db-gates", "frontend-lint", "unit-tests", "version-check", "e2e-lint", "ci"):
     expect(jobs[job]["runs-on"] == "ubuntu-24.04", f"{job} is GitHub-hosted, off the pool e2e fills")
-    expect("prebuild-mix" not in jobs[job]["needs"], f"{job} does not wait for the LAN prebuild")
+    expect("prebuild-mix" not in jobs[job].get("needs", []), f"{job} does not wait for the LAN prebuild")
     expect(not any("record.sh" in str(s.get("run", "")) for s in jobs[job]["steps"]),
            f"{job} records no marker itself: the registry is LAN-only")
 
