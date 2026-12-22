@@ -266,6 +266,7 @@ defmodule Engram.Notes.DriftedBodyTest do
       assert now.content_nonce != read.content_nonce
       assert {now.seq, now.crdt_state_nonce} == {read.seq, read.crdt_state_nonce}
 
+      read = %{read | path: "r.md"}
       assert {:keep, kept, _} = DriftedBody.check(read, state, u, key)
       assert kept.content_nonce == now.content_nonce
 
@@ -310,13 +311,22 @@ defmodule Engram.Notes.DriftedBodyTest do
       for id <- [empty, crlf], do: assert(revisions(u, id) == [])
     end
 
+    # On, a read shows the CRDT copy's text; a rename must not write that back.
     test "a rename and a folder rename leave the stored body alone", %{user: u, vault: v} do
-      id = make(u, v, "F/a.md", @text, @drifted)
-      {:ok, _} = Notes.rename_note(u, v, "F/a.md", "F/b.md")
-      {:ok, _} = Notes.rename_folder(u, v, "F", "G")
+      for on? <- [false, true] do
+        ServiceConfig.put_override(:body_from_state, on?)
+        dir = "F#{on?}"
+        id = make(u, v, "#{dir}/a.md", @text, @drifted)
+        {:ok, _} = Notes.rename_folder(u, v, dir, "G#{dir}")
+        assert stored(u, id) == @drifted, "folder #{dir}"
+        {:ok, _} = Notes.rename_note(u, v, "G#{dir}/a.md", "G#{dir}/b.md")
 
-      assert stored(u, id) == @drifted
-      assert revisions(u, id) == []
+        assert stored(u, id) == @drifted, "note #{dir}"
+        assert revisions(u, id) == []
+        # The next save still finds it.
+        save(u, v, id, &type/1)
+        assert copies(u, id) == [@drifted], dir
+      end
     end
 
     test "with the kill switch off", %{user: u, vault: v} do

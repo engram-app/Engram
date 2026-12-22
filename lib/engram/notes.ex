@@ -6323,7 +6323,7 @@ defmodule Engram.Notes do
       full_aad_bound_kw(
         user,
         note.id,
-        decrypted_note.content || "",
+        stored_body!(note, user),
         new_title,
         new_path,
         new_folder,
@@ -12068,10 +12068,7 @@ defmodule Engram.Notes do
         Location.with_keyless_path(user, decrypted)
 
       {:error, reason} ->
-        DecryptFailure.log("decrypt_failed", reason, user_id: user.id, note_id: note.id)
-
-        raise "Phase B note decryption failed (user_id=#{user.id} " <>
-                "note_id=#{note.id} error_kind=#{Telemetry.error_kind(reason)})"
+        raise_undecryptable!(note, user, reason)
     end
   end
 
@@ -12084,12 +12081,26 @@ defmodule Engram.Notes do
         decrypted
 
       {{:error, reason}, note} ->
-        DecryptFailure.log("decrypt_failed", reason, user_id: user.id, note_id: note.id)
-
-        raise "Phase B note decryption failed (user_id=#{user.id} " <>
-                "note_id=#{note.id} error_kind=#{Telemetry.error_kind(reason)})"
+        raise_undecryptable!(note, user, reason)
     end)
     |> then(&Location.with_paths(user, &1))
+  end
+
+  # The text a rename writes back under the row's new AAD: the stored body,
+  # never the text a read may derive from the CRDT state (`:body_from_state`).
+  # A rename edits no text, so what only the stored body holds stays there.
+  defp stored_body!(%Note{} = note, user) do
+    case Crypto.decrypt_note_body_stored(note, user) do
+      {:ok, %Note{content: stored}} -> stored || ""
+      {:error, reason} -> raise_undecryptable!(note, user, reason)
+    end
+  end
+
+  defp raise_undecryptable!(note, user, reason) do
+    DecryptFailure.log("decrypt_failed", reason, user_id: user.id, note_id: note.id)
+
+    raise "Phase B note decryption failed (user_id=#{user.id} " <>
+            "note_id=#{note.id} error_kind=#{Telemetry.error_kind(reason)})"
   end
 
   # Decrypts an envelope (ciphertext + nonce) with the user's DEK and the
