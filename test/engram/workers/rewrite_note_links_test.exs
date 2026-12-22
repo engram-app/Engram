@@ -94,6 +94,201 @@ defmodule Engram.Workers.RewriteNoteLinksTest do
     end
   end
 
+  # #3155: a rename job can run long after its rename. It changes only links
+  # first written before the rename (`Engram.Links.LinkAge`).
+  describe "a link is rewritten only if it is older than the rename" do
+    defp write!(user, vault, path, content) do
+      {:ok, note} =
+        Notes.upsert_note(user, vault, %{"path" => path, "content" => content}, actor: "api")
+
+      note
+    end
+
+    defp rename!(user, vault, old, new) do
+      {:ok, _} = Notes.rename_note(user, vault, old, new)
+      [job | _] = all_enqueued(worker: RewriteNoteLinks) |> Enum.sort_by(& &1.id, :desc)
+      job
+    end
+
+    defp run!(job), do: assert(:ok = perform_job(RewriteNoteLinks, job.args))
+
+    defp link_times(user, note_id) do
+      Repo.with_tenant!(user.id, fn ->
+        Repo.all(
+          from(l in Engram.Links.NoteLink,
+            where: l.source_note_id == ^note_id,
+            order_by: l.position,
+            select: l.inserted_at
+          )
+        )
+      end)
+    end
+
+    test "a link to a new note reusing the name follows that note's own rename", ctx do
+      %{user: user, vault: vault} = ctx
+      write!(user, vault, "Inbox.md", "# old")
+      before = seed_source!(user, vault, "Before.md", "[[Inbox]]")
+      first = rename!(user, vault, "Inbox.md", "Archive.md")
+
+      write!(user, vault, "Inbox.md", "# new")
+      after_ = seed_source!(user, vault, "After.md", "[[Inbox]]")
+      second = rename!(user, vault, "Inbox.md", "Later.md")
+
+      run!(first)
+      run!(second)
+
+      assert authoritative!(user, before.id) == "[[Archive]]"
+      assert authoritative!(user, after_.id) == "[[Later]]"
+    end
+
+    # Known gap: two notes held one name in turn, both jobs waiting, and the
+    # second runs first. It takes the first note's links too, as it did before
+    # the age rule. Both orders are pinned here.
+    for {label, order, expected} <- [
+          {"the second job first", :desc, "[[Later]]"},
+          {"the jobs in order", :asc, "[[Archive]]"}
+        ] do
+      test "a link to the first of two same-named notes, #{label}", ctx do
+        %{user: user, vault: vault} = ctx
+        write!(user, vault, "Inbox.md", "# first")
+        source = seed_source!(user, vault, "Src.md", "[[Inbox]]")
+        first = rename!(user, vault, "Inbox.md", "Archive.md")
+        write!(user, vault, "Inbox.md", "# second")
+        second = rename!(user, vault, "Inbox.md", "Later.md")
+
+        [first, second] |> Enum.sort_by(& &1.id, unquote(order)) |> Enum.each(&run!/1)
+
+        assert authoritative!(user, source.id) == unquote(expected)
+      end
+    end
+
+    test "a link to a new note reusing the name stays after that note is deleted", ctx do
+      %{user: user, vault: vault} = ctx
+      write!(user, vault, "Inbox.md", "# old")
+      job = rename!(user, vault, "Inbox.md", "Archive.md")
+
+      write!(user, vault, "Inbox.md", "# new")
+      after_ = seed_source!(user, vault, "After.md", "[[Inbox]]")
+      {:ok, _} = Notes.delete_note(user, vault, "Inbox.md")
+
+      run!(job)
+
+      assert authoritative!(user, after_.id) == "[[Inbox]]"
+    end
+
+    test "an old link survives later writes to its note that keep it", ctx do
+      %{user: user, vault: vault} = ctx
+      write!(user, vault, "Inbox.md", "# old")
+      source = seed_source!(user, vault, "Src.md", "[[Inbox]]")
+      job = rename!(user, vault, "Inbox.md", "Archive.md")
+
+      # Another link is added, so every row is re-inserted and the note's own
+      # write time is now newer than the rename.
+      seed_source!(user, vault, "Src.md", "[[Other]] [[Inbox]] more")
+
+      run!(job)
+
+      assert authoritative!(user, source.id) == "[[Other]] [[Archive]] more"
+    end
+
+    for {label, order} <- [{"in order", :asc}, {"newest first", :desc}] do
+      test "two renames with both jobs waiting end at the last name, run #{label}", ctx do
+        %{user: user, vault: vault} = ctx
+        write!(user, vault, "Inbox.md", "# old")
+        source = seed_source!(user, vault, "Src.md", "[[Inbox]]")
+        first = rename!(user, vault, "Inbox.md", "Archive.md")
+        second = rename!(user, vault, "Archive.md", "Final.md")
+
+        [first, second] |> Enum.sort_by(& &1.id, unquote(order)) |> Enum.each(&run!/1)
+
+        assert authoritative!(user, source.id) == "[[Final]]"
+      end
+    end
+
+    test "a rewritten link keeps the time it was first written", ctx do
+      %{user: user, vault: vault} = ctx
+      write!(user, vault, "Inbox.md", "# old")
+      source = seed_source!(user, vault, "Src.md", "[[Inbox]]")
+      [written] = link_times(user, source.id)
+
+      run!(rename!(user, vault, "Inbox.md", "Archive.md"))
+
+      assert authoritative!(user, source.id) == "[[Archive]]"
+      assert link_times(user, source.id) == [written]
+    end
+
+    test "a spelling with one old and one new copy leaves both alone", ctx do
+      %{user: user, vault: vault} = ctx
+      write!(user, vault, "Inbox.md", "# old")
+      source = seed_source!(user, vault, "Src.md", "[[Inbox]]")
+      job = rename!(user, vault, "Inbox.md", "Archive.md")
+      seed_source!(user, vault, "Src.md", "[[Inbox]] [[Inbox]]")
+
+      run!(job)
+
+      assert authoritative!(user, source.id) == "[[Inbox]] [[Inbox]]"
+    end
+
+    test "a link written before the rename and indexed after it is rewritten", ctx do
+      %{user: user, vault: vault} = ctx
+      write!(user, vault, "Inbox.md", "# old")
+      source = write!(user, vault, "Src.md", "[[Inbox]]")
+      job = rename!(user, vault, "Inbox.md", "Archive.md")
+      :ok = Links.replace_links(user, vault, source.id, Parser.extract("[[Inbox]]"))
+
+      run!(job)
+
+      assert authoritative!(user, source.id) == "[[Archive]]"
+    end
+
+    test "a link in a note saved again before its first indexing is left", ctx do
+      %{user: user, vault: vault} = ctx
+      write!(user, vault, "Inbox.md", "# old")
+      write!(user, vault, "Src.md", "[[Inbox]]")
+      job = rename!(user, vault, "Inbox.md", "Archive.md")
+      source = seed_source!(user, vault, "Src.md", "[[Inbox]] more")
+
+      run!(job)
+
+      assert authoritative!(user, source.id) == "[[Inbox]] more"
+    end
+
+    test "indexing reads the note's write time once per note, and only for a new link", ctx do
+      %{user: user, vault: vault} = ctx
+      links = Enum.map_join(1..30, " ", &"[[N#{&1}]]")
+      source = write!(user, vault, "Src.md", links)
+
+      index = fn text ->
+        count_write_time_reads(fn ->
+          :ok = Links.replace_links(user, vault, source.id, Parser.extract(text))
+        end)
+      end
+
+      assert index.(links) == 1
+      assert index.(links) == 0
+      assert index.(links <> " [[More]]") == 1
+      assert index.("[[More]]") == 0
+    end
+
+    defp count_write_time_reads(fun) do
+      {:ok, seen} = Agent.start_link(fn -> 0 end)
+      id = {__MODULE__, make_ref()}
+
+      :telemetry.attach(
+        id,
+        [:engram, :repo, :query],
+        fn _, _, %{query: query}, _ ->
+          if query =~ "GREATEST", do: Agent.update(seen, &(&1 + 1))
+        end,
+        nil
+      )
+
+      fun.()
+      :telemetry.detach(id)
+      Agent.get(seen, & &1)
+    end
+  end
+
   describe "folder rename round trip (Phase 3, #1231)" do
     test "rewrites qualified links, preserves bare links, edges + danglers resolve", %{
       user: user,
