@@ -23,4 +23,19 @@ defmodule Engram.ProdShapeTest do
 
     assert PathWrites.contracted?()
   end
+
+  test "a fixture note is stored as the writers store one, and reads back" do
+    {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
+    vault = insert(:vault, user: user)
+    note = Engram.Fixtures.insert_note!(user, vault, %{"path" => "A/n.md"})
+
+    assert %{rows: [[nil, true]]} =
+             Repo.query!(
+               "SELECT path_hmac, name_hmac IS NOT NULL FROM notes WHERE id = $1",
+               [Ecto.UUID.dump!(note.id)]
+             )
+
+    assert {:ok, %{id: id, path: "A/n.md"}} = Engram.Notes.get_note(user, vault, "A/n.md")
+    assert id == note.id
+  end
 end

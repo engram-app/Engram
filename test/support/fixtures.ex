@@ -378,7 +378,20 @@ defmodule Engram.Fixtures do
       |> Map.drop(["path", "folder", "tags", "content", "title", "mtime", "content_hash"])
       |> Enum.into(%{}, fn {k, v} -> {String.to_existing_atom(k), v} end)
 
-    {Map.merge(base_attrs, extras), path, folder, tags}
+    {base_attrs |> Map.merge(extras) |> as_writers_store(dek, filter_key, path), path, folder,
+     tags}
+  end
+
+  # Release N: a live row stores its name, not its path. The writers' own
+  # columns, so a fixture row has the shape prod's has.
+  defp as_writers_store(attrs, dek, filter_key, path) do
+    if attrs[:deleted_at] == nil and Engram.Notes.PathWrites.stop?() do
+      id = attrs[:id] || Engram.Notes.mint_id()
+      keyless = Engram.Notes.path_kw(dek, filter_key, id, path, :live)
+      attrs |> Map.merge(Map.new(keyless)) |> Map.put(:id, id)
+    else
+      attrs
+    end
   end
 
   @doc """
@@ -1095,6 +1108,18 @@ defmodule Engram.Fixtures do
       Engram.Workers.BackfillNoteNames.heal_window(:notes, chunk, %{repo: Repo, user_id: user.id})
     end
 
+    :ok
+  end
+
+  @doc """
+  The mid-upgrade shape, for a suite about stored paths (a self-host before
+  release P's drop): live writes keep the path, for this test only. Call it
+  in `setup`, before the rows are written.
+  """
+  def keyed_paths! do
+    :ok = Engram.ServiceConfig.put_override(:path_contracted, false)
+    :ok = Engram.ServiceConfig.put_override(:path_write_gate, false)
+    false = Engram.Notes.PathWrites.stop?()
     :ok
   end
 

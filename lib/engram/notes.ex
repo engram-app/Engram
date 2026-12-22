@@ -12749,7 +12749,9 @@ defmodule Engram.Notes do
   # anchored on the name's own nonce, and the folder reference the writer
   # puts beside it plus the name are the address. `:keyed` always stores the
   # path: a tombstone (the shape CHECK needs it on a deleted note).
-  defp path_kw(dek, filter_key, note_id, path, row) do
+  # Public for `Engram.Fixtures`, which writes rows in the writers' shape.
+  @doc false
+  def path_kw(dek, filter_key, note_id, path, row) do
     if row == :live and PathWrites.stop?(),
       do: keyless_kw(dek, filter_key, note_id, path),
       else: keyed_kw(dek, filter_key, note_id, path)
