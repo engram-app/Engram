@@ -135,9 +135,9 @@ defmodule Engram.Notes.DriftedBody do
     end
   end
 
-  # Only what is surely formatting. `:frontmatter_format_only` is not: it also
-  # covers a comment or a number's spelling the state lacks, until the audit's
-  # `:frontmatter_lost_*` classes (#3168) tell those apart. Unsure: copy.
+  # Only what is surely formatting. The audit's `:frontmatter_format_only` and
+  # `:canvas_format_only` are left out on purpose: a copy too many costs a row
+  # and loses nothing, a wrong class trusted here would lose text. Unsure: copy.
   defp formatting_only?(text, stored, :text),
     do: LineEndings.to_lf(text) == LineEndings.to_lf(stored)
 
