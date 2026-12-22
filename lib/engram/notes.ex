@@ -225,7 +225,8 @@ defmodule Engram.Notes do
   `scoped_live/2`.
 
   The tenant is checked as `(column = value) IS TRUE`, which no index can
-  serve, so only `notes_pkey` can drive the read. As plain equalities they
+  serve, so `notes_pkey` drives the read once `notes` has statistics (a new
+  database has none until its first ANALYZE). As plain equalities they
   offer every `(user_id, vault_id, ...)` and `(vault_id, ...)` index, which
   ties with the primary key at an estimated one row and then reads the whole
   vault: in a generic plan (an average vault), and in a CUSTOM plan of a vault
@@ -235,9 +236,16 @@ defmodule Engram.Notes do
   """
   @spec scoped_live_id(map(), map() | term(), Ecto.UUID.t()) :: Ecto.Query.t()
   def scoped_live_id(user, vault, id) do
+    from(n in scoped_id(user, vault, id), where: is_nil(n.deleted_at))
+  end
+
+  # `scoped_live_id/3` with tombstones: the rows of `scoped/2` with that id.
+  # A nil tenant raises, as `==` does: `(column = NULL) IS TRUE` would answer
+  # "not found".
+  defp scoped_id(%{id: user_id}, vault, id) when is_binary(user_id) do
     from(n in Note,
-      where: n.id == ^id and is_nil(n.deleted_at),
-      where: fragment("(? = ?) IS TRUE", n.user_id, type(^user.id, Ecto.UUID)),
+      where: n.id == ^id,
+      where: fragment("(? = ?) IS TRUE", n.user_id, type(^user_id, Ecto.UUID)),
       where: ^checked_in_vault(vault)
     )
   end
@@ -246,7 +254,7 @@ defmodule Engram.Notes do
   # condition (`scoped_live_id/3`).
   defp checked_in_vault(%{id: vault_id}), do: checked_in_vault(vault_id)
 
-  defp checked_in_vault(vault_id),
+  defp checked_in_vault(vault_id) when is_binary(vault_id),
     do: dynamic([n], fragment("(? = ?) IS TRUE", n.vault_id, type(^vault_id, Ecto.UUID)))
 
   @doc """
@@ -5174,7 +5182,7 @@ defmodule Engram.Notes do
   def authoritative_doc(user, %Note{} = note) do
     # The caller's row may predate a checkpoint, so read the snapshot again,
     # with the tail, in one statement (with_tail/1).
-    query = from(n in Note, where: n.id == ^note.id and n.vault_id == ^note.vault_id)
+    query = from(n in Note, where: n.id == ^note.id, where: ^checked_in_vault(note.vault_id))
 
     case Repo.with_tenant(user.id, fn -> query |> with_tail() |> Repo.one() |> tail_result() end) do
       {:ok, {%Note{} = fresh, tail}} -> authority(user, decrypt_or_raise!(fresh, user), tail)
@@ -6637,7 +6645,7 @@ defmodule Engram.Notes do
   """
   @spec change_by_id(map(), map(), String.t()) :: map() | nil
   def change_by_id(user, vault, id) do
-    base = from(n in feed_rows(user, vault), where: n.id == ^id)
+    base = feed_rows(scoped_id(user, vault, id))
 
     case serve_feed(user, vault, base, 1, :all, page_max_bytes(), nil) do
       {[change], _} -> change
@@ -7246,8 +7254,10 @@ defmodule Engram.Notes do
 
   # The rows the op-log feed serves: every note row with a seq except folder
   # rows. One definition for the page and for its head (`feed_head_seq/2`).
-  defp feed_rows(user, vault),
-    do: from(n in scoped(user, vault), where: not is_nil(n.seq) and n.kind != "folder")
+  defp feed_rows(user, vault), do: feed_rows(scoped(user, vault))
+
+  defp feed_rows(query),
+    do: from(n in query, where: not is_nil(n.seq) and n.kind != "folder")
 
   @doc """
   The highest seq `list_changes_by_seq/4` can serve, or 0. Lower than the

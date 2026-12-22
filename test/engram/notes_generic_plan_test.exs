@@ -297,7 +297,7 @@ defmodule Engram.NotesGenericPlanTest do
 
     test "every other read of one live note by id", %{user: u, vaults: vaults} do
       for {shape, v} <- vaults do
-        id = genesis!(u, v).id
+        %{id: id} = note = genesis!(u, v)
         by_id = ~r/^SELECT .*FROM "notes" AS n0.*n0\."id" = \$/s
 
         for read <- [
@@ -305,7 +305,10 @@ defmodule Engram.NotesGenericPlanTest do
               fn -> assert Notes.live_id?(u, v, id) end,
               fn -> assert Notes.note_id_exists?(u, v, id) end,
               fn -> assert {:ok, _} = Notes.live_note_path(u, v, id) end,
-              fn -> assert {:ok, _} = Notes.get_note_by_id(u, v, id) end
+              fn -> assert {:ok, _} = Notes.get_note_by_id(u, v, id) end,
+              fn -> assert %{id: ^id} = Notes.change_by_id(u, v, id) end,
+              fn -> assert {:ok, _, _} = Notes.authoritative_doc(u, note) end,
+              fn -> assert :ok = Notes.delete_note_by_id(u, v, id) end
             ],
             do: assert_pkey!(u, shape, by_id, read)
       end
@@ -319,6 +322,27 @@ defmodule Engram.NotesGenericPlanTest do
       refute Notes.live_id?(u, other, id)
       refute Notes.live_id?(insert(:user), v, id)
       assert {:ok, 0} = Notes.put_frame_times(u, other, id, now, now)
+      assert Notes.change_by_id(u, other, id) == nil
+      assert Notes.change_by_id(insert(:user), v, id) == nil
+    end
+
+    test "a deleted note is out of scoped_live_id/3, and change_by_id/3 still serves it",
+         %{user: u, vault: v} do
+      id = genesis!(u, v).id
+      :ok = Notes.delete_note_by_id(u, v, id)
+
+      refute Notes.live_id?(u, v, id)
+      assert %{id: ^id, deleted: true} = Notes.change_by_id(u, v, id)
+    end
+
+    # `(column = NULL) IS TRUE` is false, so a lost tenant would read as "not
+    # found" (a delete answers that as done) where `==` raises.
+    test "a nil user or vault raises instead of finding nothing", %{user: u, vault: v} do
+      id = Ecto.UUID.generate()
+
+      for {user, vault} <- [{u, nil}, {u, %{id: nil}}, {%{id: nil}, v}] do
+        assert_raise FunctionClauseError, fn -> Notes.scoped_live_id(user, vault, id) end
+      end
     end
 
     defp genesis!(u, v) do
@@ -327,20 +351,25 @@ defmodule Engram.NotesGenericPlanTest do
       note
     end
 
-    # The statement of `fun` matching `pattern`, as engram_app: both plans
-    # read `notes` by its primary key alone, in at most 12 buffers.
+    # The statements of `fun` matching `pattern`, as engram_app: both plans
+    # read the note (`n0`, `sn0` in a subquery) by its primary key alone. The
+    # vault walk is over 100 buffers here; the largest right plan is 16.
     defp assert_pkey!(u, shape, pattern, fun) do
       {_, queries} = Engram.QueryRecorder.record(fun)
       me = self()
       sent = Enum.filter(queries, &(&1.pid == me and &1.sql =~ pattern))
       assert sent != [], "#{shape}: no statement matched #{inspect(pattern)}"
-      %{sql: sql, params: params} = List.last(sent)
 
-      for {mode, plan} <- QueryPlan.rls_plans(u.id, sql, params) do
+      for %{sql: sql, params: params} <- sent,
+          {mode, plan} <- QueryPlan.rls_plans(u.id, sql, params) do
         diag = "#{shape} vault, #{mode} plan\n#{sql}\n#{plan}"
-        assert plan =~ ~r/using notes_pkey on notes n0 /, diag
+
+        scans =
+          Regex.scan(~r/Scan (?:using (\S+) )?on notes s*n0 /, plan, capture: :all_but_first)
+
+        assert Enum.uniq(scans) == [["notes_pkey"]], diag
         QueryPlan.assert_notes_reads_bound!(plan, diag)
-        assert QueryPlan.buffers(plan) <= 12, diag
+        assert QueryPlan.buffers(plan) <= 40, diag
       end
     end
   end

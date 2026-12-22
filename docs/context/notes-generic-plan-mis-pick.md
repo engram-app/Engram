@@ -204,6 +204,14 @@ separates them.
   is wrong during a first sync.
 - Fix: `Notes.scoped_live_id/3` checks the tenant as `(column = value) IS TRUE`,
   which no index can serve. Statements stay named, so no planning is added.
+- `change_by_id/3` (28 buffers, the vault's seq index) and
+  `authoritative_doc/2` (124) had the same filter on a never-analyzed vault of
+  1,000 notes; both now use the same check (16 and 12, whatever the vault).
+- Limit: with no statistics on `notes` at all (a new database before its first
+  ANALYZE) the planner takes a partial index such as `notes_name_live` for
+  about one row and walks it whole. Rewording the tenant check cannot fix that.
+- Not covered: `id IN (...)` reads that also name the vault (a batch delete)
+  and the operator audits (`LineageAudit`, `BodyDriftAudit`).
 - Rule: a lookup by primary key composes from `scoped_live_id/3`. Test keyed
   lookups on a never-analyzed vault too, not only at the 40-tenant shape.
 - Not measured in prod: which plan the burst really ran.
