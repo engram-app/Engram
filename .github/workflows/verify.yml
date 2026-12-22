@@ -2488,53 +2488,25 @@ jobs:
           docker image prune -f 2>/dev/null || true
           docker volume prune -f 2>/dev/null || true
 
-  native:
-    # Rust checks for native/ (engram_core, engram_native, kwfeed, kwsearch,
-    # wasm_guard): rustfmt, both release clippy passes, the Rust-only tests and
-    # benches, and the wasm32 no-host-imports guard. Split out of unit-tests
-    # so an Elixir-only change does not re-run them (~0.5-2.5 min of a heavy
-    # runner per unit-tests run) and a Rust-only failure is named on its own.
-    # Independent of `mix test`: mix runs in the mix-builder container, which
-    # restores priv/native from the prebuild-mix cache and, on a stale NIF,
-    # rebuilds it with the image's own Rust (ci/mix-builder/Dockerfile; ci/bin/mix
-    # drops the host CARGO_HOME/RUSTUP_HOME). It never sees this job's
-    # toolchain or CARGO_TARGET_DIR (runner $HOME). Gated
-    # by `ci` (check-gates below), so it is required wherever `ci` is.
-    # Fingerprint group `native` = native/ + the test/support/fixtures goldens
-    # the Rust tests include_str!.
+  # Rust checks for native/ (engram_core, engram_native, kwfeed, kwsearch,
+  # wasm_guard), in two parallel halves collected by `native`. Split out of
+  # unit-tests so an Elixir-only change does not re-run them and a Rust-only
+  # failure is named on its own. Independent of `mix test`: mix loads the NIF
+  # its own jobs build. GitHub-hosted: on the heavy runners this gate waited
+  # minutes for a slot and finished last (2026-12-22).
+  #
+  # Fingerprint group `native` = native/ + the test/support/fixtures goldens
+  # the Rust tests include_str!. Both halves skip exactly when `native` does.
+  native-tests:
+    # rustfmt, both release clippy passes, the Rust-only tests and benches.
     needs: fingerprint
     if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-native != 'true'
-    # `heavy`: two release-mode clippy builds plus release tests saturate CPU
-    # on a cold target dir (same rationale as unit-tests).
-    runs-on: [self-hosted, linux, x64, isolated, heavy]
-    timeout-minutes: 45
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
-      - name: Reset sparse-checkout leaked from cross-repo jobs
-        run: |
-          # See comment in e2e-clerk's "Pre-cleanup stale resources" step.
-          if [ -d .git ] && { [ -f .git/info/sparse-checkout ] || [ "$(git config --get core.sparseCheckout 2>/dev/null)" = "true" ]; }; then
-            echo "::warning::Sparse-checkout leak detected: removing .git for fresh clone"
-            rm -rf .git
-          fi
-
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Rust toolchain (native/ NIFs)
-        # rustup into the runner user's home, once per VM, at the version
-        # native/rust-toolchain.toml pins, with the wasm32 target for the
-        # engram_core guard below. Under flock: the runners on one VM share
-        # ~/.rustup, and rustup is not safe to run concurrently.
-        run: |
-          mkdir -p "$HOME/.cargo"
-          RUST_VERSION=$(sed -n 's/^channel = "\(.*\)"/\1/p' native/rust-toolchain.toml)
-          flock "$HOME/.cargo/.engram-rustup.lock" sh -c '
-            [ -x "$HOME/.cargo/bin/rustup" ] || curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
-              | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
-            "$HOME/.cargo/bin/rustup" toolchain install "$0" --profile minimal --component rustfmt --component clippy --target wasm32-unknown-unknown --target aarch64-unknown-linux-gnu --no-self-update
-            # toolchain install skips targets on an already-installed toolchain.
-            "$HOME/.cargo/bin/rustup" target add --toolchain "$0" wasm32-unknown-unknown aarch64-unknown-linux-gnu
-          ' "$RUST_VERSION"
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/native-rust
 
       - name: Rust lint + unit tests (native/ NIFs)
         # rustfmt and clippy (-D warnings) gate first, then the Rust-only
@@ -2545,18 +2517,11 @@ jobs:
         # and Dependabot auto-merges grouped cargo bumps. One Cargo
         # workspace (native/): engram_core and engram_native.
         # Release for the timing asserts, without LTO (that is for the
-        # shipped .so). The target dir persists per VM; cargo locks it.
-        env:
-          CARGO_PROFILE_RELEASE_LTO: "false"
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+        # shipped .so): the action above sets the profile.
         working-directory: native
         run: |
-          export CARGO_TARGET_DIR="$HOME/.cache/engram-native-target"
           cargo fmt --all --check
-          # Default features too: `test-hooks` is off in the prod build, so
-          # code that only breaks without it is invisible to --all-features.
-          cargo clippy --workspace --release --locked --all-targets -- -D warnings
-          cargo clippy --workspace --release --locked --all-targets --all-features -- -D warnings
+          ../ci/bin/native-clippy
           cargo test --workspace --release --locked --all-features
           # Keyword encode throughput and peak (ns/byte, bytes) in the log,
           # for before/after reads on native perf PRs. Seconds; it asserts no
@@ -2576,6 +2541,26 @@ jobs:
           # agreement with the replaced hex lingua NIF, per sample size.
           cargo test -p engram_native --release --locked --all-features lang_detect_ -- --ignored --nocapture
 
+  # The wasm32 builds and the arm64 kwsearch binary: release-profile builds
+  # with their own toolchains.
+  native-cross:
+    needs: fingerprint
+    if: github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-native != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - &cross-toolchain
+        name: Rust toolchain (wasm32 and aarch64 targets)
+        # Not .github/actions/native-rust: its profile overrides would change
+        # the committed wasm and the shipped kwsearch binary.
+        run: |
+          RUST_VERSION=$(sed -n 's/^channel = "\(.*\)"/\1/p' native/rust-toolchain.toml)
+          rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
+          # toolchain install skips targets on an already-installed toolchain.
+          rustup target add --toolchain "$RUST_VERSION" wasm32-unknown-unknown aarch64-unknown-linux-gnu
+
       - name: engram_core links for wasm32 with no host imports (native/)
         # The plugin and web app will run native/engram_core as wasm32, so a
         # dependency or an API that cannot target it must fail here, and so
@@ -2586,73 +2571,45 @@ jobs:
         # on any import (and on a missing export, so the check cannot pass on
         # an empty module).
         # ring and zstd compile C, which for wasm32 needs a clang with the
-        # wasm backend; the runner user has no sudo for a distro clang. So:
-        # the pinned wasi-sdk release (clang + llvm-ar), sha256-checked,
-        # unpacked once per VM into the runner home under flock (as rustup
-        # above), renamed into place only when complete, and any other
-        # version's copy removed (each is ~0.6 GB). The wasm32 target comes
-        # from the toolchain step.
+        # wasm backend: the pinned wasi-sdk release (clang + llvm-ar),
+        # sha256-checked, unpacked where engram_wasm/build.sh looks for it.
         env:
           WASI_SDK_VERSION: "34.0"
           WASI_SDK_SHA256: b761e3a0721dbae9c09a0059e5fdb2bf917d1b4a8a7b430fb3b5aafb0984b2c4
         working-directory: native
         run: |
-          SDK="$HOME/.cache/engram-wasi-sdk-$WASI_SDK_VERSION"
-          mkdir -p "$HOME/.cache"
-          LOCK="$HOME/.cache/.engram-wasi-sdk.lock"
           # A fresh cargo fingerprint skips the compile, so check the target
           # is really installed for the pinned toolchain.
           grep -qx wasm32-unknown-unknown <<<"$(rustup target list --installed)"
-          # Exclusive lock: install + prune. Shared lock: the build, so a job
-          # pinned to another version cannot prune this SDK mid-build. flock
-          # cannot downgrade, so there is a gap between the two; if the SDK
-          # vanished in it the build section exits 99 and we retry. Any other
-          # failure (rc != 99) fails the step.
-          for attempt in 1 2 3; do
-            flock "$LOCK" sh -ec '
-              if [ ! -x "$0/bin/clang" ]; then
-                f="$RUNNER_TEMP/wasi-sdk.tar.gz"
-                curl --proto "=https" --tlsv1.2 -sSfL --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 5 --retry-all-errors -o "$f" \
-                  "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK_VERSION%%.*}/wasi-sdk-$WASI_SDK_VERSION-x86_64-linux.tar.gz"
-                echo "$WASI_SDK_SHA256  $f" | sha256sum -c -
-                rm -rf "$0.partial" && mkdir -p "$0.partial"
-                tar -xzf "$f" -C "$0.partial" --strip-components=1
-                rm -f "$f"
-                mv "$0.partial" "$0"
-              fi
-              for old in "$HOME"/.cache/engram-wasi-sdk-*; do
-                [ "$old" = "$0" ] || rm -rf "$old"
-              done
-            ' "$SDK"
-            rc=0
-            flock -s "$LOCK" sh -ec '
-              [ -x "$0/bin/clang" ] || exit 99
-              export CC_wasm32_unknown_unknown="$0/bin/clang" AR_wasm32_unknown_unknown="$0/bin/llvm-ar"
-              "$CC_wasm32_unknown_unknown" --version | head -1
-              export CARGO_TARGET_DIR="$HOME/.cache/engram-native-target"
-              # Same remapped flags as engram_wasm/build.sh, so both wasm32
-              # builds share one fingerprint in the shared target dir.
-              export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$PWD=/src"
-              export CFLAGS_wasm32_unknown_unknown="-ffile-prefix-map=${CARGO_HOME:-$HOME/.cargo}=/cargo -ffile-prefix-map=$PWD=/src"
-              cargo build --release --locked -p wasm_guard --target wasm32-unknown-unknown
-              python3 wasm_guard/imports.py "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/wasm_guard.wasm"
-              # The web app runs native/engram_core through native/engram_wasm,
-              # committed as frontend/src/wasm/engram_core.wasm (bun-only
-              # builders need no Rust). Rebuild it byte-reproducibly, fail on
-              # any host import, and fail if the committed bytes differ.
-              engram_wasm/build.sh
-              # Kept for the upload step below: a stale-module failure then
-              # hands over the CI-built bytes, for boxes that cannot run a
-              # wasm32 release build themselves.
-              cp ../frontend/src/wasm/engram_core.wasm "$RUNNER_TEMP/engram_core.wasm"
-              python3 wasm_guard/imports.py ../frontend/src/wasm/engram_core.wasm seg_aad seg_digest seg_count hashes_ptr v3_frame v3_sealed_len rd_open3 rd_body fm_emit
-              git diff --exit-code -- ../frontend/src/wasm/engram_core.wasm \
-                || { echo "::error::frontend/src/wasm/engram_core.wasm is stale: run native/engram_wasm/build.sh and commit it"; exit 1; }
-            ' "$SDK" || rc=$?
-            [ "$rc" -eq 99 ] || exit "$rc"
-          done
-          # Three attempts all lost the SDK to a concurrent prune.
-          exit 99
+          SDK="$HOME/.cache/engram-wasi-sdk-$WASI_SDK_VERSION"
+          f="$RUNNER_TEMP/wasi-sdk.tar.gz"
+          curl --proto "=https" --tlsv1.2 -sSfL --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 5 --retry-all-errors -o "$f" \
+            "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_SDK_VERSION%%.*}/wasi-sdk-$WASI_SDK_VERSION-x86_64-linux.tar.gz"
+          echo "$WASI_SDK_SHA256  $f" | sha256sum -c -
+          mkdir -p "$SDK"
+          tar -xzf "$f" -C "$SDK" --strip-components=1
+          rm -f "$f"
+          export CC_wasm32_unknown_unknown="$SDK/bin/clang" AR_wasm32_unknown_unknown="$SDK/bin/llvm-ar"
+          "$CC_wasm32_unknown_unknown" --version | head -1
+          export CARGO_TARGET_DIR="$PWD/target"
+          # Same remapped flags as engram_wasm/build.sh, so both wasm32
+          # builds share one fingerprint in the target dir.
+          export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo --remap-path-prefix=$PWD=/src"
+          export CFLAGS_wasm32_unknown_unknown="-ffile-prefix-map=${CARGO_HOME:-$HOME/.cargo}=/cargo -ffile-prefix-map=$PWD=/src"
+          cargo build --release --locked -p wasm_guard --target wasm32-unknown-unknown
+          python3 wasm_guard/imports.py "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/wasm_guard.wasm"
+          # The web app runs native/engram_core through native/engram_wasm,
+          # committed as frontend/src/wasm/engram_core.wasm (bun-only
+          # builders need no Rust). Rebuild it byte-reproducibly, fail on
+          # any host import, and fail if the committed bytes differ.
+          engram_wasm/build.sh
+          # Kept for the upload step below: a stale-module failure then
+          # hands over the CI-built bytes, for boxes that cannot run a
+          # wasm32 release build themselves.
+          cp ../frontend/src/wasm/engram_core.wasm "$RUNNER_TEMP/engram_core.wasm"
+          python3 wasm_guard/imports.py ../frontend/src/wasm/engram_core.wasm seg_aad seg_digest seg_count hashes_ptr v3_frame v3_sealed_len rd_open3 rd_body fm_emit
+          git diff --exit-code -- ../frontend/src/wasm/engram_core.wasm \
+            || { echo "::error::frontend/src/wasm/engram_core.wasm is stale: run native/engram_wasm/build.sh and commit it"; exit 1; }
 
       - name: Upload the CI-built engram_core.wasm
         # Only when the step above failed (stale module or import check):
@@ -2666,6 +2623,24 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      # Zig, cargo-zigbuild and the compiled crates, as kwsearch-arm64-main
+      # saved them. Only main saves.
+      - name: Restore the cross toolchain and crates
+        uses: runs-on/cache/restore@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
+        with:
+          path: &kwsearch-paths |
+            ~/.cache/engram-zig-*
+            ~/.cache/engram-cargo-zigbuild-*
+            ~/.cache/engram-kwsearch-arm64-target
+          key: &kwsearch-key kwsearch-arm64-${{ hashFiles('native/Cargo.lock', 'native/rust-toolchain.toml', 'ci/bin/kwsearch-arm64') }}
+          restore-keys: kwsearch-arm64-
+
+      # As .github/actions/native-rust: cargo compares mtimes, so a cache an
+      # overlapping older run saved must never pass for this commit's binary.
+      - &kwsearch-touch
+        name: Make the sources newer than the restored builds
+        run: git ls-files -z native | xargs -0 touch
+
       - name: kwsearch arm64 release binary (native/kwsearch)
         # The prod keyword server runs this binary as a systemd service on an
         # arm64 AL2023 host (no Docker). Built here, before the pass marker,
@@ -2675,6 +2650,9 @@ jobs:
         run: ci/bin/kwsearch-arm64 "$RUNNER_TEMP/kwsearch-arm64"
 
       - name: Upload kwsearch arm64 binary
+        # Not on the main push: kwsearch-arm64-main uploads the same name in that
+        # run, and the second upload of a name fails the job.
+        if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kwsearch-aarch64-linux-gnu
@@ -2684,10 +2662,21 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  # The required x86 Rust verdict: `ci` and record-gates read only this job.
+  native:
+    needs: [fingerprint, native-tests, native-cross]
+    if: ${{ !cancelled() && github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.skip-native != 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Both halves passed
+        run: |
+          echo "native-tests=${{ needs.native-tests.result }} native-cross=${{ needs.native-cross.result }}"
+          [ "${{ needs.native-tests.result }}" = success ] && [ "${{ needs.native-cross.result }}" = success ]
 
   # The Rust NIF tests again, on arm64, because prod Fargate runs arm64
   # (Graviton) and the self-host image is multi-arch. Same crates, same
-  # --all-features test set as `native`; lint, benches and the wasm guard stay
+  # --all-features test set as `native-tests`; lint, benches and the wasm guard stay
   # x86-only (they do not depend on the host CPU).
   #
   # GitHub-hosted ON PURPOSE: our runner pools are all x86 VMs, emulating
@@ -2705,28 +2694,43 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: ./.github/actions/native-arm64
+      - uses: ./.github/actions/native-rust
 
       - name: Rust unit tests on arm64 (native/ NIFs)
         working-directory: native
         run: cargo test --workspace --release --locked --all-features
 
-  # Main is the only place that saves native-arm64's cache: every branch and
+  # Main is the only place that saves native-rust's caches: every branch and
   # queue run can read main's, and GitHub holds 10 GB for the whole repo.
-  warm-native-arm64:
+  warm-native:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04-arm
+    name: warm native (${{ matrix.arch }})
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86, arm64]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - id: native
-        uses: ./.github/actions/native-arm64
+        uses: ./.github/actions/native-rust
+
+      - name: Build clippy's dependency metadata
+        if: matrix.arch == 'x86' && steps.native.outputs.cache-hit != 'true'
+        run: ci/bin/native-clippy
 
       - name: Build the tests
         if: steps.native.outputs.cache-hit != 'true'
         working-directory: native
         run: cargo test --workspace --release --locked --all-features --no-run
+
+      # Our own crates always rebuild, so caching them only costs space.
+      - name: Drop the workspace crates from the cache
+        if: steps.native.outputs.cache-hit != 'true'
+        working-directory: native
+        run: cargo clean --release $(cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | "-p", .name')
 
       - name: Save crates.io builds
         if: steps.native.outputs.cache-hit != 'true'
@@ -2838,7 +2842,7 @@ jobs:
 
   kwsearch-arm64-main:
     # Every main commit's kwsearch arm64 binary, for the S3 publish below.
-    # Its own build: on main the `native` job is usually skipped (the PR's
+    # Its own build: on main the `native` jobs are usually skipped (the PR's
     # pass marker covers the same content), so it has no artifact to hand
     # over. A release tag points at a main commit, so its binary is the one
     # at kwsearch/<that sha>/. Off until infra sets KWSEARCH_S3_BUCKET.
@@ -2850,34 +2854,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Rust toolchain (aarch64 target)
-        # Same install and lock as the `native` job's toolchain step.
-        run: |
-          mkdir -p "$HOME/.cargo"
-          RUST_VERSION=$(sed -n 's/^channel = "\(.*\)"/\1/p' native/rust-toolchain.toml)
-          flock "$HOME/.cargo/.engram-rustup.lock" sh -c '
-            [ -x "$HOME/.cargo/bin/rustup" ] || curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
-              | sh -s -- -y --no-modify-path --profile minimal --default-toolchain none
-            "$HOME/.cargo/bin/rustup" toolchain install "$0" --profile minimal --target aarch64-unknown-linux-gnu --no-self-update
-            "$HOME/.cargo/bin/rustup" target add --toolchain "$0" aarch64-unknown-linux-gnu
-          ' "$RUST_VERSION"
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - *cross-toolchain
 
       # Zig, cargo-zigbuild and the compiled crates. Saved once per lockfile
-      # and script version; our own crates rebuild on top of it.
+      # and script version; our own crates rebuild on top of it. native-cross
+      # restores it.
       - name: Cache the cross toolchain and crates
         uses: runs-on/cache@88d90644011a3a9957fd141a106f5a94f9794203 # v5.0.7
         with:
-          path: |
-            ~/.cache/engram-zig-*
-            ~/.cache/engram-cargo-zigbuild-*
-            ~/.cache/engram-kwsearch-arm64-target
-          key: kwsearch-arm64-${{ hashFiles('native/Cargo.lock', 'native/rust-toolchain.toml', 'ci/bin/kwsearch-arm64') }}
+          path: *kwsearch-paths
+          key: *kwsearch-key
 
-      # As .github/actions/native-arm64: cargo compares mtimes, so a cache an
-      # overlapping older run saved must never pass for this commit's binary.
-      - name: Make the sources newer than the restored builds
-        run: git ls-files -z native | xargs -0 touch
+      - *kwsearch-touch
 
       - name: Build
         run: ci/bin/kwsearch-arm64 "$RUNNER_TEMP/kwsearch-arm64"
@@ -3768,7 +3756,7 @@ jobs:
           key: ${{ steps.mix.outputs.cache-key }}
 
   # Fingerprint markers for the gates. Only this job and the e2e collectors may
-  # write packages: a build script or npm package in `native` or a shard must
+  # write packages: a build script or npm package in the `native` jobs or a shard must
   # not hold that token. Apart from record-pass, which waits for e2e. `ci`
   # waits for this (not for its result): a merge that beat the markers would
   # rerun these gates on main, where one flake blocks the image.
@@ -4683,7 +4671,7 @@ jobs:
       # Both the previous release and this branch compile `Engram.Native`, a
       # rustler crate: without cargo the compile dies on `:enoent` and every
       # migration PR fails here. The toolchain step above only runs when the
-      # drop-reference check does. Same flock'd per-VM rustup as the native job.
+      # drop-reference check does. rustup under flock: the runners on one VM share it.
       - name: Rust toolchain for N-1 compat (native/ NIFs)
         if: steps.n1-gate.outputs.proceed == 'true' && steps.prev.outputs.proceed == 'true'
         run: |

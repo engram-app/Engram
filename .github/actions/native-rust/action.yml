@@ -1,10 +1,10 @@
-name: Native arm64
+name: Native Rust
 description: >
-  Pinned Rust toolchain plus the cached crates.io builds for native/'s tests on
-  a GitHub-hosted arm64 runner. Shared by the native-arm64 job, which only
-  reads the cache, and warm-native-arm64, which saves it on main. The workspace
-  crates always rebuild: cargo compares mtimes, and the last step makes every
-  source newer than the cache.
+  Pinned Rust toolchain plus the cached crates.io builds for native/ on a
+  GitHub-hosted runner, x86 or arm64. Shared by native-tests and native-arm64,
+  which only read the cache, and warm-native, which saves it on main. The
+  workspace crates always rebuild: cargo compares mtimes, and the last step
+  makes every source newer than the cache.
 
 outputs:
   cache-hit:
@@ -18,12 +18,18 @@ runs:
   using: composite
   steps:
     - name: Rust toolchain (native/ rust-toolchain.toml pin)
+      id: toolchain
       shell: bash
       working-directory: native
       # The profile overrides are part of cargo's cache identity, so they are
-      # set here for every caller.
+      # set here for every caller. Clippy and rustfmt run on x86 only.
       run: |
-        test "$(uname -m)" = aarch64
+        case "$(uname -m)" in
+          x86_64) arch=x86 components=(--component rustfmt --component clippy) ;;
+          aarch64) arch=arm64 components=() ;;
+          *) echo "::error::unsupported CPU $(uname -m)" >&2; exit 1 ;;
+        esac
+        echo "arch=$arch" >> "$GITHUB_OUTPUT"
         RUST_VERSION=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
         command -v rustup >/dev/null || {
           curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs \
@@ -31,7 +37,7 @@ runs:
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
           export PATH="$HOME/.cargo/bin:$PATH"
         }
-        rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
+        rustup toolchain install "$RUST_VERSION" --profile minimal "${components[@]}" --no-self-update
         echo "CARGO_PROFILE_RELEASE_LTO=false" >> "$GITHUB_ENV"
         echo "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16" >> "$GITHUB_ENV"
 
@@ -42,8 +48,8 @@ runs:
         path: |
           ~/.cargo/registry
           native/target
-        key: native-arm64-v1-${{ hashFiles('native/rust-toolchain.toml') }}-${{ hashFiles('native/Cargo.lock') }}
-        restore-keys: native-arm64-v1-${{ hashFiles('native/rust-toolchain.toml') }}-
+        key: native-${{ steps.toolchain.outputs.arch }}-v1-${{ hashFiles('native/rust-toolchain.toml') }}-${{ hashFiles('native/Cargo.lock') }}
+        restore-keys: native-${{ steps.toolchain.outputs.arch }}-v1-${{ hashFiles('native/rust-toolchain.toml') }}-
 
     # A cache saved while this job was starting can be newer than its checkout;
     # cargo would then test the cached build instead of these sources.
