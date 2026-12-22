@@ -16,6 +16,7 @@ defmodule Engram.Attachments.RemoteImportTest do
 
   import ExUnit.CaptureLog
   import Ecto.Query
+  import Engram.Test.RandomText
 
   alias Engram.Attachments
   alias Engram.Attachments.Attachment
@@ -156,8 +157,6 @@ defmodule Engram.Attachments.RemoteImportTest do
   defp live?(user, vault, path),
     do: match?({:ok, %Attachment{}}, Attachments.get_attachment_meta(user, vault, path))
 
-  defp text(n), do: n |> :crypto.strong_rand_bytes() |> Base.encode64() |> binary_part(0, n)
-
   defp text_only!(user) do
     insert(:user_limit_override,
       user: user,
@@ -175,7 +174,7 @@ defmodule Engram.Attachments.RemoteImportTest do
   describe "small files" do
     test "a file up to the single-request size lands through the server route",
          %{user: user, vault: vault} do
-      body = text(5 * @mib)
+      body = random_text(5 * @mib)
       port = host(%{"/f1" => ok(body)})
       link = start!(user, vault, [file("f1", "notes.txt")])
 
@@ -274,7 +273,7 @@ defmodule Engram.Attachments.RemoteImportTest do
     test "a PDF for a text-only user over the single request is refused before a session opens",
          %{user: user, vault: vault} do
       :ok = text_only!(user)
-      pdf = "%PDF-1.7\n" <> text(12 * @mib)
+      pdf = "%PDF-1.7\n" <> random_text(12 * @mib)
       port = host(%{"/p" => ok(pdf)})
       link = start!(user, vault, [file("p", "big.pdf")])
 
@@ -329,7 +328,7 @@ defmodule Engram.Attachments.RemoteImportTest do
   describe "large files" do
     test "a file over the single request lands via a staged session and SealAttachment",
          %{user: user, vault: vault} do
-      body = text(2 * 8 * @mib + 12_345)
+      body = random_text(2 * 8 * @mib + 12_345)
       port = host(%{"/big" => ok(body)})
       link = start!(user, vault, [file("big", "video.csv")])
 
@@ -365,7 +364,7 @@ defmodule Engram.Attachments.RemoteImportTest do
 
     test "large files need mcp_staged_uploads", %{user: user, vault: vault} do
       ServiceConfig.put_override(:mcp_staged_uploads, false)
-      port = host(%{"/big" => ok(text(12 * @mib))})
+      port = host(%{"/big" => ok(random_text(12 * @mib))})
       link = start!(user, vault, [file("big", "big.csv")])
 
       assert :ok = run(link, port)
@@ -385,7 +384,7 @@ defmodule Engram.Attachments.RemoteImportTest do
           id
         end
 
-      body = text(12 * @mib)
+      body = random_text(12 * @mib)
       port = host(%{"/big" => ok(body)})
       link = start!(user, vault, [file("big", "big.csv")])
 
@@ -485,7 +484,7 @@ defmodule Engram.Attachments.RemoteImportTest do
         {:ok, [{:ok, _}]} = Engram.Attachments.Direct.start(user, vault, [item], seal: :server)
       end
 
-      port = host(%{"/big" => ok(text(12 * @mib))})
+      port = host(%{"/big" => ok(random_text(12 * @mib))})
       link = start!(user, vault, [file("big", "big.csv")])
       # The deadline (about 9 min) still ends before `purge_after - 60 s`,
       # but a 30 s snooze would pass `purge_after - 1 h`.

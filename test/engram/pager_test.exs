@@ -1,5 +1,6 @@
 defmodule Engram.PagerTest do
-  use ExUnit.Case, async: true
+  # One test mutates the :secret_key_base_previous app env, so not async.
+  use ExUnit.Case, async: false
 
   alias Engram.{Batch, Pager}
 
@@ -67,6 +68,26 @@ defmodule Engram.PagerTest do
                Pager.decode(Pager.scope(:folder_notes, @a, %{id: "other"}), cursor)
 
       assert {:error, :invalid_cursor} = Pager.decode(Pager.scope(:attachments, @a, @v), cursor)
+    end
+  end
+
+  describe "key rotation" do
+    setup do
+      original = Application.get_env(:engram, :secret_key_base_previous)
+      on_exit(fn -> Application.put_env(:engram, :secret_key_base_previous, original) end)
+    end
+
+    # Rotating SECRET_KEY_BASE is how cursors are revoked, so the overlap key
+    # other tokens honour must not be honoured here.
+    test "a cursor signed with SECRET_KEY_BASE_PREVIOUS is refused" do
+      previous = String.duplicate("p", 64)
+      Application.put_env(:engram, :secret_key_base_previous, previous)
+      scope = Pager.scope(:folder_notes, @a, @v)
+      sign = &Plug.Crypto.sign(&1, "engram.pager.v1", {scope, "k"})
+
+      # Same salt and payload under the current key is accepted.
+      assert {:ok, "k"} = Pager.decode(scope, sign.(Engram.KeyRing.secret_key_base()))
+      assert {:error, :invalid_cursor} = Pager.decode(scope, sign.(previous))
     end
   end
 

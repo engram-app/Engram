@@ -17,6 +17,7 @@ defmodule Engram.Attachments.DirectV3Test do
   use Oban.Testing, repo: Engram.Repo
 
   import Ecto.Query
+  import Engram.Test.RandomText
 
   alias Engram.Attachments.Attachment
   alias Engram.Attachments.Direct
@@ -48,10 +49,6 @@ defmodule Engram.Attachments.DirectV3Test do
   end
 
   # ── The client ─────────────────────────────────────────────────────
-
-  # Compressible but not degenerate: base64 of random bytes packs to about
-  # 3/4, well inside the 32x ratio cap.
-  defp text(n), do: n |> :crypto.strong_rand_bytes() |> Base.encode64() |> binary_part(0, n)
 
   defp plain_len(size, i), do: min(@part, size - i * @part) |> max(0)
 
@@ -257,7 +254,7 @@ defmodule Engram.Attachments.DirectV3Test do
   describe "start" do
     test "answers the server's plan and no URL; the session holds plan, sealed size and index",
          %{user: user, vault: vault} do
-      bytes = text(2 * @part + 100)
+      bytes = random_text(2 * @part + 100)
       file = sealed_v3(bytes)
       session = start_v3!(user, vault, file, "notes/big.csv")
 
@@ -302,7 +299,7 @@ defmodule Engram.Attachments.DirectV3Test do
     test "plan refusals: wrong count, under the floor, over plain_len + 29, before any S3 call",
          %{user: user, vault: vault} do
       size = @part + 10
-      file = sealed_v3(text(size))
+      file = sealed_v3(random_text(size))
       [l0, l1] = file.lens
       before = multipart_count()
 
@@ -340,7 +337,7 @@ defmodule Engram.Attachments.DirectV3Test do
 
     test "a v3 item may not carry part digests, and its sealed_lens must be u32",
          %{user: user, vault: vault} do
-      file = sealed_v3(text(100))
+      file = sealed_v3(random_text(100))
 
       assert {:ok, [{:error, {:invalid, :part_sha256}}]} =
                Direct.start(user, vault, [
@@ -388,7 +385,7 @@ defmodule Engram.Attachments.DirectV3Test do
     test "a retry returns the stored plan; other sealed_lens or another format conflict",
          %{user: user, vault: vault} do
       size = @part + 10
-      file = sealed_v3(text(size))
+      file = sealed_v3(random_text(size))
       first = start_v3!(user, vault, file, "a.csv")
       again = start_v3!(user, vault, file, "a.csv")
       assert again.parts == first.parts
@@ -403,15 +400,15 @@ defmodule Engram.Attachments.DirectV3Test do
                Direct.start(user, vault, [item_v3(file, "a.csv", %{"sealed_lens" => other})])
 
       # The same id as format 2.
-      v2 = %{sealed_v2(text(size)) | id: file.id, key: file.key}
+      v2 = %{sealed_v2(random_text(size)) | id: file.id, key: file.key}
 
       assert {:ok, [{:error, :upload_id_conflict}]} =
                Direct.start(user, vault, [item_v2(v2, "a.csv")])
 
       # And a v2 session retried as v3.
-      v2 = sealed_v2(text(100))
+      v2 = sealed_v2(random_text(100))
       assert {:ok, [{:ok, _}]} = Direct.start(user, vault, [item_v2(v2, "b.csv")])
-      v3 = sealed_v3(text(100), id: v2.id, key: v2.key)
+      v3 = sealed_v3(random_text(100), id: v2.id, key: v2.key)
 
       assert {:ok, [{:error, :upload_id_conflict}]} =
                Direct.start(user, vault, [item_v3(v3, "b.csv")])
@@ -424,8 +421,8 @@ defmodule Engram.Attachments.DirectV3Test do
     test "the sum is SQL: another node's starts count, and past it a file goes v2",
          %{user: user, vault: vault} do
       budget = Direct.v3_hourly_plaintext_bytes()
-      a = sealed_v3(text(100))
-      b = sealed_v3(text(100))
+      a = sealed_v3(random_text(100))
+      b = sealed_v3(random_text(100))
       # Another node's start an hour ago no longer counts; one this hour does.
       budget_row!(user, vault, budget, ago(3_700))
       budget_row!(user, vault, budget - 150)
@@ -440,15 +437,15 @@ defmodule Engram.Attachments.DirectV3Test do
       refute session(b.id)
 
       # The client seals it v2 and starts again: accepted.
-      v2 = sealed_v2(text(100))
+      v2 = sealed_v2(random_text(100))
       assert {:ok, [{:ok, %{part_size: _}}]} = Direct.start(user, vault, [item_v2(v2, "b.csv")])
     end
 
     test "within one call: each accepted v3 file counts against the next",
          %{user: user, vault: vault} do
       budget_row!(user, vault, Direct.v3_hourly_plaintext_bytes() - 150)
-      a = sealed_v3(text(100))
-      b = sealed_v3(text(100))
+      a = sealed_v3(random_text(100))
+      b = sealed_v3(random_text(100))
 
       assert {:ok, [{:ok, %{format: 3}}, {:error, {:format_unsupported, :budget}}]} =
                Direct.start(user, vault, [item_v3(a, "a.csv"), item_v3(b, "b.csv")])
@@ -456,7 +453,7 @@ defmodule Engram.Attachments.DirectV3Test do
 
     test "a start retry is never charged again nor refused by the budget",
          %{user: user, vault: vault} do
-      file = sealed_v3(text(100))
+      file = sealed_v3(random_text(100))
       first = start_v3!(user, vault, file, "a.csv")
       # The budget is now spent.
       budget_row!(user, vault, Direct.v3_hourly_plaintext_bytes())
@@ -473,7 +470,7 @@ defmodule Engram.Attachments.DirectV3Test do
 
     test "completed sessions are not deleted within an hour, so the sum cannot be emptied",
          %{user: user, vault: vault} do
-      {file, _att} = upload_v3!(user, vault, "a.csv", text(500))
+      {file, _att} = upload_v3!(user, vault, "a.csv", random_text(500))
       up = session(file.id)
       assert up.completed_at
 
@@ -498,7 +495,7 @@ defmodule Engram.Attachments.DirectV3Test do
     test "an available v3 job waiting past v3_backpressure_age sends new v3 files to v2",
          %{user: user, vault: vault} do
       lane_job!("available", 10, ago(VerifyLane.default_age_s() + 60))
-      file = sealed_v3(text(100))
+      file = sealed_v3(random_text(100))
 
       assert {:ok, [{:error, {:format_unsupported, :backpressure}}]} =
                Direct.start(user, vault, [item_v3(file, "a.csv")])
@@ -511,7 +508,7 @@ defmodule Engram.Attachments.DirectV3Test do
       half = div(VerifyLane.default_bytes(), 2) + 1
       lane_job!("available", half, DateTime.utc_now())
       lane_job!("available", half, DateTime.utc_now())
-      file = sealed_v3(text(100))
+      file = sealed_v3(random_text(100))
 
       assert {:ok, [{:error, {:format_unsupported, :backpressure}}]} =
                Direct.start(user, vault, [item_v3(file, "a.csv")])
@@ -531,7 +528,7 @@ defmodule Engram.Attachments.DirectV3Test do
       |> Repo.insert!()
 
       refute VerifyLane.behind?()
-      file = sealed_v3(text(100))
+      file = sealed_v3(random_text(100))
       assert {:ok, [{:ok, %{format: 3}}]} = Direct.start(user, vault, [item_v3(file, "a.csv")])
     end
 
@@ -544,7 +541,7 @@ defmodule Engram.Attachments.DirectV3Test do
       ServiceConfig.put_override(:v3_backpressure_age, 60)
       assert VerifyLane.behind?()
 
-      file = sealed_v3(text(100))
+      file = sealed_v3(random_text(100))
 
       assert {:ok, [{:error, {:format_unsupported, :backpressure}}]} =
                Direct.start(user, vault, [item_v3(file, "a.csv")])
@@ -568,7 +565,7 @@ defmodule Engram.Attachments.DirectV3Test do
 
     test "a v2 start never reads the lane", %{user: user, vault: vault} do
       lane_job!("available", 10, ago(VerifyLane.default_age_s() * 10))
-      v2 = sealed_v2(text(100))
+      v2 = sealed_v2(random_text(100))
       assert {:ok, [{:ok, %{part_size: _}}]} = Direct.start(user, vault, [item_v2(v2, "a.csv")])
       assert Engram.Cache.get(:verify_lane, :stats) == :miss
     end
@@ -579,12 +576,12 @@ defmodule Engram.Attachments.DirectV3Test do
   describe "attachments_v3 off" do
     test "start answers format_unsupported; an open v3 session still completes",
          %{user: user, vault: vault} do
-      open = sealed_v3(text(300))
+      open = sealed_v3(random_text(300))
       session = start_v3!(user, vault, open, "open.csv")
 
       ServiceConfig.put_override(:attachments_v3, false)
 
-      fresh = sealed_v3(text(100))
+      fresh = sealed_v3(random_text(100))
 
       assert {:ok, [{:error, {:format_unsupported, :flag}}]} =
                Direct.start(user, vault, [item_v3(fresh, "new.csv")])
@@ -602,7 +599,7 @@ defmodule Engram.Attachments.DirectV3Test do
   describe "part-urls" do
     test "each URL is signed for its planned length and the client's SHA-256",
          %{user: user, vault: vault} do
-      file = sealed_v3(text(2 * @part))
+      file = sealed_v3(random_text(2 * @part))
       session = start_v3!(user, vault, file, "a.csv")
 
       for p <- session.parts do
@@ -622,7 +619,7 @@ defmodule Engram.Attachments.DirectV3Test do
     end
 
     test "a part outside the plan is refused", %{user: user, vault: vault} do
-      file = sealed_v3(text(100))
+      file = sealed_v3(random_text(100))
       session = start_v3!(user, vault, file, "a.csv")
 
       assert {:error, :bad_part_number} =
@@ -637,7 +634,7 @@ defmodule Engram.Attachments.DirectV3Test do
   describe "complete" do
     test "commits a v3 row pending, its verify job on the v3 queue",
          %{user: user, vault: vault} do
-      {file, att} = upload_v3!(user, vault, "a.csv", text(@part + 10))
+      {file, att} = upload_v3!(user, vault, "a.csv", random_text(@part + 10))
       up = session(file.id)
 
       assert att.encryption_version == 3
@@ -661,7 +658,7 @@ defmodule Engram.Attachments.DirectV3Test do
 
     test "a missing part is retryable: the session and the other parts are kept",
          %{user: user, vault: vault} do
-      file = sealed_v3(text(2 * @part))
+      file = sealed_v3(random_text(2 * @part))
       session = start_v3!(user, vault, file, "a.csv")
       assert [first | rest] = session.parts
       assert rest != [], "expected a plan of at least two parts"
@@ -677,7 +674,7 @@ defmodule Engram.Attachments.DirectV3Test do
 
     test "a part above P is terminal: the session is dropped, no version",
          %{user: user, vault: vault} do
-      file = sealed_v3(text(100))
+      file = sealed_v3(random_text(100))
       session = start_v3!(user, vault, file, "a.csv")
       :ok = put_parts!(user, vault, file, session.parts)
       up = session(file.id)
@@ -693,7 +690,7 @@ defmodule Engram.Attachments.DirectV3Test do
 
     test "v2 and v3 of the same file hash the same; the second adopts the first",
          %{user: user, vault: vault} do
-      bytes = text(3000)
+      bytes = random_text(3000)
       v2 = sealed_v2(bytes)
       assert {:ok, [{:ok, s}]} = Direct.start(user, vault, [item_v2(v2, "same.csv")])
 
@@ -726,7 +723,7 @@ defmodule Engram.Attachments.DirectV3Test do
     # with it overwritten, part URLs and complete still follow the plan.
     test "is never the sealed stride: part urls and complete follow the plan",
          %{user: user, vault: vault} do
-      file = sealed_v3(text(2 * @part + 100))
+      file = sealed_v3(random_text(2 * @part + 100))
       session = start_v3!(user, vault, file, "stride.csv")
 
       {1, _} =
@@ -745,7 +742,7 @@ defmodule Engram.Attachments.DirectV3Test do
 
   describe "download-targets" do
     setup %{user: user, vault: vault} do
-      {file, att} = upload_v3!(user, vault, "v3.csv", text(@part + 10))
+      {file, att} = upload_v3!(user, vault, "v3.csv", random_text(@part + 10))
       %{v3_file: file, att: set!(att, verified: true)}
     end
 
@@ -791,7 +788,7 @@ defmodule Engram.Attachments.DirectV3Test do
 
       paths =
         for n <- 1..4 do
-          {_f, a} = upload_v3!(user, vault, "big#{n}.csv", text(100))
+          {_f, a} = upload_v3!(user, vault, "big#{n}.csv", random_text(100))
           set!(a, verified: true, segment_index: big)
           "big#{n}.csv"
         end
@@ -893,7 +890,7 @@ defmodule Engram.Attachments.DirectV3Test do
     end
 
     test "a v3 start with the write flag at its default goes v2", %{user: user, vault: vault} do
-      file = sealed_v3(text(100))
+      file = sealed_v3(random_text(100))
 
       assert {:ok, [{:error, {:format_unsupported, :flag}}]} =
                Direct.start(user, vault, [item_v3(file, "a.csv")])
@@ -989,7 +986,7 @@ defmodule Engram.Attachments.DirectV3Test do
         [:engram, :attachments, :direct_complete]
       ])
 
-    {file, _att} = upload_v3!(user, vault, "a.csv", text(500))
+    {file, _att} = upload_v3!(user, vault, "a.csv", random_text(500))
 
     assert_receive {[:engram, :attachments, :direct_start], ^ref, %{count: 1}, start_meta}
     # `kind` splits client-sealed from staged (MCP) starts (spec 2026-12-18
@@ -1002,7 +999,7 @@ defmodule Engram.Attachments.DirectV3Test do
     assert measurements.sealed_bytes == Enum.sum(file.lens)
 
     budget_row!(user, vault, Direct.v3_hourly_plaintext_bytes())
-    other = sealed_v3(text(100))
+    other = sealed_v3(random_text(100))
     {:ok, [_]} = Direct.start(user, vault, [item_v3(other, "b.png")])
 
     assert_receive {[:engram, :attachments, :direct_start], ^ref, _,

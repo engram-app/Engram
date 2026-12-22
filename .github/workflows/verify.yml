@@ -5381,7 +5381,14 @@ jobs:
           CI: "true"
         run: |
           export PATH="$HOME/.bun/bin:$PATH"
-          bunx playwright test
+          set -o pipefail
+          bunx playwright test 2>&1 | tee "$RUNNER_TEMP/playwright.log"
+          # A skipped Vite dep scan means deps are found mid-test, and each
+          # find full-reloads the page (#3121). Fail loudly instead of flaking.
+          if grep -q "Failed to run dependency scan" "$RUNNER_TEMP/playwright.log"; then
+            echo "::error::Vite skipped its dependency scan; see the [WebServer] log above"
+            exit 1
+          fi
 
       - name: Upload Playwright artifacts on failure
         if: failure()
