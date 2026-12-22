@@ -604,7 +604,7 @@ Rules, not a YAML parser (`yaml.rs`): it answers only for the common shape
 lists of them; comments) and returns nil for anything else, which then goes
 to YamlElixir. Floats decline too (Erlang's float printing is not
 reproduced), as do hex/octal ints and a bare `+`/`-` (yamerl reads those as
-0). YamlElixir stays the definition, and the test diffs both live instead of
+0). yamerl (`parse_yaml/1`) stays the definition, and the test diffs both live instead of
 pinning a golden file: `ENGRAM_FM_CASES=100000 mix test
 test/engram/native/frontmatter_parse_test.exs` after touching the rules. A
 REST write also parsed the merged block twice (OKF fields, parse_status);

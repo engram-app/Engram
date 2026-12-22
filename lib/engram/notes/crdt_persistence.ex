@@ -193,7 +193,7 @@ defmodule Engram.Notes.CrdtPersistence do
 
             path = doc_path(note, user)
             markdown? = path == :unknown or CrdtBridge.markdown_path?(path)
-            if markdown?, do: :ok = CrdtBridge.normalize_doc(doc)
+            if markdown?, do: :ok = CrdtBridge.normalize_doc(doc, log_id: note_id)
             # F4: a canvas room the pre-codec REST path filled as text heals
             # here, behind its kill switch (`CanvasHeal`, default off).
             _ =

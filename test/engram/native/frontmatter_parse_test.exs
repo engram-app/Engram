@@ -4,9 +4,10 @@ defmodule Engram.Native.FrontmatterParseTest do
 
   alias Engram.Notes.Frontmatter
 
-  # YamlElixir stays in the tree as the fallback, so it is the live oracle:
-  # every block below must parse identically through the native-first
-  # `parse/1` and the YamlElixir-only `parse_yaml/1` (same for ingest).
+  # yamerl stays in the tree as the fallback, so it is the live oracle: every
+  # block below must parse identically through the native-first `parse/1` and
+  # the yamerl-only `parse_yaml/1` (same for ingest). `parse_yaml/1` reads
+  # yamerl's nodes itself, so it is held to YamlElixir's maps in turn.
 
   @keys ~w(title type description tags aliases created date modified published
            rating source status author url id weight cssclasses) ++
@@ -33,6 +34,15 @@ defmodule Engram.Native.FrontmatterParseTest do
             "a[b]",
             "'q'",
             "\"dq\"",
+            "\"yes\"",
+            "'2024'",
+            "\"a: b\"",
+            "'it''s'",
+            "\"e\\\"\\u00e9\\n\"",
+            "\"open",
+            "'x' ",
+            "''",
+            "'<<'",
             ".x",
             "+x",
             "0x10",
@@ -397,6 +407,22 @@ defmodule Engram.Native.FrontmatterParseTest do
   end
 
   @tag timeout: :infinity
+  test "the yamerl path reads the values YamlElixir does" do
+    :rand.seed(:exsss, {1877, 6, 7})
+
+    for b <- Enum.map(1..@cases, fn _ -> block() end),
+        not String.contains?(b, ["<<", "..."]),
+        {:ok, map} when is_map(map) <- [YamlElixir.read_from_string(b)],
+        Enum.all?(Map.keys(map), &is_binary/1),
+        {:ok, order, values, degraded} <- [Frontmatter.parse_yaml(b)] do
+      {want, bad} = Frontmatter.encode_values(map)
+      assert values == want, inspect(b)
+      assert Enum.sort(order) == Enum.sort(Map.keys(want)), inspect(b)
+      assert Enum.sort(Enum.map(degraded, & &1.key)) == Enum.sort(bad), inspect(b)
+    end
+  end
+
+  @tag timeout: :infinity
   test "every single generated line, alone, matches YamlElixir" do
     :rand.seed(:exsss, {1877, 4, 5})
     blocks = for _ <- 1..(@cases * 3), do: Enum.join(entry(), "\n") <> "\n"
@@ -425,9 +451,7 @@ defmodule Engram.Native.FrontmatterParseTest do
     assert blocks |> Enum.uniq() |> mismatches() |> Enum.take(10) == []
   end
 
-  # Not in the generator: YamlElixir renames each `<<` key to a fresh
-  # "<<N", so the oracle differs from itself run to run.
-  test "the merge key << is left to YamlElixir" do
+  test "the merge key << is left to yamerl" do
     assert Engram.Native.frontmatter_parse("<<: x\n") == nil
   end
 
