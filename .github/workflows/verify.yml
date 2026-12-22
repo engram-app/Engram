@@ -1403,19 +1403,9 @@ jobs:
 
           # --- Ollama reachability check (background) ---
           (
-            if curl -sf http://10.0.20.214:11434/api/tags > /dev/null 2>&1; then
-              echo "Ollama OK"
+            if ci/bin/wait-embedder http://10.0.20.214:11434; then
               touch "${MARKER_PREFIX}-ollama.marker"
-              # Warm the embed model while the stack boots. The shared Ollama
-              # unloads it after 10 idle minutes and on every auto-update
-              # restart; a cold load (~25s) stalls the first embed batch ~50s
-              # and the backlog pushes test_32/test_50 past their index waits.
-              curl -sf --max-time 120 http://10.0.20.214:11434/api/embed \
-                -d '{"model":"mxbai-embed-large","input":"warm","keep_alive":"30m"}' > /dev/null \
-                && echo "Ollama embed model warm" \
-                || echo "WARNING: Ollama embed warm-up failed"
             else
-              echo "WARNING: Ollama on FastRaid not reachable — embedding tests may fail"
               touch "${MARKER_PREFIX}-ollama-warn.marker"
             fi
           ) > "${MARKER_PREFIX}-ollama.log" 2>&1 &
@@ -1447,18 +1437,13 @@ jobs:
           # compose labels landed.
           grep 'engram-ci.runner=' "${MARKER_PREFIX}-stack.log" || true
 
-          echo "Waiting for Ollama check..."
-          for i in $(seq 1 30); do
+          echo "Waiting for the embedder check..."
+          for _ in $(seq 1 200); do
             if [ -f "${MARKER_PREFIX}-ollama.marker" ] || [ -f "${MARKER_PREFIX}-ollama-warn.marker" ]; then break; fi
             sleep 1
           done
-          if [ -f "${MARKER_PREFIX}-ollama-warn.marker" ]; then
-            cat "${MARKER_PREFIX}-ollama.log"
-          elif [ -f "${MARKER_PREFIX}-ollama.marker" ]; then
-            echo "Ollama OK"
-          else
-            echo "WARNING: Ollama check timed out. Logs:"; cat "${MARKER_PREFIX}-ollama.log" 2>/dev/null || true
-          fi
+          cat "${MARKER_PREFIX}-ollama.log"
+          [ -f "${MARKER_PREFIX}-ollama.marker" ] || exit 1
 
       # test_88_mcp_conformance shells out to the pinned @mcpjam/cli via npx,
       # so the API-only tier now needs node. The test ASSERTS npx is present
@@ -2059,19 +2044,9 @@ jobs:
 
           # --- Ollama reachability check (background) ---
           (
-            if curl -sf http://10.0.20.214:11434/api/tags > /dev/null 2>&1; then
-              echo "Ollama OK"
+            if ci/bin/wait-embedder http://10.0.20.214:11434; then
               touch "${MARKER_PREFIX}-ollama.marker"
-              # Warm the embed model while the stack boots. The shared Ollama
-              # unloads it after 10 idle minutes and on every auto-update
-              # restart; a cold load (~25s) stalls the first embed batch ~50s
-              # and the backlog pushes test_32/test_50 past their index waits.
-              curl -sf --max-time 120 http://10.0.20.214:11434/api/embed \
-                -d '{"model":"mxbai-embed-large","input":"warm","keep_alive":"30m"}' > /dev/null \
-                && echo "Ollama embed model warm" \
-                || echo "WARNING: Ollama embed warm-up failed"
             else
-              echo "WARNING: Ollama on FastRaid not reachable — embedding tests may fail"
               touch "${MARKER_PREFIX}-ollama-warn.marker"
             fi
           ) > "${MARKER_PREFIX}-ollama.log" 2>&1 &
@@ -2099,18 +2074,13 @@ jobs:
             echo "CI stack timed out (5 min). Logs:"; cat "${MARKER_PREFIX}-stack.log"; exit 1
           fi
 
-          echo "Waiting for Ollama check..."
-          for i in $(seq 1 30); do
+          echo "Waiting for the embedder check..."
+          for _ in $(seq 1 200); do
             if [ -f "${MARKER_PREFIX}-ollama.marker" ] || [ -f "${MARKER_PREFIX}-ollama-warn.marker" ]; then break; fi
             sleep 1
           done
-          if [ -f "${MARKER_PREFIX}-ollama-warn.marker" ]; then
-            cat "${MARKER_PREFIX}-ollama.log"
-          elif [ -f "${MARKER_PREFIX}-ollama.marker" ]; then
-            echo "Ollama OK"
-          else
-            echo "WARNING: Ollama check timed out. Logs:"; cat "${MARKER_PREFIX}-ollama.log" 2>/dev/null || true
-          fi
+          cat "${MARKER_PREFIX}-ollama.log"
+          [ -f "${MARKER_PREFIX}-ollama.marker" ] || echo "::warning::no embeddings; tests that search may fail"
 
       # ------------------------------------------------------------------
       # Local-auth API tests (absorbed from the deleted e2e-local job).
@@ -4045,6 +4015,9 @@ jobs:
       - name: CI shards self-check
         # Every partition runs once per CPU, and each collector goes red with a shard.
         run: bash test/scripts/ci_shards_test.sh
+
+      - name: embedder wait self-check
+        run: bash test/scripts/wait_embedder_test.sh
 
       - name: pre-push hook self-check
         run: bash test/scripts/pre_push_hook_test.sh

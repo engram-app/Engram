@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Waits until the shared CI Ollama really embeds, and leaves the model loaded.
+#
+# It is down for a while during its host's daily update, and unloads the model
+# after 10 idle minutes; a cold load (~25 s) stalls the first embed batch. Only
+# an embed proves it works: /api/tags answers while embedding hangs.
+#
+# Usage: wait-embedder <base url> [max seconds, default 180]
+set -uo pipefail
+
+url="${1:?usage: wait-embedder <base url> [max seconds]}"
+end=$((SECONDS + ${2:-180}))
+while :; do
+  left=$((end - SECONDS))
+  [ "$left" -gt 0 ] || break
+  if curl -sf --max-time "$left" "$url/api/embed" \
+    -d '{"model":"mxbai-embed-large","input":"warm","keep_alive":"30m"}' > /dev/null; then
+    echo "embedder OK"
+    exit 0
+  fi
+  sleep "${WAIT_EMBEDDER_PAUSE:-5}"
+done
+echo "::error::the CI embedding server at $url did not embed within ${2:-180} s; every search test would time out"
+exit 1
