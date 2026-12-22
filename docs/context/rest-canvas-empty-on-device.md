@@ -65,6 +65,10 @@ node through the room, and the REST JSON is gone from the user's point of view.
   body has (`body_seeded`, #3136): a card added to that blank-looking canvas
   replaced the board. A board the user emptied keeps its ops, so it is not
   seeded.
+- The heal skips a text-seeded board whose stored body contradicts the state
+  (another value, or a card only the body has): counted `conflict_skipped`,
+  logged by hashed id (`canvas heal skipped`), left for a person. It stays
+  shown empty on devices.
 - A move of a canvas keeps its doc as is (`unedited_canvas/3`): re-ingesting a
   stale stored body would delete nodes added since.
 - A blind (no `base_hash`) MCP or API-key write to an existing canvas is

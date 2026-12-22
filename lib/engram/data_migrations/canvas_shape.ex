@@ -12,6 +12,9 @@ defmodule Engram.DataMigrations.CanvasShape do
     * `reprojected`: a plugin canvas whose `notes.content` is "" (the old
       structural checkpoint never projected it). A checkpoint writes it.
 
+  A `text_seeded` board whose two copies contradict is skipped and counted
+  `conflict_skipped` (`CanvasHeal`); it does not hold the ledger open.
+
   A note with a live room is left for a later pass (its room heals it on
   bind; a detached checkpoint would race the room). A note counts as fixed
   only once the checkpoint committed it.

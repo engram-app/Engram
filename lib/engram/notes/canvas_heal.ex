@@ -22,6 +22,11 @@ defmodule Engram.Notes.CanvasHeal do
       never projected (the structural checkpoint left it ""). The checkpoint
       writes the projection; the doc is not changed.
 
+  The heal never picks a winner between two copies that contradict
+  (`BodyDrift.contradicts?/2`): a `text_seeded` board whose stored body holds
+  other contents is left as it is, counted `conflict_skipped` and logged by
+  hashed id, for a person to look at.
+
   A board the user emptied is never seeded. Its doc still holds the ops that
   made and deleted the cards (a Yjs state vector never shrinks), so only a doc
   that never held one op (`CrdtBridge.client_count/1` 0, snapshot and tail) is
@@ -47,6 +52,8 @@ defmodule Engram.Notes.CanvasHeal do
 
   alias Engram.Accounts.User
   alias Engram.Crypto
+  alias Engram.Crypto.HMAC
+  alias Engram.Logger.Metadata
 
   alias Engram.Notes.{
     BodyDrift,
@@ -60,6 +67,8 @@ defmodule Engram.Notes.CanvasHeal do
   }
 
   alias Engram.Workers.CheckpointNote
+
+  require Logger
 
   @event [:engram, :notes, :canvas_healed]
   @actor "canvas_heal"
@@ -82,7 +91,12 @@ defmodule Engram.Notes.CanvasHeal do
       emit(kind, "bind")
       :healed
     else
-      _ -> :noop
+      {_kind, :conflict} ->
+        emit("conflict_skipped", "bind")
+        :noop
+
+      _ ->
+        :noop
     end
   end
 
@@ -90,7 +104,7 @@ defmodule Engram.Notes.CanvasHeal do
   # caller's tenant transaction. Bind and the sweep both start here.
   defp heal_doc(user, note_id, doc) do
     cond do
-      CrdtBridge.body_of(doc) != "" -> {"text_seeded", heal_text(note_id, doc)}
+      CrdtBridge.body_of(doc) != "" -> {"text_seeded", heal_text(user, note_id, doc)}
       CrdtBridge.client_count(doc) == 0 -> {"body_seeded", seed_body(user, note_id, doc)}
       true -> :none
     end
@@ -122,6 +136,11 @@ defmodule Engram.Notes.CanvasHeal do
         written(token, kind)
 
       {:ok, {_kind, :unparseable}} ->
+        :ok
+
+      # Left for a person: the walk is still complete.
+      {:ok, {_kind, :conflict}} ->
+        emit("conflict_skipped", "sweep")
         :ok
 
       {:ok, :none} ->
@@ -173,18 +192,31 @@ defmodule Engram.Notes.CanvasHeal do
 
   # Inside the caller's tenant transaction: snapshot, then heal, never one
   # without the other.
-  defp heal_text(note_id, doc) do
+  defp heal_text(user, note_id, doc) do
     case CanvasCodec.parse(CrdtBridge.body_of(doc)) do
-      {:ok, _} ->
-        if snapshot(note_id) == :ok do
-          :healed = CanvasCodec.heal_text_seeded(doc)
-        else
-          :snapshot_failed
-        end
-
+      {:ok, _} -> heal_parsed_text(user, note_id, doc)
       # Not a canvas: those bytes are all the room has. Leave them.
-      :error ->
-        :unparseable
+      :error -> :unparseable
+    end
+  end
+
+  defp heal_parsed_text(user, note_id, doc) do
+    with %Note{} = raw <- NoteBody.get(note_id),
+         {:ok, %Note{content: stored}} <- Crypto.decrypt_note_body_stored(raw, user),
+         false <- BodyDrift.contradicts?(CanvasCodec.project(doc), stored || ""),
+         :ok <- snapshot_fun().(raw) do
+      :healed = CanvasCodec.heal_text_seeded(doc)
+    else
+      true ->
+        Logger.warning(
+          "canvas heal skipped, copies contradict note=#{HMAC.hash_id(note_id)}",
+          Metadata.with_category(:warning, :sync)
+        )
+
+        :conflict
+
+      _ ->
+        :snapshot_failed
     end
   end
 
@@ -215,14 +247,9 @@ defmodule Engram.Notes.CanvasHeal do
     end
   end
 
-  # The pre-heal body into version history, whatever the tier's history
-  # setting: this copy is the undo of a heal, not a user feature.
-  defp snapshot(note_id) do
-    case NoteBody.get(note_id) do
-      %Note{} = raw -> snapshot_fun().(raw)
-      nil -> :error
-    end
-  end
+  # The pre-heal body goes into version history whatever the tier's history
+  # setting (`snapshot_fun/0`): this copy is the undo of a heal, not a user
+  # feature.
 
   # Test seam: compiled in only where `:canvas_heal_test_seams` is set at
   # compile time (config/test.exs), so no runtime config can swap the history

@@ -212,6 +212,29 @@ defmodule Engram.Notes.BodyDrift do
   end
 
   @doc """
+  Whether two copies of a canvas contradict each other: `stored`
+  (`content_ct`) holds a card, edge or top-level key that `held`, the doc's
+  projection, lacks or holds with another value, or is text that cannot be
+  compared. More in `held` is no contradiction, nor is an empty `stored`.
+  A repair never picks a winner between such copies (`CanvasHeal`).
+  """
+  @spec contradicts?(String.t(), String.t()) :: boolean()
+  def contradicts?(held, stored) do
+    String.trim(stored) != "" and
+      case {canvas_data(held), canvas_data(stored)} do
+        {{:ok, held}, {:ok, stored}} -> not Enum.all?(stored, &within?(&1, held))
+        _ -> true
+      end
+  end
+
+  # `==`, as `same_data?/2`: `200` and `200.0` are one number.
+  defp within?({key, elements}, held) when key in ["nodes", "edges"] and is_list(elements) do
+    Enum.all?(elements, fn element -> Enum.any?(List.wrap(held[key]), &(&1 == element)) end)
+  end
+
+  defp within?({key, value}, held), do: Map.has_key?(held, key) and held[key] == value
+
+  @doc """
   A canvas's JSON as data, `nodes` and `edges` always there, unrounded.
   `:repeated_key` where an object has a key twice (a parser keeps one, so the
   other's value is only in the text), `:error` for text that is no JSON object.

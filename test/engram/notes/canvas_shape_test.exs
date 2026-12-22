@@ -12,6 +12,7 @@ defmodule Engram.Notes.CanvasShapeTest do
   use Engram.DataCase, async: false
 
   import Ecto.Query
+  import ExUnit.CaptureLog
 
   alias Engram.{Crypto, Notes, Repo, ServiceConfig}
   alias Engram.DataMigrations.CanvasShape
@@ -307,6 +308,82 @@ defmodule Engram.Notes.CanvasShapeTest do
       put_state!(u, note.id, doc)
       _ = bind(u, note)
       refute_received {:canvas_healed, _, _}
+    end
+  end
+
+  describe "the heal never picks a winner between two copies that contradict (#3136)" do
+    # A board a device shows empty (JSON only in the text) whose stored body
+    # holds `stored` instead of what the state holds.
+    defp text_beside!(user, vault, stored) do
+      note = write(user, vault, "c.canvas", stored)
+      {:ok, %{state: state}} = CrdtBridge.merge_plaintext(nil, @json)
+      {:ok, doc} = CrdtBridge.doc_from_state(state)
+      put_state!(user, note.id, doc)
+      note
+    end
+
+    defp healed_copies(user, note_id) do
+      Repo.with_tenant!(user.id, fn ->
+        Repo.all(from(r in Revision, where: r.note_id == ^note_id and r.actor == "canvas_heal"))
+      end)
+    end
+
+    defp differs, do: String.replace(@json, "hello", "HELLO")
+
+    defp extra_card,
+      do: String.replace(@json, ~s("nodes":[), ~s("nodes":[{"id":"n9","type":"text"},))
+
+    for {name, stored} <- [
+          {"same card, other text", :differs},
+          {"a card only the body has", :extra}
+        ] do
+      test "bind: #{name} is skipped, counted and logged by hashed id", %{user: u, vault: v} do
+        ServiceConfig.put_override(:canvas_shape_heal, true)
+        stored = if unquote(stored) == :differs, do: differs(), else: extra_card()
+        note = text_beside!(u, v, stored)
+        before = get!(u, v, "c.canvas").content
+
+        {doc, log} = with_log(fn -> bind(u, note) end)
+
+        assert CrdtBridge.body_of(doc) == @json
+        assert CanvasCodec.empty?(doc)
+        assert_received {:canvas_healed, "conflict_skipped", "bind"}
+        refute_received {:canvas_healed, "text_seeded", _}
+        assert log =~ "canvas heal skipped"
+        assert log =~ Engram.Crypto.HMAC.hash_id(note.id)
+        refute log =~ note.id
+        assert healed_copies(u, note.id) == []
+        assert get!(u, v, "c.canvas").content == before
+      end
+    end
+
+    test "sweep: skipped, the stored body untouched, and the walk still finishes",
+         %{user: u, vault: v} do
+      ServiceConfig.put_override(:canvas_shape_heal, true)
+      note = text_beside!(u, v, differs())
+      before = get!(u, v, "c.canvas").content
+
+      drain(10)
+
+      assert_received {:canvas_healed, "conflict_skipped", "sweep"}
+      refute_received {:canvas_healed, "text_seeded", _}
+      assert get!(u, v, "c.canvas").content == before
+      assert CrdtBridge.body_of(room_doc(u, note.id)) == @json
+      assert CanvasShape.run_pass(batch: 1) == :done
+    end
+
+    test "a state with more cards than the body, the shared ones equal, still heals",
+         %{user: u, vault: v} do
+      ServiceConfig.put_override(:canvas_shape_heal, true)
+
+      one =
+        ~s({"nodes":[{"id":"n1","type":"text","text":"hello","x":0,"y":0}],"edges":[]})
+
+      note = text_beside!(u, v, one)
+      doc = bind(u, note)
+
+      assert nodes(CanvasCodec.project(doc)) == ["n1", "n2"]
+      assert_received {:canvas_healed, "text_seeded", "bind"}
     end
   end
 
