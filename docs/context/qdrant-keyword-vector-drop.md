@@ -94,15 +94,18 @@ Stop at the first one that does not hold.
 2. **kwsearch is complete.** After the drop a chunk missing there is found by
    no keyword search until it is repaired. All three must hold, whatever the
    date:
-   - Two finished walks in a row repaired 0 and skipped 0 notes.
+   - Two finished walks in a row repaired 0 live notes and skipped 0 notes.
+     Repairs with `note="gone"` (trashed or missing notes) do not count: no
+     search shows those leftovers.
    - The second of them is a daily one (about 01:50 UTC, every user compared
      with Postgres), not only the hourly repair of Engram#3157.
    - The 24 hours before the drop had no failed kwsearch read (the query in 1).
 
    Per walk: `keyword_reconcile_runs_total{outcome="done"}` went up while
-   `keyword_reconcile_repaired_total` and `keyword_reconcile_skipped_total` did
-   not (all `engram_prom_ex_search_...{env="prod"}`). A repair starts the count
-   again. On 2026-12-22 every daily walk still repaired the same 192 notes;
+   `keyword_reconcile_repaired_total{note="live"}` and
+   `keyword_reconcile_skipped_total` did not (all
+   `engram_prom_ex_search_...{env="prod"}`). An older release has no `note`
+   label and counts both kinds together. A live repair starts the count again. On 2026-12-22 every daily walk still repaired the same 192 notes;
    Engram#3157 is the fix and must be running first.
 3. **The writes are stopped.** `keyword_sparse_write` has been `false` for at
    least 10 minutes, so no job still holds a keyword vector. (A late write is

@@ -1213,6 +1213,8 @@ defmodule Engram.Workers.EmbedNote do
       # (index budget on, every changed chunk already known). Past the pass
       # embed budget that pass continues like any other: snooze, no attempt.
       {:error, :embed_continues} -> {:snooze, 1}
+      # Trashed or deleted mid-job: no retry helps.
+      {:error, :note_deleted} -> {:discard, :note_deleted}
       {:error, reason} -> {:error, reason}
     end
   end

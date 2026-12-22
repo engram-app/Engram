@@ -1400,10 +1400,26 @@ defmodule Engram.Indexing do
 
   # The note is gone (`content_current!/1`): delete the points this pass
   # upserted, which may have landed after the account's PurgeUserVectors.
-  # Reused points predate the pass, so the purge or the note delete already
-  # covered them. A failed delete leaves them for OrphanSweep, as before.
+  # Reused points predate the pass, so the purge or the note delete covers
+  # them: `DeleteNoteIndex` drops every point its rows name and every point
+  # filed under the note id. A failed delete leaves them for OrphanSweep.
+  #
+  # A trashed note can be restored before this delete, and point ids are a
+  # function of the content, so a new pass writes the same ids. An EmbedNote
+  # pass cannot overlap this one (its `CrashGuard` stamp stands until this
+  # returns), but `RefreshKeywordVectors` takes no stamp. So, as in
+  # `delete_note_index/2`: a note found live after the delete is re-embedded.
+  defp drop_written_if_deleted({:error, :note_deleted} = err, _note, []), do: err
+
   defp drop_written_if_deleted({:error, :note_deleted} = err, note, points) do
     _ = delete_points(note.user_id, Enum.map(points, & &1.id))
+
+    {:ok, _} =
+      Repo.with_tenant(note.user_id, fn ->
+        :ok = ChunkRows.lock_notes!([note.id])
+        if live_note?(note.id), do: flag_notes_for_rebuild([note.id], Repo)
+      end)
+
     err
   end
 
@@ -1525,20 +1541,24 @@ defmodule Engram.Indexing do
   # Voyage embedded, #2800) rolls back with `:note_deleted`, and
   # `commit_index/2` removes the points this pass just wrote: the account's
   # PurgeUserVectors may already have run, so nothing else would before the
-  # daily OrphanSweep. The lock is also the note lock `ChunkRows` takes first.
+  # daily OrphanSweep. A note trashed meanwhile counts as deleted: its
+  # `DeleteNoteIndex` may have run too, and this commit would bring its rows,
+  # points and keyword docs back. A restore queues a new pass. The lock is
+  # also the note lock `ChunkRows` takes first.
   defp content_current!(note) do
     current =
       Repo.one(
         from(n in Note,
           where: n.id == ^note.id and n.kind == "note",
-          select: {n.content_hash},
+          select: {n.content_hash, n.deleted_at},
           lock: "FOR UPDATE"
         )
       )
 
     case {current, note.content_hash} do
       {nil, _} -> Repo.rollback(:note_deleted)
-      {{now}, hash} when is_binary(hash) and now not in [nil, hash] -> Repo.rollback(:superseded)
+      {{_, trashed_at}, _} when trashed_at != nil -> Repo.rollback(:note_deleted)
+      {{now, _}, hash} when is_binary(hash) and now not in [nil, hash] -> Repo.rollback(:superseded)
       _ -> :ok
     end
   end
