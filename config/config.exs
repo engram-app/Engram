@@ -343,7 +343,8 @@ config :engram, Oban,
         {"18 * * * *", Engram.Workers.LegalNoticeDispatch},
         # The one-off full body audit: starts within the hour of the
         # `body_drift_audit` flag going on, a no-op while it is off or done.
-        {"37 * * * *", Engram.Workers.BodyDriftAuditRun},
+        # Not in hour 10: the daily oban_jobs reindex has 10:37.
+        {"37 0-9,11-23 * * *", Engram.Workers.BodyDriftAuditRun},
         {"38 * * * *", Engram.Workers.IdempotencyPrune},
         # Vector cache expiry: rows 24 h after insert, hourly in capped batches.
         {"8 * * * *", Engram.Workers.VectorCachePrune},

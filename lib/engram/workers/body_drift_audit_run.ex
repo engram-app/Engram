@@ -6,7 +6,8 @@ defmodule Engram.Workers.BodyDriftAuditRun do
 
   ## One run per flip
 
-  The hourly cron entry starts it, so within the hour of the flag going on.
+  The cron entry (:37 of every hour but 10 UTC) starts it, so within the hour
+  of the flag going on, two around 10:37.
   Jobs run on worker nodes only (web runs no queues), one at a time fleet-wide
   (`unique`, any incomplete state). The run's state is one row,
   `body_drift_audit` in `Engram.Maintenance.Cursor`:

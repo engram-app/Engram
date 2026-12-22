@@ -30,10 +30,11 @@ on only by a reviewed flags PR, after a staging proof.
 `body_drift_audit` (boolean, default OFF, flags-only) runs the read-only
 `Engram.Notes.BodyDriftAudit` over every live note once per flip
 (`Engram.Workers.BodyDriftAuditRun`, a worker-node job; starts at the next
-:37). A deploy or restart resumes it; `false` or absent stops it after the
-note in hand, forgets its progress and re-arms it. To run it again after a
+:37, except 10:37 UTC, which is the daily reindex's). A deploy or restart
+resumes it; `false` or absent stops it after the note in hand, forgets its
+progress and re-arms it. To run it again after a
 finished run, leave the flag off until `body drift audit re-armed` is logged
-(the next :37 tick); turned on sooner, the old result stands and nothing runs.
+(the next such tick); turned on sooner, the old result stands and nothing runs.
 The engram-infra `service_flags/schema.json` needs the property before the
 flip PR.
 

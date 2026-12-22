@@ -13,8 +13,6 @@ defmodule Engram.Workers.BodyDriftAuditRunTest do
   import Engram.ServiceFlagsHelpers
   import ExUnit.CaptureLog
 
-  require Logger
-
   alias Engram.Crypto
   alias Engram.Maintenance.Cursor
   alias Engram.Notes
