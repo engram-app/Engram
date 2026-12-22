@@ -10205,7 +10205,8 @@ defmodule Engram.Notes do
     target_hmac = Crypto.hmac_field(filter_key, folder)
 
     # The notes leg and the marker leg in ONE statement, each arm on its own
-    # index, in one snapshot with the drift read.
+    # index, in one snapshot with the drift read; then the explicit folder row,
+    # all an empty folder has once markers stop.
     Repo.with_tenant_snapshot!(user.id, fn ->
       live = scoped_live(user, vault)
       drift = drift || placed_drift(user, vault)

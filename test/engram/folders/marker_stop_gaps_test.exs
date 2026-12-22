@@ -59,4 +59,24 @@ defmodule Engram.Folders.MarkerStopGapsTest do
     assert explicit(u, v) == ["E"]
     assert {:ok, %{folders: 0}} = Folders.restore_op(u, v, op)
   end
+
+  test "a restored folder that had an old marker is counted", %{user: u, vault: v} do
+    Engram.ServiceConfig.put_override(:folder_marker_stop, false)
+    mark!(u, v, ["M"])
+    Engram.ServiceConfig.put_override(:folder_marker_stop, true)
+    op = Ecto.UUID.generate()
+    {:ok, _} = Folders.delete(u, v, "M", recursive: true, op_id: op)
+
+    assert {:ok, %{folders: 1}} = Folders.restore_op(u, v, op)
+    assert explicit(u, v) == ["M"]
+  end
+
+  test "a batch move onto an empty folder is a conflict and moves nothing",
+       %{user: u, vault: v} do
+    {:ok, %{folders: [%{id: a}]}} = Folders.create_markers(u, v, ["A"])
+    mark!(u, v, ["T/A"])
+
+    assert {:error, {:conflict, ^a}} = Folders.batch_move(u, v, [a], {:path, "T"})
+    assert explicit(u, v) == ["A", "T/A"]
+  end
 end
