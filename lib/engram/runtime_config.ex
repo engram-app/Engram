@@ -42,6 +42,15 @@ defmodule Engram.RuntimeConfig do
   @dev_encryption_master_key "uB2okhpf1lb6quoXIk+ZVIQDenCUnGnZuTb8IA/iZ4w="
 
   @doc """
+  Whether a per-user DEK rotation may run. Only exactly `true`: a rotation
+  that is interrupted loses data (#3198), so a typo or an empty value must
+  leave it refused.
+  """
+  @spec dek_rotation_enabled?((String.t() -> String.t() | nil)) :: boolean()
+  def dek_rotation_enabled?(getenv) when is_function(getenv, 1),
+    do: getenv.("DEK_ROTATION_ENABLED") == "true"
+
+  @doc """
   A comma-separated env value as a list: each entry trimmed, empty entries
   dropped, `nil` as `[]`. The one parser for every list-valued env var.
   """
