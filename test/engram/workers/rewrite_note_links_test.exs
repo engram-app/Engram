@@ -745,6 +745,9 @@ defmodule Engram.Workers.RewriteNoteLinksTest do
     {:ok, _job} =
       args_for(user, vault, renamed)
       |> Map.put("batch_size", 1)
+      # As every enqueue site does. Without it the job dates its rename by
+      # `inserted_at`, the sandbox transaction's start, before the rename.
+      |> Map.put("renamed_at", DateTime.to_iso8601(DateTime.utc_now()))
       |> RewriteNoteLinks.new()
       |> Oban.insert()
 
