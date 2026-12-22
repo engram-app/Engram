@@ -96,35 +96,46 @@ e2e matrix.
 |---|---|
 | `ledger-append` | On the nightly `schedule`, appends one JSONL line per suite (`e2e-clerk/crdt/browser` **+ `headless-protocol`**) to the `ci-ledger` orphan branch and prints a trailing-14-night flake rate. Never gates. This is the evidence that decides when `headless-protocol` graduates to required. |
 
-### Lint stops e2e; runner placement (2026-12-06)
+### Shards and runner placement (2026-12-21, goal: gate in 7 min)
 
-`e2e-clerk`, `e2e-crdt`, `e2e-browser` and `headless-protocol` all need `lint`
-and skip when `needs.lint.result == 'failure'`. A lint that skipped (fingerprint
-marker, repository_dispatch) still lets them run. Cost: e2e now starts after
-prebuild-mix + lint instead of prebuild-ci-image (~5 min later on average, up
-to ~8; 12 runs measured 2026-12-06), so a green PR's run, and its god CI slot,
-lasts that much longer; win: a red-lint PR no longer burns ~25 heavy-runner
-min of e2e.
+Before: a branch run took 15-22 min. The arm64 ExUnit job (one 15 min job) or
+an e2e suite that waited for lint finished last.
 
-Short jobs pinned to the `light` pool (FastRaid `fastraid-*` runners only;
-`minipc-2` has no `light` label): `fingerprint`, `version-check`, `e2e-lint`,
-`frontend-lint`, `static-checks`, `storage-database`, `headless-protocol`,
-`ci`, `record-pass`, `report-e2e-to-plugin`, `submit-dep-graph`, the alert and
-ledger jobs. Deliberately unpinned: `migration-gates` (its N-1 step compiles
-the app plus NIF twice, 13 min seen), `prebuild-ci-image` (image build of the
-release on a miss) and `deploy-frontend` (prod path, left alone).
+- **`exunit`**: the whole suite on x86 and arm64, 5 shards each, 3 partitions
+  per shard (`ci/bin/exunit-shard`). `unit-tests` is the required check: it
+  collects the shards and `db-gates` (OpenAPI drift, splinter, squawk,
+  rollback, the self-host vector-store pin).
+- **GitHub-hosted**: `exunit`, `db-gates`, `lint`, `frontend-lint`, and the
+  small `unit-tests`, `version-check`, `e2e-lint`, `static-checks`, `ci`. Free while
+  this repo is public; if it goes private these minutes are billed. The Elixir ones share
+  `.github/actions/hosted-mix` (GitHub cache, not the LAN one) and do not wait
+  for `prebuild-mix`. `record-gates` saves their markers, because the
+  marker registry is LAN-only; `ci` waits for it, so a merge finds them. After
+  a `mix.lock` change, new branches compile cold until main saves a cache
+  (the nightly, at the latest).
+- **`e2e-clerk-shard` (3) and `e2e-crdt-shard` (2)**: whole files, split by
+  `e2e/scripts/shard_tests.py`. Every shard has its own stack, vaults and Clerk
+  users (`E2E_SHARD`). The `e2e-clerk` and `e2e-crdt` jobs collect them; the
+  release gate (`deploy-prod.yml`) reads those two names.
+- **e2e does not wait for `lint`.** It did from 2026-12-06, to save the
+  ~1 in 8 runs where lint is red, at 3-9 min on every other run.
+- **`heavy`** is for e2e and `native`. One run's e2e fills 6 heavy runners;
+  with several runs active, e2e queues. `gamingpc-*` is off while the PC is in
+  use, which leaves 4. One gate shares the pool: `native`, which runs only
+  when `native/` changed, so a Rust PR can wait behind another run's e2e.
+- **Any LAN runner** (no weight label): `fingerprint`, `storage-database`,
+  `headless-protocol`, the collectors and the recorders. They need the LAN
+  registry or stack, not a host. Pinned to `light`, `fingerprint` waited
+  14-22 min on 2026-12-22 while the heavy runners were idle.
+- **`light`**: only `prebuild-mix`, when its cache is warm. FastRaid is 3-5x
+  slower than the other hosts on CPU work.
+- `prebuild-mix` follows fingerprint's `mix-pool` output (`ci/bin/mix-pool`):
+  `light` only when `skip-native == 'true'` and `mix.lock` plus
+  `ci/mix-builder` match main, else `heavy`.
 
-`prebuild-mix` and `lint` follow fingerprint's `mix-pool` output (2026-12-10),
-decided by `ci/bin/mix-pool`: `light` only when `skip-native == 'true'` and
-`mix.lock` plus `ci/mix-builder` match main (on a main push, the previous tip),
-else `heavy`. The `_build` cache key holds the lock hash with no fallback, so a
-lock bump compiles deps and the Rust NIF cold even with `native/` untouched.
-Measured over 113 runs on 2026-12-10: both took under 3 min in 96% of runs,
-yet waited a median 4.4 and 4.3 min for a heavy slot, in series, ahead of
-unit-tests and every e2e suite. Only 4 heavy slots are always on
-(`runner-1..3`, `minipc-1`; `gamingpc-*` is off while the PC is in use).
-`test/scripts/runner_pool_test.sh` (static checks) pins this and keeps
-unit-tests, the e2e suites and `native` on `heavy`.
+`test/scripts/ci_shards_test.sh` and `runner_pool_test.sh` (static checks) pin
+the shard sets, collectors, markers and runner placement. The slowest test modules are in each shard's job summary
+(`SLOWMOD` lines, `Engram.Test.SlowModules`).
 
 ## Why `ci` is the only required check
 
@@ -134,9 +145,10 @@ not in branch protection. The ruleset says "`ci` must pass"; the `ci` job
 internally decides a flaky e2e is a `::warning::` while a red unit-test is
 `::error::`. So the de-gate was a workflow edit, never a ruleset edit.
 
-`ci`'s `needs` (verified 2026-12-06): `[fingerprint, prebuild-ci-image,
-version-check, unit-tests, native, lint, frontend-lint, e2e-lint,
-storage-database, migration-gates, static-checks]`. It exits non-zero if a
+`ci`'s `needs` (verified 2026-12-21): `[fingerprint, prebuild-ci-image,
+version-check, unit-tests, native, native-arm64, image-arm64, exunit, db-gates,
+lint, frontend-lint, e2e-lint, storage-database, migration-gates,
+static-checks, record-gates]` (the last for its timing, not its result). It exits non-zero if a
 **deterministic** need failed, if `fingerprint` itself did not succeed (every
 gate skipped, nothing verified), or if `e2e-target-suite` is set (a targeted
 `[e2e: ...]` run is never mergeable).
