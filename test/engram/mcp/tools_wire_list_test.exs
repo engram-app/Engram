@@ -17,14 +17,10 @@ defmodule Engram.MCP.ToolsWireListTest do
     refute "create_upload_link" in Enum.map(snapshot, & &1["name"])
   end
 
-  test "wire_list/0 renders every listed tool with string keys and no handler" do
-    # Dark tools are listed only with their flag on: turn it on so every tool
-    # in the catalog must appear.
-    Engram.ServiceConfig.put_override(:direct_attachments, true)
-    Engram.ServiceConfig.put_override(:mcp_upload_links, true)
-    Engram.ServiceConfig.put_override(:mcp_file_params, true)
-    with_staging_bucket()
-    wire = Tools.wire_list()
+  test "wire_list renders every tool in the catalog with string keys and no handler" do
+    # Accept every name: the import and its probe are never listed together,
+    # so no flag state lists the whole catalog.
+    wire = Tools.wire_list(fn _name -> true end)
 
     assert length(wire) == length(Tools.list())
 
