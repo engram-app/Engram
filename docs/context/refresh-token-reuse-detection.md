@@ -61,8 +61,8 @@ decides under the same per-user lock:
 |---|---|---|
 | any | absent or malformed | as before the field existed (never a 400: plugins read it as a sign-out) |
 | live | unknown | rotate; the child is stored under `next` |
-| revoked | live, same family | **the repeat**: new access token, same `next`, nothing written, at any age |
-| cleaned up (7 days) | live | the same: `next` alone is a full credential |
+| revoked | live, same family | **the repeat**: new access token, same `next`, nothing written, until cleanup deletes `old` (7 days) |
+| unknown, or cleaned up (7 days) | stored | the old rules for `next` alone: it rotates, the server mints the child |
 | revoked | unknown | the old rules: child under `next` inside the leeway, breach past it |
 | revoked | revoked, same family | the old rules for `old` alone |
 | any | another family, `next == old`, expired, or `old` still live | refused, nothing changed, nothing killed |
@@ -70,6 +70,14 @@ decides under the same per-user lock:
 - **The theft check is not weaker.** `old` alone behaves as before and the
   leeway stays 30 s. The repeat needs `next`, and whoever holds `next` can
   already refresh with it.
+- **An unknown `old` must rotate `next`, never repeat.** A repeat leaves no
+  trace, so a stolen live token plus a made-up `old` would mint access tokens
+  for 90 days without the reuse that exposes a thief.
+- **What the repeat does give away:** someone holding both tokens can ask again
+  without rotating, so until `old` is cleaned up (7 days) they are only noticed
+  if they ask again after the real device rotated `next`.
+- Another user storing the same `next` first (unique index) is a refusal; the
+  rotation is rolled back, so `old` stays live.
 - `next` keeps its own 90-day expiry across repeats; the next real rotation
   starts a new one.
 - `engram_prom_ex_reliability_auth_device_refresh_repeat_total{leeway}` counts

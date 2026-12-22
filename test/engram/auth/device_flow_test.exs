@@ -742,7 +742,7 @@ defmodule Engram.Auth.DeviceFlowTest do
       end
     end
 
-    test "the pair still answers after cleanup deleted the old row" do
+    test "the pair still answers after cleanup deleted the old row, by rotating next" do
       d = fresh_device()
       next = next_token()
       {:ok, _} = DeviceFlow.refresh_access_token(d.old, next)
@@ -750,11 +750,45 @@ defmodule Engram.Auth.DeviceFlowTest do
       DeviceFlow.cleanup_expired()
       assert row(d.old) == nil
 
-      assert {:ok, %{refresh_token: ^next}} = DeviceFlow.refresh_access_token(d.old, next)
-      assert [%{revoked_at: nil}] = all_rows()
+      assert {:ok, reply} = DeviceFlow.refresh_access_token(d.old, next)
+      assert reply.refresh_token != next
+      assert %{revoked_at: nil, family_id: family_id} = row(reply.refresh_token)
+      assert family_id == d.family_id
+      assert %DateTime{} = row(next).revoked_at
       # Neither half alone gains anything from the other being unknown.
       assert {:error, :invalid_refresh_token} =
                DeviceFlow.refresh_access_token(d.old, next_token())
+    end
+
+    # A thief holding only the live token must not get access tokens without a
+    # rotation: the rotation is what exposes them when the real device returns.
+    test "a stolen live token behind a made-up old one rotates, so its reuse is detected" do
+      d = fresh_device()
+
+      assert {:ok, thief} = DeviceFlow.refresh_access_token(next_token(), d.old)
+      assert thief.refresh_token != d.old
+      assert %DateTime{} = row(d.old).revoked_at
+      age_family(d.family_id, 31)
+
+      # The real device comes back with its own next token: breach.
+      assert {:error, :invalid_refresh_token} =
+               DeviceFlow.refresh_access_token(d.old, next_token())
+
+      assert {:error, :invalid_refresh_token} =
+               DeviceFlow.refresh_access_token(thief.refresh_token)
+
+      assert all_rows() == []
+    end
+
+    test "a replaced token behind a made-up old one past the window is a breach" do
+      d = fresh_device()
+      {:ok, _} = DeviceFlow.refresh_access_token(d.old, next_token())
+      age_family(d.family_id, 31)
+
+      assert {:error, :invalid_refresh_token} =
+               DeviceFlow.refresh_access_token(next_token(), d.old)
+
+      assert all_rows() == []
     end
 
     test "the old token alone after 31 s still ends the sign-in" do
