@@ -65,6 +65,20 @@ unchanged files, re-measured 2026-10-03) and keeps `mix.exs`, `mix.lock` and
 `config/` at last-commit time, which is why the job checks out with
 `fetch-depth: 0`.
 
+### The NIF library must match the _build it was compiled with
+`Engram.Native` records the digest of `priv/native/engram_native.so`. A missing
+or different file recompiles it, the crate and the ~40 modules behind it. Two
+caches got this wrong (found 2026-12-21, 48 runs of `prebuild-mix`):
+- `prebuild-mix` saved `:dev`'s library in the `:test` cache too. 29 of 48 runs
+  rebuilt the crate: 2-6 min against 17-24 s. `ci/bin/test-nif` now keeps
+  `:test`'s own library in `_build/test/.nif`; a job that restores that cache
+  runs `test-nif restore priv`.
+- The old arm64 ExUnit cache left `priv/native` out, so a hit still rebuilt the
+  crate (75 s). `.github/actions/hosted-mix` includes it.
+
+Checked locally: with the right library, a fresh checkout over a restored
+`_build` compiles 0 files.
+
 ## Gotchas
 - `Cache hit` / `Cache restored successfully` only proves the bytes
   round-tripped. Mix's manifest-validity check is separate and silent.

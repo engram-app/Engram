@@ -1054,8 +1054,10 @@ jobs:
           # copies raced on a cold _build: :test saw the file missing, took
           # rustler's forced-rebuild path, and that path passes `--cfg` to
           # `cargo rustc`, which cargo rejects. :test gets its own copy of
-          # priv/ (4 MB); :dev's .so in the real priv/ is what gets cached.
+          # priv/ (4 MB); :dev's .so in the real priv/ is what gets cached, so
+          # ci/bin/test-nif keeps :test's inside _build/test.
           rm -rf "$RUNNER_TEMP/priv-test" && cp -a priv "$RUNNER_TEMP/priv-test"
+          ci/bin/test-nif restore "$RUNNER_TEMP/priv-test"
           run_mix test "mix compile --warnings-as-errors --no-deps-check" "-v $RUNNER_TEMP/priv-test:/app/priv" >"$RUNNER_TEMP/compile-test.log" 2>&1 &
           pid_test=$!
           # Capture exit codes WITHOUT aborting under `set -e`. A bare
@@ -1069,6 +1071,7 @@ jobs:
           echo "::group::Compile :dev output";  cat "$RUNNER_TEMP/compile-dev.log";  echo "::endgroup::"
           echo "::group::Compile :test output"; cat "$RUNNER_TEMP/compile-test.log"; echo "::endgroup::"
           [ "$rc_dev" -eq 0 ] && [ "$rc_test" -eq 0 ]
+          ci/bin/test-nif save "$RUNNER_TEMP/priv-test"
 
   version-check:
     # Skip on Dependabot PRs — they can't bump app version, and the `ci`
@@ -3217,6 +3220,9 @@ jobs:
           restore-keys: |
             ${{ needs.prebuild-mix.outputs.build-test-restore }}
 
+      - name: Put the :test NIF back
+        run: ci/bin/test-nif restore priv
+
       - name: Containerized mix (reuse the prebuilt _build)
         run: bash ci/mix-builder/setup.sh "${{ needs.prebuild-mix.outputs.builder-image }}"
 
@@ -3312,6 +3318,9 @@ jobs:
           key: ${{ needs.prebuild-mix.outputs.build-test-key }}
           restore-keys: |
             ${{ needs.prebuild-mix.outputs.build-test-restore }}
+
+      - name: Put the :test NIF back
+        run: ci/bin/test-nif restore priv
 
       - name: Containerized mix with the pg_repack client
         run: |
@@ -3987,7 +3996,9 @@ jobs:
       - name: _build cache key scoping self-check
         # Guards ci/bin/build-cache-keys: prefix restores may only reuse main or
         # the PR's own branch (#2827).
-        run: bash test/scripts/build_cache_keys_test.sh
+        run: |
+          bash test/scripts/build_cache_keys_test.sh
+          bash test/scripts/test_nif_test.sh
 
       - name: Release image publish verdict self-check
         # Guards ci/bin/image-publish-verdict: deploy-prod.yml must not pin a
