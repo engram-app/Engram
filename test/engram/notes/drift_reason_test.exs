@@ -201,6 +201,9 @@ defmodule Engram.Notes.DriftReasonTest do
       assert text("a\nb\n", "a\n\nb\n").at_risk
       assert text("a\nb\nc\n", "  b\n").at_risk
       refute text("a\n\nb\nc\n", "a\nc\n\n\n").at_risk
+      # An empty body has nothing to lose.
+      refute text("a\n", "").at_risk
+      refute text("---\na: 1\n---\nb\n", "---\na: 1\n---\n").at_risk
     end
 
     test "body text" do

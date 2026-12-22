@@ -247,8 +247,12 @@ defmodule Engram.Notes.DriftReason do
   # Blank lines count: one can part two paragraphs. Not at the end of the note.
   defp holds_lines?(state, body), do: subsequence?(body_lines(body), body_lines(state))
 
-  defp body_lines(text),
-    do: text |> Frontmatter.split() |> elem(1) |> String.trim_trailing() |> String.split("\n")
+  defp body_lines(text) do
+    case text |> Frontmatter.split() |> elem(1) |> String.trim_trailing() do
+      "" -> []
+      body -> String.split(body, "\n")
+    end
+  end
 
   defp subsequence?([], _lines), do: true
   defp subsequence?(_wanted, []), do: false
