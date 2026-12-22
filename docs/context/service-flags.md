@@ -78,7 +78,8 @@ flip PR.
   The log takes 20 notes per reason, 200 for a text note or a canvas with cards
   only in the stored body.
 - `at_risk`: notes a save may drop something of, since only the stored body holds
-  it. At risk, not lost: what a user deleted before the body caught up looks the
+  it. It errs high: all of the body must provably be in the CRDT copy, in the same
+  order, for a note not to count. At risk, not lost: what a user deleted before the body caught up looks the
   same. Of them, `canvas_board_only_in_body` (no card in the CRDT copy;
   `canvas_board_beside_keys` with top-level keys there),
   `canvas_cards_only_in_body` (the CRDT copy lacks some) and

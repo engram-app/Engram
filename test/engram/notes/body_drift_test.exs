@@ -208,6 +208,12 @@ defmodule Engram.Notes.BodyDriftTest do
       end
     end
 
+    test "a second nodes key with cards is no empty board" do
+      twice = ~s({"nodes":[],"nodes":[{"id":"z"}],"edges":[]})
+      assert class(BodyDrift.blank_canvas(), twice, :canvas) == :canvas_blank_with_body
+      assert BodyDrift.board_lost?(BodyDrift.blank_canvas(), twice)
+    end
+
     test "a blank doc against a real board is the known keep-the-body shape" do
       {:ok, state} = Yex.encode_state_as_update(CrdtBridge.new_doc())
       derived = derived(state, "Board.canvas")

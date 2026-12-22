@@ -28,8 +28,9 @@ defmodule Engram.Notes.BodyDrift do
       written differently.
     * `:canvas_format_only` (canvas): the same data in other JSON: spacing,
       order of keys, `200.0` for `200`. The parsed data decides, not the text.
-      Another order of cards, any other field, a key written twice and a
-      number the state had to round all stay `:unexplained`.
+      Another order of cards, any other field, a key written twice and an
+      integer the state had to round all stay `:unexplained`. A decimal too
+      long for a double does not: Obsidian rounds it on load too.
     * `:canvas_blank_with_body` (canvas): the doc has no board while the
       row holds a real one; today's read keeps the stored body there
       (`Notes.doc_text/4`), so it is a known shape, not drift.
@@ -237,22 +238,10 @@ defmodule Engram.Notes.BodyDrift do
   defp plain(value), do: value
 
   # An empty board however it is written: no text, or a JSON object whose
-  # only keys are `nodes` and `edges`, both empty.
+  # only keys are `nodes` and `edges`, both empty. Never one with a key twice:
+  # the second `nodes` may hold cards.
   defp blank_board?(stored) do
-    case String.trim(stored) do
-      "" ->
-        true
-
-      trimmed ->
-        case Jason.decode(trimmed) do
-          {:ok, %{} = board} ->
-            Map.keys(board) -- ["nodes", "edges"] == [] and
-              Map.get(board, "nodes", []) == [] and Map.get(board, "edges", []) == []
-
-          _ ->
-            false
-        end
-    end
+    String.trim(stored) == "" or canvas_data(stored) == {:ok, %{"nodes" => [], "edges" => []}}
   end
 
   # The frontmatter as data: each key once in source order, and each value

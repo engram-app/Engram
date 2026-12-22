@@ -85,7 +85,8 @@ defmodule Engram.Notes.DriftReasonTest do
 
     test "no card on either side, and a body that is no canvas" do
       keys = ~s({"metadata":1,"nodes":[],"edges":[]})
-      assert %{drift_reason: :no_cards, keys_only: true} = canvas(state(keys), keys)
+      other = String.replace(keys, "1", "2")
+      assert %{drift_reason: :no_cards, keys_only: true} = canvas(state(keys), other)
       assert canvas(state(keys), "").drift_reason == :no_cards
       assert canvas(state(board(["n1"])), "SECRET {").drift_reason == :body_not_a_canvas
     end
@@ -160,6 +161,46 @@ defmodule Engram.Notes.DriftReasonTest do
       two = ~s({"nodes":[#{card.("n1", "x")},#{card.("n2", "x")}],"edges":[]})
       assert canvas(state(two), ~s({"nodes":[#{card.("n1", "y")}],"edges":[]})).at_risk
       refute canvas(state(two), ~s({"nodes":[#{card.("n1", "x")}],"edges":[]})).at_risk
+    end
+
+    # A save takes the state's one value, whatever else differs.
+    test "a repeated key or a rounded number is at risk beside any other difference" do
+      a = ~s({"id":"a","text":"A"})
+      twice = ~s({"id":"a","text":"A","text":"b"})
+      big = &~s({"id":"a","x":#{&1}})
+      board = &~s({"nodes":[#{Enum.join(&1, ",")}],"edges":[]})
+      c = ~s({"id":"c"})
+
+      for {state, stored, reason} <- [
+            {[a, c], [twice], :cards_only_in_state},
+            {[c, a], [twice, c], :card_order},
+            {[big.("9007199254740992"), c], [big.("9007199254740993")], :cards_only_in_state}
+          ] do
+        assert %{drift_reason: ^reason, at_risk: true} = canvas(board.(state), board.(stored))
+      end
+
+      refute canvas(board.([a, c]), board.([a])).at_risk
+      # The order says which card is on top.
+      assert canvas(board.([c, a]), board.([a, c])).at_risk
+      assert canvas(board.([a, c]), ~s({"nodes":[#{a}],"nodes":[#{c}],"edges":[]})).at_risk
+
+      state = "---\na: 1\nz: 1\n---\nb\n"
+
+      for yaml <- ["a: 1 # note", "a: 1.10", "a: 1\na: 2"] do
+        assert %{at_risk: true} = text(state, "---\n#{yaml}\n---\nb\n"), yaml
+      end
+
+      decimal = "---\na: 1.1\nz: 1\n---\nb\n"
+      assert text(decimal, "---\na: 1.10\n---\nb\n").at_risk
+      assert text(state, "---\na: 1 # note\n---\nb\n").drift_reason == :property_only_in_state
+      assert text(state, "---\nz: 1 # note\na: 1\n---\nb\n").at_risk
+    end
+
+    test "text the state holds in another order or without a blank line is at risk" do
+      assert text("a\nb\n", "b\na\n").at_risk
+      assert text("a\nb\n", "a\n\nb\n").at_risk
+      assert text("a\nb\nc\n", "  b\n").at_risk
+      refute text("a\n\nb\nc\n", "a\nc\n\n\n").at_risk
     end
 
     test "body text" do

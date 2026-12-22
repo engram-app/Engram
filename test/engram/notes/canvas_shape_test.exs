@@ -728,6 +728,24 @@ defmodule Engram.Notes.CanvasShapeTest do
       assert nodes(CanvasCodec.project(bind(u, note))) == []
     end
 
+    # A parser keeps the first `nodes`: the seed would hold no card.
+    test "a stored board under a second nodes key is not seeded away", %{user: u, note: note} do
+      twice = ~s({"nodes":[],"nodes":[{"id":"z"}],"edges":[]})
+      {:ok, body} = Crypto.encrypt_note_fields(%{content: twice}, u, note.id)
+
+      Engram.Fixtures.write_note_body!(note.id,
+        content_ciphertext: body.content_ciphertext,
+        content_nonce: body.content_nonce
+      )
+
+      room = open(u, note)
+      refute_received {:canvas_healed, _, _}
+      save(u, note, room)
+
+      {:ok, raw} = Repo.with_tenant(u.id, fn -> Engram.Fixtures.raw_note(note.id) end)
+      assert {:ok, %{content: ^twice}} = Crypto.decrypt_note_fields_stored(raw, u)
+    end
+
     test "emptied by its user, with an old board left in the stored body: not seeded",
          %{user: u, note: note} do
       doc = CrdtBridge.new_doc()

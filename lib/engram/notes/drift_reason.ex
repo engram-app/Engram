@@ -17,7 +17,7 @@ defmodule Engram.Notes.DriftReason do
     * `:cards_only_in_body`: the state has cards, but not all the body has.
     * `:cards_only_in_state`: the body lacks some, the state lacks none.
     * `:repeated_card_id`: two stored cards share an id; the state keeps the
-      last (at risk only where they differ).
+      last.
     * `:card_fields`, `:card_order`, `:top_level_keys`: the same cards.
     * `:repeated_key`: a stored object has a key twice, the state one of them.
     * `:number_precision`: none of these, so a number the state had to round.
@@ -40,8 +40,9 @@ defmodule Engram.Notes.DriftReason do
   the properties differ and one side's cannot be read whole, so both are 0.
 
   `at_risk`: a save that takes the state's text may drop something only the
-  stored body holds. "At risk", not lost: what a user deleted before the body
-  caught up looks the same.
+  stored body holds, whatever the reason. True unless all of the body is
+  provably in the state, in the same order, so it errs high, never low. "At
+  risk", not lost: what a user deleted before the body caught up looks the same.
   """
 
   alias Engram.Notes.{BodyDrift, CanvasCodec, Frontmatter}
@@ -52,9 +53,6 @@ defmodule Engram.Notes.DriftReason do
   @text ~w(line_endings property_only_in_body property_only_in_state property_value
            property_order empty_frontmatter frontmatter_unreadable frontmatter_text whitespace
            line_order text_only_in_body text_only_in_state text_on_both_sides)a
-
-  # The stored body holds text the state lacks, whatever its properties say.
-  @text_at_risk ~w(frontmatter_unreadable frontmatter_text text_only_in_body text_on_both_sides)a
 
   @doc "Every reason `of/4` gives for a kind of note."
   # No @spec: dialyzer's :underspecs flags `[atom()]` against the literal lists.
@@ -104,7 +102,7 @@ defmodule Engram.Notes.DriftReason do
       edges_state: size(state, :edges),
       edges_body: size(body, :edges),
       keys_only: MapSet.size(in_state) == 0 and derived != BodyDrift.blank_canvas(),
-      at_risk: reason in [:repeated_key, :number_precision] or board_at_risk?(state, body)
+      at_risk: body == :error or not holds_board?(derived, stored)
     }
   end
 
@@ -116,11 +114,9 @@ defmodule Engram.Notes.DriftReason do
     only_in_body = length(body_lines -- state_lines)
     only_in_state = length(state_lines -- body_lines)
 
-    class = BodyDrift.classify(state, body, :text)
-
     reason =
       cond do
-        class != :unexplained -> :line_endings
+        BodyDrift.classify(state, body, :text) != :unexplained -> :line_endings
         same_body?(state, body) -> frontmatter(state, body)
         squeezed(state) == squeezed(body) -> :whitespace
         only_in_body > 0 and only_in_state > 0 -> :text_on_both_sides
@@ -142,24 +138,39 @@ defmodule Engram.Notes.DriftReason do
       properties_only_in_body: length(missing),
       properties_unshown: Enum.count(missing, &(&1 in held)),
       properties_unreadable: unreadable?,
-      at_risk:
-        reason in @text_at_risk or class in BodyDrift.only_stored() or unreadable? or
-          property_at_risk?(state, body)
+      at_risk: not (holds_lines?(state, body) and holds_properties?(state, body))
     }
   end
 
   # ---- canvas
 
-  # A card, edge or top-level key the state lacks or holds otherwise.
-  defp board_at_risk?(state, body) when :error in [state, body], do: true
-
-  defp board_at_risk?(state, body) do
-    {nodes, edges} = by_id(state)
-
-    Enum.any?(body.nodes, &(nodes[&1["id"]] != &1)) or
-      Enum.any?(body.edges, &(edges[&1["id"]] != &1)) or
-      Enum.any?(body.meta, fn {key, value} -> state.meta[key] != value end)
+  # Whether the state holds every card, edge and top-level key of the stored
+  # body, in its order. On the unrounded data: `CanvasCodec.parse/1` keeps one
+  # value of a repeated key and may round a number.
+  defp holds_board?(derived, stored) do
+    with false <- String.trim(stored) == "",
+         {:ok, body} <- BodyDrift.canvas_data(stored),
+         {:ok, state} <- BodyDrift.canvas_data(derived) do
+      Enum.all?(body, fn
+        {key, elements} when key in ["nodes", "edges"] -> holds_elements?(state[key], elements)
+        {key, value} -> is_map_key(state, key) and state[key] == value
+      end)
+    else
+      true -> true
+      _ -> false
+    end
   end
+
+  defp holds_elements?(state, body) when is_list(state) and is_list(body) do
+    held = Map.new(state, &{&1["id"], &1})
+    ids = for %{"id" => id} <- body, uniq: true, do: id
+    in_body = MapSet.new(ids)
+
+    Enum.all?(body, &(is_map(&1) and is_map_key(held, &1["id"]) and held[&1["id"]] == &1)) and
+      ids == for(%{"id" => id} <- state, id in in_body, uniq: true, do: id)
+  end
+
+  defp holds_elements?(_state, _body), do: false
 
   defp board(""), do: %{nodes: [], edges: [], meta: %{}}
 
@@ -232,14 +243,32 @@ defmodule Engram.Notes.DriftReason do
 
   defp block(text), do: text |> Frontmatter.split() |> elem(0)
 
-  # A property the state lacks or shows with another value.
-  defp property_at_risk?(state, body) do
-    with {:ok, {_, state}} <- properties(state), {:ok, {_, body}} <- properties(body) do
-      Enum.any?(body, fn {name, value} -> Map.fetch(state, name) != {:ok, value} end)
-    else
-      # Unreadable on both sides alike is no difference; otherwise it is counted.
-      :error -> false
-    end
+  # Whether the state's text has every line of the body's in the same order.
+  # Blank lines count: one can part two paragraphs. Not at the end of the note.
+  defp holds_lines?(state, body), do: subsequence?(body_lines(body), body_lines(state))
+
+  defp body_lines(text),
+    do: text |> Frontmatter.split() |> elem(1) |> String.trim_trailing() |> String.split("\n")
+
+  defp subsequence?([], _lines), do: true
+  defp subsequence?(_wanted, []), do: false
+  defp subsequence?([line | wanted], [line | lines]), do: subsequence?(wanted, lines)
+  defp subsequence?(wanted, [_ | lines]), do: subsequence?(wanted, lines)
+
+  # Whether the state shows every property of the body with its value, in the
+  # same order, and the YAML text has nothing more to lose.
+  defp holds_properties?(state, body) do
+    {in_state, in_body} = {block(state), block(body)}
+
+    in_body in [nil, in_state] or
+      with nil <- Frontmatter.dropped_text(in_body, in_state || ""),
+           {:ok, {state_order, state}} <- properties(state),
+           {:ok, {body_order, body}} <- properties(body) do
+        Enum.all?(body, fn {name, value} -> Map.fetch(state, name) == {:ok, value} end) and
+          body_order == Enum.filter(state_order, &is_map_key(body, &1))
+      else
+        _ -> false
+      end
   end
 
   defp property({state_order, state}, {body_order, body}) do
