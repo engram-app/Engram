@@ -227,7 +227,7 @@ defmodule Engram.Attachments.RemoteImport do
        when is_binary(url) and is_binary(id) and id != "" and
               byte_size(id) <= @max_file_id_bytes do
     with :ok <- refused(RemoteFetch.validate(url)),
-         {:ok, name} <- optional_string(file["name"], :name),
+         {:ok, name} <- optional_string(file["file_name"], :file_name),
          {:ok, mime} <- optional_string(file["mime_type"], :mime_type) do
       {:ok, %{"download_url" => url, "file_id" => id, "name" => name, "mime_type" => mime}}
     end

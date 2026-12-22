@@ -1736,6 +1736,9 @@ defmodule Engram.MCP.Tools do
 
   # One file object as ChatGPT sends it for `openai/fileParams` (fields past
   # these may arrive; items accept them).
+  # ChatGPT's file object. It fills a file param only when the schema declares
+  # exactly these four names and requires these two, and its tool scan rejects
+  # any other shape (developers.openai.com/plugins, "Define file inputs").
   @chat_file_item %{
     "type" => "object",
     "properties" => %{
@@ -1744,7 +1747,7 @@ defmodule Engram.MCP.Tools do
         "description" => "Filled by ChatGPT: a temporary link to the file"
       },
       "file_id" => %{"type" => "string", "description" => "Filled by ChatGPT: the file's id"},
-      "name" => %{"type" => "string", "description" => "The file's name, when known"},
+      "file_name" => %{"type" => "string", "description" => "The file's name, when known"},
       "mime_type" => %{"type" => "string", "description" => "The file's type, when known"}
     },
     "required" => ["download_url", "file_id"]
@@ -1830,7 +1833,7 @@ defmodule Engram.MCP.Tools do
         "properties" => %{
           "files" => %{
             "type" => "array",
-            "items" => %{"type" => "object"},
+            "items" => @chat_file_item,
             "description" => "The chat or Library files (filled by ChatGPT)"
           }
         },

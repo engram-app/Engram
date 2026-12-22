@@ -46,7 +46,7 @@ defmodule EngramWeb.McpImportChatFilesTest do
         do: %{
           "download_url" => "https://#{@host}/file-#{i}?sig=SECRET-#{i}",
           "file_id" => "file-#{i}",
-          "name" => "doc-#{i}.pdf"
+          "file_name" => "doc-#{i}.pdf"
         }
       )
 
@@ -62,6 +62,8 @@ defmodule EngramWeb.McpImportChatFilesTest do
     assert %{"folder" => "Inbox", "done" => false, "files" => rows} = result["structuredContent"]
     assert length(rows) == 20
     assert Enum.all?(rows, &(&1["status"] == "pending"))
+    # The name comes from ChatGPT's `file_name`.
+    assert Enum.sort(Enum.map(rows, & &1["name"])) == Enum.sort(for i <- 1..20, do: "doc-#{i}.pdf")
 
     [link] = Repo.all(UploadLink, skip_tenant_check: true)
     assert link.kind == "import" and link.user_id == user.id
