@@ -113,14 +113,15 @@ defmodule Engram.Notes.Revisions do
   (`Engram.Notes.DriftedBody`), whatever the tier's history setting. Unlike
   `record_write/4` it always makes a copy and says when it could not, so the
   caller can refuse the save. `hash` is the stored body's own content hash:
-  a body already in history (`:already`) is not copied twice.
+  a body already in history is not copied twice, its version becomes the copy
+  (`:already`).
 
   Its origin is `drift`: the only copy of text the user never deleted, so
   retention (#1712) must skip it.
   """
   @spec keep_drifted(Note.t(), String.t() | nil) :: :kept | :already | :failed
   def keep_drifted(%Note{} = existing, hash) do
-    if in_history?(existing.id, hash) do
+    if claimed_from_history?(existing.id, hash) do
       :already
     else
       attrs = %{actor: "maintenance", origin: "drift", content_hash: hash}
@@ -146,13 +147,18 @@ defmodule Engram.Notes.Revisions do
   def drift_copies?(user_id),
     do: Repo.exists?(from(r in Revision, where: r.user_id == ^user_id and r.origin == "drift"))
 
-  defp in_history?(_note_id, nil), do: false
+  defp claimed_from_history?(_note_id, nil), do: false
 
-  defp in_history?(note_id, hash) do
-    Revision
-    |> where([r], r.note_id == ^note_id and r.content_hash == ^hash)
-    |> where([r], not is_nil(r.pending_ciphertext) or not is_nil(r.storage_key))
-    |> Repo.exists?(@savepoint)
+  # A version of any origin that holds this body becomes the drift copy: as an
+  # `edit` it could be pruned, and it is the only copy from here on.
+  defp claimed_from_history?(note_id, hash) do
+    {marked, _} =
+      Revision
+      |> where([r], r.note_id == ^note_id and r.content_hash == ^hash)
+      |> where([r], not is_nil(r.pending_ciphertext) or not is_nil(r.storage_key))
+      |> Repo.update_all([set: [origin: "drift"]], @savepoint)
+
+    marked > 0
   end
 
   # ONE statement whatever the case: the touch of the common write (same

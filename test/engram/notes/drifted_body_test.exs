@@ -532,6 +532,21 @@ defmodule Engram.Notes.DriftedBodyTest do
     assert length(revisions(u, id)) == 1
   end
 
+  test "a version that already holds the body becomes the copy", %{user: u, vault: v} do
+    id = make(u, v, "h.md", @text, @drifted)
+    save(u, v, id, &type/1)
+    [rev] = revisions(u, id)
+    {:ok, key} = Crypto.dek_content_hash_key(u)
+    assert rev.content_hash == Crypto.hmac_content_hash(key, @drifted)
+    as_edit = from(r in Revision, where: r.id == ^rev.id)
+    {1, _} = Repo.update_all(as_edit, [set: [origin: "edit"]], skip_tenant_check: true)
+
+    drift!(u, id, @drifted)
+    save(u, v, id, &type/1)
+    assert [%Revision{origin: "drift"}] = revisions(u, id)
+    assert copies(u, id) == [@drifted]
+  end
+
   test "a canvas doc that holds the board makes no copy", %{user: u, vault: v} do
     id = make(u, v, "ok.canvas", @board, nil)
     save(u, v, id, &add_card/1)

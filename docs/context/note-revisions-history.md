@@ -27,7 +27,8 @@ drop text only it holds (an old property, an old board), whatever
 the fenced write, under the vault seq lock, and a failed copy refuses the save.
 A lost fence may leave its copy behind: the retry finds it by content hash.
 
-- **Retention (#1712) must skip `origin = "drift"`.** Nothing prunes history
+- **Retention (#1712) must skip `origin = "drift"`.** A version that already
+  held the body becomes `drift` instead of a second copy. Nothing prunes history
   today, so a copy lives until its note is hard-deleted.
 - **DEK rotation (#1713) does not rewrap history yet**, so a user's rotation
   is refused (`:drift_copies_held`) while he has such a copy.
