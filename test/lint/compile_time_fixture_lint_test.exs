@@ -20,9 +20,13 @@ defmodule Engram.Lint.CompileTimeFixtureLintTest do
   @file_reads [:read!, :read, :stream!]
 
   test "no test reads a fixture over 64 KB into a module attribute" do
+    # Once, not per file: each call waits on the shared file server, and on a
+    # loaded CI runner about a thousand of them took this test past 60 s.
+    this_file = Path.relative_to_cwd(__ENV__.file)
+
     offenders =
       for path <- Path.wildcard("test/**/*.{exs,ex}"),
-          path != __ENV__.file |> Path.relative_to_cwd(),
+          path != this_file,
           {attr, file} <- compile_time_reads(File.read!(path)),
           big?(file, Path.dirname(path)),
           do: "#{path}: @#{attr} reads #{file}"
