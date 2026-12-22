@@ -54,6 +54,10 @@ function FileName({ name }: { name: string }) {
 	);
 }
 
+/** Decoding a larger picture for a 40 px square can take all of a phone's
+ *  memory. */
+const PREVIEW_MAX_BYTES = 20 * 1024 * 1024;
+
 /** Its type's icon, and for a picked image the picture over it. One the
  *  browser (or a chat host's CSP) will not show is hidden, so the icon stays. */
 function FileThumb({ file, compact }: { file: File; compact?: boolean }) {
@@ -81,8 +85,14 @@ function FileThumb({ file, compact }: { file: File; compact?: boolean }) {
 			)}
 		>
 			<KindIcon kind={kind} />
-			{kind === "image" ? (
-				<img ref={show} alt="" className="absolute inset-0 size-full bg-muted object-cover" />
+			{kind === "image" && file.size <= PREVIEW_MAX_BYTES ? (
+				<img
+					ref={show}
+					alt=""
+					loading="lazy"
+					decoding="async"
+					className="absolute inset-0 size-full bg-muted object-cover"
+				/>
 			) : null}
 		</span>
 	);

@@ -49,6 +49,10 @@ function Said({ children }: { children: UIText }) {
 	);
 }
 
+/** How long a box waits for the host's tool result. The link only comes with
+ *  it, so there is no upload page to open instead. */
+const HOST_WAIT_MS = 30_000;
+
 interface WidgetProps {
 	/** Test seam: the host connection. */
 	host?: HostBridge;
@@ -96,13 +100,17 @@ function UploadWidget({ host: given, loadCore = segmentCore, storageProbe = "" }
 
 	useEffect(() => {
 		let live = true;
+		// Some hosts never send the result. One that is only late still wins.
+		const silent = setTimeout(() => setPhase({ s: "cancelled" }), HOST_WAIT_MS);
 		host.link.then(firstPhase).then((first) => {
+			clearTimeout(silent);
 			if (live) {
 				setPhase(first);
 			}
 		});
 		return () => {
 			live = false;
+			clearTimeout(silent);
 		};
 	}, [host]);
 

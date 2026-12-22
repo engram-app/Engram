@@ -1461,6 +1461,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Цей посилання працює до {when} або {minutes} хвилин без активності.",
 	"Vault owner: {owner}": "Власник сховища: {owner}",
+	"Try all again": "Повторити всі",
 	"{count} files saved": {
 		one: "{count} файл збережено",
 		few: "{count} файли збережено",

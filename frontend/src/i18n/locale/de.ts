@@ -1390,6 +1390,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Dieser Link ist gültig bis {when} oder {minutes} Minuten ohne Aktivität.",
 	"Vault owner: {owner}": "Vault-Besitzer: {owner}",
+	"Try all again": "Alle erneut versuchen",
 	"{count} files saved": { one: "{count} Datei gespeichert", other: "{count} Dateien gespeichert" },
 	"{count} more files refused.": {
 		one: "{count} weitere Datei abgelehnt.",

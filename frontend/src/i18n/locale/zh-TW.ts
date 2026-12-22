@@ -1291,6 +1291,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"此連結有效至 {when}，或 {minutes} 分鐘未使用。",
 	"Vault owner: {owner}": "儲存庫擁有者：{owner}",
+	"Try all again": "全部重試",
 	"{count} files saved": { other: "已儲存 {count} 個檔案" },
 	"{count} more files refused.": { other: "{count} 個檔案同步失敗。" },
 	"{count} files saved to {place}": { other: "{count} 個檔案已儲存到 {place}" },

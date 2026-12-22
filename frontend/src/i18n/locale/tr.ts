@@ -1361,6 +1361,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Bu bağlantı, {when} tarihine kadar veya {minutes} dakika işlem yapılmaması durumunda geçerlidir.",
 	"Vault owner: {owner}": "Kasa sahibi: {owner}",
+	"Try all again": "Tümünü yeniden dene",
 	"{count} files saved": { one: "{count} dosya kaydedildi", other: "{count} dosya kaydedildi" },
 	"{count} more files refused.": {
 		one: "{count} dosya daha reddedildi.",

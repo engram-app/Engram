@@ -16,32 +16,32 @@ function useTouch(): boolean {
 	return useMediaQuery("(pointer: coarse)");
 }
 
-/** When the focused control goes away (the picker, once files are chosen),
- *  focus moves to the box's new content instead of the chat's start. */
-function useFocusKept(box: RefObject<HTMLElement | null>) {
+/** When the focused control goes away (the picker once files are chosen, a
+ *  pressed "Try again"), focus moves to `target` instead of the page's start. */
+function useFocusKept(target: RefObject<HTMLElement | null>, on = true) {
 	useEffect(() => {
-		const el = box.current;
-		if (!el) {
+		if (!on) {
 			return;
 		}
+		const { body } = document;
 		let last: Element | null = null;
 		const onFocus = (e: FocusEvent) => {
 			last = e.target instanceof Element ? e.target : null;
 		};
 		const observer = new MutationObserver(() => {
 			const { activeElement } = document;
-			if (last && !last.isConnected && (!activeElement || activeElement === document.body)) {
+			if (last && !last.isConnected && (!activeElement || activeElement === body)) {
 				last = null;
-				el.focus();
+				target.current?.focus();
 			}
 		});
-		el.addEventListener("focusin", onFocus);
-		observer.observe(el, { childList: true, subtree: true });
+		body.addEventListener("focusin", onFocus);
+		observer.observe(body, { childList: true, subtree: true });
 		return () => {
-			el.removeEventListener("focusin", onFocus);
+			body.removeEventListener("focusin", onFocus);
 			observer.disconnect();
 		};
-	}, [box]);
+	}, [target, on]);
 }
 
 /** The box: no border (the host draws one) and a hidden title. */
@@ -153,4 +153,4 @@ function ChatPicker({
 	);
 }
 
-export { ChatBox, ChatPicker, SavesTo, useTouch };
+export { ChatBox, ChatPicker, SavesTo, useFocusKept, useTouch };

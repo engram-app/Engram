@@ -1448,6 +1448,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Ten link działa do {when}, lub przez {minutes} minut bez aktywności.",
 	"Vault owner: {owner}": "Właściciel sejfu: {owner}",
+	"Try all again": "Ponów wszystkie",
 	"{count} files saved": {
 		one: "{count} plik zapisany",
 		few: "{count} pliki zapisane",

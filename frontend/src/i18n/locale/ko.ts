@@ -1333,6 +1333,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"이 링크는 {when}까지 유효하거나, 활동이 없을 경우 {minutes}분 후에 만료됩니다.",
 	"Vault owner: {owner}": "보관함 소유자: {owner}",
+	"Try all again": "모두 다시 시도",
 	"{count} files saved": { other: "{count}개의 파일 저장됨" },
 	"{count} more files refused.": { other: "{count}개의 파일 더 거부됨." },
 	"{count} files saved to {place}": { other: "{count}개의 파일이 {place}에 저장되었습니다" },

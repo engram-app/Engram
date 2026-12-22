@@ -1352,6 +1352,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Tautan ini berfungsi hingga {when}, atau {minutes} menit tanpa aktivitas.",
 	"Vault owner: {owner}": "Pemilik Vault: {owner}",
+	"Try all again": "Coba semua lagi",
 	"{count} files saved": { other: "{count} berkas disimpan" },
 	"{count} more files refused.": { other: "{count} file lagi ditolak." },
 	"{count} files saved to {place}": { other: "{count} berkas disimpan ke {place}" },

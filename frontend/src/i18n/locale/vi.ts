@@ -1358,6 +1358,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Liên kết này có hiệu lực đến {when}, hoặc {minutes} phút nếu không có hoạt động.",
 	"Vault owner: {owner}": "Chủ sở hữu kho lưu trữ: {owner}",
+	"Try all again": "Thử lại tất cả",
 	"{count} files saved": { other: "{count} tệp đã lưu" },
 	"{count} more files refused.": { other: "{count} tệp tin khác bị từ chối." },
 	"{count} files saved to {place}": { other: "{count} tệp đã lưu vào {place}" },

@@ -1,14 +1,17 @@
 import { Check, Upload } from "lucide-react";
-import { type ReactNode, useId, useRef } from "react";
+import { type ReactNode, type Ref, useId, useRef } from "react";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useT } from "@/i18n/locale-provider";
 import type { UIText } from "@/i18n/ui-text";
 import { heading } from "@/lib/ui-classes";
 import { cn } from "@/lib/utils";
+import { useTouch } from "./chat-parts";
 import { FileInput, type FileInputProps } from "./file-input";
 
 interface HeaderProps {
+	/** The title, for moving focus to it. */
+	ref?: Ref<HTMLHeadingElement>;
 	title: ReactNode;
 	/** Everything is saved: a success mark beside the title. */
 	done?: boolean;
@@ -16,10 +19,14 @@ interface HeaderProps {
 }
 
 /** Title and facts, laid out like the OAuth consent card's header. */
-function UploadHeader({ title, done = false, children }: HeaderProps) {
+function UploadHeader({ ref, title, done = false, children }: HeaderProps) {
 	return (
 		<header className="flex flex-col gap-1">
-			<h1 className={cn("wrap-anywhere", heading, done && "flex items-center gap-2.5")}>
+			<h1
+				ref={ref}
+				tabIndex={-1}
+				className={cn("wrap-anywhere outline-none", heading, done && "flex items-center gap-2.5")}
+			>
 				{done ? (
 					<Check
 						aria-hidden="true"
@@ -54,6 +61,7 @@ function FilePicker({ zone, dragging, limits, label, after, children, ...input }
 	const { t } = useT();
 	const id = useId();
 	const ref = useRef<HTMLInputElement>(null);
+	const touch = useTouch();
 	return (
 		<>
 			{zone || dragging ? (
@@ -90,6 +98,7 @@ function FilePicker({ zone, dragging, limits, label, after, children, ...input }
 						<Button
 							type="button"
 							variant={after ? "outline" : "default"}
+							size={touch ? "lg" : "default"}
 							disabled={input.disabled}
 							onClick={() => ref.current?.click()}
 							className="flex-1"

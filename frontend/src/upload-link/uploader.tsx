@@ -11,15 +11,15 @@ import { destructiveAlert } from "@/lib/ui-classes";
 import { cn } from "@/lib/utils";
 import { ROUTES } from "@/routes";
 import { formatBytes } from "@/viewer/attachment-preview";
-import { ChatPicker, SavesTo, useTouch } from "./chat-parts";
+import { ChatPicker, SavesTo, useFocusKept, useTouch } from "./chat-parts";
 import { Destination } from "./destination";
 import { IDLE_MINUTES, linkExpiry, nearLimit } from "./link-facts";
 import { isLost, linkFailure } from "./link-failure";
 import type { HostBridge } from "./mcp-app";
-import { isNoteName } from "./names";
+import { isNoteName, quotedName } from "./names";
 import type { LinkSession } from "./redeem";
 import { steadily } from "./steady-upload";
-import { uploadIntoFolder } from "./upload-file";
+import { isResumable, uploadIntoFolder } from "./upload-file";
 import { ScrollingList, ShortList } from "./upload-list";
 import { FilePicker, UploadHeader } from "./upload-parts";
 
@@ -36,7 +36,14 @@ interface Row {
 	retry?: boolean;
 	/** The connection is lost and another try follows. */
 	waiting?: boolean;
+	/** Upload sessions opened for it: each used one of the link's files. */
+	sessions?: number;
+	/** The next try goes on with the last of those. */
+	resumable?: boolean;
 }
+
+/** Saved files the model is told by name; the rest are a count. */
+const TOLD_NAMES = 50;
 
 /** Refused files named one by one; the rest are a count. */
 const REFUSED_SHOWN = 3;
@@ -68,11 +75,16 @@ interface UploaderProps {
 	onSaved?: (files: number) => void;
 }
 
+/** Files of the link this row has used, saved or not. */
+const slots = (r: Row) => Math.max(r.sessions ?? 0, r.state === "done" ? 1 : 0);
+
 /** What the assistant is told, in English like the tool's own results. */
 function savedReport(folder: string, names: string[]): string {
 	const files = names.length === 1 ? "1 file" : `${names.length} files`;
-	const place = folder ? `the folder "${folder}"` : "the top folder";
-	return `I uploaded ${files} to ${place} of my Engram vault: ${names.join(", ")}`;
+	const place = folder ? `the folder ${quotedName(folder)}` : "the top folder";
+	const listed = names.slice(0, TOLD_NAMES).map(quotedName).join(", ");
+	const rest = names.length > TOLD_NAMES ? ` and ${names.length - TOLD_NAMES} more` : "";
+	return `I uploaded ${files} to ${place} of my Engram vault: ${listed}${rest}`;
 }
 
 /** Closing or reloading loses the single-use session, so the browser asks. */
@@ -112,13 +124,21 @@ function Uploader({
 	const [single, setSingle] = useState(initialSingle);
 
 	const done = rows.filter((r) => r.state === "done");
-	const doneBytes = done.reduce((sum, r) => sum + r.file.size, 0);
-	const remainingFiles = Math.max(0, session.max_files - session.used_files - done.length);
-	const remainingBytes = Math.max(0, session.max_bytes - session.used_bytes - doneBytes);
+	const usedFiles = rows.reduce((sum, r) => sum + slots(r), session.used_files);
+	const usedBytes = rows.reduce((sum, r) => sum + slots(r) * r.file.size, session.used_bytes);
+	const remainingFiles = Math.max(0, session.max_files - usedFiles);
+	const remainingBytes = Math.max(0, session.max_bytes - usedBytes);
 	const { folder } = session;
+
+	const heading = useRef<HTMLHeadingElement>(null);
+	// The box keeps focus itself, from before it has files.
+	useFocusKept(heading, !compact);
 
 	const patch = (id: number, change: Partial<Row>) =>
 		setRows((all) => all.map((r) => (r.id === id ? { ...r, ...change } : r)));
+
+	const countSession = (id: number) =>
+		setRows((all) => all.map((r) => (r.id === id ? { ...r, sessions: (r.sessions ?? 0) + 1 } : r)));
 
 	// Names in the vault, over all batches: each model update replaces the last.
 	const saved = useRef<string[]>([]);
@@ -138,6 +158,7 @@ function Uploader({
 					() =>
 						uploadIntoFolder(row.file, folder, {
 							onProgress: (sent) => patch(row.id, { sent }),
+							onSession: () => countSession(row.id),
 						}),
 					{ tries: down ? 1 : undefined, onWait: (waiting) => patch(row.id, { waiting }) },
 				);
@@ -148,7 +169,12 @@ function Uploader({
 			} catch (e) {
 				down = isLost(e);
 				const { text, stop, retry } = linkFailure(e, t);
-				patch(row.id, { state: "failed", error: stop ? t("Not uploaded") : text, retry });
+				patch(row.id, {
+					state: "failed",
+					error: stop ? t("Not uploaded") : text,
+					retry,
+					resumable: isResumable(row.file),
+				});
 				if (stop) {
 					setStopped(true);
 					setNotice(text);
@@ -177,13 +203,16 @@ function Uploader({
 			remainingFiles - rows.filter((r) => r.state !== "failed" && r.state !== "done").length;
 		let bytesLeft = remainingBytes;
 		const good: Row[] = [];
+		const again: Row[] = [];
 		// One file at a time makes picking the same file twice easy; a second
 		// copy would land as `name (1).ext` and spend a slot of the link's cap.
-		// A failed row does not count, so picking it again retries.
-		const seen = new Set(rows.filter((r) => r.state !== "failed").map((r) => fileKey(r.file)));
+		// A failed one picked again goes on in its own row, with its first File.
+		const listed = new Map(rows.map((r) => [fileKey(r.file), r]));
+		const seen = new Set<string>();
 		for (const file of files) {
 			const key = fileKey(file);
-			if (seen.has(key)) {
+			const row = listed.get(key);
+			if (seen.has(key) || (row && row.state !== "failed")) {
 				continue;
 			}
 			seen.add(key);
@@ -196,29 +225,44 @@ function Uploader({
 						reason: t("Markdown and canvas files are notes, not attachments."),
 					}),
 				);
+			} else if (row?.resumable) {
+				again.push(row);
 			} else if (filesLeft < 1 || file.size > bytesLeft) {
 				over = true;
 				bad.push(t("{name}: over this link's limit.", { name: file.name }));
 			} else {
 				filesLeft -= 1;
 				bytesLeft -= file.size;
-				good.push({
-					id: rows.length + good.length,
-					file,
-					state: "queued",
-					sent: 0,
-					name: file.name,
-				});
+				if (row) {
+					again.push(row);
+				} else {
+					good.push({
+						id: rows.length + good.length,
+						file,
+						state: "queued",
+						sent: 0,
+						name: file.name,
+					});
+				}
 			}
 		}
 		setRejected(bad);
 		setOverLimit(over);
-		if (good.length === 0) {
+		if (good.length + again.length === 0) {
 			return;
 		}
 		setRows((all) => [...all, ...good]);
+		start([...again, ...good]);
+	}
+
+	/** Rows already in the list, one after another. */
+	function start(list: Row[]) {
+		const ids = new Set(list.map((r) => r.id));
+		setRows((all) =>
+			all.map((r) => (ids.has(r.id) ? { ...r, state: "queued", sent: 0, error: undefined } : r)),
+		);
 		// run() reports every failure on its row; nothing reaches this catch.
-		run(good).catch(() => undefined);
+		run(list).catch(() => undefined);
 	}
 
 	// Always on: while busy or stopped a drop is ignored, never a navigation,
@@ -272,11 +316,11 @@ function Uploader({
 	}
 
 	const canRetry = (r: Row) =>
-		r.state === "failed" && r.retry === true && canAdd && r.file.size <= remainingBytes;
-	const retry = (list: Row[]) => {
-		// run() reports every failure on its row.
-		run(list).catch(() => undefined);
-	};
+		r.state === "failed" &&
+		r.retry === true &&
+		!stopped &&
+		(r.resumable === true || (canAdd && r.file.size <= remainingBytes));
+	const failed = busy ? [] : rows.filter(canRetry);
 
 	const items = rows.map((r) => ({
 		id: r.id,
@@ -285,6 +329,7 @@ function Uploader({
 			<UploadRow
 				key={r.id}
 				rowId={r.id}
+				compact={compact}
 				file={r.file}
 				detail={size(r.file.size)}
 				status={rowStatus(r)}
@@ -295,10 +340,10 @@ function Uploader({
 					<Button
 						type="button"
 						variant="outline"
-						size="sm"
+						size={touch ? "lg" : "sm"}
 						disabled={busy}
 						aria-label={t("Try again: {name}", { name: r.file.name })}
-						onClick={() => retry([r])}
+						onClick={() => start([r])}
 					>
 						{t("Try again")}
 					</Button>
@@ -327,7 +372,6 @@ function Uploader({
 
 	if (compact) {
 		const place = folder.split("/").filter(Boolean).at(-1) ?? session.vault.name;
-		const failed = busy ? [] : rows.filter(canRetry);
 		const canTell = settled && done.length > 0 && !told && host?.canMessage() === true;
 		const tell = () => {
 			setTold(true);
@@ -360,7 +404,7 @@ function Uploader({
 					addMore={settled && canAdd ? t("Add more files") : undefined}
 					action={
 						failed.length > 0 ? (
-							<Button type="button" size={touch ? "lg" : "sm"} onClick={() => retry(failed)}>
+							<Button type="button" size={touch ? "lg" : "sm"} onClick={() => start(failed)}>
 								{t("Try again")}
 							</Button>
 						) : canTell ? (
@@ -412,6 +456,7 @@ function Uploader({
 	return (
 		<>
 			<UploadHeader
+				ref={heading}
 				done={finished}
 				title={
 					summary && done.length > 0
@@ -476,8 +521,17 @@ function Uploader({
 							: undefined
 				}
 				after={
-					settled ? (
-						<Button asChild className="flex-1">
+					failed.length > 1 ? (
+						<Button
+							type="button"
+							size={touch ? "lg" : "default"}
+							onClick={() => start(failed)}
+							className="flex-1"
+						>
+							{t("Try all again")}
+						</Button>
+					) : settled ? (
+						<Button asChild size={touch ? "lg" : "default"} className="flex-1">
 							{/* A new tab: leaving this one ends the single-use session. */}
 							<a href={ROUTES.HOME} target="_blank" rel="noopener noreferrer">
 								{t("Open Engram")}

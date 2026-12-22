@@ -1404,6 +1404,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Este link funciona até {when}, ou {minutes} minutos sem atividade.",
 	"Vault owner: {owner}": "Proprietário do Cofre: {owner}",
+	"Try all again": "Tentar todos novamente",
 	"{count} files saved": {
 		one: "{count} arquivo salvo",
 		many: "{count} arquivos salvos",

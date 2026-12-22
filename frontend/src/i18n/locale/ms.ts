@@ -1358,6 +1358,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Pautan ini berfungsi sehingga {when}, atau {minutes} minit tanpa aktiviti.",
 	"Vault owner: {owner}": "Pemilik peti nota: {owner}",
+	"Try all again": "Cuba semua sekali lagi",
 	"{count} files saved": { other: "{count} fail disimpan" },
 	"{count} more files refused.": { other: "{count} fail lagi ditolak." },
 	"{count} files saved to {place}": { other: "{count} fail disimpan ke dalam {place}" },

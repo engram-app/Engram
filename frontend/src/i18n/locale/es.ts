@@ -1414,6 +1414,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Este enlace funciona hasta {when}, o {minutes} minutos sin actividad.",
 	"Vault owner: {owner}": "Propietario de la bóveda: {owner}",
+	"Try all again": "Reintentar todos",
 	"{count} files saved": {
 		one: "{count} archivo guardado",
 		many: "{count} archivos guardados",

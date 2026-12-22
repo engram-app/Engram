@@ -1412,6 +1412,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Ce lien fonctionne jusqu'à {when}, ou pendant {minutes} minutes sans activité.",
 	"Vault owner: {owner}": "Propriétaire du coffre : {owner}",
+	"Try all again": "Réessayer tout",
 	"{count} files saved": {
 		one: "{count} fichier enregistré",
 		many: "{count} de fichiers sauvegardés",

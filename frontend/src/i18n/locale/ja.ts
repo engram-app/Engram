@@ -1354,6 +1354,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"このリンクは{when}まで有効です。または、{minutes}分間操作がない場合。",
 	"Vault owner: {owner}": "保管庫の所有者: {owner}",
+	"Try all again": "すべて再試行",
 	"{count} files saved": { other: "{count} 個のファイルが保存されました" },
 	"{count} more files refused.": { other: "{count} 個のファイルは拒否されました。" },
 	"{count} files saved to {place}": { other: "{count} 個のファイルが {place} に保存されました" },

@@ -1467,6 +1467,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Эта ссылка действительна до {when} или {minutes} минут бездействия.",
 	"Vault owner: {owner}": "Владелец хранилища: {owner}",
+	"Try all again": "Повторить все",
 	"{count} files saved": {
 		one: "{count} файл сохранено",
 		few: "{count} файла сохранены",

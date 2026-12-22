@@ -87,8 +87,8 @@ let started: Promise<Redeemed> | null = null;
 async function redeemOnce(): Promise<Redeemed> {
 	const token = takeLinkToken();
 	const result = await redeem(token);
-	if (!result.ok && result.reason === "busy") {
-		// Unspent, and the page asks for a reload: that needs the token back.
+	if (!result.ok && result.reason !== "unavailable") {
+		// Unspent, or perhaps so: the reload the page asks for needs it back.
 		const { pathname, search } = window.location;
 		window.history.replaceState(null, "", `${pathname}${search}#${token}`);
 	}

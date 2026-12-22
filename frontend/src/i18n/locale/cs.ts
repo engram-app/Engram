@@ -1445,6 +1445,7 @@ export default {
 	"This link works until {when}, or {minutes} minutes without activity.":
 		"Tento odkaz platí do {when} nebo {minutes} minut bez aktivity.",
 	"Vault owner: {owner}": "Vlastník trezoru: {owner}",
+	"Try all again": "Zkusit vše znovu",
 	"{count} files saved": {
 		one: "{count} soubor uložen",
 		few: "{count} soubory uloženo",

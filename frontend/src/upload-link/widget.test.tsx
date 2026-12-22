@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { STORAGE_PROBE_TIMEOUT_MS } from "@/api/attachment-transfer";
 import { setApiBase } from "@/api/base";
@@ -98,6 +98,24 @@ describe("UploadWidget", () => {
 		expect((await screen.findByRole("alert")).textContent).toBe(
 			"No upload box was made. Ask again.",
 		);
+	});
+
+	it("a host that never sends a result: the wait ends, and a late link still opens", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		try {
+			let send: (link: HostLink) => void = () => undefined;
+			const link = new Promise<HostLink>((resolve) => {
+				send = resolve;
+			});
+			show(host(LINK, { link }));
+			expect(screen.getByRole("status").textContent).toBe("Waiting for the assistant...");
+			await act(() => vi.advanceTimersByTimeAsync(30_000));
+			expect(screen.getByRole("alert").textContent).toBe("No upload box was made. Ask again.");
+			send(LINK);
+			await screen.findByRole("button", { name: "Choose files" });
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("a box opened after its link expired says so", async () => {

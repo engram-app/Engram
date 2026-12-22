@@ -9,9 +9,11 @@
 // project's published types (ext-apps `src/spec.types.ts`), which hosts run.
 //
 // Messages go to `window.parent` with target origin "*": the host's sandbox
-// origin differs per host and is not known in advance. Nothing posted is a
-// secret the parent does not already hold (the one-time link came from the
-// parent's own tool result). Messages are accepted only from the parent.
+// origin differs per host and is not known in advance. So whatever is posted,
+// the parent page can read: the link (from its own tool result) and, once
+// files are saved, their names and folder, meant for its model. Never the
+// session token or a file's content. Names are quoted and cleaned first
+// (`quotedName`). Messages are accepted only from the parent.
 
 import { isObject } from "../lib/is-object";
 

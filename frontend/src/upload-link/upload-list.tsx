@@ -12,8 +12,9 @@ interface ListItem {
 }
 
 const ROWS_IN_CHAT = 5;
-/** A chat row's height, and the most the box has around the rows. */
-const CHAT_ROW_PX = 50;
+/** A chat row's height (the one uploading is 10 px taller), and the most the
+ *  box has around the rows, those 10 px included. */
+const CHAT_ROW_PX = 53;
 const CHAT_REST_PX = 180;
 const PRIORITY = { uploading: 0, failed: 1, queued: 2, done: 3 } as const;
 
