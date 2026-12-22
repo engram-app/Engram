@@ -130,4 +130,86 @@ defmodule Engram.Notes.CanvasKeylessPathTest do
     assert :ok = perform_job(ExtractNoteLinks, %{note_id: note.id, user_id: user.id})
     assert linked(user, note.id) == ["Target"]
   end
+
+  # A row the `name` backfill has not reached: a stored path, no name.
+  test "extraction reads a stored path's type when the row has no name",
+       %{user: user, vault: vault} do
+    :ok = ServiceConfig.put_override(:path_write_gate, false)
+
+    {:ok, note} =
+      Notes.upsert_note(user, vault, %{"path" => "S.md", "content" => "see [[Target]]"},
+        actor: "api"
+      )
+
+    CrdtRegistry.terminate_room(note.id)
+
+    Repo.query!(
+      "UPDATE notes SET name_ciphertext = NULL, name_nonce = NULL, name_hmac = NULL, " <>
+        "name_stamp = NULL WHERE id = $1",
+      [Ecto.UUID.dump!(note.id)]
+    )
+
+    {:ok, state} = Crypto.decrypt_crdt_state(Fixtures.raw_note!(note.id), user)
+    {:ok, doc} = CrdtBridge.doc_from_state(state)
+    before = Yex.encode_state_vector!(doc)
+    :ok = CrdtBridge.ingest_for(doc, "see [[Target]] [[Later]]", "S.md")
+    {:ok, update} = Yex.encode_state_as_update(doc, before)
+    tail!(user, vault, note.id, update)
+
+    assert :ok = perform_job(ExtractNoteLinks, %{note_id: note.id, user_id: user.id})
+    assert Enum.sort(linked(user, note.id)) == ["Later", "Target"]
+  end
+
+  # The folder chain does not resolve, so the page's decrypt derives no path.
+  test "the catch-up feed rebuilds a canvas whose path does not derive",
+       %{user: user, vault: vault} do
+    canvas = write!(user, vault, "A/Board.canvas", @board)
+    card = %{"id" => "n3", "type" => "text", "text" => "new", "x" => 0, "y" => 200}
+    add_card!(user, vault, canvas.id, card)
+
+    Repo.query!("UPDATE folders SET name_ciphertext = $2 WHERE vault_id = $1", [
+      Ecto.UUID.dump!(vault.id),
+      :crypto.strong_rand_bytes(32)
+    ])
+
+    {:ok, %{changes: changes}} = Notes.list_changes_by_seq(user, vault, 0)
+
+    assert [%{content: content}] = Enum.filter(changes, &(&1.id == canvas.id))
+    assert Enum.map(Jason.decode!(content)["nodes"], & &1["id"]) == ["n1", "n2", "n3"]
+  end
+
+  test "a note whose type does not read keeps its links and is served from its row",
+       %{user: user, vault: vault} do
+    write!(user, vault, "Target.md", "# t")
+    canvas = write!(user, vault, "Board.canvas", @board)
+    assert :ok = perform_job(ExtractNoteLinks, %{note_id: canvas.id, user_id: user.id})
+    assert linked(user, canvas.id) == ["Target"]
+
+    card = %{"id" => "n3", "type" => "text", "text" => "new", "x" => 0, "y" => 200}
+    add_card!(user, vault, canvas.id, card)
+
+    Repo.query!("UPDATE notes SET name_ciphertext = $2 WHERE id = $1", [
+      Ecto.UUID.dump!(canvas.id),
+      :crypto.strong_rand_bytes(32)
+    ])
+
+    assert {:error, _} = perform_job(ExtractNoteLinks, %{note_id: canvas.id, user_id: user.id})
+    assert linked(user, canvas.id) == ["Target"]
+
+    {:ok, %{changes: changes}} = Notes.list_changes_by_seq(user, vault, 0)
+    assert [%{content: content}] = Enum.filter(changes, &(&1.id == canvas.id))
+    assert Enum.map(Jason.decode!(content)["nodes"], & &1["id"]) == ["n1", "n2"]
+  end
+
+  # A plugin with no CRDT channel writes the feed's text over its file.
+  test "the catch-up feed serves a canvas with no board as \"\", not blank board JSON",
+       %{user: user, vault: vault} do
+    id = Ecto.UUID.generate()
+    {:ok, _} = Notes.genesis_crdt_note(user, vault, id, "New.canvas")
+    CrdtRegistry.terminate_room(id)
+
+    {:ok, %{changes: changes}} = Notes.list_changes_by_seq(user, vault, 0)
+
+    assert [%{content: ""}] = Enum.filter(changes, &(&1.id == id))
+  end
 end

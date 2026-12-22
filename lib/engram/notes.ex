@@ -5211,8 +5211,17 @@ defmodule Engram.Notes do
     end
   end
 
-  # What gives a note's type (`Name.type_path/2`), nil when nothing does.
+  # What gives a note's type, nil when nothing does: its path, the stored one
+  # decrypted on a raw row (a row may have one and no name yet), else its name
+  # (`Name.type_path/2`).
   defp type_path(_user, %Note{path: path}) when is_binary(path), do: path
+
+  defp type_path(user, %Note{path_ciphertext: ct} = note) when is_binary(ct) do
+    case Crypto.maybe_decrypt_note_meta(note, user) do
+      {:ok, %{path: path}} -> path
+      {:error, _} -> nil
+    end
+  end
 
   defp type_path(user, %Note{} = note) do
     case Crypto.get_dek(user) do
@@ -8186,7 +8195,8 @@ defmodule Engram.Notes do
     candidates =
       Enum.filter(
         notes,
-        &(&1.kind == "note" and CrdtBridge.projectable?(&1.path) and is_nil(&1.deleted_at))
+        &(&1.kind == "note" and is_nil(&1.deleted_at) and
+            CrdtBridge.projectable?(type_path(user, &1)))
       )
 
     case candidates do
@@ -8380,6 +8390,14 @@ defmodule Engram.Notes do
     end
   end
 
+  # A canvas with no board goes to the feed as "", never as blank board JSON:
+  # a plugin with no CRDT channel writes what the feed sends over its file.
+  defp feed_text(text, path) do
+    if CrdtBridge.shape(path) == :canvas and BodyDrift.no_board?(text),
+      do: "",
+      else: text
+  end
+
   # `row` is the raw re-read (no path); the note's type is `fresh`'s, decrypted
   # with its derived path. A note whose type does not read serves its row.
   defp project_resolved(user, fresh, row, state, tail_rows) do
@@ -8389,7 +8407,7 @@ defmodule Engram.Notes do
       {:ok, doc} ->
         applied = CrdtPersistence.apply_tail_rows(doc, user, row.id, tail_rows)
         stored = fresh.content || ""
-        text = doc_text(doc, state, path, stored)
+        text = feed_text(doc_text(doc, state, path, stored), path)
 
         if trust_projection?("feed", row.id, user, {text, applied, tail_rows}, stored),
           do: %{fresh | content: text},
