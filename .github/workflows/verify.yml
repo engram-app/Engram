@@ -1835,6 +1835,7 @@ jobs:
       # ------------------------------------------------------------------
       - name: Pre-cleanup stale resources
         run: |
+          echo "E2E_JOB_START=$(date +%s)" >> "$GITHUB_ENV"  # for the job summary
           docker compose -f ci/compose.yml -f ci/compose.local.yml -f ci/compose.qdrant.yml -p "$CI_PROJECT" down -v --remove-orphans 2>/dev/null || true
           pkill -9 -f "$E2E_CONFIG_PREFIX" 2>/dev/null || true
           # No Xvfb kill here: this job claims its display window after
@@ -1933,318 +1934,44 @@ jobs:
           done
           git checkout -B "$BRANCH" "$PLUGIN_SHA"
 
-      # ------------------------------------------------------------------
-      # Launch ALL long-running prep in parallel (background)
-      # ------------------------------------------------------------------
-      - name: Allocate dynamic ports
-        id: ports
-        env:
-          DISPLAY_BASE: ${{ steps.display.outputs.base }}
-        run: |
-          # All ports in ONE process, every socket held open until all are
-          # picked, so they are distinct. One bind+close per port let the
-          # kernel hand the same port out twice in a step: the backend and
-          # Obsidian B's CDP port both got 38115 (#1859 e2e-clerk, 57 errors).
-          alloc_ports() {
-            python3 -c "import socket,sys; ss=[socket.socket() for _ in range(int(sys.argv[1]))]; [s.bind(('',0)) for s in ss]; print(' '.join(str(s.getsockname()[1]) for s in ss))" "$1"
-          }
-          # No CDP ports here: Obsidian binds its own (--remote-debugging-port=0).
-          read -r ENGRAM_PORT PG_PORT QDRANT_PORT <<< "$(alloc_ports 3)"
-          # DISPLAY_BASE comes from the earlier "Claim a display window" step so
-          # pre-cleanup and tear-down can scope Xvfb kills consistently.
-
-          # Validate all ports are non-empty (alloc_ports can fail silently)
-          for var in ENGRAM_PORT PG_PORT QDRANT_PORT; do
-            if [ -z "${!var}" ]; then
-              echo "::error::Port allocation failed for $var"
-              exit 1
-            fi
-          done
-
-          {
-            echo "engram_port=$ENGRAM_PORT"
-            echo "pg_port=$PG_PORT"
-            echo "qdrant_port=$QDRANT_PORT"
-            echo "display_base=$DISPLAY_BASE"
-          } >> "$GITHUB_OUTPUT"
-          echo "Ports: engram=$ENGRAM_PORT pg=$PG_PORT qdrant=$QDRANT_PORT"
-          echo "  display base :$DISPLAY_BASE (uses :$DISPLAY_BASE..:$((DISPLAY_BASE-5)))"
-
-      - name: "Background: CI stack + plugin build + Playwright + Ollama + Qdrant"
-        env:
-          CI_ENGRAM_PORT: ${{ steps.ports.outputs.engram_port }}
-          CI_PG_PORT: ${{ steps.ports.outputs.pg_port }}
-          CI_QDRANT_PORT: ${{ steps.ports.outputs.qdrant_port }}
-          QDRANT_COLLECTION: ${{ env.QDRANT_COLLECTION }}
-        run: |
-          # Before anything starts: the tmpfs Qdrant needs AVX2.
-          ci/bin/require-avx2
-          # --- CI stack build + start (background) ---
-          (
-            # Cap Docker build cache (--mount=type=cache grows unbounded)
-            docker builder prune --all --keep-storage=2gb -f 2>/dev/null || true
-
-            # Pull the image `prebuild-ci-image` published to the FastRaid
-            # registry — this runner may be a different host than the one that
-            # built it. Explicit pull (vs relying on compose's pull-on-missing)
-            # keeps the failure legible: a registry miss fails here with the
-            # real ref instead of a confusing Docker Hub denial during `up`.
-            # ENGRAM_CI_IMAGE pins ci/compose.yml's `image:` to that
-            # exact tag. `--no-build` keeps startup honest — never a silent
-            # rebuild; the image must already exist (pulled here).
-            # ci/compose.local.yml overlays local auth. (Backend CRDT is
-            # unconditional — the old CRDT_ENABLED opt-in was dead config.)
-            #
-            # Two attempts, re-pulling each time: another job's teardown on
-            # this shared daemon keeps only the 3 newest engram-ci tags, and
-            # once deleted this run's image between the pull and `up` ("No such
-            # image", run 39203319892). On failure, dump container health so a
-            # stuck `--wait` is diagnosable instead of a bare timeout.
-            for attempt in 1 2; do
-              docker pull "$ENGRAM_CI_IMAGE" \
-                && docker compose -f ci/compose.yml -f ci/compose.local.yml -f ci/compose.qdrant.yml -p "$CI_PROJECT" up -d --no-build --wait \
-                && break
-              echo "stack attempt $attempt failed; container state:"
-              docker ps -aq --filter "label=com.docker.compose.project=$CI_PROJECT" \
-                | xargs -r docker inspect --format '{{.Name}} {{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{end}}' || true
-              [ "$attempt" = 2 ] || docker compose -f ci/compose.yml -f ci/compose.local.yml -f ci/compose.qdrant.yml -p "$CI_PROJECT" down -v --remove-orphans || true
-            done
-
-            # Quick verification — compose --wait already confirmed healthcheck,
-            # this just confirms the port mapping is reachable from the host
-            for i in $(seq 1 15); do
-              if curl -sf "http://localhost:${CI_ENGRAM_PORT}/api/health" > /dev/null 2>&1; then
-                echo "CI stack healthy on port ${CI_ENGRAM_PORT}"
-                touch "${MARKER_PREFIX}-stack.marker"
-                break
-              fi
-              sleep 1
-            done
-            if [ ! -f "${MARKER_PREFIX}-stack.marker" ]; then
-              echo "ERROR: CI stack failed to start" >&2
-              touch "${MARKER_PREFIX}-stack-failed.marker"
-            fi
-          ) > "${MARKER_PREFIX}-stack.log" 2>&1 &
-          echo $! > "${MARKER_PREFIX}-stack.pid"
-          echo "CI stack build started (PID $!)"
-
-          # --- Plugin build (background) ---
-          (
-            if [ -x "$HOME/.bun/bin/bun" ]; then
-              echo "bun already installed: $($HOME/.bun/bin/bun --version)"
-            else
-              curl -fsSL https://bun.sh/install | bash
-            fi
-            export PATH="$HOME/.bun/bin:$PATH"
-            cd plugin-src
-            bun install --frozen-lockfile --registry http://10.0.20.214:4873
-            bun run build
-            # Verify build
-            if [ -f main.js ] && [ -f manifest.json ]; then
-              touch "${MARKER_PREFIX}-plugin.marker"
-              echo "Plugin build OK: $(ls -la main.js)"
-            else
-              echo "ERROR: Plugin build failed — missing main.js or manifest.json" >&2
-              touch "${MARKER_PREFIX}-plugin-failed.marker"
-            fi
-          ) > "${MARKER_PREFIX}-plugin.log" 2>&1 &
-          echo "Plugin build started (PID $!)"
-
-          # --- Playwright install (background) ---
-          (
-            python3 -c "from playwright.sync_api import sync_playwright" 2>/dev/null || \
-              pip install 'playwright>=1.48'
-            # Always run: a no-op when this package's browser build is present.
-            # Skipping on "any chromium-* dir exists" broke after the package
-            # moved past the cached build (run 39216894235: 9 errors,
-            # chromium_headless_shell-1248 missing on runner-4).
-            python3 -m playwright install chromium
-            touch "${MARKER_PREFIX}-playwright.marker"
-          ) > "${MARKER_PREFIX}-playwright.log" 2>&1 &
-          echo "Playwright install started (PID $!)"
-
-          # --- Ollama reachability check (background) ---
-          (
-            if ci/bin/wait-embedder http://10.0.20.214:11434; then
-              touch "${MARKER_PREFIX}-ollama.marker"
-            else
-              touch "${MARKER_PREFIX}-ollama-warn.marker"
-            fi
-          ) > "${MARKER_PREFIX}-ollama.log" 2>&1 &
-          echo "Ollama check started (PID $!)"
-
-      # ------------------------------------------------------------------
-      # Wait for all background tasks
-      # ------------------------------------------------------------------
-      # Split wait: the api_only step below needs only stack + Qdrant + Ollama,
-      # so it runs while the plugin build + Playwright install (needed only by
-      # the Obsidian-driven tests/crdt/ suite) finish in the background — the
-      # absorbed e2e-local suite costs ~0 extra wall-clock on this job.
-      - name: Wait for CI stack + Ollama + Qdrant
+      - name: Start the stack, plugin build and browsers
         id: stack
-        run: |
-          echo "Waiting for CI stack..."
-          for i in $(seq 1 300); do
-            if [ -f "${MARKER_PREFIX}-stack.marker" ]; then echo "CI stack ready"; break; fi
-            if [ -f "${MARKER_PREFIX}-stack-failed.marker" ]; then
-              echo "CI stack failed to start. Logs:"; cat "${MARKER_PREFIX}-stack.log"; exit 1
-            fi
-            sleep 1
-          done
-          if [ ! -f "${MARKER_PREFIX}-stack.marker" ]; then
-            echo "CI stack timed out (5 min). Logs:"; cat "${MARKER_PREFIX}-stack.log"; exit 1
-          fi
+        uses: ./.github/actions/obsidian-stack
+        with:
+          display-base: ${{ steps.display.outputs.base }}
+          npm-registry: http://10.0.20.214:4873
+          embedder-url: http://10.0.20.214:11434
 
-          echo "Waiting for the embedder check..."
-          for _ in $(seq 1 200); do
-            if [ -f "${MARKER_PREFIX}-ollama.marker" ] || [ -f "${MARKER_PREFIX}-ollama-warn.marker" ]; then break; fi
-            sleep 1
-          done
-          cat "${MARKER_PREFIX}-ollama.log"
-          [ -f "${MARKER_PREFIX}-ollama.marker" ] || echo "::warning::no embeddings; tests that search may fail"
-
-      # ------------------------------------------------------------------
-      # Local-auth API tests (absorbed from the deleted e2e-local job).
-      # Needs only the stack — runs before the Obsidian machinery is ready.
-      # Skipped on plugin dispatch (plugin uses Clerk JWTs in production, so
-      # the local-auth API path is backend-internal) and on [e2e: crdt/...].
-      # ------------------------------------------------------------------
-      - name: "Run local-auth API tests"
-        if: matrix.shard == 1 && github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.e2e-target-suite != 'crdt'
-        working-directory: e2e
-        env:
-          ENGRAM_API_URL: http://localhost:${{ steps.ports.outputs.engram_port }}/api
-          AUTH_PROVIDER: local
-          CI_POSTGRES_CONTAINER: ${{ env.CI_PROJECT }}-postgres-1
-          CI_ENGRAM_CONTAINER: ${{ env.CI_PROJECT }}-engram-1
-          QDRANT_URL: http://127.0.0.1:${{ steps.ports.outputs.qdrant_port }}
-          QDRANT_COLLECTION: ${{ env.QDRANT_COLLECTION }}
-          OLLAMA_URL: http://10.0.20.214:11434
-          E2E_PATTERN: ${{ needs.fingerprint.outputs.e2e-target-pattern }}
-        run: |
-          # Phase 4: inject `-k <pattern>` when [e2e: local/<pattern>] targeted; empty => full.
-          # E2E_PATTERN arrives via env: (charset-restricted at source), never
-          # template-interpolated into this script — no command-injection surface.
-          E2E_K="${E2E_PATTERN:-}"
-          K_ARGS=(); [ -n "$E2E_K" ] && K_ARGS=(-k "$E2E_K")
-          # Only the local-auth-specific tests. The rest of tests/api_only/ is
-          # auth-agnostic and already runs in e2e-clerk; re-running it here cost
-          # ~130s of this job's critical path (embedding waits in test_50, 67,
-          # 76, 77) for zero extra coverage. test_61 is the explicit
-          # "same behavior under either provider" check, so it stays.
-          python3 -m pytest tests/api_only/local/ tests/api_only/test_61_auth_agnostic.py \
-            "${K_ARGS[@]}" -v --timeout=600 -p no:cacheprovider --no-header
-
-      # !cancelled(): a local-auth API failure above must not mask the CRDT suite's
-      # signal (the job still fails on the failed step).
-      - name: Wait for plugin + Playwright
-        if: ${{ !cancelled() }}
-        run: |
-          echo "Waiting for plugin build..."
-          for i in $(seq 1 300); do
-            if [ -f "${MARKER_PREFIX}-plugin.marker" ]; then echo "Plugin ready"; break; fi
-            if [ -f "${MARKER_PREFIX}-plugin-failed.marker" ]; then
-              echo "Plugin build failed. Logs:"; cat "${MARKER_PREFIX}-plugin.log"; exit 1
-            fi
-            sleep 1
-          done
-          if [ ! -f "${MARKER_PREFIX}-plugin.marker" ]; then
-            echo "Plugin build timed out. Logs:"; cat "${MARKER_PREFIX}-plugin.log"; exit 1
-          fi
-
-          echo "Waiting for Playwright..."
-          for i in $(seq 1 300); do
-            if [ -f "${MARKER_PREFIX}-playwright.marker" ]; then echo "Playwright ready"; break; fi
-            sleep 1
-          done
-          if [ ! -f "${MARKER_PREFIX}-playwright.marker" ]; then
-            echo "Playwright install timed out. Logs:"; cat "${MARKER_PREFIX}-playwright.log"; exit 1
-          fi
-
-          # Add bun to PATH for E2E tests (already installed by plugin build)
-          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
-
-      # ------------------------------------------------------------------
-      # CRDT E2E tests (local auth stack)
-      # ------------------------------------------------------------------
-      - name: "Run CRDT E2E tests"
+      - name: Run the local-auth API and CRDT E2E tests
+        id: tests
         # Requires the stack: see "Run Obsidian E2E tests".
-        if: ${{ !cancelled() && steps.stack.outcome == 'success' && needs.fingerprint.outputs.e2e-target-suite != 'local' }}
-        working-directory: e2e
-        # Single-process (no -n): the CRDT suite runs serially. It stays green
-        # this way, and is the stability reference the e2e-clerk suite above now
-        # matches (E2E_WORKERS default 1, #355).
-        run: |
-          # tests/crdt/ is the CRDT suite (spec §12a). It uses
-          # eventually-consistent assertions.
-          # Phase 4: inject `-k <pattern>` when [e2e: crdt/<pattern>] targeted; empty => full.
-          # E2E_PATTERN arrives via env: (charset-restricted at source), never
-          # template-interpolated into this script — no command-injection surface.
-          E2E_K="${E2E_PATTERN:-}"
-          K_ARGS=(); [ -n "$E2E_K" ] && K_ARGS=(-k "$E2E_K")
-          # 12 = seconds of local-auth API tests shard 1 also runs.
-          FILES=$(python3 scripts/shard_tests.py tests/crdt "$E2E_SHARD" "$E2E_SHARDS" 12)
-          echo "$FILES"
-          rc=0
-          # shellcheck disable=SC2086  # one word per file, no spaces in names
-          python3 -m pytest $FILES "${K_ARGS[@]}" -v --timeout=600 -p no:cacheprovider --no-header || rc=$?
-          # Exit 5 = no test collected: normal for a targeted run whose pattern
-          # matches nothing in this shard, a failure on a full run.
-          [ "$rc" -eq 5 ] && [ -n "$E2E_K" ] && rc=0
-          exit "$rc"
+        if: ${{ !cancelled() && steps.stack.outcome == 'success' }}
+        uses: ./.github/actions/obsidian-crdt-tests
+        with:
+          engram-port: ${{ steps.stack.outputs.engram_port }}
+          qdrant-port: ${{ steps.stack.outputs.qdrant_port }}
+          display-base: ${{ steps.display.outputs.base }}
+          embedder-url: http://10.0.20.214:11434
+          # Not on a plugin dispatch: the plugin uses Clerk JWTs in production,
+          # so the local-auth API path is backend-internal.
+          run-api-tests: ${{ matrix.shard == 1 && github.event_name != 'repository_dispatch' && needs.fingerprint.outputs.e2e-target-suite != 'crdt' }}
+          run-crdt-tests: ${{ needs.fingerprint.outputs.e2e-target-suite != 'local' }}
+          pattern: ${{ needs.fingerprint.outputs.e2e-target-pattern }}
+
+      # The hosted trial (obsidian-hosted-trial.yml) is compared on these numbers.
+      - name: Job summary
+        if: ${{ !cancelled() }}
+        continue-on-error: true  # a report must not fail the suite
         env:
-          E2E_PATTERN: ${{ needs.fingerprint.outputs.e2e-target-pattern }}
-          ENGRAM_API_URL: http://localhost:${{ steps.ports.outputs.engram_port }}/api
-          ENGRAM_PLUGIN_SRC: ${{ github.workspace }}/plugin-src
-          CI_POSTGRES_CONTAINER: ${{ env.CI_PROJECT }}-postgres-1
-          CI_ENGRAM_CONTAINER: ${{ env.CI_PROJECT }}-engram-1
-          AUTH_PROVIDER: local
-          E2E_VAULT_PREFIX: ${{ env.E2E_VAULT_PREFIX }}
-          E2E_CONFIG_PREFIX: ${{ env.E2E_CONFIG_PREFIX }}
-          E2E_DISPLAY_BASE: ${{ steps.ports.outputs.display_base }}
+          TESTS_OUTCOME: ${{ steps.tests.outcome }}
+        run: python3 ci/bin/e2e-job-summary "$RUNNER_TEMP"/e2e-*.xml  # shard 2 has no API tests
 
       # ------------------------------------------------------------------
       # Cleanup — MUST kill everything, even on cancel/failure
       # ------------------------------------------------------------------
       - name: Collect failure logs
         if: failure()
-        run: |
-          mkdir -p ci-artifacts
-          docker compose -f ci/compose.yml -f ci/compose.local.yml -f ci/compose.qdrant.yml -p "$CI_PROJECT" logs > ci-artifacts/docker-compose.log 2>&1
-          cp ${MARKER_PREFIX}-*.log ci-artifacts/ 2>/dev/null || true
-          # Pytest detailed log (captures DEBUG+ from all helpers)
-          cp e2e/pytest-e2e.log ci-artifacts/ 2>/dev/null || true
-          # Obsidian stderr, one file per instance. Was DEVNULL until
-          # docs/context/e2e-simultaneous-failures-obsidian-death.md — a crash
-          # left no record and every death looked like `Errno 111` from CDP.
-          cp /tmp/obsidian-stderr-*.log ci-artifacts/ 2>/dev/null || true
-          # Host forensics. All 7 runners share ONE 8 vCPU / 16 GB VM, so a
-          # heavy e2e stack can be killed by a co-tenant job's memory pressure
-          # rather than by anything in this suite. dmesg names it verbatim:
-          # "Out of memory: Killed process ... (obsidian)". Without this the
-          # OOM-vs-bug call is inference; with it, it is a grep.
-          #
-          # dmesg may be restricted (kernel.dmesg_restrict) — try sudo, then
-          # bare, then give up. Never fail the step over diagnostics.
-          {
-            echo "=== dmesg (tail) ==="
-            # NOT `sudo dmesg | tail || dmesg | tail`: a pipeline's exit
-            # status is the LAST command's, so `tail` returning 0 makes the
-            # fallbacks unreachable and a restricted dmesg yields a silently
-            # empty section. Capture first, then decide.
-            if out=$(sudo dmesg -T 2>/dev/null) || out=$(dmesg -T 2>/dev/null); then
-              printf '%s\n' "$out" | tail -100
-            else
-              echo "dmesg unavailable (kernel.dmesg_restrict?)"
-            fi
-            echo "=== free -m ==="
-            free -m
-            echo "=== top by RSS ==="
-            ps -eo pid,rss,etime,comm --sort=-rss | head -20
-          } > ci-artifacts/host-forensics.log 2>&1 || true
-          for v in ${E2E_VAULT_PREFIX}-*; do
-            [ -d "$v" ] && tar czf "ci-artifacts/$(basename $v).tar.gz" -C /tmp "$(basename $v)" 2>/dev/null || true
-          done
+        run: ci/bin/e2e-crdt-debug-files
 
       - name: Upload failure artifacts
         if: failure()
@@ -3905,7 +3632,7 @@ jobs:
         # mode it guards only shows up on release/failure paths, i.e. exactly
         # when you cannot afford it.
         run: |
-          python3 scripts/lint_workflow_run_blocks.py .github/workflows/*.yml scripts/*.sh test/scripts/*.sh
+          python3 scripts/lint_workflow_run_blocks.py .github/workflows/*.yml .github/actions/*/action.yml scripts/*.sh test/scripts/*.sh
           bash test/scripts/lint_workflow_run_blocks_test.sh
 
       - name: Release credentials stay in the release environment
@@ -4057,6 +3784,16 @@ jobs:
 
       - name: pre-push hook self-check
         run: bash test/scripts/pre_push_hook_test.sh
+
+      - name: e2e job summary self-check
+        run: bash test/scripts/e2e_job_summary_test.sh
+
+      - name: hosted Obsidian trial self-check
+        # It gates nothing, records nothing, stays off the LAN and ends by itself.
+        run: |
+          bash test/scripts/obsidian_hosted_trial_test.sh
+          bash test/scripts/obsidian_hosted_settings_test.sh
+          bash test/scripts/obsidian_trial_plan_test.sh
 
       - name: main push e2e self-check
         # e2e skips after a merge, but not on nightly or the release gate.

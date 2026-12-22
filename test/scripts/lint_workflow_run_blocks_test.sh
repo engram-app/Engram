@@ -131,4 +131,8 @@ python3 "$LINTER" "$TMP/bad.sh" >/dev/null 2>&1 && fail "Test 8: linter passed a
 printf '%s\n' 'set -euo pipefail' 'grep -q foo <<<"$out"' 'echo "$out" PIPE grep -c foo' 'true || grep -q foo /dev/null' | sed 's/PIPE/|/' > "$TMP/good.sh"
 python3 "$LINTER" "$TMP/good.sh" >/dev/null 2>&1 || fail "Test 9: false positive on here-string / grep -c / ||"
 
-echo "All tests passed (9)."
+# --- Test 10: the steps of a composite action are checked too ---
+printf '%s\n' 'runs:' '  using: composite' '  steps:' '    - shell: bash' '      run: if true; then echo x' > "$TMP/action.yml"
+python3 "$LINTER" "$TMP/action.yml" >/dev/null 2>&1 && fail "Test 10: linter passed a broken composite action"
+
+echo "All tests passed (10)."
