@@ -57,10 +57,21 @@ describe("UploadWidget", () => {
 	});
 
 	it("says what the link allows from the host's result, before it is redeemed", async () => {
-		const link = { ...LINK, folder: "a/b", maxFiles: 3, maxBytes: 1024, expiresAt: "2026-12-18" };
+		const link = { ...LINK, folder: "a/b", maxFiles: 3, maxBytes: 1024 };
 		render(<UploadWidget host={host(link)} loadCore={() => Promise.resolve()} />);
-		await screen.findByText("a / b");
+		await screen.findByText("Saves to a / b");
 		expect(screen.getByText("3 files and 1 kB left")).toBeTruthy();
+	});
+
+	it("ready: only the zone, the button, one line and the link", async () => {
+		const link = { ...LINK, folder: "a/b", maxFiles: 50, maxBytes: 1024 };
+		render(<UploadWidget host={host(link)} loadCore={() => Promise.resolve()} />);
+		await screen.findByText("Saves to a / b");
+		expect(screen.getByRole("main").textContent?.replaceAll("\u00a0", " ")).toBe(
+			"Upload files to EngramDrop files hereChoose filesSaves to a / bOpen upload page",
+		);
+		expect(screen.getByRole("heading").className).toBe("sr-only");
+		expect(document.querySelector("dl")).toBe(null);
 	});
 
 	it("the link opens through the host when it can", async () => {
@@ -182,7 +193,7 @@ describe("UploadWidget", () => {
 		vi.stubGlobal("fetch", fetchMock);
 		render(<UploadWidget host={host()} loadCore={() => Promise.resolve()} />);
 		await choose();
-		await screen.findByText("Notes");
+		await screen.findByText(/files? saved to inbox$/u);
 		expect(fetchMock.mock.calls[0]?.[0]).toContain("/upload-links/redeem");
 	});
 
@@ -212,7 +223,7 @@ describe("UploadWidget", () => {
 		const first = await screen.findByLabelText("Choose files");
 		fireEvent.change(first, { target: { files: [] } });
 		await choose();
-		await screen.findByText("Notes");
+		await screen.findByText(/files? saved to inbox$/u);
 		const next = screen.queryByLabelText("Choose files") as HTMLInputElement;
 		expect(next.multiple).toBe(false);
 	});
@@ -228,7 +239,7 @@ describe("UploadWidget", () => {
 		setApiBase("https://engram.example/api");
 		render(<UploadWidget host={host()} loadCore={() => Promise.resolve()} />);
 		await choose();
-		await screen.findByText("Notes");
+		await screen.findByText(/files? saved to inbox$/u);
 		rlog().warn("upload", "boom");
 		await remoteLog.flush();
 

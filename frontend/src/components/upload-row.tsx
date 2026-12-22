@@ -56,7 +56,7 @@ function FileName({ name }: { name: string }) {
 
 /** Its type's icon, and for a picked image the picture over it. One the
  *  browser (or a chat host's CSP) will not show is hidden, so the icon stays. */
-function FileThumb({ file }: { file: File }) {
+function FileThumb({ file, compact }: { file: File; compact?: boolean }) {
 	const kind = previewKind(file.name, file.type);
 	const show = useCallback(
 		(img: HTMLImageElement) => {
@@ -74,7 +74,12 @@ function FileThumb({ file }: { file: File }) {
 		[file],
 	);
 	return (
-		<span className="relative flex size-10 shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted text-muted-foreground">
+		<span
+			className={cn(
+				"relative flex shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted text-muted-foreground",
+				compact ? "size-8" : "size-10",
+			)}
+		>
 			<KindIcon kind={kind} />
 			{kind === "image" ? (
 				<img ref={show} alt="" className="absolute inset-0 size-full bg-muted object-cover" />
@@ -94,18 +99,23 @@ interface UploadRowProps {
 	state: "waiting" | "active" | "done" | "failed";
 	/** Percent sent; undefined while active = indeterminate. */
 	pct?: number;
+	/** Tighter, for a small frame. */
+	compact?: boolean;
 	/** Buttons for this file (try again, upgrade). */
 	children?: ReactNode;
 }
 
 /** One file of an upload, for the vault's upload dialog and upload links. */
-function UploadRow({ file, rowId, detail, status, state, pct, children }: UploadRowProps) {
+function UploadRow({ file, rowId, detail, status, state, pct, compact, children }: UploadRowProps) {
 	const { t } = useT();
 	// An error needs the line to itself.
 	const shown = state === "failed" ? undefined : detail;
 	return (
-		<li data-row={rowId} className="flex items-center gap-3 py-2.5">
-			<FileThumb file={file} />
+		<li
+			data-row={rowId}
+			className={cn("flex items-center", compact ? "gap-2 py-1.5" : "gap-3 py-2.5")}
+		>
+			<FileThumb file={file} compact={compact} />
 			<section className="flex min-w-0 flex-1 flex-col gap-1">
 				<FileName name={file.name} />
 				<p className="flex flex-wrap gap-x-1.5 text-muted-foreground text-xs tabular-nums">

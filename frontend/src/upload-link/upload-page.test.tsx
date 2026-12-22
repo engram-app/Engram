@@ -365,3 +365,50 @@ describe("Uploader file list", () => {
 		expect(names()).toHaveLength(8);
 	});
 });
+
+// The uploader is shared: a change made for one surface must not reach the other.
+describe("the page and the in-chat box stay apart", () => {
+	const roomy = { ...session, max_files: 50, max_bytes: 1e6 };
+	const pick = (...names: string[]) =>
+		fireEvent.change(screen.getByLabelText("Choose files"), {
+			target: { files: names.map((n) => new File(["hi"], n)) },
+		});
+
+	it("the page keeps its title, Vault, Path, expiry, owner, file list and buttons", async () => {
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => new Response(JSON.stringify(roomy), { status: 200 })),
+		);
+		render(<UploadPage />);
+		const title = await screen.findByRole("heading", { name: "Upload files to" });
+		expect(title.className).not.toContain("sr-only");
+		expect(facts()).toEqual(["Vault:", "Notes", "Path:", "inbox"]);
+		expect(screen.getByText(/^This link works until /u)).toBeTruthy();
+		expect(screen.getByText("Vault owner: t***@example.com")).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Choose files" })).toBeTruthy();
+		pick("a.txt");
+		await screen.findByRole("heading", { name: "1 file saved" });
+		expect(facts()).toEqual(["Vault:", "Notes", "Path:", "inbox"]);
+		expect(screen.getByRole("region", { name: "Files" })).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Add more files" })).toBeTruthy();
+		expect(screen.getByRole("link", { name: "Open Engram" })).toBeTruthy();
+	});
+
+	it("the box shows none of the page's card, and at most two actions", async () => {
+		vi.mocked(uploadIntoFolder)
+			.mockRejectedValueOnce(new Error("network"))
+			.mockRejectedValueOnce(new Error("network"));
+		render(<Uploader session={{ ...roomy, folder: "a/b" }} compact />);
+		pick("a.txt", "b.txt", "c.txt");
+		await screen.findByText("1 of 3 files saved to b");
+		expect(document.querySelector("dl")).toBe(null);
+		expect(screen.queryByText(/Vault owner|This link works/u)).toBe(null);
+		expect(screen.queryByRole("link", { name: "Open Engram" })).toBe(null);
+		expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual([
+			"Try again",
+			"Add more files",
+		]);
+		fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+		await screen.findByText("3 files saved to b");
+	});
+});

@@ -50,13 +50,11 @@ describe("linkFromResult", () => {
 			folder: "inbox",
 			max_files: 5,
 			max_bytes: 9,
-			expires_at: "2026-12-18T20:00:00Z",
 		};
 		expect(linkFromResult({ structuredContent })).toMatchObject({
 			folder: "inbox",
 			maxFiles: 5,
 			maxBytes: 9,
-			expiresAt: "2026-12-18T20:00:00Z",
 		});
 	});
 
@@ -143,7 +141,7 @@ describe("connectHost", () => {
 });
 
 describe("reportSize", () => {
-	it("reports the content's height, not the taller frame's", () => {
+	it("reports the content's height as it grows and shrinks, never 0 or the frame's", () => {
 		let fire: () => void = () => undefined;
 		vi.stubGlobal(
 			"ResizeObserver",
@@ -156,14 +154,20 @@ describe("reportSize", () => {
 			},
 		);
 		const { win, posted } = fakeHost();
+		let height = 210.4;
 		const documentElement = {
 			scrollWidth: 360,
 			scrollHeight: 900,
-			getBoundingClientRect: () => ({ height: 210.4 }),
+			getBoundingClientRect: () => ({ height }),
 		};
 		reportSize(Object.assign(win, { document: { documentElement } }));
 		fire();
 		expect(posted.at(-1)?.params).toEqual({ width: 360, height: 211 });
+		height = 90;
+		fire();
+		height = 0;
+		fire();
+		expect(posted.at(-1)?.params).toEqual({ width: 360, height: 90 });
 		vi.unstubAllGlobals();
 	});
 });

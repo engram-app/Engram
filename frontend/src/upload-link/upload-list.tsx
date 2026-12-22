@@ -2,6 +2,7 @@ import { type ReactNode, useEffect, useRef, useState } from "react";
 import { ListScrollArea } from "@/components/list-scroll-area";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/i18n/locale-provider";
+import { useTouch } from "./chat-parts";
 
 /** One file's place in the list: which rows matter most when few fit. */
 interface ListItem {
@@ -88,6 +89,7 @@ function ScrollingList({ items, batch }: { items: ListItem[]; batch: number }) {
  *  list shows the rows that matter now and a button for the rest. */
 function ShortList({ items }: { items: ListItem[] }) {
 	const { tn } = useT();
+	const touch = useTouch();
 	const [all, setAll] = useState(false);
 	const picked = new Set(
 		[...items]
@@ -98,11 +100,16 @@ function ShortList({ items }: { items: ListItem[] }) {
 	const hidden = items.length - picked.size;
 	return (
 		<>
-			<ol className="divide-y divide-border border-border border-y">
+			<ol className="divide-y divide-border">
 				{items.filter((i) => picked.has(i.id)).map((i) => i.row)}
 			</ol>
 			{hidden > 0 ? (
-				<Button type="button" variant="ghost" size="sm" onClick={() => setAll(true)}>
+				<Button
+					type="button"
+					variant="ghost"
+					size={touch ? "lg" : "sm"}
+					onClick={() => setAll(true)}
+				>
 					{tn({ one: "{count} more file", other: "{count} more files" }, hidden)}
 				</Button>
 			) : null}

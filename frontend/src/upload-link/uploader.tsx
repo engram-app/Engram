@@ -1,4 +1,4 @@
-import { ExternalLink } from "lucide-react";
+import { Check, ExternalLink } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { DirectFallback } from "@/api/attachment-transfer";
 import { ApiError, LimitExceededError } from "@/api/client";
@@ -15,6 +15,7 @@ import { cn } from "@/lib/utils";
 import { ROUTES } from "@/routes";
 import { formatBytes } from "@/viewer/attachment-preview";
 import { isNotePath, uploadFailure } from "@/viewer/attachment-upload/upload-failure";
+import { ChatPicker, SavesTo, useTouch } from "./chat-parts";
 import { Destination } from "./destination";
 import { linkExpiry, nearLimit } from "./link-facts";
 import type { LinkSession } from "./redeem";
@@ -65,7 +66,7 @@ interface UploaderProps {
 	/** Files the user already chose before the link was redeemed (the MCP
 	 *  Apps widget redeems on the first drop); taken once, on mount. */
 	initialFiles?: File[];
-	/** The chat box: host text sizes and no link to the app. */
+	/** The in-chat box: its own small layout, nothing of the page's card. */
 	compact?: boolean;
 }
 
@@ -81,6 +82,7 @@ function Uploader({
 	const { t, tn, renderedLocale } = useT();
 	const locale = intlLocale(renderedLocale);
 	const [rows, setRows] = useState<Row[]>([]);
+	const touch = useTouch();
 	const [busy, setBusy] = useState(false);
 	const [batch, setBatch] = useState(0);
 	const [notice, setNotice] = useState<string | null>(null);
@@ -240,6 +242,13 @@ function Uploader({
 		}
 	}
 
+	const canRetry = (r: Row) =>
+		r.state === "failed" && r.retry === true && canAdd && r.file.size <= remainingBytes;
+	const retry = (list: Row[]) => {
+		// run() reports every failure on its row.
+		run(list).catch(() => undefined);
+	};
+
 	const items = rows.map((r) => ({
 		id: r.id,
 		state: r.state,
@@ -253,17 +262,14 @@ function Uploader({
 				state={ROW_LOOK[r.state]}
 				pct={r.file.size > 0 ? Math.floor((r.sent / r.file.size) * 100) : undefined}
 			>
-				{r.state === "failed" && r.retry && canAdd && r.file.size <= remainingBytes ? (
+				{!compact && canRetry(r) ? (
 					<Button
 						type="button"
 						variant="outline"
 						size="sm"
 						disabled={busy}
 						aria-label={t("Try again: {name}", { name: r.file.name })}
-						onClick={() => {
-							// run() reports every failure on its row.
-							run([r]).catch(() => undefined);
-						}}
+						onClick={() => retry([r])}
 					>
 						{t("Try again")}
 					</Button>
@@ -272,10 +278,102 @@ function Uploader({
 		),
 	}));
 
+	const refused = [
+		...rejected.slice(0, REFUSED_SHOWN),
+		...(rejected.length > REFUSED_SHOWN
+			? [
+					tn(
+						{ one: "{count} more file refused.", other: "{count} more files refused." },
+						rejected.length - REFUSED_SHOWN,
+					),
+				]
+			: []),
+	];
+	// Always mounted, so a screen reader hears the change.
+	const announced = (
+		<p role="status" className="sr-only">
+			{summary}
+		</p>
+	);
+
+	if (compact) {
+		const place = folder.split("/").filter(Boolean).at(-1) ?? session.vault.name;
+		const failed = busy ? [] : rows.filter(canRetry);
+		return (
+			<>
+				{announced}
+				{notice ? (
+					<p role="alert" className="text-destructive">
+						{notice}
+					</p>
+				) : null}
+				{refused.length > 0 ? (
+					<ul role="alert" className="wrap-anywhere text-destructive">
+						{refused.map((r) => (
+							<li key={r}>{r}</li>
+						))}
+					</ul>
+				) : null}
+				<ChatPicker
+					single={single}
+					onSingle={() => setSingle(true)}
+					disabled={busy || stopped}
+					onFiles={accept}
+					zone={rows.length === 0}
+					dragging={dragging && canAdd && !busy}
+					folder={folder}
+					limits={showLimits ? limits : null}
+					addMore={settled && canAdd ? t("Add more files") : undefined}
+					action={
+						failed.length > 0 ? (
+							<Button type="button" size={touch ? "lg" : "sm"} onClick={() => retry(failed)}>
+								{t("Try again")}
+							</Button>
+						) : null
+					}
+				>
+					{rows.length > 0 ? (
+						<>
+							{settled ? (
+								<p className="flex items-center gap-1.5 font-medium text-foreground">
+									{finished ? (
+										<Check
+											aria-hidden="true"
+											className="size-4 shrink-0 rounded-full bg-success p-0.5 text-success-foreground"
+										/>
+									) : null}
+									<span className="truncate" title={place}>
+										{finished
+											? tn(
+													{
+														one: "{count} file saved to {place}",
+														other: "{count} files saved to {place}",
+													},
+													done.length,
+													{ place },
+												)
+											: t("{done} of {total} files saved to {place}", {
+													done: done.length,
+													total: rows.length,
+													place,
+												})}
+									</span>
+								</p>
+							) : (
+								<SavesTo folder={folder} />
+							)}
+							<ShortList items={items} />
+							{showLimits && !stopped ? <p className="text-muted-foreground">{limits}</p> : null}
+						</>
+					) : null}
+				</ChatPicker>
+			</>
+		);
+	}
+
 	return (
 		<>
 			<UploadHeader
-				compact={compact}
 				done={finished}
 				title={
 					summary && done.length > 0
@@ -285,12 +383,7 @@ function Uploader({
 							: t("Upload files to")
 				}
 			>
-				<Destination
-					vault={session.vault.name}
-					folder={folder}
-					compact={compact}
-					short={rows.length > 0}
-				/>
+				<Destination vault={session.vault.name} folder={folder} short={rows.length > 0} />
 				{finished ? (
 					<p className="text-foreground text-sm">
 						{canAdd
@@ -310,33 +403,22 @@ function Uploader({
 					</>
 				)}
 			</UploadHeader>
-			{/* Always mounted, so a screen reader hears the change. */}
-			<p role="status" className="sr-only">
-				{summary}
-			</p>
+			{announced}
 			{notice ? (
 				<p role="alert" className={cn(destructiveAlert, "p-3 text-foreground")}>
 					{notice}
 				</p>
 			) : null}
-			{rejected.length > 0 && (
+			{refused.length > 0 ? (
 				<ul
 					role="alert"
 					className={cn(destructiveAlert, "wrap-anywhere space-y-1 p-3 text-foreground")}
 				>
-					{rejected.slice(0, REFUSED_SHOWN).map((r) => (
+					{refused.map((r) => (
 						<li key={r}>{r}</li>
 					))}
-					{rejected.length > REFUSED_SHOWN ? (
-						<li>
-							{tn(
-								{ one: "{count} more file refused.", other: "{count} more files refused." },
-								rejected.length - REFUSED_SHOWN,
-							)}
-						</li>
-					) : null}
 				</ul>
-			)}
+			) : null}
 			<FilePicker
 				single={single}
 				onSingle={() => setSingle(true)}
@@ -345,7 +427,6 @@ function Uploader({
 				zone={rows.length === 0}
 				dragging={dragging && canAdd && !busy}
 				limits={showLimits ? limits : null}
-				compact={compact}
 				label={
 					busy
 						? t("Uploading…")
@@ -356,7 +437,7 @@ function Uploader({
 							: undefined
 				}
 				after={
-					settled && !compact ? (
+					settled ? (
 						<Button asChild className="flex-1">
 							{/* A new tab: leaving this one ends the single-use session. */}
 							<a href={ROUTES.HOME} target="_blank" rel="noopener noreferrer">
@@ -369,7 +450,7 @@ function Uploader({
 			>
 				{rows.length > 0 ? (
 					<>
-						{compact ? <ShortList items={items} /> : <ScrollingList items={items} batch={batch} />}
+						<ScrollingList items={items} batch={batch} />
 						{showLimits && !stopped ? (
 							<p className="text-muted-foreground text-sm">{limits}</p>
 						) : null}

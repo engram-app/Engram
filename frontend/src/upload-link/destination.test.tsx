@@ -1,6 +1,6 @@
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { Destination, pathChoices } from "./destination";
+import { Destination, FittedPath, pathChoices } from "./destination";
 
 const plain = (s: string | null | undefined) => s?.replaceAll("\u00a0", " ");
 
@@ -66,6 +66,16 @@ describe("Destination", () => {
 		expect(plain(shown?.getAttribute("title"))).toBe(folder.replaceAll("/", " / "));
 		expect(plain(document.querySelector(".sr-only")?.textContent)).toBe(
 			folder.replaceAll("/", " / "),
+		);
+	});
+
+	it("fits one line, counting the words around the path", () => {
+		const measure = layout(48);
+		const text = (path: string) => `Saves to ${path}`;
+		render(<FittedPath folder={folder} lines={1} text={text} />);
+		measure();
+		expect(plain(document.querySelector("[title]")?.textContent)).toBe(
+			"Saves to Projects / … / Photos before demolition",
 		);
 	});
 

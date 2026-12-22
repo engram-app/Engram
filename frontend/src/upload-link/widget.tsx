@@ -1,18 +1,14 @@
-import { type MouseEvent, type ReactNode, useEffect, useMemo, useState } from "react";
+import { type MouseEvent, useEffect, useMemo, useState } from "react";
 import { canReachStorage } from "@/api/attachment-transfer";
-import { Button } from "@/components/ui/button";
 import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useT } from "@/i18n/locale-provider";
 import { segmentCore } from "@/lib/engram-core";
-import { destructiveAlert } from "@/lib/ui-classes";
-import { cn } from "@/lib/utils";
 import { formatBytes } from "@/viewer/attachment-preview";
-import { Destination } from "./destination";
-import { linkExpiry, nearLimit } from "./link-facts";
+import { ChatBox, ChatPicker } from "./chat-parts";
+import { nearLimit } from "./link-facts";
 import { wireLinkSession } from "./link-session";
 import { connectHost, type HostBridge, type HostLink } from "./mcp-app";
 import { type LinkSession, redeem } from "./redeem";
-import { FilePicker, UploadHeader, UploadSkeleton } from "./upload-parts";
 import { Uploader } from "./uploader";
 
 type Phase =
@@ -35,31 +31,22 @@ interface WidgetProps {
 
 /** The plain /upload link. Hosts often block navigation from their sandbox,
  *  so it asks the host first (`ui/open-link`) and opens a window otherwise. */
-function OpenLink({ host, url, main }: { host: HostBridge; url: string; main?: boolean }) {
+function OpenLink({ host, url }: { host: HostBridge; url: string }) {
 	const { t } = useT();
 	const open = (e: MouseEvent<HTMLAnchorElement>) => {
 		e.preventDefault();
 		host.openLink(url).catch(() => window.open(url, "_blank", "noopener,noreferrer"));
 	};
 	return (
-		<Button asChild variant={main ? "default" : "outline"} className="flex-1">
-			<a href={url} target="_blank" rel="noopener noreferrer" onClick={open}>
-				{t("Open upload page")}
-			</a>
-		</Button>
-	);
-}
-
-/** The box's content. The host draws the border around it (`prefersBorder`). */
-function Box({ children }: { children: ReactNode }) {
-	return <main className="flex flex-col gap-3 p-4">{children}</main>;
-}
-
-function Problem({ children }: { children: ReactNode }) {
-	return (
-		<p role="alert" className={cn(destructiveAlert, "p-3 text-foreground")}>
-			{children}
-		</p>
+		<a
+			href={url}
+			target="_blank"
+			rel="noopener noreferrer"
+			onClick={open}
+			className="inline-flex items-center self-center rounded px-2 text-muted-foreground text-xs underline underline-offset-4 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 pointer-coarse:-my-1.5 pointer-coarse:min-h-11"
+		>
+			{t("Open upload page")}
+		</a>
 	);
 }
 
@@ -124,69 +111,51 @@ function UploadWidget({ host: given, loadCore = segmentCore, storageProbe = "" }
 	switch (phase.s) {
 		case "uploading":
 			return (
-				<Box>
+				<ChatBox title={t("Upload files to Engram")}>
 					<Uploader
 						session={phase.session}
 						initialFiles={phase.files}
 						initialSingle={single}
 						compact
 					/>
-				</Box>
+				</ChatBox>
 			);
 		case "waiting":
 		case "opening":
 			return (
-				<Box>
-					<UploadSkeleton
-						compact
-						label={
-							phase.s === "waiting"
-								? t("Waiting for the assistant...")
-								: t("Opening your upload link...")
-						}
-					/>
-				</Box>
+				<ChatBox title={t("Upload files to Engram")}>
+					<p role="status" className="text-muted-foreground">
+						{phase.s === "waiting"
+							? t("Waiting for the assistant...")
+							: t("Opening your upload link...")}
+					</p>
+				</ChatBox>
 			);
 		case "unavailable":
 			return (
-				<Box>
-					<UploadHeader compact title={t("Link unavailable")} />
-					<Problem>
+				<ChatBox title={t("Link unavailable")}>
+					<p role="alert" className="text-foreground">
 						{t("This link was already used or has expired. Ask the assistant for a new one.")}
-					</Problem>
-				</Box>
+					</p>
+				</ChatBox>
 			);
 		case "fallback":
 			return (
-				<Box>
-					<UploadHeader compact title={t("Upload files to Engram")} />
-					<Problem>
-						{t("Uploads cannot run inside this chat. Open the upload page instead.")}
-					</Problem>
-					<footer className="flex">
-						<OpenLink host={host} url={phase.link.url} main />
-					</footer>
-				</Box>
+				<ChatBox title={t("Upload files to Engram")}>
+					<p role="alert" className="text-foreground">
+						{t("Uploads can't run in this chat.")}
+					</p>
+					<OpenLink host={host} url={phase.link.url} />
+				</ChatBox>
 			);
 		default: {
-			const { folder, maxFiles, maxBytes, expiresAt, url } = phase.link;
+			const { folder, maxFiles, maxBytes, url } = phase.link;
 			return (
-				<Box>
-					<UploadHeader
-						compact
-						title={maxFiles === 1 ? t("Upload a file to") : t("Upload files to")}
-					>
-						{folder === undefined ? null : <Destination folder={folder} compact />}
-						{expiresAt ? (
-							<p className="text-muted-foreground text-sm">
-								{t("This link works until {when}.", { when: linkExpiry(expiresAt) })}
-							</p>
-						) : null}
-					</UploadHeader>
-					<FilePicker
+				<ChatBox title={t("Upload files to Engram")}>
+					<ChatPicker
 						zone
-						compact
 						dragging={dragging}
+						folder={folder}
 						limits={
 							maxFiles === undefined ||
 							maxBytes === undefined ||
@@ -197,13 +166,12 @@ function UploadWidget({ host: given, loadCore = segmentCore, storageProbe = "" }
 										bytes: formatBytes(maxBytes),
 									})
 						}
-						label={t("Choose files")}
 						single={single}
 						onSingle={() => setSingle(true)}
 						onFiles={take}
-						before={<OpenLink host={host} url={url} />}
 					/>
-				</Box>
+					<OpenLink host={host} url={url} />
+				</ChatBox>
 			);
 		}
 	}

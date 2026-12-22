@@ -25,7 +25,6 @@ interface HostLink {
 	folder?: string;
 	maxFiles?: number;
 	maxBytes?: number;
-	expiresAt?: string;
 }
 
 interface HostBridge {
@@ -67,7 +66,6 @@ function linkFromResult(result: unknown): HostLink | null {
 				folder: str(content, "folder"),
 				maxFiles: num(content, "max_files"),
 				maxBytes: num(content, "max_bytes"),
-				expiresAt: str(content, "expires_at"),
 			}
 		: null;
 }
@@ -190,6 +188,9 @@ function reportSize(win: Window = window): () => void {
 		// The element's own height: scrollHeight is never less than the frame, so
 		// a box the host already grew could not shrink again.
 		const height = Math.ceil(el.getBoundingClientRect().height);
+		if (height === 0) {
+			return;
+		}
 		win.parent.postMessage(
 			{
 				jsonrpc: "2.0",
