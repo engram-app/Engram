@@ -23,7 +23,7 @@ defmodule Engram.Crypto.RowFormat do
   @enforce_keys [:id, :dek_version]
   defstruct @enforce_keys
 
-  @opaque t :: %__MODULE__{id: Ecto.UUID.t(), dek_version: integer()}
+  @type t :: %__MODULE__{id: Ecto.UUID.t(), dek_version: integer()}
 
   @spec fresh(Ecto.UUID.t()) :: t()
   def fresh(id), do: %__MODULE__{id: id, dek_version: Crypto.row_version_aad_bound()}
@@ -53,7 +53,7 @@ defmodule Engram.Crypto.RowFormat do
     end)
   end
 
-  @spec lock_one(module(), map()) :: t()
+  @spec lock_one(module(), %{:id => Ecto.UUID.t(), optional(atom()) => term()}) :: t()
   def lock_one(schema, %{id: id} = row), do: Map.fetch!(lock(schema, [row]), id)
 
   @spec aad(t(), atom(), atom()) :: binary()

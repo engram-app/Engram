@@ -6587,7 +6587,7 @@ defmodule Engram.Notes do
     now = DateTime.utc_now()
     seq = Engram.Vaults.next_seq!(vault.id)
     note = %{note | path: path}
-    formats = RowFormat.lock(Note, [note])
+    {[note], formats} = lock_delete_rows([note])
     keyed = keyless_cols(user, note, formats)
 
     {updated, _} =
@@ -6894,7 +6894,7 @@ defmodule Engram.Notes do
     now = DateTime.utc_now()
 
     notes = Enum.map(notes, &%{&1 | path: keyless[&1.id] || &1.path})
-    formats = RowFormat.lock(Note, notes)
+    {notes, formats} = lock_delete_rows(notes)
     {bare, keyed} = Enum.split_with(notes, &(&1.kind == "note" and is_nil(&1.path_hmac)))
 
     # One shared timestamp for every tombstone — the seq feed orders by
@@ -9607,6 +9607,23 @@ defmodule Engram.Notes do
   # sets by `do_rename_folder/6`); the S5 leg rewrites markers too.
   @marker_rename_cols [:folder_ciphertext, :folder_nonce, :folder_hmac]
 
+  # Every column a note's metadata decrypt reads (`lock_delete_rows/1`).
+  @envelope_fields [
+    :dek_version,
+    :title_ciphertext,
+    :title_nonce,
+    :tags_ciphertext,
+    :tags_nonce,
+    :path_ciphertext,
+    :path_nonce,
+    :folder_ciphertext,
+    :folder_nonce,
+    :name_ciphertext,
+    :name_nonce,
+    :type_ciphertext,
+    :type_nonce
+  ]
+
   @doc """
   S5 of the O(1) folder rename plan (Engram#2523, `Engram.Folders.WriteStop`):
   renames or moves `old_folder` to `new_folder` by updating ONE folder row
@@ -9789,11 +9806,10 @@ defmodule Engram.Notes do
     relocate = fn path -> new_folder <> String.slice(path, old_len..-1//1) end
     claims = Enum.map(notes, &{relocate.(&1.path), &1.id})
 
-    marker_rows =
+    grouped =
       markers
-      |> Enum.map(&{&1, nil, nil, relocate.(&1.folder), nil})
-      |> then(&group_rename_updates(user, &1, %{}))
-      |> Map.get(:marker, [])
+      |> Enum.map(&{&1, nil, nil, relocate.(&1.folder)})
+      |> then(&group_rename_updates(user, &1))
 
     links =
       Enum.map(notes, fn n ->
@@ -9821,7 +9837,7 @@ defmodule Engram.Notes do
              {user, vault, folder_id},
              {old_folder, new_folder},
              notes,
-             {marker_rows, links},
+             {grouped, links},
              orphan
            ),
          :ok <- if(preclaimed?, do: claim_or_consume(user, vault, claims, nil), else: :ok) do
@@ -9856,8 +9872,8 @@ defmodule Engram.Notes do
 
   # The row write after a committed claim, reported like the cascade's if it
   # raises (`orphan_claim/4`).
-  defp write_claimed({user, vault, folder_id}, folders, notes, {marker_rows, links}, orphan) do
-    write_folder_row(user, vault, folder_id, folders, notes, marker_rows, links)
+  defp write_claimed({user, vault, folder_id}, folders, notes, {grouped, links}, orphan) do
+    write_folder_row(user, vault, folder_id, folders, notes, grouped, links)
   rescue
     e ->
       orphan.(e)
@@ -9875,7 +9891,7 @@ defmodule Engram.Notes do
          folder_id,
          {old_folder, new_folder},
          notes,
-         marker_rows,
+         grouped,
          links
        ) do
     Repo.with_tenant(user.id, fn ->
@@ -9886,6 +9902,8 @@ defmodule Engram.Notes do
 
       with false <- raced?(user, vault, old_folder, notes),
            :ok <- Rows.rename(user, vault.id, old_folder, new_folder, uncascaded: seq) do
+        legacy = seal_legacy_rows(user, Map.get(grouped, :legacy, []))
+        marker_rows = Map.get(grouped, :marker, []) ++ legacy.marker
         BulkRename.update!(marker_rows, @marker_rename_cols, seq, DateTime.utc_now())
 
         user.id
@@ -10382,7 +10400,7 @@ defmodule Engram.Notes do
   # Markers hydrate their single folder envelope; real notes go through the
   # parallel batch decryptor. Always meta-projected (#863): callers only need
   # path/folder/kind; content decrypt is targeted per-id where actually
-  # required (fetch_v1_contents).
+  # required.
   defp fetch_decrypted_live_rows(user, vault, folders),
     do: user |> scan_with_drift(vault, folders) |> elem(0)
 
@@ -10481,19 +10499,6 @@ defmodule Engram.Notes do
 
   defp folder_in?(folder, folders),
     do: folder in folders or Enum.any?(folders, &String.starts_with?(folder, &1 <> "/"))
-
-  # Targeted content fetch for legacy (pre-AAD) rows in a folder rename —
-  # the only rows whose rename path re-encrypts content. Returns
-  # %{note_id => plaintext content}; empty when the folder is all-v2.
-  defp fetch_v1_contents(user, notes) do
-    v1_ids =
-      for n <- notes,
-          n.kind == "note",
-          n.dek_version != Crypto.row_version_aad_bound(),
-          do: n.id
-
-    fetch_note_contents(user, v1_ids)
-  end
 
   # Fetch + decrypt the plaintext content for the given note ids.
   # Returns %{note_id => plaintext content}; empty for an empty id list.
@@ -10665,8 +10670,8 @@ defmodule Engram.Notes do
     # a folder rename preserves the basename so the title can't change and
     # content/tags AADs key on note_id. Decrypting every content blob in
     # the vault kept rename O(vault-content-size); only legacy v1 rows
-    # (full AAD rebind, needs content + recomputed title) fetch content,
-    # targeted by id below. `rows` (batch-move path) reuses a scan the caller
+    # (full AAD rebind) read content, under the vault lock
+    # (`seal_legacy_rows/2`). `rows` (batch-move path) reuses a scan the caller
     # already holds instead of re-scanning per marker.
     decrypted = rows || fetch_decrypted_live_rows(user, vault, [old_folder])
 
@@ -10679,46 +10684,22 @@ defmodule Engram.Notes do
       {:ok, 0}
     else
       now = DateTime.utc_now()
-      content_by_id = fetch_v1_contents(user, notes)
-
-      # Build bulk updates — compute new paths/folders/titles in Elixir,
-      # then apply as a single update per note (avoids N+1 per-row queries).
-      # Each tuple now carries the source note (decrypted) so the bulk loop
-      # can re-encrypt content + tags with the row-id-bound AAD.
-      #
-      # Marker rows have no path/content/title to rewrite — only the
-      # folder envelope. Carry nil new_path/new_title so the bulk loop
-      # can branch on kind.
+      # The new path and folder of every row. Markers carry no path, so their
+      # new_path is nil.
       updates =
         Enum.map(notes, fn note ->
           new_note_folder = moved_folder(note.folder, old_folder, new_folder)
 
-          {new_path, new_title} =
-            case note.kind do
-              "folder" ->
-                {nil, nil}
+          new_path =
+            if note.kind != "folder",
+              do:
+                new_note_folder <> String.slice(note.path, String.length(note.folder)..-1//1)
 
-              _ ->
-                np =
-                  new_note_folder <>
-                    String.slice(note.path, String.length(note.folder)..-1//1)
-
-                # Title recompute is only meaningful for the v1 full rebind;
-                # v2 rows never rewrite the title (basename unchanged).
-                title =
-                  case Map.fetch(content_by_id, note.id) do
-                    {:ok, content} -> Helpers.extract_title(content, np)
-                    :error -> nil
-                  end
-
-                {np, title}
-            end
-
-          {note, note.path, new_path, new_note_folder, new_title}
+          {note, note.path, new_path, new_note_folder}
         end)
 
       real_note_updates =
-        Enum.reject(updates, fn {note, _, _, _, _} -> note.kind == "folder" end)
+        Enum.reject(updates, fn {note, _, _, _} -> note.kind == "folder" end)
 
       # Claim every new path for the WHOLE cascade BEFORE any row moves — the
       # map is the authority and this claim is the commit
@@ -10731,7 +10712,7 @@ defmodule Engram.Notes do
       # it in a single call makes the cascade atomic in the authority the way it
       # already is in Postgres, at the cost of one snapshot rewrite instead of N.
       claims =
-        Enum.map(real_note_updates, fn {n, _old, new_path, _f, _t} -> {new_path, n.id} end)
+        Enum.map(real_note_updates, fn {n, _old, new_path, _f} -> {new_path, n.id} end)
 
       # Validate against the ROWS before claiming, for the same reason
       # `claim_rename/5` does: `Identity.claim/3` only sees collisions recorded
@@ -10742,7 +10723,7 @@ defmodule Engram.Notes do
       # claim, leaving the cascade claimed at paths the rows never took, and
       # projection would then apply whichever of them do not collide. Markers
       # are not claimed: a landed one merges (`merge_landed_markers!/5`).
-      movers = MapSet.new(real_note_updates, fn {n, _o, _np, _f, _t} -> n.id end)
+      movers = MapSet.new(real_note_updates, fn {n, _o, _np, _f} -> n.id end)
 
       # A caller holding claims made before its transaction (`Engram.Folders`)
       # owns undoing them, so only a claim made HERE is reported as orphaned.
@@ -10786,10 +10767,9 @@ defmodule Engram.Notes do
             # One shared `now` for every row this cascade writes, renamed rows
             # AND tombstones; the seq feed orders by (seq, id), so same-stamp
             # runs are harmless.
-            grouped = group_rename_updates(user, updates, content_by_id)
+            grouped = group_rename_updates(user, updates)
             marker_rows = grouped[:marker] || []
             v2_rows = grouped[:v2] || []
-            v1_rows = grouped[:v1] || []
 
             # Soft-deleted tombstones for old paths so the seq feed
             # (list_changes_by_seq, no deleted_at filter) carries delete
@@ -10800,7 +10780,7 @@ defmodule Engram.Notes do
             # Marker rows have no path to tombstone. The seq is stamped in the
             # transaction.
             tombstones =
-              Enum.map(real_note_updates, fn {_note, old_path, _new_path, _new_folder, _title} ->
+              Enum.map(real_note_updates, fn {_note, old_path, _new_path, _new_folder} ->
                 tomb_id = mint_id()
                 old_path_folder = Helpers.extract_folder(old_path)
 
@@ -10834,8 +10814,7 @@ defmodule Engram.Notes do
             # HMACs for the fan-out jobs, also before the lock (a DekCache
             # miss unwraps through KMS). T3.2: hmac-only args, never plaintext.
             moves =
-              Enum.map(real_note_updates, fn {note, old_note_path, new_path, new_note_folder,
-                                              _title} ->
+              Enum.map(real_note_updates, fn {note, old_note_path, new_path, new_note_folder} ->
                 {note, old_note_path, new_path, new_note_folder,
                  old_path_hmac_b64!(user, old_note_path)}
               end)
@@ -10870,14 +10849,14 @@ defmodule Engram.Notes do
                   Rows.ensure_all(
                     user,
                     vault.id,
-                    Enum.map(updates, fn {_n, _old, _new, folder, _t} -> folder end),
+                    Enum.map(updates, fn {_n, _old, _new, folder} -> folder end),
                     root: true
                   )
 
                 # Each moved note names its folder row in the same statement;
                 # the trigger is only the previous release's backstop.
                 ref_of =
-                  Map.new(updates, fn {n, _old, _new, folder, _t} ->
+                  Map.new(updates, fn {n, _old, _new, folder} ->
                     {n.id, refs[folder] && Ecto.UUID.dump!(refs[folder])}
                   end)
 
@@ -10885,11 +10864,12 @@ defmodule Engram.Notes do
                   Enum.map(rows, fn {id, kw} -> {id, [{:folder_ref_id, ref_of[id]} | kw]} end)
                 end
 
-                marker_rows = marker_rows ++ legacy_marker_rows(user, grouped)
+                legacy = seal_legacy_rows(user, Map.get(grouped, :legacy, []))
+                marker_rows = marker_rows ++ legacy.marker
                 marker_rows = merge_landed_markers!(user, vault, marker_rows, seq, now)
                 BulkRename.update!(marker_rows, @marker_rename_cols, seq, now)
-                BulkRename.update!(with_ref.(v2_rows), @v2_rename_cols, seq, now)
-                BulkRename.update!(with_ref.(v1_rows), @v1_rename_cols, seq, now)
+                BulkRename.update!(with_ref.(v2_rows ++ legacy.v2), @v2_rename_cols, seq, now)
+                BulkRename.update!(with_ref.(legacy.v1), @v1_rename_cols, seq, now)
 
                 # Batched: one tombstone per note under the folder, so a big
                 # folder overflows the protocol's 65535 bind cap in one statement.
@@ -10953,7 +10933,7 @@ defmodule Engram.Notes do
   # The folder-rename cascade's broadcasts (the jobs committed with the rows).
   defp broadcast_renamed(user, vault, moves, real_note_updates, seq) do
     broadcast_contents =
-      fetch_note_contents(user, Enum.map(real_note_updates, fn {n, _, _, _, _} -> n.id end))
+      fetch_note_contents(user, Enum.map(real_note_updates, fn {n, _, _, _} -> n.id end))
 
     Enum.each(moves, fn {note, old_note_path, new_path, new_note_folder, _old_hmac} ->
       # #976: carry the moved note's id on the old-path delete leg. The note
@@ -11013,7 +10993,7 @@ defmodule Engram.Notes do
   # same-folder branch reaches this with old == new.
   defp enqueue_rename_cascade_jobs(user, vault, moves, seq) do
     moves
-    |> Enum.filter(fn {_n, old, new, _f, _h} -> old != new end)
+    |> Enum.filter(fn {_n, old, new, _f, _hmac} -> old != new end)
     |> Enum.map(fn {note, old, _new, _folder, old_hmac} ->
       {:note, note.id, old_hmac,
        Base.encode64(Links.basename_hmac(user, Links.basename_key(old)))}
@@ -11063,38 +11043,25 @@ defmodule Engram.Notes do
   # Extracted from `do_rename_folder/6` so the claim above it can guard the row
   # writes without pushing this past the nesting limit. Pure: partitions the
   # cascade's rows by which column set each class rewrites.
-  defp group_rename_updates(user, updates, content_by_id) do
+  defp group_rename_updates(user, updates) do
     # Test seam (nil outside tests): lets a test see whether this, the
     # cascade's per-row encryption, runs inside a transaction.
     :ok = interleave_hook(:folder_rename_seal)
 
     updates
-    |> Enum.map(fn {note, _old_path, new_path, new_note_folder, new_title} ->
-      case note.kind do
-        "folder" ->
-          # A legacy marker may be upgraded before the write: it is sealed
-          # under the vault lock (`legacy_marker_rows/2`).
-          if Crypto.aad_bound?(note.dek_version),
-            do: {:marker, marker_row(user, RowFormat.fresh(note.id), new_note_folder)},
-            else: {:legacy_marker, {note, new_note_folder}}
+    |> Enum.map(fn {note, _old_path, new_path, new_note_folder} ->
+      # A legacy row may be upgraded or edited before the write: it is sealed
+      # under the vault lock (`seal_legacy_rows/2`).
+      cond do
+        not Crypto.aad_bound?(note.dek_version) ->
+          {:legacy, {note, new_path, new_note_folder}}
 
-        _ ->
-          if note.dek_version == Crypto.row_version_aad_bound() do
-            format = RowFormat.fresh(note.id)
-            {:v2, {note.id, phase_b_path_folder_for(user, format, new_path, new_note_folder)}}
-          else
-            {:v1,
-             {note.id,
-              full_aad_bound_kw(
-                user,
-                note.id,
-                Map.get(content_by_id, note.id, ""),
-                new_title,
-                new_path,
-                new_note_folder,
-                note.tags || []
-              )}}
-          end
+        note.kind == "folder" ->
+          {:marker, marker_row(user, RowFormat.fresh(note.id), new_note_folder)}
+
+        true ->
+          format = RowFormat.fresh(note.id)
+          {:v2, {note.id, phase_b_path_folder_for(user, format, new_path, new_note_folder)}}
       end
     end)
     |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
@@ -11238,7 +11205,7 @@ defmodule Engram.Notes do
           placed_ok = placed_now(dek, vault.id, matches)
           # Release M: a note with no stored path gets its shown path's
           # columns IN its tombstone statement (`keyless_cols/3`).
-          formats = RowFormat.lock(Note, matches)
+          {matches, formats} = lock_delete_rows(matches)
           matches = Enum.map(matches, &{&1, keyless_cols(user, &1, formats)})
 
           # Chunked for the reason `@rename_update_chunk` already documents in
@@ -12711,10 +12678,80 @@ defmodule Engram.Notes do
      ]}
   end
 
-  defp legacy_marker_rows(user, grouped) do
-    markers = Map.get(grouped, :legacy_marker, [])
-    formats = RowFormat.lock(Note, Enum.map(markers, &elem(&1, 0)))
-    Enum.map(markers, fn {note, folder} -> marker_row(user, formats[note.id], folder) end)
+  # The rows a folder rename read as legacy, locked in one id-ordered
+  # statement (the order `AadRebind` takes) and sealed by what they are now:
+  # `%{marker: rows, v2: rows, v1: rows}`. A note still legacy is sealed whole,
+  # from text read under that lock, so an edit made since the scan stays.
+  defp seal_legacy_rows(user, legacy) do
+    formats = RowFormat.lock(Note, Enum.map(legacy, &elem(&1, 0)))
+
+    {markers, notes} = Enum.split_with(legacy, fn {n, _path, _folder} -> n.kind == "folder" end)
+
+    {bound, unbound} =
+      Enum.split_with(notes, fn {n, _, _} -> Crypto.aad_bound?(formats[n.id].dek_version) end)
+
+    current = current_rows(Enum.map(unbound, fn {n, _, _} -> n.id end))
+
+    %{
+      marker:
+        Enum.map(markers, fn {n, _, folder} -> marker_row(user, formats[n.id], folder) end),
+      v2:
+        Enum.map(bound, fn {n, path, folder} ->
+          {n.id, phase_b_path_folder_for(user, formats[n.id], path, folder)}
+        end),
+      v1:
+        for {n, path, folder} <- unbound, row = current[n.id] do
+          content = stored_body!(row, user)
+          tags = legacy_tags!(row, user)
+          title = Helpers.extract_title(content, path)
+
+          {n.id, full_aad_bound_kw(user, n.id, content, title, path, folder, tags || [])}
+        end
+    }
+  end
+
+  defp legacy_tags!(row, user) do
+    case Crypto.maybe_decrypt_note_meta(row, user) do
+      {:ok, %{tags: tags}} -> tags
+      {:error, reason} -> raise_undecryptable!(row, user, reason)
+    end
+  end
+
+  defp current_rows([]), do: %{}
+
+  defp current_rows(ids) do
+    from(n in Note, where: n.id in ^ids)
+    |> NoteBody.select_note(note_fields_without_crdt())
+    |> Repo.all()
+    |> Map.new(&{&1.id, &1})
+  end
+
+  # `RowFormat.lock/2` for rows a delete read earlier. A row upgraded since is
+  # given its current envelopes too, so the struct is never part one format and
+  # part the other (a later decrypt of it would fail). Its body is dropped: a
+  # delete reads none.
+  defp lock_delete_rows(rows) do
+    formats = RowFormat.lock(Note, rows)
+    changed = for r <- rows, formats[r.id].dek_version != r.dek_version, do: r.id
+
+    now =
+      if changed == [] do
+        %{}
+      else
+        from(n in Note, where: n.id in ^changed, select: {n.id, map(n, ^@envelope_fields)})
+        |> Repo.all()
+        |> Map.new()
+      end
+
+    rows =
+      Enum.map(rows, fn row ->
+        case now[row.id] do
+          nil -> row
+          cols -> Map.merge(row, Map.merge(cols, %{content_ciphertext: nil, content_nonce: nil}))
+        end
+      end)
+
+    {rows, formats}
   end
 
   # T3.6 — full re-encrypt of every encrypted column on a note, with row-id

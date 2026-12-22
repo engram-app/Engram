@@ -145,6 +145,64 @@ defmodule Engram.Crypto.RowUpgradeRaceTest do
 
     :ok
   end
+  defp keyless_v1!(u, v) do
+    :ok = Engram.KeylessNotes.install_shape!()
+    note = Fixtures.insert_note!(u, v, %{path: "A/n.md", content: "body"})
+    :ok = Fixtures.name_notes!(u, v)
+    :ok = Engram.KeylessNotes.keyless!(note.id)
+    note
+  end
+
+  defp edit!(u, v, path) do
+    {:ok, _} =
+      Notes.upsert_note(
+        u,
+        v,
+        %{"path" => path, "content" => "edited", "mtime" => 2_000_000_000.0},
+        actor: "test"
+      )
+  end
+
+  for {moved, path} <- [{false, "A/n.md"}, {true, "B/n.md"}] do
+    test "batch delete of a note with no stored path, upgraded in between (moved: #{moved})",
+         %{user: u, vault: v} do
+      note = keyless_v1!(u, v)
+      if unquote(moved), do: {:ok, _} = Folders.rename(u, v, "A", "B")
+      at_vault_lock(fn -> edit!(u, v, unquote(path)) end)
+
+      assert {:ok, _} = Notes.batch_delete_notes(u, v, [note.id])
+      assert {:ok, _} = Process.get(:raced)
+
+      row = Fixtures.raw_note!(note.id)
+      assert row.deleted_at
+      assert {:ok, %{path: unquote(path)}} = Crypto.maybe_decrypt_note_fields(row, u)
+    end
+  end
+
+  for version <- [1, 2] do
+    test "folder rename keeps an edit made after its read (format #{version})",
+         %{user: u, vault: v} do
+      note =
+        if unquote(version) == 1 do
+          note = Fixtures.insert_note!(u, v, %{path: "A/n.md", content: "body"})
+          :ok = Fixtures.name_notes!(u, v)
+          note
+        else
+          {:ok, note} =
+            Notes.upsert_note(u, v, %{"path" => "A/n.md", "content" => "body"}, actor: "test")
+
+          note
+        end
+
+      assert Fixtures.raw_note!(note.id).dek_version == unquote(version)
+      at_vault_lock(fn -> edit!(u, v, "A/n.md") end)
+
+      assert {:ok, 1} = Notes.rename_folder(u, v, "A", "B")
+      assert {:ok, _} = Process.get(:raced)
+      assert {:ok, %{content: "edited"}} = Notes.get_note(u, v, "B/n.md")
+    end
+  end
+
 end
 
 defmodule Engram.Crypto.RowUpgradeTwoConnectionsTest do
