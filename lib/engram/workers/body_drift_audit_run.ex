@@ -1,0 +1,190 @@
+defmodule Engram.Workers.BodyDriftAuditRun do
+  @moduledoc """
+  Runs the read-only `Engram.Notes.BodyDriftAudit` over every live note once
+  per flip of the flags-only `body_drift_audit` key (Engram#3035): prod has no
+  rpc access, so a reviewed flags PR is the trigger. Default off.
+
+  ## One run per flip
+
+  The cron entry (:37 of every hour but 10 UTC) starts it, so within the hour
+  of the flag going on, two around 10:37.
+  Jobs run on worker nodes only (web runs no queues), one at a time fleet-wide
+  (`unique`, any incomplete state). The run's state is one row,
+  `body_drift_audit` in `Engram.Maintenance.Cursor`:
+
+    * none: armed. The next tick with the flag on starts a run.
+    * `running`: the cumulative counts and the `last_id` cursor.
+    * `done`: the result. Ticks only repeat its metrics (a gauge dies with its
+      node), they never scan again.
+
+  Flag off deletes the row, which stops and forgets a running run and re-arms
+  a done one. A done run is re-armed only by a tick that sees "off", so leave
+  the flag off until that tick logs `body drift audit re-armed` (and drops
+  `completed` to 0) before turning it on again. A node that has not loaded
+  its flags yet (`Flags.loaded?/0`) has not seen "off" and touches nothing.
+
+  ## Hops and restarts
+
+  A hop scans for 20 s (under Oban's 45 s shutdown grace), stores its
+  snapshot, and snoozes the same job 10 s. So a deploy or a restart RESUMES
+  from the last snapshot. A hop killed half way stored nothing: its pages are
+  scanned again from the previous cursor with the previous counts, so no note
+  is counted twice or missed. Its job is rescued by Oban's Lifeline (up to an
+  hour later). The flag is read after every note.
+
+  ## Reading the result
+
+  Log lines (Loki): `body drift audit started`, `... progress` (per 1,000
+  notes), then exactly one ending: `... done` with `result=completed`, or
+  `... stopped` with `result=flag_off`. `started` and the ending carry the
+  run's own `run_id` and `started_at`. Metrics:
+  `engram_prom_ex_notes_body_audit_*`. A run that died has `started`, no
+  ending, and `body_audit_completed` 0 (or no series). It passed when it
+  completed with `unexplained`, `tail_unexplained`, `canvas_blank_with_body`,
+  `errors` (unreadable) and `null_state_with_content` 0 and `scanned`
+  matching `live`.
+
+  Counts and HMAC'd ids only. The raw cursor stays in the state row.
+  """
+  use Oban.Worker,
+    queue: :crdt_backfill,
+    priority: 3,
+    max_attempts: 5,
+    unique: Engram.Jobs.unique(__MODULE__)
+
+  alias Engram.Backfill.PacedChain
+  alias Engram.DataMigration
+  alias Engram.Logger.Metadata
+  alias Engram.Maintenance.Cursor
+  alias Engram.Notes.BodyDriftAudit
+  alias Engram.ServiceConfig
+  alias Engram.ServiceConfig.Flags
+
+  require Logger
+
+  @cursor "body_drift_audit"
+  @event [:engram, :notes, :body_audit]
+  @hop_ms 20_000
+  @gap_s 10
+
+  @doc "The measurements of `[:engram, :notes, :body_audit]`, each a gauge."
+  # No @spec: dialyzer's :underspecs flags `[atom()]` against the literal list.
+  def measurements,
+    do: ~w(live scanned compared matched mismatched unexplained tail tail_unexplained tail_only
+         not_projectable empty canvas_blank_with_body null_state_with_content errors
+         completed started_at_unix)a
+
+  @impl Oban.Worker
+  def timeout(_job), do: :timer.minutes(5)
+
+  @impl Oban.Worker
+  def perform(%Oban.Job{}), do: run()
+
+  @doc false
+  # Options are `BodyDriftAudit.advance/2`'s, plus `:hop_ms`.
+  def run(opts \\ []) do
+    case {flag(), Cursor.get(@cursor)} do
+      {:on, %{"state" => "done"} = row} -> emit(row, 1)
+      {:on, row} -> hop(row || start(), opts)
+      {:off, nil} -> :ok
+      {:off, row} -> reset(row)
+      {:unknown, %{"state" => "running"}} -> {:snooze, @gap_s}
+      {:unknown, _row} -> :ok
+    end
+  end
+
+  defp flag do
+    cond do
+      ServiceConfig.get(:body_drift_audit, false) == true -> :on
+      Flags.configured?() and not Flags.loaded?() -> :unknown
+      true -> :off
+    end
+  end
+
+  # Stored before the first page, so a run that dies at once still shows as
+  # running, and logs `started` once.
+  defp start do
+    row =
+      store(
+        %{"run_id" => Ecto.UUID.generate(), "started_at" => System.system_time(:second)},
+        "running",
+        BodyDriftAudit.new()
+      )
+
+    Logger.info("body drift audit started", DataMigration.progress_metadata(run_meta(row)))
+    :ok = emit(row, 0)
+    row
+  end
+
+  # Tells one run's lines from another's (the audit runs again on each flip).
+  defp run_meta(%{"run_id" => id, "started_at" => at}),
+    do: [run_id: id, started_at: at |> DateTime.from_unix!() |> DateTime.to_iso8601()]
+
+  defp hop(row, opts) do
+    {hop_ms, opts} = Keyword.pop(opts, :hop_ms, @hop_ms)
+    deadline = PacedChain.deadline(hop_ms)
+
+    hooks = [
+      continue?: fn -> flag() == :on end,
+      stop?: fn -> PacedChain.past?(deadline) end
+    ]
+
+    case BodyDriftAudit.advance(row["snapshot"], hooks ++ opts) do
+      {:walked, snapshot} ->
+        # Logged before it is stored: a crash between the two repeats the
+        # line, never loses it.
+        :ok = BodyDriftAudit.log_completed(snapshot, run_meta(row))
+        emit(store(row, "done", snapshot), 1)
+
+      {:stopped, snapshot} ->
+        row = store(row, "running", snapshot)
+        :ok = emit(row, 0)
+        if flag() == :off, do: reset(row), else: {:snooze, @gap_s}
+
+      {:error, reason} ->
+        Logger.error(
+          "body drift audit cannot run",
+          Metadata.with_category(:error, :data, reason: reason)
+        )
+
+        {:cancel, reason}
+    end
+  end
+
+  defp store(row, state, snapshot) do
+    row = Map.merge(row, %{"state" => state, "snapshot" => snapshot})
+    :ok = Cursor.put(@cursor, row)
+    row
+  end
+
+  defp reset(%{"state" => state, "snapshot" => snapshot} = row) do
+    if state == "running" do
+      Logger.info(
+        "body drift audit stopped",
+        DataMigration.progress_metadata(
+          [result: :flag_off] ++ BodyDriftAudit.counts(snapshot) ++ run_meta(row)
+        )
+      )
+    else
+      Logger.info("body drift audit re-armed", DataMigration.progress_metadata(run_meta(row)))
+    end
+
+    # The forgotten result must not read as the next run's.
+    :ok = emit(row, 0)
+    Cursor.reset(@cursor)
+  end
+
+  defp emit(%{"snapshot" => snapshot} = row, completed) do
+    counts =
+      Map.new(measurements(), fn
+        :completed -> {:completed, completed}
+        :started_at_unix -> {:started_at_unix, row["started_at"]}
+        :errors -> {:errors, BodyDriftAudit.errors(snapshot)}
+        :tail -> {:tail, BodyDriftAudit.tail(snapshot)}
+        :tail_unexplained -> {:tail_unexplained, BodyDriftAudit.tail_unexplained(snapshot)}
+        key -> {key, Map.fetch!(snapshot, to_string(key))}
+      end)
+
+    :telemetry.execute(@event, counts, %{})
+  end
+end
