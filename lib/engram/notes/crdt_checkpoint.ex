@@ -648,7 +648,9 @@ defmodule Engram.Notes.CrdtCheckpoint do
   # `:canvas_blank_with_body`): the doc never held it, so its empty projection
   # is not an edit and must not replace the only copy. The row's own state
   # tells it from a board the user emptied: that state still held the board
-  # at the last checkpoint. The stored body is read only when the union doc
+  # at the last checkpoint, or `CanvasHeal` seeded the board since (ops under
+  # the server id the row's state lacks) and the user emptied it then. The
+  # stored body is read only when the union doc
   # and the row's state are both blank and the row's hash is not the blank
   # board's (a DEK rotation leaves the hash on the old key, so the hash alone
   # cannot decide).
@@ -659,6 +661,9 @@ defmodule Engram.Notes.CrdtCheckpoint do
          {:ok, state} when is_binary(state) <- Crypto.decrypt_crdt_state(note, user),
          {:ok, row_doc} <- CrdtBridge.doc_from_state(state),
          true <- CrdtBridge.blank?(row_doc, note.path),
+         lineage = CrdtBridge.lineage(note),
+         false <-
+           CrdtBridge.server_clock(doc, lineage) > CrdtBridge.server_clock(row_doc, lineage),
          {:ok, %Note{content: stored}} <- Crypto.decrypt_note_body_stored(note, user),
          :canvas_blank_with_body <- BodyDrift.classify(text, stored || "", :canvas) do
       {:skip, :board_only_in_body}
