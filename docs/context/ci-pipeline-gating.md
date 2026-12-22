@@ -101,8 +101,12 @@ e2e matrix.
 Before: a branch run took 15-22 min. The arm64 ExUnit job (one 15 min job) or
 an e2e suite that waited for lint finished last.
 
-- **`exunit`**: the whole suite on x86 and arm64, 5 shards each, 3 partitions
-  per shard (`ci/bin/exunit-shard`). `unit-tests` is the required check: it
+- **`exunit`**: the whole suite on x86 and arm64, 8 shards each, 3 partitions
+  per shard (`ci/bin/exunit-shard`). `ci/bin/exunit-plan` balances the
+  partitions by the times in `ci/exunit-timings.tsv`; a file with no time still
+  runs. When the slowest and fastest partition drift apart, refresh it:
+  download the logs of one run's x86 `exunit` jobs and run
+  `ci/bin/exunit-plan --refresh <logs>`. `unit-tests` is the required check: it
   collects the shards and `db-gates` (OpenAPI drift, splinter, squawk,
   rollback, the self-host vector-store pin).
 - **GitHub-hosted**: `fingerprint`, the marker recorders, `exunit`, `db-gates`, `lint`, `frontend-lint`, and the

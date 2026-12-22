@@ -2774,10 +2774,10 @@ jobs:
       fail-fast: false
       matrix:
         arch: [x86, arm64]
-        shard: [1, 2, 3, 4, 5]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     env:
       MIX_ENV: test
-      SHARDS: "5"  # length of matrix.shard; ci_shards_test.sh pins it
+      SHARDS: "8"  # length of matrix.shard; ci_shards_test.sh pins it
       PER_SHARD: "3"
       # Per-partition container cap (ci/bin/mix MIXW_MEMORY). A partition that
       # outgrows it fails alone, named in its log (#2876). Measured peak 1.8 GB
@@ -2837,7 +2837,7 @@ jobs:
           echo "::endgroup::"
           tail -50 qdrant.log
 
-      # One shard per CPU saves: all five build the same tree.
+      # One shard per CPU saves: all of them build the same tree.
       - name: Save deps + _build/test
         if: ${{ matrix.shard == 1 && !cancelled() && steps.mix.outcome == 'success' && steps.mix.outputs.save == 'true' }}
         continue-on-error: true

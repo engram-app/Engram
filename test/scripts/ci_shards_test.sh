@@ -95,7 +95,7 @@ mkdir "$TMP/bin"
 cat > "$TMP/bin/mix" <<'SH'
 #!/usr/bin/env bash
 [ "$1" = test ] || exit 0
-echo "$MIX_TEST_PARTITION of ${*: -1}" >> "$RAN"
+for f in "$@"; do case "$f" in *_test.exs) echo "$MIX_TEST_PARTITION $f" >> "$RAN" ;; esac; done
 [ "$MIX_TEST_PARTITION" != "${FAIL_PARTITION:-}" ]
 SH
 chmod +x "$TMP/bin/mix"
@@ -106,9 +106,29 @@ shard() { # <shard>
 fail() { echo "FAIL: $1"; exit 1; }
 
 for s in 1 2 3 4 5; do shard "$s" || fail "shard $s exits 0 when its partitions pass"; done
-want=$(for p in $(seq 1 15); do echo "$p of 15"; done)
-[ "$(sort -n "$TMP/ran")" = "$want" ] || fail "15 partitions run once each, got: $(sort -n "$TMP/ran")"
-echo "ok: shards 1-5 run partitions 1-15 once each"
+# The files come from the tree, so nothing can drop out of the plan unseen.
+[ "$(cut -d' ' -f2 "$TMP/ran" | sort)" = "$(cd "$ROOT" && find test -name '*_test.exs' | sort)" ] ||
+  fail "shards 1-5 together run every test file exactly once"
+[ "$(cut -d' ' -f1 "$TMP/ran" | sort -un | wc -l)" = 15 ] || fail "all 15 partitions run"
+echo "ok: shards 1-5 run every test file exactly once"
+
+# The plan over a tree of its own: unknown and deleted files, and bad input.
+mkdir -p "$TMP/tree/ci/bin" "$TMP/tree/test/a"; cp "$ROOT/ci/bin/exunit-plan" "$TMP/tree/ci/bin/"
+plan() { python3 "$TMP/tree/ci/bin/exunit-plan" "$@"; }
+for f in slow mid fast new; do : > "$TMP/tree/test/a/${f}_test.exs"; done
+printf '900\ttest/a/slow_test.exs\n500\ttest/a/mid_test.exs\n300\ttest/a/fast_test.exs\n999\ttest/a/gone_test.exs\n' > "$TMP/tree/ci/exunit-timings.tsv"
+[ "$(plan 1 2) $(plan 2 2)" = "$(printf 'test/a/slow_test.exs\ntest/a/fast_test.exs test/a/new_test.exs\ntest/a/mid_test.exs')" ] ||
+  fail "longest first on the emptiest partition; new files run, deleted ones do not: $(plan 1 2) / $(plan 2 2)"
+for bad in "0 2" "3 2" "5 5" "x 2"; do
+  # shellcheck disable=SC2086
+  if plan $bad >/dev/null 2>&1; then fail "exunit-plan $bad must fail: mix test with no files runs everything"; fi
+done
+printf 'x FILETIME 1000 sync test/a/slow_test.exs\nFILETIME 1000 async test/a/mid_test.exs\nFILETIME 1 sync test/a/fast_test.exs\nFILETIME 1 sync test/a/new_test.exs\n' > "$TMP/log"
+plan --refresh "$TMP/log" >/dev/null
+[ "$(cut -f1 "$TMP/tree/ci/exunit-timings.tsv" | tr '\n' ' ')" = "1 500 1 1000 " ] || fail "--refresh reads FILETIME lines"
+head -1 "$TMP/log" > "$TMP/log1"
+if plan --refresh "$TMP/log1" >/dev/null 2>&1; then fail "--refresh must refuse a log that lacks most files"; fi
+echo "ok: exunit-plan places new files, ignores deleted ones, refuses bad input"
 
 if FAIL_PARTITION=5 shard 2; then fail "a failed partition must fail its shard"; fi
 echo "ok: a failed partition fails its shard"

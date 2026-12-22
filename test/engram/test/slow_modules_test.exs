@@ -23,6 +23,12 @@ defmodule Engram.Test.SlowModulesTest do
     assert hd(lines) =~ "20.0s"
   end
 
+  test "a file line has the milliseconds, the mode and the path" do
+    file = Path.expand("test/a_test.exs")
+    files = SlowModules.add(%{}, %{module: file, time: 1_234_567, tags: %{async: false}})
+    assert SlowModules.file_lines(files) == ["FILETIME 1234 sync test/a_test.exs"]
+  end
+
   test "an empty run prints nothing" do
     assert SlowModules.lines(%{}) == []
   end
