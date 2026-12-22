@@ -787,6 +787,17 @@ defmodule Engram.MCP.HandlersTest do
       assert tree(u, v) == [{"New", 0}, {"New/Sub", 0}]
     end
 
+    test "a deleted folder is gone, with every folder under it", %{user: u, vault: v} do
+      put_file!(u, v, "Gone/Sub/a.png")
+      put_file!(u, v, "Kept/b.png")
+      assert tree(u, v) == [{"Gone", 0}, {"Gone/Sub", 0}, {"Kept", 0}]
+
+      {:ok, _, _} =
+        Handlers.handle("delete_folder", u, v, %{"folder" => "Gone", "recursive" => true})
+
+      assert tree(u, v) == [{"Kept", 0}]
+    end
+
     # A row whose reference is not trusted yet (an older writer) is placed by path.
     test "a row with a stale folder reference is still placed", %{user: u, vault: v} do
       att = put_file!(u, v, "Stale/Sub/a.png")
