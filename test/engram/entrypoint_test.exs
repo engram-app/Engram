@@ -136,6 +136,34 @@ defmodule Engram.EntrypointTest do
            "prepare_database, migrate and verify_schema_baseline must run as the migrator"
   end
 
+  # The owner-login one-offs share one path: that eval on the migrator login
+  # and nothing else (no migrations, no app).
+  for command <- Engram.Release.OwnerOneoff.commands() do
+    @tag :tmp_dir
+    test "#{command} runs only its own eval, as the migrator", %{tmp_dir: dir} do
+      command = unquote(command)
+      stub = Path.join(dir, "engram")
+      log = Path.join(dir, "evals.log")
+      File.write!(stub, "#!/bin/sh\necho \"$DATABASE_URL $2\" >> #{log}\n")
+      File.chmod!(stub, 0o755)
+      script = Path.join(dir, "entrypoint.sh")
+      File.write!(script, String.replace(File.read!(@entrypoint), "/app/bin/engram", stub))
+
+      {out, 0} =
+        System.cmd("sh", [script, command],
+          env: [
+            {"DATABASE_URL", "postgres://app@db/engram"},
+            {"MIGRATOR_DATABASE_URL", "postgres://admin@db/engram"}
+          ]
+        )
+
+      assert out == ""
+
+      assert File.read!(log) ==
+               ~s|postgres://admin@db/engram Engram.Release.OwnerOneoff.main("#{command}")\n|
+    end
+  end
+
   # Non-leakage of MIGRATOR_DATABASE_URL itself is proven by running the
   # script above; this only guards the global DATABASE_URL reassignment.
   test "DATABASE_URL is never globally reassigned to the migrator", %{src: src} do

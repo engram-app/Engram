@@ -26,6 +26,14 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     end
   end
 
+  test "the index window's switch and abort are flags-only flag keys" do
+    for key <- [:reindex_c3, :index_window_abort] do
+      assert key in Overrides.flags_only()
+      assert {:ok, ^key} = Overrides.flag_key(Atom.to_string(key))
+      assert :ok = Overrides.validate(key, true)
+    end
+  end
+
   test "the body audit's trigger is a flags-only boolean, default off" do
     assert {:ok, :body_drift_audit} = Overrides.flag_key("body_drift_audit")
     assert :body_drift_audit in Overrides.flags_only()
