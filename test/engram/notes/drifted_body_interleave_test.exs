@@ -34,8 +34,13 @@ defmodule Engram.Notes.DriftedBodyInterleaveTest do
     {:ok, user} = Crypto.ensure_user_dek(user)
     {:ok, vault, _} = Engram.Vaults.register_vault(user, "Drift", Ecto.UUID.generate())
 
+    %{user: user, vault: vault, id: drifted!(user, vault, "a.md")}
+  end
+
+  # A note whose stored body alone holds a property.
+  defp drifted!(user, vault, path) do
     {:ok, note} =
-      Notes.upsert_note(user, vault, %{"path" => "a.md", "content" => @text}, actor: "api")
+      Notes.upsert_note(user, vault, %{"path" => path, "content" => @text}, actor: "api")
 
     CrdtRegistry.terminate_room(note.id)
     {:ok, enc} = Crypto.encrypt_note_fields(%{content: @drifted}, user, note.id)
@@ -52,13 +57,14 @@ defmodule Engram.Notes.DriftedBodyInterleaveTest do
       skip_tenant_check: true
     )
 
-    %{user: user, vault: vault, id: note.id}
+    note.id
   end
 
-  # `other` commits while a checkpoint that read the drifted row is parked.
-  defp race(%{user: user, vault: vault, id: id}, other) do
+  # `other` commits while a checkpoint that read the drifted row is parked, at
+  # `:body_judged` after it also found the row drifted.
+  defp race(%{user: user, vault: vault, id: id}, other, point \\ :after_row_read) do
     {:ok, state} = Crypto.decrypt_crdt_state(Engram.Fixtures.raw_note!(id), user)
-    on_exit(CheckpointInterleave.arm(:after_row_read))
+    on_exit(CheckpointInterleave.arm(point))
 
     save = fn ->
       {:ok, doc} = CrdtBridge.doc_from_state(state)
@@ -72,9 +78,9 @@ defmodule Engram.Notes.DriftedBodyInterleaveTest do
         save.()
       end)
 
-    pid = CheckpointInterleave.await_parked(:after_row_read, parked.pid)
+    pid = CheckpointInterleave.await_parked(point, parked.pid)
     other.(save)
-    CheckpointInterleave.release(:after_row_read, pid)
+    CheckpointInterleave.release(point, pid)
     Task.await(parked, 15_000)
     save.()
 
@@ -95,6 +101,36 @@ defmodule Engram.Notes.DriftedBodyInterleaveTest do
     end
 
     assert race(ctx, edit) == [@drifted]
+  end
+
+  # Both saw the drift before either wrote: only the queue on the vault's seq
+  # lock and the search by hash keep it to one copy.
+  test "two saves that both judged the body drifted", %{user: user, vault: vault} = ctx do
+    assert race(ctx, & &1.(), :body_judged) == [@drifted]
+
+    ctx = %{ctx | id: drifted!(user, vault, "b.md")}
+
+    edit = fn _save ->
+      assert {{:ok, _}, _} =
+               Notes.rmw_note(user, vault, "b.md", fn _ -> "new\n" end, actor: "mcp")
+    end
+
+    assert race(ctx, edit, :body_judged) == [@drifted]
+  end
+
+  # A plugin's rename: the old path is deleted, the id comes back at another.
+  test "a checkpoint against a move by id with new text", %{user: user, vault: vault} do
+    for point <- [:after_row_read, :body_judged] do
+      id = drifted!(user, vault, "#{point}.md")
+
+      move = fn _save ->
+        :ok = Notes.delete_note(user, vault, "#{point}.md")
+        moved = %{"id" => id, "path" => "moved-#{point}.md", "content" => "new\n"}
+        assert {:ok, _} = Notes.upsert_note(user, vault, moved, actor: "api")
+      end
+
+      assert race(%{user: user, vault: vault, id: id}, move, point) == [@drifted], "#{point}"
+    end
   end
 
   test "a checkpoint against a rename and a folder rename", %{user: user, vault: vault} = ctx do

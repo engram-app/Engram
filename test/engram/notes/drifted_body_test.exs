@@ -248,6 +248,23 @@ defmodule Engram.Notes.DriftedBodyTest do
       assert revisions(u, clean) == []
     end
 
+    test "a move by id of a note with no stored path", %{user: u, vault: v} do
+      :ok = Engram.KeylessNotes.install_shape!()
+      blank = ~s({"nodes":[],"edges":[]})
+
+      for {ext, shown, body, new} <- [
+            {"md", @text, @drifted, "new\n"},
+            {"canvas", blank, @board, blank_with("new")}
+          ] do
+        id = make(u, v, "from.#{ext}", shown, body)
+        :ok = Engram.KeylessNotes.keyless!(id)
+        :ok = Notes.delete_note(u, v, "from.#{ext}")
+        moved = %{"id" => id, "path" => "to.#{ext}", "content" => new}
+        {:ok, _} = Notes.upsert_note(u, v, moved, actor: "api")
+        assert copies(u, id) == [body], ext
+      end
+    end
+
     test "a note whose path cannot be derived is not taken for clean", %{user: u, vault: v} do
       id = make(u, v, "n.md", @text, @drifted)
       {:ok, state} = Crypto.decrypt_crdt_state(raw(u, id), u)
@@ -530,6 +547,32 @@ defmodule Engram.Notes.DriftedBodyTest do
     drift!(u, id, @drifted)
     save(u, v, id, &type/1)
     assert length(revisions(u, id)) == 1
+  end
+
+  # The database refuses the row: the savepoint keeps the save's transaction
+  # usable, and the refusal reaches the caller.
+  test "an insert the database refuses blocks the save, not the note", %{user: u, vault: v} do
+    id = make(u, v, "i.md", @text, @drifted)
+
+    Repo.query!(
+      "ALTER TABLE note_revisions ADD CONSTRAINT no_drift CHECK (origin <> 'drift') NOT VALID"
+    )
+
+    log =
+      capture_log(fn ->
+        save(u, v, id, &type/1)
+        write = fn _ -> "new\n" end
+        assert {{:error, :drifted_body_not_kept}, _} = rmw(u, v, "i.md", write)
+      end)
+
+    assert log =~ "history keep_drifted failed"
+    refute log =~ "SECRET"
+    assert stored(u, id) == @drifted
+    assert revisions(u, id) == []
+
+    Repo.query!("ALTER TABLE note_revisions DROP CONSTRAINT no_drift")
+    save(u, v, id, &type/1)
+    assert copies(u, id) == [@drifted]
   end
 
   test "a version that already holds the body becomes the copy", %{user: u, vault: v} do

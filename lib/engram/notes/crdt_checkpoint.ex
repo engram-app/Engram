@@ -828,6 +828,9 @@ defmodule Engram.Notes.CrdtCheckpoint do
             do: :clean,
             else: DriftedBody.check(note, m[:row_state], user, m.content_key)
 
+        # Test seam: a second save commits here, after this one judged the body.
+        interleave_hook(:body_judged)
+
         captured = Keyword.get(opts, :captured_version)
         fence_version = captured || note.version
 
