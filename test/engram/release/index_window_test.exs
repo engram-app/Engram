@@ -18,7 +18,8 @@ defmodule Engram.Release.IndexWindowTest do
 
   @step "reindex_c3"
   @indexes ~w(note_attrs_vault_id_key_id_h_index note_links_pkey
-              note_links_source_note_id_position_index note_attrs_pkey)
+              note_links_source_note_id_position_index note_attrs_pkey
+              note_links_link_keys_stale_index attachments_link_keys_stale_index)
   @gib 1024 * 1024 * 1024
   @fast [tick_ms: 50, cleanup_lock_ms: 300]
 
@@ -127,7 +128,7 @@ defmodule Engram.Release.IndexWindowTest do
     run([@step], flag: flags(fn -> true end, building?))
   end
 
-  test "C3 is exactly the four planned indexes" do
+  test "C3 is exactly the six planned indexes" do
     assert IndexWindow.c3_indexes() == @indexes
   end
 
@@ -198,9 +199,9 @@ defmodule Engram.Release.IndexWindowTest do
     end)
 
     now = filenodes()
-    [a, b, c, d] = @indexes
+    [a, b | rest] = @indexes
     assert now[a] != before[a] and now[b] != before[b]
-    assert now[c] == before[c] and now[d] == before[d]
+    for i <- rest, do: assert(now[i] == before[i])
   end
 
   test "a flag that turns unreadable between indexes starts no further index" do
@@ -215,9 +216,9 @@ defmodule Engram.Release.IndexWindowTest do
     end)
 
     now = filenodes()
-    [a, b, c, d] = @indexes
+    [a, b | rest] = @indexes
     assert now[a] != before[a] and now[b] != before[b]
-    assert now[c] == before[c] and now[d] == before[d]
+    for i <- rest, do: assert(now[i] == before[i])
     refute @step in ledger()
   end
 
@@ -274,15 +275,15 @@ defmodule Engram.Release.IndexWindowTest do
     end)
 
     middle = filenodes()
-    [a, b, c, d] = @indexes
+    [a, b | rest] = @indexes
     assert middle[a] != before[a] and middle[b] != before[b]
-    assert middle[c] == before[c] and middle[d] == before[d]
+    for i <- rest, do: assert(middle[i] == before[i])
     refute @step in ledger()
 
     assert run([@step]) == [{@step, :done}]
     last = filenodes()
     assert last[a] == middle[a] and last[b] == middle[b], "a finished index was rebuilt again"
-    assert last[c] != middle[c] and last[d] != middle[d]
+    for i <- rest, do: assert(last[i] != middle[i])
   end
 
   test "a REINDEX cancelled mid-build leaves an invalid copy, and the retry removes it first" do
@@ -314,6 +315,27 @@ defmodule Engram.Release.IndexWindowTest do
     assert [_] = unboxed(&invalid/0)
     capture_log(fn -> assert run([]) == [] end)
     assert unboxed(&invalid/0) == []
+  end
+
+  test "an invalid copy of any planned index is dropped, no other index is" do
+    # Stand-ins with a REINDEX leftover's name; the catalog is marked by hand.
+    # `clean!/0` drops whatever is left.
+    copies = Enum.map(@indexes, &(&1 <> "_ccnew"))
+    other = "window_test_other_ccnew"
+
+    unboxed(fn ->
+      for name <- [other | copies] do
+        Repo.query!("CREATE INDEX #{name} ON note_links (id)")
+
+        Repo.query!(
+          "UPDATE pg_index SET indisvalid = false WHERE indexrelid = to_regclass($1::text)",
+          ["public." <> name]
+        )
+      end
+    end)
+
+    capture_log(fn -> assert run([]) == [] end)
+    assert unboxed(&invalid/0) == [other]
   end
 
   test "a leftover that cannot be dropped stops the run before a new build" do

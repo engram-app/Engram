@@ -93,7 +93,7 @@ hand: `entrypoint.sh index-window` runs `Engram.Release.IndexWindow` on the
 owner login in a one-off ECS task (the path `notes-repack` uses,
 `Engram.Release.OwnerOneoff`). `INDEX_WINDOW_STEPS` selects the steps; each
 has its own flags-only switch (default off) and ledger. Today: `reindex_c3`,
-four `note_attrs` and `note_links` indexes (Engram#3040).
+the six indexes of `IndexWindow.c3_indexes/0` (Engram#3040).
 
 - Abort: `index_window_abort: true`. It wins over the step's switch. The run
   reads both before each step and index and every 10 s, cancels the build and

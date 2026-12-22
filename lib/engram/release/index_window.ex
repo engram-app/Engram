@@ -7,10 +7,10 @@ defmodule Engram.Release.IndexWindow do
   Steps, in order (`step_names/0`):
 
     * `reindex_c3`: `REINDEX INDEX CONCURRENTLY` of `c3_indexes/0`, one at a
-      time.
+      time. The two `*_link_keys_stale_index`es are bloat around almost no
+      entries; each build reads its whole table, too long for a boot step.
 
-  The primary key swap of Engram#3066 (`IndexContract.swap_keys/0`) becomes
-  the second step once that PR is merged.
+  Engram#3066 adds its primary key swap as the second step.
 
   `INDEX_WINDOW_STEPS` (comma separated) selects the steps; unselected steps
   never run, and an empty list is a cleanup-only run. Each step has:
@@ -55,7 +55,8 @@ defmodule Engram.Release.IndexWindow do
   @c3 "reindex_c3"
   @version 1
   @c3_indexes ~w(note_attrs_vault_id_key_id_h_index note_links_pkey
-                 note_links_source_note_id_position_index note_attrs_pkey)
+                 note_links_source_note_id_position_index note_attrs_pkey
+                 note_links_link_keys_stale_index attachments_link_keys_stale_index)
   # Step name to its flag, in run order.
   @steps [{@c3, :reindex_c3}]
   @abort_flag :index_window_abort
