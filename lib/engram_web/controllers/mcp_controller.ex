@@ -1272,8 +1272,10 @@ defmodule EngramWeb.McpController do
   # whose claim must commit before the row transaction. restore_deleted does
   # both: it claims restored paths in the index first, then commits its rows
   # chunk by chunk and broadcasts each chunk after it commits (#609).
+  # import_chat_files waits for the job it enqueues: inside a transaction the
+  # job stays invisible until the wait ends, with the vault's gate held.
   @no_request_txn ~w(search_notes suggest_folder delete_folder rename_note rename_folder
-                     restore_deleted)
+                     restore_deleted import_chat_files)
 
   defp busy_result(tool, reason) do
     log_shed(tool, reason)

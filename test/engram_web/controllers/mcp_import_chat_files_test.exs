@@ -76,6 +76,28 @@ defmodule EngramWeb.McpImportChatFilesTest do
     refute inspect(body) =~ "SECRET"
   end
 
+  test "the import runs outside a request transaction, so its job can start", %{conn: conn} do
+    # The handler waits for the job it enqueues (the test env sets that wait
+    # to 0): in a transaction the job is invisible until the wait is over.
+    test_pid = self()
+    id = "import-txn-#{System.unique_integer([:positive])}"
+
+    :telemetry.attach(
+      id,
+      [:engram, :mcp, :file_params],
+      fn _event, _measures, _meta, _config ->
+        send(test_pid, {:in_transaction, Repo.in_transaction?()})
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(id) end)
+
+    conn |> call_tool("import_chat_files", %{"folder" => "Inbox", "files" => files(1)})
+    assert_received {:in_transaction, false}
+    assert [_job] = all_enqueued(worker: ImportRemoteAttachments)
+  end
+
   test "calling again with the same files polls the same import", %{conn: conn} do
     args = %{"folder" => "Inbox", "files" => files(2)}
     conn |> call_tool("import_chat_files", args) |> json_response(200)
