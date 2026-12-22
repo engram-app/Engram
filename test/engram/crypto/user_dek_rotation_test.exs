@@ -24,6 +24,7 @@ defmodule Engram.Crypto.UserDekRotationTest do
   alias Engram.Notes.FrontmatterKeys
   alias Engram.Notes.NoteAttr
   alias Engram.Notes.NoteBody
+  alias Engram.QueryRecorder
   alias Engram.Repo
   alias Engram.Test.LogCapture
   alias Engram.Vector.FilterId
@@ -563,6 +564,70 @@ defmodule Engram.Crypto.UserDekRotationTest do
       {:ok, hits} = Engram.Notes.search_hits_by_qdrant_points(reloaded_user, [point_id])
       assert %{text: ^text} = hit = hits[point_id]
       refute Map.get(hit, :stale, false)
+    end
+
+    # Cutting notes is CPU work. In a transaction it could outlast the pool's
+    # timeout, after the notes moved to a key that is not saved yet.
+    test "notes are cut outside a transaction, in chunks bounded by bytes", %{user: user} do
+      env = Application.get_env(:engram, UserDekRotation, [])
+      Application.put_env(:engram, UserDekRotation, slice_sum_chunk_bytes: 1)
+      on_exit(fn -> Application.put_env(:engram, UserDekRotation, env) end)
+
+      vault = Engram.Fixtures.insert_vault!(user, "ChunkedVault")
+      {:ok, old_dek} = Crypto.get_dek(user)
+      old_ck = Crypto.dek_content_hash_key_from_bytes(old_dek)
+
+      notes =
+        for i <- 1..2 do
+          text = "Note number #{i}."
+          note = Engram.Fixtures.insert_note!(user, vault, %{path: "n#{i}.md", content: text})
+
+          {:ok, _} =
+            Repo.with_tenant(user.id, fn ->
+              Repo.insert!(%Engram.Notes.ChunkPoint{
+                point_id: Ecto.UUID.generate(),
+                note_id: note.id,
+                user_id: user.id,
+                position: 0,
+                slice_sum: Engram.Indexing.text_sum(old_ck, text)
+              })
+            end)
+
+          {note.id, text}
+        end
+
+      {:ok, queries} = QueryRecorder.record(fn -> UserDekRotation.rotate_user(user.id) end)
+
+      # Each write enters the tenant itself, so it is a transaction of its own:
+      # none was open from the read before it, through the cut.
+      steps =
+        queries
+        |> Enum.map(fn %{sql: sql} ->
+          cond do
+            sql =~ ~r/^UPDATE "chunk_points".*"slice_sum" = /s -> :write
+            sql =~ "app.current_tenant" -> :enter
+            sql =~ ~r/^SELECT .*"content_ct".*"note_bodies"/s -> :read
+            true -> nil
+          end
+        end)
+        |> Enum.reject(&is_nil/1)
+
+      first = Enum.find_index(steps, &(&1 == :write))
+      last = length(steps) - 1 - Enum.find_index(Enum.reverse(steps), &(&1 == :write))
+      assert Enum.count(steps, &(&1 == :write)) == 2, "one write per chunk"
+      assert Enum.at(steps, first - 1) == :enter
+      assert Enum.at(steps, last - 1) == :enter
+      assert :read in Enum.slice(steps, first..last), "each chunk reads its own bodies"
+
+      {:ok, new_dek} = Crypto.get_dek(Repo.reload!(user, skip_tenant_check: true))
+      new_ck = Crypto.dek_content_hash_key_from_bytes(new_dek)
+
+      for {note_id, text} <- notes do
+        sum = Engram.Indexing.text_sum(new_ck, text)
+
+        assert [{_hmac, _id, _span, ^sum}] =
+                 Engram.Indexing.stored_rows_by_note(user.id, [note_id])[note_id]
+      end
     end
 
     test "a row whose note changed since its index stays stale", %{user: user} do

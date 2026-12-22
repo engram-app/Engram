@@ -522,6 +522,28 @@ defmodule Engram.Backfill.IdWindows do
     do: %{id: __MODULE__, start: {Agent, :start_link, [fn -> %{} end, [name: @cursors]]}}
 
   @doc """
+  Splits `[{id, bytes}]` into chunks of ids whose bytes sum to at most
+  `budget`, in order. A row alone over the budget is its own chunk, so a walk
+  always progresses. For a window whose rows have no size cap (note bodies).
+  """
+  @spec chunk_by_bytes([{id, non_neg_integer()}], pos_integer()) :: [[id]] when id: term()
+  def chunk_by_bytes(sizes, budget) do
+    sizes
+    |> Enum.chunk_while(
+      {[], 0},
+      fn {id, bytes}, {acc, total} ->
+        if acc != [] and total + bytes > budget,
+          do: {:cont, Enum.reverse(acc), {[id], bytes}},
+          else: {:cont, {[id | acc], total + bytes}}
+      end,
+      fn
+        {[], _} -> {:cont, {[], 0}}
+        {acc, _} -> {:cont, Enum.reverse(acc), {[], 0}}
+      end
+    )
+  end
+
+  @doc """
   Calls `fun` with each window of the user's row ids (ascending), inside the
   user's tenant context: the per-user sweep DEK rotation
   (`Engram.Crypto.UserDekRotation`) and the envelope re-encode

@@ -654,9 +654,9 @@ defmodule Engram.Workers.ReencodeEnvelopesTest do
     test "chunk_by_bytes packs by stored bytes, a lone row over budget is its own chunk" do
       sizes = [{:a, 40}, {:b, 50}, {:c, 500}, {:d, 10}, {:e, 10}]
 
-      assert ReencodeEnvelopes.chunk_by_bytes(sizes, 100) == [[:a, :b], [:c], [:d, :e]]
-      assert ReencodeEnvelopes.chunk_by_bytes(sizes, 1) == [[:a], [:b], [:c], [:d], [:e]]
-      assert ReencodeEnvelopes.chunk_by_bytes([], 100) == []
+      assert Engram.Backfill.IdWindows.chunk_by_bytes(sizes, 100) == [[:a, :b], [:c], [:d, :e]]
+      assert Engram.Backfill.IdWindows.chunk_by_bytes(sizes, 1) == [[:a], [:b], [:c], [:d], [:e]]
+      assert Engram.Backfill.IdWindows.chunk_by_bytes([], 100) == []
     end
 
     test "a batch is split by the byte budget and each chunk commits on its own",
