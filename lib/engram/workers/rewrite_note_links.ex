@@ -72,7 +72,8 @@ defmodule Engram.Workers.RewriteNoteLinks do
   Queue `:link_rewrite` (limit 1 per node, worker and single-node only), off
   `:indexing`: a big move waited out other tenants' extraction there. Kill
   switch `:link_rewrite` (`enabled?/0`, a runtime ServiceConfig override):
-  off, every job snoozes before any read, nothing is dropped.
+  off, every job snoozes before any read, nothing is dropped. A database
+  under pressure snoozes a page the same way (`under_pressure/0`).
 
   Args carry ids + base64 HMACs only (T3.2/H3 — plaintext in
   `oban_jobs.args` JSONB defeats at-rest encryption). The old plaintext
@@ -90,6 +91,7 @@ defmodule Engram.Workers.RewriteNoteLinks do
   # edits, so a duplicate job converges as a no-op pass.
   use Oban.Worker, queue: :link_rewrite, max_attempts: 3
 
+  alias Engram.Backfill.Throttle
   alias Engram.Crypto
   alias Engram.Crypto.Envelope
   alias Engram.Crypto.RotationGate
@@ -110,6 +112,8 @@ defmodule Engram.Workers.RewriteNoteLinks do
   # Long, so a paused backlog wakes rarely; short enough that "back on"
   # resumes within minutes (RefreshKeywordVectors' kill switch, copied).
   @paused_snooze 300
+  # Short: pool queueing and a long transaction usually clear within a minute.
+  @pressure_snooze 60
   @folder_priority 1
 
   # The tagged error atoms the rewrite pipeline actually produces
@@ -253,12 +257,28 @@ defmodule Engram.Workers.RewriteNoteLinks do
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: args}) do
-    with :ok <- if(enabled?(), do: :ok, else: {:snooze, @paused_snooze}) do
+    with :ok <- if(enabled?(), do: :ok, else: {:snooze, @paused_snooze}),
+         :ok <- under_pressure() do
       case RotationGate.check(args["user_id"]) do
         {:error, :rotation_in_progress} -> {:snooze, 60}
         {:error, :user_not_found} -> {:discard, :user_deleted}
         :ok -> run(args)
       end
+    end
+  end
+
+  # #3060 S5 gate 4: the gate every paced backfill and the body audit use
+  # (`Throttle.pressure/0`: app pool queue, oldest open transaction). Checked
+  # before each page, successors and the sweep included, so a long chain
+  # pauses mid-walk. The job queue's depth is not read.
+  defp under_pressure do
+    case Throttle.pressure() do
+      nil ->
+        :ok
+
+      reason ->
+        :telemetry.execute([:engram, :links, :rewrite, :held], %{count: 1}, %{reason: reason})
+        {:snooze, @pressure_snooze}
     end
   end
 

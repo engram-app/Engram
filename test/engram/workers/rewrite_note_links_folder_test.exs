@@ -11,6 +11,7 @@ defmodule Engram.Workers.RewriteNoteLinksFolderTest do
   alias Engram.Notes
   alias Engram.Notes.CrdtUpdateLog
   alias Engram.ServiceConfig
+  alias Engram.Test.FakePressure
   alias Engram.Workers.{ExtractNoteLinks, RewriteNoteLinks}
 
   setup do
@@ -216,6 +217,23 @@ defmodule Engram.Workers.RewriteNoteLinksFolderTest do
       assert authoritative!(user, note.id) == String.replace(content, "docs/", "archive/")
       assert writes(user, note) - before == 1, "each linking note is written exactly once"
     end
+  end
+
+  test "database under pressure: the job snoozes, rewrites nothing and lands once calm", ctx do
+    %{user: user, vault: vault} = ctx
+    seed_folder!(user, vault, "docs", 2)
+    index = seed_source!(user, vault, "Index.md", links("docs", 2))
+    {:ok, _} = Notes.rename_folder(user, vault, "docs", "archive")
+    [job] = all_enqueued(worker: RewriteNoteLinks)
+
+    on_exit(&FakePressure.reset/0)
+    FakePressure.set(%{queue_ms: 10_000})
+    assert {:snooze, 60} = perform_job(RewriteNoteLinks, job.args)
+    assert authoritative!(user, index.id) == links("docs", 2)
+
+    FakePressure.reset()
+    assert :ok = perform_job(RewriteNoteLinks, job.args)
+    assert authoritative!(user, index.id) == links("archive", 2)
   end
 
   test "kill switch off: the job snoozes and rewrites nothing; on again, it lands", ctx do
