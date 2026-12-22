@@ -796,8 +796,8 @@ defmodule EngramWeb.McpController do
          :ok <- validate_tool_args(tool, args),
          # After validation: a malformed call never reaches a handler, so it is
          # not an interaction. Refused as a tool result (`isError`), not a 429,
-         # so the model reads the cap, the reset and the upgrade link and tells
-         # the user instead of seeing a transport failure.
+         # so the model reads the cap and the reset and tells the user
+         # instead of seeing a transport failure.
          :ok <- check_interactions(tool, user) do
       run_metered(tool, user, normalize_args(tool, args), conn)
     else

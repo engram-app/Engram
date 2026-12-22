@@ -731,7 +731,7 @@ defmodule Engram.MCP.Handlers do
         ToolError.error(
           :notes_cap_exceeded,
           "notes_cap: restoring would pass your plan's limit of #{limit} notes. Delete " <>
-            "notes or upgrade, then restore again."
+            "notes, then restore again."
         )
 
       {:error, {:limit_reached, key, limit, _current}} ->
@@ -886,7 +886,7 @@ defmodule Engram.MCP.Handlers do
     types =
       if Engram.Billing.attachments_all_types?(user),
         do: "any file type except executables (.exe, .sh, .dmg and similar)",
-        else: "text/* only on this plan; images, PDFs, audio and video need a paid plan"
+        else: "text/* only on this plan; no images, PDFs, audio or video"
 
     multipart? = Engram.Storage.adapter().multipart?()
     staged? = multipart? and Direct.staged_offered?()
@@ -2186,8 +2186,8 @@ defmodule Engram.MCP.Handlers do
       {:error, {:notes_cap_reached, limit, _count}} ->
         ToolError.error(
           :notes_cap_exceeded,
-          "notes_cap: your plan's limit of #{limit} notes is reached. Delete notes or " <>
-            "upgrade to add more."
+          "notes_cap: your plan's limit of #{limit} notes is reached. Delete notes " <>
+            "to add more."
         )
 
       {:error, %Ecto.Changeset{errors: errors}} when is_list(errors) ->
@@ -2209,8 +2209,8 @@ defmodule Engram.MCP.Handlers do
   @doc false
   # The one MCP refusal for a spent daily budget: search_notes and
   # suggest_folder (`ai_searches_per_day`) and the controller's tools/call gate
-  # (`interactions_per_day`). The copy (cap, reset, what still works, upgrade
-  # link) is `Engram.DailyBudget.message/2`, the one owner of daily-budget
+  # (`interactions_per_day`). The copy (cap, reset, what still works)
+  # is `Engram.DailyBudget.message/2`, the one owner of daily-budget
   # wording; the meter's key rides in `_meta` (`ToolError.limit_refusal/2`).
   @spec budget_refusal(Engram.DailyBudget.meter(), integer()) ::
           {:error, {:rate_limited, String.t(), ToolError.meta()}}
@@ -3143,7 +3143,7 @@ defmodule Engram.MCP.Handlers do
   defp import_status_text("executable_refused"), do: "refused: executables are not allowed"
 
   defp import_status_text("attachment_must_be_text"),
-    do: "refused: this plan stores text files only (upgrade for images, PDFs and media)"
+    do: "refused: this plan stores text files only, not images, PDFs or media"
 
   defp import_status_text("too_large"), do: "refused: larger than the plan's file size limit"
 
