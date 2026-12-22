@@ -24,9 +24,14 @@ defmodule Engram.Notes.LeftoverProperties do
       skipped (`k : 1`, an indented or flow block, a quoted `"title"`).
     * `raw_text`: only the raw span is left, whatever the name.
 
-  Each value is counted in one place. One that the stored body still shows is
-  `properties_unshown` in the audit (`Engram.Notes.DriftReason.unshown/3`), at
-  risk with the next save, and not a leftover here.
+  Each value is counted in one place. One that the stored body shows and the
+  CRDT text does not is in the audit's `properties_only_in_body`
+  (`Engram.Notes.DriftReason.only_in_body/2`), at risk with the next save, and
+  not a leftover here. When a side's properties cannot be read whole, or only an
+  edit not yet checkpointed hides the value, the stored body may still show a
+  value counted here.
+
+  Counted only while the `body_audit_leftovers` flag is on.
 
   The counts can also be too low: a later save, a rebuild or a compaction
   erases leftovers, and a fence lifted out of the body never left one. So they

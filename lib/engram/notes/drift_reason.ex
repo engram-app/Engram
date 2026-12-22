@@ -74,19 +74,17 @@ defmodule Engram.Notes.DriftReason do
   end
 
   @doc """
-  The names `of/4` counts as `properties_unshown`, for a count that must leave
-  them out (`Engram.Notes.LeftoverProperties`). Names are note text: never log
-  them.
+  The properties only `stored` shows, by name: those `of/4` counts as
+  `properties_only_in_body`. None when one side cannot be read whole. A name is
+  note text: never log it.
   """
-  @spec unshown(String.t(), String.t(), [String.t()]) :: [String.t()]
-  def unshown(derived, stored, held) do
+  @spec only_in_body(String.t(), String.t()) :: [String.t()]
+  def only_in_body(derived, stored) do
     case properties_only_in(lf(stored), lf(derived)) do
       :error -> []
-      names -> held(names, held)
+      names -> names
     end
   end
-
-  defp held(names, held), do: Enum.filter(names, &(&1 in held))
 
   defp compare(derived, stored, :canvas, _held) do
     state = board(derived)
@@ -151,7 +149,7 @@ defmodule Engram.Notes.DriftReason do
       only_in_body: only_in_body,
       only_in_state: only_in_state,
       properties_only_in_body: length(missing),
-      properties_unshown: length(held(missing, held)),
+      properties_unshown: Enum.count(missing, &(&1 in held)),
       properties_unreadable: unreadable?,
       at_risk: not (holds_lines?(state, body) and holds_properties?(state, body))
     }

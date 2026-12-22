@@ -95,6 +95,9 @@ defmodule Engram.PromEx.Notes do
     * `engram_prom_ex_notes_body_audit_<count>` (gauges), one per
       `BodyDriftAuditRun.measurements/0`: no tags. A result counts only where
       `engram_prom_ex_notes_body_audit_completed` is 1.
+    * `engram_prom_ex_notes_body_audit_leftovers_<count>` (gauges), one per
+      `BodyDriftAuditRun.leftover_measurements/0`: no tags. No series: not
+      counted. A result only where its own `..._leftovers_completed` is 1.
     * `engram_prom_ex_notes_crdt_derive_bad_rows_total`: tags `[:reason]`.
     * `engram_prom_ex_notes_body_read_total`: tags `[:source, :reason, :kind]`.
 
@@ -120,6 +123,7 @@ defmodule Engram.PromEx.Notes do
   @body_shadow_event [:engram, :notes, :body_shadow]
   @body_audit_event [:engram, :notes, :body_audit]
   @body_audit_reason_event [:engram, :notes, :body_audit_reason]
+  @body_audit_leftovers_event [:engram, :notes, :body_audit_leftovers]
   @crdt_derive_bad_row_event [:engram, :notes, :crdt_derive_bad_row]
   @body_read_event [:engram, :notes, :body_read]
 
@@ -236,7 +240,16 @@ defmodule Engram.PromEx.Notes do
         description:
           "Flag-run body audit, cumulative: #{key}. Valid once body_audit_completed is 1."
       )
-    end
+    end ++
+      for key <- Engram.Workers.BodyDriftAuditRun.leftover_measurements() do
+        last_value(
+          metric_prefix ++ [:body_audit_leftovers, key],
+          event_name: @body_audit_leftovers_event,
+          measurement: key,
+          description:
+            "Leftover properties counted by the body audit: #{key}. Valid once body_audit_leftovers_completed is 1."
+        )
+      end
   end
 end
 

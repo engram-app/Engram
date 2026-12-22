@@ -178,7 +178,8 @@ defmodule Engram.Notes.LeftoverPropertiesTest do
 
       log =
         info_log(fn ->
-          assert {:ok, %{scanned: 3, leftovers: leftovers}} = BodyDriftAudit.run(user_id: user.id)
+          assert {:ok, %{scanned: 3, leftovers: leftovers}} =
+                   BodyDriftAudit.run(user_id: user.id, leftovers: true)
 
           assert %{
                    leftover_reserved_name_notes: 2,
@@ -215,7 +216,7 @@ defmodule Engram.Notes.LeftoverPropertiesTest do
       log =
         info_log(fn ->
           assert {:ok, %{scanned: 2, errors: errors, leftovers: leftovers}} =
-                   BodyDriftAudit.run(user_id: user.id)
+                   BodyDriftAudit.run(user_id: user.id, leftovers: true)
 
           assert errors == %{}
           assert %{leftover_unreadable: 2, leftover_any_notes: 0} = leftovers
@@ -238,7 +239,7 @@ defmodule Engram.Notes.LeftoverPropertiesTest do
       log =
         info_log(fn ->
           assert {:ok, %{properties_unshown: 1, leftovers: leftovers}} =
-                   BodyDriftAudit.run(user_id: user.id)
+                   BodyDriftAudit.run(user_id: user.id, leftovers: true)
 
           assert %{leftover_any_properties: 1, leftover_reserved_name_properties: 1} = leftovers
         end)
@@ -251,7 +252,10 @@ defmodule Engram.Notes.LeftoverPropertiesTest do
       n = note(user, vault, "foreign.md")
       plant_tail!(user, other, n.id, update(doc([], ["yes"])))
 
-      log = info_log(fn -> assert {:ok, %{scanned: 1}} = BodyDriftAudit.run(user_id: user.id) end)
+      log =
+        info_log(fn ->
+          assert {:ok, %{scanned: 1}} = BodyDriftAudit.run(user_id: user.id, leftovers: true)
+        end)
 
       assert log =~ "ALL belong to another vault"
       for id <- [n.id, vault.id, other.id], do: refute(log =~ id)
@@ -263,7 +267,7 @@ defmodule Engram.Notes.LeftoverPropertiesTest do
       :ok = Notes.delete_note(user, vault, "trashed.md")
 
       assert {:ok, %{trashed: %{scanned: 1}, leftovers: %{leftover_any_notes: 0}}} =
-               BodyDriftAudit.run(user_id: user.id)
+               BodyDriftAudit.run(user_id: user.id, leftovers: true)
 
       Engram.Repo.with_tenant!(user.id, fn ->
         Engram.Repo.update_all(from(n in Engram.Notes.Note, where: n.id == ^trashed.id),
@@ -272,7 +276,8 @@ defmodule Engram.Notes.LeftoverPropertiesTest do
       end)
 
       # The leftover was there all along.
-      assert {:ok, %{leftovers: %{leftover_any_notes: 1}}} = BodyDriftAudit.run(user_id: user.id)
+      assert {:ok, %{leftovers: %{leftover_any_notes: 1}}} =
+               BodyDriftAudit.run(user_id: user.id, leftovers: true)
     end
 
     test "a hop resumes the count", %{user: user, vault: vault} do
@@ -282,7 +287,7 @@ defmodule Engram.Notes.LeftoverPropertiesTest do
       end
 
       opts = [user_id: user.id, batch: 1, pause_ms: 0]
-      new = BodyDriftAudit.new()
+      new = BodyDriftAudit.new(leftovers: true)
       assert {:stopped, half} = BodyDriftAudit.advance(new, [stop?: fn -> true end] ++ opts)
       assert half["leftovers"]["reserved_name"]["notes"] == 1
 
@@ -293,10 +298,23 @@ defmodule Engram.Notes.LeftoverPropertiesTest do
                Map.new(LeftoverProperties.counts(all["leftovers"]))
     end
 
-    # Its worker drops such a row and starts again: never a false 0.
-    test "a snapshot from before this count is not complete" do
-      assert BodyDriftAudit.complete?(BodyDriftAudit.new())
-      refute BodyDriftAudit.complete?(Map.delete(BodyDriftAudit.new(), "leftovers"))
+    # The foreign tail is only read, and warned about, by the count.
+    test "without the option nothing is read or reported", %{user: user, vault: vault} do
+      {:ok, other, _} = Engram.Vaults.register_vault(user, "Other", Ecto.UUID.generate())
+      n = note(user, vault, "off.md")
+      plant_state!(user, n.id, doc(["title"], ["yes"]))
+      plant_tail!(user, other, n.id, update(doc([], ["yes"])))
+
+      log =
+        info_log(fn ->
+          assert {:ok, result} = BodyDriftAudit.run(user_id: user.id)
+          refute is_map_key(result, :leftovers)
+        end)
+
+      assert log =~ "body drift audit done"
+      refute log =~ "leftover"
+      refute log =~ "ALL belong to another vault"
+      refute BodyDriftAudit.leftovers?(BodyDriftAudit.new())
     end
   end
 end
