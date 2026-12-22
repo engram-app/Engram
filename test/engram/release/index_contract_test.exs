@@ -51,20 +51,24 @@ defmodule Engram.Release.IndexContractTest do
     end)
   end
 
-  defp key_index(table) do
-    unboxed(fn ->
-      %{rows: [[name, included]]} =
-        Repo.query!(
-          """
-          SELECT ci.relname, i.indnatts > i.indnkeyatts FROM pg_constraint c
-          JOIN pg_index i ON i.indexrelid = c.conindid JOIN pg_class ci ON ci.oid = i.indexrelid
-          WHERE c.conrelid = $1::text::regclass AND c.contype = 'p'
-          """,
-          [table]
-        )
+  # `unboxed_run` does not nest: the inner run checks the connection in, and
+  # the rest of the outer block falls back to the test's sandbox, where its
+  # DDL is rolled back and its row locks block the next connection. Inside an
+  # `unboxed` block, call `key_index!/1`.
+  defp key_index(table), do: unboxed(fn -> key_index!(table) end)
 
-      {name, included}
-    end)
+  defp key_index!(table) do
+    %{rows: [[name, included]]} =
+      Repo.query!(
+        """
+        SELECT ci.relname, i.indnatts > i.indnkeyatts FROM pg_constraint c
+        JOIN pg_index i ON i.indexrelid = c.conindid JOIN pg_class ci ON ci.oid = i.indexrelid
+        WHERE c.conrelid = $1::text::regclass AND c.contype = 'p'
+        """,
+        [table]
+      )
+
+    {name, included}
   end
 
   setup do
@@ -102,7 +106,7 @@ defmodule Engram.Release.IndexContractTest do
               {"name_terms", "name_terms_pkey", "vault_id, dim, ref_kind, ref_id"},
               {"chunk_points", "chunk_points_pkey", "point_id"}
             ] do
-          {_, included} = key_index(t)
+          {_, included} = key_index!(t)
 
           if included do
             Repo.query!("ALTER TABLE #{t} DROP CONSTRAINT #{key}")
