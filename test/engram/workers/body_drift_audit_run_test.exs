@@ -271,18 +271,37 @@ defmodule Engram.Workers.BodyDriftAuditRunTest do
     flag(true)
     capture_log(fn -> assert :ok = Run.run() end)
     row = Cursor.get(@cursor)
-    old = Map.update!(row, "snapshot", &Map.delete(&1, "frontmatter_text_lost"))
+    old = Map.update!(row, "snapshot", &Map.delete(&1, "frontmatter_lost_comment"))
 
-    for state <- ["done", "running"] do
+    for {state, line} <- [{"done", "re-armed"}, {"running", "result=older_build"}] do
       :ok = Cursor.put(@cursor, %{old | "state" => state})
       log = capture_log(fn -> assert :ok = Run.run() end)
 
-      assert log =~ "body drift audit re-armed"
+      assert log =~ line
       assert log =~ "body drift audit started"
       assert %{"state" => "done", "run_id" => id, "snapshot" => snapshot} = Cursor.get(@cursor)
       assert id != row["run_id"]
-      assert %{"scanned" => 3, "frontmatter_text_lost" => 0} = snapshot
+      assert %{"scanned" => 3, "frontmatter_lost_comment" => 0} = snapshot
     end
+  end
+
+  test "an older build's result is withdrawn with the flag off too" do
+    flag(true)
+    capture_log(fn -> assert :ok = Run.run() end)
+    old = Cursor.get(@cursor)
+
+    :ok =
+      Cursor.put(
+        @cursor,
+        Map.update!(old, "snapshot", &Map.delete(&1, "frontmatter_lost_comment"))
+      )
+
+    assert_received {:audit, %{completed: 1}}
+    flag(false)
+    capture_log(fn -> assert :ok = Run.run() end)
+
+    assert_received {:audit, %{completed: 0}}
+    assert Cursor.get(@cursor) == nil
   end
 
   test "a second node cannot queue a second run, even while the first executes" do

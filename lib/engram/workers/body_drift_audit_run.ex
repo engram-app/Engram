@@ -32,8 +32,9 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   is counted twice or missed. Its job is rescued by Oban's Lifeline (up to an
   hour later). The flag is read after every note.
 
-  A row an older build stored without this build's gates is dropped and the
-  audit starts over (`re-armed`, then a new `started`): it cannot say those gates passed.
+  A row an older build stored without this build's gates cannot say they
+  passed: it is dropped (`stopped` with `result=older_build`, or `re-armed`)
+  and, with the flag on, the audit starts over.
 
   ## Reading the result
 
@@ -44,7 +45,7 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   `engram_prom_ex_notes_body_audit_*`. A run that died has `started`, no
   ending, and `body_audit_completed` 0 (or no series). It passed when it
   completed with `unexplained`, `tail_unexplained`, `canvas_blank_with_body`,
-  `frontmatter_text_lost`, `errors` (unreadable) and
+  the three `frontmatter_lost_*`, `errors` (unreadable) and
   `null_state_with_content` 0 and `scanned` matching `live`. Each of those
   gates logs its first notes as `body drift audit mismatch`, HMAC'd.
 
@@ -75,7 +76,8 @@ defmodule Engram.Workers.BodyDriftAuditRun do
   # No @spec: dialyzer's :underspecs flags `[atom()]` against the literal list.
   def measurements,
     do: ~w(live scanned compared matched mismatched unexplained tail tail_unexplained tail_only
-         not_projectable empty canvas_blank_with_body frontmatter_text_lost null_state_with_content errors
+         not_projectable empty canvas_blank_with_body frontmatter_lost_comment
+         frontmatter_lost_repeated_key frontmatter_lost_other_text null_state_with_content errors
          completed started_at_unix)a
 
   @impl Oban.Worker
@@ -104,8 +106,12 @@ defmodule Engram.Workers.BodyDriftAuditRun do
     row = Cursor.get(@cursor)
 
     if row && flag != :unknown && not BodyDriftAudit.complete?(row["snapshot"]) do
-      Logger.info("body drift audit re-armed", DataMigration.progress_metadata(run_meta(row)))
-      Cursor.reset(@cursor)
+      # The counts it lacks as 0, only to withdraw it as any other row.
+      :ok =
+        row
+        |> Map.update!("snapshot", &Map.merge(BodyDriftAudit.new(), &1))
+        |> reset(:older_build)
+
       nil
     else
       row
@@ -176,12 +182,12 @@ defmodule Engram.Workers.BodyDriftAuditRun do
     row
   end
 
-  defp reset(%{"state" => state, "snapshot" => snapshot} = row) do
+  defp reset(%{"state" => state, "snapshot" => snapshot} = row, result \\ :flag_off) do
     if state == "running" do
       Logger.info(
         "body drift audit stopped",
         DataMigration.progress_metadata(
-          [result: :flag_off] ++ BodyDriftAudit.counts(snapshot) ++ run_meta(row)
+          [result: result] ++ BodyDriftAudit.counts(snapshot) ++ run_meta(row)
         )
       )
     else

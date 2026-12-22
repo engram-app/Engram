@@ -253,6 +253,81 @@ defmodule Engram.Notes.Frontmatter do
   end
 
   @doc """
+  What `parse/1` drops from a block it reads, or nil when only the spelling
+  (quotes, spacing, list style, `null`, `1.50`) can differ from our own emit:
+
+    * `:comment`,
+    * `:repeated_key`: a key, at any depth, repeated with another value (the
+      first one wins; a repeat of the same value loses nothing),
+    * `:other_text`: not readable here (an alias, not one map, over the size
+      yamerl gets), so not proven.
+
+  Always yamerl, so for a check of a few notes, not for a read or a save.
+  """
+  @spec dropped_text(String.t()) :: nil | :comment | :repeated_key | :other_text
+  def dropped_text(block) when byte_size(block) > @yaml_max_bytes, do: :other_text
+
+  def dropped_text(block) do
+    case not alias?(block) and yaml_documents(block) do
+      [] -> dropped_text(block, [])
+      [{:yamerl_doc, {:yamerl_null, _, _, _}}] -> dropped_text(block, [])
+      [{:yamerl_doc, {:yamerl_map, _, _, _, pairs}}] -> dropped_text(block, pairs)
+      _ -> :other_text
+    end
+  end
+
+  # yamerl does not report comments: a `#` no key or value holds is one.
+  defp dropped_text(block, pairs) do
+    cond do
+      hashes(block) > pairs |> texts() |> Enum.map(&hashes/1) |> Enum.sum() -> :comment
+      lossy_repeat?(pairs) -> :repeated_key
+      true -> nil
+    end
+  end
+
+  # An escaped `#` is one too: a value holding it must not hide a comment.
+  defp hashes(text), do: ~r/#|\\(?:x|u00|U000000)23/ |> Regex.scan(text) |> length()
+
+  # An alias repeats its anchor's text in the parsed map but not in the block.
+  defp alias?(block) do
+    names = fn regex -> regex |> Regex.scan(block, capture: :all_but_first) |> MapSet.new() end
+
+    String.contains?(block, "&") and String.contains?(block, "*") and
+      not MapSet.disjoint?(
+        names.(~r/(?<![^\s,\[\]{}:])&([^\s,\[\]{}]++)/),
+        names.(~r/\*([^\s,\[\]{}]+)/)
+      )
+  end
+
+  # Every key and scalar as text, repeats included.
+  defp texts(pairs) when is_list(pairs),
+    do: Enum.flat_map(pairs, fn {key, value} -> texts(key) ++ texts(value) end)
+
+  defp texts({:yamerl_map, _, _, _, pairs}), do: texts(pairs)
+  defp texts({:yamerl_seq, _, _, _, items, _count}), do: Enum.flat_map(items, &texts/1)
+  defp texts({:yamerl_str, _, _, _, text}), do: [text]
+  defp texts(_scalar), do: []
+
+  defp lossy_repeat?(pairs) when is_list(pairs) do
+    named = Enum.map(pairs, fn {key, value} -> {repeat_name(term(key)), term(value)} end)
+    first = named |> Enum.reverse() |> Map.new()
+
+    Enum.any?(named, fn {name, value} -> first[name] !== value end) or
+      Enum.any?(pairs, fn {_key, value} -> lossy_repeat?(value) end)
+  end
+
+  defp lossy_repeat?({:yamerl_map, _, _, _, pairs}), do: lossy_repeat?(pairs)
+
+  defp lossy_repeat?({:yamerl_seq, _, _, _, items, _count}),
+    do: Enum.any?(items, &lossy_repeat?/1)
+
+  defp lossy_repeat?(_scalar), do: false
+
+  # `1` and `"1"` are one property name once saved.
+  defp repeat_name(key) when is_binary(key), do: key
+  defp repeat_name(key), do: inspect(key)
+
+  @doc """
   Build the stored/echoed `parse_reason` from a degraded-keys list (`parse/1`'s
   4th element). `nil` when the list is empty (clean parse). Reports the FIRST
   degraded key's detail; a note with several bad keys still needs only one

@@ -17,9 +17,11 @@ defmodule Engram.Notes.BodyDrift do
       every key twice (projected before the #2579 order dedupe), or a tags
       flow list (`tags: [a, b]`) where the CRDT emits a block list. The
       CRDT, and every client that reads it, already shows the derived form.
-    * `:frontmatter_text_lost` (markdown): the same parsed frontmatter, but
-      the stored YAML holds text parsing discards: a comment, or a repeated
-      key whose later value differs. That text is only in `content_ct`.
+    * `:frontmatter_lost_comment`, `:frontmatter_lost_repeated_key`,
+      `:frontmatter_lost_other_text` (markdown): the same parsed frontmatter,
+      but the stored YAML holds text parsing drops
+      (`Frontmatter.dropped_text/1`): a comment, another value of a repeated
+      key, or something the check cannot read. Only `content_ct` has it.
     * `:canvas_blank` (canvas): the doc has no board and the stored body is
       an empty board too (`{}`, `{"nodes":[],"edges":[]}`, or ""), only
       written differently.
@@ -38,12 +40,19 @@ defmodule Engram.Notes.BodyDrift do
   @type class ::
           :match
           | :frontmatter_format_only
-          | :frontmatter_text_lost
+          | :frontmatter_lost_comment
+          | :frontmatter_lost_repeated_key
+          | :frontmatter_lost_other_text
           | :canvas_blank
           | :canvas_blank_with_body
           | :unexplained
 
-  @only_stored [:frontmatter_text_lost, :canvas_blank_with_body]
+  @only_stored [
+    :frontmatter_lost_comment,
+    :frontmatter_lost_repeated_key,
+    :frontmatter_lost_other_text,
+    :canvas_blank_with_body
+  ]
   @explained [:frontmatter_format_only, :canvas_blank | @only_stored]
   @blank_key {__MODULE__, :blank_canvas}
 
@@ -96,9 +105,12 @@ defmodule Engram.Notes.BodyDrift do
          {s_block, ^d_body} when is_binary(s_block) <- Frontmatter.split(stored),
          {:ok, parsed} <- parsed(d_block),
          {:ok, ^parsed} <- parsed(s_block) do
-      if text_kept?(s_block, d_block, parsed),
-        do: :frontmatter_format_only,
-        else: :frontmatter_text_lost
+      case Frontmatter.dropped_text(s_block) do
+        nil -> :frontmatter_format_only
+        :comment -> :frontmatter_lost_comment
+        :repeated_key -> :frontmatter_lost_repeated_key
+        :other_text -> :frontmatter_lost_other_text
+      end
     else
       _ -> :unexplained
     end
@@ -175,35 +187,6 @@ defmodule Engram.Notes.BodyDrift do
             false
         end
     end
-  end
-
-  # Whether every top-level entry of the stored YAML, repeats included, is in
-  # the derived one: the same value (a repeated key parses to its first), and
-  # the same characters but for quotes, spacing and list punctuation (a
-  # comment is extra characters). Any other spelling counts as lost: the safe
-  # side for a gate.
-  defp text_kept?(stored, derived, {_order, values}) do
-    known = MapSet.new(entries(derived), &bare/1)
-
-    Enum.all?(entries(stored), fn entry ->
-      with {:ok, {[key], own}} <- parsed(entry),
-           do: own[key] === values[key] and MapSet.member?(known, bare(entry)),
-           else: (_ -> false)
-    end)
-  end
-
-  # A block cut before each line that starts a top-level key. Comments and
-  # list items at column 0 stay with the lines above them.
-  defp entries(block) do
-    block
-    |> String.split(~r/^(?=[^\s#-]|-[^\s])/m)
-    |> Enum.reject(&(String.trim(&1) == ""))
-  end
-
-  defp bare(entry) do
-    entry
-    |> String.replace(~r/^(\s*-(?=\s|$))+/m, "")
-    |> String.replace(~r/[\s"'\[\]{},]/, "")
   end
 
   # The frontmatter as data: each key once in source order, and each value

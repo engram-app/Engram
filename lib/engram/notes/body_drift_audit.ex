@@ -31,8 +31,10 @@ defmodule Engram.Notes.BodyDriftAudit do
     * `canvas_blank_with_body`: notes, tail or not, whose board is only in
       `content_ct`. Explained, but dropping `content_ct` would lose the
       board, so it must be 0 too.
-    * `frontmatter_text_lost`: notes, tail or not, whose YAML comment or
-      other value of a repeated key is only in `content_ct`. Must be 0 too.
+    * `frontmatter_lost_comment`, `frontmatter_lost_repeated_key`,
+      `frontmatter_lost_other_text`: notes, tail or not, whose YAML comment,
+      other value of a repeated key, or text the check cannot read is only in
+      `content_ct`. Each must be 0 too.
     * `tail_only`: no state, tail rows and no stored body (genesis inserts,
       #1339): nothing to compare until a checkpoint, and nothing to lose.
     * `null_state_with_content`: live projectable notes with no state and a
@@ -188,7 +190,9 @@ defmodule Engram.Notes.BodyDriftAudit do
       empty: 0,
       live: 0,
       canvas_blank_with_body: 0,
-      frontmatter_text_lost: 0,
+      frontmatter_lost_comment: 0,
+      frontmatter_lost_repeated_key: 0,
+      frontmatter_lost_other_text: 0,
       errors: %{},
       decode: %{},
       decode_by_clients: %{},
@@ -559,7 +563,9 @@ defmodule Engram.Notes.BodyDriftAudit do
   # the metrics report. Timings, kinds and the hashed id list are `run/1`'s
   # alone (an unexplained id is logged when it is found).
   @counters ~w(scanned compared matched mismatched unexplained tail_only null_state_with_content
-               not_projectable empty live canvas_blank_with_body frontmatter_text_lost)a
+               not_projectable empty live canvas_blank_with_body
+               frontmatter_lost_comment frontmatter_lost_repeated_key
+               frontmatter_lost_other_text)a
   @tail ~w(matched mismatched unexplained)a
 
   defp snapshot(acc) do
@@ -631,7 +637,9 @@ defmodule Engram.Notes.BodyDriftAudit do
       empty: snapshot["empty"],
       null_state: snapshot["null_state_with_content"],
       canvas_blank_with_body: snapshot["canvas_blank_with_body"],
-      frontmatter_text_lost: snapshot["frontmatter_text_lost"],
+      frontmatter_lost_comment: snapshot["frontmatter_lost_comment"],
+      frontmatter_lost_repeated_key: snapshot["frontmatter_lost_repeated_key"],
+      frontmatter_lost_other_text: snapshot["frontmatter_lost_other_text"],
       unreadable: errors(snapshot),
       classes: labels(snapshot["classes"]),
       error_reasons: labels(snapshot["errors"]),

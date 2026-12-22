@@ -74,41 +74,78 @@ defmodule Engram.Notes.BodyDriftTest do
 
   # Parsing drops these, so equal parsed values do not mean equal text.
   describe "frontmatter text only the stored body holds" do
-    @derived "---\na: 1\ntags:\n  - x\n  - \"y z\"\n---\nbody\n"
-
-    defp fm_class(block), do: class(@derived, "---\n" <> block <> "---\nbody\n")
+    # The derived side is the emit of what the stored block parses to.
+    defp fm_class(block) do
+      {:ok, order, values, []} = Frontmatter.parse(block)
+      derived = "---\n" <> Frontmatter.emit(Enum.uniq(order), values) <> "---\nbody\n"
+      class(derived, "---\n" <> block <> "---\nbody\n")
+    end
 
     for {name, block} <- [
-          {"a comment line first", "# keep\na: 1\ntags: [x, y z]\n"},
-          {"a comment line between keys", "a: 1\n# keep\ntags: [x, y z]\n"},
-          {"a comment line in a list", "a: 1\ntags:\n  - x\n  # keep\n  - y z\n"},
-          {"a comment line last", "a: 1\ntags: [x, y z]\n# keep\n"},
-          {"a comment after a value", "a: 1 # keep\ntags: [x, y z]\n"},
-          {"another value of a repeated key", "a: 1\ntags: [x, y z]\na: 2\n"},
-          {"a repeated key's other list", "a: 1\ntags: [x, y z]\ntags: [x]\n"},
-          {"a repeated key's value of another type", "a: 1\ntags: [x, y z]\na: \"1\"\n"},
-          {"a repeated key's value split elsewhere", "a: 1\ntags: [x, y z]\ntags: [xy, z]\n"}
+          {"line first", "# c\na: 1\n"},
+          {"line between keys", "a: 1\n# c\nb: 2\n"},
+          {"line last", "a: 1\n# c\n"},
+          {"after a value", "a: 1 # c\n"},
+          {"in a block list", "a:\n  - x\n  # c\n  - y\n"},
+          {"in a flow list", "a: [x, # c\n  y]\n"},
+          {"in a nested map", "a:\n  b: 1 # c\n"},
+          {"after a multi-line value", "a: |\n  x\n# c\n"},
+          {"with no text", "a: 1 #\n"},
+          {"beside a value with a #", "a: 'x#y' # c\n"},
+          {"beside an escaped #", ~S(a: "x\x23y" # c) <> "\n"},
+          {"beside a repeated value with a #", "a: 'x#y'\na: 'x#y' # c\n"}
         ] do
-      test name do
-        assert fm_class(unquote(block)) == :frontmatter_text_lost
+      test "a comment #{name}" do
+        assert fm_class(unquote(block)) == :frontmatter_lost_comment
       end
     end
 
     for {name, block} <- [
-          {"a flow list", "a: 1\ntags: [x, y z]\n"},
-          {"other quotes", "a: 1\ntags: ['x', \"y z\"]\n"},
-          {"list items at column 0", "a: 1\ntags:\n- x\n- y z\n"},
-          {"spacing and blank lines", "a:   1\n\ntags:   [ x,  y z ]\n\n"},
-          {"every key twice, same values", "a: 1\ntags: [x, y z]\na: 1\ntags: [x, y z]\n"}
+          {"another value", "a: 1\na: 2\n"},
+          {"another list", "a: [x, y]\na: [x]\n"},
+          {"another type", "a: 1\na: '1'\n"},
+          {"the same letters split elsewhere", "a: [x, y z]\na: [x y, z]\n"},
+          {"null first", "a:\na: 1\n"},
+          {"null second", "a: 1\na:\n"},
+          {"in a nested map", "a:\n  b: 1\n  b: 2\n"},
+          {"in a flow map with a bare key", "a: {b, c: 1, c: 2}\n"},
+          {"in a list item", "a:\n  - b: 1\n    b: 2\n"},
+          {"in a repeated key's own value", "a: {b: 1}\na: {b: 1, b: 2}\n"}
         ] do
-      test "#{name} is format only" do
+      test "a repeated key: #{name}" do
+        assert fm_class(unquote(block)) == :frontmatter_lost_repeated_key
+      end
+    end
+
+    test "an alias is not proven equal" do
+      assert fm_class("a: &x 1\nb: *x\n") == :frontmatter_lost_other_text
+    end
+
+    for {name, block} <- [
+          {"null", "a: null\n"},
+          {"~", "a: ~\n"},
+          {"a trailing zero", "a: 1.50\n"},
+          {"True", "a: True\n"},
+          {"a plus sign", "a: +5\n"},
+          {"an escaped quote", ~S(a: "x \"y\" z") <> "\n"},
+          {"folded text", "a: >\n  x\n  y\n"},
+          {"a flow map as the whole block", "{a: 1, b: 2}\n"},
+          {"nested keys not in sorted order", "a:\n  z: 1\n  b: 2\n"},
+          {"a flow list", "a: [x, y z]\n"},
+          {"list items at column 0", "a:\n- x\n- y z\n"},
+          {"single quotes", "a: 'x'\n"},
+          {"double quotes", ~s(a: "x"\n)},
+          {"a quoted key", ~s("a": 1\n)},
+          {"wide spacing", "a:   1\n"},
+          {"blank lines", "a: 1\n\nb: 2\n\n"},
+          {"CRLF", "a: 1\r\nb: 2\r\n"},
+          {"a nested flow map", "a: {b: 1, c: 2}\n"},
+          {"every key twice, same values", "a: 1\nb: [x]\na: 1\nb: [x]\n"},
+          {"a # in a quoted value", ~s(a: "x #y"\n)}
+        ] do
+      test "format only: #{name}" do
         assert fm_class(unquote(block)) == :frontmatter_format_only
       end
-    end
-
-    test "a # inside a value is not a comment" do
-      derived = "---\na: \"x #y\"\n---\nbody\n"
-      assert class(derived, "---\na: 'x #y'\n---\nbody\n") == :frontmatter_format_only
     end
   end
 
@@ -238,11 +275,15 @@ defmodule Engram.Notes.BodyDriftTest do
              [
                :frontmatter_format_only,
                :canvas_blank,
-               :frontmatter_text_lost,
+               :frontmatter_lost_comment,
+               :frontmatter_lost_repeated_key,
+               :frontmatter_lost_other_text,
                :canvas_blank_with_body
              ]
 
-    assert BodyDrift.only_stored() == [:frontmatter_text_lost, :canvas_blank_with_body]
+    assert BodyDrift.only_stored() ==
+             BodyDrift.explained() -- [:frontmatter_format_only, :canvas_blank]
+
     assert :unexplained in BodyDrift.classes()
   end
 end

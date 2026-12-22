@@ -117,11 +117,11 @@ defmodule Engram.Notes.BodyDriftAuditTest do
 
     log =
       capture_log(fn ->
-        assert {:ok, %{frontmatter_text_lost: 1, unexplained: 0}} =
+        assert {:ok, %{frontmatter_lost_comment: 1, unexplained: 0}} =
                  BodyDriftAudit.run(user_id: user.id)
       end)
 
-    assert log =~ "reason=frontmatter_text_lost"
+    assert log =~ "reason=frontmatter_lost_comment"
     assert log =~ "note_hmac=#{HMAC.hash_id(n.id)}"
     refute log =~ "SECRET"
     refute log =~ n.id
