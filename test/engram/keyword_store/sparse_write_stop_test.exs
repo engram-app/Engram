@@ -64,7 +64,7 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
     ServiceConfig.put_override(:keyword_read, :tantivy)
     ServiceConfig.put_override(:keyword_sparse_write, false)
 
-    %{user: user, vault: vault, info: info}
+    %{user: user, vault: vault, info: info, bypass: bypass}
   end
 
   defp write(ctx, content, path \\ "plan.md") do
@@ -135,6 +135,13 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
 
   defp clear_feed, do: Repo.query!("DELETE FROM keyword_feed")
 
+  # The refresh runs only against a healthy, caught-up collection
+  # (`Rebuild.qdrant_pace/1`).
+  defp refresh(ctx, note) do
+    Engram.QdrantStub.stub_healthy(ctx.bypass)
+    perform_job(RefreshKeywordVectors, %{note_id: note.id, user_id: ctx.user.id})
+  end
+
   defp collection(ctx, sparse_vectors, optimizer \\ %{}) do
     Agent.update(ctx.info, fn _ ->
       %{
@@ -200,8 +207,7 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
       {:ok, count, _, _} = index(ctx, note)
       _ = {sent(), embeds(), clear_feed()}
 
-      assert :ok =
-               perform_job(RefreshKeywordVectors, %{note_id: note.id, user_id: ctx.user.id})
+      assert :ok = refresh(ctx, note)
 
       assert sent() == {[], []}
       refute_received {:keyword_store, :upsert, _}
@@ -242,8 +248,7 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
 
       ServiceConfig.put_override(:keyword_sparse_write, true)
 
-      assert :ok =
-               perform_job(RefreshKeywordVectors, %{note_id: note.id, user_id: ctx.user.id})
+      assert :ok = refresh(ctx, note)
 
       {[], rewrites} = sent()
       assert length(rewrites) == count
