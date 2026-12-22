@@ -84,7 +84,7 @@ e2e matrix.
 |---|---|
 | `fingerprint` | Hashes inputs → emits cache-hit signals + `is-full`; decides which jobs skip |
 | `prebuild-ci-image` | Builds/loads the shared engram CI docker image |
-| `prebuild-mix` | Builds/caches mix deps + `_build` |
+| `prebuild-mix` | Builds/caches mix deps + `_build` for the LAN mix jobs. Runs only when the branch changed a migration (`ci/bin/changed-migrations`), on main, nightly, or for `huge-notes`/`pg-repack`. Without a migration it skips and `migration-gates` runs on a GitHub VM |
 | `ci` | **The single required aggregate** — normalizes skipped jobs, fails on any deterministic red, downgrades e2e to `::warning::` |
 | `record-pass` / each job's "Record pass marker" step | Persist green fingerprints so an identical/no-op push short-circuits next time |
 | `report-e2e-to-plugin` | Posts the `backend/e2e` cross-repo status to a plugin PR (see "two-repo entanglement") |
