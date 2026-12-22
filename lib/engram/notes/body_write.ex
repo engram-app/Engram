@@ -77,7 +77,7 @@ defmodule Engram.Notes.BodyWrite do
         derived != text ->
           keep(attrs, :text_differs, kind)
 
-        kind == :canvas and derived == BodyDrift.blank_canvas() ->
+        kind == :canvas and BodyDrift.no_board?(derived) ->
           keep(attrs, :blank_canvas, kind)
 
         true ->
