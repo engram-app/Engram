@@ -141,7 +141,10 @@ async def reload_rejoined(cdp) -> None:
         await asyncio.sleep(0.5)
 
 
-def wait_write_stop_on(timeout: float = 30) -> None:
+def wait_write_stop_on(timeout: float = 90) -> None:
+    """The ledger is filled by DataMigrationsRunner, whose `@reboot` cron entry
+    fires on the first full minute after boot, up to 60 s in. A shard can get
+    here sooner (run 50967268489: gave up 7 s before that minute)."""
     deadline = time.monotonic() + timeout
     while not write_stop_on():
         assert time.monotonic() < deadline, (
