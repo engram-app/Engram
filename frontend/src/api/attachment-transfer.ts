@@ -59,6 +59,7 @@ import {
 	uuidBytes,
 } from "./direct-transfer-core/segments";
 import type { AttachmentSummary } from "./queries";
+import { requestVaultId, withVault } from "./request-vault";
 import { attachmentFormats, attachmentPartSize, directAttachmentsEnabled } from "./server-features";
 import { plainReader, v3Layout } from "./v3-seal";
 import { sealedLensOff, sealPartOff } from "./v3-seal-client";
@@ -121,11 +122,20 @@ async function directCore(): Promise<SegmentCore> {
 	}
 }
 
+/** Where and how long a request of one transfer goes. */
+interface RequestAt {
+	signal?: AbortSignal;
+	/** The vault the file was picked for. Without it, the active one. */
+	vaultId?: string | null;
+}
+
 /** A direct route call; a fallback-worthy failure becomes DirectFallback
  *  (the caller aborts any session it holds). */
-async function directPost(route: string, body: unknown, signal?: AbortSignal): Promise<unknown> {
+async function directPost(route: string, body: unknown, at: RequestAt = {}): Promise<unknown> {
 	try {
-		return await api.post<unknown>(route, body, { signal });
+		return await withVault(at.vaultId ?? null, () =>
+			api.post<unknown>(route, body, { signal: at.signal }),
+		);
 	} catch (cause) {
 		if (!fallbackWorthy(cause)) {
 			throw cause;
@@ -324,15 +334,11 @@ class V3Sealer extends Sealer {
 	}
 }
 
-async function partUrls(
-	uploadId: string,
-	parts: SealedPart[],
-	signal?: AbortSignal,
-): Promise<unknown> {
+async function partUrls(uploadId: string, parts: SealedPart[], at: RequestAt): Promise<unknown> {
 	const resp = await directPost(
 		`/attachment-uploads/${uploadId}/part-urls`,
 		{ parts: parts.map((p) => ({ n: p.n, sha256: p.sha256 })) },
-		signal,
+		at,
 	);
 	return isItem(resp) ? resp.urls : undefined;
 }
@@ -368,7 +374,7 @@ async function putParts(
 	parts: SealedPart[],
 	urls: unknown,
 	stored: Set<number>,
-	signal?: AbortSignal,
+	at: RequestAt,
 ): Promise<void> {
 	const byN = urlsByPart(urls);
 	for (const part of parts) {
@@ -376,10 +382,10 @@ async function putParts(
 		if (!url) {
 			throw new DirectFallback("missing_part_url");
 		}
-		let ok = await putPart(url, part, signal);
+		let ok = await putPart(url, part, at.signal);
 		if (!ok) {
-			const again = urlsByPart(await partUrls(uploadId, [part], signal)).get(part.n);
-			ok = again !== undefined && (await putPart(again, part, signal));
+			const again = urlsByPart(await partUrls(uploadId, [part], at)).get(part.n);
+			ok = again !== undefined && (await putPart(again, part, at.signal));
 		}
 		if (!ok) {
 			throw new DirectFallback("part_put");
@@ -397,12 +403,12 @@ async function resealMissing(
 	uploadId: string,
 	missing: number[],
 	sealer: Sealer,
-	signal?: AbortSignal,
+	at: RequestAt,
 ): Promise<void> {
-	for (let at = 0; at < missing.length; ) {
-		const parts = await sealer.batchOf(missing, at);
-		await putParts(uploadId, parts, await partUrls(uploadId, parts, signal), sealer.stored, signal);
-		at += parts.length;
+	for (let from = 0; from < missing.length; ) {
+		const parts = await sealer.batchOf(missing, from);
+		await putParts(uploadId, parts, await partUrls(uploadId, parts, at), sealer.stored, at);
+		from += parts.length;
 	}
 }
 
@@ -417,10 +423,12 @@ async function complete(
 	for (let attempt = 1; ; attempt++) {
 		let resp: unknown;
 		try {
-			resp = await api.post<unknown>(
-				"/attachment-uploads/complete",
-				{ uploads: [{ upload_id: uploadId, plaintext_digest: digest }] },
-				{ signal },
+			resp = await withVault(opts.vaultId ?? null, () =>
+				api.post<unknown>(
+					"/attachment-uploads/complete",
+					{ uploads: [{ upload_id: uploadId, plaintext_digest: digest }] },
+					{ signal },
+				),
 			);
 		} catch (e) {
 			// Transport: the complete may have committed, so retry it (it is
@@ -448,7 +456,7 @@ async function complete(
 				continue;
 			case "reseal":
 				resealed = true;
-				await resealMissing(uploadId, verdict.missing, sealer, signal);
+				await resealMissing(uploadId, verdict.missing, sealer, opts);
 				continue;
 			default:
 				throw itemError(item);
@@ -459,9 +467,9 @@ async function complete(
 /** Abort before fallback (spec section 5): frees the session's declared
  *  bytes before the server route's start counts them. Best effort: the 24 h
  *  sweep reclaims a session this cannot reach. */
-async function abortSession(uploadId: string): Promise<void> {
+async function abortSession(uploadId: string, { vaultId = null }: RequestAt): Promise<void> {
 	try {
-		await api.del(`/attachment-uploads/${uploadId}`);
+		await withVault(vaultId, () => api.del(`/attachment-uploads/${uploadId}`));
 	} catch (e) {
 		const status = e instanceof ApiError ? e.status : "none";
 		rlog().info("attachments", `Upload abort failed, left to the sweep | status=${status}`);
@@ -472,20 +480,22 @@ async function abortSession(uploadId: string): Promise<void> {
  *  is bigger than one part (so a file over the single-request ceiling always
  *  has a route); otherwise one request up to its size limit. */
 function serverUpload(file: File, path: string, opts: UploadOpts): Promise<UploadResult> {
-	const { signal, onProgress, onRetry } = opts;
+	const { signal, onProgress, onRetry, vaultId = null } = opts;
 	const partSize = attachmentPartSize();
 	if (partSize !== null && file.size > partSize) {
-		return uploadInParts(file, path, { signal, onProgress, onRetry });
+		return uploadInParts(file, path, { signal, onProgress, onRetry, vaultId });
 	}
-	return api.postRaw<{ attachment: AttachmentSummary }>(
-		"/attachments",
-		file,
-		{
-			path,
-			mtime: Math.floor(file.lastModified / 1000),
-			mime_type: file.type || undefined,
-		},
-		{ signal },
+	return withVault(vaultId, () =>
+		api.postRaw<{ attachment: AttachmentSummary }>(
+			"/attachments",
+			file,
+			{
+				path,
+				mtime: Math.floor(file.lastModified / 1000),
+				mime_type: file.type || undefined,
+			},
+			{ signal },
+		),
 	);
 }
 
@@ -498,7 +508,7 @@ async function downloadTarget(path: string, signal?: AbortSignal): Promise<Item>
 		const resp = await directPost(
 			"/attachments/download-targets",
 			{ paths: [path], formats: READ_FORMATS },
-			signal,
+			{ signal },
 		);
 		const item = firstItem(resp, "targets");
 		const verdict = targetVerdict(item);
@@ -676,7 +686,7 @@ async function startSession(opening: Opening, body: Item, opts: UploadOpts): Pro
 	};
 	try {
 		const item = firstItem(
-			await directPost("/attachment-uploads/direct", { uploads: [body] }, opts.signal),
+			await directPost("/attachment-uploads/direct", { uploads: [body] }, opts),
 			"uploads",
 		);
 		if (item.status === 201) {
@@ -690,7 +700,7 @@ async function startSession(opening: Opening, body: Item, opts: UploadOpts): Pro
 				opts.resume.again = opening.again;
 				opts.resume.uploadId = opening.uploadId;
 			} else {
-				await abortSession(opening.uploadId);
+				await abortSession(opening.uploadId, opts);
 			}
 		}
 		throw e;
@@ -721,7 +731,7 @@ async function transfer(
 	digest: () => string,
 	opts: UploadOpts,
 ): Promise<UploadResult> {
-	const { signal, onProgress, resume } = opts;
+	const { onProgress, resume } = opts;
 	try {
 		// part-urls presigns one batch at a time, so at most one batch is held
 		// sealed.
@@ -733,7 +743,7 @@ async function transfer(
 			onProgress?.(done, sealer.layout.size);
 		};
 		const put = async (parts: SealedPart[], urls: unknown) => {
-			await putParts(uploadId, parts, urls, sealer.stored, signal);
+			await putParts(uploadId, parts, urls, sealer.stored, opts);
 			count(parts.map((p) => p.n));
 		};
 		const pending = first === "assembled" ? [] : sealer.pending();
@@ -747,7 +757,7 @@ async function transfer(
 		}
 		while (at < pending.length) {
 			const batch = await sealer.batchOf(pending, at);
-			await put(batch, await partUrls(uploadId, batch, signal));
+			await put(batch, await partUrls(uploadId, batch, opts));
 			at += batch.length;
 		}
 		return await complete(uploadId, digest(), sealer, opts);
@@ -759,7 +769,7 @@ async function transfer(
 			if (resume) {
 				resume.again = undefined;
 			}
-			await abortSession(uploadId);
+			await abortSession(uploadId, opts);
 		}
 		if (e instanceof DirectFallback || e instanceof SealedLengthChanged || !fallbackWorthy(e)) {
 			throw e;
@@ -860,7 +870,7 @@ async function openedV3(
 	}
 	const plan = planOf(item, layout.count);
 	if (verdict.kind === "put" && !plan) {
-		await abortSession(uploadId);
+		await abortSession(uploadId, opts);
 		throw new DirectFallback("bad_plan");
 	}
 	const sealer = new V3Sealer(
@@ -936,7 +946,7 @@ async function resumed(file: File, opts: UploadOpts): Promise<UploadResult | nul
 	if (!(await sameFile(file, resume))) {
 		resume.again = undefined;
 		if (resume.uploadId) {
-			await abortSession(resume.uploadId);
+			await abortSession(resume.uploadId, opts);
 		}
 		return null;
 	}
@@ -1009,8 +1019,7 @@ export function rootCause(e: unknown): unknown {
 	return e instanceof DirectFallback && e.cause !== undefined ? rootCause(e.cause) : e;
 }
 
-export interface UploadOpts {
-	signal?: AbortSignal;
+export interface UploadOpts extends RequestAt {
 	onProgress?: (done: number, total: number) => void;
 	onRetry?: (err: unknown) => void;
 	/** Keeps an upload whose connection was lost: pass the same object (and the
@@ -1114,8 +1123,10 @@ export async function directDownload(path: string, opts: DownloadOpts = {}): Pro
 export async function uploadAttachment(
 	file: File,
 	path: string,
-	opts: UploadOpts = {},
+	options: UploadOpts = {},
 ): Promise<UploadResult> {
+	// One vault for every request of this upload, whatever the user opens next.
+	const opts = { ...options, vaultId: options.vaultId ?? requestVaultId() };
 	if (directAttachmentsEnabled()) {
 		try {
 			return await directUpload(file, path, opts);

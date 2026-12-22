@@ -1,10 +1,12 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { useActiveVaultId } from "@/api/active-vault";
 import { useAttachments, useCapabilities, useFolders, useUploadAttachment } from "@/api/queries";
+import { requestVaultId } from "@/api/request-vault";
 import { useConfig } from "@/config-context";
 import { useStableT } from "@/i18n/locale-provider";
 import { notify } from "@/lib/notify";
 import { AttachmentUploadDialog } from "./upload-dialog";
-import { uploadFilesTo, withoutBlocked } from "./upload-files";
+import { announceUploads, uploadFilesTo, withoutBlocked } from "./upload-files";
 import { UploadLimitDialog } from "./upload-limit-dialog";
 import { type Screened, screenUploads, type UploadLimits } from "./upload-limits";
 
@@ -29,6 +31,10 @@ function overFileDropTarget(e: DragEvent): boolean {
 	return e.target instanceof Element && e.target.closest("[data-file-drop]") !== null;
 }
 
+function partition<T>(items: T[], keep: (item: T) => boolean): [T[], T[]] {
+	return [items.filter(keep), items.filter((item) => !keep(item))];
+}
+
 export function useAttachmentUpload(): UploadApi {
 	const v = useContext(Ctx);
 	if (!v) {
@@ -44,11 +50,14 @@ export function useFileDropUpload(): UploadApi["uploadFiles"] | null {
 
 export function AttachmentUploadProvider({ children }: { children: React.ReactNode }) {
 	const { t, tn } = useStableT();
-	const [files, setFiles] = useState<File[] | null>(null); // null = dialog closed
+	// The files in the dialog and the vault they were picked for; null = closed.
+	const [picked, setPicked] = useState<{ files: File[]; vaultId: string | null } | null>(null);
 	const [pendingFolder, setPendingFolder] = useState(""); // default dest for the next dialog
 	const pickerRef = useRef<HTMLInputElement>(null);
-	const folders = useFolders().data ?? [];
-	const attachmentsQuery = useAttachments();
+	const activeVaultId = useActiveVaultId();
+	const listVaultId = picked?.vaultId ?? activeVaultId;
+	const folders = useFolders(listVaultId).data ?? [];
+	const attachmentsQuery = useAttachments(listVaultId);
 	const attachments = attachmentsQuery.data;
 	const upload = useUploadAttachment();
 	const capabilities = useCapabilities().data;
@@ -77,8 +86,17 @@ export function AttachmentUploadProvider({ children }: { children: React.ReactNo
 	const attachmentsRef = useRef(attachments);
 	// biome-ignore lint/nursery/useReactCompiler: latest-ref pattern, deliberate. A deferred upload must claim against the list as it is once loaded, not as it was when the files arrived.
 	attachmentsRef.current = attachments;
-	const waiters = useRef<{ run: () => void; fail: () => void }[]>([]);
+	const listVaultRef = useRef(listVaultId);
+	// biome-ignore lint/nursery/useReactCompiler: latest-ref pattern, deliberate. Read together with attachmentsRef, so both describe the same render.
+	listVaultRef.current = listVaultId;
+	const waiters = useRef<{ vaultId: string | null; run: () => void; fail: () => void }[]>([]);
 	useEffect(() => {
+		// Files for a vault that is no longer open: its list will not come.
+		const [here, gone] = partition(waiters.current.splice(0), (w) => w.vaultId === listVaultId);
+		waiters.current = here;
+		for (const w of gone) {
+			w.fail();
+		}
 		if (attachments) {
 			for (const w of waiters.current.splice(0)) {
 				w.run();
@@ -88,22 +106,25 @@ export function AttachmentUploadProvider({ children }: { children: React.ReactNo
 				w.fail();
 			}
 		}
-	}, [attachments, attachmentsQuery.isError]);
+	}, [attachments, attachmentsQuery.isError, listVaultId]);
 	// Runs `run` now if the list is in, else once it loads. A list that fails to
 	// load uploads nothing, and says so rather than leaving the files hanging.
 	const whenListLoaded = useCallback(
 		(run: () => void, fail: () => void = () => undefined) => {
-			if (attachmentsRef.current) {
+			const vaultId = requestVaultId();
+			const refuse = () => {
+				notify.error(t("Couldn't check your vault's files, so nothing was uploaded. Try again."));
+				fail();
+			};
+			if (vaultId !== listVaultRef.current) {
+				// The dialog is still open for another vault. Its list would call a
+				// name free that is taken in this one, and the upload would replace it.
+				refuse();
+			} else if (attachmentsRef.current) {
 				run();
-				return;
+			} else {
+				waiters.current.push({ vaultId, run, fail: refuse });
 			}
-			waiters.current.push({
-				run,
-				fail: () => {
-					notify.error(t("Couldn't check your vault's files, so nothing was uploaded. Try again."));
-					fail();
-				},
-			});
 		},
 		[t],
 	);
@@ -131,10 +152,11 @@ export function AttachmentUploadProvider({ children }: { children: React.ReactNo
 				pickerRef.current?.click();
 				return;
 			}
+			const vaultId = requestVaultId();
 			whenListLoaded(() => {
 				const allowed = screenFiles(dropped);
 				if (allowed.length > 0) {
-					setFiles(allowed);
+					setPicked({ files: allowed, vaultId });
 				}
 			});
 		},
@@ -143,43 +165,25 @@ export function AttachmentUploadProvider({ children }: { children: React.ReactNo
 
 	const uploadFiles = useCallback(
 		async (dropped: File[], folder: string) => {
-			const loaded = await new Promise<boolean>((resolve) =>
+			const vaultId = requestVaultId();
+			const existing = await new Promise<{ path: string }[] | null>((resolve) =>
 				whenListLoaded(
-					() => resolve(true),
-					() => resolve(false),
+					() => resolve(attachmentsRef.current ?? []),
+					() => resolve(null),
 				),
 			);
-			if (!loaded) {
+			if (!existing) {
 				return;
 			}
 			const done = await uploadFilesTo({
 				upload: upload.mutateAsync,
-				existing: attachmentsRef.current ?? [],
+				vaultId,
+				existing,
 				files: screenFiles(dropped),
 				folder,
 				t,
 			});
-			if (done.length === 1) {
-				const name = done[0]?.split("/").pop() ?? t("file");
-				notify.success(
-					folder
-						? t("Uploaded {name} to {folder}", { name, folder })
-						: t("Uploaded {name}", { name }),
-				);
-			} else if (done.length > 1) {
-				notify.success(
-					folder
-						? tn(
-								{
-									one: "Uploaded {count} file to {folder}",
-									other: "Uploaded {count} files to {folder}",
-								},
-								done.length,
-								{ folder },
-							)
-						: tn({ one: "Uploaded {count} file", other: "Uploaded {count} files" }, done.length),
-				);
-			}
+			announceUploads(done, folder, t, tn);
 		},
 		[upload.mutateAsync, t, tn, screenFiles, whenListLoaded],
 	);
@@ -223,22 +227,24 @@ export function AttachmentUploadProvider({ children }: { children: React.ReactNo
 					// for a file that can never upload would only waste the user's time.
 					const chosen = Array.from(e.target.files ?? []);
 					e.target.value = "";
+					const vaultId = requestVaultId();
 					whenListLoaded(() => {
-						const picked = screenFiles(chosen);
-						if (picked.length > 0) {
-							setFiles(picked);
+						const allowed = screenFiles(chosen);
+						if (allowed.length > 0) {
+							setPicked({ files: allowed, vaultId });
 						}
 					});
 				}}
 			/>
-			{files !== null && (
+			{picked !== null && (
 				<AttachmentUploadDialog
-					initialFiles={files}
+					initialFiles={picked.files}
+					vaultId={picked.vaultId}
 					existing={attachments}
 					screenFiles={screenFiles}
 					folders={folders.map((f) => ({ name: f.name }))}
 					defaultFolder={pendingFolder}
-					onClose={() => setFiles(null)}
+					onClose={() => setPicked(null)}
 				/>
 			)}
 			{refused !== null && (

@@ -1,10 +1,11 @@
 import { language } from "@codemirror/language";
 import type { EditorView } from "@codemirror/view";
-import { act, render } from "@testing-library/react";
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
-import { englishT } from "@/i18n/translate";
+import { setActiveVaultId } from "@/api/active-vault";
+import { englishT, englishTn } from "@/i18n/translate";
 import type { LivePreviewOpts } from "./editor/live-preview";
 import NoteEditor from "./note-editor";
 
@@ -25,11 +26,19 @@ vi.mock("./editor/live-preview", async (importOriginal) => {
 vi.mock("../theme/theme-provider", () => ({ useTheme: () => ({ resolved: "light" }) }));
 vi.mock("@/i18n/locale-provider", () => ({
 	useT: () => ({ t: englishT, renderedLocale: "en" }),
+	useStableT: () => ({ t: englishT, tn: englishTn }),
 }));
 vi.mock("../api/queries", () => ({
-	useAttachments: () => ({ data: [] }),
-	useUploadAttachment: () => ({ mutateAsync: vi.fn() }),
+	useAttachments: () => ({ data: list.now }),
+	useUploadAttachment: () => ({ mutateAsync: upload }),
 }));
+const { upload, success, error, list } = vi.hoisted(() => ({
+	upload: vi.fn(),
+	success: vi.fn(),
+	error: vi.fn(),
+	list: { now: [] as { path: string }[] | undefined },
+}));
+vi.mock("@/lib/notify", () => ({ notify: { success, error } }));
 
 function callbacks() {
 	return {
@@ -112,4 +121,64 @@ describe("NoteEditor decorations compartment", () => {
 		expect(m.first.openWikiLink).not.toHaveBeenCalled();
 		expect(m.first.resolveWikiLink).not.toHaveBeenCalled();
 	});
+});
+
+describe("a file dropped on the note", () => {
+	const text = (content: string) => {
+		const ytext = new Y.Doc().getText("content");
+		ytext.insert(0, content);
+		return ytext;
+	};
+	const editor = (ytext: Y.Text) => (
+		<NoteEditor
+			ytext={ytext}
+			awareness={new Awareness(ytext.doc as Y.Doc)}
+			mode="rendered"
+			{...callbacks()}
+		/>
+	);
+
+	// The server replaces a file of the same name, so an unknown list is no empty list.
+	it("uploads nothing until the vault's file list is in", async () => {
+		list.now = undefined;
+		upload.mockReset();
+		const { container } = render(editor(text("Mine.")));
+		fireEvent.drop(container.querySelector(".cm-content") as Element, {
+			dataTransfer: { types: ["Files"], files: [new File(["x"], "taken.png")] },
+		});
+		await waitFor(() => expect(error).toHaveBeenCalled());
+		expect(upload).not.toHaveBeenCalled();
+		list.now = [];
+	});
+
+	it.each([false, true])(
+		"links in that note only, and says so if it was closed (closed: %s)",
+		async (closed) => {
+			success.mockClear();
+			setActiveVaultId("vault-A");
+			let finish: () => void = () => undefined;
+			upload.mockImplementation(
+				() =>
+					new Promise((resolve) => {
+						finish = () => resolve({});
+					}),
+			);
+			const [mine, other] = [text("Mine."), text("Other.")];
+			const { container, rerender } = render(editor(mine));
+			fireEvent.drop(container.querySelector(".cm-content") as Element, {
+				dataTransfer: { types: ["Files"], files: [new File(["x"], `p-${closed}.png`)] },
+			});
+			await waitFor(() => expect(upload).toHaveBeenCalled());
+			expect(upload.mock.lastCall?.[0]).toMatchObject({ vaultId: "vault-A" });
+			if (closed) {
+				setActiveVaultId("vault-B");
+				rerender(editor(other));
+			}
+			await act(async () => finish());
+			expect(other.toString()).toBe("Other.");
+			expect(mine.toString().includes(`![[p-${closed}.png]]`)).toBe(!closed);
+			expect(success.mock.calls).toEqual(closed ? [["Uploaded p-true.png"]] : []);
+			setActiveVaultId(null);
+		},
+	);
 });

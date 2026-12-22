@@ -33,6 +33,8 @@ const NO_ATTACHMENTS: readonly { path: string }[] = [];
 
 interface Props {
 	initialFiles: File[];
+	/** The vault the files were picked for; the active one if absent. */
+	vaultId?: string | null;
 	/** Refuses files that cannot upload (executables, over a plan limit), and says why. */
 	screenFiles?: (files: File[]) => File[];
 	/** The vault's attachments, so a new upload never takes an existing name. */
@@ -71,6 +73,7 @@ const patch = (rows: Row[], i: number, next: Partial<Row>): Row[] =>
 
 export function AttachmentUploadDialog({
 	initialFiles,
+	vaultId,
 	existing = NO_ATTACHMENTS,
 	screenFiles,
 	folders,
@@ -107,6 +110,7 @@ export function AttachmentUploadDialog({
 			await upload.mutateAsync({
 				path,
 				file: row.file,
+				vaultId,
 				onProgress: (done, total) =>
 					setRows((r) =>
 						patch(r, i, { status: "uploading", pct: Math.floor((done / total) * 100) }),

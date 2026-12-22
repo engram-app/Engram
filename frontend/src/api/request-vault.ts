@@ -2,11 +2,12 @@ import { getActiveVaultId } from "./active-vault";
 
 let pinned: string | null = null;
 
-/** Run `fn` with its requests addressed to `vaultId`, whatever vault is active.
+/** Run `fn` with its requests addressed to `vaultId`, whatever vault is active
+ *  (null: no change).
  *  Covers only the synchronous part of `fn`: after an `await`, pin again. */
 export function withVault<T>(vaultId: string | null, fn: () => T): T {
 	const before = pinned;
-	pinned = vaultId;
+	pinned = vaultId ?? before;
 	try {
 		return fn();
 	} finally {

@@ -1,5 +1,6 @@
 import { QueryObserver } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setActiveVaultId } from "./active-vault";
 import { ApiError, api, setTokenGetter } from "./client";
 import { queryClient } from "./query-client";
 
@@ -50,6 +51,27 @@ describe("api client retries a 429 that carries retry-after", () => {
 		await vi.advanceTimersByTimeAsync(1);
 		await expect(result).resolves.toEqual({ ok: true });
 		expect(fetchMock).toHaveBeenCalledTimes(2);
+	});
+
+	it("keeps the vault it was made for through a token refresh and a resend", async () => {
+		const fetchMock = vi.fn().mockResolvedValueOnce(tooBusy("2")).mockResolvedValueOnce(ok());
+		globalThis.fetch = fetchMock;
+		setActiveVaultId("vault-A");
+		let token = 0;
+		setTokenGetter(async () => {
+			setActiveVaultId("vault-B"); // the user switches while the token is fetched
+			token += 1;
+			return `t${token}`;
+		});
+		const result = api.get("/notes");
+		await vi.advanceTimersByTimeAsync(2000);
+		await result;
+		setActiveVaultId(null);
+		expect([0, 1].map((n) => sentHeader(fetchMock, n, "X-Vault-ID"))).toEqual([
+			"vault-A",
+			"vault-A",
+		]);
+		expect(sentHeader(fetchMock, 1, "Authorization")).toBe("Bearer t2");
 	});
 
 	it("does not retry a 429 without retry-after", async () => {

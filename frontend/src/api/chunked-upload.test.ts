@@ -1,6 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { setActiveVaultId } from "./active-vault";
 import { uploadInParts } from "./chunked-upload";
 import { ApiError } from "./client";
+import { requestVaultId } from "./request-vault";
 
 const { get, post, putRaw, del } = vi.hoisted(() => ({
 	get: vi.fn(),
@@ -393,4 +395,27 @@ describe("uploadInParts", () => {
 		expect(Date.now() - started).toBeLessThan(5000);
 		expect(del).toHaveBeenCalledWith("/attachment-uploads/u1");
 	});
+});
+
+it("sends every request to the picked vault after a switch, retries and cleanup too", async () => {
+	setActiveVaultId("vault-B"); // the user is already elsewhere
+	const seen: string[] = [];
+	const see = <T>(answer: () => Promise<T>) =>
+		vi.fn((path: string) => {
+			seen.push(`${requestVaultId()} ${path}`);
+			return answer();
+		});
+	post.mockImplementation(
+		see(async () => ({ upload_id: "u1", part_size: PART, part_count: 1 })) as never,
+	);
+	putRaw.mockImplementation(see(() => Promise.reject(new TypeError("Failed to fetch"))));
+	get.mockImplementation(see(async () => ({ done: [] })));
+	del.mockImplementation(see(async () => undefined));
+	const upload = uploadInParts(bigFile(10), "a.bin", { backoffMs: 0, vaultId: "vault-A" });
+	await expect(upload).rejects.toThrow("Failed to fetch");
+	setActiveVaultId(null);
+	expect(new Set(seen.map((r) => r.split(" ")[0]))).toEqual(new Set(["vault-A"]));
+	for (const mock of [post, putRaw, get, del]) {
+		expect(mock).toHaveBeenCalled();
+	}
 });

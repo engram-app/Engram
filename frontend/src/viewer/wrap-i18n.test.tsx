@@ -56,6 +56,7 @@ test("uploadFilesTo reports a failure through the translate function it is given
 			`[${en.replace("{name}", String(vars?.name)).replace("{reason}", String(vars?.reason))}]`,
 		);
 	await uploadFilesTo({
+		vaultId: null,
 		upload,
 		existing: [],
 		files: [new File(["x"], "a.png")],

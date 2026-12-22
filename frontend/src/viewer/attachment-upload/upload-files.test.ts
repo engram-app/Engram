@@ -14,6 +14,7 @@ beforeEach(() => toastError.mockReset());
 test("uploads into the folder and returns the vault paths", async () => {
 	const upload = vi.fn().mockResolvedValue({});
 	const done = await uploadFilesTo({
+		vaultId: null,
 		upload,
 		existing: [],
 		files: [f("a.png")],
@@ -28,6 +29,7 @@ test("does not clobber a file already in that folder, but ignores other folders"
 	const upload = vi.fn().mockResolvedValue({});
 	const existing = [{ path: "Docs/a.png" }, { path: "Other/b.png" }];
 	await uploadFilesTo({
+		vaultId: null,
 		upload,
 		existing,
 		files: [f("a.png"), f("b.png")],
@@ -40,6 +42,7 @@ test("does not clobber a file already in that folder, but ignores other folders"
 test("uploads two same-named files in one drop under different names", async () => {
 	const upload = vi.fn().mockResolvedValue({});
 	await uploadFilesTo({
+		vaultId: null,
 		upload,
 		existing: [],
 		files: [f("a.png"), f("a.png")],
@@ -56,6 +59,7 @@ test("one failure toasts and the rest still upload; a plan limit does not toast"
 		.mockRejectedValueOnce(new LimitExceededError("attachments_disabled", null, null, null, null))
 		.mockResolvedValueOnce({});
 	const done = await uploadFilesTo({
+		vaultId: null,
 		upload,
 		existing: [],
 		files: [f("a.png"), f("b.png"), f("c.png")],
@@ -69,14 +73,28 @@ test("one failure toasts and the rest still upload; a plan limit does not toast"
 
 test("a dropped executable toasts that executables don't sync", async () => {
 	const upload = vi.fn().mockRejectedValue(new ApiError(415, "extension_not_allowed"));
-	await uploadFilesTo({ upload, existing: [], files: [f("a.exe")], folder: "", t: englishT });
+	await uploadFilesTo({
+		vaultId: null,
+		upload,
+		existing: [],
+		files: [f("a.exe")],
+		folder: "",
+		t: englishT,
+	});
 	expect(toastError).toHaveBeenCalledWith("a.exe: Executable files don't sync.");
 });
 
 test("a note path refusal says what the file is, and offers no retry", async () => {
 	const refusal = new ApiError(422, "note_path");
 	const upload = vi.fn().mockRejectedValue(refusal);
-	await uploadFilesTo({ upload, existing: [], files: [f("a.md")], folder: "", t: englishT });
+	await uploadFilesTo({
+		vaultId: null,
+		upload,
+		existing: [],
+		files: [f("a.md")],
+		folder: "",
+		t: englishT,
+	});
 	expect(upload).toHaveBeenCalledTimes(1);
 	expect(toastError).toHaveBeenCalledWith(
 		"a.md: Markdown and canvas files are notes, not attachments.",
@@ -86,21 +104,43 @@ test("a note path refusal says what the file is, and offers no retry", async () 
 
 test("a network failure toasts Upload failed. Try again.", async () => {
 	const upload = vi.fn().mockRejectedValue(new TypeError("Failed to fetch"));
-	await uploadFilesTo({ upload, existing: [], files: [f("a.png")], folder: "", t: englishT });
+	await uploadFilesTo({
+		vaultId: null,
+		upload,
+		existing: [],
+		files: [f("a.png")],
+		folder: "",
+		t: englishT,
+	});
 	expect(toastError).toHaveBeenCalledWith("a.png: Upload failed. Try again.");
 });
 
 test("a second drop of the same name inside the refetch window does not overwrite the first", async () => {
 	const upload = vi.fn().mockResolvedValue({});
 	// `existing` is stale in both calls: the refetch has not landed yet.
-	await uploadFilesTo({ upload, existing: [], files: [f("race.png")], folder: "", t: englishT });
-	await uploadFilesTo({ upload, existing: [], files: [f("race.png")], folder: "", t: englishT });
+	await uploadFilesTo({
+		vaultId: null,
+		upload,
+		existing: [],
+		files: [f("race.png")],
+		folder: "",
+		t: englishT,
+	});
+	await uploadFilesTo({
+		vaultId: null,
+		upload,
+		existing: [],
+		files: [f("race.png")],
+		folder: "",
+		t: englishT,
+	});
 	expect(upload.mock.calls.map((c) => c[0].path)).toEqual(["race.png", "race 1.png"]);
 });
 
 test("characters that break a [[wikilink]] target are replaced in the uploaded name", async () => {
 	const upload = vi.fn().mockResolvedValue({});
 	await uploadFilesTo({
+		vaultId: null,
 		upload,
 		existing: [],
 		files: [f("shot #2 [a]|b^c.png")],
