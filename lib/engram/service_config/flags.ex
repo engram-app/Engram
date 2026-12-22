@@ -517,6 +517,9 @@ defmodule Engram.ServiceConfig.Flags do
     end
   rescue
     e -> {:error, Metadata.safe_reason(e)}
+  catch
+    # ex_aws's credential cache crashed or timed out while Req was signing.
+    :exit, _ -> {:error, "aws credentials unavailable"}
   end
 
   @doc false
