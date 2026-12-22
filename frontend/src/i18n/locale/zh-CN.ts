@@ -1593,8 +1593,8 @@ export default {
 	"Keep both to move them with a number added to the name.":
 		"保留两者，并在名称后添加数字以进行移动。",
 	"Keep both": "保持两者",
-	"{folder} already has files with these {count} names": {
-		other: "{folder} 已经存在名为 {count} 的文件",
+	"{count} files have names already used in {folder}": {
+		other: "{count} 个文件名称与 {folder} 中已有的名称重复",
 	},
 	"These {count} files would share a name with others in {folder}": {
 		other: "这些 {count} 文件会与 {folder} 中的其他文件同名",

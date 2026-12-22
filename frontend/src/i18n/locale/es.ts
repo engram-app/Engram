@@ -1755,10 +1755,10 @@ export default {
 	"Keep both to move them with a number added to the name.":
 		"Conserva ambos y muévelos añadiendo un número al nombre.",
 	"Keep both": "Mantén ambos",
-	"{folder} already has files with these {count} names": {
+	"{count} files have names already used in {folder}": {
 		one: "{folder} ya tiene un archivo con este nombre",
-		many: "{folder} ya tiene archivos con estos {count} nombres",
-		other: "{folder} ya tiene archivos con estos {count} nombres",
+		many: "{count} archivos tienen nombres ya usados en {folder}",
+		other: "{count} archivos tienen nombres ya usados en {folder}",
 	},
 	"These {count} files would share a name with others in {folder}": {
 		one: "Este archivo tendría el mismo nombre que otro en {folder}",

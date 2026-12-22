@@ -153,6 +153,32 @@ defmodule Engram.Notes.BodyDriftTest do
     end
   end
 
+  # One rule for the read and the checkpoint guard.
+  test "board_lost?/2: only a board, and only against a projection without one" do
+    project = fn json ->
+      {:ok, doc} = Engram.Notes.CrdtBridge.doc_from_state(nil)
+      :ok = Engram.Notes.CanvasCodec.seed_into(doc, json)
+      Engram.Notes.CanvasCodec.project(doc)
+    end
+
+    board = ~s({"nodes":[{"id":"a"}],"edges":[]})
+    keys = ~s({"metadata":{"nodes":[],"edges":[]},"nodes":[],"edges":[]})
+
+    for none <- ["{}", keys] do
+      assert BodyDrift.board_lost?(project.(none), board)
+      assert BodyDrift.board_lost?(project.(none), "not a canvas")
+      for empty <- ["", " ", "{}"], do: refute(BodyDrift.board_lost?(project.(none), empty))
+    end
+
+    # Keys only the stored body holds are kept too; two keys-only texts are not
+    # a board against each other.
+    assert BodyDrift.board_lost?(project.("{}"), keys)
+    refute BodyDrift.board_lost?(project.(keys), ~s({"metadata":{"v":2},"nodes":[],"edges":[]}))
+
+    refute BodyDrift.board_lost?(project.(board), board)
+    refute BodyDrift.board_lost?(project.(~s({"nodes":[],"edges":[{"id":"e"}]})), board)
+  end
+
   # One rule for "is there anything to compare", shared by the audit and the
   # shadow so their no-compare classes cannot drift apart.
   test "uncompared/4: the no-compare outcomes, nil when a derive is due" do
