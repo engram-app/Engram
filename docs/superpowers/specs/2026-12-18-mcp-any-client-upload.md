@@ -131,7 +131,7 @@ mid-upload.
 
 New MCP tool (not read-only, so F2's gates refuse read-only grants and
 vaults). Input: `vault_id` (added by `with_vault_id/1`), `folder`
-(required), `max_files` (1 to 50, default 20), `max_total_bytes` (optional).
+(required), `max_files` (1 to 50, default 50), `max_total_bytes` (optional).
 
 - `folder` is cleaned by the same sanitizer note folders use
   (`Notes.PathSanitizer.sanitize/1`, as `create_markdown_note` does,
