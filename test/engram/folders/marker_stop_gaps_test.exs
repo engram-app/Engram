@@ -49,4 +49,14 @@ defmodule Engram.Folders.MarkerStopGapsTest do
     assert {:ok, _} = Folders.rename(u, v, "a", "A")
     assert explicit(u, v) == ["A"]
   end
+
+  test "a restored empty folder is counted", %{user: u, vault: v} do
+    mark!(u, v, ["E"])
+    op = Ecto.UUID.generate()
+    {:ok, _} = Folders.delete(u, v, "E", recursive: true, op_id: op)
+
+    assert {:ok, %{folders: 1}} = Folders.restore_op(u, v, op)
+    assert explicit(u, v) == ["E"]
+    assert {:ok, %{folders: 0}} = Folders.restore_op(u, v, op)
+  end
 end
