@@ -99,6 +99,12 @@ four `note_attrs` and `note_links` indexes (Engram#3040).
   reads both before each step and index and every 10 s, cancels the build and
   drops the invalid copy. The flag itself needs infra CI first. It is its own
   key so the prepared abort PR merges cleanly after the trigger PR.
+- Before each index: both flags must be readable, and free storage must cover
+  the repack's formula (`NotesRepack.ensure_disk/2`: 2.15 x the index +
+  3.25 GiB). The task needs `NOTES_REPACK_RDS_INSTANCE`; without it the free
+  storage is unknown and nothing is built.
+- An index counts as done only if the catalog says it is valid. One that did
+  not shrink is done with a warning (`reindex did not shrink`).
 - A task that died leaves an invalid copy; the next run drops it before it
   builds, also a run with no steps selected.
 - It holds the repack's lock, so a deploy with pending migrations is refused

@@ -22,7 +22,13 @@ defmodule Engram.Release.IndexWindow do
   `index_window_abort: true` stops every step and wins over the switches. Both
   are read together before each step, before each index and every 10 s during
   a build, where a stop cancels the running statement. An unreadable source
-  stops a start, but not a build already going.
+  stops the next index from starting, but not a build already going.
+
+  Each index also needs the repack's disk check first
+  (`NotesRepack.ensure_disk/2`, so the task needs `NOTES_REPACK_RDS_INSTANCE`):
+  low or unknown free storage stops the run. Its ledger closes only once the
+  catalog says the rebuilt index is valid; one that did not shrink is logged
+  as a warning (a rerun of an already compact index cannot shrink).
 
   A REINDEX that dies leaves an INVALID `<index>_ccnew<n>` (or
   `_ccold<n>`, after its swap) that every write still maintains. Each run
@@ -40,6 +46,7 @@ defmodule Engram.Release.IndexWindow do
   alias Engram.DataMigrations
   alias Engram.Logger.Metadata
   alias Engram.Release
+  alias Engram.Release.BootStep
   alias Engram.Release.NotesRepack
   alias Engram.Release.OwnerOneoff
 
@@ -59,6 +66,8 @@ defmodule Engram.Release.IndexWindow do
   @build_lock_ms :timer.minutes(5)
   @build_statement_ms :timer.minutes(30)
   @cleanup_lock_ms :timer.seconds(30)
+  # A concurrent drop waits several times, each up to the lock timeout.
+  @cleanup_statement_ms :timer.minutes(2)
 
   @type result :: :done | :skipped | :disabled | {:error, term()}
   @type run_result :: [{String.t(), result()}] | :busy | {:error, term()}
@@ -97,8 +106,9 @@ defmodule Engram.Release.IndexWindow do
   and stops at the first that does not end done or skipped. Returns
   `[{step, result}]`, `:busy`, or `{:error, reason}` when nothing ran.
 
-  Test seams: `:flag` (1-arity fun of the flag key), `:tick_ms`,
-  `:cleanup_lock_ms`.
+  Test seams: `:flag` (1-arity fun of the flag key), `:free_bytes`
+  (`NotesRepack.run/2`'s), `:tick_ms`, `:cleanup_lock_ms`,
+  `:cleanup_statement_ms`.
   """
   @spec run(module(), keyword()) :: run_result()
   def run(repo, opts) do
@@ -171,31 +181,51 @@ defmodule Engram.Release.IndexWindow do
   defp ledger(index), do: "#{@c3}/#{index}"
 
   defp reindex(repo, index, flag, opts) do
-    before = size(repo, index)
-    stop = stop_reason(flag, opts)
+    with {:ok, before} <- existing_size(repo, index),
+         {:ok, free} <- NotesRepack.ensure_disk(before, opts),
+         :ok <- may_start(flag, opts) do
+      log(:info, "reindex started index=#{index} bytes=#{before} free_bytes=#{free}")
+      build(repo, index, before, flag, opts)
+    else
+      {:error, reason} -> abort(reason)
+    end
+  end
 
-    cond do
-      before == nil ->
-        abort({:missing_index, index})
+  defp build(repo, index, before, flag, opts) do
+    started = now()
+    repo.query!("SET lock_timeout = #{@build_lock_ms}")
+    repo.query!("SET statement_timeout = #{@build_statement_ms}")
 
-      stop != nil ->
-        abort(stop)
+    with :ok <- watched(repo, "REINDEX INDEX CONCURRENTLY public.#{index}", flag, opts) do
+      state = BootStep.index_state(%{repo: repo, deadline: 0}, index)
+      bytes = size(repo, index)
 
-      true ->
-        log(:info, "reindex started index=#{index} bytes=#{before}")
-        started = now()
-        repo.query!("SET lock_timeout = #{@build_lock_ms}")
-        repo.query!("SET statement_timeout = #{@build_statement_ms}")
+      sizes =
+        "index=#{index} bytes_before=#{before} bytes_after=#{bytes} " <>
+          "elapsed_ms=#{now() - started}"
 
-        with :ok <- watched(repo, "REINDEX INDEX CONCURRENTLY public.#{index}", flag, opts) do
+      case verdict(state, before, bytes) do
+        :not_valid ->
+          abort({:not_valid, index})
+
+        ok ->
+          if ok == :not_smaller, do: log(:warning, "reindex did not shrink #{sizes}")
           :ok = DataMigrations.mark_done(ledger(index), @version)
+          log(:info, "reindex done #{sizes}")
+      end
+    end
+  end
 
-          log(
-            :info,
-            "reindex done index=#{index} bytes_before=#{before} " <>
-              "bytes_after=#{size(repo, index)} elapsed_ms=#{now() - started}"
-          )
-        end
+  @doc false
+  # What the catalog says about a rebuilt index.
+  def verdict(:valid, before, bytes) when bytes < before, do: :smaller
+  def verdict(:valid, _before, _bytes), do: :not_smaller
+  def verdict(_invalid_or_absent, _before, _bytes), do: :not_valid
+
+  defp existing_size(repo, index) do
+    case size(repo, index) do
+      nil -> {:error, {:missing_index, index}}
+      bytes -> {:ok, bytes}
     end
   end
 
@@ -270,10 +300,12 @@ defmodule Engram.Release.IndexWindow do
 
   # Drops the invalid copies a dead REINDEX of any index here left behind.
   defp cleanup(repo, opts) do
+    statement_ms = Keyword.get(opts, :cleanup_statement_ms, @cleanup_statement_ms)
     repo.query!("SET lock_timeout = #{Keyword.get(opts, :cleanup_lock_ms, @cleanup_lock_ms)}")
+    repo.query!("SET statement_timeout = #{statement_ms}")
 
     for index <- @c3_indexes, copy <- invalid_copies(repo, index) do
-      repo.query!("DROP INDEX CONCURRENTLY IF EXISTS public.#{copy}", [], timeout: 60_000)
+      repo.query!("DROP INDEX CONCURRENTLY IF EXISTS public.#{copy}", [], timeout: :infinity)
       log(:warning, "dropped invalid #{copy}")
     end
 
@@ -295,7 +327,18 @@ defmodule Engram.Release.IndexWindow do
     List.flatten(rows)
   end
 
-  # Why a started step must stop, or nil. An unreadable source is no reason.
+  # Whether the next index may start. Unlike a running build, it needs a
+  # readable switch: an abort nobody can read must not start more work.
+  defp may_start(key, opts) do
+    case flag(key, opts) do
+      true -> :ok
+      :unreadable -> {:error, :flag_unreadable}
+      :abort -> {:error, :abort_flag}
+      _off -> {:error, :flag_off}
+    end
+  end
+
+  # Why a running build must stop, or nil. An unreadable source is no reason.
   defp stop_reason(key, opts) do
     case flag(key, opts) do
       :abort -> :abort_flag
@@ -329,9 +372,8 @@ defmodule Engram.Release.IndexWindow do
   defp describe({:error, reason}), do: "error:" <> safe(reason)
   defp describe(result), do: to_string(result)
 
-  defp safe({tag, detail}) when is_atom(tag) and is_binary(detail), do: "#{tag} #{detail}"
   defp safe({:unknown_steps, names}), do: "unknown_steps #{inspect(names)}"
-  defp safe(reason), do: Metadata.safe_reason(reason)
+  defp safe(reason), do: NotesRepack.safe(reason)
 
   defp log(level, msg) do
     Logger.log(

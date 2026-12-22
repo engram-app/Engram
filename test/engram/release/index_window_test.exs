@@ -19,6 +19,7 @@ defmodule Engram.Release.IndexWindowTest do
   @step "reindex_c3"
   @indexes ~w(note_attrs_vault_id_key_id_h_index note_links_pkey
               note_links_source_note_id_position_index note_attrs_pkey)
+  @gib 1024 * 1024 * 1024
   @fast [tick_ms: 50, cleanup_lock_ms: 300]
 
   defp unboxed(fun), do: Sandbox.unboxed_run(Repo, fun)
@@ -39,7 +40,13 @@ defmodule Engram.Release.IndexWindowTest do
   end
 
   defp run(steps, opts \\ []) do
-    opts = Keyword.merge([steps: steps, flag: flags(fn -> true end)] ++ @fast, opts)
+    defaults = [
+      steps: steps,
+      flag: flags(fn -> true end),
+      free_bytes: fn -> {:ok, 100 * @gib} end
+    ]
+
+    opts = Keyword.merge(defaults ++ @fast, opts)
     unboxed(fn -> IndexWindow.run(Repo, opts) end)
   end
 
@@ -196,6 +203,56 @@ defmodule Engram.Release.IndexWindowTest do
     assert now[c] == before[c] and now[d] == before[d]
   end
 
+  test "a flag that turns unreadable between indexes starts no further index" do
+    before = filenodes()
+
+    # Reads 1 to 3 cover the step and the first two indexes.
+    capture_log(fn ->
+      assert run([@step],
+               flag: flags(switch_after(3, true, :unreadable)),
+               tick_ms: 60_000
+             ) == [{@step, {:error, :flag_unreadable}}]
+    end)
+
+    now = filenodes()
+    [a, b, c, d] = @indexes
+    assert now[a] != before[a] and now[b] != before[b]
+    assert now[c] == before[c] and now[d] == before[d]
+    refute @step in ledger()
+  end
+
+  test "low or unknown free storage stops before the next index" do
+    before = filenodes()
+    low = NotesRepack.need_bytes(0) - 1
+
+    log =
+      capture_log(fn ->
+        assert [{@step, {:error, {:low_disk, ^low, _need}}}] =
+                 run([@step], free_bytes: fn -> {:ok, low} end)
+
+        assert run([@step], free_bytes: fn -> {:error, :no_datapoints} end) ==
+                 [{@step, {:error, :no_datapoints}}]
+      end)
+
+    assert log =~ ~r/index_window aborted reason=low_disk free_bytes=\d+ need_bytes=\d+/
+    assert filenodes() == before
+
+    # Read before each index, not once per run.
+    capture_log(fn ->
+      assert [{@step, {:error, {:low_disk, ^low, _need}}}] =
+               run([@step], free_bytes: switch_after(1, {:ok, 100 * @gib}, {:ok, low}))
+    end)
+
+    assert ledger() == ["reindex_c3/note_attrs_vault_id_key_id_h_index"]
+  end
+
+  test "only an index the catalog calls valid counts as rebuilt" do
+    assert IndexWindow.verdict(:valid, 100, 60) == :smaller
+    assert IndexWindow.verdict(:valid, 100, 100) == :not_smaller
+    assert IndexWindow.verdict(:invalid, 100, 60) == :not_valid
+    assert IndexWindow.verdict(:absent, 100, nil) == :not_valid
+  end
+
   test "an unknown step is refused before anything runs" do
     before = filenodes()
 
@@ -268,6 +325,20 @@ defmodule Engram.Release.IndexWindowTest do
     end)
 
     assert [_] = unboxed(&invalid/0)
+  end
+
+  test "a leftover's drop is bounded as a whole, not only per lock wait" do
+    capture_log(fn ->
+      while_locked("note_attrs", fn conn ->
+        run_cancelled(conn)
+        started = System.monotonic_time(:millisecond)
+
+        assert {:error, {:cleanup, _}} =
+                 run([], cleanup_lock_ms: 20_000, cleanup_statement_ms: 300)
+
+        assert System.monotonic_time(:millisecond) - started < 10_000
+      end)
+    end)
   end
 
   test "it shares the repack's lock, so a repack, a deploy's migrations and it never overlap" do

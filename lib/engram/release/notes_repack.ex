@@ -314,8 +314,7 @@ defmodule Engram.Release.NotesRepack do
     {:ok, _} = exclusive!(repo, "ALTER TABLE #{table} NO FORCE ROW LEVEL SECURITY", 15, [table])
 
     with {:ok, est} <- Keyword.get_lazy(opts, :estimate, fn -> estimate(repo, table) end),
-         {:ok, free} <- free_bytes(opts),
-         :ok <- enough_disk(free, est),
+         {:ok, free} <- ensure_disk(est, opts),
          :ok <- Keyword.get(opts, :install, &install/1).(repo) do
       before = relfilenode(repo, table)
       toast_before = toast_bytes(repo, table)
@@ -639,9 +638,19 @@ defmodule Engram.Release.NotesRepack do
     end
   end
 
-  defp enough_disk(free, est) do
+  @doc """
+  The disk check before a rewrite of `est` bytes: `{:ok, free}` when free
+  storage covers `need_bytes/1`, else `{:error, reason}`. Unknown free storage
+  is an error, never a guess. Shared with `Engram.Release.IndexWindow`.
+  """
+  @spec ensure_disk(non_neg_integer(), keyword()) :: {:ok, non_neg_integer()} | {:error, term()}
+  def ensure_disk(est, opts) do
     need = need_bytes(est)
-    if free >= need, do: :ok, else: {:error, {:low_disk, free, need}}
+
+    case free_bytes(opts) do
+      {:ok, free} when free < need -> {:error, {:low_disk, free, need}}
+      other -> other
+    end
   end
 
   defp free_bytes(opts) do
@@ -1004,14 +1013,17 @@ defmodule Engram.Release.NotesRepack do
     {:error, reason}
   end
 
-  defp safe({:low_disk, free, need}), do: "low_disk free_bytes=#{free} need_bytes=#{need}"
-  defp safe({:low_disk_during_run, free}), do: "low_disk_during_run free_bytes=#{free}"
+  @doc false
+  # An abort reason as log text. Shared with `Engram.Release.IndexWindow`.
+  @spec safe(term()) :: String.t()
+  def safe({:low_disk, free, need}), do: "low_disk free_bytes=#{free} need_bytes=#{need}"
+  def safe({:low_disk_during_run, free}), do: "low_disk_during_run free_bytes=#{free}"
 
-  defp safe({:version_mismatch, rows}), do: "version_mismatch server=#{inspect(rows)}"
-  defp safe({:exit_status, n}), do: "exit_status #{n}"
-  defp safe({:unknown_tables, names}), do: "unknown_tables #{inspect(names)}"
-  defp safe({tag, detail}) when is_atom(tag) and is_binary(detail), do: "#{tag} #{detail}"
-  defp safe(reason), do: Metadata.safe_reason(reason)
+  def safe({:version_mismatch, rows}), do: "version_mismatch server=#{inspect(rows)}"
+  def safe({:exit_status, n}), do: "exit_status #{n}"
+  def safe({:unknown_tables, names}), do: "unknown_tables #{inspect(names)}"
+  def safe({tag, detail}) when is_atom(tag) and is_binary(detail), do: "#{tag} #{detail}"
+  def safe(reason), do: Metadata.safe_reason(reason)
 
   defp log(level, msg) do
     Logger.log(
