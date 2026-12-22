@@ -308,7 +308,7 @@ defmodule Engram.Notes do
            note_id: p.note_id,
            position: p.position,
            slice_sum: p.slice_sum
-         }, struct(n, @note_meta_fields)}
+         }, struct(n, ^[:chunker_version | @note_meta_fields])}
     )
   end
 
@@ -432,6 +432,7 @@ defmodule Engram.Notes do
       source_path: note.path,
       title: note.title,
       tags: note.tags || [],
+      chunker_version: note.chunker_version,
       text: nil,
       heading_path: nil
     }

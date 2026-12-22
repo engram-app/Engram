@@ -394,6 +394,9 @@ runs with `INDEX_REBUILD=on`: a bump would start a paid pass on deploy.
   6 when edited, so the resumed pass does not pay for it twice.
 - **An edit during the pass** of a note still at 5 re-cuts all of it at 6, so
   the owner's embed bucket is charged for the whole note, not the edit.
+- **How big a stored chunk can be** also comes from the note's stamp
+  (`Markdown.max_chunk/1`: the search window, the recap token estimate), never
+  from the flag, which a rollback turns off while v6 notes remain.
 - **Rollback:** `chunk_2x` off. v6 notes stay valid (`<`, not `!=`) and keep
   their text; an edit re-cuts that one note at v5.
 - `rebuild_tokens_per_minute` (default 150,000) is the pass's Voyage pace. The

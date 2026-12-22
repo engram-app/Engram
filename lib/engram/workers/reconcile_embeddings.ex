@@ -866,18 +866,21 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   end
 
   # Estimated Voyage tokens a full re-embed of each note costs: its rows at
-  # a full chunk each (`Markdown.max_chunk/0` bytes / 4, an upper bound for
-  # most text; 512 at the v5 sizes).
+  # a full chunk each (`Markdown.max_chunk/1` bytes / 4, an upper bound for
+  # most text; 512 at the v5 sizes). By the note's own stamp: a note at 6
+  # keeps its larger rows after `chunk_2x` goes off.
   defp chunk_tokens(note_ids) do
-    per_chunk = UsageMeters.estimate_tokens(Markdown.max_chunk())
-
     from(c in ChunkPoint,
-      where: c.note_id in ^note_ids,
-      group_by: c.note_id,
-      select: {c.note_id, count()}
+      join: n in Note,
+      on: n.id == c.note_id,
+      where: c.note_id in ^note_ids and n.kind == "note",
+      group_by: [c.note_id, n.chunker_version],
+      select: {c.note_id, n.chunker_version, count()}
     )
     |> Repo.all()
-    |> Map.new(fn {id, rows} -> {id, rows * per_chunk} end)
+    |> Map.new(fn {id, chunker, rows} ->
+      {id, rows * UsageMeters.estimate_tokens(Markdown.max_chunk(chunker))}
+    end)
   end
 
   # Review M4: both daily (10:02) sweeps together enqueue at most this many

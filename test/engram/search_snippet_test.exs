@@ -10,13 +10,15 @@ defmodule Engram.SearchSnippetTest do
     assert Search.snippet(text, "anything") == text
   end
 
-  test "with chunk_2x on, an ordinary 4 KB chunk is still returned whole" do
+  test "a note cut at the 2x sizes returns an ordinary 4 KB chunk whole" do
     text = String.duplicate("a", 4_096)
-    assert String.length(Search.snippet(text, "anything")) == 1_500
+    assert String.length(Search.snippet(text, "anything", 5)) == 1_500
+    assert Search.snippet(text, "anything", 6) == text
+    assert String.length(Search.snippet(text <> "a", "anything", 6)) == 1_500
 
+    # The flag says what the build cuts, not how this note was cut.
     Engram.ServiceConfig.put_override(:chunk_2x, true)
-    assert Search.snippet(text, "anything") == text
-    assert String.length(Search.snippet(text <> "a", "anything")) == 1_500
+    assert String.length(Search.snippet(text, "anything", 5)) == 1_500
   end
 
   test "a merged chunk's text is a window around the best match" do

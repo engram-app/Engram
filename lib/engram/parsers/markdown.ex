@@ -69,7 +69,13 @@ defmodule Engram.Parsers.Markdown do
   def sizes(_version), do: @sizes_1x
 
   @doc "Most bytes of `text` one chunk of this build holds."
-  def max_chunk, do: chunker_version() |> sizes() |> elem(0)
+  def max_chunk, do: max_chunk(chunker_version())
+
+  @doc """
+  Most bytes of `text` one chunk cut at `version` holds. For stored chunks
+  give their note's own stamp: `:chunk_2x` can be off while notes hold v6 ones.
+  """
+  def max_chunk(version), do: version |> sizes() |> elem(0)
 
   @doc """
   Parse markdown content into indexable chunks.

@@ -952,6 +952,19 @@ defmodule Engram.Workers.ReconcilePointsBudgetTest do
       assert tokens == 200 * 1_024
     end
 
+    # The rollback: the flag is off, but these rows still hold 4 KB each.
+    test "with chunk_2x off, rows of a note at 6 count as 4 KB", %{user: user, vault: vault} do
+      ids = full_notes(user, vault, 1, 200)
+
+      Repo.with_tenant!(user.id, fn ->
+        Repo.update_all(from(n in Note, where: n.id in ^ids), set: [chunker_version: 6])
+      end)
+
+      assert :ok = perform_job(ReconcileEmbeddings, %{"mode" => "reverify"})
+      assert [%{args: %{"budget_tokens" => tokens}}] = recap_jobs()
+      assert tokens == 200 * 1_024
+    end
+
     test "nothing is queued past the global maintenance-token ceiling", %{
       user: user,
       vault: vault
