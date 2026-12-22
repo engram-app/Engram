@@ -5,6 +5,7 @@ defmodule Engram.MCP.Handlers do
   """
 
   alias Engram.Attachments.{Direct, UploadLinks, Uploads}
+  alias Engram.Folders.Rows
   alias Engram.JsonStrings
   alias Engram.KeywordStore.Shadow.Opens
   alias Engram.MCP.{ParseGate, Sections, ToolError}
@@ -230,7 +231,7 @@ defmodule Engram.MCP.Handlers do
   end
 
   def handle("list_folders", user, vault, _args) do
-    {:ok, folders} = Notes.list_folders_with_counts(user, vault)
+    {:ok, folders} = all_folders(user, vault)
 
     text =
       if folders == [] do
@@ -258,9 +259,9 @@ defmodule Engram.MCP.Handlers do
     folder = args["folder"] || ""
     recursive? = args["recursive"] || false
 
-    # `list_folders_with_counts/2` aggregates the WHOLE vault, not just
-    # `folder`'s children — one query per call regardless of folder depth,
-    # then `subfolders/3` slices it down in BEAM.
+    # `all_folders/2` lists the WHOLE vault, not just `folder`'s children (its
+    # two reads are cached per vault seq), then `subfolders/3` slices it down
+    # in BEAM.
     # Notes are paged (`cursor`, `limit`; no cursor = first page). Attachments
     # and subfolders are listed in full on the first page only, so a client
     # following `next_cursor` does not get them again.
@@ -269,7 +270,7 @@ defmodule Engram.MCP.Handlers do
          {:ok, atts} <-
            first_page_only(args, fn -> Engram.Attachments.list_in_folder(user, vault, folder) end),
          {:ok, all_folders} <-
-           first_page_only(args, fn -> Notes.list_folders_with_counts(user, vault) end) do
+           first_page_only(args, fn -> all_folders(user, vault) end) do
       render_folder(
         {:ok, notes, atts, subfolders(all_folders, folder, recursive?), next},
         folder
@@ -2031,62 +2032,37 @@ defmodule Engram.MCP.Handlers do
   defp folder_label(folder) when folder in ["", nil], do: "(root)"
   defp folder_label(folder), do: folder
 
-  # Direct subfolders of `folder`, or every descendant when `recursive?`.
-  # `all_folders` is the full vault-wide list from `list_folders_with_counts/2`
-  # (already fetched once by the caller); filtered here in BEAM rather than
-  # re-querying per folder depth.
-  #
-  # `list_folders_with_counts/2` only returns a row for a folder that holds a
-  # note DIRECTLY, so an intermediate folder (e.g. "P" when only "P/Q/x.md"
-  # exists) has no row of its own. Deriving children straight from existing
-  # rows made "P" invisible at the root — its only note was unreachable by
-  # navigation. Instead: derive every child/ancestor path from the full path
-  # of each descendant ROW (which always exists, even when intermediate
-  # segments don't), and look up each derived path's count in the row map,
-  # defaulting to 0 when there is none.
+  # Every folder of the vault with the notes directly inside it, sorted by
+  # path: the folders that hold a note (or were created on purpose), those that
+  # hold an attachment, and every ancestor of either. The one list behind
+  # `list_folders` and `list_folder`, so they agree. A folder without notes of
+  # its own counts 0, which is what listing its notes returns. The root is
+  # here only when it holds notes.
+  defp all_folders(user, vault) do
+    with {:ok, counted} <- Notes.list_folders_with_counts(user, vault),
+         {:ok, attachment_folders} <- Engram.Attachments.list_folders(user, vault) do
+      counts = Map.new(counted, &{&1.folder || "", &1.count})
+
+      folders =
+        (Map.keys(counts) ++ attachment_folders)
+        |> Enum.flat_map(&[&1 | Rows.prefixes(&1)])
+        |> Enum.uniq()
+        |> Enum.sort()
+        |> Enum.map(&%{folder: &1, count: Map.get(counts, &1, 0)})
+
+      {:ok, folders}
+    end
+  end
+
+  # Direct subfolders of `folder`, or every descendant when `recursive?`, out
+  # of `all_folders/2`, which already holds every intermediate folder.
   defp subfolders(all_folders, folder, recursive?) do
     prefix = if folder == "", do: "", else: folder <> "/"
-    counts = Map.new(all_folders, &{&1.folder || "", &1.count})
 
-    descendant_rows =
-      counts
-      |> Map.keys()
-      |> Enum.filter(&(&1 != "" and &1 != folder and String.starts_with?(&1, prefix)))
-
-    paths =
-      if recursive? do
-        descendant_rows |> Enum.flat_map(&ancestor_chain(&1, folder)) |> Enum.uniq()
-      else
-        descendant_rows |> Enum.map(&first_child(&1, folder)) |> Enum.uniq()
-      end
-
-    paths
-    |> Enum.sort()
-    |> Enum.map(&%{"folder" => &1, "count" => Map.get(counts, &1, 0)})
-  end
-
-  # The single path segment of `descendant` immediately under `folder` —
-  # e.g. "P/Q/R" under folder "" -> "P", under folder "P" -> "P/Q".
-  defp first_child(descendant, folder) do
-    prefix = if folder == "", do: "", else: folder <> "/"
-    segment = descendant |> String.replace_prefix(prefix, "") |> String.split("/") |> hd()
-    if folder == "", do: segment, else: folder <> "/" <> segment
-  end
-
-  # Every intermediate ancestor path strictly between `folder` and
-  # `descendant`, inclusive of `descendant` itself — e.g. "P/Q/R" under
-  # folder "" -> ["P", "P/Q", "P/Q/R"].
-  defp ancestor_chain(descendant, folder) do
-    prefix = if folder == "", do: "", else: folder <> "/"
-    segments = descendant |> String.replace_prefix(prefix, "") |> String.split("/")
-
-    {chain, _} =
-      Enum.reduce(segments, {[], folder}, fn seg, {acc, path} ->
-        new_path = if path == "", do: seg, else: path <> "/" <> seg
-        {[new_path | acc], new_path}
-      end)
-
-    Enum.reverse(chain)
+    for %{folder: path, count: count} <- all_folders,
+        path != "" and path != folder and String.starts_with?(path, prefix),
+        recursive? or not String.contains?(String.replace_prefix(path, prefix, ""), "/"),
+        do: %{"folder" => path, "count" => count}
   end
 
   defp format_search_result(r, i, names) do

@@ -31,6 +31,7 @@ defmodule Engram.Attachments do
   alias Engram.Notes.Helpers
   alias Engram.Notes.Name
   alias Engram.Notes.PathSanitizer
+  alias Engram.Notes.VaultScanCache
   alias Engram.Pager
   alias Engram.Repo
   alias Engram.Storage
@@ -3244,6 +3245,75 @@ defmodule Engram.Attachments do
   end
 
   @doc """
+  The folders (full paths, sorted, never the root) that hold a live attachment
+  directly: the ones `list_in_folder/3` answers for. Cached per vault seq
+  (`VaultScanCache`): every write that adds, moves, trashes or restores an
+  attachment, or renames a folder, takes a new seq.
+
+  A miss decrypts folder names, not attachment paths: each live folder row is
+  probed for an attachment whose reference is current, and only the chains of
+  those that hold one are opened. The exceptions are the rows on the
+  `attachments_folder_ref_stale` predicate, placed by their decrypted path as
+  in `scan_under/4`: none once the drain has healed a vault.
+  """
+  @spec list_folders(map(), map()) :: {:ok, [String.t()]} | {:error, term()}
+  def list_folders(user, vault) do
+    user = fresh_user(user)
+
+    case Crypto.get_dek(user) do
+      {:ok, dek} ->
+        {:ok,
+         VaultScanCache.read(
+           user,
+           vault,
+           :attachment_folders,
+           fn -> raw_folder_rows(user, vault) end,
+           &folder_paths(&1, user, dek)
+         )}
+
+      {:error, :no_dek} ->
+        {:ok, []}
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  # Stale rows first, as in `candidate_rows/4`: a row stamped between the two
+  # reads is then in both, never in neither.
+  defp raw_folder_rows(user, vault) do
+    stale = Repo.all(stale_candidates(user, vault))
+
+    holds_one =
+      from(a in scoped_live(user, vault),
+        as: :a,
+        where: a.folder_ref_id == parent_as(:folder).id,
+        where: ^Rows.attachment_ref_current(),
+        select: 1
+      )
+
+    ids =
+      from(f in Rows.scoped(user.id, vault.id),
+        as: :folder,
+        where: is_nil(f.deleted_at) and f.id != ^Rows.root_id(vault.id),
+        where: exists(holds_one),
+        select: f.id
+      )
+      # Unnamed: a generic plan costs an average tenant
+      # (docs/context/notes-generic-plan-mis-pick.md).
+      |> Repo.all(prepare: :unnamed)
+
+    {stale, ids, Rows.chain_rows(vault.id, ids)}
+  end
+
+  defp folder_paths({stale, ids, chains}, user, dek) do
+    placed = dek |> Rows.chain_paths(chains, ids) |> Map.values()
+    by_path = stale |> decrypt_tree_rows(user) |> Enum.map(&attachment_folder(&1.path))
+
+    (placed ++ by_path) |> Enum.reject(&(&1 == "")) |> Enum.uniq() |> Enum.sort()
+  end
+
+  @doc """
   The live attachments in `folders` (each folder and everything under it, or only
   directly in it with `direct: true`), decrypted, plus how many candidate rows
   would not decrypt: `{:ok, %{metas: [...], unreadable: n}}`.
@@ -3312,17 +3382,12 @@ defmodule Engram.Attachments do
   # caller's snapshot, and right for a READ COMMITTED caller (a row stamped
   # after the stale read is placed by the time the placed read runs).
   defp candidate_rows(user, vault, folders, direct?) do
-    # `name_key` too: whether a folder rename may leave the row in place.
-    base =
-      from(a in scoped_live(user, vault),
-        as: :a,
-        select: struct(a, ^[:name_key | @tree_attachment_fields])
-      )
+    base = candidates(user, vault)
 
     if not direct? and "" in folders do
       Repo.all(base)
     else
-      stale = Repo.all(from(a in base, where: ^Drift.attachments_stale()))
+      stale = Repo.all(stale_candidates(user, vault))
       ids = folder_ids(user, vault, folders, direct?)
 
       trusted =
@@ -3340,6 +3405,18 @@ defmodule Engram.Attachments do
       )
     end
   end
+
+  # `name_key` too: whether a folder rename may leave the row in place.
+  defp candidates(user, vault) do
+    from(a in scoped_live(user, vault),
+      as: :a,
+      select: struct(a, ^[:name_key | @tree_attachment_fields])
+    )
+  end
+
+  # The rows whose folder reference is not trusted: placed by decrypted path.
+  defp stale_candidates(user, vault),
+    do: from(a in candidates(user, vault), where: ^Drift.attachments_stale())
 
   defp folder_ids(user, vault, folders, true), do: Rows.ids_at(user, vault.id, folders)
 
