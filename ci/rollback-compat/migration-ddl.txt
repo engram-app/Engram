@@ -204,5 +204,5 @@
 
 # index_note_links_basename_source_expand (Engram#3060): the basename index
 # rebuilt with source_note_id, then the old one dropped.
-20261221120000 CREATE INDEX public.note_links_basename_source_idx
-20261221120000 DROP index public.note_links_basename_idx
+20261221130000 CREATE INDEX public.note_links_basename_source_idx
+20261221130000 DROP index public.note_links_basename_idx

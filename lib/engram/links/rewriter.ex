@@ -488,17 +488,28 @@ defmodule Engram.Links.Rewriter do
   basenames, given a list). Keyed on the hmac (indexed), which a rename
   never rewrites, so this set is stable.
 
-  Cost per page: one `= ANY` descent of `note_links_basename_source_idx` per
-  basename, starting at `cursor`, then a sort of those edges for the
-  `DISTINCT ... ORDER BY source_note_id LIMIT`. So a multi-basename page
-  reads the remaining edges to its basenames, not just `limit` rows.
+  Cost per page: per basename, one descent of `note_links_basename_source_idx`
+  that starts at `cursor` and stops after `limit` notes, then a merge of those
+  short lists. A hub note's page reads its own links, never all that remain.
+  One `= ANY` over every basename cannot do that: the index is ordered by
+  `source_note_id` only within one basename.
   """
-  # ponytail: the sort is O(edges to the moved basenames past the cursor) per
-  # page; a per-basename merge would bound it if that ever shows up.
   @spec source_note_ids(map(), map(), binary() | [binary()], binary(), pos_integer()) ::
           [binary()]
   def source_note_ids(user, vault, old_basename_hmacs, cursor, limit) do
     hmacs = List.wrap(old_basename_hmacs)
+
+    page =
+      from(l in Engram.Links.NoteLink,
+        where:
+          l.user_id == ^user.id and l.vault_id == ^vault.id and
+            l.target_basename_hmac == parent_as(:basename).hmac and
+            l.source_note_id > ^cursor,
+        distinct: true,
+        select: %{source_note_id: l.source_note_id},
+        order_by: [asc: l.source_note_id],
+        limit: ^limit
+      )
 
     # Scoped here rather than at the two call sites (`walk/4` and
     # `Workers.RewriteNoteLinks.run/1`) so both are covered by one guard.
@@ -507,14 +518,13 @@ defmodule Engram.Links.Rewriter do
     # rewrote nothing and terminated as though the work were complete.
     Repo.with_tenant!(user.id, fn ->
       Repo.all(
-        from(l in Engram.Links.NoteLink,
-          where:
-            l.user_id == ^user.id and l.vault_id == ^vault.id and
-              l.target_basename_hmac in ^hmacs and
-              l.source_note_id > ^cursor,
+        from(b in fragment("SELECT unnest(?::bytea[]) AS hmac", ^hmacs),
+          as: :basename,
+          inner_lateral_join: p in subquery(page),
+          on: true,
           distinct: true,
-          select: l.source_note_id,
-          order_by: [asc: l.source_note_id],
+          select: p.source_note_id,
+          order_by: [asc: p.source_note_id],
           limit: ^limit
         )
       )

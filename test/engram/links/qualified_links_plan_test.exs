@@ -16,7 +16,9 @@ defmodule Engram.Links.QualifiedLinksPlanTest do
   import Ecto.Query
 
   alias Engram.Links
+  alias Engram.Links.Rewriter
   alias Engram.QueryPlan
+  alias Engram.QueryRecorder
 
   @basename :crypto.strong_rand_bytes(32)
   @bare for _ <- 1..3, do: :crypto.strong_rand_bytes(32)
@@ -157,31 +159,46 @@ defmodule Engram.Links.QualifiedLinksPlanTest do
     end
   end
 
-  # S5 item 5 (#3060): a folder-rename page keysets on `source_note_id`, so
-  # the basename index carries it and the cursor bounds the descent instead of
-  # filtering every edge to the basename.
-  test "a linking-note page descends the basename index from the cursor", %{
+  # S5 item 5 (#3060): the statement `Rewriter.source_note_ids/5` really sends.
+  # A page of a hot basename starts at the cursor and stops after `limit`
+  # linking notes, so it never reads every link to that basename.
+  test "a linking-note page reads its own links, not every link to the basename", %{
     user: user,
     vault: vault
   } do
-    query =
-      from(l in Engram.Links.NoteLink,
-        where:
-          l.user_id == ^user.id and l.vault_id == ^vault.id and
-            l.target_basename_hmac in ^[@basename] and
-            l.source_note_id > ^Ecto.UUID.generate(),
-        distinct: true,
-        select: l.source_note_id,
-        order_by: [asc: l.source_note_id],
-        limit: 100
-      )
+    [u, v] = [Ecto.UUID.dump!(user.id), Ecto.UUID.dump!(vault.id)]
 
-    {sql, params} = Repo.to_sql(:all, query)
+    sources = "SELECT DISTINCT source_note_id FROM note_links WHERE vault_id = $1 ORDER BY 1"
+    %{rows: rows} = Repo.query!(sources, [v])
+
+    # 30 notes, 30 links each to `@basename`, plus the 40 from setup: 940.
+    for [id] <- rows, do: insert_basename_rows!(u, v, id, basename_rows(20), 200)
+    # Counted as vacuumed: without it an index-only scan ties on cost with
+    # the (user_id, vault_id, source_note_id) index.
+    QueryPlan.vacuumed!(["note_links"])
+
+    [cursor | rest] = for [id] <- rows, do: Ecto.UUID.load!(id)
+
+    {ids, queries} =
+      QueryRecorder.record(fn ->
+        Rewriter.source_note_ids(user, vault, [@basename], cursor, 5)
+      end)
+
+    assert ids == Enum.take(rest, 5)
+
+    me = self()
+    mine = for %{pid: ^me, sql: sql} = q <- queries, sql =~ "unnest", do: q
+    assert [%{sql: sql, params: params}] = mine
     %{custom: custom, generic: generic} = QueryPlan.rls_plans(user.id, sql, params)
 
+    scan = ~r/Index Only Scan using note_links_basename_source_idx [^\n]*actual rows=(\d+)/
+
     for {mode, plan} <- [custom: custom, generic: generic] do
-      assert plan =~ "note_links_basename_source_idx", "#{mode} plan:\n#{plan}"
+      assert plan =~ scan, "#{mode} plan:\n#{plan}"
+      [_, read] = Regex.run(scan, plan)
       assert plan =~ ~r/Index Cond: .*source_note_id >/, "#{mode} plan:\n#{plan}"
+      # 5 notes of 30 links, plus the row that ends the page.
+      assert String.to_integer(read) <= 151, "#{mode} plan:\n#{plan}"
     end
   end
 end
