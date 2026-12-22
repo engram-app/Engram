@@ -76,6 +76,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # key, so prod moves by a reviewed flags PR. Reads kwsearch only while
     # the feed is on; kwsearch errors fall back to the sparse store.
     keyword_read: {:enum, ~w(sparse tantivy)},
+    # false stops the Qdrant keyword vector writes; ignored unless reads are
+    # `tantivy` (`Engram.KeywordStore.sparse_written?/0`).
+    keyword_sparse_write: :boolean,
     # kwsearch index generations: written (one feed row per listed gen) and
     # read (`Engram.KeywordStore.Tantivy.Gens`). A new format loads as a new
     # generation beside the served one; switching reads is `kwsearch_read_gen`.
@@ -287,6 +290,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # a reviewed flags PR (with its revert PR) moves prod and staging reads to
     # kwsearch; self-host never runs kwsearch.
     keyword_read: :db_fallback,
+    # The Qdrant keyword write stop, default true (written): a reviewed flags
+    # PR on prod and staging, once reads are proven on kwsearch.
+    keyword_sparse_write: :db_fallback,
     # Direct attachments' kill switch, default off: a reviewed flags PR on
     # prod and staging, a DB row on self-host (MinIO presigns too).
     direct_attachments: :db_fallback,
