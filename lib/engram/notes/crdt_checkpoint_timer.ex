@@ -556,7 +556,8 @@ defmodule Engram.Notes.CrdtCheckpointTimer do
   # The edit is still only in the room, and nothing else ticks: a rename touches
   # no room, so without this it waits for the next edit, the idle unbind or an
   # overflow job. Retry at the eager interval; the retry re-reads the row, merges
-  # and writes (and announces crdt_doc_ready). Costs one extra checkpoint
+  # and writes (and announces crdt_doc_ready). A checkpoint refused because its
+  # history copy failed (`DriftedBody`) waits the same way. Costs one extra checkpoint
   # transaction, only when the race is lost.
   defp after_checkpoint(:stale, %{stale_retries: n} = state) when n < @max_stale_retries do
     %{

@@ -16,6 +16,7 @@ defmodule Engram.Notes.DriftedBodyTest do
     CanvasCodec,
     CrdtBridge,
     CrdtCheckpoint,
+    CrdtCheckpointTimer,
     CrdtRegistry,
     CrdtUpdateLog,
     DriftedBody,
@@ -375,6 +376,47 @@ defmodule Engram.Notes.DriftedBodyTest do
       save(u, v, id, &type/1)
       assert copies(u, id) == [@drifted]
       assert_received {:drifted, %{result: "kept"}}
+    end
+
+    test "is retried by the room's timer, a few times and no more", %{user: u, vault: v} do
+      cfg = Application.get_env(:engram, CrdtCheckpointTimer)
+      # Only the tick below and its own retries may run.
+      quiet = [eager_ms: 20, settle_ms: 60_000, ceiling_ms: 60_000]
+
+      Application.put_env(:engram, CrdtCheckpointTimer, quiet)
+
+      on_exit(fn ->
+        if cfg,
+          do: Application.put_env(:engram, CrdtCheckpointTimer, cfg),
+          else: Application.delete_env(:engram, CrdtCheckpointTimer)
+      end)
+
+      id = make(u, v, "t.md", @text, @drifted)
+      {:ok, room} = CrdtRegistry.ensure_started(u.id, v.id, id)
+      on_exit(fn -> CrdtRegistry.terminate_room(id) end)
+      timer = timer(room)
+
+      capture_log(fn ->
+        send(timer, :tick)
+        for _ <- 1..4, do: assert_receive({:drifted, %{result: "failed"}}, 2_000)
+        refute_receive {:drifted, _}, 300
+      end)
+
+      # A blip: the first try fails, the retry lands with no new edit.
+      tries = :counters.new(1, [])
+
+      Application.put_env(:engram, :drifted_body_copy_fun, fn note, hash ->
+        :counters.add(tries, 1, 1)
+        if :counters.get(tries, 1) == 1, do: :failed, else: Revisions.keep_drifted(note, hash)
+      end)
+
+      capture_log(fn ->
+        SharedDoc.update_doc(room, &type/1)
+        send(timer, :tick)
+        assert eventually(fn -> stored(u, id) =~ "typed" end)
+      end)
+
+      assert copies(u, id) == [@drifted]
     end
 
     test "blocks a REST, an MCP and a move write", %{user: u, vault: v} do

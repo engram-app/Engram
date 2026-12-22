@@ -27,8 +27,9 @@ defmodule Engram.Notes.DriftedBody do
 
   `check/4` runs before the vault seq lock, `keep/1` after it and before the
   fenced write, so saves of one vault queue there and the second finds the
-  first one's copy. No copy, no save: the checkpoint keeps its tail and room
-  and is retried, a REST or MCP write answers a transient error. Each failure
+  first one's copy. No copy, no save: the checkpoint keeps its tail and room,
+  whose timer retries it a few times and then waits for the next edit or the
+  room's end; a REST or MCP write answers a transient error. Each failure
   counts (`result: "failed"`) and logs, so a note stuck on one is seen.
 
   A stored body that cannot be decrypted is copied as it is and never blocks.

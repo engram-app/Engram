@@ -108,7 +108,8 @@ defmodule Engram.Notes.CrdtCheckpoint do
   `:watermark` prune; the kind of file whose text it left alike in both copies,
   nil for one it stores no text of), `:stale` (lost the snapshot fence: a
   newer write committed between the row read and the write, so retrying
-  re-reads, merges and lands it), or
+  re-reads, merges and lands it; or refused because the history copy it
+  needs failed, `Engram.Notes.DriftedBody`), or
   `:skipped` (skipped or aborted; retrying would not help). `live`
   is the doc or its already-encoded state, so a caller that encoded the doc
   inside its room (the checkpoint timer) need not rebuild one. A room uses the
@@ -367,7 +368,9 @@ defmodule Engram.Notes.CrdtCheckpoint do
               Metadata.with_category(:error, :sync, note_id: note_id)
             )
 
-            :skipped
+            # A failed history copy can be a blip, and the edit waits in the
+            # tail: worth the caller's capped retry, unlike the rest.
+            if err == {:error, :drifted_body_not_kept}, do: :stale, else: :skipped
         end
 
       err ->
