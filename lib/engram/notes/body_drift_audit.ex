@@ -75,9 +75,17 @@ defmodule Engram.Notes.BodyDriftAudit do
   existed when the run began (`total`) less those of them the walk met. 0
   proves that every one was met. Nothing later can lower it: a note created
   since is in neither number (by `created_at`), and one deleted after it was
-  met stays met. Above 0, each such note was deleted for good before the walk
-  reached it, or missed: `total` less `total_end` (how many of them are gone at
-  the end) is the most a delete can explain. Run it again.
+  met stays met. Any other number is a fail:
+
+    * above `total` less `total_end` (the notes deleted for good since the
+      start): a note was missed for certain. Find out why.
+    * above 0 but not above that: deleted before the walk reached them, or
+      missed. It cannot be told which: run it again.
+    * below 0: a note was committed long after its `created_at`: run it again.
+
+  The start count waits for a quiet database, 10 minutes at most. A run that
+  logged `body drift audit counted under pressure` gave up waiting, so such a
+  late commit may hide a miss: its `unmet` proves nothing, run it again.
 
   A note that fails a gate logs one `body drift audit mismatch` warning
   (`note_hmac`, `reason`: the gate, `trashed_` in front for a trashed note),
@@ -116,6 +124,7 @@ defmodule Engram.Notes.BodyDriftAudit do
   @progress_every 1_000
   @count_timeout_ms 60_000
   @settle_s 300
+  @begin_wait_ms :timer.minutes(10)
   # Hashed ids kept (and logged) for root-causing; the count is exact anyway.
   @max_mismatch_ids 100
   # The counts go on past it; the log only has to name notes to look at.
@@ -155,7 +164,10 @@ defmodule Engram.Notes.BodyDriftAudit do
         :telemetry.attach(handler, [:engram, :nif, :call, :stop], &__MODULE__.peak_handler/4, me)
 
       try do
-        {:ok, walk(opts, begin(opts, acc), Keyword.get(opts, :limit))}
+        case begin(opts, acc) do
+          {:ok, acc} -> {:ok, walk(opts, acc, Keyword.get(opts, :limit))}
+          {:stopped, acc} -> {:ok, {:stopped, acc}}
+        end
       after
         _ = :telemetry.detach(handler)
       end
@@ -208,6 +220,8 @@ defmodule Engram.Notes.BodyDriftAudit do
       # The notes created up to `cutoff` (nil before the run began): how many
       # there were then, how many the walk met, how many are left at its end.
       cutoff: nil,
+      # Until when the start count waits for a quiet database.
+      begin_by: nil,
       total: 0,
       met_total: 0,
       total_end: 0,
@@ -249,13 +263,37 @@ defmodule Engram.Notes.BodyDriftAudit do
   # (default #{300}) are walked but left out of the coverage numbers: one whose
   # insert was still uncommitted at the count, or stamped by a node whose
   # clock is behind, would be met without being in `total` and hide a gap.
+  # So the count waits for the pressure gate, which holds on an app
+  # transaction older than 120 s. It waits `begin_wait_ms:` (default 10
+  # minutes, over any number of hops) at most, then counts all the same.
   defp begin(opts, %{cutoff: nil} = acc) do
+    wait_ms = Keyword.get(opts, :begin_wait_ms, @begin_wait_ms)
+    by = acc.begin_by || DateTime.add(DateTime.utc_now(), wait_ms, :millisecond)
+
+    case hold(opts, by) do
+      :ok ->
+        {:ok, count_start(opts, acc)}
+
+      :stop ->
+        {:stopped, %{acc | begin_by: by}}
+
+      {:late, reason} ->
+        Logger.warning(
+          "body drift audit counted under pressure",
+          Metadata.with_category(:warning, :data, reason: reason)
+        )
+
+        {:ok, count_start(opts, acc)}
+    end
+  end
+
+  defp begin(_opts, acc), do: {:ok, acc}
+
+  defp count_start(opts, acc) do
     cutoff = DateTime.add(DateTime.utc_now(), -Keyword.get(opts, :settle_s, @settle_s), :second)
     old = where(notes(opts), [n], n.created_at <= ^cutoff)
     %{acc | cutoff: cutoff, total: count(select(old, [n], count(n.id)))}
   end
-
-  defp begin(_opts, acc), do: acc
 
   # At the end, in one statement, so the three agree.
   defp ending(opts, acc) do
@@ -323,24 +361,30 @@ defmodule Engram.Notes.BodyDriftAudit do
 
   # Before each page: wait while the app pool queues or a long transaction
   # is open (the same gate as every paced backfill). `:stop` when a hook ends
-  # the hop meanwhile.
-  defp hold(opts) do
+  # the hop meanwhile, `{:late, reason}` when `by` has passed (nil: never).
+  defp hold(opts, by \\ nil) do
     case Throttle.pressure() do
       nil ->
         :ok
 
       reason ->
-        Logger.info(
-          "body drift audit holding",
-          Metadata.with_category(:info, :data, reason: reason)
-        )
-
-        Process.sleep(Keyword.get(opts, :hold_ms, @hold_ms))
-
-        if asked?(opts, :continue?, true) and not asked?(opts, :stop?, false),
-          do: hold(opts),
-          else: :stop
+        if by && DateTime.compare(DateTime.utc_now(), by) != :lt,
+          do: {:late, reason},
+          else: wait(opts, by, reason)
     end
+  end
+
+  defp wait(opts, by, reason) do
+    Logger.info(
+      "body drift audit holding",
+      Metadata.with_category(:info, :data, reason: reason)
+    )
+
+    Process.sleep(Keyword.get(opts, :hold_ms, @hold_ms))
+
+    if asked?(opts, :continue?, true) and not asked?(opts, :stop?, false),
+      do: hold(opts, by),
+      else: :stop
   end
 
   # Every note row, live or trashed: the primary key's own order, so a page
@@ -696,6 +740,7 @@ defmodule Engram.Notes.BodyDriftAudit do
     |> snapshot_tally(@walk)
     |> Map.merge(%{
       "cutoff" => acc.cutoff && DateTime.to_iso8601(acc.cutoff),
+      "begin_by" => acc.begin_by && DateTime.to_iso8601(acc.begin_by),
       "last_id" => acc.last_id,
       "trashed" => snapshot_tally(acc.trashed, @trashed_only)
     })
@@ -730,6 +775,7 @@ defmodule Engram.Notes.BodyDriftAudit do
     |> restore_tally(snapshot, @walk)
     |> Map.merge(%{
       cutoff: restore_time(snapshot["cutoff"]),
+      begin_by: restore_time(snapshot["begin_by"]),
       last_id: snapshot["last_id"],
       trashed: restore_tally(empty.trashed, snapshot["trashed"], @trashed_only)
     })

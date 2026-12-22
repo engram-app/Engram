@@ -72,9 +72,13 @@ flip PR.
   trash was never read, and a restored note's only text can be in `content_ct`: not enough to stop writing or drop it (Engram#3039).
 - `unmet` is the coverage gate: the notes that existed when the run began
   (`total`) less those of them the one walk met. 0 proves none was missed.
-  Above 0, a note was deleted for good before the walk reached it, or missed;
-  `total` less `total_end` is the most a delete explains. Run it again. (A note
-  created in the 5 minutes before the start is walked, but in neither number.)
+  Anything but 0 is a fail. Above `total` less `total_end`, a note was missed
+  for certain: find out why. Otherwise (deleted for good before the walk
+  reached it, or missed; below 0, committed late) run it again. (A note created
+  in the 5 minutes before the start is walked, but in neither number.)
+- The start count waits up to 10 minutes for a quiet database. A run that
+  logged `body drift audit counted under pressure` gave up waiting: its `unmet`
+  proves nothing, run it again.
 - `scanned` against `live`, and `trashed_scanned` plus `trashed_no_body` against
   `trashed_total`, are for orientation only: a note counts where it was when it
   was read, the totals are taken at the end, so they differ by what was

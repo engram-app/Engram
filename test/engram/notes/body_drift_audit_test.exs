@@ -8,6 +8,7 @@ defmodule Engram.Notes.BodyDriftAuditTest do
   alias Engram.Notes
   alias Engram.Notes.{BodyDriftAudit, CanvasCodec, CrdtBridge, CrdtCheckpoint}
   alias Engram.Notes.{CrdtRegistry, CrdtUpdateLog, HardDelete, Note}
+  alias Engram.Test.FakePressure
 
   setup do
     user = insert(:user)
@@ -380,6 +381,45 @@ defmodule Engram.Notes.BodyDriftAuditTest do
 
       assert {:ok, %{total: 1, met_total: 1, total_end: 1, live: 2}} =
                BodyDriftAudit.run([user_id: user.id, batch: 1] ++ @now)
+    end
+
+    # A transaction open for longer than `settle_s:` could commit a note that
+    # is met without being in `total`.
+    test "the start count waits for a quiet database", %{user: user, vault: vault} do
+      note(user, vault, "W/One.md", "one\n")
+      on_exit(&FakePressure.reset/0)
+      FakePressure.set(%{xact_s: 400})
+      hop = [user_id: user.id, hold_ms: 1, stop?: fn -> true end] ++ @now
+
+      assert {:stopped, %{"total" => 0, "cutoff" => nil} = held} =
+               BodyDriftAudit.advance(BodyDriftAudit.new(), hop)
+
+      FakePressure.reset()
+
+      assert {:stopped, %{"total" => 1, "met_total" => 1}} = BodyDriftAudit.advance(held, hop)
+    end
+
+    test "but not for ever, over any number of hops, and says so",
+         %{user: user, vault: vault} do
+      note(user, vault, "W/One.md", "one\n")
+      on_exit(&FakePressure.reset/0)
+      FakePressure.set(%{xact_s: 400})
+      hop = [user_id: user.id, hold_ms: 1, stop?: fn -> true end] ++ @now
+
+      assert {:stopped, %{"total" => 0} = held} =
+               BodyDriftAudit.advance(BodyDriftAudit.new(), [begin_wait_ms: 200] ++ hop)
+
+      Process.sleep(200)
+
+      log =
+        capture_log(fn ->
+          # The first hop's limit counts, not this one's.
+          assert {:stopped, %{"total" => 1, "met" => 0}} =
+                   BodyDriftAudit.advance(held, [begin_wait_ms: 60_000] ++ hop)
+        end)
+
+      assert log =~ "body drift audit counted under pressure"
+      assert log =~ "reason=long_xact"
     end
 
     defp trash!(user, vault, path), do: :ok = Notes.delete_note(user, vault, path)
