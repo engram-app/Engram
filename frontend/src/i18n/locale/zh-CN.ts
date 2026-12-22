@@ -1321,6 +1321,8 @@ export default {
 	"Executable files don't sync.": "可执行文件不进行同步。",
 	"Upload failed. Try again.": "上传失败。请重试。",
 	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"Markdown 和 canvas 文件是笔记，不是附件。",
 	"Files too large": "文件过大",
 	"Not enough storage": "存储空间不足",
 	"There isn't enough room left on your {plan} plan for this file.":

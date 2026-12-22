@@ -1386,6 +1386,8 @@ export default {
 	"Executable files don't sync.": "File yang dapat dieksekusi tidak disinkronkan.",
 	"Upload failed. Try again.": "Unggah gagal. Coba lagi.",
 	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"File Markdown dan kanvas adalah catatan, bukan lampiran.",
 	"Files too large": "Berkas terlalu besar",
 	"Not enough storage": "Ruang penyimpanan tidak cukup",
 	"There isn't enough room left on your {plan} plan for this file.":

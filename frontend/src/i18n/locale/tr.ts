@@ -1397,6 +1397,8 @@ export default {
 	"Executable files don't sync.": "Çalıştırılabilir dosyalar senkronize edilmiyor.",
 	"Upload failed. Try again.": "Yükleme başarısız oldu. Lütfen tekrar deneyin.",
 	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"Markdown ve canvas dosyaları, ek değil, notlardır.",
 	"Files too large": "Dosyalar çok büyük",
 	"Not enough storage": "Yeterli depolama alanı yok",
 	"There isn't enough room left on your {plan} plan for this file.":

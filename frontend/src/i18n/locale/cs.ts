@@ -1487,6 +1487,8 @@ export default {
 	"Executable files don't sync.": "Spustitelné soubory se nesynchronizují.",
 	"Upload failed. Try again.": "Nahrání selhalo. Zkuste to znovu.",
 	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"Soubory Markdown a canvas jsou poznámky a ne přílohy.",
 	"Files too large": "Soubory jsou příliš velké",
 	"Not enough storage": "Nedostatek místa",
 	"There isn't enough room left on your {plan} plan for this file.":

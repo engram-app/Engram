@@ -1451,6 +1451,8 @@ export default {
 	"Executable files don't sync.": "Les fichiers exécutables ne sont pas synchronisés.",
 	"Upload failed. Try again.": "Échec du chargement. Réessaie.",
 	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"Les fichiers Markdown et les fichiers canvas sont des notes, pas des pièces jointes.",
 	"Files too large": "Fichiers trop volumineux",
 	"Not enough storage": "Espace de stockage insuffisant",
 	"There isn't enough room left on your {plan} plan for this file.":
