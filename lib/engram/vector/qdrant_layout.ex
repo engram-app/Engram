@@ -513,9 +513,15 @@ defmodule Engram.Vector.QdrantLayout do
   @spec diff(map(), map()) :: map()
   def diff(config, desired) do
     desired
-    |> Enum.reject(fn {key, want} -> subset?(want, get_in(config, @get_path[key])) end)
+    |> Enum.reject(fn {key, want} ->
+      have = get_in(config, @get_path[key])
+      subset?(want, have) or (key == "sparse_vectors" and not is_map_key(have || %{}, "keyword"))
+    end)
     |> Map.new()
   end
+
+  # `sparse_vectors` above: a PATCH cannot add a vector, and Qdrant refuses one
+  # that names a vector the collection lacks (`Qdrant.drop_keyword_vector/1`).
 
   defp subset?(want, have) when is_map(want) and is_map(have),
     do: Enum.all?(want, fn {k, v} -> subset?(v, Map.get(have, k)) end)

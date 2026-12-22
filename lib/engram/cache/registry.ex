@@ -261,6 +261,16 @@ defmodule Engram.Cache.Registry do
     # index only ever appears, and a minute of the payload-only filter path is
     # correct, just without the subtree folder match.
     %{name: :note_id_filter, ttl: 60_000, cache_nil: false, evict_match: :key, pg_channel: nil},
+    # `{Qdrant base URL, collection}` => it has its `keyword` vector
+    # (`Qdrant.keyword_vector?/1`). It goes once, by an operator's drop, after
+    # every node stopped using it; the TTL bounds seeing it come back.
+    %{
+      name: :qdrant_keyword_vector,
+      ttl: 60_000,
+      cache_nil: false,
+      evict_match: :key,
+      pg_channel: nil
+    },
     # Whether the DB takes keyless notes (`Engram.Notes.PathWrites.db_ready?/0`,
     # read on every note path write). TTL-only: an index built or dropped is
     # seen within the minute; until then the old answer holds.

@@ -103,6 +103,99 @@ defmodule Engram.Vector.Qdrant do
 
   defp n_index_key(col), do: {:n_index, base_url(), col}
 
+  @doc """
+  Whether the collection has its sparse `keyword` vector, cached per node for
+  a minute. False only once `drop_keyword_vector/2` removed it. A collection
+  that cannot be read counts as having it, cached too: a Qdrant outage costs
+  callers one slow read a minute, not one each.
+  """
+  @spec keyword_vector?(String.t() | nil) :: boolean()
+  def keyword_vector?(col \\ nil) do
+    col = col || collection()
+
+    if ServiceConfig.get(:qdrant_keyword_probe, true) do
+      Engram.Cache.fetch(:qdrant_keyword_vector, {base_url(), col}, fn ->
+        case collection_info(col, :search) do
+          {:ok, %{"config" => %{"params" => params}}} -> has_keyword_vector?(params)
+          _ -> true
+        end
+      end)
+    else
+      true
+    end
+  end
+
+  defp has_keyword_vector?(params), do: is_map_key(params["sparse_vectors"] || %{}, "keyword")
+
+  # Below 1.19.0 a restart after the drop could lose points still in the
+  # write-ahead log (qdrant#9105).
+  @min_drop_version "1.19.0"
+
+  @doc """
+  Delete the `keyword` vector from the collection and every point
+  (`DELETE /collections/{col}/vectors/keyword`). IRREVERSIBLE: call it through
+  `Engram.KeywordStore.drop_sparse_vectors/1`, which checks that nothing uses
+  it. `:ok` when it is already gone.
+
+  Refused on a server older than #{@min_drop_version} or of unknown version,
+  and with `prevent_unoptimized` on: until 1.20.4 that combination can block
+  the server's consensus thread for good (qdrant#12140).
+  """
+  @spec drop_keyword_vector(String.t()) :: :ok | {:error, term()}
+  def drop_keyword_vector(col), do: drop_keyword_vector(col, server_version())
+
+  @doc false
+  @spec drop_keyword_vector(String.t(), Version.t() | nil) :: :ok | {:error, term()}
+  def drop_keyword_vector(col, version) do
+    with :ok <- droppable_version(version),
+         {:ok, %{"params" => params} = config} <- readable_config(col) do
+      cond do
+        not has_keyword_vector?(params) ->
+          :ok
+
+        get_in(config, ["optimizer_config", "prevent_unoptimized"]) ->
+          {:error, :prevent_unoptimized}
+
+        true ->
+          delete_keyword_vector(col)
+      end
+    end
+  end
+
+  defp droppable_version(nil), do: {:error, {:qdrant_version, nil}}
+
+  defp droppable_version(version) do
+    if Version.compare(version, @min_drop_version) == :lt,
+      do: {:error, {:qdrant_version, to_string(version)}},
+      else: :ok
+  end
+
+  defp readable_config(col) do
+    case collection_info(col) do
+      {:ok, %{"config" => %{"params" => _} = config}} -> {:ok, config}
+      _ -> {:error, :collection_unreadable}
+    end
+  end
+
+  # Waits until every segment removed its files, so it gets its own timeout.
+  defp delete_keyword_vector(col) do
+    opts = Keyword.merge(req_opts(), params: [wait: true], receive_timeout: 120_000)
+
+    instrument(:delete_vector_name, fn ->
+      case Req.delete("#{base_url()}/collections/#{col}/vectors/keyword", opts) do
+        {:ok, %{status: 200}} ->
+          Engram.Cache.put(:qdrant_keyword_vector, {base_url(), col}, false)
+          :ok
+
+        {:ok, %{status: status, body: body}} ->
+          {:error, {status, body}}
+
+        {:error, reason} ->
+          {:error, reason}
+      end
+    end)
+  end
+
   @doc "Largest point batch one upsert or vector update sends."
   def max_write_batch, do: @max_write_batch
 
@@ -510,14 +603,16 @@ defmodule Engram.Vector.Qdrant do
   # On an existing collection, confirm it has the named `dense` vector + the
   # `keyword` sparse vector this build requires. A legacy single-unnamed-vector
   # collection would otherwise 400 every upsert/search silently. Prod recreates
-  # the collection through a rebuild; this guard catches a stale deploy.
+  # the collection through a rebuild; this guard catches a stale deploy. The
+  # keyword vector may be gone (`drop_keyword_vector/1`) while the kwsearch
+  # feed holds the keyword data; without the feed nothing else does.
   defp verify_collection_shape(col) do
     case collection_info(col) do
       {:ok, %{"config" => %{"params" => params}} = info} ->
         vectors = params["vectors"] || %{}
-        sparse = params["sparse_vectors"] || %{}
 
-        if is_map(vectors) and Map.has_key?(vectors, "dense") and Map.has_key?(sparse, "keyword") do
+        if is_map(vectors) and Map.has_key?(vectors, "dense") and
+             (has_keyword_vector?(params) or Engram.KeywordStore.feed?()) do
           {:ok, indexed_fields(info)}
         else
           {:error, {:incompatible_collection_schema, col}}

@@ -73,6 +73,14 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     assert Engram.KeywordStore.read() == :sparse
   end
 
+  test "the keyword write stop is a typed flag key with a DB fallback, default on" do
+    assert {:ok, :keyword_sparse_write} = Overrides.flag_key("keyword_sparse_write")
+    refute :keyword_sparse_write in Overrides.flags_only()
+    assert :ok = Overrides.validate(:keyword_sparse_write, false)
+    assert {:error, _} = Overrides.validate(:keyword_sparse_write, "off")
+    assert Engram.KeywordStore.sparse_written?()
+  end
+
   test "the canvas heal kill switch is a flag key with a DB fallback" do
     assert {:ok, :canvas_shape_heal} = Overrides.flag_key("canvas_shape_heal")
     refute :canvas_shape_heal in Overrides.flags_only()
