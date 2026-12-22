@@ -960,7 +960,7 @@ defmodule EngramWeb.McpController do
   # what it sent: record the shape (types and names, never a value).
   defp record_rejected_files(tool_name, %{} = args)
        when tool_name in ~w(import_chat_files probe_chat_files) do
-    if RemoteImport.enabled?(), do: RemoteImport.record_shape(tool_name, args["files"])
+    _ = if RemoteImport.enabled?(), do: RemoteImport.record_shape(tool_name, args["files"])
     :ok
   end
 
