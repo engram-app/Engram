@@ -749,7 +749,7 @@ defmodule Engram.Notes.CrdtCompactionTest do
       edit = device_doc(stored_state(user, note.id), "EDIT\n" <> @body)
       {:ok, doc} = CrdtBridge.doc_from_state(edit)
 
-      assert {:written, _} =
+      assert {:written, _, _} =
                CrdtCheckpoint.checkpoint_pruning(user.id, vault.id, note.id, doc, generation: 1)
 
       note_id = note.id

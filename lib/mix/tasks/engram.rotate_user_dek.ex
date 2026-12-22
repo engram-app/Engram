@@ -44,6 +44,8 @@ defmodule Mix.Tasks.Engram.RotateUserDek do
   - `6` — attachment verifies are pending (direct-to-S3 uploads); the rotation
     waits for them. Retry in a minute; after 10 minutes the user's direct
     uploads drain to the server route so they finish.
+  - `7` — refused, nothing changed: the user has `origin = 'drift'` history
+    versions, which a rotation would make unreadable (#1713).
 
   ## After a rotation
 
@@ -112,6 +114,15 @@ defmodule Mix.Tasks.Engram.RotateUserDek do
         )
 
         exit({:shutdown, 5})
+
+      {:error, :drift_copies_held} ->
+        IO.puts(
+          :stderr,
+          "ERROR: refused, nothing changed: the user has note_revisions rows with origin 'drift', " <>
+            "which a rotation would make unreadable (#1713); rewrap or restore them first"
+        )
+
+        exit({:shutdown, 7})
 
       {:error, reason} ->
         IO.puts(

@@ -156,7 +156,8 @@ defmodule Engram.Notes.CrdtCheckpointTest do
 
     log =
       ExUnit.CaptureLog.capture_log(fn ->
-        assert {:written, _} = CrdtCheckpoint.checkpoint_pruning(user.id, vault.id, note.id, doc)
+        assert {:written, _, _} =
+                 CrdtCheckpoint.checkpoint_pruning(user.id, vault.id, note.id, doc)
       end)
 
     assert log =~ "post-commit"
@@ -383,7 +384,7 @@ defmodule Engram.Notes.CrdtCheckpointTest do
     seq0 = Vaults.current_seq(user.id, vault.id)
     # `checkpoint_pruning`, not `checkpoint/5`: the latter discards the outcome,
     # so a canvas result the post-commit match can't read would pass unseen.
-    assert {:written, _} = CrdtCheckpoint.checkpoint_pruning(user.id, vault.id, note.id, doc)
+    assert {:written, _, _} = CrdtCheckpoint.checkpoint_pruning(user.id, vault.id, note.id, doc)
 
     # content is the board's projection, never "" from the empty content Y.Text.
     {:ok, fresh} = Notes.get_note(user, vault, "board.canvas")
@@ -1374,7 +1375,7 @@ defmodule Engram.Notes.CrdtCheckpointTest do
     :ok = CrdtBridge.ingest_plaintext(doc, "before and more")
 
     ExUnit.CaptureLog.capture_log(fn ->
-      assert {:written, _} = CrdtCheckpoint.checkpoint_pruning(user.id, vault.id, note.id, doc)
+      assert {:written, _, _} = CrdtCheckpoint.checkpoint_pruning(user.id, vault.id, note.id, doc)
     end)
 
     assert {:ok, %{content: "before and more"}} = Notes.get_note_by_id(user, vault, note.id)

@@ -45,6 +45,7 @@ defmodule Engram.Notes.CrdtPersistence do
     CrdtGeneration,
     CrdtRegistry,
     CrdtRoom,
+    CrdtText,
     CrdtTransport,
     CrdtUpdateLog,
     Enqueue,
@@ -204,8 +205,12 @@ defmodule Engram.Notes.CrdtPersistence do
             # The room's update path heals CRs live updates insert (update_v1/4).
             if in_room?(), do: Process.put(:crdt_markdown, markdown?)
 
-            if in_room?(),
-              do: Process.put(:crdt_clean, applied == [] and projects?(doc, path, note, user))
+            if in_room?() do
+              clean? = applied == [] and projects?(doc, path, note, user)
+              Process.put(:crdt_clean, clean?)
+              # Outlives the first edit, unlike `:crdt_clean`.
+              Process.put(:crdt_body_checked, if(clean?, do: CrdtText.kind(path)))
+            end
 
             :present
 
@@ -575,12 +580,23 @@ defmodule Engram.Notes.CrdtPersistence do
   def file_times, do: Process.get(:crdt_file_times, {nil, nil})
 
   @doc false
+  # The kind of file as which the row's stored body was seen to match its
+  # state since bind (nil: not yet), so a checkpoint of this room need not ask
+  # again (`Engram.Notes.DriftedBody`): every later write keeps the two alike.
+  # Runs in the room.
+  @spec body_checked() :: CrdtText.kind() | nil
+  def body_checked, do: Process.get(:crdt_body_checked)
+
+  @doc false
   # A checkpoint of a snapshot taken when `append_failures/0` was `seen`
   # committed: those failed updates are durable now, and its pruned rows are
-  # gone. A failure after the snapshot keeps the count. Runs in the room.
-  @spec checkpointed([Ecto.UUID.t()], non_neg_integer()) :: :ok
-  def checkpointed(pruned, seen) do
+  # gone. A failure after the snapshot keeps the count. `kind`: the file kind
+  # whose text it left alike in both copies, nil for a file it stores no text
+  # of. Runs in the room.
+  @spec checkpointed([Ecto.UUID.t()], non_neg_integer(), CrdtText.kind() | nil) :: :ok
+  def checkpointed(pruned, seen, kind) do
     if append_failures() == seen, do: Process.put(:crdt_append_failures, 0)
+    Process.put(:crdt_body_checked, kind)
     forget_tail_ids(pruned)
   end
 
@@ -626,6 +642,7 @@ defmodule Engram.Notes.CrdtPersistence do
             CrdtCheckpoint.checkpoint(user_id, vault_id, note_id, doc,
               prune_ids: known_tail_ids(),
               file_times: file_times(),
+              body_checked: body_checked(),
               generation: CrdtGeneration.room_generation()
             )
           after

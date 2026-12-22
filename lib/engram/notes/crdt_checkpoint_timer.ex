@@ -486,10 +486,10 @@ defmodule Engram.Notes.CrdtCheckpointTimer do
     # is not in the list, so it stays. Same rule #1391 set for the index room.
     # The room's lineage generation rides with its state: the checkpoint
     # refuses a row of another lineage (`CrdtGeneration`).
-    with {:ok, encoded, ids, failures, {times, generation}} <-
+    with {:ok, encoded, ids, failures, {times, generation, body_checked}} <-
            room_snapshot(room_pid, room_log_meta(state)),
          :ok <- interleave_hook(:after_room_snapshot),
-         {:written, pruned} <-
+         {:written, pruned, kind} <-
            CrdtCheckpoint.checkpoint_pruning(
              state.user_id,
              state.vault_id,
@@ -497,12 +497,13 @@ defmodule Engram.Notes.CrdtCheckpointTimer do
              encoded,
              prune_ids: ids,
              file_times: times,
+             body_checked: body_checked,
              generation: generation
            ) do
       # The snapshot is durable: the room stops offering the pruned rows (rows
       # it appended since stay on its list) and, if every append that failed
       # before the snapshot is in it, acknowledges updates again.
-      mark_checkpointed(room_pid, pruned, failures, room_log_meta(state))
+      mark_checkpointed(room_pid, {pruned, failures, kind}, room_log_meta(state))
     end
   rescue
     err -> log_read_failure(state, err)
@@ -519,19 +520,23 @@ defmodule Engram.Notes.CrdtCheckpointTimer do
   end
 
   @doc false
-  # Tell `room` its snapshot is durable (see CrdtPersistence.checkpointed/2).
+  # Tell `room` its snapshot is durable (see CrdtPersistence.checkpointed/3).
   # The room routinely exits between the checkpoint and this call; then there
   # is nothing left to tell (its own unbind checkpointed), so that is not a
   # failure and logs only at debug.
-  @spec mark_checkpointed(pid(), [Ecto.UUID.t()], non_neg_integer(), keyword()) :: :ok
+  @spec mark_checkpointed(
+          pid(),
+          {[Ecto.UUID.t()], non_neg_integer(), Engram.Notes.CrdtText.kind() | nil},
+          keyword()
+        ) :: :ok
   #
-  # If `checkpointed/2` raises in the room, CrdtRoom logs it and the room keeps
+  # If `checkpointed/3` raises in the room, CrdtRoom logs it and the room keeps
   # offering the rows; the next checkpoint prunes them. Nothing more to do here.
-  def mark_checkpointed(room_pid, pruned, failures, log_meta \\ []) do
+  def mark_checkpointed(room_pid, {pruned, failures, kind}, log_meta \\ []) do
     _ =
       CrdtRoom.update_doc(
         room_pid,
-        fn _doc -> CrdtPersistence.checkpointed(pruned, failures) end,
+        fn _doc -> CrdtPersistence.checkpointed(pruned, failures, kind) end,
         metadata: log_meta
       )
 
@@ -551,7 +556,8 @@ defmodule Engram.Notes.CrdtCheckpointTimer do
   # The edit is still only in the room, and nothing else ticks: a rename touches
   # no room, so without this it waits for the next edit, the idle unbind or an
   # overflow job. Retry at the eager interval; the retry re-reads the row, merges
-  # and writes (and announces crdt_doc_ready). Costs one extra checkpoint
+  # and writes (and announces crdt_doc_ready). A checkpoint refused because its
+  # history copy failed (`DriftedBody`) waits the same way. Costs one extra checkpoint
   # transaction, only when the race is lost.
   defp after_checkpoint(:stale, %{stale_retries: n} = state) when n < @max_stale_retries do
     %{
@@ -590,7 +596,8 @@ defmodule Engram.Notes.CrdtCheckpointTimer do
         parent,
         {ref, Yex.encode_state_as_update(doc), CrdtPersistence.known_tail_ids(),
          CrdtPersistence.append_failures(),
-         {CrdtPersistence.file_times(), CrdtGeneration.room_generation()}}
+         {CrdtPersistence.file_times(), CrdtGeneration.room_generation(),
+          CrdtPersistence.body_checked()}}
       )
     end
 
