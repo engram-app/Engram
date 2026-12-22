@@ -13,8 +13,8 @@ defmodule Engram.Native.FrontmatterCanonicalTest do
   # the canonical form chooses instead of following the BEAM (object keys in
   # bytewise order past 32 keys, JSON deeper than 64 levels, map keys with a
   # line break, which Ymlr writes as Elixir's inspect/1, sometimes a
-  # `<<9, ...>>` byte list, and the strings of `ymlr_misread?/2`, #3140) are
-  # excluded from the diff and pinned in the Rust
+  # `<<9, ...>>` byte list, and text Ymlr writes in a form that does
+  # not read back, #3140) are excluded from the diff and pinned in the Rust
   # tests and the fixture.
 
   @fixture "native/engram_core/fixtures/frontmatter_canonical.json"
@@ -110,7 +110,7 @@ defmodule Engram.Native.FrontmatterCanonicalTest do
     json =
       case :rand.uniform(20) do
         1 ->
-          pick(["not json", "{bad", "1.0", "-0", "1e400", " \"x\" ", "\"\\ud800\"", ""])
+          pick(["not json", "{bad", "1.0", "-0", "1e400", " \"x\" ", ""])
 
         2 ->
           pick([~s({"a":1,"a":2}), ~s([1,{"b":2,"b":[3]}]), "1E2", "-0.0", " [ 1 , 2 ] "])
@@ -137,39 +137,30 @@ defmodule Engram.Native.FrontmatterCanonicalTest do
   defp nested_multiline_key?(l) when is_list(l), do: Enum.any?(l, &nested_multiline_key?/1)
   defp nested_multiline_key?(_), do: false
 
-  # Strings Ymlr writes in a form YAML readers misread (#3140): a key or text
-  # that starts with a colon and a flow character, and multi-line text whose
-  # first non-empty line starts with a space.
-  defp ymlr_misread?(key, json) do
-    term =
+  # Whether YAML gives `json` under `key` back from `block`. The emit may
+  # differ from Ymlr only where Ymlr's own text does not (#3140, #3165).
+  defp reads_back?(block, key, json) do
+    want =
       case Jason.decode(json) do
         {:ok, term} -> term
         _ -> json
       end
 
-    colon_flow?(key) or misread_term?(term)
+    not js_misreads?(block) and YamlElixir.read_from_string(block) == {:ok, %{key => want}}
   end
 
-  defp misread_term?(s) when is_binary(s), do: colon_flow?(s) or indented_text?(s)
-
-  defp misread_term?(m) when is_map(m),
-    do: Enum.any?(m, fn {k, v} -> colon_flow?(k) or misread_term?(v) end)
-
-  defp misread_term?(l) when is_list(l), do: Enum.any?(l, &misread_term?/1)
-  defp misread_term?(_), do: false
-
-  defp colon_flow?(s), do: String.starts_with?(s, [":,", ":[", ":]", ":}"])
-
-  defp indented_text?(s),
-    do: String.contains?(s, "\n") and s |> String.trim_leading("\n") |> String.starts_with?(" ")
+  # What yamerl reads back and the web and plugin do not: a raw control char,
+  # and a number past the largest double (Infinity there).
+  defp js_misreads?(block),
+    do: block =~ ~r/[\x00-\x08\x0B-\x1F\x7F]|(^|[ ])[-+]?\d+(\.\d+)?[eE]\+?\d{3,}(:|$)/m
 
   defp mismatches(pairs) do
     pairs
-    |> Enum.reject(fn {k, v} -> multiline_key?(k, v) or ymlr_misread?(k, v) end)
+    |> Enum.reject(fn {k, v} -> multiline_key?(k, v) end)
     |> Enum.flat_map(fn {k, v} ->
       got = native(k, v)
       want = ymlr(k, v)
-      if got == want, do: [], else: [{k, v, got, want}]
+      if got == want or not reads_back?(want, k, v), do: [], else: [{k, v, got, want}]
     end)
   end
 
@@ -210,6 +201,13 @@ defmodule Engram.Native.FrontmatterCanonicalTest do
         out = Frontmatter.emit([key], %{key => "1"})
         assert {:ok, %{^key => 1}} = YamlElixir.read_from_string(out), inspect(out)
       end
+    end
+
+    # Jason refuses it, which used to put the raw JSON in the note. U+FFFD is
+    # what a JS client writes for it too, so no two writers disagree.
+    test "half an emoji, which a JS string can hold, becomes U+FFFD" do
+      assert Frontmatter.emit(["k"], %{"k" => ~S("a\ud83d b")}) == "k: a\uFFFD b\n"
+      assert Frontmatter.emit(["k"], %{"k" => ~S(["\ude00"])}) == "k:\n  - \uFFFD\n"
     end
 
     test "text and keys that start with `:,` `:[` `:]` or `:}` read back as themselves (#3140)" do

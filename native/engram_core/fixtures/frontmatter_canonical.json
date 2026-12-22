@@ -205,7 +205,7 @@
       "a": "not json",
       "b": "1e400"
     },
-    "block": "a: not json\nb: 1e400\n"
+    "block": "a: not json\nb: '1e400'\n"
   },
   {
     "name": "unicode",
@@ -245,7 +245,7 @@
     "block": "title: T\nraw: [a, b\ntags:\n  - a\n"
   },
   {
-    "name": "carriage returns stay in a literal block, a lone one is escaped",
+    "name": "a carriage return is always escaped",
     "order": [
       "a",
       "b",
@@ -256,10 +256,10 @@
       "b": "\"a\\rb\"",
       "c": "\"line\\r\\n\""
     },
-    "block": "a: |-\n  a\r\n  b\nb: \"a\\rb\"\nc: |\n  line\r\n"
+    "block": "a: \"a\\r\\nb\"\nb: \"a\\rb\"\nc: \"line\\r\\n\"\n"
   },
   {
-    "name": "a BOM is plain, other invisible chars are escaped",
+    "name": "a leading BOM is quoted, other invisible chars are escaped",
     "order": [
       "a",
       "b",
@@ -272,7 +272,7 @@
       "c": "\"nel\\u0085x\"",
       "d": "\"ls\\u2028x\""
     },
-    "block": "a: ﻿title\nb: \"nbsp\\_x\"\nc: \"nel\\Nx\"\nd: \"ls\\Lx\"\n"
+    "block": "a: '﻿title'\nb: \"nbsp\\_x\"\nc: \"nel\\Nx\"\nd: \"ls\\Lx\"\n"
   },
   {
     "name": "dates, datetimes and times stay plain",
@@ -304,7 +304,7 @@
       "yes": "1",
       "﻿k": "1"
     },
-    "block": "'yes': 1\n'a: b': 1\n'#x': 1\n'1.5': 1\n﻿k: 1\n"
+    "block": "'yes': 1\n'a: b': 1\n'#x': 1\n'1.5': 1\n'﻿k': 1\n"
   },
   {
     "name": "lists of maps and nested lists",
@@ -374,5 +374,111 @@
       "e": "\"x:,y\""
     },
     "block": "a: ':,x'\nb: ':[x'\nc: \":]it's\"\nd:\n  - ':}x'\n  - ':,n': 1\ne: x:,y\n':,k': 1\n':[k': 1\n':]k': 1\n':}k': 1\n:ok: :ok\n"
+  },
+  {
+    "name": "text a reader takes for a number or a word is quoted",
+    "order": [
+      "a",
+      "b",
+      "c",
+      "d",
+      "e",
+      "f",
+      "g",
+      "h",
+      "i",
+      "j",
+      "k",
+      "l",
+      "m"
+    ],
+    "values": {
+      "a": "\".5\"",
+      "b": "\"5.\"",
+      "c": "\"+.5\"",
+      "d": "\"-1.e3\"",
+      "e": "\"1e400\"",
+      "f": "\".NaN\"",
+      "g": "\"-.INF\"",
+      "h": "\"-0x1F\"",
+      "i": "\"+\"",
+      "j": "\"1.5.5\"",
+      "k": "\"v1.0\"",
+      "l": "\"+1 555 0100\"",
+      "m": "\"1,5\""
+    },
+    "block": "a: '.5'\nb: '5.'\nc: '+.5'\nd: '-1.e3'\ne: '1e400'\nf: '.NaN'\ng: '-.INF'\nh: '-0x1F'\ni: '+'\nj: 1.5.5\nk: v1.0\nl: +1 555 0100\nm: 1,5\n"
+  },
+  {
+    "name": "a tab that would act as a space is quoted",
+    "order": [
+      "a",
+      "b",
+      "c",
+      "d",
+      "e",
+      "f",
+      "g"
+    ],
+    "values": {
+      "a": "\"-\\tx\"",
+      "b": "\"?\\tx\"",
+      "c": "\":\\tx\"",
+      "d": "\"a:\\tx\"",
+      "e": "\"a\\t#x\"",
+      "f": "\"it's\\t#x\"",
+      "g": "\"a\\tb\""
+    },
+    "block": "a: '-\tx'\nb: '?\tx'\nc: ':\tx'\nd: 'a:\tx'\ne: 'a\t#x'\nf: \"it's\t#x\"\ng: a\tb\n"
+  },
+  {
+    "name": "a key that would end the document is quoted",
+    "order": [
+      "--- x",
+      "... x",
+      "---\tx",
+      "...\tx",
+      "---",
+      "...x",
+      "a"
+    ],
+    "values": {
+      "---": "1",
+      "---\tx": "1",
+      "--- x": "1",
+      "...\tx": "1",
+      "... x": "1",
+      "...x": "1",
+      "a": "\"--- x\""
+    },
+    "block": "'--- x': 1\n'... x': 1\n'---\tx': 1\n'...\tx': 1\n'---': 1\n...x: 1\na: --- x\n"
+  },
+  {
+    "name": "half an emoji becomes U+FFFD",
+    "order": [
+      "a",
+      "b"
+    ],
+    "values": {
+      "a": "\"a\\ud83d b\"",
+      "b": "[\"\\ude00\\ud83d\\ude00\"]"
+    },
+    "block": "a: a� b\nb:\n  - �😀\n"
+  },
+  {
+    "name": "control chars in multi-line text are escaped",
+    "order": [
+      "a",
+      "b",
+      "c",
+      "d"
+    ],
+    "values": {
+      "a": "\"\\r\\n  a\\nb\"",
+      "b": "\"a\\rb\\n\"",
+      "c": "\"a\\u0007\\nb\"",
+      "d": "\"a\\u00a0b\\nc\""
+    },
+    "block": "a: \"\\r\\n  a\\nb\"\nb: \"a\\rb\\n\"\nc: \"a\\a\\nb\"\nd: |-\n  a b\n  c\n"
   }
 ]
