@@ -33,7 +33,7 @@ defmodule Engram.Crypto.UserDekRotation do
   See `docs/encryption-tier-3-audit.md` § Phase T3.7.
   """
 
-  import Ecto.Query, only: [dynamic: 2, from: 2, select: 3, where: 3]
+  import Ecto.Query, only: [from: 2, select: 3, where: 3]
 
   alias Engram.Accounts.User
   alias Engram.Attachments.SegmentedCipher
@@ -1299,89 +1299,74 @@ defmodule Engram.Crypto.UserDekRotation do
   end
 
   # `slice_sum` is keyed by the content-hash subkey (`Indexing.text_sum/2`),
-  # so every row is re-summed under the new key from the text search shows
-  # for it: the note content (already swept, so under the new DEK)
-  # re-chunked as the read path does (`Indexing.display_chunks/3`). That
-  # includes rows still holding the retired `display_ct` envelope (SQL phase
-  # 2, C1): the rotation no longer re-keys the envelope, which used to re-sum
-  # them, and search derives their text like every other row. A floor row's
-  # text is "" by construction (never re-derived). Resumable: a row already
-  # re-summed recomputes to the same value. A note that does not decrypt
-  # keeps its row as is; search then shows it stale or not at all, and its
-  # next index pass writes a fresh sum. ponytail: one UPDATE per row; a
-  # rotation is rare. Batch it with a VALUES join if rotations get large.
+  # so every row is re-summed under the new key from its own text: the note
+  # content (already swept, so under the new DEK) cut the way the note's rows
+  # were built (`Indexing.stored_texts/4`). Which piece of a split section a
+  # merged row holds is told only by its checksum, so the cut reads the sums
+  # under the OLD key, from all rows of the note, before any is rewritten.
+  # Rows still holding the retired `display_ct` envelope (SQL phase 2, C1) are
+  # re-summed like every other row. A floor row's text is "" by construction
+  # (never re-derived). A note that does not decrypt keeps its row as is;
+  # search then shows it stale or not at all, and its next index pass writes a
+  # fresh sum. ponytail: one UPDATE per row; a rotation is rare. Batch it with
+  # a VALUES join if rotations get large.
   defp sweep_slice_sums(%User{id: user_id}, old_dek, new_dek) do
-    old_floor = Indexing.text_sum(Crypto.dek_content_hash_key_from_bytes(old_dek), "")
+    old_ck = Crypto.dek_content_hash_key_from_bytes(old_dek)
+    old_floor = Indexing.text_sum(old_ck, "")
     new_ck = Crypto.dek_content_hash_key_from_bytes(new_dek)
     new_floor = Indexing.text_sum(new_ck, "")
 
     # By NOTE, so one note decrypts once for all its rows. The batch runs in
     # the tenant.
     IdWindows.each_batch(user_id, Engram.Notes.Note, fn note_ids ->
-      rows =
-        from(c in Engram.Notes.ChunkPoint,
-          where: c.note_id in ^note_ids and not is_nil(c.slice_sum),
-          select: %{
-            point_id: c.point_id,
-            note_id: c.note_id,
-            position: c.position,
-            sum: c.slice_sum
-          }
-        )
-        |> Repo.all()
+      rows_by_note =
+        user_id
+        |> Indexing.stored_rows_by_note(note_ids)
+        |> Map.filter(fn {_id, rows} -> Enum.any?(rows, &(elem(&1, 3) != nil)) end)
 
-      derived = rows |> Enum.map(& &1.note_id) |> Enum.uniq() |> derived_display(user_id, new_dek)
+      texts = stored_texts(rows_by_note, user_id, old_ck, new_dek)
 
-      Enum.each(rows, fn row ->
-        sum =
+      for {note_id, rows} <- rows_by_note,
+          {_hmac, point_id, {position, _from, _to}, sum} when sum != nil <- rows do
+        new_sum =
           cond do
-            row.sum in [old_floor, new_floor] ->
-              new_floor
-
-            text = get_in(derived, [row.note_id, row.position, :text]) ->
-              Indexing.text_sum(new_ck, text)
-
-            true ->
-              row.sum
+            sum in [old_floor, new_floor] -> new_floor
+            text = get_in(texts, [note_id, position]) -> Indexing.text_sum(new_ck, text)
+            true -> sum
           end
 
-        if sum != row.sum, do: write_slice_sum(row.point_id, sum)
-      end)
+        if new_sum != sum, do: write_slice_sum(point_id, new_sum)
+      end
+
+      :ok
     end)
   end
 
-  # note_id => %{position => %{text, heading_path}}, for the notes that decrypt.
-  defp derived_display([], _user_id, _dek), do: %{}
+  # note_id => %{position => text}, for the notes that decrypt.
+  defp stored_texts(rows_by_note, _user_id, _old_ck, _dek) when rows_by_note == %{}, do: %{}
 
-  defp derived_display(note_ids, user_id, dek) do
-    rows =
+  defp stored_texts(rows_by_note, user_id, old_ck, dek) do
+    notes =
       Engram.Notes.Note
-      |> where([n], n.id in ^note_ids)
+      |> where([n], n.id in ^Map.keys(rows_by_note))
       |> NoteBody.select_map(
         Location.select_fields([:content_ciphertext, :content_nonce]),
-        %{
-          points__:
-            dynamic(
-              [n],
-              fragment("(SELECT count(*) FROM chunk_points p WHERE p.note_id = ?)", n.id)
-            )
-        }
+        %{}
       )
       |> Repo.all()
 
     # Release M: a note with no stored path (release N's shape) is chunked at
     # its derived path, under the new DEK (`Location.paths_with/4`).
     keyless =
-      Location.paths_with(%{id: user_id}, dek, Enum.filter(rows, &is_nil(&1.path_ciphertext)))
+      Location.paths_with(%{id: user_id}, dek, Enum.filter(notes, &is_nil(&1.path_ciphertext)))
 
-    rows
+    notes
     |> Enum.flat_map(fn %{
                           id: id,
                           content_ciphertext: content_ct,
                           content_nonce: content_nonce,
                           path_ciphertext: path_ct,
-                          path_nonce: path_nonce,
-                          points__: count
+                          path_nonce: path_nonce
                         } ->
       with true <- is_binary(content_ct),
            {:ok, content} <-
@@ -1392,7 +1377,7 @@ defmodule Engram.Crypto.UserDekRotation do
                Crypto.aad_for_row(:notes, :content, id)
              ),
            {:ok, path} <- display_path(id, path_ct, path_nonce, dek, keyless) do
-        [{id, Indexing.display_chunks(content, path, count)}]
+        [{id, Indexing.stored_texts(content, path, Map.fetch!(rows_by_note, id), old_ck)}]
       else
         _ -> []
       end

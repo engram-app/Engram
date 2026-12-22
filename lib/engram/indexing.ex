@@ -4046,7 +4046,8 @@ defmodule Engram.Indexing do
 
   @doc """
   The stored `chunk_points` rows of `note_ids` (one tenant), by note id: what
-  `resparse_note/2` and `keyword_docs/3` match chunks against. One query.
+  `resparse_note/2` and `keyword_docs/3` match chunks against, and what a DEK
+  rotation re-sums. One query.
   """
   @spec stored_rows_by_note(term(), [term()]) :: %{term() => list()}
   def stored_rows_by_note(user_id, note_ids) do
@@ -4503,6 +4504,20 @@ defmodule Engram.Indexing do
       (row_count < length(chunks) and merged_like(chunks, row_count)) || chunks
 
     Map.new(chunks, &{&1.position, Map.take(&1, [:text, :heading_path])})
+  end
+
+  @doc """
+  The text of each stored point of a note, by position: `content` cut the way
+  `rows` (all of the note's `stored_rows_by_note/2` rows) were built. Unlike
+  `display_chunks/3`, which has only the row count, this reads a merged note's
+  groups off the rows, so it also holds for groups an older release closed on
+  other sizes. `content_key` is the key the rows' checksums are under.
+  """
+  @spec stored_texts(binary(), String.t(), list(), binary()) :: %{non_neg_integer() => iodata()}
+  def stored_texts(content, path, rows, content_key) do
+    rows
+    |> stored_shape(Markdown.parse(content, path), content_key)
+    |> Map.new(&{&1.position, &1.text})
   end
 
   # A reused chunk costs nothing but a row: no embed, no tokenizer pass, no
