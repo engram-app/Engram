@@ -267,6 +267,8 @@ jobs:
       bot-pr: ${{ github.event_name == 'merge_group' || startsWith(github.ref_name, 'release-please--') || github.actor == 'dependabot[bot]' }}
       # Runner pool for prebuild-mix and lint: see the `mix-pool` step below.
       mix-pool: ${{ steps.mix-pool.outputs.mix-pool }}
+      # 'false' only when this branch surely changed no migration.
+      migrations: ${{ steps.migrations.outputs.changed }}
       # Phase 4 targeted e2e ([e2e: suite/pattern] in HEAD commit). Empty = full e2e.
       e2e-target-suite: ${{ steps.skips.outputs.e2e-target-suite }}
       e2e-target-pattern: ${{ steps.skips.outputs.e2e-target-pattern }}
@@ -292,6 +294,16 @@ jobs:
           repositories: Engram-obsidian
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0  # changed-migrations needs the merge-base with main
+
+      # Before any `--depth=1` fetch of main below: that makes main shallow.
+      - name: Does this branch change a migration?
+        id: migrations
+        run: |
+          changed=true
+          if files=$(ci/bin/changed-migrations ACMR) && [ -z "$files" ]; then changed=false; fi
+          echo "changed=$changed" | tee -a "$GITHUB_OUTPUT"
 
       - name: Compute CI image tag
         id: image-tag
@@ -762,8 +774,17 @@ jobs:
   # GitHub-hosted jobs compile through .github/actions/hosted-mix instead.
   prebuild-mix:
     needs: fingerprint
-    # Not fingerprint-gated: migration-gates always runs and `needs` it.
-    if: github.event_name != 'repository_dispatch'
+    # Only when something below restores its caches, or on main to keep them
+    # warm. It used to run on every push and queue commit, and one took 366 s
+    # on a busy FastRaid runner for a 16 s check (2026-12-22).
+    if: >-
+      github.event_name != 'repository_dispatch' &&
+      (needs.fingerprint.outputs.migrations != 'false' ||
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.huge || inputs.pg_repack)) ||
+      (github.event_name == 'push' && (contains(github.event.head_commit.message, '[huge]') ||
+      contains(github.event.head_commit.message, '[pg-repack]'))))
     # `light` only with a warm _build: see ci/bin/mix-pool.
     runs-on: [self-hosted, linux, x64, isolated, "${{ needs.fingerprint.outputs.mix-pool }}"]
     env:
@@ -4012,6 +4033,9 @@ jobs:
         # Short jobs off `heavy`, CPU hogs on it (fingerprint's mix-pool).
         run: bash test/scripts/runner_pool_test.sh
 
+      - name: Migration detection self-test
+        run: bash test/scripts/changed_migrations_test.sh
+
       - name: CI shards self-check
         # Every partition runs once per CPU, and each collector goes red with a shard.
         run: bash test/scripts/ci_shards_test.sh
@@ -4314,10 +4338,16 @@ jobs:
     # the queue commit always sits on top of main's tip, so a PR queued
     # behind others is checked against their changes too (stricter, never
     # looser). Keep `ci`'s SKIP_INTENDED for this gate in step.
-    if: (github.event_name == 'push' && github.ref != 'refs/heads/main') || github.event_name == 'merge_group'
+    # prebuild-mix skips itself when no migration changed. A failed one skips
+    # this job, and `ci` counts that as red.
+    if: >-
+      ${{ !cancelled() && needs.fingerprint.result == 'success' &&
+      ((github.event_name == 'push' && github.ref != 'refs/heads/main') || github.event_name == 'merge_group') &&
+      (needs.prebuild-mix.result == 'success' || needs.prebuild-mix.result == 'skipped') }}
     # Not `light`: on a migration PR the N-1 compat step compiles the app and
     # the Rust NIF twice (13 min seen on FastRaid), too heavy for that pool.
-    runs-on: [self-hosted, linux, x64, isolated]
+    # Without a migration only git and bash checks run: any GitHub VM will do.
+    runs-on: ${{ fromJSON(needs.fingerprint.outputs.migrations == 'false' && '["ubuntu-24.04"]' || '["self-hosted", "linux", "x64", "isolated"]') }}
     needs: [fingerprint, prebuild-mix]
     permissions:
       contents: read
@@ -4350,20 +4380,7 @@ jobs:
       - name: Detect migration touches
         id: detect
         run: |
-          # Fetch main FULLY (checkout is fetch-depth:0). The previous
-          # `--depth=1` left main shallow, so `origin/main...HEAD` couldn't
-          # resolve a merge-base and `git diff` fell back to the empty tree —
-          # making EVERY file (incl. all existing migrations) look added, so
-          # the gates ran on non-migration PRs. Compute the base
-          # explicitly and fail loud if it can't, rather than guessing. (#718)
-          git fetch -q origin main
-          base=$(git merge-base FETCH_HEAD HEAD)
-          if [ -z "$base" ]; then
-            echo "::error::Could not compute merge-base with origin/main — cannot determine migration touches."
-            exit 1
-          fi
-          changed=$(git diff --name-only --diff-filter=ACMR \
-            "$base" HEAD -- 'priv/repo/migrations/*.exs')
+          changed=$(ci/bin/changed-migrations ACMR)
           if [ -z "$changed" ]; then
             echo "touches=false" >> "$GITHUB_OUTPUT"
             echo "No migration changes on this branch - migration gates skipped."
@@ -4378,8 +4395,7 @@ jobs:
             # bodies cut out (an additive migration's reversal is not a drop),
             # case-insensitive so a raw `DROP COLUMN` in execute/1 is seen, and
             # a `*_drops.exs` name always counts.
-            added=$(git diff --name-only --diff-filter=A \
-              "$base" HEAD -- 'priv/repo/migrations/*.exs')
+            added=$(ci/bin/changed-migrations A)
             drops=false
             for f in $added; do
               case "$f" in *_drops.exs) drops=true ;; esac
