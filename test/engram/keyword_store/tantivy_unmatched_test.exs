@@ -75,7 +75,9 @@ defmodule Engram.KeywordStore.TantivyUnmatchedTest do
     stub(Engram.MockEmbedder, :embed_texts, fn texts, _opts -> embed.(texts) end)
 
     {:ok, user} = insert(:user) |> Engram.Crypto.ensure_user_dek()
-    %{user: user, vault: insert(:vault, user: user), held: held, vectors: vectors}
+    # A real sealed name: a DEK rotation opens it.
+    vault = Engram.Fixtures.insert_vault!(user, "Unmatched")
+    %{user: user, vault: vault, held: held, vectors: vectors}
   end
 
   defp json(conn, status \\ 200, body) do

@@ -49,7 +49,8 @@ defmodule Engram.IndexingEmbedInputsPinnedTest do
     test_pid = self()
 
     embed = fn texts ->
-      send(test_pid, {:embed, texts}) && {:ok, Enum.map(texts, fn _ -> [0.1, 0.2, 0.3] end)}
+      send(test_pid, {:embed, texts})
+      {:ok, Enum.map(texts, fn _ -> [0.1, 0.2, 0.3] end)}
     end
 
     stub(Engram.MockEmbedder, :embed_texts, embed)

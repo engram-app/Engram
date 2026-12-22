@@ -1306,9 +1306,10 @@ defmodule Engram.Crypto.UserDekRotation do
   # under the OLD key, from all rows of the note, before any is rewritten.
   # Rows still holding the retired `display_ct` envelope (SQL phase 2, C1) are
   # re-summed like every other row. A floor row's text is "" by construction
-  # (never re-derived). A note that does not decrypt keeps its row as is;
-  # search then shows it stale or not at all, and its next index pass writes a
-  # fresh sum. ponytail: one UPDATE per row; a rotation is rare. Batch it with
+  # (never re-derived). A row whose text the note no longer holds (edited
+  # since its index), or a note that does not decrypt, keeps its sum: search
+  # then shows it stale or not at all, and its next index pass writes a fresh
+  # one. ponytail: one UPDATE per row; a rotation is rare. Batch it with
   # a VALUES join if rotations get large.
   defp sweep_slice_sums(%User{id: user_id}, old_dek, new_dek) do
     old_ck = Crypto.dek_content_hash_key_from_bytes(old_dek)
@@ -1328,10 +1329,12 @@ defmodule Engram.Crypto.UserDekRotation do
 
       for {note_id, rows} <- rows_by_note,
           {_hmac, point_id, {position, _from, _to}, sum} when sum != nil <- rows do
+        text = get_in(texts, [note_id, position])
+
         new_sum =
           cond do
             sum in [old_floor, new_floor] -> new_floor
-            text = get_in(texts, [note_id, position]) -> Indexing.text_sum(new_ck, text)
+            text && Indexing.text_sum(old_ck, text) == sum -> Indexing.text_sum(new_ck, text)
             true -> sum
           end
 

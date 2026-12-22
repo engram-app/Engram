@@ -565,6 +565,30 @@ defmodule Engram.Crypto.UserDekRotationTest do
       refute Map.get(hit, :stale, false)
     end
 
+    test "a row whose note changed since its index stays stale", %{user: user} do
+      vault = Engram.Fixtures.insert_vault!(user, "EditedVault")
+      note = Engram.Fixtures.insert_note!(user, vault, %{path: "x.md", content: "New text."})
+      {:ok, old_dek} = Crypto.get_dek(user)
+      old_ck = Crypto.dek_content_hash_key_from_bytes(old_dek)
+      sum = Engram.Indexing.text_sum(old_ck, "Text at index time.")
+
+      {:ok, _} =
+        Repo.with_tenant(user.id, fn ->
+          Repo.insert!(%Engram.Notes.ChunkPoint{
+            point_id: Ecto.UUID.generate(),
+            note_id: note.id,
+            user_id: user.id,
+            position: 0,
+            slice_sum: sum
+          })
+        end)
+
+      assert :ok = UserDekRotation.rotate_user(user.id)
+
+      assert [{_hmac, _id, _span, ^sum}] =
+               Engram.Indexing.stored_rows_by_note(user.id, [note.id])[note.id]
+    end
+
     test "a checksum-only row is re-summed under the new DEK, so search still shows it",
          %{user: user} do
       vault = Engram.Fixtures.insert_vault!(user, "SliceVault")
