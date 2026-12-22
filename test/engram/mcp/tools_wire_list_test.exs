@@ -62,10 +62,14 @@ defmodule Engram.MCP.ToolsWireListTest do
     refute "import_chat_files" in Enum.map(snapshot, & &1["name"])
   end
 
-  test "no tool description compares plans or pitches an upgrade" do
+  test "no tool text compares plans or pitches an upgrade" do
     # The Anthropic and OpenAI directories bar tools that promote a product.
+    # The whole tool, so schema text counts too.
     for t <- Tools.wire_list(fn _name -> true end) do
-      refute t["description"] =~ ~r/\b(paid plans?|on free|starter|upgrade your|billing)\b/i,
+      text = Jason.encode!(t)
+      refute text =~ ~r/\b(Free|Starter|Pro) (plan|tier)s?\b|\bon (Free|Starter|Pro)\b/, t["name"]
+
+      refute text =~ ~r/\b(paid (plans?|tiers?)|upgrade (your|to)|settings\/billing)\b/i,
              t["name"]
     end
   end
