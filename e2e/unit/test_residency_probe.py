@@ -7,32 +7,23 @@ import pytest
 from helpers import residency_probe as probe
 
 
-@pytest.fixture
-def sampler(monkeypatch):
-    clock, replies = [0.0], ["started"]
-    monkeypatch.setattr(probe.time, "monotonic", lambda: clock[0])
+def _stop_with(monkeypatch, reply):
+    replies = ["started", reply]
     monkeypatch.setattr(probe, "backend_rpc", lambda _expr, timeout: replies.pop(0))
-    s = probe.PeakRoomSampler().start()
-
-    def after(seconds, reply):
-        clock[0] = seconds
-        replies.append(reply)
-        return s.stop()
-
-    return after
+    return probe.PeakRoomSampler().start().stop()
 
 
-def test_returns_the_peak(sampler):
-    assert sampler(26, "4 104") == 4
+def test_returns_the_peak(monkeypatch):
+    assert _stop_with(monkeypatch, "4 260") == 4
 
 
-def test_a_loaded_runner_still_passes(sampler):
-    assert sampler(26, "4 13") == 4
+def test_a_loaded_runner_still_passes(monkeypatch):
+    assert _stop_with(monkeypatch, "4 5000") == 4
 
 
-def test_a_stalled_sampler_is_not_a_pass(sampler):
+def test_a_stalled_sampler_is_not_a_pass(monkeypatch):
     with pytest.raises(AssertionError, match="not trustworthy"):
-        sampler(26, "4 12")
+        _stop_with(monkeypatch, "4 5001")
 
 
 def test_a_sampler_that_did_not_start_fails(monkeypatch):

@@ -25,13 +25,19 @@ this runs.
 from __future__ import annotations
 
 import contextlib
-import time
 
 from helpers.backend_rpc import backend_rpc
 
 SAMPLE_MS = 250
 # The two calls still start a VM each, on a runner that may be saturated.
 RPC_TIMEOUT_S = 90
+# Longest stretch allowed without a sample: CI's idle drain (CRDT_IDLE_EXIT_MS).
+# A tolerance for runner stalls, not proof that nothing came and went inside it:
+# the LRU sweep (CRDT_LRU_SWEEP_MS, 3 s in CI) can evict rooms sooner.
+MAX_GAP_MS = 5_000
+# The sampler exits by itself after this, so a lost abort (killed job, rpc
+# timeout) cannot leave it running on staging. Above test_77's own timeout.
+MAX_LIFE_MS = 30 * 60_000
 
 # ONE logical Elixir line each: `bin/engram rpc` takes the expression as a
 # single argv (same constraint room_probe.py documents).
@@ -39,18 +45,25 @@ _KILL = (
     "if p = Process.whereis(:e2e_room_peak), "
     "do: (Process.unregister(:e2e_room_peak); Process.exit(p, :kill)); "
 )
+# `gap` is the longest time between two finished samples, measured by the sampler
+# itself: a sample COUNT would also credit the ones taken while a slow stop rpc
+# boots, after the window it is meant to vouch for.
 _START = (
-    _KILL + "count = fn -> length(DynamicSupervisor.which_children("
-    "Engram.Notes.CrdtDocSupervisor)) end; "
-    "loop = fn loop, peak, n -> "
-    "receive do {:stop, from, ref} -> send(from, {ref, max(peak, count.()), n + 1}) "
-    f"after {SAMPLE_MS} -> loop.(loop, max(peak, count.()), n + 1) end end; "
-    "pid = spawn(fn -> loop.(loop, count.(), 1) end); "
+    _KILL + "now = fn -> System.monotonic_time(:millisecond) end; t0 = now.(); "
+    "sample = fn {peak, last, gap} -> "
+    "n = length(DynamicSupervisor.which_children(Engram.Notes.CrdtDocSupervisor)); "
+    "t = now.(); {max(peak, n), t, max(gap, t - last)} end; "
+    "loop = fn loop, acc -> "
+    "receive do {:stop, from, ref} -> "
+    "{peak, _, gap} = sample.(acc); send(from, {ref, peak, gap}) "
+    f"after {SAMPLE_MS} -> "
+    f"if now.() - t0 < {MAX_LIFE_MS}, do: loop.(loop, sample.(acc)) end end; "
+    "pid = spawn(fn -> loop.(loop, sample.({0, t0, 0})) end); "
     "Process.register(pid, :e2e_room_peak); IO.puts(:started)"
 )
 _STOP = (
     "ref = make_ref(); send(:e2e_room_peak, {:stop, self(), ref}); "
-    "receive do {^ref, peak, n} -> IO.puts([to_string(peak), 32, to_string(n)]) "
+    "receive do {^ref, peak, gap} -> IO.puts([to_string(peak), 32, to_string(gap)]) "
     "after 30_000 -> raise(to_string(:sampler_silent)) end"
 )
 
@@ -61,7 +74,6 @@ class PeakRoomSampler:
     def start(self) -> PeakRoomSampler:
         out = backend_rpc(_START, timeout=RPC_TIMEOUT_S)
         assert out.splitlines()[-1:] == ["started"], f"room sampler: {out!r}"
-        self._started = time.monotonic()
         return self
 
     def abort(self) -> None:
@@ -71,12 +83,9 @@ class PeakRoomSampler:
 
     def stop(self) -> int:
         """Final sample, then the peak. Raises if the sampler died or stalled."""
-        elapsed = time.monotonic() - self._started
         out = backend_rpc(_STOP, timeout=RPC_TIMEOUT_S)
-        peak, samples = map(int, out.splitlines()[-1].split())
-        # A peak from a handful of samples proves nothing. One every 2 s is an
-        # eighth of the intended rate, so load alone does not fail this.
-        assert samples >= elapsed / 2, (
-            f"only {samples} room samples in {elapsed:.0f}s: the peak is not trustworthy"
+        peak, gap_ms = map(int, out.splitlines()[-1].split())
+        assert gap_ms <= MAX_GAP_MS, (
+            f"no room sample for {gap_ms} ms: the peak is not trustworthy"
         )
         return peak
