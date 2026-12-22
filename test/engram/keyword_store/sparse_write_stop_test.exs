@@ -37,8 +37,16 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
     test_pid = self()
 
     # `collection_info` answers whatever the test stores here; nil is the
-    # unreadable shape every other request gets.
-    {:ok, info} = Agent.start_link(fn -> nil end)
+    # unreadable shape every other request gets. Not linked: a background
+    # check (`Qdrant.keyword_vector?/1`) may still ask it when the test process
+    # is gone, so it stops only once the test's tasks have ended.
+    {:ok, info} = Agent.start(fn -> nil end)
+
+    on_exit(fn ->
+      await_tasks(test_pid)
+      Agent.stop(info)
+      Engram.Cache.clear_local(:qdrant_keyword_vector)
+    end)
 
     Bypass.stub(bypass, :any, :any, fn conn ->
       {:ok, body, conn} = Plug.Conn.read_body(conn, length: 50_000_000)
@@ -169,7 +177,27 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
   defp probe_on do
     ServiceConfig.put_override(:qdrant_keyword_probe, true)
     Engram.Cache.clear_local(:qdrant_keyword_vector)
-    on_exit(fn -> Engram.Cache.clear_local(:qdrant_keyword_vector) end)
+  end
+
+  # Waits for the supervised tasks `test_pid` started, the background check
+  # among them. Production never waits for that one, by design.
+  defp await_tasks(test_pid) do
+    for pid <- Task.Supervisor.children(Engram.TaskSupervisor), started_by?(pid, test_pid) do
+      ref = Process.monitor(pid)
+      assert_receive {:DOWN, ^ref, :process, _, _}, 5_000
+    end
+  end
+
+  # A task that has not noted its callers yet counts too.
+  defp started_by?(pid, test_pid) do
+    case Process.info(pid, :dictionary) do
+      {:dictionary, dict} ->
+        {_, callers} = List.keyfind(dict, :"$callers", 0, {:"$callers", [test_pid]})
+        test_pid in callers
+
+      nil ->
+        false
+    end
   end
 
   # A node's boot check: the read of the collection that nothing waits for.
