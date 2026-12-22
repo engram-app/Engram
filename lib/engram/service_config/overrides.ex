@@ -89,6 +89,10 @@ defmodule Engram.ServiceConfig.Overrides do
     payload_backfill: :boolean,
     payload_backfill_points_per_min: {:integer, 1..100_000},
     rebuild_max_disk_percent: {:integer, 1..100},
+    # Doubled chunk sizes, chunker version 6 (`Engram.Parsers.Markdown`), and
+    # the version rebuild's Voyage tokens a minute (`Engram.Rebuild`).
+    chunk_2x: :boolean,
+    rebuild_tokens_per_minute: {:integer, 1_000..10_000_000},
     # Emergency plugin-version floor (`Engram.PluginVersion.effective_minimum/0`)
     # and its kill switch (absent = on; false = every lock is ignored). The lock
     # value is a validated JSON map, never free-form.
@@ -338,6 +342,11 @@ defmodule Engram.ServiceConfig.Overrides do
     # The B2 body read switch: a reviewed flags PR on prod and staging, a DB
     # row on self-host.
     body_from_state: :db_fallback,
+    # The 2x re-chunk's switch, default off, and the rebuild's token pace: a
+    # reviewed flags PR on prod and staging, a DB row on self-host. On alone
+    # it embeds nothing: the pass also needs a budget sealed for chunker 6.
+    chunk_2x: :db_fallback,
+    rebuild_tokens_per_minute: :db_fallback,
     # kwsearch generations and the search-ranking knobs (gen 2 bundle #3095,
     # read switch #3111): a reviewed flags PR on prod and staging, a DB row on
     # self-host. Without these the flags parser dropped them as unknown.

@@ -4,7 +4,7 @@ defmodule Engram.Parsers.Markdown do
 
   Splits content at heading boundaries, builds title and heading context
   prefixes, and splits large sections at content-defined paragraph, line, sentence or
-  word boundaries (~512 tokens / 2048 bytes).
+  word boundaries (`sizes/1`: 2048 bytes, about 512 tokens, or doubled).
   The chunking runs in Rust: native/engram_native/src/chunker.rs.
   """
 
@@ -13,6 +13,7 @@ defmodule Engram.Parsers.Markdown do
   alias Engram.Notes.KeyAliases
   alias Engram.Notes.LineEndings
   alias Engram.Notes.OkfFields
+  alias Engram.ServiceConfig
 
   # #1620 — bump when a change alters the chunks `parse/2` emits for input it
   # already handled: a different split point, different chunk text, different
@@ -33,7 +34,17 @@ defmodule Engram.Parsers.Markdown do
   #     (`KeyAliases`). The bump alone rebuilds nothing: until
   #     `INDEX_REBUILD=on`, `Engram.Rebuild.target_versions/0` stays at the
   #     pins (3), so no note is version-stale.
+  # 6: the same chunker at doubled sizes (`sizes/1`), built only while
+  #     `:chunk_2x` is on. A setting, not a bump: prod runs with
+  #     `INDEX_REBUILD=on`, so a build that said 6 by itself would start a
+  #     paid pass on deploy.
   @chunker_version 5
+  @chunker_2x 6
+
+  # Bytes: {most per chunk, merge below, cut window, runt}. The one source of
+  # the sizes; Rust takes them as an argument (`chunker::Sizes`).
+  @sizes_1x {2_048, 512, 1_024, 512}
+  @sizes_2x {4_096, 1_024, 2_048, 1_024}
 
   @data_exts [".canvas", ".base"]
 
@@ -47,12 +58,24 @@ defmodule Engram.Parsers.Markdown do
   rebuilt rather than skipped, which is how a chunker fix reaches notes
   nobody edits.
   """
-  # No @spec: the body is a literal, so dialyzer narrows the success typing to
-  # that exact integer and rejects any wider contract as a supertype.
-  def chunker_version, do: @chunker_version
+  # No @spec: the success typing is exactly these two integers, and dialyzer
+  # rejects any wider contract as a supertype.
+  def chunker_version,
+    do: if(ServiceConfig.get(:chunk_2x, false) == true, do: @chunker_2x, else: @chunker_version)
 
-  @doc "Most bytes of `text` one chunk holds (`MAX_CHUNK` in chunker.rs)."
-  def max_chunk, do: 2_048
+  @doc "The chunk sizes of a chunker version (nil: before the stamp existed)."
+  # No @spec, as `chunker_version/0`.
+  def sizes(version) when is_integer(version) and version >= @chunker_2x, do: @sizes_2x
+  def sizes(_version), do: @sizes_1x
+
+  @doc "Most bytes of `text` one chunk of this build holds."
+  def max_chunk, do: max_chunk(chunker_version())
+
+  @doc """
+  Most bytes of `text` one chunk cut at `version` holds. For stored chunks
+  give their note's own stamp: `:chunk_2x` can be off while notes hold v6 ones.
+  """
+  def max_chunk(version), do: version |> sizes() |> elem(0)
 
   @doc """
   Parse markdown content into indexable chunks.
@@ -95,6 +118,10 @@ defmodule Engram.Parsers.Markdown do
 
   `frontmatter:` the caller's `FlatFields.frontmatter/1` of `content`,
   reused instead of splitting and parsing the block again (parse once).
+
+  `chunker:` the chunker version whose sizes to cut at (`sizes/1`), 5 when
+  not given. An index pass gives the version it stamps; a reader of stored
+  points gives the note's own stamp, or its chunks match no row.
 
   Exception: when frontmatter is present, a synthetic chunk carrying the raw
   frontmatter block is appended last, with `heading_path` fixed to
@@ -141,7 +168,13 @@ defmodule Engram.Parsers.Markdown do
       end
 
     content
-    |> Engram.Native.chunk(folder, title, aliases, lead(fm), legacy?)
+    |> Engram.Native.chunk(
+      folder,
+      title,
+      aliases,
+      lead(fm),
+      {legacy?, sizes(opts[:chunker])}
+    )
     |> canvas_cards(path, content)
     |> Enum.with_index(fn {text, context_text, embed_text, {headings, members}, char_start,
                            char_end, kind},

@@ -423,7 +423,7 @@ defmodule Engram.Fixtures do
 
     {m, pos} =
       Enum.find_value(1..(n - 1)//1, fn m ->
-        chunks = Engram.Indexing.display_chunks(text, path, m)
+        chunks = Engram.Indexing.display_chunks(text, path, m, nil)
 
         with true <- map_size(chunks) == m,
              {pos, c} <- Enum.find(chunks, fn {_pos, c} -> String.contains?(c.text, match) end),
@@ -506,7 +506,7 @@ defmodule Engram.Fixtures do
       {ct, nonce} = Envelope.encrypt(text, dek, aad)
       :ok = write_note_body!(id, content_ciphertext: ct, content_nonce: nonce)
 
-      chunks = Engram.Indexing.display_chunks(text, path, held + adds[id])
+      chunks = Engram.Indexing.display_chunks(text, path, held + adds[id], nil)
       shown = get_in(chunks, [pos, :text]) || text
       {id, Engram.Indexing.text_sum(ck, shown)}
     end)

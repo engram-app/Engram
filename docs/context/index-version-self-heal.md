@@ -377,6 +377,38 @@ The gate verdict is cached 30 s per node, so a disk-percent change lands
 within 15 s + 30 s. `Engram.ServiceConfig.list()` shows what is set. Self-host
 leaves all three unset: the defaults (on, 10,000, 75) apply.
 
+## The 2x chunk sizes are a setting (chunker 6)
+
+`chunk_2x` (service flag, default off) makes this build chunker 6: the same
+chunker with every size doubled (`Markdown.sizes/1`, passed to Rust as an
+argument). It is a setting and not an `@chunker_version` bump because prod
+runs with `INDEX_REBUILD=on`: a bump would start a paid pass on deploy.
+
+- **The flag alone embeds nothing.** `rebuild_ledger.chunker_version` names
+  the chunker a budget was sealed for (NULL is 5). While it is not the
+  build's, `Rebuild.mode/0` reads `off` and the target stays the last
+  completed pass.
+- **Order:** `INDEX_REBUILD=dry_run`, then `chunk_2x`, then wait for the dry
+  run to seal (it first drops the old manifest, pins and ledger), then `on`.
+- **An index pass** cuts at the target version and stamps what it cut. **A
+  reader of stored points** (search text, keyword feed, resparse, key
+  rotation) cuts at the note's own `chunker_version`. Give a new caller of
+  `Markdown.parse/3` the right one: the wrong sizes match no stored row.
+- **A budget halt** drops the target to 5, but a note already at 6 stays at
+  6 when edited, so the resumed pass does not pay for it twice.
+- **An edit during the pass** of a note still at 5 re-cuts all of it at 6, so
+  the owner's embed bucket is charged for the whole note, not the edit.
+- **How big a stored chunk can be** also comes from the note's stamp
+  (`Markdown.max_chunk/1`: the search window, the recap token estimate), never
+  from the flag, which a rollback turns off while v6 notes remain.
+- **Rollback:** before the pass, anything goes. During or after it: turn
+  `INDEX_REBUILD` off, **leave `chunk_2x` on**, and stay on a release that has
+  chunker 6 (`priv/release_floor`); notes at 6 then stay at 6 when edited.
+  With `chunk_2x` off they stay valid (`<`, not `!=`) and keep their text, but
+  an edit re-cuts that note at v5 and pays for its resized chunks.
+- `rebuild_tokens_per_minute` (default 150,000) is the pass's Voyage pace. The
+  Grafana token-rate alert is set from the default: raise both together.
+
 ## Measuring disk
 
 - **Staging per-point numbers do not predict prod.** Staging (SlowRaid
