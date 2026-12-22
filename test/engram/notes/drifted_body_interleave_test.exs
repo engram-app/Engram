@@ -83,7 +83,10 @@ defmodule Engram.Notes.DriftedBodyInterleaveTest do
     CheckpointInterleave.release(point, pid)
     Task.await(parked, 15_000)
     save.()
+    copies(user, id)
+  end
 
+  defp copies(user, id) do
     {:ok, revs} =
       Repo.with_tenant(user.id, fn -> Repo.all(from(r in Revision, where: r.note_id == ^id)) end)
 
@@ -116,6 +119,31 @@ defmodule Engram.Notes.DriftedBodyInterleaveTest do
     end
 
     assert race(ctx, edit, :body_judged) == [@drifted]
+  end
+
+  # The rotation looked for copies before this save, already past its own gate,
+  # made one: that copy would stay under the old key.
+  test "a save that a key rotation overtook makes no copy", %{user: user, vault: vault} = ctx do
+    set_lock = fn at ->
+      Repo.update_all(
+        from(u in Engram.Accounts.User, where: u.id == ^user.id),
+        [set: [dek_rotation_locked_at: at]],
+        skip_tenant_check: true
+      )
+
+      Engram.Accounts.evict_user(user.id)
+    end
+
+    assert race(ctx, fn _save -> set_lock.(DateTime.utc_now(:microsecond)) end, :body_judged) ==
+             []
+
+    {:ok, note} = Crypto.decrypt_note_fields_stored(Engram.Fixtures.raw_note!(ctx.id), user)
+    assert note.content == @drifted
+
+    set_lock.(nil)
+    write = fn _ -> "new\n" end
+    assert {{:ok, _}, _} = Notes.rmw_note(user, vault, "a.md", write, actor: "mcp")
+    assert copies(user, ctx.id) == [@drifted]
   end
 
   # A plugin's rename: the old path is deleted, the id comes back at another.

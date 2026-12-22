@@ -41,7 +41,7 @@ defmodule Engram.Notes.DriftedBody do
 
   alias Engram.Accounts.User
   alias Engram.Crypto
-  alias Engram.Crypto.Envelope
+  alias Engram.Crypto.{Envelope, RotationGate, RotationInProgressError}
   alias Engram.Notes.{BodyDrift, CrdtText, LineEndings, Note, NoteBody, Revisions}
   alias Engram.{Repo, ServiceConfig}
 
@@ -152,9 +152,20 @@ defmodule Engram.Notes.DriftedBody do
   def keep(:clean), do: :ok
 
   def keep({:keep, %Note{} = note, hash}) do
+    :ok = hold_off_rotation!(note.user_id)
     result = copy_fun().(note, hash)
     :telemetry.execute(@event, %{count: 1}, %{result: to_string(result), kind: kind(note.path)})
     if result == :failed, do: {:error, :drifted_body_not_kept}, else: :ok
+  end
+
+  # A rotation does not rewrap copies, so it asks for them once it holds the
+  # user's lock. This holds the user row until the save commits: a rotation
+  # either waits and sees this copy, or came first and the save stops here,
+  # answered as every save during a rotation is.
+  defp hold_off_rotation!(user_id) do
+    if RotationGate.check(user_id, share_lock: true) == {:error, :rotation_in_progress},
+      do: raise(RotationInProgressError),
+      else: :ok
   end
 
   # Test seam, as `CanvasHeal`'s: compiled in only by config/test.exs.

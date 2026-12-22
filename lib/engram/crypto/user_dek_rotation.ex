@@ -99,7 +99,8 @@ defmodule Engram.Crypto.UserDekRotation do
   defp do_rotate(user_id) do
     # Asked twice: first without the lock, so a refusal never releases a stale
     # lock (a crashed rotation's) it would have taken over; then under it, for
-    # a copy a save made in between. A locked user makes no more.
+    # a copy a save made in between. A locked user makes no more: the lock
+    # waits for a save in flight (`DriftedBody.keep/1` holds the user row).
     with {:ok, user} <- load_user(user_id),
          :ok <- refuse_drift_copies(user_id),
          {:ok, _locked_at} <- RotationLock.acquire(user_id),
