@@ -4639,7 +4639,7 @@ defmodule Engram.Notes do
   # the rule of the body read and the checkpoint guard). Not when `state`, the
   # row's own, held the board: the user emptied it in the tail, and serving the
   # stored body would let a move or an edit bring the cards back.
-  defp doc_text(doc, state, path, stored) do
+  defp doc_text(doc, state, path, stored) when is_binary(path) do
     text = CrdtBridge.project(doc, path)
 
     if CrdtBridge.shape(path) == :canvas and BodyDrift.board_lost?(text, stored || "") and
@@ -5170,7 +5170,7 @@ defmodule Engram.Notes do
 
   def current_text(user, %Note{} = note, tail) when is_list(tail) do
     with {:ok, decrypted} <- Crypto.maybe_decrypt_note_fields(note, user) do
-      if stored_current?(decrypted, tail),
+      if stored_current?(%{decrypted | path: type_path(user, decrypted)}, tail),
         do: {:ok, decrypted.content || ""},
         else: authoritative_content(user, decrypted, tail)
     end
@@ -5201,7 +5201,27 @@ defmodule Engram.Notes do
   # come from the same statement as `note` (or be read while it is locked).
   # The doc is a read-modify-write's `merge_doc:`, so it mints under the
   # note's server id (`CrdtBridge.doc_from_state/2`).
+  # The one read of a note's text from its doc. The doc's shape comes from the
+  # note's type, so a row with no stored path (a worker's raw row) gives it
+  # here: read as markdown, a canvas projects as "" (Engram#3195).
   defp authority(user, note, tail) do
+    case type_path(user, note) do
+      nil -> {:error, :unknown_note_type}
+      path -> authority_of(user, %{note | path: path}, tail)
+    end
+  end
+
+  # What gives a note's type (`Name.type_path/2`), nil when nothing does.
+  defp type_path(_user, %Note{path: path}) when is_binary(path), do: path
+
+  defp type_path(user, %Note{} = note) do
+    case Crypto.get_dek(user) do
+      {:ok, dek} -> Name.type_path(note, dek)
+      _ -> nil
+    end
+  end
+
+  defp authority_of(user, note, tail) do
     case Crypto.decrypt_crdt_state(note, user) do
       {:ok, nil} ->
         legacy_authority(user, note, tail)
@@ -8360,16 +8380,23 @@ defmodule Engram.Notes do
     end
   end
 
+  # `row` is the raw re-read (no path); the note's type is `fresh`'s, decrypted
+  # with its derived path. A note whose type does not read serves its row.
   defp project_resolved(user, fresh, row, state, tail_rows) do
-    case CrdtBridge.doc_from_state(state) do
+    path = type_path(user, fresh)
+
+    case path && CrdtBridge.doc_from_state(state) do
       {:ok, doc} ->
         applied = CrdtPersistence.apply_tail_rows(doc, user, row.id, tail_rows)
         stored = fresh.content || ""
-        text = doc_text(doc, state, row.path, stored)
+        text = doc_text(doc, state, path, stored)
 
         if trust_projection?("feed", row.id, user, {text, applied, tail_rows}, stored),
           do: %{fresh | content: text},
           else: fresh
+
+      nil ->
+        fresh
 
       {:error, reason} ->
         Logger.error(
