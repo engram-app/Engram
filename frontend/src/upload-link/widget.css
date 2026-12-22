@@ -1,0 +1,30 @@
+/* The chat box on top of main.css: the host's system font and neutral surface
+   and text colors. Engram's accent stays on the primary button only. Unlayered
+   and after main.css, so these win. Hosts that send their own colors replace
+   them (host-theme.ts). */
+:root {
+	--background: #fff;
+	--foreground: #0d0d0d;
+	--muted: #f4f4f4;
+	--muted-foreground: #5d5d5d;
+	--border: #e3e3e3;
+	--input: #e3e3e3;
+	/* --primary under white text is 3.7:1; the ink shade passes AA. */
+	--primary: var(--primary-ink);
+}
+.dark {
+	--background: #212121;
+	--foreground: #fff;
+	--muted: #303030;
+	--muted-foreground: #b4b4b4;
+	--border: #444;
+	--input: #444;
+	--primary: oklch(87% 0.1481 202.88);
+	--primary-ink: var(--primary);
+}
+html {
+	font-family: var(--host-font, system-ui, sans-serif);
+}
+body {
+	padding: var(--safe-top, 0) var(--safe-right, 0) var(--safe-bottom, 0) var(--safe-left, 0);
+}

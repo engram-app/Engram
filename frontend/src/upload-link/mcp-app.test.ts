@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { connectHost, linkFromResult } from "./mcp-app";
+import { connectHost, linkFromResult, reportSize } from "./mcp-app";
 
 const URL_WITH_TOKEN = "https://app.engram.page/upload#eup_abc";
 
@@ -41,6 +41,22 @@ describe("linkFromResult", () => {
 		expect(linkFromResult({ structuredContent: { url: URL_WITH_TOKEN } })).toEqual({
 			token: "eup_abc",
 			url: URL_WITH_TOKEN,
+		});
+	});
+
+	it("carries what the link allows, for display", () => {
+		const structuredContent = {
+			url: URL_WITH_TOKEN,
+			folder: "inbox",
+			max_files: 5,
+			max_bytes: 9,
+			expires_at: "2026-12-18T20:00:00Z",
+		};
+		expect(linkFromResult({ structuredContent })).toMatchObject({
+			folder: "inbox",
+			maxFiles: 5,
+			maxBytes: 9,
+			expiresAt: "2026-12-18T20:00:00Z",
 		});
 	});
 
@@ -101,13 +117,142 @@ describe("connectHost", () => {
 		await expect(connectHost(win).link).resolves.toBe(null);
 	});
 
-	it("openLink asks the host, and rejects on a host error so the caller can fall back", async () => {
-		const { win, posted, send } = fakeHost();
-		const host = connectHost(win);
-		const opening = host.openLink(URL_WITH_TOKEN);
-		const req = posted.find((m) => m.method === "ui/open-link");
+	/** A host that answered initialize with these capabilities and context. */
+	async function connected(hostCapabilities = {}, hostContext = {}) {
+		const fake = fakeHost();
+		const open = vi.fn();
+		const host = connectHost(Object.assign(fake.win, { open }));
+		fake.send({
+			jsonrpc: "2.0",
+			id: fake.posted[0]?.id,
+			result: { hostCapabilities, hostContext },
+		});
+		const sent = (method: string) => fake.posted.filter((m) => m.method === method);
+		await vi.waitUntil(() => sent("ui/notifications/initialized").length === 1);
+		return { ...fake, host, open, sent };
+	}
+
+	it.each([
+		["a cancelled tool", "ui/notifications/tool-cancelled", { reason: "user action" }],
+		["an error result", "ui/notifications/tool-result", { isError: true, content: [] }],
+	])("%s ends the wait", async (_name, method, params) => {
+		const { send, host } = await connected();
+		send({ jsonrpc: "2.0", method, params });
+		await expect(host.link).resolves.toBe("cancelled");
+	});
+
+	it("answers ping and teardown, and refuses requests it does not know", async () => {
+		const { send, posted } = await connected();
+		send({ jsonrpc: "2.0", id: "a", method: "ping" });
+		expect(posted.at(-1)).toEqual({ jsonrpc: "2.0", id: "a", result: {} });
+		send({ jsonrpc: "2.0", id: 7, method: "ui/resource-teardown", params: { reason: "x" } });
+		expect(posted.at(-1)).toEqual({ jsonrpc: "2.0", id: 7, result: {} });
+		send({ jsonrpc: "2.0", id: 8, method: "tools/call" });
+		expect(posted.at(-1)).toMatchObject({ id: 8, error: { code: -32_601 } });
+		const count = posted.length;
+		send({ jsonrpc: "2.0", method: "ui/notifications/unknown" });
+		expect(posted).toHaveLength(count);
+	});
+
+	it("sends the model context and a chat message only to a host that takes them", async () => {
+		const able = await connected({ updateModelContext: { text: {} }, message: { text: {} } });
+		expect(able.host.canMessage()).toBe(true);
+		able.host.updateContext("saved a.txt");
+		expect(able.sent("ui/update-model-context")[0]?.params).toEqual({
+			content: [{ type: "text", text: "saved a.txt" }],
+		});
+		const told = able.host.message("done");
+		const [message] = able.sent("ui/message");
+		expect(message?.params).toEqual({
+			role: "user",
+			content: [{ type: "text", text: "done" }],
+		});
+		able.send({ jsonrpc: "2.0", id: message?.id, result: { isError: true } });
+		await expect(told).resolves.toBe(false);
+
+		const plain = await connected();
+		expect(plain.host.canMessage()).toBe(false);
+		plain.host.updateContext("saved a.txt");
+		await expect(plain.host.message("done")).resolves.toBe(false);
+		expect(plain.sent("ui/update-model-context")).toEqual([]);
+		expect(plain.sent("ui/message")).toEqual([]);
+	});
+
+	it("knows the host's tallest box, and follows changes", async () => {
+		const { host, send } = await connected({}, { containerDimensions: { maxHeight: 300 } });
+		expect(host.maxHeight()).toBe(300);
+		const change = (params: object) =>
+			send({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params });
+		change({ theme: "dark" });
+		expect(host.maxHeight()).toBe(300);
+		change({ containerDimensions: { height: 200 } });
+		expect(host.maxHeight()).toBe(200);
+		change({ containerDimensions: { width: 400 } });
+		expect(host.maxHeight()).toBe(undefined);
+	});
+
+	it("opens a window itself only when the host does not open links", async () => {
+		const plain = await connected();
+		plain.host.openLink(URL_WITH_TOKEN);
+		expect(plain.open).toHaveBeenCalledWith(URL_WITH_TOKEN, "_blank", "noopener,noreferrer");
+		expect(plain.sent("ui/open-link")).toEqual([]);
+	});
+
+	it("leaves it at the host's answer when the host opens links", async () => {
+		const { host, open, send, sent } = await connected({ openLinks: {} });
+		vi.useFakeTimers();
+		host.openLink(URL_WITH_TOKEN);
+		const [req] = sent("ui/open-link");
 		expect(req?.params).toEqual({ url: URL_WITH_TOKEN });
-		send({ jsonrpc: "2.0", id: req?.id, error: { code: -32_601, message: "no" } });
-		await expect(opening).rejects.toThrow();
+		await vi.advanceTimersByTimeAsync(60_000);
+		send({ jsonrpc: "2.0", id: req?.id, error: { code: -32_000, message: "denied" } });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(open).not.toHaveBeenCalled();
+	});
+
+	it("passes on the host's context at the start and on each change", async () => {
+		const { win, posted, send } = fakeHost();
+		const onContext = vi.fn();
+		connectHost(win, onContext);
+		send({ jsonrpc: "2.0", id: posted[0]?.id, result: { hostContext: { theme: "dark" } } });
+		await vi.waitFor(() => expect(onContext).toHaveBeenCalledWith({ theme: "dark" }));
+		send({
+			jsonrpc: "2.0",
+			method: "ui/notifications/host-context-changed",
+			params: { theme: "light" },
+		});
+		expect(onContext).toHaveBeenLastCalledWith({ theme: "light" });
+	});
+});
+
+describe("reportSize", () => {
+	it("reports the content's height as it grows and shrinks, never 0 or the frame's", () => {
+		let fire: () => void = () => undefined;
+		vi.stubGlobal(
+			"ResizeObserver",
+			class {
+				constructor(cb: () => void) {
+					fire = cb;
+				}
+				observe() {}
+				disconnect() {}
+			},
+		);
+		const { win, posted } = fakeHost();
+		let height = 210.4;
+		const documentElement = {
+			scrollWidth: 360,
+			scrollHeight: 900,
+			getBoundingClientRect: () => ({ height }),
+		};
+		reportSize(Object.assign(win, { document: { documentElement } }));
+		fire();
+		expect(posted.at(-1)?.params).toEqual({ width: 360, height: 211 });
+		height = 90;
+		fire();
+		height = 0;
+		fire();
+		expect(posted.at(-1)?.params).toEqual({ width: 360, height: 90 });
+		vi.unstubAllGlobals();
 	});
 });

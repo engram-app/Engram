@@ -1,6 +1,7 @@
 import { directUpload, type UploadOpts } from "../api/attachment-transfer";
 import { ApiError } from "../api/client";
 import { linkPath, MAX_SUFFIX, suffixedName } from "./names";
+import { unfinished } from "./unfinished";
 
 /** The server refused the path because a file is already there. */
 export function isExists(e: unknown): boolean {
@@ -23,11 +24,15 @@ export async function uploadIntoFolder(
 	opts: UploadOpts = {},
 	upload: typeof directUpload = directUpload,
 ): Promise<Uploaded> {
+	const before = unfinished.get(file);
+	const { n: from, resume } = before?.resume.again ? before : { n: 0, resume: {} };
 	let last: unknown;
-	for (let n = 0; n <= MAX_SUFFIX; n++) {
+	for (let n = from; n <= MAX_SUFFIX; n++) {
 		const name = n === 0 ? file.name : suffixedName(file.name, n);
+		unfinished.set(file, { n, resume });
 		try {
-			await upload(file, linkPath(folder, name), opts);
+			await upload(file, linkPath(folder, name), { ...opts, resume });
+			unfinished.delete(file);
 			return { name };
 		} catch (e) {
 			if (!isExists(e)) {
