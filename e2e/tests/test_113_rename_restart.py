@@ -151,6 +151,9 @@ async def _rename_edit_restart(inst_a, inst_b, cdp_b, api, restart, peer_edits: 
             api.wait_for_note_content(old, peer)
 
         await restart()
+        assert await cdp_b.evaluate(f"!!{PLUGIN_PATH}.settings.apiKey") is True, (
+            "precondition: B lost its login in the restart"
+        )
         await _wait_startup_pass(cdp_b, note_id)
         assert not await cdp_b.check_stream_connected(), "precondition: B must start offline"
         assert api.get_note(old) and not api.get_note(new), (
@@ -192,6 +195,14 @@ async def test_obsidian_restart_keeps_the_text_once(kill, fresh_instance_pair, r
     inst_a, inst_b, cdp_a, cdp_b = fresh_instance_pair
     await cdp_a.wait_for_stream_connected()
     await cdp_b.wait_for_stream_connected()
+
+    if kill:
+        # The login is in the profile's localStorage, which Chromium writes to
+        # disk lazily: killed seconds after its first start, B comes back signed
+        # out. A clean quit first saves it, like a login from an earlier day.
+        inst_b.stop(keep_config=True)
+        await inst_b.async_start(restart=True)
+        await cdp_b.wait_for_stream_connected()
 
     async def restart() -> None:
         inst_b.stop(keep_config=True, kill=kill)

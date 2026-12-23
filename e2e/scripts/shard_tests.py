@@ -17,7 +17,9 @@ DEFAULT_SECONDS = 4
 # Measured on run 156822423931 / 156822423977 (2026-12-21). Rough is fine.
 SECONDS = {
     "test_108_uncascaded_folder_moves.py": 159,
-    "test_113_rename_restart.py": 90,  # estimate: two of its tests boot their own pair
+    # Run 51338082498: 129, of which 60 was the kill case waiting for a signed-out
+    # device. That wait is gone; the case has one more restart (about 5) instead.
+    "test_113_rename_restart.py": 75,
     "test_107_plugin_folder_ops.py": 61,
     "test_77_bulk_first_sync.py": 31,
     "test_112_attachment_row_at_note_path.py": 30,  # run 51016221416
