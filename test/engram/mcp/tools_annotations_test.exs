@@ -10,11 +10,11 @@ defmodule Engram.MCP.ToolsAnnotationsTest do
   # limits for a WRITE (an upload with this connection's credential), so a
   # read-only grant must neither list nor call it (#174). Its download twin is
   # here: it hands out where to READ a file, which a read grant may do.
-  # `probe_chat_files` only reports the shape of its argument and stores
+  # The chat file probes only report the shape of their argument and store
   # nothing.
   @read_only ~w(list_vaults set_vault search_notes list_tags list_fields list_folders list_folder
                 suggest_folder get_note get_notes get_attachment_download_target
-                probe_chat_files)
+                probe_chat_files probe_chat_file)
 
   # Not purely additive (overwrites, removes, renames, moves), or a send that
   # cannot be taken back (OpenAI plugin guidelines 6.3).

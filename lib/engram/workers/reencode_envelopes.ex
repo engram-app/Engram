@@ -427,7 +427,7 @@ defmodule Engram.Workers.ReencodeEnvelopes do
 
     user_id
     |> Repo.with_tenant!(fn -> stored_sizes(column, ids) end)
-    |> chunk_by_bytes(setting(:chunk_bytes, @chunk_bytes))
+    |> IdWindows.chunk_by_bytes(setting(:chunk_bytes, @chunk_bytes))
     |> reencode_chunks(user_id, column, deadline, List.last(ids), written)
   end
 
@@ -450,25 +450,6 @@ defmodule Engram.Workers.ReencodeEnvelopes do
     |> order_by([r], field(r, ^key))
     |> select([r], {field(r, ^key), fragment("octet_length(?)", field(r, ^ct))})
     |> Repo.all()
-  end
-
-  @doc false
-  # Splits `[{id, bytes}]` into chunks of ids whose bytes sum to at most
-  # `budget`. A row alone over the budget is its own chunk. Public for tests.
-  def chunk_by_bytes(sizes, budget) do
-    sizes
-    |> Enum.chunk_while(
-      {[], 0},
-      fn {id, bytes}, {acc, total} ->
-        if acc != [] and total + bytes > budget,
-          do: {:cont, Enum.reverse(acc), {[id], bytes}},
-          else: {:cont, {[id | acc], total + bytes}}
-      end,
-      fn
-        {[], _} -> {:cont, {[], 0}}
-        {acc, _} -> {:cont, Enum.reverse(acc), {[], 0}}
-      end
-    )
   end
 
   defp reencode_chunks([], _user_id, _column, deadline, last_id, _written),

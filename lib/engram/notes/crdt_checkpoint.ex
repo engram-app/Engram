@@ -92,6 +92,17 @@ defmodule Engram.Notes.CrdtCheckpoint do
       every tail row up to now. When both are omitted, the watermark is captured
       here BEFORE the doc is encoded, so rows landing mid-encode survive the
       prune. `:prune_ids` takes precedence when present.
+    * `:format_only`: `{stored_hash, canonical_hash}` from a caller that
+      proved the change is frontmatter formatting only
+      (`Engram.Workers.NormalizeFrontmatter`, #3065). The write lands only
+      when the row still holds `stored_hash` and the doc projects to
+      `canonical_hash`; anything else is skipped. It is still a normal
+      content write (version, seq, fanout, announce), but it records no
+      edit in history (`DriftedBody` still keeps the replaced text), queues
+      no embed or link job (the chunks and links are unchanged), and carries
+      the embed stamps forward: `embed_hash` and `dense_indexed_hash` move to
+      the new hash where they equalled the old. `updated_at` stays: nobody
+      edited the note, so it must not lead the recent lists.
 
   Never called per-keystroke — driven by `CrdtCheckpointTimer` (debounced)
   and by `CrdtPersistence.unbind/3` on room exit. Never raises: any internal
@@ -219,7 +230,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
 
     # #1710: decided once, before the transaction (see Revisions moduledoc), so
     # the billing lookup never runs under the vault row lock next_seq! takes.
-    recording = Revisions.recording?(user)
+    recording = recording?(user, opts)
     opts = Keyword.put(opts, :recording, recording)
     generation = Keyword.get(opts, :generation, 0)
 
@@ -469,6 +480,11 @@ defmodule Engram.Notes.CrdtCheckpoint do
         note
     end
   end
+
+  # A format-only write is not the user's edit, so it records none. The text
+  # it replaces is still kept: `DriftedBody.check/4` copies it.
+  defp recording?(user, opts),
+    do: not Keyword.has_key?(opts, :format_only) and Revisions.recording?(user)
 
   defp row_fields(true = _recording), do: NoteBody.note_fields()
   defp row_fields(false), do: NoteBody.note_fields() -- [:content_ciphertext]
@@ -792,6 +808,11 @@ defmodule Engram.Notes.CrdtCheckpoint do
         # decryptability.
         {:skip, :legacy_row_needs_rebind}
 
+      format_only_moved?(opts, prev, content_hash) ->
+        # The row or the doc moved since the caller proved the change is
+        # format only: never stamp embeds over a real edit.
+        {:skip, :format_only_moved}
+
       prev == content_hash ->
         # Text unchanged: compact the snapshot + prune, but do NOT touch
         # version/seq/content — legacy /changes pullers must not see phantom edits.
@@ -875,20 +896,24 @@ defmodule Engram.Notes.CrdtCheckpoint do
         # transaction but BEFORE the seq bump, so the insert is not made under
         # the vault seq lock `next_seq!` takes (#1710 kept that lock short).
         # A lost fence below changed nothing and discards it.
+        # A format-only write has no job: its chunks and links are unchanged
+        # and its embed stamps move with the row (`format_only_columns/3`).
         job =
-          NoteCommitted.insert!(
-            note_id,
-            user.id,
-            EmbedNote.write_opts(note, checkpoint_lane(note, vault_id)) ++
-              [
-                # Only the user's own CRDT clients reach a checkpoint (the
-                # "sync" history actor below). It runs off a timer or a job,
-                # so it cannot tell the web editor from the plugin.
-                embed_actor: Engram.Embedders.UsageLabels.actor_for(actor: "sync"),
-                finalize?:
-                  finalize?(note, Keyword.fetch!(opts, :recording), prev, content_hash, m)
-              ]
-          )
+          if not Keyword.has_key?(opts, :format_only),
+            do:
+              NoteCommitted.insert!(
+                note_id,
+                user.id,
+                EmbedNote.write_opts(note, checkpoint_lane(note, vault_id)) ++
+                  [
+                    # Only the user's own CRDT clients reach a checkpoint (the
+                    # "sync" history actor below). It runs off a timer or a job,
+                    # so it cannot tell the web editor from the plugin.
+                    embed_actor: Engram.Embedders.UsageLabels.actor_for(actor: "sync"),
+                    finalize?:
+                      finalize?(note, Keyword.fetch!(opts, :recording), prev, content_hash, m)
+                  ]
+              )
 
         changeset =
           note
@@ -920,6 +945,8 @@ defmodule Engram.Notes.CrdtCheckpoint do
           |> Map.drop([:mtime, :ctime])
           |> Map.put(:updated_at, DateTime.utc_now())
           |> then(&if(m[:repaired?], do: Map.put(&1, :crdt_head, nil), else: &1))
+          # Bookkeeping columns `Note.changeset/2` does not cast.
+          |> Map.merge(format_only_columns(opts, note, content_hash))
           |> Map.to_list()
 
         # After the seq bump, before the write: see `DriftedBody`.
@@ -932,7 +959,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
 
         case written do
           {:error, _} ->
-            :ok = NoteCommitted.discard!(job)
+            if job, do: :ok = NoteCommitted.discard!(job)
             {:abort, kept}
 
           {1, _} ->
@@ -961,9 +988,38 @@ defmodule Engram.Notes.CrdtCheckpoint do
             # re-reads this row, merges and writes. Nothing else would: a
             # folder rename bumps seq without touching the room, so no edit,
             # and so no tick, follows.
-            :ok = NoteCommitted.discard!(job)
+            if job, do: :ok = NoteCommitted.discard!(job)
             fence_missed(note, note_id)
         end
+    end
+  end
+
+  # `:format_only` (see `checkpoint/5`): the write must replace exactly the
+  # stored hash the caller classified, with exactly the canonical text's.
+  defp format_only_moved?(opts, prev, content_hash) do
+    case Keyword.fetch(opts, :format_only) do
+      {:ok, {^prev, ^content_hash}} -> false
+      {:ok, _moved} -> true
+      :error -> false
+    end
+  end
+
+  # A format-only write carries each embed stamp that was current at the old
+  # hash to the new one, so no reconcile sweep re-embeds the note. A stamp
+  # that was already behind stays behind (its pass is still owed). It keeps
+  # `updated_at`, which orders the recent notes and is the "updated" date of a
+  # note with no date of its own.
+  defp format_only_columns(opts, note, content_hash) do
+    if Keyword.has_key?(opts, :format_only) do
+      for {field, stamp} <- [
+            embed_hash: note.embed_hash,
+            dense_indexed_hash: note.dense_indexed_hash
+          ],
+          stamp != nil and stamp == note.content_hash,
+          into: %{updated_at: note.updated_at},
+          do: {field, content_hash}
+    else
+      %{}
     end
   end
 

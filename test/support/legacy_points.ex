@@ -40,7 +40,7 @@ defmodule Engram.LegacyPoints do
         for {old, new} <- remap do
           Repo.update_all(
             from(c in ChunkPoint, where: c.note_id == ^note_id and c.point_id == ^old),
-            set: [point_id: new, slice_sum: nil, display_ct: nil, member_fps: nil]
+            set: [point_id: new, slice_sum: nil, member_fps: nil]
           )
         end
       end)

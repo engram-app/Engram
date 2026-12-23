@@ -427,6 +427,8 @@ defmodule EngramWeb.CrdtChannel do
              seed: seed,
              body: body_doc(body),
              lane: lane,
+             # `new: true`: this only makes a note, it never moves or revives one.
+             only_new: payload["new"] == true,
              # The reply's folder chain (`Wire.create_reply/3`), read in the
              # row transaction rather than a tenant transaction of its own.
              in_txn: &Wire.put_create_reply(user, vault, &1)

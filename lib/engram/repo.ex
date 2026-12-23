@@ -376,6 +376,35 @@ defmodule Engram.Repo do
   end
 
   @doc """
+  Runs `fun` under a savepoint of the open transaction and returns its
+  result. If it raises, only its own statements (and any `set_config(..., true)`
+  it made) are undone and the error is re-raised, so a caller that rescues it
+  can go on with a transaction a failed statement would otherwise have
+  aborted. A nested `transaction/1` cannot do this: Ecto flattens it, so an
+  inner failure aborts the caller's.
+
+  Needs an open transaction. A lost connection takes the whole transaction
+  with it: the rollback here then raises too.
+  """
+  @spec savepoint((-> result)) :: result when result: term()
+  def savepoint(fun) when is_function(fun, 0) do
+    _ = query!("SAVEPOINT engram_block")
+
+    try do
+      result = fun.()
+      _ = query!("RELEASE SAVEPOINT engram_block")
+      result
+    rescue
+      e ->
+        _ = query!("ROLLBACK TO SAVEPOINT engram_block")
+        # ROLLBACK TO keeps the savepoint: left open, an enclosing block of
+        # the same name would roll back to it, not to its own start.
+        _ = query!("RELEASE SAVEPOINT engram_block")
+        reraise e, __STACKTRACE__
+    end
+  end
+
+  @doc """
   Runs `fun` once the outermost `with_tenant/2` transaction commits.
 
   Outside a tenant transaction it runs `fun` now. Inside one it queues `fun`;

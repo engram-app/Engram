@@ -4119,7 +4119,8 @@ defmodule Engram.Indexing do
 
   @doc """
   The stored `chunk_points` rows of `note_ids` (one tenant), by note id: what
-  `resparse_note/2` and `keyword_docs/3` match chunks against. One query.
+  `resparse_note/2` and `keyword_docs/3` match chunks against, and what a DEK
+  rotation re-sums. One query.
   """
   @spec stored_rows_by_note(term(), [term()]) :: %{term() => list()}
   def stored_rows_by_note(user_id, note_ids) do
@@ -4514,10 +4515,9 @@ defmodule Engram.Indexing do
   # gets a `chunk_points` row (written in the same transaction as its
   # `chunks` row, `commit_index/2`) carrying `slice_sum`, the checksum of its
   # chunk's display text; search derives the text from the note content
-  # (`display_chunks/4`), for every note size. `display_ct` (a second
-  # encrypted copy of the text, once kept for notes >= 32 KB) is no longer
-  # written or read for display (SQL phase 2, C1); a contract release drops
-  # the column.
+  # (`display_chunks/4`), for every note size. The old `display_ct` column
+  # (a second encrypted copy, once kept for notes >= 32 KB) is neither
+  # written, read nor named (SQL phase 2, C1); a contract release drops it.
   # ponytail: search re-chunks each distinct hit note serially over the
   # candidate pool (up to 4x the limit): ~145 ms at 1 MB, ~650 ms at 3 MB,
   # ~1.5 s at 10 MB. Slice by char_start/char_end (or Task.async_stream per
@@ -4538,8 +4538,7 @@ defmodule Engram.Indexing do
         context_hmac: row.context_hmac,
         slice_sum: text_sum(ck, chunk.text),
         position: row.position,
-        member_fps: member_fps(row.member_hmacs),
-        display_ct: nil
+        member_fps: member_fps(row.member_hmacs)
       }
     end)
   end
@@ -4580,6 +4579,26 @@ defmodule Engram.Indexing do
       (row_count < length(chunks) and merged_like(chunks, row_count)) || chunks
 
     Map.new(chunks, &{&1.position, Map.take(&1, [:text, :heading_path])})
+  end
+
+  @doc """
+  The text of each stored point of a note, by position: `content` cut the way
+  `rows` (all of the note's `stored_rows_by_note/2` rows) were built. Unlike
+  `display_chunks/4`, which has only the row count, this reads a merged note's
+  groups off the rows, so it also holds for groups an older release closed on
+  other sizes. `content_key` is the key the rows' checksums are under, `chunker`
+  the note's `chunker_version` stamp, as in `display_chunks/4`.
+  """
+  @spec stored_texts(binary(), String.t(), list(), binary(), integer() | nil) :: %{
+          non_neg_integer() => iodata()
+        }
+  def stored_texts(content, path, rows, content_key, chunker) do
+    rows
+    |> stored_shape(
+      parse_chunks(%{content: content, path: path, chunker_version: chunker}),
+      content_key
+    )
+    |> Map.new(&{&1.position, &1.text})
   end
 
   # A reused chunk costs nothing but a row: no embed, no tokenizer pass, no

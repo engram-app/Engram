@@ -142,3 +142,13 @@ The durable fix is by-id REST writes, so an edit follows the note across renames
 ## Related
 - `crdt-identity-authority.md` — why the map is the authority
 - Engram #1400 (this bug), #1146 (the epic), Engram-obsidian#431 (the client that arms it)
+
+## Sending the same create again: `new: true`
+
+Because of the above, repeating a create is not harmless: if the note was renamed
+since, it moves back, and if it was deleted longer ago than the delete window, it
+comes back. A client that did not hear the answer to a NEW note sends
+`"new" => true` with it (web: every create of a new note). Then a live row under
+the id is returned where it is, and a deleted one is refused with
+`recently_deleted` at any age. A rename never carries it. Servers from before
+the flag ignore it. Test: `crdt_create_only_new_test.exs`.

@@ -75,7 +75,7 @@ defmodule Engram.Workers.EmbedNoteDense do
     case row do
       {hash, embed_hash, updated_at} ->
         quiet_since = DateTime.add(updated_at, settle_seconds(), :second)
-        quiet? = hash == embed_hash and DateTime.compare(quiet_since, at) != :gt
+        quiet? = hash == embed_hash and DateTime.compare(updated_at, quiet_before(at)) != :gt
         left = DateTime.diff(ceiling(job), at, :second)
 
         cond do
@@ -88,6 +88,15 @@ defmodule Engram.Workers.EmbedNoteDense do
         :run
     end
   end
+
+  @doc """
+  The "being edited right now" line: a note last written after this
+  instant (`updated_at`) is still settling at `now`. The dense pass waits
+  for it; the frontmatter normalization pass (`NormalizeFrontmatter`) skips
+  notes past it.
+  """
+  @spec quiet_before(DateTime.t()) :: DateTime.t()
+  def quiet_before(now), do: DateTime.add(now, -settle_seconds(), :second)
 
   @doc """
   Why this pass runs, for the embed metrics' `trigger` label: `:max_wait`

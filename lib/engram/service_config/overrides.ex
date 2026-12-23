@@ -274,6 +274,11 @@ defmodule Engram.ServiceConfig.Overrides do
     # the plugin floor admits only plugins that speak `gen`
     # (`Engram.Notes.CrdtGeneration.compaction_allowed?/1`).
     crdt_compaction: :boolean,
+    # `Engram.Workers.NormalizeFrontmatter`, the off-peak rewrite of stored
+    # frontmatter into the canonical form (#3065), flags-only, default OFF.
+    # Stays off until the plugin that renders with the shared serializer is
+    # live and adopted (Trap 0b, `crdt-bloat-measurement-traps.md`).
+    frontmatter_normalize: :boolean,
     # SQL phase 2 B1 (`Engram.Notes.BodyShadow`): body reads sampled per
     # 1,000 for the derived-text shadow compare. Default 0: off (the kill
     # switch). Metrics only, never changes a read.
@@ -415,7 +420,8 @@ defmodule Engram.ServiceConfig.Overrides do
     path_write_stop: :flags_only,
     analytics_raw_retention: :flags_only,
     trash_purge: :flags_only,
-    crdt_compaction: :flags_only
+    crdt_compaction: :flags_only,
+    frontmatter_normalize: :flags_only
   }
   @flag_keys Map.keys(@flags)
   @flags_only for {key, :flags_only} <- @flags, do: key

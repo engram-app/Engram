@@ -49,7 +49,7 @@ defmodule Engram.Notes.BodyDrift do
   (a match is one binary compare).
   """
 
-  alias Engram.Notes.{CanvasCodec, CrdtBridge, Frontmatter}
+  alias Engram.Notes.{CanvasCodec, CrdtBridge, CrdtText, Frontmatter}
 
   @type class ::
           :match
@@ -110,6 +110,63 @@ defmodule Engram.Notes.BodyDrift do
   def uncompared(_kind, nil, false, ""), do: :empty
   def uncompared(_kind, nil, _tail?, _stored), do: :null_state_with_content
   def uncompared(_kind, _state, _tail?, _stored), do: nil
+
+  @doc """
+  Derives the text off a decrypted `state` with no tail (`CrdtText.derive/4`)
+  and classifies it against `stored`: the one derive-then-classify step of
+  the audit, the shadow and the normalization pass
+  (`Engram.Workers.NormalizeFrontmatter`). Returns the derived text, so a
+  caller that writes it needs no second derive, and the doc's client count.
+  """
+  @spec derive_classify(:text | :canvas, binary(), String.t(), Ecto.UUID.t()) ::
+          {:ok, class(), String.t(), non_neg_integer()} | {:error, term()}
+  def derive_classify(kind, state, stored, note_id) do
+    case CrdtText.derive(state, [], kind, note_id: note_id) do
+      {:ok, text, clients} -> {:ok, classify(text, stored, kind), text, clients}
+      {:error, _} = err -> err
+    end
+  end
+
+  @doc """
+  Whether two note texts carry exactly the same frontmatter properties: the
+  second opinion a rewrite of stored text asks before it writes (#3065).
+  `classify/3` and `Frontmatter.same_properties?/2` both read through our own
+  parser, so a key it misses is missing on both sides and the texts look
+  equal; that happened with quoted keys (#3142). This one reads each block
+  with YamlElixir alone. Keys and values must be identical (`===`, so `1.0`
+  is not `1`). A block that does not parse, or is
+  `Frontmatter.too_large?/1`, is never "the same".
+  """
+  @spec same_yaml?(String.t(), String.t()) :: boolean()
+  def same_yaml?(a, b) do
+    with {:ok, pa} <- properties(a),
+         {:ok, pb} <- properties(b) do
+      pa === pb
+    else
+      _ -> false
+    end
+  end
+
+  defp properties(text) do
+    case Frontmatter.split(text) do
+      {nil, _body} ->
+        {:ok, %{}}
+
+      {block, _body} when byte_size(block) > 0 ->
+        if Frontmatter.too_large?(block) do
+          :error
+        else
+          case YamlElixir.read_from_string(block) do
+            {:ok, map} when is_map(map) -> {:ok, map}
+            {:ok, nil} -> {:ok, %{}}
+            _ -> :error
+          end
+        end
+
+      _ ->
+        {:ok, %{}}
+    end
+  end
 
   @doc "The class of `derived` (from the state) against `stored` (`content_ct`)."
   @spec classify(String.t(), String.t(), :text | :canvas) :: class()

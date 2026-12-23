@@ -630,6 +630,13 @@ defmodule Engram.Folders.ReadsTest do
     end
 
     test "the scan's marker arm and the attachments' stale arm", %{user: u, vault: v} do
+      # Other live rows, as a vault has: with the target's alone every index
+      # costs the same (8.14 against 8.15).
+      for i <- 1..40 do
+        put_note(u, v, "Keep#{rem(i, 8)}/n#{i}.md")
+        put_att(u, v, "Keep#{rem(i, 8)}/a#{i}.png")
+      end
+
       put_note(u, v, "Target/n.md")
       put_att(u, v, "Target/a.png")
       fun = fn -> Folders.delete(u, v, "Target", recursive: true) end

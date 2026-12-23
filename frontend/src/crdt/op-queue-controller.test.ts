@@ -16,7 +16,9 @@ const memPersister = (): Persister => {
 		save: async (o) => {
 			ops = o;
 		},
-		takenOver: async () => false,
+		find: async () => "saved",
+		ended: () => false,
+		renew: () => undefined,
 		adopt: async () => undefined,
 		clear: async () => {
 			ops = [];
@@ -372,10 +374,12 @@ it("sends nothing on the channel of the vault that came after", async () => {
 		persister: {
 			load: async () => [],
 			save: async () => undefined,
-			takenOver: async () => {
+			find: async () => {
 				await gate;
-				return false;
+				return "saved";
 			},
+			ended: () => false,
+			renew: () => undefined,
 			adopt: async () => undefined,
 			clear: async () => undefined,
 		},
