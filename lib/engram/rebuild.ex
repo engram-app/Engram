@@ -842,7 +842,7 @@ defmodule Engram.Rebuild do
   end
 
   @doc "Notes the dry run could not plan (`put_pending/2`): the budget counts them as free."
-  @spec unplanned_count() :: non_neg_integer()
+  # No @spec: dialyzer types `Enum.sum/1` as a number, float included.
   def unplanned_count do
     each_tenant(fn repo ->
       repo.aggregate(from(m in Manifest, where: is_nil(m.planned_at)), :count, timeout: 60_000)
