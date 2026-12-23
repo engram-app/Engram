@@ -3506,7 +3506,7 @@ defmodule Engram.Attachments do
 
         changes =
           page
-          |> decrypt_each(user, fn att, meta ->
+          |> decrypt_for_feed!(user, fn att, meta ->
             meta
             |> Map.put(:id, att.id)
             |> Map.put(:seq, att.seq)
@@ -3515,7 +3515,6 @@ defmodule Engram.Attachments do
             |> put_live_content_hash(att)
             |> Map.delete(:deleted_at)
           end)
-          |> tap(&Unreadable.refuse_unproven_gap!(&1, page, user))
           |> then(&Location.put_paths(user, page, &1))
 
         next =
@@ -3579,18 +3578,22 @@ defmodule Engram.Attachments do
           end)
 
         has_more = length(ids) > limit or later?
-        shown = Location.shown_paths(user, rows)
 
-        changes =
+        metas =
           rows
-          |> decrypt_each(user, fn att, meta ->
+          |> decrypt_for_feed!(user, fn att, meta ->
             meta
             |> Map.merge(%{id: att.id, seq: folder.seq, version: att.version, deleted: false})
             |> put_live_content_hash(att)
             |> Map.delete(:deleted_at)
           end)
-          |> tap(&Unreadable.refuse_unproven_gap!(&1, rows, user))
-          |> Enum.flat_map(fn %{path: stored} = up ->
+
+        # After the decrypt, which has the key by now: a key that does not load
+        # reads here as "nothing moved", and the files kept their old path.
+        shown = Location.shown_paths(user, rows)
+
+        changes =
+          Enum.flat_map(metas, fn %{path: stored} = up ->
             case Map.get(shown, up.id, stored) do
               ^stored ->
                 [up]
@@ -4059,19 +4062,42 @@ defmodule Engram.Attachments do
           [extra.(att, meta)]
 
         {:error, reason} ->
-          require Logger
-
-          Logger.error(
-            "Skipping undecryptable attachment",
-            Metadata.with_category(:error, :sync,
-              attachment_id: att.id,
-              reason: Metadata.safe_reason(reason)
-            )
-          )
-
+          log_skipped(att, reason)
           []
       end
     end)
+  end
+
+  # `decrypt_each/3` for a seq feed: leaves a row out only once it is proven
+  # damaged (`Unreadable`), else raises, so no cursor passes a file that is fine.
+  defp decrypt_for_feed!(atts, user, extra) do
+    {changes, left_out} =
+      Enum.reduce(atts, {[], []}, fn att, {changes, left_out} ->
+        case decrypt_metadata(att, user) do
+          {:ok, meta} ->
+            {[extra.(att, meta) | changes], left_out}
+
+          {:error, reason} ->
+            :ok = Unreadable.closed!(att, user, reason)
+            {changes, [att | left_out]}
+        end
+      end)
+
+    :ok = Unreadable.confirm_damaged!(left_out, user)
+    Enum.each(left_out, &log_skipped(&1, :decrypt_failed))
+    Enum.reverse(changes)
+  end
+
+  defp log_skipped(att, reason) do
+    require Logger
+
+    Logger.error(
+      "Skipping undecryptable attachment",
+      Metadata.with_category(:error, :sync,
+        attachment_id: att.id,
+        reason: Metadata.safe_reason(reason)
+      )
+    )
   end
 
   defp unwrap_tenant({:ok, {:ok, result}}), do: {:ok, result}

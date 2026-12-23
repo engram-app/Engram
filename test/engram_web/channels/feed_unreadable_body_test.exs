@@ -6,7 +6,19 @@ defmodule EngramWeb.FeedUnreadableBodyTest do
   import ExUnit.CaptureLog
 
   alias Ecto.Adapters.SQL.Sandbox
-  alias Engram.{Attachments, Crypto, Fixtures, KeylessNotes, Notes, Repo, Sync, Vaults}
+
+  alias Engram.{
+    Attachments,
+    Crypto,
+    Fixtures,
+    KeylessNotes,
+    Notes,
+    QueryRecorder,
+    Repo,
+    Sync,
+    Vaults
+  }
+
   alias Engram.Crypto.{DekCache, HMAC}
   alias Engram.Notes.Unreadable
 
@@ -32,10 +44,10 @@ defmodule EngramWeb.FeedUnreadableBodyTest do
     %{user: user, vault: vault, a: a, b: b, c: c}
   end
 
-  defp damage!(id, column) do
-    table = if column == "content_ct", do: "note_bodies", else: "notes"
-    key = if column == "content_ct", do: "note_id", else: "id"
+  defp damage!(id, "content_ct"), do: damage!(id, "content_ct", "note_bodies", "note_id")
+  defp damage!(id, column), do: damage!(id, column, "notes")
 
+  defp damage!(id, column, table, key \\ "id") do
     %{num_rows: 1} =
       Repo.query!(
         "UPDATE #{table} SET #{column} = decode(repeat('ab', 40), 'hex') WHERE #{key} = $1",
@@ -135,12 +147,7 @@ defmodule EngramWeb.FeedUnreadableBodyTest do
         damage!(ctx.b.id, "content_ct")
         Mox.stub(Engram.AwsKmsMock, :decrypt, fn _, _ -> {:error, unquote(error)} end)
 
-        # A blob only KMS unwraps.
-        Repo.query!("UPDATE users SET encrypted_dek = decode('aa01ff', 'hex') WHERE id = $1", [
-          Ecto.UUID.dump!(ctx.user.id)
-        ])
-
-        :ok = DekCache.invalidate(ctx.user.id)
+        only_kms_unwraps!(ctx.user)
 
         assert_raise RuntimeError, ~r/note decryption failed.*kms_/, fn -> feed(ctx) end
       end
@@ -155,11 +162,7 @@ defmodule EngramWeb.FeedUnreadableBodyTest do
     end
 
     test "a wrong key on a page of attachments alone", ctx do
-      {:ok, _} =
-        Attachments.upsert_attachment(ctx.user, ctx.vault, %{
-          "path" => "F/x.png",
-          "content_base64" => Base.encode64("x")
-        })
+      att!(ctx, "F/x.png")
 
       {:ok, %{changes: notes}} = feed(ctx)
       head = notes |> Enum.map(& &1.seq) |> Enum.max()
@@ -179,6 +182,152 @@ defmodule EngramWeb.FeedUnreadableBodyTest do
         Unreadable.confirm!([%{whole | unreadable: true}, row], [whole, row], ctx.user)
       end
     end
+  end
+
+  test "the user row is held before a note is looked at again", ctx do
+    damage!(ctx.b.id, "content_ct")
+
+    assert_looked_at_under_user_lock!(~s(FROM "notes"), fn -> feed(ctx) end)
+  end
+
+  # Both attachment feeds leave out a file that does not open.
+  for kind <- [:seq, :moved] do
+    describe "the #{kind} attachment feed" do
+      setup ctx do
+        %{x: att!(ctx, "F/x.png"), y: att!(ctx, "F/y.png")}
+        |> put_attachment_feed(ctx, unquote(kind))
+      end
+
+      test "serves both files, and only the good one when one is damaged", ctx do
+        assert ctx.att_feed.() == Enum.sort([ctx.x.id, ctx.y.id])
+
+        damage!(ctx.x.id, "path_ciphertext", "attachments")
+
+        log = capture_log(fn -> assert ctx.att_feed.() == [ctx.y.id] end)
+        assert log =~ "Skipping undecryptable attachment"
+      end
+
+      test "fails when KMS is throttled once and answers the next call", ctx do
+        {:ok, dek} = Crypto.get_dek(ctx.user)
+        calls = :counters.new(1, [])
+
+        Mox.stub(Engram.AwsKmsMock, :decrypt, fn _, _ ->
+          :counters.add(calls, 1, 1)
+          if :counters.get(calls, 1) == 1, do: {:error, :throttled}, else: {:ok, dek}
+        end)
+
+        only_kms_unwraps!(ctx.user)
+
+        assert_raise RuntimeError, ~r/attachment decryption failed.*kms_/, ctx.att_feed
+        # The next request gets the key, and with it both files.
+        assert ctx.att_feed.() == Enum.sort([ctx.x.id, ctx.y.id])
+      end
+
+      test "fails when a rotation ends after the first file was tried", ctx do
+        old_key_for_one_read!(ctx.user)
+
+        assert_raise RuntimeError, ~r/changed_meanwhile/, ctx.att_feed
+        assert ctx.att_feed.() == Enum.sort([ctx.x.id, ctx.y.id])
+      end
+
+      test "fails under a wrong key", ctx do
+        :ok = DekCache.put(ctx.user.id, :crypto.strong_rand_bytes(32))
+
+        assert_raise RuntimeError, ~r/key_not_proven/, ctx.att_feed
+      end
+
+      test "fails while a rotation runs", ctx do
+        damage!(ctx.x.id, "path_ciphertext", "attachments")
+        lock_for_rotation!(ctx.user)
+
+        assert_raise RuntimeError, ~r/rotation_in_progress/, ctx.att_feed
+      end
+
+      test "holds the user row before a file is looked at again", ctx do
+        damage!(ctx.x.id, "path_ciphertext", "attachments")
+
+        assert_looked_at_under_user_lock!(~s(FROM "attachments"), ctx.att_feed)
+      end
+    end
+  end
+
+  defp att!(ctx, path) do
+    {:ok, att} =
+      Attachments.upsert_attachment(ctx.user, ctx.vault, %{
+        "path" => path,
+        "content_base64" => Base.encode64(path)
+      })
+
+    att
+  end
+
+  # `att_feed`: the ids the feed serves past the cursor, sorted.
+  defp put_attachment_feed(atts, ctx, :seq) do
+    Map.put(atts, :att_feed, fn ->
+      ids(Attachments.list_changes_by_seq(ctx.user, ctx.vault, 0))
+    end)
+  end
+
+  defp put_attachment_feed(atts, ctx, :moved) do
+    %{user: user, vault: vault} = ctx
+    cursor = Repo.with_tenant!(user.id, fn -> Vaults.raw_current_seq(vault.id) end)
+
+    {:ok, {:ok, 3}} =
+      Repo.with_tenant(user.id, fn -> Notes.rename_folder_uncascaded(user, vault, "F", "G") end)
+
+    Map.put(atts, :att_feed, fn ->
+      result = Attachments.list_moved_changes(user, vault, cursor)
+      {:ok, %{changes: changes}} = result
+      # Never at the old path alone.
+      assert Enum.all?(changes, &(&1.deleted or String.starts_with?(&1.path, "G/")))
+      ids(result)
+    end)
+  end
+
+  defp ids({:ok, %{changes: changes}}),
+    do: changes |> Enum.map(& &1.id) |> Enum.uniq() |> Enum.sort()
+
+  defp only_kms_unwraps!(user) do
+    Repo.query!("UPDATE users SET encrypted_dek = decode('aa01ff', 'hex') WHERE id = $1", [
+      Ecto.UUID.dump!(user.id)
+    ])
+
+    :ok = DekCache.invalidate(user.id)
+  end
+
+  # This node still caches the old key; the rotation's eviction lands right
+  # after this process read it once.
+  defp old_key_for_one_read!(user) do
+    :ok = DekCache.put(user.id, :crypto.strong_rand_bytes(32))
+    id = "old-key-#{System.unique_integer([:positive])}"
+    me = self()
+
+    :telemetry.attach(
+      id,
+      [:engram, :crypto, :dek_cache],
+      fn _, _, %{outcome: outcome}, _ ->
+        if self() == me and outcome == :hit do
+          :telemetry.detach(id)
+          DekCache.invalidate(user.id)
+        end
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(id) end)
+  end
+
+  # A rotation takes the user row `FOR UPDATE` first, so none starts between
+  # the check and the second read only if both run in one transaction that
+  # holds the row.
+  defp assert_looked_at_under_user_lock!(table, fun) do
+    {_, queries} = QueryRecorder.record(fun)
+
+    assert Enum.any?(QueryRecorder.transactions(queries), fn sqls ->
+             sqls
+             |> Enum.drop_while(&(not (&1 =~ ~r/FROM "users".*FOR SHARE/s)))
+             |> Enum.any?(&(&1 =~ table))
+           end)
   end
 
   test "the cursor moves past it, and a later write delivers it again", ctx do

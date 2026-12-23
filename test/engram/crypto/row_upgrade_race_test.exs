@@ -318,13 +318,25 @@ defmodule Engram.Crypto.RowUpgradeTwoConnectionsTest do
 
     {:ok, dek} = db(fn -> Crypto.get_dek(u) end)
 
-    assert_raise Postgrex.Error, ~r/lock_not_available/, fn ->
-      db(fn ->
-        Repo.with_tenant!(u.id, fn ->
-          Repo.query!("SET LOCAL lock_timeout = '300ms'")
-          AadRebind.rebind_note(Fixtures.raw_note!(note.id), dek)
+    # The upgrade takes `FOR UPDATE`. A second format lock and a plain UPDATE
+    # wait as well, which `FOR SHARE` and `FOR KEY SHARE` would each let pass.
+    for write <- [
+          fn -> AadRebind.rebind_note(Fixtures.raw_note!(note.id), dek) end,
+          fn -> RowFormat.lock_one(Note, %{id: note.id, dek_version: note.dek_version}) end,
+          fn ->
+            Repo.query!("UPDATE notes SET dek_version = dek_version WHERE id = $1", [
+              Ecto.UUID.dump!(note.id)
+            ])
+          end
+        ] do
+      assert_raise Postgrex.Error, ~r/lock_not_available/, fn ->
+        db(fn ->
+          Repo.with_tenant!(u.id, fn ->
+            Repo.query!("SET LOCAL lock_timeout = '300ms'")
+            write.()
+          end)
         end)
-      end)
+      end
     end
 
     send(holder.pid, :commit)

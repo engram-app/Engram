@@ -7930,9 +7930,9 @@ defmodule Engram.Notes do
   end
 
   # A feed row, or what can be served of it when its text does not open
-  # (`Unreadable`). `Unreadable.confirm!/3` then decides on the page whether
-  # the note is damaged or the key is wrong. A key that cannot be loaded fails
-  # the page here, so the cursor does not pass rows that are fine.
+  # (`Unreadable`). A key that cannot be loaded fails the page here
+  # (`Unreadable.closed!/3`); `Unreadable.confirm!/3` then decides on the page
+  # whether the note is damaged or the key is wrong.
   defp decrypt_for_feed(row, user) do
     case Crypto.maybe_decrypt_note_fields(row, user) do
       {:ok, note} -> note
@@ -7940,8 +7940,10 @@ defmodule Engram.Notes do
     end
   end
 
-  defp unopened!(row, user, :decrypt_failed), do: Unreadable.without_body(row, user)
-  defp unopened!(row, user, reason), do: raise_undecryptable!(row, user, reason)
+  defp unopened!(row, user, reason) do
+    :ok = Unreadable.closed!(row, user, reason)
+    Unreadable.without_body(row, user)
+  end
 
   # Default ceiling on the note content one catch-up page may carry. 4 MB keeps
   # a typical vault a single page (a 316-note real vault measured 1.5 MB) while
@@ -8177,12 +8179,10 @@ defmodule Engram.Notes do
           decrypted = Location.found_at(decrypted, path)
           current_note(user, %{decrypted | content_ciphertext: nil}, tail)
 
-        {:error, :decrypt_failed} ->
+        {:error, reason} ->
+          :ok = Unreadable.closed!(note, user, reason)
           :ok = Unreadable.confirm!([%{note | unreadable: true}], [note], user)
           :unreadable
-
-        {:error, reason} ->
-          raise_undecryptable!(note, user, reason)
       end
     end
   end

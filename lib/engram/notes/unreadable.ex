@@ -6,15 +6,18 @@ defmodule Engram.Notes.Unreadable do
 
   A ciphertext also fails to open under a WRONG key, and then the note is
   fine: a cursor that passes it loses it. So a note counts as damaged only
-  once `confirm!/3` has shown that the key is the right one.
+  if it fails with a real decrypt failure (`closed!/3`), and again when read
+  a second time under a key shown to be the right one (`confirm_damaged!/2`).
+  The attachment feeds, which leave out what does not open, use the same two.
   """
 
   import Ecto.Query, only: [from: 2]
 
   alias Engram.Accounts.User
-  alias Engram.{Crypto, Repo}
+  alias Engram.Attachments.Attachment
+  alias Engram.{Crypto, Repo, Telemetry}
   alias Engram.Crypto.{HMAC, RotationGate}
-  alias Engram.Logger.Metadata
+  alias Engram.Logger.{DecryptFailure, Metadata}
   alias Engram.Notes.{Note, NoteBody}
   alias Engram.Vaults.Vault
 
@@ -56,16 +59,53 @@ defmodule Engram.Notes.Unreadable do
   end
 
   @doc """
-  Checks the `unreadable` ones of `notes`, one page read as the encrypted
-  `rows`, then counts and logs each live one. Raises, so the page fails and
-  is asked for again, unless each is damaged at rest:
+  The first half of the rule for a row that did not open, a note or an
+  attachment: `:ok` for a real decrypt failure, which `confirm_damaged!/2`
+  then has to prove. Any other `reason` (the key did not load) says nothing
+  about the row, so it raises and the page is asked for again.
+  """
+  @spec closed!(Note.t() | Attachment.t(), User.t(), term()) :: :ok
+  def closed!(_row, _user, :decrypt_failed), do: :ok
+
+  def closed!(row, user, reason) do
+    {kind, id_key} =
+      case row do
+        %Note{} -> {"note", :note_id}
+        %Attachment{} -> {"attachment", :attachment_id}
+      end
+
+    DecryptFailure.log("decrypt_failed", reason, [{:user_id, user.id}, {id_key, row.id}])
+
+    raise "#{kind} decryption failed (user_id=#{user.id} " <>
+            "error_kind=#{Telemetry.error_kind(reason)})"
+  end
+
+  @doc """
+  The second half: raises, so the page fails and is asked for again, unless
+  each of `rows` (encrypted, all notes or all attachments, `closed!/3` passed)
+  is damaged at rest:
 
     * no DEK rotation runs, and none starts while this looks (the user row is
       held `FOR SHARE`),
-    * the key opens the name of the note's vault, which a rotation re-seals
-      with the notes: a node that still caches the old key fails here,
-    * the note, read again under that lock, still does not open: one read
+    * the key opens the name of the row's vault, which a rotation re-seals
+      with the rows: a node that still caches the old key fails here,
+    * the row, read again under that lock, still does not open: one read
       before a rotation that ended meanwhile does open.
+  """
+  @spec confirm_damaged!([Note.t()] | [Attachment.t()], User.t()) :: :ok
+  def confirm_damaged!([], _user), do: :ok
+
+  def confirm_damaged!(rows, user) do
+    case Repo.with_tenant!(user.id, fn -> check(rows, user) end) do
+      :ok -> :ok
+      {:error, reason} -> refuse!(user, reason)
+    end
+  end
+
+  @doc """
+  `confirm_damaged!/2` for the `unreadable` ones of `notes`, one page read as
+  the encrypted `rows`, then counts and logs each live one. Also raises on a
+  full page of which nothing opens.
   """
   @spec confirm!([Note.t()], [Note.t()], User.t()) :: :ok
   def confirm!(notes, rows, user) do
@@ -80,38 +120,15 @@ defmodule Engram.Notes.Unreadable do
           do: refuse!(user, :nothing_opens)
 
         by_id = Map.new(rows, &{&1.id, &1})
-
-        case Repo.with_tenant!(user.id, fn -> check(Enum.map(damaged, &by_id[&1.id]), user) end) do
-          :ok -> damaged |> Enum.filter(&is_nil(&1.deleted_at)) |> Enum.each(&report(&1, user))
-          {:error, reason} -> refuse!(user, reason)
-        end
-    end
-  end
-
-  @doc """
-  `rows` of a seq feed whose reader leaves out what does not open
-  (attachments), served as `changes`: raises when one was left out and the key
-  is not proven (`confirm!/3`), so no cursor passes a file that is fine.
-  """
-  @spec refuse_unproven_gap!([map()], [map()], User.t()) :: :ok
-  def refuse_unproven_gap!(changes, rows, user) do
-    if length(changes) < length(rows) do
-      case Repo.with_tenant!(user.id, fn -> prove_key(rows, user) end) do
-        :ok -> :ok
-        {:error, reason} -> refuse!(user, reason)
-      end
-    else
-      :ok
+        :ok = confirm_damaged!(Enum.map(damaged, &by_id[&1.id]), user)
+        damaged |> Enum.filter(&is_nil(&1.deleted_at)) |> Enum.each(&report(&1, user))
     end
   end
 
   defp check(rows, user) do
-    with :ok <- prove_key(rows, user), do: still_closed(rows, user)
-  end
-
-  defp prove_key(rows, user) do
     with :ok <- RotationGate.check(user.id, share_lock: true),
-         do: key_opens_vaults(rows, user)
+         :ok <- key_opens_vaults(rows, user),
+         do: still_closed(rows, user)
   end
 
   defp key_opens_vaults(rows, user) do
@@ -124,19 +141,11 @@ defmodule Engram.Notes.Unreadable do
        else: {:error, :key_not_proven}
   end
 
-  # A row that did not carry its body (`fields: :meta`) is not judged by it.
   defp still_closed(rows, user) do
-    now =
-      from(n in Note, where: n.kind == "note" and n.id in ^Enum.map(rows, & &1.id))
-      |> NoteBody.select_note(NoteBody.read_fields())
-      |> Repo.all()
-      |> Map.new(&{&1.id, &1})
+    now = rows |> read_again() |> Map.new(&{&1.id, &1})
 
     Enum.find_value(rows, :ok, fn row ->
-      again = now[row.id]
-      again = if again && is_nil(row.content_ciphertext), do: drop_body(again), else: again
-
-      case again && Crypto.maybe_decrypt_note_fields(again, user) do
+      case now[row.id] && open(now[row.id], row, user) do
         {:error, :decrypt_failed} -> nil
         {:error, reason} -> {:error, reason}
         # Gone, or it opens now.
@@ -145,7 +154,27 @@ defmodule Engram.Notes.Unreadable do
     end)
   end
 
-  defp drop_body(note), do: %{note | content_ciphertext: nil, content_nonce: nil}
+  defp read_again([%Note{} | _] = rows) do
+    from(n in Note, where: n.kind == "note" and n.id in ^Enum.map(rows, & &1.id))
+    |> NoteBody.select_note(NoteBody.read_fields())
+    |> Repo.all()
+  end
+
+  defp read_again([%Attachment{} | _] = rows),
+    do: Repo.all(from(a in Attachment, where: a.id in ^Enum.map(rows, & &1.id)))
+
+  # A row that did not carry its body (`fields: :meta`) is not judged by it.
+  defp open(%Note{} = again, %{content_ciphertext: nil}, user) do
+    Crypto.maybe_decrypt_note_fields(
+      %{again | content_ciphertext: nil, content_nonce: nil},
+      user
+    )
+  end
+
+  defp open(%Note{} = again, _row, user), do: Crypto.maybe_decrypt_note_fields(again, user)
+
+  defp open(%Attachment{} = again, _row, user),
+    do: Crypto.maybe_decrypt_attachment_fields(again, user)
 
   defp report(note, user) do
     :telemetry.execute([:engram, :notes, :unreadable], %{count: 1}, %{})
@@ -162,6 +191,6 @@ defmodule Engram.Notes.Unreadable do
   @spec refuse!(User.t(), term()) :: no_return()
   defp refuse!(user, reason) do
     raise "stored text does not open and is not proven damaged " <>
-            "(user_id=#{user.id} reason=#{Engram.Telemetry.error_kind(reason)})"
+            "(user_id=#{user.id} reason=#{Telemetry.error_kind(reason)})"
   end
 end
