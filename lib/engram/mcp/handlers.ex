@@ -2718,14 +2718,14 @@ defmodule Engram.MCP.Handlers do
   """
   def get_notes_wire(user, vault, args) do
     case args["format"] do
-      f when f in [nil, "both"] -> get_notes(user, vault, args, :wire)
-      "text" -> user |> get_notes(vault, args, :wire) |> reply_format(:text)
+      "both" -> get_notes(user, vault, args, :wire)
+      f when f in [nil, "text"] -> user |> get_notes(vault, args, :wire) |> reply_format(:text)
       "json" -> user |> get_notes(vault, args, :wire) |> reply_format(:json)
       _ -> {:error, ~s(format must be "both", "text" or "json")}
     end
   end
 
-  # `text` carries every body once, in the text block: structuredContent stays
+  # `text` (the default) carries every body once, in the text block: structuredContent stays
   # (get_notes advertises an outputSchema, and a client such as the MCP TS SDK
   # throws when such a tool succeeds without it) but drops each `content` and
   # `outline`, the parts the text block already carries.

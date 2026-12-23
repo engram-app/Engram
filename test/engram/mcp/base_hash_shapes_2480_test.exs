@@ -229,7 +229,7 @@ defmodule Engram.MCP.BaseHashShapes2480Test do
   defp get_notes_hash(conn, path) do
     [note] =
       conn
-      |> call_tool("get_notes", %{"paths" => [path]})
+      |> call_tool("get_notes", %{"paths" => [path], "format" => "both"})
       |> json_response(200)
       |> get_in(["result", "structuredContent", "notes"])
 
@@ -368,7 +368,7 @@ defmodule Engram.MCP.BaseHashShapes2480Test do
   defp read_note(conn, path) do
     [note] =
       conn
-      |> call_tool("get_notes", %{"paths" => [path]})
+      |> call_tool("get_notes", %{"paths" => [path], "format" => "both"})
       |> json_response(200)
       |> get_in(["result", "structuredContent", "notes"])
 

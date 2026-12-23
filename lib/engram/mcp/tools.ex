@@ -1033,8 +1033,8 @@ defmodule Engram.MCP.Tools do
           "it links to, and its links that point at no existing note or attachment. " <>
           "Backlinks, and links on section or outline reads, trail an edit: typically " <>
           "under 15 s after an MCP or API write, up to about a minute after a web or live edit. " <>
-          "Notice: from 2027-01-15 at the earliest, the default reply will carry each note once, " <>
-          "as text. Scripts that read structuredContent should pass format: \"json\" now.",
+          "Each note's text comes once, in the text block; pass format: \"json\" to get it " <>
+          "in structuredContent instead.",
       inputSchema: %{
         "type" => "object",
         "properties" => %{
@@ -1065,15 +1065,10 @@ defmodule Engram.MCP.Tools do
           "format" => %{
             "type" => "string",
             "enum" => ["both", "text", "json"],
-            "default" => "both",
+            "default" => "text",
             "description" =>
-              "How the reply carries the notes. both (today's default): the text block and " <>
-                "structuredContent each hold every note body. text: bodies in the text block only, " <>
-                "about half the bytes; structuredContent keeps each note's other fields " <>
-                "(no content or outline). " <>
-                "json: bodies in structuredContent only, plus a one-line text note. " <>
-                "From 2027-01-15 at the earliest the default becomes text; pass json to keep " <>
-                "reading structuredContent."
+              "Where the note text goes. text (default): the text block. json: structuredContent, " <>
+                "for programs. both: each note twice, at double the size."
           }
         },
         "required" => ["paths"]
@@ -1096,14 +1091,15 @@ defmodule Engram.MCP.Tools do
                 "tags" => %{"type" => "array", "items" => %{"type" => "string"}},
                 "content" => %{
                   "type" => "string",
-                  "description" => "Absent when outline: true or format: \"text\" was requested"
+                  "description" =>
+                    "Only with format: \"json\" or \"both\", and not with outline: true"
                 },
                 "content_hash" => @content_hash_prop,
                 "outline" => %{
                   "type" => "array",
                   "description" =>
-                    "Only with outline: true; replaces content. Absent when error is set " <>
-                      "or format: \"text\" was requested",
+                    "Only with outline: true and format: \"json\" or \"both\"; replaces content. " <>
+                      "Absent when error is set",
                   "items" => %{
                     "type" => "object",
                     "properties" => %{

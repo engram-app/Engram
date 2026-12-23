@@ -108,7 +108,7 @@ def test_get_notes_outline(scoped):
     api.wait_for_note(path)
 
     resp, status = api.mcp_call(
-        "get_notes", {"paths": [path], "outline": True, "vault_id": vault_id}
+        "get_notes", {"paths": [path], "outline": True, "vault_id": vault_id, "format": "json"}
     )
     assert status == 200
     result = resp["result"]

@@ -37,16 +37,19 @@ defmodule EngramWeb.McpGetNotesFormatTest do
     conn |> call_tool("get_notes", args) |> json_response(200) |> Map.fetch!("result")
   end
 
-  test "the default still carries both halves", %{conn: conn, body: body} do
+  test "the default sends each body once, in the text block", %{conn: conn, body: body} do
     r = result(conn, %{"paths" => ["Fmt/A.md"]})
     assert [%{"text" => text}] = r["content"]
     assert text =~ body
-    assert [%{"content" => ^body}] = r["structuredContent"]["notes"]
+    refute inspect(r["structuredContent"]) =~ "distinctive body text"
+    assert r == result(conn, %{"paths" => ["Fmt/A.md"], "format" => "text"})
   end
 
-  test "format both is the default", %{conn: conn} do
-    assert result(conn, %{"paths" => ["Fmt/A.md"], "format" => "both"}) ==
-             result(conn, %{"paths" => ["Fmt/A.md"]})
+  test "format both carries both halves", %{conn: conn, body: body} do
+    r = result(conn, %{"paths" => ["Fmt/A.md"], "format" => "both"})
+    assert [%{"text" => text}] = r["content"]
+    assert text =~ body
+    assert [%{"content" => ^body}] = r["structuredContent"]["notes"]
   end
 
   # get_notes advertises an outputSchema, and an MCP client (the official TS
@@ -66,7 +69,12 @@ defmodule EngramWeb.McpGetNotesFormatTest do
 
   test "format text carries each body once and the text holds the whole payload",
        %{conn: conn, body: body} do
-    both = result(conn, %{"paths" => ["Fmt/A.md", "Fmt/Missing.md"], "include_links" => true})
+    both =
+      result(conn, %{
+        "paths" => ["Fmt/A.md", "Fmt/Missing.md"],
+        "include_links" => true,
+        "format" => "both"
+      })
 
     r =
       result(conn, %{
@@ -89,7 +97,7 @@ defmodule EngramWeb.McpGetNotesFormatTest do
   end
 
   test "format json sends the payload and a short text", %{conn: conn} do
-    both = result(conn, %{"paths" => ["Fmt/A.md"]})
+    both = result(conn, %{"paths" => ["Fmt/A.md"], "format" => "both"})
     r = result(conn, %{"paths" => ["Fmt/A.md"], "format" => "json"})
 
     assert r["structuredContent"] == both["structuredContent"]
@@ -109,14 +117,13 @@ defmodule EngramWeb.McpGetNotesFormatTest do
     assert hd(r["content"])["text"] =~ "Heading"
   end
 
-  test "the tool lists format and the dated notice" do
+  test "the tool lists format, with text as the default" do
     [t] = Enum.filter(Tools.wire_list(), &(&1["name"] == "get_notes"))
 
-    assert %{"enum" => ["both", "text", "json"], "default" => "both"} =
+    assert %{"enum" => ["both", "text", "json"], "default" => "text"} =
              t["inputSchema"]["properties"]["format"]
 
     assert t["description"] =~ ~s(format: "json")
-    assert t["description"] =~ "2027-01-15"
     refute "format" in (t["inputSchema"]["required"] || [])
   end
 end

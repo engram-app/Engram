@@ -233,6 +233,7 @@ def test_mcp_respects_vault_scoping(vault_setup):
     resp, status = api_a.mcp_call("get_notes", {
         "paths": ["E2E/VaultA-Secret.md"],
         "vault_id": vault_a_id,
+        "format": "json",
     })
     assert status == 200
     note = resp["result"]["structuredContent"]["notes"][0]
