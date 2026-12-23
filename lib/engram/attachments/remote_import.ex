@@ -13,7 +13,7 @@ defmodule Engram.Attachments.RemoteImport do
   `Engram.Workers.ImportRemoteAttachments` job whose args are the link id
   and the user id only. No URL ever goes into job args, logs or telemetry.
 
-  A file whose URL the rules refuse (a host off the allowlist) is refused on
+  A file whose URL the rules refuse (not a ChatGPT file host) is refused on
   its own, `link_refused`: its URL is dropped at once (never stored, never
   fetched) and the other files import. With no file left there is no row and
   no job.
@@ -34,7 +34,8 @@ defmodule Engram.Attachments.RemoteImport do
   Job side (`run/2`), one file at a time, re-reading the link's results
   before each:
 
-    1. The pull (`Engram.Attachments.RemoteFetch`): guard, allowlist,
+    1. The pull (`Engram.Attachments.RemoteFetch`): guard, host rule (with
+       the blob account's owner, asked here and never in the request),
        pinned connection, redirects re-checked, absolute deadline, streamed
        size cap on actual bytes, identity encoding only.
     2. The first bytes are sniffed (`Engram.Attachments.Sniff`) before
@@ -98,10 +99,10 @@ defmodule Engram.Attachments.RemoteImport do
   # Terminal, but a re-run with fresh URLs pulls the file again. `gone` is a
   # committed file no longer in the vault (`settle/3`; never stored).
   @retryable ~w(source_expired source_error transport_error timeout disabled link_unavailable
-                link_refused gone)
+                link_refused owner_unchecked gone)
   # Refusals whose cause can go away: retried on a new call, not on a poll,
   # at most `@max_retries` times.
-  @changeable ~w(exists encoding_refused redirect_refused ssrf_refused)
+  @changeable ~w(exists encoding_refused redirect_refused ssrf_refused owner_refused)
   @max_retries 5
   # Done, or handed to the seal lane.
   @success ~w(committed sealing)
@@ -117,44 +118,31 @@ defmodule Engram.Attachments.RemoteImport do
   @spec enabled?() :: boolean()
   def enabled?, do: UploadLinks.enabled?(:file_params) and Storage.staging_bucket() != nil
 
-  # ── The probe (spec section 7.1) ──────────────────────────────────
-
-  @doc """
-  The file value(s) in a ChatGPT file tool's arguments, as `record_shape/2`
-  takes them: `probe_chat_file`'s one `file` as a list of one, else `files`.
-  """
-  @spec file_args(String.t(), map()) :: term()
-  def file_args("probe_chat_file", %{"file" => file}) when file != nil, do: [file]
-  def file_args("probe_chat_file", _args), do: nil
-  def file_args(_tool, args), do: args["files"]
+  # ── The argument's shape ──────────────────────────────────────────
 
   @doc """
   The shape of a `files` argument, with no value in it: per item its field
   names and JSON types, a `download_url` replaced by its scheme and host
-  plus its query parameter NAMES and a length bucket. What the P5 probe
-  records, so the real ChatGPT argument shape and download host can be
-  confirmed on staging before anything is stored. `name_host` names a URL's
-  host (default: any plain host name).
+  (`RemoteFetch.host_label/1`) plus its query parameter NAMES and a length
+  bucket. ChatGPT fills the argument itself, so this is our only evidence of
+  what it sent when a call is refused.
   """
-  @spec shape(term(), (String.t() -> String.t())) ::
-          %{items: non_neg_integer(), fields: [String.t()], hosts: [String.t()]}
-  def shape(files, name_host \\ &host/1)
-
-  def shape(files, name_host) when is_list(files) do
+  @spec shape(term()) :: %{items: non_neg_integer(), fields: [String.t()], hosts: [String.t()]}
+  def shape(files) when is_list(files) do
     items = Enum.take(files, @max_files)
 
     %{
       items: length(files),
       fields:
         items
-        |> Enum.flat_map(&field_shapes(&1, name_host))
+        |> Enum.flat_map(&field_shapes/1)
         |> Enum.uniq()
         |> Enum.sort()
         |> Enum.take(@max_shape_names),
       hosts:
         items
         |> Enum.flat_map(fn
-          %{"download_url" => url} when is_binary(url) -> [name_host.(url)]
+          %{"download_url" => url} when is_binary(url) -> [RemoteFetch.host_label(url)]
           _ -> []
         end)
         |> Enum.uniq()
@@ -162,10 +150,10 @@ defmodule Engram.Attachments.RemoteImport do
     }
   end
 
-  def shape(files, _name_host),
+  def shape(files),
     do: %{items: 0, fields: ["files:#{json_type(files)}"], hosts: []}
 
-  defp field_shapes(%{} = item, name_host) do
+  defp field_shapes(%{} = item) do
     item
     |> Enum.take(@max_shape_names)
     |> Enum.map(fn
@@ -180,14 +168,14 @@ defmodule Engram.Attachments.RemoteImport do
 
         scheme = if uri.scheme in ~w(http https), do: uri.scheme, else: "<other>"
 
-        "download_url:#{scheme}://#{name_host.(url)} params=[#{params}] len=#{bucket(byte_size(url))}"
+        "download_url:#{scheme}://#{RemoteFetch.host_label(url)} params=[#{params}] len=#{bucket(byte_size(url))}"
 
       {key, value} ->
         "#{safe_name(key)}:#{json_type(value)}"
     end)
   end
 
-  defp field_shapes(other, _name_host), do: ["item:#{json_type(other)}"]
+  defp field_shapes(other), do: ["item:#{json_type(other)}"]
 
   defp json_type(v) when is_binary(v), do: "string"
   defp json_type(v) when is_integer(v) or is_float(v), do: "number"
@@ -217,26 +205,16 @@ defmodule Engram.Attachments.RemoteImport do
     end
   end
 
-  defp host(url) do
-    host = url |> URI.parse() |> Map.get(:host) |> to_string() |> String.downcase()
-    if host =~ ~r/\A[a-z0-9.-]{1,253}\z/, do: host, else: "<other>"
-  end
-
   @doc """
   Records a `files` argument's shape (`shape/1`) to telemetry
   (`[:engram, :mcp, :file_params]`) and one info line: names, types and
-  hosts only, never a URL, name or byte. The probes name any plain host (that
-  is what they are for); the import only one `RemoteFetch.host_label/1` names.
+  hosts only, never a URL, name or byte.
   """
-  @spec record_shape(String.t(), term()) :: map()
-  def record_shape(tool, files) do
-    shape =
-      if tool == "import_chat_files",
-        do: shape(files, &RemoteFetch.host_label/1),
-        else: shape(files)
+  @spec record_shape(term()) :: :ok
+  def record_shape(files) do
+    shape = shape(files)
 
     :telemetry.execute([:engram, :mcp, :file_params], %{items: shape.items}, %{
-      tool: tool,
       hosts: shape.hosts,
       fields: shape.fields
     })
@@ -244,13 +222,10 @@ defmodule Engram.Attachments.RemoteImport do
     Logger.info(
       "mcp_file_params_shape",
       Metadata.with_category(:info, :lifecycle,
-        tool: tool,
         file_params_hosts: Enum.join(shape.hosts, ","),
         file_params_shape: Enum.join(shape.fields, ";")
       )
     )
-
-    shape
   end
 
   # ── Request side ──────────────────────────────────────────────────
@@ -264,7 +239,7 @@ defmodule Engram.Attachments.RemoteImport do
 
   A file whose URL `RemoteFetch.validate/1` refuses (shape and host, no DNS)
   comes back without `download_url`, so nothing past here can store or fetch
-  it; off the allowlist it carries `refused_host`, the loggable label.
+  it; for its host it carries `refused_host`, the loggable label.
   """
   @spec cast_files(term()) :: {:ok, [map()]} | {:error, term()}
   def cast_files(files) when is_list(files) and files != [] and length(files) <= @max_files do
@@ -334,7 +309,8 @@ defmodule Engram.Attachments.RemoteImport do
     with :ok <- if(enabled?(), do: :ok, else: {:error, :disabled}),
          {:ok, user} <- Crypto.ensure_user_dek(user),
          {:ok, _dek} <- Crypto.get_dek(user) do
-      :ok = RemoteFetch.report_refused_hosts(for %{"refused_host" => h} <- files, do: h)
+      refused = for %{"refused_host" => host} <- files, do: host
+      :ok = RemoteFetch.report_refused_hosts(refused, :host_not_allowed)
 
       # The row and its job commit together: a row with no job would hold one
       # of the user's import slots until it is purged.
@@ -776,8 +752,8 @@ defmodule Engram.Attachments.RemoteImport do
     }
 
     outcome =
-      file["download_url"]
-      |> RemoteFetch.stream(Keyword.merge([cap: cap], ctx.fetch), state, &consume/2)
+      state
+      |> pull(Keyword.merge([cap: cap, by: user.id], ctx.fetch))
       |> store(%{
         user: user,
         vault: ctx.vault,
@@ -789,6 +765,32 @@ defmodule Engram.Attachments.RemoteImport do
 
     telemetry(outcome, started)
     outcome
+  end
+
+  # A staged session needs the size up front. A host that sends no
+  # Content-Length for a file over the single request is therefore read twice
+  # inside the same deadline: once to the end only to count the bytes (the cap
+  # holds on each, none is kept), then again with that count as the length,
+  # which the second body must match.
+  defp pull(state, opts) do
+    url = state.file["download_url"]
+    budget = Keyword.get(opts, :deadline_ms, RemoteFetch.deadline_ms(opts[:cap]))
+    ends = System.monotonic_time(:millisecond) + budget
+
+    with {:ok, {:measured, bytes}} <- RemoteFetch.stream(url, opts, state, &consume/2) do
+      case ends - System.monotonic_time(:millisecond) do
+        left when left > 0 ->
+          opts = Keyword.merge(opts, cap: bytes, deadline_ms: left)
+
+          case RemoteFetch.stream(url, opts, %{state | length: bytes}, &consume/2) do
+            {:error, :too_large} -> {:error, :truncated}
+            other -> other
+          end
+
+        _ ->
+          {:error, :timeout}
+      end
+    end
   end
 
   # A previous attempt of this file left a reservation or a session (a run
@@ -813,7 +815,7 @@ defmodule Engram.Attachments.RemoteImport do
     small = EngramWeb.BodyLimits.max_bytes()
     staged? = Direct.staged_offered?()
 
-    length = meta.content_length
+    length = meta.content_length || state.length
 
     case target_path(state, meta.filename) do
       {:error, code} ->
@@ -833,16 +835,24 @@ defmodule Engram.Attachments.RemoteImport do
   defp consume({:data, data}, %{mode: :buffer} = state) do
     bytes = state.buf_bytes + byte_size(data)
 
-    # No length and past the single request: the staged route needs the
-    # size up front, so this pull cannot continue.
-    if bytes > EngramWeb.BodyLimits.max_bytes() do
-      {:halt, {:error, "length_required"}}
-    else
-      state
-      |> Map.merge(%{buf: [state.buf, data], buf_bytes: bytes})
-      |> admit_when_ready(false)
+    cond do
+      bytes <= EngramWeb.BodyLimits.max_bytes() ->
+        state
+        |> Map.merge(%{buf: [state.buf, data], buf_bytes: bytes})
+        |> admit_when_ready(false)
+
+      # Past the single request with no length declared: count the rest
+      # (`pull/2` reads it again).
+      Direct.staged_offered?() ->
+        {:cont, %{state | mode: :count, buf: [], buf_bytes: 0}}
+
+      true ->
+        {:halt, {:error, "too_large_for_import"}}
     end
   end
+
+  defp consume({:data, _data}, %{mode: :count} = state), do: {:cont, state}
+  defp consume({:done, bytes}, %{mode: :count}), do: {:halt, {:measured, bytes}}
 
   defp consume({:data, data}, %{mode: :staged} = state) do
     state = %{state | buf: [state.buf, data], buf_bytes: state.buf_bytes + byte_size(data)}
@@ -866,6 +876,11 @@ defmodule Engram.Attachments.RemoteImport do
         halt
     end
   end
+
+  # Not the length it was opened with (a counted one: the fetch checks a
+  # declared one itself).
+  defp consume({:done, bytes}, %{mode: :staged, length: length}) when bytes != length,
+    do: {:halt, {:error, "source_error"}}
 
   defp consume({:done, _bytes}, %{mode: :staged} = state) do
     with {:cont, state} <- admit_when_ready(state, true),
@@ -1141,7 +1156,9 @@ defmodule Engram.Attachments.RemoteImport do
   def fetch_code(:timeout), do: "timeout"
   def fetch_code(:transport_error), do: "transport_error"
   def fetch_code(:dns_failure), do: "transport_error"
-  # Everything the guard or the allowlist refuses.
+  def fetch_code(:owner_refused), do: "owner_refused"
+  def fetch_code(:owner_unchecked), do: "owner_unchecked"
+  # Everything else the guard or the host rule refuses.
   def fetch_code(_reason), do: "ssrf_refused"
 
   defp code(reason) when is_atom(reason), do: Atom.to_string(reason)

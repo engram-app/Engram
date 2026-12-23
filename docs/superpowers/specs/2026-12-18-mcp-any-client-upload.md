@@ -405,6 +405,10 @@ are measured, not guessed.
 
 ### 7.1 Probe first
 
+Done 2026-12-23, and the probe tools are removed (#3278). ChatGPT sends
+`download_url`, `file_id`, `file_name` and `mime_type`; the URLs are on
+`oaisdmntpr<region>.blob.core.windows.net`. The plan was:
+
 Before code: one staging tool that echoes the argument shape it receives
 (field names only, with `download_url` replaced by its scheme and host) and
 logs nothing else. This fixes F17: the object fields, the `download_url`
@@ -412,7 +416,7 @@ host or hosts, the URL lifetime, the URL length (`SsrfGuard` refuses URLs
 over 2048 bytes, `ssrf_guard.ex:46, 216`; signed URLs can exceed that, and
 the cap is raised for this caller only if the probe shows it), and whether
 a name and mime type arrive.
-The allowlist (7.3) is seeded from it.
+The host rule (7.3) comes from it.
 
 ### 7.2 Tool and job
 
@@ -448,7 +452,7 @@ The allowlist (7.3) is seeded from it.
   `ssrf_refused` are retried too, but only by a call made after a finished
   reply told the client about them, and at most 5 times per row, so a client
   that polls or never stops calling cannot loop on them. (#3278)
-- A URL the checks refuse (a host off the allowlist) refuses that file only,
+- A URL the checks refuse (not a ChatGPT file host) refuses that file only,
   as `link_refused` with a pointer to `create_upload_link`; its URL is
   dropped before anything is stored. The files key covers every file of the
   call, so a file accepted later joins the same row. With no usable URL and
@@ -460,8 +464,22 @@ The allowlist (7.3) is seeded from it.
 ### 7.3 Pull per file (logic in `Engram.Attachments.RemoteImport`)
 
 1. Decrypt sources; for each file not yet done, `SsrfGuard.resolve/2`
-   (https, 443, public, pinned) and `host in allowlist` (config
-   `OPENAI_FILE_HOSTS`, exact hosts, from the probe).
+   (https, 443, public, pinned) and the host rule. The `download_url` is
+   fetched exactly as ChatGPT sent it, from one of:
+   - a real subdomain of `oaiusercontent.com` (each label checked);
+   - an Azure Blob account, `[a-z0-9]{3,24}.blob.core.windows.net`, that
+     Azure says is in OpenAI's Microsoft tenant. Anyone can register an
+     account with a ChatGPT-like name, so the name alone proves nothing.
+     `Engram.Attachments.BlobOwner` sends the account a fixed request with a
+     dummy bearer token and reads the tenant from the `401`'s
+     `WWW-Authenticate` header: only the account name comes from the caller,
+     no redirect is followed, 5 s in all. It runs in the job, never in the
+     request. Another tenant is `owner_refused`; no clear answer is
+     `owner_unchecked`, refused too but retryable. A pass is cached for an
+     hour, a refusal for a minute, and a user gets 40 uncached checks an hour;
+   - an extra exact host in `OPENAI_FILE_HOSTS` (optional, no owner check).
+
+   Anything else is refused before any lookup.
 2. Open a pinned Mint connection (the connect and TLS code extracted from
    `Cimd.HttpFetcher` into `Engram.Http.PinnedFetch`, shared by both; CIMD
    keeps its 64 KiB buffered cap, import uses the streaming form). 10 s
@@ -479,9 +497,12 @@ The allowlist (7.3) is seeded from it.
    does not decode, so a gzip body would otherwise be stored as the file,
    and a decoding client would open a decompression bomb past the cap).
 3. Redirects: at most 2, each `Location` must itself pass step 1 (https,
-   allowlisted host, public pinned address); anything else is
+   host rule, public pinned address); anything else is
    `redirect_refused`.
 4. `200` only. `Content-Length` larger than the cap refuses before reading.
+   With no `Content-Length`, a file over the single request is read twice
+   inside its deadline: once to count its bytes, then into the staged
+   session, which needs the size up front.
    The cap is `min(Billing.cap(user, :max_file_bytes), link bytes left)`
    and is enforced on bytes actually streamed, so a missing or lying
    length cannot pass it.
@@ -575,11 +596,11 @@ it ends the file as `source_expired`; the user re-runs the tool.
 - **DNS rebinding**: the connection goes to the pinned address the guard
   approved, with the hostname used only for SNI and certificate checks;
   nothing re-resolves.
-- Host allowlist on top: an attacker-crafted `download_url` (prompt
+- Host rule on top (7.3): an attacker-crafted `download_url` (prompt
   injection asking ChatGPT to call the tool with a URL of its choice) can
   only reach OpenAI's file hosts.
-- Redirects: each hop is a fresh guard plus allowlist check; off-list is
-  refused, never followed.
+- Redirects: each hop is a fresh guard plus host rule check; any other host
+  is refused, never followed.
 - Egress is from worker tasks inside the VPC; the guard is the control,
   not network position.
 
@@ -835,7 +856,7 @@ has no current home), the import queue, the sniff check.
 
 1. `MCP_APP_ORIGINS` env in the ECS task definition (measured origins only).
 2. Those origins in `web_origins` of the `attachments_bucket` module call.
-3. `OPENAI_FILE_HOSTS` env (from the probe).
+3. None for the file hosts: `OPENAI_FILE_HOSTS` is optional (7.3).
 4. Three keys in `service_flags/schema.json` and the env files.
 
 No new bucket, prefix, IAM statement, task or KMS key for L1/L2. L3's large

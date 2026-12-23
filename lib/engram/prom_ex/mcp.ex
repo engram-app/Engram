@@ -27,9 +27,9 @@ defmodule Engram.PromEx.Mcp do
   And to `[:engram, :attachments, :import_host_refused]` (from
   `Engram.Attachments.RemoteFetch.report_refused_hosts/1`), for
   `engram_prom_ex_mcp_import_host_refused_total`: `import_chat_files` files
-  whose host is not in `OPENAI_FILE_HOSTS`, tagged by `:host_kind` only
-  (`:azure_blob | :oaiusercontent | :other`). The host is in the
-  `chat_file_host_refused` log line, never a tag: the caller chooses it.
+  whose host is not one of ChatGPT's file servers, tagged by `:reason` only
+  (`:host_not_allowed | :owner_refused | :owner_unchecked`). The host is in
+  the `chat_file_host_refused` log line, never a tag: the caller chooses it.
 
   Cardinality contract: `:tool` is a closed-set atom (17 listed tools plus 5
   deprecated aliases still dispatched under their own name, see
@@ -85,8 +85,8 @@ defmodule Engram.PromEx.Mcp do
         counter(
           metric_prefix ++ [:import_host_refused, :total],
           event_name: @host_refused_event,
-          description: "Chat files refused because their host is not allowlisted, by host kind.",
-          tags: [:host_kind]
+          description: "Chat files refused for their host, by reason.",
+          tags: [:reason]
         )
       ]
     )

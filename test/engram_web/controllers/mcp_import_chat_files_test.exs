@@ -1,8 +1,7 @@
 defmodule EngramWeb.McpImportChatFilesTest do
   @moduledoc """
-  The `import_chat_files` and `probe_chat_files` MCP tools (spec 2026-12-18
-  section 7): dark behind `mcp_file_params` plus a staging bucket, a vault
-  write (import) and a read that stores nothing (probe). The job itself is
+  The `import_chat_files` MCP tool (spec 2026-12-18 section 7): dark behind
+  `mcp_file_params` plus a staging bucket, a vault write. The job itself is
   `Engram.Attachments.RemoteImportTest`'s.
   """
   use EngramWeb.ConnCase, async: false
@@ -167,7 +166,7 @@ defmodule EngramWeb.McpImportChatFilesTest do
 
   test "a file on an off-list host is refused on its own, the others import", %{conn: conn} do
     off = %{
-      "download_url" => "https://oaisdmntprnew.blob.core.windows.net/x?sig=SECRET",
+      "download_url" => "https://cdn.example.com/x?sig=SECRET",
       "file_id" => "off",
       "file_name" => "far.pdf"
     }
@@ -234,15 +233,13 @@ defmodule EngramWeb.McpImportChatFilesTest do
       end
     end
 
-    test "by kind, naming only hosts shaped like ChatGPT's", %{conn: conn} do
+    test "by reason, never naming a host the caller made up", %{conn: conn} do
       ref =
         :telemetry_test.attach_event_handlers(self(), [
           [:engram, :attachments, :import_host_refused]
         ])
 
       hosts = [
-        "oaisdmntprnew.blob.core.windows.net",
-        "eu.files.oaiusercontent.com",
         "PRIVATE-name.example.com",
         "has-dash.blob.core.windows.net",
         String.duplicate("a", 25) <> ".blob.core.windows.net",
@@ -265,22 +262,18 @@ defmodule EngramWeb.McpImportChatFilesTest do
       assert body["result"]["isError"]
       assert inspect(body) =~ "create_upload_link"
 
-      kinds =
-        for _ <- hosts do
-          assert_received {[:engram, :attachments, :import_host_refused], ^ref, %{count: 1}, meta}
-          assert Map.keys(meta) == [:host_kind]
-          meta.host_kind
-        end
-
-      assert Enum.frequencies(kinds) == %{azure_blob: 1, oaiusercontent: 1, other: 4}
+      for _ <- hosts do
+        assert_received {[:engram, :attachments, :import_host_refused], ^ref, %{count: 1}, meta}
+        assert meta == %{reason: :host_not_allowed}
+      end
 
       events = lines()
 
       assert [%{meta: meta}] =
                Enum.filter(events, &(&1.msg == {:string, "chat_file_host_refused"}))
 
-      assert meta.file_params_hosts ==
-               "eu.files.oaiusercontent.com,oaisdmntprnew.blob.core.windows.net,other"
+      assert meta.file_params_hosts == "other"
+      assert meta.reason == :host_not_allowed
 
       # No line that ships carries the URL, the name or a host the caller made up.
       logged = events |> Enum.map(&{&1.msg, &1.meta}) |> inspect(limit: :infinity)
@@ -321,7 +314,7 @@ defmodule EngramWeb.McpImportChatFilesTest do
       body =
         conn
         |> recycle()
-        |> call_tool("probe_chat_files", %{"files" => files})
+        |> call_tool("import_chat_files", %{"folder" => "Inbox", "files" => files})
         |> json_response(200)
 
       assert body["result"]["isError"]
@@ -346,69 +339,8 @@ defmodule EngramWeb.McpImportChatFilesTest do
     end
   end
 
-  test "the probe stores and fetches nothing, and records only shape and host",
-       %{conn: conn} do
-    Application.put_env(:engram, :openai_file_hosts, [])
-    ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :mcp, :file_params]])
-
-    log =
-      capture_log(fn ->
-        text = conn |> call_tool("probe_chat_files", %{"files" => files(2)}) |> tool_text()
-        assert text =~ @host
-        assert text =~ "params=[sig]"
-        refute text =~ "SECRET"
-      end)
-
-    refute log =~ "SECRET"
-    refute log =~ "doc-1.pdf"
-    assert_received {[:engram, :mcp, :file_params], ^ref, %{items: 2}, %{hosts: [@host]}}
-    assert Repo.all(UploadLink, skip_tenant_check: true) == []
-    assert all_enqueued(worker: ImportRemoteAttachments) == []
-  end
-
-  test "the single-file probe reports the same shape, never the value", %{conn: conn} do
-    ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :mcp, :file_params]])
-    [file] = files(1)
-
-    text = conn |> call_tool("probe_chat_file", %{"file" => file}) |> tool_text()
-    assert text =~ @host
-    refute text =~ "SECRET"
-    assert_received {[:engram, :mcp, :file_params], ^ref, %{items: 1}, %{hosts: [@host]}}
-
-    # A bare file id (seen from ChatGPT on 2026-12-23) is reported, not refused.
-    text =
-      conn |> recycle() |> call_tool("probe_chat_file", %{"file" => "file-SECRET"}) |> tool_text()
-
-    assert text =~ "item:string"
-    refute text =~ "SECRET"
-
-    body = conn |> recycle() |> call_tool("probe_chat_file", %{}) |> json_response(200)
-    assert body["result"]["isError"]
-    assert_received {[:engram, :mcp, :file_params], ^ref, _, %{fields: ["files:null"]}}
-
-    assert Repo.all(UploadLink, skip_tenant_check: true) == []
-    assert all_enqueued(worker: ImportRemoteAttachments) == []
-  end
-
-  # A refused call is the only evidence of what ChatGPT sent, so it must keep
-  # the file's fields and host, as an accepted one does.
-  test "a refused single-file probe still records the file's host", %{conn: conn} do
-    ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :mcp, :file_params]])
-    [file] = files(1)
-
-    body =
-      conn
-      |> call_tool("probe_chat_file", %{"file" => file, "extra" => 1})
-      |> json_response(200)
-
-    assert body["result"]["isError"]
-    assert_received {[:engram, :mcp, :file_params], ^ref, %{items: 1}, %{hosts: [@host]}}
-  end
-
-  test "import is a vault write; the probe is read-only" do
+  test "import is a vault write" do
     refute Tools.read_only?("import_chat_files")
     assert Tools.writes_vault?("import_chat_files")
-    assert Tools.read_only?("probe_chat_files")
-    assert Tools.read_only?("probe_chat_file")
   end
 end

@@ -20,6 +20,7 @@ defmodule Engram.Attachments.RemoteImportTest do
 
   alias Engram.Attachments
   alias Engram.Attachments.Attachment
+  alias Engram.Attachments.RemoteFetch
   alias Engram.Attachments.RemoteImport
   alias Engram.Attachments.UploadLink
   alias Engram.Attachments.UploadLinks
@@ -392,6 +393,25 @@ defmodule Engram.Attachments.RemoteImportTest do
       assert [%{"status" => "note_path"}] = RemoteImport.status(user, vault, link)
     end
 
+    test "a large file sent without a Content-Length is counted, then staged",
+         %{user: user, vault: vault} do
+      body = random_text(12 * @mib)
+
+      port =
+        host(%{
+          "/big" =>
+            "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n" <>
+              "#{Integer.to_string(byte_size(body), 16)}\r\n" <> body <> "\r\n0\r\n\r\n"
+        })
+
+      link = start!(user, vault, [file("big", "video.csv")])
+      assert :ok = run(link, port)
+      assert %{"status" => "sealing", "upload_id" => id} = results(user, link)["big"]
+      assert {:ok, up} = Uploads.fetch(user, vault, id, true)
+      assert up.size_bytes == byte_size(body)
+      assert [_] = all_enqueued(worker: SealAttachment)
+    end
+
     test "large files need mcp_staged_uploads", %{user: user, vault: vault} do
       ServiceConfig.put_override(:mcp_staged_uploads, false)
       port = host(%{"/big" => ok(random_text(12 * @mib))})
@@ -632,7 +652,7 @@ defmodule Engram.Attachments.RemoteImportTest do
 
     test "every refusal whose cause can change is retried, a final one is not",
          %{user: user, vault: vault} do
-      for code <- ~w(exists encoding_refused redirect_refused ssrf_refused) do
+      for code <- ~w(exists encoding_refused redirect_refused ssrf_refused owner_refused) do
         link = start!(user, vault, [file(code, "a.txt"), file(code <> "x", "b.txt")])
         :ok = UploadLinks.put_result(user, link, code, %{"status" => code})
 
@@ -693,7 +713,7 @@ defmodule Engram.Attachments.RemoteImportTest do
   describe "a file whose link is refused" do
     defp off_list(id),
       do: %{
-        "download_url" => "https://oaisdmntprnew.blob.core.windows.net/#{id}?sig=SECRET-off",
+        "download_url" => "https://cdn.example.com/#{id}?sig=SECRET-off",
         "file_id" => id,
         "file_name" => "#{id}.txt"
       }
@@ -725,7 +745,7 @@ defmodule Engram.Attachments.RemoteImportTest do
 
       Application.put_env(:engram, :openai_file_hosts, [
         @host,
-        "oaisdmntprnew.blob.core.windows.net"
+        "cdn.example.com"
       ])
 
       again = start!(user, vault, cast!(files))
@@ -750,6 +770,42 @@ defmodule Engram.Attachments.RemoteImportTest do
       assert :ok = run(link, port)
       start!(user, vault, cast!([off_list("a"), off_list("b")]))
       assert status(user, link, "a") == "committed"
+    end
+
+    test "for its storage account's owner is told apart from a check that failed",
+         %{user: user, vault: vault} do
+      blob = fn id, account ->
+        %{
+          "download_url" => "https://#{account}.blob.core.windows.net/#{id}?sig=SECRET-blob",
+          "file_id" => id,
+          "file_name" => "#{id}.txt"
+        }
+      end
+
+      taken = "taken#{System.unique_integer([:positive])}"
+      down = "down#{System.unique_integer([:positive])}"
+      :ok = Engram.Cache.put(:blob_owner_refused, taken, {:error, :owner_refused})
+
+      # The request only checks the shape: Azure is asked by the job.
+      link = start!(user, vault, cast!([file("a", "a.txt"), blob.("b", taken), blob.("c", down)]))
+      assert status(user, link, "b") == "pending"
+
+      port = host(%{"/a" => ok("one")})
+      base = fetch_opts(port)[:resolve]
+
+      resolve = fn url ->
+        if url =~ @host,
+          do: base.(url),
+          else: RemoteFetch.resolve(url, owner: [resolve: fn _ -> {:error, :dns_failure} end])
+      end
+
+      assert :ok =
+               RemoteImport.run(%{"link_id" => link.id, "user_id" => user.id},
+                 fetch: [resolve: resolve]
+               )
+
+      assert Map.new(~w(a b c), &{&1, status(user, link, &1)}) ==
+               %{"a" => "committed", "b" => "owner_refused", "c" => "owner_unchecked"}
     end
 
     test "alone makes no import and no job", %{user: user, vault: vault} do

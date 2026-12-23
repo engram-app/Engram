@@ -9,14 +9,16 @@ defmodule Engram.Attachments.RemoteFetch do
     * **Guard.** `Engram.Http.SsrfGuard`: https only, port 443 only, no
       userinfo or fragment, every resolved address public (a split answer
       refuses the name).
-    * **Allowlist.** On top, the host must be one of `allowed_hosts/0`
-      (`OPENAI_FILE_HOSTS`, exact names): the URL can only reach the chat
-      host's file servers. Off-list is refused before any DNS lookup.
+    * **Host rule.** On top, the URL can only reach OpenAI's file servers: a
+      subdomain of `oaiusercontent.com`, an Azure Blob account Azure says is
+      in OpenAI's tenant (`Engram.Attachments.BlobOwner`, asked at fetch
+      time), or one of `allowed_hosts/0` (`OPENAI_FILE_HOSTS`, exact names).
+      Any other host is refused before any DNS lookup.
     * **Pinned.** The connection dials the address the guard approved
       (`Engram.Http.PinnedFetch`); the name is used only for SNI, the
       certificate and the host header, so a rebinding answer is never seen.
     * **Redirects.** At most #{2}, each `Location` back through the guard and
-      the allowlist; anything else is `:redirect_refused`, never followed.
+      the host rule; anything else is `:redirect_refused`, never followed.
     * **Deadline.** One absolute budget from the request start, the whole
       transfer included (`deadline_ms/1`), plus a #{div(60_000, 1000)} s idle
       read timeout and a #{div(10_000, 1000)} s connect budget.
@@ -28,11 +30,12 @@ defmodule Engram.Attachments.RemoteFetch do
       would be stored as the file, and decoding would open a decompression
       bomb past the cap.
 
-  The URL is never logged, put in telemetry or returned in an error. An
-  off-list host is counted and logged by `report_refused_hosts/1`, as a label
-  only (`host_label/1`), so a new file server region shows up.
+  The URL is never logged, put in telemetry or returned in an error. A host
+  the rule refuses is counted and logged by `report_refused_hosts/2`, as a
+  label only (`host_label/1`), so a change on OpenAI's side shows up.
   """
 
+  alias Engram.Attachments.BlobOwner
   alias Engram.Http.PinnedFetch
   alias Engram.Http.SsrfGuard
   alias Engram.Logger.Metadata
@@ -58,6 +61,7 @@ defmodule Engram.Attachments.RemoteFetch do
 
   @type refusal ::
           :host_not_allowed
+          | BlobOwner.refusal()
           | :redirect_refused
           | :too_large
           | :truncated
@@ -70,7 +74,10 @@ defmodule Engram.Attachments.RemoteFetch do
   @doc "Most redirects one fetch follows."
   def max_redirects, do: @max_redirects
 
-  @doc "The exact hosts a pulled URL may name (`OPENAI_FILE_HOSTS`), lowercased."
+  @doc """
+  Extra exact hosts a pulled URL may name (`OPENAI_FILE_HOSTS`), lowercased.
+  They skip the owner check.
+  """
   @spec allowed_hosts() :: [String.t()]
   def allowed_hosts do
     :engram
@@ -99,79 +106,91 @@ defmodule Engram.Attachments.RemoteFetch do
 
   @doc """
   The request-time check of a URL (no DNS): `SsrfGuard.validate_url/1` and
-  the allowlist. `:ok` or `{:error, reason}`.
+  the shape half of the host rule. `:ok` or `{:error, reason}`. A blob
+  account passes here; who owns it is `resolve/2`'s question.
   """
   @spec validate(term()) :: :ok | {:error, refusal()}
   def validate(url) do
-    with :ok <- SsrfGuard.validate_url(url), do: allowed(url)
+    with :ok <- SsrfGuard.validate_url(url), {:ok, _kind} <- host_rule(host(url)), do: :ok
   end
 
   @doc """
-  The fetch-time check: the allowlist (before any lookup), then
-  `SsrfGuard.resolve/2` (public addresses, pinned). `opts[:getaddrs]` is
-  the guard's test resolver.
+  The fetch-time check: the host rule (its shape before any lookup, then a
+  blob account's owner), then `SsrfGuard.resolve/2` (public addresses,
+  pinned). A host the rule refuses is reported. `opts`: `by` and `owner`
+  (`BlobOwner.check/2` options, the latter for tests), `getaddrs` (the
+  guard's test resolver).
   """
   @spec resolve(term(), keyword()) :: {:ok, SsrfGuard.target()} | {:error, refusal()}
   def resolve(url, opts \\ []) do
-    with :ok <- validate(url),
-         do: SsrfGuard.resolve(url, Keyword.take(opts, [:getaddrs]))
+    with :ok <- SsrfGuard.validate_url(url),
+         {:ok, kind} <- host_rule(host(url)),
+         :ok <- owner(kind, opts) do
+      SsrfGuard.resolve(url, Keyword.take(opts, [:getaddrs]))
+    else
+      {:error, reason} = refused ->
+        _ =
+          if reason in [:host_not_allowed, :owner_refused, :owner_unchecked],
+            do: report_refused_hosts([host_label(url)], reason)
+
+        refused
+    end
   end
 
-  defp allowed(url),
-    do: if(host(url) in allowed_hosts(), do: :ok, else: {:error, :host_not_allowed})
+  defp owner(:trusted, _opts), do: :ok
+
+  defp owner({:blob, account}, opts),
+    do: BlobOwner.check(account, Keyword.take(opts, [:by]) ++ Keyword.get(opts, :owner, []))
+
+  # A real subdomain, at most four labels deep, each a plain DNS label.
+  @oai_host ~r/\A(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.){1,4}oaiusercontent\.com\z/
+
+  # What `host` (lowercase) is by its name alone.
+  defp host_rule(host) do
+    cond do
+      host in allowed_hosts() or host =~ @oai_host -> {:ok, :trusted}
+      account = BlobOwner.account(host) -> {:ok, {:blob, account}}
+      true -> {:error, :host_not_allowed}
+    end
+  end
 
   defp host(url), do: url |> URI.parse() |> Map.get(:host) |> to_string() |> String.downcase()
 
-  # The shapes of ChatGPT's own file servers. They only decide which names may
-  # be written down, never what may be fetched (`allowed_hosts/0`, exact).
-  @blob_host ~r/\A[a-z0-9]{1,24}\.blob\.core\.windows\.net\z/
-  @oai_host ~r/\A(?:[a-z0-9-]{1,63}\.){1,3}oaiusercontent\.com\z/
-
   @doc """
-  The name of `url`'s host as it may be logged: an allowlisted host or one
-  shaped like a ChatGPT file server, else `"other"` (the caller chose it).
+  The name of `url`'s host as it may be logged: one the host rule accepts by
+  its shape, else `"other"` (the caller chose it).
   """
   @spec host_label(String.t()) :: String.t()
   def host_label(url) do
     host = host(url)
-
-    if host in allowed_hosts() or host =~ @blob_host or host =~ @oai_host,
-      do: host,
-      else: "other"
+    if match?({:ok, _}, host_rule(host)), do: host, else: "other"
   end
 
   @doc """
-  Counts each off-list host in `labels` (`host_label/1`; one
-  `[:engram, :attachments, :import_host_refused]` event per file, by the kind
-  of host) and writes one line naming them. Category `:lifecycle`, so it
-  reaches Loki at info.
+  Counts each refused host in `labels` (`host_label/1`; one
+  `[:engram, :attachments, :import_host_refused]` event per file, by `reason`
+  only) and writes one line naming them. Category `:lifecycle`, so it reaches
+  Loki at info.
   """
-  @spec report_refused_hosts([String.t()]) :: :ok
-  def report_refused_hosts([]), do: :ok
+  @spec report_refused_hosts([String.t()], :host_not_allowed | BlobOwner.refusal()) :: :ok
+  def report_refused_hosts([], _reason), do: :ok
 
-  def report_refused_hosts(labels) do
-    Enum.each(labels, fn label ->
+  def report_refused_hosts(labels, reason) do
+    Enum.each(labels, fn _label ->
       :telemetry.execute(
         [:engram, :attachments, :import_host_refused],
         %{count: 1},
-        %{host_kind: host_kind(label)}
+        %{reason: reason}
       )
     end)
 
     Logger.info(
       "chat_file_host_refused",
       Metadata.with_category(:info, :lifecycle,
+        reason: reason,
         file_params_hosts: labels |> Enum.uniq() |> Enum.sort() |> Enum.join(",")
       )
     )
-  end
-
-  defp host_kind(label) do
-    cond do
-      label =~ @blob_host -> :azure_blob
-      label =~ @oai_host -> :oaiusercontent
-      true -> :other
-    end
   end
 
   @doc """
@@ -182,7 +201,7 @@ defmodule Engram.Attachments.RemoteFetch do
 
   `opts`: `cap` (bytes, required), `deadline_ms` (default `deadline_ms(cap)`),
   `resolve` (a `(url -> {:ok, target} | {:error, reason})`, default
-  `resolve/2`), `getaddrs`, `idle_ms`.
+  `resolve/2`), its `by`, `owner` and `getaddrs`, `idle_ms`.
 
   `{:ok, result}` with the consumer's halt result, or `{:error, refusal}`.
   A first URL the guard refuses answers the guard's reason; a redirect
@@ -220,7 +239,7 @@ defmodule Engram.Attachments.RemoteFetch do
     end
   end
 
-  # A redirect is a new URL: back through the guard and the allowlist, at
+  # A redirect is a new URL: back through the guard and the host rule, at
   # most `@max_redirects` times. Anything it refuses is `:redirect_refused`.
   defp follow(_url, _location, hops, _ctx, _acc) when hops >= @max_redirects,
     do: {:error, :redirect_refused}
@@ -232,8 +251,11 @@ defmodule Engram.Attachments.RemoteFetch do
       {:ok, target} ->
         hop(next, target, hops + 1, ctx, acc)
 
-      {:error, reason} ->
-        _ = if reason == :host_not_allowed, do: report_refused_hosts([host_label(next)])
+      # Not a verdict on the target: the pull can be tried again.
+      {:error, :owner_unchecked} = unchecked ->
+        unchecked
+
+      {:error, _} ->
         {:error, :redirect_refused}
     end
   rescue
