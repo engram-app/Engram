@@ -284,6 +284,46 @@ defmodule EngramWeb.DeviceAuthControllerTest do
     end
   end
 
+  defp refresh(conn, params), do: post(conn, "/api/auth/token/refresh", params)
+
+  defp next_token, do: Engram.Crypto.OneTimeToken.raw(prefix: "engram_rt_")
+
+  defp signed_in_device do
+    user = insert(:user)
+    vault = insert(:vault, user: user)
+    {:ok, auth} = DeviceFlow.start_device_flow("client_1")
+    {:ok, _} = DeviceFlow.authorize_device(auth.user_code, user, vault.id)
+    {:ok, tokens} = DeviceFlow.exchange_device_code(auth.device_code)
+
+    [family_id] =
+      Repo.all(
+        from(rt in DeviceRefreshToken, where: rt.user_id == ^user.id, select: rt.family_id)
+      )
+
+    %{refresh_token: tokens.refresh_token, family_id: family_id}
+  end
+
+  # As if the family's replaced tokens were replaced `seconds` ago.
+  defp age_revoked(family_id, seconds) do
+    at = DateTime.utc_now() |> DateTime.add(-seconds, :second) |> DateTime.truncate(:second)
+
+    Repo.update_all(
+      from(rt in DeviceRefreshToken,
+        where: rt.family_id == ^family_id and not is_nil(rt.revoked_at)
+      ),
+      set: [revoked_at: at]
+    )
+  end
+
+  defp family_rows(family_id) do
+    Repo.aggregate(from(rt in DeviceRefreshToken, where: rt.family_id == ^family_id), :count)
+  end
+
+  defp live_tokens(family_id) do
+    from(rt in DeviceRefreshToken, where: rt.family_id == ^family_id and is_nil(rt.revoked_at))
+    |> Repo.aggregate(:count)
+  end
+
   describe "POST /api/auth/token/refresh" do
     test "returns new token pair", %{conn: conn} do
       user = insert(:user)
@@ -348,6 +388,146 @@ defmodule EngramWeb.DeviceAuthControllerTest do
         post(conn, "/api/auth/token/refresh", %{refresh_token: current.refresh_token})
 
       assert json_response(after_breach, 401)
+    end
+
+    # #3236: the plugin saves its next token first, so a lost reply is a repeat.
+    test "adopts next_refresh_token and answers the same pair again past the window",
+         %{conn: conn} do
+      user = insert(:user)
+      vault = insert(:vault, user: user)
+      {:ok, auth} = DeviceFlow.start_device_flow("client_1")
+      {:ok, _} = DeviceFlow.authorize_device(auth.user_code, user, vault.id)
+      {:ok, tokens} = DeviceFlow.exchange_device_code(auth.device_code)
+      next = Engram.Crypto.OneTimeToken.raw(prefix: "engram_rt_")
+      pair = %{refresh_token: tokens.refresh_token, next_refresh_token: next}
+
+      first = conn |> post("/api/auth/token/refresh", pair) |> json_response(200)
+      assert first["refresh_token"] == next
+
+      stale = DateTime.utc_now() |> DateTime.add(-3600, :second) |> DateTime.truncate(:second)
+
+      Repo.update_all(
+        from(rt in DeviceRefreshToken, where: not is_nil(rt.revoked_at)),
+        [set: [revoked_at: stale]],
+        skip_tenant_check: true
+      )
+
+      again = conn |> post("/api/auth/token/refresh", pair) |> json_response(200)
+      assert again["refresh_token"] == next
+      assert again |> Map.keys() |> Enum.sort() == ~w(access_token expires_in refresh_token)
+    end
+
+    # Plugins from before #3236 send `refresh_token` only.
+    test "an old plugin: chain of refreshes, retry inside 30 s, replay past it ends the sign-in",
+         %{conn: conn} do
+      %{refresh_token: first, family_id: family_id} = signed_in_device()
+
+      chain =
+        Enum.scan(1..3, first, fn _, token ->
+          resp = conn |> refresh(%{refresh_token: token}) |> json_response(200)
+          assert {:ok, %{"dfid" => ^family_id}} = Engram.Accounts.verify_jwt(resp["access_token"])
+          resp["refresh_token"]
+        end)
+
+      assert length(Enum.uniq([first | chain])) == 4
+      [_, replaced, current] = chain
+
+      # Inside the window: a new sibling, and the current token still works.
+      age_revoked(family_id, 25)
+      retry = conn |> refresh(%{refresh_token: replaced}) |> json_response(200)
+      sibling = retry["refresh_token"]
+      assert sibling not in [first | chain]
+      assert live_tokens(family_id) == 2
+
+      # Past it: the whole sign-in ends.
+      age_revoked(family_id, 31)
+      assert conn |> refresh(%{refresh_token: replaced}) |> json_response(401)
+      assert family_rows(family_id) == 0
+
+      for token <- [current, sibling] do
+        assert conn |> refresh(%{refresh_token: token}) |> json_response(401)
+      end
+    end
+
+    test "a stolen old token with the attacker's own next past 30 s ends the sign-in",
+         %{conn: conn} do
+      %{refresh_token: old, family_id: family_id} = signed_in_device()
+      victim = conn |> refresh(%{refresh_token: old}) |> json_response(200)
+      age_revoked(family_id, 31)
+
+      planted = next_token()
+      attack = %{refresh_token: old, next_refresh_token: planted}
+      assert conn |> refresh(attack) |> json_response(401)
+      assert family_rows(family_id) == 0
+
+      assert conn |> refresh(%{refresh_token: victim["refresh_token"]}) |> json_response(401)
+      # Not usable alone, as a pair, or as the old half of a new pair.
+      assert conn |> refresh(%{refresh_token: planted}) |> json_response(401)
+      assert conn |> refresh(attack) |> json_response(401)
+
+      assert conn
+             |> refresh(%{refresh_token: planted, next_refresh_token: next_token()})
+             |> json_response(401)
+
+      assert family_rows(family_id) == 0
+    end
+
+    # The leeway forks the family for `old` alone too; naming the child adds
+    # nothing, and a later replay of `old` still ends both branches.
+    test "a stolen old token inside 30 s gets one child, with or without its own next",
+         %{conn: conn} do
+      for next <- [nil, next_token()] do
+        %{refresh_token: old, family_id: family_id} = signed_in_device()
+        victim = conn |> refresh(%{refresh_token: old}) |> json_response(200)
+
+        attack = %{refresh_token: old, next_refresh_token: next}
+        thief = conn |> refresh(attack) |> json_response(200)
+        assert live_tokens(family_id) == 2
+
+        age_revoked(family_id, 31)
+        assert conn |> refresh(%{refresh_token: old}) |> json_response(401)
+
+        for %{"refresh_token" => token} <- [victim, thief] do
+          assert conn |> refresh(%{refresh_token: token}) |> json_response(401)
+        end
+      end
+    end
+
+    # Shipped plugins read a 400 as a final sign-out.
+    test "a malformed next_refresh_token is ignored, never a 400", %{conn: conn} do
+      user = insert(:user)
+      vault = insert(:vault, user: user)
+      {:ok, auth} = DeviceFlow.start_device_flow("client_1")
+      {:ok, _} = DeviceFlow.authorize_device(auth.user_code, user, vault.id)
+      {:ok, tokens} = DeviceFlow.exchange_device_code(auth.device_code)
+
+      Enum.reduce(["nope", 7, %{"a" => 1}, nil], tokens.refresh_token, fn next, old ->
+        resp =
+          conn
+          |> post("/api/auth/token/refresh", %{refresh_token: old, next_refresh_token: next})
+          |> json_response(200)
+
+        assert "engram_rt_" <> _ = resp["refresh_token"]
+        resp["refresh_token"]
+      end)
+    end
+
+    test "next_refresh_token is filtered from logged params, metadata and Sentry" do
+      secret = "engram_rt_NEXTSECRET"
+
+      refute inspect(Phoenix.Logger.filter_values(%{"next_refresh_token" => secret})) =~ secret
+
+      event = %{level: :info, msg: {:string, "x"}, meta: %{next_refresh_token: secret}}
+      refute inspect(Engram.Logger.RedactFilter.filter(event, [])) =~ secret
+
+      sentry =
+        Engram.Sentry.Scrubber.scrub(%Sentry.Event{
+          event_id: "e",
+          timestamp: "t",
+          extra: %{next_refresh_token: secret, nested: %{"next_refresh_token" => secret}}
+        })
+
+      refute inspect(sentry) =~ secret
     end
   end
 end
