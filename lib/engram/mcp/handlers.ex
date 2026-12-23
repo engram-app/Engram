@@ -315,27 +315,17 @@ defmodule Engram.MCP.Handlers do
     folder = args["folder"] || ""
     recursive? = args["recursive"] || false
 
-    # `all_folders/2` lists the WHOLE vault, not just `folder`'s children (its
-    # two reads are cached per vault seq), then `subfolders/3` slices it down
-    # in BEAM.
-    # Attachments and subfolders come first, paged by offset, then the notes,
-    # paged by id (`limit` applies to them). One reply holds what fits in
-    # `Page.max_bytes/0`, so a cursor names either an offset or a note.
+    # Attachments come first (by id), then the subfolders (by a hash of their
+    # path), then the notes (by id; `limit` applies to them). One reply holds
+    # what fits in `Page.max_bytes/0`. A cursor names the last entry sent, never
+    # a count, so an entry added or removed between pages moves no other one.
     scope = Pager.scope({:folder_extras, NotesPage.hash("#{recursive?}:#{folder}")}, user, vault)
 
-    with {:ok, extras, next} <-
-           folder_extras(args, scope, fn ->
-             with {:ok, atts} <- Engram.Attachments.list_in_folder(user, vault, folder),
-                  {:ok, all_folders} <- all_folders(user, vault) do
-               {:ok,
-                Enum.map(atts, &{:attachment, &1}) ++
-                  Enum.map(subfolders(all_folders, folder, recursive?), &{:folder, &1})}
-             end
-           end),
+    with {:ok, extras, next} <- folder_extras(user, vault, folder, recursive?, args, scope),
          {:ok, notes, next} <- folder_notes(user, vault, folder, args, extras, next) do
-      atts = for {:attachment, a} <- extras, do: a
-      folders = for {:folder, f} <- extras, do: f
-      render_folder({:ok, notes, atts, folders, next}, folder)
+      atts = for {{:attachment, _}, a} <- extras, do: a
+      folders = for {{:folder, _}, f} <- extras, do: f
+      render_folder({:ok, notes, atts, Enum.sort_by(folders, & &1["folder"]), next}, folder)
     else
       {:error, :invalid_cursor} -> {:error, "Invalid cursor: restart list_folder without one."}
       error -> render_folder(error, folder)
@@ -1867,7 +1857,7 @@ defmodule Engram.MCP.Handlers do
   def render_search(result, names, query \\ nil)
 
   def render_search({:ok, results}, names, query) do
-    results = fit_hits(results, query)
+    results = results |> fit_hits(names, query) |> fit_rows(&search_payload(&1, names))
 
     text =
       if results == [] do
@@ -1899,14 +1889,29 @@ defmodule Engram.MCP.Handlers do
   def render_search({:error, reason}, _names, _query),
     do: {:error, Search.input_error_message(reason) || "Search unavailable."}
 
-  # Many whole chunks can pass the reply cap. Then each long one is cut to the
-  # window around its match, so every hit stays: 20 windows are 30,000 characters.
-  @hits_bytes 30_000
-  defp fit_hits(results, query) do
-    if Enum.sum_by(results, &byte_size(&1.text || "")) > @hits_bytes,
-      do: Enum.map(results, &%{&1 | text: Search.window(&1.text || "", query)}),
-      else: results
+  # A listing's or a search's rows, counted as sent: escapes, titles, paths,
+  # tags. In bytes, so text that costs a token per character (Chinese) also
+  # stays under the client's token cutoff.
+  @rows_bytes 45_000
+
+  # Whole chunks can pass the reply cap. Then each long one is cut to a window
+  # around its match, the largest with which every hit fits.
+  defp fit_hits(results, names, query) do
+    Enum.reduce_while([1_500, 750, 300, 100], results, fn chars, rows ->
+      if Enum.sum_by(rows, &payload_bytes(search_payload(&1, names))) <= @rows_bytes,
+        do: {:halt, rows},
+        else:
+          {:cont, Enum.map(results, &%{&1 | text: Search.window(&1.text || "", query, chars)})}
+    end)
   end
+
+  # Only rows with kilobytes of path and tags each reach this: the last go.
+  defp fit_rows(rows, payload) do
+    {kept, _rest} = Page.take(rows, 0, &payload_bytes(payload.(&1)), @rows_bytes)
+    kept
+  end
+
+  defp payload_bytes(payload), do: byte_size(Jason.encode!(payload)) + 1
 
   # `:recent` when query is blank AND similar_to is absent. `similar_to` and a
   # non-blank query never combine: naming a source note AND asking a question
@@ -2035,6 +2040,8 @@ defmodule Engram.MCP.Handlers do
   end
 
   defp render_recent(pairs, names, empty_text \\ "No notes yet.") do
+    pairs = fit_rows(pairs, &recent_payload(&1, names))
+
     text =
       if pairs == [] do
         empty_text
@@ -2048,23 +2055,22 @@ defmodule Engram.MCP.Handlers do
         )
       end
 
-    results =
-      Enum.map(pairs, fn {n, v} ->
-        payload = %{
-          "score" => 0,
-          "title" => n.title,
-          "source_path" => n.path,
-          "tags" => n.tags || [],
-          "text" => ""
-        }
+    {:ok, text, %{"results" => Enum.map(pairs, &recent_payload(&1, names))}}
+  end
 
-        if names == %{},
-          do: payload,
-          else:
-            Map.merge(payload, %{"vault_id" => to_string(v.id), "vault" => names[to_string(v.id)]})
-      end)
+  defp recent_payload({n, v}, names) do
+    payload = %{
+      "score" => 0,
+      "title" => n.title,
+      "source_path" => n.path,
+      "tags" => n.tags || [],
+      "text" => ""
+    }
 
-    {:ok, text, %{"results" => results}}
+    if names == %{},
+      do: payload,
+      else:
+        Map.merge(payload, %{"vault_id" => to_string(v.id), "vault" => names[to_string(v.id)]})
   end
 
   # Mirrors `format_search_result/3` field for field, so a client reading
@@ -2092,14 +2098,59 @@ defmodule Engram.MCP.Handlers do
 
   # The attachments and subfolders of this page. A cursor that is not one of
   # theirs is a note cursor: they were all listed before it.
-  defp folder_extras(args, scope, list) do
-    with {:ok, offset} <- Pager.decode(scope, args["cursor"]),
-         {:ok, extras} <- list.() do
-      {page, next} = Page.take(extras, offset || 0, &extra_bytes/1)
+  defp folder_extras(user, vault, folder, recursive?, args, scope) do
+    with {:ok, after_key} <- Pager.decode(scope, args["cursor"]),
+         {:ok, extras, resume} <- extras_after(user, vault, folder, recursive?, after_key) do
+      {page, cut} = Page.take(extras, 0, &extra_bytes/1)
+      next = if cut, do: page |> List.last() |> elem(0), else: resume
       {:ok, page, next && Pager.encode(scope, next)}
     else
       {:error, :invalid_cursor} -> {:ok, [], :notes}
       error -> error
+    end
+  end
+
+  # `[{cursor key, entry}]` past `after_key`, and the key to go on after when
+  # these are not all. The subfolders are read once the attachments are through.
+  defp extras_after(user, vault, folder, recursive?, {:folder, hash}) do
+    # `all_folders/2` lists the WHOLE vault, not just `folder`'s children (its
+    # two reads are cached per vault seq), then `subfolders/3` slices it down
+    # in BEAM.
+    with {:ok, all_folders} <- all_folders(user, vault) do
+      folders =
+        for f <- subfolders(all_folders, folder, recursive?),
+            key = NotesPage.hash(f["folder"]),
+            key > hash,
+            do: {{:folder, key}, f}
+
+      {:ok, Enum.sort_by(folders, &elem(&1, 0)), nil}
+    end
+  end
+
+  defp extras_after(user, vault, folder, recursive?, after_key) do
+    after_id = with {:attachment, id} <- after_key, do: id
+
+    with {:ok, atts, resume} <-
+           Engram.Attachments.list_in_folder_page(
+             user,
+             vault,
+             folder,
+             after_id,
+             Engram.Batch.page_default()
+           ) do
+      atts = Enum.map(atts, &{{:attachment, &1.id}, &1})
+
+      cond do
+        resume && atts == [] ->
+          extras_after(user, vault, folder, recursive?, {:attachment, resume})
+
+        resume ->
+          {:ok, atts, {:attachment, resume}}
+
+        true ->
+          with {:ok, folders, nil} <- extras_after(user, vault, folder, recursive?, {:folder, ""}),
+               do: {:ok, atts ++ folders, nil}
+      end
     end
   end
 
@@ -2121,8 +2172,8 @@ defmodule Engram.MCP.Handlers do
          do: {:ok, notes, next}
   end
 
-  defp extra_bytes({:attachment, a}), do: Page.row_bytes(attachment_row(a))
-  defp extra_bytes({:folder, f}), do: Page.row_bytes(f)
+  defp extra_bytes({{:attachment, _}, a}), do: Page.row_bytes(attachment_row(a))
+  defp extra_bytes({{:folder, _}, f}), do: Page.row_bytes(f)
 
   defp note_row(n), do: %{"title" => n.title, "path" => n.path, "tags" => n.tags || []}
   defp attachment_row(a), do: %{"name" => Path.basename(a.path), "path" => a.path}
@@ -3072,7 +3123,8 @@ defmodule Engram.MCP.Handlers do
   defp content_bytes(_none), do: 0
 
   defp page_reply(ctx, rendered, next, read) do
-    rendered = if ctx.links, do: with_links(ctx.user, rendered), else: rendered
+    # Half the note text's page (`page_bytes/1`) is kept for the links.
+    rendered = if ctx.links, do: with_links(ctx.user, rendered, div(ctx.bytes, 2)), else: rendered
 
     more =
       if next,
@@ -3094,9 +3146,12 @@ defmodule Engram.MCP.Handlers do
     {:ok, text, %{"notes" => Enum.map(rendered, &elem(&1, 1)), "next_cursor" => next}}
   end
 
-  defp render_entry(ctx, path, nil, _at, _left, _first?) do
+  # Every entry costs what it sends (`entry_bytes/2`): 20 download addresses or
+  # 20 headers with long paths are kilobytes beside the note text.
+  defp render_entry(ctx, path, nil, _at, left, first?) do
     {text, payload} = attachment_entry(ctx, path) || missing_entry(path)
-    {:ok, {text, payload, nil}, 0}
+    size = entry_bytes(text, payload)
+    if first? or size <= left, do: {:ok, {text, payload, nil}, size}, else: :next_page
   end
 
   defp render_entry(_ctx, _path, :over_budget, _at, _left, _first?), do: :next_page
@@ -3106,15 +3161,24 @@ defmodule Engram.MCP.Handlers do
     {:ok, {"#{path}: #{msg}", %{"path" => path, "found" => true, "error" => msg}, nil}, 0}
   end
 
-  defp render_entry(%{outline?: true} = ctx, _path, note, _at, left, first?) do
-    {text, payload} = outline_entry(note, ctx.gate)
-    size = IO.iodata_length(text)
+  # `at.offset` counts headings here. Links come once, with the first part.
+  defp render_entry(%{outline?: true} = ctx, _path, note, at, left, first?) do
+    hash = NotesPage.hash(note.content || "")
 
-    if first? or size <= left do
-      :ok = Opens.opened(ctx.user.id, note.id)
-      {:ok, {text, Map.put(payload, "found", true), link_source(note, ctx.links)}, size}
+    if at.offset > 0 and at.hash != hash do
+      :changed
     else
-      :next_page
+      {text, payload, stop} = outline_entry(note, ctx.gate, at.offset, ctx.bytes)
+      size = entry_bytes(text, payload)
+
+      if first? or (is_nil(stop) and size <= left) do
+        :ok = Opens.opened(ctx.user.id, note.id)
+        links = if at.offset == 0 and ctx.links, do: link_source(note, ctx.links)
+        entry = {text, Map.put(payload, "found", true), links}
+        if stop, do: {:cut, entry, {at.index, stop, hash}}, else: {:ok, entry, size}
+      else
+        :next_page
+      end
     end
   end
 
@@ -3127,11 +3191,17 @@ defmodule Engram.MCP.Handlers do
         :changed
 
       at.offset == 0 and size <= left ->
-        # A read the keyword shadow compare may rank (`Shadow.Opens`); a note
-        # left for the next page was not opened.
-        :ok = Opens.opened(ctx.user.id, note.id)
         {text, payload} = render_note(note, ctx)
-        {:ok, {text, payload, link_source(note, ctx.links)}, size}
+        size = size + entry_bytes("", Map.delete(payload, "content"))
+
+        if first? or size <= left do
+          # A read the keyword shadow compare may rank (`Shadow.Opens`); a note
+          # left for the next page was not opened.
+          :ok = Opens.opened(ctx.user.id, note.id)
+          {:ok, {text, payload, link_source(note, ctx.links)}, size}
+        else
+          :next_page
+        end
 
       not first? ->
         :next_page
@@ -3158,6 +3228,10 @@ defmodule Engram.MCP.Handlers do
       else: {:cut, entry, {at.index, stop, NotesPage.hash(content)}}
   end
 
+  # The larger of the two halves: a client counts the one it reads.
+  defp entry_bytes(text, payload),
+    do: max(IO.iodata_length(text), byte_size(Jason.encode!(payload)))
+
   defp missing_entry(path),
     do: {"Note not found: #{path}", %{"path" => path, "found" => false}}
 
@@ -3181,11 +3255,11 @@ defmodule Engram.MCP.Handlers do
   defp link_source(note, :text), do: Map.take(note, [:id, :vault_id, :content])
   defp link_source(note, _stored_or_none), do: note.id
 
-  defp with_links(user, rendered) do
+  defp with_links(user, rendered, room) do
     sources = for {_t, _p, src} <- rendered, src, do: src
     # The cap is shared, so 20 notes cannot return 20 full lists.
     limit = max(10, div(Engram.Links.backlinks_limit(), max(1, length(sources))))
-    payloads = links_payloads(user, sources, limit)
+    payloads = links_payloads(user, sources, limit, room)
 
     Enum.map(rendered, fn
       {text, payload, nil} ->
@@ -3245,10 +3319,13 @@ defmodule Engram.MCP.Handlers do
     do: user |> links_payloads([note.id], limit) |> Map.fetch!(note.id)
 
   # `links_payload/3` for every note in one batch: two `Links` reads in all,
-  # not two per note. `sources` are ids or `link_source/2` maps.
-  defp links_payloads(_user, [], _limit), do: %{}
+  # not two per note. `sources` are ids or `link_source/2` maps. When the lists
+  # pass `room` bytes, `limit` is halved until they fit; each says what it left
+  # out.
+  defp links_payloads(user, sources, limit, room \\ :infinity)
+  defp links_payloads(_user, [], _limit, _room), do: %{}
 
-  defp links_payloads(user, sources, limit) do
+  defp links_payloads(user, sources, limit, room) do
     note_ids = Enum.map(sources, &link_id/1)
 
     backlinks =
@@ -3256,9 +3333,20 @@ defmodule Engram.MCP.Handlers do
 
     outgoing = Engram.Links.links_for_notes(user, sources)
 
-    Map.new(note_ids, fn id ->
-      {id, links_entry(Map.fetch!(backlinks, id), Map.fetch!(outgoing, id), limit)}
+    fit_links(limit, room, fn limit ->
+      Map.new(note_ids, fn id ->
+        {id, links_entry(Map.fetch!(backlinks, id), Map.fetch!(outgoing, id), limit)}
+      end)
     end)
+  end
+
+  defp fit_links(limit, room, entries) do
+    payloads = entries.(limit)
+
+    if limit == 1 or room == :infinity or
+         Enum.sum_by(payloads, fn {_id, {links, _}} -> payload_bytes(links) end) <= room,
+       do: payloads,
+       else: fit_links(div(limit, 2), room, entries)
   end
 
   defp links_entry(raw_backlinks, outgoing_edges, limit) do
@@ -3346,21 +3434,26 @@ defmodule Engram.MCP.Handlers do
 
   # A parse refusal (busy, timeout, invalid UTF-8) is a per-note `error`
   # entry, so one note does not fail a whole multi-path call.
-  defp outline_entry(note, gate) do
+  # The headings from the `from`th on that fit `max` bytes, and where the rest
+  # starts (nil at the end).
+  defp outline_entry(note, gate, from, max) do
     base = note |> partial_read() |> note_payload() |> Map.delete("content")
 
     case Sections.headings(note.content || "", gate) do
       {:ok, hs} ->
-        outline_ok(note, base, hs)
+        outline_ok(note, base, hs, from, max)
 
       {:error, reason} ->
         msg = section_error(nil, reason)
-        {"**Path:** #{note.path}\n#{msg}", Map.put(base, "error", msg)}
+        {"**Path:** #{note.path}\n#{msg}", Map.put(base, "error", msg), nil}
     end
   end
 
-  defp outline_ok(note, base, hs) do
-    outline = Enum.map(hs, &%{"level" => &1.level, "heading" => &1.text})
+  defp outline_ok(note, base, hs, from, max) do
+    {outline, next} =
+      hs
+      |> Enum.map(&%{"level" => &1.level, "heading" => &1.text})
+      |> Page.take(from, &payload_bytes/1, max)
 
     lines =
       if outline == [],
@@ -3368,7 +3461,7 @@ defmodule Engram.MCP.Handlers do
         else:
           Enum.map(outline, &(String.duplicate("  ", &1["level"] - 1) <> "- " <> &1["heading"]))
 
-    {Enum.join(["**Path:** #{note.path}" | lines], "\n"), Map.put(base, "outline", outline)}
+    {Enum.join(["**Path:** #{note.path}" | lines], "\n"), Map.put(base, "outline", outline), next}
   end
 
   defp vault_payload(v) do

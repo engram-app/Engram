@@ -575,25 +575,26 @@ defmodule Engram.Search do
   def snippet(text, query, chunker \\ nil),
     do: if(byte_size(text) > Markdown.max_chunk(chunker), do: window(text, query), else: text)
 
-  @doc "`text` cut to 1,500 characters around the best match of `query`, as in `snippet/3`."
-  def window(text, query) do
-    case best_match(text, query) do
+  @doc "`text` cut to `chars` characters around the best match of `query`, as in `snippet/3`."
+  def window(text, query, chars \\ @snippet_chars) do
+    lead = min(@snippet_lead, div(chars, 4))
+
+    case best_match(text, query, chars - lead) do
       nil ->
-        String.slice(text, 0, @snippet_chars)
+        String.slice(text, 0, chars)
 
       byte ->
         at = text |> binary_part(0, byte) |> String.length()
-        start = max(0, min(at - @snippet_lead, String.length(text) - @snippet_chars))
-        String.slice(text, start, @snippet_chars)
+        start = max(0, min(at - lead, String.length(text) - chars))
+        String.slice(text, start, chars)
     end
   end
 
-  # Byte offset of the first match in the window (`@snippet_chars -
-  # @snippet_lead` bytes) holding the most distinct query words; nil when
-  # none occurs. One pass over the sorted matches with a trailing pointer, so
+  # Byte offset of the first match in the window (`width` bytes) holding the
+  # most distinct query words; nil when none occurs. One pass over the sorted matches with a trailing pointer, so
   # a common word matching thousands of times stays linear. Byte widths stand
   # in for character widths, which only skews the choice on multi-byte text.
-  defp best_match(text, query) when is_binary(query) do
+  defp best_match(text, query, width) when is_binary(query) do
     hits =
       query
       |> String.downcase()
@@ -608,11 +609,11 @@ defmodule Engram.Search do
 
     case hits do
       [] -> nil
-      _ -> densest_window(List.to_tuple(hits), @snippet_chars - @snippet_lead)
+      _ -> densest_window(List.to_tuple(hits), width)
     end
   end
 
-  defp best_match(_text, _query), do: nil
+  defp best_match(_text, _query, _width), do: nil
 
   # Window [hits[i], hits[i] + width): `j` is one past its last hit, `counts`
   # its words. Returns the offset of the best window's first hit.
