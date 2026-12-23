@@ -345,6 +345,13 @@ config :engram, Oban,
         # `body_drift_audit` flag going on, a no-op while it is off or done.
         # Not in hour 10: the daily oban_jobs reindex has 10:37.
         {"37 0-9,11-23 * * *", Engram.Workers.BodyDriftAuditRun},
+        # The one-off drop of the stored keyword vectors (no undo): a no-op
+        # without both `keyword_vector_drop*` flags, and once done. Minute 0:
+        # its 30 minute wait ends before the repair walk's minute 52. Dailies
+        # hold 2:00, 10:00 and 11:00.
+        {"0 0-1,3-9,12-23 * * *", Engram.Workers.DropKeywordVectors},
+        # The index rebuild's state line, a no-op unless `rebuild_report` is on.
+        {"45 0-9,11-23 * * *", Engram.Workers.RebuildReport},
         # Copies old stored bodies into version history while the `body_keep`
         # flag says so. Not 10:30, the inactivity cleanup's.
         {"30 0-9,11-23 * * *", Engram.Workers.BodyKeepRun},

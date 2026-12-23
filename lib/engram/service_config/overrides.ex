@@ -7,7 +7,7 @@ defmodule Engram.ServiceConfig.Overrides do
   merge, and while it rolls old and new tasks serve side by side. A row here
   moves every node within seconds and a task booted later reads the same
   row, so there is no split brain between old and new tasks. The keys left
-  are the v5 rebuild kill switch (`index_rebuild`) and the v5 step not
+  are the rebuild switch (`index_rebuild`, a flag key) and the v5 step not
   taken yet (`tenant_idf`), plus the data migrations' kill switches
   (`file_times_backfill`, `attachment_name_key`): every data migration
   added since 2026-11-06 has one (`docs/context/data-migrations-ledger.md`).
@@ -58,6 +58,7 @@ defmodule Engram.ServiceConfig.Overrides do
   import Ecto.Query
 
   alias Engram.Cache
+  alias Engram.KeywordStore.DropOrder
   alias Engram.Logger.Metadata
   alias Engram.Repo
   alias Engram.ServiceConfig.Flags
@@ -292,6 +293,14 @@ defmodule Engram.ServiceConfig.Overrides do
     # the CRDT state instead of decrypting `content_ct`. Default false (the
     # kill switch); writes still store both columns.
     body_from_state: :boolean,
+    # The one-off drop of the stored keyword vectors
+    # (`Engram.Workers.DropKeywordVectors`), flags-only, NO undo: the order
+    # (collection and backup) and, apart from it, the confirmation.
+    keyword_vector_drop: :vector_drop_order,
+    keyword_vector_drop_confirm: :vector_drop_confirm,
+    # `Engram.Workers.RebuildReport`'s hourly state line, flags-only,
+    # default OFF.
+    rebuild_report: :boolean,
     # Flags-only (`Engram.ServiceConfig.Flags.paused?/1`, `Engram.ClientGate`):
     # `[%{"id" => uuid, "until" => UTC ISO 8601}]`. Never a DB row.
     paused_accounts: :paused_accounts
@@ -367,6 +376,11 @@ defmodule Engram.ServiceConfig.Overrides do
     # it embeds nothing: the pass also needs a budget sealed for chunker 6.
     chunk_2x: :db_fallback,
     rebuild_tokens_per_minute: :db_fallback,
+    # The rebuild's switch and its pause (a disk ceiling of 1 shuts the pace
+    # gate): prod has no rpc, so a DB row could never be changed there. In
+    # one file with `chunk_2x`, so a node loads all of them or none.
+    index_rebuild: :db_fallback,
+    rebuild_max_disk_percent: :db_fallback,
     # kwsearch generations and the search-ranking knobs (gen 2 bundle #3095,
     # read switch #3111): a reviewed flags PR on prod and staging, a DB row on
     # self-host. Without these the flags parser dropped them as unknown.
@@ -394,6 +408,9 @@ defmodule Engram.ServiceConfig.Overrides do
     index_window_check: :flags_only,
     body_drift_audit: :flags_only,
     body_audit_leftovers: :flags_only,
+    keyword_vector_drop: :flags_only,
+    keyword_vector_drop_confirm: :flags_only,
+    rebuild_report: :flags_only,
     body_keep: :flags_only,
     path_write_stop: :flags_only,
     analytics_raw_retention: :flags_only,
@@ -461,6 +478,28 @@ defmodule Engram.ServiceConfig.Overrides do
   @spec delete(atom() | String.t(), keyword()) :: :ok | {:error, term()}
   def delete(key, opts \\ []) do
     with {:ok, key} <- resolve(key), :ok <- writable(key), do: change(key, :clear, opts)
+  end
+
+  @doc """
+  Writes the DB row of a key the flags file owns, which this release ignores,
+  as the value a rollback to an older release must read (that release may know
+  the key as DB-only). A no-op where no flags source is configured: there the
+  row is the live switch, and the operator's.
+  """
+  @spec pin_for_rollback(atom(), term()) :: :ok | {:error, {:invalid_value, atom(), term()}}
+  def pin_for_rollback(key, value) do
+    with true <- managed?(key), :ok <- validate(key, value) do
+      _ = write(key, {:set, value}, "rollback-pin")
+      :ok = Cache.evict(:service_overrides, :all)
+
+      Logger.warning(
+        "service override pinned for a rollback key=#{key} new=#{inspect(value)}",
+        Metadata.with_category(:warning, :data)
+      )
+    else
+      false -> :ok
+      {:error, _} = error -> error
+    end
   end
 
   # A DB write to a key the flags file owns would be shadowed by it (or, on a
@@ -713,6 +752,8 @@ defmodule Engram.ServiceConfig.Overrides do
         {:integer, range} -> is_integer(value) and value in range
         :plugin_lock -> match?({:ok, _}, Engram.PluginVersion.parse_lock(value))
         :paused_accounts -> match?({:ok, _}, Flags.parse_paused(value))
+        :vector_drop_order -> match?({:ok, _}, DropOrder.parse(value))
+        :vector_drop_confirm -> DropOrder.confirmation?(value)
       end
 
     if ok?, do: :ok, else: {:error, {:invalid_value, key, value}}
