@@ -141,6 +141,8 @@ defmodule EngramWeb.Plugs.HostRewriteTest do
             "/.well-known/oauth-authorization-server",
             # OpenAI's plugin portal verifies the MCP domain by fetching this.
             "/.well-known/openai-apps-challenge",
+            # Google Connected Console does the same.
+            "/.well-known/google-connected-apps",
             # SEP-1649 server card. Smithery and MCPRush read it when they
             # cannot scan through the OAuth wall.
             "/.well-known/mcp/server-card.json"

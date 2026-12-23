@@ -65,6 +65,7 @@ Live. Covers every var `config/runtime.exs` reads (`Engram.EnvVarDocsTest` fails
 | `ENGRAM_ALLOWED_EXTRA_HOSTS` | unset | Comma-sep extra allowed hosts. |
 | `ENGRAM_FRONTEND_URL` | unset | Absolute SPA base URL for cross-origin OAuth `/authorize` 302 (post-eject). |
 | `OPENAI_APPS_CHALLENGE` | unset | ChatGPT plugin-directory domain-verification token, served as plain text at `/.well-known/openai-apps-challenge` (`WellKnownController`). Public by design. Unset → 404 (self-host). |
+| `GOOGLE_CONNECTED_APPS_TOKEN` | unset | Google Connected Console domain-verification token (the value inside the downloaded `google-connected-apps.json`, not the file), served as `{"verification_tokens": [token]}` at `/.well-known/google-connected-apps` (`WellKnownController`). Public by design. Unset → 404 (self-host). |
 | `ENGRAM_UPGRADE_URL` | `https://app.engram.page/#settings/billing` | Upgrade URL surfaced in 402 limit-exceeded responses. |
 | `TRUST_CF_CONNECTING_IP` | `false` | Prod-only: trust `CF-Connecting-IP` for rate-limit client IP. Safe only under Cloudflare AOP `verify`. |
 

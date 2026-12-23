@@ -1321,10 +1321,14 @@ if config_env() == :prod do
       allowed_extra_hosts: extra_hosts
   end
 
-  # Token OpenAI's plugin portal issues for domain verification; served at
-  # /.well-known/openai-apps-challenge. See EngramWeb.WellKnownController.
-  if token = System.get_env("OPENAI_APPS_CHALLENGE") do
-    config :engram, :openai_apps_challenge, String.trim(token)
+  # Tokens OpenAI's plugin portal and Google Connected Console issue for domain
+  # verification, served under /.well-known. See EngramWeb.WellKnownController.
+  for {key, token} <- [
+        openai_apps_challenge: System.get_env("OPENAI_APPS_CHALLENGE"),
+        google_connected_apps_token: System.get_env("GOOGLE_CONNECTED_APPS_TOKEN")
+      ],
+      token do
+    config :engram, [{key, String.trim(token)}]
   end
 
   # No `https:`/`force_ssl` endpoint config by design: TLS terminates at the
