@@ -449,10 +449,10 @@ defmodule Engram.Notes.PropertyCopiesTest do
     @shape {clean, old, new, want}
     test "not certain, so as sent: #{name} (#{door})", %{user: u, vault: v} do
       {clean, old, new, want} = @shape
-      text = &"---\n#{&1}\nz: 1\n---\nbody\n"
+      text = &"---\nz: 1\n#{&1}\n---\nbody\n"
       id = stored_as!(u, v, "U.md", text.(clean), text.(old))
       write!(@door, u, v, "U.md", text.(new))
-      assert held(u, id) == want ++ [{"z", 1}]
+      assert held(u, id) == [{"z", 1} | want]
     end
   end
 
