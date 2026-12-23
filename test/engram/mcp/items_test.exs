@@ -27,10 +27,8 @@ defmodule Engram.MCP.ItemsTest do
   defp att?(ctx, path),
     do: match?({:ok, %{}}, Attachments.get_attachment_meta(ctx.user, ctx.vault, path))
 
-  defp move(ctx, pairs) do
-    items = for {from, to} <- pairs, do: %{"from" => from, "to" => to}
-    Items.move(ctx.user, ctx.vault, %{"items" => items})
-  end
+  defp move(ctx, paths, to),
+    do: Items.move(ctx.user, ctx.vault, %{"paths" => paths, "to" => to})
 
   defp delete(ctx, paths, extra \\ %{}),
     do: Items.delete(ctx.user, ctx.vault, Map.put(extra, "paths", paths))
@@ -41,39 +39,65 @@ defmodule Engram.MCP.ItemsTest do
   end
 
   describe "move_item" do
-    test "moves a note, an attachment and a folder in one call", ctx do
+    test "moves a note, an attachment and a folder into a folder", ctx do
       put_note(ctx, "a.md")
       put_att(ctx, "pic.png")
       put_note(ctx, "Old/in.md")
 
       assert {:ok, _text, %{"results" => results} = payload} =
-               move(ctx, [{"a.md", "B/a.md"}, {"pic.png", "Pics/"}, {"Old", "New"}])
+               move(ctx, ["a.md", "pic.png", "Old/"], "Archive/")
 
       assert Enum.map(results, & &1["kind"]) == ~w(note attachment folder)
       assert Enum.all?(results, & &1["ok"])
-      assert Enum.map(results, & &1["to"]) == ["B/a.md", "Pics/pic.png", "New"]
-      assert note?(ctx, "B/a.md") and note?(ctx, "New/in.md") and att?(ctx, "Pics/pic.png")
+
+      assert Enum.map(results, & &1["to"]) ==
+               ["Archive/a.md", "Archive/pic.png", "Archive/Old"]
+
+      assert note?(ctx, "Archive/a.md") and note?(ctx, "Archive/Old/in.md")
+      assert att?(ctx, "Archive/pic.png")
       refute note?(ctx, "a.md") or note?(ctx, "Old/in.md") or att?(ctx, "pic.png")
       assert_schema("move_item", payload)
     end
 
+    test "one path takes a new name, a file or a folder", ctx do
+      put_note(ctx, "a.md")
+      put_note(ctx, "Old/in.md")
+      assert {:ok, _, _} = move(ctx, ["a.md"], "B/c.md")
+      assert {:ok, _, _} = move(ctx, ["Old"], "New")
+      assert note?(ctx, "B/c.md") and note?(ctx, "New/in.md")
+    end
+
+    test "/ is the vault root", ctx do
+      put_note(ctx, "Dir/a.md")
+      assert {:ok, _, %{"results" => [%{"to" => "a.md"}]}} = move(ctx, ["Dir/a.md"], "/")
+      assert note?(ctx, "a.md")
+    end
+
+    test "several paths to one name are refused, and nothing moves", ctx do
+      put_note(ctx, "a.md")
+      put_note(ctx, "b.md")
+      assert {:error, {:invalid_arguments, msg}} = move(ctx, ["a.md", "b.md"], "Archive")
+      assert msg =~ "Archive/"
+      assert note?(ctx, "a.md") and note?(ctx, "b.md")
+    end
+
     test "a taken path fails that item only, and overwrites nothing", ctx do
-      for p <- ~w(a.md b.md c.md), do: put_note(ctx, p)
+      for p <- ~w(a.md c.md Dir/a.md), do: put_note(ctx, p)
 
       assert {:ok, text, %{"results" => [bad, good]} = payload} =
-               move(ctx, [{"a.md", "b.md"}, {"c.md", "d.md"}])
+               move(ctx, ["a.md", "c.md"], "Dir/")
 
       assert %{"ok" => false, "error_code" => "path_conflict"} = bad
-      assert %{"ok" => true, "to" => "d.md"} = good
+      assert %{"ok" => true, "to" => "Dir/c.md"} = good
       assert text =~ "Failed:"
-      assert note?(ctx, "a.md") and note?(ctx, "b.md") and note?(ctx, "d.md")
+      assert note?(ctx, "a.md") and note?(ctx, "Dir/a.md") and note?(ctx, "Dir/c.md")
       assert_schema("move_item", payload)
     end
 
     test "when every item fails the call fails, with the first item's code", ctx do
-      assert {:error, {:note_not_found, msg}} = move(ctx, [{"no.md", "x.md"}])
+      assert {:error, {:note_not_found, msg}} = move(ctx, ["no.md"], "x.md")
       assert msg =~ "no.md"
-      assert {:error, {:folder_not_found, _}} = move(ctx, [{"Nope", "X"}])
+      assert {:error, {:folder_not_found, _}} = move(ctx, ["Nope"], "X")
     end
   end
 
@@ -127,6 +151,6 @@ defmodule Engram.MCP.ItemsTest do
     too_many = for i <- 1..21, do: "n#{i}.md"
     assert {:error, {:invalid_arguments, _}} = delete(ctx, too_many)
     assert {:error, {:invalid_arguments, _}} = delete(ctx, [])
-    assert {:error, {:invalid_arguments, _}} = move(ctx, [])
+    assert {:error, {:invalid_arguments, _}} = move(ctx, [], "X/")
   end
 end

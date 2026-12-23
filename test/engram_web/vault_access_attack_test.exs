@@ -547,7 +547,7 @@ defmodule EngramWeb.VaultAccessAttackTest do
     "get_attachment_download_target" => %{"path" => "f.txt"},
     "create_upload_link" => %{"folder" => "Inbox"},
     "upload_attachment" => %{"folder" => "Inbox"},
-    "move_item" => %{"items" => [%{"from" => "Dir/a.md", "to" => "Dir/z.md"}]},
+    "move_item" => %{"paths" => ["Dir/a.md"], "to" => "Dir/z.md"},
     "delete_item" => %{"paths" => ["Dir/a.md", "Dir/"], "recursive" => true},
     "update_frontmatter" => %{"path" => "Dir/a.md", "set" => %{"pwn" => true}},
     "import_chat_files" => %{

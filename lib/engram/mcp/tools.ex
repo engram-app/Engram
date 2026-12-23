@@ -39,6 +39,12 @@ defmodule Engram.MCP.Tools do
   # Deliberately NOT `"format" => "uuid"`: the field accepts a vault NAME too,
   # and advertising a uuid format makes strict clients reject a valid name
   # before it ever reaches us.
+  # An optional write guard, on every tool that changes part of a note.
+  @edit_base_hash_prop %{
+    "type" => "string",
+    "description" => "content_hash from get_notes: refuse if the note changed since"
+  }
+
   @vault_id_property %{
     "type" => "string",
     "description" => "Vault name or ID. Required if you have several."
@@ -494,7 +500,7 @@ defmodule Engram.MCP.Tools do
     %{
       name: "search_notes",
       description:
-        "Search notes by meaning, exact words or both, across every vault unless vault_id is given. Without query, lists the most recently updated notes. With similar_to, finds notes like that one. Filters apply in every case.",
+        "Search notes by meaning, exact words or both, in every vault unless vault_id is given. Without query, lists the latest updated notes; with similar_to, notes like that one. Filters always apply.",
       inputSchema: %{
         "type" => "object",
         "properties" => %{
@@ -528,7 +534,7 @@ defmodule Engram.MCP.Tools do
           "fields" => %{
             "type" => "array",
             "description" =>
-              "Frontmatter filters; all must match. eq, in: exact. gt to lte: numbers or ISO dates. after, before: ISO dates. Get names from list_properties; an unknown key is an error.",
+              "Frontmatter filters; all must match. eq, in: exact. gt to lte: numbers or ISO dates. after, before: ISO dates. list_properties has the names.",
             "items" => %{
               "type" => "object",
               "properties" => %{
@@ -1001,15 +1007,6 @@ defmodule Engram.MCP.Tools do
 
   # The optional compare-and-swap guard edit_note and append_to_note take
   # (#2480). write_note's own is required to replace, so it says so itself.
-  @edit_base_hash_prop %{
-    "type" => "string",
-    "description" => "content_hash from get_notes: refuse if the note changed since"
-  }
-
-  # The base_hash sentence both optional-base tools end their description with
-  # (#2506), so an agent knows it can send one and where it comes from.
-  @edit_base_hash_hint " Optional base_hash: pass the content_hash from your get_notes read, " <>
-                         "and if the note changed since, nothing is written; read it again and retry."
 
   defp get_note_def do
     %{
@@ -1198,7 +1195,7 @@ defmodule Engram.MCP.Tools do
     %{
       name: "edit_note",
       description:
-        "Change part of a note: replace_text swaps exact text, replace_section replaces what is under a heading, insert_section adds under one. Writes nothing if the text or heading is not found. For the whole note use write_note, to add at the end append_to_note, for properties update_frontmatter.",
+        "Change part of a note: replace_text swaps exact text, replace_section replaces what is under a heading, insert_section adds under one. Writes nothing if there is no match. For the whole note use write_note, to add at the end append_to_note, for properties update_frontmatter.",
       inputSchema: %{
         "type" => "object",
         "properties" => %{
@@ -1377,33 +1374,25 @@ defmodule Engram.MCP.Tools do
     %{
       name: "move_item",
       description:
-        "Move or rename notes, attachments and folders, up to #{Items.max_items()} per call. " <>
-          "A folder moves with everything in it. Links to a moved note are updated. Never " <>
-          "overwrites: an item whose new path is taken fails, and the others still move.",
+        "Rename or move notes, attachments and folders, up to #{Items.max_items()} at once. " <>
+          "Folders move whole. Links to a moved note are updated. Never overwrites: an item " <>
+          "whose new path is taken fails, and the others still move.",
       inputSchema: %{
         "type" => "object",
         "properties" => %{
-          "items" => %{
+          "paths" => %{
             "type" => "array",
+            "items" => %{"type" => "string"},
             "minItems" => 1,
             "maxItems" => Items.max_items(),
-            "items" => %{
-              "type" => "object",
-              "properties" => %{
-                "from" => %{
-                  "type" => "string",
-                  "description" => "Current path. End it with / to mean a folder."
-                },
-                "to" => %{
-                  "type" => "string",
-                  "description" => "New full path. For a file, \"Archive/\" keeps its name."
-                }
-              },
-              "required" => ["from", "to"]
-            }
+            "description" => "What to move. End one with / to mean a folder."
+          },
+          "to" => %{
+            "type" => "string",
+            "description" => "The new path, or a folder ending in / to move into"
           }
         },
-        "required" => ["items"]
+        "required" => ["paths", "to"]
       },
       outputSchema: %{
         "type" => "object",
@@ -1431,10 +1420,9 @@ defmodule Engram.MCP.Tools do
     %{
       name: "delete_item",
       description:
-        "Move notes, attachments and folders to trash, up to #{Items.max_items()} per call. " <>
-          "A folder that is not empty is refused unless recursive is true. The result has one " <>
-          "delete_op_id that restore_deleted takes to undo the whole call. A path that holds " <>
-          "nothing succeeds with deleted: false.",
+        "Delete up to #{Items.max_items()} paths into trash. A folder with anything in it needs " <>
+          "recursive. The reply's delete_op_id undoes the whole call through restore_deleted. A " <>
+          "path that holds nothing succeeds with deleted: false.",
       inputSchema: %{
         "type" => "object",
         "properties" => %{
@@ -1710,7 +1698,7 @@ defmodule Engram.MCP.Tools do
     %{
       name: "upload_attachment",
       description:
-        "Add files to a vault folder: any type except executables, .md and .canvas. Source user returns a one-time link for the user to add files from their device, or an upload box where the app shows one; it lasts 15 minutes. Source agent is only for a client that can send its own HTTP requests with this connection's credential; Claude and ChatGPT chats cannot.",
+        "Add files to a vault folder: any type except executables, .md and .canvas. Source user returns a one-time link, or an upload box where the app shows one, for the user to add files; it lasts 15 minutes. Source agent is only for a client that can send its own HTTP requests with this connection's credential; Claude and ChatGPT chats cannot.",
       inputSchema: %{
         "type" => "object",
         "properties" => %{
@@ -1967,7 +1955,7 @@ defmodule Engram.MCP.Tools do
     %{
       name: "restore_deleted",
       description:
-        "Undo a delete_item call: everything it removed comes back at its old path. Items whose path is taken, whose trash time has passed, or that are attachments named .md or .canvas are skipped and listed. Safe to repeat. Refused if it would pass a plan limit.",
+        "Undo a delete_item call: everything it removed comes back at its old path. Skips and lists items whose path is taken or trash time has passed, and any attachment stored under a .md or .canvas name. Safe to repeat.",
       inputSchema: %{
         "type" => "object",
         "properties" => %{

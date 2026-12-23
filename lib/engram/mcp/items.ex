@@ -21,16 +21,32 @@ defmodule Engram.MCP.Items do
 
   @spec move(map(), map(), map()) :: {:ok, String.t(), map()} | {:error, ToolError.t()}
   def move(user, vault, args) do
-    with {:ok, items} <- batch(args["items"], "items") do
-      items
-      |> Enum.map(fn %{"from" => from, "to" => to} -> move_one(user, vault, from, to) end)
-      |> reply(%{})
+    with {:ok, paths} <- batch(args["paths"]),
+         {:ok, to} <- destination(paths, args["to"]) do
+      paths |> Enum.map(&move_one(user, vault, &1, to)) |> reply(%{})
     end
   end
 
+  # As `mv`: into `to` when it ends in "/", else `to` is the one item's new
+  # path. Several items cannot share one path, so that is refused, not guessed.
+  defp destination(_paths, to) when not is_binary(to) or to == "",
+    do: ToolError.error(:invalid_arguments, "to is required; \"/\" is the vault root")
+
+  defp destination([_, _ | _], to) do
+    if String.ends_with?(to, "/"),
+      do: {:ok, to},
+      else:
+        ToolError.error(
+          :invalid_arguments,
+          "to must be a folder ending in / when moving several paths, e.g. \"#{to}/\""
+        )
+  end
+
+  defp destination(_paths, to), do: {:ok, to}
+
   @spec delete(map(), map(), map()) :: {:ok, String.t(), map()} | {:error, ToolError.t()}
   def delete(user, vault, args) do
-    with {:ok, paths} <- batch(args["paths"], "paths") do
+    with {:ok, paths} <- batch(args["paths"]) do
       # One op for the whole call, so one restore_deleted undoes all of it.
       op = Ecto.UUID.generate()
       recursive = args["recursive"] == true
@@ -46,15 +62,15 @@ defmodule Engram.MCP.Items do
     end
   end
 
-  defp batch([_ | _] = items, _name) when length(items) <= @max_items, do: {:ok, items}
+  defp batch([_ | _] = items) when length(items) <= @max_items, do: {:ok, items}
 
-  defp batch(_items, name),
-    do: ToolError.error(:invalid_arguments, "#{name} must hold 1 to #{@max_items} entries")
+  defp batch(_items),
+    do: ToolError.error(:invalid_arguments, "paths must hold 1 to #{@max_items} entries")
 
   defp move_one(user, vault, from, to) do
     kind = kind(user, vault, from)
     {tool, old_key, new_key} = move_call(kind)
-    args = %{old_key => bare(from), new_key => target(kind, from, to)}
+    args = %{old_key => bare(from), new_key => target(from, to)}
 
     case Handlers.handle(tool, user, vault, args) do
       {:ok, text, payload} ->
@@ -74,12 +90,10 @@ defmodule Engram.MCP.Items do
   defp move_call("attachment"), do: {"move_attachment", "old_path", "new_path"}
   defp move_call("folder"), do: {"rename_folder", "old_folder", "new_folder"}
 
-  # A file moved to "Archive/" keeps its name. A folder's target is always its
-  # full new path: "Old/" to "New/" is a rename, not a move into New.
-  defp target("folder", _from, to), do: bare(to)
-
-  defp target(_file, from, to) do
-    if String.ends_with?(to, "/"), do: to <> Path.basename(from), else: to
+  defp target(from, to) do
+    if String.ends_with?(to, "/"),
+      do: String.trim_leading(to, "/") <> Path.basename(from),
+      else: to
   end
 
   defp delete_one(user, vault, path, recursive, op) do

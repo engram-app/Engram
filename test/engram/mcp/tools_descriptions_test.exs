@@ -46,7 +46,7 @@ defmodule Engram.MCP.ToolsDescriptionsTest do
   # #2506: edit_note and append_to_note enforce an optional base_hash
   # (#2486), so an agent must be told it can send one, and where from. The
   # property says it once; the description does not repeat it (size budget).
-  for tool <- ~w(write_note edit_note append_to_note) do
+  for tool <- ~w(write_note edit_note append_to_note update_frontmatter) do
     test "#{tool} describes and declares base_hash" do
       [t] = Enum.filter(Tools.wire_list(), &(&1["name"] == unquote(tool)))
 

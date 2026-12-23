@@ -11,7 +11,7 @@ defmodule Engram.MCP.ToolsBudgetTest do
   alias Engram.MCP.Tools
 
   @model_text 12_000
-  @output_schemas 13_700
+  @output_schemas 10_500
 
   # import_chat_files is listed for ChatGPT's file picker and keeps OpenAI's
   # exact schema (#3082); the probes go away with it.
