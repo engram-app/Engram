@@ -1,0 +1,40 @@
+defmodule Engram.MCP.ToolsBudgetTest do
+  @moduledoc """
+  What the tool list costs every chat that loads it. Descriptions and input
+  schemas are what a model reads; about four characters make a token.
+
+  Over the limit? Shorten text before raising it. Output schemas have their
+  own limit so text cannot move there unnoticed.
+  """
+  use ExUnit.Case, async: true
+
+  alias Engram.MCP.Tools
+
+  @model_text 12_000
+  @output_schemas 13_700
+
+  # import_chat_files is listed for ChatGPT's file picker and keeps OpenAI's
+  # exact schema (#3082); the probes go away with it.
+  @not_counted ~w(import_chat_files probe_chat_files probe_chat_file)
+
+  # Flagged tools are counted: prod lists them.
+  defp tools, do: Tools.wire_list(&(&1 not in @not_counted))
+
+  test "descriptions and input schemas fit the budget" do
+    sizes =
+      for t <- tools(),
+          do: {t["name"], String.length(t["description"]) + json_size(t["inputSchema"])}
+
+    total = sizes |> Enum.map(&elem(&1, 1)) |> Enum.sum()
+
+    assert total <= @model_text,
+           "#{total} characters: #{inspect(Enum.sort_by(sizes, &(-elem(&1, 1))))}"
+  end
+
+  test "output schemas fit their own budget" do
+    total = tools() |> Enum.map(&json_size(&1["outputSchema"])) |> Enum.sum()
+    assert total <= @output_schemas, "#{total} characters"
+  end
+
+  defp json_size(value), do: value |> Jason.encode!() |> String.length()
+end
