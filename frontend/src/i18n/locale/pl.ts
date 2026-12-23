@@ -1566,6 +1566,8 @@ export default {
 	unknown: "nieznane",
 	"Upload more": "Wgraj więcej",
 	Upload: "Wgraj",
+	"You signed out or changed accounts, so the upload stopped.":
+		"Wylogowano się lub zmieniono konto, więc przesyłanie zostało zatrzymane.",
 	"Upgrade to upload attachments": "Zaktualizuj, aby móc przesyłać załączniki",
 	"Free tier: text files only": "Wersja darmowa: tylko pliki tekstowe",
 	"This file is over your plan's size limit.": "Ten plik przekracza limit rozmiaru Twojego planu.",

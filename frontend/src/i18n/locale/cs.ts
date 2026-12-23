@@ -1562,6 +1562,8 @@ export default {
 	unknown: "Neznámé",
 	"Upload more": "Nahrát další",
 	Upload: "Nahrát",
+	"You signed out or changed accounts, so the upload stopped.":
+		"Odhlásili jste se nebo jste změnili účet, takže nahrávání bylo zastaveno.",
 	"Upgrade to upload attachments": "Upgradujte pro nahrávání příloh",
 	"Free tier: text files only": "Bezplatná verze: pouze textové soubory",
 	"This file is over your plan's size limit.":

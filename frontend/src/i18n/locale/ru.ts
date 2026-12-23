@@ -1584,6 +1584,8 @@ export default {
 	unknown: "неизвестно",
 	"Upload more": "Загрузить ещё",
 	Upload: "Загрузить",
+	"You signed out or changed accounts, so the upload stopped.":
+		"Вы вышли из аккаунта или сменили его, поэтому загрузка остановлена.",
 	"Upgrade to upload attachments": "Обновите подписку, чтобы загружать вложения",
 	"Free tier: text files only": "Бесплатный тариф: только текстовые файлы",
 	"This file is over your plan's size limit.": "Этот файл превышает лимит размера вашего плана.",

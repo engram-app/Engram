@@ -1421,6 +1421,8 @@ export default {
 	unknown: "알 수 없음",
 	"Upload more": "더 업로드",
 	Upload: "업로드",
+	"You signed out or changed accounts, so the upload stopped.":
+		"로그아웃했거나 계정을 변경하여 업로드가 중단되었습니다.",
 	"Upgrade to upload attachments": "첨부 파일 업로드를 위해 업그레이드하세요",
 	"Free tier: text files only": "무료 버전: 텍스트 파일만 가능합니다",
 	"This file is over your plan's size limit.": "이 파일은 구독 제한 용량을 초과했습니다.",

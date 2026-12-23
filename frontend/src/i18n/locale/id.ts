@@ -1439,6 +1439,8 @@ export default {
 	unknown: "tidak diketahui",
 	"Upload more": "Unggah lebih banyak",
 	Upload: "Unggah",
+	"You signed out or changed accounts, so the upload stopped.":
+		"Anda keluar atau berganti akun, sehingga unggahan dihentikan.",
 	"Upgrade to upload attachments": "Tingkatkan untuk mengunggah lampiran",
 	"Free tier: text files only": "Paket gratis: hanya berkas teks",
 	"This file is over your plan's size limit.": "Berkas ini melebihi batas ukuran paket Anda.",

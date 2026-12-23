@@ -1492,6 +1492,8 @@ export default {
 	unknown: "unbekannt",
 	"Upload more": "Mehr hochladen",
 	Upload: "Hochladen",
+	"You signed out or changed accounts, so the upload stopped.":
+		"Du hast dich abgemeldet oder das Konto gewechselt, daher wurde der Upload gestoppt.",
 	"Upgrade to upload attachments": "Upgrade, um Anhänge hochzuladen",
 	"Free tier: text files only": "Kostenlose Version: Nur Textdateien",
 	"This file is over your plan's size limit.":

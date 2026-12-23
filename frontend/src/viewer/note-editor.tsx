@@ -263,8 +263,8 @@ export default function NoteEditor({
 	onFrontmatterShortcut,
 }: NoteEditorProps) {
 	const { resolved } = useTheme();
-	const { t, renderedLocale } = useT();
-	const stable = useStableT();
+	const { t: tNow, renderedLocale } = useT();
+	const { t, tn } = useStableT();
 	const { data: attachments } = useAttachments();
 	// Read through a ref: the extension is baked into the state at creation, and a
 	// new list must neither recreate the view nor reconfigure the decoration layer
@@ -280,9 +280,9 @@ export default function NoteEditor({
 	// Stable for the view's lifetime, but always calls the latest translator, so
 	// a language switch reaches widgets built afterwards without recreating the
 	// view (which would detach yCollab).
-	const tRef = useRef(t);
+	const tRef = useRef(tNow);
 	// biome-ignore lint/nursery/useReactCompiler: latest-ref pattern, deliberate. Stable wrappers must always call the latest value without being recreated.
-	tRef.current = t;
+	tRef.current = tNow;
 	const translateText = useRef<Translate>((en, vars) => tRef.current(en, vars)).current;
 	const upload = useUploadAttachment();
 	const uploadRef = useRef(upload.mutateAsync);
@@ -298,9 +298,7 @@ export default function NoteEditor({
 			const existing = attachmentsRef.current;
 			if (!existing) {
 				// Without the list a taken name looks free, and the upload would replace that file.
-				notify.error(
-					stable.t("Couldn't check your vault's files, so nothing was uploaded. Try again."),
-				);
+				notify.error(t("Couldn't check your vault's files, so nothing was uploaded. Try again."));
 				return [];
 			}
 			const paths = await uploadFilesTo({
@@ -313,7 +311,7 @@ export default function NoteEditor({
 			});
 			if (viewRef.current !== view) {
 				// The note was closed meanwhile, so there is no text to put a link in.
-				announceUploads(paths, "", stable.t, stable.tn);
+				announceUploads(paths, "", t, tn);
 				return [];
 			}
 			return paths.map((path) => `![[${path}]]`);

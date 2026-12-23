@@ -1525,6 +1525,8 @@ export default {
 	unknown: "desconocido",
 	"Upload more": "Subir más",
 	Upload: "Subir",
+	"You signed out or changed accounts, so the upload stopped.":
+		"Cerraste sesión o cambiaste de cuenta, así que la subida se detuvo.",
 	"Upgrade to upload attachments": "Actualiza para subir adjuntos",
 	"Free tier: text files only": "Plan gratuito: solo archivos de texto",
 	"This file is over your plan's size limit.":
