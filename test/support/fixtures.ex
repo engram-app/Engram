@@ -4,10 +4,14 @@ defmodule Engram.Fixtures do
   import Ecto.Query
 
   alias Engram.Accounts.User
+  alias Engram.Attachments.Attachment
   alias Engram.Crypto.Envelope
   alias Engram.Folders.Rows
+  alias Engram.Notes.Location
   alias Engram.Notes.Note
   alias Engram.Notes.NoteBody
+  alias Engram.Notes.PathWrites
+  alias Engram.Release.NotesPathExpand
   alias Engram.Repo
   alias Engram.Vaults.Vault
 
@@ -260,28 +264,36 @@ defmodule Engram.Fixtures do
 
   @doc """
   `n` copies of note `id` in one statement, without `n` writes through the
-  app. `set` overrides columns (a bytea as its `\\x` text, as `to_jsonb`
-  writes it). Each copy has a fresh UUIDv7 and its own `path_hmac`, as live
-  copies need (the live-path unique indexes). No body rows.
+  app; returns their ids, in id order. `set` overrides columns (a bytea as
+  its `\\x` text, as `to_jsonb` writes it). Each copy has a fresh UUIDv7 and
+  its own name hashes, as live copies need (`notes_name_live`). It has its
+  own `path_hmac` where the source stores a path, or where `set` trashes it
+  (the shape CHECK needs one on a tombstone). Its name and path ciphertext
+  are the source's, sealed to the source's id. No body rows.
   """
   def clone_note!(id, n, set \\ %{}) do
     # The record is built once a row (LATERAL): `(f(r)).*` calls `f` once
-    # for every column. It must name `g` (the `path_hmac` does), or Postgres
+    # for every column. It must name `g` (the hashes do), or Postgres
     # builds one record, with one id, for all `n` copies.
-    Repo.query!(
-      """
-      INSERT INTO notes
-      SELECT c.* FROM notes r, generate_series(1, $2::int) g,
-        LATERAL jsonb_populate_record(r,
-          jsonb_build_object('id', uuidv7(), 'path_hmac',
-            '\\x' || encode(sha256(convert_to(g::text || r.id::text, 'UTF8')), 'hex'))
-          || $3::jsonb) c
-      WHERE r.id = $1
-      """,
-      [Ecto.UUID.dump!(id), n, set]
-    )
+    %{rows: rows} =
+      Repo.query!(
+        """
+        INSERT INTO notes
+        SELECT c.* FROM notes r, generate_series(1, $2::int) g,
+          LATERAL (SELECT '\\x' || encode(sha256(convert_to(g::text || r.id::text, 'UTF8')), 'hex')) h(hash),
+          LATERAL jsonb_populate_record(r,
+            jsonb_build_object('id', uuidv7(), 'name_hmac', h.hash, 'name_ci_hmac', h.hash,
+              'path_hmac',
+              CASE WHEN r.path_hmac IS NOT NULL OR $3::jsonb ->> 'deleted_at' IS NOT NULL
+                   THEN h.hash END)
+            || $3::jsonb) c
+        WHERE r.id = $1
+        RETURNING id
+        """,
+        [Ecto.UUID.dump!(id), n, set]
+      )
 
-    :ok
+    rows |> Enum.map(fn [id] -> Ecto.UUID.load!(id) end) |> Enum.sort()
   end
 
   defp with_dek(%{encrypted_dek: nil} = user) do
@@ -385,7 +397,7 @@ defmodule Engram.Fixtures do
   # Release N: a live row stores its name, not its path. The writers' own
   # columns, so a fixture row has the shape prod's has.
   defp as_writers_store(attrs, dek, filter_key, path) do
-    if attrs[:deleted_at] == nil and Engram.Notes.PathWrites.stop?() do
+    if attrs[:deleted_at] == nil and PathWrites.stop?() do
       id = attrs[:id] || Engram.Notes.mint_id()
       keyless = Engram.Notes.path_kw(dek, filter_key, id, path, :live)
       attrs |> Map.merge(Map.new(keyless)) |> Map.put(:id, id)
@@ -641,6 +653,34 @@ defmodule Engram.Fixtures do
     note
   end
 
+  @doc """
+  Asserts that the live row `row` (`raw_note!/1`, or a writer's return) is
+  stored at `path` as prod stores it: the name's hash and stamp, the path's
+  folder row, and no path column.
+  """
+  def assert_stored_at!(user, row, path) do
+    import ExUnit.Assertions
+
+    alias Engram.Notes.Name
+
+    {:ok, dek} = Engram.Crypto.get_dek(user)
+    {:ok, filter_key} = Engram.Crypto.dek_filter_key(user)
+    name = path |> String.split("/") |> List.last()
+
+    assert {row.path_hmac, row.path_ciphertext, row.path_nonce} == {nil, nil, nil}
+    assert row.name_hmac == Name.hmac(filter_key, name)
+    assert {:ok, ^name} = Name.decrypt(:notes, dek, row.id, row.name_ciphertext, row.name_nonce)
+    assert row.name_stamp == Name.stamp(row.name_nonce)
+
+    folder = Rows.parent_path(path)
+
+    %{^folder => folder_id} =
+      Repo.with_tenant!(user.id, fn -> Rows.ids_by_path(user, row.vault_id, [folder]) end)
+
+    assert row.folder_ref_id == folder_id
+    :ok
+  end
+
   defp live_id_by_path(user, path) do
     from(v in Engram.Vaults.Vault, where: v.user_id == ^user.id)
     |> Repo.all()
@@ -664,7 +704,7 @@ defmodule Engram.Fixtures do
     {:ok, att} =
       Repo.with_tenant(user.id, fn ->
         Repo.one!(
-          from(a in Engram.Attachments.Attachment,
+          from(a in Attachment,
             where: a.user_id == ^user.id and a.path_hmac == ^hmac
           )
         )
@@ -690,7 +730,7 @@ defmodule Engram.Fixtures do
 
     inserted =
       Repo.insert!(
-        struct(Engram.Attachments.Attachment, Map.put(row, :seq, seq)),
+        struct(Attachment, Map.put(row, :seq, seq)),
         skip_tenant_check: true
       )
 
@@ -712,7 +752,7 @@ defmodule Engram.Fixtures do
 
     user = with_dek(user)
     {:ok, att} = Engram.Attachments.upsert_attachment(user, vault, %{path: path, content: bytes})
-    row = Repo.get!(Engram.Attachments.Attachment, att.id, skip_tenant_check: true)
+    row = Repo.get!(Attachment, att.id, skip_tenant_check: true)
 
     {:ok, dek} = Engram.Crypto.get_dek(user)
     {:ok, content_key} = Engram.Crypto.dek_content_hash_key(user)
@@ -729,7 +769,7 @@ defmodule Engram.Fixtures do
 
     {1, _} =
       Repo.update_all(
-        from(a in Engram.Attachments.Attachment, where: a.id == ^row.id),
+        from(a in Attachment, where: a.id == ^row.id),
         [
           set: [
             encryption_version: 1,
@@ -748,7 +788,7 @@ defmodule Engram.Fixtures do
         skip_tenant_check: true
       )
 
-    %{Repo.get!(Engram.Attachments.Attachment, row.id, skip_tenant_check: true) | path: path}
+    %{Repo.get!(Attachment, row.id, skip_tenant_check: true) | path: path}
   end
 
   @doc """
@@ -760,8 +800,6 @@ defmodule Engram.Fixtures do
   def note_path_attachment!(user, vault, path, content \\ "old") do
     import Ecto.Query, only: [from: 2]
     alias Engram.Attachments
-    alias Engram.Folders.Rows
-
     user = with_dek(user)
 
     {:ok, att} =
@@ -852,7 +890,7 @@ defmodule Engram.Fixtures do
   def insert_attachments!(user, vault, entries, opts) do
     user = with_dek(user)
     now = DateTime.utc_now(:second)
-    fields = Engram.Attachments.Attachment.__schema__(:fields)
+    fields = Attachment.__schema__(:fields)
 
     rows =
       for entry <- entries do
@@ -860,7 +898,7 @@ defmodule Engram.Fixtures do
 
         # The struct's defaults, as `Repo.insert!/2` writes them; nil
         # columns left to their column default, as it leaves them.
-        Engram.Attachments.Attachment
+        Attachment
         |> struct(row)
         |> Map.take(fields)
         |> Map.merge(%{created_at: now, updated_at: now})
@@ -877,7 +915,7 @@ defmodule Engram.Fixtures do
       rows = Enum.with_index(rows, last - length(rows) + 1)
 
       Repo.insert_all(
-        Engram.Attachments.Attachment,
+        Attachment,
         Enum.map(rows, &Map.put(elem(&1, 0), :seq, elem(&1, 1)))
       )
 
@@ -1174,23 +1212,33 @@ defmodule Engram.Fixtures do
 
   @doc """
   The mid-upgrade shape, for a suite about stored paths (a self-host before
-  release P's drop): live writes keep the path and `notes_name_live` is not
-  built, for this test only. Call it in `setup`, before the rows are written.
+  release P's drop): the live-path indexes and link-key columns are there,
+  live writes keep the path and `notes_name_live` is not built, for this
+  test only. Call it in `setup`, before the rows are written. The indexes
+  are not only for plans: with `notes_path_live` gone every vault reads as
+  holding a note found only by name (`Engram.Folders.WalkSql.keyless/0`).
   Sync suites only: the drop locks `notes` until the sandbox rolls back.
   """
   def keyed_paths! do
-    Engram.Repo.query!("DROP INDEX IF EXISTS #{Engram.Release.NotesPathExpand.unique_index()}")
+    Repo.query!("DROP INDEX IF EXISTS #{NotesPathExpand.unique_index()}")
+
+    # The drops migration's own `down`, as NotesPathContractTest restores it.
+    migration = Engram.MigrationFile.load!("20261129100000_drop_notes_path_keys_drops.exs")
+
+    for sql <- migration.restore_statements(),
+        do: Repo.query!(String.replace(sql, " CONCURRENTLY", ""))
+
     keyed_writes!()
   end
 
   @doc """
-  `keyed_paths!/0` without the index drop, for a suite that commits its rows:
-  a `notes` lock held by the sandbox would block them.
+  `keyed_paths!/0` without the DDL, for a suite that commits its rows (a
+  `notes` lock held by the sandbox would block them) or an async one.
   """
   def keyed_writes! do
     :ok = Engram.ServiceConfig.put_override(:path_contracted, false)
     :ok = Engram.ServiceConfig.put_override(:path_write_gate, false)
-    false = Engram.Notes.PathWrites.stop?()
+    false = PathWrites.stop?()
     :ok
   end
 
@@ -1199,20 +1247,83 @@ defmodule Engram.Fixtures do
   self-host is on before release P: stored paths (`keyed_paths!/0`) and folder
   marker rows. Every user of it is a suite prod's shape does not cover.
   """
-  def mid_upgrade_shape(_context) do
+  def mid_upgrade_shape(context) do
     :ok = keyed_paths!()
-    :ok = Engram.ServiceConfig.put_override(:folder_marker_stop, false)
+    marker_rows(context)
+  end
+
+  @doc """
+  `setup {Engram.Fixtures, :marker_rows}` for a test about the `kind =
+  'folder'` rows a self-host still writes until its `folder_table` ledger
+  closes (`Engram.Folders.MarkerStop`). No DDL, so async suites may use it.
+  """
+  def marker_rows(_context),
+    do: Engram.ServiceConfig.put_override(:folder_marker_stop, false)
+
+  @doc """
+  `setup {Engram.Fixtures, :cached_write_gates}` for a suite that counts
+  statements: the write gates (`Engram.Notes.PathWrites`) read the catalog and
+  keep the answer a minute, as in prod, where config/test.exs has the name
+  guard read it on every call. App env, not a process override, so a channel
+  or a job sees it too: sync suites only.
+  """
+  def cached_write_gates(_context), do: write_gates_env!(:read)
+
+  @doc """
+  `setup {Engram.Fixtures, :keyed_paths_everywhere}`: `keyed_paths!/0` for a
+  suite whose writes run in a channel process, which sees no process
+  override. App env: sync suites only.
+  """
+  def keyed_paths_everywhere(_context) do
+    :ok = keyed_paths!()
+    write_gates_env!(false)
+  end
+
+  defp write_gates_env!(value) do
+    keys = [:path_write_gate, :path_contracted]
+    prior = Map.new(keys, &{&1, Application.fetch_env!(:engram, &1)})
+    for key <- keys, do: Application.put_env(:engram, key, value)
+    Engram.Cache.clear_local(:path_write_gate)
+
+    # Filled here, so no counted call pays the catalog reads by accident.
+    _ = PathWrites.stop?()
+    _ = Location.names_only?()
+    _ = PathWrites.name_guard_valid?()
+
+    ExUnit.Callbacks.on_exit(fn ->
+      for {key, value} <- prior, do: Application.put_env(:engram, key, value)
+      Engram.Cache.clear_local(:path_write_gate)
+    end)
+
+    :ok
+  end
+
+  @doc "Every live note's path as a reader is shown it, sorted."
+  def live_paths(user, vault) do
+    ids =
+      Repo.all(
+        from(n in Note,
+          where: n.vault_id == ^vault.id and n.kind == "note" and is_nil(n.deleted_at),
+          select: n.id
+        ),
+        skip_tenant_check: true
+      )
+
+    {:ok, found} = Engram.Notes.get_note_meta_by_ids(user, vault, ids)
+    found |> Map.values() |> Enum.map(& &1.path) |> Enum.sort()
   end
 
   @doc """
   Names off (`Engram.Notes.Location.on?/0`): the `note_name` ledger as the
   test DB holds it, not done. The only way off since release P retired the
-  `name_reads` kill switch.
+  `name_reads` kill switch, and only before its drop: after it names are
+  always on, so this turns `path_contracted` off too.
   """
   def names_off! do
+    :ok = Engram.ServiceConfig.put_override(:path_contracted, false)
     :ok = Engram.ServiceConfig.put_override(:name_reads_ledger, :read)
     Engram.Cache.clear_local(:note_name)
-    false = Engram.Notes.Location.on?()
+    false = Location.on?()
     :ok
   end
 
@@ -1229,7 +1340,7 @@ defmodule Engram.Fixtures do
     for sql <- sqls, do: Repo.query!(String.replace(sql, " CONCURRENTLY", ""))
 
     :ok = Engram.ServiceConfig.put_override(:path_contracted, :db)
-    true = Engram.Notes.PathWrites.contracted?()
+    true = PathWrites.contracted?()
     :ok
   end
 
@@ -1238,8 +1349,6 @@ defmodule Engram.Fixtures do
   sandbox transaction, so the rollback drops it with the test.
   """
   def name_live_index! do
-    alias Engram.Release.NotesPathExpand
-
     Engram.Repo.query!(
       "CREATE UNIQUE INDEX IF NOT EXISTS #{NotesPathExpand.unique_index()} #{NotesPathExpand.unique_on()}"
     )
