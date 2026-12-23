@@ -1432,11 +1432,6 @@ export default {
 	"No folders match": "Tiada folder yang sepadan",
 	"Couldn't check your vault's files, so nothing was uploaded. Try again.":
 		"Tidak dapat menyemak fail dalam peti nota anda, jadi tiada apa yang dimuat naik. Cuba lagi.",
-	file: "fail",
-	"Uploaded {name} to {folder}": "Telah dimuat naik {name} ke {folder}",
-	"Uploaded {name}": "Telah dimuat naik {name}",
-	"Uploaded {count} files to {folder}": { other: "Dimuat naik {count} fail ke {folder}" },
-	"Uploaded {count} files": { other: "Dimuat naik {count} fail" },
 	"Waiting to retry": "Menunggu untuk cuba semula",
 	"Upload attachments": "Muat naik lampiran",
 	"No folders yet. Files go to the top of your vault.":
@@ -1456,6 +1451,11 @@ export default {
 	"This file can't be uploaded.": "Fail ini tidak boleh dimuat naik.",
 	"Executable files don't sync.": "Fail boleh laksana tidak akan disegerakkan.",
 	"Upload failed. Try again.": "Muat naik gagal. Cuba lagi.",
+	file: "fail",
+	"Uploaded {name} to {folder}": "Telah dimuat naik {name} ke {folder}",
+	"Uploaded {name}": "Telah dimuat naik {name}",
+	"Uploaded {count} files to {folder}": { other: "Dimuat naik {count} fail ke {folder}" },
+	"Uploaded {count} files": { other: "Dimuat naik {count} fail" },
 	"Files too large": "Fail terlalu besar",
 	"Not enough storage": "Kekurangan ruang penyimpanan",
 	"There isn't enough room left on your {plan} plan for this file.":

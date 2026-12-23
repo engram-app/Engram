@@ -1438,14 +1438,6 @@ export default {
 	"No folders match": "Không tìm thấy thư mục nào",
 	"Couldn't check your vault's files, so nothing was uploaded. Try again.":
 		"Không thể kiểm tra các tệp trong kho lưu trữ của bạn, vì vậy không có gì được tải lên. Thử lại.",
-	file: "tệp",
-	"Uploaded {name} to {folder}": "Đã tải {name} lên {folder}",
-	"Uploaded {name}": "Đã tải {name}",
-	"Uploaded {count} files to {folder}": {
-		one: "Đã tải lên {count} tệp vào {folder}",
-		other: "Đã tải lên {count} tệp vào {folder}",
-	},
-	"Uploaded {count} files": { one: "Đã tải lên {count} tệp", other: "Đã tải lên {count} tệp" },
 	"Waiting to retry": "Đang chờ thử lại",
 	"Upload attachments": "Tải tệp đính kèm",
 	"No folders yet. Files go to the top of your vault.":
@@ -1466,6 +1458,14 @@ export default {
 	"This file can't be uploaded.": "Không thể tải lên tệp này.",
 	"Executable files don't sync.": "Các tệp thực thi không được đồng bộ hóa.",
 	"Upload failed. Try again.": "Tải lên thất bại. Thử lại.",
+	file: "tệp",
+	"Uploaded {name} to {folder}": "Đã tải {name} lên {folder}",
+	"Uploaded {name}": "Đã tải {name}",
+	"Uploaded {count} files to {folder}": {
+		one: "Đã tải lên {count} tệp vào {folder}",
+		other: "Đã tải lên {count} tệp vào {folder}",
+	},
+	"Uploaded {count} files": { one: "Đã tải lên {count} tệp", other: "Đã tải lên {count} tệp" },
 	"Files too large": "Tệp quá lớn",
 	"Not enough storage": "Không đủ dung lượng",
 	"There isn't enough room left on your {plan} plan for this file.":

@@ -1504,19 +1504,6 @@ export default {
 	"No folders match": "No se encontraron carpetas",
 	"Couldn't check your vault's files, so nothing was uploaded. Try again.":
 		"No se pudieron verificar los archivos de tu bóveda, así que no se subió nada. Inténtalo de nuevo.",
-	file: "archivo",
-	"Uploaded {name} to {folder}": "Subido {name} a {folder}",
-	"Uploaded {name}": "Subido {name}",
-	"Uploaded {count} files to {folder}": {
-		one: "Subido {count} archivo a {folder}",
-		many: "Subidos {count} archivos a {folder}",
-		other: "Subidos {count} archivos a {folder}",
-	},
-	"Uploaded {count} files": {
-		one: "Subido {count} archivo",
-		many: "Subidos {count} archivos",
-		other: "Subidos {count} archivos",
-	},
 	"Waiting to retry": "Esperando para reintentar",
 	"Upload attachments": "Subir adjuntos",
 	"No folders yet. Files go to the top of your vault.":
@@ -1537,6 +1524,19 @@ export default {
 	"This file can't be uploaded.": "Este archivo no se puede subir.",
 	"Executable files don't sync.": "Los archivos ejecutables no se sincronizan.",
 	"Upload failed. Try again.": "Error al subir. Inténtalo de nuevo.",
+	file: "archivo",
+	"Uploaded {name} to {folder}": "Subido {name} a {folder}",
+	"Uploaded {name}": "Subido {name}",
+	"Uploaded {count} files to {folder}": {
+		one: "Subido {count} archivo a {folder}",
+		many: "Subidos {count} archivos a {folder}",
+		other: "Subidos {count} archivos a {folder}",
+	},
+	"Uploaded {count} files": {
+		one: "Subido {count} archivo",
+		many: "Subidos {count} archivos",
+		other: "Subidos {count} archivos",
+	},
 	"Files too large": "Archivos demasiado grandes",
 	"Not enough storage": "Espacio de almacenamiento insuficiente",
 	"There isn't enough room left on your {plan} plan for this file.":

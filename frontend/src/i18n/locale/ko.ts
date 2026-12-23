@@ -1408,11 +1408,6 @@ export default {
 	"No folders match": "일치하는 폴더가 없습니다",
 	"Couldn't check your vault's files, so nothing was uploaded. Try again.":
 		"보관함의 파일을 확인할 수 없어 업로드가 되지 않았습니다. 다시 시도해 주세요.",
-	file: "파일",
-	"Uploaded {name} to {folder}": "{name}을 {folder}에 업로드했습니다",
-	"Uploaded {name}": "{name}을 업로드했습니다",
-	"Uploaded {count} files to {folder}": { other: "{folder}에 파일 {count}개를 업로드했습니다" },
-	"Uploaded {count} files": { other: "업로드된 파일 {count}개" },
 	"Waiting to retry": "재시도 대기 중",
 	"Upload attachments": "첨부 파일 업로드",
 	"No folders yet. Files go to the top of your vault.":
@@ -1432,6 +1427,11 @@ export default {
 	"This file can't be uploaded.": "이 파일을 업로드할 수 없습니다.",
 	"Executable files don't sync.": "실행 파일은 동기화되지 않습니다.",
 	"Upload failed. Try again.": "업로드 실패. 다시 시도하세요.",
+	file: "파일",
+	"Uploaded {name} to {folder}": "{name}을 {folder}에 업로드했습니다",
+	"Uploaded {name}": "{name}을 업로드했습니다",
+	"Uploaded {count} files to {folder}": { other: "{folder}에 파일 {count}개를 업로드했습니다" },
+	"Uploaded {count} files": { other: "업로드된 파일 {count}개" },
 	"Files too large": "파일 크기가 너무 큽니다",
 	"Not enough storage": "저장 공간이 부족합니다",
 	"There isn't enough room left on your {plan} plan for this file.":

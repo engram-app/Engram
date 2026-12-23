@@ -1358,11 +1358,6 @@ export default {
 	"No folders match": "未找到匹配的文件夹",
 	"Couldn't check your vault's files, so nothing was uploaded. Try again.":
 		"无法检查仓库中的文件，因此未上传任何内容。请重试。",
-	file: "文件",
-	"Uploaded {name} to {folder}": "已上传 {name} 到 {folder}",
-	"Uploaded {name}": "已上传 {name}",
-	"Uploaded {count} files to {folder}": { other: "已上传{count}个文件到 {folder}" },
-	"Uploaded {count} files": { other: "已上传{count}个文件" },
 	"Waiting to retry": "等待重试",
 	"Upload attachments": "上传附件",
 	"No folders yet. Files go to the top of your vault.": "还没有文件夹。文件会显示在仓库的顶部。",
@@ -1381,6 +1376,11 @@ export default {
 	"This file can't be uploaded.": "无法上传此文件。",
 	"Executable files don't sync.": "可执行文件不进行同步。",
 	"Upload failed. Try again.": "上传失败。请重试。",
+	file: "文件",
+	"Uploaded {name} to {folder}": "已上传 {name} 到 {folder}",
+	"Uploaded {name}": "已上传 {name}",
+	"Uploaded {count} files to {folder}": { other: "已上传{count}个文件到 {folder}" },
+	"Uploaded {count} files": { other: "已上传{count}个文件" },
 	"Files too large": "文件过大",
 	"Not enough storage": "存储空间不足",
 	"There isn't enough room left on your {plan} plan for this file.":
