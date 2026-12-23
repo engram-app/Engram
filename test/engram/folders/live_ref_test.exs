@@ -7,6 +7,14 @@ defmodule Engram.Folders.LiveRefTest do
   # without blocking anyone else.
   use Engram.DataCase, async: false
 
+  # Not for the lock tests: they delete committed rows on a connection of
+  # their own, which would wait on the shape's DDL in the sandbox.
+  setup ctx do
+    if ctx.describe == "the folder-write lock",
+      do: :ok,
+      else: Engram.Fixtures.mid_upgrade_shape(ctx)
+  end
+
   alias Ecto.Adapters.SQL.Sandbox
   alias Engram.{Attachments, Crypto, Notes, Repo, Vaults}
   alias Engram.DataMigrations.FolderTable

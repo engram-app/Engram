@@ -94,13 +94,39 @@ defmodule EngramWeb.FoldersCreateDeleteTest do
       }
     end
 
-    # #2121 through the REST route: a name holding only tombstones revives the
-    # most recently deleted one, whatever order Postgres returns the rows in.
-    test "with two tombstones, re-create revives the newest", %{
+    # #2121 through the REST route: a name deleted twice, then made again. The
+    # create answers the live folder row and announces that id.
+    test "a folder renamed onto a deleted name, deleted and re-created", %{
       conn: conn,
       user: user,
       vault: vault
     } do
+      EngramWeb.Endpoint.subscribe("sync:#{user.id}:#{vault.id}")
+      post(conn, "/api/folders", %{"folder" => "GateG"})
+      assert_receive %Phoenix.Socket.Broadcast{payload: %{op: "create", markers: [%{id: orig}]}}
+      user = Repo.reload!(user)
+      delete(conn, "/api/folders/GateG?recursive=true")
+      post(conn, "/api/folders", %{"folder" => "GateF"})
+      assert_receive %Phoenix.Socket.Broadcast{payload: %{op: "create", markers: [%{id: moved}]}}
+      {:ok, _} = Engram.Folders.rename(user, vault, "GateF", "GateG")
+      delete(conn, "/api/folders/GateG")
+
+      assert conn |> post("/api/folders", %{"folder" => "GateG"}) |> json_response(201)
+
+      assert_receive %Phoenix.Socket.Broadcast{
+        payload: %{op: "create", markers: [%{id: ^moved, name: "GateG"}]}
+      }
+
+      refute orig == moved
+      assert {:ok, ["GateG"]} = Notes.list_explicit_folders(user, vault)
+    end
+
+    # The same on marker rows (a self-host before its folder ledger closes): a
+    # name holding only tombstones revives the most recently deleted one,
+    # whatever order Postgres returns the rows in.
+    test "with two marker tombstones, re-create revives the newest",
+         %{conn: conn, user: user, vault: vault} = ctx do
+      :ok = Engram.Fixtures.marker_rows(ctx)
       EngramWeb.Endpoint.subscribe("sync:#{user.id}:#{vault.id}")
       post(conn, "/api/folders", %{"folder" => "GateG"})
       assert_receive %Phoenix.Socket.Broadcast{payload: %{markers: [%{id: orig}]}}

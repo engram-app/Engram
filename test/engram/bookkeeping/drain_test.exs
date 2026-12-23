@@ -142,6 +142,8 @@ defmodule Engram.Bookkeeping.DrainTest do
       user: u,
       vault: v
     } do
+      # A live note with no folder row only exists with a stored path.
+      Engram.Fixtures.keyed_writes!()
       n = write!(u, v, "Lost/n.md")
       root = write!(u, v, "root2.md")
       Engram.LegacyNullRefs.allow!()
@@ -247,6 +249,8 @@ defmodule Engram.Bookkeeping.DrainTest do
     end
 
     test "an open FolderTable ledger is left to the hourly runner", %{user: u, vault: v} do
+      # A live note with no folder row only exists with a stored path.
+      Engram.Fixtures.keyed_writes!()
       write!(u, v, "Open/n.md")
       Engram.LegacyNullRefs.allow!()
       sql!("UPDATE notes SET folder_ref_id = NULL")
@@ -262,10 +266,12 @@ defmodule Engram.Bookkeeping.DrainTest do
   # read of the plain reference index walks them. Without them that index
   # finds the drift as cheaply as the drift index does.
   defp trash_released!(user, vault, folder) do
-    notes = for i <- 1..150, do: %{path: "#{folder}/trashed#{i}.md"}
+    # Trashed at insert: a tombstone stores its path, a live note does not.
+    now = DateTime.utc_now()
+    notes = for i <- 1..150, do: %{path: "#{folder}/trashed#{i}.md", deleted_at: now}
     ids = Engram.Fixtures.insert_notes!(user, vault, notes)
 
-    sql!("UPDATE notes SET deleted_at = now(), folder_ref_id = NULL WHERE id = ANY($1)", [
+    sql!("UPDATE notes SET folder_ref_id = NULL WHERE id = ANY($1)", [
       Enum.map(ids, &Ecto.UUID.dump!/1)
     ])
   end
@@ -386,6 +392,8 @@ defmodule Engram.Bookkeeping.DrainTest do
     user: u,
     vault: v
   } do
+    # A live note with no folder row only exists with a stored path.
+    Engram.Fixtures.keyed_writes!()
     for i <- 1..150, do: write!(u, v, "F#{rem(i, 5)}/n#{i}.md")
     trash_released!(u, v, "F0")
     lost = write!(u, v, "Lost/x.md")

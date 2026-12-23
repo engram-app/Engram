@@ -11,6 +11,7 @@ defmodule Engram.DeleteOpIdTest do
 
   alias Engram.{Attachments, Folders, Notes, Repo}
   alias Engram.Attachments.Attachment
+  alias Engram.Folders.Folder
   alias Engram.Notes.Note
 
   setup do
@@ -70,22 +71,21 @@ defmodule Engram.DeleteOpIdTest do
     assert op_of(Attachment, att.id) == op
   end
 
-  test "a recursive folder delete stamps notes, markers and attachments", %{
+  test "a recursive folder delete stamps notes, folders and attachments", %{
     user: user,
     vault: vault
   } do
     n = put_note(user, vault, "Docs/n.md")
     att = put_att(user, vault, "Docs/a.png")
-    {:ok, _} = Notes.create_folder_markers(user, vault, ["Docs", "Docs/Empty"])
+    {:ok, %{folders: folders}} = Notes.create_folder_markers(user, vault, ["Docs", "Docs/Empty"])
     op = Ecto.UUID.generate()
 
     assert {:ok, %{notes: 1, attachments: 1}} =
              Folders.delete(user, vault, "Docs", recursive: true, op_id: op)
 
-    note_rows = stamped(Note, vault, op)
-    assert n.id in note_rows
-    # The note plus both markers.
-    assert length(note_rows) == 3
+    assert stamped(Note, vault, op) == [n.id]
+    assert [_, _] = folders
+    assert stamped(Folder, vault, op) == folders |> Enum.map(& &1.id) |> Enum.sort()
     assert stamped(Attachment, vault, op) == [att.id]
   end
 
@@ -136,7 +136,20 @@ defmodule Engram.DeleteOpIdTest do
            ) == 0
   end
 
-  test "undeleting a folder marker clears its stamp", %{user: user, vault: vault} do
+  test "a folder deleted and made again is live with no stamp", %{user: user, vault: vault} do
+    {:ok, _} = Notes.create_folder_markers(user, vault, ["Docs"])
+    op = Ecto.UUID.generate()
+    {:ok, _} = Folders.delete(user, vault, "Docs", op_id: op)
+    assert [_] = stamped(Folder, vault, op)
+
+    {:ok, %{folders: [%{id: id}]}} = Notes.create_folder_markers(user, vault, ["Docs"])
+    row = Repo.get!(Folder, id, skip_tenant_check: true)
+    assert {row.deleted_at, row.delete_op_id, row.explicit} == {nil, nil, true}
+  end
+
+  # A self-host before its folder ledger closes still writes marker rows.
+  test "undeleting a folder marker row clears its stamp", %{user: user, vault: vault} = ctx do
+    :ok = Engram.Fixtures.marker_rows(ctx)
     {:ok, _} = Notes.create_folder_markers(user, vault, ["Docs"])
     op = Ecto.UUID.generate()
     {:ok, _} = Folders.delete(user, vault, "Docs", op_id: op)

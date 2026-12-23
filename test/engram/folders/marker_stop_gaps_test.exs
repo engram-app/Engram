@@ -16,13 +16,12 @@ defmodule Engram.Folders.MarkerStopGapsTest do
     do: {:ok, _} = Notes.upsert_note(u, v, %{"path" => path, "content" => "x"}, actor: "api")
 
   defp mark!(u, v, names), do: {:ok, _} = Folders.create_markers(u, v, names)
-  defp explicit(u, v), do: u |> Notes.list_explicit_folders(v) |> elem(1) |> Enum.sort()
 
   test "an empty folder onto an empty folder is a conflict", %{user: u, vault: v} do
     mark!(u, v, ["A", "B"])
 
     assert {:error, :conflict} = Folders.rename(u, v, "A", "B")
-    assert explicit(u, v) == ["A", "B"]
+    assert Engram.Fixtures.explicit_folders(u, v) == ["A", "B"]
   end
 
   test "a folder with a note onto an empty folder is a conflict", %{user: u, vault: v} do
@@ -47,7 +46,7 @@ defmodule Engram.Folders.MarkerStopGapsTest do
     mark!(u, v, ["a"])
 
     assert {:ok, _} = Folders.rename(u, v, "a", "A")
-    assert explicit(u, v) == ["A"]
+    assert Engram.Fixtures.explicit_folders(u, v) == ["A"]
   end
 
   test "a restored empty folder is counted", %{user: u, vault: v} do
@@ -56,7 +55,7 @@ defmodule Engram.Folders.MarkerStopGapsTest do
     {:ok, _} = Folders.delete(u, v, "E", recursive: true, op_id: op)
 
     assert {:ok, %{folders: 1}} = Folders.restore_op(u, v, op)
-    assert explicit(u, v) == ["E"]
+    assert Engram.Fixtures.explicit_folders(u, v) == ["E"]
     assert {:ok, %{folders: 0}} = Folders.restore_op(u, v, op)
   end
 
@@ -68,7 +67,7 @@ defmodule Engram.Folders.MarkerStopGapsTest do
     {:ok, _} = Folders.delete(u, v, "M", recursive: true, op_id: op)
 
     assert {:ok, %{folders: 1}} = Folders.restore_op(u, v, op)
-    assert explicit(u, v) == ["M"]
+    assert Engram.Fixtures.explicit_folders(u, v) == ["M"]
   end
 
   test "a batch move onto an empty folder is a conflict and moves nothing",
@@ -77,6 +76,6 @@ defmodule Engram.Folders.MarkerStopGapsTest do
     mark!(u, v, ["T/A"])
 
     assert {:error, {:conflict, ^a}} = Folders.batch_move(u, v, [a], {:path, "T"})
-    assert explicit(u, v) == ["A", "T/A"]
+    assert Engram.Fixtures.explicit_folders(u, v) == ["A", "T/A"]
   end
 end

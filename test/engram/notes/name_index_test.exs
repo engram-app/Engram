@@ -4,7 +4,7 @@ defmodule Engram.Notes.NameIndexTest do
   import Engram.Fixtures, only: [insert_note!: 3]
 
   alias Engram.Notes
-  alias Engram.Notes.NameIndex
+  alias Engram.Notes.{Location, NameIndex}
 
   setup do
     user = insert(:user)
@@ -23,6 +23,20 @@ defmodule Engram.Notes.NameIndexTest do
 
   defp tree_rows(user, vault),
     do: Repo.with_tenant!(user.id, fn -> Notes.raw_tree_note_rows(user, vault) end)
+
+  # `%{id => path}`, as the listing derives it.
+  defp shown_paths(user, vault) do
+    Repo.with_tenant!(user.id, fn ->
+      Location.listing_paths(user, Location.vault_moves(user, vault))
+    end)
+  end
+
+  # What a note stored under release M and earlier holds: its own path.
+  defp stored_path_rows(user, vault) do
+    :ok = Engram.Fixtures.keyed_writes!()
+    insert_note!(user, vault, path: "Old/Stored.md", title: "Stored", content: "x")
+    Enum.filter(tree_rows(user, vault), &elem(&1, 3))
+  end
 
   defp put_building(vault, user, builder, started \\ System.monotonic_time(:millisecond)) do
     :sys.replace_state(NameIndex, fn state ->
@@ -153,19 +167,20 @@ defmodule Engram.Notes.NameIndexTest do
     :sys.get_state(NameIndex)
 
     {:ok, dek} = Engram.Crypto.get_dek(user)
-    bound = Engram.Crypto.row_version_aad_bound()
 
-    rows =
-      for {_, raw, v, ct, nonce, _, _} <- tree_rows(user, vault),
-          do: {raw, v >= bound, ct, nonce, nil, nil}
-
+    # As the real builder: no note stores a path, so the build decrypts none
+    # and each is put at the path it is shown at.
     {:ok, handle, bytes} =
       Engram.Native.name_index_build(
         dek,
         Engram.Crypto.aad_prefix(:notes, :path),
         Engram.Crypto.aad_prefix(:notes, :title),
-        rows
+        []
       )
+
+    puts = for {id, path} <- shown_paths(user, vault), do: {:put, Ecto.UUID.dump!(id), path, ""}
+    assert length(puts) == 2
+    :ok = Engram.Native.name_index_patch(handle, puts)
 
     :ok = GenServer.call(NameIndex, {:built, vault.id, handle, bytes})
     assert paths(user, vault, "arrival") == ["Late/Arrival.md"]
@@ -299,13 +314,15 @@ defmodule Engram.Notes.NameIndexTest do
       user: user,
       vault: vault
     } do
-      rows = Repo.with_tenant!(user.id, fn -> Notes.raw_tree_note_rows(user, vault) end)
       {:ok, dek} = Engram.Crypto.get_dek(user)
+      stored = [{_, raw, v, ct, nonce, _, _}] = stored_path_rows(user, vault)
+      assert [%{path: "Old/Stored.md"}] = Notes.decrypt_tree_note_rows(stored, dek)
 
-      batch = Notes.decrypt_tree_note_rows(rows, dek) |> Enum.map(& &1.path) |> Enum.sort()
-      assert batch == ["Daily/2026-10-09.md", "Projects/Engram.md"]
+      batch = Notes.decrypt_tree_note_rows(tree_rows(user, vault), dek, shown_paths(user, vault))
 
-      [{_, raw, v, ct, nonce, _, _} | _] = rows
+      assert Enum.sort(Enum.map(batch, & &1.path)) ==
+               ["Daily/2026-10-09.md", "Old/Stored.md", "Projects/Engram.md"]
+
       prefix = Engram.Crypto.aad_prefix(:notes, :path)
       bound = Engram.Crypto.row_version_aad_bound()
 
@@ -326,7 +343,7 @@ defmodule Engram.Notes.NameIndexTest do
         Engram.Native.name_index_search(handle, "eng", 10)
       end)
 
-      rows = Repo.with_tenant!(user.id, fn -> Notes.raw_tree_note_rows(user, vault) end)
+      rows = stored_path_rows(user, vault)
       {:ok, dek} = Engram.Crypto.get_dek(user)
       Engram.NativeLeak.assert_no_leak(fn -> Notes.decrypt_tree_note_rows(rows, dek) end)
     end

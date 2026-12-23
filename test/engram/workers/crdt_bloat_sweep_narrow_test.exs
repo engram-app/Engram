@@ -81,7 +81,7 @@ defmodule Engram.Workers.CrdtBloatSweepNarrowTest do
     assert [content, _state, _has, true] = sizes(n)
     assert content == byte_size(ct) - 16
 
-    Repo.query!("UPDATE notes SET deleted_at = now() WHERE id = $1", [Ecto.UUID.dump!(n.id)])
+    Engram.Fixtures.trash_notes!(n.id)
     assert [_, _, _, false] = sizes(n)
   end
 

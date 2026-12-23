@@ -15,7 +15,8 @@ defmodule Engram.Notes.NameLiveConflictTest do
 
   setup :authed_api_conn
 
-  setup %{user: user, vault: vault} do
+  setup %{user: user, vault: vault} = ctx do
+    if ctx[:keyed_paths], do: :ok = Fixtures.keyed_paths!()
     {:ok, user} = Engram.Crypto.ensure_user_dek(user)
     holder = note!(user, vault, "F/a.md")
     Fixtures.stale_name_holder!(user, vault, holder, "F/x.md")
@@ -62,7 +63,12 @@ defmodule Engram.Notes.NameLiveConflictTest do
   defp refusal(%{errors: errors}),
     do: for({field, {msg, opts}} <- errors, do: {field, msg, opts[:constraint]})
 
+  # The stale holder is found by its stored path, a self-host's address before
+  # release P. Prod's holder is the create that won a race at the same path
+  # (NameLiveRaceTest).
   describe "create" do
+    @describetag :keyed_paths
+
     test "the same changeset refusal as a path index's", %{user: u, vault: v} do
       assert {:error, %Ecto.Changeset{} = by_name} =
                Notes.upsert_note(u, v, %{"path" => "F/x.md", "content" => "y"}, actor: "api")
@@ -135,13 +141,14 @@ defmodule Engram.Notes.NameLiveConflictTest do
       end)
     end
 
-    test "the same conflict as a path index's", %{user: u, vault: v} do
+    test "the same conflict as a path index's", %{user: u, vault: v, holder: holder} do
       raise_at_seal("notes_path_live")
       by_path = Folders.rename(u, v, "F", "G")
       raise_at_seal("notes_name_live")
       assert Folders.rename(u, v, "F", "G") == by_path
       assert by_path == {:error, :conflict}
-      assert live?(u, v, "F/a.md")
+      # By id: its stale name key is what no path lookup finds.
+      assert {:ok, %{path: "F/a.md"}} = Notes.get_note_by_id(u, v, holder.id)
     end
 
     test "REST: the same status and body", %{conn: conn} do

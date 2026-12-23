@@ -73,6 +73,20 @@ defmodule Engram.NotesBroadcastSeqTest do
   } do
     a = put_note(user, vault, "Docs/a.md")
     b = put_note(user, vault, "b.md")
+    drain()
+
+    {:ok, _} = Folders.delete(user, vault, "Docs", recursive: true)
+    assert next_event("delete", "Docs/a.md")["seq"] == row_seq(a.id)
+
+    {:ok, %{deleted: 1}} = Notes.batch_delete_notes(user, vault, [b.id])
+    assert next_event("delete", "b.md")["seq"] == row_seq(b.id)
+  end
+
+  # A self-host before its folder ledger closes: an empty folder is a marker
+  # row with its own event. On prod it is no note row and sends none.
+  test "a deleted marker row's event carries its seq", %{user: user, vault: vault} = ctx do
+    :ok = Engram.Fixtures.marker_rows(ctx)
+    a = put_note(user, vault, "Docs/a.md")
     {:ok, _} = Notes.create_folder_markers(user, vault, ["Docs/Empty"])
     drain()
 
@@ -81,9 +95,6 @@ defmodule Engram.NotesBroadcastSeqTest do
     marker_evt = next_event("delete", "Docs/Empty")
     assert note_evt["seq"] == row_seq(a.id)
     assert is_integer(marker_evt["seq"])
-
-    {:ok, %{deleted: 1}} = Notes.batch_delete_notes(user, vault, [b.id])
-    assert next_event("delete", "b.md")["seq"] == row_seq(b.id)
   end
 
   test "both legs of a rename carry the rename's seq", %{user: user, vault: vault} do

@@ -13,6 +13,9 @@ defmodule EngramWeb.FolderChainListingTest do
   alias Engram.{FolderRows, Notes, QueryRecorder, Repo}
   alias Engram.Folders.Rows
 
+  # Tagged: names off, and a row listed at its stored path.
+  setup {Engram.Fixtures, :shape_by_tag}
+
   setup :authed_api_conn
 
   setup %{user: user, vault: vault} do
@@ -78,6 +81,7 @@ defmodule EngramWeb.FolderChainListingTest do
       assert Enum.all?(t["folders"], &Map.has_key?(&1, "count"))
     end
 
+    @tag :mid_upgrade_shape
     test "a drift row: stored path, and the folder_id its path names", %{
       conn: conn,
       user: u,
@@ -147,6 +151,7 @@ defmodule EngramWeb.FolderChainListingTest do
       refute_received :snapshot
     end
 
+    @tag :mid_upgrade_shape
     test "flipping the name reads retires the tree's ETag", %{conn: conn} do
       etag = conn |> get(~p"/api/vault/tree") |> get_resp_header("etag") |> hd()
 
@@ -168,6 +173,7 @@ defmodule EngramWeb.FolderChainListingTest do
     # The manifest's folder fields are the folder-op wire's, always on since
     # release Q2 (placed by the path each note is served at); the tree's are
     # the name reads'.
+    @tag :mid_upgrade_shape
     test "names off: stored paths, the tree has no new fields", %{conn: conn, ids: ids} do
       names_off!()
       m = manifest(conn)
@@ -217,6 +223,7 @@ defmodule EngramWeb.FolderChainListingTest do
     end
 
     # The derived paths do not depend on the wire.
+    @tag :mid_upgrade_shape
     test "a row the previous release rewrote (stale name stamp) keeps its stored path", %{
       conn: conn,
       ids: ids
@@ -234,15 +241,14 @@ defmodule EngramWeb.FolderChainListingTest do
     end
 
     test "a trashed note under it stays out of both listings", %{conn: conn, ids: ids} do
-      Repo.query!("UPDATE notes SET deleted_at = now() WHERE id = $1", [
-        Ecto.UUID.dump!(ids["A/B/C/y.md"])
-      ])
+      :ok = Engram.Fixtures.trash_notes!(ids["A/B/C/y.md"])
 
       for body <- [manifest(conn), tree(conn)] do
         refute Map.has_key?(by_id(body["notes"]), ids["A/B/C/y.md"])
       end
     end
 
+    @tag :mid_upgrade_shape
     test "names off: a moved vault still serves moved paths (the latch)",
          %{conn: conn, ids: ids} do
       names_off!()

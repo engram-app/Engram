@@ -57,9 +57,7 @@ defmodule Engram.NotesCrdtVaultPopulatedTest do
     # Tombstone the row directly: what the probe must ignore is the row STATE,
     # and going through the delete API would drag its own path-lookup and
     # tenant plumbing into a test about a WHERE clause.
-    {1, _} =
-      Ecto.Query.from(n in Notes.Note, where: n.id == ^gone.id)
-      |> Engram.Repo.update_all([set: [deleted_at: DateTime.utc_now()]], skip_tenant_check: true)
+    Engram.Fixtures.trash_notes!(gone.id)
 
     {:ok, _note} = Notes.genesis_crdt_note(user, vault, Ecto.UUID.generate(), "Fresh.md")
 

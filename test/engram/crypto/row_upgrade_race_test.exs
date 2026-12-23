@@ -132,6 +132,9 @@ defmodule Engram.Crypto.RowUpgradeRaceTest do
 
   test "a save at the old path of a moved legacy note frees it in its own format",
        %{user: u, vault: v} do
+    # Only a stored path can still hold the old address (a self-host before
+    # release P's drop): prod's live rows store none.
+    :ok = Fixtures.keyed_paths!()
     note = v1!(u, v)
     {:ok, _} = Folders.rename(u, v, "A", "B")
 

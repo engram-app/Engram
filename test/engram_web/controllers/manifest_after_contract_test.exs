@@ -25,6 +25,8 @@ defmodule EngramWeb.ManifestAfterContractTest do
   defp full_read?(queries), do: Enum.any?(queries, &(&1.sql =~ "octet_length"))
 
   test "after the drop, flags off still send the named read", %{conn: conn, user: u, vault: v} do
+    :ok = Engram.Fixtures.keyed_paths!()
+
     for path <- ["A/x.md", "B/y.md"],
         do: {:ok, _} = Notes.upsert_note(u, v, %{"path" => path, "content" => "x"}, actor: "api")
 
@@ -113,7 +115,7 @@ defmodule EngramWeb.ManifestAfterContractTest do
   # stale. A collision is refused (503), never served at that stale path.
   test "after the drop, a collision with a stale stored path refuses the manifest",
        %{conn: conn, user: u, vault: v} do
-    :ok = ServiceConfig.put_override(:path_write_gate, false)
+    :ok = Engram.Fixtures.keyed_paths!()
     keyed = put_all(u, v, ["F/x.md"])
     :ok = Engram.Fixtures.path_contract!()
 
@@ -141,9 +143,11 @@ defmodule EngramWeb.ManifestAfterContractTest do
     assert log =~ "two notes at one derived path, refusing to render"
   end
 
-  # Both keyless: refused (503) as well.
+  # Both keyless: refused (503) as well. Only where `notes_name_live` was
+  # never built: it refuses the second note.
   test "after the drop, a keyless collision refuses the manifest",
        %{conn: conn, user: u, vault: v} do
+    :ok = Engram.Fixtures.keyed_paths!()
     :ok = Engram.Fixtures.path_contract!()
     ids = put_all(u, v, ["A/x.md", "Z/y.md", "Z/x.md"])
     drift!(ids["A/x.md"], ids["Z/y.md"])

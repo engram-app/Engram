@@ -164,13 +164,7 @@ defmodule Engram.Workers.CrdtBloatSweepTest do
     seeded_note(user, vault, "kept.md", kept)
     gone = seeded_note(user, vault, "gone.md", "tombstoned content")
 
-    {:ok, _} =
-      Repo.with_tenant(user.id, fn ->
-        Repo.update_all(
-          from(n in Note, where: n.id == ^gone.id),
-          set: [deleted_at: DateTime.utc_now()]
-        )
-      end)
+    Engram.Fixtures.trash_notes!(gone.id)
 
     attach()
 

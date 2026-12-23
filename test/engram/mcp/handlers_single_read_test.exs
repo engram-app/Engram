@@ -268,6 +268,9 @@ defmodule Engram.MCP.HandlersSingleReadTest do
     :ok =
       Engram.Notes.CrdtCheckpoint.checkpoint(user.id, vault.id, stale.id, base, prune_ids: ids)
 
+    :ok = Engram.Fixtures.cached_write_gates(ctx)
+    {:ok, _} = Engram.Notes.authoritative_content(user, stale)
+
     {result, qs} =
       QueryRecorder.record(fn -> Engram.Notes.authoritative_content(user, stale) end)
 
@@ -281,7 +284,9 @@ defmodule Engram.MCP.HandlersSingleReadTest do
     reads =
       Enum.reject(qs, &(&1.source in ~w(tenant_txn tenant_enter tenant_exit tenant_exit_sandbox)))
 
-    assert [%{sql: sql}] = reads, report
+    # The other read places the note: no row stores a path, so its folder
+    # chain is walked (`Location.chains/1`).
+    assert [%{sql: sql}, %{source: "folder_up"}] = reads, report
     assert sql =~ ~s(FROM "notes") and sql =~ "crdt_update_log", report
   end
 
@@ -490,9 +495,11 @@ defmodule Engram.MCP.HandlersSingleReadTest do
   end
 
   # begin, enter, the moved-folder probe (`Location.named?/2`), the notes,
-  # commit: the tails ride in the notes statement.
-  test "a batch read serves each tailed note's current text in the same 5 statements", ctx do
+  # their folder chains (no row stores a path), commit: the tails ride in the
+  # notes statement.
+  test "a batch read serves each tailed note's current text in the same 6 statements", ctx do
     %{conn: conn, user: user, vault: vault} = ctx
+    :ok = Engram.Fixtures.cached_write_gates(ctx)
     put_note(user, vault, "b.md", "# B\n\nbee\n")
 
     for path <- ["a.md", "b.md"] do
@@ -515,7 +522,7 @@ defmodule Engram.MCP.HandlersSingleReadTest do
     end
 
     qs = Enum.reject(qs, &(&1.source == "tenant_exit_sandbox"))
-    assert length(qs) == 5, QueryRecorder.format(qs)
+    assert length(qs) == 6, QueryRecorder.format(qs)
   end
 
   test "a note past the byte budget still serves its tail via the greedy pass", ctx do

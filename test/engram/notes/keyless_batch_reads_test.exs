@@ -20,6 +20,8 @@ defmodule Engram.Notes.KeylessBatchReadsTest do
     {:ok, api_key, _} = Engram.Accounts.create_api_key(user, "test-key")
     lift_api_rps_cap!(user)
 
+    # Keyed rows beside keyless ones: a vault release N is still draining.
+    :ok = Fixtures.keyed_writes!()
     keyed = Map.new(@keyed, &{&1, mk(user, vault, &1).id})
 
     :ok = KeylessNotes.install_shape!()

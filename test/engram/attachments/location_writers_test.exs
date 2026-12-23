@@ -167,10 +167,17 @@ defmodule Engram.Attachments.LocationWritersTest do
   test "feed_head counts a moved folder that holds only an attachment" do
     {:ok, u} = Engram.Fixtures.user_with_dek_fixture()
     v = insert(:vault, user: u)
-    {:ok, _} = Notes.create_folder_marker(u, v, "A")
+    # The move is uncascaded only with a note under the folder; purging that
+    # note leaves the attachment alone in it.
+    {:ok, n} =
+      Notes.upsert_note(u, v, %{"path" => "A/n.md", "content" => "n"}, actor: "api")
+
     _ = put_att(u, v, "A/x.png", "old bytes")
     own = Repo.with_tenant!(u.id, fn -> Sync.feed_head(u, v, moved: false) end)
     move!(u, v, "A", "B")
+
+    {1, _} =
+      Repo.delete_all(from(r in Notes.Note, where: r.id == ^n.id), skip_tenant_check: true)
 
     assert Repo.with_tenant!(u.id, fn -> Sync.feed_head(u, v, moved: false) end) == own
     head = Repo.with_tenant!(u.id, fn -> Sync.feed_head(u, v) end)

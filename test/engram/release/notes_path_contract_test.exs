@@ -43,14 +43,10 @@ defmodule Engram.Release.NotesPathContractTest do
   end
 
   setup %{restore: restore} do
-    guard? = index(NotesPathExpand.unique_index()) == :valid
+    # This suite starts from release O's shape, with the columns back.
+    unboxed(fn -> Enum.each(restore, &Repo.query!/1) end)
 
-    unboxed(fn ->
-      Repo.query!(
-        "CREATE UNIQUE INDEX IF NOT EXISTS #{NotesPathExpand.unique_index()} " <>
-          NotesPathExpand.unique_on()
-      )
-    end)
+    unboxed(fn -> Engram.ProdShape.recontract!(Repo, NotesPathExpand) end)
 
     # The ledgers as found, put back on exit: `mix test` runs the boot steps
     # (`engram.migrate`) before the suite, so a ledger this test leaves open
@@ -70,11 +66,10 @@ defmodule Engram.Release.NotesPathContractTest do
       owners = Agent.get(agent, & &1)
       Agent.stop(agent)
       delete_owners!(Enum.map(owners, &Ecto.UUID.dump!/1))
-      unboxed(fn -> Enum.each(restore, &Repo.query!/1) end)
+      unboxed(fn -> Engram.ProdShape.recontract!(Repo, NotesPathContract) end)
 
-      unless guard?,
-        do:
-          unboxed(fn -> Repo.query!("DROP INDEX IF EXISTS #{NotesPathExpand.unique_index()}") end)
+      # Back, whatever the test dropped: every later module relies on it.
+      unboxed(fn -> Engram.ProdShape.recontract!(Repo, NotesPathExpand) end)
 
       clear_ledger!()
       for [n, v] <- found, do: unboxed(fn -> :ok = DataMigrations.mark_done(n, v) end)
@@ -184,6 +179,8 @@ defmodule Engram.Release.NotesPathContractTest do
   end
 
   test "a write after the drop fires the rewritten trigger" do
+    # The trigger derives `path_id` from a path, which only a keyed row has.
+    Engram.Fixtures.keyed_writes!()
     note = committed_note!("A/x.md")
     assert [{"notes_path_contract", :done}] = run()
 

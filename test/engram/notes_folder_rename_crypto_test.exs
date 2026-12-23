@@ -45,9 +45,9 @@ defmodule Engram.NotesFolderRenameCryptoTest do
     after_row = Engram.Fixtures.raw_note_row!(user, note.id)
     assert after_row.content_ciphertext == before.content_ciphertext
     assert after_row.tags_ciphertext == before.tags_ciphertext
-    # Path + folder envelopes DID rotate.
-    refute after_row.path_ciphertext == before.path_ciphertext
-    refute after_row.folder_ciphertext == before.folder_ciphertext
+    # The address DID move: the folder row the note points at has the new name.
+    assert after_row.folder_ref_id == before.folder_ref_id
+    Engram.Fixtures.assert_stored_at!(user, after_row, "New/a.md")
 
     # And the note still reads back fully intact at the new path.
     {:ok, read} = Notes.get_note(user, vault, "New/a.md")
@@ -112,11 +112,11 @@ defmodule Engram.NotesFolderRenameCryptoTest do
     assert read.dek_version == Engram.Crypto.row_version_aad_bound()
   end
 
-  # Pins the whole cascade write in one shot: a mixed folder (marker + several
+  # Pins the whole cascade write in one shot: a mixed folder (explicit + several
   # AAD-bound notes + a nested subfolder + a legacy v1 row) renames with every
   # row's content intact at its new path, old-path tombstones present, and ONE
   # shared seq across everything the op touched (#614).
-  test "mixed-folder rename: markers + v2 notes + nested + v1 all move intact", %{
+  test "mixed-folder rename: explicit folders + v2 notes + nested + v1 all move intact", %{
     user: user,
     vault: vault
   } do
@@ -185,8 +185,10 @@ defmodule Engram.NotesFolderRenameCryptoTest do
       end)
 
     {:ok, count} = Notes.rename_folder(user, vault, "Old", "New")
-    # 2 markers + 4 notes
-    assert count == 6
+    # The notes; the two folders have no marker row to count.
+    assert count == 4
+    # So their move is asserted on the folder rows.
+    assert Engram.Fixtures.explicit_folders(user, vault) == ["New", "New/Sub"]
 
     for {path, content} <- [
           {"New/a.md", "# A\nbody-a"},

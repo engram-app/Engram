@@ -92,7 +92,8 @@ defmodule Engram.NotesSeqFeedTest do
     {:ok, _} =
       Notes.upsert_note(user, vault, %{"path" => "Old/c.md", "content" => "C"}, actor: "api")
 
-    assert {:ok, 2} = Notes.rename_folder(user, vault, "Old", "New")
+    # The count is the note rows: prod writes no marker row.
+    assert {:ok, 1} = Notes.rename_folder(user, vault, "Old", "New")
 
     {:ok, %{changes: all}} = Notes.list_changes_by_seq(user, vault, 0)
     # renamed note + its old-path tombstone flow through; the marker row does not

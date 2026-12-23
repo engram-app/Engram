@@ -9,7 +9,16 @@ defmodule Engram.Repo.Migrations.NullStaleIndexHashesMigrateDataTest do
 
   alias Engram.Repo.Migrations.NullStaleIndexHashesMigrateData, as: Migration
 
-  setup do
+  # The migration under test predates release R5's `chunks` drop.
+  setup_all do
+    mod = Engram.MigrationFile.load!("20261210130000_drop_chunks_table_drops.exs")
+    %{restore: mod.restore_statements()}
+  end
+
+  setup %{restore: restore} do
+    # In the sandbox, so it rolls back with the test.
+    Enum.each(restore, &Repo.query!(String.replace(&1, " CONCURRENTLY", "")))
+
     user = insert(:user)
     vault = insert(:vault, user: user)
     %{user: user, vault: vault}
@@ -26,7 +35,7 @@ defmodule Engram.Repo.Migrations.NullStaleIndexHashesMigrateDataTest do
   end
 
   # Raw SQL: the `Chunk` schema is gone (release R5). The migration under test
-  # still reads `chunks`, which the test DB keeps (`:contract_floors` `:hold`).
+  # still reads `chunks`, which `setup` puts back.
   defp with_chunk(note) do
     Repo.query!(
       "INSERT INTO chunks (note_id, user_id, vault_id, position, char_start, char_end, " <>

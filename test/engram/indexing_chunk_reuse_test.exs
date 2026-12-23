@@ -408,7 +408,8 @@ defmodule Engram.IndexingChunkReuseTest do
       # path_hmac, then re-index. A same-folder rename of a note with a heading
       # leaves every context_text identical, so without invalidation the
       # re-index would reuse ids that no longer exist in Qdrant.
-      old_hmac = Base.encode64(note.path_hmac)
+      {:ok, filter_key} = Engram.Crypto.dek_filter_key(Repo.reload!(ctx.user))
+      old_hmac = Base.encode64(Engram.Crypto.hmac_field(filter_key, @path))
       assert :ok = Indexing.delete_points_by_path_hmac(note, old_hmac)
       note_id = note.id
       assert_received {:keyword_store, :delete_note, [_user, _vault, ^note_id, [], :rebuild]}

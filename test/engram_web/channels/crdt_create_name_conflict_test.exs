@@ -6,12 +6,18 @@ defmodule EngramWeb.CrdtCreateNameConflictTest do
   # `create_failed`, as for a path index refusal: a released plugin drops an
   # `id_conflict` create silently, and an older web bundle name-bumps only on
   # `create_failed`.
+  #
+  # The holder is a self-host's before release P: its stored path is its
+  # address, so its name key can be stale. Prod's holder is the create that won
+  # a race at the same path, answered `version_conflict` (NameLiveRaceTest).
   use EngramWeb.ChannelCase, async: false
 
   import ExUnit.CaptureLog
 
   alias Ecto.Adapters.SQL.Sandbox
   alias Engram.{Crypto, Notes, Repo, Vaults}
+
+  setup {Engram.Fixtures, :keyed_paths_everywhere}
 
   setup do
     EngramWeb.RateLimiter.reset_buckets!()

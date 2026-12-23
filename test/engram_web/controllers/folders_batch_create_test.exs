@@ -6,10 +6,8 @@ defmodule EngramWeb.FoldersBatchCreateTest do
   defp names(body), do: body["folders"] |> Enum.map(& &1["name"]) |> Enum.sort()
 
   # Reload: the request may have minted the user's DEK after setup built `user`.
-  defp explicit(user, vault) do
-    {:ok, names} = Engram.Notes.list_explicit_folders(Engram.Repo.reload!(user), vault)
-    Enum.sort(names)
-  end
+  defp explicit(user, vault),
+    do: Engram.Fixtures.explicit_folders(Engram.Repo.reload!(user), vault)
 
   describe "POST /api/folders/batch" do
     test "creates every folder in one call", %{conn: conn, user: user, vault: vault} do
@@ -230,9 +228,11 @@ defmodule EngramWeb.FoldersBatchCreateTest do
           fn _ -> true end
         )
 
-      first_read = Enum.find_index(queries, &(&1 =~ ~s(FROM "notes")))
+      # The batch writes `folders` rows only (no marker rows on prod).
+      refute Enum.any?(queries, &(&1 =~ ~s(INSERT INTO "notes"))), Enum.join(queries, "\n")
+      first_read = Enum.find_index(queries, &(&1 =~ ~r/FROM "?folders\b/))
       seq_at = Enum.find_index(queries, &(&1 =~ "change_seq = change_seq + 1"))
-      insert_at = Enum.find_index(queries, &(&1 =~ ~s(INSERT INTO "notes")))
+      insert_at = Enum.find_index(queries, &(&1 =~ ~r/INSERT INTO "?folders\b/))
 
       assert first_read && seq_at && insert_at, Enum.join(queries, "\n")
       assert first_read < seq_at, Enum.join(queries, "\n")

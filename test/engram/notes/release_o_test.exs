@@ -46,6 +46,7 @@ defmodule Engram.Notes.ReleaseOTest do
     # leave the stamp NULL. Then N's `stale` part (`*_link_keys_stale`
     # predicates, here verbatim) fetches the row and decrypts it.
     test "a keyed note O writes is stale to N's resolver", %{user: u, vault: v} do
+      :ok = Fixtures.keyed_paths!()
       n = put(u, v, "A/Hub.md")
 
       %{rows: [[stamp, hmac_stale, ids_stale]]} =
@@ -107,9 +108,10 @@ defmodule Engram.Notes.ReleaseOTest do
   end
 
   describe "lookups" do
-    # Index absent (the test default: `notes_name_live` is not built): N's
-    # lookup, by stored path key.
+    # Index absent (`notes_name_live` is not built): N's lookup, by stored
+    # path key.
     test "names not the only address: release N's stored-key lookup", %{user: u, vault: v} do
+      :ok = Fixtures.keyed_paths!()
       _ = put(u, v, "A/x.md")
       refute Location.names_only?()
       sql = notes_sql(fn -> assert Notes.note_exists?(u, v, "A/x.md") end)
@@ -134,6 +136,7 @@ defmodule Engram.Notes.ReleaseOTest do
   test "names turning off mid-lookup never pairs the two lookups' halves", %{user: u, vault: v} do
     # Written before the gate opens, so it has a stored path and either lookup
     # finds it.
+    :ok = Fixtures.keyed_paths!()
     _ = put(u, v, "A/x.md")
     names_only!()
 

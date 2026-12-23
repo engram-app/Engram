@@ -196,46 +196,19 @@ defmodule Engram.RepoStatementTimeoutTest do
   describe "route classes" do
     setup :authed_api_conn
 
-    # Every tenant_enter this request process issues, with its params.
-    defp tenant_enters(fun) do
-      test = self()
-      id = {__MODULE__, make_ref()}
-
-      :telemetry.attach(
-        id,
-        [:engram, :repo, :query],
-        fn _, _, meta, _ ->
-          if self() == test and meta[:source] == "tenant_enter",
-            do: send(test, {:enter, meta[:params]})
-        end,
-        nil
-      )
-
-      try do
-        fun.()
-        collect([])
-      after
-        :telemetry.detach(id)
-      end
-    end
-
-    defp collect(acc) do
-      receive do
-        {:enter, params} -> collect([params | acc])
-      after
-        0 -> Enum.reverse(acc)
-      end
-    end
+    # The params of every tenant_enter this request process issues.
+    defp enter_params(fun),
+      do: fun |> Engram.TenantQueryCounter.count_tenant_enters() |> Enum.map(& &1.params)
 
     test "account reads get the short bound", %{conn: conn} do
-      enters = tenant_enters(fn -> conn |> get(~p"/api/bootstrap") |> json_response(200) end)
+      enters = enter_params(fn -> conn |> get(~p"/api/bootstrap") |> json_response(200) end)
       assert enters != []
       assert Enum.all?(enters, &match?([_, "3000ms", "3000ms"], &1)), inspect(enters)
     end
 
     test "vault writes get the write bound", %{conn: conn} do
       enters =
-        tenant_enters(fn ->
+        enter_params(fn ->
           conn = post(conn, ~p"/api/notes", %{path: "t.md", content: "# t", mtime: 1.0})
           assert conn.status in 200..201
         end)
