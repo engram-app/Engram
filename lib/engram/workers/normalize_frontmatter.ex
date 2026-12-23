@@ -62,7 +62,9 @@ defmodule Engram.Workers.NormalizeFrontmatter do
   about 200 notes a minute). Only inside the shared off-peak window
   (10:00-11:15 UTC, `config/config.exs`); outside it the job snoozes to the
   next window start, keeping its cursor. `Engram.Backfill.Throttle.pressure/0`
-  snoozes a page while the database is busy. A crash mid-page retries the
+  snoozes a page while the database is busy. The flag and a `#{20}` s budget
+  are read after every note, since `crdt_backfill` has one slot a node; a page
+  cut short goes on from its last note. A crash mid-page retries the
   same cursor: the notes it already wrote now match and are left alone.
 
   ## Kill switch
@@ -84,16 +86,20 @@ defmodule Engram.Workers.NormalizeFrontmatter do
   Never logs note text, titles or paths: counts and HMAC ids only. Args
   carry ids only.
   """
-  use Oban.Worker, queue: :crdt_backfill, max_attempts: 5
+  use Oban.Worker,
+    queue: :crdt_backfill,
+    priority: 3,
+    max_attempts: 5,
+    unique: Engram.Jobs.unique(__MODULE__)
 
   import Ecto.Query
 
-  alias Engram.Backfill.Throttle
+  alias Engram.Backfill.{PacedChain, Throttle}
   alias Engram.{Crypto, Repo, ServiceConfig}
   alias Engram.Crypto.HMAC
   alias Engram.Logger.Metadata
   alias Engram.Notes.{BodyDrift, CrdtCheckpoint, CrdtRegistry, CrdtText, CrdtUpdateLog}
-  alias Engram.Notes.{Location, Note, NoteBody, NoteScan}
+  alias Engram.Notes.{Location, Note, NoteScan}
   alias Engram.Workers.EmbedNoteDense
 
   require Logger
@@ -101,13 +107,15 @@ defmodule Engram.Workers.NormalizeFrontmatter do
   @flag :frontmatter_normalize
   @batch 100
   @hop_seconds 30
+  # One slot serves every backfill of a node: a page of huge notes gives it up.
+  @hop_ms 20_000
   @paused_snooze 300
   @pressure_snooze 60
   # Minutes of the UTC day, [start, end): the shared off-peak window.
   @window {10 * 60, 11 * 60 + 15}
 
   @impl Oban.Worker
-  def timeout(_job), do: :timer.minutes(10)
+  def timeout(_job), do: :timer.minutes(5)
 
   @doc "Whether the pass may write: the `#{@flag}` service flag (default off)."
   @spec enabled?() :: boolean()
@@ -115,7 +123,8 @@ defmodule Engram.Workers.NormalizeFrontmatter do
 
   @doc """
   Queue the first page. `user_id:` limits the run to one user (staging
-  first), `after_id:` resumes past an id.
+  first), `after_id:` resumes past an id. One chain at a time, whatever its
+  args: while a page is queued this returns that job (`conflict?: true`).
   """
   @spec start(keyword()) :: {:ok, Oban.Job.t()} | {:error, term()}
   def start(opts \\ []) do
@@ -151,8 +160,7 @@ defmodule Engram.Workers.NormalizeFrontmatter do
         :ok
 
       rows ->
-        counts = rows |> Enum.map(&normalize_row/1) |> Enum.frequencies()
-        {_user, _vault, last_id, _} = List.last(rows)
+        {counts, last_id} = walk(rows)
         log_page(counts, last_id, :more)
 
         {:ok, _} =
@@ -165,71 +173,59 @@ defmodule Engram.Workers.NormalizeFrontmatter do
   defp unsafe_reason,
     do: "RLS is enforced and no maintenance pool is configured, so discovery would read zero rows"
 
-  # One keyset page of `{user, vault, note_id, row}` (`row`: the columns the
-  # skip rules read), owners in batched reads (`NoteScan.owned/1`) and tail
-  # presence in one query. No filter but liveness in SQL, so a page is
-  # always `batch` index rows: constant work however few notes qualify.
+  # One keyset page of `{user, vault, row}` (`row`: the id and the columns the
+  # skip rules read), owners in batched reads (`NoteScan.owned/1`). No filter
+  # but liveness in SQL, so a page is always `batch` index rows: constant work
+  # however few notes qualify.
   defp page(args) do
     query =
       from(n in Note,
+        as: :note,
         where: n.kind == "note" and is_nil(n.deleted_at),
         order_by: n.id,
         limit: ^batch(),
-        select: {n.user_id, n.vault_id, n.id}
+        select:
+          {n.user_id, n.vault_id,
+           %{
+             id: n.id,
+             content_hash: n.content_hash,
+             embed_hash: n.embed_hash,
+             updated_at: n.updated_at,
+             tail?: exists(from(l in CrdtUpdateLog, where: l.note_id == parent_as(:note).id))
+           }}
       )
 
     query = if id = args["after_id"], do: where(query, [n], n.id > ^id), else: query
     query = if id = args["user_id"], do: where(query, [n], n.user_id == ^id), else: query
 
-    rows = NoteScan.owned(query)
-    ids = Enum.map(rows, &elem(&1, 2))
+    NoteScan.owned(query)
+  end
 
-    {tails, stamps} =
-      Repo.cross_tenant(fn ->
-        repo = Repo.maintenance()
+  # The page's notes in order, until the hop's time is up or the flag is off:
+  # `{counts, last_id}`. The first note always runs, so a chain progresses.
+  defp walk(rows) do
+    deadline = PacedChain.deadline(hop_ms())
 
-        tails =
-          repo.all(
-            from(l in CrdtUpdateLog, where: l.note_id in ^ids, distinct: true, select: l.note_id)
-          )
-
-        stamps =
-          repo.all(
-            from(n in Note,
-              where: n.id in ^ids and n.kind == "note",
-              select:
-                {n.id,
-                 %{
-                   content_hash: n.content_hash,
-                   embed_hash: n.embed_hash,
-                   updated_at: n.updated_at
-                 }}
-            )
-          )
-
-        {MapSet.new(tails), Map.new(stamps)}
-      end)
-
-    Enum.map(rows, fn {user, vault, id} ->
-      {user, vault, id, Map.put(stamps[id] || %{}, :tail?, MapSet.member?(tails, id))}
+    Enum.reduce_while(rows, {%{}, nil}, fn {_user, _vault, row} = note, {counts, last_id} ->
+      if last_id != nil and (PacedChain.past?(deadline) or not enabled?()),
+        do: {:halt, {counts, last_id}},
+        else: {:cont, {Map.update(counts, normalize_row(note), 1, &(&1 + 1)), row.id}}
     end)
   end
 
-  defp normalize_row({user, vault, note_id, row}) do
+  defp normalize_row({user, vault, row}) do
     cond do
       is_nil(user) or is_nil(vault) -> :owner_missing
-      busy?(note_id, row, DateTime.utc_now()) -> :busy
-      true -> safe_normalize(user, vault, note_id)
+      busy?(row, DateTime.utc_now()) -> :busy
+      true -> safe_normalize(user, vault, row.id)
     end
   end
 
   # The "being edited right now" rules (moduledoc, "Which notes").
-  defp busy?(note_id, row, now) do
-    row[:tail?] == true or
-      is_nil(row[:embed_hash]) or row[:embed_hash] != row[:content_hash] or
-      is_nil(row[:updated_at]) or
-      DateTime.compare(row[:updated_at], EmbedNoteDense.quiet_before(now)) == :gt or
-      CrdtRegistry.lookup(note_id) != nil
+  defp busy?(row, now) do
+    row.tail? or is_nil(row.embed_hash) or row.embed_hash != row.content_hash or
+      DateTime.compare(row.updated_at, EmbedNoteDense.quiet_before(now)) == :gt or
+      CrdtRegistry.lookup(row.id) != nil
   end
 
   # One malformed note must not end the page (`NoteScan.safe/1`, which keeps
@@ -250,17 +246,7 @@ defmodule Engram.Workers.NormalizeFrontmatter do
   """
   @spec normalize_note(map(), map(), Ecto.UUID.t()) :: atom()
   def normalize_note(user, vault, note_id) do
-    note =
-      Repo.with_tenant!(user.id, fn ->
-        from(n in Note,
-          where: n.id == ^note_id and n.vault_id == ^vault.id and n.kind == "note",
-          where: is_nil(n.deleted_at)
-        )
-        |> NoteBody.select_note()
-        |> Repo.one()
-      end)
-
-    with %Note{} <- note,
+    with %Note{deleted_at: nil} = note <- NoteScan.read_note(user, vault, note_id),
          {:ok, plain} <- ok_or(Crypto.decrypt_note_fields_stored(note, user), :decrypt),
          {:ok, state} <- ok_or(Crypto.decrypt_crdt_state(note, user), :decrypt),
          plain = Location.with_keyless_path(user, plain),
@@ -272,7 +258,7 @@ defmodule Engram.Workers.NormalizeFrontmatter do
          {:ok, key} <- ok_or(Crypto.dek_content_hash_key(user), :decrypt) do
       write(user, vault, note, state, Crypto.hmac_content_hash(key, text))
     else
-      nil -> :not_found
+      %Note{} -> :not_found
       {:ok, :match, _text, _clients} -> :match
       {:ok, _class, _text, _clients} -> :not_format_only
       {:error, reason} when is_atom(reason) -> reason
@@ -329,6 +315,8 @@ defmodule Engram.Workers.NormalizeFrontmatter do
 
   defp window, do: Application.get_env(:engram, :frontmatter_normalize_window, @window)
   defp batch, do: Application.get_env(:engram, :frontmatter_normalize_batch, @batch)
+
+  defp hop_ms, do: Application.get_env(:engram, :frontmatter_normalize_hop_ms, @hop_ms)
 
   defp hop_seconds,
     do: Application.get_env(:engram, :frontmatter_normalize_hop_seconds, @hop_seconds)

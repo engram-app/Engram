@@ -177,6 +177,13 @@ defmodule Engram.Jobs do
       period: 7200,
       states: :all
     ],
+    # One normalization chain at a time, whatever its args: a page inserts its
+    # own successor while executing, and a retried page must not fork it.
+    Engram.Workers.NormalizeFrontmatter => [
+      fields: [:worker],
+      period: :infinity,
+      states: [:available, :scheduled, :retryable]
+    ],
     Engram.Workers.ProjectVaultIndex => [keys: [:vault_id], states: :incomplete],
     # Pending only: see `CrdtIndexPersistence` (a running pass already read
     # the older snapshot).

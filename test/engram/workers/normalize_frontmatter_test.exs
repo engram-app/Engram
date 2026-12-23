@@ -15,7 +15,8 @@ defmodule Engram.Workers.NormalizeFrontmatterTest do
 
   alias Engram.Crypto
   alias Engram.Notes
-  alias Engram.Notes.{BodyDrift, CrdtRegistry, Frontmatter, NoteBody, Revisions}
+  alias Engram.Notes.{BodyDrift, CrdtCheckpoint, CrdtRegistry, CrdtUpdateLog}
+  alias Engram.Notes.{Frontmatter, NoteBody, Revisions}
   alias Engram.ServiceConfig
   alias Engram.Workers.NormalizeFrontmatter
 
@@ -30,6 +31,7 @@ defmodule Engram.Workers.NormalizeFrontmatterTest do
     on_exit(fn ->
       Application.delete_env(:engram, :frontmatter_normalize_window)
       Application.delete_env(:engram, :frontmatter_normalize_batch)
+      Application.delete_env(:engram, :frontmatter_normalize_hop_ms)
       Application.delete_env(:engram, :drifted_body_copy_fun)
     end)
 
@@ -253,6 +255,83 @@ defmodule Engram.Workers.NormalizeFrontmatterTest do
 
     assert row(user, recent.id).content_hash == recent_hash
     assert row(user, pending.id).content_hash == pending_hash
+  end
+
+  test "skips a note with an open room or edits not yet saved", %{user: user, vault: vault} do
+    on!()
+    open = note(user, vault, "D/Open.md", @canonical)
+    open_hash = old_format!(user, open.id, @old)
+    unsaved = note(user, vault, "D/Unsaved.md", @canonical)
+    unsaved_hash = old_format!(user, unsaved.id, @old)
+
+    Repo.with_tenant!(user.id, fn ->
+      Repo.insert!(%CrdtUpdateLog{
+        note_id: unsaved.id,
+        user_id: user.id,
+        vault_id: vault.id,
+        update_ciphertext: <<0>>,
+        update_nonce: <<0>>
+      })
+    end)
+
+    room = {:crdt_doc, open.id}
+    :yes = :global.register_name(room, self())
+    result = perform_job(NormalizeFrontmatter, %{"user_id" => user.id})
+    :global.unregister_name(room)
+
+    assert result == :ok
+    assert row(user, open.id).content_hash == open_hash
+    assert row(user, unsaved.id).content_hash == unsaved_hash
+  end
+
+  test "a retried page does not fork the chain", %{user: user, vault: vault} do
+    on!()
+    note(user, vault, "D/Chain.md", @canonical)
+    clear_jobs()
+
+    # The first attempt queued the next page and died before it was acked.
+    assert :ok = perform_job(NormalizeFrontmatter, %{"user_id" => user.id})
+    assert :ok = perform_job(NormalizeFrontmatter, %{"user_id" => user.id})
+    assert [_one] = all_enqueued(worker: NormalizeFrontmatter)
+  end
+
+  test "a page out of time stops, and the next goes on from its last note",
+       %{user: user, vault: vault} do
+    on!()
+    Application.put_env(:engram, :frontmatter_normalize_hop_ms, 0)
+    ids = for i <- 1..2, do: note(user, vault, "D/Slow#{i}.md", @canonical).id
+    for id <- ids, do: old_format!(user, id, @old)
+    [first, second] = Enum.sort(ids)
+    clear_jobs()
+
+    assert :ok = perform_job(NormalizeFrontmatter, %{"user_id" => user.id})
+    assert row(user, first).content == @canonical
+    assert row(user, second).content == @old
+    assert [%{args: %{"after_id" => ^first} = args}] = all_enqueued(worker: NormalizeFrontmatter)
+
+    assert :ok = perform_job(NormalizeFrontmatter, args)
+    assert row(user, second).content == @canonical
+  end
+
+  test "a format-only write is refused once the row or the doc moved",
+       %{user: user, vault: vault} do
+    n = note(user, vault, "D/Moved.md", @canonical)
+    old_hash = old_format!(user, n.id, @old)
+    before = row(user, n.id)
+    {:ok, state} = Crypto.decrypt_crdt_state(before, user)
+
+    for pair <- [{"another", hash_of(user, @canonical)}, {old_hash, "another"}] do
+      assert :skipped =
+               CrdtCheckpoint.checkpoint_pruning(user.id, vault.id, n.id, state,
+                 captured_version: before.version,
+                 format_only: pair
+               )
+    end
+
+    after_row = row(user, n.id)
+    assert after_row.content == @old
+    assert after_row.version == before.version
+    assert after_row.embed_hash == old_hash
   end
 
   test "a real drift is never rewritten", %{user: user, vault: vault} do
