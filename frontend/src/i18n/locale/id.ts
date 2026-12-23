@@ -1,6 +1,20 @@
 import type { Catalog } from "../translate";
 
 export default {
+	"“{name}” may have changed after you deleted it, so it was kept. Delete it again if you still want to.":
+		'"{name}" mungkin telah berubah setelah Anda menghapusnya, jadi tetap disimpan. Hapus lagi jika Anda masih menginginkannya.',
+	"“{name}” was changed after you deleted it, so it was kept.":
+		"“{name}” telah diubah setelah Anda menghapusnya, jadi tetap disimpan.",
+	"“{name}” was moved, renamed or deleted elsewhere, so your change was not made.":
+		'"{name}" dipindahkan diganti nama atau dihapus di tempat lain, sehingga perubahan Anda tidak diterapkan.',
+	"Delete failed.": "Penghapusan gagal.",
+	"Rename failed.": "Penggantian nama gagal.",
+	"The server did not accept “{name}”. It is still in this browser: rename or copy it.":
+		'Server tidak menerima "{name}". File tersebut masih ada di browser ini: ganti namanya atau salin.',
+	"“{name}” isn't saved on the server yet. Still trying.":
+		"“{name}” belum disimpan di server. Masih mencoba.",
+	"“{name}” isn't deleted on the server yet. Still trying.":
+		"“{name}” belum dihapus dari server. Masih mencoba.",
 	"You've hit your note limit — upgrade to add more.":
 		"Anda telah mencapai batas catatan — tingkatkan untuk menambahkan lebih banyak.",
 	"Changes can't be saved: your account can't sync right now.":
@@ -13,8 +27,6 @@ export default {
 	"Note no longer exists.": "Catatan tersebut tidak ada lagi.",
 	"Folder no longer exists.": "Folder tersebut tidak ada lagi.",
 	"File no longer exists.": "File tidak ada lagi.",
-	"Rename failed.": "Penggantian nama gagal.",
-	"Delete failed.": "Penghapusan gagal.",
 	"Reconnecting — can't create notes while offline.":
 		"Menghubungkan kembali — tidak dapat membuat catatan saat offline.",
 	"Couldn't create the note. Try again.": "Catatan tidak dapat dibuat. Coba lagi.",

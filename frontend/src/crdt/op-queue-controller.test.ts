@@ -2,7 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import { CrdtOpError } from "../api/crdt-ops";
 import type { CrdtOpChannel } from "./op-dispatch";
 import type { CrdtOp } from "./op-queue";
-import { CrdtOpQueueController, type CrdtOpQueueControllerDeps } from "./op-queue-controller";
+import {
+	CrdtOpQueueController,
+	type CrdtOpQueueControllerDeps,
+	OP_SAVED,
+} from "./op-queue-controller";
 import type { Persister } from "./op-queue-persist";
 
 const memPersister = (): Persister => {
@@ -12,6 +16,8 @@ const memPersister = (): Persister => {
 		save: async (o) => {
 			ops = o;
 		},
+		takenOver: async () => false,
+		adopt: async () => undefined,
 		clear: async () => {
 			ops = [];
 		},
@@ -32,7 +38,7 @@ function makeController(over: Partial<CrdtOpQueueControllerDeps> = {}) {
 		persister: over.persister ?? memPersister(),
 		mintId: () => `op-${++idc}`,
 		now: over.now ?? (() => 1000),
-		tickMs: 1_000_000, // never auto-tick; drive via joined()/enqueue kick
+		tickMs: over.tickMs ?? 1_000_000, // never auto-tick; drive via joined()/enqueue kick
 		queueOptions: over.queueOptions,
 	});
 	return { ctrl, remapId, onDropSurfaced, onLimitSurfaced };
@@ -102,6 +108,26 @@ describe("CrdtOpQueueController — settlement", () => {
 		await expect(del).resolves.toEqual({ doc_id: "a" });
 	});
 
+	it("an ack for a replaced op does not settle the newer op's caller", async () => {
+		let ack: () => void = () => undefined;
+		const slow: CrdtOpChannel = {
+			crdtCreate: (id) =>
+				new Promise((resolve) => {
+					ack = () => resolve(id);
+				}),
+			crdtDelete: async (d) => ({ doc_id: d }),
+		};
+		const { ctrl } = makeController({ channel: () => slow });
+		await ctrl.joined();
+		const create = ctrl.enqueueCreate("a", "a.md", { genesis: true });
+		const del = ctrl.enqueueDelete("a"); // while the create is on the wire
+		await expect(create).rejects.toMatchObject({ reason: "superseded" });
+		ack();
+		await new Promise((r) => setTimeout(r, 0));
+		await ctrl.joined();
+		await expect(del).resolves.toEqual({ doc_id: "a" });
+	});
+
 	it("rejects a dropped op (overflow) and surfaces the drop", async () => {
 		const { ctrl, onDropSurfaced } = makeController({ queueOptions: { maxQueue: 1 } });
 		const first = ctrl.enqueueCreate("a", "a.md"); // held
@@ -135,20 +161,21 @@ describe("CrdtOpQueueController — settlement", () => {
 				settled = true;
 			},
 		);
-		await Promise.resolve();
-		expect(settled).toBe(false); // still pending — will retry
-		expect(onLimitSurfaced).toHaveBeenCalledWith(
-			expect.objectContaining({ docId: "a" }),
-			"notes_cap_reached",
+		await vi.waitFor(() =>
+			expect(onLimitSurfaced).toHaveBeenCalledWith(
+				expect.objectContaining({ docId: "a" }),
+				"notes_cap_reached",
+			),
 		);
+		expect(settled).toBe(false); // still pending, will retry
 		expect(ctrl.size()).toBe(1);
 	});
 
-	it("stop() rejects still-pending callers as disconnected", async () => {
+	it("stop() tells still-pending callers their op is saved", async () => {
 		const { ctrl } = makeController();
 		const p = ctrl.enqueueCreate("a", "a.md"); // held
 		ctrl.stop();
-		await expect(p).rejects.toMatchObject({ reason: "disconnected" });
+		await expect(p).rejects.toMatchObject({ reason: OP_SAVED });
 	});
 
 	it("start() restores persisted ops", async () => {
@@ -318,4 +345,73 @@ describe("CrdtOpQueueController: a burst of deletes", () => {
 			expect(onDropSurfaced).not.toHaveBeenCalled();
 		},
 	);
+});
+
+// The vault changes while the queue waits for its own saved list. Only the
+// comparison with the channel in use catches that.
+it("sends nothing on the channel of the vault that came after", async () => {
+	let scope = "u:A";
+	const sent: string[] = [];
+	let open: () => void = () => undefined;
+	const gate = new Promise<void>((r) => {
+		open = r;
+	});
+	const queue = new CrdtOpQueueController({
+		scope: "u:A",
+		channel: () => ({
+			scope,
+			crdtCreate: async (id) => {
+				sent.push(`${scope}/${id}`);
+				return id;
+			},
+			crdtDelete: async (id) => ({ doc_id: id }),
+		}),
+		remapId: () => undefined,
+		onDropSurfaced: () => undefined,
+		onLimitSurfaced: () => undefined,
+		persister: {
+			load: async () => [],
+			save: async () => undefined,
+			takenOver: async () => {
+				await gate;
+				return false;
+			},
+			adopt: async () => undefined,
+			clear: async () => undefined,
+		},
+		mintId: () => "op1",
+	});
+	await queue.start();
+	queue.enqueueCreate("n", "n.md", { genesis: true }).catch(() => undefined);
+	const run = queue.joined();
+	await Promise.resolve();
+	queue.stop();
+	scope = "u:B";
+	open();
+	await run;
+	expect(sent).toEqual([]);
+});
+
+it("retries a failed op while the saved ones cannot be loaded", async () => {
+	let tries = 0;
+	const { ctrl } = makeController({
+		tickMs: 20,
+		now: Date.now,
+		persister: { ...memPersister(), load: () => new Promise(() => undefined) },
+		channel: () => ({
+			crdtCreate: async (id) => {
+				tries += 1;
+				if (tries === 1) {
+					throw new Error("timeout");
+				}
+				return id;
+			},
+			crdtDelete: async (id) => ({ doc_id: id }),
+		}),
+	});
+	ctrl.start().catch(() => undefined);
+	await ctrl.joined();
+	expect(await ctrl.enqueueCreate("n", "n.md", { genesis: true })).toBe("n");
+	expect(tries).toBe(2);
+	ctrl.stop();
 });

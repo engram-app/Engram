@@ -9,6 +9,14 @@ import { crdtMark } from "./perf";
 /** Outer y-protocols message-type tag — we only speak `messageSync`. */
 const MESSAGE_SYNC = 0;
 
+/** A doc update as the base64 frame the server applies. */
+export function updateFrame(update: Uint8Array): string {
+	const encoder = encoding.createEncoder();
+	encoding.writeVarUint(encoder, MESSAGE_SYNC);
+	syncProtocol.writeUpdate(encoder, update);
+	return toB64(encoding.toUint8Array(encoder));
+}
+
 export type CrdtSend = (docId: string, frame: string, gen: number) => void;
 
 export interface CrdtChannelOptions {
@@ -51,7 +59,10 @@ export class CrdtChannel {
 			return;
 		}
 		this.initiated.add(id);
-		const doc = await this.mgr.getDoc(path);
+		const doc = await this.mgr.getDoc(path).catch((err: unknown) => {
+			this.initiated.delete(id); // not opened: the next enroll tries again
+			throw err;
+		});
 		if (!this.mgr.hasDoc(path)) {
 			this.initiated.delete(id); // closed mid-await: re-arm for the next open
 			return;
@@ -77,10 +88,7 @@ export class CrdtChannel {
 	}
 
 	sendUpdateRaw(docId: string, update: Uint8Array): void {
-		const encoder = encoding.createEncoder();
-		encoding.writeVarUint(encoder, MESSAGE_SYNC);
-		syncProtocol.writeUpdate(encoder, update);
-		this.transport(docId, toB64(encoding.toUint8Array(encoder)));
+		this.transport(docId, updateFrame(update));
 	}
 
 	/** `gen` is the generation the server tagged the frame with (absent from a

@@ -1,6 +1,20 @@
 import type { Catalog } from "../translate";
 
 export default {
+	"“{name}” may have changed after you deleted it, so it was kept. Delete it again if you still want to.":
+		"“{name}” міг змінитися після того, як ви його видалили, тому він був збережений. Видаліть його знову, якщо ви цього хочете.",
+	"“{name}” was changed after you deleted it, so it was kept.":
+		'"{name}" було змінено після того, як ви його видалили, тому воно було збережено.',
+	"“{name}” was moved, renamed or deleted elsewhere, so your change was not made.":
+		"“{name}” було переміщено перейменовано або видалено в іншому місці, тому ваші зміни не були застосовані.",
+	"Delete failed.": "Видалення не вдалося.",
+	"Rename failed.": "Перейменування не вдалося.",
+	"The server did not accept “{name}”. It is still in this browser: rename or copy it.":
+		"Сервер не прийняв “{name}”. Він все ще є в цьому браузері: перейменуйте або скопіюйте його.",
+	"“{name}” isn't saved on the server yet. Still trying.":
+		'"{name}" ще не збережено на сервері. Спроба триває.',
+	"“{name}” isn't deleted on the server yet. Still trying.":
+		'"{name}" ще не видалено з сервера. Спроба триває.',
 	"You've hit your note limit — upgrade to add more.":
 		"Ви досягли ліміту нотаток — оновіть підписку, щоб додати більше.",
 	"Changes can't be saved: your account can't sync right now.":
@@ -13,8 +27,6 @@ export default {
 	"Note no longer exists.": "Замітка більше не існує.",
 	"Folder no longer exists.": "Папка більше не існує.",
 	"File no longer exists.": "Файл більше не існує.",
-	"Rename failed.": "Перейменування не вдалося.",
-	"Delete failed.": "Видалення не вдалося.",
 	"Reconnecting — can't create notes while offline.":
 		"Відновлення з'єднання — неможливо створювати нотатки в офлайн-режимі.",
 	"Couldn't create the note. Try again.": "Не вдалося створити нотатку. Спробуйте ще раз.",

@@ -1,6 +1,20 @@
 import type { Catalog } from "../translate";
 
 export default {
+	"“{name}” may have changed after you deleted it, so it was kept. Delete it again if you still want to.":
+		'"{name}"은 삭제 후 변경되었을 수 있으므로 보존되었습니다. 삭제를 원하시면 다시 삭제해주세요.',
+	"“{name}” was changed after you deleted it, so it was kept.":
+		'"{name}"은 삭제 후 변경되었으므로 보존되었습니다.',
+	"“{name}” was moved, renamed or deleted elsewhere, so your change was not made.":
+		'"{name}"이 다른 곳에서 이동, 이름 변경 또는 삭제되었으므로 변경 사항이 적용되지 않았습니다.',
+	"Delete failed.": "삭제에 실패했습니다.",
+	"Rename failed.": "이름 변경에 실패했습니다.",
+	"The server did not accept “{name}”. It is still in this browser: rename or copy it.":
+		'서버에서 "{name}"을 받아들이지 않았습니다. 이 브라우저에 아직 남아 있으니 이름을 바꾸거나 복사하세요.',
+	"“{name}” isn't saved on the server yet. Still trying.":
+		'"{name}"은 아직 서버에 저장되지 않았습니다. 계속 시도 중입니다.',
+	"“{name}” isn't deleted on the server yet. Still trying.":
+		'"{name}"은 아직 서버에서 삭제되지 않았습니다. 계속 시도 중입니다.',
 	"You've hit your note limit — upgrade to add more.":
 		"노트 제한에 도달했습니다. 더 많은 노트를 사용하려면 업그레이드하세요.",
 	"Changes can't be saved: your account can't sync right now.":
@@ -13,8 +27,6 @@ export default {
 	"Note no longer exists.": "해당 노트는 더 이상 존재하지 않습니다.",
 	"Folder no longer exists.": "해당 폴더는 더 이상 존재하지 않습니다.",
 	"File no longer exists.": "파일이 더 이상 존재하지 않습니다.",
-	"Rename failed.": "이름 변경에 실패했습니다.",
-	"Delete failed.": "삭제에 실패했습니다.",
 	"Reconnecting — can't create notes while offline.":
 		"다시 연결 중입니다. 오프라인 상태에서는 노트를 만들 수 없습니다.",
 	"Couldn't create the note. Try again.": "노트 생성에 실패했습니다. 다시 시도해 주세요.",
