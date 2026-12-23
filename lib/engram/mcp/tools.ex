@@ -1406,7 +1406,7 @@ defmodule Engram.MCP.Tools do
                   "from" => %{"type" => "string"},
                   "to" => %{"type" => "string", "description" => "Path as stored"}
                 }),
-              "required" => ["from", "to", "kind", "ok"]
+              "required" => ["from", "to", "ok"]
             }
           }
         },
@@ -1454,7 +1454,7 @@ defmodule Engram.MCP.Tools do
                     "path" => %{"type" => "string"},
                     "deleted" => %{"type" => "boolean"}
                   }),
-                "required" => ["path", "kind", "ok"]
+                "required" => ["path", "ok"]
               }
             }
           }),

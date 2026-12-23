@@ -1171,7 +1171,6 @@
               "required": [
                 "from",
                 "to",
-                "kind",
                 "ok"
               ],
               "type": "object"
@@ -1276,7 +1275,6 @@
               },
               "required": [
                 "path",
-                "kind",
                 "ok"
               ],
               "type": "object"

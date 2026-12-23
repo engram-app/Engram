@@ -1,8 +1,11 @@
 defmodule Engram.MCP.ItemsTest do
   use Engram.DataCase, async: false
 
+  import ExUnit.CaptureLog
+
   alias Engram.{Attachments, Notes}
   alias Engram.MCP.{Handlers, Items, Tools}
+  alias Engram.Vaults.SeqGate
 
   setup do
     {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
@@ -32,6 +35,42 @@ defmodule Engram.MCP.ItemsTest do
 
   defp delete(ctx, paths, extra \\ %{}),
     do: Items.delete(ctx.user, ctx.vault, Map.put(extra, "paths", paths))
+
+  # Another writer queues on the vault's gate while the first write holds it,
+  # then keeps it, so the next write waits and is shed.
+  defp hold_gate_after_first_write(vault_id) do
+    wait = Application.fetch_env!(:engram, :seq_gate_wait_ms)
+    test = self()
+    id = "hold-gate-#{vault_id}"
+
+    :telemetry.attach(
+      id,
+      [:engram, :seq_gate, :hold],
+      fn _, _, _, _ ->
+        if self() == test do
+          :telemetry.detach(id)
+          pid = spawn(fn -> SeqGate.with_vault(vault_id, fn -> Process.sleep(:infinity) end) end)
+          on_exit(fn -> Process.exit(pid, :kill) end)
+          wait_until(fn -> SeqGate.contended?(vault_id) end)
+          Application.put_env(:engram, :seq_gate_wait_ms, 50)
+        end
+      end,
+      nil
+    )
+
+    on_exit(fn ->
+      :telemetry.detach(id)
+      Application.put_env(:engram, :seq_gate_wait_ms, wait)
+    end)
+  end
+
+  defp wait_until(fun, tries \\ 200) do
+    cond do
+      fun.() -> :ok
+      tries == 0 -> flunk("the second writer never queued")
+      true -> Process.sleep(5) && wait_until(fun, tries - 1)
+    end
+  end
 
   defp assert_schema(name, structured) do
     {:ok, tool} = Tools.get(name)
@@ -94,6 +133,38 @@ defmodule Engram.MCP.ItemsTest do
       assert_schema("move_item", payload)
     end
 
+    test "a folder with a dot in its name is a folder, not a missing note", ctx do
+      put_note(ctx, "1. Projects/in.md")
+
+      assert {:ok, _, %{"results" => [%{"kind" => "folder"}]}} =
+               move(ctx, ["1. Projects"], "Old/")
+
+      assert note?(ctx, "Old/1. Projects/in.md")
+    end
+
+    test "a leading / is the vault root", ctx do
+      put_note(ctx, "a.md")
+      put_att(ctx, "pic.png")
+
+      assert {:ok, _, %{"results" => [%{"to" => "B/a.md"}, %{"to" => "B/pic.png"}]}} =
+               move(ctx, ["/a.md", "/pic.png"], "/B/")
+
+      assert {:ok, _, %{"results" => [%{"to" => "c.png"}]}} = move(ctx, ["B/pic.png"], "/c.png")
+      assert note?(ctx, "B/a.md") and att?(ctx, "c.png")
+    end
+
+    test "a file is not renamed to what looks like a folder", ctx do
+      put_note(ctx, "a.md")
+      put_note(ctx, "1. Projects/in.md")
+
+      for to <- ["Archive", "1. Projects"] do
+        assert {:error, {:invalid_arguments, msg}} = move(ctx, ["a.md"], to)
+        assert msg =~ to <> "/"
+      end
+
+      assert note?(ctx, "a.md")
+    end
+
     test "when every item fails the call fails, with the first item's code", ctx do
       assert {:error, {:note_not_found, msg}} = move(ctx, ["no.md"], "x.md")
       assert msg =~ "no.md"
@@ -136,6 +207,60 @@ defmodule Engram.MCP.ItemsTest do
     test "an absent file succeeds, says so, and offers no undo", ctx do
       assert {:ok, _, %{"results" => [%{"deleted" => false}], "delete_op_id" => nil}} =
                delete(ctx, ["gone.md"])
+    end
+
+    test "a folder with a dot in its name is deleted, not reported missing", ctx do
+      put_note(ctx, "Releases/v1.2/in.md")
+
+      assert {:ok, _, %{"results" => [%{"kind" => "folder", "deleted" => true, "notes" => 1}]}} =
+               delete(ctx, ["Releases/v1.2"], %{"recursive" => true})
+
+      refute note?(ctx, "Releases/v1.2/in.md")
+    end
+
+    test "an absent folder is not reported as deleted", ctx do
+      put_note(ctx, "Meeting notes.md")
+
+      assert {:ok, text, %{"results" => [%{"deleted" => false}], "delete_op_id" => nil}} =
+               delete(ctx, ["Meeting notes"])
+
+      assert text =~ "Nothing at: Meeting notes"
+      assert note?(ctx, "Meeting notes.md")
+    end
+
+    test "a crash partway keeps the undo id of what was deleted", ctx do
+      put_note(ctx, "a.md")
+      put_note(ctx, "c.md")
+
+      # Not a string: the controller refuses it, so here it stands for a crash.
+      {{:ok, text, payload}, _log} =
+        with_log(fn -> delete(ctx, ["a.md", :boom, "c.md"]) end)
+
+      assert %{"delete_op_id" => op, "results" => [%{"ok" => true}, boom, rest]} = payload
+      assert %{"ok" => false, "error_code" => "tool_error"} = boom
+      assert %{"ok" => false, "error" => "Not tried" <> _} = rest
+      assert text =~ op
+      assert note?(ctx, "c.md")
+
+      assert {:ok, _, %{"notes" => 1}} =
+               Handlers.handle("restore_deleted", ctx.user, ctx.vault, %{"op_id" => op})
+    end
+
+    test "a busy vault partway keeps it too, and says to retry", ctx do
+      put_note(ctx, "a.md")
+      put_note(ctx, "b.md")
+      hold_gate_after_first_write(ctx.vault.id)
+
+      {{:ok, _, payload}, _log} = with_log(fn -> delete(ctx, ["a.md", "b.md"]) end)
+
+      assert %{"delete_op_id" => op, "results" => [%{"ok" => true}, busy]} = payload
+      assert is_binary(op)
+      assert %{"ok" => false, "error_code" => "rate_limited"} = busy
+      assert note?(ctx, "b.md")
+    end
+
+    test "a crash on the first path is the call's own", ctx do
+      assert_raise FunctionClauseError, fn -> delete(ctx, [:boom, "a.md"]) end
     end
 
     test "a client cannot choose the op id", ctx do

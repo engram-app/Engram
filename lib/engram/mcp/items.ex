@@ -10,8 +10,13 @@ defmodule Engram.MCP.Items do
   succeed is a success whose payload names the failures.
   """
 
-  alias Engram.{Attachments, Notes}
+  alias Engram.{Attachments, Notes, Repo}
+  alias Engram.Folders.Rows
+  alias Engram.Logger.Metadata
   alias Engram.MCP.{Handlers, ToolError}
+  alias Engram.Vaults.SeqGate
+
+  require Logger
 
   @max_items 20
 
@@ -23,7 +28,7 @@ defmodule Engram.MCP.Items do
   def move(user, vault, args) do
     with {:ok, paths} <- batch(args["paths"]),
          {:ok, to} <- destination(paths, args["to"]) do
-      paths |> Enum.map(&move_one(user, vault, &1, to)) |> reply(%{})
+      paths |> each(&%{"from" => &1, "to" => to}, &move_one(user, vault, &1, to)) |> reply(%{})
     end
   end
 
@@ -50,7 +55,7 @@ defmodule Engram.MCP.Items do
       # One op for the whole call, so one restore_deleted undoes all of it.
       op = Ecto.UUID.generate()
       recursive = args["recursive"] == true
-      results = Enum.map(paths, &delete_one(user, vault, &1, recursive, op))
+      results = each(paths, &%{"path" => &1}, &delete_one(user, vault, &1, recursive, op))
 
       undo =
         Enum.find_value(results, %{"delete_op_id" => nil, "restorable_until" => nil}, fn
@@ -67,8 +72,79 @@ defmodule Engram.MCP.Items do
   defp batch(_items),
     do: ToolError.error(:invalid_arguments, "paths must hold 1 to #{@max_items} entries")
 
+  # Runs `fun` on each path in order. Each item commits on its own, so a crash
+  # or a shed write after one landed must not lose the reply: it holds the undo
+  # id. The rest is not tried. Before anything landed the crash is the call's
+  # own, answered by the controller like any tool's.
+  defp each(paths, item, fun) do
+    {results, _state} = Enum.map_reduce(paths, :none_landed, &step(&1, &2, item, fun))
+    results
+  end
+
+  defp step(path, {:stopped, code} = state, item, _fun) do
+    message = "Not tried, because an earlier path stopped the call: #{path}"
+    {failed({code, message}, item.(path)), state}
+  end
+
+  defp step(path, state, item, fun) do
+    case guarded(fun, path, state) do
+      {:stopped, {code, _message} = error} -> {failed(error, item.(path)), {:stopped, code}}
+      {:ok, _text, _item, _undo} = done -> {done, :landed}
+      failure -> {failure, state}
+    end
+  end
+
+  defp guarded(fun, path, :none_landed), do: fun.(path)
+
+  defp guarded(fun, path, :landed) do
+    fun.(path)
+  catch
+    kind, reason ->
+      Logger.error(
+        "mcp batch stopped partway",
+        Metadata.with_category(:error, :http,
+          kind: kind,
+          reason_label: Engram.Telemetry.error_kind(reason)
+        )
+      )
+
+      {:stopped,
+       {stop_code(reason),
+        "Stopped at #{path}. Part of it may be applied; check it, then retry it."}}
+  end
+
+  # Load clears on its own (the controller's `busy_result/2` has the same set).
+  defp stop_code(%SeqGate.BusyError{}), do: :rate_limited
+  defp stop_code(%Engram.Crypto.RotationInProgressError{}), do: :rate_limited
+  defp stop_code(%Engram.Repo.ShedError{code: :lock_not_available}), do: :rate_limited
+  defp stop_code(_reason), do: :tool_error
+
   defp move_one(user, vault, from, to) do
     kind = kind(user, vault, from)
+
+    case refuse_folder_name(user, vault, kind, from, to) do
+      :ok -> move_as(kind, user, vault, from, to)
+      {:error, error} -> failed(error, %{"from" => from, "to" => to, "kind" => kind})
+    end
+  end
+
+  # "Archive" for a note most likely means the folder. Taken as the new path
+  # it drops the .md, and devices stop seeing a note.
+  defp refuse_folder_name(user, vault, kind, from, to) do
+    drops_extension? = Path.extname(to) == "" and Path.extname(from) != ""
+
+    if kind != "folder" and not String.ends_with?(to, "/") and
+         (drops_extension? or folder?(user, vault, to)),
+       do:
+         ToolError.error(
+           :invalid_arguments,
+           "to must end in / to move into a folder (\"#{to}/\"), or be the full new path " <>
+             "with its extension"
+         ),
+       else: :ok
+  end
+
+  defp move_as(kind, user, vault, from, to) do
     {tool, old_key, new_key} = move_call(kind)
     args = %{old_key => bare(from), new_key => target(from, to)}
 
@@ -91,18 +167,23 @@ defmodule Engram.MCP.Items do
   defp move_call("folder"), do: {"rename_folder", "old_folder", "new_folder"}
 
   defp target(from, to) do
-    if String.ends_with?(to, "/"),
-      do: String.trim_leading(to, "/") <> Path.basename(from),
-      else: to
+    path = String.trim_leading(to, "/")
+    if String.ends_with?(to, "/"), do: path <> Path.basename(from), else: path
   end
 
   defp delete_one(user, vault, path, recursive, op) do
     kind = kind(user, vault, path)
+    there? = kind != "folder" or folder?(user, vault, path)
     key = if kind == "folder", do: "folder", else: "path"
     # The atom key cannot come from a client: JSON arguments have string keys.
     args = %{key => bare(path), "recursive" => recursive, op_id: op}
 
     case Handlers.handle("delete_#{kind}", user, vault, args) do
+      # delete_folder answers "deleted" for a folder that was never there.
+      {:ok, _text, %{"notes" => 0, "attachments" => 0}} when not there? ->
+        item = %{"path" => path, "kind" => kind, "ok" => true, "deleted" => false}
+        {:ok, "Nothing at: #{path}", item, %{}}
+
       {:ok, text, payload} ->
         item =
           payload
@@ -125,18 +206,25 @@ defmodule Engram.MCP.Items do
   # What a path names: a live note or attachment first, then a folder. A
   # trailing "/" always means the folder. With nothing there, a path with an
   # extension is a missing file, so the reply says "note not found" and not
-  # "folder not found".
+  # "folder not found"; "1. Projects" has one too, so the folder is looked up.
   defp kind(user, vault, path) do
+    name = bare(path)
+
     cond do
       String.ends_with?(path, "/") -> "folder"
-      Notes.note_exists?(user, vault, path) -> "note"
-      match?({:ok, %{}}, Attachments.get_attachment_meta(user, vault, path)) -> "attachment"
-      Path.extname(path) != "" -> "note"
-      true -> "folder"
+      Notes.note_exists?(user, vault, name) -> "note"
+      match?({:ok, %{}}, Attachments.get_attachment_meta(user, vault, name)) -> "attachment"
+      Path.extname(name) == "" or folder?(user, vault, name) -> "folder"
+      true -> "note"
     end
   end
 
-  defp bare(path), do: String.trim_trailing(path, "/")
+  defp folder?(user, vault, path) do
+    Repo.with_tenant!(user.id, fn -> Rows.ids_at(user, vault.id, [bare(path)]) end) != []
+  end
+
+  # A leading "/" is the vault root, as on every MCP path.
+  defp bare(path), do: String.trim(path, "/")
 
   defp failed(error, item) do
     message = ToolError.message(error)
