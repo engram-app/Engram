@@ -508,11 +508,11 @@ defmodule Engram.Notes.BodyDriftAuditTest do
          %{user: user, vault: vault} do
       ids = for i <- 1..4, do: note(user, vault, "Q/#{i}.md", "n#{i}\n").id
       [_first, restored, trashed, _last] = Enum.sort(ids)
-      move!(restored, DateTime.utc_now())
+      Engram.Fixtures.trash_notes!(restored)
 
       once_on_derive(fn ->
         move!(restored, nil)
-        move!(trashed, DateTime.utc_now())
+        Engram.Fixtures.trash_notes!(trashed)
       end)
 
       assert {:ok, r} = BodyDriftAudit.run([user_id: user.id, batch: 1] ++ @now)
@@ -542,7 +542,7 @@ defmodule Engram.Notes.BodyDriftAuditTest do
          %{user: user, vault: vault} do
       ids = for i <- 1..3, do: note(user, vault, "R/#{i}.md", "n#{i}\n").id
       [_a, b, c] = Enum.sort(ids)
-      move!(b, DateTime.utc_now())
+      Engram.Fixtures.trash_notes!(b)
 
       assert {:ok, %{scanned: 1, last_id: ^b, trashed: %{scanned: 1}}} =
                BodyDriftAudit.run(user_id: user.id, limit: 2, pause_ms: 0)

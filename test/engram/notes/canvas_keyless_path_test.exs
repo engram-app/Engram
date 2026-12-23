@@ -136,7 +136,7 @@ defmodule Engram.Notes.CanvasKeylessPathTest do
   # A row the `name` backfill has not reached: a stored path, no name.
   test "extraction reads a stored path's type when the row has no name",
        %{user: user, vault: vault} do
-    :ok = ServiceConfig.put_override(:path_write_gate, false)
+    :ok = Fixtures.keyed_writes!()
 
     {:ok, note} =
       Notes.upsert_note(user, vault, %{"path" => "S.md", "content" => "see [[Target]]"},

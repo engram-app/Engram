@@ -19,6 +19,9 @@ defmodule Engram.DataMigrations.FolderTableLockTest do
 
   setup do
     CheckpointInterleave.checkout_real!()
+    # A live note with no folder reference, which this backfill heals, is one
+    # an older release wrote: it stores its path (the shape CHECK needs it).
+    Engram.Fixtures.keyed_writes!()
 
     user_id = Ecto.UUID.generate()
     on_exit(fn -> CheckpointInterleave.cleanup(user_id) end)

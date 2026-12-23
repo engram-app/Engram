@@ -40,12 +40,7 @@ defmodule Engram.Links.ResolveOnReadTest do
     assert [%{target_note_id: id}] = Links.links_for_note(ctx.user, ctx.source.id)
     assert id == later.id
 
-    {:ok, _} =
-      Repo.with_tenant(ctx.user.id, fn ->
-        Repo.update_all(from(n in Engram.Notes.Note, where: n.id == ^later.id),
-          set: [deleted_at: DateTime.utc_now()]
-        )
-      end)
+    :ok = Fixtures.trash_notes!(later.id)
 
     assert [%{dangling: true, target_note_id: nil}] =
              Links.links_for_note(ctx.user, ctx.source.id)
@@ -110,6 +105,8 @@ defmodule Engram.Links.ResolveOnReadTest do
   # and recomputes the HMACs it knows, leaving the new keys describing the
   # OLD path. The fresh nonce breaks their stamp, so reads ignore them.
   test "keys a previous release left behind on rename are not trusted", ctx do
+    # Such a release still stores paths (a self-host before release P's drop).
+    :ok = Fixtures.keyed_writes!()
     %{user: user, vault: vault} = ctx
     note = Fixtures.insert_note!(user, vault, %{path: "a/Later.md"})
     _other = Fixtures.insert_note!(user, vault, %{path: "Later.md"})
@@ -254,7 +251,7 @@ defmodule Engram.Links.ResolveOnReadTest do
 
     test "a note whose path won't decrypt", ctx do
       corrupt(ctx.user, from(n in Engram.Notes.Note, where: n.id == ^ctx.target.id),
-        path_ciphertext: <<0::128>>
+        name_ciphertext: <<0::128>>
       )
 
       capture_log(fn ->

@@ -937,7 +937,7 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
     # A chunk that fails AFTER an earlier chunk of the same link succeeded: the
     # link must enqueue no successor, and its retry (from the top of its args)
     # redoes the released chunk as a no-op and finishes. The failure is real:
-    # a note in the second chunk whose path ciphertext no longer authenticates
+    # a note in the second chunk whose title ciphertext no longer authenticates
     # makes get_note_meta_by_ids raise on decrypt.
     test "a chunk failing mid-link enqueues no successor and the retry finishes", ctx do
       ample_budget()
@@ -945,10 +945,10 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
       ids = stale_ids(chunk + 1)
       seed_index(ctx, Enum.with_index(ids, fn id, i -> {"ghost/#{i}.md", id} end))
       bad = note(ctx, "bad.md")
-      original_ct = Engram.Fixtures.raw_note!(bad.id).path_ciphertext
+      original_ct = Engram.Fixtures.raw_note!(bad.id).title_ciphertext
       last = byte_size(original_ct) - 1
       <<head::binary-size(^last), byte>> = original_ct
-      set_path_ciphertext!(bad, <<head::binary, Bitwise.bxor(byte, 0xFF)>>)
+      set_title_ciphertext!(bad, <<head::binary, Bitwise.bxor(byte, 0xFF)>>)
 
       # The bad note sits in the SECOND chunk, after `chunk` stale ids.
       args = %{
@@ -967,7 +967,7 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
       assert release_jobs() == [], "a failed link must not enqueue its successor"
       assert stale_left(ctx, bad) == [List.last(ids)]
 
-      set_path_ciphertext!(bad, original_ct)
+      set_title_ciphertext!(bad, original_ct)
       assert :ok = perform_job(ReleaseIndexEntries, args)
       assert release_jobs() == []
       # The live note is present, so it is never released; every stale id is.
@@ -978,10 +978,10 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
       for {_path, %{"note_id" => id}} <- index_entries(ctx), id != live.id, do: id
     end
 
-    defp set_path_ciphertext!(note, ct) do
+    defp set_title_ciphertext!(note, ct) do
       Repo.update_all(
         from(n in Engram.Notes.Note, where: n.id == ^note.id),
-        [set: [path_ciphertext: ct]],
+        [set: [title_ciphertext: ct]],
         skip_tenant_check: true
       )
     end

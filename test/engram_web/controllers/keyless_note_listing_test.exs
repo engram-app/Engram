@@ -68,7 +68,12 @@ defmodule EngramWeb.KeylessNoteListingTest do
        %{conn: conn, user: u, vault: v} do
     Engram.LegacyNullRefs.allow!()
     a = Repo.with_tenant!(u.id, fn -> Engram.Folders.Rows.ids_by_path(u, v.id, ["A"]) end)["A"]
+
+    # No trigger: it would NULL the notes' reference, which the shape CHECK
+    # refuses for a note with no stored path. A broken chain is damage.
+    Repo.query!("SET LOCAL session_replication_role = replica")
     Repo.query!("UPDATE folders SET deleted_at = now() WHERE id = $1", [Ecto.UUID.dump!(a)])
+    Repo.query!("SET LOCAL session_replication_role = origin")
 
     assert_raise RuntimeError, ~r/no shown path/, fn -> get(conn, "/api/sync/manifest") end
   end

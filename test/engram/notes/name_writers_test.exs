@@ -66,7 +66,10 @@ defmodule Engram.Notes.NameWritersTest do
 
     assert row.hmac == Name.hmac(fk, name)
     assert row.ci == Name.ci_hmac(fk, name)
-    assert row.stamp == Name.stamp(row.path_nonce)
+    # A live note stores no path, so its stamp anchors on the name's own nonce;
+    # an attachment still anchors on its path's.
+    if table == "notes", do: assert(row.path_nonce == nil)
+    assert row.stamp == Name.stamp(if(table == "notes", do: row.nonce, else: row.path_nonce))
     # A root note names the root row (S6 step 1b); an attachment none yet.
     assert row.ref ==
              folder_id(user, if(table == "notes" or folder != "", do: folder, else: :none))
