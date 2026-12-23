@@ -124,14 +124,14 @@ defmodule Engram.Workers.NormalizeFrontmatter do
   @doc """
   Queue the first page. `user_id:` limits the run to one user (staging
   first), `after_id:` resumes past an id. One chain at a time, whatever its
-  args: while a page is queued this returns that job (`conflict?: true`).
+  args: while a page is queued or running this returns that job (`conflict?: true`).
   """
   @spec start(keyword()) :: {:ok, Oban.Job.t()} | {:error, term()}
   def start(opts \\ []) do
     %{}
     |> put_arg("user_id", opts[:user_id])
     |> put_arg("after_id", opts[:after_id])
-    |> new()
+    |> new(unique: Engram.Jobs.unique({__MODULE__, :start}))
     |> Oban.insert()
   end
 

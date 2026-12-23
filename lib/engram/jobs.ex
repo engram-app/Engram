@@ -184,6 +184,13 @@ defmodule Engram.Jobs do
       period: :infinity,
       states: [:available, :scheduled, :retryable]
     ],
+    # A start by hand, `executing` included: queued beside a running page it
+    # would take the place of that page's successor and end its chain.
+    {Engram.Workers.NormalizeFrontmatter, :start} => [
+      fields: [:worker],
+      period: :infinity,
+      states: :incomplete
+    ],
     Engram.Workers.ProjectVaultIndex => [keys: [:vault_id], states: :incomplete],
     # Pending only: see `CrdtIndexPersistence` (a running pass already read
     # the older snapshot).

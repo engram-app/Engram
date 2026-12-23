@@ -295,6 +295,25 @@ defmodule Engram.Workers.NormalizeFrontmatterTest do
     assert [_one] = all_enqueued(worker: NormalizeFrontmatter)
   end
 
+  test "a start while a page runs joins that chain instead of ending it",
+       %{user: user, vault: vault} do
+    on!()
+    note(user, vault, "D/Running.md", @canonical)
+    clear_jobs()
+
+    # The fleet-wide chain's page is running: its next page is not queued yet.
+    {:ok, page} = NormalizeFrontmatter.start()
+    Repo.update_all(Oban.Job, set: [state: "executing"])
+
+    assert {:ok, %{conflict?: true, id: id}} = NormalizeFrontmatter.start(user_id: user.id)
+    assert id == page.id
+
+    # So the running page can queue its own next page, still fleet-wide.
+    assert :ok = perform_job(NormalizeFrontmatter, page.args)
+    assert [%{args: args}] = all_enqueued(worker: NormalizeFrontmatter)
+    refute Map.has_key?(args, "user_id")
+  end
+
   test "a page out of time stops, and the next goes on from its last note",
        %{user: user, vault: vault} do
     on!()
@@ -311,6 +330,26 @@ defmodule Engram.Workers.NormalizeFrontmatterTest do
 
     assert :ok = perform_job(NormalizeFrontmatter, args)
     assert row(user, second).content == @canonical
+  end
+
+  test "the flag going off mid-page stops it, and the next page goes on from there",
+       %{user: user, vault: vault} do
+    on!()
+    ids = for i <- 1..2, do: note(user, vault, "D/Off#{i}.md", @canonical).id
+    for id <- ids, do: old_format!(user, id, @old)
+    [first, second] = Enum.sort(ids)
+    clear_jobs()
+
+    # Switched off while the first note is being written.
+    Application.put_env(:engram, :drifted_body_copy_fun, fn note, hash ->
+      ServiceConfig.put_override(:frontmatter_normalize, false)
+      Revisions.keep_drifted(note, hash)
+    end)
+
+    assert :ok = perform_job(NormalizeFrontmatter, %{"user_id" => user.id})
+    assert row(user, first).content == @canonical
+    assert row(user, second).content == @old
+    assert [%{args: %{"after_id" => ^first}}] = all_enqueued(worker: NormalizeFrontmatter)
   end
 
   test "a format-only write is refused once the row or the doc moved",
