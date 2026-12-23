@@ -29,6 +29,8 @@ How the server lets a client (plugin or web SPA) converge a vault: a per-vault *
 4. **Watermark clamp:** never emit past the last row of a feed that reported `has_more`. Emitting the other feed's higher seqs would advance the shared cursor past unfetched rows, and the client would skip them permanently.
 5. Trim to `limit`, return `%{page, has_more, next}`.
 
+A note damaged at rest does not fail the page: its row has `unreadable: true` and NO `content` or `content_hash` key, and a client must leave its file alone. It comes again when its `seq` next moves. The page still fails when the key does not load, a DEK rotation runs, or the key is not proven right (`Engram.Notes.Unreadable`): the cursor must never pass a note that is fine. An attachment whose path does not open is left out of its feed under the same rule, and logged.
+
 The whole page build runs inside `Engram.Sync.PageGate.with_slot/1`, which bounds how many pages are in flight at once. It queues, never rejects: the client aborts its whole walk on a rejected fetch.
 
 The device-cursor table (`vault_device_cursors`) was dropped 2026-09-08 (dead since #1036). Compaction is unbuilt; it will need a new watermark design against this socket path.

@@ -841,9 +841,10 @@ defmodule EngramWeb.CrdtChannel do
 
   # Single-path catch-up (Phase B): replay the seq-ordered op-log over the
   # socket from a client cursor. Reuses `list_changes_by_seq` — the same
-  # seq-ordered, all-or-fails-on-decrypt feed `/sync/changes` serves — so each
-  # op carries FULL content (not an SV-diff) and is causally complete: it can
-  # never pend the way `crdt_catchup_delta` did (the e2e test_85 deaf-note bug).
+  # seq-ordered feed, so each op carries FULL content (not an SV-diff; a note
+  # damaged at rest comes `unreadable`, `Engram.Notes.Unreadable`) and is
+  # causally complete: it can never pend the way `crdt_catchup_delta` did (the
+  # e2e test_85 deaf-note bug).
   # Tombstones ride the same feed (deletes replay as ops). Paginated: the client
   # advances its cursor by `next_seq` and re-requests until `has_more` is false.
   @impl true
