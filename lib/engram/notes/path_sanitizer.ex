@@ -250,7 +250,8 @@ defmodule Engram.Notes.PathSanitizer do
   end
 
   @doc """
-  Whether a move from `from` to `to` leaves the file what it is.
+  Whether a move from `from` to `to` leaves the file what it is. A move that
+  only changes the folder always does, whatever the name.
 
   A note keeps its own extension: as a canvas, markdown does not open, and
   `note_file?/1` also takes names that only some filesystem reads as a note
@@ -263,11 +264,12 @@ defmodule Engram.Notes.PathSanitizer do
   """
   @spec keeps_extension?(String.t(), String.t()) :: boolean()
   def keeps_extension?(from, to) do
-    from = sanitize(from)
-    {old, new} = {Path.extname(from), Path.extname(sanitize(to))}
+    {from, to} = {sanitize(from), sanitize(to)}
+    {old, new} = {Path.extname(from), Path.extname(to)}
     real = String.downcase(old)
 
     cond do
+      Path.basename(from) == Path.basename(to) -> true
       real in @note_extensions -> new in [old, real]
       note_file?(from) -> new in @note_extensions
       true -> old == "" or String.downcase(new) == real or new =~ ~r/\A\.\S*\p{L}\S*\z/u
