@@ -1,14 +1,14 @@
 defmodule Engram.Vector.QdrantStrictModeTest do
   @moduledoc """
-  Prod runs Qdrant Cloud with strict mode ON (`unindexed_filtering_retrieve:
-  false`), which rejects a filter on any payload field that has no index. The
-  CI stack and staging run self-hosted Qdrant with strict mode OFF, and the
-  Bypass suites answer 200 to anything, so #1609 (prod indexed four of the
-  filter keys and 400'd folder, tag, type and date filters) could not fail a
-  single test we had.
+  Prod runs Qdrant Cloud with strict mode ON (`unindexed_filtering_retrieve` and
+  `unindexed_filtering_update` false), which rejects a read or a write that
+  filters on any payload field that has no index. The CI stack and staging run
+  self-hosted Qdrant with strict mode OFF, and the Bypass suites answer 200 to
+  anything, so #1609 (prod indexed four of the filter keys and 400'd folder,
+  tag, type and date filters) could not fail a single test we had.
 
   This turns strict mode ON for one throwaway collection and filters on every
-  key `Qdrant.search/3` can send. A key missing from
+  key `Qdrant.search/3` and the deletes can send. A key missing from
   `QdrantLayout.payload_indexes/3` fails here the way prod fails, not silently.
   """
   use ExUnit.Case, async: false
@@ -37,7 +37,7 @@ defmodule Engram.Vector.QdrantStrictModeTest do
       "engram_strict_#{System.get_env("MIX_TEST_PARTITION")}_#{System.unique_integer([:positive])}"
 
     :ok = Qdrant.ensure_collection(col, @dims)
-    :ok = enable_strict_mode(col)
+    :ok = Engram.QdrantIntegration.prod_limits(col)
     :ok = upsert_point(col)
 
     Engram.QdrantIntegration.drop_on_exit(col)
@@ -63,6 +63,16 @@ defmodule Engram.Vector.QdrantStrictModeTest do
              "so every other assertion in this file would pass vacuously"
   end
 
+  # The same guard for the deletes below: writes have a switch of their own.
+  test "strict mode is enforced: a delete by an unindexed key is rejected", %{col: col} do
+    filter = %{must: [%{key: "definitely_not_indexed", match: %{value: "x"}}]}
+
+    assert {:ok, %{status: 400, body: %{"status" => %{"error" => error}}}} =
+             Req.post("#{qdrant_url()}/collections/#{col}/points/delete", json: %{filter: filter})
+
+    assert error =~ "Index required but not found"
+  end
+
   test "every filter key Qdrant.search/3 sends has a payload index", %{col: col} do
     base = [user_id: @user_id, vault_id: @vault_id, limit: 1]
 
@@ -82,14 +92,16 @@ defmodule Engram.Vector.QdrantStrictModeTest do
     end
   end
 
-  # The per-note delete filters on the tenant and `n` (R3b), which
-  # `ensure_collection/2` indexes. Under strict mode an unindexed key would
-  # fail the DELETE and strand a deleted note's points.
-  test "the per-note delete's n filter is indexed", %{col: col} do
+  # The deletes filter on the tenant, and the per-note one on `n` too (R3b),
+  # which `ensure_collection/2` indexes. Under strict mode an unindexed key
+  # would fail the DELETE and strand the deleted points.
+  test "every key the deletes filter on is indexed", %{col: col} do
     Engram.Cache.clear_local(:note_id_filter)
     on_exit(fn -> Engram.Cache.clear_local(:note_id_filter) end)
     assert Qdrant.n_filterable?(col)
     assert :ok = Qdrant.delete_by_note(col, @user_id, @vault_id, @note_id)
+    assert :ok = Qdrant.delete_by_vault(col, @user_id, @vault_id)
+    assert :ok = Qdrant.delete_by_user(col, @user_id)
   end
 
   # The Cloud hard limits on a real server (review H1): Qdrant applies
@@ -97,15 +109,6 @@ defmodule Engram.Vector.QdrantStrictModeTest do
   # neither of which a Bypass stub can show. Every call at its largest must
   # pass the server's own verification.
   describe "under the Qdrant Cloud hard limits" do
-    setup %{col: col} do
-      {:ok, %{status: 200}} =
-        Req.patch("#{qdrant_url()}/collections/#{col}",
-          json: %{strict_mode_config: Engram.Vector.QdrantLayout.desired_strict(:cloud)}
-        )
-
-      :ok
-    end
-
     test "the largest scroll page, has_id lists and tenant filter all fit", %{col: col} do
       ids = for _ <- 1..(Qdrant.max_ids() * 3), do: Ecto.UUID.generate()
       assert {:ok, []} = Qdrant.dense_point_ids(col, ids)
@@ -190,15 +193,6 @@ defmodule Engram.Vector.QdrantStrictModeTest do
         }
       }
     ])
-  end
-
-  defp enable_strict_mode(col) do
-    {:ok, %{status: 200}} =
-      Req.patch("#{qdrant_url()}/collections/#{col}",
-        json: %{strict_mode_config: %{enabled: true, unindexed_filtering_retrieve: false}}
-      )
-
-    :ok
   end
 
   defp qdrant_url do

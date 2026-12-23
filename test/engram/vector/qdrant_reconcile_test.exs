@@ -917,7 +917,7 @@ defmodule Engram.Vector.QdrantReconcileTest do
     # The boot ensure now runs on every node, web tier included. At prod's
     # flags (LEGACY_FILTER_FIELDS=false on the v3 cluster) it must find every
     # payload index prod already has and create none, and never set
-    # `unindexed_filtering_update` (prod leaves it unset). The 2026-10-18
+    # `unindexed_filtering_update` (not ours to set). The 2026-10-18
     # fixture predates the v5 indexes, so its schema is the v3 cluster's.
     # The one index it lacks is `n` (immutable chunk index R1), created once.
     test "prod flags: the ensure on prod creates only the n index", %{bypass: bypass} do

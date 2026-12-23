@@ -1,7 +1,7 @@
 defmodule Engram.Vector.FilterRoundtripTest do
   @moduledoc """
-  Against a real Qdrant with strict mode ON (`unindexed_filtering_retrieve:
-  false`), on the collection `ensure_collection/2` builds:
+  Against a real Qdrant with prod's strict mode (no read or write may filter on
+  an unindexed key), on the collection `ensure_collection/2` builds:
 
     * the R3a note scope: `n any [ids]`, `is_empty(n)` and `must_not n any`
       are accepted (no 400); a point without `n` passes the scope (for
@@ -33,11 +33,7 @@ defmodule Engram.Vector.FilterRoundtripTest do
 
     :ok = Qdrant.ensure_collection(col, @dims)
 
-    {:ok, %{status: 200}} =
-      Req.patch("#{qdrant_url()}/collections/#{col}",
-        json: %{strict_mode_config: %{enabled: true, unindexed_filtering_retrieve: false}}
-      )
-
+    :ok = Engram.QdrantIntegration.prod_limits(col)
     Engram.QdrantIntegration.drop_on_exit(col)
 
     %{col: col}

@@ -271,8 +271,8 @@ defmodule Engram.Vector.QdrantLayoutTest do
 
     # Qdrant Cloud's managed default, set by us so the cloud profile
     # (staging) refuses an unindexed filtered read as prod does (#2138).
-    # Only `_retrieve`: prod leaves `unindexed_filtering_update` unset
-    # (collection_info_prod_2026_10_18.json), so setting it would change prod.
+    # Only `_retrieve`: `unindexed_filtering_update` is not ours to set. Prod
+    # has it at false (read 2026-12-23; the 2026-10-18 fixture lacks it).
     test "cloud refuses unindexed filtered reads; self-host and the kill switch do not set it" do
       cloud = QdrantLayout.desired(@v1182, nil, true, :cloud)["strict_mode_config"]
       assert cloud["unindexed_filtering_retrieve"] == false
