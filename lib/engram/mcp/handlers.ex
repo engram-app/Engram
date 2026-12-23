@@ -838,22 +838,23 @@ defmodule Engram.MCP.Handlers do
     alias Engram.Attachments.RemoteImport
 
     if RemoteImport.enabled?() do
-      _ = RemoteImport.record_shape("import_chat_files", args["files"])
+      :ok = RemoteImport.record_shape(args["files"])
 
       with {:ok, files} <- RemoteImport.cast_files(args["files"]),
            {:ok, link} <-
              RemoteImport.start(user, vault, args["folder"], files, issuer: args[:issuer]) do
         names = Map.new(files, &{&1["file_id"], &1["name"]})
         statuses = await_import(user, vault, link, files)
+        :ok = RemoteImport.mark_reported(user, link, Map.values(statuses))
         import_reply(import_folder(user, link, args["folder"]), files, names, statuses)
       else
         {:error, {:invalid, field}} ->
           ToolError.error(:invalid_arguments, "files: #{field} is missing or invalid")
 
-        {:error, {:refused, _reason}} ->
+        {:error, :links_refused} ->
           ToolError.error(
             :invalid_arguments,
-            "files: a download_url is not a ChatGPT file link this server accepts. " <>
+            "files: no download_url is a ChatGPT file link this server accepts. " <>
               upload_link_pointer()
           )
 
@@ -879,14 +880,6 @@ defmodule Engram.MCP.Handlers do
       {:error, "Importing chat files is not available on this server. " <> upload_link_pointer()}
     end
   end
-
-  # The P5 probe (spec section 7.1): stores and fetches nothing; records and
-  # echoes the argument shape and download hosts only.
-  def handle("probe_chat_files", _user, _vault, args),
-    do: probe_files("probe_chat_files", args)
-
-  def handle("probe_chat_file", _user, _vault, args),
-    do: probe_files("probe_chat_file", args)
 
   def handle("get_attachment_upload_target", user, vault, _args) do
     base = EngramWeb.ApiUrl.base()
@@ -3128,21 +3121,6 @@ defmodule Engram.MCP.Handlers do
     end
   end
 
-  defp probe_files(tool, args) do
-    alias Engram.Attachments.RemoteImport
-
-    if RemoteImport.enabled?() do
-      shape = RemoteImport.record_shape(tool, RemoteImport.file_args(tool, args))
-
-      {:ok,
-       "Probe recorded (nothing was downloaded or stored). Items: #{shape.items}. " <>
-         "Hosts: #{Enum.join(shape.hosts, ", ")}. Fields: #{Enum.join(shape.fields, "; ")}.",
-       %{"items" => shape.items, "hosts" => shape.hosts, "fields" => shape.fields}}
-    else
-      {:error, "Importing chat files is not available on this server. " <> upload_link_pointer()}
-    end
-  end
-
   defp import_reply(folder, files, names, by_id) do
     alias Engram.Attachments.RemoteImport
 
@@ -3196,6 +3174,19 @@ defmodule Engram.MCP.Handlers do
 
   defp import_status_text("source_expired"),
     do: "the chat's link expired; call import_chat_files again with the same files"
+
+  defp import_status_text(code) when code in ~w(link_refused owner_refused),
+    do:
+      "refused: its download link is not on one of ChatGPT's file servers; " <>
+        "use create_upload_link for this file"
+
+  defp import_status_text("owner_unchecked"),
+    do:
+      "not saved: could not confirm that its download link is on one of ChatGPT's file " <>
+        "servers; call import_chat_files again later, or use create_upload_link for this file"
+
+  defp import_status_text("gone"),
+    do: "no longer in the vault; call import_chat_files again with the same files to import it"
 
   defp import_status_text(code), do: "not saved (#{code})"
 

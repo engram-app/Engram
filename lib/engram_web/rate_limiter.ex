@@ -44,6 +44,7 @@ defmodule EngramWeb.RateLimiter do
           | :checkout_status
           | :device_user_code
           | :email
+          | :blob_owner
           | :other
 
   @doc """
