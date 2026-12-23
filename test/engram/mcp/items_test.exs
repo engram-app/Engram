@@ -255,6 +255,25 @@ defmodule Engram.MCP.ItemsTest do
       assert note?(ctx, "New.md")
     end
 
+    # Clients on an older tool list still call it.
+    test "the retired rename_note keeps a note's extension too", ctx do
+      put_note(ctx, "a.md")
+
+      rename = fn from, to ->
+        args = %{"old_path" => from, "new_path" => to}
+        Handlers.handle("rename_note", ctx.user, ctx.vault, args)
+      end
+
+      for to <- ["b.MD", "b", "b.txt", "b.canvas", "Archive v1.2"] do
+        assert {:error, {:invalid_arguments, msg}} = rename.("a.md", to)
+        assert msg =~ "Nothing was renamed"
+      end
+
+      assert note?(ctx, "a.md")
+      assert {:error, {:invalid_path, _}} = rename.("a.md", "../b.MD")
+      assert {:ok, _, %{"new_path" => "Dir/b.md"}} = rename.("a.md", "Dir/b.md")
+    end
+
     test "an encoded path does not hide the extension it has", ctx do
       put_att(ctx, "pic.png")
       assert {:error, {:invalid_arguments, _}} = move(ctx, ["pic%2Epng"], "Archive")
