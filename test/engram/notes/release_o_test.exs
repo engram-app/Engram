@@ -127,6 +127,72 @@ defmodule Engram.Notes.ReleaseOTest do
     end
   end
 
+  # The tenant check no index can serve is right only beside the lookup by id.
+  # Beside release N's `path_id` filter it reads every tenant's notes, so the
+  # two must come from ONE `names_only?/0` answer: it is cached for a minute
+  # and turns over between any two reads (a reopened ledger, a lost guard).
+  test "names turning off mid-lookup never pairs the two lookups' halves", %{user: u, vault: v} do
+    # Written before the gate opens, so it has a stored path and either lookup
+    # finds it.
+    _ = put(u, v, "A/x.md")
+    names_only!()
+
+    for nth <- 1..4 do
+      :ok = ServiceConfig.put_override(:path_write_gate, true)
+
+      sql =
+        notes_sql(fn ->
+          off_after_guard_read!(nth, fn -> assert Notes.note_exists?(u, v, "A/x.md") end)
+        end)
+
+      assert [lookup] = Enum.filter(sql, &(&1 =~ ~r/^SELECT .*FROM "notes" AS n0/s))
+      assert lookup =~ "IS TRUE" == (lookup =~ "name_key = "), "read #{nth}:\n#{lookup}"
+    end
+  end
+
+  # Turns the gate off right after this process's `nth` read of the name guard.
+  defp off_after_guard_read!(nth, fun) do
+    me = self()
+    left = :counters.new(1, [])
+    id = "guard-read-#{System.unique_integer([:positive])}"
+
+    :telemetry.attach(
+      id,
+      [:engram, :repo, :query],
+      fn _event, _measurements, meta, _config ->
+        if self() == me and meta.query =~ "i.indisvalid" do
+          :counters.add(left, 1, 1)
+
+          if :counters.get(left, 1) == nth,
+            do: ServiceConfig.put_override(:path_write_gate, false)
+        end
+      end,
+      nil
+    )
+
+    try do
+      fun.()
+    after
+      :telemetry.detach(id)
+    end
+  end
+
+  test "a path held in another vault, or by another user, is not found", %{user: u, vault: v} do
+    names_only!()
+    _ = put(u, v, "A/x.md")
+    _ = put(u, v, "r.md")
+    other = insert(:vault, user: u)
+    {:ok, stranger} = Fixtures.user_with_dek_fixture()
+
+    for path <- ["A/x.md", "r.md"] do
+      assert Notes.note_exists?(u, v, path)
+      refute Notes.note_exists?(u, other, path)
+      refute Notes.note_exists?(stranger, v, path)
+      assert {:error, :not_found} = Notes.get_note(u, other, path)
+      assert :absent = Notes.delete_note_reporting(u, other, path)
+    end
+  end
+
   describe "names-only collision checks after the drop" do
     # The post-P shape (and the rollback-to-O shape): the live path indexes
     # gone, here inside the test's transaction. A move, rename or batch

@@ -447,6 +447,9 @@ defmodule Engram.QueryPlan do
           index == "notes_pkey" ->
             next =~ ~r/\bid = /
 
+          index == "notes_by_name_key_live" ->
+            next =~ "name_key ="
+
           String.starts_with?(index, "notes_user_") ->
             next =~ "user_id =" and next =~ "vault_id ="
 
