@@ -191,7 +191,10 @@ defmodule Engram.Crypto.AadRebind do
     legacy_version = Crypto.row_version_legacy()
 
     rows =
-      from(n in Note, where: n.user_id == ^user_id and n.dek_version == ^legacy_version)
+      from(n in Note,
+        where: n.user_id == ^user_id and n.dek_version == ^legacy_version,
+        order_by: n.id
+      )
       |> NoteBody.select_note()
       |> Repo.all()
 
@@ -236,57 +239,79 @@ defmodule Engram.Crypto.AadRebind do
   decrypt.
   """
   @spec rebind_note(Note.t(), binary()) :: :ok | :stale | {:error, term()}
-  def rebind_note(%Note{id: id} = note, dek) do
+  def rebind_note(%Note{id: id}, dek) do
+    legacy = Crypto.row_version_legacy()
+
+    # Locked, then read: a delete can write a path between the caller's read
+    # and this one, and the rebind must seal what the row holds now.
+    held =
+      from(n in Note,
+        where: n.id == ^id and n.dek_version == ^legacy,
+        lock: "FOR UPDATE",
+        select: n.id
+      )
+      |> Repo.one()
+
+    case held && Repo.one(NoteBody.select_note(from(n in Note, where: n.id == ^id))) do
+      nil -> :stale
+      note -> rebind_locked(note, dek)
+    end
+  end
+
+  defp rebind_locked(%Note{id: id} = note, dek) do
     with {:ok, content} <- decrypt_legacy(note.content_ciphertext, note.content_nonce, dek),
          {:ok, title} <- decrypt_legacy(note.title_ciphertext, note.title_nonce, dek),
          {:ok, path} <- decrypt_legacy(note.path_ciphertext, note.path_nonce, dek),
          {:ok, folder} <- decrypt_legacy(note.folder_ciphertext, note.folder_nonce, dek),
          {:ok, tags_bin} <- decrypt_legacy(note.tags_ciphertext, note.tags_nonce, dek) do
-      {content_ct, content_n} =
-        Envelope.encrypt(content, dek, Crypto.aad_for_row(:notes, :content, id))
+      {content_ct, content_n} = rebind(content, dek, :content, id)
+      {title_ct, title_n} = rebind(title, dek, :title, id)
+      {path_ct, path_n} = rebind(path, dek, :path, id)
+      {folder_ct, folder_n} = rebind(folder, dek, :folder, id)
+      {tags_ct, tags_n} = rebind(tags_bin, dek, :tags, id)
 
-      {title_ct, title_n} =
-        Envelope.encrypt(title, dek, Crypto.aad_for_row(:notes, :title, id))
-
-      {path_ct, path_n} =
-        Envelope.encrypt(path, dek, Crypto.aad_for_row(:notes, :path, id))
-
-      {folder_ct, folder_n} =
-        Envelope.encrypt(folder, dek, Crypto.aad_for_row(:notes, :folder, id))
-
-      {tags_ct, tags_n} =
-        Envelope.encrypt(tags_bin, dek, Crypto.aad_for_row(:notes, :tags, id))
+      # A note with no stored path (release N) has its name already, stamped
+      # on the name's own nonce: nothing here touches it.
+      name_keys =
+        if path,
+          do:
+            Engram.Notes.Name.keys(
+              :notes,
+              dek,
+              Crypto.dek_filter_key_from_bytes(dek),
+              id,
+              path,
+              path_n
+            ),
+          else: []
 
       legacy_version = Crypto.row_version_legacy()
 
+      sealed = [
+        content_nonce: content_n,
+        title_ciphertext: title_ct,
+        title_nonce: title_n,
+        path_ciphertext: path_ct,
+        path_nonce: path_n,
+        folder_ciphertext: folder_ct,
+        folder_nonce: folder_n,
+        tags_ciphertext: tags_ct,
+        tags_nonce: tags_n
+      ]
+
+      # A column the row does not hold is left out of the write.
+      set =
+        Enum.reject(sealed, fn {_column, value} -> is_nil(value) end) ++
+          [
+            dek_version: @target_version,
+            # Bound now, so it is NoteMeta's work: re-derive its title,
+            # tags and links (see `hand_to_note_meta/0`).
+            meta_version: nil
+          ] ++ name_keys
+
       {count, _} =
         from(n in Note, where: n.id == ^id and n.dek_version == ^legacy_version)
-        |> Repo.update_all(
-          set:
-            [
-              content_nonce: content_n,
-              title_ciphertext: title_ct,
-              title_nonce: title_n,
-              path_ciphertext: path_ct,
-              path_nonce: path_n,
-              folder_ciphertext: folder_ct,
-              folder_nonce: folder_n,
-              tags_ciphertext: tags_ct,
-              tags_nonce: tags_n,
-              dek_version: @target_version,
-              # Bound now, so it is NoteMeta's work: re-derive its title,
-              # tags and links (see `hand_to_note_meta/0`).
-              meta_version: nil
-            ] ++
-              Engram.Notes.Name.keys(
-                :notes,
-                dek,
-                Crypto.dek_filter_key_from_bytes(dek),
-                id,
-                path,
-                path_n
-              )
-        )
+        |> Repo.update_all(set: set)
 
       if count == 1 do
         _ = NoteBody.put!({id, content_ciphertext: content_ct, content_nonce: content_n})
@@ -402,6 +427,12 @@ defmodule Engram.Crypto.AadRebind do
       :ok
     end
   end
+
+  # A column the row does not hold stays empty.
+  defp rebind(nil, _dek, _column, _id), do: {nil, nil}
+
+  defp rebind(plain, dek, column, id),
+    do: Envelope.encrypt(plain, dek, Crypto.aad_for_row(:notes, column, id))
 
   defp decrypt_legacy(nil, _nonce, _dek), do: {:ok, nil}
   defp decrypt_legacy(_ct, nil, _dek), do: {:ok, nil}
