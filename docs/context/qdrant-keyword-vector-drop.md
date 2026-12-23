@@ -185,7 +185,10 @@ Follow it in Loki, `keyword vector drop`:
 3. `refused` names the reason; it looks again at the next hourly run. It also wants the
    last kwsearch repair walk finished within 26 hours with 0 repaired (trashed
    notes included) and 0 skipped: stricter than step 2 above, and refuses
-   when the walk before it repaired anything (`repeats` in its cursor). What the
+   when the walk before it repaired anything (`repeats` in its cursor). So the
+   clean repeat an hour after a repairing walk is not enough: the next daily walk
+   (24 to 25 hours on) must be clean too. Releases before this job already write
+   that row, so a deploy adds no walk. What the
    walk before it SKIPPED, and the read failures, are yours to check. It
    refuses too while kwsearch does not answer, is loading, or serves another
    index than that walk checked.

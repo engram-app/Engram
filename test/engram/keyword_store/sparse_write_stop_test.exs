@@ -23,6 +23,7 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
   alias Engram.Parsers.Markdown
   alias Engram.Rebuild
   alias Engram.ServiceConfig
+  alias Engram.ServiceConfig.Flags
   alias Engram.Vector.Qdrant
   alias Engram.Workers.EmbedNote
   alias Engram.Workers.RebuildStaleNote
@@ -35,7 +36,7 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
   @content "# Plan\n\nRunning containers in production.\n\n## Notes\n\nDeploying daily."
   @upsert_op Feed.ops().upsert
 
-  setup do
+  setup tags do
     bypass = Bypass.open()
     ServiceConfig.put_override(:qdrant_url, "http://localhost:#{bypass.port}")
     test_pid = self()
@@ -82,7 +83,9 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
     Engram.KeywordStoreRecorder.install()
     ServiceConfig.put_override(:keyword_feed, true)
     ServiceConfig.put_override(:keyword_read, :tantivy)
-    ServiceConfig.put_override(:keyword_sparse_write, false)
+
+    # An override beats the flags file, which a `:stop_by_flag` test uses instead.
+    if !tags[:stop_by_flag], do: ServiceConfig.put_override(:keyword_sparse_write, false)
 
     %{user: user, vault: vault, info: info, bypass: bypass}
   end
@@ -381,6 +384,47 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
       ServiceConfig.put_override(:keyword_sparse_write, true)
       assert swept() == [skipped.id]
       assert :ok = refresh(ctx, skipped)
+      assert IndexVersions.run_pass() == :done
+    end
+
+    # The same restart through the app's own boot child and a real flags file.
+    # On staging the first load came 0.9 s after the sweep could start.
+    @tag :stop_by_flag
+    test "the node's boot sweep waits for the flags, and the undo still heals", ctx do
+      path = start_flags(%{"keyword_sparse_write" => false})
+      skipped = write(ctx, @content)
+      :ok = embed(ctx, skipped)
+      assert stamp(skipped) == -target()
+      marker = Cursor.get("keyword:sparse_gap")
+      assert marker
+      Repo.delete_all(Oban.Job)
+
+      :ok = stop_supervised(Flags)
+      :persistent_term.erase({Flags, :flags})
+      assert KeywordStore.sparse_written?(), "HARNESS: the default is not the wrong answer"
+
+      {Task, sweep} = Engram.Application.boot_sweep_child(queues: [maintenance: 2])
+      booting = Task.async(sweep)
+      assert Task.yield(booting, 1_000) == nil
+      refute_enqueued(worker: ReconcileEmbeddings)
+
+      # Another sweep, the cron's, on the node at that moment.
+      assert :ok = perform_job(ReconcileEmbeddings, %{})
+      assert Cursor.get("keyword:sparse_gap") == marker
+
+      start_supervised!({Flags, {:file, path}})
+      assert {:ok, _} = Task.yield(booting, 10_000)
+      assert_enqueued(worker: ReconcileEmbeddings)
+      refute KeywordStore.sparse_written?()
+      assert swept() == []
+      assert Cursor.get("keyword:sparse_gap") == marker
+
+      Repo.delete_all(Oban.Job)
+      write_flags(path, %{"keyword_sparse_write" => true})
+      assert swept() == [skipped.id]
+      assert :ok = refresh(ctx, skipped)
+      assert stamp(skipped) == target()
+      assert Cursor.get("keyword:sparse_gap") == nil
       assert IndexVersions.run_pass() == :done
     end
 

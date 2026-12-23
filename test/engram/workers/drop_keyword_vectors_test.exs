@@ -13,6 +13,7 @@ defmodule Engram.Workers.DropKeywordVectorsTest do
   alias Engram.Maintenance.Cursor
   alias Engram.ServiceConfig
   alias Engram.Workers.DropKeywordVectors, as: Drop
+  alias Engram.Workers.ReconcileKeywordIndex
 
   @cursor "keyword_vector_drop"
   @col "engram_notes"
@@ -340,6 +341,24 @@ defmodule Engram.Workers.DropKeywordVectorsTest do
 
       refute_deleted()
     end
+  end
+
+  # The real walks, from the row a release without this job left: a repair, its
+  # clean repeat an hour later, then the daily walk.
+  test "the clean repeat of a repairing walk is not enough, the next daily walk is", ctx do
+    start_flags(both())
+    epoch = %{id: "e1", rebuilding: false}
+    repaired_at = DateTime.to_unix(ctx.now) - 25 * 3600
+    walk(%{"done_at" => repaired_at, "repaired" => 192})
+
+    assert ReconcileKeywordIndex.run(epoch, repaired_at + 3600) == :done
+    assert %{"repeats" => 1} = Cursor.get("keyword_reconcile")
+    assert run(ctx.now) =~ "refused"
+    assert state() == nil
+
+    assert ReconcileKeywordIndex.run(epoch, repaired_at + 25 * 3600) == :done
+    assert run(ctx.now) =~ "armed"
+    assert state() == "armed"
   end
 
   # kwsearch lost its index after the walk: the stored vectors are the only
