@@ -37,7 +37,9 @@ defmodule Engram.Vector.QdrantKeywordVectorDropTest do
 
     dense = for _ <- 1..@points, do: point(%{"dense" => vector(), "keyword" => @sparse})
     bare = point(%{"keyword" => @sparse})
-    :ok = Qdrant.upsert_points(col, [bare | dense])
+
+    for page <- Enum.chunk_every([bare | dense], Qdrant.max_write_batch()),
+        do: :ok = Qdrant.upsert_points(col, page)
 
     %{col: col, bare: bare, dense: dense}
   end
