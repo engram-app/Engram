@@ -174,14 +174,13 @@ the second one last. Neither does anything alone. On staging the collection is
 checks that a name is there and the time is recent**: that the backup exists, is
 complete and was taken after the stop is yours to check (step 5).
 
-`Engram.Workers.DropKeywordVectors` looks every hour at minute 15 (not at 05, 10
-and 11 UTC), and every
-10 minutes once armed.
+`Engram.Workers.DropKeywordVectors` looks every hour at minute 0 (not at 02, 10
+and 11 UTC), and every 10 minutes once armed.
 Follow it in Loki, `keyword vector drop`:
 
 1. `armed`: every check passed. **You have about 30 minutes**: removing either
-   flag cancels. The last look falls at about minute 45 or 55, and minute 52 is
-   when the daily repair walk can start. If that walk is still running at the last
+   flag cancels. The last look falls at about minute 30 or 40, before minute 52,
+   when the daily repair walk can start. If a walk is still running at the last
    look, the drop refuses and starts over at the next hourly look.
 2. `deleting the stored keyword vectors, no undo`, with the collection, points
    count and backup, then `done`.
@@ -248,9 +247,9 @@ Before the call: remove `keyword_vector_drop_confirm`, or both flags (infra's
 check refuses a confirmation left without its order). A broken value cancels
 too. Right before the call the job reads the flags source itself, not the node's
 copy, and refuses when the source does not answer. It also refuses when
-`keyword_read`, `keyword_sparse_write` or `kwsearch_read_gen` has another valid
-value there than the checks ran on, so an applied rollback of one stops the drop
-even with both drop flags left in. Have the PR that removes the drop flags
+`keyword_read`, `keyword_sparse_write` or `kwsearch_read_gen` has another value
+there than the checks ran on, an invalid one included, so an applied rollback of
+one stops the drop even with both drop flags left in. Have the PR that removes the drop flags
 open and green before you merge the second flag: merge and apply must finish within
 the 30 minutes after `armed`. In prod a merge took 13 minutes to reach the last node
 (engram-infra#2358, 2026-12-23); only the apply has to finish, the job reads the

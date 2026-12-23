@@ -313,6 +313,19 @@ defmodule Engram.Workers.DropKeywordVectorsTest do
       end
     end
 
+    for {key, value} <- [
+          {"keyword_read", "Sparse"},
+          {"keyword_sparse_write", "true"},
+          {"kwsearch_read_gen", 9}
+        ] do
+      test "#{key}, with an invalid value, stops the request", ctx do
+        File.write!(ctx.path, Jason.encode!(%{ctx.doc | unquote(key) => unquote(value)}))
+        assert run(later(ctx)) =~ "refused"
+        refute_deleted()
+        assert state() == nil
+      end
+    end
+
     test "and polled while the checks run stops the request", ctx do
       multicall = fn [@peer] ->
         write_flags(ctx.path, %{ctx.doc | "keyword_read" => "sparse"})

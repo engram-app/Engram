@@ -210,7 +210,7 @@ defmodule Engram.ServiceConfig.Flags do
   defp load(state, body, version) do
     state = %{state | last_body: body}
 
-    case parse(body) do
+    case parse(body, current()) do
       {:ok, flags} ->
         first? = not state.loaded?
         state = install(state, flags)
@@ -228,13 +228,14 @@ defmodule Engram.ServiceConfig.Flags do
     end
   end
 
-  # The document's valid flag keys (`build/2`), or `:error` for a bad one. A
+  # The document's valid flag keys (`build/2`, a bad value falls back to `old`),
+  # or `:error` for a bad one. A
   # reviewed file is a few KB; anything over the cap is not one.
-  defp parse(body) when byte_size(body) > @max_body, do: :error
+  defp parse(body, _old) when byte_size(body) > @max_body, do: :error
 
-  defp parse(body) do
+  defp parse(body, old) do
     case decode(body) do
-      {:ok, doc} when is_map(doc) -> {:ok, build(doc, current())}
+      {:ok, doc} when is_map(doc) -> {:ok, build(doc, old)}
       _ -> :error
     end
   end
@@ -244,7 +245,8 @@ defmodule Engram.ServiceConfig.Flags do
   starts (the boot steps, `Engram.Release.BootStep`, in the migrate
   eval): the reader's own source read and parse, bounded by `timeout_ms`.
   `{:ok, flags}` (an empty body is no flags), or `{:error, reason}` for an
-  unreachable source, a bad document or a timeout. Installs nothing.
+  unreachable source, a bad document or a timeout. An invalid value is a missing
+  key: this node's old value is not what the source says. Installs nothing.
   """
   @spec read_once({:file, String.t()} | {:appconfig, map()}, pos_integer()) ::
           {:ok, map()} | {:error, term()}
@@ -262,9 +264,14 @@ defmodule Engram.ServiceConfig.Flags do
   # would kill it before `Task.yield/2` could report one.
   defp once(source) do
     case read(%{source: source, token: nil}) do
-      {:ok, "", _version, _state} -> {:ok, %{}}
-      {:ok, body, _version, _state} -> with :error <- parse(body), do: {:error, :invalid_document}
-      {:error, reason, _state} -> {:error, reason}
+      {:ok, "", _version, _state} ->
+        {:ok, %{}}
+
+      {:ok, body, _version, _state} ->
+        with :error <- parse(body, %{}), do: {:error, :invalid_document}
+
+      {:error, reason, _state} ->
+        {:error, reason}
     end
   rescue
     e -> {:error, Metadata.safe_reason(e)}
