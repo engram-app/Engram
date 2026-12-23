@@ -89,7 +89,9 @@ defmodule Engram.MCP.Items do
 
   defp step(path, state, item, fun) do
     case guarded(fun, path, state) do
-      {:stopped, {code, _message} = error} -> {failed(error, item.(path)), {:stopped, code}}
+      {:stopped, error} -> {failed(error, item.(path)), {:stopped, elem(error, 0)}}
+      # Failed, but part of it may have landed: a later crash must not lose it.
+      {:partial, failure} -> {failure, :landed}
       {:ok, _text, _item, _undo} = done -> {done, :landed}
       failure -> {failure, state}
     end
@@ -103,25 +105,42 @@ defmodule Engram.MCP.Items do
     kind, reason -> stopped(kind, reason, path)
   end
 
+  # The same split as the controller's `run_tool_handler/4`: load is a warning
+  # and clears on its own, a statement past its bound is one too but would time
+  # out again, anything else is an error.
   defp stopped(kind, reason, path) do
-    Logger.error(
+    partly = "Stopped at #{path}. Part of it may be applied; check it"
+
+    {level, error} =
+      case reason do
+        %SeqGate.BusyError{} ->
+          {:warning, ToolError.busy(partly)}
+
+        %Engram.Crypto.RotationInProgressError{} ->
+          {:warning, ToolError.busy(partly)}
+
+        %Engram.Repo.ShedError{code: :lock_not_available} ->
+          {:warning, ToolError.busy(partly)}
+
+        %Engram.Repo.ShedError{} ->
+          {:warning,
+           {:tool_error, partly <> ". It took too long on the server; narrow it before retrying."}}
+
+        _ ->
+          {:error, {:tool_error, partly <> ", then retry it."}}
+      end
+
+    Logger.log(
+      level,
       "mcp batch stopped partway",
-      Metadata.with_category(:error, :http,
+      Metadata.with_category(level, :http,
         kind: kind,
         reason_label: Engram.Telemetry.error_kind(reason)
       )
     )
 
-    {:stopped,
-     {stop_code(reason),
-      "Stopped at #{path}. Part of it may be applied; check it, then retry it."}}
+    {:stopped, error}
   end
-
-  # Load clears on its own (the controller's `busy_result/2` has the same set).
-  defp stop_code(%SeqGate.BusyError{}), do: :rate_limited
-  defp stop_code(%Engram.Crypto.RotationInProgressError{}), do: :rate_limited
-  defp stop_code(%Engram.Repo.ShedError{code: :lock_not_available}), do: :rate_limited
-  defp stop_code(_reason), do: :tool_error
 
   defp move_one(user, vault, from, to) do
     kind = kind(user, vault, from)
@@ -136,7 +155,8 @@ defmodule Engram.MCP.Items do
   # it drops the .md, and devices stop seeing a note.
   defp refuse_folder_name(user, vault, kind, from, to) do
     if kind != "folder" and not String.ends_with?(to, "/") and
-         (not keeps_extension?(from, PathSanitizer.sanitize(to)) or folder?(user, vault, to)),
+         (not keeps_extension?(PathSanitizer.sanitize(from), PathSanitizer.sanitize(to)) or
+            folder?(user, vault, to)),
        do:
          ToolError.error(
            :invalid_arguments,
@@ -146,15 +166,21 @@ defmodule Engram.MCP.Items do
        else: :ok
   end
 
-  # A note stays a note file. Any other file keeps an extension, and what
-  # follows the dot in "Archive v1.2" or "2. Areas" is not one: an extension
-  # has a letter and no space, unless it is the one the file had (".001").
+  # A note keeps its own extension: as a canvas, markdown does not open, and
+  # `note_file?/1` also takes names that only some filesystem reads as a note
+  # ("a.md.", ".md"). One stored under such a name may move to a real one. Any
+  # other file keeps an extension, and what follows the dot in "Archive v1.2"
+  # or "2. Areas" is not one: an extension has a letter and no space, unless it
+  # is the one the file had (".001").
   defp keeps_extension?(from, to) do
-    {old, new} = {Path.extname(from), Path.extname(to)}
+    {old, new} = {String.downcase(Path.extname(from)), String.downcase(Path.extname(to))}
+    note_exts = PathSanitizer.note_extensions()
 
-    if PathSanitizer.note_file?(from),
-      do: PathSanitizer.note_file?(to),
-      else: old == "" or new == old or new =~ ~r/\A\.\S*\p{L}\S*\z/u
+    cond do
+      old in note_exts -> new == old
+      PathSanitizer.note_file?(from) -> new in note_exts
+      true -> old == "" or new == old or new =~ ~r/\A\.\S*\p{L}\S*\z/u
+    end
   end
 
   defp move_as(kind, user, vault, from, to) do
@@ -219,8 +245,11 @@ defmodule Engram.MCP.Items do
         {:ok, delete_text(text, undo), item, undo}
 
       {:error, error} ->
-        error = if partial?, do: with_undo(error, op), else: error
-        failed(error, %{"path" => path, "kind" => kind})
+        item = %{"path" => path, "kind" => kind}
+
+        if partial?,
+          do: {:partial, failed(with_undo(error, op), item)},
+          else: failed(error, item)
     end
   end
 

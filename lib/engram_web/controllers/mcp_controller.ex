@@ -1328,17 +1328,14 @@ defmodule EngramWeb.McpController do
 
   defp busy_result(tool, reason) do
     log_shed(tool, reason)
-    retry_s = EngramWeb.Plugs.RetryAfter.busy_seconds()
 
     err =
-      {:rate_limited,
-       "The vault is busy with other writes, so this did not finish. Part of it may " <>
-         "already be applied; check the result, then retry in #{retry_s} seconds."}
+      ToolError.busy(
+        "The vault is busy with other writes, so this did not finish. Part of it may " <>
+          "already be applied; check the result"
+      )
 
-    {{:ok, payload}, :error, bytes} =
-      {error_result(err), :error, byte_size_safe(ToolError.message(err))}
-
-    {{:ok, put_in(payload, ["_meta", "engram.page/retry_after_s"], retry_s)}, :error, bytes}
+    {error_result(err), :error, byte_size_safe(ToolError.message(err))}
   end
 
   defp log_shed(tool, reason) do

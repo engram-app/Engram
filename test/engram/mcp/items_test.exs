@@ -72,6 +72,40 @@ defmodule Engram.MCP.ItemsTest do
     end
   end
 
+  # Another writer holds the vault's gate for the whole test.
+  defp hold_gate(vault_id) do
+    wait = Application.fetch_env!(:engram, :seq_gate_wait_ms)
+    test = self()
+
+    pid =
+      spawn(fn ->
+        SeqGate.with_vault(vault_id, fn ->
+          send(test, :gate_held)
+          Process.sleep(:infinity)
+        end)
+      end)
+
+    on_exit(fn ->
+      Process.exit(pid, :kill)
+      Application.put_env(:engram, :seq_gate_wait_ms, wait)
+    end)
+
+    assert_receive :gate_held
+    Application.put_env(:engram, :seq_gate_wait_ms, 50)
+  end
+
+  # Folder deletes commit one row at a time.
+  defp delete_one_by_one do
+    prev = Application.get_env(:engram, :folder_delete_chunk)
+    Application.put_env(:engram, :folder_delete_chunk, 1)
+
+    on_exit(fn ->
+      if prev,
+        do: Application.put_env(:engram, :folder_delete_chunk, prev),
+        else: Application.delete_env(:engram, :folder_delete_chunk)
+    end)
+  end
+
   defp assert_schema(name, structured) do
     {:ok, tool} = Tools.get(name)
     assert {:ok, _} = JSV.validate(structured, JSV.build!(tool.outputSchema))
@@ -183,6 +217,31 @@ defmodule Engram.MCP.ItemsTest do
       assert note?(ctx, "v1.2 plan.md") and att?(ctx, "pic v1.2.jpeg")
     end
 
+    # Each of these passes for a note's name on some filesystem, but no device
+    # opens it as the note: a hidden file, another extension, another format.
+    test "a note keeps its own extension, spelled as devices read it", ctx do
+      put_note(ctx, "a.md")
+
+      for to <- ["b.md.", ".md", "Dir/.md", "b.\uFF4D\uFF44", "b.m\u200Bd", "b.canvas"] do
+        assert {:error, {:invalid_arguments, _}} = move(ctx, ["a.md"], to)
+      end
+
+      assert note?(ctx, "a.md")
+      assert {:ok, _, _} = move(ctx, ["a.md"], "/\u00FC \u00F1.MD")
+      assert note?(ctx, "\u00FC \u00F1.MD")
+
+      canvas = %{"path" => "b.canvas", "content" => "{}"}
+      {:ok, _} = Notes.upsert_note(ctx.user, ctx.vault, canvas, actor: "api")
+      assert {:error, {:invalid_arguments, _}} = move(ctx, ["b.canvas"], "b.md")
+      assert {:ok, _, _} = move(ctx, ["b.canvas"], "c.canvas")
+    end
+
+    test "an encoded path does not hide the extension it has", ctx do
+      put_att(ctx, "pic.png")
+      assert {:error, {:invalid_arguments, _}} = move(ctx, ["pic%2Epng"], "Archive")
+      assert att?(ctx, "pic.png")
+    end
+
     test "when every item fails the call fails, with the first item's code", ctx do
       assert {:error, {:note_not_found, msg}} = move(ctx, ["no.md"], "x.md")
       assert msg =~ "no.md"
@@ -278,15 +337,7 @@ defmodule Engram.MCP.ItemsTest do
     end
 
     test "a folder that stops halfway still tells how to undo that half", ctx do
-      prev = Application.get_env(:engram, :folder_delete_chunk)
-      Application.put_env(:engram, :folder_delete_chunk, 1)
-
-      on_exit(fn ->
-        if prev,
-          do: Application.put_env(:engram, :folder_delete_chunk, prev),
-          else: Application.delete_env(:engram, :folder_delete_chunk)
-      end)
-
+      delete_one_by_one()
       for n <- ["a", "b", "c"], do: put_att(ctx, "Big/#{n}.png")
       {:ok, %{id: id}} = Attachments.get_attachment_meta(ctx.user, ctx.vault, "Big/b.png")
 
@@ -317,6 +368,51 @@ defmodule Engram.MCP.ItemsTest do
       assert {:ok, _, %{"attachments" => 1}} =
                Handlers.handle("restore_deleted", ctx.user, ctx.vault, %{"op_id" => op})
 
+      assert att?(ctx, "Big/a.png")
+    end
+
+    test "a crash after a half deleted folder keeps that folder's undo id", ctx do
+      delete_one_by_one()
+      put_note(ctx, "A/n.md")
+      put_att(ctx, "A/a.png")
+      put_att(ctx, "A/x.png")
+      put_att(ctx, "C/z.png")
+
+      # B/x.png cannot be healed (attachment_heal_conflict_test), so the
+      # delete of B answers a conflict after B/a.png is gone.
+      {:ok, {:ok, 1}} =
+        Repo.with_tenant(ctx.user.id, fn ->
+          Notes.rename_folder_uncascaded(ctx.user, ctx.vault, "A", "B")
+        end)
+
+      {:ok, %{id: other}} = Attachments.get_attachment_meta(ctx.user, ctx.vault, "C/z.png")
+      {:ok, key} = Engram.Crypto.dek_filter_key(ctx.user)
+
+      Repo.query!(
+        "UPDATE attachments SET path_hmac = $2, folder_ref_stamp = NULL WHERE id = $1",
+        [Ecto.UUID.dump!(other), Engram.Crypto.hmac_field(key, "B/x.png")]
+      )
+
+      {{:error, error}, _log} =
+        with_log(fn -> delete(ctx, ["B", :boom], %{"recursive" => true}) end)
+
+      refute att?(ctx, "B/a.png")
+      assert [_, op] = Regex.run(~r/op_id (\S+)/, Engram.MCP.ToolError.message(error))
+
+      assert {:ok, _, %{"attachments" => 1}} =
+               Handlers.handle("restore_deleted", ctx.user, ctx.vault, %{"op_id" => op})
+    end
+
+    test "a busy vault on a folder says when to retry, and is not logged as an error", ctx do
+      put_att(ctx, "Big/a.png")
+      hold_gate(ctx.vault.id)
+
+      {{:error, error}, log} =
+        with_log(fn -> delete(ctx, ["Big"], %{"recursive" => true}) end)
+
+      assert {:rate_limited, msg, %{"engram.page/retry_after_s" => 2}} = error
+      assert msg =~ "retry in 2 seconds"
+      refute log =~ "[error]"
       assert att?(ctx, "Big/a.png")
     end
 
