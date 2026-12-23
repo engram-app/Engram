@@ -332,7 +332,12 @@ defmodule Engram.Vector.Qdrant do
       receive_timeout: ServiceConfig.get(:qdrant_search_timeout, 5_000),
       retry: false,
       max_retries: 0,
-      connect_options: [protocols: [:http1]]
+      # A stopped host answers no SYN, and `receive_timeout` does not cover
+      # the connect: without its own bound it waits Req's 30 s default.
+      connect_options: [
+        protocols: [:http1],
+        timeout: div(ServiceConfig.get(:qdrant_search_timeout, 5_000), 2)
+      ]
     )
   end
 

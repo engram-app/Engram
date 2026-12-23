@@ -18,6 +18,8 @@ defmodule Engram.Vector.QdrantReqOptsTest do
       assert opts[:retry] == false
       assert opts[:max_retries] == 0
       assert opts[:receive_timeout] <= 5_000
+      # A stopped host answers no SYN; Req's connect default is 30 s.
+      assert opts[:connect_options][:timeout] <= 2_500
     end
 
     test "indexing purpose: patient timeout, retry follows :qdrant_retry config" do

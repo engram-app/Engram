@@ -53,6 +53,14 @@ defmodule Engram.KeywordStore do
   kwsearch: it goes dense-only (`outcome: :dense_only`), as it also does
   when the sparse leg fails too (`Tantivy.hybrid_legs/4`).
 
+  ## The vector store down
+
+  kwsearch is a separate server, so while reads are `:tantivy` it still
+  answers. Hybrid then returns `{:dense_down, reason, hits}` and
+  `Engram.Search` answers with the keyword hits, loudly
+  (`Engram.Search.VectorOutage`). The sparse store lives in the vector
+  store, so with reads on `:sparse` a search fails with it.
+
   ## The sparse store is colocated
 
   `QdrantSparse` keeps keyword data on the dense point: `index/2` returns
@@ -346,7 +354,7 @@ defmodule Engram.KeywordStore do
   end
 
   @spec hybrid_search(term(), KeywordIndex.sparse(), keyword()) ::
-          {:ok, [map()]} | {:error, term()}
+          {:ok, [map()]} | Tantivy.dense_down() | {:error, term()}
   def hybrid_search(dense, sparse, search_opts) do
     :ok = Shadow.maybe_compare(sparse, search_opts)
 
@@ -360,7 +368,7 @@ defmodule Engram.KeywordStore do
   end
 
   @spec hybrid_legs(term(), KeywordIndex.sparse(), keyword()) ::
-          {:ok, [[map()]]} | {:error, term()}
+          {:ok, [[map()]]} | Tantivy.dense_down() | {:error, term()}
   def hybrid_legs(dense, sparse, search_opts) do
     case counted_read() do
       :tantivy ->

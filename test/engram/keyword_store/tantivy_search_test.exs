@@ -893,4 +893,265 @@ defmodule Engram.KeywordStore.TantivySearchTest do
     assert_received {[:engram, :search, :keyword_fallback], ^ref, _,
                      %{reason: ":kwsearch_plain_http"}}
   end
+
+  # kwsearch is a separate server: with the vector store down or restarting a
+  # hybrid search has a keyword answer in hand and must give it.
+  describe "vector store down, kwsearch up" do
+    defmodule TooWide do
+      @moduledoc false
+      # Every filter is too wide for an id scope; only `:wanted` matches it.
+      def any?(opts), do: opts[:folder] != nil
+
+      def resolve(_user, _vaults, _filter, opts) do
+        case opts[:within] do
+          nil -> {:ok, {:too_wide, {1, 1}}}
+          ids -> {:ok, {:ids, Enum.filter(ids, &(&1 == Process.get(:wanted)))}}
+        end
+      end
+    end
+
+    # Every vector-store request answers `status`, and is reported.
+    defp dense_failing(dense, status) do
+      test_pid = self()
+
+      for path <- ["/points/query", "/points"] do
+        Bypass.stub(dense, "POST", "/collections/engram_notes" <> path, fn conn ->
+          send(test_pid, {:dense_request, path})
+          reply(conn, status, %{"status" => %{"error" => "down"}})
+        end)
+      end
+    end
+
+    defp with_degraded(fun) do
+      ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :search, :degraded]])
+      log = ExUnit.CaptureLog.capture_log(fn -> send(self(), {:r, fun.()}) end)
+      assert_received {:r, result}
+      {result, log, ref}
+    end
+
+    defp assert_degraded_once(ref, reason) do
+      assert_received {[:engram, :search, :degraded], ^ref, %{count: 1},
+                       %{leg: :keyword, cause: :dense, reason: ^reason}}
+
+      refute_received {[:engram, :search, :degraded], ^ref, _, _}
+    end
+
+    test "unreachable: hybrid answers with the keyword hits, loudly",
+         %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, _m, z}} do
+      embed_ok()
+      Bypass.down(dense)
+      kwsearch(kw, 200, %{"hits" => [[z, 9.0], [a, 5.0]]})
+
+      # Default diversity: the MMR pass would ask the vector store again.
+      {result, log, ref} =
+        with_degraded(fn -> Search.search(user, vault, "ferritin", mode: :hybrid) end)
+
+      assert {:ok, [%{title: "zulu", text: "ferritin zulu"}, %{title: "alpha"}]} = result
+      assert_degraded_once(ref, "transport_econnrefused")
+      assert log =~ "Search degraded to keyword-only: vector store down"
+      refute log =~ "search failed"
+    end
+
+    for status <- [500, 503, 408] do
+      test "answering #{status}: keyword hits after ONE vector-store request",
+           %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, _m, z}} do
+        embed_ok()
+        dense_failing(dense, unquote(status))
+        kwsearch(kw, 200, %{"hits" => [[z, 9.0], [a, 5.0]]})
+
+        {result, _log, ref} =
+          with_degraded(fn ->
+            Search.search(user, vault, "ferritin", mode: :hybrid, group_by_note: true)
+          end)
+
+        assert {:ok, [%{title: "zulu"}, %{title: "alpha"}]} = result
+        assert_degraded_once(ref, unquote("http_#{status}"))
+        assert_received {:dense_request, "/points/query"}
+        refute_received {:dense_request, _}
+      end
+    end
+
+    test "a refused request (400) is not an outage: the search still fails",
+         %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, _m, _z}} do
+      embed_ok()
+      dense_failing(dense, 400)
+      kwsearch(kw, 200, %{"hits" => [[a, 5.0]]})
+
+      {result, log, ref} =
+        with_degraded(fn -> Search.search(user, vault, "ferritin", mode: :hybrid) end)
+
+      assert {:error, {400, _}} = result
+      assert log =~ "search failed"
+      refute_received {[:engram, :search, :degraded], ^ref, _, _}
+    end
+
+    test "both servers down: the search fails, and says so",
+         %{dense: dense, kw: kw, user: user, vault: vault} do
+      embed_ok()
+      Bypass.down(dense)
+      Bypass.down(kw)
+
+      {result, log, ref} =
+        with_degraded(fn -> Search.search(user, vault, "ferritin", mode: :hybrid) end)
+
+      assert {:error, %Req.TransportError{}} = result
+      assert log =~ "search failed"
+      refute_received {[:engram, :search, :degraded], ^ref, _, _}
+    end
+
+    test "hanging: one search timeout in all, then the keyword hits",
+         %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, _m, _z}} do
+      ServiceConfig.put_override(:qdrant_search_timeout, 1_000)
+      embed_ok()
+      test_pid = self()
+
+      for path <- ["/points/query", "/points"] do
+        Bypass.stub(dense, "POST", "/collections/engram_notes" <> path, fn conn ->
+          send(test_pid, {:dense_request, path})
+          Process.sleep(30_000)
+          reply(conn, 200, %{"result" => []})
+        end)
+      end
+
+      # The client gives up first; see the slow-kwsearch test above.
+      Bypass.pass(dense)
+      kwsearch(kw, 200, %{"hits" => [[a, 5.0]]})
+
+      {us, {result, _log, ref}} =
+        :timer.tc(fn ->
+          with_degraded(fn -> Search.search(user, vault, "ferritin", mode: :hybrid) end)
+        end)
+
+      assert {:ok, [%{title: "alpha"}]} = result
+      assert_degraded_once(ref, "transport_timeout")
+      assert_received {:dense_request, "/points/query"}
+      refute_received {:dense_request, _}
+      # Well under the stub's 30 s, well over a busy CI runner's noise.
+      assert us < 10_000_000, "hybrid waited #{div(us, 1000)} ms for the vector store"
+    end
+
+    test "a filtered search keeps only the filter's notes",
+         %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, _m, _z}} do
+      inside = insert_note!(user, vault, %{path: "Health/iron.md", title: "iron"})
+      point = insert_chunk!(user, inside, Ecto.UUID.generate(), text: "ferritin iron")
+      embed_ok()
+      Bypass.down(dense)
+      kwsearch(kw, 200, %{"hits" => [[a, 9.0], [point, 5.0]]})
+
+      {result, _log, ref} =
+        with_degraded(fn ->
+          Search.search(user, vault, "ferritin", mode: :hybrid, folder: "Health")
+        end)
+
+      assert {:ok, [%{title: "iron", source_path: "Health/iron.md"}]} = result
+      assert_degraded_once(ref, "transport_econnrefused")
+    end
+
+    test "the widened round of a filtered search does not ask the vector store again",
+         %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, m, z}} do
+      QdrantStub.stub_healthy(dense, "engram_notes",
+        payload_schema: fn -> %{"n" => %{"data_type" => "uuid"}} end
+      )
+
+      wanted = insert_note!(user, vault, %{path: "Health/iron.md", title: "iron"})
+      point = insert_chunk!(user, wanted, Ecto.UUID.generate(), text: "ferritin iron")
+      Process.put(:wanted, wanted.id)
+      ServiceConfig.put_override(:note_filter, TooWide)
+
+      embed_ok()
+      dense_failing(dense, 503)
+      test_pid = self()
+
+      Bypass.expect(kw, "POST", "/search", fn conn ->
+        {:ok, raw, conn} = Plug.Conn.read_body(conn)
+        %{"limit" => limit} = Jason.decode!(raw)
+        send(test_pid, {:kw_limit, limit})
+        hits = [[a, 9.0], [m, 8.0], [z, 7.0], [point, 5.0]]
+        reply(conn, 200, %{"hits" => Enum.take(hits, limit)})
+      end)
+
+      {result, _log, ref} =
+        with_degraded(fn ->
+          Search.search(user, vault, "ferritin",
+            mode: :hybrid,
+            folder: "Health",
+            limit: 1,
+            diversity: 0
+          )
+        end)
+
+      assert {:ok, [%{title: "iron"}]} = result
+      assert_received {:kw_limit, 2}
+      assert_received {:kw_limit, 16}
+      assert_degraded_once(ref, "http_503")
+      assert_received {:dense_request, "/points/query"}
+      refute_received {:dense_request, _}
+    end
+
+    for mode <- [:hybrid, :keyword] do
+      test "#{mode}: a hit whose row holds no text stays, with an empty one",
+           %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, _m, _z}} do
+        old = insert_note!(user, vault, %{path: "old.md", title: "old"})
+        point = insert_chunk!(user, old, Ecto.UUID.generate(), [])
+        if unquote(mode) == :hybrid, do: embed_ok()
+        Bypass.down(dense)
+        kwsearch(kw, 200, %{"hits" => [[point, 9.0], [a, 5.0]]})
+
+        {result, log, _ref} =
+          with_degraded(fn ->
+            Search.search(user, vault, "ferritin", mode: unquote(mode), diversity: 0)
+          end)
+
+        assert {:ok, [%{title: "old", text: ""}, %{title: "alpha", text: "ferritin alpha"}]} =
+                 result
+
+        refute log =~ "search failed"
+      end
+    end
+
+    test "keyword mode at the default diversity answers after ONE vector-store request",
+         %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, _m, z}} do
+      old = insert_note!(user, vault, %{path: "old.md", title: "old"})
+      point = insert_chunk!(user, old, Ecto.UUID.generate(), [])
+      dense_failing(dense, 503)
+      kwsearch(kw, 200, %{"hits" => [[z, 9.0], [a, 5.0], [point, 1.0]]})
+
+      {result, _log, ref} =
+        with_degraded(fn -> Search.search(user, vault, "ferritin", mode: :keyword) end)
+
+      assert {:ok, [%{title: "zulu"}, %{title: "alpha"}, %{title: "old"}]} = result
+      # Keyword mode was asked for: nothing degraded.
+      refute_received {[:engram, :search, :degraded], ^ref, _, _}
+      assert_received {:dense_request, "/points"}
+      refute_received {:dense_request, _}
+    end
+
+    test "vector mode has no keyword answer: it fails",
+         %{dense: dense, user: user, vault: vault} do
+      embed_ok()
+      Bypass.down(dense)
+
+      {result, _log, ref} =
+        with_degraded(fn -> Search.search(user, vault, "ferritin", mode: :vector) end)
+
+      assert {:error, %Req.TransportError{}} = result
+      refute_received {[:engram, :search, :degraded], ^ref, _, _}
+    end
+
+    test "MCP search_notes answers with the keyword hits",
+         %{dense: dense, kw: kw, user: user, vault: vault, ids: {_a, _m, z}} do
+      embed_ok()
+      Bypass.down(dense)
+      kwsearch(kw, 200, %{"hits" => [[z, 9.0]]})
+
+      {result, _log, ref} =
+        with_degraded(fn ->
+          Engram.MCP.Handlers.handle("search_notes", user, vault, %{"query" => "ferritin"})
+        end)
+
+      assert {:ok, text, %{"results" => [_]}} = result
+      assert text =~ "zulu"
+      assert_degraded_once(ref, "transport_econnrefused")
+    end
+  end
 end

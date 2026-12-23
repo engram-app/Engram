@@ -23,6 +23,7 @@ defmodule Engram.Search do
   alias Engram.Search.NoteFilter
   alias Engram.Search.PhraseCheck
   alias Engram.Search.SearchProfile
+  alias Engram.Search.VectorOutage
   alias Engram.Vector.Qdrant
 
   alias OpenTelemetry.Tracer
@@ -845,6 +846,7 @@ defmodule Engram.Search do
           |> Keyword.put(:with_vector, diversify?)
           |> Keyword.put(:full_precision, profile.full_precision)
           |> Keyword.put(:tenant_idf, mode in [:keyword, :hybrid] and tenant_idf?(user))
+          |> Keyword.put(:vector_outage, if(mode in [:keyword, :hybrid], do: VectorOutage.new()))
           |> embed_once(within, mode, query, profile)
 
         # The Postgres name leg (renamed titles and folders, S1) fuses into
@@ -862,7 +864,7 @@ defmodule Engram.Search do
 
         with {:ok, {candidates, hits}} <-
                ranked_hits(legs, user, search_opts, within, fetch_limit),
-             {:ok, candidates} <- payload_fallback(candidates, hits, user),
+             {:ok, candidates} <- payload_fallback(candidates, hits, user, search_opts),
              vaults_by_id = load_candidate_vaults(user, vault, candidates),
              {:ok, decrypted} <-
                phase(:decrypt, fn ->
@@ -1161,21 +1163,41 @@ defmodule Engram.Search do
   # request while the store is colocated), fused by point id. No-DEK or
   # empty-query degrades to vector-only. Embedding failure (backend
   # down/rate-limited) degrades to keyword-only rather than failing a search
-  # the keyword leg could still serve.
+  # the keyword leg could still serve, and so does a vector store outage
+  # while kwsearch answers (`dense_down/3`). A later round of a search that
+  # saw that outage runs keyword-only from the start: no second timeout.
   defp run_legs(:hybrid, user, query, search_opts, profile) do
+    if VectorOutage.marked?(search_opts),
+      do: run_legs(:keyword, user, query, search_opts, profile),
+      else: run_hybrid(user, query, search_opts, profile)
+  end
+
+  # similar_to: the source note's stored dense vectors, averaged by Qdrant.
+  defp run_legs(:similar, user, {:similar, point_ids}, search_opts, _profile),
+    do: qdrant(user, fn -> Qdrant.recommend(collection(), point_ids, search_opts) end)
+
+  # Caller-supplied :mode is external input (MCP/API) — an unknown mode must
+  # return an error tuple, not raise FunctionClauseError mid-pipeline.
+  defp run_legs(_invalid_mode, _user, _query, _search_opts, _profile),
+    do: {:error, :invalid_mode}
+
+  defp run_hybrid(user, query, search_opts, profile) do
     search_opts = Keyword.put(search_opts, :fusion_shape, Fusion.shape(query))
 
     case query_embedding(query, search_opts, profile) do
       {:ok, [vector]} ->
         case sparse_query(user, query) do
           {:ok, sparse} ->
-            case search_opts[:post_filter] do
-              nil ->
-                qdrant(user, fn -> KeywordStore.hybrid_search(vector, sparse, search_opts) end)
+            result =
+              case search_opts[:post_filter] do
+                nil ->
+                  qdrant(user, fn -> KeywordStore.hybrid_search(vector, sparse, search_opts) end)
 
-              within ->
-                scoped_hybrid(user, vector, sparse, search_opts, within)
-            end
+                within ->
+                  scoped_hybrid(user, vector, sparse, search_opts, within)
+              end
+
+            dense_down(result, user, search_opts)
 
           :no_vault ->
             qdrant(user, fn -> Qdrant.search(collection(), vector, search_opts) end)
@@ -1192,34 +1214,7 @@ defmodule Engram.Search do
         # a "degraded" line in Loki for a request that returned an error.
         case sparse_query(user, query) do
           {:ok, sparse} ->
-            # This MUST be loud. Degradation is silent by construction — the
-            # caller gets a normal 200 with plausible results — so without a
-            # signal an operator whose Ollama is slow or down just gets quietly
-            # worse search forever, and in CI the vector leg can vanish
-            # suite-wide without a single line in the log. A test asserting
-            # semantic behaviour would then pass on the sparse leg and look like
-            # proof.
-            #
-            # Log the BOUNDED label, not the raw reason: on the {status, body}
-            # branch that body is the decoded provider response — unbounded and
-            # unreviewed — and this ships to Loki + CloudWatch on every degraded
-            # search. Leaking it would undercut the point of HMAC'ing folders and
-            # tags to keep content out of third-party stores.
-            Logger.warning(
-              "Search degraded to keyword-only — query embed failed",
-              Metadata.with_category(:warning, :search,
-                user_id: to_string(user.id),
-                reason_label: :embed_failed_degraded_to_keyword,
-                reason: error_label(reason)
-              )
-            )
-
-            :telemetry.execute(
-              [:engram, :search, :degraded],
-              %{count: 1},
-              %{leg: :keyword, reason: error_label(reason)}
-            )
-
+            degraded_to_keyword(user, :embed, reason)
             qdrant(user, fn -> KeywordStore.search(sparse, search_opts) end)
 
           :no_vault ->
@@ -1228,14 +1223,57 @@ defmodule Engram.Search do
     end
   end
 
-  # similar_to: the source note's stored dense vectors, averaged by Qdrant.
-  defp run_legs(:similar, user, {:similar, point_ids}, search_opts, _profile),
-    do: qdrant(user, fn -> Qdrant.recommend(collection(), point_ids, search_opts) end)
+  # A hybrid search whose vector store is down while kwsearch answered: its
+  # keyword hits are the page. They carry no vectors, so MMR keeps their
+  # order, and in a post-filtered search no scope, so `within_filter/4`
+  # reads it for them as for any other leg.
+  defp dense_down({:dense_down, reason, hits}, user, search_opts) do
+    VectorOutage.mark(search_opts)
+    degraded_to_keyword(user, :dense, reason)
+    {:ok, hits}
+  end
 
-  # Caller-supplied :mode is external input (MCP/API) — an unknown mode must
-  # return an error tuple, not raise FunctionClauseError mid-pipeline.
-  defp run_legs(_invalid_mode, _user, _query, _search_opts, _profile),
-    do: {:error, :invalid_mode}
+  defp dense_down(result, _user, _search_opts), do: result
+
+  # A hybrid search answered by its keyword leg alone, because the query
+  # embed (`:embed`) or the vector store (`:dense`) failed.
+  #
+  # This MUST be loud. Degradation is silent by construction: the caller gets
+  # a normal 200 with plausible results, so without a signal an operator whose
+  # Ollama or vector store is slow or down just gets quietly worse search
+  # forever, and in CI the vector leg can vanish suite-wide without a single
+  # line in the log. A test asserting semantic behaviour would then pass on
+  # the keyword leg and look like proof.
+  #
+  # Log the BOUNDED label, not the raw reason: on the {status, body} branch
+  # that body is the decoded provider response (unbounded and unreviewed) and
+  # this ships to Loki + CloudWatch on every degraded search. Leaking it would
+  # undercut the point of HMAC'ing folders and tags to keep content out of
+  # third-party stores.
+  defp degraded_to_keyword(user, cause, reason) do
+    {what, reason_label} =
+      case cause do
+        :embed -> {"query embed failed", :embed_failed_degraded_to_keyword}
+        :dense -> {"vector store down", :vector_store_down_degraded_to_keyword}
+      end
+
+    label = error_label(reason)
+
+    Logger.warning(
+      "Search degraded to keyword-only: #{what}",
+      Metadata.with_category(:warning, :search,
+        user_id: to_string(user.id),
+        reason_label: reason_label,
+        reason: label
+      )
+    )
+
+    :telemetry.execute(
+      [:engram, :search, :degraded],
+      %{count: 1},
+      %{leg: :keyword, cause: cause, reason: label}
+    )
+  end
 
   # A post-filtered hybrid search: the legs (one vector-store request, in
   # the gate), then their notes and scope (one chunk read and one bounded
@@ -1510,13 +1548,36 @@ defmodule Engram.Search do
   # their payload text keys here, in one retrieve of just those points (none
   # when every row has its text). A point deleted since the query is dropped
   # and counted (`point_gone`), as main never returned it. A failed retrieve
-  # fails the search, as a failed query does.
-  defp payload_fallback(candidates, hits, user) do
+  # fails the search, as a failed query does, except a vector store outage in
+  # a keyword or hybrid search (`VectorOutage`): the page stays, and its hits
+  # with no row text come back with an empty one (`text_missing`).
+  defp payload_fallback(candidates, hits, user, search_opts) do
     case for(c <- candidates, is_nil(hits[c.qdrant_id].text), do: c.qdrant_id) do
-      [] -> {:ok, candidates}
-      ids -> merge_fallback(candidates, ids, user)
+      [] ->
+        {:ok, candidates}
+
+      ids ->
+        if VectorOutage.marked?(search_opts),
+          do: {:ok, candidates},
+          else:
+            candidates |> merge_fallback(ids, user) |> without_payload(candidates, search_opts)
     end
   end
+
+  defp without_payload({:error, reason} = error, candidates, search_opts) do
+    if search_opts[:vector_outage] != nil and VectorOutage.outage?(reason) do
+      Logger.warning(
+        "search hits without their payload text: vector store down",
+        Metadata.with_category(:warning, :search, reason: error_label(reason))
+      )
+
+      {:ok, candidates}
+    else
+      error
+    end
+  end
+
+  defp without_payload(result, _candidates, _search_opts), do: result
 
   defp merge_fallback(candidates, ids, user) do
     keys = Qdrant.fallback_payload()
