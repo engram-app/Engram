@@ -1,15 +1,16 @@
 defmodule Engram.Notes.VaultScanCache do
   @moduledoc """
-  Whole-vault aggregates (tag list, type list, folder counts) keyed on the
-  vault's `change_seq`.
+  Whole-vault aggregates (tag list, type list, folder counts, attachment
+  folders) keyed on the vault's `change_seq`.
 
   These reads group or decrypt every live row of a vault, while their answer
-  only moves when a note row does, and every such write takes a new seq from
-  `vaults.change_seq` (`Vaults.next_seq!/1`) in its own transaction: the
-  invariant the sync feed and the vault tree's ETag already rely on. Writes
-  that skip it (DEK rotation, AAD rebind, embed stamps) leave every plaintext
-  these aggregates show unchanged. So the key is the freshness: a write moves
-  readers to a new key on every node at once, with no eviction to lose.
+  only moves when a note, attachment or folder row does, and every such write
+  takes a new seq from `vaults.change_seq` (`Vaults.next_seq!/1`) in its own
+  transaction: the invariant the sync feed and the vault tree's ETag already
+  rely on. Writes that skip it (DEK rotation, AAD rebind, embed stamps) leave
+  every plaintext these aggregates show unchanged. So the key is the freshness:
+  a write moves readers to a new key on every node at once, with no eviction to
+  lose.
 
   `read/4` reads the seq BEFORE the rows. Under READ COMMITTED each statement
   sees every commit before it started, so the rows are at least as new as the

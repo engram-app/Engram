@@ -27,14 +27,19 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
       tombstone in kwsearch.
 
   A note that is gone or trashed when read is pushed with an empty point set
-  (the reconcile's orphan repair); one never seen anywhere is skipped. Every
-  query runs in `Repo.with_tenant/2` for the batch's user (security F7).
+  (the reconcile's orphan repair); one never seen anywhere is skipped. A
+  chunk row that matches none of the note's chunks is covered by the text no
+  row matched (`Indexing.keyword_docs/3`) and marked, so the note's next pass
+  feeds it its own text (`ChunkRows.mark_covered!/3`); an edited note's stays
+  in `keep` with no doc until its own pass. `Tantivy.Unmatched` counts both.
+  Every query runs in `Repo.with_tenant/2` for the batch's user (security F7).
   """
 
   alias Engram.Indexing
   alias Engram.Indexing.ChunkRows
   alias Engram.KeywordStore.Tantivy
   alias Engram.KeywordStore.Tantivy.Client
+  alias Engram.KeywordStore.Tantivy.Unmatched
   alias Engram.Logger.Metadata
   alias Engram.Notes
   alias Engram.Notes.Location
@@ -81,6 +86,14 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
         end
       end)
 
+    # Before the push: a crash in between costs a needless re-send, the other
+    # order would leave covering text that no pass ever replaces. A note that
+    # changed since the read is skipped for the same reason; the next walk
+    # reads it again.
+    {notes, changed} = Enum.split_with(notes, &(mark_covered(user_id, &1, read) == :ok))
+    skipped = skipped + length(changed)
+    :ok = report_unmatched(user, notes, read.notes)
+
     notes
     |> Enum.reverse()
     |> Enum.flat_map(&parts/1)
@@ -101,6 +114,25 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
           {:halt, error}
       end
     end)
+  end
+
+  defp report_unmatched(user, notes, decrypted) do
+    Unmatched.report(
+      user,
+      for %{note: id, unmatched: n} when n > 0 <- notes do
+        {:ok, note} = Map.fetch!(decrypted, id)
+        {note, n}
+      end
+    )
+  end
+
+  # One update per note with a covered row (none, for almost every note).
+  defp mark_covered(_user_id, %{covered: []}, _read), do: :ok
+
+  defp mark_covered(user_id, %{note: id, covered: covered}, read) do
+    {:ok, note} = Map.fetch!(read.notes, id)
+    sums = Map.new(Map.fetch!(read.rows, id), fn {_hmac, point, _place, sum} -> {point, sum} end)
+    ChunkRows.mark_covered!(user_id, note, Enum.map(covered, &{&1, Map.fetch!(sums, &1)}))
   end
 
   @doc """
@@ -163,7 +195,9 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
   end
 
   defp gone(nil, _base), do: :skip
-  defp gone(vault, base), do: {:ok, Map.merge(base, %{vault: vault, keep: [], docs: []})}
+
+  defp gone(vault, base),
+    do: {:ok, Map.merge(base, %{vault: vault, keep: [], docs: [], unmatched: 0, covered: []})}
 
   defp live(user, id, decrypted, rows, base, gen) do
     keep = Enum.map(rows, &elem(&1, 1))
@@ -174,6 +208,8 @@ defmodule Engram.KeywordStore.Tantivy.Bulk do
        Map.merge(base, %{
          vault: note.vault_id,
          keep: keep,
+         covered: for(%{id: point, covered: true} <- docs, do: point),
+         unmatched: length(keep) - Enum.count(docs, &(not is_map_key(&1, :covered))),
          docs: Tantivy.feed_terms(docs, for_gen(key, gen))
        })}
     else

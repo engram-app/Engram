@@ -18,7 +18,8 @@ defmodule Engram.DeviceRefreshRaceTest do
   import Engram.Factory
 
   alias Ecto.Adapters.SQL.Sandbox
-  alias Engram.Auth.{DeviceFlow, DeviceRefreshToken}
+  alias Engram.Auth.{DeviceFlow, DeviceRefreshToken, RefreshLeeway}
+  alias Engram.Crypto.OneTimeToken
   alias Engram.Repo
 
   setup do
@@ -54,18 +55,23 @@ defmodule Engram.DeviceRefreshRaceTest do
   end
 
   defp hold_row_lock(raw) do
-    test = self()
     hash = Engram.Crypto.sha256_hex(raw)
+
+    hold(fn ->
+      Repo.query!("SELECT id FROM device_refresh_tokens WHERE token_hash = $1 FOR UPDATE", [hash])
+    end)
+  end
+
+  # Runs `fun` in a transaction that stays open until it is sent `:commit`.
+  defp hold(fun) do
+    test = self()
 
     holder =
       Task.async(fn ->
         real_checkout!()
 
         Repo.transaction(fn ->
-          Repo.query!("SELECT id FROM device_refresh_tokens WHERE token_hash = $1 FOR UPDATE", [
-            hash
-          ])
-
+          fun.()
           send(test, :locked)
 
           receive do
@@ -158,5 +164,101 @@ defmodule Engram.DeviceRefreshRaceTest do
     results = Task.await_many(refreshes, 20_000)
     assert Enum.all?(results, &match?({:ok, _}, &1)), inspect(results)
     assert live(ctx.family_id) >= 1
+  end
+
+  # #3236: a send and its own retry with the client-chosen next token. One
+  # rotates, the other is its repeat: one child, no fork, no unique violation.
+  test "two concurrent sends of one pair leave a single live token", ctx do
+    next = OneTimeToken.raw(prefix: "engram_rt_")
+    holder = hold_row_lock(ctx.raw)
+
+    refreshes =
+      for _ <- 1..2, do: async_real(fn -> DeviceFlow.refresh_access_token(ctx.raw, next) end)
+
+    await_lock_waiters(2)
+    send(holder.pid, :commit)
+    Task.await(holder)
+
+    results = Task.await_many(refreshes, 20_000)
+    assert Enum.all?(results, &match?({:ok, %{refresh_token: ^next}}, &1)), inspect(results)
+    assert live(ctx.family_id) == 1
+  end
+
+  test "disconnect racing a repeat of the pair leaves no live token", ctx do
+    next = OneTimeToken.raw(prefix: "engram_rt_")
+    {:ok, _} = DeviceFlow.refresh_access_token(ctx.raw, next)
+    holder = hold_row_lock(next)
+
+    revoke = async_real(fn -> revoke(:disconnect, ctx) end)
+    await_lock_waiters(1)
+    repeat = async_real(fn -> DeviceFlow.refresh_access_token(ctx.raw, next) end)
+    await_lock_waiters(2)
+
+    send(holder.pid, :commit)
+    Task.await(holder)
+    Task.await(revoke, 20_000)
+    assert {:error, :invalid_refresh_token} = Task.await(repeat, 20_000)
+    assert live(ctx.family_id) == 0
+  end
+
+  # Another user is not behind this user's lock, so only the unique index
+  # decides. Losing must refuse, not raise (500), and must not cost `old`.
+  test "another user storing the same next first: refused, the old token stays live", ctx do
+    next = OneTimeToken.raw(prefix: "engram_rt_")
+    other = other_user()
+
+    holder =
+      hold(fn ->
+        insert(:device_refresh_token,
+          user: other.user,
+          vault: other.vault,
+          token_hash: Engram.Crypto.sha256_hex(next)
+        )
+      end)
+
+    refresh = async_real(fn -> DeviceFlow.refresh_access_token(ctx.raw, next) end)
+    await_lock_waiters(1)
+    send(holder.pid, :commit)
+    Task.await(holder)
+
+    assert {:error, :invalid_refresh_token} = Task.await(refresh, 20_000)
+    assert live(ctx.family_id) == 1
+    assert {:ok, _} = DeviceFlow.refresh_access_token(ctx.raw)
+  end
+
+  # `old` is deleted while the refresh waits for its owner's lock. `next` is
+  # another user's, whose lock was not taken: it must not be rotated.
+  test "old deleted before the lock: another user's next is left alone", ctx do
+    next = OneTimeToken.raw(prefix: "engram_rt_")
+    other = other_user()
+
+    token =
+      insert(:device_refresh_token,
+        user: other.user,
+        vault: other.vault,
+        token_hash: Engram.Crypto.sha256_hex(next)
+      )
+
+    holder =
+      hold(fn ->
+        RefreshLeeway.lock_user!(ctx.user.id)
+        Repo.delete_all(from(rt in DeviceRefreshToken, where: rt.family_id == ^ctx.family_id))
+      end)
+
+    refresh = async_real(fn -> DeviceFlow.refresh_access_token(ctx.raw, next) end)
+    await_lock_waiters(1)
+    send(holder.pid, :commit)
+    Task.await(holder)
+
+    assert {:error, :invalid_refresh_token} = Task.await(refresh, 20_000)
+
+    assert [%{revoked_at: nil}] =
+             Repo.all(from(rt in DeviceRefreshToken, where: rt.family_id == ^token.family_id))
+  end
+
+  defp other_user do
+    user = insert(:user)
+    on_exit(fn -> cleanup(user.id) end)
+    %{user: user, vault: insert(:vault, user: user)}
   end
 end

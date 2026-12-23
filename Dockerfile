@@ -71,8 +71,11 @@ COPY frontend/ ./
 # serves as `ui://engram/upload` (frontend/vite.widget.config.ts). A separate
 # command, not part of build:selfhost, because CI passes `-- --outDir` to that
 # script and the extra argument must reach the app build only.
+# The limits (normal: under 15 s, 105 s on a busy runner) are here, not only on
+# the CI job: builds on one daemon share a running step, so one hung build held
+# every later one until it was killed (#3219).
 RUN --mount=type=secret,id=sentry_auth_token,env=SENTRY_AUTH_TOKEN \
-    bun run build:selfhost && bun run build:widget
+    timeout -k 10 300 bun run build:selfhost && timeout -k 10 300 bun run build:widget
 
 # ─── Elixir toolchain + compiled deps ─────────────────────────────────────
 FROM ${BUILDER_IMAGE} AS deps
@@ -92,6 +95,26 @@ COPY --from=rust:1.95.0-slim-trixie@sha256:e14e87345b4d5964ddcc3491d27ee046a0f23
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
 
 WORKDIR /app
+
+# The NIF's crates.io builds (50-80 s), keyed only on the manifests, lockfile and
+# toolchain: a change to our Rust sources, mix.exs or config reuses this layer.
+# Same cargo profile and package as Rustler's build, or it would reuse nothing.
+# Cargo needs every workspace member to exist, so they are built as empty
+# stubs. Cargo compares mtimes and could take a stub for a build of the real
+# sources, so the same RUN deletes every trace of them.
+COPY native/Cargo.toml native/Cargo.lock native/rust-toolchain.toml native/
+COPY native/engram_core/Cargo.toml native/engram_core/
+COPY native/engram_native/Cargo.toml native/engram_native/
+COPY native/engram_wasm/Cargo.toml native/engram_wasm/
+COPY native/kwfeed/Cargo.toml native/kwfeed/
+COPY native/kwsearch/Cargo.toml native/kwsearch/
+COPY native/wasm_guard/Cargo.toml native/wasm_guard/
+RUN --mount=type=cache,target=/usr/local/cargo/registry,id=cargo-registry,sharing=locked \
+    cd native && \
+    for m in */Cargo.toml; do mkdir "${m%/*}/src" && touch "${m%/*}/src/lib.rs" || exit 1; done && \
+    cargo build --release -p engram_native && \
+    for m in */Cargo.toml; do find target -name "*${m%/*}*" -prune -exec rm -rf {} + || exit 1; done && \
+    rm -rf */src
 
 ENV MIX_ENV="prod"
 # Optional LAN Hex pull-through mirror (e.g. http://10.0.20.214:8090). Empty =
@@ -135,13 +158,6 @@ RUN --mount=type=cache,target=/root/.hex,id=mix-hex,sharing=locked \
     --mount=type=cache,target=/root/.cache/rebar3,id=mix-rebar,sharing=locked \
     mix deps.compile
 
-# Warm native/target with the NIF's crates.io deps (~1 min of the old build).
-# The builder stage re-COPYs native/ and Rustler's cargo build reuses every
-# unchanged crate, so this layer only has to be roughly current, never exact.
-COPY native native
-RUN --mount=type=cache,target=/usr/local/cargo/registry,id=cargo-registry,sharing=locked \
-    cd native && cargo build --release -p engram_native
-
 # ─── Elixir app build ────────────────────────────────────────────────────
 FROM ${DEPS_IMAGE} AS builder
 
@@ -172,11 +188,13 @@ COPY rel rel
 # `--force` recompiles only this app; deps are already compiled in the layer.
 # No _build cache mount: a shared _build mount is what produced stale beams in
 # CI before, so _build stays in the layer.
+# The grep: only a NIF built from the real sources exports nif_init.
 RUN --mount=type=cache,target=/root/.hex,id=mix-hex,sharing=locked \
     --mount=type=cache,target=/root/.cache/rebar3,id=mix-rebar,sharing=locked \
     --mount=type=cache,target=/usr/local/cargo/registry,id=cargo-registry,sharing=locked \
     mix deps.get --only $MIX_ENV && \
-    mix compile --force
+    mix compile --force && \
+    grep -q nif_init priv/native/engram_native.so
 
 # Frontend assets are needed by `mix release` only, so a frontend-only change
 # starts here instead of recompiling the Elixir app.

@@ -66,7 +66,8 @@ defmodule Engram.Mailer do
     end
   end
 
-  # `opts` reach the provider: the sweep passes `:idempotency_key`.
+  # `opts` reach the provider: the sweep and the delete-notice jobs pass
+  # `:idempotency_key`.
   def send_inactivity_warning_60(%User{email: email} = user, opts \\ []) do
     l = I18n.locale_for(user)
 
@@ -107,11 +108,11 @@ defmodule Engram.Mailer do
     * `:user`       — user-initiated delete
     * `:clerk`      — Clerk-side delete (auth provider)
   """
-  def send_account_deleted_notice(%User{email: email} = user, reason)
+  def send_account_deleted_notice(%User{email: email} = user, reason, opts \\ [])
       when reason in [:inactivity, :user, :clerk] do
     l = I18n.locale_for(user)
     {subject, text} = account_deleted_copy(l, reason)
-    deliver(email, subject, "<p>#{t(l, "Hi,")}</p>\n<p>#{text}</p>\n<p>Engram</p>\n", [])
+    deliver(email, subject, "<p>#{t(l, "Hi,")}</p>\n<p>#{text}</p>\n<p>Engram</p>\n", opts)
   end
 
   defp account_deleted_copy(l, :inactivity) do
@@ -144,7 +145,8 @@ defmodule Engram.Mailer do
         %User{email: email} = user,
         vault_name,
         %Date{} = purge_date,
-        manage_url
+        manage_url,
+        opts \\ []
       ) do
     l = I18n.locale_for(user)
 
@@ -155,7 +157,7 @@ defmodule Engram.Mailer do
     <mj-text>#{t(l, "No action is needed if you want it gone; it will be cleaned up automatically.")}</mj-text>
     """
 
-    render_and_deliver(email, I18n.t(l, "Your Engram vault was deleted"), body, l)
+    render_and_deliver(email, I18n.t(l, "Your Engram vault was deleted"), body, l, opts)
   end
 
   @doc """
@@ -415,9 +417,9 @@ defmodule Engram.Mailer do
 
   # Render an MJML body to HTML, then deliver. A render failure becomes a
   # {:error, {:render_failed, reason}} return rather than a raise.
-  defp render_and_deliver(email, subject, body, locale) do
+  defp render_and_deliver(email, subject, body, locale, opts \\ []) do
     case Template.render(body, locale) do
-      {:ok, html} -> deliver(email, subject, html, [])
+      {:ok, html} -> deliver(email, subject, html, opts)
       {:error, reason} -> {:error, {:render_failed, reason}}
     end
   end

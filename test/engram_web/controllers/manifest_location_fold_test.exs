@@ -83,9 +83,8 @@ defmodule EngramWeb.ManifestLocationFoldTest do
   test "the notes statement is index-only on notes_manifest_name under RLS", ctx do
     %{conn: conn, user: u, vault: v} = ctx
     for i <- 1..400, do: put_note(u, v, "D#{rem(i, 20)}/d#{i}.md")
-    other = insert(:user)
-    other_vault = insert(:vault, user: other)
-    for _ <- 1..400, do: insert(:note, user: other, vault: other_vault)
+    [{other, other_vault}] = Engram.Fixtures.insert_tenants!(1)
+    Engram.Fixtures.insert_built!(build_list(400, :note, user: other, vault: other_vault))
 
     QueryPlan.vacuumed!(~w(notes note_bodies))
 

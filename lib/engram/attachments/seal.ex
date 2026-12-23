@@ -454,6 +454,9 @@ defmodule Engram.Attachments.Seal do
         {:error, :direct_refused_unverified} ->
           fail(up, "refused_unverified", final_of(up))
 
+        {:error, :note_path} ->
+          fail(up, "note_path", final_of(up))
+
         {:error, {:storage, reason}} ->
           {:error, {:storage, Metadata.safe_reason(reason)}}
 

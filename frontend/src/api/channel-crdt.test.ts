@@ -27,6 +27,7 @@ function mkChannel(topic: string, params?: any) {
 		push,
 		join: vi.fn(() => ({ receive: (_s: string, _cb: any) => ({ receive: () => {} }) })),
 		leave: vi.fn(),
+		onError: vi.fn(),
 		__emit: (ev: string, p: any) => handlers.get(ev)?.(p),
 		/** Fire a receive callback registered on the last push. */
 		__firePush: (status: string, resp?: any) => pushReceivers.get(status)?.(resp),
@@ -58,6 +59,9 @@ const sessionMock = vi.hoisted(() => ({
 	resyncOpenDocs: vi.fn(),
 	scheduleRehandshake: vi.fn(),
 	handleLineageStale: vi.fn(),
+	handleRoomClosed: vi.fn(),
+	localStateVector: vi.fn(),
+	newNoteFrame: vi.fn(),
 	getCrdtSyncStatus: vi.fn(() => "connecting"),
 	subscribeToCrdtSyncStatus: vi.fn(() => () => {}),
 }));
@@ -104,6 +108,8 @@ describe("crdt channel wiring", () => {
 		// generation rides along (backend CrdtGeneration).
 		expect(sessionMock.handleFrame).toHaveBeenCalledWith("note-uuid-1", "Zm9v", 2);
 		expect(sessionMock.enrollIfLive).toHaveBeenCalledWith("note-uuid-1");
+		ch.__emit("crdt_room_closed", { doc_id: "note-uuid-1" });
+		expect(sessionMock.handleRoomClosed).toHaveBeenCalledWith("note-uuid-1");
 	});
 
 	it("joins the CRDT channel with crdt_proto: 2 and client_type: web", async () => {

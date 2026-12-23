@@ -136,8 +136,16 @@ defmodule Engram.Notes.BodyShadowTest do
       assert_received {@bad_row, %{count: 1}, %{reason: :tail_skipped}}
     end
 
-    test "a deleted note is gone", %{user: user} do
-      assert BodyShadow.compare(user, Ecto.UUID.generate()) == :gone
+    test "a note in the trash is trashed, one that is not there not_found",
+         %{user: user, vault: vault} do
+      n = note(user, vault, "G/Trash.md", "trash\n")
+      :ok = Notes.delete_note(user, vault, "G/Trash.md")
+
+      assert BodyShadow.compare(user, n.id) == :trashed
+      assert_received {@event, %{count: 1}, %{class: :trashed, kind: :unknown}}
+
+      assert BodyShadow.compare(user, Ecto.UUID.generate()) == :not_found
+      assert_received {@event, %{count: 1}, %{class: :not_found, kind: :unknown}}
     end
   end
 

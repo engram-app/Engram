@@ -1,8 +1,8 @@
 defmodule EngramWeb.Plugs.CORSAppOriginsTest do
   @moduledoc """
   MCP Apps host origins (`MCP_APP_ORIGINS`, spec 2026-12-18 section 6.2):
-  echoed only on the four upload-link routes (redeem and the three
-  `:upload_link` direct routes), never anywhere else. The route-table test
+  echoed only on the upload-link routes (redeem, the three `:upload_link`
+  direct routes and `POST /api/logs`), never anywhere else. The route-table test
   fails if a future route at a link path, or a widened matcher, lets an app
   origin reach any other route.
   """
@@ -17,7 +17,8 @@ defmodule EngramWeb.Plugs.CORSAppOriginsTest do
     {"POST", "/api/upload-links/redeem"},
     {"POST", "/api/attachment-uploads/direct"},
     {"POST", "/api/attachment-uploads/complete"},
-    {"POST", "/api/attachment-uploads/:id/part-urls"}
+    {"POST", "/api/attachment-uploads/:id/part-urls"},
+    {"POST", "/api/logs"}
   ]
 
   setup do
@@ -56,7 +57,7 @@ defmodule EngramWeb.Plugs.CORSAppOriginsTest do
     end)
   end
 
-  describe "the four link routes" do
+  describe "the link routes" do
     test "echo an allowlisted app origin on preflight" do
       for {method, path} <- @link_routes do
         assert allow_origin(preflight(concrete(path), method, @app)) == [@app], path
@@ -93,6 +94,17 @@ defmodule EngramWeb.Plugs.CORSAppOriginsTest do
       assert allow_origin(preflight("/api/upload-links/redeem", "POST", @app)) == [@frontend]
     end
 
+    test "no app origin gets Allow-Credentials" do
+      for {method, path} <- @link_routes do
+        conn = preflight(concrete(path), method, @app)
+        assert get_resp_header(conn, "access-control-allow-credentials") == [], path
+      end
+    end
+
+    test "reading logs stays closed to app origins" do
+      assert allow_origin(preflight("/api/logs", "GET", @app)) == [@frontend]
+    end
+
     test "only for POST: another method at a link path is not echoed" do
       assert allow_origin(preflight("/api/attachment-uploads/direct", "GET", @app)) == [@frontend]
 
@@ -117,7 +129,7 @@ defmodule EngramWeb.Plugs.CORSAppOriginsTest do
       assert allow_origin(conn) == [@frontend]
     end
 
-    test "route table: exactly the four link routes echo an app origin" do
+    test "route table: exactly the link routes echo an app origin" do
       routes = EngramWeb.Router.__routes__()
 
       echoed =
@@ -129,15 +141,15 @@ defmodule EngramWeb.Plugs.CORSAppOriginsTest do
 
       assert Enum.sort(echoed) == Enum.sort(@link_routes)
 
-      # The set the router itself declares: redeem plus every route behind
-      # the upload-link session pipeline. A new link route fails here until
-      # this test and the CORS plug both learn it.
+      # The set the router itself declares: redeem, the log ingest and every
+      # route behind the upload-link session pipeline. A new link route fails
+      # here until this test and the CORS plug both learn it.
       declared =
         for %{verb: verb, path: path} <- routes,
             method = verb |> to_string() |> String.upcase(),
             info =
               Phoenix.Router.route_info(EngramWeb.Router, method, concrete(path), "localhost"),
-            path == "/api/upload-links/redeem" or
+            path == "/api/upload-links/redeem" or {method, path} == {"POST", "/api/logs"} or
               :require_session_allow_upload_link in info.pipe_through,
             do: {method, path}
 

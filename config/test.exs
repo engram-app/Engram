@@ -14,6 +14,10 @@ config :engram, Engram.Native, features: ["test-hooks"]
 # The RateLimitTest validates the 10-req limit explicitly, with per-test resets.
 config :engram, :rate_limit_override, 10_000
 
+# bcrypt's cheapest cost. At the default (12) one hash takes ~290 ms on CI, in
+# the setup of every password test. Only here: bcrypt_test_cost_test.exs.
+config :bcrypt_elixir, log_rounds: 4
+
 # The S3 name reads run as in prod, where the `note_name` ledger is done
 # (`Engram.Notes.Location.on?/0`). A test of the fallback puts a per-process
 # `ServiceConfig.put_override(:name_reads_ledger, :read)`: the ledger row,
@@ -125,6 +129,9 @@ config :engram, :setup_token_on_boot, false
 config :engram,
        Engram.Repo,
        pool: Ecto.Adapters.SQL.Sandbox,
+       # ExUnit's own timeout (test_helper.exs, or a test's tag) ends a hung
+       # test. The default 120 s here would take the connection away first.
+       ownership_timeout: :infinity,
        # A DIFFERENT mechanism from pool_size (config/runtime.exs), and the pool_size
        # knob cannot help it: processes a test spawns do not take their own
        # connection, they share the OWNER's single checked-out one. So a batch
@@ -298,6 +305,12 @@ config :engram, :orphan_sweep_point_grace_seconds, 0
 # near the test that actually caused it. Off here so no marker is ever written.
 # `QdrantEnsureCollectionMemoTest` re-enables it for its own cases.
 config :engram, :ensure_collection_memo, false
+
+# `Qdrant.keyword_vector?/1` would add a collection GET to every suite that
+# turns the kwsearch feed on, cached on a recycled Bypass port. Its own tests
+# turn it on.
+config :engram, :qdrant_keyword_probe, false
+
 # No boot-time ensure_collection against whatever Qdrant URL a test set.
 config :engram, :qdrant_boot_ensure, false
 
@@ -315,6 +328,9 @@ config :engram, :qdrant_collection_metrics, false
 # `Engram.PromEx.Reliability`'s 30 s v3 verify lane poll: no sandbox owner
 # for its query. `VerifyLane` tests call `refresh/0` and `behind?/0` directly.
 config :engram, :verify_lane_poll, false
+# `Engram.PromEx.Indexing`'s 30 s :indexing queue age poll: the same.
+# `IndexingQueueAgeTest` calls `execute_queue_age/0` directly.
+config :engram, :queue_age_poll, false
 # EmbedNote's Qdrant pressure preflight: off for the same reason (it GETs
 # /sys_metrics and /metrics); its tests opt in per-process.
 config :engram, :qdrant_backpressure_preflight, false
@@ -326,6 +342,10 @@ config :engram, :reconcile_qdrant_gate, false
 
 # Post-flip Qdrant sweep retries without waiting in tests.
 config :engram, Engram.Crypto.UserDekRotation, qdrant_retry_ms: 0
+
+# DEK rotation is refused unless switched on (#3198). The suite tests it, so it
+# is on here; `Engram.Crypto.DekRotationGuardTest` switches it off.
+config :engram, :dek_rotation_enabled, true
 
 # Runtime config overrides (`Engram.ServiceConfig.Overrides`): off for the
 # suite, so a flag read never queries `service_overrides` from a process the
@@ -346,6 +366,17 @@ config :engram, :search_gate,
   admission_max_waiting: 10_000,
   admission_max_waiting_per_user: 10_000
 
+# Same for the folder-create gate (`EngramWeb.FoldersCreateGateTest`).
+config :engram, :folder_create_gate,
+  limit: 10_000,
+  per_user: 10_000,
+  max_waiting: 10_000,
+  max_waiting_per_user: 10_000
+
 # The ChatGPT file import tool answers at once in tests instead of polling
 # the job's results for up to 20 s (`Engram.MCP.Handlers`).
 config :engram, :remote_import_wait_ms, 0
+
+# The keyword vector drop refuses a node that booted in the last 10 minutes
+# (`Engram.KeywordStore.sparse_quiet/0`), which every test node did.
+config :engram, :keyword_drop_quiet_ms, 0

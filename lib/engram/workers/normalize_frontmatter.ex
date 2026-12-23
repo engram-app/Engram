@@ -4,7 +4,7 @@ defmodule Engram.Workers.NormalizeFrontmatter do
   Rewrites stored note text (`content_ct`) into the canonical frontmatter
   form for notes whose stored text differs from the CRDT projection ONLY in
   frontmatter formatting (`Engram.Notes.BodyDrift` class
-  `:frontmatter_format_only`: keys written twice before #2579, or a
+  `:frontmatter_format_only`: keys written twice alike before #2579, or a
   `tags: [a, b]` flow list where the canonical form is a dash list). On
   staging 12-16 that was 696 of 5,975 notes.
 
@@ -37,14 +37,20 @@ defmodule Engram.Workers.NormalizeFrontmatter do
       own "still being edited" line, default 5 min);
     * `embed_hash == content_hash`: fully indexed at its current text, so
       carrying the stamp forward is exact.
-  And a property guard right before the write: the stored text and the
-  canonical text must carry identical properties, read straight by
-  YamlElixir (`BodyDrift.same_properties?/2`). The classifier alone is not
-  enough: its parse shares the key order helper that drops quoted and colon
-  keys, so a note whose CRDT lost such a property would classify as format
-  only and the rewrite would delete it from `content_ct` too. A note that
-  fails the guard is left untouched and counted (`props_differ`, HMAC id
+  The class itself leaves out every note whose stored text holds something
+  the canonical one lacks: a comment, another value of a repeated key, a
+  number's own spelling, an unquoted text (`Engram.Notes.BodyDrift`). Those
+  are left alone for good, not picked one way.
+
+  And a property guard right before the write: YamlElixir, not our parser,
+  must read identical properties from both texts (`BodyDrift.same_yaml?/2`).
+  A note that fails it is left untouched and counted (`props_differ`, HMAC id
   warned).
+
+  The text a write replaces goes into version history first, in the same
+  transaction (`Engram.Notes.DriftedBody`): a failed copy stops the write.
+  Without its `drifted_body_copy` switch, or past its cap of copies, none is
+  made.
 
   A skipped note is picked up by a later run. Everything else (a real
   drift, a canvas, a match) is left alone.
@@ -262,7 +268,7 @@ defmodule Engram.Workers.NormalizeFrontmatter do
          true <- is_binary(state) || :no_state,
          {:ok, :frontmatter_format_only, text, _clients} <-
            BodyDrift.derive_classify(:text, state, plain.content || "", note_id),
-         true <- BodyDrift.same_properties?(plain.content || "", text) || props_differ(note_id),
+         true <- BodyDrift.same_yaml?(plain.content || "", text) || props_differ(note_id),
          {:ok, key} <- ok_or(Crypto.dek_content_hash_key(user), :decrypt) do
       write(user, vault, note, state, Crypto.hmac_content_hash(key, text))
     else
@@ -299,7 +305,7 @@ defmodule Engram.Workers.NormalizeFrontmatter do
            captured_version: note.version,
            format_only: {note.content_hash, canonical_hash}
          ) do
-      {:written, _pruned} -> :normalized
+      {:written, _pruned, _kind} -> :normalized
       :stale -> :stale
       :skipped -> :skipped
     end

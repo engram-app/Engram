@@ -90,6 +90,7 @@ defmodule Engram.PromEx.Search do
   @keyword_breaker_event [:engram, :search, :keyword_breaker]
   @keyword_reconcile_event [:engram, :keyword_reconcile, :run]
   @keyword_repair_event [:engram, :keyword_reconcile, :repair]
+  @keyword_unmatched_event [:engram, :keyword_reconcile, :unmatched]
   @feed_trim_event [:engram, :keyword_feed, :trim]
   @hit_dropped_event [:engram, :search, :hit_dropped]
   @text_missing_event [:engram, :search, :text_missing]
@@ -217,7 +218,8 @@ defmodule Engram.PromEx.Search do
           tags: [:store, :reason]
         ),
         # The kwsearch keyword leg (`KeywordStore.Tantivy`) failed, timed out
-        # or was rebuilding: hybrid went dense-only (`outcome: :dense_only`),
+        # or was rebuilding: hybrid took the sparse store's keyword
+        # leg (`outcome: :hybrid_sparse`) or went dense-only (`:dense_only`),
         # a keyword search read the sparse store instead (`:sparse`), or,
         # with sparse writes stopped, returned an error (`:keyword_degraded`,
         # a 503 to the caller). Bounded reasons (`status_503`, `:timeout`).
@@ -287,8 +289,21 @@ defmodule Engram.PromEx.Search do
           metric_prefix ++ [:keyword_reconcile_repaired, :total],
           event_name: @keyword_repair_event,
           measurement: :notes,
-          description: "Notes the kwsearch reconcile's diff walk repaired (should be 0).",
-          tags: [:mode]
+          description:
+            "Notes the kwsearch reconcile's diff walk repaired (should be 0), " <>
+              "live or gone (trashed or missing).",
+          tags: [:mode, :note]
+        ),
+        # Pushed notes with a chunk row no current chunk matches, by outcome
+        # (`Tantivy.Unmatched`): `covered` is healed by that push, `edited`
+        # waits for the note's own index pass.
+        sum(
+          metric_prefix ++ [:keyword_reconcile_unmatched, :total],
+          event_name: @keyword_unmatched_event,
+          measurement: :notes,
+          description:
+            "Pushed notes with a stored chunk that matches no current one, by outcome.",
+          tags: [:outcome]
         ),
         sum(
           metric_prefix ++ [:keyword_reconcile_skipped, :total],

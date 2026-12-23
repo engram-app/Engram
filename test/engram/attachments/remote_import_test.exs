@@ -189,7 +189,7 @@ defmodule Engram.Attachments.RemoteImportTest do
     end
 
     test "an array of 20 files imports in one job", %{user: user, vault: vault} do
-      files = for i <- 1..20, do: file("f#{i}", "doc-#{i}.md")
+      files = for i <- 1..20, do: file("f#{i}", "doc-#{i}.txt")
       port = host(Map.new(1..20, &{"/f#{&1}", ok("# doc #{&1}\n")}))
       link = start!(user, vault, files)
 
@@ -198,8 +198,26 @@ defmodule Engram.Attachments.RemoteImportTest do
 
       for i <- 1..20 do
         assert status(user, link, "f#{i}") == "committed"
-        assert read!(user, vault, "Inbox/doc-#{i}.md") == "# doc #{i}\n"
+        assert read!(user, vault, "Inbox/doc-#{i}.txt") == "# doc #{i}\n"
       end
+    end
+
+    test "a note is refused, small or staged, and its reservation given back",
+         %{user: user, vault: vault} do
+      port = host(%{"/s" => ok("# todo"), "/c" => ok("{}"), "/b" => ok(random_text(12 * @mib))})
+
+      link =
+        start!(user, vault, [file("s", "todo.md"), file("c", "x.canvas"), file("b", "big.MD")])
+
+      assert :ok = run(link, port)
+
+      assert Map.new(~w(s c b), &{&1, status(user, link, &1)}) ==
+               %{"s" => "note_path", "c" => "note_path", "b" => "note_path"}
+
+      refute live?(user, vault, "Inbox/todo.md")
+
+      assert %{used_files: 0, used_bytes: 0} =
+               Repo.get!(UploadLink, link.id, skip_tenant_check: true)
     end
 
     test "21 files are refused before anything is created" do
@@ -360,6 +378,18 @@ defmodule Engram.Attachments.RemoteImportTest do
 
       assert read!(user, vault, "Inbox/video.csv") == body
       assert [%{"status" => "committed"}] = RemoteImport.status(user, vault, link)
+    end
+
+    test "a note path refused at the seal is reported as note_path", %{user: user, vault: vault} do
+      port = host(%{"/big" => ok(random_text(12 * @mib))})
+      link = start!(user, vault, [file("big", "big.csv")])
+      assert :ok = run(link, port)
+
+      assert [job] = all_enqueued(worker: SealAttachment)
+      :ok = Engram.Fixtures.repoint_upload!(user, job.args["upload_id"], "Inbox/big.md")
+      assert :ok = perform_job(SealAttachment, job.args)
+
+      assert [%{"status" => "note_path"}] = RemoteImport.status(user, vault, link)
     end
 
     test "large files need mcp_staged_uploads", %{user: user, vault: vault} do

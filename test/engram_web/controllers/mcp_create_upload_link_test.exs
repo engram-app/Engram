@@ -37,7 +37,7 @@ defmodule EngramWeb.McpCreateUploadLinkTest do
     result = body["result"]
 
     refute result["isError"]
-    %{"url" => url, "folder" => "Inbox", "max_files" => 20} = result["structuredContent"]
+    %{"url" => url, "folder" => "Inbox", "max_files" => 50} = result["structuredContent"]
     assert [base, "eup_" <> _] = String.split(url, "#", parts: 2)
     assert String.ends_with?(base, "/upload")
 

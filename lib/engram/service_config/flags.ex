@@ -22,7 +22,9 @@ defmodule Engram.ServiceConfig.Flags do
   first and each change) logs one `service_flags_loaded` line, `:lifecycle`
   info, which ships to Loki: the first prod check after a release. Per key: an unknown key is
   dropped and a value that fails `Overrides.validate/2` keeps that key's old
-  value, each with one error line; the other keys still apply. Duplicate
+  value, each with one error line; the other keys still apply. The two orders
+  of a delete with no undo (`@cancelled_by_invalid`) are dropped instead: an
+  edit that breaks one was meant to change or cancel it. Duplicate
   JSON keys reject the whole document (a reviewer reads the first, a parser
   keeps the last).
 
@@ -57,6 +59,8 @@ defmodule Engram.ServiceConfig.Flags do
   @flags_key {__MODULE__, :flags}
   @paused_key {__MODULE__, :paused}
   @poll_ms 60_000
+  @await_step_ms 200
+  @cancelled_by_invalid [:keyword_vector_drop, :keyword_vector_drop_confirm]
   @max_paused 1000
   @max_body FileSource.max_bytes()
   # Hashed ids named in one change line; the counts carry the rest.
@@ -72,6 +76,39 @@ defmodule Engram.ServiceConfig.Flags do
   @doc "The flags in force on this node."
   @spec current() :: %{optional(atom()) => term()}
   def current, do: :persistent_term.get(@flags_key, %{})
+
+  @doc """
+  Whether this node has loaded its flags, an empty document included. Until the first load a flag key reads its
+  default, so a caller for which "off" is an action (not just idle) asks this
+  first: a node that just booted has not been told "off".
+  """
+  @spec loaded?() :: boolean()
+  def loaded?, do: :persistent_term.get(@flags_key, nil) != nil
+
+  @doc """
+  Whether a flag key's value on this node is the real one: its flags are
+  loaded, or it has no source to load. A job that would destroy or start
+  something on a DEFAULT asks this first: jobs run before the reader's first
+  load at boot.
+  """
+  @spec settled?() :: boolean()
+  def settled?, do: not configured?() or loaded?()
+
+  @doc "Waits for `settled?/0`, at most `timeout_ms`; whether it is."
+  @spec await_settled(non_neg_integer()) :: boolean()
+  def await_settled(timeout_ms) do
+    cond do
+      settled?() ->
+        true
+
+      timeout_ms <= 0 ->
+        false
+
+      true ->
+        Process.sleep(@await_step_ms)
+        await_settled(timeout_ms - @await_step_ms)
+    end
+  end
 
   @spec fetch(atom()) :: {:ok, term()} | :error
   def fetch(key), do: Map.fetch(current(), key)
@@ -107,8 +144,7 @@ defmodule Engram.ServiceConfig.Flags do
   defp paused_entry(%{"id" => id, "until" => until} = entry)
        when map_size(entry) == 2 and is_binary(id) and is_binary(until) do
     with true <- Regex.match?(@uuid, id),
-         true <- String.ends_with?(until, "Z"),
-         {:ok, at, 0} <- DateTime.from_iso8601(until) do
+         {:ok, at} <- parse_utc(until) do
       {:ok, String.downcase(id), at}
     else
       _ -> :error
@@ -116,6 +152,17 @@ defmodule Engram.ServiceConfig.Flags do
   end
 
   defp paused_entry(_), do: :error
+
+  @doc "A time in a flag value: ISO 8601 in UTC, ending `Z`."
+  @spec parse_utc(String.t()) :: {:ok, DateTime.t()} | :error
+  def parse_utc(text) do
+    with true <- String.ends_with?(text, "Z"),
+         {:ok, at, 0} <- DateTime.from_iso8601(text) do
+      {:ok, at}
+    else
+      _ -> :error
+    end
+  end
 
   defp active?(nil, _now), do: false
   defp active?(until, now), do: DateTime.compare(until, now) == :gt
@@ -163,7 +210,7 @@ defmodule Engram.ServiceConfig.Flags do
   defp load(state, body, version) do
     state = %{state | last_body: body}
 
-    case parse(body) do
+    case parse(body, current()) do
       {:ok, flags} ->
         first? = not state.loaded?
         state = install(state, flags)
@@ -181,13 +228,14 @@ defmodule Engram.ServiceConfig.Flags do
     end
   end
 
-  # The document's valid flag keys (`build/2`), or `:error` for a bad one. A
+  # The document's valid flag keys (`build/2`, a bad value falls back to `old`),
+  # or `:error` for a bad one. A
   # reviewed file is a few KB; anything over the cap is not one.
-  defp parse(body) when byte_size(body) > @max_body, do: :error
+  defp parse(body, _old) when byte_size(body) > @max_body, do: :error
 
-  defp parse(body) do
+  defp parse(body, old) do
     case decode(body) do
-      {:ok, doc} when is_map(doc) -> {:ok, build(doc, current())}
+      {:ok, doc} when is_map(doc) -> {:ok, build(doc, old)}
       _ -> :error
     end
   end
@@ -197,7 +245,8 @@ defmodule Engram.ServiceConfig.Flags do
   starts (the boot steps, `Engram.Release.BootStep`, in the migrate
   eval): the reader's own source read and parse, bounded by `timeout_ms`.
   `{:ok, flags}` (an empty body is no flags), or `{:error, reason}` for an
-  unreachable source, a bad document or a timeout. Installs nothing.
+  unreachable source, a bad document or a timeout. An invalid value is a missing
+  key: this node's old value is not what the source says. Installs nothing.
   """
   @spec read_once({:file, String.t()} | {:appconfig, map()}, pos_integer()) ::
           {:ok, map()} | {:error, term()}
@@ -215,9 +264,14 @@ defmodule Engram.ServiceConfig.Flags do
   # would kill it before `Task.yield/2` could report one.
   defp once(source) do
     case read(%{source: source, token: nil}) do
-      {:ok, "", _version, _state} -> {:ok, %{}}
-      {:ok, body, _version, _state} -> with :error <- parse(body), do: {:error, :invalid_document}
-      {:error, reason, _state} -> {:error, reason}
+      {:ok, "", _version, _state} ->
+        {:ok, %{}}
+
+      {:ok, body, _version, _state} ->
+        with :error <- parse(body, %{}), do: {:error, :invalid_document}
+
+      {:error, reason, _state} ->
+        {:error, reason}
     end
   rescue
     e -> {:error, Metadata.safe_reason(e)}
@@ -247,8 +301,11 @@ defmodule Engram.ServiceConfig.Flags do
   end
 
   # Every key of `doc` that is a flag key with a valid value. A bad value
-  # keeps the key's old value; an unknown key is dropped.
+  # keeps the key's old value, or drops a `@cancelled_by_invalid` key; an
+  # unknown key is dropped.
   defp build(doc, old) do
+    old = Map.drop(old, @cancelled_by_invalid)
+
     Enum.reduce(doc, %{}, fn {name, value}, acc ->
       case Overrides.flag_key(name) do
         {:ok, key} ->
@@ -257,7 +314,7 @@ defmodule Engram.ServiceConfig.Flags do
               Map.put(acc, key, value)
 
             _ ->
-              rejected(name, "invalid value, keeping the old one")
+              rejected(name, "invalid value, keeping the old one if any")
               if Map.has_key?(old, key), do: Map.put(acc, key, old[key]), else: acc
           end
 
@@ -292,8 +349,10 @@ defmodule Engram.ServiceConfig.Flags do
 
     if flags != old do
       :ok = log_changes(old, flags, kind(state))
-      :persistent_term.put(@flags_key, flags)
     end
+
+    # The first load stores even an empty map (`loaded?/0`).
+    if flags != old or not loaded?(), do: :persistent_term.put(@flags_key, flags), else: :ok
 
     paused = paused_map(flags)
 
@@ -507,6 +566,9 @@ defmodule Engram.ServiceConfig.Flags do
     end
   rescue
     e -> {:error, Metadata.safe_reason(e)}
+  catch
+    # ex_aws's credential cache crashed or timed out while Req was signing.
+    :exit, _ -> {:error, "aws credentials unavailable"}
   end
 
   @doc false

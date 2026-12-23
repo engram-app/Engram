@@ -255,10 +255,12 @@ root, so `Engram.Native` adds `native/Cargo.toml`, `Cargo.lock` and
 `rust-toolchain.toml` itself; without that a lockfile bump would not rebuild
 the NIF locally.
 
-CI: verify.yml `native` job (its own fingerprint group `native`: native/ plus
-the test/support/fixtures goldens) runs `cargo fmt --all`, `clippy --workspace
---all-features` and `cargo test --workspace --all-features` in native/, then a
-wasm guard. An rlib has no import section (imports exist only once something
+CI: verify.yml `native-tests` and `native-cross`, collected by `native`
+(fingerprint group `native`: native/ plus the test/support/fixtures goldens;
+GitHub-hosted). `native-tests` runs `cargo fmt --all`, `clippy --workspace
+--all-features`, `cargo test --workspace --all-features` and the ignored benches
+(the same flags plus a name filter, so nothing rebuilds) in native/;
+`native-cross` runs a wasm guard. An rlib has no import section (imports exist only once something
 is linked), so the guard links `native/wasm_guard`, a CI-only cdylib that
 exports one function running the envelope seal and open, for
 wasm32-unknown-unknown, and `wasm_guard/imports.py` (stdlib Python, reads the
@@ -266,11 +268,9 @@ module's import and export sections) fails if the module imports anything
 (allow-list: empty) or lacks the export (so a module emptied by the linker
 cannot pass). Proven both ways: the real module has 0 imports; a guard with an
 `extern "C"` host call fails with `[('env', 'host_entropy')]`. ring and zstd
-compile C, which for wasm32 needs a clang with the wasm backend, and the
-runner user has no sudo. So the toolchain step installs the wasm32 target with
-rustup, and the guard unpacks the pinned wasi-sdk release (sha256-checked,
-once per VM, under flock, renamed into place only when complete, other
-versions' copies removed) and points
+compile C, which for wasm32 needs a clang with the wasm backend. So the
+toolchain step installs the wasm32 target with rustup, and the guard unpacks
+the pinned wasi-sdk release (sha256-checked, downloaded on every run) and points
 `CC_wasm32_unknown_unknown`/`AR_wasm32_unknown_unknown` at its clang and
 llvm-ar. The guard also checks the target is installed, so a fresh cargo
 fingerprint cannot hide a missing target. No wasm-bindgen yet. cron.yml
@@ -604,7 +604,7 @@ Rules, not a YAML parser (`yaml.rs`): it answers only for the common shape
 lists of them; comments) and returns nil for anything else, which then goes
 to YamlElixir. Floats decline too (Erlang's float printing is not
 reproduced), as do hex/octal ints and a bare `+`/`-` (yamerl reads those as
-0). YamlElixir stays the definition, and the test diffs both live instead of
+0). yamerl (`parse_yaml/1`) stays the definition, and the test diffs both live instead of
 pinning a golden file: `ENGRAM_FM_CASES=100000 mix test
 test/engram/native/frontmatter_parse_test.exs` after touching the rules. A
 REST write also parsed the merged block twice (OKF fields, parse_status);
@@ -785,7 +785,8 @@ tombstone-heavy, tail and canvas cases: derive == stored text == Yex
 projection). `crdt_text_bench` (CI's Rust step) prints p50/p99 per size
 bucket against today's `content_ct` open, and the native peak.
 `Engram.Notes.BodyDriftAudit` is the staging/prod drift audit (counts only,
-HMAC'd ids). Sized (inline up to 16 KB of state plus tail, dirty above).
+HMAC'd ids; prod runs it by the `body_drift_audit` flag, see
+`service-flags.md`). Sized (inline up to 16 KB of state plus tail, dirty above).
 
 ### Attachment segments (`segment_*`, 2026-12-09, #2896)
 
@@ -914,7 +915,7 @@ following closes part of it:
 
 | Check | When | Blocks |
 |---|---|---|
-| `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test` (fuzz at 20k), wasm32 guard | `native` job, every PR touching `native/`, `test/support/fixtures` or CI config | merge (gated by the required `ci` check) |
+| `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test` (fuzz at 20k), wasm32 guard | `native` jobs, every PR touching `native/`, `test/support/fixtures` or CI config | merge (gated by the required `ci` check) |
 | Elixir NIF tests: golden sets, peak, leak, telemetry | `unit-tests`, same | merge |
 | Fuzz at 1M cases on a new seed per run (the run id), `cargo audit` (RustSec) | nightly `native-deep` in `cron.yml`, or dispatch `task=native-deep` | nothing; alerts Discord on failure |
 | Dependabot cargo updates | Wednesdays; patch+minor grouped and auto-merged once green | via the above |

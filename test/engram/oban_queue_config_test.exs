@@ -43,9 +43,16 @@ defmodule Engram.ObanQueueConfigTest do
   ]
 
   # Cron workers with a queue of their own, and why. Each needs a reason a
-  # 2-slot shared lane is wrong for it. None today: the JWKS sweep's cron entry
-  # is CimdJwksSchedule, a millisecond insert that belongs on `maintenance`.
-  @own_queue_crons %{}
+  # 2-slot shared lane is wrong for it. Not the JWKS sweep: its cron entry is
+  # CimdJwksSchedule, a millisecond insert that belongs on `maintenance`.
+  #
+  # BodyDriftAuditRun and BodyKeepRun walk every note in 20 s hops for as long
+  # as that takes; on `maintenance` each would hold half the backstops' slots
+  # meanwhile.
+  @own_queue_crons %{
+    Engram.Workers.BodyDriftAuditRun => :crdt_backfill,
+    Engram.Workers.BodyKeepRun => :crdt_backfill
+  }
 
   test "the cron workers with their own queue run there" do
     for {mod, queue} <- @own_queue_crons, do: assert(worker_queue(mod) == queue)

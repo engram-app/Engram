@@ -3,10 +3,11 @@ defmodule Engram.Workers.VaultDeletedEmail do
   Oban worker: emails a user that a vault was soft-deleted, with a link to the
   vault settings page (restore / purge-now). Self-host installs no-op via the
   NoOp mail provider. Sends asynchronously so the DELETE request is never
-  blocked on mail delivery.
+  blocked on mail delivery. A failed send is retried and a 429 snoozes
+  (`Engram.Mailer.job_result/2`); the send is the job's only side effect.
   """
 
-  use Oban.Worker, queue: :maintenance, max_attempts: 3
+  use Oban.Worker, queue: :maintenance, max_attempts: 10
 
   alias Engram.Accounts.User
   alias Engram.Crypto
@@ -26,7 +27,7 @@ defmodule Engram.Workers.VaultDeletedEmail do
   end
 
   @impl Oban.Worker
-  def perform(%Oban.Job{args: %{"user_id" => user_id, "vault_id" => vault_id}}) do
+  def perform(%Oban.Job{args: %{"user_id" => user_id, "vault_id" => vault_id}} = job) do
     # `users` carries no policy, so that read needs no scope. `vaults` does:
     # unscoped this came back nil, the `cond` below fell into its
     # `is_nil(vault)` arm, and the worker returned `:ok` having sent NOTHING.
@@ -51,10 +52,18 @@ defmodule Engram.Workers.VaultDeletedEmail do
         # location.search, so the SPA would never see it there.
         manage_url = EngramWeb.Endpoint.url() <> "/?highlight=#{vault.id}#settings/vaults"
 
-        _ =
-          Mailer.send_vault_deletion_notice(user, vault_name(vault, user), purge_date, manage_url)
+        # One key per deletion, so a retry after a lost response is not sent
+        # twice and a later delete of a restored vault still is.
+        key = "vault-deleted-#{vault.id}-#{DateTime.to_unix(vault.deleted_at, :microsecond)}"
 
-        :ok
+        user
+        |> Mailer.send_vault_deletion_notice(
+          vault_name(vault, user),
+          purge_date,
+          manage_url,
+          idempotency_key: key
+        )
+        |> Mailer.job_result(job)
     end
   end
 

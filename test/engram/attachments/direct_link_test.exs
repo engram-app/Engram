@@ -7,6 +7,7 @@ defmodule Engram.Attachments.DirectLinkTest do
   use Engram.DataCase, async: false
 
   import Ecto.Query
+  import Mox
 
   alias Engram.Attachments
   alias Engram.Attachments.Attachment
@@ -114,6 +115,23 @@ defmodule Engram.Attachments.DirectLinkTest do
 
       assert %{used_files: 1, used_bytes: 5} =
                Repo.get!(UploadLink, link.id, skip_tenant_check: true)
+    end
+
+    # #3244: listed before the upload too, so a list cached at the old seq shows.
+    test "the uploaded file's folder is in the next folder listing", %{user: user, vault: vault} do
+      assert {:ok, []} = Attachments.list_folders(user, vault)
+
+      link = link!(user, vault, "New/Scans")
+      file = sealed("hello")
+      assert {:ok, session} = start(user, vault, file, "New/Scans/hi.txt", link)
+      :ok = put_all!(session, file)
+      assert {:ok, []} = Attachments.list_folders(user, vault)
+
+      assert {:ok, %Attachment{}} = complete(user, vault, file, link)
+      assert {:ok, ["New/Scans"]} = Attachments.list_folders(user, vault)
+
+      assert {:ok, _, %{"folders" => [%{"folder" => "New", "count" => 0}]}} =
+               Engram.MCP.Handlers.handle("list_folder", user, vault, %{"folder" => ""})
     end
 
     test "segment-wise: `a/b` refuses `a/bc/x` and `a/b` itself", %{user: user, vault: vault} do
@@ -240,7 +258,7 @@ defmodule Engram.Attachments.DirectLinkTest do
 
   describe "counters" do
     test "the 21st file on a 20-file link is `link_files`", %{user: user, vault: vault} do
-      link = link!(user, vault, "in")
+      link = link!(user, vault, "in", max_files: 20)
       files = for i <- 1..21, do: {sealed("f#{i}"), "in/f#{i}.txt"}
 
       {:ok, results} =
@@ -265,6 +283,109 @@ defmodule Engram.Attachments.DirectLinkTest do
 
       assert length(queries) <= 2, Enum.join(queries, "\n")
       assert %{used_files: 20} = Repo.get!(UploadLink, link.id, skip_tenant_check: true)
+    end
+
+    # What the upload page relies on after a lost connection: it asks again
+    # with the same id and key instead of opening a second session.
+    test "a retried start on a full link is the same session, charged once",
+         %{user: user, vault: vault} do
+      link = link!(user, vault, "in", max_files: 1)
+      file = sealed("hello")
+      assert {:ok, %{upload_id: id}} = start(user, vault, file, "in/a.txt", link)
+
+      for _ <- 1..3 do
+        assert {:ok, %{upload_id: ^id}} = start(user, vault, file, "in/a.txt", link)
+      end
+
+      {:ok, session} = start(user, vault, file, "in/a.txt", link)
+      :ok = put_all!(session, file)
+      assert {:ok, %Attachment{}} = complete(user, vault, file, link)
+      # The lost answer of a complete is asked for again too.
+      assert {:ok, %Attachment{}} = complete(user, vault, file, link)
+
+      assert %{used_files: 1, used_bytes: 5} =
+               Repo.get!(UploadLink, link.id, skip_tenant_check: true)
+
+      assert {:error, {:link_limit, :files}} = start(user, vault, sealed("x"), "in/b.txt", link)
+    end
+
+    test "a retry that overtakes its own first start is that session, charged once",
+         %{user: user, vault: vault} do
+      prev = Application.get_env(:engram, :storage)
+      Application.put_env(:engram, :storage, Engram.MockStorage)
+      on_exit(fn -> Application.put_env(:engram, :storage, prev) end)
+      stub_with(Engram.MockStorage, InMemory)
+
+      link = link!(user, vault, "in", max_files: 1)
+      file = sealed("hello")
+      calls = :atomics.new(1, [])
+
+      # Both starts found no session; the other one inserts first.
+      stub(Engram.MockStorage, :start_multipart, fn key, opts ->
+        if :atomics.add_get(calls, 1, 1) == 1,
+          do: {:ok, _} = start(user, vault, file, "in/a.txt", link)
+
+        InMemory.start_multipart(key, opts)
+      end)
+
+      assert {:ok, session} = start(user, vault, file, "in/a.txt", link)
+      assert :atomics.get(calls, 1) == 2
+
+      assert %{used_files: 1, used_bytes: 5} =
+               Repo.get!(UploadLink, link.id, skip_tenant_check: true)
+
+      :ok = put_all!(session, file)
+      assert {:ok, %Attachment{}} = complete(user, vault, file, link)
+    end
+
+    # The replayed file keeps its place in the answer and costs nothing; the
+    # new ones are charged in request order until the link is full.
+    test "a batch of an overtaken retry and new files charges only the new ones",
+         %{user: user, vault: vault} do
+      prev = Application.get_env(:engram, :storage)
+      Application.put_env(:engram, :storage, Engram.MockStorage)
+      on_exit(fn -> Application.put_env(:engram, :storage, prev) end)
+      stub_with(Engram.MockStorage, InMemory)
+      test = self()
+
+      link = link!(user, vault, "in", max_files: 2)
+      [again, fits, over] = files = for bytes <- ["hello", "abc", "x"], do: sealed(bytes)
+      calls = :atomics.new(1, [])
+
+      # The first start of `again` inserts while this batch opens its uploads.
+      stub(Engram.MockStorage, :start_multipart, fn key, opts ->
+        if :atomics.add_get(calls, 1, 1) == 1,
+          do: {:ok, _} = start(user, vault, again, "in/0.txt", link)
+
+        InMemory.start_multipart(key, opts)
+      end)
+
+      stub(Engram.MockStorage, :abort_multipart_upload, fn key, id ->
+        send(test, :aborted)
+        InMemory.abort_multipart_upload(key, id)
+      end)
+
+      items = for {file, i} <- Enum.with_index(files), do: item(file, "in/#{i}.txt")
+
+      assert {:ok, [{:ok, replayed}, {:ok, opened}, {:error, {:link_limit, :files}}]} =
+               Direct.start(user, vault, items, link: link)
+
+      assert replayed.upload_id == again.id
+      assert opened.upload_id == fits.id
+      refute Repo.get(Upload, over.id, skip_tenant_check: true)
+
+      # The spare uploads of the replayed and the refused file, no other.
+      assert_received :aborted
+      assert_received :aborted
+      refute_received :aborted
+
+      assert %{used_files: 2, used_bytes: 8} =
+               Repo.get!(UploadLink, link.id, skip_tenant_check: true)
+
+      for {session, file} <- [{replayed, again}, {opened, fits}] do
+        :ok = put_all!(session, file)
+        assert {:ok, %Attachment{}} = complete(user, vault, file, link)
+      end
     end
 
     test "bytes over the link's total are `link_bytes`", %{user: user, vault: vault} do

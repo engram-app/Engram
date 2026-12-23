@@ -1,6 +1,20 @@
 import type { Catalog } from "../translate";
 
 export default {
+	"“{name}” may have changed after you deleted it, so it was kept. Delete it again if you still want to.":
+		'"{name}" mungkin telah berubah setelah Anda menghapusnya, jadi tetap disimpan. Hapus lagi jika Anda masih menginginkannya.',
+	"“{name}” was changed after you deleted it, so it was kept.":
+		"“{name}” telah diubah setelah Anda menghapusnya, jadi tetap disimpan.",
+	"“{name}” was moved, renamed or deleted elsewhere, so your change was not made.":
+		'"{name}" dipindahkan diganti nama atau dihapus di tempat lain, sehingga perubahan Anda tidak diterapkan.',
+	"Delete failed.": "Penghapusan gagal.",
+	"Rename failed.": "Penggantian nama gagal.",
+	"The server did not accept “{name}”. It is still in this browser: rename or copy it.":
+		'Server tidak menerima "{name}". File tersebut masih ada di browser ini: ganti namanya atau salin.',
+	"“{name}” isn't saved on the server yet. Still trying.":
+		"“{name}” belum disimpan di server. Masih mencoba.",
+	"“{name}” isn't deleted on the server yet. Still trying.":
+		"“{name}” belum dihapus dari server. Masih mencoba.",
 	"You've hit your note limit — upgrade to add more.":
 		"Anda telah mencapai batas catatan — tingkatkan untuk menambahkan lebih banyak.",
 	"Changes can't be saved: your account can't sync right now.":
@@ -13,8 +27,6 @@ export default {
 	"Note no longer exists.": "Catatan tersebut tidak ada lagi.",
 	"Folder no longer exists.": "Folder tersebut tidak ada lagi.",
 	"File no longer exists.": "File tidak ada lagi.",
-	"Rename failed.": "Penggantian nama gagal.",
-	"Delete failed.": "Penghapusan gagal.",
 	"Reconnecting — can't create notes while offline.":
 		"Menghubungkan kembali — tidak dapat membuat catatan saat offline.",
 	"Couldn't create the note. Try again.": "Catatan tidak dapat dibuat. Coba lagi.",
@@ -452,6 +464,8 @@ export default {
 	"Payment due {date}": "Pembayaran jatuh tempo {date}",
 	"Next billing {date}": "Penagihan berikutnya {date}",
 	Clear: "Bersihkan",
+	"{pct}%": "{pct}%",
+	"Uploading {name}": "Mengunggah {name}",
 	"Search vaults": "Cari vault",
 	Read: "Baca",
 	Write: "Tulis",
@@ -1294,37 +1308,87 @@ export default {
 	"Theme: light": "Tema: terang",
 	"Theme: dark": "Tema: gelap",
 	"Theme: system": "Tema: sistem",
-	"Opening your upload link...": "Membuka tautan unggah Anda...",
-	"Link unavailable": "Tautan tidak tersedia",
-	"This link was already used or has expired. Ask the assistant for a new one.":
-		"Tautan ini sudah digunakan atau telah kedaluwarsa. Minta tautan baru dari asisten.",
-	"Drop files here or choose files": "Seret file di sini atau pilih file",
+	"Saves to {place}": "Menyimpan ke {place}",
+	"Saves to your vault": "Menyimpan ke vault Anda",
+	"Drop to upload": "Seret untuk mengunggah",
+	"Drop files here": "Seret file di sini",
+	"Choose files": "Pilih file",
 	"Your device can only pick one file at a time. Add files one at a time.":
 		"Perangkat Anda hanya dapat memilih satu file sekaligus. Tambahkan file satu per satu.",
+	"Vault:": "Vault:",
+	"Path:": "Jalur:",
 	"This browser cannot prepare uploads.": "Browser ini tidak dapat menyiapkan unggahan.",
-	"Uploads from this link stopped. Ask the assistant again.":
-		"Unggahan dari tautan ini telah dihentikan. Minta asisten lagi.",
+	"This file is too big to upload.": "File ini terlalu besar untuk diunggah.",
+	"Connection lost.": "Koneksi terputus.",
 	"A file with this name and five numbered copies already exist.":
 		"File dengan nama ini dan lima salinan bernomor sudah ada.",
-	"Over the limit for this account.": "Melebihi batas untuk akun ini.",
-	"This link expired. Ask the assistant for a new one.":
-		"Tautan ini telah kedaluwarsa. Minta tautan baru dari asisten.",
+	"This account is suspended. Contact support.": "Akun ini telah ditangguhkan. Hubungi dukungan.",
+	"This vault is read-only for this link.": "Vault ini hanya bisa dibaca untuk tautan ini.",
+	"This link expired or was turned off. Ask the assistant for a new one.":
+		"Tautan ini telah kedaluwarsa atau dinonaktifkan. Minta asisten untuk tautan baru.",
+	"Uploads from this link stopped. Ask the assistant for a new one.":
+		"Unggahan dari tautan ini telah dihentikan. Minta asisten untuk tautan baru.",
+	"Executable files can't be uploaded.": "File yang dapat dieksekusi tidak dapat diunggah.",
 	"Upload failed.": "Unggahan gagal.",
+	"{count} more files": { other: "{count} berkas lagi" },
+	"Opening your upload link...": "Membuka tautan unggah Anda...",
+	"Link unavailable": "Tautan tidak tersedia",
+	"Can't reach Engram": "Tidak dapat terhubung ke Engram",
+	"Too many tries. Wait a minute and reload.":
+		"Terlalu banyak percobaan. Tunggu sebentar dan muat ulang.",
+	"Check your connection, then open the link again.":
+		"Periksa koneksi Anda, lalu buka tautan lagi.",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"Tautan ini sudah digunakan atau telah kedaluwarsa. Minta tautan baru dari asisten.",
+	"Tap to choose files": "Ketuk untuk memilih file",
+	"Not uploaded": "Belum diunggah",
 	"{name}: this file type is not allowed.": "{name}: jenis file ini tidak diizinkan.",
+	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"File Markdown dan kanvas adalah catatan, bukan lampiran.",
 	"{name}: over this link's limit.": "{name}: melebihi batas tautan ini.",
-	"Uploading to {vault} / {folder} (owner {owner})":
-		"Mengunggah ke {vault} / {folder} (pemilik {owner})",
-	"Uploading to {vault} (owner {owner})": "Mengunggah ke {vault} (pemilik {owner})",
-	"{files} files and {bytes} left. Link expires {when}.":
-		"{files} file dan {bytes} tersisa. Tautan kedaluwarsa dalam {when}.",
-	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
+	"{files} and {bytes} left": "Tersisa {files} dari {bytes}",
+	"{done} of {total} files saved": "{done} dari {total} file telah disimpan",
+	Saved: "Disimpan",
+	"Saved as {name}": "Disimpan sebagai {name}",
+	"Waiting for your connection…": "Menunggu koneksi Anda…",
+	"Finishing…": "Menyelesaikan…",
+	"Uploading…": "Mengunggah…",
+	Waiting: "Menunggu",
+	"Try again: {name}": "Coba lagi: {name}",
+	"Add more files": "Tambahkan lebih banyak file",
+	"Tell the assistant": "Beri tahu asisten",
+	"{done} of {total} files saved to {place}": "{done} dari {total} file disimpan ke {place}",
+	"Upload a file to": "Unggah file ke",
+	"Upload files to": "Unggah file ke",
+	"Tell the assistant you are done, or add more files.":
+		"Beri tahu asisten bahwa Anda sudah selesai, atau tambahkan lebih banyak file.",
+	"Tell the assistant you are done.": "Beri tahu asisten bahwa Anda sudah selesai.",
+	"This link works until {when}, or {minutes} minutes without activity.":
+		"Tautan ini berfungsi hingga {when}, atau {minutes} menit tanpa aktivitas.",
+	"Vault owner: {owner}": "Pemilik Vault: {owner}",
+	"Try all files again": "Coba semua berkas lagi",
+	"{count} files not added: already in the list with the same names and sizes.": {
 		other:
-			"{count} berkas ditambahkan ke {folder}. Anda dapat menutup tab ini dan memberi tahu asisten.",
+			"{count} berkas tidak ditambahkan: sudah ada dalam daftar dengan nama dan ukuran yang sama.",
 	},
+	"{count} files saved": { other: "{count} berkas disimpan" },
+	"{count} more files refused.": { other: "{count} file lagi ditolak." },
+	"{count} files saved to {place}": { other: "{count} berkas disimpan ke {place}" },
 	"Open upload page": "Buka halaman unggah",
-	"Waiting for the assistant...": "Menunggu asisten...",
-	"Uploads cannot run inside this chat. Open the upload page instead.":
-		"Unggahan tidak dapat dilakukan di dalam obrolan ini. Buka halaman unggah sebagai gantinya.",
+	"Upload files to Engram": "Unggah berkas ke Engram",
+	"Still waiting for your upload link. If none comes, ask the assistant again.":
+		"Masih menunggu tautan unggah Anda. Jika tidak ada, tanyakan lagi ke asisten.",
+	"Waiting for your upload link...": "Menunggu tautan unggah Anda...",
+	"No upload box was made. Ask again.": "Kotak unggah tidak dibuat. Coba lagi.",
+	"This upload link has expired. Ask for a new one.":
+		"Tautan unggah ini telah kedaluwarsa. Minta yang baru.",
+	"Uploads can't run in this chat.": "Unggahan tidak dapat dilakukan di obrolan ini.",
+	"Too many tries. Wait a minute and try again.":
+		"Terlalu banyak percobaan. Tunggu satu menit dan coba lagi.",
+	"This upload link was already used. {count} files were saved.": {
+		other: "Tautan unggah ini sudah digunakan. {count} berkas telah disimpan.",
+	},
 	"Click to rename": "Klik untuk mengganti nama",
 	"File details": "Detail file",
 	Size: "Ukuran",
@@ -1367,25 +1431,23 @@ export default {
 	"Uploaded {name}": "Berkas {name} telah diunggah",
 	"Uploaded {count} files to {folder}": { other: "Diunggah {count} berkas ke {folder}" },
 	"Uploaded {count} files": { other: "Diunggah {count} berkas" },
-	"Uploading…": "Mengunggah…",
 	"Waiting to retry": "Menunggu untuk mencoba lagi",
-	"{size} · {type}": "{size} · {type}",
-	unknown: "tidak diketahui",
 	"Upload attachments": "Unggah lampiran",
 	"No folders yet. Files go to the top of your vault.":
 		"Belum ada folder. File akan berada di bagian atas vault Anda.",
-	"Uploading {name}": "Mengunggah {name}",
-	"{pct}%": "{pct}%",
+	"{size} · {type}": "{size} · {type}",
+	unknown: "tidak diketahui",
 	"Upload more": "Unggah lebih banyak",
 	Upload: "Unggah",
 	"Upgrade to upload attachments": "Tingkatkan untuk mengunggah lampiran",
 	"Free tier: text files only": "Paket gratis: hanya berkas teks",
 	"This file is over your plan's size limit.": "Berkas ini melebihi batas ukuran paket Anda.",
 	"Your storage is full.": "Ruang penyimpanan Anda penuh.",
-	"Upgrade required": "Peningkatan diperlukan",
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"Tautan ini tidak dapat menerima file lagi. Minta tautan baru dari asisten.",
+	"This file can't be uploaded.": "File ini tidak dapat diunggah.",
 	"Executable files don't sync.": "File yang dapat dieksekusi tidak disinkronkan.",
 	"Upload failed. Try again.": "Unggah gagal. Coba lagi.",
-	"{name}: {reason}": "{name}: {reason}",
 	"Files too large": "Berkas terlalu besar",
 	"Not enough storage": "Ruang penyimpanan tidak cukup",
 	"There isn't enough room left on your {plan} plan for this file.":
@@ -1661,8 +1723,8 @@ export default {
 	"Keep both to move them with a number added to the name.":
 		"Simpan keduanya dan pindahkan dengan menambahkan angka ke nama.",
 	"Keep both": "Pertahankan keduanya",
-	"{folder} already has files with these {count} names": {
-		other: "{folder} sudah memiliki berkas dengan nama {count} tersebut",
+	"{count} files have names already used in {folder}": {
+		other: "{count} berkas memiliki nama yang sudah digunakan di {folder}",
 	},
 	"These {count} files would share a name with others in {folder}": {
 		other: "File-file {count} ini akan memiliki nama yang sama dengan yang lain di {folder}",

@@ -8,7 +8,7 @@ Backend side ready in PR #2717; the host itself comes with an engram-infra PR. P
 
 ## The binary
 
-- CI (`verify.yml` `native` job, `ci/bin/kwsearch-arm64`) cross-builds `native/kwsearch` for `aarch64-unknown-linux-gnu` against glibc 2.34 (AL2023's) with Zig + cargo-zigbuild, and uploads `kwsearch` + `kwsearch.sha256` as the `kwsearch-aarch64-linux-gnu` artifact on every run where `native/` or CI changed.
+- CI (`verify.yml` `native-cross` job, `ci/bin/kwsearch-arm64`, restoring the cache `kwsearch-arm64-main` saves) cross-builds `native/kwsearch` for `aarch64-unknown-linux-gnu` against glibc 2.34 (AL2023's) with Zig + cargo-zigbuild, and uploads `kwsearch` + `kwsearch.sha256` as the `kwsearch-aarch64-linux-gnu` artifact on every PR and queue run where `native/` or CI changed (on main `kwsearch-arm64-main` uploads it).
 - Not musl: `trim_heap` needs glibc's `malloc_trim` (without it closed writers' arenas stay mapped), and musl's allocator fragments under Tantivy indexing. It links only glibc, libm and libgcc_s.
 - On main, `kwsearch-arm64-main` + `kwsearch-arm64-s3` upload to `s3://$KWSEARCH_S3_BUCKET/kwsearch/<commit sha>/{kwsearch,kwsearch.sha256}` via OIDC role `KWSEARCH_S3_PUSH_ROLE_ARN`. Both repo variables are unset until infra exists, so the jobs do not run. A release tag points at a main commit: deploy `kwsearch/<tag's sha>/`.
 
@@ -34,6 +34,17 @@ It is public (no secret). Bake it into the AMI or fetch it in the SSM deploy com
 | `KW_HTTP_THREADS` | `2` | HTTP worker threads. |
 
 The heap is a ceiling, not an allocation: a writer's segment arena exists only while it holds uncommitted docs, and the feed loop commits each shard right after applying it, so steady-state indexing memory is about one writer's heap (plus a concurrent `/bulk`).
+
+## Stopping (SIGTERM, SIGINT)
+
+`native/kwsearch/src/stop.rs`. The listener closes at once, so a health check or search gets a refused connection and the app falls back without waiting for a timeout. Requests in flight get 5 s; the feed loop stops between two shards; the process exits 0, at the latest 8 s after the signal. Keep any supervisor's kill timeout above 8 s (docker's default is 10 s, systemd's 90 s).
+
+A kill at any moment loses nothing acknowledged. Each shard commit is one atomic Tantivy commit whose payload carries that shard's feed cursor, and the resume point (`held`, then `round`) is saved only after every shard of the round committed. A cut round is replayed from `held`, and each shard skips what it already has. `/bulk` answers only after its commit.
+
+Two limits:
+
+- An account or vault delete commits first (its docs stop matching), then purges its bytes from disk. A process that dies between the two does not redo that purge at the next start: the bytes go with the scheduled purge, `KW_PURGE_AFTER_S` (default 7 days) after the shard's oldest unpurged delete. The ordered stop finishes the purge unless it hits the 8 s exit.
+- The ordered stop needs a SIGTERM. Terraform's docker provider force-removes a container it replaces (SIGKILL) unless `destroy_grace_seconds` is set, and staging's kwsearch container does not set it (checked 2026-12-22).
 
 ## Generations (a new format builds beside the served one)
 

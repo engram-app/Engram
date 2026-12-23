@@ -175,6 +175,58 @@ defmodule Engram.Release do
     "GRANT engram_analytics_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE;"
   ]
 
+  # The app role runs DML only, so it gets no CREATE on `public` or on the
+  # database. `public` is where the owner's objects live (#3097: prod's PG18 wipe ran `GRANT ALL ON SCHEMA
+  # public TO engram_app`). PUBLIC too, which a database upgraded from before
+  # PG15 still grants. Temp tables are unaffected (pg_temp). Skipped when the
+  # connecting role IS engram_app (a single-login install that owns its own
+  # schema). A role with no right to revoke gets only a Postgres warning, which
+  # nothing logs, so `revoke_app_schema_create/1` checks the outcome. A revoke
+  # that errors (engram_app granted the right onward) must not stop boot either:
+  # one statement each, so a failed one does not undo the other.
+  @revoke_app_schema_create_sql """
+  DO $$
+  BEGIN
+    IF current_user <> 'engram_app' THEN
+      REVOKE CREATE ON SCHEMA public FROM engram_app, PUBLIC;
+    END IF;
+  END
+  $$;
+  """
+
+  @revoke_app_database_create_sql """
+  DO $$
+  BEGIN
+    IF current_user <> 'engram_app' THEN
+      EXECUTE format('REVOKE CREATE ON DATABASE %I FROM engram_app', current_database());
+    END IF;
+  END
+  $$;
+  """
+
+  # What still lets engram_app create objects the owner could resolve, after the
+  # revoke above. By membership too: `has_schema_privilege` on a NOINHERIT role
+  # ignores the roles it may SET. CREATE on the database counts because a schema
+  # named after the owner comes before `public` in the default search_path.
+  @app_create_left_sql """
+  SELECT array_remove(ARRAY[
+    CASE WHEN EXISTS (
+      SELECT FROM pg_roles r
+      WHERE pg_has_role('engram_app', r.oid, 'MEMBER')
+        AND has_schema_privilege(r.oid, 'public', 'CREATE')
+    ) THEN 'schema CREATE' END,
+    CASE WHEN pg_has_role('engram_app',
+      (SELECT nspowner FROM pg_namespace WHERE nspname = 'public'), 'MEMBER')
+    THEN 'schema ownership' END,
+    CASE WHEN EXISTS (
+      SELECT FROM pg_roles r
+      WHERE pg_has_role('engram_app', r.oid, 'MEMBER')
+        AND has_database_privilege(r.oid, current_database(), 'CREATE')
+    ) THEN 'database CREATE' END
+  ], NULL)
+  WHERE current_user <> 'engram_app'
+  """
+
   # The role `Accounts.validate_api_key/1` switches to for its tenant-less
   # key_hash lookup (#1867). The #1867 contract migration scopes
   # `api_keys_discovery` TO it, so plain engram_app with no tenant sees zero
@@ -354,13 +406,17 @@ defmodule Engram.Release do
   @doc """
   The one ordered list of owner-run boot steps: release K's folder path hash
   drop, release L's `notes.path_*` expand steps, release P's contract, then
-  release R5's `chunks` drop.
+  release R5's `chunks` drop, then T2a's index contract.
   """
   @spec boot_steps() :: [Engram.Release.BootStep.t()]
   def boot_steps,
     do:
       [Engram.Release.FolderHashDrop.step() | Engram.Release.NotesPathExpand.steps()] ++
-        [Engram.Release.NotesPathContract.step(), Engram.Release.ChunksContract.step()]
+        [
+          Engram.Release.NotesPathContract.step(),
+          Engram.Release.ChunksContract.step(),
+          Engram.Release.IndexContract.step()
+        ]
 
   @doc """
   The `kwsearch_feed` role, its grants and its SELECT policies, when the
@@ -707,6 +763,7 @@ defmodule Engram.Release do
     repo.query!(@default_priv_sequences_sql, [])
 
     Enum.each(@engram_analytics_owner_sql, &repo.query!(&1, []))
+    revoke_app_schema_create(repo)
 
     repo.query!(@create_engram_maintenance_role_sql, [])
     set_engram_maintenance_password(repo)
@@ -716,6 +773,40 @@ defmodule Engram.Release do
 
     Enum.each(@engram_key_lookup_sql, &repo.query!(&1, []))
     Enum.each(@engram_sub_lookup_sql, &repo.query!(&1, []))
+    :ok
+  end
+
+  # Revokes, then checks: an error line (it pages) names what is left. Neither
+  # step fails boot, since the app itself works the same with the extra right.
+  # Public only so it can be tested as another role; not an API.
+  @doc false
+  def revoke_app_schema_create(repo) do
+    Enum.each([@revoke_app_schema_create_sql, @revoke_app_database_create_sql], fn sql ->
+      with {:error, error} <- repo.query(sql, []) do
+        Logger.error(
+          "could not revoke a create right from engram_app: #{Exception.message(error)}",
+          Metadata.with_category(:error, :boot, [])
+        )
+      end
+    end)
+
+    case repo.query(@app_create_left_sql, []) do
+      {:ok, %{rows: [[[_ | _] = left]]}} ->
+        Logger.error(
+          "engram_app can still create objects (#{Enum.join(left, ", ")}); revoke it as the owner",
+          Metadata.with_category(:error, :boot, [])
+        )
+
+      {:ok, _none_or_skipped} ->
+        :ok
+
+      {:error, error} ->
+        Logger.warning(
+          "could not check engram_app's create rights: #{Exception.message(error)}",
+          Metadata.with_category(:warning, :boot, [])
+        )
+    end
+
     :ok
   end
 
@@ -815,35 +906,43 @@ defmodule Engram.Release do
             Metadata.with_category(:warning, :boot, [])
           )
         else
-          alter_role_password(repo, role, env_var, password, missing)
+          apply_role_password(repo, role, env_var, password, missing)
         end
 
         :ok
     end
   end
 
-  defp alter_role_password(repo, role, env_var, password, :alter) do
-    repo.query!("ALTER ROLE #{role} PASSWORD '#{scram_verifier(password)}'", [])
+  # :alter raises, so boot still fails on a role the app needs. A role
+  # provisioned outside the app (:skip_if_missing) is optional to boot: a
+  # failed ALTER (say the master lacks ADMIN OPTION on a role someone else
+  # re-created) must not crash-loop every task over a metrics scrape.
+  defp apply_role_password(repo, role, env_var, password, missing) do
+    case alter_role_password(repo, role, password) do
+      :ok ->
+        Logger.info(
+          "#{role} password applied from #{env_var}",
+          Metadata.with_category(:info, :boot, [])
+        )
 
-    Logger.info(
-      "#{role} password applied from #{env_var}",
-      Metadata.with_category(:info, :boot, [])
-    )
+      {:error, reason} ->
+        message = "#{role} password from #{env_var} not applied: #{reason}"
+
+        if missing == :alter, do: raise(message)
+
+        Logger.warning(message, Metadata.with_category(:warning, :boot, []))
+    end
   end
 
-  # A role provisioned outside the app is optional to boot: a failed ALTER
-  # (say the master lacks ADMIN OPTION on a role someone else re-created)
-  # must not crash-loop every task over a metrics scrape. The warning goes
-  # through Metadata.safe_reason/1 (severity, SQLSTATE, name): Postgrex.Error's
-  # own message embeds the statement, and so the verifier.
-  defp alter_role_password(repo, role, env_var, password, :skip_if_missing) do
-    alter_role_password(repo, role, env_var, password, :alter)
+  # Postgrex.Error's own message embeds the statement, and so the verifier:
+  # only Metadata.safe_reason/1 (severity, SQLSTATE, name) leaves here. The
+  # caller raises outside this rescue so nothing of the original travels with
+  # it. `log: false` keeps Ecto's query log off the statement.
+  defp alter_role_password(repo, role, password) do
+    repo.query!("ALTER ROLE #{role} PASSWORD '#{scram_verifier(password)}'", [], log: false)
+    :ok
   rescue
-    e in Postgrex.Error ->
-      Logger.warning(
-        "#{role} password from #{env_var} not applied: #{Metadata.safe_reason(e)}",
-        Metadata.with_category(:warning, :boot, [])
-      )
+    e in Postgrex.Error -> {:error, Metadata.safe_reason(e)}
   end
 
   defp role_exists?(repo, role) do

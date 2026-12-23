@@ -21,10 +21,10 @@ defmodule Engram.Accounts.Lifecycle do
   alias Engram.Crypto.HMAC
   alias Engram.Indexing
   alias Engram.Logger.Metadata
-  alias Engram.Mailer
   alias Engram.OAuth
   alias Engram.Repo
   alias Engram.Storage
+  alias Engram.Workers.AccountDeletedEmail
   alias Engram.Workers.PaddleCancelSubscription
   alias Engram.Workers.PurgeUserVectors
 
@@ -33,21 +33,30 @@ defmodule Engram.Accounts.Lifecycle do
   @type reason :: :user | :clerk | :inactivity
 
   @doc """
-  Soft-deletes a user: drops Qdrant points, stamps `users.deleted_at`,
-  revokes refresh tokens, and emails the account-deleted notice.
+  Soft-deletes a user: stamps `users.deleted_at`, revokes refresh tokens,
+  queues the account-deleted notice, then drops the Qdrant points.
 
   No-op on a user that already carries `deleted_at` — idempotent.
+
+  `due?` is asked inside the marking transaction, under the user's row lock
+  (`Accounts.mark_deleted_in_transaction!/2`). False returns `:not_due` with
+  nothing changed, the index included: the drop runs only after the mark.
 
   Qdrant failures are best-effort: logged and swallowed. The user's
   vector data becomes unreachable anyway once `deleted_at` is set, and
   the hard-delete sweep wipes it later either way.
   """
-  @spec soft_delete(User.t(), reason()) :: :ok
-  def soft_delete(%User{deleted_at: %DateTime{}} = user, reason), do: mark_deleted(user, reason)
+  @spec soft_delete(User.t(), reason(), (User.t() -> boolean())) :: :ok | :not_due
+  def soft_delete(user, reason, due? \\ fn _user -> true end)
 
-  def soft_delete(%User{} = user, reason) do
-    _ = drop_qdrant_for_user(user)
-    mark_deleted(user, reason)
+  def soft_delete(%User{deleted_at: %DateTime{}} = user, reason, _due?),
+    do: mark_deleted(user, reason)
+
+  def soft_delete(%User{} = user, reason, due?) do
+    with :ok <- mark_deleted(user, reason, true, due?) do
+      _ = drop_qdrant_for_user(user)
+      :ok
+    end
   end
 
   @doc """
@@ -72,9 +81,9 @@ defmodule Engram.Accounts.Lifecycle do
     hard_delete(user, reason)
   end
 
-  defp mark_deleted(user, reason, revoke? \\ true)
+  defp mark_deleted(user, reason, revoke? \\ true, due? \\ fn _user -> true end)
 
-  defp mark_deleted(%User{deleted_at: %DateTime{}} = user, _reason, _revoke?) do
+  defp mark_deleted(%User{deleted_at: %DateTime{}} = user, _reason, _revoke?, _due?) do
     # Idempotent retry path: tokens may have been re-issued between attempts
     # (e.g. delete_self crashed after the mark, user retried). Revoke
     # again — `revoke_all_user_tokens` is idempotent. Skip email and
@@ -84,19 +93,35 @@ defmodule Engram.Accounts.Lifecycle do
     :ok
   end
 
-  defp mark_deleted(%User{} = user, reason, revoke?) do
+  defp mark_deleted(%User{} = user, reason, revoke?, due?) do
     # The mark and the end of the account's OAuth grants commit together, on
     # every path (own delete included: its retry of `DELETE /api/me` rides a
     # session token, never an OAuth one), in the lock order
-    # `Accounts.mark_deleted_in_transaction!/1` defines for every delete path.
-    # Grant events run after the commit.
-    {:ok, %User{}} =
-      Repo.transaction_after_commit(fn -> Accounts.mark_deleted_in_transaction!(user) end)
+    # `Accounts.mark_deleted_in_transaction!/2` defines for every delete path.
+    # Grant events run after the commit. Only the delete that made the mark
+    # queues the notice: a racing one (a double click, the Clerk webhook, the
+    # sweep) would mail the user twice.
+    marking =
+      Repo.transaction_after_commit(fn ->
+        with {:marked, marked} <- Accounts.mark_deleted_in_transaction!(user, due?) do
+          _ = AccountDeletedEmail.enqueue!(marked, reason)
+          :marked
+        end
+      end)
 
-    Accounts.evict_user(user.id)
-    if revoke?, do: Accounts.revoke_all_user_tokens(user)
-    _ = Mailer.send_account_deleted_notice(user, reason)
+    case marking do
+      {:error, :not_due} ->
+        :not_due
 
+      {:ok, outcome} ->
+        Accounts.evict_user(user.id)
+        if revoke?, do: Accounts.revoke_all_user_tokens(user)
+        if outcome == :marked, do: announce_soft_deleted(user, reason)
+        :ok
+    end
+  end
+
+  defp announce_soft_deleted(user, reason) do
     :telemetry.execute(
       [:engram, :account, :soft_deleted],
       %{count: 1},
@@ -107,8 +132,6 @@ defmodule Engram.Accounts.Lifecycle do
       "account soft-deleted",
       Metadata.with_category(:info, :lifecycle, user_id: user.id, reason: reason)
     )
-
-    :ok
   end
 
   @doc """
@@ -572,6 +595,19 @@ defmodule Engram.Accounts.Lifecycle do
         Metadata.with_category(:error, :lifecycle,
           user_id: user.id,
           exception: inspect(e)
+        )
+      )
+
+      :error
+  catch
+    # The account is already marked: an exit (a pool or HTTP timeout) must not
+    # report that delete as failed, or the sweep's delete cap never spends.
+    :exit, reason ->
+      Logger.error(
+        "Qdrant clear exited during soft-delete",
+        Metadata.with_category(:error, :lifecycle,
+          user_id: user.id,
+          reason: Metadata.safe_reason(reason)
         )
       )
 

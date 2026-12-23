@@ -152,6 +152,15 @@ defmodule Engram.ServiceConfig.OverridesTest do
       assert ServiceConfig.list() == []
     end
 
+    # Read by `Engram.Workers.InactivityCleanup`; unregistered, prod refused it.
+    test "the inactivity sweep's delete cap can be set by an operator" do
+      capture_log(fn ->
+        assert :ok = ServiceConfig.override(:inactivity_delete_cap_per_run, 0, by: "test")
+      end)
+
+      assert ServiceConfig.get(:inactivity_delete_cap_per_run, 1000) == 0
+    end
+
     test "a value of the wrong type is rejected" do
       assert {:error, {:invalid_value, :tenant_idf, "yes"}} =
                ServiceConfig.override(:tenant_idf, "yes", by: "test")
@@ -285,6 +294,18 @@ defmodule Engram.ServiceConfig.OverridesTest do
 
       for bad <- ["kwsearch", :tantivy, true] do
         assert {:error, _} = ServiceConfig.override(:keyword_read, bad, by: "t")
+      end
+    end
+
+    test "the 2x re-chunk switch and the rebuild's token pace are range-checked" do
+      assert :ok = ServiceConfig.override(:chunk_2x, true, by: "t")
+      assert :ok = ServiceConfig.override(:rebuild_tokens_per_minute, 300_000, by: "t")
+      assert ServiceConfig.get(:chunk_2x, false) == true
+      assert ServiceConfig.get(:rebuild_tokens_per_minute, 150_000) == 300_000
+
+      for bad <- [0, 999, 10_000_001, "300000"] do
+        assert {:error, {:invalid_value, :rebuild_tokens_per_minute, ^bad}} =
+                 ServiceConfig.override(:rebuild_tokens_per_minute, bad, by: "t")
       end
     end
 

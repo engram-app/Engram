@@ -86,13 +86,7 @@ defmodule Engram.Search.Gate do
 
     case Keyword.get(config, :kind, :qdrant) do
       :qdrant ->
-        ConcurrencyGate.start_link(
-          limit: Keyword.fetch!(config, :limit),
-          per_key: Keyword.fetch!(config, :per_user),
-          max_waiting: Keyword.fetch!(config, :max_waiting),
-          max_waiting_per_key: Keyword.fetch!(config, :max_waiting_per_user),
-          name: Keyword.get(config, :name, __MODULE__)
-        )
+        ConcurrencyGate.start_per_user(config, __MODULE__)
 
       :admission ->
         ConcurrencyGate.start_link(
@@ -201,11 +195,6 @@ defmodule Engram.Search.Gate do
         ServiceConfig.get(:search_gate, [])
       )
 
-  defp hold(:ok, gate, fun) do
-    fun.()
-  after
-    ConcurrencyGate.release(gate)
-  end
-
+  defp hold(:ok, gate, fun), do: ConcurrencyGate.hold(gate, fun)
   defp hold(:busy, _gate, _fun), do: {:error, :search_busy}
 end

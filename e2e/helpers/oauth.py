@@ -201,6 +201,7 @@ async def swap_to_oauth(cdp, tokens: dict) -> str:
         plugin.settings.accessTokenVaultId = undefined;
         // Re-resolve for the new identity from freshly-minted, server-verified tokens.
         plugin.settings.refreshToken = {refresh_token};
+        plugin.settings.pendingRefreshToken = undefined; // chosen for the old one
         plugin.settings.vaultId = {vault_id};
         plugin.settings.userEmail = {user_email};
         plugin.settings.authMethod = 'oauth';
@@ -272,6 +273,7 @@ async def restore_auth(cdp, original_settings_json: str, verify_timeout: float =
         plugin.settings.accessTokenVaultId = undefined;
         plugin.settings.apiKey = {api_key};
         plugin.settings.refreshToken = {refresh_token};
+        plugin.settings.pendingRefreshToken = undefined; // chosen for the old one
         plugin.settings.vaultId = {vault_id};
         plugin.settings.userEmail = {user_email};
         plugin.settings.authMethod = {auth_method};

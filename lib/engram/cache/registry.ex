@@ -177,10 +177,11 @@ defmodule Engram.Cache.Registry do
       pg_channel: "note_counts_changed"
     },
     # {vault_id, change_seq, what} => a decrypted whole-vault aggregate (tags,
-    # types, folder counts; Engram.Notes.VaultScanCache). Never evicted: every
-    # write to a note row takes a new change_seq, so a write moves readers to
-    # a new key instead of invalidating this one, on every node at once. The
-    # TTL only reaps the keys a write left behind.
+    # types, folder counts, attachment folders; Engram.Notes.VaultScanCache).
+    # Never evicted: every write to a note or attachment row takes a new
+    # change_seq, so a write moves readers to a new key instead of invalidating
+    # this one, on every node at once. The TTL only reaps the keys a write left
+    # behind.
     %{name: :vault_scan, ttl: 600_000, cache_nil: false, evict_match: :key, pg_channel: nil},
     # Whether every notes row carries wave 3's 16-byte ids (Engram.Notes.Keys);
     # the NoteSplit ledger, read at most once a minute per node.
@@ -261,6 +262,17 @@ defmodule Engram.Cache.Registry do
     # index only ever appears, and a minute of the payload-only filter path is
     # correct, just without the subtree folder match.
     %{name: :note_id_filter, ttl: 60_000, cache_nil: false, evict_match: :key, pg_channel: nil},
+    # `{Qdrant base URL, collection}` => `{it has its keyword vector, when this
+    # node last asked}`. No TTL: `Qdrant.keyword_vector?/1` refreshes it each
+    # minute and keeps the last answer when Qdrant gives none. One row per
+    # collection.
+    %{
+      name: :qdrant_keyword_vector,
+      ttl: :infinity,
+      cache_nil: false,
+      evict_match: :key,
+      pg_channel: nil
+    },
     # Whether the DB takes keyless notes (`Engram.Notes.PathWrites.db_ready?/0`,
     # read on every note path write). TTL-only: an index built or dropped is
     # seen within the minute; until then the old answer holds.
@@ -333,7 +345,7 @@ defmodule Engram.Cache.Registry do
     },
     %{
       name: :released_index_claims,
-      ttl: if(Mix.env() == :test, do: 3_000, else: 3_600_000),
+      ttl: 3_600_000,
       cache_nil: false,
       evict_match: :key,
       pg_channel: nil

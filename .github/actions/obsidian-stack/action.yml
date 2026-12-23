@@ -1,0 +1,198 @@
+name: Obsidian stack
+description: >
+  Starts what the e2e-crdt tests need (backend stack, plugin build, Playwright,
+  embedder check) in the background and waits for the backend. Shared by
+  verify.yml's e2e-crdt-shard and obsidian-hosted-trial.yml, which differ only
+  in the inputs. Reads the caller's job env: CI_PROJECT, MARKER_PREFIX,
+  QDRANT_COLLECTION, ENGRAM_CI_IMAGE.
+
+inputs:
+  display-base:
+    description: Highest Xvfb display the caller owns (ci/bin/claim-display-window)
+    required: true
+  npm-registry:
+    description: Registry for the plugin's frozen-lockfile install
+    required: true
+  embedder-url:
+    description: Ollama base URL, as seen from the runner
+    required: true
+  compose-overlay:
+    description: Extra compose file, applied last
+    default: ""
+
+outputs:
+  engram_port:
+    description: Backend port on the runner
+    value: ${{ steps.ports.outputs.engram_port }}
+  qdrant_port:
+    description: Qdrant port on the runner
+    value: ${{ steps.ports.outputs.qdrant_port }}
+
+runs:
+  using: composite
+  steps:
+    - name: Allocate dynamic ports
+      id: ports
+      shell: bash
+      env:
+        DISPLAY_BASE: ${{ inputs.display-base }}
+      run: |
+        # All ports in ONE process, every socket held open until all are
+        # picked, so they are distinct. One bind+close per port let the
+        # kernel hand the same port out twice in a step: the backend and
+        # Obsidian B's CDP port both got 38115 (#1859 e2e-clerk, 57 errors).
+        alloc_ports() {
+          python3 -c "import socket,sys; ss=[socket.socket() for _ in range(int(sys.argv[1]))]; [s.bind(('',0)) for s in ss]; print(' '.join(str(s.getsockname()[1]) for s in ss))" "$1"
+        }
+        # No CDP ports here: Obsidian binds its own (--remote-debugging-port=0).
+        read -r ENGRAM_PORT PG_PORT QDRANT_PORT <<< "$(alloc_ports 3)"
+        # DISPLAY_BASE comes from the earlier "Claim a display window" step so
+        # pre-cleanup and tear-down can scope Xvfb kills consistently.
+
+        # Validate all ports are non-empty (alloc_ports can fail silently)
+        for var in ENGRAM_PORT PG_PORT QDRANT_PORT; do
+          if [ -z "${!var}" ]; then
+            echo "::error::Port allocation failed for $var"
+            exit 1
+          fi
+        done
+
+        {
+          echo "engram_port=$ENGRAM_PORT"
+          echo "pg_port=$PG_PORT"
+          echo "qdrant_port=$QDRANT_PORT"
+          echo "display_base=$DISPLAY_BASE"
+        } >> "$GITHUB_OUTPUT"
+        echo "Ports: engram=$ENGRAM_PORT pg=$PG_PORT qdrant=$QDRANT_PORT"
+        echo "  display base :$DISPLAY_BASE (uses :$DISPLAY_BASE..:$((DISPLAY_BASE-5)))"
+
+    - name: "Background: CI stack + plugin build + Playwright + Ollama + Qdrant"
+      shell: bash
+      env:
+        CI_ENGRAM_PORT: ${{ steps.ports.outputs.engram_port }}
+        CI_PG_PORT: ${{ steps.ports.outputs.pg_port }}
+        CI_QDRANT_PORT: ${{ steps.ports.outputs.qdrant_port }}
+        NPM_REGISTRY: ${{ inputs.npm-registry }}
+        EMBEDDER_URL: ${{ inputs.embedder-url }}
+        COMPOSE_OVERLAY: ${{ inputs.compose-overlay }}
+      run: |
+        # Before anything starts: the tmpfs Qdrant needs AVX2.
+        ci/bin/require-avx2
+        # --- CI stack build + start (background) ---
+        (
+          # Cap Docker build cache (--mount=type=cache grows unbounded)
+          docker builder prune --all --keep-storage=2gb -f 2>/dev/null || true
+
+          # Pull the image `prebuild-ci-image` published to the FastRaid
+          # registry — this runner may be a different host than the one that
+          # built it. Explicit pull (vs relying on compose's pull-on-missing)
+          # keeps the failure legible: a registry miss fails here with the
+          # real ref instead of a confusing Docker Hub denial during `up`.
+          # ENGRAM_CI_IMAGE pins ci/compose.yml's `image:` to that
+          # exact tag. `--no-build` keeps startup honest — never a silent
+          # rebuild; the image must already exist (pulled here).
+          # ci/compose.local.yml overlays local auth. (Backend CRDT is
+          # unconditional — the old CRDT_ENABLED opt-in was dead config.)
+          #
+          # Two attempts, re-pulling each time: another job's teardown on
+          # this shared daemon keeps only the 3 newest engram-ci tags, and
+          # once deleted this run's image between the pull and `up` ("No such
+          # image", run 39203319892). On failure, dump container health so a
+          # stuck `--wait` is diagnosable instead of a bare timeout.
+          for attempt in 1 2; do
+            docker pull "$ENGRAM_CI_IMAGE" \
+              && docker compose -f ci/compose.yml -f ci/compose.local.yml -f ci/compose.qdrant.yml ${COMPOSE_OVERLAY:+-f "$COMPOSE_OVERLAY"} -p "$CI_PROJECT" up -d --no-build --wait \
+              && break
+            echo "stack attempt $attempt failed; container state:"
+            docker ps -aq --filter "label=com.docker.compose.project=$CI_PROJECT" \
+              | xargs -r docker inspect --format '{{.Name}} {{.State.Status}} health={{if .State.Health}}{{.State.Health.Status}}{{end}}' || true
+            [ "$attempt" = 2 ] || docker compose -f ci/compose.yml -f ci/compose.local.yml -f ci/compose.qdrant.yml -p "$CI_PROJECT" down -v --remove-orphans || true
+          done
+
+          # Quick verification — compose --wait already confirmed healthcheck,
+          # this just confirms the port mapping is reachable from the host
+          for i in $(seq 1 15); do
+            if curl -sf "http://localhost:${CI_ENGRAM_PORT}/api/health" > /dev/null 2>&1; then
+              echo "CI stack healthy on port ${CI_ENGRAM_PORT}"
+              touch "${MARKER_PREFIX}-stack.marker"
+              break
+            fi
+            sleep 1
+          done
+          if [ ! -f "${MARKER_PREFIX}-stack.marker" ]; then
+            echo "ERROR: CI stack failed to start" >&2
+            touch "${MARKER_PREFIX}-stack-failed.marker"
+          fi
+        ) > "${MARKER_PREFIX}-stack.log" 2>&1 &
+        echo $! > "${MARKER_PREFIX}-stack.pid"
+        echo "CI stack build started (PID $!)"
+
+        # --- Plugin build (background) ---
+        (
+          if [ -x "$HOME/.bun/bin/bun" ]; then
+            echo "bun already installed: $($HOME/.bun/bin/bun --version)"
+          else
+            curl -fsSL https://bun.sh/install | bash
+          fi
+          export PATH="$HOME/.bun/bin:$PATH"
+          cd plugin-src
+          bun install --frozen-lockfile --registry "$NPM_REGISTRY"
+          bun run build
+          # Verify build
+          if [ -f main.js ] && [ -f manifest.json ]; then
+            touch "${MARKER_PREFIX}-plugin.marker"
+            echo "Plugin build OK: $(ls -la main.js)"
+          else
+            echo "ERROR: Plugin build failed — missing main.js or manifest.json" >&2
+            touch "${MARKER_PREFIX}-plugin-failed.marker"
+          fi
+        ) > "${MARKER_PREFIX}-plugin.log" 2>&1 &
+        echo "Plugin build started (PID $!)"
+
+        # --- Playwright install (background) ---
+        (
+          python3 -c "from playwright.sync_api import sync_playwright" 2>/dev/null || \
+            pip install 'playwright>=1.48'
+          # Always run: a no-op when this package's browser build is present.
+          # Skipping on "any chromium-* dir exists" broke after the package
+          # moved past the cached build (run 39216894235: 9 errors,
+          # chromium_headless_shell-1248 missing on runner-4).
+          python3 -m playwright install chromium
+          touch "${MARKER_PREFIX}-playwright.marker"
+        ) > "${MARKER_PREFIX}-playwright.log" 2>&1 &
+        echo "Playwright install started (PID $!)"
+
+        # --- Ollama reachability check (background) ---
+        (
+          if ci/bin/wait-embedder "$EMBEDDER_URL"; then
+            touch "${MARKER_PREFIX}-ollama.marker"
+          else
+            touch "${MARKER_PREFIX}-ollama-warn.marker"
+          fi
+        ) > "${MARKER_PREFIX}-ollama.log" 2>&1 &
+        echo "Ollama check started (PID $!)"
+
+    # Split wait: the API tests need only the stack, so they run while the
+    # plugin build and Playwright finish (obsidian-crdt-tests waits for those).
+    - name: Wait for CI stack + Ollama + Qdrant
+      shell: bash
+      run: |
+        echo "Waiting for CI stack..."
+        for i in $(seq 1 300); do
+          if [ -f "${MARKER_PREFIX}-stack.marker" ]; then echo "CI stack ready"; break; fi
+          if [ -f "${MARKER_PREFIX}-stack-failed.marker" ]; then
+            echo "CI stack failed to start. Logs:"; cat "${MARKER_PREFIX}-stack.log"; exit 1
+          fi
+          sleep 1
+        done
+        if [ ! -f "${MARKER_PREFIX}-stack.marker" ]; then
+          echo "CI stack timed out (5 min). Logs:"; cat "${MARKER_PREFIX}-stack.log"; exit 1
+        fi
+
+        echo "Waiting for the embedder check..."
+        for _ in $(seq 1 200); do
+          if [ -f "${MARKER_PREFIX}-ollama.marker" ] || [ -f "${MARKER_PREFIX}-ollama-warn.marker" ]; then break; fi
+          sleep 1
+        done
+        cat "${MARKER_PREFIX}-ollama.log"
+        [ -f "${MARKER_PREFIX}-ollama.marker" ] || echo "::warning::no embeddings; tests that search may fail"

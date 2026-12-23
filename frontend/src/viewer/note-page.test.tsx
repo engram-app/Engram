@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
-import { ApiError } from "../api/client";
+import { ApiError, UnsentNoteError } from "../api/client";
 import { readRows } from "../crdt/frontmatter-doc";
 import { RightToolsProvider } from "../layout/right-tools-context";
 import { ActiveEditorProvider, useActiveEditor } from "./editor/active-editor-context";
@@ -254,6 +254,17 @@ describe("NotePage (CRDT)", () => {
 			await screen.findByRole("heading", { name: "Note not found" });
 			expect(screen.queryByText(/Failed to load note/)).not.toBeInTheDocument();
 			expect(screen.queryByRole("button", { name: /back to vault/i })).not.toBeInTheDocument();
+			expect(navigateMock).not.toHaveBeenCalled();
+		});
+
+		it("waits for a note this browser has not sent yet, with no redirect", async () => {
+			useNoteMock.mockReturnValue({
+				data: undefined,
+				isLoading: false,
+				error: new UnsentNoteError(),
+			});
+			renderPage();
+			expect(screen.queryByText(/Failed to load note|Note not found/)).not.toBeInTheDocument();
 			expect(navigateMock).not.toHaveBeenCalled();
 		});
 

@@ -17,12 +17,31 @@ defmodule Engram.Notes.BodyDrift do
       every key twice (projected before the #2579 order dedupe), or a tags
       flow list (`tags: [a, b]`) where the CRDT emits a block list. The
       CRDT, and every client that reads it, already shows the derived form.
+    * `:frontmatter_lost_comment`, `:frontmatter_lost_repeated_key`,
+      `:frontmatter_lost_number_text`, `:frontmatter_lost_other_text`
+      (markdown): the same parsed frontmatter, but the stored YAML holds text
+      the derived one lacks (`Frontmatter.dropped_text/2`): a comment, another
+      value of a repeated key, a number's own spelling (`1.10`, `01234`), or
+      something the check cannot read. Only `content_ct` has it.
+    * `:frontmatter_quotes_only` (markdown): the same body, keys and order,
+      and each differing value is text in the state whose exact characters
+      the stored YAML holds without the quotes (`Frontmatter.quotes_only?/2`),
+      as releases before 0.122.0 wrote `.5` or `+`. No character is only in
+      one side, but the values are NOT equal: a YAML reader takes the bare
+      one for a number, or cuts it at a `#`. Who was served the bare form saw
+      that. It does not say which one the user meant, nor that the old
+      release caused it.
     * `:canvas_blank` (canvas): the doc has no board and the stored body is
       an empty board too (`{}`, `{"nodes":[],"edges":[]}`, or ""), only
       written differently.
+    * `:canvas_format_only` (canvas): the same data in other JSON: spacing,
+      order of keys, `200.0` for `200`. The parsed data decides, not the text.
+      Another order of cards, any other field, a key written twice and an
+      integer the state had to round all stay `:unexplained`. A decimal too
+      long for a double does not: Obsidian rounds it on load too.
     * `:canvas_blank_with_body` (canvas): the doc has no board while the
       row holds a real one; today's read keeps the stored body there
-      (`Notes.doc_text/3`), so it is a known shape, not drift.
+      (`Notes.doc_text/4`), so it is a known shape, not drift.
     * `:unexplained`: anything else. The gate is 0 of these (standing rule:
       an unexplained mismatch is a fail).
 
@@ -35,11 +54,29 @@ defmodule Engram.Notes.BodyDrift do
   @type class ::
           :match
           | :frontmatter_format_only
+          | :frontmatter_quotes_only
+          | :frontmatter_lost_comment
+          | :frontmatter_lost_repeated_key
+          | :frontmatter_lost_number_text
+          | :frontmatter_lost_other_text
           | :canvas_blank
+          | :canvas_format_only
           | :canvas_blank_with_body
           | :unexplained
 
-  @explained [:frontmatter_format_only, :canvas_blank, :canvas_blank_with_body]
+  @only_stored [
+    :frontmatter_lost_comment,
+    :frontmatter_lost_repeated_key,
+    :frontmatter_lost_number_text,
+    :frontmatter_lost_other_text,
+    :canvas_blank_with_body
+  ]
+  @explained [
+    :frontmatter_format_only,
+    :frontmatter_quotes_only,
+    :canvas_blank,
+    :canvas_format_only | @only_stored
+  ]
   @blank_key {__MODULE__, :blank_canvas}
 
   @doc "Every class `classify/3` returns."
@@ -50,19 +87,28 @@ defmodule Engram.Notes.BodyDrift do
   # No @spec, same reason as `classes/0`.
   def explained, do: @explained
 
+  @doc "The explained classes whose stored body holds text the state lacks: each must be 0."
+  # No @spec, same reason as `classes/0`.
+  def only_stored, do: @only_stored
+
   @doc """
   The outcome for a note with nothing to compare, or `nil` when a derive is
   due. `kind` is `CrdtText.kind/1` (nil: not projectable), `state` the
   decrypted CRDT state, `tail?` whether update-log rows exist and `stored`
   the decrypted `content_ct`. The audit and the shadow both start here, so
   their no-compare classes mean the same thing.
+
+  With no state, a stored body is `:null_state_with_content` even beside
+  update-log rows: nothing here proves those rows hold it (a device's save of
+  top-level canvas keys does not), so `content_ct` may be the only copy.
+  `:tail_only` is a genesis row, whose stored body is "".
   """
   @spec uncompared(atom() | nil, binary() | nil, boolean(), String.t()) ::
           :other | :tail_only | :empty | :null_state_with_content | nil
   def uncompared(nil, _state, _tail?, _stored), do: :other
-  def uncompared(_kind, nil, true, _stored), do: :tail_only
+  def uncompared(_kind, nil, true, ""), do: :tail_only
   def uncompared(_kind, nil, false, ""), do: :empty
-  def uncompared(_kind, nil, false, _stored), do: :null_state_with_content
+  def uncompared(_kind, nil, _tail?, _stored), do: :null_state_with_content
   def uncompared(_kind, _state, _tail?, _stored), do: nil
 
   @doc """
@@ -83,16 +129,16 @@ defmodule Engram.Notes.BodyDrift do
 
   @doc """
   Whether two note texts carry exactly the same frontmatter properties: the
-  guard a rewrite of stored text runs before it writes (#3065). Each block
-  goes straight to YamlElixir, NOT through `Frontmatter.parse/1`, whose key
-  order helper drops quoted and colon keys (`"a": 1`, `"a:b": 1`): a
-  comparison through it would call two texts equal after one of them lost a
-  property. Keys and values must be identical (`===`, so `1.0` is not `1`
-  and a long integer is not a float). A block that does not parse, or is
-  past `Frontmatter.yaml_max_bytes/0`, is never "the same".
+  second opinion a rewrite of stored text asks before it writes (#3065).
+  `classify/3` and `Frontmatter.same_properties?/2` both read through our own
+  parser, so a key it misses is missing on both sides and the texts look
+  equal; that happened with quoted keys (#3142). This one reads each block
+  with YamlElixir alone. Keys and values must be identical (`===`, so `1.0`
+  is not `1`). A block that does not parse, or is past
+  `Frontmatter.yaml_max_bytes/0`, is never "the same".
   """
-  @spec same_properties?(String.t(), String.t()) :: boolean()
-  def same_properties?(a, b) do
+  @spec same_yaml?(String.t(), String.t()) :: boolean()
+  def same_yaml?(a, b) do
     with {:ok, pa} <- properties(a),
          {:ok, pb} <- properties(b) do
       pa === pb
@@ -128,16 +174,42 @@ defmodule Engram.Notes.BodyDrift do
 
   def classify(derived, stored, :canvas) do
     cond do
-      derived != blank_canvas() -> :unexplained
-      blank_board?(stored) -> :canvas_blank
-      true -> :canvas_blank_with_body
+      derived != blank_canvas() ->
+        if same_data?(derived, stored), do: :canvas_format_only, else: :unexplained
+
+      blank_board?(stored) ->
+        :canvas_blank
+
+      true ->
+        :canvas_blank_with_body
     end
   end
 
   def classify(derived, stored, :text) do
-    if frontmatter_format_only?(derived, stored),
-      do: :frontmatter_format_only,
-      else: :unexplained
+    with {d_block, d_body} when is_binary(d_block) <- Frontmatter.split(derived),
+         {s_block, ^d_body} when is_binary(s_block) <- Frontmatter.split(stored) do
+      with {:ok, parsed} <- parsed(d_block),
+           {:ok, ^parsed} <- parsed(s_block) do
+        same_frontmatter(s_block, d_block)
+      else
+        _ ->
+          if Frontmatter.quotes_only?(d_block, s_block),
+            do: :frontmatter_quotes_only,
+            else: :unexplained
+      end
+    else
+      _ -> :unexplained
+    end
+  end
+
+  defp same_frontmatter(s_block, d_block) do
+    case Frontmatter.dropped_text(s_block, d_block) do
+      nil -> :frontmatter_format_only
+      :comment -> :frontmatter_lost_comment
+      :repeated_key -> :frontmatter_lost_repeated_key
+      :number_text -> :frontmatter_lost_number_text
+      :other_text -> :frontmatter_lost_other_text
+    end
   end
 
   @doc "The projection of a doc with no board: what an empty canvas state derives to."
@@ -155,34 +227,102 @@ defmodule Engram.Notes.BodyDrift do
     end
   end
 
-  # An empty board however it is written: no text, or a JSON object whose
-  # only keys are `nodes` and `edges`, both empty.
-  defp blank_board?(stored) do
-    case String.trim(stored) do
-      "" ->
-        true
+  @doc """
+  Whether `projected`, a canvas doc's projection, has no card and no edge:
+  the blank canvas, or top-level keys (`metadata`) alone. The projection
+  writes its keys first, then `nodes` and `edges`, so such a text ends as the
+  blank canvas does. No parse: every canvas read asks.
+  """
+  @spec no_board?(String.t()) :: boolean()
+  def no_board?(projected) do
+    "{" <> ending = blank_canvas()
+    String.ends_with?(projected, ending)
+  end
 
-      trimmed ->
-        case Jason.decode(trimmed) do
-          {:ok, %{} = board} ->
-            Map.keys(board) -- ["nodes", "edges"] == [] and
-              Map.get(board, "nodes", []) == [] and Map.get(board, "edges", []) == []
+  @doc """
+  Whether taking `projected`, a canvas doc's projection, for the note would
+  lose the board only `stored` (`content_ct`) holds. The one rule for the read
+  (`Engram.Notes.BodyRead`), a doc rebuilt with its tail (`Notes.doc_text/4`)
+  and the checkpoint guard (`Engram.Notes.CrdtCheckpoint`). `stored` text that is not a canvas counts:
+  a write of it keeps its bytes only there (`Notes.doc_text/4`). A projection
+  of top-level keys alone is `:unexplained` to `classify/3`, so there the
+  stored board decides.
+  """
+  @spec board_lost?(String.t(), String.t()) :: boolean()
+  def board_lost?(projected, stored) do
+    no_board?(projected) and
+      case classify(projected, stored, :canvas) do
+        :canvas_blank_with_body -> true
+        :unexplained -> holds_board?(stored)
+        _ -> false
+      end
+  end
 
-          _ ->
-            false
-        end
+  @doc """
+  Whether a canvas `doc` with no board (snapshot plus tail) never held one,
+  given `row_state`, the row's decrypted CRDT state (nil: none): then a stored
+  board is the only copy (`board_lost?/2`). If the row's state holds a board,
+  or `Engram.Notes.CanvasHeal` seeded it, the user emptied it and the stored
+  body only lags until the next checkpoint. A state that does not load keeps
+  the stored board.
+  """
+  @spec never_held_board?(Yex.Doc.t(), binary() | nil) :: boolean()
+  def never_held_board?(doc, row_state) do
+    not CrdtBridge.seeded?(doc) and
+      case CrdtBridge.doc_from_state(row_state) do
+        {:ok, row_doc} -> no_board?(CanvasCodec.project(row_doc))
+        {:error, _} -> true
+      end
+  end
+
+  defp holds_board?(stored) do
+    case CanvasCodec.parse(stored) do
+      {:ok, %{nodes: [], edges: []}} -> false
+      {:ok, _} -> true
+      :error -> String.trim(stored) != ""
     end
   end
 
-  defp frontmatter_format_only?(derived, stored) do
-    with {d_block, d_body} when is_binary(d_block) <- Frontmatter.split(derived),
-         {s_block, ^d_body} when is_binary(s_block) <- Frontmatter.split(stored),
-         {:ok, parsed} <- parsed(d_block),
-         {:ok, ^parsed} <- parsed(s_block) do
-      true
+  # `==`, not `===`: `200` and `200.0` are one number to a canvas.
+  defp same_data?(derived, stored) do
+    with {:ok, data} <- canvas_data(derived), {:ok, stored} <- canvas_data(stored) do
+      data == stored
     else
       _ -> false
     end
+  end
+
+  @doc """
+  A canvas's JSON as data, `nodes` and `edges` always there, unrounded.
+  `:repeated_key` where an object has a key twice (a parser keeps one, so the
+  other's value is only in the text), `:error` for text that is no JSON object.
+  """
+  @spec canvas_data(String.t()) :: {:ok, map()} | :repeated_key | :error
+  def canvas_data(json) do
+    case Jason.decode(json, objects: :ordered_objects) do
+      {:ok, %Jason.OrderedObject{} = board} ->
+        {:ok, Map.merge(%{"nodes" => [], "edges" => []}, plain(board))}
+
+      _ ->
+        :error
+    end
+  catch
+    :repeated_key -> :repeated_key
+  end
+
+  defp plain(%Jason.OrderedObject{values: pairs}) do
+    map = Map.new(pairs, fn {key, value} -> {key, plain(value)} end)
+    if map_size(map) == length(pairs), do: map, else: throw(:repeated_key)
+  end
+
+  defp plain(list) when is_list(list), do: Enum.map(list, &plain/1)
+  defp plain(value), do: value
+
+  # An empty board however it is written: no text, or a JSON object whose
+  # only keys are `nodes` and `edges`, both empty. Never one with a key twice:
+  # the second `nodes` may hold cards.
+  defp blank_board?(stored) do
+    String.trim(stored) == "" or canvas_data(stored) == {:ok, %{"nodes" => [], "edges" => []}}
   end
 
   # The frontmatter as data: each key once in source order, and each value

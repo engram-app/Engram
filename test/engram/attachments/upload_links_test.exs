@@ -51,7 +51,7 @@ defmodule Engram.Attachments.UploadLinksTest do
       assert stored.token_hash == Engram.Crypto.OneTimeToken.hash(token)
       refute stored.folder_ciphertext =~ "Inbox"
       assert {:ok, "Inbox/Scans"} = UploadLinks.folder(user, stored)
-      assert stored.max_files == 20
+      assert stored.max_files == 50
       assert stored.purge_after == stored.expires_at
       assert DateTime.diff(stored.expires_at, stored.inserted_at) in 899..901
     end
@@ -101,7 +101,7 @@ defmodule Engram.Attachments.UploadLinksTest do
       assert reply.folder == "Inbox"
       assert reply.vault == %{id: vault.id, name: "Links"}
       assert reply.owner_hint =~ "***@"
-      assert reply.max_files == 20
+      assert reply.max_files == 50
 
       stored = row(link.id)
       assert stored.session_hash == Engram.Crypto.OneTimeToken.hash(reply.session_token)

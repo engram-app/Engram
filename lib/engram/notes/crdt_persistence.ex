@@ -34,6 +34,7 @@ defmodule Engram.Notes.CrdtPersistence do
 
   import Ecto.Query
   alias Engram.{Accounts, Crypto, Native, Repo}
+  alias Engram.Crypto.HMAC
   alias Engram.Logger.Metadata
 
   alias Engram.Notes.{
@@ -45,6 +46,7 @@ defmodule Engram.Notes.CrdtPersistence do
     CrdtGeneration,
     CrdtRegistry,
     CrdtRoom,
+    CrdtText,
     CrdtTransport,
     CrdtUpdateLog,
     Enqueue,
@@ -193,17 +195,23 @@ defmodule Engram.Notes.CrdtPersistence do
 
             path = doc_path(note, user)
             markdown? = path == :unknown or CrdtBridge.markdown_path?(path)
-            if markdown?, do: :ok = CrdtBridge.normalize_doc(doc)
+            if markdown?, do: :ok = CrdtBridge.normalize_doc(doc, log_id: note_id)
             # F4: a canvas room the pre-codec REST path filled as text heals
-            # here, behind its kill switch (`CanvasHeal`, default off).
+            # here, and one whose board only the stored body holds is seeded
+            # from it (#3136, the one exception to the NOTE above), both behind
+            # one kill switch (`CanvasHeal`, default off).
             _ =
               if CrdtBridge.shape(path) == :canvas, do: CanvasHeal.heal_bound(user, note_id, doc)
 
             # The room's update path heals CRs live updates insert (update_v1/4).
             if in_room?(), do: Process.put(:crdt_markdown, markdown?)
 
-            if in_room?(),
-              do: Process.put(:crdt_clean, applied == [] and projects?(doc, path, note, user))
+            if in_room?() do
+              clean? = applied == [] and projects?(doc, path, note, user)
+              Process.put(:crdt_clean, clean?)
+              # Outlives the first edit, unlike `:crdt_clean`.
+              Process.put(:crdt_body_checked, if(clean?, do: CrdtText.kind(path)))
+            end
 
             :present
 
@@ -573,12 +581,23 @@ defmodule Engram.Notes.CrdtPersistence do
   def file_times, do: Process.get(:crdt_file_times, {nil, nil})
 
   @doc false
+  # The kind of file as which the row's stored body was seen to match its
+  # state since bind (nil: not yet), so a checkpoint of this room need not ask
+  # again (`Engram.Notes.DriftedBody`): every later write keeps the two alike.
+  # Runs in the room.
+  @spec body_checked() :: CrdtText.kind() | nil
+  def body_checked, do: Process.get(:crdt_body_checked)
+
+  @doc false
   # A checkpoint of a snapshot taken when `append_failures/0` was `seen`
   # committed: those failed updates are durable now, and its pruned rows are
-  # gone. A failure after the snapshot keeps the count. Runs in the room.
-  @spec checkpointed([Ecto.UUID.t()], non_neg_integer()) :: :ok
-  def checkpointed(pruned, seen) do
+  # gone. A failure after the snapshot keeps the count. `kind`: the file kind
+  # whose text it left alike in both copies, nil for a file it stores no text
+  # of. Runs in the room.
+  @spec checkpointed([Ecto.UUID.t()], non_neg_integer(), CrdtText.kind() | nil) :: :ok
+  def checkpointed(pruned, seen, kind) do
     if append_failures() == seen, do: Process.put(:crdt_append_failures, 0)
+    Process.put(:crdt_body_checked, kind)
     forget_tail_ids(pruned)
   end
 
@@ -624,6 +643,7 @@ defmodule Engram.Notes.CrdtPersistence do
             CrdtCheckpoint.checkpoint(user_id, vault_id, note_id, doc,
               prune_ids: known_tail_ids(),
               file_times: file_times(),
+              body_checked: body_checked(),
               generation: CrdtGeneration.room_generation()
             )
           after
@@ -710,8 +730,9 @@ defmodule Engram.Notes.CrdtPersistence do
     Logger.warning(
       "crdt tail rows exist for this note but ALL belong to another vault — " <>
         "they can neither be folded nor pruned (#1318 corruption shape): " <>
-        "note_id=#{note_id} vault_id=#{vault_id} hidden_rows=#{hidden}",
-      Metadata.with_category(:warning, :sync, note_id: note_id)
+        "note_hmac=#{HMAC.hash_id(note_id)} vault_hmac=#{HMAC.hash_id(vault_id)} " <>
+        "hidden_rows=#{hidden}",
+      Metadata.with_category(:warning, :sync, note_hmac: HMAC.hash_id(note_id))
     )
   end
 
@@ -802,6 +823,44 @@ defmodule Engram.Notes.CrdtPersistence do
       },
       user
     )
+  end
+
+  @doc """
+  The doc of a stored `state` with its tail `rows` applied, or why it cannot
+  be had in full. For a reader that must not judge a partial doc, where
+  `apply_tail_rows/4` skips a bad row. Logs nothing.
+
+  Every stored byte passes `CrdtTransport.safe_update?/1` before y_ex sees it
+  (`:unsafe`): crafted bytes can end the whole BEAM, which no rescue stops.
+  """
+  @spec strict_doc(binary() | nil, map(), String.t(), [struct()]) ::
+          {:ok, Yex.Doc.t()} | {:error, :unsafe | :undecodable | :decrypt}
+  def strict_doc(state, user, note_id, rows) do
+    doc = CrdtBridge.new_doc()
+
+    with :ok <- if(state, do: apply_strict(doc, state), else: :ok),
+         :ok <- replay_strict(doc, user, note_id, rows),
+         do: {:ok, doc}
+  end
+
+  defp replay_strict(doc, user, note_id, rows) do
+    Enum.reduce_while(rows, :ok, fn row, :ok ->
+      with {:ok, update} when is_binary(update) <- decrypt_tail_row(row, user, note_id),
+           :ok <- apply_strict(doc, update) do
+        {:cont, :ok}
+      else
+        {:error, reason} when reason in [:unsafe, :undecodable] -> {:halt, {:error, reason}}
+        _ -> {:halt, {:error, :decrypt}}
+      end
+    end)
+  end
+
+  defp apply_strict(doc, update) do
+    cond do
+      not CrdtTransport.safe_update?(update) -> {:error, :unsafe}
+      Yex.apply_update(doc, update) == :ok -> :ok
+      true -> {:error, :undecodable}
+    end
   end
 
   # apply_tail_rows/4 in @load_origin transactions: the applied row ids.

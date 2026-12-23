@@ -19,15 +19,23 @@ defmodule Engram.Aws.ReqClient do
   every other verb keeps its body byte-for-byte, including a legitimately
   empty `PUT`.
 
-  Retire this module and point `:ex_aws, :http_client` back at
-  `ExAws.Request.Req` once req stops rewriting the method.
+  It also hands the ECS task-role credential request to `Engram.Aws.TaskRole`,
+  which survives a failing endpoint.
+
+  Drop `drop_empty_body/2` once req stops rewriting the method.
   """
 
   @behaviour ExAws.Request.HttpClient
 
+  alias Engram.Aws.TaskRole
+
   @impl true
   def request(method, url, body, headers, http_opts) do
-    ExAws.Request.Req.request(method, url, drop_empty_body(method, body), headers, http_opts)
+    if TaskRole.endpoint?(method, url) do
+      TaskRole.request(url, headers, http_opts)
+    else
+      ExAws.Request.Req.request(method, url, drop_empty_body(method, body), headers, http_opts)
+    end
   end
 
   # req reads a non-nil body on a GET as "you meant POST"; nil is the only value

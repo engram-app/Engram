@@ -72,11 +72,7 @@ defmodule Engram.Sync.PageGate do
 
     case acquire(gate, timeout) do
       :ok ->
-        try do
-          fun.()
-        after
-          ConcurrencyGate.release(gate)
-        end
+        ConcurrencyGate.hold(gate, fun)
 
       # Timed out, or the gate is not running (self-host boots without it,
       # and tests may not start it). Either way the work still has to happen.

@@ -140,6 +140,25 @@ defmodule Engram.Notes.Name do
 
   defp keyable_params(ids), do: [Enum.map(ids, &Ecto.UUID.dump!/1), NameKeys.version()]
 
+  @doc """
+  What says which type a note is (`CrdtBridge.shape/1` reads the
+  extension): its path, or, on a row that stores none, its name, which
+  carries the same extension and is on the row (no folder chain is read).
+  nil when neither reads.
+  """
+  @spec type_path(map(), <<_::256>> | nil) :: String.t() | nil
+  def type_path(%{path: path}, _dek) when is_binary(path), do: path
+
+  def type_path(%{id: id, name_ciphertext: ct, name_nonce: nonce}, <<_::256>> = dek)
+      when is_binary(ct) and is_binary(nonce) do
+    case decrypt(:notes, dek, id, ct, nonce) do
+      {:ok, name} -> name
+      :error -> nil
+    end
+  end
+
+  def type_path(_note, _dek), do: nil
+
   @doc "Decrypts a stored name of the `table` row `row_id`."
   @spec decrypt(:notes | :attachments, <<_::256>>, Ecto.UUID.t(), binary(), binary()) ::
           {:ok, String.t()} | :error

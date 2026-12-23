@@ -177,41 +177,156 @@ defmodule Engram.KeywordStore.TantivySearchTest do
                      %{state: :open, reason: "probe_failed"}}
   end
 
-  test "kwsearch down: hybrid is dense-only and counts a fallback",
-       %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, m, _z}} do
-    embed_ok()
-    dense_leg(dense, [%{"id" => m, "score" => 0.9}, %{"id" => a, "score" => 0.8}])
-    kwsearch(kw, 503, %{"error" => "not_ready"})
+  # The vector service while hybrid falls back: the dense query answers
+  # `hits`; the sparse store's (`using: "keyword"`) is `sparse`, a hit list
+  # or a function of the conn.
+  defp dense_and_sparse(dense, hits, sparse) do
+    test_pid = self()
+
+    Bypass.stub(dense, "POST", "/collections/engram_notes/points/query", fn conn ->
+      {:ok, raw, conn} = Plug.Conn.read_body(conn)
+      body = Jason.decode!(raw)
+
+      cond do
+        body["using"] == "dense" ->
+          send(test_pid, {:dense_query, body})
+          reply(conn, 200, %{"result" => %{"points" => hits}})
+
+        is_function(sparse) ->
+          send(test_pid, {:sparse_query, body})
+          sparse.(conn)
+
+        true ->
+          send(test_pid, {:sparse_query, body})
+          reply(conn, 200, %{"result" => %{"points" => sparse}})
+      end
+    end)
+  end
+
+  defp hybrid_search(user, vault) do
     ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :search, :keyword_fallback]])
 
     ExUnit.CaptureLog.capture_log(fn ->
-      assert {:ok, results} =
-               Search.search(user, vault, "ferritin", mode: :hybrid, diversity: 0)
-
-      send(self(), {:results, results})
+      send(self(), {:r, Search.search(user, vault, "ferritin", mode: :hybrid, diversity: 0)})
     end)
 
-    assert_received {:results, results}
+    assert_received {:r, result}
+    {result, ref}
+  end
+
+  test "kwsearch down: hybrid fuses the sparse store's keyword leg instead",
+       %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, m, z}} do
+    embed_ok()
+    kwsearch(kw, 503, %{"error" => "not_ready"})
+
+    dense_and_sparse(
+      dense,
+      [%{"id" => m, "score" => 0.9}, %{"id" => a, "score" => 0.8}],
+      [%{"id" => m, "score" => 12.0}, %{"id" => z, "score" => 9.0}]
+    )
+
+    {{:ok, results}, ref} = hybrid_search(user, vault)
+
+    # The same fusion as with kwsearch up: "zulu" is a keyword-only hit.
+    assert summary(results) == [
+             {"mid", Float.round(QdrantStub.rrf(0) * 2, 6)},
+             {"alpha", Float.round(QdrantStub.rrf(1), 6)},
+             {"zulu", Float.round(QdrantStub.rrf(1), 6)}
+           ]
+
+    assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
+                     %{outcome: :hybrid_sparse, reason: "status_503"}}
+
+    refute_received {[:engram, :search, :keyword_fallback], ^ref, _, _}
+
+    # The same tenant, vault and note scope, and page size, on both legs.
+    assert_received {:dense_query, dense_query}
+    assert_received {:sparse_query, sparse_query}
+    assert sparse_query["filter"] == dense_query["filter"]
+    assert sparse_query["filter"]["must"] != []
+    assert sparse_query["limit"] == dense_query["limit"]
+  end
+
+  test "kwsearch unreachable: hybrid still answers, with the sparse store's keyword leg",
+       %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, _m, z}} do
+    embed_ok()
+    Bypass.down(kw)
+
+    dense_and_sparse(dense, [%{"id" => a, "score" => 0.8}], [%{"id" => z, "score" => 9.0}])
+
+    {{:ok, results}, _ref} = hybrid_search(user, vault)
+    assert Enum.sort(Enum.map(results, & &1.title)) == ["alpha", "zulu"]
+  end
+
+  test "kwsearch and the sparse leg both down: hybrid is dense-only, the last resort",
+       %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, m, _z}} do
+    embed_ok()
+    kwsearch(kw, 503, %{"error" => "not_ready"})
+
+    dense_and_sparse(
+      dense,
+      [%{"id" => m, "score" => 0.9}, %{"id" => a, "score" => 0.8}],
+      &reply(&1, 400, %{"status" => %{"error" => "no keyword vector"}})
+    )
+
+    {{:ok, results}, ref} = hybrid_search(user, vault)
     assert Enum.map(results, & &1.title) == ["mid", "alpha"]
+    assert_received {:sparse_query, _}
 
     assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
                      %{outcome: :dense_only, reason: "status_503"}}
   end
 
-  test "kwsearch unreachable: hybrid still answers from the dense leg",
-       %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, _m, _z}} do
+  test "the sparse leg has its own time limit, not kwsearch's",
+       %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, _m, z}} do
+    ServiceConfig.put_override(:kwsearch,
+      url: "http://localhost:#{kw.port}",
+      allow_http: true,
+      token_keys: [@key],
+      timeout_ms: 50
+    )
+
     embed_ok()
-    dense_leg(dense, [%{"id" => a, "score" => 0.8}])
     Bypass.down(kw)
 
-    ExUnit.CaptureLog.capture_log(fn ->
-      assert {:ok, results} =
-               Search.search(user, vault, "ferritin", mode: :hybrid, diversity: 0)
-
-      send(self(), {:results, results})
+    dense_and_sparse(dense, [%{"id" => a, "score" => 0.8}], fn conn ->
+      Process.sleep(400)
+      reply(conn, 200, %{"result" => %{"points" => [%{"id" => z, "score" => 9.0}]}})
     end)
 
-    assert_received {:results, [%{title: "alpha"}]}
+    {{:ok, results}, _ref} = hybrid_search(user, vault)
+    assert Enum.sort(Enum.map(results, & &1.title)) == ["alpha", "zulu"]
+  end
+
+  test "a sparse leg slower than the leg timeout costs hybrid its keyword hits only",
+       %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, _m, z}} do
+    ServiceConfig.put_override(:kwsearch,
+      url: "http://localhost:#{kw.port}",
+      allow_http: true,
+      token_keys: [@key],
+      timeout_ms: 200
+    )
+
+    embed_ok()
+    Bypass.down(kw)
+
+    dense_and_sparse(dense, [%{"id" => a, "score" => 0.8}], fn conn ->
+      Process.sleep(15_000)
+      reply(conn, 200, %{"result" => %{"points" => [%{"id" => z, "score" => 9.0}]}})
+    end)
+
+    # The leg is killed first; see the slow-kwsearch test below.
+    Bypass.pass(dense)
+
+    {us, {result, ref}} = :timer.tc(fn -> hybrid_search(user, vault) end)
+
+    assert {:ok, [%{title: "alpha"}]} = result
+    # Well under the stub's 15 s, well over a busy CI runner's noise: a 4 s
+    # limit was missed twice at 4.2 and 4.3 s (#3204).
+    assert us < 10_000_000, "hybrid waited #{div(us, 1000)} ms for the sparse leg"
+
+    assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
+                     %{outcome: :dense_only}}
   end
 
   # The sparse store is still written (until the cutover stops it), so a
@@ -403,28 +518,21 @@ defmodule Engram.KeywordStore.TantivySearchTest do
                        %{outcome: :sparse, reason: "breaker_open"}}
     end
 
-    test "hybrid skips the kwsearch leg: dense-only at once",
-         %{user: user, vault: vault} do
+    test "hybrid skips kwsearch and its timeout, straight to the sparse store",
+         %{dense: dense, user: user, vault: vault, ids: {a, _m, z}} do
       trip(user, vault)
       stub(Engram.MockEmbedder, :embed_texts, fn ["ferritin"], _ -> {:ok, [[0.1, 0.2]]} end)
-      ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :search, :keyword_fallback]])
+      dense_and_sparse(dense, [%{"id" => a, "score" => 0.8}], [%{"id" => z, "score" => 9.0}])
 
-      {us, _} =
-        :timer.tc(fn ->
-          ExUnit.CaptureLog.capture_log(fn ->
-            send(
-              self(),
-              {:r, Search.search(user, vault, "ferritin", mode: :hybrid, diversity: 0)}
-            )
-          end)
-        end)
+      {us, {result, ref}} = :timer.tc(fn -> hybrid_search(user, vault) end)
 
-      assert_received {:r, {:ok, _}}
+      assert {:ok, results} = result
+      assert Enum.sort(Enum.map(results, & &1.title)) == ["alpha", "zulu"]
       refute_received :kwsearch_called
       assert us < @no_wait_us, "an open breaker still waited #{div(us, 1000)} ms"
 
       assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
-                       %{outcome: :dense_only, reason: "breaker_open"}}
+                       %{outcome: :hybrid_sparse, reason: "breaker_open"}}
     end
   end
 
@@ -454,12 +562,12 @@ defmodule Engram.KeywordStore.TantivySearchTest do
       dense_leg(dense, [%{"id" => m, "score" => 0.9}, %{"id" => a, "score" => 0.8}])
       kwsearch(kw, 503, %{"error" => "not_ready"})
 
-      ExUnit.CaptureLog.capture_log(fn ->
-        send(self(), {:r, Search.search(user, vault, "ferritin", mode: :hybrid, diversity: 0)})
-      end)
-
-      assert_received {:r, {:ok, results}}
+      # One query on the vector service (`dense_leg/2`): no sparse read.
+      {{:ok, results}, ref} = hybrid_search(user, vault)
       assert Enum.map(results, & &1.title) == ["mid", "alpha"]
+
+      assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
+                       %{outcome: :dense_only, reason: "status_503"}}
     end
   end
 

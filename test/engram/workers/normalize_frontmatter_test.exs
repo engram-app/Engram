@@ -3,7 +3,8 @@ defmodule Engram.Workers.NormalizeFrontmatterTest do
   #3065: the off-peak pass rewrites stored frontmatter into the canonical
   form through the CRDT checkpoint, stamps the embed hashes forward and
   queues no embed; it is idempotent, resumes a crashed page from its cursor,
-  keeps the first value of a repeated key, and skips notes being edited.
+  keeps the replaced text in history, leaves a note alone when only its stored
+  body holds some text, and skips notes being edited.
 
   async: false: the window and batch are application env.
   """
@@ -14,7 +15,7 @@ defmodule Engram.Workers.NormalizeFrontmatterTest do
 
   alias Engram.Crypto
   alias Engram.Notes
-  alias Engram.Notes.{BodyDrift, CrdtRegistry, Frontmatter, NoteBody}
+  alias Engram.Notes.{BodyDrift, CrdtRegistry, Frontmatter, NoteBody, Revisions}
   alias Engram.ServiceConfig
   alias Engram.Workers.NormalizeFrontmatter
 
@@ -29,6 +30,7 @@ defmodule Engram.Workers.NormalizeFrontmatterTest do
     on_exit(fn ->
       Application.delete_env(:engram, :frontmatter_normalize_window)
       Application.delete_env(:engram, :frontmatter_normalize_batch)
+      Application.delete_env(:engram, :drifted_body_copy_fun)
     end)
 
     %{user: user, vault: vault}
@@ -146,14 +148,62 @@ defmodule Engram.Workers.NormalizeFrontmatterTest do
     assert enqueued_workers() == ["Engram.Workers.NormalizeFrontmatter"]
   end
 
-  test "repeated keys keep the first value", %{user: user, vault: vault} do
+  test "a key written twice alike is written once", %{user: user, vault: vault} do
     on!()
-    dup = "---\nstatus: draft\nstatus: done\n---\nbody\n"
-    n = note(user, vault, "A/Dup.md", dup)
-    old_format!(user, n.id, dup)
+    n = note(user, vault, "A/Dup.md", "---\nstatus: draft\n---\nbody\n")
+    old_format!(user, n.id, "---\nstatus: draft\nstatus: draft\n---\nbody\n")
 
     assert NormalizeFrontmatter.normalize_note(user, vault, n.id) == :normalized
     assert row(user, n.id).content == "---\nstatus: draft\n---\nbody\n"
+  end
+
+  # Text only the stored body holds: the pass must not pick a side.
+  for {label, block} <- [
+        second_value: "status: draft\nstatus: done\n",
+        comment: "# mine\nstatus: draft\n",
+        number_text: "version: 1.10\n"
+      ] do
+    test "stored text the canonical form lacks stays: #{label}", %{user: user, vault: vault} do
+      on!()
+      stored = "---\n#{unquote(block)}---\nbody\n"
+      n = note(user, vault, "A/#{unquote(label)}.md", stored)
+      hash = old_format!(user, n.id, stored)
+
+      assert NormalizeFrontmatter.normalize_note(user, vault, n.id) == :not_format_only
+      assert row(user, n.id).content == stored
+      assert row(user, n.id).content_hash == hash
+    end
+  end
+
+  test "the replaced text is kept in version history", %{user: user, vault: vault} do
+    on!()
+    n = note(user, vault, "A/Kept.md", @canonical)
+    old_hash = old_format!(user, n.id, @old)
+
+    assert NormalizeFrontmatter.normalize_note(user, vault, n.id) == :normalized
+
+    {:ok, key} = Crypto.dek_content_hash_key(user)
+    assert Revisions.drift_copy_reads?(user, n.id, old_hash, key)
+  end
+
+  test "no history copy, no write", %{user: user, vault: vault} do
+    on!()
+    n = note(user, vault, "A/NoCopy.md", @canonical)
+    old_hash = old_format!(user, n.id, @old)
+    before = row(user, n.id)
+    Application.put_env(:engram, :drifted_body_copy_fun, fn _note, _hash -> :failed end)
+
+    log =
+      capture_log(fn ->
+        send(self(), {:outcome, NormalizeFrontmatter.normalize_note(user, vault, n.id)})
+      end)
+
+    assert_received {:outcome, outcome}
+    assert outcome in [:stale, :skipped]
+    refute log =~ "FunctionClauseError"
+    after_row = row(user, n.id)
+    assert after_row.content_hash == old_hash
+    assert after_row.version == before.version
   end
 
   test "a crash mid-page resumes from the same cursor", %{user: user, vault: vault} do
@@ -215,16 +265,16 @@ defmodule Engram.Workers.NormalizeFrontmatterTest do
   describe "property guard (quoted-key data-loss class)" do
     test "a lost or changed property is never the same" do
       base = "---\nb: 2\n---\nx\n"
-      refute BodyDrift.same_properties?("---\n\"a\": 1\nb: 2\n---\nx\n", base)
-      refute BodyDrift.same_properties?("---\n\"a:b\": 1\nb: 2\n---\nx\n", base)
-      refute BodyDrift.same_properties?("---\nn: 1.0\n---\nx\n", "---\nn: 1\n---\nx\n")
+      refute BodyDrift.same_yaml?("---\n\"a\": 1\nb: 2\n---\nx\n", base)
+      refute BodyDrift.same_yaml?("---\n\"a:b\": 1\nb: 2\n---\nx\n", base)
+      refute BodyDrift.same_yaml?("---\nn: 1.0\n---\nx\n", "---\nn: 1\n---\nx\n")
 
-      refute BodyDrift.same_properties?(
+      refute BodyDrift.same_yaml?(
                "---\nn: 12345678901234567890\n---\nx\n",
                "---\nn: 1.2345678901234567e19\n---\nx\n"
              )
 
-      assert BodyDrift.same_properties?(
+      assert BodyDrift.same_yaml?(
                "---\nb: 2\ntags: [a, c]\nb: 2\n---\nx\n",
                "---\nb: 2\ntags:\n  - a\n  - c\n---\nx\n"
              )

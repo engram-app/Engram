@@ -132,7 +132,7 @@ def test_budget_nests_between_server_ceiling_and_caller_deadlines():
 
     Must exceed the server's WHOLE-request ceiling so the client is never first
     to give up, but stay under the 90s poll windows in test_67/test_77 and the
-    180s pytest-timeout — otherwise a slow search is reported as "never landed"
+    per-test pytest-timeout — otherwise a slow search is reported as "never landed"
     or killed by SIGALRM.
     """
     default = _module_default()
@@ -152,16 +152,16 @@ def test_budget_nests_between_server_ceiling_and_caller_deadlines():
 def test_non_search_mcp_calls_fit_inside_one_test():
     """MCP tools that don't embed must not use a polling-loop budget.
 
-    test_46 makes five mcp_calls; at DELIVERY_TIMEOUT (120s) two wedged calls
-    already exceed the pytest-timeout, so the suite dies with SIGALRM instead of
-    a clean ReadTimeout.
+    test_46 makes five mcp_calls; at DELIVERY_TIMEOUT (120s) five wedged calls
+    use the whole pytest-timeout, so the suite dies with SIGALRM instead of a
+    clean ReadTimeout. Half of it is left for the rest of the test.
     """
     from helpers.latency import MCP_TIMEOUT
 
     pytest_ini = (E2E_DIR / "pytest.ini").read_text()
     per_test = float(re.search(r"^timeout\s*=\s*(\d+)", pytest_ini, re.MULTILINE).group(1))
-    assert MCP_TIMEOUT * 5 <= per_test, (
-        f"five wedged MCP calls ({MCP_TIMEOUT}s each) exceed the {per_test}s "
+    assert MCP_TIMEOUT * 5 <= per_test / 2, (
+        f"five wedged MCP calls ({MCP_TIMEOUT}s each) exceed half the {per_test}s "
         "pytest-timeout — failures will surface as SIGALRM, not ReadTimeout"
     )
 

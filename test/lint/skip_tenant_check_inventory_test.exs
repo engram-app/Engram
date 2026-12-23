@@ -61,7 +61,7 @@ defmodule Engram.SkipTenantCheckInventoryTest do
   # the one use that defeats the point.
   @inventory %{
     "engram/abuse/origin_stats.ex" => 3,
-    "engram/accounts.ex" => 35,
+    "engram/accounts.ex" => 36,
     "engram/accounts/lifecycle.ex" => 3,
     "engram/accounts/password_reset.ex" => 4,
     "engram/admin/client_locks.ex" => 3,
@@ -114,7 +114,7 @@ defmodule Engram.SkipTenantCheckInventoryTest do
     "engram/workers/cimd_refresh.ex" => 2,
     "engram/workers/cleanup_vault.ex" => 1,
     "engram/workers/finalize_revision_sweep.ex" => 1,
-    "engram/workers/inactivity_cleanup.ex" => 4,
+    "engram/workers/inactivity_cleanup.ex" => 3,
     "engram/workers/legal_notice_dispatch.ex" => 4,
     "engram/workers/vault_deleted_email.ex" => 1,
     "engram_web/controllers/admin/user_controller.ex" => 3

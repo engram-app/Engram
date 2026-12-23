@@ -86,7 +86,9 @@ describe("FolderActions", () => {
 		fireEvent.click(screen.getByRole("button", { name: "New note" }));
 
 		await waitFor(() => {
-			expect(crdtCreateNote).toHaveBeenCalledWith(expect.any(String), "Untitled.md");
+			expect(crdtCreateNote).toHaveBeenCalledWith(expect.any(String), "Untitled.md", {
+				genesis: true,
+			});
 		});
 		expect(post).not.toHaveBeenCalledWith("/notes", expect.anything());
 	});

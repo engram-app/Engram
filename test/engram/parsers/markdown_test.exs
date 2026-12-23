@@ -128,7 +128,10 @@ defmodule Engram.Parsers.MarkdownTest do
       assert [first | rest] = chunks
       assert first.kind == "canvas_dense"
       assert Enum.all?(rest, &(&1.kind == "data"))
-      assert length(chunks) == length(Engram.Native.chunk(json, "", "Board"))
+
+      assert length(chunks) ==
+               length(Engram.Native.chunk(json, "", "Board", [], nil, {false, Markdown.sizes(5)}))
+
       cards = String.replace_prefix(first.embed_text, "Board\n\n", "")
       assert byte_size(cards) <= 2_048
       assert cards =~ "1 launch plan" and String.valid?(cards)
@@ -230,7 +233,10 @@ defmodule Engram.Parsers.MarkdownTest do
       bad = "## A\nbefore " <> <<0xFF, 0xFE>> <> " after"
       assert [%{text: text}] = Markdown.parse(bad, "T.md")
       assert String.valid?(text) and text =~ "before" and text =~ "after"
-      assert_raise ArgumentError, fn -> Engram.Native.chunk(bad, "", "T") end
+
+      assert_raise ArgumentError, fn ->
+        Engram.Native.chunk(bad, "", "T", [], nil, {false, Markdown.sizes(5)})
+      end
     end
   end
 

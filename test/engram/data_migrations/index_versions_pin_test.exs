@@ -160,6 +160,85 @@ defmodule Engram.DataMigrations.IndexVersionsPinTest do
     end
   end
 
+  # Prod on 2026-12-22: `INDEX_REBUILD` was never set back after the v5 pass,
+  # and its ledger row (written before the column, so NULL) holds unspent
+  # tokens. Neither the deploy nor `chunk_2x` alone may spend them.
+  describe "chunker 6 (2x sizes) with prod's INDEX_REBUILD=on and leftover budget" do
+    setup do
+      complete!("index_versions:chunker=5,keyword=5,model=voyage-4-large")
+      :ok = Rebuild.set_budget(83_333_333)
+      Repo.query!("UPDATE rebuild_ledger SET spent_tokens = 9142941, chunker_version = NULL")
+      Engram.Cache.clear_local(:rebuild)
+      mode!("on")
+      :ok
+    end
+
+    # `behind` is the control: the same sweep queues a note that IS stale, so
+    # "nothing queued" is never just a sweep that did not run.
+    defp assert_nothing_embeds!(note) do
+      refute EmbedNote.version_stale?(note)
+      behind = stamped_note(4, 5)
+      spent = Rebuild.ledger().spent_tokens
+      expect(Engram.MockEmbedder, :embed_texts, 0, fn _ -> flunk("Voyage called") end)
+      assert :ok = perform_job(ReconcileEmbeddings, %{})
+
+      for worker <- [EmbedNote, RebuildStaleNote, RefreshKeywordVectors] do
+        refute_enqueued(worker: worker, args: %{"note_id" => note.id})
+      end
+
+      assert_enqueued(worker: RebuildStaleNote, args: %{"note_id" => behind.id})
+
+      # A job for the note that is already queued sends nothing either.
+      assert :ok = perform_job(EmbedNote, %{note_id: note.id, user_id: note.user_id})
+      assert Rebuild.ledger().spent_tokens == spent
+    end
+
+    test "no config file turns chunk_2x on" do
+      for file <- Path.wildcard("config/*.exs") do
+        refute File.read!(file) =~ "chunk_2x", "#{file} sets chunk_2x"
+      end
+    end
+
+    test "the deploy alone embeds nothing: the build stays 5 and the pass stays on" do
+      note = stamped_note(5, 5)
+
+      assert Rebuild.mode() == :on
+      assert Rebuild.target_versions() == {5, 5}
+      assert_nothing_embeds!(note)
+    end
+
+    test "chunk_2x alone embeds nothing: the leftover budget is the old pass's" do
+      note = stamped_note(5, 5)
+      ServiceConfig.put_override(:chunk_2x, true)
+
+      assert Rebuild.build_versions() == {6, 5}
+      assert Rebuild.mode() == :off
+      assert Rebuild.target_versions() == {5, 5}
+      assert_nothing_embeds!(note)
+    end
+
+    test "a budget sealed for chunker 6 starts the pass, from zero spent" do
+      note = stamped_note(5, 5)
+      ServiceConfig.put_override(:chunk_2x, true)
+      :ok = Rebuild.set_budget(1_000)
+
+      assert Rebuild.ledger() == %{budget_tokens: 1_000, spent_tokens: 0, halted?: false}
+      assert Rebuild.mode() == :on
+      assert Rebuild.target_versions() == {6, 5}
+      assert EmbedNote.version_stale?(note)
+    end
+
+    test "rollback: chunk_2x off again targets 5 and leaves v6 notes alone" do
+      ServiceConfig.put_override(:chunk_2x, true)
+      :ok = Rebuild.set_budget(1_000)
+      ServiceConfig.put_override(:chunk_2x, false)
+      note = stamped_note(6, 5)
+
+      assert Rebuild.target_versions() == {5, 5}
+      assert_nothing_embeds!(note)
+    end
+  end
+
   test "on targets the build: chunker 5, keyword 5" do
     Rebuild.set_budget(1_000)
     mode!("on")

@@ -1,6 +1,7 @@
 import { IndexeddbPersistence } from "y-indexeddb";
 import * as Y from "yjs";
 import { rememberCrdtDb } from "./idb-registry";
+import { loaded } from "./local-store";
 import { crdtMark } from "./perf";
 
 interface Entry {
@@ -125,6 +126,37 @@ export class CrdtManager {
 		return this.docs.has(this.docId(noteId));
 	}
 
+	/** The note's doc if it is open. */
+	liveDoc(noteId: string): Y.Doc | undefined {
+		return this.docs.get(this.docId(noteId))?.doc;
+	}
+
+	/** Read what this browser stored of a note, without opening the note: loading
+	 *  a doc into an entry sends its bytes to the server. Rejects if it cannot be read. */
+	async readStored<T>(noteId: string, read: (doc: Y.Doc, gen: number) => T): Promise<T> {
+		const stored = new Y.Doc();
+		const persistence = new IndexeddbPersistence(CRDT_IDB_PREFIX + this.docId(noteId), stored);
+		try {
+			await loaded(persistence);
+			return read(stored, await readGen(persistence));
+		} finally {
+			// First, as destroying the doc would drop the promise a failed open rejects.
+			await persistence.destroy().catch(() => undefined);
+			stored.destroy();
+		}
+	}
+
+	/** Bring what other tabs stored for an open note into its doc. */
+	async pullStored(noteId: string): Promise<void> {
+		if (!this.hasDoc(noteId)) {
+			return;
+		}
+		const update = await this.readStored(noteId, (doc) => Y.encodeStateAsUpdate(doc));
+		if (this.hasDoc(noteId)) {
+			await this.applyRemoteUpdate(noteId, update);
+		}
+	}
+
 	closeDoc(noteId: string): void {
 		const id = this.docId(noteId);
 		const e = this.docs.get(id);
@@ -191,10 +223,7 @@ export class CrdtManager {
 				resolve();
 			}),
 		);
-		const ready: Promise<void> = Promise.race([
-			persistence.whenSynced.then(() => undefined),
-			destroyed,
-		]);
+		const ready: Promise<void> = Promise.race([loaded(persistence), destroyed]);
 		const entry: Entry = { doc, persistence, text, ready, gen: 0 };
 		entry.ready = ready.then(async () => {
 			if (!isDestroyed) {
@@ -202,7 +231,19 @@ export class CrdtManager {
 			}
 		});
 		this.docs.set(id, entry);
-		await entry.ready;
+		try {
+			await entry.ready;
+		} catch (err) {
+			// Not kept: a doc without its stored text would pass for an empty note, and
+			// the next caller opens the store again.
+			if (this.docs.get(id) === entry) {
+				this.docs.delete(id);
+			}
+			persistence.destroy().catch(() => undefined);
+			doc.destroy();
+			this.opts.onPersistError?.(noteId, err);
+			throw err;
+		}
 		if (timed) {
 			crdtMark(noteId, "idb:synced");
 		}

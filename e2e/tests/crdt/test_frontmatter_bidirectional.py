@@ -42,11 +42,14 @@ from helpers.vault import read_note, wait_for_content, write_note
 CRDT_TIMEOUT = DELIVERY_TIMEOUT
 MS = CRDT_TIMEOUT * 1_000
 # Long enough for a post-unbind flush to land, short enough that several of
-# these nest inside pytest.ini's 180s cap. A full CRDT_TIMEOUT here would blow
-# the per-test budget on its own and report as a SIGALRM traceback rather than
+# these nest inside pytest.ini's 600s cap. A full CRDT_TIMEOUT each would blow
+# the per-test budget and report as a SIGALRM traceback rather than
 # the assertion, which is the wrong-diagnosis outcome helpers/latency.py exists
 # to prevent.
 SETTLE_SECONDS = 15
+# Past CI's idle room close: CRDT_IDLE_EXIT_MS (5 s in ci/compose.yml) plus up
+# to 25% jitter, counted from the room's last activity rather than page open.
+ROOM_IDLE_SECONDS = 10
 
 
 
@@ -97,6 +100,32 @@ async def test_obsidian_frontmatter_reaches_web_when_note_is_closed(
     await expect(web.property_value_locator("status")).to_have_text(
         "published", timeout=MS
     )
+
+
+@pytest.mark.asyncio
+async def test_obsidian_change_reaches_web_after_the_room_went_idle(
+    vault_a, api_sync, web, sync_vault_id
+):
+    """#3190: the server closes an idle note's live room while the page stays
+    open. The next remote change must still reach that page, with no refocus,
+    reconnect or reopen."""
+    path = "E2E/Crdt/FmIdleRoom.md"
+    write_note(vault_a, path, "---\nstatus: draft\n---\n\nbody v1\n")
+    note_id = api_sync.wait_for_note_id(path)
+
+    await web.open_note(note_id, sync_vault_id)
+    await expect(web.property_value_locator("status")).to_have_text(
+        "draft", timeout=MS
+    )
+    await asyncio.sleep(ROOM_IDLE_SECONDS)
+
+    # Twice: the page must re-attach after EVERY idle close, not only the first.
+    for status in ("published", "archived"):
+        write_note(vault_a, path, f"---\nstatus: {status}\n---\n\nbody v1\n")
+        await expect(web.property_value_locator("status")).to_have_text(
+            status, timeout=MS
+        )
+        await asyncio.sleep(ROOM_IDLE_SECONDS)
 
 
 @pytest.mark.asyncio

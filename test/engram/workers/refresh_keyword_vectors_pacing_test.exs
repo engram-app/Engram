@@ -30,7 +30,7 @@ defmodule Engram.Workers.RefreshKeywordVectorsPacingTest do
   setup do
     EngramWeb.RateLimiter.reset_buckets!()
     # The token bucket and the gate verdict are node-wide: leave neither spent.
-    on_exit(&EngramWeb.RateLimiter.reset_buckets!/0)
+    on_exit(&EngramWeb.RateLimiter.clear_buckets!/0)
     Engram.Cache.clear_local(:rebuild)
     on_exit(fn -> Engram.Cache.clear_local(:rebuild) end)
     bypass = Bypass.open()
@@ -162,6 +162,15 @@ defmodule Engram.Workers.RefreshKeywordVectorsPacingTest do
     test "unknown disk capacity (self-host) does not block", ctx do
       assert :ok = refresh(ctx)
       assert_received :rewrite
+    end
+
+    # Staging has no `/sys_metrics`, and prod's can fail to answer: neither
+    # may turn the operator's pause off.
+    test "a threshold of 1 pauses with the disk capacity unknown too", ctx do
+      ServiceConfig.put_override(:rebuild_max_disk_percent, 1)
+      assert {:snooze, 30} = refresh(ctx)
+      refute_received :rewrite
+      assert_received {[:engram, :rebuild, :gated], _, %{count: 1}, %{reason: :disk}}
     end
 
     test "the disk threshold is configurable", ctx do

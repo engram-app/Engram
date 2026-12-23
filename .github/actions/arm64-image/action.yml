@@ -10,9 +10,6 @@ inputs:
   push:
     description: "'true' to push the arm64 manifest to GHCR by digest"
     default: "false"
-  cache-to:
-    description: buildx cache-to spec; empty = read-only cache
-    default: ""
   github-token:
     description: token for the GHCR push (only used when push is 'true')
     default: ""
@@ -25,10 +22,11 @@ outputs:
 runs:
   using: composite
   steps:
-    - name: Set up Docker Buildx
-      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+    - name: Buildx, image name, GHCR login (push only)
+      id: name
+      uses: ./.github/actions/ghcr-buildx
       with:
-        driver: docker-container
+        github-token: ${{ inputs.push == 'true' && inputs.github-token || '' }}
 
     # HEX_MIRROR is deliberately not passed: it is a LAN address a
     # GitHub-hosted runner cannot reach, and the Dockerfile falls back to
@@ -42,8 +40,9 @@ runs:
         provenance: false
         sbom: false
         tags: engram:arm64-smoke
-        cache-from: type=gha,scope=image-arm64
-        cache-to: ${{ inputs.cache-to }}
+        # Read only: verify.yml's export-image-cache writes it. The package is
+        # public, so PRs (forks too) read it without a login.
+        cache-from: type=registry,ref=${{ steps.name.outputs.ghcr_image }}:buildcache-arm64
         build-args: |
           VITE_GIT_SHA=${{ github.sha }}
           RELEASE_SHA=${{ github.sha }}
@@ -51,20 +50,6 @@ runs:
     - name: Every NIF loads on arm64
       shell: bash
       run: ci/bin/image-nif-smoke engram:arm64-smoke aarch64
-
-    - name: Image name
-      id: name
-      if: inputs.push == 'true'
-      shell: bash
-      run: echo "ghcr_image=$(bash ci/bin/ghcr-image)" >> "$GITHUB_OUTPUT"
-
-    - name: Login to GHCR
-      if: inputs.push == 'true'
-      uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
-      with:
-        registry: ghcr.io
-        username: ${{ github.actor }}
-        password: ${{ inputs.github-token }}
 
     # Same inputs as the build above, so every layer is a hit in this
     # builder's local state: this step only exports and pushes.
@@ -78,7 +63,7 @@ runs:
         provenance: false
         sbom: false
         outputs: type=image,name=${{ steps.name.outputs.ghcr_image }},push-by-digest=true,name-canonical=true,push=true
-        cache-from: type=gha,scope=image-arm64
+        cache-from: type=registry,ref=${{ steps.name.outputs.ghcr_image }}:buildcache-arm64
         build-args: |
           VITE_GIT_SHA=${{ github.sha }}
           RELEASE_SHA=${{ github.sha }}

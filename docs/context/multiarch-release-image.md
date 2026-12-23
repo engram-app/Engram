@@ -7,7 +7,7 @@ architecture pull the same tag.
 
 ## How it is built (verify.yml)
 
-- **One writer per tag.** `build-and-publish-image` (self-hosted x86) and
+- **One writer per tag.** `build-and-publish-image` (GitHub-hosted x86) and
   `publish-image-arm64` push their halves to GHCR BY DIGEST, untagged. Only
   `ci/bin/assemble-release-index` (in `mirror-image-to-ecr`) writes the GHCR
   tags `<sha7>`, `<version>` and `latest`. Two writers of the sha tag cost
@@ -19,8 +19,9 @@ architecture pull the same tag.
   repo would pay per minute), build the arm64 image and run
   `ci/bin/image-nif-smoke`, which loads every NIF (`Engram.Native`, mjml,
   y_ex, bcrypt) inside the image. The publish job also pushes the arm64
-  manifest by digest. Layer cache: GitHub cache (`type=gha`), written by main
-  only.
+  manifest by digest. Layer caches: the GHCR tags `buildcache-arm64` and
+  `buildcache-amd64`, written on main by `export-image-cache`, a second build
+  that no job waits for. They are not images: never deploy one.
 - `mirror-image-to-ecr` joins the two digests into one index under `<sha7>`
   (written once, never moved), moves `<version>` + `latest` forward only,
   copies it to ECR and checks both sides with `ci/bin/require-multiarch`.

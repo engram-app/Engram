@@ -1213,6 +1213,8 @@ defmodule Engram.Workers.EmbedNote do
       # (index budget on, every changed chunk already known). Past the pass
       # embed budget that pass continues like any other: snooze, no attempt.
       {:error, :embed_continues} -> {:snooze, 1}
+      # Trashed or deleted mid-job: no retry helps.
+      {:error, :note_deleted} -> {:discard, :note_deleted}
       {:error, reason} -> {:error, reason}
     end
   end
@@ -1355,7 +1357,7 @@ defmodule Engram.Workers.EmbedNote do
       end
 
     # A full pass encodes the current keyword version too, so it stamps both,
-    # except a stamp the pass's reused points do not meet (`Rebuild.pass_stamp/2`,
+    # except a stamp the pass's reused points do not meet (`Rebuild.pass_stamp/3`,
     # #2199): those keep the vectors they were built with.
     # The TARGET versions, not the build's. Before a pass completes they are
     # the pins under `off`, so a note edited then keeps a pre-v5 stamp and the
@@ -1367,7 +1369,11 @@ defmodule Engram.Workers.EmbedNote do
     # ponytail: read at stamp time, so an off->on flip DURING this index
     # stamps the build for a pass that did not use the pinned avgdl; capture
     # the target before indexing if that window ever matters.
-    {chunker, keyword} = Rebuild.pass_stamp(note, Map.get(pass, :reused, 0) > 0)
+    {chunker, keyword} =
+      Rebuild.pass_stamp(note, Map.get(pass, :reused, 0) > 0,
+        laid_out: Map.get(pass, :chunker),
+        sparse?: Map.get(pass, :sparse?, true)
+      )
 
     set =
       [

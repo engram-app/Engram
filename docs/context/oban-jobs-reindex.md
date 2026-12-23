@@ -86,6 +86,44 @@ oban_jobs index sizes once a day, after the 10:37 UTC Reindexer run (read-only
 as `engram_audit_ro`; the post-check query above). Daily sizes that stay
 roughly flat mean daily is enough; growth between runs means it is not.
 
+## Reviewed one-off for other tables (`index-window`)
+
+For a one-time REINDEX of a table `engram_app` cannot rebuild, no login by
+hand: `entrypoint.sh index-window` runs `Engram.Release.IndexWindow` on the
+owner login in a one-off ECS task (the path `notes-repack` uses,
+`Engram.Release.OwnerOneoff`). `INDEX_WINDOW_STEPS` selects the steps; each
+has its own flags-only switch (default off) and ledger, in this order:
+
+- `reindex_c3`: the six indexes of `IndexWindow.c3_indexes/0` (Engram#3040).
+- `index_key_swap`: the `name_terms` and `chunk_points` primary keys move onto
+  their covering indexes (Engram#3045). ACCESS EXCLUSIVE for the swap itself,
+  1 s lock wait. A deferred swap logs `aborted reason=deferred ...`, exits 1
+  and resumes on a rerun. A swap already running ignores the abort flag.
+
+For every step:
+
+- Rehearsal: `index_window_check: true` starts a run with no steps. Only the
+  engram-infra workflow reads it; the key is registered so the app does not
+  log it as unknown.
+- Abort: `index_window_abort: true`. It wins over the step's switch. The run
+  reads both before each step and index and every 10 s, cancels the build and
+  drops the invalid copy. The flag itself needs infra CI first. It is its own
+  key so the prepared abort PR merges cleanly after the trigger PR.
+- Before each index: both flags must be readable, and free storage must cover
+  the repack's formula (`NotesRepack.ensure_disk/2`: 2.15 x the index +
+  3.25 GiB). The task needs `NOTES_REPACK_RDS_INSTANCE`; without it the free
+  storage is unknown and nothing is built.
+- An index counts as done only if the catalog says it is valid. One that did
+  not shrink is done with a warning (`reindex did not shrink`).
+- A task that died leaves an invalid copy; the next run drops it before it
+  builds, also a run with no steps selected. Only copies of an index whose
+  ledger row is open (this command started its build) are dropped. Any other
+  is logged (`leftover copies ours=... other=...`), kept, and stops that
+  index's build (`copy_not_ours`).
+- It holds the repack's lock, so a deploy with pending migrations is refused
+  until it ends.
+- Loki: `|= "index_window"`.
+
 ## If a run fails midway (manual or the daily Reindexer)
 
 A cancelled or timed-out concurrent build leaves an invalid copy named

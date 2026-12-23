@@ -1,3 +1,6 @@
+import { collideBump } from "@/lib/collide-bump";
+import { opPath } from "../crdt/held-ops";
+import type { CrdtOp } from "../crdt/op-queue";
 import type { VaultTree, VaultTreeAttachment, VaultTreeFolder, VaultTreeNote } from "./queries";
 
 /**
@@ -103,6 +106,47 @@ export function upsertNote(tree: VaultTree, note: VaultTreeNote): VaultTree {
 		? tree.notes.map((n) => (n.id === note.id ? note : n))
 		: [...tree.notes, note];
 	return rebuild(notes, tree.folders, tree.attachments);
+}
+
+/**
+ * `tree` with the ops the server has not seen yet: a new note stays in the
+ * list, a deleted one stays out, also after a reload (#3223). Idempotent.
+ */
+export function applyHeldOps(tree: VaultTree, ops: readonly CrdtOp[]): VaultTree {
+	const deletes = ops.filter((op) => op.kind === "delete").map((op) => op.docId);
+	let next = deletes.length > 0 ? removeNotes(tree, deletes) : tree;
+	for (const op of ops) {
+		const path = opPath(op);
+		if (
+			(op.genesis || op.kind === "text") &&
+			path !== null &&
+			!next.notes.some((n) => n.id === op.docId)
+		) {
+			const at = new Date(op.enqueuedAt).toISOString();
+			const row = { id: op.docId, path, pending: true, created_at: at, updated_at: at };
+			next = upsertNote(next, row);
+		}
+	}
+	return next;
+}
+
+/** File names used in `folder` by any note but `ownId`, whose own row must not
+ *  bump the name it is getting. Unsent notes count: they will need their names. */
+export function takenNames(
+	tree: VaultTree | undefined,
+	folder: string,
+	ownId: string,
+): Set<string> {
+	const others = (tree?.notes ?? []).filter((n) => n.id !== ownId && dirOf(n.path) === folder);
+	return new Set(others.map((n) => baseOf(n.path)));
+}
+
+/** The next free name beside `path` ("Trip 1.md"). `path` itself counts as
+ *  taken: the server just said so, and the tree may not know yet. */
+export function nextFreePath(tree: VaultTree | undefined, path: string, ownId: string): string {
+	const dir = dirOf(path);
+	const taken = takenNames(tree, dir, ownId).add(baseOf(path));
+	return joinPath(dir, collideBump(taken, baseOf(path)));
 }
 
 export function removeNotes(tree: VaultTree, ids: readonly string[]): VaultTree {

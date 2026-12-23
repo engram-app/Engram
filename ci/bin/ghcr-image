@@ -3,7 +3,8 @@
 # ghcr.io/<owner, lowercased>/engram. The one spelling: the amd64 half
 # (verify.yml build-and-publish-image) and the arm64 half
 # (.github/actions/arm64-image) push by digest into it, and
-# ci/bin/assemble-release-index joins both digests from it.
+# ci/bin/assemble-release-index joins both digests from it. CI's builder image
+# lives there too, under mix-builder-* tags (ci/mix-builder/setup.sh).
 #
 # Env: GITHUB_REPOSITORY_OWNER (set on every Actions runner).
 set -euo pipefail

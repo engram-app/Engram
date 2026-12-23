@@ -1,5 +1,9 @@
 # The GitHub-cache upload cliff on our self-hosted runners
 
+_2026-12-22: the release image build moved to a GitHub runner, with its layer
+cache in GHCR (`buildcache-amd64`). The rule below still holds for every job on
+our own runners._
+
 **Symptom that sends you here:** a `Post <something> cache` step in CI takes 10-15
 minutes, seemingly at random. Or: `build-and-publish-image` on a merge to main is
 sometimes ~14 min, sometimes ~30 min, with no obvious difference in the diff.

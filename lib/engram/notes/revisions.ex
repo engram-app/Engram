@@ -46,14 +46,17 @@ defmodule Engram.Notes.Revisions do
   alias Engram.Accounts.User
   alias Engram.Billing
   alias Engram.Crypto
-  alias Engram.Crypto.Envelope
+  alias Engram.Crypto.{Envelope, HMAC}
   alias Engram.Logger.Metadata
-  alias Engram.Notes.{Note, Revision}
-  alias Engram.Repo
+  alias Engram.Notes.{Helpers, Note, Revision}
+  alias Engram.{Repo, Storage}
 
   require Logger
 
   @savepoint [mode: :savepoint]
+  # A drifted note is copied about once. This bounds a note some path would
+  # find drifted at every save: nothing prunes these copies.
+  @max_drift_copies 20
 
   @doc """
   True when history is recorded for `user`: the global switch AND the tier key.
@@ -106,6 +109,120 @@ defmodule Engram.Notes.Revisions do
       )
 
       :error
+  end
+
+  @doc """
+  Keep the stored body of `existing` before a save replaces text only it holds
+  (`Engram.Notes.DriftedBody`), whatever the tier's history setting. Unlike
+  `record_write/4` it always makes a copy and says when it could not, so the
+  caller can refuse the save. `hash` is the stored body's own content hash:
+  a body already in history is not copied twice, its version becomes the copy
+  (`:already`).
+
+  Its origin is `drift`: the only copy of text the user never deleted, so
+  retention (#1712) must skip it. A note holds at most `max_drift_copies/0`:
+  past that a new body is not copied (`:full`, logged) and the save goes on.
+  Callers hold the vault seq lock, so the count cannot race.
+  """
+  @spec keep_drifted(Note.t(), String.t() | nil) :: :kept | :already | :full | :failed
+  def keep_drifted(%Note{} = existing, hash) do
+    cond do
+      claimed_from_history?(existing.id, hash) ->
+        :already
+
+      drift_copies_full?(existing.id) ->
+        Logger.warning(
+          "history drift copies full note=#{HMAC.hash_id(existing.id)} max=#{@max_drift_copies}",
+          Metadata.with_category(:warning, :sync)
+        )
+
+        :full
+
+      true ->
+        attrs = %{actor: "maintenance", origin: "drift", content_hash: hash}
+
+        case insert_copy(existing, attrs, DateTime.utc_now()) do
+          :ok -> :kept
+          :error -> :failed
+        end
+    end
+  rescue
+    e ->
+      Logger.error(
+        "history keep_drifted failed note_id=#{existing.id} err=#{Metadata.safe_reason(e)} " <>
+          "at=#{Metadata.format_location(__STACKTRACE__)}",
+        Metadata.with_category(:error, :sync, note_id: existing.id)
+      )
+
+      :failed
+  end
+
+  @doc "How many copies `keep_drifted/2` keeps of one note."
+  def max_drift_copies, do: @max_drift_copies
+
+  @doc "Whether a note holds all the copies it may (`keep_drifted/2` answers `:full`)."
+  @spec drift_copies_full?(Ecto.UUID.t()) :: boolean()
+  def drift_copies_full?(note_id) do
+    copies =
+      Revision
+      |> where([r], r.note_id == ^note_id and r.origin == "drift")
+      |> Repo.aggregate(:count, @savepoint)
+
+    copies >= @max_drift_copies
+  end
+
+  @doc """
+  Whether a copy `keep_drifted/2` made of the body hashing to `hash` can be
+  read back: its text, from the row or from storage, hashes to it again.
+  `key` is the user's content hash key. Opens its own tenant transaction, so
+  never inside one: a storage read would hold it open.
+  """
+  @spec drift_copy_reads?(User.t(), Ecto.UUID.t(), String.t(), binary()) :: boolean()
+  def drift_copy_reads?(%User{} = user, note_id, hash, key) do
+    copies =
+      Repo.with_tenant!(user.id, fn ->
+        Repo.all(
+          from(r in Revision,
+            where: r.note_id == ^note_id and r.origin == "drift" and r.content_hash == ^hash
+          )
+        )
+      end)
+
+    Enum.any?(copies, fn copy ->
+      case copy_text(copy, user) do
+        {:ok, text} -> Crypto.hmac_content_hash(key, Helpers.scrub_utf8(text, :read)) == hash
+        _ -> false
+      end
+    end)
+  end
+
+  defp copy_text(%Revision{storage_key: nil} = copy, user), do: decrypt_pending(copy, user)
+
+  defp copy_text(%Revision{} = copy, user) do
+    aad = Crypto.aad_for_row(:note_revisions, :content, copy.id)
+
+    with {:ok, blob} <- Storage.adapter().get(copy.storage_key),
+         {:ok, dek} <- Crypto.get_dek(user),
+         do: Envelope.decrypt(blob, copy.blob_nonce, dek, aad)
+  end
+
+  @doc "Whether the user has a copy `keep_drifted/2` made. In the user's tenant."
+  @spec drift_copies?(Ecto.UUID.t()) :: boolean()
+  def drift_copies?(user_id),
+    do: Repo.exists?(from(r in Revision, where: r.user_id == ^user_id and r.origin == "drift"))
+
+  defp claimed_from_history?(_note_id, nil), do: false
+
+  # A version of any origin that holds this body becomes the drift copy: as an
+  # `edit` it could be pruned, and it is the only copy from here on.
+  defp claimed_from_history?(note_id, hash) do
+    {marked, _} =
+      Revision
+      |> where([r], r.note_id == ^note_id and r.content_hash == ^hash)
+      |> where([r], not is_nil(r.pending_ciphertext) or not is_nil(r.storage_key))
+      |> Repo.update_all([set: [origin: "drift"]], @savepoint)
+
+    marked > 0
   end
 
   # ONE statement whatever the case: the touch of the common write (same
@@ -220,17 +337,20 @@ defmodule Engram.Notes.Revisions do
     |> insert(existing.id)
   end
 
-  defp insert_baseline(existing, now) do
+  defp insert_baseline(existing, now),
+    do: insert_copy(existing, %{actor: "baseline", origin: "baseline"}, now)
+
+  # A version born closed. `attrs` names its writer and may name its hash.
+  defp insert_copy(existing, attrs, now) do
     %{
       note_id: existing.id,
       user_id: existing.user_id,
       vault_id: existing.vault_id,
-      actor: "baseline",
-      origin: "baseline",
       session_started_at: existing.updated_at || now,
       closed_at: now
     }
     |> Map.merge(copy_of(existing))
+    |> Map.merge(attrs)
     |> Revision.closed_copy_changeset()
     |> insert(existing.id)
   end

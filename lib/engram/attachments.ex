@@ -22,6 +22,7 @@ defmodule Engram.Attachments do
   alias Engram.Crypto
   alias Engram.Crypto.Envelope
   alias Engram.Crypto.RotationGate
+  alias Engram.Crypto.RowFormat
   alias Engram.Folders.Drift
   alias Engram.Folders.Rows
   alias Engram.Links
@@ -31,6 +32,7 @@ defmodule Engram.Attachments do
   alias Engram.Notes.Helpers
   alias Engram.Notes.Name
   alias Engram.Notes.PathSanitizer
+  alias Engram.Notes.VaultScanCache
   alias Engram.Pager
   alias Engram.Repo
   alias Engram.Storage
@@ -75,6 +77,27 @@ defmodule Engram.Attachments do
       {:error, :feature_not_available} -> {:error, :attachments_disabled}
     end
   end
+
+  @doc """
+  Refuses to put an attachment at a note's path (`PathSanitizer.note_file?/1`):
+  a syncing client writes an attachment's bytes straight over the local file
+  at its path, so one at `todo.md` replaces the user's note.
+
+  The one rule for every write to a path: uploads on every route (at the
+  start, and again at the commit for a session opened before this rule) and
+  moves. A row stored there before the rule gets no exception, not even for
+  the bytes it holds: every write announces an upsert, which devices then
+  download over the note. Such a row still reads and deletes, and a folder
+  rename is not gated, so it cannot block one.
+  """
+  @spec note_path_gate(String.t()) :: :ok | {:error, :note_path}
+  def note_path_gate(path),
+    do: if(PathSanitizer.note_file?(path), do: {:error, :note_path}, else: :ok)
+
+  @doc "What a user or an agent is told for a `:note_path` refusal."
+  @spec note_path_message() :: String.t()
+  def note_path_message,
+    do: "Markdown (.md) and canvas (.canvas) files are notes and cannot be stored as attachments."
 
   @doc """
   The plan gates one attachment write of `mime` must pass, in every caller
@@ -133,6 +156,7 @@ defmodule Engram.Attachments do
          :ok <- PathSanitizer.check(path),
          :ok <- plan_gate(user, explicit_mime || MimeWhitelist.detect_mime(path)),
          :ok <- MimeWhitelist.check(explicit_mime || MimeWhitelist.detect_mime(path), path),
+         :ok <- note_path_gate(path),
          :ok <- validate_size(byte_size(plaintext), user),
          {:ok, user} <- Crypto.ensure_user_dek(user),
          # Before any key is derived: commit_row/8 refuses if a rotation
@@ -436,7 +460,8 @@ defmodule Engram.Attachments do
       # The cap check (a user-wide SUM) is serialized by the per-user quota
       # lock, so it runs BEFORE the vault row lock that every writer of the
       # vault waits on.
-      with :ok <- rotation_gate(user, dek_version, false),
+      with :ok <- note_path_gate(path),
+           :ok <- rotation_gate(user, dek_version, false),
            :ok <- base_hash_gate(existing, path, opts[:base_hash], opts[:content_hash]),
            :write <- own_write(existing, opts),
            # After `own_write/2`, on its `:write` branch only: a live row that
@@ -848,7 +873,8 @@ defmodule Engram.Attachments do
 
     with :ok <- freed do
       basename = Crypto.hmac_field(fk, Links.basename_key(shown))
-      cols = dek |> path_attrs(row.id, shown, {hmac, basename}) |> Map.to_list()
+      format = RowFormat.lock_one(Attachment, row)
+      cols = dek |> path_attrs(format, shown, {hmac, basename}) |> Map.to_list()
 
       # Fenced on what was read: a writer that moved the row in between wins.
       {n, _} =
@@ -1750,7 +1776,7 @@ defmodule Engram.Attachments do
     # read as "you cannot rename a folder". Gate the user-initiated entry
     # points (`move_attachment/4`, `batch_move/4`); leave the cascade alone.
     with :ok <- Billing.check_feature(user, :attachments_enabled),
-         :ok <- check_move_target(new_path) do
+         :ok <- check_move_target(old_path, new_path) do
       do_move_attachment(user, vault, old_path, new_path)
     end
   end
@@ -1760,9 +1786,15 @@ defmodule Engram.Attachments do
   # Folder renames (`rename_folder/4`) keep every basename and so cannot
   # change an extension; they stay ungated, like the plan gate above.
   # The path rules (`PathSanitizer.check/1`) too: a move writes a path.
-  defp check_move_target(new_path) do
+  # A note's path is refused as for an upload (`note_path_gate/1`), except a
+  # move of a row onto itself, which writes nothing.
+  defp check_move_target(old_path, new_path) do
     clean = PathSanitizer.sanitize(new_path)
-    with :ok <- PathSanitizer.check(clean), do: MimeWhitelist.check(nil, clean)
+
+    with :ok <- PathSanitizer.check(clean),
+         :ok <- MimeWhitelist.check(nil, clean) do
+      if clean == PathSanitizer.sanitize(old_path), do: :ok, else: note_path_gate(clean)
+    end
   end
 
   defp do_move_attachment(user, vault, old_path, new_path) do
@@ -1812,9 +1844,11 @@ defmodule Engram.Attachments do
             # Repoint the live row: re-encrypt path under the SAME id-AAD (id is
             # unchanged, so the AAD bind is unchanged), recompute path_hmac, bump
             # updated_at + seq. storage_key + blob untouched.
+            format = RowFormat.lock_one(Attachment, live)
+
             path_cols =
               dek
-              |> path_attrs(live.id, new_path, {new_hmac, new_basename_hmac})
+              |> path_attrs(format, new_path, {new_hmac, new_basename_hmac})
               |> Map.to_list()
 
             %{path_ciphertext: path_ct, path_nonce: path_n} = Map.new(path_cols)
@@ -1876,7 +1910,8 @@ defmodule Engram.Attachments do
                     :attachment,
                     att.id,
                     Base.encode64(old_hmac),
-                    Base.encode64(old_basename_hmac)
+                    Base.encode64(old_basename_hmac),
+                    seq: att.seq
                   ),
                   "rewrite_note_links"
                 )
@@ -1914,7 +1949,7 @@ defmodule Engram.Attachments do
 
     Attachment.changeset(
       %Attachment{id: tomb_id},
-      path_attrs(dek, tomb_id, old_path, {old_hmac, old_basename_hmac})
+      path_attrs(dek, RowFormat.fresh(tomb_id), old_path, {old_hmac, old_basename_hmac})
       |> Map.merge(%{
         content_hash: live.content_hash,
         content_hash_version: live.content_hash_version,
@@ -2167,6 +2202,8 @@ defmodule Engram.Attachments do
     {:ok, refs} =
       Rows.ensure_all(user, vault.id, Enum.map(moving, &Helpers.extract_folder(&1.new_path)))
 
+    formats = RowFormat.lock(Attachment, Map.values(live))
+
     moved =
       moving
       |> Enum.with_index(last_seq - n + 1)
@@ -2175,7 +2212,7 @@ defmodule Engram.Attachments do
 
         path_cols =
           dek
-          |> path_attrs(att.id, item.new_path, {item.new_hmac, item.new_basename_hmac})
+          |> path_attrs(formats[att.id], item.new_path, {item.new_hmac, item.new_basename_hmac})
           |> Map.to_list()
 
         cols =
@@ -2208,7 +2245,9 @@ defmodule Engram.Attachments do
     |> Enum.map(fn {item, _seq, _cols, att} ->
       {att.id, item.old_hmac, item.old_basename_hmac}
     end)
-    |> queue_link_rewrites(user, vault, [])
+    |> queue_link_rewrites(user, vault,
+      seq: moved |> Enum.map(&elem(&1, 1)) |> Enum.max(fn -> nil end)
+    )
 
     Enum.map(moved, fn {item, _seq, _cols, att} -> {item, att} end)
   end
@@ -2238,7 +2277,10 @@ defmodule Engram.Attachments do
       |> Enum.map(fn {id, hmac} ->
         {id, hmac, Crypto.hmac_field(fk, Links.basename_key(by_hmac[hmac]))}
       end)
-      |> queue_link_rewrites(user, vault, folder_move: folder_move)
+      |> queue_link_rewrites(user, vault,
+        folder_move: folder_move,
+        seq: Engram.Vaults.raw_current_seq(vault.id)
+      )
     end)
   end
 
@@ -2275,11 +2317,12 @@ defmodule Engram.Attachments do
     |> Map.merge(%{created_at: now, updated_at: now})
   end
 
-  # nil when the pair's target passes the blocklist (`Enum.find_value/3`).
+  # nil when the pair's target passes the move gates (`Enum.find_value/3`).
   # A batch keeps basenames, so this refuses only a file stored while the
-  # bypass was on; refused all-or-nothing, like the rest of the batch.
-  defp blocked_target({_old, new_path}) do
-    case check_move_target(new_path) do
+  # bypass was on, or at a note's path before `note_path_gate/1`; refused
+  # all-or-nothing, like the rest of the batch.
+  defp blocked_target({old_path, new_path}) do
+    case check_move_target(old_path, new_path) do
       :ok -> nil
       err -> err
     end
@@ -3018,6 +3061,7 @@ defmodule Engram.Attachments do
   The attachments half of `Engram.Folders.restore_op/3`, read-only: the rows
   op `op_id` tombstoned in this vault, split into what can come back and what
   is skipped (`:path_taken` when a live attachment holds the path,
+  `:note_path` when it sits at a note's path (`note_path_gate/1`),
   `:expired` when deleted before `cutoff`, past trash retention).
 
   Refuses with `{:error, {:limit_reached, :attachment_bytes_cap, limit,
@@ -3049,6 +3093,10 @@ defmodule Engram.Attachments do
           &Map.merge(&1, Map.take(by_id[&1.id], [:path_hmac, :path_nonce]))
         )
 
+      # Reviving one announces an upsert over the note (`note_path_gate/1`):
+      # it stays in the trash and the rest of the undo goes on.
+      {note_paths, metas} = Enum.split_with(metas, &(note_path_gate(&1.path) != :ok))
+
       taken = held_paths(user, vault, metas)
       {taken, free} = Enum.split_with(metas, &MapSet.member?(taken, &1.path))
       bytes = free |> Enum.map(& &1.size_bytes) |> Enum.sum()
@@ -3060,6 +3108,7 @@ defmodule Engram.Attachments do
              attachments: free,
              skipped:
                Enum.map(taken, &%{path: &1.path, kind: "attachment", reason: :path_taken}) ++
+                 Enum.map(note_paths, &%{path: &1.path, kind: "attachment", reason: :note_path}) ++
                  Enum.map(expired, &%{id: &1.id, kind: "attachment", reason: :expired})
            }}
 
@@ -3202,6 +3251,75 @@ defmodule Engram.Attachments do
   end
 
   @doc """
+  The folders (full paths, sorted, never the root) that hold a live attachment
+  directly: the ones `list_in_folder/3` answers for. Cached per vault seq
+  (`VaultScanCache`): every write that adds, moves, trashes or restores an
+  attachment, or renames a folder, takes a new seq.
+
+  A miss decrypts folder names, not attachment paths: each live folder row is
+  probed for an attachment whose reference is current, and only the chains of
+  those that hold one are opened. The exceptions are the rows on the
+  `attachments_folder_ref_stale` predicate, placed by their decrypted path as
+  in `scan_under/4`: none once the drain has healed a vault.
+  """
+  @spec list_folders(map(), map()) :: {:ok, [String.t()]} | {:error, term()}
+  def list_folders(user, vault) do
+    user = fresh_user(user)
+
+    case Crypto.get_dek(user) do
+      {:ok, dek} ->
+        {:ok,
+         VaultScanCache.read(
+           user,
+           vault,
+           :attachment_folders,
+           fn -> raw_folder_rows(user, vault) end,
+           &folder_paths(&1, user, dek)
+         )}
+
+      {:error, :no_dek} ->
+        {:ok, []}
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  # Stale rows first, as in `candidate_rows/4`: a row stamped between the two
+  # reads is then in both, never in neither.
+  defp raw_folder_rows(user, vault) do
+    stale = Repo.all(stale_candidates(user, vault))
+
+    holds_one =
+      from(a in scoped_live(user, vault),
+        as: :a,
+        where: a.folder_ref_id == parent_as(:folder).id,
+        where: ^Rows.attachment_ref_current(),
+        select: 1
+      )
+
+    ids =
+      from(f in Rows.scoped(user.id, vault.id),
+        as: :folder,
+        where: is_nil(f.deleted_at) and f.id != ^Rows.root_id(vault.id),
+        where: exists(holds_one),
+        select: f.id
+      )
+      # Unnamed: a generic plan costs an average tenant
+      # (docs/context/notes-generic-plan-mis-pick.md).
+      |> Repo.all(prepare: :unnamed)
+
+    {stale, ids, Rows.chain_rows(vault.id, ids)}
+  end
+
+  defp folder_paths({stale, ids, chains}, user, dek) do
+    placed = dek |> Rows.chain_paths(chains, ids) |> Map.values()
+    by_path = stale |> decrypt_tree_rows(user) |> Enum.map(&attachment_folder(&1.path))
+
+    (placed ++ by_path) |> Enum.reject(&(&1 == "")) |> Enum.uniq() |> Enum.sort()
+  end
+
+  @doc """
   The live attachments in `folders` (each folder and everything under it, or only
   directly in it with `direct: true`), decrypted, plus how many candidate rows
   would not decrypt: `{:ok, %{metas: [...], unreadable: n}}`.
@@ -3270,17 +3388,12 @@ defmodule Engram.Attachments do
   # caller's snapshot, and right for a READ COMMITTED caller (a row stamped
   # after the stale read is placed by the time the placed read runs).
   defp candidate_rows(user, vault, folders, direct?) do
-    # `name_key` too: whether a folder rename may leave the row in place.
-    base =
-      from(a in scoped_live(user, vault),
-        as: :a,
-        select: struct(a, ^[:name_key | @tree_attachment_fields])
-      )
+    base = candidates(user, vault)
 
     if not direct? and "" in folders do
       Repo.all(base)
     else
-      stale = Repo.all(from(a in base, where: ^Drift.attachments_stale()))
+      stale = Repo.all(stale_candidates(user, vault))
       ids = folder_ids(user, vault, folders, direct?)
 
       trusted =
@@ -3298,6 +3411,18 @@ defmodule Engram.Attachments do
       )
     end
   end
+
+  # `name_key` too: whether a folder rename may leave the row in place.
+  defp candidates(user, vault) do
+    from(a in scoped_live(user, vault),
+      as: :a,
+      select: struct(a, ^[:name_key | @tree_attachment_fields])
+    )
+  end
+
+  # The rows whose folder reference is not trusted: placed by decrypted path.
+  defp stale_candidates(user, vault),
+    do: from(a in candidates(user, vault), where: ^Drift.attachments_stale())
 
   defp folder_ids(user, vault, folders, true), do: Rows.ids_at(user, vault.id, folders)
 
@@ -3714,7 +3839,7 @@ defmodule Engram.Attachments do
         content
         |> Map.merge(%{wrapped_file_key: wrapped, file_key_nonce: key_nonce})
         |> v2_row_attrs(user, vault)
-        |> Map.merge(path_attrs(dek, att_id, path, hmacs))
+        |> Map.merge(path_attrs(dek, RowFormat.fresh(att_id), path, hmacs))
 
       {:ok, attrs}
     end
@@ -3753,14 +3878,16 @@ defmodule Engram.Attachments do
   end
 
   @doc false
-  # The path columns of an attachment row: ciphertext bound to `att_id`, the
+  # The path columns of an attachment row: ciphertext sealed as `format` says
+  # (`RowFormat`: a move rewrites nothing else, and the content envelope
+  # follows the same field), the
   # lookup HMACs, the link-resolution keys and the row's own name
   # (`Engram.Notes.Name.keys/6`, O(1) folder rename plan S2). The one place an
   # attachment path is written: create, upload, move, folder move and the
   # move's tombstone all build their path columns here.
-  @spec path_attrs(binary(), Ecto.UUID.t(), String.t(), {binary(), binary()}) :: map()
-  def path_attrs(dek, att_id, path, {path_hmac, basename_hmac}) do
-    path_aad = Crypto.aad_for_row(:attachments, :path, att_id)
+  @spec path_attrs(binary(), RowFormat.t(), String.t(), {binary(), binary()}) :: map()
+  def path_attrs(dek, %RowFormat{id: att_id} = format, path, {path_hmac, basename_hmac}) do
+    path_aad = RowFormat.aad(format, :attachments, :path)
     {path_ct, path_n} = Envelope.encrypt(path, dek, path_aad)
     filter_key = Crypto.dek_filter_key_from_bytes(dek)
 

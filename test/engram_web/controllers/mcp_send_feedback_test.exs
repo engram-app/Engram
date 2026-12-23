@@ -37,12 +37,12 @@ defmodule EngramWeb.McpSendFeedbackTest do
     {:ok, conn: conn, user: user}
   end
 
-  test "is listed account-wide (no vault_id), and neither read-only nor destructive" do
+  test "is listed account-wide (no vault_id), and a send that cannot be taken back" do
     {:ok, tool} = Tools.get("send_feedback")
     assert tool in Tools.list()
     refute Map.has_key?(tool.inputSchema["properties"], "vault_id")
     assert tool.annotations["readOnlyHint"] == false
-    assert tool.annotations["destructiveHint"] == false
+    assert tool.annotations["destructiveHint"] == true
     assert "message" in tool.inputSchema["required"]
     assert "initiated_by" in tool.inputSchema["required"]
   end

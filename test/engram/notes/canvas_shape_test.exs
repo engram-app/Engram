@@ -23,9 +23,12 @@ defmodule Engram.Notes.CanvasShapeTest do
     CrdtCheckpoint,
     CrdtPersistence,
     CrdtRegistry,
+    CrdtUpdateLog,
     Revision,
     Revisions
   }
+
+  alias Yex.Sync.SharedDoc
 
   @json ~s({"nodes":[{"id":"n1","type":"text","text":"hello","x":0,"y":0},) <>
           ~s({"id":"n2","type":"text","text":"world","x":200,"y":0}],) <>
@@ -95,13 +98,33 @@ defmodule Engram.Notes.CanvasShapeTest do
   # A bare live room, registered as production rooms are (crdt_deliver_test).
   defp live_room(note_id) do
     {:ok, room} =
-      Yex.Sync.SharedDoc.start(
+      SharedDoc.start(
         [doc_name: note_id, doc_option: %Yex.Doc.Options{offset_kind: :utf16}, auto_exit: false],
         name: CrdtRegistry.global_name(note_id)
       )
 
     on_exit(fn -> if Process.alive?(room), do: Process.exit(room, :kill) end)
     room
+  end
+
+  # Prod's setting (`HISTORY_RECORDING` unset).
+  defp history_off!, do: app_env!(:history_recording, false)
+
+  # The heal switch as a real room reads it: the registry's supervisor starts
+  # the room, so a `ServiceConfig.put_override/2` of the test process, which
+  # only its `$callers` descendants see, never reaches it.
+  defp heal_switch!(on?), do: app_env!(:canvas_shape_heal, on?)
+
+  defp app_env!(key, value) do
+    previous = Application.fetch_env(:engram, key)
+    Application.put_env(:engram, key, value)
+
+    on_exit(fn ->
+      case previous do
+        {:ok, old} -> Application.put_env(:engram, key, old)
+        :error -> Application.delete_env(:engram, key)
+      end
+    end)
   end
 
   defp nodes(text), do: text |> Jason.decode!() |> Map.fetch!("nodes") |> Enum.map(& &1["id"])
@@ -330,7 +353,7 @@ defmodule Engram.Notes.CanvasShapeTest do
 
       write(u, v, "board.canvas", ~s({"nodes":[{"id":"a"},{"id":"b"}],"edges":[]}))
 
-      assert nodes(CanvasCodec.project(Yex.Sync.SharedDoc.get_doc(room))) == ["a", "b"]
+      assert nodes(CanvasCodec.project(SharedDoc.get_doc(room))) == ["a", "b"]
     end
   end
 
@@ -389,6 +412,435 @@ defmodule Engram.Notes.CanvasShapeTest do
       {:ok, stored} = Crypto.decrypt_note_fields_stored(raw, u)
       assert nodes(stored.content) == ["n1", "n2"]
     end
+  end
+
+  # `BodyDrift` `:canvas_blank_with_body`: the doc has no board, the stored
+  # body is the only copy. With `body_from_state` on, reads derived the empty
+  # board, and a rename wrote it back over that copy.
+  describe "a board only the stored body holds, B2 body read on" do
+    setup %{user: u, vault: v} do
+      note = write(u, v, "B/only.canvas", @json)
+      put_state!(u, note.id, CrdtBridge.new_doc())
+      ServiceConfig.put_override(:body_from_state, true)
+      %{id: note.id}
+    end
+
+    defp stored_nodes(user, note_id) do
+      {:ok, raw} = Repo.with_tenant(user.id, fn -> Engram.Fixtures.raw_note(note_id) end)
+      {:ok, stored} = Crypto.decrypt_note_fields_stored(raw, user)
+      nodes(stored.content)
+    end
+
+    test "reads the board", %{user: u, vault: v} do
+      assert nodes(get!(u, v, "B/only.canvas").content) == ["n1", "n2"]
+    end
+
+    test "a rename keeps it", %{user: u, vault: v, id: id} do
+      assert {:ok, _} = Notes.rename_note(u, v, "B/only.canvas", "B/moved.canvas")
+
+      assert stored_nodes(u, id) == ["n1", "n2"]
+      assert nodes(get!(u, v, "B/moved.canvas").content) == ["n1", "n2"]
+    end
+
+    test "a folder rename keeps it", %{user: u, vault: v, id: id} do
+      assert {:ok, _} = Notes.rename_folder(u, v, "B", "C")
+
+      assert stored_nodes(u, id) == ["n1", "n2"]
+      assert nodes(get!(u, v, "C/only.canvas").content) == ["n1", "n2"]
+    end
+
+    test "a device's move keeps it", %{user: u, vault: v, id: id} do
+      assert {:ok, _} = Notes.genesis_crdt_note(u, v, id, "B/device.canvas")
+
+      assert stored_nodes(u, id) == ["n1", "n2"]
+      assert nodes(get!(u, v, "B/device.canvas").content) == ["n1", "n2"]
+    end
+
+    test "delete and restore keep it", %{user: u, vault: v, id: id} do
+      op = Ecto.UUID.generate()
+      assert {:ok, %{notes: 1}} = Engram.Folders.delete(u, v, "B", recursive: true, op_id: op)
+      {:ok, plan} = Notes.plan_restore(u, v, op, DateTime.add(DateTime.utc_now(), -1, :day))
+      assert {:ok, %{restored: [%{id: ^id}]}} = Notes.restore_notes(u, v, op, plan.notes)
+
+      assert stored_nodes(u, id) == ["n1", "n2"]
+    end
+
+    test "an MCP edit changes the board it read", %{user: u, vault: v, id: id} do
+      edit = &String.replace(&1, "hello", "edited")
+      assert {{:ok, _}, _} = Notes.rmw_note(u, v, "B/only.canvas", edit, actor: "mcp")
+
+      assert stored_nodes(u, id) == ["n1", "n2"]
+      assert get!(u, v, "B/only.canvas").content =~ "edited"
+    end
+
+    # The room a device joins binds the blank doc; its checkpoint projects it.
+    # Not specific to the flag: off, it overwrote the board too.
+    test "a joined room's checkpoint keeps it", %{user: u, vault: v, id: id} do
+      for on? <- [true, false] do
+        ServiceConfig.put_override(:body_from_state, on?)
+        :ok = CrdtCheckpoint.checkpoint(u.id, v.id, id, room_doc(u, id))
+        assert stored_nodes(u, id) == ["n1", "n2"]
+      end
+    end
+
+    # Prod records no history, and the checkpoint then does not fetch the
+    # stored body, so the guard must read it itself.
+    test "a joined room's checkpoint keeps it with history off", %{user: u, vault: v, id: id} do
+      history_off!()
+
+      for on? <- [true, false] do
+        ServiceConfig.put_override(:body_from_state, on?)
+        :ok = CrdtCheckpoint.checkpoint(u.id, v.id, id, room_doc(u, id))
+        assert stored_nodes(u, id) == ["n1", "n2"]
+      end
+    end
+
+    # A device can save its blank-looking canvas with top-level keys and no
+    # card. The doc then projects those keys, not the blank canvas.
+    test "a save of top-level keys only keeps it", %{user: u, vault: v, id: id} do
+      history_off!()
+
+      for on? <- [false, true] do
+        Application.put_env(:engram, :history_recording, on?)
+        doc = room_doc(u, id)
+        :ok = CanvasCodec.seed_into(doc, ~s({"metadata":{"version":"1.0"},"nodes":[],"edges":[]}))
+        :ok = CrdtCheckpoint.checkpoint(u.id, v.id, id, doc)
+        assert stored_nodes(u, id) == ["n1", "n2"]
+      end
+    end
+
+    # Such a doc may already be stored (the pre-F4 checkpoint saved the doc and
+    # left the body). Its read must not give a rename the empty board.
+    test "a stored doc of top-level keys only: read and renamed without losing it",
+         %{user: u, vault: v, id: id} do
+      doc = CrdtBridge.new_doc()
+      :ok = CanvasCodec.seed_into(doc, ~s({"metadata":{"version":"1.0"},"nodes":[],"edges":[]}))
+      put_state!(u, id, doc)
+
+      assert nodes(get!(u, v, "B/only.canvas").content) == ["n1", "n2"]
+      assert {:ok, _} = Notes.rename_note(u, v, "B/only.canvas", "B/moved.canvas")
+      assert stored_nodes(u, id) == ["n1", "n2"]
+    end
+
+    # The pre-codec REST path kept a canvas's JSON in the `content` text. With
+    # top-level keys there and no card, the doc is not `blank?`, but it has no
+    # board either.
+    for state? <- [true, false] do
+      test "top-level keys in the old text never empty it (row state: #{state?})",
+           %{user: u, vault: v, id: id} do
+        history_off!()
+        ServiceConfig.put_override(:body_from_state, false)
+        doc = keys_in_text()
+
+        if unquote(state?),
+          do: put_state!(u, id, doc),
+          else:
+            Engram.Fixtures.write_note_body!(id,
+              crdt_state_ciphertext: nil,
+              crdt_state_nonce: nil
+            )
+
+        :ok = CrdtCheckpoint.checkpoint(u.id, v.id, id, doc)
+        assert stored_nodes(u, id) == ["n1", "n2"]
+      end
+    end
+
+    test "top-level keys in the old text: moved and edited without losing it",
+         %{user: u, vault: v, id: id} do
+      put_state!(u, id, keys_in_text())
+      assert {:ok, _} = Notes.genesis_crdt_note(u, v, id, "B/keys.canvas")
+      assert stored_nodes(u, id) == ["n1", "n2"]
+
+      put_state!(u, id, keys_in_text())
+      edit = &String.replace(&1, "hello", "edited")
+      assert {{:ok, _}, _} = Notes.rmw_note(u, v, "B/keys.canvas", edit, actor: "mcp")
+      assert stored_nodes(u, id) == ["n1", "n2"]
+      assert get!(u, v, "B/keys.canvas").content =~ "edited"
+    end
+
+    defp keys_in_text do
+      keys = ~s({"metadata":{"version":"1.0"},"nodes":[],"edges":[]})
+      {:ok, %{state: state}} = CrdtBridge.merge_plaintext(nil, keys)
+      {:ok, doc} = CrdtBridge.doc_from_state(state)
+      doc
+    end
+
+    test "top-level keys still save on a canvas with no board", %{user: u, vault: v} do
+      history_off!()
+      board = &~s({"metadata":{"version":"#{&1}"},"nodes":[],"edges":[]})
+      note = write(u, v, "B/empty.canvas", board.("1.0"))
+      doc = room_doc(u, note.id)
+      :ok = CanvasCodec.seed_into(doc, board.("2.0"))
+      :ok = CrdtCheckpoint.checkpoint(u.id, v.id, note.id, doc)
+
+      assert get!(u, v, "B/empty.canvas").content =~ "2.0"
+      assert stored_nodes(u, note.id) == []
+    end
+
+    test "the canvas repair sweep puts it in the doc", %{user: u, vault: v, id: id} do
+      ServiceConfig.put_override(:canvas_shape_heal, true)
+
+      assert CanvasHeal.heal_swept(u, v.id, id) == :fixed
+      assert_received {:canvas_healed, "body_seeded", "sweep"}
+      assert stored_nodes(u, id) == ["n1", "n2"]
+      assert nodes(CanvasCodec.project(room_doc(u, id))) == ["n1", "n2"]
+    end
+  end
+
+  # #3136: a device opens the canvas above, sees no board and adds a card.
+  describe "opening a canvas whose board only the stored body holds" do
+    setup %{user: u, vault: v} do
+      heal_switch!(true)
+      note = write(u, v, "open.canvas", @json)
+      put_state!(u, note.id, CrdtBridge.new_doc())
+      on_exit(fn -> CrdtRegistry.terminate_room(note.id) end)
+      %{note: note}
+    end
+
+    defp open(user, note) do
+      {:ok, room} = CrdtRegistry.ensure_started(user.id, note.vault_id, note.id)
+      room
+    end
+
+    defp shown(room), do: nodes(CanvasCodec.project(SharedDoc.get_doc(room)))
+
+    defp save(user, note, room) do
+      doc = SharedDoc.get_doc(room)
+      :ok = CrdtCheckpoint.checkpoint(user.id, note.vault_id, note.id, doc)
+    end
+
+    defp empty_board(room) do
+      SharedDoc.update_doc(room, fn doc ->
+        :ok = CanvasCodec.seed_into(doc, ~s({"nodes":[],"edges":[]}))
+      end)
+    end
+
+    test "adding a card keeps the old board", %{user: u, note: note} do
+      room = open(u, note)
+      assert shown(room) == ["n1", "n2"]
+      assert_received {:canvas_healed, "body_seeded", "bind"}
+
+      SharedDoc.update_doc(room, fn doc ->
+        Yex.Map.set(Yex.Doc.get_map(doc, "nodes"), "new", %{"id" => "new", "type" => "text"})
+      end)
+
+      save(u, note, room)
+      assert Enum.sort(stored_nodes(u, note.id)) == ["n1", "n2", "new"]
+    end
+
+    test "the old body goes to version history first", %{user: u, note: note} do
+      before = note.content
+      _ = open(u, note)
+
+      [rev] =
+        Repo.with_tenant!(u.id, fn ->
+          Repo.all(
+            from(r in Revision, where: r.note_id == ^note.id and not is_nil(r.pending_ciphertext))
+          )
+        end)
+
+      assert {:ok, text} = Revisions.decrypt_pending(rev, u)
+      assert nodes(text) == nodes(before)
+    end
+
+    # The heal's copy does not depend on the history switch.
+    test "history off: still copied, then seeded", %{user: u, note: note} do
+      history_off!()
+
+      assert shown(open(u, note)) == ["n1", "n2"]
+
+      [rev] =
+        Repo.with_tenant!(u.id, fn ->
+          Repo.all(
+            from(r in Revision, where: r.note_id == ^note.id and not is_nil(r.pending_ciphertext))
+          )
+        end)
+
+      assert {:ok, text} = Revisions.decrypt_pending(rev, u)
+      assert nodes(text) == ["n1", "n2"]
+    end
+
+    # `bind/2` runs no room, so the seed is in the doc and not in the tail:
+    # a device got it, the server has not saved it.
+    test "an MCP edit before the seed is saved reaches a device that has the seed",
+         %{user: u, vault: v, note: note} do
+      device = bind(u, note)
+      assert nodes(CanvasCodec.project(device)) == ["n1", "n2"]
+
+      edit = &String.replace(&1, "hello", "edited")
+      assert {{:ok, _}, _} = Notes.rmw_note(u, v, "open.canvas", edit, actor: "mcp")
+
+      {:ok, state} = Yex.encode_state_as_update(room_doc(u, note.id))
+      :ok = Yex.apply_update(device, state)
+      assert nodes(CanvasCodec.project(device)) == ["n1", "n2"]
+      assert CanvasCodec.project(device) =~ "edited"
+
+      # The device's copy folded back in: the edit still wins.
+      :ok = CrdtCheckpoint.checkpoint(u.id, note.vault_id, note.id, device)
+      assert get!(u, v, "open.canvas").content =~ "edited"
+      assert stored_nodes(u, note.id) == ["n1", "n2"]
+    end
+
+    test "a crash after the seed reached a device: the next open seeds the same ops",
+         %{user: u, note: note} do
+      device = bind(u, note)
+      Yex.Map.set(Yex.Doc.get_map(device, "nodes"), "new", %{"id" => "new", "type" => "text"})
+
+      # Nothing was saved: the next room starts from the blank row again.
+      assert CrdtBridge.client_count(room_doc(u, note.id)) == 0
+      room = open(u, note)
+      assert shown(room) == ["n1", "n2"]
+
+      {:ok, update} = Yex.encode_state_as_update(device)
+      SharedDoc.update_doc(room, &(:ok = Yex.apply_update(&1, update)))
+
+      doc = SharedDoc.get_doc(room)
+      assert Yex.Array.to_list(Yex.Doc.get_array(doc, "nodes_order")) == ["n1", "n2"]
+      save(u, note, room)
+      assert Enum.sort(stored_nodes(u, note.id)) == ["n1", "n2", "new"]
+    end
+
+    test "no snapshot, no seed", %{user: u, note: note} do
+      Application.put_env(:engram, :canvas_heal_snapshot, fn _note -> :error end)
+      on_exit(fn -> Application.delete_env(:engram, :canvas_heal_snapshot) end)
+
+      assert shown(open(u, note)) == []
+      refute_received {:canvas_healed, _, _}
+    end
+
+    test "the switch off: the room is left as it was", %{user: u, note: note} do
+      heal_switch!(false)
+
+      assert shown(open(u, note)) == []
+      refute_received {:canvas_healed, _, _}
+    end
+
+    test "emptied after the seed: stays empty when saved and reopened", %{user: u, note: note} do
+      room = open(u, note)
+      empty_board(room)
+      assert shown(room) == []
+
+      # Reopened before any save: the seed and the deletes are in the tail.
+      assert nodes(CanvasCodec.project(bind(u, note))) == []
+
+      save(u, note, room)
+      assert stored_nodes(u, note.id) == []
+      assert nodes(CanvasCodec.project(bind(u, note))) == []
+    end
+
+    # A parser keeps the first `nodes`: the seed would hold no card.
+    test "a stored board under a second nodes key is not seeded away", %{user: u, note: note} do
+      twice = ~s({"nodes":[],"nodes":[{"id":"z"}],"edges":[]})
+      {:ok, body} = Crypto.encrypt_note_fields(%{content: twice}, u, note.id)
+
+      Engram.Fixtures.write_note_body!(note.id,
+        content_ciphertext: body.content_ciphertext,
+        content_nonce: body.content_nonce
+      )
+
+      room = open(u, note)
+      refute_received {:canvas_healed, _, _}
+      save(u, note, room)
+
+      {:ok, raw} = Repo.with_tenant(u.id, fn -> Engram.Fixtures.raw_note(note.id) end)
+      assert {:ok, %{content: ^twice}} = Crypto.decrypt_note_fields_stored(raw, u)
+    end
+
+    test "emptied by its user, with an old board left in the stored body: not seeded",
+         %{user: u, note: note} do
+      doc = CrdtBridge.new_doc()
+      :ok = CanvasCodec.seed_into(doc, @json)
+      :ok = CanvasCodec.seed_into(doc, ~s({"nodes":[],"edges":[]}))
+      put_state!(u, note.id, doc)
+
+      assert nodes(CanvasCodec.project(bind(u, note))) == []
+      refute_received {:canvas_healed, _, _}
+    end
+  end
+
+  # The row still holds the board; only the tail says the user emptied it.
+  describe "a board emptied since the last checkpoint" do
+    setup %{user: u, vault: v} do
+      note = write(u, v, "E/tail.canvas", @json)
+      CrdtRegistry.terminate_room(note.id)
+      edited!(u, v, note.id, room_doc(u, note.id), ~s({"nodes":[],"edges":[]}))
+      %{id: note.id}
+    end
+
+    # A device whose copy is `doc` makes the board `json`: its update is a row
+    # of the note's tail.
+    defp edited!(user, vault, note_id, doc, json) do
+      before = Yex.encode_state_vector!(doc)
+      :ok = CrdtBridge.ingest_for(doc, json, "E/tail.canvas")
+      {:ok, update} = Yex.encode_state_as_update(doc, before)
+      {:ok, {ct, nonce}} = Crypto.encrypt_crdt_state(update, user, note_id)
+
+      Repo.insert!(
+        %CrdtUpdateLog{
+          note_id: note_id,
+          user_id: user.id,
+          vault_id: vault.id,
+          update_ciphertext: ct,
+          update_nonce: nonce,
+          inserted_at: DateTime.utc_now()
+        },
+        skip_tenant_check: true
+      )
+    end
+
+    test "reads empty", %{user: u, vault: v} do
+      assert nodes(get!(u, v, "E/tail.canvas").content) == []
+    end
+
+    test "a device's move leaves it empty", %{user: u, vault: v, id: id} do
+      assert {:ok, _} = Notes.genesis_crdt_note(u, v, id, "E/moved.canvas")
+      assert nodes(get!(u, v, "E/moved.canvas").content) == []
+      assert nodes(CanvasCodec.project(room_doc(u, id))) == []
+    end
+
+    test "an MCP edit reads it empty and brings no card back", %{user: u, vault: v, id: id} do
+      me = self()
+      card = ~s({"nodes":[{"id":"n3","type":"text","text":"new","x":0,"y":0}],"edges":[]})
+
+      edit = fn text ->
+        send(me, {:read, nodes(text)})
+        card
+      end
+
+      assert {{:ok, _}, _} = Notes.rmw_note(u, v, "E/tail.canvas", edit, actor: "mcp")
+      assert_received {:read, []}
+      assert nodes(CanvasCodec.project(room_doc(u, id))) == ["n3"]
+    end
+
+    test "a stale device's new card is the only one left", %{user: u, vault: v, id: id} do
+      # Its copy is the row's: it never saw the board emptied.
+      stale = room_doc(u, id)
+      board = Jason.decode!(CanvasCodec.project(stale))
+      card = %{"id" => "n3", "type" => "text", "text" => "new", "x" => 0, "y" => 0}
+      edited!(u, v, id, stale, Jason.encode!(%{board | "nodes" => board["nodes"] ++ [card]}))
+      assert nodes(CanvasCodec.project(stale)) == ["n1", "n2", "n3"]
+
+      assert nodes(get!(u, v, "E/tail.canvas").content) == ["n3"]
+
+      assert {:ok, _} = Notes.genesis_crdt_note(u, v, id, "E/moved.canvas")
+      moved = Jason.decode!(get!(u, v, "E/moved.canvas").content)
+      assert Enum.map(moved["nodes"], & &1["id"]) == ["n3"]
+      assert moved["edges"] == []
+      assert nodes(CanvasCodec.project(room_doc(u, id))) == ["n3"]
+    end
+  end
+
+  test "a board the user emptied is still stored empty", %{user: u, vault: v} do
+    ServiceConfig.put_override(:body_from_state, true)
+    note = write(u, v, "emptied.canvas", @json)
+    doc = room_doc(u, note.id)
+    :ok = CrdtBridge.ingest_for(doc, ~s({"nodes":[],"edges":[]}), "emptied.canvas")
+
+    :ok = CrdtCheckpoint.checkpoint(u.id, v.id, note.id, doc)
+
+    {:ok, raw} = Repo.with_tenant(u.id, fn -> Engram.Fixtures.raw_note(note.id) end)
+    {:ok, stored} = Crypto.decrypt_note_fields_stored(raw, u)
+    assert nodes(stored.content) == []
   end
 
   defp drain(0), do: flunk("CanvasShape never finished")

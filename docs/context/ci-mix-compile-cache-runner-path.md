@@ -45,6 +45,15 @@ prebuilt `_build`. Before this, both consumers ran bare-metal and logged
 `Compiling 455-480 files (.ex)` plus `Compiling crate engram_native` on every
 run (about 60-75s each), despite an exact cache hit.
 
+GitHub-hosted runners have no layer cache, so `.github/actions/hosted-mix`
+sets `MIX_BUILDER_REPO` and `setup.sh` pulls
+`ghcr.io/<owner>/engram:mix-builder-<cpu>-<hash>` (public package, no login).
+The image is made only when that pull fails (missing tag, private package, GHCR
+outage, or a PR that edits the Dockerfile), with 3 tries. Only
+`publish-mix-builder` (main push and nightly) pushes it, and only for a missing
+tag, so the apt packages in a tag stay as first published. Our own runners do
+not set `MIX_BUILDER_REPO`.
+
 `e2e-browser` uses the same wrapper with one twist. Under rootless docker a
 host-network container reaches published ports on localhost but cannot
 accept inbound connections from the host (verified on the runner VM
@@ -64,6 +73,20 @@ sets `lib/` and `test/support/` to "now" (the digest decides; recompiles 0
 unchanged files, re-measured 2026-10-03) and keeps `mix.exs`, `mix.lock` and
 `config/` at last-commit time, which is why the job checks out with
 `fetch-depth: 0`.
+
+### The NIF library must match the _build it was compiled with
+`Engram.Native` records the digest of `priv/native/engram_native.so`. A missing
+or different file recompiles it, the crate and the ~40 modules behind it. Two
+caches got this wrong (found 2026-12-21, 48 runs of `prebuild-mix`):
+- `prebuild-mix` saved `:dev`'s library in the `:test` cache too. 29 of 48 runs
+  rebuilt the crate: 2-6 min against 17-24 s. `ci/bin/test-nif` now keeps
+  `:test`'s own library in `_build/test/.nif`; a job that restores that cache
+  runs `test-nif restore priv`.
+- The old arm64 ExUnit cache left `priv/native` out, so a hit still rebuilt the
+  crate (75 s). `.github/actions/hosted-mix` includes it.
+
+Checked locally: with the right library, a fresh checkout over a restored
+`_build` compiles 0 files.
 
 ## Gotchas
 - `Cache hit` / `Cache restored successfully` only proves the bytes

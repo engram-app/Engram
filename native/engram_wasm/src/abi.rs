@@ -147,7 +147,7 @@ pub extern "C" fn data_ptr(len: u32) -> *mut u8 {
     })
 }
 
-/// Where the last `v3_frame` or `rd_body` output starts.
+/// Where the last `v3_frame`, `rd_body` or `fm_emit` output starts.
 #[no_mangle]
 pub extern "C" fn body_ptr() -> *const u8 {
     BODY.with(|b| b.borrow().as_ptr())
@@ -303,6 +303,15 @@ pub extern "C" fn rd_admit(h: u32, i: u32, sealed_len: f64) -> i32 {
     } else {
         -1
     }
+}
+
+/// The canonical frontmatter block of the `len` bytes of records in `DATA`
+/// (`frontmatter_block`), into `BODY`. Returns its length, or -1.
+#[no_mangle]
+pub extern "C" fn fm_emit(len: u32) -> f64 {
+    with_data(len, crate::frontmatter_block)
+        .flatten()
+        .map_or(-1.0, |block| set_body(block.as_bytes()))
 }
 
 /// The admitted segment `i`, decrypted by WebCrypto (`len` bytes in

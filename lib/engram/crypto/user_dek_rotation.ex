@@ -17,6 +17,17 @@ defmodule Engram.Crypto.UserDekRotation do
   The rotation lock prevents concurrent calls; a stale lock (> 10 min) is taken
   over automatically.
 
+  ## Refused unless switched on
+
+  `{:error, :rotation_disabled}`: refused before anything is read or written,
+  because `DEK_ROTATION_ENABLED` is not `true` (#3198).
+
+  ## Refused while the user has drift copies
+
+  `{:error, :drift_copies_held}`: version history is not rewrapped yet (#1713),
+  and an `origin = "drift"` version may be the only copy of its text. Nothing
+  was changed. Rewrap or restore those versions first.
+
   ## Per-row dek_version semantics
 
   Per-row `dek_version` is the **AAD schema version** (1 = legacy empty-AAD,
@@ -51,6 +62,7 @@ defmodule Engram.Crypto.UserDekRotation do
   alias Engram.Notes.Location
   alias Engram.Notes.Name
   alias Engram.Notes.NoteBody
+  alias Engram.Notes.Revisions
   alias Engram.Repo
   alias Engram.Search.NameTerms
   alias Engram.Vector.Qdrant
@@ -90,8 +102,15 @@ defmodule Engram.Crypto.UserDekRotation do
   end
 
   defp do_rotate(user_id) do
-    with {:ok, user} <- load_user(user_id),
-         {:ok, _locked_at} <- RotationLock.acquire(user_id) do
+    # Asked twice: first without the lock, so a refusal never releases a stale
+    # lock (a crashed rotation's) it would have taken over; then under it, for
+    # a copy a save made in between. A locked user makes no more: the lock
+    # waits for a save in flight (`DriftedBody.keep/1` holds the user row).
+    with :ok <- refuse_unless_enabled(),
+         {:ok, user} <- load_user(user_id),
+         :ok <- refuse_drift_copies(user_id),
+         {:ok, _locked_at} <- RotationLock.acquire(user_id),
+         :ok <- release_if_refused(refuse_drift_copies(user_id), user_id) do
       # T3.7 (#1092): with the lock held, no new crdt: socket can join
       # (RotationGate on join). Drain the ones already open so live WS clients
       # stop writing/encrypting mid-rotation — they reconnect and hit the join
@@ -139,6 +158,16 @@ defmodule Engram.Crypto.UserDekRotation do
     end
   end
 
+  # A run that stops halfway loses the new key, and the rows already under it
+  # with it (#3198). Until a rerun can finish such a run, rotation is off
+  # unless an operator sets `DEK_ROTATION_ENABLED=true`. Every entry point
+  # (worker, mix task, rpc) comes through here, before anything is read.
+  defp refuse_unless_enabled do
+    if Application.get_env(:engram, :dek_rotation_enabled) == true,
+      do: :ok,
+      else: {:error, :rotation_disabled}
+  end
+
   # The sweep is now a writer of the CRDT state (a fresh `crdt_state_nonce`),
   # which trips the `notes_crdt_head_invalidate` BEFORE UPDATE trigger and
   # NULLs the cached head for every synced note. Left NULL, the plugin's head-equality fast path can
@@ -173,6 +202,22 @@ defmodule Engram.Crypto.UserDekRotation do
       )
 
       :ok
+  end
+
+  # The sweeps do not rewrap `note_revisions` (#1713). A drift copy can be the
+  # only copy of a text the user never deleted (`Engram.Notes.DriftedBody`),
+  # and the flip would make it unreadable for good.
+  defp refuse_drift_copies(user_id) do
+    if Repo.with_tenant!(user_id, fn -> Revisions.drift_copies?(user_id) end),
+      do: {:error, :drift_copies_held},
+      else: :ok
+  end
+
+  defp release_if_refused(:ok, _user_id), do: :ok
+
+  defp release_if_refused(refused, user_id) do
+    :ok = RotationLock.release(user_id)
+    refused
   end
 
   defp load_user(user_id) do
@@ -1326,9 +1371,14 @@ defmodule Engram.Crypto.UserDekRotation do
       case Crypto.decrypt_chunk_text(chunk, old_dek, chunk.point_id) do
         {:ok, {text, heading}} ->
           new_ck = Crypto.dek_content_hash_key_from_bytes(new_dek)
+          covered = ChunkRows.covered_sum()
+
+          # A covered row's mark is no checksum, as in `sweep_slice_sums/3`.
+          sum =
+            if chunk.slice_sum == covered, do: covered, else: Indexing.text_sum(new_ck, text)
 
           Map.to_list(Crypto.encrypt_chunk_text(text, heading, new_dek, chunk.point_id)) ++
-            [slice_sum: Indexing.text_sum(new_ck, text)]
+            [slice_sum: sum]
 
         :error ->
           case Crypto.decrypt_chunk_text(chunk, new_dek, chunk.point_id) do
@@ -1355,7 +1405,7 @@ defmodule Engram.Crypto.UserDekRotation do
   # `slice_sum` is keyed by the content-hash subkey (`Indexing.text_sum/2`),
   # so every checksum-only row is re-summed under the new key from the text
   # search would show for it: the note content (already swept, so under the
-  # new DEK) re-chunked as the read path does (`Indexing.display_chunks/3`).
+  # new DEK) re-chunked as the read path does (`Indexing.display_chunks/4`).
   # An envelope row was re-summed with its rewrap above. A floor row's text
   # is "" by construction (never re-derived). Resumable: a row already
   # re-summed recomputes to the same value. A note that does not decrypt
@@ -1387,6 +1437,10 @@ defmodule Engram.Crypto.UserDekRotation do
       Enum.each(rows, fn row ->
         sum =
           cond do
+            # Marked, not a checksum: the note's next pass has to see it.
+            row.sum == ChunkRows.covered_sum() ->
+              row.sum
+
             row.sum in [old_floor, new_floor] ->
               new_floor
 
@@ -1410,7 +1464,7 @@ defmodule Engram.Crypto.UserDekRotation do
       Engram.Notes.Note
       |> where([n], n.id in ^note_ids)
       |> NoteBody.select_map(
-        Location.select_fields([:content_ciphertext, :content_nonce]),
+        Location.select_fields([:content_ciphertext, :content_nonce, :chunker_version]),
         %{
           points__:
             dynamic(
@@ -1431,6 +1485,7 @@ defmodule Engram.Crypto.UserDekRotation do
                           id: id,
                           content_ciphertext: content_ct,
                           content_nonce: content_nonce,
+                          chunker_version: chunker,
                           path_ciphertext: path_ct,
                           path_nonce: path_nonce,
                           points__: count
@@ -1444,7 +1499,7 @@ defmodule Engram.Crypto.UserDekRotation do
                Crypto.aad_for_row(:notes, :content, id)
              ),
            {:ok, path} <- display_path(id, path_ct, path_nonce, dek, keyless) do
-        [{id, Indexing.display_chunks(content, path, count)}]
+        [{id, Indexing.display_chunks(content, path, count, chunker)}]
       else
         _ -> []
       end
