@@ -13,7 +13,9 @@
  * queue simply loses durability-across-reloads, keeping its in-memory guarantee.
  */
 
+import { within } from "../lib/within";
 import { rlog } from "../observability/remote-log";
+import { STORE_WAIT_MS } from "./local-store";
 import type { CrdtOp } from "./op-queue";
 
 const DB_NAME = "engram-crdt-queue";
@@ -54,7 +56,13 @@ function tx<T>(
 		const req = run(store);
 		req.onsuccess = () => resolve(req.result);
 		req.onerror = () => reject(req.error);
+		store.transaction.onabort = () => reject(store.transaction.error);
 	});
+}
+
+/** `read`, or `fallback` if the store does not answer: sending waits for it. */
+function answerOr<T>(read: Promise<T>, fallback: T): Promise<T> {
+	return within(read, STORE_WAIT_MS, () => new Error("no answer")).catch(() => fallback);
 }
 
 /**
@@ -212,14 +220,17 @@ export function createIndexedDbPersister(userId: string, vaultId: string): Persi
 				return ops;
 			});
 		},
-		async takenOver(opId: string): Promise<boolean> {
-			await saving;
-			return known.has(opId)
-				? await withDb(false, async (db) => !(await read(db)).some((op) => op.id === opId))
-				: false;
+		takenOver(opId: string): Promise<boolean> {
+			const gone = async () => {
+				await saving;
+				return known.has(opId)
+					? await withDb(false, async (db) => !(await read(db)).some((op) => op.id === opId))
+					: false;
+			};
+			return answerOr(gone(), false); // then it is sent, after the late check
 		},
 		async adopt(docId: string): Promise<CrdtOp | undefined> {
-			const ops = await withDb<CrdtOp[]>([], read);
+			const ops = await answerOr(withDb<CrdtOp[]>([], read), []);
 			const op = ops.find((o) => o.docId === docId);
 			if (op) {
 				known.add(op.id);

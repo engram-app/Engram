@@ -196,6 +196,8 @@ export class CrdtOpQueueController {
 
 	/** Load persisted ops, wire persistence, and start the retry ticker. */
 	async start(): Promise<void> {
+		// Before the load, so ops are also retried while the store does not answer.
+		this.tickTimer = setInterval(() => this.kickTick(), this.tickMs);
 		const saved = await this.persister.load();
 		this.queue.load(saved.map((op) => ({ ...op, scope: this.scope })));
 		// Also writes the ops made while the load was running.
@@ -205,7 +207,6 @@ export class CrdtOpQueueController {
 		if (this.refusedReason !== null) {
 			this.refuse(this.refusedReason);
 		}
-		this.tickTimer = setInterval(() => this.kickTick(), this.tickMs);
 		this.kickTick(); // the join may have come first
 	}
 

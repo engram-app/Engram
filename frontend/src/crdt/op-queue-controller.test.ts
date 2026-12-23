@@ -38,7 +38,7 @@ function makeController(over: Partial<CrdtOpQueueControllerDeps> = {}) {
 		persister: over.persister ?? memPersister(),
 		mintId: () => `op-${++idc}`,
 		now: over.now ?? (() => 1000),
-		tickMs: 1_000_000, // never auto-tick; drive via joined()/enqueue kick
+		tickMs: over.tickMs ?? 1_000_000, // never auto-tick; drive via joined()/enqueue kick
 		queueOptions: over.queueOptions,
 	});
 	return { ctrl, remapId, onDropSurfaced, onLimitSurfaced };
@@ -390,4 +390,28 @@ it("sends nothing on the channel of the vault that came after", async () => {
 	open();
 	await run;
 	expect(sent).toEqual([]);
+});
+
+it("retries a failed op while the saved ones cannot be loaded", async () => {
+	let tries = 0;
+	const { ctrl } = makeController({
+		tickMs: 20,
+		now: Date.now,
+		persister: { ...memPersister(), load: () => new Promise(() => undefined) },
+		channel: () => ({
+			crdtCreate: async (id) => {
+				tries += 1;
+				if (tries === 1) {
+					throw new Error("timeout");
+				}
+				return id;
+			},
+			crdtDelete: async (id) => ({ doc_id: id }),
+		}),
+	});
+	ctrl.start().catch(() => undefined);
+	await ctrl.joined();
+	expect(await ctrl.enqueueCreate("n", "n.md", { genesis: true })).toBe("n");
+	expect(tries).toBe(2);
+	ctrl.stop();
 });

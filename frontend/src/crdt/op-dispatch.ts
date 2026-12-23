@@ -26,6 +26,7 @@
 
 import { CrdtOpError } from "../api/crdt-ops";
 import { opPath } from "./held-ops";
+import { LocalStoreError } from "./local-store";
 import type { CrdtOp, SendResult } from "./op-queue";
 import { EMPTY_SV, refusalOf } from "./seen-version";
 
@@ -212,10 +213,31 @@ export function makeCrdtOpSend(hooks: CrdtSendHooks): (op: CrdtOp) => Promise<Se
 		return "ok";
 	};
 
+	/** The text a rename, move or delete waits for. A refusal is final, so it does not
+	 *  hold them up; any other failure does. */
+	const sendOwedText = async (op: CrdtOp, ch: CrdtOpChannel): Promise<void> => {
+		try {
+			await ch.sendText?.(op.docId);
+			op.owesText = false;
+		} catch (err) {
+			const reason = crdtOpFailureReason(err);
+			const final =
+				reason === "note_not_found" ||
+				(reason !== null && (TEXT_REFUSALS.has(reason) || TERMINAL_REASONS.has(reason)));
+			if (!final) {
+				throw err;
+			}
+		}
+		op.textFirst = false;
+	};
+
 	const dispatch = async (op: CrdtOp): Promise<SendResult> => {
 		const before = connection(op);
 		if (typeof before === "string") {
 			return before;
+		}
+		if (op.textFirst) {
+			await sendOwedText(op, before);
 		}
 		let baseSv: string | undefined;
 		if (op.held && op.kind !== "text" && hooks.serverRow) {
@@ -269,6 +291,9 @@ export function makeCrdtOpSend(hooks: CrdtSendHooks): (op: CrdtOp) => Promise<Se
 		try {
 			return await dispatch(op);
 		} catch (err) {
+			if (err instanceof LocalStoreError) {
+				return "unread";
+			}
 			const reason = crdtOpFailureReason(err);
 			if (reason && LIMIT_REASONS.has(reason)) {
 				once(op, () => hooks.onLimit?.(op, reason));

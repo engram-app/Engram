@@ -15,7 +15,7 @@ import {
 	handleRoomClosed as crdtHandleRoomClosed,
 	getCrdtSyncStatus,
 	localStateVector,
-	newNoteFrame,
+	newNoteText,
 	notifyCrdtChannelError,
 	notifyCrdtChannelJoined,
 	type RebaseReply,
@@ -836,9 +836,12 @@ export async function connectChannel({
 						crdtCreate: (id, p) => sendCrdtCreate(ch, id, p),
 						crdtDelete: (id, baseSv) => sendCrdtDelete(ch, id, baseSv),
 						sendText: async (id) => {
-							const frame = await newNoteFrame(id);
+							const { frame, unread } = await newNoteText(id);
 							if (frame) {
 								await pushRequest(ch, "crdt_msg", { doc_id: id, ...frame });
+							}
+							if (unread) {
+								throw unread; // not all of it may have gone: try again
 							}
 						},
 					}

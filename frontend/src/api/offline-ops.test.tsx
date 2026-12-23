@@ -1261,3 +1261,174 @@ it("deleting while connected opens no stored copy", async () => {
 	open.mockRestore();
 	expect(copies).toEqual([]);
 }, 15_000);
+
+describe("a note's local store that does not open", () => {
+	const realOpen = indexedDB.open.bind(indexedDB);
+	/** What the next open of the note's store does; afterwards it works. */
+	let faults: ("fail" | "late")[] = [];
+	let always = false;
+	let letIn: (() => void)[] = [];
+	let failedOpens = 0;
+	// y-indexeddb leaves the failed open unhandled inside, which would fail the run.
+	const vitestListeners = process.listeners("unhandledRejection");
+	const ignoreInjected = (err: unknown, promise: Promise<unknown>) => {
+		if (!String(err).includes("disk broken")) {
+			for (const listener of vitestListeners) {
+				listener(err, promise);
+			}
+		}
+	};
+
+	beforeEach(() => {
+		faults = [];
+		always = false;
+		letIn = [];
+		failedOpens = 0;
+		process.removeAllListeners("unhandledRejection");
+		process.on("unhandledRejection", ignoreInjected);
+		indexedDB.open = (name: string, version?: number) => {
+			const fault =
+				name === `engram-crdt/${NEW()}` ? (faults.shift() ?? (always && "fail")) : false;
+			if (!fault) {
+				return realOpen(name, version);
+			}
+			const request = {} as { -readonly [K in keyof IDBOpenDBRequest]: IDBOpenDBRequest[K] };
+			if (fault === "fail") {
+				failedOpens += 1;
+				const error = new DOMException("disk broken", "UnknownError");
+				setTimeout(() => request.onerror?.({ target: { error } } as never), 0);
+			} else {
+				letIn.push(() => {
+					const real = realOpen(name, version);
+					real.onupgradeneeded = (e) => request.onupgradeneeded?.(e);
+					real.onsuccess = (e) => request.onsuccess?.(e);
+				});
+			}
+			return request as IDBOpenDBRequest;
+		};
+	});
+	afterEach(async () => {
+		indexedDB.open = realOpen;
+		await settle();
+		process.removeListener("unhandledRejection", ignoreInjected);
+		for (const listener of vitestListeners) {
+			process.on("unhandledRejection", listener);
+		}
+	});
+
+	/** A note typed offline whose text only the local store holds. */
+	async function typedAndClosed() {
+		put("a", "a.md");
+		put("b", "b.md");
+		const page = await openPage();
+		await createAndType(page);
+		closeDoc(NEW());
+		await settle();
+		h.pushes.length = 0; // what the editor tried to send while offline
+		return page;
+	}
+	const textsSent = () => h.pushes.filter((p) => p.event === "crdt_msg").length;
+	const arrived = () => text(NEW()) === "One. Two. Three.";
+	const arrives = (ms: number) => act(() => vi.waitUntil(arrived, { timeout: ms, interval: 50 }));
+
+	it("once: the text arrives exactly once", async () => {
+		const page = await typedAndClosed();
+		faults = ["fail"];
+		await page.connect();
+		await arrives(12_000);
+		await settle();
+		expect(failedOpens).toBe(1);
+		expect(textsSent()).toBe(1);
+		expect(h.toast).not.toHaveBeenCalled();
+	}, 20_000);
+
+	it("ever: other notes go on, and the text is still there to send after a reload", async () => {
+		let page = await typedAndClosed();
+		always = true;
+		await page.connect();
+		act(() => page.result.current.del.mutate({ id: "a", path: "a.md" }));
+		act(() => page.result.current.create.mutate({ folder: "", id: OTHER }));
+		await act(() => vi.waitFor(() => expect(server.has(OTHER)).toBe(true), 3000));
+		expect(server.has("a")).toBe(false);
+		expect(text(NEW())).toBe("");
+		page.close();
+		page = await openPage();
+		await page.connect();
+		expect(text(NEW())).toBe("");
+		page.close();
+		always = false;
+		page = await openPage();
+		await page.connect();
+		expect(text(NEW())).toBe("One. Two. Three.");
+	}, 20_000);
+
+	it("late, after the wait is over: the text is sent once, and others did not wait for it", async () => {
+		const page = await typedAndClosed();
+		faults = ["late"];
+		await page.connect();
+		act(() => page.result.current.del.mutate({ id: "a", path: "a.md" }));
+		await act(() => vi.waitFor(() => expect(server.has("a")).toBe(false), 14_000));
+		expect(textsSent()).toBe(0);
+		act(() => letIn[0]?.());
+		await settle();
+		expect(textsSent()).toBe(0); // the late answer is nobody's any more
+		await arrives(12_000);
+		await act(() => new Promise<void>((r) => setTimeout(r, 6000)));
+		expect(textsSent()).toBe(1);
+	}, 40_000);
+
+	it.each(["rename", "delete"])(
+		"a %s of the note does not overtake its text",
+		async (what) => {
+			const page = await typedAndClosed();
+			always = true;
+			await page.connect();
+			h.pushes.length = 0;
+			act(() => {
+				if (what === "delete") {
+					page.result.current.del.mutate({ id: NEW(), path: "Untitled.md" });
+				} else {
+					const names = { old_path: "Untitled.md", new_path: "Named.md" };
+					page.result.current.rename.mutate({ id: NEW(), ...names });
+				}
+			});
+			await settle();
+			await settle();
+			expect(h.pushes).toEqual([]);
+			always = false;
+			const done = () =>
+				what === "delete" ? !server.has(NEW()) : server.get(NEW())?.path === "Named.md";
+			await act(() => vi.waitFor(() => expect(done()).toBe(true), 15_000));
+			expect(h.pushes.map((p) => p.event)).toEqual([
+				"crdt_msg",
+				what === "delete" ? "crdt_delete" : "crdt_create",
+			]);
+			expect(h.toast).not.toHaveBeenCalled();
+		},
+		30_000,
+	);
+
+	it("ever, with the note open: what was typed still goes out", async () => {
+		const page = await openPage();
+		await createAndType(page);
+		always = true;
+		await page.connect();
+		await arrives(5000);
+		expect(failedOpens).toBeGreaterThan(0);
+	}, 20_000);
+
+	it("late delete of a stored note: it is tried again, and others go on", async () => {
+		await storeHere(NEW(), body("Mine."));
+		put(NEW(), "old.md", undefined, body("Mine."));
+		put("a", "a.md");
+		const page = await openPage();
+		always = true;
+		act(() => page.result.current.del.mutate({ id: NEW(), path: "old.md" }));
+		act(() => page.result.current.del.mutate({ id: "a", path: "a.md" }));
+		await settle();
+		await page.connect();
+		expect([...server.keys()]).toEqual([NEW()]);
+		always = false;
+		await act(() => vi.waitFor(() => expect(server.size).toBe(0), 15_000));
+	}, 30_000);
+});

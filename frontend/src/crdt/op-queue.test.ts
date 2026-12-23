@@ -260,6 +260,37 @@ describe("CrdtOpQueue — load (restore)", () => {
 	});
 });
 
+describe("CrdtOpQueue — a note this browser cannot read", () => {
+	it("is retried with a growing wait and reported once, and never pauses the others", async () => {
+		let clock = 0;
+		const sent: string[] = [];
+		const stuck = vi.fn();
+		const q = new CrdtOpQueue({
+			random: () => 0,
+			now: () => clock,
+			send: async (o) => {
+				sent.push(o.docId);
+				return o.docId === "a" ? "unread" : "ok";
+			},
+			onStuck: (o) => stuck(o.docId),
+		});
+		q.enqueue({ ...op("a"), kind: "text" });
+		await q.onJoined();
+		for (let i = 0; i < 300; i++) {
+			clock += 500;
+			await q.tick();
+		}
+		expect(sent.length).toBeGreaterThan(8);
+		expect(sent.length).toBeLessThan(15); // 0.5, 1, 2 ... 30 s apart
+		expect(stuck.mock.calls).toEqual([["a"]]);
+		// `load` does not lift a pause, as a click would.
+		q.load([op("b", "delete")]);
+		await q.tick();
+		expect(sent).toContain("b");
+		expect(q.all().map((o) => o.docId)).toEqual(["a"]);
+	});
+});
+
 describe("CrdtOpQueue — persistence", () => {
 	it("debounces persist writes across rapid mutations", async () => {
 		vi.useFakeTimers();

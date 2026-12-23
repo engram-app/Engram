@@ -1,5 +1,5 @@
 import "fake-indexeddb/auto";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CrdtOp } from "./op-queue";
 import { createIndexedDbPersister } from "./op-queue-persist";
 
@@ -77,6 +77,18 @@ describe("createIndexedDbPersister", () => {
 		await ours.save([]);
 		expect(await ours.load()).toEqual([]);
 	});
+
+	it("a store that never answers does not hold up sending", async () => {
+		const p = createIndexedDbPersister("u1", "v1");
+		await p.save([op("a")]);
+		const open = vi.spyOn(indexedDB, "open").mockReturnValue({} as IDBOpenDBRequest);
+		try {
+			expect(await p.takenOver("op-a")).toBe(false);
+			expect(await p.adopt("a")).toBeUndefined();
+		} finally {
+			open.mockRestore();
+		}
+	}, 15_000);
 
 	it("clear() removes the persisted queue", async () => {
 		const p = createIndexedDbPersister("u1", "v1");

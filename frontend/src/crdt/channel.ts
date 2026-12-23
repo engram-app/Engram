@@ -59,7 +59,10 @@ export class CrdtChannel {
 			return;
 		}
 		this.initiated.add(id);
-		const doc = await this.mgr.getDoc(path);
+		const doc = await this.mgr.getDoc(path).catch((err: unknown) => {
+			this.initiated.delete(id); // not opened: the next enroll tries again
+			throw err;
+		});
 		if (!this.mgr.hasDoc(path)) {
 			this.initiated.delete(id); // closed mid-await: re-arm for the next open
 			return;

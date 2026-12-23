@@ -40,16 +40,21 @@ function supersede(prev: CrdtOp, next: CrdtOp): CrdtOp | null {
 		}
 		return prev.kind === "text" ? next : null;
 	}
+	// The server does not have the text of an existing note yet: that goes first.
+	const textFirst = prev.kind === "text" || prev.textFirst;
 	if (next.kind === "delete" && madeHere(prev) && next.baseSv === null) {
 		// The server may have made the note without us hearing of it. It is empty:
 		// this browser never had text for it.
 		return { ...next, baseSv: EMPTY_SV };
 	}
-	if (next.kind === "delete" || prev.kind === "delete") {
+	if (prev.kind === "delete") {
 		return next;
 	}
+	if (next.kind === "delete") {
+		return { ...next, textFirst };
+	}
 	if (prev.kind === "text") {
-		return { ...next, owesText: true };
+		return { ...next, owesText: true, textFirst };
 	}
 	// A rename of a note not created yet IS its create, at the new path. `prev`
 	// may have reached the server without an answer, so its path is one the
@@ -59,6 +64,7 @@ function supersede(prev: CrdtOp, next: CrdtOp): CrdtOp | null {
 		...next,
 		genesis: next.genesis || prev.genesis,
 		owesText: next.owesText || prev.owesText,
+		textFirst,
 		from: [
 			...new Set([
 				...(prev.from ?? []),
@@ -90,6 +96,8 @@ export interface CrdtOp {
 	genesis?: boolean;
 	/** A rename or move of a note whose text is still owed. */
 	owesText?: boolean;
+	/** A rename, move or delete that must not overtake the text still owed. */
+	textFirst?: boolean;
 	/** Rename or move: the paths the note can have if nobody else moved it. */
 	from?: string[];
 	/** Delete only: the note's `updated_at` in the user's list. */
@@ -109,6 +117,8 @@ export type SendResult =
 	| "ok"
 	| "error"
 	| "timeout"
+	/** This browser could not read what it has to send. */
+	| "unread"
 	/** Not for this connection: keep it, untouched. */
 	| "held"
 	/** A plan limit: no new note can be made until something changes. */
@@ -507,7 +517,7 @@ export class CrdtOpQueue {
 		} else if (result === "refused") {
 			this.rest(entry, "refused");
 		} else if (result !== "held" && !this.stopped) {
-			this.failed(docId, entry);
+			this.failed(docId, entry, result === "unread");
 		}
 	}
 
@@ -526,11 +536,12 @@ export class CrdtOpQueue {
 		}
 	}
 
-	private failed(docId: string, entry: Entry): void {
+	private failed(docId: string, entry: Entry, unread: boolean): void {
 		const { maxAttempts, maxBackoffMs } = this.opts;
 		entry.op.attempts += 1;
-		this.failures += 1;
-		if (this.failures >= maxAttempts) {
+		// One note's local store says nothing about the server, so the others go on.
+		this.failures += unread ? 0 : 1;
+		if (!unread && this.failures >= maxAttempts) {
 			const pause = maxBackoffMs * 2 ** (this.failures - maxAttempts);
 			this.pausedUntil = this.now() + this.jittered(Math.min(pause, MAX_PAUSE_MS));
 		}
