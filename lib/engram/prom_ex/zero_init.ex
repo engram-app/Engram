@@ -48,7 +48,6 @@ defmodule Engram.PromEx.ZeroInit do
     {:attachments, :sweep_attachments_blob},
     {:attachments, :sweep_attachments_metadata},
     {:note_links, :sweep_note_links},
-    {:chunks, :sweep_chunk_texts},
     {:qdrant, :sweep_qdrant},
     {:vault_index_update_log, :sweep_vault_index_update_log},
     {:notes, :sweep_notes},

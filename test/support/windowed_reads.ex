@@ -9,7 +9,7 @@ defmodule Engram.WindowedReads do
 
     * the window read itself (`Engram.Backfill.IdWindows`): the WHERE holds
       only the keyset comparison on the key, plus an optional `user_id`
-      equality and `display_ct IS NOT NULL`, ordered by the key, with a
+      equality, ordered by the key, with a
       `LIMIT $n` of at most `window`; or
     * confined to a window by its key, ANDed into its WHERE (no `OR` at any
       level between the term and its statement): `key = ANY($n)` with `$n` a
@@ -67,8 +67,7 @@ defmodule Engram.WindowedReads do
       |> Enum.map(&strip_parens/1)
       |> Enum.all?(fn term ->
         term =~ ~r/^#{a}\."#{key}" > \$\d+(::\w+)?$/ or
-          term =~ ~r/^#{a}\."user_id" = \$\d+(::\w+)?$/ or
-          term =~ ~r/^NOT \(#{a}\."display_ct" IS NULL\)$/
+          term =~ ~r/^#{a}\."user_id" = \$\d+(::\w+)?$/
       end)
     else
       _ -> false
