@@ -271,8 +271,12 @@ defmodule Engram.NotesGenericPlanTest do
       :ok = Engram.Fixtures.name_live_index!()
       :ok = Engram.Fixtures.path_contract!()
 
+      :ok = Engram.Fixtures.key_notes!(v)
+      :ok = QueryPlan.fresh!("notes")
+
       {:ok, fresh, _} = Engram.Vaults.register_vault(u, "Fresh", Ecto.UUID.generate())
       seed_notes!(u, fresh)
+      :ok = Engram.Fixtures.key_notes!(fresh)
       %{vaults: [analyzed: v, never_analyzed: fresh]}
     end
 
@@ -300,7 +304,8 @@ defmodule Engram.NotesGenericPlanTest do
     # vault-led index still read every note to find nothing. Once per create,
     # so a first sync's reads grew with the square of the vault. Keyed, so it
     # always runs unnamed (`plan_of/2` fails if not) and only its custom plan
-    # counts: the generic one can read the vault for the name key itself.
+    # counts. The name key's own probe is held too: it only checks the vault, so
+    # it cannot tie with a vault-led index either.
     test "the lookup by path, with and without a note there", %{user: u, vaults: vaults} do
       assert Notes.Location.names_only?()
       by_path = ~r/^SELECT .*FROM "notes" AS n0.*name_key/s

@@ -220,13 +220,21 @@ separates them.
   once per create, so a first sync's reads grew with the square of the vault.
   The scope and the filter must come from one `names_only?/0` read: the tenant
   check beside release N's `path_id` filter reads every tenant's notes.
-- Still open: that fix covers the OUTER read. The inner probe
-  (`WalkSql.note_id_by_key/0`) needs `vault_id` as an index condition, so in a
-  never-analyzed vault it can tie with a vault-led index, estimated at about
-  one row, and read the vault. As `engram_app`, 1,500 notes in the new vault,
-  buffers for one create's lookup, plain equalities then the check: 189 and 8
-  with `n_distinct = 25`, but 514 and 347 with 50, 345 and 177 with 200. The
-  40-tenant test shape does not show it. Which case prod is in is not known.
+- The inner probe (`WalkSql.note_id_by_key/0`) had the same tie: `vault_id` was
+  an index condition of `notes_name_key_live (vault_id, name_key)`, so in a
+  never-analyzed vault every vault-led index was estimated at one row too. With
+  only the outer read fixed CI still read the vault (114 buffers at 1,000
+  notes), and at 300 tenants and 93k notes a 3,000-note first sync read 208.
+  Fix: `notes_by_name_key_live (name_key)` and the vault as a check
+  (`IS TRUE`): 5 to 7 buffers in every shape tried (`n_distinct` 25, 40, 200;
+  300 tenants with a new user, a new vault, an analyzed vault).
+- Tried on the old index and rejected: the vault as `(SELECT $1)` (the average
+  vault, still under one row once multiplied by the user), as
+  `= ANY((SELECT ARRAY[$1]))` (good at 300 tenants, wrong in small tables), and
+  dependency statistics on `(user_id, vault_id)` (wrong at `n_distinct = 200`).
+- The other name-key probes (`WalkSql.name_match`, `root_match`,
+  `Location.holder_probe`) still name the vault on `notes_name_key_live`. Once
+  they check it too, that index can go.
 - `located_ids_at/3` (a rename's claim check) is the same lookup and shares
   `live_at/6`. Not covered: `get_notes`' batch lookup (`notes_within/5`; not
   measured), `id IN (...)` reads that also name the vault (a batch delete)

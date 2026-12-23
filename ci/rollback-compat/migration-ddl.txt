@@ -218,3 +218,5 @@
 # in the index window). Object identities NOT yet confirmed by a run.
 20261222150000 DROP index public.notes_reconcile_due_v2
 20261222150000 DROP index public.chunk_points_note_id_position_index
+# index_notes_by_name_key_live_expand (Engram#3170): one CREATE INDEX CONCURRENTLY.
+20261222190000 CREATE INDEX public.notes_by_name_key_live

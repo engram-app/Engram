@@ -319,7 +319,7 @@ defmodule Engram.Notes.Location do
         (on?() and name_keys_done?() and PathWrites.name_guard_valid?())
 
   # Names only: ONE resolution of the distinct folder parts in their own
-  # `folders` statement, then one bound `notes_name_key_live` probe per
+  # `folders` statement, then one bound `notes_by_name_key_live` probe per
   # path (`WalkSql.note_id_by_key/0`), so nothing is walked or planned in
   # the `notes` statement. A path whose folder did not exist when this was
   # built (a write creates it, then reruns the query it built first) walks

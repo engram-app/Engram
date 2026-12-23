@@ -1075,6 +1075,22 @@ defmodule Engram.Fixtures do
   end
 
   @doc """
+  Gives every unkeyed live note of `vault` a random `name_key`, which no probe
+  can match. In prod every live note is keyed; with a few of a thousand keyed,
+  `name_key` looks no more selective than the tenant columns and a plan test
+  of a name-key probe turns on cost ties. ANALYZE after it.
+  """
+  def key_notes!(vault) do
+    Repo.query!(
+      "UPDATE notes SET name_key = sha512(id::text::bytea) " <>
+        "WHERE vault_id = $1 AND name_key IS NULL AND kind = 'note' AND deleted_at IS NULL",
+      [Ecto.UUID.dump!(vault.id)]
+    )
+
+    :ok
+  end
+
+  @doc """
   Names every live note of `vault` that a fixture wrote without one, as the
   `note_name` backfill does (`Engram.Workers.BackfillNoteNames`): prod's
   shape, so a folder move takes the write stop instead of refusing
