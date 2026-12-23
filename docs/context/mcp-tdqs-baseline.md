@@ -1,6 +1,6 @@
 # MCP TDQS lint gate and hosted score
 
-_Last verified: 2026-10-20 (mcp-tdqs@0.2.0, `mcp-tools.json` 20 tools, spec 1.3; issue #1767)_
+_Last verified: 2026-12-23 (mcp-tdqs@0.2.0, `mcp-tools.json` 15 tools, spec 1.3; issue #1767)_
 
 ## What This Is
 
@@ -16,13 +16,13 @@ TDQS lint job goes red.
 npx -y mcp-tdqs@0.2.0 lint --file mcp-tools.json --server-name engram --fail-on warning
 ```
 
-Recorded baseline (2026-10-20, 20 tools, specification 1.3):
+Recorded baseline (2026-12-23, 15 tools, specification 1.3; the note is `get_notes`, which has no output schema on purpose):
 
 ```
-0 errors, 0 warnings, 0 notes
+0 errors, 0 warnings, 1 notes
 ```
 
-Every tool reports `coverage 100%`, `annotations yes`, `output schema yes`. This is
+Every tool reports `coverage 100%` and `annotations yes`, and all but `get_notes` `output schema yes`. This is
 deterministic (TDQS stages 1, 2, and 4): no model call, no API key. It checks for a missing
 description, missing annotations, uncovered parameters, and shadowing names.
 

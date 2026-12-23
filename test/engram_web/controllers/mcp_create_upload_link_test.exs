@@ -7,6 +7,7 @@ defmodule EngramWeb.McpCreateUploadLinkTest do
   use EngramWeb.ConnCase, async: false
 
   alias Engram.Attachments.UploadLink
+  alias Engram.MCP.Tools
   alias Engram.Repo
   alias Engram.ServiceConfig
 
@@ -52,8 +53,8 @@ defmodule EngramWeb.McpCreateUploadLinkTest do
   end
 
   test "it is a vault write" do
-    refute Engram.MCP.Tools.read_only?("create_upload_link")
-    assert Engram.MCP.Tools.writes_vault?("create_upload_link")
+    refute Tools.read_only?("create_upload_link")
+    assert Tools.writes_vault?("create_upload_link")
   end
 
   describe "upload_attachment, which replaces it" do
@@ -89,8 +90,8 @@ defmodule EngramWeb.McpCreateUploadLinkTest do
     end
 
     test "it is a vault write in both modes" do
-      refute Engram.MCP.Tools.read_only?("upload_attachment")
-      assert Engram.MCP.Tools.writes_vault?("upload_attachment")
+      refute Tools.read_only?("upload_attachment")
+      assert Tools.writes_vault?("upload_attachment")
     end
   end
 end
