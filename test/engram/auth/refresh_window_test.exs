@@ -14,9 +14,17 @@ defmodule Engram.Auth.RefreshWindowTest do
   @side_by_side [:engram, :auth, :refresh_side_by_side]
 
   setup do
-    ref = :telemetry_test.attach_event_handlers(self(), [@reuse, @side_by_side])
-    on_exit(fn -> :telemetry.detach(ref) end)
-    %{ref: ref, user: insert(:user)}
+    # Own process only: async siblings refresh tokens too.
+    %{ref: Engram.OwnEvents.attach([@reuse, @side_by_side]), user: insert(:user)}
+  end
+
+  # An async sibling's refresh must not fail a `refute_received` below.
+  test "another process's refreshes are not seen", %{ref: ref} do
+    fn -> :telemetry.execute(@reuse, %{count: 1}, %{path: :local, successor: :used}) end
+    |> Task.async()
+    |> Task.await()
+
+    refute_received {_, ^ref, _, _}
   end
 
   for path <- [:device, :local] do
@@ -60,12 +68,24 @@ defmodule Engram.Auth.RefreshWindowTest do
         assert_received {@reuse, ^ref, %{count: 1}, %{path: ^path, successor: :used}}
       end
 
-      test "a lost reply is not counted as side by side", ctx do
+      test "a lost older reply is not counted as side by side", ctx do
         %{ref: ref, path: path} = ctx
         _lost = refresh!(path, ctx.first)
         current = refresh!(path, ctx.first)
         age_past_window(ctx)
         refresh!(path, refresh!(path, current))
+        refute_received {@side_by_side, ^ref, _, _}
+      end
+
+      # The kept token is the older one, so the rule would end this too.
+      test "a lost newer reply is counted as side by side once", ctx do
+        %{ref: ref, path: path} = ctx
+        kept = refresh!(path, ctx.first)
+        _lost = refresh!(path, ctx.first)
+        age_past_window(ctx)
+        next = refresh!(path, kept)
+        assert_received {@side_by_side, ^ref, %{count: 1}, %{path: ^path}}
+        refresh!(path, refresh!(path, next))
         refute_received {@side_by_side, ^ref, _, _}
       end
 
