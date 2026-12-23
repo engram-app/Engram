@@ -243,6 +243,12 @@ defmodule Engram.QueryBudgetTest do
 
   setup %{conn: conn} do
     EngramWeb.RateLimiter.reset_buckets!()
+    # As prod: the write gates read the catalog and are cached a minute
+    # (config/test.exs has them asked on every call).
+    for key <- [:path_write_gate, :path_contracted],
+        do: :ok = Engram.ServiceConfig.put_override(key, :read)
+
+    on_exit(fn -> Engram.Cache.clear_local(:path_write_gate) end)
     user = insert(:user)
     insert(:user_limit_override, user: user, key: "vaults_cap", value: %{"v" => -1})
     {:ok, user} = Engram.Crypto.ensure_user_dek(user)
@@ -304,6 +310,7 @@ defmodule Engram.QueryBudgetTest do
     budget = Map.fetch!(@budgets, name)
     report = "#{name}: #{length(qs)} queries (budget #{budget})\n" <> QueryRecorder.format(qs)
 
+    IO.puts("QDUMP\n" <> report <> "\nQEND")
     assert length(qs) == budget, report
     result
   end
@@ -313,7 +320,8 @@ defmodule Engram.QueryBudgetTest do
   # (DEK, plan, entitlement, terms, legal) stay warm, as they would be.
   defp clear_short_ttl_caches do
     Engram.DataCase.clear_request_caches()
-    for c <- [:billing_override, :onboarding_gate], do: Engram.Cache.clear_local(c)
+    for c <- [:billing_override, :onboarding_gate, :path_write_gate],
+        do: Engram.Cache.clear_local(c)
   end
 
   defp tool_ok!(conn) do
