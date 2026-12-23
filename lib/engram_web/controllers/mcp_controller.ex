@@ -22,6 +22,7 @@ defmodule EngramWeb.McpController do
   alias Engram.MCP.Tools
   alias Engram.Vaults.SeqGate
   alias EngramWeb.LargeJson
+  alias EngramWeb.OAuthMetadata
   alias EngramWeb.Plugs.GzipLarge
 
   require Logger
@@ -860,9 +861,11 @@ defmodule EngramWeb.McpController do
         {:error, -32_602, "Unknown tool: #{tool_name_label(name)}"}
 
       :read_only_grant ->
-        {:error, -32_602,
-         "This connection was granted read-only access: #{name} changes vault data and is not " <>
-           "available. Reconnect without \"Read only\" to allow changes."}
+        error_result(
+          {:vault_read_only,
+           "This connection was granted read-only access: #{name} changes vault data and is not " <>
+             "available. Reconnect without \"Read only\" to allow changes.", sign_in_meta(conn)}
+        )
 
       {:error, tool_name, msg} ->
         # `with`/`else` doesn't carry earlier clauses' bindings into `else` —
@@ -950,6 +953,25 @@ defmodule EngramWeb.McpController do
       else: :ok
   end
 
+  # What makes ChatGPT offer to sign the user in again (OpenAI, "Triggering
+  # authentication UI"; both `error` and `error_description` are required).
+  # Only for an OAuth grant: an API key has no sign-in that would help.
+  #
+  # A missing or expired token never gets here: the pipeline answers it with
+  # the HTTP 401 the MCP spec requires (`McpAuthChallenge`).
+  defp sign_in_meta(%{assigns: %{oauth_scope: scope}} = conn) when is_binary(scope) do
+    challenge =
+      OAuthMetadata.bearer_challenge(conn,
+        scope: Engram.OAuth.scope_for(:write),
+        error: "insufficient_scope",
+        error_description: "This connection is read-only. Sign in again and allow changes."
+      )
+
+    %{"mcp/www_authenticate" => [challenge]}
+  end
+
+  defp sign_in_meta(_conn), do: %{}
+
   # No vault the credential can write, listed or created later: an `mcp:read`
   # grant, or every level read (#174, #332). Write tools are hidden and refused.
   # An unrestricted credential writes everywhere: answered without reading
@@ -969,8 +991,9 @@ defmodule EngramWeb.McpController do
   # vault each call acts on is checked here, after it is resolved. The tool is
   # listed and the call well-formed, so this is a Tool Execution Error
   # (`isError: true`) the model can act on by picking another vault, the same
-  # shape as a no-access vault. `check_read_only_grant/2` stays a protocol
-  # error: there the tool is not in this credential's `tools/list` at all.
+  # shape as a no-access vault. No sign-in challenge here, unlike
+  # `check_read_only_grant/2`: another vault is the likelier fix, and the
+  # grant already holds the write scope.
   defp check_vault_writable(conn, tool, vault) do
     if not Tools.writes_vault?(tool.name) or
          Engram.Permissions.decide(Engram.Permissions.vault_scope(conn), vault, :write) == :ok do

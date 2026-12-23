@@ -137,8 +137,7 @@ defmodule EngramWeb.Plugs.OAuthScopeEnforce do
         "www-authenticate",
         # MCP 2025-11-25 "Runtime Insufficient Scope Errors": the same
         # `resource_metadata` the 401 carries.
-        ~s(Bearer resource_metadata="#{EngramWeb.OAuthMetadata.resource_metadata_url(conn)}", ) <>
-          ~s(error="insufficient_scope", scope="mcp")
+        EngramWeb.OAuthMetadata.bearer_challenge(conn, error: "insufficient_scope", scope: "mcp")
       )
       |> Halt.json(403, %{error: "insufficient_scope"})
     end
