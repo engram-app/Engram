@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { STORAGE_PROBE_TIMEOUT_MS } from "@/api/attachment-transfer";
 import { setApiBase } from "@/api/base";
 import { remoteLog, rlog } from "@/observability/remote-log";
-import type { HostBridge, HostLink } from "./mcp-app";
+import type { HostBridge, HostLink, HostOutcome } from "./mcp-app";
 import { UploadWidget } from "./widget";
 
 // The served probe URL: presigned URLs are path style, so the bucket root.
@@ -25,7 +25,7 @@ const session = {
 };
 
 function host(
-	link: HostLink | "cancelled" | null = LINK,
+	link: HostOutcome = LINK,
 	more: Partial<HostBridge> = {},
 ): HostBridge {
 	return {
@@ -98,6 +98,14 @@ describe("UploadWidget", () => {
 		expect((await screen.findByRole("alert")).textContent).toBe(
 			"No upload box was made. Ask again.",
 		);
+	});
+
+	it("shows nothing when the assistant uploads the file itself", async () => {
+		const { container } = render(<UploadWidget host={host("agent")} />);
+		await waitFor(() => expect(container.textContent).toBe(""));
+		expect(screen.queryByRole("alert")).toBe(null);
+		// Something with a height must stay, or the host is never told to shrink.
+		expect(container.childElementCount).toBe(1);
 	});
 
 	it("a host that sends no result for long: says what to do, and a late link still opens", async () => {

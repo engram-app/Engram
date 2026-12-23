@@ -35,10 +35,14 @@ interface HostLink {
 	expiresAt?: string;
 }
 
+/** The tool's outcome: the link, "cancelled" when the tool made none, "agent"
+ *  when the assistant uploads the file itself (nothing for the user to do), or
+ *  null when this page is not inside a host. */
+type HostOutcome = HostLink | "cancelled" | "agent" | null;
+
 interface HostBridge {
-	/** Resolves once the host sends the tool's outcome: the link, "cancelled"
-	 *  when the tool made none, or null when this page is not inside a host. */
-	link: Promise<HostLink | "cancelled" | null>;
+	/** Resolves once the host sends the tool's outcome. */
+	link: Promise<HostOutcome>;
 	/** Opens `url` through the host, whose answer (it may ask the user) is
 	 *  final; in a window only when the host does not open links. */
 	openLink: (url: string) => void;
@@ -91,6 +95,15 @@ function linkFromResult(result: unknown): HostLink | null {
 		: null;
 }
 
+/** The outcome in a `CallToolResult`. The host opens this box for every result
+ *  of the tool, also one whose `source` says it is not for the user. */
+function outcomeFromResult(result: unknown): Exclude<HostOutcome, null> {
+	const forAgent =
+		field(result, "isError") !== true &&
+		str(field(result, "structuredContent"), "source") === "agent";
+	return forAgent ? "agent" : (linkFromResult(result) ?? "cancelled");
+}
+
 interface Pending {
 	resolve: (v: unknown) => void;
 	reject: (e: Error) => void;
@@ -122,8 +135,8 @@ function connectHost(
 	const pending = new Map<number, Pending>();
 	let capabilities: unknown;
 	let maxHeight: number | undefined;
-	let resolveLink: (link: HostLink | "cancelled") => void = () => undefined;
-	const link = new Promise<HostLink | "cancelled">((resolve) => {
+	let resolveLink: (link: HostOutcome) => void = () => undefined;
+	const link = new Promise<HostOutcome>((resolve) => {
 		resolveLink = resolve;
 	});
 
@@ -171,7 +184,7 @@ function connectHost(
 					: { id, error: { code: METHOD_NOT_FOUND, message: "Method not found" } },
 			);
 		} else if (method === "ui/notifications/tool-result") {
-			resolveLink(linkFromResult(Reflect.get(msg, "params")) ?? "cancelled");
+			resolveLink(outcomeFromResult(Reflect.get(msg, "params")));
 		} else if (method === "ui/notifications/tool-cancelled") {
 			resolveLink("cancelled");
 		} else if (method === "ui/notifications/host-context-changed") {
@@ -253,5 +266,5 @@ function reportSize(win: Window = window): () => void {
 	return () => observer.disconnect();
 }
 
-export type { HostBridge, HostLink };
+export type { HostBridge, HostLink, HostOutcome };
 export { connectHost, linkFromResult, reportSize };
