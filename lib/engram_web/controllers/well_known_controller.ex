@@ -186,7 +186,7 @@ defmodule EngramWeb.WellKnownController do
           "supportedProtocolVersions" => EngramWeb.McpController.supported_protocol_versions()
         }
       ],
-      "serverInfo" => EngramWeb.McpController.server_info(),
+      "serverInfo" => EngramWeb.McpController.handshake_server_info(),
       "authentication" => %{"required" => true, "schemes" => ["oauth2"]},
       "tools" => Engram.MCP.Tools.wire_list(),
       "resources" => [Engram.MCP.Resources.template()],

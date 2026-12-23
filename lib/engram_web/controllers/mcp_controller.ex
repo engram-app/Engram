@@ -36,12 +36,34 @@ defmodule EngramWeb.McpController do
     "completions" => %{}
   }
 
+  # `openai-plugin/assets/logo.png` at 96 px and 64 colours, 3.4 KB. Claude
+  # takes one inline PNG or JPEG of 64 to 128 px under 10 KB, and fetches no URL
+  # (https://claude.com/docs/connectors/building/mcp-apps/design-guidelines,
+  # "Declare an app icon for Claude").
+  #
+  # No `sizes`, which is optional: it became an array late, and clients built on
+  # TypeScript SDK 1.18 or rmcp 0.7 / 0.8.0 read a string there and would refuse
+  # the whole handshake.
+  @icon_path "priv/mcp/icon.png"
+  @external_resource @icon_path
+  @icon %{
+    "src" => "data:image/png;base64," <> Base.encode64(File.read!(@icon_path)),
+    "mimeType" => "image/png"
+  }
+
   @doc """
-  The `serverInfo` every handshake reports, and the server card too. The
-  version is the build version, the same number `/api/health` reports.
+  Who this server is, on every modern reply. The version is the build version,
+  the same number `/api/health` reports.
   """
   def server_info,
     do: %{"name" => "engram", "version" => to_string(Application.spec(:engram, :vsn))}
+
+  @doc """
+  `server_info/0` plus the icon (4.6 KB), for the places a client reads once:
+  `initialize`, `server/discover` and the server card. `icons` is defined from
+  revision `2025-11-25`; the older schemas allow unknown keys here.
+  """
+  def handshake_server_info, do: Map.put(server_info(), "icons", [@icon])
 
   @doc "Capabilities every handshake advertises. The server card's tripwire test reads it."
   def capabilities, do: @capabilities
@@ -703,7 +725,7 @@ defmodule EngramWeb.McpController do
     {:ok,
      %{
        "protocolVersion" => requested_protocol_version(params) |> negotiate_protocol_version(),
-       "serverInfo" => server_info(),
+       "serverInfo" => handshake_server_info(),
        "capabilities" => @capabilities,
        "instructions" => @instructions
      }}
@@ -734,7 +756,9 @@ defmodule EngramWeb.McpController do
      %{
        "supportedVersions" => @supported_protocol_versions,
        "capabilities" => @capabilities,
-       "instructions" => @instructions
+       "instructions" => @instructions,
+       # This era's only place for it; `modern_result/2` keeps what is here.
+       "_meta" => %{@meta_server_info => handshake_server_info()}
      }}
   end
 

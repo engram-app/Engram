@@ -272,7 +272,8 @@ defmodule EngramWeb.WellKnownControllerTest do
       # literal "0.1.0" that no release ever moved.
       assert body["serverInfo"] == %{
                "name" => "engram",
-               "version" => to_string(Application.spec(:engram, :vsn))
+               "version" => to_string(Application.spec(:engram, :vsn)),
+               "icons" => EngramWeb.McpController.handshake_server_info()["icons"]
              }
 
       assert body["resources"] == [Engram.MCP.Resources.template()]

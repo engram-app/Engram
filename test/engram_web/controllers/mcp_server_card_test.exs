@@ -97,7 +97,7 @@ defmodule EngramWeb.McpServerCardTest do
     test "keeps the SEP-1649 keys directories still read", %{conn: conn} do
       body = card(conn, "/api/mcp/server-card")
 
-      assert body["serverInfo"] == EngramWeb.McpController.server_info()
+      assert body["serverInfo"] == EngramWeb.McpController.handshake_server_info()
       assert body["tools"] == Engram.MCP.Tools.wire_list()
     end
 
