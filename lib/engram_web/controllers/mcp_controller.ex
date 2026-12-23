@@ -959,8 +959,9 @@ defmodule EngramWeb.McpController do
   # ChatGPT fills `files` itself, so a rejected call is our only evidence of
   # what it sent: record the shape (types and names, never a value).
   defp record_rejected_files(tool_name, %{} = args)
-       when tool_name in ~w(import_chat_files probe_chat_files) do
-    _ = if RemoteImport.enabled?(), do: RemoteImport.record_shape(tool_name, args["files"])
+       when tool_name in ~w(import_chat_files probe_chat_files probe_chat_file) do
+    files = if tool_name == "probe_chat_file", do: args["file"], else: args["files"]
+    _ = if RemoteImport.enabled?(), do: RemoteImport.record_shape(tool_name, files)
     :ok
   end
 
