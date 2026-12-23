@@ -283,6 +283,54 @@ defmodule Engram.Workers.DropKeywordVectorsTest do
     refute_deleted()
   end
 
+  # A rollback that leaves the drop flags in place: until this node polls it,
+  # every check still answers for the old store.
+  describe "a store flag changed at the source" do
+    @store_flags %{
+      "keyword_read" => "tantivy",
+      "keyword_sparse_write" => false,
+      "kwsearch_read_gen" => 1
+    }
+
+    setup ctx do
+      doc = Map.merge(both(), @store_flags)
+      path = start_flags(doc)
+      run(ctx.now)
+      assert state() == "armed"
+      %{path: path, doc: doc}
+    end
+
+    for {key, value} <- [
+          {"keyword_read", "sparse"},
+          {"keyword_sparse_write", true},
+          {"kwsearch_read_gen", 2}
+        ] do
+      test "#{key}, not polled yet, stops the request", ctx do
+        File.write!(ctx.path, Jason.encode!(%{ctx.doc | unquote(key) => unquote(value)}))
+        assert run(later(ctx)) =~ "refused"
+        refute_deleted()
+        assert state() == nil
+      end
+    end
+
+    test "and polled while the checks run stops the request", ctx do
+      multicall = fn [@peer] ->
+        write_flags(ctx.path, %{ctx.doc | "keyword_read" => "sparse"})
+        [{:ok, 1}]
+      end
+
+      assert run(later(ctx), peers: fn -> [@peer] end, multicall: multicall) =~ "refused"
+      refute_deleted()
+      assert state() == nil
+    end
+
+    test "is what refuses: the same flags let the request through", ctx do
+      run(later(ctx))
+      assert_received {:deleted, "called"}
+      assert state() == "done"
+    end
+  end
+
   describe "refuses, and starts the wait over" do
     setup ctx do
       start_flags(both())

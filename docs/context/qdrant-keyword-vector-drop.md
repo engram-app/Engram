@@ -246,7 +246,10 @@ measure 0.9 of their length). 11.88 of 16.73 GB (71%) would become about 35%.
 Before the call: remove `keyword_vector_drop_confirm`, or both flags (infra's
 check refuses a confirmation left without its order). A broken value cancels
 too. Right before the call the job reads the flags source itself, not the node's
-copy, and refuses when the source does not answer. Have the PR that removes them
+copy, and refuses when the source does not answer. It also refuses when
+`keyword_read`, `keyword_sparse_write` or `kwsearch_read_gen` has another valid
+value there than the checks ran on, so an applied rollback of one stops the drop
+even with both drop flags left in. Have the PR that removes the drop flags
 open and green before you merge the second flag: merge and apply must finish within
 the 30 minutes after `armed`. In prod a merge took 13 minutes to reach the last node
 (engram-infra#2358, 2026-12-23); only the apply has to finish, the job reads the

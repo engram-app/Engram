@@ -18,7 +18,9 @@ defmodule Engram.Workers.DropKeywordVectors do
   Taking either flag away, or breaking its value, before that request cancels
   it: right before it the flags SOURCE is read again, not this node's copy,
   which is up to a minute old and stays while its source is unreachable. A
-  source that does not answer refuses. After the request nothing cancels it.
+  source that does not answer refuses, and so does one whose keyword store
+  flags (`@store_flags`) differ from those the checks ran on: a rollback
+  merged with the drop flags left in place. After the request nothing cancels it.
   The vector store has one
   operation for this and no way to stop it halfway, so the request finishes on
   the server even if this node dies. Meanwhile keyword searches read kwsearch
@@ -69,6 +71,8 @@ defmodule Engram.Workers.DropKeywordVectors do
   @wait_s 30 * 60
   @next_s 10 * 60
   @flags_ms 10_000
+  # The flags that say which keyword store is in use.
+  @store_flags [:keyword_read, :keyword_sparse_write, :kwsearch_read_gen]
   # The daily walk plus slack.
   @max_walk_age_s 26 * 3600
 
@@ -129,8 +133,11 @@ defmodule Engram.Workers.DropKeywordVectors do
   end
 
   defp step(%{"state" => "armed", "order" => raw} = row, {order, raw}, now, opts) do
+    # Before the checks: a change this node polls while they run must refuse too.
+    checked = Flags.current()
+
     case blocked(order, now) do
-      nil -> if waited?(row, now), do: drop(row, order, now, opts), else: :ok
+      nil -> if waited?(row, now), do: drop(row, order, checked, now, opts), else: :ok
       reason -> disarm(row, reason)
     end
   end
@@ -175,13 +182,13 @@ defmodule Engram.Workers.DropKeywordVectors do
     end
   end
 
-  defp drop(row, order, now, opts) do
+  defp drop(row, order, checked, now, opts) do
     called = Map.merge(row, %{"state" => "called", "at" => DateTime.to_unix(now)})
 
     result =
       KeywordStore.drop_sparse_vectors(
         order.collection,
-        Keyword.put(opts, :before_delete, &before_delete(&1, row, called, order))
+        Keyword.put(opts, :before_delete, &before_delete(&1, row, called, order, checked))
       )
 
     case {result, Cursor.get(@cursor)} do
@@ -201,8 +208,8 @@ defmodule Engram.Workers.DropKeywordVectors do
   end
 
   # The last moment: every check has passed and the request is next.
-  defp before_delete(info, row, called, order) do
-    with :ok <- still_ordered(order),
+  defp before_delete(info, row, called, order, checked) do
+    with :ok <- still_ordered(order, checked),
          true <- Cursor.swap(@cursor, row, called) do
       info(
         "deleting the stored keyword vectors, no undo",
@@ -214,15 +221,23 @@ defmodule Engram.Workers.DropKeywordVectors do
     end
   end
 
-  defp still_ordered(order) do
+  # `checked`: this node's flags when the checks began. A store flag that
+  # differs at the source means the checks answered for another store.
+  defp still_ordered(order, checked) do
     case BootStep.read_flags(@flags_ms) do
       {:ok, _source, flags} ->
-        if match?({^order, _}, ordered(flags)), do: :ok, else: {:error, :cancelled}
+        cond do
+          not match?({^order, _}, ordered(flags)) -> {:error, :cancelled}
+          store_flags(flags) != store_flags(checked) -> {:error, :store_flags_changed}
+          true -> :ok
+        end
 
       _none_or_error ->
         {:error, :flags_unreadable}
     end
   end
+
+  defp store_flags(flags), do: Map.take(flags, @store_flags)
 
   # A request was sent and nobody recorded how it ended.
   defp resolve(row, ordered, now) do
