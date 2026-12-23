@@ -82,11 +82,9 @@ defmodule Engram.Notes.Unreadable do
         by_id = Map.new(rows, &{&1.id, &1})
 
         case Repo.with_tenant!(user.id, fn -> check(Enum.map(damaged, &by_id[&1.id]), user) end) do
-          :ok -> for note <- damaged, is_nil(note.deleted_at), do: report(note, user)
+          :ok -> damaged |> Enum.filter(&is_nil(&1.deleted_at)) |> Enum.each(&report(&1, user))
           {:error, reason} -> refuse!(user, reason)
         end
-
-        :ok
     end
   end
 
