@@ -9,7 +9,7 @@ defmodule Engram.Notes.Location do
   what the plugin holds and what the unique `notes_path_live` slot names.
   With `on?/0`:
 
-    * **by-path lookup** (`at/5`, `at_any/5`): in a vault `named?/2`
+    * **by-path lookup** (`at_any/7`): in a vault `named?/2`
       finds moved, ONE statement, `(path_key AND here) OR id = <name match>`.
       A live note whose stored path key is the asked path is that path's
       note unless a folder on its own chain was renamed without a cascade
@@ -74,7 +74,7 @@ defmodule Engram.Notes.Location do
   moves (`Engram.Folders.WriteStop.on?/0`: off, a folder move is refused).
 
   Release M lookups: a note with no stored path key is found by name only
-  (`at/5`'s name arm, the root's included): `named?/2` and the in-statement
+  (`at_any/7`'s name arm, the root's included): `named?/2` and the in-statement
   gate (`WalkSql.named/0`) also probe for such a note, so a vault without
   one (every vault before release N) sends exactly L's lookup. Every other
   row is found by its stored key, which for a row shown at its derived path
@@ -211,7 +211,7 @@ defmodule Engram.Notes.Location do
   end
 
   @doc """
-  What a by-path lookup in `vault_id` passes `at/5` and `at_any/5` as
+  What a by-path lookup in `vault_id` passes `at_any/7` as
   `named?`: names are on AND the vault holds a folder moved without a
   cascade. One statement, a single probe of `folders_moved_live` (empty
   everywhere until S5), in `user_id`'s tenant transaction (the caller's
@@ -255,26 +255,23 @@ defmodule Engram.Notes.Location do
   end
 
   @doc """
-  The filter for the live note at `path` (sanitized) in `vault_id`, under
-  the user's `filter_key`. `ids?` (`Keys.ids?/0`) and `named?` (`named?/2`)
-  are read once by the caller, so the filter and the partial-index
-  predicates agree. Not `named?`: 0.83.0's path-key filter, nothing more.
-  """
-  @spec at(map(), binary(), Ecto.UUID.t(), String.t(), boolean(), boolean()) ::
-          Ecto.Query.dynamic_expr()
-  def at(user, filter_key, vault_id, path, ids?, named?),
-    do: at_any(user, filter_key, vault_id, [path], ids?, named?)
+  The filter for the live notes at any of `paths` (sanitized, a few dozen at
+  most) in `vault_id`, under the user's `filter_key`. `ids?` (`Keys.ids?/0`)
+  and `named?` (`named?/2`) are read once by the caller, so the filter and the
+  partial-index predicates agree. Not `named?`: 0.83.0's path-key filter,
+  nothing more.
 
-  @doc """
-  `at/6` for any of `paths` (a few dozen at most). Release O: once names
-  are the only address (`names_only?/0`), by folder row and name alone
-  (`by_name/4`), never a stored path key, whose live indexes release P
-  drops. Otherwise release N's lookup, unchanged.
+  Release O: once names are the only address (`names_only?/0`), by folder row
+  and name alone (`by_name/4`), never a stored path key, whose live indexes
+  release P drops. Otherwise release N's lookup, unchanged. A caller that
+  shapes its query by `names_only?/0` passes the answer it read, so a cached
+  answer that turns over in between cannot pair one lookup's filter with the
+  other's scope.
   """
-  @spec at_any(map(), binary(), Ecto.UUID.t(), [String.t()], boolean(), boolean()) ::
+  @spec at_any(map(), binary(), Ecto.UUID.t(), [String.t()], boolean(), boolean(), boolean()) ::
           Ecto.Query.dynamic_expr()
-  def at_any(user, filter_key, vault_id, paths, ids?, named?) do
-    if names_only?(),
+  def at_any(user, filter_key, vault_id, paths, ids?, named?, by_name? \\ names_only?()) do
+    if by_name?,
       do: by_name(user, filter_key, vault_id, paths),
       else: stored_or_named(filter_key, vault_id, paths, ids?, named?)
   end
@@ -409,7 +406,7 @@ defmodule Engram.Notes.Location do
   `%{path => id}` for the live notes SHOWN at `paths` by name alone: under
   a folder moved without a cascade, on their own chain (the output rule),
   which no stored path key names. For a batch (a cascade claim, a restore)
-  where `at_any/5`'s walk per path is too many: ONE walk of the distinct
+  where `at_any/7`'s walk per path is too many: ONE walk of the distinct
   folder parts (`Rows.ids_by_path/3`) and ONE probe set on
   `notes_name_key_live`, so O(distinct folders + paths) index probes in two
   statements. The lowest id per path. Callers merge their stored-key
@@ -558,7 +555,7 @@ defmodule Engram.Notes.Location do
   rule (`derivable?/1`), so a stale row (a `note_name` refill, a
   previous-release rename) is found where it is shown. A filter on the
   rows the path key matched: no index, O(depth) primary-key probes for
-  them only. Every by-path reader uses it (`at/5`, `Notes` batch lookups).
+  them only. Every by-path reader uses it (`at_any/7`, `Notes` batch lookups).
   """
   @spec here() :: Ecto.Query.dynamic_expr()
   def here do
@@ -1012,7 +1009,7 @@ defmodule Engram.Notes.Location do
   end
 
   @doc """
-  `note`, found by `at/5` at `path`, shown at that path: the folder chain
+  `note`, found by `at_any/7` at `path`, shown at that path: the folder chain
   and the name it matched ARE its location, whatever its stored path still
   says. (Found by its path key, the two are the same path.)
   """

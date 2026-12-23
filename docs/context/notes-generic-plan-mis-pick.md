@@ -218,8 +218,18 @@ separates them.
   vault its custom plan, the one it always runs, read the whole vault even with
   no note at the path: 124 buffers at 1,000 notes, 460 at 4,000, now 2. It runs
   once per create, so a first sync's reads grew with the square of the vault.
-- Not covered: the batch lookups by path (`located_ids_at/3`, `notes_within/5`;
-  not measured), `id IN (...)` reads that also name the vault (a batch delete)
+  The scope and the filter must come from one `names_only?/0` read: the tenant
+  check beside release N's `path_id` filter reads every tenant's notes.
+- Still open: that fix covers the OUTER read. The inner probe
+  (`WalkSql.note_id_by_key/0`) needs `vault_id` as an index condition, so in a
+  never-analyzed vault it can tie with a vault-led index, estimated at about
+  one row, and read the vault. As `engram_app`, 1,500 notes in the new vault,
+  buffers for one create's lookup, plain equalities then the check: 189 and 8
+  with `n_distinct = 25`, but 514 and 347 with 50, 345 and 177 with 200. The
+  40-tenant test shape does not show it. Which case prod is in is not known.
+- `located_ids_at/3` (a rename's claim check) is the same lookup and shares
+  `live_at/6`. Not covered: `get_notes`' batch lookup (`notes_within/5`; not
+  measured), `id IN (...)` reads that also name the vault (a batch delete)
   and the operator audits (`LineageAudit`, `BodyDriftAudit`).
 - Rule: a lookup by primary key composes from `scoped_live_id/3`. Test keyed
   lookups on a never-analyzed vault too, not only at the 40-tenant shape.
