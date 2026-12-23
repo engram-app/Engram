@@ -1,3 +1,4 @@
+import { AccountEndedError } from "@/api/account-work";
 import { ApiError, LimitExceededError } from "@/api/client";
 import type { Translate } from "@/i18n/translate";
 import type { UIText } from "@/i18n/ui-text";
@@ -22,6 +23,9 @@ export interface UploadFailure {
 
 /** The one mapping from an upload error to what the user is told and offered. */
 export function uploadFailure(err: unknown, t: Translate): UploadFailure {
+	if (err instanceof AccountEndedError) {
+		return { text: t("You signed out or changed accounts, so the upload stopped.") };
+	}
 	if (isLimit(err)) {
 		switch (err.reason) {
 			case "attachments_disabled":

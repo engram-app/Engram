@@ -1,6 +1,7 @@
 import { track } from "../analytics/track";
 import { rlog } from "../observability/remote-log";
 import { scrubUrl } from "../sentry";
+import { accountSignal } from "./account-work";
 import { sleep } from "./backoff";
 import { getApiBase, joinApiUrl } from "./base";
 import { getDeviceId } from "./device-id";
@@ -185,6 +186,7 @@ async function authFetch(
 	// Before the first await: only the synchronous part of a queryFn is inside it.
 	const queryAttempt = currentQueryAttempt;
 	const vaultId = requestVaultId();
+	const account = accountSignal();
 	const headers = new Headers(options.headers);
 	// Per send, not per request: a busy resend can come up to a minute later,
 	// past a session token's lifetime. The getter returns a cached token while
@@ -215,6 +217,8 @@ async function authFetch(
 	const attemptFetch = async (
 		tryNumber: number,
 	): Promise<{ response: Response; attempt: number }> => {
+		// The token may be the next account's by now, on a resend or a slow first send.
+		account.throwIfAborted();
 		const startedAt = performance.now();
 		const offlineSince = offlineMark();
 		try {

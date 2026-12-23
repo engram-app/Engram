@@ -1,3 +1,4 @@
+import { accountEnded, accountSignal } from "@/api/account-work";
 import { LimitExceededError } from "@/api/client";
 import { isBlockedFileName } from "@/api/server-features";
 import type { Tn, Translate } from "@/i18n/translate";
@@ -21,7 +22,12 @@ function reservedPaths(now: number): { path: string }[] {
 	return [...reserved.keys()].map((path) => ({ path }));
 }
 
-type Upload = (body: { path: string; file: File; vaultId: string | null }) => Promise<unknown>;
+type Upload = (body: {
+	path: string;
+	file: File;
+	vaultId: string | null;
+	signal: AbortSignal;
+}) => Promise<unknown>;
 
 /**
  * Upload files straight into `folder` ("" = vault root), no dialog. A name that
@@ -43,6 +49,8 @@ export async function uploadFilesTo(opts: {
 	upload: Upload;
 	/** The vault open when the files arrived. A later switch must not move them. */
 	vaultId: string | null;
+	/** `accountSignal()` of when they arrived, if that is not now. */
+	signal?: AbortSignal;
 	/** That vault's attachments. */
 	existing: { path: string }[];
 	files: File[];
@@ -50,14 +58,18 @@ export async function uploadFilesTo(opts: {
 	/** The caller's translate function (`useT()`). */
 	t: Translate;
 }): Promise<string[]> {
-	const { t } = opts;
+	const { t, signal = accountSignal() } = opts;
 	const done: string[] = [];
 	for (const file of opts.files) {
 		const path = claimUploadPath(opts.existing, opts.folder, file.name);
 		try {
-			await opts.upload({ path, file, vaultId: opts.vaultId });
+			await opts.upload({ path, file, vaultId: opts.vaultId, signal });
 			done.push(path);
 		} catch (err) {
+			if (accountEnded(signal)) {
+				notify.error(uploadFailure(signal.reason, t).text);
+				break; // the rest is not for the account signed in now
+			}
 			if (!(err instanceof LimitExceededError)) {
 				notify.error(
 					t("{name}: {reason}", { name: file.name, reason: uploadFailure(err, t).text }),

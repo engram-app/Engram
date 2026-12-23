@@ -1,4 +1,5 @@
 import { beforeEach, expect, test, vi } from "vitest";
+import { AccountEndedError, accountSignal, endAccountWork } from "@/api/account-work";
 import { ApiError, LimitExceededError } from "@/api/client";
 import { captureServerFeatures, resetServerFeatures } from "@/api/server-features";
 import { englishT } from "@/i18n/translate";
@@ -156,4 +157,25 @@ test("withoutBlocked drops executables with one toast each and keeps the rest", 
 	expect(kept.map((x) => x.name)).toEqual(["a.png"]);
 	expect(toastError).toHaveBeenCalledWith("Tool.AppImage: Executable files don't sync.");
 	resetServerFeatures();
+});
+
+test("after a sign-out the files left are not uploaded, with one message", async () => {
+	const upload = vi.fn(async ({ signal }: { signal: AbortSignal }) => {
+		endAccountWork();
+		signal.throwIfAborted();
+	});
+	await uploadFilesTo({
+		vaultId: "vault-A",
+		upload,
+		existing: [],
+		files: [f("a.png"), f("b.png"), f("c.png")],
+		folder: "",
+		t: englishT,
+	});
+	expect(upload).toHaveBeenCalledTimes(1);
+	expect(toastError.mock.calls).toEqual([
+		["You signed out or changed accounts, so the upload stopped."],
+	]);
+	expect(accountSignal().aborted).toBe(false);
+	expect(uploadFailure(new AccountEndedError(), englishT).retry).toBeUndefined();
 });

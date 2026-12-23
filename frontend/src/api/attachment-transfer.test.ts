@@ -8,6 +8,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vi
 import { fromB64, toB64 } from "@/lib/base64";
 import { segmentCore, setSegmentCoreBytes } from "../lib/engram-core";
 import { coreFixture, wasmBytes } from "../lib/engram-core-wasm.test-support";
+import { AccountEndedError, endAccountWork } from "./account-work";
 import { setActiveVaultId } from "./active-vault";
 import {
 	DirectFallback,
@@ -1359,5 +1360,24 @@ describe("a vault switch during an upload", () => {
 		const seen = track(0);
 		await run({ vaultId: "vault-A" });
 		expect(elsewhere(seen)).toEqual([]);
+	});
+
+	// The mocks take the place of the client, which refuses an aborted request.
+	test.each([1, 2, 3])("an account change after request %i sends nothing more", async (n) => {
+		const seen = track(0);
+		for (const call of [post, del, postRaw]) {
+			const answer = call.getMockImplementation() as (...a: unknown[]) => unknown;
+			call.mockImplementation(async (...args: unknown[]) => {
+				const opts = args.at(-1) as { signal?: AbortSignal } | undefined;
+				opts?.signal?.throwIfAborted?.();
+				const reply = await answer(...args);
+				if (seen.length === n) {
+					endAccountWork();
+				}
+				return reply;
+			});
+		}
+		await expect(run()).rejects.toBeInstanceOf(AccountEndedError);
+		expect(seen).toHaveLength(n);
 	});
 });

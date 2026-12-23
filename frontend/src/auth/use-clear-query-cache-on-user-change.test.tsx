@@ -1,6 +1,7 @@
 import { QueryClient } from "@tanstack/react-query";
 import { renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { accountEnded, accountSignal } from "../api/account-work";
 import {
 	clearPendingAuthorization,
 	peekPendingAuthorization,
@@ -54,6 +55,14 @@ describe("useClearQueryCacheOnUserChange", () => {
 		const { rerender } = mount("user_A");
 		rerender({ userId: "user_B" });
 		expect(clearSpy).toHaveBeenCalledTimes(1);
+	});
+
+	it("stops the uploads of the account that left, not those of the next one", () => {
+		const { rerender } = mount("user_A");
+		const theirs = accountSignal();
+		rerender({ userId: "user_B" });
+		expect(accountEnded(theirs)).toBe(true);
+		expect(accountEnded(accountSignal())).toBe(false);
 	});
 
 	it("does not clear when userId is stable across renders", () => {

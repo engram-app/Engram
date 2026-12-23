@@ -1,3 +1,4 @@
+import { accountEnded } from "./account-work";
 import { sleep } from "./backoff";
 import { ApiError, api, LimitExceededError } from "./client";
 import { superseded } from "./direct-transfer-core/core";
@@ -99,6 +100,7 @@ export async function uploadInParts(
 
 	/** `completed`: complete already committed; complete again returns the attachment. */
 	async function status(): Promise<{ done: number[]; completed?: boolean }> {
+		signal?.throwIfAborted();
 		for (let attempt = 0; ; attempt++) {
 			try {
 				return await withVault(vaultId, () =>
@@ -188,7 +190,7 @@ export async function uploadInParts(
 		}
 		return await complete();
 	} catch (err) {
-		if (!completeOutcomeUnknown) {
+		if (!(completeOutcomeUnknown || accountEnded(signal))) {
 			// The original error is what the caller needs; a failed cleanup must not replace it.
 			await withVault(vaultId, () => api.del(base)).catch(() => undefined);
 		}

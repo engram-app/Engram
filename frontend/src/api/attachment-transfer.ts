@@ -14,6 +14,7 @@ import { fromB64, toB64 } from "@/lib/base64";
 import { encodePathSegments } from "@/lib/path";
 import { type SegmentCore, type SegmentLayout, segmentCore } from "../lib/engram-core";
 import { rlog } from "../observability/remote-log";
+import { accountEnded, accountSignal } from "./account-work";
 import { sleep } from "./backoff";
 import { uploadInParts } from "./chunked-upload";
 import { ApiError, api, LimitExceededError, limitExceeded } from "./client";
@@ -467,7 +468,13 @@ async function complete(
 /** Abort before fallback (spec section 5): frees the session's declared
  *  bytes before the server route's start counts them. Best effort: the 24 h
  *  sweep reclaims a session this cannot reach. */
-async function abortSession(uploadId: string, { vaultId = null }: RequestAt): Promise<void> {
+async function abortSession(
+	uploadId: string,
+	{ vaultId = null, signal }: RequestAt,
+): Promise<void> {
+	if (accountEnded(signal)) {
+		return; // not ours to name any more
+	}
 	try {
 		await withVault(vaultId, () => api.del(`/attachment-uploads/${uploadId}`));
 	} catch (e) {
@@ -500,6 +507,20 @@ function serverUpload(file: File, path: string, opts: UploadOpts): Promise<Uploa
 }
 
 // ── Direct download ──────────────────────────────────────────────────
+
+async function directOrServer(file: File, path: string, opts: UploadOpts): Promise<UploadResult> {
+	if (directAttachmentsEnabled()) {
+		try {
+			return await directUpload(file, path, opts);
+		} catch (e) {
+			if (!(e instanceof DirectFallback)) {
+				throw e;
+			}
+			rlog().info("attachments", `Direct upload fell back to the server | reason=${e.reason}`);
+		}
+	}
+	return serverUpload(file, path, opts);
+}
 
 /** download-targets for one path: the servable target, or the per-item
  *  refusal thrown as the error `?raw=1` gives. */
@@ -1125,19 +1146,15 @@ export async function uploadAttachment(
 	path: string,
 	options: UploadOpts = {},
 ): Promise<UploadResult> {
-	// One vault for every request of this upload, whatever the user opens next.
-	const opts = { ...options, vaultId: options.vaultId ?? requestVaultId() };
-	if (directAttachmentsEnabled()) {
-		try {
-			return await directUpload(file, path, opts);
-		} catch (e) {
-			if (!(e instanceof DirectFallback)) {
-				throw e;
-			}
-			rlog().info("attachments", `Direct upload fell back to the server | reason=${e.reason}`);
-		}
+	// One vault and one account for every request of this upload, whatever the user
+	// opens next.
+	const signal = options.signal ?? accountSignal();
+	const opts = { ...options, signal, vaultId: options.vaultId ?? requestVaultId() };
+	try {
+		return await directOrServer(file, path, opts);
+	} catch (e) {
+		throw accountEnded(signal) ? signal.reason : e;
 	}
-	return serverUpload(file, path, opts);
 }
 
 /** One attachment's bytes: direct from storage when the server offers it,

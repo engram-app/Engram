@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
+import { accountSignal } from "@/api/account-work";
 import { useActiveVaultId } from "@/api/active-vault";
 import { useAttachments, useCapabilities, useFolders, useUploadAttachment } from "@/api/queries";
 import { requestVaultId } from "@/api/request-vault";
@@ -50,8 +51,12 @@ export function useFileDropUpload(): UploadApi["uploadFiles"] | null {
 
 export function AttachmentUploadProvider({ children }: { children: React.ReactNode }) {
 	const { t, tn } = useStableT();
-	// The files in the dialog and the vault they were picked for; null = closed.
-	const [picked, setPicked] = useState<{ files: File[]; vaultId: string | null } | null>(null);
+	// The files in the dialog, and the vault and account they were picked for; null = closed.
+	const [picked, setPicked] = useState<{
+		files: File[];
+		vaultId: string | null;
+		signal: AbortSignal;
+	} | null>(null);
 	const [pendingFolder, setPendingFolder] = useState(""); // default dest for the next dialog
 	const pickerRef = useRef<HTMLInputElement>(null);
 	const activeVaultId = useActiveVaultId();
@@ -153,10 +158,11 @@ export function AttachmentUploadProvider({ children }: { children: React.ReactNo
 				return;
 			}
 			const vaultId = requestVaultId();
+			const signal = accountSignal();
 			whenListLoaded(() => {
 				const allowed = screenFiles(dropped);
 				if (allowed.length > 0) {
-					setPicked({ files: allowed, vaultId });
+					setPicked({ files: allowed, vaultId, signal });
 				}
 			});
 		},
@@ -166,6 +172,7 @@ export function AttachmentUploadProvider({ children }: { children: React.ReactNo
 	const uploadFiles = useCallback(
 		async (dropped: File[], folder: string) => {
 			const vaultId = requestVaultId();
+			const signal = accountSignal();
 			const existing = await new Promise<{ path: string }[] | null>((resolve) =>
 				whenListLoaded(
 					() => resolve(attachmentsRef.current ?? []),
@@ -178,6 +185,7 @@ export function AttachmentUploadProvider({ children }: { children: React.ReactNo
 			const done = await uploadFilesTo({
 				upload: upload.mutateAsync,
 				vaultId,
+				signal,
 				existing,
 				files: screenFiles(dropped),
 				folder,
@@ -228,10 +236,11 @@ export function AttachmentUploadProvider({ children }: { children: React.ReactNo
 					const chosen = Array.from(e.target.files ?? []);
 					e.target.value = "";
 					const vaultId = requestVaultId();
+					const signal = accountSignal();
 					whenListLoaded(() => {
 						const allowed = screenFiles(chosen);
 						if (allowed.length > 0) {
-							setPicked({ files: allowed, vaultId });
+							setPicked({ files: allowed, vaultId, signal });
 						}
 					});
 				}}
@@ -240,6 +249,7 @@ export function AttachmentUploadProvider({ children }: { children: React.ReactNo
 				<AttachmentUploadDialog
 					initialFiles={picked.files}
 					vaultId={picked.vaultId}
+					signal={picked.signal}
 					existing={attachments}
 					screenFiles={screenFiles}
 					folders={folders.map((f) => ({ name: f.name }))}
