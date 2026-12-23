@@ -50,6 +50,14 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     assert Engram.ServiceConfig.get(:body_audit_leftovers, false) == false
   end
 
+  test "the old-body copy's trigger is a flags-only mode, default off" do
+    assert {:ok, :body_keep} = Overrides.flag_key("body_keep")
+    assert :body_keep in Overrides.flags_only()
+    for mode <- ~w(off dry_run on), do: assert(:ok = Overrides.validate(:body_keep, mode))
+    assert {:error, _} = Overrides.validate(:body_keep, true)
+    assert Engram.ServiceConfig.get(:body_keep, "off") == "off"
+  end
+
   test "release P retired the name_reads kill switch" do
     refute :name_reads in Overrides.flag_keys()
   end

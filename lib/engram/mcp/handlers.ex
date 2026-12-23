@@ -403,16 +403,17 @@ defmodule Engram.MCP.Handlers do
     else
       stored = Notes.PathSanitizer.sanitize(path)
       result = write_whole(user, vault, path, content, args["base_hash"])
+      structured = with_served_hash(result, %{"path" => stored}, content)
 
       upsert_reply(
         result,
         [
-          ok: "Note saved: #{stored}",
+          ok: written_text("Note saved: #{stored}", structured),
           conflict: "Note changed on the server, retry: #{stored}",
           deleted: "Note was deleted: #{stored}",
           error: "Failed to save note: #{stored}"
         ],
-        with_served_hash(result, %{"path" => stored})
+        structured
       )
     end
   end
@@ -1094,15 +1095,17 @@ defmodule Engram.MCP.Handlers do
           result -> result
         end
 
+      structured = with_served_hash(result, %{"path" => stored}, content)
+
       upsert_reply(
         result,
         [
-          ok: "Note created: #{stored}",
+          ok: written_text("Note created: #{stored}", structured),
           conflict: "Note changed on the server, retry: #{stored}",
           deleted: "Note was deleted: #{stored}",
           error: "Failed to create note: #{stored}"
         ],
-        with_served_hash(result, %{"path" => stored})
+        structured
       )
     end
   end
@@ -1693,10 +1696,27 @@ defmodule Engram.MCP.Handlers do
   # between the merge and the commit; then this hash is older than the note,
   # and a write with it is refused, never applied. Read from the result, not
   # by reading the note again: the write path re-reads nothing after commit.
-  defp with_served_hash({:ok, %{served_hash: hash}}, structured) when is_binary(hash),
-    do: Map.put(structured, "content_hash", hash)
+  #
+  # Left out when a property of the stored text has another value than in the
+  # text the agent sent (it left `.5` as an old note spelled it, and `'.5'` was
+  # kept): sent again with this hash, its own text would change the property.
+  # Without the hash the agent has to read the note first.
+  defp with_served_hash({:ok, %{served_hash: hash} = note}, structured, sent)
+       when is_binary(hash) do
+    if is_nil(note.content) or Frontmatter.same_properties?(sent, note.content),
+      do: Map.put(structured, "content_hash", hash),
+      else: structured
+  end
 
-  defp with_served_hash(_result, structured), do: structured
+  defp with_served_hash(_result, structured, _sent), do: structured
+
+  defp written_text(text, %{"content_hash" => _}), do: text
+
+  defp written_text(text, _no_hash) do
+    text <>
+      ". A property in the saved note has another value than in the text you sent. " <>
+      "Read it with get_notes before you replace it again."
+  end
 
   defp stale_base_error(path) do
     {:version_conflict,

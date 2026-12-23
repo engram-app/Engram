@@ -76,6 +76,10 @@ defmodule Engram.PromEx.Notes do
       `%{scope, kind, reason, age}`, beside each `:body_audit`: that run's
       unexplained notes by why (`Engram.Notes.DriftReason`), all of them.
 
+    * `[:engram, :notes, :body_keep]`: the same for the flag-run copy of old
+      stored bodies into version history (`Engram.Workers.BodyKeepRun`), with
+      `dry_run` (0 or 1).
+
     * `[:engram, :notes, :crdt_derive_bad_row]`: `%{count: rows}`, metadata
       `%{reason}`. `Engram.Notes.CrdtText` refused a state (`unsafe`,
       `undecodable`) or skipped tail rows (`tail_skipped`, `tail_decrypt`).
@@ -104,6 +108,8 @@ defmodule Engram.PromEx.Notes do
     * `engram_prom_ex_notes_body_audit_leftovers_<count>` (gauges), one per
       `BodyDriftAuditRun.leftover_measurements/0`: no tags. No series: not
       counted. A result only where its own `..._leftovers_completed` is 1.
+    * `engram_prom_ex_notes_body_keep_<count>` (gauges), one per
+      `BodyKeepRun.measurements/0`: no tags, valid as those are.
     * `engram_prom_ex_notes_crdt_derive_bad_rows_total`: tags `[:reason]`.
     * `engram_prom_ex_notes_body_read_total`: tags `[:source, :reason, :kind]`.
 
@@ -117,6 +123,8 @@ defmodule Engram.PromEx.Notes do
 
   use PromEx.Plugin
 
+  alias Engram.Workers.{BodyDriftAuditRun, BodyKeepRun}
+
   @utf8_scrub_event [:engram, :notes, :utf8_scrub]
   @read_rebuild_event [:engram, :notes, :read_rebuild]
   @body_sync_wrote_event [:engram, :note_body, :sync_wrote]
@@ -128,6 +136,7 @@ defmodule Engram.PromEx.Notes do
   @trash_purge_failed_event [:engram, :trash_purge, :failed]
   @body_shadow_event [:engram, :notes, :body_shadow]
   @body_audit_event [:engram, :notes, :body_audit]
+  @body_keep_event [:engram, :notes, :body_keep]
   @body_audit_reason_event [:engram, :notes, :body_audit_reason]
   @body_audit_leftovers_event [:engram, :notes, :body_audit_leftovers]
   @crdt_derive_bad_row_event [:engram, :notes, :crdt_derive_bad_row]
@@ -239,30 +248,35 @@ defmodule Engram.PromEx.Notes do
           description: "CRDT rows the text derive refused or skipped, by reason.",
           tags: [:reason]
         )
-        | body_audit_gauges(metric_prefix)
+        | run_gauges(metric_prefix, :body_audit, @body_audit_event, BodyDriftAuditRun) ++
+            run_gauges(metric_prefix, :body_keep, @body_keep_event, BodyKeepRun) ++
+            leftover_gauges(metric_prefix)
       ]
     )
   end
 
-  defp body_audit_gauges(metric_prefix) do
-    for key <- Engram.Workers.BodyDriftAuditRun.measurements() do
+  # The cumulative counts of a flag-run walk over every note.
+  defp run_gauges(metric_prefix, name, event, worker) do
+    for key <- worker.measurements() do
       last_value(
-        metric_prefix ++ [:body_audit, key],
-        event_name: @body_audit_event,
+        metric_prefix ++ [name, key],
+        event_name: event,
+        measurement: key,
+        description: "Flag-run #{name}, cumulative: #{key}. Valid once #{name}_completed is 1."
+      )
+    end
+  end
+
+  defp leftover_gauges(metric_prefix) do
+    for key <- BodyDriftAuditRun.leftover_measurements() do
+      last_value(
+        metric_prefix ++ [:body_audit_leftovers, key],
+        event_name: @body_audit_leftovers_event,
         measurement: key,
         description:
-          "Flag-run body audit, cumulative: #{key}. Valid once body_audit_completed is 1."
+          "Leftover properties counted by the body audit: #{key}. Valid once body_audit_leftovers_completed is 1."
       )
-    end ++
-      for key <- Engram.Workers.BodyDriftAuditRun.leftover_measurements() do
-        last_value(
-          metric_prefix ++ [:body_audit_leftovers, key],
-          event_name: @body_audit_leftovers_event,
-          measurement: key,
-          description:
-            "Leftover properties counted by the body audit: #{key}. Valid once body_audit_leftovers_completed is 1."
-        )
-      end
+    end
   end
 end
 

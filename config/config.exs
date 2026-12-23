@@ -345,6 +345,9 @@ config :engram, Oban,
         # `body_drift_audit` flag going on, a no-op while it is off or done.
         # Not in hour 10: the daily oban_jobs reindex has 10:37.
         {"37 0-9,11-23 * * *", Engram.Workers.BodyDriftAuditRun},
+        # Copies old stored bodies into version history while the `body_keep`
+        # flag says so. Not 10:30, the inactivity cleanup's.
+        {"30 0-9,11-23 * * *", Engram.Workers.BodyKeepRun},
         {"38 * * * *", Engram.Workers.IdempotencyPrune},
         # Vector cache expiry: rows 24 h after insert, hourly in capped batches.
         {"8 * * * *", Engram.Workers.VectorCachePrune},
@@ -462,6 +465,17 @@ config :logger, :default_formatter,
     :canvas_board_only_in_body,
     :canvas_cards_only_in_body,
     :canvas_shown_empty,
+    # The counts of `Engram.Workers.BodyKeepRun`.
+    :already_saved,
+    :equal,
+    :gone,
+    :met,
+    :mode,
+    :not_saved,
+    :not_saved_why,
+    :saved,
+    :why,
+    :would_save,
     :cap,
     :category,
     :chain_broken,
