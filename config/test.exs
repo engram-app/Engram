@@ -120,6 +120,8 @@ config :engram, :admin_bootstrap_lock_enabled, false
 config :engram, :tenancy_guard_enabled, false
 # Compiles in `Engram.Notes.CanvasHeal`'s snapshot test seam (never in prod).
 config :engram, :canvas_heal_test_seams, true
+# No pause between the sweep's heals.
+config :engram, :canvas_heal_pause_ms, 0
 # No boot-time mint under the SQL sandbox; tests mint via SetupToken.mint/1.
 config :engram, :setup_token_on_boot, false
 

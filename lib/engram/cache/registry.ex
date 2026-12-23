@@ -91,6 +91,15 @@ defmodule Engram.Cache.Registry do
       evict_match: :key,
       pg_channel: nil
     },
+    # `{note_id, content_hash}` of a canvas the bind-time repair refused
+    # (`Engram.Notes.CanvasHeal`): a changed body has another key. TTL-only.
+    %{
+      name: :canvas_conflict,
+      ttl: 86_400_000,
+      cache_nil: false,
+      evict_match: :key,
+      pg_channel: nil
+    },
     # Plan limits maps by plan id; plan rows are static at runtime.
     %{name: :plan, ttl: :infinity, cache_nil: true, evict_match: :key, pg_channel: nil},
     # Per-request auth and tenancy lookups. Freshness comes from the

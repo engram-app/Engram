@@ -43,8 +43,8 @@ It needs a property in the engram-infra `service_flags/schema.json` before a PR
 can set it.
 
 `canvas_shape_heal` (boolean, default OFF, DB row fallback on self-host) gates the
-canvas heal: the `CanvasShape` DataMigration sweep and the bind-time heal in
-`Engram.Notes.CanvasHeal` (docs/context/rest-canvas-empty-on-device.md). Turn it
+canvas heal: the `CanvasShape` DataMigration sweep and the bind-time seed (a
+board only the stored body holds) in `Engram.Notes.CanvasHeal` (docs/context/rest-canvas-empty-on-device.md). Turn it
 on only by a reviewed flags PR, after a staging proof.
 
 `index_duplicate_heal` (boolean, default OFF, DB row fallback on self-host) lets

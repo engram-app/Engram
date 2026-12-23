@@ -50,7 +50,9 @@ defmodule Engram.Notes.BodyDriftAudit do
     * `canvas_shown_empty`: canvases with a card in the stored body that a
       device shows with none: the state lacks them, or holds them only as the
       text the old REST path wrote. Counted whatever the class, or
-      `:canvas_format_only` would hide the second kind.
+      `:canvas_format_only` would hide the second kind. While the count is
+      under #{200}, one that fails no gate logs `body drift audit canvas shown
+      empty` with its `note_hmac`.
     * `at_risk`: every note a save may drop something of
       (`Engram.Notes.DriftReason`). At risk, not lost: what a user deleted
       before the body caught up looks the same.
@@ -172,6 +174,7 @@ defmodule Engram.Notes.BodyDriftAudit do
   @ages [:before_2026_12, :since_2026_12]
   @age_cut ~U[2026-12-01 00:00:00Z]
   @only_stored BodyDrift.only_stored()
+  @no_shown_empty_line [:match, :unexplained] ++ @only_stored
   @at_risk ~w(at_risk canvas_shown_empty canvas_board_only_in_body canvas_board_beside_keys canvas_cards_only_in_body
               property_only_in_body property_and_text_differ properties_unreadable
               properties_only_in_body properties_unshown)a
@@ -673,6 +676,7 @@ defmodule Engram.Notes.BodyDriftAudit do
 
         acc
         |> timing(o)
+        |> shown_empty(c, o, note_id)
         |> at_risk(o.why)
         |> reason(o)
         |> stored_only(c, o, note_id)
@@ -720,7 +724,7 @@ defmodule Engram.Notes.BodyDriftAudit do
     Enum.reduce(
       [
         at_risk: count_if(why.at_risk),
-        canvas_shown_empty: count_if(Map.get(why, :device_empty, false) and holds_card?(why)),
+        canvas_shown_empty: count_if(shown_empty?(why)),
         canvas_board_only_in_body: count_if(reason == :board_only_in_body),
         canvas_board_beside_keys: count_if(reason == :board_only_in_body and why.keys_only),
         canvas_cards_only_in_body: count_if(reason == :cards_only_in_body),
@@ -735,7 +739,27 @@ defmodule Engram.Notes.BodyDriftAudit do
     )
   end
 
-  defp holds_card?(why), do: why.nodes_body + why.edges_body > 0
+  defp shown_empty?(why),
+    do: Map.get(why, :device_empty, false) and why.nodes_body + why.edges_body > 0
+
+  # No gate names these boards, so a repaired one could not be traced. A note
+  # that fails a gate says `device_empty` on that line.
+  defp shown_empty(acc, class, %{why: why} = o, note_id)
+       when class not in @no_shown_empty_line do
+    if shown_empty?(why) and acc.canvas_shown_empty < @max_logged_at_risk do
+      :ok =
+        warn_note(
+          "body drift audit canvas shown empty",
+          gate_name(acc, :canvas_shown_empty),
+          note_id,
+          facts(o)
+        )
+    end
+
+    acc
+  end
+
+  defp shown_empty(acc, _class, _o, _note_id), do: acc
 
   defp count_if(true), do: 1
   defp count_if(false), do: 0
@@ -804,14 +828,10 @@ defmodule Engram.Notes.BodyDriftAudit do
   defp gate_name(%{scope: :trashed}, gate), do: "trashed_#{gate}"
 
   defp warn_mismatch(seen, gate, o, note_id),
-    do:
-      warn_gate(
-        seen,
-        gate,
-        note_id,
-        [kind: o.kind, size_bucket: o.bucket, created: o.age] ++ Map.to_list(o[:why] || %{}),
-        max_logged(o)
-      )
+    do: warn_gate(seen, gate, note_id, facts(o), max_logged(o))
+
+  defp facts(o),
+    do: [kind: o.kind, size_bucket: o.bucket, created: o.age] ++ Map.to_list(o[:why] || %{})
 
   # Text notes, and cards only the stored body holds, are what may be lost: they
   # get room of their own, so no number of alike canvases can crowd them out.
@@ -827,9 +847,12 @@ defmodule Engram.Notes.BodyDriftAudit do
   defp warn_gate(seen, gate, note_id, extra, max \\ @max_logged_per_gate)
   defp warn_gate(seen, _gate, _note_id, _extra, max) when seen >= max, do: :ok
 
-  defp warn_gate(_seen, gate, note_id, extra, _max) do
+  defp warn_gate(_seen, gate, note_id, extra, _max),
+    do: warn_note("body drift audit mismatch", gate, note_id, extra)
+
+  defp warn_note(message, gate, note_id, extra) do
     Logger.warning(
-      "body drift audit mismatch",
+      message,
       Metadata.with_category(
         :warning,
         :data,

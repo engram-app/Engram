@@ -60,11 +60,49 @@ node through the room, and the REST JSON is gone from the user's point of view.
   `.md` gates, so `notes.content` holds the board's JSON. A canvas stored as
   "" is rebuilt from the doc on read until a checkpoint stores it.
 - Heal: `CanvasHeal` on bind and the `CanvasShape` sweep, both behind
-  `canvas_shape_heal` (default OFF), each after a history snapshot.
-  They also seed a doc that never held an op from a board only the stored
+  `canvas_shape_heal` (default OFF). Before a change, two linked history rows:
+  the stored body (actor `canvas_heal`) and the board the heal writes (actor
+  `canvas_heal_result`, `restored_from_id` -> the first). With an empty
+  stored body the first row is the board as the doc held it (text and maps).
+  Only the sweep repairs JSON in the text; a bind judges nothing there, so an
+  open costs the same as with the switch off. A board that stays open in some
+  device is repaired by the first pass after its room closes.
+  Both also seed a doc that never held an op from a board only the stored
   body has (`body_seeded`, #3136): a card added to that blank-looking canvas
   replaced the board. A board the user emptied keeps its ops, so it is not
   seeded.
+- The heal skips a text-seeded board whose stored body contradicts the state
+  (another value, or a card only the body has): counted `conflict_skipped`,
+  logged by hashed id (`canvas heal skipped`), left for a person. It stays
+  shown empty on devices.
+  The text and the maps are compared the same way, and so is a board only the
+  stored body has (an id twice would lose a card). A bind remembers that verdict
+  per content hash (`:canvas_conflict` cache, per node).
+  Contradiction also covers: an element with no id or an id twice, and two
+  overlapping cards of both copies stacked the other way round.
+- A `reprojected` board keeps its CRDT state bytes; only `content_ct` is filled.
+- A repaired board takes a seq and is pushed once even if its text did not
+  change (`CanvasHeal.repaired?/3`, asked by the checkpoint), without an embed
+  job, also if the switch is turned off between the repair and its checkpoint. Before that, idle devices kept the empty board.
+- Every repair writes under client id 1, the lowest, through one function
+  (`CanvasHeal.repair/6`). A merge keeps the higher id's write of a card, so a
+  device edit the repair did not see (still in the update log, or made
+  offline) wins in either order, except for the card and edge order (accepted risk
+  below). The version fence cannot see such an edit: an
+  append to the log moves no version. The copy it writes into holds the whole
+  doc, so the id's clock goes on and no op is dropped as known. The sweep's
+  checkpoint refuses a row whose state moved since the repair read it
+  (`captured_state:`), so two repairs never store rival ops under that id.
+- Sweep brakes: `Throttle.pressure/0` before a pass, each window and each heal,
+  and a 200 ms pause per heal.
+- Undo (by hand, `canvas_shape_heal` off first):
+  `bin/engram rpc 'IO.inspect Engram.Notes.CanvasUndo.run(since: ~U[...])'`
+  (or `note_id:`), dry run unless `dry_run: false`. Writes the old stored body
+  back through the normal save; never touches a board changed since the heal;
+  cards only the state held are removed (kept in history). No force option.
+  Refused under a key rotation lock (`rotation_locked`). `restored` is said only
+  after a read-back; `note_id:` uses the (note_id, inserted_at) index.
+  After a key rotation the old copies count `copy_unreadable` (#1713).
 - A move of a canvas keeps its doc as is (`unedited_canvas/3`): re-ingesting a
   stale stored body would delete nodes added since.
 - A blind (no `base_hash`) MCP or API-key write to an existing canvas is
@@ -74,7 +112,16 @@ node through the room, and the REST JSON is gone from the user's point of view.
 - Accepted risk: projection and heal take the UNION of the maps and the JSON
   left in the Y.Text (maps win per id). A node deleted from the maps while
   the old JSON still sat in the text comes back. Chosen over losing data: the
-  union is what recovers a board a device edited while it looked empty.
+  union is what recovers a board a device edited while it looked empty. The
+  same for a card or edge deleted on a device from a board only the stored
+  body held.
+- Accepted risk (#3282): an order change (card brought to the front) made on a
+  board whose maps were empty, and not seen by the repair, is reverted (cards
+  0 of 96 kept, edges by reading). The order is an array: the lowest client id
+  comes first. Contents of cards and edges, and card moves, are not affected.
+- Before restoring the database to a point before a repair, switch
+  `canvas_shape_heal` off: a second repair could reuse clocks of client id 1
+  that devices already hold (by reading, not reproduced).
 
 ## Fix direction (as first written)
 Pick ONE door, do not patch per caller:
