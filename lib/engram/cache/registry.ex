@@ -360,6 +360,16 @@ defmodule Engram.Cache.Registry do
       cache_nil: false,
       evict_match: :key,
       pg_channel: nil
+    },
+    # {vault_id, note_id} => {hash of its index paths, first seen (ms)}, for a
+    # note ProjectVaultIndex found at two paths while `index_duplicate_heal` is
+    # on. 24 h, refreshed on each run that still finds it.
+    %{
+      name: :index_duplicate_first_seen,
+      ttl: 86_400_000,
+      cache_nil: false,
+      evict_match: :key,
+      pg_channel: nil
     }
   ]
 

@@ -205,7 +205,11 @@ note's old path in the index. With the `index_duplicate_heal` switch on (default
 removes the extra entries through `Identity.dedupe/4` when one of them is the note's committed row
 path. It deletes index entries only: no row, no content. It leaves a note alone when no entry is at
 its row path, or when an entry appeared that the run did not see, since that may be a rename not
-projected yet. Counter: `engram_prom_ex_crdt_index_projection_duplicates_healed_total`.
+projected yet. For the same reason it waits until this node has seen the same paths for an hour
+(cache `:index_duplicate_first_seen`): a device that drops between its index write and its
+`crdt_create` looks like a duplicate. An error in the heal is logged and the run goes on. Counter:
+`engram_prom_ex_crdt_index_projection_duplicates_healed_total`, what a run asked for; a vault is
+healed when later runs report `duplicate_note_ids` 0.
 
 **What consistency it actually provides:** eventually consistent with the last PERSISTED snapshot.
 The job can execute after a newer room has bound that snapshot and moved on, applying paths the
