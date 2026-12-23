@@ -93,7 +93,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
   defp emptied_folder!(u, v, path) do
     n = note!(u, v, path <> "/m.md")
     row = FolderRows.ref("notes", n.id)
-    Repo.query!("UPDATE notes SET deleted_at = now() WHERE id = $1", [dump(n.id)])
+    :ok = Engram.Fixtures.trash_notes!(n.id)
     {n, row}
   end
 
@@ -282,7 +282,6 @@ defmodule Engram.Folders.FolderRefReleaseTest do
     # for 10 attachments once the retire sat between the notes and the
     # attachments leg (219907090). The source rows are now retired after both
     # legs: one write per moved row. Red at both.
-    @tag :mid_upgrade_shape
     test "a merge rename of 20 notes and 10 attachments writes each row once", %{
       user: u,
       vault: v
@@ -369,7 +368,6 @@ defmodule Engram.Folders.FolderRefReleaseTest do
     # non-partial `notes_folder_ref` fetched every one of them (3,005 rows
     # removed by filter, measured). On `notes_folder_ref_live` the delete
     # path's release reads no note row at all. Red before.
-    @tag :mid_upgrade_shape
     test "with trashed history in the folder the release reads no row", %{
       user: u,
       vault: v
@@ -378,11 +376,12 @@ defmodule Engram.Folders.FolderRefReleaseTest do
       # version in the live index until a VACUUM the sandbox cannot run).
       # The folder row holds only history: 2,000 trashed notes and 200
       # deleted attachments, which keep their reference.
-      h = :crypto.strong_rand_bytes(32)
       row = FolderRows.insert!(u, v, :crypto.strong_rand_bytes(32))
       others = for i <- 1..60, do: note!(u, v, "Other#{rem(i, 3)}/n#{i}.md")
       atts = for i <- 1..20, do: attachment!(u, v, "Other#{rem(i, 3)}/a#{i}.png")
-      clone_deleted!("notes", hd(others).id, 2_000, %{"folder_hmac" => h})
+      trashed = note!(u, v, "Old/n.md")
+      :ok = Engram.Fixtures.trash_notes!(trashed.id)
+      clone_deleted!("notes", trashed.id, 2_000, %{"folder_ref_id" => row})
       clone_deleted!("attachments", hd(atts).id, 200, %{"folder_ref_id" => row})
       clone_live_attachments!(hd(atts), 2_000, folder_rows!(u, v, 100))
       assert FolderRows.ref("notes", hd(others).id) != row

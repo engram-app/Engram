@@ -125,14 +125,11 @@ defmodule Engram.Folders.FullPathHmacRetiredTest do
       Repo.query!("SELECT count(*) FROM folders WHERE user_id = $1", [Ecto.UUID.dump!(user.id)])
 
     assert rows > 5
-    assert explicit_folders(user, vault) == ["E/F"]
+    assert Engram.Fixtures.explicit_folders(user, vault) == ["E/F"]
   end
 
   defp close_reconcile_ledger!,
     do: Engram.DataMigrations.mark_done("explicit_folder_reconcile", 1)
-
-  defp explicit_folders(user, vault),
-    do: elem(Notes.list_explicit_folders(user, vault), 1) |> Enum.sort()
 
   defp explicit_seqs(user_id) do
     Repo.query!(
@@ -157,7 +154,7 @@ defmodule Engram.Folders.FullPathHmacRetiredTest do
     close_reconcile_ledger!()
     Engram.ReleaseIReconcile.run!()
 
-    assert explicit_folders(user, vault) == ["Ghost"]
+    assert Engram.Fixtures.explicit_folders(user, vault) == ["Ghost"]
     assert explicit_seqs(user.id) == [0]
   end
 

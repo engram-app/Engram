@@ -202,7 +202,7 @@ defmodule Engram.Folders.WriteStopTest do
     end
 
     # Older shape only for now. On prod's a stale stamp leaves the note no path
-    # at all, so the scan drops it and the rename is not refused.
+    # at all, so the scan drops it and the rename is not refused (#3290).
     @tag :mid_upgrade_shape
     test "a stale name stamp under the folder: refused, nothing moved", %{user: u, vault: v} do
       Repo.query!("UPDATE notes SET name_stamp = NULL WHERE vault_id = $1", [
