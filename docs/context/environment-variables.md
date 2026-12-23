@@ -77,7 +77,7 @@ Live. Covers every var `config/runtime.exs` reads (`Engram.EnvVarDocsTest` fails
 | `STORAGE_BACKEND` | `s3` (dev: `database`) | `s3` or `database`. |
 | `STORAGE_BUCKET` | `engram-attachments` | S3 bucket. |
 | `STORAGE_STAGING_BUCKET` | unset | Private staging bucket for MCP staged uploads (plaintext parts, 1-day lifecycle, no CORS). Unset or empty: staged uploads are off entirely. Spec `docs/superpowers/specs/2026-12-18-mcp-direct-uploads.md`. |
-| `OPENAI_FILE_HOSTS` | unset | Comma-separated exact hostnames the ChatGPT file import (`import_chat_files`, flag `mcp_file_params`) may download from, over https on port 443 only. Unset: every import URL is refused and the `probe_chat_files` diagnostic is listed instead, to learn the real host on staging first. Spec `docs/superpowers/specs/2026-12-18-mcp-any-client-upload.md` section 7. |
+| `OPENAI_FILE_HOSTS` | unset | Comma-separated exact hostnames the ChatGPT file import (`import_chat_files`, flag `mcp_file_params`) may download from, over https on port 443 only. Unset: every import URL is refused and the `probe_chat_files` and `probe_chat_file` diagnostics are listed instead, to learn the real host on staging first. Spec `docs/superpowers/specs/2026-12-18-mcp-any-client-upload.md` section 7. |
 | `STORAGE_ACCESS_KEY_ID` | unset | Static S3 key (MinIO/non-AWS). Leave unset on ECS to use the task role. |
 | `STORAGE_SECRET_ACCESS_KEY` |, | Paired secret (required if access key set). |
 | `STORAGE_REGION` | `auto` when `STORAGE_ACCESS_KEY_ID` is set; otherwise `AWS_REGION`, then `us-east-1` | S3 region. |
