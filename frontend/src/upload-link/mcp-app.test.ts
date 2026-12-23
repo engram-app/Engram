@@ -141,6 +141,30 @@ describe("connectHost", () => {
 		await expect(host.link).resolves.toBe("cancelled");
 	});
 
+	it.each([
+		["agent", "agent"],
+		["user", { token: "eup_tok", url: "https://app.engram.page/upload#eup_tok" }],
+	])("a result whose source is %s", async (source, expected) => {
+		const { send, host } = await connected();
+		const url = "https://app.engram.page/upload#eup_tok";
+		send({
+			jsonrpc: "2.0",
+			method: "ui/notifications/tool-result",
+			params: { structuredContent: { source, url } },
+		});
+		await expect(host.link).resolves.toEqual(expected);
+	});
+
+	it("a failed call for the agent's own upload still says so", async () => {
+		const { send, host } = await connected();
+		send({
+			jsonrpc: "2.0",
+			method: "ui/notifications/tool-result",
+			params: { isError: true, structuredContent: { source: "agent" } },
+		});
+		await expect(host.link).resolves.toBe("cancelled");
+	});
+
 	it("answers ping and teardown, and refuses requests it does not know", async () => {
 		const { send, posted } = await connected();
 		send({ jsonrpc: "2.0", id: "a", method: "ping" });

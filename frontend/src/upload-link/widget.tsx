@@ -9,7 +9,7 @@ import { ChatBox, ChatPicker } from "./chat-parts";
 import { nearLimit } from "./link-facts";
 import { type LinkMemory, linkMemory } from "./link-memory";
 import { wireLinkSession } from "./link-session";
-import { connectHost, type HostBridge, type HostLink } from "./mcp-app";
+import { connectHost, type HostBridge, type HostLink, type HostOutcome } from "./mcp-app";
 import { type LinkSession, redeem } from "./redeem";
 import { Uploader } from "./uploader";
 
@@ -17,6 +17,7 @@ type Phase =
 	| { s: "waiting"; long?: boolean }
 	| { s: "unavailable" }
 	| { s: "cancelled" }
+	| { s: "agent" }
 	| { s: "expired" }
 	| { s: "used"; files: number }
 	| { s: "ready"; link: HostLink; busy?: boolean }
@@ -26,12 +27,12 @@ type Phase =
 
 /** Where a box starts: a chat shows the same tool result again when reopened,
  *  long after the link expired or was used. */
-async function firstPhase(link: HostLink | "cancelled" | null): Promise<Phase> {
+async function firstPhase(link: HostOutcome): Promise<Phase> {
 	if (link === null) {
 		return { s: "unavailable" };
 	}
-	if (link === "cancelled") {
-		return { s: "cancelled" };
+	if (link === "cancelled" || link === "agent") {
+		return { s: link };
 	}
 	const files = (await linkMemory(link.token)).saved();
 	if (files !== null) {
@@ -189,6 +190,10 @@ function UploadWidget({ host: given, loadCore = segmentCore, storageProbe = "" }
 					</Said>
 				</ChatBox>
 			);
+		case "agent":
+			// Not empty: `reportSize` skips a height of 0, so the host would keep
+			// the box at its first size.
+			return <div aria-hidden="true" className="h-px" />;
 		case "cancelled":
 			return (
 				<ChatBox title={t("Link unavailable")}>
