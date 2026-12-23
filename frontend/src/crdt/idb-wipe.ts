@@ -1,6 +1,7 @@
 import { forgetCrdtDbs, knownCrdtDbs } from "./idb-registry";
 import { CRDT_IDB_PREFIX } from "./manager";
 import { QUEUE_DB_NAME } from "./op-queue-persist";
+import { markWiped } from "./wipe-mark";
 
 const BLOCKED_RETRY_ATTEMPTS = 5;
 const BLOCKED_RETRY_DELAY_MS = 300;
@@ -47,6 +48,7 @@ function deleteDb(name: string, attempt = 1): Promise<void> {
  *  Neither is complete alone; together they cover both gaps. Deleting a
  *  database that does not exist is a no-op, so over-listing is free. */
 export async function wipeCrdtIndexedDb(): Promise<void> {
+	markWiped(); // before anything is gone
 	if (typeof indexedDB === "undefined") {
 		return;
 	}

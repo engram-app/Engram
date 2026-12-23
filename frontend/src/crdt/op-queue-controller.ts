@@ -13,8 +13,10 @@
  */
 
 import { CrdtOpError } from "../api/crdt-ops";
+import { within } from "../lib/within";
 import { rlog } from "../observability/remote-log";
 import { opPath } from "./held-ops";
+import { STORE_WAIT_MS } from "./local-store";
 import {
 	type CrdtOpChannel,
 	type CrdtSendHooks,
@@ -125,7 +127,8 @@ export class CrdtOpQueueController {
 		this.tickMs = deps.tickMs ?? TICK_MS;
 
 		const hooks: CrdtSendHooks = {
-			channel: deps.channel,
+			// Asked right before every send.
+			channel: () => (deps.persister.ended() ? null : deps.channel()),
 			serverRow: deps.serverRow,
 			isBlank: deps.isBlank,
 			stateVector: async (docId) => (await deps.stateVector?.(docId)) ?? null,
@@ -159,7 +162,14 @@ export class CrdtOpQueueController {
 		this.queue = new CrdtOpQueue({
 			send: async (op) => {
 				// The tab that sent it first may have renamed or deleted the note since.
-				if (op.held && (await this.persister.takenOver(op.id))) {
+				if (this.endIfWiped()) {
+					return "held";
+				}
+				const where = op.held ? await this.persister.find(op.id) : "saved";
+				if (where === "missing") {
+					await this.saveAgain();
+				}
+				if (where === "done") {
 					// It may have left the next step, e.g. the note's text, and be gone.
 					const next = await this.persister.adopt(op.docId);
 					if (this.isCurrent(op)) {
@@ -208,6 +218,31 @@ export class CrdtOpQueueController {
 			this.refuse(this.refusedReason);
 		}
 		this.kickTick(); // the join may have come first
+	}
+
+	/** The browser lost the saved ops while this tab still has them. */
+	private saveAgain(): Promise<void> {
+		return within(
+			this.persister.save(this.queue.all()),
+			STORE_WAIT_MS,
+			() => new Error("slow"),
+		).catch(
+			() => undefined, // it is sent all the same
+		);
+	}
+
+	/** After a sign-out or account change in any tab, what was queued before is
+	 *  neither sent nor saved. */
+	private endIfWiped(): boolean {
+		if (!this.persister.ended()) {
+			return false;
+		}
+		this.queue.forget();
+		for (const [docId, d] of this.deferreds) {
+			d.reject(new CrdtOpError("signed_out", `crdt_op:${docId}`));
+		}
+		this.deferreds.clear();
+		return true;
 	}
 
 	/** Drive a flush, swallowing errors — retries resume on the next tick. */
@@ -345,6 +380,9 @@ export class CrdtOpQueueController {
 	): Promise<T> {
 		if (this.refusedReason !== null) {
 			return Promise.reject(new CrdtOpError(this.refusedReason, opEvent(spec)));
+		}
+		if (this.endIfWiped()) {
+			this.persister.renew();
 		}
 		// A newer op for the same doc supersedes the queued one — settle the prior
 		// caller so its promise doesn't hang (the note's fate is now the new op's).
