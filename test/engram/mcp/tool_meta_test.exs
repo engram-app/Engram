@@ -27,11 +27,31 @@ defmodule Engram.MCP.ToolMetaTest do
     end
   end
 
+  # Retired names too: they are listed again for a client that still needs them.
+  test "every tool has short plain status text for before and after the call" do
+    for t <- Tools.all_callable() do
+      meta = ToolMeta.descriptor(t.name, true)["_meta"]
+      invoking = meta["openai/toolInvocation/invoking"]
+      invoked = meta["openai/toolInvocation/invoked"]
+
+      for text <- [invoking, invoked] do
+        assert String.length(text) in 1..64, "#{t.name}: #{text}"
+
+        refute text =~ ~r/_|\b(MCP|API|OAuth|YAML|JSON|frontmatter|vault_id)\b/,
+               "#{t.name}: #{text}"
+      end
+
+      assert invoking != invoked
+    end
+  end
+
   test "the added keys sit beside a tool's own _meta, never replace it" do
     tool = Enum.find(wire(), &(&1["name"] == "import_chat_files"))
 
     assert tool["_meta"] |> Map.keys() |> Enum.sort() == [
              "openai/fileParams",
+             "openai/toolInvocation/invoked",
+             "openai/toolInvocation/invoking",
              "securitySchemes"
            ]
   end

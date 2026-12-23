@@ -27,7 +27,7 @@ defmodule Engram.MCP.ToolsWireListTest do
       assert Map.keys(t) -- allowed == []
 
       # Any other `_meta` key belongs to one tool (`openai/fileParams`).
-      common = ~w(securitySchemes)
+      common = ~w(securitySchemes openai/toolInvocation/invoking openai/toolInvocation/invoked)
       own = if t["name"] == "import_chat_files", do: ["openai/fileParams"], else: []
       assert Map.keys(t["_meta"]) -- common == own
 
@@ -86,7 +86,11 @@ defmodule Engram.MCP.ToolsWireListTest do
   }
 
   test "every ChatGPT file param declares OpenAI's file object, key for key" do
-    tools = Enum.filter(Tools.wire_list(fn _name -> true end), &(&1["_meta"]["openai/fileParams"] != nil))
+    tools =
+      Enum.filter(
+        Tools.wire_list(fn _name -> true end),
+        &(&1["_meta"]["openai/fileParams"] != nil)
+      )
 
     assert Enum.map(tools, & &1["name"]) == ["import_chat_files"]
 
