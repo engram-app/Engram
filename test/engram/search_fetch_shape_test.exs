@@ -306,7 +306,7 @@ defmodule Engram.SearchFetchShapeTest do
     assert {:ok, hits} = quoted
     assert length(hits) == 5
     assert hd(ranked(:keyword, quoted)) == "09"
-    assert Enum.any?(requests(), &match?({:query, %{"limit" => 100}, _}, &1))
+    assert Enum.any?(requests(), &match?({:query, %{"limit" => 200}, _}, &1))
   end
 
   # Response bytes and Qdrant calls per search on ed0564746, text from
