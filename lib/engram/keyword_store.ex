@@ -53,6 +53,14 @@ defmodule Engram.KeywordStore do
   kwsearch: it goes dense-only (`outcome: :dense_only`), as it also does
   when the sparse leg fails too (`Tantivy.hybrid_legs/4`).
 
+  ## The vector store down
+
+  kwsearch is a separate server, so while reads are `:tantivy` it still
+  answers. Hybrid then returns `{:dense_down, reason, hits}` and
+  `Engram.Search` answers with the keyword hits, loudly
+  (`Engram.Search.VectorOutage`). The sparse store lives in the vector
+  store, so with reads on `:sparse` a search fails with it.
+
   ## The sparse store is colocated
 
   `QdrantSparse` keeps keyword data on the dense point: `index/2` returns
@@ -70,17 +78,14 @@ defmodule Engram.KeywordStore do
   keyed by the chunk's point id, the id space fusion merges on.
   """
 
-  alias Engram.Cluster.Readiness
   alias Engram.KeywordIndex
   alias Engram.KeywordStore.FeedKey
   alias Engram.KeywordStore.Shadow
   alias Engram.KeywordStore.Tantivy
+  alias Engram.Search.VectorOutage
   alias Engram.ServiceConfig
-  alias Engram.ServiceConfig.Flags
   alias Engram.Vector.Qdrant
-
-  # How long a node must have been up before the vectors may be dropped.
-  @quiet_ms :timer.minutes(10)
+  alias Engram.Vector.VectorDrop
 
   @type user_id :: String.t() | Ecto.UUID.t()
   @type point_id :: String.t()
@@ -178,53 +183,28 @@ defmodule Engram.KeywordStore do
   end
 
   @doc """
-  Delete every stored sparse vector (`Qdrant.drop_keyword_vector/2`).
-  IRREVERSIBLE: follow `docs/context/qdrant-keyword-vector-drop.md`.
-  `confirm` is the collection's name, typed out. Refused while this node or
-  any other still reads or writes them, or booted a moment ago
-  (`sparse_quiet/0`): each node polls the flags for itself, and an older
-  release does not know them. `opts` as
-  `Engram.Cluster.Readiness.peers_report/4`, whose refusals it returns, plus
-  `:before_delete` (`Qdrant.drop_keyword_vector/3`).
+  Delete every stored sparse vector (`VectorDrop.delete/3`, which says what
+  refuses it and takes `opts`). IRREVERSIBLE: follow
+  `docs/context/qdrant-keyword-vector-drop.md`. `confirm` is the collection's
+  name, typed out.
   """
   @spec drop_sparse_vectors(String.t(), keyword()) :: :ok | {:error, term()}
   def drop_sparse_vectors(confirm, opts \\ []) do
-    {before_delete, opts} = Keyword.pop(opts, :before_delete, fn _info -> :ok end)
-    col = Qdrant.collection_name()
-
-    cond do
-      confirm != col ->
-        {:error, {:confirm_with, col}}
-
-      sparse_written?() ->
-        {:error, :sparse_store_in_use}
-
-      sparse_quiet() != 1 ->
-        {:error, :booted_recently}
-
-      true ->
-        case Readiness.peers_report(__MODULE__, :sparse_quiet, 1, opts) do
-          :ok -> Qdrant.drop_keyword_vector(col, Qdrant.server_version(), before_delete)
-          blocked -> {:error, blocked}
-        end
-    end
+    VectorDrop.delete(confirm, opts, %{
+      vector: "keyword",
+      in_use?: sparse_written?(),
+      in_use: :sparse_store_in_use,
+      quiet: {__MODULE__, :sparse_quiet}
+    })
   end
 
   @doc """
   1 when this node neither reads nor writes the sparse store and has been up
-  for 10 minutes, else 0: what `drop_sparse_vectors/2` asks every other node.
-  Until its flags load a booting node writes the vectors again, and a job that
-  began then can still be running.
+  for 10 minutes, else 0 (`VectorDrop.quiet/1`): what `drop_sparse_vectors/2`
+  asks every other node.
   """
   @spec sparse_quiet() :: 0 | 1
-  def sparse_quiet do
-    {uptime_ms, _} = :erlang.statistics(:wall_clock)
-
-    if Flags.settled?() and not sparse_written?() and
-         uptime_ms >= ServiceConfig.get(:keyword_drop_quiet_ms, @quiet_ms),
-       do: 1,
-       else: 0
-  end
+  def sparse_quiet, do: VectorDrop.quiet(not sparse_written?())
 
   @doc """
   The store searches read: `:sparse` (default) or `:tantivy`.
@@ -346,7 +326,7 @@ defmodule Engram.KeywordStore do
   end
 
   @spec hybrid_search(term(), KeywordIndex.sparse(), keyword()) ::
-          {:ok, [map()]} | {:error, term()}
+          {:ok, [map()]} | Tantivy.dense_down() | {:error, term()}
   def hybrid_search(dense, sparse, search_opts) do
     :ok = Shadow.maybe_compare(sparse, search_opts)
 
@@ -360,7 +340,7 @@ defmodule Engram.KeywordStore do
   end
 
   @spec hybrid_legs(term(), KeywordIndex.sparse(), keyword()) ::
-          {:ok, [[map()]]} | {:error, term()}
+          {:ok, [[map()]]} | Tantivy.dense_down() | {:error, term()}
   def hybrid_legs(dense, sparse, search_opts) do
     case counted_read() do
       :tantivy ->
@@ -373,8 +353,12 @@ defmodule Engram.KeywordStore do
 
   # The read that answers for a failed kwsearch leg, or nil once sparse
   # writes stop: the one place that turns the fallback off, for every mode.
-  defp on_down(sparse, search_opts),
-    do: if(sparse_written?(), do: fn -> impl().search(sparse, search_opts) end)
+  # nil too once this search saw the vector store down: the sparse store is
+  # in it, so asking would only wait out a second timeout.
+  defp on_down(sparse, search_opts) do
+    if sparse_written?() and not VectorOutage.marked?(search_opts),
+      do: fn -> impl().search(sparse, search_opts) end
+  end
 
   # A hybrid leg carries no vectors: the fusion attaches them.
   defp hybrid_on_down(sparse, search_opts),

@@ -516,6 +516,17 @@ defmodule Engram.Rebuild do
   def qdrant_open?, do: qdrant_behind() == nil
 
   @doc """
+  Whether Qdrant's resident memory is at least #{@user_headroom_points} points
+  under the user-write preflight (`Qdrant.preflight_limit/2`), for maintenance
+  that ADDS memory: a rebuild replaces points and does not ask. Unknown is room.
+  """
+  @spec memory_room?() :: boolean()
+  def memory_room? do
+    %{heap: pct} = reading = Qdrant.pressure()
+    pct == nil or pct < Qdrant.preflight_limit(reading, :heap) - @user_headroom_points
+  end
+
+  @doc """
   What a job gated for the `snoozed`+1-th time snoozes: 30 s at first, then
   doubling (jittered up to a quarter more) to a 600 s ceiling. A gated
   backlog is thousands of queued jobs (`:keyword_refresh_backlog`), each

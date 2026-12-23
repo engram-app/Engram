@@ -18,7 +18,9 @@ defmodule Engram.KeywordStore.Tantivy do
   (keyword mode) returns `{:error, :keyword_degraded}`, never an empty list,
   and hybrid goes dense-only, as it does when `on_down` fails too. While the
   kwsearch circuit breaker is open (`Tantivy.Breaker`) no leg starts: the
-  same fallback runs at once, counted with reason `breaker_open`.
+  same fallback runs at once, counted with reason `breaker_open`. The other
+  way round, a vector store outage beside a kwsearch leg that answered is
+  `{:dense_down, reason, hits}`: the caller answers with the keyword hits.
 
   Written beside the sparse store while `:keyword_feed` is on (dual-write)
   and read while `:keyword_read` is `:tantivy` (`Engram.KeywordStore`). Not
@@ -34,6 +36,7 @@ defmodule Engram.KeywordStore.Tantivy do
   alias Engram.KeywordStore.Tantivy.Ranking
   alias Engram.Logger.Metadata
   alias Engram.Native
+  alias Engram.Search.VectorOutage
   alias Engram.Vaults
   alias Engram.Vector.FilterId
   alias Engram.Vector.Qdrant
@@ -42,6 +45,9 @@ defmodule Engram.KeywordStore.Tantivy do
 
   @typedoc "Reads the store that answers while kwsearch is down; nil when there is none."
   @type on_down :: (-> {:ok, [map()]} | {:error, term()}) | nil
+
+  @typedoc "The vector store is down (`reason`); `hits` is the ranked kwsearch leg, no vectors."
+  @type dense_down :: {:dense_down, reason :: term(), hits :: [map()]}
 
   @doc """
   Term counts per new chunk (before the transaction); `in_commit/3` writes
@@ -221,18 +227,21 @@ defmodule Engram.KeywordStore.Tantivy do
   fusion does). A hit the vector service lacks, or a failed retrieve,
   leaves `vector: nil`; MMR scores such a hit by relevance alone
   (`Engram.Search.MMR`), so the page still answers. A quoted search calls
-  this for its pool, after the phrase check.
+  this for its pool, after the phrase check. Once this search has seen the
+  vector store down, it does not ask again.
   """
   @spec with_vectors([map()], keyword()) :: [map()]
   def with_vectors([], _search_opts), do: []
 
   def with_vectors(hits, search_opts) do
-    if Keyword.get(search_opts, :with_vector, false) do
+    if Keyword.get(search_opts, :with_vector, false) and not VectorOutage.marked?(search_opts) do
       case Qdrant.attach_vectors(nil, hits) do
         {:ok, hits} ->
           hits
 
         {:error, reason} ->
+          _ = if VectorOutage.outage?(reason), do: VectorOutage.mark(search_opts)
+
           Logger.warning(
             "keyword hits without dense vectors",
             Metadata.with_category(:warning, :search, reason: Metadata.safe_reason(reason))
@@ -245,7 +254,8 @@ defmodule Engram.KeywordStore.Tantivy do
     end
   end
 
-  @spec hybrid_search(term(), map(), keyword(), on_down()) :: {:ok, [map()]} | {:error, term()}
+  @spec hybrid_search(term(), map(), keyword(), on_down()) ::
+          {:ok, [map()]} | dense_down() | {:error, term()}
   def hybrid_search(dense, sparse, search_opts, on_down \\ nil) do
     with {:ok, legs} <- hybrid_legs(dense, sparse, search_opts, on_down),
          do: Qdrant.fuse(nil, legs, Keyword.get(search_opts, :limit, 5), search_opts)
@@ -265,8 +275,14 @@ defmodule Engram.KeywordStore.Tantivy do
   failed, at worst after its timeout, and may take #{@down_timeout_ms} ms more: about 2.2 s
   in all by default, in one search-gate slot. A kwsearch that is slow but
   answers now and then keeps the breaker closed, so this can repeat.
+
+  A dense leg lost to an outage (`VectorOutage.outage?/1`) beside a kwsearch
+  leg that answered is `{:dense_down, reason, hits}`. Any other dense error,
+  or both legs failing, is the dense error. A vector store that hangs costs
+  its request timeout (`Qdrant.req_opts/1`, 5 s).
   """
-  @spec hybrid_legs(term(), map(), keyword(), on_down()) :: {:ok, [[map()]]} | {:error, term()}
+  @spec hybrid_legs(term(), map(), keyword(), on_down()) ::
+          {:ok, [[map()]]} | dense_down() | {:error, term()}
   def hybrid_legs(dense, sparse, search_opts, on_down \\ nil) do
     keyword = start_leg(sparse, search_opts)
     down = if keyword == :breaker_open, do: start_down(on_down)
@@ -281,6 +297,10 @@ defmodule Engram.KeywordStore.Tantivy do
         {outcome, legs} = await_down(down || start_down(on_down))
         _ = fallback(reason, outcome)
         {:ok, [dense_hits | legs]}
+
+      # The keyword leg is another server: it answers alone.
+      {{:error, reason} = error, {:ok, hits}} ->
+        if VectorOutage.outage?(reason), do: {:dense_down, reason, hits}, else: error
 
       {error, _keyword} ->
         _ = if down, do: Task.shutdown(down, :brutal_kill)

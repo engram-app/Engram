@@ -48,10 +48,12 @@ defmodule Engram.ObanQueueConfigTest do
   #
   # BodyDriftAuditRun and BodyKeepRun walk every note in 20 s hops for as long
   # as that takes; on `maintenance` each would hold half the backstops' slots
-  # meanwhile.
+  # meanwhile. FillDense4 is the same over every stored point, for hours, and
+  # rewrites Qdrant segments as the index rebuild does: it takes one of its slots.
   @own_queue_crons %{
     Engram.Workers.BodyDriftAuditRun => :crdt_backfill,
-    Engram.Workers.BodyKeepRun => :crdt_backfill
+    Engram.Workers.BodyKeepRun => :crdt_backfill,
+    Engram.Workers.FillDense4 => :rebuild
   }
 
   test "the cron workers with their own queue run there" do

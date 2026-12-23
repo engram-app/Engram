@@ -166,6 +166,25 @@ defmodule Engram.PromEx.QdrantCollectionTest do
            }
   end
 
+  test "the 4-bit vector is a RAM component of its own", %{bypass: bypass} do
+    stub_info(bypass)
+
+    memory = %{
+      vectors: [
+        %{name: "dense", storage: %{ram_bytes: 5}, index: %{ram_bytes: 1}},
+        %{name: "dense4", storage: %{ram_bytes: 70}, index: %{ram_bytes: 7}}
+      ]
+    }
+
+    Bypass.stub(bypass, "GET", "/collections/engram_notes/memory", fn conn ->
+      json(conn, 200, %{result: memory})
+    end)
+
+    assert :ok = Plugin.execute_collection_metrics()
+    assert_receive {@ram_event, %{ram_bytes: 6}, %{component: "dense"}}
+    assert_receive {@ram_event, %{ram_bytes: 77}, %{component: "dense4"}}
+  end
+
   test "a yellow collection with a failing optimizer reads 0", %{bypass: bypass} do
     stub_info(bypass, %{@info | "status" => "yellow", "optimizer_status" => %{"error" => "x"}})
 

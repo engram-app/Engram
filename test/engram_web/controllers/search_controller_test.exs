@@ -107,6 +107,33 @@ defmodule EngramWeb.SearchControllerTest do
 
       assert get_resp_header(conn, "retry-after") != []
     end
+
+    # Was a 500 `search_failed` with a good keyword answer already in hand.
+    test "vector store down: the default search is a 200 with the keyword hits", %{
+      conn: conn,
+      kw: kw,
+      user: user,
+      vault: vault,
+      bypass: bypass
+    } do
+      note = note!(user, vault, "Health/iron.md", "Iron")
+      %{"id" => id} = chunk(user, note, 0.9, "ferritin is low")
+      stub(Engram.MockEmbedder, :embed_texts, fn _, _ -> {:ok, [[0.1, 0.2, 0.3]]} end)
+      Bypass.down(bypass)
+
+      Bypass.expect_once(kw, "POST", "/search", fn c ->
+        c
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.send_resp(200, Jason.encode!(%{"hits" => [[id, 9.0]]}))
+      end)
+
+      {conn, log} = with_log(fn -> post(conn, ~p"/api/search", %{"query" => "ferritin"}) end)
+
+      assert %{"results" => [%{"path" => "Health/iron.md", "snippet" => "ferritin is low"}]} =
+               json_response(conn, 200)
+
+      assert log =~ "degraded to keyword-only: vector store down"
+    end
   end
 
   describe "input limits" do
