@@ -1033,8 +1033,8 @@ defmodule Engram.MCP.Tools do
           "it links to, and its links that point at no existing note or attachment. " <>
           "Backlinks, and links on section or outline reads, trail an edit: typically " <>
           "under 15 s after an MCP or API write, up to about a minute after a web or live edit. " <>
-          "Notice: from 2027-01-15 at the earliest, the default reply will carry each note once, " <>
-          "as text. Scripts that read structuredContent should pass format: \"json\" now.",
+          "Each note's text comes once, in the text block; pass format: \"json\" to get it " <>
+          "in structuredContent instead.",
       inputSchema: %{
         "type" => "object",
         "properties" => %{
@@ -1065,98 +1065,17 @@ defmodule Engram.MCP.Tools do
           "format" => %{
             "type" => "string",
             "enum" => ["both", "text", "json"],
-            "default" => "both",
+            "default" => "text",
             "description" =>
-              "How the reply carries the notes. both (today's default): the text block and " <>
-                "structuredContent each hold every note body. text: bodies in the text block only, " <>
-                "about half the bytes; structuredContent keeps each note's other fields " <>
-                "(no content or outline). " <>
-                "json: bodies in structuredContent only, plus a one-line text note. " <>
-                "From 2027-01-15 at the earliest the default becomes text; pass json to keep " <>
-                "reading structuredContent."
+              "Where the note text goes. text (default): the text block. json: structuredContent, " <>
+                "for programs. both: each note twice, at double the size."
           }
         },
         "required" => ["paths"]
       },
-      outputSchema: %{
-        "type" => "object",
-        "properties" => %{
-          "notes" => %{
-            "type" => "array",
-            "items" => %{
-              "type" => "object",
-              "properties" => %{
-                # A batch that resolves SOME of its paths succeeded, so a miss
-                # is data here rather than an error the way it is in get_note.
-                # Only `path` and `found` are guaranteed on a miss.
-                "found" => %{"type" => "boolean"},
-                "path" => %{"type" => "string", "description" => "Vault-relative path"},
-                "title" => %{"type" => ["string", "null"]},
-                "folder" => %{"type" => "string"},
-                "tags" => %{"type" => "array", "items" => %{"type" => "string"}},
-                "content" => %{
-                  "type" => "string",
-                  "description" => "Absent when outline: true or format: \"text\" was requested"
-                },
-                "content_hash" => @content_hash_prop,
-                "outline" => %{
-                  "type" => "array",
-                  "description" =>
-                    "Only with outline: true; replaces content. Absent when error is set " <>
-                      "or format: \"text\" was requested",
-                  "items" => %{
-                    "type" => "object",
-                    "properties" => %{
-                      "level" => %{"type" => "integer"},
-                      "heading" => %{"type" => "string"}
-                    },
-                    "required" => ["level", "heading"]
-                  }
-                },
-                "error" => %{
-                  "type" => "string",
-                  "description" =>
-                    "Content or outline absent. With outline: true, the outline could not be " <>
-                      "computed: server busy, the call ran out of time, the note is too complex " <>
-                      "to parse, parsing failed, or the note has invalid UTF-8. Otherwise the " <>
-                      "call's 4 MB content budget was spent by earlier notes: fetch this one " <>
-                      "in its own call"
-                },
-                "backlinks" => %{
-                  "type" => "array",
-                  "items" => %{"type" => "string"},
-                  "description" => "Paths of notes linking to this one (include_links)"
-                },
-                "outgoing" => %{
-                  "type" => "array",
-                  "items" => %{"type" => "string"},
-                  "description" => "Paths of notes this one links to (include_links)"
-                },
-                "attachments" => %{
-                  "type" => "array",
-                  "items" => %{"type" => "string"},
-                  "description" =>
-                    "Paths of attachments this one links to or embeds (include_links). " <>
-                      "Not readable with get_notes"
-                },
-                "unresolved" => %{
-                  "type" => "array",
-                  "items" => %{"type" => "string"},
-                  "description" => "Link targets that match no note or attachment (include_links)"
-                },
-                "links_truncated" => %{
-                  "type" => "boolean",
-                  "description" =>
-                    "true if backlinks, outgoing, attachments, or unresolved was cut off at " <>
-                      "the cap (include_links)"
-                }
-              },
-              "required" => ["path", "found"]
-            }
-          }
-        },
-        "required" => ["notes"]
-      },
+      # No outputSchema, on purpose. A tool that declares one must always send
+      # structuredContent, and Claude Code then shows the model that instead of
+      # the text block: the note text would have to be in both.
       handler: &Handlers.get_notes_wire(&1, &2, &3)
     }
   end

@@ -1789,7 +1789,7 @@ defmodule EngramWeb.McpController do
     send_jsonrpc_error(conn, id, code, message)
   end
 
-  # A tool result can carry MBs of note text (get_notes: up to 4 MB, twice).
+  # A tool result can carry MBs of note text (get_notes: up to 4 MB, twice with format "both").
   # Its large strings are encoded in Rust (`Engram.JsonStrings`); the bytes
   # are the ones `json/2` alone would send. A large reply's binaries are
   # released once it is sent (`EngramWeb.LargeJson`).

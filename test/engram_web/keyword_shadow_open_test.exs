@@ -74,7 +74,9 @@ defmodule EngramWeb.KeywordShadowOpenTest do
     # no note). "x" compresses, so the stored-size cut keeps both and the
     # render loop's plaintext budget is what leaves B2 out.
     body =
-      conn |> call_tool("get_notes", %{"paths" => ["B1.md", "B2.md"]}) |> json_response(200)
+      conn
+      |> call_tool("get_notes", %{"paths" => ["B1.md", "B2.md"], "format" => "json"})
+      |> json_response(200)
 
     assert %{"notes" => [first, second]} = body["result"]["structuredContent"], inspect(body)
 

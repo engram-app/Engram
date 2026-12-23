@@ -362,7 +362,10 @@ defmodule Engram.MCP.HandlersSingleReadTest do
 
   defp read_note(conn) do
     body =
-      conn |> call_tool("get_notes", %{"paths" => ["a.md"]}) |> tool_ok!() |> json_response(200)
+      conn
+      |> call_tool("get_notes", %{"paths" => ["a.md"], "format" => "both"})
+      |> tool_ok!()
+      |> json_response(200)
 
     [note] = body["result"]["structuredContent"]["notes"]
     {result_text(body), note}
@@ -450,7 +453,7 @@ defmodule Engram.MCP.HandlersSingleReadTest do
        ctx do
     body =
       ctx.conn
-      |> call_tool("get_notes", %{"paths" => ["a.md"], "section" => "Body"})
+      |> call_tool("get_notes", %{"paths" => ["a.md"], "section" => "Body", "format" => "both"})
       |> tool_ok!()
       |> json_response(200)
 
@@ -466,7 +469,7 @@ defmodule Engram.MCP.HandlersSingleReadTest do
   test "an outline read hands back no hash either", ctx do
     body =
       ctx.conn
-      |> call_tool("get_notes", %{"paths" => ["a.md"], "outline" => true})
+      |> call_tool("get_notes", %{"paths" => ["a.md"], "outline" => true, "format" => "both"})
       |> tool_ok!()
       |> json_response(200)
 
@@ -498,7 +501,8 @@ defmodule Engram.MCP.HandlersSingleReadTest do
     end
 
     Engram.DataCase.clear_request_caches()
-    call = fn -> call_tool(conn, "get_notes", %{"paths" => ["a.md", "b.md"]}) |> tool_ok!() end
+    args = %{"paths" => ["a.md", "b.md"], "format" => "both"}
+    call = fn -> call_tool(conn, "get_notes", args) |> tool_ok!() end
     call.()
     {conn2, qs} = QueryRecorder.record(call)
 
@@ -748,7 +752,7 @@ defmodule Engram.MCP.HandlersSingleReadTest do
 
       [note] =
         conn
-        |> call_tool("get_notes", %{"paths" => [path]})
+        |> call_tool("get_notes", %{"paths" => [path], "format" => "both"})
         |> tool_ok!()
         |> json_response(200)
         |> get_in(["result", "structuredContent", "notes"])

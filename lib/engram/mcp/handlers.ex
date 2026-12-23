@@ -2710,29 +2710,27 @@ defmodule Engram.MCP.Handlers do
   def get_notes_budget, do: @get_notes_budget
 
   @doc """
-  `get_notes` as the MCP controller sends it: the same reply, with each note
-  body escaped for JSON once and shared by the text block and
-  `structuredContent` (`Engram.JsonStrings.Text`). The text is a `Text`, not
-  a binary, and each `content` a `Jason.Fragment`; the encoded bytes are
-  what `handle/4`'s reply encodes to.
+  `get_notes` as the MCP controller sends it: `handle/4`'s reply cut down to
+  what `format` asks for, with each note body escaped for JSON once
+  (`Engram.JsonStrings.Text`). The text block is a `Text`, not a binary, and
+  each `content` a `Jason.Fragment`; with `format: "both"` the two share the
+  escaped body and the encoded bytes are what `handle/4`'s reply encodes to.
   """
   def get_notes_wire(user, vault, args) do
     case args["format"] do
-      f when f in [nil, "both"] -> get_notes(user, vault, args, :wire)
-      "text" -> user |> get_notes(vault, args, :wire) |> reply_format(:text)
+      "both" -> get_notes(user, vault, args, :wire)
+      f when f in [nil, "text"] -> user |> get_notes(vault, args, :wire) |> reply_format(:text)
       "json" -> user |> get_notes(vault, args, :wire) |> reply_format(:json)
       _ -> {:error, ~s(format must be "both", "text" or "json")}
     end
   end
 
-  # `text` carries every body once, in the text block: structuredContent stays
-  # (get_notes advertises an outputSchema, and a client such as the MCP TS SDK
-  # throws when such a tool succeeds without it) but drops each `content` and
-  # `outline`, the parts the text block already carries.
-  # `json` keeps the payload and shrinks the text block to a stub. Errors pass
-  # through.
-  defp reply_format({:ok, text, %{"notes" => notes}}, :text),
-    do: {:ok, text, %{"notes" => Enum.map(notes, &Map.drop(&1, ["content", "outline"]))}}
+  # `text` (the default) is the text block alone. Clients differ in which part
+  # they give the model: some take structuredContent over the text (Claude
+  # Code), some both. With no structuredContent every one of them shows each
+  # note once. `json` keeps the payload and shrinks the text block to a stub.
+  # Errors pass through.
+  defp reply_format({:ok, text, _structured}, :text), do: {:ok, text}
 
   defp reply_format({:ok, _text, %{"notes" => notes} = structured}, :json),
     do: {:ok, "#{length(notes)} note(s) returned in structuredContent.", structured}
