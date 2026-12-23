@@ -167,6 +167,9 @@ defmodule Engram.Vector.QdrantTurbo4Test do
   end
 
   test "a new collection made with the 4-bit vector only is written and searched" do
+    # Off suite-wide, and then the app never asks for the server's version and
+    # creates the layout for an old one, which has no 4-bit vector.
+    ServiceConfig.put_override(:qdrant_reconcile_config, true)
     ServiceConfig.put_override(:dense4_create, true)
     col = "engram_turbo4_new_" <> Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
     assert :ok = Qdrant.ensure_collection(col, @dims)

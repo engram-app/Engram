@@ -106,8 +106,11 @@ leave the read off until a new `verified` line: its count finds those points.
 - A node that cannot tell which vectors the collection has refuses the write
   while `dense4_write` is on or its flags have not loaded. The job retries, on
   the vectors it already paid for.
-- Adding the vector forgets an earlier fill, so a restored or new collection is
-  never read on an old verification.
+- Adding the vector forgets an earlier fill, so a new collection, or one restored
+  from a backup made before the add, is never read on an old verification.
+- **A backup made after the add but before its `verified` line** has the vector,
+  so the old verification stays. Set `dense4_read: false` before the restore, keep
+  `dense4_fill` on, and turn the read on only after a new `verified` line.
 
 ## The delete
 
