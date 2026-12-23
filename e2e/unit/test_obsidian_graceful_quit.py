@@ -114,3 +114,18 @@ def test_never_exits_falls_back_to_pkill(monkeypatch) -> None:
     monkeypatch.setattr(obsidian.time, "monotonic", lambda: next(monotonic))
     with pytest.warns(ObsidianQuitPath, match="pkill -9 .still running"):
         assert inst._graceful_quit(timeout=5) is False
+
+
+@pytest.mark.parametrize("kill", [False, True])
+def test_a_kill_keeps_the_profile_and_skips_the_quit(monkeypatch, tmp_path, kill) -> None:
+    inst = ObsidianInstance.__new__(ObsidianInstance)
+    inst.name = "B"
+    inst.config_dir = tmp_path
+    inst._obsidian_proc = inst._xvfb_proc = None
+    quits: list[bool] = []
+    monkeypatch.setattr(inst, "_graceful_quit", lambda: quits.append(True))
+    monkeypatch.setattr(obsidian.subprocess, "run", lambda *_a, **_k: None)
+    monkeypatch.setattr(obsidian.time, "sleep", lambda _s: None)
+    inst.stop(keep_config=True, kill=kill)
+    assert quits == ([] if kill else [True])
+    assert tmp_path.exists() and inst._config_kept
