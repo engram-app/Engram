@@ -363,30 +363,32 @@ defmodule Engram.NotesBatchTest do
       user: user,
       vault: vault
     } do
-      cost = fn folder, notes ->
-        for n <- 1..notes do
-          path = "#{folder}/n#{n}.md"
-          {:ok, _} = Notes.upsert_note(user, vault, %{path: path}, actor: "api")
-        end
+      notes = 20
 
-        {result, queries} =
-          Engram.QueryRecorder.record(fn ->
-            Engram.Folders.delete(user, vault, folder, recursive: true)
-          end)
-
-        assert {:ok, %{notes: ^notes}} = result
-        me = self()
-        Enum.count(queries, &(&1.pid == me))
+      for n <- 1..notes do
+        {:ok, _} = Notes.upsert_note(user, vault, %{path: "Big/n#{n}.md"}, actor: "api")
       end
 
-      # The first delete warms the node's caches (gates, keys), so the two
-      # compared ones differ in size only.
-      cost.("Warm", 1)
-      small = cost.("Small", 5)
-      large = cost.("Large", 20)
+      {result, queries} =
+        Engram.QueryRecorder.record(fn ->
+          Engram.Folders.delete(user, vault, "Big", recursive: true)
+        end)
 
-      # Pinned at today's cost; the fix makes the two sizes equal.
-      assert large - small == 2 * (20 - 5), "5 notes: #{small}, 20 notes: #{large}"
+      assert {:ok, %{notes: ^notes}} = result
+
+      # Statements that ran at least once per note. Not the total of two
+      # sizes: the `:note_split` cache is node-wide and lives 60 s, so either
+      # run can pay one more read (`DataCase.clear_request_caches/0`).
+      me = self()
+
+      per_note =
+        queries
+        |> Enum.filter(&(&1.pid == me))
+        |> Enum.frequencies_by(& &1.sql)
+        |> Enum.filter(fn {_sql, runs} -> runs >= notes end)
+
+      # Pinned at today's cost; the fix empties this list.
+      assert [{_, ^notes}, {_, ^notes}] = per_note
     end
   end
 
