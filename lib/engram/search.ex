@@ -844,6 +844,7 @@ defmodule Engram.Search do
           |> then(&put_vault_filter(&1, vault, opts))
           |> Keyword.merge(filter_kw)
           |> Keyword.put(:with_vector, diversify? and phrases == [])
+          |> Keyword.put(:mark_dense_only, phrases != [])
           |> Keyword.put(:full_precision, profile.full_precision)
           |> Keyword.put(:tenant_idf, mode in [:keyword, :hybrid] and tenant_idf?(user))
           |> Keyword.put(:vector_outage, if(mode in [:keyword, :hybrid], do: VectorOutage.new()))

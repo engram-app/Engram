@@ -137,6 +137,21 @@ defmodule Engram.Search.FusionTest do
       assert top.([]) == "dense-top"
     end
 
+    test "Qdrant.fuse/4 marks the hits only the dense leg returned, when asked" do
+      pt = fn id -> %{qdrant_id: id, score: 0.0} end
+      legs = [Enum.map(["both", "d1"], pt), Enum.map(["both", "k1"], pt)]
+
+      marked = fn legs, opts ->
+        {:ok, hits} = Qdrant.fuse(nil, legs, 10, opts)
+        for %{dense_only: true, qdrant_id: id} <- hits, do: id
+      end
+
+      assert marked.(legs, mark_dense_only: true) == ["d1"]
+      assert marked.(legs, []) == []
+      # The keyword leg failed: its silence says nothing about a hit.
+      assert marked.([hd(legs)], mark_dense_only: true) == []
+    end
+
     test "one leg (the keyword leg failed) fuses with the dense weight only" do
       dense = [hit("a", 0.9), hit("b", 0.8)]
       assert [dense] |> Fusion.hybrid(:natural) |> ids() == ["a", "b"]

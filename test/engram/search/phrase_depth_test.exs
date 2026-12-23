@@ -1,11 +1,14 @@
 defmodule Engram.Search.PhraseDepthTest do
   @moduledoc """
-  How deep a quoted search looks, and what it loads to do so: the second
-  hundred candidates are read and decrypted only when the first hundred
-  cannot fill the page with exact matches, and the dense vectors are fetched
-  for the page's pool, never for every candidate checked.
+  How deep a quoted search looks, and what it loads to do so: past the
+  first hundred candidates, at most fifty more that the keyword leg returned
+  are read and decrypted, only when the first hundred cannot fill the page
+  with exact matches, and the dense vectors are fetched for the page's pool,
+  never for every candidate checked.
   """
   use Engram.DataCase, async: false
+
+  import Mox
 
   alias Engram.{Crypto, Indexing, Notes, Search, ServiceConfig}
   alias Engram.Notes.ChunkPoint
@@ -43,30 +46,75 @@ defmodule Engram.Search.PhraseDepthTest do
     assert {:ok, [top | _] = hits} = search(ctx, ~s("red fox"))
     assert top.qdrant_id == point_id(150)
     assert length(hits) == 5
-    assert received(:loaded) == [100, 100]
+    assert received(:loaded) == [100, 50]
   end
 
-  test "both hundreds are ranked together: the first one's match stays ahead", ctx do
-    corpus(ctx, [40, 150, 200])
+  test "both loads are ranked together: the first one's match stays ahead", ctx do
+    corpus(ctx, [40, 120, 150])
 
     assert {:ok, hits} = search(ctx, ~s("red fox"))
-    assert hits |> Enum.take(3) |> ids() == [40, 150, 200]
+    assert hits |> Enum.take(3) |> ids() == [40, 120, 150]
   end
 
-  test "a phrase past rank 200 is not looked for", ctx do
-    corpus(ctx, [201])
+  test "a phrase past the 150 loaded is not looked for", ctx do
+    corpus(ctx, [151])
 
     assert {:ok, hits} = search(ctx, ~s("red fox"))
     assert ids(hits) == [1, 2, 3, 4, 5]
     assert received(:asked) == [200]
   end
 
-  test "the second hundred is not loaded when the first fills the page", ctx do
+  test "nothing more is loaded when the first hundred fills the page", ctx do
     corpus(ctx, [10, 20, 30, 40, 50, 150])
 
     assert {:ok, hits} = search(ctx, ~s("red fox"))
     assert ids(hits) == [10, 20, 30, 40, 50]
     assert received(:loaded) == [100]
+  end
+
+  # Keyword leg: ranks 1..150. Meaning leg: 60 other chunks. An exact-shaped
+  # query weighs the keyword leg double, so keyword rank 110 is fused near
+  # 165: past 150 unless the meaning-only hits before it cost no load.
+  test "past the first hundred, hits only the meaning leg returned are skipped", ctx do
+    corpus(ctx, [110])
+
+    stub(Engram.MockEmbedder, :embed_texts, fn _texts, _opts -> {:ok, [[0.1, 0.2]]} end)
+
+    Bypass.stub(ctx.bypass, "POST", "/collections/engram_notes/points/query/batch", fn conn ->
+      leg = fn ranks -> %{points: for(i <- ranks, do: %{id: point_id(i), score: 1 / i})} end
+      json(conn, %{result: [leg.(151..210), leg.(1..150)]})
+    end)
+
+    assert {:ok, [top | _] = hits} = search(ctx, ~s("red fox"), mode: :hybrid)
+    assert top.qdrant_id == point_id(110)
+    refute Enum.any?(hits, &is_map_key(&1, :dense_only))
+    assert [100, more] = received(:loaded)
+    assert more <= 50
+  end
+
+  # Points outlive their trashed note until the index delete runs.
+  test "trashed notes in the first hundred do not leave the page short", ctx do
+    corpus(ctx, [170])
+
+    {:ok, _} =
+      Repo.with_tenant(ctx.user.id, fn ->
+        Repo.update_all(
+          from(n in Notes.Note,
+            where:
+              n.id in subquery(
+                from(p in ChunkPoint,
+                  where: p.point_id in ^Enum.map(1..150, &point_id/1),
+                  select: p.note_id
+                )
+              )
+          ),
+          set: [deleted_at: DateTime.utc_now()]
+        )
+      end)
+
+    assert {:ok, hits} = search(ctx, ~s("red fox"))
+    assert ids(hits) == [170, 151, 152, 153, 154]
+    assert received(:loaded) == [100, 100]
   end
 
   # A grouped page counts notes; two phrases count only when a chunk has both.

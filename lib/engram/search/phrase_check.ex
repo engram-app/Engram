@@ -5,10 +5,10 @@ defmodule Engram.Search.PhraseCheck do
   sparse entries), so word order is verified here instead, on the text the
   search path already loaded and decrypted.
 
-  The top `candidates/0` fused hits are checked, the second hundred only when
-  the first cannot fill the page (`check/5`), with the indexer's own
-  tokenizer (`Engram.Native.phrase_matches_nif/4`: same normalisation,
-  stemming and CJK bigrams, not a substring test). Hits that hold more of the
+  The top 100 fused hits are checked, and up to 50 of the next hundred when
+  those cannot fill the page (`check/5`), with the indexer's own tokenizer
+  (`Engram.Native.phrase_matches_nif/4`: same normalisation, stemming and CJK
+  bigrams, not a substring test). Hits that hold more of the
   quoted phrases move above the rest; the order inside each group is kept and
   nothing is dropped. A hit with no text is simply unverified.
 
@@ -17,17 +17,20 @@ defmodule Engram.Search.PhraseCheck do
   then sorts above every unverified hit, and above a hit with fewer phrases.
   """
 
-  # Fused candidates checked, how many are loaded before the rest, and the
-  # text read from each. 200, not 100: with the doubled chunk sizes the right
-  # chunk ranks past 100 more often (quoted nDCG@10 against the smaller
-  # chunks: 0.98 at 100, 1.00 at 200). A floor point holds a whole note (up
-  # to 1 MiB), so a phrase past `@max_text_bytes` of one stays unverified
-  # rather than costing a megabyte of tokenizing per hit.
+  # Fused ids fetched for a quoted query, how many are loaded and checked
+  # first, how many more after that, and the text read from each. Past 100
+  # because with the doubled chunk sizes the right chunk ranks lower. 50 more
+  # and not the whole second hundred: about as good for half the extra loads
+  # (quoted nDCG@10 on doubled chunks against the smaller ones: 0.980 at 100,
+  # 0.998 at 100 + 50, 1.000 at 200). A floor point holds a whole note (up to
+  # 1 MiB), so a phrase past `@max_text_bytes` of one stays unverified rather
+  # than costing a megabyte of tokenizing per hit.
   @candidates 200
   @first 100
+  @more 50
   @max_text_bytes 65_536
 
-  @doc "The most fused candidates checked, so how many ids a quoted query fetches."
+  @doc "How many fused ids a quoted query fetches."
   # No @spec: the body is a literal, so dialyzer rejects any wider contract.
   def candidates, do: @candidates
 
@@ -35,9 +38,14 @@ defmodule Engram.Search.PhraseCheck do
   Loads `ranked` (hits without text) with `load`, and promotes the hits that
   hold `phrases`. Loading is what a check costs: each hit's note is read,
   decrypted and chunked again. So the first #{@first} hits are loaded (or
-  `pool`, the hits the page is cut from, when that is more), and the rest
-  only when `full?` says that the hits of the first load which hold every
-  phrase do not fill the page.
+  `pool`, the hits the page is cut from, when that is more), and more only
+  when `full?` says that the hits of the first load which hold every phrase
+  do not fill the page: the next #{@more} the keyword leg returned. A hit
+  marked `:dense_only` (`Engram.Vector.Qdrant.fuse/4`) is skipped there: the
+  keyword leg did not return it, so it hardly ever holds the phrase's words.
+
+  When the first load leaves fewer than `pool` hits (trashed notes, notes
+  out of scope), all the rest is loaded, so the page is not cut short.
 
   `load` answers `{:ok, {hits_with_text, rows}}`, and `check/5` the same with
   the rows of both loads. A failed second load leaves the first one's result.
@@ -51,10 +59,12 @@ defmodule Engram.Search.PhraseCheck do
         ) :: {:ok, {[map()], map()}} | {:error, term()}
   def check(ranked, {phrases, language}, pool, load, full?) do
     {first, rest} = Enum.split(ranked, max(@first, pool))
+    load = fn hits -> hits |> Enum.map(&Map.delete(&1, :dense_only)) |> load.() end
 
     with {:ok, {hits, rows}} <- load.(first) do
       counts = hits |> Enum.take(@candidates) |> counts(phrases, language)
       exact = for {hit, n} <- Enum.zip(hits, counts), n == length(phrases), do: hit
+      rest = if length(hits) < pool, do: rest, else: next_keyword_hits(rest)
 
       with true <- rest != [] and not full?.(exact, rows),
            {:ok, {more, more_rows}} <- load.(rest) do
@@ -64,6 +74,9 @@ defmodule Engram.Search.PhraseCheck do
       end
     end
   end
+
+  defp next_keyword_hits(rest),
+    do: rest |> Enum.reject(&is_map_key(&1, :dense_only)) |> Enum.take(@more)
 
   @doc """
   `candidates`, the ones holding more of `phrases` first. `counted`: the

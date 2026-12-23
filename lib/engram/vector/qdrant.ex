@@ -2351,7 +2351,9 @@ defmodule Engram.Vector.Qdrant do
   keyword store whose leg runs outside this service
   (`Engram.KeywordStore.Tantivy`). `:scope_first` (a post-filtered search:
   a MapSet of the legs' in-scope point ids) fuses the scope's ranks, not
-  the tenant's (`scope_first/1`).
+  the tenant's (`scope_first/1`). `:mark_dense_only` (a quoted search,
+  `Engram.Search.PhraseCheck`) puts `dense_only: true` on each hit the
+  keyword leg did not return.
   """
   @spec fuse(String.t() | nil, [[map()]], pos_integer(), keyword()) ::
           {:ok, [map()]} | {:error, term()}
@@ -2367,6 +2369,7 @@ defmodule Engram.Vector.Qdrant do
       |> Enum.take(limit)
 
     hits = for %{id: id, score: score} <- fused, do: %{qdrant_id: id, score: score}
+    hits = if search_opts[:mark_dense_only], do: mark_dense_only(hits, legs), else: hits
 
     # With nothing to fetch, the fused ids are the result: a point deleted
     # since the legs has no chunk row either, and search drops it there.
@@ -2374,6 +2377,17 @@ defmodule Engram.Vector.Qdrant do
       do: do_attach_vectors(col || collection(), hits),
       else: {:ok, hits}
   end
+
+  defp mark_dense_only(hits, [_dense, keyword]) do
+    found = MapSet.new(keyword, & &1.id)
+
+    Enum.map(hits, fn hit ->
+      if MapSet.member?(found, hit.qdrant_id), do: hit, else: Map.put(hit, :dense_only, true)
+    end)
+  end
+
+  # The keyword leg failed: its silence says nothing about a hit.
+  defp mark_dense_only(hits, _dense_alone), do: hits
 
   @doc """
   `hits` (each with a `:qdrant_id`), in order, each given its point's dense
