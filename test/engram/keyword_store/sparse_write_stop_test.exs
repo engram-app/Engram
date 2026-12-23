@@ -9,6 +9,7 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
   use Engram.DataCase, async: false
   use Oban.Testing, repo: Engram.Repo
 
+  import Engram.ServiceFlagsHelpers
   import Mox
 
   alias Engram.Crypto
@@ -22,6 +23,7 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
   alias Engram.Parsers.Markdown
   alias Engram.Rebuild
   alias Engram.ServiceConfig
+  alias Engram.ServiceConfig.Flags
   alias Engram.Vector.Qdrant
   alias Engram.Workers.EmbedNote
   alias Engram.Workers.RebuildStaleNote
@@ -34,7 +36,7 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
   @content "# Plan\n\nRunning containers in production.\n\n## Notes\n\nDeploying daily."
   @upsert_op Feed.ops().upsert
 
-  setup do
+  setup tags do
     bypass = Bypass.open()
     ServiceConfig.put_override(:qdrant_url, "http://localhost:#{bypass.port}")
     test_pid = self()
@@ -81,7 +83,9 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
     Engram.KeywordStoreRecorder.install()
     ServiceConfig.put_override(:keyword_feed, true)
     ServiceConfig.put_override(:keyword_read, :tantivy)
-    ServiceConfig.put_override(:keyword_sparse_write, false)
+
+    # `:stop_by_flag`: a flags file says so instead, and before it loads, nothing does.
+    if !tags[:stop_by_flag], do: ServiceConfig.put_override(:keyword_sparse_write, false)
 
     %{user: user, vault: vault, info: info, bypass: bypass}
   end
@@ -355,6 +359,93 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
       assert stamp(during) == target()
       assert IndexVersions.run_pass() == :done
       assert Cursor.get("keyword:sparse_gap") == nil
+    end
+
+    # A restart during the stop: jobs run before the flags reader's first load,
+    # so the boot sweep reads the default, "written".
+    test "a boot sweep before the flags load keeps the marker, and the undo still heals", ctx do
+      :ok = DataMigrations.mark_done(IndexVersions.name(), IndexVersions.version())
+      skipped = write(ctx, @content)
+      :ok = embed(ctx, skipped)
+      assert stamp(skipped) == -target()
+      marker = Cursor.get("keyword:sparse_gap")
+      assert marker
+      Repo.delete_all(Oban.Job)
+
+      use_source({:file, "/nonexistent.json"})
+      ServiceConfig.put_override(:keyword_sparse_write, true)
+      assert :ok = perform_job(ReconcileEmbeddings, %{})
+      assert Cursor.get("keyword:sparse_gap") == marker
+
+      # The flags load (the stop), then the undo.
+      ServiceConfig.put_override(:keyword_sparse_write, false)
+      ExUnit.CaptureLog.capture_log(fn -> start_flags(%{}) end)
+      Repo.delete_all(Oban.Job)
+      ServiceConfig.put_override(:keyword_sparse_write, true)
+      assert swept() == [skipped.id]
+      assert :ok = refresh(ctx, skipped)
+      assert IndexVersions.run_pass() == :done
+    end
+
+    # The same restart through the app's own boot child and a real flags file.
+    # On staging the first load came 0.9 s after the sweep could start.
+    @tag :stop_by_flag
+    test "the node's boot sweep waits for the flags, and the undo still heals", ctx do
+      ServiceConfig.put_override(:service_overrides_enabled, true)
+      path = start_flags(%{"keyword_sparse_write" => false})
+      skipped = write(ctx, @content)
+      :ok = embed(ctx, skipped)
+      assert stamp(skipped) == -target()
+      marker = Cursor.get("keyword:sparse_gap")
+      assert marker
+      Repo.delete_all(Oban.Job)
+
+      :ok = stop_supervised(Flags)
+      :persistent_term.erase({Flags, :flags})
+      assert KeywordStore.sparse_written?(), "HARNESS: the default is not the wrong answer"
+
+      {Task, sweep} = Engram.Application.boot_sweep_child(queues: [maintenance: 2])
+      booting = Task.async(sweep)
+      assert Task.yield(booting, 1_000) == nil
+      refute_enqueued(worker: ReconcileEmbeddings)
+
+      # Another sweep, the cron's, on the node at that moment.
+      assert :ok = perform_job(ReconcileEmbeddings, %{})
+      assert Cursor.get("keyword:sparse_gap") == marker
+
+      start_supervised!({Flags, {:file, path}})
+      assert {:ok, _} = Task.yield(booting, 10_000)
+      assert_enqueued(worker: ReconcileEmbeddings)
+      refute KeywordStore.sparse_written?()
+      assert swept() == []
+      assert Cursor.get("keyword:sparse_gap") == marker
+
+      Repo.delete_all(Oban.Job)
+      write_flags(path, %{"keyword_sparse_write" => true})
+      assert swept() == [skipped.id]
+      assert :ok = refresh(ctx, skipped)
+      assert stamp(skipped) == target()
+      assert Cursor.get("keyword:sparse_gap") == nil
+      assert IndexVersions.run_pass() == :done
+    end
+
+    # A sweep that ran just before such a restart left the note a cooldown and
+    # no refresh. The check must not close before the cooldown ends.
+    test "a note in a cooldown at the undo is refreshed by a later plain run", ctx do
+      :ok = DataMigrations.mark_done(IndexVersions.name(), IndexVersions.version())
+      note = write(ctx, @content)
+      :ok = embed(ctx, note)
+      Repo.delete_all(Oban.Job)
+      cooldown = "UPDATE notes SET embed_retry_after = now() + $1::int * interval '1 minute'"
+      Repo.query!(cooldown, [30])
+
+      ServiceConfig.put_override(:keyword_sparse_write, true)
+      assert swept() == []
+      assert :ok = perform_job(ReconcileEmbeddings, %{"mode" => "reverify"})
+
+      Repo.query!(cooldown, [-1])
+      Repo.delete_all(Oban.Job)
+      assert swept() == [note.id]
     end
 
     test "an edit after the stop does not vouch for the points it kept", ctx do
@@ -645,12 +736,12 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
     end
 
     test "what a node answers its peers: 1 only when it neither reads nor writes them" do
-      assert KeywordStore.sparse_unused() == 1
+      assert KeywordStore.sparse_quiet() == 1
       ServiceConfig.put_override(:keyword_sparse_write, true)
-      assert KeywordStore.sparse_unused() == 0
+      assert KeywordStore.sparse_quiet() == 0
       ServiceConfig.put_override(:keyword_sparse_write, false)
       ServiceConfig.put_override(:keyword_read, :sparse)
-      assert KeywordStore.sparse_unused() == 0
+      assert KeywordStore.sparse_quiet() == 0
     end
 
     test "refuses a collection that is not idle and healthy", ctx do

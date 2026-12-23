@@ -50,6 +50,10 @@ defmodule Engram.Workers.CronScanBoundTest do
       "notes_trashed_user_deleted_at (partial): a loose index scan of up to 1,001 owners from a persisted cursor (one row each), then at most 20 due rows for each of 50 served owners; 50 purged per run, 10 per tenant; rows read do not grow with any owner's backlog (TrashPurgeTest, bounded discovery); off unless the trash_purge flag is on",
     Engram.Workers.BodyDriftAuditRun =>
       "notes by primary key, 100-row keyset pages from a persisted cursor (maintenance_cursors), 20 s per hop behind the backfill pressure gate; one full walk per flag flip, one cursor row read otherwise; off unless the body_drift_audit flag is on",
+    Engram.Workers.DropKeywordVectors =>
+      "one maintenance_cursors row by name; off unless both keyword_vector_drop flags are set",
+    Engram.Workers.RebuildReport =>
+      "one count over live notes and one over rebuild_manifest per hour, 60 s timeout; off unless the rebuild_report flag is on, for the days of a rebuild",
     Engram.Workers.BodyKeepRun =>
       "notes by primary key, 100-row keyset pages from a persisted cursor (maintenance_cursors), 20 s per hop behind the backfill pressure gate; one full walk per flag flip, one cursor row read otherwise; off unless the body_keep flag is dry_run or on",
     Engram.Workers.CrdtCompact =>

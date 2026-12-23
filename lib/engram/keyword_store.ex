@@ -76,7 +76,11 @@ defmodule Engram.KeywordStore do
   alias Engram.KeywordStore.Shadow
   alias Engram.KeywordStore.Tantivy
   alias Engram.ServiceConfig
+  alias Engram.ServiceConfig.Flags
   alias Engram.Vector.Qdrant
+
+  # How long a node must have been up before the vectors may be dropped.
+  @quiet_ms :timer.minutes(10)
 
   @type user_id :: String.t() | Ecto.UUID.t()
   @type point_id :: String.t()
@@ -177,12 +181,15 @@ defmodule Engram.KeywordStore do
   Delete every stored sparse vector (`Qdrant.drop_keyword_vector/2`).
   IRREVERSIBLE: follow `docs/context/qdrant-keyword-vector-drop.md`.
   `confirm` is the collection's name, typed out. Refused while this node or
-  any other still reads or writes them: each node polls the flags for itself,
-  and an older release does not know them. `opts` as
-  `Engram.Cluster.Readiness.peers_report/4`, whose refusals it returns.
+  any other still reads or writes them, or booted a moment ago
+  (`sparse_quiet/0`): each node polls the flags for itself, and an older
+  release does not know them. `opts` as
+  `Engram.Cluster.Readiness.peers_report/4`, whose refusals it returns, plus
+  `:before_delete` (`Qdrant.drop_keyword_vector/3`).
   """
   @spec drop_sparse_vectors(String.t(), keyword()) :: :ok | {:error, term()}
   def drop_sparse_vectors(confirm, opts \\ []) do
+    {before_delete, opts} = Keyword.pop(opts, :before_delete, fn _info -> :ok end)
     col = Qdrant.collection_name()
 
     cond do
@@ -192,20 +199,32 @@ defmodule Engram.KeywordStore do
       sparse_written?() ->
         {:error, :sparse_store_in_use}
 
+      sparse_quiet() != 1 ->
+        {:error, :booted_recently}
+
       true ->
-        case Readiness.peers_report(__MODULE__, :sparse_unused, 1, opts) do
-          :ok -> Qdrant.drop_keyword_vector(col)
+        case Readiness.peers_report(__MODULE__, :sparse_quiet, 1, opts) do
+          :ok -> Qdrant.drop_keyword_vector(col, Qdrant.server_version(), before_delete)
           blocked -> {:error, blocked}
         end
     end
   end
 
   @doc """
-  1 when this node neither reads nor writes the sparse store, else 0: what
-  `drop_sparse_vectors/2` asks every other node.
+  1 when this node neither reads nor writes the sparse store and has been up
+  for 10 minutes, else 0: what `drop_sparse_vectors/2` asks every other node.
+  Until its flags load a booting node writes the vectors again, and a job that
+  began then can still be running.
   """
-  @spec sparse_unused() :: 0 | 1
-  def sparse_unused, do: if(sparse_written?(), do: 0, else: 1)
+  @spec sparse_quiet() :: 0 | 1
+  def sparse_quiet do
+    {uptime_ms, _} = :erlang.statistics(:wall_clock)
+
+    if Flags.settled?() and not sparse_written?() and
+         uptime_ms >= ServiceConfig.get(:keyword_drop_quiet_ms, @quiet_ms),
+       do: 1,
+       else: 0
+  end
 
   @doc """
   The store searches read: `:sparse` (default) or `:tantivy`.

@@ -61,7 +61,11 @@ defmodule Engram.Parsers.Markdown do
   # No @spec: the success typing is exactly these two integers, and dialyzer
   # rejects any wider contract as a supertype.
   def chunker_version,
-    do: if(ServiceConfig.get(:chunk_2x, false) == true, do: @chunker_2x, else: @chunker_version)
+    do: if(two_x?(), do: @chunker_2x, else: @chunker_version)
+
+  @doc "Whether this build cuts the doubled chunk sizes (`:chunk_2x`)."
+  @spec two_x?() :: boolean()
+  def two_x?, do: ServiceConfig.get(:chunk_2x, false) == true
 
   @doc "The chunk sizes of a chunker version (nil: before the stamp existed)."
   # No @spec, as `chunker_version/0`.
