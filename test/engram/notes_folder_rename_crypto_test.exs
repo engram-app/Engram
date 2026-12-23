@@ -187,6 +187,8 @@ defmodule Engram.NotesFolderRenameCryptoTest do
     {:ok, count} = Notes.rename_folder(user, vault, "Old", "New")
     # The notes; the two folders have no marker row to count.
     assert count == 4
+    # So their move is asserted on the folder rows.
+    assert Engram.Fixtures.explicit_folders(user, vault) == ["New", "New/Sub"]
 
     for {path, content} <- [
           {"New/a.md", "# A\nbody-a"},
