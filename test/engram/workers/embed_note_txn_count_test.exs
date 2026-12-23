@@ -11,6 +11,7 @@ defmodule Engram.Workers.EmbedNoteTxnCountTest do
 
   alias Engram.Notes
   alias Engram.QueryRecorder
+  alias Engram.TenantQueryCounter
   alias Engram.Workers.EmbedNote
 
   setup :verify_on_exit!
@@ -44,12 +45,6 @@ defmodule Engram.Workers.EmbedNoteTxnCountTest do
     %{user: user, vault: vault, note: note, bypass: bypass}
   end
 
-  defp tenant_enters(fun) do
-    {_, queries} = QueryRecorder.record(fun)
-    me = self()
-    for %{pid: ^me, source: "tenant_enter"} = q <- queries, do: q
-  end
-
   test "a full EmbedNote job opens at most 7 tenant transactions",
        %{user: user, vault: vault, note: note} do
     # avgdl is cached per vault (10 min), so a steady stream of jobs reads it
@@ -58,7 +53,7 @@ defmodule Engram.Workers.EmbedNoteTxnCountTest do
     _ = Engram.KeywordIndex.Stats.avgdl(user.id, vault.id)
 
     enters =
-      tenant_enters(fn ->
+      TenantQueryCounter.count_tenant_enters(fn ->
         assert :ok = perform_job(EmbedNote, %{note_id: note.id, user_id: user.id})
       end)
 
@@ -92,7 +87,7 @@ defmodule Engram.Workers.EmbedNoteTxnCountTest do
       )
 
     enters =
-      tenant_enters(fn ->
+      TenantQueryCounter.count_tenant_enters(fn ->
         assert :ok = perform_job(EmbedNote, %{note_id: note.id, user_id: user.id})
       end)
 

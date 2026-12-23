@@ -46,12 +46,7 @@ defmodule Engram.Release.NotesPathContractTest do
     # This suite starts from release O's shape, with the columns back.
     unboxed(fn -> Enum.each(restore, &Repo.query!/1) end)
 
-    unboxed(fn ->
-      Repo.query!(
-        "CREATE UNIQUE INDEX IF NOT EXISTS #{NotesPathExpand.unique_index()} " <>
-          NotesPathExpand.unique_on()
-      )
-    end)
+    unboxed(fn -> Engram.ProdShape.recontract!(Repo, NotesPathExpand) end)
 
     # The ledgers as found, put back on exit: `mix test` runs the boot steps
     # (`engram.migrate`) before the suite, so a ledger this test leaves open

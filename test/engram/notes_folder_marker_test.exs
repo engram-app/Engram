@@ -11,8 +11,6 @@ defmodule Engram.NotesFolderMarkerTest do
     %{user: user, vault: vault}
   end
 
-  defp explicit(user, vault), do: elem(Notes.list_explicit_folders(user, vault), 1)
-
   # A self-host before its folder ledger closes.
   describe "marker rows" do
     setup {Engram.Fixtures, :marker_rows}
@@ -50,7 +48,7 @@ defmodule Engram.NotesFolderMarkerTest do
       assert {:ok, %{id: id, folder: "Projects/Active"}} =
                Notes.create_folder_marker(user, vault, "Projects/Active")
 
-      assert explicit(user, vault) == ["Projects/Active"]
+      assert Engram.Fixtures.explicit_folders(user, vault) == ["Projects/Active"]
 
       row = Engram.Repo.get!(Engram.Folders.Folder, id, skip_tenant_check: true)
       assert row.explicit
@@ -83,16 +81,16 @@ defmodule Engram.NotesFolderMarkerTest do
 
       {:ok, m2} = Notes.create_folder_marker(user, vault, "Trash")
       assert m2.id == m1.id
-      assert explicit(user, vault) == ["Trash"]
+      assert Engram.Fixtures.explicit_folders(user, vault) == ["Trash"]
     end
   end
 
   describe "delete_folder_marker/3" do
     test "an existing folder is no longer listed", %{user: user, vault: vault} do
       {:ok, _} = Notes.create_folder_marker(user, vault, "Doomed")
-      assert explicit(user, vault) == ["Doomed"]
+      assert Engram.Fixtures.explicit_folders(user, vault) == ["Doomed"]
       assert {:ok, :deleted} = Notes.delete_folder_marker(user, vault, "Doomed")
-      assert explicit(user, vault) == []
+      assert Engram.Fixtures.explicit_folders(user, vault) == []
     end
 
     test "returns :not_found when no marker exists (idempotent caller-side)",

@@ -24,7 +24,6 @@ defmodule Engram.Folders.MarkerStopTest do
   end
 
   defp seq(user, vault), do: Vaults.current_seq(user.id, vault.id)
-  defp explicit(user, vault), do: elem(Notes.list_explicit_folders(user, vault), 1)
 
   # The rollback floor is above release D (0.90.0, `Engram.Release.FloorTest`):
   # the stop is live with no floor check.
@@ -39,7 +38,7 @@ defmodule Engram.Folders.MarkerStopTest do
              Folders.create_markers(u, v, ["A/B"])
 
     assert markers(v) == 0
-    assert explicit(u, v) == ["A/B"]
+    assert Engram.Fixtures.explicit_folders(u, v) == ["A/B"]
     assert FolderRows.tree(u)["A/B"].id == id
     assert seq(u, v) > before
 
@@ -87,7 +86,7 @@ defmodule Engram.Folders.MarkerStopTest do
     before = seq(u, v)
 
     assert {:ok, :deleted} = Notes.delete_folder_marker(u, v, "E")
-    assert explicit(u, v) == []
+    assert Engram.Fixtures.explicit_folders(u, v) == []
     assert seq(u, v) > before
     assert {:ok, :not_found} = Notes.delete_folder_marker(u, v, "E")
   end
@@ -98,11 +97,11 @@ defmodule Engram.Folders.MarkerStopTest do
     before = seq(u, v)
 
     assert {:ok, _} = Folders.delete(u, v, "Gone", recursive: true, op_id: op)
-    assert explicit(u, v) == []
+    assert Engram.Fixtures.explicit_folders(u, v) == []
     assert seq(u, v) > before
 
     assert {:ok, _} = Folders.restore_op(u, v, op)
-    assert explicit(u, v) == ["Gone/Inner"]
+    assert Engram.Fixtures.explicit_folders(u, v) == ["Gone/Inner"]
     assert markers(v) == 0
   end
 
@@ -114,7 +113,7 @@ defmodule Engram.Folders.MarkerStopTest do
 
     Repo.with_tenant!(u.id, fn -> Rows.soft_delete(u, v.id, ["F"], nil, since) end)
 
-    assert explicit(u, v) == ["F", "F/New"]
+    assert Engram.Fixtures.explicit_folders(u, v) == ["F", "F/New"]
   end
 
   # A rename, move or undo that places an explicit row inside a doomed folder
@@ -122,7 +121,7 @@ defmodule Engram.Folders.MarkerStopTest do
   # before markers stopped, so the op stamps `explicit_seq` like a create.
   defp delete_since(user, vault, folder, since) do
     Repo.with_tenant!(user.id, fn -> Rows.soft_delete(user, vault.id, [folder], nil, since) end)
-    explicit(user, vault)
+    Engram.Fixtures.explicit_folders(user, vault)
   end
 
   # B: a live row with nothing under it (its only note gone).
@@ -170,7 +169,7 @@ defmodule Engram.Folders.MarkerStopTest do
     assert stamp.() == x_before
 
     assert delete_since(u, v, "B", since) == ["B", "B/A", "B/A/x"]
-    assert "B/A/x" in explicit(u, v)
+    assert "B/A/x" in Engram.Fixtures.explicit_folders(u, v)
   end
 
   # Control: the same uncascaded move, but BEFORE the delete read its seq. The
@@ -298,7 +297,7 @@ defmodule Engram.Folders.MarkerStopTest do
       assert {:ok, _} = Folders.delete(u, v, "F", recursive: true)
     end)
 
-    assert "F/New" in explicit(u, v)
+    assert "F/New" in Engram.Fixtures.explicit_folders(u, v)
   end
 
   test "Folders.batch_delete keeps a folder made explicit during its scan", %{user: u, vault: v} do
@@ -308,14 +307,14 @@ defmodule Engram.Folders.MarkerStopTest do
       assert {:ok, _} = Folders.batch_delete(u, v, [id], [])
     end)
 
-    assert "G/New" in explicit(u, v)
+    assert "G/New" in Engram.Fixtures.explicit_folders(u, v)
   end
 
   test "the test lever off: creates insert markers (an open ledger's path)", %{user: u, vault: v} do
     Engram.ServiceConfig.put_override(:folder_marker_stop, false)
     {:ok, _} = Folders.create_markers(u, v, ["K"])
     assert markers(v) == 1
-    assert explicit(u, v) == ["K"]
+    assert Engram.Fixtures.explicit_folders(u, v) == ["K"]
   end
 
   # Review of #2707, MEDIUM 2: release J has no runtime switch back to
@@ -337,7 +336,7 @@ defmodule Engram.Folders.MarkerStopTest do
     end)
 
     assert markers(v) == 0
-    assert explicit(u, v) == ["Off", "Off/One"]
+    assert Engram.Fixtures.explicit_folders(u, v) == ["Off", "Off/One"]
 
     assert {:error, {:unknown_key, :folder_marker_stop}} =
              Engram.ServiceConfig.override(:folder_marker_stop, false, by: "t")
@@ -365,10 +364,10 @@ defmodule Engram.Folders.MarkerStopTest do
     # onto it merges A's row into B's.
     {:ok, n} = Notes.upsert_note(u, v, %{"path" => "B/n.md", "content" => "x"}, actor: "api")
     Engram.Fixtures.trash_notes!(n.id)
-    refute "B" in explicit(u, v)
+    refute "B" in Engram.Fixtures.explicit_folders(u, v)
 
     assert {:ok, _} = Folders.rename(u, v, "A", "B")
-    assert "B" in explicit(u, v)
+    assert "B" in Engram.Fixtures.explicit_folders(u, v)
   end
 
   test "an undo's merge target stays explicit", %{user: u, vault: v} do
@@ -377,7 +376,7 @@ defmodule Engram.Folders.MarkerStopTest do
     {:ok, _} = Folders.delete(u, v, "M", recursive: true, op_id: op)
     {:ok, _} = Notes.upsert_note(u, v, %{"path" => "M/n.md", "content" => "x"}, actor: "api")
     {:ok, _} = Folders.restore_op(u, v, op)
-    assert "M" in explicit(u, v)
+    assert "M" in Engram.Fixtures.explicit_folders(u, v)
   end
 
   test "Materialization counts a marker-less explicit folder as existing", %{user: u, vault: v} do
@@ -403,24 +402,24 @@ defmodule Engram.Folders.MarkerStopTest do
       Ecto.UUID.dump!(FolderRows.tree(u)["C"].id)
     ])
 
-    assert "C" in explicit(u, v)
+    assert "C" in Engram.Fixtures.explicit_folders(u, v)
     Engram.ReleaseIReconcile.pre_k_schema!()
     Engram.ReleaseIReconcile.run!()
-    refute "C" in explicit(u, v)
+    refute "C" in Engram.Fixtures.explicit_folders(u, v)
   end
 
   test "control: with the test lever off, creates still insert markers", %{user: u, vault: v} do
     Engram.ServiceConfig.put_override(:folder_marker_stop, false)
     {:ok, _} = Folders.create_markers(u, v, ["M"])
     assert markers(v) == 1
-    assert explicit(u, v) == ["M"]
+    assert Engram.Fixtures.explicit_folders(u, v) == ["M"]
   end
 
   test "the reconcile never clears a folder the stop made explicit", %{user: u, vault: v} do
     {:ok, _} = Folders.create_markers(u, v, ["Z"])
     Engram.ReleaseIReconcile.pre_k_schema!()
     Engram.ReleaseIReconcile.run!()
-    assert explicit(u, v) == ["Z"]
+    assert Engram.Fixtures.explicit_folders(u, v) == ["Z"]
   end
 
   # Only the FolderTable ledger gates the flag reads: listings never go back

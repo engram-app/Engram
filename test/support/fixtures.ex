@@ -1326,6 +1326,12 @@ defmodule Engram.Fixtures do
     :ok
   end
 
+  @doc "The folders a user made (`Notes.list_explicit_folders/2`), sorted."
+  def explicit_folders(user, vault) do
+    {:ok, folders} = Engram.Notes.list_explicit_folders(user, vault)
+    Enum.sort(folders)
+  end
+
   @doc "Every live note's path as a reader is shown it, sorted."
   def live_paths(user, vault) do
     ids =
@@ -1377,11 +1383,7 @@ defmodule Engram.Fixtures do
   sandbox transaction, so the rollback drops it with the test.
   """
   def name_live_index! do
-    Engram.Repo.query!(
-      "CREATE UNIQUE INDEX IF NOT EXISTS #{NotesPathExpand.unique_index()} #{NotesPathExpand.unique_on()}"
-    )
-
-    :ok
+    Engram.ProdShape.recontract!(Repo, NotesPathExpand)
   end
 
   @doc """

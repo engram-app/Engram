@@ -30,15 +30,13 @@ defmodule Engram.FolderMarkerTombstonesTest do
       moved
     end
 
-    defp explicit(user, vault), do: elem(Notes.list_explicit_folders(user, vault), 1)
-
     test "deleting a folder renamed onto a deleted name deletes the live one", ctx do
       rename_onto_deleted!(ctx.user, ctx.vault)
-      assert explicit(ctx.user, ctx.vault) == ["GateG"]
+      assert Engram.Fixtures.explicit_folders(ctx.user, ctx.vault) == ["GateG"]
 
       assert {:ok, :deleted} = Notes.delete_folder_marker(ctx.user, ctx.vault, "GateG")
       assert {:ok, :not_found} = Notes.delete_folder_marker(ctx.user, ctx.vault, "GateG")
-      assert explicit(ctx.user, ctx.vault) == []
+      assert Engram.Fixtures.explicit_folders(ctx.user, ctx.vault) == []
     end
 
     test "re-creating that folder returns the live one, not a new one", ctx do
@@ -46,7 +44,7 @@ defmodule Engram.FolderMarkerTombstonesTest do
 
       assert {:ok, folder} = Notes.create_folder_marker(ctx.user, ctx.vault, "GateG")
       assert folder.id == moved.id
-      assert explicit(ctx.user, ctx.vault) == ["GateG"]
+      assert Engram.Fixtures.explicit_folders(ctx.user, ctx.vault) == ["GateG"]
     end
 
     test "re-creating it after its delete brings back the one deleted last", ctx do
@@ -55,7 +53,7 @@ defmodule Engram.FolderMarkerTombstonesTest do
 
       assert {:ok, revived} = Notes.create_folder_marker(ctx.user, ctx.vault, "GateG")
       assert revived.id == moved.id
-      assert explicit(ctx.user, ctx.vault) == ["GateG"]
+      assert Engram.Fixtures.explicit_folders(ctx.user, ctx.vault) == ["GateG"]
     end
   end
 

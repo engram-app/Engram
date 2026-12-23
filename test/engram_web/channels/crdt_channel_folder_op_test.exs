@@ -20,14 +20,6 @@ defmodule EngramWeb.CrdtChannelFolderOpTest do
   defp id_of(user, vault, path),
     do: Repo.with_tenant!(user.id, fn -> Rows.ids_by_path(user, vault.id, [path]) end)[path]
 
-  defp explicit_folders(user, vault) do
-    rows =
-      Repo.with_tenant!(user.id, fn -> Engram.Notes.raw_explicit_folder_rows(user, vault) end)
-
-    {:ok, dek} = Crypto.get_dek(user)
-    rows |> Engram.Notes.decrypt_explicit_folder_rows(dek) |> Enum.map(& &1.folder) |> Enum.sort()
-  end
-
   defp join!(user, vault) do
     socket =
       socket(EngramWeb.UserSocket, "user_#{user.id}", %{
@@ -160,7 +152,7 @@ defmodule EngramWeb.CrdtChannelFolderOpTest do
       assert {:ok, _} = Engram.Notes.get_note(user, vault, "D/sub/n.md")
 
       # Both were kept empty folders; the merge leaves the target's alone.
-      assert explicit_folders(user, vault) == ["A", "B", "D/sub"]
+      assert Engram.Fixtures.explicit_folders(user, vault) == ["A", "B", "D/sub"]
       assert id_of(user, vault, "S/sub") == nil
 
       d = id_of(user, vault, "D")
