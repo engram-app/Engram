@@ -1,11 +1,12 @@
 defmodule Engram.Crypto.UserDekRotationNamesTest do
-  # A DEK rotation re-encrypts and re-keys the row names S2 added (O(1)
-  # folder rename plan): `notes` and `attachments` name envelopes, `name_hmac`
-  # and `name_ci_hmac` under the new filter key, stamped for the rewrapped
-  # nonce (a note's own name's, as it stores no path; an attachment's path's); `folders.name_ci_hmac` under the new filter key, stamped for
-  # the rewrapped name nonce. A name left under the old DEK would still carry
-  # a matching stamp after a path rewrap that wrote no name, so the backfill
-  # would never heal it: this is the only proof.
+  # A DEK rotation re-encrypts and re-keys the row names S2 added (O(1) folder
+  # rename plan): `notes` and `attachments` name envelopes, `name_hmac` and
+  # `name_ci_hmac` under the new filter key, stamped for the rewrapped nonce
+  # (a note's own name's, as it stores no path; an attachment's path's);
+  # `folders.name_ci_hmac` under the new filter key, stamped for the rewrapped
+  # name nonce. A name left under the old DEK would still carry a matching
+  # stamp after a path rewrap that wrote no name, so the backfill would never
+  # heal it: this is the only proof.
   use Engram.DataCase, async: false
 
   alias Engram.Attachments
