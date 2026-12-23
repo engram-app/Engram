@@ -533,6 +533,47 @@ defmodule Engram.MCP.HandlersTest do
       assert Enum.sort(paths) == ["Pg/n1.md", "Pg/n2.md", "Pg/n3.md"]
     end
 
+    # Claude Code moves a reply over 50,000 characters to a file.
+    test "a big folder comes in replies under 50,000 characters, each entry once", ctx do
+      {:ok, user} = Engram.Crypto.ensure_user_dek(ctx.user)
+      vault = ctx.vault
+      pad = String.duplicate("long name ", 18)
+
+      folders = for i <- 1..150, do: "Big/#{pad}#{i}"
+
+      for chunk <- Enum.chunk_every(folders, 50),
+          do: Engram.Folders.create_markers(user, vault, chunk)
+
+      notes = for i <- 1..120, do: "Big/#{pad}note #{i}.md"
+      for path <- notes, do: Engram.Fixtures.insert_note!(user, vault, %{path: path, title: path})
+
+      replies =
+        Stream.unfold(%{"folder" => "Big"}, fn
+          nil ->
+            nil
+
+          args ->
+            {:ok, text, reply} = Handlers.handle("list_folder", user, vault, args)
+            next = reply["next_cursor"]
+            {{text, reply}, next && Map.put(args, "cursor", next)}
+        end)
+        |> Enum.take(20)
+
+      for {text, reply} <- replies do
+        assert String.length(text) + String.length(Jason.encode!(reply)) < 50_000
+        assert reply["truncated"] == is_binary(reply["next_cursor"])
+      end
+
+      assert length(replies) in 3..19
+
+      listed = fn key, field ->
+        Enum.flat_map(replies, fn {_, r} -> Enum.map(r[key], & &1[field]) end)
+      end
+
+      assert Enum.sort(listed.("folders", "folder")) == Enum.sort(folders)
+      assert Enum.sort(listed.("notes", "path")) == Enum.sort(notes)
+    end
+
     test "no cursor on a small folder: everything, next_cursor null", %{user: user, vault: vault} do
       {:ok, user} = Engram.Crypto.ensure_user_dek(user)
 
