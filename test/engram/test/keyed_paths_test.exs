@@ -37,6 +37,12 @@ defmodule Engram.Test.KeyedPathsTest do
     assert unusable() == []
   end
 
+  test "the prod-shape check refuses a database on this shape" do
+    assert_raise RuntimeError, ~r/still there: .*notes_path_live/, fn ->
+      Engram.ProdShape.assert_applied!(Repo)
+    end
+  end
+
   test "a lookup by path reads the restored unique index", %{vault: vault} do
     QueryPlan.fresh!("notes")
     assert unusable() == []

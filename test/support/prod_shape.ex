@@ -37,7 +37,9 @@ defmodule Engram.ProdShape do
         raise "test DB is not on prod's schema shape: #{inspect(results)}"
       end
 
-      :ok
+      # `:skipped` says a ledger is closed, not that the drop is there: a
+      # reused database a killed run left on the older shape skips too.
+      assert_applied!(repo)
     after
       Application.put_env(:engram, :contract_floors, floors)
 
@@ -52,6 +54,30 @@ defmodule Engram.ProdShape do
   end
 
   @doc """
+  Raises unless the catalog itself is on prod's shape: release P's columns
+  and index and the `chunks` table gone, `notes_name_live` valid.
+  """
+  @spec assert_applied!(module()) :: :ok
+  def assert_applied!(repo) do
+    %{rows: [[left]]} =
+      repo.query!("""
+      SELECT array_remove(
+        ARRAY(SELECT 'notes.' || attname FROM pg_attribute
+              WHERE attrelid = 'public.notes'::regclass AND NOT attisdropped
+                AND attname IN ('path_ci_hmac', 'path_ci_id', 'path_length', 'path_len'))
+        || to_regclass('public.notes_path_live')::text
+        || to_regclass('public.chunks')::text, NULL)
+      """)
+
+    if left != [] do
+      raise "test DB is not on prod's schema shape, still there: #{Enum.join(left, ", ")}. " <>
+              "Put it back with Engram.ProdShape.recontract!/2, or recreate the database"
+    end
+
+    assert_name_guard!(repo)
+  end
+
+  @doc """
   Raises unless `notes_name_live` is still there and valid. Run after the
   suite: a test that drops it for good leaves every later one accepting a
   second live note at one folder and name, and nothing else notices.
@@ -63,7 +89,7 @@ defmodule Engram.ProdShape do
         :ok
 
       state ->
-        raise "a test left #{NotesPathExpand.unique_index()} #{state}: restore it with " <>
+        raise "#{NotesPathExpand.unique_index()} is #{state}. A test that drops it puts it back with " <>
                 "Engram.ProdShape.recontract!(repo, Engram.Release.NotesPathExpand)"
     end
   end

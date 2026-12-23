@@ -12,16 +12,14 @@ defmodule Engram.ProdShapeTest do
              ).rows
   end
 
-  test "release P's and R5's drops have run" do
-    assert [[0, nil]] =
-             Repo.query!(
-               "SELECT (SELECT count(*) FROM information_schema.columns " <>
-                 "WHERE table_schema = 'public' AND table_name = 'notes' " <>
-                 "AND column_name IN ('path_ci_hmac', 'path_ci_id', 'path_length', 'path_len')), " <>
-                 "to_regclass('public.chunks')::text"
-             ).rows
+  test "release P's and R5's drops have run, and the name guard is valid" do
+    assert :ok = Engram.ProdShape.assert_applied!(Repo)
 
+    # The app's own reading of the catalog: config/test.exs answers `true`
+    # without a look, and the name guard is read on every call.
+    :ok = Engram.ServiceConfig.put_override(:path_contracted, :db)
     assert PathWrites.contracted?()
+    assert PathWrites.name_guard_valid?()
   end
 
   test "a fixture note is stored as the writers store one, and reads back" do
