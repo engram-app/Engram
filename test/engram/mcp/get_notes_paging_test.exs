@@ -2,7 +2,7 @@ defmodule Engram.MCP.GetNotesPagingTest do
   use Engram.DataCase, async: false
 
   alias Engram.{Attachments, Notes}
-  alias Engram.MCP.{Handlers, Page, Tools}
+  alias Engram.MCP.{Handlers, Page}
 
   setup do
     {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
@@ -20,9 +20,7 @@ defmodule Engram.MCP.GetNotesPagingTest do
   defp get(ctx, args), do: Handlers.handle("get_notes", ctx.user, ctx.vault, args)
 
   defp walk(ctx, args, acc \\ []) do
-    {:ok, text, %{"notes" => notes, "next_cursor" => next} = payload} = get(ctx, args)
-    {:ok, tool} = Tools.get("get_notes")
-    assert {:ok, _} = JSV.validate(payload, JSV.build!(tool.outputSchema))
+    {:ok, text, %{"notes" => notes, "next_cursor" => next}} = get(ctx, args)
     if next, do: assert(text =~ next)
     acc = acc ++ [notes]
     if next, do: walk(ctx, Map.put(args, "cursor", next), acc), else: acc

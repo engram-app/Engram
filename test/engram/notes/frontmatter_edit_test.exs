@@ -19,7 +19,7 @@ defmodule Engram.Notes.FrontmatterEditTest do
   test "set replaces, adds new keys after the old ones, and leaves the body alone" do
     {props, out} = edit!(@note, %{set: %{"status" => "done", "due" => "2026-12-31", "n" => 3}})
     assert props == %{"status" => "done", "tags" => ["work"], "due" => "2026-12-31", "n" => 3}
-    assert out =~ ~r/\A---\nstatus: .*tags:.*due:.*n: 3\n---\n/s
+    assert out =~ ~r/\A---\nstatus: .*tags:.*due:.*'n': 3\n---\n/s
   end
 
   test "a note without frontmatter gets a block, and unsetting the last key removes it" do

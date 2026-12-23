@@ -32,7 +32,7 @@ defmodule Engram.MCP.ToolsBudgetTest do
   end
 
   test "output schemas fit their own budget" do
-    total = tools() |> Enum.map(&json_size(&1["outputSchema"])) |> Enum.sum()
+    total = for(%{"outputSchema" => schema} <- tools(), do: json_size(schema)) |> Enum.sum()
     assert total <= @output_schemas, "#{total} characters"
   end
 

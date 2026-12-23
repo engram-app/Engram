@@ -17,7 +17,7 @@ defmodule Engram.MCP.HandlersSearchModeTest do
     assert vault_id["type"] == "string"
     # Not required (unlike navigation/write tools, which need it when multi-vault).
     refute "vault_id" in (tool.inputSchema["required"] || [])
-    assert vault_id["description"] =~ "ALL your vaults"
+    assert vault_id["description"] =~ "every vault"
   end
 
   # A kwsearch outage with the sparse store no longer written: the same

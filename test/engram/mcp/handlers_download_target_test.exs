@@ -103,10 +103,10 @@ defmodule Engram.MCP.HandlersDownloadTargetTest do
   end
 
   describe "tool registration" do
-    test "is exposed in the MCP tool list, vault-scoped, path required" do
-      tool = Enum.find(Tools.list(), &(&1.name == "get_attachment_download_target"))
+    test "stays callable under its retired name, vault-scoped, path required" do
+      {:ok, tool} = Tools.get("get_attachment_download_target")
 
-      assert tool, "tool is not registered in Engram.MCP.Tools.list/0"
+      assert tool.deprecated_for
       assert is_function(tool.handler, 3)
       assert tool.inputSchema["properties"]["vault_id"]
       assert "path" in tool.inputSchema["required"]
