@@ -4,7 +4,7 @@ defmodule Engram.MCP.Tools do
   Each tool maps to a handler function in Engram.MCP.Handlers.
   """
 
-  alias Engram.MCP.Handlers
+  alias Engram.MCP.{Handlers, Items}
 
   # `outputSchema` is OPTIONAL and added per-tool (#1660). Declaring it is a
   # promise: a tool that advertises one MUST return `structuredContent` on
@@ -41,11 +41,7 @@ defmodule Engram.MCP.Tools do
   # before it ever reaches us.
   @vault_id_property %{
     "type" => "string",
-    "description" =>
-      "Target vault: its name (e.g. \"Engram\") or its UUID. REQUIRED when you own " <>
-        "more than one vault; the server keeps no active-vault state between calls, so " <>
-        "it must be passed on every vault-scoped call. Omit only if you have a single " <>
-        "vault. Call list_vaults if a name does not resolve."
+    "description" => "Vault name or ID. Required if you have more than one."
   }
 
   # The window depends on the plan (#609), and tools/list is not per user:
@@ -97,6 +93,8 @@ defmodule Engram.MCP.Tools do
     "send_feedback" => {"Send Feedback", false, true, false},
     "set_vault" => {"Check Vault", true, false, true},
     "search_notes" => {"Search Notes", true, false, true},
+    "list_properties" => {"List Properties", true, false, true},
+    "update_frontmatter" => {"Update Frontmatter", false, true, true},
     "list_tags" => {"List Tags", true, false, true},
     "list_fields" => {"List Fields", true, false, true},
     "list_folders" => {"List Folders", true, false, true},
@@ -111,6 +109,8 @@ defmodule Engram.MCP.Tools do
     "edit_note" => {"Edit Note", false, true, false},
     "patch_note" => {"Find and Replace in Note", false, true, false},
     "update_section" => {"Replace Note Section", false, true, true},
+    "move_item" => {"Move or Rename", false, true, false},
+    "delete_item" => {"Delete", false, true, true},
     "rename_note" => {"Rename Note", false, true, false},
     "rename_folder" => {"Rename Folder", false, true, false},
     "delete_note" => {"Delete Note", false, true, true},
@@ -160,22 +160,16 @@ defmodule Engram.MCP.Tools do
     [
       list_vaults_def(),
       search_notes_def(),
-      list_tags_def(),
-      list_fields_def(),
+      list_properties_def(),
       list_folder_def(),
-      create_folder_def(),
-      suggest_folder_def(),
       get_notes_def(),
       create_note_def(),
       write_note_def(),
       append_to_note_def(),
       edit_note_def(),
-      rename_note_def(),
-      rename_folder_def(),
-      delete_note_def(),
-      delete_folder_def(),
-      move_attachment_def(),
-      delete_attachment_def(),
+      update_frontmatter_def(),
+      move_item_def(),
+      delete_item_def(),
       restore_deleted_def(),
       get_attachment_upload_target_def(),
       get_attachment_download_target_def(),
@@ -196,12 +190,38 @@ defmodule Engram.MCP.Tools do
     "list_folders" => "list_folder",
     "patch_note" => "edit_note",
     "update_section" => "edit_note",
-    "set_vault" => "list_vaults"
+    "set_vault" => "list_vaults",
+    "rename_note" => "move_item",
+    "rename_folder" => "move_item",
+    "move_attachment" => "move_item",
+    "delete_note" => "delete_item",
+    "delete_folder" => "delete_item",
+    "delete_attachment" => "delete_item",
+    "list_tags" => "list_properties",
+    "list_fields" => "list_properties",
+    "create_folder" => "create_note",
+    "suggest_folder" => "create_note"
   }
 
   @spec aliases() :: [tool_def()]
   def aliases do
-    [get_note_def(), list_folders_def(), patch_note_def(), update_section_def(), set_vault_def()]
+    [
+      get_note_def(),
+      list_folders_def(),
+      patch_note_def(),
+      update_section_def(),
+      set_vault_def(),
+      rename_note_def(),
+      rename_folder_def(),
+      move_attachment_def(),
+      delete_note_def(),
+      delete_folder_def(),
+      delete_attachment_def(),
+      list_tags_def(),
+      list_fields_def(),
+      create_folder_def(),
+      suggest_folder_def()
+    ]
     |> Enum.map(fn tool ->
       tool = tool |> with_vault_id() |> with_annotations()
       Map.put(tool, :deprecated_for, Map.fetch!(@retired, tool.name))
@@ -302,9 +322,7 @@ defmodule Engram.MCP.Tools do
   defp with_vault_id(%{name: "search_notes"} = tool) do
     put_vault_id_property(tool, %{
       "type" => "string",
-      "description" =>
-        "Optional: limit the search to a single vault, by name (e.g. \"Engram\") or " <>
-          "UUID. Omit to search across ALL your vaults. Call list_vaults to see them."
+      "description" => "Vault name or ID. Omit to search every vault."
     })
   end
 
@@ -654,14 +672,6 @@ defmodule Engram.MCP.Tools do
   end
 
   defp list_fields_def do
-    range = fn type ->
-      %{
-        "type" => ["object", "null"],
-        "properties" => %{"min" => %{"type" => type}, "max" => %{"type" => type}},
-        "required" => ["min", "max"]
-      }
-    end
-
     %{
       name: "list_fields",
       description:
@@ -677,40 +687,7 @@ defmodule Engram.MCP.Tools do
         "properties" => %{
           "fields" => %{
             "type" => "array",
-            "items" => %{
-              "type" => "object",
-              "properties" => %{
-                "name" => %{
-                  "type" => "string",
-                  "description" => "The key to pass in a search_notes fields filter"
-                },
-                "kinds" => %{
-                  "type" => "array",
-                  "items" => %{"type" => "string", "enum" => ~w(string boolean number date)}
-                },
-                "list" => %{
-                  "type" => "boolean",
-                  "description" => "Some note holds several values for this field"
-                },
-                "note_count" => %{"type" => "integer", "description" => "Notes carrying it"},
-                "number_range" => range.("number"),
-                "date_range" =>
-                  Map.put(range.("string"), "description", "ISO dates or datetimes (UTC)"),
-                "values" => %{
-                  "type" => "array",
-                  "description" => "Most used exact values (at most 50), most notes first",
-                  "items" => %{
-                    "type" => "object",
-                    "properties" => %{
-                      "value" => %{"type" => "string"},
-                      "count" => %{"type" => "integer"}
-                    },
-                    "required" => ["value", "count"]
-                  }
-                }
-              },
-              "required" => ~w(name kinds list note_count number_range date_range values)
-            }
+            "items" => field_schema()
           },
           "filterable" => %{
             "type" => "boolean",
@@ -720,6 +697,134 @@ defmodule Engram.MCP.Tools do
         "required" => ["fields", "filterable"]
       },
       handler: &Handlers.handle("list_fields", &1, &2, &3)
+    }
+  end
+
+  defp field_schema do
+    range = fn type ->
+      %{
+        "type" => ["object", "null"],
+        "properties" => %{"min" => %{"type" => type}, "max" => %{"type" => type}},
+        "required" => ["min", "max"]
+      }
+    end
+
+    %{
+      "type" => "object",
+      "properties" => %{
+        "name" => %{
+          "type" => "string",
+          "description" => "The key to pass in a search_notes fields filter"
+        },
+        "kinds" => %{
+          "type" => "array",
+          "items" => %{"type" => "string", "enum" => ~w(string boolean number date)}
+        },
+        "list" => %{
+          "type" => "boolean",
+          "description" => "Some note holds several values for this field"
+        },
+        "note_count" => %{"type" => "integer", "description" => "Notes carrying it"},
+        "number_range" => range.("number"),
+        "date_range" => Map.put(range.("string"), "description", "ISO dates or datetimes (UTC)"),
+        "values" => %{
+          "type" => "array",
+          "description" => "Most used exact values (at most 50), most notes first",
+          "items" => %{
+            "type" => "object",
+            "properties" => %{
+              "value" => %{"type" => "string"},
+              "count" => %{"type" => "integer"}
+            },
+            "required" => ["value", "count"]
+          }
+        }
+      },
+      "required" => ~w(name kinds list note_count number_range date_range values)
+    }
+  end
+
+  defp list_properties_def do
+    %{
+      name: "list_properties",
+      description:
+        "List the tags and frontmatter fields used in a vault, with note counts, value kinds, " <>
+          "ranges and the most used values. Use it to see what topics exist, or to get exact " <>
+          "names and values for the tags and fields filters of search_notes.",
+      inputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "cursor" => %{"type" => "string", "description" => "next_cursor from the last reply"}
+        }
+      },
+      outputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "tags" => %{
+            "type" => "array",
+            "items" => %{
+              "type" => "object",
+              "properties" => %{
+                "name" => %{"type" => "string"},
+                "count" => %{"type" => "integer"}
+              },
+              "required" => ["name", "count"]
+            }
+          },
+          "fields" => %{"type" => "array", "items" => field_schema()},
+          "next_cursor" => %{"type" => ["string", "null"], "description" => "null at the end"}
+        },
+        "required" => ["tags", "fields", "next_cursor"]
+      },
+      handler: &Handlers.handle("list_properties", &1, &2, &3)
+    }
+  end
+
+  defp update_frontmatter_def do
+    lists = %{"type" => "object", "additionalProperties" => %{"type" => "array"}}
+
+    %{
+      name: "update_frontmatter",
+      description:
+        "Change a note's frontmatter (Obsidian properties, tags included) without touching the " <>
+          "body. Give each property to one of set, unset, add or remove. The note must exist; " <>
+          "its frontmatter block is created if missing. Tags written in the body are not " <>
+          "changed. Returns the frontmatter after the write.",
+      inputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "path" => %{"type" => "string", "description" => "Note path"},
+          "set" => %{
+            "type" => "object",
+            "description" =>
+              "Properties to create or replace, e.g. {\"status\": \"done\"}. Dates as YYYY-MM-DD."
+          },
+          "unset" => %{
+            "type" => "array",
+            "items" => %{"type" => "string"},
+            "description" => "Properties to remove"
+          },
+          "add" =>
+            Map.put(
+              lists,
+              "description",
+              "Values to add to list properties, e.g. {\"tags\": [\"work\"]}"
+            ),
+          "remove" => Map.put(lists, "description", "Values to take out of list properties"),
+          "base_hash" => @edit_base_hash_prop
+        },
+        "required" => ["path"]
+      },
+      outputSchema: %{
+        "type" => "object",
+        "properties" =>
+          Map.merge(@index_delay_properties, %{
+            "path" => %{"type" => "string"},
+            "frontmatter" => %{"type" => "object"}
+          }),
+        "required" => ["path"]
+      },
+      handler: &Handlers.handle("update_frontmatter", &1, &2, &3)
     }
   end
 
@@ -1354,6 +1459,119 @@ defmodule Engram.MCP.Tools do
     }
   end
 
+  # Fields every per-item result of move_item and delete_item carries.
+  @item_result_properties %{
+    "kind" => %{"type" => "string", "enum" => ["note", "attachment", "folder"]},
+    "ok" => %{"type" => "boolean"},
+    "error" => %{"type" => "string"},
+    "error_code" => %{"type" => "string"},
+    "notes" => %{"type" => "integer", "description" => "Folders: notes affected"},
+    "attachments" => %{"type" => "integer", "description" => "Folders: attachments affected"}
+  }
+
+  defp move_item_def do
+    %{
+      name: "move_item",
+      description:
+        "Move or rename notes, attachments and folders, up to #{Items.max_items()} per call. " <>
+          "A folder moves with everything in it. Links to a moved note are updated. Never " <>
+          "overwrites: an item whose new path is taken fails, and the others still move.",
+      inputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "items" => %{
+            "type" => "array",
+            "minItems" => 1,
+            "maxItems" => Items.max_items(),
+            "items" => %{
+              "type" => "object",
+              "properties" => %{
+                "from" => %{
+                  "type" => "string",
+                  "description" => "Current path. End it with / to mean a folder."
+                },
+                "to" => %{
+                  "type" => "string",
+                  "description" => "New full path. For a file, \"Archive/\" keeps its name."
+                }
+              },
+              "required" => ["from", "to"]
+            }
+          }
+        },
+        "required" => ["items"]
+      },
+      outputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "results" => %{
+            "type" => "array",
+            "items" => %{
+              "type" => "object",
+              "properties" =>
+                Map.merge(@item_result_properties, %{
+                  "from" => %{"type" => "string"},
+                  "to" => %{"type" => "string", "description" => "Path as stored"}
+                }),
+              "required" => ["from", "to", "kind", "ok"]
+            }
+          }
+        },
+        "required" => ["results"]
+      },
+      handler: &Items.move/3
+    }
+  end
+
+  defp delete_item_def do
+    %{
+      name: "delete_item",
+      description:
+        "Move notes, attachments and folders to trash, up to #{Items.max_items()} per call. " <>
+          "A folder that is not empty is refused unless recursive is true. The result has one " <>
+          "delete_op_id that restore_deleted takes to undo the whole call. A path that holds " <>
+          "nothing succeeds with deleted: false.",
+      inputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "paths" => %{
+            "type" => "array",
+            "items" => %{"type" => "string"},
+            "minItems" => 1,
+            "maxItems" => Items.max_items(),
+            "description" => "Paths to delete. End one with / to mean a folder."
+          },
+          "recursive" => %{
+            "type" => "boolean",
+            "default" => false,
+            "description" => "Also delete everything inside the folders named"
+          }
+        },
+        "required" => ["paths"]
+      },
+      outputSchema: %{
+        "type" => "object",
+        "properties" =>
+          Map.merge(@undo_properties, %{
+            "results" => %{
+              "type" => "array",
+              "items" => %{
+                "type" => "object",
+                "properties" =>
+                  Map.merge(@item_result_properties, %{
+                    "path" => %{"type" => "string"},
+                    "deleted" => %{"type" => "boolean"}
+                  }),
+                "required" => ["path", "kind", "ok"]
+              }
+            }
+          }),
+        "required" => ["results", "delete_op_id", "restorable_until"]
+      },
+      handler: &Items.delete/3
+    }
+  end
+
   defp rename_note_def do
     %{
       name: "rename_note",
@@ -1789,12 +2007,10 @@ defmodule Engram.MCP.Tools do
     %{
       name: "restore_deleted",
       description:
-        "Undo a delete_note, delete_folder or delete_attachment call: pass the " <>
-          "delete_op_id it returned and everything that call removed comes back at its " <>
-          "old path, while still in trash. An item whose path is now taken by another " <>
-          "file, or whose trash window has passed, is skipped and listed, as is an " <>
-          "attachment stored under a .md or .canvas name. Safe to repeat: " <>
-          "a second call restores nothing more. Refused if restoring would pass a plan limit.",
+        "Undo a delete_item call: everything it removed comes back at its old path. Items " <>
+          "whose path is taken or whose trash time has passed are skipped and listed, as is " <>
+          "an attachment stored under a .md or .canvas name. Safe to repeat. Refused if it " <>
+          "would pass a plan limit.",
       inputSchema: %{
         "type" => "object",
         "properties" => %{

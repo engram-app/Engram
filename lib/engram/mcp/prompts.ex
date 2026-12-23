@@ -146,7 +146,7 @@ defmodule Engram.MCP.Prompts do
       2. Call `list_folder` on it. Skim notes whose names do not explain them with `get_notes`.
       3. Propose a structure: the subfolders to create and which notes go where, plus notes that look like duplicates or belong elsewhere in the vault (use `suggest_folder` for those).
       4. Present it as a list of moves. Do not move, rename or delete anything.
-      5. If I approve afterwards, use `create_folder` and `rename_note` to carry out only the moves I approved.
+      5. If I approve afterwards, use `move_item` to carry out only the moves I approved.
       """
     }
   ]

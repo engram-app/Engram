@@ -8,9 +8,9 @@ defmodule Engram.MCP.Handlers do
   alias Engram.Folders.Rows
   alias Engram.JsonStrings
   alias Engram.KeywordStore.Shadow.Opens
-  alias Engram.MCP.{ParseGate, Sections, ToolError}
+  alias Engram.MCP.{Page, ParseGate, Sections, ToolError}
   alias Engram.{Notes, Repo, Search}
-  alias Engram.Notes.{Frontmatter, TitleHeading}
+  alias Engram.Notes.{Frontmatter, FrontmatterEdit, TitleHeading}
   alias Engram.Workers.EmbedNote
   alias EngramWeb.Endpoint
 
@@ -228,6 +228,52 @@ defmodule Engram.MCP.Handlers do
       end
 
     {:ok, text, %{"fields" => Enum.map(fields, &field_json/1), "filterable" => true}}
+  end
+
+  # Tags and frontmatter fields as one list, so one cap and one cursor cover
+  # both: the tags come first, then the fields.
+  def handle("list_properties", user, vault, args) do
+    case Page.decode(args["cursor"]) do
+      {:ok, offset} ->
+        {:ok, tags} = Notes.list_tags_with_counts(user, vault)
+        {:ok, fields} = Engram.Notes.FieldCatalog.list(user, vault)
+
+        rows =
+          Enum.map(tags, &{:tag, "| #{cell(&1.name)} | #{&1.count} |", tag_json(&1)}) ++
+            Enum.map(fields, &{:field, field_row(&1), field_json(&1)})
+
+        {page, next} =
+          Page.take(rows, offset, fn {_kind, row, json} ->
+            byte_size(row) + byte_size(Jason.encode!(json))
+          end)
+
+        {tag_rows, field_rows} = Enum.split_with(page, &(elem(&1, 0) == :tag))
+
+        text =
+          [
+            table("| Tag | Notes |\n|---|---|", tag_rows),
+            table(
+              "| Field | Kinds | Notes | Range | Top values |\n|---|---|---|---|---|",
+              field_rows
+            ),
+            next && "More remain. Call again with cursor: #{next}"
+          ]
+          |> Enum.reject(&is_nil/1)
+          |> Enum.join("\n\n")
+
+        {:ok, if(text == "", do: "No tags or fields found.", else: text),
+         %{
+           "tags" => Enum.map(tag_rows, &elem(&1, 2)),
+           "fields" => Enum.map(field_rows, &elem(&1, 2)),
+           "next_cursor" => next
+         }}
+
+      :error ->
+        ToolError.error(
+          :invalid_arguments,
+          "unknown cursor: pass next_cursor exactly as returned, or leave it out to start over"
+        )
+    end
   end
 
   def handle("list_folders", user, vault, _args) do
@@ -490,6 +536,43 @@ defmodule Engram.MCP.Handlers do
     end
   end
 
+  def handle("update_frontmatter", user, vault, args) do
+    path = mcp_path(args["path"])
+
+    ops = %{
+      set: args["set"] || %{},
+      unset: args["unset"] || [],
+      add: args["add"] || %{},
+      remove: args["remove"] || %{}
+    }
+
+    rebuild = fn content ->
+      with {:ok, text} <- FrontmatterEdit.apply(content, ops), do: text
+    end
+
+    result = rmw_upsert(user, vault, path, rebuild, rmw_opts(args))
+    missing = {:error, {:note_not_found, "Note not found: #{path}"}}
+
+    reply =
+      upsert_reply(
+        if(result == {:error, :not_found}, do: missing, else: result),
+        [
+          ok: "Frontmatter updated: #{path}",
+          conflict: "Note changed concurrently; retry: #{path}",
+          error: "Failed to update frontmatter: #{path}"
+        ],
+        %{"path" => path}
+      )
+
+    case {reply, result} do
+      {{:ok, text, payload}, {:ok, %{content: content}}} when is_binary(content) ->
+        {:ok, text, Map.put(payload, "frontmatter", FrontmatterEdit.properties(content))}
+
+      _ ->
+        reply
+    end
+  end
+
   def handle("rename_note", user, vault, args) do
     old_path = args["old_path"] || ""
     new_path = mcp_path(args["new_path"])
@@ -584,7 +667,7 @@ defmodule Engram.MCP.Handlers do
     # a no-op, since an idempotent delete of an absent note is not a failure.
     # `delete_note_reporting/3` never decrypts, so a damaged note stays
     # deletable (the one case where you most want the delete to work).
-    op = Ecto.UUID.generate()
+    op = args[:op_id] || Ecto.UUID.generate()
     existed? = Notes.delete_note_reporting(user, vault, path, op_id: op) == :deleted
 
     text = if existed?, do: "Note deleted: #{path}", else: "No note at: #{path}"
@@ -598,7 +681,7 @@ defmodule Engram.MCP.Handlers do
     if folder == "" do
       {:error, "Refusing to delete the vault root."}
     else
-      op = Ecto.UUID.generate()
+      op = args[:op_id] || Ecto.UUID.generate()
 
       case Engram.Folders.delete(user, vault, folder, recursive: recursive, op_id: op) do
         {:ok, %{notes: n, attachments: a}} ->
@@ -688,7 +771,7 @@ defmodule Engram.MCP.Handlers do
       path ->
         # Same contract as delete_note: an absent path is a successful no-op,
         # and the payload says whether anything was there.
-        op = Ecto.UUID.generate()
+        op = args[:op_id] || Ecto.UUID.generate()
 
         case Engram.Attachments.delete_attachment_reporting(user, vault, raw, op_id: op) do
           :deleted ->
@@ -1101,6 +1184,11 @@ defmodule Engram.MCP.Handlers do
   # -- list_fields --
 
   @text_values 10
+
+  defp tag_json(tag), do: %{"name" => tag.name, "count" => tag.count}
+
+  defp table(_head, []), do: nil
+  defp table(head, rows), do: Enum.join([head | Enum.map(rows, &elem(&1, 1))], "\n")
 
   defp field_row(f) do
     range =

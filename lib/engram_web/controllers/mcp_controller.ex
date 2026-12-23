@@ -45,6 +45,22 @@ defmodule EngramWeb.McpController do
   @doc "Capabilities every handshake advertises. The server card's tripwire test reads it."
   def capabilities, do: @capabilities
 
+  # Shared rules live here once instead of in every tool description. ChatGPT
+  # may read only the first 512 characters, so those stand alone; Claude Code
+  # cuts at 4,096.
+  @instructions "Engram is the user's personal knowledge base: markdown notes and files in one " <>
+                  "or more vaults, synced to their devices. Paths are relative to the vault, " <>
+                  "like \"Projects/Alpha.md\". Users with more than one vault pass vault_id on " <>
+                  "every call; list_vaults has the names. search_notes finds notes by content, " <>
+                  "get_notes reads them. Replacing a whole note needs the content_hash from a " <>
+                  "full read, so an edit made elsewhere is never lost.\n\n" <>
+                  "Edits, moves and deletes reach every connected device. Deletes go to trash and " <>
+                  "can be undone for a limited time. A reply that did not fit carries a " <>
+                  "next_cursor. An error ends with an Engram error code and says how to fix the call."
+
+  @doc "Server instructions, on `initialize` and `server/discover`."
+  def instructions, do: @instructions
+
   # Newest first. `2025-06-18` is what makes structured tool output reachable:
   # `outputSchema` / `structuredContent` landed in that revision, so announcing
   # only `2025-03-26` left the whole feature unreadable by a conformant client.
@@ -651,7 +667,8 @@ defmodule EngramWeb.McpController do
      %{
        "protocolVersion" => requested_protocol_version(params) |> negotiate_protocol_version(),
        "serverInfo" => server_info(),
-       "capabilities" => @capabilities
+       "capabilities" => @capabilities,
+       "instructions" => @instructions
      }}
   end
 
@@ -680,9 +697,7 @@ defmodule EngramWeb.McpController do
      %{
        "supportedVersions" => @supported_protocol_versions,
        "capabilities" => @capabilities,
-       "instructions" =>
-         "Engram is a personal knowledge base. Tools read and write notes in " <>
-           "a vault; pass vault_id (a name or UUID) on every vault-scoped call."
+       "instructions" => @instructions
      }}
   end
 
@@ -1269,10 +1284,11 @@ defmodule EngramWeb.McpController do
   # whose claim must commit before the row transaction. restore_deleted does
   # both: it claims restored paths in the index first, then commits its rows
   # chunk by chunk and broadcasts each chunk after it commits (#609).
+  # move_item and delete_item run those same renames and deletes, item by item.
   # import_chat_files waits for the job it enqueues: inside a transaction the
   # job stays invisible until the wait ends, with the vault's gate held.
   @no_request_txn ~w(search_notes suggest_folder delete_folder rename_note rename_folder
-                     restore_deleted import_chat_files)
+                     move_item delete_item restore_deleted import_chat_files)
 
   defp busy_result(tool, reason) do
     log_shed(tool, reason)
