@@ -150,6 +150,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # F4 canvas heal (`Engram.Notes.CanvasHeal`): the bind-time heal and the
     # `CanvasShape` sweep, default off (prod needs the owner's yes).
     canvas_shape_heal: :boolean,
+    # `Engram.Workers.ProjectVaultIndex`: remove a note's extra index paths
+    # (#3216), default off (prod needs the owner's yes).
+    index_duplicate_heal: :boolean,
     # `Engram.Notes.DriftedBody`: the history copy before a save replaces text
     # only the stored body holds. Default ON; off is the kill switch.
     drifted_body_copy: :boolean,
@@ -322,6 +325,7 @@ defmodule Engram.ServiceConfig.Overrides do
     # off: a reviewed flags PR turns it on for prod and staging, a DB row on
     # self-host.
     canvas_shape_heal: :db_fallback,
+    index_duplicate_heal: :db_fallback,
     # The drifted-body history copy's kill switch, default on.
     drifted_body_copy: :db_fallback,
     # The keyword read switch (`Engram.KeywordStore.read/0`), default sparse:

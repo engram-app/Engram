@@ -247,7 +247,8 @@ defmodule Engram.Workers.ProjectVaultIndex do
   end
 
   defp run(user, vault_id, entries) do
-    {entries, duplicate_ids} = drop_duplicate_note_ids(entries, user.id, vault_id)
+    {entries, duplicates} = split_duplicates(entries)
+    left = heal_duplicates(user, vault_id, duplicates)
 
     # `scoped/2` is specced to take a struct OR a bare id and pattern-matches
     # `%{id: vault_id}`, so this bare map is a supported shape, not a stand-in
@@ -286,7 +287,7 @@ defmodule Engram.Workers.ProjectVaultIndex do
 
       totals ->
         totals = release_stale_claims(user, vault_id, totals)
-        report(vault_id, user.id, totals, duplicate_ids)
+        report(vault_id, user.id, totals, left, map_size(duplicates) - left)
         :ok
     end
   end
@@ -296,33 +297,78 @@ defmodule Engram.Workers.ProjectVaultIndex do
   # two tombstones, two seq bumps, two Qdrant repaths, two link rewrites and
   # four `delete`/`upsert` broadcasts to every connected device — forever, on
   # every checkpoint. Projection cannot pick a winner and must not guess, so
-  # every entry for a duplicated id is dropped.
-  defp drop_duplicate_note_ids(entries, user_id, vault_id) do
+  # every entry for a duplicated id is dropped, and `heal_duplicates/3` removes
+  # the extras from the index when the row says which one is right.
+  defp split_duplicates(entries) do
     duplicates =
       entries
       |> Enum.flat_map(fn
-        {_path, %{"note_id" => id}} when is_binary(id) -> [id]
+        {path, %{"note_id" => id}} when is_binary(id) -> [{id, path}]
         _ -> []
       end)
-      |> Enum.frequencies()
-      |> Enum.filter(fn {_id, count} -> count > 1 end)
-      |> MapSet.new(fn {id, _count} -> id end)
-
-    if MapSet.size(duplicates) > 0 do
-      Logger.warning(
-        "vault index projection dropped #{MapSet.size(duplicates)} note(s) claimed by " <>
-          "more than one path",
-        Metadata.with_category(:warning, :sync, user_id: user_id, vault_id: vault_id)
-      )
-    end
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+      |> Map.filter(fn {_id, paths} -> length(paths) > 1 end)
 
     kept =
       Enum.reject(entries, fn
-        {_path, %{"note_id" => id}} -> MapSet.member?(duplicates, id)
+        {_path, %{"note_id" => id}} -> is_map_key(duplicates, id)
         _ -> false
       end)
 
-    {kept, MapSet.size(duplicates)}
+    {kept, duplicates}
+  end
+
+  @doc "Kill switch for removing a note's extra index paths (#3216): `index_duplicate_heal`."
+  @spec heal_enabled?() :: boolean()
+  def heal_enabled?, do: Engram.ServiceConfig.get(:index_duplicate_heal, false) == true
+
+  # Returns how many duplicated notes are LEFT. Only the index changes: no row,
+  # no note content. A note with no entry at its row path stays as it is, since
+  # nothing says which path is right. Healed or not, this run projects none of
+  # them: a healed note's kept entry already agrees with its row.
+  defp heal_duplicates(_user, _vault_id, duplicates) when duplicates == %{}, do: 0
+
+  defp heal_duplicates(user, vault_id, duplicates) do
+    healed =
+      if heal_enabled?(), do: remove_extra_paths(user, %{id: vault_id}, duplicates), else: 0
+
+    left = map_size(duplicates) - healed
+    log_duplicates(user.id, vault_id, left, healed)
+    left
+  end
+
+  # The count comes from this read, not from re-reading the index: with a live
+  # room the removal is in the room and its tail, not in the snapshot this
+  # worker reads. The index step reads the rows again and has the last word, so
+  # a note that moved in between is skipped there and seen by the next run.
+  defp remove_extra_paths(user, vault, duplicates) do
+    with {:ok, notes} <- Notes.get_note_meta_by_ids(user, vault, Map.keys(duplicates)),
+         settled =
+           Map.filter(duplicates, fn {id, paths} -> notes[id] && notes[id].path in paths end),
+         :ok <- Notes.dedupe_index(user, vault, settled) do
+      map_size(settled)
+    else
+      # `Identity` logged why. The next run retries.
+      _ -> 0
+    end
+  end
+
+  defp log_duplicates(user_id, vault_id, left, healed) do
+    metadata = [user_id: user_id, vault_id: vault_id]
+
+    if healed > 0 do
+      Logger.info(
+        "vault index projection removed the extra paths of #{healed} note(s)",
+        Metadata.with_category(:info, :sync, metadata)
+      )
+    end
+
+    if left > 0 do
+      Logger.warning(
+        "vault index projection dropped #{left} note(s) claimed by more than one path",
+        Metadata.with_category(:warning, :sync, metadata)
+      )
+    end
   end
 
   # ONE metadata read per pass, not one full-row fetch + content decrypt per
@@ -639,7 +685,8 @@ defmodule Engram.Workers.ProjectVaultIndex do
            reclaim_loop: reclaim_loop,
            foreign_vault: foreign_vault
          },
-         duplicates
+         duplicates,
+         healed
        ) do
     unresolved = conflict + unknown_note + malformed + duplicates
 
@@ -652,6 +699,7 @@ defmodule Engram.Workers.ProjectVaultIndex do
         unknown_note: unknown_note,
         malformed: malformed,
         duplicate_note_ids: duplicates,
+        duplicates_healed: healed,
         released: released,
         release_skipped: release_skipped,
         reclaim_loop: reclaim_loop,
@@ -689,6 +737,7 @@ defmodule Engram.Workers.ProjectVaultIndex do
       %{
         applied: 0,
         unresolved: 0,
+        duplicates_healed: 0,
         released: 0,
         release_skipped: 0,
         reclaim_loop: 0,

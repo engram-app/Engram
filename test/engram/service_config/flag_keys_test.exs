@@ -139,6 +139,13 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     assert :ok = Overrides.validate(:canvas_shape_heal, true)
   end
 
+  test "the duplicate index path heal is a flag key with a DB fallback, default off" do
+    assert {:ok, :index_duplicate_heal} = Overrides.flag_key("index_duplicate_heal")
+    refute :index_duplicate_heal in Overrides.flags_only()
+    assert :ok = Overrides.validate(:index_duplicate_heal, true)
+    refute Engram.Workers.ProjectVaultIndex.heal_enabled?()
+  end
+
   # Attachments v3 (spec 2026-12-16 section 9): the write flag, the read
   # kill switch and the verify lane's backpressure thresholds are flipped by
   # a reviewed flags PR on prod, a DB row on self-host.

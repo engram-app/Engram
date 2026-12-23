@@ -161,6 +161,28 @@ defmodule Engram.Notes.Identity do
   end
 
   @doc """
+  Remove the extra entries of notes the index names at more than one path
+  (#3216), keeping the one at the note's COMMITTED row path. `seen` is
+  `%{note_id => [path]}`, the entries the caller found; `rows_fun` is
+  `settle/4`'s, and is read inside the same serialized step.
+
+  Deletes only, and only what the caller saw: a note is left alone when none
+  of its entries is at its row path, when it has one entry by now, or when it
+  has an entry the caller did not see (a client claimed it since, and that
+  claim may be a rename not projected yet). The kept entry is not rewritten.
+  """
+  @spec dedupe(map(), String.t(), %{String.t() => [String.t()]}, (-> [{String.t(), String.t()}])) ::
+          :ok | {:error, term()}
+  def dedupe(user, vault_id, seen, rows_fun)
+
+  def dedupe(_user, _vault_id, seen, _rows_fun) when seen == %{}, do: :ok
+
+  def dedupe(user, vault_id, seen, rows_fun)
+      when is_map(user) and is_map(seen) and is_function(rows_fun, 0) do
+    apply_targets(user, vault_id, [{:dedupe, seen, rows_fun}], :dedupe)
+  end
+
+  @doc """
   Drop every entry naming any of `note_ids` — the note is gone.
 
   Idempotent: releasing a note with no entries is a no-op, not an error.
@@ -512,6 +534,15 @@ defmodule Engram.Notes.Identity do
         do: {note_id, path}
   end
 
+  defp resolve({:dedupe, seen, rows_fun}, _current, by_note) do
+    for {note_id, path} <- rows_fun.(),
+        paths = for({key, _value} <- Map.get(by_note, note_id, []), do: key),
+        length(paths) > 1,
+        path in paths,
+        paths -- Map.get(seen, note_id, []) == [],
+        do: {note_id, {:keep, path}}
+  end
+
   defp resolve(target, _current, _by_note), do: [target]
 
   defp owned?(by_note, note_id, allowed?) do
@@ -543,6 +574,9 @@ defmodule Engram.Notes.Identity do
       {_note_id, :gone} ->
         nil
 
+      {_note_id, {:keep, _path}} ->
+        nil
+
       {note_id, path} ->
         case Map.get(current, path) do
           %{"note_id" => held} when held != note_id -> path
@@ -555,6 +589,7 @@ defmodule Engram.Notes.Identity do
     targets
     |> Enum.flat_map(fn
       {_note_id, :gone} -> []
+      {_note_id, {:keep, _path}} -> []
       {_note_id, path} -> [path]
     end)
     |> Enum.frequencies()
@@ -571,6 +606,12 @@ defmodule Engram.Notes.Identity do
     current
     |> Enum.filter(&match?({_key, %{"note_id" => _}}, &1))
     |> Enum.group_by(fn {_key, %{"note_id" => id}} -> id end)
+  end
+
+  # dedupe/4: deletes only. The kept entry stays as the client wrote it, where
+  # a claim would carry the retired entry's fields onto it.
+  defp target_ops({note_id, {:keep, path}}, _current, by_note) do
+    for {key, _value} <- stale_entries(by_note, note_id, path), do: {:delete, key}
   end
 
   # Every entry naming this note EXCEPT one already at its target path.

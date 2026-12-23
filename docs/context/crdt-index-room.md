@@ -1,6 +1,6 @@
 # The per-vault CRDT index room: shape, wire, residency, projection
 
-_Last verified: 2026-10-28_
+_Last verified: 2026-12-22_
 
 **TL;DR:** `{:global, {:crdt_index, vault_id}}`, one `Y.Map` named `filemeta_v0`
 (`path -> %{note_id, type, hash}`), riding the existing per-vault `crdt:` channel as
@@ -199,6 +199,13 @@ conflicts, up to 5 times. A SWAP (A wants B's path, B wants A's) cannot converge
 **A note claimed by two paths is dropped entirely.** Applying both moves it twice per pass, minting
 two tombstones, two seq bumps, two Qdrant repaths and four broadcasts, on every checkpoint forever.
 Projection cannot pick a winner and must not guess.
+
+**Vaults that already hold such pairs (#3216).** Plugins before Engram-obsidian#816 left a moved
+note's old path in the index. With the `index_duplicate_heal` switch on (default OFF), projection
+removes the extra entries through `Identity.dedupe/4` when one of them is the note's committed row
+path. It deletes index entries only: no row, no content. It leaves a note alone when no entry is at
+its row path, or when an entry appeared that the run did not see, since that may be a rename not
+projected yet. Counter: `engram_prom_ex_crdt_index_projection_duplicates_healed_total`.
 
 **What consistency it actually provides:** eventually consistent with the last PERSISTED snapshot.
 The job can execute after a newer room has bound that snapshot and moved on, applying paths the
