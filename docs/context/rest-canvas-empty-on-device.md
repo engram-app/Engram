@@ -87,7 +87,8 @@ node through the room, and the REST JSON is gone from the user's point of view.
 - Every repair writes under client id 1, the lowest, through one function
   (`CanvasHeal.repair/6`). A merge keeps the higher id's write of a card, so a
   device edit the repair did not see (still in the update log, or made
-  offline) wins in either order. The version fence cannot see such an edit: an
+  offline) wins in either order, except for the card order (accepted risk
+  below). The version fence cannot see such an edit: an
   append to the log moves no version. The copy it writes into holds the whole
   doc, so the id's clock goes on and no op is dropped as known. The sweep's
   checkpoint refuses a row whose state moved since the repair read it
@@ -111,7 +112,15 @@ node through the room, and the REST JSON is gone from the user's point of view.
 - Accepted risk: projection and heal take the UNION of the maps and the JSON
   left in the Y.Text (maps win per id). A node deleted from the maps while
   the old JSON still sat in the text comes back. Chosen over losing data: the
-  union is what recovers a board a device edited while it looked empty.
+  union is what recovers a board a device edited while it looked empty. The
+  same for a card or edge deleted on a device from a board only the stored
+  body held.
+- Accepted risk: a stacking change made on a board whose maps were empty, and
+  not seen by the repair, is reverted (0 of 96 kept). The order is an array:
+  the lowest client id comes first. Cards, moves and edges are not affected.
+- Before restoring the database to a point before a repair, switch
+  `canvas_shape_heal` off: a second repair could reuse clocks of client id 1
+  that devices already hold (by reading, not reproduced).
 
 ## Fix direction (as first written)
 Pick ONE door, do not patch per caller:

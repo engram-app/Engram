@@ -52,9 +52,20 @@ defmodule Engram.Notes.CanvasHeal do
   board as the doc held it, text and maps together. A `reprojected` board's
   state is not changed, so it gets no copy and has nothing to undo.
 
-  Accepted risk: the heal (like `CanvasCodec.project/1`) unions the text's
-  JSON into the maps, so a node a device deleted while the JSON still sat in
-  the text comes back (see `CanvasCodec`).
+  Accepted risks:
+
+    * The heal (like `CanvasCodec.project/1`) unions the text's JSON into the
+      maps, so a node a device deleted while the JSON still sat in the text
+      comes back (see `CanvasCodec`). So does a card or edge of a
+      `body_seeded` board: the device's maps had no entry to delete.
+    * A stacking change (a card brought to the front) on a board whose maps
+      were empty, which the repair did not see, is reverted: the order is an
+      array, where the lowest client id comes first and the first entry of a
+      card counts. No card content is lost. Another id for the order alone
+      would need its own collision guard.
+    * A database restored to before a repair, while devices keep the repaired
+      doc, can reuse clocks of client id 1 (by reading, not reproduced).
+      Switch the heal off before such a restore.
 
   Kill switch: the `canvas_shape_heal` service override, DEFAULT OFF (prod
   needs the owner's yes). Off, bind leaves a bad-shape room exactly as it was
@@ -313,7 +324,8 @@ defmodule Engram.Notes.CanvasHeal do
   # The one way a repair changes `doc`. `write` runs on a copy that mints under
   # the lowest client id (`CrdtBridge.seed_doc/1`), so a device edit of the
   # same card, key or edge wins in either order of arrival, also one the
-  # repair could not see: still in the update log, or made offline.
+  # repair could not see: still in the update log, or made offline. Not so
+  # for the card and edge ORDER, an array: see "Accepted risks" above.
   #
   # Written first, then judged on the result. A conflict: the stored body or
   # one of `others` has something the repaired board does not (another value
