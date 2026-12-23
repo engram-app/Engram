@@ -10,8 +10,11 @@ defmodule Engram.Crypto.RowFormat do
 
     * `fresh/1`: a row this statement creates or rewrites whole, or one read
       as bound. A bound row never goes back, so it needs no second read.
-    * `lock/2`: any rows. The legacy ones are read again `FOR UPDATE`, one
-      statement for the batch, none when there is none.
+    * `lock/2`: any rows. The legacy ones are read again `FOR NO KEY UPDATE`,
+      one statement for the batch, none when there is none. That still waits
+      for, and holds off, an upgrade (`AadRebind` takes `FOR UPDATE`, every
+      other one is an `UPDATE`). It lets typing pass: an insert into
+      `crdt_update_log` takes `FOR KEY SHARE` on its note.
 
   Call `lock/2` inside the write's tenant transaction, after the vault lock
   (`Vaults.lock_seq!/1` or `next_seq!/1`): vault before rows, as every writer.
@@ -40,7 +43,7 @@ defmodule Engram.Crypto.RowFormat do
           from(s in schema,
             where: s.id in ^ids,
             order_by: s.id,
-            lock: "FOR UPDATE",
+            lock: "FOR NO KEY UPDATE",
             select: {s.id, s.dek_version}
           )
           |> Repo.all()

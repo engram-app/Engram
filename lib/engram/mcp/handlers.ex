@@ -2828,6 +2828,10 @@ defmodule Engram.MCP.Handlers do
             {text, payload} = over_budget(path)
             {{text, payload, nil}, spent}
 
+          :unreadable ->
+            msg = "Not returned: the server could not open this note's stored text."
+            {{"#{path}: #{msg}", %{"path" => path, "found" => true, "error" => msg}, nil}, spent}
+
           note ->
             size = if outline?, do: 0, else: byte_size(note.content || "")
 

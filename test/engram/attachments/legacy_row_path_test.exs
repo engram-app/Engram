@@ -3,7 +3,7 @@ defmodule Engram.Attachments.LegacyRowPathTest do
   # its path seals it as the row's other envelopes are.
   use Engram.DataCase, async: false
 
-  alias Engram.{Attachments, Crypto, Fixtures, Folders, Repo, Vaults}
+  alias Engram.{Attachments, Crypto, Fixtures, Folders, Notes, Repo, Vaults}
   alias Engram.Attachments.Attachment
 
   setup do
@@ -66,5 +66,29 @@ defmodule Engram.Attachments.LegacyRowPathTest do
 
     assert_one_format(user, id, "C/x.png")
     assert paths(user, vault) == ["C/x.png"]
+  end
+
+  test "an upload at its old path after a folder move", %{user: user, vault: vault, id: id} do
+    {:ok, _} =
+      Notes.upsert_note(user, vault, %{"path" => "A/n.md", "content" => "n"}, actor: "test")
+
+    # The folder row moves, the attachment keeps its old stored path.
+    {:ok, 1} =
+      Repo.with_tenant!(user.id, fn ->
+        Notes.rename_folder_uncascaded(user, vault, "A", "B")
+      end)
+
+    assert_one_format(user, id, "A/x.png")
+    assert paths(user, vault) == ["B/x.png"]
+
+    {:ok, new} =
+      Attachments.upsert_attachment(user, vault, %{
+        "path" => "A/x.png",
+        "content_base64" => Base.encode64("new")
+      })
+
+    assert new.id != id
+    assert_one_format(user, id, "B/x.png")
+    assert Enum.sort(paths(user, vault)) == ["A/x.png", "B/x.png"]
   end
 end

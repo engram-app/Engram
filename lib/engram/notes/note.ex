@@ -80,6 +80,8 @@ defmodule Engram.Notes.Note do
     # hands this to the writer as its next base; `content_hash` stays the
     # row's, so the broadcast guard does not see a change that never happened.
     field :served_hash, :string, virtual: true
+    # A feed row whose stored text did not open (`Engram.Notes.Unreadable`).
+    field :unreadable, :boolean, virtual: true, default: false
     field :embed_hash, :string
     field :dense_indexed_hash, :string
     # #1620 — which chunker built the current index rows. NULL means "a chunker

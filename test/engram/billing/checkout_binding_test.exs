@@ -59,7 +59,11 @@ defmodule Engram.Billing.CheckoutBindingTest do
   test "rejects a tampered previous-key token" do
     Application.put_env(:engram, :secret_key_base_previous, @previous)
     sig = sign(@previous)
-    tampered = binary_part(sig, 0, byte_size(sig) - 2) <> "xx"
+    # The signature's first character: its last one has spare bits, so a swap
+    # there can decode to the same, still valid signature.
+    [header, payload, <<first, rest::binary>>] = String.split(sig, ".")
+    swapped = if first == ?A, do: "B", else: "A"
+    tampered = Enum.join([header, payload, swapped <> rest], ".")
 
     assert :unverified = CheckoutBinding.verify(data(tampered))
   end

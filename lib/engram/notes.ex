@@ -57,6 +57,7 @@ defmodule Engram.Notes do
     PreImageFence,
     Revisions,
     TagsTerm,
+    Unreadable,
     VaultScanCache,
     WriteMetric
   }
@@ -69,7 +70,6 @@ defmodule Engram.Notes do
   alias Engram.Repo
   alias Engram.Search.NameTerms
   alias Engram.Sync.Broadcast
-  alias Engram.Telemetry
   alias Engram.UsageMeters
   alias Engram.Vaults.SeqGate
   alias Engram.Vaults.Vault
@@ -7790,6 +7790,7 @@ defmodule Engram.Notes do
       end
 
     {decrypted, budget_cut} = decrypt_within_budget(page, user, fields, max_bytes)
+    :ok = Unreadable.confirm!(decrypted, page, user)
     # One folder read for the page, before anything looks at a path (the
     # stale resolution below picks its notes by extension).
     # `with_paths/2` after it: a names ledger reopened between the page's two
@@ -7921,8 +7922,8 @@ defmodule Engram.Notes do
 
     {kept, _used, cut} =
       Enum.reduce_while(page, {[], 0, false}, fn row, {acc, used, _cut} ->
-        # Single-struct clause: no per-row telemetry. One event per page below.
-        note = decrypt_stored!(row, user)
+        # One row at a time: no per-row telemetry. One event per page below.
+        note = decrypt_for_feed(row, user)
         size = byte_size(note.content || "")
 
         if acc != [] and used + size > max_bytes,
@@ -7946,8 +7947,34 @@ defmodule Engram.Notes do
     {Enum.reverse(kept), cut}
   end
 
-  defp decrypt_within_budget(page, user, _fields, _max_bytes),
-    do: {decrypt_stored!(page, user), false}
+  defp decrypt_within_budget(page, user, _fields, _max_bytes) do
+    notes =
+      page
+      |> Crypto.decrypt_notes_batch(user)
+      |> Enum.zip(page)
+      |> Enum.map(fn
+        {{:ok, note}, _row} -> note
+        {{:error, reason}, row} -> unopened!(row, user, reason)
+      end)
+
+    {notes, false}
+  end
+
+  # A feed row, or what can be served of it when its text does not open
+  # (`Unreadable`). A key that cannot be loaded fails the page here
+  # (`Unreadable.closed!/3`); `Unreadable.confirm!/3` then decides on the page
+  # whether the note is damaged or the key is wrong.
+  defp decrypt_for_feed(row, user) do
+    case Crypto.maybe_decrypt_note_fields(row, user) do
+      {:ok, note} -> note
+      {:error, reason} -> unopened!(row, user, reason)
+    end
+  end
+
+  defp unopened!(row, user, reason) do
+    :ok = Unreadable.closed!(row, user, reason)
+    Unreadable.without_body(row, user)
+  end
 
   # Default ceiling on the note content one catch-up page may carry. 4 MB keeps
   # a typical vault a single page (a 316-note real vault measured 1.5 MB) while
@@ -8174,12 +8201,20 @@ defmodule Engram.Notes do
   # body (`content_ciphertext`) once it is decrypted: nothing on the render
   # path reads it, and while the caller renders the note (escaping its body
   # allocates about the body's size again) a collection can then free it.
+  # A note whose text does not decrypt is `:unreadable`, so the call still
+  # answers the others.
   defp serve(user, {note, tail}, path) do
     fn ->
-      note
-      |> decrypt_at(user, path)
-      |> then(&%{&1 | content_ciphertext: nil})
-      |> then(&current_note(user, &1, tail))
+      case Crypto.maybe_decrypt_note_fields(note, user) do
+        {:ok, decrypted} ->
+          decrypted = Location.found_at(decrypted, path)
+          current_note(user, %{decrypted | content_ciphertext: nil}, tail)
+
+        {:error, reason} ->
+          :ok = Unreadable.closed!(note, user, reason)
+          :ok = Unreadable.confirm!([%{note | unreadable: true}], [note], user)
+          :unreadable
+      end
     end
   end
 
@@ -8354,7 +8389,8 @@ defmodule Engram.Notes do
     candidates =
       Enum.filter(
         notes,
-        &(&1.kind == "note" and CrdtBridge.projectable?(&1.path) and is_nil(&1.deleted_at))
+        &(&1.kind == "note" and not &1.unreadable and CrdtBridge.projectable?(&1.path) and
+            is_nil(&1.deleted_at))
       )
 
     case candidates do
@@ -8636,6 +8672,16 @@ defmodule Engram.Notes do
       true ->
         true
     end
+  end
+
+  # A live row whose text did not open (`Unreadable`) has no `content` key at
+  # all: a client must not take "" or null for the note's new text. A
+  # tombstone needs no text and is served as the delete it is.
+  defp change_map(%{unreadable: true, deleted_at: nil} = note, fields) do
+    %{note | unreadable: false}
+    |> change_map(fields)
+    |> Map.drop([:content, :content_hash])
+    |> Map.put(:unreadable, true)
   end
 
   # `fields: :meta` promises `content: nil` AND the row's `content_hash` — its
@@ -12222,7 +12268,7 @@ defmodule Engram.Notes do
   defp decrypt_stored!(%Note{} = note, user) do
     case Crypto.maybe_decrypt_note_fields(note, user) do
       {:ok, decrypted} -> decrypted
-      {:error, reason} -> raise_undecryptable!(note, user, reason)
+      {:error, reason} -> Unreadable.raise_undecryptable!(note, user, reason)
     end
   end
 
@@ -12232,7 +12278,7 @@ defmodule Engram.Notes do
     |> Enum.zip(notes)
     |> Enum.map(fn
       {{:ok, decrypted}, _note} -> decrypted
-      {{:error, reason}, note} -> raise_undecryptable!(note, user, reason)
+      {{:error, reason}, note} -> Unreadable.raise_undecryptable!(note, user, reason)
     end)
   end
 
@@ -12242,16 +12288,8 @@ defmodule Engram.Notes do
   defp stored_body!(%Note{} = note, user) do
     case Crypto.decrypt_note_body_stored(note, user) do
       {:ok, %Note{content: stored}} -> stored || ""
-      {:error, reason} -> raise_undecryptable!(note, user, reason)
+      {:error, reason} -> Unreadable.raise_undecryptable!(note, user, reason)
     end
-  end
-
-  @spec raise_undecryptable!(Note.t(), Engram.Accounts.User.t(), term()) :: no_return()
-  defp raise_undecryptable!(note, user, reason) do
-    DecryptFailure.log("decrypt_failed", reason, user_id: user.id, note_id: note.id)
-
-    raise "Phase B note decryption failed (user_id=#{user.id} " <>
-            "note_id=#{note.id} error_kind=#{Telemetry.error_kind(reason)})"
   end
 
   # Decrypts an envelope (ciphertext + nonce) with the user's DEK and the
@@ -12796,7 +12834,7 @@ defmodule Engram.Notes do
   defp legacy_tags!(row, user) do
     case Crypto.maybe_decrypt_note_meta(row, user) do
       {:ok, %{tags: tags}} -> tags
-      {:error, reason} -> raise_undecryptable!(row, user, reason)
+      {:error, reason} -> Unreadable.raise_undecryptable!(row, user, reason)
     end
   end
 
