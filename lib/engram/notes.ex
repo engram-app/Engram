@@ -70,7 +70,6 @@ defmodule Engram.Notes do
   alias Engram.Repo
   alias Engram.Search.NameTerms
   alias Engram.Sync.Broadcast
-  alias Engram.Telemetry
   alias Engram.UsageMeters
   alias Engram.Vaults.SeqGate
   alias Engram.Vaults.Vault
@@ -12254,7 +12253,7 @@ defmodule Engram.Notes do
   defp decrypt_stored!(%Note{} = note, user) do
     case Crypto.maybe_decrypt_note_fields(note, user) do
       {:ok, decrypted} -> decrypted
-      {:error, reason} -> raise_undecryptable!(note, user, reason)
+      {:error, reason} -> Unreadable.raise_undecryptable!(note, user, reason)
     end
   end
 
@@ -12264,7 +12263,7 @@ defmodule Engram.Notes do
     |> Enum.zip(notes)
     |> Enum.map(fn
       {{:ok, decrypted}, _note} -> decrypted
-      {{:error, reason}, note} -> raise_undecryptable!(note, user, reason)
+      {{:error, reason}, note} -> Unreadable.raise_undecryptable!(note, user, reason)
     end)
   end
 
@@ -12274,16 +12273,8 @@ defmodule Engram.Notes do
   defp stored_body!(%Note{} = note, user) do
     case Crypto.decrypt_note_body_stored(note, user) do
       {:ok, %Note{content: stored}} -> stored || ""
-      {:error, reason} -> raise_undecryptable!(note, user, reason)
+      {:error, reason} -> Unreadable.raise_undecryptable!(note, user, reason)
     end
-  end
-
-  @spec raise_undecryptable!(Note.t(), Engram.Accounts.User.t(), term()) :: no_return()
-  defp raise_undecryptable!(note, user, reason) do
-    DecryptFailure.log("decrypt_failed", reason, user_id: user.id, note_id: note.id)
-
-    raise "Phase B note decryption failed (user_id=#{user.id} " <>
-            "note_id=#{note.id} error_kind=#{Telemetry.error_kind(reason)})"
   end
 
   # Decrypts an envelope (ciphertext + nonce) with the user's DEK and the
@@ -12828,7 +12819,7 @@ defmodule Engram.Notes do
   defp legacy_tags!(row, user) do
     case Crypto.maybe_decrypt_note_meta(row, user) do
       {:ok, %{tags: tags}} -> tags
-      {:error, reason} -> raise_undecryptable!(row, user, reason)
+      {:error, reason} -> Unreadable.raise_undecryptable!(row, user, reason)
     end
   end
 

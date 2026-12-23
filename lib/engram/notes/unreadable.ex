@@ -67,7 +67,14 @@ defmodule Engram.Notes.Unreadable do
   @spec closed!(Note.t() | Attachment.t(), User.t(), term()) :: :ok
   def closed!(_row, _user, :decrypt_failed), do: :ok
 
-  def closed!(row, user, reason) do
+  def closed!(row, user, reason), do: raise_undecryptable!(row, user, reason)
+
+  @doc """
+  Logs and raises for a row (a note or an attachment) that did not open: the
+  one way a failed decrypt is reported.
+  """
+  @spec raise_undecryptable!(Note.t() | Attachment.t(), User.t(), term()) :: no_return()
+  def raise_undecryptable!(row, user, reason) do
     {kind, id_key} =
       case row do
         %Note{} -> {"note", :note_id}
@@ -76,8 +83,8 @@ defmodule Engram.Notes.Unreadable do
 
     DecryptFailure.log("decrypt_failed", reason, [{:user_id, user.id}, {id_key, row.id}])
 
-    raise "#{kind} decryption failed (user_id=#{user.id} " <>
-            "error_kind=#{Telemetry.error_kind(reason)})"
+    raise "Phase B #{kind} decryption failed (user_id=#{user.id} " <>
+            "#{id_key}=#{row.id} error_kind=#{Telemetry.error_kind(reason)})"
   end
 
   @doc """
