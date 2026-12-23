@@ -196,10 +196,12 @@ defmodule EngramWeb.McpGetNotesPathTest do
         actor: "api"
       )
 
+    # A cursor is signed with the time, so each call's own one is made fixed.
     encode = fn text, structured ->
       %{"content" => [%{"type" => "text", "text" => text}], "structuredContent" => structured}
       |> JsonStrings.prepare()
       |> Jason.encode!()
+      |> String.replace(structured["next_cursor"] || "no cursor", "CURSOR")
     end
 
     calls = [

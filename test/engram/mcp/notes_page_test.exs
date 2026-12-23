@@ -31,11 +31,4 @@ defmodule Engram.MCP.NotesPageTest do
     text = :binary.copy(<<0x80>>, 100)
     assert IO.iodata_to_binary(parts(text, 7)) == text
   end
-
-  test "cursors round-trip, and one outside the call's paths is refused" do
-    cursor = NotesPage.encode(2, 50, "abc")
-    assert {:ok, %{index: 2, offset: 50, hash: "abc"}} = NotesPage.decode(cursor, 3)
-    assert :error = NotesPage.decode(cursor, 2)
-    for bad <- ["", "zz", 7], do: assert(:error = NotesPage.decode(bad, 3))
-  end
 end

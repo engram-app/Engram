@@ -2,37 +2,10 @@ defmodule Engram.MCP.NotesPage do
   @moduledoc """
   Where a `get_notes` reply stopped, and where to cut a note too long for one.
 
-  A cursor names a path by its position in the call's `paths` and a byte in
-  that note, with a hash of the text it was cut from: an edit between two
-  parts is refused instead of joining halves of two versions.
+  Its cursor (`Engram.Pager`) names a path by its position in the call's
+  `paths` and a byte in that note, with a hash of the text it was cut from: an
+  edit between two parts is refused instead of joining halves of two versions.
   """
-
-  @type position :: %{
-          index: non_neg_integer(),
-          offset: non_neg_integer(),
-          hash: String.t() | nil
-        }
-
-  @spec encode(non_neg_integer(), non_neg_integer(), String.t() | nil) :: String.t()
-  def encode(index, offset, hash),
-    do: Base.url_encode64("n1:#{index}:#{offset}:#{hash}", padding: false)
-
-  @doc "The position a cursor names in a call of `count` paths; no cursor is the start."
-  @spec decode(term(), pos_integer()) :: {:ok, position()} | :error
-  def decode(nil, _count), do: {:ok, %{index: 0, offset: 0, hash: nil}}
-
-  def decode(cursor, count) when is_binary(cursor) do
-    with {:ok, "n1:" <> rest} <- Base.url_decode64(cursor, padding: false),
-         [index, offset, hash] <- String.split(rest, ":"),
-         {index, ""} when index in 0..(count - 1)//1 <- Integer.parse(index),
-         {offset, ""} when offset >= 0 <- Integer.parse(offset) do
-      {:ok, %{index: index, offset: offset, hash: hash}}
-    else
-      _ -> :error
-    end
-  end
-
-  def decode(_cursor, _count), do: :error
 
   @spec hash(String.t()) :: String.t()
   def hash(text),

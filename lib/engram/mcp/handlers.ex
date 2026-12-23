@@ -9,7 +9,7 @@ defmodule Engram.MCP.Handlers do
   alias Engram.JsonStrings
   alias Engram.KeywordStore.Shadow.Opens
   alias Engram.MCP.{NotesPage, Page, ParseGate, Sections, ToolError}
-  alias Engram.{Notes, Repo, Search}
+  alias Engram.{Notes, Pager, Repo, Search}
   alias Engram.Notes.{Frontmatter, FrontmatterEdit, TitleHeading}
   alias Engram.Workers.EmbedNote
   alias EngramWeb.Endpoint
@@ -211,7 +211,7 @@ defmodule Engram.MCP.Handlers do
     # The empty case keeps the key rather than dropping it — see the same note
     # on list_vaults. A client generating types from the schema breaks on a
     # missing `tags`, and empty is the common first-run state.
-    {:ok, text, %{"tags" => Enum.map(tags, &%{"name" => &1.name, "count" => &1.count})}}
+    {:ok, text, %{"tags" => Enum.map(tags, &tag_json/1)}}
   end
 
   def handle("list_fields", user, vault, _args) do
@@ -233,7 +233,9 @@ defmodule Engram.MCP.Handlers do
   # Tags and frontmatter fields as one list, so one cap and one cursor cover
   # both: the tags come first, then the fields.
   def handle("list_properties", user, vault, args) do
-    case Page.decode(args["cursor"]) do
+    scope = Pager.scope(:list_properties, user, vault)
+
+    case Pager.decode(scope, args["cursor"]) do
       {:ok, offset} ->
         {:ok, tags} = Notes.list_tags_with_counts(user, vault)
         {:ok, fields} = Engram.Notes.FieldCatalog.list(user, vault)
@@ -243,9 +245,12 @@ defmodule Engram.MCP.Handlers do
             Enum.map(fields, &{:field, field_row(&1), field_json(&1)})
 
         {page, next} =
-          Page.take(rows, offset, fn {_kind, row, json} ->
-            byte_size(row) + byte_size(Jason.encode!(json))
+          Page.take(rows, offset || 0, fn {_kind, row, json} ->
+            # Plus the newline and the comma between rows.
+            byte_size(row) + byte_size(Jason.encode!(json)) + 2
           end)
+
+        next = next && Pager.encode(scope, next)
 
         {tag_rows, field_rows} = Enum.split_with(page, &(elem(&1, 0) == :tag))
 
@@ -268,7 +273,7 @@ defmodule Engram.MCP.Handlers do
            "next_cursor" => next
          }}
 
-      :error ->
+      {:error, :invalid_cursor} ->
         ToolError.error(
           :invalid_arguments,
           "unknown cursor: pass next_cursor exactly as returned, or leave it out to start over"
@@ -2880,21 +2885,27 @@ defmodule Engram.MCP.Handlers do
     end
   end
 
-  # One reply's worth of the call, from its cursor on. A cursor is only good
-  # with the arguments it came from: it names a position in `paths`.
+  # One reply's worth of the call, from its cursor on. A cursor names a position
+  # in `paths`, so its scope holds the arguments it came from.
   defp read_page(user, vault, paths, args, mode) do
     section = args["section"]
     outline? = args["outline"] == true
 
-    case NotesPage.decode(args["cursor"], length(paths)) do
-      :error ->
+    call = :erlang.phash2({paths, section, outline?})
+    scope = Pager.scope({:get_notes, call}, user, vault)
+
+    case Pager.decode(scope, args["cursor"]) do
+      {:error, :invalid_cursor} ->
         ToolError.error(
           :invalid_arguments,
           "unknown cursor: repeat the same call with next_cursor exactly as returned, or " <>
             "leave cursor out to start over"
         )
 
-      {:ok, from} ->
+      {:ok, key} ->
+        {index, offset, hash} = key || {0, 0, nil}
+        from = %{index: index, offset: offset, hash: hash}
+
         fetch = fn path ->
           case Notes.get_note(user, vault, path) do
             {:ok, note} -> note
@@ -2918,7 +2929,10 @@ defmodule Engram.MCP.Handlers do
           links: links,
           gate: gate,
           mode: mode,
-          bytes: page_bytes(args)
+          scope: scope,
+          bytes: page_bytes(args),
+          # The text block already holds the YAML, and parsing can be slow.
+          properties?: mode == :plain or args["format"] in ["json", "both"]
         }
 
         if is_binary(section) do
@@ -2963,7 +2977,7 @@ defmodule Engram.MCP.Handlers do
         case render_entry(ctx, path, fetch.(), at, ctx.bytes - spent, done == []) do
           {:ok, entry, size} -> {:cont, {[entry | done], spent + size, nil}}
           {:cut, entry, next} -> {:halt, {[entry | done], spent, next}}
-          :next_page -> {:halt, {done, spent, NotesPage.encode(index, 0, nil)}}
+          :next_page -> {:halt, {done, spent, {index, 0, nil}}}
           :changed -> {:halt, {:changed, path, nil}}
         end
       end)
@@ -2974,7 +2988,7 @@ defmodule Engram.MCP.Handlers do
         "A note changed while you were reading it in parts. Leave cursor out to start over."
       )
     else
-      page_reply(ctx, Enum.reverse(rendered), next)
+      page_reply(ctx, Enum.reverse(rendered), next && Pager.encode(ctx.scope, next))
     end
   end
 
@@ -3033,7 +3047,7 @@ defmodule Engram.MCP.Handlers do
         # A read the keyword shadow compare may rank (`Shadow.Opens`); a note
         # left for the next page was not opened.
         :ok = Opens.opened(ctx.user.id, note.id)
-        {text, payload} = render_note(note, ctx.mode)
+        {text, payload} = render_note(note, ctx)
         {:ok, {text, payload, link_source(note, ctx.links)}, size}
 
       not first? ->
@@ -3050,7 +3064,7 @@ defmodule Engram.MCP.Handlers do
   defp render_part(ctx, note, content, at) do
     {part, stop} = NotesPage.cut(content, at.offset, ctx.bytes)
     size = byte_size(content)
-    {text, payload} = render_note(partial_read(note), ctx.mode, part)
+    {text, payload} = render_note(partial_read(note), ctx, part)
     label = "**Part of this note:** bytes #{at.offset + 1} to #{stop} of #{size}\n"
     # Links belong to the note, so they come once, with its first part.
     links = if at.offset == 0 and ctx.links, do: link_source(note, :stored)
@@ -3058,7 +3072,7 @@ defmodule Engram.MCP.Handlers do
 
     if stop == size,
       do: {:ok, entry, byte_size(part)},
-      else: {:cut, entry, NotesPage.encode(at.index, stop, NotesPage.hash(content))}
+      else: {:cut, entry, {at.index, stop, NotesPage.hash(content)}}
   end
 
   defp missing_entry(path),
@@ -3104,8 +3118,9 @@ defmodule Engram.MCP.Handlers do
   defp link_id(id), do: id
 
   # `part` is the text to return; the header fields come from the whole note.
-  defp render_note(note, mode, part \\ nil) do
+  defp render_note(note, ctx, part \\ nil) do
     body = part || note.content || ""
+    whole = if ctx.properties?, do: note.content || "", else: ""
 
     payload =
       note
@@ -3113,10 +3128,10 @@ defmodule Engram.MCP.Handlers do
       |> Map.merge(%{
         "content" => body,
         "found" => true,
-        "frontmatter" => FrontmatterEdit.properties(note.content || "")
+        "frontmatter" => FrontmatterEdit.properties(whole)
       })
 
-    if mode == :wire do
+    if ctx.mode == :wire do
       {piece, content} = JsonStrings.Text.shared(body)
       {get_note_iodata(note, piece), %{payload | "content" => content}}
     else

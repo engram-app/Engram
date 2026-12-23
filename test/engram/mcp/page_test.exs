@@ -3,14 +3,13 @@ defmodule Engram.MCP.PageTest do
 
   alias Engram.MCP.Page
 
-  defp walk(items, cursor \\ nil, pages \\ []) do
-    {:ok, offset} = Page.decode(cursor)
+  defp walk(items, offset \\ 0, pages \\ []) do
     {page, next} = Page.take(items, offset, & &1)
     pages = [page | pages]
     if next, do: walk(items, next, pages), else: Enum.reverse(pages)
   end
 
-  test "following cursors returns every item once, each page within the cap" do
+  test "following offsets returns every item once, each page within the cap" do
     items = for i <- 1..50, do: 5_000 + i
     pages = walk(items)
     assert List.flatten(pages) == items
@@ -23,8 +22,7 @@ defmodule Engram.MCP.PageTest do
     assert walk([10, big, 10]) == [[10], [big], [10]]
   end
 
-  test "nothing to page has no cursor, and a made-up cursor is refused" do
+  test "nothing to page has no next offset" do
     assert {[], nil} = Page.take([], 0, & &1)
-    for bad <- ["x", "", Base.url_encode64("p1:-1"), 7], do: assert(:error = Page.decode(bad))
   end
 end

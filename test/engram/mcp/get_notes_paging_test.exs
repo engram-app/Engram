@@ -65,6 +65,39 @@ defmodule Engram.MCP.GetNotesPagingTest do
     assert msg =~ "start over"
   end
 
+  test "a cursor is refused with other paths, instead of skipping notes", ctx do
+    for p <- ~w(a.md b.md c.md), do: put(ctx, p, long(120))
+    {:ok, _, %{"next_cursor" => next}} = get(ctx, %{"paths" => ["a.md", "b.md"]})
+
+    assert {:error, {:invalid_arguments, _}} =
+             get(ctx, %{"paths" => ["c.md", "a.md"], "cursor" => next})
+  end
+
+  # Parsing nested YAML costs about 20 ms per KB, and text replies drop it.
+  test "a text reply does not parse the frontmatter", ctx do
+    put(ctx, "f.md", "---\nstatus: done\n---\nbody\n")
+    test = self()
+    id = "fm-parse-#{System.unique_integer()}"
+
+    :telemetry.attach(
+      id,
+      [:engram, :nif, :call, :stop],
+      fn _, _, %{nif: nif}, _ -> if self() == test, do: send(test, {:nif, nif}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(id) end)
+    args = %{"paths" => ["f.md"]}
+
+    assert {:ok, _text} = Handlers.get_notes_wire(ctx.user, ctx.vault, args)
+    refute_received {:nif, :frontmatter_parse}
+
+    assert {:ok, _, %{"notes" => [%{"frontmatter" => %{"status" => "done"}}]}} =
+             Handlers.get_notes_wire(ctx.user, ctx.vault, Map.put(args, "format", "json"))
+
+    assert_received {:nif, :frontmatter_parse}
+  end
+
   test "a made-up cursor is refused", ctx do
     put(ctx, "a.md", "x")
 
