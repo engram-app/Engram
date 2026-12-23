@@ -134,8 +134,8 @@ defmodule Engram.Notes.BodyDrift do
   parser, so a key it misses is missing on both sides and the texts look
   equal; that happened with quoted keys (#3142). This one reads each block
   with YamlElixir alone. Keys and values must be identical (`===`, so `1.0`
-  is not `1`). A block that does not parse, or is past
-  `Frontmatter.yaml_max_bytes/0`, is never "the same".
+  is not `1`). A block that does not parse, or is
+  `Frontmatter.too_large?/1`, is never "the same".
   """
   @spec same_yaml?(String.t(), String.t()) :: boolean()
   def same_yaml?(a, b) do
@@ -153,7 +153,7 @@ defmodule Engram.Notes.BodyDrift do
         {:ok, %{}}
 
       {block, _body} when byte_size(block) > 0 ->
-        if byte_size(block) > Frontmatter.yaml_max_bytes() do
+        if Frontmatter.too_large?(block) do
           :error
         else
           case YamlElixir.read_from_string(block) do

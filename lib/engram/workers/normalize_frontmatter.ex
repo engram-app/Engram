@@ -5,7 +5,7 @@ defmodule Engram.Workers.NormalizeFrontmatter do
   form for notes whose stored text differs from the CRDT projection ONLY in
   frontmatter formatting (`Engram.Notes.BodyDrift` class
   `:frontmatter_format_only`: keys written twice alike before #2579, or a
-  `tags: [a, b]` flow list where the canonical form is a dash list). On
+  `[a, b]` flow list where the canonical form is a dash list). On
   staging 12-16 that was 696 of 5,975 notes.
 
   ## The write
@@ -84,7 +84,7 @@ defmodule Engram.Workers.NormalizeFrontmatter do
   Never logs note text, titles or paths: counts and HMAC ids only. Args
   carry ids only.
   """
-  use Oban.Worker, queue: :maintenance, max_attempts: 5
+  use Oban.Worker, queue: :crdt_backfill, max_attempts: 5
 
   import Ecto.Query
 
@@ -196,7 +196,7 @@ defmodule Engram.Workers.NormalizeFrontmatter do
         stamps =
           repo.all(
             from(n in Note,
-              where: n.id in ^ids,
+              where: n.id in ^ids and n.kind == "note",
               select:
                 {n.id,
                  %{

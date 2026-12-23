@@ -228,9 +228,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
 
     # #1710: decided once, before the transaction (see Revisions moduledoc), so
     # the billing lookup never runs under the vault row lock next_seq! takes.
-    # A format-only write is not the user's edit, so it records none. The text
-    # it replaces is still kept: `DriftedBody.check/4` copies it.
-    recording = not Keyword.has_key?(opts, :format_only) and Revisions.recording?(user)
+    recording = recording?(user, opts)
     opts = Keyword.put(opts, :recording, recording)
     generation = Keyword.get(opts, :generation, 0)
 
@@ -475,6 +473,11 @@ defmodule Engram.Notes.CrdtCheckpoint do
         note
     end
   end
+
+  # A format-only write is not the user's edit, so it records none. The text
+  # it replaces is still kept: `DriftedBody.check/4` copies it.
+  defp recording?(user, opts),
+    do: not Keyword.has_key?(opts, :format_only) and Revisions.recording?(user)
 
   defp row_fields(true = _recording), do: NoteBody.note_fields()
   defp row_fields(false), do: NoteBody.note_fields() -- [:content_ciphertext]
