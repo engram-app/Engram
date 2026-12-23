@@ -653,6 +653,7 @@ defmodule Engram.Accounts do
               if DateTime.compare(now, token.expires_at) == :gt do
                 Repo.rollback(:expired)
               else
+                RefreshLeeway.count_side_by_side(:local, token)
                 rotate_into_child(token)
               end
 
@@ -722,6 +723,7 @@ defmodule Engram.Accounts do
 
       %RefreshToken{revoked_at: revoked, user: user} = revoked_token when revoked != nil ->
         if RefreshLeeway.benign?(revoked_token, now) do
+          RefreshLeeway.count_reuse(:local, revoked_token)
           rotate_into_child(revoked_token, user)
         else
           Repo.rollback({:token_reused, token_hash})
