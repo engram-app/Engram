@@ -608,15 +608,17 @@ defmodule Engram.Notes.Frontmatter do
   @keep_max_bytes 16 * 1024
 
   # Every part of a line is named here, so a line that fits is complete in
-  # itself. What is not named does not fit: a quote that is not closed on its
-  # line, wherever it stands (also the one in `it's`), a list or map over more
-  # lines, block text (`|`, `>`), an anchor, alias, tag, merge or `?` key.
+  # itself. What is not named does not fit: a quote that opens where a value or
+  # key can start and is not closed on its line, a list or map over more lines,
+  # block text (`|`, `>`), an anchor, alias, tag, merge or `?` key. A quote
+  # after the first letter of a plain value (`it's`, `5" pipe`) opens nothing.
   @one_quoted ~S/"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'/
   @one_letter "[^\\s\\[\\]{}\"'&*!|>%@`#,?:-]"
-  @one_start "(?:#{@one_letter}|[-?:](?=[^\\s\"']))"
-  @one_rest "(?:[^\"':#]|:(?=\\S)|(?<=\\S)#)*"
-  @one_key "(?!<<:)(?:#{@one_quoted}|#{@one_letter}#{@one_rest})"
-  @one_value "(?:#{@one_quoted}|\\[[^\\[\\]{}\"'&*!|>#:?]*\\]|\\{\\}|#{@one_start}#{@one_rest})"
+  @one_key "(?!<<:)(?:#{@one_quoted}|#{@one_letter}(?:[^\"':#]|:(?=\\S)|(?<=\\S)#)*)"
+  @one_plain "(?:#{@one_letter}|[-?:](?=[^\\s\"']))(?:[^:#]|:(?=[^\\s\"'])|(?<=\\S)#)*"
+  @one_item "(?:#{@one_letter}|-(?=[^\\s\"',\\]]))[^\\[\\]{},&*!|>#:?]*"
+  @one_list "\\[[ \\t]*(?:#{@one_item}(?:,[ \\t]*#{@one_item})*)?\\]"
+  @one_value "(?:#{@one_quoted}|#{@one_list}|\\{\\}|#{@one_plain})"
   @no_value "(?:[ \\t]+#.*)?"
   # What a bare text cannot start with and still be one.
   @opens ~w([ ] { } " ' & * ! | > % @ ` #)

@@ -420,6 +420,16 @@ defmodule Engram.Notes.PropertyCopiesTest do
     end
   end
 
+  test "an apostrophe in another property changes nothing", %{user: u, vault: v} do
+    for door <- [:rest, :mcp] do
+      path = "A/#{door}.md"
+      {id, old} = old!(u, v, path, [{"title", "it's"}, {"p", ".5"}, {"q", "5\" pipe"}])
+      assert old =~ "title: it's\n"
+      write!(door, u, v, path, old <> "more\n")
+      assert held(u, id) == [{"title", "it's"}, {"p", ".5"}, {"q", "5\" pipe"}]
+    end
+  end
+
   test "a comment above the first property is not a property", %{user: u, vault: v} do
     {id, old} = old!(u, v, "C/top.md", [{"p", ".5"}, {"q", "x"}])
     write!(:rest, u, v, "C/top.md", String.replace(old, "---\np:", "---\n# note: one\np:"))
@@ -456,20 +466,39 @@ defmodule Engram.Notes.PropertyCopiesTest do
     end
   end
 
-  test "a quote that is not closed on its line leaves the block as sent" do
+  test "a quote opens a value only where one can start" do
     keep = &Frontmatter.keep_unchanged("p: .5\n" <> &1, "p: .5\n", "p: '.5'\n")
 
-    for line <- ["x: it's\n", "x:\n  - it's\n", "x:\n  - a: b\"c\n", "it's: 1\n", "x: a 'b\n"],
-        do: assert(keep.(line) == "p: .5\n" <> line)
-
+    # Only a character: the value is plain and ends on its line.
     for line <- [
+          "x: it's\n",
+          "x: 5\" pipe\n",
+          "x: rock 'n' roll\n",
+          "x: a, \"b\n",
+          "x: a - 'b # it's\n",
+          "x:\n  - it's\n  - 5\" pipe\n",
+          "x:\n  - a: it's\n    b: 5\"\n",
+          "x: [it's, 5\" pipe, rock 'n' roll]\n",
           "x: \"it's\"\n",
           "x: 'it''s'\n",
-          "x:\n  - a: \"b\"\n",
-          "# it's\n",
-          "x: 1 # it's\n"
+          "# it's\n"
         ],
         do: assert(keep.(line) == "p: '.5'\n" <> line)
+
+    # It opens one, or may: also beside a line that is only `it's`.
+    for line <- [
+          "x: \"a\nb: c\"\n",
+          "x:\n  - 'a\nb: c'\n",
+          "x:\n  - - \"a\nb: c\"\n",
+          "x:\n  - ? \"a\nb: c\"\n",
+          "x:\n  - a: 'b\nc: d'\n",
+          "x: [\"a\nb: c\"]\n",
+          "x: [a, 'b\nc: d']\n",
+          "x: {a: \"b\nc: d\"}\n",
+          "x: [it's,\nb: c]\n",
+          "x: it's\n  more\n"
+        ],
+        do: assert(keep.("t: it's\n" <> line) == "p: .5\nt: it's\n" <> line)
   end
 
   test "a line inside a value of the served block was never a property" do
@@ -525,6 +554,11 @@ defmodule Engram.Notes.PropertyCopiesTest do
               {"\n  - - {b: 1,\nc: 2}", "\n  - - b: 1\n      c: 2", false},
               {"\n  - a: |\n      b", "\n  - a: b", false},
               {"it's", "it's", false},
+              {"5\" pipe", "5\" pipe", false},
+              {"rock 'n' roll", "rock 'n' roll", false},
+              {"\n- it's\n- 5\" pipe", "\n  - it's\n  - 5\" pipe", false},
+              {"[it's, 5\" pipe]", "\n  - it's\n  - 5\" pipe", false},
+              {"[it's,\nb]", "\n  - it's\n  - b", false},
               {"[x", "'[x'", false},
               {"*x", "'*x'", false},
               {"\"x", "'\"x'", false}
@@ -568,7 +602,9 @@ defmodule Engram.Notes.PropertyCopiesTest do
             {"- a: [", "]"},
             {"- - {", "}"},
             {"- ? [", "]"},
-            {"- a: b \"", "\""}
+            {"- it's: \"", "\""},
+            {"- [it's, \"", "\"]"},
+            {"- [it's, ", "]"}
           ],
           do: {:holds_k0, open, close}
         )
@@ -623,7 +659,18 @@ defmodule Engram.Notes.PropertyCopiesTest do
 
       # Where each property is a sure one or plain, it must be kept.
       plain? = fn {_, {old, _, sure?}, edit} ->
-        (sure? or old in ["x", "1", "'.5'", "[a, b]"]) and
+        (sure? or
+           old in [
+             "x",
+             "1",
+             "'.5'",
+             "[a, b]",
+             "it's",
+             "5\" pipe",
+             "rock 'n' roll",
+             "[it's, 5\" pipe]",
+             "\n- it's\n- 5\" pipe"
+           ]) and
           edit in [:same, :gone, :comment_below, :number]
       end
 
