@@ -1561,21 +1561,6 @@ export default {
 	"No folders match": "Ни одна папка не соответствует",
 	"Couldn't check your vault's files, so nothing was uploaded. Try again.":
 		"Не удалось проверить файлы вашего хранилища, поэтому ничего не было загружено. Попробуйте ещё раз.",
-	file: "файл",
-	"Uploaded {name} to {folder}": "Загружено {name} в {folder}",
-	"Uploaded {name}": "Загружено {name}",
-	"Uploaded {count} files to {folder}": {
-		one: "Загружен {count} файл в {folder}",
-		few: "Загружено {count} файла в {folder}",
-		many: "Загружено {count} файлов в {folder}",
-		other: "Загружено {count} файлов в {folder}",
-	},
-	"Uploaded {count} files": {
-		one: "Загружен {count} файл",
-		few: "Загружено {count} файла",
-		many: "Загружено {count} файлов",
-		other: "Загружено {count} файлов",
-	},
 	"Waiting to retry": "Ожидание повторной попытки",
 	"Upload attachments": "Загрузить вложения",
 	"No folders yet. Files go to the top of your vault.":
@@ -1595,6 +1580,21 @@ export default {
 	"This file can't be uploaded.": "Этот файл нельзя загрузить.",
 	"Executable files don't sync.": "Исполняемые файлы не синхронизируются.",
 	"Upload failed. Try again.": "Ошибка при отправке. Попробуйте еще раз.",
+	file: "файл",
+	"Uploaded {name} to {folder}": "Загружено {name} в {folder}",
+	"Uploaded {name}": "Загружено {name}",
+	"Uploaded {count} files to {folder}": {
+		one: "Загружен {count} файл в {folder}",
+		few: "Загружено {count} файла в {folder}",
+		many: "Загружено {count} файлов в {folder}",
+		other: "Загружено {count} файлов в {folder}",
+	},
+	"Uploaded {count} files": {
+		one: "Загружен {count} файл",
+		few: "Загружено {count} файла",
+		many: "Загружено {count} файлов",
+		other: "Загружено {count} файлов",
+	},
 	"Files too large": "Файлы слишком большие",
 	"Not enough storage": "Недостаточно места",
 	"There isn't enough room left on your {plan} plan for this file.":

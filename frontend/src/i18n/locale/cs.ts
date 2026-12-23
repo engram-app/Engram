@@ -1539,21 +1539,6 @@ export default {
 	"No folders match": "Žádné složky neodpovídají",
 	"Couldn't check your vault's files, so nothing was uploaded. Try again.":
 		"Nelze zkontrolovat soubory vašeho trezoru, takže nic nebylo nahráno. Zkuste to znovu.",
-	file: "soubor",
-	"Uploaded {name} to {folder}": "Nahráno {name} do {folder}",
-	"Uploaded {name}": "Nahráno {name}",
-	"Uploaded {count} files to {folder}": {
-		one: "Nahráno {count} soubor do {folder}",
-		few: "Nahráno {count} soubory do {folder}",
-		many: "Nahráno {count} souborů do {folder}",
-		other: "Nahráno {count} souborů do {folder}",
-	},
-	"Uploaded {count} files": {
-		one: "Nahráno {count} soubor",
-		few: "Nahráno {count} soubory",
-		many: "Nahráno {count} souborů",
-		other: "Nahráno {count} souborů",
-	},
 	"Waiting to retry": "Čekání na opakování",
 	"Upload attachments": "Nahrát přílohy",
 	"No folders yet. Files go to the top of your vault.":
@@ -1574,6 +1559,21 @@ export default {
 	"This file can't be uploaded.": "Tento soubor nelze nahrát.",
 	"Executable files don't sync.": "Spustitelné soubory se nesynchronizují.",
 	"Upload failed. Try again.": "Nahrání selhalo. Zkuste to znovu.",
+	file: "soubor",
+	"Uploaded {name} to {folder}": "Nahráno {name} do {folder}",
+	"Uploaded {name}": "Nahráno {name}",
+	"Uploaded {count} files to {folder}": {
+		one: "Nahráno {count} soubor do {folder}",
+		few: "Nahráno {count} soubory do {folder}",
+		many: "Nahráno {count} souborů do {folder}",
+		other: "Nahráno {count} souborů do {folder}",
+	},
+	"Uploaded {count} files": {
+		one: "Nahráno {count} soubor",
+		few: "Nahráno {count} soubory",
+		many: "Nahráno {count} souborů",
+		other: "Nahráno {count} souborů",
+	},
 	"Files too large": "Soubory jsou příliš velké",
 	"Not enough storage": "Nedostatek místa",
 	"There isn't enough room left on your {plan} plan for this file.":

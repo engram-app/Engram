@@ -1430,13 +1430,6 @@ export default {
 	"No folders match": "一致するフォルダはありません",
 	"Couldn't check your vault's files, so nothing was uploaded. Try again.":
 		"保管庫のファイルを確認できませんでした。アップロードは行われませんでした。もう一度お試しください。",
-	file: "ファイル",
-	"Uploaded {name} to {folder}": "{name} を {folder} にアップロードしました",
-	"Uploaded {name}": "{name} をアップロードしました",
-	"Uploaded {count} files to {folder}": {
-		other: "{folder} に{count}つのファイルをアップロードしました",
-	},
-	"Uploaded {count} files": { other: "{count}つのファイルをアップロードしました" },
 	"Waiting to retry": "再試行を待機中",
 	"Upload attachments": "添付ファイルをアップロード",
 	"No folders yet. Files go to the top of your vault.":
@@ -1456,6 +1449,13 @@ export default {
 	"This file can't be uploaded.": "このファイルはアップロードできません。",
 	"Executable files don't sync.": "実行ファイルは同期されません。",
 	"Upload failed. Try again.": "アップロードに失敗しました。再試行してください。",
+	file: "ファイル",
+	"Uploaded {name} to {folder}": "{name} を {folder} にアップロードしました",
+	"Uploaded {name}": "{name} をアップロードしました",
+	"Uploaded {count} files to {folder}": {
+		other: "{folder} に{count}つのファイルをアップロードしました",
+	},
+	"Uploaded {count} files": { other: "{count}つのファイルをアップロードしました" },
 	"Files too large": "ファイルが大きすぎます",
 	"Not enough storage": "ストレージ容量が不足しています",
 	"There isn't enough room left on your {plan} plan for this file.":

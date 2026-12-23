@@ -1503,19 +1503,6 @@ export default {
 	"No folders match": "Aucun dossier ne correspond",
 	"Couldn't check your vault's files, so nothing was uploaded. Try again.":
 		"Impossible de vérifier les fichiers de ton coffre, donc rien n'a été téléchargé. Réessaie.",
-	file: "fichier",
-	"Uploaded {name} to {folder}": "Téléversé {name} vers {folder}",
-	"Uploaded {name}": "Téléversé {name}",
-	"Uploaded {count} files to {folder}": {
-		one: "{count} fichier téléchargé vers {folder}",
-		many: "Téléchargé {count} fichiers vers {folder}",
-		other: "{count} fichiers téléchargés vers {folder}",
-	},
-	"Uploaded {count} files": {
-		one: "Fichier téléchargé : {count}",
-		many: "Téléchargé {count} fichiers",
-		other: "{count} fichiers téléchargés",
-	},
 	"Waiting to retry": "En attente de nouvelle tentative",
 	"Upload attachments": "Télécharger les pièces jointes",
 	"No folders yet. Files go to the top of your vault.":
@@ -1536,6 +1523,19 @@ export default {
 	"This file can't be uploaded.": "Ce fichier ne peut pas être téléchargé.",
 	"Executable files don't sync.": "Les fichiers exécutables ne sont pas synchronisés.",
 	"Upload failed. Try again.": "Échec du chargement. Réessaie.",
+	file: "fichier",
+	"Uploaded {name} to {folder}": "Téléversé {name} vers {folder}",
+	"Uploaded {name}": "Téléversé {name}",
+	"Uploaded {count} files to {folder}": {
+		one: "{count} fichier téléchargé vers {folder}",
+		many: "Téléchargé {count} fichiers vers {folder}",
+		other: "{count} fichiers téléchargés vers {folder}",
+	},
+	"Uploaded {count} files": {
+		one: "Fichier téléchargé : {count}",
+		many: "Téléchargé {count} fichiers",
+		other: "{count} fichiers téléchargés",
+	},
 	"Files too large": "Fichiers trop volumineux",
 	"Not enough storage": "Espace de stockage insuffisant",
 	"There isn't enough room left on your {plan} plan for this file.":
