@@ -310,7 +310,6 @@ defmodule Engram.QueryBudgetTest do
     budget = Map.fetch!(@budgets, name)
     report = "#{name}: #{length(qs)} queries (budget #{budget})\n" <> QueryRecorder.format(qs)
 
-    IO.puts("QDUMP\n" <> report <> "\nQEND")
     assert length(qs) == budget, report
     result
   end

@@ -1,6 +1,20 @@
 import type { Catalog } from "../translate";
 
 export default {
+	"“{name}” may have changed after you deleted it, so it was kept. Delete it again if you still want to.":
+		'"{name}" silinmesinden sonra değişmiş olabilir, bu yüzden korunmuştur. Hala silmek isterseniz, tekrar silin.',
+	"“{name}” was changed after you deleted it, so it was kept.":
+		'"{name}", silmenizden sonra değiştirildi, bu yüzden korundu.',
+	"“{name}” was moved, renamed or deleted elsewhere, so your change was not made.":
+		"“{name}” başka bir yerde taşındı, yeniden adlandırıldı veya silindi, bu yüzden değişiklik uygulanamadı.",
+	"Delete failed.": "Silme başarısız oldu.",
+	"Rename failed.": "Yeniden adlandırma başarısız oldu.",
+	"The server did not accept “{name}”. It is still in this browser: rename or copy it.":
+		"Sunucu “{name}” dosyasını kabul etmedi. Bu hala bu tarayıcıda: yeniden adlandırın veya kopyalayın.",
+	"“{name}” isn't saved on the server yet. Still trying.":
+		'"{name}" henüz sunucuya kaydedilmedi. Hala deniyor.',
+	"“{name}” isn't deleted on the server yet. Still trying.":
+		'"{name}" henüz sunucudan silinmedi. Hala deniyor.',
 	"You've hit your note limit — upgrade to add more.":
 		"Not sayınızın limiti aşıldı — daha fazla not için yükseltin.",
 	"Changes can't be saved: your account can't sync right now.":
@@ -13,8 +27,6 @@ export default {
 	"Note no longer exists.": "Not artık mevcut değil.",
 	"Folder no longer exists.": "Klasör artık mevcut değil.",
 	"File no longer exists.": "Dosya artık mevcut değil.",
-	"Rename failed.": "Yeniden adlandırma başarısız oldu.",
-	"Delete failed.": "Silme başarısız oldu.",
 	"Reconnecting — can't create notes while offline.":
 		"Bağlantı kuruluyor — çevrimdışı olduğunuzda not oluşturamazsınız.",
 	"Couldn't create the note. Try again.": "Not oluşturulamadı. Lütfen tekrar deneyin.",

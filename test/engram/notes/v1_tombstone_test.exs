@@ -66,18 +66,48 @@ defmodule Engram.Notes.V1TombstoneTest do
     assert_restores(u, v, op, "B/n.md")
   end
 
-  test "a rename of a legacy folder marker", %{user: u, vault: v} do
-    {:ok, marker} = Notes.create_folder_marker(u, v, "M")
+  test "rebinding a legacy note with no stored path", %{user: u, vault: v} do
+    note = keyless_v1_note!(u, v)
     {:ok, dek} = Crypto.get_dek(u)
-    {ct, nonce} = Crypto.Envelope.encrypt("M", dek, <<>>)
+
+    assert :ok =
+             Engram.Repo.with_tenant!(u.id, fn ->
+               Engram.Crypto.AadRebind.rebind_note(Fixtures.raw_note!(note.id), dek)
+             end)
+
+    assert Fixtures.raw_note!(note.id).dek_version == 2
+    assert {:ok, %{content: "body"}} = Notes.get_note(u, v, "A/n.md")
+  end
+
+  defp legacy_marker!(u, v, folder) do
+    {:ok, marker} = Notes.create_folder_marker(u, v, folder)
+    {:ok, dek} = Crypto.get_dek(u)
+    {ct, nonce} = Crypto.Envelope.encrypt(folder, dek, <<>>)
 
     Engram.Repo.query!(
       "UPDATE notes SET folder_ciphertext = $2, folder_nonce = $3, dek_version = 1 WHERE id = $1",
       [Ecto.UUID.dump!(marker.id), ct, nonce]
     )
 
-    {:ok, _} = Notes.rename_folder(u, v, "M", "N")
+    marker
+  end
 
-    assert ["N"] = u |> Notes.list_folder_markers(v) |> Enum.map(& &1.folder)
+  # Both renames: the cascade, and the one that moves the folder row only.
+  for {name, rename} <- [cascade: &Notes.rename_folder/4, folder_row: &Engram.Folders.rename/4] do
+    test "a rename of a legacy folder marker (#{name})", %{user: u, vault: v} do
+      marker = legacy_marker!(u, v, "M")
+
+      {:ok, _} = unquote(rename).(u, v, "M", "N")
+
+      # A marker stores only its folder name, sealed in the row's own format.
+      row = Fixtures.raw_note!(marker.id)
+      aad = Crypto.row_aad(:notes, :folder, row.id, row.dek_version)
+      {:ok, dek} = Crypto.get_dek(u)
+
+      assert {:ok, "N"} =
+               Crypto.Envelope.decrypt(row.folder_ciphertext, row.folder_nonce, dek, aad)
+
+      assert ["N"] = u |> Notes.list_folder_markers(v) |> Enum.map(& &1.folder)
+    end
   end
 end

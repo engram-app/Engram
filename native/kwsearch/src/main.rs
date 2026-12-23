@@ -12,6 +12,7 @@ mod row;
 mod shard;
 #[cfg(test)]
 mod shard_tests;
+mod stop;
 mod sys;
 mod token;
 #[cfg(feature = "harness")]
@@ -56,6 +57,10 @@ const DAY: u64 = 86_400;
 
 fn serve() {
     metrics::mark_start();
+    // First, so a stop during the index open below counts too.
+    let stop = stop::Stop::default();
+    let handle = axum_server::Handle::new();
+    stop::on_signal(stop.clone(), handle.clone());
     let dir = PathBuf::from(env("KW_DATA", "/data/kw"));
     let gens: Vec<i16> = env("KW_GENERATIONS", "1")
         .split(',')
@@ -101,6 +106,7 @@ fn serve() {
         writer_idle: Duration::from_secs(env_n("KW_WRITER_IDLE_S", 30) as u64),
         tomb_ttl_s: tomb_days * DAY,
         purge_after_s: env_n("KW_PURGE_AFTER_S", 7 * DAY as usize) as u64,
+        stop,
     };
     // Read-only node (benches; a later replica): serves the index on disk
     // as is, no feed loop. Never the default.
@@ -129,29 +135,30 @@ fn serve() {
         read_only,
         read_gen,
     };
-    if read_only {
+    let feed_loop = if read_only {
         stats
             .ready
             .store(true, std::sync::atomic::Ordering::Relaxed);
         stats
             .drained_at
             .store(feed::now(), std::sync::atomic::Ordering::Relaxed);
+        None
     } else {
         // A dead feed loop behind a live /search would serve an index that
         // silently stops moving: any panic in it exits the process instead.
-        std::thread::spawn(move || {
+        Some(std::thread::spawn(move || {
             let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 feed::run(index, cfg, stats)
             }));
-            let msg = r.err().and_then(|e| {
-                e.downcast_ref::<String>()
-                    .cloned()
-                    .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
-            });
+            let Err(e) = r else { return };
+            let msg = e
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()));
             eprintln!("feed loop died: {msg:?}");
             std::process::exit(70);
-        });
-    }
+        }))
+    };
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(env_n("KW_HTTP_THREADS", 2))
         .enable_all()
@@ -162,10 +169,19 @@ fn serve() {
             env("KW_LISTEN", "0.0.0.0:7700").parse().expect("KW_LISTEN");
         eprintln!("kwsearch listening (TLS) on {addr}");
         axum_server::bind_rustls(addr, tls)
+            .handle(handle)
             .serve(http::router(app).into_make_service())
             .await
             .unwrap();
     });
+    // Only a stop signal ends the server. `stop::on_signal` bounds this wait.
+    if let Some(t) = feed_loop {
+        t.join().expect("feed loop thread");
+    }
+    eprintln!("kwsearch stopped");
+    // Not a return: dropping the runtime would wait for the index work of
+    // requests that were cut at the drain bound.
+    std::process::exit(0);
 }
 
 /// rustls on the listener (security F6). No plaintext mode.

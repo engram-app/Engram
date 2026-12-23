@@ -53,6 +53,8 @@ export class CrdtOpError extends Error {
 	constructor(
 		readonly reason: string,
 		readonly event: string,
+		/** The server's whole answer, if it gave one. */
+		readonly reply?: unknown,
 	) {
 		super(`crdt op ${event} failed: ${reason}`);
 		this.name = "CrdtOpError";
@@ -107,7 +109,7 @@ export function pushRequest<T = unknown>(
 		channel
 			.push<T>(event, payload)
 			.receive("ok", (resp) => resolve(resp))
-			.receive("error", (resp) => reject(new CrdtOpError(reasonOf(resp), event)))
+			.receive("error", (resp) => reject(new CrdtOpError(reasonOf(resp), event, resp)))
 			.receive("timeout", () => reject(new CrdtOpError("timeout", event)));
 	});
 }
@@ -161,6 +163,10 @@ export function sendCrdtCreateWithContent(
 export function sendCrdtDelete(
 	channel: PushChannel | null,
 	docId: string,
+	baseSv?: string,
 ): Promise<{ doc_id: string }> {
-	return pushRequest<{ doc_id: string }>(channel, "crdt_delete", { doc_id: docId });
+	return pushRequest<{ doc_id: string }>(channel, "crdt_delete", {
+		doc_id: docId,
+		...(baseSv ? { base_sv: baseSv } : {}),
+	});
 }

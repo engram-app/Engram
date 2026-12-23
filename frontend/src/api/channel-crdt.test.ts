@@ -27,6 +27,7 @@ function mkChannel(topic: string, params?: any) {
 		push,
 		join: vi.fn(() => ({ receive: (_s: string, _cb: any) => ({ receive: () => {} }) })),
 		leave: vi.fn(),
+		onError: vi.fn(),
 		__emit: (ev: string, p: any) => handlers.get(ev)?.(p),
 		/** Fire a receive callback registered on the last push. */
 		__firePush: (status: string, resp?: any) => pushReceivers.get(status)?.(resp),
@@ -59,6 +60,8 @@ const sessionMock = vi.hoisted(() => ({
 	scheduleRehandshake: vi.fn(),
 	handleLineageStale: vi.fn(),
 	handleRoomClosed: vi.fn(),
+	localStateVector: vi.fn(),
+	newNoteFrame: vi.fn(),
 	getCrdtSyncStatus: vi.fn(() => "connecting"),
 	subscribeToCrdtSyncStatus: vi.fn(() => () => {}),
 }));

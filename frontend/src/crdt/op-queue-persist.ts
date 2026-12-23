@@ -5,10 +5,17 @@
  * reload. IndexedDB (not localStorage) because it is async, service-worker
  * reachable, and the substrate a future PWA offline-vault will extend.
  *
+ * All tabs of one user and vault share the blob, so a tab only ever adds or
+ * removes the ops it knows (#3223): overwriting the list would lose a note the
+ * other tab made.
+ *
  * Degrades to a no-op when IndexedDB is unavailable (private mode / SSR): the
  * queue simply loses durability-across-reloads, keeping its in-memory guarantee.
  */
 
+import { within } from "../lib/within";
+import { rlog } from "../observability/remote-log";
+import { STORE_WAIT_MS } from "./local-store";
 import type { CrdtOp } from "./op-queue";
 
 const DB_NAME = "engram-crdt-queue";
@@ -49,7 +56,13 @@ function tx<T>(
 		const req = run(store);
 		req.onsuccess = () => resolve(req.result);
 		req.onerror = () => reject(req.error);
+		store.transaction.onabort = () => reject(store.transaction.error);
 	});
+}
+
+/** `read`, or `fallback` if the store does not answer: sending waits for it. */
+function answerOr<T>(read: Promise<T>, fallback: T): Promise<T> {
+	return within(read, STORE_WAIT_MS, () => new Error("no answer")).catch(() => fallback);
 }
 
 /**
@@ -71,10 +84,103 @@ async function withDb<T>(fallback: T, fn: (db: IDBDatabase) => Promise<T>): Prom
 	}
 }
 
+function savedOps(raw: unknown): CrdtOp[] {
+	return Array.isArray(raw) ? raw : [];
+}
+
+/** Write `ops` over the ones we know, in ONE transaction, so two tabs saving at
+ *  once cannot lose each other's. An op we saved before that is missing now was
+ *  finished by another tab, so it does not go back in. One in `adopted` was taken
+ *  over after `ops` was put together: missing there does not mean it is done. */
+function merge(
+	db: IDBDatabase,
+	key: string,
+	known: ReadonlySet<string>,
+	ops: readonly CrdtOp[],
+	adopted: ReadonlySet<string>,
+): Promise<void> {
+	return new Promise((resolve, reject) => {
+		const transaction = db.transaction(STORE, "readwrite");
+		const store = transaction.objectStore(STORE);
+		const req = store.get(key);
+		req.onsuccess = () => {
+			const saved = savedOps(req.result);
+			const present = new Set(saved.map((op) => op.id));
+			const ours = ops.filter((op) => present.has(op.id) || !known.has(op.id));
+			const ids = new Set([...known, ...ours.map((op) => op.id)]);
+			const next = [...saved.filter((op) => !ids.has(op.id) || adopted.has(op.id)), ...ours];
+			if (next.length > 0) {
+				store.put(next, key);
+			} else {
+				store.delete(key);
+			}
+		};
+		transaction.oncomplete = () => resolve();
+		transaction.onerror = () => reject(transaction.error);
+		transaction.onabort = () => reject(transaction.error);
+	});
+}
+
+/** Both lists as one, older ops of the same note first: the queue lets a later op
+ *  replace an earlier one. Ids (UUIDv7) are in the order the ops were made;
+ *  `enqueuedAt` is not, as a page load and a connection move it forward. */
+function inOrder(old: readonly CrdtOp[], ours: readonly CrdtOp[]): CrdtOp[] {
+	const oursById = new Map(ours.map((op) => [op.docId, op.id]));
+	const isNewer = (op: CrdtOp) => op.id > (oursById.get(op.docId) ?? op.id);
+	return [...old.filter((op) => !isNewer(op)), ...ours, ...old.filter(isNewer)];
+}
+
+/** Move an earlier version's list into ours, in ONE transaction. */
+function adoptOldList(db: IDBDatabase, oldKey: string, key: string): Promise<void> {
+	return new Promise((resolve, reject) => {
+		const transaction = db.transaction(STORE, "readwrite");
+		const store = transaction.objectStore(STORE);
+		const old = store.get(oldKey);
+		old.onsuccess = () => {
+			const ops = savedOps(old.result);
+			if (ops.length === 0) {
+				return;
+			}
+			const ours = store.get(key);
+			ours.onsuccess = () => {
+				const saved = savedOps(ours.result);
+				const ids = new Set(saved.map((op) => op.id));
+				store.put(
+					inOrder(
+						ops.filter((op) => !ids.has(op.id)),
+						saved,
+					),
+					key,
+				);
+				store.delete(oldKey);
+			};
+		};
+		transaction.oncomplete = () => resolve();
+		transaction.onerror = () => reject(transaction.error);
+		transaction.onabort = () => reject(transaction.error);
+	});
+}
+
+/** Whether some saved queue holds the create of this note: the server does not
+ *  have it because it was never sent. */
+export function isUnsentNote(noteId: string): Promise<boolean> {
+	return withDb(false, async (db) => {
+		const lists = await tx<unknown[]>(db, "readonly", (s) => s.getAll());
+		return lists
+			.flatMap(savedOps)
+			.some((op) => op.docId === noteId && (op.genesis || op.kind === "text"));
+	});
+}
+
 /** A load/save target for the queue's persisted op list. */
 export interface Persister {
 	load(): Promise<CrdtOp[]>;
+	/** Replace the ops this persister loaded or saved before with `ops`. */
 	save(ops: CrdtOp[]): Promise<void>;
+	/** Whether another tab sent, replaced or dropped an op this one saved. */
+	takenOver(opId: string): Promise<boolean>;
+	/** What is saved for a note now, by any tab. From here on it is ours too. */
+	adopt(docId: string): Promise<CrdtOp | undefined>;
 	clear(): Promise<void>;
 }
 
@@ -84,23 +190,70 @@ export interface Persister {
  * across contexts.
  */
 export function createIndexedDbPersister(userId: string, vaultId: string): Persister {
-	const key = `${userId}:${vaultId}`;
+	// Earlier versions kept the list under `user:vault`, wrote it whole and read
+	// every op but a create as a delete. A tab of one can still be open, so this
+	// format has its own key.
+	const oldKey = `${userId}:${vaultId}`;
+	const key = `v2:${oldKey}`;
+	/** Every op this tab has loaded or saved. */
+	const known = new Set<string>();
+	/** For each save not finished: the ops taken over since it was asked for. */
+	const adoptedSince = new Set<Set<string>>();
+	// One save at a time, so each sees what the one before it wrote.
+	let saving: Promise<void> = Promise.resolve();
+	const read = async (db: IDBDatabase) =>
+		savedOps(await tx<unknown>(db, "readonly", (s) => s.get(key)));
 	return {
 		load(): Promise<CrdtOp[]> {
 			return withDb<CrdtOp[]>([], async (db) => {
-				const raw = await tx<CrdtOp[] | undefined>(db, "readonly", (s) => s.get(key));
-				return Array.isArray(raw) ? raw : [];
+				try {
+					await adoptOldList(db, oldKey, key);
+				} catch (err) {
+					// Both lists are as they were. Ours still counts, and the next load
+					// tries again.
+					rlog().warn("crdt", `earlier op list not taken over: ${String(err)}`);
+				}
+				const ops = await read(db);
+				for (const op of ops) {
+					known.add(op.id);
+				}
+				return ops;
 			});
 		},
-		save(ops: CrdtOp[]): Promise<void> {
-			return withDb<void>(undefined, async (db) => {
-				// Empty → delete the key so a drained queue leaves no residue.
-				if (ops.length > 0) {
-					await tx(db, "readwrite", (s) => s.put(ops, key));
-				} else {
-					await tx(db, "readwrite", (s) => s.delete(key));
+		takenOver(opId: string): Promise<boolean> {
+			const gone = async () => {
+				await saving;
+				return known.has(opId)
+					? await withDb(false, async (db) => !(await read(db)).some((op) => op.id === opId))
+					: false;
+			};
+			return answerOr(gone(), false); // then it is sent, after the late check
+		},
+		async adopt(docId: string): Promise<CrdtOp | undefined> {
+			const ops = await answerOr(withDb<CrdtOp[]>([], read), []);
+			const op = ops.find((o) => o.docId === docId);
+			if (op) {
+				known.add(op.id);
+				for (const adopted of adoptedSince) {
+					adopted.add(op.id);
 				}
-			});
+			}
+			return op;
+		},
+		save(ops: CrdtOp[]): Promise<void> {
+			const adopted = new Set<string>();
+			adoptedSince.add(adopted);
+			saving = saving
+				.then(() =>
+					withDb<void>(undefined, async (db) => {
+						await merge(db, key, known, ops, adopted);
+						for (const op of ops) {
+							known.add(op.id);
+						}
+					}),
+				)
+				.finally(() => adoptedSince.delete(adopted));
+			return saving;
 		},
 		clear(): Promise<void> {
 			return withDb<void>(undefined, async (db) => {

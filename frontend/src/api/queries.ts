@@ -1,7 +1,9 @@
 import {
 	keepPreviousData,
+	type MutationFunction,
 	type QueryClient,
 	type QueryFunctionContext,
+	type UseMutationOptions,
 	useMutation,
 	useQuery,
 	useQueryClient,
@@ -17,6 +19,10 @@ import { notify } from "@/lib/notify";
 import { encodePathSegments } from "@/lib/path";
 import { randomUuid } from "@/lib/random-uuid";
 import type { PaddleClientConfig } from "../billing/paddle-checkout";
+import { heldOps } from "../crdt/held-ops";
+import { STALE_OP, UNSURE_OP } from "../crdt/op-dispatch";
+import { OP_SAVED } from "../crdt/op-queue-controller";
+import { isUnsentNote } from "../crdt/op-queue-persist";
 import { uuid7 } from "../crdt/uuid7";
 import { noteHref } from "../routes";
 import type { PlanLimits } from "../viewer/attachment-upload/upload-limits";
@@ -30,12 +36,14 @@ import type { NoteLinkEdge } from "../viewer/wiki-link";
 import { reconcileActiveVault, useActiveVaultId } from "./active-vault";
 import { type UploadResult, uploadAttachment } from "./attachment-transfer";
 import { crdtCreateNote, crdtCreateNoteWithContent, crdtDeleteNote } from "./channel";
-import { ApiError, api } from "./client";
+import { ApiError, api, isNotFound, UnsentNoteError } from "./client";
 import { CrdtOpError, isNameTaken, isPermanentJoinRefusal, toastJoinRefused } from "./crdt-ops";
+import { withVault } from "./request-vault";
 import {
 	type AttachmentEvent,
 	applyAttachmentEvents,
 	applyFolderMarkers,
+	applyHeldOps,
 	applyNoteEvents,
 	baseOf,
 	type FolderMarkerEvent,
@@ -55,6 +63,7 @@ import {
 	removeNotes,
 	renameFolders,
 	renameNotes,
+	takenNames,
 	upsertNote,
 } from "./vault-tree-patch";
 
@@ -126,6 +135,26 @@ function joinRefused(err: unknown, t: Translate): boolean {
 		return true;
 	}
 	return false;
+}
+
+// Nothing to report or undo here: a newer op for the same note took over (a
+// delete or rename of a note not created yet), the op is saved for the next
+// connection, or an op that waited found the note changed, which
+// `api/channel` already told the user.
+const NOT_FAILED = new Set(["superseded", OP_SAVED, STALE_OP, UNSURE_OP]);
+
+function settledElsewhere(err: unknown): boolean {
+	return err instanceof CrdtOpError && NOT_FAILED.has(err.reason);
+}
+
+/** The rows a delete takes off the tree, kept by `onMutate` for its
+ *  `mutationFn`, which runs after. Keyed by the mutation's variables object. */
+const deletedRows = new WeakMap<object, ReadonlyMap<string, VaultTreeNote>>();
+
+function rememberRows(vars: object, tree: VaultTree | undefined, ids: readonly string[]): void {
+	const wanted = new Set(ids);
+	const rows = (tree?.notes ?? []).filter((n) => wanted.has(n.id));
+	deletedRows.set(vars, new Map(rows.map((n) => [n.id, n])));
 }
 
 // 409/404/etc → human-grade toast copy. Centralised so all four
@@ -373,6 +402,23 @@ const TREE_WRITE_KEY = "vault-tree-write";
 /** The write's optimistic patch, re-applied to every tree fetched while it is
  *  pending. Must be idempotent: the server may already have applied part or
  *  all of it. */
+/** A write to the active vault. One made offline runs later, so it must keep the
+ *  vault it was made in: the key makes React Query leave a pending write its own
+ *  options when the vault changes, and `withVault` addresses its requests. */
+function useVaultMutation<TData, TError = Error, TVariables = void, TContext = unknown>({
+	mutationFn,
+	...options
+}: UseMutationOptions<TData, TError, TVariables, TContext> & {
+	mutationFn: MutationFunction<TData, TVariables>;
+}) {
+	const vaultId = useActiveVaultId();
+	return useMutation<TData, TError, TVariables, TContext>({
+		mutationKey: ["vault-write", vaultId],
+		...options,
+		mutationFn: (vars, context) => withVault(vaultId, () => mutationFn(vars, context)),
+	});
+}
+
 interface TreeWriteMeta extends Record<string, unknown> {
 	// Method syntax on purpose: its parameters are bivariant, so each hook can
 	// type `vars` as its own variables and still satisfy this.
@@ -393,10 +439,13 @@ function rebasePendingTreeWrites(
 	const pending = client
 		.getMutationCache()
 		.findAll({ mutationKey: [TREE_WRITE_KEY, vaultId], status: "pending" });
-	return pending.reduce((t, m) => {
-		const rebase = m.options.meta?.rebase;
-		return typeof rebase === "function" ? rebase(t, m.state.variables) : t;
-	}, tree);
+	return pending.reduce(
+		(t, m) => {
+			const rebase = m.options.meta?.rebase;
+			return typeof rebase === "function" ? rebase(t, m.state.variables) : t;
+		},
+		applyHeldOps(tree, heldOps(vaultId)),
+	);
 }
 
 /**
@@ -698,7 +747,7 @@ export function useSyncManifest() {
 export function useUploadAttachment() {
 	const qc = useQueryClient();
 	const vaultId = useActiveVaultId();
-	return useMutation<
+	return useVaultMutation<
 		UploadResult,
 		Error,
 		{
@@ -911,17 +960,19 @@ export function invalidateVaultTree(qc: QueryClient, vaultId: string | null | un
 export function noteQueryOptions(vaultId: string | null, id: string) {
 	return {
 		queryKey: ["note", vaultId, id] as const,
-		queryFn: () => fetchNoteById(id),
+		queryFn: async () => {
+			try {
+				return await fetchNoteById(id);
+			} catch (err) {
+				throw isNotFound(err) && (await isUnsentNote(id)) ? new UnsentNoteError() : err;
+			}
+		},
 	};
 }
 
 export function useNote(id: string | null) {
 	const vaultId = useActiveVaultId();
 	const qc = useQueryClient();
-	const placeholder = useCallback(
-		(prev: Note | undefined) => prev ?? noteFromVaultTree(qc, vaultId, id),
-		[qc, vaultId, id],
-	);
 
 	// WHERE the note lives comes from the tree, always. The body response
 	// carries a `path` too, but it is a snapshot from whenever the body was
@@ -937,6 +988,13 @@ export function useNote(id: string | null) {
 	// tree change, not an O(notes) walk on every render of an open note.
 	const { data: notes } = useVaultNotes({ enabled: id !== null });
 	const row = useMemo(() => (id ? notes?.find((n) => n.id === id) : undefined), [notes, id]);
+	// Not on the server yet: a fetch would 404 and close the page. Its text is in
+	// this browser's doc store, and the tree's row is enough to open that.
+	const unsent = row?.pending === true;
+	const placeholder = useCallback(
+		(prev: Note | undefined) => (unsent ? undefined : prev) ?? noteFromVaultTree(qc, vaultId, id),
+		[qc, vaultId, id, unsent],
+	);
 	const withTreePath = useCallback(
 		(note: Note): Note => (row ? { ...note, path: row.path, folder: row.folder } : note),
 		[row],
@@ -944,7 +1002,9 @@ export function useNote(id: string | null) {
 
 	return useQuery({
 		...noteQueryOptions(vaultId, id ?? ""),
-		enabled: id !== null,
+		// Its own entry, so a 404 from before the list knew does not stick.
+		...(unsent ? { queryKey: ["note", vaultId, id, "unsent"] } : {}),
+		enabled: id !== null && !unsent,
 		select: withTreePath,
 		// Two different blank-outs, one setting.
 		//
@@ -1016,7 +1076,7 @@ export function useAttachmentBacklinks(attachmentId: string | null) {
 export function useUpdateNote() {
 	const qc = useQueryClient();
 	const vaultId = useActiveVaultId();
-	return useMutation({
+	return useVaultMutation({
 		mutationFn: ({ path, content, version }: { path: string; content: string; version?: number }) =>
 			api.post<{ note: Note }>("/notes", {
 				path,
@@ -1047,17 +1107,7 @@ export function useCreateNote() {
 	const vaultId = useActiveVaultId();
 	const navigate = useNavigate();
 
-	// Filenames already used in `folder`, ignoring our own optimistic
-	// placeholders so a row we just inserted doesn't bump the name the server
-	// ends up picking.
-	const takenNames = (tree: VaultTree | undefined, folder: string) =>
-		new Set(
-			(tree?.notes ?? [])
-				.filter((n) => !n.pending && folderOf(n.path) === folder)
-				.map((n) => baseOf(n.path)),
-		);
-
-	return useMutation<
+	return useVaultMutation<
 		{ path: string; id: string },
 		ApiError,
 		// `name` defaults to "Untitled.md" (the sidebar "New note" button) — the
@@ -1067,7 +1117,7 @@ export function useCreateNote() {
 		CreateNoteContext | undefined
 	>({
 		mutationFn: async ({ folder, id, name: desiredName = "Untitled.md" }) => {
-			const taken = takenNames(qc.getQueryData<VaultTree>(["vault-tree", vaultId]), folder);
+			const taken = takenNames(qc.getQueryData<VaultTree>(["vault-tree", vaultId]), folder, id);
 
 			const MAX_RACES = 5;
 			for (let attempt = 0; attempt < MAX_RACES; attempt++) {
@@ -1078,7 +1128,7 @@ export function useCreateNote() {
 					// the ok reply echoes our minted note_id. The id is stable across
 					// retries — a collision rejects the PATH, never the id, and the
 					// optimistic row is already rendering under it.
-					await crdtCreateNote(id, path);
+					await withVault(vaultId, () => crdtCreateNote(id, path, { genesis: true }));
 					return { path, id };
 				} catch (err) {
 					// The path is already owned (`isNameTaken`) or was
@@ -1096,6 +1146,9 @@ export function useCreateNote() {
 			}
 			throw new ApiError(500, "useCreateNote: exceeded race retries");
 		},
+		// Offline too: only the op queue survives a reload. React Query would hold
+		// the mutation in memory until the browser is back online.
+		networkMode: "always",
 		// Drop a pending row into the tree so the note appears instantly
 		// (on-disk feel), then settle it to the server's path on success.
 		onMutate: async ({ folder, id, name: desiredName = "Untitled.md" }) => {
@@ -1110,7 +1163,10 @@ export function useCreateNote() {
 					// addressable the moment it appears, so clicking it before the ack
 					// opens the right note instead of a dead `optimistic-…` route.
 					id,
-					path: joinPath(folder, collideBump(takenNames(tree, folder), desiredName, { cap: 1000 })),
+					path: joinPath(
+						folder,
+						collideBump(takenNames(tree, folder, id), desiredName, { cap: 1000 }),
+					),
 					pending: true,
 					created_at: now,
 					updated_at: now,
@@ -1149,6 +1205,9 @@ export function useCreateNote() {
 			});
 		},
 		onError: (err, _vars, ctx) => {
+			if (settledElsewhere(err)) {
+				return; // the newer op's own patch is what the list should show
+			}
 			restoreTree(qc, vaultId, ctx?.tree, ctx?.patched);
 			if (joinRefused(err, t)) {
 				return;
@@ -1169,7 +1228,7 @@ export function useCreateFolder() {
 	const qc = useQueryClient();
 	const vaultId = useActiveVaultId();
 
-	return useMutation<{ folder: string }, ApiError, { parent: string }>({
+	return useVaultMutation<{ folder: string }, ApiError, { parent: string }>({
 		mutationFn: async ({ parent }) => {
 			const tree = qc.getQueryData<VaultTree>(["vault-tree", vaultId]);
 			const existingFolders = tree?.folders.map((f) => f.name) ?? [];
@@ -1188,7 +1247,9 @@ export function useCreateFolder() {
 				const name = collideBump(childNames, "untitled", { cap: 1000 });
 				const folder = parent ? `${parent}/${name}` : name;
 				try {
-					await api.post<{ folder: { name: string; count: number } }>("/folders", { folder });
+					await withVault(vaultId, () =>
+						api.post<{ folder: { name: string; count: number } }>("/folders", { folder }),
+					);
 					return { folder };
 				} catch (err) {
 					if (err instanceof ApiError && err.status === 409) {
@@ -2209,7 +2270,7 @@ export function useRenameNote() {
 	const { t } = useT();
 	const qc = useQueryClient();
 	const vaultId = useActiveVaultId();
-	return useMutation<
+	return useVaultMutation<
 		{ renamed: boolean; old_path: string; new_path: string },
 		CrdtOpError,
 		{ id: string; old_path: string; new_path: string },
@@ -2221,9 +2282,10 @@ export function useRenameNote() {
 		// back as id_conflict (create_failed from older servers; `isNameTaken`).
 		// Replaces POST /notes/rename.
 		mutationFn: async ({ id, old_path, new_path }) => {
-			await crdtCreateNote(id, new_path);
+			await crdtCreateNote(id, new_path, { from: old_path });
 			return { renamed: true, old_path, new_path };
 		},
+		networkMode: "always", // as in useCreateNote
 		// Only the tree is patched. `useNote` reads a note's path off the tree
 		// (see the overlay there), so an open editor's header flips the moment
 		// the user commits and reverts with the tree if the rename is refused —
@@ -2236,6 +2298,9 @@ export function useRenameNote() {
 			return { tree, patched };
 		},
 		onError: (err, _vars, ctx) => {
+			if (settledElsewhere(err)) {
+				return;
+			}
 			restoreTree(qc, vaultId, ctx?.tree, ctx?.patched);
 			renameErrorToast(err, "file", t);
 		},
@@ -2251,7 +2316,7 @@ export function useRenameFolder() {
 	const { t } = useT();
 	const qc = useQueryClient();
 	const vaultId = useActiveVaultId();
-	return useMutation<
+	return useVaultMutation<
 		{ renamed: boolean; old_path: string; new_path: string; count: number },
 		ApiError,
 		{ old_path: string; new_path: string },
@@ -2296,7 +2361,7 @@ export function useDeleteNote() {
 	const { t } = useT();
 	const qc = useQueryClient();
 	const vaultId = useActiveVaultId();
-	return useMutation<
+	return useVaultMutation<
 		{ deleted: boolean } | undefined,
 		ApiError,
 		// `path` is unused now that the tree is patched by id, but callers pass it
@@ -2306,12 +2371,15 @@ export function useDeleteNote() {
 	>({
 		// Delete over the live crdt channel (replaces DELETE /notes/by-id). The ack
 		// is idempotent — resolving means durably deleted (even if already gone).
-		mutationFn: async ({ id }) => {
-			await crdtDeleteNote(id);
+		mutationFn: async (vars) => {
+			await crdtDeleteNote(vars.id, deletedRows.get(vars)?.get(vars.id));
 			return { deleted: true };
 		},
-		onMutate: async ({ id }) => {
+		networkMode: "always", // as in useCreateNote
+		onMutate: async (vars) => {
+			const { id } = vars;
 			const tree = await snapshotTree(qc, vaultId);
+			rememberRows(vars, tree, [id]);
 			const noteKey = ["note", vaultId, id] as const;
 			await qc.cancelQueries({ queryKey: noteKey });
 			const prevNote = qc.getQueryData<Note>(noteKey);
@@ -2338,7 +2406,9 @@ export function useDeleteNote() {
 			if (ctx.prevNote !== undefined) {
 				qc.setQueryData(["note", vaultId, ctx.noteId], ctx.prevNote);
 			}
-			deleteErrorToast(err, "file", t);
+			if (!settledElsewhere(err)) {
+				deleteErrorToast(err, "file", t);
+			}
 		},
 		onSettled: () => {
 			invalidateVaultTree(qc, vaultId);
@@ -2351,7 +2421,12 @@ export function useDeleteFolder() {
 	const { t } = useT();
 	const qc = useQueryClient();
 	const vaultId = useActiveVaultId();
-	return useMutation<{ deleted: boolean } | undefined, ApiError, { path: string }, TreeContext>({
+	return useVaultMutation<
+		{ deleted: boolean } | undefined,
+		ApiError,
+		{ path: string },
+		TreeContext
+	>({
 		// recursive=true: this hook only ever deletes a DERIVED folder (one with no
 		// marker row of its own). Without it the server clears a marker that was
 		// never there, deletes nothing, and the folder re-derives from the notes
@@ -2394,7 +2469,7 @@ export function useDuplicateNote() {
 	const { t } = useT();
 	const qc = useQueryClient();
 	const vaultId = useActiveVaultId();
-	return useMutation<
+	return useVaultMutation<
 		{ id: string; path: string },
 		ApiError | CrdtOpError,
 		{ src_path: string; new_path: string },
@@ -2405,7 +2480,9 @@ export function useDuplicateNote() {
 		// second leg's POST /notes. The ok reply echoes our minted id.
 		mutationFn: async ({ src_path, new_path }) => {
 			const src = await api.get<Note>(`/notes/${encodePathSegments(src_path)}`);
-			const id = await crdtCreateNoteWithContent(uuid7(), new_path, src.content ?? "");
+			const id = await withVault(vaultId, () =>
+				crdtCreateNoteWithContent(uuid7(), new_path, src.content ?? ""),
+			);
 			return { id, path: new_path };
 		},
 		onMutate: async ({ new_path }) => {
@@ -2479,7 +2556,7 @@ export function useBatchDeleteNotes() {
 	const { t } = useT();
 	const qc = useQueryClient();
 	const vaultId = useActiveVaultId();
-	return useMutation<{ deleted: number }, ApiError, { ids: string[] }, TreeContext>({
+	return useVaultMutation<{ deleted: number }, ApiError, { ids: string[] }, TreeContext>({
 		// No batch crdt op — one crdt_delete per id (replaces POST
 		// /notes/batch-delete). The Promise.all only enqueues: the op queue
 		// sends one at a time and retries a busy / rate_limited reply on
@@ -2493,12 +2570,16 @@ export function useBatchDeleteNotes() {
 		meta: {
 			rebase: (prev: VaultTree, v: { ids: string[] }) => removeNotes(prev, v.ids),
 		} satisfies TreeWriteMeta,
-		mutationFn: async ({ ids }) => {
-			await Promise.all(ids.map((id) => crdtDeleteNote(id)));
-			return { deleted: ids.length };
+		mutationFn: async (vars) => {
+			const rows = deletedRows.get(vars);
+			await Promise.all(vars.ids.map((id) => crdtDeleteNote(id, rows?.get(id))));
+			return { deleted: vars.ids.length };
 		},
-		onMutate: async ({ ids }) => {
+		networkMode: "always", // as in useCreateNote
+		onMutate: async (vars) => {
+			const { ids } = vars;
 			const tree = await snapshotTree(qc, vaultId);
+			rememberRows(vars, tree, ids);
 			const patched = patchTree(qc, vaultId, (prev) => removeNotes(prev, ids));
 			// invalidateQueries, not removeQueries: removeQueries destroys the
 			// cached Query object outright, which orphans any CURRENTLY MOUNTED
@@ -2512,7 +2593,7 @@ export function useBatchDeleteNotes() {
 		},
 		onError: (err, _vars, ctx) => {
 			restoreTree(qc, vaultId, ctx?.tree, ctx?.patched);
-			if (!joinRefused(err, t)) {
+			if (!(settledElsewhere(err) || joinRefused(err, t))) {
 				notify.error(t("Batch delete failed."));
 			}
 		},
@@ -2529,7 +2610,7 @@ export function useBatchMoveNotes() {
 	const { t } = useT();
 	const qc = useQueryClient();
 	const vaultId = useActiveVaultId();
-	return useMutation<
+	return useVaultMutation<
 		{ moved: number },
 		CrdtOpError,
 		{ ids: string[]; target_folder: string; paths?: Record<string, string> },
@@ -2553,11 +2634,12 @@ export function useBatchMoveNotes() {
 					if (cur === undefined) {
 						return Promise.resolve();
 					}
-					return crdtCreateNote(id, joinPath(target_folder, baseOf(cur)));
+					return crdtCreateNote(id, joinPath(target_folder, baseOf(cur)), { from: cur });
 				}),
 			);
 			return { moved: ids.length };
 		},
+		networkMode: "always", // as in useCreateNote
 		// Folder counts follow automatically: they are recomputed from the notes
 		// in the tree, so the source decrement and destination bump that used to
 		// be hand-written (and keyed by name, because a derived folder's raw row
@@ -2572,6 +2654,9 @@ export function useBatchMoveNotes() {
 			return { tree, patched };
 		},
 		onError: (err, _vars, ctx) => {
+			if (settledElsewhere(err)) {
+				return;
+			}
 			restoreTree(qc, vaultId, ctx?.tree, ctx?.patched);
 			if (!joinRefused(err, t)) {
 				notify.error(t("Batch move failed."));
@@ -2592,7 +2677,7 @@ export function useBatchDeleteFolders() {
 	const { t } = useT();
 	const qc = useQueryClient();
 	const vaultId = useActiveVaultId();
-	return useMutation<{ deleted: number }, ApiError, { ids: string[] }, TreeContext>({
+	return useVaultMutation<{ deleted: number }, ApiError, { ids: string[] }, TreeContext>({
 		mutationFn: ({ ids }) =>
 			api.post<{ deleted: number }>("/folders/batch-delete", { ids }, idempotencyHeaders()),
 		onMutate: async ({ ids }) => {
@@ -2625,7 +2710,7 @@ export function useBatchMoveFolders() {
 	const { t } = useT();
 	const qc = useQueryClient();
 	const vaultId = useActiveVaultId();
-	return useMutation<
+	return useVaultMutation<
 		{ moved: number },
 		ApiError,
 		{ ids: string[]; target_parent: string },
@@ -2675,7 +2760,7 @@ export function useRenameAttachment() {
 	const { t } = useT();
 	const qc = useQueryClient();
 	const vaultId = useActiveVaultId();
-	return useMutation<
+	return useVaultMutation<
 		{ renamed: boolean; old_path: string; new_path: string },
 		ApiError,
 		{ old_path: string; new_path: string },
@@ -2708,7 +2793,7 @@ export function useBatchMoveAttachments() {
 	const { t } = useT();
 	const qc = useQueryClient();
 	const vaultId = useActiveVaultId();
-	return useMutation<
+	return useVaultMutation<
 		{ moved: number },
 		ApiError,
 		{ paths: string[]; target_folder: string },
@@ -2768,7 +2853,7 @@ export function useBatchDeleteAttachments() {
 	const { t } = useT();
 	const qc = useQueryClient();
 	const vaultId = useActiveVaultId();
-	return useMutation<{ deleted: number }, ApiError, { paths: string[] }, TreeContext>({
+	return useVaultMutation<{ deleted: number }, ApiError, { paths: string[] }, TreeContext>({
 		mutationFn: ({ paths }) =>
 			api.post<{ deleted: number }>("/attachments/batch-delete", { paths }, idempotencyHeaders()),
 		onMutate: async ({ paths }) => {

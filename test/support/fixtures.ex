@@ -436,7 +436,7 @@ defmodule Engram.Fixtures do
 
     {m, pos} =
       Enum.find_value(1..(n - 1)//1, fn m ->
-        chunks = Engram.Indexing.display_chunks(text, path, m)
+        chunks = Engram.Indexing.display_chunks(text, path, m, nil)
 
         with true <- map_size(chunks) == m,
              {pos, c} <- Enum.find(chunks, fn {_pos, c} -> String.contains?(c.text, match) end),
@@ -519,7 +519,7 @@ defmodule Engram.Fixtures do
       {ct, nonce} = Envelope.encrypt(text, dek, aad)
       :ok = write_note_body!(id, content_ciphertext: ct, content_nonce: nonce)
 
-      chunks = Engram.Indexing.display_chunks(text, path, held + adds[id])
+      chunks = Engram.Indexing.display_chunks(text, path, held + adds[id], nil)
       shown = get_in(chunks, [pos, :text]) || text
       {id, Engram.Indexing.text_sum(ck, shown)}
     end)
@@ -774,7 +774,8 @@ defmodule Engram.Fixtures do
       {Engram.Crypto.hmac_field(filter_key, path),
        Engram.Crypto.hmac_field(filter_key, Engram.Links.basename_key(path))}
 
-    cols = Attachments.path_attrs(dek, att.id, path, hmacs)
+    format = Engram.Crypto.RowFormat.fresh(att.id)
+    cols = Attachments.path_attrs(dek, format, path, hmacs)
 
     Repo.with_tenant!(user.id, fn ->
       _ = Engram.Vaults.lock_seq!(vault.id)
@@ -1128,6 +1129,22 @@ defmodule Engram.Fixtures do
     end
 
     insert_notes!(user, vault, for(i <- 1..(n - 5 - atts), do: %{"path" => "#{folder}/n#{i}.md"}))
+    :ok
+  end
+
+  @doc """
+  Gives every unkeyed live note of `vault` a random `name_key`, which no probe
+  can match. In prod every live note is keyed; with a few of a thousand keyed,
+  `name_key` looks no more selective than the tenant columns and a plan test
+  of a name-key probe turns on cost ties. ANALYZE after it.
+  """
+  def key_notes!(vault) do
+    Repo.query!(
+      "UPDATE notes SET name_key = sha512(id::text::bytea) " <>
+        "WHERE vault_id = $1 AND name_key IS NULL AND kind = 'note' AND deleted_at IS NULL",
+      [Ecto.UUID.dump!(vault.id)]
+    )
+
     :ok
   end
 

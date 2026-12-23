@@ -120,11 +120,14 @@ defmodule Engram.Crypto do
   without a `dek_version`.
   """
   @spec row_aad(term(), atom(), atom()) :: binary()
-  def row_aad(%_{dek_version: v} = row, table, column) do
-    if aad_bound?(v), do: aad_for_row(table, column, row.id), else: <<>>
-  end
-
+  def row_aad(%_{dek_version: v} = row, table, column), do: row_aad(table, column, row.id, v)
   def row_aad(_row, _table, _column), do: <<>>
+
+  @doc "`row_aad/3` for a row read as bare values."
+  @spec row_aad(atom(), atom(), Ecto.UUID.t(), integer() | nil) :: binary()
+  def row_aad(table, column, id, dek_version) do
+    if aad_bound?(dek_version), do: aad_for_row(table, column, id), else: <<>>
+  end
 
   @doc """
   Ensures the user has a wrapped DEK stored. Idempotent — returns the user

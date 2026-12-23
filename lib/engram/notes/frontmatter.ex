@@ -75,6 +75,9 @@ defmodule Engram.Notes.Frontmatter do
   # says why.
   @yaml_max_bytes 32 * 1024
 
+  # An anchor or a tag, where one can start.
+  @node_mark ~r/(?<![^\s,\[\]{}:"'])[&!][^\s,\[\]{}]/
+
   # YamlElixir's own options, called directly because its maps have lost the
   # key order. `detailed_constr` keeps each key's node, so its place too.
   @yamerl_options [
@@ -121,19 +124,22 @@ defmodule Engram.Notes.Frontmatter do
   end
 
   defp read_pairs(pairs, block) do
-    # Codepoints by line and column: each key is looked up in O(its length).
-    # Walking its line instead took 18 s on a 30 KB one-line `{1: a, 2: a}`.
-    lines =
-      block
-      |> String.split(["\r\n", "\n", "\r"])
-      |> Enum.map(&(&1 |> String.codepoints() |> List.to_tuple()))
-      |> List.to_tuple()
+    lines = source_lines(block)
 
     # Not one odd key: its name would hold a value, and names are stored in
     # the plaintext `parse_reason`.
     if joined_key?(pairs, lines),
       do: :error,
       else: read_keys(pairs, lines)
+  end
+
+  # Codepoints by line and column: each key is looked up in O(its length).
+  # Walking its line instead took 18 s on a 30 KB one-line `{1: a, 2: a}`.
+  defp source_lines(block) do
+    block
+    |> String.split(["\r\n", "\n", "\r"])
+    |> Enum.map(&(&1 |> String.codepoints() |> List.to_tuple()))
+    |> List.to_tuple()
   end
 
   defp read_keys(pairs, lines) do
@@ -170,19 +176,21 @@ defmodule Engram.Notes.Frontmatter do
 
   defp key_name({type, _, _, at, value}, lines)
        when type in [:yamerl_int, :yamerl_float, :yamerl_bool] do
-    source = source_word(elem(lines, at[:line] - 1), at[:column] - 1)
+    source = source_word(lines, at, [":", " ", "\t", ",", "}"])
     if source =~ ~r/\A[\w.+-]+\z/, do: source, else: to_string(value)
   end
 
   defp key_name(_key, _lines), do: nil
 
-  # The source from `from` up to what can end a plain number or boolean.
-  defp source_word(line, from) do
-    from
+  # The source at `at` up to what can end it.
+  defp source_word(lines, at, ends) do
+    line = elem(lines, at[:line] - 1)
+
+    (at[:column] - 1)
     |> Stream.iterate(&(&1 + 1))
     |> Stream.take_while(&(&1 < tuple_size(line)))
     |> Stream.map(&elem(line, &1))
-    |> Enum.take_while(&(&1 not in [":", " ", "\t", ",", "}"]))
+    |> Enum.take_while(&(&1 not in ends))
     |> Enum.join()
   end
 
@@ -251,6 +259,142 @@ defmodule Engram.Notes.Frontmatter do
       {:ok, Enum.map(good, & &1.key), values, degraded}
     end
   end
+
+  @doc """
+  What saving a block as `emitted`, our own emit of its parsed values, drops
+  from it. Nil when they differ only in quotes, spacing, list style or the
+  spelling of null, true and false:
+
+    * `:comment`,
+    * `:repeated_key`: a key, at any depth, repeated with another value (the
+      first one wins; a repeat of the same value loses nothing),
+    * `:number_text`: a number emitted with other characters. For a version,
+      a postcode or an id (`1.10`, `01234`) those are the value,
+    * `:other_text`: an anchor, an alias, a tag, or a block not readable here
+      (not one map, or over the size yamerl gets), so not proven.
+
+  Always yamerl, so for a check of a few notes, not for a read or a save.
+  """
+  @spec dropped_text(String.t(), String.t()) ::
+          nil | :comment | :repeated_key | :number_text | :other_text
+  def dropped_text(block, emitted) do
+    case raw_pairs(block) do
+      {:ok, pairs} -> dropped_text(block, pairs, emitted)
+      :error -> :other_text
+    end
+  end
+
+  defp dropped_text(block, pairs, emitted) do
+    cond do
+      more_marks?(block, pairs, ~r/#/, ~r/#|\\(?:x|u00|U000000)23/) -> :comment
+      lossy_repeat?(pairs) -> :repeated_key
+      number_respelled?(block, pairs, emitted) -> :number_text
+      more_marks?(block, pairs, @node_mark, @node_mark) -> :other_text
+      true -> nil
+    end
+  end
+
+  # The block's top-level yamerl pairs. Not a block with an alias: it repeats
+  # its anchor's text in the parsed map but not in the block.
+  defp raw_pairs(block) when byte_size(block) > @yaml_max_bytes, do: :error
+
+  defp raw_pairs(block) do
+    case not alias?(block) and yaml_documents(block) do
+      [] -> {:ok, []}
+      [{:yamerl_doc, {:yamerl_null, _, _, _}}] -> {:ok, []}
+      [{:yamerl_doc, {:yamerl_map, _, _, _, pairs}}] -> {:ok, pairs}
+      _ -> :error
+    end
+  end
+
+  # yamerl reports no comment, anchor or tag: a mark in the block that no key
+  # or value holds is one. An escaped `#` in the block counts too, so a value
+  # holding it cannot hide a comment.
+  defp more_marks?(block, pairs, in_text, in_block) do
+    count = fn text, regex -> regex |> Regex.scan(text) |> length() end
+    count.(block, in_block) > pairs |> texts() |> Enum.map(&count.(&1, in_text)) |> Enum.sum()
+  end
+
+  defp alias?(block) do
+    names = fn regex -> regex |> Regex.scan(block, capture: :all_but_first) |> MapSet.new() end
+
+    String.contains?(block, "&") and String.contains?(block, "*") and
+      not MapSet.disjoint?(
+        names.(~r/(?<![^\s,\[\]{}:])&([^\s,\[\]{}]++)/),
+        names.(~r/\*([^\s,\[\]{}]+)/)
+      )
+  end
+
+  # Our emit spells a value one way, so a number spelled as some number in it
+  # is spelled as its own.
+  defp number_respelled?(block, pairs, emitted) do
+    case odd_numbers(block, pairs) do
+      [] ->
+        false
+
+      odd ->
+        case raw_pairs(emitted) do
+          {:ok, pairs} ->
+            not MapSet.subset?(MapSet.new(odd), MapSet.new(odd_numbers(emitted, pairs)))
+
+          :error ->
+            true
+        end
+    end
+  end
+
+  # The source of each number not written as a plain integer, the one spelling
+  # known to stay; only the emit itself says how it writes any other. A top-level
+  # number key keeps its spelling (`key_name/2`); a nested one is saved as text.
+  defp odd_numbers(block, pairs) do
+    lines = source_lines(block)
+    Enum.flat_map(pairs, fn {_key, value} -> odd_numbers_in(value, lines) end)
+  end
+
+  defp odd_numbers_in({:yamerl_map, _, _, _, pairs}, lines),
+    do:
+      Enum.flat_map(pairs, fn {k, v} -> odd_numbers_in(k, lines) ++ odd_numbers_in(v, lines) end)
+
+  defp odd_numbers_in({:yamerl_seq, _, _, _, items, _count}, lines),
+    do: Enum.flat_map(items, &odd_numbers_in(&1, lines))
+
+  defp odd_numbers_in({:yamerl_null, _, _, _}, _lines), do: []
+  defp odd_numbers_in({type, _, _, _, _}, _lines) when type in [:yamerl_str, :yamerl_bool], do: []
+
+  # A number. (yamerl reads a date or a time as a string, so its text stays;
+  # a type that did not would land here, and be gated too.)
+  defp odd_numbers_in(node, lines) do
+    source = source_word(lines, elem(node, 3), [" ", "\t", ",", "]", "}"])
+    if source =~ ~r/\A(?:0|-?[1-9]\d*)\z/, do: [], else: [source]
+  end
+
+  # Every key and scalar as text, repeats included.
+  defp texts(pairs) when is_list(pairs),
+    do: Enum.flat_map(pairs, fn {key, value} -> texts(key) ++ texts(value) end)
+
+  defp texts({:yamerl_map, _, _, _, pairs}), do: texts(pairs)
+  defp texts({:yamerl_seq, _, _, _, items, _count}), do: Enum.flat_map(items, &texts/1)
+  defp texts({:yamerl_str, _, _, _, text}), do: [text]
+  defp texts(_scalar), do: []
+
+  defp lossy_repeat?(pairs) when is_list(pairs) do
+    named = Enum.map(pairs, fn {key, value} -> {repeat_name(term(key)), term(value)} end)
+    first = named |> Enum.reverse() |> Map.new()
+
+    Enum.any?(named, fn {name, value} -> first[name] !== value end) or
+      Enum.any?(pairs, fn {_key, value} -> lossy_repeat?(value) end)
+  end
+
+  defp lossy_repeat?({:yamerl_map, _, _, _, pairs}), do: lossy_repeat?(pairs)
+
+  defp lossy_repeat?({:yamerl_seq, _, _, _, items, _count}),
+    do: Enum.any?(items, &lossy_repeat?/1)
+
+  defp lossy_repeat?(_scalar), do: false
+
+  # `1` and `"1"` are one property name once saved.
+  defp repeat_name(key) when is_binary(key), do: key
+  defp repeat_name(key), do: inspect(key)
 
   @doc """
   Build the stored/echoed `parse_reason` from a degraded-keys list (`parse/1`'s
@@ -458,6 +602,188 @@ defmodule Engram.Notes.Frontmatter do
   defp deep_sort(value) when is_list(value), do: Enum.map(value, &deep_sort/1)
 
   defp deep_sort(value), do: value
+
+  # A block over this is taken as sent: the check reads every line, inside the
+  # write's transaction.
+  @keep_max_bytes 16 * 1024
+
+  # Every part of a line is named here, so a line that fits is complete in
+  # itself. What is not named does not fit: a quote that opens where a value or
+  # key can start and is not closed on its line, a list or map over more lines,
+  # block text (`|`, `>`), an anchor, alias, tag, merge or `?` key. A quote
+  # after the first letter of a plain value (`it's`, `5" pipe`) opens nothing.
+  @one_quoted ~S/"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'/
+  @one_letter "[^\\s\\[\\]{}\"'&*!|>%@`#,?:-]"
+  @one_key "(?!<<:)(?:#{@one_quoted}|#{@one_letter}(?:[^\"':#]|:(?=\\S)|(?<=\\S)#)*)"
+  @one_plain "(?:#{@one_letter}|[-?:](?=[^\\s\"']))(?:[^:#]|:(?=[^\\s\"'])|(?<=\\S)#)*"
+  @one_item "(?:#{@one_letter}|-(?=[^\\s\"',\\]]))[^\\[\\]{},&*!|>#:?]*"
+  @one_list "\\[[ \\t]*(?:#{@one_item}(?:,[ \\t]*#{@one_item})*)?\\]"
+  @one_value "(?:#{@one_quoted}|#{@one_list}|\\{\\}|#{@one_plain})"
+  @no_value "(?:[ \\t]+#.*)?"
+  # What a bare text cannot start with and still be one.
+  @opens ~w([ ] { } " ' & * ! | > % @ ` #)
+
+  @doc """
+  `block` (a block a client wrote) with the properties it left alone in the
+  spelling of `held`. `served` is the block the client was given, a note's
+  stored text, and `held` what its CRDT state projects. The two can spell one
+  text differently (`.5` before 0.122.0, `'.5'` now), and read anew the old
+  spelling is a number.
+
+  Only for what can be told for certain: the line `key: text` stands once in
+  `served` and unchanged in `block`, and `held` has `key: 'text'`. Every other
+  line of the three must be complete in itself (`one_line_each?/3`). Else, or
+  over #{@keep_max_bytes} bytes, or where the result cannot be read, `block` is
+  returned as it came, and what it says counts as the client's change.
+  """
+  @spec keep_unchanged(String.t(), String.t(), String.t()) :: String.t()
+  def keep_unchanged(block, served, held)
+      when byte_size(block) > @keep_max_bytes or byte_size(served) > @keep_max_bytes or
+             byte_size(held) > @keep_max_bytes,
+      do: block
+
+  def keep_unchanged(block, served, held) do
+    [lines, served_lines, held_lines] = Enum.map([block, served, held], &String.split(&1, "\n"))
+    [now, old, ours] = Enum.map([lines, served_lines, held_lines], &lines_by_key/1)
+
+    respelled =
+      for {key, line} <- old,
+          our_line = ours[key],
+          text = bare_text(key, our_line, line),
+          not String.starts_with?(text, @opens),
+          not String.contains?(text, "\""),
+          into: %{},
+          do: {line, our_line}
+
+    sent = MapSet.new(Map.values(now))
+    kept = Map.filter(respelled, fn {line, _} -> line in sent end)
+
+    with true <- kept != %{},
+         patterns = line_patterns(),
+         true <- one_line_each?(held_lines, %{}, patterns),
+         true <- one_line_each?(served_lines, respelled, patterns),
+         true <- one_line_each?(lines, kept, patterns),
+         text = Enum.map_join(lines, "\n", &Map.get(kept, &1, &1)),
+         {:ok, _, _, _} <- parse_for_ingest(text) do
+      text
+    else
+      _ -> block
+    end
+  end
+
+  # The lines that start with a key, by that key, without one that stands twice.
+  defp lines_by_key(lines),
+    do: lines |> Enum.reject(&(&1 == "" or String.starts_with?(&1, [" ", "\t", "-"]))) |> by_key()
+
+  # Whether each line of a block is a property, a comment, blank, or an entry of
+  # the list or map of a property without a value of its own. Then no line can
+  # be the inside of another one's value. `respelled` lines are known to be one.
+  defp one_line_each?(lines, respelled, patterns) do
+    Enum.reduce_while(lines, false, fn line, open? ->
+      cond do
+        is_map_key(respelled, line) -> {:cont, false}
+        line =~ patterns.nothing -> {:cont, open?}
+        line =~ patterns.valued -> {:cont, false}
+        line =~ patterns.opening -> {:cont, true}
+        open? and line =~ patterns.entry -> {:cont, true}
+        true -> {:halt, :no}
+      end
+    end) != :no
+  end
+
+  # Built once per call: a pattern is compiled each time its line runs, which
+  # costs more than a match.
+  defp line_patterns do
+    entry =
+      "(?:(?:[ ]+|(?=-))(?:-[ ]+)*#{@one_key}:(?:[ \\t]+#{@one_value})?|" <>
+        "[ ]*(?:-[ ]+)+#{@one_value})"
+
+    %{
+      nothing: ~r/\A[ \t]*(?:#.*)?\z/,
+      valued: ~r/\A#{@one_key}:[ \t]+#{@one_value}#{@no_value}[ \t]*\z/,
+      opening: ~r/\A#{@one_key}:#{@no_value}[ \t]*\z/,
+      entry: ~r/\A#{entry}#{@no_value}[ \t]*\z/
+    }
+  end
+
+  defp by_name({:ok, _order, values, raws}), do: Map.merge(values, raws)
+
+  @doc """
+  Whether two notes' texts hold the same properties with the same values,
+  however spelled. Blocks no parser reads are the same only as text.
+  """
+  @spec same_properties?(String.t(), String.t()) :: boolean()
+  def same_properties?(text, other) do
+    {{block, _}, {other_block, _}} = {split(text), split(other)}
+
+    block == other_block or
+      with {:ok, _, _, _} = one <- parse_for_ingest(block || ""),
+           {:ok, _, _, _} = two <- parse_for_ingest(other_block || "") do
+        by_name(one) == by_name(two)
+      else
+        _ -> false
+      end
+  end
+
+  @doc """
+  Whether `stored` is `emitted` (a block of ours) but for the single quotes
+  around some values of one line: the same keys in the same order, and each
+  differing value is text in `emitted` whose exact characters `stored` holds
+  bare. A bare one can read as a number, so this is no proof of equal values.
+  Quotes inside a list or map, and any other difference, are false.
+  """
+  @spec quotes_only?(String.t(), String.t()) :: boolean()
+  def quotes_only?(emitted, stored) do
+    {emitted, stored} = {spans(emitted), spans(stored)}
+
+    emitted != stored and length(emitted) == length(stored) and
+      Enum.all?(Enum.zip(emitted, stored), fn {ours, old} -> ours == old or bare?(ours, old) end)
+  end
+
+  defp bare?(ours, old) do
+    key = span_key(ours)
+    ours = String.replace_suffix(ours, "\n", "")
+    key != nil and is_binary(bare_text(key, ours, String.replace_suffix(old, "\n", "")))
+  end
+
+  # The text of our line `key: 'text'` where `old` is `key: text`, else nil.
+  defp bare_text(key, ours, old) when is_binary(ours) do
+    text = String.replace_prefix(old, key <> " ", "")
+
+    if text not in ["", old] and ours == "#{key} '#{text}'" and
+         not String.contains?(text, ["'", "\n"]),
+       do: text
+  end
+
+  defp bare_text(_key, _ours, _old), do: nil
+
+  # The block cut before each line that can start a top-level key: not one that
+  # is indented, blank, a comment, a list item or the end of a flow value.
+  defp spans(block),
+    do: String.split(block, ~r/(?<=\n)(?=[^\s#\]}-]|-\S)/, trim: true)
+
+  # The key as spelled, its colon included. A comment has none, whatever it says.
+  defp span_key(span), do: span_key(span, key_pattern())
+
+  defp span_key("#" <> _comment, _pattern), do: nil
+
+  defp span_key(span, pattern) do
+    case Regex.run(pattern, span) do
+      [key] -> key
+      nil -> nil
+    end
+  end
+
+  defp key_pattern, do: ~r/\A(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\n]|'')*'|[^\n]*?):(?=\s|\z)/
+
+  # Without a key that stands twice.
+  defp by_key(spans) do
+    pattern = key_pattern()
+
+    for {key, [span]} when is_binary(key) <- Enum.group_by(spans, &span_key(&1, pattern)),
+        into: %{},
+        do: {key, span}
+  end
 
   @doc """
   The key order with each key once, at its FIRST position. Concurrent lifts of

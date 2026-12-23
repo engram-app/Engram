@@ -741,6 +741,10 @@ defmodule Engram.MCP.Tools do
     }
   end
 
+  # A folder that holds only attachments or subfolders counts 0 (#3244).
+  @folder_count_desc "Notes directly inside. 0 does not mean empty: " <>
+                       "attachments and subfolders are not counted"
+
   defp list_folders_def do
     %{
       name: "list_folders",
@@ -763,7 +767,7 @@ defmodule Engram.MCP.Tools do
                   "type" => "string",
                   "description" => ~s(Folder path; "" is the vault root)
                 },
-                "count" => %{"type" => "integer", "description" => "Notes directly inside"}
+                "count" => %{"type" => "integer", "description" => @folder_count_desc}
               },
               "required" => ["folder", "count"]
             }
@@ -860,7 +864,7 @@ defmodule Engram.MCP.Tools do
               "type" => "object",
               "properties" => %{
                 "folder" => %{"type" => "string"},
-                "count" => %{"type" => "integer", "description" => "Notes directly inside"}
+                "count" => %{"type" => "integer", "description" => @folder_count_desc}
               },
               "required" => ["folder", "count"]
             }
@@ -952,7 +956,9 @@ defmodule Engram.MCP.Tools do
       "Hash of exactly the content returned (from a write: of the note as saved, the same " <>
         "hash get_notes returns). Pass it to write_note as base_hash so the write refuses " <>
         "if the note changed since. Null for a section or outline read: the hash would " <>
-        "name the whole note, not the part returned."
+        "name the whole note, not the part returned. Missing after a write that kept " <>
+        "another value for a property than the text you sent: read the note before you " <>
+        "replace it again."
   }
 
   # The optional compare-and-swap guard edit_note and append_to_note take

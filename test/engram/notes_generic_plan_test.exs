@@ -257,8 +257,8 @@ defmodule Engram.NotesGenericPlanTest do
     assert plan =~ "notes_path_live", plan
   end
 
-  # Prod 2026-12-22, a burst of creates: `put_frame_times/5` and the re-read
-  # after the insert, each once per create, took over 70 ms a call. Filtering
+  # Prod 2026-12-22, a burst of creates: `put_frame_times/5` and a full note
+  # read, each once per create, took about 7 ms a call (Engram#3170). Filtering
   # on the id AND the vault, they tied `notes_pkey` with every vault-led index
   # and walked the vault. The mode that goes wrong depends on the statistics:
   # the generic plan of an analyzed vault (`put_frame_times/5`), the CUSTOM
@@ -271,8 +271,12 @@ defmodule Engram.NotesGenericPlanTest do
       :ok = Engram.Fixtures.name_live_index!()
       :ok = Engram.Fixtures.path_contract!()
 
+      :ok = Engram.Fixtures.key_notes!(v)
+      :ok = QueryPlan.fresh!("notes")
+
       {:ok, fresh, _} = Engram.Vaults.register_vault(u, "Fresh", Ecto.UUID.generate())
       seed_notes!(u, fresh)
+      :ok = Engram.Fixtures.key_notes!(fresh)
       %{vaults: [analyzed: v, never_analyzed: fresh]}
     end
 
@@ -293,6 +297,29 @@ defmodule Engram.NotesGenericPlanTest do
             assert_pkey!(u, shape, ~r/^SELECT n0\."id".*"content_nonce" = \$/s, fn ->
               genesis!(u, v)
             end)
+    end
+
+    # Names only: the note is found by the id its name key resolves to, so the
+    # outer read is a lookup by id too. Before a create that id is NULL, and a
+    # vault-led index still read every note to find nothing. Once per create,
+    # so a first sync's reads grew with the square of the vault. Keyed, so it
+    # always runs unnamed (`plan_of/2` fails if not) and only its custom plan
+    # counts. The name key's own probe is held too: it only checks the vault, so
+    # it cannot tie with a vault-led index either.
+    test "the lookup by path, with and without a note there", %{user: u, vaults: vaults} do
+      assert Notes.Location.names_only?()
+      by_path = ~r/^SELECT .*FROM "notes" AS n0.*name_key/s
+
+      for {shape, v} <- vaults do
+        assert_pkey!(u, shape, by_path, fn -> genesis!(u, v) end, [:custom])
+
+        # In the root, and in a folder with no row yet (walked in the statement).
+        for path <- ["None.md", "No/Folder.md"] do
+          missing = fn -> refute Notes.note_exists?(u, v, path) end
+          plan_of(missing, by_path)
+          assert_pkey!(u, shape, by_path, missing, [:custom])
+        end
+      end
     end
 
     test "every other read of one live note by id", %{user: u, vaults: vaults} do
@@ -351,17 +378,18 @@ defmodule Engram.NotesGenericPlanTest do
       note
     end
 
-    # The statements of `fun` matching `pattern`, as engram_app: both plans
-    # read the note (`n0`, `sn0` in a subquery) by its primary key alone. The
+    # The statements of `fun` matching `pattern`, as engram_app: the plans of
+    # `modes` read the note (`n0`, `sn0` in a subquery) by its primary key alone. The
     # vault walk is over 100 buffers here; the largest right plan is 16.
-    defp assert_pkey!(u, shape, pattern, fun) do
+    defp assert_pkey!(u, shape, pattern, fun, modes \\ [:custom, :generic]) do
       {_, queries} = Engram.QueryRecorder.record(fun)
       me = self()
       sent = Enum.filter(queries, &(&1.pid == me and &1.sql =~ pattern))
       assert sent != [], "#{shape}: no statement matched #{inspect(pattern)}"
 
       for %{sql: sql, params: params} <- sent,
-          {mode, plan} <- QueryPlan.rls_plans(u.id, sql, params) do
+          {mode, plan} <- QueryPlan.rls_plans(u.id, sql, params),
+          mode in modes do
         diag = "#{shape} vault, #{mode} plan\n#{sql}\n#{plan}"
 
         scans =

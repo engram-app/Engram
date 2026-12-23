@@ -1,5 +1,58 @@
 # Changelog
 
+## [0.125.0](https://github.com/engram-app/Engram/compare/0.124.0...0.125.0) (2026-12-23)
+
+
+### Features
+
+* **search:** run the last rework steps by flag ([#3247](https://github.com/engram-app/Engram/issues/3247)) ([97ef692](https://github.com/engram-app/Engram/commit/97ef692f7740cc0c0adb8dab965737a713838215))
+
+
+### Bug Fixes
+
+* answer a refresh whose reply was lost ([#3242](https://github.com/engram-app/Engram/issues/3242)) ([c9abbfc](https://github.com/engram-app/Engram/commit/c9abbfc9b68d5513204817dfcf9ec16f3328b064))
+* keep a legacy row in one cipher format ([#3221](https://github.com/engram-app/Engram/issues/3221)) ([d1d0a9c](https://github.com/engram-app/Engram/commit/d1d0a9c0d454d9cebc179453df370735b47efc1d))
+* keep properties a write-back left alone ([#3233](https://github.com/engram-app/Engram/issues/3233)) ([323daee](https://github.com/engram-app/Engram/commit/323daeeb1c5f195c2735af1eb254baf1b0e5868b))
+* list attachment-only folders over MCP ([#3246](https://github.com/engram-app/Engram/issues/3246)) ([7bdae16](https://github.com/engram-app/Engram/commit/7bdae16a7b542c9fde8b81094bf62ea6c6527070))
+* stop kwsearch cleanly on SIGTERM ([#3245](https://github.com/engram-app/Engram/issues/3245)) ([e4a49df](https://github.com/engram-app/Engram/commit/e4a49dfc12107bc67a4049c82b0b5ccc81c81b78))
+* **web:** keep offline creates and deletes ([#3229](https://github.com/engram-app/Engram/issues/3229)) ([c787dca](https://github.com/engram-app/Engram/commit/c787dca57c60ba364e5c3b1056d935122eeecfe3))
+
+## [0.124.0](https://github.com/engram-app/Engram/compare/0.123.0...0.124.0) (2026-12-22)
+
+
+### Features
+
+* count leftover properties in the audit ([#3178](https://github.com/engram-app/Engram/issues/3178)) ([6958c24](https://github.com/engram-app/Engram/commit/6958c2493c6720fdfb65c87166d393986494547d))
+
+
+### Bug Fixes
+
+* cap concurrent folder creates per user ([#3220](https://github.com/engram-app/Engram/issues/3220)) ([bcff786](https://github.com/engram-app/Engram/commit/bcff7867ca0e383b591d4a55617c3917a385caff))
+
+
+### Performance Improvements
+
+* one folder walk per page of notes ([#3224](https://github.com/engram-app/Engram/issues/3224)) ([41889af](https://github.com/engram-app/Engram/commit/41889aff6e59f9573186874f755f248285478235))
+* T2a index contract (old indexes, key swaps) ([#3066](https://github.com/engram-app/Engram/issues/3066)) ([e3694e4](https://github.com/engram-app/Engram/commit/e3694e423232653464339bc47dd706d00a73ffc9))
+
+## [0.123.0](https://github.com/engram-app/Engram/compare/0.122.0...0.123.0) (2026-12-22)
+
+
+### Features
+
+* add 2x chunk sizes behind a flag ([#3135](https://github.com/engram-app/Engram/issues/3135)) ([af66aa3](https://github.com/engram-app/Engram/commit/af66aa39c496475b29ceb5804b013da5bed22023))
+* **release:** owner one-off for the C3 reindex ([#3147](https://github.com/engram-app/Engram/issues/3147)) ([d873185](https://github.com/engram-app/Engram/commit/d873185634eb47745ed486acd05117cde5706968))
+
+
+### Bug Fixes
+
+* close the body audit's pass gaps ([#3168](https://github.com/engram-app/Engram/issues/3168)) ([efb9a65](https://github.com/engram-app/Engram/commit/efb9a65d1520aee89fd87d0a2fe43ffb5a80ac93))
+* **db:** source id on link basename index ([#3144](https://github.com/engram-app/Engram/issues/3144)) ([043c7fc](https://github.com/engram-app/Engram/commit/043c7fc779fb4080bdc7baed068bf0e5c0ce6724))
+* drop index of a note trashed mid-job ([#3203](https://github.com/engram-app/Engram/issues/3203)) ([b3c9865](https://github.com/engram-app/Engram/commit/b3c9865587f2caf2a6cd1c3b7d7af1de40a89b03))
+* empty folders after the marker stop ([#3215](https://github.com/engram-app/Engram/issues/3215)) ([a2a007e](https://github.com/engram-app/Engram/commit/a2a007e1533a5610797da4cfa7e0701507b89b9f))
+* refuse key rotation unless switched on ([#3217](https://github.com/engram-app/Engram/issues/3217)) ([eaf3bd1](https://github.com/engram-app/Engram/commit/eaf3bd1cd45184e4e62c6ab676f4675f314a9beb))
+* revoke app role CREATE on schema public ([#3148](https://github.com/engram-app/Engram/issues/3148)) ([cc3a1fb](https://github.com/engram-app/Engram/commit/cc3a1fbbed07b38bd8c1a5163df78c6469bb5383))
+
 ## [0.122.0](https://github.com/engram-app/Engram/compare/0.121.0...0.122.0) (2026-12-22)
 
 

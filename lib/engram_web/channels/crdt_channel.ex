@@ -1025,14 +1025,16 @@ defmodule EngramWeb.CrdtChannel do
                  base_sv: base_sv
                ) do
             # The note gained content this device never saw (#745): it stays,
-            # and the client gets the live row to restore it. Terminal, so
-            # the client does not retry.
+            # and the client gets the live row to restore it. Terminal for the
+            # plugin. The web may send it once more (`delete_retry_fields/3`).
             {:error, :stale_base} ->
+              retry = delete_retry_fields(user, vault, note_id)
+
               {:error,
-               %{
+               Map.merge(retry, %{
                  reason: "stale_base",
                  change: Notes.change_by_id(user, vault, note_id)
-               }}
+               })}
 
             {:error, :bad_base} ->
               {:error, %{reason: "bad_base"}}
@@ -1059,6 +1061,16 @@ defmodule EngramWeb.CrdtChannel do
       end)
 
     task.ref
+  end
+
+  # `state_vector` and `unsaved_edits` (`CrdtTransport.delete_retry_base/3`),
+  # absent when the doc cannot be read: the client then keeps the note. Call it
+  # before the row is read.
+  defp delete_retry_fields(user, vault, note_id) do
+    case CrdtTransport.delete_retry_base(user, vault, note_id) do
+      {:ok, base} -> Map.update!(base, :state_vector, &Engram.Native.encode64/1)
+      {:error, _} -> %{}
+    end
   end
 
   # The optional `mtime` / `ctime` the plugin attaches to a frame (epoch

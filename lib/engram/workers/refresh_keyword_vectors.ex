@@ -106,6 +106,8 @@ defmodule Engram.Workers.RefreshKeywordVectors do
       {:error, :qdrant_backpressure} -> Qdrant.backpressure_snooze(:refused)
       {:error, :qdrant_wait_timeout} -> Qdrant.wait_timeout_snooze()
       {:error, :user_not_found} -> {:discard, :user_deleted}
+      # Trashed or deleted mid-job (`Indexing.commit_index/2`): no retry helps.
+      {:error, :note_deleted} -> {:discard, :note_deleted}
       {:error, _} = err -> err
     end
   end

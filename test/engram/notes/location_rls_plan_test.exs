@@ -83,11 +83,7 @@ defmodule Engram.Notes.LocationRlsPlanTest do
     # estimate). Pages per live tuple broke the tie, and dead entries
     # earlier tests left in the partition decided it. A random key per row
     # cannot match a probe.
-    Repo.query!(
-      "UPDATE notes SET name_key = sha512(id::text::bytea) " <>
-        "WHERE vault_id = $1 AND name_key IS NULL AND kind = 'note'",
-      [Ecto.UUID.dump!(vault.id)]
-    )
+    :ok = Engram.Fixtures.key_notes!(vault)
 
     Repo.query!("ALTER TABLE notes ALTER COLUMN user_id SET (n_distinct = 40)")
     Repo.query!("ALTER TABLE notes ALTER COLUMN vault_id SET (n_distinct = 40)")
@@ -224,7 +220,8 @@ defmodule Engram.Notes.LocationRlsPlanTest do
             "notes_path_live",
             "folders_moved_live",
             "folders_live_name",
-            "notes_name_key_live"
+            # Or `notes_by_name_key_live`.
+            "name_key_live on notes"
           ],
           do: assert(custom =~ index, "expected #{index}:\n#{custom}")
 
@@ -250,7 +247,7 @@ defmodule Engram.Notes.LocationRlsPlanTest do
       refute_vault_scan!(plans)
       probe = for {sql, %{custom: c}} <- plans, sql =~ "name_key", do: c
       assert [custom] = probe
-      assert custom =~ "notes_name_key_live", custom
+      assert custom =~ ~r/notes_(by_)?name_key_live/, custom
     end
 
     # A deleted note's id asking for a path another live note holds: the
@@ -342,7 +339,7 @@ defmodule Engram.Notes.LocationRlsPlanTest do
         if unquote(moved?) do
           probes = for {sql, %{custom: custom}} <- plans, sql =~ "name_key", do: custom
           assert probes != [], "no name probe recorded"
-          for custom <- probes, do: assert(custom =~ "notes_name_key_live", custom)
+          for custom <- probes, do: assert(custom =~ ~r/notes_(by_)?name_key_live/, custom)
         end
       end
 

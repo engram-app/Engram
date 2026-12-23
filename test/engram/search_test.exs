@@ -88,6 +88,51 @@ defmodule Engram.SearchTest do
       assert hd(results).text == "Ferritin levels."
     end
 
+    # The 2x pass's rollback: the flag is off while the vault still holds 4 KB
+    # chunks. The hit's own stamp says how long an ordinary chunk is.
+    test "with chunk_2x off, a 4 KB hit is whole in a note at 6 and a window in one at 5",
+         %{bypass: bypass, user: user, vault: vault} do
+      stub(Engram.MockEmbedder, :embed_texts, fn _, _ -> {:ok, [List.duplicate(0.1, 3)]} end)
+      refute Engram.ServiceConfig.get(:chunk_2x, false)
+      text = String.duplicate("a", 4_096)
+
+      points =
+        for version <- [6, 5] do
+          note = insert_note!(user, vault, %{path: "V#{version}.md"})
+
+          Repo.with_tenant!(user.id, fn ->
+            Repo.update_all(from(n in Engram.Notes.Note, where: n.id == ^note.id),
+              set: [chunker_version: version]
+            )
+          end)
+
+          id = insert_chunk!(user, note, Ecto.UUID.generate())
+          fields = %{text: text, title: "V", heading_path: "H"}
+          {:ok, enc} = Engram.Crypto.encrypt_qdrant_payload(fields, user, "engram_notes", id)
+
+          payload =
+            Map.merge(enc, %{user_id: to_string(user.id), vault_id: to_string(vault.id)})
+
+          %{"id" => id, "score" => 0.9, "payload" => payload}
+        end
+
+      Bypass.expect(bypass, "POST", "/collections/engram_notes/points/query/batch", fn conn ->
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.send_resp(
+          200,
+          Jason.encode!(QdrantStub.batch(conn, %{"result" => points}))
+        )
+      end)
+
+      for group? <- [false, true] do
+        assert {:ok, hits} = Search.search(user, vault, "q", group_by_note: group?)
+
+        assert Map.new(hits, &{&1.source_path, String.length(&1.text)}) ==
+                 %{"V6.md" => 4_096, "V5.md" => 1_500}
+      end
+    end
+
     test "#727: invalid UTF-8 in a stored chunk is scrubbed so the result is JSON-safe",
          %{bypass: bypass, user: user, vault: vault} do
       Engram.MockEmbedder

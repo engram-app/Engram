@@ -314,9 +314,14 @@ defmodule Engram.Release.NotesPathContractTest do
         capture_log(fn ->
           assert [{"notes_path_contract", :deferred}] = run()
           # Boot continues: the full list runs to the end and returns. Less
-          # R5's `chunks` drop, which `:assume` would otherwise apply to the
-          # shared test DB (ChunksContractTest runs it and puts it back).
-          steps = Enum.reject(Engram.Release.boot_steps(), &(&1.name == "chunks_contract"))
+          # R5's `chunks` drop and T2a's index drops, which would otherwise be
+          # applied to the shared test DB (ChunksContractTest and
+          # IndexContractTest run them and put them back).
+          steps =
+            Enum.reject(
+              Engram.Release.boot_steps(),
+              &(&1.name in ["chunks_contract", "index_contract"])
+            )
 
           assert {"notes_path_contract", :deferred} =
                    List.keyfind(

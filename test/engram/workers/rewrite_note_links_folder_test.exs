@@ -11,6 +11,7 @@ defmodule Engram.Workers.RewriteNoteLinksFolderTest do
   alias Engram.Notes
   alias Engram.Notes.CrdtUpdateLog
   alias Engram.ServiceConfig
+  alias Engram.Test.FakePressure
   alias Engram.Workers.{ExtractNoteLinks, RewriteNoteLinks}
 
   setup do
@@ -183,6 +184,61 @@ defmodule Engram.Workers.RewriteNoteLinksFolderTest do
 
       assert authoritative!(user, inside.id) == "sib [[archive/n1]] [[archive/n2]]"
     end
+  end
+
+  # S5 gate 7 (#3060): the staging shape that failed (1k moved notes, one
+  # index note written 1,000 times). Several linkers, paged, so every linking
+  # note is checked across successors and the sweep.
+  @tag timeout: :timer.minutes(10)
+  test "a 1,000-note folder move: one chain on a capped queue, each linker written once", ctx do
+    %{user: user, vault: vault} = ctx
+    seed_folder!(user, vault, "docs", 1_000)
+
+    linkers =
+      for {path, range} <- [{"Index.md", 1..1_000}, {"A.md", 1..3}, {"B.md", 998..1_000}] do
+        content = Enum.map_join(range, " ", &"[[docs/n#{&1}]]")
+        note = seed_source!(user, vault, path, content)
+        {note, content, writes(user, note)}
+      end
+
+    {:ok, 1_000} = Notes.rename_folder(user, vault, "docs", "archive")
+
+    assert Application.fetch_env!(:engram, Oban)[:queues][:link_rewrite] == 1
+    assert [%{queue: "link_rewrite"} = job] = all_enqueued(worker: RewriteNoteLinks)
+    assert length(job.args["targets"]) == 1_000
+
+    # Page size 2: the three linkers take a head page and one successor.
+    Repo.delete_all(from(j in Oban.Job, where: j.id == ^job.id))
+    assert :ok = perform_job(RewriteNoteLinks, Map.put(job.args, "batch_size", 2))
+    assert [_successor] = all_enqueued(worker: RewriteNoteLinks)
+    drain!()
+
+    for {note, content, before} <- linkers do
+      assert authoritative!(user, note.id) == String.replace(content, "docs/", "archive/")
+      assert writes(user, note) - before == 1, "each linking note is written exactly once"
+    end
+  end
+
+  test "database under pressure: the job snoozes, rewrites nothing and lands once calm", ctx do
+    %{user: user, vault: vault} = ctx
+    seed_folder!(user, vault, "docs", 2)
+    index = seed_source!(user, vault, "Index.md", links("docs", 2))
+    {:ok, _} = Notes.rename_folder(user, vault, "docs", "archive")
+    [job] = all_enqueued(worker: RewriteNoteLinks)
+
+    on_exit(&FakePressure.reset/0)
+    FakePressure.set(%{queue_ms: 10_000})
+    assert {:snooze, first} = perform_job(RewriteNoteLinks, job.args)
+    assert first in 60..75
+
+    # The wait grows with the snoozes the job already took, up to the cap.
+    assert {:snooze, later} = perform_job(RewriteNoteLinks, job.args, meta: %{"snoozed" => 3})
+    assert later in 480..600
+    assert authoritative!(user, index.id) == links("docs", 2)
+
+    FakePressure.reset()
+    assert :ok = perform_job(RewriteNoteLinks, job.args)
+    assert authoritative!(user, index.id) == links("archive", 2)
   end
 
   test "kill switch off: the job snoozes and rewrites nothing; on again, it lands", ctx do
@@ -388,6 +444,42 @@ defmodule Engram.Workers.RewriteNoteLinksFolderTest do
     small = count.(2)
     big = count.(10)
     assert big - small <= 2, "#{big} queries for 10 targets vs #{small} for 2"
+  end
+
+  # 1,000 links into a just-moved folder, all written after the rename, so each
+  # is "newer" (#3155). The old name is asked about once per page, and only
+  # when a link would change.
+  for {label, prefix, checks} <- [{"bare", "", 0}, {"path", "docs/", 1}] do
+    test "#{label} links written after a folder move: a constant number of queries", ctx do
+      %{user: user} = ctx
+
+      run = fn n ->
+        vault = insert(:vault, user: user)
+        seed_folder!(user, vault, "docs", n)
+        {:ok, _} = Notes.rename_folder(user, vault, "docs", "archive")
+        [job] = all_enqueued(worker: RewriteNoteLinks, args: %{"vault_id" => vault.id})
+        text = Enum.map_join(1..n, " ", &"[[#{unquote(prefix)}n#{&1}]]")
+        seed_source!(user, vault, "Index.md", text)
+
+        {_, queries} =
+          Engram.QueryRecorder.record(fn -> perform_job(RewriteNoteLinks, job.args) end)
+
+        queries
+      end
+
+      # The "was the name taken" read of notes.
+      trashed = fn queries ->
+        Enum.count(queries, &(&1.sql =~ ~r/FROM "notes" .*ORDER BY \w+\."seq" DESC/s))
+      end
+
+      # Warm the key caches first.
+      _ = run.(2)
+      small = run.(10)
+      big = run.(1_000)
+
+      assert {trashed.(small), trashed.(big)} == {unquote(checks), unquote(checks)}
+      assert length(big) - length(small) <= 2, "#{length(big)} vs #{length(small)} queries"
+    end
   end
 
   test "a malformed or keyless folder entry is skipped, logged and counted once per walk", ctx do

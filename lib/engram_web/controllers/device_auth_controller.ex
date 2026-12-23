@@ -210,8 +210,10 @@ defmodule EngramWeb.DeviceAuthController do
 
   defp normalize_vault_name(_), do: nil
 
-  def refresh(conn, %{"refresh_token" => refresh_token}) do
-    case DeviceFlow.refresh_access_token(refresh_token) do
+  # `next_refresh_token` (optional) is the token the client wants next, saved
+  # on its side before it asks, so a lost reply can be asked for again (#3236).
+  def refresh(conn, %{"refresh_token" => refresh_token} = params) do
+    case DeviceFlow.refresh_access_token(refresh_token, params["next_refresh_token"]) do
       {:ok, result} ->
         json(conn, %{
           access_token: result.access_token,
