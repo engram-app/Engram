@@ -30,8 +30,9 @@ defmodule Engram.MCP.Tools do
         }
 
   # Tools that do NOT operate on a single vault's contents, so they take no
-  # `vault_id`: `list_vaults` spans all of them, `set_vault` has its own.
-  @vault_scoping_exempt ~w(list_vaults set_vault send_feedback)
+  # `vault_id`: `list_vaults` spans all of them, `set_vault` has its own, and
+  # `probe_chat_file` reads no vault and must match OpenAI's example exactly.
+  @vault_scoping_exempt ~w(list_vaults set_vault send_feedback probe_chat_file)
 
   # MCP is stateless HTTP JSON-RPC: there is no session to hold an "active vault"
   # between tool calls, so every vault-scoped tool advertises an optional
@@ -239,7 +240,7 @@ defmodule Engram.MCP.Tools do
         "name" => t.name,
         "title" => t.title,
         "description" => t.description,
-        "inputSchema" => Map.put(t.inputSchema, "additionalProperties", false),
+        "inputSchema" => wire_schema(t),
         "annotations" => t.annotations
       }
 
@@ -266,6 +267,11 @@ defmodule Engram.MCP.Tools do
     if Engram.Attachments.UploadLinks.enabled?(:widget),
       do: %{"ui" => %{"resourceUri" => Engram.MCP.Resources.app_uri()}}
   end
+
+  # OpenAI's example has no top-level `additionalProperties`, and this probe
+  # exists to be that example. An unknown key is still refused on the call.
+  defp wire_schema(%{name: "probe_chat_file"} = t), do: t.inputSchema
+  defp wire_schema(t), do: Map.put(t.inputSchema, "additionalProperties", false)
 
   # ChatGPT's `openai/fileParams` (spec 2026-12-18 section 7.2): ChatGPT
   # fills the named argument with `{download_url, file_id}` objects for files

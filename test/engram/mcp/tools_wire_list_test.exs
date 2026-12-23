@@ -106,6 +106,20 @@ defmodule Engram.MCP.ToolsWireListTest do
     end
   end
 
+  test "the single-file probe is OpenAI's example schema, with nothing of ours added" do
+    tool = Enum.find(Tools.wire_list(fn _ -> true end), &(&1["name"] == "probe_chat_file"))
+
+    assert tool["inputSchema"] == %{
+             "type" => "object",
+             "$defs" => %{"OpenAIFile" => @openai_file},
+             "properties" => %{"file" => %{"$ref" => "#/$defs/OpenAIFile"}},
+             "required" => ["file"]
+           }
+
+    assert tool["_meta"] == %{"openai/fileParams" => ["file"]}
+    assert %{"readOnlyHint" => true, "openWorldHint" => false} = tool["annotations"]
+  end
+
   test "the probe is listed until the download hosts are set, then the import" do
     names = fn -> Enum.map(Tools.wire_list(), & &1["name"]) end
     Engram.ServiceConfig.put_override(:direct_attachments, true)
