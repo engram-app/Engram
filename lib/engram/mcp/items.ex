@@ -14,6 +14,7 @@ defmodule Engram.MCP.Items do
   alias Engram.Folders.Rows
   alias Engram.Logger.Metadata
   alias Engram.MCP.{Handlers, ToolError}
+  alias Engram.Notes.PathSanitizer
   alias Engram.Vaults.SeqGate
 
   require Logger
@@ -99,18 +100,21 @@ defmodule Engram.MCP.Items do
   defp guarded(fun, path, :landed) do
     fun.(path)
   catch
-    kind, reason ->
-      Logger.error(
-        "mcp batch stopped partway",
-        Metadata.with_category(:error, :http,
-          kind: kind,
-          reason_label: Engram.Telemetry.error_kind(reason)
-        )
-      )
+    kind, reason -> stopped(kind, reason, path)
+  end
 
-      {:stopped,
-       {stop_code(reason),
-        "Stopped at #{path}. Part of it may be applied; check it, then retry it."}}
+  defp stopped(kind, reason, path) do
+    Logger.error(
+      "mcp batch stopped partway",
+      Metadata.with_category(:error, :http,
+        kind: kind,
+        reason_label: Engram.Telemetry.error_kind(reason)
+      )
+    )
+
+    {:stopped,
+     {stop_code(reason),
+      "Stopped at #{path}. Part of it may be applied; check it, then retry it."}}
   end
 
   # Load clears on its own (the controller's `busy_result/2` has the same set).
@@ -131,10 +135,8 @@ defmodule Engram.MCP.Items do
   # "Archive" for a note most likely means the folder. Taken as the new path
   # it drops the .md, and devices stop seeing a note.
   defp refuse_folder_name(user, vault, kind, from, to) do
-    drops_extension? = Path.extname(to) == "" and Path.extname(from) != ""
-
     if kind != "folder" and not String.ends_with?(to, "/") and
-         (drops_extension? or folder?(user, vault, to)),
+         (not keeps_extension?(from, PathSanitizer.sanitize(to)) or folder?(user, vault, to)),
        do:
          ToolError.error(
            :invalid_arguments,
@@ -142,6 +144,17 @@ defmodule Engram.MCP.Items do
              "with its extension"
          ),
        else: :ok
+  end
+
+  # A note stays a note file. Any other file keeps an extension, and what
+  # follows the dot in "Archive v1.2" or "2. Areas" is not one: an extension
+  # has a letter and no space, unless it is the one the file had (".001").
+  defp keeps_extension?(from, to) do
+    {old, new} = {Path.extname(from), Path.extname(to)}
+
+    if PathSanitizer.note_file?(from),
+      do: PathSanitizer.note_file?(to),
+      else: old == "" or new == old or new =~ ~r/\A\.\S*\p{L}\S*\z/u
   end
 
   defp move_as(kind, user, vault, from, to) do
@@ -178,7 +191,14 @@ defmodule Engram.MCP.Items do
     # The atom key cannot come from a client: JSON arguments have string keys.
     args = %{key => bare(path), "recursive" => recursive, op_id: op}
 
-    case Handlers.handle("delete_#{kind}", user, vault, args) do
+    # A folder's contents go in chunks that commit on their own, so one that
+    # fails partway has deleted some, under an op id only this reply can tell.
+    partial? = kind == "folder" and recursive and bare(path) != ""
+
+    case delete_as(kind, user, vault, args, path, partial?) do
+      {:stopped, error} ->
+        {:stopped, with_undo(error, op)}
+
       # delete_folder answers "deleted" for a folder that was never there.
       {:ok, _text, %{"notes" => 0, "attachments" => 0}} when not there? ->
         item = %{"path" => path, "kind" => kind, "ok" => true, "deleted" => false}
@@ -199,8 +219,26 @@ defmodule Engram.MCP.Items do
         {:ok, delete_text(text, undo), item, undo}
 
       {:error, error} ->
+        error = if partial?, do: with_undo(error, op), else: error
         failed(error, %{"path" => path, "kind" => kind})
     end
+  end
+
+  defp delete_as(kind, user, vault, args, _path, false),
+    do: Handlers.handle("delete_#{kind}", user, vault, args)
+
+  defp delete_as(kind, user, vault, args, path, true) do
+    delete_as(kind, user, vault, args, path, false)
+  catch
+    kind, reason -> stopped(kind, reason, path)
+  end
+
+  defp with_undo(error, op) do
+    with_message(
+      error,
+      ToolError.message(error) <>
+        " If part of it was deleted, restore_deleted with op_id #{op} brings that back."
+    )
   end
 
   # What a path names: a live note or attachment first, then a folder. A

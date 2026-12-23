@@ -3,7 +3,7 @@ defmodule Engram.MCP.ItemsTest do
 
   import ExUnit.CaptureLog
 
-  alias Engram.{Attachments, Notes}
+  alias Engram.{Attachments, Notes, Repo}
   alias Engram.MCP.{Handlers, Items, Tools}
   alias Engram.Vaults.SeqGate
 
@@ -165,6 +165,24 @@ defmodule Engram.MCP.ItemsTest do
       assert note?(ctx, "a.md")
     end
 
+    test "a dot in a folder's name does not make it a file name", ctx do
+      put_note(ctx, "a.md")
+      put_att(ctx, "pic.png")
+
+      for from <- ["a.md", "pic.png"], to <- ["Archive v1.2", "2. Areas", "Arch."] do
+        assert {:error, {:invalid_arguments, msg}} = move(ctx, [from], to)
+        assert msg =~ to <> "/"
+      end
+
+      # Devices do not see a note without its .md.
+      assert {:error, {:invalid_arguments, _}} = move(ctx, ["a.md"], "a.txt")
+      assert note?(ctx, "a.md") and att?(ctx, "pic.png")
+
+      assert {:ok, _, _} = move(ctx, ["a.md"], "v1.2 plan.md")
+      assert {:ok, _, _} = move(ctx, ["pic.png"], "pic v1.2.jpeg")
+      assert note?(ctx, "v1.2 plan.md") and att?(ctx, "pic v1.2.jpeg")
+    end
+
     test "when every item fails the call fails, with the first item's code", ctx do
       assert {:error, {:note_not_found, msg}} = move(ctx, ["no.md"], "x.md")
       assert msg =~ "no.md"
@@ -257,6 +275,49 @@ defmodule Engram.MCP.ItemsTest do
       assert is_binary(op)
       assert %{"ok" => false, "error_code" => "rate_limited"} = busy
       assert note?(ctx, "b.md")
+    end
+
+    test "a folder that stops halfway still tells how to undo that half", ctx do
+      prev = Application.get_env(:engram, :folder_delete_chunk)
+      Application.put_env(:engram, :folder_delete_chunk, 1)
+
+      on_exit(fn ->
+        if prev,
+          do: Application.put_env(:engram, :folder_delete_chunk, prev),
+          else: Application.delete_env(:engram, :folder_delete_chunk)
+      end)
+
+      for n <- ["a", "b", "c"], do: put_att(ctx, "Big/#{n}.png")
+      {:ok, %{id: id}} = Attachments.get_attachment_meta(ctx.user, ctx.vault, "Big/b.png")
+
+      # The database refuses the second chunk.
+      Repo.query!("""
+      CREATE FUNCTION test_fail_items() RETURNS trigger AS $$
+      BEGIN
+        IF NEW.id = '#{id}'::uuid AND NEW.deleted_at IS NOT NULL THEN
+          RAISE EXCEPTION 'injected failure';
+        END IF;
+        RETURN NEW;
+      END $$ LANGUAGE plpgsql
+      """)
+
+      Repo.query!(
+        "CREATE TRIGGER test_fail_items BEFORE UPDATE ON attachments " <>
+          "FOR EACH ROW EXECUTE FUNCTION test_fail_items()"
+      )
+
+      {{:error, {:tool_error, msg}}, _log} =
+        with_log(fn -> delete(ctx, ["Big"], %{"recursive" => true}) end)
+
+      assert msg =~ "Stopped at Big"
+      assert [_, op] = Regex.run(~r/op_id (\S+)/, msg)
+      refute att?(ctx, "Big/a.png")
+      assert att?(ctx, "Big/b.png")
+
+      assert {:ok, _, %{"attachments" => 1}} =
+               Handlers.handle("restore_deleted", ctx.user, ctx.vault, %{"op_id" => op})
+
+      assert att?(ctx, "Big/a.png")
     end
 
     test "a crash on the first path is the call's own", ctx do
