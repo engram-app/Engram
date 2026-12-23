@@ -12,7 +12,7 @@ defmodule Engram.Workers.DropKeywordVectors do
   node, and once armed the job queues its own next look 10 minutes on:
 
     1. First look with both flags and every check passed: `armed`, one log line.
-    2. A look at least 9 minutes later checks everything again, logs what it is
+    2. A look at least 30 minutes later checks everything again, logs what it is
        about to delete, stores `called`, and sends the one request.
 
   Taking either flag away, or breaking its value, before that request cancels
@@ -64,7 +64,9 @@ defmodule Engram.Workers.DropKeywordVectors do
   require Logger
 
   @cursor "keyword_vector_drop"
-  @wait_s 9 * 60
+  # Long enough to cancel by flag: a merge took 13 minutes to reach the last prod
+  # node (engram-infra#2358).
+  @wait_s 30 * 60
   @next_s 10 * 60
   @flags_ms 10_000
   # The daily walk plus slack.
@@ -147,7 +149,10 @@ defmodule Engram.Workers.DropKeywordVectors do
     :ok =
       Cursor.put(@cursor, %{"state" => "armed", "order" => raw, "at" => DateTime.to_unix(now)})
 
-    info("armed: runs in about 10 minutes unless either flag is removed", about(order))
+    info(
+      "armed: runs in about #{div(@wait_s, 60)} minutes unless either flag is removed",
+      about(order)
+    )
   end
 
   defp blocked(order, now) do

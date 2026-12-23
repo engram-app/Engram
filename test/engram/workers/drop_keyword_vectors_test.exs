@@ -115,7 +115,7 @@ defmodule Engram.Workers.DropKeywordVectorsTest do
     }
 
   defp state, do: Cursor.get(@cursor)["state"]
-  defp later(ctx, minutes \\ 10), do: DateTime.add(ctx.now, minutes * 60)
+  defp later(ctx, minutes \\ 30), do: DateTime.add(ctx.now, minutes * 60)
 
   defp run(now, opts \\ []) do
     capture_log(fn -> assert :ok = Drop.run([now: now] ++ opts) end)
@@ -123,12 +123,12 @@ defmodule Engram.Workers.DropKeywordVectorsTest do
 
   defp refute_deleted, do: refute_received({:deleted, _})
 
-  test "both flags: armed first, dropped at least 9 minutes later, then never again", ctx do
+  test "both flags: armed first, dropped 30 minutes later, then never again", ctx do
     path = start_flags(both())
 
     assert run(ctx.now) =~ "keyword vector drop armed"
     assert state() == "armed"
-    assert run(later(ctx, 8)) == ""
+    for minutes <- [10, 20, 29], do: assert(run(later(ctx, minutes)) == "")
     refute_deleted()
 
     log = run(later(ctx))
@@ -140,10 +140,10 @@ defmodule Engram.Workers.DropKeywordVectorsTest do
 
     # The vector is back (an undo), and the flags are still there, or changed.
     Agent.update(ctx.server, &%{&1 | vector?: true})
-    run(later(ctx, 30))
-    write_flags(path, both(order(%{"backup" => "manual-2"})))
-    run(later(ctx, 40))
     run(later(ctx, 60))
+    write_flags(path, both(order(%{"backup" => "manual-2"})))
+    run(later(ctx, 70))
+    run(later(ctx, 110))
     refute_deleted()
   end
 
@@ -404,7 +404,7 @@ defmodule Engram.Workers.DropKeywordVectorsTest do
     refute_deleted()
 
     Agent.update(ctx.server, &%{&1 | status: "green"})
-    run(later(ctx, 20))
+    run(later(ctx, 40))
     assert_received {:deleted, "called"}
     assert state() == "done"
   end
@@ -434,7 +434,7 @@ defmodule Engram.Workers.DropKeywordVectorsTest do
     test "is never sent again under the same order", ctx do
       called(ctx)
 
-      for minutes <- [10, 20, 30],
+      for minutes <- [10, 30, 60],
           do: assert(run(later(ctx, minutes)) =~ "still there")
 
       assert state() == "called"
@@ -446,7 +446,7 @@ defmodule Engram.Workers.DropKeywordVectorsTest do
       write_flags(path, both(order(%{"backup" => "manual-2"})))
       run(later(ctx))
       assert state() == nil
-      run(later(ctx, 20))
+      run(later(ctx, 40))
       assert state() == "armed"
       refute_deleted()
     end
@@ -458,7 +458,7 @@ defmodule Engram.Workers.DropKeywordVectorsTest do
       assert run(later(ctx)) =~ "request failed"
       assert_received {:deleted, "called"}
       assert state() == "called"
-      run(later(ctx, 20))
+      run(later(ctx, 40))
       refute_deleted()
     end
   end

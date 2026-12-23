@@ -178,8 +178,10 @@ complete and was taken after the stop is yours to check (step 5).
 UTC), and every 10 minutes once armed.
 Follow it in Loki, `keyword vector drop`:
 
-1. `armed`: every check passed. **You have about 10 minutes**: removing either
-   flag cancels.
+1. `armed`: every check passed. **You have about 30 minutes**: removing either
+   flag cancels. A wait spans minute 52, when the daily repair walk can start: if
+   that walk is still running at the last look, the drop refuses and starts over at
+   the next hourly look.
 2. `deleting the stored keyword vectors, no undo`, with the collection, points
    count and backup, then `done`.
 3. `refused` names the reason; it looks again at the next hourly run. It also wants the
@@ -245,8 +247,10 @@ Before the call: remove `keyword_vector_drop_confirm`, or both flags (infra's
 check refuses a confirmation left without its order). A broken value cancels
 too. Right before the call the job reads the flags source itself, not the node's
 copy, and refuses when the source does not answer. Have the PR that removes them
-open and green before you merge the second flag: merge and apply must fit in
-the 10 minutes.
+open and green before you merge the second flag: merge and apply must finish within
+the 30 minutes after `armed`. In prod a merge took 13 minutes to reach the last node
+(engram-infra#2358, 2026-12-23); only the apply has to finish, the job reads the
+source itself. A new order after a failed request waits 30 minutes too.
 Once Qdrant accepted it, it cannot be stopped or
 undone. The delete itself leaves nothing running. The optimizer may then merge
 some segments, because it sizes a segment by its largest vector and that may
