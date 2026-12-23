@@ -201,20 +201,23 @@ defmodule Engram.NotesBatchTest do
   end
 
   describe "batch_delete_folders/2" do
-    test "cascades each folder marker + descendants in one transaction",
+    # `Folders.batch_delete/4`, the entry point the API calls: the notes leg
+    # alone (`Notes.batch_delete_folders/3`) leaves the folder rows live.
+    test "a batch delete takes each folder and the notes in it",
          %{user: user, vault: vault} do
       {:ok, m1} = Notes.create_folder_marker(user, vault, "A")
       {:ok, m2} = Notes.create_folder_marker(user, vault, "B")
+      {:ok, _} = Notes.create_folder_marker(user, vault, "Kept")
 
       {:ok, _} = Notes.upsert_note(user, vault, %{path: "A/a.md"}, actor: "api")
       {:ok, _} = Notes.upsert_note(user, vault, %{path: "B/b.md"}, actor: "api")
 
-      # The 2 child notes; a folder is no notes row.
-      assert {:ok, %{deleted: 2}} =
-               Notes.batch_delete_folders(user, vault, [m1.id, m2.id])
+      assert {:ok, %{notes: 2}} = Engram.Folders.batch_delete(user, vault, [m1.id, m2.id])
 
       assert {:error, :not_found} = Notes.get_note(user, vault, "A/a.md")
       assert {:error, :not_found} = Notes.get_note(user, vault, "B/b.md")
+      assert Engram.Fixtures.explicit_folders(user, vault) == ["Kept"]
+      assert user |> Engram.FolderRows.tree() |> Map.keys() == ["Kept"]
     end
 
     test "rolls back if any id is missing/cross-vault", %{
@@ -321,24 +324,69 @@ defmodule Engram.NotesBatchTest do
       # Each folder cascade used to re-fetch and re-decrypt EVERY live row
       # in the vault per marker id — a 10-folder batch in a 10k-note vault
       # meant 10 full-vault decrypt passes inside one transaction.
-      {:ok, m1} = Notes.create_folder_marker(user, vault, "F1")
-      {:ok, m2} = Notes.create_folder_marker(user, vault, "F2")
-      {:ok, m3} = Notes.create_folder_marker(user, vault, "F3")
-      {:ok, _} = Notes.upsert_note(user, vault, %{path: "F1/a.md"}, actor: "api")
-      {:ok, _} = Notes.upsert_note(user, vault, %{path: "F2/b.md"}, actor: "api")
-      {:ok, _} = Notes.upsert_note(user, vault, %{path: "F3/c.md"}, actor: "api")
+      cost = fn prefix, notes_each ->
+        ids =
+          for i <- 1..3 do
+            {:ok, folder} = Notes.create_folder_marker(user, vault, "#{prefix}#{i}")
 
-      {result, queries} =
-        with_notes_query_count(fn ->
-          Notes.batch_delete_folders(user, vault, [m1.id, m2.id, m3.id])
-        end)
+            for n <- 1..notes_each do
+              path = "#{prefix}#{i}/n#{n}.md"
+              {:ok, _} = Notes.upsert_note(user, vault, %{path: path}, actor: "api")
+            end
 
-      assert {:ok, %{deleted: 3}} = result
+            folder.id
+          end
 
-      # 3 marker lookups + 1 vault scan + 1 update_all (+1 headroom).
-      # The per-marker shape costs >= 9 (3 lookups + 3 scans + 3 updates).
-      assert queries <= 6,
-             "expected a single shared vault scan, saw #{queries} notes-table queries"
+        deleted = 3 * notes_each
+
+        {result, queries} =
+          with_notes_query_count(fn -> Notes.batch_delete_folders(user, vault, ids) end)
+
+        assert {:ok, %{deleted: ^deleted}} = result
+        queries
+      end
+
+      # 3 fixed statements for the batch, and one UPDATE per note. The
+      # per-marker shape adds 2 fixed ones per further folder.
+      small = cost.("S", 1)
+      large = cost.("L", 5)
+      assert small == 3 + 3
+
+      # Today's cost, not the goal: a tombstone must store the path its live
+      # note does not, and each is written on its own. The follow-up is
+      # "Folder delete runs two statements per note on prod's schema"
+      # (Engram#3288); it makes the two sizes cost the same.
+      assert large - small == 3 * (5 - 1)
+    end
+
+    test "a folder delete costs two statements per note (Engram#3288)", %{
+      user: user,
+      vault: vault
+    } do
+      cost = fn folder, notes ->
+        for n <- 1..notes do
+          path = "#{folder}/n#{n}.md"
+          {:ok, _} = Notes.upsert_note(user, vault, %{path: path}, actor: "api")
+        end
+
+        {result, queries} =
+          Engram.QueryRecorder.record(fn ->
+            Engram.Folders.delete(user, vault, folder, recursive: true)
+          end)
+
+        assert {:ok, %{notes: ^notes}} = result
+        me = self()
+        Enum.count(queries, &(&1.pid == me))
+      end
+
+      # The first delete warms the node's caches (gates, keys), so the two
+      # compared ones differ in size only.
+      cost.("Warm", 1)
+      small = cost.("Small", 5)
+      large = cost.("Large", 20)
+
+      # Pinned at today's cost; the fix makes the two sizes equal.
+      assert large - small == 2 * (20 - 5), "5 notes: #{small}, 20 notes: #{large}"
     end
   end
 
