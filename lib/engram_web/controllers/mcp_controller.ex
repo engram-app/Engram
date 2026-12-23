@@ -742,10 +742,12 @@ defmodule EngramWeb.McpController do
   # per-vault check stays at call time: a credential that can write SOME vault
   # lists the write tools. No plan gate: API keys write on every tier (#1974).
   defp dispatch(conn, "tools/list", _params) do
+    tools = Tools.wire_list() ++ if(chatgpt?(conn), do: Tools.wire_replaced(), else: [])
+
     tools =
       if read_only_grant?(conn),
-        do: Enum.reject(Tools.wire_list(), &Tools.writes_vault?(&1["name"])),
-        else: Tools.wire_list()
+        do: Enum.reject(tools, &Tools.writes_vault?(&1["name"])),
+        else: tools
 
     {:ok, %{"tools" => tools}}
   end
@@ -948,6 +950,19 @@ defmodule EngramWeb.McpController do
     if Tools.writes_vault?(tool.name) and read_only_grant?(conn),
       do: :read_only_grant,
       else: :ok
+  end
+
+  # The OAuth client the credential was issued to, else what the request calls
+  # itself: OpenAI documents no marker for its scan of a published plugin. Codex
+  # shares the client, so it counts too. Never an authorization input.
+  defp chatgpt?(conn) do
+    current_client_family() == "chatgpt" or
+      with {:ok, %{"client_id" => id}} <- conn.assigns[:grant_claims],
+           {:ok, client} <- Engram.OAuth.get_client(id) do
+        match?({"chatgpt", _}, McpClient.of_client(client))
+      else
+        _ -> false
+      end
   end
 
   # No vault the credential can write, listed or created later: an `mcp:read`

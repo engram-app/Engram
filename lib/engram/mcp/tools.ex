@@ -261,10 +261,30 @@ defmodule Engram.MCP.Tools do
   runtime flags, and a dark tool must not reach a published listing.
   """
   @spec wire_list((String.t() -> boolean())) :: [map()]
-  def wire_list(listed?) do
-    list()
-    |> Enum.filter(&listed?.(&1.name))
-    |> Enum.map(fn t ->
+  def wire_list(listed?), do: list() |> Enum.filter(&listed?.(&1.name)) |> wire()
+
+  # Listed up to 0.126.0 and replaced since.
+  @listed_until_15 ~w(get_notes list_tags list_fields create_folder suggest_folder
+    rename_note rename_folder move_attachment delete_note delete_folder
+    delete_attachment get_attachment_download_target get_attachment_upload_target
+    create_upload_link)
+
+  @doc """
+  The replaced tools ChatGPT still gets beside `wire_list/0`, with the
+  schemas they were published with. OpenAI scans the published plugin's
+  list: a tool missing from it is gone for users at once, a new one waits for
+  automated checks. Without the overlap ChatGPT users could not read, move or
+  delete in between. Ends with the `mcp_chatgpt_old_tools` flag.
+  """
+  @spec wire_replaced() :: [map()]
+  def wire_replaced do
+    if Engram.ServiceConfig.get(:mcp_chatgpt_old_tools, true) == true,
+      do: aliases() |> Enum.filter(&(&1.name in @listed_until_15 and listed?(&1.name))) |> wire(),
+      else: []
+  end
+
+  defp wire(tools) do
+    Enum.map(tools, fn t ->
       base = %{
         "name" => t.name,
         "title" => t.title,
@@ -292,7 +312,7 @@ defmodule Engram.MCP.Tools do
   # resource a host renders inline with its result. Hosts without MCP Apps
   # ignore it and show the text, which carries the link. Only while the
   # widget flag is on; the snapshot never lists the tool, so never reads it.
-  defp wire_meta("upload_attachment") do
+  defp wire_meta(name) when name in ["upload_attachment", "create_upload_link"] do
     if Engram.Attachments.UploadLinks.enabled?(:widget),
       do: %{"ui" => %{"resourceUri" => Engram.MCP.Resources.app_uri()}}
   end
@@ -312,6 +332,7 @@ defmodule Engram.MCP.Tools do
   @spec dark?(String.t()) :: boolean()
   def dark?(name), do: name in @dark
 
+  defp listed?("create_upload_link"), do: Engram.Attachments.UploadLinks.enabled?()
   defp listed?("import_chat_files"), do: Engram.Attachments.RemoteImport.enabled?()
   defp listed?(_name), do: true
 
@@ -1048,8 +1069,19 @@ defmodule Engram.MCP.Tools do
   # The old name for `read_notes`. A client that connected while get_notes
   # declared an outputSchema keeps that list and refuses a reply without
   # structuredContent, so under this name a reply always carries one.
-  defp get_notes_def,
-    do: %{read_notes_def() | name: "get_notes", handler: &Handlers.get_notes_wire(&1, &2, &3)}
+  # ChatGPT lists it beside read_notes for a while (`wire_replaced/0`), so it
+  # says which to pick, and its default is the one its handler has.
+  defp get_notes_def do
+    tool = read_notes_def()
+
+    %{
+      tool
+      | name: "get_notes",
+        description: "Older name of read_notes, which sends each note once. " <> tool.description,
+        inputSchema: put_in(tool.inputSchema, ["properties", "format", "default"], "both"),
+        handler: &Handlers.get_notes_wire(&1, &2, &3)
+    }
+  end
 
   defp read_notes_def do
     %{

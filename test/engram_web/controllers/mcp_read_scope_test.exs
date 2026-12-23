@@ -150,6 +150,17 @@ defmodule EngramWeb.McpReadScopeTest do
       assert build_conn() |> bearer(grant(u, c, "mcp")) |> tool_names() == full_names()
     end
 
+    test "a grant made to ChatGPT also lists the tools it was published with", %{user: u} = ctx do
+      chatgpt =
+        ctx.client
+        |> Ecto.Changeset.change(client_name: "ChatGPT")
+        |> Engram.Repo.update!(skip_tenant_check: true)
+
+      names = build_conn() |> bearer(grant(u, chatgpt, "mcp")) |> tool_names()
+      assert full_names() -- names == []
+      assert "get_notes" in names and "rename_note" in names
+    end
+
     test "tools/list with a token that carries no scope lists every tool", %{user: u} do
       conn =
         put_req_header(build_conn(), "authorization", "Bearer #{Engram.Accounts.generate_jwt(u)}")

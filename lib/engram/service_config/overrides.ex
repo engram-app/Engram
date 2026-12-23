@@ -178,6 +178,10 @@ defmodule Engram.ServiceConfig.Overrides do
     # `mcp_staged_uploads`. Off, `import_chat_files` is
     # unlisted and refused, and queued imports end `disabled`.
     mcp_file_params: :boolean,
+    # The tool names replaced by the 15-tool list stay listed for ChatGPT
+    # (`Engram.MCP.Tools.wire_replaced/0`), default ON. Off once OpenAI has
+    # approved every new tool of the published plugin.
+    mcp_chatgpt_old_tools: :boolean,
     # Attachment format v3 (spec 2026-12-16 sections 6 and 9).
     # `attachments_v3`, the write flag, default OFF (`Direct.v3_enabled?/0`):
     # off, no advert of 3 and start answers a v3 file `format_unsupported`;
@@ -366,6 +370,8 @@ defmodule Engram.ServiceConfig.Overrides do
     mcp_upload_widget: :db_fallback,
     # The ChatGPT file import's flag, same rollout as `mcp_upload_links`.
     mcp_file_params: :db_fallback,
+    # The old tool names for ChatGPT, same rollout as `mcp_upload_links`.
+    mcp_chatgpt_old_tools: :db_fallback,
     # Attachments v3's write flag, read kill switch and backpressure
     # thresholds: a reviewed flags PR on prod and staging, a DB row on
     # self-host.
