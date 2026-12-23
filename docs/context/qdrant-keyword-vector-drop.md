@@ -174,14 +174,14 @@ the second one last. Neither does anything alone. On staging the collection is
 checks that a name is there and the time is recent**: that the backup exists, is
 complete and was taken after the stop is yours to check (step 5).
 
-`Engram.Workers.DropKeywordVectors` looks every hour at minute 30 (not 10:30
-UTC), and every 10 minutes once armed.
+`Engram.Workers.DropKeywordVectors` looks every hour at minute 9, and every
+10 minutes once armed.
 Follow it in Loki, `keyword vector drop`:
 
 1. `armed`: every check passed. **You have about 30 minutes**: removing either
-   flag cancels. A wait spans minute 52, when the daily repair walk can start: if
-   that walk is still running at the last look, the drop refuses and starts over at
-   the next hourly look.
+   flag cancels. The last look falls at about minute 39 or 49, before minute 52,
+   when the daily repair walk can start. If a walk is still running at the last
+   look, the drop refuses and starts over at the next hourly look.
 2. `deleting the stored keyword vectors, no undo`, with the collection, points
    count and backup, then `done`.
 3. `refused` names the reason; it looks again at the next hourly run. It also wants the
