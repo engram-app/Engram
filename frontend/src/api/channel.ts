@@ -807,6 +807,9 @@ export async function connectChannel({
 	// True while the topic is joined. The sync status does not tell: it stays
 	// "synced" when a joined socket drops.
 	let opsLive = false;
+	// Text the server confirmed while another tab's part could not be read yet, so
+	// the same text is not sent again with every try.
+	const partSent = new Map<string, string>();
 	let serverRow = makeServerRow(vaultId);
 	const readTree = () => queryClient.getQueryData<VaultTree>(["vault-tree", vaultId]);
 	// On a timer: the op leaves the queue only after its hook returns, and one
@@ -837,12 +840,17 @@ export async function connectChannel({
 						crdtDelete: (id, baseSv) => sendCrdtDelete(ch, id, baseSv),
 						sendText: async (id) => {
 							const { frame, unread } = await newNoteText(id);
-							if (frame) {
+							const key = frame && `${frame.gen}:${frame.b64}`;
+							if (frame && key !== partSent.get(id)) {
 								await pushRequest(ch, "crdt_msg", { doc_id: id, ...frame });
 							}
 							if (unread) {
+								if (key) {
+									partSent.set(id, key);
+								}
 								throw unread; // not all of it may have gone: try again
 							}
+							partSent.delete(id);
 						},
 					}
 				: null;

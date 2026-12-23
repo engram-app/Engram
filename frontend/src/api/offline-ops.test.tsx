@@ -53,7 +53,9 @@ const h = vi.hoisted(() => ({
 	/** The connection of each page load, lost. */
 	drops: [] as (() => void)[],
 	/** Every push: where it went, and a way to answer one that is on hold. */
-	pushes: [] as { topic: string; event: string; id: string; reply: Reply }[],
+	pushes: [] as { topic: string; event: string; id: string; b64?: string; reply: Reply }[],
+	/** The note list is not answered before this. */
+	listHeld: undefined as Promise<void> | undefined,
 	/** Events the server does not answer, and events it refuses (with why). */
 	hold: new Set<string>(),
 	refuse: new Map<string, string>(),
@@ -150,10 +152,10 @@ vi.mock("phoenix", () => {
 					on: (event: string, cb: (p: unknown) => void) => handlers.set(event, cb),
 					onError: (cb: () => void) => crdt && h.drops.push(cb),
 					leave() {},
-					push: (event: string, payload: { doc_id: string }) => {
+					push: (event: string, payload: { doc_id: string; b64?: string }) => {
 						const cbs = new Map<string, (r?: unknown) => void>();
 						const reply: Reply = (s, r) => cbs.get(s)?.(r);
-						h.pushes.push({ topic, event, id: payload.doc_id, reply });
+						h.pushes.push({ topic, event, id: payload.doc_id, b64: payload.b64, reply });
 						const reason = h.refuse.get(event);
 						if (reason) {
 							setTimeout(() => reply("error", { reason }), 0);
@@ -184,6 +186,7 @@ vi.mock("./client", async () => ({
 			}
 			if (id === undefined) {
 				h.treeReads += 1;
+				await h.listHeld;
 				return tree();
 			}
 			const row = server.get(id);
@@ -305,6 +308,7 @@ beforeEach(() => {
 	h.toast.mockClear();
 	h.onRefused.mockReset();
 	h.oldServer = false;
+	h.listHeld = undefined;
 });
 afterEach(() => {
 	disconnectChannel();
@@ -808,6 +812,28 @@ it("sends nothing into a dropped connection, where it would go out unchecked lat
 	expect(server.has("old")).toBe(true);
 });
 
+it("the note list hangs: a new note waits for it, others do not, and it is made once", async () => {
+	const page = await openPage();
+	await createAndType(page);
+	h.pushes.length = 0;
+	let answer: () => void = () => undefined;
+	h.listHeld = new Promise((r) => {
+		answer = r;
+	});
+	await page.connect();
+	act(() => page.result.current.create.mutate({ folder: "", id: OTHER }));
+	await act(() => vi.waitUntil(() => server.has(OTHER), { timeout: 17_000, interval: 50 }));
+	// Its create may have reached the server before: sent again it would undo a rename.
+	expect(creates().map((p) => p.id)).toEqual([OTHER]);
+	h.listHeld = undefined;
+	answer();
+	await act(() => vi.waitUntil(() => text(NEW()) !== undefined, { timeout: 17_000, interval: 50 }));
+	await settle();
+	expect(creates().map((p) => p.id)).toEqual([OTHER, NEW()]);
+	expect(text(NEW())).toBe("One. Two. Three.");
+	expect(h.toast).not.toHaveBeenCalled();
+}, 40_000);
+
 /** The user switches vault. The page and its React Query client live on. */
 async function switchVault(page: Page, vault: string) {
 	disconnectChannel();
@@ -1266,6 +1292,7 @@ describe("a note's local store that does not open", () => {
 	const realOpen = indexedDB.open.bind(indexedDB);
 	/** What the next open of the note's store does; afterwards it works. */
 	let faults: ("fail" | "late")[] = [];
+	let slowMs = 0;
 	let always = false;
 	let letIn: (() => void)[] = [];
 	let failedOpens = 0;
@@ -1281,6 +1308,7 @@ describe("a note's local store that does not open", () => {
 
 	beforeEach(() => {
 		faults = [];
+		slowMs = 0;
 		always = false;
 		letIn = [];
 		failedOpens = 0;
@@ -1288,7 +1316,9 @@ describe("a note's local store that does not open", () => {
 		process.on("unhandledRejection", ignoreInjected);
 		indexedDB.open = (name: string, version?: number) => {
 			const fault =
-				name === `engram-crdt/${NEW()}` ? (faults.shift() ?? (always && "fail")) : false;
+				name === `engram-crdt/${NEW()}`
+					? (faults.shift() ?? (always ? "fail" : slowMs && "slow"))
+					: false;
 			if (!fault) {
 				return realOpen(name, version);
 			}
@@ -1298,11 +1328,16 @@ describe("a note's local store that does not open", () => {
 				const error = new DOMException("disk broken", "UnknownError");
 				setTimeout(() => request.onerror?.({ target: { error } } as never), 0);
 			} else {
-				letIn.push(() => {
+				const go = () => {
 					const real = realOpen(name, version);
 					real.onupgradeneeded = (e) => request.onupgradeneeded?.(e);
 					real.onsuccess = (e) => request.onsuccess?.(e);
-				});
+				};
+				if (fault === "slow") {
+					setTimeout(go, slowMs);
+				} else {
+					letIn.push(go);
+				}
 			}
 			return request as IDBOpenDBRequest;
 		};
@@ -1327,7 +1362,8 @@ describe("a note's local store that does not open", () => {
 		h.pushes.length = 0; // what the editor tried to send while offline
 		return page;
 	}
-	const textsSent = () => h.pushes.filter((p) => p.event === "crdt_msg").length;
+	/** Frames with text in them; a handshake has none. */
+	const textsSent = () => h.pushes.filter((p) => p.b64?.startsWith("AAI")).length;
 	const arrived = () => text(NEW()) === "One. Two. Three.";
 	const arrives = (ms: number) => act(() => vi.waitUntil(arrived, { timeout: ms, interval: 50 }));
 
@@ -1348,8 +1384,7 @@ describe("a note's local store that does not open", () => {
 		await page.connect();
 		act(() => page.result.current.del.mutate({ id: "a", path: "a.md" }));
 		act(() => page.result.current.create.mutate({ folder: "", id: OTHER }));
-		await act(() => vi.waitFor(() => expect(server.has(OTHER)).toBe(true), 3000));
-		expect(server.has("a")).toBe(false);
+		await act(() => vi.waitUntil(() => server.has(OTHER) && !server.has("a"), 9000));
 		expect(text(NEW())).toBe("");
 		page.close();
 		page = await openPage();
@@ -1407,6 +1442,62 @@ describe("a note's local store that does not open", () => {
 		},
 		30_000,
 	);
+
+	it("slowly every time, slower than the wait: the text arrives exactly once", async () => {
+		const page = await typedAndClosed();
+		slowMs = 6000;
+		await page.connect();
+		await arrives(25_000);
+		await act(() => new Promise<void>((r) => setTimeout(r, 6000)));
+		expect(textsSent()).toBe(1);
+		expect(h.toast).not.toHaveBeenCalled();
+	}, 45_000);
+
+	it("slowly every time: text another tab stored after the read is sent too", async () => {
+		const page = await typedAndClosed();
+		slowMs = 6000;
+		await page.connect();
+		await act(() => new Promise<void>((r) => setTimeout(r, 6500)));
+		expect(textsSent()).toBe(0);
+		slowMs = 0;
+		const other = new Doc();
+		const tab = new IndexeddbPersistence(`engram-crdt/${NEW()}`, other);
+		await tab.whenSynced;
+		other.getText("content").insert(other.getText("content").length, " Four.");
+		await settle();
+		await tab.destroy();
+		await act(() => vi.waitUntil(() => text(NEW()) !== "", { timeout: 25_000, interval: 50 }));
+		expect(text(NEW())).toBe("One. Two. Three. Four.");
+	}, 45_000);
+
+	it("slowly every time: a late delete of a stored note goes out", async () => {
+		await storeHere(NEW(), body("Mine."));
+		put(NEW(), "old.md", undefined, body("Mine."));
+		const page = await openPage();
+		slowMs = 6000;
+		act(() => page.result.current.del.mutate({ id: NEW(), path: "old.md" }));
+		await settle();
+		await page.connect();
+		await act(() => vi.waitUntil(() => server.size === 0, { timeout: 35_000, interval: 50 }));
+	}, 45_000);
+
+	it("slowly every time, with the note open: a rename goes out, and the text only once", async () => {
+		const page = await openPage();
+		await createAndType(page);
+		h.pushes.length = 0;
+		slowMs = 3000;
+		act(() => {
+			const names = { old_path: "Untitled.md", new_path: "Named.md" };
+			page.result.current.rename.mutate({ id: NEW(), ...names });
+		});
+		await page.connect();
+		await act(() =>
+			vi.waitUntil(() => server.get(NEW())?.path === "Named.md", { timeout: 35_000, interval: 50 }),
+		);
+		await act(() => new Promise<void>((r) => setTimeout(r, 6000)));
+		expect(text(NEW())).toBe("One. Two. Three.");
+		expect(textsSent()).toBe(1);
+	}, 50_000);
 
 	it("ever, with the note open: what was typed still goes out", async () => {
 		const page = await openPage();

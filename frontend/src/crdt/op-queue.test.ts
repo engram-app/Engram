@@ -331,3 +331,19 @@ describe("CrdtOpQueue — dropAll (#1430 refusal)", () => {
 		expect(q.size()).toBe(0);
 	});
 });
+
+it("a rename that could not be checked keeps trying until it is too old", async () => {
+	const dropped: string[] = [];
+	const send = vi.fn(async (): Promise<SendResult> => "unread");
+	const q = new CrdtOpQueue({ random: () => 0, send, now, onDrop: (_o, r) => dropped.push(r) });
+	q.enqueue({ ...op("a"), from: ["old.md"] });
+	await q.onJoined();
+	for (; clock < 4 * 60_000; clock += 5000) {
+		await q.tick();
+	}
+	expect(send.mock.calls.length).toBeGreaterThan(MAX_ATTEMPTS);
+	expect(dropped).toEqual([]);
+	clock += 2 * 60_000;
+	await q.tick();
+	expect(dropped).toEqual(["ttl"]);
+});

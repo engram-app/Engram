@@ -5,7 +5,7 @@ import { rlog } from "../observability/remote-log";
 import { CrdtChannel, updateFrame } from "./channel";
 import { CrdtEnrollment } from "./enrollment";
 import { knownCrdtDbs } from "./idb-registry";
-import { LocalStoreError, STORE_WAIT_MS, StoreReads, withinStoreWait } from "./local-store";
+import { LocalStoreError, SlowOpenings, STORE_WAIT_MS } from "./local-store";
 import { CRDT_IDB_PREFIX, CrdtManager } from "./manager";
 import { crdtMark } from "./perf";
 
@@ -220,8 +220,8 @@ interface NoteText {
 	 *  left there may be missing from the frame. */
 	unread?: LocalStoreError;
 }
-const textReads = new StoreReads<NoteText>();
-const seenReads = new StoreReads<string>();
+/** Docs of open notes whose text is wanted; the manager owns and closes them. */
+const liveDocs = new SlowOpenings<Y.Doc>(() => undefined);
 
 function textFrame(doc: Y.Doc, gen: number): NoteText["frame"] {
 	return Y.encodeStateVector(doc).length > 1
@@ -249,23 +249,29 @@ async function readNewNoteText(noteId: string): Promise<NoteText> {
 	}
 	let unread: LocalStoreError | undefined;
 	// Another tab may have had it open too, and be closed by now. Shorter than the
-	// wait for all of this, so what was typed here still goes out.
-	await withinStoreWait(manager.pullStored(noteId), STORE_WAIT_MS / 2).catch((err) => {
+	// wait for the doc, so what was typed here still goes out.
+	await manager.pullStored(noteId, STORE_WAIT_MS / 2).catch((err) => {
 		if (!(err instanceof LocalStoreError)) {
 			throw err;
 		}
 		unread = err;
 	});
-	const doc = await manager.getDoc(noteId);
-	check();
-	if (!manager.hasDoc(noteId)) {
-		throw new Error("doc closed");
-	}
-	if (s.openNoteIds.has(noteId)) {
-		s.enrollment.reset(noteId);
-		s.enrollment.enroll(noteId);
-	}
-	return { frame: textFrame(doc, manager.getGen(noteId)), unread };
+	return liveDocs.use(
+		noteId,
+		() => manager.getDoc(noteId),
+		() => {
+			check();
+			const doc = manager.liveDoc(noteId);
+			if (!doc) {
+				throw new Error("doc closed");
+			}
+			if (s.openNoteIds.has(noteId)) {
+				s.enrollment.reset(noteId);
+				s.enrollment.enroll(noteId);
+			}
+			return { frame: textFrame(doc, manager.getGen(noteId)), unread };
+		},
+	);
 }
 
 /** What woke the resync. Both paths do identical work, but they are very
@@ -448,8 +454,7 @@ export function stopCrdtSession(): void {
 	rehandshakeAttempts.clear();
 	lastResyncAt = Number.NEGATIVE_INFINITY;
 	lastResyncTrigger = "reconnect";
-	textReads.clear();
-	seenReads.clear();
+	liveDocs.clear();
 	session.manager.destroy().catch((e) => console.warn("CRDT session teardown error", e));
 	session = null;
 }
@@ -503,7 +508,7 @@ export async function openDoc(
 /** All the text this browser has of a note the server just made. An open note also
  *  starts its live sync. Rejects if the local store cannot be read or does not answer in time. */
 export function newNoteText(noteId: string): Promise<NoteText> {
-	return textReads.read(noteId, () => readNewNoteText(noteId));
+	return readNewNoteText(noteId);
 }
 
 /** What this browser has seen of a note's text, or null if it never held it. An
@@ -525,9 +530,7 @@ export function localStateVector(
 	}
 	const manager = session?.manager;
 	return manager
-		? seenReads.read(noteId, () =>
-				manager.readStored(noteId, (doc) => toB64(Y.encodeStateVector(doc))),
-			)
+		? manager.readStored(noteId, (doc) => toB64(Y.encodeStateVector(doc)))
 		: Promise.reject(new Error("no CRDT session"));
 }
 
