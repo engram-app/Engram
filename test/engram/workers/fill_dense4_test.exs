@@ -83,7 +83,40 @@ defmodule Engram.Workers.FillDense4Test do
     end
   end
 
+  # A collection that has both vectors: with one only, a write or search could
+  # not name the other whatever the flags said.
+  test "with every flag off a collection that has both is written and read as 16-bit" do
+    store = store(0)
+    assert :ok = upsert("a", @new)
+    assert Store.points(store) == %{"a" => %{"dense" => @new}}
+    assert {:ok, []} = Qdrant.search(@col, @new, user_id: Ecto.UUID.generate(), limit: 5)
+    assert {_, _, %{"using" => "dense"}} = List.last(requests())
+  end
+
   describe "adding the vector" do
+    test "forgets a row that verified an earlier one" do
+      store = store(3)
+      on([:dense4_read])
+      copying()
+      assert :ok = FillDense4.run(now: waited())
+      assert DenseVectors.read_name(@col) == "dense4"
+
+      # The collection comes back from a backup made before the add.
+      clear()
+      Store.set(store, %{vectors: ["dense"], points: old_points(3), on_disk: false})
+      off(:dense4_fill)
+      on([:dense4_add])
+      assert :ok = FillDense4.run()
+      assert Store.get(store).vectors == ["dense", "dense4"]
+      assert DenseVectors.read_name(@col) == "dense"
+
+      on([:dense4_fill])
+      now = waited()
+      assert Store.get(store).on_disk
+      assert :ok = FillDense4.run(now: now)
+      assert DenseVectors.read_name(@col) == "dense4"
+    end
+
     test "adds it once, as turbo4 with the 16-bit one's shape" do
       store = store(1, %{vectors: ["dense"]})
       on([:dense4_add])
@@ -155,6 +188,48 @@ defmodule Engram.Workers.FillDense4Test do
     assert :ok = FillDense4.run(now: now + 600)
   end
 
+  test "waits again when nobody ran the fill for 10 minutes" do
+    store = store(3)
+    copying()
+    now = waited()
+    # The fill was off for a day: who wrote what meanwhile, nobody asked.
+    later = now + 86_400
+    assert {:snooze, 60} = FillDense4.run(now: later)
+    assert Store.points(store) == old_points(3)
+    assert {:snooze, 60} = FillDense4.run(now: later + 300)
+    assert :ok = FillDense4.run(now: later + 600)
+    assert state() == "verified"
+  end
+
+  test "a write of one vector between two looks starts the wait over" do
+    store = store(3)
+    copying()
+    now = waited()
+    off(:dense4_write)
+    assert :ok = upsert(id(1), @new)
+    on([:dense4_write])
+
+    assert {:snooze, 60} = FillDense4.run(now: now)
+    assert Store.points(store)[id(2)] == %{"dense" => @old}
+    assert {:snooze, 60} = FillDense4.run(now: now + 599)
+    assert :ok = FillDense4.run(now: now + 600)
+    assert Store.points(store)[id(1)] == both(@new)
+  end
+
+  test "stands still while Qdrant's memory is near the limit for user writes" do
+    ServiceConfig.put_override(:qdrant_memory_limit_bytes, 1_000_000_000)
+    store = store(3, %{resident: 800_000_000})
+    copying()
+    now = waited()
+    assert {:snooze, 60} = FillDense4.run(now: now)
+    assert Store.points(store) == old_points(3)
+
+    Store.set(store, %{resident: 100_000_000})
+    clear()
+    assert :ok = FillDense4.run(now: now)
+    assert state() == "verified"
+  end
+
   test "does not copy while this node writes one vector" do
     store = store(3)
     on([:dense4_fill])
@@ -210,8 +285,17 @@ defmodule Engram.Workers.FillDense4Test do
     Cursor.put("dense4_fill", row)
     # An edit after the copy, before the walk comes by again.
     assert :ok = upsert(id(1), @new)
+    requests()
 
     assert :ok = FillDense4.run(now: now)
+
+    # The page written before the crash is not sent a second time.
+    sent =
+      for {"PUT", "/collections/engram_notes/points/vectors", b} <- requests(),
+          p <- b["points"],
+          do: p["id"]
+
+    assert sent == Enum.map(65..150, &id/1)
     assert Store.points(store)[id(1)] == both(@new)
     assert Enum.all?(Store.points(store), fn {_, v} -> is_map_key(v, "dense4") end)
   end
@@ -314,6 +398,19 @@ defmodule Engram.Workers.FillDense4Test do
       assert Store.points(store) == %{}
     end
 
+    test "is refused while neither the flags nor the collection were read" do
+      store = store(0, %{fail: {"GET", "/collections/engram_notes"}})
+      use_source({:file, "/nonexistent.json"})
+      assert {:error, :collection_unreadable} = upsert("a", @new)
+      assert Store.points(store) == %{}
+    end
+
+    test "still goes through with every flag off and the collection never read" do
+      store = store(0, %{fail: {"GET", "/collections/engram_notes"}})
+      assert :ok = upsert("a", @new)
+      assert Store.points(store) == %{"a" => %{"dense" => @new}}
+    end
+
     test "is sent again under the names left when the 16-bit vector was just dropped" do
       store = store(0)
       on([:dense4_write])
@@ -340,6 +437,18 @@ defmodule Engram.Workers.FillDense4Test do
 
     assert DenseVectors.read_name(@col) == "dense"
     assert eventually(fn -> DenseVectors.read_name(@col) == "dense4" end)
+  end
+
+  test "a stored vector is still read back right after the 16-bit one was dropped" do
+    store = store(0, %{points: %{"a" => both(@old)}})
+    read = fn -> Qdrant.retrieve(@col, ["a"], with_vector: true) end
+    assert {:ok, [%{vector: vector}]} = read.()
+    assert vector == @old
+
+    # Dropped by another node; this one still remembers both names.
+    Store.set(store, %{vectors: ["dense4"], points: %{"a" => %{"dense4" => @old}}})
+    assert {:ok, [%{vector: vector}]} = read.()
+    assert vector == @old
   end
 
   defp eventually(fun, tries \\ 100) do

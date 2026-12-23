@@ -1540,24 +1540,23 @@ defmodule Engram.Vector.Qdrant do
   def upsert_points(col \\ nil, points) do
     col = col || collection()
 
-    with {:ok, names} <- DenseVectors.write_names(col) do
-      case put_points(col, points, names) do
-        {:error, {400, body}} = refused -> upsert_again(col, points, names, body, refused)
-        result -> result
-      end
-    end
+    with_names(col, &DenseVectors.write_names/1, &put_points(col, points, &1))
   end
 
-  # A vector was dropped since this node last read the collection. The write
-  # was refused whole, so it is sent again under the names that are left: the
-  # caller's own retry could pay to embed the note a second time.
-  defp upsert_again(col, points, names, body, refused) do
-    with true <- inspect(body) =~ "Not existing vector name",
-         {:ok, _stored} <- dense_vectors_stored(col),
-         {:ok, now} when now != names <- DenseVectors.write_names(col) do
-      put_points(col, points, now)
-    else
-      _ -> refused
+  # `request` under the vector names `choose` gives. A vector dropped since this
+  # node last read the collection makes the server refuse a request that names
+  # it, whole (400): then it is sent once more under the names that are left. The
+  # caller's own retry would cost an attempt, or a second paid embedding.
+  defp with_names(col, choose, request) do
+    with {:ok, names} <- choose.(col),
+         {:error, {400, body}} = refused <- request.(names) do
+      with true <- inspect(body) =~ "Not existing vector name",
+           {:ok, _stored} <- dense_vectors_stored(col),
+           {:ok, now} when now != names <- choose.(col) do
+        request.(now)
+      else
+        _ -> refused
+      end
     end
   end
 
@@ -2428,14 +2427,24 @@ defmodule Engram.Vector.Qdrant do
   defp do_retrieve(col, ids, opts) do
     body = %{ids: ids, with_payload: Keyword.get(opts, :with_payload, false)}
 
-    body =
-      case Keyword.get(opts, :with_vector, false) do
-        false -> body
-        true -> Map.put(body, :with_vector, DenseVectors.copy_names(col))
-        names -> Map.put(body, :with_vector, names)
-      end
+    ask = fn body ->
+      do_query(col, "/points", [json: body] ++ req_opts(:search), &{:ok, search_results(&1)})
+    end
 
-    do_query(col, "/points", [json: body] ++ req_opts(:search), &{:ok, search_results(&1)})
+    case Keyword.get(opts, :with_vector, false) do
+      false ->
+        ask.(body)
+
+      true ->
+        with_names(
+          col,
+          &{:ok, DenseVectors.copy_names(&1)},
+          &ask.(Map.put(body, :with_vector, &1))
+        )
+
+      names ->
+        ask.(Map.put(body, :with_vector, names))
+    end
   end
 
   # `:scope_first` (a post-filtered search, `Engram.Search`): the legs'

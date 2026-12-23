@@ -35,6 +35,11 @@ typed yes. Run them on staging first.
 3. Extra disk until the delete, estimated for 1.92M points: 1.0 GB of vectors,
    0.25 GB of binary copies, a second search graph, and dead copies while the
    optimizer catches up. Not measured.
+4. **Memory.** The binary copies stay in RAM (`always_ram`): about 245 MB more
+   for 1.92M points, 6 points of a 4 GiB node, until the delete. The fill stops 5
+   points under the user-write preflight. If it stops for good there, take the
+   4-bit vector's memory into account before you raise anything: past the limit
+   Qdrant refuses users' writes too.
 
 ## The flags, in order
 
@@ -59,27 +64,34 @@ values are also Qdrant's strict-mode ceilings, so they cannot go higher. The
 
 The fill job starts at minute 15 (not at 05, 10 and 11 UTC). At 250 points a
 second 1.92M points take at least 2.2 hours, plus every pause of the gate:
-over 75% disk, or while Qdrant's optimizer is behind.
+over 75% disk, near the memory limit, or while Qdrant's optimizer is behind.
 
 ## Turn it back
 
 | When | What | Effect |
 |---|---|---|
 | Any time before the delete | `dense4_read: false` | Searches read the 16-bit vector again within about a minute. No data work: it was written all along |
-| During the fill | `dense4_fill: false` | Stops before the next page. On again: goes on from there |
-| Before the delete | `dense4_write: false` | Reads go back by themselves at the first write, and the fill starts over once it is on again |
+| During the fill | `dense4_fill: false` | Stops before the next page. On again within 10 minutes: goes on from there. Later: waits 10 minutes and walks again, past the points it copied |
+| Before the delete | `dense4_write: false` | Reads go back by themselves at the first write, and the fill starts over once it is on again. While a fill runs, turn `dense4_fill` off first, in its own PR (see below) |
 | Within 30 minutes of `armed` | remove either drop flag | Cancels the delete |
 | After the delete | none | A paid re-embed, or a restored backup that loses every write since |
 
 **An image rollback below the first release with this feature: set
-`dense4_read: false` first.** The older release writes only `dense`, and does not
-take the verification back. When the newer release returns, leave the flag off
-until a new `verified` line: the hourly count finds those points.
+`dense4_read: false` and `dense4_fill: false` first.** The older release writes only `dense`, and does not
+take the verification back. When the newer release returns, turn the fill on and
+leave the read off until a new `verified` line: its count finds those points.
 
 ## Why no vector is stale or missing
 
 - The copy starts 10 minutes after every node said it writes both vectors. A
-  node that stops, or an older release joining, starts that wait over.
+  node that stops, a write of one vector, an older release joining, or 10 minutes
+  in which the fill did not run, starts that wait over.
+- **The one gap left:** the nodes are asked every 20 seconds. If a node starts
+  writing only `dense` in the middle of a hop, and its write lands between the
+  read of a page and its write (about 0.1 s), on one of that page's 64 points,
+  the point keeps a 4-bit vector of its old text until the note is edited or
+  rebuilt. No count finds it. Hence: fill off before write off, and before an
+  image rollback.
 - A page is written with `update_filter`: Qdrant checks each point as it applies
   the write and skips one that has a 4-bit vector by then. So an edit wins over
   the older copy, whatever the order.
@@ -87,11 +99,15 @@ until a new `verified` line: the hourly count finds those points.
   read answers 404 (part of the page may be stored), and the page is read again.
 - An upsert replaces the whole point. A node that writes only `dense` therefore
   removes the 4-bit vector, and takes the verification back BEFORE it writes.
-- Once verified, the points without one are counted every hour. Any found sends
-  searches back to 16-bit and starts the fill again. So a write that slipped
-  through is missing from meaning searches for an hour at most.
+- Once verified, and while `dense4_fill` stays on, the points without one are
+  counted at minute 15 (not at 05, 10 and 11 UTC). Any found sends searches back
+  to 16-bit and starts the fill again. So a write that slipped through is missing
+  from meaning searches for an hour, or 3 hours between 09:15 and 12:15 UTC.
 - A node that cannot tell which vectors the collection has refuses the write
-  while `dense4_write` is on. The job retries.
+  while `dense4_write` is on or its flags have not loaded. The job retries, on
+  the vectors it already paid for.
+- Adding the vector forgets an earlier fill, so a restored or new collection is
+  never read on an old verification.
 
 ## The delete
 

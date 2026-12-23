@@ -18,8 +18,8 @@ defmodule Engram.Vector.DenseVectors do
 
   An upsert replaces the whole point, so one written without `dense4` loses it.
   That happens only on a node whose `dense4_write` is off. Such a write first
-  takes the verification back (`unverify/1`), so searches return to `dense`
-  before they could miss the point, and the next fill copies it again. A node
+  starts the fill over (`restart_fill/1`): searches return to `dense` before
+  they could miss the point, and the copy waits its 10 minutes again. A node
   that has not loaded its flags yet writes both when the collection has both.
   """
 
@@ -41,9 +41,10 @@ defmodule Engram.Vector.DenseVectors do
   def cursor, do: @cursor
 
   @doc """
-  The names a point's dense vector is stored under. An error while the 4-bit
-  writes are on and the collection cannot be read: guessing would leave a point
-  without its 4-bit vector.
+  The names a point's dense vector is stored under. An error while the
+  collection was never read and the 4-bit writes are on, or may be (this node's
+  flags have not loaded): guessing would leave a point without its 4-bit vector
+  and nobody would know.
   """
   @spec write_names(String.t()) :: {:ok, [String.t()]} | {:error, :collection_unreadable}
   def write_names(col) do
@@ -55,12 +56,12 @@ defmodule Engram.Vector.DenseVectors do
         if flag?(:dense4_write) or not Flags.settled?() do
           {:ok, both}
         else
-          :ok = unverify(col)
+          :ok = restart_fill(col)
           {:ok, [@float16]}
         end
 
       nil ->
-        if flag?(:dense4_write) and probed?(),
+        if probed?() and (flag?(:dense4_write) or not Flags.settled?()),
           do: {:error, :collection_unreadable},
           else: {:ok, [@float16]}
 
@@ -96,23 +97,28 @@ defmodule Engram.Vector.DenseVectors do
   @doc """
   The names to ask for when stored vectors are read back to be written again.
   All there are: a name dropped a moment ago must not read as "no vector",
-  which would be paid for with a new embedding.
+  which would be paid for with a new embedding. The server refuses a request
+  that names it, and `Qdrant.retrieve/3` asks again without it.
   """
   @spec copy_names(String.t()) :: [String.t()]
-  def copy_names(col), do: names(col) || [@float16]
+  def copy_names(col) do
+    case names(col) do
+      nil -> [@float16]
+      names -> names
+    end
+  end
 
   @doc "The dense vector of a point as Qdrant returned it, the most exact one it holds."
   @spec of_point(map()) :: [number()] | nil
   def of_point(%{"vector" => %{} = named}), do: named[@float16] || named[@turbo4]
   def of_point(_point), do: nil
 
+  # No specs on these two constants: dialyzer calls `map()` a supertype.
   @doc "The points the fill still has to copy, as a filter."
-  @spec missing_filter() :: map()
   def missing_filter,
     do: %{must: [%{has_vector: @float16}], must_not: [%{has_vector: @turbo4}]}
 
   @doc "Matches the points without a 4-bit vector (`Qdrant.update_vectors/3`'s `only`)."
-  @spec lacks_turbo4() :: map()
   def lacks_turbo4, do: %{must_not: [%{has_vector: @turbo4}]}
 
   @doc """
@@ -153,6 +159,22 @@ defmodule Engram.Vector.DenseVectors do
     moved?
   end
 
+  @doc "The fill's `row` with its wait and its walk started over, nothing verified."
+  @spec restarted(map()) :: map()
+  def restarted(row),
+    do: Map.merge(row, %{"state" => "filling", "offset" => nil, "dual_at" => nil})
+
+  @doc """
+  Forgets the fill's row, before the 4-bit vector is added: a row from an
+  earlier one (the collection was made again, or restored from an older backup)
+  would call the new, empty vector verified and on disk.
+  """
+  @spec forget_fill(String.t()) :: :ok
+  def forget_fill(col) do
+    :ok = Cursor.reset(@cursor)
+    Cache.evict(:dense4_verified, col)
+  end
+
   @doc "`oversampling` of a search on the 4-bit vector (its flag, default 4)."
   @spec oversampling() :: float()
   def oversampling, do: ServiceConfig.get(:dense4_oversampling, 4) / 1
@@ -175,15 +197,16 @@ defmodule Engram.Vector.DenseVectors do
   end
 
   # From the row itself, not the cache: a node that cached "no" a moment before
-  # the fill finished must still take it back.
-  defp unverify(col) do
-    case fill_state(col) do
-      %{"state" => "verified"} = row ->
-        _ = move_fill(col, row, %{row | "state" => "filling", "offset" => nil, "dual_at" => nil})
-        :ok
+  # the fill finished must still take it back. A started wait goes too: it
+  # promises that no node writes one vector, and the fill does not see a flag
+  # that went off and on between two looks. Tried again when the row moved
+  # meanwhile: the fill may just have verified it.
+  defp restart_fill(col) do
+    row = fill_state(col)
 
-      _ ->
-        :ok
-    end
+    if row != nil and (row["state"] == "verified" or row["dual_at"] != nil) and
+         not move_fill(col, row, restarted(row)),
+       do: restart_fill(col),
+       else: :ok
   end
 end

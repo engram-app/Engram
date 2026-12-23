@@ -19,15 +19,18 @@ defmodule Engram.Workers.FillDense4 do
   overwritten with the older copy. The request only updates points, so a
   deleted one stays deleted: the server answers 404 and the page is read again.
 
-  A node that stops writing both starts the wait and the walk over, and takes
-  a verification back (`DenseVectors.write_names/1`).
+  A node that writes one vector starts the wait and the walk over, and takes a
+  verification back (`DenseVectors.write_names/1`). So does a fill nobody ran
+  for 10 minutes, the verification aside: its count is taken again.
 
   ## Pace
 
   An hourly cron entry starts one job fleet-wide, which snoozes between hops of
-  20 s. Before each page: the flag, and the rebuild's disk, queue and optimizer
-  gate (`Rebuild.qdrant_open?/0`, 75% disk). `dense4_fill_points_per_s` sets
-  the speed. The place is one `Engram.Maintenance.Cursor` row; a page copied
+  20 s. Before each page: the flag, the rebuild's disk, queue and optimizer
+  gate (`Rebuild.qdrant_open?/0`, 75% disk), and room in Qdrant's memory
+  (`Rebuild.memory_room?/0`): each copy adds a 128-byte binary one that stays
+  in RAM, about 245 MB for 1.92M points. `dense4_fill_points_per_s` sets the
+  speed. The place is one `Engram.Maintenance.Cursor` row; a page copied
   twice after a crash is skipped by the server. Once verified, the hourly run
   counts again, and any point found missing starts a new walk.
   """
@@ -76,8 +79,11 @@ defmodule Engram.Workers.FillDense4 do
   end
 
   defp add(col) do
-    case Qdrant.add_turbo4_vector(col) do
-      :ok -> :ok
+    with {:ok, names} <- Qdrant.dense_vectors_stored(col),
+         :ok <- if(QdrantLayout.turbo4() in names, do: :ok, else: DenseVectors.forget_fill(col)),
+         :ok <- Qdrant.add_turbo4_vector(col) do
+      :ok
+    else
       {:error, reason} -> warn("the 4-bit vector was not added", reason)
     end
   end
@@ -101,6 +107,7 @@ defmodule Engram.Workers.FillDense4 do
         "state" => "filling",
         "offset" => nil,
         "dual_at" => nil,
+        "seen_at" => nil,
         "copied" => 0,
         "on_disk" => false
       }
@@ -123,17 +130,21 @@ defmodule Engram.Workers.FillDense4 do
         info("4-bit fill waits: a node does not write both vectors yet", row)
         store(row, col, %{"dual_at" => nil, "offset" => nil}, @wait_s)
 
-      row["dual_at"] == nil ->
+      row["dual_at"] == nil or not watched?(row, now) ->
         info("4-bit fill starts in 10 minutes: every node writes both vectors", row)
-        store(row, col, %{"dual_at" => now, "offset" => nil}, @wait_s)
+        store(row, col, %{"dual_at" => now, "seen_at" => now, "offset" => nil}, @wait_s)
 
       now - row["dual_at"] < @dual_s ->
-        {:snooze, @wait_s}
+        store(row, col, %{"seen_at" => now}, @wait_s)
 
       true ->
-        hop(row, col, opts)
+        hop(row, col, now, opts)
     end
   end
+
+  # A wait counts only while this job keeps asking the nodes. With the fill off
+  # for a day, an older release may have come and gone unseen.
+  defp watched?(row, now), do: now - (row["seen_at"] || 0) <= @dual_s
 
   defp all_dual?(opts) do
     peer_opts = Keyword.drop(opts, [:now, :hop_ms])
@@ -142,16 +153,17 @@ defmodule Engram.Workers.FillDense4 do
       Readiness.peers_report(DenseVectors, :dual_writes, 1, peer_opts) == :ok
   end
 
-  defp hop(row, col, opts) do
+  defp hop(row, col, now, opts) do
     deadline = opts |> Keyword.get(:hop_ms, @hop_ms) |> PacedChain.deadline()
 
     case pages(col, row["offset"], row["copied"], deadline) do
       {:walked, copied} ->
-        finish(row, %{row | "copied" => copied, "offset" => nil}, col, opts)
+        walked = Map.merge(row, %{"copied" => copied, "offset" => nil, "seen_at" => now})
+        finish(row, walked, col, opts)
 
       {:stopped, offset, copied, wait_s} ->
         info("4-bit fill progress", %{row | "copied" => copied})
-        store(row, col, %{"offset" => offset, "copied" => copied}, wait_s)
+        store(row, col, %{"offset" => offset, "copied" => copied, "seen_at" => now}, wait_s)
     end
   end
 
@@ -163,7 +175,7 @@ defmodule Engram.Workers.FillDense4 do
       not flag?(:dense4_fill) ->
         {:stopped, offset, copied, @gap_s}
 
-      not Rebuild.qdrant_open?() ->
+      not (Rebuild.qdrant_open?() and Rebuild.memory_room?()) ->
         {:stopped, offset, copied, @wait_s}
 
       true ->
@@ -250,7 +262,7 @@ defmodule Engram.Workers.FillDense4 do
 
       {:ok, n} ->
         :ok = warn("4-bit fill starts over: points missing the 4-bit vector = #{n}", :incomplete)
-        store(row, col, %{"state" => "filling", "offset" => nil, "dual_at" => nil}, @wait_s)
+        store(row, col, DenseVectors.restarted(row), @wait_s)
 
       {:error, reason} ->
         warn("4-bit fill count failed, tried again later", reason)

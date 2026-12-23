@@ -6,7 +6,8 @@ defmodule Engram.Vector.QdrantTurbo4Test do
   never creates a point, that an upsert drops the vectors it does not name, and
   what is left after the 16-bit vector is deleted.
   """
-  use ExUnit.Case, async: false
+  # DataCase: a write of one vector reads the fill's row.
+  use Engram.DataCase, async: false
 
   alias Engram.ServiceConfig
   alias Engram.Vector.DenseVectors
@@ -51,7 +52,8 @@ defmodule Engram.Vector.QdrantTurbo4Test do
     {:ok, %{points: [%{"vector" => vector}]}} =
       Qdrant.scroll(col,
         filter: %{must: [%{has_id: [id]}]},
-        with_vector: ["dense", "dense4"],
+        # All it holds: naming one the collection lacks is a 400.
+        with_vector: true,
         limit: 1
       )
 
@@ -112,6 +114,18 @@ defmodule Engram.Vector.QdrantTurbo4Test do
 
     assert :ok = drop(col)
     assert Map.keys(stored(col, first.id)) == ["dense4"]
+
+    # Another node, which has not read the collection since the drop, reads the
+    # vector back to write it again.
+    key = {Qdrant.base_url(), col}
+    {:ok, {known, at}} = Engram.Cache.get(:qdrant_keyword_vector, key)
+    stale = {%{known | dense: ["dense", "dense4"]}, at}
+    :ok = Engram.Cache.put(:qdrant_keyword_vector, key, stale)
+
+    assert {:ok, [%{vector: [_ | _] = back}]} =
+             Qdrant.retrieve(col, [first.id], with_vector: true)
+
+    assert cosine(back, query) > 0.95
 
     # From here writes and searches use what is left, whatever the flags say.
     new = point()

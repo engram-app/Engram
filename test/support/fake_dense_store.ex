@@ -31,6 +31,7 @@ defmodule Engram.FakeDenseStore do
             status: "green",
             version: "1.19.2",
             used: 10,
+            resident: 100_000_000,
             fail: nil,
             after_read: fn _state -> nil end
           },
@@ -79,6 +80,7 @@ defmodule Engram.FakeDenseStore do
       {"GET", "/"} -> {200, %{version: state.version}}
       {"GET", @col} -> ok(info(state))
       {"GET", "/sys_metrics"} -> {:text, volume(state)}
+      {"GET", "/metrics"} -> {:text, "memory_resident_bytes #{state.resident}\n"}
       {"GET", @col <> "/memory"} -> ok(%{total: %{disk_bytes: 1_000_000_000}})
       {"GET", @col <> "/optimizations"} -> ok(%{summary: %{queued_points: 0}})
       {"PATCH", @col} -> set(store, %{on_disk: true}) && ok(true)
@@ -86,6 +88,7 @@ defmodule Engram.FakeDenseStore do
       {"DELETE", @col <> "/vectors/dense"} -> drop(store, state)
       {"PUT", @col <> "/points"} -> upsert(store, state, body["points"])
       {"PUT", @col <> "/points/vectors"} -> update(store, body)
+      {"POST", @col <> "/points"} -> retrieve(state, body)
       {"POST", @col <> "/points/scroll"} -> scroll(store, state, body)
       {"POST", @col <> "/points/count"} -> ok(%{count: length(matching(state, body["filter"]))})
       {"POST", @col <> "/points/query"} -> ok(%{points: []})
@@ -131,11 +134,27 @@ defmodule Engram.FakeDenseStore do
   end
 
   defp upsert(store, state, points) do
-    if Enum.all?(points, &(Map.keys(&1["vector"]) -- ["keyword" | state.vectors] == [])) do
+    with nil <- unknown_vector(state, Enum.flat_map(points, &Map.keys(&1["vector"]))) do
       for p <- points, do: put_point(store, p["id"], p["vector"])
       ok(%{status: "completed"})
-    else
-      refused(400, "Wrong input: Not existing vector name error: dense")
+    end
+  end
+
+  # A write or a read that names a vector the collection lacks: refused whole.
+  defp unknown_vector(state, names) do
+    case Enum.uniq(names) -- ["keyword" | state.vectors] do
+      [] -> nil
+      [name | _] -> refused(400, "Wrong input: Not existing vector name error: #{name}")
+    end
+  end
+
+  defp retrieve(state, body) do
+    with nil <- unknown_vector(state, body["with_vector"] || []) do
+      ok(
+        for id <- body["ids"],
+            held = state.points[id],
+            do: %{id: id, vector: Map.take(held, body["with_vector"] || [])}
+      )
     end
   end
 
