@@ -45,6 +45,11 @@ from helpers.vault import files_under, read_note, wait_for_content, write_note
 SETTLE_S = 10
 
 
+@pytest.fixture(autouse=True, params=range(3), ids=lambda i: f"round{i + 1}")
+def _proof_round(request):
+    """Every case three times, for the proof runs only. Revert before merge."""
+
+
 async def _wait_saved_row(inst, cdp, path: str, field: str) -> None:
     """Poll until data.json holds `field` on the sync row of `path`."""
     deadline = time.monotonic() + 30
