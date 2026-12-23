@@ -19,6 +19,13 @@ defmodule Engram.Workers.OrphanSweepPlanTest do
   # ReconcileEmbeddingsIndexPlanTest does, the plan then depends only on this
   # test's rows.
   #
+  # `chunk_points` is rewritten in note order, as prod writes it: `point_id` is
+  # random there. In `point_id` order (`fresh`'s default) the primary key read
+  # the heap in sequence and cost 17.77 against the cover's 15.78, and lost that
+  # lead when CLUSTER kept rows another test had committed and deleted (it must
+  # while an older transaction is open): 27.77 for the cover, 25.77 for the
+  # primary key (#3259). In note order the same two are 27.77 and 99.77.
+  #
   # `async: false`: `fresh` rewrites the tables under ACCESS EXCLUSIVE.
   use Engram.DataCase, async: false
 
@@ -55,16 +62,23 @@ defmodule Engram.Workers.OrphanSweepPlanTest do
     assert is_list(page)
     assert [sql | _] = QueryPlan.reading(queries, "chunk_points")
 
-    plan =
-      QueryPlan.generic_plan(sql,
-        role: "engram_maintenance",
-        analyze: ["chunk_points", "notes", "vaults"],
-        fresh: true,
-        all_visible: true,
-        bitmapscan: false
-      )
+    opts = [
+      role: "engram_maintenance",
+      analyze: ["chunk_points", "notes", "vaults"],
+      fresh: true,
+      heap_order: %{"chunk_points" => "chunk_points_note_position_cover"},
+      all_visible: true,
+      bitmapscan: false
+    ]
+
+    plan = QueryPlan.generic_plan(sql, opts)
+
+    # The plan without the primary key, with table and index sizes: what the
+    # cover would have cost, should this ever fail again.
+    rival =
+      QueryPlan.generic_plan(sql, [without: ["chunk_points_pkey"], sizes: true] ++ opts)
 
     assert plan =~ "Index Only Scan using chunk_points_point_id_cover on chunk_points",
-           "plan:\n#{plan}\n\nsql:\n#{sql}"
+           "plan:\n#{plan}\n\nwithout the primary key:\n#{rival}\n\nsql:\n#{sql}"
   end
 end
