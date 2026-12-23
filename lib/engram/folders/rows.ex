@@ -918,8 +918,40 @@ defmodule Engram.Folders.Rows do
   """
   @spec live_rows(Ecto.UUID.t(), map()) :: [map()]
   def live_rows(vault_id, extra \\ %{}) do
+    from(f in live_rows_query(vault_id), where: f.id != ^root_id(vault_id))
+    |> select_merge(^extra)
+    |> Repo.all()
+  end
+
+  @doc """
+  `live_rows/2` for a listing that also needs the explicit folders and the
+  notes' chains: every live folder row, the root row INCLUDED, each with
+  `explicit`, `cascaded` and `seq`. One read serves all three, in place of
+  two recursive walks (`explicit_rows/3`, `chain_rows/3`) over the same rows:
+  on a vault of thousands of folders those walks were most of the time
+  `/vault/tree` held its connection. The rows are a superset of what
+  `chain_rows/3` returns for any ids of the vault, so `chain_paths/3` and
+  `chain_info/3` take them as they are; a tree takes `without_root/2`.
+  """
+  @spec listing_rows(Ecto.UUID.t(), map()) :: [map()]
+  def listing_rows(vault_id, extra \\ %{}) do
+    from(f in live_rows_query(vault_id),
+      select_merge: %{explicit: f.explicit, cascaded: f.notes_cascaded, seq: f.seq}
+    )
+    |> select_merge(^extra)
+    |> Repo.all()
+  end
+
+  @doc "`listing_rows/2` as `live_rows/2` returns them: the root row is no folder a tree shows."
+  @spec without_root([map()], Ecto.UUID.t()) :: [map()]
+  def without_root(rows, vault_id) do
+    root = root_id(vault_id)
+    Enum.reject(rows, &(&1.id == root))
+  end
+
+  defp live_rows_query(vault_id) do
     from(f in Folder,
-      where: f.vault_id == ^vault_id and is_nil(f.deleted_at) and f.id != ^root_id(vault_id),
+      where: f.vault_id == ^vault_id and is_nil(f.deleted_at),
       select: %{
         id: f.id,
         parent_id: f.parent_id,
@@ -928,8 +960,6 @@ defmodule Engram.Folders.Rows do
         nonce: f.name_nonce
       }
     )
-    |> select_merge(^extra)
-    |> Repo.all()
   end
 
   @doc """

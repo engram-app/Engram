@@ -8836,15 +8836,26 @@ defmodule Engram.Notes do
   once `Rows.explicit_reads?/0`, else the `kind = 'folder'` marker rows.
   MUST run inside the caller's `Repo.with_tenant/2`; pair with
   `decrypt_explicit_folder_rows/2` outside it (#1211).
+
+  `folder_rows`: the vault's `Rows.listing_rows/2` when the caller read them
+  in the same snapshot. They hold the explicit rows and every chain, so
+  nothing more is read.
   """
-  @spec raw_explicit_folder_rows(map(), map()) ::
+  @spec raw_explicit_folder_rows(map(), map(), [map()] | nil) ::
           {:folders, {[Ecto.UUID.t()], [map()]}} | {:markers, [Note.t()]}
-  def raw_explicit_folder_rows(user, vault) do
+  def raw_explicit_folder_rows(user, vault, folder_rows \\ nil) do
     # compat: the marker read serves a self-host whose FolderTable ledger is
     # still open; it goes with the marker rows (S6 step 4, phase 3, #2523).
-    if Rows.explicit_reads?(),
-      do: {:folders, Rows.explicit_rows(user.id, vault.id)},
-      else: {:markers, raw_folder_marker_rows(user, vault)}
+    cond do
+      not Rows.explicit_reads?() ->
+        {:markers, raw_folder_marker_rows(user, vault)}
+
+      folder_rows ->
+        {:folders, {for(%{explicit: true, id: id} <- folder_rows, do: id), folder_rows}}
+
+      true ->
+        {:folders, Rows.explicit_rows(user.id, vault.id)}
+    end
   end
 
   @doc "`[%{id, folder}]` from `raw_explicit_folder_rows/2`. Pure: no DB access."

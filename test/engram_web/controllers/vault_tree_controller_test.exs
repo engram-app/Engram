@@ -510,4 +510,48 @@ defmodule EngramWeb.VaultTreeTenantBlocksTest do
 
     assert length(enters) == 1, "expected 1 with_tenant block, got #{length(enters)}"
   end
+
+  # The explicit folders and the notes' chains come out of the one read of the
+  # vault's folder rows. A recursive walk (`Rows.chain_rows/3`, the
+  # "folder_up" CTE) per use held the connection past its 15 s limit on a
+  # vault of thousands of folders.
+  test "reads the folder rows once, with no recursive walk", %{conn: conn} do
+    # An empty explicit folder, a nested one with a note, and a root note.
+    assert conn |> post("/api/folders", %{folder: "Empty/Deep"}) |> json_response(201)
+    post(conn, "/api/notes", %{path: "Area/Sub/A.md", content: "# A", mtime: 1_000.0})
+    post(conn, "/api/notes", %{path: "Root.md", content: "# R", mtime: 1_000.0})
+
+    test = self()
+    id = "tree-reads-#{System.unique_integer()}"
+
+    :telemetry.attach(
+      id,
+      [:engram, :repo, :query],
+      fn _, _, meta, _ -> if self() == test, do: send(test, {:sql, meta.source, meta.query}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(id) end)
+    body = conn |> get("/api/vault/tree") |> json_response(200)
+    :telemetry.detach(id)
+
+    sql = drain_sql([])
+    refute Enum.any?(sql, fn {_, q} -> q =~ "folder_up" end)
+    assert Enum.count(sql, fn {source, _} -> source == "folders" end) == 1
+
+    assert Enum.map(body["notes"], & &1["path"]) == ["Area/Sub/A.md", "Root.md"]
+    deep = Enum.find(body["folders"], &(&1["name"] == "Empty/Deep"))
+    assert deep["count"] == 0 and is_binary(deep["id"])
+    # The root row is read (a root note's chain) and never shown as a folder.
+    assert body["folder_tree"] |> Enum.map(& &1["name"]) |> Enum.sort() ==
+             ["Area", "Deep", "Empty", "Sub"]
+  end
+
+  defp drain_sql(acc) do
+    receive do
+      {:sql, source, q} -> drain_sql([{source, q} | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
+  end
 end
