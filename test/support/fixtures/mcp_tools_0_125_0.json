@@ -1,0 +1,1887 @@
+{
+  "prompts": [
+    {
+      "arguments": [
+        {
+          "description": "What to look up",
+          "name": "topic",
+          "required": true
+        }
+      ],
+      "description": "Search the vault for a topic and summarize what your notes say, with sources.",
+      "name": "recall",
+      "title": "Recall what I know"
+    },
+    {
+      "arguments": [
+        {
+          "description": "Note title (optional; one is proposed if omitted)",
+          "name": "title",
+          "required": false
+        },
+        {
+          "description": "Folder to save into (optional; one is suggested if omitted)",
+          "name": "folder",
+          "required": false
+        }
+      ],
+      "description": "Write the key points of the current conversation into a new vault note.",
+      "name": "save_conversation",
+      "title": "Save this conversation as a note"
+    },
+    {
+      "arguments": [
+        {
+          "description": "Path of the note, e.g. Projects/Engram.md",
+          "name": "path",
+          "required": true
+        }
+      ],
+      "description": "Find related notes and suggest [[wikilinks]] to add, without editing anything.",
+      "name": "find_connections",
+      "title": "Find connections for a note"
+    },
+    {
+      "arguments": [
+        {
+          "description": "What to capture",
+          "name": "text",
+          "required": true
+        },
+        {
+          "description": "Note to append to (optional; defaults to Inbox.md at the vault root)",
+          "name": "note",
+          "required": false
+        }
+      ],
+      "description": "Append a quick thought to an inbox note without breaking your flow.",
+      "name": "capture",
+      "title": "Capture a thought"
+    },
+    {
+      "arguments": [
+        {
+          "description": "Project name or folder",
+          "name": "project",
+          "required": true
+        }
+      ],
+      "description": "Pull a project's notes into a status summary: done, open, decided.",
+      "name": "project_brief",
+      "title": "Brief me on a project"
+    },
+    {
+      "arguments": [],
+      "description": "Find near-duplicate or messy tags and suggest merges, without editing anything.",
+      "name": "tidy_tags",
+      "title": "Tidy my tags"
+    },
+    {
+      "arguments": [
+        {
+          "description": "Folder to review, e.g. Inbox",
+          "name": "folder",
+          "required": true
+        }
+      ],
+      "description": "Review a messy folder and propose a cleaner structure, without moving anything.",
+      "name": "organize_folder",
+      "title": "Organize a folder"
+    }
+  ],
+  "resources": [
+    {
+      "description": "A note from one of your vaults. Pick the vault, then search by path.",
+      "mimeType": "text/markdown",
+      "name": "note",
+      "title": "Vault note",
+      "uriTemplate": "engram://{vault}/{+path}"
+    }
+  ],
+  "tools": [
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "List Vaults"
+      },
+      "description": "List your vaults with their IDs, names and slugs. Call this first when you own more than one vault: every other vault-scoped tool needs a vault_id (a name or ID from this list) to know which vault to act on. search_notes without one searches all vaults.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "list_vaults",
+      "outputSchema": {
+        "properties": {
+          "vaults": {
+            "items": {
+              "properties": {
+                "id": {
+                  "description": "Vault UUID",
+                  "type": "string"
+                },
+                "is_default": {
+                  "type": "boolean"
+                },
+                "name": {
+                  "description": "Display name",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "slug": {
+                  "description": "URL-safe handle",
+                  "type": "string"
+                },
+                "sync_blocked": {
+                  "description": "Present when this vault's Obsidian plugin must be updated before it syncs again",
+                  "enum": [
+                    "plugin_upgrade_required"
+                  ],
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "slug",
+                "is_default"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "vaults"
+        ],
+        "type": "object"
+      },
+      "title": "List Vaults"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Search Notes"
+      },
+      "description": "Search your personal knowledge base. Finds relevant notes using semantic search. Searches across ALL your vaults by default; pass vault_id to limit to one. Omit query to list the most recently updated notes instead (filters still apply). Pass similar_to with a note path, instead of query, to find notes like that one. Use when the user asks about their notes, vault, knowledge, or memory.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "created_after": {
+            "description": "Only notes created at/after this ISO 8601 datetime (frontmatter created/date)",
+            "type": "string"
+          },
+          "created_before": {
+            "description": "Only notes created at/before this ISO 8601 datetime",
+            "type": "string"
+          },
+          "diversity": {
+            "description": "Result diversity (0 = most relevant, default tuned per plan; 1 = most varied). Uses Maximal Marginal Relevance to reduce redundancy among results.",
+            "maximum": 1,
+            "minimum": 0,
+            "type": "number"
+          },
+          "fields": {
+            "description": "Optional filters on any frontmatter key, all must match: user-added keys and the built-in status, author, reviewed_by, source, project, type, tags (exact) and created, updated, reviewed, expires, due, priority (range). op: eq, in (a list, at most 100), gt/gte/lt/lte (numbers or ISO dates), after/before (ISO dates; a bare date is the whole UTC day). A quoted number is text. created/updated fall back to the note's real times when the key is missing. A key no note has is an error.",
+            "items": {
+              "properties": {
+                "key": {
+                  "type": "string"
+                },
+                "op": {
+                  "default": "eq",
+                  "enum": [
+                    "eq",
+                    "in",
+                    "gt",
+                    "gte",
+                    "lt",
+                    "lte",
+                    "after",
+                    "before"
+                  ],
+                  "type": "string"
+                },
+                "value": {}
+              },
+              "required": [
+                "key",
+                "value"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "folder": {
+            "description": "Optional folder path to scope the search to. With no query, the folder and all its subfolders. With a query, the folder and all its subfolders for notes the search index has already upgraded, and only notes directly in this folder for the rest, until the upgrade finishes.",
+            "type": "string"
+          },
+          "limit": {
+            "default": 5,
+            "description": "Maximum number of results (1-20, default 5)",
+            "minimum": 1,
+            "type": "integer"
+          },
+          "mode": {
+            "default": "hybrid",
+            "description": "Retrieval mode (default hybrid). Use 'keyword' for exact terms, identifiers, code, or error strings; 'vector' for purely conceptual/semantic queries; 'hybrid' (default) blends both.",
+            "enum": [
+              "hybrid",
+              "keyword",
+              "vector"
+            ],
+            "type": "string"
+          },
+          "query": {
+            "description": "Natural language search query. Omit, or leave empty, to list the most recently updated notes that match the filters.",
+            "type": "string"
+          },
+          "similar_to": {
+            "description": "Path of a note, e.g. \"Projects/Alpha.md\": return notes similar to it, using its stored embedding (no query needed). Do not combine with query. The note itself is excluded; filters still apply.",
+            "type": "string"
+          },
+          "tags": {
+            "description": "Optional list of tags to filter by",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "type": {
+            "description": "Optional frontmatter type to filter by (e.g. 'Playbook', 'Reference'); case-insensitive",
+            "type": "string"
+          },
+          "updated_after": {
+            "description": "Only notes updated at/after this ISO 8601 datetime (frontmatter timestamp/modified; without one, the file's modified time rounded up to the hour). Because that fallback rounds up, it can be up to an hour ahead, so updated_before set to now can leave out notes edited in the current hour.",
+            "type": "string"
+          },
+          "updated_before": {
+            "description": "Only notes updated at/before this ISO 8601 datetime (frontmatter timestamp/modified; without one, the file's modified time rounded up to the hour). Because that fallback rounds up, it can be up to an hour ahead, so updated_before set to now can leave out notes edited in the current hour.",
+            "type": "string"
+          },
+          "vault_id": {
+            "description": "Optional: limit the search to a single vault, by name (e.g. \"Engram\") or UUID. Omit to search across ALL your vaults. Call list_vaults to see them.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "search_notes",
+      "outputSchema": {
+        "properties": {
+          "results": {
+            "items": {
+              "properties": {
+                "heading_path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "score": {
+                  "type": "number"
+                },
+                "source_path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "tags": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "text": {
+                  "description": "Matched chunk",
+                  "type": "string"
+                },
+                "title": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "vault": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "vault_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "score",
+                "text"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "results"
+        ],
+        "type": "object"
+      },
+      "title": "Search Notes"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "List Tags"
+      },
+      "description": "List all tags in the personal knowledge base with document counts. Use to explore what topics exist in the vault.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "vault_id": {
+            "description": "Target vault: its name (e.g. \"Engram\") or its UUID. REQUIRED when you own more than one vault; the server keeps no active-vault state between calls, so it must be passed on every vault-scoped call. Omit only if you have a single vault. Call list_vaults if a name does not resolve.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_tags",
+      "outputSchema": {
+        "properties": {
+          "tags": {
+            "items": {
+              "properties": {
+                "count": {
+                  "description": "Notes carrying this tag",
+                  "type": "integer"
+                },
+                "name": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "count"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "tags"
+        ],
+        "type": "object"
+      },
+      "title": "List Tags"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "List Fields"
+      },
+      "description": "List every frontmatter field used in the vault: its name, value kinds (string, boolean, number, date), how many notes carry it, whether notes hold a list of values, the number or date range, and the most used values with counts. Call this before filtering search_notes by frontmatter: pass a field's name as the key of a search_notes `fields` filter, with one of its values (exact match) or a bound inside its range.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "vault_id": {
+            "description": "Target vault: its name (e.g. \"Engram\") or its UUID. REQUIRED when you own more than one vault; the server keeps no active-vault state between calls, so it must be passed on every vault-scoped call. Omit only if you have a single vault. Call list_vaults if a name does not resolve.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_fields",
+      "outputSchema": {
+        "properties": {
+          "fields": {
+            "items": {
+              "properties": {
+                "date_range": {
+                  "description": "ISO dates or datetimes (UTC)",
+                  "properties": {
+                    "max": {
+                      "type": "string"
+                    },
+                    "min": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "min",
+                    "max"
+                  ],
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "kinds": {
+                  "items": {
+                    "enum": [
+                      "string",
+                      "boolean",
+                      "number",
+                      "date"
+                    ],
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "list": {
+                  "description": "Some note holds several values for this field",
+                  "type": "boolean"
+                },
+                "name": {
+                  "description": "The key to pass in a search_notes fields filter",
+                  "type": "string"
+                },
+                "note_count": {
+                  "description": "Notes carrying it",
+                  "type": "integer"
+                },
+                "number_range": {
+                  "properties": {
+                    "max": {
+                      "type": "number"
+                    },
+                    "min": {
+                      "type": "number"
+                    }
+                  },
+                  "required": [
+                    "min",
+                    "max"
+                  ],
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "values": {
+                  "description": "Most used exact values (at most 50), most notes first",
+                  "items": {
+                    "properties": {
+                      "count": {
+                        "type": "integer"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "value",
+                      "count"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "name",
+                "kinds",
+                "list",
+                "note_count",
+                "number_range",
+                "date_range",
+                "values"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "filterable": {
+            "description": "Whether search_notes accepts fields filters on this server yet",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "fields",
+          "filterable"
+        ],
+        "type": "object"
+      },
+      "title": "List Fields"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "List Folder Contents"
+      },
+      "description": "List the notes, attachments, and subfolders directly inside one folder. Pass an empty string for the vault root. Set recursive: true to list every descendant folder (with note counts) instead of just the direct ones. To see every folder in the vault with counts call list_folder with recursive: true on the root. Notes come in pages: when next_cursor is not null, call again with that cursor for more. To find notes by content use search_notes.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "description": "next_cursor from the previous call, to get the next page of notes. Omit for the first page. Keep following until next_cursor is null.",
+            "type": "string"
+          },
+          "folder": {
+            "description": "Folder path (e.g. \"Health\") or \"\" for root. Defaults to root.",
+            "type": "string"
+          },
+          "limit": {
+            "description": "Notes per page. Defaults to 200, at most 1000.",
+            "type": "integer"
+          },
+          "recursive": {
+            "description": "List every descendant folder, not just direct subfolders. Defaults to false.",
+            "type": "boolean"
+          },
+          "vault_id": {
+            "description": "Target vault: its name (e.g. \"Engram\") or its UUID. REQUIRED when you own more than one vault; the server keeps no active-vault state between calls, so it must be passed on every vault-scoped call. Omit only if you have a single vault. Call list_vaults if a name does not resolve.",
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_folder",
+      "outputSchema": {
+        "properties": {
+          "attachments": {
+            "items": {
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "path"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "folder": {
+            "description": "Folder listed; \"\" is the root",
+            "type": "string"
+          },
+          "folders": {
+            "description": "Direct subfolders, or every descendant when recursive was true.",
+            "items": {
+              "properties": {
+                "count": {
+                  "description": "Notes directly inside. 0 does not mean empty: attachments and subfolders are not counted",
+                  "type": "integer"
+                },
+                "folder": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "folder",
+                "count"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "description": "Pass as cursor to list the next page of notes; null on the last page. Attachments and subfolders are returned on the first page only.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "notes": {
+            "items": {
+              "properties": {
+                "path": {
+                  "description": "Vault-relative path",
+                  "type": "string"
+                },
+                "tags": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "title": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "title",
+                "path",
+                "tags"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "truncated": {
+            "description": "True while more notes remain (next_cursor is not null): this page is not the whole folder.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "folder",
+          "notes",
+          "attachments",
+          "folders",
+          "next_cursor",
+          "truncated"
+        ],
+        "type": "object"
+      },
+      "title": "List Folder Contents"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Create Folder"
+      },
+      "description": "Create an explicit empty folder in the personal knowledge base. Use to scaffold folder structure before placing notes. Idempotent: calling with an existing folder name succeeds without creating duplicates.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "folder": {
+            "description": "Folder path, e.g. \"Projects/Active\"",
+            "type": "string"
+          },
+          "vault_id": {
+            "description": "Target vault: its name (e.g. \"Engram\") or its UUID. REQUIRED when you own more than one vault; the server keeps no active-vault state between calls, so it must be passed on every vault-scoped call. Omit only if you have a single vault. Call list_vaults if a name does not resolve.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "folder"
+        ],
+        "type": "object"
+      },
+      "name": "create_folder",
+      "outputSchema": {
+        "properties": {
+          "folder": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "folder"
+        ],
+        "type": "object"
+      },
+      "title": "Create Folder"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Suggest Folder"
+      },
+      "description": "Find the best existing folder for a new note based on a description of its content. Call before create_note when the right folder is unclear.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "description": "What the note is about",
+            "type": "string"
+          },
+          "limit": {
+            "default": 5,
+            "description": "Number of suggestions (1-10, default 5)",
+            "type": "integer"
+          },
+          "vault_id": {
+            "description": "Target vault: its name (e.g. \"Engram\") or its UUID. REQUIRED when you own more than one vault; the server keeps no active-vault state between calls, so it must be passed on every vault-scoped call. Omit only if you have a single vault. Call list_vaults if a name does not resolve.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "description"
+        ],
+        "type": "object"
+      },
+      "name": "suggest_folder",
+      "outputSchema": {
+        "properties": {
+          "suggestions": {
+            "items": {
+              "properties": {
+                "count": {
+                  "type": "integer"
+                },
+                "folder": {
+                  "type": "string"
+                },
+                "rank": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "rank",
+                "folder",
+                "count"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "suggestions"
+        ],
+        "type": "object"
+      },
+      "title": "Suggest Folder"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Read Notes"
+      },
+      "description": "Retrieve the full content of multiple notes in one call (1-20 paths). Also reads a single note: pass one path. Use to inventory a folder (list_folder then get_notes) or to read a batch of search results without N round-trips. Missing paths are reported inline. To save tokens on long notes, pass outline: true for the heading list only, or section with one path to read just that heading's section. Pass include_links: true to also get, per note, the notes linking to it, the notes and attachments it links to, and its links that point at no existing note or attachment. Backlinks, and links on section or outline reads, trail an edit: typically under 15 s after an MCP or API write, up to about a minute after a web or live edit. Notice: from 2027-01-15 at the earliest, the default reply will carry each note once, as text. Scripts that read structuredContent should pass format: \"json\" now.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "default": "both",
+            "description": "How the reply carries the notes. both (today's default): the text block and structuredContent each hold every note body. text: bodies in the text block only, about half the bytes; structuredContent keeps each note's other fields (no content or outline). json: bodies in structuredContent only, plus a one-line text note. From 2027-01-15 at the earliest the default becomes text; pass json to keep reading structuredContent.",
+            "enum": [
+              "both",
+              "text",
+              "json"
+            ],
+            "type": "string"
+          },
+          "include_links": {
+            "default": false,
+            "description": "true adds backlinks, outgoing, attachments and unresolved link lists to each found note",
+            "type": "boolean"
+          },
+          "outline": {
+            "default": false,
+            "description": "true returns each note's headings (level and text) instead of its content",
+            "type": "boolean"
+          },
+          "paths": {
+            "description": "Note paths to read (max 20), e.g. [\"Health/A.md\", \"Health/B.md\"]",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "section": {
+            "description": "Heading text without the # prefix, e.g. \"Todo\". Returns only that section (heading line included, subsections included). One path only.",
+            "type": "string"
+          },
+          "vault_id": {
+            "description": "Target vault: its name (e.g. \"Engram\") or its UUID. REQUIRED when you own more than one vault; the server keeps no active-vault state between calls, so it must be passed on every vault-scoped call. Omit only if you have a single vault. Call list_vaults if a name does not resolve.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "paths"
+        ],
+        "type": "object"
+      },
+      "name": "get_notes",
+      "outputSchema": {
+        "properties": {
+          "notes": {
+            "items": {
+              "properties": {
+                "attachments": {
+                  "description": "Paths of attachments this one links to or embeds (include_links). Not readable with get_notes",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "backlinks": {
+                  "description": "Paths of notes linking to this one (include_links)",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "content": {
+                  "description": "Absent when outline: true or format: \"text\" was requested",
+                  "type": "string"
+                },
+                "content_hash": {
+                  "description": "Hash of exactly the content returned (from a write: of the note as saved, the same hash get_notes returns). Pass it to write_note as base_hash so the write refuses if the note changed since. Null for a section or outline read: the hash would name the whole note, not the part returned. Missing after a write that kept another value for a property than the text you sent: read the note before you replace it again.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "error": {
+                  "description": "Content or outline absent. With outline: true, the outline could not be computed: server busy, the call ran out of time, the note is too complex to parse, parsing failed, or the note has invalid UTF-8. Otherwise the call's 4 MB content budget was spent by earlier notes: fetch this one in its own call",
+                  "type": "string"
+                },
+                "folder": {
+                  "type": "string"
+                },
+                "found": {
+                  "type": "boolean"
+                },
+                "links_truncated": {
+                  "description": "true if backlinks, outgoing, attachments, or unresolved was cut off at the cap (include_links)",
+                  "type": "boolean"
+                },
+                "outgoing": {
+                  "description": "Paths of notes this one links to (include_links)",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "outline": {
+                  "description": "Only with outline: true; replaces content. Absent when error is set or format: \"text\" was requested",
+                  "items": {
+                    "properties": {
+                      "heading": {
+                        "type": "string"
+                      },
+                      "level": {
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "level",
+                      "heading"
+                    ],
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "path": {
+                  "description": "Vault-relative path",
+                  "type": "string"
+                },
+                "tags": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "title": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "unresolved": {
+                  "description": "Link targets that match no note or attachment (include_links)",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "path",
+                "found"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "notes"
+        ],
+        "type": "object"
+      },
+      "title": "Read Notes"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Create Note"
+      },
+      "description": "Create a new note with automatic folder placement. If suggested_folder is omitted, the note is placed automatically. Never overwrites: fails if a note already exists at the resulting path.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "description": "Markdown content",
+            "type": "string"
+          },
+          "suggested_folder": {
+            "description": "Only set when user explicitly named a folder",
+            "type": "string"
+          },
+          "title": {
+            "description": "Title for the new note",
+            "type": "string"
+          },
+          "vault_id": {
+            "description": "Target vault: its name (e.g. \"Engram\") or its UUID. REQUIRED when you own more than one vault; the server keeps no active-vault state between calls, so it must be passed on every vault-scoped call. Omit only if you have a single vault. Call list_vaults if a name does not resolve.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "content"
+        ],
+        "type": "object"
+      },
+      "name": "create_note",
+      "outputSchema": {
+        "properties": {
+          "content_hash": {
+            "description": "Hash of exactly the content returned (from a write: of the note as saved, the same hash get_notes returns). Pass it to write_note as base_hash so the write refuses if the note changed since. Null for a section or outline read: the hash would name the whole note, not the part returned. Missing after a write that kept another value for a property than the text you sent: read the note before you replace it again.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "description": "Where the note landed; the server picks the folder",
+            "type": "string"
+          },
+          "search_indexing_starts_in_seconds": {
+            "description": "At least this many seconds until indexing starts; search can lag further. Use get_notes to read the note until search finds it",
+            "type": "integer"
+          },
+          "search_note": {
+            "description": "When search will see this change; use get_notes until then",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "title": "Create Note"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Write Note"
+      },
+      "description": "Replace a note's entire content, or create the note if it does not exist. Saves, indexes for search, and syncs to Obsidian. Overwrites whatever the note held. To add text without touching existing content use append_to_note. To change one passage, or one heading's section, use edit_note. To create a note with no risk of overwriting an existing one use create_note; create_note takes a title and picks the folder, not a path. Replacing a note that exists REQUIRES base_hash: read it with get_notes and pass its content_hash. Without one, or if the note changed since your read, nothing is written and you get a version_conflict, so another client's edit is never erased.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "base_hash": {
+            "description": "content_hash from your get_notes read of this note. Required when the note exists; omit only to create a new note. If the note changed since, nothing is written and you get a version_conflict: read it again and retry.",
+            "type": "string"
+          },
+          "content": {
+            "description": "Full markdown content",
+            "type": "string"
+          },
+          "path": {
+            "description": "Full path for the note (e.g. \"Health/New Note.md\")",
+            "type": "string"
+          },
+          "vault_id": {
+            "description": "Target vault: its name (e.g. \"Engram\") or its UUID. REQUIRED when you own more than one vault; the server keeps no active-vault state between calls, so it must be passed on every vault-scoped call. Omit only if you have a single vault. Call list_vaults if a name does not resolve.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "content"
+        ],
+        "type": "object"
+      },
+      "name": "write_note",
+      "outputSchema": {
+        "properties": {
+          "content_hash": {
+            "description": "Hash of exactly the content returned (from a write: of the note as saved, the same hash get_notes returns). Pass it to write_note as base_hash so the write refuses if the note changed since. Null for a section or outline read: the hash would name the whole note, not the part returned. Missing after a write that kept another value for a property than the text you sent: read the note before you replace it again.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "search_indexing_starts_in_seconds": {
+            "description": "At least this many seconds until indexing starts; search can lag further. Use get_notes to read the note until search finds it",
+            "type": "integer"
+          },
+          "search_note": {
+            "description": "When search will see this change; use get_notes until then",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "title": "Write Note"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Append to Note"
+      },
+      "description": "Add text to the end of a note. Existing text is kept. If the note does not exist it is created with a `# <name>` title line first. Use for logs, journals and running lists. Set position to start to insert at the top (after any frontmatter) instead. To change existing text use edit_note. To replace the whole note use write_note. Optional base_hash: pass the content_hash from your get_notes read, and if the note changed since, nothing is written; read it again and retry.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "base_hash": {
+            "description": "Optional content_hash from your get_notes read of this note. If the note changed since, nothing is written and you get a version_conflict: call get_notes again and retry with the new content_hash. Pass it when your change depends on what you read.",
+            "type": "string"
+          },
+          "path": {
+            "description": "Full path for the note",
+            "type": "string"
+          },
+          "position": {
+            "default": "end",
+            "description": "end (default) appends; start inserts at the top, after any frontmatter",
+            "enum": [
+              "end",
+              "start"
+            ],
+            "type": "string"
+          },
+          "text": {
+            "description": "Text to append",
+            "type": "string"
+          },
+          "vault_id": {
+            "description": "Target vault: its name (e.g. \"Engram\") or its UUID. REQUIRED when you own more than one vault; the server keeps no active-vault state between calls, so it must be passed on every vault-scoped call. Omit only if you have a single vault. Call list_vaults if a name does not resolve.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "text"
+        ],
+        "type": "object"
+      },
+      "name": "append_to_note",
+      "outputSchema": {
+        "properties": {
+          "created": {
+            "description": "true when the note did not exist and was created",
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          },
+          "search_indexing_starts_in_seconds": {
+            "description": "At least this many seconds until indexing starts; search can lag further. Use get_notes to read the note until search finds it",
+            "type": "integer"
+          },
+          "search_note": {
+            "description": "When search will see this change; use get_notes until then",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "created"
+        ],
+        "type": "object"
+      },
+      "title": "Append to Note"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Edit Note"
+      },
+      "description": "Change part of an existing note. mode replace_text finds exact text and replaces it (first occurrence by default); mode replace_section replaces everything under one heading; mode insert_section adds content under a heading, at the start or end of that section, keeping what is there. Fails without writing if the text or heading is not found, if expected_replacements does not match, or if base_hash is given and the note changed since that read. To add text at the top or bottom of the note use append_to_note. To rewrite the whole note use write_note. Optional base_hash: pass the content_hash from your get_notes read, and if the note changed since, nothing is written; read it again and retry.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "base_hash": {
+            "description": "Optional content_hash from your get_notes read of this note. If the note changed since, nothing is written and you get a version_conflict: call get_notes again and retry with the new content_hash. Pass it when your change depends on what you read.",
+            "type": "string"
+          },
+          "content": {
+            "description": "replace_section: new content for under the heading; insert_section: content to add",
+            "type": "string"
+          },
+          "expected_replacements": {
+            "description": "replace_text only: fail without writing unless exactly this many are replaced",
+            "type": "integer"
+          },
+          "find": {
+            "description": "replace_text only: exact text to find",
+            "type": "string"
+          },
+          "heading": {
+            "description": "replace_section and insert_section: heading text without the # prefix",
+            "type": "string"
+          },
+          "level": {
+            "default": 2,
+            "description": "replace_section and insert_section: heading level 1-6 (default 2)",
+            "maximum": 6,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "mode": {
+            "description": "replace_text, replace_section or insert_section",
+            "enum": [
+              "replace_text",
+              "replace_section",
+              "insert_section"
+            ],
+            "type": "string"
+          },
+          "occurrence": {
+            "default": 0,
+            "description": "replace_text only: 0 = first (default), 1 = second, -1 = all",
+            "minimum": -1,
+            "type": "integer"
+          },
+          "path": {
+            "description": "Path of the note, e.g. \"Projects/Alpha.md\"",
+            "type": "string"
+          },
+          "position": {
+            "default": "end",
+            "description": "insert_section only: start (directly under the heading) or end (default; after the section's last line, including its subsections)",
+            "enum": [
+              "start",
+              "end"
+            ],
+            "type": "string"
+          },
+          "replace": {
+            "description": "replace_text only: text to put in its place",
+            "type": "string"
+          },
+          "vault_id": {
+            "description": "Target vault: its name (e.g. \"Engram\") or its UUID. REQUIRED when you own more than one vault; the server keeps no active-vault state between calls, so it must be passed on every vault-scoped call. Omit only if you have a single vault. Call list_vaults if a name does not resolve.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "mode"
+        ],
+        "type": "object"
+      },
+      "name": "edit_note",
+      "outputSchema": {
+        "properties": {
+          "heading": {
+            "description": "replace_section and insert_section: the heading edited; null for replace_text",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "replacements": {
+            "description": "replace_text: occurrences replaced; null for the section modes",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "search_indexing_starts_in_seconds": {
+            "description": "At least this many seconds until indexing starts; search can lag further. Use get_notes to read the note until search finds it",
+            "type": "integer"
+          },
+          "search_note": {
+            "description": "When search will see this change; use get_notes until then",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "mode"
+        ],
+        "type": "object"
+      },
+      "title": "Edit Note"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Rename Note"
+      },
+      "description": "Rename or move one note to a new path; the change syncs to all Obsidian devices and links pointing at it are rewritten in the background. Fails if a note already exists at the new path. To move a whole folder use rename_folder. To move an image or PDF use move_attachment.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "new_path": {
+            "description": "New path for the note",
+            "type": "string"
+          },
+          "old_path": {
+            "description": "Current path of the note",
+            "type": "string"
+          },
+          "vault_id": {
+            "description": "Target vault: its name (e.g. \"Engram\") or its UUID. REQUIRED when you own more than one vault; the server keeps no active-vault state between calls, so it must be passed on every vault-scoped call. Omit only if you have a single vault. Call list_vaults if a name does not resolve.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "old_path",
+          "new_path"
+        ],
+        "type": "object"
+      },
+      "name": "rename_note",
+      "outputSchema": {
+        "properties": {
+          "new_path": {
+            "type": "string"
+          },
+          "old_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "old_path",
+          "new_path"
+        ],
+        "type": "object"
+      },
+      "title": "Rename Note"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Rename Folder"
+      },
+      "description": "Rename or move a folder, including every note, attachment and subfolder inside it. All affected notes are reindexed and synced. To move a single note use rename_note.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "new_folder": {
+            "description": "New folder path",
+            "type": "string"
+          },
+          "old_folder": {
+            "description": "Current folder path",
+            "type": "string"
+          },
+          "vault_id": {
+            "description": "Target vault: its name (e.g. \"Engram\") or its UUID. REQUIRED when you own more than one vault; the server keeps no active-vault state between calls, so it must be passed on every vault-scoped call. Omit only if you have a single vault. Call list_vaults if a name does not resolve.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "old_folder",
+          "new_folder"
+        ],
+        "type": "object"
+      },
+      "name": "rename_folder",
+      "outputSchema": {
+        "properties": {
+          "attachments": {
+            "type": "integer"
+          },
+          "new_folder": {
+            "type": "string"
+          },
+          "notes": {
+            "description": "Notes repathed",
+            "type": "integer"
+          },
+          "old_folder": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "old_folder",
+          "new_folder",
+          "notes",
+          "attachments"
+        ],
+        "type": "object"
+      },
+      "title": "Rename Folder"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Delete Note"
+      },
+      "description": "Delete one note by path: it moves to trash, restorable with restore_deleted for a limited time (the result says until when). The deletion syncs to all connected Obsidian devices. Deleting a path that holds no note succeeds and reports deleted: false. To remove a whole folder use delete_folder. To move a note instead use rename_note. For an image, PDF, or other binary file use delete_attachment.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "Path of the note to delete",
+            "type": "string"
+          },
+          "vault_id": {
+            "description": "Target vault: its name (e.g. \"Engram\") or its UUID. REQUIRED when you own more than one vault; the server keeps no active-vault state between calls, so it must be passed on every vault-scoped call. Omit only if you have a single vault. Call list_vaults if a name does not resolve.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "name": "delete_note",
+      "outputSchema": {
+        "properties": {
+          "delete_op_id": {
+            "description": "Pass to restore_deleted to undo this call; null when nothing was removed or it cannot be restored",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "deleted": {
+            "description": "false when no note existed at that path",
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          },
+          "restorable_until": {
+            "description": "ISO 8601 time this delete stops being restorable on your current plan; a plan change moves it",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "path",
+          "deleted",
+          "delete_op_id",
+          "restorable_until"
+        ],
+        "type": "object"
+      },
+      "title": "Delete Note"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Delete Folder"
+      },
+      "description": "Delete a folder. Empty-only by default: if the folder contains notes or attachments, the call is refused and reports the counts. Pass recursive: true to delete the folder and everything under it. Everything removed moves to trash, restorable with restore_deleted for a limited time (the result says until when). Syncs to all connected devices.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "folder": {
+            "description": "Folder path to delete, e.g. \"Projects/Old\"",
+            "type": "string"
+          },
+          "recursive": {
+            "default": false,
+            "description": "Delete all notes and attachments under the folder (default false)",
+            "type": "boolean"
+          },
+          "vault_id": {
+            "description": "Target vault: its name (e.g. \"Engram\") or its UUID. REQUIRED when you own more than one vault; the server keeps no active-vault state between calls, so it must be passed on every vault-scoped call. Omit only if you have a single vault. Call list_vaults if a name does not resolve.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "folder"
+        ],
+        "type": "object"
+      },
+      "name": "delete_folder",
+      "outputSchema": {
+        "properties": {
+          "attachments": {
+            "type": "integer"
+          },
+          "delete_op_id": {
+            "description": "Pass to restore_deleted to undo this call; null when nothing was removed or it cannot be restored",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "folder": {
+            "type": "string"
+          },
+          "notes": {
+            "description": "Notes removed",
+            "type": "integer"
+          },
+          "restorable_until": {
+            "description": "ISO 8601 time this delete stops being restorable on your current plan; a plan change moves it",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "folder",
+          "notes",
+          "attachments",
+          "delete_op_id",
+          "restorable_until"
+        ],
+        "type": "object"
+      },
+      "title": "Delete Folder"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Move Attachment"
+      },
+      "description": "Move or rename a single attachment (image, PDF, or other binary file) to a new path. Syncs to all connected Obsidian devices. The file's content is unchanged; only its path moves.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "new_path": {
+            "description": "New path for the attachment",
+            "type": "string"
+          },
+          "old_path": {
+            "description": "Current path of the attachment",
+            "type": "string"
+          },
+          "vault_id": {
+            "description": "Target vault: its name (e.g. \"Engram\") or its UUID. REQUIRED when you own more than one vault; the server keeps no active-vault state between calls, so it must be passed on every vault-scoped call. Omit only if you have a single vault. Call list_vaults if a name does not resolve.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "old_path",
+          "new_path"
+        ],
+        "type": "object"
+      },
+      "name": "move_attachment",
+      "outputSchema": {
+        "properties": {
+          "new_path": {
+            "type": "string"
+          },
+          "old_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "old_path",
+          "new_path"
+        ],
+        "type": "object"
+      },
+      "title": "Move Attachment"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Delete Attachment"
+      },
+      "description": "Delete a single attachment (image, PDF, or other binary file) by path: it moves to trash, restorable with restore_deleted for a limited time (the result says until when). Syncs the delete to all connected Obsidian devices. Deleting a path with no attachment succeeds and reports deleted: false. For notes use delete_note; to remove a whole folder use delete_folder.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "Path of the attachment to delete",
+            "type": "string"
+          },
+          "vault_id": {
+            "description": "Target vault: its name (e.g. \"Engram\") or its UUID. REQUIRED when you own more than one vault; the server keeps no active-vault state between calls, so it must be passed on every vault-scoped call. Omit only if you have a single vault. Call list_vaults if a name does not resolve.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "name": "delete_attachment",
+      "outputSchema": {
+        "properties": {
+          "delete_op_id": {
+            "description": "Pass to restore_deleted to undo this call; null when nothing was removed or it cannot be restored",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "deleted": {
+            "type": "boolean"
+          },
+          "path": {
+            "type": "string"
+          },
+          "restorable_until": {
+            "description": "ISO 8601 time this delete stops being restorable on your current plan; a plan change moves it",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "path",
+          "deleted",
+          "delete_op_id",
+          "restorable_until"
+        ],
+        "type": "object"
+      },
+      "title": "Delete Attachment"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Restore Deleted"
+      },
+      "description": "Undo a delete_note, delete_folder or delete_attachment call: pass the delete_op_id it returned and everything that call removed comes back at its old path, while still in trash. An item whose path is now taken by another file, or whose trash window has passed, is skipped and listed, as is an attachment stored under a .md or .canvas name. Safe to repeat: a second call restores nothing more. Refused if restoring would pass a plan limit.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "op_id": {
+            "description": "The delete_op_id a delete tool returned",
+            "type": "string"
+          },
+          "vault_id": {
+            "description": "Target vault: its name (e.g. \"Engram\") or its UUID. REQUIRED when you own more than one vault; the server keeps no active-vault state between calls, so it must be passed on every vault-scoped call. Omit only if you have a single vault. Call list_vaults if a name does not resolve.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "op_id"
+        ],
+        "type": "object"
+      },
+      "name": "restore_deleted",
+      "outputSchema": {
+        "properties": {
+          "attachments": {
+            "description": "Attachments restored",
+            "type": "integer"
+          },
+          "folders": {
+            "description": "Empty folders restored",
+            "type": "integer"
+          },
+          "notes": {
+            "description": "Notes restored",
+            "type": "integer"
+          },
+          "search_indexing_starts_in_seconds": {
+            "description": "At least this many seconds until indexing starts; search can lag further. Use get_notes to read the note until search finds it",
+            "type": "integer"
+          },
+          "search_note": {
+            "description": "When search will see this change; use get_notes until then",
+            "type": "string"
+          },
+          "skipped": {
+            "description": "Items not restored and why: path_taken (another file holds the path), expired (past trash retention), unavailable (attachment bytes already reaped), changed (the item changed since the delete), conflict (a file left under a moved folder holds the path; retry), note_path (an attachment stored under a .md or .canvas name), unreadable",
+            "items": {
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": "string"
+                },
+                "reason": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "kind",
+                "reason"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "notes",
+          "folders",
+          "attachments",
+          "skipped"
+        ],
+        "type": "object"
+      },
+      "title": "Restore Deleted"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Get Attachment Upload Target"
+      },
+      "description": "Get the endpoints and this account's limits for uploading an attachment (any file type except executables; .md and .canvas are notes, use create_note or write_note). Returns how to send the file yourself using the credential already authorizing this connection: one raw request for small files, a resumable parts protocol above max_body_bytes, and direct-to-storage for large files when offered. The bytes do not pass through this tool. Call before uploading to learn the size cap and which file types the plan allows.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "vault_id": {
+            "description": "Target vault: its name (e.g. \"Engram\") or its UUID. REQUIRED when you own more than one vault; the server keeps no active-vault state between calls, so it must be passed on every vault-scoped call. Omit only if you have a single vault. Call list_vaults if a name does not resolve.",
+            "type": "string"
+          }
+        },
+        "required": [],
+        "type": "object"
+      },
+      "name": "get_attachment_upload_target",
+      "outputSchema": {
+        "properties": {
+          "all_types": {
+            "description": "false means text/* only on this plan",
+            "type": "boolean"
+          },
+          "max_body_bytes": {
+            "description": "Largest file a single raw POST accepts",
+            "type": "integer"
+          },
+          "max_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "method": {
+            "type": "string"
+          },
+          "staged_max_bytes": {
+            "description": "Largest file a direct-to-storage upload accepts",
+            "type": "integer"
+          },
+          "staged_min_bytes": {
+            "description": "Smallest file a direct-to-storage upload accepts",
+            "type": "integer"
+          },
+          "staged_part_size": {
+            "description": "Plaintext part size of a direct-to-storage upload",
+            "type": "integer"
+          },
+          "staged_uploads_url": {
+            "description": "When offered: start URL of direct-to-storage uploads for large files",
+            "type": "string"
+          },
+          "uploads_url": {
+            "description": "Start URL of the parts protocol, for files over max_body_bytes",
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "vault_id": {
+            "description": "Send as the x-vault-id header",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "method",
+          "vault_id",
+          "all_types"
+        ],
+        "type": "object"
+      },
+      "title": "Get Attachment Upload Target"
+    },
+    {
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Get Attachment Download Target"
+      },
+      "description": "Get the URL to download an attachment (image, PDF, or other file) by its vault path, with its size and type. Returns how to fetch the file yourself using the credential already authorizing this connection; the server returns the original bytes. The bytes do not pass through this tool.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "description": "Vault-relative path of the attachment, e.g. Pics/photo.png",
+            "type": "string"
+          },
+          "vault_id": {
+            "description": "Target vault: its name (e.g. \"Engram\") or its UUID. REQUIRED when you own more than one vault; the server keeps no active-vault state between calls, so it must be passed on every vault-scoped call. Omit only if you have a single vault. Call list_vaults if a name does not resolve.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "name": "get_attachment_download_target",
+      "outputSchema": {
+        "properties": {
+          "method": {
+            "type": "string"
+          },
+          "mime_type": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          },
+          "size_bytes": {
+            "type": "integer"
+          },
+          "url": {
+            "description": "GET this; streams the raw bytes",
+            "type": "string"
+          },
+          "vault_id": {
+            "description": "Send as the x-vault-id header",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "method",
+          "path",
+          "vault_id",
+          "size_bytes"
+        ],
+        "type": "object"
+      },
+      "title": "Get Attachment Download Target"
+    },
+    {
+      "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Send Feedback"
+      },
+      "description": "Send feedback to the Engram team: a bug, an idea, something confusing, something that works well, or a capability Engram lacks. Use it when the user asks to send feedback, or on your own when an Engram tool failed, gave a poor result, or could not do what was needed. Never include note content, note titles, file paths or personal data: describe the problem in general terms.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "category": {
+            "description": "missing_capability when Engram has no tool for what was needed.",
+            "enum": [
+              "bug",
+              "idea",
+              "confusing",
+              "love",
+              "missing_capability"
+            ],
+            "type": "string"
+          },
+          "initiated_by": {
+            "description": "user if the user asked to send this, model if you chose to.",
+            "enum": [
+              "user",
+              "model"
+            ],
+            "type": "string"
+          },
+          "message": {
+            "description": "What happened or what you wish Engram did, with no note content.",
+            "maxLength": 2000,
+            "minLength": 1,
+            "type": "string"
+          },
+          "tool_name": {
+            "description": "The Engram tool this is about, if any.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "message",
+          "initiated_by"
+        ],
+        "type": "object"
+      },
+      "name": "send_feedback",
+      "outputSchema": {
+        "properties": {
+          "status": {
+            "enum": [
+              "sent"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
+      "title": "Send Feedback"
+    }
+  ]
+}

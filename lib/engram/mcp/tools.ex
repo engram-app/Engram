@@ -1005,8 +1005,8 @@ defmodule Engram.MCP.Tools do
           "it links to, and its links that point at no existing note or attachment. " <>
           "Backlinks, and links on section or outline reads, trail an edit: typically " <>
           "under 15 s after an MCP or API write, up to about a minute after a web or live edit. " <>
-          "Each note's text comes once, in the text block; pass format: \"json\" to get it " <>
-          "in structuredContent instead.",
+          "Each note's text comes twice by default; pass format: \"text\" to get it once, or " <>
+          "format: \"json\" to get it in structuredContent alone.",
       inputSchema: %{
         "type" => "object",
         "properties" => %{
@@ -1037,10 +1037,10 @@ defmodule Engram.MCP.Tools do
           "format" => %{
             "type" => "string",
             "enum" => ["both", "text", "json"],
-            "default" => "text",
+            "default" => "both",
             "description" =>
-              "Where the note text goes. text (default): the text block. json: structuredContent, " <>
-                "for programs. both: each note twice, at double the size."
+              "Where the note text goes. both (default): the text block and structuredContent, " <>
+                "at double the size. text: the text block. json: structuredContent, for programs."
           }
         },
         "required" => ["paths"]
