@@ -52,6 +52,25 @@ kill switch of the history copy a save makes before it replaces text only the
 stored body holds (`Engram.Notes.DriftedBody`). A failed copy refuses the save:
 watch `engram_prom_ex_notes_drifted_body_total{result="failed"}`.
 
+`body_keep` (`off`, `dry_run` or `on`, default `off`, flags-only) copies every
+stored note body not proven equal to what the CRDT state projects into version
+history, encrypted as it is, live and trashed notes alike
+(`Engram.Notes.BodyKeep`, run by `Engram.Workers.BodyKeepRun`, next :30 except
+10:30 UTC). It changes no note. Always `dry_run` first.
+
+- Loki: `|= "body keep"`: `started`, `progress` each hop, `done` with the
+  counts. `engram_prom_ex_notes_body_keep_<count>` holds them too, valid once
+  `..._completed` is 1; `..._dry_run` says which mode.
+- `saved` and `already_saved` were read back and their hash compared.
+  `not_saved` notes still need their stored body (`not_saved_why`, and a
+  `body keep not saved` warning with `note_hmac`, first 200): `full` holds 20
+  copies already, `unreadable` does not decrypt, others may pass on a new run.
+- The stored bodies are covered when a `dry_run` after the `on` run ends with
+  `would_save` and `not_saved` 0.
+- A user who holds a copy cannot rotate their key until #1713.
+- `off` stops and forgets a run at the next tick. Copies already made stay.
+- The engram-infra `service_flags/schema.json` needs the property first.
+
 `body_drift_audit` (boolean, default OFF, flags-only) runs the read-only
 `Engram.Notes.BodyDriftAudit` over every note, live and trashed, once per flip
 (`Engram.Workers.BodyDriftAuditRun`, a worker-node job; starts at the next
@@ -105,6 +124,11 @@ flip PR.
   the next save removes for good. `properties_unreadable`: notes whose properties
   cannot be compared. Each also as `trashed_*`; none is a gate of its own, each
   such note already fails one.
+- `frontmatter_quotes_only` (own gauge, `trashed_*` too; no gate): the stored
+  YAML holds a text value without the quotes the CRDT copy writes (`.5`). No
+  character is lost, but it is a type change: readers of the stored body see a
+  number. Before 0.122.0 we wrote it so. A result stored before this class
+  existed reads 0 here and counts such notes as `unexplained`.
 - A canvas with the same data in other JSON is `canvas_format_only`, no gate.
   `canvas_shown_empty`: canvases with cards that a device shows with none.
   With `canvas_shape_heal` off it is the only count of a board the state holds

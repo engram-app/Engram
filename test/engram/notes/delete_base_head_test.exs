@@ -67,6 +67,22 @@ defmodule Engram.Notes.DeleteBaseHeadTest do
       assert_received {:checked, _, %{outcome: :stale_base}}
     end
 
+    # The web sends the vector of a doc it never held any text for (Engram#3229).
+    test "an empty base_sv deletes an empty note, and is refused once it has text",
+         %{user: user, vault: vault, note: note} do
+      empty = Yex.encode_state_vector!(CrdtBridge.new_doc())
+      assert empty == <<0>>
+
+      assert Notes.delete_note_by_id(user, vault, note.id, base_sv: empty) ==
+               {:error, :stale_base}
+
+      assert Notes.note_in_vault?(user, vault.id, note.id)
+
+      {:ok, %{id: blank}} = Notes.genesis_crdt_note(user, vault, Ecto.UUID.generate(), "blank.md")
+      assert Notes.delete_note_by_id(user, vault, blank, base_sv: empty) == :ok
+      refute Notes.note_in_vault?(user, vault.id, blank)
+    end
+
     test "a device ahead of the server deletes", %{user: user, vault: vault, note: note} do
       {device, _} = device_copy(user, vault, note.id)
       {:ok, _} = CrdtTransport.backfill_head(user, vault, note.id)

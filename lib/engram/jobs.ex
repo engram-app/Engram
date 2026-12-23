@@ -92,6 +92,12 @@ defmodule Engram.Jobs do
       states: [:available, :scheduled, :retryable]
     ],
     Engram.Workers.RebuildReport => [period: 600, states: :incomplete],
+    # As the audit: one run fleet-wide, its hops one snoozed job.
+    Engram.Workers.BodyKeepRun => [
+      fields: [:worker],
+      period: :infinity,
+      states: :incomplete
+    ],
     Engram.Workers.BookkeepingCanary => [period: 3000, states: :incomplete],
     Engram.Workers.BookkeepingDrain => [period: 600, states: :incomplete],
     Engram.Workers.CancelReasonMarker => [

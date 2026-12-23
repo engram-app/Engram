@@ -1,6 +1,20 @@
 import type { Catalog } from "../translate";
 
 export default {
+	"“{name}” may have changed after you deleted it, so it was kept. Delete it again if you still want to.":
+		"“{name}” 可能在你删除后发生了变化，所以被保留了下来。如果你仍然想删除它，请再次删除。",
+	"“{name}” was changed after you deleted it, so it was kept.":
+		"“{name}” 在你删除后被修改，因此已保留。",
+	"“{name}” was moved, renamed or deleted elsewhere, so your change was not made.":
+		"“{name}” 在其他地方被移动、重命名或删除，因此您的更改未生效。",
+	"Delete failed.": "删除失败。",
+	"Rename failed.": "重命名失败。",
+	"The server did not accept “{name}”. It is still in this browser: rename or copy it.":
+		"服务器未接受 “{name}”。它仍在当前浏览器中：重命名或复制它。",
+	"“{name}” isn't saved on the server yet. Still trying.":
+		"“{name}” 尚未保存在服务器上。正在尝试。",
+	"“{name}” isn't deleted on the server yet. Still trying.":
+		"“{name}” 尚未从服务器上删除。正在尝试。",
 	"You've hit your note limit — upgrade to add more.": "您已达到笔记数量限制，升级以增加限制。",
 	"Changes can't be saved: your account can't sync right now.":
 		"无法保存更改：您的账号当前无法同步。",
@@ -11,8 +25,6 @@ export default {
 	"Note no longer exists.": "笔记已删除。",
 	"Folder no longer exists.": "文件夹已删除。",
 	"File no longer exists.": "文件已不存在。",
-	"Rename failed.": "重命名失败。",
-	"Delete failed.": "删除失败。",
 	"Reconnecting — can't create notes while offline.": "正在重新连接 — 离线时无法创建笔记。",
 	"Couldn't create the note. Try again.": "无法创建笔记。请重试。",
 	"That folder name isn't allowed.": "文件夹名称无效。",

@@ -603,6 +603,188 @@ defmodule Engram.Notes.Frontmatter do
 
   defp deep_sort(value), do: value
 
+  # A block over this is taken as sent: the check reads every line, inside the
+  # write's transaction.
+  @keep_max_bytes 16 * 1024
+
+  # Every part of a line is named here, so a line that fits is complete in
+  # itself. What is not named does not fit: a quote that opens where a value or
+  # key can start and is not closed on its line, a list or map over more lines,
+  # block text (`|`, `>`), an anchor, alias, tag, merge or `?` key. A quote
+  # after the first letter of a plain value (`it's`, `5" pipe`) opens nothing.
+  @one_quoted ~S/"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'/
+  @one_letter "[^\\s\\[\\]{}\"'&*!|>%@`#,?:-]"
+  @one_key "(?!<<:)(?:#{@one_quoted}|#{@one_letter}(?:[^\"':#]|:(?=\\S)|(?<=\\S)#)*)"
+  @one_plain "(?:#{@one_letter}|[-?:](?=[^\\s\"']))(?:[^:#]|:(?=[^\\s\"'])|(?<=\\S)#)*"
+  @one_item "(?:#{@one_letter}|-(?=[^\\s\"',\\]]))[^\\[\\]{},&*!|>#:?]*"
+  @one_list "\\[[ \\t]*(?:#{@one_item}(?:,[ \\t]*#{@one_item})*)?\\]"
+  @one_value "(?:#{@one_quoted}|#{@one_list}|\\{\\}|#{@one_plain})"
+  @no_value "(?:[ \\t]+#.*)?"
+  # What a bare text cannot start with and still be one.
+  @opens ~w([ ] { } " ' & * ! | > % @ ` #)
+
+  @doc """
+  `block` (a block a client wrote) with the properties it left alone in the
+  spelling of `held`. `served` is the block the client was given, a note's
+  stored text, and `held` what its CRDT state projects. The two can spell one
+  text differently (`.5` before 0.122.0, `'.5'` now), and read anew the old
+  spelling is a number.
+
+  Only for what can be told for certain: the line `key: text` stands once in
+  `served` and unchanged in `block`, and `held` has `key: 'text'`. Every other
+  line of the three must be complete in itself (`one_line_each?/3`). Else, or
+  over #{@keep_max_bytes} bytes, or where the result cannot be read, `block` is
+  returned as it came, and what it says counts as the client's change.
+  """
+  @spec keep_unchanged(String.t(), String.t(), String.t()) :: String.t()
+  def keep_unchanged(block, served, held)
+      when byte_size(block) > @keep_max_bytes or byte_size(served) > @keep_max_bytes or
+             byte_size(held) > @keep_max_bytes,
+      do: block
+
+  def keep_unchanged(block, served, held) do
+    [lines, served_lines, held_lines] = Enum.map([block, served, held], &String.split(&1, "\n"))
+    [now, old, ours] = Enum.map([lines, served_lines, held_lines], &lines_by_key/1)
+
+    respelled =
+      for {key, line} <- old,
+          our_line = ours[key],
+          text = bare_text(key, our_line, line),
+          not String.starts_with?(text, @opens),
+          not String.contains?(text, "\""),
+          into: %{},
+          do: {line, our_line}
+
+    sent = MapSet.new(Map.values(now))
+    kept = Map.filter(respelled, fn {line, _} -> line in sent end)
+
+    with true <- kept != %{},
+         patterns = line_patterns(),
+         true <- one_line_each?(held_lines, %{}, patterns),
+         true <- one_line_each?(served_lines, respelled, patterns),
+         true <- one_line_each?(lines, kept, patterns),
+         text = Enum.map_join(lines, "\n", &Map.get(kept, &1, &1)),
+         {:ok, _, _, _} <- parse_for_ingest(text) do
+      text
+    else
+      _ -> block
+    end
+  end
+
+  # The lines that start with a key, by that key, without one that stands twice.
+  defp lines_by_key(lines),
+    do: lines |> Enum.reject(&(&1 == "" or String.starts_with?(&1, [" ", "\t", "-"]))) |> by_key()
+
+  # Whether each line of a block is a property, a comment, blank, or an entry of
+  # the list or map of a property without a value of its own. Then no line can
+  # be the inside of another one's value. `respelled` lines are known to be one.
+  defp one_line_each?(lines, respelled, patterns) do
+    Enum.reduce_while(lines, false, fn line, open? ->
+      cond do
+        is_map_key(respelled, line) -> {:cont, false}
+        line =~ patterns.nothing -> {:cont, open?}
+        line =~ patterns.valued -> {:cont, false}
+        line =~ patterns.opening -> {:cont, true}
+        open? and line =~ patterns.entry -> {:cont, true}
+        true -> {:halt, :no}
+      end
+    end) != :no
+  end
+
+  # Built once per call: a pattern is compiled each time its line runs, which
+  # costs more than a match.
+  defp line_patterns do
+    entry =
+      "(?:(?:[ ]+|(?=-))(?:-[ ]+)*#{@one_key}:(?:[ \\t]+#{@one_value})?|" <>
+        "[ ]*(?:-[ ]+)+#{@one_value})"
+
+    %{
+      nothing: ~r/\A[ \t]*(?:#.*)?\z/,
+      valued: ~r/\A#{@one_key}:[ \t]+#{@one_value}#{@no_value}[ \t]*\z/,
+      opening: ~r/\A#{@one_key}:#{@no_value}[ \t]*\z/,
+      entry: ~r/\A#{entry}#{@no_value}[ \t]*\z/
+    }
+  end
+
+  defp by_name({:ok, _order, values, raws}), do: Map.merge(values, raws)
+
+  @doc """
+  Whether two notes' texts hold the same properties with the same values,
+  however spelled. Blocks no parser reads are the same only as text.
+  """
+  @spec same_properties?(String.t(), String.t()) :: boolean()
+  def same_properties?(text, other) do
+    {{block, _}, {other_block, _}} = {split(text), split(other)}
+
+    block == other_block or
+      with {:ok, _, _, _} = one <- parse_for_ingest(block || ""),
+           {:ok, _, _, _} = two <- parse_for_ingest(other_block || "") do
+        by_name(one) == by_name(two)
+      else
+        _ -> false
+      end
+  end
+
+  @doc """
+  Whether `stored` is `emitted` (a block of ours) but for the single quotes
+  around some values of one line: the same keys in the same order, and each
+  differing value is text in `emitted` whose exact characters `stored` holds
+  bare. A bare one can read as a number, so this is no proof of equal values.
+  Quotes inside a list or map, and any other difference, are false.
+  """
+  @spec quotes_only?(String.t(), String.t()) :: boolean()
+  def quotes_only?(emitted, stored) do
+    {emitted, stored} = {spans(emitted), spans(stored)}
+
+    emitted != stored and length(emitted) == length(stored) and
+      Enum.all?(Enum.zip(emitted, stored), fn {ours, old} -> ours == old or bare?(ours, old) end)
+  end
+
+  defp bare?(ours, old) do
+    key = span_key(ours)
+    ours = String.replace_suffix(ours, "\n", "")
+    key != nil and is_binary(bare_text(key, ours, String.replace_suffix(old, "\n", "")))
+  end
+
+  # The text of our line `key: 'text'` where `old` is `key: text`, else nil.
+  defp bare_text(key, ours, old) when is_binary(ours) do
+    text = String.replace_prefix(old, key <> " ", "")
+
+    if text not in ["", old] and ours == "#{key} '#{text}'" and
+         not String.contains?(text, ["'", "\n"]),
+       do: text
+  end
+
+  defp bare_text(_key, _ours, _old), do: nil
+
+  # The block cut before each line that can start a top-level key: not one that
+  # is indented, blank, a comment, a list item or the end of a flow value.
+  defp spans(block),
+    do: String.split(block, ~r/(?<=\n)(?=[^\s#\]}-]|-\S)/, trim: true)
+
+  # The key as spelled, its colon included. A comment has none, whatever it says.
+  defp span_key(span), do: span_key(span, key_pattern())
+
+  defp span_key("#" <> _comment, _pattern), do: nil
+
+  defp span_key(span, pattern) do
+    case Regex.run(pattern, span) do
+      [key] -> key
+      nil -> nil
+    end
+  end
+
+  defp key_pattern, do: ~r/\A(?:"(?:[^"\\\n]|\\.)*"|'(?:[^'\n]|'')*'|[^\n]*?):(?=\s|\z)/
+
+  # Without a key that stands twice.
+  defp by_key(spans) do
+    pattern = key_pattern()
+
+    for {key, [span]} when is_binary(key) <- Enum.group_by(spans, &span_key(&1, pattern)),
+        into: %{},
+        do: {key, span}
+  end
+
   @doc """
   The key order with each key once, at its FIRST position. Concurrent lifts of
   one fence each append to the `frontmatter_order` Y.Array and the CRDT keeps

@@ -680,4 +680,179 @@ defmodule Engram.MCP.HandlersTest do
       assert direct["folders"] == []
     end
   end
+
+  # #3244: a folder that holds only attachments was in no listing.
+  describe "folders that hold attachments" do
+    setup %{user: user} do
+      {:ok, user} = Engram.Crypto.ensure_user_dek(user)
+      %{user: user}
+    end
+
+    defp put_file!(user, vault, path) do
+      {:ok, att} =
+        Attachments.upsert_attachment(user, vault, %{
+          "path" => path,
+          "content_base64" => Base.encode64("bytes of " <> path)
+        })
+
+      att
+    end
+
+    defp put_text!(user, vault, path) do
+      {:ok, _} =
+        Notes.upsert_note(user, vault, %{"path" => path, "content" => "x", "mtime" => 1.0},
+          actor: "api"
+        )
+    end
+
+    # `{folder, count}` rows of `list_folder`.
+    defp children(user, vault, folder, args \\ %{}) do
+      {:ok, _, %{"folders" => rows}} =
+        Handlers.handle("list_folder", user, vault, Map.put(args, "folder", folder))
+
+      Enum.map(rows, &{&1["folder"], &1["count"]})
+    end
+
+    defp tree(user, vault), do: children(user, vault, "", %{"recursive" => true})
+
+    # The retired `list_folders`, minus the root row `list_folder` never shows.
+    defp listed(user, vault) do
+      {:ok, _, %{"folders" => rows}} = Handlers.handle("list_folders", user, vault, %{})
+      for %{"folder" => f, "count" => c} <- rows, f != "", do: {f, c}
+    end
+
+    test "is listed at the root, nested and recursive, count 0", %{user: u, vault: v} do
+      put_file!(u, v, "Top/a.png")
+      put_file!(u, v, "P/Q/R/b.png")
+
+      assert children(u, v, "") == [{"P", 0}, {"Top", 0}]
+      assert children(u, v, "P") == [{"P/Q", 0}]
+      assert children(u, v, "P/Q") == [{"P/Q/R", 0}]
+      assert tree(u, v) == [{"P", 0}, {"P/Q", 0}, {"P/Q/R", 0}, {"Top", 0}]
+      assert listed(u, v) == tree(u, v)
+    end
+
+    test "a mixed folder keeps its note count", %{user: u, vault: v} do
+      put_text!(u, v, "Mix/a.md")
+      put_text!(u, v, "Mix/b.md")
+      put_file!(u, v, "Mix/c.png")
+      put_file!(u, v, "Mix/Files/d.png")
+      put_text!(u, v, "Deep/Down/n.md")
+      put_text!(u, v, "root.md")
+
+      assert tree(u, v) == [{"Deep", 0}, {"Deep/Down", 1}, {"Mix", 2}, {"Mix/Files", 0}]
+      assert listed(u, v) == tree(u, v)
+    end
+
+    test "an attachment at the root adds no folder", %{user: u, vault: v} do
+      put_file!(u, v, "loose.png")
+      assert tree(u, v) == []
+      assert listed(u, v) == []
+    end
+
+    # Each step lists first, so a cache entry that outlived the write would show.
+    test "a create, move, delete and restore each show at once", %{user: u, vault: v} do
+      put_file!(u, v, "One/a.png")
+      assert tree(u, v) == [{"One", 0}]
+
+      put_file!(u, v, "Two/b.png")
+      assert tree(u, v) == [{"One", 0}, {"Two", 0}]
+
+      {:ok, _, _} =
+        Handlers.handle("move_attachment", u, v, %{
+          "old_path" => "Two/b.png",
+          "new_path" => "Three/Sub/b.png"
+        })
+
+      assert tree(u, v) == [{"One", 0}, {"Three", 0}, {"Three/Sub", 0}]
+
+      op = Ecto.UUID.generate()
+      :deleted = Attachments.delete_attachment_reporting(u, v, "Three/Sub/b.png", op_id: op)
+      assert tree(u, v) == [{"One", 0}]
+
+      {:ok, _, %{"attachments" => 1}} =
+        Handlers.handle("restore_deleted", u, v, %{"op_id" => op})
+
+      assert tree(u, v) == [{"One", 0}, {"Three", 0}, {"Three/Sub", 0}]
+      assert listed(u, v) == tree(u, v)
+    end
+
+    test "a renamed folder is listed at its new path", %{user: u, vault: v} do
+      put_file!(u, v, "Old/Sub/a.png")
+      assert tree(u, v) == [{"Old", 0}, {"Old/Sub", 0}]
+
+      {:ok, _, _} =
+        Handlers.handle("rename_folder", u, v, %{"old_folder" => "Old", "new_folder" => "New"})
+
+      assert tree(u, v) == [{"New", 0}, {"New/Sub", 0}]
+    end
+
+    test "a deleted folder is gone, with every folder under it", %{user: u, vault: v} do
+      put_file!(u, v, "Gone/Sub/a.png")
+      put_file!(u, v, "Kept/b.png")
+      assert tree(u, v) == [{"Gone", 0}, {"Gone/Sub", 0}, {"Kept", 0}]
+
+      {:ok, _, _} =
+        Handlers.handle("delete_folder", u, v, %{"folder" => "Gone", "recursive" => true})
+
+      assert tree(u, v) == [{"Kept", 0}]
+    end
+
+    # A row whose reference is not trusted yet (an older writer) is placed by path.
+    test "a row with a stale folder reference is still placed", %{user: u, vault: v} do
+      att = put_file!(u, v, "Stale/Sub/a.png")
+
+      Repo.query!(
+        "UPDATE attachments SET folder_ref_id = NULL, folder_ref_stamp = NULL WHERE id = $1",
+        [Ecto.UUID.dump!(att.id)]
+      )
+
+      assert tree(u, v) == [{"Stale", 0}, {"Stale/Sub", 0}]
+    end
+
+    test "page two does not repeat the folders", %{user: u, vault: v} do
+      for i <- 1..3, do: put_text!(u, v, "Pg/n#{i}.md")
+      put_file!(u, v, "Pg/Files/a.png")
+
+      args = %{"folder" => "Pg", "limit" => 2}
+      {:ok, _, page1} = Handlers.handle("list_folder", u, v, args)
+      assert page1["folders"] == [%{"folder" => "Pg/Files", "count" => 0}]
+
+      {:ok, _, page2} =
+        Handlers.handle("list_folder", u, v, Map.put(args, "cursor", page1["next_cursor"]))
+
+      assert length(page2["notes"]) == 1
+      assert page2["folders"] == []
+    end
+
+    test "another vault's or user's attachments never list a folder", %{user: u, vault: v} do
+      sibling = insert(:vault, user: u)
+      {:ok, stranger} = Engram.Crypto.ensure_user_dek(insert(:user))
+      theirs = insert(:vault, user: stranger)
+
+      put_file!(u, v, "Mine/a.png")
+      put_file!(u, sibling, "Sibling/b.png")
+      put_file!(stranger, theirs, "Theirs/c.png")
+
+      assert tree(u, v) == [{"Mine", 0}]
+      assert tree(u, sibling) == [{"Sibling", 0}]
+      assert tree(stranger, theirs) == [{"Theirs", 0}]
+
+      # RLS hides a vault the caller does not own, so its cached list is never
+      # reached either: the seq read finds no vault row.
+      assert_raise MatchError, fn -> Attachments.list_folders(u, theirs) end
+    end
+
+    test "a second call at the same seq reads no attachment row for folders", ctx do
+      %{user: u, vault: v} = ctx
+      put_file!(u, v, "Once/a.png")
+      assert {:ok, ["Once"]} = Attachments.list_folders(u, v)
+
+      {result, queries} =
+        Engram.QueryRecorder.record(fn -> Attachments.list_folders(u, v) end)
+
+      assert result == {:ok, ["Once"]}
+      assert Engram.QueryPlan.reading(queries, "attachments") == []
+    end
+  end
 end

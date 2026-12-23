@@ -350,6 +350,9 @@ config :engram, Oban,
         {"30 0-9,11-23 * * *", Engram.Workers.DropKeywordVectors},
         # The index rebuild's state line, a no-op unless `rebuild_report` is on.
         {"45 0-9,11-23 * * *", Engram.Workers.RebuildReport},
+        # Copies old stored bodies into version history while the `body_keep`
+        # flag says so. Not 10:30, the inactivity cleanup's.
+        {"30 0-9,11-23 * * *", Engram.Workers.BodyKeepRun},
         {"38 * * * *", Engram.Workers.IdempotencyPrune},
         # Vector cache expiry: rows 24 h after insert, hourly in capped batches.
         {"8 * * * *", Engram.Workers.VectorCachePrune},
@@ -467,6 +470,17 @@ config :logger, :default_formatter,
     :canvas_board_only_in_body,
     :canvas_cards_only_in_body,
     :canvas_shown_empty,
+    # The counts of `Engram.Workers.BodyKeepRun`.
+    :already_saved,
+    :equal,
+    :gone,
+    :met,
+    :mode,
+    :not_saved,
+    :not_saved_why,
+    :saved,
+    :why,
+    :would_save,
     :cap,
     :category,
     :chain_broken,
@@ -699,7 +713,8 @@ config :mime, :types, %{
 # needing to remember the flag.
 #
 # Matching is String.contains?/2 on the KEY (phoenix/logger.ex), not equality,
-# so each entry is a substring: "token" covers access_token / refresh_token,
+# so each entry is a substring: "token" covers access_token / refresh_token /
+# next_refresh_token,
 # and "code" covers device_code / user_code / code_verifier / code_challenge.
 # The RFC 8628 device code redeems into both tokens, so it is a bearer
 # credential in its own right for its 300s life — an earlier version of this

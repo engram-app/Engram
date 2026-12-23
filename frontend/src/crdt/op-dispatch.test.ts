@@ -37,6 +37,25 @@ describe("makeCrdtOpSend — success", () => {
 		expect(onDeleted).toHaveBeenCalledWith("n1");
 	});
 
+	it.each([true, false])(
+		"a late delete with neither a date nor a local text goes out only for a blank note: %s",
+		async (blank) => {
+			const ch = chan();
+			const onTerminal = vi.fn();
+			const send = makeCrdtOpSend({
+				channel: () => ch,
+				serverRow: async () => ({ path: "a.md", updated_at: "t1" }),
+				isBlank: async () => blank,
+				stateVector: () => null,
+				onCreated: vi.fn(),
+				onTerminal,
+			});
+			expect(await send({ ...op("delete"), held: true })).toBe("ok");
+			expect(vi.mocked(ch.crdtDelete).mock.calls).toEqual(blank ? [["n1", "AA=="]] : []);
+			expect(onTerminal.mock.calls.map((c) => c[1])).toEqual(blank ? [] : ["stale_unsure"]);
+		},
+	);
+
 	it("a post-ack onCreated throw is swallowed — the create still counts as ok", async () => {
 		const send = makeCrdtOpSend({
 			channel: () => chan(),
@@ -77,7 +96,7 @@ describe("makeCrdtOpSend — error taxonomy", () => {
 		);
 	});
 
-	it("limit reason → error (retryable) AND onLimit fires once across retries", async () => {
+	it("limit reason → limit (kept) AND onLimit fires once across retries", async () => {
 		const onLimit = vi.fn();
 		const { ch } = sendThatRejects("notes_cap_reached");
 		const send = makeCrdtOpSend({
@@ -87,8 +106,8 @@ describe("makeCrdtOpSend — error taxonomy", () => {
 			onLimit,
 		});
 		const o = op("create");
-		expect(await send(o)).toBe("error");
-		expect(await send(o)).toBe("error"); // retry
+		expect(await send(o)).toBe("limit");
+		expect(await send(o)).toBe("limit"); // retry
 		expect(onLimit).toHaveBeenCalledTimes(1); // surfaced once per op
 	});
 

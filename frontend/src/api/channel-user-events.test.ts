@@ -26,6 +26,7 @@ const { channels, socketCtor } = vi.hoisted(() => {
 					},
 					join: () => ({ receive: () => ({ receive: () => {} }) }),
 					leave,
+					onError: vi.fn(),
 				};
 			}),
 		});

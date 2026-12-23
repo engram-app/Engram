@@ -190,6 +190,10 @@ The notes `(vault_id, folder_ref_id, id)` index is S1's
 
 - `Attachments.scan_under/4` is the one attachment scan for folder operations.
   Do not add `list_attachments/2 |> filter by prefix` back.
+- The folder counts know nothing of attachments. "Which folders hold a file" is
+  `Attachments.list_folders/2` (cached per vault seq; probes folder rows, does
+  not decrypt every path). MCP `list_folder` and `list_folders` merge it in;
+  the web tree derives the same from the attachments it already gets.
 - `Engram.FolderRows` (test support) seeds and reads folders; to simulate the
   previous release's write use `Engram.Fixtures.insert_note!` (no folder row)
   or, for an attachment, NULL `folder_ref_stamp` (or rewrite `path_nonce`).

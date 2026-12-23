@@ -1,9 +1,11 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { Channel, Socket } from "phoenix";
 import type { Translate } from "@/i18n/translate";
+import { noteName } from "@/lib/note-name";
 import { notify } from "@/lib/notify";
 import { buildGenesisFrame } from "../crdt/genesis";
-import { CrdtOpQueueController } from "../crdt/op-queue-controller";
+import { heldOps, opPath, setHeldOps } from "../crdt/held-ops";
+import { CrdtOpQueueController, type CreateKind } from "../crdt/op-queue-controller";
 import { createIndexedDbPersister } from "../crdt/op-queue-persist";
 import {
 	clearRehandshakeBackoff as clearCrdtRehandshakeBackoff,
@@ -12,6 +14,8 @@ import {
 	handleLineageStale as crdtHandleLineageStale,
 	handleRoomClosed as crdtHandleRoomClosed,
 	getCrdtSyncStatus,
+	localStateVector,
+	newNoteText,
 	notifyCrdtChannelError,
 	notifyCrdtChannelJoined,
 	type RebaseReply,
@@ -19,7 +23,6 @@ import {
 	scheduleRehandshake as scheduleCrdtRehandshake,
 	startCrdtSession,
 	stopCrdtSession,
-	subscribeToCrdtSyncStatus,
 } from "../crdt/session";
 import { uuid7 } from "../crdt/uuid7";
 import { createCoalescer } from "../lib/coalesce";
@@ -28,6 +31,7 @@ import {
 	CrdtOpError,
 	isPermanentJoinRefusal,
 	type PushChannel,
+	pushRequest,
 	reasonOf,
 	sendCrdtCreate,
 	sendCrdtCreateWithContent,
@@ -35,9 +39,17 @@ import {
 	toastJoinRefused,
 } from "./crdt-ops";
 import { applyVaultTreeEvents, invalidateVaultTree, type VaultTree } from "./queries";
+import { requestVaultId } from "./request-vault";
 import { captureServerFeatures } from "./server-features";
+import { isBlankNote, makeServerRow } from "./server-row";
 import { createUserSocket } from "./user-socket";
-import type { AttachmentEvent, FolderMarkerEvent, NoteEvent } from "./vault-tree-patch";
+import {
+	type AttachmentEvent,
+	applyHeldOps,
+	type FolderMarkerEvent,
+	type NoteEvent,
+	nextFreePath,
+} from "./vault-tree-patch";
 
 // phoenix.js's own default reconnect steps — kept for the 2nd+ attempt. Only
 // the FIRST reconnect is full-jittered, to de-sync a drained fleet so the
@@ -77,7 +89,8 @@ const connectionCreatedListeners = new Set<(p: ConnectionCreatedPayload) => void
 // — issue #1030. Instantiated per connection; ops issued while the topic isn't
 // joined are held and delivered on reconnect instead of being dropped.
 let opQueue: CrdtOpQueueController | null = null;
-let opQueueUnsub: (() => void) | null = null;
+/** The vault `crdtChannel` and `opQueue` belong to. */
+let crdtVaultId: string | null = null;
 
 // Bumped by disconnectChannel (which connectChannel calls at entry, and which
 // also runs on effect teardown / vault switch). connectChannel captures it
@@ -117,6 +130,15 @@ let lastForcedMintAt = Number.NEGATIVE_INFINITY;
 // silently times out ~10s later; gating on status returns null instead, which
 // the durable op queue (#1030) treats as "hold and retry" — so a send issued
 // before the room is joined is buffered, not lost.
+/** Refuse an op made for another vault than the connected one: during a switch
+ *  the two differ for a moment. */
+function assertVault(event: string): void {
+	const wanted = requestVaultId();
+	if (wanted !== null && crdtVaultId !== null && wanted !== crdtVaultId) {
+		throw new CrdtOpError("vault_switched", event);
+	}
+}
+
 function joinedCrdtChannel(): PushChannel | null {
 	return getCrdtSyncStatus() === "synced" ? crdtChannel : null;
 }
@@ -770,6 +792,7 @@ export async function connectChannel({
 				});
 		},
 	});
+	crdtVaultId = vaultId;
 	const crdtTopic = `crdt:${userId}:${vaultId}`;
 	// client_type gates server-side rename link-rewrites (engram#648 Phase 2):
 	// "web" means the server rewrites [[wikilinks]] on our renames; Obsidian
@@ -781,46 +804,139 @@ export async function connectChannel({
 	// acked + retried with backoff, bounded + TTL'd. The caller (mutation) owns
 	// its own cache reconciliation via the settled promise, so remapId is a
 	// no-op; drops just get logged, and a plan-cap block surfaces the upgrade toast.
+	// True while the topic is joined. The sync status does not tell: it stays
+	// "synced" when a joined socket drops.
+	let opsLive = false;
+	let serverRow = makeServerRow(vaultId);
+	const readTree = () => queryClient.getQueryData<VaultTree>(["vault-tree", vaultId]);
+	// On a timer: the op leaves the queue only after its hook returns, and one
+	// refresh is enough for a batch.
+	const refreshTree = createCoalescer(() => invalidateVaultTree(queryClient, vaultId), {
+		waitMs: 0,
+		maxWaitMs: 0,
+	});
+	// Once per pass, however many ops it has: the list is the whole vault.
+	let listStale = false;
+	const refreshList = () => {
+		if (opQueue?.isSending()) {
+			listStale = true;
+		} else {
+			refreshTree.schedule();
+		}
+	};
 	opQueue = new CrdtOpQueueController({
+		scope: `${userId}:${vaultId}`,
 		channel: () => {
-			const ch = joinedCrdtChannel();
+			// The one instance every call below uses, named by its own topic: a vault
+			// or account switch replaces `crdtChannel` under a flush that is running.
+			const ch = opsLive ? crdtChannel : null;
 			return ch
 				? {
+						scope: ch.topic.replace(/^crdt:/u, ""),
 						crdtCreate: (id, p) => sendCrdtCreate(ch, id, p),
-						crdtDelete: (id) => sendCrdtDelete(ch, id),
+						crdtDelete: (id, baseSv) => sendCrdtDelete(ch, id, baseSv),
+						sendText: async (id) => {
+							const { frame, unread } = await newNoteText(id);
+							if (frame) {
+								await pushRequest(ch, "crdt_msg", { doc_id: id, ...frame });
+							}
+							if (unread) {
+								throw unread; // not all of it may have gone: try again
+							}
+						},
 					}
 				: null;
 		},
+		serverRow: (id) => serverRow(id),
+		isBlank: (id) => isBlankNote(vaultId, id),
+		stateVector: localStateVector,
+		nextPath: (path, id) => nextFreePath(readTree(), path, id),
 		remapId: () => {
 			// no-op: the calling mutation swaps the optimistic id for the settled
 			// server id (adopt included) via the promise this returns.
 		},
-		onDropSurfaced: (op, reason) =>
-			rlog().warn("crdt", `crdt_${op.kind} dropped (${reason}) undelivered: ${op.docId}`),
+		onDropSurfaced: (op, reason) => {
+			rlog().warn("crdt", `crdt_${op.kind} dropped (${reason}) undelivered: ${op.docId}`);
+			const name = noteName(op.from?.[0] ?? opPath(op) ?? "");
+			if (reason === "unsure" && name) {
+				notify.error(
+					t(
+						"“{name}” may have changed after you deleted it, so it was kept. Delete it again if you still want to.",
+						{ name },
+					),
+				);
+			} else if (reason === "stale" && name) {
+				notify.error(
+					op.kind === "delete"
+						? t("“{name}” was changed after you deleted it, so it was kept.", { name })
+						: t("“{name}” was moved, renamed or deleted elsewhere, so your change was not made.", {
+								name,
+							}),
+				);
+			}
+			refreshList();
+		},
+		// After a reload no mutation waits for the op, so its message comes from here.
+		onUnclaimedDrop: (op) =>
+			notify.error(op.kind === "delete" ? t("Delete failed.") : t("Rename failed.")),
+		// The note stays in the list, and opens with its text.
+		onRefused: (op) => {
+			const name = noteName(opPath(op) ?? "");
+			notify.error(
+				t("The server did not accept “{name}”. It is still in this browser: rename or copy it.", {
+					name,
+				}),
+				{ id: `op-refused-${op.docId}` },
+			);
+			refreshList();
+		},
+		onHandledElsewhere: () => refreshList(),
+		onDelivered: (op, claimed) => {
+			if (op.kind === "text") {
+				// Its body may have been read before the text was there.
+				queryClient.invalidateQueries({ queryKey: ["note", vaultId, op.docId] });
+			} else if (!claimed) {
+				refreshList(); // a waiting mutation refreshes the list itself
+			}
+		},
+		onFlushed: () => {
+			if (listStale) {
+				listStale = false;
+				refreshTree.schedule();
+			}
+		},
+		onStuck: (op) => {
+			const name = noteName(opPath(op) ?? "");
+			if (op.kind !== "delete") {
+				notify.error(t("“{name}” isn't saved on the server yet. Still trying.", { name }));
+			} else if (name) {
+				notify.error(t("“{name}” isn't deleted on the server yet. Still trying.", { name }));
+			}
+		},
 		onLimitSurfaced: () => notify.error(t("You've hit your note limit — upgrade to add more.")),
 		persister: createIndexedDbPersister(userId, vaultId),
 		mintId: () => uuid7(),
 	});
 	const queue = opQueue;
-	opQueue.start().catch(() => {
-		// start() only reads persisted ops; a failure just means no restore
-	});
-	// Drive the queue's join gate off the CRDT sync status — the same source of
-	// truth joinedCrdtChannel() gates sends on. "synced" flushes held ops; any
-	// other state holds them (so a disconnect doesn't burn the retry budget).
-	const driveJoinGate = (s: string) => {
-		if (s === "synced") {
-			queue.joined().catch(() => {
-				// a flush error is transient; the 5s ticker re-drives due ops
-			});
-		} else {
-			queue.left();
-		}
+	setHeldOps({ vaultId, pending: () => queue.pending() });
+	opQueue
+		.start()
+		.then(() => {
+			// The tree may have loaded before the saved ops did.
+			queryClient.setQueryData<VaultTree>(["vault-tree", vaultId], (tree) =>
+				tree ? applyHeldOps(tree, heldOps(vaultId)) : tree,
+			);
+		})
+		.catch(() => {
+			// start() only reads persisted ops; a failure just means no restore
+		});
+	// Hold ops from the moment the topic is gone. Phoenix would buffer a push made
+	// now and send it on the rejoin, however late and unchecked.
+	const holdOps = () => {
+		opsLive = false;
+		queue.left();
 	};
-	opQueueUnsub = subscribeToCrdtSyncStatus(driveJoinGate);
-	// subscribe() doesn't fire for the current value — cover the (rare) case where
-	// the topic is already joined by the time we wired up.
-	driveJoinGate(getCrdtSyncStatus());
+	crdtChannel.onError(holdOps);
 	// doc_id IS the note_id on the wire (id-keyed CRDT doc_id) — no path
 	// splitting needed.
 	crdtChannel.on("crdt_msg", (p: { doc_id: string; b64: string; gen?: number }) => {
@@ -844,10 +960,16 @@ export async function connectChannel({
 			queue.clearRefusal();
 			rlog().info("crdt", "crdt channel joined — live note sync active");
 			notifyCrdtChannelJoined();
+			opsLive = true;
+			serverRow = makeServerRow(vaultId); // what it read before the gap is old
+			queue.joined().catch(() => {
+				// a flush error is transient; the 5s ticker re-drives due ops
+			});
 		})
 		.receive("error", (resp) => {
 			rlog().error("crdt", `crdt channel join FAILED: ${JSON.stringify(resp).slice(0, 200)}`);
 			notifyCrdtChannelError();
+			holdOps();
 			console.error("CRDT channel join failed", resp);
 			if (isPermanentJoinRefusal(resp)) {
 				queue.refuse(resp.reason);
@@ -871,14 +993,25 @@ export async function connectChannel({
  * delivered on reconnect, not dropped. Falls back to a direct (reject-fast) send
  * only when no connection/queue exists.
  */
-export function crdtCreateNote(docId: string, path: string): Promise<string> {
-	return opQueue
-		? opQueue.enqueueCreate(docId, path)
-		: sendCrdtCreate(joinedCrdtChannel(), docId, path);
+export async function crdtCreateNote(
+	docId: string,
+	path: string,
+	what: CreateKind = {},
+): Promise<string> {
+	assertVault("crdt_create");
+	return await (opQueue
+		? opQueue.enqueueCreate(docId, path, what)
+		: sendCrdtCreate(joinedCrdtChannel(), docId, path));
 }
 
-export function crdtDeleteNote(docId: string): Promise<{ doc_id: string }> {
-	return opQueue ? opQueue.enqueueDelete(docId) : sendCrdtDelete(joinedCrdtChannel(), docId);
+export async function crdtDeleteNote(
+	docId: string,
+	row?: { path: string; updated_at: string },
+): Promise<{ doc_id: string }> {
+	assertVault("crdt_delete");
+	return await (opQueue
+		? opQueue.enqueueDelete(docId, row)
+		: sendCrdtDelete(joinedCrdtChannel(), docId));
 }
 
 /**
@@ -902,6 +1035,7 @@ export async function crdtCreateNoteWithContent(
 	if (!path.endsWith(".md")) {
 		throw new CrdtOpError("not_markdown", "crdt_create");
 	}
+	assertVault("crdt_create");
 	const b64 = buildGenesisFrame(markdown);
 	const res = await sendCrdtCreateWithContent(joinedCrdtChannel(), docId, path, b64);
 	// ADOPT guard: unlike a bare crdt_create (adopt-safe — no content to lose),
@@ -1090,13 +1224,10 @@ export function disconnectChannel() {
 	// already discards its eventual result.
 	tokenRefreshInFlight = false;
 	__resetNoteChangeBatch();
-	if (opQueueUnsub) {
-		opQueueUnsub();
-		opQueueUnsub = null;
-	}
 	if (opQueue) {
 		opQueue.stop();
 		opQueue = null;
+		setHeldOps(null);
 	}
 	if (crdtChannel) {
 		crdtChannel.leave();

@@ -17,7 +17,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { useT } from "@/i18n/locale-provider";
 import { notify } from "@/lib/notify";
 import { serverErrorMessage } from "@/lib/server-error";
-import { isInvalidId, isNotFound } from "../api/client";
+import { isInvalidId, isNotFound, UnsentNoteError } from "../api/client";
 import type { Note } from "../api/queries";
 import {
 	useBatchMoveNotes,
@@ -519,7 +519,9 @@ export default function NotePage() {
 	if (isInvalidId(error)) {
 		return <NoteNotFoundPane />;
 	}
-	if (error) {
+	// Its text is here, not on the server: a load, not a failure.
+	const unsent = error instanceof UnsentNoteError;
+	if (error && !unsent) {
 		// The ROUTED note failed for a reason other than "it's gone" — never
 		// paper over that with the held pair.
 		return (
@@ -534,7 +536,7 @@ export default function NotePage() {
 		// Nothing has ever been committed: this is the cold first open, the one
 		// case where a spinner is the honest answer. A `routedNote` here means its
 		// data has landed and only its doc is outstanding — still a load, not a 404.
-		return routedNote || isLoading ? (
+		return routedNote || isLoading || unsent ? (
 			<LoadingPane />
 		) : (
 			<p className="p-6 text-muted-foreground">{t("Note not found")}</p>

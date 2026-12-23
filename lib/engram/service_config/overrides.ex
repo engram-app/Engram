@@ -286,6 +286,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # (`Engram.Notes.LeftoverProperties`), flags-only, default OFF. Turning it
     # on starts the audit over; off never does.
     body_audit_leftovers: :boolean,
+    # Old stored bodies into version history (`Engram.Workers.BodyKeepRun`),
+    # flags-only, default OFF: `dry_run` counts, `on` copies.
+    body_keep: {:enum, ~w(off dry_run on)},
     # SQL phase 2 B2 (`Engram.Notes.BodyRead`): note text reads derive from
     # the CRDT state instead of decrypting `content_ct`. Default false (the
     # kill switch); writes still store both columns.
@@ -408,6 +411,7 @@ defmodule Engram.ServiceConfig.Overrides do
     keyword_vector_drop: :flags_only,
     keyword_vector_drop_confirm: :flags_only,
     rebuild_report: :flags_only,
+    body_keep: :flags_only,
     path_write_stop: :flags_only,
     analytics_raw_retention: :flags_only,
     trash_purge: :flags_only,
