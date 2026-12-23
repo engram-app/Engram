@@ -4,7 +4,7 @@ defmodule Engram.Notes.KeylessBatchReadsTest do
   # (`Location.names_only?/0`), in a vault with no moved folder. There
   # `Location.named?/2` is the moved-folder probe alone (false), and a caller
   # that keyed the rows it found by `path_hmac` answered "not found" for
-  # every keyless note (staging: 434 of 434 via MCP get_notes).
+  # every keyless note (staging: 434 of 434 via MCP read_notes).
   use EngramWeb.ConnCase, async: false
 
   alias Engram.{Fixtures, KeylessNotes, Notes, Repo, ServiceConfig}
@@ -130,13 +130,13 @@ defmodule Engram.Notes.KeylessBatchReadsTest do
     assert got["Y/d.md"] == :over_budget
   end
 
-  test "MCP get_notes finds every keyed and keyless path", ctx do
+  test "MCP read_notes finds every keyed and keyless path", ctx do
     %{conn: conn, vault: v, ids: ids} = ctx
     paths = Map.keys(ids)
 
     body =
       conn
-      |> call_tool("get_notes", %{"vault_id" => v.id, "paths" => paths, "format" => "json"})
+      |> call_tool("read_notes", %{"vault_id" => v.id, "paths" => paths, "format" => "json"})
       |> json_response(200)
 
     refute body["result"]["isError"], inspect(body)

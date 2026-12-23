@@ -31,7 +31,7 @@ defmodule Engram.MCP.HandlersLinksTest do
   end
 
   defp get(u, v, args),
-    do: Handlers.handle("get_notes", u, v, Map.put(args, "include_links", true))
+    do: Handlers.handle("read_notes", u, v, Map.put(args, "include_links", true))
 
   test "found notes carry backlinks, outgoing and unresolved; a miss carries none", %{
     user: u,
@@ -59,7 +59,7 @@ defmodule Engram.MCP.HandlersLinksTest do
   # over-budget note or a miss gets no links, but the found notes still see
   # each other (and the over-budget note as a backlink source).
   test "links for several notes come from one batched read each", %{user: u, a: a} do
-    big = "[[A]] " <> String.duplicate("x", Handlers.get_notes_budget())
+    big = "[[A]] " <> String.duplicate("x", Engram.MCP.Page.max_bytes())
 
     seed(u, a, [
       {"A.md", "see [[B]]"},
@@ -73,7 +73,7 @@ defmodule Engram.MCP.HandlersLinksTest do
 
     paths = ["A.md", "B.md", "Big.md", "Nope.md"]
     queries = link_reads.(fn -> send(self(), {:got, get(u, a, %{"paths" => paths})}) end)
-    assert_received {:got, {:ok, _text, %{"notes" => [na, nb, nbig, missing]}}}
+    assert_received {:got, {:ok, _text, %{"notes" => [na, nb], "next_cursor" => next}}}
 
     # 2, still independent of the note count: the target keys incoming edges
     # use (so backlinks only verify spellings a link uses, #2175 delta check),
@@ -87,14 +87,12 @@ defmodule Engram.MCP.HandlersLinksTest do
     assert nb["backlinks"] == ["A.md"]
     assert nb["outgoing"] == ["A.md"]
     assert nb["unresolved"] == ["Ghost"]
-    assert nbig["error"] =~ "own call"
-    refute Map.has_key?(nbig, "backlinks")
-    assert missing == %{"path" => "Nope.md", "found" => false}
+    assert is_binary(next)
   end
 
   # An edge resolved to an attachment was in neither "outgoing" (note paths)
   # nor "unresolved" (it is not dangling): it vanished. It gets its own list,
-  # because get_notes cannot read an attachment path.
+  # because read_notes cannot read an attachment path.
   test "attachment links are listed under attachments, not outgoing", %{user: u, a: a} do
     Engram.Fixtures.insert_attachment!(u, a, %{path: "img/pic.png"})
 
@@ -163,7 +161,7 @@ defmodule Engram.MCP.HandlersLinksTest do
     assert text =~ "New.md"
   end
 
-  # get_notes parses the returned text; `links_payload/3` reads the stored
+  # read_notes parses the returned text; `links_payload/3` reads the stored
   # rows by id. On a converged note every list, attachments included, matches.
   test "read-time links list attachments exactly as the stored rows do", %{user: u, a: a} do
     for p <- ["img/pic.png", "doc.pdf"], do: Engram.Fixtures.insert_attachment!(u, a, %{path: p})
@@ -225,7 +223,7 @@ defmodule Engram.MCP.HandlersLinksTest do
     seed(u, a, [{"A.md", "a"}])
 
     for args <- [%{"paths" => ["A.md"]}, %{"paths" => ["A.md"], "include_links" => nil}] do
-      {:ok, _, %{"notes" => [n]}} = Handlers.handle("get_notes", u, a, args)
+      {:ok, _, %{"notes" => [n]}} = Handlers.handle("read_notes", u, a, args)
       refute Map.has_key?(n, "backlinks")
       refute Map.has_key?(n, "outgoing")
       refute Map.has_key?(n, "links_truncated")

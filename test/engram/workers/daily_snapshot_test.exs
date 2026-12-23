@@ -85,16 +85,16 @@ defmodule Engram.Workers.DailySnapshotTest do
     event(user, "search_performed", %{"status" => "ok"}, today())
     event(user, "mcp_tool_called", %{"tool" => "search_notes", "calls" => 4}, d)
     event(user, "mcp_tool_called", %{"tool" => "search_notes", "calls" => 1}, d)
-    event(user, "mcp_tool_called", %{"tool" => "get_notes", "calls" => 2}, d)
+    event(user, "mcp_tool_called", %{"tool" => "read_notes", "calls" => 2}, d)
     # Counts the periodic flush sent on their own (Analytics.Folds).
-    event(user, "mcp_tool_called_rollup", %{"tool" => "get_notes", "calls" => 3}, d)
+    event(user, "mcp_tool_called_rollup", %{"tool" => "read_notes", "calls" => 3}, d)
     event(user, "surface_active", %{"surface" => "web", "client_type" => "web"}, d)
 
     assert :ok = run_job()
 
     row = user_row(user)
     assert row.searches == 2
-    assert row.mcp_tool_calls == %{"search_notes" => 5, "get_notes" => 5}
+    assert row.mcp_tool_calls == %{"search_notes" => 5, "read_notes" => 5}
     assert row.web_edited
   end
 

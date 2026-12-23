@@ -54,6 +54,28 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
         do: assert(key in Overrides.flags_only())
   end
 
+  test "the 4-bit vector's steps are flag keys, the drop's two flags-only, none set by default" do
+    for key <- [:dense4_add, :dense4_write, :dense4_fill, :dense4_read, :dense4_create] do
+      assert {:ok, ^key} = Overrides.flag_key(Atom.to_string(key))
+      refute key in Overrides.flags_only()
+      assert :ok = Overrides.validate(key, true)
+      assert {:error, _} = Overrides.validate(key, "on")
+      assert Engram.ServiceConfig.get(key, false) == false
+    end
+
+    # Qdrant's strict mode refuses a search above either ceiling.
+    for {key, max} <- [dense4_oversampling: 4, dense4_hnsw_ef: 512] do
+      assert :ok = Overrides.validate(key, max)
+      assert {:error, _} = Overrides.validate(key, max + 1)
+      assert {:error, _} = Overrides.validate(key, 0)
+    end
+
+    assert :ok = Overrides.validate(:dense4_fill_points_per_s, 250)
+
+    for key <- [:dense_vector_drop, :dense_vector_drop_confirm],
+        do: assert(key in Overrides.flags_only())
+  end
+
   test "the leftover count's switch is a flags-only boolean, default off" do
     assert {:ok, :body_audit_leftovers} = Overrides.flag_key("body_audit_leftovers")
     assert :body_audit_leftovers in Overrides.flags_only()

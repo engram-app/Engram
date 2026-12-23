@@ -603,7 +603,7 @@ defmodule Engram.LinksTest do
       assert Links.backlinks_limit() == 200
     end
 
-    # `opts[:limit]` lets a caller (get_notes' include_links) probe for
+    # `opts[:limit]` lets a caller (read_notes' include_links) probe for
     # truncation with `limit: n + 1` without manufacturing 200+ real edges;
     # a plain call with no opts must stay byte-identical to before.
     test "opts[:limit] overrides the cap for a single call", %{user: user, vault: vault} do
@@ -623,7 +623,7 @@ defmodule Engram.LinksTest do
     end
 
     # A source note with several edges to the same target must count once,
-    # not once per edge. This was the false-positive get_notes' truncation
+    # not once per edge. This was the false-positive read_notes' truncation
     # probe hit before this option existed.
     test "opts[:distinct_sources] collapses one source's multiple edges to one row", %{
       user: user,

@@ -91,6 +91,17 @@ defmodule Engram.Jobs do
       period: :infinity,
       states: [:available, :scheduled, :retryable]
     ],
+    Engram.Workers.DropDenseVectors => [
+      fields: [:worker],
+      period: :infinity,
+      states: [:available, :scheduled, :retryable]
+    ],
+    # One run fleet-wide, its hops one snoozed job.
+    Engram.Workers.FillDense4 => [
+      fields: [:worker],
+      period: :infinity,
+      states: :incomplete
+    ],
     Engram.Workers.RebuildReport => [period: 600, states: :incomplete],
     # As the audit: one run fleet-wide, its hops one snoozed job.
     Engram.Workers.BodyKeepRun => [

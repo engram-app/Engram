@@ -349,6 +349,36 @@ defmodule Engram.Notes.PropertyCopiesTest do
     end
   end
 
+  test "update_frontmatter changes no property it was not given", %{user: u, vault: v} do
+    # With a base_hash the edit runs on the stored text, else on the state's.
+    # Stored text that is not YAML is refused, and nothing is written.
+    refused =
+      for {text, i} <- Enum.with_index(@bare),
+          base? <- [false, true],
+          not updated?(u, v, text, i, base?),
+          do: {text, base?}
+
+    assert refused == [{":,x", true}, {"-\tx", true}, {"a:\tx", true}]
+  end
+
+  defp updated?(u, v, text, i, base?) do
+    path = "F/#{i}#{base?}.md"
+    {id, _old} = old!(u, v, path, [{"p", text}, {"r", "plain"}])
+    {:ok, %{content_hash: hash}} = Notes.get_note(u, v, path)
+    args = %{"path" => path, "set" => %{"r" => "new"}}
+    args = if base?, do: Map.put(args, "base_hash", hash), else: args
+
+    case Handlers.handle("update_frontmatter", u, v, args) do
+      {:ok, _, _} ->
+        assert {text, base?, held(u, id)} == {text, base?, [{"p", text}, {"r", "new"}]}
+        true
+
+      {:error, "The note's frontmatter is not valid YAML." <> _} ->
+        assert {text, base?, held(u, id)} == {text, base?, [{"p", text}, {"r", "plain"}]}
+        false
+    end
+  end
+
   # Its text is no longer what the server serves, so nothing says it was left
   # alone: the bare value is read as YAML reads it. A version check refuses it.
   test "a client that read before the last save", %{user: u, vault: v} do
@@ -735,7 +765,7 @@ defmodule Engram.Notes.PropertyCopiesTest do
     end
 
     {:ok, said, reply} = write.(old <> "first\n", base)
-    assert said =~ "another value than in the text you sent. Read it with get_notes"
+    assert said =~ "another value than in the text you sent. Read it with read_notes"
     refute Map.has_key?(reply, "content_hash")
     assert {:error, _} = write.(old <> "second\n", reply["content_hash"])
     assert held(u, id) == [{"p", ".5"}]

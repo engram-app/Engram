@@ -483,10 +483,10 @@ defmodule EngramWeb.VaultAccessAttackTest do
 
       test "MCP: NONE vault name gives the same refusal as a made-up name (no oracle)", ctx do
         token = credential(ctx, @kind, levels(ctx))
-        real = tool(token, "get_notes", %{"vault_id" => "Hidden", "paths" => ["Dir/a.md"]})
+        real = tool(token, "read_notes", %{"vault_id" => "Hidden", "paths" => ["Dir/a.md"]})
 
         fake =
-          tool(token, "get_notes", %{"vault_id" => "NoSuchVaultXyz", "paths" => ["Dir/a.md"]})
+          tool(token, "read_notes", %{"vault_id" => "NoSuchVaultXyz", "paths" => ["Dir/a.md"]})
 
         strip = fn body, name ->
           body |> get_in(["result", "content"]) |> inspect() |> String.replace(name, "<V>")
@@ -546,11 +546,15 @@ defmodule EngramWeb.VaultAccessAttackTest do
     "delete_attachment" => %{"path" => "a.png"},
     "get_attachment_download_target" => %{"path" => "f.txt"},
     "create_upload_link" => %{"folder" => "Inbox"},
+    "upload_attachment" => %{"folder" => "Inbox"},
+    "move_item" => %{"paths" => ["Dir/a.md"], "to" => "Dir/z.md"},
+    "delete_item" => %{"paths" => ["Dir/a.md", "Dir/"], "recursive" => true},
+    "update_frontmatter" => %{"path" => "Dir/a.md", "set" => %{"pwn" => true}},
     "import_chat_files" => %{
       "folder" => "Inbox",
       "files" => [%{"download_url" => "https://files.oaiusercontent.com/f1", "file_id" => "f1"}]
     },
-    "get_notes" => %{"paths" => ["Dir/a.md"], "include_links" => true},
+    "read_notes" => %{"paths" => ["Dir/a.md"], "include_links" => true},
     "search_notes" => %{"query" => "secret"},
     "list_folder" => %{"folder" => "Dir"},
     "suggest_folder" => %{"description" => "secret"}
@@ -1156,7 +1160,7 @@ defmodule EngramWeb.VaultAccessAttackTest do
 
       # R went from read to none (default none): unreadable. The grant now
       # writes nowhere, so any upload is refused before a vault is resolved.
-      read_r = tool(fresh, "get_notes", %{"vault_id" => ctx.r.id, "paths" => ["Dir/a.md"]})
+      read_r = tool(fresh, "read_notes", %{"vault_id" => ctx.r.id, "paths" => ["Dir/a.md"]})
       assert refused_tool?(read_r)
       refute inspect(read_r) =~ "secret in Readable"
       assert json_response(upload(fresh, ctx.r), 403) == %{"error" => "read_only_grant"}

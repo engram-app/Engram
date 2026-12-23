@@ -200,15 +200,17 @@ defmodule Engram.PromEx.Search do
           unit: {:native, :millisecond}
         ),
         # Search silently fell back to keyword-only because the query embed
-        # failed. This is invisible in the metrics above — a degraded search is
-        # still `status: :ok` with results — so without this counter an operator
-        # whose embedder is slow or down just gets quietly worse search. `reason`
-        # is `Search.error_label/1`, deliberately bounded for cardinality.
+        # failed (`cause: :embed`) or the vector store was down while kwsearch
+        # answered (`cause: :dense`). This is invisible in the metrics above — a
+        # degraded search is still `status: :ok` with results — so without this
+        # counter an operator whose embedder or vector store is slow or down
+        # just gets quietly worse search. `reason` is `Search.error_label/1`,
+        # deliberately bounded for cardinality.
         counter(
           metric_prefix ++ [:degraded, :total],
           event_name: @degraded_event,
-          description: "Searches that degraded to a single leg (embed failure).",
-          tags: [:leg, :reason]
+          description: "Searches that degraded to a single leg, by what failed and why.",
+          tags: [:leg, :cause, :reason]
         ),
         # A search that returned an error (the caller sees "Search
         # unavailable."), by the store it failed in and a bounded reason.

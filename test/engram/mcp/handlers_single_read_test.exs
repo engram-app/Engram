@@ -368,7 +368,7 @@ defmodule Engram.MCP.HandlersSingleReadTest do
   defp read_note(conn) do
     body =
       conn
-      |> call_tool("get_notes", %{"paths" => ["a.md"], "format" => "both"})
+      |> call_tool("read_notes", %{"paths" => ["a.md"], "format" => "both"})
       |> tool_ok!()
       |> json_response(200)
 
@@ -384,7 +384,7 @@ defmodule Engram.MCP.HandlersSingleReadTest do
     Engram.Crypto.hmac_content_hash(key, text)
   end
 
-  test "get_notes and REST GET serve an unfolded tail edit", ctx do
+  test "read_notes and REST GET serve an unfolded tail edit", ctx do
     %{conn: conn, user: user, vault: vault} = ctx
     {id, doc} = base_doc(user, vault)
     land_tail(user, vault, id, doc, &(&1 <> "TAILEDIT\n"))
@@ -446,7 +446,7 @@ defmodule Engram.MCP.HandlersSingleReadTest do
 
     body = json_response(conn, 200)
     assert body["result"]["isError"], inspect(body)
-    assert result_text(body) =~ "get_notes"
+    assert result_text(body) =~ "read_notes"
     assert body["result"]["_meta"]["engram.page/error_code"] == "version_conflict"
 
     text = text_of(user, vault, "a.md")
@@ -458,7 +458,7 @@ defmodule Engram.MCP.HandlersSingleReadTest do
        ctx do
     body =
       ctx.conn
-      |> call_tool("get_notes", %{"paths" => ["a.md"], "section" => "Body", "format" => "both"})
+      |> call_tool("read_notes", %{"paths" => ["a.md"], "section" => "Body", "format" => "both"})
       |> tool_ok!()
       |> json_response(200)
 
@@ -474,7 +474,7 @@ defmodule Engram.MCP.HandlersSingleReadTest do
   test "an outline read hands back no hash either", ctx do
     body =
       ctx.conn
-      |> call_tool("get_notes", %{"paths" => ["a.md"], "outline" => true, "format" => "both"})
+      |> call_tool("read_notes", %{"paths" => ["a.md"], "outline" => true, "format" => "both"})
       |> tool_ok!()
       |> json_response(200)
 
@@ -509,7 +509,7 @@ defmodule Engram.MCP.HandlersSingleReadTest do
 
     Engram.DataCase.clear_request_caches()
     args = %{"paths" => ["a.md", "b.md"], "format" => "both"}
-    call = fn -> call_tool(conn, "get_notes", args) |> tool_ok!() end
+    call = fn -> call_tool(conn, "read_notes", args) |> tool_ok!() end
     call.()
     {conn2, qs} = QueryRecorder.record(call)
 
@@ -751,7 +751,7 @@ defmodule Engram.MCP.HandlersSingleReadTest do
       |> json_response(200)
     end
 
-    test "MCP write_note with the get_notes hash writes over #{name}", ctx do
+    test "MCP write_note with the read_notes hash writes over #{name}", ctx do
       %{conn: conn, user: user, vault: vault} = ctx
       path = unquote(path)
       {id, doc} = base_doc(user, vault, path)
@@ -759,7 +759,7 @@ defmodule Engram.MCP.HandlersSingleReadTest do
 
       [note] =
         conn
-        |> call_tool("get_notes", %{"paths" => [path], "format" => "both"})
+        |> call_tool("read_notes", %{"paths" => [path], "format" => "both"})
         |> tool_ok!()
         |> json_response(200)
         |> get_in(["result", "structuredContent", "notes"])
@@ -819,7 +819,7 @@ defmodule Engram.MCP.HandlersSingleReadTest do
       |> json_response(200)
 
     assert body["result"]["isError"], inspect(body)
-    assert result_text(body) =~ "get_notes"
+    assert result_text(body) =~ "read_notes"
     assert body["result"]["_meta"]["engram.page/error_code"] == "version_conflict"
     assert text_of(user, vault, "a.md") == before
   end

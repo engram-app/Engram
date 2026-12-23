@@ -185,7 +185,7 @@ defmodule Engram.Notes.BodyReadTest do
       assert {:ok, %{content: ^text}} = Notes.get_note(user, vault, "R/Reader.md")
     end
 
-    test "MCP get_notes", %{user: user, vault: vault, text: text} do
+    test "MCP read_notes", %{user: user, vault: vault, text: text} do
       [{_, fetch}] = Notes.get_notes_within(user, vault, ["R/Reader.md"], 1_000_000)
       assert %{content: ^text} = fetch.()
     end

@@ -13,6 +13,9 @@ defmodule Engram.MCP.ToolsDescriptionsTest do
     "delete_attachment" => ~w(delete_note delete_folder),
     "list_folder" => ~w(search_notes),
     "list_vaults" => ~w(vault_id),
+    "create_note" => ~w(write_note),
+    "delete_item" => ~w(restore_deleted),
+    "restore_deleted" => ~w(delete_item),
     "rename_note" => ~w(rename_folder move_attachment),
     "rename_folder" => ~w(rename_note)
   }
@@ -41,18 +44,17 @@ defmodule Engram.MCP.ToolsDescriptionsTest do
   end
 
   # #2506: edit_note and append_to_note enforce an optional base_hash
-  # (#2486), so an agent must be told it can send one: in the description and
-  # as a schema property shaped like write_note's.
-  for tool <- ~w(write_note edit_note append_to_note) do
+  # (#2486), so an agent must be told it can send one, and where from. The
+  # property says it once; the description does not repeat it (size budget).
+  for tool <- ~w(write_note edit_note append_to_note update_frontmatter) do
     test "#{tool} describes and declares base_hash" do
       [t] = Enum.filter(Tools.wire_list(), &(&1["name"] == unquote(tool)))
-      assert t["description"] =~ "base_hash"
-      assert t["description"] =~ "get_notes"
 
       assert %{"type" => "string", "description" => desc} =
                t["inputSchema"]["properties"]["base_hash"]
 
       assert desc =~ "content_hash"
+      assert desc =~ "read_notes"
       refute "base_hash" in (t["inputSchema"]["required"] || [])
     end
   end
@@ -64,18 +66,10 @@ defmodule Engram.MCP.ToolsDescriptionsTest do
   end
 
   # Task 3.6: a listed tool must never point a client at a retired name.
-  # Word-boundary matched: "get_note" must not false-positive on "get_notes".
-  @retired_name_patterns [
-    ~r/\bget_note\b/,
-    ~r/\blist_folders\b/,
-    ~r/\bpatch_note\b/,
-    ~r/\bupdate_section\b/,
-    ~r/\bset_vault\b/
-  ]
-
+  # Word-boundary matched: "get_note" must not false-positive on "read_notes".
   test "no listed tool description or schema text mentions a retired name" do
-    for t <- Tools.wire_list(), s <- strings(t), pattern <- @retired_name_patterns do
-      refute s =~ pattern, "#{t["name"]} mentions a retired tool: #{s}"
+    for t <- Tools.wire_list(), s <- strings(t), old <- Tools.aliases() do
+      refute s =~ ~r/\b#{old.name}\b/, "#{t["name"]} mentions a retired tool: #{s}"
     end
   end
 

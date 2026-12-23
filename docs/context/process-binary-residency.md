@@ -22,7 +22,7 @@ verified 2026-12-12: a WebSocket connection and a channel idle 16 s were both
 in `:gen_server.loop_hibernate/4` holding 0 B), and
 collect on their 5th next keepalive request. A request runs inside that
 process, so a large reply's binaries stayed pinned up to 15 s after the send
-(one 4 MB `get_notes` reply: ~4x the note). `EngramWeb.LargeJson.send/2`
+(one 4 MB `read_notes` reply: ~4x the note). `EngramWeb.LargeJson.send/2`
 collects right after a reply whose pre-encoded strings add up to 64 KB or
 more (a full sweep costs ~0.2 ms; a few-KB note is not worth one)
 (`test/engram_web/controllers/mcp_get_notes_memory_test.exs`).
@@ -85,4 +85,4 @@ a value that never drops while the process is idle is pinned garbage.
 - Never cap or reject a user's frames to fix a memory spike: collect instead.
 - A controller that sends note text goes through `EngramWeb.LargeJson.send/2`,
   not `json/2`. A string that appears twice in a reply (MCP text block and
-  `structuredContent`, `get_notes` with `format: "both"`) is escaped once and shared (`Engram.JsonStrings.Text`).
+  `structuredContent`, `read_notes` with `format: "both"`) is escaped once and shared (`Engram.JsonStrings.Text`).

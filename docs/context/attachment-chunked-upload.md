@@ -4,9 +4,9 @@ _Last verified: 2026-10-19_
 
 Attachments of any size sync. A file up to `EngramWeb.Endpoint.max_body_bytes/0`
 (11_000_000) goes up in one raw request; a larger file uses the parts protocol
-below. The MCP tool `get_attachment_upload_target` tells an agent which to use
+below. The MCP tool `upload_attachment` (source `agent`) tells an agent which to use
 and returns the same token surface for both.
-Its read twin, `get_attachment_download_target`, returns the
+Its read twin, `get_notes` with an attachment path, returns the
 `GET /api/attachments/<path>?raw=1` URL (plus size and mime) for the same MCP
 token; the server opens v2 and v3 files, so the agent gets plaintext.
 

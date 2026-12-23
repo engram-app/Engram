@@ -179,7 +179,7 @@ defmodule EngramWeb.VaultAccessLevelsTest do
   end
 
   defp reads(:oauth, token, vault) do
-    body = tool(token, "get_notes", %{"vault_id" => vault.id, "paths" => ["a.md"]})
+    body = tool(token, "read_notes", %{"vault_id" => vault.id, "paths" => ["a.md"]})
     refute body["error"], inspect(body)
     text = body["result"]["content"] |> Enum.map_join(" ", & &1["text"])
 
@@ -312,7 +312,7 @@ defmodule EngramWeb.VaultAccessLevelsTest do
         body =
           ctx
           |> credential(unquote(kind), levels(ctx, "none"))
-          |> tool("get_notes", %{"vault_id" => ctx.n.id, "paths" => ["a.md"]})
+          |> tool("read_notes", %{"vault_id" => ctx.n.id, "paths" => ["a.md"]})
 
         text = body |> get_in(["result", "content"]) |> Enum.map_join(" ", & &1["text"])
         assert text =~ "(it can reach 2)"
@@ -323,7 +323,7 @@ defmodule EngramWeb.VaultAccessLevelsTest do
         body =
           ctx
           |> credential(unquote(kind), {%{to_string(ctx.n.id) => "none"}, "read"})
-          |> tool("get_notes", %{"vault_id" => ctx.n.id, "paths" => ["a.md"]})
+          |> tool("read_notes", %{"vault_id" => ctx.n.id, "paths" => ["a.md"]})
 
         text = body |> get_in(["result", "content"]) |> Enum.map_join(" ", & &1["text"])
         assert text =~ "(it can reach 2)"
@@ -333,7 +333,7 @@ defmodule EngramWeb.VaultAccessLevelsTest do
         body =
           ctx
           |> credential(unquote(kind), levels(ctx, "none"))
-          |> tool("get_notes", %{"vault_id" => ctx.r.id, "paths" => ["a.md"]})
+          |> tool("read_notes", %{"vault_id" => ctx.r.id, "paths" => ["a.md"]})
 
         assert body |> get_in(["result", "content"]) |> Enum.map_join(" ", & &1["text"]) =~
                  "in Readable"
@@ -361,7 +361,7 @@ defmodule EngramWeb.VaultAccessLevelsTest do
         assert reads(unquote(kind), token, later) == :refused
         assert http_write(unquote(kind), token, later).status == 404
 
-        assert tool(token, "get_notes", %{"vault_id" => later.id, "paths" => ["a.md"]})["result"][
+        assert tool(token, "read_notes", %{"vault_id" => later.id, "paths" => ["a.md"]})["result"][
                  "isError"
                ]
 

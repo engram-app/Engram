@@ -31,8 +31,8 @@ defmodule Engram.PromEx.Mcp do
   (`:host_not_allowed | :owner_refused | :owner_unchecked`). The host is in
   the `chat_file_host_refused` log line, never a tag: the caller chooses it.
 
-  Cardinality contract: `:tool` is a closed-set atom (17 listed tools plus 5
-  deprecated aliases still dispatched under their own name, see
+  Cardinality contract: `:tool` is a closed-set atom (the listed tools plus the
+  retired names still dispatched under their own name, see
   `Engram.MCP.Tools.list/0` and `Engram.MCP.Tools.aliases/0`). `:status` is
   `:ok | :error | :invalid_args`. NEVER add user_id or args.
   """

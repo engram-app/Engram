@@ -4,7 +4,7 @@ defmodule Engram.MCP.Tools do
   Each tool maps to a handler function in Engram.MCP.Handlers.
   """
 
-  alias Engram.MCP.Handlers
+  alias Engram.MCP.{Handlers, Items}
 
   # `outputSchema` is OPTIONAL and added per-tool (#1660). Declaring it is a
   # promise: a tool that advertises one MUST return `structuredContent` on
@@ -39,13 +39,15 @@ defmodule Engram.MCP.Tools do
   # Deliberately NOT `"format" => "uuid"`: the field accepts a vault NAME too,
   # and advertising a uuid format makes strict clients reject a valid name
   # before it ever reaches us.
+  # An optional write guard, on every tool that changes part of a note.
+  @edit_base_hash_prop %{
+    "type" => "string",
+    "description" => "content_hash from read_notes: refuse if the note changed since"
+  }
+
   @vault_id_property %{
     "type" => "string",
-    "description" =>
-      "Target vault: its name (e.g. \"Engram\") or its UUID. REQUIRED when you own " <>
-        "more than one vault; the server keeps no active-vault state between calls, so " <>
-        "it must be passed on every vault-scoped call. Omit only if you have a single " <>
-        "vault. Call list_vaults if a name does not resolve."
+    "description" => "Vault name or ID. Required if you have several."
   }
 
   # The window depends on the plan (#609), and tools/list is not per user:
@@ -75,11 +77,11 @@ defmodule Engram.MCP.Tools do
       "type" => "integer",
       "description" =>
         "At least this many seconds until indexing starts; search can lag further. " <>
-          "Use get_notes to read the note until search finds it"
+          "Use read_notes to read the note until search finds it"
     },
     "search_note" => %{
       "type" => "string",
-      "description" => "When search will see this change; use get_notes until then"
+      "description" => "When search will see this change; use read_notes until then"
     }
   }
 
@@ -97,6 +99,8 @@ defmodule Engram.MCP.Tools do
     "send_feedback" => {"Send Feedback", false, true, false},
     "set_vault" => {"Check Vault", true, false, true},
     "search_notes" => {"Search Notes", true, false, true},
+    "list_properties" => {"List Properties", true, false, true},
+    "update_frontmatter" => {"Update Frontmatter", false, true, true},
     "list_tags" => {"List Tags", true, false, true},
     "list_fields" => {"List Fields", true, false, true},
     "list_folders" => {"List Folders", true, false, true},
@@ -104,6 +108,7 @@ defmodule Engram.MCP.Tools do
     "create_folder" => {"Create Folder", false, false, true},
     "suggest_folder" => {"Suggest Folder", true, false, true},
     "get_note" => {"Read Note", true, false, true},
+    "read_notes" => {"Read Notes", true, false, true},
     "get_notes" => {"Read Notes", true, false, true},
     "create_note" => {"Create Note", false, false, false},
     "write_note" => {"Write Note", false, true, true},
@@ -111,6 +116,8 @@ defmodule Engram.MCP.Tools do
     "edit_note" => {"Edit Note", false, true, false},
     "patch_note" => {"Find and Replace in Note", false, true, false},
     "update_section" => {"Replace Note Section", false, true, true},
+    "move_item" => {"Move or Rename", false, true, false},
+    "delete_item" => {"Delete", false, true, true},
     "rename_note" => {"Rename Note", false, true, false},
     "rename_folder" => {"Rename Folder", false, true, false},
     "delete_note" => {"Delete Note", false, true, true},
@@ -128,6 +135,7 @@ defmodule Engram.MCP.Tools do
     # Not read-only: it hands out a one-time link that writes files into the
     # vault (spec 2026-12-18 section 4.2), so read-only grants and vaults
     # are refused it. Not idempotent: each call mints a new link.
+    "upload_attachment" => {"Upload Attachment", false, false, false},
     "create_upload_link" => {"Create Upload Link", false, false, false},
     # Not read-only: it imports the chat's files into the vault (spec
     # 2026-12-18 section 7). Idempotent: the same files again report the
@@ -160,26 +168,18 @@ defmodule Engram.MCP.Tools do
     [
       list_vaults_def(),
       search_notes_def(),
-      list_tags_def(),
-      list_fields_def(),
+      list_properties_def(),
       list_folder_def(),
-      create_folder_def(),
-      suggest_folder_def(),
-      get_notes_def(),
+      read_notes_def(),
       create_note_def(),
       write_note_def(),
       append_to_note_def(),
       edit_note_def(),
-      rename_note_def(),
-      rename_folder_def(),
-      delete_note_def(),
-      delete_folder_def(),
-      move_attachment_def(),
-      delete_attachment_def(),
+      update_frontmatter_def(),
+      move_item_def(),
+      delete_item_def(),
       restore_deleted_def(),
-      get_attachment_upload_target_def(),
-      get_attachment_download_target_def(),
-      create_upload_link_def(),
+      upload_attachment_def(),
       import_chat_files_def(),
       send_feedback_def()
     ]
@@ -192,16 +192,50 @@ defmodule Engram.MCP.Tools do
   # alias only after 60 days AND 30 consecutive days of zero calls:
   #   sum by (tool) (increase(engram_prom_ex_mcp_tool_total{env="prod",tool="<old>"}[30d]))
   @retired %{
-    "get_note" => "get_notes",
+    "get_note" => "read_notes",
+    "get_notes" => "read_notes",
     "list_folders" => "list_folder",
     "patch_note" => "edit_note",
     "update_section" => "edit_note",
-    "set_vault" => "list_vaults"
+    "set_vault" => "list_vaults",
+    "rename_note" => "move_item",
+    "rename_folder" => "move_item",
+    "move_attachment" => "move_item",
+    "delete_note" => "delete_item",
+    "delete_folder" => "delete_item",
+    "delete_attachment" => "delete_item",
+    "list_tags" => "list_properties",
+    "list_fields" => "list_properties",
+    "create_folder" => "create_note",
+    "suggest_folder" => "create_note",
+    "get_attachment_download_target" => "read_notes",
+    "get_attachment_upload_target" => "upload_attachment",
+    "create_upload_link" => "upload_attachment"
   }
 
   @spec aliases() :: [tool_def()]
   def aliases do
-    [get_note_def(), list_folders_def(), patch_note_def(), update_section_def(), set_vault_def()]
+    [
+      get_note_def(),
+      get_notes_def(),
+      list_folders_def(),
+      patch_note_def(),
+      update_section_def(),
+      set_vault_def(),
+      rename_note_def(),
+      rename_folder_def(),
+      move_attachment_def(),
+      delete_note_def(),
+      delete_folder_def(),
+      delete_attachment_def(),
+      list_tags_def(),
+      list_fields_def(),
+      create_folder_def(),
+      suggest_folder_def(),
+      get_attachment_download_target_def(),
+      get_attachment_upload_target_def(),
+      create_upload_link_def()
+    ]
     |> Enum.map(fn tool ->
       tool = tool |> with_vault_id() |> with_annotations()
       Map.put(tool, :deprecated_for, Map.fetch!(@retired, tool.name))
@@ -256,7 +290,7 @@ defmodule Engram.MCP.Tools do
   # resource a host renders inline with its result. Hosts without MCP Apps
   # ignore it and show the text, which carries the link. Only while the
   # widget flag is on; the snapshot never lists the tool, so never reads it.
-  defp wire_meta("create_upload_link") do
+  defp wire_meta("upload_attachment") do
     if Engram.Attachments.UploadLinks.enabled?(:widget),
       do: %{"ui" => %{"resourceUri" => Engram.MCP.Resources.app_uri()}}
   end
@@ -270,13 +304,12 @@ defmodule Engram.MCP.Tools do
 
   # Tools behind a default-off flag: unlisted while it is off (their handler
   # refuses a direct call too).
-  @dark ~w(create_upload_link import_chat_files)
+  @dark ~w(import_chat_files)
 
   @doc "Whether `name` is listed only while its feature flag is on."
   @spec dark?(String.t()) :: boolean()
   def dark?(name), do: name in @dark
 
-  defp listed?("create_upload_link"), do: Engram.Attachments.UploadLinks.enabled?()
   defp listed?("import_chat_files"), do: Engram.Attachments.RemoteImport.enabled?()
   defp listed?(_name), do: true
 
@@ -302,9 +335,7 @@ defmodule Engram.MCP.Tools do
   defp with_vault_id(%{name: "search_notes"} = tool) do
     put_vault_id_property(tool, %{
       "type" => "string",
-      "description" =>
-        "Optional: limit the search to a single vault, by name (e.g. \"Engram\") or " <>
-          "UUID. Omit to search across ALL your vaults. Call list_vaults to see them."
+      "description" => "Vault name or ID. Omit to search every vault."
     })
   end
 
@@ -339,10 +370,7 @@ defmodule Engram.MCP.Tools do
     %{
       name: "list_vaults",
       description:
-        "List your vaults with their IDs, names and slugs. Call this first when you own " <>
-          "more than one vault: every other vault-scoped tool needs a vault_id (a name or ID " <>
-          "from this list) to know which vault to act on. search_notes without one searches " <>
-          "all vaults.",
+        "List the vaults this connection can use. Other tools take a name or ID as vault_id; search_notes without one searches them all.",
       inputSchema: %{"type" => "object", "properties" => %{}},
       outputSchema: %{
         "type" => "object",
@@ -396,11 +424,7 @@ defmodule Engram.MCP.Tools do
     %{
       name: "send_feedback",
       description:
-        "Send feedback to the Engram team: a bug, an idea, something confusing, something " <>
-          "that works well, or a capability Engram lacks. Use it when the user asks to send " <>
-          "feedback, or on your own when an Engram tool failed, gave a poor result, or could " <>
-          "not do what was needed. Never include note content, note titles, file paths or " <>
-          "personal data: describe the problem in general terms.",
+        "Tell the Engram team about a bug, an idea or a missing capability, when the user asks or an Engram tool fell short. Cannot be taken back. Never include note content, titles, paths or personal data.",
       inputSchema: %{
         "type" => "object",
         "properties" => %{
@@ -408,21 +432,21 @@ defmodule Engram.MCP.Tools do
             "type" => "string",
             "minLength" => 1,
             "maxLength" => 2_000,
-            "description" => "What happened or what you wish Engram did, with no note content."
+            "description" => "What happened"
           },
           "category" => %{
             "type" => "string",
             "enum" => ~w(bug idea confusing love missing_capability),
-            "description" => "missing_capability when Engram has no tool for what was needed."
+            "description" => "missing_capability: no tool did what was needed"
           },
           "initiated_by" => %{
             "type" => "string",
             "enum" => ~w(user model),
-            "description" => "user if the user asked to send this, model if you chose to."
+            "description" => "user if they asked for this"
           },
           "tool_name" => %{
             "type" => "string",
-            "description" => "The Engram tool this is about, if any."
+            "description" => "Tool it is about"
           }
         },
         "required" => ["message", "initiated_by"]
@@ -479,62 +503,41 @@ defmodule Engram.MCP.Tools do
     %{
       name: "search_notes",
       description:
-        "Search your personal knowledge base. Finds relevant notes using semantic " <>
-          "search. Searches across ALL your vaults by default; pass vault_id to limit " <>
-          "to one. Omit query to list the most recently updated notes instead (filters " <>
-          "still apply). Pass " <>
-          "similar_to with a note path, instead of query, to find notes like that one. " <>
-          "Use when the user asks about their notes, vault, knowledge, or memory.",
+        "Search notes by meaning, exact words or both, in every vault unless vault_id is given. Without query, lists the latest updated notes; with similar_to, notes like that one. Filters always apply.",
       inputSchema: %{
         "type" => "object",
         "properties" => %{
           "query" => %{
             "type" => "string",
-            "description" =>
-              "Natural language search query. Omit, or leave empty, to list the most " <>
-                "recently updated notes that match the filters."
+            "description" => "Omit to list recent notes"
           },
           "similar_to" => %{
             "type" => "string",
-            "description" =>
-              "Path of a note, e.g. \"Projects/Alpha.md\": return notes similar to it, using " <>
-                "its stored embedding (no query needed). Do not combine with query. The note " <>
-                "itself is excluded; filters still apply."
+            "description" => "Note path. Not with query."
           },
           "limit" => %{
             "type" => "integer",
-            "description" => "Maximum number of results (1-20, default 5)",
+            "description" => "Results, 1 to 20",
             "default" => 5,
             "minimum" => 1
           },
           "tags" => %{
             "type" => "array",
             "items" => %{"type" => "string"},
-            "description" => "Optional list of tags to filter by"
+            "description" => "Notes must carry these tags"
           },
           "folder" => %{
             "type" => "string",
-            "description" =>
-              "Optional folder path to scope the search to. With no query, the folder " <>
-                "and all its subfolders. With a query, the folder and all its subfolders " <>
-                "for notes the search index has already upgraded, and only notes directly " <>
-                "in this folder for the rest, until the upgrade finishes."
+            "description" => "With a query, can miss notes in subfolders"
           },
           "type" => %{
             "type" => "string",
-            "description" =>
-              "Optional frontmatter type to filter by (e.g. 'Playbook', 'Reference'); case-insensitive"
+            "description" => "Frontmatter type, any case"
           },
           "fields" => %{
             "type" => "array",
             "description" =>
-              "Optional filters on any frontmatter key, all must match: user-added keys " <>
-                "and the built-in status, author, reviewed_by, source, project, type, tags " <>
-                "(exact) and created, updated, reviewed, expires, due, priority (range). " <>
-                "op: eq, in (a list, at most 100), gt/gte/lt/lte (numbers or ISO dates), " <>
-                "after/before (ISO dates; a bare date is the whole UTC day). A quoted " <>
-                "number is text. created/updated fall back to the note's real times when " <>
-                "the key is missing. A key no note has is an error.",
+              "Frontmatter filters; all must match. eq, in: exact. gt to lte: numbers or ISO dates. after, before: ISO dates. list_properties has the names.",
             "items" => %{
               "type" => "object",
               "properties" => %{
@@ -551,45 +554,31 @@ defmodule Engram.MCP.Tools do
           },
           "created_after" => %{
             "type" => "string",
-            "description" =>
-              "Only notes created at/after this ISO 8601 datetime (frontmatter created/date)"
+            "description" => "ISO 8601, inclusive"
           },
           "created_before" => %{
             "type" => "string",
-            "description" => "Only notes created at/before this ISO 8601 datetime"
+            "description" => "Same"
           },
           "updated_after" => %{
             "type" => "string",
-            "description" =>
-              "Only notes updated at/after this ISO 8601 datetime (frontmatter timestamp/modified; " <>
-                "without one, the file's modified time rounded up to the hour). " <>
-                "Because that fallback rounds up, it can be up to an hour ahead, so " <>
-                "updated_before set to now can leave out notes edited in the current hour."
+            "description" => "Same"
           },
           "updated_before" => %{
             "type" => "string",
-            "description" =>
-              "Only notes updated at/before this ISO 8601 datetime (frontmatter timestamp/modified; " <>
-                "without one, the file's modified time rounded up to the hour). " <>
-                "Because that fallback rounds up, it can be up to an hour ahead, so " <>
-                "updated_before set to now can leave out notes edited in the current hour."
+            "description" => "Same. Can miss the last hour of edits."
           },
           "mode" => %{
             "type" => "string",
             "enum" => ["hybrid", "keyword", "vector"],
-            "description" =>
-              "Retrieval mode (default hybrid). Use 'keyword' for exact terms, " <>
-                "identifiers, code, or error strings; 'vector' for purely " <>
-                "conceptual/semantic queries; 'hybrid' (default) blends both.",
+            "description" => "keyword: exact terms, code. vector: meaning. hybrid: both.",
             "default" => "hybrid"
           },
           "diversity" => %{
             "type" => "number",
             "minimum" => 0,
             "maximum" => 1,
-            "description" =>
-              "Result diversity (0 = most relevant, default tuned per plan; 1 = most varied). " <>
-                "Uses Maximal Marginal Relevance to reduce redundancy among results."
+            "description" => "0 most relevant, 1 most varied"
           }
         }
       },
@@ -654,14 +643,6 @@ defmodule Engram.MCP.Tools do
   end
 
   defp list_fields_def do
-    range = fn type ->
-      %{
-        "type" => ["object", "null"],
-        "properties" => %{"min" => %{"type" => type}, "max" => %{"type" => type}},
-        "required" => ["min", "max"]
-      }
-    end
-
     %{
       name: "list_fields",
       description:
@@ -677,40 +658,7 @@ defmodule Engram.MCP.Tools do
         "properties" => %{
           "fields" => %{
             "type" => "array",
-            "items" => %{
-              "type" => "object",
-              "properties" => %{
-                "name" => %{
-                  "type" => "string",
-                  "description" => "The key to pass in a search_notes fields filter"
-                },
-                "kinds" => %{
-                  "type" => "array",
-                  "items" => %{"type" => "string", "enum" => ~w(string boolean number date)}
-                },
-                "list" => %{
-                  "type" => "boolean",
-                  "description" => "Some note holds several values for this field"
-                },
-                "note_count" => %{"type" => "integer", "description" => "Notes carrying it"},
-                "number_range" => range.("number"),
-                "date_range" =>
-                  Map.put(range.("string"), "description", "ISO dates or datetimes (UTC)"),
-                "values" => %{
-                  "type" => "array",
-                  "description" => "Most used exact values (at most 50), most notes first",
-                  "items" => %{
-                    "type" => "object",
-                    "properties" => %{
-                      "value" => %{"type" => "string"},
-                      "count" => %{"type" => "integer"}
-                    },
-                    "required" => ["value", "count"]
-                  }
-                }
-              },
-              "required" => ~w(name kinds list note_count number_range date_range values)
-            }
+            "items" => field_schema()
           },
           "filterable" => %{
             "type" => "boolean",
@@ -720,6 +668,131 @@ defmodule Engram.MCP.Tools do
         "required" => ["fields", "filterable"]
       },
       handler: &Handlers.handle("list_fields", &1, &2, &3)
+    }
+  end
+
+  defp field_schema do
+    range = fn type ->
+      %{
+        "type" => ["object", "null"],
+        "properties" => %{"min" => %{"type" => type}, "max" => %{"type" => type}},
+        "required" => ["min", "max"]
+      }
+    end
+
+    %{
+      "type" => "object",
+      "properties" => %{
+        "name" => %{
+          "type" => "string",
+          "description" => "The key to pass in a search_notes fields filter"
+        },
+        "kinds" => %{
+          "type" => "array",
+          "items" => %{"type" => "string", "enum" => ~w(string boolean number date)}
+        },
+        "list" => %{
+          "type" => "boolean",
+          "description" => "Some note holds several values for this field"
+        },
+        "note_count" => %{"type" => "integer", "description" => "Notes carrying it"},
+        "number_range" => range.("number"),
+        "date_range" => Map.put(range.("string"), "description", "ISO dates or datetimes (UTC)"),
+        "values" => %{
+          "type" => "array",
+          "description" => "Most used exact values (at most 50), most notes first",
+          "items" => %{
+            "type" => "object",
+            "properties" => %{
+              "value" => %{"type" => "string"},
+              "count" => %{"type" => "integer"}
+            },
+            "required" => ["value", "count"]
+          }
+        }
+      },
+      "required" => ~w(name kinds list note_count number_range date_range values)
+    }
+  end
+
+  defp list_properties_def do
+    %{
+      name: "list_properties",
+      description:
+        "List the tags and frontmatter fields used in a vault, with note counts, value kinds, " <>
+          "ranges and the most used values. Use it to see what topics exist, or to get exact " <>
+          "names and values for the tags and fields filters of search_notes.",
+      inputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "cursor" => %{"type" => "string", "description" => "next_cursor from the last reply"}
+        }
+      },
+      outputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "tags" => %{
+            "type" => "array",
+            "items" => %{
+              "type" => "object",
+              "properties" => %{
+                "name" => %{"type" => "string"},
+                "count" => %{"type" => "integer"}
+              },
+              "required" => ["name", "count"]
+            }
+          },
+          "fields" => %{"type" => "array", "items" => field_schema()},
+          "next_cursor" => %{"type" => ["string", "null"], "description" => "null at the end"}
+        },
+        "required" => ["tags", "fields", "next_cursor"]
+      },
+      handler: &Handlers.handle("list_properties", &1, &2, &3)
+    }
+  end
+
+  defp update_frontmatter_def do
+    lists = %{"type" => "object", "additionalProperties" => %{"type" => "array"}}
+
+    %{
+      name: "update_frontmatter",
+      description:
+        "Change a note's frontmatter (Obsidian properties, tags included) without touching the body. Name each property once, in set, unset, add or remove. The note must exist; a missing block is created. Tags in the body are not changed.",
+      inputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "path" => %{"type" => "string", "description" => "Note path"},
+          "set" => %{
+            "type" => "object",
+            "description" =>
+              "Properties to create or replace, e.g. {\"status\": \"done\"}. Dates as YYYY-MM-DD."
+          },
+          "unset" => %{
+            "type" => "array",
+            "items" => %{"type" => "string"},
+            "description" => "Properties to remove"
+          },
+          "add" =>
+            Map.put(
+              lists,
+              "description",
+              "Values to add to list properties, e.g. {\"tags\": [\"work\"]}"
+            ),
+          "remove" => Map.put(lists, "description", "Values to take out of list properties"),
+          "base_hash" => @edit_base_hash_prop
+        },
+        "required" => ["path"]
+      },
+      outputSchema: %{
+        "type" => "object",
+        "properties" =>
+          Map.merge(@index_delay_properties, %{
+            "path" => %{"type" => "string"},
+            "frontmatter" => %{"type" => "object"}
+          }),
+        "required" => ["path"]
+      },
+      handler: &Handlers.handle("update_frontmatter", &1, &2, &3)
     }
   end
 
@@ -765,33 +838,25 @@ defmodule Engram.MCP.Tools do
     %{
       name: "list_folder",
       description:
-        "List the notes, attachments, and subfolders directly inside one folder. Pass " <>
-          "an empty string for the vault root. Set recursive: true to list every " <>
-          "descendant folder (with note counts) instead of just the direct ones. To see " <>
-          "every folder in the vault with counts call list_folder with recursive: true " <>
-          "on the root. Notes come in pages: when next_cursor is not null, call again with " <>
-          "that cursor for more. To find notes by content use search_notes.",
+        "List the notes, attachments and subfolders directly in one folder. With recursive, also every folder below it, with note counts. To find notes by content use search_notes.",
       inputSchema: %{
         "type" => "object",
         "properties" => %{
           "folder" => %{
             "type" => "string",
-            "description" => "Folder path (e.g. \"Health\") or \"\" for root. Defaults to root."
+            "description" => "Folder path. Omit for the vault root."
           },
           "recursive" => %{
             "type" => "boolean",
-            "description" =>
-              "List every descendant folder, not just direct subfolders. Defaults to false."
+            "description" => "Include every folder below"
           },
           "cursor" => %{
             "type" => "string",
-            "description" =>
-              "next_cursor from the previous call, to get the next page of notes. Omit for the first page. Keep following until next_cursor is null."
+            "description" => "next_cursor from the last reply"
           },
           "limit" => %{
             "type" => "integer",
-            "description" =>
-              "Notes per page. Defaults to #{Engram.Batch.page_default()}, at most #{Engram.Batch.page_max()}."
+            "description" => "Notes per page: default 200, at most 1000"
           }
         }
       },
@@ -936,7 +1001,7 @@ defmodule Engram.MCP.Tools do
     "type" => ["string", "null"],
     "description" =>
       "Hash of exactly the content returned (from a write: of the note as saved, the same " <>
-        "hash get_notes returns). Pass it to write_note as base_hash so the write refuses " <>
+        "hash read_notes returns). Pass it to write_note as base_hash so the write refuses " <>
         "if the note changed since. Null for a section or outline read: the hash would " <>
         "name the whole note, not the part returned. Missing after a write that kept " <>
         "another value for a property than the text you sent: read the note before you " <>
@@ -945,19 +1010,6 @@ defmodule Engram.MCP.Tools do
 
   # The optional compare-and-swap guard edit_note and append_to_note take
   # (#2480). write_note's own is required to replace, so it says so itself.
-  @edit_base_hash_prop %{
-    "type" => "string",
-    "description" =>
-      "Optional content_hash from your get_notes read of this note. If the note changed " <>
-        "since, nothing is written and you get a version_conflict: call get_notes again " <>
-        "and retry with the new content_hash. Pass it when your change depends on what " <>
-        "you read."
-  }
-
-  # The base_hash sentence both optional-base tools end their description with
-  # (#2506), so an agent knows it can send one and where it comes from.
-  @edit_base_hash_hint " Optional base_hash: pass the content_hash from your get_notes read, " <>
-                         "and if the note changed since, nothing is written; read it again and retry."
 
   defp get_note_def do
     %{
@@ -991,56 +1043,50 @@ defmodule Engram.MCP.Tools do
     }
   end
 
-  defp get_notes_def do
+  # The old name for `read_notes`. A client that connected while get_notes
+  # declared an outputSchema keeps that list and refuses a reply without
+  # structuredContent, so under this name a reply always carries one.
+  defp get_notes_def,
+    do: %{read_notes_def() | name: "get_notes", handler: &Handlers.get_notes_wire(&1, &2, &3)}
+
+  defp read_notes_def do
     %{
-      name: "get_notes",
+      name: "read_notes",
       description:
-        "Retrieve the full content of multiple notes in one call (1-20 paths). " <>
-          "Also reads a single note: pass one path. " <>
-          "Use to inventory a folder (list_folder then get_notes) or to read a batch " <>
-          "of search results without N round-trips. Missing paths are reported inline. " <>
-          "To save tokens on long notes, pass outline: true for the heading list only, or " <>
-          "section with one path to read just that heading's section. Pass include_links: " <>
-          "true to also get, per note, the notes linking to it, the notes and attachments " <>
-          "it links to, and its links that point at no existing note or attachment. " <>
-          "Backlinks, and links on section or outline reads, trail an edit: typically " <>
-          "under 15 s after an MCP or API write, up to about a minute after a web or live edit. " <>
-          "Each note's text comes twice by default; pass format: \"text\" to get it once, or " <>
-          "format: \"json\" to get it in structuredContent alone.",
+        "Read 1 to 20 notes in full. An attachment path returns its download address. For a long note, outline returns its headings and section one heading's part. A reply that did not fit gives a next_cursor. A path with nothing there is reported and does not fail the call.",
       inputSchema: %{
         "type" => "object",
         "properties" => %{
           "paths" => %{
             "type" => "array",
             "items" => %{"type" => "string"},
-            "description" =>
-              "Note paths to read (max 20), e.g. [\"Health/A.md\", \"Health/B.md\"]"
+            "description" => "Note paths, e.g. [\"Health/A.md\"]"
           },
           "section" => %{
             "type" => "string",
-            "description" =>
-              "Heading text without the # prefix, e.g. \"Todo\". Returns only that section " <>
-                "(heading line included, subsections included). One path only."
+            "description" => "Heading without #, subsections included. One path only."
           },
           "outline" => %{
             "type" => "boolean",
             "default" => false,
-            "description" =>
-              "true returns each note's headings (level and text) instead of its content"
+            "description" => "Headings only, no text"
           },
           "include_links" => %{
             "type" => "boolean",
             "default" => false,
             "description" =>
-              "true adds backlinks, outgoing, attachments and unresolved link lists to each found note"
+              "Add backlinks, links out, attachments and broken links. Can trail an edit by a minute."
+          },
+          "cursor" => %{
+            "type" => "string",
+            "description" => "next_cursor from the last reply; keep the other arguments"
           },
           "format" => %{
             "type" => "string",
             "enum" => ["both", "text", "json"],
-            "default" => "both",
+            "default" => "text",
             "description" =>
-              "Where the note text goes. both (default): the text block and structuredContent, " <>
-                "at double the size. text: the text block. json: structuredContent, for programs."
+              "text: a text block. json: structuredContent, for programs. both: twice."
           }
         },
         "required" => ["paths"]
@@ -1048,7 +1094,7 @@ defmodule Engram.MCP.Tools do
       # No outputSchema, on purpose. A tool that declares one must always send
       # structuredContent, and Claude Code then shows the model that instead of
       # the text block: the note text would have to be in both.
-      handler: &Handlers.get_notes_wire(&1, &2, &3)
+      handler: &Handlers.read_notes_wire(&1, &2, &3)
     }
   end
 
@@ -1056,17 +1102,15 @@ defmodule Engram.MCP.Tools do
     %{
       name: "create_note",
       description:
-        "Create a new note with automatic folder placement. " <>
-          "If suggested_folder is omitted, the note is placed automatically. " <>
-          "Never overwrites: fails if a note already exists at the resulting path.",
+        "Create a note from a title. Engram picks the best folder unless one is given, and creates the folder if needed. Never overwrites: fails if the path is taken. To choose the exact path use write_note.",
       inputSchema: %{
         "type" => "object",
         "properties" => %{
           "title" => %{"type" => "string", "description" => "Title for the new note"},
-          "content" => %{"type" => "string", "description" => "Markdown content"},
+          "content" => %{"type" => "string", "description" => "Markdown"},
           "suggested_folder" => %{
             "type" => "string",
-            "description" => "Only set when user explicitly named a folder"
+            "description" => "Folder the user named. Omit to let Engram choose."
           }
         },
         "required" => ["title", "content"]
@@ -1092,29 +1136,18 @@ defmodule Engram.MCP.Tools do
     %{
       name: "write_note",
       description:
-        "Replace a note's entire content, or create the note if it does not exist. " <>
-          "Saves, indexes for search, and syncs to Obsidian. Overwrites whatever the note held. " <>
-          "To add text without touching existing content use append_to_note. To change one " <>
-          "passage, or one heading's section, use edit_note. To create a " <>
-          "note with no risk of overwriting an existing one use create_note; create_note " <>
-          "takes a title and picks the folder, not a path. Replacing a note that exists " <>
-          "REQUIRES base_hash: read it with get_notes and pass its content_hash. Without " <>
-          "one, or if the note changed since your read, nothing is written and you get a " <>
-          "version_conflict, so another client's edit is never erased.",
+        "Create a note at an exact path, or replace all of its text. Replacing needs base_hash from a full read_notes read, and writes nothing if the note changed since. For part of a note use edit_note or append_to_note. create_note takes a title and can pick the folder.",
       inputSchema: %{
         "type" => "object",
         "properties" => %{
           "path" => %{
             "type" => "string",
-            "description" => "Full path for the note (e.g. \"Health/New Note.md\")"
+            "description" => "Full path, e.g. \"Health/New Note.md\""
           },
-          "content" => %{"type" => "string", "description" => "Full markdown content"},
+          "content" => %{"type" => "string", "description" => "Full markdown"},
           "base_hash" => %{
             "type" => "string",
-            "description" =>
-              "content_hash from your get_notes read of this note. Required when the note " <>
-                "exists; omit only to create a new note. If the note changed since, nothing " <>
-                "is written and you get a version_conflict: read it again and retry."
+            "description" => "content_hash from read_notes. Required when the note exists."
           }
         },
         "required" => ["path", "content"]
@@ -1134,23 +1167,17 @@ defmodule Engram.MCP.Tools do
     %{
       name: "append_to_note",
       description:
-        "Add text to the end of a note. Existing text is kept. If the note does not exist " <>
-          "it is created with a `# <name>` title line first. Use for logs, journals and " <>
-          "running lists. Set position to start to insert at the top (after any " <>
-          "frontmatter) instead. " <>
-          "To change existing text use edit_note. To replace the whole note use write_note." <>
-          @edit_base_hash_hint,
+        "Add text at the end of a note, or at the top. Creates a missing note, headed # <name>. Repeating the call adds the text again. To change existing text use edit_note or write_note.",
       inputSchema: %{
         "type" => "object",
         "properties" => %{
-          "path" => %{"type" => "string", "description" => "Full path for the note"},
-          "text" => %{"type" => "string", "description" => "Text to append"},
+          "path" => %{"type" => "string", "description" => "Note path"},
+          "text" => %{"type" => "string", "description" => "Markdown to add"},
           "position" => %{
             "type" => "string",
             "enum" => ["end", "start"],
             "default" => "end",
-            "description" =>
-              "end (default) appends; start inserts at the top, after any frontmatter"
+            "description" => "start: above the text, below any frontmatter"
           },
           "base_hash" => @edit_base_hash_prop
         },
@@ -1177,58 +1204,48 @@ defmodule Engram.MCP.Tools do
     %{
       name: "edit_note",
       description:
-        "Change part of an existing note. mode replace_text finds exact text and replaces " <>
-          "it (first occurrence by default); mode replace_section replaces everything under " <>
-          "one heading; mode insert_section adds content under a heading, at the start or " <>
-          "end of that section, keeping what is there. Fails without writing if the text or " <>
-          "heading is not found, if expected_replacements does not match, or if base_hash is " <>
-          "given and the note changed since that read. To add text at " <>
-          "the top or bottom of the note use append_to_note. To rewrite the whole note use write_note." <>
-          @edit_base_hash_hint,
+        "Change part of a note: replace_text swaps exact text, replace_section replaces what is under a heading, insert_section adds under one. Writes nothing if there is no match. For the whole note use write_note, to add at the end append_to_note, for properties update_frontmatter.",
       inputSchema: %{
         "type" => "object",
         "properties" => %{
           "path" => %{
             "type" => "string",
-            "description" => "Path of the note, e.g. \"Projects/Alpha.md\""
+            "description" => "Note path"
           },
           "mode" => %{
             "type" => "string",
             "enum" => ["replace_text", "replace_section", "insert_section"],
-            "description" => "replace_text, replace_section or insert_section"
+            "description" => "How to edit"
           },
           "find" => %{
             "type" => "string",
-            "description" => "replace_text only: exact text to find"
+            "description" => "replace_text: exact text"
           },
           "replace" => %{
             "type" => "string",
-            "description" => "replace_text only: text to put in its place"
+            "description" => "replace_text: new text"
           },
           "occurrence" => %{
             "type" => "integer",
-            "description" => "replace_text only: 0 = first (default), 1 = second, -1 = all",
+            "description" => "replace_text: 0 first, 1 second, -1 all",
             "default" => 0,
             "minimum" => -1
           },
           "expected_replacements" => %{
             "type" => "integer",
-            "description" =>
-              "replace_text only: fail without writing unless exactly this many are replaced"
+            "description" => "replace_text: fail unless this many match"
           },
           "heading" => %{
             "type" => "string",
-            "description" =>
-              "replace_section and insert_section: heading text without the # prefix"
+            "description" => "Sections: heading without #"
           },
           "content" => %{
             "type" => "string",
-            "description" =>
-              "replace_section: new content for under the heading; insert_section: content to add"
+            "description" => "Sections: markdown"
           },
           "level" => %{
             "type" => "integer",
-            "description" => "replace_section and insert_section: heading level 1-6 (default 2)",
+            "description" => "Sections: heading level",
             "default" => 2,
             "minimum" => 1,
             "maximum" => 6
@@ -1237,9 +1254,7 @@ defmodule Engram.MCP.Tools do
             "type" => "string",
             "enum" => ["start", "end"],
             "default" => "end",
-            "description" =>
-              "insert_section only: start (directly under the heading) or end (default; after " <>
-                "the section's last line, including its subsections)"
+            "description" => "insert_section: top or end of the section"
           },
           "base_hash" => @edit_base_hash_prop
         },
@@ -1351,6 +1366,110 @@ defmodule Engram.MCP.Tools do
         "required" => ["path", "heading"]
       },
       handler: &Handlers.handle("update_section", &1, &2, &3)
+    }
+  end
+
+  # Fields every per-item result of move_item and delete_item carries.
+  @item_result_properties %{
+    "kind" => %{"type" => "string", "enum" => ["note", "attachment", "folder"]},
+    "ok" => %{"type" => "boolean"},
+    "error" => %{"type" => "string"},
+    "error_code" => %{"type" => "string"},
+    "notes" => %{"type" => "integer", "description" => "Folders: notes affected"},
+    "attachments" => %{"type" => "integer", "description" => "Folders: attachments affected"}
+  }
+
+  defp move_item_def do
+    %{
+      name: "move_item",
+      description:
+        "Rename or move notes, attachments and folders, up to #{Items.max_items()} at once. " <>
+          "Folders move whole. Links to a moved note are updated. Never overwrites: an item " <>
+          "whose new path is taken fails, and the others still move.",
+      inputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "paths" => %{
+            "type" => "array",
+            "items" => %{"type" => "string"},
+            "minItems" => 1,
+            "maxItems" => Items.max_items(),
+            "description" => "What to move. End one with / to mean a folder."
+          },
+          "to" => %{
+            "type" => "string",
+            "description" => "The new path, or a folder ending in / to move into"
+          }
+        },
+        "required" => ["paths", "to"]
+      },
+      outputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "results" => %{
+            "type" => "array",
+            "items" => %{
+              "type" => "object",
+              "properties" =>
+                Map.merge(@item_result_properties, %{
+                  "from" => %{"type" => "string"},
+                  "to" => %{"type" => "string", "description" => "Path as stored"}
+                }),
+              "required" => ["from", "to", "ok"]
+            }
+          }
+        },
+        "required" => ["results"]
+      },
+      handler: &Items.move/3
+    }
+  end
+
+  defp delete_item_def do
+    %{
+      name: "delete_item",
+      description:
+        "Delete up to #{Items.max_items()} paths into trash. A folder with anything in it needs " <>
+          "recursive. The reply's delete_op_id undoes the whole call through restore_deleted. A " <>
+          "path that holds nothing succeeds with deleted: false.",
+      inputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "paths" => %{
+            "type" => "array",
+            "items" => %{"type" => "string"},
+            "minItems" => 1,
+            "maxItems" => Items.max_items(),
+            "description" => "Paths to delete. End one with / to mean a folder."
+          },
+          "recursive" => %{
+            "type" => "boolean",
+            "default" => false,
+            "description" => "Also delete everything inside the folders named"
+          }
+        },
+        "required" => ["paths"]
+      },
+      outputSchema: %{
+        "type" => "object",
+        "properties" =>
+          Map.merge(@undo_properties, %{
+            "results" => %{
+              "type" => "array",
+              "items" => %{
+                "type" => "object",
+                "properties" =>
+                  Map.merge(@item_result_properties, %{
+                    "path" => %{"type" => "string"},
+                    "deleted" => %{"type" => "boolean"}
+                  }),
+                "required" => ["path", "ok"]
+              }
+            }
+          }),
+        "required" => ["results", "delete_op_id", "restorable_until"]
+      },
+      handler: &Items.delete/3
     }
   end
 
@@ -1584,6 +1703,62 @@ defmodule Engram.MCP.Tools do
     }
   end
 
+  defp upload_attachment_def do
+    %{
+      name: "upload_attachment",
+      description:
+        "Add files to a vault folder: any type except executables, .md and .canvas. Source user returns a one-time link, or an upload box where the app shows one, for the user to add files; it lasts 15 minutes. Source agent is only for a client that can send its own HTTP requests with this connection's credential; Claude and ChatGPT chats cannot.",
+      inputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "source" => %{
+            "type" => "string",
+            "enum" => ["user", "agent"],
+            "default" => "user",
+            "description" => "Who sends the file"
+          },
+          "folder" => %{
+            "type" => "string",
+            "description" => "Folder for the files, \"\" for the root. Required with source user."
+          },
+          "max_files" => %{
+            "type" => "integer",
+            "minimum" => 1,
+            "maximum" => 50,
+            "description" => "source user: default 50"
+          },
+          "max_total_bytes" => %{
+            "type" => "integer",
+            "minimum" => 1,
+            "description" => "source user: default 1 GiB"
+          }
+        }
+      },
+      outputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "source" => %{"type" => "string", "enum" => ["user", "agent"]},
+          "url" => %{
+            "type" => "string",
+            "description" => "user: the link to give them. agent: where to send the file"
+          },
+          "max_bytes" => %{
+            "type" => ["integer", "null"],
+            "description" =>
+              "user: most bytes the link takes. agent: largest single file, null if uncapped"
+          },
+          "expires_at" => %{"type" => "string", "description" => "user: ISO 8601 UTC"},
+          "folder" => %{"type" => "string"},
+          "max_files" => %{"type" => "integer"},
+          "method" => %{"type" => "string", "description" => "agent"},
+          "vault_id" => %{"type" => "string", "description" => "agent: the x-vault-id header"}
+        },
+        "required" => ["source", "url", "max_bytes"]
+      },
+      handler: &Handlers.handle("upload_attachment", &1, &2, &3)
+    }
+  end
+
   defp create_upload_link_def do
     %{
       name: "create_upload_link",
@@ -1673,7 +1848,7 @@ defmodule Engram.MCP.Tools do
           "The reply gives each file's status after a few seconds; " <>
           "if some are still importing, call it again with the same files to get the " <>
           "result. Clients that cannot fill `files` from the chat (anything but ChatGPT) " <>
-          "must call create_upload_link instead, which gives the user a link to upload " <>
+          "must call upload_attachment instead, which gives the user a link to upload " <>
           "from their device.",
       inputSchema: %{
         "type" => "object",
@@ -1789,18 +1964,13 @@ defmodule Engram.MCP.Tools do
     %{
       name: "restore_deleted",
       description:
-        "Undo a delete_note, delete_folder or delete_attachment call: pass the " <>
-          "delete_op_id it returned and everything that call removed comes back at its " <>
-          "old path, while still in trash. An item whose path is now taken by another " <>
-          "file, or whose trash window has passed, is skipped and listed, as is an " <>
-          "attachment stored under a .md or .canvas name. Safe to repeat: " <>
-          "a second call restores nothing more. Refused if restoring would pass a plan limit.",
+        "Undo a delete_item call: everything it removed comes back at its old path. Skips and lists items whose path is taken or trash time has passed, and any attachment stored under a .md or .canvas name. Safe to repeat.",
       inputSchema: %{
         "type" => "object",
         "properties" => %{
           "op_id" => %{
             "type" => "string",
-            "description" => "The delete_op_id a delete tool returned"
+            "description" => "delete_op_id from delete_item"
           }
         },
         "required" => ["op_id"]

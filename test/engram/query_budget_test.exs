@@ -50,7 +50,7 @@ defmodule Engram.QueryBudgetTest do
   # own tenant_enter (RotationGate.gated/1), not in a query before it (-1
   # each; MCP keeps the up-front read). The "rotation lock" lines below are
   # now that tenant_enter.
-  # Wave 3 migrate-data (note_bodies reads): get_notes reads every path in
+  # Wave 3 migrate-data (note_bodies reads): read_notes reads every path in
   # ONE statement (`Notes.get_notes_within/4`; it was one per path); a
   # revision write touches the open version in ONE statement (a CTE that
   # also returns it; it was a read, then the touch: -1 on every content write
@@ -75,7 +75,7 @@ defmodule Engram.QueryBudgetTest do
   # claim hands its answer to the row checks, a read-modify-write's read to
   # its write (`named?:`), so append, edits and rename are +1 too. It buys
   # back the 7 ms of planning the unnamed lookup paid for the walk and name
-  # arms in every vault (staging MCP get_notes 40 ms against 0.83.0's 21).
+  # arms in every vault (staging MCP read_notes 40 ms against 0.83.0's 21).
   # Release M (notes.path_* read switch): a note's path is read from its
   # folder row plus its name in every vault, so every path below that shows
   # a note reads that note's folder chain, ONE statement of O(depth)
@@ -103,20 +103,20 @@ defmodule Engram.QueryBudgetTest do
   # The numbers in the notes on each path below are from before it.
   @budgets %{
     # Read target 5. begin, tenant_enter, the note, commit.
-    "mcp get_notes" => 7,
+    "mcp read_notes" => 7,
     # Three paths, the same four: the notes come in one statement.
-    "mcp get_notes 3 paths" => 7,
+    "mcp read_notes 3 paths" => 7,
     # 20 non-markdown paths cost what 20 markdown ones do: the batch reads no
     # per-note CRDT state (#2486 round 6 removed a per-note state read).
-    "mcp get_notes 20 canvas paths" => 7,
+    "mcp read_notes 20 canvas paths" => 7,
     # begin, enter, the page (rows + budget), commit; one resolve chunk:
     # begin, enter, tail rows, commit.
     "catch-up page" => 9,
-    # As "mcp get_notes", plus the local auth provider's users lookup by
+    # As "mcp read_notes", plus the local auth provider's users lookup by
     # `sub` (not cached; an API key resolves through the :api_key cache). The
     # grant behind the token's `gid` is read from the `:oauth_grant` cache:
     # 0 queries warm.
-    "mcp get_notes oauth" => 8,
+    "mcp read_notes oauth" => 8,
     # Every 60 s cache cold: the warm 5, the ONE grant query
     # (`OAuth.load_grant/1`: liveness, levels, owner, granted_at), the
     # subscription block (4), the onboarding gate's users row, the vault list
@@ -137,7 +137,7 @@ defmodule Engram.QueryBudgetTest do
     # `notes_name_live` guard (1) and `PathWrites.contracted?/0` (5). A load
     # inside a transaction is cached only after it commits, so each of the
     # tool's five asks reads the catalog, once a minute per node.
-    "mcp get_notes oauth cold" => 28,
+    "mcp read_notes oauth cold" => 28,
     # Each kept query required:
     #  1 rotation lock: a write reads it fresh from the DB (RotationGate).
     #  2, 3, 11 begin / tenant_enter / commit: the one tenant txn (RLS).
@@ -348,13 +348,13 @@ defmodule Engram.QueryBudgetTest do
   end
 
   describe "MCP" do
-    test "mcp get_notes", %{conn: conn} do
-      measure("mcp get_notes", true, fn ->
-        conn |> call_tool("get_notes", %{"paths" => ["Work/Existing.md"]}) |> tool_ok!()
+    test "mcp read_notes", %{conn: conn} do
+      measure("mcp read_notes", true, fn ->
+        conn |> call_tool("read_notes", %{"paths" => ["Work/Existing.md"]}) |> tool_ok!()
       end)
     end
 
-    test "mcp get_notes 20 canvas paths", %{conn: conn, user: user, vault: vault} do
+    test "mcp read_notes 20 canvas paths", %{conn: conn, user: user, vault: vault} do
       paths = for i <- 1..20, do: "Boards/b#{i}.canvas"
 
       for p <- paths do
@@ -367,17 +367,17 @@ defmodule Engram.QueryBudgetTest do
           )
       end
 
-      measure("mcp get_notes 20 canvas paths", true, fn ->
-        conn |> call_tool("get_notes", %{"paths" => paths}) |> tool_ok!()
+      measure("mcp read_notes 20 canvas paths", true, fn ->
+        conn |> call_tool("read_notes", %{"paths" => paths}) |> tool_ok!()
       end)
     end
 
-    test "mcp get_notes 3 paths", %{conn: conn} do
+    test "mcp read_notes 3 paths", %{conn: conn} do
       paths = ["Work/Existing.md", "Work/Other.md", "Missing.md"]
 
       conn =
-        measure("mcp get_notes 3 paths", true, fn ->
-          conn |> call_tool("get_notes", %{"paths" => paths}) |> tool_ok!()
+        measure("mcp read_notes 3 paths", true, fn ->
+          conn |> call_tool("read_notes", %{"paths" => paths}) |> tool_ok!()
         end)
 
       text = tool_text(conn)
@@ -482,15 +482,15 @@ defmodule Engram.QueryBudgetTest do
       }
     end
 
-    test "mcp get_notes oauth", %{oauth: conn} do
-      measure("mcp get_notes oauth", true, fn ->
-        conn |> call_tool("get_notes", %{"paths" => ["Work/Existing.md"]}) |> tool_ok!()
+    test "mcp read_notes oauth", %{oauth: conn} do
+      measure("mcp read_notes oauth", true, fn ->
+        conn |> call_tool("read_notes", %{"paths" => ["Work/Existing.md"]}) |> tool_ok!()
       end)
     end
 
-    test "mcp get_notes oauth cold", %{oauth: conn} do
-      measure("mcp get_notes oauth cold", :cold, fn ->
-        conn |> call_tool("get_notes", %{"paths" => ["Work/Existing.md"]}) |> tool_ok!()
+    test "mcp read_notes oauth cold", %{oauth: conn} do
+      measure("mcp read_notes oauth cold", :cold, fn ->
+        conn |> call_tool("read_notes", %{"paths" => ["Work/Existing.md"]}) |> tool_ok!()
       end)
     end
   end

@@ -103,7 +103,7 @@ Traps:
    exists.** Hybrid falls back to keyword-only when the embed errors; a too-short
    embed budget would make `test_32` pass on the sparse leg while appearing to
    prove the vector path. The fallback is loud now (`Logger.warning` plus
-   `[:engram, :search, :degraded]` in `Search.run_legs/5`).
+   `[:engram, :search, :degraded]` in `Search.degraded_to_keyword/3`).
 5. **A timeout correct for an Oban worker is wrong for a request a user is
    blocked on.** Both embedders split the budget by `purpose:`; any new
    embedder must too.

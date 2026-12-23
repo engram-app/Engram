@@ -221,7 +221,7 @@ defmodule Engram.Notes.LocationTest do
     # The moved note answers only where it is shown, as `get_note/3` does
     # (`here/0`): its stale stored path is no hit (e2e run 44284939927 got
     # the note twice from one batch).
-    test "get_notes_within (MCP get_notes) resolves each path at its shown path only",
+    test "get_notes_within (MCP read_notes) resolves each path at its shown path only",
          %{user: u, vault: v, note: note} do
       other = note!(u, v, "D/x.md")
       move_folder_row!(u, folder_id(u, v, "A/B"), "C")
@@ -337,8 +337,8 @@ defmodule Engram.Notes.LocationTest do
       refute_received {:claim_route, :orphan}
     end
 
-    # Third review B3: get_notes keyed a drift row by its folder-ref path too.
-    test "get_notes over same-name paths serves the holder of the folder-ref path",
+    # Third review B3: read_notes keyed a drift row by its folder-ref path too.
+    test "read_notes over same-name paths serves the holder of the folder-ref path",
          %{user: u, vault: v, note: note} do
       holder = note!(u, v, "Z/x.md")
       got = got_ids(u, v, ["Z/x.md", "A/B/x.md"])
@@ -346,14 +346,14 @@ defmodule Engram.Notes.LocationTest do
       assert got["Z/x.md"] == holder.id
     end
 
-    test "get_notes over same-name paths serves nothing at an unheld folder-ref path",
+    test "read_notes over same-name paths serves nothing at an unheld folder-ref path",
          %{user: u, vault: v, note: note} do
       got = got_ids(u, v, ["A/B/x.md", "Z/x.md"])
       assert got["A/B/x.md"] == note.id
       assert got["Z/x.md"] == nil
     end
 
-    test "in a moved vault get_notes still serves the holder of a same-name path",
+    test "in a moved vault read_notes still serves the holder of a same-name path",
          %{user: u, vault: v, note: note} do
       holder = note!(u, v, "Z/x.md")
       mark_moved!(u, v)
@@ -404,7 +404,7 @@ defmodule Engram.Notes.LocationTest do
 
     # Staging 2026-11-13: names on, the walk and name-match arms cost the
     # unnamed lookup 7.1-7.5 ms of planning as engram_app (1.0 ms without
-    # them), so MCP get_notes ran at 40 ms against 0.83.0's 21. A vault with
+    # them), so MCP read_notes ran at 40 ms against 0.83.0's 21. A vault with
     # no folder moved without a cascade must send 0.83.0's statement.
     test "an unmoved vault sends the names-off lookup statement", %{user: u, vault: v} do
       _ = note!(u, v, "D/y.md")

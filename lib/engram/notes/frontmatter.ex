@@ -498,6 +498,19 @@ defmodule Engram.Notes.Frontmatter do
     end
   end
 
+  @doc """
+  Every property's lines as the block spells them (comments below one belong
+  to it), for an edit that must leave the others alone. `:error` when the
+  block cannot be cut by property without doubt.
+  """
+  @spec source_spans(String.t()) :: {:ok, %{String.t() => String.t()}} | :error
+  def source_spans(block) do
+    case read_yaml(block) do
+      {:ok, [_ | _] = all, []} -> raw_spans(block, all, MapSet.new(all, & &1.key))
+      _ -> :error
+    end
+  end
+
   # Each degraded key's verbatim source: from its own line up to the next
   # key's. Only when those lines tile the block: every key at column 1, the
   # first on line 1, one per line, none repeated. Any ambiguity is :error.

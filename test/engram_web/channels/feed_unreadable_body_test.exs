@@ -64,7 +64,7 @@ defmodule EngramWeb.FeedUnreadableBodyTest do
   defp feed(ctx), do: Notes.list_changes_by_seq(ctx.user, ctx.vault, 0)
 
   defp get_notes(ctx) do
-    Engram.MCP.Handlers.handle("get_notes", ctx.user, ctx.vault, %{
+    Engram.MCP.Handlers.handle("read_notes", ctx.user, ctx.vault, %{
       "paths" => ["F/a.md", "F/b.md", "F/c.md"]
     })
   end
@@ -397,7 +397,7 @@ defmodule EngramWeb.FeedUnreadableBodyTest do
     end
   end
 
-  test "MCP get_notes answers the others", ctx do
+  test "MCP read_notes answers the others", ctx do
     damage!(ctx.b.id, "content_ct")
 
     {:ok, _, %{"notes" => notes}} = get_notes(ctx)

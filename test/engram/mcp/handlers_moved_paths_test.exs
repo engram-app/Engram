@@ -28,10 +28,10 @@ defmodule Engram.MCP.HandlersMovedPathsTest do
     %{user: user, vault: vault, note: note}
   end
 
-  describe "get_notes" do
+  describe "read_notes" do
     test "prints the shown path, not the stored one", %{user: u, vault: v} do
       assert {:ok, text, %{"notes" => [payload]}} =
-               Handlers.handle("get_notes", u, v, %{"paths" => ["R4mcp/n1.md"]})
+               Handlers.handle("read_notes", u, v, %{"paths" => ["R4mcp/n1.md"]})
 
       assert text =~ "**Path:** R4mcp/n1.md"
       assert text =~ "**Folder:** R4mcp"
@@ -44,12 +44,12 @@ defmodule Engram.MCP.HandlersMovedPathsTest do
     # moved note answered both (the stale stored key). It is shown at one.
     test "the old path alone is not found", %{user: u, vault: v} do
       assert {:ok, _, %{"notes" => [%{"found" => false}]}} =
-               Handlers.handle("get_notes", u, v, %{"paths" => ["R4/n1.md"]})
+               Handlers.handle("read_notes", u, v, %{"paths" => ["R4/n1.md"]})
     end
 
     test "new and old in one batch: one hit, at the new path", %{user: u, vault: v} do
       assert {:ok, text, %{"notes" => [hit, miss]}} =
-               Handlers.handle("get_notes", u, v, %{"paths" => ["R4mcp/n1.md", "R4/n1.md"]})
+               Handlers.handle("read_notes", u, v, %{"paths" => ["R4mcp/n1.md", "R4/n1.md"]})
 
       assert %{"found" => true, "path" => "R4mcp/n1.md", "folder" => "R4mcp"} = hit
       assert %{"found" => false} = miss
@@ -58,7 +58,7 @@ defmodule Engram.MCP.HandlersMovedPathsTest do
 
     test "old then new in one batch: one hit, at the new path", %{user: u, vault: v} do
       assert {:ok, _, %{"notes" => [miss, hit]}} =
-               Handlers.handle("get_notes", u, v, %{"paths" => ["R4/n1.md", "R4mcp/n1.md"]})
+               Handlers.handle("read_notes", u, v, %{"paths" => ["R4/n1.md", "R4mcp/n1.md"]})
 
       assert %{"found" => false} = miss
       assert %{"found" => true, "path" => "R4mcp/n1.md"} = hit
@@ -66,7 +66,7 @@ defmodule Engram.MCP.HandlersMovedPathsTest do
 
     test "outline prints the shown path", %{user: u, vault: v} do
       assert {:ok, text, %{"notes" => [payload]}} =
-               Handlers.handle("get_notes", u, v, %{
+               Handlers.handle("read_notes", u, v, %{
                  "paths" => ["R4mcp/n1.md"],
                  "outline" => true
                })
@@ -144,9 +144,9 @@ defmodule Engram.MCP.HandlersMovedPathsTest do
       %{u: u, v: v, c: c, b: b}
     end
 
-    test "one get_notes batch serves each note at its shown path", %{u: u, v: v} do
+    test "one read_notes batch serves each note at its shown path", %{u: u, v: v} do
       assert {:ok, _, %{"notes" => [g, f]}} =
-               Handlers.handle("get_notes", u, v, %{"paths" => ["G/n.md", "F/n.md"]})
+               Handlers.handle("read_notes", u, v, %{"paths" => ["G/n.md", "F/n.md"]})
 
       assert %{"found" => true, "path" => "G/n.md", "content" => "c"} = g
       assert %{"found" => true, "path" => "F/n.md", "content" => "b"} = f
@@ -185,7 +185,7 @@ defmodule Engram.MCP.HandlersMovedPathsTest do
       assert text =~ "R4mcp/n1.md -> R4mcp/n2.md"
 
       assert {:ok, got, %{"notes" => [%{"path" => "R4mcp/n2.md"}]}} =
-               Handlers.handle("get_notes", u, v, %{"paths" => ["R4mcp/n2.md"]})
+               Handlers.handle("read_notes", u, v, %{"paths" => ["R4mcp/n2.md"]})
 
       assert got =~ "quixotic body"
       assert {:ok, %{id: id}} = Notes.get_note(u, v, "R4mcp/n2.md")
@@ -231,7 +231,7 @@ defmodule Engram.MCP.HandlersMovedPathsTest do
       ])
 
     assert {:ok, text, %{"notes" => [%{"path" => "W2/n.md"}]}} =
-             Handlers.handle("get_notes", u, v, %{"paths" => ["W2/n.md"]})
+             Handlers.handle("read_notes", u, v, %{"paths" => ["W2/n.md"]})
 
     assert text =~ "**Path:** W2/n.md"
 

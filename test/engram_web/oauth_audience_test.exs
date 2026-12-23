@@ -314,7 +314,7 @@ defmodule EngramWeb.OAuthAudienceTest do
 
     assert conn.status == 200
     names = Enum.map(json_response(conn, 200)["result"]["tools"], & &1["name"])
-    assert "get_notes" in names
+    assert "read_notes" in names
     refute "write_note" in names
   end
 end
