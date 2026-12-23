@@ -76,7 +76,8 @@ defmodule Engram.Notes.LocationPlanTest do
     mark_moved!(user, vault)
     plan = lookup_plan(user, vault, "A/B/new.md", false)
 
-    for index <- ["folders_moved_live", "notes_name_key_live", path_index],
+    # Either name-key index (`notes_by_name_key_live` or `notes_name_key_live`).
+    for index <- ["folders_moved_live", "name_key_live on notes", path_index],
         do: assert(plan =~ index, "expected #{index} in:\n#{plan}")
 
     # The walk's name-keyed probe: the live name index or the parent index
