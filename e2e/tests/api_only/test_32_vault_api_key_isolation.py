@@ -305,6 +305,7 @@ def test_mcp_vault_id_override_same_user(vault_setup):
     resp, status = api_a.mcp_call("get_notes", {
         "paths": ["E2E/VaultB-Secret.md"],
         "vault_id": vault_b_id,
+        "format": "json",
     })
     assert status == 200
     note = resp["result"]["structuredContent"]["notes"][0]

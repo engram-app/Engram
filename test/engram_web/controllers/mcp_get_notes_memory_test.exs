@@ -36,7 +36,8 @@ defmodule EngramWeb.McpGetNotesMemoryTest do
         actor: "api"
       )
 
-    args = %{"paths" => ["Big/Note.md"], "vault_id" => to_string(vault.id)}
+    # `both` is the shape these two bound: one escaped body shared by two halves.
+    args = %{"paths" => ["Big/Note.md"], "vault_id" => to_string(vault.id), "format" => "both"}
     %{conn: put_req_header(conn, "authorization", "Bearer #{api_key}"), args: args}
   end
 
