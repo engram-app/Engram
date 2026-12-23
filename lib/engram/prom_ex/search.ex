@@ -92,6 +92,7 @@ defmodule Engram.PromEx.Search do
   @keyword_repair_event [:engram, :keyword_reconcile, :repair]
   @keyword_unmatched_event [:engram, :keyword_reconcile, :unmatched]
   @feed_trim_event [:engram, :keyword_feed, :trim]
+  @feed_gen_lost_event [:engram, :keyword_feed, :gen_lost]
   @hit_dropped_event [:engram, :search, :hit_dropped]
   @text_missing_event [:engram, :search, :text_missing]
   @hits_event [:engram, :search, :hits]
@@ -415,6 +416,16 @@ defmodule Engram.PromEx.Search do
           event_name: @feed_trim_event,
           measurement: :oldest_age_s,
           description: "Age of the oldest keyword_feed row at the last trim, seconds."
+        ),
+        # A generation's feed rows Postgres refused beside a write that went
+        # on (`Tantivy.Feed`): kwsearch takes that generation out of service
+        # and it reloads in full. Alert on any increase. `reason` is the
+        # SQLSTATE name.
+        counter(
+          metric_prefix ++ [:keyword_feed_gen_lost, :total],
+          event_name: @feed_gen_lost_event,
+          description: "Writes whose kwsearch feed rows were lost for one generation.",
+          tags: [:gen, :reason]
         ),
         # The name leg (`Search.NameTerms.hits/3`): a query term whose
         # bounded scan (2,000 postings) ended before 500 live ones. Zero in

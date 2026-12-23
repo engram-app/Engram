@@ -247,9 +247,13 @@ defmodule Engram.Notes do
   # `scoped_live_id/3` with tombstones: the rows of `scoped/2` with that id.
   # A nil tenant raises, as `==` does: `(column = NULL) IS TRUE` would answer
   # "not found".
-  defp scoped_id(%{id: user_id}, vault, id) when is_binary(user_id) do
+  defp scoped_id(user, vault, id), do: from(n in scoped_checked(user, vault), where: n.id == ^id)
+
+  # The rows of `scoped/2`, its tenant only checked on rows another condition
+  # finds: for a query that finds its rows by id, never on its own (it would
+  # read the whole table).
+  defp scoped_checked(%{id: user_id}, vault) when is_binary(user_id) do
     from(n in Note,
-      where: n.id == ^id,
       where: fragment("(? = ?) IS TRUE", n.user_id, type(^user_id, Ecto.UUID)),
       where: ^checked_in_vault(vault)
     )
@@ -1934,7 +1938,7 @@ defmodule Engram.Notes do
   @doc false
   # S5 (O(1) folder rename plan, Engram#2523): a live note under a folder
   # moved without a cascade keeps its OLD stored path, so it still holds
-  # that path's unique key (`notes_path_live`) though `Location.at/5` no
+  # that path's unique key (`notes_path_live`) though `Location.at_any/7` no
   # longer finds it there. A write that wants `path` frees it first: the
   # holder's stored path columns are rewritten to the path it is shown at
   # (`Location.paths/2`). One row, no seq: what every reader shows does not
@@ -5807,10 +5811,7 @@ defmodule Engram.Notes do
       ids? = Keys.ids?()
       named? = named?(user, vault, opts)
 
-      query =
-        from(n in live_notes(user, vault, ids?),
-          where: ^Location.at(user, filter_key, vault_id(vault), path, ids?, named?)
-        )
+      query = live_at(user, vault, filter_key, [path], ids?, named?)
 
       {:ok,
        case fields do
@@ -5819,6 +5820,21 @@ defmodule Engram.Notes do
          fields -> NoteBody.select_note(query, fields)
        end}
     end
+  end
+
+  # The live notes at any of `paths` (a few): one by-path lookup's rows.
+  #
+  # Names only, `at_any/7` is `n.id == (the id under the name key)`: a lookup by
+  # id, so the tenant is a check (`scoped_live_id/3` has the why). Release N's
+  # `path_id` lookup needs it as an index condition: only checked, it reads
+  # every tenant's notes. So the scope and the filter share one read.
+  defp live_at(user, vault, filter_key, paths, ids?, named?) do
+    by_name? = Location.names_only?()
+    scope = if by_name?, do: scoped_checked(user, vault), else: scoped(user, vault)
+
+    from(n in only_live_notes(scope, ids?),
+      where: ^Location.at_any(user, filter_key, vault_id(vault), paths, ids?, named?, by_name?)
+    )
   end
 
   defp filter_key(user, opts) do
@@ -5845,9 +5861,11 @@ defmodule Engram.Notes do
   defp vault_id(%{id: id}), do: id
   defp vault_id(id), do: id
 
-  defp live_notes(user, vault, ids?) do
-    from(n in scoped_live(user, vault),
-      where: n.kind == "note",
+  defp live_notes(user, vault, ids?), do: only_live_notes(scoped(user, vault), ids?)
+
+  defp only_live_notes(scope, ids?) do
+    from(n in scope,
+      where: is_nil(n.deleted_at) and n.kind == "note",
       where: ^Keys.kind_match(:note, ids?)
     )
   end
@@ -5943,7 +5961,7 @@ defmodule Engram.Notes do
     end
   end
 
-  # `note_ids_at/3` through the row checks' own lookup (`Location.at_any/5`,
+  # `note_ids_at/3` through the row checks' own lookup (`Location.at_any/7`,
   # what `note_by_path_query/4` reads), for the claim checks that guard one
   # rename or relocate: a claim decided on a different lookup than the row
   # check after it strands a durable Identity claim (#2523 review M5). A few
@@ -5962,8 +5980,7 @@ defmodule Engram.Notes do
 
             {named?,
              Repo.all(
-               from(n in live_notes(user, vault, ids?),
-                 where: ^Location.at_any(user, filter_key, vault_id(vault), paths, ids?, named?),
+               from(n in live_at(user, vault, filter_key, paths, ids?, named?),
                  select: map(n, ^@located_fields)
                )
              )}
