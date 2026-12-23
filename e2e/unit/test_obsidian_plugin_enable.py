@@ -43,14 +43,18 @@ class _FakeCdp:
         self.gate_accepted = True
 
 
-def _enable(monkeypatch, auto_loads: bool) -> _FakeCdp:
+def _enable(monkeypatch, auto_loads: bool, hook: bool = False) -> _FakeCdp:
     fake = _FakeCdp(auto_loads)
     monkeypatch.setattr(obsidian, "CdpClient", lambda _port: fake)
     inst = ObsidianInstance.__new__(ObsidianInstance)
     inst.name = "B"
     inst.cdp_port = 1
     inst.api_key = "key"
-    asyncio.run(inst._enable_plugin_async())
+
+    async def before_plugin() -> None:
+        fake.calls.append("hook")
+
+    asyncio.run(inst._enable_plugin_async(before_plugin if hook else None))
     return fake
 
 
@@ -70,3 +74,13 @@ def test_fresh_profile_loads_the_plugin_once(monkeypatch, auto_loads) -> None:
     assert len(_loads(fake)) == 1
     assert any("enable-plugin-" in c and "setItem" in c for c in fake.calls)
     assert fake.ready_waited and fake.gate_accepted
+
+
+def test_the_hook_runs_before_the_plugin_loads(monkeypatch) -> None:
+    fake = _enable(monkeypatch, auto_loads=False, hook=True)
+    assert fake.calls.index("hook") < fake.calls.index(_loads(fake)[0])
+
+
+def test_a_hook_that_comes_too_late_is_an_error(monkeypatch) -> None:
+    with pytest.raises(AssertionError, match="too late"):
+        _enable(monkeypatch, auto_loads=True, hook=True)

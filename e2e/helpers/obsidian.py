@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import time
 import warnings
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 
 import requests
@@ -150,13 +151,14 @@ class ObsidianInstance:
 
         logger.info("[%s] Fully ready", self.name)
 
-    def stop(self, *, keep_config: bool = False) -> None:
+    def stop(self, *, keep_config: bool = False, kill: bool = False) -> None:
         """Kill Obsidian (including extracted child processes) and Xvfb.
 
         Args:
             keep_config: Keep the profile dir (--user-data-dir), like a real
                 app restart. Obsidian SecretStorage lives there (encrypted in
                 the profile's localStorage), so wiping it signs the device out.
+            kill: With keep_config, skip the clean quit: a crash.
         """
         logger.info("[%s] Stopping", self.name)
 
@@ -174,7 +176,7 @@ class ObsidianInstance:
         # A kept profile must hold what the app wrote: SecretStorage lives in
         # localStorage, which Chromium flushes lazily, so a SIGKILL right after
         # sign-in restarts the device signed out. Quit cleanly first.
-        if keep_config:
+        if keep_config and not kill:
             self._graceful_quit()
 
         # Kill all processes using our user-data-dir (catches extracted binary children)
@@ -630,7 +632,9 @@ class ObsidianInstance:
             )
         raise TimeoutError(f"[{self.name}] CDP not answering on port {port} after {timeout}s")
 
-    async def _enable_plugin_async(self) -> None:
+    async def _enable_plugin_async(
+        self, before_plugin: Callable[[], Awaitable[None]] | None = None
+    ) -> None:
         """Enable community plugins and load engram-vault-sync via CDP.
 
         Fresh Obsidian installs have restricted mode on. The gate is:
@@ -677,6 +681,9 @@ class ObsidianInstance:
         auto_loads = await cdp.evaluate(
             f'app.plugins.isEnabled() && app.plugins.enabledPlugins.has("{PLUGIN_ID}")'
         )
+        if before_plugin:
+            assert auto_loads is not True, "Obsidian loads the plugin itself: too late for the hook"
+            await before_plugin()
         if auto_loads is True:
             logger.info("[%s] Obsidian loads the plugin itself (kept profile)", self.name)
         else:
@@ -714,7 +721,12 @@ class ObsidianInstance:
         """
         asyncio.run(self._enable_plugin_async())
 
-    async def async_start(self, *, restart: bool = False) -> None:
+    async def async_start(
+        self,
+        *,
+        restart: bool = False,
+        before_plugin: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
         """Start Obsidian from an async context (e.g. inside a running test).
 
         Same as start() but awaits the CDP plugin enablement instead of
@@ -724,6 +736,9 @@ class ObsidianInstance:
             restart: If True, skip vault prep to preserve existing state
                      (e.g. persisted offline queue in data.json). The profile
                      is also kept if the last stop() used keep_config=True.
+            before_plugin: Runs in the new window before the plugin loads. The
+                     plugin leaves Obsidian's own enabled list for it, so the
+                     harness loads it and not Obsidian's startup.
         """
         logger.info("[%s] Starting (async) on display %s", self.name, self.display)
 
@@ -732,9 +747,13 @@ class ObsidianInstance:
         if not (restart and self._config_kept):
             self._prepare_config()
         self._config_kept = False
+        if before_plugin:
+            (self.vault_path / ".obsidian" / "community-plugins.json").write_text(
+                "[]", encoding="utf-8"
+            )
         self._start_xvfb()
         self._start_obsidian()
         self._wait_for_cdp()
-        await self._enable_plugin_async()
+        await self._enable_plugin_async(before_plugin)
 
         logger.info("[%s] Fully ready (async)", self.name)
