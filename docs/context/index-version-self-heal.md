@@ -407,8 +407,12 @@ runs with `INDEX_REBUILD=on`: a bump would start a paid pass on deploy.
   (`Overrides.pin_for_rollback/2`): a rollback before the seal finds no 2x
   budget and spends nothing, one after it reads `dry_run` and stops the pass.
   Raising the floor first (`qdrant-keyword-vector-drop.md`, step 4) blocks both.
-- **No flag raises a budget.** A pass halted at its budget needs `set_budget/1`,
-  which prod has no route to: turn it `off`, then a new dry run.
+- **No flag raises a budget.** A pass halted at its budget resumes only
+  through `set_budget/1`, which prod has no route to. A new dry run does not
+  help: its budget is still sealed (`sealed?/0`), so none is queued and the seal
+  neither raises it nor clears the halt. The pass then stays where it is, which
+  is safe (both versions are searchable; leave `chunk_2x` on), until a release
+  adds a route. So read `estimate_usd` and `skipped` before `on`.
 - **An index pass** cuts at the target version and stamps what it cut. **A
   reader of stored points** (search text, keyword feed, resparse, key
   rotation) cuts at the note's own `chunker_version`. Give a new caller of

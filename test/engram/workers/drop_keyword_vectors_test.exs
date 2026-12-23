@@ -95,7 +95,8 @@ defmodule Engram.Workers.DropKeywordVectorsTest do
       "target" => "e1:1",
       "mode" => "diff",
       "done_at" => System.system_time(:second),
-      "skipped" => 0
+      "skipped" => 0,
+      "repeats" => 0
     }
 
     Cursor.put("keyword_reconcile", Map.merge(clean, fields))
@@ -323,6 +324,8 @@ defmodule Engram.Workers.DropKeywordVectorsTest do
       for bad <- [
             %{"repaired" => 1},
             %{"skipped" => 1},
+            # The walk before this one still repaired something.
+            %{"repeats" => 1},
             %{"done_at" => nil},
             %{"done_at" => old},
             %{"mode" => "full"}

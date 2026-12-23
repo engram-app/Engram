@@ -28,7 +28,8 @@ defmodule Engram.Workers.DropKeywordVectors do
   ## What refuses it
 
   A wrong collection name, a backup time over a day old, a last kwsearch repair
-  walk that repaired or skipped anything (or none in 26 hours, or one running,
+  walk that repaired or skipped anything, or whose predecessor repaired
+  something (or none in 26 hours, or one running,
   or one of an index kwsearch no longer serves),
   any node that still reads or writes the vectors or does not answer, and a
   collection that is not idle and healthy. Refused is not failed: the next
@@ -164,6 +165,7 @@ defmodule Engram.Workers.DropKeywordVectors do
     cond do
       DateTime.to_unix(now) - walk.done_at > @max_walk_age_s -> :repair_walk_too_old
       walk.repaired > 0 or walk.skipped > 0 -> :repair_walk_not_clean
+      walk.repeats != 0 -> :repair_walk_before_not_clean
       true -> nil
     end
   end

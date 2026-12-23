@@ -184,8 +184,9 @@ Follow it in Loki, `keyword vector drop`:
    count and backup, then `done`.
 3. `refused` names the reason; it looks again at the next hourly run. It also wants the
    last kwsearch repair walk finished within 26 hours with 0 repaired (trashed
-   notes included) and 0 skipped: stricter than step 2 above per walk, but it
-   sees one walk only, so the two in a row and the read failures are yours. It
+   notes included) and 0 skipped: stricter than step 2 above, and refuses
+   when the walk before it repaired anything (`repeats` in its cursor). What the
+   walk before it SKIPPED, and the read failures, are yours to check. It
    refuses too while kwsearch does not answer, is loading, or serves another
    index than that walk checked.
 

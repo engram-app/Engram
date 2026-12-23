@@ -197,9 +197,16 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   has finished or one is running, and while kwsearch does not answer, is
   loading, or serves another index than that walk checked (it lost its data
   since). `repaired` counts live notes and leftovers of deleted ones alike.
+  `repeats` is 0 when the walk before it repaired nothing, nil when unknown.
   """
   @spec last_walk() ::
-          %{done_at: integer(), repaired: non_neg_integer(), skipped: non_neg_integer()} | nil
+          %{
+            done_at: integer(),
+            repaired: non_neg_integer(),
+            skipped: non_neg_integer(),
+            repeats: non_neg_integer() | nil
+          }
+          | nil
   def last_walk do
     gen = Gens.read_gen()
 
@@ -207,7 +214,12 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
          %{"done_at" => at, "mode" => mode} = walk
          when is_integer(at) and mode in ~w(diff verify) <- Cursor.get(cursor_name(%{gen: gen})),
          true <- walk["target"] == target(epoch) do
-      %{done_at: at, repaired: walk["repaired"] || 0, skipped: walk["skipped"] || 0}
+      %{
+        done_at: at,
+        repaired: walk["repaired"] || 0,
+        skipped: walk["skipped"] || 0,
+        repeats: walk["repeats"]
+      }
     else
       _none_running_or_other_index -> nil
     end
