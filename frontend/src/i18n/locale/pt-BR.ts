@@ -1494,19 +1494,6 @@ export default {
 	"No folders match": "Nenhuma pasta corresponde",
 	"Couldn't check your vault's files, so nothing was uploaded. Try again.":
 		"Não foi possível verificar os arquivos do seu cofre, então nada foi enviado. Tente novamente.",
-	file: "arquivo",
-	"Uploaded {name} to {folder}": "Enviado {name} para {folder}",
-	"Uploaded {name}": "Enviado {name}",
-	"Uploaded {count} files to {folder}": {
-		one: "Carregado {count} arquivo em {folder}",
-		many: "Carregados {count} arquivos em {folder}",
-		other: "Carregados {count} arquivos em {folder}",
-	},
-	"Uploaded {count} files": {
-		one: "Carregado {count} arquivo",
-		many: "Carregados {count} arquivos",
-		other: "Carregados {count} arquivos",
-	},
 	"Waiting to retry": "Aguardando para tentar novamente",
 	"Upload attachments": "Enviar anexos",
 	"No folders yet. Files go to the top of your vault.":
@@ -1527,6 +1514,19 @@ export default {
 	"This file can't be uploaded.": "Este arquivo não pode ser carregado.",
 	"Executable files don't sync.": "Arquivos executáveis não são sincronizados.",
 	"Upload failed. Try again.": "Envio falhou. Tente novamente.",
+	file: "arquivo",
+	"Uploaded {name} to {folder}": "Enviado {name} para {folder}",
+	"Uploaded {name}": "Enviado {name}",
+	"Uploaded {count} files to {folder}": {
+		one: "Carregado {count} arquivo em {folder}",
+		many: "Carregados {count} arquivos em {folder}",
+		other: "Carregados {count} arquivos em {folder}",
+	},
+	"Uploaded {count} files": {
+		one: "Carregado {count} arquivo",
+		many: "Carregados {count} arquivos",
+		other: "Carregados {count} arquivos",
+	},
 	"Files too large": "Arquivos muito grandes",
 	"Not enough storage": "Espaço de armazenamento insuficiente",
 	"There isn't enough room left on your {plan} plan for this file.":

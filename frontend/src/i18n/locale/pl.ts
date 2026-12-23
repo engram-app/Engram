@@ -1543,21 +1543,6 @@ export default {
 	"No folders match": "Brak pasujących folderów",
 	"Couldn't check your vault's files, so nothing was uploaded. Try again.":
 		"Nie udało się sprawdzić plików w twoim sejfie, więc nic nie zostało przesłane. Spróbuj ponownie.",
-	file: "plik",
-	"Uploaded {name} to {folder}": "Wysłano {name} do {folder}",
-	"Uploaded {name}": "Wysłano {name}",
-	"Uploaded {count} files to {folder}": {
-		one: "Wysłano {count} plik do {folder}",
-		few: "Wysłano {count} pliki do {folder}",
-		many: "Wysłano {count} plików do {folder}",
-		other: "Wysłano {count} plików do {folder}",
-	},
-	"Uploaded {count} files": {
-		one: "Wgrano {count} plik",
-		few: "Wgrano {count} pliki",
-		many: "Wgrano {count} plików",
-		other: "Wgrano {count} plików",
-	},
 	"Waiting to retry": "Czekam na ponowną próbę",
 	"Upload attachments": "Prześlij załączniki",
 	"No folders yet. Files go to the top of your vault.":
@@ -1577,6 +1562,21 @@ export default {
 	"This file can't be uploaded.": "Ten plik nie może być przesłany.",
 	"Executable files don't sync.": "Pliki wykonywalne nie są synchronizowane.",
 	"Upload failed. Try again.": "Wgranie nie powiodło się. Spróbuj ponownie.",
+	file: "plik",
+	"Uploaded {name} to {folder}": "Wysłano {name} do {folder}",
+	"Uploaded {name}": "Wysłano {name}",
+	"Uploaded {count} files to {folder}": {
+		one: "Wysłano {count} plik do {folder}",
+		few: "Wysłano {count} pliki do {folder}",
+		many: "Wysłano {count} plików do {folder}",
+		other: "Wysłano {count} plików do {folder}",
+	},
+	"Uploaded {count} files": {
+		one: "Wgrano {count} plik",
+		few: "Wgrano {count} pliki",
+		many: "Wgrano {count} plików",
+		other: "Wgrano {count} plików",
+	},
 	"Files too large": "Pliki za duże",
 	"Not enough storage": "Za mało miejsca",
 	"There isn't enough room left on your {plan} plan for this file.":

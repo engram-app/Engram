@@ -7231,13 +7231,33 @@ defmodule Engram.Notes do
   """
   @spec settle_index(map(), map(), [String.t()], (String.t(), String.t() -> boolean())) ::
           :ok | {:error, term()}
-  def settle_index(user, vault, note_ids, allowed?) do
-    rows = fn ->
+  def settle_index(user, vault, note_ids, allowed?),
+    do: Identity.settle(user, vault.id, committed_paths(user, vault, note_ids), allowed?)
+
+  @doc """
+  `Identity.dedupe/4` for `seen` (`%{note_id => [path]}`), a chunk per index
+  step. Stops at the first chunk that fails; the next projection run retries.
+  """
+  @spec dedupe_index(map(), map(), %{String.t() => [String.t()]}) :: :ok | {:error, term()}
+  def dedupe_index(user, vault, seen) do
+    seen
+    |> Enum.chunk_every(@settle_chunk)
+    |> Enum.reduce_while(:ok, fn chunk, :ok ->
+      chunk = Map.new(chunk)
+
+      case Identity.dedupe(user, vault.id, chunk, committed_paths(user, vault, Map.keys(chunk))) do
+        :ok -> {:cont, :ok}
+        error -> {:halt, error}
+      end
+    end)
+  end
+
+  # The live rows' paths, read when the index step calls it.
+  defp committed_paths(user, vault, note_ids) do
+    fn ->
       {:ok, by_id} = get_note_meta_by_ids(user, vault, note_ids)
       for {id, note} <- by_id, do: {id, note.path}
     end
-
-    Identity.settle(user, vault.id, rows, allowed?)
   end
 
   defp settle_later(user, vault, entries, reason) do

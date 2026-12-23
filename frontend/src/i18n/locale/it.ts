@@ -1497,19 +1497,6 @@ export default {
 	"No folders match": "Nessuna cartella corrisponde",
 	"Couldn't check your vault's files, so nothing was uploaded. Try again.":
 		"Impossibile verificare i file del tuo vault, quindi nulla è stato caricato. Riprova.",
-	file: "file",
-	"Uploaded {name} to {folder}": "Caricato {name} in {folder}",
-	"Uploaded {name}": "Caricato {name}",
-	"Uploaded {count} files to {folder}": {
-		one: "Caricato {count} file in {folder}",
-		many: "Caricati {count} file in {folder}",
-		other: "Caricati {count} file in {folder}",
-	},
-	"Uploaded {count} files": {
-		one: "Caricato {count} file",
-		many: "Caricati {count} file",
-		other: "Caricati {count} file",
-	},
 	"Waiting to retry": "In attesa di riprovare",
 	"Upload attachments": "Carica allegati",
 	"No folders yet. Files go to the top of your vault.":
@@ -1530,6 +1517,19 @@ export default {
 	"This file can't be uploaded.": "Questo file non può essere caricato.",
 	"Executable files don't sync.": "I file eseguibili non vengono sincronizzati.",
 	"Upload failed. Try again.": "Errore durante il caricamento. Riprova.",
+	file: "file",
+	"Uploaded {name} to {folder}": "Caricato {name} in {folder}",
+	"Uploaded {name}": "Caricato {name}",
+	"Uploaded {count} files to {folder}": {
+		one: "Caricato {count} file in {folder}",
+		many: "Caricati {count} file in {folder}",
+		other: "Caricati {count} file in {folder}",
+	},
+	"Uploaded {count} files": {
+		one: "Caricato {count} file",
+		many: "Caricati {count} file",
+		other: "Caricati {count} file",
+	},
 	"Files too large": "File troppo grandi",
 	"Not enough storage": "Spazio di archiviazione insufficiente",
 	"There isn't enough room left on your {plan} plan for this file.":

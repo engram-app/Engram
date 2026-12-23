@@ -1361,11 +1361,6 @@ export default {
 	"No folders match": "沒有符合的資料夾",
 	"Couldn't check your vault's files, so nothing was uploaded. Try again.":
 		"無法檢查您的儲存庫中的檔案，因此沒有任何內容被上傳。請再試一次。",
-	file: "檔案",
-	"Uploaded {name} to {folder}": "已將 {name} 上傳至 {folder}",
-	"Uploaded {name}": "已將 {name} 上傳",
-	"Uploaded {count} files to {folder}": { other: "已上傳 {count} 個檔案到 {folder}" },
-	"Uploaded {count} files": { other: "已上傳 {count} 個檔案" },
 	"Waiting to retry": "正在等待重新嘗試",
 	"Upload attachments": "上傳附件",
 	"No folders yet. Files go to the top of your vault.":
@@ -1385,6 +1380,11 @@ export default {
 	"This file can't be uploaded.": "此檔案無法上傳。",
 	"Executable files don't sync.": "可執行檔案不會同步。",
 	"Upload failed. Try again.": "上傳失敗。請重試。",
+	file: "檔案",
+	"Uploaded {name} to {folder}": "已將 {name} 上傳至 {folder}",
+	"Uploaded {name}": "已將 {name} 上傳",
+	"Uploaded {count} files to {folder}": { other: "已上傳 {count} 個檔案到 {folder}" },
+	"Uploaded {count} files": { other: "已上傳 {count} 個檔案" },
 	"Files too large": "檔案過大",
 	"Not enough storage": "儲存空間不足",
 	"There isn't enough room left on your {plan} plan for this file.":

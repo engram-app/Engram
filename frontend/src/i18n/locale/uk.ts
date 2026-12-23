@@ -1557,21 +1557,6 @@ export default {
 	"No folders match": "Не знайдено жодної папки",
 	"Couldn't check your vault's files, so nothing was uploaded. Try again.":
 		"Не вдалося перевірити файли вашого сховища, тому нічого не було завантажено. Спробуйте ще раз.",
-	file: "файл",
-	"Uploaded {name} to {folder}": "Завантажено {name} у {folder}",
-	"Uploaded {name}": "Завантажено {name}",
-	"Uploaded {count} files to {folder}": {
-		one: "Завантажено {count} файл у {folder}",
-		few: "Завантажено {count} файли до {folder}",
-		many: "Завантажено {count} файлів у {folder}",
-		other: "Завантажено {count} файлів до {folder}",
-	},
-	"Uploaded {count} files": {
-		one: "Завантажено {count} файл",
-		few: "Завантажено {count} файли",
-		many: "Завантажено {count} файлів",
-		other: "Завантажено {count} файлів",
-	},
 	"Waiting to retry": "Очікування повторної спроби",
 	"Upload attachments": "Завантажити вкладення",
 	"No folders yet. Files go to the top of your vault.":
@@ -1591,6 +1576,21 @@ export default {
 	"This file can't be uploaded.": "Цей файл неможливо завантажити.",
 	"Executable files don't sync.": "Виконані файли не синхронізуються.",
 	"Upload failed. Try again.": "Помилка завантаження. Спробуйте ще раз.",
+	file: "файл",
+	"Uploaded {name} to {folder}": "Завантажено {name} у {folder}",
+	"Uploaded {name}": "Завантажено {name}",
+	"Uploaded {count} files to {folder}": {
+		one: "Завантажено {count} файл у {folder}",
+		few: "Завантажено {count} файли до {folder}",
+		many: "Завантажено {count} файлів у {folder}",
+		other: "Завантажено {count} файлів до {folder}",
+	},
+	"Uploaded {count} files": {
+		one: "Завантажено {count} файл",
+		few: "Завантажено {count} файли",
+		many: "Завантажено {count} файлів",
+		other: "Завантажено {count} файлів",
+	},
 	"Files too large": "Файли занадто великі",
 	"Not enough storage": "Недостатньо місця для зберігання",
 	"There isn't enough room left on your {plan} plan for this file.":

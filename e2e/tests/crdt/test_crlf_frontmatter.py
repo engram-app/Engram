@@ -313,12 +313,18 @@ async def test_concurrent_heal_of_damaged_crlf_note(
             cdp_b.open_in_editor(path),
             asyncio.to_thread(bind_room, sync_vault_id, note_id),
         )
-        doc = await wait_server_doc(
-            sync_vault_id,
-            note_id,
-            lambda d: _properties_are_properties(d, {"title": "Crlf note", "status": "draft"}),
-            "the damaged fence lifted into the map",
-        )
+        try:
+            doc = await wait_server_doc(
+                sync_vault_id,
+                note_id,
+                lambda d: _properties_are_properties(d, {"title": "Crlf note", "status": "draft"}),
+                "the damaged fence lifted into the map",
+            )
+        except AssertionError:
+            # Which device dropped the properties shows only in the files (#3239).
+            for name, vault in (("A", vault_a), ("B", vault_b)):
+                print(f"\n{name}'s file: {_disk(vault, path)!r}")
+            raise
         await await_quiescent(cdp_a, api_sync)
         await await_quiescent(cdp_b, api_sync)
         doc = read_server_doc(sync_vault_id, note_id)

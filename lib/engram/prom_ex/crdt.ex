@@ -56,6 +56,7 @@ defmodule Engram.PromEx.Crdt do
     * `engram_prom_ex_crdt_index_checkpoint_total` — tags `[:phase]`.
     * `engram_prom_ex_crdt_index_projection_total` — tags `[:phase]`.
     * `engram_prom_ex_crdt_index_projection_unresolved_total` — tags `[:phase]`.
+    * `engram_prom_ex_crdt_index_projection_duplicates_healed_total` — tags `[:phase]`.
     * `engram_prom_ex_crdt_index_projection_released_total` — tags `[:phase]`.
     * `engram_prom_ex_crdt_index_projection_release_skipped_total` — tags `[:phase]`.
     * `engram_prom_ex_crdt_index_projection_reclaim_loop_total` — tags `[:phase]`.
@@ -576,7 +577,7 @@ defmodule Engram.PromEx.Crdt do
           metric_prefix ++ [:index_claim, :total],
           event_name: @claim_event,
           description:
-            "Server-side filemeta_v0 writes by op (claim | release), route " <>
+            "Server-side filemeta_v0 writes by op (claim | release | settle | dedupe), route " <>
               "(gate | room | snapshot | orphan) and phase (ok | conflict | rotation | " <>
               "room_exit | mailbox_empty | room_raised | load_failed | persist_failed | orphan_claim). " <>
               "route=gate phase=rotation is a write REFUSED before routing because a DEK " <>
@@ -639,6 +640,14 @@ defmodule Engram.PromEx.Crdt do
           description:
             "Index entries a projection run could not apply (conflict, unknown note, malformed, " <>
               "or a note claimed by two paths).",
+          tags: [:phase]
+        ),
+        # #3216: only moves while the `index_duplicate_heal` switch is on.
+        sum(
+          metric_prefix ++ [:index_projection, :duplicates_healed, :total],
+          event_name: @projection_event,
+          measurement: :duplicates_healed,
+          description: "Notes whose extra index paths a projection run removed (#3216).",
           tags: [:phase]
         ),
         # #1550: an entry naming a note that never arrived, released once its

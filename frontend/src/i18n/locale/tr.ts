@@ -1442,14 +1442,6 @@ export default {
 	"No folders match": "Eşleşen klasör bulunamadı",
 	"Couldn't check your vault's files, so nothing was uploaded. Try again.":
 		"Kasanızdaki dosyalara erişilemedi, bu yüzden hiçbir şey yüklenmedi. Lütfen tekrar deneyin.",
-	file: "dosya",
-	"Uploaded {name} to {folder}": "{name}, {folder} klasörüne yüklendi",
-	"Uploaded {name}": "{name} yüklendi",
-	"Uploaded {count} files to {folder}": {
-		one: "{folder} klasörüne {count} dosya yüklendi",
-		other: "{folder} klasörüne {count} dosya yüklendi",
-	},
-	"Uploaded {count} files": { one: "{count} dosya yüklendi", other: "{count} dosya yüklendi" },
 	"Waiting to retry": "Tekrar denemeyi bekliyor",
 	"Upload attachments": "Ekleri yükle",
 	"No folders yet. Files go to the top of your vault.":
@@ -1469,6 +1461,14 @@ export default {
 	"This file can't be uploaded.": "Bu dosya yüklenemiyor.",
 	"Executable files don't sync.": "Çalıştırılabilir dosyalar senkronize edilmiyor.",
 	"Upload failed. Try again.": "Yükleme başarısız oldu. Lütfen tekrar deneyin.",
+	file: "dosya",
+	"Uploaded {name} to {folder}": "{name}, {folder} klasörüne yüklendi",
+	"Uploaded {name}": "{name} yüklendi",
+	"Uploaded {count} files to {folder}": {
+		one: "{folder} klasörüne {count} dosya yüklendi",
+		other: "{folder} klasörüne {count} dosya yüklendi",
+	},
+	"Uploaded {count} files": { one: "{count} dosya yüklendi", other: "{count} dosya yüklendi" },
 	"Files too large": "Dosyalar çok büyük",
 	"Not enough storage": "Yeterli depolama alanı yok",
 	"There isn't enough room left on your {plan} plan for this file.":

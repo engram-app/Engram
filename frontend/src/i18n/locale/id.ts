@@ -1426,11 +1426,6 @@ export default {
 	"No folders match": "Tidak ada folder yang cocok",
 	"Couldn't check your vault's files, so nothing was uploaded. Try again.":
 		"Tidak dapat memeriksa file di vault Anda, sehingga tidak ada yang diunggah. Coba lagi.",
-	file: "berkas",
-	"Uploaded {name} to {folder}": "Berkas {name} telah diunggah ke {folder}",
-	"Uploaded {name}": "Berkas {name} telah diunggah",
-	"Uploaded {count} files to {folder}": { other: "Diunggah {count} berkas ke {folder}" },
-	"Uploaded {count} files": { other: "Diunggah {count} berkas" },
 	"Waiting to retry": "Menunggu untuk mencoba lagi",
 	"Upload attachments": "Unggah lampiran",
 	"No folders yet. Files go to the top of your vault.":
@@ -1450,6 +1445,11 @@ export default {
 	"This file can't be uploaded.": "File ini tidak dapat diunggah.",
 	"Executable files don't sync.": "File yang dapat dieksekusi tidak disinkronkan.",
 	"Upload failed. Try again.": "Unggah gagal. Coba lagi.",
+	file: "berkas",
+	"Uploaded {name} to {folder}": "Berkas {name} telah diunggah ke {folder}",
+	"Uploaded {name}": "Berkas {name} telah diunggah",
+	"Uploaded {count} files to {folder}": { other: "Diunggah {count} berkas ke {folder}" },
+	"Uploaded {count} files": { other: "Diunggah {count} berkas" },
 	"Files too large": "Berkas terlalu besar",
 	"Not enough storage": "Ruang penyimpanan tidak cukup",
 	"There isn't enough room left on your {plan} plan for this file.":

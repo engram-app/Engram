@@ -23,8 +23,8 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Engram.{Crypto, Notes, Repo, Vaults}
-  alias Engram.Notes.{CrdtIndexDoc, CrdtIndexRegistry}
+  alias Engram.{Crypto, Notes, Repo, ServiceConfig, Vaults}
+  alias Engram.Notes.{CrdtIndexDoc, CrdtIndexRegistry, Identity}
   alias Engram.Workers.{ProjectVaultIndex, ReleaseIndexEntries}
   alias Yex.Sync.SharedDoc
 
@@ -96,6 +96,18 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
   defp index_entries(ctx) do
     {:ok, doc} = Engram.Notes.CrdtIndexPersistence.load_doc(ctx.user, ctx.vault.id)
     doc |> Yex.Doc.get_map(CrdtIndexDoc.map_name()) |> Yex.Map.to_map()
+  end
+
+  defp index_entries(ctx, note_id),
+    do: Map.filter(index_entries(ctx), fn {_path, entry} -> entry["note_id"] == note_id end)
+
+  # One run to notice the duplicates, then move every sighting back an hour. A
+  # duplicate the heal never touches (no entry at the row's path) has none.
+  defp duplicates_seen_an_hour_ago(ctx) do
+    :ok = run(ctx)
+    {:ok, seen} = Engram.Cache.get(:index_duplicate_first_seen, ctx.vault.id)
+    earlier = Map.new(seen, fn {id, {hash, since}} -> {id, {hash, since - 3_600_000}} end)
+    :ok = Engram.Cache.put(:index_duplicate_first_seen, ctx.vault.id, earlier)
   end
 
   defp tenant_index_ciphertext(ctx) do
@@ -537,6 +549,254 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
 
       assert path_of(ctx, other.id) == "New/other.md",
              "an unambiguous entry alongside them still applies"
+    end
+
+    # #3216: a vault whose old plugin left a moved note's old path behind.
+    test "with the heal on, a note at two paths keeps the one its row has", ctx do
+      ServiceConfig.put_override(:index_duplicate_heal, true)
+      n = note(ctx, "New/n.md")
+      before = Repo.with_tenant!(ctx.user.id, fn -> Repo.get!(Notes.Note, n.id) end)
+
+      seed_index(ctx, [{"Old/n.md", n.id}, {"New/n.md", n.id}, {"Older/n.md", n.id}])
+      assert map_size(index_entries(ctx, n.id)) == 3
+
+      duplicates_seen_an_hour_ago(ctx)
+      attach_projection_telemetry()
+      assert :ok = run(ctx)
+
+      assert index_entries(ctx, n.id) == %{"New/n.md" => %{"note_id" => n.id}}
+      assert_receive {:projection, m, %{phase: :converged}}, 2_000
+      assert %{duplicates_healed: 1, duplicate_note_ids: 0, applied: 0} = m
+
+      assert Repo.with_tenant!(ctx.user.id, fn -> Repo.get!(Notes.Note, n.id) end) == before,
+             "the heal must not touch the note's row"
+    end
+
+    test "the heal goes through a live room, so open devices get it", ctx do
+      ServiceConfig.put_override(:index_duplicate_heal, true)
+      n = note(ctx, "New/n.md")
+      seed_index(ctx, [{"Old/n.md", n.id}, {"New/n.md", n.id}])
+
+      {:ok, room} = CrdtIndexRegistry.ensure_observed(ctx.user.id, ctx.vault.id)
+      duplicates_seen_an_hour_ago(ctx)
+      assert :ok = run(ctx)
+
+      assert read_live(room, "Old/n.md") == nil
+      assert %{"note_id" => id} = read_live(room, "New/n.md")
+      assert id == n.id
+      :ok = SharedDoc.unobserve(room)
+    end
+
+    test "the heal is off by default", ctx do
+      n = note(ctx, "New/n.md")
+      seed_index(ctx, [{"Old/n.md", n.id}, {"New/n.md", n.id}])
+
+      assert :ok = run(ctx)
+      assert map_size(index_entries(ctx, n.id)) == 2
+    end
+
+    # A rename puts a second path in the index before its `crdt_create` moves the
+    # row. If the device drops there, removing the new path would undo the rename.
+    test "the heal waits until a duplicate has stood unchanged for an hour", ctx do
+      ServiceConfig.put_override(:index_duplicate_heal, true)
+      n = note(ctx, "Old/n.md")
+      seed_index(ctx, [{"Old/n.md", n.id}, {"New/n.md", n.id}])
+
+      assert :ok = run(ctx)
+      assert :ok = run(ctx)
+      assert map_size(index_entries(ctx, n.id)) == 2
+
+      # Another path for the note starts the hour again.
+      duplicates_seen_an_hour_ago(ctx)
+      seed_index(ctx, [{"Old/n.md", n.id}, {"New/n.md", n.id}, {"Newer/n.md", n.id}])
+      assert :ok = run(ctx)
+      assert map_size(index_entries(ctx, n.id)) == 3
+    end
+
+    # The hour must be this duplicate's own. The same two paths come back when a
+    # rename lands and the user renames the note back.
+    test "a duplicate that resolved and came back waits a new hour", ctx do
+      ServiceConfig.put_override(:index_duplicate_heal, true)
+      n = note(ctx, "Old/n.md")
+      seed_index(ctx, [{"Old/n.md", n.id}, {"New/n.md", n.id}])
+      duplicates_seen_an_hour_ago(ctx)
+
+      assert {:ok, _} = Notes.genesis_crdt_note(ctx.user, ctx.vault, n.id, "New/n.md")
+      seed_index(ctx, [{"Old/n.md", n.id}])
+      assert map_size(index_entries(ctx, n.id)) == 2
+
+      # No run saw the vault clean: the row's own path tells the two apart.
+      assert :ok = run(ctx)
+      assert map_size(index_entries(ctx, n.id)) == 2
+    end
+
+    test "a clean run forgets the duplicates it saw before", ctx do
+      ServiceConfig.put_override(:index_duplicate_heal, true)
+      n = note(ctx, "Old/n.md")
+      seed_index(ctx, [{"Old/n.md", n.id}, {"New/n.md", n.id}])
+      duplicates_seen_an_hour_ago(ctx)
+
+      {:ok, _} = Notes.genesis_crdt_note(ctx.user, ctx.vault, n.id, "New/n.md")
+      assert :ok = run(ctx)
+      {:ok, _} = Notes.genesis_crdt_note(ctx.user, ctx.vault, n.id, "Old/n.md")
+      assert Map.keys(index_entries(ctx, n.id)) == ["Old/n.md"]
+
+      seed_index(ctx, [{"New/n.md", n.id}])
+      assert :ok = run(ctx)
+      assert map_size(index_entries(ctx, n.id)) == 2
+    end
+
+    test "one duplicate resolving is forgotten while another still stands", ctx do
+      ServiceConfig.put_override(:index_duplicate_heal, true)
+      a = note(ctx, "Old/a.md")
+      b = note(ctx, "b.md")
+      seed_index(ctx, [{"Old/a.md", a.id}, {"New/a.md", a.id}, {"b.md", b.id}, {"b2.md", b.id}])
+      assert :ok = run(ctx)
+
+      {:ok, _} = Notes.genesis_crdt_note(ctx.user, ctx.vault, a.id, "New/a.md")
+      assert :ok = run(ctx)
+
+      {:ok, seen} = Engram.Cache.get(:index_duplicate_first_seen, ctx.vault.id)
+      assert Map.keys(seen) == [b.id]
+    end
+
+    test "a note the heal cannot read does not stop the vault's other renames", ctx do
+      ServiceConfig.put_override(:index_duplicate_heal, true)
+      bad = note(ctx, "Bad/n.md")
+      moved = note(ctx, "before.md")
+      seed_index(ctx, [{"Bad/n.md", bad.id}, {"Bad2/n.md", bad.id}, {"after.md", moved.id}])
+
+      Repo.with_tenant!(ctx.user.id, fn ->
+        Repo.update_all(from(x in Notes.Note, where: x.id == ^bad.id),
+          set: [path_ciphertext: :crypto.strong_rand_bytes(40)]
+        )
+      end)
+
+      log = ExUnit.CaptureLog.capture_log(fn -> assert :ok = run(ctx) end)
+
+      assert log =~ "could not heal duplicate paths"
+      assert path_of(ctx, moved.id) == "after.md"
+      assert map_size(index_entries(ctx, bad.id)) == 2
+    end
+
+    test "the heal changes nothing when no path is the row's", ctx do
+      ServiceConfig.put_override(:index_duplicate_heal, true)
+      n = note(ctx, "orig.md")
+      seed_index(ctx, [{"x.md", n.id}, {"y.md", n.id}])
+
+      duplicates_seen_an_hour_ago(ctx)
+      attach_projection_telemetry()
+      assert :ok = run(ctx)
+
+      assert map_size(index_entries(ctx, n.id)) == 2
+      assert path_of(ctx, n.id) == "orig.md"
+      assert_receive {:projection, %{duplicate_note_ids: 1, duplicates_healed: 0}, _}, 2_000
+    end
+
+    # A path the caller never saw is a claim written since: maybe a rename this
+    # user just made. Removing it would undo the rename.
+    test "dedupe leaves a note with an entry the caller did not see", ctx do
+      n = note(ctx, "New/n.md")
+      seed_index(ctx, [{"Old/n.md", n.id}, {"New/n.md", n.id}, {"Fresh/n.md", n.id}])
+
+      seen = %{n.id => ["Old/n.md", "New/n.md"]}
+      assert :ok = Identity.dedupe(ctx.user, ctx.vault.id, seen, fn -> [{n.id, "New/n.md"}] end)
+      assert map_size(index_entries(ctx, n.id)) == 3
+    end
+
+    # The row can move between the worker's read and the index step. Keeping a
+    # path that has no entry would delete every entry the note has.
+    test "dedupe leaves a note whose row has moved off every entry", ctx do
+      n = note(ctx, "Newest/n.md")
+      seed_index(ctx, [{"Old/n.md", n.id}, {"New/n.md", n.id}])
+
+      seen = %{n.id => ["Old/n.md", "New/n.md"]}
+      rows = fn -> [{n.id, "Newest/n.md"}] end
+      assert :ok = Identity.dedupe(ctx.user, ctx.vault.id, seen, rows)
+      assert map_size(index_entries(ctx, n.id)) == 2
+    end
+
+    # The snapshot this worker reads is behind the live room: a device has
+    # renamed the note there, and its row has not moved yet.
+    test "the heal leaves a rename the live room has and the snapshot does not", ctx do
+      ServiceConfig.put_override(:index_duplicate_heal, true)
+      n = note(ctx, "New/n.md")
+      seed_index(ctx, [{"Old/n.md", n.id}, {"New/n.md", n.id}])
+      {:ok, room} = CrdtIndexRegistry.ensure_observed(ctx.user.id, ctx.vault.id)
+
+      # An older plugin's rename: it drops the path it left, not the stale one.
+      :ok =
+        SharedDoc.update_doc(room, fn doc ->
+          map = Yex.Doc.get_map(doc, CrdtIndexDoc.map_name())
+
+          Yex.Doc.transaction(doc, fn ->
+            Yex.Map.delete(map, "New/n.md")
+            Yex.Map.set(map, "Fresh/n.md", %{"note_id" => n.id})
+          end)
+        end)
+
+      duplicates_seen_an_hour_ago(ctx)
+      assert :ok = run(ctx)
+
+      assert %{"note_id" => id} = read_live(room, "Fresh/n.md")
+      assert id == n.id
+      assert read_live(room, "Old/n.md"), "nothing says which entry is right, so none goes"
+      :ok = SharedDoc.unobserve(room)
+    end
+
+    # The one order in which the heal does remove a path a device just wrote:
+    # its claim is in the index beside the row's path and its `crdt_create`,
+    # which moves the row, has not arrived. The create must still land.
+    test "a rename whose create arrives after the heal still lands", ctx do
+      ServiceConfig.put_override(:index_duplicate_heal, true)
+      n = note(ctx, "Old/n.md")
+      seed_index(ctx, [{"Old/n.md", n.id}, {"New/n.md", n.id}])
+
+      duplicates_seen_an_hour_ago(ctx)
+      assert :ok = run(ctx)
+      assert Map.keys(index_entries(ctx, n.id)) == ["Old/n.md"]
+
+      assert {:ok, _} = Notes.genesis_crdt_note(ctx.user, ctx.vault, n.id, "New/n.md")
+      assert Map.keys(index_entries(ctx, n.id)) == ["New/n.md"]
+
+      assert :ok = run(ctx)
+      assert path_of(ctx, n.id) == "New/n.md"
+    end
+
+    test "the heal leaves entries naming another user's note", ctx do
+      ServiceConfig.put_override(:index_duplicate_heal, true)
+      stranger = insert(:user)
+      {:ok, stranger} = Crypto.ensure_user_dek(stranger)
+      {:ok, vault, _} = Vaults.register_vault(stranger, "Other", Ecto.UUID.generate())
+      theirs = note(%{user: stranger, vault: vault}, "New/n.md")
+
+      seed_index(ctx, [{"Old/n.md", theirs.id}, {"New/n.md", theirs.id}])
+
+      duplicates_seen_an_hour_ago(ctx)
+      assert :ok = run(ctx)
+      assert map_size(index_entries(ctx, theirs.id)) == 2
+    end
+
+    test "dedupe keeps the kept entry's own fields and other notes' entries", ctx do
+      n = note(ctx, "New/n.md")
+      other = note(ctx, "other.md")
+      seed_index(ctx, [{"Old/n.md", n.id}, {"New/n.md", n.id}, {"other.md", other.id}])
+      {:ok, room} = CrdtIndexRegistry.ensure_observed(ctx.user.id, ctx.vault.id)
+
+      :ok =
+        SharedDoc.update_doc(room, fn doc ->
+          map = Yex.Doc.get_map(doc, CrdtIndexDoc.map_name())
+          Yex.Map.set(map, "New/n.md", %{"note_id" => n.id, "hash" => "kept"})
+          Yex.Map.set(map, "Old/n.md", %{"note_id" => n.id, "hash" => "stale"})
+        end)
+
+      seen = %{n.id => ["Old/n.md", "New/n.md"]}
+      assert :ok = Identity.dedupe(ctx.user, ctx.vault.id, seen, fn -> [{n.id, "New/n.md"}] end)
+
+      assert read_live(room, "New/n.md") == %{"note_id" => n.id, "hash" => "kept"}
+      assert read_live(room, "Old/n.md") == nil
+      assert read_live(room, "other.md") == %{"note_id" => other.id}
+      :ok = SharedDoc.unobserve(room)
     end
 
     # A plugin that enrolled a file Obsidian opened from OUTSIDE the vault

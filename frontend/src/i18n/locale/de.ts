@@ -1473,17 +1473,6 @@ export default {
 	"No folders match": "Keine Ordner gefunden",
 	"Couldn't check your vault's files, so nothing was uploaded. Try again.":
 		"Fehler beim Überprüfen der Dateien in deinem Vault, daher wurde nichts hochgeladen. Versuche es erneut.",
-	file: "Datei",
-	"Uploaded {name} to {folder}": "{name} wurde in {folder} hochgeladen",
-	"Uploaded {name}": "{name} wurde hochgeladen",
-	"Uploaded {count} files to {folder}": {
-		one: "{count} Datei in {folder} hochgeladen",
-		other: "{count} Dateien in {folder} hochgeladen",
-	},
-	"Uploaded {count} files": {
-		one: "{count} Datei hochgeladen",
-		other: "{count} Dateien hochgeladen",
-	},
 	"Waiting to retry": "Warten auf erneuten Versuch",
 	"Upload attachments": "Anhänge hochladen",
 	"No folders yet. Files go to the top of your vault.":
@@ -1504,6 +1493,17 @@ export default {
 	"This file can't be uploaded.": "Diese Datei kann nicht hochgeladen werden.",
 	"Executable files don't sync.": "Ausführbare Dateien werden nicht synchronisiert.",
 	"Upload failed. Try again.": "Upload fehlgeschlagen. Versuche es erneut.",
+	file: "Datei",
+	"Uploaded {name} to {folder}": "{name} wurde in {folder} hochgeladen",
+	"Uploaded {name}": "{name} wurde hochgeladen",
+	"Uploaded {count} files to {folder}": {
+		one: "{count} Datei in {folder} hochgeladen",
+		other: "{count} Dateien in {folder} hochgeladen",
+	},
+	"Uploaded {count} files": {
+		one: "{count} Datei hochgeladen",
+		other: "{count} Dateien hochgeladen",
+	},
 	"Files too large": "Dateien zu groß",
 	"Not enough storage": "Nicht genügend Speicherplatz",
 	"There isn't enough room left on your {plan} plan for this file.":
