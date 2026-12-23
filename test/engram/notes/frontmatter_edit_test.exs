@@ -48,6 +48,26 @@ defmodule Engram.Notes.FrontmatterEditTest do
     assert props == set
   end
 
+  # A bare `.5` or `1.10` can be text the note's state holds: re-spelled, it
+  # would be saved as a number nobody asked for.
+  test "a property that is not named keeps its line as written" do
+    note = "---\np: .5\nv: 1.10\n# why\nzip: 01234\nstatus: draft\nl: [a,  b]\n---\n" <> @body
+    {:ok, out} = edit(note, %{set: %{"status" => "done"}})
+    assert out == String.replace(note, "status: draft", "status: done")
+    {:ok, out} = edit(note, %{unset: ["status"]})
+    assert out == String.replace(note, "status: draft\n", "")
+  end
+
+  test "an alias whose anchor is edited keeps its value" do
+    {props, _} = edit!("---\na: &x 1\nb: *x\n---\n" <> @body, %{set: %{"a" => 2}})
+    assert props == %{"a" => 2, "b" => 1}
+  end
+
+  test "removing the last property never turns the body into properties" do
+    assert {:error, "these properties" <> _} =
+             edit("---\na: 1\n---\n---\nb: 2\n---\ntext\n", %{unset: ["a"]})
+  end
+
   test "refusals name the problem" do
     assert {:error, "nothing to change" <> _} = edit(@note, %{})
     assert {:error, "status is not a list" <> _} = edit(@note, %{add: %{"status" => ["x"]}})

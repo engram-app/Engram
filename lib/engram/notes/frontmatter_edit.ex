@@ -3,6 +3,8 @@ defmodule Engram.Notes.FrontmatterEdit do
   Set, unset, add to and remove from a note's frontmatter, leaving the body
   byte for byte. Pure: text in, text out, over the `Frontmatter` codec.
 
+  A property the edit does not name keeps its lines as written where the block
+  can be cut by property: `.5` or `01234` spelled anew is another value.
   Repeating an edit changes nothing more. A block that does not read as
   properties is refused, never rewritten.
   """
@@ -32,7 +34,8 @@ defmodule Engram.Notes.FrontmatterEdit do
       values = Map.drop(values, ops.unset)
       order = Enum.filter(order, &(is_map_key(values, &1) or is_map_key(raws, &1)))
       new = values |> Map.keys() |> Enum.reject(&(&1 in order)) |> Enum.sort()
-      finish(order ++ new, values, body, raws, block)
+      kept = Map.merge(unnamed_spans(block || "", keys(ops)), raws)
+      finish(order ++ new, values, body, [kept, raws])
     end
   end
 
@@ -41,30 +44,45 @@ defmodule Engram.Notes.FrontmatterEdit do
   def properties(text) do
     with {block, _body} when is_binary(block) <- Frontmatter.split(text),
          {:ok, _order, values, _raws} <- Frontmatter.parse_for_ingest(block) do
-      Map.new(values, fn {key, json} -> {key, Jason.decode!(json)} end)
+      decoded(values)
     else
       _ -> %{}
     end
   end
 
-  # What an edit writes has to read back as the same properties, or the note
-  # would lose them on its next parse.
-  defp finish(order, values, body, raws, block) do
-    text = Frontmatter.project(order, values, body, raws)
-
-    case {order, Frontmatter.split(text)} do
-      {[], _} when is_nil(block) or body == text ->
-        {:ok, text}
-
-      {_, {written, ^body}} when is_binary(written) ->
-        if match?({:ok, ^order, _, _}, Frontmatter.parse_for_ingest(written)),
-          do: {:ok, text},
-          else: {:error, "these properties cannot be written as frontmatter"}
-
-      _ ->
-        {:error, "these properties cannot be written as frontmatter"}
+  defp unnamed_spans(block, named) do
+    case Frontmatter.source_spans(block) do
+      {:ok, spans} -> Map.drop(spans, named)
+      :error -> %{}
     end
   end
+
+  # What an edit writes has to read back as the same properties over the same
+  # body, or the note would lose some on its next parse. Kept lines can fail
+  # that (an alias whose anchor was edited); then every value is written anew.
+  defp finish(order, values, body, spellings) do
+    Enum.find_value(
+      spellings,
+      {:error, "these properties cannot be written as frontmatter"},
+      fn raws ->
+        text = Frontmatter.project(order, values, body, raws)
+        if reads_back?(text, order, values, body), do: {:ok, text}
+      end
+    )
+  end
+
+  defp reads_back?(text, [], _values, body), do: Frontmatter.split(text) == {nil, body}
+
+  defp reads_back?(text, order, values, body) do
+    with {block, ^body} when is_binary(block) <- Frontmatter.split(text),
+         {:ok, ^order, written, _raws} <- Frontmatter.parse_for_ingest(block) do
+      decoded(written) == decoded(values)
+    else
+      _ -> false
+    end
+  end
+
+  defp decoded(values), do: Map.new(values, fn {key, json} -> {key, Jason.decode!(json)} end)
 
   defp parse(block) do
     case Frontmatter.parse_for_ingest(block) do
