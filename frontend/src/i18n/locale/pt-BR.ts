@@ -1515,6 +1515,8 @@ export default {
 	unknown: "desconhecido",
 	"Upload more": "Enviar mais",
 	Upload: "Enviar",
+	"You signed out or changed accounts, so the upload stopped.":
+		"Você saiu ou trocou de conta, então o envio foi interrompido.",
 	"Upgrade to upload attachments": "Faça upgrade para enviar anexos",
 	"Free tier: text files only": "Plano gratuito: apenas arquivos de texto",
 	"This file is over your plan's size limit.":

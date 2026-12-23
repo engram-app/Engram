@@ -75,6 +75,10 @@ defmodule Engram.Notes.Frontmatter do
   # says why.
   @yaml_max_bytes 32 * 1024
 
+  @doc "Whether a block is past the size a YAML parser gets (it is kept as text)."
+  @spec too_large?(String.t()) :: boolean()
+  def too_large?(block), do: byte_size(block) > @yaml_max_bytes
+
   # An anchor or a tag, where one can start.
   @node_mark ~r/(?<![^\s,\[\]{}:"'])[&!][^\s,\[\]{}]/
 

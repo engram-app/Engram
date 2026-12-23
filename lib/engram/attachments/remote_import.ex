@@ -99,6 +99,15 @@ defmodule Engram.Attachments.RemoteImport do
   # ── The probe (spec section 7.1) ──────────────────────────────────
 
   @doc """
+  The file value(s) in a ChatGPT file tool's arguments, as `record_shape/2`
+  takes them: `probe_chat_file`'s one `file` as a list of one, else `files`.
+  """
+  @spec file_args(String.t(), map()) :: term()
+  def file_args("probe_chat_file", %{"file" => file}) when file != nil, do: [file]
+  def file_args("probe_chat_file", _args), do: nil
+  def file_args(_tool, args), do: args["files"]
+
+  @doc """
   The shape of a `files` argument, with no value in it: per item its field
   names and JSON types, a `download_url` replaced by its scheme and host
   plus its query parameter NAMES and a length bucket. What the P5 probe

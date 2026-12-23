@@ -1,7 +1,9 @@
+import { accountEnded } from "./account-work";
 import { sleep } from "./backoff";
 import { ApiError, api, LimitExceededError } from "./client";
 import { superseded } from "./direct-transfer-core/core";
 import type { AttachmentSummary } from "./queries";
+import { withVault } from "./request-vault";
 
 const MAX_RETRIES = 3;
 
@@ -12,6 +14,8 @@ interface Opts {
 	signal?: AbortSignal;
 	/** First retry delay; doubles per attempt. A 503 `retry-after` wins. */
 	backoffMs?: number;
+	/** The vault the file was picked for. Without it, the active one. */
+	vaultId?: string | null;
 }
 
 /** 4xx means the request itself is wrong, so resending cannot help. Network
@@ -55,7 +59,7 @@ export async function uploadInParts(
 	path: string,
 	opts: Opts = {},
 ): Promise<{ attachment: AttachmentSummary | null }> {
-	const { onProgress, onRetry, signal, backoffMs = 500 } = opts;
+	const { onProgress, onRetry, signal, backoffMs = 500, vaultId = null } = opts;
 	const { upload_id, part_size, part_count } = await start();
 	const base = `/attachment-uploads/${upload_id}`;
 	let completeOutcomeUnknown = false;
@@ -76,15 +80,17 @@ export async function uploadInParts(
 	async function start(): Promise<{ upload_id: string; part_size: number; part_count: number }> {
 		for (let attempt = 0; ; attempt++) {
 			try {
-				return await api.post(
-					"/attachment-uploads",
-					{
-						path,
-						size_bytes: file.size,
-						mtime: Math.floor(file.lastModified / 1000),
-						mime_type: file.type || undefined,
-					},
-					{ signal },
+				return await withVault(vaultId, () =>
+					api.post(
+						"/attachment-uploads",
+						{
+							path,
+							size_bytes: file.size,
+							mtime: Math.floor(file.lastModified / 1000),
+							mime_type: file.type || undefined,
+						},
+						{ signal },
+					),
 				);
 			} catch (err) {
 				await backOff(err, attempt, (e) => !(e instanceof ApiError && e.status === 429));
@@ -94,9 +100,12 @@ export async function uploadInParts(
 
 	/** `completed`: complete already committed; complete again returns the attachment. */
 	async function status(): Promise<{ done: number[]; completed?: boolean }> {
+		signal?.throwIfAborted();
 		for (let attempt = 0; ; attempt++) {
 			try {
-				return await api.get<{ done: number[]; completed?: boolean }>(base);
+				return await withVault(vaultId, () =>
+					api.get<{ done: number[]; completed?: boolean }>(base),
+				);
 			} catch (err) {
 				await backOff(err, attempt);
 			}
@@ -107,7 +116,7 @@ export async function uploadInParts(
 		const body = file.slice((n - 1) * part_size, n * part_size);
 		for (let attempt = 0; ; attempt++) {
 			try {
-				await api.putRaw(`${base}/parts/${n}`, body, { signal });
+				await withVault(vaultId, () => api.putRaw(`${base}/parts/${n}`, body, { signal }));
 				return;
 			} catch (err) {
 				await backOff(err, attempt);
@@ -126,9 +135,11 @@ export async function uploadInParts(
 	 *  route: committed, then replaced by a later write, so done. */
 	async function postComplete(): Promise<{ attachment: AttachmentSummary | null }> {
 		try {
-			return await api.post<{ attachment: AttachmentSummary }>(`${base}/complete`, undefined, {
-				signal,
-			});
+			return await withVault(vaultId, () =>
+				api.post<{ attachment: AttachmentSummary }>(`${base}/complete`, undefined, {
+					signal,
+				}),
+			);
 		} catch (err) {
 			if (err instanceof ApiError && superseded({ status: err.status, error: err.message })) {
 				return { attachment: null };
@@ -179,9 +190,9 @@ export async function uploadInParts(
 		}
 		return await complete();
 	} catch (err) {
-		if (!completeOutcomeUnknown) {
+		if (!(completeOutcomeUnknown || accountEnded(signal))) {
 			// The original error is what the caller needs; a failed cleanup must not replace it.
-			await api.del(base).catch(() => undefined);
+			await withVault(vaultId, () => api.del(base)).catch(() => undefined);
 		}
 		throw err;
 	}

@@ -1374,6 +1374,8 @@ export default {
 	unknown: "未知",
 	"Upload more": "上傳更多",
 	Upload: "上傳",
+	"You signed out or changed accounts, so the upload stopped.":
+		"您已登出或切換帳號，因此上傳已停止。",
 	"Upgrade to upload attachments": "升級以上傳附件",
 	"Free tier: text files only": "免費方案：僅限文字檔案",
 	"This file is over your plan's size limit.": "此檔案超過您的方案限制。",

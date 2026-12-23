@@ -28,7 +28,9 @@ defmodule Engram.MCP.ToolsWireListTest do
       # `_meta` only on the tools that declare one (`openai/fileParams`).
       allowed =
         ["name", "title", "description", "inputSchema", "annotations", "outputSchema"] ++
-          if t["name"] in ~w(import_chat_files probe_chat_files), do: ["_meta"], else: []
+          if t["name"] in ~w(import_chat_files probe_chat_files probe_chat_file),
+            do: ["_meta"],
+            else: []
 
       assert Map.keys(t) -- allowed == []
 
@@ -74,19 +76,48 @@ defmodule Engram.MCP.ToolsWireListTest do
     end
   end
 
-  test "every ChatGPT file param declares the file object ChatGPT requires" do
-    # ChatGPT's tool scan rejects a missing or renamed property.
+  # OpenAI's own example ("Define file inputs"), key for key.
+  @openai_file %{
+    "type" => "object",
+    "properties" => %{
+      "download_url" => %{"type" => "string"},
+      "file_id" => %{"type" => "string"},
+      "mime_type" => %{"type" => "string"},
+      "file_name" => %{"type" => "string"}
+    },
+    "required" => ["download_url", "file_id"],
+    "additionalProperties" => false
+  }
+
+  test "every ChatGPT file param declares OpenAI's file object, key for key" do
     tools = Enum.filter(Tools.wire_list(fn _name -> true end), &(&1["_meta"] != nil))
-    assert Enum.sort(Enum.map(tools, & &1["name"])) == ~w(import_chat_files probe_chat_files)
 
-    for tool <- tools, param <- tool["_meta"]["openai/fileParams"] do
-      item = tool["inputSchema"]["properties"][param]["items"]
+    assert Enum.sort(Enum.map(tools, & &1["name"])) ==
+             ~w(import_chat_files probe_chat_file probe_chat_files)
 
-      assert item["properties"] |> Map.keys() |> Enum.sort() ==
-               ~w(download_url file_id file_name mime_type)
+    for %{"inputSchema" => schema} = tool <- tools,
+        param <- tool["_meta"]["openai/fileParams"] do
+      assert param in schema["required"]
 
-      assert Enum.sort(item["required"]) == ~w(download_url file_id)
+      case schema["properties"][param] do
+        %{"$ref" => "#/$defs/OpenAIFile"} -> assert schema["$defs"]["OpenAIFile"] == @openai_file
+        %{"type" => "array", "items" => item} -> assert item == @openai_file
+      end
     end
+  end
+
+  test "the single-file probe is OpenAI's example schema, with nothing of ours added" do
+    tool = Enum.find(Tools.wire_list(fn _ -> true end), &(&1["name"] == "probe_chat_file"))
+
+    assert tool["inputSchema"] == %{
+             "type" => "object",
+             "$defs" => %{"OpenAIFile" => @openai_file},
+             "properties" => %{"file" => %{"$ref" => "#/$defs/OpenAIFile"}},
+             "required" => ["file"]
+           }
+
+    assert tool["_meta"] == %{"openai/fileParams" => ["file"]}
+    assert %{"readOnlyHint" => true, "openWorldHint" => false} = tool["annotations"]
   end
 
   test "the probe is listed until the download hosts are set, then the import" do
@@ -100,10 +131,12 @@ defmodule Engram.MCP.ToolsWireListTest do
     # (a model would call it and fail); only the probe is.
     with_file_hosts([])
     assert "probe_chat_files" in names.()
+    assert "probe_chat_file" in names.()
     refute "import_chat_files" in names.()
 
     Application.put_env(:engram, :openai_file_hosts, ["files.oaiusercontent.com"])
     refute "probe_chat_files" in names.()
+    refute "probe_chat_file" in names.()
     assert "import_chat_files" in names.()
   end
 

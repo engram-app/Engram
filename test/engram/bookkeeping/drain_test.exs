@@ -261,6 +261,19 @@ defmodule Engram.Bookkeeping.DrainTest do
     end
   end
 
+  # Trashed rows with no folder reference, as rename tombstones have
+  # (migration 20261111000000). Not drift, but every `folder_ref_id IS NULL`
+  # read of the plain reference index walks them. Without them that index
+  # finds the drift as cheaply as the drift index does.
+  defp trash_released!(user, vault, folder) do
+    notes = for i <- 1..150, do: %{path: "#{folder}/trashed#{i}.md"}
+    ids = Engram.Fixtures.insert_notes!(user, vault, notes)
+
+    sql!("UPDATE notes SET deleted_at = now(), folder_ref_id = NULL WHERE id = ANY($1)", [
+      Enum.map(ids, &Ecto.UUID.dump!/1)
+    ])
+  end
+
   # Each probe is pinned to its partial index: a predicate that drifts from the
   # index text silently becomes a table scan. Red if either side changes alone.
   describe "every probe is served by its partial index" do
@@ -283,7 +296,50 @@ defmodule Engram.Bookkeeping.DrainTest do
     # path_ci_hmac_index that way once new test files reshuffled partitions.
     setup %{user: u, vault: v} do
       for i <- 1..100, do: write!(u, v, "Clean#{rem(i, 5)}/n#{i}.md")
+      trash_released!(u, v, "Clean0")
+      clean_rows!(u, v)
       :ok
+    end
+
+    # Clean rows in the other probed tables too. Left empty, the drift index
+    # and a plain user index cost the same there (8.15 against 8.15 or 8.16).
+    defp clean_rows!(u, v) do
+      for i <- 1..60, do: put_att!(u, v, "Clean#{rem(i, 5)}/a#{i}.png")
+      [user, vault] = [Ecto.UUID.dump!(u.id), Ecto.UUID.dump!(v.id)]
+
+      sql!(
+        """
+        INSERT INTO note_links (user_id, vault_id, source_note_id, target_text_ciphertext,
+          target_text_nonce, target_basename_hmac, target_key_hmac, link_keys_stamp,
+          link_type, position)
+        SELECT $1, $2, n.id, '\\x00', '\\x00', decode(md5(n.id::text), 'hex'),
+          decode(md5(n.id::text), 'hex'), '\\x00'::bytea || $3::bytea, 'wikilink', 1000
+        FROM notes n WHERE n.vault_id = $2 AND n.kind = 'note'
+        """,
+        [user, vault, Engram.Links.link_keys_version()]
+      )
+
+      # A nonce that is not 12 bytes is not a legacy envelope.
+      others = for o <- insert_list(60, :vault, user: u), do: Ecto.UUID.dump!(o.id)
+
+      sql!(
+        """
+        INSERT INTO vault_index_states
+          (vault_id, user_id, state_ciphertext, state_nonce, inserted_at, updated_at)
+        SELECT o, $1, decode(repeat('00', 40), 'hex'), decode(repeat('00', 13), 'hex'), now(), now()
+        FROM unnest($2::uuid[]) o
+        """,
+        [user, others]
+      )
+
+      sql!(
+        """
+        INSERT INTO vault_index_update_log (vault_id, user_id, update_ciphertext, update_nonce)
+        SELECT o, $1, decode(repeat('00', 40), 'hex'), decode(repeat('00', 13), 'hex')
+        FROM unnest($2::uuid[]) o
+        """,
+        [user, others]
+      )
     end
 
     for {kind, names} <- @indexes do
@@ -337,6 +393,7 @@ defmodule Engram.Bookkeeping.DrainTest do
     # A live note with no folder row only exists with a stored path.
     Engram.Fixtures.keyed_writes!()
     for i <- 1..150, do: write!(u, v, "F#{rem(i, 5)}/n#{i}.md")
+    trash_released!(u, v, "F0")
     lost = write!(u, v, "Lost/x.md")
     Engram.LegacyNullRefs.allow!()
     sql!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [Ecto.UUID.dump!(lost.id)])

@@ -17,6 +17,7 @@ import { within } from "../lib/within";
 import { rlog } from "../observability/remote-log";
 import { STORE_WAIT_MS } from "./local-store";
 import type { CrdtOp } from "./op-queue";
+import { wipeMark } from "./wipe-mark";
 
 const DB_NAME = "engram-crdt-queue";
 const STORE = "ops";
@@ -84,38 +85,64 @@ async function withDb<T>(fallback: T, fn: (db: IDBDatabase) => Promise<T>): Prom
 	}
 }
 
+/** Where the ops of the list under `key` that are finished are noted. */
+const doneKey = (key: string) => `done:${key}`;
+
 function savedOps(raw: unknown): CrdtOp[] {
 	return Array.isArray(raw) ? raw : [];
 }
 
+/** How many finished ops are remembered, newest first. */
+const MAX_DONE = 1000;
+
+function doneIds(raw: unknown): string[] {
+	return Array.isArray(raw) ? raw : [];
+}
+
 /** Write `ops` over the ones we know, in ONE transaction, so two tabs saving at
- *  once cannot lose each other's. An op we saved before that is missing now was
- *  finished by another tab, so it does not go back in. One in `adopted` was taken
- *  over after `ops` was put together: missing there does not mean it is done. */
+ *  once cannot lose each other's. An op we knew that is not in `ops` is finished,
+ *  and is noted as such; one that some tab noted does not go back in. Being gone
+ *  from the list says nothing: the browser can lose the whole store. One in
+ *  `adopted` was taken over after `ops` was put together, so it is not finished. */
 function merge(
 	db: IDBDatabase,
 	key: string,
-	known: ReadonlySet<string>,
+	known: Set<string>,
 	ops: readonly CrdtOp[],
 	adopted: ReadonlySet<string>,
 ): Promise<void> {
+	const current = new Set(ops.map((op) => op.id));
+	const finished = [...known].filter((id) => !(current.has(id) || adopted.has(id)));
 	return new Promise((resolve, reject) => {
 		const transaction = db.transaction(STORE, "readwrite");
 		const store = transaction.objectStore(STORE);
 		const req = store.get(key);
 		req.onsuccess = () => {
 			const saved = savedOps(req.result);
-			const present = new Set(saved.map((op) => op.id));
-			const ours = ops.filter((op) => present.has(op.id) || !known.has(op.id));
-			const ids = new Set([...known, ...ours.map((op) => op.id)]);
-			const next = [...saved.filter((op) => !ids.has(op.id) || adopted.has(op.id)), ...ours];
-			if (next.length > 0) {
-				store.put(next, key);
-			} else {
-				store.delete(key);
-			}
+			const before = store.get(doneKey(key));
+			before.onsuccess = () => {
+				const done = new Set(doneIds(before.result));
+				const ours = ops.filter((op) => !done.has(op.id));
+				const ids = new Set([...known, ...ops.map((op) => op.id)]);
+				const next = [...saved.filter((op) => !ids.has(op.id) || adopted.has(op.id)), ...ours];
+				if (next.length > 0) {
+					store.put(next, key);
+				} else {
+					store.delete(key);
+				}
+				if (finished.length > 0) {
+					// Ids are UUIDv7, so sorted by when the ops were made.
+					const all = [...new Set([...done, ...finished])].sort();
+					store.put(all.slice(-MAX_DONE), doneKey(key));
+				}
+			};
 		};
-		transaction.oncomplete = () => resolve();
+		transaction.oncomplete = () => {
+			for (const id of finished) {
+				known.delete(id);
+			}
+			resolve();
+		};
 		transaction.onerror = () => reject(transaction.error);
 		transaction.onabort = () => reject(transaction.error);
 	});
@@ -177,8 +204,14 @@ export interface Persister {
 	load(): Promise<CrdtOp[]>;
 	/** Replace the ops this persister loaded or saved before with `ops`. */
 	save(ops: CrdtOp[]): Promise<void>;
-	/** Whether another tab sent, replaced or dropped an op this one saved. */
-	takenOver(opId: string): Promise<boolean>;
+	/** `done`: a tab got the answer for this op, replaced or dropped it. `missing`:
+	 *  neither that nor saved, so the store was lost or never took it. */
+	find(opId: string): Promise<"done" | "saved" | "missing">;
+	/** The app wiped the store since `renew` or the start (sign-out, other account,
+	 *  in any tab). What was queued before must not be sent, and is not saved. */
+	ended(): boolean;
+	/** The user goes on working here after `ended`: ops from now on count. */
+	renew(): void;
 	/** What is saved for a note now, by any tab. From here on it is ours too. */
 	adopt(docId: string): Promise<CrdtOp | undefined>;
 	clear(): Promise<void>;
@@ -197,6 +230,8 @@ export function createIndexedDbPersister(userId: string, vaultId: string): Persi
 	const key = `v2:${oldKey}`;
 	/** Every op this tab has loaded or saved. */
 	const known = new Set<string>();
+	let wiped = wipeMark();
+	const ended = () => wipeMark() !== null && wipeMark() !== wiped;
 	/** For each save not finished: the ops taken over since it was asked for. */
 	const adoptedSince = new Set<Set<string>>();
 	// One save at a time, so each sees what the one before it wrote.
@@ -220,14 +255,24 @@ export function createIndexedDbPersister(userId: string, vaultId: string): Persi
 				return ops;
 			});
 		},
-		takenOver(opId: string): Promise<boolean> {
-			const gone = async () => {
+		find(opId: string) {
+			const look = async () => {
 				await saving;
-				return known.has(opId)
-					? await withDb(false, async (db) => !(await read(db)).some((op) => op.id === opId))
-					: false;
+				return await withDb<"done" | "saved" | "missing">("saved", async (db) => {
+					if ((await read(db)).some((op) => op.id === opId)) {
+						return "saved";
+					}
+					// Read last: an op leaves the list and is noted here in one step.
+					const done = doneIds(await tx<unknown>(db, "readonly", (s) => s.get(doneKey(key))));
+					return done.includes(opId) ? "done" : "missing";
+				});
 			};
-			return answerOr(gone(), false); // then it is sent, after the late check
+			return answerOr(look(), "saved"); // then it is sent, after the late check
+		},
+		ended,
+		renew() {
+			wiped = wipeMark();
+			known.clear();
 		},
 		async adopt(docId: string): Promise<CrdtOp | undefined> {
 			const ops = await answerOr(withDb<CrdtOp[]>([], read), []);
@@ -246,6 +291,9 @@ export function createIndexedDbPersister(userId: string, vaultId: string): Persi
 			saving = saving
 				.then(() =>
 					withDb<void>(undefined, async (db) => {
+						if (ended()) {
+							return;
+						}
 						await merge(db, key, known, ops, adopted);
 						for (const op of ops) {
 							known.add(op.id);

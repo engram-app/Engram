@@ -54,10 +54,10 @@ describe("createIndexedDbPersister", () => {
 		await Promise.all([a.load(), b.load()]);
 		await Promise.all([a.save([op("a")]), b.save([op("b")])]);
 		expect((await a.load()).map((o) => o.docId).sort()).toEqual(["a", "b"]);
-		expect(await a.takenOver("op-b")).toBe(false);
+		expect(await a.find("op-b")).toBe("saved");
 		await b.save([]);
-		expect(await a.takenOver("op-b")).toBe(true);
-		expect(await a.takenOver("op-a")).toBe(false);
+		expect(await a.find("op-b")).toBe("done");
+		expect(await a.find("op-a")).toBe("saved");
 		await a.save([op("a"), op("b")]); // still held in memory over here
 		expect((await b.load()).map((o) => o.docId)).toEqual(["a"]);
 	});
@@ -72,7 +72,7 @@ describe("createIndexedDbPersister", () => {
 		const saves = [ours.save([op("a")]), ours.save([op("a")]), ours.save([op("a")])];
 		expect((await ours.adopt("a"))?.id).toBe("text-op");
 		await Promise.all(saves);
-		expect(await ours.takenOver("text-op")).toBe(false);
+		expect(await ours.find("text-op")).toBe("saved");
 		// It is ours now: a save asked for from here on may finish it.
 		await ours.save([]);
 		expect(await ours.load()).toEqual([]);
@@ -83,12 +83,21 @@ describe("createIndexedDbPersister", () => {
 		await p.save([op("a")]);
 		const open = vi.spyOn(indexedDB, "open").mockReturnValue({} as IDBOpenDBRequest);
 		try {
-			expect(await p.takenOver("op-a")).toBe(false);
+			expect(await p.find("op-a")).toBe("saved");
 			expect(await p.adopt("a")).toBeUndefined();
 		} finally {
 			open.mockRestore();
 		}
 	}, 15_000);
+
+	it("does not take an op for done because the list is gone", async () => {
+		const p = createIndexedDbPersister("u1", "v1");
+		await p.save([op("a")]);
+		await p.clear();
+		expect(await p.find("op-a")).toBe("missing");
+		await p.save([op("a")]);
+		expect(await p.find("op-a")).toBe("saved");
+	});
 
 	it("clear() removes the persisted queue", async () => {
 		const p = createIndexedDbPersister("u1", "v1");

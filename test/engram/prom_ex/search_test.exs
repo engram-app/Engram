@@ -124,6 +124,17 @@ defmodule Engram.PromEx.SearchTest do
       assert m.measurement == :notes
     end
 
+    # A gen's feed rows lost beside a committed note write (Engram#3115).
+    test "counts lost feed generations from [:engram, :keyword_feed, :gen_lost]" do
+      metrics =
+        PromExMetrics.of(SearchPlugin) |> List.wrap() |> Enum.flat_map(& &1.metrics)
+
+      assert [%Telemetry.Metrics.Counter{tags: [:gen, :reason]} = m] =
+               Enum.filter(metrics, &(&1.event_name == [:engram, :keyword_feed, :gen_lost]))
+
+      assert m.name == [:engram, :prom_ex, :search, :keyword_feed_gen_lost, :total]
+    end
+
     # The kwsearch circuit breaker (`Tantivy.Breaker`): transitions by state
     # and reason, and the per-node state gauge the breaker-open alert reads.
     test "counts breaker transitions and gauges its state on [:engram, :search, :keyword_breaker]" do

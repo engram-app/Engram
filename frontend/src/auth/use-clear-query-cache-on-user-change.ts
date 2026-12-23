@@ -1,5 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { useEffect, useRef } from "react";
+import { endAccountWork } from "../api/account-work";
 import { clearPendingAuthorization } from "../oauth/pending-authorization";
 import { clearAttachmentUrls } from "../viewer/attachment-blob";
 
@@ -20,6 +21,7 @@ export function useClearQueryCacheOnUserChange(
 			return;
 		}
 		if (prevRef.current !== undefined) {
+			endAccountWork();
 			queryClient.clear();
 			// Same threat, different store. A parked OAuth authorization is
 			// sessionStorage, so it outlives sign-out too: A parks a consent

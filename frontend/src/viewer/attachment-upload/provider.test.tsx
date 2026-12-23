@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { setActiveVaultId } from "@/api/active-vault";
 import { captureServerFeatures, resetServerFeatures } from "@/api/server-features";
 import { AttachmentUploadProvider, useAttachmentUpload } from "./provider";
 
@@ -26,8 +27,16 @@ vi.mock("./upload-limit-dialog", () => ({
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 // Render a sentinel instead of the real dialog so this test stays unit-scoped.
 vi.mock("./upload-dialog", () => ({
-	AttachmentUploadDialog: ({ initialFiles }: { initialFiles: File[] }) => (
-		<div data-testid="dialog">{initialFiles.map((f) => f.name).join(",")}</div>
+	AttachmentUploadDialog: ({
+		initialFiles,
+		vaultId,
+	}: {
+		initialFiles: File[];
+		vaultId?: string | null;
+	}) => (
+		<div data-testid="dialog" data-vault={vaultId}>
+			{initialFiles.map((f) => f.name).join(",")}
+		</div>
 	),
 }));
 function TriggerButton() {
@@ -234,6 +243,74 @@ describe("AttachmentUploadProvider drops", () => {
 					expect.objectContaining({ path: expect.stringMatching(/^docs\/a \d+\.png$/u) }),
 				),
 			);
+		});
+
+		it("keeps the vault the files were picked in, for a drop and for the dialog", async () => {
+			setActiveVaultId("vault-A");
+			let finish: () => void = () => undefined;
+			mutateAsync.mockImplementationOnce(
+				() =>
+					new Promise((r) => {
+						finish = () => r({});
+					}),
+			);
+			mutateAsync.mockResolvedValue({});
+			function TwoFiles() {
+				const { uploadFiles, openUpload } = useAttachmentUpload();
+				const files = [new File(["x"], "b.png"), new File(["x"], "c.png")];
+				return (
+					<>
+						<button type="button" onClick={() => uploadFiles(files, "")}>
+							two
+						</button>
+						<button type="button" onClick={() => openUpload(files)}>
+							dialog
+						</button>
+					</>
+				);
+			}
+			render(
+				<AttachmentUploadProvider>
+					<TwoFiles />
+				</AttachmentUploadProvider>,
+			);
+			fireEvent.click(screen.getByText("dialog"));
+			fireEvent.click(screen.getByText("two"));
+			await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(1));
+			act(() => setActiveVaultId("vault-B"));
+			finish();
+			await waitFor(() => expect(mutateAsync).toHaveBeenCalledTimes(2));
+			expect(mutateAsync.mock.calls.map(([body]) => body.vaultId)).toEqual(["vault-A", "vault-A"]);
+			expect(screen.getByTestId("dialog")).toHaveAttribute("data-vault", "vault-A");
+			act(() => setActiveVaultId(null));
+		});
+
+		it("refuses files for this vault while the dialog is open for another", async () => {
+			setActiveVaultId("vault-A");
+			render(tree());
+			fireEvent.click(screen.getByText("open"));
+			expect(screen.getByTestId("dialog")).toBeInTheDocument();
+			act(() => setActiveVaultId("vault-B"));
+			fireEvent.click(screen.getByText("drop"));
+			const { toast } = await import("sonner");
+			await waitFor(() => expect(toast.error).toHaveBeenCalled());
+			expect(mutateAsync).not.toHaveBeenCalled();
+			act(() => setActiveVaultId(null));
+		});
+
+		// The other vault's list says nothing about which names are taken here.
+		it("uploads nothing if the vault changes before its list has loaded", async () => {
+			setActiveVaultId("vault-A");
+			mockAttachments = undefined;
+			const { rerender } = render(tree());
+			fireEvent.click(screen.getByText("drop"));
+			act(() => setActiveVaultId("vault-B"));
+			mockAttachments = [];
+			rerender(tree());
+			const { toast } = await import("sonner");
+			await waitFor(() => expect(toast.error).toHaveBeenCalled());
+			expect(mutateAsync).not.toHaveBeenCalled();
+			act(() => setActiveVaultId(null));
 		});
 
 		it("the upload dialog opens only once the list has loaded", async () => {

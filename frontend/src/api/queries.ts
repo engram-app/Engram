@@ -293,7 +293,9 @@ async function fetchVaultTreeFresh({
 	let landed = false;
 	try {
 		let seen = treeInvalidationGen;
-		let tree = await api.get<VaultTree>("/vault/tree", { signal });
+		const read = () =>
+			withVault(vaultId ?? null, () => api.get<VaultTree>("/vault/tree", { signal }));
+		let tree = await read();
 		let patched = replayTreeEvents(tree, buffer);
 		for (
 			let i = 0;
@@ -302,7 +304,7 @@ async function fetchVaultTreeFresh({
 		) {
 			seen = treeInvalidationGen;
 			buffer = openTreeEventBuffer(vaultId);
-			tree = await api.get<VaultTree>("/vault/tree", { signal });
+			tree = await read();
 			patched = replayTreeEvents(tree, buffer);
 		}
 		if (patched === null) {
@@ -664,8 +666,9 @@ export interface User {
 
 // Query hooks
 
-export function useFolders() {
-	const vaultId = useActiveVaultId();
+export function useFolders(ofVault?: string | null) {
+	const activeVaultId = useActiveVaultId();
+	const vaultId = ofVault ?? activeVaultId;
 	// A VIEW of the one vault-tree entry, not a cache of its own. `select` is
 	// observer-level, so this shares the tree's single Query object: one fetch,
 	// one thing to invalidate, and one thing a mutation has to patch.
@@ -710,8 +713,9 @@ export interface AttachmentSummary {
 	updated_at: string;
 }
 
-export function useAttachments() {
-	const vaultId = useActiveVaultId();
+export function useAttachments(ofVault?: string | null) {
+	const activeVaultId = useActiveVaultId();
+	const vaultId = ofVault ?? activeVaultId;
 	return useQuery({
 		...vaultTreeQueryOptions(vaultId),
 		enabled: Boolean(vaultId),
@@ -746,13 +750,15 @@ export function useSyncManifest() {
 
 export function useUploadAttachment() {
 	const qc = useQueryClient();
-	const vaultId = useActiveVaultId();
+	const activeVaultId = useActiveVaultId();
 	return useVaultMutation<
 		UploadResult,
 		Error,
 		{
 			path: string;
 			file: File;
+			/** The vault the file was picked for; the active one if absent. */
+			vaultId?: string | null;
 			signal?: AbortSignal;
 			/** Parts uploads only; a single-request upload has no progress to report. */
 			onProgress?: (done: number, total: number) => void;
@@ -761,9 +767,10 @@ export function useUploadAttachment() {
 	>({
 		// Direct to storage when the server offers it, else the server routes
 		// (attachment-transfer.ts).
-		mutationFn: ({ path, file, signal, onProgress, onRetry }) =>
-			uploadAttachment(file, path, { signal, onProgress, onRetry }),
-		onSuccess: ({ attachment }) => {
+		mutationFn: ({ path, file, vaultId, signal, onProgress, onRetry }) =>
+			uploadAttachment(file, path, { signal, onProgress, onRetry, vaultId }),
+		onSuccess: ({ attachment }, vars) => {
+			const vaultId = vars.vaultId ?? activeVaultId;
 			// A direct upload that committed and was since replaced: the tree
 			// refetch shows the newer write.
 			if (attachment === null) {

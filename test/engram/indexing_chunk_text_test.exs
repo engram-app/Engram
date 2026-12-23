@@ -12,7 +12,7 @@ defmodule Engram.IndexingChunkTextTest do
   import Engram.IndexingTestHelpers
   import Mox
 
-  alias Engram.{Indexing, Notes, ServiceConfig}
+  alias Engram.{Indexing, LegacyDisplay, Notes, ServiceConfig}
   alias Engram.Notes.ChunkPoint
 
   setup :verify_on_exit!
@@ -92,7 +92,12 @@ defmodule Engram.IndexingChunkTextTest do
 
       points = points(note)
       assert length(points) == count
-      assert Enum.all?(points, &(is_integer(&1.slice_sum) and is_nil(&1.display_ct)))
+
+      assert Enum.all?(
+               points,
+               &(is_integer(&1.slice_sum) and
+                   is_nil(LegacyDisplay.display_ct(&1.user_id, &1.point_id)))
+             )
 
       pairs = texts(note, ctx.user)
       assert length(pairs) == count
@@ -128,7 +133,11 @@ defmodule Engram.IndexingChunkTextTest do
       # shows no heading. The heading is what this test reads.
       assert {:ok, _count} = without_limits(fn -> Indexing.index_note(note, ctx.vault) end)
 
-      assert Enum.all?(points(note), &(is_integer(&1.slice_sum) and is_nil(&1.display_ct)))
+      assert Enum.all?(
+               points(note),
+               &(is_integer(&1.slice_sum) and
+                   is_nil(LegacyDisplay.display_ct(&1.user_id, &1.point_id)))
+             )
 
       pairs = texts(note, ctx.user)
       assert {_text, heading} = Enum.find(pairs, fn {t, _} -> t =~ "Ferritin levels are low." end)
@@ -147,7 +156,11 @@ defmodule Engram.IndexingChunkTextTest do
       assert byte_size(note.content) == 32 * 1024
       assert {:ok, _count} = Indexing.index_note(note, ctx.vault)
 
-      assert Enum.all?(points(note), &(is_integer(&1.slice_sum) and is_nil(&1.display_ct)))
+      assert Enum.all?(
+               points(note),
+               &(is_integer(&1.slice_sum) and
+                   is_nil(LegacyDisplay.display_ct(&1.user_id, &1.point_id)))
+             )
 
       pairs = texts(note, ctx.user)
       assert {_text, heading} = Enum.find(pairs, fn {t, _} -> t =~ "Ferritin levels are low." end)
@@ -159,7 +172,11 @@ defmodule Engram.IndexingChunkTextTest do
       assert byte_size(note.content) == 32 * 1024 - 1
       assert {:ok, _count} = Indexing.index_note(note, ctx.vault)
 
-      assert Enum.all?(points(note), &(is_integer(&1.slice_sum) and is_nil(&1.display_ct)))
+      assert Enum.all?(
+               points(note),
+               &(is_integer(&1.slice_sum) and
+                   is_nil(LegacyDisplay.display_ct(&1.user_id, &1.point_id)))
+             )
 
       pairs = texts(note, ctx.user)
       assert {text, heading} = Enum.find(pairs, fn {t, _} -> t =~ "Ferritin levels are low." end)

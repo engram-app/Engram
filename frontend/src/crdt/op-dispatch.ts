@@ -96,7 +96,9 @@ export const LIMIT_REASONS: ReadonlySet<string> = new Set(["notes_cap_reached"])
 export interface CrdtOpChannel {
 	/** `user:vault` this connection belongs to. */
 	scope?: string;
-	crdtCreate(docId: string, path: string): Promise<string>;
+	/** `isNew`: only make the note. One that exists stays where it is, and one that
+	 *  was deleted stays deleted (`recently_deleted`). */
+	crdtCreate(docId: string, path: string, isNew?: boolean): Promise<string>;
 	/** `baseSv`: refuse (`stale_base`) if the note holds edits outside it. */
 	crdtDelete(docId: string, baseSv?: string): Promise<{ doc_id: string }>;
 	/** Send what this browser has of the note's text; resolves once the server
@@ -273,7 +275,16 @@ export function makeCrdtOpSend(hooks: CrdtSendHooks): (op: CrdtOp) => Promise<Se
 			return "ok";
 		}
 		const path = opPath(op) ?? "";
-		const serverId = await ch.crdtCreate(op.docId, path);
+		const serverId = await ch.crdtCreate(op.docId, path, op.genesis === true);
+		if (op.genesis && op.from && serverId === op.docId) {
+			// Renamed before the answer came. If the note was there already, the line
+			// above left it at its old path; if not, this one changes nothing.
+			const now = connection(op);
+			if (typeof now === "string") {
+				return now;
+			}
+			await now.crdtCreate(op.docId, path);
+		}
 		if (serverId !== op.docId && op.genesis && hooks.onNameTaken) {
 			return hooks.onNameTaken(op) ? "ok" : refuse(op, "id_conflict");
 		}
@@ -304,6 +315,11 @@ export function makeCrdtOpSend(hooks: CrdtSendHooks): (op: CrdtOp) => Promise<Se
 			}
 			if (op.kind === "text" && reason === "note_not_found") {
 				return stale(op); // deleted since it was made
+			}
+			if (op.genesis && reason === "recently_deleted") {
+				op.genesis = false; // it had arrived, and was deleted since: no text to send
+				op.owesText = false;
+				return stale(op);
 			}
 			if (op.kind === "text" && reason && TEXT_REFUSALS.has(reason)) {
 				return refuse(op, reason);

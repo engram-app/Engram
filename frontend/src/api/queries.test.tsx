@@ -2537,8 +2537,10 @@ describe("useUploadAttachment", () => {
 			"/attachments",
 			file,
 			{ path: "pic.png", mtime: 1_718_000_000, mime_type: "image/png" },
-			{ signal: undefined },
+			{ signal: expect.any(AbortSignal) },
 		);
+		// The account's signal: it aborts only on a sign-out or account change.
+		expect(postRaw.mock.calls[0]![3].signal.aborted).toBe(false);
 		expect(uploadInParts).not.toHaveBeenCalled();
 		expect(spy).toHaveBeenCalledWith({ queryKey: ["vault-tree", "42"] });
 		expect(spy).toHaveBeenCalledWith({ queryKey: ["folderNotes", "42"] });

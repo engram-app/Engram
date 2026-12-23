@@ -11,7 +11,9 @@ defmodule Engram.KeywordStore.Tantivy.Gens do
   * `:kwsearch_write_gens` (`"1"`, `"1,2"` or `"2"`): `Tantivy.Feed`
     writes one `keyword_feed` row per listed generation for every op, in the
     chunk-row transaction, so a write made while a generation loads is in its
-    feed and never lost. `ReconcileKeywordIndex` walks each listed
+    feed. Rows Postgres refuses for a generation beside the first never fail
+    the write; that generation reloads (`Tantivy.Feed`, "beside the first
+    one"). `ReconcileKeywordIndex` walks each listed
     generation, with a cursor of its own.
   * `:kwsearch_read_gen` (1 or 2): the generation every search reads
     (`Tantivy.Client.search/4`). Switching reads and rolling back are this

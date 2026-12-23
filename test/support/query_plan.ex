@@ -41,7 +41,17 @@ defmodule Engram.QueryPlan do
   the rewrite and its ACCESS EXCLUSIVE lock end with the plan; use it from
   `async: false` tests only all the same.
 
+  `heap_order:` maps a table to the index `fresh` clusters it on instead of
+  its primary key, for a table whose prod heap order is NOT its primary
+  key's (a random uuid key). In key order every index scan reads the heap
+  sequentially, so a plan that must avoid random heap reads (a covering
+  index) wins by a page or two and flips when an index grows a page (#3259).
+
   `seqscan: true` keeps seq scans on, to ask which plan Postgres picks.
+
+  `without:` names indexes the planner may not use (marked invalid until the
+  plan is rolled back): the rival plan, for a failing test's diagnostics.
+  `sizes: true` appends the pages of each `analyze:` table and its indexes.
 
   `role:` plans as that role (for example `engram_maintenance`, the
   cross-tenant sweeps' login) so its RLS policies shape the plan.
@@ -66,9 +76,11 @@ defmodule Engram.QueryPlan do
 
     rolled_back(fn ->
       fresh? = Keyword.get(opts, :fresh, false)
+      heap_order = Keyword.get(opts, :heap_order, %{})
+      tables = Keyword.get(opts, :analyze, [])
 
-      for table <- Keyword.get(opts, :analyze, []) do
-        if fresh?, do: fresh!(table), else: Repo.query!("ANALYZE #{table}")
+      for table <- tables do
+        if fresh?, do: fresh!(table, heap_order[table]), else: Repo.query!("ANALYZE #{table}")
 
         # Rolled back with the savepoint (catalog rows are transactional).
         if Keyword.get(opts, :all_visible, false),
@@ -77,6 +89,9 @@ defmodule Engram.QueryPlan do
               "UPDATE pg_class SET relallvisible = relpages WHERE oid = '#{table}'::regclass"
             )
       end
+
+      Enum.each(Keyword.get(opts, :without, []), &rule_out!/1)
+      sizes = if Keyword.get(opts, :sizes, false), do: "\n" <> sizes(tables), else: ""
 
       # The role the statement really runs as, so its RLS policies apply
       # (a superuser plan skips them). Set after ANALYZE, which needs the owner.
@@ -94,9 +109,7 @@ defmodule Engram.QueryPlan do
       Repo.query!("PREPARE #{name} AS " <> sql)
 
       try do
-        Repo.query!("EXPLAIN EXECUTE #{name}#{args}").rows
-        |> List.flatten()
-        |> Enum.join("\n")
+        plan_text(Repo.query!("EXPLAIN EXECUTE #{name}#{args}")) <> sizes
       after
         # Not `query!`: after a failed EXPLAIN the transaction is aborted, and
         # a DEALLOCATE error would hide the EXPLAIN's own.
@@ -337,15 +350,15 @@ defmodule Engram.QueryPlan do
   end
 
   @doc """
-  `table` rewritten as `fresh: true` does (CLUSTER on its primary key, see
-  `generic_plan/2`), then ANALYZEd: statistics and physical layout from this
-  test's rows only, for a test that reads a plan some other way (a recorded
+  `table` rewritten as `fresh: true` does (CLUSTER on its primary key, or on
+  `index`: see `heap_order:` in `generic_plan/2`), then ANALYZEd: statistics
+  and physical layout from this test's rows only, for a test that reads a plan some other way (a recorded
   custom plan). Inside the test's transaction, rolled back with it. CLUSTER
   holds an ACCESS EXCLUSIVE lock to the end of the test: `async: false` only.
   """
-  @spec fresh!(String.t()) :: :ok
-  def fresh!(table) do
-    cluster_on_pkey!(table)
+  @spec fresh!(String.t(), String.t() | nil) :: :ok
+  def fresh!(table, index \\ nil) do
+    Repo.query!(~s(CLUSTER "#{table}" USING "#{index || pkey(table)}"))
     Repo.query!("ANALYZE #{table}")
     :ok
   end
@@ -538,7 +551,7 @@ defmodule Engram.QueryPlan do
   defp pkey_probe?(cond),
     do: String.starts_with?(cond, "(id = ") and not String.contains?(cond, " AND ")
 
-  defp cluster_on_pkey!(table) do
+  defp pkey(table) do
     %{rows: [[pkey]]} =
       Repo.query!(
         "SELECT c.relname FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid " <>
@@ -546,6 +559,35 @@ defmodule Engram.QueryPlan do
         [table]
       )
 
-    Repo.query!(~s(CLUSTER "#{table}" USING "#{pkey}"))
+    pkey
+  end
+
+  # The planner skips an invalid index. Not DROP INDEX: a primary key's index
+  # goes only with its constraint and every foreign key on it.
+  defp rule_out!(index) do
+    %{num_rows: 1} =
+      Repo.query!(
+        "UPDATE pg_index SET indisvalid = false WHERE indexrelid = $1::text::regclass",
+        [index]
+      )
+  end
+
+  defp sizes(tables) do
+    %{rows: rows} =
+      Repo.query!(
+        """
+        SELECT format('%s: relpages=%s reltuples=%s relallvisible=%s pages now=%s',
+                      c.relname, c.relpages, c.reltuples, c.relallvisible,
+                      pg_relation_size(c.oid) / current_setting('block_size')::int)
+        FROM unnest($1::text[]) t
+        JOIN pg_class c
+          ON c.oid = t::regclass
+          OR c.oid IN (SELECT indexrelid FROM pg_index WHERE indrelid = t::regclass)
+        ORDER BY t, c.relkind DESC, c.relname
+        """,
+        [tables]
+      )
+
+    rows |> List.flatten() |> Enum.join("\n")
   end
 end

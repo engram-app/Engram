@@ -2045,6 +2045,11 @@ defmodule Engram.Notes do
   `lane: :live | :bulk` ranks a created row's jobs
   (`EngramWeb.SyncRateLimit.admit_vault_create/1`, `EmbedNote.priority_for/2`);
   absent, a never-embedded note ranks as backfill.
+
+  `only_new: true` makes the note or changes nothing: a live row under this id
+  is returned where it is, not moved, and a deleted one is
+  `{:error, :recently_deleted}` however old. For a client that sends the same
+  create again because it never heard the answer.
   """
   @spec genesis_crdt_note(map(), map(), String.t(), String.t(), keyword()) ::
           {:ok, Note.t()}
@@ -2085,7 +2090,8 @@ defmodule Engram.Notes do
            seed: Keyword.get(opts, :seed),
            body: Keyword.get(opts, :body),
            lane: Keyword.get(opts, :lane),
-           in_txn: Keyword.get(opts, :in_txn)
+           in_txn: Keyword.get(opts, :in_txn),
+           only_new: Keyword.get(opts, :only_new, false)
          },
          {:ran, result, _claimed?} <- run_genesis(genesis, initial_claim(opts)) do
       {result, seed_outcome} = take_seed(result)
@@ -2289,6 +2295,11 @@ defmodule Engram.Notes do
           {:ok, true, shown} ->
             {:ok, live |> decrypt_or_raise!(user) |> found_at(shown)}
 
+          # `:only_new`: the note was made already and moved since. The same
+          # create sent again must not move it back.
+          {:ok, false, shown} when g.only_new ->
+            {:ok, live |> decrypt_or_raise!(user) |> found_at(shown)}
+
           {:ok, false, shown} when claim == :pending ->
             # A relocate claims BEFORE the row moves (see
             # claim_crdt_relocate/2), so back out of this read-only
@@ -2317,6 +2328,10 @@ defmodule Engram.Notes do
           {:error, _} = err ->
             err
         end
+
+      # `:only_new`: made already and deleted since, however long ago.
+      {:tombstone, %Note{}, _moved?} when g.only_new ->
+        {:error, :recently_deleted}
 
       {:tombstone, %Note{} = prior, moved?} ->
         genesis_resurrect({prior, moved?}, user, vault, sanitized_path, folder, origin, recording)

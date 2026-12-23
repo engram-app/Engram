@@ -289,6 +289,11 @@ export class CrdtOpQueue {
 		this.schedulePersist();
 	}
 
+	/** Forget every pending op: nobody is told, nothing is written. */
+	forget(): void {
+		this.entries.clear();
+	}
+
 	/** Send nothing more, also from a flush that is running, and write a pending
 	 *  persist now. Call on teardown / vault switch. */
 	stop(): void {
