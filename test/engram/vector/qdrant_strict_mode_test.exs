@@ -97,14 +97,7 @@ defmodule Engram.Vector.QdrantStrictModeTest do
   # neither of which a Bypass stub can show. Every call at its largest must
   # pass the server's own verification.
   describe "under the Qdrant Cloud hard limits" do
-    setup %{col: col} do
-      {:ok, %{status: 200}} =
-        Req.patch("#{qdrant_url()}/collections/#{col}",
-          json: %{strict_mode_config: Engram.Vector.QdrantLayout.desired_strict(:cloud)}
-        )
-
-      :ok
-    end
+    setup %{col: col}, do: Engram.QdrantIntegration.prod_limits(col)
 
     test "the largest scroll page, has_id lists and tenant filter all fit", %{col: col} do
       ids = for _ <- 1..(Qdrant.max_ids() * 3), do: Ecto.UUID.generate()

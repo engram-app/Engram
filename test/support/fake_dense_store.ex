@@ -70,13 +70,14 @@ defmodule Engram.FakeDenseStore do
     |> Plug.Conn.send_resp(status, Jason.encode!(body))
   end
 
-  # Strict mode, on in prod: a write's `timeout` over `max_timeout` is refused.
-  # Adding a vector counts as one, deleting one does not.
-  defp too_long(%{method: "PUT"} = conn) do
+  # Strict mode, on in prod: a `timeout` over `max_timeout` is refused. Point
+  # writes, reads and adding a vector are checked; deleting a vector is not.
+  defp too_long(%{method: method} = conn) when method in ["PUT", "POST"] do
     timeout = conn.query_string |> URI.decode_query() |> Map.get("timeout", "1")
+    max = QdrantLayout.max_timeout_s()
 
-    if String.to_integer(timeout) > QdrantLayout.max_timeout_s(),
-      do: refused(400, "Bad request: Limit exceeded #{timeout} for \"timeout\"")
+    if String.to_integer(timeout) > max,
+      do: refused(400, "Limit exceeded #{timeout} > #{max} for \"timeout\"")
   end
 
   defp too_long(_conn), do: nil
