@@ -586,7 +586,7 @@
             "items": {
               "properties": {
                 "count": {
-                  "description": "Notes directly inside",
+                  "description": "Notes directly inside. 0 does not mean empty: attachments and subfolders are not counted",
                   "type": "integer"
                 },
                 "folder": {
