@@ -17,3 +17,4 @@ a9573a4c06bb40b7cfb687cb71bc08ab79c05be4 per-note LATERAL chunk_points counts (E
 64a477f2c9fa6088b709fe9e34dad448ff3a3fda chunks retirement R4, no SaaS chunks reads or writes (Engram#2824): R5 drops the chunks table (Engram.Release.ChunksContract), and 0.107.1 to 0.110.0 still delete chunks rows on re-index, trash strip and hard delete
 cdae2e82da306b9315466e3c7577ed2d61dcbc58 keyword write stop for the vector store (Engram#3156, first in 0.122.0): once the stored keyword vectors are dropped, a release without it refuses the collection at boot and still writes the dropped vector
 af66aa39c496475b29ceb5804b013da5bed22023 2x chunk sizes (Engram#3135, first in 0.123.0): an older release cannot cut a note the 2x rebuild wrote at the sizes its stored points have
+97ef692f7740cc0c0adb8dab965737a713838215 rebuild and drop by flag (Engram#3247, first in 0.125.0): an older release ignores the index_rebuild, pause and drop flags, the only switches prod has for them

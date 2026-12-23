@@ -157,15 +157,17 @@ defmodule Engram.Release.FloorTest do
 
   # The search rework's steps with no way back: the drop of the stored keyword
   # vectors needs the write stop (3156) on every rollback target, the 2x
-  # rebuild needs a release that can cut at those sizes (3135).
+  # rebuild needs a release that can cut at those sizes (3135) and that reads
+  # the rebuild switch as a flag (3247).
   test "the floor covers the keyword vector drop and the 2x rebuild" do
-    assert Floor.at_least?("release-v0.123.0")
+    assert Floor.at_least?("release-v0.125.0")
 
     pinned = File.read!("priv/release_floor_contains") |> String.split("\n")
 
     for {pr, sha} <- [
           {"Engram#3156", "cdae2e82da306b9315466e3c7577ed2d61dcbc58"},
-          {"Engram#3135", "af66aa39c496475b29ceb5804b013da5bed22023"}
+          {"Engram#3135", "af66aa39c496475b29ceb5804b013da5bed22023"},
+          {"Engram#3247", "97ef692f7740cc0c0adb8dab965737a713838215"}
         ] do
       assert [line] = Enum.filter(pinned, &String.contains?(&1, pr)), pr
       assert String.starts_with?(line, sha <> " "), pr
