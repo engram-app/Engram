@@ -266,10 +266,12 @@ defmodule Engram.Bookkeeping.DrainTest do
   # read of the plain reference index walks them. Without them that index
   # finds the drift as cheaply as the drift index does.
   defp trash_released!(user, vault, folder) do
-    notes = for i <- 1..150, do: %{path: "#{folder}/trashed#{i}.md"}
+    # Trashed at insert: a tombstone stores its path, a live note does not.
+    now = DateTime.utc_now()
+    notes = for i <- 1..150, do: %{path: "#{folder}/trashed#{i}.md", deleted_at: now}
     ids = Engram.Fixtures.insert_notes!(user, vault, notes)
 
-    sql!("UPDATE notes SET deleted_at = now(), folder_ref_id = NULL WHERE id = ANY($1)", [
+    sql!("UPDATE notes SET folder_ref_id = NULL WHERE id = ANY($1)", [
       Enum.map(ids, &Ecto.UUID.dump!/1)
     ])
   end
