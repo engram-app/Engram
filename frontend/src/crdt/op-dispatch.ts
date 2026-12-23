@@ -110,10 +110,6 @@ export interface ServerRow {
 	updated_at: string;
 }
 
-/** The server did not say in time what it has. The op waits for its next try, and the
- *  others go on. */
-export class NoServerRowError extends Error {}
-
 /** The op waited and the server's state is no longer the one the user acted on,
  *  so nothing was sent. */
 export const STALE_OP = "stale_base";
@@ -295,7 +291,7 @@ export function makeCrdtOpSend(hooks: CrdtSendHooks): (op: CrdtOp) => Promise<Se
 		try {
 			return await dispatch(op);
 		} catch (err) {
-			if (err instanceof LocalStoreError || err instanceof NoServerRowError) {
+			if (err instanceof LocalStoreError) {
 				return "unread";
 			}
 			const reason = crdtOpFailureReason(err);

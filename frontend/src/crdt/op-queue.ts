@@ -117,7 +117,7 @@ export type SendResult =
 	| "ok"
 	| "error"
 	| "timeout"
-	/** This browser could not read what it has to send, or what the server has. */
+	/** This browser could not read what it has to send. */
 	| "unread"
 	/** Not for this connection: keep it, untouched. */
 	| "held"
@@ -539,8 +539,7 @@ export class CrdtOpQueue {
 	private failed(docId: string, entry: Entry, unread: boolean): void {
 		const { maxAttempts, maxBackoffMs } = this.opts;
 		entry.op.attempts += 1;
-		// One note's local store or a slow list does not mean that sending fails, so the
-		// others go on.
+		// One note's local store says nothing about the server, so the others go on.
 		this.failures += unread ? 0 : 1;
 		if (!unread && this.failures >= maxAttempts) {
 			const pause = maxBackoffMs * 2 ** (this.failures - maxAttempts);
@@ -551,7 +550,7 @@ export class CrdtOpQueue {
 				this.stuckTold = true;
 				this.onStuck?.(entry.op);
 			}
-		} else if (!unread && entry.op.attempts >= maxAttempts) {
+		} else if (entry.op.attempts >= maxAttempts) {
 			this.entries.delete(docId);
 			this.onDrop?.(entry.op, "max-attempts");
 			this.schedulePersist();

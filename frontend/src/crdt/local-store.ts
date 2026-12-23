@@ -42,14 +42,9 @@ export async function loaded(persistence: IndexeddbPersistence): Promise<void> {
 export class SlowOpenings<T> {
 	private readonly byKey = new Map<string, Opening<T>>();
 	private readonly close: (value: T) => void;
-	private readonly refusal: (why: string) => Error;
 
-	constructor(
-		close: (value: T) => void,
-		refusal: (why: string) => Error = (why) => new LocalStoreError(why),
-	) {
+	constructor(close: (value: T) => void) {
 		this.close = close;
-		this.refusal = refusal;
 	}
 
 	/** `use` is not started once the wait is over. */
@@ -61,21 +56,21 @@ export class SlowOpenings<T> {
 	): Promise<R> {
 		const opening = this.byKey.get(key) ?? this.start(key, open());
 		if (opening.overdue && !opening.landed) {
-			return Promise.reject(this.refusal("still no answer"));
+			return Promise.reject(new LocalStoreError("still no answer"));
 		}
 		clearTimeout(opening.expiry);
 		opening.users += 1;
 		let late = false;
 		const used = opening.value.then((value) => {
 			if (late) {
-				throw this.refusal("no answer");
+				throw new LocalStoreError("no answer");
 			}
 			return use(value);
 		});
 		return within(used, ms, () => {
 			late = true;
 			opening.overdue = true;
-			return this.refusal("no answer");
+			return new LocalStoreError("no answer");
 		}).finally(() => {
 			opening.users -= 1;
 			if (late) {

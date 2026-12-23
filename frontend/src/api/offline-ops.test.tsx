@@ -54,8 +54,6 @@ const h = vi.hoisted(() => ({
 	drops: [] as (() => void)[],
 	/** Every push: where it went, and a way to answer one that is on hold. */
 	pushes: [] as { topic: string; event: string; id: string; b64?: string; reply: Reply }[],
-	/** The note list is not answered before this. */
-	listHeld: undefined as Promise<void> | undefined,
 	/** Events the server does not answer, and events it refuses (with why). */
 	hold: new Set<string>(),
 	refuse: new Map<string, string>(),
@@ -186,7 +184,6 @@ vi.mock("./client", async () => ({
 			}
 			if (id === undefined) {
 				h.treeReads += 1;
-				await h.listHeld;
 				return tree();
 			}
 			const row = server.get(id);
@@ -308,7 +305,6 @@ beforeEach(() => {
 	h.toast.mockClear();
 	h.onRefused.mockReset();
 	h.oldServer = false;
-	h.listHeld = undefined;
 });
 afterEach(() => {
 	disconnectChannel();
@@ -811,28 +807,6 @@ it("sends nothing into a dropped connection, where it would go out unchecked lat
 	await page.connect();
 	expect(server.has("old")).toBe(true);
 });
-
-it("the note list hangs: a new note waits for it, others do not, and it is made once", async () => {
-	const page = await openPage();
-	await createAndType(page);
-	h.pushes.length = 0;
-	let answer: () => void = () => undefined;
-	h.listHeld = new Promise((r) => {
-		answer = r;
-	});
-	await page.connect();
-	act(() => page.result.current.create.mutate({ folder: "", id: OTHER }));
-	await act(() => vi.waitUntil(() => server.has(OTHER), { timeout: 17_000, interval: 50 }));
-	// Its create may have reached the server before: sent again it would undo a rename.
-	expect(creates().map((p) => p.id)).toEqual([OTHER]);
-	h.listHeld = undefined;
-	answer();
-	await act(() => vi.waitUntil(() => text(NEW()) !== undefined, { timeout: 17_000, interval: 50 }));
-	await settle();
-	expect(creates().map((p) => p.id)).toEqual([OTHER, NEW()]);
-	expect(text(NEW())).toBe("One. Two. Three.");
-	expect(h.toast).not.toHaveBeenCalled();
-}, 40_000);
 
 /** The user switches vault. The page and its React Query client live on. */
 async function switchVault(page: Page, vault: string) {
@@ -1384,7 +1358,8 @@ describe("a note's local store that does not open", () => {
 		await page.connect();
 		act(() => page.result.current.del.mutate({ id: "a", path: "a.md" }));
 		act(() => page.result.current.create.mutate({ folder: "", id: OTHER }));
-		await act(() => vi.waitUntil(() => server.has(OTHER) && !server.has("a"), 9000));
+		await act(() => vi.waitFor(() => expect(server.has(OTHER)).toBe(true), 3000));
+		expect(server.has("a")).toBe(false);
 		expect(text(NEW())).toBe("");
 		page.close();
 		page = await openPage();
@@ -1502,10 +1477,16 @@ describe("a note's local store that does not open", () => {
 	it("ever, with the note open: what was typed still goes out", async () => {
 		const page = await openPage();
 		await createAndType(page);
+		h.pushes.length = 0; // what the editor tried to send while offline
 		always = true;
 		await page.connect();
 		await arrives(5000);
-		expect(failedOpens).toBeGreaterThan(0);
+		const before = failedOpens;
+		// It keeps trying to read what other tabs stored, without sending this again.
+		await act(() =>
+			vi.waitUntil(() => failedOpens > before + 1, { timeout: 12_000, interval: 50 }),
+		);
+		expect(textsSent()).toBe(1);
 	}, 20_000);
 
 	it("late delete of a stored note: it is tried again, and others go on", async () => {

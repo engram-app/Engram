@@ -10,6 +10,7 @@ const PART = 8;
 const row = { id: "a1", path: "big.bin" };
 let token = "";
 let sent: string[] = [];
+let vaults: (string | null)[] = [];
 /** Answers of the n-th request, if not the usual one. */
 let answers: Record<number, () => Response> = {};
 let onSend: (n: number) => void = () => undefined;
@@ -24,6 +25,7 @@ const signIn = (next: string) => {
 beforeEach(() => {
 	token = "tokenA";
 	sent = [];
+	vaults = [];
 	answers = {};
 	onSend = () => undefined;
 	setTokenGetter(async () => token || null);
@@ -35,6 +37,7 @@ beforeEach(() => {
 		init?.signal?.throwIfAborted();
 		const path = new URL(String(url), "http://x").pathname.replace("/api/", "");
 		sent.push(`${new Headers(init?.headers).get("Authorization")} ${init?.method} ${path}`);
+		vaults.push(new Headers(init?.headers).get("X-Vault-ID"));
 		const n = sent.length;
 		onSend(n);
 		if (answers[n]) {
@@ -90,6 +93,19 @@ describe.each([
 		expect(asOther()).toEqual([]);
 	});
 });
+
+it.each([0, 1, 3, 4])(
+	"a file sent in parts keeps its vault, switched after request %i",
+	async (n) => {
+		onSend = (count) => count === n && setActiveVaultId("vault-B");
+		const upload = run();
+		if (n === 0) {
+			setActiveVaultId("vault-B");
+		}
+		await upload;
+		expect(vaults).toEqual(Array.from({ length: 5 }, () => "vault-A"));
+	},
+);
 
 it("a file picked before the change does not start after it", async () => {
 	const signal = accountSignal();
