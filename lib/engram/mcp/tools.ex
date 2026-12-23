@@ -191,6 +191,8 @@ defmodule Engram.MCP.Tools do
   # handler and schemas, so an old call behaves exactly as before. Remove an
   # alias only after 60 days AND 30 consecutive days of zero calls:
   #   sum by (tool) (increase(engram_prom_ex_mcp_tool_total{env="prod",tool="<old>"}[30d]))
+  # get_notes needs only the 30 days of zero calls, no 60-day minimum (Todd,
+  # 2026-12-23).
   @retired %{
     "get_note" => "read_notes",
     "get_notes" => "read_notes",

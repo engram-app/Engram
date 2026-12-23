@@ -585,7 +585,13 @@ defmodule Engram.MCP.Handlers do
     # Replies name the path rename_note stores and checks for conflicts.
     stored = Notes.PathSanitizer.sanitize(new_path)
 
-    case Notes.rename_note(user, vault, old_path, new_path) do
+    case rename_keeping_kind(user, vault, old_path, new_path) do
+      {:error, :extension} ->
+        ToolError.error(
+          :invalid_arguments,
+          "new_path must keep the note's extension, in the same case. Nothing was renamed."
+        )
+
       {:ok, _note} ->
         {:ok, "Note renamed: #{old_path} -> #{stored}",
          %{"old_path" => old_path, "new_path" => stored}}
@@ -2459,6 +2465,19 @@ defmodule Engram.MCP.Handlers do
     Engram.Folders.restore_op(user, vault, op_id)
   rescue
     e -> {:error, e}
+  end
+
+  # A path outside the vault keeps `rename_note/4`'s own refusal.
+  defp rename_keeping_kind(user, vault, from, to) do
+    case Notes.PathSanitizer.validate(to) do
+      {:ok, _} ->
+        if Notes.PathSanitizer.keeps_extension?(from, to),
+          do: Notes.rename_note(user, vault, from, to),
+          else: {:error, :extension}
+
+      error ->
+        error
+    end
   end
 
   defp log_and_error(op, reason, message) do
