@@ -416,6 +416,7 @@ defmodule Engram.Auth.DeviceFlow do
             skip_tenant_check: true
           )
 
+        RefreshLeeway.count_side_by_side(:device, old_token)
         issue_child(old_token, next)
 
       old_token ->
@@ -423,6 +424,7 @@ defmodule Engram.Auth.DeviceFlow do
           # Revoked within the leeway, family still live: benign retry (lost
           # rotation, concurrent request). Issue a child without re-revoking.
           RefreshLeeway.benign?(old_token, now) ->
+            RefreshLeeway.count_reuse(:device, old_token)
             issue_child(old_token, next)
 
           # Reuse of a rotated token outside the leeway → breach (RFC 9700

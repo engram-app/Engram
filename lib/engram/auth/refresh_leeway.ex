@@ -26,6 +26,8 @@ defmodule Engram.Auth.RefreshLeeway do
   changes both code paths atomically.
   """
 
+  import Ecto.Query
+
   @seconds 30
 
   @doc "Width of the leeway window in seconds."
@@ -72,12 +74,56 @@ defmodule Engram.Auth.RefreshLeeway do
     within_window?(revoked_at, now) and family_live?(schema, token.family_id)
   end
 
+  @doc """
+  Counts a rotated token used again inside the window, by `path` and by
+  whether a newer token of its family was already used (its own successor, or
+  a sibling's). Read before the new child is stored; changes nothing. Data for
+  the shared policy (#2211).
+  """
+  @spec count_reuse(:device | :local, struct()) :: :ok
+  def count_reuse(path, %schema{} = token) do
+    used? = newer_exists?(schema, token, dynamic([t], not is_nil(t.revoked_at)))
+
+    :telemetry.execute([:engram, :auth, :refresh_window_reuse], %{count: 1}, %{
+      path: path,
+      successor: if(used?, do: :used, else: :unused)
+    })
+  end
+
+  @doc """
+  Counts a live token rotating while a NEWER token of its family is live too.
+  These are the refreshes a one-live-successor rule would refuse (#2211).
+
+  Mostly two clients refreshing one sign-in side by side (a shared settings
+  file), counted each time the turn passes to the older token. One client
+  counts once when it kept the OLDER of two replies: its next token is newer
+  than the one nobody received, so that stale row never counts again. A lost
+  older reply does not count.
+  """
+  @spec count_side_by_side(:device | :local, struct()) :: :ok
+  def count_side_by_side(path, %schema{} = token) do
+    if newer_exists?(schema, token, dynamic([t], is_nil(t.revoked_at))) do
+      :telemetry.execute([:engram, :auth, :refresh_side_by_side], %{count: 1}, %{path: path})
+    end
+
+    :ok
+  end
+
+  # Ids are `uuidv7()` minted by Postgres, so they sort by creation where the
+  # tables' second-precision timestamps tie.
+  defp newer_exists?(schema, token, condition) do
+    from(t in schema,
+      where: t.family_id == ^token.family_id and t.id > ^token.id,
+      where: ^condition
+    )
+    # Neither refresh-token table is a tenant table: no RLS, no tenant guard.
+    |> Engram.Repo.exists?()
+  end
+
   @doc "True when some token of the family is unrevoked."
   def family_live?(%schema{family_id: family_id}), do: family_live?(schema, family_id)
 
   defp family_live?(schema, family_id) do
-    import Ecto.Query
-
     from(t in schema, where: t.family_id == ^family_id and is_nil(t.revoked_at))
     |> Engram.Repo.exists?(skip_tenant_check: true)
   end
