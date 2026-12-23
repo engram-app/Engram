@@ -262,7 +262,6 @@ defmodule Engram.Workers.NormalizeFrontmatter do
       {:ok, :match, _text, _clients} -> :match
       {:ok, _class, _text, _clients} -> :not_format_only
       {:error, reason} when is_atom(reason) -> reason
-      {:error, _other} -> :error
       reason when is_atom(reason) -> reason
     end
   end
