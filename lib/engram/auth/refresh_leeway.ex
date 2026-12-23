@@ -76,8 +76,9 @@ defmodule Engram.Auth.RefreshLeeway do
 
   @doc """
   Counts a rotated token used again inside the window, by `path` and by
-  whether a newer token of its family was already used. Read before the new
-  child is stored; changes nothing. Data for the shared policy (#2211).
+  whether a newer token of its family was already used (its own successor, or
+  a sibling's). Read before the new child is stored; changes nothing. Data for
+  the shared policy (#2211).
   """
   @spec count_reuse(:device | :local, struct()) :: :ok
   def count_reuse(path, %schema{} = token) do
@@ -90,10 +91,14 @@ defmodule Engram.Auth.RefreshLeeway do
   end
 
   @doc """
-  Counts a live token rotating while a NEWER token of its family is live too:
-  two clients refresh one sign-in side by side (a shared settings file). A
-  lost reply does not count: the token nobody received is older than the one
-  in use. These are the sign-ins a one-live-successor rule would end (#2211).
+  Counts a live token rotating while a NEWER token of its family is live too.
+  These are the refreshes a one-live-successor rule would refuse (#2211).
+
+  Mostly two clients refreshing one sign-in side by side (a shared settings
+  file), counted each time the turn passes to the older token. One client
+  counts once when it kept the OLDER of two replies: its next token is newer
+  than the one nobody received, so that stale row never counts again. A lost
+  older reply does not count.
   """
   @spec count_side_by_side(:device | :local, struct()) :: :ok
   def count_side_by_side(path, %schema{} = token) do

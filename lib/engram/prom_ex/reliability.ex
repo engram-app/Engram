@@ -19,8 +19,8 @@ defmodule Engram.PromEx.Reliability do
       `..._auth_refresh_window_reuse_total`, tags `[:path, :successor]`: a
       rotated refresh token used again inside the 30 s window (#2211).
     * `[:engram, :auth, :refresh_side_by_side]` →
-      `..._auth_refresh_side_by_side_total`, tags `[:path]`: two clients
-      refreshing one sign-in in parallel (#2211).
+      `..._auth_refresh_side_by_side_total`, tags `[:path]`: a live token
+      rotated while a newer one of its sign-in is live (#2211).
     * `[:engram, :repo, :tenant_guard_violation]` → `..._tenant_guard_violation_total`,
       tags `[:table]` — a tenant-scoped query run with no scope. Any non-zero
       value is a bug; this is the multi-tenant isolation tripwire.
@@ -197,13 +197,13 @@ defmodule Engram.PromEx.Reliability do
           event_name: [:engram, :auth, :refresh_window_reuse],
           description:
             "Rotated refresh tokens used again inside the window, by path " <>
-              "(device | local) and successor (unused | used).",
+              "(device | local) and whether a newer token of the sign-in was used.",
           tags: [:path, :successor]
         ),
         counter(
           metric_prefix ++ [:auth, :refresh_side_by_side, :total],
           event_name: [:engram, :auth, :refresh_side_by_side],
-          description: "Refreshes of a sign-in that two clients use in parallel, by path.",
+          description: "Refreshes while a newer token of the same sign-in is live, by path.",
           tags: [:path]
         ),
         sum(

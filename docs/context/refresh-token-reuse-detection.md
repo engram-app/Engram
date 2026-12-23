@@ -101,10 +101,14 @@ A one-live-successor rule cannot tell two real clients that share one token
 from a fork: both send the same requests. So its cost is counted first:
 
 - `engram_prom_ex_reliability_auth_refresh_window_reuse_total{path,successor}`:
-  a rotated token used again inside the window.
+  a rotated token used again inside the window. `used` = a newer token of the
+  family was already used. A plugin that names its next token repeats instead,
+  and counts under `device_refresh_repeat_total`.
 - `engram_prom_ex_reliability_auth_refresh_side_by_side_total{path}`: a live
-  token rotated while a newer one of its family is live. Two clients really
-  use the sign-in; a lost reply never counts. The rule would end these.
+  token rotated while a newer one of its family is live. The rule would refuse
+  these. Mostly two clients on one sign-in, but one client that kept the older
+  of two replies counts once, so read it as an upper bound on shared sign-ins,
+  and as events, not sign-ins.
 
 `test/engram/auth/refresh_window_test.exs` pins the cases that stay signed in
 today: a shared settings file, browser tabs whose replies arrive out of order,
