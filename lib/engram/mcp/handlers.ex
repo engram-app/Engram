@@ -845,15 +845,16 @@ defmodule Engram.MCP.Handlers do
              RemoteImport.start(user, vault, args["folder"], files, issuer: args[:issuer]) do
         names = Map.new(files, &{&1["file_id"], &1["name"]})
         statuses = await_import(user, vault, link, files)
+        :ok = RemoteImport.mark_reported(user, link, Map.values(statuses))
         import_reply(import_folder(user, link, args["folder"]), files, names, statuses)
       else
         {:error, {:invalid, field}} ->
           ToolError.error(:invalid_arguments, "files: #{field} is missing or invalid")
 
-        {:error, {:refused, _reason}} ->
+        {:error, :links_refused} ->
           ToolError.error(
             :invalid_arguments,
-            "files: a download_url is not a ChatGPT file link this server accepts. " <>
+            "files: no download_url is a ChatGPT file link this server accepts. " <>
               upload_link_pointer()
           )
 
@@ -3198,6 +3199,14 @@ defmodule Engram.MCP.Handlers do
 
   defp import_status_text("source_expired"),
     do: "the chat's link expired; call import_chat_files again with the same files"
+
+  defp import_status_text("link_refused"),
+    do:
+      "refused: its download link is not on a file server this server accepts; " <>
+        "use create_upload_link for this file"
+
+  defp import_status_text("gone"),
+    do: "no longer in the vault; call import_chat_files again with the same files to import it"
 
   defp import_status_text(code), do: "not saved (#{code})"
 

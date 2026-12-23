@@ -442,6 +442,17 @@ The allowlist (7.3) is seeded from it.
   re-enqueues the job (unique on `link_id`). Without this, the advertised
   recovery ("the user re-runs the tool") would return the stale
   `source_expired` until the row is purged.
+- A repeat call never reports a file as saved once its attachment left the
+  vault (deleted or in trash): that file is imported again, and its slot on
+  the link comes back. `exists`, `encoding_refused`, `redirect_refused` and
+  `ssrf_refused` are retried too, but only by a call made after a finished
+  reply told the client about them, and at most 5 times per row, so a client
+  that polls or never stops calling cannot loop on them. (#3278)
+- A URL the checks refuse (a host off the allowlist) refuses that file only,
+  as `link_refused` with a pointer to `create_upload_link`; its URL is
+  dropped before anything is stored. The files key covers every file of the
+  call, so a file accepted later joins the same row. With no usable URL and
+  no earlier row, no row and no job is made. (#3278)
 - New queue `attachment_import` (limit 2 per worker node, worker role
   only). Not the v3 lane: pulls are network-bound and would starve seals.
   Memory per job is bounded below.

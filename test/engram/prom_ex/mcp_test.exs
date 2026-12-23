@@ -57,6 +57,17 @@ defmodule Engram.PromEx.McpTest do
                Enum.filter(metrics, &(&1.event_name == target))
     end
 
+    test "refused import hosts are counted by kind only, never by host" do
+      metrics =
+        PromExMetrics.of(McpPlugin) |> List.wrap() |> Enum.flat_map(& &1.metrics)
+
+      assert [%Telemetry.Metrics.Counter{tags: [:host_kind]}] =
+               Enum.filter(
+                 metrics,
+                 &(&1.event_name == [:engram, :attachments, :import_host_refused])
+               )
+    end
+
     test "no per-tenant tags" do
       metrics =
         PromExMetrics.of(McpPlugin) |> List.wrap() |> Enum.flat_map(& &1.metrics)

@@ -532,6 +532,238 @@ defmodule Engram.Attachments.RemoteImportTest do
     end
   end
 
+  # ── Repeat calls ──────────────────────────────────────────────────
+
+  describe "calling again with the same files" do
+    # What the tool does with a finished answer: tells the client.
+    defp report!(user, vault, link),
+      do:
+        assert(
+          :ok = RemoteImport.mark_reported(user, link, RemoteImport.status(user, vault, link))
+        )
+
+    defp reply(user, vault, link),
+      do: Map.new(RemoteImport.status(user, vault, link), &{&1["file_id"], &1["status"]})
+
+    test "a saved file still in the vault is not pulled again, even after a move",
+         %{user: user, vault: vault} do
+      port = host(%{"/a" => ok("one")})
+      link = start!(user, vault, [file("a", "a.txt")])
+      assert :ok = run(link, port)
+      assert_received {:served, "/a"}
+      report!(user, vault, link)
+
+      {:ok, _} = Attachments.move_attachment(user, vault, "Inbox/a.txt", "Kept/b.txt")
+      before = UploadLinks.get_import(user, link.id)
+      again = start!(user, vault, [file("a", "a.txt")])
+
+      assert reply(user, vault, again) == %{"a" => "committed"}
+      assert UploadLinks.get_import(user, link.id) == before
+      assert :ok = run(link, port)
+      refute_received {:served, _}
+    end
+
+    test "a saved file deleted since is imported again, the others are not",
+         %{user: user, vault: vault} do
+      port = host(%{"/a" => ok("one"), "/b" => ok("two")})
+      files = [file("a", "a.txt"), file("b", "b.txt")]
+      link = start!(user, vault, files)
+      assert :ok = run(link, port)
+      assert_received {:served, "/a"}
+      assert_received {:served, "/b"}
+
+      :ok = Attachments.delete_attachment(user, vault, "Inbox/a.txt")
+      # Never "saved" for a file that is gone, whoever asks.
+      assert reply(user, vault, link) == %{"a" => "gone", "b" => "committed"}
+
+      again = start!(user, vault, files)
+      assert again.id == link.id
+      assert reply(user, vault, again) == %{"a" => "pending", "b" => "committed"}
+
+      assert :ok = run(again, port)
+      assert_received {:served, "/a"}
+      refute_received {:served, "/b"}
+      assert reply(user, vault, again) == %{"a" => "committed", "b" => "committed"}
+      assert read!(user, vault, "Inbox/a.txt") == "one"
+
+      # The gone file's slot came back: two files, not three.
+      assert %{used_files: 2} = UploadLinks.get_import(user, link.id)
+    end
+
+    test "a large file sealed, then deleted, is imported again", %{user: user, vault: vault} do
+      port = host(%{"/big" => ok(random_text(12 * @mib))})
+      files = [file("big", "big.csv")]
+      link = start!(user, vault, files)
+      assert :ok = run(link, port)
+      # Still sealing: a repeat call leaves it alone.
+      assert reply(user, vault, start!(user, vault, files)) == %{"big" => "sealing"}
+
+      assert [job] = all_enqueued(worker: SealAttachment)
+      assert :ok = perform_job(SealAttachment, job.args)
+      assert reply(user, vault, start!(user, vault, files)) == %{"big" => "committed"}
+
+      :ok = Attachments.delete_attachment(user, vault, "Inbox/big.csv")
+      assert reply(user, vault, start!(user, vault, files)) == %{"big" => "pending"}
+      assert :ok = run(link, port)
+      assert reply(user, vault, link) == %{"big" => "sealing"}
+    end
+
+    test "a taken name imports once the name is free and the client was told",
+         %{user: user, vault: vault} do
+      {:ok, _} =
+        Attachments.upsert_attachment(user, vault, %{content: "mine", path: "Inbox/a.txt"})
+
+      port = host(%{"/a" => ok("theirs")})
+      files = [file("a", "a.txt")]
+      link = start!(user, vault, files)
+      assert :ok = run(link, port)
+      assert_received {:served, "/a"}
+
+      # The refusal was not told yet: this call is a poll, it only reports.
+      assert reply(user, vault, start!(user, vault, files)) == %{"a" => "exists"}
+      report!(user, vault, link)
+
+      :ok = Attachments.delete_attachment(user, vault, "Inbox/a.txt")
+      assert reply(user, vault, start!(user, vault, files)) == %{"a" => "pending"}
+      assert :ok = run(link, port)
+      assert status(user, link, "a") == "committed"
+      assert read!(user, vault, "Inbox/a.txt") == "theirs"
+    end
+
+    test "every refusal whose cause can change is retried, a final one is not",
+         %{user: user, vault: vault} do
+      for code <- ~w(exists encoding_refused redirect_refused ssrf_refused) do
+        link = start!(user, vault, [file(code, "a.txt"), file(code <> "x", "b.txt")])
+        :ok = UploadLinks.put_result(user, link, code, %{"status" => code})
+
+        :ok =
+          UploadLinks.put_result(user, link, code <> "x", %{"status" => "executable_refused"})
+
+        :ok = UploadLinks.drop_sources(user, link)
+        report!(user, vault, link)
+        again = start!(user, vault, [file(code, "a.txt"), file(code <> "x", "b.txt")])
+
+        assert reply(user, vault, again) == %{
+                 code => "pending",
+                 (code <> "x") => "executable_refused"
+               }
+
+        :ok = UploadLinks.drop_sources(user, link)
+      end
+    end
+
+    test "polling while another file imports never restarts a refused one",
+         %{user: user, vault: vault} do
+      files = [file("a", "a.txt"), file("b", "b.txt")]
+      link = start!(user, vault, files)
+      :ok = UploadLinks.put_result(user, link, "a", %{"status" => "exists"})
+
+      for _ <- 1..3 do
+        report!(user, vault, link)
+
+        assert reply(user, vault, start!(user, vault, files)) == %{
+                 "a" => "exists",
+                 "b" => "pending"
+               }
+      end
+
+      assert [_] = all_enqueued(worker: ImportRemoteAttachments)
+    end
+
+    test "a client that never stops calling pulls a refused file a bounded number of times",
+         %{user: user, vault: vault} do
+      port = host(%{"/g" => ok("zip", "content-encoding: gzip\r\n")})
+      files = [file("g", "a.txt")]
+
+      for _ <- 1..20 do
+        link = start!(user, vault, files)
+        assert :ok = run(link, port)
+        report!(user, vault, link)
+      end
+
+      pulls =
+        Stream.repeatedly(fn -> receive(do: ({:served, _} -> true), after: (0 -> false)) end)
+
+      assert pulls |> Enum.take_while(& &1) |> length() == 6
+    end
+  end
+
+  # ── Refused links ─────────────────────────────────────────────────
+
+  describe "a file whose link is refused" do
+    defp off_list(id),
+      do: %{
+        "download_url" => "https://oaisdmntprnew.blob.core.windows.net/#{id}?sig=SECRET-off",
+        "file_id" => id,
+        "file_name" => "#{id}.txt"
+      }
+
+    defp cast!(files) do
+      assert {:ok, cast} = RemoteImport.cast_files(files)
+      cast
+    end
+
+    test "keeps no URL, and the others import", %{user: user, vault: vault} do
+      port = host(%{"/a" => ok("one")})
+      files = cast!([file("a", "a.txt"), off_list("b")])
+      refute inspect(files) =~ "SECRET-off"
+
+      link = start!(user, vault, files)
+      assert {:ok, [%{"file_id" => "a"}]} = UploadLinks.sources(user, link)
+      assert :ok = run(link, port)
+      assert status(user, link, "a") == "committed"
+      assert status(user, link, "b") == "link_refused"
+      assert UploadLinks.get_import(user, link.id).sources_ct == nil
+    end
+
+    test "is pulled by a later call once its host is allowed, the saved file kept",
+         %{user: user, vault: vault} do
+      files = [Map.put(file("a", nil), "file_name", "a.txt"), off_list("b")]
+      port = host(%{"/a" => ok("one")})
+      link = start!(user, vault, cast!(files))
+      assert :ok = run(link, port)
+
+      Application.put_env(:engram, :openai_file_hosts, [
+        @host,
+        "oaisdmntprnew.blob.core.windows.net"
+      ])
+
+      again = start!(user, vault, cast!(files))
+      assert again.id == link.id
+      assert status(user, link, "a") == "committed"
+      assert status(user, link, "b") == "pending"
+      assert {:ok, [%{"file_id" => "b"}]} = UploadLinks.sources(user, again)
+    end
+
+    test "on a later call does not undo what the import already has",
+         %{user: user, vault: vault} do
+      link = start!(user, vault, [file("a", "a.txt"), file("b", "b.txt")])
+      # Both links now come from a new region: the held URLs still stand.
+      again = start!(user, vault, cast!([off_list("a"), off_list("b")]))
+      assert again.id == link.id
+      assert status(user, link, "a") == "pending"
+
+      assert {:ok, [%{"download_url" => "https://#{@host}/a" <> _}, _]} =
+               UploadLinks.sources(user, again)
+
+      port = host(%{"/a" => ok("one"), "/b" => ok("two")})
+      assert :ok = run(link, port)
+      start!(user, vault, cast!([off_list("a"), off_list("b")]))
+      assert status(user, link, "a") == "committed"
+    end
+
+    test "alone makes no import and no job", %{user: user, vault: vault} do
+      assert {:error, :links_refused} =
+               RemoteImport.start(user, vault, "Inbox", cast!([off_list("a"), off_list("b")]))
+
+      assert Repo.aggregate(from(l in UploadLink, where: l.user_id == ^user.id), :count,
+               skip_tenant_check: true
+             ) == 0
+
+      assert all_enqueued(worker: ImportRemoteAttachments) == []
+    end
+  end
+
   # ── Flags, staging bucket, idempotency, secrets ───────────────────
 
   describe "switches and secrets" do

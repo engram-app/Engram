@@ -191,6 +191,23 @@ defmodule Engram.Attachments.RemoteFetchTest do
       assert {:error, :redirect_refused} = collect(port)
     end
 
+    test "a redirect to an off-list host is counted, a private one is not" do
+      event = [:engram, :attachments, :import_host_refused]
+      ref = :telemetry_test.attach_event_handlers(self(), [event])
+
+      port =
+        server([
+          "HTTP/1.1 302 Found\r\nlocation: https://oaisdmntprnew.blob.core.windows.net/f?sig=x\r\n\r\n"
+        ])
+
+      assert {:error, :redirect_refused} = collect(port)
+      assert_received {^event, ^ref, %{count: 1}, %{host_kind: :azure_blob}}
+
+      port = server(["HTTP/1.1 302 Found\r\nlocation: https://#{@host}:8443/f\r\n\r\n"])
+      assert {:error, :redirect_refused} = collect(port)
+      refute_received {^event, ^ref, _, _}
+    end
+
     test "an allowlisted redirect is followed, at most twice" do
       hop = "HTTP/1.1 307 Temporary\r\nlocation: /next\r\ncontent-length: 0\r\n\r\n"
       port = server([hop, hop, ok("done")])

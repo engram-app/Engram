@@ -28,11 +28,16 @@ defmodule Engram.Attachments.RemoteFetch do
       would be stored as the file, and decoding would open a decompression
       bomb past the cap.
 
-  The URL is never logged, put in telemetry or returned in an error.
+  The URL is never logged, put in telemetry or returned in an error. An
+  off-list host is counted and logged by `report_refused_hosts/1`, as a label
+  only (`host_label/1`), so a new file server region shows up.
   """
 
   alias Engram.Http.PinnedFetch
   alias Engram.Http.SsrfGuard
+  alias Engram.Logger.Metadata
+
+  require Logger
 
   @max_redirects 2
   @connect_ms 10_000
@@ -112,9 +117,61 @@ defmodule Engram.Attachments.RemoteFetch do
          do: SsrfGuard.resolve(url, Keyword.take(opts, [:getaddrs]))
   end
 
-  defp allowed(url) do
-    host = url |> URI.parse() |> Map.get(:host) |> to_string() |> String.downcase()
-    if host in allowed_hosts(), do: :ok, else: {:error, :host_not_allowed}
+  defp allowed(url),
+    do: if(host(url) in allowed_hosts(), do: :ok, else: {:error, :host_not_allowed})
+
+  defp host(url), do: url |> URI.parse() |> Map.get(:host) |> to_string() |> String.downcase()
+
+  # The shapes of ChatGPT's own file servers. They only decide which names may
+  # be written down, never what may be fetched (`allowed_hosts/0`, exact).
+  @blob_host ~r/\A[a-z0-9]{1,24}\.blob\.core\.windows\.net\z/
+  @oai_host ~r/\A(?:[a-z0-9-]{1,63}\.){1,3}oaiusercontent\.com\z/
+
+  @doc """
+  The name of `url`'s host as it may be logged: an allowlisted host or one
+  shaped like a ChatGPT file server, else `"other"` (the caller chose it).
+  """
+  @spec host_label(String.t()) :: String.t()
+  def host_label(url) do
+    host = host(url)
+
+    if host in allowed_hosts() or host =~ @blob_host or host =~ @oai_host,
+      do: host,
+      else: "other"
+  end
+
+  @doc """
+  Counts each off-list host in `labels` (`host_label/1`; one
+  `[:engram, :attachments, :import_host_refused]` event per file, by the kind
+  of host) and writes one line naming them. Category `:lifecycle`, so it
+  reaches Loki at info.
+  """
+  @spec report_refused_hosts([String.t()]) :: :ok
+  def report_refused_hosts([]), do: :ok
+
+  def report_refused_hosts(labels) do
+    Enum.each(labels, fn label ->
+      :telemetry.execute(
+        [:engram, :attachments, :import_host_refused],
+        %{count: 1},
+        %{host_kind: host_kind(label)}
+      )
+    end)
+
+    Logger.info(
+      "chat_file_host_refused",
+      Metadata.with_category(:info, :lifecycle,
+        file_params_hosts: labels |> Enum.uniq() |> Enum.sort() |> Enum.join(",")
+      )
+    )
+  end
+
+  defp host_kind(label) do
+    cond do
+      label =~ @blob_host -> :azure_blob
+      label =~ @oai_host -> :oaiusercontent
+      true -> :other
+    end
   end
 
   @doc """
@@ -172,8 +229,12 @@ defmodule Engram.Attachments.RemoteFetch do
     next = url |> URI.merge(location) |> URI.to_string()
 
     case ctx.resolve.(next) do
-      {:ok, target} -> hop(next, target, hops + 1, ctx, acc)
-      {:error, _} -> {:error, :redirect_refused}
+      {:ok, target} ->
+        hop(next, target, hops + 1, ctx, acc)
+
+      {:error, reason} ->
+        _ = if reason == :host_not_allowed, do: report_refused_hosts([host_label(next)])
+        {:error, :redirect_refused}
     end
   rescue
     # `URI.merge/2` raises on a Location it cannot parse.

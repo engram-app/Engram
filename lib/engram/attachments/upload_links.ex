@@ -519,19 +519,22 @@ defmodule Engram.Attachments.UploadLinks do
 
   @doc """
   The `import` link for `files` (each `%{"download_url", "file_id",
-  "name", "mime_type"}`, already checked) into `vault`'s `folder`: the
+  "name", "mime_type"}`, already checked; no `download_url` when it was
+  refused) into `vault`'s `folder`: the
   authorization envelope of a server-side pull. One row per user and set of
   file ids (`files_key`), so a repeat call within the row's life returns
   the same row instead of a second import.
 
   A new row: `max_files` = the file count, `max_bytes` as `mint/4`, the
   folder encrypted like a page link's, the sources sealed under the user's
-  DEK, every file `pending`, `purge_after` = now + #{div(@import_max_s, 3600)} h.
+  DEK, every file `pending` (`link_refused` without a URL), `purge_after` =
+  now + #{div(@import_max_s, 3600)} h. With no URL at all no row is made.
 
   An existing row (a re-run, which also carries fresh `download_url`s):
-  every file not yet terminal, or ended by a retryable code
-  (`retryable`), takes its new URL and becomes `pending`, and
-  `purge_after` moves to now + #{div(@import_max_s, 3600)} h in the same update.
+  `plan` says, from the locked results, which files are `pending` again.
+  Those take their new URL, and `purge_after` moves to now +
+  #{div(@import_max_s, 3600)} h in the same update. A saved file that left
+  the vault gives its slot back, and the link gets a fresh byte allowance.
 
   At most #{@max_unredeemed} imports per user are open (sources not yet
   dropped) at once: a new row, or a re-run reopening a finished one, past
@@ -539,8 +542,10 @@ defmodule Engram.Attachments.UploadLinks do
   table or the import queue. A re-run of an open import always answers.
 
   `{:ok, link, :new | :existing}` or `{:error, :invalid_path | :disabled |
-  :too_many_links}`.
-  `opts`: `issuer` (as `mint/4`), `retryable` (the statuses a re-run resets).
+  :links_refused | :too_many_links}`.
+  `opts`: `issuer` (as `mint/4`), `plan` (`(results, held_ids -> {results,
+  gone})`, where `held_ids` are the files whose URL the row still holds and
+  `gone` counts the saved files that left the vault; default: no change).
   """
   @spec import_link(User.t(), map(), term(), [map()], keyword()) ::
           {:ok, UploadLink.t(), :new | :existing} | {:error, term()}
@@ -554,10 +559,12 @@ defmodule Engram.Attachments.UploadLinks do
 
       case existing_import(user, key) do
         %UploadLink{} = link ->
-          refresh_import(user, dek, link, files, Keyword.get(opts, :retryable, []))
+          refresh_import(user, dek, link, files, opts[:plan] || fn results, _ -> {results, 0} end)
 
         nil ->
-          insert_import(user, vault, dek, {folder, key, issuer}, files)
+          if Enum.any?(files, & &1["download_url"]),
+            do: insert_import(user, vault, dek, {folder, key, issuer}, files),
+            else: {:error, :links_refused}
       end
     end
   end
@@ -609,7 +616,11 @@ defmodule Engram.Attachments.UploadLinks do
         purge_after: purge,
         sources_ct: sources_ct,
         sources_nonce: sources_n,
-        results: Map.new(files, &{&1["file_id"], %{"status" => "pending"}}),
+        results:
+          Map.new(files, fn f ->
+            status = if f["download_url"], do: "pending", else: "link_refused"
+            {f["file_id"], %{"status" => status}}
+          end),
         files_key: key
       })
 
@@ -653,7 +664,7 @@ defmodule Engram.Attachments.UploadLinks do
 
   # A re-run: new URLs for every file the import may still pull, and a later
   # `purge_after`, in one update under the row lock.
-  defp refresh_import(user, dek, link, files, retryable) do
+  defp refresh_import(user, dek, link, files, plan) do
     now = DateTime.utc_now(:second)
 
     {:ok, result} =
@@ -670,44 +681,37 @@ defmodule Engram.Attachments.UploadLinks do
           Repo.one(from(l in UploadLink, where: l.id == ^link.id, lock: "FOR UPDATE"))
 
         results = locked.results || %{}
+        held = held_sources(locked, dek)
+        {next, gone} = plan.(results, Map.keys(held))
 
-        resettable =
-          files
-          |> Enum.map(& &1["file_id"])
-          |> Enum.filter(fn file_id ->
-            status = get_in(results, [file_id, "status"])
-            status in ["pending", "waiting"] or status in retryable
-          end)
-          |> MapSet.new()
+        open? = fn id -> get_in(next, [id, "status"]) in ["pending", "waiting"] end
+
+        # Only files still to pull keep a URL: this call's, else the held one.
+        sources =
+          for %{"file_id" => id} = file <- files,
+              open?.(id),
+              source = if(file["download_url"], do: file, else: held[id]),
+              do: source
+
+        fresh? = Enum.any?(files, &(&1["download_url"] && open?.(&1["file_id"])))
 
         cond do
-          MapSet.size(resettable) == 0 ->
+          not fresh? and next == results ->
             locked
 
-          is_nil(locked.sources_ct) and at_cap?(user, "import", now) ->
+          fresh? and is_nil(locked.sources_ct) and at_cap?(user, "import", now) ->
             :too_many_links
 
           true ->
-            # The call's own files, every URL fresh: the same ids as the row
-            # (the files key matched), and a finished import's sources were
-            # already dropped, so there is nothing older worth keeping.
-            {ct, nonce} = seal_sources(files, dek, locked.id)
-
-            reset =
-              Map.new(resettable, fn file_id ->
-                {file_id, Map.put(results[file_id] || %{}, "status", "pending")}
-              end)
+            set =
+              [results: next] ++
+                refund(user, locked, gone) ++
+                if(fresh?, do: reopen(sources, dek, locked.id, now), else: [])
 
             {1, [updated]} =
               Repo.update_all(
                 from(l in UploadLink, where: l.id == ^locked.id, select: l),
-                set: [
-                  sources_ct: ct,
-                  sources_nonce: nonce,
-                  results: Map.merge(results, reset),
-                  purge_after: DateTime.add(now, @import_max_s),
-                  expires_at: DateTime.add(now, @import_max_s)
-                ]
+                set: set
               )
 
             updated
@@ -718,6 +722,30 @@ defmodule Engram.Attachments.UploadLinks do
       :too_many_links -> {:error, :too_many_links}
       %UploadLink{} = link -> {:ok, link, :existing}
     end
+  end
+
+  defp held_sources(locked, dek) do
+    case open_sources(locked, dek) do
+      {:ok, sources} -> Map.new(sources, &{&1["file_id"], &1})
+      # Sealed under a retired key: the job could not open them either.
+      {:error, _} -> %{}
+    end
+  end
+
+  defp reopen(sources, dek, id, now) do
+    {ct, nonce} = seal_sources(sources, dek, id)
+    until = DateTime.add(now, @import_max_s)
+    [sources_ct: ct, sources_nonce: nonce, purge_after: until, expires_at: until]
+  end
+
+  # Saved files that left the vault are pulled again: their slots come back,
+  # and the byte allowance is what a new import would get on top of what this
+  # one used.
+  defp refund(_user, _locked, 0), do: []
+
+  defp refund(user, locked, gone) do
+    {:ok, fresh} = max_bytes_opt(user, nil)
+    [used_files: max(locked.used_files - gone, 0), max_bytes: locked.used_bytes + fresh]
   end
 
   @doc "An `import` link of `user` by id, or nil."
@@ -766,6 +794,7 @@ defmodule Engram.Attachments.UploadLinks do
 
   defp seal_sources(files, dek, id) do
     files
+    |> Enum.filter(& &1["download_url"])
     |> Enum.map(&Map.take(&1, ~w(download_url file_id name mime_type)))
     |> Jason.encode!()
     |> Envelope.encrypt(dek, sources_aad(id))
@@ -799,6 +828,26 @@ defmodule Engram.Attachments.UploadLinks do
       end)
 
     :ok
+  end
+
+  @doc """
+  Rewrites an `import` link's results with `fun` under the row lock, so it
+  cannot undo a result the job writes meanwhile.
+  """
+  @spec update_results(User.t(), UploadLink.t(), (map() -> map())) :: :ok
+  def update_results(user, %UploadLink{id: id}, fun) do
+    Repo.with_tenant!(user.id, fn ->
+      mine = from(l in UploadLink, where: l.id == ^id and l.kind == "import")
+
+      _ =
+        with %UploadLink{} = locked <- Repo.one(lock(mine, "FOR UPDATE")),
+             results = locked.results || %{},
+             next when next != results <- fun.(results) do
+          Repo.update_all(mine, set: [results: next])
+        end
+
+      :ok
+    end)
   end
 
   @doc "Nulls an `import` link's sealed sources once every file ended."

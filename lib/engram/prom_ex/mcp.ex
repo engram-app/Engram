@@ -24,6 +24,13 @@ defmodule Engram.PromEx.Mcp do
   :timeout | :deadline | :error | :abandoned}`, for
   `engram_prom_ex_mcp_section_parse_total`, tagged by `:outcome` only.
 
+  And to `[:engram, :attachments, :import_host_refused]` (from
+  `Engram.Attachments.RemoteFetch.report_refused_hosts/1`), for
+  `engram_prom_ex_mcp_import_host_refused_total`: `import_chat_files` files
+  whose host is not in `OPENAI_FILE_HOSTS`, tagged by `:host_kind` only
+  (`:azure_blob | :oaiusercontent | :other`). The host is in the
+  `chat_file_host_refused` log line, never a tag: the caller chooses it.
+
   Cardinality contract: `:tool` is a closed-set atom (17 listed tools plus 5
   deprecated aliases still dispatched under their own name, see
   `Engram.MCP.Tools.list/0` and `Engram.MCP.Tools.aliases/0`). `:status` is
@@ -36,6 +43,7 @@ defmodule Engram.PromEx.Mcp do
 
   @stop_event [:engram, :mcp, :tool, :stop]
   @parse_event [:engram, :mcp, :section_parse, :stop]
+  @host_refused_event [:engram, :attachments, :import_host_refused]
 
   @impl true
   def event_metrics(opts) do
@@ -73,6 +81,12 @@ defmodule Engram.PromEx.Mcp do
           event_name: @parse_event,
           description: "Section/outline markdown parses by outcome.",
           tags: [:outcome]
+        ),
+        counter(
+          metric_prefix ++ [:import_host_refused, :total],
+          event_name: @host_refused_event,
+          description: "Chat files refused because their host is not allowlisted, by host kind.",
+          tags: [:host_kind]
         )
       ]
     )
