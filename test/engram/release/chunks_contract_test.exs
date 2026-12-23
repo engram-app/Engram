@@ -8,8 +8,9 @@ defmodule Engram.Release.ChunksContractTest do
   schema.
 
   The step runs outside the sandbox (its DDL commits), so each test commits
-  its rows and, on exit, puts the table back with the drops migration's own
-  `down` statements (empty), so the shared test DB ends as R4 leaves it.
+  its rows, first puts the table back with the drops migration's own `down`
+  statements (empty), and on exit drops it again, so the shared test DB ends on
+  prod's shape (`Engram.ProdShape`).
   """
   use Engram.DataCase, async: false
 
