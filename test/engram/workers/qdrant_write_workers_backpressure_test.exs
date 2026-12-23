@@ -4,14 +4,11 @@ defmodule Engram.Workers.QdrantWriteWorkersBackpressureTest do
   use Engram.DataCase, async: false
   use Oban.Testing, repo: Engram.Repo
 
-  import Ecto.Query, only: [from: 2]
   import Mox
 
   alias Engram.Crypto
   alias Engram.Indexing
   alias Engram.Notes
-  alias Engram.Notes.Note
-  alias Engram.Repo
   alias Engram.ServiceConfig
   alias Engram.Workers.{DeleteNoteIndex, RefreshKeywordVectors}
 
