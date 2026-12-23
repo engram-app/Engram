@@ -24,10 +24,7 @@ const session = {
 	session_expires_at: "2026-12-18T20:00:00Z",
 };
 
-function host(
-	link: HostOutcome = LINK,
-	more: Partial<HostBridge> = {},
-): HostBridge {
+function host(link: HostOutcome = LINK, more: Partial<HostBridge> = {}): HostBridge {
 	return {
 		link: Promise.resolve(link),
 		openLink: vi.fn(),
