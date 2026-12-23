@@ -40,3 +40,12 @@ The raw editor parses the text it was shown, and a YAML reader does not always g
 ## Not yet
 - The plugin still renders with the `yaml` npm package until it switches to the WASM build (#3036 PR B).
 - Stored `content_ct` written under older rules (keys written twice in August 2026, verbatim flow lists) is rewritten by the off-peak normalization pass, #3065, gated on the plugin release.
+
+## The normalization pass (#3065)
+- `Engram.Workers.NormalizeFrontmatter`, a cursor chain (100 notes a page, next page 30 s later) that runs only inside the 10:00-11:15 UTC window. Flag `frontmatter_normalize` (flags-only, default OFF). Start it with `NormalizeFrontmatter.start(user_id: ...)` over rpc. Keep it off until the plugin renders with this serializer (Trap 0b).
+- It writes only notes classified `:frontmatter_format_only` (`BodyDrift.derive_classify/4`), through `CrdtCheckpoint.checkpoint_pruning/5` with `format_only: {stored_hash, canonical_hash}`. That is a normal content write (version, seq, fanout, announce) with no NoteCommitted job, and it moves `embed_hash`/`dense_indexed_hash` forward where they were current. So the cost is 0 embeds.
+- The text it replaces goes into version history first (`DriftedBody`, one row per note); if that copy fails, the note is not written.
+- It leaves alone every note whose stored text holds something the canonical one lacks (`:frontmatter_lost_*`, `:frontmatter_quotes_only`): a comment, a second value of a repeated key, `1.10`, an unquoted `.5`.
+- `updated_at` stays, so a rewritten note does not lead the recent lists.
+- One chain at a time (`Engram.Jobs` policy), on `crdt_backfill` (one slot a node, shared with every other backfill): a hop gives the slot up after 20 s or when the flag goes off, and the next goes on from its last note. At most about 15,000 notes a day (75 min, 100 per 30 s).
+- It skips notes being edited: a tail, a live room, `updated_at` after `EmbedNoteDense.quiet_before/1`, or `embed_hash != content_hash`. A skipped note gets another chance on a later run.

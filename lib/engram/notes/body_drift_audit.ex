@@ -607,10 +607,9 @@ defmodule Engram.Notes.BodyDriftAudit do
     Process.delete({__MODULE__, :peak})
     t0 = System.monotonic_time(:microsecond)
 
-    with {:ok, text, clients} <- CrdtText.derive(state, [], kind, note_id: note_id) do
+    with {:ok, class, text, clients} <- BodyDrift.derive_classify(kind, state, content, note_id) do
       us = System.monotonic_time(:microsecond) - t0
       peak = Process.get({__MODULE__, :peak}, 0)
-      class = BodyDrift.classify(text, content, kind)
 
       why = why(class, text, content, kind, state)
 
