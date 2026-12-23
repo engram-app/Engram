@@ -2711,14 +2711,18 @@ defmodule Engram.MCP.Handlers do
   """
   def get_notes_wire(user, vault, args) do
     case args["format"] do
-      "both" -> get_notes(user, vault, args, :wire)
-      f when f in [nil, "text"] -> user |> get_notes(vault, args, :wire) |> reply_format(:text)
+      f when f in [nil, "both"] -> get_notes(user, vault, args, :wire)
+      "text" -> user |> get_notes(vault, args, :wire) |> reply_format(:text)
       "json" -> user |> get_notes(vault, args, :wire) |> reply_format(:json)
       _ -> {:error, ~s(format must be "both", "text" or "json")}
     end
   end
 
-  # `text` (the default) is the text block alone. Clients differ in which part
+  # `both` is the default for one more release. A client that connected while
+  # get_notes declared an outputSchema refuses a reply without
+  # structuredContent until it reconnects, so the schema goes first.
+  #
+  # `text` is the text block alone. Clients differ in which part
   # they give the model: some take structuredContent over the text (Claude
   # Code), some both. With no structuredContent every one of them shows each
   # note once. `json` keeps the payload and shrinks the text block to a stub.
