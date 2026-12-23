@@ -923,7 +923,8 @@ defmodule Engram.KeywordStore.TantivySearchTest do
     end
 
     defp with_degraded(fun) do
-      ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :search, :degraded]])
+      # This process's events only: another async test's search degrades too.
+      ref = Engram.OwnEvents.attach([[:engram, :search, :degraded]])
       log = ExUnit.CaptureLog.capture_log(fn -> send(self(), {:r, fun.()}) end)
       assert_received {:r, result}
       {result, log, ref}
@@ -1083,6 +1084,44 @@ defmodule Engram.KeywordStore.TantivySearchTest do
       assert {:ok, [%{title: "iron"}]} = result
       assert_received {:kw_limit, 2}
       assert_received {:kw_limit, 16}
+      assert_degraded_once(ref, "http_503")
+      assert_received {:dense_request, "/points/query"}
+      refute_received {:dense_request, _}
+    end
+
+    # The sparse fallback lives in the vector store this search saw down.
+    test "kwsearch lost in the widened round: no sparse read of the store that is down",
+         %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, m, z}} do
+      QdrantStub.stub_healthy(dense, "engram_notes",
+        payload_schema: fn -> %{"n" => %{"data_type" => "uuid"}} end
+      )
+
+      Process.put(:wanted, Ecto.UUID.generate())
+      ServiceConfig.put_override(:note_filter, TooWide)
+      ServiceConfig.put_override(:keyword_sparse_write, true)
+      embed_ok()
+      dense_failing(dense, 503)
+
+      Bypass.expect(kw, "POST", "/search", fn conn ->
+        {:ok, raw, conn} = Plug.Conn.read_body(conn)
+
+        case Jason.decode!(raw) do
+          %{"limit" => 2} -> reply(conn, 200, %{"hits" => [[a, 9.0], [m, 8.0], [z, 7.0]]})
+          _widened -> reply(conn, 503, %{"error" => "not_ready"})
+        end
+      end)
+
+      {result, _log, ref} =
+        with_degraded(fn ->
+          Search.search(user, vault, "ferritin",
+            mode: :hybrid,
+            folder: "Health",
+            limit: 1,
+            diversity: 0
+          )
+        end)
+
+      assert {:error, :keyword_degraded} = result
       assert_degraded_once(ref, "http_503")
       assert_received {:dense_request, "/points/query"}
       refute_received {:dense_request, _}

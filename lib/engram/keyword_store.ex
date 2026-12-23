@@ -83,6 +83,7 @@ defmodule Engram.KeywordStore do
   alias Engram.KeywordStore.FeedKey
   alias Engram.KeywordStore.Shadow
   alias Engram.KeywordStore.Tantivy
+  alias Engram.Search.VectorOutage
   alias Engram.ServiceConfig
   alias Engram.ServiceConfig.Flags
   alias Engram.Vector.Qdrant
@@ -381,8 +382,12 @@ defmodule Engram.KeywordStore do
 
   # The read that answers for a failed kwsearch leg, or nil once sparse
   # writes stop: the one place that turns the fallback off, for every mode.
-  defp on_down(sparse, search_opts),
-    do: if(sparse_written?(), do: fn -> impl().search(sparse, search_opts) end)
+  # nil too once this search saw the vector store down: the sparse store is
+  # in it, so asking would only wait out a second timeout.
+  defp on_down(sparse, search_opts) do
+    if sparse_written?() and not VectorOutage.marked?(search_opts),
+      do: fn -> impl().search(sparse, search_opts) end
+  end
 
   # A hybrid leg carries no vectors: the fusion attaches them.
   defp hybrid_on_down(sparse, search_opts),
