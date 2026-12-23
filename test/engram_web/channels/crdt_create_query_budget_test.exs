@@ -51,7 +51,10 @@ defmodule EngramWeb.CrdtCreateQueryBudgetTest do
   # the switch on). The chain walk runs inside the row transaction
   # (`Notes.genesis_crdt_note/5` `:in_txn`): one statement. Read after the
   # commit it was a tenant transaction of its own, 5 statements (25).
-  @statements 21
+  # 21 -> 22: release P, a live note stores no path, so the create's by-path
+  # lookup first resolves the folder row (`Folders.Rows.walk_ids/4`), then
+  # reads the note by folder and name.
+  @statements 22
   @tenant_txns 1
   @subscription_reads 0
 
@@ -62,6 +65,8 @@ defmodule EngramWeb.CrdtCreateQueryBudgetTest do
     {:ok, frame} = Yex.Sync.message_encode({:sync, {:sync_update, update}})
     Base.encode64(frame)
   end
+
+  setup {Engram.Fixtures, :cached_write_gates}
 
   setup do
     EngramWeb.RateLimiter.reset_buckets!()
@@ -113,7 +118,9 @@ defmodule EngramWeb.CrdtCreateQueryBudgetTest do
     tenant_txns = Enum.count(queries, &(&1 =~ "set_config('app.current_tenant', $1"))
     subscription_reads = Enum.count(queries, &(&1 =~ ~s(FROM "subscriptions")))
 
-    assert length(queries) == @statements, "#{length(queries)} statements"
+    assert length(queries) == @statements,
+           "#{length(queries)} statements\n#{Enum.map_join(queries, "\n", &String.slice(&1, 0, 160))}"
+
     refute Enum.any?(queries, &(&1 =~ ~s(UPDATE "notes"))), "the create rewrote its own row"
     assert tenant_txns == @tenant_txns, "#{tenant_txns} tenant transactions"
     assert subscription_reads == @subscription_reads, "#{subscription_reads} tier reads"

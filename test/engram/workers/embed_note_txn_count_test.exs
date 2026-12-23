@@ -2,13 +2,15 @@ defmodule Engram.Workers.EmbedNoteTxnCountTest do
   # Budget: tenant transactions per EmbedNote job. Each one is three round
   # trips (BEGIN, tenant_enter, COMMIT), and in prod this worker ran ~9 of them
   # per job. The pre-embed reads share one, the post-embed writes another.
+  # Release P: a live note stores no path, so the job reads its folder chain
+  # in one more (`Location.with_keyless_path/3`): 6 -> 7, and 4 -> 5 when empty.
   use Engram.DataCase, async: false
   use Oban.Testing, repo: Engram.Repo
 
   import Mox
 
   alias Engram.Notes
-  alias Engram.TenantQueryCounter
+  alias Engram.QueryRecorder
   alias Engram.Workers.EmbedNote
 
   setup :verify_on_exit!
@@ -42,7 +44,13 @@ defmodule Engram.Workers.EmbedNoteTxnCountTest do
     %{user: user, vault: vault, note: note, bypass: bypass}
   end
 
-  test "a full EmbedNote job opens at most 6 tenant transactions",
+  defp tenant_enters(fun) do
+    {_, queries} = QueryRecorder.record(fun)
+    me = self()
+    for %{pid: ^me, source: "tenant_enter"} = q <- queries, do: q
+  end
+
+  test "a full EmbedNote job opens at most 7 tenant transactions",
        %{user: user, vault: vault, note: note} do
     # avgdl is cached per vault (10 min), so a steady stream of jobs reads it
     # once per vault, not once per job. Warm it so the budget counts per-job
@@ -50,7 +58,7 @@ defmodule Engram.Workers.EmbedNoteTxnCountTest do
     _ = Engram.KeywordIndex.Stats.avgdl(user.id, vault.id)
 
     enters =
-      TenantQueryCounter.count_tenant_enters(fn ->
+      tenant_enters(fn ->
         assert :ok = perform_job(EmbedNote, %{note_id: note.id, user_id: user.id})
       end)
 
@@ -61,8 +69,9 @@ defmodule Engram.Workers.EmbedNoteTxnCountTest do
     # committed as the batch returns so a retry pays nothing), then the chunk
     # write carrying the hash stamp and the crash-guard clear. Was 9, then 5
     # while the lookup rode the planning transaction.
-    assert length(enters) <= 6,
-           "EmbedNote opened #{length(enters)} tenant transactions, budget is 6"
+    assert length(enters) <= 7,
+           "EmbedNote opened #{length(enters)} tenant transactions, budget is 7\n" <>
+             QueryRecorder.format(enters)
 
     note = Engram.Fixtures.raw_note!(note)
     assert note.embed_hash == note.content_hash
@@ -83,12 +92,13 @@ defmodule Engram.Workers.EmbedNoteTxnCountTest do
       )
 
     enters =
-      TenantQueryCounter.count_tenant_enters(fn ->
+      tenant_enters(fn ->
         assert :ok = perform_job(EmbedNote, %{note_id: note.id, user_id: user.id})
       end)
 
-    assert length(enters) <= 4,
-           "EmbedNote opened #{length(enters)} tenant transactions, budget is 4"
+    assert length(enters) <= 5,
+           "EmbedNote opened #{length(enters)} tenant transactions, budget is 5\n" <>
+             QueryRecorder.format(enters)
 
     note = Engram.Fixtures.raw_note!(note)
     assert note.embed_hash == note.content_hash
