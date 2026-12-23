@@ -45,6 +45,8 @@ defmodule Engram.StoredPathDecryptLintTest do
       "the decrypted row's path is replaced by `Location.shown_paths/2` before it is returned",
     {"engram/attachments/uploads.ex", :committed} =>
       "the row an upload just committed, at the path it was written to",
+    {"engram/notes/unreadable.ex", :open} =>
+      "only whether the row opens is used, its path is dropped",
     {"engram/links.ex", :decrypt_and_group} =>
       "the stored fallback under `shown`, which the callers derive (Location)",
     {"engram/links.ex", :live_attachment_names} =>
