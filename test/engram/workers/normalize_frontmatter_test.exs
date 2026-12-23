@@ -119,6 +119,8 @@ defmodule Engram.Workers.NormalizeFrontmatterTest do
     assert after_row.dense_indexed_hash == after_row.content_hash
     assert after_row.version == before.version + 1
     assert after_row.seq > before.seq
+    # Nobody edited it: it keeps its place in the recent lists.
+    assert after_row.updated_at == before.updated_at
 
     # No embed, dense, link or dispatcher job: only the chain's next page.
     assert enqueued_workers() == ["Engram.Workers.NormalizeFrontmatter"]

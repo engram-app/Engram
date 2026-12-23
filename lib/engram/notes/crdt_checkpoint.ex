@@ -100,7 +100,8 @@ defmodule Engram.Notes.CrdtCheckpoint do
       edit in history (`DriftedBody` still keeps the replaced text), queues
       no embed or link job (the chunks and links are unchanged), and carries
       the embed stamps forward: `embed_hash` and `dense_indexed_hash` move to
-      the new hash where they equalled the old.
+      the new hash where they equalled the old. `updated_at` stays: nobody
+      edited the note, so it must not lead the recent lists.
 
   Never called per-keystroke — driven by `CrdtCheckpointTimer` (debounced)
   and by `CrdtPersistence.unbind/3` on room exit. Never raises: any internal
@@ -863,7 +864,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
         # the vault seq lock `next_seq!` takes (#1710 kept that lock short).
         # A lost fence below changed nothing and discards it.
         # A format-only write has no job: its chunks and links are unchanged
-        # and its embed stamps move with the row (`embed_stamps/3`).
+        # and its embed stamps move with the row (`format_only_columns/3`).
         job =
           if not Keyword.has_key?(opts, :format_only),
             do:
@@ -911,7 +912,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
           |> Map.drop([:mtime, :ctime])
           |> Map.put(:updated_at, DateTime.utc_now())
           # Bookkeeping columns `Note.changeset/2` does not cast.
-          |> Map.merge(embed_stamps(opts, note, content_hash))
+          |> Map.merge(format_only_columns(opts, note, content_hash))
           |> Map.to_list()
 
         # After the seq bump, before the write: see `DriftedBody`.
@@ -971,15 +972,17 @@ defmodule Engram.Notes.CrdtCheckpoint do
 
   # A format-only write carries each embed stamp that was current at the old
   # hash to the new one, so no reconcile sweep re-embeds the note. A stamp
-  # that was already behind stays behind (its pass is still owed).
-  defp embed_stamps(opts, note, content_hash) do
+  # that was already behind stays behind (its pass is still owed). It keeps
+  # `updated_at`, which orders the recent notes and is the "updated" date of a
+  # note with no date of its own.
+  defp format_only_columns(opts, note, content_hash) do
     if Keyword.has_key?(opts, :format_only) do
       for {field, stamp} <- [
             embed_hash: note.embed_hash,
             dense_indexed_hash: note.dense_indexed_hash
           ],
           stamp != nil and stamp == note.content_hash,
-          into: %{},
+          into: %{updated_at: note.updated_at},
           do: {field, content_hash}
     else
       %{}
