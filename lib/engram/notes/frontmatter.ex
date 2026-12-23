@@ -607,13 +607,16 @@ defmodule Engram.Notes.Frontmatter do
   # write's transaction.
   @keep_max_bytes 16 * 1024
 
-  # One line each, nothing that can go on in the next one or point elsewhere: a
-  # quoted text that ends where it began, a flat list, or a plain text. No
-  # block text (`|`, `>`), anchor, alias, tag or merge key.
+  # Every part of a line is named here, so a line that fits is complete in
+  # itself. What is not named does not fit: a quote that is not closed on its
+  # line, wherever it stands (also the one in `it's`), a list or map over more
+  # lines, block text (`|`, `>`), an anchor, alias, tag, merge or `?` key.
   @one_quoted ~S/"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'/
-  @one_key "(?!<<:)(?:#{@one_quoted}|[^\\s\\[\\]{}\"'&*!|>%@`#,?:-](?:[^:]|:(?=\\S))*)"
-  @one_value "(?:(?:#{@one_quoted}|\\[[^\\[\\]{}\"'&*!|>#:]*\\]|\\{\\})(?:[ \\t]+#.*)?|" <>
-               "[^\\s\\[\\]{}\"'&*!|>%@`#].*)"
+  @one_letter "[^\\s\\[\\]{}\"'&*!|>%@`#,?:-]"
+  @one_start "(?:#{@one_letter}|[-?:](?=[^\\s\"']))"
+  @one_rest "(?:[^\"':#]|:(?=\\S)|(?<=\\S)#)*"
+  @one_key "(?!<<:)(?:#{@one_quoted}|#{@one_letter}#{@one_rest})"
+  @one_value "(?:#{@one_quoted}|\\[[^\\[\\]{}\"'&*!|>#:?]*\\]|\\{\\}|#{@one_start}#{@one_rest})"
   @no_value "(?:[ \\t]+#.*)?"
   # What a bare text cannot start with and still be one.
   @opens ~w([ ] { } " ' & * ! | > % @ ` #)
@@ -646,6 +649,7 @@ defmodule Engram.Notes.Frontmatter do
           our_line = ours[key],
           text = bare_text(key, our_line, line),
           not String.starts_with?(text, @opens),
+          not String.contains?(text, "\""),
           into: %{},
           do: {line, our_line}
 
@@ -689,14 +693,14 @@ defmodule Engram.Notes.Frontmatter do
   # costs more than a match.
   defp line_patterns do
     entry =
-      "(?:(?:[ ]+|(?=-))(?:-[ ]+)*#{@one_key}:(?:#{@no_value}|[ \\t]+#{@one_value})|" <>
+      "(?:(?:[ ]+|(?=-))(?:-[ ]+)*#{@one_key}:(?:[ \\t]+#{@one_value})?|" <>
         "[ ]*(?:-[ ]+)+#{@one_value})"
 
     %{
       nothing: ~r/\A[ \t]*(?:#.*)?\z/,
-      valued: ~r/\A#{@one_key}:[ \t]+#{@one_value}[ \t]*\z/,
+      valued: ~r/\A#{@one_key}:[ \t]+#{@one_value}#{@no_value}[ \t]*\z/,
       opening: ~r/\A#{@one_key}:#{@no_value}[ \t]*\z/,
-      entry: ~r/\A#{entry}[ \t]*\z/
+      entry: ~r/\A#{entry}#{@no_value}[ \t]*\z/
     }
   end
 

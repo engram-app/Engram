@@ -428,22 +428,48 @@ defmodule Engram.Notes.PropertyCopiesTest do
 
   # A line can be the inside of another value, or its value come from another
   # line. Then nothing is kept: the write does what it did before this rule.
-  test "what cannot be told for certain is the client's change", %{user: u, vault: v} do
-    for {{clean, old, new, want}, i} <-
-          Enum.with_index([
-            {"p: 'a #b'", ~s(p: "a\n#b"), ~s(p: "a\n#c"), [{"p", "a #c"}]},
-            {"p: 'a #b'", "p: 'a\n#b'", "p: 'a\n#c'", [{"p", "a #c"}]},
-            {"p:\n  - 'a #b'", ~s(p:\n  - "a\n#b"), ~s(p:\n  - "a\n#c"), [{"p", ["a #c"]}]},
-            {"a: 1\nb: 1", "a: &x 1\nb: *x", "a: &x 2\nb: *x", [{"a", 2}, {"b", 2}]},
-            {"p: '.5'", "p: .5", "p: .5\n  - x", [{"p", ".5 - x"}]}
-          ]),
-        door <- [:rest, :mcp] do
-      path = "U/#{door}#{i}.md"
+  # One test each, so that each shows its own failure.
+  for {name, clean, old, new, want} <- [
+        {"a # line in double quotes", "p: 'a #b'", ~s(p: "a\n#b"), ~s(p: "a\n#c"),
+         [{"p", "a #c"}]},
+        {"a # line in single quotes", "p: 'a #b'", "p: 'a\n#b'", "p: 'a\n#c'", [{"p", "a #c"}]},
+        {"a # line in a quoted entry", "p:\n  - 'a #b'", ~s(p:\n  - "a\n#b"), ~s(p:\n  - "a\n#c"),
+         [{"p", ["a #c"]}]},
+        {"an alias", "a: 1\nb: 1", "a: &x 1\nb: *x", "a: &x 2\nb: *x", [{"a", 2}, {"b", 2}]},
+        {"a text that goes on", "p: '.5'", "p: .5", "p: .5\n  - x", [{"p", ".5 - x"}]},
+        {"a line moved into a list of maps", "p: '.5'\nx: 1", "p: .5\nx: 1",
+         ~s(x:\n  - a: "one\np: .5\ntwo: end"), [{"x", [%{"a" => "one p: .5 two: end"}]}]},
+        {"a line moved into a list of lists", "p: '.5'\nx: 1", "p: .5\nx: 1",
+         ~s(x:\n  - - "one\np: .5\ntwo: end"), [{"x", [["one p: .5 two: end"]]}]},
+        {"a line moved into a list of ? keys", "p: '.5'\nx: 1", "p: .5\nx: 1",
+         ~s(x:\n  - ? "one\np: .5\ntwo: end"), [{"x", [%{"one p: .5 two: end" => nil}]}]}
+      ],
+      door <- [:rest, :mcp] do
+    @door door
+    @shape {clean, old, new, want}
+    test "not certain, so as sent: #{name} (#{door})", %{user: u, vault: v} do
+      {clean, old, new, want} = @shape
       text = &"---\n#{&1}\nz: 1\n---\nbody\n"
-      id = stored_as!(u, v, path, text.(clean), text.(old))
-      write!(door, u, v, path, text.(new))
-      assert {door, new, held(u, id)} == {door, new, want ++ [{"z", 1}]}
+      id = stored_as!(u, v, "U.md", text.(clean), text.(old))
+      write!(@door, u, v, "U.md", text.(new))
+      assert held(u, id) == want ++ [{"z", 1}]
     end
+  end
+
+  test "a quote that is not closed on its line leaves the block as sent" do
+    keep = &Frontmatter.keep_unchanged("p: .5\n" <> &1, "p: .5\n", "p: '.5'\n")
+
+    for line <- ["x: it's\n", "x:\n  - it's\n", "x:\n  - a: b\"c\n", "it's: 1\n", "x: a 'b\n"],
+        do: assert(keep.(line) == "p: .5\n" <> line)
+
+    for line <- [
+          "x: \"it's\"\n",
+          "x: 'it''s'\n",
+          "x:\n  - a: \"b\"\n",
+          "# it's\n",
+          "x: 1 # it's\n"
+        ],
+        do: assert(keep.(line) == "p: '.5'\n" <> line)
   end
 
   test "a line inside a value of the served block was never a property" do
@@ -491,6 +517,14 @@ defmodule Engram.Notes.PropertyCopiesTest do
               {"!!str 1", "'1'", false},
               {"a\n  b", "a b", false},
               {"x # c", "x", false},
+              {"\n  - a: b\n    c:\n      - d", "\n  - a: b\n    c:\n      - d", false},
+              {"\n  - a: \"b\nc: d\"", "\n  - a: 'b c: d'", false},
+              {"\n  - - \"b\nc: d\"\n    - e", "\n  - - 'b c: d'\n    - e", false},
+              {"\n  - ? \"b\nc: d\"\n    : e", "\n  - 'b c: d': e", false},
+              {"\n  - a: [b,\nc]", "\n  - a:\n      - b\n      - c", false},
+              {"\n  - - {b: 1,\nc: 2}", "\n  - - b: 1\n      c: 2", false},
+              {"\n  - a: |\n      b", "\n  - a: b", false},
+              {"it's", "it's", false},
               {"[x", "'[x'", false},
               {"*x", "'*x'", false},
               {"\"x", "'\"x'", false}
@@ -512,6 +546,9 @@ defmodule Engram.Notes.PropertyCopiesTest do
   # Another property's line, now the inside of this one's value.
   defp edited(:holds_k0, key, _old), do: "#{key}: \"a\nk0: .5\nb\"\n"
 
+  defp edited({:holds_k0, open, close}, key, _old),
+    do: "#{key}:\n  #{open}one\nk0: .5\ntwo: end#{close}\n"
+
   # No bare text holds `#b`, so `:hash` changes none of them.
   defp left_alone?(edit), do: edit in [:same, :comment_below, :hash]
 
@@ -520,7 +557,21 @@ defmodule Engram.Notes.PropertyCopiesTest do
   property "a write differs from a plain read only in bare texts left alone" do
     edits =
       [:same, :same, :same, :gone, :comment_below, :comment_beside, :goes_on] ++
-        [:quoted_key, :twice, :number, :open_quote, :alias, :hash, :holds_k0]
+        [:quoted_key, :twice, :number, :open_quote, :alias, :hash, :holds_k0] ++
+        for(
+          {open, close} <- [
+            {"- a: \"", "\""},
+            {"- - \"", "\""},
+            {"- ? \"", "\""},
+            {"- - a: '", "' # end"},
+            {"- a:\n    - \"", "\""},
+            {"- a: [", "]"},
+            {"- - {", "}"},
+            {"- ? [", "]"},
+            {"- a: b \"", "\""}
+          ],
+          do: {:holds_k0, open, close}
+        )
 
     check all(
             picks <-
