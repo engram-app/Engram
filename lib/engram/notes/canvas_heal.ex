@@ -151,13 +151,14 @@ defmodule Engram.Notes.CanvasHeal do
   the board now sits in the maps, where a device reads it, and in the stored
   state it did not. The checkpoint asks this when the text it would store is
   unchanged (`CrdtCheckpoint`): devices still have to get the board. False once
-  the healed state is stored, so it is announced once.
+  the healed state is stored, so it is announced once, and with the kill switch
+  off: a device can give a blank doc its board too, and that is no repair.
   """
   @spec repaired?(binary() | nil, Yex.Doc.t()) :: boolean()
   def repaired?(nil, _doc), do: false
 
   def repaired?(row_state, doc) do
-    CrdtBridge.body_of(doc) == "" and not CanvasCodec.empty?(doc) and
+    enabled?() and CrdtBridge.body_of(doc) == "" and not CanvasCodec.empty?(doc) and
       case CrdtBridge.doc_from_state(row_state) do
         {:ok, row_doc} ->
           CrdtBridge.body_of(row_doc) != "" or CrdtBridge.client_count(row_doc) == 0
@@ -187,7 +188,12 @@ defmodule Engram.Notes.CanvasHeal do
     end
   end
 
+  # `captured_version`: the heal adds its own ops, judged against the body of
+  # `note`'s version. A save that commits before the checkpoint would be merged
+  # with them and could lose a changed card or get a removed one back.
   defp sweep(user, note, %{doc: doc} = token) do
+    token = Map.put(token, :captured_version, note.version)
+
     case Engram.Repo.with_tenant(user.id, fn -> heal_doc(user, note.id, doc) end) do
       {:ok, {kind, :healed}} ->
         written(token, kind)
@@ -216,7 +222,12 @@ defmodule Engram.Notes.CanvasHeal do
          kind,
          extra \\ []
        ) do
-    opts = [prune_ids: ids, generation: Map.get(token, :generation, 0)] ++ extra
+    opts =
+      [
+        prune_ids: ids,
+        generation: Map.get(token, :generation, 0),
+        captured_version: token.captured_version
+      ] ++ extra
 
     case CrdtCheckpoint.checkpoint_pruning(u, v, n, doc, opts) do
       {:written, _pruned, _kind} ->

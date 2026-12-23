@@ -590,6 +590,23 @@ defmodule Engram.Notes.CanvasShapeTest do
     end
   end
 
+  test "switch off: a device that gives a blank doc the stored board moves no seq",
+       %{user: u, vault: v} do
+    refute CanvasShape.enabled?()
+    note = write(u, v, "off.canvas", @json)
+    put_state!(u, note.id, CrdtBridge.new_doc())
+    before = get!(u, v, "off.canvas")
+    EngramWeb.Endpoint.subscribe("sync:#{u.id}:#{v.id}")
+
+    device = CrdtBridge.new_doc()
+    :ok = CanvasCodec.seed_into(device, @json)
+    :ok = CrdtCheckpoint.checkpoint(u.id, v.id, note.id, device)
+
+    assert nodes(CanvasCodec.project(room_doc(u, note.id))) == ["n1", "n2"]
+    assert get!(u, v, "off.canvas").seq == before.seq
+    refute_receive %Phoenix.Socket.Broadcast{event: "note_yjs_update"}, 50
+  end
+
   describe "undo of a repair (#3136)" do
     @card ~s({"id":"n1","type":"text","text":"hello","x":0,"y":0})
     @meta ~s("metadata":{"v":"1.0"})
@@ -1222,6 +1239,30 @@ defmodule Engram.Notes.CanvasShapeTest do
 
       assert CanvasHeal.heal_swept(u, v.id, note.id) == :left
       assert CrdtBridge.body_of(room_doc(u, note.id)) == @json
+    end
+
+    # The repair writes the text's cards into the maps under a random client id,
+    # so merged with a save of the same card it would win about half the time.
+    test "a save between the heal and its checkpoint is not overwritten",
+         %{user: u, vault: v} do
+      ServiceConfig.put_override(:canvas_shape_heal, true)
+      note = bad_shape!(u, v, "b.canvas")
+
+      # Runs after the heal judged the board, before the checkpoint.
+      app_env!(:canvas_heal_snapshot, fn _note ->
+        write(u, v, "b.canvas", String.replace(@json, "hello", "edited"))
+        :ok
+      end)
+
+      assert CanvasHeal.heal_swept(u, v.id, note.id) == :left
+      refute_received {:canvas_healed, _, _}
+      Application.delete_env(:engram, :canvas_heal_snapshot)
+
+      _ = CanvasHeal.heal_swept(u, v.id, note.id)
+      board = get!(u, v, "b.canvas").content
+      assert nodes(board) == ["n1", "n2"]
+      assert board =~ "edited"
+      refute board =~ "hello"
     end
   end
 
