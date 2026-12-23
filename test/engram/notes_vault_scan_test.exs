@@ -117,8 +117,11 @@ defmodule Engram.NotesVaultScanTest do
     # one in a nested live row, notes whose reference named a row that was
     # then DELETED (`folders_release_refs` NULLs the reference, so they are
     # drift, counted by their decrypted folder: two dead rows, one folder,
-    # summed), a root note, a soft-deleted note, and an empty marker.
-    test "counts live, nested, dead-ref, root and marker rows", %{user: u, vault: v} do
+    # summed), a root note, a soft-deleted note, and an empty marker. Drift
+    # and marker rows are a self-host's before release P (a live note with
+    # no stored path must keep its reference).
+    test "counts live, nested, dead-ref, root and marker rows", %{user: u, vault: v} = ctx do
+      :ok = Engram.Fixtures.mid_upgrade_shape(ctx)
       Engram.LegacyNullRefs.allow!()
       put!(u, v, "Live/a.md", "a")
       put!(u, v, "Live/Deep/b.md", "b")
@@ -146,6 +149,19 @@ defmodule Engram.NotesVaultScanTest do
                "Dead" => 2,
                "Empty" => 0
              }
+    end
+
+    test "counts live, nested and root notes, and keeps an empty folder", ctx do
+      %{user: u, vault: v} = ctx
+      put!(u, v, "Live/a.md", "a")
+      put!(u, v, "Live/Deep/b.md", "b")
+      put!(u, v, "root.md", "r")
+      put!(u, v, "Live/gone.md", "g")
+      :ok = Notes.delete_note(u, v, "Live/gone.md")
+      {:ok, _} = Notes.create_folder_markers(u, v, ["Empty"])
+
+      assert u |> Notes.folders_payload(v) |> Map.new(&{&1.name, &1.count}) ==
+               %{"" => 1, "Live" => 1, "Live/Deep" => 1, "Empty" => 0}
     end
 
     # R5: the old read scanned the vault's notes twice (by reference, then
@@ -185,9 +201,8 @@ defmodule Engram.NotesVaultScanTest do
       # The notes come in by `folder_ref_id` (the folder rows name the subtree),
       # not by decrypting a folder envelope per distinct folder in the vault.
       [fetch] = Enum.filter(reads, &(&1 =~ ~r/"folder_ref_id" = ANY\(\$\d+\)/))
-      {:ok, paths} = Notes.list_tree_notes(u, v)
 
-      assert Enum.map(paths, & &1.path) |> Enum.sort() ==
+      assert Engram.Fixtures.live_paths(u, v) ==
                ["Home/C.md", "Job/A.md", "Job/Sub/B.md", "Workshop/D.md"]
 
       # A vault big enough that the plan reflects selectivity, not a tiny
@@ -203,8 +218,10 @@ defmodule Engram.NotesVaultScanTest do
       # `fresh`: costs from this test's rows only, not the dead entries
       # and scattered heap earlier tests left in the partition.
       plan = QueryPlan.generic_plan(fetch, analyze: ["notes"], bitmapscan: false, fresh: true)
-      # Any reference index, named exactly (S1 added `notes_folder_ref_live_id`).
-      assert plan =~ ~r/(using|Scan on) notes_folder_ref(_live|_live_id)? /, plan
+      # Any index led by (vault_id, folder_ref_id), named exactly (S1 added
+      # `notes_folder_ref_live_id`, release L the unique `notes_name_live`).
+      assert plan =~ ~r/(using|Scan on) (notes_folder_ref(_live|_live_id)?|notes_name_live) /,
+             plan
     end
 
     test "scan_folders returns the folder and its descendants only", %{user: u, vault: v} do

@@ -91,7 +91,41 @@ defmodule Engram.Notes.NoteKeysTest do
   # enough that selectivity, not a tiny table's cost ties, picks the index
   # (as NotesPathIndexPlanTest). The decoys' ciphertext is not real; only the
   # planner reads them.
-  test "each id lookup reads its (vault_id, ...) partial index", %{user: u, vault: v} do
+  # On the shape before release P's drop, whose path ids are an address too;
+  # the next test asks prod's.
+  test "each id lookup reads its (vault_id, ...) partial index", %{user: u, vault: v} = ctx do
+    :ok = Engram.Fixtures.mid_upgrade_shape(ctx)
+    {target, plan} = seeded!(u, v)
+
+    {{:ok, %{id: id}}, p} =
+      plan.(fn -> Notes.get_note(u, v, "deep/Target.md") end, ~r/"path_id" = \$/)
+
+    assert id == target.id
+    assert p =~ "notes_path_live", p
+
+    {ids, p} =
+      plan.(fn -> Notes.note_ids_for_paths(u, nil, ["F/one.md"]) end, ~r/"path_id" = ANY/)
+
+    assert Map.keys(ids) == ["F/one.md"]
+    assert p =~ "notes_path_live", p
+
+    {_, p} =
+      plan.(fn -> Notes.create_folder_marker(u, v, "Marked") end, ~r/"folder_id" (= ANY|=)/)
+
+    # Tombstoned markers too (an undelete), so the non-partial folder index.
+    assert p =~ "notes_folder", p
+
+    assert_shared_plans!(u, v, target, plan)
+  end
+
+  # The live note's own address (folder row and name) is pinned in
+  # `NotesGenericPlanTest`: that lookup runs unnamed, never generic.
+  test "each id lookup prod sends reads its partial index", %{user: u, vault: v} do
+    {target, plan} = seeded!(u, v)
+    assert_shared_plans!(u, v, target, plan)
+  end
+
+  defp seeded!(u, v) do
     target = write!(u, v, "deep/Target.md")
     write!(u, v, "F/one.md")
     write!(u, v, "t.md", "---\ntype: idea\n---\nx")
@@ -148,18 +182,11 @@ defmodule Engram.Notes.NoteKeysTest do
       {result, plan_of(qs, pattern)}
     end
 
-    {{:ok, %{id: id}}, p} =
-      plan.(fn -> Notes.get_note(u, v, "deep/Target.md") end, ~r/"path_id" = \$/)
+    {target, plan}
+  end
 
-    assert id == target.id
-    assert p =~ "notes_path_live", p
-
-    {ids, p} =
-      plan.(fn -> Notes.note_ids_for_paths(u, nil, ["F/one.md"]) end, ~r/"path_id" = ANY/)
-
-    assert Map.keys(ids) == ["F/one.md"]
-    assert p =~ "notes_path_live", p
-
+  # The lookups both shapes send.
+  defp assert_shared_plans!(u, v, target, plan) do
     # R9.5 step 3: the folder page reads by `folder_ref_id`, not the key.
     {{:ok, [one]}, p} =
       plan.(fn -> Notes.list_notes_in_folder(u, v, "F") end, ~r/"folder_ref_id" = \$/)
@@ -167,12 +194,6 @@ defmodule Engram.Notes.NoteKeysTest do
     assert one.path == "F/one.md"
     # Any reference index, named exactly (S1 added `notes_folder_ref_live_id`).
     assert p =~ ~r/(using|Scan on) notes_folder_ref(_live|_live_id)? /, p
-
-    {_, p} =
-      plan.(fn -> Notes.create_folder_marker(u, v, "Marked") end, ~r/"folder_id" (= ANY|=)/)
-
-    # Tombstoned markers too (an undelete), so the non-partial folder index.
-    assert p =~ "notes_folder", p
 
     {_, p} =
       plan.(
