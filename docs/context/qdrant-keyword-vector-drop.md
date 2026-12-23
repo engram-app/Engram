@@ -174,6 +174,8 @@ the second one last. Neither does anything alone. On staging the collection is
 checks that a name is there and the time is recent**: that the backup exists, is
 complete and was taken after the stop is yours to check (step 5).
 
+The ordering, the wait and the once-only state live in `Engram.Vector.VectorDrop`,
+shared with the 16-bit vector's delete (`qdrant-4bit-vectors.md`).
 `Engram.Workers.DropKeywordVectors` looks every hour at minute 0 (not at 02, 10
 and 11 UTC), and every 10 minutes once armed.
 Follow it in Loki, `keyword vector drop`:

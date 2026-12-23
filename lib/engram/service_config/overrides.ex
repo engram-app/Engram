@@ -306,6 +306,22 @@ defmodule Engram.ServiceConfig.Overrides do
     # (collection and backup) and, apart from it, the confirmation.
     keyword_vector_drop: :vector_drop_order,
     keyword_vector_drop_confirm: :vector_drop_confirm,
+    # The move from 16-bit to 4-bit dense vectors
+    # (`docs/context/qdrant-4bit-vectors.md`), in rollout order, all default
+    # OFF: add the vector, write both, copy the old points (and its pace),
+    # search it (and how widely), create new collections with it.
+    dense4_add: :boolean,
+    dense4_write: :boolean,
+    dense4_fill: :boolean,
+    dense4_fill_points_per_s: {:integer, 1..5_000},
+    dense4_read: :boolean,
+    dense4_oversampling: {:integer, 1..4},
+    dense4_hnsw_ef: {:integer, 1..512},
+    dense4_create: :boolean,
+    # The one-off drop of the 16-bit vectors (`Engram.Workers.DropDenseVectors`),
+    # flags-only, NO undo: the order and its confirmation.
+    dense_vector_drop: :vector_drop_order,
+    dense_vector_drop_confirm: :vector_drop_confirm,
     # `Engram.Workers.RebuildReport`'s hourly state line, flags-only,
     # default OFF.
     rebuild_report: :boolean,
@@ -419,6 +435,18 @@ defmodule Engram.ServiceConfig.Overrides do
     body_audit_leftovers: :flags_only,
     keyword_vector_drop: :flags_only,
     keyword_vector_drop_confirm: :flags_only,
+    # The 4-bit vector's steps: reviewed flags PRs on prod and staging, a DB
+    # row on self-host. The delete at the end is flags-only.
+    dense4_add: :db_fallback,
+    dense4_write: :db_fallback,
+    dense4_fill: :db_fallback,
+    dense4_fill_points_per_s: :db_fallback,
+    dense4_read: :db_fallback,
+    dense4_oversampling: :db_fallback,
+    dense4_hnsw_ef: :db_fallback,
+    dense4_create: :db_fallback,
+    dense_vector_drop: :flags_only,
+    dense_vector_drop_confirm: :flags_only,
     rebuild_report: :flags_only,
     body_keep: :flags_only,
     path_write_stop: :flags_only,

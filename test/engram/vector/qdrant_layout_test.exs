@@ -414,6 +414,67 @@ defmodule Engram.Vector.QdrantLayoutTest do
     end
   end
 
+  describe "the 4-bit vector" do
+    @turbo4 %{
+      "size" => 1024,
+      "distance" => "Cosine",
+      "on_disk" => true,
+      "datatype" => "turbo4"
+    }
+
+    test "a new collection gets it only when asked, and only on a server that has it" do
+      assert QdrantLayout.create_params(1024, @v1192, false) ==
+               QdrantLayout.create_params(1024, @v1192)
+
+      assert QdrantLayout.create_params(1024, @v1182, true) ==
+               QdrantLayout.create_params(1024, @v1182)
+
+      body = QdrantLayout.create_params(1024, @v1192, true)
+      assert body["vectors"] == %{"dense4" => @turbo4}
+
+      # The same ~64k points a segment as the 16-bit layout's cap.
+      info = %{
+        "config" => %{
+          "optimizer_config" => body["optimizers_config"],
+          "params" => %{"vectors" => body["vectors"]}
+        }
+      }
+
+      assert QdrantLayout.segment_points(info) == 64_000
+    end
+
+    test "segment_points/1 goes by the largest vector" do
+      dense = %{"size" => 1024, "datatype" => "float16"}
+
+      points = fn vectors ->
+        QdrantLayout.segment_points(%{
+          "config" => %{
+            "optimizer_config" => %{"max_segment_size" => 128_000},
+            "params" => %{"vectors" => vectors}
+          }
+        })
+      end
+
+      assert points.(%{"dense" => dense, "dense4" => @turbo4}) == 64_000
+      assert points.(%{"dense4" => @turbo4}) == div(128_000 * 1024, 516)
+    end
+
+    test "the reconcile names only a vector the collection has" do
+      desired = QdrantLayout.desired(@v1192)
+      config = @prod_info["config"]
+      off = %{@turbo4 | "on_disk" => false}
+
+      both = put_in(config, ["params", "vectors", "dense4"], off)
+      assert Map.keys(QdrantLayout.diff(both, desired)["vectors"]) == ["dense"]
+
+      alone = put_in(config, ["params", "vectors"], %{"dense4" => off})
+      assert QdrantLayout.diff(alone, desired)["vectors"] == %{"dense4" => %{"on_disk" => true}}
+
+      done = put_in(config, ["params", "vectors"], %{"dense4" => @turbo4})
+      refute is_map_key(QdrantLayout.diff(done, desired), "vectors")
+    end
+  end
+
   # Task 8.1: on Qdrant >= 1.19.2 the graph is per tenant (`m: 0`,
   # `payload_m: 16` over the `is_tenant` field) and every payload index sits
   # on disk. Below it the layout is exactly today's, so the reconcile never

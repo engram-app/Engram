@@ -300,16 +300,20 @@ defmodule Engram.PromEx.Qdrant do
   # Shape: lib/collection/src/common/memory_reporter.rs (CollectionMemoryReport).
   defp ram_by_component(report) do
     vectors = report["vectors"] || []
+    {turbo4, dense} = Enum.split_with(vectors, &(&1["name"] == QdrantLayout.turbo4()))
+    full = &(ram(&1["storage"]) + ram(&1["index"]))
 
-    %{
+    # The 4-bit vector is its own component, absent until a collection has it.
+    if(turbo4 == [], do: %{}, else: %{QdrantLayout.turbo4() => ram_sum(turbo4, full)})
+    |> Map.merge(%{
       "total" => ram(report["total"]),
-      "dense" => ram_sum(vectors, &(ram(&1["storage"]) + ram(&1["index"]))),
+      "dense" => ram_sum(dense, full),
       "quantized" => ram_sum(vectors, &ram(&1["quantized"])),
       "sparse_index" => ram_sum(report["sparse_vectors"] || [], &ram(&1["index"])),
       "payload_index" => ram_sum(report["payload_index"] || [], &ram(&1["usage"])),
       "payload" => ram(report["payload"]),
       "id_tracker" => ram(get_in(report, ["other", "id_tracker"]))
-    }
+    })
   end
 
   defp ram(%{"ram_bytes" => b}) when is_integer(b), do: b

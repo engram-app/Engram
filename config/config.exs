@@ -350,6 +350,11 @@ config :engram, Oban,
         # its 30 minute wait ends before the repair walk's minute 52. Dailies
         # hold 2:00, 10:00 and 11:00.
         {"0 0-1,3-9,12-23 * * *", Engram.Workers.DropKeywordVectors},
+        # The move to 4-bit dense vectors: adds and fills the vector, then the
+        # one-off drop of the 16-bit one (no undo). No-ops without their flags.
+        # Hours left out hold a daily or weekly entry on the same minute.
+        {"15 0-4,6-9,12-23 * * *", Engram.Workers.FillDense4},
+        {"40 1-4,6-8,11-23 * * *", Engram.Workers.DropDenseVectors},
         # The index rebuild's state line, a no-op unless `rebuild_report` is on.
         {"45 0-9,11-23 * * *", Engram.Workers.RebuildReport},
         # Copies old stored bodies into version history while the `body_keep`
