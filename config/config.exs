@@ -535,7 +535,7 @@ config :logger, :default_formatter,
     :family_id,
     :field,
     :fields,
-    # The ChatGPT file import probe (`RemoteImport.record_shape/2`): field
+    # The ChatGPT file import's argument shape (`RemoteImport.record_shape/1`): field
     # names and hosts only, never a URL or a value.
     :file_params_hosts,
     :file_params_shape,

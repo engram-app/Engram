@@ -65,9 +65,9 @@ defmodule Engram.Attachments.BlobOwner do
   @doc "The account `host` (lowercase) names, or nil when it is not a blob host."
   @spec account(String.t()) :: String.t() | nil
   def account(host) do
-    case Regex.run(@host, host) do
-      [_, account] -> account
-      nil -> nil
+    case Regex.run(@host, host, capture: :all_but_first) do
+      [account] when is_binary(account) -> account
+      _ -> nil
     end
   end
 

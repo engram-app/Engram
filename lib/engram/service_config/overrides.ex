@@ -171,11 +171,11 @@ defmodule Engram.ServiceConfig.Overrides do
     # `mcp_upload_links` on: off, `create_upload_link` carries no `_meta.ui`,
     # its result no token for a view, and `resources/read` refuses `ui://`.
     mcp_upload_widget: :boolean,
-    # The ChatGPT file import (spec 2026-12-18 section 7, P5 probe and P6
-    # import, `UploadLinks.enabled?(:file_params)`), default OFF and only
+    # The ChatGPT file import (spec 2026-12-18 section 7,
+    # `UploadLinks.enabled?(:file_params)`), default OFF and only
     # effective with `mcp_upload_links` on and `STORAGE_STAGING_BUCKET` set
     # (`RemoteImport.enabled?/0`); files over the single request also need
-    # `mcp_staged_uploads`. Off, `import_chat_files` and the probe are
+    # `mcp_staged_uploads`. Off, `import_chat_files` is
     # unlisted and refused, and queued imports end `disabled`.
     mcp_file_params: :boolean,
     # Attachment format v3 (spec 2026-12-16 sections 6 and 9).

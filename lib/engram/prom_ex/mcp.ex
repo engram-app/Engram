@@ -25,7 +25,7 @@ defmodule Engram.PromEx.Mcp do
   `engram_prom_ex_mcp_section_parse_total`, tagged by `:outcome` only.
 
   And to `[:engram, :attachments, :import_host_refused]` (from
-  `Engram.Attachments.RemoteFetch.report_refused_hosts/1`), for
+  `Engram.Attachments.RemoteFetch.report_refused_hosts/2`), for
   `engram_prom_ex_mcp_import_host_refused_total`: `import_chat_files` files
   whose host is not one of ChatGPT's file servers, tagged by `:reason` only
   (`:host_not_allowed | :owner_refused | :owner_unchecked`). The host is in

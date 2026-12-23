@@ -96,7 +96,9 @@ defmodule Engram.MCP.ToolsWireListTest do
         param <- tool["_meta"]["openai/fileParams"] do
       assert param in schema["required"]
 
-      assert %{"type" => "array", "items" => @openai_file} = schema["properties"][param]
+      # `==`, not a match: a map pattern would let an added key through.
+      assert %{"type" => "array", "items" => item} = schema["properties"][param]
+      assert item == @openai_file
     end
   end
 
