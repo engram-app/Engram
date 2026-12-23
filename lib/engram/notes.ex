@@ -57,6 +57,7 @@ defmodule Engram.Notes do
     PreImageFence,
     Revisions,
     TagsTerm,
+    Unreadable,
     VaultScanCache,
     WriteMetric
   }
@@ -7758,6 +7759,7 @@ defmodule Engram.Notes do
       end
 
     {decrypted, budget_cut} = decrypt_within_budget(page, user, fields, max_bytes)
+    :ok = Unreadable.confirm!(decrypted, page, user)
     # One folder read for the page, before anything looks at a path (the
     # stale resolution below picks its notes by extension).
     # `with_paths/2` after it: a names ledger reopened between the page's two
@@ -7889,8 +7891,8 @@ defmodule Engram.Notes do
 
     {kept, _used, cut} =
       Enum.reduce_while(page, {[], 0, false}, fn row, {acc, used, _cut} ->
-        # Single-struct clause: no per-row telemetry. One event per page below.
-        note = decrypt_stored!(row, user)
+        # One row at a time: no per-row telemetry. One event per page below.
+        note = decrypt_for_feed(row, user)
         size = byte_size(note.content || "")
 
         if acc != [] and used + size > max_bytes,
@@ -7914,8 +7916,32 @@ defmodule Engram.Notes do
     {Enum.reverse(kept), cut}
   end
 
-  defp decrypt_within_budget(page, user, _fields, _max_bytes),
-    do: {decrypt_stored!(page, user), false}
+  defp decrypt_within_budget(page, user, _fields, _max_bytes) do
+    notes =
+      page
+      |> Crypto.decrypt_notes_batch(user)
+      |> Enum.zip(page)
+      |> Enum.map(fn
+        {{:ok, note}, _row} -> note
+        {{:error, reason}, row} -> unopened!(row, user, reason)
+      end)
+
+    {notes, false}
+  end
+
+  # A feed row, or what can be served of it when its text does not open
+  # (`Unreadable`). `Unreadable.confirm!/3` then decides on the page whether
+  # the note is damaged or the key is wrong. A key that cannot be loaded fails
+  # the page here, so the cursor does not pass rows that are fine.
+  defp decrypt_for_feed(row, user) do
+    case Crypto.maybe_decrypt_note_fields(row, user) do
+      {:ok, note} -> note
+      {:error, reason} -> unopened!(row, user, reason)
+    end
+  end
+
+  defp unopened!(row, user, :decrypt_failed), do: Unreadable.without_body(row, user)
+  defp unopened!(row, user, reason), do: raise_undecryptable!(row, user, reason)
 
   # Default ceiling on the note content one catch-up page may carry. 4 MB keeps
   # a typical vault a single page (a 316-note real vault measured 1.5 MB) while
@@ -8142,12 +8168,22 @@ defmodule Engram.Notes do
   # body (`content_ciphertext`) once it is decrypted: nothing on the render
   # path reads it, and while the caller renders the note (escaping its body
   # allocates about the body's size again) a collection can then free it.
+  # A note whose text does not decrypt is `:unreadable`, so the call still
+  # answers the others.
   defp serve(user, {note, tail}, path) do
     fn ->
-      note
-      |> decrypt_at(user, path)
-      |> then(&%{&1 | content_ciphertext: nil})
-      |> then(&current_note(user, &1, tail))
+      case Crypto.maybe_decrypt_note_fields(note, user) do
+        {:ok, decrypted} ->
+          decrypted = Location.found_at(decrypted, path)
+          current_note(user, %{decrypted | content_ciphertext: nil}, tail)
+
+        {:error, :decrypt_failed} ->
+          :ok = Unreadable.confirm!([%{note | unreadable: true}], [note], user)
+          :unreadable
+
+        {:error, reason} ->
+          raise_undecryptable!(note, user, reason)
+      end
     end
   end
 
@@ -8322,7 +8358,8 @@ defmodule Engram.Notes do
     candidates =
       Enum.filter(
         notes,
-        &(&1.kind == "note" and CrdtBridge.projectable?(&1.path) and is_nil(&1.deleted_at))
+        &(&1.kind == "note" and not &1.unreadable and CrdtBridge.projectable?(&1.path) and
+            is_nil(&1.deleted_at))
       )
 
     case candidates do
@@ -8604,6 +8641,16 @@ defmodule Engram.Notes do
       true ->
         true
     end
+  end
+
+  # A live row whose text did not open (`Unreadable`) has no `content` key at
+  # all: a client must not take "" or null for the note's new text. A
+  # tombstone needs no text and is served as the delete it is.
+  defp change_map(%{unreadable: true, deleted_at: nil} = note, fields) do
+    %{note | unreadable: false}
+    |> change_map(fields)
+    |> Map.drop([:content, :content_hash])
+    |> Map.put(:unreadable, true)
   end
 
   # `fields: :meta` promises `content: nil` AND the row's `content_hash` — its

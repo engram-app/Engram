@@ -32,6 +32,7 @@ defmodule Engram.Attachments do
   alias Engram.Notes.Helpers
   alias Engram.Notes.Name
   alias Engram.Notes.PathSanitizer
+  alias Engram.Notes.Unreadable
   alias Engram.Notes.VaultScanCache
   alias Engram.Pager
   alias Engram.Repo
@@ -3514,6 +3515,7 @@ defmodule Engram.Attachments do
             |> put_live_content_hash(att)
             |> Map.delete(:deleted_at)
           end)
+          |> tap(&Unreadable.refuse_unproven_gap!(&1, page, user))
           |> then(&Location.put_paths(user, page, &1))
 
         next =
@@ -3587,6 +3589,7 @@ defmodule Engram.Attachments do
             |> put_live_content_hash(att)
             |> Map.delete(:deleted_at)
           end)
+          |> tap(&Unreadable.refuse_unproven_gap!(&1, rows, user))
           |> Enum.flat_map(fn %{path: stored} = up ->
             case Map.get(shown, up.id, stored) do
               ^stored ->

@@ -43,6 +43,10 @@ defmodule Engram.PromEx.Notes do
     * `[:engram, :notes, :canvas_unreadable]`: `%{count: 1}`, no metadata. A
       canvas entry the BEAM cannot read (a yjs Infinity/NaN), read as a stub.
 
+    * `[:engram, :notes, :unreadable]`: `%{count: 1}`, no metadata. A read
+      answered without a note's text, which did not decrypt.
+      The note is damaged at rest: alert on any.
+
     * `[:engram, :links, :resolve]`: `%{decrypts: n}`, metadata `%{hub: bool}`.
       One link-candidate batch (`Engram.Links`): release O fetches and
       decrypts every live note of a target's basename, so a hub basename
@@ -98,6 +102,8 @@ defmodule Engram.PromEx.Notes do
     * `engram_prom_ex_notes_canvas_healed_total`: tags `[:kind, :source]`.
     * `engram_prom_ex_notes_drifted_body_total`: tags `[:result, :kind]`.
     * `engram_prom_ex_notes_canvas_unreadable_total`: no tags.
+    * `engram_prom_ex_notes_unreadable_total`: no tags. One per read of a
+      damaged note (the catch-up feed, MCP `get_notes`).
     * `engram_prom_ex_notes_link_resolve_decrypts` (histogram) and
       `engram_prom_ex_notes_link_resolve_hub_total` (batches past 50): no tags.
     * `engram_prom_ex_notes_trash_purge_failed_total`: tags `[:reason]`.
@@ -132,6 +138,7 @@ defmodule Engram.PromEx.Notes do
   @canvas_healed_event [:engram, :notes, :canvas_healed]
   @drifted_body_event [:engram, :notes, :drifted_body]
   @canvas_unreadable_event [:engram, :notes, :canvas_unreadable]
+  @unreadable_event [:engram, :notes, :unreadable]
   @link_resolve_event [:engram, :links, :resolve]
   @trash_purge_failed_event [:engram, :trash_purge, :failed]
   @body_shadow_event [:engram, :notes, :body_shadow]
@@ -174,6 +181,11 @@ defmodule Engram.PromEx.Notes do
           metric_prefix ++ [:canvas_unreadable, :total],
           event_name: @canvas_unreadable_event,
           description: "Canvas entries the BEAM could not read (read as a stub, never written)."
+        ),
+        counter(
+          metric_prefix ++ [:unreadable, :total],
+          event_name: @unreadable_event,
+          description: "Reads answered without a note's text: it did not decrypt."
         ),
         counter(
           metric_prefix ++ [:read_rebuild, :total],
