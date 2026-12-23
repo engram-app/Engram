@@ -37,16 +37,26 @@ defmodule EngramWeb.McpGetNotesFormatTest do
     conn |> call_tool("get_notes", args) |> json_response(200) |> Map.fetch!("result")
   end
 
-  test "the default sends each body once, in the text block", %{conn: conn, body: body} do
-    r = result(conn, %{"paths" => ["Fmt/A.md"]})
-    assert [%{"text" => text}] = r["content"]
-    assert text =~ body
-    refute Map.has_key?(r, "structuredContent")
-    assert r == result(conn, %{"paths" => ["Fmt/A.md"], "format" => "text"})
+  # The tools as 0.125.0 listed them. A client connected since then keeps that
+  # list, and the official SDK's callTool (Claude Code has it too) refuses a
+  # reply that has no structuredContent or does not match the outputSchema.
+  @listed_before "test/support/fixtures/mcp_tools_0_125_0.json"
+
+  test "a client holding the old outputSchema accepts the default reply", %{conn: conn} do
+    %{"tools" => tools} = @listed_before |> File.read!() |> Jason.decode!()
+    %{"outputSchema" => schema} = Enum.find(tools, &(&1["name"] == "get_notes"))
+    old = JSV.build!(schema)
+
+    for extra <- [%{}, %{"include_links" => true}, %{"outline" => true}] do
+      r = result(conn, Map.put(extra, "paths", ["Fmt/A.md", "Fmt/Missing.md"]))
+      assert r["isError"] == false
+      assert {:ok, _} = JSV.validate(r["structuredContent"], old)
+    end
   end
 
-  test "format both carries both halves", %{conn: conn, body: body} do
-    r = result(conn, %{"paths" => ["Fmt/A.md"], "format" => "both"})
+  test "the default carries both halves", %{conn: conn, body: body} do
+    r = result(conn, %{"paths" => ["Fmt/A.md"]})
+    assert r == result(conn, %{"paths" => ["Fmt/A.md"], "format" => "both"})
     assert [%{"text" => text}] = r["content"]
     assert text =~ body
     assert [%{"content" => ^body}] = r["structuredContent"]["notes"]
@@ -109,13 +119,13 @@ defmodule EngramWeb.McpGetNotesFormatTest do
     assert hd(r["content"])["text"] =~ "Heading"
   end
 
-  test "the tool lists format, with text as the default" do
+  test "the tool lists format, with both as the default" do
     [t] = Enum.filter(Tools.wire_list(), &(&1["name"] == "get_notes"))
 
-    assert %{"enum" => ["both", "text", "json"], "default" => "text"} =
+    assert %{"enum" => ["both", "text", "json"], "default" => "both"} =
              t["inputSchema"]["properties"]["format"]
 
-    assert t["description"] =~ ~s(format: "json")
+    assert t["description"] =~ ~s(format: "text")
     refute "format" in (t["inputSchema"]["required"] || [])
   end
 end

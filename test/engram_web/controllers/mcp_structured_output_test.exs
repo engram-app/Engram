@@ -89,7 +89,7 @@ defmodule EngramWeb.McpStructuredOutputTest do
       # Inverted into the guard that still has teeth: a NEW tool added without
       # an outputSchema fails here rather than shipping unreadable to a
       # code-mode client.
-      # get_notes is the one exception: its reply is the notes' text, sent once.
+      # get_notes is the one exception: its reply is to be the notes' text, once.
       # Claude Code shows the model structuredContent instead of the text block,
       # so a schema here would hide the text or send it twice.
       unconverted = for t <- Tools.all_callable(), is_nil(t[:outputSchema]), do: t.name

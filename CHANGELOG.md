@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.126.0](https://github.com/engram-app/Engram/compare/0.125.0...0.126.0) (2026-12-23)
+
+
+### Features
+
+* count parallel refreshes of one sign-in ([#3271](https://github.com/engram-app/Engram/issues/3271)) ([94dc13b](https://github.com/engram-app/Engram/commit/94dc13b8fa86f1f540ab780b70ee1239d18f67c9))
+* heal notes at two index paths, off ([#3261](https://github.com/engram-app/Engram/issues/3261)) ([dc5fdc3](https://github.com/engram-app/Engram/commit/dc5fdc362d33bc6c9cb093816959f8b1979c52d9))
+* **i18n:** translate new web-app and email strings ([#3274](https://github.com/engram-app/Engram/issues/3274)) ([9ed9024](https://github.com/engram-app/Engram/commit/9ed9024531a050d67b67b156d309005c88d58d34))
+* **mcp:** send get_notes text once by default ([#3284](https://github.com/engram-app/Engram/issues/3284)) ([96a1845](https://github.com/engram-app/Engram/commit/96a18456cce150a077ecf33112fbab873b3d696b))
+* off-peak frontmatter normalize pass ([#3146](https://github.com/engram-app/Engram/issues/3146)) ([c12b7c5](https://github.com/engram-app/Engram/commit/c12b7c55822e8e4dc74343e5465aa1774348bd1d))
+* unname display_ct, widen slice sum sweep ([#3134](https://github.com/engram-app/Engram/issues/3134)) ([48f847d](https://github.com/engram-app/Engram/commit/48f847d5def859fb0a29fba5db7d05c2ed260d75))
+* **web:** empty upload box for agent uploads ([#3283](https://github.com/engram-app/Engram/issues/3283)) ([ee6a643](https://github.com/engram-app/Engram/commit/ee6a643c409579469d050faa4a7bcba550d9723e))
+
+
+### Bug Fixes
+
+* canvas heal skips contradicting copies ([#3228](https://github.com/engram-app/Engram/issues/3228)) ([981cdd1](https://github.com/engram-app/Engram/commit/981cdd1307ed06ab5c6203793209a6a34133575e))
+* catch-up steps over an unreadable note ([#3256](https://github.com/engram-app/Engram/issues/3256)) ([c4f20aa](https://github.com/engram-app/Engram/commit/c4f20aa458168b34cded9190ded54fd15200437a))
+* gen 2 feed failure never fails a note write ([#3130](https://github.com/engram-app/Engram/issues/3130)) ([0b2e112](https://github.com/engram-app/Engram/commit/0b2e112e353534beaed5a93a1d3f342eb0b431d2))
+* **mcp:** keep get_notes valid for old clients ([#3289](https://github.com/engram-app/Engram/issues/3289)) ([e920260](https://github.com/engram-app/Engram/commit/e92026098975ca81af69327b2e4c908b01dd4219))
+* **mcp:** match OpenAI's file input schema ([#3263](https://github.com/engram-app/Engram/issues/3263)) ([0646792](https://github.com/engram-app/Engram/commit/0646792513fd3d34e5850df33d0575d0b42f19f9))
+* **mcp:** retry chat file imports safely ([#3281](https://github.com/engram-app/Engram/issues/3281)) ([aaac963](https://github.com/engram-app/Engram/commit/aaac963b9e89b582e483a445990afa57ee5db9bf))
+* **release:** HOLD: floor to 0.125.0 ([#3248](https://github.com/engram-app/Engram/issues/3248)) ([d7f52d4](https://github.com/engram-app/Engram/commit/d7f52d4ea8b751c8a2753c5655691a388f79390e))
+* **web:** keep new notes when saved list is lost ([#3258](https://github.com/engram-app/Engram/issues/3258)) ([d6847b5](https://github.com/engram-app/Engram/commit/d6847b5f722cbb1e01b5883c76911b7f258388b7))
+* **web:** keep uploads in their vault ([#3264](https://github.com/engram-app/Engram/issues/3264)) ([6da4a84](https://github.com/engram-app/Engram/commit/6da4a84970af72dff479a8798907ab63ce5f5c20))
+
+
+### Performance Improvements
+
+* path lookup stops reading the whole vault ([#3241](https://github.com/engram-app/Engram/issues/3241)) ([a18cda6](https://github.com/engram-app/Engram/commit/a18cda676a1b586b66174773ef39b550ec62fe37))
+
 ## [0.125.0](https://github.com/engram-app/Engram/compare/0.124.0...0.125.0) (2026-12-23)
 
 
