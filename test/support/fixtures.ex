@@ -1228,7 +1228,22 @@ defmodule Engram.Fixtures do
     for sql <- migration.restore_statements(),
         do: Repo.query!(String.replace(sql, " CONCURRENTLY", ""))
 
+    usable_now!()
     keyed_writes!()
+  end
+
+  # A plain CREATE INDEX over a broken HOT chain (rows an earlier suite
+  # committed and updated, not yet pruned) sets `indcheckxmin`: the planner
+  # skips the index until this transaction is over, and `QueryPlan.fresh!/1`
+  # clears it on the non-unique ones only (CLUSTER rebuilds a unique index
+  # without its check, and then leaves the flag). It protects snapshots older
+  # than the index. There are none: this transaction holds the table locked
+  # and is READ COMMITTED, so each later statement takes a new snapshot.
+  defp usable_now! do
+    Repo.query!(
+      "UPDATE pg_index SET indcheckxmin = false " <>
+        "WHERE indrelid = 'notes'::regclass AND indcheckxmin"
+    )
   end
 
   @doc """
