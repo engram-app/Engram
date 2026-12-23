@@ -227,13 +227,32 @@ defmodule Engram.MCP.ItemsTest do
       end
 
       assert note?(ctx, "a.md")
-      assert {:ok, _, _} = move(ctx, ["a.md"], "/\u00FC \u00F1.MD")
-      assert note?(ctx, "\u00FC \u00F1.MD")
+      assert {:ok, _, _} = move(ctx, ["a.md"], "/\u00FC \u00F1.md")
+      assert note?(ctx, "\u00FC \u00F1.md")
 
       canvas = %{"path" => "b.canvas", "content" => "{}"}
       {:ok, _} = Notes.upsert_note(ctx.user, ctx.vault, canvas, actor: "api")
       assert {:error, {:invalid_arguments, _}} = move(ctx, ["b.canvas"], "b.md")
       assert {:ok, _, _} = move(ctx, ["b.canvas"], "c.canvas")
+    end
+
+    # `CrdtBridge.markdown_path?/1` and the plugin match ".md" by case: as
+    # "b.MD" the note's live edits leave every read, and writes need no hash.
+    test "a move cannot turn .md or .canvas into capitals", ctx do
+      put_note(ctx, "a.md")
+      assert {:error, {:invalid_arguments, _}} = move(ctx, ["a.md"], "b.MD")
+      assert note?(ctx, "a.md")
+
+      canvas = %{"path" => "a.canvas", "content" => "{}"}
+      {:ok, _} = Notes.upsert_note(ctx.user, ctx.vault, canvas, actor: "api")
+      assert {:error, {:invalid_arguments, _}} = move(ctx, ["a.canvas"], "b.Canvas")
+      assert note?(ctx, "a.canvas")
+
+      # One stored in capitals can still be renamed, and corrected.
+      put_note(ctx, "Old.MD")
+      assert {:ok, _, _} = move(ctx, ["Old.MD"], "New.MD")
+      assert {:ok, _, _} = move(ctx, ["New.MD"], "New.md")
+      assert note?(ctx, "New.md")
     end
 
     test "an encoded path does not hide the extension it has", ctx do
