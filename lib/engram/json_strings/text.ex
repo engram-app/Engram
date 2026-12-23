@@ -4,8 +4,8 @@ defmodule Engram.JsonStrings.Text do
 
   JSON escapes one character at a time, so escaping a string's pieces and
   joining them gives the bytes of escaping the whole. A `get_notes` reply
-  carries every note body twice, in its text block and in
-  `structuredContent`. `shared/1` escapes a body once and returns both: a
+  with `format: "both"` carries every note body twice, in its text block and
+  in `structuredContent`. `shared/1` escapes a body once and returns both: a
   piece for a text block built with `new/1` (a sub-binary of the escaped
   body, not a copy) and the `Jason.Fragment` for the map. The text block is
   then never joined into one binary or escaped again (`Engram.JsonStrings`

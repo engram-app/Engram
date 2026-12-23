@@ -37,36 +37,37 @@ defmodule EngramWeb.McpGetNotesFormatTest do
     conn |> call_tool("get_notes", args) |> json_response(200) |> Map.fetch!("result")
   end
 
-  test "the default still carries both halves", %{conn: conn, body: body} do
+  test "the default sends each body once, in the text block", %{conn: conn, body: body} do
     r = result(conn, %{"paths" => ["Fmt/A.md"]})
+    assert [%{"text" => text}] = r["content"]
+    assert text =~ body
+    refute Map.has_key?(r, "structuredContent")
+    assert r == result(conn, %{"paths" => ["Fmt/A.md"], "format" => "text"})
+  end
+
+  test "format both carries both halves", %{conn: conn, body: body} do
+    r = result(conn, %{"paths" => ["Fmt/A.md"], "format" => "both"})
     assert [%{"text" => text}] = r["content"]
     assert text =~ body
     assert [%{"content" => ^body}] = r["structuredContent"]["notes"]
   end
 
-  test "format both is the default", %{conn: conn} do
-    assert result(conn, %{"paths" => ["Fmt/A.md"], "format" => "both"}) ==
-             result(conn, %{"paths" => ["Fmt/A.md"]})
-  end
-
-  # get_notes advertises an outputSchema, and an MCP client (the official TS
-  # SDK's callTool) throws when such a tool succeeds without structuredContent.
-  # So `text` keeps structuredContent, minus the note bodies.
-  test "format text keeps a body-free structuredContent that matches outputSchema",
-       %{conn: conn} do
-    r = result(conn, %{"paths" => ["Fmt/A.md", "Fmt/Missing.md"], "format" => "text"})
-    {:ok, tool_def} = Tools.get("get_notes")
-
-    assert %{"notes" => [found, missing]} = structured = r["structuredContent"]
-    assert {:ok, _} = JSV.validate(structured, JSV.build!(tool_def.outputSchema))
-    refute Map.has_key?(found, "content")
-    assert %{"path" => "Fmt/A.md", "found" => true, "content_hash" => "" <> _} = found
-    assert %{"path" => "Fmt/Missing.md", "found" => false} = missing
+  # Claude Code gives the model structuredContent instead of the text block
+  # when a reply has both, so a body-free one hid the note (#3284 review). A
+  # declared outputSchema would oblige the reply to carry one.
+  test "the tool declares no outputSchema" do
+    {:ok, tool} = Tools.get("get_notes")
+    assert is_nil(tool[:outputSchema])
   end
 
   test "format text carries each body once and the text holds the whole payload",
        %{conn: conn, body: body} do
-    both = result(conn, %{"paths" => ["Fmt/A.md", "Fmt/Missing.md"], "include_links" => true})
+    both =
+      result(conn, %{
+        "paths" => ["Fmt/A.md", "Fmt/Missing.md"],
+        "include_links" => true,
+        "format" => "both"
+      })
 
     r =
       result(conn, %{
@@ -75,7 +76,7 @@ defmodule EngramWeb.McpGetNotesFormatTest do
         "format" => "text"
       })
 
-    refute Enum.any?(r["structuredContent"]["notes"], &Map.has_key?(&1, "content"))
+    refute Map.has_key?(r, "structuredContent")
     assert r["isError"] == false
     assert [%{"text" => text}] = r["content"]
     assert text == hd(both["content"])["text"]
@@ -89,7 +90,7 @@ defmodule EngramWeb.McpGetNotesFormatTest do
   end
 
   test "format json sends the payload and a short text", %{conn: conn} do
-    both = result(conn, %{"paths" => ["Fmt/A.md"]})
+    both = result(conn, %{"paths" => ["Fmt/A.md"], "format" => "both"})
     r = result(conn, %{"paths" => ["Fmt/A.md"], "format" => "json"})
 
     assert r["structuredContent"] == both["structuredContent"]
@@ -104,19 +105,17 @@ defmodule EngramWeb.McpGetNotesFormatTest do
 
   test "outline reads honour format text", %{conn: conn} do
     r = result(conn, %{"paths" => ["Fmt/A.md"], "outline" => true, "format" => "text"})
-    assert [%{"path" => "Fmt/A.md", "found" => true}] = r["structuredContent"]["notes"]
-    refute Map.has_key?(hd(r["structuredContent"]["notes"]), "outline")
+    refute Map.has_key?(r, "structuredContent")
     assert hd(r["content"])["text"] =~ "Heading"
   end
 
-  test "the tool lists format and the dated notice" do
+  test "the tool lists format, with text as the default" do
     [t] = Enum.filter(Tools.wire_list(), &(&1["name"] == "get_notes"))
 
-    assert %{"enum" => ["both", "text", "json"], "default" => "both"} =
+    assert %{"enum" => ["both", "text", "json"], "default" => "text"} =
              t["inputSchema"]["properties"]["format"]
 
     assert t["description"] =~ ~s(format: "json")
-    assert t["description"] =~ "2027-01-15"
     refute "format" in (t["inputSchema"]["required"] || [])
   end
 end

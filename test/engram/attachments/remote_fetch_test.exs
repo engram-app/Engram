@@ -9,7 +9,10 @@ defmodule Engram.Attachments.RemoteFetchTest do
   """
   use ExUnit.Case, async: false
 
+  alias Engram.Attachments.BlobOwner
   alias Engram.Attachments.RemoteFetch
+
+  @openai "a48cca56-e6da-484e-a814-9c849652bcb3"
 
   @host "files.oaiusercontent.com"
 
@@ -89,6 +92,241 @@ defmodule Engram.Attachments.RemoteFetchTest do
 
   defp ok(body, extra \\ ""),
     do: "HTTP/1.1 200 OK\r\ncontent-length: #{byte_size(body)}\r\n#{extra}\r\n#{body}"
+
+  # A storage account no other test has cached.
+  defp account, do: "acct#{System.unique_integer([:positive])}"
+
+  defp challenge(value),
+    do: "HTTP/1.1 401 Unauthorized\r\nwww-authenticate: #{value}\r\ncontent-length: 0\r\n\r\n"
+
+  defp bearer(tenant),
+    do:
+      challenge(
+        "Bearer authorization_uri=https://login.microsoftonline.com/#{tenant}/oauth2/authorize " <>
+          "resource_id=https://storage.azure.com"
+      )
+
+  # `BlobOwner.check/2` options dialing the local server; the URL asked for is
+  # sent to the test as `{:asked, url}`.
+  defp azure(port, extra \\ []) do
+    test = self()
+
+    [
+      resolve: fn url ->
+        send(test, {:asked, url})
+        uri = URI.parse(url)
+
+        {:ok,
+         %{
+           url: "http://127.0.0.1:#{port}#{uri.path}?#{uri.query}",
+           host: uri.host,
+           ip: {127, 0, 0, 1},
+           ips: [{127, 0, 0, 1}]
+         }}
+      end
+    ] ++ extra
+  end
+
+  describe "the host rule" do
+    setup do
+      Application.put_env(:engram, :openai_file_hosts, [])
+    end
+
+    test "takes real subdomains of oaiusercontent.com and blob accounts, no list needed" do
+      for host <- [
+            @host,
+            "sdmntprnew.oaiusercontent.com",
+            "a.b-1.oaiusercontent.com",
+            "FILES.OaiUserContent.com",
+            "oaisdmntprnew.blob.core.windows.net"
+          ] do
+        assert :ok = RemoteFetch.validate("https://#{host}/f?sig=1"), host
+      end
+    end
+
+    test "refuses every look-alike before any lookup" do
+      for host <- [
+            "oaiusercontent.com",
+            "evil-oaiusercontent.com",
+            "oaiusercontent.com.evil.com",
+            ".oaiusercontent.com",
+            "a..oaiusercontent.com",
+            "-a.oaiusercontent.com",
+            "a_b.oaiusercontent.com",
+            "files.oaiusercontent.com.",
+            "oaisdmntprx.blob.core.windows.net.evil.com",
+            "oaisdmntprx.blob.core.windows.net.",
+            "a.oaisdmntprx.blob.core.windows.net",
+            "oai-sdmntprx.blob.core.windows.net",
+            "ab.blob.core.windows.net",
+            String.duplicate("a", 25) <> ".blob.core.windows.net",
+            "blob.core.windows.net",
+            "oaisdmntprx.file.core.windows.net",
+            "169.254.169.254"
+          ] do
+        url = "https://#{host}/f"
+        deny = fn _ -> flunk("looked up #{url}") end
+
+        assert {:error, reason} =
+                 RemoteFetch.resolve(url,
+                   getaddrs: fn _, _ -> deny.(nil) end,
+                   owner: [resolve: deny]
+                 )
+
+        assert reason in [:host_not_allowed, :invalid_url, :missing_host], host
+      end
+
+      for {url, reason} <- [
+            {"https://files.oaiusercontent.com@evil.com/f", :userinfo_present},
+            {"https://u:p@files.oaiusercontent.com/f", :userinfo_present},
+            {"https://files.oaiusercontent.com:8443/f", :unsupported_port},
+            {"http://oaisdmntprx.blob.core.windows.net/f", :not_https}
+          ],
+          do: assert({:error, ^reason} = RemoteFetch.validate(url))
+    end
+
+    test "an extra exact host skips the owner check" do
+      account = account()
+      host = "#{account}.blob.core.windows.net"
+      Application.put_env(:engram, :openai_file_hosts, [host])
+
+      assert {:ok, %{host: ^host}} =
+               RemoteFetch.resolve("https://#{host}/f",
+                 getaddrs: fn _, _ -> {:ok, [{20, 1, 2, 3}]} end,
+                 owner: [resolve: fn _ -> flunk("owner asked") end]
+               )
+    end
+
+    test "a blob URL resolves only once Azure named OpenAI's tenant; a refusal is reported" do
+      event = [:engram, :attachments, :import_host_refused]
+      ref = :telemetry_test.attach_event_handlers(self(), [event])
+
+      resolve = fn account, answer ->
+        RemoteFetch.resolve("https://#{account}.blob.core.windows.net/SECRET/f.pdf?sig=SECRET",
+          getaddrs: fn
+            _, :inet -> {:ok, [{20, 1, 2, 3}]}
+            _, :inet6 -> {:error, :nxdomain}
+          end,
+          owner: azure(server([answer]))
+        )
+      end
+
+      ours = account()
+      assert {:ok, %{ip: {20, 1, 2, 3}} = target} = resolve.(ours, bearer(@openai))
+      # The file itself is fetched exactly as given.
+      assert target.url == "https://20.1.2.3/SECRET/f.pdf?sig=SECRET"
+      refute_received {^event, ^ref, _, _}
+
+      # Nothing of the caller's URL but the account reaches Azure's check.
+      assert_received {:asked, asked}
+      assert asked == "https://#{ours}.blob.core.windows.net/?comp=list"
+      assert_received {:request, request}
+      assert request =~ ~r"\AGET /\?comp=list HTTP/1\.1\r\n"
+      assert request =~ "host: #{ours}.blob.core.windows.net"
+      assert request =~ "authorization: Bearer x\r\n"
+      assert request =~ "x-ms-version: 2021-08-06"
+      refute request =~ "SECRET"
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:error, :owner_refused} =
+                   resolve.(account(), bearer("11111111-2222-3333-4444-555555555555"))
+        end)
+
+      assert_received {^event, ^ref, %{count: 1}, %{reason: :owner_refused}}
+      refute log =~ "SECRET"
+    end
+  end
+
+  describe "a blob account's owner" do
+    test "is OpenAI, somebody else, or unknown: only the first passes" do
+      other = "11111111-2222-3333-4444-555555555555"
+      login = "https://login.microsoftonline.com"
+
+      for {answer, verdict} <- [
+            {bearer(@openai), :ok},
+            {bearer(other), {:error, :owner_refused}},
+            # No header, or two of them.
+            {"HTTP/1.1 401 Unauthorized\r\ncontent-length: 0\r\n\r\n",
+             {:error, :owner_unchecked}},
+            {String.replace(
+               bearer(other),
+               "content-length",
+               "www-authenticate: Bearer authorization_uri=#{login}/#{@openai}/oauth2/authorize\r\ncontent-length"
+             ), {:error, :owner_unchecked}},
+            # Not exactly the tenant's URL.
+            {bearer("openai.com"), {:error, :owner_unchecked}},
+            {challenge("Bearer authorization_uri=https://evil.com/#{@openai}/oauth2/authorize"),
+             {:error, :owner_unchecked}},
+            {challenge(
+               "Bearer authorization_uri=https://login.microsoftonline.com.evil.com/#{@openai}/oauth2/authorize"
+             ), {:error, :owner_unchecked}},
+            {challenge("Bearer realm=x authorization_uri=#{login}/#{@openai}/oauth2/authorize"),
+             {:error, :owner_unchecked}},
+            {challenge("Bearer authorization_uri=#{login}/#{@openai}/oauth2/authorizex"),
+             {:error, :owner_unchecked}},
+            {challenge("Bearer authorization_uri=#{login}/x/#{@openai}/oauth2/authorize"),
+             {:error, :owner_unchecked}},
+            # The right header on any other status, a redirect included.
+            {String.replace(bearer(@openai), "401 Unauthorized", "200 OK"),
+             {:error, :owner_unchecked}},
+            {String.replace(bearer(@openai), "401 Unauthorized", "302 Found\r\nlocation: /x"),
+             {:error, :owner_unchecked}},
+            {"not http", {:error, :owner_unchecked}}
+          ] do
+        assert BlobOwner.check(account(), azure(server([answer]))) == verdict, answer
+      end
+    end
+
+    test "is unknown when Azure does not answer in time, or has no such name" do
+      port = server([fn _socket -> Process.sleep(5_000) end])
+      started = System.monotonic_time(:millisecond)
+      assert {:error, :owner_unchecked} = BlobOwner.check(account(), azure(port, budget_ms: 150))
+      assert System.monotonic_time(:millisecond) - started < 2_000
+
+      assert {:error, :owner_unchecked} =
+               BlobOwner.check(account(), resolve: fn _ -> {:error, :dns_failure} end)
+    end
+
+    test "is asked once while the answer is cached" do
+      for {answer, verdict} <- [
+            {bearer(@openai), :ok},
+            {bearer("11111111-2222-3333-4444-555555555555"), {:error, :owner_refused}}
+          ] do
+        account = account()
+        opts = azure(server([answer]))
+        assert BlobOwner.check(account, opts) == verdict
+        assert BlobOwner.check(account, opts) == verdict
+        assert_received {:asked, _}
+        refute_received {:asked, _}
+      end
+    end
+
+    test "is asked a bounded number of times per user, a cached one for free" do
+      ask = [by: Ecto.UUID.generate(), resolve: fn _ -> {:error, :dns_failure} end]
+      ours = account()
+      :ok = Engram.Cache.put(:blob_owner, ours, :ok)
+      for _ <- 1..BlobOwner.checks_per_hour(), do: BlobOwner.check(account(), ask)
+
+      over = [by: ask[:by], resolve: fn _ -> flunk("asked past the limit") end]
+      assert {:error, :owner_unchecked} = BlobOwner.check(account(), over)
+      assert :ok = BlobOwner.check(ours, over)
+    end
+
+    test "is compared with the configured tenant" do
+      prev = Application.get_env(:engram, :openai_azure_tenant_id)
+      on_exit(fn -> Application.put_env(:engram, :openai_azure_tenant_id, prev) end)
+
+      Application.put_env(
+        :engram,
+        :openai_azure_tenant_id,
+        "11111111-2222-3333-4444-555555555555"
+      )
+
+      assert {:error, :owner_refused} =
+               BlobOwner.check(account(), azure(server([bearer(@openai)])))
+    end
+  end
 
   describe "the guard and the allowlist (no DNS for off-list hosts)" do
     test "refuses every shape the guard refuses, and off-list hosts" do
@@ -189,6 +427,38 @@ defmodule Engram.Attachments.RemoteFetchTest do
     test "a redirect to an off-list host is refused" do
       port = server(["HTTP/1.1 301 Moved\r\nlocation: https://evil.example.com/x\r\n\r\n"])
       assert {:error, :redirect_refused} = collect(port)
+    end
+
+    test "a redirect to an off-list host is counted, another refusal is not" do
+      event = [:engram, :attachments, :import_host_refused]
+      ref = :telemetry_test.attach_event_handlers(self(), [event])
+
+      port = server(["HTTP/1.1 302 Found\r\nlocation: https://evil.example.com/f?sig=x\r\n\r\n"])
+      assert {:error, :redirect_refused} = collect(port)
+      assert_received {^event, ^ref, %{count: 1}, %{reason: :host_not_allowed}}
+
+      port = server(["HTTP/1.1 302 Found\r\nlocation: http://#{@host}/f\r\n\r\n"])
+      assert {:error, :redirect_refused} = collect(port)
+      refute_received {^event, ^ref, _, _}
+    end
+
+    test "a redirect to a blob account follows the owner rule" do
+      for {reason, expected} <- [
+            {:owner_refused, :redirect_refused},
+            {:owner_unchecked, :owner_unchecked}
+          ] do
+        account = account()
+        :ok = Engram.Cache.put(:blob_owner_refused, account, {:error, reason})
+
+        port =
+          server([
+            "HTTP/1.1 302 Found\r\nlocation: https://#{account}.blob.core.windows.net/f\r\n\r\n"
+          ])
+
+        assert {:error, ^expected} = collect(port)
+        assert_received {:request, _}
+        refute_received {:request, _}
+      end
     end
 
     test "an allowlisted redirect is followed, at most twice" do

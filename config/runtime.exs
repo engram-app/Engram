@@ -157,10 +157,16 @@ if config_env() != :test do
              System.get_env("STORAGE_STAGING_BUCKET")
              |> then(&if(&1 in [nil, ""], do: nil, else: &1))
 
-      # The ChatGPT file import's host allowlist (spec 2026-12-18 section
-      # 7.3, `Engram.Attachments.RemoteFetch.allowed_hosts/0`): exact host
-      # names, comma separated, measured by the P5 probe. Unset, every
-      # pulled URL is refused (`host_not_allowed`).
+      # The Microsoft tenant a ChatGPT file's storage account must belong to
+      # (`Engram.Attachments.BlobOwner.tenant/0`; unset: OpenAI's).
+      config :engram,
+             :openai_azure_tenant_id,
+             System.get_env("OPENAI_AZURE_TENANT_ID")
+             |> then(&if(&1 in [nil, ""], do: nil, else: String.trim(&1)))
+
+      # Extra hosts the ChatGPT file import may pull from (spec 2026-12-18
+      # section 7.3, `Engram.Attachments.RemoteFetch.allowed_hosts/0`): exact
+      # names, comma separated, fetched without the owner check.
       config :engram,
              :openai_file_hosts,
              (System.get_env("OPENAI_FILE_HOSTS") || "")

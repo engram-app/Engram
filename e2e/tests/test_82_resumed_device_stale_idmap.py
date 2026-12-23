@@ -30,42 +30,12 @@ regression guard for that behavior; see task-A2-report.md for the full
 investigation (churn-note variant, in-memory map dumps, routing-log traces).
 """
 
-import asyncio
-import time
 
 import pytest
 
 from helpers.vault import wait_for_content, write_note
 
 pytestmark = pytest.mark.asyncio
-
-
-async def _wait_for_persisted_catchup_seq(
-    cdp, inst, timeout: float = 60, interval: float = 1.0
-) -> dict:
-    """Poll until data.json has earned a non-zero catchupSeq (the socket op-log
-    catch-up watermark).
-
-    Post REST-purge, the watermark is `catchupSeq`, advanced ONLY by an explicit
-    seq-replay catch-up — live fan-out delivers content but never bumps it. So
-    drive a catch-up each iteration until the watermark lands, then persist+read
-    (a single persist can race the async catchupSeq write under CI load; poll
-    instead of asserting on one persist).
-    """
-    deadline = time.monotonic() + timeout
-    last: dict = {}
-    while time.monotonic() < deadline:
-        await cdp.trigger_catch_up()
-        await cdp.persist_plugin_data()
-        last = inst.read_data_json()
-        if last.get("catchupSeq"):
-            return last
-        await asyncio.sleep(interval)
-    raise TimeoutError(
-        f"data.json never earned a catchupSeq within {timeout}s "
-        f"(test_82 setup precondition, not the behavior under test); "
-        f"last snapshot had keys={sorted(last)}"
-    )
 
 
 async def test_resumed_device_with_stale_idmap_syncs_both_ways(
@@ -92,10 +62,16 @@ async def test_resumed_device_with_stale_idmap_syncs_both_ways(
     wait_for_content(inst_b.vault_path, "E2E/Resumed-push-seed.md", "original")
 
     # Phase 2: flush B's state, stop it, wipe the id map but KEEP the catch-up
-    # watermark. _wait_for_persisted_catchup_seq drives an explicit catch-up so
+    # watermark. The wait drives an explicit catch-up so
     # catchupSeq advances past the seed notes (live fan-out delivered them but
     # doesn't move the watermark).
-    await _wait_for_persisted_catchup_seq(cdp_b, inst_b)
+    await inst_b.wait_for_saved_data(
+        cdp_b,
+        lambda data: data.get("catchupSeq"),
+        "a catchupSeq",
+        before_each=cdp_b.trigger_catch_up,
+        interval=1,
+    )
     # Keep the profile: a real restart does, and SecretStorage logins live there.
     inst_b.stop(keep_config=True)
 

@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import requests
@@ -1046,12 +1047,17 @@ class CdpClient:
         """Read the choice recorded by install_choice_spy(), if any."""
         return await self.evaluate(f"{PLUGIN_PATH}.__lastSyncChoice")
 
-    async def reload_plugin(self) -> None:
-        """Disable and re-enable engram-vault-sync to simulate plugin reload."""
+    async def reload_plugin(
+        self, before_load: Callable[[], Awaitable[None]] | None = None
+    ) -> None:
+        """Disable and re-enable engram-vault-sync to simulate plugin reload.
+        `before_load` runs in between, with no plugin instance around."""
         await self.evaluate(
             'app.plugins.disablePlugin("engram-vault-sync").then(() => "off")',
             await_promise=True,
         )
+        if before_load:
+            await before_load()
         await self.evaluate(
             'app.plugins.enablePlugin("engram-vault-sync").then(() => "on")',
             await_promise=True,
@@ -1585,6 +1591,48 @@ class CdpClient:
                 return
         logger.warning("Stream did not reconnect within 10s on CDP port %d", self.port)
 
+
+    async def refuse_socket(self) -> None:
+        """Every new WebSocket of this window is refused until allow_socket().
+
+        disconnect_stream() ends with the plugin instance: a reloaded plugin
+        connects by itself. This outlives a plugin reload, so its startup runs
+        offline. REST stays up. Gone after an app restart (a new window): pass
+        it to `ObsidianInstance.async_start(before_plugin=...)` there.
+        """
+        await self.evaluate(
+            """
+            (() => {
+                if (window.__e2eRealWebSocket) return true;
+                const Real = window.WebSocket;
+                window.__e2eRealWebSocket = Real;
+                // A real, refused connection. Above the ephemeral range, so
+                // nothing on the runner gets this port by chance.
+                window.WebSocket = class extends Real {
+                    constructor(_url, protocols) {
+                        super('ws://127.0.0.1:65500', protocols);
+                    }
+                };
+                return true;
+            })()
+            """
+        )
+        logger.info("Sockets refused on CDP port %d", self.port)
+
+    async def allow_socket(self) -> None:
+        """Undo refuse_socket(). Does not reconnect: see reconnect_stream()."""
+        await self.evaluate(
+            """
+            (() => {
+                if (window.__e2eRealWebSocket) {
+                    window.WebSocket = window.__e2eRealWebSocket;
+                    delete window.__e2eRealWebSocket;
+                }
+                return true;
+            })()
+            """
+        )
+        logger.info("Sockets allowed on CDP port %d", self.port)
 
     async def simulate_offline(self) -> None:
         """Override API methods to throw, simulating network failure.

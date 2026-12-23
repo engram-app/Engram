@@ -91,6 +91,15 @@ defmodule Engram.Cache.Registry do
       evict_match: :key,
       pg_channel: nil
     },
+    # `{note_id, content_hash}` of a canvas the bind-time repair refused
+    # (`Engram.Notes.CanvasHeal`): a changed body has another key. TTL-only.
+    %{
+      name: :canvas_conflict,
+      ttl: 86_400_000,
+      cache_nil: false,
+      evict_match: :key,
+      pg_channel: nil
+    },
     # Plan limits maps by plan id; plan rows are static at runtime.
     %{name: :plan, ttl: :infinity, cache_nil: true, evict_match: :key, pg_channel: nil},
     # Per-request auth and tenancy lookups. Freshness comes from the
@@ -277,6 +286,16 @@ defmodule Engram.Cache.Registry do
     # read on every note path write). TTL-only: an index built or dropped is
     # seen within the minute; until then the old answer holds.
     %{name: :path_write_gate, ttl: 60_000, cache_nil: false, evict_match: :key, pg_channel: nil},
+    # Azure storage account => what `Engram.Attachments.BlobOwner` found: ours
+    # to fetch from (an hour), or not (a minute). TTL-only; it caps both.
+    %{name: :blob_owner, ttl: 3_600_000, cache_nil: false, evict_match: :key, pg_channel: nil},
+    %{
+      name: :blob_owner_refused,
+      ttl: 60_000,
+      cache_nil: false,
+      evict_match: :key,
+      pg_channel: nil
+    },
     # Qdrant base URL => `%{disk:, heap:}` percent (Qdrant.pressure/0). The
     # TTL is the freshness: EmbedNote's preflight reads it per job.
     %{name: :qdrant_pressure, ttl: 60_000, cache_nil: false, evict_match: :key, pg_channel: nil},

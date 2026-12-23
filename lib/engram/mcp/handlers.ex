@@ -838,22 +838,23 @@ defmodule Engram.MCP.Handlers do
     alias Engram.Attachments.RemoteImport
 
     if RemoteImport.enabled?() do
-      _ = RemoteImport.record_shape("import_chat_files", args["files"])
+      :ok = RemoteImport.record_shape(args["files"])
 
       with {:ok, files} <- RemoteImport.cast_files(args["files"]),
            {:ok, link} <-
              RemoteImport.start(user, vault, args["folder"], files, issuer: args[:issuer]) do
         names = Map.new(files, &{&1["file_id"], &1["name"]})
         statuses = await_import(user, vault, link, files)
+        :ok = RemoteImport.mark_reported(user, link, Map.values(statuses))
         import_reply(import_folder(user, link, args["folder"]), files, names, statuses)
       else
         {:error, {:invalid, field}} ->
           ToolError.error(:invalid_arguments, "files: #{field} is missing or invalid")
 
-        {:error, {:refused, _reason}} ->
+        {:error, :links_refused} ->
           ToolError.error(
             :invalid_arguments,
-            "files: a download_url is not a ChatGPT file link this server accepts. " <>
+            "files: no download_url is a ChatGPT file link this server accepts. " <>
               upload_link_pointer()
           )
 
@@ -879,14 +880,6 @@ defmodule Engram.MCP.Handlers do
       {:error, "Importing chat files is not available on this server. " <> upload_link_pointer()}
     end
   end
-
-  # The P5 probe (spec section 7.1): stores and fetches nothing; records and
-  # echoes the argument shape and download hosts only.
-  def handle("probe_chat_files", _user, _vault, args),
-    do: probe_files("probe_chat_files", args)
-
-  def handle("probe_chat_file", _user, _vault, args),
-    do: probe_files("probe_chat_file", args)
 
   def handle("get_attachment_upload_target", user, vault, _args) do
     base = EngramWeb.ApiUrl.base()
@@ -2710,29 +2703,27 @@ defmodule Engram.MCP.Handlers do
   def get_notes_budget, do: @get_notes_budget
 
   @doc """
-  `get_notes` as the MCP controller sends it: the same reply, with each note
-  body escaped for JSON once and shared by the text block and
-  `structuredContent` (`Engram.JsonStrings.Text`). The text is a `Text`, not
-  a binary, and each `content` a `Jason.Fragment`; the encoded bytes are
-  what `handle/4`'s reply encodes to.
+  `get_notes` as the MCP controller sends it: `handle/4`'s reply cut down to
+  what `format` asks for, with each note body escaped for JSON once
+  (`Engram.JsonStrings.Text`). The text block is a `Text`, not a binary, and
+  each `content` a `Jason.Fragment`; with `format: "both"` the two share the
+  escaped body and the encoded bytes are what `handle/4`'s reply encodes to.
   """
   def get_notes_wire(user, vault, args) do
     case args["format"] do
-      f when f in [nil, "both"] -> get_notes(user, vault, args, :wire)
-      "text" -> user |> get_notes(vault, args, :wire) |> reply_format(:text)
+      "both" -> get_notes(user, vault, args, :wire)
+      f when f in [nil, "text"] -> user |> get_notes(vault, args, :wire) |> reply_format(:text)
       "json" -> user |> get_notes(vault, args, :wire) |> reply_format(:json)
       _ -> {:error, ~s(format must be "both", "text" or "json")}
     end
   end
 
-  # `text` carries every body once, in the text block: structuredContent stays
-  # (get_notes advertises an outputSchema, and a client such as the MCP TS SDK
-  # throws when such a tool succeeds without it) but drops each `content` and
-  # `outline`, the parts the text block already carries.
-  # `json` keeps the payload and shrinks the text block to a stub. Errors pass
-  # through.
-  defp reply_format({:ok, text, %{"notes" => notes}}, :text),
-    do: {:ok, text, %{"notes" => Enum.map(notes, &Map.drop(&1, ["content", "outline"]))}}
+  # `text` (the default) is the text block alone. Clients differ in which part
+  # they give the model: some take structuredContent over the text (Claude
+  # Code), some both. With no structuredContent every one of them shows each
+  # note once. `json` keeps the payload and shrinks the text block to a stub.
+  # Errors pass through.
+  defp reply_format({:ok, text, _structured}, :text), do: {:ok, text}
 
   defp reply_format({:ok, _text, %{"notes" => notes} = structured}, :json),
     do: {:ok, "#{length(notes)} note(s) returned in structuredContent.", structured}
@@ -3130,21 +3121,6 @@ defmodule Engram.MCP.Handlers do
     end
   end
 
-  defp probe_files(tool, args) do
-    alias Engram.Attachments.RemoteImport
-
-    if RemoteImport.enabled?() do
-      shape = RemoteImport.record_shape(tool, RemoteImport.file_args(tool, args))
-
-      {:ok,
-       "Probe recorded (nothing was downloaded or stored). Items: #{shape.items}. " <>
-         "Hosts: #{Enum.join(shape.hosts, ", ")}. Fields: #{Enum.join(shape.fields, "; ")}.",
-       %{"items" => shape.items, "hosts" => shape.hosts, "fields" => shape.fields}}
-    else
-      {:error, "Importing chat files is not available on this server. " <> upload_link_pointer()}
-    end
-  end
-
   defp import_reply(folder, files, names, by_id) do
     alias Engram.Attachments.RemoteImport
 
@@ -3198,6 +3174,19 @@ defmodule Engram.MCP.Handlers do
 
   defp import_status_text("source_expired"),
     do: "the chat's link expired; call import_chat_files again with the same files"
+
+  defp import_status_text(code) when code in ~w(link_refused owner_refused),
+    do:
+      "refused: its download link is not on one of ChatGPT's file servers; " <>
+        "use create_upload_link for this file"
+
+  defp import_status_text("owner_unchecked"),
+    do:
+      "not saved: could not confirm that its download link is on one of ChatGPT's file " <>
+        "servers; call import_chat_files again later, or use create_upload_link for this file"
+
+  defp import_status_text("gone"),
+    do: "no longer in the vault; call import_chat_files again with the same files to import it"
 
   defp import_status_text(code), do: "not saved (#{code})"
 

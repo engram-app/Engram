@@ -53,7 +53,7 @@ defmodule Engram.Notes.Revision do
   @doc "A version born closed, carrying an outbox copy. Used for the baseline."
   def closed_copy_changeset(attrs) do
     %__MODULE__{}
-    |> cast(attrs, @required ++ @copy ++ [:content_hash])
+    |> cast(attrs, @required ++ @copy ++ [:content_hash, :restored_from_id])
     |> validate_required(@required ++ @copy)
     |> validate_inclusion(:origin, @origins)
   end

@@ -458,7 +458,7 @@ defmodule EngramWeb.VaultAccessAttackTest do
           Tools.all_callable()
           |> Enum.reject(
             &(Tools.writes_vault?(&1.name) or
-                &1.name in ~w(list_vaults send_feedback probe_chat_file))
+                &1.name in ~w(list_vaults send_feedback))
           )
 
         for t <- reads do
@@ -471,7 +471,7 @@ defmodule EngramWeb.VaultAccessAttackTest do
       test "MCP baseline: the attack args are VALID (they work on W / read W)", ctx do
         token = credential(ctx, @kind, levels(ctx))
 
-        for t <- Tools.list(), t.name not in ~w(send_feedback list_vaults probe_chat_file) do
+        for t <- Tools.list(), t.name not in ~w(send_feedback list_vaults) do
           body = tool(token, t.name, mcp_args(t.name, ctx.w))
           text = inspect(body)
           refute text =~ "Invalid or missing argument", "#{t.name}: #{text}"
@@ -550,7 +550,6 @@ defmodule EngramWeb.VaultAccessAttackTest do
       "folder" => "Inbox",
       "files" => [%{"download_url" => "https://files.oaiusercontent.com/f1", "file_id" => "f1"}]
     },
-    "probe_chat_files" => %{"files" => [%{"file_id" => "f1"}]},
     "get_notes" => %{"paths" => ["Dir/a.md"], "include_links" => true},
     "search_notes" => %{"query" => "secret"},
     "list_folder" => %{"folder" => "Dir"},

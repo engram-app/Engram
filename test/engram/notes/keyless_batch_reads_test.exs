@@ -136,7 +136,7 @@ defmodule Engram.Notes.KeylessBatchReadsTest do
 
     body =
       conn
-      |> call_tool("get_notes", %{"vault_id" => v.id, "paths" => paths})
+      |> call_tool("get_notes", %{"vault_id" => v.id, "paths" => paths, "format" => "json"})
       |> json_response(200)
 
     refute body["result"]["isError"], inspect(body)

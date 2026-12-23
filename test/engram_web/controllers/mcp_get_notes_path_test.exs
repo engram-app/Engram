@@ -113,7 +113,7 @@ defmodule EngramWeb.McpGetNotesPathTest do
 
     bodies =
       for args <- golden_calls(Enum.map(golden_notes(), &elem(&1, 0))) do
-        conn = get_notes(conn, Map.put(args, "vault_id", vault_id))
+        conn = get_notes(conn, Map.merge(args, %{"vault_id" => vault_id, "format" => "both"}))
         assert conn.status == 200
         normalize(conn.resp_body, hashes)
       end
@@ -151,7 +151,8 @@ defmodule EngramWeb.McpGetNotesPathTest do
 
     on_exit(fn -> :telemetry.detach("json-string-#{inspect(ref)}") end)
 
-    conn = get_notes(ctx.conn, %{"paths" => paths, "vault_id" => to_string(vault.id)})
+    args = %{"paths" => paths, "vault_id" => to_string(vault.id), "format" => "both"}
+    conn = get_notes(ctx.conn, args)
     assert conn.status == 200
 
     reply = Jason.decode!(conn.resp_body)["result"]
@@ -213,7 +214,9 @@ defmodule EngramWeb.McpGetNotesPathTest do
 
     for args <- calls do
       {:ok, plain, plain_s} = Handlers.handle("get_notes", ctx.user, vault, args)
-      {:ok, %Text{} = wire, wire_s} = Handlers.get_notes_wire(ctx.user, vault, args)
+
+      {:ok, %Text{} = wire, wire_s} =
+        Handlers.get_notes_wire(ctx.user, vault, Map.put(args, "format", "both"))
 
       assert wire.bytes == byte_size(plain)
       assert encode.(wire, wire_s) == encode.(plain, plain_s), "args: #{inspect(args)}"

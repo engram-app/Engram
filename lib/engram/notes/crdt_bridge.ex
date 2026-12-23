@@ -165,8 +165,8 @@ defmodule Engram.Notes.CrdtBridge do
   @spec server_doc(lineage()) :: Yex.Doc.t()
   def server_doc(lineage), do: Yex.Doc.with_options(doc_options(server_client_id(lineage)))
 
-  # The client id `Engram.Notes.CanvasHeal` seeds a board under, for every
-  # note. Not the note's server id: a server write that lands before the seed
+  # The client id `Engram.Notes.CanvasHeal` repairs a board under, for every
+  # note, and nothing else mints under. Not the note's server id: a server write that lands before the seed
   # is saved starts that id at clock 0 too, and devices holding the seed would
   # drop the write as ops they already have. Fixed, so a seed repeated after a
   # crash is the same ops and merges as a no-op. The lowest id yjs peers can
@@ -174,13 +174,40 @@ defmodule Engram.Notes.CrdtBridge do
   # concurrent sets of one map key: any edit beats the seed.
   @seed_client_id 1
 
-  @doc "A fresh Y.Doc that mints under the seed client id."
-  @spec seed_doc() :: Yex.Doc.t()
-  def seed_doc, do: Yex.Doc.with_options(doc_options(@seed_client_id))
+  @doc """
+  A copy of `doc` that mints under the seed client id: what a repair writes
+  into, so any concurrent device edit of the same key wins over it. It holds
+  every op of `doc`, so the id's clock goes on where `doc` has it. From clock 0
+  a peer that already holds ops of that id would drop the new ones as known.
+  `adopt/2` brings the ops back.
+  """
+  @spec seed_doc(Yex.Doc.t()) :: {:ok, Yex.Doc.t()} | {:error, term()}
+  def seed_doc(%Yex.Doc{} = doc) do
+    with {:ok, state} <- Yex.encode_state_as_update(doc),
+         do: apply_state(Yex.Doc.with_options(doc_options(@seed_client_id)), state)
+  end
 
-  @doc "Whether `doc` holds ops a `seed_doc/0` minted, deleted ones included."
-  @spec seeded?(Yex.Doc.t()) :: boolean()
-  def seeded?(%Yex.Doc{} = doc), do: clock_of(doc, @seed_client_id) > 0
+  @doc "Applies to `doc`, as one update, what its `seed_doc/1` copy was given since."
+  @spec adopt(Yex.Doc.t(), Yex.Doc.t()) :: :ok | {:error, term()}
+  def adopt(%Yex.Doc{} = doc, %Yex.Doc{} = copy) do
+    with {:ok, sv} <- Yex.encode_state_vector(doc),
+         {:ok, update} <- Yex.encode_state_as_update(copy, sv),
+         do: Yex.apply_update(doc, update)
+  end
+
+  @doc """
+  Whether `doc` holds ops minted under the seed client id, deleted ones
+  included, that the stored `row_state` lacks: a repair not stored yet. Never
+  "at any time": a board repaired long ago is a board like any other. False
+  for a `row_state` that cannot be read.
+  """
+  @spec seeded_since?(Yex.Doc.t(), binary() | nil) :: boolean()
+  def seeded_since?(%Yex.Doc{} = doc, row_state) do
+    case clock_of(doc, @seed_client_id) do
+      0 -> false
+      clock -> match?({:ok, stored} when stored < clock, state_clock(row_state, @seed_client_id))
+    end
+  end
 
   @doc """
   A fresh Y.Doc, with `state` (a v1 update binary) applied when present. Its
@@ -239,12 +266,14 @@ defmodule Engram.Notes.CrdtBridge do
   """
   @spec state_server_clock(binary() | nil, lineage()) ::
           {:ok, non_neg_integer()} | {:error, term()}
-  def state_server_clock(nil, _lineage), do: {:ok, 0}
+  def state_server_clock(state, lineage), do: state_clock(state, server_client_id(lineage))
 
-  def state_server_clock(state, lineage) when is_binary(state) do
+  defp state_clock(nil, _client_id), do: {:ok, 0}
+
+  defp state_clock(state, client_id) when is_binary(state) do
     with {:ok, sv} <- Yex.encode_state_vector_from_update(state),
          {:ok, clocks} <- Yex.decode_state_vector(sv) do
-      {:ok, Map.get(clocks, server_client_id(lineage), 0)}
+      {:ok, Map.get(clocks, client_id, 0)}
     else
       {:error, reason} -> {:error, {:apply_update_failed, reason}}
     end

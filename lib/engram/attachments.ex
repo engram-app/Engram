@@ -62,6 +62,16 @@ defmodule Engram.Attachments do
     from(a in scoped(user, vault), where: is_nil(a.deleted_at))
   end
 
+  @doc "Which of `ids` are live attachments of `vault`: neither deleted nor in the trash."
+  @spec live_ids(map(), map(), [Ecto.UUID.t()]) :: [Ecto.UUID.t()]
+  def live_ids(_user, _vault, []), do: []
+
+  def live_ids(user, vault, ids) do
+    Repo.with_tenant!(user.id, fn ->
+      Repo.all(from(a in scoped_live(user, vault), where: a.id in ^ids, select: a.id))
+    end)
+  end
+
   # Each lost race re-encrypts and re-PUTs once, outside the transaction. Two
   # in a row means the path is being rewritten as fast as we can seal it; the
   # caller gets a 409 and retries against whatever won.

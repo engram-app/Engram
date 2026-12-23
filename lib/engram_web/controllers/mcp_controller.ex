@@ -958,14 +958,8 @@ defmodule EngramWeb.McpController do
 
   # ChatGPT fills `files` itself, so a rejected call is our only evidence of
   # what it sent: record the shape (types and names, never a value).
-  defp record_rejected_files(tool_name, %{} = args)
-       when tool_name in ~w(import_chat_files probe_chat_files probe_chat_file) do
-    _ =
-      if RemoteImport.enabled?(),
-        do: RemoteImport.record_shape(tool_name, RemoteImport.file_args(tool_name, args))
-
-    :ok
-  end
+  defp record_rejected_files("import_chat_files", %{} = args),
+    do: if(RemoteImport.enabled?(), do: RemoteImport.record_shape(args["files"]), else: :ok)
 
   defp record_rejected_files(_tool_name, _args), do: :ok
 
@@ -1789,7 +1783,7 @@ defmodule EngramWeb.McpController do
     send_jsonrpc_error(conn, id, code, message)
   end
 
-  # A tool result can carry MBs of note text (get_notes: up to 4 MB, twice).
+  # A tool result can carry MBs of note text (get_notes: up to 4 MB, twice with format "both").
   # Its large strings are encoded in Rust (`Engram.JsonStrings`); the bytes
   # are the ones `json/2` alone would send. A large reply's binaries are
   # released once it is sent (`EngramWeb.LargeJson`).

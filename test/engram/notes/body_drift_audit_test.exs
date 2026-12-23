@@ -292,7 +292,17 @@ defmodule Engram.Notes.BodyDriftAuditTest do
         assert %{unexplained: 0, at_risk: 0, classes: %{canvas_format_only: 1}} = result
       end)
 
+    # Named once, so a repaired board can be traced, but no gate failed.
+    assert [line] =
+             log
+             |> String.split("\n")
+             |> Enum.filter(&(&1 =~ "body drift audit canvas shown empty"))
+
+    assert line =~ "note_hmac=#{HMAC.hash_id(n.id)}"
+    assert line =~ "reason=canvas_shown_empty"
     refute log =~ "mismatch"
+    refute log =~ n.id
+    refute log =~ "R/old"
   end
 
   test "a live note with no state, no tail and a body is the read-switch blocker",

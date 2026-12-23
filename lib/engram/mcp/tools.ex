@@ -30,9 +30,8 @@ defmodule Engram.MCP.Tools do
         }
 
   # Tools that do NOT operate on a single vault's contents, so they take no
-  # `vault_id`: `list_vaults` spans all of them, `set_vault` has its own, and
-  # `probe_chat_file` reads no vault and must match OpenAI's example exactly.
-  @vault_scoping_exempt ~w(list_vaults set_vault send_feedback probe_chat_file)
+  # `vault_id`: `list_vaults` spans all of them and `set_vault` has its own.
+  @vault_scoping_exempt ~w(list_vaults set_vault send_feedback)
 
   # MCP is stateless HTTP JSON-RPC: there is no session to hold an "active vault"
   # between tool calls, so every vault-scoped tool advertises an optional
@@ -133,11 +132,7 @@ defmodule Engram.MCP.Tools do
     # Not read-only: it imports the chat's files into the vault (spec
     # 2026-12-18 section 7). Idempotent: the same files again report the
     # first import's status instead of importing twice; never overwrites.
-    "import_chat_files" => {"Import Chat Files", false, false, true},
-    # Read-only: the P5 probe stores nothing and fetches nothing; it only
-    # echoes the shape of the `files` argument ChatGPT sends.
-    "probe_chat_files" => {"Probe Chat Files", true, false, true},
-    "probe_chat_file" => {"Probe Chat File", true, false, true}
+    "import_chat_files" => {"Import Chat Files", false, false, true}
   }
 
   @doc "Whether `name` is a tool annotated `readOnlyHint`. Unknown names are not."
@@ -186,8 +181,6 @@ defmodule Engram.MCP.Tools do
       get_attachment_download_target_def(),
       create_upload_link_def(),
       import_chat_files_def(),
-      probe_chat_files_def(),
-      probe_chat_file_def(),
       send_feedback_def()
     ]
     |> Enum.map(&(&1 |> with_vault_id() |> with_annotations()))
@@ -240,7 +233,7 @@ defmodule Engram.MCP.Tools do
         "name" => t.name,
         "title" => t.title,
         "description" => t.description,
-        "inputSchema" => wire_schema(t),
+        "inputSchema" => Map.put(t.inputSchema, "additionalProperties", false),
         "annotations" => t.annotations
       }
 
@@ -259,11 +252,6 @@ defmodule Engram.MCP.Tools do
     end)
   end
 
-  # OpenAI's example has no top-level `additionalProperties`, and this probe
-  # exists to be that example. An unknown key is still refused on the call.
-  defp wire_schema(%{name: "probe_chat_file"} = t), do: t.inputSchema
-  defp wire_schema(t), do: Map.put(t.inputSchema, "additionalProperties", false)
-
   # MCP Apps (spec 2026-12-18 section 6.1): the tool names the `ui://`
   # resource a host renders inline with its result. Hosts without MCP Apps
   # ignore it and show the text, which carries the link. Only while the
@@ -276,36 +264,20 @@ defmodule Engram.MCP.Tools do
   # ChatGPT's `openai/fileParams` (spec 2026-12-18 section 7.2): ChatGPT
   # fills the named argument with `{download_url, file_id}` objects for files
   # in the chat or the user's Library. Other hosts ignore the key.
-  defp wire_meta(name) when name in ~w(import_chat_files probe_chat_files),
-    do: %{"openai/fileParams" => ["files"]}
-
-  defp wire_meta("probe_chat_file"), do: %{"openai/fileParams" => ["file"]}
+  defp wire_meta("import_chat_files"), do: %{"openai/fileParams" => ["files"]}
 
   defp wire_meta(_name), do: nil
 
   # Tools behind a default-off flag: unlisted while it is off (their handler
   # refuses a direct call too).
-  @dark ~w(create_upload_link import_chat_files probe_chat_files probe_chat_file)
+  @dark ~w(create_upload_link import_chat_files)
 
   @doc "Whether `name` is listed only while its feature flag is on."
   @spec dark?(String.t()) :: boolean()
   def dark?(name), do: name in @dark
 
   defp listed?("create_upload_link"), do: Engram.Attachments.UploadLinks.enabled?()
-  # The import and the probes are never listed together: until
-  # `OPENAI_FILE_HOSTS` is set every pull is refused, so only the probes (which
-  # measure the argument shape and the download host) are offered; after it,
-  # only the import.
-  defp listed?("import_chat_files"),
-    do:
-      Engram.Attachments.RemoteImport.enabled?() and
-        Engram.Attachments.RemoteFetch.allowed_hosts() != []
-
-  defp listed?(name) when name in ~w(probe_chat_files probe_chat_file),
-    do:
-      Engram.Attachments.RemoteImport.enabled?() and
-        Engram.Attachments.RemoteFetch.allowed_hosts() == []
-
+  defp listed?("import_chat_files"), do: Engram.Attachments.RemoteImport.enabled?()
   defp listed?(_name), do: true
 
   defp with_annotations(%{name: name} = tool) do
@@ -1033,8 +1005,8 @@ defmodule Engram.MCP.Tools do
           "it links to, and its links that point at no existing note or attachment. " <>
           "Backlinks, and links on section or outline reads, trail an edit: typically " <>
           "under 15 s after an MCP or API write, up to about a minute after a web or live edit. " <>
-          "Notice: from 2027-01-15 at the earliest, the default reply will carry each note once, " <>
-          "as text. Scripts that read structuredContent should pass format: \"json\" now.",
+          "Each note's text comes once, in the text block; pass format: \"json\" to get it " <>
+          "in structuredContent instead.",
       inputSchema: %{
         "type" => "object",
         "properties" => %{
@@ -1065,98 +1037,17 @@ defmodule Engram.MCP.Tools do
           "format" => %{
             "type" => "string",
             "enum" => ["both", "text", "json"],
-            "default" => "both",
+            "default" => "text",
             "description" =>
-              "How the reply carries the notes. both (today's default): the text block and " <>
-                "structuredContent each hold every note body. text: bodies in the text block only, " <>
-                "about half the bytes; structuredContent keeps each note's other fields " <>
-                "(no content or outline). " <>
-                "json: bodies in structuredContent only, plus a one-line text note. " <>
-                "From 2027-01-15 at the earliest the default becomes text; pass json to keep " <>
-                "reading structuredContent."
+              "Where the note text goes. text (default): the text block. json: structuredContent, " <>
+                "for programs. both: each note twice, at double the size."
           }
         },
         "required" => ["paths"]
       },
-      outputSchema: %{
-        "type" => "object",
-        "properties" => %{
-          "notes" => %{
-            "type" => "array",
-            "items" => %{
-              "type" => "object",
-              "properties" => %{
-                # A batch that resolves SOME of its paths succeeded, so a miss
-                # is data here rather than an error the way it is in get_note.
-                # Only `path` and `found` are guaranteed on a miss.
-                "found" => %{"type" => "boolean"},
-                "path" => %{"type" => "string", "description" => "Vault-relative path"},
-                "title" => %{"type" => ["string", "null"]},
-                "folder" => %{"type" => "string"},
-                "tags" => %{"type" => "array", "items" => %{"type" => "string"}},
-                "content" => %{
-                  "type" => "string",
-                  "description" => "Absent when outline: true or format: \"text\" was requested"
-                },
-                "content_hash" => @content_hash_prop,
-                "outline" => %{
-                  "type" => "array",
-                  "description" =>
-                    "Only with outline: true; replaces content. Absent when error is set " <>
-                      "or format: \"text\" was requested",
-                  "items" => %{
-                    "type" => "object",
-                    "properties" => %{
-                      "level" => %{"type" => "integer"},
-                      "heading" => %{"type" => "string"}
-                    },
-                    "required" => ["level", "heading"]
-                  }
-                },
-                "error" => %{
-                  "type" => "string",
-                  "description" =>
-                    "Content or outline absent. With outline: true, the outline could not be " <>
-                      "computed: server busy, the call ran out of time, the note is too complex " <>
-                      "to parse, parsing failed, or the note has invalid UTF-8. Otherwise the " <>
-                      "call's 4 MB content budget was spent by earlier notes: fetch this one " <>
-                      "in its own call"
-                },
-                "backlinks" => %{
-                  "type" => "array",
-                  "items" => %{"type" => "string"},
-                  "description" => "Paths of notes linking to this one (include_links)"
-                },
-                "outgoing" => %{
-                  "type" => "array",
-                  "items" => %{"type" => "string"},
-                  "description" => "Paths of notes this one links to (include_links)"
-                },
-                "attachments" => %{
-                  "type" => "array",
-                  "items" => %{"type" => "string"},
-                  "description" =>
-                    "Paths of attachments this one links to or embeds (include_links). " <>
-                      "Not readable with get_notes"
-                },
-                "unresolved" => %{
-                  "type" => "array",
-                  "items" => %{"type" => "string"},
-                  "description" => "Link targets that match no note or attachment (include_links)"
-                },
-                "links_truncated" => %{
-                  "type" => "boolean",
-                  "description" =>
-                    "true if backlinks, outgoing, attachments, or unresolved was cut off at " <>
-                      "the cap (include_links)"
-                }
-              },
-              "required" => ["path", "found"]
-            }
-          }
-        },
-        "required" => ["notes"]
-      },
+      # No outputSchema, on purpose. A tool that declares one must always send
+      # structuredContent, and Claude Code then shows the model that instead of
+      # the text block: the note text would have to be in both.
       handler: &Handlers.get_notes_wire(&1, &2, &3)
     }
   end
@@ -1833,67 +1724,6 @@ defmodule Engram.MCP.Tools do
         "required" => ["folder", "done", "files"]
       },
       handler: &Handlers.handle("import_chat_files", &1, &2, &3)
-    }
-  end
-
-  defp probe_chat_files_def do
-    %{
-      name: "probe_chat_files",
-      description:
-        "Diagnostic for Engram's ChatGPT file import, used only when the user asks to " <>
-          "probe chat files. It downloads and stores nothing: it reports the field names " <>
-          "and the download host of the `files` ChatGPT fills in, so the import can be " <>
-          "configured. To actually save files, call import_chat_files.",
-      inputSchema: %{
-        "type" => "object",
-        "properties" => %{
-          "files" => %{
-            "type" => "array",
-            "items" => @chat_file_item,
-            "description" => "The files the user attached"
-          }
-        },
-        "required" => ["files"]
-      },
-      outputSchema: %{
-        "type" => "object",
-        "properties" => %{
-          "items" => %{"type" => "integer", "description" => "How many files were passed"},
-          "hosts" => %{
-            "type" => "array",
-            "items" => %{"type" => "string"},
-            "description" => "The download hosts seen"
-          },
-          "fields" => %{
-            "type" => "array",
-            "items" => %{"type" => "string"},
-            "description" => "Field names and types per file (no values)"
-          }
-        },
-        "required" => ["items", "hosts", "fields"]
-      },
-      handler: &Handlers.handle("probe_chat_files", &1, &2, &3)
-    }
-  end
-
-  # The same probe over the one input shape OpenAI documents in full: a single
-  # required `file` behind a `$ref`. If ChatGPT fills this and not `files`, our
-  # schema is at fault; if it fills neither, ChatGPT is.
-  defp probe_chat_file_def do
-    %{
-      probe_chat_files_def()
-      | name: "probe_chat_file",
-        description:
-          "Diagnostic for Engram's ChatGPT file import, used only when the user asks to " <>
-            "probe a chat file. Reports the format of one user-provided file without " <>
-            "downloading or storing it.",
-        inputSchema: %{
-          "type" => "object",
-          "$defs" => %{"OpenAIFile" => @chat_file_item},
-          "properties" => %{"file" => %{"$ref" => "#/$defs/OpenAIFile"}},
-          "required" => ["file"]
-        },
-        handler: &Handlers.handle("probe_chat_file", &1, &2, &3)
     }
   end
 
