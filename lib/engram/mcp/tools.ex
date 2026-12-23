@@ -1073,86 +1073,9 @@ defmodule Engram.MCP.Tools do
         },
         "required" => ["paths"]
       },
-      outputSchema: %{
-        "type" => "object",
-        "properties" => %{
-          "notes" => %{
-            "type" => "array",
-            "items" => %{
-              "type" => "object",
-              "properties" => %{
-                # A batch that resolves SOME of its paths succeeded, so a miss
-                # is data here rather than an error the way it is in get_note.
-                # Only `path` and `found` are guaranteed on a miss.
-                "found" => %{"type" => "boolean"},
-                "path" => %{"type" => "string", "description" => "Vault-relative path"},
-                "title" => %{"type" => ["string", "null"]},
-                "folder" => %{"type" => "string"},
-                "tags" => %{"type" => "array", "items" => %{"type" => "string"}},
-                "content" => %{
-                  "type" => "string",
-                  "description" =>
-                    "Only with format: \"json\" or \"both\", and not with outline: true"
-                },
-                "content_hash" => @content_hash_prop,
-                "outline" => %{
-                  "type" => "array",
-                  "description" =>
-                    "Only with outline: true and format: \"json\" or \"both\"; replaces content. " <>
-                      "Absent when error is set",
-                  "items" => %{
-                    "type" => "object",
-                    "properties" => %{
-                      "level" => %{"type" => "integer"},
-                      "heading" => %{"type" => "string"}
-                    },
-                    "required" => ["level", "heading"]
-                  }
-                },
-                "error" => %{
-                  "type" => "string",
-                  "description" =>
-                    "Content or outline absent. With outline: true, the outline could not be " <>
-                      "computed: server busy, the call ran out of time, the note is too complex " <>
-                      "to parse, parsing failed, or the note has invalid UTF-8. Otherwise the " <>
-                      "call's 4 MB content budget was spent by earlier notes: fetch this one " <>
-                      "in its own call"
-                },
-                "backlinks" => %{
-                  "type" => "array",
-                  "items" => %{"type" => "string"},
-                  "description" => "Paths of notes linking to this one (include_links)"
-                },
-                "outgoing" => %{
-                  "type" => "array",
-                  "items" => %{"type" => "string"},
-                  "description" => "Paths of notes this one links to (include_links)"
-                },
-                "attachments" => %{
-                  "type" => "array",
-                  "items" => %{"type" => "string"},
-                  "description" =>
-                    "Paths of attachments this one links to or embeds (include_links). " <>
-                      "Not readable with get_notes"
-                },
-                "unresolved" => %{
-                  "type" => "array",
-                  "items" => %{"type" => "string"},
-                  "description" => "Link targets that match no note or attachment (include_links)"
-                },
-                "links_truncated" => %{
-                  "type" => "boolean",
-                  "description" =>
-                    "true if backlinks, outgoing, attachments, or unresolved was cut off at " <>
-                      "the cap (include_links)"
-                }
-              },
-              "required" => ["path", "found"]
-            }
-          }
-        },
-        "required" => ["notes"]
-      },
+      # No outputSchema, on purpose. A tool that declares one must always send
+      # structuredContent, and Claude Code then shows the model that instead of
+      # the text block: the note text would have to be in both.
       handler: &Handlers.get_notes_wire(&1, &2, &3)
     }
   end

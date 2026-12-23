@@ -127,7 +127,7 @@ def _text(result: dict) -> str:
 
 
 def _get_notes(api, vault_id: str, paths: list[str]) -> tuple[dict, str, dict]:
-    result = api.mcp_tool("get_notes", {"paths": paths, "vault_id": vault_id})
+    result = api.mcp_tool("get_notes", {"paths": paths, "vault_id": vault_id, "format": "both"})
     return {n["path"]: n for n in result["structuredContent"]["notes"]}, _text(result), result
 
 

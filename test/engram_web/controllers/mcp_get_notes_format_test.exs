@@ -41,7 +41,7 @@ defmodule EngramWeb.McpGetNotesFormatTest do
     r = result(conn, %{"paths" => ["Fmt/A.md"]})
     assert [%{"text" => text}] = r["content"]
     assert text =~ body
-    refute inspect(r["structuredContent"]) =~ "distinctive body text"
+    refute Map.has_key?(r, "structuredContent")
     assert r == result(conn, %{"paths" => ["Fmt/A.md"], "format" => "text"})
   end
 
@@ -52,19 +52,12 @@ defmodule EngramWeb.McpGetNotesFormatTest do
     assert [%{"content" => ^body}] = r["structuredContent"]["notes"]
   end
 
-  # get_notes advertises an outputSchema, and an MCP client (the official TS
-  # SDK's callTool) throws when such a tool succeeds without structuredContent.
-  # So `text` keeps structuredContent, minus the note bodies.
-  test "format text keeps a body-free structuredContent that matches outputSchema",
-       %{conn: conn} do
-    r = result(conn, %{"paths" => ["Fmt/A.md", "Fmt/Missing.md"], "format" => "text"})
-    {:ok, tool_def} = Tools.get("get_notes")
-
-    assert %{"notes" => [found, missing]} = structured = r["structuredContent"]
-    assert {:ok, _} = JSV.validate(structured, JSV.build!(tool_def.outputSchema))
-    refute Map.has_key?(found, "content")
-    assert %{"path" => "Fmt/A.md", "found" => true, "content_hash" => "" <> _} = found
-    assert %{"path" => "Fmt/Missing.md", "found" => false} = missing
+  # Claude Code gives the model structuredContent instead of the text block
+  # when a reply has both, so a body-free one hid the note (#3284 review). A
+  # declared outputSchema would oblige the reply to carry one.
+  test "the tool declares no outputSchema" do
+    {:ok, tool} = Tools.get("get_notes")
+    assert is_nil(tool[:outputSchema])
   end
 
   test "format text carries each body once and the text holds the whole payload",
@@ -83,7 +76,7 @@ defmodule EngramWeb.McpGetNotesFormatTest do
         "format" => "text"
       })
 
-    refute Enum.any?(r["structuredContent"]["notes"], &Map.has_key?(&1, "content"))
+    refute Map.has_key?(r, "structuredContent")
     assert r["isError"] == false
     assert [%{"text" => text}] = r["content"]
     assert text == hd(both["content"])["text"]
@@ -112,8 +105,7 @@ defmodule EngramWeb.McpGetNotesFormatTest do
 
   test "outline reads honour format text", %{conn: conn} do
     r = result(conn, %{"paths" => ["Fmt/A.md"], "outline" => true, "format" => "text"})
-    assert [%{"path" => "Fmt/A.md", "found" => true}] = r["structuredContent"]["notes"]
-    refute Map.has_key?(hd(r["structuredContent"]["notes"]), "outline")
+    refute Map.has_key?(r, "structuredContent")
     assert hd(r["content"])["text"] =~ "Heading"
   end
 

@@ -2725,14 +2725,12 @@ defmodule Engram.MCP.Handlers do
     end
   end
 
-  # `text` (the default) carries every body once, in the text block: structuredContent stays
-  # (get_notes advertises an outputSchema, and a client such as the MCP TS SDK
-  # throws when such a tool succeeds without it) but drops each `content` and
-  # `outline`, the parts the text block already carries.
-  # `json` keeps the payload and shrinks the text block to a stub. Errors pass
-  # through.
-  defp reply_format({:ok, text, %{"notes" => notes}}, :text),
-    do: {:ok, text, %{"notes" => Enum.map(notes, &Map.drop(&1, ["content", "outline"]))}}
+  # `text` (the default) is the text block alone. Clients differ in which part
+  # they give the model: some take structuredContent over the text (Claude
+  # Code), some both. With no structuredContent every one of them shows each
+  # note once. `json` keeps the payload and shrinks the text block to a stub.
+  # Errors pass through.
+  defp reply_format({:ok, text, _structured}, :text), do: {:ok, text}
 
   defp reply_format({:ok, _text, %{"notes" => notes} = structured}, :json),
     do: {:ok, "#{length(notes)} note(s) returned in structuredContent.", structured}

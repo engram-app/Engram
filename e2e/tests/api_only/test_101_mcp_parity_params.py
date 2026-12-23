@@ -86,7 +86,12 @@ def test_get_notes_include_links(scoped):
     while time.monotonic() < deadline:
         resp, status = api.mcp_call(
             "get_notes",
-            {"paths": [target, f"E2E/Nope-{tag}.md"], "include_links": True, "vault_id": vault_id},
+            {
+                "paths": [target, f"E2E/Nope-{tag}.md"],
+                "include_links": True,
+                "vault_id": vault_id,
+                "format": "json",
+            },
         )
         assert status == 200
         result = resp["result"]
