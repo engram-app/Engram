@@ -575,7 +575,8 @@ defmodule Engram.Search do
   def snippet(text, query, chunker \\ nil),
     do: if(byte_size(text) > Markdown.max_chunk(chunker), do: window(text, query), else: text)
 
-  defp window(text, query) do
+  @doc "`text` cut to 1,500 characters around the best match of `query`, as in `snippet/3`."
+  def window(text, query) do
     case best_match(text, query) do
       nil ->
         String.slice(text, 0, @snippet_chars)

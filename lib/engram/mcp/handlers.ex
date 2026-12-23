@@ -128,7 +128,7 @@ defmodule Engram.MCP.Handlers do
         filtered(user, vaults, args, names)
 
       {:ok, :query} ->
-        render_search(Search.search(user, nil, args["query"], opts), names)
+        render_search(Search.search(user, nil, args["query"], opts), names, args["query"])
 
       {:ok, :similar} ->
         path = args["similar_to"]
@@ -153,7 +153,11 @@ defmodule Engram.MCP.Handlers do
         filtered(user, [vault], args, %{})
 
       {:ok, :query} ->
-        render_search(Search.search(user, vault, args["query"], build_search_opts(args)), %{})
+        render_search(
+          Search.search(user, vault, args["query"], build_search_opts(args)),
+          %{},
+          args["query"]
+        )
 
       {:ok, :similar} ->
         path = args["similar_to"]
@@ -314,19 +318,24 @@ defmodule Engram.MCP.Handlers do
     # `all_folders/2` lists the WHOLE vault, not just `folder`'s children (its
     # two reads are cached per vault seq), then `subfolders/3` slices it down
     # in BEAM.
-    # Notes are paged (`cursor`, `limit`; no cursor = first page). Attachments
-    # and subfolders are listed in full on the first page only, so a client
-    # following `next_cursor` does not get them again.
-    with {:ok, %{notes: notes, next_cursor: next}} <-
-           Notes.list_notes_in_folder_page(user, vault, folder, Engram.Pager.opts(args)),
-         {:ok, atts} <-
-           first_page_only(args, fn -> Engram.Attachments.list_in_folder(user, vault, folder) end),
-         {:ok, all_folders} <-
-           first_page_only(args, fn -> all_folders(user, vault) end) do
-      render_folder(
-        {:ok, notes, atts, subfolders(all_folders, folder, recursive?), next},
-        folder
-      )
+    # Attachments and subfolders come first, paged by offset, then the notes,
+    # paged by id (`limit` applies to them). One reply holds what fits in
+    # `Page.max_bytes/0`, so a cursor names either an offset or a note.
+    scope = Pager.scope({:folder_extras, NotesPage.hash("#{recursive?}:#{folder}")}, user, vault)
+
+    with {:ok, extras, next} <-
+           folder_extras(args, scope, fn ->
+             with {:ok, atts} <- Engram.Attachments.list_in_folder(user, vault, folder),
+                  {:ok, all_folders} <- all_folders(user, vault) do
+               {:ok,
+                Enum.map(atts, &{:attachment, &1}) ++
+                  Enum.map(subfolders(all_folders, folder, recursive?), &{:folder, &1})}
+             end
+           end),
+         {:ok, notes, next} <- folder_notes(user, vault, folder, args, extras, next) do
+      atts = for {:attachment, a} <- extras, do: a
+      folders = for {:folder, f} <- extras, do: f
+      render_folder({:ok, notes, atts, folders, next}, folder)
     else
       {:error, :invalid_cursor} -> {:error, "Invalid cursor: restart list_folder without one."}
       error -> render_folder(error, folder)
@@ -1854,7 +1863,12 @@ defmodule Engram.MCP.Handlers do
   # vault_id → vault name; when non-empty (cross-vault mode) each hit is labelled
   # with its vault so the caller knows which vault to act against. Public (doc:
   # false) so the vault-labelling can be unit-tested without standing up Qdrant.
-  def render_search({:ok, results}, names) do
+  # `query` places the window of a hit cut to fit the reply (`fit_hits/2`).
+  def render_search(result, names, query \\ nil)
+
+  def render_search({:ok, results}, names, query) do
+    results = fit_hits(results, query)
+
     text =
       if results == [] do
         "No results found."
@@ -1870,20 +1884,29 @@ defmodule Engram.MCP.Handlers do
   # A spent budget is a PLAN limit, not an outage. Naming the key lets a client
   # tell "upgrade" from "try again later", and matches the `limit_key` the REST
   # 402 carries for the same refusal.
-  def render_search({:error, :search_cap_exceeded, limit}, _names),
+  def render_search({:error, :search_cap_exceeded, limit}, _names, _query),
     do: search_cap_error(limit)
 
-  def render_search({:error, :search_busy}, _names), do: search_busy_error()
+  def render_search({:error, :search_busy}, _names, _query), do: search_busy_error()
 
   # kwsearch down with no sparse store to fall back to (`KeywordStore`).
-  def render_search({:error, :keyword_degraded}, _names),
+  def render_search({:error, :keyword_degraded}, _names, _query),
     do: {:error, Search.keyword_unavailable_message()}
 
   # Was `{:ok, "Search unavailable."}` — an outage reported as success, which
   # no client could distinguish from a genuine zero-hit search, and which a
   # retry loop would never retry.
-  def render_search({:error, reason}, _names),
+  def render_search({:error, reason}, _names, _query),
     do: {:error, Search.input_error_message(reason) || "Search unavailable."}
+
+  # Many whole chunks can pass the reply cap. Then each long one is cut to the
+  # window around its match, so every hit stays: 20 windows are 30,000 characters.
+  @hits_bytes 30_000
+  defp fit_hits(results, query) do
+    if Enum.sum_by(results, &byte_size(&1.text || "")) > @hits_bytes,
+      do: Enum.map(results, &%{&1 | text: Search.window(&1.text || "", query)}),
+      else: results
+  end
 
   # `:recent` when query is blank AND similar_to is absent. `similar_to` and a
   # non-blank query never combine: naming a source note AND asking a question
@@ -2067,8 +2090,42 @@ defmodule Engram.MCP.Handlers do
     Map.merge(payload, %{"vault_id" => id, "vault" => id && names[id]})
   end
 
-  defp first_page_only(%{"cursor" => cursor}, _fun) when cursor not in [nil, ""], do: {:ok, []}
-  defp first_page_only(_args, fun), do: fun.()
+  # The attachments and subfolders of this page. A cursor that is not one of
+  # theirs is a note cursor: they were all listed before it.
+  defp folder_extras(args, scope, list) do
+    with {:ok, offset} <- Pager.decode(scope, args["cursor"]),
+         {:ok, extras} <- list.() do
+      {page, next} = Page.take(extras, offset || 0, &extra_bytes/1)
+      {:ok, page, next && Pager.encode(scope, next)}
+    else
+      {:error, :invalid_cursor} -> {:ok, [], :notes}
+      error -> error
+    end
+  end
+
+  # The notes that fit beside `extras`: none while extras remain.
+  defp folder_notes(_user, _vault, _folder, _args, _extras, next) when is_binary(next),
+    do: {:ok, [], next}
+
+  defp folder_notes(user, vault, folder, args, extras, next) do
+    room = Page.max_bytes() - Enum.sum_by(extras, &extra_bytes/1)
+
+    fit = fn notes ->
+      notes |> Page.take(0, &Page.row_bytes(note_row(&1)), room) |> elem(0) |> length()
+    end
+
+    args = if next == :notes, do: args, else: Map.delete(args, "cursor")
+
+    with {:ok, %{notes: notes, next_cursor: next}} <-
+           Notes.list_notes_in_folder_page(user, vault, folder, [{:fit, fit} | Pager.opts(args)]),
+         do: {:ok, notes, next}
+  end
+
+  defp extra_bytes({:attachment, a}), do: Page.row_bytes(attachment_row(a))
+  defp extra_bytes({:folder, f}), do: Page.row_bytes(f)
+
+  defp note_row(n), do: %{"title" => n.title, "path" => n.path, "tags" => n.tags || []}
+  defp attachment_row(a), do: %{"name" => Path.basename(a.path), "path" => a.path}
 
   @doc false
   # Render list_folder output. Public (doc: false) so both branches — including
@@ -2114,7 +2171,7 @@ defmodule Engram.MCP.Handlers do
           if next_cursor,
             do: [
               "",
-              "More notes remain (truncated). Call list_folder again with cursor: " <>
+              "More entries remain (truncated). Call list_folder again with cursor: " <>
                 "#{next_cursor} until next_cursor is null."
             ],
             else: []
@@ -2125,12 +2182,8 @@ defmodule Engram.MCP.Handlers do
     structured = %{
       # Raw path, not the "(root)" label — this is what a client echoes back.
       "folder" => folder,
-      "notes" =>
-        Enum.map(notes, fn n ->
-          %{"title" => n.title, "path" => n.path, "tags" => n.tags || []}
-        end),
-      "attachments" =>
-        Enum.map(atts, fn a -> %{"name" => Path.basename(a.path), "path" => a.path} end),
+      "notes" => Enum.map(notes, &note_row/1),
+      "attachments" => Enum.map(atts, &attachment_row/1),
       "folders" => folders,
       "next_cursor" => next_cursor,
       "truncated" => next_cursor != nil
@@ -2821,7 +2874,7 @@ defmodule Engram.MCP.Handlers do
   # extra text, so a call that asks for them gets less of it, and `both`
   # sends the text twice.
   defp page_bytes(args) do
-    bytes = if args["include_links"] == true, do: 60_000, else: Page.max_bytes()
+    bytes = if args["include_links"] == true, do: 30_000, else: Page.max_bytes()
     if args["format"] == "both", do: div(bytes, 2), else: bytes
   end
 
