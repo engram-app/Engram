@@ -35,65 +35,6 @@ defmodule Engram.MCP.HandlersPartialReadTest do
 
   defp get(u, v, args), do: Handlers.handle("get_notes", u, v, args)
 
-  # 20 paths x a 10 MB note was ~1 GB on a web node (each note's content is
-  # held a few times: decrypted, formatted, joined, JSON'd twice). The call
-  # returns whole notes until the content budget is spent; the rest answer
-  # with an error and can be fetched in their own call.
-  test "get_notes stops returning content once the call's byte budget is spent", %{
-    user: u,
-    vault: v
-  } do
-    big = String.duplicate("x", div(Handlers.get_notes_budget(), 2) + 1)
-
-    for p <- ["B1.md", "B2.md", "B3.md"] do
-      {:ok, _} =
-        Notes.upsert_note(u, v, %{"path" => p, "content" => big, "mtime" => 1.0}, actor: "api")
-    end
-
-    assert {:ok, text, %{"notes" => [a, b, c]}} =
-             get(u, v, %{"paths" => ["B1.md", "B2.md", "B3.md"]})
-
-    assert a["content"] == big
-    refute Map.has_key?(b, "content")
-    assert b["found"] == true and b["error"] =~ "own call"
-    refute Map.has_key?(c, "content")
-    refute text =~ big <> "\n\n---\n\n" <> big
-
-    # Fetched alone, the same note comes back whole.
-    assert {:ok, _, %{"notes" => [only]}} = get(u, v, %{"paths" => ["B2.md"]})
-    assert only["content"] == big
-  end
-
-  # The cut skips, it does not stop: a note past the budget is reported, and a
-  # smaller note after it still comes back. The big note is incompressible so
-  # its STORED size is over the budget too (the one-statement read cuts on
-  # stored sizes, then carries on greedily).
-  test "get_notes skips a note over the budget and still returns a smaller one after it", %{
-    user: u,
-    vault: v
-  } do
-    big = :crypto.strong_rand_bytes(div(Handlers.get_notes_budget() * 9, 8)) |> Base.encode64()
-
-    for {p, content} <- [
-          {"S1.md", "# S1\n\nsmall one"},
-          {"Big.md", big},
-          {"S2.md", "# S2\n\nsmall two"}
-        ] do
-      {:ok, _} =
-        Notes.upsert_note(u, v, %{"path" => p, "content" => content, "mtime" => 1.0},
-          actor: "api"
-        )
-    end
-
-    assert {:ok, _text, %{"notes" => [s1, b, s2]}} =
-             get(u, v, %{"paths" => ["S1.md", "Big.md", "S2.md"]})
-
-    assert s1["content"] =~ "small one"
-    refute Map.has_key?(b, "content")
-    assert b["found"] == true and b["error"] =~ "own call"
-    assert s2["content"] =~ "small two"
-  end
-
   # Review Focus 5
   test "section returns only that section, through fences, stopping at the next same-level heading",
        %{user: u, vault: v} do

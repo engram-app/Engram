@@ -172,7 +172,6 @@ defmodule Engram.MCP.Tools do
       delete_item_def(),
       restore_deleted_def(),
       get_attachment_upload_target_def(),
-      get_attachment_download_target_def(),
       create_upload_link_def(),
       import_chat_files_def(),
       send_feedback_def()
@@ -200,7 +199,8 @@ defmodule Engram.MCP.Tools do
     "list_tags" => "list_properties",
     "list_fields" => "list_properties",
     "create_folder" => "create_note",
-    "suggest_folder" => "create_note"
+    "suggest_folder" => "create_note",
+    "get_attachment_download_target" => "get_notes"
   }
 
   @spec aliases() :: [tool_def()]
@@ -220,7 +220,8 @@ defmodule Engram.MCP.Tools do
       list_tags_def(),
       list_fields_def(),
       create_folder_def(),
-      suggest_folder_def()
+      suggest_folder_def(),
+      get_attachment_download_target_def()
     ]
     |> Enum.map(fn tool ->
       tool = tool |> with_vault_id() |> with_annotations()
@@ -1048,7 +1049,7 @@ defmodule Engram.MCP.Tools do
     %{
       name: "get_notes",
       description:
-        "Read 1 to 20 notes in full. For a long note, outline returns only its headings and section returns one heading's part. A path with no note is reported in the reply and does not fail the call.",
+        "Read 1 to 20 notes in full. An attachment path returns its download address instead. For a long note, outline returns only its headings and section returns one heading's part. A reply that did not fit ends with next_cursor. A path with nothing there is reported and does not fail the call.",
       inputSchema: %{
         "type" => "object",
         "properties" => %{
@@ -1072,6 +1073,10 @@ defmodule Engram.MCP.Tools do
             "default" => false,
             "description" =>
               "Add the notes linking here, links out, attachments and broken links. Can trail an edit by up to a minute."
+          },
+          "cursor" => %{
+            "type" => "string",
+            "description" => "next_cursor from the last reply, with the same other arguments"
           },
           "format" => %{
             "type" => "string",

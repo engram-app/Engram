@@ -177,7 +177,7 @@ defmodule EngramWeb.McpGetNotesPathTest do
   # text block and structuredContent (`Handlers.get_notes_wire/3`). Its JSON
   # must be the bytes of the plain render (`handle/4`, a joined binary and
   # plain strings) for every shape a call takes, including a note over 1 MB,
-  # a call past the content budget, the appended deprecation/legal lines and
+  # a note cut into parts, the appended deprecation/legal lines and
   # an empty note.
   test "the wire render encodes to the plain render's bytes, call by call", ctx do
     alias Engram.JsonStrings
@@ -212,11 +212,11 @@ defmodule EngramWeb.McpGetNotesPathTest do
       %{"paths" => small ++ big, "outline" => true}
     ]
 
-    for args <- calls do
+    for args <- calls, args = Map.put(args, "format", "both") do
       {:ok, plain, plain_s} = Handlers.handle("get_notes", ctx.user, vault, args)
 
       {:ok, %Text{} = wire, wire_s} =
-        Handlers.get_notes_wire(ctx.user, vault, Map.put(args, "format", "both"))
+        Handlers.get_notes_wire(ctx.user, vault, args)
 
       assert wire.bytes == byte_size(plain)
       assert encode.(wire, wire_s) == encode.(plain, plain_s), "args: #{inspect(args)}"

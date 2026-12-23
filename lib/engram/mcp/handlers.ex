@@ -8,7 +8,7 @@ defmodule Engram.MCP.Handlers do
   alias Engram.Folders.Rows
   alias Engram.JsonStrings
   alias Engram.KeywordStore.Shadow.Opens
-  alias Engram.MCP.{Page, ParseGate, Sections, ToolError}
+  alias Engram.MCP.{NotesPage, Page, ParseGate, Sections, ToolError}
   alias Engram.{Notes, Repo, Search}
   alias Engram.Notes.{Frontmatter, FrontmatterEdit, TitleHeading}
   alias Engram.Workers.EmbedNote
@@ -2782,13 +2782,13 @@ defmodule Engram.MCP.Handlers do
     end
   end
 
-  # Content bytes one get_notes call may return across its notes (an
-  # outline returns no content, so it is never held to it). A client cannot
-  # use 200 MB in one reply either; the first note is always returned whole.
-  @get_notes_budget 4 * 1024 * 1024
-
-  @doc false
-  def get_notes_budget, do: @get_notes_budget
+  # Note text one get_notes reply may carry (`Page.max_bytes/0`); links are
+  # extra text, so a call that asks for them gets less of it, and `both`
+  # sends the text twice.
+  defp page_bytes(args) do
+    bytes = if args["include_links"] == true, do: 60_000, else: Page.max_bytes()
+    if args["format"] == "both", do: div(bytes, 2), else: bytes
+  end
 
   @doc """
   `get_notes` as the MCP controller sends it: `handle/4`'s reply cut down to
@@ -2847,6 +2847,25 @@ defmodule Engram.MCP.Handlers do
         {:error, "section reads one note at a time; pass a single path"}
 
       true ->
+        read_page(user, vault, paths, args, mode)
+    end
+  end
+
+  # One reply's worth of the call, from its cursor on. A cursor is only good
+  # with the arguments it came from: it names a position in `paths`.
+  defp read_page(user, vault, paths, args, mode) do
+    section = args["section"]
+    outline? = args["outline"] == true
+
+    case NotesPage.decode(args["cursor"], length(paths)) do
+      :error ->
+        ToolError.error(
+          :invalid_arguments,
+          "unknown cursor: repeat the same call with next_cursor exactly as returned, or " <>
+            "leave cursor out to start over"
+        )
+
+      {:ok, from} ->
         fetch = fn path ->
           case Notes.get_note(user, vault, path) do
             {:ok, note} -> note
@@ -2863,83 +2882,169 @@ defmodule Engram.MCP.Handlers do
         # text is part of the note) or an outline (no text kept).
         links = links? && if(outline? or is_binary(section), do: :stored, else: :text)
 
+        ctx = %{
+          user: user,
+          vault: vault,
+          outline?: outline?,
+          links: links,
+          gate: gate,
+          mode: mode,
+          bytes: page_bytes(args)
+        }
+
         if is_binary(section) do
           # Section reads take one path, so fetching it up front is fine.
           with {:ok, [{path, note}]} <-
                  narrow_to_section([{hd(paths), fetch.(hd(paths))}], section, gate),
-               do: render_notes(user, [{path, fn -> note end}], outline?, links, gate, mode)
+               do: render_notes(ctx, [{path, fn -> note end}], from)
         else
-          render_notes(
-            user,
-            get_notes_entries(user, vault, paths, outline?, fetch),
-            outline?,
-            links,
-            gate,
-            mode
-          )
+          left = Enum.drop(paths, from.index)
+          render_notes(ctx, get_notes_entries(ctx, left, fetch), from)
         end
     end
   end
 
-  # Content reads: every path in ONE statement, cut at the content budget on
-  # the stored sizes (`Notes.get_notes_within/4`; a note past it is not read,
-  # so the call holds about the budget, not 20 x 10 MB). Outlines return no
-  # content and are never budgeted, so they fetch one note at a time as each
-  # entry renders, releasing its content once the entry is built.
-  defp get_notes_entries(user, vault, paths, false, _fetch),
-    do: Notes.get_notes_within(user, vault, paths, @get_notes_budget)
+  # Content reads: every path in ONE statement, cut at the page size on the
+  # stored sizes (`Notes.get_notes_within/4`; a note past it is not read).
+  # Outlines fetch one note at a time as each entry renders, releasing its
+  # content once the entry is built.
+  defp get_notes_entries(%{outline?: false} = ctx, paths, _fetch),
+    do: Notes.get_notes_within(ctx.user, ctx.vault, paths, ctx.bytes)
 
-  defp get_notes_entries(_user, _vault, paths, true, fetch),
+  defp get_notes_entries(%{outline?: true}, paths, fetch),
     do: Enum.map(paths, &{&1, fn -> fetch.(&1) end})
 
-  # `entries` is [{path, fetch_fn}]. Each note is fetched, budgeted and
-  # rendered before the next, so at most the kept content plus one note is
-  # alive (a whole-note read's link source holds the same content binary,
-  # not a copy). Links are read afterwards for every rendered note in one batch.
+  # `entries` is [{path, fetch_fn}] from the cursor's path on. Each note is
+  # fetched and rendered before the next. The page ends at the first note that
+  # does not fit, so notes keep their order and the cursor is one position. A
+  # note that fits a page of its own is never cut (it keeps its content_hash);
+  # a longer one starts a page and is cut at a heading (`NotesPage.cut/3`).
+  # Links are read afterwards for every rendered note in one batch.
   #
   # `mode` :wire (the MCP reply, `get_notes_wire/3`) escapes each body once
   # for both halves of the reply; once a note is rendered, its plain body
   # stays referenced only as a link source.
-  defp render_notes(user, entries, outline?, links, gate, mode) do
-    {rendered, _spent} =
-      Enum.map_reduce(entries, 0, fn {path, fetch}, spent ->
-        case fetch.() do
-          nil ->
-            {{"Note not found: #{path}", %{"path" => path, "found" => false}, nil}, spent}
+  defp render_notes(ctx, entries, from) do
+    {rendered, _spent, next} =
+      entries
+      |> Enum.with_index(from.index)
+      |> Enum.reduce_while({[], 0, nil}, fn {{path, fetch}, index}, {done, spent, nil} ->
+        at = if index == from.index, do: from, else: %{index: index, offset: 0, hash: nil}
 
-          :over_budget ->
-            {text, payload} = over_budget(path)
-            {{text, payload, nil}, spent}
-
-          :unreadable ->
-            msg = "Not returned: the server could not open this note's stored text."
-            {{"#{path}: #{msg}", %{"path" => path, "found" => true, "error" => msg}, nil}, spent}
-
-          note ->
-            size = if outline?, do: 0, else: byte_size(note.content || "")
-
-            if spent == 0 or spent + size <= @get_notes_budget do
-              # A read the keyword shadow compare may rank (`Shadow.Opens`);
-              # a note cut for the budget below was not opened.
-              :ok = Opens.opened(user.id, note.id)
-              {text, payload} = render_note(note, outline?, gate, mode)
-              {{text, payload, link_source(note, links)}, spent + size}
-            else
-              {text, payload} = over_budget(path)
-              {{text, payload, nil}, spent}
-            end
+        case render_entry(ctx, path, fetch.(), at, ctx.bytes - spent, done == []) do
+          {:ok, entry, size} -> {:cont, {[entry | done], spent + size, nil}}
+          {:cut, entry, next} -> {:halt, {[entry | done], spent, next}}
+          :next_page -> {:halt, {done, spent, NotesPage.encode(index, 0, nil)}}
+          :changed -> {:halt, {:changed, path, nil}}
         end
       end)
 
-    rendered = if links, do: with_links(user, rendered), else: rendered
+    if rendered == :changed do
+      ToolError.error(
+        :version_conflict,
+        "A note changed while you were reading it in parts. Leave cursor out to start over."
+      )
+    else
+      page_reply(ctx, Enum.reverse(rendered), next)
+    end
+  end
+
+  defp page_reply(ctx, rendered, next) do
+    rendered = if ctx.links, do: with_links(ctx.user, rendered), else: rendered
+
+    more =
+      if next,
+        do: [
+          "More remains. Repeat this call with the same arguments and cursor: #{next}"
+        ],
+        else: []
 
     # Each entry's text is iodata until here. :plain joins it into the text
     # block (the one copy of every body); :wire keeps the escaped bodies as
     # pieces of one JSON string and escapes only the headers around them.
-    text = rendered |> Enum.map(&elem(&1, 0)) |> Enum.intersperse("\n\n---\n\n")
-    text = if mode == :wire, do: JsonStrings.Text.new(text), else: IO.iodata_to_binary(text)
+    text = Enum.intersperse(Enum.map(rendered, &elem(&1, 0)) ++ more, "\n\n---\n\n")
+    text = if ctx.mode == :wire, do: JsonStrings.Text.new(text), else: IO.iodata_to_binary(text)
 
-    {:ok, text, %{"notes" => Enum.map(rendered, &elem(&1, 1))}}
+    {:ok, text, %{"notes" => Enum.map(rendered, &elem(&1, 1)), "next_cursor" => next}}
+  end
+
+  defp render_entry(ctx, path, nil, _at, _left, _first?) do
+    {text, payload} = attachment_entry(ctx, path) || missing_entry(path)
+    {:ok, {text, payload, nil}, 0}
+  end
+
+  defp render_entry(_ctx, _path, :over_budget, _at, _left, _first?), do: :next_page
+
+  defp render_entry(_ctx, path, :unreadable, _at, _left, _first?) do
+    msg = "Not returned: the server could not open this note's stored text."
+    {:ok, {"#{path}: #{msg}", %{"path" => path, "found" => true, "error" => msg}, nil}, 0}
+  end
+
+  defp render_entry(%{outline?: true} = ctx, _path, note, _at, left, first?) do
+    {text, payload} = outline_entry(note, ctx.gate)
+    size = IO.iodata_length(text)
+
+    if first? or size <= left do
+      :ok = Opens.opened(ctx.user.id, note.id)
+      {:ok, {text, Map.put(payload, "found", true), link_source(note, ctx.links)}, size}
+    else
+      :next_page
+    end
+  end
+
+  defp render_entry(ctx, _path, note, at, left, first?) do
+    content = note.content || ""
+    size = byte_size(content)
+
+    cond do
+      at.offset > 0 and (at.offset >= size or at.hash != NotesPage.hash(content)) ->
+        :changed
+
+      at.offset == 0 and size <= left ->
+        # A read the keyword shadow compare may rank (`Shadow.Opens`); a note
+        # left for the next page was not opened.
+        :ok = Opens.opened(ctx.user.id, note.id)
+        {text, payload} = render_note(note, ctx.mode)
+        {:ok, {text, payload, link_source(note, ctx.links)}, size}
+
+      not first? ->
+        :next_page
+
+      true ->
+        :ok = Opens.opened(ctx.user.id, note.id)
+        render_part(ctx, note, content, at)
+    end
+  end
+
+  # Part of a note: no content_hash (`partial_read/1`), on the last part too,
+  # so a part can never pass write_note's guard as if it were the whole.
+  defp render_part(ctx, note, content, at) do
+    {part, stop} = NotesPage.cut(content, at.offset, ctx.bytes)
+    size = byte_size(content)
+    {text, payload} = render_note(partial_read(note), ctx.mode, part)
+    label = "**Part of this note:** bytes #{at.offset + 1} to #{stop} of #{size}\n"
+    # Links belong to the note, so they come once, with its first part.
+    links = if at.offset == 0 and ctx.links, do: link_source(note, :stored)
+    entry = {[label, text], Map.put(payload, "partial", true), links}
+
+    if stop == size,
+      do: {:ok, entry, byte_size(part)},
+      else: {:cut, entry, NotesPage.encode(at.index, stop, NotesPage.hash(content))}
+  end
+
+  defp missing_entry(path),
+    do: {"Note not found: #{path}", %{"path" => path, "found" => false}}
+
+  # A path with no note may be a file: say where to download it.
+  defp attachment_entry(ctx, path) do
+    with false <- Path.extname(path) in ["", ".md", ".canvas"],
+         {:ok, text, target} <-
+           handle("get_attachment_download_target", ctx.user, ctx.vault, %{"path" => path}) do
+      {"**Path:** #{path}\n\n#{text}",
+       %{"path" => path, "found" => true, "attachment" => Map.drop(target, ["path"])}}
+    else
+      _ -> nil
+    end
   end
 
   # What the links read gets for a rendered note. A whole-note read hands
@@ -2951,7 +3056,10 @@ defmodule Engram.MCP.Handlers do
   defp link_source(note, _stored_or_none), do: note.id
 
   defp with_links(user, rendered) do
-    payloads = links_payloads(user, for({_t, _p, src} <- rendered, src, do: src))
+    sources = for {_t, _p, src} <- rendered, src, do: src
+    # The cap is shared, so 20 notes cannot return 20 full lists.
+    limit = max(10, div(Engram.Links.backlinks_limit(), max(1, length(sources))))
+    payloads = links_payloads(user, sources, limit)
 
     Enum.map(rendered, fn
       {text, payload, nil} ->
@@ -2966,26 +3074,25 @@ defmodule Engram.MCP.Handlers do
   defp link_id(%{id: id}), do: id
   defp link_id(id), do: id
 
-  defp over_budget(path) do
-    msg =
-      "Not returned: this call's content budget (#{div(@get_notes_budget, 1_048_576)} MB) " <>
-        "is spent. Fetch #{path} in its own call."
+  # `part` is the text to return; the header fields come from the whole note.
+  defp render_note(note, mode, part \\ nil) do
+    body = part || note.content || ""
 
-    {"#{path}: #{msg}", %{"path" => path, "found" => true, "error" => msg}}
-  end
+    payload =
+      note
+      |> note_payload()
+      |> Map.merge(%{
+        "content" => body,
+        "found" => true,
+        "frontmatter" => FrontmatterEdit.properties(note.content || "")
+      })
 
-  defp render_note(note, true, gate, _mode) do
-    {text, payload} = outline_entry(note, gate)
-    {text, Map.put(payload, "found", true)}
-  end
-
-  defp render_note(note, false, _gate, :plain),
-    do: {get_note_iodata(note), Map.put(note_payload(note), "found", true)}
-
-  defp render_note(note, false, _gate, :wire) do
-    {piece, content} = JsonStrings.Text.shared(note.content || "")
-    payload = note |> note_payload() |> Map.merge(%{"content" => content, "found" => true})
-    {get_note_iodata(note, piece), payload}
+    if mode == :wire do
+      {piece, content} = JsonStrings.Text.shared(body)
+      {get_note_iodata(note, piece), %{payload | "content" => content}}
+    else
+      {get_note_iodata(note, body), payload}
+    end
   end
 
   # Both reads are user-scoped by the Links context; vault scoping holds

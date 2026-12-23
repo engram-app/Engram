@@ -59,7 +59,7 @@ defmodule Engram.MCP.HandlersLinksTest do
   # over-budget note or a miss gets no links, but the found notes still see
   # each other (and the over-budget note as a backlink source).
   test "links for several notes come from one batched read each", %{user: u, a: a} do
-    big = "[[A]] " <> String.duplicate("x", Handlers.get_notes_budget())
+    big = "[[A]] " <> String.duplicate("x", Engram.MCP.Page.max_bytes())
 
     seed(u, a, [
       {"A.md", "see [[B]]"},
@@ -73,7 +73,7 @@ defmodule Engram.MCP.HandlersLinksTest do
 
     paths = ["A.md", "B.md", "Big.md", "Nope.md"]
     queries = link_reads.(fn -> send(self(), {:got, get(u, a, %{"paths" => paths})}) end)
-    assert_received {:got, {:ok, _text, %{"notes" => [na, nb, nbig, missing]}}}
+    assert_received {:got, {:ok, _text, %{"notes" => [na, nb], "next_cursor" => next}}}
 
     # 2, still independent of the note count: the target keys incoming edges
     # use (so backlinks only verify spellings a link uses, #2175 delta check),
@@ -87,9 +87,7 @@ defmodule Engram.MCP.HandlersLinksTest do
     assert nb["backlinks"] == ["A.md"]
     assert nb["outgoing"] == ["A.md"]
     assert nb["unresolved"] == ["Ghost"]
-    assert nbig["error"] =~ "own call"
-    refute Map.has_key?(nbig, "backlinks")
-    assert missing == %{"path" => "Nope.md", "found" => false}
+    assert is_binary(next)
   end
 
   # An edge resolved to an attachment was in neither "outgoing" (note paths)
