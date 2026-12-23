@@ -202,9 +202,9 @@ defmodule Engram.Notes.Revisions do
   rescue
     e ->
       Logger.error(
-        "history keep_text failed note_id=#{note.id} err=#{Metadata.safe_reason(e)} " <>
+        "history keep_text failed note=#{HMAC.hash_id(note.id)} err=#{Metadata.safe_reason(e)} " <>
           "at=#{Metadata.format_location(__STACKTRACE__)}",
-        Metadata.with_category(:error, :sync, note_id: note.id)
+        Metadata.with_category(:error, :sync)
       )
 
       :error
@@ -442,8 +442,8 @@ defmodule Engram.Notes.Revisions do
 
   defp refused(note_id) do
     Logger.error(
-      "history version refused note_id=#{note_id}",
-      Metadata.with_category(:error, :sync, note_id: note_id)
+      "history version refused note=#{HMAC.hash_id(note_id)}",
+      Metadata.with_category(:error, :sync)
     )
 
     :error

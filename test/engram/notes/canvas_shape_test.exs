@@ -5,16 +5,18 @@ defmodule Engram.Notes.CanvasShapeTest do
 
     * REST/MCP/web writes seed the maps, never the `content` Y.Text.
     * Reads, the checkpoint and search see a plugin canvas's JSON.
-    * Bad-shape rooms (JSON in the Y.Text) heal on bind and by the
-      `CanvasShape` data migration, both behind the `canvas_shape_heal`
-      kill switch (default off), after a history snapshot of the old body.
+    * Bad-shape rooms (JSON in the Y.Text) heal by the `CanvasShape` data
+      migration, a board only the stored body holds also on bind, both behind
+      the `canvas_shape_heal` kill switch (default off), after a history
+      snapshot of the old body.
   """
   use Engram.DataCase, async: false
+  use Oban.Testing, repo: Engram.Repo
 
   import Ecto.Query
   import ExUnit.CaptureLog
 
-  alias Engram.{Crypto, Notes, Repo, ServiceConfig}
+  alias Engram.{Crypto, Notes, QueryPlan, QueryRecorder, Repo, ServiceConfig}
   alias Engram.DataMigrations.CanvasShape
 
   alias Engram.Notes.{
@@ -30,7 +32,9 @@ defmodule Engram.Notes.CanvasShapeTest do
     Revisions
   }
 
+  alias Engram.Crypto.HMAC
   alias Engram.Test.FakePressure
+  alias Engram.Workers.NoteCommitted
   alias Yex.Sync.SharedDoc
 
   @json ~s({"nodes":[{"id":"n1","type":"text","text":"hello","x":0,"y":0},) <>
@@ -285,17 +289,20 @@ defmodule Engram.Notes.CanvasShapeTest do
       refute_received {:canvas_healed, _, _}
     end
 
-    test "kill switch on: healed in the room, after a recoverable history snapshot",
+    test "kill switch on: an open leaves the text to the sweep, which heals it after a snapshot",
          %{user: u, vault: v} do
       ServiceConfig.put_override(:canvas_shape_heal, true)
       note = bad_shape!(u, v, "b.canvas")
       before = get!(u, v, "b.canvas").content
 
-      doc = bind(u, note)
+      assert CrdtBridge.body_of(bind(u, note)) == @json
+      refute_received {:canvas_healed, _, _}
 
+      assert CanvasHeal.heal_swept(u, v.id, note.id) == :fixed
+      assert_received {:canvas_healed, "text_seeded", "sweep"}
+      doc = bind(u, note)
       assert CrdtBridge.body_of(doc) == ""
       assert nodes(CanvasCodec.project(doc)) == ["n1", "n2"]
-      assert_received {:canvas_healed, "text_seeded", "bind"}
 
       [rev] =
         Repo.with_tenant!(u.id, fn ->
@@ -303,10 +310,6 @@ defmodule Engram.Notes.CanvasShapeTest do
         end)
 
       assert {:ok, ^before} = Revisions.decrypt_pending(rev, u)
-
-      # A structural room binds clean: no second heal.
-      put_state!(u, note.id, doc)
-      _ = bind(u, note)
       refute_received {:canvas_healed, _, _}
     end
   end
@@ -337,20 +340,21 @@ defmodule Engram.Notes.CanvasShapeTest do
           {"same card, other text", :differs},
           {"a card only the body has", :extra}
         ] do
-      test "bind: #{name} is skipped, counted and logged by hashed id", %{user: u, vault: v} do
+      test "#{name} is skipped, counted and logged by hashed id", %{user: u, vault: v} do
         ServiceConfig.put_override(:canvas_shape_heal, true)
         stored = if unquote(stored) == :differs, do: differs(), else: extra_card()
         note = text_beside!(u, v, stored)
         before = get!(u, v, "c.canvas").content
 
-        {doc, log} = with_log(fn -> bind(u, note) end)
+        {:ok, log} = with_log(fn -> CanvasHeal.heal_swept(u, v.id, note.id) end)
+        doc = room_doc(u, note.id)
 
         assert CrdtBridge.body_of(doc) == @json
         assert CanvasCodec.empty?(doc)
-        assert_received {:canvas_healed, "conflict_skipped", "bind"}
+        assert_received {:canvas_healed, "conflict_skipped", "sweep"}
         refute_received {:canvas_healed, "text_seeded", _}
         assert log =~ "canvas heal skipped"
-        assert log =~ Engram.Crypto.HMAC.hash_id(note.id)
+        assert log =~ HMAC.hash_id(note.id)
         refute log =~ note.id
         assert healed_copies(u, note.id) == []
         assert get!(u, v, "c.canvas").content == before
@@ -380,10 +384,209 @@ defmodule Engram.Notes.CanvasShapeTest do
         ~s({"nodes":[{"id":"n1","type":"text","text":"hello","x":0,"y":0}],"edges":[]})
 
       note = text_beside!(u, v, one)
-      doc = bind(u, note)
+      assert CanvasHeal.heal_swept(u, v.id, note.id) == :fixed
 
-      assert nodes(CanvasCodec.project(doc)) == ["n1", "n2"]
-      assert_received {:canvas_healed, "text_seeded", "bind"}
+      assert nodes(CanvasCodec.project(room_doc(u, note.id))) == ["n1", "n2"]
+      assert_received {:canvas_healed, "text_seeded", "sweep"}
+    end
+
+    # The stored body alone (`content_ct`), as an old write left it: a save
+    # through the API would store the codec's own text.
+    defp stored!(user, note_id, text) do
+      {:ok, b} = Crypto.encrypt_note_fields(%{content: text}, user, note_id)
+
+      Engram.Fixtures.write_note_body!(note_id,
+        content_ciphertext: b.content_ciphertext,
+        content_nonce: b.content_nonce
+      )
+    end
+
+    defp stored_text(user, note_id) do
+      {:ok, raw} = Repo.with_tenant(user.id, fn -> Engram.Fixtures.raw_note(note_id) end)
+      {:ok, stored} = Crypto.decrypt_note_fields_stored(raw, user)
+      stored.content || ""
+    end
+
+    defp state_bytes(user, note_id) do
+      {:ok, raw} = Repo.with_tenant(user.id, fn -> Engram.Fixtures.raw_note(note_id) end)
+      {:ok, bytes} = Crypto.decrypt_crdt_state(raw, user)
+      bytes
+    end
+
+    # A board only the stored body holds, beside a doc that never held an op.
+    defp only_body!(user, note_id, text) do
+      put_state!(user, note_id, CrdtBridge.new_doc())
+      stored!(user, note_id, text)
+    end
+
+    @twin_cards ~s({"nodes":[{"id":"a","type":"text","text":"FIRST"},{"id":"a","type":"text","text":"SECOND"}],"edges":[]})
+    @twin_edges ~s({"nodes":[{"id":"a"},{"id":"b"}],"edges":[{"id":"e","fromNode":"a","toNode":"b"},{"id":"e","fromNode":"b","toNode":"a"}]})
+
+    for {what, attr} <- [{"card", :cards}, {"edge", :edges}] do
+      test "a stored-body-only board with one #{what} id twice is skipped and keeps both",
+           %{user: u, vault: v} do
+        ServiceConfig.put_override(:canvas_shape_heal, true)
+        twins = if unquote(attr) == :cards, do: @twin_cards, else: @twin_edges
+        note = write(u, v, "c.canvas", @json)
+        only_body!(u, note.id, twins)
+
+        assert CanvasHeal.heal_swept(u, v.id, note.id) == :ok
+        assert_received {:canvas_healed, "conflict_skipped", "sweep"}
+        assert CanvasCodec.empty?(bind(u, note))
+        assert_received {:canvas_healed, "conflict_skipped", "bind"}
+        refute_received {:canvas_healed, "body_seeded", _}
+        assert stored_text(u, note.id) == twins
+        assert healed_copies(u, note.id) == []
+      end
+    end
+
+    # The JSON sits in the doc's text, a card of it with another value in the
+    # maps (a device's edit), and nothing in the stored body.
+    defp text_and_map!(user, vault, text, card, path \\ "c.canvas") do
+      note = write(user, vault, path, "")
+      {:ok, %{state: state}} = CrdtBridge.merge_plaintext(nil, text)
+      {:ok, doc} = CrdtBridge.doc_from_state(state)
+
+      if card do
+        Yex.Map.set(Yex.Doc.get_map(doc, "nodes"), card["id"], card)
+        Yex.Array.insert_list(Yex.Doc.get_array(doc, "nodes_order"), 0, [card["id"]])
+      end
+
+      put_state!(user, note.id, doc)
+      note
+    end
+
+    test "text and maps that differ on a card, no stored body: skipped, the state untouched",
+         %{user: u, vault: v} do
+      ServiceConfig.put_override(:canvas_shape_heal, true)
+      device = %{"id" => "n1", "type" => "text", "text" => "DEVICE"}
+
+      for {path, text, card} <- [{"a.canvas", @json, device}, {"b.canvas", @twin_cards, nil}] do
+        note = text_and_map!(u, v, text, card, path)
+        before = state_bytes(u, note.id)
+
+        assert CanvasHeal.heal_swept(u, v.id, note.id) == :ok
+        assert_received {:canvas_healed, "conflict_skipped", "sweep"}
+        assert state_bytes(u, note.id) == before
+        assert healed_copies(u, note.id) == []
+      end
+    end
+
+    test "no stored body: the copy holds the text and the maps, and there is nothing to undo",
+         %{user: u, vault: v} do
+      ServiceConfig.put_override(:canvas_shape_heal, true)
+      note = text_and_map!(u, v, @json, %{"id" => "device", "type" => "text", "text" => "mine"})
+
+      assert CanvasHeal.heal_swept(u, v.id, note.id) == :fixed
+      [copy] = healed_copies(u, note.id)
+      {:ok, text} = Repo.with_tenant!(u.id, fn -> Revisions.read_text(copy, u) end)
+      assert Enum.sort(nodes(text)) == ["device", "n1", "n2"]
+      assert text =~ "hello"
+      assert %{counts: %{same_as_before: 1}} = CanvasUndo.run(note_id: note.id, dry_run: false)
+    end
+
+    test "an open judges no text, and a refused body only once", %{user: u, vault: v} do
+      ServiceConfig.put_override(:canvas_shape_heal, true)
+      text = text_beside!(u, v, differs())
+      {_, queries} = QueryRecorder.record(fn -> bind(u, text) end)
+      refute Enum.any?(queries, &(&1.pid == self() and &1.sql =~ "content_ct"))
+      refute_received {:canvas_healed, _, _}
+
+      twins = write(u, v, "twins.canvas", @json)
+      only_body!(u, twins.id, @twin_cards)
+      reads = fn -> Enum.count(body_reads(fn -> bind(u, twins) end), &(&1 =~ "content_ct")) end
+
+      assert reads.() == 1
+      assert_received {:canvas_healed, "conflict_skipped", "bind"}
+      assert reads.() == 0
+      refute_received {:canvas_healed, _, _}
+
+      # Another body is judged anew.
+      write(u, v, "twins.canvas", String.replace(@json, "hello", "other"))
+      put_state!(u, twins.id, CrdtBridge.new_doc())
+      assert reads.() == 1
+    end
+  end
+
+  describe "a repaired board reaches devices that do not have it open (#3136)" do
+    setup %{user: u, vault: v} do
+      heal_switch!(true)
+      EngramWeb.Endpoint.subscribe("sync:#{u.id}:#{v.id}")
+      EngramWeb.Endpoint.subscribe("crdt:#{u.id}:#{v.id}")
+      :ok
+    end
+
+    defp seq(user, vault), do: get!(user, vault, "i.canvas").seq
+
+    defp drop_mail do
+      receive do
+        _ -> drop_mail()
+      after
+        0 -> :ok
+      end
+    end
+
+    # Text in the doc whose stored body is already the board the repair writes
+    # (any checkpoint since the read fix leaves that).
+    defp idle!(user, vault, :text) do
+      note = bad_shape!(user, vault, "i.canvas")
+      :ok = CrdtCheckpoint.checkpoint(user.id, vault.id, note.id, room_doc(user, note.id))
+      note
+    end
+
+    defp idle!(user, vault, :body) do
+      note = write(user, vault, "i.canvas", @json)
+      put_state!(user, note.id, CrdtBridge.new_doc())
+      note
+    end
+
+    for shape <- [:text, :body] do
+      test "swept (#{shape}), the text unchanged: one push, one seq, no embed job",
+           %{user: u, vault: v} do
+        note = idle!(u, v, unquote(shape))
+        %{seq: seq, content_hash: hash, version: version} = get!(u, v, "i.canvas")
+        jobs = length(all_enqueued(worker: NoteCommitted))
+        drop_mail()
+        id = note.id
+
+        assert CanvasHeal.heal_swept(u, v.id, note.id) == :fixed
+
+        assert_receive %Phoenix.Socket.Broadcast{
+          event: "note_yjs_update",
+          payload: %{"note_id" => ^id, "b64" => b64, "seq" => pushed}
+        }
+
+        assert_receive %Phoenix.Socket.Broadcast{event: "crdt_doc_ready"}
+        {:ok, device} = CrdtBridge.doc_from_state(Base.decode64!(b64))
+        assert CrdtBridge.body_of(device) == ""
+        assert nodes(CanvasCodec.project(device)) == ["n1", "n2"]
+
+        healed = get!(u, v, "i.canvas")
+        assert healed.seq > seq
+        assert healed.seq == pushed
+        assert {healed.content_hash, healed.version} == {hash, version}
+        assert length(all_enqueued(worker: NoteCommitted)) == jobs
+
+        # Once: neither a second pass nor another checkpoint sends it again.
+        assert CanvasHeal.heal_swept(u, v.id, note.id) == :ok
+        :ok = CrdtCheckpoint.checkpoint(u.id, v.id, note.id, room_doc(u, note.id))
+        assert seq(u, v) == healed.seq
+        refute_receive %Phoenix.Socket.Broadcast{event: "note_yjs_update"}, 50
+      end
+    end
+
+    test "seeded on open: the room's checkpoint takes one seq", %{user: u, vault: v} do
+      note = idle!(u, v, :body)
+      seq = seq(u, v)
+      on_exit(fn -> CrdtRegistry.terminate_room(note.id) end)
+      {:ok, room} = CrdtRegistry.ensure_started(u.id, v.id, note.id)
+      doc = SharedDoc.get_doc(room)
+
+      :ok = CrdtCheckpoint.checkpoint(u.id, v.id, note.id, doc)
+      healed = seq(u, v)
+      assert healed > seq
+      :ok = CrdtCheckpoint.checkpoint(u.id, v.id, note.id, doc)
+      assert seq(u, v) == healed
     end
   end
 
@@ -438,7 +641,7 @@ defmodule Engram.Notes.CanvasShapeTest do
       assert %{dry_run: true, counts: %{would_restore: 1}, stopped: nil} =
                report = CanvasUndo.run(since: since)
 
-      assert report.notes.would_restore == [Engram.Crypto.HMAC.hash_id(note.id)]
+      assert report.notes.would_restore == [HMAC.hash_id(note.id)]
       refute inspect(report) =~ note.id
       assert report.note =~ "nothing to undo"
       assert version(u, v) == healed
@@ -634,6 +837,150 @@ defmodule Engram.Notes.CanvasShapeTest do
       assert counts == %{}
     end
 
+    test "the key rotation lock refuses the undo, counted, and nothing is written",
+         %{user: u, vault: v, since: since} do
+      repaired!(u, v, @older)
+      healed = version(u, v)
+
+      lock = fn at ->
+        Repo.update_all(from(x in Engram.Accounts.User, where: x.id == ^u.id),
+          set: [dek_rotation_locked_at: at]
+        )
+      end
+
+      lock.(DateTime.utc_now())
+      assert %{counts: counts} = CanvasUndo.run(since: since, dry_run: false)
+      assert counts == %{rotation_locked: 1}
+      lock.(nil)
+      assert version(u, v) == healed
+
+      assert %{counts: %{restored: 1}} = CanvasUndo.run(since: since, dry_run: false)
+    end
+
+    test "an old board with an id twice is not written, however often it runs",
+         %{user: u, vault: v} do
+      note =
+        write(
+          u,
+          v,
+          "u.canvas",
+          ~s({"nodes":[{"id":"a","type":"text","text":"SECOND"}],"edges":[]})
+        )
+
+      now = get!(u, v, "u.canvas")
+
+      Repo.with_tenant!(u.id, fn ->
+        row = Engram.Fixtures.raw_note(note.id)
+        old = %{actor: "canvas_heal", origin: "baseline"}
+        {:ok, id} = Revisions.keep_text(row, u, @twin_cards, old)
+        new = %{actor: "canvas_heal_result", origin: "edit", restored_from_id: id}
+        {:ok, _} = Revisions.keep_text(row, u, now.content, new)
+      end)
+
+      for _ <- 1..2 do
+        assert %{counts: counts} = CanvasUndo.run(note_id: note.id, dry_run: false)
+        assert counts == %{not_restorable: 1}
+      end
+
+      assert version(u, v) == now.version
+    end
+
+    test "restored is said only when the board read back is the old one",
+         %{user: u, vault: v} do
+      note = repaired!(u, v, @older)
+      late = String.replace(@older, ~s(}],"edges"), ~s(},{"id":"late","type":"text"}],"edges"))
+      after_body_write!(fn -> edited!(u, v, note.id, room_doc(u, note.id), late) end)
+
+      assert %{counts: counts} = CanvasUndo.run(note_id: note.id, dry_run: false)
+      assert_received :ran
+      assert counts == %{not_confirmed: 1}
+      assert nodes(get!(u, v, "u.canvas").content) == ["n1", "late"]
+    end
+
+    # Runs `fun` once, right after the next save stored a note's body.
+    defp after_body_write!(fun) do
+      test_pid = self()
+      handler = "after-body-write-#{inspect(test_pid)}"
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      :telemetry.attach(
+        handler,
+        [:engram, :repo, :query],
+        fn _, _, %{query: sql}, _ ->
+          if self() == test_pid and sql =~ "INSERT INTO note_bodies" do
+            :telemetry.detach(handler)
+            fun.()
+            send(test_pid, :ran)
+          end
+        end,
+        nil
+      )
+    end
+
+    test "pressure is asked before each board, and the run resumes where it stopped",
+         %{user: u, vault: v, since: since} do
+      repaired!(u, v, @older)
+      repaired!(u, v, @older, "two.canvas")
+      on_exit(&FakePressure.reset/0)
+      after_body_write!(fn -> FakePressure.set(%{xact_s: 100_000}) end)
+
+      assert %{counts: %{restored: 1} = counts, stopped: :long_xact, next: next} =
+               CanvasUndo.run(since: since, dry_run: false)
+
+      assert map_size(counts) == 1
+      FakePressure.reset()
+
+      assert %{counts: %{restored: 1}, stopped: nil} =
+               CanvasUndo.run(since: since, dry_run: false, from: next)
+
+      assert board(u, v) == Jason.decode!(@older)
+      assert board(u, v, "two.canvas") == Jason.decode!(@older)
+    end
+
+    test "one board's undo reads by index, whatever the size of the history",
+         %{user: u, vault: v} do
+      note = repaired!(u, v, @older)
+      other = write(u, v, "other.md", "x")
+
+      history_reads = fn ->
+        {%{counts: %{would_restore: 1}}, queries} =
+          QueryRecorder.record(fn -> CanvasUndo.run(note_id: note.id) end)
+
+        for %{sql: sql, pid: pid} <- queries,
+            pid == self(),
+            sql =~ ~s(FROM "note_revisions"),
+            do: sql
+      end
+
+      small = history_reads.()
+      now = DateTime.utc_now()
+
+      Repo.insert_all(
+        Revision,
+        for _ <- 1..500 do
+          %{
+            note_id: other.id,
+            user_id: u.id,
+            vault_id: v.id,
+            actor: "sync",
+            origin: "edit",
+            session_started_at: now,
+            closed_at: now,
+            inserted_at: now,
+            updated_at: now
+          }
+        end,
+        skip_tenant_check: true
+      )
+
+      assert history_reads.() == small
+
+      find = Enum.find(small, &(&1 =~ "NOT (exists("))
+      plan = QueryPlan.generic_plan(find, analyze: ["note_revisions"])
+      assert plan =~ ~r/Index Cond: \(?\(?note_id = /
+      refute plan =~ "Seq Scan"
+    end
+
     test "it needs a board or a run" do
       assert_raise ArgumentError, fn -> CanvasUndo.run(dry_run: false) end
     end
@@ -654,19 +1001,17 @@ defmodule Engram.Notes.CanvasShapeTest do
       first =
         ~s({"nodes":[{"id":"n1","type":"text","text":"hello","x":0,"y":0}],"edges":[]})
 
-      note = text_beside!(u, v, first)
+      # An open copies and seeds, and the room dies before the seed is stored.
+      note = write(u, v, "c.canvas", @json)
+      only_body!(u, note.id, first)
       _ = bind(u, note)
-      # From an empty doc, so the save stores `second` alone, not a union with
-      # the text the first state still holds.
-      put_state!(u, note.id, CrdtBridge.new_doc())
-      _ = text_beside!(u, v, second)
+      only_body!(u, note.id, second)
       _ = bind(u, note)
       assert copied_nodes(u, note.id) == [["n1"], ["n2"]]
 
       # Back to the first body: its old pair is not the newest one, and the undo
       # reads only the newest.
-      put_state!(u, note.id, CrdtBridge.new_doc())
-      _ = text_beside!(u, v, first)
+      only_body!(u, note.id, first)
       _ = bind(u, note)
       assert copied_nodes(u, note.id) == [["n1"], ["n2"], ["n1"]]
     end
@@ -674,7 +1019,8 @@ defmodule Engram.Notes.CanvasShapeTest do
     test "a repair that runs again before it was stored uses its pair again, dated now",
          %{user: u, vault: v} do
       one = ~s({"nodes":[{"id":"n1","type":"text","text":"hello","x":0,"y":0}],"edges":[]})
-      note = text_beside!(u, v, one)
+      note = write(u, v, "c.canvas", @json)
+      only_body!(u, note.id, one)
       _ = bind(u, note)
 
       Repo.with_tenant!(u.id, fn ->
@@ -687,7 +1033,48 @@ defmodule Engram.Notes.CanvasShapeTest do
       :fixed = CanvasHeal.heal_swept(u, v.id, note.id)
 
       assert copied_nodes(u, note.id) == [["n1"]]
-      assert %{counts: %{would_restore: 1}} = CanvasUndo.run(since: since)
+      assert %{counts: %{same_as_before: 1}} = CanvasUndo.run(since: since)
+    end
+
+    test "a failed copy is logged by hashed id", %{user: u, vault: v} do
+      note = write(u, v, "c.canvas", @json)
+      row = Repo.with_tenant!(u.id, fn -> Engram.Fixtures.raw_note(note.id) end)
+      attrs = %{actor: "canvas_heal", origin: "baseline"}
+
+      gone = Ecto.UUID.generate()
+
+      raises =
+        with_log(fn ->
+          Repo.with_tenant!(u.id, fn ->
+            Revisions.keep_text(%{row | id: gone}, u, @json, attrs)
+          end)
+        end)
+
+      refuses =
+        with_log(fn ->
+          Repo.with_tenant!(u.id, fn ->
+            Revisions.keep_text(row, u, @json, %{attrs | origin: "x"})
+          end)
+        end)
+
+      for {{result, log}, id} <- [{raises, gone}, {refuses, note.id}] do
+        assert result == :error
+        assert log =~ HMAC.hash_id(id)
+        refute log =~ id
+      end
+    end
+
+    test "the sweep waits after each repair, 200 ms unless configured", %{user: u, vault: v} do
+      previous = Application.fetch_env!(:engram, :canvas_heal_pause_ms)
+      Application.delete_env(:engram, :canvas_heal_pause_ms)
+      on_exit(fn -> Application.put_env(:engram, :canvas_heal_pause_ms, previous) end)
+      ids = for name <- ["one", "two"], do: bad_shape!(u, v, "#{name}.canvas").id
+
+      {us, result} =
+        :timer.tc(fn -> CanvasShape.heal_window(ids, %{repo: Repo, user_id: u.id}) end)
+
+      assert result == {2, false}
+      assert us >= 400_000
     end
 
     # The bodies the repair copied, oldest first.
@@ -760,7 +1147,7 @@ defmodule Engram.Notes.CanvasShapeTest do
   # The SQL this process ran against the body table while `fun` ran. Not a
   # call trace: a decrypt marks the process `:sensitive`, which hides its calls.
   defp body_reads(fun) do
-    {_result, queries} = Engram.QueryRecorder.record(fun)
+    {_result, queries} = QueryRecorder.record(fun)
     for %{sql: sql, pid: pid} <- queries, pid == self(), sql =~ "note_bodies", do: sql
   end
 
@@ -819,15 +1206,6 @@ defmodule Engram.Notes.CanvasShapeTest do
       :ok
     end
 
-    test "bind: no snapshot, no heal", %{user: u, vault: v} do
-      note = bad_shape!(u, v, "b.canvas")
-      doc = bind(u, note)
-
-      assert CrdtBridge.body_of(doc) == @json
-      assert CanvasCodec.empty?(doc)
-      refute_received {:canvas_healed, _, _}
-    end
-
     test "sweep: no snapshot, the note is left for a later pass", %{user: u, vault: v} do
       note = bad_shape!(u, v, "b.canvas")
       assert CanvasHeal.heal_swept(u, v.id, note.id) == :left
@@ -837,7 +1215,7 @@ defmodule Engram.Notes.CanvasShapeTest do
   end
 
   describe "sweep and live rooms" do
-    test "a note with a live room is left (the room heals it on bind)", %{user: u, vault: v} do
+    test "a note with a live room is left for a later pass", %{user: u, vault: v} do
       ServiceConfig.put_override(:canvas_shape_heal, true)
       note = bad_shape!(u, v, "b.canvas")
       _room = live_room(note.id)
@@ -1234,7 +1612,8 @@ defmodule Engram.Notes.CanvasShapeTest do
       )
 
       room = open(u, note)
-      refute_received {:canvas_healed, _, _}
+      assert_received {:canvas_healed, "conflict_skipped", "bind"}
+      refute_received {:canvas_healed, "body_seeded", _}
       save(u, note, room)
 
       {:ok, raw} = Repo.with_tenant(u.id, fn -> Engram.Fixtures.raw_note(note.id) end)

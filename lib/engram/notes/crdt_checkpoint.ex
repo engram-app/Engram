@@ -24,6 +24,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
 
   alias Engram.Notes.{
     BodyDrift,
+    CanvasHeal,
     CrdtBloat,
     CrdtBridge,
     CrdtDeliver,
@@ -298,7 +299,8 @@ defmodule Engram.Notes.CrdtCheckpoint do
             :ok =
               post_commit(note_id, fn ->
                 interleave_hook(:post_commit)
-                announce? = renamed_title != nil or prev_hash != new_hash
+                deliver? = deliver?(fanout, prev_hash, new_hash)
+                announce? = renamed_title != nil or deliver?
                 path = reresolve(user, moved_row, path, announce?)
 
                 # Post-commit, like the announce below: the name index learns a
@@ -307,7 +309,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
                   if renamed_title,
                     do: Engram.Notes.NameIndex.announce(vault_id, note_id, path, renamed_title)
 
-                if prev_hash != new_hash do
+                if deliver? do
                   # Deliver-out gap: a web-editor edit lands ONLY via this checkpoint,
                   # which (unlike REST/MCP writes) never announced. A client not
                   # actively enrolled in the room — e.g. Obsidian — thus never
@@ -316,8 +318,8 @@ defmodule Engram.Notes.CrdtCheckpoint do
                   # deliver_out): live observers already converged via real-time frame
                   # relay, and the room-state push would `GenServer.call` self on the
                   # unbind path (checkpoint runs inside the room process there).
-                  # `prev_hash != new_hash` fires only on a committed content change
-                  # (compaction and the #902 stale-abort both return equal hashes),
+                  # `deliver?` holds only on a committed content change or canvas repair
+                  # (compaction and the #902 stale-abort return equal hashes and no fanout),
                   # so idle compactions and aborted writes raise no spurious re-pull.
                   #
                   # The announce alone does not deliver: a device with the note idle
@@ -391,6 +393,10 @@ defmodule Engram.Notes.CrdtCheckpoint do
 
       :skipped
   end
+
+  # A content change, or `fanout` with equal hashes: a canvas repair
+  # (`checkpoint_write/6`).
+  defp deliver?(fanout, prev_hash, new_hash), do: fanout != nil or prev_hash != new_hash
 
   defp report_abort(note_id, err) do
     :telemetry.execute(@abort_event, %{count: 1}, %{phase: :other})
@@ -485,7 +491,8 @@ defmodule Engram.Notes.CrdtCheckpoint do
   defp carry_out({prev_hash, new_hash, path, title, pruned}, note, shown),
     do: carry_out({prev_hash, new_hash, path, title, pruned, nil}, note, shown)
 
-  # `fanout` is `{state, head, seq, generation}` of a content-changing write, else nil.
+  # `fanout` is `{state, head, seq, generation}` of a content-changing write or
+  # of a canvas repair, else nil.
   defp carry_out(
          {prev_hash, new_hash, path, title, pruned, fanout},
          note,
@@ -624,6 +631,8 @@ defmodule Engram.Notes.CrdtCheckpoint do
         user: user,
         content_key: key,
         row_state: row_state,
+        repaired?:
+          CrdtBridge.shape(note.path) == :canvas and CanvasHeal.repaired?(row_state, union_doc),
         fanout: {raw_state, CrdtTransport.head_marker(union_doc)}
       })
     else
@@ -786,16 +795,30 @@ defmodule Engram.Notes.CrdtCheckpoint do
       prev == content_hash ->
         # Text unchanged: compact the snapshot + prune, but do NOT touch
         # version/seq/content — legacy /changes pullers must not see phantom edits.
+        # Except a canvas repair (`CanvasHeal.repaired?/2`): the text is the
+        # same, but the state holds a board devices could not see before, so
+        # it takes a seq and goes out. Still no NoteCommitted job: the text is
+        # what is already embedded.
+        seq = if m[:repaired?], do: Vaults.next_seq!(vault_id)
+        moved = if seq, do: [seq: seq, crdt_head: nil], else: []
+
         case fenced_update_all(snapshot_fence(note_id, note), note,
                set:
                  [
                    crdt_state_nonce: nonce,
                    dek_version: Crypto.row_version_aad_bound()
-                 ] ++ file_times_set(note, opts)
+                 ] ++ moved ++ file_times_set(note, opts)
              ) do
           {1, _} ->
-            _ = NoteBody.put!({note_id, crdt_state_ciphertext: ct, crdt_state_nonce: nonce})
-            {prev, content_hash, note.path, nil, prune_tail(note_id, vault_id, prune)}
+            head = Keyword.take(moved, [:crdt_head])
+
+            _ =
+              NoteBody.put!(
+                {note_id, [crdt_state_ciphertext: ct, crdt_state_nonce: nonce] ++ head}
+              )
+
+            {prev, content_hash, note.path, nil, prune_tail(note_id, vault_id, prune),
+             seq && {fanout_state, fanout_head, seq, note.crdt_generation}}
 
           {0, _} ->
             fence_missed(note, note_id)
@@ -896,6 +919,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
           changeset.changes
           |> Map.drop([:mtime, :ctime])
           |> Map.put(:updated_at, DateTime.utc_now())
+          |> then(&if(m[:repaired?], do: Map.put(&1, :crdt_head, nil), else: &1))
           |> Map.to_list()
 
         # After the seq bump, before the write: see `DriftedBody`.

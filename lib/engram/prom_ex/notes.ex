@@ -34,8 +34,8 @@ defmodule Engram.PromEx.Notes do
       `%{kind: "text_seeded" | "body_seeded" | "reprojected" | "conflict_skipped",
       source: "bind" | "sweep"}`. A `.canvas` room healed into the codec's shape
       (`Engram.Notes.CanvasHeal`), or, `conflict_skipped`, left because its two
-      copies contradict. `conflict_skipped` counts events (every bind and every
-      walk), not boards.
+      copies contradict. `conflict_skipped` counts events (every walk, and the
+      first bind of a body on a node), not boards.
 
     * `[:engram, :notes, :drifted_body]`: `%{count: 1}`, metadata `%{result:
       "kept" | "already" | "full" | "failed", kind: :text | :canvas | :unknown}`. A

@@ -27,31 +27,50 @@ defmodule Engram.Notes.CanvasUndo do
     * `copy_missing`: the linked copy is gone. Left alone.
     * `copy_unreadable`: it does not decrypt, belongs to another note or fails
       its hash. Left alone.
+    * `not_restorable`: a save cannot store the old board whole (an id twice).
+      Left alone.
+    * `not_confirmed`: written, but the board read back is not the old one
+      (someone edited it meanwhile). Look at it.
+    * `rotation_locked`: the user's encryption key is being rotated. Nothing
+      was written; run it again later.
     * `note_gone`, `failed`
 
-  A board whose stored body was empty has no pair: the heal only filled in the
-  missing copy, so there is nothing to undo.
+  A board whose stored body was empty: if the repair moved its text into the
+  maps, the kept copy is the board as it was, so it counts `same_as_before`; if
+  it only filled in the missing copy there is no pair and nothing to undo.
 
   Brakes: 200-row windows, at most `limit:` (500) writes a call, and a stop on
-  database pressure (`Engram.Backfill.Throttle.pressure/0`). A stopped call
-  returns `next:`; pass it back as `from:`.
+  database pressure (`Engram.Backfill.Throttle.pressure/0`), asked before each
+  board. A stopped call returns `next:`; pass it back as `from:`. `note_id:`
+  reads that note's rows by index and walks nothing.
   """
   import Ecto.Query
 
   alias Engram.Accounts.User
-  alias Engram.Backfill.{IdWindows, Throttle}
-  alias Engram.Crypto.HMAC
+  alias Engram.Backfill.{IdWindows, TenantScan, Throttle}
+  alias Engram.Crypto.{HMAC, RotationGate, RotationInProgressError}
   alias Engram.Logger.Metadata
   alias Engram.Notes
-  alias Engram.Notes.{CanvasHeal, NoteBody, Revision, Revisions}
+
+  alias Engram.Notes.{
+    BodyDrift,
+    CanvasCodec,
+    CanvasHeal,
+    CrdtBridge,
+    NoteBody,
+    Revision,
+    Revisions
+  }
+
   alias Engram.Repo
   alias Engram.Vaults
 
   require Logger
 
   @limit 500
-  @empty_body "boards whose old body was empty are not listed: the repair only filled " <>
-                "in the missing copy and did not change the board, so there is nothing to undo"
+  @written [:restored, :would_restore, :not_confirmed]
+  @empty_body "boards the repair only filled in a missing copy for are not listed: it did " <>
+                "not change them, so there is nothing to undo"
 
   @spec run(keyword()) :: %{
           dry_run: term(),
@@ -67,24 +86,12 @@ defmodule Engram.Notes.CanvasUndo do
 
     dry_run = Keyword.get(opts, :dry_run, true)
     limit = Keyword.get(opts, :limit, @limit)
-    acc = %{counts: %{}, notes: %{}, writes: 0, stopped: nil, next: nil}
+    acc = %{counts: %{}, notes: %{}, writes: 0, stopped: nil, next: opts[:from]}
 
-    step = fn ids, ctx, acc ->
-      case Throttle.pressure() do
-        nil ->
-          acc = window(ids, ctx, opts, dry_run, limit, acc)
-
-          if acc.stopped,
-            do: {:halt, acc},
-            else: {:cont, %{acc | next: {ctx.user_id, List.last(ids)}}}
-
-        reason ->
-          {:halt, %{acc | stopped: reason}}
-      end
-    end
-
-    {:ok, acc} =
-      IdWindows.reduce_all(Revision, acc, step, from: opts[:from], fun_in_tenant: false)
+    acc =
+      if opts[:note_id],
+        do: opts |> heals() |> TenantScan.all() |> undo_each(nil, dry_run, limit, acc),
+        else: walk(opts, dry_run, limit, acc)
 
     %{
       dry_run: dry_run,
@@ -96,39 +103,65 @@ defmodule Engram.Notes.CanvasUndo do
     }
   end
 
-  defp window(ids, ctx, opts, dry_run, limit, acc) do
-    ids
-    |> healed(ctx, opts)
-    |> Enum.reduce_while(acc, fn heal, acc ->
-      outcome = undo(heal, dry_run)
-      hashed = HMAC.hash_id(heal.note_id)
+  defp walk(opts, dry_run, limit, acc) do
+    step = fn ids, ctx, acc ->
+      # Asked here too: most windows hold no board to undo.
+      acc =
+        case Throttle.pressure() do
+          nil -> ids |> healed(ctx, opts) |> undo_each(ctx.user_id, dry_run, limit, acc)
+          reason -> %{acc | stopped: reason}
+        end
 
-      Logger.info(
-        "canvas undo #{outcome} note=#{hashed} dry_run=#{dry_run}",
-        Metadata.with_category(:info, :sync)
-      )
+      if acc.stopped,
+        do: {:halt, acc},
+        else: {:cont, %{acc | next: {ctx.user_id, List.last(ids)}}}
+    end
 
-      acc = %{
-        acc
-        | counts: Map.update(acc.counts, outcome, 1, &(&1 + 1)),
-          notes: Map.update(acc.notes, outcome, [hashed], &[hashed | &1]),
-          writes: acc.writes + if(outcome in [:restored, :would_restore], do: 1, else: 0)
-      }
+    {:ok, acc} =
+      IdWindows.reduce_all(Revision, acc, step, from: opts[:from], fun_in_tenant: false)
 
-      if acc.writes >= limit,
-        do: {:halt, %{acc | stopped: :limit, next: {ctx.user_id, heal.id}}},
-        else: {:cont, acc}
+    acc
+  end
+
+  # `next` is the last board handled, so a stopped run resumes after it.
+  defp undo_each(heals, user_id, dry_run, limit, acc) do
+    Enum.reduce_while(heals, acc, fn heal, acc ->
+      case Throttle.pressure() do
+        nil ->
+          acc = count(acc, heal, undo_gated(heal, dry_run), dry_run)
+          acc = %{acc | next: {user_id, heal.id}}
+          if acc.writes >= limit, do: {:halt, %{acc | stopped: :limit}}, else: {:cont, acc}
+
+        reason ->
+          {:halt, %{acc | stopped: reason}}
+      end
     end)
   end
 
-  # The newest "board the heal wrote" row of each note among `ids`.
-  defp healed(ids, ctx, opts) do
+  defp count(acc, heal, outcome, dry_run) do
+    hashed = HMAC.hash_id(heal.note_id)
+
+    Logger.info(
+      "canvas undo #{outcome} note=#{hashed} dry_run=#{dry_run}",
+      Metadata.with_category(:info, :sync)
+    )
+
+    %{
+      acc
+      | counts: Map.update(acc.counts, outcome, 1, &(&1 + 1)),
+        notes: Map.update(acc.notes, outcome, [hashed], &[hashed | &1]),
+        writes: acc.writes + if(outcome in @written, do: 1, else: 0)
+    }
+  end
+
+  # The rows of `opts` that are the newest "board the heal wrote" of their note.
+  defp heals(opts) do
     actor = CanvasHeal.result_actor()
 
     query =
       from(r in Revision,
         as: :heal,
-        where: r.id in ^ids and r.actor == ^actor,
+        where: r.actor == ^actor,
         order_by: r.id,
         where:
           not exists(
@@ -140,18 +173,28 @@ defmodule Engram.Notes.CanvasUndo do
           )
       )
 
-    query =
-      Enum.reduce(opts, query, fn
-        {:note_id, id}, q -> where(q, [r], r.note_id == ^id)
-        {:since, at}, q -> where(q, [r], r.inserted_at >= ^at)
-        {:until, at}, q -> where(q, [r], r.inserted_at <= ^at)
-        _, q -> q
-      end)
+    Enum.reduce(opts, query, fn
+      {:note_id, id}, q -> where(q, [r], r.note_id == ^id)
+      {:since, at}, q -> where(q, [r], r.inserted_at >= ^at)
+      {:until, at}, q -> where(q, [r], r.inserted_at <= ^at)
+      _, q -> q
+    end)
+  end
+
+  defp healed(ids, ctx, opts) do
+    query = opts |> heals() |> where([r], r.id in ^ids)
 
     case ctx do
       %{user_id: nil, repo: repo} -> repo.all(query)
       %{user_id: user_id} -> Repo.with_tenant!(user_id, fn -> Repo.all(query) end)
     end
+  end
+
+  # As every other write: refused while the user's key is being rotated.
+  defp undo_gated(heal, dry_run) do
+    RotationGate.gated(fn -> undo(heal, dry_run) end)
+  rescue
+    RotationInProgressError -> :rotation_locked
   end
 
   defp undo(%Revision{} = heal, dry_run) do
@@ -162,6 +205,7 @@ defmodule Engram.Notes.CanvasUndo do
       cond do
         same_board?(note.content, before) -> :same_as_before
         not same_board?(note.content, board) -> :changed_since
+        not restorable?(before) -> :not_restorable
         dry_run -> :would_restore
         true -> restore(user, vault, note, before)
       end
@@ -220,10 +264,26 @@ defmodule Engram.Notes.CanvasUndo do
              %{"path" => note.path, "content" => before, "base_hash" => note.content_hash},
              actor: "maintenance"
            ) do
-      :restored
+      if restored?(user, vault, note.id, before), do: :restored, else: :not_confirmed
     else
       {:error, :version_conflict, _} -> :changed_since
       _ -> :failed
     end
+  end
+
+  # Read back as a device or the API gets it, never taken from the save's reply.
+  defp restored?(user, vault, note_id, before) do
+    case Notes.get_note_by_id(user, vault, note_id) do
+      {:ok, note} -> same_board?(note.content, before)
+      _ -> false
+    end
+  end
+
+  # Whether a save keeps all of `before`: the maps hold one element per id.
+  defp restorable?(before) do
+    doc = CrdtBridge.new_doc()
+
+    CanvasCodec.seed_into(doc, before) == :ok and
+      not BodyDrift.contradicts?(CanvasCodec.project(doc), before)
   end
 end

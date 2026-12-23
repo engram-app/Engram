@@ -62,9 +62,12 @@ node through the room, and the REST JSON is gone from the user's point of view.
 - Heal: `CanvasHeal` on bind and the `CanvasShape` sweep, both behind
   `canvas_shape_heal` (default OFF). Before a change, two linked history rows:
   the stored body (actor `canvas_heal`) and the board the heal writes (actor
-  `canvas_heal_result`, `restored_from_id` -> the first). An empty stored body
-  gets neither.
-  They also seed a doc that never held an op from a board only the stored
+  `canvas_heal_result`, `restored_from_id` -> the first). With an empty
+  stored body the first row is the board as the doc held it (text and maps).
+  Only the sweep repairs JSON in the text; a bind judges nothing there, so an
+  open costs the same as with the switch off. A board that stays open in some
+  device is repaired by the first pass after its room closes.
+  Both also seed a doc that never held an op from a board only the stored
   body has (`body_seeded`, #3136): a card added to that blank-looking canvas
   replaced the board. A board the user emptied keeps its ops, so it is not
   seeded.
@@ -72,9 +75,15 @@ node through the room, and the REST JSON is gone from the user's point of view.
   (another value, or a card only the body has): counted `conflict_skipped`,
   logged by hashed id (`canvas heal skipped`), left for a person. It stays
   shown empty on devices.
+  The text and the maps are compared the same way, and so is a board only the
+  stored body has (an id twice would lose a card). A bind remembers that verdict
+  per content hash (`:canvas_conflict` cache, per node).
   Contradiction also covers: an element with no id or an id twice, and two
   overlapping cards of both copies stacked the other way round.
 - A `reprojected` board keeps its CRDT state bytes; only `content_ct` is filled.
+- A repaired board takes a seq and is pushed once even if its text did not
+  change (`CanvasHeal.repaired?/2`, asked by the checkpoint), without an embed
+  job. Before that, idle devices kept the empty board.
 - Sweep brakes: `Throttle.pressure/0` before a pass, each window and each heal,
   and a 200 ms pause per heal.
 - Undo (by hand, `canvas_shape_heal` off first):
@@ -82,6 +91,8 @@ node through the room, and the REST JSON is gone from the user's point of view.
   (or `note_id:`), dry run unless `dry_run: false`. Writes the old stored body
   back through the normal save; never touches a board changed since the heal;
   cards only the state held are removed (kept in history). No force option.
+  Refused under a key rotation lock (`rotation_locked`). `restored` is said only
+  after a read-back; `note_id:` uses the (note_id, inserted_at) index.
   After a key rotation the old copies count `copy_unreadable` (#1713).
 - A move of a canvas keeps its doc as is (`unedited_canvas/3`): re-ingesting a
   stale stored body would delete nodes added since.

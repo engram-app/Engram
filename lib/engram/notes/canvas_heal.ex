@@ -4,9 +4,14 @@ defmodule Engram.Notes.CanvasHeal do
   wrong shape (F4, docs/context/rest-canvas-empty-on-device.md), with no
   operator step. Two doors, one kill switch:
 
-    * on room bind (`Engram.Notes.CrdtPersistence.bind/3`), for a room a
-      device opens;
-    * the `Engram.DataMigrations.CanvasShape` sweep, for every other row.
+    * the `Engram.DataMigrations.CanvasShape` sweep, for every row no room
+      holds open;
+    * on room bind (`Engram.Notes.CrdtPersistence.bind/3`), only for
+      `body_seeded`, which cannot wait (below).
+
+  A repaired board gets a seq and goes out to the vault's devices once, when
+  the checkpoint stores it, even if its text was right all along
+  (`repaired?/2`); an unchanged text queues no embed job.
 
   Kinds (the `kind` tag of `[:engram, :notes, :canvas_healed]`):
 
@@ -23,9 +28,10 @@ defmodule Engram.Notes.CanvasHeal do
       writes the projection; the doc is not changed.
 
   The heal never picks a winner between two copies that contradict
-  (`BodyDrift.contradicts?/2`): a `text_seeded` board whose stored body holds
-  other contents is left as it is, counted `conflict_skipped` and logged by
-  hashed id, for a person to look at.
+  (`BodyDrift.contradicts?/2`), nor between two cards under one id: a board
+  whose stored body or text holds anything the healed board would not is left
+  as it is, counted `conflict_skipped` and logged by hashed id, for a person
+  to look at.
 
   A board the user emptied is never seeded. Its doc still holds the ops that
   made and deleted the cards (a Yjs state vector never shrinks), so only a doc
@@ -42,9 +48,9 @@ defmodule Engram.Notes.CanvasHeal do
   `restored_from_id`. `Engram.Notes.CanvasUndo` restores from that link only.
   The copy is the old board text, not the old CRDT state: an undo writes the
   text's contents back and does not rebuild the old doc.
-  No snapshot, no heal. A note whose stored body is empty gets neither: there
-  is nothing to go back to. A `reprojected` board is not changed, so it has
-  nothing to undo.
+  No snapshot, no heal. Where the stored body is empty, the first copy is the
+  board as the doc held it, text and maps together. A `reprojected` board's
+  state is not changed, so it gets no copy and has nothing to undo.
 
   Accepted risk: the heal (like `CanvasCodec.project/1`) unions the text's
   JSON into the maps, so a node a device deleted while the JSON still sat in
@@ -58,6 +64,7 @@ defmodule Engram.Notes.CanvasHeal do
   import Ecto.Query, only: [from: 2]
 
   alias Engram.Accounts.User
+  alias Engram.Cache
   alias Engram.Crypto
   alias Engram.Crypto.HMAC
   alias Engram.Logger.Metadata
@@ -94,29 +101,43 @@ defmodule Engram.Notes.CanvasHeal do
 
   @doc """
   The bind-time heal of a canvas room's `doc` (snapshot + tail, already
-  loaded). Runs inside bind's tenant transaction. The heal is a doc
-  transaction the room appends and broadcasts like any update. `:noop` when
-  the switch is off, there is nothing to heal, or the history snapshot
-  failed (no snapshot, no heal: the room binds as it was).
+  loaded): only a board the stored body alone holds, and only once. It must
+  happen before a device can edit, or a card added to the blank board would
+  replace it. Runs inside bind's tenant transaction, in the process that starts
+  every room of the node, so nothing else is judged here: a `text_seeded` board
+  is left to the sweep, and a board refused as a conflict is remembered by its
+  `content_hash`, so opening it again reads and compares nothing. The heal is a
+  doc transaction the room appends and broadcasts like any update. `:noop` when
+  the switch is off, there is nothing to heal, or the history snapshot failed
+  (no snapshot, no heal: the room binds as it was).
   """
-  @spec heal_bound(User.t(), Ecto.UUID.t(), Yex.Doc.t()) :: :healed | :noop
-  def heal_bound(user, note_id, doc) do
-    with true <- enabled?(),
-         {kind, :healed} <- heal_doc(user, note_id, doc) do
-      emit(kind, "bind")
-      :healed
-    else
-      {_kind, :conflict} ->
-        emit("conflict_skipped", "bind")
-        :noop
+  @spec heal_bound(User.t(), Ecto.UUID.t(), String.t() | nil, Yex.Doc.t()) :: :healed | :noop
+  def heal_bound(user, note_id, content_hash, doc) do
+    verdict = {note_id, content_hash}
 
-      _ ->
-        :noop
+    with true <- enabled?(),
+         0 <- CrdtBridge.client_count(doc),
+         :miss <- Cache.get(:canvas_conflict, verdict) do
+      case seed_body(user, note_id, doc) do
+        :healed ->
+          emit("body_seeded", "bind")
+          :healed
+
+        :conflict ->
+          if content_hash, do: Cache.put(:canvas_conflict, verdict, true)
+          emit("conflict_skipped", "bind")
+          :noop
+
+        _ ->
+          :noop
+      end
+    else
+      _ -> :noop
     end
   end
 
   # The heal `doc`'s shape needs, `{kind, result}`, or `:none`. Inside the
-  # caller's tenant transaction. Bind and the sweep both start here.
+  # sweep's tenant transaction.
   defp heal_doc(user, note_id, doc) do
     cond do
       CrdtBridge.body_of(doc) != "" -> {"text_seeded", heal_text(user, note_id, doc)}
@@ -126,9 +147,30 @@ defmodule Engram.Notes.CanvasHeal do
   end
 
   @doc """
+  Whether `doc` is the healed form of the row's stored CRDT state `row_state`:
+  the board now sits in the maps, where a device reads it, and in the stored
+  state it did not. The checkpoint asks this when the text it would store is
+  unchanged (`CrdtCheckpoint`): devices still have to get the board. False once
+  the healed state is stored, so it is announced once.
+  """
+  @spec repaired?(binary() | nil, Yex.Doc.t()) :: boolean()
+  def repaired?(nil, _doc), do: false
+
+  def repaired?(row_state, doc) do
+    CrdtBridge.body_of(doc) == "" and not CanvasCodec.empty?(doc) and
+      case CrdtBridge.doc_from_state(row_state) do
+        {:ok, row_doc} ->
+          CrdtBridge.body_of(row_doc) != "" or CrdtBridge.client_count(row_doc) == 0
+
+        {:error, _} ->
+          false
+      end
+  end
+
+  @doc """
   The sweep's heal of one note: `:fixed` (a checkpoint wrote it), `:ok`
-  (nothing to do) or `:left` (try again on a later pass: a live room, which
-  heals the note on its own bind, an unreadable row, a failed snapshot, or a
+  (nothing to do) or `:left` (try again on a later pass: a live room, an
+  unreadable row, a failed snapshot, or a
   checkpoint that lost its fence). Call outside any transaction: it rebuilds
   the doc and checkpoints it like `Engram.Workers.CheckpointNote`.
   """
@@ -237,8 +279,8 @@ defmodule Engram.Notes.CanvasHeal do
     read
   end
 
-  # Inside the caller's tenant transaction: snapshot, then heal, never one
-  # without the other.
+  # Inside the caller's tenant transaction. Without a snapshot the healed doc
+  # is never stored.
   defp heal_text(user, note_id, doc) do
     case CanvasCodec.parse(CrdtBridge.body_of(doc)) do
       {:ok, _} -> heal_parsed_text(user, note_id, doc)
@@ -247,32 +289,46 @@ defmodule Engram.Notes.CanvasHeal do
     end
   end
 
+  # Healed first, then judged on the result: `doc` is the sweep's own copy, and
+  # it is stored only if this answers `:healed`. Skipped as a conflict: the
+  # stored body, the text or the board as the doc held it has something the
+  # healed board does not (another value for a card the maps hold, an id
+  # twice, two overlapping cards the other way round). So with no stored body
+  # the healed board is also the copy of what the state held, text and maps.
   defp heal_parsed_text(user, note_id, doc) do
+    text = CrdtBridge.body_of(doc)
+    held = CanvasCodec.project(doc)
+
     with %Note{} = raw <- NoteBody.get(note_id),
          {:ok, %Note{content: stored}} <- Crypto.decrypt_note_body_stored(raw, user),
+         stored = stored || "",
+         :healed <- CanvasCodec.heal_text_seeded(doc),
          board = CanvasCodec.project(doc),
-         false <- BodyDrift.contradicts?(board, stored || ""),
-         :ok <- snapshot(raw, user, stored || "", board) do
-      :healed = CanvasCodec.heal_text_seeded(doc)
+         false <- Enum.any?([stored, text, held], &BodyDrift.contradicts?(board, &1)),
+         before = if(String.trim(stored) == "", do: board, else: stored),
+         :ok <- snapshot(raw, user, before, board) do
+      :healed
     else
-      true ->
-        Logger.warning(
-          "canvas heal skipped, copies contradict note=#{HMAC.hash_id(note_id)}",
-          Metadata.with_category(:warning, :sync)
-        )
-
-        :conflict
-
-      _ ->
-        :snapshot_failed
+      true -> conflict(note_id)
+      _ -> :snapshot_failed
     end
+  end
+
+  defp conflict(note_id) do
+    Logger.warning(
+      "canvas heal skipped, copies contradict note=#{HMAC.hash_id(note_id)}",
+      Metadata.with_category(:warning, :sync)
+    )
+
+    :conflict
   end
 
   # `doc` never held an op. Seed it with the board the stored body holds, if
   # it holds one: snapshot, then seed, as heal_text/2. Minted in a seed doc
   # and applied as an update, so the ops carry the seed's client id. An empty
   # stored board and text that is not a canvas are `:unparseable`: nothing to
-  # seed.
+  # seed. A body the maps cannot hold whole (an id or a key twice) is a
+  # conflict: the seed would keep one of the two.
   defp seed_body(user, note_id, doc) do
     with %Note{crdt_state_ciphertext: state} = raw when is_binary(state) <- NoteBody.get(note_id),
          {:ok, %Note{content: stored}} when is_binary(stored) <-
@@ -280,17 +336,14 @@ defmodule Engram.Notes.CanvasHeal do
          :canvas_blank_with_body <- BodyDrift.classify(BodyDrift.blank_canvas(), stored, :canvas),
          seed = CrdtBridge.seed_doc(),
          :ok <- CanvasCodec.seed_into(seed, stored),
-         # `nodes` twice, the first empty: the seed holds none of the cards, and
-         # would mark the doc as seeded.
-         true <-
-           not BodyDrift.no_board?(CanvasCodec.project(seed)) or
-             BodyDrift.canvas_data(stored) != :repeated_key,
+         board = CanvasCodec.project(seed),
+         false <- BodyDrift.contradicts?(board, stored),
          {:ok, update} <- Yex.encode_state_as_update(seed) do
-      if snapshot(raw, user, stored, CanvasCodec.project(seed)) == :ok and
-           Yex.apply_update(doc, update) == :ok,
-         do: :healed,
-         else: :snapshot_failed
+      if snapshot(raw, user, stored, board) == :ok and Yex.apply_update(doc, update) == :ok,
+        do: :healed,
+        else: :snapshot_failed
     else
+      true -> conflict(note_id)
       {:error, _} -> :snapshot_failed
       _ -> :unparseable
     end
@@ -313,8 +366,6 @@ defmodule Engram.Notes.CanvasHeal do
   else
     defp snapshot(raw, user, before, board), do: keep_pair(raw, user, before, board)
   end
-
-  defp keep_pair(_raw, _user, "", _board), do: :ok
 
   # A heal whose checkpoint failed runs again: the pair it left is used again.
   defp keep_pair(raw, user, before, board) do

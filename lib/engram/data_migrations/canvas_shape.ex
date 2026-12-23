@@ -15,8 +15,8 @@ defmodule Engram.DataMigrations.CanvasShape do
   A `text_seeded` board whose two copies contradict is skipped and counted
   `conflict_skipped` (`CanvasHeal`); it does not hold the ledger open.
 
-  A note with a live room is left for a later pass (its room heals it on
-  bind; a detached checkpoint would race the room). A note counts as fixed
+  A note with a live room is left for a later pass (a detached checkpoint
+  would race the room). A note counts as fixed
   only once the checkpoint committed it.
 
   A canvas is only known by its encrypted path, so the walk reads every live
@@ -26,7 +26,7 @@ defmodule Engram.DataMigrations.CanvasShape do
   stops after the window that reaches 500 heals (so at most 699). Brakes: the
   database pressure gate (`Engram.Backfill.Throttle.pressure/0`) before a pass,
   each window and each heal, and a pause after each heal, which pushes the board
-  to the vault's devices and queues its embed. Idempotent: a healed room has no text and a projected row
+  to the vault's devices and, if its text changed, queues its embed. Idempotent: a healed room has no text and a projected row
   a body, so `:done` is the first complete walk that fixes nothing.
 
   Kill switch: `enabled?/0` is the `canvas_shape_heal` service override,
