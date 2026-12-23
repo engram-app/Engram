@@ -15,7 +15,7 @@ endpoint and no write path for it.
 Exactly the schema's properties (`Overrides.flag_keys/0`; change both
 together): `keyword_reconcile`, `client_logs_stop_writes`, `plugin_floor_enabled`,
 `plugin_floor`, `paused_accounts`, `folder_path_hash_drop`,
-`notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `notes_path_contract`, `path_write_stop`, `chunks_write_stop`, `analytics_raw_retention`, `body_drift_audit`, `body_audit_leftovers`, `canvas_shape_heal`, `reindex_c3`, `index_key_swap`, `index_window_abort`, `keyword_read`, `keyword_sparse_write`, `index_rebuild`, `rebuild_max_disk_percent`, `rebuild_report`, `keyword_vector_drop`, `keyword_vector_drop_confirm`, and the other DataMigration kill switches
+`notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `notes_path_contract`, `path_write_stop`, `chunks_write_stop`, `analytics_raw_retention`, `body_drift_audit`, `body_audit_leftovers`, `canvas_shape_heal`, `index_duplicate_heal`, `reindex_c3`, `index_key_swap`, `index_window_abort`, `keyword_read`, `keyword_sparse_write`, `index_rebuild`, `rebuild_max_disk_percent`, `rebuild_report`, `keyword_vector_drop`, `keyword_vector_drop_confirm`, and the other DataMigration kill switches
 (`attachment_name_key`, `folder_table_backfill`, `name_terms_backfill`, `note_meta_backfill`,
 `note_name_backfill`, `root_refs`; `FlagKeysTest` fails on any DataMigration kill switch left out). One map in `Overrides` (`@flags`) holds
 them and marks the flags-only ones, so a flags-only key cannot miss the flag-key list. Every key is optional; absent means the
@@ -46,6 +46,12 @@ can set it.
 canvas heal: the `CanvasShape` DataMigration sweep and the bind-time heal in
 `Engram.Notes.CanvasHeal` (docs/context/rest-canvas-empty-on-device.md). Turn it
 on only by a reviewed flags PR, after a staging proof.
+
+`index_duplicate_heal` (boolean, default OFF, DB row fallback on self-host) lets
+the index projection remove a note's extra index paths, keeping the one its row
+has (docs/context/crdt-index-room.md, #3216). Off stops it before the next run;
+it does not put removed entries back. Turn it on only by a reviewed flags PR,
+after a staging proof.
 
 `drifted_body_copy` (boolean, default ON, DB row fallback on self-host) is the
 kill switch of the history copy a save makes before it replaces text only the
