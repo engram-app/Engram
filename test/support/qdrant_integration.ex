@@ -26,6 +26,8 @@ defmodule Engram.QdrantIntegration do
       :cloud
       |> QdrantLayout.desired_strict()
       |> Map.merge(QdrantLayout.unindexed_refused(:cloud))
+      # Prod has this one (read 2026-12-23), but not from us.
+      |> Map.put("unindexed_filtering_update", false)
       |> Map.put("enabled", true)
 
     {:ok, %{status: 200}} =
