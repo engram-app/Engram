@@ -350,6 +350,36 @@ class ObsidianInstance:
         """
         return self._read_data_json_resilient()[0]
 
+    async def wait_for_saved_data(
+        self,
+        cdp: CdpClient,
+        ready: Callable[[dict], object],
+        what: str,
+        *,
+        before_each: Callable[[], Awaitable[object]] | None = None,
+        timeout: float = 60,
+        interval: float = 0.5,
+    ) -> dict:
+        """Save the plugin's state and read data.json until `ready(data)` holds.
+
+        One save can race a write the plugin has not made yet, so poll.
+        `before_each` runs ahead of every save. `what` names the wait in the
+        error; note rows stay out of it, only the keys are listed.
+        """
+        deadline = time.monotonic() + timeout
+        data: dict = {}
+        while time.monotonic() < deadline:
+            if before_each:
+                await before_each()
+            await cdp.persist_plugin_data()
+            data = self.read_data_json()
+            if ready(data):
+                return data
+            await asyncio.sleep(interval)
+        raise TimeoutError(
+            f"precondition: data.json never had {what} within {timeout}s; keys={sorted(data)}"
+        )
+
     def _read_data_json_resilient(self) -> tuple[dict, Path]:
         """Read data.json the way the plugin does (plugin-data-io.ts): primary,
         then .bak, then .tmp. Its atomic write stages .tmp, demotes the live

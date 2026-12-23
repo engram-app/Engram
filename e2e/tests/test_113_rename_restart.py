@@ -46,16 +46,10 @@ SETTLE_S = 10
 
 
 async def _wait_saved_row(inst, cdp, path: str, field: str) -> None:
-    """Poll until data.json holds `field` on the sync row of `path`."""
-    deadline = time.monotonic() + 30
-    rows: dict = {}
-    while time.monotonic() < deadline:
-        await cdp.persist_plugin_data()
-        rows = inst.read_data_json().get("syncState") or {}
-        if (rows.get(path) or {}).get(field) is not None:
-            return
-        await asyncio.sleep(0.5)
-    raise AssertionError(f"precondition: no saved `{field}` for {path}: {rows.get(path)}")
+    def has_field(data: dict) -> bool:
+        return ((data.get("syncState") or {}).get(path) or {}).get(field) is not None
+
+    await inst.wait_for_saved_data(cdp, has_field, f"`{field}` on the row of {path}", timeout=30)
 
 
 # Runs before the plugin loads. Obsidian puts a new instance into
@@ -66,8 +60,17 @@ _WATCH_STARTUP_PASS = """
     const id = %s, all = app.plugins.plugins;
     if (all[id]) throw new Error('the plugin is loaded already: too late to watch');
     const pass = window.__e2ePass = { state: 'not started', notes: {} };
+    const undo = [];
+    window.__e2eStopWatching = () => {
+        undo.splice(0).forEach((step) => step());
+        // Still our setter when no plugin instance came: a later load is not ours.
+        if (!all[id]) delete all[id];
+        delete window.__e2ePass;
+        delete window.__e2eStopWatching;
+    };
     const watch = (manager) => {
         const { projectedText, applyLocalEdit } = manager;
+        undo.push(() => Object.assign(manager, { projectedText, applyLocalEdit }));
         const note = (docId) => (pass.notes[docId] ??= {});
         manager.projectedText = async function (docId) {
             const text = await projectedText.apply(this, arguments);
@@ -91,6 +94,7 @@ _WATCH_STARTUP_PASS = """
                 configurable: true, enumerable: true, writable: true, value: plugin,
             });
             const before = plugin.reconcileThenReplayGateJournal;
+            undo.push(() => { plugin.reconcileThenReplayGateJournal = before; });
             plugin.reconcileThenReplayGateJournal = async function () {
                 await before.apply(this, arguments);
                 pass.state = 'waiting for crdtManager';
@@ -128,6 +132,17 @@ async def _wait_startup_pass(cdp, note_id: str, disk: str) -> None:
         await asyncio.sleep(0.5)
 
 
+async def _stop_watching(cdp) -> None:
+    """Take the hooks off again: B is shared, later tests get the plain plugin."""
+    await cdp.evaluate("(window.__e2eStopWatching?.(), true)")
+
+
+async def _load_if_missing(cdp) -> None:
+    """A reload that failed halfway leaves the plugin disabled."""
+    if not await cdp.evaluate(f"!!{PLUGIN_PATH}"):
+        await cdp.reload_plugin()
+
+
 def _snapshot(api, vaults: dict, folder: str) -> dict[str, dict[str, str]]:
     """{place: {path: text}} under `folder` for the server and each device."""
     paths = [n["path"] for n in api.get_manifest()["notes"] if n["path"].startswith(f"{folder}/")]
@@ -137,10 +152,12 @@ def _snapshot(api, vaults: dict, folder: str) -> dict[str, dict[str, str]]:
     return places
 
 
-async def _wait_settled(api, vaults: dict, folder: str, edit: str) -> dict[str, dict[str, str]]:
+async def _wait_settled(
+    api, vaults: dict, folder: str, edit: str
+) -> tuple[dict[str, dict[str, str]], bool]:
     """Poll until server and devices hold the same files, with `edit` among
-    them, unchanged for SETTLE_S. At the deadline the last state is returned:
-    the caller's checks say what is wrong with it."""
+    them, unchanged for SETTLE_S. Returns the last state and whether that
+    happened: the caller's checks say what is wrong with it."""
     deadline = time.monotonic() + DELIVERY_TIMEOUT
     places: dict = {}
     agreed: dict | None = None
@@ -157,9 +174,9 @@ async def _wait_settled(api, vaults: dict, folder: str, edit: str) -> dict[str, 
         elif places != agreed:
             agreed, since = places, time.monotonic()
         elif time.monotonic() - since >= SETTLE_S:
-            break
+            return places, True
         await asyncio.sleep(1)
-    return places
+    return places, False
 
 
 def _problems(places: dict, new: str, base: str, edit: str, peer: str | None) -> list[str]:
@@ -221,14 +238,20 @@ async def _rename_edit_restart(inst_a, inst_b, cdp_b, api, restart, peer_edits: 
             "precondition: B lost its login in the restart"
         )
         await _wait_startup_pass(cdp_b, note_id, edited)
+        await _stop_watching(cdp_b)
         assert not await cdp_b.check_stream_connected(), "precondition: B must start offline"
         assert api.get_note(old) and not api.get_note(new), (
             "precondition: the server must not have the rename before B reconnects"
         )
     except BaseException:
-        # The reload cases run on the suite's shared B: never leave it offline.
+        # The reload cases run on the suite's shared B: never leave it offline,
+        # hooked or without its plugin.
         await run_cleanup(
-            True, ("allow B's socket", cdp_b.allow_socket), ("reconnect B", cdp_b.reconnect_stream)
+            True,
+            ("stop watching B", lambda: _stop_watching(cdp_b)),
+            ("allow B's socket", cdp_b.allow_socket),
+            ("load B's plugin", lambda: _load_if_missing(cdp_b)),
+            ("reconnect B", cdp_b.reconnect_stream),
         )
         raise
 
@@ -237,8 +260,10 @@ async def _rename_edit_restart(inst_a, inst_b, cdp_b, api, restart, peer_edits: 
     await cdp_b.wait_for_stream_connected()
     await cdp_b.wait_for_crdt_queue_drain(timeout=60)
     vaults = {"A": inst_a.vault_path, "B": inst_b.vault_path}
-    places = await _wait_settled(api, vaults, folder, edit)
+    places, settled = await _wait_settled(api, vaults, folder, edit)
     problems = _problems(places, new, base, edit, peer)
+    if not settled:
+        problems.append(f"server and devices never agreed for {SETTLE_S} s")
     assert not problems, f"{problems}\nstate: {places}"
     assert api.wait_for_note_id(new) == note_id, "the rename made a second note"
 
