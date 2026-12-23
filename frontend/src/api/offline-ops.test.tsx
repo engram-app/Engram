@@ -1360,8 +1360,8 @@ describe("a note's local store that does not open", () => {
 		await page.connect();
 		act(() => page.result.current.del.mutate({ id: "a", path: "a.md" }));
 		act(() => page.result.current.create.mutate({ folder: "", id: OTHER }));
-		await act(() => vi.waitFor(() => expect(server.has(OTHER)).toBe(true), 3000));
-		expect(server.has("a")).toBe(false);
+		// Two notes, so either may be first.
+		await act(() => vi.waitUntil(() => server.has(OTHER) && !server.has("a"), 3000));
 		expect(text(NEW())).toBe("");
 		page.close();
 		page = await openPage();
