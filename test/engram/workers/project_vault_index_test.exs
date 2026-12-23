@@ -101,15 +101,13 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
   defp index_entries(ctx, note_id),
     do: Map.filter(index_entries(ctx), fn {_path, entry} -> entry["note_id"] == note_id end)
 
-  # One run to notice the duplicates, then move that sighting back an hour.
-  defp duplicates_seen_an_hour_ago(ctx, note_ids) do
+  # One run to notice the duplicates, then move every sighting back an hour. A
+  # duplicate the heal never touches (no entry at the row's path) has none.
+  defp duplicates_seen_an_hour_ago(ctx) do
     :ok = run(ctx)
-
-    for id <- note_ids do
-      key = {ctx.vault.id, id}
-      {:ok, {hash, since}} = Engram.Cache.get(:index_duplicate_first_seen, key)
-      :ok = Engram.Cache.put(:index_duplicate_first_seen, key, {hash, since - 3_600_000})
-    end
+    {:ok, seen} = Engram.Cache.get(:index_duplicate_first_seen, ctx.vault.id)
+    earlier = Map.new(seen, fn {id, {hash, since}} -> {id, {hash, since - 3_600_000}} end)
+    :ok = Engram.Cache.put(:index_duplicate_first_seen, ctx.vault.id, earlier)
   end
 
   defp tenant_index_ciphertext(ctx) do
@@ -562,7 +560,7 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
       seed_index(ctx, [{"Old/n.md", n.id}, {"New/n.md", n.id}, {"Older/n.md", n.id}])
       assert map_size(index_entries(ctx, n.id)) == 3
 
-      duplicates_seen_an_hour_ago(ctx, [n.id])
+      duplicates_seen_an_hour_ago(ctx)
       attach_projection_telemetry()
       assert :ok = run(ctx)
 
@@ -580,7 +578,7 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
       seed_index(ctx, [{"Old/n.md", n.id}, {"New/n.md", n.id}])
 
       {:ok, room} = CrdtIndexRegistry.ensure_observed(ctx.user.id, ctx.vault.id)
-      duplicates_seen_an_hour_ago(ctx, [n.id])
+      duplicates_seen_an_hour_ago(ctx)
       assert :ok = run(ctx)
 
       assert read_live(room, "Old/n.md") == nil
@@ -609,10 +607,57 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
       assert map_size(index_entries(ctx, n.id)) == 2
 
       # Another path for the note starts the hour again.
-      duplicates_seen_an_hour_ago(ctx, [n.id])
+      duplicates_seen_an_hour_ago(ctx)
       seed_index(ctx, [{"Old/n.md", n.id}, {"New/n.md", n.id}, {"Newer/n.md", n.id}])
       assert :ok = run(ctx)
       assert map_size(index_entries(ctx, n.id)) == 3
+    end
+
+    # The hour must be this duplicate's own. The same two paths come back when a
+    # rename lands and the user renames the note back.
+    test "a duplicate that resolved and came back waits a new hour", ctx do
+      ServiceConfig.put_override(:index_duplicate_heal, true)
+      n = note(ctx, "Old/n.md")
+      seed_index(ctx, [{"Old/n.md", n.id}, {"New/n.md", n.id}])
+      duplicates_seen_an_hour_ago(ctx)
+
+      assert {:ok, _} = Notes.genesis_crdt_note(ctx.user, ctx.vault, n.id, "New/n.md")
+      seed_index(ctx, [{"Old/n.md", n.id}])
+      assert map_size(index_entries(ctx, n.id)) == 2
+
+      # No run saw the vault clean: the row's own path tells the two apart.
+      assert :ok = run(ctx)
+      assert map_size(index_entries(ctx, n.id)) == 2
+    end
+
+    test "a clean run forgets the duplicates it saw before", ctx do
+      ServiceConfig.put_override(:index_duplicate_heal, true)
+      n = note(ctx, "Old/n.md")
+      seed_index(ctx, [{"Old/n.md", n.id}, {"New/n.md", n.id}])
+      duplicates_seen_an_hour_ago(ctx)
+
+      {:ok, _} = Notes.genesis_crdt_note(ctx.user, ctx.vault, n.id, "New/n.md")
+      assert :ok = run(ctx)
+      {:ok, _} = Notes.genesis_crdt_note(ctx.user, ctx.vault, n.id, "Old/n.md")
+      assert Map.keys(index_entries(ctx, n.id)) == ["Old/n.md"]
+
+      seed_index(ctx, [{"New/n.md", n.id}])
+      assert :ok = run(ctx)
+      assert map_size(index_entries(ctx, n.id)) == 2
+    end
+
+    test "one duplicate resolving is forgotten while another still stands", ctx do
+      ServiceConfig.put_override(:index_duplicate_heal, true)
+      a = note(ctx, "Old/a.md")
+      b = note(ctx, "b.md")
+      seed_index(ctx, [{"Old/a.md", a.id}, {"New/a.md", a.id}, {"b.md", b.id}, {"b2.md", b.id}])
+      assert :ok = run(ctx)
+
+      {:ok, _} = Notes.genesis_crdt_note(ctx.user, ctx.vault, a.id, "New/a.md")
+      assert :ok = run(ctx)
+
+      {:ok, seen} = Engram.Cache.get(:index_duplicate_first_seen, ctx.vault.id)
+      assert Map.keys(seen) == [b.id]
     end
 
     test "a note the heal cannot read does not stop the vault's other renames", ctx do
@@ -627,11 +672,6 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
         )
       end)
 
-      Engram.Cache.put(:index_duplicate_first_seen, {ctx.vault.id, bad.id}, {
-        :erlang.phash2(["Bad/n.md", "Bad2/n.md"]),
-        0
-      })
-
       log = ExUnit.CaptureLog.capture_log(fn -> assert :ok = run(ctx) end)
 
       assert log =~ "could not heal duplicate paths"
@@ -644,7 +684,7 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
       n = note(ctx, "orig.md")
       seed_index(ctx, [{"x.md", n.id}, {"y.md", n.id}])
 
-      duplicates_seen_an_hour_ago(ctx, [n.id])
+      duplicates_seen_an_hour_ago(ctx)
       attach_projection_telemetry()
       assert :ok = run(ctx)
 
@@ -695,7 +735,7 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
           end)
         end)
 
-      duplicates_seen_an_hour_ago(ctx, [n.id])
+      duplicates_seen_an_hour_ago(ctx)
       assert :ok = run(ctx)
 
       assert %{"note_id" => id} = read_live(room, "Fresh/n.md")
@@ -712,7 +752,7 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
       n = note(ctx, "Old/n.md")
       seed_index(ctx, [{"Old/n.md", n.id}, {"New/n.md", n.id}])
 
-      duplicates_seen_an_hour_ago(ctx, [n.id])
+      duplicates_seen_an_hour_ago(ctx)
       assert :ok = run(ctx)
       assert Map.keys(index_entries(ctx, n.id)) == ["Old/n.md"]
 
@@ -732,7 +772,7 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
 
       seed_index(ctx, [{"Old/n.md", theirs.id}, {"New/n.md", theirs.id}])
 
-      duplicates_seen_an_hour_ago(ctx, [theirs.id])
+      duplicates_seen_an_hour_ago(ctx)
       assert :ok = run(ctx)
       assert map_size(index_entries(ctx, theirs.id)) == 2
     end

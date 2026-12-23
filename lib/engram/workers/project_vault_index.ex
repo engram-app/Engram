@@ -332,13 +332,14 @@ defmodule Engram.Workers.ProjectVaultIndex do
   # no note content. A note with no entry at its row path stays as it is, since
   # nothing says which path is right. Healed or not, this run projects none of
   # them: a healed note's kept entry already agrees with its row.
-  defp heal_duplicates(_user, _vault_id, duplicates) when duplicates == %{}, do: 0
+  defp heal_duplicates(_user, vault_id, duplicates) when duplicates == %{} do
+    if heal_enabled?(), do: Cache.evict_local(@duplicate_cache, vault_id)
+    0
+  end
 
   defp heal_duplicates(user, vault_id, duplicates) do
     healed =
-      if heal_enabled?(),
-        do: remove_extra_paths(user, %{id: vault_id}, long_standing(vault_id, duplicates)),
-        else: 0
+      if heal_enabled?(), do: remove_extra_paths(user, %{id: vault_id}, duplicates), else: 0
 
     left = map_size(duplicates) - healed
     log_duplicates(user.id, vault_id, left, healed)
@@ -346,21 +347,33 @@ defmodule Engram.Workers.ProjectVaultIndex do
   end
 
   # Per node: a vault that moves between nodes, or a deploy, waits again. The
-  # hash is of the whole path set, so any new claim restarts the hour.
-  defp long_standing(vault_id, duplicates) do
-    now = System.system_time(:millisecond)
+  # hash covers the row's path and the whole path set, so a note that moved or
+  # got another claim starts a new hour. The vault's entry is REPLACED, so a
+  # note that stopped being a duplicate is forgotten: a later rename that brings
+  # the same two paths back is a new one.
+  defp long_standing(vault_id, duplicates, notes) do
+    now = System.monotonic_time(:millisecond)
 
-    Map.filter(duplicates, fn {note_id, paths} ->
-      key = {vault_id, note_id}
-      hash = paths |> Enum.sort() |> :erlang.phash2()
+    before =
+      case Cache.get(@duplicate_cache, vault_id) do
+        {:ok, %{} = seen} -> seen
+        _ -> %{}
+      end
 
-      since =
-        case Cache.get(@duplicate_cache, key) do
-          {:ok, {^hash, since}} -> since
-          _ -> now
+    seen =
+      Map.new(duplicates, fn {note_id, paths} ->
+        hash = :erlang.phash2({notes[note_id].path, Enum.sort(paths)})
+
+        case before do
+          %{^note_id => {^hash, since}} -> {note_id, {hash, since}}
+          _ -> {note_id, {hash, now}}
         end
+      end)
 
-      :ok = Cache.put(@duplicate_cache, key, {hash, since})
+    :ok = Cache.put(@duplicate_cache, vault_id, seen)
+
+    Map.filter(duplicates, fn {note_id, _paths} ->
+      {_hash, since} = Map.fetch!(seen, note_id)
       now - since >= @duplicate_grace_ms
     end)
   end
@@ -371,14 +384,13 @@ defmodule Engram.Workers.ProjectVaultIndex do
   # a note that moved in between is skipped there and seen by the next run.
   # It is what the step was ASKED to heal, so check `duplicate_note_ids` over
   # later runs before calling a vault healed.
-  defp remove_extra_paths(_user, _vault, duplicates) when duplicates == %{}, do: 0
-
   defp remove_extra_paths(user, vault, duplicates) do
     with {:ok, notes} <- Notes.get_note_meta_by_ids(user, vault, Map.keys(duplicates)),
          settled =
            Map.filter(duplicates, fn {id, paths} -> notes[id] && notes[id].path in paths end),
-         :ok <- Notes.dedupe_index(user, vault, settled) do
-      map_size(settled)
+         standing = long_standing(vault.id, settled, notes),
+         :ok <- Notes.dedupe_index(user, vault, standing) do
+      map_size(standing)
     else
       # `Identity` logged why. The next run retries.
       _ -> 0
