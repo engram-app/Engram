@@ -319,6 +319,7 @@ defmodule Engram.QueryBudgetTest do
   # (DEK, plan, entitlement, terms, legal) stay warm, as they would be.
   defp clear_short_ttl_caches do
     Engram.DataCase.clear_request_caches()
+
     for c <- [:billing_override, :onboarding_gate, :path_write_gate],
         do: Engram.Cache.clear_local(c)
   end
