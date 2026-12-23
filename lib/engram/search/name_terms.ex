@@ -277,7 +277,7 @@ defmodule Engram.Search.NameTerms do
       write = fn -> put(Repo, user.id, @note, [ref]) end
       # A caller's transaction (the index pass) gets a savepoint; on its
       # own the write is its own transaction, so it needs none.
-      write = if Repo.in_transaction?(), do: fn -> savepoint(write) end, else: write
+      write = if Repo.in_transaction?(), do: fn -> Repo.savepoint(write) end, else: write
       Repo.with_tenant!(user.id, write)
     end
 
@@ -287,21 +287,6 @@ defmodule Engram.Search.NameTerms do
   end
 
   def on_note_written(_user, _note), do: :ok
-
-  # In a caller's transaction, a failed statement aborts it: isolate ours.
-  defp savepoint(fun) do
-    _ = Repo.query!("SAVEPOINT s1_terms")
-
-    try do
-      result = fun.()
-      _ = Repo.query!("RELEASE SAVEPOINT s1_terms")
-      result
-    rescue
-      e ->
-        _ = Repo.query!("ROLLBACK TO SAVEPOINT s1_terms")
-        reraise e, __STACKTRACE__
-    end
-  end
 
   @doc """
   The folder writers' hook (`Engram.Folders.Rows` create and rename):
