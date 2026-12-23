@@ -34,6 +34,12 @@ defmodule Engram.Vector.QdrantTurbo4Test do
     :ok = Qdrant.ensure_collection(col, @dims)
     Engram.QdrantIntegration.drop_on_exit(col)
 
+    # Prod's limits: without them a server takes calls that prod refuses.
+    {:ok, %{status: 200}} =
+      Req.patch("#{qdrant_url()}/collections/#{col}",
+        json: %{strict_mode_config: Engram.Vector.QdrantLayout.desired_strict(:cloud)}
+      )
+
     points = for _ <- 1..@points, do: point()
     :ok = Qdrant.upsert_points(col, points)
     %{col: col, points: points}

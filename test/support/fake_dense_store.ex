@@ -9,6 +9,7 @@ defmodule Engram.FakeDenseStore do
   """
 
   alias Engram.ServiceConfig
+  alias Engram.Vector.QdrantLayout
 
   @col "/collections/engram_notes"
 
@@ -43,7 +44,7 @@ defmodule Engram.FakeDenseStore do
       {:ok, raw, conn} = Plug.Conn.read_body(conn, length: 50_000_000)
       body = if raw == "", do: nil, else: Jason.decode!(raw)
       send(test, {:store, conn.method, conn.request_path, body})
-      reply(conn, answer(store, conn.method, conn.request_path, body))
+      reply(conn, too_long(conn) || answer(store, conn.method, conn.request_path, body))
     end)
 
     ServiceConfig.put_override(:qdrant_url, "http://localhost:#{bypass.port}")
@@ -68,6 +69,17 @@ defmodule Engram.FakeDenseStore do
     |> Plug.Conn.put_resp_content_type("application/json")
     |> Plug.Conn.send_resp(status, Jason.encode!(body))
   end
+
+  # Strict mode, on in prod: a write's `timeout` over `max_timeout` is refused.
+  # Adding a vector counts as one, deleting one does not.
+  defp too_long(%{method: "PUT"} = conn) do
+    timeout = conn.query_string |> URI.decode_query() |> Map.get("timeout", "1")
+
+    if String.to_integer(timeout) > QdrantLayout.max_timeout_s(),
+      do: refused(400, "Bad request: Limit exceeded #{timeout} for \"timeout\"")
+  end
+
+  defp too_long(_conn), do: nil
 
   defp ok(result), do: {200, %{result: result, status: "ok"}}
   defp refused(status, message), do: {status, %{status: %{error: message}}}
