@@ -2851,8 +2851,10 @@ defmodule Engram.MCP.Handlers do
   # Errors pass through.
   defp reply_format({:ok, text, _structured}, :text), do: {:ok, text}
 
-  defp reply_format({:ok, _text, %{"notes" => notes} = structured}, :json),
-    do: {:ok, "#{length(notes)} note(s) returned in structuredContent.", structured}
+  defp reply_format({:ok, text, %{"notes" => notes} = structured}, :json) do
+    stub = "#{length(notes)} note(s) returned in structuredContent."
+    {:ok, JsonStrings.Text.new(stub, text.read), structured}
+  end
 
   defp reply_format(other, _format), do: other
 
@@ -2937,9 +2939,10 @@ defmodule Engram.MCP.Handlers do
 
         if is_binary(section) do
           # Section reads take one path, so fetching it up front is fine.
-          with {:ok, [{path, note}]} <-
-                 narrow_to_section([{hd(paths), fetch.(hd(paths))}], section, gate),
-               do: render_notes(ctx, [{path, fn -> note end}], from)
+          whole = fetch.(hd(paths))
+
+          with {:ok, [{path, note}]} <- narrow_to_section([{hd(paths), whole}], section, gate),
+               do: render_notes(ctx, [{path, fn -> note end}], from, content_bytes(whole))
         else
           left = Enum.drop(paths, from.index)
           render_notes(ctx, get_notes_entries(ctx, left, fetch), from)
@@ -2967,18 +2970,25 @@ defmodule Engram.MCP.Handlers do
   # `mode` :wire (the MCP reply, `get_notes_wire/3`) escapes each body once
   # for both halves of the reply; once a note is rendered, its plain body
   # stays referenced only as a link source.
-  defp render_notes(ctx, entries, from) do
-    {rendered, _spent, next} =
+  #
+  # `read` counts the text decrypted for the call, returned or not, so the
+  # reply is followed by a collection when that was a lot.
+  defp render_notes(ctx, entries, from, read \\ 0) do
+    {rendered, _spent, next, read} =
       entries
       |> Enum.with_index(from.index)
-      |> Enum.reduce_while({[], 0, nil}, fn {{path, fetch}, index}, {done, spent, nil} ->
+      |> Enum.reduce_while({[], 0, nil, read}, fn {{path, fetch}, index},
+                                                  {done, spent, nil, read} ->
         at = if index == from.index, do: from, else: %{index: index, offset: 0, hash: nil}
 
-        case render_entry(ctx, path, fetch.(), at, ctx.bytes - spent, done == []) do
-          {:ok, entry, size} -> {:cont, {[entry | done], spent + size, nil}}
-          {:cut, entry, next} -> {:halt, {[entry | done], spent, next}}
-          :next_page -> {:halt, {done, spent, {index, 0, nil}}}
-          :changed -> {:halt, {:changed, path, nil}}
+        note = fetch.()
+        read = read + content_bytes(note)
+
+        case render_entry(ctx, path, note, at, ctx.bytes - spent, done == []) do
+          {:ok, entry, size} -> {:cont, {[entry | done], spent + size, nil, read}}
+          {:cut, entry, next} -> {:halt, {[entry | done], spent, next, read}}
+          :next_page -> {:halt, {done, spent, {index, 0, nil}, read}}
+          :changed -> {:halt, {:changed, spent, nil, read}}
         end
       end)
 
@@ -2988,11 +2998,14 @@ defmodule Engram.MCP.Handlers do
         "A note changed while you were reading it in parts. Leave cursor out to start over."
       )
     else
-      page_reply(ctx, Enum.reverse(rendered), next && Pager.encode(ctx.scope, next))
+      page_reply(ctx, Enum.reverse(rendered), next && Pager.encode(ctx.scope, next), read)
     end
   end
 
-  defp page_reply(ctx, rendered, next) do
+  defp content_bytes(%{content: content}) when is_binary(content), do: byte_size(content)
+  defp content_bytes(_none), do: 0
+
+  defp page_reply(ctx, rendered, next, read) do
     rendered = if ctx.links, do: with_links(ctx.user, rendered), else: rendered
 
     more =
@@ -3006,7 +3019,11 @@ defmodule Engram.MCP.Handlers do
     # block (the one copy of every body); :wire keeps the escaped bodies as
     # pieces of one JSON string and escapes only the headers around them.
     text = Enum.intersperse(Enum.map(rendered, &elem(&1, 0)) ++ more, "\n\n---\n\n")
-    text = if ctx.mode == :wire, do: JsonStrings.Text.new(text), else: IO.iodata_to_binary(text)
+
+    text =
+      if ctx.mode == :wire,
+        do: JsonStrings.Text.new(text, read),
+        else: IO.iodata_to_binary(text)
 
     {:ok, text, %{"notes" => Enum.map(rendered, &elem(&1, 1)), "next_cursor" => next}}
   end

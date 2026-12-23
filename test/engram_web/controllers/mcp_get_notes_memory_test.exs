@@ -101,6 +101,7 @@ defmodule EngramWeb.McpGetNotesMemoryTest do
   # each escaped on their own, two escaped copies of the body (~2.04x) plus
   # whatever plain copies were still referenced. Now one escaped body serves
   # both halves, and the plain text is no longer referenced by the reply.
+  # Since replies are paged, that is one page of a large note.
   test "a large reply holds one escaped copy of the note body when it is sent", ctx do
     {at_send, status} =
       in_request_process(fn ->
@@ -126,8 +127,9 @@ defmodule EngramWeb.McpGetNotesMemoryTest do
     assert is_integer(at_send), "the before_send probe did not run"
     IO.puts("get_notes #{@size} B: held at send #{multiple(at_send)}x the note")
 
-    assert at_send < 1.5 * @size,
-           "held #{at_send} B (#{multiple(at_send)}x) at send; one escaped body is ~1.02x"
+    # The reply is one page of the note; the rest of its text must be gone.
+    assert at_send < 0.2 * @size,
+           "held #{at_send} B (#{multiple(at_send)}x) at send; one page is ~0.02x"
   end
 
   # After the send nothing refers to the request's binaries: the stored row,
@@ -137,17 +139,19 @@ defmodule EngramWeb.McpGetNotesMemoryTest do
   # sent body as `resp_body` (Bandit does not), so that one binary is not
   # counted.
   test "a large reply's binaries are released as soon as it is sent", ctx do
-    {after_send, body_bytes} =
-      in_request_process(fn ->
-        conn = get_notes(ctx.conn, ctx.args)
-        200 = conn.status
-        {held() - byte_size(conn.resp_body), byte_size(conn.resp_body)}
-      end)
+    # Each read opens the whole note and returns little of it.
+    for extra <- [%{}, %{"format" => "text"}, %{"format" => "json"}, %{"outline" => true}] do
+      after_send =
+        in_request_process(fn ->
+          conn = get_notes(ctx.conn, Map.merge(ctx.args, extra))
+          200 = conn.status
+          held() - byte_size(conn.resp_body)
+        end)
 
-    assert body_bytes > 2 * @size
-    IO.puts("get_notes #{@size} B: held after send #{multiple(after_send)}x the note")
+      IO.puts("get_notes #{@size} B: held after send #{multiple(after_send)}x the note")
 
-    assert after_send < 0.1 * @size,
-           "held #{after_send} B (#{multiple(after_send)}x) after the send"
+      assert after_send < 0.1 * @size,
+             "#{inspect(extra)}: held #{after_send} B (#{multiple(after_send)}x) after the send"
+    end
   end
 end

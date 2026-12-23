@@ -69,4 +69,10 @@ defmodule EngramWeb.LargeJsonTest do
     assert major_gcs(%{"text" => small}) == 0
     assert major_gcs(%{"text" => big}) == 1
   end
+
+  # A 40 KB page of a 2 MB note left the whole note pinned.
+  test "a small Text made from a large one is followed by one collection" do
+    page = Engram.JsonStrings.Text.new("a page", LargeJson.collect_bytes())
+    assert major_gcs(%{"text" => page}) == 1
+  end
 end
