@@ -94,7 +94,8 @@ defmodule Engram.Notes.V1TombstoneTest do
 
   # Both renames: the cascade, and the one that moves the folder row only.
   for {name, rename} <- [cascade: &Notes.rename_folder/4, folder_row: &Engram.Folders.rename/4] do
-    test "a rename of a legacy folder marker (#{name})", %{user: u, vault: v} do
+    test "a rename of a legacy folder marker (#{name})", %{user: u, vault: v} = ctx do
+      :ok = Fixtures.marker_rows(ctx)
       marker = legacy_marker!(u, v, "M")
 
       {:ok, _} = unquote(rename).(u, v, "M", "N")

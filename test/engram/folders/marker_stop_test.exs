@@ -132,7 +132,7 @@ defmodule Engram.Folders.MarkerStopTest do
         actor: "api"
       )
 
-    Repo.query!("UPDATE notes SET deleted_at = now() WHERE id = $1", [Ecto.UUID.dump!(n.id)])
+    Engram.Fixtures.trash_notes!(n.id)
   end
 
   test "a folder renamed into a doomed one after its seq read is kept", %{user: u, vault: v} do
@@ -364,7 +364,7 @@ defmodule Engram.Folders.MarkerStopTest do
     # B: a live row with nothing under it (its only note gone), so a rename
     # onto it merges A's row into B's.
     {:ok, n} = Notes.upsert_note(u, v, %{"path" => "B/n.md", "content" => "x"}, actor: "api")
-    Repo.query!("UPDATE notes SET deleted_at = now() WHERE id = $1", [Ecto.UUID.dump!(n.id)])
+    Engram.Fixtures.trash_notes!(n.id)
     refute "B" in explicit(u, v)
 
     assert {:ok, _} = Folders.rename(u, v, "A", "B")

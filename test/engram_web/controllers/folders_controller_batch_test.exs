@@ -15,10 +15,11 @@ defmodule EngramWeb.FoldersControllerBatchTest do
         |> post(~p"/api/folders/batch-delete", %{ids: [marker.id]})
         |> json_response(200)
 
-      # batch_delete_folders returns the SUM of cascade counts (marker + descendants).
-      # See Engram.Notes.batch_delete_folders/3 docstring: 1 marker + 1 child note = 2.
+      # `deleted` counts note rows: the child. The folder is a `folders` row,
+      # not a marker note, so it is not counted (`Engram.Folders.batch_delete/4`).
       # deleted_attachments: 0 because no attachments were in the folder.
-      assert body == %{"deleted" => 2, "deleted_attachments" => 0}
+      assert body == %{"deleted" => 1, "deleted_attachments" => 0}
+      assert {:ok, []} = Engram.Notes.list_explicit_folders(user, vault)
       # delete_folder/3 cascades — child note also gone.
       assert {:error, :not_found} = Engram.Notes.get_note_by_id(user, vault, child.id)
 

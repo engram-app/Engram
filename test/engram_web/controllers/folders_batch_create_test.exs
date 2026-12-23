@@ -230,9 +230,11 @@ defmodule EngramWeb.FoldersBatchCreateTest do
           fn _ -> true end
         )
 
-      first_read = Enum.find_index(queries, &(&1 =~ ~s(FROM "notes")))
+      # The batch writes `folders` rows only (no marker rows on prod).
+      refute Enum.any?(queries, &(&1 =~ ~s(INSERT INTO "notes"))), Enum.join(queries, "\n")
+      first_read = Enum.find_index(queries, &(&1 =~ ~r/FROM "?folders\b/))
       seq_at = Enum.find_index(queries, &(&1 =~ "change_seq = change_seq + 1"))
-      insert_at = Enum.find_index(queries, &(&1 =~ ~s(INSERT INTO "notes")))
+      insert_at = Enum.find_index(queries, &(&1 =~ ~r/INSERT INTO "?folders\b/))
 
       assert first_read && seq_at && insert_at, Enum.join(queries, "\n")
       assert first_read < seq_at, Enum.join(queries, "\n")
