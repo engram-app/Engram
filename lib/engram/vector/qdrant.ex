@@ -23,6 +23,7 @@ defmodule Engram.Vector.Qdrant do
   alias Engram.Logger.Metadata
   alias Engram.Search.Fusion
   alias Engram.ServiceConfig
+  alias Engram.Vector.DenseVectors
   alias Engram.Vector.FilterId
   alias Engram.Vector.PayloadKeys
   alias Engram.Vector.QdrantLayout
@@ -107,7 +108,7 @@ defmodule Engram.Vector.Qdrant do
 
   @doc """
   Whether the collection has its sparse `keyword` vector. False only once
-  `drop_keyword_vector/2` removed it. Searches ask, so it never waits for
+  `drop_vector/4` removed it. Searches ask, so it never waits for
   Qdrant: it answers what this node last read (true before the first read)
   and, at most once a minute, has a background task read it again. Boot reads
   it too (`ensure_collection/2`).
@@ -117,19 +118,53 @@ defmodule Engram.Vector.Qdrant do
     col = col || collection()
 
     if ServiceConfig.get(:qdrant_keyword_probe, true) do
-      {known, read_at} = last_keyword_vector(col)
+      {known, read_at} = last_vectors(col)
 
       _ =
-        if read_at == nil or now_ms() - read_at >= @keyword_probe_ms do
-          # Marked read before the task starts, so the next caller starts none.
-          _ = put_keyword_vector(col, known)
-          start_keyword_probe(col)
-        end
+        if read_at == nil or now_ms() - read_at >= @keyword_probe_ms,
+          do: start_vector_probe(col)
 
-      known
+      known.keyword
     else
       true
     end
+  end
+
+  @doc """
+  The dense vectors the collection has, of those `QdrantLayout.dense_names/1`
+  knows, or nil when no read has answered yet. The same memory as
+  `keyword_vector?/1`. The first ask on a node waits for one read: after the
+  16-bit vector is dropped a guess would write and search a vector that is
+  gone. Later asks answer at once, and with `watch?` start a background read
+  when the last one is a minute old.
+  """
+  @spec dense_vectors(String.t(), boolean()) :: [String.t()] | nil
+  def dense_vectors(col, watch?) do
+    if ServiceConfig.get(:qdrant_keyword_probe, true) do
+      case last_vectors(col) do
+        {known, nil} ->
+          # Marked first, so callers behind this one do not queue up on a
+          # server that does not answer.
+          _ = put_vectors(col, known)
+          read_vectors(col).dense
+
+        {known, read_at} ->
+          # With two known, one can be dropped at any time, whatever the flags.
+          _ =
+            if (watch? or not match?([_], known.dense)) and
+                 now_ms() - read_at >= @keyword_probe_ms,
+               do: start_vector_probe(col)
+
+          known.dense
+      end
+    end
+  end
+
+  @doc "The dense vectors the collection has, read from the server now."
+  @spec dense_vectors_stored(String.t()) :: {:ok, [String.t()]} | {:error, :collection_unreadable}
+  def dense_vectors_stored(col) do
+    with {:ok, info} <- readable_info(col),
+         do: {:ok, put_vectors(col, vectors_of(info["config"]["params"])).dense}
   end
 
   # `BoundedTask`, not a bare `start_child`, which raises in the caller once
@@ -137,8 +172,11 @@ defmodule Engram.Vector.Qdrant do
   # job would fail after paying for its embed. Not started = asked again in a
   # minute, on the last answer until then. One runs at a time in practice; a
   # task killed mid-run keeps its slot, hence a few.
-  defp start_keyword_probe(col) do
-    case Engram.BoundedTask.start(:qdrant_keyword_probe, 5, fn -> probe_keyword_vector(col) end) do
+  # Marked read before the task starts, so the next caller starts none.
+  defp start_vector_probe(col) do
+    _ = put_vectors(col, elem(last_vectors(col), 0))
+
+    case Engram.BoundedTask.start(:qdrant_keyword_probe, 5, fn -> read_vectors(col) end) do
       :ok ->
         :ok
 
@@ -157,63 +195,70 @@ defmodule Engram.Vector.Qdrant do
   answers 400 for.
   """
   @spec probe_keyword_vector(String.t()) :: boolean()
-  def probe_keyword_vector(col) do
-    case collection_info(col, :search) do
-      {:ok, %{"config" => %{"params" => params}}} ->
-        put_keyword_vector(col, has_keyword_vector?(params))
+  def probe_keyword_vector(col), do: read_vectors(col).keyword
 
-      _ ->
-        elem(last_keyword_vector(col), 0)
+  defp read_vectors(col) do
+    case collection_info(col, :search) do
+      {:ok, %{"config" => %{"params" => params}}} -> put_vectors(col, vectors_of(params))
+      _ -> elem(last_vectors(col), 0)
     end
   end
 
-  defp last_keyword_vector(col) do
+  defp last_vectors(col) do
     case Engram.Cache.get(:qdrant_keyword_vector, {base_url(), col}) do
       {:ok, last} -> last
-      :miss -> {true, nil}
+      :miss -> {%{keyword: true, dense: nil}, nil}
     end
   end
 
-  defp put_keyword_vector(col, known) do
+  defp put_vectors(col, known) do
     :ok = Engram.Cache.put(:qdrant_keyword_vector, {base_url(), col}, {known, now_ms()})
     known
   end
 
+  # `params`: of a GET `result.config`, or a create body (the same two keys).
+  defp vectors_of(params),
+    do: %{keyword: has_vector?(params, "keyword"), dense: QdrantLayout.dense_names(params)}
+
   defp now_ms, do: System.monotonic_time(:millisecond)
 
-  defp has_keyword_vector?(params), do: is_map_key(params["sparse_vectors"] || %{}, "keyword")
+  # Sparse and dense vectors share one name space, and one delete.
+  defp has_vector?(params, name),
+    do:
+      Enum.any?(["sparse_vectors", "vectors"], fn kind ->
+        is_map(params[kind]) and is_map_key(params[kind], name)
+      end)
 
   # Below 1.19.0 a restart after the drop could lose points still in the
   # write-ahead log (qdrant#9105).
   @min_drop_version "1.19.0"
 
   @doc """
-  Delete the `keyword` vector from the collection and every point
-  (`DELETE /collections/{col}/vectors/keyword`). IRREVERSIBLE: call it through
-  `Engram.KeywordStore.drop_sparse_vectors/2`, which checks that nothing uses
-  it. `:ok` when it is already gone.
+  Delete a named vector from the collection and every point
+  (`DELETE /collections/{col}/vectors/{name}`). IRREVERSIBLE: call it through
+  `Engram.Vector.VectorDrop.delete/3`, which checks that nothing uses it.
+  `:ok` when it is already gone.
 
   Refused on a server older than #{@min_drop_version} or of unknown version,
   while the collection is not green with its optimizer ok (a segment being
   optimized keeps its files until that ends), and with `prevent_unoptimized`
   on: until 1.20.4 that combination can block the server's consensus thread
   for good (qdrant#12140).
-  """
-  @spec drop_keyword_vector(String.t()) :: :ok | {:error, term()}
-  def drop_keyword_vector(col), do: drop_keyword_vector(col, server_version())
 
-  @doc """
-  `drop_keyword_vector/1` for a caller that must act at the last moment:
   `before_delete` gets the collection's info once every check has passed,
   right before the request, and anything but `:ok` from it stops the drop.
   """
-  @spec drop_keyword_vector(String.t(), Version.t() | nil, (map() -> :ok | {:error, term()})) ::
-          :ok | {:error, term()}
-  def drop_keyword_vector(col, version, before_delete \\ fn _info -> :ok end) do
+  @spec drop_vector(
+          String.t(),
+          String.t(),
+          Version.t() | nil,
+          (map() -> :ok | {:error, term()})
+        ) :: :ok | {:error, term()}
+  def drop_vector(col, name, version, before_delete \\ fn _info -> :ok end) do
     with :ok <- droppable_version(version),
          {:ok, %{"config" => config} = info} <- readable_info(col) do
       cond do
-        not has_keyword_vector?(config["params"]) ->
+        not has_vector?(config["params"], name) ->
           :ok
 
         get_in(config, ["optimizer_config", "prevent_unoptimized"]) ->
@@ -223,19 +268,27 @@ defmodule Engram.Vector.Qdrant do
           {:error, {:not_settled, info["status"], info["optimizer_status"]}}
 
         true ->
-          with :ok <- before_delete.(info), do: delete_keyword_vector(col)
+          with :ok <- before_delete.(info), do: delete_vector(col, name)
       end
     end
   end
 
+  @doc "`drop_vector/4` of the sparse `keyword` vector."
+  @spec drop_keyword_vector(String.t()) :: :ok | {:error, term()}
+  def drop_keyword_vector(col), do: drop_keyword_vector(col, server_version())
+
+  @spec drop_keyword_vector(String.t(), Version.t() | nil) :: :ok | {:error, term()}
+  def drop_keyword_vector(col, version), do: drop_vector(col, "keyword", version)
+
   @doc """
-  Whether the collection holds the `keyword` vector, read from the server now
+  Whether the collection holds the named vector, read from the server now
   (`keyword_vector?/1` answers from a cache, and guesses).
   """
-  @spec keyword_vector_stored(String.t()) :: {:ok, boolean()} | {:error, :collection_unreadable}
-  def keyword_vector_stored(col) do
+  @spec vector_stored(String.t(), String.t()) ::
+          {:ok, boolean()} | {:error, :collection_unreadable}
+  def vector_stored(col, name) do
     with {:ok, info} <- readable_info(col),
-         do: {:ok, has_keyword_vector?(info["config"]["params"])}
+         do: {:ok, has_vector?(info["config"]["params"], name)}
   end
 
   defp droppable_version(nil), do: {:error, {:qdrant_version, nil}}
@@ -257,27 +310,101 @@ defmodule Engram.Vector.Qdrant do
   # without `timeout` a clustered Qdrant stops waiting after 10 s and answers
   # an error while it goes on. Sent once: the operator reads the collection
   # before asking again.
-  defp delete_keyword_vector(col) do
-    opts =
-      Keyword.merge(req_opts(),
-        params: [wait: true, timeout: 110],
-        receive_timeout: 120_000,
-        retry: false
-      )
-
+  defp delete_vector(col, name) do
     instrument(:delete_vector_name, fn ->
-      case Req.delete("#{base_url()}/collections/#{col}/vectors/keyword", opts) do
-        {:ok, %{status: 200}} ->
-          _ = put_keyword_vector(col, false)
-          :ok
+      with :ok <- vector_name_result(Req.delete(vector_url(col, name), vector_name_opts())) do
+        {known, _} = last_vectors(col)
 
-        {:ok, %{status: status, body: body}} ->
-          {:error, {status, body}}
+        _ =
+          put_vectors(col, %{
+            keyword: known.keyword and name != "keyword",
+            dense: known.dense && List.delete(known.dense, name)
+          })
 
-        {:error, reason} ->
-          {:error, reason}
+        :ok
       end
     end)
+  end
+
+  defp vector_url(col, name), do: "#{base_url()}/collections/#{col}/vectors/#{name}"
+
+  defp vector_name_opts do
+    Keyword.merge(req_opts(),
+      params: [wait: true, timeout: 110],
+      receive_timeout: 120_000,
+      retry: false
+    )
+  end
+
+  defp vector_name_result({:ok, %{status: 200}}), do: :ok
+  defp vector_name_result({:ok, %{status: status, body: body}}), do: {:error, {status, body}}
+  defp vector_name_result({:error, reason}), do: {:error, reason}
+
+  @doc """
+  Add the 4-bit vector (`QdrantLayout.turbo4/0`) next to the 16-bit one, empty
+  on every point. `:ok` when it is there already. Refused below the first
+  version proven with it, and while the disk has no room for the fill
+  (`headroom/2`).
+
+  Qdrant takes only size, distance and datatype here; on disk is a call of its
+  own, before the fill (`put_on_disk/2`).
+  """
+  @spec add_turbo4_vector(String.t()) :: :ok | {:error, term()}
+  def add_turbo4_vector(col) do
+    version = server_version()
+
+    with {:ok, info} <- readable_info(col) do
+      vectors = info["config"]["params"]["vectors"] || %{}
+
+      cond do
+        is_map_key(vectors, QdrantLayout.turbo4()) ->
+          :ok
+
+        not QdrantLayout.turbo4?(version) ->
+          {:error, {:qdrant_version, version && to_string(version)}}
+
+        not is_map_key(vectors, QdrantLayout.float16()) ->
+          {:error, :no_vector_to_copy}
+
+        not headroom?(col) ->
+          {:error, :no_disk_headroom}
+
+        true ->
+          create_turbo4_vector(col, vectors[QdrantLayout.float16()])
+      end
+    end
+  end
+
+  defp create_turbo4_vector(col, from) do
+    name = QdrantLayout.turbo4()
+    config = from |> Map.take(["size", "distance"]) |> Map.put("datatype", "turbo4")
+    opts = [json: %{dense: config}] ++ vector_name_opts()
+
+    instrument(:create_vector_name, fn ->
+      with :ok <- vector_name_result(Req.put(vector_url(col, name), opts)) do
+        {known, _} = last_vectors(col)
+        _ = put_vectors(col, %{known | dense: [QdrantLayout.float16(), name]})
+        :ok
+      end
+    end)
+  end
+
+  @doc """
+  Move a dense vector's storage on disk, past the same headroom gate as the
+  boot reconcile: Qdrant rewrites every segment for it. `:ok` when it is
+  there already.
+  """
+  @spec put_on_disk(String.t(), String.t()) :: :ok | {:error, term()}
+  def put_on_disk(col, name) do
+    want = %{"vectors" => %{name => %{"on_disk" => true}}}
+
+    with {:ok, info} <- readable_info(col) do
+      cond do
+        get_in(info, ["config", "params", "vectors", name, "on_disk"]) == true -> :ok
+        gate_on_disk(col, want) == %{} -> {:error, :no_disk_headroom}
+        true -> patch_collection(col, want)
+      end
+    end
   end
 
   @doc "Largest point batch one upsert or vector update sends."
@@ -562,7 +689,7 @@ defmodule Engram.Vector.Qdrant do
   defp create_collection(col, dims, version) do
     body =
       dims
-      |> QdrantLayout.create_params(version)
+      |> QdrantLayout.create_params(version, ServiceConfig.get(:dense4_create, false))
       |> then(fn b ->
         if binary_quantization_enabled?() do
           Map.put(b, "quantization_config", %{"binary" => %{"always_ram" => true}})
@@ -575,10 +702,18 @@ defmodule Engram.Vector.Qdrant do
 
     instrument(:ensure_collection, fn ->
       case Req.put("#{base_url()}/collections/#{col}", opts) do
-        {:ok, %{status: status}} when status in [200, 201] -> {:ok, :created}
-        {:ok, %{status: 409}} -> existing_collection(col)
-        {:ok, %{status: status, body: body}} -> {:error, {status, body}}
-        {:error, reason} -> {:error, reason}
+        {:ok, %{status: status}} when status in [200, 201] ->
+          _ = put_vectors(col, vectors_of(body))
+          {:ok, :created}
+
+        {:ok, %{status: 409}} ->
+          existing_collection(col)
+
+        {:ok, %{status: status, body: body}} ->
+          {:error, {status, body}}
+
+        {:error, reason} ->
+          {:error, reason}
       end
     end)
   end
@@ -684,20 +819,19 @@ defmodule Engram.Vector.Qdrant do
     end)
   end
 
-  # On an existing collection, confirm it has the named `dense` vector + the
-  # `keyword` sparse vector this build requires. A legacy single-unnamed-vector
+  # On an existing collection, confirm it has a named dense vector (16 or
+  # 4-bit, `QdrantLayout.dense_names/1`) + the `keyword` sparse vector this
+  # build requires. A legacy single-unnamed-vector
   # collection would otherwise 400 every upsert/search silently. Prod recreates
   # the collection through a rebuild; this guard catches a stale deploy. The
-  # keyword vector may be gone (`drop_keyword_vector/1`) while the kwsearch
+  # keyword vector may be gone (`drop_vector/4`) while the kwsearch
   # feed holds the keyword data; without the feed nothing else does.
   defp verify_collection_shape(col) do
     case collection_info(col) do
       {:ok, %{"config" => %{"params" => params}} = info} ->
-        vectors = params["vectors"] || %{}
-        _ = put_keyword_vector(col, has_keyword_vector?(params))
+        known = put_vectors(col, vectors_of(params))
 
-        if is_map(vectors) and Map.has_key?(vectors, "dense") and
-             (has_keyword_vector?(params) or Engram.KeywordStore.feed?()) do
+        if known.dense != [] and (known.keyword or Engram.KeywordStore.feed?()) do
           {:ok, indexed_fields(info)}
         else
           {:error, {:incompatible_collection_schema, col}}
@@ -1087,14 +1221,14 @@ defmodule Engram.Vector.Qdrant do
 
   defp gate_on_disk(col, on_disk) do
     if ServiceConfig.get(:qdrant_reconcile_on_disk, true) do
-      headroom_gate(col, on_disk)
+      if headroom?(col), do: on_disk, else: %{}
     else
       Logger.info("qdrant_reconcile_deferred source=QDRANT_RECONCILE_ON_DISK")
       %{}
     end
   end
 
-  defp headroom_gate(col, on_disk) do
+  defp headroom?(col) do
     collection_bytes =
       case collection_memory(col) do
         {:ok, %{"total" => %{"disk_bytes" => b}}} -> b
@@ -1112,7 +1246,7 @@ defmodule Engram.Vector.Qdrant do
     )
 
     :telemetry.execute([:engram, :qdrant, :headroom_gate], measurements, meta)
-    if decision == :apply, do: on_disk, else: %{}
+    decision == :apply
   end
 
   @doc """
@@ -1398,12 +1532,41 @@ defmodule Engram.Vector.Qdrant do
   end
 
   @doc """
-  Upsert a batch of points. Each point: %{id: uuid_string, vector: [float], payload: map}.
+  Upsert a batch of points. Each point: `%{id, vector: %{name => v}, payload}`.
+  A caller names its dense vector `"dense"`; it is stored under every dense
+  vector the collection is written with (`DenseVectors.write_names/1`). The one
+  place that decides it, so no write path can leave the 4-bit vector out.
   """
   def upsert_points(col \\ nil, points) do
     col = col || collection()
 
-    serialized = Enum.map(points, fn p -> %{id: p.id, vector: p.vector, payload: p.payload} end)
+    with {:ok, names} <- DenseVectors.write_names(col) do
+      case put_points(col, points, names) do
+        {:error, {400, body}} = refused -> upsert_again(col, points, names, body, refused)
+        result -> result
+      end
+    end
+  end
+
+  # A vector was dropped since this node last read the collection. The write
+  # was refused whole, so it is sent again under the names that are left: the
+  # caller's own retry could pay to embed the note a second time.
+  defp upsert_again(col, points, names, body, refused) do
+    with true <- inspect(body) =~ "Not existing vector name",
+         {:ok, _stored} <- dense_vectors_stored(col),
+         {:ok, now} when now != names <- DenseVectors.write_names(col) do
+      put_points(col, points, now)
+    else
+      _ -> refused
+    end
+  end
+
+  defp put_points(col, points, names) do
+    serialized =
+      Enum.map(points, fn p ->
+        %{id: p.id, vector: DenseVectors.stored(p.vector, names), payload: p.payload}
+      end)
+
     opts = write_opts(%{points: serialized})
 
     instrument(:upsert, fn ->
@@ -1417,12 +1580,16 @@ defmodule Engram.Vector.Qdrant do
 
   @doc """
   Replace the given named vectors on existing points; vectors not named and
-  the payload are untouched. `points` are `%{id, vector: %{name => v}}`.
+  the payload are untouched. `points` are `%{id, vector: %{name => v}}`, the
+  names as stored. Never creates a point: one that is gone answers 404, after
+  part of the batch may have been applied. `only`: a filter Qdrant checks per
+  point as it applies the write (`update_filter`), skipping the rest.
   """
-  def update_vectors(col \\ nil, points) do
+  def update_vectors(col \\ nil, points, only \\ nil) do
     col = col || collection()
     serialized = Enum.map(points, fn p -> %{id: p.id, vector: p.vector} end)
-    opts = write_opts(%{points: serialized})
+    body = %{points: serialized}
+    opts = write_opts(if only, do: Map.put(body, :update_filter, only), else: body)
 
     instrument(:update_vectors, fn ->
       case Req.put("#{base_url()}/collections/#{col}/points/vectors", opts) do
@@ -1887,16 +2054,25 @@ defmodule Engram.Vector.Qdrant do
   def search(col \\ nil, vector, search_opts) do
     col = col || collection()
 
+    search_opts = using_dense(col, search_opts)
+
     instrument(:search, fn ->
       do_search(col, [json: search_body(vector, search_opts)] ++ req_opts(:search))
     end)
   end
 
+  # The dense vector this search reads (`:using`), decided once per request:
+  # its params, and the vectors MMR gets, belong to that one.
+  defp using_dense(col, search_opts),
+    do: Keyword.put_new_lazy(search_opts, :using, fn -> DenseVectors.read_name(col) end)
+
+  defp using(search_opts), do: Keyword.get(search_opts, :using, QdrantLayout.float16())
+
   @doc false
   def search_body(vector, search_opts) do
     base = %{
       query: vector,
-      using: "dense",
+      using: using(search_opts),
       filter: build_tenant_filter(search_opts),
       limit: Keyword.get(search_opts, :limit, 5),
       with_payload: false
@@ -1913,23 +2089,30 @@ defmodule Engram.Vector.Qdrant do
   # MMR runs (`:with_vector`, set by `Engram.Search` at diversity > 0).
   defp maybe_with_vector(body, search_opts) do
     if Keyword.get(search_opts, :with_vector, false),
-      do: Map.put(body, :with_vector, ["dense"]),
+      do: Map.put(body, :with_vector, [using(search_opts)]),
       else: body
   end
 
   # Per-query quantization params. full_precision bypasses binary quant
-  # (exact-cosine traversal over full floats); otherwise the binary funnel.
+  # (exact-cosine traversal over full floats); otherwise the binary funnel. The
+  # 4-bit vector gets a wider search, both parts tunable (`DenseVectors`).
   defp quantization_params(search_opts) do
-    cond do
-      Keyword.get(search_opts, :full_precision, false) ->
-        %{quantization: %{ignore: true}}
+    turbo4? = using(search_opts) == QdrantLayout.turbo4()
 
-      binary_quantization_enabled?() ->
-        %{quantization: %{rescore: true, oversampling: 3.0}}
+    quantization =
+      cond do
+        Keyword.get(search_opts, :full_precision, false) ->
+          %{ignore: true}
 
-      true ->
-        nil
-    end
+        binary_quantization_enabled?() ->
+          %{rescore: true, oversampling: if(turbo4?, do: DenseVectors.oversampling(), else: 3.0)}
+
+        true ->
+          nil
+      end
+
+    params = if quantization, do: %{quantization: quantization}
+    if turbo4?, do: Map.put(params || %{}, :hnsw_ef, DenseVectors.hnsw_ef()), else: params
   end
 
   # -- Dual-format filters (Task 15.4) -----------------------------------
@@ -2066,6 +2249,8 @@ defmodule Engram.Vector.Qdrant do
   def sparse_search(col \\ nil, sparse, search_opts) do
     col = col || collection()
 
+    search_opts = using_dense(col, search_opts)
+
     instrument(:sparse_search, fn ->
       do_search(col, [json: sparse_search_body(sparse, search_opts)] ++ req_opts(:search))
     end)
@@ -2149,6 +2334,7 @@ defmodule Engram.Vector.Qdrant do
     do: instrument(:hybrid_search, fn -> fuse(col, legs, limit, search_opts) end)
 
   defp batch_legs(col, dense, sparse, search_opts) do
+    search_opts = using_dense(col, search_opts)
     opts = [json: hybrid_search_body(dense, sparse, search_opts)] ++ req_opts(:search)
     do_query(col, "/points/query/batch", opts, &batch_results/1)
   end
@@ -2202,7 +2388,9 @@ defmodule Engram.Vector.Qdrant do
   defp do_attach_vectors(_col, []), do: {:ok, []}
 
   defp do_attach_vectors(col, hits) do
-    with {:ok, points} <- do_retrieve(col, Enum.map(hits, & &1.qdrant_id), with_vector: true) do
+    opts = [with_vector: [DenseVectors.read_name(col)]]
+
+    with {:ok, points} <- do_retrieve(col, Enum.map(hits, & &1.qdrant_id), opts) do
       vectors = Map.new(points, &{&1.qdrant_id, Map.get(&1, :vector)})
       {:ok, Enum.map(hits, &Map.put(&1, :vector, Map.get(vectors, &1.qdrant_id)))}
     end
@@ -2226,8 +2414,9 @@ defmodule Engram.Vector.Qdrant do
 
   @doc """
   The given points, as search results without scores: `:with_payload` an
-  include list (default `false`), `:with_vector` true for the dense vector.
-  A missing point is left out. Search's payload-text fallback (Task 15.8)
+  include list (default `false`), `:with_vector` true for the dense vector, the
+  most exact one stored (`DenseVectors.copy_names/1`): an index pass writes it
+  back. A missing point is left out. Search's payload-text fallback (Task 15.8)
   calls it once per search with every hit that needs it.
   """
   @spec retrieve(String.t() | nil, [String.t()], keyword()) :: {:ok, [map()]} | {:error, term()}
@@ -2240,9 +2429,11 @@ defmodule Engram.Vector.Qdrant do
     body = %{ids: ids, with_payload: Keyword.get(opts, :with_payload, false)}
 
     body =
-      if Keyword.get(opts, :with_vector, false),
-        do: Map.put(body, :with_vector, ["dense"]),
-        else: body
+      case Keyword.get(opts, :with_vector, false) do
+        false -> body
+        true -> Map.put(body, :with_vector, DenseVectors.copy_names(col))
+        names -> Map.put(body, :with_vector, names)
+      end
 
     do_query(col, "/points", [json: body] ++ req_opts(:search), &{:ok, search_results(&1)})
   end
@@ -2270,7 +2461,13 @@ defmodule Engram.Vector.Qdrant do
     limit = Keyword.get(search_opts, :limit, 5)
 
     dense_leg =
-      %{query: dense, using: "dense", filter: filter, limit: limit, with_payload: false}
+      %{
+        query: dense,
+        using: using(search_opts),
+        filter: filter,
+        limit: limit,
+        with_payload: false
+      }
       |> then(fn leg ->
         case quantization_params(search_opts) do
           nil -> leg
@@ -2290,8 +2487,8 @@ defmodule Engram.Vector.Qdrant do
   end
 
   @doc """
-  The ids among `point_ids` whose points hold a `dense` vector. A recommend
-  positive without one is refused for the whole request, and sparse-only
+  The ids among `point_ids` whose points hold the dense vector searches read
+  (`DenseVectors.read_name/1`). A recommend positive without one is refused for the whole request, and sparse-only
   points (frontmatter, data, canvas, base) are normal. One page per
   `max_ids/0` ids: the `has_id` filter caps each page's matches at its batch.
   """
@@ -2299,10 +2496,12 @@ defmodule Engram.Vector.Qdrant do
   def dense_point_ids(_col, []), do: {:ok, []}
 
   def dense_point_ids(col, point_ids) do
+    dense = DenseVectors.read_name(col || collection())
+
     point_ids
     |> Enum.chunk_every(@max_ids)
     |> Enum.reduce_while({:ok, []}, fn batch, {:ok, acc} ->
-      filter = %{must: [%{has_id: batch}, %{has_vector: "dense"}]}
+      filter = %{must: [%{has_id: batch}, %{has_vector: dense}]}
 
       case scroll(col, filter: filter, with_payload: false, limit: length(batch)) do
         {:ok, %{points: points}} -> {:cont, {:ok, [Enum.map(points, & &1["id"]) | acc]}}
@@ -2322,6 +2521,7 @@ defmodule Engram.Vector.Qdrant do
   """
   def recommend(col \\ nil, point_ids, search_opts) do
     col = col || collection()
+    search_opts = using_dense(col, search_opts)
 
     instrument(:recommend, fn ->
       do_search(col, [json: recommend_body(point_ids, search_opts)] ++ req_opts(:search))
@@ -2332,7 +2532,7 @@ defmodule Engram.Vector.Qdrant do
   def recommend_body(point_ids, search_opts) do
     %{
       query: %{recommend: %{positive: point_ids, strategy: "average_vector"}},
-      using: "dense",
+      using: using(search_opts),
       # The source points under a top-level `must_not`. The note scope puts
       # its own `must_not` inside its per-point `should`, never at the top.
       filter: Map.put(build_tenant_filter(search_opts), :must_not, has_ids(point_ids)),
@@ -2416,7 +2616,7 @@ defmodule Engram.Vector.Qdrant do
 
       %{
         score: p["score"],
-        vector: get_in(p, ["vector", "dense"]),
+        vector: DenseVectors.of_point(p),
         text: Map.get(payload, "text"),
         title: Map.get(payload, "title"),
         heading_path: Map.get(payload, "heading_path"),

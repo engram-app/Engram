@@ -22,7 +22,7 @@ defmodule Engram.ServiceConfig.Flags do
   first and each change) logs one `service_flags_loaded` line, `:lifecycle`
   info, which ships to Loki: the first prod check after a release. Per key: an unknown key is
   dropped and a value that fails `Overrides.validate/2` keeps that key's old
-  value, each with one error line; the other keys still apply. The two orders
+  value, each with one error line; the other keys still apply. The orders
   of a delete with no undo (`@cancelled_by_invalid`) are dropped instead: an
   edit that breaks one was meant to change or cancel it. Duplicate
   JSON keys reject the whole document (a reviewer reads the first, a parser
@@ -60,7 +60,12 @@ defmodule Engram.ServiceConfig.Flags do
   @paused_key {__MODULE__, :paused}
   @poll_ms 60_000
   @await_step_ms 200
-  @cancelled_by_invalid [:keyword_vector_drop, :keyword_vector_drop_confirm]
+  @cancelled_by_invalid [
+    :keyword_vector_drop,
+    :keyword_vector_drop_confirm,
+    :dense_vector_drop,
+    :dense_vector_drop_confirm
+  ]
   @max_paused 1000
   @max_body FileSource.max_bytes()
   # Hashed ids named in one change line; the counts carry the rest.

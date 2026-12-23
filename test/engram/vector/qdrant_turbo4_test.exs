@@ -1,0 +1,172 @@
+defmodule Engram.Vector.QdrantTurbo4Test do
+  @moduledoc """
+  The move to 4-bit vectors against a real Qdrant (CI runs prod's version), the
+  proof behind docs/context/qdrant-4bit-vectors.md and behind the behaviour
+  `Engram.FakeDenseStore` copies: what `update_filter` skips, that an update
+  never creates a point, that an upsert drops the vectors it does not name, and
+  what is left after the 16-bit vector is deleted.
+  """
+  use ExUnit.Case, async: false
+
+  alias Engram.ServiceConfig
+  alias Engram.Vector.DenseVectors
+  alias Engram.Vector.Qdrant
+
+  @moduletag :qdrant_integration
+
+  @dims 64
+  @user_id "11111111-1111-4111-8111-111111111111"
+  @points 200
+  @opts [user_id: @user_id, limit: 5]
+
+  setup do
+    ServiceConfig.put_override(:qdrant_url, qdrant_url())
+    ServiceConfig.put_override(:keyword_feed, true)
+    ServiceConfig.put_override(:qdrant_keyword_probe, true)
+    Engram.Cache.clear_local(:qdrant_keyword_vector)
+    on_exit(fn -> Engram.Cache.clear_local(:qdrant_keyword_vector) end)
+
+    col =
+      "engram_turbo4_#{System.get_env("MIX_TEST_PARTITION")}_" <>
+        Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
+
+    :ok = Qdrant.ensure_collection(col, @dims)
+    Engram.QdrantIntegration.drop_on_exit(col)
+
+    points = for _ <- 1..@points, do: point()
+    :ok = Qdrant.upsert_points(col, points)
+    %{col: col, points: points}
+  end
+
+  defp vector, do: for(_ <- 1..@dims, do: :rand.uniform() - 0.5)
+
+  defp point(id \\ Ecto.UUID.generate()),
+    do: %{
+      id: id,
+      vector: %{"dense" => vector()},
+      payload: %{"u" => Engram.Vector.FilterId.uuid(@user_id)}
+    }
+
+  defp stored(col, id) do
+    {:ok, %{points: [%{"vector" => vector}]}} =
+      Qdrant.scroll(col,
+        filter: %{must: [%{has_id: [id]}]},
+        with_vector: ["dense", "dense4"],
+        limit: 1
+      )
+
+    vector
+  end
+
+  defp missing(col) do
+    {:ok, n} = Qdrant.count(col, DenseVectors.missing_filter())
+    n
+  end
+
+  defp copies(points),
+    do: for(p <- points, do: %{id: p.id, vector: %{"dense4" => p.vector["dense"]}})
+
+  defp cosine(a, b) do
+    dot = Enum.zip_with(a, b, &(&1 * &2)) |> Enum.sum()
+    norm = fn v -> :math.sqrt(Enum.sum(Enum.map(v, &(&1 * &1)))) end
+    dot / (norm.(a) * norm.(b))
+  end
+
+  # The drop refuses a collection that is still optimizing.
+  defp drop(col, tries \\ 100) do
+    case Qdrant.drop_vector(col, "dense", Qdrant.server_version()) do
+      {:error, {:not_settled, _, _}} when tries > 0 ->
+        Process.sleep(100)
+        drop(col, tries - 1)
+
+      result ->
+        result
+    end
+  end
+
+  test "add, on disk, fill, search, drop", %{col: col, points: points} do
+    assert :ok = Qdrant.add_turbo4_vector(col)
+    assert :ok = Qdrant.add_turbo4_vector(col)
+    assert missing(col) == @points
+    assert :ok = Qdrant.put_on_disk(col, "dense4")
+
+    {:ok, info} = Qdrant.collection_info(col)
+
+    assert %{"datatype" => "turbo4", "on_disk" => true} =
+             info["config"]["params"]["vectors"]["dense4"]
+
+    for page <- Enum.chunk_every(points, 64),
+        do: assert(:ok = Qdrant.update_vectors(col, copies(page), DenseVectors.lacks_turbo4()))
+
+    assert missing(col) == 0
+
+    [first | _] = points
+    held = stored(col, first.id)
+    assert cosine(held["dense4"], first.vector["dense"]) > 0.95
+    query = first.vector["dense"]
+
+    assert {:ok, [%{qdrant_id: id} | _]} =
+             Qdrant.search(col, query, [using: "dense4"] ++ @opts)
+
+    assert id == first.id
+
+    assert :ok = drop(col)
+    assert Map.keys(stored(col, first.id)) == ["dense4"]
+
+    # From here writes and searches use what is left, whatever the flags say.
+    new = point()
+    assert :ok = Qdrant.upsert_points(col, [new])
+    assert Map.keys(stored(col, new.id)) == ["dense4"]
+    assert {:ok, [%{qdrant_id: ^id} | _]} = Qdrant.search(col, query, @opts)
+    assert :ok = Qdrant.ensure_collection(col, @dims)
+
+    # CI prints no test names: this line in its log shows the test ran.
+    IO.puts("turbo4 move on Qdrant #{Qdrant.server_version()}: #{@points} points copied")
+  end
+
+  test "a copy skips a point that has a 4-bit vector, and creates none", ctx do
+    %{col: col, points: [edited, deleted, plain | _]} = ctx
+    :ok = Qdrant.add_turbo4_vector(col)
+
+    ServiceConfig.put_override(:dense4_write, true)
+    now = point(edited.id)
+    :ok = Qdrant.upsert_points(col, [now])
+    :ok = Qdrant.delete_points(col, [deleted.id])
+
+    assert :ok =
+             Qdrant.update_vectors(col, copies([edited, plain]), DenseVectors.lacks_turbo4())
+
+    assert cosine(stored(col, edited.id)["dense4"], now.vector["dense"]) > 0.95
+    assert is_map_key(stored(col, plain.id), "dense4")
+
+    assert {:error, {404, _}} =
+             Qdrant.update_vectors(col, copies([deleted]), DenseVectors.lacks_turbo4())
+
+    assert {:ok, 0} = Qdrant.count(col, %{must: [%{has_id: [deleted.id]}]})
+  end
+
+  test "an upsert that names one vector drops the other", %{col: col, points: [p | _]} do
+    :ok = Qdrant.add_turbo4_vector(col)
+    :ok = Qdrant.update_vectors(col, copies([p]))
+    :ok = Qdrant.upsert_points(col, [p])
+    assert Map.keys(stored(col, p.id)) == ["dense"]
+  end
+
+  test "a new collection made with the 4-bit vector only is written and searched" do
+    ServiceConfig.put_override(:dense4_create, true)
+    col = "engram_turbo4_new_" <> Base.encode16(:crypto.strong_rand_bytes(4), case: :lower)
+    assert :ok = Qdrant.ensure_collection(col, @dims)
+    Engram.QdrantIntegration.drop_on_exit(col)
+
+    p = point()
+    assert :ok = Qdrant.upsert_points(col, [p])
+    assert Map.keys(stored(col, p.id)) == ["dense4"]
+    assert {:ok, [%{qdrant_id: id}]} = Qdrant.search(col, p.vector["dense"], @opts)
+    assert id == p.id
+  end
+
+  defp qdrant_url do
+    System.get_env("QDRANT_URL") ||
+      Application.get_env(:engram, :qdrant_url, "http://localhost:6333")
+  end
+end

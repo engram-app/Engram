@@ -271,10 +271,14 @@ defmodule Engram.Cache.Registry do
     # index only ever appears, and a minute of the payload-only filter path is
     # correct, just without the subtree folder match.
     %{name: :note_id_filter, ttl: 60_000, cache_nil: false, evict_match: :key, pg_channel: nil},
-    # `{Qdrant base URL, collection}` => `{it has its keyword vector, when this
-    # node last asked}`. No TTL: `Qdrant.keyword_vector?/1` refreshes it each
-    # minute and keeps the last answer when Qdrant gives none. One row per
-    # collection.
+    # Collection => the 4-bit vector's fill verified that no point lacks it
+    # (`Engram.Vector.DenseVectors`). Evicted on every change; the TTL bounds
+    # a lost eviction.
+    %{name: :dense4_verified, ttl: 30_000, cache_nil: false, evict_match: :key, pg_channel: nil},
+    # `{Qdrant base URL, collection}` => `{the vectors it has, when this node
+    # last asked}`. No TTL: `Qdrant.keyword_vector?/1` and
+    # `Qdrant.dense_vectors/2` refresh it each minute and keep the last answer
+    # when Qdrant gives none. One row per collection.
     %{
       name: :qdrant_keyword_vector,
       ttl: :infinity,

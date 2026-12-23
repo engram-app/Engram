@@ -52,6 +52,10 @@ defmodule Engram.Workers.CronScanBoundTest do
       "notes by primary key, 100-row keyset pages from a persisted cursor (maintenance_cursors), 20 s per hop behind the backfill pressure gate; one full walk per flag flip, one cursor row read otherwise; off unless the body_drift_audit flag is on",
     Engram.Workers.DropKeywordVectors =>
       "one maintenance_cursors row by name; off unless both keyword_vector_drop flags are set",
+    Engram.Workers.DropDenseVectors =>
+      "two maintenance_cursors rows by name; off unless both dense_vector_drop flags are set",
+    Engram.Workers.FillDense4 =>
+      "one maintenance_cursors row by name, no table walk (points are read from the vector store, 64 a page behind the rebuild's disk and optimizer gate); off unless dense4_add or dense4_fill is on",
     Engram.Workers.RebuildReport =>
       "one count over live notes and one over rebuild_manifest per hour, 60 s timeout; off unless the rebuild_report flag is on, for the days of a rebuild",
     Engram.Workers.BodyKeepRun =>

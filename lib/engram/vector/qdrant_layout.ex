@@ -58,8 +58,14 @@ defmodule Engram.Vector.QdrantLayout do
   @gib 1024 * 1024 * 1024
   @min_memory_reserve 256 * 1024 * 1024
 
+  # The dense vector's two forms: float16, and Qdrant's 4-bit `turbo4`
+  # (docs/context/qdrant-4bit-vectors.md). A collection has the first, both
+  # while it moves, then the second.
+  @float16 "dense"
+  @turbo4 "dense4"
+
   @storage %{
-    "vectors" => %{"dense" => %{"on_disk" => true}},
+    "vectors" => %{@float16 => %{"on_disk" => true}},
     "sparse_vectors" => %{"keyword" => %{"modifier" => "idf", "index" => %{"on_disk" => true}}},
     "optimizers_config" => %{"max_optimization_threads" => 1}
   }
@@ -81,6 +87,11 @@ defmodule Engram.Vector.QdrantLayout do
   # lower cap does not rebuild anything (no optimizer splits a segment), but
   # the serving cluster is not where to find out.
   @max_segment_size_kb 128_000
+
+  # The same ~64k points for a collection whose largest vector is the 4-bit
+  # one (516 bytes at 1,024 numbers): the RAM a segment build takes goes by
+  # points, not by the vector's size.
+  @turbo4_max_segment_size_kb 32_250
 
   # Payload fields every tenant-scoped op filters on. Qdrant Cloud strict-mode
   # rejects (400) a filter on an un-indexed field, so each must have an index
@@ -166,6 +177,23 @@ defmodule Engram.Vector.QdrantLayout do
                      "max_collection_vector_size_bytes" => @byte_ceiling
                    }
                  )
+
+  @doc "The name of the 16-bit dense vector."
+  def float16, do: @float16
+
+  @doc "The name of the 4-bit dense vector."
+  def turbo4, do: @turbo4
+
+  @doc "True on a Qdrant proven with 4-bit vectors (1.19.2 and later); false when unknown."
+  @spec turbo4?(Version.t() | nil) :: boolean()
+  def turbo4?(version), do: tenant_layout?(version)
+
+  @doc "The dense vectors in a collection's `params` (or create body), the 16-bit one first."
+  @spec dense_names(map()) :: [String.t()]
+  def dense_names(params) do
+    vectors = params["vectors"]
+    if is_map(vectors), do: Enum.filter([@float16, @turbo4], &is_map_key(vectors, &1)), else: []
+  end
 
   @doc "Cloud `max_timeout`, seconds: every server `timeout` the app sends is at most this."
   def max_timeout_s, do: @max_timeout_s
@@ -465,24 +493,31 @@ defmodule Engram.Vector.QdrantLayout do
   @doc """
   Points in one capped segment of the collection in `info` (a GET
   `/collections/{name}` result): `optimizer_config.max_segment_size` KB over
-  the bytes of one `dense` vector (Qdrant caps a segment by its largest
+  the bytes of its largest dense vector (Qdrant caps a segment by its largest
   vector storage). nil when the cap is unset (Qdrant then picks one per CPU
   count) or the shape is unknown.
   """
   @spec segment_points(map() | nil) :: non_neg_integer() | nil
   def segment_points(%{"config" => config}) do
     kb = get_in(config, ["optimizer_config", "max_segment_size"])
-    dense = get_in(config, ["params", "vectors", "dense"]) || %{}
+    params = config["params"] || %{}
 
-    if is_integer(kb) and is_integer(dense["size"]) and dense["size"] > 0,
-      do: div(kb * 1024, dense["size"] * vector_bytes(dense["datatype"]))
+    sizes =
+      for name <- dense_names(params),
+          %{"size" => size} = vector <- [params["vectors"][name]],
+          is_integer(size) and size > 0,
+          do: vector_bytes(vector["datatype"], size)
+
+    if is_integer(kb) and sizes != [], do: div(kb * 1024, Enum.max(sizes))
   end
 
   def segment_points(_info), do: nil
 
-  defp vector_bytes("float16"), do: 2
-  defp vector_bytes("uint8"), do: 1
-  defp vector_bytes(_float32), do: 4
+  defp vector_bytes("float16", size), do: 2 * size
+  defp vector_bytes("uint8", size), do: size
+  # Two numbers a byte and a 4-byte scale: 516 at 1,024 (measured on 1.19.2).
+  defp vector_bytes("turbo4", size), do: div(size + 1, 2) + 4
+  defp vector_bytes(_float32, size), do: 4 * size
 
   @doc """
   PATCH keys that rewrite data on disk (headroom-gated by the caller).
@@ -491,18 +526,27 @@ defmodule Engram.Vector.QdrantLayout do
   @spec on_disk_keys() :: [String.t()]
   def on_disk_keys, do: ["vectors", "sparse_vectors", "hnsw_config"]
 
-  @doc "Create-collection body: the desired storage params for `version` plus shape."
-  @spec create_params(pos_integer(), Version.t() | nil) :: map()
-  def create_params(dims, version \\ nil) do
+  @doc """
+  Create-collection body: the desired storage params for `version` plus shape.
+  `turbo4?`: the 4-bit vector instead of the 16-bit one, where the server has
+  it (`turbo4?/1`).
+  """
+  @spec create_params(pos_integer(), Version.t() | nil, boolean()) :: map()
+  def create_params(dims, version \\ nil, turbo4? \\ false) do
+    {name, datatype, segment_kb} =
+      if turbo4? and turbo4?(version),
+        do: {@turbo4, "turbo4", @turbo4_max_segment_size_kb},
+        else: {@float16, "float16", @max_segment_size_kb}
+
     # float16 halves dense storage (Task 15.1). Only a NEW collection gets
     # it: `diff/2` never compares the datatype, so an existing float32
     # collection is not drift and boot never PATCHes it (Qdrant cannot
     # convert in place).
-    dense = %{"size" => dims, "distance" => "Cosine", "on_disk" => true, "datatype" => "float16"}
-    body = put_in(storage(version, false), ["vectors", "dense"], dense)
+    dense = %{"size" => dims, "distance" => "Cosine", "on_disk" => true, "datatype" => datatype}
+    body = Map.put(storage(version, false), "vectors", %{name => dense})
 
     if tenant_layout?(version),
-      do: put_in(body, ["optimizers_config", "max_segment_size"], @max_segment_size_kb),
+      do: put_in(body, ["optimizers_config", "max_segment_size"], segment_kb),
       else: body
   end
 
@@ -513,6 +557,7 @@ defmodule Engram.Vector.QdrantLayout do
   @spec diff(map(), map()) :: map()
   def diff(config, desired) do
     desired
+    |> Enum.map(fn {key, want} -> {key, stored_only(key, want, config)} end)
     |> Enum.reject(fn {key, want} ->
       have = get_in(config, @get_path[key])
       subset?(want, have) or (key == "sparse_vectors" and not is_map_key(have || %{}, "keyword"))
@@ -520,8 +565,17 @@ defmodule Engram.Vector.QdrantLayout do
     |> Map.new()
   end
 
-  # `sparse_vectors` above: a PATCH cannot add a vector, and Qdrant refuses one
-  # that names a vector the collection lacks (`Qdrant.drop_keyword_vector/1`).
+  # `sparse_vectors` above, and here: a PATCH cannot add a vector, and Qdrant
+  # refuses one that names a vector the collection lacks (`Qdrant.drop_vector/4`).
+  # The 4-bit vector takes the 16-bit one's settings once it is the only one;
+  # next to it, it is the fill's to move on disk (`Qdrant.put_on_disk/2`).
+  defp stored_only("vectors", %{@float16 => settings} = want, config) do
+    if dense_names(config["params"] || %{}) == [@turbo4],
+      do: %{@turbo4 => settings},
+      else: want
+  end
+
+  defp stored_only(_key, want, _config), do: want
 
   defp subset?(want, have) when is_map(want) and is_map(have),
     do: Enum.all?(want, fn {k, v} -> subset?(v, Map.get(have, k)) end)
