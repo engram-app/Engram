@@ -385,6 +385,13 @@ defmodule EngramWeb.McpController do
           "bodyValue" => tool_name_label(params["method"])
         })
 
+      name_header_mismatch?(conn, params) ->
+        modern_error(conn, id, -32_020, "Header mismatch", %{
+          "header" => "Mcp-Name",
+          "headerValue" => safe_header_label(List.first(get_req_header(conn, "mcp-name"))),
+          "bodyValue" => tool_name_label(named_target(params))
+        })
+
       not is_binary(version) ->
         modern_error(conn, id, -32_602, "Invalid params: #{@meta_protocol_version} is required")
 
@@ -410,6 +417,35 @@ defmodule EngramWeb.McpController do
       [] -> false
     end
   end
+
+  # `Mcp-Name` restates what the call names. A value a header cannot hold is
+  # sent as `=?base64?...?=`; one that does not decode is compared as it is, so
+  # it mismatches.
+  defp name_header_mismatch?(conn, params) do
+    case {get_req_header(conn, "mcp-name"), named_target(params)} do
+      {[declared | _], target} when is_binary(target) -> decode_name(declared) != target
+      _ -> false
+    end
+  end
+
+  defp named_target(%{"method" => "resources/read", "params" => %{"uri" => uri}}), do: uri
+
+  defp named_target(%{"method" => method, "params" => %{"name" => name}})
+       when method in ["tools/call", "prompts/get"],
+       do: name
+
+  defp named_target(_params), do: nil
+
+  defp decode_name("=?base64?" <> rest = raw) do
+    with true <- String.ends_with?(rest, "?="),
+         {:ok, name} <- Base.decode64(binary_part(rest, 0, byte_size(rest) - 2)) do
+      name
+    else
+      _ -> raw
+    end
+  end
+
+  defp decode_name(raw), do: raw
 
   # A removed method sent as a REQUEST gets 404 + -32601. Sent as a
   # NOTIFICATION it gets an acknowledgement and nothing else: JSON-RPC says the
