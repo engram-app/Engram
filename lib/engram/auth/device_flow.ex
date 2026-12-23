@@ -17,6 +17,8 @@ defmodule Engram.Auth.DeviceFlow do
   @device_code_bytes 32
   @refresh_token_prefix "engram_rt_"
   @refresh_token_bytes 32
+  # Those bytes in unpadded base64.
+  @refresh_token_body_chars ceil(@refresh_token_bytes * 4 / 3)
   @refresh_token_ttl_days 90
   @device_code_ttl_seconds 300
   # Leeway-window policy lives in `Engram.Auth.RefreshLeeway` so both
@@ -256,48 +258,150 @@ defmodule Engram.Auth.DeviceFlow do
     end
   end
 
-  def refresh_access_token(raw_refresh_token) do
+  @doc """
+  Rotates a refresh token: a new access token and the next refresh token.
+
+  `next_refresh_token` is the next token as chosen, and already saved, by the
+  client. When the reply is lost, the client sends the same pair again and gets
+  the same `next` back (#3236), until cleanup deletes the old row a week after
+  its rotation; from then on the pair is refused, like any unknown token.
+  `next` never proves who is asking: the owner comes from the old token alone.
+  Anything malformed counts as absent: the server mints the next token.
+  """
+  def refresh_access_token(raw_refresh_token, next_refresh_token \\ nil) do
     token_hash = hash_token(raw_refresh_token)
+    next = client_token(next_refresh_token)
 
     # The owner, unlocked, only to take their lock; everything that decides is
-    # re-read under it.
-    owner =
-      from(rt in DeviceRefreshToken, where: rt.token_hash == ^token_hash, select: rt.user_id)
-
-    case Repo.one(owner, skip_tenant_check: true) do
+    # re-read under it. Never `next`'s owner: anyone can store a token they
+    # copied in their own account, and would sign this device in to it.
+    case token_owner(token_hash) do
       nil ->
         {:error, :invalid_refresh_token}
 
       user_id ->
         # Owns the after-commit queue: a breach kill evicts and disconnects
         # only once the family's delete has committed.
-        {:ok, result} =
-          Repo.transaction_after_commit(fn ->
-            RefreshLeeway.lock_user!(user_id)
-            classify_refresh(token_hash, DateTime.utc_now())
-          end)
-
-        result
+        case Repo.transaction_after_commit(fn ->
+               RefreshLeeway.lock_user!(user_id)
+               classify_refresh(token_hash, next, DateTime.utc_now())
+             end) do
+          {:ok, result} -> result
+          # `next` was taken (`create_refresh_token/5`): nothing was written.
+          {:error, :invalid_refresh_token} = refused -> refused
+        end
     end
   end
 
+  defp token_owner(token_hash) do
+    from(rt in DeviceRefreshToken, where: rt.token_hash == ^token_hash, select: rt.user_id)
+    |> Repo.one(skip_tenant_check: true)
+  end
+
+  # A next token the client chose, or nil for anything not shaped like one of
+  # ours. Never an error: shipped plugins read a 400 as a final sign-out.
+  defp client_token(@refresh_token_prefix <> body = raw)
+       when byte_size(body) == @refresh_token_body_chars do
+    case Base.url_decode64(body, padding: false) do
+      {:ok, bytes} when byte_size(bytes) == @refresh_token_bytes -> raw
+      _ -> nil
+    end
+  end
+
+  defp client_token(_), do: nil
+
   # Runs under `RefreshLeeway.lock_user!/1`, so no revoke of this user's
   # tokens can commit between this read and the child insert.
-  defp classify_refresh(token_hash, now) do
-    # Look the token up regardless of revocation state — a *revoked* token still
-    # has to be classified (benign retry within leeway vs. reuse breach), not
-    # silently rejected. Expired tokens are out of scope entirely. A deleted or
-    # suspended account mints nothing (same chokepoint as
-    # `Accounts.verify_password/2`); its rows are left for the revoke paths.
-    query =
-      from(rt in DeviceRefreshToken,
-        join: u in assoc(rt, :user),
-        where: rt.token_hash == ^token_hash and rt.expires_at > ^now,
-        where: is_nil(u.deleted_at) and is_nil(u.suspended_at),
-        preload: [user: u]
-      )
+  defp classify_refresh(token_hash, nil, now), do: rotate(token_hash, nil, now)
 
-    case Repo.one(query, skip_tenant_check: true) do
+  # The client named its next token (#3236). Whether `next` is already stored
+  # tells a first send from the repeat of one whose reply was lost. Apart from
+  # that repeat, no `next` gets more out of `old` than `old` sent alone.
+  defp classify_refresh(token_hash, next, now) do
+    next_hash = hash_token(next)
+    states = token_states([token_hash, next_hash])
+
+    case {states[token_hash], states[next_hash]} do
+      # `next == old`. Refused without a kill, whatever state `old` is in.
+      _ when next_hash == token_hash ->
+        {:error, :invalid_refresh_token}
+
+      # `old` was deleted while this waited for the lock.
+      {nil, _} ->
+        {:error, :invalid_refresh_token}
+
+      {_, nil} ->
+        rotate(token_hash, next, now)
+
+      # `next` is the live successor of a replaced `old`: this rotation is
+      # done, only its reply was lost. Ends when cleanup deletes `old`, a week
+      # after its rotation.
+      {%{revoked_at: %DateTime{}, family_id: fid} = old, %{revoked_at: nil, family_id: fid}} ->
+        repeat_reply(old, next_hash, next, now)
+
+      # Any other pair from one sign-in proves no more than `old` alone, so it
+      # gets the same rules. A live `old` must rotate: a refusal would let a
+      # thief ask again and again unseen, until the device rotates `old` and
+      # the same request lands inside the leeway.
+      {%{family_id: fid}, %{family_id: fid}} ->
+        rotate(token_hash, nil, now)
+
+      # Another sign-in's token. Refused without a kill: it is no evidence that
+      # `old` was stolen.
+      _ ->
+        {:error, :invalid_refresh_token}
+    end
+  end
+
+  # Both tokens in one read, keyed by hash; an unknown one is absent. A family
+  # never crosses users, so an equal `family_id` alone says "same owner".
+  defp token_states(hashes) do
+    from(rt in DeviceRefreshToken,
+      where: rt.token_hash in ^hashes,
+      select: {rt.token_hash, map(rt, [:family_id, :revoked_at])}
+    )
+    # Not a tenant table: no RLS (see `cleanup_expired/0`).
+    |> Repo.all()
+    |> Map.new()
+  end
+
+  # Nothing is written: `next` keeps its row, and its own expiry.
+  defp repeat_reply(old, next_hash, next, now) do
+    case usable_token(next_hash, now) do
+      nil ->
+        {:error, :invalid_refresh_token}
+
+      token ->
+        # `:past` is a sign-out this repeat prevented.
+        leeway =
+          if RefreshLeeway.within_window?(old.revoked_at, now), do: :inside, else: :past
+
+        :telemetry.execute([:engram, :auth, :device_refresh_repeat], %{count: 1}, %{
+          leeway: leeway
+        })
+
+        token_reply(token, next)
+    end
+  end
+
+  # Looks the token up regardless of revocation state — a *revoked* token still
+  # has to be classified (benign retry within leeway vs. reuse breach), not
+  # silently rejected. Expired tokens are out of scope entirely. A deleted or
+  # suspended account mints nothing (same chokepoint as
+  # `Accounts.verify_password/2`); its rows are left for the revoke paths.
+  defp usable_token(token_hash, now) do
+    from(rt in DeviceRefreshToken,
+      join: u in assoc(rt, :user),
+      where: rt.token_hash == ^token_hash and rt.expires_at > ^now,
+      where: is_nil(u.deleted_at) and is_nil(u.suspended_at),
+      preload: [user: u]
+    )
+    |> Repo.one(skip_tenant_check: true)
+  end
+
+  # `next` (or nil: the server mints one) becomes the child's token.
+  defp rotate(token_hash, next, now) do
+    case usable_token(token_hash, now) do
       nil ->
         {:error, :invalid_refresh_token}
 
@@ -312,14 +416,14 @@ defmodule Engram.Auth.DeviceFlow do
             skip_tenant_check: true
           )
 
-        issue_child(old_token)
+        issue_child(old_token, next)
 
       old_token ->
         cond do
           # Revoked within the leeway, family still live: benign retry (lost
           # rotation, concurrent request). Issue a child without re-revoking.
           RefreshLeeway.benign?(old_token, now) ->
-            issue_child(old_token)
+            issue_child(old_token, next)
 
           # Reuse of a rotated token outside the leeway → breach (RFC 9700
           # §4.14.2). Invalidate the whole family so the legitimate holder of
@@ -444,7 +548,13 @@ defmodule Engram.Auth.DeviceFlow do
     access_token = Accounts.generate_jwt(auth.user, device_claims(family_id))
 
     {raw_refresh, _hash} =
-      create_refresh_token(auth.user_id, auth.vault_id, family_id, auth.label)
+      create_refresh_token(
+        auth.user_id,
+        auth.vault_id,
+        family_id,
+        auth.label,
+        new_refresh_token()
+      )
 
     {:ok,
      %{
@@ -460,20 +570,24 @@ defmodule Engram.Auth.DeviceFlow do
   # Rotate the verified old token into a fresh one within its family, minting a
   # new access token. Inherits the old token's owner, so a token can only ever
   # mint tokens for its own user/vault.
-  defp issue_child(old_token) do
-    access_token = Accounts.generate_jwt(old_token.user, device_claims(old_token.family_id))
-
+  defp issue_child(old_token, next) do
     {raw_refresh, _hash} =
       create_refresh_token(
         old_token.user_id,
         old_token.vault_id,
         old_token.family_id,
-        old_token.label
+        old_token.label,
+        next || new_refresh_token()
       )
 
+    token_reply(old_token, raw_refresh)
+  end
+
+  # A new access token for `token`'s owner and family, with `raw_refresh`.
+  defp token_reply(token, raw_refresh) do
     {:ok,
      %{
-       access_token: access_token,
+       access_token: Accounts.generate_jwt(token.user, device_claims(token.family_id)),
        refresh_token: raw_refresh,
        expires_in: Engram.Token.ttl_seconds()
      }}
@@ -506,9 +620,7 @@ defmodule Engram.Auth.DeviceFlow do
 
   # A nil family_id starts a new family (fresh login); rotation passes the old
   # token's family_id to keep the lineage together.
-  defp create_refresh_token(user_id, vault_id, family_id, label) do
-    raw = OneTimeToken.raw(prefix: @refresh_token_prefix, bytes: @refresh_token_bytes)
-
+  defp create_refresh_token(user_id, vault_id, family_id, label, raw) do
     token_hash = hash_token(raw)
 
     expires_at =
@@ -525,10 +637,23 @@ defmodule Engram.Auth.DeviceFlow do
       label: label,
       expires_at: expires_at
     })
-    |> Repo.insert!(skip_tenant_check: true)
+    |> Repo.insert(skip_tenant_check: true)
+    |> case do
+      {:ok, _} ->
+        {raw, token_hash}
 
-    {raw, token_hash}
+      # A client-chosen token another user stored since `token_states/1` (that
+      # user's lock is not ours). Undo the whole rotation: `old` stays live.
+      {:error, %{errors: [token_hash: _]}} ->
+        Repo.rollback(:invalid_refresh_token)
+
+      {:error, changeset} ->
+        raise Ecto.InvalidChangesetError, action: :insert, changeset: changeset
+    end
   end
+
+  defp new_refresh_token,
+    do: OneTimeToken.raw(prefix: @refresh_token_prefix, bytes: @refresh_token_bytes)
 
   defp hash_token(raw), do: OneTimeToken.hash(raw)
 

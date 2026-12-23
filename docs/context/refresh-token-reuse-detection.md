@@ -1,6 +1,6 @@
 # Refresh token rotation — reuse detection + leeway (as-built)
 
-_Last verified: 2026-10-25_
+_Last verified: 2026-12-22_
 
 Applies to the device-flow (`Engram.Auth.DeviceFlow`) and local-auth
 (`Engram.Accounts`) refresh paths, which share `Engram.Auth.RefreshLeeway`. MCP
@@ -14,10 +14,10 @@ benign retries.
 - **Schema** — `Engram.Auth.DeviceRefreshToken` has a `family_id :uuid` column
   required in the changeset. Each existing row was
   backfilled with its own fresh family.
-- **`create_refresh_token/3`** (private, `device_flow.ex`) takes an optional
+- **`create_refresh_token/5`** (private, `device_flow.ex`) takes an optional
   `family_id`; `nil` mints a fresh uuid (new login), rotation inherits the old
   token's `family_id` to keep the lineage together.
-- **`refresh_access_token/1`** looks up by hash where
+- **`refresh_access_token/2`** (without a next token) looks up by hash where
   `expires_at > now` (regardless of `revoked_at`), then:
   - not found → `{:error, :invalid_refresh_token}`
   - active (`revoked_at` nil) → rotate: stamp `revoked_at`, issue child in same
@@ -45,6 +45,55 @@ benign retries.
   rotation chain, reuse within leeway → ok, **reuse outside leeway → whole family
   revoked (the current valid token also rejected)**, the leeway boundary,
   expired-AND-revoked rejected, unknown token → invalid.
+
+## Lost reply: the client chooses the next token (#3236)
+
+Most reuse kills were not theft. The server rotated, the reply never reached
+the plugin (sleep, dropped network), and the plugin later replayed the old
+token past the leeway. 68 sign-outs in 14 days in prod (measured, 2026-12-22).
+
+So the plugin makes its next token itself (`engram_rt_` + 32 random bytes,
+unpadded url-safe base64), **saves it**, then sends
+`{refresh_token: old, next_refresh_token: next}`. `refresh_access_token/2`
+decides under the same per-user lock:
+
+| `old` | `next` | Result |
+|---|---|---|
+| any | absent or malformed | as before the field existed (never a 400: plugins read it as a sign-out) |
+| live | unknown | rotate; the child is stored under `next` |
+| revoked | live, same family | **the repeat**: new access token, same `next`, nothing written, until cleanup deletes `old` (7 days) |
+| unknown, or cleaned up (7 days) | any | refused, nothing changed: only `old` says whose request this is |
+| revoked | unknown | the old rules: child under `next` inside the leeway, breach past it |
+| live | stored, same family | the old rules for `old` alone: it rotates, the server mints the child |
+| revoked | revoked, same family | the old rules for `old` alone |
+| revoked | live but expired, same family | refused, nothing changed, nothing killed |
+| any | another family or user, or `next == old` | refused, nothing changed, nothing killed |
+
+`device_flow_test.exs` holds the full table: every state of `old` against every
+state of `next` ("pair: old ..., next ...").
+
+- **The theft check is not weaker.** `old` alone behaves as before and the
+  leeway stays 30 s. The repeat needs `next`, and whoever holds `next` can
+  already refresh with it.
+- **`next` never identifies the owner.** Anyone with a copy of the settings can
+  store a pending `next` in their own account. If an unknown `old` fell back to
+  `next`'s owner, the device would be signed in to that account. The price: a
+  device offline for more than 7 days with a lost reply signs in again.
+- **A live `old` always rotates when `next` is from its own family.** A refusal
+  leaves no trace, so a thief holding a live token and an older one could repeat
+  the request until the device rotates, land inside the leeway and keep a
+  branch of their own that no reuse ever exposes.
+- **What the repeat does give away:** someone holding both tokens can ask again
+  without rotating, so until `old` is cleaned up (7 days) they are only noticed
+  if they ask again after the real device rotated `next`.
+- Another user storing the same `next` first (unique index) is a refusal; the
+  rotation is rolled back, so `old` stays live.
+- `next` keeps its own 90-day expiry across repeats; the next real rotation
+  starts a new one.
+- `engram_prom_ex_reliability_auth_device_refresh_repeat_total{leeway}` counts
+  repeats. `leeway="past"` is a sign-out that did not happen.
+- Either deploy order is safe: an older server ignores the field and the plugin
+  adopts whatever `refresh_token` the reply carries.
 
 ## Revoke vs rotation (#2231)
 

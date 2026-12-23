@@ -37,7 +37,7 @@ defmodule Engram.Sentry.Scrubber do
   # `download_url`: the ChatGPT file import's signed source URL (spec
   # 2026-12-18 section 8.4).
   @pii_substrings ~w(email phone address card iban pan ssn file_key plaintext_digest
-                     sealed_len segment_index sealed_size download_url)
+                     sealed_len segment_index sealed_size download_url refresh_token)
 
   @redacted "[redacted]"
 
