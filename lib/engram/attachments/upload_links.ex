@@ -55,6 +55,8 @@ defmodule Engram.Attachments.UploadLinks do
   @max_bytes_default 1024 * 1024 * 1024
   @max_bytes_ceiling 10 * 1024 * 1024 * 1024
   @max_unredeemed 10
+  # An import's file the job still owns.
+  @open_statuses ~w(pending waiting)
   # `last_used_at` is bumped at most this often (the idle cap's clock).
   @touch_every_s 60
 
@@ -71,6 +73,8 @@ defmodule Engram.Attachments.UploadLinks do
   def session_max_seconds, do: @session_max_s
   @doc "Seconds an import link lives (the later ChatGPT import layer)."
   def import_max_seconds, do: @import_max_s
+  @doc "The result statuses of an import's file that has not ended."
+  def open_statuses, do: @open_statuses
   @doc "Most files one link may take."
   def max_files, do: @max_files
   @doc "Unredeemed live page links, and open imports, one user may hold."
@@ -684,7 +688,7 @@ defmodule Engram.Attachments.UploadLinks do
         held = held_sources(locked, dek)
         {next, gone} = plan.(results, Map.keys(held))
 
-        open? = fn id -> get_in(next, [id, "status"]) in ["pending", "waiting"] end
+        open? = fn id -> get_in(next, [id, "status"]) in @open_statuses end
 
         # Only files still to pull keep a URL: this call's, else the held one.
         sources =
@@ -850,17 +854,31 @@ defmodule Engram.Attachments.UploadLinks do
     end)
   end
 
-  @doc "Nulls an `import` link's sealed sources once every file ended."
-  @spec drop_sources(User.t(), UploadLink.t()) :: :ok
+  @doc """
+  Nulls an `import` link's sealed sources once every file ended. Decided on
+  the row as it stands, in the one statement: a repeat call that reopened a
+  file since the job last read the results keeps its fresh URL, and the
+  answer is `:open`.
+  """
+  @spec drop_sources(User.t(), UploadLink.t()) :: :ok | :open
   def drop_sources(user, %UploadLink{id: id}) do
-    {:ok, _} =
-      Repo.with_tenant(user.id, fn ->
-        Repo.update_all(from(l in UploadLink, where: l.id == ^id and l.kind == "import"),
+    {dropped, _} =
+      Repo.with_tenant!(user.id, fn ->
+        Repo.update_all(
+          from(l in UploadLink,
+            where:
+              l.id == ^id and l.kind == "import" and
+                fragment(
+                  "NOT EXISTS (SELECT 1 FROM jsonb_each(coalesce(?, '{}'::jsonb)) AS r WHERE r.value->>'status' = ANY(?))",
+                  l.results,
+                  type(^@open_statuses, {:array, :string})
+                )
+          ),
           set: [sources_ct: nil, sources_nonce: nil]
         )
       end)
 
-    :ok
+    if dropped == 1, do: :ok, else: :open
   end
 
   defp sources_aad(id), do: Crypto.aad_for_row(:upload_links, :sources, id)

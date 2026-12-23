@@ -668,7 +668,10 @@ defmodule Engram.Attachments.RemoteImportTest do
                  (code <> "x") => "executable_refused"
                }
 
-        :ok = UploadLinks.drop_sources(user, link)
+        # Still open, so its fresh URL stays.
+        assert :open = UploadLinks.drop_sources(user, link)
+        link = UploadLinks.get_import(user, link.id)
+        assert {:ok, [%{"file_id" => ^code}]} = UploadLinks.sources(user, link)
       end
     end
 
@@ -687,6 +690,49 @@ defmodule Engram.Attachments.RemoteImportTest do
                }
       end
 
+      assert [_] = all_enqueued(worker: ImportRemoteAttachments)
+    end
+
+    test "a call that lands as the job ends is taken by that job, not lost",
+         %{user: user, vault: vault} do
+      port =
+        host(%{
+          "/old" => "HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n",
+          "/a" => ok("one")
+        })
+
+      files = [file("a", "a.txt")]
+      stale = %{file("a", "a.txt") | "download_url" => "https://#{@host}/old?sig=SECRET-old"}
+      link = start!(user, vault, [stale])
+      test = self()
+      handler = "reopen-#{System.unique_integer([:positive])}"
+
+      # The job's last read of the results, right before it drops the URLs.
+      :telemetry.attach(
+        handler,
+        [:engram, :repo, :query],
+        fn _event, _measurements, meta, _config ->
+          with true <- self() == test and Process.get(:reopened) == nil,
+               {:ok, %{rows: [_], command: :select}} <- meta.result,
+               true <- meta.source == "upload_links" and meta.query =~ "results" do
+            Process.put(:reopened, true)
+
+            if status(user, link, "a") == "source_expired",
+              do: start!(user, vault, files),
+              else: Process.delete(:reopened)
+          end
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      assert :ok = run(link, port)
+      assert Process.get(:reopened)
+      assert_received {:served, "/old"}
+      assert_received {:served, "/a"}
+      assert status(user, link, "a") == "committed"
+      assert UploadLinks.get_import(user, link.id).sources_ct == nil
       assert [_] = all_enqueued(worker: ImportRemoteAttachments)
     end
 
@@ -884,6 +930,7 @@ defmodule Engram.Attachments.RemoteImportTest do
       assert again.id == hd(links).id
 
       # One import finishing (its sources nulled) frees a slot.
+      :ok = UploadLinks.put_result(user, List.last(links), "f#{cap}", %{"status" => "exists"})
       :ok = UploadLinks.drop_sources(user, List.last(links))
       assert {:ok, _} = RemoteImport.start(user, vault, "Inbox", [file("next", "next.txt")])
     end

@@ -95,7 +95,7 @@ defmodule Engram.Attachments.RemoteImport do
   @wait_margin_s 3600
 
   # Not terminal: the job still owns these files.
-  @open ~w(pending waiting)
+  @open UploadLinks.open_statuses()
   # Terminal, but a re-run with fresh URLs pulls the file again. `gone` is a
   # committed file no longer in the vault (`settle/3`; never stored).
   @retryable ~w(source_expired source_error transport_error timeout disabled link_unavailable
@@ -554,7 +554,7 @@ defmodule Engram.Attachments.RemoteImport do
         results = link.results || %{}
 
         case Enum.find(sources, &((results[&1["file_id"]] || %{})["status"] in @open)) do
-          nil -> finish(user, link)
+          nil -> finish(user, ctx, link)
           file -> next(user, ctx, link, file, results[file["file_id"]] || %{})
         end
     end
@@ -567,11 +567,16 @@ defmodule Engram.Attachments.RemoteImport do
     end
   end
 
-  defp finish(user, link) do
-    if Enum.all?(link.results || %{}, fn {_id, r} -> terminal?(r["status"]) end),
-      do: UploadLinks.drop_sources(user, link)
-
-    :ok
+  # `:open`: a repeat call reopened a file after this run read the results,
+  # and its enqueue added nothing (this job is still executing), so this run
+  # takes it.
+  defp finish(user, ctx, link) do
+    with true <- Enum.all?(link.results || %{}, fn {_id, r} -> terminal?(r["status"]) end),
+         :open <- UploadLinks.drop_sources(user, link) do
+      loop(user, ctx, link)
+    else
+      _ -> :ok
+    end
   end
 
   defp next(user, ctx, link, file, result) do
@@ -655,7 +660,7 @@ defmodule Engram.Attachments.RemoteImport do
       :ok = UploadLinks.put_result(user, link, file_id, Map.put(drop_attempt(r), "status", code))
     end
 
-    :ok = UploadLinks.drop_sources(user, link)
+    _ = UploadLinks.drop_sources(user, link)
     :ok
   end
 
