@@ -146,7 +146,7 @@ defmodule Engram.Notes.NonVaultPathWritesTest do
     end
 
     # Agents root paths with `/`, and every MCP read already takes that form
-    # (`get_notes` sanitizes it). An MCP path is never an Obsidian file path,
+    # (`read_notes` sanitizes it). An MCP path is never an Obsidian file path,
     # so the leading `/` means the vault root on writes too, as it did before.
     test "a leading / is the vault root on MCP writes", %{user: user, vault: vault} do
       assert {:ok, _text, %{"path" => "Inbox/w.md"}} =

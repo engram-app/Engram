@@ -58,7 +58,7 @@
             {
               "description": "Read a specific note",
               "prompt": "Open my playbook on estimating a project and list the steps of the method.",
-              "tools_triggered": "search_notes, get_notes",
+              "tools_triggered": "search_notes, read_notes",
               "expected_behavior": "Reads '30 Playbooks/Estimating a project.md' and lists its six method steps as written, including adding 40 percent to discovery and converting at 2.75 delivery days per week."
             },
             {

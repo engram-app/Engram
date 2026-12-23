@@ -23,7 +23,7 @@ defmodule Engram.MCP.Prompts do
 
       1. Call `list_vaults` if you do not know which vault to use.
       2. Call `search_notes` with that topic. Try one or two rephrasings if the first results are thin.
-      3. Read the most relevant results in full with `get_notes`.
+      3. Read the most relevant results in full with `read_notes`.
       4. Summarize what my notes say, citing each point with the note path it came from.
       5. Say plainly where my notes are silent or contradict each other. Do not fill gaps from general knowledge without marking it.
       """
@@ -51,7 +51,7 @@ defmodule Engram.MCP.Prompts do
       - Folder: {folder}
 
       1. Call `list_vaults` if you do not know which vault to use.
-      2. If no folder was given, call `suggest_folder` with a short summary and use its top suggestion.
+      2. If no folder was given, let `create_note` pick one.
       3. Write the note in Markdown: a one-paragraph summary, then decisions, open questions and next steps as lists. Leave out small talk.
       4. Before saving, call `search_notes` for the topic. If a closely matching note exists, ask me whether to append to it with `append_to_note` instead.
       5. Save with `create_note` and tell me the path you used.
@@ -69,7 +69,7 @@ defmodule Engram.MCP.Prompts do
       Find notes in my Engram vault related to the note at: {path}
 
       1. Call `list_vaults` if you do not know which vault to use.
-      2. Read the note with `get_notes`.
+      2. Read the note with `read_notes`.
       3. Call `search_notes` for its two or three main ideas.
       4. List the related notes you found, each with one line on how it connects and the [[wikilink]] I could add.
       5. Do not edit any note. If I ask you to add the links afterwards, use `edit_note`.
@@ -110,7 +110,7 @@ defmodule Engram.MCP.Prompts do
 
       1. Call `list_vaults` if you do not know which vault to use.
       2. If it looks like a folder, call `list_folder` on it. Also call `search_notes` for the project name.
-      3. Read the most relevant notes with `get_notes`.
+      3. Read the most relevant notes with `read_notes`.
       4. Write a brief with these sections: what it is (one line), done, open or in progress, decisions made, and open questions. Cite the note path for each point.
       5. Call out anything that looks stale or contradictory between notes. Do not edit any note.
       """
@@ -125,7 +125,7 @@ defmodule Engram.MCP.Prompts do
       Review the tags in my Engram vault.
 
       1. Call `list_vaults` if you do not know which vault to use.
-      2. Call `list_tags` to get every tag with its count.
+      2. Call `list_properties` to get every tag with its count.
       3. Group tags that look like the same idea: different case, singular vs plural, typos, or synonyms.
       4. For each group, suggest the one tag to keep and the ones to merge into it, with counts. Also list tags used only once that look accidental.
       5. Do not edit any note. If I approve a merge afterwards, use `search_notes` to find the notes and `edit_note` to change them.
@@ -143,10 +143,10 @@ defmodule Engram.MCP.Prompts do
       Help me organize this folder in my Engram vault: {folder}
 
       1. Call `list_vaults` if you do not know which vault to use.
-      2. Call `list_folder` on it. Skim notes whose names do not explain them with `get_notes`.
-      3. Propose a structure: the subfolders to create and which notes go where, plus notes that look like duplicates or belong elsewhere in the vault (use `suggest_folder` for those).
+      2. Call `list_folder` on it. Skim notes whose names do not explain them with `read_notes`.
+      3. Propose a structure: the subfolders to create and which notes go where, plus notes that look like duplicates or belong elsewhere in the vault.
       4. Present it as a list of moves. Do not move, rename or delete anything.
-      5. If I approve afterwards, use `create_folder` and `rename_note` to carry out only the moves I approved.
+      5. If I approve afterwards, use `move_item` to carry out only the moves I approved.
       """
     }
   ]

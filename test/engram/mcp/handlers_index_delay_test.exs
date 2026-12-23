@@ -182,7 +182,7 @@ defmodule Engram.MCP.HandlersIndexDelayTest do
       Handlers.handle("write_note", u, v, %{"path" => "r.md", "content" => "body"})
 
     assert text =~ Handlers.index_delay_hint()
-    assert text =~ "get_notes"
+    assert text =~ "read_notes"
 
     {:ok, text, _} =
       Handlers.handle("append_to_note", u, v, %{"path" => "r.md", "content" => "more"})

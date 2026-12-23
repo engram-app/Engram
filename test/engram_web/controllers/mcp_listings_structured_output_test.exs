@@ -176,7 +176,7 @@ defmodule EngramWeb.McpListingsStructuredOutputTest do
       assert msg =~ ~r/\b50\b/
       assert msg =~ ~r/00:00 UTC \(in about \d+h\)/
       # What still works, so a model does not report the vault as locked.
-      assert msg =~ "get_notes"
+      assert msg =~ "read_notes"
       refute msg =~ ~r/upgrad|https?:/i
     end
   end

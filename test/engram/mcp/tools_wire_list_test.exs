@@ -7,14 +7,11 @@ defmodule Engram.MCP.ToolsWireListTest do
 
   test "a dark tool is unlisted while its flag is off, and never in the snapshot" do
     names = Enum.map(Tools.wire_list(), & &1["name"])
-    refute "create_upload_link" in names
-
-    Engram.ServiceConfig.put_override(:direct_attachments, true)
-    Engram.ServiceConfig.put_override(:mcp_upload_links, true)
-    assert "create_upload_link" in Enum.map(Tools.wire_list(), & &1["name"])
+    refute "import_chat_files" in names
 
     snapshot = Tools.wire_list(&(not Tools.dark?(&1)))
-    refute "create_upload_link" in Enum.map(snapshot, & &1["name"])
+    refute "import_chat_files" in Enum.map(snapshot, & &1["name"])
+    assert length(snapshot) == 15
   end
 
   test "wire_list renders every tool in the catalog with string keys and no handler" do

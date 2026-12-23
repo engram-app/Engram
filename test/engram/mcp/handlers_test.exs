@@ -309,7 +309,7 @@ defmodule Engram.MCP.HandlersTest do
     end
   end
 
-  describe "get_notes handler" do
+  describe "read_notes handler" do
     test "batch-reads multiple notes in one call", %{user: user, vault: vault} do
       {:ok, user} = Engram.Crypto.ensure_user_dek(user)
 
@@ -324,7 +324,7 @@ defmodule Engram.MCP.HandlersTest do
         )
 
       assert {:ok, body, _} =
-               Handlers.handle("get_notes", user, vault, %{"paths" => ["A.md", "B.md"]})
+               Handlers.handle("read_notes", user, vault, %{"paths" => ["A.md", "B.md"]})
 
       assert body =~ "alpha"
       assert body =~ "beta"
@@ -339,30 +339,30 @@ defmodule Engram.MCP.HandlersTest do
         )
 
       assert {:ok, body, _} =
-               Handlers.handle("get_notes", user, vault, %{"paths" => ["A.md", "gone.md"]})
+               Handlers.handle("read_notes", user, vault, %{"paths" => ["A.md", "gone.md"]})
 
       assert body =~ "alpha"
       assert body =~ "Note not found: gone.md"
     end
 
     test "rejects an empty paths list", %{user: user, vault: vault} do
-      assert {:error, _} = Handlers.handle("get_notes", user, vault, %{"paths" => []})
+      assert {:error, _} = Handlers.handle("read_notes", user, vault, %{"paths" => []})
     end
 
     test "rejects more than 20 paths", %{user: user, vault: vault} do
       paths = for i <- 1..21, do: "n#{i}.md"
-      assert {:error, msg} = Handlers.handle("get_notes", user, vault, %{"paths" => paths})
+      assert {:error, msg} = Handlers.handle("read_notes", user, vault, %{"paths" => paths})
       assert msg =~ "max 20"
     end
 
     # Element typing (`paths` is declared `array of string`) is enforced by the
     # dispatch-level schema validator before the handler runs — pinned in
-    # `EngramWeb.McpControllerTest`, "get_notes with wrong-typed elements inside
+    # `EngramWeb.McpControllerTest`, "read_notes with wrong-typed elements inside
     # a correctly-shaped array returns -32_602". The handler keeps only the two
     # checks the schema does not declare: minItems and maxItems.
 
     test "registered as a tool",
-      do: assert({:ok, %{name: "get_notes"}} = Tools.get("get_notes"))
+      do: assert({:ok, %{name: "read_notes"}} = Tools.get("read_notes"))
   end
 
   describe "create_folder handler: path sanitizing" do

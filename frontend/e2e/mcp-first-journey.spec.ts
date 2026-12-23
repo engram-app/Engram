@@ -155,7 +155,7 @@ test.describe("MCP-first: a new user connects an AI app", () => {
 			try {
 				const { tools } = await client.listTools();
 				const names = tools.map((t) => t.name);
-				expect(names).toEqual(expect.arrayContaining(["write_note", "get_notes", "search_notes"]));
+				expect(names).toEqual(expect.arrayContaining(["write_note", "read_notes", "search_notes"]));
 
 				const wrote = await client.callTool({
 					name: "write_note",
@@ -164,7 +164,7 @@ test.describe("MCP-first: a new user connects an AI app", () => {
 				expect(wrote.isError, JSON.stringify(wrote.content)).toBeFalsy();
 
 				const read = await client.callTool({
-					name: "get_notes",
+					name: "read_notes",
 					arguments: { paths: [NOTE_PATH] },
 				});
 				expect(read.isError, JSON.stringify(read.content)).toBeFalsy();

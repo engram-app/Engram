@@ -45,6 +45,22 @@ defmodule EngramWeb.McpController do
   @doc "Capabilities every handshake advertises. The server card's tripwire test reads it."
   def capabilities, do: @capabilities
 
+  # Shared rules live here once instead of in every tool description. ChatGPT
+  # may read only the first 512 characters, so those stand alone; Claude Code
+  # cuts at 4,096.
+  @instructions "Engram is the user's personal knowledge base: markdown notes and files in one " <>
+                  "or more vaults, synced to their devices. Paths are relative to the vault, " <>
+                  "like \"Projects/Alpha.md\". Users with more than one vault pass vault_id on " <>
+                  "every call; list_vaults has the names. search_notes finds notes by content, " <>
+                  "read_notes reads them. Replacing a whole note needs the content_hash from a " <>
+                  "full read, so an edit made elsewhere is never lost.\n\n" <>
+                  "Edits, moves and deletes reach every connected device. Deletes go to trash and " <>
+                  "can be undone for a limited time. A reply that did not fit carries a " <>
+                  "next_cursor. An error ends with an Engram error code and says how to fix the call."
+
+  @doc "Server instructions, on `initialize` and `server/discover`."
+  def instructions, do: @instructions
+
   # Newest first. `2025-06-18` is what makes structured tool output reachable:
   # `outputSchema` / `structuredContent` landed in that revision, so announcing
   # only `2025-03-26` left the whole feature unreadable by a conformant client.
@@ -369,6 +385,13 @@ defmodule EngramWeb.McpController do
           "bodyValue" => tool_name_label(params["method"])
         })
 
+      name_header_mismatch?(conn, params) ->
+        modern_error(conn, id, -32_020, "Header mismatch", %{
+          "header" => "Mcp-Name",
+          "headerValue" => safe_header_label(List.first(get_req_header(conn, "mcp-name"))),
+          "bodyValue" => tool_name_label(named_target(params))
+        })
+
       not is_binary(version) ->
         modern_error(conn, id, -32_602, "Invalid params: #{@meta_protocol_version} is required")
 
@@ -394,6 +417,35 @@ defmodule EngramWeb.McpController do
       [] -> false
     end
   end
+
+  # `Mcp-Name` restates what the call names. A value a header cannot hold is
+  # sent as `=?base64?...?=`; one that does not decode is compared as it is, so
+  # it mismatches.
+  defp name_header_mismatch?(conn, params) do
+    case {get_req_header(conn, "mcp-name"), named_target(params)} do
+      {[declared | _], target} when is_binary(target) -> decode_name(declared) != target
+      _ -> false
+    end
+  end
+
+  defp named_target(%{"method" => "resources/read", "params" => %{"uri" => uri}}), do: uri
+
+  defp named_target(%{"method" => method, "params" => %{"name" => name}})
+       when method in ["tools/call", "prompts/get"],
+       do: name
+
+  defp named_target(_params), do: nil
+
+  defp decode_name("=?base64?" <> rest = raw) do
+    with true <- String.ends_with?(rest, "?="),
+         {:ok, name} <- Base.decode64(binary_part(rest, 0, byte_size(rest) - 2)) do
+      name
+    else
+      _ -> raw
+    end
+  end
+
+  defp decode_name(raw), do: raw
 
   # A removed method sent as a REQUEST gets 404 + -32601. Sent as a
   # NOTIFICATION it gets an acknowledgement and nothing else: JSON-RPC says the
@@ -651,7 +703,8 @@ defmodule EngramWeb.McpController do
      %{
        "protocolVersion" => requested_protocol_version(params) |> negotiate_protocol_version(),
        "serverInfo" => server_info(),
-       "capabilities" => @capabilities
+       "capabilities" => @capabilities,
+       "instructions" => @instructions
      }}
   end
 
@@ -680,9 +733,7 @@ defmodule EngramWeb.McpController do
      %{
        "supportedVersions" => @supported_protocol_versions,
        "capabilities" => @capabilities,
-       "instructions" =>
-         "Engram is a personal knowledge base. Tools read and write notes in " <>
-           "a vault; pass vault_id (a name or UUID) on every vault-scoped call."
+       "instructions" => @instructions
      }}
   end
 
@@ -1269,24 +1320,22 @@ defmodule EngramWeb.McpController do
   # whose claim must commit before the row transaction. restore_deleted does
   # both: it claims restored paths in the index first, then commits its rows
   # chunk by chunk and broadcasts each chunk after it commits (#609).
+  # move_item and delete_item run those same renames and deletes, item by item.
   # import_chat_files waits for the job it enqueues: inside a transaction the
   # job stays invisible until the wait ends, with the vault's gate held.
   @no_request_txn ~w(search_notes suggest_folder delete_folder rename_note rename_folder
-                     restore_deleted import_chat_files)
+                     move_item delete_item restore_deleted import_chat_files)
 
   defp busy_result(tool, reason) do
     log_shed(tool, reason)
-    retry_s = EngramWeb.Plugs.RetryAfter.busy_seconds()
 
     err =
-      {:rate_limited,
-       "The vault is busy with other writes, so this did not finish. Part of it may " <>
-         "already be applied; check the result, then retry in #{retry_s} seconds."}
+      ToolError.busy(
+        "The vault is busy with other writes, so this did not finish. Part of it may " <>
+          "already be applied; check the result"
+      )
 
-    {{:ok, payload}, :error, bytes} =
-      {error_result(err), :error, byte_size_safe(ToolError.message(err))}
-
-    {{:ok, put_in(payload, ["_meta", "engram.page/retry_after_s"], retry_s)}, :error, bytes}
+    {error_result(err), :error, byte_size_safe(ToolError.message(err))}
   end
 
   defp log_shed(tool, reason) do
@@ -1567,7 +1616,7 @@ defmodule EngramWeb.McpController do
   # The link dies with the credential that minted it, so the handler is told
   # which one (an atom key: a client's JSON arguments cannot set it).
   defp dispatch_tool(%{name: name} = tool, user, args, conn)
-       when name in ~w(create_upload_link import_chat_files) do
+       when name in ~w(upload_attachment create_upload_link import_chat_files) do
     resolve_and_call(tool, user, Map.put(args, :issuer, upload_link_issuer(conn)), conn)
   end
 
@@ -1783,7 +1832,7 @@ defmodule EngramWeb.McpController do
     send_jsonrpc_error(conn, id, code, message)
   end
 
-  # A tool result can carry MBs of note text (get_notes: up to 4 MB, twice with format "both").
+  # A tool result can be made from MBs of note text (a get_notes page is 80 KB, but of a note that can be 10 MB).
   # Its large strings are encoded in Rust (`Engram.JsonStrings`); the bytes
   # are the ones `json/2` alone would send. A large reply's binaries are
   # released once it is sent (`EngramWeb.LargeJson`).

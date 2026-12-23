@@ -53,7 +53,7 @@ def test_get_note_alias_still_works(scoped):
     assert status == 200
     result = resp["result"]
     assert result["isError"] is False, f"get_note alias should succeed: {result}"
-    assert "(get_note is deprecated; use get_notes.)" in _text(result)
+    assert "(get_note is deprecated; use read_notes.)" in _text(result)
 
     structured = result["structuredContent"]
     assert structured["path"] == path

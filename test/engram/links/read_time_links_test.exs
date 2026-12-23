@@ -1,6 +1,6 @@
 defmodule Engram.Links.ReadTimeLinksTest do
   # Outgoing links of a note passed WITH its text are parsed from that text
-  # at read time (`Links.links_for_notes/2`), so get_notes and the web
+  # at read time (`Links.links_for_notes/2`), so read_notes and the web
   # single-note response see an edit before `ExtractNoteLinks` rewrites the
   # stored rows. The tests seed stored rows that DISAGREE with the text, so a
   # read that still used them fails; the parity test seeds converged ones.
@@ -26,7 +26,7 @@ defmodule Engram.Links.ReadTimeLinksTest do
     note
   end
 
-  # The note as get_notes reads it: current text, vault id, id.
+  # The note as read_notes reads it: current text, vault id, id.
   defp read!(user, vault, path) do
     {:ok, note} = Notes.get_note(user, vault, path)
     note

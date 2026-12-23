@@ -5,7 +5,7 @@ defmodule Engram.MCP.Resources do
   vault is its slug and the path is percent-encoded per segment.
 
   Plus one static MCP Apps resource, `ui://engram/upload` (spec 2026-12-18
-  section 6.1): the upload widget `create_upload_link` declares in its
+  section 6.1): the upload widget `upload_attachment` declares in its
   `_meta.ui`. Whether it is served is the controller's call
   (`UploadLinks.enabled?(:widget)`); this module only builds it.
 
@@ -44,7 +44,7 @@ defmodule Engram.MCP.Resources do
   # store does not presign). Same one-attribute fill as the API base.
   @storage_probe_attr ~s(content="__ENGRAM_STORAGE_PROBE__")
 
-  @doc "The upload widget's URI, the one `create_upload_link` declares."
+  @doc "The upload widget's URI, the one `upload_attachment` declares."
   def app_uri, do: @app_uri
 
   @doc "Whether `uri` names an MCP Apps resource (scheme `ui://`, any case)."
@@ -57,7 +57,7 @@ defmodule Engram.MCP.Resources do
       "uri" => @app_uri,
       "name" => "upload",
       "title" => "Upload files",
-      "description" => "An inline uploader for the one-time link create_upload_link returns.",
+      "description" => "An inline uploader for the one-time link upload_attachment returns.",
       "mimeType" => @app_mime
     }
   end

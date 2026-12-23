@@ -13,14 +13,21 @@ defmodule Engram.JsonStrings.Text do
 
   `body` is the escaped string without its quotes, as iodata; `bytes` is
   the unescaped size (what `byte_size/1` of the plain string would be).
+  `read` is the size of the text it was made from when that is more than was
+  kept (a page of a long note): `EngramWeb.LargeJson` weighs what the request
+  process still holds, not what it sent.
   """
 
   alias Engram.JsonStrings
 
   @enforce_keys [:body, :bytes]
-  defstruct [:body, :bytes]
+  defstruct [:body, :bytes, read: 0]
 
-  @type t :: %__MODULE__{body: iodata(), bytes: non_neg_integer()}
+  @type t :: %__MODULE__{
+          body: iodata(),
+          bytes: non_neg_integer(),
+          read: non_neg_integer()
+        }
   # A `Jason.Fragment` (it declares no type of its own).
   @type fragment :: struct()
 
@@ -40,20 +47,20 @@ defmodule Engram.JsonStrings.Text do
   @doc """
   One `Text` from iodata whose elements are plain binaries (escaped here,
   each run of them at once) and already-escaped `Text` pieces (kept as
-  they are).
+  they are). `read`: see the moduledoc.
   """
-  @spec new(iodata() | t()) :: t()
-  def new(iodata) do
+  @spec new(iodata() | t(), non_neg_integer()) :: t()
+  def new(iodata, read \\ 0) do
     {pending, out, bytes} = walk(iodata, {[], [], 0})
-    %__MODULE__{body: [out, flush(pending)], bytes: bytes}
+    %__MODULE__{body: [out, flush(pending)], bytes: bytes, read: read}
   end
 
   @doc "`text` with `suffix` (plain) after it; a binary stays a binary."
   @spec append(String.t() | t(), String.t()) :: String.t() | t()
   def append(text, suffix) when is_binary(text), do: text <> suffix
 
-  def append(%__MODULE__{body: body, bytes: n}, suffix) when is_binary(suffix),
-    do: %__MODULE__{body: [body, escaped(suffix)], bytes: n + byte_size(suffix)}
+  def append(%__MODULE__{body: body, bytes: n} = text, suffix) when is_binary(suffix),
+    do: %{text | body: [body, escaped(suffix)], bytes: n + byte_size(suffix)}
 
   @doc "The JSON string, quotes included, for `Jason` to embed as is."
   @spec fragment(t()) :: fragment()

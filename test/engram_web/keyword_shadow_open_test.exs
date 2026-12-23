@@ -2,7 +2,7 @@ defmodule EngramWeb.KeywordShadowOpenTest do
   @moduledoc """
   Every server-visible note open feeds the shadow compare's implied
   relevance (`Engram.KeywordStore.Shadow.Opens`): REST GET by path, REST GET
-  by id (the web app's note fetch) and MCP get_notes. A read whose user has
+  by id (the web app's note fetch) and MCP read_notes. A read whose user has
   no recent compare is untouched.
   """
   # Not async: the telemetry handler sees every test's events.
@@ -46,18 +46,18 @@ defmodule EngramWeb.KeywordShadowOpenTest do
     assert_received {@open_event, ^ref, %{tantivy_rank: 1}, %{found_by: :tantivy}}
   end
 
-  test "MCP get_notes", %{conn: conn, user: user, note: note, ref: ref} do
+  test "MCP read_notes", %{conn: conn, user: user, note: note, ref: ref} do
     record!(user, note)
-    body = conn |> call_tool("get_notes", %{"paths" => ["Iron.md"]}) |> json_response(200)
+    body = conn |> call_tool("read_notes", %{"paths" => ["Iron.md"]}) |> json_response(200)
     refute body["result"]["isError"], inspect(body)
     assert_received {@open_event, ^ref, %{tantivy_rank: 1}, %{found_by: :tantivy}}
   end
 
-  # A note get_notes leaves out for the call's byte budget was not opened:
+  # A note read_notes leaves for the next page was not opened:
   # only the note whose content came back is ranked.
-  test "MCP get_notes: a note cut for the byte budget is not an open",
+  test "MCP read_notes: a note left for the next page is not an open",
        %{conn: conn, user: user, vault: vault, ref: ref} do
-    big = String.duplicate("x", div(Engram.MCP.Handlers.get_notes_budget(), 2) + 1)
+    big = String.duplicate("x", div(Engram.MCP.Page.max_bytes(), 2) + 1)
 
     [b1, b2] =
       for p <- ["B1.md", "B2.md"] do
@@ -75,13 +75,14 @@ defmodule EngramWeb.KeywordShadowOpenTest do
     # render loop's plaintext budget is what leaves B2 out.
     body =
       conn
-      |> call_tool("get_notes", %{"paths" => ["B1.md", "B2.md"], "format" => "json"})
+      |> call_tool("read_notes", %{"paths" => ["B1.md", "B2.md"], "format" => "json"})
       |> json_response(200)
 
-    assert %{"notes" => [first, second]} = body["result"]["structuredContent"], inspect(body)
+    assert %{"notes" => [first], "next_cursor" => next} = body["result"]["structuredContent"],
+           inspect(body)
 
     assert first["content"] == big
-    refute Map.has_key?(second, "content")
+    assert is_binary(next)
     assert_received {@open_event, ^ref, %{tantivy_rank: 1}, _}
     refute_received {@open_event, ^ref, _, _}
   end

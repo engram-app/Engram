@@ -34,29 +34,19 @@ defmodule EngramWeb.McpGetNotesFormatTest do
   end
 
   defp result(conn, args) do
-    conn |> call_tool("get_notes", args) |> json_response(200) |> Map.fetch!("result")
+    conn |> call_tool("read_notes", args) |> json_response(200) |> Map.fetch!("result")
   end
 
-  # The tools as 0.125.0 listed them. A client connected since then keeps that
-  # list, and the official SDK's callTool (Claude Code has it too) refuses a
-  # reply that has no structuredContent or does not match the outputSchema.
-  @listed_before "test/support/fixtures/mcp_tools_0_125_0.json"
-
-  test "a client holding the old outputSchema accepts the default reply", %{conn: conn} do
-    %{"tools" => tools} = @listed_before |> File.read!() |> Jason.decode!()
-    %{"outputSchema" => schema} = Enum.find(tools, &(&1["name"] == "get_notes"))
-    old = JSV.build!(schema)
-
-    for extra <- [%{}, %{"include_links" => true}, %{"outline" => true}] do
-      r = result(conn, Map.put(extra, "paths", ["Fmt/A.md", "Fmt/Missing.md"]))
-      assert r["isError"] == false
-      assert {:ok, _} = JSV.validate(r["structuredContent"], old)
-    end
-  end
-
-  test "the default carries both halves", %{conn: conn, body: body} do
+  test "the default sends each body once, in the text block", %{conn: conn, body: body} do
     r = result(conn, %{"paths" => ["Fmt/A.md"]})
-    assert r == result(conn, %{"paths" => ["Fmt/A.md"], "format" => "both"})
+    assert [%{"text" => text}] = r["content"]
+    assert text =~ body
+    refute Map.has_key?(r, "structuredContent")
+    assert r == result(conn, %{"paths" => ["Fmt/A.md"], "format" => "text"})
+  end
+
+  test "format both carries both halves", %{conn: conn, body: body} do
+    r = result(conn, %{"paths" => ["Fmt/A.md"], "format" => "both"})
     assert [%{"text" => text}] = r["content"]
     assert text =~ body
     assert [%{"content" => ^body}] = r["structuredContent"]["notes"]
@@ -66,7 +56,7 @@ defmodule EngramWeb.McpGetNotesFormatTest do
   # when a reply has both, so a body-free one hid the note (#3284 review). A
   # declared outputSchema would oblige the reply to carry one.
   test "the tool declares no outputSchema" do
-    {:ok, tool} = Tools.get("get_notes")
+    {:ok, tool} = Tools.get("read_notes")
     assert is_nil(tool[:outputSchema])
   end
 
@@ -119,13 +109,14 @@ defmodule EngramWeb.McpGetNotesFormatTest do
     assert hd(r["content"])["text"] =~ "Heading"
   end
 
-  test "the tool lists format, with both as the default" do
-    [t] = Enum.filter(Tools.wire_list(), &(&1["name"] == "get_notes"))
+  test "the tool lists format, with text as the default" do
+    [t] = Enum.filter(Tools.wire_list(), &(&1["name"] == "read_notes"))
 
-    assert %{"enum" => ["both", "text", "json"], "default" => "both"} =
+    assert %{"enum" => ["both", "text", "json"], "default" => "text"} =
              t["inputSchema"]["properties"]["format"]
 
-    assert t["description"] =~ ~s(format: "text")
+    # The model has to learn from the listing that json exists for programs.
+    assert t["inputSchema"]["properties"]["format"]["description"] =~ "json: structuredContent"
     refute "format" in (t["inputSchema"]["required"] || [])
   end
 end
