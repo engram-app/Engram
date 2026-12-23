@@ -71,11 +71,13 @@ const server = h.server as Map<string, Row>;
 
 function serve(
 	event: string,
-	p: { doc_id: string; path?: string; b64?: string; base_sv?: string },
+	p: { doc_id: string; path?: string; new?: boolean; b64?: string; base_sv?: string },
 	reply: Reply,
 ) {
 	const row = server.get(p.doc_id);
-	if (event === "crdt_create" && p.path) {
+	if (event === "crdt_create" && p.new && row) {
+		reply("ok", { doc_id: row.id }); // made already: it stays where it is
+	} else if (event === "crdt_create" && p.path) {
 		const holder = [...server.values()].find((r) => r.path === p.path && r.id !== p.doc_id);
 		if (holder) {
 			// A new id adopts the note at the path; a known one is refused.

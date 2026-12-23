@@ -30,8 +30,9 @@ defmodule Engram.MCP.Tools do
         }
 
   # Tools that do NOT operate on a single vault's contents, so they take no
-  # `vault_id`: `list_vaults` spans all of them, `set_vault` has its own.
-  @vault_scoping_exempt ~w(list_vaults set_vault send_feedback)
+  # `vault_id`: `list_vaults` spans all of them, `set_vault` has its own, and
+  # `probe_chat_file` reads no vault and must match OpenAI's example exactly.
+  @vault_scoping_exempt ~w(list_vaults set_vault send_feedback probe_chat_file)
 
   # MCP is stateless HTTP JSON-RPC: there is no session to hold an "active vault"
   # between tool calls, so every vault-scoped tool advertises an optional
@@ -135,7 +136,8 @@ defmodule Engram.MCP.Tools do
     "import_chat_files" => {"Import Chat Files", false, false, true},
     # Read-only: the P5 probe stores nothing and fetches nothing; it only
     # echoes the shape of the `files` argument ChatGPT sends.
-    "probe_chat_files" => {"Probe Chat Files", true, false, true}
+    "probe_chat_files" => {"Probe Chat Files", true, false, true},
+    "probe_chat_file" => {"Probe Chat File", true, false, true}
   }
 
   @doc "Whether `name` is a tool annotated `readOnlyHint`. Unknown names are not."
@@ -185,6 +187,7 @@ defmodule Engram.MCP.Tools do
       create_upload_link_def(),
       import_chat_files_def(),
       probe_chat_files_def(),
+      probe_chat_file_def(),
       send_feedback_def()
     ]
     |> Enum.map(&(&1 |> with_vault_id() |> with_annotations()))
@@ -237,7 +240,7 @@ defmodule Engram.MCP.Tools do
         "name" => t.name,
         "title" => t.title,
         "description" => t.description,
-        "inputSchema" => Map.put(t.inputSchema, "additionalProperties", false),
+        "inputSchema" => wire_schema(t),
         "annotations" => t.annotations
       }
 
@@ -256,6 +259,11 @@ defmodule Engram.MCP.Tools do
     end)
   end
 
+  # OpenAI's example has no top-level `additionalProperties`, and this probe
+  # exists to be that example. An unknown key is still refused on the call.
+  defp wire_schema(%{name: "probe_chat_file"} = t), do: t.inputSchema
+  defp wire_schema(t), do: Map.put(t.inputSchema, "additionalProperties", false)
+
   # MCP Apps (spec 2026-12-18 section 6.1): the tool names the `ui://`
   # resource a host renders inline with its result. Hosts without MCP Apps
   # ignore it and show the text, which carries the link. Only while the
@@ -271,27 +279,29 @@ defmodule Engram.MCP.Tools do
   defp wire_meta(name) when name in ~w(import_chat_files probe_chat_files),
     do: %{"openai/fileParams" => ["files"]}
 
+  defp wire_meta("probe_chat_file"), do: %{"openai/fileParams" => ["file"]}
+
   defp wire_meta(_name), do: nil
 
   # Tools behind a default-off flag: unlisted while it is off (their handler
   # refuses a direct call too).
-  @dark ~w(create_upload_link import_chat_files probe_chat_files)
+  @dark ~w(create_upload_link import_chat_files probe_chat_files probe_chat_file)
 
   @doc "Whether `name` is listed only while its feature flag is on."
   @spec dark?(String.t()) :: boolean()
   def dark?(name), do: name in @dark
 
   defp listed?("create_upload_link"), do: Engram.Attachments.UploadLinks.enabled?()
-  # The import and the probe are never listed together: until
-  # `OPENAI_FILE_HOSTS` is set every pull is refused, so only the probe (which
-  # measures the argument shape and the download host) is offered; after it,
+  # The import and the probes are never listed together: until
+  # `OPENAI_FILE_HOSTS` is set every pull is refused, so only the probes (which
+  # measure the argument shape and the download host) are offered; after it,
   # only the import.
   defp listed?("import_chat_files"),
     do:
       Engram.Attachments.RemoteImport.enabled?() and
         Engram.Attachments.RemoteFetch.allowed_hosts() != []
 
-  defp listed?("probe_chat_files"),
+  defp listed?(name) when name in ~w(probe_chat_files probe_chat_file),
     do:
       Engram.Attachments.RemoteImport.enabled?() and
         Engram.Attachments.RemoteFetch.allowed_hosts() == []
@@ -1744,19 +1754,18 @@ defmodule Engram.MCP.Tools do
   # ChatGPT's file object for `openai/fileParams`. Its tool scan rejects a
   # schema that omits any of these four properties or whose `required` is not
   # exactly these two (developers.openai.com/plugins, "Define file inputs").
-  # Extra fields may arrive; items accept them.
+  # Word for word OpenAI's own example, no added text. Extra fields may still
+  # arrive: the server checks each item itself (`RemoteImport.cast_files/1`).
   @chat_file_item %{
     "type" => "object",
     "properties" => %{
-      "download_url" => %{
-        "type" => "string",
-        "description" => "Filled by ChatGPT: a temporary link to the file"
-      },
-      "file_id" => %{"type" => "string", "description" => "Filled by ChatGPT: the file's id"},
-      "file_name" => %{"type" => "string", "description" => "The file's name, when known"},
-      "mime_type" => %{"type" => "string", "description" => "The file's type, when known"}
+      "download_url" => %{"type" => "string"},
+      "file_id" => %{"type" => "string"},
+      "mime_type" => %{"type" => "string"},
+      "file_name" => %{"type" => "string"}
     },
-    "required" => ["download_url", "file_id"]
+    "required" => ["download_url", "file_id"],
+    "additionalProperties" => false
   }
 
   defp import_chat_files_def do
@@ -1783,7 +1792,7 @@ defmodule Engram.MCP.Tools do
             "minItems" => 1,
             "maxItems" => 20,
             "items" => @chat_file_item,
-            "description" => "The chat or Library files to import (filled by ChatGPT)"
+            "description" => "The chat or Library files to import"
           },
           "folder" => %{
             "type" => "string",
@@ -1841,7 +1850,7 @@ defmodule Engram.MCP.Tools do
           "files" => %{
             "type" => "array",
             "items" => @chat_file_item,
-            "description" => "The chat or Library files (filled by ChatGPT)"
+            "description" => "The files the user attached"
           }
         },
         "required" => ["files"]
@@ -1864,6 +1873,27 @@ defmodule Engram.MCP.Tools do
         "required" => ["items", "hosts", "fields"]
       },
       handler: &Handlers.handle("probe_chat_files", &1, &2, &3)
+    }
+  end
+
+  # The same probe over the one input shape OpenAI documents in full: a single
+  # required `file` behind a `$ref`. If ChatGPT fills this and not `files`, our
+  # schema is at fault; if it fills neither, ChatGPT is.
+  defp probe_chat_file_def do
+    %{
+      probe_chat_files_def()
+      | name: "probe_chat_file",
+        description:
+          "Diagnostic for Engram's ChatGPT file import, used only when the user asks to " <>
+            "probe a chat file. Reports the format of one user-provided file without " <>
+            "downloading or storing it.",
+        inputSchema: %{
+          "type" => "object",
+          "$defs" => %{"OpenAIFile" => @chat_file_item},
+          "properties" => %{"file" => %{"$ref" => "#/$defs/OpenAIFile"}},
+          "required" => ["file"]
+        },
+        handler: &Handlers.handle("probe_chat_file", &1, &2, &3)
     }
   end
 

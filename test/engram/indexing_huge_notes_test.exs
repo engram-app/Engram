@@ -26,6 +26,7 @@ defmodule Engram.IndexingHugeNotesTest do
   alias Engram.Crypto
   alias Engram.Indexing
   alias Engram.KeywordIndex.QdrantSparse
+  alias Engram.LegacyDisplay
   alias Engram.Notes.ChunkPoint
   alias Engram.Notes.Helpers
   alias Engram.Search
@@ -188,7 +189,11 @@ defmodule Engram.IndexingHugeNotesTest do
 
     assert length(points) > 4_369, "fixture must overflow one statement (got #{length(points)})"
     # No size stores a display envelope: every row slices from content.
-    assert Enum.all?(points, &(is_nil(&1.display_ct) and is_integer(&1.slice_sum)))
+    assert Enum.all?(
+             points,
+             &(is_nil(LegacyDisplay.display_ct(&1.user_id, &1.point_id)) and
+                 is_integer(&1.slice_sum))
+           )
   end
 
   # Real Qdrant (the unit-tests CI job runs `:qdrant_integration`): a word in

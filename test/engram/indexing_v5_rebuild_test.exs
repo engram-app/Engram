@@ -189,7 +189,7 @@ defmodule Engram.IndexingV5RebuildTest do
       for {old, new} <- remap do
         Repo.update_all(
           from(p in ChunkPoint, where: p.note_id == ^note.id and p.point_id == ^old),
-          set: [point_id: new, slice_sum: nil, display_ct: nil]
+          set: [point_id: new, slice_sum: nil]
         )
       end
     end)

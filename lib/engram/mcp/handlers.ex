@@ -882,20 +882,11 @@ defmodule Engram.MCP.Handlers do
 
   # The P5 probe (spec section 7.1): stores and fetches nothing; records and
   # echoes the argument shape and download hosts only.
-  def handle("probe_chat_files", _user, _vault, args) do
-    alias Engram.Attachments.RemoteImport
+  def handle("probe_chat_files", _user, _vault, args),
+    do: probe_files("probe_chat_files", args)
 
-    if RemoteImport.enabled?() do
-      shape = RemoteImport.record_shape("probe_chat_files", args["files"])
-
-      {:ok,
-       "Probe recorded (nothing was downloaded or stored). Items: #{shape.items}. " <>
-         "Hosts: #{Enum.join(shape.hosts, ", ")}. Fields: #{Enum.join(shape.fields, "; ")}.",
-       %{"items" => shape.items, "hosts" => shape.hosts, "fields" => shape.fields}}
-    else
-      {:error, "Importing chat files is not available on this server. " <> upload_link_pointer()}
-    end
-  end
+  def handle("probe_chat_file", _user, _vault, args),
+    do: probe_files("probe_chat_file", args)
 
   def handle("get_attachment_upload_target", user, vault, _args) do
     base = EngramWeb.ApiUrl.base()
@@ -3132,6 +3123,21 @@ defmodule Engram.MCP.Handlers do
       ""
     else
       {:ok, folder} -> folder
+    end
+  end
+
+  defp probe_files(tool, args) do
+    alias Engram.Attachments.RemoteImport
+
+    if RemoteImport.enabled?() do
+      shape = RemoteImport.record_shape(tool, RemoteImport.file_args(tool, args))
+
+      {:ok,
+       "Probe recorded (nothing was downloaded or stored). Items: #{shape.items}. " <>
+         "Hosts: #{Enum.join(shape.hosts, ", ")}. Fields: #{Enum.join(shape.fields, "; ")}.",
+       %{"items" => shape.items, "hosts" => shape.hosts, "fields" => shape.fields}}
+    else
+      {:error, "Importing chat files is not available on this server. " <> upload_link_pointer()}
     end
   end
 

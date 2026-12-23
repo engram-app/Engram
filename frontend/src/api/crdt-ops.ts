@@ -123,10 +123,12 @@ export async function sendCrdtCreate(
 	channel: PushChannel | null,
 	docId: string,
 	path: string,
+	isNew = false,
 ): Promise<string> {
 	const res = await pushRequest<{ doc_id: string }>(channel, "crdt_create", {
 		doc_id: docId,
 		path,
+		...(isNew ? { new: true } : {}),
 	});
 	return res.doc_id;
 }

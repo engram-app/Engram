@@ -76,7 +76,9 @@ defmodule Engram.KeywordStore.TantivyUnmatchedTest do
     stub(Engram.MockEmbedder, :embed_texts, fn texts, _opts -> embed.(texts) end)
 
     {:ok, user} = insert(:user) |> Engram.Crypto.ensure_user_dek()
-    %{user: user, vault: insert(:vault, user: user), held: held}
+    # A real sealed name: a DEK rotation opens it.
+    vault = Engram.Fixtures.insert_vault!(user, "Unmatched")
+    %{user: user, vault: vault, held: held, vectors: vectors}
   end
 
   defp json(conn, status \\ 200, body) do
@@ -316,6 +318,41 @@ defmodule Engram.KeywordStore.TantivyUnmatchedTest do
       rows = Indexing.stored_rows_by_note(ctx.user.id, [note.id])[note.id]
       {:ok, docs, _key} = Indexing.keyword_docs(fresh(note, ctx), ctx.user, rows)
       assert length(docs) == length(rows)
+
+      position = Map.new(rows, fn {_hmac, id, {position, _, _}, _sum} -> {id, position} end)
+      text = Map.new(legacy, &{&1.position, &1.text})
+
+      for %{id: id, text: doc} <- docs do
+        assert String.ends_with?(IO.iodata_to_binary(doc), Map.fetch!(text, position[id]))
+      end
+    end
+
+    # A rotation re-sums every row under the new key. Cut by today's rules the
+    # rows would get a neighbour's checksum, and nothing repairs that.
+    test "rotated since: every row still gets its own point's text",
+         %{note: note, legacy: legacy} = ctx do
+      today = Indexing.display_chunks(fresh(note, ctx).content, note.path, length(legacy), nil)
+
+      assert Enum.any?(legacy, &(get_in(today, [&1.position, :text]) != &1.text)),
+             "HARNESS: today's rules give these rows their own text"
+
+      Bypass.stub(ctx.vectors, "POST", "/collections/engram_notes/points/scroll", fn conn ->
+        json(conn, %{"result" => %{"points" => [], "next_page_offset" => nil}})
+      end)
+
+      {:ok, old_key} = Engram.Crypto.dek_content_hash_key(ctx.user)
+      assert :ok = Engram.Crypto.UserDekRotation.rotate_user(ctx.user.id)
+      user = Repo.reload!(ctx.user, skip_tenant_check: true)
+      {:ok, new_key} = Engram.Crypto.dek_content_hash_key(user)
+      refute new_key == old_key
+
+      rows = Indexing.stored_rows_by_note(user.id, [note.id])[note.id]
+      sums = Map.new(rows, fn {_hmac, _id, {position, _, _}, sum} -> {position, sum} end)
+      assert sums == Map.new(legacy, &{&1.position, Indexing.text_sum(new_key, &1.text)})
+
+      {:ok, docs, _key} = Indexing.keyword_docs(fresh(note, ctx), user, rows)
+      assert length(docs) == length(rows)
+      refute Enum.any?(docs, &Map.get(&1, :covered))
 
       position = Map.new(rows, fn {_hmac, id, {position, _, _}, _sum} -> {id, position} end)
       text = Map.new(legacy, &{&1.position, &1.text})

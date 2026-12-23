@@ -577,6 +577,12 @@ defmodule Engram.Search.NameTermsTest do
 
     test "postings of the rarest term: each ref probed by its key, every other term by the key index",
          ctx do
+      # A vault of 50 notes is read whole through `notes_recent_index` for the
+      # cost of one probe (19.59 against 19.52).
+      Engram.Fixtures.insert_notes!(ctx.user, ctx.vault, for(_ <- 1..500, do: build(:note)),
+        folders: 50
+      )
+
       for {kind, ref_pkey} <- [{0, "notes_pkey"}, {1, "folders_pkey"}] do
         plan =
           plan(NameTerms.hits_query([ctx.vault.id], [1], [1, 2], [0, 1], kind), [

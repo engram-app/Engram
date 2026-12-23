@@ -87,22 +87,13 @@ defmodule Engram.Backfill.IdWindows do
       limit: ^size,
       select: field(r, ^key)
     )
-    |> narrow(schema)
     |> then(fn q -> if user_id, do: where(q, [r], r.user_id == ^user_id), else: q end)
     |> repo.all(skip_tenant_check: true)
   end
 
   # The key column: `id`, except tables keyed otherwise.
   defp key(Engram.Notes.VaultIndexState), do: :vault_id
-  defp key(Engram.Notes.ChunkPoint), do: :point_id
   defp key(_schema), do: :id
-
-  # Chunk points are swept only for their display envelope (DEK rotation),
-  # so only rows that hold one are visited: notes over the display
-  # threshold, none with the chunk-text write flag off. On the partial index
-  # `chunk_points_with_display_index` (WHERE display_ct IS NOT NULL).
-  defp narrow(q, Engram.Notes.ChunkPoint), do: where(q, [p], not is_nil(p.display_ct))
-  defp narrow(q, _schema), do: q
 
   @doc """
   Folds `fun.(ids, ctx, acc)` over every window of `scope`. `fun` returns
@@ -529,6 +520,28 @@ defmodule Engram.Backfill.IdWindows do
   """
   def child_spec(_opts),
     do: %{id: __MODULE__, start: {Agent, :start_link, [fn -> %{} end, [name: @cursors]]}}
+
+  @doc """
+  Splits `[{id, bytes}]` into chunks of ids whose bytes sum to at most
+  `budget`, in order. A row alone over the budget is its own chunk, so a walk
+  always progresses. For a window whose rows have no size cap (note bodies).
+  """
+  @spec chunk_by_bytes([{id, non_neg_integer()}], pos_integer()) :: [[id]] when id: term()
+  def chunk_by_bytes(sizes, budget) do
+    sizes
+    |> Enum.chunk_while(
+      {[], 0},
+      fn {id, bytes}, {acc, total} ->
+        if acc != [] and total + bytes > budget,
+          do: {:cont, Enum.reverse(acc), {[id], bytes}},
+          else: {:cont, {[id | acc], total + bytes}}
+      end,
+      fn
+        {[], _} -> {:cont, {[], 0}}
+        {acc, _} -> {:cont, Enum.reverse(acc), {[], 0}}
+      end
+    )
+  end
 
   @doc """
   Calls `fun` with each window of the user's row ids (ascending), inside the

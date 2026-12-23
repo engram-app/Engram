@@ -5,6 +5,10 @@ defmodule Engram.Crypto.UserDekRotation do
   (notes / folders / vaults / attachments / note_links / Qdrant payloads) under the
   new key, then atomically flips `users.encrypted_dek`.
 
+  Not re-keyed: the retired `chunk_points.display_ct`, which nothing reads.
+  After a key leak the operator clears it by hand until the column is dropped
+  (docs/context/encryption-operations.md, "Retired chunk text copies").
+
   The user is locked (read + write) for the duration via
   `Engram.Crypto.RotationLock`; clients receive HTTP 503 with
   `Retry-After: 60` until the rotation completes.
@@ -40,7 +44,7 @@ defmodule Engram.Crypto.UserDekRotation do
   See `docs/encryption-tier-3-audit.md` § Phase T3.7.
   """
 
-  import Ecto.Query, only: [dynamic: 2, from: 2, select: 3, where: 3]
+  import Ecto.Query, only: [from: 2, select: 3, where: 3]
 
   alias Engram.Accounts.User
   alias Engram.Attachments.SegmentedCipher
@@ -245,7 +249,6 @@ defmodule Engram.Crypto.UserDekRotation do
          :ok <- sweep_attachments(user, old_dek, new_dek, new_filter_key, new_dek_version),
          :ok <- sweep_attachment_uploads(user, old_dek, new_dek, new_filter_key, new_dek_version),
          :ok <- sweep_note_links(user, old_dek, new_dek, new_filter_key, new_dek_version),
-         :ok <- sweep_chunk_texts(user, old_dek, new_dek),
          :ok <- sweep_slice_sums(user, old_dek, new_dek),
          :ok <- Engram.Indexing.VectorCache.rotate(to_string(user_id), old_dek, new_dek),
          :ok <- sweep_frontmatter_keys(user, old_dek, new_dek, new_filter_key),
@@ -282,76 +285,91 @@ defmodule Engram.Crypto.UserDekRotation do
   # Notes sweep
   # ---------------------------------------------------------------------------
 
+  # One transaction per byte chunk, not per window: 200 big notes rewrapped in
+  # one could outlast the pool's timeout (`each_byte_chunk/4`). A note's CRDT
+  # tail and archive go with it; their bytes are not counted.
   defp sweep_notes(%User{id: user_id}, old_dek, new_dek, new_filter_key, new_dek_version) do
     IdWindows.each_batch(
       user_id,
       Engram.Notes.Note,
-      fn batch_ids ->
-        Repo.transaction(fn ->
-          # Lock the rows (no body column, so the `notes` copy is never
-          # de-TOASTed), then read their bodies from `note_bodies` in a
-          # fresh statement: a single statement that waits on the row lock
-          # re-fetches only the locked relation (EvalPlanQual), so a joined
-          # body would be the pre-wait version (see `Notes.one_locked/1`).
-          locked =
-            from(n in Engram.Notes.Note,
-              where: n.id in ^batch_ids,
-              select:
-                struct(n, ^(Engram.Notes.Note.__schema__(:fields) -- NoteBody.body_fields())),
-              lock: "FOR UPDATE"
+      fn window_ids ->
+        size = NoteBody.read_length([:crdt_state_ciphertext])
+
+        each_byte_chunk(user_id, window_ids, size, fn batch_ids ->
+          Repo.with_tenant!(user_id, fn ->
+            rewrap_note_chunk(
+              user_id,
+              batch_ids,
+              old_dek,
+              new_dek,
+              new_filter_key,
+              new_dek_version
             )
-            |> Repo.all(skip_tenant_check: true)
-
-          bodies = NoteBody.locked_bodies(Enum.map(locked, & &1.id), skip_tenant_check: true)
-          notes = Enum.map(locked, &struct(&1, Map.get(bodies, &1.id, %{})))
-
-          rewrap_crdt_tail(batch_ids, old_dek, new_dek)
-          rewrap_crdt_archive(batch_ids, old_dek, new_dek)
-
-          written =
-            Enum.map(notes, fn note ->
-              updates =
-                rewrap_note_columns(note, old_dek, new_dek, new_filter_key, new_dek_version)
-
-              if updates != [] do
-                case from(n in Engram.Notes.Note, where: n.id == ^note.id)
-                     |> Repo.update_all(
-                       [set: NoteBody.notes_row(updates) ++ [dek_version: new_dek_version]],
-                       skip_tenant_check: true
-                     ) do
-                  {1, _} ->
-                    :ok
-
-                  {0, _} ->
-                    Logger.error(
-                      "T3.7 sweep_notes: row vanished during rotation",
-                      Metadata.with_category(:error, :crypto,
-                        user_id: user_id,
-                        table: :notes,
-                        row_id: note.id,
-                        phase: :sweep_notes
-                      )
-                    )
-
-                    raise "T3.7 sweep_notes: row vanished mid-rotation table=notes row_id=#{note.id}"
-                end
-              end
-
-              {note.id, updates}
-            end)
-
-          # The rewrapped values, in this transaction, for the whole batch: a
-          # column left alone (`:already_rotated`, a resumed run) keeps its
-          # body, whatever its `notes` copy holds. A note with nothing to
-          # rewrap still has its key version kept in step.
-          _ = NoteBody.put!(written)
+          end)
         end)
-        |> case do
-          {:ok, _} -> :ok
-          {:error, reason} -> {:error, reason}
-        end
-      end
+      end,
+      fun_in_tenant: false
     )
+  end
+
+  # The notes `batch_ids`, inside the caller's tenant transaction.
+  defp rewrap_note_chunk(user_id, batch_ids, old_dek, new_dek, new_filter_key, new_dek_version) do
+    # Lock the rows (no body column, so the `notes` copy is never
+    # de-TOASTed), then read their bodies from `note_bodies` in a
+    # fresh statement: a single statement that waits on the row lock
+    # re-fetches only the locked relation (EvalPlanQual), so a joined
+    # body would be the pre-wait version (see `Notes.one_locked/1`).
+    locked =
+      from(n in Engram.Notes.Note,
+        where: n.id in ^batch_ids,
+        select: struct(n, ^(Engram.Notes.Note.__schema__(:fields) -- NoteBody.body_fields())),
+        lock: "FOR UPDATE"
+      )
+      |> Repo.all(skip_tenant_check: true)
+
+    bodies = NoteBody.locked_bodies(Enum.map(locked, & &1.id), skip_tenant_check: true)
+    notes = Enum.map(locked, &struct(&1, Map.get(bodies, &1.id, %{})))
+
+    rewrap_crdt_tail(batch_ids, old_dek, new_dek)
+    rewrap_crdt_archive(batch_ids, old_dek, new_dek)
+
+    written =
+      Enum.map(notes, fn note ->
+        updates =
+          rewrap_note_columns(note, old_dek, new_dek, new_filter_key, new_dek_version)
+
+        if updates != [] do
+          case from(n in Engram.Notes.Note, where: n.id == ^note.id)
+               |> Repo.update_all(
+                 [set: NoteBody.notes_row(updates) ++ [dek_version: new_dek_version]],
+                 skip_tenant_check: true
+               ) do
+            {1, _} ->
+              :ok
+
+            {0, _} ->
+              Logger.error(
+                "T3.7 sweep_notes: row vanished during rotation",
+                Metadata.with_category(:error, :crypto,
+                  user_id: user_id,
+                  table: :notes,
+                  row_id: note.id,
+                  phase: :sweep_notes
+                )
+              )
+
+              raise "T3.7 sweep_notes: row vanished mid-rotation table=notes row_id=#{note.id}"
+          end
+        end
+
+        {note.id, updates}
+      end)
+
+    # The rewrapped values, in this transaction, for the whole batch: a
+    # column left alone (`:already_rotated`, a resumed run) keeps its
+    # body, whatever its `notes` copy holds. A note with nothing to
+    # rewrap still has its key version kept in step.
+    _ = NoteBody.put!(written)
   end
 
   # ---------------------------------------------------------------------------
@@ -1340,155 +1358,122 @@ defmodule Engram.Crypto.UserDekRotation do
     :ok
   end
 
-  # Task 11.1: a point's display envelope (`chunk_points.display_ct`, only on
-  # rows indexed before indexing stopped writing it), bound to its point id. Only the
-  # envelope is rewrapped: `slice_sum` and the offsets hold no plaintext and
-  # no key. The
-  # AAD does not change across a rotation, only the key. Old-then-new, so a
-  # resumed rotation skips rows it already re-wrapped. A row unreadable under
-  # both keys is NULLed rather than aborting the rotation: search then
-  # re-derives the text from the note content (the next index pass writes
-  # no envelope).
-  defp sweep_chunk_texts(%User{id: user_id}, old_dek, new_dek) do
-    IdWindows.each_batch(user_id, Engram.Notes.ChunkPoint, fn batch_ids ->
-      Repo.transaction(fn ->
-        from(c in Engram.Notes.ChunkPoint,
-          where: c.point_id in ^batch_ids and not is_nil(c.display_ct),
-          lock: "FOR UPDATE"
-        )
-        |> Repo.all(skip_tenant_check: true)
-        |> Enum.each(&rewrap_chunk_text(&1, user_id, old_dek, new_dek))
-      end)
-      |> case do
-        {:ok, _} -> :ok
-        {:error, reason} -> {:error, reason}
-      end
-    end)
-  end
-
-  defp rewrap_chunk_text(chunk, user_id, old_dek, new_dek) do
-    sets =
-      case Crypto.decrypt_chunk_text(chunk, old_dek, chunk.point_id) do
-        {:ok, {text, heading}} ->
-          new_ck = Crypto.dek_content_hash_key_from_bytes(new_dek)
-          covered = ChunkRows.covered_sum()
-
-          # A covered row's mark is no checksum, as in `sweep_slice_sums/3`.
-          sum =
-            if chunk.slice_sum == covered, do: covered, else: Indexing.text_sum(new_ck, text)
-
-          Map.to_list(Crypto.encrypt_chunk_text(text, heading, new_dek, chunk.point_id)) ++
-            [slice_sum: sum]
-
-        :error ->
-          case Crypto.decrypt_chunk_text(chunk, new_dek, chunk.point_id) do
-            {:ok, _} ->
-              nil
-
-            :error ->
-              _ =
-                both_deks_failed(
-                  table: :chunks,
-                  phase: :sweep_chunk_texts,
-                  log: "T3.7 sweep_chunk_texts: decrypt failed under both old and new DEK",
-                  log_meta: [user_id: user_id, row_id: chunk.point_id],
-                  on_both_failed: {:error, :both_deks_failed}
-                )
-
-              [display_ct: nil]
-          end
-      end
-
-    write_chunk_text(chunk.point_id, sets)
-  end
-
   # `slice_sum` is keyed by the content-hash subkey (`Indexing.text_sum/2`),
-  # so every checksum-only row is re-summed under the new key from the text
-  # search would show for it: the note content (already swept, so under the
-  # new DEK) re-chunked as the read path does (`Indexing.display_chunks/4`).
-  # An envelope row was re-summed with its rewrap above. A floor row's text
-  # is "" by construction (never re-derived). Resumable: a row already
-  # re-summed recomputes to the same value. A note that does not decrypt
-  # keeps its row as is; search then shows it stale or not at all, and its
-  # next index pass writes a fresh sum. ponytail: one UPDATE per row; a
-  # rotation is rare. Batch it with a VALUES join if rotations get large.
+  # so every row is re-summed under the new key from its own text: the note
+  # content (already swept, so under the new DEK) cut the way the note's rows
+  # were built (`Indexing.stored_texts/5`), at the sizes of the note's own
+  # `chunker_version`. Which piece of a split section a
+  # merged row holds is told only by its checksum, so the cut reads the sums
+  # under the OLD key, from all rows of the note, before any is rewritten.
+  # Rows still holding the retired `display_ct` envelope (SQL phase 2, C1) are
+  # re-summed like every other row. A floor row's text is "" by construction
+  # (never re-derived), and a covered row's mark (`ChunkRows.covered_sum/0`) is
+  # no checksum, so it stays. A row whose text the note no longer holds (edited
+  # since its index), or a note that does not decrypt, keeps its sum: search
+  # then shows it stale or not at all, and its next index pass writes a fresh
+  # one.
+  #
+  # Cutting a note is CPU work, about 145 ms per MB, so no transaction is open
+  # while notes are cut: a chunk (`each_byte_chunk/4`) is one short read, the
+  # cut, and one UPDATE.
   defp sweep_slice_sums(%User{id: user_id}, old_dek, new_dek) do
-    old_floor = Indexing.text_sum(Crypto.dek_content_hash_key_from_bytes(old_dek), "")
+    old_ck = Crypto.dek_content_hash_key_from_bytes(old_dek)
+    old_floor = Indexing.text_sum(old_ck, "")
     new_ck = Crypto.dek_content_hash_key_from_bytes(new_dek)
     new_floor = Indexing.text_sum(new_ck, "")
 
-    # By NOTE: the ChunkPoint cursor (`IdWindows`) visits only envelope
-    # rows, and these are the rows without one. The batch runs in the tenant.
-    IdWindows.each_batch(user_id, Engram.Notes.Note, fn note_ids ->
-      rows =
-        from(c in Engram.Notes.ChunkPoint,
-          where: c.note_id in ^note_ids and is_nil(c.display_ct) and not is_nil(c.slice_sum),
-          select: %{
-            point_id: c.point_id,
-            note_id: c.note_id,
-            position: c.position,
-            sum: c.slice_sum
-          }
-        )
-        |> Repo.all()
+    resum = fn sum, text ->
+      cond do
+        # Marked, not a checksum: the note's next pass has to see it.
+        sum == ChunkRows.covered_sum() -> sum
+        sum in [old_floor, new_floor] -> new_floor
+        text && Indexing.text_sum(old_ck, text) == sum -> Indexing.text_sum(new_ck, text)
+        true -> sum
+      end
+    end
 
-      derived = rows |> Enum.map(& &1.note_id) |> Enum.uniq() |> derived_display(user_id, new_dek)
+    # By NOTE, so one note decrypts once for all its rows.
+    IdWindows.each_batch(
+      user_id,
+      Engram.Notes.Note,
+      fn note_ids ->
+        rows_by_note =
+          user_id
+          |> Indexing.stored_rows_by_note(note_ids)
+          |> Map.filter(fn {_id, rows} -> Enum.any?(rows, &(elem(&1, 3) != nil)) end)
 
-      Enum.each(rows, fn row ->
-        sum =
-          cond do
-            # Marked, not a checksum: the note's next pass has to see it.
-            row.sum == ChunkRows.covered_sum() ->
-              row.sum
+        note_ids = Map.keys(rows_by_note)
 
-            row.sum in [old_floor, new_floor] ->
-              new_floor
+        each_byte_chunk(user_id, note_ids, NoteBody.byte_length(:content), fn ids ->
+          rows = Map.take(rows_by_note, ids)
+          texts = stored_texts(rows, user_id, old_ck, new_dek)
 
-            text = get_in(derived, [row.note_id, row.position, :text]) ->
-              Indexing.text_sum(new_ck, text)
+          changed =
+            for {note_id, note_rows} <- rows,
+                {_hmac, point_id, {position, _from, _to}, sum} when sum != nil <- note_rows,
+                new_sum = resum.(sum, get_in(texts, [note_id, position])),
+                new_sum != sum,
+                do: {point_id, sum, new_sum}
 
-            true ->
-              row.sum
-          end
-
-        if sum != row.sum, do: write_chunk_text(row.point_id, slice_sum: sum)
-      end)
-    end)
+          write_slice_sums(user_id, ids, changed)
+        end)
+      end,
+      fun_in_tenant: false
+    )
   end
 
-  # note_id => %{position => %{text, heading_path}}, for the notes that decrypt.
-  defp derived_display([], _user_id, _dek), do: %{}
+  # Stored body bytes per chunk of a notes walk (always at least one note).
+  # Bounds how long a chunk's transaction is open and the text held at once.
+  @chunk_bytes 8 * 1024 * 1024
 
-  defp derived_display(note_ids, user_id, dek) do
-    rows =
+  # Calls `fun` with the ids of one window in chunks of at most `@chunk_bytes`,
+  # `size` being the bytes `fun` loads per note. `fun` runs outside any
+  # transaction and opens its own: one that outlasts the pool's timeout (15 s)
+  # kills the rotation with notes under a key that is not saved yet.
+  defp each_byte_chunk(_user_id, [], _size, _fun), do: :ok
+
+  defp each_byte_chunk(user_id, note_ids, size, fun) do
+    budget =
+      :engram |> Application.get_env(__MODULE__, []) |> Keyword.get(:chunk_bytes, @chunk_bytes)
+
+    Repo.with_tenant!(user_id, fn ->
       Engram.Notes.Note
       |> where([n], n.id in ^note_ids)
-      |> NoteBody.select_map(
-        Location.select_fields([:content_ciphertext, :content_nonce, :chunker_version]),
-        %{
-          points__:
-            dynamic(
-              [n],
-              fragment("(SELECT count(*) FROM chunk_points p WHERE p.note_id = ?)", n.id)
-            )
-        }
-      )
+      |> NoteBody.select_map([:id], %{size: size})
       |> Repo.all()
+    end)
+    |> Enum.sort_by(& &1.id)
+    |> Enum.map(&{&1.id, &1.size})
+    |> IdWindows.chunk_by_bytes(budget)
+    |> Enum.each(fun)
+  end
+
+  # note_id => %{position => text}, for the notes that decrypt.
+  defp stored_texts(rows_by_note, user_id, old_ck, dek) do
+    notes =
+      Repo.with_tenant!(user_id, fn ->
+        Engram.Notes.Note
+        |> where([n], n.id in ^Map.keys(rows_by_note))
+        |> NoteBody.select_map(
+          Location.select_fields([:content_ciphertext, :content_nonce, :chunker_version]),
+          %{}
+        )
+        |> Repo.all()
+      end)
 
     # Release M: a note with no stored path (release N's shape) is chunked at
     # its derived path, under the new DEK (`Location.paths_with/4`).
     keyless =
-      Location.paths_with(%{id: user_id}, dek, Enum.filter(rows, &is_nil(&1.path_ciphertext)))
+      Location.paths_with(%{id: user_id}, dek, Enum.filter(notes, &is_nil(&1.path_ciphertext)))
 
-    rows
+    notes
     |> Enum.flat_map(fn %{
                           id: id,
                           content_ciphertext: content_ct,
                           content_nonce: content_nonce,
                           chunker_version: chunker,
                           path_ciphertext: path_ct,
-                          path_nonce: path_nonce,
-                          points__: count
+                          path_nonce: path_nonce
                         } ->
       with true <- is_binary(content_ct),
            {:ok, content} <-
@@ -1499,7 +1484,8 @@ defmodule Engram.Crypto.UserDekRotation do
                Crypto.aad_for_row(:notes, :content, id)
              ),
            {:ok, path} <- display_path(id, path_ct, path_nonce, dek, keyless) do
-        [{id, Indexing.display_chunks(content, path, count, chunker)}]
+        rows = Map.fetch!(rows_by_note, id)
+        [{id, Indexing.stored_texts(content, path, rows, old_ck, chunker)}]
       else
         _ -> []
       end
@@ -1517,12 +1503,32 @@ defmodule Engram.Crypto.UserDekRotation do
   defp display_path(id, ct, nonce, dek, _keyless),
     do: Envelope.decrypt(ct, nonce, dek, Crypto.aad_for_row(:notes, :path, id))
 
-  defp write_chunk_text(_id, nil), do: :ok
+  # `[{point_id, old_sum, new_sum}]` of `note_ids`, in one statement, after
+  # the note locks every chunk writer takes first (`ChunkRows`, "Lock order").
+  # A row whose sum is no longer the one read is left alone.
+  defp write_slice_sums(_user_id, _note_ids, []), do: :ok
 
-  defp write_chunk_text(id, sets) do
-    {_, _} =
-      from(c in Engram.Notes.ChunkPoint, where: c.point_id == ^id)
-      |> Repo.update_all([set: sets], skip_tenant_check: true)
+  defp write_slice_sums(user_id, note_ids, changed) do
+    ids = Enum.map(changed, fn {id, _old, _new} -> Ecto.UUID.dump!(id) end)
+    olds = Enum.map(changed, &elem(&1, 1))
+    news = Enum.map(changed, &elem(&1, 2))
+
+    Repo.with_tenant!(user_id, fn ->
+      :ok = ChunkRows.lock_notes!(note_ids)
+
+      from(c in Engram.Notes.ChunkPoint,
+        join:
+          v in fragment(
+            "SELECT * FROM unnest(?::uuid[], ?::int[], ?::int[]) AS v(id, old_sum, new_sum)",
+            ^ids,
+            ^olds,
+            ^news
+          ),
+        on: c.point_id == v.id and c.slice_sum == v.old_sum,
+        update: [set: [slice_sum: v.new_sum]]
+      )
+      |> Repo.update_all([])
+    end)
 
     :ok
   end

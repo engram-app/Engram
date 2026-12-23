@@ -827,6 +827,7 @@ export async function connectChannel({
 			refreshTree.schedule();
 		}
 	};
+	const persister = createIndexedDbPersister(userId, vaultId);
 	opQueue = new CrdtOpQueueController({
 		scope: `${userId}:${vaultId}`,
 		channel: () => {
@@ -836,10 +837,13 @@ export async function connectChannel({
 			return ch
 				? {
 						scope: ch.topic.replace(/^crdt:/u, ""),
-						crdtCreate: (id, p) => sendCrdtCreate(ch, id, p),
+						crdtCreate: (id, p, isNew) => sendCrdtCreate(ch, id, p, isNew),
 						crdtDelete: (id, baseSv) => sendCrdtDelete(ch, id, baseSv),
 						sendText: async (id) => {
 							const { frame, unread } = await newNoteText(id);
+							if (persister.ended()) {
+								throw new CrdtOpError("signed_out", "crdt_msg");
+							}
 							const key = frame && `${frame.gen}:${frame.b64}`;
 							if (frame && key !== partSent.get(id)) {
 								await pushRequest(ch, "crdt_msg", { doc_id: id, ...frame });
@@ -922,7 +926,7 @@ export async function connectChannel({
 			}
 		},
 		onLimitSurfaced: () => notify.error(t("You've hit your note limit — upgrade to add more.")),
-		persister: createIndexedDbPersister(userId, vaultId),
+		persister,
 		mintId: () => uuid7(),
 	});
 	const queue = opQueue;

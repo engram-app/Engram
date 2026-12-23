@@ -12,7 +12,7 @@ defmodule Engram.SearchChunkTextSourceTest do
   import ExUnit.CaptureLog
   import Mox
 
-  alias Engram.{Crypto, Notes, Search, ServiceConfig}
+  alias Engram.{Crypto, LegacyDisplay, Notes, Search, ServiceConfig}
   alias Engram.Notes.ChunkPoint
   alias Engram.Parsers.Markdown
 
@@ -52,14 +52,7 @@ defmodule Engram.SearchChunkTextSourceTest do
 
   # A row as indexing wrote it before it stopped sealing (pre 12-03): a
   # checksum AND the old envelope `display_ct` (here `ct`, maybe garbage).
-  defp seal!(ctx, point_id, ct) do
-    {:ok, _} =
-      Repo.with_tenant(ctx.user.id, fn ->
-        Repo.update_all(from(c in ChunkPoint, where: c.point_id == ^point_id),
-          set: [display_ct: ct]
-        )
-      end)
-  end
+  defp seal!(ctx, point_id, ct), do: Engram.LegacyDisplay.seal!(ctx.user.id, point_id, ct)
 
   # Another note of the vault, for a test that needs a second note.
   defp second_note!(ctx, path, content) do
@@ -216,8 +209,8 @@ defmodule Engram.SearchChunkTextSourceTest do
     end
 
     test "shows the chunk from the note content, not the sealed copy", ctx do
-      sealed = Crypto.encrypt_chunk_text("Old sealed copy.", "Old > Heading", ctx.dek, ctx.id)
-      seal!(ctx, ctx.id, sealed.display_ct)
+      sealed = LegacyDisplay.envelope("Old sealed copy.", "Old > Heading", ctx.dek, ctx.id)
+      seal!(ctx, ctx.id, sealed)
       answer(ctx, [v5_point(ctx, ctx.id, 0.9)])
 
       assert {:ok, [hit]} = search(ctx)
@@ -243,7 +236,7 @@ defmodule Engram.SearchChunkTextSourceTest do
     test "a sealed row with no checksum shows the payload, never the sealed copy", ctx do
       id = Ecto.UUID.generate()
       insert_chunk!(ctx, id, 1)
-      seal!(ctx, id, Crypto.encrypt_chunk_text("Old sealed copy.", "Old", ctx.dek, id).display_ct)
+      seal!(ctx, id, LegacyDisplay.envelope("Old sealed copy.", "Old", ctx.dek, id))
       answer(ctx, [legacy_point(ctx, id, "Ferritin from the payload.", 0.9)])
 
       assert {:ok, [hit]} = search(ctx)
