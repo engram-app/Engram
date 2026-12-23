@@ -164,6 +164,15 @@ defmodule Engram.Workers.RefreshKeywordVectorsPacingTest do
       assert_received :rewrite
     end
 
+    # Staging has no `/sys_metrics`, and prod's can fail to answer: neither
+    # may turn the operator's pause off.
+    test "a threshold of 1 pauses with the disk capacity unknown too", ctx do
+      ServiceConfig.put_override(:rebuild_max_disk_percent, 1)
+      assert {:snooze, 30} = refresh(ctx)
+      refute_received :rewrite
+      assert_received {[:engram, :rebuild, :gated], _, %{count: 1}, %{reason: :disk}}
+    end
+
     test "the disk threshold is configurable", ctx do
       ServiceConfig.put_override(:rebuild_max_disk_percent, 50)
       Agent.update(ctx.health, fn _ -> {@green, 0, 60} end)

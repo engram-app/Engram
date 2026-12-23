@@ -129,6 +129,8 @@ defmodule Engram.Rebuild do
   @max_update_queue 100
   # The maintenance disk gate's lead over the user-write preflight (`disk_full?/0`).
   @user_headroom_points 5
+  # `:rebuild_max_disk_percent` at this value pauses, whatever the disk reads.
+  @pause_percent 1
   # "Active" Free users for the order: seen within this many days.
   @active_days 30
 
@@ -484,7 +486,8 @@ defmodule Engram.Rebuild do
     * `:disk`: Qdrant volume use at or over the lower of
       `:rebuild_max_disk_percent` (default 75) and 5 points under the
       user-write preflight (`Qdrant.preflight_limit/2`). Unknown capacity
-      (self-host has no `/sys_metrics`) never blocks. Reads the cached
+      (self-host has no `/sys_metrics`) blocks only at a setting of 1, the
+      operator's pause. Reads the cached
       `Qdrant.pressure/0`.
     * `:queue`: more than 100 queued updates.
     * `:optimizer`: collection not green (yellow = optimizing), optimizer
@@ -627,20 +630,17 @@ defmodule Engram.Rebuild do
   # The lower of `:rebuild_max_disk_percent` and 5 points under the user-write
   # preflight. The live strict-mode limit falls as dead copies grow the
   # collection (`QdrantLayout.strict_limits/2`, down to 70), so a fixed 75
-  # could keep rewriting after users' own writes are held back.
+  # could keep rewriting after users' own writes are held back. A setting of 1
+  # is the operator's pause: shut whatever the disk reads, unknown included.
   defp disk_full? do
-    case Qdrant.pressure() do
-      %{disk: pct} = reading when is_integer(pct) ->
-        pct >=
-          min(
-            ServiceConfig.get(:rebuild_max_disk_percent, 75),
-            Qdrant.preflight_limit(reading, :disk) - @user_headroom_points
-          )
-
-      _ ->
-        false
-    end
+    max = ServiceConfig.get(:rebuild_max_disk_percent, 75)
+    max <= @pause_percent or disk_over?(Qdrant.pressure(), max)
   end
+
+  defp disk_over?(%{disk: pct} = reading, max) when is_integer(pct),
+    do: pct >= min(max, Qdrant.preflight_limit(reading, :disk) - @user_headroom_points)
+
+  defp disk_over?(_unknown, _max), do: false
 
   defp collection_behind(col) do
     case Qdrant.collection_info(col, :search) do
@@ -839,6 +839,15 @@ defmodule Engram.Rebuild do
         planned_at: nil
       }
     ])
+  end
+
+  @doc "Notes the dry run could not plan (`put_pending/2`): the budget counts them as free."
+  @spec unplanned_count() :: non_neg_integer()
+  def unplanned_count do
+    each_tenant(fn repo ->
+      repo.aggregate(from(m in Manifest, where: is_nil(m.planned_at)), :count, timeout: 60_000)
+    end)
+    |> Enum.sum()
   end
 
   defp upsert(user_id, rows) do

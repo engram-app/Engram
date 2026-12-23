@@ -28,7 +28,6 @@ defmodule Engram.Workers.RebuildReport do
   alias Engram.DataMigrations.IndexVersions
   alias Engram.KeywordStore
   alias Engram.Rebuild
-  alias Engram.Rebuild.Manifest
   alias Engram.Repo
   alias Engram.ServiceConfig
   alias Engram.ServiceConfig.Flags
@@ -59,7 +58,7 @@ defmodule Engram.Workers.RebuildReport do
       spent_tokens: ledger.spent_tokens,
       halted: ledger.halted?,
       estimate_usd: Rebuild.estimate_usd(ledger.budget_tokens),
-      skipped: skipped(),
+      skipped: Rebuild.unplanned_count(),
       planners: planners(),
       notes: notes()
     ]
@@ -84,14 +83,6 @@ defmodule Engram.Workers.RebuildReport do
       "target=#{pair(Rebuild.target_versions())} read=#{KeywordStore.read()} " <>
       "sparse_write=#{KeywordStore.sparse_written?()} " <>
       "disk=#{ServiceConfig.get(:rebuild_max_disk_percent, 75)} flags=#{Flags.loaded?()}"
-  end
-
-  defp skipped do
-    fn repo ->
-      repo.aggregate(from(m in Manifest, where: is_nil(m.planned_at)), :count, timeout: @query_ms)
-    end
-    |> Rebuild.each_tenant()
-    |> Enum.sum()
   end
 
   defp planners do
