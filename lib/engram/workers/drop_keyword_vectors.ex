@@ -15,8 +15,11 @@ defmodule Engram.Workers.DropKeywordVectors do
     2. A look at least 9 minutes later checks everything again, logs what it is
        about to delete, stores `called`, and sends the one request.
 
-  Taking either flag away before that request cancels it: the flags are read
-  again right before it. After it nothing does. The vector store has one
+  Taking either flag away, or breaking its value, before that request cancels
+  it: right before it the flags SOURCE is read again, not this node's copy,
+  which is up to a minute old and stays while its source is unreachable. A
+  source that does not answer refuses. After the request nothing cancels it.
+  The vector store has one
   operation for this and no way to stop it halfway, so the request finishes on
   the server even if this node dies. Meanwhile keyword searches read kwsearch
   and never this vector; meaning searches share the segments being changed and
@@ -25,7 +28,8 @@ defmodule Engram.Workers.DropKeywordVectors do
   ## What refuses it
 
   A wrong collection name, a backup time over a day old, a last kwsearch repair
-  walk that repaired or skipped anything (or none in 26 hours, or one running),
+  walk that repaired or skipped anything (or none in 26 hours, or one running,
+  or one of an index kwsearch no longer serves),
   any node that still reads or writes the vectors or does not answer, and a
   collection that is not idle and healthy. Refused is not failed: the next
   look tries again. Everything but the last starts the wait over.
@@ -51,6 +55,7 @@ defmodule Engram.Workers.DropKeywordVectors do
   alias Engram.KeywordStore.DropOrder
   alias Engram.Logger.Metadata
   alias Engram.Maintenance.Cursor
+  alias Engram.Release.BootStep
   alias Engram.ServiceConfig.Flags
   alias Engram.Vector.Qdrant
   alias Engram.Workers.ReconcileKeywordIndex
@@ -60,6 +65,7 @@ defmodule Engram.Workers.DropKeywordVectors do
   @cursor "keyword_vector_drop"
   @wait_s 9 * 60
   @next_s 10 * 60
+  @flags_ms 10_000
   # The daily walk plus slack.
   @max_walk_age_s 26 * 3600
 
@@ -96,11 +102,13 @@ defmodule Engram.Workers.DropKeywordVectors do
 
   # `{order, raw}` when both flags are loaded and agree. `raw`, the flag's own
   # map, is what the row remembers: another backup makes it another order.
-  defp ordered do
-    with true <- Flags.configured?() and Flags.loaded?(),
-         {:ok, raw} <- Flags.fetch(:keyword_vector_drop),
+  defp ordered,
+    do: if(Flags.configured?() and Flags.loaded?(), do: ordered(Flags.current()))
+
+  defp ordered(flags) do
+    with {:ok, raw} <- Map.fetch(flags, :keyword_vector_drop),
          {:ok, order} <- DropOrder.parse(raw),
-         {:ok, confirm} <- Flags.fetch(:keyword_vector_drop_confirm),
+         {:ok, confirm} <- Map.fetch(flags, :keyword_vector_drop_confirm),
          true <- DropOrder.confirms?(confirm, order) do
       {order, raw}
     else
@@ -187,18 +195,25 @@ defmodule Engram.Workers.DropKeywordVectors do
 
   # The last moment: every check has passed and the request is next.
   defp before_delete(info, row, called, order) do
-    cond do
-      match?({^order, _}, ordered()) == false ->
-        {:error, :cancelled}
+    with :ok <- still_ordered(order),
+         true <- Cursor.swap(@cursor, row, called) do
+      info(
+        "deleting the stored keyword vectors, no undo",
+        about(order) ++ [total_count: info["points_count"]]
+      )
+    else
+      false -> {:error, :lost_the_row}
+      error -> error
+    end
+  end
 
-      not Cursor.swap(@cursor, row, called) ->
-        {:error, :lost_the_row}
+  defp still_ordered(order) do
+    case BootStep.read_flags(@flags_ms) do
+      {:ok, _source, flags} ->
+        if match?({^order, _}, ordered(flags)), do: :ok, else: {:error, :cancelled}
 
-      true ->
-        info(
-          "deleting the stored keyword vectors, no undo",
-          about(order) ++ [total_count: info["points_count"]]
-        )
+      _none_or_error ->
+        {:error, :flags_unreadable}
     end
   end
 

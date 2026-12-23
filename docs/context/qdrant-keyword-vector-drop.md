@@ -185,7 +185,9 @@ Follow it in Loki, `keyword vector drop`:
 3. `refused` names the reason; it looks again at the next hourly run. It also wants the
    last kwsearch repair walk finished within 26 hours with 0 repaired (trashed
    notes included) and 0 skipped: stricter than step 2 above per walk, but it
-   sees one walk only, so the two in a row and the read failures are yours.
+   sees one walk only, so the two in a row and the read failures are yours. It
+   refuses too while kwsearch does not answer, is loading, or serves another
+   index than that walk checked.
 
 It runs once: after `done` no flag, revert or restart starts it again. Remove
 both flags afterwards.
@@ -235,7 +237,12 @@ measure 0.9 of their length). 11.88 of 16.73 GB (71%) would become about 35%.
 
 ### How to stop
 
-Before the call: remove either flag; the job reads both again right before it.
+Before the call: remove `keyword_vector_drop_confirm`, or both flags (infra's
+check refuses a confirmation left without its order). A broken value cancels
+too. Right before the call the job reads the flags source itself, not the node's
+copy, and refuses when the source does not answer. Have the PR that removes them
+open and green before you merge the second flag: merge and apply must fit in
+the 10 minutes.
 Once Qdrant accepted it, it cannot be stopped or
 undone. The delete itself leaves nothing running. The optimizer may then merge
 some segments, because it sizes a segment by its largest vector and that may

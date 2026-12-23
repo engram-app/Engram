@@ -20,7 +20,8 @@ together): `keyword_reconcile`, `client_logs_stop_writes`, `plugin_floor_enabled
 `note_name_backfill`, `root_refs`; `FlagKeysTest` fails on any DataMigration kill switch left out). One map in `Overrides` (`@flags`) holds
 them and marks the flags-only ones, so a flags-only key cannot miss the flag-key list. Every key is optional; absent means the
 env value (app config / runtime.exs), then the caller's code default. Values are checked with the same validator
-as a DB override (`Overrides.validate/2`).
+as a DB override (`Overrides.validate/2`); an invalid one keeps the key's old
+value, except the two `keyword_vector_drop*` keys, where it cancels.
 
 `keyword_reconcile` (boolean, default ON, DB row fallback on self-host) is the
 off switch of the kwsearch repair (`Engram.Workers.ReconcileKeywordIndex`):

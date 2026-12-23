@@ -19,6 +19,8 @@ defmodule Engram.KeywordStore.DropOrder do
   complete or restores.
   """
 
+  alias Engram.ServiceConfig.Flags
+
   @max_backup_age_s 24 * 3600
   @name ~r/\A[a-z0-9_]{1,64}\z/
   @backup ~r/\A[A-Za-z0-9._:-]{1,128}\z/
@@ -31,8 +33,7 @@ defmodule Engram.KeywordStore.DropOrder do
   def parse(%{"collection" => col, "backup" => backup, "backup_at" => at} = map)
       when map_size(map) == 3 and is_binary(col) and is_binary(backup) and is_binary(at) do
     with true <- Regex.match?(@name, col) and Regex.match?(@backup, backup),
-         true <- String.ends_with?(at, "Z"),
-         {:ok, at, 0} <- DateTime.from_iso8601(at) do
+         {:ok, at} <- Flags.parse_utc(at) do
       {:ok, %{collection: col, backup: backup, backup_at: at}}
     else
       _ -> :error

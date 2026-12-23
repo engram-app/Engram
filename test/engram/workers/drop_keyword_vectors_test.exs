@@ -23,7 +23,11 @@ defmodule Engram.Workers.DropKeywordVectorsTest do
     bypass = Bypass.open()
     ServiceConfig.put_override(:qdrant_url, "http://localhost:#{bypass.port}")
     test_pid = self()
-    {:ok, server} = Agent.start_link(fn -> %{vector?: true, delete: 200, status: "green"} end)
+
+    {:ok, server} =
+      Agent.start_link(fn ->
+        %{vector?: true, delete: 200, status: "green", epoch: "e1", rebuilding: false}
+      end)
 
     Bypass.stub(bypass, :any, :any, fn conn ->
       state = Agent.get(server, & &1)
@@ -32,6 +36,10 @@ defmodule Engram.Workers.DropKeywordVectorsTest do
         case {conn.method, conn.request_path} do
           {"GET", "/"} ->
             {200, %{version: "1.19.2"}}
+
+          # kwsearch, at the epoch `walk/1`'s walk finished.
+          {"GET", "/cursor"} ->
+            {200, %{xid: "1", seq: 1, epoch: state.epoch, rebuilding: state.rebuilding}}
 
           {"GET", "/collections/" <> _} ->
             {200, %{result: collection(state)}}
@@ -48,6 +56,13 @@ defmodule Engram.Workers.DropKeywordVectorsTest do
     end)
 
     ServiceConfig.put_override(:keyword_feed, true)
+
+    ServiceConfig.put_override(:kwsearch,
+      url: "http://localhost:#{bypass.port}",
+      allow_http: true,
+      token_keys: ["test-token-key-0123456789abcdef01234567"]
+    )
+
     ServiceConfig.put_override(:keyword_read, :tantivy)
     ServiceConfig.put_override(:keyword_sparse_write, false)
     Cursor.reset(@cursor)
@@ -76,7 +91,13 @@ defmodule Engram.Workers.DropKeywordVectorsTest do
   end
 
   defp walk(fields) do
-    clean = %{"mode" => "diff", "done_at" => System.system_time(:second), "skipped" => 0}
+    clean = %{
+      "target" => "e1:1",
+      "mode" => "diff",
+      "done_at" => System.system_time(:second),
+      "skipped" => 0
+    }
+
     Cursor.put("keyword_reconcile", Map.merge(clean, fields))
   end
 
@@ -205,6 +226,44 @@ defmodule Engram.Workers.DropKeywordVectorsTest do
     refute_deleted()
   end
 
+  # A bad value of another key keeps the old one (`Flags`). Here the old one
+  # is a delete with no undo, so an edit that breaks it must cancel.
+  test "a value broken during the wait cancels it, like a removed one", ctx do
+    path = start_flags(both())
+
+    for key <- Map.keys(both()), bad <- [false, nil, "cancel"] do
+      write_flags(path, both())
+      run(ctx.now)
+      assert state() == "armed"
+
+      capture_log(fn -> write_flags(path, Map.put(both(), key, bad)) end)
+      assert run(later(ctx)) =~ "cancelled"
+      assert state() == nil
+    end
+
+    refute_deleted()
+  end
+
+  # The node's own copy is up to a minute old, and older while its source is
+  # unreachable (it keeps the last good flags).
+  test "a cancel this node has not polled yet stops the request", ctx do
+    path = start_flags(both())
+    run(ctx.now)
+    File.write!(path, "{}")
+    assert run(later(ctx)) =~ "refused"
+    refute_deleted()
+    assert state() == nil
+  end
+
+  test "a flags source it cannot read stops the request", ctx do
+    path = start_flags(both())
+    run(ctx.now)
+    File.rm!(path)
+    assert run(later(ctx)) =~ "refused"
+    refute_deleted()
+    assert state() == nil
+  end
+
   # The last look is after every check, with the request next.
   test "a flag removed while the checks run stops the request", ctx do
     path = start_flags(both())
@@ -278,6 +337,23 @@ defmodule Engram.Workers.DropKeywordVectorsTest do
 
       refute_deleted()
     end
+  end
+
+  # kwsearch lost its index after the walk: the stored vectors are the only
+  # keyword data left until the reload ends.
+  test "refuses while kwsearch serves another index than the walk checked", ctx do
+    start_flags(both())
+
+    for now <- [%{rebuilding: true}, %{epoch: "e2"}] do
+      Agent.update(ctx.server, &Map.merge(&1, %{epoch: "e1", rebuilding: false}))
+      run(ctx.now)
+      assert state() == "armed"
+      Agent.update(ctx.server, &Map.merge(&1, now))
+      assert run(later(ctx)) =~ "refused"
+      assert state() == nil
+    end
+
+    refute_deleted()
   end
 
   test "refuses another collection and a stale or future backup", ctx do
