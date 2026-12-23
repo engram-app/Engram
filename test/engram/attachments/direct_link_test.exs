@@ -117,6 +117,23 @@ defmodule Engram.Attachments.DirectLinkTest do
                Repo.get!(UploadLink, link.id, skip_tenant_check: true)
     end
 
+    # #3244: listed before the upload too, so a list cached at the old seq shows.
+    test "the uploaded file's folder is in the next folder listing", %{user: user, vault: vault} do
+      assert {:ok, []} = Attachments.list_folders(user, vault)
+
+      link = link!(user, vault, "New/Scans")
+      file = sealed("hello")
+      assert {:ok, session} = start(user, vault, file, "New/Scans/hi.txt", link)
+      :ok = put_all!(session, file)
+      assert {:ok, []} = Attachments.list_folders(user, vault)
+
+      assert {:ok, %Attachment{}} = complete(user, vault, file, link)
+      assert {:ok, ["New/Scans"]} = Attachments.list_folders(user, vault)
+
+      assert {:ok, _, %{"folders" => [%{"folder" => "New", "count" => 0}]}} =
+               Engram.MCP.Handlers.handle("list_folder", user, vault, %{"folder" => ""})
+    end
+
     test "segment-wise: `a/b` refuses `a/bc/x` and `a/b` itself", %{user: user, vault: vault} do
       link = link!(user, vault, "a/b")
 

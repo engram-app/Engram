@@ -468,6 +468,9 @@ defmodule Engram.Application do
     |> Enum.reject(&is_nil/1)
   end
 
+  # Longest wait of the boot sweep for the flags: past it, it runs without.
+  @boot_sweep_flags_ms 120_000
+
   @doc """
   A one-off reconcile sweep at boot, on a node that runs queues. A deploy is
   when index versions change, so their rebuild starts then instead of on the
@@ -480,6 +483,9 @@ defmodule Engram.Application do
       do:
         {Task,
          fn ->
+           # The flags reader starts after Oban and loads on its own time. A
+           # sweep on the defaults would undo what a flag has stopped.
+           _ = Engram.ServiceConfig.Flags.await_settled(@boot_sweep_flags_ms)
            _ = Engram.Workers.ReconcileEmbeddings.kick(%{"boot" => true})
            # Only when the index versions changed: a rollback then
            # roll-forward self-heals; an ordinary deploy queues nothing.

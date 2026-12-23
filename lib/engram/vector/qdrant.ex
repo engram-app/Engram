@@ -202,9 +202,14 @@ defmodule Engram.Vector.Qdrant do
   @spec drop_keyword_vector(String.t()) :: :ok | {:error, term()}
   def drop_keyword_vector(col), do: drop_keyword_vector(col, server_version())
 
-  @doc false
-  @spec drop_keyword_vector(String.t(), Version.t() | nil) :: :ok | {:error, term()}
-  def drop_keyword_vector(col, version) do
+  @doc """
+  `drop_keyword_vector/1` for a caller that must act at the last moment:
+  `before_delete` gets the collection's info once every check has passed,
+  right before the request, and anything but `:ok` from it stops the drop.
+  """
+  @spec drop_keyword_vector(String.t(), Version.t() | nil, (map() -> :ok | {:error, term()})) ::
+          :ok | {:error, term()}
+  def drop_keyword_vector(col, version, before_delete \\ fn _info -> :ok end) do
     with :ok <- droppable_version(version),
          {:ok, %{"config" => config} = info} <- readable_info(col) do
       cond do
@@ -218,9 +223,19 @@ defmodule Engram.Vector.Qdrant do
           {:error, {:not_settled, info["status"], info["optimizer_status"]}}
 
         true ->
-          delete_keyword_vector(col)
+          with :ok <- before_delete.(info), do: delete_keyword_vector(col)
       end
     end
+  end
+
+  @doc """
+  Whether the collection holds the `keyword` vector, read from the server now
+  (`keyword_vector?/1` answers from a cache, and guesses).
+  """
+  @spec keyword_vector_stored(String.t()) :: {:ok, boolean()} | {:error, :collection_unreadable}
+  def keyword_vector_stored(col) do
+    with {:ok, info} <- readable_info(col),
+         do: {:ok, has_keyword_vector?(info["config"]["params"])}
   end
 
   defp droppable_version(nil), do: {:error, {:qdrant_version, nil}}

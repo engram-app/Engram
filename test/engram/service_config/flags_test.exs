@@ -21,6 +21,24 @@ defmodule Engram.ServiceConfig.FlagsTest do
 
   defp count(log, needle), do: log |> String.split(needle) |> length() |> Kernel.-(1)
 
+  # The boot sweep and the marker wait on this: never for ever.
+  describe "await_settled/1" do
+    test "gives up at its limit while the flags never load" do
+      use_source({:file, "/nonexistent/service_flags.json"})
+      refute Flags.settled?()
+      refute Flags.await_settled(300)
+    end
+
+    test "returns once they load, and at once without a source" do
+      assert Flags.await_settled(0)
+      path = Path.join(System.tmp_dir!(), "absent_#{System.unique_integer([:positive])}.json")
+      use_source({:file, path})
+      waiting = Task.async(fn -> Flags.await_settled(10_000) end)
+      capture_log(fn -> start_flags(%{}) end)
+      assert Task.await(waiting, 11_000)
+    end
+  end
+
   describe "precedence" do
     test "no source (self-host): DB beats default" do
       assert ServiceConfig.get(:canvas_shape_heal, :default) == :default
@@ -60,16 +78,16 @@ defmodule Engram.ServiceConfig.FlagsTest do
     end
 
     test "with flags loaded, a non-flag key keeps its DB row; the file cannot set it" do
-      :ok = ServiceConfig.override(:index_rebuild, "dry_run", by: "t")
+      :ok = ServiceConfig.override(:keyword_refresh, false, by: "t")
 
       log =
         capture_log(fn ->
-          start_flags(%{"canvas_shape_heal" => true, "index_rebuild" => "on"})
+          start_flags(%{"canvas_shape_heal" => true, "keyword_refresh" => true})
         end)
 
       assert Flags.current() == %{canvas_shape_heal: true}
-      assert ServiceConfig.get(:index_rebuild, "off") == "dry_run"
-      assert log =~ ~s(service flag rejected key="index_rebuild" (unknown key\))
+      assert ServiceConfig.get(:keyword_refresh, true) == false
+      assert log =~ ~s(service flag rejected key="keyword_refresh" (unknown key\))
     end
 
     test "a DB row under a flag key logs one warning per key while a source is configured" do

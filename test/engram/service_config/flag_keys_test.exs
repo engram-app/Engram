@@ -42,12 +42,32 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     assert Engram.ServiceConfig.get(:body_drift_audit, false) == false
   end
 
+  test "the rebuild's switch and pause are flag keys, the drop's two flags-only" do
+    for {key, ok, bad} <- [{:index_rebuild, "dry_run", true}, {:rebuild_max_disk_percent, 1, 0}] do
+      assert {:ok, ^key} = Overrides.flag_key(Atom.to_string(key))
+      refute key in Overrides.flags_only()
+      assert :ok = Overrides.validate(key, ok)
+      assert {:error, _} = Overrides.validate(key, bad)
+    end
+
+    for key <- [:keyword_vector_drop, :keyword_vector_drop_confirm, :rebuild_report],
+        do: assert(key in Overrides.flags_only())
+  end
+
   test "the leftover count's switch is a flags-only boolean, default off" do
     assert {:ok, :body_audit_leftovers} = Overrides.flag_key("body_audit_leftovers")
     assert :body_audit_leftovers in Overrides.flags_only()
     assert :ok = Overrides.validate(:body_audit_leftovers, true)
     assert {:error, _} = Overrides.validate(:body_audit_leftovers, "on")
     assert Engram.ServiceConfig.get(:body_audit_leftovers, false) == false
+  end
+
+  test "the old-body copy's trigger is a flags-only mode, default off" do
+    assert {:ok, :body_keep} = Overrides.flag_key("body_keep")
+    assert :body_keep in Overrides.flags_only()
+    for mode <- ~w(off dry_run on), do: assert(:ok = Overrides.validate(:body_keep, mode))
+    assert {:error, _} = Overrides.validate(:body_keep, true)
+    assert Engram.ServiceConfig.get(:body_keep, "off") == "off"
   end
 
   test "release P retired the name_reads kill switch" do
@@ -170,13 +190,13 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
               backfill_max_xact_s embed_daily_ceiling file_times_backfill folder_post_filter_ids
               inactivity_delete_cap_per_run inactivity_delete_grace_days
               inactivity_email_cap_per_run inactivity_soft_delete
-              index_rebuild keyword_reconcile keyword_refresh keyword_refresh_backlog
+              keyword_reconcile keyword_refresh keyword_refresh_backlog
               keyword_shadow_permille link_rewrite name_terms_backfill_max_rows
               name_terms_backfill_writes_per_s name_terms_folder_slots name_terms_folder_weight_pct
               name_terms_search name_terms_title_weight_pct note_name_backfill_max_rows
               note_name_backfill_writes_per_s note_name_key_max_fixed note_path_blank_max_fixed
               orphan_sweep payload_backfill payload_backfill_points_per_min
-              rebuild_max_disk_percent tenant_idf)a
+              tenant_idf)a
 
   test "every typed key is a flag key unless listed as DB-only" do
     missing = (Overrides.keys() -- Overrides.flag_keys()) -- @db_only

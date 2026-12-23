@@ -12,6 +12,7 @@ use crate::budget::WriterBudget;
 use crate::pool::WriterPool;
 use crate::row::Row;
 use crate::shard::{schema_version, shard_of, Shard, REKEY_SETTLE_S, SHARDS};
+use crate::stop::Stop;
 use postgres::config::SslMode;
 use postgres::Client;
 use std::collections::{BTreeMap, BTreeSet};
@@ -681,15 +682,20 @@ pub struct Cfg {
     pub tomb_ttl_s: u64,
     /// Force-merge a shard whose oldest unpurged delete is older than this.
     pub purge_after_s: u64,
+    /// Set when the process should stop: the loop ends at its next safe point.
+    pub stop: Stop,
 }
 
-fn connect_retry(cfg: &Cfg) -> Client {
+/// None when a stop came first.
+fn connect_retry(cfg: &Cfg) -> Option<Client> {
     loop {
         match connect(&cfg.url, cfg.password.as_deref(), &cfg.ca_file) {
-            Ok(c) => return c,
+            Ok(c) => return Some(c),
             Err(e) => {
                 eprintln!("feed connect failed: {e}");
-                std::thread::sleep(Duration::from_secs(2));
+                if cfg.stop.sleep(Duration::from_secs(2)) {
+                    return None;
+                }
             }
         }
     }
@@ -742,8 +748,8 @@ pub fn restore(db: &mut Client, index: &Index, cfg: &Cfg, stats: &Stats) -> Resu
     Ok(n)
 }
 
-/// The writer loop: boot restore, then rounds forever. Never returns; any
-/// error panics, and `main` turns a panic here into a process exit so the
+/// The writer loop: boot restore, then rounds until `cfg.stop`. Any error
+/// panics, and `main` turns a panic here into a process exit so the
 /// supervisor restarts it and /health cannot report a frozen index as up.
 ///
 /// One round: read up to `window` rows or until the feed is drained or
@@ -751,9 +757,13 @@ pub fn restore(db: &mut Client, index: &Index, cfg: &Cfg, stats: &Stats) -> Resu
 /// commit it with the round's end cursor (the writer pool caps how many
 /// stay open, `pool`). A crash at any point
 /// leaves each shard at its last commit; the next start replays from
-/// `resume()` and each shard skips what it already has.
-pub fn run(index: Arc<Index>, cfg: Cfg, stats: Arc<Stats>) -> ! {
-    let mut db = connect_retry(&cfg);
+/// `resume()` and each shard skips what it already has. A stop relies on the
+/// same replay: it leaves the round between two shards, since a catch-up
+/// round takes longer than a stop may.
+pub fn run(index: Arc<Index>, cfg: Cfg, stats: Arc<Stats>) {
+    let Some(mut db) = connect_retry(&cfg) else {
+        return;
+    };
     let mut cursor = index.resume();
     eprintln!("feed resume at {cursor:?}");
     // Serve only once the horizon is known: a restored node must not answer
@@ -765,8 +775,13 @@ pub fn run(index: Arc<Index>, cfg: Cfg, stats: Arc<Stats>) -> ! {
                 break;
             }
             None => {
-                std::thread::sleep(Duration::from_secs(2));
-                db = connect_retry(&cfg);
+                if cfg.stop.sleep(Duration::from_secs(2)) {
+                    return;
+                }
+                let Some(c) = connect_retry(&cfg) else {
+                    return;
+                };
+                db = c;
             }
         }
     }
@@ -789,12 +804,19 @@ pub fn run(index: Arc<Index>, cfg: Cfg, stats: Arc<Stats>) -> ! {
         let mut watermark = cursor.0;
         let mut drained = false;
         let mut bytes = 0;
-        while start.elapsed() < cfg.round && rows.len() < window && bytes < MAX_ROUND_BYTES {
+        while !cfg.stop.is_set()
+            && start.elapsed() < cfg.round
+            && rows.len() < window
+            && bytes < MAX_ROUND_BYTES
+        {
             let r = match read(&mut db, cursor, cfg.batch) {
                 Ok(r) => r,
                 Err(e) => {
                     eprintln!("feed read failed: {e}");
-                    db = connect_retry(&cfg);
+                    let Some(c) = connect_retry(&cfg) else {
+                        return;
+                    };
+                    db = c;
                     break;
                 }
             };
@@ -813,7 +835,10 @@ pub fn run(index: Arc<Index>, cfg: Cfg, stats: Arc<Stats>) -> ! {
         // catch-up, so fewer, bigger rounds drain a burst about twice as fast.
         window = next_window(window, rows.len(), bytes, cfg.window, cfg.max_window);
         stats.window.store(window as u64, Relaxed);
-        apply_round(&index, &cfg, &stats, &rows, cursor, watermark, crash_at);
+        if !apply_round(&index, &cfg, &stats, &rows, cursor, watermark, crash_at) {
+            eprintln!("feed loop stopped, resumes at {:?}", index.resume());
+            return;
+        }
         index
             .check_writes(&rows, drained)
             .expect("save epoch after a missed write");
@@ -843,11 +868,13 @@ pub fn run(index: Arc<Index>, cfg: Cfg, stats: Arc<Stats>) -> ! {
             panic!("KW_PANIC_AFTER_ROUNDS test hook");
         }
         if rows.is_empty() {
-            std::thread::sleep(Duration::from_millis(200));
+            cfg.stop.sleep(Duration::from_millis(200));
         }
     }
 }
 
+/// Applies and commits a round, shard by shard. False when a stop cut it
+/// short: the caller must not save its cursor, so the next start replays it.
 pub(crate) fn apply_round(
     index: &Index,
     cfg: &Cfg,
@@ -856,7 +883,7 @@ pub(crate) fn apply_round(
     cursor: (u64, i64),
     watermark: u64,
     crash_at: u64,
-) {
+) -> bool {
     let now = now();
     for (gen, shards) in &index.gens {
         let mut by: Vec<Vec<&Row>> = vec![Vec::new(); SHARDS];
@@ -864,6 +891,9 @@ pub(crate) fn apply_round(
             by[shard_of(&r.user)].push(r);
         }
         for (i, rs) in by.iter().enumerate() {
+            if cfg.stop.is_set() {
+                return false;
+            }
             let shard = &shards.shards[i];
             if !rs.is_empty() {
                 let a = shard.apply(rs, cfg.writer, now).expect("apply");
@@ -906,6 +936,7 @@ pub(crate) fn apply_round(
     stats
         .skipped_gen
         .fetch_add(rows.iter().filter(|r| !known(r)).count() as u64, Relaxed);
+    true
 }
 
 /// Scheduled purge: any shard whose oldest unpurged delete is older than
@@ -917,6 +948,9 @@ pub fn purge_old(index: &Index, cfg: &Cfg, stats: &Stats) {
     let cutoff = now().saturating_sub(cfg.purge_after_s);
     let rekeyed = now().saturating_sub(REKEY_SETTLE_S);
     for s in index.all() {
+        if cfg.stop.is_set() {
+            return;
+        }
         let due = s.first_delete_at().is_some_and(|t| t <= cutoff)
             || s.rekey_at().is_some_and(|t| t <= rekeyed);
         let t = Instant::now();

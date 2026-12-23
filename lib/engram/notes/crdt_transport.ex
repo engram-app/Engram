@@ -112,6 +112,25 @@ defmodule Engram.Notes.CrdtTransport do
     end
   end
 
+  @doc """
+  What a client whose delete was refused needs to decide whether to send it
+  again (Engram#3229): `state_vector` of the note's doc as it is now, and
+  `unsaved_edits`, whether the log holds edits no checkpoint has written to
+  the row. The row shows no sign of those: `updated_at` is still the old one,
+  and the feed already mixes their text into `content`.
+
+  Read it BEFORE the row that goes with it. Then an edit and its checkpoint in
+  between show as a newer `updated_at`; read after, their vector would come
+  with the older date, and the client would delete an edit it never showed.
+
+  `{:ok, map}`, or `{:error, :not_found | :unreadable}`.
+  """
+  def delete_retry_base(user, vault, note_id) do
+    with {:ok, doc, _generation, tail} <- load_doc_tail(user, vault, note_id) do
+      {:ok, %{state_vector: Yex.encode_state_vector!(doc), unsaved_edits: tail != []}}
+    end
+  end
+
   defp encode_update(doc, nil), do: Yex.encode_state_as_update(doc)
 
   defp encode_update(doc, sv) do
@@ -691,14 +710,23 @@ defmodule Engram.Notes.CrdtTransport do
 
   # `load_doc/3` with the lineage generation of the row it read.
   defp load_doc_gen(user, vault, note_id) do
+    with {:ok, doc, generation, _tail} <- load_doc_tail(user, vault, note_id),
+         do: {:ok, doc, generation}
+  end
+
+  # `load_doc_gen/3` with the log rows found, those that would not decrypt too.
+  defp load_doc_tail(user, vault, note_id) do
     with {:ok, note} <- Notes.get_note_crdt_row_by_id(user, vault, note_id),
          {:ok, snapshot} <- Crypto.decrypt_crdt_state(note, user),
          {:ok, doc} <- CrdtBridge.doc_from_state(snapshot) do
-      Repo.with_tenant(user.id, fn ->
-        CrdtPersistence.replay_tail(doc, user, note_id, vault.id)
-      end)
+      {:ok, tail} =
+        Repo.with_tenant(user.id, fn ->
+          tail = CrdtPersistence.tail_rows(note_id, vault.id)
+          _applied = CrdtPersistence.apply_tail_rows(doc, user, note_id, tail)
+          tail
+        end)
 
-      {:ok, doc, note.crdt_generation || 0}
+      {:ok, doc, note.crdt_generation || 0, tail}
     else
       {:error, :not_found} -> {:error, :not_found}
       _ -> {:error, :unreadable}
