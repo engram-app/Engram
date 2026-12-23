@@ -608,6 +608,76 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
       assert map_size(index_entries(ctx, n.id)) == 3
     end
 
+    # The row can move between the worker's read and the index step. Keeping a
+    # path that has no entry would delete every entry the note has.
+    test "dedupe leaves a note whose row has moved off every entry", ctx do
+      n = note(ctx, "Newest/n.md")
+      seed_index(ctx, [{"Old/n.md", n.id}, {"New/n.md", n.id}])
+
+      seen = %{n.id => ["Old/n.md", "New/n.md"]}
+      rows = fn -> [{n.id, "Newest/n.md"}] end
+      assert :ok = Identity.dedupe(ctx.user, ctx.vault.id, seen, rows)
+      assert map_size(index_entries(ctx, n.id)) == 2
+    end
+
+    # The snapshot this worker reads is behind the live room: a device has
+    # renamed the note there, and its row has not moved yet.
+    test "the heal leaves a rename the live room has and the snapshot does not", ctx do
+      ServiceConfig.put_override(:index_duplicate_heal, true)
+      n = note(ctx, "New/n.md")
+      seed_index(ctx, [{"Old/n.md", n.id}, {"New/n.md", n.id}])
+      {:ok, room} = CrdtIndexRegistry.ensure_observed(ctx.user.id, ctx.vault.id)
+
+      # An older plugin's rename: it drops the path it left, not the stale one.
+      :ok =
+        SharedDoc.update_doc(room, fn doc ->
+          map = Yex.Doc.get_map(doc, CrdtIndexDoc.map_name())
+
+          Yex.Doc.transaction(doc, fn ->
+            Yex.Map.delete(map, "New/n.md")
+            Yex.Map.set(map, "Fresh/n.md", %{"note_id" => n.id})
+          end)
+        end)
+
+      assert :ok = run(ctx)
+
+      assert %{"note_id" => id} = read_live(room, "Fresh/n.md")
+      assert id == n.id
+      assert read_live(room, "Old/n.md"), "nothing says which entry is right, so none goes"
+      :ok = SharedDoc.unobserve(room)
+    end
+
+    # The one order in which the heal does remove a path a device just wrote:
+    # its claim is in the index beside the row's path and its `crdt_create`,
+    # which moves the row, has not arrived. The create must still land.
+    test "a rename whose create arrives after the heal still lands", ctx do
+      ServiceConfig.put_override(:index_duplicate_heal, true)
+      n = note(ctx, "Old/n.md")
+      seed_index(ctx, [{"Old/n.md", n.id}, {"New/n.md", n.id}])
+
+      assert :ok = run(ctx)
+      assert Map.keys(index_entries(ctx, n.id)) == ["Old/n.md"]
+
+      assert {:ok, _} = Notes.genesis_crdt_note(ctx.user, ctx.vault, n.id, "New/n.md")
+      assert Map.keys(index_entries(ctx, n.id)) == ["New/n.md"]
+
+      assert :ok = run(ctx)
+      assert path_of(ctx, n.id) == "New/n.md"
+    end
+
+    test "the heal leaves entries naming another user's note", ctx do
+      ServiceConfig.put_override(:index_duplicate_heal, true)
+      stranger = insert(:user)
+      {:ok, stranger} = Crypto.ensure_user_dek(stranger)
+      {:ok, vault, _} = Vaults.register_vault(stranger, "Other", Ecto.UUID.generate())
+      theirs = note(%{user: stranger, vault: vault}, "New/n.md")
+
+      seed_index(ctx, [{"Old/n.md", theirs.id}, {"New/n.md", theirs.id}])
+
+      assert :ok = run(ctx)
+      assert map_size(index_entries(ctx, theirs.id)) == 2
+    end
+
     test "dedupe keeps the kept entry's own fields and other notes' entries", ctx do
       n = note(ctx, "New/n.md")
       other = note(ctx, "other.md")

@@ -71,7 +71,7 @@ defmodule Engram.Notes.Identity do
 
       [:engram, :crdt, :index_claim]
         measurements: %{count: 1, entries: n}
-        metadata:     %{op: :claim | :release | :settle,
+        metadata:     %{op: :claim | :release | :settle | :dedupe,
                         route: :room | :snapshot | :recheck,
                         phase: :ok | :conflict | :rotation | :room_exit |
                                :load_failed | :persist_failed}
