@@ -19,11 +19,55 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
   test "release L's, P's and R5's boot-step kill switches are flags-only flag keys" do
     for key <-
           ~w(notes_shape_relax notes_name_unique_build notes_manifest_name_build notes_path_contract
-             chunks_contract)a do
+             chunks_contract index_contract)a do
       assert key in Overrides.flags_only(), "#{key} not flags-only"
       assert {:ok, ^key} = Overrides.flag_key(Atom.to_string(key))
       assert :ok = Overrides.validate(key, false)
     end
+  end
+
+  test "the index window's switch and abort are flags-only flag keys" do
+    for key <- [:reindex_c3, :index_key_swap, :index_window_abort, :index_window_check] do
+      assert key in Overrides.flags_only()
+      assert {:ok, ^key} = Overrides.flag_key(Atom.to_string(key))
+      assert :ok = Overrides.validate(key, true)
+    end
+  end
+
+  test "the body audit's trigger is a flags-only boolean, default off" do
+    assert {:ok, :body_drift_audit} = Overrides.flag_key("body_drift_audit")
+    assert :body_drift_audit in Overrides.flags_only()
+    assert :ok = Overrides.validate(:body_drift_audit, true)
+    assert {:error, _} = Overrides.validate(:body_drift_audit, "on")
+    assert Engram.ServiceConfig.get(:body_drift_audit, false) == false
+  end
+
+  test "the rebuild's switch and pause are flag keys, the drop's two flags-only" do
+    for {key, ok, bad} <- [{:index_rebuild, "dry_run", true}, {:rebuild_max_disk_percent, 1, 0}] do
+      assert {:ok, ^key} = Overrides.flag_key(Atom.to_string(key))
+      refute key in Overrides.flags_only()
+      assert :ok = Overrides.validate(key, ok)
+      assert {:error, _} = Overrides.validate(key, bad)
+    end
+
+    for key <- [:keyword_vector_drop, :keyword_vector_drop_confirm, :rebuild_report],
+        do: assert(key in Overrides.flags_only())
+  end
+
+  test "the leftover count's switch is a flags-only boolean, default off" do
+    assert {:ok, :body_audit_leftovers} = Overrides.flag_key("body_audit_leftovers")
+    assert :body_audit_leftovers in Overrides.flags_only()
+    assert :ok = Overrides.validate(:body_audit_leftovers, true)
+    assert {:error, _} = Overrides.validate(:body_audit_leftovers, "on")
+    assert Engram.ServiceConfig.get(:body_audit_leftovers, false) == false
+  end
+
+  test "the old-body copy's trigger is a flags-only mode, default off" do
+    assert {:ok, :body_keep} = Overrides.flag_key("body_keep")
+    assert :body_keep in Overrides.flags_only()
+    for mode <- ~w(off dry_run on), do: assert(:ok = Overrides.validate(:body_keep, mode))
+    assert {:error, _} = Overrides.validate(:body_keep, true)
+    assert Engram.ServiceConfig.get(:body_keep, "off") == "off"
   end
 
   test "release P retired the name_reads kill switch" do
@@ -62,6 +106,14 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     refute RemoteImport.enabled?()
   end
 
+  test "the kwsearch repair's off switch is a typed flag key, default on" do
+    assert {:ok, :keyword_reconcile} = Overrides.flag_key("keyword_reconcile")
+    refute :keyword_reconcile in Overrides.flags_only()
+    assert :ok = Overrides.validate(:keyword_reconcile, false)
+    assert {:error, _} = Overrides.validate(:keyword_reconcile, "off")
+    assert Engram.Workers.ReconcileKeywordIndex.enabled?()
+  end
+
   # Prod and staging flip keyword reads by a reviewed flags PR (with its
   # revert PR), never by an unreviewed DB row; self-host has no kwsearch.
   test "the keyword read switch is a typed flag key with a DB fallback, default sparse" do
@@ -71,6 +123,14 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     assert :ok = Overrides.validate(:keyword_read, "sparse")
     assert {:error, _} = Overrides.validate(:keyword_read, "on")
     assert Engram.KeywordStore.read() == :sparse
+  end
+
+  test "the keyword write stop is a typed flag key with a DB fallback, default on" do
+    assert {:ok, :keyword_sparse_write} = Overrides.flag_key("keyword_sparse_write")
+    refute :keyword_sparse_write in Overrides.flags_only()
+    assert :ok = Overrides.validate(:keyword_sparse_write, false)
+    assert {:error, _} = Overrides.validate(:keyword_sparse_write, "off")
+    assert Engram.KeywordStore.sparse_written?()
   end
 
   test "the canvas heal kill switch is a flag key with a DB fallback" do
@@ -120,5 +180,49 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
 
     assert :canvas_shape_heal in keys, "the scan found no kill switches: #{inspect(keys)}"
     assert keys -- Overrides.flag_keys() == []
+  end
+
+  # The flags file's keys are @flags, the typed keys are @types: two lists
+  # that drifted (kwsearch_write_gens was typed, so a DB row worked, but the
+  # flags parser dropped it as unknown and staging kept writing gen 1). A
+  # new typed key must be a flag key, or be listed here as DB-only on purpose.
+  @db_only ~w(attachment_name_key_max_fixed attachment_write_stop backfill_max_queue_ms
+              backfill_max_xact_s embed_daily_ceiling file_times_backfill folder_post_filter_ids
+              inactivity_delete_cap_per_run inactivity_delete_grace_days
+              inactivity_email_cap_per_run inactivity_soft_delete
+              keyword_reconcile keyword_refresh keyword_refresh_backlog
+              keyword_shadow_permille link_rewrite name_terms_backfill_max_rows
+              name_terms_backfill_writes_per_s name_terms_folder_slots name_terms_folder_weight_pct
+              name_terms_search name_terms_title_weight_pct note_name_backfill_max_rows
+              note_name_backfill_writes_per_s note_name_key_max_fixed note_path_blank_max_fixed
+              orphan_sweep payload_backfill payload_backfill_points_per_min
+              tenant_idf)a
+
+  test "every typed key is a flag key unless listed as DB-only" do
+    missing = (Overrides.keys() -- Overrides.flag_keys()) -- @db_only
+
+    assert missing == [],
+           "typed but not flag keys (add to @flags or @db_only): #{inspect(missing)}"
+
+    assert @db_only -- Overrides.keys() == [], "stale @db_only entries"
+  end
+
+  test "kwsearch generations and ranking knobs are flag keys that validate" do
+    for {key, ok, bad} <- [
+          {:kwsearch_write_gens, "1,2", "3"},
+          {:kwsearch_read_gen, 2, 3},
+          {:kwsearch_w_quoted_pct, 100, 401},
+          {:kwsearch_w_adjacent_pct, 0, -1},
+          {:kwsearch_merged_avg_pct, 100, 99},
+          {:kwsearch_body_avg_pct, 400, 401},
+          {:fusion_rrf_k, 60, 0},
+          {:fusion_keyword_weight_pct, 100, 1_001},
+          {:fusion_exact_keyword_weight_pct, 100, "x"}
+        ] do
+      assert {:ok, ^key} = Overrides.flag_key(Atom.to_string(key))
+      refute key in Overrides.flags_only()
+      assert :ok = Overrides.validate(key, ok)
+      assert {:error, _} = Overrides.validate(key, bad)
+    end
   end
 end

@@ -1,6 +1,20 @@
 import type { Catalog } from "../translate";
 
 export default {
+	"“{name}” may have changed after you deleted it, so it was kept. Delete it again if you still want to.":
+		"“{name}” 可能在你删除后发生了变化，所以被保留了下来。如果你仍然想删除它，请再次删除。",
+	"“{name}” was changed after you deleted it, so it was kept.":
+		"“{name}” 在你删除后被修改，因此已保留。",
+	"“{name}” was moved, renamed or deleted elsewhere, so your change was not made.":
+		"“{name}” 在其他地方被移动、重命名或删除，因此您的更改未生效。",
+	"Delete failed.": "删除失败。",
+	"Rename failed.": "重命名失败。",
+	"The server did not accept “{name}”. It is still in this browser: rename or copy it.":
+		"服务器未接受 “{name}”。它仍在当前浏览器中：重命名或复制它。",
+	"“{name}” isn't saved on the server yet. Still trying.":
+		"“{name}” 尚未保存在服务器上。正在尝试。",
+	"“{name}” isn't deleted on the server yet. Still trying.":
+		"“{name}” 尚未从服务器上删除。正在尝试。",
 	"You've hit your note limit — upgrade to add more.": "您已达到笔记数量限制，升级以增加限制。",
 	"Changes can't be saved: your account can't sync right now.":
 		"无法保存更改：您的账号当前无法同步。",
@@ -11,8 +25,6 @@ export default {
 	"Note no longer exists.": "笔记已删除。",
 	"Folder no longer exists.": "文件夹已删除。",
 	"File no longer exists.": "文件已不存在。",
-	"Rename failed.": "重命名失败。",
-	"Delete failed.": "删除失败。",
 	"Reconnecting — can't create notes while offline.": "正在重新连接 — 离线时无法创建笔记。",
 	"Couldn't create the note. Try again.": "无法创建笔记。请重试。",
 	"That folder name isn't allowed.": "文件夹名称无效。",
@@ -424,6 +436,8 @@ export default {
 	"Payment due {date}": "账单到期 {date}",
 	"Next billing {date}": "下次账单 {date}",
 	Clear: "清除",
+	"{pct}%": "{pct}%",
+	"Uploading {name}": "正在上传 {name}",
 	"Search vaults": "搜索仓库",
 	Read: "读取",
 	Write: "写入权限",
@@ -1233,35 +1247,81 @@ export default {
 	"Theme: light": "主题：浅色",
 	"Theme: dark": "主题：深色",
 	"Theme: system": "主题：系统",
-	"Opening your upload link...": "正在打开上传链接...",
-	"Link unavailable": "链接不可用",
-	"This link was already used or has expired. Ask the assistant for a new one.":
-		"此链接已使用或已过期。请向助手询问新的链接。",
-	"Drop files here or choose files": "拖放文件或选择文件",
+	"Saves to {place}": "保存到 {place}",
+	"Saves to your vault": "保存到你的仓库",
+	"Drop to upload": "拖拽上传",
+	"Drop files here": "在此处拖放文件",
+	"Choose files": "选择文件",
 	"Your device can only pick one file at a time. Add files one at a time.":
 		"你的设备一次只能选择一个文件。逐个添加文件。",
+	"Vault:": "仓库:",
+	"Path:": "路径:",
 	"This browser cannot prepare uploads.": "此浏览器无法准备上传。",
-	"Uploads from this link stopped. Ask the assistant again.":
-		"通过此链接的上传已停止。请再次询问助手。",
+	"This file is too big to upload.": "文件太大，无法上传。",
+	"Connection lost.": "连接已断开。",
 	"A file with this name and five numbered copies already exist.":
 		"已存在同名文件及其五个编号副本。",
-	"Over the limit for this account.": "已超出此账户的限制。",
-	"This link expired. Ask the assistant for a new one.": "此链接已过期。请向助手询问新的链接。",
+	"This account is suspended. Contact support.": "此账号已禁用。请联系客服。",
+	"This vault is read-only for this link.": "此仓库在此链接下为只读。",
+	"This link expired or was turned off. Ask the assistant for a new one.":
+		"此链接已过期或已关闭。请向助手请求新的链接。",
+	"Uploads from this link stopped. Ask the assistant for a new one.":
+		"从此链接上传已停止。请向助手询问新的链接。",
+	"Executable files can't be uploaded.": "无法上传可执行文件。",
 	"Upload failed.": "上传失败。",
+	"{count} more files": { other: "{count} 个文件更多" },
+	"Opening your upload link...": "正在打开上传链接...",
+	"Link unavailable": "链接不可用",
+	"Can't reach Engram": "无法访问 Engram",
+	"Too many tries. Wait a minute and reload.": "尝试次数过多。请等待一分钟后重试。",
+	"Check your connection, then open the link again.": "检查您的连接，然后再次打开链接。",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"此链接已使用或已过期。请向助手询问新的链接。",
+	"Tap to choose files": "点击选择文件",
+	"Not uploaded": "未上传",
 	"{name}: this file type is not allowed.": "{name}: 这种文件类型不允许。",
+	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"Markdown 和 canvas 文件是笔记，不是附件。",
 	"{name}: over this link's limit.": "{name}: 超过此链接的限制。",
-	"Uploading to {vault} / {folder} (owner {owner})":
-		"正在上传到 {vault} / {folder} (所有者 {owner})",
-	"Uploading to {vault} (owner {owner})": "正在上传到 {vault} (所有者 {owner})",
-	"{files} files and {bytes} left. Link expires {when}.":
-		"剩余 {files} 个文件，{bytes} 个名额。链接将在 {when} 过期。",
-	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
-		other: "{count} 个文件添加到 {folder}。您可以关闭此标签页，并告知助手。",
+	"{files} and {bytes} left": "剩余 {files} 个，{bytes} 个",
+	"{done} of {total} files saved": "已保存 {done} 个，共 {total} 个文件",
+	Saved: "已保存",
+	"Saved as {name}": "保存为 {name}",
+	"Waiting for your connection…": "等待您的连接…",
+	"Finishing…": "正在完成…",
+	"Uploading…": "正在上传…",
+	Waiting: "正在等待",
+	"Try again: {name}": "重新尝试: {name}",
+	"Add more files": "添加更多文件",
+	"Tell the assistant": "告知助手",
+	"{done} of {total} files saved to {place}": "已保存 {done} 个文件到 {place}，总共 {total} 个文件",
+	"Upload a file to": "上传文件到",
+	"Upload files to": "上传文件到",
+	"Tell the assistant you are done, or add more files.": "告诉助手您已完成，或添加更多文件。",
+	"Tell the assistant you are done.": "告诉助手您已完成。",
+	"This link works until {when}, or {minutes} minutes without activity.":
+		"此链接有效至 {when}，或 {minutes} 分钟无操作。",
+	"Vault owner: {owner}": "仓库所有者: {owner}",
+	"Try all files again": "重试所有文件",
+	"{count} files not added: already in the list with the same names and sizes.": {
+		other: "{count} 文件未添加：已存在同名同大小的文件。",
 	},
+	"{count} files saved": { other: "已保存 {count} 个文件" },
+	"{count} more files refused.": { other: "{count} 个文件同步失败。" },
+	"{count} files saved to {place}": { other: "{count} 个文件已保存到 {place}" },
 	"Open upload page": "打开上传页面",
-	"Waiting for the assistant...": "等待助手...",
-	"Uploads cannot run inside this chat. Open the upload page instead.":
-		"上传功能不能在此聊天中使用。请打开上传页面。",
+	"Upload files to Engram": "上传文件到 Engram",
+	"Still waiting for your upload link. If none comes, ask the assistant again.":
+		"仍在等待上传链接。如果未收到，请再次询问助手。",
+	"Waiting for your upload link...": "正在等待上传链接...",
+	"No upload box was made. Ask again.": "未创建上传框。请重试。",
+	"This upload link has expired. Ask for a new one.": "此上传链接已过期。请请求新的链接。",
+	"Uploads can't run in this chat.": "无法在此聊天中上传。",
+	"Too many tries. Wait a minute and try again.": "尝试次数过多。请等待一分钟后重试。",
+	"This upload link was already used. {count} files were saved.": {
+		other: "此上传链接已使用。已保存 {count} 个文件。",
+	},
 	"Click to rename": "点击重命名",
 	"File details": "文件详情",
 	Size: "大小",
@@ -1303,24 +1363,22 @@ export default {
 	"Uploaded {name}": "已上传 {name}",
 	"Uploaded {count} files to {folder}": { other: "已上传{count}个文件到 {folder}" },
 	"Uploaded {count} files": { other: "已上传{count}个文件" },
-	"Uploading…": "正在上传…",
 	"Waiting to retry": "等待重试",
-	"{size} · {type}": "{size} · {type}",
-	unknown: "未知",
 	"Upload attachments": "上传附件",
 	"No folders yet. Files go to the top of your vault.": "还没有文件夹。文件会显示在仓库的顶部。",
-	"Uploading {name}": "正在上传 {name}",
-	"{pct}%": "{pct}%",
+	"{size} · {type}": "{size} · {type}",
+	unknown: "未知",
 	"Upload more": "上传更多",
 	Upload: "上传",
 	"Upgrade to upload attachments": "升级以上传附件",
 	"Free tier: text files only": "免费版：仅支持文本文件",
 	"This file is over your plan's size limit.": "此文件超过了你的套餐限制。",
 	"Your storage is full.": "存储空间已满。",
-	"Upgrade required": "需升级",
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"此链接已满。请向助手请求新的链接。",
+	"This file can't be uploaded.": "无法上传此文件。",
 	"Executable files don't sync.": "可执行文件不进行同步。",
 	"Upload failed. Try again.": "上传失败。请重试。",
-	"{name}: {reason}": "{name}: {reason}",
 	"Files too large": "文件过大",
 	"Not enough storage": "存储空间不足",
 	"There isn't enough room left on your {plan} plan for this file.":
@@ -1593,8 +1651,8 @@ export default {
 	"Keep both to move them with a number added to the name.":
 		"保留两者，并在名称后添加数字以进行移动。",
 	"Keep both": "保持两者",
-	"{folder} already has files with these {count} names": {
-		other: "{folder} 已经存在名为 {count} 的文件",
+	"{count} files have names already used in {folder}": {
+		other: "{count} 个文件名称与 {folder} 中已有的名称重复",
 	},
 	"These {count} files would share a name with others in {folder}": {
 		other: "这些 {count} 文件会与 {folder} 中的其他文件同名",

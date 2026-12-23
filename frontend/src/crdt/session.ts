@@ -1,10 +1,12 @@
 import { Awareness } from "y-protocols/awareness";
-import type * as Y from "yjs";
+import * as Y from "yjs";
 import { toB64 } from "../lib/base64";
 import { rlog } from "../observability/remote-log";
-import { CrdtChannel } from "./channel";
+import { CrdtChannel, updateFrame } from "./channel";
 import { CrdtEnrollment } from "./enrollment";
-import { CrdtManager } from "./manager";
+import { knownCrdtDbs } from "./idb-registry";
+import { LocalStoreError, STORE_WAIT_MS, StoreReads, withinStoreWait } from "./local-store";
+import { CRDT_IDB_PREFIX, CrdtManager } from "./manager";
 import { crdtMark } from "./perf";
 
 interface Session {
@@ -211,6 +213,61 @@ async function adopt(s: Session, noteId: string, gen: number): Promise<void> {
 	}
 }
 
+interface NoteText {
+	/** One sync frame, null if there is no text. */
+	frame: { b64: string; gen: number } | null;
+	/** Set if the note is open here but its store could not be read. Text another tab
+	 *  left there may be missing from the frame. */
+	unread?: LocalStoreError;
+}
+const textReads = new StoreReads<NoteText>();
+const seenReads = new StoreReads<string>();
+
+function textFrame(doc: Y.Doc, gen: number): NoteText["frame"] {
+	return Y.encodeStateVector(doc).length > 1
+		? { b64: updateFrame(Y.encodeStateAsUpdate(doc)), gen }
+		: null;
+}
+
+async function readNewNoteText(noteId: string): Promise<NoteText> {
+	const s = session;
+	if (!s) {
+		throw new Error("no CRDT session");
+	}
+	const { manager } = s;
+	const check = () => {
+		if (session !== s) {
+			throw new Error("CRDT session ended");
+		}
+	};
+	if (!manager.hasDoc(noteId)) {
+		// Not opened for this: loading a doc sends its bytes at once, also when the
+		// store answers after the queue stopped waiting.
+		const frame = await manager.readStored(noteId, textFrame);
+		check();
+		return { frame };
+	}
+	let unread: LocalStoreError | undefined;
+	// Another tab may have had it open too, and be closed by now. Shorter than the
+	// wait for all of this, so what was typed here still goes out.
+	await withinStoreWait(manager.pullStored(noteId), STORE_WAIT_MS / 2).catch((err) => {
+		if (!(err instanceof LocalStoreError)) {
+			throw err;
+		}
+		unread = err;
+	});
+	const doc = await manager.getDoc(noteId);
+	check();
+	if (!manager.hasDoc(noteId)) {
+		throw new Error("doc closed");
+	}
+	if (s.openNoteIds.has(noteId)) {
+		s.enrollment.reset(noteId);
+		s.enrollment.enroll(noteId);
+	}
+	return { frame: textFrame(doc, manager.getGen(noteId)), unread };
+}
+
 /** What woke the resync. Both paths do identical work, but they are very
  *  different incidents: `reconnect` means the socket actually dropped, while
  *  `refocus` is a tab regaining visibility with a healthy socket. This line is
@@ -391,6 +448,8 @@ export function stopCrdtSession(): void {
 	rehandshakeAttempts.clear();
 	lastResyncAt = Number.NEGATIVE_INFINITY;
 	lastResyncTrigger = "reconnect";
+	textReads.clear();
+	seenReads.clear();
 	session.manager.destroy().catch((e) => console.warn("CRDT session teardown error", e));
 	session = null;
 }
@@ -412,7 +471,19 @@ export async function openDoc(
 		return null; // closed or torn down while waiting
 	}
 	s.openNoteIds.add(noteId);
-	const ytext = await s.manager.getSharedText(noteId);
+	let ytext: Y.Text;
+	try {
+		ytext = await s.manager.getSharedText(noteId);
+	} catch (err) {
+		if (!(err instanceof LocalStoreError)) {
+			throw err;
+		}
+		rlog().warn("crdt", `note not opened note=${noteId}: ${err.message}`);
+		if (session === s && (docEpochs.get(noteId) ?? 0) === epoch) {
+			s.openNoteIds.delete(noteId);
+		}
+		return null;
+	}
 	if (session !== s || sessionGeneration !== gen || (docEpochs.get(noteId) ?? 0) !== epoch) {
 		// closeDoc/stop ran during the await. Do NOT delete the open marker: an
 		// epoch bump means closeDoc already removed it (or the session is dead),
@@ -427,6 +498,37 @@ export async function openDoc(
 	}
 	crdtMark(noteId, "open:resolved");
 	return { ytext, awareness, doc: ytext.doc! };
+}
+
+/** All the text this browser has of a note the server just made. An open note also
+ *  starts its live sync. Rejects if the local store cannot be read or does not answer in time. */
+export function newNoteText(noteId: string): Promise<NoteText> {
+	return textReads.read(noteId, () => readNewNoteText(noteId));
+}
+
+/** What this browser has seen of a note's text, or null if it never held it. An
+ *  open note answers at once; another is read from disk, or with `openOnly` not
+ *  at all (undefined). */
+export function localStateVector(
+	noteId: string,
+	openOnly = false,
+): string | null | undefined | Promise<string | null> {
+	const live = session?.manager.liveDoc(noteId);
+	if (live) {
+		return toB64(Y.encodeStateVector(live));
+	}
+	if (openOnly) {
+		return undefined;
+	}
+	if (!knownCrdtDbs().includes(CRDT_IDB_PREFIX + noteId)) {
+		return null;
+	}
+	const manager = session?.manager;
+	return manager
+		? seenReads.read(noteId, () =>
+				manager.readStored(noteId, (doc) => toB64(Y.encodeStateVector(doc))),
+			)
+		: Promise.reject(new Error("no CRDT session"));
 }
 
 export function closeDoc(noteId: string): void {
@@ -464,6 +566,15 @@ export function enrollIfLive(noteId: string): void {
 		return;
 	}
 	session.enrollment.enroll(noteId);
+}
+
+/** `crdt_room_closed`: the server no longer sends this client the note's
+ *  changes. The doc stays open and usable; see `CrdtEnrollment.roomClosed`. */
+export function handleRoomClosed(noteId: string): void {
+	if (!session?.manager.hasDoc(noteId)) {
+		return; // closed since: a reopen handshakes on its own
+	}
+	session.enrollment.roomClosed(noteId);
 }
 
 /** Recover from a failed/unacknowledged crdt_msg push by re-running the STEP1

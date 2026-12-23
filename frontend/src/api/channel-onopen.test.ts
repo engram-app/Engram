@@ -19,7 +19,7 @@ const {
 			disconnect: vi.fn(),
 			onError: vi.fn(),
 			onOpen,
-			channel: vi.fn(() => ({ on: channelOn, join, leave: vi.fn() })),
+			channel: vi.fn(() => ({ on: channelOn, join, leave: vi.fn(), onError: vi.fn() })),
 		});
 	});
 	return { onOpen, channelOn, join, socketCtor };

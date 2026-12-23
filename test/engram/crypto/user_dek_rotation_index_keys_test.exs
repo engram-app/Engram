@@ -31,8 +31,9 @@ defmodule Engram.Crypto.UserDekRotationIndexKeysTest do
   alias Engram.Notes.ChunkPoint
   alias Engram.QueryRecorder
   alias Engram.Search
+  alias Engram.ServiceConfig
   alias Engram.Vector.PayloadKeys
-  alias Engram.Workers.{ReconcileNotePayloads, RefreshKeywordVectors}
+  alias Engram.Workers.{ReconcileEmbeddings, ReconcileNotePayloads, RefreshKeywordVectors}
 
   setup :verify_on_exit!
 
@@ -249,6 +250,44 @@ defmodule Engram.Crypto.UserDekRotationIndexKeysTest do
 
     assert keyword_hit?(ctx, user),
            "a keyword query under the new key must share a dimension with the note's points"
+  end
+
+  # `keyword_sparse_write: false`: the refresh after a rotation re-keys the
+  # kwsearch feed only, so every sparse vector stays under the retired key
+  # until the writes are back on.
+  test "a rotation while sparse writes are stopped heals once they are back on", ctx do
+    ServiceConfig.put_override(:keyword_feed, true)
+    ServiceConfig.put_override(:keyword_read, :tantivy)
+    ServiceConfig.put_override(:keyword_sparse_write, false)
+
+    assert :ok = UserDekRotation.rotate_user(ctx.user.id)
+    user = reload_user(ctx.user)
+    assert sweep_and_refresh(ctx) < 0
+
+    # Control: the sparse store still answers the old key only.
+    ServiceConfig.put_override(:keyword_read, :sparse)
+    refute keyword_hit?(ctx, user)
+    ServiceConfig.put_override(:keyword_read, :tantivy)
+
+    ServiceConfig.put_override(:keyword_sparse_write, true)
+    assert sweep_and_refresh(ctx) > 0
+    assert drain_embedded() == [], "never calls the embedder"
+
+    ServiceConfig.put_override(:keyword_read, :sparse)
+    assert keyword_hit?(ctx, user), "the sparse vectors must be under the new key"
+  end
+
+  # One reconcile run and the refresh it queues; returns the note's stamp.
+  defp sweep_and_refresh(ctx) do
+    assert :ok = perform_job(ReconcileEmbeddings, %{})
+    args = %{"note_id" => ctx.note.id, "user_id" => ctx.user.id}
+    assert_enqueued(worker: RefreshKeywordVectors, args: args)
+    Repo.delete_all(Oban.Job)
+    assert :ok = perform_job(RefreshKeywordVectors, args)
+    # The sweep's cooldown, over by the next run.
+    Repo.query!("UPDATE notes SET embed_retry_after = NULL")
+
+    Repo.one!(from(n in Notes.Note, where: n.id == ^ctx.note.id), skip_tenant_check: true).keyword_version
   end
 
   defp keyword_hit?(ctx, user) do

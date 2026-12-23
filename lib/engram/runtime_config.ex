@@ -42,6 +42,15 @@ defmodule Engram.RuntimeConfig do
   @dev_encryption_master_key "uB2okhpf1lb6quoXIk+ZVIQDenCUnGnZuTb8IA/iZ4w="
 
   @doc """
+  Whether a per-user DEK rotation may run. Only exactly `true`: a rotation
+  that is interrupted loses data (#3198), so a typo or an empty value must
+  leave it refused.
+  """
+  @spec dek_rotation_enabled?((String.t() -> String.t() | nil)) :: boolean()
+  def dek_rotation_enabled?(getenv) when is_function(getenv, 1),
+    do: getenv.("DEK_ROTATION_ENABLED") == "true"
+
+  @doc """
   A comma-separated env value as a list: each entry trimmed, empty entries
   dropped, `nil` as `[]`. The one parser for every list-valued env var.
   """
@@ -208,8 +217,9 @@ defmodule Engram.RuntimeConfig do
 
   @doc """
   The keyword store config (roadmap P2 task 8), as `{key, value}` pairs for
-  `config :engram`. Writes and reads are set apart, and the sparse store is
-  always written (there is no stop-sparse mode yet):
+  `config :engram`. Writes and reads are set apart. No variable
+  stops the sparse store's writes; the `keyword_sparse_write` flag does
+  (`Engram.KeywordStore.sparse_written?/0`):
 
     * nothing set: `[]`, the sparse store only (self-host, default SaaS);
     * `KEYWORD_FEED=on`: dual-write, also the kwsearch feed (`:keyword_feed`
@@ -233,7 +243,7 @@ defmodule Engram.RuntimeConfig do
     unless blank?(getenv.("KEYWORD_STORE")),
       do:
         raise(
-          "KEYWORD_STORE is gone: set KEYWORD_FEED=on and KEYWORD_READ (sparse writes never stop)"
+          "KEYWORD_STORE is gone: set KEYWORD_FEED=on and KEYWORD_READ (keyword_sparse_write stops sparse writes)"
         )
 
     feed? =

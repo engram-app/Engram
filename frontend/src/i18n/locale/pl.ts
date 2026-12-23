@@ -1,6 +1,20 @@
 import type { Catalog } from "../translate";
 
 export default {
+	"“{name}” may have changed after you deleted it, so it was kept. Delete it again if you still want to.":
+		"„{name}” mógł ulec zmianie po usunięciu, więc został zachowany. Usuń go ponownie, jeśli chcesz.",
+	"“{name}” was changed after you deleted it, so it was kept.":
+		"“{name}” został zmieniony po tym, jak usunąłeś go, więc został zachowany.",
+	"“{name}” was moved, renamed or deleted elsewhere, so your change was not made.":
+		"“{name}” został przeniesiony, zmieniony nazwy lub usunięty w innym miejscu, więc twoja zmiana nie została zastosowana.",
+	"Delete failed.": "Usunięcie nie powiodło się.",
+	"Rename failed.": "Zmiana nazwy nie powiodła się.",
+	"The server did not accept “{name}”. It is still in this browser: rename or copy it.":
+		"Serwer nie zaakceptował “{name}”. Nadal jest w tej przeglądarce: zmień nazwę lub skopiuj go.",
+	"“{name}” isn't saved on the server yet. Still trying.":
+		"“{name}” jeszcze nie został zapisany na serwerze. Nadal próbuję.",
+	"“{name}” isn't deleted on the server yet. Still trying.":
+		"“{name}” jeszcze nie został usunięty z serwera. Nadal próbuję.",
 	"You've hit your note limit — upgrade to add more.":
 		"Osiągnąłeś limit notatek — rozważ aktualizację, aby dodać więcej.",
 	"Changes can't be saved: your account can't sync right now.":
@@ -13,8 +27,6 @@ export default {
 	"Note no longer exists.": "Notatka nie istnieje.",
 	"Folder no longer exists.": "Folder nie istnieje.",
 	"File no longer exists.": "Plik nie istnieje.",
-	"Rename failed.": "Zmiana nazwy nie powiodła się.",
-	"Delete failed.": "Usunięcie nie powiodło się.",
 	"Reconnecting — can't create notes while offline.":
 		"Ponowne łączenie — nie można tworzyć notatek w trybie offline.",
 	"Couldn't create the note. Try again.": "Nie można utworzyć notatki. Spróbuj ponownie.",
@@ -469,6 +481,8 @@ export default {
 	"Payment due {date}": "Płatność do {date}",
 	"Next billing {date}": "Kolejna płatność {date}",
 	Clear: "Wyczyść",
+	"{pct}%": "{pct}%",
+	"Uploading {name}": "Wgrywanie {name}",
 	"Search vaults": "Wyszukaj sejfy",
 	Read: "Odczyt",
 	Write: "Zapis",
@@ -1384,40 +1398,114 @@ export default {
 	"Theme: light": "Motyw: jasny",
 	"Theme: dark": "Motyw: ciemny",
 	"Theme: system": "Motyw: systemowy",
-	"Opening your upload link...": "Otwieranie linku do przesyłania...",
-	"Link unavailable": "Link niedostępny",
-	"This link was already used or has expired. Ask the assistant for a new one.":
-		"Ten link został już użyty lub wygasł. Poproś asystenta o nowy.",
-	"Drop files here or choose files": "Przeciągnij pliki tutaj lub wybierz je",
+	"Saves to {place}": "Zapisy do {place}",
+	"Saves to your vault": "Zapisy do twojego sejfu",
+	"Drop to upload": "Przeciągnij, aby przesłać",
+	"Drop files here": "Przeciągnij pliki tutaj",
+	"Choose files": "Wybierz pliki",
 	"Your device can only pick one file at a time. Add files one at a time.":
 		"Twoje urządzenie może wybrać tylko jeden plik na raz. Dodawaj pliki pojedynczo.",
+	"Vault:": "Sejf:",
+	"Path:": "Ścieżka:",
 	"This browser cannot prepare uploads.": "Ta przeglądarka nie może przygotować przesyłań.",
-	"Uploads from this link stopped. Ask the assistant again.":
-		"Przesyłanie z tego linku zostało zatrzymane. Poproś asystenta ponownie.",
+	"This file is too big to upload.": "Ten plik jest zbyt duży, aby go przesłać.",
+	"Connection lost.": "Połączenie utracone.",
 	"A file with this name and five numbered copies already exist.":
 		"Plik o tej nazwie i pięciu numerowanych kopiach już istnieje.",
-	"Over the limit for this account.": "Osiągnięto limit dla tego konta.",
-	"This link expired. Ask the assistant for a new one.":
-		"Ten link wygasł. Poproś asystenta o nowy.",
+	"This account is suspended. Contact support.":
+		"To konto zostało zawieszone. Skontaktuj się z działem pomocy.",
+	"This vault is read-only for this link.":
+		"Ten sejf jest dostępny tylko do odczytu dla tego połączenia.",
+	"This link expired or was turned off. Ask the assistant for a new one.":
+		"To połączenie wygasło lub zostało wyłączone. Poproś asystenta o nowe.",
+	"Uploads from this link stopped. Ask the assistant for a new one.":
+		"Przesyłanie z tego linku zostało zatrzymane. Poproś asystenta o nowy link.",
+	"Executable files can't be uploaded.": "Nie można przesyłać plików wykonywalnych.",
 	"Upload failed.": "Przesyłanie nie powiodło się.",
+	"{count} more files": {
+		one: "{count} więcej plików",
+		few: "{count} więcej plików",
+		many: "{count} więcej plików",
+		other: "{count} więcej plików",
+	},
+	"Opening your upload link...": "Otwieranie linku do przesyłania...",
+	"Link unavailable": "Link niedostępny",
+	"Can't reach Engram": "Nie można połączyć z Engram",
+	"Too many tries. Wait a minute and reload.": "Za dużo prób. Poczekaj minutę i odśwież.",
+	"Check your connection, then open the link again.":
+		"Sprawdź połączenie, a następnie spróbuj ponownie otworzyć link.",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"Ten link został już użyty lub wygasł. Poproś asystenta o nowy.",
+	"Tap to choose files": "Dotknij, aby wybrać pliki",
+	"Not uploaded": "Nie przesłano",
 	"{name}: this file type is not allowed.": "{name}: ten typ pliku nie jest dozwolony.",
+	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"Pliki Markdown i canvas to notatki, a nie załączniki.",
 	"{name}: over this link's limit.": "{name}: przekroczono limit tego linku.",
-	"Uploading to {vault} / {folder} (owner {owner})":
-		"Przesyłanie do {vault} / {folder} (właściciel {owner})",
-	"Uploading to {vault} (owner {owner})": "Wgrywanie do {vault} (właściciel {owner})",
-	"{files} files and {bytes} left. Link expires {when}.":
-		"{files} plików i {bytes} pozostało. Link wygasa {when}.",
-	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
-		one: "Dodano {count} plik do {folder}. Możesz zamknąć tę zakładkę i poinformować asystenta.",
-		few: "Dodano {count} pliki do {folder}. Możesz zamknąć tę zakładkę i poinformować asystenta.",
-		many: "Dodano {count} plików do {folder}. Możesz zamknąć tę zakładkę i poinformować asystenta.",
+	"{files} and {bytes} left": "Pozostało {files} z {bytes}",
+	"{done} of {total} files saved": "Zapisano {done} z {total} plików",
+	Saved: "Zapisano",
+	"Saved as {name}": "Zapisano jako {name}",
+	"Waiting for your connection…": "Oczekuję na połączenie…",
+	"Finishing…": "Zakończono…",
+	"Uploading…": "Wgrywanie…",
+	Waiting: "Czekam",
+	"Try again: {name}": "Spróbuj ponownie: {name}",
+	"Add more files": "Dodaj więcej plików",
+	"Tell the assistant": "Powiedz asystentowi",
+	"{done} of {total} files saved to {place}": "{done} z {total} plików zapisano w {place}",
+	"Upload a file to": "Prześlij plik do",
+	"Upload files to": "Prześlij pliki do",
+	"Tell the assistant you are done, or add more files.":
+		"Powiedz asystentowi, że skończyłeś, lub dodaj więcej plików.",
+	"Tell the assistant you are done.": "Powiedz asystentowi, że skończyłeś.",
+	"This link works until {when}, or {minutes} minutes without activity.":
+		"Ten link działa do {when}, lub przez {minutes} minut bez aktywności.",
+	"Vault owner: {owner}": "Właściciel sejfu: {owner}",
+	"Try all files again": "Spróbuj ponownie wszystkie pliki",
+	"{count} files not added: already in the list with the same names and sizes.": {
+		one: "{count} plik nie dodano: już znajduje się na liście o tej samej nazwie i rozmiarze.",
+		few: "{count} pliki nie dodano: już znajdują się na liście o tych samych nazwach i rozmiarach.",
+		many: "{count} plików nie dodano: już znajdują się na liście o tych samych nazwach i rozmiarach.",
 		other:
-			"Dodano {count} plików do {folder}. Możesz zamknąć tę zakładkę i poinformować asystenta.",
+			"{count} pliki nie dodano: już znajdują się na liście o tych samych nazwach i rozmiarach.",
+	},
+	"{count} files saved": {
+		one: "{count} plik zapisany",
+		few: "{count} pliki zapisane",
+		many: "{count} plików zapisanych",
+		other: "{count} zapisanych plików",
+	},
+	"{count} more files refused.": {
+		one: "Jeszcze jeden plik odrzucony.",
+		few: "Odrzucono {count} dodatkowe pliki.",
+		many: "Odrzucono {count} kolejnych plików.",
+		other: "{count} więcej plików odrzuconych.",
+	},
+	"{count} files saved to {place}": {
+		one: "{count} plik zapisany w {place}",
+		few: "{count} pliki zapisane w {place}",
+		many: "{count} plików zapisano w {place}",
+		other: "{count} plików zapisano w {place}",
 	},
 	"Open upload page": "Otwórz stronę przesyłania",
-	"Waiting for the assistant...": "Czekam na asystenta...",
-	"Uploads cannot run inside this chat. Open the upload page instead.":
-		"Przesyłanie nie może być wykonywane w tej rozmowie. Otwórz stronę przesyłania.",
+	"Upload files to Engram": "Prześlij pliki do Engram",
+	"Still waiting for your upload link. If none comes, ask the assistant again.":
+		"Nadal czekam na link do przesłania. Jeśli go nie otrzymasz, zapytaj asystenta ponownie.",
+	"Waiting for your upload link...": "Czekam na link do przesłania...",
+	"No upload box was made. Ask again.": "Nie utworzono pola do przesyłania. Spróbuj ponownie.",
+	"This upload link has expired. Ask for a new one.":
+		"Ten link do przesyłania wygasł. Poproś o nowy.",
+	"Uploads can't run in this chat.": "Przesyłanie plików nie jest możliwe w tej rozmowie.",
+	"Too many tries. Wait a minute and try again.":
+		"Za dużo prób. Poczekaj minutę i spróbuj ponownie.",
+	"This upload link was already used. {count} files were saved.": {
+		one: "Ten link do wysyłania został już użyty. Zapisano {count} plik.",
+		few: "Ten link do wysyłania został już użyty. Zapisano {count} pliki.",
+		many: "Ten link do wysyłania został już użyty. Zapisano {count} plików.",
+		other: "Ten link do wysyłania został już użyty. Zapisano {count} plików.",
+	},
 	"Click to rename": "Kliknij, aby zmienić nazwę",
 	"File details": "Szczegóły pliku",
 	Size: "Rozmiar",
@@ -1470,25 +1558,23 @@ export default {
 		many: "Wgrano {count} plików",
 		other: "Wgrano {count} plików",
 	},
-	"Uploading…": "Wgrywanie…",
 	"Waiting to retry": "Czekam na ponowną próbę",
-	"{size} · {type}": "{size} · {type}",
-	unknown: "nieznane",
 	"Upload attachments": "Prześlij załączniki",
 	"No folders yet. Files go to the top of your vault.":
 		"Jeszcze brak folderów. Pliki trafiają na górę twojego sejfu.",
-	"Uploading {name}": "Wgrywanie {name}",
-	"{pct}%": "{pct}%",
+	"{size} · {type}": "{size} · {type}",
+	unknown: "nieznane",
 	"Upload more": "Wgraj więcej",
 	Upload: "Wgraj",
 	"Upgrade to upload attachments": "Zaktualizuj, aby móc przesyłać załączniki",
 	"Free tier: text files only": "Wersja darmowa: tylko pliki tekstowe",
 	"This file is over your plan's size limit.": "Ten plik przekracza limit rozmiaru Twojego planu.",
 	"Your storage is full.": "Twoja przestrzeń dyskowa jest pełna.",
-	"Upgrade required": "Wymagane uaktualnienie",
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"Ten link nie może przyjąć więcej plików. Poproś asystenta o nowy link.",
+	"This file can't be uploaded.": "Ten plik nie może być przesłany.",
 	"Executable files don't sync.": "Pliki wykonywalne nie są synchronizowane.",
 	"Upload failed. Try again.": "Wgranie nie powiodło się. Spróbuj ponownie.",
-	"{name}: {reason}": "{name}: {reason}",
 	"Files too large": "Pliki za duże",
 	"Not enough storage": "Za mało miejsca",
 	"There isn't enough room left on your {plan} plan for this file.":
@@ -1794,11 +1880,11 @@ export default {
 	"Keep both to move them with a number added to the name.":
 		"Zachowaj oba pliki i przenieś je, dodając numer do nazwy.",
 	"Keep both": "Zachowaj oba",
-	"{folder} already has files with these {count} names": {
+	"{count} files have names already used in {folder}": {
 		one: "{folder} już ma plik o tej nazwie",
-		few: "{folder} już ma pliki o tych {count} nazwach",
-		many: "{folder} ma już pliki o tych {count} nazwach",
-		other: "{folder} już zawiera pliki o takich nazwach ({count})",
+		few: "{count} pliki mają nazwy już używane w {folder}",
+		many: "{count} plików ma nazwy już używane w {folder}",
+		other: "{count} pliki mają nazwy już używane w {folder}",
 	},
 	"These {count} files would share a name with others in {folder}": {
 		one: "Ten plik miałby taką samą nazwę jak inny w {folder}",

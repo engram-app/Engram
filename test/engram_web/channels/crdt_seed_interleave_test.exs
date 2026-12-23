@@ -73,7 +73,7 @@ defmodule EngramWeb.CrdtSeedInterleaveTest do
     {:ok, vault, _} = Vaults.register_vault(user, "SeedInterleave", Ecto.UUID.generate())
 
     EngramWeb.RateLimiter.reset_buckets!()
-    on_exit(fn -> EngramWeb.RateLimiter.reset_buckets!() end)
+    on_exit(fn -> EngramWeb.RateLimiter.clear_buckets!() end)
 
     {:ok, _, socket} =
       subscribe_and_join(

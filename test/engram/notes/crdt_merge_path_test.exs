@@ -504,5 +504,6 @@ defmodule Engram.Notes.CrdtMergePathTest do
     assert rows == []
     assert log =~ "ALL belong to another vault"
     assert log =~ "hidden_rows=1"
+    refute log =~ note.id
   end
 end

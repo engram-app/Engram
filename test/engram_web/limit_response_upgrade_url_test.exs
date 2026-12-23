@@ -21,9 +21,8 @@ defmodule EngramWeb.LimitResponseUpgradeUrlTest do
       assert Jason.decode!(conn.resp_body)["upgrade_url"] == nil
     end
 
-    # Self-host sets ENGRAM_UPGRADE_URL="" to drop the link. The 402 and the
-    # MCP refusal copy (`Engram.Billing.LimitCopy`) must read it one way.
-    test "upgrade_url is nil when config sets it empty, as in the MCP copy" do
+    # Self-host sets ENGRAM_UPGRADE_URL="" to drop the link.
+    test "upgrade_url is nil when config sets it empty" do
       put_upgrade_url("")
 
       user = insert(:user, free_tier_accepted_at: DateTime.utc_now())

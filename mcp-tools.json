@@ -586,7 +586,7 @@
             "items": {
               "properties": {
                 "count": {
-                  "description": "Notes directly inside",
+                  "description": "Notes directly inside. 0 does not mean empty: attachments and subfolders are not counted",
                   "type": "integer"
                 },
                 "folder": {
@@ -836,7 +836,7 @@
                   "type": "string"
                 },
                 "content_hash": {
-                  "description": "Hash of exactly the content returned (from a write: of the note as saved, the same hash get_notes returns). Pass it to write_note as base_hash so the write refuses if the note changed since. Null for a section or outline read: the hash would name the whole note, not the part returned.",
+                  "description": "Hash of exactly the content returned (from a write: of the note as saved, the same hash get_notes returns). Pass it to write_note as base_hash so the write refuses if the note changed since. Null for a section or outline read: the hash would name the whole note, not the part returned. Missing after a write that kept another value for a property than the text you sent: read the note before you replace it again.",
                   "type": [
                     "string",
                     "null"
@@ -961,7 +961,7 @@
       "outputSchema": {
         "properties": {
           "content_hash": {
-            "description": "Hash of exactly the content returned (from a write: of the note as saved, the same hash get_notes returns). Pass it to write_note as base_hash so the write refuses if the note changed since. Null for a section or outline read: the hash would name the whole note, not the part returned.",
+            "description": "Hash of exactly the content returned (from a write: of the note as saved, the same hash get_notes returns). Pass it to write_note as base_hash so the write refuses if the note changed since. Null for a section or outline read: the hash would name the whole note, not the part returned. Missing after a write that kept another value for a property than the text you sent: read the note before you replace it again.",
             "type": [
               "string",
               "null"
@@ -1026,7 +1026,7 @@
       "outputSchema": {
         "properties": {
           "content_hash": {
-            "description": "Hash of exactly the content returned (from a write: of the note as saved, the same hash get_notes returns). Pass it to write_note as base_hash so the write refuses if the note changed since. Null for a section or outline read: the hash would name the whole note, not the part returned.",
+            "description": "Hash of exactly the content returned (from a write: of the note as saved, the same hash get_notes returns). Pass it to write_note as base_hash so the write refuses if the note changed since. Null for a section or outline read: the hash would name the whole note, not the part returned. Missing after a write that kept another value for a property than the text you sent: read the note before you replace it again.",
             "type": [
               "string",
               "null"
@@ -1246,7 +1246,7 @@
     },
     {
       "annotations": {
-        "destructiveHint": false,
+        "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": false,
         "readOnlyHint": false,
@@ -1295,7 +1295,7 @@
     },
     {
       "annotations": {
-        "destructiveHint": false,
+        "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": false,
         "readOnlyHint": false,
@@ -1359,7 +1359,7 @@
         "readOnlyHint": false,
         "title": "Delete Note"
       },
-      "description": "Delete one note by path: it moves to trash, restorable with restore_deleted for 7 days on Free and 30 on paid plans, following your plan at the time (a downgrade shortens it; the result says until when). The deletion syncs to all connected Obsidian devices. Deleting a path that holds no note succeeds and reports deleted: false. To remove a whole folder use delete_folder. To move a note instead use rename_note. For an image, PDF, or other binary file use delete_attachment.",
+      "description": "Delete one note by path: it moves to trash, restorable with restore_deleted for a limited time (the result says until when). The deletion syncs to all connected Obsidian devices. Deleting a path that holds no note succeeds and reports deleted: false. To remove a whole folder use delete_folder. To move a note instead use rename_note. For an image, PDF, or other binary file use delete_attachment.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1381,7 +1381,7 @@
       "outputSchema": {
         "properties": {
           "delete_op_id": {
-            "description": "Pass to restore_deleted to undo this call; null when nothing was removed",
+            "description": "Pass to restore_deleted to undo this call; null when nothing was removed or it cannot be restored",
             "type": [
               "string",
               "null"
@@ -1420,7 +1420,7 @@
         "readOnlyHint": false,
         "title": "Delete Folder"
       },
-      "description": "Delete a folder. Empty-only by default: if the folder contains notes or attachments, the call is refused and reports the counts. Pass recursive: true to delete the folder and everything under it. Everything removed moves to trash, restorable with restore_deleted for 7 days on Free and 30 on paid plans, following your plan at the time (a downgrade shortens it; the result says until when). Syncs to all connected devices.",
+      "description": "Delete a folder. Empty-only by default: if the folder contains notes or attachments, the call is refused and reports the counts. Pass recursive: true to delete the folder and everything under it. Everything removed moves to trash, restorable with restore_deleted for a limited time (the result says until when). Syncs to all connected devices.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1450,7 +1450,7 @@
             "type": "integer"
           },
           "delete_op_id": {
-            "description": "Pass to restore_deleted to undo this call; null when nothing was removed",
+            "description": "Pass to restore_deleted to undo this call; null when nothing was removed or it cannot be restored",
             "type": [
               "string",
               "null"
@@ -1484,7 +1484,7 @@
     },
     {
       "annotations": {
-        "destructiveHint": false,
+        "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": false,
         "readOnlyHint": false,
@@ -1539,7 +1539,7 @@
         "readOnlyHint": false,
         "title": "Delete Attachment"
       },
-      "description": "Delete a single attachment (image, PDF, or other binary file) by path: it moves to trash, restorable with restore_deleted for 7 days on Free and 30 on paid plans, following your plan at the time (a downgrade shortens it; the result says until when). Syncs the delete to all connected Obsidian devices. Deleting a path with no attachment succeeds and reports deleted: false. For notes use delete_note; to remove a whole folder use delete_folder.",
+      "description": "Delete a single attachment (image, PDF, or other binary file) by path: it moves to trash, restorable with restore_deleted for a limited time (the result says until when). Syncs the delete to all connected Obsidian devices. Deleting a path with no attachment succeeds and reports deleted: false. For notes use delete_note; to remove a whole folder use delete_folder.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1561,7 +1561,7 @@
       "outputSchema": {
         "properties": {
           "delete_op_id": {
-            "description": "Pass to restore_deleted to undo this call; null when nothing was removed",
+            "description": "Pass to restore_deleted to undo this call; null when nothing was removed or it cannot be restored",
             "type": [
               "string",
               "null"
@@ -1599,7 +1599,7 @@
         "readOnlyHint": false,
         "title": "Restore Deleted"
       },
-      "description": "Undo a delete_note, delete_folder or delete_attachment call: pass the delete_op_id it returned and everything that call removed comes back at its old path, while still in trash. An item whose path is now taken by another file, or whose trash window has passed, is skipped and listed. Safe to repeat: a second call restores nothing more. Refused if restoring would pass a plan limit.",
+      "description": "Undo a delete_note, delete_folder or delete_attachment call: pass the delete_op_id it returned and everything that call removed comes back at its old path, while still in trash. An item whose path is now taken by another file, or whose trash window has passed, is skipped and listed, as is an attachment stored under a .md or .canvas name. Safe to repeat: a second call restores nothing more. Refused if restoring would pass a plan limit.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1641,7 +1641,7 @@
             "type": "string"
           },
           "skipped": {
-            "description": "Items not restored and why: path_taken (another file holds the path), expired (past trash retention), unavailable (attachment bytes already reaped), changed (the item changed since the delete), conflict (a file left under a moved folder holds the path; retry), unreadable",
+            "description": "Items not restored and why: path_taken (another file holds the path), expired (past trash retention), unavailable (attachment bytes already reaped), changed (the item changed since the delete), conflict (a file left under a moved folder holds the path; retry), note_path (an attachment stored under a .md or .canvas name), unreadable",
             "items": {
               "properties": {
                 "id": {
@@ -1684,7 +1684,7 @@
         "readOnlyHint": false,
         "title": "Get Attachment Upload Target"
       },
-      "description": "Get the endpoints and this account's limits for uploading an attachment (any file type except executables). Returns how to send the file yourself using the credential already authorizing this connection: one raw request for small files, a resumable parts protocol above max_body_bytes, and direct-to-storage for large files when offered. The bytes do not pass through this tool. Call before uploading to learn the size cap and which file types the plan allows.",
+      "description": "Get the endpoints and this account's limits for uploading an attachment (any file type except executables; .md and .canvas are notes, use create_note or write_note). Returns how to send the file yourself using the credential already authorizing this connection: one raw request for small files, a resumable parts protocol above max_body_bytes, and direct-to-storage for large files when offered. The bytes do not pass through this tool. Call before uploading to learn the size cap and which file types the plan allows.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -1820,7 +1820,7 @@
     },
     {
       "annotations": {
-        "destructiveHint": false,
+        "destructiveHint": true,
         "idempotentHint": false,
         "openWorldHint": false,
         "readOnlyHint": false,

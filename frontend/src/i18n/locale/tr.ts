@@ -1,6 +1,20 @@
 import type { Catalog } from "../translate";
 
 export default {
+	"“{name}” may have changed after you deleted it, so it was kept. Delete it again if you still want to.":
+		'"{name}" silinmesinden sonra değişmiş olabilir, bu yüzden korunmuştur. Hala silmek isterseniz, tekrar silin.',
+	"“{name}” was changed after you deleted it, so it was kept.":
+		'"{name}", silmenizden sonra değiştirildi, bu yüzden korundu.',
+	"“{name}” was moved, renamed or deleted elsewhere, so your change was not made.":
+		"“{name}” başka bir yerde taşındı, yeniden adlandırıldı veya silindi, bu yüzden değişiklik uygulanamadı.",
+	"Delete failed.": "Silme başarısız oldu.",
+	"Rename failed.": "Yeniden adlandırma başarısız oldu.",
+	"The server did not accept “{name}”. It is still in this browser: rename or copy it.":
+		"Sunucu “{name}” dosyasını kabul etmedi. Bu hala bu tarayıcıda: yeniden adlandırın veya kopyalayın.",
+	"“{name}” isn't saved on the server yet. Still trying.":
+		'"{name}" henüz sunucuya kaydedilmedi. Hala deniyor.',
+	"“{name}” isn't deleted on the server yet. Still trying.":
+		'"{name}" henüz sunucudan silinmedi. Hala deniyor.',
 	"You've hit your note limit — upgrade to add more.":
 		"Not sayınızın limiti aşıldı — daha fazla not için yükseltin.",
 	"Changes can't be saved: your account can't sync right now.":
@@ -13,8 +27,6 @@ export default {
 	"Note no longer exists.": "Not artık mevcut değil.",
 	"Folder no longer exists.": "Klasör artık mevcut değil.",
 	"File no longer exists.": "Dosya artık mevcut değil.",
-	"Rename failed.": "Yeniden adlandırma başarısız oldu.",
-	"Delete failed.": "Silme başarısız oldu.",
 	"Reconnecting — can't create notes while offline.":
 		"Bağlantı kuruluyor — çevrimdışı olduğunuzda not oluşturamazsınız.",
 	"Couldn't create the note. Try again.": "Not oluşturulamadı. Lütfen tekrar deneyin.",
@@ -459,6 +471,8 @@ export default {
 	"Payment due {date}": "Ödeme tarihi {date}",
 	"Next billing {date}": "Sonraki fatura {date}",
 	Clear: "Temizle",
+	"{pct}%": "{pct}%",
+	"Uploading {name}": "{name} yükleniyor",
 	"Search vaults": "Kasaları ara",
 	Read: "Okuma",
 	Write: "Yazma",
@@ -1301,38 +1315,96 @@ export default {
 	"Theme: light": "Tema: açık",
 	"Theme: dark": "Tema: koyu",
 	"Theme: system": "Tema: sistem",
-	"Opening your upload link...": "Yükleme bağlantınız açılıyor...",
-	"Link unavailable": "Bağlantı kullanılamıyor",
-	"This link was already used or has expired. Ask the assistant for a new one.":
-		"Bu bağlantı zaten kullanılmış veya süresi dolmuştur. Asistanınızdan yeni bir tane isteyin.",
-	"Drop files here or choose files": "Dosyaları buraya sürükleyin veya dosyaları seçin",
+	"Saves to {place}": "{place} konumuna kaydedildi",
+	"Saves to your vault": "Kasanıza kaydedildi",
+	"Drop to upload": "Yüklemek için buraya sürükleyin",
+	"Drop files here": "Dosyaları buraya sürükleyin",
+	"Choose files": "Dosyaları seçin",
 	"Your device can only pick one file at a time. Add files one at a time.":
 		"Cihazınız aynı anda yalnızca bir dosya seçebilir. Dosyaları tek tek ekleyin.",
+	"Vault:": "Kasa:",
+	"Path:": "Yol:",
 	"This browser cannot prepare uploads.": "Bu tarayıcı yüklemeleri hazırlayamaz.",
-	"Uploads from this link stopped. Ask the assistant again.":
-		"Bu bağlantıdan yapılan yüklemeler durduruldu. Asistanınızdan tekrar isteyin.",
+	"This file is too big to upload.": "Bu dosya çok büyük, yüklenemiyor.",
+	"Connection lost.": "Bağlantı kesildi.",
 	"A file with this name and five numbered copies already exist.":
 		"Bu ada sahip ve numaralandırılmış beş kopya zaten mevcut.",
-	"Over the limit for this account.": "Bu hesap için sınır aşıldı.",
-	"This link expired. Ask the assistant for a new one.":
-		"Bu bağlantının süresi dolmuştur. Asistanınızdan yeni bir tane isteyin.",
+	"This account is suspended. Contact support.":
+		"Bu hesap askıya alınmış. Destek ile iletişime geçin.",
+	"This vault is read-only for this link.": "Bu kasa, bu bağlantı için yalnızca okunabilir.",
+	"This link expired or was turned off. Ask the assistant for a new one.":
+		"Bu bağlantı süresi doldu veya kapatıldı. Yeni bir bağlantı için asistana sorun.",
+	"Uploads from this link stopped. Ask the assistant for a new one.":
+		"Bu bağlantıdan yapılan yüklemeler durduruldu. Yeni bir bağlantı için asistana sorun.",
+	"Executable files can't be uploaded.": "Çalıştırılabilir dosyalar yüklenemez.",
 	"Upload failed.": "Yükleme başarısız oldu.",
+	"{count} more files": { one: "{count} tane daha dosya", other: "{count} dosya daha" },
+	"Opening your upload link...": "Yükleme bağlantınız açılıyor...",
+	"Link unavailable": "Bağlantı kullanılamıyor",
+	"Can't reach Engram": "Engram adresine ulaşılamadı",
+	"Too many tries. Wait a minute and reload.":
+		"Çok fazla deneme yapıldı. Bir dakika bekleyin ve yeniden yükleyin.",
+	"Check your connection, then open the link again.":
+		"Bağlantınızı kontrol edin, ardından bağlantıyı tekrar açın.",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"Bu bağlantı zaten kullanılmış veya süresi dolmuştur. Asistanınızdan yeni bir tane isteyin.",
+	"Tap to choose files": "Dosya seçmek için dokunun",
+	"Not uploaded": "Yüklenmedi",
 	"{name}: this file type is not allowed.": "{name}: Bu dosya türü izin verilmiyor.",
+	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"Markdown ve canvas dosyaları, ekler değil, notlardır.",
 	"{name}: over this link's limit.": "{name}: Bu bağlantının sınırını aştınız.",
-	"Uploading to {vault} / {folder} (owner {owner})":
-		"{vault} / {folder} adresine yükleniyor (sahibi {owner})",
-	"Uploading to {vault} (owner {owner})": "{vault} üzerine yükleniyor (sahibi {owner})",
-	"{files} files and {bytes} left. Link expires {when}.":
-		"{files} dosya ve {bytes} kalan. Bağlantı {when} içinde geçerli.",
-	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
-		one: "{folder} klasörüne {count} dosya eklendi. Bu sekmesini kapatabilir ve asistana bilgi verebilirsiniz.",
-		other:
-			"{folder} klasörüne {count} dosya eklendi. Bu sekmesini kapatabilir ve asistana bilgi verebilirsiniz.",
+	"{files} and {bytes} left": "{files} ve {bytes} dosya kaldı",
+	"{done} of {total} files saved": "{total} dosyanın {done} tanesi kaydedildi",
+	Saved: "Kaydedildi",
+	"Saved as {name}": "{name} olarak kaydedildi",
+	"Waiting for your connection…": "Bağlantınız bekleniyor…",
+	"Finishing…": "Tamamlanıyor...",
+	"Uploading…": "Yükleniyor…",
+	Waiting: "Bekleniyor",
+	"Try again: {name}": "Tekrar deneyin: {name}",
+	"Add more files": "Daha fazla dosya ekleyin",
+	"Tell the assistant": "Asistana söyleyin",
+	"{done} of {total} files saved to {place}":
+		"{place} konumuna {total} dosyanın {done}'ı kaydedildi",
+	"Upload a file to": "Bir dosyayı şu adrese yükleyin:",
+	"Upload files to": "Dosyaları şu adrese yükleyin:",
+	"Tell the assistant you are done, or add more files.":
+		"Yardımcıya işlemin bittiğini söyleyin veya daha fazla dosya ekleyin.",
+	"Tell the assistant you are done.": "Yardımcıya işlemin bittiğini söyleyin.",
+	"This link works until {when}, or {minutes} minutes without activity.":
+		"Bu bağlantı, {when} tarihine kadar veya {minutes} dakika işlem yapılmaması durumunda geçerlidir.",
+	"Vault owner: {owner}": "Kasa sahibi: {owner}",
+	"Try all files again": "Tüm dosyaları tekrar dene",
+	"{count} files not added: already in the list with the same names and sizes.": {
+		one: "{count} dosya eklenemedi: Aynı isim ve boyutta zaten listede.",
+		other: "{count} dosya eklenemedi: Aynı isim ve boyutlara sahip dosyalar zaten listede.",
+	},
+	"{count} files saved": { one: "{count} dosya kaydedildi", other: "{count} dosya kaydedildi" },
+	"{count} more files refused.": {
+		one: "{count} dosya daha reddedildi.",
+		other: "{count} dosya daha reddedildi.",
+	},
+	"{count} files saved to {place}": {
+		one: "{count} dosya {place} klasörüne kaydedildi",
+		other: "{place} klasörüne {count} dosya kaydedildi",
 	},
 	"Open upload page": "Yükleme sayfasını aç",
-	"Waiting for the assistant...": "Asistanın yüklenmesini bekliyor.",
-	"Uploads cannot run inside this chat. Open the upload page instead.":
-		"Yüklemeler bu sohbet içinde yapılamaz. Yükleme sayfasını açın.",
+	"Upload files to Engram": "Dosyaları Engram üzerine yükleyin",
+	"Still waiting for your upload link. If none comes, ask the assistant again.":
+		"Yükleme bağlantınız hala bekleniyor. Gelmezse, asistanı tekrar sorun.",
+	"Waiting for your upload link...": "Yükleme bağlantısı bekleniyor...",
+	"No upload box was made. Ask again.": "Yükleme alanı oluşturulmadı. Lütfen tekrar deneyin.",
+	"This upload link has expired. Ask for a new one.":
+		"Bu yükleme bağlantası süresi dolmuştur. Yeni bir tane isteyin.",
+	"Uploads can't run in this chat.": "Yüklemeler bu sohbet ortamında yapılamaz.",
+	"Too many tries. Wait a minute and try again.":
+		"Çok fazla deneme yapıldı. Bir dakika bekleyin ve tekrar deneyin.",
+	"This upload link was already used. {count} files were saved.": {
+		one: "Bu yükleme bağlantısı zaten kullanıldı. {count} dosya kaydedildi.",
+		other: "Bu yükleme bağlantısı zaten kullanıldı. {count} dosya kaydedildi.",
+	},
 	"Click to rename": "Yeniden adlandırmak için tıklayın",
 	"File details": "Dosya bilgileri",
 	Size: "Boyut",
@@ -1378,25 +1450,23 @@ export default {
 		other: "{folder} klasörüne {count} dosya yüklendi",
 	},
 	"Uploaded {count} files": { one: "{count} dosya yüklendi", other: "{count} dosya yüklendi" },
-	"Uploading…": "Yükleniyor…",
 	"Waiting to retry": "Tekrar denemeyi bekliyor",
-	"{size} · {type}": "{size} · {type}",
-	unknown: "bilinmeyen",
 	"Upload attachments": "Ekleri yükle",
 	"No folders yet. Files go to the top of your vault.":
 		"Henüz klasör yok. Dosyalar, kasanızın en üstüne gider.",
-	"Uploading {name}": "{name} yükleniyor",
-	"{pct}%": "{pct}%",
+	"{size} · {type}": "{size} · {type}",
+	unknown: "bilinmeyen",
 	"Upload more": "Daha fazla yükle",
 	Upload: "Yükle",
 	"Upgrade to upload attachments": "Ek yüklemek için yükseltin",
 	"Free tier: text files only": "Ücretsiz sürüm: sadece metin dosyaları",
 	"This file is over your plan's size limit.": "Bu dosya, aboneliğinizin boyut sınırını aşıyor.",
 	"Your storage is full.": "Depolama alanınız dolu.",
-	"Upgrade required": "Yükseltme gerekiyor",
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"Bu bağlantı artık dosya kabul etmiyor. Yeni bir bağlantı için asistanı sorun.",
+	"This file can't be uploaded.": "Bu dosya yüklenemiyor.",
 	"Executable files don't sync.": "Çalıştırılabilir dosyalar senkronize edilmiyor.",
 	"Upload failed. Try again.": "Yükleme başarısız oldu. Lütfen tekrar deneyin.",
-	"{name}: {reason}": "{name}: {reason}",
 	"Files too large": "Dosyalar çok büyük",
 	"Not enough storage": "Yeterli depolama alanı yok",
 	"There isn't enough room left on your {plan} plan for this file.":
@@ -1685,9 +1755,9 @@ export default {
 	"Keep both to move them with a number added to the name.":
 		"İsimlerine sayı ekleyerek ikisini de taşıyın.",
 	"Keep both": "İkisini de koru",
-	"{folder} already has files with these {count} names": {
-		one: '"{folder}" zaten bu ada sahip bir dosyaya sahip',
-		other: "{folder} zaten bu {count} ada sahip dosyalara sahip",
+	"{count} files have names already used in {folder}": {
+		one: '"{folder}" için zaten aynı isimde bir dosya var',
+		other: "{count} dosyanın adı, {folder} içinde zaten kullanılmış",
 	},
 	"These {count} files would share a name with others in {folder}": {
 		one: "Bu dosya, {folder} içindeki başka bir dosyanın adını paylaşır",

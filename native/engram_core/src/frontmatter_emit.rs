@@ -1,6 +1,6 @@
 //! The canonical frontmatter block: the one serializer every Engram writer
-//! uses (backend NIF, `CrdtText.derive`, the plugin as wasm32, and the web
-//! app's TS copy, pinned by `fixtures/frontmatter_canonical.json`).
+//! uses (backend NIF, `CrdtText.derive`, and the plugin and web app as
+//! wasm32, pinned by `fixtures/frontmatter_canonical.json`).
 //!
 //! Input is what the CRDT stores: the key order (a Y.Array that may hold a
 //! key twice after concurrent lifts), each good key's value as a JSON
@@ -13,22 +13,23 @@
 //!   rule for rule: lists as a dash list indented two spaces (what
 //!   Obsidian's Properties editor writes), quoting only where YAML needs it;
 //! - LF between lines, one trailing newline, "" when nothing is left. A CR
-//!   inside a multi-line value stays in its literal block, as Ymlr writes
-//!   it (YAML readers fold it, so the value reads back with LF); a lone CR
-//!   is escaped.
+//!   is always escaped.
 //!
 //! The value JSON is decoded as `Jason.decode/1` would (first of a repeated
 //! object key wins, `-0` is the integer 0, a float that overflows is not
-//! JSON); a value that is not JSON is the string itself. Floats print as
+//! JSON), except that an unpaired surrogate (half an emoji, which a JS string
+//! can hold) is U+FFFD; a value that is not JSON is the string itself. Floats print as
 //! Erlang's `Float.to_string/1`. Where Ymlr follows the BEAM rather than a
 //! rule, the canonical form picks one: object keys are always in bytewise
 //! order (Ymlr follows hash order past 32 keys), a value nested deeper
 //! than `MAX_DEPTH` is not JSON (Ymlr has no limit), and a map key holding a
 //! line break is double-quoted with YAML escapes (Ymlr writes Elixir's
 //! `inspect/1` of it, which for a key with control chars is a `<<9, ...>>`
-//! byte list, not YAML). Outside those, the
-//! output equals Ymlr byte for byte; `content_hash` is taken over it, so the
-//! backend test diffs it against Ymlr on generated input.
+//! byte list, not YAML). And text a YAML reader would not get back from
+//! Ymlr's spelling is quoted (#3140, #3165): `plain_reads_back` and
+//! `literal_reads_back`. Outside those, the output equals Ymlr byte for byte;
+//! `content_hash` is taken over it, so the backend test diffs it against Ymlr
+//! on generated input.
 
 /// Deeper JSON is treated as a plain string. Bounds the recursion of both
 /// the decoder and the render (a NIF runs on a scheduler's stack).
@@ -252,8 +253,8 @@ impl Parser<'_> {
         }))
     }
 
-    /// A JSON string at `self.i` (on its `"`). Raw control chars and lone
-    /// surrogates are errors, as in Jason.
+    /// A JSON string at `self.i` (on its `"`). Raw control chars are
+    /// errors, as in Jason; an unpaired surrogate, an error there, is U+FFFD.
     fn string(&mut self) -> Option<String> {
         self.i += 1;
         let mut out = String::new();
@@ -286,20 +287,11 @@ impl Parser<'_> {
                         b't' => '\t',
                         b'u' => {
                             let hi = self.hex4()?;
-                            match hi {
-                                0xD800..=0xDBFF => {
-                                    if !self.b[self.i..].starts_with(b"\\u") {
-                                        return None;
-                                    }
-                                    self.i += 2;
-                                    let lo = self.hex4()?;
-                                    if !(0xDC00..=0xDFFF).contains(&lo) {
-                                        return None;
-                                    }
+                            match (hi, self.low_surrogate(hi)) {
+                                (_, Some(lo)) => {
                                     char::from_u32(0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00))?
                                 }
-                                0xDC00..=0xDFFF => return None,
-                                _ => char::from_u32(hi)?,
+                                (hi, None) => char::from_u32(hi).unwrap_or('\u{FFFD}'),
                             }
                         }
                         _ => return None,
@@ -308,6 +300,19 @@ impl Parser<'_> {
                 _ => return None,
             }
         }
+    }
+
+    /// The `\uDC00`-`\uDFFF` escape that completes `hi`, if it is next.
+    fn low_surrogate(&mut self, hi: u32) -> Option<u32> {
+        let at = self.i;
+        if (0xD800..=0xDBFF).contains(&hi) && self.b[at..].starts_with(b"\\u") {
+            self.i += 2;
+            if let Some(lo) = self.hex4().filter(|lo| (0xDC00..=0xDFFF).contains(lo)) {
+                return Some(lo);
+            }
+            self.i = at;
+        }
+        None
     }
 
     fn hex4(&mut self) -> Option<u32> {
@@ -455,12 +460,13 @@ fn value(out: &mut String, v: &Json, level: usize) {
 const EXACT_SINGLE: &[&str] = &[
     "", "~", "?", "-", "null", "Null", "NULL", "y", "Y", "n", "N", "yes", "Yes", "YES", "no", "No",
     "NO", "true", "True", "TRUE", "false", "False", "FALSE", "on", "On", "ON", "off", "Off", "OFF",
+    ".NaN",
 ];
 
 const START_SINGLE: &[&str] = &[
     " ", "\t", "!", "&", "*", "{", "}", "[", "]", ",", "#", "|", ">", "@", "`", "\"", "- ", ": ",
-    ":{", "%", "? ", "0b", "0o", "0x", ".inf", ".Inf", ".INF", "+.inf", "+.Inf", "+.INF", "-.inf",
-    "-.Inf", "-.INF", ".nan", ".Nan", ".NAN",
+    ":{", ":,", ":[", ":]", ":}", "%", "? ", "0b", "0o", "0x", ".inf", ".Inf", ".INF", "+.inf",
+    "+.Inf", "+.INF", "-.inf", "-.Inf", "-.INF", ".nan", ".Nan", ".NAN",
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -561,6 +567,59 @@ fn double_quoted(out: &mut String, s: &str, escape_breaks: bool) {
     out.push('"');
 }
 
+/// Whether every reader gets `s` back from a literal block. A reader takes the
+/// block's indent from its first non-empty line, so a space there is lost, and
+/// folds a CR into the line break; js-yaml refuses other control chars. Not
+/// `|2`: the `yaml` npm package (plugin, web) misreads that when the last line
+/// is only spaces.
+fn literal_reads_back(s: &str) -> bool {
+    !s.trim_start_matches('\n').starts_with(' ')
+        && !s
+            .bytes()
+            .any(|c| c.is_ascii_control() && !matches!(c, b'\n' | b'\t'))
+}
+
+/// Whether every reader gets the one-line text `s` back when it is written
+/// without quotes. Asked of each text Ymlr's rules leave plain: when in doubt,
+/// no. A new doubt belongs here; test/engram/native/frontmatter_round_trip_test.exs
+/// finds them.
+fn plain_reads_back(s: &str, key: bool) -> bool {
+    let b = s.as_bytes();
+    // A reader takes a tab for the space in `- x`, `? x`, `a: x` and `a #x`.
+    let tab_as_space =
+        matches!(b, [b'-' | b'?', b'\t', ..]) || b.windows(2).any(|w| w == b":\t" || w == b"\t#");
+    // Only a key can start a line, where these end the document (js-yaml
+    // reads any `---` so).
+    let marker = key && ["---", "... ", "...\t"].iter().any(|m| s.starts_with(m));
+    // yamerl drops a leading byte order mark.
+    !(tab_as_space || marker || s.starts_with('\u{FEFF}') || reads_as_number(s))
+}
+
+/// Whether YAML's core schema reads `s` as a number: `.5`, `5.`, `1e400`,
+/// `-0x1F`, and to yamerl a lone `+`. `numeric` is narrower: only what
+/// `Float.parse/1` takes.
+fn reads_as_number(s: &str) -> bool {
+    let s = s.strip_prefix(['-', '+']).unwrap_or(s);
+    if s.is_empty() {
+        return true;
+    }
+    for (prefix, radix) in [("0x", 16), ("0o", 8), ("0b", 2)] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            return rest.chars().all(|c| c.is_digit(radix));
+        }
+    }
+    let digits = |s: &str| s.bytes().all(|c| c.is_ascii_digit());
+    let (mantissa, exponent) = match s.split_once(['e', 'E']) {
+        Some((m, e)) => (m, Some(e.strip_prefix(['-', '+']).unwrap_or(e))),
+        None => (s, None),
+    };
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    !(whole.is_empty() && fraction.is_empty())
+        && digits(whole)
+        && digits(fraction)
+        && exponent.is_none_or(|e| !e.is_empty() && digits(e))
+}
+
 /// `Ymlr.Encode.encode_binary/2`. `level` None: a map key.
 fn string(out: &mut String, s: &str, level: Option<usize>) {
     if s.len() <= 5 && EXACT_SINGLE.contains(&s) {
@@ -587,6 +646,12 @@ fn string(out: &mut String, s: &str, level: Option<usize>) {
     } else {
         scan(s, Quote::Plain)
     };
+    let kind = match kind {
+        Quote::Plain | Quote::MaybeDouble if !plain_reads_back(s, level.is_none()) => {
+            scan(s, Quote::Single)
+        }
+        kind => kind,
+    };
     match (kind, level) {
         (Quote::Plain | Quote::MaybeDouble, _) => out.push_str(s),
         (Quote::Single, _) => {
@@ -597,6 +662,7 @@ fn string(out: &mut String, s: &str, level: Option<usize>) {
         (Quote::Double, _) => double_quoted(out, s, false),
         // A multi-line map key: Ymlr writes it as an escaped string.
         (Quote::Multiline, None) => double_quoted(out, s, true),
+        (Quote::Multiline, Some(_)) if !literal_reads_back(s) => double_quoted(out, s, true),
         (Quote::Multiline, Some(level)) => {
             let level = level.max(1);
             out.push_str(if s.ends_with("\n\n") {
@@ -841,7 +907,7 @@ mod tests {
                 m(&[("raw", "raw: [a, b")]),
             ),
             (
-                "carriage returns stay in a literal block, a lone one is escaped",
+                "a carriage return is always escaped",
                 s(&["a", "b", "c"]),
                 m(&[
                     ("a", r#""a\r\nb""#),
@@ -851,7 +917,7 @@ mod tests {
                 none(),
             ),
             (
-                "a BOM is plain, other invisible chars are escaped",
+                "a leading BOM is quoted, other invisible chars are escaped",
                 s(&["a", "b", "c", "d"]),
                 m(&[
                     ("a", r#""\ufefftitle""#),
@@ -893,6 +959,103 @@ mod tests {
                 "a key with no value or raw is dropped",
                 s(&["title", "missing"]),
                 m(&[("title", r#""T""#)]),
+                none(),
+            ),
+            (
+                "a multi-line string whose first text line is indented is double-quoted",
+                s(&["a", "b", "c", "d", "e", "f"]),
+                m(&[
+                    ("a", r#""  one\ntwo\n""#),
+                    ("b", r#""\n  one\ntwo""#),
+                    ("c", r#""  say \"hi\"\n\tback\\slash\n ""#),
+                    ("d", r#"["  one\ntwo",{"k":" one\ntwo"}]"#),
+                    ("e", r#""one\n  two\n""#),
+                    ("f", r#""\tone\ntwo""#),
+                ]),
+                none(),
+            ),
+            (
+                "text and keys that start with a colon and a flow character are quoted",
+                s(&["a", "b", "c", "d", "e", ":,k", ":[k", ":]k", ":}k", ":ok"]),
+                m(&[
+                    ("a", r#"":,x""#),
+                    ("b", r#"":[x""#),
+                    ("c", r#"":]it's""#),
+                    ("d", r#"[":}x",{":,n":1}]"#),
+                    ("e", r#""x:,y""#),
+                    (":,k", "1"),
+                    (":[k", "1"),
+                    (":]k", "1"),
+                    (":}k", "1"),
+                    (":ok", r#"":ok""#),
+                ]),
+                none(),
+            ),
+            (
+                "text a reader takes for a number or a word is quoted",
+                s(&[
+                    "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+                ]),
+                m(&[
+                    ("a", r#"".5""#),
+                    ("b", r#""5.""#),
+                    ("c", r#""+.5""#),
+                    ("d", r#""-1.e3""#),
+                    ("e", r#""1e400""#),
+                    ("f", r#"".NaN""#),
+                    ("g", r#""-.INF""#),
+                    ("h", r#""-0x1F""#),
+                    ("i", r#""+""#),
+                    ("j", r#""1.5.5""#),
+                    ("k", r#""v1.0""#),
+                    ("l", r#""+1 555 0100""#),
+                    ("m", r#""1,5""#),
+                ]),
+                none(),
+            ),
+            (
+                "a tab that would act as a space is quoted",
+                s(&["a", "b", "c", "d", "e", "f", "g"]),
+                m(&[
+                    ("a", r#""-\tx""#),
+                    ("b", r#""?\tx""#),
+                    ("c", r#"":\tx""#),
+                    ("d", r#""a:\tx""#),
+                    ("e", r#""a\t#x""#),
+                    ("f", r#""it's\t#x""#),
+                    ("g", r#""a\tb""#),
+                ]),
+                none(),
+            ),
+            (
+                "a key that would end the document is quoted",
+                s(&["--- x", "... x", "---\tx", "...\tx", "---", "...x", "a"]),
+                m(&[
+                    ("--- x", "1"),
+                    ("... x", "1"),
+                    ("---\tx", "1"),
+                    ("...\tx", "1"),
+                    ("---", "1"),
+                    ("...x", "1"),
+                    ("a", r#""--- x""#),
+                ]),
+                none(),
+            ),
+            (
+                "half an emoji becomes U+FFFD",
+                s(&["a", "b"]),
+                m(&[("a", r#""a\ud83d b""#), ("b", r#"["\ude00\ud83d\ude00"]"#)]),
+                none(),
+            ),
+            (
+                "control chars in multi-line text are escaped",
+                s(&["a", "b", "c", "d"]),
+                m(&[
+                    ("a", r#""\r\n  a\nb""#),
+                    ("b", r#""a\rb\n""#),
+                    ("c", r#""a\u0007\nb""#),
+                    ("d", r#""a\u00a0b\nc""#),
+                ]),
                 none(),
             ),
         ]
@@ -968,7 +1131,7 @@ mod tests {
         );
         assert_eq!(block(&["a\tb\n"], &[("a\tb\n", "1")]), "\"a\\tb\\n\": 1\n");
         assert_eq!(block(&[""], &[("", "1")]), "'': 1\n");
-        assert_eq!(block(&["k"], &[("k", r#""1e400""#)]), "k: 1e400\n");
+        assert_eq!(block(&["k"], &[("k", r#""1e400""#)]), "k: '1e400'\n");
         assert_eq!(block(&["k"], &[("k", r#""1e-400""#)]), "k: '1e-400'\n");
         assert_eq!(block(&["k"], &[("k", r#""+1""#)]), "k: '+1'\n");
         assert_eq!(block(&[], &[]), "");
@@ -1017,7 +1180,15 @@ mod tests {
         assert_eq!(decode("01"), None);
         assert_eq!(decode("1e400"), None);
         assert_eq!(decode("1e-400"), Some(Json::Float(0.0)));
-        assert_eq!(decode(r#""\ud83d""#), None);
+        // Half an emoji, which a JS string can hold and a note cannot.
+        let half = |s: &str| assert_eq!(decode(s), Some(Json::Str("a\u{FFFD}b".into())), "{s}");
+        half(r#""a\ud83db""#);
+        half(r#""a\ude00b""#);
+        assert_eq!(
+            decode(r#""\ud83d\ud83d\ude00\ud83d\n""#),
+            Some(Json::Str("\u{FFFD}😀\u{FFFD}\n".into()))
+        );
+        assert_eq!(decode(r#""\ud83d\uZZZZ""#), None);
         assert_eq!(decode(r#""\ud83d\ude00""#), Some(Json::Str("😀".into())));
         assert_eq!(decode("[1,2"), None);
         assert_eq!(decode("\"a\u{1}\""), None);

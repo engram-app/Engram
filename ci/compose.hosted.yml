@@ -1,0 +1,14 @@
+# CI overlay: the stack on a GitHub-hosted runner, which cannot reach the LAN.
+# Applied last by obsidian-hosted-trial.yml, through .github/actions/obsidian-stack.
+
+services:
+  engram:
+    environment:
+      # Ollama runs on the runner itself (ci/bin/hosted-obsidian-prep).
+      OLLAMA_URL: http://host.docker.internal:11434
+      # Attachments in Postgres instead of the LAN MinIO: MinIO no longer
+      # publishes images, and no test in e2e-crdt shard 1 has an attachment.
+      # The STORAGE_* values of compose.yml are not read with this backend.
+      STORAGE_BACKEND: database
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

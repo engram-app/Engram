@@ -67,12 +67,15 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   alias Engram.DataMigrations.IndexVersions
   alias Engram.DataMigrations.NoteSizes
   alias Engram.Indexing
+  alias Engram.KeywordStore.SparseGap
   alias Engram.Logger.Metadata
   alias Engram.Maintenance.Cursor
   alias Engram.Notes.{ChunkPoint, IndexState, Note, NoteIndexState}
+  alias Engram.Parsers.Markdown
   alias Engram.Rebuild
   alias Engram.Repo
   alias Engram.ServiceConfig
+  alias Engram.UsageMeters
   alias Engram.Vector.Qdrant
 
   alias Engram.Workers.{
@@ -328,6 +331,9 @@ defmodule Engram.Workers.ReconcileEmbeddings do
     # skip rebuilds, never queue extra ones.
     versions = Rebuild.target_versions()
 
+    # Sparse keyword writes back on after a stop: ask for the check read next.
+    :ok = SparseGap.heal()
+
     # Pending version-check requests (`version_check/1`): one indexed read of a
     # tiny table, every run, so a restore's plain kick sees its request.
     pending = Cursor.family(@version_check_pending)
@@ -481,7 +487,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
       end
     end
 
-    # The version term defeats the `notes_reconcile_due_v2` partial index,
+    # The version term defeats the `notes_reconcile_due_v3` partial index,
     # so while it is on the sweep asks one id window at a time (#2276); once
     # IndexVersions is done the index serves it (with `due_only/3`), one
     # statement per page.
@@ -685,7 +691,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   # is sealed there is nothing left for it to do, so it is not queued again.
   defp maybe_dry_run do
     _ =
-      if Rebuild.mode() == :dry_run and Rebuild.ledger() == nil do
+      if Rebuild.mode() == :dry_run and not Rebuild.sealed?() do
         {:ok, _job} = Oban.insert(RebuildDryRun.new(%{}))
       end
 
@@ -864,17 +870,21 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   end
 
   # Estimated Voyage tokens a full re-embed of each note costs: its rows at
-  # half a 2 KB chunk's bytes / 4 (an upper bound for most text).
-  @tokens_per_chunk 512
-
+  # a full chunk each (`Markdown.max_chunk/1` bytes / 4, an upper bound for
+  # most text; 512 at the v5 sizes). By the note's own stamp: a note at 6
+  # keeps its larger rows after `chunk_2x` goes off.
   defp chunk_tokens(note_ids) do
     from(c in ChunkPoint,
-      where: c.note_id in ^note_ids,
-      group_by: c.note_id,
-      select: {c.note_id, count()}
+      join: n in Note,
+      on: n.id == c.note_id,
+      where: c.note_id in ^note_ids and n.kind == "note",
+      group_by: [c.note_id, n.chunker_version],
+      select: {c.note_id, n.chunker_version, count()}
     )
     |> Repo.all()
-    |> Map.new(fn {id, rows} -> {id, rows * @tokens_per_chunk} end)
+    |> Map.new(fn {id, chunker, rows} ->
+      {id, rows * UsageMeters.estimate_tokens(Markdown.max_chunk(chunker))}
+    end)
   end
 
   # Review M4: both daily (10:02) sweeps together enqueue at most this many
@@ -1364,7 +1374,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
     est = n.chunk_count || max(div(n.span + @chars_per_point - 1, @chars_per_point), 1)
     est = if note_cap, do: min(est, note_cap), else: est
     # A promotion re-embeds the note's whole text: its byte span / 4.
-    tok = Engram.UsageMeters.estimate_tokens(n.span)
+    tok = UsageMeters.estimate_tokens(n.span)
 
     cond do
       floored?(n) ->
@@ -1552,7 +1562,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
     do: fn -> Repo.with_tenant!(user_id, fn -> page_counts(page.(repo, ids), handle) end) end
 
   # The eligible notes' ids, oldest `updated_at` first. Unwindowed,
-  # `notes_reconcile_due_v2` serves it (with `due_only/3`) once IndexVersions
+  # `notes_reconcile_due_v3` serves it (with `due_only/3`) once IndexVersions
   # is done; over an id window the rows were read by primary key
   # (`IndexVersions.live_notes/1`).
   defp oldest_ids(eligible, limit),

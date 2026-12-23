@@ -33,7 +33,18 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   with an empty point set, the Tantivy orphan pass (index docs vs chunk
   rows). Every note a diff pushes is a repair the feed should have made:
   `[:engram, :keyword_reconcile, :repair]` (`notes`) and a warning with
-  the user and note ids.
+  the user and note ids, one of each per `note` state: `live`, or `gone`
+  (trashed or missing: leftovers no search shows). Users miss results only
+  through a `live` one.
+
+  Two things bring the next diff forward (Engram#3157):
+
+    * a release that repairs notes the older one could not bumps `@recheck`:
+      a finished cursor without it is due at the next hourly run. The walk
+      stores it, so that is once per generation, whatever restarts after.
+    * a diff that repaired a note runs again about an hour later, to prove the
+      repair held (no walk re-indexes or embeds anything): at most #{3}
+      times in a row, counted until a walk repairs nothing. A note that never heals so costs one walk a day, not 24.
 
   ## Per generation, and the verify pass before a side load serves
 
@@ -71,8 +82,8 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   walk exits at once (review M7).
 
   A no-op unless the feed is written (`Engram.KeywordStore.feed?/0`, off by
-  default) and `:keyword_reconcile` is not false (runtime kill switch,
-  default on). It never changes what searches read. Soft-deleted accounts
+  default) and `:keyword_reconcile` is not false (kill switch, default on:
+  a reviewed flags PR on prod and staging, read before every job). It never changes what searches read. Soft-deleted accounts
   are not walked; their kwsearch docs stay until the purge (as the feed
   writes nothing for a reversible soft delete).
   """
@@ -112,12 +123,19 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   @job_ms :timer.minutes(4)
   @every_s 60
   @diff_every_s 86_400
+  # Bump when a release repairs notes the older one pushed in vain.
+  @recheck 1
+  # Under an hour, so the next hourly cron takes it.
+  @repeat_after_s 3_300
+  @max_repeats 3
   # The per-user digest read's statement_timeout: past it the user is
   # walked page by page instead (review Low 5).
   @digest_ms 5_000
   # A note that kwsearch's listing does not hold: no vault, no docs, no
   # digest.
   @unlisted {nil, 0, nil}
+  # A page that pushed nothing.
+  @nothing %{pushed: 0, skipped: 0, repaired: 0}
 
   @impl Oban.Worker
   def timeout(_job), do: :timer.minutes(10)
@@ -174,6 +192,41 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
     end
   end
 
+  @doc """
+  The last finished walk of the generation searches read, or nil while none
+  has finished or one is running, and while kwsearch does not answer, is
+  loading, or serves another index than that walk checked (it lost its data
+  since). `repaired` counts live notes and leftovers of deleted ones alike.
+  `repeats` is 0 when the walk before it repaired nothing, nil when unknown.
+  """
+  @spec last_walk() ::
+          %{
+            done_at: integer(),
+            repaired: non_neg_integer(),
+            skipped: non_neg_integer(),
+            repeats: non_neg_integer() | nil
+          }
+          | nil
+  def last_walk do
+    gen = Gens.read_gen()
+
+    with {:ok, %{rebuilding: false} = epoch} <- Client.epoch(gen),
+         %{"done_at" => at, "mode" => mode} = walk
+         when is_integer(at) and mode in ~w(diff verify) <- Cursor.get(cursor_name(%{gen: gen})),
+         true <- walk["target"] == target(epoch) do
+      %{
+        done_at: at,
+        repaired: walk["repaired"] || 0,
+        skipped: walk["skipped"] || 0,
+        repeats: walk["repeats"]
+      }
+    else
+      _none_running_or_other_index -> nil
+    end
+  end
+
+  defp target(epoch), do: "#{epoch.id}:#{@version}"
+
   # A side load (not the read generation) verifies before it says rebuilt.
   defp verify?(epoch), do: gen(epoch) != Gens.read_gen()
 
@@ -212,7 +265,7 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
         ) ::
           :more | :done | :idle | :halted | :rebuilt_failed
   def run(epoch, now) do
-    target = "#{epoch.id}:#{@version}"
+    target = target(epoch)
     cursor = Cursor.get(cursor_name(epoch)) || %{}
 
     case walk(cursor, target, epoch, now) do
@@ -263,7 +316,9 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
 
   defp walk(cursor, target, epoch, now) do
     done_at = cursor["done_at"]
-    full = %{"target" => target, "mode" => "full", "skipped" => 0}
+    full = %{"target" => target, "mode" => "full", "skipped" => 0, "recheck" => @recheck}
+    repeats = if (cursor["repaired"] || 0) > 0, do: (cursor["repeats"] || 0) + 1, else: 0
+    diff = Map.merge(full, %{"mode" => "diff", "repeats" => repeats})
 
     cond do
       cursor["target"] != target -> full
@@ -273,7 +328,10 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
       # lost `rebuilt`. Reload (a walk that skipped notes waits a day first).
       epoch.rebuilding and (cursor["skipped"] || 0) == 0 -> full
       now - done_at >= @diff_every_s and epoch.rebuilding -> full
-      now - done_at >= @diff_every_s -> %{full | "mode" => "diff"}
+      now - done_at >= @diff_every_s -> diff
+      epoch.rebuilding -> :idle
+      cursor["recheck"] != @recheck -> diff
+      repeats in 1..@max_repeats and now - done_at >= @repeat_after_s -> diff
       true -> :idle
     end
   end
@@ -307,7 +365,14 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
 
     cond do
       clean? and walk["mode"] == "full" and verify?(epoch) ->
-        verify = %{"target" => walk["target"], "mode" => "verify", "skipped" => 0}
+        # A fresh walk, from the first user.
+        verify = %{
+          "target" => walk["target"],
+          "mode" => "verify",
+          "skipped" => 0,
+          "recheck" => @recheck
+        }
+
         :ok = Cursor.put(cursor_name(epoch), verify)
         :more
 
@@ -355,7 +420,12 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
         case sync_page(user, page_mode(walk["mode"]), walk["note"], budget) do
           {:ok, next_note, budget, got} ->
             stats = add(stats, got)
-            walk = Map.put(walk, "skipped", (walk["skipped"] || 0) + got.skipped)
+
+            walk =
+              Map.merge(walk, %{
+                "skipped" => (walk["skipped"] || 0) + got.skipped,
+                "repaired" => (walk["repaired"] || 0) + got.repaired
+              })
 
             walk =
               if next_note == :end,
@@ -421,7 +491,13 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   id to resume after (`:end` once the user is done) with the budget left.
   """
   @spec sync_page(String.t(), String.t(), String.t() | nil, map()) ::
-          {:ok, String.t() | :end, map(), %{pushed: integer(), skipped: integer()}}
+          {:ok, String.t() | :end, map(),
+           %{
+             required(:pushed) => integer(),
+             required(:skipped) => integer(),
+             required(:repaired) => integer(),
+             optional(:last) => String.t()
+           }}
           | {:error, term()}
   def sync_page(user_id, mode, after_note, budget) do
     with %User{} = user <- Repo.get(User, user_id) || :gone,
@@ -438,14 +514,15 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
           mode,
           groups(candidates(mode, pg, index), pg, Map.get(budget, :read_bytes, @read_bytes)),
           index,
+          MapSet.new(pg, &elem(&1, 0)),
           budget
         )
         |> finish_page(until)
       end
     else
-      :gone -> {:ok, :end, budget, %{pushed: 0, skipped: 0}}
+      :gone -> {:ok, :end, budget, @nothing}
       # The diff found the user equal to kwsearch: nothing to page.
-      true -> {:ok, :end, budget, %{pushed: 0, skipped: 0}}
+      true -> {:ok, :end, budget, @nothing}
       {:error, _} = error -> error
     end
   end
@@ -456,9 +533,10 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   defp finish_page({:error, _} = error, _until), do: error
 
   # Read groups in note-id order; stops between groups once the job budget
-  # is spent, resuming after the last pushed note.
-  defp push_groups(user, mode, groups, index, budget) do
-    Enum.reduce_while(groups, {:ok, :all, budget, %{pushed: 0, skipped: 0}}, fn
+  # is spent, resuming after the last pushed note. `live`: the ids of the
+  # page's live notes in Postgres.
+  defp push_groups(user, mode, groups, index, live, budget) do
+    Enum.reduce_while(groups, {:ok, :all, budget, @nothing}, fn
       {ids, bytes}, {:ok, _, budget, got} ->
         if spent?(budget) and got.pushed + got.skipped > 0 do
           {:halt, {:ok, {:at, last_done(got)}, budget, got}}
@@ -469,11 +547,13 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
             {:ok, counts} ->
               # Stale or tombstoned: a newer feed write won, a race, not
               # a repair.
-              repaired(mode, user, ids, length(ids) - counts.skipped - counts.stale - counts.tomb)
+              applied = length(ids) - counts.skipped - counts.stale - counts.tomb
+              repaired = repaired(mode, user, Enum.split_with(ids, &(&1 in live)), applied)
 
               got = %{
                 pushed: got.pushed + length(ids) - counts.skipped,
                 skipped: got.skipped + counts.skipped,
+                repaired: got.repaired + repaired,
                 last: List.last(ids)
               }
 
@@ -492,20 +572,39 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   # kwsearch, so any note a diff pushes means a feed row went missing (or a
   # race with a write still in the feed): a bug to see, not routine. Ids
   # only, never content.
-  defp repaired("diff", user, ids, pushed) when pushed > 0 do
-    :telemetry.execute([:engram, :keyword_reconcile, :repair], %{notes: pushed}, %{mode: "diff"})
+  #
+  # kwsearch reports how many notes it applied, not which. When it refused
+  # some of a mixed group, the live count is an upper bound: a live repair is
+  # never reported as `gone`.
+  defp repaired("diff", user, {live, gone}, pushed) when pushed > 0 do
+    live_count = min(length(live), pushed)
 
-    Logger.warning(
-      "keyword reconcile repaired notes",
-      # One string: every formatter prints it (the text one drops lists).
-      Metadata.with_category(:warning, :search,
-        user_id: user.id,
-        note_ids: Enum.join(ids, " ")
+    for {state, ids, count} <- [
+          {:live, live, live_count},
+          {:gone, gone, pushed - live_count}
+        ],
+        count > 0 do
+      :telemetry.execute([:engram, :keyword_reconcile, :repair], %{notes: count}, %{
+        mode: "diff",
+        note: state
+      })
+
+      Logger.warning(
+        "keyword reconcile repaired notes",
+        # One string: every formatter prints it (the text one drops lists).
+        Metadata.with_category(:warning, :search,
+          user_id: user.id,
+          note_ids: Enum.join(ids, " "),
+          total_count: count,
+          reason: state
+        )
       )
-    )
+    end
+
+    pushed
   end
 
-  defp repaired(_mode, _user, _ids, _pushed), do: :ok
+  defp repaired(_mode, _user, _ids, _pushed), do: 0
 
   # The diff's first look at a user: kwsearch's doc count and point digest
   # against the chunk rows of the user's live notes. Equal: the user is
@@ -651,7 +750,7 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   @spec page_query(String.t(), String.t() | nil, pos_integer()) :: Ecto.Query.t()
   def page_query(user_id, after_note, size) do
     # The note's chunk rows: count and point digest (`Digest`), one
-    # aggregate over `chunk_points_note_id_position_index` per note.
+    # aggregate over `chunk_points_note_position_cover` per note.
     chunks =
       from(p in ChunkPoint,
         where: p.note_id == parent_as(:body).note_id,

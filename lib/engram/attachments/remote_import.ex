@@ -54,8 +54,10 @@ defmodule Engram.Attachments.RemoteImport do
   alias Engram.Attachments.UploadLink
   alias Engram.Attachments.UploadLinks
   alias Engram.Attachments.Uploads
+  alias Engram.Crypto
   alias Engram.Logger.Metadata
   alias Engram.Notes.PathSanitizer
+  alias Engram.Repo
   alias Engram.Storage
   alias Engram.Storage.MimeWhitelist
   alias Engram.Workers.ImportRemoteAttachments
@@ -63,6 +65,8 @@ defmodule Engram.Attachments.RemoteImport do
   require Logger
 
   @max_files 20
+  # Most field names `shape/1` records.
+  @max_shape_names 40
   @max_file_id_bytes 256
   @max_name_bytes 255
   @snooze_s 30
@@ -111,7 +115,8 @@ defmodule Engram.Attachments.RemoteImport do
         items
         |> Enum.flat_map(&field_shapes/1)
         |> Enum.uniq()
-        |> Enum.sort(),
+        |> Enum.sort()
+        |> Enum.take(@max_shape_names),
       hosts:
         items
         |> Enum.flat_map(fn
@@ -123,24 +128,27 @@ defmodule Engram.Attachments.RemoteImport do
     }
   end
 
-  def shape(_files), do: %{items: 0, fields: [], hosts: []}
+  def shape(files), do: %{items: 0, fields: ["files:#{json_type(files)}"], hosts: []}
 
   defp field_shapes(%{} = item) do
-    Enum.map(item, fn
+    item
+    |> Enum.take(@max_shape_names)
+    |> Enum.map(fn
       {"download_url", url} when is_binary(url) ->
         uri = URI.parse(url)
 
         params =
           (uri.query || "")
-          |> URI.query_decoder()
-          |> Enum.map(&elem(&1, 0))
+          |> String.split("&", parts: 13)
           |> Enum.take(12)
-          |> Enum.join(",")
+          |> Enum.map_join(",", &param_name/1)
 
-        "download_url:#{uri.scheme}://#{uri.host} params=[#{params}] len=#{bucket(byte_size(url))}"
+        scheme = if uri.scheme in ~w(http https), do: uri.scheme, else: "<other>"
+
+        "download_url:#{scheme}://#{host(url)} params=[#{params}] len=#{bucket(byte_size(url))}"
 
       {key, value} ->
-        "#{key}:#{json_type(value)}"
+        "#{safe_name(key)}:#{json_type(value)}"
     end)
   end
 
@@ -159,7 +167,25 @@ defmodule Engram.Attachments.RemoteImport do
   defp bucket(n) when n <= 2048, do: "<=2048"
   defp bucket(_n), do: ">2048"
 
-  defp host(url), do: url |> URI.parse() |> Map.get(:host) |> to_string() |> String.downcase()
+  # Names and hosts come from the caller, so only a plain, short one is
+  # recorded; anything else (a URL or a token used as a name) is "<other>".
+  defp safe_name(name),
+    do: if(name =~ ~r/\A[A-Za-z_][A-Za-z0-9_-]{0,31}\z/, do: name, else: "<other>")
+
+  # `?TOKEN` has no `=`: it is a value, not a name.
+  defp param_name(""), do: ""
+
+  defp param_name(pair) do
+    case String.split(pair, "=", parts: 2) do
+      [name, _value] -> safe_name(name)
+      _ -> "<other>"
+    end
+  end
+
+  defp host(url) do
+    host = url |> URI.parse() |> Map.get(:host) |> to_string() |> String.downcase()
+    if host =~ ~r/\A[a-z0-9.-]{1,253}\z/, do: host, else: "<other>"
+  end
 
   @doc """
   Records a `files` argument's shape (`shape/1`) to telemetry
@@ -193,9 +219,9 @@ defmodule Engram.Attachments.RemoteImport do
   @doc """
   The `files` argument, checked: 1 to #{@max_files} objects, each with a
   `download_url` that passes `RemoteFetch.validate/1` (shape and host, no
-  DNS) and a unique non-empty `file_id`; `name` and `mime_type` are kept as
-  optional strings (the name is sanitized at import, the type is never
-  trusted). `{:ok, files}`, `{:error, {:invalid, field}}` or `{:error,
+  DNS) and a unique non-empty `file_id`; `file_name` (returned as `name`)
+  and `mime_type` are kept as optional strings (the name is sanitized at
+  import, the type is never trusted). `{:ok, files}`, `{:error, {:invalid, field}}` or `{:error,
   {:refused, reason}}` for a URL the rules refuse.
   """
   @spec cast_files(term()) :: {:ok, [map()]} | {:error, term()}
@@ -226,8 +252,10 @@ defmodule Engram.Attachments.RemoteImport do
   defp cast_file(%{"download_url" => url, "file_id" => id} = file)
        when is_binary(url) and is_binary(id) and id != "" and
               byte_size(id) <= @max_file_id_bytes do
-    with :ok <- refused(RemoteFetch.validate(url)),
-         {:ok, name} <- optional_string(file["name"], :name),
+    # Postgres cannot store a NUL in the results jsonb.
+    with :ok <- if(String.contains?(id, <<0>>), do: {:error, {:invalid, :file_id}}, else: :ok),
+         :ok <- refused(RemoteFetch.validate(url)),
+         {:ok, name} <- optional_string(file["file_name"], :file_name),
          {:ok, mime} <- optional_string(file["mime_type"], :mime_type) do
       {:ok, %{"download_url" => url, "file_id" => id, "name" => name, "mime_type" => mime}}
     end
@@ -255,14 +283,22 @@ defmodule Engram.Attachments.RemoteImport do
   @spec start(User.t(), map(), term(), [map()], keyword()) ::
           {:ok, UploadLink.t()} | {:error, term()}
   def start(user, vault, folder, files, opts \\ []) do
+    # The DEK first: a KMS call must not run inside the transaction.
     with :ok <- if(enabled?(), do: :ok, else: {:error, :disabled}),
-         {:ok, link, _} <-
-           UploadLinks.import_link(user, vault, folder, files,
-             issuer: opts[:issuer],
-             retryable: @retryable
-           ) do
-      :ok = enqueue(link)
-      {:ok, link}
+         {:ok, user} <- Crypto.ensure_user_dek(user),
+         {:ok, _dek} <- Crypto.get_dek(user) do
+      # The row and its job commit together: a row with no job would hold one
+      # of the user's import slots until it is purged.
+      Repo.with_tenant!(user.id, fn ->
+        with {:ok, link, _} <-
+               UploadLinks.import_link(user, vault, folder, files,
+                 issuer: opts[:issuer],
+                 retryable: @retryable
+               ) do
+          :ok = enqueue(link)
+          {:ok, link}
+        end
+      end)
     end
   end
 
@@ -306,7 +342,7 @@ defmodule Engram.Attachments.RemoteImport do
       {:ok, %Upload{} = up} ->
         case Uploads.staged_status(up) do
           %{status: "committed"} -> Map.put(r, "status", "committed")
-          %{status: "failed"} -> Map.put(r, "status", "seal_failed")
+          %{status: "failed"} = s -> Map.put(r, "status", seal_code(s))
           %{status: "superseded"} -> Map.put(r, "status", "superseded")
           _ -> r
         end
@@ -927,8 +963,12 @@ defmodule Engram.Attachments.RemoteImport do
     do: %{"status" => "committed", "upload_id" => id}
 
   defp staged_outcome(%{status: "sealing"}, id), do: %{"status" => "sealing", "upload_id" => id}
-  defp staged_outcome(%{status: "failed"}, _id), do: %{"status" => "seal_failed"}
+  defp staged_outcome(%{status: "failed"} = s, _id), do: %{"status" => seal_code(s)}
   defp staged_outcome(%{status: other}, _id), do: %{"status" => other}
+
+  # A refusal the user can act on keeps its own code.
+  defp seal_code(%{seal_error: "note_path"}), do: "note_path"
+  defp seal_code(_status), do: "seal_failed"
 
   # A failed attempt's staged session (if it opened) is aborted through the
   # staged session's own abort path, and its link reservation given back.

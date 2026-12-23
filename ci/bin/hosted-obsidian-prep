@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Puts on a clean GitHub-hosted Ubuntu 24.04 what our runner VMs have installed
+# (homelab role runner_vm): Electron's libraries, fonts, Xvfb, the Python
+# packages, Obsidian, and an Ollama in place of the LAN one.
+#
+# No change to the host's security. AppArmor there denies unprivileged user
+# namespaces, but only Chromium's sandbox wants them, and both Obsidian
+# (e2e/helpers/obsidian.py) and the web client's Chromium
+# (e2e/helpers/web_spa.py) already start with --no-sandbox on every runner: an
+# extracted AppImage has no root-owned setuid sandbox helper. They only open
+# our own plugin and test notes, on a machine that is deleted after the job.
+#
+# Env: GH_TOKEN (optional) for the release list; anonymous calls share the
+# hosted machine's per-IP limit.
+set -euo pipefail
+logs="${RUNNER_TEMP:?}"
+
+# The CPU build only: the official image and the full archive are mostly CUDA.
+# Left running for the job; ci/bin/wait-embedder waits for it, and as on our
+# runners a missing embedder only warns. Low priority: it shares the CPUs with
+# the tests, which the LAN one does not.
+embedder() {
+  local v=v0.40.25 sum=48dae470e2cf4a5d42d36dcf8a9364facef4bd277bf2a7a5e7518a9991d4ef99
+  local dir="$logs/ollama"
+  mkdir -p "$dir"
+  curl -fsSL --retry 3 -o "$dir.tar.zst" "https://github.com/ollama/ollama/releases/download/$v/ollama-linux-amd64.tar.zst"
+  echo "$sum  $dir.tar.zst" | sha256sum -c
+  tar --zstd -xf "$dir.tar.zst" -C "$dir" --exclude='*cuda*' --exclude='*vulkan*'
+  rm "$dir.tar.zst"
+  # All interfaces: the backend container reaches it through the Docker bridge.
+  OLLAMA_HOST=0.0.0.0:11434 nice -n 19 "$dir/bin/ollama" serve &
+  curl -fsS --retry 30 --retry-delay 1 --retry-all-errors http://127.0.0.1:11434/api/version
+  "$dir/bin/ollama" pull mxbai-embed-large
+}
+embedder > "$logs/ollama.log" 2>&1 &
+
+bash .github/update-obsidian.sh > "$logs/obsidian-install.log" 2>&1 &
+obsidian=$!
+
+python3 -m pip install --quiet --user -r e2e/requirements.txt
+# Playwright's list brings the fonts and Xvfb; the rest is what Electron adds.
+python3 -m playwright install-deps chromium > "$logs/apt.log" 2>&1 || { cat "$logs/apt.log"; exit 1; }
+sudo apt-get install -y -qq --no-install-recommends \
+  xvfb libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libnotify4 libxtst6 \
+  libxss1 libatspi2.0-0t64 libdrm2 xdg-utils >> "$logs/apt.log" 2>&1 || { cat "$logs/apt.log"; exit 1; }
+
+wait "$obsidian" || { cat "$logs/obsidian-install.log"; exit 1; }
+cat "$logs/obsidian-install.log"
+app="$HOME/Applications/obsidian-extracted/obsidian"
+if ldd "$app" | grep "not found"; then
+  echo "::error::Obsidian misses the libraries above"
+  exit 1
+fi
+# Chromium keeps its shared memory here; a VM gets half its RAM, not 64 MB.
+df -h /dev/shm

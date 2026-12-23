@@ -241,6 +241,11 @@ The master key (`ENCRYPTION_MASTER_KEY`) wraps every user's per-user DEK. Rotati
 - `Engram.Crypto.BootCanary` — boot-time current-key-only verify; raises on mismatch.
 - M4 fallback gate — `_PREVIOUS` consulted only for users still below `ENCRYPTION_MASTER_KEY_VERSION`.
 
+> **Warning: a master key rotation can skip users (#3212).** `users.dek_version` also goes up when a user's own data key is rotated, and the run skips every user whose `dek_version` is already at the target or above. Their data key stays sealed under the old master key, and once that key is gone their notes can't be opened. Until #3212 is fixed:
+>
+> - **Pick a `<TARGET>` above the highest `dek_version` of any user**, not just the next number: `SELECT MAX(dek_version) FROM users WHERE encrypted_dek IS NOT NULL;` Use that same `<TARGET>` for `ENCRYPTION_MASTER_KEY_VERSION`.
+> - **Keep the old master key until every user's data key opens with the new one.** `MIN(dek_version) >= TARGET` in step 3 shows that only if the target was above every user's version before the run. If it was not, a skipped user passes that check too.
+
 ### Pre-rotation checklist
 
 1. **Backup the current master key** (see backup section below).
@@ -280,7 +285,7 @@ The master key (`ENCRYPTION_MASTER_KEY`) wraps every user's per-user DEK. Rotati
    WHERE encrypted_dek IS NOT NULL;
    ```
 
-   `MIN(dek_version) >= TARGET` means rotation is complete.
+   `MIN(dek_version) >= TARGET` means rotation is complete, provided `TARGET` was above every user's `dek_version` before the run (see the warning above). Otherwise skipped users pass it as well: keep the old key.
 
 4. **Rotate the canary**:
 
@@ -383,13 +388,30 @@ The orchestrator chooses the new dek_version internally (`current + 1`). Operato
 - Telemetry `[:engram, :crypto, :previous_fallback_hit]` with `status: :failed` for a single `user_id` (suggests the user's wrapped DEK was tampered — investigate before rotating).
 - A successful unauthorized decrypt on Qdrant payloads from an external IP (storage-layer leak indicator).
 
+### Rotation is off by default
+
+Every way in (Mix task, rpc, Oban worker) refuses with `:rotation_disabled` and changes nothing unless the node runs with `DEK_ROTATION_ENABLED=true` (exactly `true`; `TRUE`, `1` or an empty value refuse). Reason: a run that stops halfway (restart, deploy, error) loses the new key, and with it every row it already converted (#3198). **It is not safe to switch on until #3198 is done.** If a leaked key leaves no choice, take a database snapshot first and get the owner's yes: the snapshot is the only way back. The Mix task exits 8 and the worker discards a job that runs while the switch is off.
+
+**Before switching on, cancel unfinished rotation jobs.** A job that is still waiting, or parked by a rebuild (`suspended`), was never refused and starts by itself once the switch is on. List them:
+
+    SELECT id, state, args FROM oban_jobs
+    WHERE worker = 'Engram.Workers.RotateUserDek'
+      AND state NOT IN ('completed', 'discarded', 'cancelled');
+
+If one is `executing`, a rotation is running: let it finish, because cancelling kills it halfway. Otherwise cancel them in a remote console, then run the query again and expect no rows:
+
+    import Ecto.Query
+    Oban.cancel_all_jobs(from j in Oban.Job, where: j.worker == "Engram.Workers.RotateUserDek")
+
+Unset the variable again after the rotation.
+
 ### Pre-rotation checks
 
 1. Confirm no other rotation is in flight for this user:
 
        psql $DATABASE_URL -c "SELECT id, dek_rotation_locked_at FROM users WHERE id = :user_id;"
 
-   If `dek_rotation_locked_at` is non-null and < 10 min ago, a rotation is already running. Wait for it to finish before re-issuing. Stale locks (> 10 min) are auto-takeover'd by `RotationLock.acquire/2`.
+   If `dek_rotation_locked_at` is set, **stop, whatever its age.** Under 10 minutes a rotation is most likely running: let it finish. Older than that, it is either a long run still going or one that was cut off. Do not start another: `RotationLock.acquire/2` would take the old lock over, and a new run cannot open the rows the first one converted (#3198). Find out which it is; a run that was cut off is a restore from the snapshot, see "Folder rows" below.
 
 2. Capture the rollback reference:
 
@@ -413,7 +435,7 @@ Production (release rpc — synchronous, fits short rotations < 1 min). Prod is 
 
     # (Staging on FastRaid: docker exec engram /app/bin/engram rpc "...")
 
-Production (Oban worker — preferred for long rotations that must survive node restarts):
+Production (Oban worker, for rotations too long for an rpc call). It does **not** survive a restart: a deploy or a node restart in the middle loses the new key, like every other way in (#3198). Hold deploys until it is done:
 
     Engram.Workers.RotateUserDek.new(%{"user_id" => <ID>}) |> Oban.insert()
 
@@ -429,11 +451,11 @@ A mid-rotation crash is an operator restore, not a rerun. Every `rotate_user` ca
 
 - 1k notes: ~10s
 - 10k notes: ~60s
-- 100k notes: not yet benchmarked. If > 1 min outage is unacceptable, prefer the Oban worker route and operate during a planned maintenance window.
+- 100k notes: not yet benchmarked. The user is locked out for the whole run on every route, and no route survives a restart (#3198), so use a planned window with deploys on hold.
 
 ### Telemetry to watch
 
-- `[:engram, :crypto, :rotate, :dek]`, one event per rotation, status in metadata. A failed status means investigate immediately.
+- `[:engram, :crypto, :rotate, :dek]`, one event per rotation, status in metadata. A failed status means investigate immediately, except with `reason_label` `rotation_disabled`: that is a refusal by the switch, and nothing was changed.
 - `[:engram, :crypto, :rotate, :dek, :row_failed]`, a row that failed to re-encrypt mid-sweep.
 
 ### Verify completion
@@ -467,26 +489,21 @@ If the rotation crashed mid-attachment (BEAM died between the S3 PUT and the sec
 
 Stale-lock takeover (after 10 min) is REFUSED in this state — `acquire/1` returns `{:error, :half_state_pending}`, the worker discards `:half_state_pending`, the Mix task exits with code 5. This is intentional: a fresh rotation would generate a different DEK and corrupt the half-rotated S3 blobs irreversibly.
 
-Recovery steps:
+Notes and folders are converted before attachments, so they are already under the lost key too. **Do not clear the lock or `dek_version_pending` and do not run the rotation again:** that unlocks an account whose notes can't be read.
 
-1. Identify the half-rotated attachments:
+Recovery:
+
+1. Leave the user locked, so nothing new is written.
+2. List the half-rotated attachments, for the record:
 
        SELECT id, vault_id, storage_key, dek_version, dek_version_pending FROM attachments
         WHERE user_id = :user_id AND dek_version_pending IS NOT NULL;
 
-2. For each `storage_key`, restore the previous version from S3 versioning (the version BEFORE the failed PUT). The AWS S3 console exposes the version history.
+3. Restore the user's data from the database snapshot taken before the rotation, as for any other interrupted run (see "Folder rows" above). The lock and `dek_version_pending` come back as they were before it.
+4. The rotation also overwrote stored files (attachments in the v1 format), not only the half-rotated ones. The restored rows need the versions from before the rotation: bring those back from S3 versioning.
+5. Check that the user's notes and attachments open before telling them it is fixed.
 
-3. Once all S3 blobs are restored, clear the pending column and the user lock in one transaction:
-
-       BEGIN;
-       UPDATE attachments SET dek_version_pending = NULL
-         WHERE user_id = :user_id AND dek_version_pending IS NOT NULL;
-       UPDATE users SET dek_rotation_locked_at = NULL WHERE id = :user_id;
-       COMMIT;
-
-4. Re-run the rotation. Since the S3 blobs are now back at the pre-rotation state and `dek_version` was never bumped on those rows, the sweep proceeds normally under a fresh DEK.
-
-If S3 versioning is not available or the restore fails, the data is lost — the only recourse is to delete the affected attachment rows and notify the user. There is no way to recover the in-flight DEK from a dead BEAM heap.
+Without a snapshot, what was already converted is lost: there is no way to recover the new key from a dead process.
 
 ---
 

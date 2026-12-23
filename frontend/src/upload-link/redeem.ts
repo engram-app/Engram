@@ -18,9 +18,10 @@ interface LinkSession {
 
 /** `unavailable`: the server refused the token (used, expired, revoked,
  *  unknown). `network`: no answer we could read (offline, a CORS preflight a
- *  chat host's sandbox origin failed, a rate limit, a 5xx), so the token may
- *  still be unspent and the plain link can still work. */
-type RedeemFailure = "unavailable" | "network";
+ *  chat host's sandbox origin failed, a 5xx), so the token may
+ *  still be unspent and the plain link can still work. `busy`: a rate limit;
+ *  the token is unspent and works again in a minute. */
+type RedeemFailure = "unavailable" | "network" | "busy";
 
 type Redeemed = { ok: true; session: LinkSession } | { ok: false; reason: RedeemFailure };
 
@@ -66,6 +67,9 @@ async function redeem(token: string): Promise<Redeemed> {
 		if (res.status === 410) {
 			return { ok: false, reason: "unavailable" };
 		}
+		if (res.status === 429) {
+			return { ok: false, reason: "busy" };
+		}
 		if (!res.ok) {
 			return { ok: false, reason: "network" };
 		}
@@ -80,9 +84,20 @@ async function redeem(token: string): Promise<Redeemed> {
 // effects twice; a second run would find the hash already cleared.
 let started: Promise<Redeemed> | null = null;
 
+async function redeemOnce(): Promise<Redeemed> {
+	const token = takeLinkToken();
+	const result = await redeem(token);
+	if (!result.ok && result.reason !== "unavailable") {
+		// Unspent, or perhaps so: the reload the page asks for needs it back.
+		const { pathname, search } = window.location;
+		window.history.replaceState(null, "", `${pathname}${search}#${token}`);
+	}
+	return result;
+}
+
 /** Redeem the link in this page's URL, once. */
 function redeemFromLocation(): Promise<Redeemed> {
-	started ??= redeem(takeLinkToken());
+	started ??= redeemOnce();
 	return started;
 }
 

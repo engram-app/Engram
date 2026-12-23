@@ -803,8 +803,7 @@ defmodule Engram.NotesBatchSetBasedTest do
     # One request is one transaction under the vault lock, so its size is
     # capped (Engram.Batch.batch_request_max/0); the e2e harness chunks to 500.
     test "batch_delete_notes refuses 501 ids and deletes nothing", %{user: user, vault: vault} do
-      notes = for _ <- 1..501, do: insert(:note, user: user, vault: vault)
-      ids = Enum.map(notes, & &1.id)
+      ids = Engram.Fixtures.insert_built!(build_list(501, :note, user: user, vault: vault))
 
       assert {:error, :batch_too_large} = Notes.batch_delete_notes(user, vault, ids)
       assert is_nil(Engram.Fixtures.raw_note_row!(user, hd(ids)).deleted_at)
@@ -816,14 +815,12 @@ defmodule Engram.NotesBatchSetBasedTest do
       assert {:error, :batch_too_large} = Notes.batch_move_notes(user, vault, ids, {:path, "X"})
     end
 
-    @tag timeout: 120_000
     test "rename_folder handles >500-row cascades (rows + tombstones)", %{
       user: user,
       vault: vault
     } do
-      for i <- 1..501 do
-        Engram.Fixtures.insert_note!(user, vault, %{path: "BigStamp/n#{i}.md", content: "x"})
-      end
+      entries = for i <- 1..501, do: %{path: "BigStamp/n#{i}.md", content: "x"}
+      Engram.Fixtures.insert_notes!(user, vault, entries)
 
       {:ok, _marker} = Notes.create_folder_marker(user, vault, "BigStamp")
 

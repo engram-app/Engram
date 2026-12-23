@@ -116,6 +116,13 @@ defmodule Engram.PromEx.Indexing do
       `..._keyword_searches_total` (searches run keyword-only). No per-user
       series, by design.
 
+  `engram_prom_ex_indexing_queue_oldest_age_seconds` (polled, `max`) is the
+  oldest due `:indexing` job's wait, and
+  `engram_prom_ex_indexing_link_rewrite_held_total{reason}` counts rewrite pages
+  held by database pressure.
+  `engram_prom_ex_indexing_link_rewrite_reused_name_left_total` counts links a
+  rename left as typed because another note took the old name since (#3155).
+
   Cardinality contract: only `:outcome`/`:reason`/`:kind`/`:dense`/`:missed`/`:trigger`
   (closed enums) and `:http_status` (an HTTP status). NEVER add note_id, user_id, or vault_id.
   """
@@ -125,6 +132,9 @@ defmodule Engram.PromEx.Indexing do
   require Logger
 
   @link_rewrite_failed_event [:engram, :links, :rewrite, :failed]
+  @link_rewrite_held_event [:engram, :links, :rewrite, :held]
+  @link_rewrite_reused_event [:engram, :links, :rewrite, :reused_name_left]
+  @queue_age_event [:engram, :indexing, :queue_age]
   @stale_points_leaked_event [:engram, :indexing, :stale_points_leaked]
   @rebuild_halted_event [:engram, :rebuild, :halted]
   @rebuild_drift_event [:engram, :rebuild, :drift_parked]
@@ -196,7 +206,62 @@ defmodule Engram.PromEx.Indexing do
           )
         ]
       )
-    ]
+    ] ++ queue_age_polling(prefix, opts)
+  end
+
+  # Off in the test suite (`config/test.exs`): the poller has no sandbox
+  # owner, so it would query on whichever test's connection is shared, and be
+  # cut off mid-query when that test ends.
+  defp queue_age_polling(prefix, opts) do
+    if Application.get_env(:engram, :queue_age_poll, true) do
+      [
+        Polling.build(
+          :engram_indexing_queue_age_polling_metrics,
+          Keyword.get(opts, :queue_age_poll_rate, :timer.seconds(30)),
+          {__MODULE__, :execute_queue_age, []},
+          [
+            last_value(prefix ++ [:queue_oldest_age_seconds],
+              event_name: @queue_age_event,
+              measurement: :oldest_age_s,
+              description:
+                "Seconds the oldest available :indexing job has been due; 0 when none. " <>
+                  "Same DB value on every node: max."
+            )
+          ]
+        )
+      ]
+    else
+      []
+    end
+  end
+
+  # One probe per priority: the index is (state, queue, priority, scheduled_at),
+  # so a bare `min(scheduled_at)` reads every waiting job. `clock_timestamp/0`,
+  # not `now()`: the age is at read time.
+  @queue_age_sql """
+  SELECT COALESCE(GREATEST(EXTRACT(EPOCH FROM
+    (clock_timestamp() AT TIME ZONE 'utc') - min(j.scheduled_at)), 0), 0)::int
+  FROM generate_series(0, 9) AS p(priority)
+  CROSS JOIN LATERAL (
+    SELECT scheduled_at FROM oban_jobs
+    WHERE state = 'available' AND queue = 'indexing' AND priority = p.priority
+    ORDER BY scheduled_at
+    LIMIT 1
+  ) AS j
+  """
+
+  @doc false
+  # #3060 S5 gate 6: how long other work has waited on `:indexing`. 0 is
+  # emitted when nothing waits, so `last_value` never freezes on an old age.
+  # Ten short index descents; a failed read is skipped, as the ledger poll's is.
+  @spec execute_queue_age() :: :ok
+  def execute_queue_age do
+    %{rows: [[age]]} = Engram.Repo.query!(@queue_age_sql)
+    :telemetry.execute(@queue_age_event, %{oldest_age_s: age}, %{})
+  rescue
+    e -> poll_skipped("indexing queue age", inspect(e.__struct__))
+  catch
+    kind, _ -> poll_skipped("indexing queue age", Atom.to_string(kind))
   end
 
   @doc false
@@ -307,6 +372,21 @@ defmodule Engram.PromEx.Indexing do
               ":reason is a closed set — known pipeline error atoms plus " <>
               ":exception/:other buckets (RewriteNoteLinks.telemetry_failure_reason/1).",
           tags: [:reason]
+        ),
+        sum(
+          metric_prefix ++ [:link_rewrite, :held, :total],
+          event_name: @link_rewrite_held_event,
+          measurement: :count,
+          description:
+            "Link-rewrite pages snoozed because the database was under pressure, by " <>
+              "Throttle.pressure/0 reason.",
+          tags: [:reason]
+        ),
+        sum(
+          metric_prefix ++ [:link_rewrite, :reused_name_left, :total],
+          event_name: @link_rewrite_reused_event,
+          measurement: :count,
+          description: "Links newer than a rename, left as typed: another note holds the name."
         ),
         sum(
           metric_prefix ++ [:stale_points_leaked, :total],

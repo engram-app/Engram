@@ -29,6 +29,7 @@ defmodule Engram.NotesWholeVaultPlanTest do
   alias Engram.Cache
   alias Engram.DataMigrations
   alias Engram.FieldCatalogHelpers
+  alias Engram.Fixtures
   alias Engram.Notes
   alias Engram.Notes.FieldCatalog
   alias Engram.QueryPlan
@@ -75,54 +76,27 @@ defmodule Engram.NotesWholeVaultPlanTest do
     _ = FieldCatalogHelpers.write_indexed!(user, vault, "T.md", "---\nstatus: draft\n---\nbody")
 
     filler = fn attrs ->
-      insert(
+      build(
         :note,
         [
           user: user,
           vault: vault,
-          path_hmac: :crypto.strong_rand_bytes(32),
           folder_hmac: root,
           basename_hmac: :crypto.strong_rand_bytes(32)
         ] ++ attrs
       )
     end
 
-    for _ <- 1..@filler, do: filler.([])
-    for _ <- 1..@trashed, do: filler.(deleted_at: DateTime.utc_now())
-    for _ <- 1..@other_vaults, do: copy_vault(vault)
+    live = for _ <- 1..@filler, do: filler.([])
+    trashed = for _ <- 1..@trashed, do: filler.(deleted_at: DateTime.utc_now())
+    Fixtures.insert_built!(live ++ trashed)
+    Fixtures.copy_vault!(vault, @other_vaults)
 
     Repo.query!("ALTER TABLE notes ALTER COLUMN user_id SET (n_distinct = 40)")
     Repo.query!("ALTER TABLE notes ALTER COLUMN vault_id SET (n_distinct = 40)")
     Repo.query!("ANALYZE notes")
 
     %{user: user, vault: vault, ids: Enum.map(real, & &1.id)}
-  end
-
-  # The vault's rows again under another user and vault, in one statement.
-  # A live copy names the other vault's root row; the rest no folder row.
-  defp copy_vault(vault) do
-    other = insert(:user)
-    to = insert(:vault, user: other)
-
-    %{rows: cols} =
-      Repo.query!("""
-      SELECT quote_ident(column_name) FROM information_schema.columns
-      WHERE table_name = 'notes' AND is_generated = 'NEVER'
-        AND column_name NOT IN ('id', 'user_id', 'vault_id', 'folder_ref_id')
-      """)
-
-    cols = Enum.map_join(cols, ", ", &hd/1)
-
-    # A live copy names the other vault's root row (`notes_live_folder_ref_check`).
-    Engram.FolderRows.insert_placeholder_root!(to.id)
-
-    Repo.query!(
-      "INSERT INTO notes (id, user_id, vault_id, folder_ref_id, #{cols}) " <>
-        "SELECT gen_random_uuid(), $1, $2, " <>
-        "CASE WHEN kind = 'note' AND deleted_at IS NULL THEN $2::uuid END, #{cols} " <>
-        "FROM notes WHERE vault_id = $3",
-      [Ecto.UUID.dump!(other.id), Ecto.UUID.dump!(to.id), Ecto.UUID.dump!(vault.id)]
-    )
   end
 
   # The vault's live rows from `notes_user_vault_live`, nowhere else.

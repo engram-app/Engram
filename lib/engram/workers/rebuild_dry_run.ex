@@ -54,21 +54,30 @@ defmodule Engram.Workers.RebuildDryRun do
   def timeout(_job), do: :timer.minutes(30)
 
   @impl Oban.Worker
-  def perform(%Oban.Job{args: %{"user_id" => user_id}}) do
-    if Rebuild.mode() == :dry_run, do: plan_user(user_id), else: {:cancel, :not_dry_run}
+  def perform(%Oban.Job{args: %{"user_id" => user_id} = args}) do
+    cond do
+      Rebuild.mode() != :dry_run -> {:cancel, :not_dry_run}
+      # A node the chunker setting has not reached yet, or a job of an older
+      # dry run. Cancelled, so the next coordinator run queues the user again.
+      Map.get(args, "chunker", 5) != chunker() -> {:cancel, :other_chunker}
+      true -> plan_user(user_id)
+    end
   end
 
   def perform(%Oban.Job{id: id}) do
     if Rebuild.mode() == :dry_run, do: coordinate(id), else: :ok
   end
 
+  defp chunker, do: elem(Rebuild.build_versions(), 0)
+
   defp coordinate(self_id) do
+    :ok = Rebuild.drop_old_pass()
     queued = MapSet.new(planner_user_ids())
     missing = Enum.reject(TenantScan.stream_user_ids(), &MapSet.member?(queued, &1))
 
     _ =
       missing
-      |> Enum.map(&new(%{user_id: &1}, priority: 9))
+      |> Enum.map(&new(%{user_id: &1, chunker: chunker()}, priority: 9))
       |> Enum.chunk_every(500)
       |> Enum.each(&Oban.insert_all/1)
 
@@ -80,7 +89,10 @@ defmodule Engram.Workers.RebuildDryRun do
       {:ok, budget} ->
         Logger.info(
           "rebuild_dry_run: sealed",
-          Metadata.with_category(:info, :oban, budget_tokens: budget, skipped_count: pending())
+          Metadata.with_category(:info, :oban,
+            budget_tokens: budget,
+            skipped_count: Rebuild.unplanned_count()
+          )
         )
 
         :ok
@@ -91,12 +103,15 @@ defmodule Engram.Workers.RebuildDryRun do
     end
   end
 
-  # Users with a planner job that has not been discarded or cancelled.
+  # Users with a planner job for this build's chunker that has not been
+  # discarded or cancelled. A finished job of an older dry run must not count:
+  # the seal would then budget an empty manifest.
   defp planner_user_ids do
     from(j in Oban.Job,
       where:
         j.worker == ^inspect(__MODULE__) and j.state not in ["discarded", "cancelled"] and
-          fragment("? \\? 'user_id'", j.args),
+          fragment("? \\? 'user_id'", j.args) and
+          fragment("coalesce((?->>'chunker')::int, 5)", j.args) == ^chunker(),
       select: fragment("?->>'user_id'", j.args)
     )
     |> Repo.all()
@@ -112,14 +127,6 @@ defmodule Engram.Workers.RebuildDryRun do
     )
     |> Repo.one()
     |> Kernel.==(1)
-  end
-
-  # Dead-man rows still pending: notes whose planning crashed.
-  defp pending do
-    Rebuild.each_tenant(fn repo ->
-      repo.aggregate(from(m in Manifest, where: is_nil(m.planned_at)), :count)
-    end)
-    |> Enum.sum()
   end
 
   defp plan_user(user_id) do

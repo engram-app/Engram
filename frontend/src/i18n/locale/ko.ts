@@ -1,6 +1,20 @@
 import type { Catalog } from "../translate";
 
 export default {
+	"“{name}” may have changed after you deleted it, so it was kept. Delete it again if you still want to.":
+		'"{name}"은 삭제 후 변경되었을 수 있으므로 보존되었습니다. 삭제를 원하시면 다시 삭제해주세요.',
+	"“{name}” was changed after you deleted it, so it was kept.":
+		'"{name}"은 삭제 후 변경되었으므로 보존되었습니다.',
+	"“{name}” was moved, renamed or deleted elsewhere, so your change was not made.":
+		'"{name}"이 다른 곳에서 이동, 이름 변경 또는 삭제되었으므로 변경 사항이 적용되지 않았습니다.',
+	"Delete failed.": "삭제에 실패했습니다.",
+	"Rename failed.": "이름 변경에 실패했습니다.",
+	"The server did not accept “{name}”. It is still in this browser: rename or copy it.":
+		'서버에서 "{name}"을 받아들이지 않았습니다. 이 브라우저에 아직 남아 있으니 이름을 바꾸거나 복사하세요.',
+	"“{name}” isn't saved on the server yet. Still trying.":
+		'"{name}"은 아직 서버에 저장되지 않았습니다. 계속 시도 중입니다.',
+	"“{name}” isn't deleted on the server yet. Still trying.":
+		'"{name}"은 아직 서버에서 삭제되지 않았습니다. 계속 시도 중입니다.',
 	"You've hit your note limit — upgrade to add more.":
 		"노트 제한에 도달했습니다. 더 많은 노트를 사용하려면 업그레이드하세요.",
 	"Changes can't be saved: your account can't sync right now.":
@@ -13,8 +27,6 @@ export default {
 	"Note no longer exists.": "해당 노트는 더 이상 존재하지 않습니다.",
 	"Folder no longer exists.": "해당 폴더는 더 이상 존재하지 않습니다.",
 	"File no longer exists.": "파일이 더 이상 존재하지 않습니다.",
-	"Rename failed.": "이름 변경에 실패했습니다.",
-	"Delete failed.": "삭제에 실패했습니다.",
 	"Reconnecting — can't create notes while offline.":
 		"다시 연결 중입니다. 오프라인 상태에서는 노트를 만들 수 없습니다.",
 	"Couldn't create the note. Try again.": "노트 생성에 실패했습니다. 다시 시도해 주세요.",
@@ -442,6 +454,8 @@ export default {
 	"Payment due {date}": "결제 예정 {date}",
 	"Next billing {date}": "다음 결제 예정일: {date}",
 	Clear: "지우기",
+	"{pct}%": "{pct}%",
+	"Uploading {name}": "{name} 업로드 중",
 	"Search vaults": "보관함 검색",
 	Read: "읽기",
 	Write: "편집 권한",
@@ -1274,36 +1288,88 @@ export default {
 	"Theme: light": "테마: 밝음",
 	"Theme: dark": "테마: 어두움",
 	"Theme: system": "테마: 시스템",
-	"Opening your upload link...": "업로드 링크를 엽니다...",
-	"Link unavailable": "링크를 사용할 수 없습니다",
-	"This link was already used or has expired. Ask the assistant for a new one.":
-		"이 링크는 이미 사용되었거나 만료되었습니다. 어시스턴트에게 새 링크를 요청하세요.",
-	"Drop files here or choose files": "파일을 여기에 드래그하거나 파일을 선택하세요",
+	"Saves to {place}": "{place}에 저장합니다",
+	"Saves to your vault": "보관함에 저장합니다",
+	"Drop to upload": "파일을 올려주세요",
+	"Drop files here": "여기에 파일을 드래그하세요",
+	"Choose files": "파일 선택",
 	"Your device can only pick one file at a time. Add files one at a time.":
 		"기기는 한 번에 하나의 파일만 선택할 수 있습니다. 파일을 하나씩 추가하세요.",
+	"Vault:": "보관함:",
+	"Path:": "경로:",
 	"This browser cannot prepare uploads.": "이 브라우저는 업로드를 준비할 수 없습니다.",
-	"Uploads from this link stopped. Ask the assistant again.":
-		"이 링크를 통한 업로드가 중단되었습니다. 어시스턴트에게 다시 요청하세요.",
+	"This file is too big to upload.": "이 파일은 업로드하기에 너무 큽니다.",
+	"Connection lost.": "연결이 끊어졌습니다.",
 	"A file with this name and five numbered copies already exist.":
 		"같은 이름의 파일이 이미 다섯 개 있습니다.",
-	"Over the limit for this account.": "이 계정의 제한을 초과했습니다.",
-	"This link expired. Ask the assistant for a new one.":
-		"이 링크가 만료되었습니다. 어시스턴트에게 새 링크를 요청하세요.",
+	"This account is suspended. Contact support.": "이 계정은 정지되었습니다. 지원팀에 문의하세요.",
+	"This vault is read-only for this link.": "이 링크는 읽기 전용입니다.",
+	"This link expired or was turned off. Ask the assistant for a new one.":
+		"이 링크가 만료되었거나 비활성화되었습니다. 어시스턴트에게 새 링크를 요청하세요.",
+	"Uploads from this link stopped. Ask the assistant for a new one.":
+		"이 링크를 통한 업로드가 중단되었습니다. 어시스턴트에게 새 링크를 요청하세요.",
+	"Executable files can't be uploaded.": "실행 파일은 업로드할 수 없습니다.",
 	"Upload failed.": "업로드에 실패했습니다.",
+	"{count} more files": { other: "{count} 개의 파일 더" },
+	"Opening your upload link...": "업로드 링크를 엽니다...",
+	"Link unavailable": "링크를 사용할 수 없습니다",
+	"Can't reach Engram": "Engram에 연결할 수 없습니다",
+	"Too many tries. Wait a minute and reload.":
+		"시도 횟수가 너무 많습니다. 잠시 기다린 후 다시 로드하세요.",
+	"Check your connection, then open the link again.":
+		"연결 상태를 확인한 후 링크를 다시 시도해 주세요.",
+	"This link was already used or has expired. Ask the assistant for a new one.":
+		"이 링크는 이미 사용되었거나 만료되었습니다. 어시스턴트에게 새 링크를 요청하세요.",
+	"Tap to choose files": "파일을 선택하려면 탭하세요",
+	"Not uploaded": "업로드되지 않음",
 	"{name}: this file type is not allowed.": "{name}: 이 파일 형식은 허용되지 않습니다.",
+	"{name}: {reason}": "{name}: {reason}",
+	"Markdown and canvas files are notes, not attachments.":
+		"마크다운 및 캔버스 파일은 첨부 파일이 아닌 노트입니다.",
 	"{name}: over this link's limit.": "{name}: 이 링크의 제한을 초과했습니다.",
-	"Uploading to {vault} / {folder} (owner {owner})":
-		"{vault} / {folder}에 업로드 중 (소유자: {owner})",
-	"Uploading to {vault} (owner {owner})": "{vault}에 업로드 중 (소유자: {owner})",
-	"{files} files and {bytes} left. Link expires {when}.":
-		"{files}개의 파일이 남았고, {bytes}개가 아직 업로드되지 않았습니다. 링크 만료 예정: {when}.",
-	"{count} files added to {folder}. You can close this tab and tell the assistant.": {
-		other: "{folder}에 {count}개의 파일이 추가되었습니다. 이 탭을 닫고 어시스턴트에게 알려주세요.",
+	"{files} and {bytes} left": "{files}개, {bytes}개 남음",
+	"{done} of {total} files saved": "{total}개 중 {done}개 저장됨",
+	Saved: "저장됨",
+	"Saved as {name}": "{name}으로 저장됨",
+	"Waiting for your connection…": "연결을 기다리는 중입니다…",
+	"Finishing…": "완료 중…",
+	"Uploading…": "업로드 중…",
+	Waiting: "대기 중",
+	"Try again: {name}": "다시 시도: {name}",
+	"Add more files": "더 많은 파일을 추가하세요",
+	"Tell the assistant": "어시스턴트에게 알려주세요",
+	"{done} of {total} files saved to {place}":
+		"{place}에 {total}개의 파일이 {done}개 저장되었습니다",
+	"Upload a file to": "다음으로 파일 업로드:",
+	"Upload files to": "다음 파일들 업로드:",
+	"Tell the assistant you are done, or add more files.":
+		"어시스턴트에게 완료되었음을 알리거나, 더 많은 파일을 추가하세요.",
+	"Tell the assistant you are done.": "어시스턴트에게 완료되었음을 알리세요.",
+	"This link works until {when}, or {minutes} minutes without activity.":
+		"이 링크는 {when}까지 유효하거나, 활동이 없을 경우 {minutes}분 후에 만료됩니다.",
+	"Vault owner: {owner}": "보관함 소유자: {owner}",
+	"Try all files again": "모든 파일 다시 시도",
+	"{count} files not added: already in the list with the same names and sizes.": {
+		other:
+			"{count} 파일이 추가되지 않았습니다: 동일한 이름과 크기를 가진 파일이 이미 목록에 있습니다.",
 	},
+	"{count} files saved": { other: "{count}개의 파일 저장됨" },
+	"{count} more files refused.": { other: "{count}개의 파일 더 거부됨." },
+	"{count} files saved to {place}": { other: "{count}개의 파일이 {place}에 저장되었습니다" },
 	"Open upload page": "업로드 페이지 열기",
-	"Waiting for the assistant...": "비서 연결 중...",
-	"Uploads cannot run inside this chat. Open the upload page instead.":
-		"업로드는 이 채팅 내에서 실행할 수 없습니다. 업로드 페이지를 열어주세요.",
+	"Upload files to Engram": "파일을 Engram에 업로드합니다",
+	"Still waiting for your upload link. If none comes, ask the assistant again.":
+		"업로드 링크를 기다리는 중입니다. 링크가 없으면 어시스턴트에게 다시 문의하세요.",
+	"Waiting for your upload link...": "업로드 링크를 기다리는 중입니다...",
+	"No upload box was made. Ask again.": "업로드 박스가 생성되지 않았습니다. 다시 시도해 주세요.",
+	"This upload link has expired. Ask for a new one.":
+		"이 업로드 링크가 만료되었습니다. 새 링크를 요청하세요.",
+	"Uploads can't run in this chat.": "이 채팅에서는 업로드가 지원되지 않습니다.",
+	"Too many tries. Wait a minute and try again.":
+		"시도 횟수가 너무 많습니다. 1분 후에 다시 시도해 주세요.",
+	"This upload link was already used. {count} files were saved.": {
+		other: "이 업로드 링크는 이미 사용되었습니다. {count}개의 파일이 저장되었습니다.",
+	},
 	"Click to rename": "이름을 변경하려면 클릭하세요",
 	"File details": "파일 정보",
 	Size: "크기",
@@ -1347,25 +1413,23 @@ export default {
 	"Uploaded {name}": "{name}을 업로드했습니다",
 	"Uploaded {count} files to {folder}": { other: "{folder}에 파일 {count}개를 업로드했습니다" },
 	"Uploaded {count} files": { other: "업로드된 파일 {count}개" },
-	"Uploading…": "업로드 중…",
 	"Waiting to retry": "재시도 대기 중",
-	"{size} · {type}": "{size} · {type}",
-	unknown: "알 수 없음",
 	"Upload attachments": "첨부 파일 업로드",
 	"No folders yet. Files go to the top of your vault.":
 		"아직 폴더가 없습니다. 파일은 보관함의 최상위에 표시됩니다.",
-	"Uploading {name}": "{name} 업로드 중",
-	"{pct}%": "{pct}%",
+	"{size} · {type}": "{size} · {type}",
+	unknown: "알 수 없음",
 	"Upload more": "더 업로드",
 	Upload: "업로드",
 	"Upgrade to upload attachments": "첨부 파일 업로드를 위해 업그레이드하세요",
 	"Free tier: text files only": "무료 버전: 텍스트 파일만 가능합니다",
 	"This file is over your plan's size limit.": "이 파일은 구독 제한 용량을 초과했습니다.",
 	"Your storage is full.": "저장 공간이 가득 찼습니다.",
-	"Upgrade required": "업그레이드가 필요합니다",
+	"This link can't take any more files. Ask the assistant for a new link.":
+		"이 링크는 더 이상 파일을 받을 수 없습니다. 새로운 링크를 요청하세요.",
+	"This file can't be uploaded.": "이 파일을 업로드할 수 없습니다.",
 	"Executable files don't sync.": "실행 파일은 동기화되지 않습니다.",
 	"Upload failed. Try again.": "업로드 실패. 다시 시도하세요.",
-	"{name}: {reason}": "{name}: {reason}",
 	"Files too large": "파일 크기가 너무 큽니다",
 	"Not enough storage": "저장 공간이 부족합니다",
 	"There isn't enough room left on your {plan} plan for this file.":
@@ -1641,8 +1705,8 @@ export default {
 	Move: "이동",
 	"Keep both to move them with a number added to the name.": "이름을 변경하여 함께 이동합니다.",
 	"Keep both": "둘 다 유지하세요",
-	"{folder} already has files with these {count} names": {
-		other: '"{folder}"에는 이미 이러한 이름의 {count} 파일이 있습니다',
+	"{count} files have names already used in {folder}": {
+		other: "{count}개의 파일이 {folder}에서 이미 사용된 이름과 같습니다",
 	},
 	"These {count} files would share a name with others in {folder}": {
 		other: "이 {count} 파일들은 {folder} 내의 다른 파일들과 동일한 이름을 가질 수 있습니다",

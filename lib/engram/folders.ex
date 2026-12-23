@@ -42,6 +42,7 @@ defmodule Engram.Folders do
   alias Engram.Attachments.WriteStop, as: AttachmentWriteStop
   alias Engram.Billing
   alias Engram.Crypto
+  alias Engram.Folders.CreateGate
   alias Engram.Folders.MarkerStop
   alias Engram.Folders.Rows
   alias Engram.Folders.Wire
@@ -170,6 +171,9 @@ defmodule Engram.Folders do
   A call that can write nothing (empty, all-root, or over the batch cap)
   spends nothing.
 
+  At most a few calls per user run at once (`Engram.Folders.CreateGate`); one
+  that finds no slot in time gets the same `:rate_limited` error.
+
   A re-create of a live folder changes nothing, so it broadcasts nothing; a
   peer would only re-poll `/folders/explicit` for it.
 
@@ -183,14 +187,21 @@ defmodule Engram.Folders do
     # Validate first: a request that can write nothing (empty, all-root, over
     # the batch cap) spends no budget.
     with {:ok, [_ | _], _rejected} <- Notes.prepare_folder_inputs(inputs),
-         :ok <- spend_create_budget(user),
-         {:ok, %{folders: entries}} = ok <- Notes.create_folder_markers(user, vault, inputs) do
+         {:ok, %{folders: entries}} = ok <-
+           CreateGate.run(user.id, fn -> spend_and_create(user, vault, inputs) end) do
       broadcast_created(user, vault, entries, opts[:origin_device_id])
       ok
     else
       {:ok, [], rejected} -> {:ok, %{folders: [], rejected: rejected}}
       {:error, _} = err -> err
     end
+  end
+
+  # Budget inside the slot: a call the gate refuses spends nothing, so a burst
+  # does not use up the budget its batched retry needs.
+  defp spend_and_create(user, vault, inputs) do
+    with :ok <- spend_create_budget(user),
+         do: Notes.create_folder_markers(user, vault, inputs)
   end
 
   defp spend_create_budget(user) do
@@ -723,7 +734,8 @@ defmodule Engram.Folders do
       {:ok,
        %{
          notes: length(n.restored),
-         folders: folders,
+         # Markers stopped, a revived folder is its row, not a marker.
+         folders: folders + length(explicit),
          attachments: length(a.restored),
          skipped: notes.skipped ++ atts.skipped ++ n.skipped ++ a.skipped
        }}

@@ -7,7 +7,7 @@ defmodule Engram.ServiceConfig.Overrides do
   merge, and while it rolls old and new tasks serve side by side. A row here
   moves every node within seconds and a task booted later reads the same
   row, so there is no split brain between old and new tasks. The keys left
-  are the v5 rebuild kill switch (`index_rebuild`) and the v5 step not
+  are the rebuild switch (`index_rebuild`, a flag key) and the v5 step not
   taken yet (`tenant_idf`), plus the data migrations' kill switches
   (`file_times_backfill`, `attachment_name_key`): every data migration
   added since 2026-11-06 has one (`docs/context/data-migrations-ledger.md`).
@@ -58,6 +58,7 @@ defmodule Engram.ServiceConfig.Overrides do
   import Ecto.Query
 
   alias Engram.Cache
+  alias Engram.KeywordStore.DropOrder
   alias Engram.Logger.Metadata
   alias Engram.Repo
   alias Engram.ServiceConfig.Flags
@@ -76,6 +77,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # key, so prod moves by a reviewed flags PR. Reads kwsearch only while
     # the feed is on; kwsearch errors fall back to the sparse store.
     keyword_read: {:enum, ~w(sparse tantivy)},
+    # false stops the Qdrant keyword vector writes; ignored unless reads are
+    # `tantivy` (`Engram.KeywordStore.sparse_written?/0`).
+    keyword_sparse_write: :boolean,
     # kwsearch index generations: written (one feed row per listed gen) and
     # read (`Engram.KeywordStore.Tantivy.Gens`). A new format loads as a new
     # generation beside the served one; switching reads is `kwsearch_read_gen`.
@@ -86,6 +90,10 @@ defmodule Engram.ServiceConfig.Overrides do
     payload_backfill: :boolean,
     payload_backfill_points_per_min: {:integer, 1..100_000},
     rebuild_max_disk_percent: {:integer, 1..100},
+    # Doubled chunk sizes, chunker version 6 (`Engram.Parsers.Markdown`), and
+    # the version rebuild's Voyage tokens a minute (`Engram.Rebuild`).
+    chunk_2x: :boolean,
+    rebuild_tokens_per_minute: {:integer, 1_000..10_000_000},
     # Emergency plugin-version floor (`Engram.PluginVersion.effective_minimum/0`)
     # and its kill switch (absent = on; false = every lock is ignored). The lock
     # value is a validated JSON map, never free-form.
@@ -135,11 +143,16 @@ defmodule Engram.ServiceConfig.Overrides do
     inactivity_delete_grace_days: {:integer, 0..365},
     # Most notices one sweep run mails (#3117, default 1,000); the rest wait a day.
     inactivity_email_cap_per_run: {:integer, 0..100_000},
+    # Most accounts each delete rung removes per run (default 1,000); 0 stops both.
+    inactivity_delete_cap_per_run: {:integer, 0..100_000},
     # The `NoteMeta` migration's kill switch (title/tags/links rule heal), default off.
     note_meta_backfill: :boolean,
     # F4 canvas heal (`Engram.Notes.CanvasHeal`): the bind-time heal and the
     # `CanvasShape` sweep, default off (prod needs the owner's yes).
     canvas_shape_heal: :boolean,
+    # `Engram.Notes.DriftedBody`: the history copy before a save replaces text
+    # only the stored body holds. Default ON; off is the kill switch.
+    drifted_body_copy: :boolean,
     # Direct-to-S3 client-sealed attachments (Engram #2896,
     # `Engram.Attachments.Direct.enabled?/0`), default OFF: the kill switch.
     # Off, direct start refuses every file `via: "server"` and
@@ -228,10 +241,23 @@ defmodule Engram.ServiceConfig.Overrides do
     # Release R5's owner-run boot drop of the `chunks` table
     # (`Engram.Release.ChunksContract`), default on. Flag-owned the same way.
     chunks_contract: :boolean,
+    # SQL phase 2 T2a's owner-run boot step (`Engram.Release.IndexContract`):
+    # old index drops, default on.
+    index_contract: :boolean,
     # The one-off `pg_repack` of `notes` (`Engram.Release.NotesRepack`),
     # flags-only, default OFF: `true` lets the run start, `false` or absent
     # aborts a running one.
     notes_repack: :boolean,
+    # The one-off REINDEX of SQL phase 2 batch C3 (`Engram.Release.IndexWindow`),
+    # flags-only, default OFF, same rules as `notes_repack`.
+    reindex_c3: :boolean,
+    # The window's `name_terms`/`chunk_points` primary key swap
+    # (`IndexContract.swap_keys/1`), flags-only, default OFF.
+    index_key_swap: :boolean,
+    # Stops every `IndexWindow` step, whatever its own switch says. A key of
+    # its own so the abort PR never touches the trigger PR's lines.
+    index_window_abort: :boolean,
+    index_window_check: :boolean,
     # Release N's note path write stop (`Engram.Notes.PathWrites.stop?/0`),
     # flags-only, default on: `false` writes `notes.path_*` again, until
     # release P's drop has run (then ignored).
@@ -252,10 +278,29 @@ defmodule Engram.ServiceConfig.Overrides do
     # 1,000 for the derived-text shadow compare. Default 0: off (the kill
     # switch). Metrics only, never changes a read.
     body_shadow_permille: {:integer, 0..1000},
+    # The one-off full body audit (`Engram.Workers.BodyDriftAuditRun`),
+    # flags-only, default OFF: `true` runs it once, `false` or absent stops a
+    # running one after the note in hand and re-arms it.
+    body_drift_audit: :boolean,
+    # Whether that audit also counts leftover properties
+    # (`Engram.Notes.LeftoverProperties`), flags-only, default OFF. Turning it
+    # on starts the audit over; off never does.
+    body_audit_leftovers: :boolean,
+    # Old stored bodies into version history (`Engram.Workers.BodyKeepRun`),
+    # flags-only, default OFF: `dry_run` counts, `on` copies.
+    body_keep: {:enum, ~w(off dry_run on)},
     # SQL phase 2 B2 (`Engram.Notes.BodyRead`): note text reads derive from
     # the CRDT state instead of decrypting `content_ct`. Default false (the
     # kill switch); writes still store both columns.
     body_from_state: :boolean,
+    # The one-off drop of the stored keyword vectors
+    # (`Engram.Workers.DropKeywordVectors`), flags-only, NO undo: the order
+    # (collection and backup) and, apart from it, the confirmation.
+    keyword_vector_drop: :vector_drop_order,
+    keyword_vector_drop_confirm: :vector_drop_confirm,
+    # `Engram.Workers.RebuildReport`'s hourly state line, flags-only,
+    # default OFF.
+    rebuild_report: :boolean,
     # Flags-only (`Engram.ServiceConfig.Flags.paused?/1`, `Engram.ClientGate`):
     # `[%{"id" => uuid, "until" => UTC ISO 8601}]`. Never a DB row.
     paused_accounts: :paused_accounts
@@ -277,10 +322,15 @@ defmodule Engram.ServiceConfig.Overrides do
     # off: a reviewed flags PR turns it on for prod and staging, a DB row on
     # self-host.
     canvas_shape_heal: :db_fallback,
+    # The drifted-body history copy's kill switch, default on.
+    drifted_body_copy: :db_fallback,
     # The keyword read switch (`Engram.KeywordStore.read/0`), default sparse:
     # a reviewed flags PR (with its revert PR) moves prod and staging reads to
     # kwsearch; self-host never runs kwsearch.
     keyword_read: :db_fallback,
+    # The Qdrant keyword write stop, default true (written): a reviewed flags
+    # PR on prod and staging, once reads are proven on kwsearch.
+    keyword_sparse_write: :db_fallback,
     # Direct attachments' kill switch, default off: a reviewed flags PR on
     # prod and staging, a DB row on self-host (MinIO presigns too).
     direct_attachments: :db_fallback,
@@ -301,6 +351,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # MCP staged uploads: a reviewed flags PR (with its revert PR) on prod
     # and staging, a DB row on self-host.
     mcp_staged_uploads: :db_fallback,
+    # The kwsearch reconcile's off switch (`ReconcileKeywordIndex.enabled?/0`),
+    # default on: a reviewed flags PR stops the repair on prod and staging.
+    keyword_reconcile: :db_fallback,
     # Every other DataMigration kill switch (each `enabled?/0` reading a
     # ServiceConfig key) is a flag key too, so a prod stop is a reviewed
     # flags PR, never an rpc. FlagKeysTest fails on any one left out.
@@ -318,6 +371,28 @@ defmodule Engram.ServiceConfig.Overrides do
     # The B2 body read switch: a reviewed flags PR on prod and staging, a DB
     # row on self-host.
     body_from_state: :db_fallback,
+    # The 2x re-chunk's switch, default off, and the rebuild's token pace: a
+    # reviewed flags PR on prod and staging, a DB row on self-host. On alone
+    # it embeds nothing: the pass also needs a budget sealed for chunker 6.
+    chunk_2x: :db_fallback,
+    rebuild_tokens_per_minute: :db_fallback,
+    # The rebuild's switch and its pause (a disk ceiling of 1 shuts the pace
+    # gate): prod has no rpc, so a DB row could never be changed there. In
+    # one file with `chunk_2x`, so a node loads all of them or none.
+    index_rebuild: :db_fallback,
+    rebuild_max_disk_percent: :db_fallback,
+    # kwsearch generations and the search-ranking knobs (gen 2 bundle #3095,
+    # read switch #3111): a reviewed flags PR on prod and staging, a DB row on
+    # self-host. Without these the flags parser dropped them as unknown.
+    kwsearch_write_gens: :db_fallback,
+    kwsearch_read_gen: :db_fallback,
+    kwsearch_w_quoted_pct: :db_fallback,
+    kwsearch_w_adjacent_pct: :db_fallback,
+    kwsearch_merged_avg_pct: :db_fallback,
+    kwsearch_body_avg_pct: :db_fallback,
+    fusion_rrf_k: :db_fallback,
+    fusion_keyword_weight_pct: :db_fallback,
+    fusion_exact_keyword_weight_pct: :db_fallback,
     paused_accounts: :flags_only,
     folder_path_hash_drop: :flags_only,
     notes_shape_relax: :flags_only,
@@ -325,7 +400,18 @@ defmodule Engram.ServiceConfig.Overrides do
     notes_manifest_name_build: :flags_only,
     notes_path_contract: :flags_only,
     chunks_contract: :flags_only,
+    index_contract: :flags_only,
     notes_repack: :flags_only,
+    reindex_c3: :flags_only,
+    index_key_swap: :flags_only,
+    index_window_abort: :flags_only,
+    index_window_check: :flags_only,
+    body_drift_audit: :flags_only,
+    body_audit_leftovers: :flags_only,
+    keyword_vector_drop: :flags_only,
+    keyword_vector_drop_confirm: :flags_only,
+    rebuild_report: :flags_only,
+    body_keep: :flags_only,
     path_write_stop: :flags_only,
     analytics_raw_retention: :flags_only,
     trash_purge: :flags_only,
@@ -392,6 +478,28 @@ defmodule Engram.ServiceConfig.Overrides do
   @spec delete(atom() | String.t(), keyword()) :: :ok | {:error, term()}
   def delete(key, opts \\ []) do
     with {:ok, key} <- resolve(key), :ok <- writable(key), do: change(key, :clear, opts)
+  end
+
+  @doc """
+  Writes the DB row of a key the flags file owns, which this release ignores,
+  as the value a rollback to an older release must read (that release may know
+  the key as DB-only). A no-op where no flags source is configured: there the
+  row is the live switch, and the operator's.
+  """
+  @spec pin_for_rollback(atom(), term()) :: :ok | {:error, {:invalid_value, atom(), term()}}
+  def pin_for_rollback(key, value) do
+    with true <- managed?(key), :ok <- validate(key, value) do
+      _ = write(key, {:set, value}, "rollback-pin")
+      :ok = Cache.evict(:service_overrides, :all)
+
+      Logger.warning(
+        "service override pinned for a rollback key=#{key} new=#{inspect(value)}",
+        Metadata.with_category(:warning, :data)
+      )
+    else
+      false -> :ok
+      {:error, _} = error -> error
+    end
   end
 
   # A DB write to a key the flags file owns would be shadowed by it (or, on a
@@ -644,6 +752,8 @@ defmodule Engram.ServiceConfig.Overrides do
         {:integer, range} -> is_integer(value) and value in range
         :plugin_lock -> match?({:ok, _}, Engram.PluginVersion.parse_lock(value))
         :paused_accounts -> match?({:ok, _}, Flags.parse_paused(value))
+        :vector_drop_order -> match?({:ok, _}, DropOrder.parse(value))
+        :vector_drop_confirm -> DropOrder.confirmation?(value)
       end
 
     if ok?, do: :ok, else: {:error, {:invalid_value, key, value}}

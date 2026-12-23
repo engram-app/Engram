@@ -1025,14 +1025,16 @@ defmodule EngramWeb.CrdtChannel do
                  base_sv: base_sv
                ) do
             # The note gained content this device never saw (#745): it stays,
-            # and the client gets the live row to restore it. Terminal, so
-            # the client does not retry.
+            # and the client gets the live row to restore it. Terminal for the
+            # plugin. The web may send it once more (`delete_retry_fields/3`).
             {:error, :stale_base} ->
+              retry = delete_retry_fields(user, vault, note_id)
+
               {:error,
-               %{
+               Map.merge(retry, %{
                  reason: "stale_base",
                  change: Notes.change_by_id(user, vault, note_id)
-               }}
+               })}
 
             {:error, :bad_base} ->
               {:error, %{reason: "bad_base"}}
@@ -1059,6 +1061,16 @@ defmodule EngramWeb.CrdtChannel do
       end)
 
     task.ref
+  end
+
+  # `state_vector` and `unsaved_edits` (`CrdtTransport.delete_retry_base/3`),
+  # absent when the doc cannot be read: the client then keeps the note. Call it
+  # before the row is read.
+  defp delete_retry_fields(user, vault, note_id) do
+    case CrdtTransport.delete_retry_base(user, vault, note_id) do
+      {:ok, base} -> Map.update!(base, :state_vector, &Engram.Native.encode64/1)
+      {:error, _} -> %{}
+    end
   end
 
   # The optional `mtime` / `ctime` the plugin attaches to a frame (epoch
@@ -2243,7 +2255,9 @@ defmodule EngramWeb.CrdtChannel do
           {:noreply, assign(socket, :index_room, nil)}
       end
     else
-      handle_note_room_drain(room, socket)
+      doc_id = Map.get(socket.assigns.room_doc, room)
+      {:noreply, socket} = handle_note_room_drain(room, socket)
+      {:noreply, push_room_closed(socket, doc_id)}
     end
   end
 
@@ -2295,7 +2309,7 @@ defmodule EngramWeb.CrdtChannel do
           |> assign(:rooms, Map.delete(socket.assigns.rooms, doc_id))
           |> assign(:room_doc, Map.delete(socket.assigns.room_doc, pid))
 
-        {:noreply, socket}
+        {:noreply, push_room_closed(socket, doc_id)}
     end
   end
 
@@ -2461,6 +2475,24 @@ defmodule EngramWeb.CrdtChannel do
   @spec locally_dead?(pid(), node()) :: boolean()
   def locally_dead?(room, self_node \\ node()),
     do: node(room) == self_node and not Process.alive?(room)
+
+  # Tell the client it no longer observes `doc_id`'s room, so it answers the
+  # next `crdt_doc_ready` with a STEP1 (#3190). Without it a page that keeps the
+  # note open believes it is still subscribed and ignores that announce, which
+  # is the re-attach signal the drain relies on (see `backstopped?/1`).
+  #
+  # Only for a room the SERVER took away (idle drain, room death). A client that
+  # asked (`crdt_release`) or was refused (`fence_room`) already knows. Silent
+  # while the room is still cached, i.e. it would not release yet. Clients that
+  # predate the event ignore it.
+  defp push_room_closed(socket, nil), do: socket
+
+  defp push_room_closed(socket, doc_id) do
+    if not is_map_key(socket.assigns.rooms, doc_id),
+      do: push(socket, "crdt_room_closed", %{"doc_id" => doc_id})
+
+    socket
+  end
 
   defp handle_note_room_drain(room, socket) do
     case Map.get(socket.assigns.room_doc, room) do

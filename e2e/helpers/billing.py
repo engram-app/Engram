@@ -10,12 +10,10 @@ no API hit is required (the first /me would itself 429).
 
 import json
 import logging
-import os
-import subprocess
+
+from helpers.sql import psql_checked
 
 logger = logging.getLogger(__name__)
-
-CI_POSTGRES_CONTAINER = os.environ.get("CI_POSTGRES_CONTAINER", "engram-postgres-1")
 
 # Mirror EngramWeb.ConnCase.lift_api_rps_cap!/1 — lift the caps an e2e run
 # would trip. Keep this minimal: only override the keys
@@ -77,20 +75,10 @@ def grant_test_plan(email: str) -> str:
         f"SELECT id FROM users WHERE email = '{email}';"
     )
 
-    result = subprocess.run(
-        [
-            "docker", "exec", "-i", CI_POSTGRES_CONTAINER,
-            "psql", "-U", "engram", "-d", "engram", "-tA", "-c", sql,
-        ],
-        capture_output=True, text=True, timeout=10,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(
-            f"grant_test_plan({email}) failed: {result.stderr.strip()}"
-        )
+    stdout = psql_checked(sql, f"grant_test_plan({email})", "-tA")
 
     # Last non-empty line is the user_id (from the trailing SELECT)
-    lines = [ln for ln in result.stdout.strip().splitlines() if ln.strip()]
+    lines = [ln for ln in stdout.strip().splitlines() if ln.strip()]
     if not lines:
         raise RuntimeError(
             f"grant_test_plan({email}): no user_id returned — user may not exist yet"
@@ -117,15 +105,5 @@ def grant_vault_headroom(email: str) -> None:
         "ON CONFLICT (user_id, key) DO UPDATE "
         "SET value = EXCLUDED.value, set_at = NOW();"
     )
-    result = subprocess.run(
-        [
-            "docker", "exec", "-i", CI_POSTGRES_CONTAINER,
-            "psql", "-U", "engram", "-d", "engram", "-tA", "-c", sql,
-        ],
-        capture_output=True, text=True, timeout=10,
-    )
-    if result.returncode != 0:
-        raise RuntimeError(
-            f"grant_vault_headroom({email}) failed: {result.stderr.strip()}"
-        )
+    psql_checked(sql, f"grant_vault_headroom({email})", "-tA")
     logger.info("Lifted vaults_cap for %s", email)

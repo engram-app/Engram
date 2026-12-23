@@ -55,8 +55,7 @@ defmodule EngramWeb.LimitResponse do
       "limit_key" => limit_key && Atom.to_string(limit_key),
       "limit" => limit,
       "current" => current,
-      # One reader of the config (`LimitCopy`), so an empty URL is nil on the
-      # 402 the same as in the MCP refusal copy.
+      # One reader of the config (`LimitCopy`), so an empty URL is nil.
       "upgrade_url" => Engram.Billing.LimitCopy.upgrade_url()
     }
   end

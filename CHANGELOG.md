@@ -1,5 +1,119 @@
 # Changelog
 
+## [0.125.0](https://github.com/engram-app/Engram/compare/0.124.0...0.125.0) (2026-12-23)
+
+
+### Features
+
+* **search:** run the last rework steps by flag ([#3247](https://github.com/engram-app/Engram/issues/3247)) ([97ef692](https://github.com/engram-app/Engram/commit/97ef692f7740cc0c0adb8dab965737a713838215))
+
+
+### Bug Fixes
+
+* answer a refresh whose reply was lost ([#3242](https://github.com/engram-app/Engram/issues/3242)) ([c9abbfc](https://github.com/engram-app/Engram/commit/c9abbfc9b68d5513204817dfcf9ec16f3328b064))
+* keep a legacy row in one cipher format ([#3221](https://github.com/engram-app/Engram/issues/3221)) ([d1d0a9c](https://github.com/engram-app/Engram/commit/d1d0a9c0d454d9cebc179453df370735b47efc1d))
+* keep properties a write-back left alone ([#3233](https://github.com/engram-app/Engram/issues/3233)) ([323daee](https://github.com/engram-app/Engram/commit/323daeeb1c5f195c2735af1eb254baf1b0e5868b))
+* list attachment-only folders over MCP ([#3246](https://github.com/engram-app/Engram/issues/3246)) ([7bdae16](https://github.com/engram-app/Engram/commit/7bdae16a7b542c9fde8b81094bf62ea6c6527070))
+* stop kwsearch cleanly on SIGTERM ([#3245](https://github.com/engram-app/Engram/issues/3245)) ([e4a49df](https://github.com/engram-app/Engram/commit/e4a49dfc12107bc67a4049c82b0b5ccc81c81b78))
+* **web:** keep offline creates and deletes ([#3229](https://github.com/engram-app/Engram/issues/3229)) ([c787dca](https://github.com/engram-app/Engram/commit/c787dca57c60ba364e5c3b1056d935122eeecfe3))
+
+## [0.124.0](https://github.com/engram-app/Engram/compare/0.123.0...0.124.0) (2026-12-22)
+
+
+### Features
+
+* count leftover properties in the audit ([#3178](https://github.com/engram-app/Engram/issues/3178)) ([6958c24](https://github.com/engram-app/Engram/commit/6958c2493c6720fdfb65c87166d393986494547d))
+
+
+### Bug Fixes
+
+* cap concurrent folder creates per user ([#3220](https://github.com/engram-app/Engram/issues/3220)) ([bcff786](https://github.com/engram-app/Engram/commit/bcff7867ca0e383b591d4a55617c3917a385caff))
+
+
+### Performance Improvements
+
+* one folder walk per page of notes ([#3224](https://github.com/engram-app/Engram/issues/3224)) ([41889af](https://github.com/engram-app/Engram/commit/41889aff6e59f9573186874f755f248285478235))
+* T2a index contract (old indexes, key swaps) ([#3066](https://github.com/engram-app/Engram/issues/3066)) ([e3694e4](https://github.com/engram-app/Engram/commit/e3694e423232653464339bc47dd706d00a73ffc9))
+
+## [0.123.0](https://github.com/engram-app/Engram/compare/0.122.0...0.123.0) (2026-12-22)
+
+
+### Features
+
+* add 2x chunk sizes behind a flag ([#3135](https://github.com/engram-app/Engram/issues/3135)) ([af66aa3](https://github.com/engram-app/Engram/commit/af66aa39c496475b29ceb5804b013da5bed22023))
+* **release:** owner one-off for the C3 reindex ([#3147](https://github.com/engram-app/Engram/issues/3147)) ([d873185](https://github.com/engram-app/Engram/commit/d873185634eb47745ed486acd05117cde5706968))
+
+
+### Bug Fixes
+
+* close the body audit's pass gaps ([#3168](https://github.com/engram-app/Engram/issues/3168)) ([efb9a65](https://github.com/engram-app/Engram/commit/efb9a65d1520aee89fd87d0a2fe43ffb5a80ac93))
+* **db:** source id on link basename index ([#3144](https://github.com/engram-app/Engram/issues/3144)) ([043c7fc](https://github.com/engram-app/Engram/commit/043c7fc779fb4080bdc7baed068bf0e5c0ce6724))
+* drop index of a note trashed mid-job ([#3203](https://github.com/engram-app/Engram/issues/3203)) ([b3c9865](https://github.com/engram-app/Engram/commit/b3c9865587f2caf2a6cd1c3b7d7af1de40a89b03))
+* empty folders after the marker stop ([#3215](https://github.com/engram-app/Engram/issues/3215)) ([a2a007e](https://github.com/engram-app/Engram/commit/a2a007e1533a5610797da4cfa7e0701507b89b9f))
+* refuse key rotation unless switched on ([#3217](https://github.com/engram-app/Engram/issues/3217)) ([eaf3bd1](https://github.com/engram-app/Engram/commit/eaf3bd1cd45184e4e62c6ab676f4675f314a9beb))
+* revoke app role CREATE on schema public ([#3148](https://github.com/engram-app/Engram/issues/3148)) ([cc3a1fb](https://github.com/engram-app/Engram/commit/cc3a1fbbed07b38bd8c1a5163df78c6469bb5383))
+
+## [0.122.0](https://github.com/engram-app/Engram/compare/0.121.0...0.122.0) (2026-12-22)
+
+
+### Features
+
+* **i18n:** translate new web-app and email strings ([#3181](https://github.com/engram-app/Engram/issues/3181)) ([0b0e3e4](https://github.com/engram-app/Engram/commit/0b0e3e4984b962535128e15aaab6cf4e7a63064b))
+* **i18n:** translate new web-app and email strings ([#3200](https://github.com/engram-app/Engram/issues/3200)) ([1c85354](https://github.com/engram-app/Engram/commit/1c85354d97a77f12ccda8208ec69fd1bfcb75d98))
+* keyword write stop for the vector store ([#3156](https://github.com/engram-app/Engram/issues/3156)) ([cdae2e8](https://github.com/engram-app/Engram/commit/cdae2e82da306b9315466e3c7577ed2d61dcbc58))
+* redesign upload page and chat box ([#3197](https://github.com/engram-app/Engram/issues/3197)) ([63009c0](https://github.com/engram-app/Engram/commit/63009c0596bca18ed05edfca242facc983052090))
+
+
+### Bug Fixes
+
+* account-deleted mail job, bounded sweep ([#3131](https://github.com/engram-app/Engram/issues/3131)) ([e6c9915](https://github.com/engram-app/Engram/commit/e6c991582560e0803c0f52b9bbd1e49b1ada5b2f))
+* keep a drifted body before a save ([#3199](https://github.com/engram-app/Engram/issues/3199)) ([4220fb6](https://github.com/engram-app/Engram/commit/4220fb6382ac187cfb91838843ccb6d7e9a81cf7))
+* keep AWS role credentials through an outage ([#3154](https://github.com/engram-app/Engram/issues/3154)) ([9070a7a](https://github.com/engram-app/Engram/commit/9070a7a5b61ca3646923856be33b5c890182684f))
+* keep canvas cards the stored body holds ([#3187](https://github.com/engram-app/Engram/issues/3187)) ([aeefce6](https://github.com/engram-app/Engram/commit/aeefce6c06ded9a3b2458a884f5af8f5fc78fc7b))
+* keep property text that starts indented ([#3163](https://github.com/engram-app/Engram/issues/3163)) ([826e800](https://github.com/engram-app/Engram/commit/826e80023664640bf4d9350d8de1b9f030e0557f))
+* keyword repair converges, hybrid falls back ([#3157](https://github.com/engram-app/Engram/issues/3157)) ([65b2f6a](https://github.com/engram-app/Engram/commit/65b2f6ae6aa634642ec73e7580869794dfd17e30))
+* make ChatGPT file import work ([#3161](https://github.com/engram-app/Engram/issues/3161)) ([4652181](https://github.com/engram-app/Engram/commit/46521817d96489685cdf6f7f0d6d842c066f9c6e))
+* **notes:** read a keyless canvas as a canvas ([#3201](https://github.com/engram-app/Engram/issues/3201)) ([6c8cb07](https://github.com/engram-app/Engram/commit/6c8cb073f4079c5f292c1c6f27149785b839f98c))
+* **notes:** read a note by id on its primary key ([#3185](https://github.com/engram-app/Engram/issues/3185)) ([4909aea](https://github.com/engram-app/Engram/commit/4909aea229a5574f40b9ccfc55ce2b0fe37aadb2))
+* refuse note files as attachments ([#3174](https://github.com/engram-app/Engram/issues/3174)) ([162f277](https://github.com/engram-app/Engram/commit/162f277c4fefd4bac0b3289c5492f4b6a36db69b))
+* sample room peak inside the backend ([#3173](https://github.com/engram-app/Engram/issues/3173)) ([3f25269](https://github.com/engram-app/Engram/commit/3f252696eb26a6014fcf3e3b7d5ef743160d2417))
+* **web:** idle open note misses remote edits ([#3192](https://github.com/engram-app/Engram/issues/3192)) ([ec616c9](https://github.com/engram-app/Engram/commit/ec616c99b28188a5a338af9acd10cec098166ecf))
+
+## [0.121.0](https://github.com/engram-app/Engram/compare/0.120.0...0.121.0) (2026-12-22)
+
+
+### Features
+
+* run the body drift audit by flag ([#3132](https://github.com/engram-app/Engram/issues/3132)) ([a15269e](https://github.com/engram-app/Engram/commit/a15269e02e8b9efa442e0a3d84c624d8e824c921))
+
+
+### Bug Fixes
+
+* keep boards only the stored body holds ([#3143](https://github.com/engram-app/Engram/issues/3143)) ([a15269e](https://github.com/engram-app/Engram/commit/a15269e02e8b9efa442e0a3d84c624d8e824c921))
+* translate plurals that never passed checks ([#3153](https://github.com/engram-app/Engram/issues/3153)) ([a15269e](https://github.com/engram-app/Engram/commit/a15269e02e8b9efa442e0a3d84c624d8e824c921))
+
+## [0.120.0](https://github.com/engram-app/Engram/compare/0.119.1...0.120.0) (2026-12-22)
+
+
+### Features
+
+* **web:** canonical frontmatter through wasm ([#3133](https://github.com/engram-app/Engram/issues/3133)) ([602c334](https://github.com/engram-app/Engram/commit/602c334f62c489971fedc83f94b9584701694e72))
+
+
+### Bug Fixes
+
+* chat import listing and widget logs ([#3126](https://github.com/engram-app/Engram/issues/3126)) ([7a3cd4b](https://github.com/engram-app/Engram/commit/7a3cd4bf5779d544effc2c8766556c51935e21e2))
+* flags file accepts kwsearch gens and ranking knobs ([#3122](https://github.com/engram-app/Engram/issues/3122)) ([08483a0](https://github.com/engram-app/Engram/commit/08483a06447470fc0c3188879b3bdf509c90781e))
+* keep every frontmatter key on save ([#3142](https://github.com/engram-app/Engram/issues/3142)) ([d31493f](https://github.com/engram-app/Engram/commit/d31493f15d52d2df01f6f037b8b7b5bd28761cdb))
+* keep statement text out of role errors ([#3129](https://github.com/engram-app/Engram/issues/3129)) ([7b881ac](https://github.com/engram-app/Engram/commit/7b881ac68056db92d95d547d5d1cab6728f8745d))
+
+## [0.119.1](https://github.com/engram-app/Engram/compare/0.119.0...0.119.1) (2026-12-22)
+
+
+### Bug Fixes
+
+* stop Vite dep scan skip in e2e dev server ([#3121](https://github.com/engram-app/Engram/issues/3121)) ([263a8a3](https://github.com/engram-app/Engram/commit/263a8a365aa16baf734e9eac22f23640b0c29dd7))
+
 ## [0.119.0](https://github.com/engram-app/Engram/compare/0.118.0...0.119.0) (2026-12-19)
 
 

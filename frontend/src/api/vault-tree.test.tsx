@@ -571,6 +571,7 @@ const REREAD = { timeout: 3000 };
 
 describe("folder creates and new attachments patch the tree", () => {
 	afterEach(() => {
+		vi.useRealTimers();
 		__resetNoteChangeBatch();
 	});
 
@@ -715,6 +716,9 @@ describe("folder creates and new attachments patch the tree", () => {
 			const snapshot = current;
 			return new Promise((r) => setTimeout(() => r(snapshot), 700));
 		});
+		// Fake clock from here: the sync spans 40 batch windows of real time
+		// otherwise. `loaded` above needs the real one (`waitFor`).
+		vi.useFakeTimers();
 		for (let b = 0; b < 40; b++) {
 			for (let i = 0; i < 25; i++) {
 				const n = b * 25 + i;
@@ -769,8 +773,13 @@ describe("folder creates and new attachments patch the tree", () => {
 			if (b === 20) {
 				backfillStructural(qc, "42");
 			}
-			await flushBatch();
+			// Past the channel's 250 ms coalescing window.
+			await vi.advanceTimersByTimeAsync(300);
 		}
+		// Past every owed re-read and the fetch it issues, so none is left to
+		// miss the count below.
+		await vi.advanceTimersByTimeAsync(10_000);
+		vi.useRealTimers();
 
 		console.info(`[first-sync-bench] /vault/tree fetches: ${treeCalls()}`);
 		await waitFor(() => expect(result.current.notes.data?.length).toBe(1003), { timeout: 5000 });

@@ -453,6 +453,9 @@ defmodule Engram.Application do
       # (admission), and each Qdrant request inside one (Qdrant's search pool).
       {Engram.Search.Gate, kind: :admission},
       Engram.Search.Gate,
+      # Bounds concurrent folder creates, which hold a connection each while
+      # they queue on the vault row.
+      Engram.Folders.CreateGate,
       # Pyroscope continuous CPU profiler. Returns nil when GRAFANA_PYROSCOPE_URL
       # is unset (dev, test, self-host), and Enum.reject below filters it out.
       pyroscope_child(),
@@ -464,6 +467,9 @@ defmodule Engram.Application do
     ]
     |> Enum.reject(&is_nil/1)
   end
+
+  # Longest wait of the boot sweep for the flags: past it, it runs without.
+  @boot_sweep_flags_ms 120_000
 
   @doc """
   A one-off reconcile sweep at boot, on a node that runs queues. A deploy is
@@ -477,6 +483,9 @@ defmodule Engram.Application do
       do:
         {Task,
          fn ->
+           # The flags reader starts after Oban and loads on its own time. A
+           # sweep on the defaults would undo what a flag has stopped.
+           _ = Engram.ServiceConfig.Flags.await_settled(@boot_sweep_flags_ms)
            _ = Engram.Workers.ReconcileEmbeddings.kick(%{"boot" => true})
            # Only when the index versions changed: a rollback then
            # roll-forward self-heals; an ordinary deploy queues nothing.

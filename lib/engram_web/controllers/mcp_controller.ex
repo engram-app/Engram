@@ -9,6 +9,7 @@ defmodule EngramWeb.McpController do
 
   alias Engram.Abuse.OriginStats
   alias Engram.Analytics.McpClient
+  alias Engram.Attachments.RemoteImport
   alias Engram.Attachments.UploadLinks
   alias Engram.Crypto
   alias Engram.DailyBudget
@@ -795,8 +796,8 @@ defmodule EngramWeb.McpController do
          :ok <- validate_tool_args(tool, args),
          # After validation: a malformed call never reaches a handler, so it is
          # not an interaction. Refused as a tool result (`isError`), not a 429,
-         # so the model reads the cap, the reset and the upgrade link and tells
-         # the user instead of seeing a transport failure.
+         # so the model reads the cap and the reset and tells the user
+         # instead of seeing a transport failure.
          :ok <- check_interactions(tool, user) do
       run_metered(tool, user, normalize_args(tool, args), conn)
     else
@@ -817,6 +818,7 @@ defmodule EngramWeb.McpController do
         # validate_tool_args threads the tool name through its own error
         # value rather than relying on an outer `tool` binding here.
         emit_rejected_call_telemetry(conn.assigns.current_user, tool_name, start_mono, msg)
+        record_rejected_files(tool_name, args)
 
         # A Tool Execution Error, not a Protocol Error. The spec reserves
         # protocol errors for an unknown tool or a malformed request, and
@@ -953,6 +955,16 @@ defmodule EngramWeb.McpController do
 
     emit_tool_analytics(user, tool_atom, :invalid_args)
   end
+
+  # ChatGPT fills `files` itself, so a rejected call is our only evidence of
+  # what it sent: record the shape (types and names, never a value).
+  defp record_rejected_files(tool_name, %{} = args)
+       when tool_name in ~w(import_chat_files probe_chat_files) do
+    _ = if RemoteImport.enabled?(), do: RemoteImport.record_shape(tool_name, args["files"])
+    :ok
+  end
+
+  defp record_rejected_files(_tool_name, _args), do: :ok
 
   # #1491/#1492 — the JSON-RPC layer never checked a call's arguments against
   # the tool's own advertised inputSchema, so a caller using the wrong key
@@ -1260,8 +1272,10 @@ defmodule EngramWeb.McpController do
   # whose claim must commit before the row transaction. restore_deleted does
   # both: it claims restored paths in the index first, then commits its rows
   # chunk by chunk and broadcasts each chunk after it commits (#609).
+  # import_chat_files waits for the job it enqueues: inside a transaction the
+  # job stays invisible until the wait ends, with the vault's gate held.
   @no_request_txn ~w(search_notes suggest_folder delete_folder rename_note rename_folder
-                     restore_deleted)
+                     restore_deleted import_chat_files)
 
   defp busy_result(tool, reason) do
     log_shed(tool, reason)
@@ -1337,6 +1351,11 @@ defmodule EngramWeb.McpController do
 
     :error, %Engram.Repo.ShedError{code: :lock_not_available} ->
       busy_result(tool, :lock_not_available)
+
+    # A key rotation that began after `RotationLockCheck` let the call through:
+    # the write stopped (`Engram.Notes.DriftedBody`) and works once it is done.
+    :error, %Engram.Crypto.RotationInProgressError{} ->
+      busy_result(tool, :rotation_in_progress)
 
     # A statement past its bound is not load (it would time out again), so it
     # says so instead of inviting a retry.

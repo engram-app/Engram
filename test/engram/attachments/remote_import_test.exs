@@ -16,6 +16,7 @@ defmodule Engram.Attachments.RemoteImportTest do
 
   import ExUnit.CaptureLog
   import Ecto.Query
+  import Engram.Test.RandomText
 
   alias Engram.Attachments
   alias Engram.Attachments.Attachment
@@ -156,8 +157,6 @@ defmodule Engram.Attachments.RemoteImportTest do
   defp live?(user, vault, path),
     do: match?({:ok, %Attachment{}}, Attachments.get_attachment_meta(user, vault, path))
 
-  defp text(n), do: n |> :crypto.strong_rand_bytes() |> Base.encode64() |> binary_part(0, n)
-
   defp text_only!(user) do
     insert(:user_limit_override,
       user: user,
@@ -175,7 +174,7 @@ defmodule Engram.Attachments.RemoteImportTest do
   describe "small files" do
     test "a file up to the single-request size lands through the server route",
          %{user: user, vault: vault} do
-      body = text(5 * @mib)
+      body = random_text(5 * @mib)
       port = host(%{"/f1" => ok(body)})
       link = start!(user, vault, [file("f1", "notes.txt")])
 
@@ -190,7 +189,7 @@ defmodule Engram.Attachments.RemoteImportTest do
     end
 
     test "an array of 20 files imports in one job", %{user: user, vault: vault} do
-      files = for i <- 1..20, do: file("f#{i}", "doc-#{i}.md")
+      files = for i <- 1..20, do: file("f#{i}", "doc-#{i}.txt")
       port = host(Map.new(1..20, &{"/f#{&1}", ok("# doc #{&1}\n")}))
       link = start!(user, vault, files)
 
@@ -199,8 +198,26 @@ defmodule Engram.Attachments.RemoteImportTest do
 
       for i <- 1..20 do
         assert status(user, link, "f#{i}") == "committed"
-        assert read!(user, vault, "Inbox/doc-#{i}.md") == "# doc #{i}\n"
+        assert read!(user, vault, "Inbox/doc-#{i}.txt") == "# doc #{i}\n"
       end
+    end
+
+    test "a note is refused, small or staged, and its reservation given back",
+         %{user: user, vault: vault} do
+      port = host(%{"/s" => ok("# todo"), "/c" => ok("{}"), "/b" => ok(random_text(12 * @mib))})
+
+      link =
+        start!(user, vault, [file("s", "todo.md"), file("c", "x.canvas"), file("b", "big.MD")])
+
+      assert :ok = run(link, port)
+
+      assert Map.new(~w(s c b), &{&1, status(user, link, &1)}) ==
+               %{"s" => "note_path", "c" => "note_path", "b" => "note_path"}
+
+      refute live?(user, vault, "Inbox/todo.md")
+
+      assert %{used_files: 0, used_bytes: 0} =
+               Repo.get!(UploadLink, link.id, skip_tenant_check: true)
     end
 
     test "21 files are refused before anything is created" do
@@ -274,7 +291,7 @@ defmodule Engram.Attachments.RemoteImportTest do
     test "a PDF for a text-only user over the single request is refused before a session opens",
          %{user: user, vault: vault} do
       :ok = text_only!(user)
-      pdf = "%PDF-1.7\n" <> text(12 * @mib)
+      pdf = "%PDF-1.7\n" <> random_text(12 * @mib)
       port = host(%{"/p" => ok(pdf)})
       link = start!(user, vault, [file("p", "big.pdf")])
 
@@ -329,7 +346,7 @@ defmodule Engram.Attachments.RemoteImportTest do
   describe "large files" do
     test "a file over the single request lands via a staged session and SealAttachment",
          %{user: user, vault: vault} do
-      body = text(2 * 8 * @mib + 12_345)
+      body = random_text(2 * 8 * @mib + 12_345)
       port = host(%{"/big" => ok(body)})
       link = start!(user, vault, [file("big", "video.csv")])
 
@@ -363,9 +380,21 @@ defmodule Engram.Attachments.RemoteImportTest do
       assert [%{"status" => "committed"}] = RemoteImport.status(user, vault, link)
     end
 
+    test "a note path refused at the seal is reported as note_path", %{user: user, vault: vault} do
+      port = host(%{"/big" => ok(random_text(12 * @mib))})
+      link = start!(user, vault, [file("big", "big.csv")])
+      assert :ok = run(link, port)
+
+      assert [job] = all_enqueued(worker: SealAttachment)
+      :ok = Engram.Fixtures.repoint_upload!(user, job.args["upload_id"], "Inbox/big.md")
+      assert :ok = perform_job(SealAttachment, job.args)
+
+      assert [%{"status" => "note_path"}] = RemoteImport.status(user, vault, link)
+    end
+
     test "large files need mcp_staged_uploads", %{user: user, vault: vault} do
       ServiceConfig.put_override(:mcp_staged_uploads, false)
-      port = host(%{"/big" => ok(text(12 * @mib))})
+      port = host(%{"/big" => ok(random_text(12 * @mib))})
       link = start!(user, vault, [file("big", "big.csv")])
 
       assert :ok = run(link, port)
@@ -385,7 +414,7 @@ defmodule Engram.Attachments.RemoteImportTest do
           id
         end
 
-      body = text(12 * @mib)
+      body = random_text(12 * @mib)
       port = host(%{"/big" => ok(body)})
       link = start!(user, vault, [file("big", "big.csv")])
 
@@ -485,7 +514,7 @@ defmodule Engram.Attachments.RemoteImportTest do
         {:ok, [{:ok, _}]} = Engram.Attachments.Direct.start(user, vault, [item], seal: :server)
       end
 
-      port = host(%{"/big" => ok(text(12 * @mib))})
+      port = host(%{"/big" => ok(random_text(12 * @mib))})
       link = start!(user, vault, [file("big", "big.csv")])
       # The deadline (about 9 min) still ends before `purge_after - 60 s`,
       # but a 30 s snooze would pass `purge_after - 1 h`.

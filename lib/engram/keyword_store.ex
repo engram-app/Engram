@@ -13,35 +13,45 @@ defmodule Engram.KeywordStore do
   reversible steps:
 
     * The sparse store (`:keyword_store`, a module implementing this
-      behaviour, default `Engram.KeywordStore.QdrantSparse`) is ALWAYS
-      written. There is no "stop sparse writes" mode yet: it is the last P2
-      step, with its own release and its own yes, and `config/runtime.exs`
-      refuses any setting that would stop them.
+      behaviour, default `Engram.KeywordStore.QdrantSparse`) is written
+      unless `keyword_sparse_write` is false AND searches read kwsearch
+      (`sparse_written?/0`, the last P2 step). Every write goes through
+      `index/3` and `upsert/3`, so that one check stops all of them; the
+      feed, the points and their dense vectors are written as before.
     * `:keyword_feed` (default false) ALSO writes the kwsearch feed
       (`Engram.KeywordStore.Tantivy`, a transactional outbox): dual-write.
     * `:keyword_read` (`:sparse`, the default, or `:tantivy`) picks the store
       searches read (`read/0`): `KEYWORD_READ` at boot, then the
       `keyword_read` flag at runtime. `:tantivy` reads kwsearch only while
       the feed is on. Rolling reads back to the sparse store is a config
-      flip, because it was never stopped. Which kwsearch index a read asks
+      flip while it is still written. Which kwsearch index a read asks
       for is `:kwsearch_read_gen` (`Tantivy.Gens`), a separate key.
 
-  Self-host never sets either key, so it writes and reads the sparse store
-  only, exactly as before the seam. All three keys read through
+  `drop_sparse_vectors/2` then deletes the stored vectors, which has no undo
+  short of rewriting them all (`docs/context/qdrant-keyword-vector-drop.md`).
+  Qdrant answers 400 to a write or search naming a vector the collection
+  does not have, so with the feed on both `read/0` and `sparse_written?/0`
+  check that it is there: after a drop no flag can break indexing or search.
+
+  Self-host never sets any of these keys, so it writes and reads the sparse
+  store only, exactly as before the seam. All of them read through
   `Engram.ServiceConfig` (per-process overridable in tests).
 
-  ## kwsearch down (`search/2`)
+  ## kwsearch down
 
-  While reads are `:tantivy`, a keyword-mode search whose kwsearch leg is
-  down, times out or is rebuilding (it answers 503 `not_ready` until
-  rebuilt) reads the sparse store instead, because it is still written
-  (`sparse_written?/0`). It counts `[:engram, :search, :keyword_fallback]`
-  with `outcome: :sparse` and a bounded `reason`, the alert's signal. Once
-  sparse writes stop there is nothing to fall back to: `search/2` returns
-  `{:error, :keyword_degraded}`, which the REST API answers 503
-  `keyword_search_unavailable` and MCP as the same copy
+  While reads are `:tantivy`, a search whose kwsearch leg is down, times out
+  or is rebuilding (it answers 503 `not_ready` until rebuilt) reads the
+  sparse store for that leg instead, because it is still written
+  (`sparse_written?/0`, the one switch: `on_down/2`). It counts
+  `[:engram, :search, :keyword_fallback]` with a bounded `reason`, the
+  alert's signal, and `outcome: :sparse` (keyword mode) or `:hybrid_sparse`.
+
+  Once sparse writes stop there is nothing to fall back to. A keyword-mode
+  `search/2` returns `{:error, :keyword_degraded}`, which the REST API
+  answers 503 `keyword_search_unavailable` and MCP as the same copy
   (`Engram.Search.keyword_unavailable_message/0`). Hybrid never fails on
-  kwsearch: it goes dense-only either way (`Tantivy.hybrid_legs/3`).
+  kwsearch: it goes dense-only (`outcome: :dense_only`), as it also does
+  when the sparse leg fails too (`Tantivy.hybrid_legs/4`).
 
   ## The sparse store is colocated
 
@@ -60,11 +70,17 @@ defmodule Engram.KeywordStore do
   keyed by the chunk's point id, the id space fusion merges on.
   """
 
+  alias Engram.Cluster.Readiness
   alias Engram.KeywordIndex
   alias Engram.KeywordStore.FeedKey
   alias Engram.KeywordStore.Shadow
   alias Engram.KeywordStore.Tantivy
   alias Engram.ServiceConfig
+  alias Engram.ServiceConfig.Flags
+  alias Engram.Vector.Qdrant
+
+  # How long a node must have been up before the vectors may be dropped.
+  @quiet_ms :timer.minutes(10)
 
   @type user_id :: String.t() | Ecto.UUID.t()
   @type point_id :: String.t()
@@ -130,7 +146,7 @@ defmodule Engram.KeywordStore do
   @callback hybrid_legs(dense :: term(), KeywordIndex.sparse(), search_opts :: keyword()) ::
               {:ok, [[map()]]} | {:error, term()}
 
-  @doc "The sparse store: always written, read unless `:keyword_read` says `:tantivy`."
+  @doc "The sparse store: written while `sparse_written?/0`, read while `read/0` is `:sparse`."
   @spec impl() :: module()
   def impl, do: ServiceConfig.get(:keyword_store, Engram.KeywordStore.QdrantSparse)
 
@@ -140,13 +156,75 @@ defmodule Engram.KeywordStore do
 
   @doc """
   True while the sparse store is written, so a kwsearch outage can fall
-  back to it. Always true today: sparse writes never stop (see the
-  moduledoc), and no env var sets `:keyword_sparse_write`. The release that
-  stops sparse writes flips this one key, which turns the fallback off with
-  them; only a test override sets it false before then.
+  back to it and the shadow compare has something to compare with.
+
+  The `keyword_sparse_write` flag (default true) set to false stops the
+  writes, and is IGNORED unless `read/0` is `:tantivy`: the store searches
+  read is always written. Moving reads back to `:sparse` resumes the writes
+  by itself, but notes written in between hold no sparse vector, and those of
+  a user whose DEK was rotated one under the retired key. Their stamp says so
+  (`Engram.KeywordStore.SparseGap`) and they are refreshed once writes are
+  back on: wait for that BEFORE reads move back (the runbook named in the
+  moduledoc). Neither flip re-embeds: chunk fingerprints do not cover the
+  keyword vector.
   """
   @spec sparse_written?() :: boolean()
-  def sparse_written?, do: ServiceConfig.get(:keyword_sparse_write, true) != false
+  def sparse_written? do
+    cond do
+      read() == :sparse -> true
+      ServiceConfig.get(:keyword_sparse_write, true) == false -> false
+      true -> Qdrant.keyword_vector?()
+    end
+  end
+
+  @doc """
+  Delete every stored sparse vector (`Qdrant.drop_keyword_vector/2`).
+  IRREVERSIBLE: follow `docs/context/qdrant-keyword-vector-drop.md`.
+  `confirm` is the collection's name, typed out. Refused while this node or
+  any other still reads or writes them, or booted a moment ago
+  (`sparse_quiet/0`): each node polls the flags for itself, and an older
+  release does not know them. `opts` as
+  `Engram.Cluster.Readiness.peers_report/4`, whose refusals it returns, plus
+  `:before_delete` (`Qdrant.drop_keyword_vector/3`).
+  """
+  @spec drop_sparse_vectors(String.t(), keyword()) :: :ok | {:error, term()}
+  def drop_sparse_vectors(confirm, opts \\ []) do
+    {before_delete, opts} = Keyword.pop(opts, :before_delete, fn _info -> :ok end)
+    col = Qdrant.collection_name()
+
+    cond do
+      confirm != col ->
+        {:error, {:confirm_with, col}}
+
+      sparse_written?() ->
+        {:error, :sparse_store_in_use}
+
+      sparse_quiet() != 1 ->
+        {:error, :booted_recently}
+
+      true ->
+        case Readiness.peers_report(__MODULE__, :sparse_quiet, 1, opts) do
+          :ok -> Qdrant.drop_keyword_vector(col, Qdrant.server_version(), before_delete)
+          blocked -> {:error, blocked}
+        end
+    end
+  end
+
+  @doc """
+  1 when this node neither reads nor writes the sparse store and has been up
+  for 10 minutes, else 0: what `drop_sparse_vectors/2` asks every other node.
+  Until its flags load a booting node writes the vectors again, and a job that
+  began then can still be running.
+  """
+  @spec sparse_quiet() :: 0 | 1
+  def sparse_quiet do
+    {uptime_ms, _} = :erlang.statistics(:wall_clock)
+
+    if Flags.settled?() and not sparse_written?() and
+         uptime_ms >= ServiceConfig.get(:keyword_drop_quiet_ms, @quiet_ms),
+       do: 1,
+       else: 0
+  end
 
   @doc """
   The store searches read: `:sparse` (default) or `:tantivy`.
@@ -155,13 +233,17 @@ defmodule Engram.KeywordStore do
   the `keyword_read` flag (`"sparse"` or `"tantivy"`: a reviewed flags PR on
   prod and staging, a DB row on self-host). It reads kwsearch only while
   this node writes the feed (`feed?/0`): a runtime switch can never point
-  reads at an index nothing writes, nor turn feed writes on by itself.
+  reads at an index nothing writes, nor turn feed writes on by itself. Nor
+  can `:sparse` point them at dropped vectors: with the feed on and no
+  keyword vector in the collection, reads stay on kwsearch.
   """
   @spec read() :: :sparse | :tantivy
   def read do
-    case ServiceConfig.get(:keyword_read, :sparse) do
-      store when store in [:tantivy, "tantivy"] -> if feed?(), do: :tantivy, else: :sparse
-      _ -> :sparse
+    cond do
+      not feed?() -> :sparse
+      ServiceConfig.get(:keyword_read, :sparse) in [:tantivy, "tantivy"] -> :tantivy
+      Qdrant.keyword_vector?() -> :sparse
+      true -> :tantivy
     end
   end
 
@@ -170,12 +252,18 @@ defmodule Engram.KeywordStore do
   point, and (feed on) the feed's term counts to write in the chunk-row
   transaction (`in_commit/3`). Tokenizing runs here, before that
   transaction, so it holds no row lock. `key` is nil while the feed is off.
+  `refeed`: points the pass keeps whose feed doc may hold other text; the
+  sparse store never sees them.
   """
-  @spec index(scope(), [entry()], FeedKey.t() | nil) ::
+  @spec index(scope(), [entry()], FeedKey.t() | nil, [entry()]) ::
           {:ok, %{point_id() => map()}, term()} | {:error, term()}
-  def index(scope, entries, key) do
-    with {:ok, vectors} <- if(entries == [], do: {:ok, %{}}, else: impl().index(scope, entries)) do
-      {:ok, vectors, if(feed?(), do: Tantivy.feed_terms(entries, key))}
+  def index(scope, entries, key, refeed \\ []) do
+    with {:ok, vectors} <-
+           if(entries != [] and sparse_written?(),
+             do: impl().index(scope, entries),
+             else: {:ok, %{}}
+           ) do
+      {:ok, vectors, if(feed?(), do: Tantivy.feed_terms(entries ++ refeed, key))}
     end
   end
 
@@ -191,8 +279,10 @@ defmodule Engram.KeywordStore do
   @spec upsert(scope(), [entry()], FeedKey.t() | nil) :: result()
   def upsert(_scope, [], _key), do: :ok
 
-  def upsert(scope, entries, key),
-    do: both(impl().upsert(scope, entries), fn -> Tantivy.upsert(scope, entries, key) end)
+  def upsert(scope, entries, key) do
+    sparse = if sparse_written?(), do: impl().upsert(scope, entries), else: :ok
+    both(sparse, fn -> Tantivy.upsert(scope, entries, key) end)
+  end
 
   @spec delete_points(user_id() | nil, [point_id()]) :: result()
   def delete_points(_user_id, []), do: :ok
@@ -248,8 +338,7 @@ defmodule Engram.KeywordStore do
 
     case counted_read() do
       :tantivy ->
-        on_down = if sparse_written?(), do: fn -> impl().search(sparse, search_opts) end
-        Tantivy.search(sparse, search_opts, on_down)
+        Tantivy.search(sparse, search_opts, on_down(sparse, search_opts))
 
       :sparse ->
         impl().search(sparse, search_opts)
@@ -260,16 +349,36 @@ defmodule Engram.KeywordStore do
           {:ok, [map()]} | {:error, term()}
   def hybrid_search(dense, sparse, search_opts) do
     :ok = Shadow.maybe_compare(sparse, search_opts)
-    reader(counted_read()).hybrid_search(dense, sparse, search_opts)
+
+    case counted_read() do
+      :tantivy ->
+        Tantivy.hybrid_search(dense, sparse, search_opts, hybrid_on_down(sparse, search_opts))
+
+      :sparse ->
+        impl().hybrid_search(dense, sparse, search_opts)
+    end
   end
 
   @spec hybrid_legs(term(), KeywordIndex.sparse(), keyword()) ::
           {:ok, [[map()]]} | {:error, term()}
-  def hybrid_legs(dense, sparse, search_opts),
-    do: reader(counted_read()).hybrid_legs(dense, sparse, search_opts)
+  def hybrid_legs(dense, sparse, search_opts) do
+    case counted_read() do
+      :tantivy ->
+        Tantivy.hybrid_legs(dense, sparse, search_opts, hybrid_on_down(sparse, search_opts))
 
-  defp reader(:tantivy), do: Tantivy
-  defp reader(:sparse), do: impl()
+      :sparse ->
+        impl().hybrid_legs(dense, sparse, search_opts)
+    end
+  end
+
+  # The read that answers for a failed kwsearch leg, or nil once sparse
+  # writes stop: the one place that turns the fallback off, for every mode.
+  defp on_down(sparse, search_opts),
+    do: if(sparse_written?(), do: fn -> impl().search(sparse, search_opts) end)
+
+  # A hybrid leg carries no vectors: the fusion attaches them.
+  defp hybrid_on_down(sparse, search_opts),
+    do: on_down(sparse, Keyword.put(search_opts, :with_vector, false))
 
   # One event per keyword read, by the store `read/0` resolved to (a node
   # with the feed off reads sparse whatever `keyword_read` says): which

@@ -12,8 +12,35 @@ defmodule Engram.ReleaseTest do
   """
   use Engram.DataCase, async: false
 
+  import Engram.RlsCase, only: [as_prod_role: 1, as_prod_role_committing: 1]
+
   alias Engram.Release
   alias Engram.Repo
+
+  # A repo whose ALTER ROLE fails the way Postgres does when the master
+  # holds no ADMIN OPTION on a hand-made role (PG16+), with the statement
+  # (and so the verifier) carried in the error, as Postgrex does.
+  defmodule AlterFailsRepo do
+    def query!(sql, params, opts \\ [])
+
+    def query!("SELECT EXISTS" <> _, [_role], _opts), do: %{rows: [[true]]}
+
+    def query!("ALTER ROLE" <> _ = sql, [], opts) do
+      send(self(), {:alter_role, sql, opts})
+
+      # The struct as Postgrex returns it from a query (exception/1 would
+      # drop :query, the field that carries the verifier into the message).
+      raise %Postgrex.Error{
+        query: sql,
+        postgres: %{
+          code: :insufficient_privilege,
+          pg_code: "42501",
+          severity: "ERROR",
+          message: "permission denied to alter role"
+        }
+      }
+    end
+  end
 
   describe "legacy_integer_pk?/2" do
     test "returns false for the current uuid `terms_versions` schema" do
@@ -489,27 +516,6 @@ defmodule Engram.ReleaseTest do
                Repo.query!("SELECT rolpassword FROM pg_authid WHERE rolname = 'engram_app'")
     end
 
-    # A repo whose ALTER ROLE fails the way Postgres does when the master
-    # holds no ADMIN OPTION on a hand-made role (PG16+), with the statement
-    # (and so the verifier) carried in the error, as Postgrex does.
-    defmodule AlterFailsRepo do
-      def query!("SELECT EXISTS" <> _, [_role]), do: %{rows: [[true]]}
-
-      def query!("ALTER ROLE" <> _ = sql, []) do
-        # The struct as Postgrex returns it from a query (exception/1 would
-        # drop :query, the field that carries the verifier into the message).
-        raise %Postgrex.Error{
-          query: sql,
-          postgres: %{
-            code: :insufficient_privilege,
-            pg_code: "42501",
-            severity: "ERROR",
-            message: "permission denied to alter role"
-          }
-        }
-      end
-    end
-
     test "an ALTER failure on the optional role warns and never fails boot or logs the verifier" do
       System.put_env("ENGRAM_METRICS_DB_PASSWORD", "metrics-plaintext-marker")
 
@@ -542,6 +548,49 @@ defmodule Engram.ReleaseTest do
       assert :ok = Release.set_engram_metrics_ro_password(Repo)
       assert encodes?(metrics_verifier(), "rotated-value")
       refute encodes?(metrics_verifier(), "stable-value")
+    end
+  end
+
+  describe "a password that cannot be applied to a role the app needs" do
+    @secret "boot-plaintext-marker"
+
+    for {setter, role, env_var} <- [
+          {:set_engram_app_password, "engram_app", "ENGRAM_APP_DB_PASSWORD"},
+          {:set_engram_maintenance_password, "engram_maintenance",
+           "ENGRAM_MAINTENANCE_DB_PASSWORD"}
+        ] do
+      test "#{role}: still fails boot, naming only the role and error code" do
+        System.put_env(unquote(env_var), @secret)
+        on_exit(fn -> System.delete_env(unquote(env_var)) end)
+        metadata = Logger.metadata()
+
+        {error, stacktrace} =
+          try do
+            apply(Release, unquote(setter), [AlterFailsRepo])
+            flunk("boot did not fail")
+          rescue
+            e in RuntimeError -> {e, __STACKTRACE__}
+          end
+
+        assert error.message =~ unquote(role)
+        assert error.message =~ "42501"
+
+        # Everything a crash report renders: the struct, its formatted form,
+        # the frames (with any argument lists) and the process metadata.
+        report =
+          Exception.format(:error, error, stacktrace) <>
+            inspect({error, stacktrace, Logger.metadata()}, limit: :infinity)
+
+        for leak <- ["SCRAM-SHA-256", "ALTER ROLE", @secret] do
+          refute report =~ leak
+        end
+
+        assert Logger.metadata() == metadata
+
+        # Ecto must not log the statement either.
+        assert_received {:alter_role, _sql, opts}
+        assert opts[:log] == false
+      end
     end
   end
 
@@ -585,6 +634,177 @@ defmodule Engram.ReleaseTest do
         |> Enum.sort()
 
       assert got == want
+    end
+  end
+
+  # Prod's `public` was recreated by the PG18 wipe with `GRANT ALL ... TO
+  # engram_app`, so the app role could create objects there (#3097). A fresh
+  # test database grants it no CREATE: rebuild prod's ACL first.
+  describe "do_prepare_database/1 app role CREATE on public (#3097)" do
+    defmodule FailingCheckRepo do
+      def query!(sql, params), do: Engram.Repo.query!(sql, params)
+
+      def query("DO " <> _ = sql, params), do: Engram.Repo.query(sql, params)
+      def query(_check, _params), do: {:error, %RuntimeError{message: "check blew up"}}
+    end
+
+    setup do
+      Repo.query!("GRANT ALL ON SCHEMA public TO engram_app")
+      Repo.query!("GRANT CREATE ON SCHEMA public TO PUBLIC")
+      :ok
+    end
+
+    defp create_as_app(table),
+      do: as_prod_role(fn -> Repo.query!("CREATE TABLE public.#{table} (id int)") end)
+
+    defp schema_create?(role),
+      do:
+        Repo.query!("SELECT has_schema_privilege($1, 'public', 'CREATE')", [role]).rows ==
+          [[true]]
+
+    defp grant_database_create(role) do
+      [[database]] = Repo.query!("SELECT quote_ident(current_database())").rows
+      Repo.query!("GRANT CREATE ON DATABASE #{database} TO #{role}")
+    end
+
+    defp database_create?(role),
+      do:
+        Repo.query!("SELECT has_database_privilege($1, current_database(), 'CREATE')", [role]).rows ==
+          [[true]]
+
+    defp boot_log do
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert :ok = Release.do_prepare_database(Repo)
+      end)
+    end
+
+    test "revokes CREATE on the database from engram_app" do
+      grant_database_create("engram_app")
+
+      log = boot_log()
+
+      refute database_create?("engram_app")
+      refute log =~ "can still create objects"
+    end
+
+    test "logs database CREATE the app role holds only through SET ROLE" do
+      Repo.query!("CREATE ROLE release_test_database_creator")
+      grant_database_create("release_test_database_creator")
+
+      Repo.query!(
+        "GRANT release_test_database_creator TO engram_app WITH INHERIT FALSE, SET TRUE"
+      )
+
+      assert boot_log() =~ "engram_app can still create objects (database CREATE)"
+    end
+
+    test "logs schema ownership, which a revoke does not remove" do
+      Repo.query!("ALTER SCHEMA public OWNER TO engram_app")
+
+      assert boot_log() =~ "engram_app can still create objects (schema ownership)"
+    end
+
+    # A REVOKE without CASCADE errors while engram_app has granted the right on.
+    test "a failed revoke does not stop boot, and reports what is left" do
+      Repo.query!("CREATE ROLE release_test_dependent")
+      Repo.query!("GRANT CREATE ON SCHEMA public TO engram_app WITH GRANT OPTION")
+
+      Repo.transaction(fn ->
+        Repo.query!("SET LOCAL ROLE engram_app")
+        Repo.query!("GRANT CREATE ON SCHEMA public TO release_test_dependent")
+        Repo.query!("RESET ROLE")
+      end)
+
+      grant_database_create("engram_app")
+
+      log = boot_log()
+
+      assert log =~ "could not revoke a create right from engram_app"
+      assert log =~ "engram_app can still create objects (schema CREATE)"
+      # The other revoke still went through.
+      refute database_create?("engram_app")
+    end
+
+    test "a failed check warns and does not stop boot" do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert :ok = Release.revoke_app_schema_create(FailingCheckRepo)
+        end)
+
+      assert log =~ "could not check engram_app's create rights: check blew up"
+    end
+
+    test "revokes it from engram_app and PUBLIC, idempotently" do
+      assert {:returned, _} = create_as_app("planted_before")
+
+      assert :ok = Release.do_prepare_database(Repo)
+      assert :ok = Release.do_prepare_database(Repo)
+
+      assert {:raised, %Postgrex.Error{postgres: %{code: :insufficient_privilege}}} =
+               create_as_app("planted_after")
+
+      refute schema_create?("public")
+      assert schema_create?("engram_analytics_owner")
+
+      assert [[true]] =
+               Repo.query!("SELECT has_schema_privilege('engram_app', 'public', 'USAGE')").rows
+    end
+
+    test "the app role keeps temp tables" do
+      assert :ok = Release.do_prepare_database(Repo)
+
+      assert {:returned, _} =
+               as_prod_role(fn -> Repo.query!("CREATE TEMP TABLE scratch_3097 (id int)") end)
+    end
+
+    # Postgres only warns when the connecting role may not revoke, so boot has
+    # to look at the outcome and say so.
+    test "logs an error when the connecting role cannot revoke" do
+      Repo.query!("CREATE ROLE release_test_no_grant_option")
+      Repo.query!("GRANT USAGE ON SCHEMA public TO release_test_no_grant_option")
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          Repo.transaction(fn ->
+            Repo.query!("SET LOCAL ROLE release_test_no_grant_option")
+            assert :ok = Release.revoke_app_schema_create(Repo)
+            Repo.query!("RESET ROLE")
+          end)
+        end)
+
+      assert schema_create?("engram_app")
+      assert log =~ "engram_app can still create objects (schema CREATE)"
+    end
+
+    test "logs an error when the app role may SET a role that has CREATE" do
+      Repo.query!("GRANT engram_analytics_owner TO engram_app WITH INHERIT FALSE, SET TRUE")
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert :ok = Release.do_prepare_database(Repo)
+        end)
+
+      refute schema_create?("engram_app")
+      assert log =~ "engram_app can still create objects (schema CREATE)"
+    end
+
+    test "logs nothing once the right is gone" do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert :ok = Release.do_prepare_database(Repo)
+        end)
+
+      refute log =~ "can still create objects"
+    end
+
+    # A single-login self-host may name its owner `engram_app`: revoking there
+    # would break its own migrations.
+    test "leaves CREATE alone when engram_app is the role running the step" do
+      Repo.query!("ALTER SCHEMA public OWNER TO engram_app")
+
+      assert :ok = as_prod_role_committing(fn -> Release.revoke_app_schema_create(Repo) end)
+
+      assert schema_create?("engram_app")
     end
   end
 

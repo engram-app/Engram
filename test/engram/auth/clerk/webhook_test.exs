@@ -2,6 +2,7 @@ defmodule Engram.Auth.Clerk.WebhookTest do
   use Engram.DataCase, async: false
 
   import Mox
+  import Engram.Test.ObanEmail, only: [deliver_account_notices: 0]
 
   alias Engram.Accounts.User
   alias Engram.Auth.Clerk.Webhook
@@ -168,7 +169,7 @@ defmodule Engram.Auth.Clerk.WebhookTest do
       topic = "user_socket:#{user.id}"
       EngramWeb.Endpoint.subscribe(topic)
 
-      # soft_delete sends the account-deleted notice.
+      # soft_delete queues the account-deleted notice; the job sends it.
       expect(Engram.Email.ProviderMock, :send, fn _to, _subject, _html, _opts -> :ok end)
 
       # hard_delete fires Clerk.delete_user (external_id is set).
@@ -187,6 +188,8 @@ defmodule Engram.Auth.Clerk.WebhookTest do
                  "type" => "user.deleted",
                  "data" => %{"id" => user.external_id}
                })
+
+      deliver_account_notices()
 
       # Row is gone — hard_delete cascade ran.
       refute Repo.get(User, user_id, skip_tenant_check: true)
@@ -217,7 +220,7 @@ defmodule Engram.Auth.Clerk.WebhookTest do
 
       admin_id = admin.id
 
-      # soft_delete still runs (email goes out).
+      # soft_delete still runs (the notice is queued).
       expect(Engram.Email.ProviderMock, :send, fn _to, _subject, _html, _opts -> :ok end)
 
       # hard_delete returns {:error, :last_admin} before Clerk.delete_user
@@ -233,6 +236,8 @@ defmodule Engram.Auth.Clerk.WebhookTest do
                  "type" => "user.deleted",
                  "data" => %{"id" => admin.external_id}
                })
+
+      deliver_account_notices()
 
       # User row is still present (soft-deleted but not purged).
       assert reloaded = Repo.get(User, admin_id, skip_tenant_check: true)
