@@ -192,6 +192,41 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
     end
   end
 
+  @doc """
+  The last finished walk of the generation searches read, or nil while none
+  has finished or one is running, and while kwsearch does not answer, is
+  loading, or serves another index than that walk checked (it lost its data
+  since). `repaired` counts live notes and leftovers of deleted ones alike.
+  `repeats` is 0 when the walk before it repaired nothing, nil when unknown.
+  """
+  @spec last_walk() ::
+          %{
+            done_at: integer(),
+            repaired: non_neg_integer(),
+            skipped: non_neg_integer(),
+            repeats: non_neg_integer() | nil
+          }
+          | nil
+  def last_walk do
+    gen = Gens.read_gen()
+
+    with {:ok, %{rebuilding: false} = epoch} <- Client.epoch(gen),
+         %{"done_at" => at, "mode" => mode} = walk
+         when is_integer(at) and mode in ~w(diff verify) <- Cursor.get(cursor_name(%{gen: gen})),
+         true <- walk["target"] == target(epoch) do
+      %{
+        done_at: at,
+        repaired: walk["repaired"] || 0,
+        skipped: walk["skipped"] || 0,
+        repeats: walk["repeats"]
+      }
+    else
+      _none_running_or_other_index -> nil
+    end
+  end
+
+  defp target(epoch), do: "#{epoch.id}:#{@version}"
+
   # A side load (not the read generation) verifies before it says rebuilt.
   defp verify?(epoch), do: gen(epoch) != Gens.read_gen()
 
@@ -230,7 +265,7 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
         ) ::
           :more | :done | :idle | :halted | :rebuilt_failed
   def run(epoch, now) do
-    target = "#{epoch.id}:#{@version}"
+    target = target(epoch)
     cursor = Cursor.get(cursor_name(epoch)) || %{}
 
     case walk(cursor, target, epoch, now) do
@@ -715,7 +750,7 @@ defmodule Engram.Workers.ReconcileKeywordIndex do
   @spec page_query(String.t(), String.t() | nil, pos_integer()) :: Ecto.Query.t()
   def page_query(user_id, after_note, size) do
     # The note's chunk rows: count and point digest (`Digest`), one
-    # aggregate over `chunk_points_note_id_position_index` per note.
+    # aggregate over `chunk_points_note_position_cover` per note.
     chunks =
       from(p in ChunkPoint,
         where: p.note_id == parent_as(:body).note_id,

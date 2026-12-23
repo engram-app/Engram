@@ -506,7 +506,7 @@ describe("useRenameNote", () => {
 
 		// Rename/move = crdt_create for a KNOWN id at a new free path (backend
 		// relocates the row in place). No REST /notes/rename.
-		expect(crdtCreateNote).toHaveBeenCalledWith("n1", "b/y.md");
+		expect(crdtCreateNote).toHaveBeenCalledWith("n1", "b/y.md", { from: "a/x.md" });
 		expect(post).not.toHaveBeenCalledWith("/notes/rename", expect.anything());
 		// onSettled scopes invalidation by vault — broader keys would
 		// touch other vaults' caches needlessly.
@@ -594,7 +594,7 @@ describe("useDeleteNote", () => {
 
 		// Delete rides the CRDT channel by id (parity with the plugin) — the
 		// server owns path/folder lookups, so the client just supplies the id.
-		expect(crdtDeleteNote).toHaveBeenCalledWith("42");
+		expect(crdtDeleteNote).toHaveBeenCalledWith("42", undefined);
 		expect(del).not.toHaveBeenCalled();
 		expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["vault-tree", "42"] });
 		expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["folderNotes", "42"] });
@@ -1187,8 +1187,8 @@ describe("useBatchDeleteNotes", () => {
 			await result.current.mutateAsync({ ids: ["1", "2"] });
 		});
 
-		expect(crdtDeleteNote).toHaveBeenCalledWith("1");
-		expect(crdtDeleteNote).toHaveBeenCalledWith("2");
+		expect(crdtDeleteNote).toHaveBeenCalledWith("1", undefined);
+		expect(crdtDeleteNote).toHaveBeenCalledWith("2", undefined);
 		expect(crdtDeleteNote).toHaveBeenCalledTimes(2);
 		expect(post).not.toHaveBeenCalled();
 	});
@@ -1349,7 +1349,7 @@ describe("useCreateNote — optimistic placeholder", () => {
 		});
 
 		// The very id the row is already rendering under goes on the wire.
-		expect(crdtCreateNote).toHaveBeenCalledWith(MINTED_ID, "Untitled.md");
+		expect(crdtCreateNote).toHaveBeenCalledWith(MINTED_ID, "Untitled.md", { genesis: true });
 
 		resolveCreate();
 
@@ -1505,7 +1505,7 @@ describe("useCreateNote — optimistic placeholder", () => {
 			await result.current.mutateAsync({ folder: "", id: MINTED_ID, name: "songebobsss.md" });
 		});
 
-		expect(crdtCreateNote).toHaveBeenCalledWith(MINTED_ID, "songebobsss.md");
+		expect(crdtCreateNote).toHaveBeenCalledWith(MINTED_ID, "songebobsss.md", { genesis: true });
 	});
 
 	it("surfaces notes_cap_reached without retrying", async () => {
@@ -1530,8 +1530,8 @@ describe("useBatchMoveNotes", () => {
 			});
 		});
 
-		expect(crdtCreateNote).toHaveBeenCalledWith("1", "dst/x.md");
-		expect(crdtCreateNote).toHaveBeenCalledWith("2", "dst/y.md");
+		expect(crdtCreateNote).toHaveBeenCalledWith("1", "dst/x.md", { from: "a/x.md" });
+		expect(crdtCreateNote).toHaveBeenCalledWith("2", "dst/y.md", { from: "b/y.md" });
 		expect(post).not.toHaveBeenCalled();
 	});
 
@@ -1544,7 +1544,7 @@ describe("useBatchMoveNotes", () => {
 				paths: { "1": "a/x.md" },
 			});
 		});
-		expect(crdtCreateNote).toHaveBeenCalledWith("1", "x.md");
+		expect(crdtCreateNote).toHaveBeenCalledWith("1", "x.md", { from: "a/x.md" });
 	});
 
 	it("optimistically strips moved notes from source lists before resolution", async () => {
@@ -1753,7 +1753,7 @@ describe("useBatchMoveNotes", () => {
 			expect(folders?.folders.find((f) => f.name === "Derived")?.count).toBe(1);
 		});
 
-		expect(crdtCreateNote).toHaveBeenCalledWith("1", "Derived/x.md");
+		expect(crdtCreateNote).toHaveBeenCalledWith("1", "Derived/x.md", { from: "src/x.md" });
 		expect(post).not.toHaveBeenCalled();
 
 		resolveMove();

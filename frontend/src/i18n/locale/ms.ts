@@ -1,6 +1,20 @@
 import type { Catalog } from "../translate";
 
 export default {
+	"“{name}” may have changed after you deleted it, so it was kept. Delete it again if you still want to.":
+		'"{name}" mungkin telah berubah selepas anda memadamnya, jadi ia disimpan. Padam semula jika anda masih mahu.',
+	"“{name}” was changed after you deleted it, so it was kept.":
+		'"{name}" telah diubah selepas anda memadamnya, jadi ia disimpan.',
+	"“{name}” was moved, renamed or deleted elsewhere, so your change was not made.":
+		'"{name}" telah dipindahkan, ditukar namanya atau dipadamkan di tempat lain, jadi perubahan anda tidak disimpan.',
+	"Delete failed.": "Pemadaman gagal.",
+	"Rename failed.": "Penamaan semula gagal.",
+	"The server did not accept “{name}”. It is still in this browser: rename or copy it.":
+		'Pelayan tidak menerima "{name}". Ia masih ada dalam penyemak imbas ini: tukar nama atau salin ia.',
+	"“{name}” isn't saved on the server yet. Still trying.":
+		'"{name}" belum disimpan di pelayan lagi. Masih cuba.',
+	"“{name}” isn't deleted on the server yet. Still trying.":
+		'"{name}" belum dipadam di pelayan lagi. Masih cuba.',
 	"You've hit your note limit — upgrade to add more.":
 		"Anda telah mencapai had nota anda — tingkatkan untuk menambah lebih banyak.",
 	"Changes can't be saved: your account can't sync right now.":
@@ -13,8 +27,6 @@ export default {
 	"Note no longer exists.": "Nota tidak wujud lagi.",
 	"Folder no longer exists.": "Folder tidak wujud lagi.",
 	"File no longer exists.": "Fail tidak wujud lagi.",
-	"Rename failed.": "Penamaan semula gagal.",
-	"Delete failed.": "Pemadaman gagal.",
 	"Reconnecting — can't create notes while offline.":
 		"Menyambung semula — tidak boleh mencipta nota semasa luar talian.",
 	"Couldn't create the note. Try again.": "Tidak dapat mencipta nota. Cuba lagi.",

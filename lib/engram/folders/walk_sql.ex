@@ -288,21 +288,30 @@ defmodule Engram.Folders.WalkSql do
   # Release O, names-only lookups (`Engram.Notes.Location.names_only?/0`:
   # `notes_name_live` valid, so at most one live note per folder row and
   # exact name). The live note one BOUND `(name_key, name_hmac)` pair
-  # names, a probe of `notes_name_key_live`; bound, not walked in the
+  # names, a probe of `notes_by_name_key_live`; bound, not walked in the
   # statement, which cost 7 ms of planning a call as `engram_app` (MCP
   # get_notes 21 -> 40 ms on staging). Params: vault id, name key, exact
   # name hash.
-  @note_id_by_key "(SELECT m.id FROM notes m WHERE m.vault_id = ? AND m.name_key = ? " <>
-                    "AND m.name_hmac = ? AND m.deleted_at IS NULL AND m.kind = 'note' " <>
+  #
+  # The vault is only CHECKED (`IS TRUE`, which no index can serve). As an
+  # index condition it tied the probe with every vault-led index in a vault no
+  # ANALYZE has seen, estimated at one row, and a first sync read the whole
+  # vault once per created note (Engram#3170). The index leads with `name_key`,
+  # which holds the folder row's id, so it names at most one vault anyway.
+  # The exact name is checked too: as an index condition it drew a skip scan of
+  # `notes_name_live (vault_id, folder_ref_id, name_hmac)`, every tenant's
+  # folders, while few were in the statistics.
+  @note_id_by_key "(SELECT m.id FROM notes m WHERE (m.vault_id = ?) IS TRUE AND m.name_key = ? " <>
+                    "AND (m.name_hmac = ?) IS TRUE AND m.deleted_at IS NULL AND m.kind = 'note' " <>
                     "ORDER BY m.id LIMIT 1)"
 
   # The same, its folder walked in the statement: only for a path whose
   # folder did not exist when the lookup was built (a write that creates
   # the folder reruns the query it built first). Params: vault id, the
   # walk's four, the casefolded name hash, the depth, the exact name hash.
-  @note_by_name "(SELECT m.id FROM notes m WHERE m.vault_id = ? AND m.name_key = (" <>
+  @note_by_name "(SELECT m.id FROM notes m WHERE (m.vault_id = ?) IS TRUE AND m.name_key = (" <>
                   @walk <>
-                  " SELECT ? || uuid_send(w.id) FROM w WHERE w.i = ?) AND m.name_hmac = ? " <>
+                  " SELECT ? || uuid_send(w.id) FROM w WHERE w.i = ?) AND (m.name_hmac = ?) IS TRUE " <>
                   "AND m.deleted_at IS NULL AND m.kind = 'note' ORDER BY m.id LIMIT 1)"
 
   @doc "The live note one bound `(name_key, name_hmac)` pair names, or NULL (see `@note_id_by_key`)."

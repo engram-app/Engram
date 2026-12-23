@@ -48,8 +48,8 @@ defmodule Engram.Notes.Revisions do
   alias Engram.Crypto
   alias Engram.Crypto.{Envelope, HMAC}
   alias Engram.Logger.Metadata
-  alias Engram.Notes.{Note, Revision}
-  alias Engram.Repo
+  alias Engram.Notes.{Helpers, Note, Revision}
+  alias Engram.{Repo, Storage}
 
   require Logger
 
@@ -130,7 +130,7 @@ defmodule Engram.Notes.Revisions do
       claimed_from_history?(existing.id, hash) ->
         :already
 
-      drift_copies(existing.id) >= @max_drift_copies ->
+      drift_copies_full?(existing.id) ->
         Logger.warning(
           "history drift copies full note=#{HMAC.hash_id(existing.id)} max=#{@max_drift_copies}",
           Metadata.with_category(:warning, :sync)
@@ -160,10 +160,50 @@ defmodule Engram.Notes.Revisions do
   @doc "How many copies `keep_drifted/2` keeps of one note."
   def max_drift_copies, do: @max_drift_copies
 
-  defp drift_copies(note_id) do
-    Revision
-    |> where([r], r.note_id == ^note_id and r.origin == "drift")
-    |> Repo.aggregate(:count, @savepoint)
+  @doc "Whether a note holds all the copies it may (`keep_drifted/2` answers `:full`)."
+  @spec drift_copies_full?(Ecto.UUID.t()) :: boolean()
+  def drift_copies_full?(note_id) do
+    copies =
+      Revision
+      |> where([r], r.note_id == ^note_id and r.origin == "drift")
+      |> Repo.aggregate(:count, @savepoint)
+
+    copies >= @max_drift_copies
+  end
+
+  @doc """
+  Whether a copy `keep_drifted/2` made of the body hashing to `hash` can be
+  read back: its text, from the row or from storage, hashes to it again.
+  `key` is the user's content hash key. Opens its own tenant transaction, so
+  never inside one: a storage read would hold it open.
+  """
+  @spec drift_copy_reads?(User.t(), Ecto.UUID.t(), String.t(), binary()) :: boolean()
+  def drift_copy_reads?(%User{} = user, note_id, hash, key) do
+    copies =
+      Repo.with_tenant!(user.id, fn ->
+        Repo.all(
+          from(r in Revision,
+            where: r.note_id == ^note_id and r.origin == "drift" and r.content_hash == ^hash
+          )
+        )
+      end)
+
+    Enum.any?(copies, fn copy ->
+      case copy_text(copy, user) do
+        {:ok, text} -> Crypto.hmac_content_hash(key, Helpers.scrub_utf8(text, :read)) == hash
+        _ -> false
+      end
+    end)
+  end
+
+  defp copy_text(%Revision{storage_key: nil} = copy, user), do: decrypt_pending(copy, user)
+
+  defp copy_text(%Revision{} = copy, user) do
+    aad = Crypto.aad_for_row(:note_revisions, :content, copy.id)
+
+    with {:ok, blob} <- Storage.adapter().get(copy.storage_key),
+         {:ok, dek} <- Crypto.get_dek(user),
+         do: Envelope.decrypt(blob, copy.blob_nonce, dek, aad)
   end
 
   @doc "Whether the user has a copy `keep_drifted/2` made. In the user's tenant."

@@ -630,8 +630,11 @@ defmodule Engram.Notes.CrdtBridge do
   would otherwise raise with the map half-applied. `String.valid?/1` costs
   about 6 ms on a 1.2 MB note (min of 5), small next to the ingest itself.
 
-  `opts`: `lf_view: true` for a markdown doc whose caller converted
-  `plaintext` to LF (see `diff_into_text/3`); the default diffs raw, which a
+  `opts`: `served:` answers, for the doc's own text, the text reads serve for
+  the note when that is another one (`Engram.Notes.DriftedBody.served/3`):
+  properties `plaintext` holds exactly as served keep the doc's value.
+  `lf_view: true` for a markdown doc whose caller converted `plaintext` to LF
+  (see `diff_into_text/3`); the default diffs raw, which a
   canvas or base doc needs to land byte-exact.
   """
   @spec ingest_plaintext(Yex.Doc.t(), String.t(), keyword()) :: :ok
@@ -641,6 +644,7 @@ defmodule Engram.Notes.CrdtBridge do
     end
 
     {fm_block, body} = Frontmatter.split(plaintext)
+    fm_block = fm_block && keep_unchanged(doc, fm_block, opts)
 
     {order, values, raws, body} =
       case fm_block && parse_block(fm_block, opts) do
@@ -655,6 +659,22 @@ defmodule Engram.Notes.CrdtBridge do
     apply_frontmatter(doc, order, values, raws)
     :ok = diff_into_text(Yex.Doc.get_text(doc, @text_name), body, opts)
     :ok
+  end
+
+  # A client writes a whole note back in the spelling it was served, which on
+  # an old note is not the state's. What it left alone keeps the state's value.
+  # Asked only when the block is not already what the doc projects.
+  defp keep_unchanged(doc, block, opts) do
+    with served when is_function(served, 1) <- opts[:served],
+         {[_ | _] = order, values} <- frontmatter_of(doc),
+         held = Frontmatter.emit(order, values, raw_frontmatter_of(doc)),
+         true <- held != block,
+         text when is_binary(text) <- served.(project_doc(doc)),
+         {served_block, _body} when is_binary(served_block) <- Frontmatter.split(text) do
+      Frontmatter.keep_unchanged(block, served_block, held)
+    else
+      _ -> block
+    end
   end
 
   # The one frontmatter read of every writer here.

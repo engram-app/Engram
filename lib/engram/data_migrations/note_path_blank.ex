@@ -15,6 +15,7 @@ defmodule Engram.DataMigrations.NotePathBlank do
   re-checked under the row lock in the statement that writes:
 
     * live, `kind = 'note'`, a stored `path_hmac`;
+    * AAD-bound (`dek_version` 2): a legacy row is left keyed;
     * its name is current and anchored on THIS path (`name_stamp =
       path_nonce || version`): the name was derived from the stored path,
       so the derived path is the stored one. A stale or parked stamp is
@@ -83,6 +84,7 @@ defmodule Engram.DataMigrations.NotePathBlank do
     AND n.name_hmac IS NOT NULL AND n.name_key IS NOT NULL
     AND n.folder_ref_id IS NOT NULL
     AND n.name_stamp = #{@stamp_on_path}
+    AND n.dek_version >= #{Engram.Crypto.row_version_aad_bound()}
   """
 
   # cand: the window's blankable rows (snapshot), so `left` counts the rows

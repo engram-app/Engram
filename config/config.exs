@@ -345,6 +345,16 @@ config :engram, Oban,
         # `body_drift_audit` flag going on, a no-op while it is off or done.
         # Not in hour 10: the daily oban_jobs reindex has 10:37.
         {"37 0-9,11-23 * * *", Engram.Workers.BodyDriftAuditRun},
+        # The one-off drop of the stored keyword vectors (no undo): a no-op
+        # without both `keyword_vector_drop*` flags, and once done. Minute 0:
+        # its 30 minute wait ends before the repair walk's minute 52. Dailies
+        # hold 2:00, 10:00 and 11:00.
+        {"0 0-1,3-9,12-23 * * *", Engram.Workers.DropKeywordVectors},
+        # The index rebuild's state line, a no-op unless `rebuild_report` is on.
+        {"45 0-9,11-23 * * *", Engram.Workers.RebuildReport},
+        # Copies old stored bodies into version history while the `body_keep`
+        # flag says so. Not 10:30, the inactivity cleanup's.
+        {"30 0-9,11-23 * * *", Engram.Workers.BodyKeepRun},
         {"38 * * * *", Engram.Workers.IdempotencyPrune},
         # Vector cache expiry: rows 24 h after insert, hourly in capped batches.
         {"8 * * * *", Engram.Workers.VectorCachePrune},
@@ -462,6 +472,17 @@ config :logger, :default_formatter,
     :canvas_board_only_in_body,
     :canvas_cards_only_in_body,
     :canvas_shown_empty,
+    # The counts of `Engram.Workers.BodyKeepRun`.
+    :already_saved,
+    :equal,
+    :gone,
+    :met,
+    :mode,
+    :not_saved,
+    :not_saved_why,
+    :saved,
+    :why,
+    :would_save,
     :cap,
     :category,
     :chain_broken,
@@ -531,6 +552,23 @@ config :logger, :default_formatter,
     :last_id,
     :last_id_hmac,
     :left,
+    :leftover_any_notes,
+    :leftover_any_properties,
+    :leftover_any_users,
+    :leftover_any_vaults,
+    :leftover_other_notes,
+    :leftover_other_properties,
+    :leftover_other_users,
+    :leftover_other_vaults,
+    :leftover_raw_text_notes,
+    :leftover_raw_text_properties,
+    :leftover_raw_text_users,
+    :leftover_raw_text_vaults,
+    :leftover_reserved_name_notes,
+    :leftover_reserved_name_properties,
+    :leftover_reserved_name_users,
+    :leftover_reserved_name_vaults,
+    :leftover_unreadable,
     :live,
     :loki_ship,
     :matched,
@@ -677,7 +715,8 @@ config :mime, :types, %{
 # needing to remember the flag.
 #
 # Matching is String.contains?/2 on the KEY (phoenix/logger.ex), not equality,
-# so each entry is a substring: "token" covers access_token / refresh_token,
+# so each entry is a substring: "token" covers access_token / refresh_token /
+# next_refresh_token,
 # and "code" covers device_code / user_code / code_verifier / code_challenge.
 # The RFC 8628 device code redeems into both tokens, so it is a bearer
 # credential in its own right for its 300s life — an earlier version of this
@@ -787,6 +826,18 @@ config :engram, :client_logs_persist_all, false
 # REST batch, MCP create_folder). Keyed per USER, not per vault: first-syncing
 # two vaults at once shares the one budget.
 config :engram, :folder_create_rate_limit, limit: 120, period_ms: 60_000
+
+# Folder-create calls in flight at once (Engram.Folders.CreateGate, #2161),
+# PER NODE. Creates of one vault serialize on its change_seq row, so more in
+# flight only hold more connections; `limit` is half a web node's pool of 10.
+# A caller waits up to `acquire_timeout` ms, then gets the budget's 429.
+config :engram, :folder_create_gate,
+  limit: 5,
+  per_user: 2,
+  acquire_timeout: 2_500,
+  max_waiting: 64,
+  max_waiting_per_user: 32,
+  retry_after_ms: 1_000
 
 # GET /api/billing/checkout-transactions/:id makes one live Paddle call per
 # request, against the API quota the webhook follow-ups and reconciliation

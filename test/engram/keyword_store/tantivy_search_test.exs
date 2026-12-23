@@ -311,7 +311,7 @@ defmodule Engram.KeywordStore.TantivySearchTest do
     Bypass.down(kw)
 
     dense_and_sparse(dense, [%{"id" => a, "score" => 0.8}], fn conn ->
-      Process.sleep(5_000)
+      Process.sleep(15_000)
       reply(conn, 200, %{"result" => %{"points" => [%{"id" => z, "score" => 9.0}]}})
     end)
 
@@ -321,7 +321,9 @@ defmodule Engram.KeywordStore.TantivySearchTest do
     {us, {result, ref}} = :timer.tc(fn -> hybrid_search(user, vault) end)
 
     assert {:ok, [%{title: "alpha"}]} = result
-    assert us < 4_000_000, "hybrid waited #{div(us, 1000)} ms for the sparse leg"
+    # Well under the stub's 15 s, well over a busy CI runner's noise: a 4 s
+    # limit was missed twice at 4.2 and 4.3 s (#3204).
+    assert us < 10_000_000, "hybrid waited #{div(us, 1000)} ms for the sparse leg"
 
     assert_received {[:engram, :search, :keyword_fallback], ^ref, %{count: 1},
                      %{outcome: :dense_only}}

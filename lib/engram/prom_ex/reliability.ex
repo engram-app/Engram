@@ -11,6 +11,10 @@ defmodule Engram.PromEx.Reliability do
       `[:reason, :source]` — every auth failure across the HTTP plug and the
       WebSocket connect path. Alert on rate spikes; `reason` names the variant
       (`claim_invalid:exp`, `invalid_azp`, `could_not_reach_jwks_url`).
+    * `[:engram, :auth, :device_refresh_repeat]` →
+      `..._auth_device_refresh_repeat_total`, tags `[:leeway]`: a plugin asked
+      again for a rotation whose reply it lost (#3236). `past` would have been
+      a sign-out before; not a fault.
     * `[:engram, :repo, :tenant_guard_violation]` → `..._tenant_guard_violation_total`,
       tags `[:table]` — a tenant-scoped query run with no scope. Any non-zero
       value is a bug; this is the multi-tenant isolation tripwire.
@@ -175,6 +179,12 @@ defmodule Engram.PromEx.Reliability do
           event_name: [:engram, :auth, :rejected],
           description: "Auth rejections by reason + source (http | socket).",
           tags: [:reason, :source]
+        ),
+        counter(
+          metric_prefix ++ [:auth, :device_refresh_repeat, :total],
+          event_name: [:engram, :auth, :device_refresh_repeat],
+          description: "Device refreshes repeated after a lost reply, by leeway (inside | past).",
+          tags: [:leeway]
         ),
         sum(
           metric_prefix ++ [:bookkeeping, :drift, :total],

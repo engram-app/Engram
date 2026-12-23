@@ -224,6 +224,166 @@ defmodule Engram.KeywordStore.TantivyGensTest do
     end
   end
 
+  # A gen's feed rows refused by Postgres, as any failed statement would be.
+  # Lasts until the test's sandbox transaction rolls back.
+  defp refuse_rows!(condition) do
+    Repo.query!("ALTER TABLE keyword_feed ADD CONSTRAINT kw_refuse CHECK (NOT (#{condition}))")
+  end
+
+  defp watch_lost do
+    :telemetry_test.attach_event_handlers(self(), [[:engram, :keyword_feed, :gen_lost]])
+  end
+
+  defp note_scope(user, vault),
+    do: %{user_id: user.id, vault_id: vault.id, note_id: Ecto.UUID.generate()}
+
+  defp gens_written(note_id),
+    do: note_id |> feed_rows_unscoped() |> Enum.map(&hd/1) |> Enum.uniq() |> Enum.sort()
+
+  # kwsearch takes a held generation out of service when a feed transaction
+  # wrote another one but not it (`feed::Index::check_writes`), so "every
+  # row of the lost generation is absent, gen 1's are there" is what makes a
+  # loss a rebuild and never a hole.
+  describe "a gen 2 feed failure (Engram#3115)" do
+    setup do
+      ServiceConfig.put_override(:kwsearch_write_gens, "1,2")
+      :ok
+    end
+
+    test "never fails the index pass: gen 1 commits, the loss is counted and logged, the next epoch reloads the note",
+         %{kw: kw, user: user, vault: vault} do
+      ref = watch_lost()
+      refuse_rows!("index_set = 2")
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          send(self(), {:note, indexed_note!(user, vault, "A.md", "# A\n\nFerritin is low.")})
+        end)
+
+      assert_received {:note, note}
+
+      assert %{rows: [[chunks]]} =
+               Repo.query!("SELECT count(*) FROM chunk_points WHERE note_id = $1", [
+                 Ecto.UUID.dump!(note.id)
+               ])
+
+      assert chunks > 0
+      assert gens_written(note.id) == [1]
+
+      assert_received {[:engram, :keyword_feed, :gen_lost], ^ref, %{count: 1},
+                       %{gen: 2, reason: :check_violation}}
+
+      assert log =~ "keyword feed: gen 2 rows lost"
+      refute log =~ "Ferritin"
+
+      # kwsearch's answer to the missing gen is a new epoch: a full load.
+      kwsearch(kw)
+
+      :ok =
+        Cursor.put("keyword_reconcile:g2", %{
+          "target" => "e2:1",
+          "mode" => "verify",
+          "done_at" => 900
+        })
+
+      assert ReconcileKeywordIndex.run(%{id: "e3", rebuilding: true, gen: 2}, 1_000) == :more
+      assert [{:bulk, 2, [id]}] = drain(:bulk)
+      assert id == note.id
+    end
+
+    test "takes the generation's other rows out of the same transaction, before and after it",
+         %{user: user, vault: vault} do
+      ref = watch_lost()
+      [a, b, c] = scopes = for _ <- 1..3, do: note_scope(user, vault)
+      refuse_rows!("index_set = 2 AND note_id = '#{b.note_id}'")
+
+      Repo.with_tenant!(user.id, fn ->
+        :ok = Feed.note_pass(a, {:given, []}, [])
+        assert gens_written(a.note_id) == [1, 2]
+        :ok = Feed.note_pass(b, {:given, []}, [])
+        :ok = Feed.delete_note(c)
+      end)
+
+      # One surviving gen 2 row would hide the loss from kwsearch.
+      for s <- scopes, do: assert(gens_written(s.note_id) == [1])
+      assert_received {[:engram, :keyword_feed, :gen_lost], ^ref, _, _}
+    end
+
+    test "a stalled gen 2 insert is cancelled by its own timeout, and the caller's comes back",
+         %{user: user, vault: vault} do
+      ref = watch_lost()
+      Application.put_env(:engram, :keyword_feed_beside_timeout_ms, 50)
+      on_exit(fn -> Application.delete_env(:engram, :keyword_feed_beside_timeout_ms) end)
+
+      Repo.query!("""
+      CREATE FUNCTION kw_stall() RETURNS trigger LANGUAGE plpgsql AS
+      $$ BEGIN PERFORM pg_sleep(5); RETURN NEW; END $$
+      """)
+
+      scope = note_scope(user, vault)
+
+      Repo.query!("""
+      CREATE TRIGGER kw_stall BEFORE INSERT ON keyword_feed FOR EACH ROW
+      WHEN (NEW.index_set = 2 AND NEW.note_id = '#{scope.note_id}') EXECUTE FUNCTION kw_stall()
+      """)
+
+      ok = note_scope(user, vault)
+
+      Repo.with_tenant!(user.id, fn ->
+        Repo.query!("SELECT set_config('statement_timeout', '7s', true)")
+        :ok = Feed.note_pass(ok, {:given, []}, [])
+        assert %{rows: [["7s"]]} = Repo.query!("SHOW statement_timeout")
+        :ok = Feed.note_pass(scope, {:given, []}, [])
+        assert %{rows: [["7s"]]} = Repo.query!("SHOW statement_timeout")
+      end)
+
+      assert gens_written(scope.note_id) == [1]
+
+      assert_received {[:engram, :keyword_feed, :gen_lost], ^ref, _,
+                       %{gen: 2, reason: :query_canceled}}
+    end
+
+    test "a big gen 2 set goes in more than one bounded insert, all of it",
+         %{user: user, vault: vault} do
+      scope = note_scope(user, vault)
+      upserts = for _ <- 1..3, do: {Ecto.UUID.generate(), :binary.copy(<<0>>, 5_000_000)}
+      :ok = Feed.note_pass(scope, {:given, Enum.map(upserts, &elem(&1, 0))}, upserts)
+
+      by_gen = scope.note_id |> feed_rows_unscoped() |> Enum.group_by(&hd/1, &Enum.at(&1, 3))
+      assert by_gen[2] == by_gen[1] and length(by_gen[2]) == 4
+    end
+
+    test "a gen 1 failure still fails the write, and so does gen 2's when it is the only one",
+         %{user: user, vault: vault} do
+      _ref = watch_lost()
+      scope = note_scope(user, vault)
+      refuse_rows!("true")
+
+      for gens <- ["1", "1,2", "2"] do
+        ServiceConfig.put_override(:kwsearch_write_gens, gens)
+        assert_raise Postgrex.Error, fn -> Feed.note_pass(scope, {:given, []}, []) end
+      end
+
+      refute_received {[:engram, :keyword_feed, :gen_lost], _, _, _}
+    end
+
+    test "a programming error is not rescued", %{user: user, vault: vault} do
+      point = Ecto.UUID.generate()
+
+      assert_raise KeyError, fn ->
+        Feed.note_pass(note_scope(user, vault), {:given, [point]}, [{point, %{1 => <<>>}}])
+      end
+    end
+
+    # A reload walks live users only, so it could not remove a purged
+    # user's docs from gen 2: the purge fails and its job retries.
+    test "a purge tombstone gen 2 refuses fails the purge", %{user: user, vault: vault} do
+      refuse_rows!("index_set = 2")
+      assert_raise Postgrex.Error, fn -> Feed.delete_user(user.id) end
+      assert_raise Postgrex.Error, fn -> Feed.delete_vault(user.id, vault.id) end
+    end
+  end
+
   describe "reconcile per generation" do
     test "gen 2 loads on its own cursor, then a verify walk repairs what the load missed, then rebuilt",
          %{kw: kw, user: user, vault: vault} do

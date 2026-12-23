@@ -4,7 +4,7 @@ defmodule Engram.Links.QualifiedLinksPlanTest do
   # a custom AND a forced generic plan (`QueryPlan.rls_plans/3`,
   # docs/context/rls-leakproof-index-quals.md).
   #
-  # It must descend `note_links_basename_idx` on (user_id, vault_id,
+  # It must descend `note_links_basename_source_idx` on (user_id, vault_id,
   # target_basename_hmac), plain column quals RLS cannot bar, and read only
   # the moved basename's links, never the vault's. The bare-key test and the
   # stale arm are row filters on that basename's rows. `n_distinct = 40` on
@@ -16,7 +16,9 @@ defmodule Engram.Links.QualifiedLinksPlanTest do
   import Ecto.Query
 
   alias Engram.Links
+  alias Engram.Links.Rewriter
   alias Engram.QueryPlan
+  alias Engram.QueryRecorder
 
   @basename :crypto.strong_rand_bytes(32)
   @bare for _ <- 1..3, do: :crypto.strong_rand_bytes(32)
@@ -91,7 +93,7 @@ defmodule Engram.Links.QualifiedLinksPlanTest do
     %{user: user, vault: vault, source: source}
   end
 
-  test "reads note_links_basename_idx, the basename's rows only, in both plan modes", %{
+  test "reads note_links_basename_source_idx, the basename's rows only, in both plan modes", %{
     user: user,
     vault: vault
   } do
@@ -108,7 +110,7 @@ defmodule Engram.Links.QualifiedLinksPlanTest do
     %{custom: custom, generic: generic} = QueryPlan.rls_plans(user.id, sql, params)
 
     for {mode, plan} <- [custom: custom, generic: generic] do
-      assert plan =~ "note_links_basename_idx", "#{mode} plan:\n#{plan}"
+      assert plan =~ "note_links_basename_source_idx", "#{mode} plan:\n#{plan}"
       refute plan =~ "Seq Scan", "#{mode} plan:\n#{plan}"
       refute plan =~ "note_links_vault_id_index", "#{mode} plan:\n#{plan}"
       refute plan =~ "note_links_user_id_vault_id_source_note_id_index", "#{mode} plan:\n#{plan}"
@@ -123,7 +125,7 @@ defmodule Engram.Links.QualifiedLinksPlanTest do
   # custom and generic plans. A qual RLS cannot see through (non-leakproof
   # function on a column) would turn the descent into a vault scan, as the
   # notes by-path lookup did on 0.84.0 (`notes-generic-plan-mis-pick.md`).
-  test "a hot basename (628 links) still descends note_links_basename_idx under RLS", %{
+  test "a hot basename (628 links) still descends note_links_basename_source_idx under RLS", %{
     user: user,
     vault: vault,
     source: source
@@ -146,7 +148,7 @@ defmodule Engram.Links.QualifiedLinksPlanTest do
     %{custom: custom, generic: generic} = QueryPlan.rls_plans(user.id, sql, params)
 
     for {mode, plan} <- [custom: custom, generic: generic] do
-      assert plan =~ "note_links_basename_idx", "#{mode} plan:\n#{plan}"
+      assert plan =~ "note_links_basename_source_idx", "#{mode} plan:\n#{plan}"
       refute plan =~ "Seq Scan", "#{mode} plan:\n#{plan}"
       refute plan =~ "notes_user_vault_live", "#{mode} plan:\n#{plan}"
       refute plan =~ "note_links_vault_id_index", "#{mode} plan:\n#{plan}"
@@ -154,6 +156,50 @@ defmodule Engram.Links.QualifiedLinksPlanTest do
       # Measured 20 locally (staging's scattered rows read 368); 40 leaves
       # 2x margin and still sits below a scan of the vault's 3,628 links.
       assert QueryPlan.buffers(plan) <= 40, "#{mode}:\n#{plan}"
+    end
+  end
+
+  # S5 item 5 (#3060): the statement `Rewriter.source_note_ids/5` really sends.
+  # A page of a hot basename starts at the cursor and stops after `limit`
+  # linking notes, so it never reads every link to that basename.
+  test "a linking-note page reads its own links, not every link to the basename", %{
+    user: user,
+    vault: vault
+  } do
+    [u, v] = [Ecto.UUID.dump!(user.id), Ecto.UUID.dump!(vault.id)]
+
+    sources = "SELECT DISTINCT source_note_id FROM note_links WHERE vault_id = $1 ORDER BY 1"
+    %{rows: rows} = Repo.query!(sources, [v])
+
+    # 30 notes, 30 links each to `@basename`, plus the 40 from setup: 940.
+    for [id] <- rows, do: insert_basename_rows!(u, v, id, basename_rows(20), 200)
+    # Counted as vacuumed: without it an index-only scan ties on cost with
+    # the (user_id, vault_id, source_note_id) index.
+    QueryPlan.vacuumed!(["note_links"])
+
+    [cursor | rest] = for [id] <- rows, do: Ecto.UUID.load!(id)
+
+    {ids, queries} =
+      QueryRecorder.record(fn ->
+        Rewriter.source_note_ids(user, vault, [@basename], cursor, 5)
+      end)
+
+    assert ids == Enum.take(rest, 5)
+
+    me = self()
+    mine = for %{pid: ^me, sql: sql} = q <- queries, sql =~ "unnest", do: q
+    assert [%{sql: sql, params: params}] = mine
+    %{custom: custom, generic: generic} = QueryPlan.rls_plans(user.id, sql, params)
+
+    scan = ~r/Index Only Scan using note_links_basename_source_idx [^\n]*actual rows=(\d+)/
+
+    for {mode, plan} <- [custom: custom, generic: generic] do
+      assert plan =~ scan, "#{mode} plan:\n#{plan}"
+      [_, read] = Regex.run(scan, plan)
+      assert plan =~ ~r/Index Cond: .*source_note_id >/, "#{mode} plan:\n#{plan}"
+      # Four whole notes and the first link of the fifth: 121, or 161 when the
+      # note holding setup's 40 is one of the four (its id is random).
+      assert String.to_integer(read) <= 161, "#{mode} plan:\n#{plan}"
     end
   end
 end

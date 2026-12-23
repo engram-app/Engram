@@ -2007,6 +2007,51 @@ defmodule EngramWeb.CrdtChannelTest do
       refute Notes.note_in_vault?(user, vault.id, note.id)
     end
 
+    # Engram#3229: typing reaches the row, with its date, only at a checkpoint.
+    # The refusal says so, because the row's old date next to the typed text
+    # reads as "nothing changed since you looked".
+    test "a refused delete tells typing in an open room from saved text", %{
+      socket: socket,
+      user: user,
+      vault: vault
+    } do
+      {:ok, note} =
+        Notes.upsert_note(user, vault, %{"path" => "Notes/live.md", "content" => "seen"},
+          actor: "api"
+        )
+
+      on_exit(fn -> CrdtRegistry.terminate_room(note.id) end)
+      nothing = b64(Yex.encode_state_vector!(CrdtBridge.new_doc()))
+      delete = &push(socket, "crdt_delete", %{"doc_id" => note.id, "base_sv" => &1})
+
+      assert_reply delete.(nothing), :error, %{reason: "stale_base", unsaved_edits: false} = saved
+      {_device, seen} = device_copy(user, vault, note.id)
+      assert Base.decode64!(saved.state_vector) == seen
+
+      # This process keeps the room open, so nothing checkpoints it.
+      {:ok, _room} = CrdtRegistry.ensure_observed(user.id, vault.id, note.id)
+      edit_elsewhere(user, vault, note.id, "seen, and being typed")
+
+      # The delete based on the answer above: the edit came in between.
+      assert_reply delete.(saved.state_vector), :error, %{unsaved_edits: true} = typing
+      assert typing.change.content == "seen, and being typed"
+      assert typing.change.updated_at == saved.change.updated_at
+      assert Notes.note_in_vault?(user, vault.id, note.id)
+    end
+
+    test "a delete based on a refusal's state_vector goes through when nothing changed", %{
+      socket: socket,
+      user: user,
+      vault: vault,
+      note: note
+    } do
+      ref = push(socket, "crdt_delete", %{"doc_id" => note.id, "base_sv" => b64(<<0>>)})
+      assert_reply ref, :error, %{unsaved_edits: false, state_vector: sv}
+      ref = push(socket, "crdt_delete", %{"doc_id" => note.id, "base_sv" => sv})
+      assert_reply ref, :ok, %{doc_id: _}
+      refute Notes.note_in_vault?(user, vault.id, note.id)
+    end
+
     test "a malformed base_sv is refused, and deletes nothing", %{socket: socket, note: note} do
       for bad <- ["not base64!", b64(<<128, 128, 128, 128, 15>>)] do
         ref = push(socket, "crdt_delete", %{"doc_id" => note.id, "base_sv" => bad})

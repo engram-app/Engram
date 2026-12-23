@@ -82,6 +82,13 @@ defmodule Engram.Notes.BodyDriftAudit do
       trashed. No longer there to lose, so no error and not in `scanned` (a
       live one used to be both).
     * `total`, `met`, `unmet`: the coverage gate, below.
+    * `leftovers`, only with `leftovers: true`: property values that neither the
+      CRDT text nor, as far as it can be read, the stored body shows, in live
+      markdown notes, read from the state WITH its tail
+      (`Engram.Notes.LeftoverProperties`, #3139). One the stored body shows is in
+      `properties_only_in_body` instead, never in both. No gate: a note whose
+      tail it cannot read whole is `leftover_unreadable`, not an error. Without
+      the option the key is absent and nothing more is read: not counted, not 0.
     * `decode`: per size bucket, derive time p50/p99/max (log2 bins, so the
       percentiles are bin upper bounds) and the largest native peak;
       `decode_by_clients` the same by client-id count (bloated states).
@@ -139,20 +146,19 @@ defmodule Engram.Notes.BodyDriftAudit do
   """
   import Ecto.Query
 
-  alias Engram.Backfill.Throttle
   alias Engram.Crypto
   alias Engram.Crypto.HMAC
   alias Engram.DataMigration
   alias Engram.Logger.Metadata
-  alias Engram.Notes.{BodyDrift, BodyShadow, CanvasCodec, CrdtBridge, CrdtText, CrdtUpdateLog}
-  alias Engram.Notes.{DriftReason, Location, Note, NoteBody, NoteScan}
+  alias Engram.Notes.{BodyDrift, BodyShadow, CanvasCodec, CrdtBridge, CrdtPersistence, CrdtText}
+  alias Engram.Notes.{CrdtUpdateLog, DriftReason, LeftoverProperties, Location, Note, NoteScan}
   alias Engram.Repo
 
   require Logger
 
   @batch 100
   @pause_ms 50
-  @hold_ms 5_000
+  @label "body drift audit"
   @progress_every 1_000
   @count_timeout_ms 60_000
   @settle_s 300
@@ -182,11 +188,11 @@ defmodule Engram.Notes.BodyDriftAudit do
   Scan every note, live and trashed, or one user's (`user_id:`). `after_id:`
   starts past an id and `limit:` caps the notes met, so `last_id` of one run
   resumes the next. Options: `settle_s:` (below), `batch:`, `pause_ms:`, `hold_ms:` (wait while the
-  database is under pressure), `progress_every:`.
+  database is under pressure), `progress_every:`, `leftovers:` (count those too).
   """
   # No @spec: dialyzer's :underspecs flags `{:ok, map()}` against the result map.
   def run(opts \\ []) do
-    with {:ok, {status, acc}} <- scan(opts, %{empty() | last_id: opts[:after_id]}) do
+    with {:ok, {status, acc}} <- scan(opts, %{empty(opts) | last_id: opts[:after_id]}) do
       log_summary(snapshot(acc), if(status == :walked, do: :completed, else: :limited))
       {:ok, finish(acc)}
     end
@@ -214,10 +220,19 @@ defmodule Engram.Notes.BodyDriftAudit do
   end
 
   @doc """
-  The snapshot of a run that has scanned nothing, for `advance/2`.
+  The snapshot of a run that has scanned nothing, for `advance/2`. With
+  `leftovers: true` the run counts those as well, to its end.
   """
-  @spec new() :: map()
-  def new, do: snapshot(empty())
+  @spec new(keyword()) :: map()
+  def new(opts \\ []), do: snapshot(empty(opts))
+
+  @doc "Whether the run of `snapshot` counts leftovers."
+  @spec leftovers?(map()) :: boolean()
+  def leftovers?(snapshot), do: is_map_key(snapshot, "leftovers")
+
+  @doc "The run of `snapshot` without its leftovers, everything else as it was."
+  @spec drop_leftovers(map()) :: map()
+  def drop_leftovers(snapshot), do: Map.delete(snapshot, "leftovers")
 
   @doc """
   One hop of a resumable run: scans on from `snapshot` (first `new/0`) and
@@ -271,6 +286,14 @@ defmodule Engram.Notes.BodyDriftAudit do
     })
   end
 
+  # The key is there only in a run that counts them, and never in the trashed
+  # tally: what a user put in the trash is not lost.
+  defp empty(opts) do
+    if opts[:leftovers],
+      do: Map.put(empty(), :leftovers, LeftoverProperties.new()),
+      else: empty()
+  end
+
   # What is counted alike for live and trashed notes (`scope`).
   defp empty_tally(scope) do
     %{
@@ -313,7 +336,7 @@ defmodule Engram.Notes.BodyDriftAudit do
     wait_ms = Keyword.get(opts, :begin_wait_ms, @begin_wait_ms)
     by = acc.begin_by || DateTime.add(DateTime.utc_now(), wait_ms, :millisecond)
 
-    case hold(opts, by) do
+    case NoteScan.hold(opts, @label, by) do
       :ok ->
         {:ok, count_start(opts, acc)}
 
@@ -364,7 +387,7 @@ defmodule Engram.Notes.BodyDriftAudit do
   defp walk(_opts, acc, 0), do: {:stopped, acc}
 
   defp walk(opts, acc, limit) do
-    if asked?(opts, :continue?, true) and hold(opts) == :ok,
+    if NoteScan.asked?(opts, :continue?, true) and NoteScan.hold(opts, @label) == :ok,
       do: walk_page(opts, acc, limit),
       else: {:stopped, acc}
   end
@@ -394,40 +417,10 @@ defmodule Engram.Notes.BodyDriftAudit do
     Enum.reduce_while(rows, {:page_done, acc}, fn row, {_, acc} ->
       acc = tally(row, acc, opts)
 
-      if asked?(opts, :continue?, true) and not asked?(opts, :stop?, false),
+      if NoteScan.go_on?(opts),
         do: {:cont, {:page_done, acc}},
         else: {:halt, {:stopped, acc}}
     end)
-  end
-
-  defp asked?(opts, hook, default), do: Keyword.get(opts, hook, fn -> default end).()
-
-  # Before each page: wait while the app pool queues or a long transaction
-  # is open (the same gate as every paced backfill). `:stop` when a hook ends
-  # the hop meanwhile, `{:late, reason}` when `by` has passed (nil: never).
-  defp hold(opts, by \\ nil) do
-    case Throttle.pressure() do
-      nil ->
-        :ok
-
-      reason ->
-        if by && DateTime.compare(DateTime.utc_now(), by) != :lt,
-          do: {:late, reason},
-          else: wait(opts, by, reason)
-    end
-  end
-
-  defp wait(opts, by, reason) do
-    Logger.info(
-      "body drift audit holding",
-      Metadata.with_category(:info, :data, reason: reason)
-    )
-
-    Process.sleep(Keyword.get(opts, :hold_ms, @hold_ms))
-
-    if asked?(opts, :continue?, true) and not asked?(opts, :stop?, false),
-      do: hold(opts, by),
-      else: :stop
   end
 
   # Every note row, live or trashed: the primary key's own order, so a page
@@ -479,7 +472,7 @@ defmodule Engram.Notes.BodyDriftAudit do
 
     # A raise is counted as `:error` for this note and the run goes on.
     acc =
-      case NoteScan.safe(fn -> read(user, vault, note_id) end) do
+      case NoteScan.safe(fn -> NoteScan.read_note(user, vault, note_id) end) do
         # Live or trashed as of the row that holds the body.
         %Note{deleted_at: nil} = note ->
           tally_note(acc, note, user, tail?)
@@ -492,7 +485,7 @@ defmodule Engram.Notes.BodyDriftAudit do
 
         # Whose it is cannot be told: a live error, so it fails a gate.
         {:error, reason} ->
-          if gone?(note_id), do: bump(acc, :gone), else: unreadable(acc, reason, note_id)
+          if NoteScan.gone?(note_id), do: bump(acc, :gone), else: unreadable(acc, reason, note_id)
       end
 
     every = NoteScan.positive(opts, :progress_every, @progress_every)
@@ -506,19 +499,13 @@ defmodule Engram.Notes.BodyDriftAudit do
   end
 
   defp tally_note(tally, note, user, tail?) do
-    case NoteScan.safe(fn -> check(note, user, tail?) end) do
-      {:ok, outcome} -> tally |> record(outcome, note.id) |> bump(:scanned)
-      {:error, reason} -> unreadable(tally, reason, note.id)
+    case NoteScan.safe(fn -> check(note, user, tail?, is_map_key(tally, :leftovers)) end) do
+      {:ok, outcome} ->
+        tally |> record(outcome, note.id) |> leftovers(outcome, note) |> bump(:scanned)
+
+      {:error, reason} ->
+        unreadable(tally, reason, note.id)
     end
-  end
-
-  # Whether a note that did not read was hard-deleted since its page. Asked on
-  # the maintenance pool, so a row only hidden from its tenant stays an error.
-  defp gone?(note_id) do
-    row = from(n in Note, where: n.id == ^note_id and n.kind == "note")
-
-    NoteScan.safe(fn -> Repo.cross_tenant(fn -> Repo.maintenance().exists?(row) end) end) ==
-      false
   end
 
   defp unreadable(acc, reason, note_id) do
@@ -527,23 +514,62 @@ defmodule Engram.Notes.BodyDriftAudit do
     bump(%{acc | errors: Map.update(acc.errors, reason, 1, &(&1 + 1))}, :scanned)
   end
 
-  defp read(user, vault, _note_id) when is_nil(user) or is_nil(vault),
-    do: {:error, :owner_missing}
-
-  defp read(user, vault, note_id) do
-    Repo.with_tenant!(user.id, fn ->
-      from(n in Note, where: n.id == ^note_id and n.vault_id == ^vault.id and n.kind == "note")
-      |> NoteBody.select_note()
-      |> Repo.one()
-    end) || {:error, :not_found}
-  end
-
-  defp check(note, user, tail?) do
+  defp check(note, user, tail?, leftovers?) do
     with {:ok, plain} <- decrypt(Crypto.decrypt_note_fields_stored(note, user)),
-         {:ok, state} <- decrypt(Crypto.decrypt_crdt_state(note, user)) do
-      user |> Location.with_keyless_path(plain) |> compare_note(state, tail?, note.id)
+         {:ok, state} <- decrypt(Crypto.decrypt_crdt_state(note, user)),
+         plain = Location.with_keyless_path(user, plain),
+         {:ok, outcome} <- compare_note(plain, state, tail?, note.id) do
+      # The text stops here: what is tallied runs outside `NoteScan.safe/1`,
+      # and an error there is stored with its arguments.
+      {text, outcome} = Map.pop(outcome, :text)
+
+      if leftovers? and CrdtText.kind(plain.path) == :text and (is_binary(state) or tail?) do
+        only_in_body = only_in_body(plain, outcome.class, text)
+        found = find_leftovers(plain, state, tail?, user, only_in_body)
+        {:ok, Map.put(outcome, :leftovers, found)}
+      else
+        {:ok, outcome}
+      end
     end
   end
+
+  # Read apart from the compare, under its own rescue: a tail row this cannot
+  # read must not fail the drift compare.
+  defp find_leftovers(note, state, tail?, user, only_in_body) do
+    found =
+      NoteScan.safe(fn ->
+        with {:ok, doc} <-
+               CrdtPersistence.strict_doc(state, user, note.id, tail(note, tail?, user)),
+             do: {:ok, LeftoverProperties.find(doc, only_in_body)}
+      end)
+
+    case found do
+      {:ok, found} -> found
+      {:error, _} -> :unreadable
+    end
+  end
+
+  defp tail(_note, false, _user), do: []
+
+  defp tail(note, true, user),
+    do: Repo.with_tenant!(user.id, fn -> CrdtPersistence.tail_rows(note.id, note.vault_id) end)
+
+  # The names the stored body shows and the state's text does not, which are
+  # counted as `properties_only_in_body`.
+  defp only_in_body(note, :unexplained, text),
+    do: DriftReason.only_in_body(text, note.content || "")
+
+  defp only_in_body(_note, _class, _text), do: []
+
+  defp leftovers(acc, %{leftovers: found}, note),
+    do:
+      Map.update!(
+        acc,
+        :leftovers,
+        &LeftoverProperties.add(&1, found, note.user_id, note.vault_id)
+      )
+
+  defp leftovers(acc, _outcome, _note), do: acc
 
   # No path, no kind: a markdown note would pass as "not projectable".
   defp compare_note(%Note{path: nil}, _state, _tail?, _note_id), do: {:error, :no_path}
@@ -592,6 +618,7 @@ defmodule Engram.Notes.BodyDriftAudit do
        Map.merge(base, %{
          class: class,
          why: why,
+         text: text,
          tail?: tail?,
          us: us,
          peak: peak,
@@ -602,6 +629,10 @@ defmodule Engram.Notes.BodyDriftAudit do
 
   # Only for a mismatch, so its extra parses cost a run nothing.
   defp why(:match, _text, _content, _kind, _state), do: nil
+
+  # Every character is in the state, so no save drops any.
+  defp why(:frontmatter_quotes_only, text, content, kind, state),
+    do: %{why(:unexplained, text, content, kind, state) | at_risk: false}
 
   defp why(_class, text, content, :text, state) do
     {:ok, doc} = CrdtBridge.doc_from_state(state)
@@ -865,6 +896,13 @@ defmodule Engram.Notes.BodyDriftAudit do
     end
   end
 
+  defp finish(%{leftovers: tally} = acc),
+    do:
+      acc
+      |> Map.delete(:leftovers)
+      |> finish()
+      |> Map.put(:leftovers, Map.new(LeftoverProperties.counts(tally)))
+
   defp finish(acc), do: %{finish_tally(acc) | trashed: finish_tally(acc.trashed)}
 
   defp finish_tally(acc) do
@@ -906,7 +944,11 @@ defmodule Engram.Notes.BodyDriftAudit do
       "last_id" => acc.last_id,
       "trashed" => snapshot_tally(acc.trashed, @trashed_only)
     })
+    |> with_leftovers("leftovers", acc[:leftovers])
   end
+
+  defp with_leftovers(map, _key, nil), do: map
+  defp with_leftovers(map, key, tally), do: Map.put(map, key, tally)
 
   defp snapshot_tally(acc, more) do
     acc
@@ -942,6 +984,7 @@ defmodule Engram.Notes.BodyDriftAudit do
       last_id: snapshot["last_id"],
       trashed: restore_tally(empty.trashed, snapshot["trashed"], @trashed_only)
     })
+    |> with_leftovers(:leftovers, snapshot["leftovers"])
   end
 
   defp restore_time(nil), do: nil
@@ -1001,8 +1044,14 @@ defmodule Engram.Notes.BodyDriftAudit do
       tally_counts(snapshot) ++
       [trashed_total: trashed["total"], trashed_no_body: trashed["no_body"]] ++
       trashed_counts(trashed) ++
+      leftover_counts(snapshot) ++
       [last_id_hmac: snapshot["last_id"] && HMAC.hash_id(snapshot["last_id"])]
   end
+
+  @doc "The leftovers of a snapshot, none for a run that did not count them."
+  @spec leftover_counts(map()) :: keyword(non_neg_integer())
+  def leftover_counts(%{"leftovers" => tally}), do: LeftoverProperties.counts(tally)
+  def leftover_counts(_snapshot), do: []
 
   @doc "The coverage gate: notes there when the run began that the walk has not met."
   # No @spec, same reason as `errors/1`.

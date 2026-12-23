@@ -328,6 +328,9 @@ config :engram, :qdrant_collection_metrics, false
 # `Engram.PromEx.Reliability`'s 30 s v3 verify lane poll: no sandbox owner
 # for its query. `VerifyLane` tests call `refresh/0` and `behind?/0` directly.
 config :engram, :verify_lane_poll, false
+# `Engram.PromEx.Indexing`'s 30 s :indexing queue age poll: the same.
+# `IndexingQueueAgeTest` calls `execute_queue_age/0` directly.
+config :engram, :queue_age_poll, false
 # EmbedNote's Qdrant pressure preflight: off for the same reason (it GETs
 # /sys_metrics and /metrics); its tests opt in per-process.
 config :engram, :qdrant_backpressure_preflight, false
@@ -363,6 +366,17 @@ config :engram, :search_gate,
   admission_max_waiting: 10_000,
   admission_max_waiting_per_user: 10_000
 
+# Same for the folder-create gate (`EngramWeb.FoldersCreateGateTest`).
+config :engram, :folder_create_gate,
+  limit: 10_000,
+  per_user: 10_000,
+  max_waiting: 10_000,
+  max_waiting_per_user: 10_000
+
 # The ChatGPT file import tool answers at once in tests instead of polling
 # the job's results for up to 20 s (`Engram.MCP.Handlers`).
 config :engram, :remote_import_wait_ms, 0
+
+# The keyword vector drop refuses a node that booted in the last 10 minutes
+# (`Engram.KeywordStore.sparse_quiet/0`), which every test node did.
+config :engram, :keyword_drop_quiet_ms, 0

@@ -429,7 +429,7 @@ defmodule Engram.Notes.CrdtCompaction do
   # only newer lineage there is.
   defp of_lineage(update, note_id, client_gen, current) do
     with true <-
-           CrdtTransport.safe_wire_frame?(sync_update_frame(update)) || {:error, :bad_update},
+           CrdtTransport.safe_update?(update) || {:error, :bad_update},
          {:ok, doc} <- CrdtBridge.doc_from_state(update) do
       newer? = current > client_gen and CrdtBridge.server_clock(doc, {note_id, current}) > 0
 
@@ -491,7 +491,7 @@ defmodule Engram.Notes.CrdtCompaction do
   # NIF decodes it.
   defp merge_into_archive(prior, update, path) do
     with true <-
-           CrdtTransport.safe_wire_frame?(sync_update_frame(update)) || {:error, :bad_update},
+           CrdtTransport.safe_update?(update) || {:error, :bad_update},
          {:ok, doc} <- CrdtBridge.doc_from_state(prior) do
       base = CrdtBridge.project(doc, path)
 
@@ -501,13 +501,6 @@ defmodule Engram.Notes.CrdtCompaction do
       end
     end
   end
-
-  defp sync_update_frame(update), do: <<0, 2>> <> leb128(byte_size(update)) <> update
-
-  defp leb128(n) when n < 0x80, do: <<n>>
-
-  defp leb128(n),
-    do: <<Bitwise.bor(Bitwise.band(n, 0x7F), 0x80)>> <> leb128(Bitwise.bsr(n, 7))
 
   # The device's edits, three-way-merged onto whatever the note holds now,
   # through the one locked read-modify-write, inside the rebase transaction

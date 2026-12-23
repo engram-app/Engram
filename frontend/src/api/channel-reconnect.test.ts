@@ -32,6 +32,7 @@ const { socketCtor, sockets } = vi.hoisted(() => {
 			on: vi.fn(),
 			join: vi.fn(() => ({ receive: () => ({ receive: () => {} }) })),
 			leave: vi.fn(),
+			onError: vi.fn(),
 		}));
 		sockets.push(this);
 	});

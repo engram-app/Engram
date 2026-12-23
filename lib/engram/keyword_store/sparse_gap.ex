@@ -24,6 +24,7 @@ defmodule Engram.KeywordStore.SparseGap do
   alias Engram.Cache
   alias Engram.KeywordStore
   alias Engram.Maintenance.Cursor
+  alias Engram.ServiceConfig.Flags
   alias Engram.Workers.ReconcileEmbeddings
 
   @marker "keyword:sparse_gap"
@@ -60,14 +61,22 @@ defmodule Engram.KeywordStore.SparseGap do
 
   @doc """
   Asks for the version check once the writes are back on after a gap. Marker
-  last: a crash in between only asks twice.
+  last: a crash in between only asks twice. Never before this node's flags are
+  loaded (`Flags.settled?/0`): the boot sweep runs earlier, would read the
+  stop's default (written) and forget the gap the stop is still making.
+
+  The request outlives one embed cooldown (`ReconcileEmbeddings.backoff_seconds/0`):
+  a sweep that queued a refresh just before such a restart left that note a
+  cooldown and no refresh, and the first check would skip it and close.
   """
   @spec heal() :: :ok
   def heal do
     marker = Cursor.get(@marker)
 
-    if marker != nil and KeywordStore.sparse_written?() do
-      {:ok, _job} = ReconcileEmbeddings.version_check()
+    if marker != nil and Flags.settled?() and KeywordStore.sparse_written?() do
+      until = DateTime.add(DateTime.utc_now(), ReconcileEmbeddings.backoff_seconds() + 60)
+      :ok = ReconcileEmbeddings.request_version_check(nil, until)
+      {:ok, _job} = ReconcileEmbeddings.queue_version_check()
       _ = Cursor.reset_if(@marker, marker)
     end
 
