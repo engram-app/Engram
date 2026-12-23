@@ -3148,8 +3148,6 @@ defmodule Engram.MCP.Handlers do
 
   # `links_payload/3` for every note in one batch: two `Links` reads in all,
   # not two per note. `sources` are ids or `link_source/2` maps.
-  defp links_payloads(user, sources, limit \\ Engram.Links.backlinks_limit())
-
   defp links_payloads(_user, [], _limit), do: %{}
 
   defp links_payloads(user, sources, limit) do
