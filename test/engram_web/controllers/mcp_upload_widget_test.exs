@@ -65,11 +65,11 @@ defmodule EngramWeb.McpUploadWidgetTest do
     conn
     |> rpc("tools/list")
     |> get_in(["result", "tools"])
-    |> Enum.find(&(&1["name"] == "create_upload_link"))
+    |> Enum.find(&(&1["name"] == "upload_attachment"))
   end
 
   defp mint(conn) do
-    conn |> call_tool("create_upload_link", %{"folder" => "Inbox"}) |> json_response(200)
+    conn |> call_tool("upload_attachment", %{"folder" => "Inbox"}) |> json_response(200)
   end
 
   describe "flags" do
@@ -87,12 +87,10 @@ defmodule EngramWeb.McpUploadWidgetTest do
   end
 
   describe "widget on" do
-    test "the tool declares the ui resource and tells the model to call it directly",
+    test "the tool declares the ui resource",
          %{conn: conn} do
       tool = upload_tool(conn)
       assert tool["_meta"]["ui"]["resourceUri"] == @uri
-      # Least friction: the model offers the inline uploader without asking.
-      assert tool["description"] =~ "without asking"
     end
 
     test "the result hands the view the token in _meta, the same one as the url",

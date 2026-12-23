@@ -885,8 +885,8 @@ defmodule Engram.MCP.Handlers do
 
       {:error, :disabled} ->
         {:error,
-         "Upload links are not available on this server. Call get_attachment_upload_target " <>
-           "for the other ways to upload."}
+         "Upload links are not available on this server. Call upload_attachment " <>
+           "with source \"agent\" for the other way to upload."}
 
       {:error, :too_many_links} ->
         ToolError.error(
@@ -961,6 +961,35 @@ defmodule Engram.MCP.Handlers do
       end
     else
       {:error, "Importing chat files is not available on this server. " <> upload_link_pointer()}
+    end
+  end
+
+  # One tool for both ways in. The reply names its source: `url` and
+  # `max_bytes` mean different things in the two, and the upload box renders
+  # for "user" alone.
+  def handle("upload_attachment", user, vault, args) do
+    case args["source"] || "user" do
+      "agent" ->
+        {:ok, text, structured} = handle("get_attachment_upload_target", user, vault, %{})
+        {:ok, text, Map.put(structured, "source", "agent")}
+
+      "user" when is_map_key(args, "folder") ->
+        case handle("create_upload_link", user, vault, args) do
+          {:ok, text, structured} ->
+            {:ok, text, Map.put(structured, "source", "user")}
+
+          {:ok, text, structured, meta} ->
+            {:ok, text, Map.put(structured, "source", "user"), meta}
+
+          error ->
+            error
+        end
+
+      "user" ->
+        ToolError.error(:invalid_arguments, "folder is required; \"\" is the vault root")
+
+      _ ->
+        ToolError.error(:invalid_arguments, "source must be user or agent")
     end
   end
 
@@ -3280,8 +3309,8 @@ defmodule Engram.MCP.Handlers do
   # it is on, else the REST routes.
   defp upload_link_pointer do
     if UploadLinks.enabled?(),
-      do: "Call create_upload_link so the user can upload the files from their device instead.",
-      else: "Call get_attachment_upload_target for the other ways to upload."
+      do: "Call upload_attachment so the user can upload the files from their device instead.",
+      else: "Call upload_attachment with source \"agent\" for the other way to upload."
   end
 
   # Polls the import's results until every file ended or the wait is over
@@ -3369,7 +3398,7 @@ defmodule Engram.MCP.Handlers do
   defp import_status_text("too_large"), do: "refused: larger than the plan's file size limit"
 
   defp import_status_text("too_large_for_import"),
-    do: "too large to import from the chat; use create_upload_link for this file"
+    do: "too large to import from the chat; use upload_attachment for this file"
 
   defp import_status_text("source_expired"),
     do: "the chat's link expired; call import_chat_files again with the same files"
@@ -3377,12 +3406,12 @@ defmodule Engram.MCP.Handlers do
   defp import_status_text(code) when code in ~w(link_refused owner_refused),
     do:
       "refused: its download link is not on one of ChatGPT's file servers; " <>
-        "use create_upload_link for this file"
+        "use upload_attachment for this file"
 
   defp import_status_text("owner_unchecked"),
     do:
       "not saved: could not confirm that its download link is on one of ChatGPT's file " <>
-        "servers; call import_chat_files again later, or use create_upload_link for this file"
+        "servers; call import_chat_files again later, or use upload_attachment for this file"
 
   defp import_status_text("gone"),
     do: "no longer in the vault; call import_chat_files again with the same files to import it"

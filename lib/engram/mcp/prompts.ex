@@ -51,7 +51,7 @@ defmodule Engram.MCP.Prompts do
       - Folder: {folder}
 
       1. Call `list_vaults` if you do not know which vault to use.
-      2. If no folder was given, call `suggest_folder` with a short summary and use its top suggestion.
+      2. If no folder was given, leave `suggested_folder` out in step 5 and Engram picks one.
       3. Write the note in Markdown: a one-paragraph summary, then decisions, open questions and next steps as lists. Leave out small talk.
       4. Before saving, call `search_notes` for the topic. If a closely matching note exists, ask me whether to append to it with `append_to_note` instead.
       5. Save with `create_note` and tell me the path you used.
@@ -125,7 +125,7 @@ defmodule Engram.MCP.Prompts do
       Review the tags in my Engram vault.
 
       1. Call `list_vaults` if you do not know which vault to use.
-      2. Call `list_tags` to get every tag with its count.
+      2. Call `list_properties` to get every tag with its count.
       3. Group tags that look like the same idea: different case, singular vs plural, typos, or synonyms.
       4. For each group, suggest the one tag to keep and the ones to merge into it, with counts. Also list tags used only once that look accidental.
       5. Do not edit any note. If I approve a merge afterwards, use `search_notes` to find the notes and `edit_note` to change them.
@@ -144,7 +144,7 @@ defmodule Engram.MCP.Prompts do
 
       1. Call `list_vaults` if you do not know which vault to use.
       2. Call `list_folder` on it. Skim notes whose names do not explain them with `get_notes`.
-      3. Propose a structure: the subfolders to create and which notes go where, plus notes that look like duplicates or belong elsewhere in the vault (use `suggest_folder` for those).
+      3. Propose a structure: the subfolders to create and which notes go where, plus notes that look like duplicates or belong elsewhere in the vault.
       4. Present it as a list of moves. Do not move, rename or delete anything.
       5. If I approve afterwards, use `move_item` to carry out only the moves I approved.
       """

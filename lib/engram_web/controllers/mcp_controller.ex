@@ -1619,7 +1619,7 @@ defmodule EngramWeb.McpController do
   # The link dies with the credential that minted it, so the handler is told
   # which one (an atom key: a client's JSON arguments cannot set it).
   defp dispatch_tool(%{name: name} = tool, user, args, conn)
-       when name in ~w(create_upload_link import_chat_files) do
+       when name in ~w(upload_attachment create_upload_link import_chat_files) do
     resolve_and_call(tool, user, Map.put(args, :issuer, upload_link_issuer(conn)), conn)
   end
 

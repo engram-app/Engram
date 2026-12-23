@@ -128,6 +128,7 @@ defmodule Engram.MCP.Tools do
     # Not read-only: it hands out a one-time link that writes files into the
     # vault (spec 2026-12-18 section 4.2), so read-only grants and vaults
     # are refused it. Not idempotent: each call mints a new link.
+    "upload_attachment" => {"Upload Attachment", false, false, false},
     "create_upload_link" => {"Create Upload Link", false, false, false},
     # Not read-only: it imports the chat's files into the vault (spec
     # 2026-12-18 section 7). Idempotent: the same files again report the
@@ -171,8 +172,7 @@ defmodule Engram.MCP.Tools do
       move_item_def(),
       delete_item_def(),
       restore_deleted_def(),
-      get_attachment_upload_target_def(),
-      create_upload_link_def(),
+      upload_attachment_def(),
       import_chat_files_def(),
       send_feedback_def()
     ]
@@ -200,7 +200,9 @@ defmodule Engram.MCP.Tools do
     "list_fields" => "list_properties",
     "create_folder" => "create_note",
     "suggest_folder" => "create_note",
-    "get_attachment_download_target" => "get_notes"
+    "get_attachment_download_target" => "get_notes",
+    "get_attachment_upload_target" => "upload_attachment",
+    "create_upload_link" => "upload_attachment"
   }
 
   @spec aliases() :: [tool_def()]
@@ -221,7 +223,9 @@ defmodule Engram.MCP.Tools do
       list_fields_def(),
       create_folder_def(),
       suggest_folder_def(),
-      get_attachment_download_target_def()
+      get_attachment_download_target_def(),
+      get_attachment_upload_target_def(),
+      create_upload_link_def()
     ]
     |> Enum.map(fn tool ->
       tool = tool |> with_vault_id() |> with_annotations()
@@ -277,7 +281,7 @@ defmodule Engram.MCP.Tools do
   # resource a host renders inline with its result. Hosts without MCP Apps
   # ignore it and show the text, which carries the link. Only while the
   # widget flag is on; the snapshot never lists the tool, so never reads it.
-  defp wire_meta("create_upload_link") do
+  defp wire_meta("upload_attachment") do
     if Engram.Attachments.UploadLinks.enabled?(:widget),
       do: %{"ui" => %{"resourceUri" => Engram.MCP.Resources.app_uri()}}
   end
@@ -291,13 +295,12 @@ defmodule Engram.MCP.Tools do
 
   # Tools behind a default-off flag: unlisted while it is off (their handler
   # refuses a direct call too).
-  @dark ~w(create_upload_link import_chat_files)
+  @dark ~w(import_chat_files)
 
   @doc "Whether `name` is listed only while its feature flag is on."
   @spec dark?(String.t()) :: boolean()
   def dark?(name), do: name in @dark
 
-  defp listed?("create_upload_link"), do: Engram.Attachments.UploadLinks.enabled?()
   defp listed?("import_chat_files"), do: Engram.Attachments.RemoteImport.enabled?()
   defp listed?(_name), do: true
 
@@ -1709,6 +1712,67 @@ defmodule Engram.MCP.Tools do
     }
   end
 
+  defp upload_attachment_def do
+    %{
+      name: "upload_attachment",
+      description:
+        "Add files to a vault folder: images, PDFs, any type except executables, .md and " <>
+          ".canvas. With source user, returns a one-time link, or an upload box where the app " <>
+          "shows one, for the user to add files from their device. It expires in 15 minutes. " <>
+          "Source agent is only for a client that can send its own HTTP requests with this " <>
+          "connection's credential; Claude and ChatGPT chats cannot. Existing files are never " <>
+          "replaced by the link.",
+      inputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "source" => %{
+            "type" => "string",
+            "enum" => ["user", "agent"],
+            "default" => "user",
+            "description" => "Who sends the file"
+          },
+          "folder" => %{
+            "type" => "string",
+            "description" => "Folder for the files; \"\" is the root. Required with source user."
+          },
+          "max_files" => %{
+            "type" => "integer",
+            "minimum" => 1,
+            "maximum" => 50,
+            "description" => "source user: most files, 50 by default"
+          },
+          "max_total_bytes" => %{
+            "type" => "integer",
+            "minimum" => 1,
+            "description" => "source user: most bytes in total, 1 GiB by default"
+          }
+        }
+      },
+      outputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "source" => %{"type" => "string", "enum" => ["user", "agent"]},
+          "url" => %{
+            "type" => "string",
+            "description" => "user: the link to give them. agent: where to send the file"
+          },
+          "max_bytes" => %{
+            "type" => ["integer", "null"],
+            "description" =>
+              "user: most bytes the link takes. agent: largest single file, null if uncapped"
+          },
+          "expires_at" => %{"type" => "string", "description" => "user: ISO 8601 UTC"},
+          "folder" => %{"type" => "string"},
+          "max_files" => %{"type" => "integer"},
+          "method" => %{"type" => "string", "description" => "agent"},
+          "vault_id" => %{"type" => "string", "description" => "agent: the x-vault-id header"}
+        },
+        "required" => ["source", "url", "max_bytes"]
+      },
+      handler: &Handlers.handle("upload_attachment", &1, &2, &3)
+    }
+  end
+
   defp create_upload_link_def do
     %{
       name: "create_upload_link",
@@ -1798,7 +1862,7 @@ defmodule Engram.MCP.Tools do
           "The reply gives each file's status after a few seconds; " <>
           "if some are still importing, call it again with the same files to get the " <>
           "result. Clients that cannot fill `files` from the chat (anything but ChatGPT) " <>
-          "must call create_upload_link instead, which gives the user a link to upload " <>
+          "must call upload_attachment instead, which gives the user a link to upload " <>
           "from their device.",
       inputSchema: %{
         "type" => "object",
