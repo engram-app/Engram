@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.125.0](https://github.com/engram-app/Engram/compare/0.124.0...0.125.0) (2026-12-23)
+
+
+### Features
+
+* **search:** run the last rework steps by flag ([#3247](https://github.com/engram-app/Engram/issues/3247)) ([97ef692](https://github.com/engram-app/Engram/commit/97ef692f7740cc0c0adb8dab965737a713838215))
+
+
+### Bug Fixes
+
+* answer a refresh whose reply was lost ([#3242](https://github.com/engram-app/Engram/issues/3242)) ([c9abbfc](https://github.com/engram-app/Engram/commit/c9abbfc9b68d5513204817dfcf9ec16f3328b064))
+* keep a legacy row in one cipher format ([#3221](https://github.com/engram-app/Engram/issues/3221)) ([d1d0a9c](https://github.com/engram-app/Engram/commit/d1d0a9c0d454d9cebc179453df370735b47efc1d))
+* keep properties a write-back left alone ([#3233](https://github.com/engram-app/Engram/issues/3233)) ([323daee](https://github.com/engram-app/Engram/commit/323daeeb1c5f195c2735af1eb254baf1b0e5868b))
+* list attachment-only folders over MCP ([#3246](https://github.com/engram-app/Engram/issues/3246)) ([7bdae16](https://github.com/engram-app/Engram/commit/7bdae16a7b542c9fde8b81094bf62ea6c6527070))
+* stop kwsearch cleanly on SIGTERM ([#3245](https://github.com/engram-app/Engram/issues/3245)) ([e4a49df](https://github.com/engram-app/Engram/commit/e4a49dfc12107bc67a4049c82b0b5ccc81c81b78))
+* **web:** keep offline creates and deletes ([#3229](https://github.com/engram-app/Engram/issues/3229)) ([c787dca](https://github.com/engram-app/Engram/commit/c787dca57c60ba364e5c3b1056d935122eeecfe3))
+
 ## [0.124.0](https://github.com/engram-app/Engram/compare/0.123.0...0.124.0) (2026-12-22)
 
 
