@@ -1,5 +1,5 @@
 import "fake-indexeddb/auto";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { CrdtOp } from "./op-queue";
 import { createIndexedDbPersister } from "./op-queue-persist";
 
@@ -47,6 +47,48 @@ describe("createIndexedDbPersister", () => {
 		await p.save([]);
 		expect(await p.load()).toEqual([]);
 	});
+
+	it("leaves another tab's ops alone, and sees when they are gone", async () => {
+		const a = createIndexedDbPersister("u1", "v1");
+		const b = createIndexedDbPersister("u1", "v1");
+		await Promise.all([a.load(), b.load()]);
+		await Promise.all([a.save([op("a")]), b.save([op("b")])]);
+		expect((await a.load()).map((o) => o.docId).sort()).toEqual(["a", "b"]);
+		expect(await a.takenOver("op-b")).toBe(false);
+		await b.save([]);
+		expect(await a.takenOver("op-b")).toBe(true);
+		expect(await a.takenOver("op-a")).toBe(false);
+		await a.save([op("a"), op("b")]); // still held in memory over here
+		expect((await b.load()).map((o) => o.docId)).toEqual(["a"]);
+	});
+
+	it("a save asked for before another tab's op was taken over does not remove that op", async () => {
+		const ours = createIndexedDbPersister("u1", "v1");
+		await ours.save([op("a")]);
+		const other = createIndexedDbPersister("u1", "v1");
+		await other.load();
+		await other.save([{ ...op("a"), id: "text-op", kind: "text" }]);
+		// Saves run one after the other, so the last one writes after `adopt` has read.
+		const saves = [ours.save([op("a")]), ours.save([op("a")]), ours.save([op("a")])];
+		expect((await ours.adopt("a"))?.id).toBe("text-op");
+		await Promise.all(saves);
+		expect(await ours.takenOver("text-op")).toBe(false);
+		// It is ours now: a save asked for from here on may finish it.
+		await ours.save([]);
+		expect(await ours.load()).toEqual([]);
+	});
+
+	it("a store that never answers does not hold up sending", async () => {
+		const p = createIndexedDbPersister("u1", "v1");
+		await p.save([op("a")]);
+		const open = vi.spyOn(indexedDB, "open").mockReturnValue({} as IDBOpenDBRequest);
+		try {
+			expect(await p.takenOver("op-a")).toBe(false);
+			expect(await p.adopt("a")).toBeUndefined();
+		} finally {
+			open.mockRestore();
+		}
+	}, 15_000);
 
 	it("clear() removes the persisted queue", async () => {
 		const p = createIndexedDbPersister("u1", "v1");

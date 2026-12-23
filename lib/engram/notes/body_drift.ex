@@ -23,6 +23,14 @@ defmodule Engram.Notes.BodyDrift do
       the derived one lacks (`Frontmatter.dropped_text/2`): a comment, another
       value of a repeated key, a number's own spelling (`1.10`, `01234`), or
       something the check cannot read. Only `content_ct` has it.
+    * `:frontmatter_quotes_only` (markdown): the same body, keys and order,
+      and each differing value is text in the state whose exact characters
+      the stored YAML holds without the quotes (`Frontmatter.quotes_only?/2`),
+      as releases before 0.122.0 wrote `.5` or `+`. No character is only in
+      one side, but the values are NOT equal: a YAML reader takes the bare
+      one for a number, or cuts it at a `#`. Who was served the bare form saw
+      that. It does not say which one the user meant, nor that the old
+      release caused it.
     * `:canvas_blank` (canvas): the doc has no board and the stored body is
       an empty board too (`{}`, `{"nodes":[],"edges":[]}`, or ""), only
       written differently.
@@ -46,6 +54,7 @@ defmodule Engram.Notes.BodyDrift do
   @type class ::
           :match
           | :frontmatter_format_only
+          | :frontmatter_quotes_only
           | :frontmatter_lost_comment
           | :frontmatter_lost_repeated_key
           | :frontmatter_lost_number_text
@@ -62,7 +71,12 @@ defmodule Engram.Notes.BodyDrift do
     :frontmatter_lost_other_text,
     :canvas_blank_with_body
   ]
-  @explained [:frontmatter_format_only, :canvas_blank, :canvas_format_only | @only_stored]
+  @explained [
+    :frontmatter_format_only,
+    :frontmatter_quotes_only,
+    :canvas_blank,
+    :canvas_format_only | @only_stored
+  ]
   @blank_key {__MODULE__, :blank_canvas}
 
   @doc "Every class `classify/3` returns."
@@ -116,18 +130,28 @@ defmodule Engram.Notes.BodyDrift do
 
   def classify(derived, stored, :text) do
     with {d_block, d_body} when is_binary(d_block) <- Frontmatter.split(derived),
-         {s_block, ^d_body} when is_binary(s_block) <- Frontmatter.split(stored),
-         {:ok, parsed} <- parsed(d_block),
-         {:ok, ^parsed} <- parsed(s_block) do
-      case Frontmatter.dropped_text(s_block, d_block) do
-        nil -> :frontmatter_format_only
-        :comment -> :frontmatter_lost_comment
-        :repeated_key -> :frontmatter_lost_repeated_key
-        :number_text -> :frontmatter_lost_number_text
-        :other_text -> :frontmatter_lost_other_text
+         {s_block, ^d_body} when is_binary(s_block) <- Frontmatter.split(stored) do
+      with {:ok, parsed} <- parsed(d_block),
+           {:ok, ^parsed} <- parsed(s_block) do
+        same_frontmatter(s_block, d_block)
+      else
+        _ ->
+          if Frontmatter.quotes_only?(d_block, s_block),
+            do: :frontmatter_quotes_only,
+            else: :unexplained
       end
     else
       _ -> :unexplained
+    end
+  end
+
+  defp same_frontmatter(s_block, d_block) do
+    case Frontmatter.dropped_text(s_block, d_block) do
+      nil -> :frontmatter_format_only
+      :comment -> :frontmatter_lost_comment
+      :repeated_key -> :frontmatter_lost_repeated_key
+      :number_text -> :frontmatter_lost_number_text
+      :other_text -> :frontmatter_lost_other_text
     end
   end
 

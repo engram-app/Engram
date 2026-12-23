@@ -364,6 +364,7 @@ defmodule Engram.Notes.BodyDriftTest do
     assert BodyDrift.explained() ==
              [
                :frontmatter_format_only,
+               :frontmatter_quotes_only,
                :canvas_blank,
                :canvas_format_only,
                :frontmatter_lost_comment,
@@ -375,8 +376,47 @@ defmodule Engram.Notes.BodyDriftTest do
 
     assert BodyDrift.only_stored() ==
              BodyDrift.explained() --
-               [:frontmatter_format_only, :canvas_blank, :canvas_format_only]
+               [
+                 :frontmatter_format_only,
+                 :frontmatter_quotes_only,
+                 :canvas_blank,
+                 :canvas_format_only
+               ]
 
     assert :unexplained in BodyDrift.classes()
+  end
+
+  describe "text stored without its quotes" do
+    # {the state's block, the stored block}
+    defp quotes(ours, stored),
+      do: BodyDrift.classify("---\n#{ours}---\nb\n", "---\n#{stored}---\nb\n", :text)
+
+    test "is its own class" do
+      assert quotes("p: '.5'\n", "p: .5\n") == :frontmatter_quotes_only
+      assert quotes("a: 1\np: 'x\t#y'\n", "a: 1\np: x\t#y\n") == :frontmatter_quotes_only
+    end
+
+    test "any other difference stays unexplained" do
+      for {ours, stored} <- [
+            # another number, the characters differ
+            {"p: '.5'\n", "p: 0.5\n"},
+            {"p: '.5'\n", "p: .6\n"},
+            # the state holds the number, the body the text
+            {"p: 0.5\n", "p: '.5'\n"},
+            {"p: .5\n", "p: '.5'\n"},
+            # one more key, another order, a comment beside it
+            {"p: '.5'\n", "p: .5\nq: 1\n"},
+            {"p: '.5'\nq: 1\n", "q: 1\np: .5\n"},
+            {"p: '.5'\n", "p: .5 # half\n"},
+            {"p: '.5'\n", "# half\np: .5\n"},
+            {"p: '.5'\nq: a\n", "p: .5\nq: b\n"},
+            {"p:\n  - '.5'\n", "p:\n  - .5\n"}
+          ] do
+        assert {stored, quotes(ours, stored)} == {stored, :unexplained}
+      end
+
+      assert BodyDrift.classify("---\np: '.5'\n---\nb\n", "---\np: .5\n---\nc\n", :text) ==
+               :unexplained
+    end
   end
 end

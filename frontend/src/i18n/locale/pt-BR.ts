@@ -1,6 +1,20 @@
 import type { Catalog } from "../translate";
 
 export default {
+	"“{name}” may have changed after you deleted it, so it was kept. Delete it again if you still want to.":
+		"“{name}” pode ter sido alterado depois que você o excluiu, então ele foi mantido. Exclua-o novamente se você ainda quiser.",
+	"“{name}” was changed after you deleted it, so it was kept.":
+		"“{name}” foi alterado depois que você o excluiu, então foi mantido.",
+	"“{name}” was moved, renamed or deleted elsewhere, so your change was not made.":
+		"“{name}” foi movido, renomeado ou excluído em outro lugar, então sua alteração não foi aplicada.",
+	"Delete failed.": "Falha ao excluir.",
+	"Rename failed.": "Falha ao renomear.",
+	"The server did not accept “{name}”. It is still in this browser: rename or copy it.":
+		"O servidor não aceitou “{name}”. Ele ainda está neste navegador: renomeie ou copie-o.",
+	"“{name}” isn't saved on the server yet. Still trying.":
+		"“{name}” ainda não foi salvo no servidor. Tentando novamente.",
+	"“{name}” isn't deleted on the server yet. Still trying.":
+		"“{name}” ainda não foi excluído do servidor. Tentando novamente.",
 	"You've hit your note limit — upgrade to add more.":
 		"Você atingiu o limite de notas — faça um upgrade para adicionar mais.",
 	"Changes can't be saved: your account can't sync right now.":
@@ -13,8 +27,6 @@ export default {
 	"Note no longer exists.": "A nota não existe mais.",
 	"Folder no longer exists.": "A pasta não existe mais.",
 	"File no longer exists.": "Arquivo não existe mais.",
-	"Rename failed.": "Falha ao renomear.",
-	"Delete failed.": "Falha ao excluir.",
 	"Reconnecting — can't create notes while offline.":
 		"Reconectando — não é possível criar notas offline.",
 	"Couldn't create the note. Try again.": "Não foi possível criar a nota. Tente novamente.",

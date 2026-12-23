@@ -378,3 +378,7 @@ config :engram, :folder_create_gate,
 # The ChatGPT file import tool answers at once in tests instead of polling
 # the job's results for up to 20 s (`Engram.MCP.Handlers`).
 config :engram, :remote_import_wait_ms, 0
+
+# The keyword vector drop refuses a node that booted in the last 10 minutes
+# (`Engram.KeywordStore.sparse_quiet/0`), which every test node did.
+config :engram, :keyword_drop_quiet_ms, 0

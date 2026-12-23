@@ -1,6 +1,20 @@
 import type { Catalog } from "../translate";
 
 export default {
+	"“{name}” may have changed after you deleted it, so it was kept. Delete it again if you still want to.":
+		"“{name}” могла измениться после того, как вы её удалили, поэтому она была сохранена. Удалите её ещё раз, если хотите.",
+	"“{name}” was changed after you deleted it, so it was kept.":
+		"“{name}” была изменена после того, как вы её удалили, поэтому она была сохранена.",
+	"“{name}” was moved, renamed or deleted elsewhere, so your change was not made.":
+		"“{name}” был перемещен, переименован или удален в другом месте, поэтому ваше изменение не было применено.",
+	"Delete failed.": "Удаление не удалось.",
+	"Rename failed.": "Переименование не удалось.",
+	"The server did not accept “{name}”. It is still in this browser: rename or copy it.":
+		"Сервер не принял “{name}”. Он все еще есть в этом браузере: переименуйте или скопируйте его.",
+	"“{name}” isn't saved on the server yet. Still trying.":
+		"“{name}” ещё не сохранена на сервере. Попытка продолжается.",
+	"“{name}” isn't deleted on the server yet. Still trying.":
+		"“{name}” ещё не удалена с сервера. Попытка продолжается.",
 	"You've hit your note limit — upgrade to add more.":
 		"Вы достигли лимита заметок — обновите подписку, чтобы добавить больше.",
 	"Changes can't be saved: your account can't sync right now.":
@@ -13,8 +27,6 @@ export default {
 	"Note no longer exists.": "Заметка больше не существует.",
 	"Folder no longer exists.": "Папка больше не существует.",
 	"File no longer exists.": "Файл больше не существует.",
-	"Rename failed.": "Переименование не удалось.",
-	"Delete failed.": "Удаление не удалось.",
 	"Reconnecting — can't create notes while offline.":
 		"Повторное подключение — создание заметок невозможно в автономном режиме.",
 	"Couldn't create the note. Try again.": "Не удалось создать заметку. Попробуйте ещё раз.",

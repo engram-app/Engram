@@ -34,7 +34,7 @@ describe("CrdtOpQueue — enqueue-until-joined", () => {
 			sent.push(o.docId);
 			return "ok";
 		});
-		const q = new CrdtOpQueue({ send, now });
+		const q = new CrdtOpQueue({ random: () => 0, send, now });
 
 		q.enqueue(op("a"));
 		q.enqueue(op("b"));
@@ -48,7 +48,7 @@ describe("CrdtOpQueue — enqueue-until-joined", () => {
 
 	it("does not send after onLeft until the next join", async () => {
 		const send = vi.fn(async (): Promise<SendResult> => "ok");
-		const q = new CrdtOpQueue({ send, now });
+		const q = new CrdtOpQueue({ random: () => 0, send, now });
 		await q.onJoined();
 		q.onLeft();
 		q.enqueue(op("a"));
@@ -63,7 +63,7 @@ describe("CrdtOpQueue — ack + retry", () => {
 	it("removes an op only on ok and fires onAck", async () => {
 		const acked: string[] = [];
 		const send = vi.fn(async (): Promise<SendResult> => "ok");
-		const q = new CrdtOpQueue({ send, now, onAck: (o) => acked.push(o.docId) });
+		const q = new CrdtOpQueue({ random: () => 0, send, now, onAck: (o) => acked.push(o.docId) });
 		q.enqueue(op("a"));
 		await q.onJoined();
 		expect(acked).toEqual(["a"]);
@@ -73,7 +73,7 @@ describe("CrdtOpQueue — ack + retry", () => {
 	it("retries a failed op with exponential backoff, keeping it queued", async () => {
 		let result: SendResult = "error";
 		const send = vi.fn(async (): Promise<SendResult> => result);
-		const q = new CrdtOpQueue({ send, now });
+		const q = new CrdtOpQueue({ random: () => 0, send, now });
 		q.enqueue(op("a"));
 
 		await q.onJoined(); // attempt 1 fails
@@ -95,7 +95,7 @@ describe("CrdtOpQueue — ack + retry", () => {
 	it("treats timeout like a retryable error", async () => {
 		let result: SendResult = "timeout";
 		const send = vi.fn(async (): Promise<SendResult> => result);
-		const q = new CrdtOpQueue({ send, now });
+		const q = new CrdtOpQueue({ random: () => 0, send, now });
 		q.enqueue(op("a"));
 		await q.onJoined();
 		expect(q.size()).toBe(1);
@@ -109,6 +109,7 @@ describe("CrdtOpQueue — ack + retry", () => {
 		const dropped: { docId: string; reason: string }[] = [];
 		const send = vi.fn(async (): Promise<SendResult> => "error");
 		const q = new CrdtOpQueue({
+			random: () => 0,
 			send,
 			now,
 			onDrop: (o, r) => dropped.push({ docId: o.docId, reason: r }),
@@ -134,7 +135,7 @@ describe("CrdtOpQueue — coalesce + bounds", () => {
 			sent.push(o);
 			return "ok";
 		});
-		const q = new CrdtOpQueue({ send, now });
+		const q = new CrdtOpQueue({ random: () => 0, send, now });
 		q.enqueue(op("a", "create"));
 		q.enqueue(op("a", "delete")); // supersede
 		expect(q.size()).toBe(1);
@@ -147,6 +148,7 @@ describe("CrdtOpQueue — coalesce + bounds", () => {
 		const dropped: string[] = [];
 		const send = vi.fn(async (): Promise<SendResult> => "ok");
 		const q = new CrdtOpQueue({
+			random: () => 0,
 			send,
 			now,
 			onDrop: (o, r) => r === "overflow" && dropped.push(o.docId),
@@ -161,46 +163,131 @@ describe("CrdtOpQueue — coalesce + bounds", () => {
 });
 
 describe("CrdtOpQueue — TTL", () => {
-	it("drops an op past its TTL on flush instead of sending it (onDrop 'ttl')", async () => {
-		const dropped: string[] = [];
-		const send = vi.fn(async (): Promise<SendResult> => "ok");
-		const q = new CrdtOpQueue({
+	const queue = (dropped: string[], send = vi.fn(async (): Promise<SendResult> => "ok")) => ({
+		send,
+		q: new CrdtOpQueue({
+			random: () => 0,
 			send,
 			now,
-			onDrop: (o, r) => r === "ttl" && dropped.push(o.docId),
+			onDrop: (o, r) => dropped.push(`${o.docId}:${r}`),
 			options: { opTtlMs: 1000 },
-		});
+		}),
+	});
+
+	it("does not count time without a connection", async () => {
+		const dropped: string[] = [];
+		const { q, send } = queue(dropped);
 		q.enqueue(op("a", "create", 0));
-		clock = 1001; // aged past TTL while offline
+		clock = 60_000;
 		await q.onJoined();
-		expect(send).not.toHaveBeenCalled();
-		expect(dropped).toEqual(["a"]);
-		expect(q.size()).toBe(0);
+		expect(send).toHaveBeenCalledTimes(1);
+		expect(dropped).toEqual([]);
+	});
+
+	it("counts connected time on both sides of an outage", async () => {
+		const dropped: string[] = [];
+		const { q } = queue(
+			dropped,
+			vi.fn(async (): Promise<SendResult> => "error"),
+		);
+		await q.onJoined();
+		q.enqueue(op("a", "create", clock));
+		clock += 600;
+		q.onLeft();
+		clock += 60_000;
+		await q.onJoined();
+		expect(dropped).toEqual([]);
+		clock += 500; // 1100 connected
+		await q.tick();
+		expect(dropped).toEqual(["a:ttl"]);
+	});
+
+	it("never drops a delete or a new note, whatever the limit", async () => {
+		const dropped: string[] = [];
+		const stuck: string[] = [];
+		const q = new CrdtOpQueue({
+			random: () => 0,
+			send: async () => "error",
+			now,
+			onDrop: (o) => dropped.push(o.docId),
+			onStuck: (o) => stuck.push(o.docId),
+			options: { opTtlMs: 1000, maxAttempts: 2, maxQueue: 2 },
+		});
+		await q.onJoined();
+		q.enqueue({ ...op("new", "create", clock), genesis: true });
+		q.enqueue(op("gone", "delete", clock));
+		q.enqueue(op("moved", "create", clock)); // over maxQueue, and nothing may go
+		for (let i = 0; i < 6; i++) {
+			clock += 60_000;
+			await q.tick();
+		}
+		expect(dropped).toEqual(["moved"]);
+		expect(stuck).toHaveLength(1); // one message, however many wait
+		expect(q.size()).toBe(2);
 	});
 });
 
 describe("CrdtOpQueue — load (restore)", () => {
-	it("prunes TTL-expired ops, resets attempts, and honors maxQueue", async () => {
+	it("keeps old ops, resets attempts, and honors maxQueue", async () => {
 		const dropped: { docId: string; reason: string }[] = [];
 		const send = vi.fn(async (): Promise<SendResult> => "ok");
 		clock = 10_000;
 		const q = new CrdtOpQueue({
+			random: () => 0,
 			send,
 			now,
 			onDrop: (o, r) => dropped.push({ docId: o.docId, reason: r }),
 			options: { opTtlMs: 5000, maxQueue: 2 },
 		});
 		q.load([
-			{ ...op("stale", "create", 0), attempts: 4 }, // 10s old > 5s TTL → pruned
+			{ ...op("old", "delete", 0), attempts: 4 }, // 10s old > 5s TTL
 			{ ...op("x", "create", 8000), attempts: 4 },
-			{ ...op("y", "create", 9000), attempts: 4 },
-			{ ...op("z", "create", 9500), attempts: 4 }, // over maxQueue → evict oldest kept
+			{ ...op("y", "create", 9000), attempts: 4 }, // over maxQueue → oldest move goes
 		]);
-		expect(dropped).toContainEqual({ docId: "stale", reason: "ttl" });
-		expect(q.size()).toBe(2);
+		expect(dropped).toEqual([{ docId: "x", reason: "overflow" }]);
 		// attempts reset → all deliver in one joined flush
 		await q.onJoined();
+		expect(send).toHaveBeenCalledTimes(2);
 		expect(q.size()).toBe(0);
+	});
+
+	it("keeps an op made while the saved ones were loading", () => {
+		const q = new CrdtOpQueue({ random: () => 0, send: async () => "ok", now });
+		q.enqueue(op("a", "delete"));
+		q.enqueue(op("b"));
+		q.load([op("a", "create")]);
+		expect(q.all().map((o) => `${o.docId}:${o.kind}`)).toEqual(["a:delete", "b:create"]);
+	});
+});
+
+describe("CrdtOpQueue — a note this browser cannot read", () => {
+	it("is retried with a growing wait and reported once, and never pauses the others", async () => {
+		let clock = 0;
+		const sent: string[] = [];
+		const stuck = vi.fn();
+		const q = new CrdtOpQueue({
+			random: () => 0,
+			now: () => clock,
+			send: async (o) => {
+				sent.push(o.docId);
+				return o.docId === "a" ? "unread" : "ok";
+			},
+			onStuck: (o) => stuck(o.docId),
+		});
+		q.enqueue({ ...op("a"), kind: "text" });
+		await q.onJoined();
+		for (let i = 0; i < 300; i++) {
+			clock += 500;
+			await q.tick();
+		}
+		expect(sent.length).toBeGreaterThan(8);
+		expect(sent.length).toBeLessThan(15); // 0.5, 1, 2 ... 30 s apart
+		expect(stuck.mock.calls).toEqual([["a"]]);
+		// `load` does not lift a pause, as a click would.
+		q.load([op("b", "delete")]);
+		await q.tick();
+		expect(sent).toContain("b");
+		expect(q.all().map((o) => o.docId)).toEqual(["a"]);
 	});
 });
 
@@ -210,7 +297,7 @@ describe("CrdtOpQueue — persistence", () => {
 		try {
 			const persist = vi.fn();
 			const send = vi.fn(async (): Promise<SendResult> => "ok");
-			const q = new CrdtOpQueue({ send, now, persistDelayMs: 1000 });
+			const q = new CrdtOpQueue({ random: () => 0, send, now, persistDelayMs: 1000 });
 			q.setPersist(persist);
 			q.enqueue(op("a"));
 			q.enqueue(op("b"));
@@ -229,6 +316,7 @@ describe("CrdtOpQueue — dropAll (#1430 refusal)", () => {
 	it("drops every pending op through onDrop with the given reason", () => {
 		const dropped: [string, string][] = [];
 		const q = new CrdtOpQueue({
+			random: () => 0,
 			send: async () => "ok",
 			now,
 			onDrop: (o, reason) => dropped.push([o.docId, reason]),

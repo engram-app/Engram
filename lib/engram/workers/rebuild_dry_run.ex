@@ -89,7 +89,10 @@ defmodule Engram.Workers.RebuildDryRun do
       {:ok, budget} ->
         Logger.info(
           "rebuild_dry_run: sealed",
-          Metadata.with_category(:info, :oban, budget_tokens: budget, skipped_count: pending())
+          Metadata.with_category(:info, :oban,
+            budget_tokens: budget,
+            skipped_count: Rebuild.unplanned_count()
+          )
         )
 
         :ok
@@ -124,14 +127,6 @@ defmodule Engram.Workers.RebuildDryRun do
     )
     |> Repo.one()
     |> Kernel.==(1)
-  end
-
-  # Dead-man rows still pending: notes whose planning crashed.
-  defp pending do
-    Rebuild.each_tenant(fn repo ->
-      repo.aggregate(from(m in Manifest, where: is_nil(m.planned_at)), :count)
-    end)
-    |> Enum.sum()
   end
 
   defp plan_user(user_id) do

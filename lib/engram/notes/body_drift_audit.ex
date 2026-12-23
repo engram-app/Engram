@@ -148,21 +148,19 @@ defmodule Engram.Notes.BodyDriftAudit do
   """
   import Ecto.Query
 
-  alias Engram.Backfill.Throttle
   alias Engram.Crypto
   alias Engram.Crypto.HMAC
   alias Engram.DataMigration
   alias Engram.Logger.Metadata
   alias Engram.Notes.{BodyDrift, BodyShadow, CanvasCodec, CrdtBridge, CrdtPersistence, CrdtText}
-  alias Engram.Notes.{CrdtUpdateLog, DriftReason, LeftoverProperties, Location, Note, NoteBody}
-  alias Engram.Notes.NoteScan
+  alias Engram.Notes.{CrdtUpdateLog, DriftReason, LeftoverProperties, Location, Note, NoteScan}
   alias Engram.Repo
 
   require Logger
 
   @batch 100
   @pause_ms 50
-  @hold_ms 5_000
+  @label "body drift audit"
   @progress_every 1_000
   @count_timeout_ms 60_000
   @settle_s 300
@@ -341,7 +339,7 @@ defmodule Engram.Notes.BodyDriftAudit do
     wait_ms = Keyword.get(opts, :begin_wait_ms, @begin_wait_ms)
     by = acc.begin_by || DateTime.add(DateTime.utc_now(), wait_ms, :millisecond)
 
-    case hold(opts, by) do
+    case NoteScan.hold(opts, @label, by) do
       :ok ->
         {:ok, count_start(opts, acc)}
 
@@ -392,7 +390,7 @@ defmodule Engram.Notes.BodyDriftAudit do
   defp walk(_opts, acc, 0), do: {:stopped, acc}
 
   defp walk(opts, acc, limit) do
-    if asked?(opts, :continue?, true) and hold(opts) == :ok,
+    if NoteScan.asked?(opts, :continue?, true) and NoteScan.hold(opts, @label) == :ok,
       do: walk_page(opts, acc, limit),
       else: {:stopped, acc}
   end
@@ -422,40 +420,10 @@ defmodule Engram.Notes.BodyDriftAudit do
     Enum.reduce_while(rows, {:page_done, acc}, fn row, {_, acc} ->
       acc = tally(row, acc, opts)
 
-      if asked?(opts, :continue?, true) and not asked?(opts, :stop?, false),
+      if NoteScan.go_on?(opts),
         do: {:cont, {:page_done, acc}},
         else: {:halt, {:stopped, acc}}
     end)
-  end
-
-  defp asked?(opts, hook, default), do: Keyword.get(opts, hook, fn -> default end).()
-
-  # Before each page: wait while the app pool queues or a long transaction
-  # is open (the same gate as every paced backfill). `:stop` when a hook ends
-  # the hop meanwhile, `{:late, reason}` when `by` has passed (nil: never).
-  defp hold(opts, by \\ nil) do
-    case Throttle.pressure() do
-      nil ->
-        :ok
-
-      reason ->
-        if by && DateTime.compare(DateTime.utc_now(), by) != :lt,
-          do: {:late, reason},
-          else: wait(opts, by, reason)
-    end
-  end
-
-  defp wait(opts, by, reason) do
-    Logger.info(
-      "body drift audit holding",
-      Metadata.with_category(:info, :data, reason: reason)
-    )
-
-    Process.sleep(Keyword.get(opts, :hold_ms, @hold_ms))
-
-    if asked?(opts, :continue?, true) and not asked?(opts, :stop?, false),
-      do: hold(opts, by),
-      else: :stop
   end
 
   # Every note row, live or trashed: the primary key's own order, so a page
@@ -507,7 +475,7 @@ defmodule Engram.Notes.BodyDriftAudit do
 
     # A raise is counted as `:error` for this note and the run goes on.
     acc =
-      case NoteScan.safe(fn -> read(user, vault, note_id) end) do
+      case NoteScan.safe(fn -> NoteScan.read_note(user, vault, note_id) end) do
         # Live or trashed as of the row that holds the body.
         %Note{deleted_at: nil} = note ->
           tally_note(acc, note, user, tail?)
@@ -520,7 +488,7 @@ defmodule Engram.Notes.BodyDriftAudit do
 
         # Whose it is cannot be told: a live error, so it fails a gate.
         {:error, reason} ->
-          if gone?(note_id), do: bump(acc, :gone), else: unreadable(acc, reason, note_id)
+          if NoteScan.gone?(note_id), do: bump(acc, :gone), else: unreadable(acc, reason, note_id)
       end
 
     every = NoteScan.positive(opts, :progress_every, @progress_every)
@@ -543,30 +511,10 @@ defmodule Engram.Notes.BodyDriftAudit do
     end
   end
 
-  # Whether a note that did not read was hard-deleted since its page. Asked on
-  # the maintenance pool, so a row only hidden from its tenant stays an error.
-  defp gone?(note_id) do
-    row = from(n in Note, where: n.id == ^note_id and n.kind == "note")
-
-    NoteScan.safe(fn -> Repo.cross_tenant(fn -> Repo.maintenance().exists?(row) end) end) ==
-      false
-  end
-
   defp unreadable(acc, reason, note_id) do
     seen = acc.errors |> Map.values() |> Enum.sum()
     :ok = warn_gate(seen, gate_name(acc, :unreadable), note_id, reason_label: reason)
     bump(%{acc | errors: Map.update(acc.errors, reason, 1, &(&1 + 1))}, :scanned)
-  end
-
-  defp read(user, vault, _note_id) when is_nil(user) or is_nil(vault),
-    do: {:error, :owner_missing}
-
-  defp read(user, vault, note_id) do
-    Repo.with_tenant!(user.id, fn ->
-      from(n in Note, where: n.id == ^note_id and n.vault_id == ^vault.id and n.kind == "note")
-      |> NoteBody.select_note()
-      |> Repo.one()
-    end) || {:error, :not_found}
   end
 
   defp check(note, user, tail?, leftovers?) do
@@ -684,6 +632,10 @@ defmodule Engram.Notes.BodyDriftAudit do
 
   # Only for a mismatch, so its extra parses cost a run nothing.
   defp why(:match, _text, _content, _kind, _state), do: nil
+
+  # Every character is in the state, so no save drops any.
+  defp why(:frontmatter_quotes_only, text, content, kind, state),
+    do: %{why(:unexplained, text, content, kind, state) | at_risk: false}
 
   defp why(_class, text, content, :text, state) do
     {:ok, doc} = CrdtBridge.doc_from_state(state)
