@@ -1242,27 +1242,61 @@ defmodule Engram.Notes.CanvasShapeTest do
     end
 
     # The repair writes the text's cards into the maps under a random client id,
-    # so merged with a save of the same card it would win about half the time.
+    # and a merge keeps a card's write by the higher id. Under the lowest id a
+    # save always loses that merge, so only the version fence keeps it.
     test "a save between the heal and its checkpoint is not overwritten",
          %{user: u, vault: v} do
-      ServiceConfig.put_override(:canvas_shape_heal, true)
-      note = bad_shape!(u, v, "b.canvas")
+      {note, result} =
+        heal_with_save(u, v, fn note, json ->
+          saved = CrdtBridge.seed_doc()
+          :ok = Yex.apply_update(saved, Yex.encode_state_as_update!(room_doc(u, note.id)))
+          :ok = CanvasCodec.seed_into(saved, json)
+          :ok = CrdtCheckpoint.checkpoint(u.id, v.id, note.id, saved)
+        end)
 
-      # Runs after the heal judged the board, before the checkpoint.
-      app_env!(:canvas_heal_snapshot, fn _note ->
-        write(u, v, "b.canvas", String.replace(@json, "hello", "edited"))
+      assert result == :left
+      refute_received {:canvas_healed, _, _}
+      assert_save_kept(u, v, note)
+    end
+
+    # Under the note's server id either write can win. The save wins: the merge
+    # is the saved board, stored as `:fixed`. The repair wins: `:left`.
+    test "a REST save between the heal and its checkpoint is kept, whichever write wins",
+         %{user: u, vault: v} do
+      {note, result} =
+        heal_with_save(u, v, fn _note, json -> write(u, v, "b.canvas", json) end)
+
+      assert result in [:left, :fixed]
+      assert_save_kept(u, v, note)
+    end
+
+    # `save` runs after the heal judged the board, before its checkpoint.
+    defp heal_with_save(user, vault, save) do
+      ServiceConfig.put_override(:canvas_shape_heal, true)
+      note = bad_shape!(user, vault, "b.canvas")
+
+      app_env!(:canvas_heal_snapshot, fn _raw ->
+        _ = save.(note, String.replace(@json, "hello", "edited"))
         :ok
       end)
 
-      assert CanvasHeal.heal_swept(u, v.id, note.id) == :left
-      refute_received {:canvas_healed, _, _}
+      result = CanvasHeal.heal_swept(user, vault.id, note.id)
       Application.delete_env(:engram, :canvas_heal_snapshot)
+      {note, result}
+    end
 
-      _ = CanvasHeal.heal_swept(u, v.id, note.id)
-      board = get!(u, v, "b.canvas").content
-      assert nodes(board) == ["n1", "n2"]
-      assert board =~ "edited"
-      refute board =~ "hello"
+    # In the stored body and in the doc, now and after the next pass.
+    defp assert_save_kept(user, vault, note) do
+      for pass <- [:first, :next] do
+        if pass == :next, do: CanvasHeal.heal_swept(user, vault.id, note.id)
+        stored = get!(user, vault, "b.canvas").content
+
+        for board <- [stored, CanvasCodec.project(room_doc(user, note.id))] do
+          assert nodes(board) == ["n1", "n2"]
+          assert board =~ "edited"
+          refute board =~ "hello"
+        end
+      end
     end
   end
 
