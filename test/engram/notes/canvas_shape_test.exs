@@ -30,6 +30,7 @@ defmodule Engram.Notes.CanvasShapeTest do
     Revisions
   }
 
+  alias Engram.Test.FakePressure
   alias Yex.Sync.SharedDoc
 
   @json ~s({"nodes":[{"id":"n1","type":"text","text":"hello","x":0,"y":0},) <>
@@ -393,6 +394,8 @@ defmodule Engram.Notes.CanvasShapeTest do
     # board holds. Both carry an unknown top-level key.
     @older ~s({#{@meta},"nodes":[#{@card}],"edges":[]})
     @newer String.replace(@json, ~s({"nodes"), ~s({#{@meta},"nodes"))
+    # The repaired board plus a card someone added after the repair.
+    @edited String.replace(@newer, ~s(}],"edges"), ~s(},{"id":"late","type":"text"}],"edges"))
 
     setup do
       history_off!()
@@ -487,12 +490,19 @@ defmodule Engram.Notes.CanvasShapeTest do
     test "copies relabelled drift by a later save are still found",
          %{user: u, vault: v, since: since} do
       note = repaired!(u, v, @older)
+      {before, after_} = pair(u, note.id)
 
+      # What a save does that finds the stored body drifted (`DriftedBody`).
       Repo.with_tenant!(u.id, fn ->
-        Repo.update_all(from(r in Revision, where: r.note_id == ^note.id), set: [origin: "drift"])
+        row = Engram.Fixtures.raw_note(note.id)
+        for rev <- [before, after_], do: :already = Revisions.keep_drifted(row, rev.content_hash)
       end)
 
-      assert %{counts: %{would_restore: 1}} = CanvasUndo.run(since: since)
+      {before, after_} = pair(u, note.id)
+      assert {before.origin, after_.origin} == {"drift", "drift"}
+
+      assert %{counts: %{restored: 1}} = CanvasUndo.run(since: since, dry_run: false)
+      assert board(u, v) == Jason.decode!(@older)
     end
 
     test "a board changed after the repair is left alone", %{user: u, vault: v, since: since} do
@@ -500,8 +510,47 @@ defmodule Engram.Notes.CanvasShapeTest do
       write(u, v, "u.canvas", ~s({"nodes":[{"id":"new"}],"edges":[]}))
       newer = board(u, v)
 
+      assert %{counts: %{changed_since: 1}} = CanvasUndo.run(since: since)
       assert %{counts: %{changed_since: 1}} = CanvasUndo.run(since: since, dry_run: false)
       assert board(u, v) == newer
+    end
+
+    test "an edit only the update log holds, no room open, counts as changed",
+         %{user: u, vault: v, since: since} do
+      note = repaired!(u, v, @older)
+      edited!(u, v, note.id, room_doc(u, note.id), @edited)
+      assert CrdtRegistry.lookup(note.id) == nil
+      assert stored_nodes(u, note.id) == ["n1", "n2"]
+
+      assert %{counts: %{changed_since: 1}} = CanvasUndo.run(since: since)
+      assert %{counts: %{changed_since: 1}} = CanvasUndo.run(since: since, dry_run: false)
+      assert nodes(get!(u, v, "u.canvas").content) == ["n1", "n2", "late"]
+    end
+
+    test "an edit that lands between the undo's read and its write is kept",
+         %{user: u, vault: v, since: since} do
+      note = repaired!(u, v, @older)
+      test_pid = self()
+      handler = "edit-mid-undo-#{inspect(test_pid)}"
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      # The undo copies the board into history right before it writes.
+      :telemetry.attach(
+        handler,
+        [:engram, :repo, :query],
+        fn _, _, %{query: sql}, _ ->
+          if self() == test_pid and sql =~ ~s(INSERT INTO "note_revisions") do
+            :telemetry.detach(handler)
+            edited!(u, v, note.id, room_doc(u, note.id), @edited)
+            send(test_pid, :edited)
+          end
+        end,
+        nil
+      )
+
+      assert %{counts: %{changed_since: 1}} = CanvasUndo.run(since: since, dry_run: false)
+      assert_received :edited
+      assert nodes(get!(u, v, "u.canvas").content) == ["n1", "n2", "late"]
     end
 
     test "an edit still in the update log of a live room counts as changed",
@@ -516,6 +565,7 @@ defmodule Engram.Notes.CanvasShapeTest do
       # Barrier: the room has appended the update.
       _ = SharedDoc.get_doc(room)
 
+      assert %{counts: %{changed_since: 1}} = CanvasUndo.run(since: since)
       assert %{counts: %{changed_since: 1}} = CanvasUndo.run(since: since, dry_run: false)
       assert "new" in nodes(get!(u, v, "u.canvas").content)
     end
@@ -611,73 +661,107 @@ defmodule Engram.Notes.CanvasShapeTest do
       put_state!(u, note.id, CrdtBridge.new_doc())
       _ = text_beside!(u, v, second)
       _ = bind(u, note)
+      assert copied_nodes(u, note.id) == [["n1"], ["n2"]]
 
-      kept =
-        Repo.with_tenant!(u.id, fn ->
-          from(r in Revision, where: r.note_id == ^note.id and r.actor == "canvas_heal")
-          |> Repo.all()
-          |> Enum.map(fn rev ->
-            {:ok, text} = Revisions.read_text(rev, u)
-            nodes(text)
-          end)
+      # Back to the first body: its old pair is not the newest one, and the undo
+      # reads only the newest.
+      put_state!(u, note.id, CrdtBridge.new_doc())
+      _ = text_beside!(u, v, first)
+      _ = bind(u, note)
+      assert copied_nodes(u, note.id) == [["n1"], ["n2"], ["n1"]]
+    end
+
+    test "a repair that runs again before it was stored uses its pair again, dated now",
+         %{user: u, vault: v} do
+      one = ~s({"nodes":[{"id":"n1","type":"text","text":"hello","x":0,"y":0}],"edges":[]})
+      note = text_beside!(u, v, one)
+      _ = bind(u, note)
+
+      Repo.with_tenant!(u.id, fn ->
+        Repo.update_all(from(r in Revision, where: r.note_id == ^note.id),
+          set: [inserted_at: ~U[2026-01-01 00:00:00.000000Z]]
+        )
+      end)
+
+      since = DateTime.add(DateTime.utc_now(), -60)
+      :fixed = CanvasHeal.heal_swept(u, v.id, note.id)
+
+      assert copied_nodes(u, note.id) == [["n1"]]
+      assert %{counts: %{would_restore: 1}} = CanvasUndo.run(since: since)
+    end
+
+    # The bodies the repair copied, oldest first.
+    defp copied_nodes(user, note_id) do
+      Repo.with_tenant!(user.id, fn ->
+        from(r in Revision,
+          where: r.note_id == ^note_id and r.actor == "canvas_heal",
+          order_by: r.id
+        )
+        |> Repo.all()
+        |> Enum.map(fn rev ->
+          {:ok, text} = Revisions.read_text(rev, user)
+          nodes(text)
         end)
-
-      assert Enum.sort(kept) == [["n1"], ["n2"]]
+      end)
     end
 
     test "database pressure holds the sweep", %{user: u, vault: v} do
       note = bad_shape!(u, v, "b.canvas")
-      Engram.Test.FakePressure.set(%{xact_s: 100_000})
-      on_exit(&Engram.Test.FakePressure.reset/0)
+      FakePressure.set(%{xact_s: 100_000})
+      on_exit(&FakePressure.reset/0)
 
       assert {:more, _} = CanvasShape.run_pass(batch: 1)
       assert CrdtBridge.body_of(room_doc(u, note.id)) == @json
       refute_received {:canvas_healed, _, _}
     end
 
+    test "pressure holds a window, and stops one between two heals", %{user: u, vault: v} do
+      ids = for name <- ["one", "two"], do: bad_shape!(u, v, "#{name}.canvas").id
+      ctx = %{repo: Repo, user_id: u.id}
+      on_exit(&FakePressure.reset/0)
+
+      FakePressure.set(%{xact_s: 100_000})
+      assert CanvasShape.heal_window(ids, ctx) == {0, true}
+      refute_received {:canvas_healed, _, _}
+      FakePressure.reset()
+
+      handler = "pressure-after-heal-#{inspect(self())}"
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      :telemetry.attach(
+        handler,
+        [:engram, :notes, :canvas_healed],
+        fn _, _, _, _ -> FakePressure.set(%{xact_s: 100_000}) end,
+        nil
+      )
+
+      assert CanvasShape.heal_window(ids, ctx) == {1, true}
+      assert Enum.count(ids, &(CrdtBridge.body_of(room_doc(u, &1)) == @json)) == 1
+    end
+
     test "the walk reads no body of a note that is not a canvas", %{user: u, vault: v} do
       md = write(u, v, "note.md", "# just markdown")
       canvas = write(u, v, "b.canvas", @json)
+      ctx = %{repo: Repo, user_id: u.id}
 
       assert CanvasHeal.canvases(u, [md.id, canvas.id]) == [canvas.id]
 
-      refute :content_ciphertext in body_fields_read(fn ->
-               assert CanvasHeal.heal_swept(u, v.id, md.id) == :ok
-             end)
+      # Control: the probe sees the body read of a canvas, on both paths.
+      assert [_ | _] =
+               body_reads(fn -> {0, false} = CanvasShape.heal_window([canvas.id], ctx) end)
 
-      assert :content_ciphertext in body_fields_read(fn ->
-               assert CanvasHeal.heal_swept(u, v.id, canvas.id) == :ok
-             end)
+      assert [_ | _] = body_reads(fn -> :ok = CanvasHeal.heal_swept(u, v.id, canvas.id) end)
+
+      assert body_reads(fn -> {0, false} = CanvasShape.heal_window([md.id], ctx) end) == []
+      assert body_reads(fn -> :ok = CanvasHeal.heal_swept(u, v.id, md.id) end) == []
     end
   end
 
-  # Every column `NoteBody.get/2` was asked for while `fun` ran.
-  defp body_fields_read(fun) do
-    test_pid = self()
-    tracer = spawn_link(fn -> collect_fields(test_pid, []) end)
-    mfa = {Engram.Notes.NoteBody, :get, 2}
-    :erlang.trace_pattern(mfa, true, [:local])
-    :erlang.trace(test_pid, true, [:call, {:tracer, tracer}])
-
-    fun.()
-
-    :erlang.trace(test_pid, false, [:call])
-    :erlang.trace_pattern(mfa, false, [:local])
-    ref = :erlang.trace_delivered(test_pid)
-    assert_receive {:trace_delivered, ^test_pid, ^ref}
-    send(tracer, :done)
-    assert_receive {:fields, fields}
-    fields
-  end
-
-  defp collect_fields(test_pid, acc) do
-    receive do
-      {:trace, ^test_pid, :call, {_, :get, [_id, fields]}} ->
-        collect_fields(test_pid, fields ++ acc)
-
-      :done ->
-        send(test_pid, {:fields, acc})
-    end
+  # The SQL this process ran against the body table while `fun` ran. Not a
+  # call trace: a decrypt marks the process `:sensitive`, which hides its calls.
+  defp body_reads(fun) do
+    {_result, queries} = Engram.QueryRecorder.record(fun)
+    for %{sql: sql, pid: pid} <- queries, pid == self(), sql =~ "note_bodies", do: sql
   end
 
   describe "two copies that contradict: ids and stacking (#3136)" do
@@ -706,6 +790,20 @@ defmodule Engram.Notes.CanvasShapeTest do
       for bad <- [[%{"x" => 1}], [card("a", 0), card("a", 0)]] do
         assert BodyDrift.contradicts?(cards(bad), cards(bad))
       end
+    end
+
+    test "the compare grows with the board, not with its square" do
+      cost = fn n ->
+        board = cards(for i <- 1..n, do: card("c#{i}", i * 200))
+        {:reductions, before} = Process.info(self(), :reductions)
+        refute BodyDrift.contradicts?(board, board)
+        {:reductions, later} = Process.info(self(), :reductions)
+        later - before
+      end
+
+      _warm = cost.(100)
+      # 8 times the cards: 8 times the work, 64 times if every pair is compared.
+      assert cost.(8_000) < 24 * cost.(1_000)
     end
 
     test "null nodes and edges are empty lists" do

@@ -731,10 +731,6 @@ defmodule Engram.Notes.CrdtCheckpoint do
     end
   end
 
-  # Folds the row's stored CRDT state with the live doc's encoded state into a
-  # fresh scratch doc (Yjs union — idempotent, shared lineage). Absent stored
-  # state (legacy/lazy row) degrades to the live state alone; an UNREADABLE
-  # stored state is an error, never a degrade.
   # `keep_state:` (a re-projection, `CanvasHeal`): with no tail to fold, the
   # stored state is the doc, so its bytes are written back untouched. Encoding
   # it again would reorder map keys.
@@ -745,6 +741,10 @@ defmodule Engram.Notes.CrdtCheckpoint do
        else: Crypto.encrypt_crdt_state(raw_state, user, note.id)
   end
 
+  # Folds the row's stored CRDT state with the live doc's encoded state into a
+  # fresh scratch doc (Yjs union — idempotent, shared lineage). Absent stored
+  # state (legacy/lazy row) degrades to the live state alone; an UNREADABLE
+  # stored state is an error, never a degrade.
   defp union_with_row_state(nil, live_state), do: CrdtBridge.doc_from_state(live_state)
 
   defp union_with_row_state(row_state, live_state) do

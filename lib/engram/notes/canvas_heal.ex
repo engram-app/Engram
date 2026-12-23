@@ -195,7 +195,7 @@ defmodule Engram.Notes.CanvasHeal do
   def canvases(user, ids) do
     {:ok, found} =
       Engram.Repo.with_tenant(user.id, fn ->
-        from(n in Note, where: n.id in ^ids)
+        from(n in Note, where: n.id in ^ids and n.kind == "note")
         |> NoteBody.select_note(meta_fields())
         |> Engram.Repo.all()
         |> Enum.filter(&(canvas_meta(user, &1) != :not_canvas))
@@ -205,8 +205,8 @@ defmodule Engram.Notes.CanvasHeal do
     found
   end
 
-  defp meta_fields,
-    do: NoteBody.without_crdt() -- [:content_ciphertext, :content_nonce]
+  # No body field at all, so the read never joins `note_bodies`.
+  defp meta_fields, do: NoteBody.note_fields() -- NoteBody.body_fields()
 
   # `{:ok, meta}` for a canvas row, `:not_canvas`, or the decrypt error.
   defp canvas_meta(user, row) do
@@ -298,7 +298,7 @@ defmodule Engram.Notes.CanvasHeal do
 
   # The pre-heal body goes into version history whatever the tier's history
   # setting: this copy is the undo of a heal, not a user feature.
-
+  #
   # Test seam: compiled in only where `:canvas_heal_test_seams` is set at
   # compile time (config/test.exs), so no runtime config can swap the history
   # write in prod. There, `:canvas_heal_snapshot` stands in for it so a test
@@ -316,11 +316,11 @@ defmodule Engram.Notes.CanvasHeal do
 
   defp keep_pair(_raw, _user, "", _board), do: :ok
 
-  # A heal whose checkpoint failed runs again: one pair per (body, board).
+  # A heal whose checkpoint failed runs again: the pair it left is used again.
   defp keep_pair(raw, user, before, board) do
     with {:ok, key} <- Crypto.dek_content_hash_key(user),
          false <-
-           Revisions.pair_kept?(
+           Revisions.renew_pair?(
              raw.id,
              @result_actor,
              Crypto.hmac_content_hash(key, before),

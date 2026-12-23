@@ -210,18 +210,38 @@ defmodule Engram.Notes.Revisions do
       :error
   end
 
-  @doc "Whether `actor` already kept this linked before/after pair of the note."
-  @spec pair_kept?(Ecto.UUID.t(), String.t(), String.t(), String.t()) :: boolean()
-  def pair_kept?(note_id, actor, before_hash, after_hash) do
-    Repo.exists?(
+  @doc """
+  Whether the note's NEWEST version by `actor` is this linked before/after
+  pair; if so it is dated now, so a run that uses the pair again is found by
+  its own time (`CanvasUndo`'s `since:`). An older equal pair does not count:
+  the undo reads only the newest.
+  """
+  @spec renew_pair?(Ecto.UUID.t(), String.t(), String.t(), String.t()) :: boolean()
+  def renew_pair?(note_id, actor, before_hash, after_hash) do
+    newest =
       from(a in Revision,
-        join: b in Revision,
+        left_join: b in Revision,
         on: b.id == a.restored_from_id,
-        where:
-          a.note_id == ^note_id and a.actor == ^actor and a.content_hash == ^after_hash and
-            b.content_hash == ^before_hash
+        where: a.note_id == ^note_id and a.actor == ^actor,
+        order_by: [desc: a.id],
+        limit: 1,
+        select: {a.id, b.content_hash, a.content_hash}
       )
-    )
+
+    case Repo.one(newest) do
+      {id, ^before_hash, ^after_hash} ->
+        now = DateTime.utc_now()
+
+        {1, _} =
+          Repo.update_all(from(r in Revision, where: r.id == ^id),
+            set: [inserted_at: now, updated_at: now]
+          )
+
+        true
+
+      _ ->
+        false
+    end
   end
 
   @doc """
