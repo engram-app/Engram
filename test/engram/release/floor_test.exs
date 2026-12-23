@@ -154,4 +154,16 @@ defmodule Engram.Release.FloorTest do
     assert [line] = Enum.filter(pinned, &String.contains?(&1, "Engram#2824"))
     assert String.starts_with?(line, "64a477f2c9fa6088b709fe9e34dad448ff3a3fda ")
   end
+
+  # An older image can stop the node when a refresh of temporary AWS
+  # credentials fails, so the floor tag must contain Engram#3154
+  # (`priv/release_floor_contains`).
+  test "the floor keeps temporary credentials through an outage" do
+    assert Floor.at_least?("release-v0.122.0")
+
+    pinned = File.read!("priv/release_floor_contains") |> String.split("\n")
+
+    assert [line] = Enum.filter(pinned, &String.contains?(&1, "Engram#3154"))
+    assert String.starts_with?(line, "9070a7a5b61ca3646923856be33b5c890182684f ")
+  end
 end
