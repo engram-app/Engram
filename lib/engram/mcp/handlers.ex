@@ -883,10 +883,10 @@ defmodule Engram.MCP.Handlers do
   # The P5 probe (spec section 7.1): stores and fetches nothing; records and
   # echoes the argument shape and download hosts only.
   def handle("probe_chat_files", _user, _vault, args),
-    do: probe_files("probe_chat_files", args["files"])
+    do: probe_files("probe_chat_files", args)
 
   def handle("probe_chat_file", _user, _vault, args),
-    do: probe_files("probe_chat_file", [args["file"]])
+    do: probe_files("probe_chat_file", args)
 
   def handle("get_attachment_upload_target", user, vault, _args) do
     base = EngramWeb.ApiUrl.base()
@@ -3126,11 +3126,11 @@ defmodule Engram.MCP.Handlers do
     end
   end
 
-  defp probe_files(tool, files) do
+  defp probe_files(tool, args) do
     alias Engram.Attachments.RemoteImport
 
     if RemoteImport.enabled?() do
-      shape = RemoteImport.record_shape(tool, files)
+      shape = RemoteImport.record_shape(tool, RemoteImport.file_args(tool, args))
 
       {:ok,
        "Probe recorded (nothing was downloaded or stored). Items: #{shape.items}. " <>

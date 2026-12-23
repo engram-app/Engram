@@ -264,6 +264,21 @@ defmodule EngramWeb.McpImportChatFilesTest do
     assert all_enqueued(worker: ImportRemoteAttachments) == []
   end
 
+  # A refused call is the only evidence of what ChatGPT sent, so it must keep
+  # the file's fields and host, as an accepted one does.
+  test "a refused single-file probe still records the file's host", %{conn: conn} do
+    ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :mcp, :file_params]])
+    [file] = files(1)
+
+    body =
+      conn
+      |> call_tool("probe_chat_file", %{"file" => file, "extra" => 1})
+      |> json_response(200)
+
+    assert body["result"]["isError"]
+    assert_received {[:engram, :mcp, :file_params], ^ref, %{items: 1}, %{hosts: [@host]}}
+  end
+
   test "import is a vault write; the probe is read-only" do
     refute Tools.read_only?("import_chat_files")
     assert Tools.writes_vault?("import_chat_files")
