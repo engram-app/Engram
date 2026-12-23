@@ -84,7 +84,7 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
     ServiceConfig.put_override(:keyword_feed, true)
     ServiceConfig.put_override(:keyword_read, :tantivy)
 
-    # An override beats the flags file, which a `:stop_by_flag` test uses instead.
+    # `:stop_by_flag`: a flags file says so instead, and before it loads, nothing does.
     if !tags[:stop_by_flag], do: ServiceConfig.put_override(:keyword_sparse_write, false)
 
     %{user: user, vault: vault, info: info, bypass: bypass}
@@ -391,6 +391,7 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
     # On staging the first load came 0.9 s after the sweep could start.
     @tag :stop_by_flag
     test "the node's boot sweep waits for the flags, and the undo still heals", ctx do
+      ServiceConfig.put_override(:service_overrides_enabled, true)
       path = start_flags(%{"keyword_sparse_write" => false})
       skipped = write(ctx, @content)
       :ok = embed(ctx, skipped)
