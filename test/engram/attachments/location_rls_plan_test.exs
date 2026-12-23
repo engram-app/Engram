@@ -13,8 +13,6 @@ defmodule Engram.Attachments.LocationRlsPlanTest do
   # generic `vault_id = $n` is costed as prod's.
   use Engram.DataCase, async: false
 
-  setup {Engram.Fixtures, :mid_upgrade_shape}
-
   alias Engram.{Attachments, Notes, Repo, Sync}
   alias Engram.Attachments.Location
   alias Engram.QueryPlan

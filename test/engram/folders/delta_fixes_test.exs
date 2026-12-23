@@ -4,7 +4,8 @@ defmodule Engram.Folders.DeltaFixesTest do
   # bad folder is reported once per listing.
   use Engram.DataCase, async: false
 
-  setup {Engram.Fixtures, :mid_upgrade_shape}
+  # Tagged: a live note with no folder reference (prod's shape CHECK refuses one).
+  setup {Engram.Fixtures, :shape_by_tag}
 
   alias Engram.{Attachments, DataMigrations, Folders, Notes, Repo}
   alias Engram.DataMigrations.FolderTable
@@ -39,6 +40,7 @@ defmodule Engram.Folders.DeltaFixesTest do
     do: Repo.query!("UPDATE folders SET deleted_at = now() WHERE id = $1", [dump(id)])
 
   describe "Med 1: no reader trusts a ref to a deleted folder row" do
+    @tag :mid_upgrade_shape
     test "the folder counts do not list a phantom folder", %{user: u, vault: v} do
       Engram.LegacyNullRefs.allow!()
       note = put_note(u, v, "Y/n.md")

@@ -9,7 +9,9 @@ defmodule Engram.Folders.ChainNotHashTest do
   """
   use Engram.DataCase, async: false
 
-  setup {Engram.Fixtures, :mid_upgrade_shape}
+  # Tagged: a marker row, and a note under a folder name that will not decrypt
+  # (on prod's shape it has no path, so the scan drops it).
+  setup {Engram.Fixtures, :shape_by_tag}
 
   alias Engram.Crypto
   alias Engram.Folders.Rows
@@ -118,6 +120,7 @@ defmodule Engram.Folders.ChainNotHashTest do
     assert %{explicit: false} = Engram.FolderRows.row(m)
   end
 
+  @tag :mid_upgrade_shape
   test "a folder delete keeps a row a live marker names by its chain path", ctx do
     %{user: u, vault: v} = ctx
     {:ok, _} = Notes.create_folder_marker(u, v, "C/B")
@@ -127,6 +130,7 @@ defmodule Engram.Folders.ChainNotHashTest do
     assert %{deleted_at: nil} = Engram.FolderRows.row(b)
   end
 
+  @tag :mid_upgrade_shape
   test "a folder name that will not decrypt: its notes are still scanned, with no row path",
        ctx do
     %{user: u, vault: v} = ctx

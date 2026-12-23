@@ -14,8 +14,8 @@ defmodule EngramWeb.ManifestLocationFoldTest do
   # per process; `notes_name_live` is not built, so a test can still make
   # the collision the gate rules out in prod). Notes written here are
   # keyless (N's shape) unless a test closes the gate.
-  # About rows that hold a stored path (moves and drift from before release P).
-  setup {Engram.Fixtures, :mid_upgrade_shape}
+  # Tagged: a row served at its stored path, which prod's rows do not have.
+  setup {Engram.Fixtures, :shape_by_tag}
 
   setup %{conn: conn} do
     :ok = Engram.KeylessNotes.install_shape!()
@@ -120,6 +120,7 @@ defmodule EngramWeb.ManifestLocationFoldTest do
   # from it alone, the manifest would drop it and the plugin would trash the
   # file. The count gap sends the request to the full read, logged at error
   # and counted.
+  @tag :mid_upgrade_shape
   test "a live note with no name stamp is still in the manifest", ctx do
     %{conn: conn, user: u, vault: v} = ctx
     # Keyed rows: an unstamped row with no stored path has no path at all.
@@ -148,6 +149,7 @@ defmodule EngramWeb.ManifestLocationFoldTest do
 
   # A row the derived rule cannot serve (no folder reference) gets its
   # stored path by id: one bounded statement, not a vault read.
+  @tag :mid_upgrade_shape
   test "a row with no folder reference is served at its stored path", ctx do
     %{conn: conn, user: u, vault: v} = ctx
     # Keyed rows (L/M's shape): a keyless one must keep its folder reference.
@@ -187,6 +189,7 @@ defmodule EngramWeb.ManifestLocationFoldTest do
   end
 
   # Review of c0f403261, HIGH-1 (a): gate closed, the manifest is M's.
+  @tag :mid_upgrade_shape
   test "with the write gate closed a drift row is served at its stored path", ctx do
     %{conn: conn, user: u, vault: v} = ctx
     drift!(u, v)
@@ -196,6 +199,7 @@ defmodule EngramWeb.ManifestLocationFoldTest do
   end
 
   # HIGH-1 (b): two notes at one derived path send the request to M's read.
+  @tag :mid_upgrade_shape
   test "two notes at one derived path fall back to the full read", ctx do
     %{conn: conn, user: u, vault: v} = ctx
     drift!(u, v)

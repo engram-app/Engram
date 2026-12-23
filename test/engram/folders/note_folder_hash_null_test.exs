@@ -6,7 +6,9 @@ defmodule Engram.Folders.NoteFolderHashNullTest do
   # release's writes would hit, and drives one reader.
   use Engram.DataCase, async: false
 
-  setup {Engram.Fixtures, :mid_upgrade_shape}
+  # Tagged: a live note with no folder reference (prod's shape CHECK refuses one)
+  # or a marker row.
+  setup {Engram.Fixtures, :shape_by_tag}
 
   alias Engram.Bookkeeping.Canary
   alias Engram.DataMigrations.FolderTable
@@ -42,6 +44,7 @@ defmodule Engram.Folders.NoteFolderHashNullTest do
   end
 
   describe "schema" do
+    @tag :mid_upgrade_shape
     test "a note may carry no folder hash; a marker may not", %{user: u, vault: v} do
       n = note!(u, v, "A/n.md")
       clear_hash!(n)
@@ -70,12 +73,13 @@ defmodule Engram.Folders.NoteFolderHashNullTest do
       a = ref(n)
       clear_hash!(n)
 
-      Repo.query!("UPDATE notes SET deleted_at = now() WHERE id = $1", [dump(n.id)])
+      :ok = Engram.Fixtures.trash_notes!(n.id)
       Repo.query!("UPDATE notes SET deleted_at = NULL WHERE id = $1", [dump(n.id)])
 
       assert ref(n) == a
     end
 
+    @tag :mid_upgrade_shape
     test "a raw restore of a note with no hash and a dead reference is healed",
          %{user: u, vault: v} do
       Engram.LegacyNullRefs.allow!()
@@ -113,6 +117,7 @@ defmodule Engram.Folders.NoteFolderHashNullTest do
   end
 
   describe "FolderTable" do
+    @tag :mid_upgrade_shape
     test "heals an unresolved note that has no hash", %{user: u, vault: v} do
       n = note!(u, v, "A/B/n.md")
       clear_hash!(n)
@@ -124,6 +129,7 @@ defmodule Engram.Folders.NoteFolderHashNullTest do
       assert ref(n) == row_at(u, "A/B")
     end
 
+    @tag :mid_upgrade_shape
     test "control: a root note with no hash keeps no reference", %{user: u, vault: v} do
       n = note!(u, v, "top.md")
       clear_hash!(n)

@@ -5,7 +5,9 @@ defmodule Engram.Notes.PathWriteStopTest do
   # (release M's readers, N's rollback target). Tombstones keep their path.
   use Engram.DataCase, async: false
 
-  setup {Engram.Fixtures, :mid_upgrade_shape}
+  # Tagged: rows written keyed, or the gate closed. After the drop (prod) no
+  # live write stores a path whatever the gate says.
+  setup {Engram.Fixtures, :shape_by_tag}
 
   alias Engram.{Crypto, Fixtures, KeylessNotes, Notes, ServiceConfig, Vaults}
   alias Engram.Crypto.NameKeys
@@ -84,6 +86,7 @@ defmodule Engram.Notes.PathWriteStopTest do
     assert {:ok, %{content: "# T\n\nedited"}} = Notes.get_note(u, v, "A/x.md")
   end
 
+  @tag :mid_upgrade_shape
   test "a content update of a keyed row keeps it keyed", %{user: u, vault: v} do
     ServiceConfig.put_override(:path_write_gate, false)
     note = put(u, v, "A/k.md")
@@ -94,6 +97,7 @@ defmodule Engram.Notes.PathWriteStopTest do
     shown!(u, v, "A/k.md", note.id)
   end
 
+  @tag :mid_upgrade_shape
   test "a rename writes the live row keyless and a keyed tombstone", %{user: u, vault: v} do
     ServiceConfig.put_override(:path_write_gate, false)
     note = put(u, v, "A/old.md")
@@ -158,6 +162,7 @@ defmodule Engram.Notes.PathWriteStopTest do
              )
   end
 
+  @tag :mid_upgrade_shape
   test "the gate closed writes the path again", %{user: u, vault: v} do
     ServiceConfig.put_override(:path_write_gate, false)
     note = put(u, v, "G/p.md")
@@ -180,6 +185,7 @@ defmodule Engram.Notes.PathWriteStopTest do
     assert %{notes: 2, populated: true} = Vaults.content_counts(u, v.id)
   end
 
+  @tag :mid_upgrade_shape
   test "a seed written keyed by an earlier release is still not a real note",
        %{user: u, vault: v} do
     ServiceConfig.put_override(:path_write_gate, false)
@@ -210,6 +216,7 @@ defmodule Engram.Notes.PathWriteStopTest do
   # Contract 1: the link-bound fix assumes `path_hmac` NULL implies
   # `path_length` NULL, and M's tests model N's rows with
   # `KeylessNotes.keyless!/1`: N's writer must leave exactly that shape.
+  @tag :mid_upgrade_shape
   test "a keyless write is KeylessNotes.keyless!'s shape, column for column",
        %{user: u, vault: v} do
     written = put(u, v, "S/a.md")
@@ -229,6 +236,7 @@ defmodule Engram.Notes.PathWriteStopTest do
   # Contract 2: the stamp is re-anchored in the statement that strips the
   # path (a rename of a keyed row), and a keyless row whose stamp is not
   # anchored is logged at error and counted.
+  @tag :mid_upgrade_shape
   test "stripping the path re-anchors the stamp in the same write", %{user: u, vault: v} do
     ServiceConfig.put_override(:path_write_gate, false)
     note = put(u, v, "R/a.md")
@@ -255,6 +263,7 @@ defmodule Engram.Notes.PathWriteStopTest do
   end
 
   # Contract 6: the fallback line names why each row is not derivable.
+  @tag :mid_upgrade_shape
   test "the location fallback line carries a reason", %{user: u, vault: v} do
     ServiceConfig.put_override(:path_write_gate, false)
     note = put(u, v, "W/a.md")
@@ -307,6 +316,7 @@ defmodule Engram.Notes.PathWriteStopTest do
   # Review LOW-1: the first keyless create in a vault losing a race to a
   # create at the same path adopts the winner, as M does, rather than
   # answering a conflict (its lookup was planned before any keyless row).
+  @tag :mid_upgrade_shape
   test "a first keyless create that loses a race answers as M does", %{user: u, vault: v} do
     ServiceConfig.put_override(:path_write_gate, false)
     m = race(u, v, "Race/keyed.md")
@@ -432,6 +442,7 @@ defmodule Engram.Notes.PathWriteStopTest do
       refute PathWrites.db_ready?()
     end
 
+    @tag :mid_upgrade_shape
     test "the gate closed keeps writing paths" do
       assert PathWrites.stop?()
       ServiceConfig.put_override(:path_write_gate, false)
@@ -439,6 +450,7 @@ defmodule Engram.Notes.PathWriteStopTest do
     end
 
     # Before release P's drop, the kill switch still rules (prod has it off).
+    @tag :mid_upgrade_shape
     test "path_write_stop off keeps writing paths until the drop", %{user: u, vault: v} do
       assert {:ok, :path_write_stop} = Engram.ServiceConfig.Overrides.flag_key("path_write_stop")
       assert :path_write_stop in Engram.ServiceConfig.Overrides.flags_only()

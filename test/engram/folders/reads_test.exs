@@ -5,7 +5,9 @@ defmodule Engram.Folders.ReadsTest do
   # backfill has not verified is read the old way.
   use Engram.DataCase, async: false
 
-  setup {Engram.Fixtures, :mid_upgrade_shape}
+  # Tagged: a live note with no folder reference (prod's shape CHECK refuses one)
+  # or a marker row.
+  setup {Engram.Fixtures, :shape_by_tag}
 
   import Engram.RlsCase
 
@@ -292,6 +294,7 @@ defmodule Engram.Folders.ReadsTest do
   end
 
   describe "notes" do
+    @tag :mid_upgrade_shape
     test "scan_folders never opens the folder envelope of a resolved note elsewhere", ctx do
       %{user: u, vault: v} = ctx
       put_note(u, v, "Target/n1.md")
@@ -316,6 +319,7 @@ defmodule Engram.Folders.ReadsTest do
       assert Enum.count(rows, &(&1.kind == "folder")) == 1
     end
 
+    @tag :mid_upgrade_shape
     test "control: a note with no reference (written by the previous release) is found", ctx do
       Engram.LegacyNullRefs.allow!()
       %{user: u, vault: v} = ctx
@@ -334,6 +338,7 @@ defmodule Engram.Folders.ReadsTest do
       assert "Target/Fresh" in Enum.map(rows, & &1.folder)
     end
 
+    @tag :mid_upgrade_shape
     test "control: an old-release marker with no folder row is found", ctx do
       %{user: u, vault: v} = ctx
       put_note(u, v, "Target/n1.md")
@@ -454,6 +459,7 @@ defmodule Engram.Folders.ReadsTest do
       {n, root}
     end
 
+    @tag :mid_upgrade_shape
     test "drift: the listing page", %{user: u, vault: v} do
       {n, root} = drifted(u, v)
       assert n.id in page_ids(u, v, "B")
@@ -462,11 +468,13 @@ defmodule Engram.Folders.ReadsTest do
       assert root.id in page_ids(u, v, "")
     end
 
+    @tag :mid_upgrade_shape
     test "drift: the counts", %{user: u, vault: v} do
       drifted(u, v)
       assert counts(u, v) |> Map.take(["", "B"]) == %{"" => 1, "B" => 1}
     end
 
+    @tag :mid_upgrade_shape
     test "drift: the note filter and its complement", %{user: u, vault: v} do
       {n, root} = drifted(u, v)
       ids = [n.id, root.id]
@@ -474,17 +482,20 @@ defmodule Engram.Folders.ReadsTest do
       assert filter(u, v, %{not: %{folder: "B"}}, ids) == [root.id]
     end
 
+    @tag :mid_upgrade_shape
     test "drift: the rename target check", %{user: u, vault: v} do
       drifted(u, v)
       assert {:error, :conflict} = Notes.rename_folder(u, v, "X", "B")
     end
 
+    @tag :mid_upgrade_shape
     test "drift: the folders implied by notes", %{user: u, vault: v} do
       drifted(u, v)
       assert {:ok, folders} = Notes.list_folders_implied_by_notes(u, v)
       assert "B" in folders
     end
 
+    @tag :mid_upgrade_shape
     test "drift: the cascade scan and a recursive delete", %{user: u, vault: v} do
       {n, _root} = drifted(u, v)
       assert {:ok, rows} = Notes.scan_folders(u, v, ["B"])
@@ -492,6 +503,7 @@ defmodule Engram.Folders.ReadsTest do
       assert {:ok, %{notes: 1}} = Folders.delete(u, v, "B", recursive: true)
     end
 
+    @tag :mid_upgrade_shape
     test "control: the counts equal the listings (#728) with drift and a moved hash", ctx do
       %{user: u, vault: v} = ctx
       {n, _root} = seed(u, v)
@@ -511,6 +523,7 @@ defmodule Engram.Folders.ReadsTest do
           dump(FolderRows.tree(u)[path].id)
         ])
 
+    @tag :mid_upgrade_shape
     test "probe: a note whose row died moves with a rename of its folder", %{user: u, vault: v} do
       Engram.LegacyNullRefs.allow!()
       put_note(u, v, "Target/n1.md")
@@ -534,6 +547,7 @@ defmodule Engram.Folders.ReadsTest do
       assert "Renamed/lost.md" in Enum.map(rows, & &1.path)
     end
 
+    @tag :mid_upgrade_shape
     test "probe: a note under a retired row is deleted by a recursive delete", ctx do
       Engram.LegacyNullRefs.allow!()
       %{user: u, vault: v} = ctx
@@ -544,6 +558,7 @@ defmodule Engram.Folders.ReadsTest do
       assert {:ok, %{notes: 1}} = Folders.delete(u, v, "Src", recursive: true)
     end
 
+    @tag :mid_upgrade_shape
     test "probe: a marker whose rows died is cleared", %{user: u, vault: v} do
       {:ok, _} = Notes.create_folder_marker(u, v, "F/Sub")
       kill_row!(u, "F/Sub")
@@ -651,6 +666,7 @@ defmodule Engram.Folders.ReadsTest do
   # Under FORCE RLS as `engram_app`: every new read returns the tenant's rows
   # and nothing of another tenant's, whatever ids it is handed.
   describe "RLS" do
+    @tag :mid_upgrade_shape
     test "the readers see the tenant's drift and references", %{user: u, vault: v} do
       {n, _root} = {put_note(u, v, "B/n.md"), put_note(u, v, "root.md")}
       d = put_note(u, v, "B/d.md")
@@ -670,6 +686,7 @@ defmodule Engram.Folders.ReadsTest do
       assert drift == {[{d.id, "B"}], 0}
     end
 
+    @tag :mid_upgrade_shape
     test "control: another tenant reading this vault's ids gets zero rows", %{user: u, vault: v} do
       put_note(u, v, "B/n.md")
       d = put_note(u, v, "B/d.md")
@@ -778,6 +795,7 @@ defmodule Engram.Folders.ReadsTest do
       {n, heal}
     end
 
+    @tag :mid_upgrade_shape
     test "the listing page", %{user: u, vault: v} do
       Engram.LegacyNullRefs.allow!()
       {n, heal} = drifted_deep!(u, v)
@@ -788,6 +806,7 @@ defmodule Engram.Folders.ReadsTest do
       assert n.id in ids
     end
 
+    @tag :mid_upgrade_shape
     test "a rename moves the note with its folder", %{user: u, vault: v} do
       Engram.LegacyNullRefs.allow!()
       {n, heal} = drifted_deep!(u, v)
@@ -801,6 +820,7 @@ defmodule Engram.Folders.ReadsTest do
       assert FolderRows.ref("notes", n.id) == FolderRows.tree(u)["Z/C"].id
     end
 
+    @tag :mid_upgrade_shape
     test "a recursive delete deletes it", %{user: u, vault: v} do
       Engram.LegacyNullRefs.allow!()
       {_n, heal} = drifted_deep!(u, v)
@@ -812,6 +832,7 @@ defmodule Engram.Folders.ReadsTest do
 
     # MED-1: the counts read the groups, the drift and the markers in one
     # statement (one snapshot), so no heal can land between them.
+    @tag :mid_upgrade_shape
     test "the counts read the vault's notes in ONE statement", %{user: u, vault: v} do
       put_note(u, v, "B/n.md")
       unref!(put_note(u, v, "B/d.md"))
@@ -828,6 +849,7 @@ defmodule Engram.Folders.ReadsTest do
 
   # LOW-1: one drift envelope that will not open is left out of the counts
   # (and logged), as the listing leaves it out; the rest is served.
+  @tag :mid_upgrade_shape
   test "an undecryptable drift envelope is skipped by counts and listing", %{user: u, vault: v} do
     put_note(u, v, "A/a.md")
     bad = put_note(u, v, "B/n.md")
@@ -878,6 +900,7 @@ defmodule Engram.Folders.ReadsTest do
     # P2: a row revived during the counts is not counted twice (red: the
     # dead-reference drift arm counted the note, then the later folder-row read
     # saw the row live and counted its group too).
+    @tag :mid_upgrade_shape
     test "P2: a row revived during the counts is not double counted", %{user: u, vault: v} do
       Engram.LegacyNullRefs.allow!()
       n = put_note(u, v, "Y/n.md")
@@ -897,6 +920,7 @@ defmodule Engram.Folders.ReadsTest do
     end
 
     # P3: the folders implied by notes, with a heal after its first read.
+    @tag :mid_upgrade_shape
     test "P3: implied folders keep a note healed between their reads", %{user: u, vault: v} do
       Engram.LegacyNullRefs.allow!()
       {_n, heal} = drifted_deep!(u, v)

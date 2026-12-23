@@ -3,7 +3,9 @@ defmodule Engram.Folders.FolderRefTriggerTest do
   # D): writers set it, the foreign key nulls it on a hard folder delete.
   use Engram.DataCase, async: false
 
-  setup {Engram.Fixtures, :mid_upgrade_shape}
+  # Tagged: a live note with no folder reference (prod's shape CHECK refuses one)
+  # or a marker row.
+  setup {Engram.Fixtures, :shape_by_tag}
 
   alias Engram.Crypto
   alias Engram.Folders.Rows
@@ -73,6 +75,7 @@ defmodule Engram.Folders.FolderRefTriggerTest do
       assert folder_ref(note.id) == f
     end
 
+    @tag :mid_upgrade_shape
     test "a folder marker row is not given a reference", %{user: u, vault: v, fk: fk} do
       folder!(u, v, Rows.name_hmac(fk, "Dir"))
       {:ok, marker} = Notes.create_folder_marker(u, v, "Dir")
@@ -80,6 +83,7 @@ defmodule Engram.Folders.FolderRefTriggerTest do
       assert folder_ref(marker.id) == nil
     end
 
+    @tag :mid_upgrade_shape
     test "setting only folder_ref_id fires no trigger (no loop, no derived-key rewrite)", %{
       user: u,
       vault: v,
@@ -95,6 +99,7 @@ defmodule Engram.Folders.FolderRefTriggerTest do
       assert folder_ref(note.id) == nil
     end
 
+    @tag :mid_upgrade_shape
     test "hard-deleting a folder nulls the reference, not the vault", %{user: u, vault: v, fk: fk} do
       # Legacy only: with `notes_live_folder_ref_check` (release Q3) prod
       # raises check_violation here and the note keeps its reference (see
@@ -112,6 +117,7 @@ defmodule Engram.Folders.FolderRefTriggerTest do
     # of a note whose folder row died must not leave a live note naming the
     # dead row, which no listing places and the drain's index
     # (`notes_unresolved_folder`, NULL references only) cannot find.
+    @tag :mid_upgrade_shape
     test "a raw restore NULLs a reference to a dead folder row; the drain re-links it", %{
       user: u,
       vault: v
@@ -146,6 +152,7 @@ defmodule Engram.Folders.FolderRefTriggerTest do
       assert relinked && relinked != dead
     end
 
+    @tag :mid_upgrade_shape
     test "a delete or an ordinary save does not touch the reference", %{user: u, vault: v} do
       note = write!(u, v, "Keep/A.md")
       ref = folder_ref(note.id)

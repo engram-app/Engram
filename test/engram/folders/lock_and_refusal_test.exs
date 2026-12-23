@@ -3,8 +3,6 @@ defmodule Engram.Folders.LockAndRefusalTest do
   # whose row-level guard refuses after the path claim fails cleanly.
   use Engram.DataCase, async: false
 
-  setup {Engram.Fixtures, :mid_upgrade_shape}
-
   alias Engram.FolderRows
   alias Engram.{Folders, Notes, QueryRecorder, Repo}
   alias Engram.Folders.Rows
@@ -19,11 +17,6 @@ defmodule Engram.Folders.LockAndRefusalTest do
       Notes.upsert_note(user, vault, %{"path" => path, "content" => "# T\n\nbody"}, actor: "api")
 
     note
-  end
-
-  defp live_paths(user, vault) do
-    {:ok, notes} = Notes.list_tree_notes(user, vault)
-    notes |> Enum.map(& &1.path) |> Enum.sort()
   end
 
   test "soft_delete and restore_op lock the vault row before updating folders", %{
@@ -79,7 +72,7 @@ defmodule Engram.Folders.LockAndRefusalTest do
     tree = FolderRows.tree(u)
     assert tree["B/Z"].id == t["A"].id
     refute tree["B"].id in [t["A"].id, t["B"].id]
-    assert "B/Z/x.md" in live_paths(u, v)
+    assert "B/Z/x.md" in Engram.Fixtures.live_paths(u, v)
     _ = Folders
   end
 end

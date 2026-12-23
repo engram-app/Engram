@@ -12,7 +12,9 @@ defmodule Engram.Folders.FolderRefReleaseTest do
   # (docs/context/rls-enforcement-testing-traps.md).
   use Engram.DataCase, async: false
 
-  setup {Engram.Fixtures, :mid_upgrade_shape}
+  # Tagged: a live note with no folder reference (prod's shape CHECK refuses one)
+  # or a marker row.
+  setup {Engram.Fixtures, :shape_by_tag}
 
   import Engram.RlsCase
 
@@ -178,6 +180,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
   describe "soft-deleting a folder row releases the references to it" do
     # H1: red on main, where the note kept the dead row's id and no drift
     # index saw it.
+    @tag :mid_upgrade_shape
     test "a live note's reference becomes NULL and the drain finds its user", %{
       user: u,
       vault: v
@@ -214,6 +217,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
       assert u.id in drift_users()
     end
 
+    @tag :mid_upgrade_shape
     test "the drain heals the released reference back to a live row", %{user: u, vault: v} do
       Engram.LegacyNullRefs.allow!()
       :ok = Engram.DataMigrations.mark_done(FolderTable.name(), FolderTable.version())
@@ -233,13 +237,14 @@ defmodule Engram.Folders.FolderRefReleaseTest do
     test "a deleted note keeps its reference (a restore re-resolves it)", %{user: u, vault: v} do
       trashed = note!(u, v, "Gone/trashed.md")
       row = FolderRows.ref("notes", trashed.id)
-      Repo.query!("UPDATE notes SET deleted_at = now() WHERE id = $1", [dump(trashed.id)])
+      :ok = Engram.Fixtures.trash_notes!(trashed.id)
 
       kill_row!(u, row)
 
       assert FolderRows.ref("notes", trashed.id) == row
     end
 
+    @tag :mid_upgrade_shape
     test "another folder's references and a second delete are left alone", %{
       user: u,
       vault: v
@@ -277,6 +282,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
     # for 10 attachments once the retire sat between the notes and the
     # attachments leg (219907090). The source rows are now retired after both
     # legs: one write per moved row. Red at both.
+    @tag :mid_upgrade_shape
     test "a merge rename of 20 notes and 10 attachments writes each row once", %{
       user: u,
       vault: v
@@ -306,6 +312,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
     # app role, through the REST entry points (an outer transaction with NO
     # tenant). Red on d5dbcd173, whose deferred trigger ran at that outer
     # commit with no tenant and so, under FORCE RLS, updated nothing.
+    @tag :mid_upgrade_shape
     test "a REST merge rename leaves no reference to the retired row", %{user: u, vault: v} do
       Engram.LegacyNullRefs.allow!()
       note!(u, v, "Src/n.md")
@@ -320,6 +327,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
       assert u.id in drift_users()
     end
 
+    @tag :mid_upgrade_shape
     test "a REST batch move into an existing folder leaves no reference to the retired row", %{
       user: u,
       vault: v
@@ -361,6 +369,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
     # non-partial `notes_folder_ref` fetched every one of them (3,005 rows
     # removed by filter, measured). On `notes_folder_ref_live` the delete
     # path's release reads no note row at all. Red before.
+    @tag :mid_upgrade_shape
     test "with trashed history in the folder the release reads no row", %{
       user: u,
       vault: v
@@ -395,6 +404,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
     # attachments only, so a marker committed after a delete's scan was left
     # with no row (undeletable, unrenamable). Behind the vault lock both
     # writers take, the marker is either seen here or created after.
+    @tag :mid_upgrade_shape
     test "the marker's row and its ancestors stay", %{user: u, vault: v} do
       {:ok, _} = Notes.create_folder_marker(u, v, "F/Sub")
       t = FolderRows.tree(u)
@@ -404,6 +414,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
       assert FolderRows.row(t["F"].id).deleted_at == nil
     end
 
+    @tag :mid_upgrade_shape
     test "a recursive delete still removes the marker and its rows", %{user: u, vault: v} do
       {:ok, _} = Notes.create_folder_marker(u, v, "F/Sub")
       t = FolderRows.tree(u)
@@ -415,6 +426,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
 
     # L3: a marker the delete's marker leg could not see (an undecryptable
     # path, a fence skip) keeps the folder; that is logged, by count only.
+    @tag :mid_upgrade_shape
     test "rows kept for a live marker are logged with a count and no path or id", %{
       user: u,
       vault: v
@@ -432,6 +444,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
       refute log =~ m.id
     end
 
+    @tag :mid_upgrade_shape
     test "a delete that removed its markers logs nothing", %{user: u, vault: v} do
       {:ok, _} = Notes.create_folder_marker(u, v, "F/Sub")
 
@@ -443,6 +456,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
       refute log =~ "rows kept for live folder markers"
     end
 
+    @tag :mid_upgrade_shape
     test "a deleted marker does not keep its row", %{user: u, vault: v} do
       {:ok, m} = Notes.create_folder_marker(u, v, "F")
       Repo.query!("UPDATE notes SET deleted_at = now() WHERE id = $1", [dump(m.id)])
@@ -473,6 +487,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
       assert :done = FolderTable.run_pass(user_ids: [u.id])
     end
 
+    @tag :mid_upgrade_shape
     test "a note whose reference names a dead row is re-pointed", %{user: u, vault: v} do
       Engram.LegacyNullRefs.allow!()
       n = note!(u, v, "P/n.md")
@@ -484,6 +499,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
       assert FolderRows.ref("notes", n.id) == live
     end
 
+    @tag :mid_upgrade_shape
     test "a live marker whose rows died gets a live row again", %{user: u, vault: v} do
       {:ok, _} = Notes.create_folder_marker(u, v, "F/Sub")
       t = FolderRows.tree(u)
@@ -509,6 +525,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
     # With seq scans allowed and realistic history (the folder's trashed
     # notes and attachments keep their reference), the planner must pick the
     # live partial indexes, not the full reference indexes or a table scan.
+    @tag :mid_upgrade_shape
     test "the trigger's updates use the live reference indexes", %{user: u, vault: v} do
       notes = for i <- 1..150, do: note!(u, v, "Hist/n#{i}.md")
       atts_live = for i <- 1..5, do: attachment!(u, v, "Elsewhere/a#{i}.png")
@@ -551,6 +568,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
     # `notes_folder_ref` / `attachments_folder_ref`, not a table scan per
     # deleted folder. Counted from the transaction's own scan statistics, with
     # seq scans off: the question is whether an index CAN serve the RI query.
+    @tag :mid_upgrade_shape
     test "a hard folder delete nulls references through an index, no seq scan", %{
       user: u,
       vault: v
@@ -616,6 +634,7 @@ defmodule Engram.Folders.FolderRefReleaseTest do
       end
     end
 
+    @tag :mid_upgrade_shape
     test "soft_delete's marker lookup is an index read", %{user: u, vault: v} do
       {:ok, _} = Notes.create_folder_marker(u, v, "Clean1/M")
 

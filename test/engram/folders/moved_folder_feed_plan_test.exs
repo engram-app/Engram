@@ -10,8 +10,6 @@ defmodule Engram.Folders.MovedFolderFeedPlanTest do
   # async: false: `QueryPlan.fresh!/1` CLUSTERs `notes`.
   use EngramWeb.ConnCase, async: false
 
-  setup {Engram.Fixtures, :mid_upgrade_shape}
-
   import Ecto.Query
 
   alias Engram.{Crypto, Fixtures, Folders, Notes, QueryPlan, Repo}

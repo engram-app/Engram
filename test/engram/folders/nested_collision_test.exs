@@ -7,7 +7,8 @@ defmodule Engram.Folders.NestedCollisionTest do
   # The crdt channel caller is covered in crdt_channel_folder_op_test.exs.
   use EngramWeb.ConnCase, async: false
 
-  setup {Engram.Fixtures, :mid_upgrade_shape}
+  # Tagged: marker rows, and the unique indexes release P's drop removes.
+  setup {Engram.Fixtures, :shape_by_tag}
 
   alias Engram.{Folders, Notes}
   alias Engram.MCP.Handlers
@@ -51,12 +52,14 @@ defmodule Engram.Folders.NestedCollisionTest do
   end
 
   describe "a landed marker merges" do
+    @tag :mid_upgrade_shape
     test "Folders.rename", %{user: u, vault: v} do
       merge_case(u, v)
       assert {:ok, _} = Folders.rename(u, v, "S", "D")
       assert_merged(u, v)
     end
 
+    @tag :mid_upgrade_shape
     test "REST rename", %{conn: conn, user: u, vault: v} do
       merge_case(u, v)
 
@@ -67,6 +70,7 @@ defmodule Engram.Folders.NestedCollisionTest do
       assert_merged(u, v)
     end
 
+    @tag :mid_upgrade_shape
     test "MCP rename_folder", %{user: u, vault: v} do
       merge_case(u, v)
 
@@ -76,6 +80,7 @@ defmodule Engram.Folders.NestedCollisionTest do
       assert_merged(u, v)
     end
 
+    @tag :mid_upgrade_shape
     test "REST batch-move", %{conn: conn, user: u, vault: v} do
       {:ok, %{folders: [s | _]}} = Notes.create_folder_markers(u, v, ["S", "S/sub", "Dst/S/sub"])
       note!(u, v, "S/sub/n.md")
@@ -162,6 +167,7 @@ defmodule Engram.Folders.NestedCollisionTest do
 
     # A stale or misspelled name in the allowlist never matches, so its
     # violation would 500 instead of answering conflict, and nothing else fails.
+    @tag :mid_upgrade_shape
     test "every allowlisted name is a unique index on notes" do
       %{rows: rows} =
         Engram.Repo.query!(

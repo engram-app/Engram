@@ -9,7 +9,10 @@ defmodule Engram.Folders.RenameRefusalTest do
   # plus ONE `folder_op refused reason=<r>` line shipped to Loki.
   use EngramWeb.ConnCase, async: false
 
-  setup {Engram.Fixtures, :mid_upgrade_shape}
+  # Tagged: a live note with no folder reference (prod's shape CHECK refuses
+  # one), names off (`Fixtures.names_off!/0`, gone with the drop) and
+  # `not_derivable`.
+  setup {Engram.Fixtures, :shape_by_tag}
 
   import ExUnit.CaptureLog
 
@@ -42,6 +45,16 @@ defmodule Engram.Folders.RenameRefusalTest do
 
   defp sql!(sql, params), do: Repo.query!(sql, params)
   defp dump(id), do: Ecto.UUID.dump!(id)
+
+  # Notes the name-key trigger cannot key: a rename over them is refused
+  # (`unkeyed`) on either shape.
+  defp unkey!(vault) do
+    sql!("UPDATE notes SET name_ci_hmac = NULL, name_key = NULL WHERE vault_id = $1", [
+      dump(vault.id)
+    ])
+
+    :ok
+  end
 
   # Every note row of the vault as the columns a cascade writes.
   defp note_rows(vault) do
@@ -166,12 +179,16 @@ defmodule Engram.Folders.RenameRefusalTest do
       assert {:ok, {:merge, :merge_raced}} = leg(u, v, "A", "B")
     end
 
+    # Older shape only for now. On prod's a stale stamp leaves the note no path
+    # at all, so the scan drops it and the rename is not refused.
+    @tag :mid_upgrade_shape
     test "not_derivable: refused", %{user: u, vault: v} do
       sql!("UPDATE notes SET name_stamp = NULL WHERE vault_id = $1", [dump(v.id)])
       assert {:ok, {:refuse, :not_derivable}} = leg(u, v, "A", "B")
       assert_refused(u, v, "not_derivable")
     end
 
+    @tag :mid_upgrade_shape
     test "drift: refused", %{user: u, vault: v, other: other} do
       Engram.LegacyNullRefs.allow!()
       sql!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [dump(other.id)])
@@ -179,6 +196,7 @@ defmodule Engram.Folders.RenameRefusalTest do
       assert_refused(u, v, "drift")
     end
 
+    @tag :mid_upgrade_shape
     test "drift under a path with no folder row: refused", %{user: u, vault: v, other: other} do
       Engram.LegacyNullRefs.allow!()
       sql!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [dump(other.id)])
@@ -192,9 +210,7 @@ defmodule Engram.Folders.RenameRefusalTest do
     end
 
     test "unkeyed: refused", %{user: u, vault: v} do
-      sql!("UPDATE notes SET name_ci_hmac = NULL, name_key = NULL WHERE vault_id = $1", [
-        dump(v.id)
-      ])
+      :ok = unkey!(v)
 
       assert {:ok, {:refuse, :unkeyed}} = leg(u, v, "A", "B")
       assert_refused(u, v, "unkeyed")
@@ -238,6 +254,7 @@ defmodule Engram.Folders.RenameRefusalTest do
       assert :counters.get(counter, 1) == 2
     end
 
+    @tag :mid_upgrade_shape
     test "not_ready (the old stop_off): names not read yet, a move is refused",
          %{user: u, vault: v} do
       Engram.Fixtures.names_off!()
@@ -245,6 +262,7 @@ defmodule Engram.Folders.RenameRefusalTest do
       assert_refused(u, v, "not_ready")
     end
 
+    @tag :mid_upgrade_shape
     test "not_ready: a no-op, a merge and an empty folder do not need it",
          %{user: u, vault: v} do
       Engram.Fixtures.names_off!()
@@ -327,10 +345,7 @@ defmodule Engram.Folders.RenameRefusalTest do
   end
 
   describe "the error clients get" do
-    setup %{user: u, vault: v} do
-      sql!("UPDATE notes SET name_stamp = NULL WHERE vault_id = $1", [dump(v.id)])
-      %{user: u, vault: v}
-    end
+    setup %{vault: v}, do: unkey!(v)
 
     test "REST: 503 folder_unavailable with a Retry-After", %{conn: conn} do
       conn = post(conn, "/api/folders/rename", %{"old_path" => "A", "new_path" => "B"})
@@ -361,9 +376,9 @@ defmodule Engram.Folders.RenameRefusalTest do
 
   describe "the refusal line" do
     test "hashed ids only, shipped to Loki", %{user: u, vault: v} do
-      sql!("UPDATE notes SET name_stamp = NULL WHERE vault_id = $1", [dump(v.id)])
+      :ok = unkey!(v)
 
-      line = assert_refused(u, v, "not_derivable")
+      line = assert_refused(u, v, "unkeyed")
       assert line =~ HMAC.hash_user_id(u.id)
       assert line =~ HMAC.hash_id(v.id)
       refute line =~ u.id

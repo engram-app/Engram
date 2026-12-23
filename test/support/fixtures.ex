@@ -607,13 +607,17 @@ defmodule Engram.Fixtures do
   """
   def trash_notes!(ids, at \\ DateTime.utc_now()) do
     for id <- List.wrap(ids) do
-      %{user_id: user_id, vault_id: vault_id} = Repo.get!(Note, id, skip_tenant_check: true)
+      %{user_id: user_id, vault_id: vault_id, dek_version: dek_version} =
+        Repo.get!(Note, id, skip_tenant_check: true)
+
       user = Repo.get!(User, user_id, skip_tenant_check: true)
       vault = Repo.get!(Vault, vault_id, skip_tenant_check: true)
       {:ok, %{path: path}} = Engram.Notes.get_note_by_id(user, vault, id)
       {:ok, dek} = Engram.Crypto.get_dek(user)
       {:ok, filter_key} = Engram.Crypto.dek_filter_key(user)
-      set = [deleted_at: at] ++ Engram.Notes.path_kw(dek, filter_key, id, path, :keyed)
+      # The path's envelope in the row's own format, as the delete writes it.
+      aad = Engram.Crypto.row_aad(:notes, :path, id, dek_version)
+      set = [deleted_at: at] ++ Engram.Notes.path_kw(dek, filter_key, id, path, :keyed, aad)
 
       {:ok, {1, _}} =
         Repo.with_tenant(user_id, fn ->
@@ -1260,12 +1264,21 @@ defmodule Engram.Fixtures do
   @doc """
   `setup {Engram.Fixtures, :mid_upgrade_shape}` for a suite about the shape a
   self-host is on before release P: stored paths (`keyed_paths!/0`) and folder
-  marker rows. Every user of it is a suite prod's shape does not cover.
+  marker rows. For a suite wholly about that shape. One that has tests prod's
+  shape can run too takes `shape_by_tag/1`, so those run as prod does.
   """
   def mid_upgrade_shape(context) do
     :ok = keyed_paths!()
     marker_rows(context)
   end
+
+  @doc """
+  `setup {Engram.Fixtures, :shape_by_tag}`: `mid_upgrade_shape/1` for the
+  tests tagged `:mid_upgrade_shape`, prod's shape for the rest of the suite.
+  Put it before any setup that writes rows. Sync suites only.
+  """
+  def shape_by_tag(%{mid_upgrade_shape: true} = context), do: mid_upgrade_shape(context)
+  def shape_by_tag(_context), do: :ok
 
   @doc """
   `setup {Engram.Fixtures, :marker_rows}` for a test about the `kind =

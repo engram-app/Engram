@@ -3,8 +3,6 @@ defmodule Engram.Folders.RestoreReparentTest do
   # the folders below it: they come back under the live row.
   use Engram.DataCase, async: false
 
-  setup {Engram.Fixtures, :mid_upgrade_shape}
-
   alias Engram.FolderRows
   alias Engram.{Folders, Notes, Repo}
 
@@ -20,20 +18,6 @@ defmodule Engram.Folders.RestoreReparentTest do
     note
   end
 
-  # Where each live note is shown: `list_tree_notes/2` rows carry the stored
-  # path, which a folder moved as one row (release Q2's only move) leaves
-  # behind; `get_note_by_id/3` derives it.
-  defp live_paths(user, vault) do
-    {:ok, notes} = Notes.list_tree_notes(user, vault)
-
-    notes
-    |> Enum.map(fn %{id: id} ->
-      {:ok, note} = Notes.get_note_by_id(user, vault, id)
-      note.path
-    end)
-    |> Enum.sort()
-  end
-
   setup %{user: u, vault: v} do
     put_note(u, v, "P/Child/Deep/n.md")
     op = Ecto.UUID.generate()
@@ -44,7 +28,7 @@ defmodule Engram.Folders.RestoreReparentTest do
   end
 
   test "revived children hang off the live row, so the tree reaches them", %{user: u, vault: v} do
-    assert live_paths(u, v) == ["P/Child/Deep/n.md", "P/new.md"]
+    assert Engram.Fixtures.live_paths(u, v) == ["P/Child/Deep/n.md", "P/new.md"]
 
     # Walking the live chain from every row works only if no live row hangs
     # off a dead parent; one live row per path.
@@ -56,11 +40,11 @@ defmodule Engram.Folders.RestoreReparentTest do
 
   test "a later rename of the live folder moves the restored subtree", %{user: u, vault: v} do
     assert {:ok, _} = Folders.rename(u, v, "P", "Q")
-    assert live_paths(u, v) == ["Q/Child/Deep/n.md", "Q/new.md"]
+    assert Engram.Fixtures.live_paths(u, v) == ["Q/Child/Deep/n.md", "Q/new.md"]
   end
 
   test "a later delete of the live folder takes the restored subtree", %{user: u, vault: v} do
     assert {:ok, %{notes: 2}} = Folders.delete(u, v, "P", recursive: true)
-    assert live_paths(u, v) == []
+    assert Engram.Fixtures.live_paths(u, v) == []
   end
 end

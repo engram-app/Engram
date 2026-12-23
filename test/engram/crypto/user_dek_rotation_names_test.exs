@@ -2,7 +2,7 @@ defmodule Engram.Crypto.UserDekRotationNamesTest do
   # A DEK rotation re-encrypts and re-keys the row names S2 added (O(1)
   # folder rename plan): `notes` and `attachments` name envelopes, `name_hmac`
   # and `name_ci_hmac` under the new filter key, stamped for the rewrapped
-  # path nonce; `folders.name_ci_hmac` under the new filter key, stamped for
+  # nonce (a note's own name's, as it stores no path; an attachment's path's); `folders.name_ci_hmac` under the new filter key, stamped for
   # the rewrapped name nonce. A name left under the old DEK would still carry
   # a matching stamp after a path rewrap that wrote no name, so the backfill
   # would never heal it: this is the only proof.
@@ -15,9 +15,6 @@ defmodule Engram.Crypto.UserDekRotationNamesTest do
   alias Engram.Notes
   alias Engram.Notes.Name
   alias Engram.Repo
-
-  # Old shape until #3198 (the resumable rotation rework) moves this suite to prod's.
-  setup {Engram.Fixtures, :mid_upgrade_shape}
 
   setup do
     bypass = Bypass.open()
@@ -92,9 +89,11 @@ defmodule Engram.Crypto.UserDekRotationNamesTest do
     {:ok, fk} = Crypto.dek_filter_key(user)
     refute dek == old_dek
 
-    for {table, id, name, key} <- [
-          {"notes", note.id, "Report.md", :note},
-          {"attachments", att.id, "Pic.PNG", :att}
+    assert row("notes", note.id).path_nonce == nil
+
+    for {table, id, name, key, anchor} <- [
+          {"notes", note.id, "Report.md", :note, :nonce},
+          {"attachments", att.id, "Pic.PNG", :att, :path_nonce}
         ] do
       r = row(table, id)
       refute r.ct == before[key].ct
@@ -107,7 +106,7 @@ defmodule Engram.Crypto.UserDekRotationNamesTest do
 
       assert r.hmac == Name.hmac(fk, name)
       assert r.ci == Name.ci_hmac(fk, name)
-      assert r.stamp == Name.stamp(r.path_nonce)
+      assert r.stamp == Name.stamp(Map.fetch!(r, anchor))
     end
 
     docs = folder_row(user.id, "Docs", dek)

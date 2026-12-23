@@ -13,7 +13,8 @@ defmodule Engram.Notes.LocationReadSwitchTest do
   # CHECK swap below takes a table lock.
   use Engram.DataCase, async: false
 
-  setup {Engram.Fixtures, :mid_upgrade_shape}
+  # Tagged: a row shown at its stored path, which prod's rows do not have.
+  setup {Engram.Fixtures, :shape_by_tag}
 
   alias Engram.Crypto
   alias Engram.Folders.Rows
@@ -113,6 +114,7 @@ defmodule Engram.Notes.LocationReadSwitchTest do
       assert [%{path: "A/B/x.md", folder: "A/B"}] = Location.put_paths(u, [note])
     end
 
+    @tag :mid_upgrade_shape
     test "a note with a stale name stamp falls back to its stored path, counted",
          %{user: u, note: n} do
       sql!("UPDATE notes SET name_stamp = NULL WHERE id = $1", [dump(n.id)])
@@ -120,6 +122,7 @@ defmodule Engram.Notes.LocationReadSwitchTest do
       assert %{derived: 0, not_derivable: 1} = counts()
     end
 
+    @tag :mid_upgrade_shape
     test "a drift row is shown at its stored path, as L shows it, counted",
          %{user: u, vault: v, note: n} do
       _ = note!(u, v, "Z/z.md")
@@ -135,6 +138,7 @@ defmodule Engram.Notes.LocationReadSwitchTest do
 
     # Its own folder row's delete releases the reference (the
     # `folders_release_refs` trigger), so break the chain one level up.
+    @tag :mid_upgrade_shape
     test "a note whose chain is broken falls back to its stored path, counted",
          %{user: u, vault: v, note: n} do
       sql!("UPDATE folders SET deleted_at = now() WHERE id = $1", [dump(folder_id(u, v, "A"))])
@@ -169,6 +173,7 @@ defmodule Engram.Notes.LocationReadSwitchTest do
       assert id == n.id
     end
 
+    @tag :mid_upgrade_shape
     test "a drift row is not found at its derived path", %{user: u, vault: v, note: n} do
       _ = note!(u, v, "Z/z.md")
 

@@ -6,7 +6,8 @@ defmodule Engram.Notes.NameReadsFlagTest do
   # async: false: the flags live in node-wide `:persistent_term`.
   use Engram.DataCase, async: false
 
-  setup {Engram.Fixtures, :mid_upgrade_shape}
+  # Tagged: names off, which ends with release P's drop.
+  setup {Engram.Fixtures, :shape_by_tag}
 
   import Engram.ServiceFlagsHelpers, only: [start_flags: 1]
 
@@ -62,6 +63,7 @@ defmodule Engram.Notes.NameReadsFlagTest do
     assert {"A/B/x.md", %{derived: 1, names_off: 0}} = read(u, n.id)
   end
 
+  @tag :mid_upgrade_shape
   test "names off reads the stored path", %{user: u, note: n} do
     Engram.Fixtures.names_off!()
     # Shown at its stored path, as release L shows it: no derived read.
@@ -99,6 +101,7 @@ defmodule Engram.Notes.NameReadsFlagTest do
 
     defp chain_reads(queries), do: Enum.count(queries, &(&1.sql =~ ~s("folder_up")))
 
+    @tag :mid_upgrade_shape
     test "same paths, L's chain reads only, M's queries minus its own",
          %{user: u, vault: v, keyed: n} do
       {_, on} = Engram.QueryRecorder.record(calls(u, v, n))

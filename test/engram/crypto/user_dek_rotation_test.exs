@@ -23,7 +23,6 @@ defmodule Engram.Crypto.UserDekRotationTest do
   alias Engram.Notes.FrontmatterKey
   alias Engram.Notes.FrontmatterKeys
   alias Engram.Notes.NoteAttr
-  alias Engram.Notes.NoteBody
   alias Engram.QueryRecorder
   alias Engram.Repo
   alias Engram.Test.LogCapture
@@ -35,8 +34,7 @@ defmodule Engram.Crypto.UserDekRotationTest do
   # tests (which don't seed Qdrant points) pass through the sweep_qdrant phase
   # without a real Qdrant instance. Tests in the "Qdrant sweep" describe block
   # create their own Bypass and override the :qdrant_url env in their own setup.
-  # Old shape until #3198 (the resumable rotation rework) moves this suite to prod's.
-  setup {Engram.Fixtures, :mid_upgrade_shape}
+  setup {Engram.Fixtures, :shape_by_tag}
 
   setup do
     bypass = Bypass.open()
@@ -845,6 +843,9 @@ defmodule Engram.Crypto.UserDekRotationTest do
       {:ok, vault: vault, note: note}
     end
 
+    # Only the older shape stores a live note's path. On prod's the address is
+    # the name's hash (UserDekRotationNamesTest).
+    @tag :mid_upgrade_shape
     test "note path_hmac matches new filter_key after rotation", %{user: user, note: note} do
       assert :ok = UserDekRotation.rotate_user(user.id)
 
@@ -938,6 +939,8 @@ defmodule Engram.Crypto.UserDekRotationTest do
       root =
         Engram.Fixtures.insert_note!(user, vault, %{path: "top.md", content: "x", folder: ""})
 
+      # A marker row: what a self-host writes until its `folder_table` ledger closes.
+      :ok = Engram.Fixtures.marker_rows(%{})
       {:ok, marker} = Engram.Notes.create_folder_marker(user, vault, "M")
 
       assert :ok = UserDekRotation.rotate_user(user.id)
@@ -1933,15 +1936,7 @@ defmodule Engram.Crypto.UserDekRotationTest do
         )
 
       # Confirm the row was created at dek_version=2 (the production hardcode).
-      {:ok, filter_key} = Crypto.dek_filter_key(user)
-      path_hmac = Crypto.hmac_field(filter_key, "regression/alpha.md")
-
-      raw =
-        from(n in Engram.Notes.Note,
-          where: n.user_id == ^user.id and n.path_hmac == ^path_hmac
-        )
-        |> NoteBody.select_note()
-        |> Repo.one!(skip_tenant_check: true)
+      raw = Engram.Fixtures.raw_note_by_path!(user, "regression/alpha.md")
 
       assert raw.dek_version == 2,
              "Expected upsert_note to stamp dek_version=2, got #{raw.dek_version}"
@@ -1954,17 +1949,9 @@ defmodule Engram.Crypto.UserDekRotationTest do
           skip_tenant_check: true
         )
 
-      # Look up the note by path_hmac using the NEW filter key.
-      {:ok, new_dek} = Crypto.get_dek(reloaded_user)
-      new_filter_key = Crypto.dek_filter_key_from_bytes(new_dek)
-      new_path_hmac = Crypto.hmac_field(new_filter_key, "regression/alpha.md")
-
+      # Found by its path under the NEW filter key.
       reloaded_note =
-        from(n in Engram.Notes.Note,
-          where: n.user_id == ^user.id and n.path_hmac == ^new_path_hmac
-        )
-        |> NoteBody.select_note()
-        |> Repo.one!(skip_tenant_check: true)
+        Engram.Fixtures.raw_note_by_path!(reloaded_user, "regression/alpha.md")
 
       # If rotation skipped the row, decrypt would fail under the new DEK.
       {:ok, decrypted} = Crypto.maybe_decrypt_note_fields(reloaded_note, reloaded_user)
@@ -2274,12 +2261,7 @@ defmodule Engram.Crypto.UserDekRotationTest do
          %{user: user, bypass: bypass} do
       %{note: note, bad: bad} = neither_key_fixture(user, bypass, true)
 
-      {1, _} =
-        Repo.update_all(
-          from(n in Engram.Notes.Note, where: n.id == ^note.id),
-          [set: [deleted_at: DateTime.utc_now()]],
-          skip_tenant_check: true
-        )
+      :ok = Engram.Fixtures.trash_notes!(note.id)
 
       assert :ok = UserDekRotation.rotate_user(user.id)
 
@@ -2771,22 +2753,11 @@ defmodule Engram.Crypto.UserDekRotationTest do
     test "decrypt failure mid-sweep raises and leaves lock set", %{user: user} do
       vault = Engram.Fixtures.insert_vault!(user, "FailSweepVault")
 
-      _note =
+      note =
         Engram.Fixtures.insert_note!(user, vault, %{
           path: "corrupt.md",
           content: "original content"
         })
-
-      # Look up the note so we can corrupt its ciphertext.
-      {:ok, filter_key} = Crypto.dek_filter_key(user)
-      path_hmac = Crypto.hmac_field(filter_key, "corrupt.md")
-
-      note =
-        from(n in Engram.Notes.Note,
-          where: n.user_id == ^user.id and n.path_hmac == ^path_hmac
-        )
-        |> NoteBody.select_note()
-        |> Repo.one!(skip_tenant_check: true)
 
       # Overwrite content_ciphertext with 16 bytes of zeroes. AES-GCM auth-tag
       # verification will fail under both old and new DEK — this triggers the
@@ -3001,21 +2972,11 @@ defmodule Engram.Crypto.UserDekRotationTest do
          %{user: user} do
       vault = Engram.Fixtures.insert_vault!(user, "B5RescueVault")
 
-      _note =
+      note =
         Engram.Fixtures.insert_note!(user, vault, %{
           path: "corrupt.md",
           content: "original"
         })
-
-      {:ok, filter_key} = Crypto.dek_filter_key(user)
-      path_hmac = Crypto.hmac_field(filter_key, "corrupt.md")
-
-      note =
-        from(n in Engram.Notes.Note,
-          where: n.user_id == ^user.id and n.path_hmac == ^path_hmac
-        )
-        |> NoteBody.select_note()
-        |> Repo.one!(skip_tenant_check: true)
 
       # Corrupt the note to trigger the "decrypt failed under both DEKs" raise.
       Engram.Fixtures.write_note_body!(note.id, content_ciphertext: <<0::128>>)

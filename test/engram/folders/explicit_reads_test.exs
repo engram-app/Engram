@@ -7,7 +7,8 @@ defmodule Engram.Folders.ExplicitReadsTest do
   # by a raw write: the reverse is what the write stop (phase 2) leaves.
   use Engram.DataCase, async: false
 
-  setup {Engram.Fixtures, :mid_upgrade_shape}
+  # Tagged: marker rows, which prod no longer writes or reads.
+  setup {Engram.Fixtures, :shape_by_tag}
 
   alias Engram.{DataMigrations, FolderRows, Notes, QueryPlan, QueryRecorder, Repo}
   alias Engram.DataMigrations.FolderTable
@@ -58,6 +59,7 @@ defmodule Engram.Folders.ExplicitReadsTest do
       assert payload_ids(u, v) == %{"Derived" => nil}
     end
 
+    @tag :mid_upgrade_shape
     test "a marker made after its folder's row: the row's id is listed, both ids resolve", ctx do
       %{user: u, vault: v} = ctx
       put_note(u, v, "D/n.md")
@@ -84,6 +86,7 @@ defmodule Engram.Folders.ExplicitReadsTest do
       end
     end
 
+    @tag :mid_upgrade_shape
     test "control: a self-host whose ledgers are open reads the markers", ctx do
       %{user: u, vault: v} = ctx
       Engram.ServiceConfig.put_override(:explicit_folders_ledger, :read)
@@ -240,6 +243,7 @@ defmodule Engram.Folders.ExplicitReadsTest do
 
   # The #2639 review, M1: the cascade's marker leg clears the flag even when
   # the folder row is kept (here: content, and no rows leg at all).
+  @tag :mid_upgrade_shape
   test "a cascade that deletes a marker clears the flag on the row it keeps", ctx do
     %{user: u, vault: v} = ctx
     {:ok, _} = Notes.create_folder_markers(u, v, ["K"])
@@ -253,14 +257,27 @@ defmodule Engram.Folders.ExplicitReadsTest do
     assert %{"K" => 1} = Map.new(counts, &{&1.folder, &1.count})
   end
 
+  # An explicit row stamped with the vault's seq as it was made, no marker. A
+  # stamp above the vault's seq would read as made after the delete's plan,
+  # and the delete keeps such a row.
+  defp empty_folder_e_made!(user, vault, folder) do
+    {:ok, _} = Notes.create_folder_markers(user, vault, [folder])
+    Repo.query!("DELETE FROM notes WHERE vault_id = $1 AND kind = 'folder'", [dump(vault.id)])
+
+    seq = Repo.with_tenant!(user.id, fn -> Engram.Vaults.raw_current_seq(vault.id) end)
+
+    Repo.query!("UPDATE folders SET explicit_seq = $2 WHERE id = $1", [
+      dump(row_id(user, folder)),
+      seq
+    ])
+  end
+
   # E -> D rollback: an empty folder E made carries `explicit_seq` and no
   # marker. D deletes it, then undoes the delete: with no trashed marker to
   # bring the flag back, the trashed row must keep it.
   test "an undo in D brings back an empty folder E made (explicit_seq, no marker)", ctx do
     %{user: u, vault: v} = ctx
-    {:ok, _} = Notes.create_folder_markers(u, v, ["E"])
-    Repo.query!("DELETE FROM notes WHERE vault_id = $1 AND kind = 'folder'", [dump(v.id)])
-    Repo.query!("UPDATE folders SET explicit_seq = 7 WHERE id = $1", [dump(row_id(u, "E"))])
+    empty_folder_e_made!(u, v, "E")
     assert {:ok, ["E"]} = Notes.list_explicit_folders(u, v)
     op = Ecto.UUID.generate()
 
@@ -276,12 +293,11 @@ defmodule Engram.Folders.ExplicitReadsTest do
   # merge carry: the folder drops from listings once the note goes.
   test "an undo merged into a note's row keeps an empty folder E made", ctx do
     %{user: u, vault: v} = ctx
-    {:ok, _} = Notes.create_folder_markers(u, v, ["E"])
-    Repo.query!("DELETE FROM notes WHERE vault_id = $1 AND kind = 'folder'", [dump(v.id)])
-    Repo.query!("UPDATE folders SET explicit_seq = 7 WHERE id = $1", [dump(row_id(u, "E"))])
+    empty_folder_e_made!(u, v, "E")
     op = Ecto.UUID.generate()
 
     assert {:ok, _} = Engram.Folders.delete(u, v, "E", recursive: true, op_id: op)
+    assert {:ok, []} = Notes.list_explicit_folders(u, v)
     {:ok, _} = Notes.upsert_note(u, v, %{"path" => "E/n.md", "content" => "x"}, actor: "api")
     assert {:ok, _} = Engram.Folders.restore_op(u, v, op)
     :ok = Notes.delete_note(u, v, "E/n.md")
