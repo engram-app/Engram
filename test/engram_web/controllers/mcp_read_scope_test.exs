@@ -191,23 +191,26 @@ defmodule EngramWeb.McpReadScopeTest do
 
     # It hands out where to READ an attachment, and the download it names
     # is a read: both work under mcp:read, with the same token.
-    test "get_attachment_download_target and its download work under mcp:read", %{
+    test "get_notes on an attachment, and its download, work under mcp:read", %{
       user: u,
       vault: v,
       client: c
     } do
       {:ok, _} = Engram.Attachments.upsert_attachment(u, v, %{path: "f.txt", content: "hi"})
       token = grant(u, c, "mcp:read")
-      assert "get_attachment_download_target" in (build_conn() |> bearer(token) |> tool_names())
+      assert "get_notes" in (build_conn() |> bearer(token) |> tool_names())
 
-      body =
-        build_conn()
-        |> bearer(token)
-        |> call_tool("get_attachment_download_target", %{"path" => "f.txt"})
-        |> json_response(200)
+      call = fn tool, args ->
+        body = build_conn() |> bearer(token) |> call_tool(tool, args) |> json_response(200)
+        refute body["error"]
+        body["result"]["structuredContent"]
+      end
 
-      refute body["error"]
-      %{"url" => url} = body["result"]["structuredContent"]
+      # The retired name still answers, and with the same address.
+      %{"url" => url} = call.("get_attachment_download_target", %{"path" => "f.txt"})
+
+      assert %{"notes" => [%{"attachment" => %{"url" => ^url}}]} =
+               call.("get_notes", %{"paths" => ["f.txt"], "format" => "json"})
 
       conn =
         build_conn()

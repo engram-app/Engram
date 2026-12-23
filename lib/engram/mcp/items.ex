@@ -21,7 +21,7 @@ defmodule Engram.MCP.Items do
   @max_items 20
 
   @doc "Most items one call takes."
-  @spec max_items() :: pos_integer()
+  @spec max_items() :: 20
   def max_items, do: @max_items
 
   @spec move(map(), map(), map()) :: {:ok, String.t(), map()} | {:error, ToolError.t()}

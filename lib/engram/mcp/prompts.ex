@@ -51,7 +51,7 @@ defmodule Engram.MCP.Prompts do
       - Folder: {folder}
 
       1. Call `list_vaults` if you do not know which vault to use.
-      2. If no folder was given, leave `suggested_folder` out in step 5 and Engram picks one.
+      2. If no folder was given, let `create_note` pick one.
       3. Write the note in Markdown: a one-paragraph summary, then decisions, open questions and next steps as lists. Leave out small talk.
       4. Before saving, call `search_notes` for the topic. If a closely matching note exists, ask me whether to append to it with `append_to_note` instead.
       5. Save with `create_note` and tell me the path you used.

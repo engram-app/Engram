@@ -9,7 +9,7 @@ defmodule Engram.MCP.Page do
 
   @max_bytes 80_000
 
-  @spec max_bytes() :: pos_integer()
+  @spec max_bytes() :: 80_000
   def max_bytes, do: @max_bytes
 
   @doc """

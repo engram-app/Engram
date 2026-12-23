@@ -121,34 +121,19 @@ defmodule EngramWeb.McpControllerTest do
       assert resp["result"]["capabilities"]["tools"]
     end
 
-    test "tools/list returns 22 tools", %{conn: conn} do
+    test "tools/list returns 15 tools", %{conn: conn} do
       conn = jsonrpc(conn, "tools/list")
       resp = json_response(conn, 200)
 
       tools = resp["result"]["tools"]
-      assert length(tools) == 22
+      assert length(tools) == 15
 
       names = Enum.map(tools, & &1["name"])
-      assert "list_vaults" in names
-      assert "delete_attachment" in names
-      assert "restore_deleted" in names
-      assert "search_notes" in names
-      assert "list_fields" in names
-      assert "get_notes" in names
-      assert "write_note" in names
-      assert "edit_note" in names
-      assert "delete_note" in names
-      assert "create_folder" in names
-      assert "move_attachment" in names
-      assert "get_attachment_upload_target" in names
-      assert "get_attachment_download_target" in names
 
-      # Retired names (Task 3.1): still callable, no longer listed.
-      refute "set_vault" in names
-      refute "get_note" in names
-      refute "list_folders" in names
-      refute "patch_note" in names
-      refute "update_section" in names
+      assert names ==
+               ~w(list_vaults search_notes list_properties list_folder get_notes create_note
+                  write_note append_to_note edit_note update_frontmatter move_item delete_item
+                  restore_deleted upload_attachment send_feedback)
 
       # Each tool has required fields
       Enum.each(tools, fn t ->

@@ -232,11 +232,12 @@ defmodule EngramWeb.McpUploadWidgetTest do
       refute Enum.any?(resources, &(&1["uri"] == @uri))
     end
 
-    test "widget flag on with the links flag off is still all off", %{conn: conn} do
+    test "widget flag on with the links flag off is still no box", %{conn: conn} do
       ServiceConfig.put_override(:mcp_upload_widget, true)
       ServiceConfig.put_override(:mcp_upload_links, false)
 
-      refute upload_tool(conn)
+      # The tool stays listed for source "agent", without the box.
+      refute Map.has_key?(upload_tool(conn), "_meta")
       assert rpc(recycle(conn), "resources/read", %{"uri" => @uri})["error"]["code"] == -32_002
       resources = rpc(recycle(conn), "resources/list")["result"]["resources"]
       refute Enum.any?(resources, &(&1["uri"] == @uri))

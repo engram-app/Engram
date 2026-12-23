@@ -421,7 +421,7 @@ defmodule Engram.MCP.Tools do
     %{
       name: "send_feedback",
       description:
-        "Tell the Engram team about a bug, an idea or a missing capability, when the user asks or an Engram tool fell short. Cannot be taken back. Leave out note content, titles, paths and personal data.",
+        "Tell the Engram team about a bug, an idea or a missing capability, when the user asks or an Engram tool fell short. Cannot be taken back. Never include note content, titles, paths or personal data.",
       inputSchema: %{
         "type" => "object",
         "properties" => %{

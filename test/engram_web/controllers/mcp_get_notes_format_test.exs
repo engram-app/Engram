@@ -125,7 +125,8 @@ defmodule EngramWeb.McpGetNotesFormatTest do
     assert %{"enum" => ["both", "text", "json"], "default" => "both"} =
              t["inputSchema"]["properties"]["format"]
 
-    assert t["description"] =~ ~s(format: "text")
+    # The model has to learn from the listing that json exists for programs.
+    assert t["inputSchema"]["properties"]["format"]["description"] =~ "json: structuredContent"
     refute "format" in (t["inputSchema"]["required"] || [])
   end
 end
