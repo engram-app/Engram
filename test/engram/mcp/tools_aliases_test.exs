@@ -4,7 +4,8 @@ defmodule Engram.MCP.ToolsAliasesTest do
   alias Engram.MCP.Tools
 
   @retired %{
-    "get_note" => "get_notes",
+    "get_note" => "read_notes",
+    "get_notes" => "read_notes",
     "list_folders" => "list_folder",
     "patch_note" => "edit_note",
     "update_section" => "edit_note",
@@ -19,7 +20,7 @@ defmodule Engram.MCP.ToolsAliasesTest do
     "list_fields" => "list_properties",
     "create_folder" => "create_note",
     "suggest_folder" => "create_note",
-    "get_attachment_download_target" => "get_notes",
+    "get_attachment_download_target" => "read_notes",
     "get_attachment_upload_target" => "upload_attachment",
     "create_upload_link" => "upload_attachment"
   }

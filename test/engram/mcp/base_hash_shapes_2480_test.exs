@@ -2,7 +2,7 @@ defmodule Engram.MCP.BaseHashShapes2480Test do
   # #2480: the base_hash a read hands out must always be one a write accepts,
   # and a write accepted on it must not delete what the read did not show.
   # Thirteen note shapes, each through three flows (REST GET then POST; REST
-  # stale, 409, retry with the 409 hash; MCP stale then get_notes then write),
+  # stale, 409, retry with the 409 hash; MCP stale then read_notes then write),
   # plus a checkpoint between read and write and the served-row window where
   # the read serves the row while the tail holds an edit it hides. Adopted
   # from the round-2 and round-3 adversarial reviews on #2486.
@@ -229,7 +229,7 @@ defmodule Engram.MCP.BaseHashShapes2480Test do
   defp get_notes_hash(conn, path) do
     [note] =
       conn
-      |> call_tool("get_notes", %{"paths" => [path], "format" => "both"})
+      |> call_tool("read_notes", %{"paths" => [path], "format" => "both"})
       |> json_response(200)
       |> get_in(["result", "structuredContent", "notes"])
 
@@ -243,10 +243,10 @@ defmodule Engram.MCP.BaseHashShapes2480Test do
   end
 
   # The guard for the "two views" class (round 5): every reader gets the one
-  # canonical view, so GET and get_notes agree on text and hash for every
+  # canonical view, so GET and read_notes agree on text and hash for every
   # shape, with or without a checkpoint folding the tail in first.
   for {name, path} <- @shapes, checkpointed <- [false, true] do
-    test "#{name}#{if checkpointed, do: " after a checkpoint", else: ""}: GET and get_notes serve one view",
+    test "#{name}#{if checkpointed, do: " after a checkpoint", else: ""}: GET and read_notes serve one view",
          %{conn: conn, user: u, vault: v} do
       shape(unquote(name), u, v, unquote(path))
 
@@ -309,7 +309,7 @@ defmodule Engram.MCP.BaseHashShapes2480Test do
   end
 
   for {name, path} <- @md_shapes do
-    test "#{name}: MCP get_notes hash writes, stale refuses then re-read writes", %{
+    test "#{name}: MCP read_notes hash writes, stale refuses then re-read writes", %{
       conn: conn,
       user: u,
       vault: v
@@ -368,7 +368,7 @@ defmodule Engram.MCP.BaseHashShapes2480Test do
   defp read_note(conn, path) do
     [note] =
       conn
-      |> call_tool("get_notes", %{"paths" => [path], "format" => "both"})
+      |> call_tool("read_notes", %{"paths" => [path], "format" => "both"})
       |> json_response(200)
       |> get_in(["result", "structuredContent", "notes"])
 
@@ -402,7 +402,7 @@ defmodule Engram.MCP.BaseHashShapes2480Test do
       assert t =~ "SCRIPT", inspect(t)
     end
 
-    test "#{name}: an MCP write derived from get_notes keeps the live edit once", ctx do
+    test "#{name}: an MCP write derived from read_notes keeps the live edit once", ctx do
       %{conn: conn, user: u, vault: v} = ctx
       shape(unquote(name), u, v, unquote(path))
       note = read_note(conn, unquote(path))
@@ -416,7 +416,7 @@ defmodule Engram.MCP.BaseHashShapes2480Test do
 
   # -- Round-4 review probes --
 
-  # edit_note and append_to_note with the get_notes hash, on every shape
+  # edit_note and append_to_note with the read_notes hash, on every shape
   # whose doc and row could disagree.
   for {name, path, find} <- [
         {:md_partial_replay, "a.md", "body text"},
@@ -561,9 +561,9 @@ defmodule Engram.MCP.BaseHashShapes2480Test do
     end)
   end
 
-  # Round 5: get_notes of a .canvas with no tail projected an empty doc (its
+  # Round 5: read_notes of a .canvas with no tail projected an empty doc (its
   # state was never loaded) and logged a distrust warning on every read.
-  test "get_notes of a .canvas with no tail logs no distrust warning", %{
+  test "read_notes of a .canvas with no tail logs no distrust warning", %{
     conn: conn,
     user: u,
     vault: v

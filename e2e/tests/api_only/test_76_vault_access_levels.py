@@ -212,13 +212,13 @@ def write_refusal_text(body: dict) -> str:
 
 
 def assert_mcp_reads(token: str, vault_id: str, name: str):
-    got = mcp_call(token, "get_notes", {"vault_id": vault_id, "paths": ["a.md"]})
+    got = mcp_call(token, "read_notes", {"vault_id": vault_id, "paths": ["a.md"]})
     assert "error" not in got and not got["result"].get("isError"), got
     assert f"content of {name}" in tool_text(got), got
 
 
 def assert_mcp_refused(token: str, vault_id: str, label: str):
-    body = mcp_call(token, "get_notes", {"vault_id": vault_id, "paths": ["a.md"]})
+    body = mcp_call(token, "read_notes", {"vault_id": vault_id, "paths": ["a.md"]})
     assert "error" in body or body["result"].get("isError"), f"{label}: not refused: {body}"
     assert "content of" not in str(body), f"{label}: refusal leaked note content: {body}"
 

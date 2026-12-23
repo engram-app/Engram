@@ -1,6 +1,6 @@
 defmodule EngramWeb.McpGetNotesPathTest do
   @moduledoc """
-  The MCP `get_notes` response path end to end (controller -> handler ->
+  The MCP `read_notes` response path end to end (controller -> handler ->
   batch read -> render -> JSON): the exact bytes a client gets, and what one
   call costs the request process.
 
@@ -54,11 +54,11 @@ defmodule EngramWeb.McpGetNotesPathTest do
       "jsonrpc" => "2.0",
       "id" => 7,
       "method" => "tools/call",
-      "params" => %{"name" => "get_notes", "arguments" => args}
+      "params" => %{"name" => "read_notes", "arguments" => args}
     })
   end
 
-  # Every shape a get_notes reply takes, with strings on both sides of
+  # Every shape a read_notes reply takes, with strings on both sides of
   # `Engram.JsonStrings.min_bytes/0` and every byte class JSON escapes.
   @golden "test/support/fixtures/mcp_get_notes_golden.json"
 
@@ -93,7 +93,7 @@ defmodule EngramWeb.McpGetNotesPathTest do
     |> String.replace(~s("version":"#{vsn}"), ~s("version":"VSN"))
   end
 
-  test "get_notes replies are byte for byte the golden bytes", %{conn: conn} = ctx do
+  test "read_notes replies are byte for byte the golden bytes", %{conn: conn} = ctx do
     vault = ctx.vault
 
     hashes =
@@ -215,7 +215,7 @@ defmodule EngramWeb.McpGetNotesPathTest do
     ]
 
     for args <- calls, args = Map.put(args, "format", "both") do
-      {:ok, plain, plain_s} = Handlers.handle("get_notes", ctx.user, vault, args)
+      {:ok, plain, plain_s} = Handlers.handle("read_notes", ctx.user, vault, args)
 
       {:ok, %Text{} = wire, wire_s} =
         Handlers.get_notes_wire(ctx.user, vault, args)
@@ -223,7 +223,7 @@ defmodule EngramWeb.McpGetNotesPathTest do
       assert wire.bytes == byte_size(plain)
       assert encode.(wire, wire_s) == encode.(plain, plain_s), "args: #{inspect(args)}"
 
-      suffix = "\n\n(get_note is deprecated; use get_notes.) café"
+      suffix = "\n\n(get_note is deprecated; use read_notes.) café"
 
       assert encode.(Text.append(wire, suffix), wire_s) ==
                encode.(Text.append(plain, suffix), plain_s)
@@ -232,7 +232,7 @@ defmodule EngramWeb.McpGetNotesPathTest do
 
   @tag :bench
   @tag timeout: 600_000
-  test "bench: peak request-process heap and time per get_notes call", ctx do
+  test "bench: peak request-process heap and time per read_notes call", ctx do
     for {label, count, bytes} <- [
           {"5 x 40 KB", 5, 40_000},
           {"20 x 50 KB", 20, 50_000},
@@ -260,7 +260,7 @@ defmodule EngramWeb.McpGetNotesPathTest do
       us = runs |> Enum.map(& &1.us) |> Enum.sort() |> Enum.at(div(length(runs), 2))
 
       IO.puts(
-        "get_notes #{label}: body #{div(hd(runs).result, 1024)} KB, " <>
+        "read_notes #{label}: body #{div(hd(runs).result, 1024)} KB, " <>
           "peak heap #{Float.round(peak / 1_048_576, 1)} MB, median #{Float.round(us / 1000, 1)} ms"
       )
     end

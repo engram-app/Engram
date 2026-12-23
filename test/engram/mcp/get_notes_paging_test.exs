@@ -17,7 +17,7 @@ defmodule Engram.MCP.GetNotesPagingTest do
       )
   end
 
-  defp get(ctx, args), do: Handlers.handle("get_notes", ctx.user, ctx.vault, args)
+  defp get(ctx, args), do: Handlers.handle("read_notes", ctx.user, ctx.vault, args)
 
   defp walk(ctx, args, acc \\ []) do
     {:ok, text, %{"notes" => notes, "next_cursor" => next}} = get(ctx, args)
@@ -89,11 +89,11 @@ defmodule Engram.MCP.GetNotesPagingTest do
     on_exit(fn -> :telemetry.detach(id) end)
     args = %{"paths" => ["f.md"]}
 
-    assert {:ok, _text} = Handlers.get_notes_wire(ctx.user, ctx.vault, args)
+    assert {:ok, _text} = Handlers.read_notes_wire(ctx.user, ctx.vault, args)
     refute_received {:nif, :frontmatter_parse}
 
     assert {:ok, _, %{"notes" => [%{"frontmatter" => %{"status" => "done"}}]}} =
-             Handlers.get_notes_wire(ctx.user, ctx.vault, Map.put(args, "format", "json"))
+             Handlers.read_notes_wire(ctx.user, ctx.vault, Map.put(args, "format", "json"))
 
     assert_received {:nif, :frontmatter_parse}
   end

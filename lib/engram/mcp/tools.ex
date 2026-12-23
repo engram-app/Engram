@@ -42,7 +42,7 @@ defmodule Engram.MCP.Tools do
   # An optional write guard, on every tool that changes part of a note.
   @edit_base_hash_prop %{
     "type" => "string",
-    "description" => "content_hash from get_notes: refuse if the note changed since"
+    "description" => "content_hash from read_notes: refuse if the note changed since"
   }
 
   @vault_id_property %{
@@ -77,11 +77,11 @@ defmodule Engram.MCP.Tools do
       "type" => "integer",
       "description" =>
         "At least this many seconds until indexing starts; search can lag further. " <>
-          "Use get_notes to read the note until search finds it"
+          "Use read_notes to read the note until search finds it"
     },
     "search_note" => %{
       "type" => "string",
-      "description" => "When search will see this change; use get_notes until then"
+      "description" => "When search will see this change; use read_notes until then"
     }
   }
 
@@ -108,6 +108,7 @@ defmodule Engram.MCP.Tools do
     "create_folder" => {"Create Folder", false, false, true},
     "suggest_folder" => {"Suggest Folder", true, false, true},
     "get_note" => {"Read Note", true, false, true},
+    "read_notes" => {"Read Notes", true, false, true},
     "get_notes" => {"Read Notes", true, false, true},
     "create_note" => {"Create Note", false, false, false},
     "write_note" => {"Write Note", false, true, true},
@@ -169,7 +170,7 @@ defmodule Engram.MCP.Tools do
       search_notes_def(),
       list_properties_def(),
       list_folder_def(),
-      get_notes_def(),
+      read_notes_def(),
       create_note_def(),
       write_note_def(),
       append_to_note_def(),
@@ -191,7 +192,8 @@ defmodule Engram.MCP.Tools do
   # alias only after 60 days AND 30 consecutive days of zero calls:
   #   sum by (tool) (increase(engram_prom_ex_mcp_tool_total{env="prod",tool="<old>"}[30d]))
   @retired %{
-    "get_note" => "get_notes",
+    "get_note" => "read_notes",
+    "get_notes" => "read_notes",
     "list_folders" => "list_folder",
     "patch_note" => "edit_note",
     "update_section" => "edit_note",
@@ -206,7 +208,7 @@ defmodule Engram.MCP.Tools do
     "list_fields" => "list_properties",
     "create_folder" => "create_note",
     "suggest_folder" => "create_note",
-    "get_attachment_download_target" => "get_notes",
+    "get_attachment_download_target" => "read_notes",
     "get_attachment_upload_target" => "upload_attachment",
     "create_upload_link" => "upload_attachment"
   }
@@ -215,6 +217,7 @@ defmodule Engram.MCP.Tools do
   def aliases do
     [
       get_note_def(),
+      get_notes_def(),
       list_folders_def(),
       patch_note_def(),
       update_section_def(),
@@ -998,7 +1001,7 @@ defmodule Engram.MCP.Tools do
     "type" => ["string", "null"],
     "description" =>
       "Hash of exactly the content returned (from a write: of the note as saved, the same " <>
-        "hash get_notes returns). Pass it to write_note as base_hash so the write refuses " <>
+        "hash read_notes returns). Pass it to write_note as base_hash so the write refuses " <>
         "if the note changed since. Null for a section or outline read: the hash would " <>
         "name the whole note, not the part returned. Missing after a write that kept " <>
         "another value for a property than the text you sent: read the note before you " <>
@@ -1040,9 +1043,15 @@ defmodule Engram.MCP.Tools do
     }
   end
 
-  defp get_notes_def do
+  # The old name for `read_notes`. A client that connected while get_notes
+  # declared an outputSchema keeps that list and refuses a reply without
+  # structuredContent, so under this name a reply always carries one.
+  defp get_notes_def,
+    do: %{read_notes_def() | name: "get_notes", handler: &Handlers.get_notes_wire(&1, &2, &3)}
+
+  defp read_notes_def do
     %{
-      name: "get_notes",
+      name: "read_notes",
       description:
         "Read 1 to 20 notes in full. An attachment path returns its download address. For a long note, outline returns its headings and section one heading's part. A reply that did not fit gives a next_cursor. A path with nothing there is reported and does not fail the call.",
       inputSchema: %{
@@ -1075,7 +1084,7 @@ defmodule Engram.MCP.Tools do
           "format" => %{
             "type" => "string",
             "enum" => ["both", "text", "json"],
-            "default" => "both",
+            "default" => "text",
             "description" =>
               "text: a text block. json: structuredContent, for programs. both: twice."
           }
@@ -1085,7 +1094,7 @@ defmodule Engram.MCP.Tools do
       # No outputSchema, on purpose. A tool that declares one must always send
       # structuredContent, and Claude Code then shows the model that instead of
       # the text block: the note text would have to be in both.
-      handler: &Handlers.get_notes_wire(&1, &2, &3)
+      handler: &Handlers.read_notes_wire(&1, &2, &3)
     }
   end
 
@@ -1127,7 +1136,7 @@ defmodule Engram.MCP.Tools do
     %{
       name: "write_note",
       description:
-        "Create a note at an exact path, or replace all of its text. Replacing needs base_hash from a full get_notes read, and writes nothing if the note changed since. For part of a note use edit_note or append_to_note. create_note takes a title and can pick the folder.",
+        "Create a note at an exact path, or replace all of its text. Replacing needs base_hash from a full read_notes read, and writes nothing if the note changed since. For part of a note use edit_note or append_to_note. create_note takes a title and can pick the folder.",
       inputSchema: %{
         "type" => "object",
         "properties" => %{
@@ -1138,7 +1147,7 @@ defmodule Engram.MCP.Tools do
           "content" => %{"type" => "string", "description" => "Full markdown"},
           "base_hash" => %{
             "type" => "string",
-            "description" => "content_hash from get_notes. Required when the note exists."
+            "description" => "content_hash from read_notes. Required when the note exists."
           }
         },
         "required" => ["path", "content"]

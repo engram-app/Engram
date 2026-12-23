@@ -10,8 +10,8 @@ defmodule Engram.MCP.ToolsAnnotationsTest do
   # limits for a WRITE (an upload with this connection's credential), so a
   # read-only grant must neither list nor call it (#174). Its download twin is
   # here: it hands out where to READ a file, which a read grant may do.
-  @read_only ~w(list_vaults set_vault search_notes list_properties list_tags list_fields
-                list_folders list_folder suggest_folder get_note get_notes
+  @read_only ~w(list_vaults read_notes get_notes set_vault search_notes list_properties list_tags list_fields
+                list_folders list_folder suggest_folder get_note
                 get_attachment_download_target)
 
   # Not purely additive (overwrites, removes, renames, moves), or a send that

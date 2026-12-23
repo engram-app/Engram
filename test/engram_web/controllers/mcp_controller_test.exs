@@ -71,7 +71,7 @@ defmodule EngramWeb.McpControllerTest do
   # `call_tool/3` and `tool_text/1` come from EngramWeb.ConnCase.
 
   describe "large reply compression" do
-    test "gzips a large get_notes reply, not a small one",
+    test "gzips a large read_notes reply, not a small one",
          %{conn: conn, user: user, vault: vault} do
       content = String.duplicate("A line of note text.\n", 3_000)
 
@@ -85,7 +85,7 @@ defmodule EngramWeb.McpControllerTest do
 
       conn = put_req_header(conn, "accept-encoding", "br, gzip")
 
-      big = call_tool(conn, "get_notes", %{"paths" => ["Big.md"]})
+      big = call_tool(conn, "read_notes", %{"paths" => ["Big.md"]})
       assert get_resp_header(big, "content-encoding") == ["gzip"]
       assert big.resp_body |> :zlib.gunzip() |> Jason.decode!() |> Map.has_key?("result")
 
@@ -131,7 +131,7 @@ defmodule EngramWeb.McpControllerTest do
       names = Enum.map(tools, & &1["name"])
 
       assert names ==
-               ~w(list_vaults search_notes list_properties list_folder get_notes create_note
+               ~w(list_vaults search_notes list_properties list_folder read_notes create_note
                   write_note append_to_note edit_note update_frontmatter move_item delete_item
                   restore_deleted upload_attachment send_feedback)
 
@@ -338,34 +338,34 @@ defmodule EngramWeb.McpControllerTest do
       assert tool_text(conn) =~ "folder"
     end
 
-    test "get_notes with the wrong JSON type for a required array arg returns a tool error", %{
+    test "read_notes with the wrong JSON type for a required array arg returns a tool error", %{
       conn: conn
     } do
-      conn = call_tool(conn, "get_notes", %{"paths" => "Health/Supplements.md"})
+      conn = call_tool(conn, "read_notes", %{"paths" => "Health/Supplements.md"})
       resp = json_response(conn, 200)
 
       assert_tool_error(resp)
       assert tool_text(conn) =~ "paths"
     end
 
-    test "get_notes with an undeclared argument key is a tool error naming it", %{conn: conn} do
-      conn = call_tool(conn, "get_notes", %{"path" => "Health/Supplements.md"})
+    test "read_notes with an undeclared argument key is a tool error naming it", %{conn: conn} do
+      conn = call_tool(conn, "read_notes", %{"path" => "Health/Supplements.md"})
       resp = json_response(conn, 200)
 
       assert_tool_error(resp)
       text = tool_text(conn)
-      assert text =~ ~s(Unknown argument "path" for get_notes.)
+      assert text =~ ~s(Unknown argument "path" for read_notes.)
       assert text =~ "paths"
     end
 
     # Adversarial-review finding: the array-typed check only validated
     # `is_list/1`, not each element's declared `items` type. `paths` is
     # declared `array of string`, so an array of numbers must still be
-    # rejected instead of reaching get_notes' own redundant handler-side
+    # rejected instead of reaching read_notes' own redundant handler-side
     # check.
-    test "get_notes with wrong-typed elements inside a correctly-shaped array returns a tool error",
+    test "read_notes with wrong-typed elements inside a correctly-shaped array returns a tool error",
          %{conn: conn} do
-      conn = call_tool(conn, "get_notes", %{"paths" => [1, 2, 3]})
+      conn = call_tool(conn, "read_notes", %{"paths" => [1, 2, 3]})
       resp = json_response(conn, 200)
 
       assert_tool_error(resp)
@@ -408,7 +408,7 @@ defmodule EngramWeb.McpControllerTest do
 
     # Proves the fix lives at the shared dispatch choke point, not as a
     # per-tool patch that happens to cover list_folder/delete_folder/
-    # create_folder/get_notes and nothing else.
+    # create_folder/read_notes and nothing else.
     test "every tool with required arguments rejects an empty arguments map with a tool error", %{
       conn: conn
     } do
@@ -713,7 +713,7 @@ defmodule EngramWeb.McpControllerTest do
       conn = call_tool(conn, "get_note", %{"source_path" => "Missing/Note.md"})
 
       # isError, not a success blob saying "not found" (#1660). The caller
-      # named one specific note; not having it is a failed call. get_notes is
+      # named one specific note; not having it is a failed call. read_notes is
       # the batch case and keeps per-path `found` flags instead.
       assert_tool_error(json_response(conn, 200))
       assert tool_text(conn) =~ "Note not found: Missing/Note.md"

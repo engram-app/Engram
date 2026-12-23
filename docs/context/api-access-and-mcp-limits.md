@@ -83,7 +83,7 @@ Charged after the call, refusals are free, busy results are free.
 | `search_notes` with no query (recent list, filters only) | MCP | No (`Search.filter_page/4`) |
 | `suggest_folder` (retired, still callable) | MCP | Yes |
 | `create_note` / `write_note` with no folder (auto-placement) | MCP | Yes, charged; on a spent budget the note lands in the default folder, the write still succeeds |
-| `get_notes`, `list_folder`, `list_properties` | MCP | No for search; yes for `interactions_per_day` |
+| `read_notes`, `list_folder`, `list_properties` | MCP | No for search; yes for `interactions_per_day` |
 | `list_vaults` | MCP | No for either (session opener, never refused) |
 | All write, edit, rename, delete, restore tools | MCP | No |
 | Reads and writes over REST, sockets, plugin sync | all | No for search; REST with a non-plugin API key spends `interactions_per_day` |

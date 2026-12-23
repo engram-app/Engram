@@ -52,7 +52,7 @@ defmodule EngramWeb.McpController do
                   "or more vaults, synced to their devices. Paths are relative to the vault, " <>
                   "like \"Projects/Alpha.md\". Users with more than one vault pass vault_id on " <>
                   "every call; list_vaults has the names. search_notes finds notes by content, " <>
-                  "get_notes reads them. Replacing a whole note needs the content_hash from a " <>
+                  "read_notes reads them. Replacing a whole note needs the content_hash from a " <>
                   "full read, so an edit made elsewhere is never lost.\n\n" <>
                   "Edits, moves and deletes reach every connected device. Deletes go to trash and " <>
                   "can be undone for a limited time. A reply that did not fit carries a " <>

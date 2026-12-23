@@ -688,7 +688,7 @@
         ],
         "type": "object"
       },
-      "name": "get_notes",
+      "name": "read_notes",
       "title": "Read Notes"
     },
     {
@@ -730,7 +730,7 @@
       "outputSchema": {
         "properties": {
           "content_hash": {
-            "description": "Hash of exactly the content returned (from a write: of the note as saved, the same hash get_notes returns). Pass it to write_note as base_hash so the write refuses if the note changed since. Null for a section or outline read: the hash would name the whole note, not the part returned. Missing after a write that kept another value for a property than the text you sent: read the note before you replace it again.",
+            "description": "Hash of exactly the content returned (from a write: of the note as saved, the same hash read_notes returns). Pass it to write_note as base_hash so the write refuses if the note changed since. Null for a section or outline read: the hash would name the whole note, not the part returned. Missing after a write that kept another value for a property than the text you sent: read the note before you replace it again.",
             "type": [
               "string",
               "null"
@@ -741,11 +741,11 @@
             "type": "string"
           },
           "search_indexing_starts_in_seconds": {
-            "description": "At least this many seconds until indexing starts; search can lag further. Use get_notes to read the note until search finds it",
+            "description": "At least this many seconds until indexing starts; search can lag further. Use read_notes to read the note until search finds it",
             "type": "integer"
           },
           "search_note": {
-            "description": "When search will see this change; use get_notes until then",
+            "description": "When search will see this change; use read_notes until then",
             "type": "string"
           }
         },
@@ -764,12 +764,12 @@
         "readOnlyHint": false,
         "title": "Write Note"
       },
-      "description": "Create a note at an exact path, or replace all of its text. Replacing needs base_hash from a full get_notes read, and writes nothing if the note changed since. For part of a note use edit_note or append_to_note. create_note takes a title and can pick the folder.",
+      "description": "Create a note at an exact path, or replace all of its text. Replacing needs base_hash from a full read_notes read, and writes nothing if the note changed since. For part of a note use edit_note or append_to_note. create_note takes a title and can pick the folder.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
           "base_hash": {
-            "description": "content_hash from get_notes. Required when the note exists.",
+            "description": "content_hash from read_notes. Required when the note exists.",
             "type": "string"
           },
           "content": {
@@ -795,7 +795,7 @@
       "outputSchema": {
         "properties": {
           "content_hash": {
-            "description": "Hash of exactly the content returned (from a write: of the note as saved, the same hash get_notes returns). Pass it to write_note as base_hash so the write refuses if the note changed since. Null for a section or outline read: the hash would name the whole note, not the part returned. Missing after a write that kept another value for a property than the text you sent: read the note before you replace it again.",
+            "description": "Hash of exactly the content returned (from a write: of the note as saved, the same hash read_notes returns). Pass it to write_note as base_hash so the write refuses if the note changed since. Null for a section or outline read: the hash would name the whole note, not the part returned. Missing after a write that kept another value for a property than the text you sent: read the note before you replace it again.",
             "type": [
               "string",
               "null"
@@ -805,11 +805,11 @@
             "type": "string"
           },
           "search_indexing_starts_in_seconds": {
-            "description": "At least this many seconds until indexing starts; search can lag further. Use get_notes to read the note until search finds it",
+            "description": "At least this many seconds until indexing starts; search can lag further. Use read_notes to read the note until search finds it",
             "type": "integer"
           },
           "search_note": {
-            "description": "When search will see this change; use get_notes until then",
+            "description": "When search will see this change; use read_notes until then",
             "type": "string"
           }
         },
@@ -833,7 +833,7 @@
         "additionalProperties": false,
         "properties": {
           "base_hash": {
-            "description": "content_hash from get_notes: refuse if the note changed since",
+            "description": "content_hash from read_notes: refuse if the note changed since",
             "type": "string"
           },
           "path": {
@@ -875,11 +875,11 @@
             "type": "string"
           },
           "search_indexing_starts_in_seconds": {
-            "description": "At least this many seconds until indexing starts; search can lag further. Use get_notes to read the note until search finds it",
+            "description": "At least this many seconds until indexing starts; search can lag further. Use read_notes to read the note until search finds it",
             "type": "integer"
           },
           "search_note": {
-            "description": "When search will see this change; use get_notes until then",
+            "description": "When search will see this change; use read_notes until then",
             "type": "string"
           }
         },
@@ -904,7 +904,7 @@
         "additionalProperties": false,
         "properties": {
           "base_hash": {
-            "description": "content_hash from get_notes: refuse if the note changed since",
+            "description": "content_hash from read_notes: refuse if the note changed since",
             "type": "string"
           },
           "content": {
@@ -997,11 +997,11 @@
             ]
           },
           "search_indexing_starts_in_seconds": {
-            "description": "At least this many seconds until indexing starts; search can lag further. Use get_notes to read the note until search finds it",
+            "description": "At least this many seconds until indexing starts; search can lag further. Use read_notes to read the note until search finds it",
             "type": "integer"
           },
           "search_note": {
-            "description": "When search will see this change; use get_notes until then",
+            "description": "When search will see this change; use read_notes until then",
             "type": "string"
           }
         },
@@ -1033,7 +1033,7 @@
             "type": "object"
           },
           "base_hash": {
-            "description": "content_hash from get_notes: refuse if the note changed since",
+            "description": "content_hash from read_notes: refuse if the note changed since",
             "type": "string"
           },
           "path": {
@@ -1078,11 +1078,11 @@
             "type": "string"
           },
           "search_indexing_starts_in_seconds": {
-            "description": "At least this many seconds until indexing starts; search can lag further. Use get_notes to read the note until search finds it",
+            "description": "At least this many seconds until indexing starts; search can lag further. Use read_notes to read the note until search finds it",
             "type": "integer"
           },
           "search_note": {
-            "description": "When search will see this change; use get_notes until then",
+            "description": "When search will see this change; use read_notes until then",
             "type": "string"
           }
         },
@@ -1333,11 +1333,11 @@
             "type": "integer"
           },
           "search_indexing_starts_in_seconds": {
-            "description": "At least this many seconds until indexing starts; search can lag further. Use get_notes to read the note until search finds it",
+            "description": "At least this many seconds until indexing starts; search can lag further. Use read_notes to read the note until search finds it",
             "type": "integer"
           },
           "search_note": {
-            "description": "When search will see this change; use get_notes until then",
+            "description": "When search will see this change; use read_notes until then",
             "type": "string"
           },
           "skipped": {

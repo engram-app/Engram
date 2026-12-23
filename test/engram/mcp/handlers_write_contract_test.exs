@@ -188,14 +188,14 @@ defmodule Engram.MCP.HandlersWriteContractTest do
                Handlers.handle("delete_note", user, vault, %{"path" => "a.md"})
     end
 
-    test "get_notes keeps a miss inline rather than failing the batch", %{
+    test "read_notes keeps a miss inline rather than failing the batch", %{
       user: user,
       vault: vault
     } do
       :ok = note!(user, vault, "a.md", "alpha")
 
       assert {:ok, _, %{"notes" => notes}} =
-               Handlers.handle("get_notes", user, vault, %{"paths" => ["a.md", "gone.md"]})
+               Handlers.handle("read_notes", user, vault, %{"paths" => ["a.md", "gone.md"]})
 
       assert [%{"found" => true, "path" => "a.md"}, %{"found" => false, "path" => "gone.md"}] =
                notes

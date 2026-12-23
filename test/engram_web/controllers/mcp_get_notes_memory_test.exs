@@ -1,6 +1,6 @@
 defmodule EngramWeb.McpGetNotesMemoryTest do
   @moduledoc """
-  The off-heap binary memory one large MCP `get_notes` reply costs its
+  The off-heap binary memory one large MCP `read_notes` reply costs its
   request process (`reports/2026-12-08-get-notes-binary-spike.md` in the
   workspace).
 
@@ -54,7 +54,7 @@ defmodule EngramWeb.McpGetNotesMemoryTest do
       "jsonrpc" => "2.0",
       "id" => 7,
       "method" => "tools/call",
-      "params" => %{"name" => "get_notes", "arguments" => args}
+      "params" => %{"name" => "read_notes", "arguments" => args}
     })
   end
 
@@ -125,7 +125,7 @@ defmodule EngramWeb.McpGetNotesMemoryTest do
 
     assert status == 200
     assert is_integer(at_send), "the before_send probe did not run"
-    IO.puts("get_notes #{@size} B: held at send #{multiple(at_send)}x the note")
+    IO.puts("read_notes #{@size} B: held at send #{multiple(at_send)}x the note")
 
     # The reply is one page of the note; the rest of its text must be gone.
     assert at_send < 0.2 * @size,
@@ -148,7 +148,7 @@ defmodule EngramWeb.McpGetNotesMemoryTest do
           held() - byte_size(conn.resp_body)
         end)
 
-      IO.puts("get_notes #{@size} B: held after send #{multiple(after_send)}x the note")
+      IO.puts("read_notes #{@size} B: held after send #{multiple(after_send)}x the note")
 
       assert after_send < 0.1 * @size,
              "#{inspect(extra)}: held #{after_send} B (#{multiple(after_send)}x) after the send"

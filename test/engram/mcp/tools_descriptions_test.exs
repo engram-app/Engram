@@ -54,7 +54,7 @@ defmodule Engram.MCP.ToolsDescriptionsTest do
                t["inputSchema"]["properties"]["base_hash"]
 
       assert desc =~ "content_hash"
-      assert desc =~ "get_notes"
+      assert desc =~ "read_notes"
       refute "base_hash" in (t["inputSchema"]["required"] || [])
     end
   end
@@ -66,7 +66,7 @@ defmodule Engram.MCP.ToolsDescriptionsTest do
   end
 
   # Task 3.6: a listed tool must never point a client at a retired name.
-  # Word-boundary matched: "get_note" must not false-positive on "get_notes".
+  # Word-boundary matched: "get_note" must not false-positive on "read_notes".
   test "no listed tool description or schema text mentions a retired name" do
     for t <- Tools.wire_list(), s <- strings(t), old <- Tools.aliases() do
       refute s =~ ~r/\b#{old.name}\b/, "#{t["name"]} mentions a retired tool: #{s}"

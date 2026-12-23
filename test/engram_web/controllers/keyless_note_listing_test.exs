@@ -77,7 +77,7 @@ defmodule EngramWeb.KeylessNoteListingTest do
     assert {:error, :conflict} = Notes.rename_note(u, v, "A/kept.md", "A/B/n.md")
   end
 
-  test "get_notes serves the note with no stored path", %{user: u, vault: v, keyless: k} do
+  test "read_notes serves the note with no stored path", %{user: u, vault: v, keyless: k} do
     got =
       for {p, fetch} <- Notes.get_notes_within(u, v, ["A/B/n.md", "A/kept.md"], 1_000_000),
           into: %{},

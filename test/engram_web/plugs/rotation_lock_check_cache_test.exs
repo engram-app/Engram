@@ -101,7 +101,7 @@ defmodule EngramWeb.Plugs.RotationLockCheckCacheTest do
         ~w(tools/list prompts/list prompts/get resources/list resources/read
            resources/templates/list completion/complete)
 
-      for body <- [tool_call("get_notes") | Enum.map(read_methods, &%{"method" => &1})] do
+      for body <- [tool_call("read_notes") | Enum.map(read_methods, &%{"method" => &1})] do
         {conn, qs} =
           Engram.QueryRecorder.record(fn ->
             conn |> mcp_post(user, body) |> RotationLockCheck.call([])
@@ -127,7 +127,7 @@ defmodule EngramWeb.Plugs.RotationLockCheckCacheTest do
       conn: conn,
       user: user
     } do
-      %{conn | method: "POST", path_info: ["api", "notes"], body_params: tool_call("get_notes")}
+      %{conn | method: "POST", path_info: ["api", "notes"], body_params: tool_call("read_notes")}
       |> assign(:current_user, user)
       |> RotationLockCheck.call([])
 

@@ -422,7 +422,8 @@ defmodule Engram.MCP.Handlers do
     end
   end
 
-  def handle("get_notes", user, vault, args), do: get_notes(user, vault, args, :plain)
+  def handle(tool, user, vault, args) when tool in ~w(read_notes get_notes),
+    do: get_notes(user, vault, args, :plain)
 
   # -- Write tools --
 
@@ -1439,7 +1440,7 @@ defmodule Engram.MCP.Handlers do
 
   defp section_error(_heading, reason) when reason in [:parse_timeout, :too_complex] do
     "This note is too complex to parse for section edits or outline; edit with replace_text " <>
-      "or read it with get_notes without section/outline"
+      "or read it with read_notes without section/outline"
   end
 
   defp section_error(_heading, :deadline) do
@@ -1821,13 +1822,13 @@ defmodule Engram.MCP.Handlers do
   defp written_text(text, _no_hash) do
     text <>
       ". A property in the saved note has another value than in the text you sent. " <>
-      "Read it with get_notes before you replace it again."
+      "Read it with read_notes before you replace it again."
   end
 
   defp stale_base_error(path) do
     {:version_conflict,
      "#{Notes.PathSanitizer.sanitize(path)} changed since you read it (base_hash no longer " <>
-       "matches), so nothing was written. Call get_notes on it, apply your change to the " <>
+       "matches), so nothing was written. Call read_notes on it, apply your change to the " <>
        "content it returns, and retry with base_hash = the content_hash it returns. To " <>
        "change one section, use edit_note instead."}
   end
@@ -1836,7 +1837,7 @@ defmodule Engram.MCP.Handlers do
     do:
       ToolError.error(
         :path_conflict,
-        "A note already exists at #{stored}. Use get_notes to read it, or write_note " <>
+        "A note already exists at #{stored}. Use read_notes to read it, or write_note " <>
           "to replace it, or pick a different title."
       )
 
@@ -1844,7 +1845,7 @@ defmodule Engram.MCP.Handlers do
     {:version_conflict,
      "A note already exists at #{Notes.PathSanitizer.sanitize(path)}, so nothing was " <>
        "written: replacing it needs a base_hash. Retry write_note with base_hash = the " <>
-       "note's content_hash, from get_notes or from the write_note/create_note reply that " <>
+       "note's content_hash, from read_notes or from the write_note/create_note reply that " <>
        "made it. To change one section, use edit_note instead."}
   end
 
@@ -2265,7 +2266,7 @@ defmodule Engram.MCP.Handlers do
   @spec index_delay_hint(non_neg_integer()) :: String.t()
   def index_delay_hint(seconds \\ EmbedNote.agent_settle_seconds()) do
     "search_notes sees this change once indexing starts, at least #{seconds}s from now; " <>
-      "use get_notes to read it until then."
+      "use read_notes to read it until then."
   end
 
   # The hint in both halves of a success: the text for clients that render it,
@@ -2825,25 +2826,37 @@ defmodule Engram.MCP.Handlers do
   end
 
   @doc """
-  `get_notes` as the MCP controller sends it: `handle/4`'s reply cut down to
-  what `format` asks for, with each note body escaped for JSON once
-  (`Engram.JsonStrings.Text`). The text block is a `Text`, not a binary, and
-  each `content` a `Jason.Fragment`; with `format: "both"` the two share the
-  escaped body and the encoded bytes are what `handle/4`'s reply encodes to.
+  `read_notes` as the MCP controller sends it: `handle/4`'s reply cut down to
+  what `format` asks for (each note's text once unless asked), with each note
+  body escaped for JSON once (`Engram.JsonStrings.Text`). The text block is a
+  `Text`, not a binary, and each `content` a `Jason.Fragment`; with
+  `format: "both"` the two share the escaped body and the encoded bytes are
+  what `handle/4`'s reply encodes to.
   """
-  def get_notes_wire(user, vault, args) do
-    case args["format"] do
-      f when f in [nil, "both"] -> get_notes(user, vault, args, :wire)
-      "text" -> user |> get_notes(vault, args, :wire) |> reply_format(:text)
-      "json" -> user |> get_notes(vault, args, :wire) |> reply_format(:json)
+  def read_notes_wire(user, vault, args), do: notes_wire(user, vault, args, "text")
+
+  @doc """
+  `get_notes`, the old name: both halves unless `json` is asked for. Clients
+  that still call it may hold an outputSchema that obliges the reply to carry
+  structuredContent.
+  """
+  def get_notes_wire(user, vault, %{"format" => "text"} = args),
+    do: notes_wire(user, vault, args |> Map.delete("format"), "both")
+
+  def get_notes_wire(user, vault, args), do: notes_wire(user, vault, args, "both")
+
+  defp notes_wire(user, vault, args, default) do
+    format = args["format"] || default
+    reply = fn -> get_notes(user, vault, Map.put(args, "format", format), :wire) end
+
+    case format do
+      "both" -> reply.()
+      "text" -> reply_format(reply.(), :text)
+      "json" -> reply_format(reply.(), :json)
       _ -> {:error, ~s(format must be "both", "text" or "json")}
     end
   end
 
-  # `both` is the default for one more release. A client that connected while
-  # get_notes declared an outputSchema refuses a reply without
-  # structuredContent until it reconnects, so the schema goes first.
-  #
   # `text` is the text block alone. Clients differ in which part
   # they give the model: some take structuredContent over the text (Claude
   # Code), some both. With no structuredContent every one of them shows each

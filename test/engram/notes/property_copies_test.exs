@@ -765,7 +765,7 @@ defmodule Engram.Notes.PropertyCopiesTest do
     end
 
     {:ok, said, reply} = write.(old <> "first\n", base)
-    assert said =~ "another value than in the text you sent. Read it with get_notes"
+    assert said =~ "another value than in the text you sent. Read it with read_notes"
     refute Map.has_key?(reply, "content_hash")
     assert {:error, _} = write.(old <> "second\n", reply["content_hash"])
     assert held(u, id) == [{"p", ".5"}]

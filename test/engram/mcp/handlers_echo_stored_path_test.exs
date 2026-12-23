@@ -2,7 +2,7 @@ defmodule Engram.MCP.HandlersEchoStoredPathTest do
   @moduledoc """
   Write replies must name where the note actually landed. The handlers echoed
   the raw argument, so `a/../b.md` came back as written while the note was
-  stored at `a/b.md`, and a follow-up get_notes on the echoed path missed.
+  stored at `a/b.md`, and a follow-up read_notes on the echoed path missed.
   Found by staging validation, 2026-10-19. A `..` segment is now refused
   outright (`PathSanitizer.validate/1`), so these use `a//b.md`, which still
   stores somewhere other than the raw argument.

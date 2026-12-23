@@ -100,7 +100,7 @@ RATES = {
     "folder_move": 0.003,
     "delete_restore": 0.01,
     "mcp_search_notes": 0.08,
-    "mcp_get_notes": 0.08,
+    "mcp_read_notes": 0.08,
     "mcp_write_note": 0.04,
     "mcp_edit_note": 0.04,
     "mcp_list_folder": 0.06,
@@ -777,7 +777,7 @@ def run_op(op: str, acct: Account, rng: random.Random, args, rec: Recorder) -> N
             name = op[4:]
             if name == "search_notes":
                 args_ = {"query": " ".join(rng.sample(WORDS, 3)), "limit": 5}
-            elif name == "get_notes":
+            elif name == "read_notes":
                 args_ = {
                     "paths": [
                         note_path(acct.idx, rng.randrange(acct.n_notes))

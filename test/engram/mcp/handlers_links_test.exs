@@ -31,7 +31,7 @@ defmodule Engram.MCP.HandlersLinksTest do
   end
 
   defp get(u, v, args),
-    do: Handlers.handle("get_notes", u, v, Map.put(args, "include_links", true))
+    do: Handlers.handle("read_notes", u, v, Map.put(args, "include_links", true))
 
   test "found notes carry backlinks, outgoing and unresolved; a miss carries none", %{
     user: u,
@@ -92,7 +92,7 @@ defmodule Engram.MCP.HandlersLinksTest do
 
   # An edge resolved to an attachment was in neither "outgoing" (note paths)
   # nor "unresolved" (it is not dangling): it vanished. It gets its own list,
-  # because get_notes cannot read an attachment path.
+  # because read_notes cannot read an attachment path.
   test "attachment links are listed under attachments, not outgoing", %{user: u, a: a} do
     Engram.Fixtures.insert_attachment!(u, a, %{path: "img/pic.png"})
 
@@ -161,7 +161,7 @@ defmodule Engram.MCP.HandlersLinksTest do
     assert text =~ "New.md"
   end
 
-  # get_notes parses the returned text; `links_payload/3` reads the stored
+  # read_notes parses the returned text; `links_payload/3` reads the stored
   # rows by id. On a converged note every list, attachments included, matches.
   test "read-time links list attachments exactly as the stored rows do", %{user: u, a: a} do
     for p <- ["img/pic.png", "doc.pdf"], do: Engram.Fixtures.insert_attachment!(u, a, %{path: p})
@@ -223,7 +223,7 @@ defmodule Engram.MCP.HandlersLinksTest do
     seed(u, a, [{"A.md", "a"}])
 
     for args <- [%{"paths" => ["A.md"]}, %{"paths" => ["A.md"], "include_links" => nil}] do
-      {:ok, _, %{"notes" => [n]}} = Handlers.handle("get_notes", u, a, args)
+      {:ok, _, %{"notes" => [n]}} = Handlers.handle("read_notes", u, a, args)
       refute Map.has_key?(n, "backlinks")
       refute Map.has_key?(n, "outgoing")
       refute Map.has_key?(n, "links_truncated")

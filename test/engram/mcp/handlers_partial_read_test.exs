@@ -33,7 +33,7 @@ defmodule Engram.MCP.HandlersPartialReadTest do
     %{user: user, vault: vault}
   end
 
-  defp get(u, v, args), do: Handlers.handle("get_notes", u, v, args)
+  defp get(u, v, args), do: Handlers.handle("read_notes", u, v, args)
 
   # Review Focus 5
   test "section returns only that section, through fences, stopping at the next same-level heading",
@@ -137,8 +137,8 @@ defmodule Engram.MCP.HandlersPartialReadTest do
   end
 
   # Regression: neither section nor outline present must keep the pre-Task-3
-  # get_notes shape (full content, no outline key).
-  test "plain get_notes without section or outline keeps the original content shape",
+  # read_notes shape (full content, no outline key).
+  test "plain read_notes without section or outline keeps the original content shape",
        %{user: u, vault: v} do
     assert {:ok, text, %{"notes" => [n]}} = get(u, v, %{"paths" => ["P.md"]})
 

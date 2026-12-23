@@ -183,7 +183,7 @@ defmodule Engram.DailyBudget do
   def message(:ai_searches_per_day, cap) do
     "Daily limit of #{cap} searches reached on the Free plan. " <>
       "Do not retry search until the counter resets at #{LimitCopy.reset_phrase()}. " <>
-      "Still available now: get_notes, list_folder, list_properties, and every " <>
+      "Still available now: read_notes, list_folder, list_properties, and every " <>
       "write tool."
   end
 
