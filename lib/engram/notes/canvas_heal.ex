@@ -39,8 +39,8 @@ defmodule Engram.Notes.CanvasHeal do
   seeded. Every repair is minted under its own, lowest client id (`repair/6`),
   so a board emptied right after a seed is told from one never seeded
   (`CrdtCheckpoint`'s board guard), and an edit the repair did not see wins
-  over it. A row with no stored state is left: its
-  lineage starts elsewhere (`CrdtBridge.doc_from_state/2`).
+  over it, except an order change (see "Accepted risks"). A row with no
+  stored state is left: its lineage starts elsewhere (`CrdtBridge.doc_from_state/2`).
 
   Before a `text_seeded` or `body_seeded` heal changes a room, two linked
   versions go into history (`Revisions.keep_text/4`): the stored body as the
@@ -58,11 +58,10 @@ defmodule Engram.Notes.CanvasHeal do
       maps, so a node a device deleted while the JSON still sat in the text
       comes back (see `CanvasCodec`). So does a card or edge of a
       `body_seeded` board: the device's maps had no entry to delete.
-    * A stacking change (a card brought to the front) on a board whose maps
-      were empty, which the repair did not see, is reverted: the order is an
-      array, where the lowest client id comes first and the first entry of a
-      card counts. No card content is lost. Another id for the order alone
-      would need its own collision guard.
+    * An order change of cards or edges (a card brought to the front) on a
+      board whose maps were empty, which the repair did not see, is reverted:
+      the order is an array, where the lowest client id comes first and the
+      first entry of an id counts. No content is lost (#3282).
     * A database restored to before a repair, while devices keep the repaired
       doc, can reuse clocks of client id 1 (by reading, not reproduced).
       Switch the heal off before such a restore.
