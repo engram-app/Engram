@@ -130,6 +130,22 @@ defmodule Engram.Crypto.RowUpgradeRaceTest do
     assert_upgraded_tombstone(u, note, "A/n.md")
   end
 
+  test "a save at the old path of a moved legacy note frees it in its own format",
+       %{user: u, vault: v} do
+    note = v1!(u, v)
+    {:ok, _} = Folders.rename(u, v, "A", "B")
+
+    {:ok, saved} =
+      Notes.upsert_note(u, v, %{"path" => "A/n.md", "content" => "new"}, actor: "test")
+
+    assert saved.id != note.id
+    row = Fixtures.raw_note!(note.id)
+    assert row.dek_version == 1
+    assert {:ok, %{path: "B/n.md", content: "body"}} = Crypto.maybe_decrypt_note_fields(row, u)
+    assert {:ok, %{content: "body"}} = Notes.get_note(u, v, "B/n.md")
+    assert {:ok, %{content: "new"}} = Notes.get_note(u, v, "A/n.md")
+  end
+
   # The path sealed with no binding, the name and folder stamps re-anchored.
   defp legacy_attachment!(u, id, path) do
     {:ok, dek} = Crypto.get_dek(u)
@@ -196,7 +212,8 @@ defmodule Engram.Crypto.RowUpgradeTwoConnectionsTest do
 
   alias Ecto.Adapters.SQL.Sandbox
   alias Engram.{Crypto, Fixtures, Folders, Notes, Repo, Vaults}
-  alias Engram.Crypto.AadRebind
+  alias Engram.Crypto.{AadRebind, RowFormat}
+  alias Engram.Notes.{CrdtUpdateLog, Note}
 
   defp db(fun), do: Sandbox.unboxed_run(Repo, fun)
 
@@ -259,6 +276,59 @@ defmodule Engram.Crypto.RowUpgradeTwoConnectionsTest do
     assert row.deleted_at
     assert row.dek_version == 2
     assert {:ok, %{path: "B/n.md"}} = db(fn -> Crypto.maybe_decrypt_note_fields(row, u) end)
+  end
+
+  test "the format lock holds off the upgrade but not typing", ctx do
+    %{user: u, vault: v, note: note} = ctx
+    test = self()
+
+    holder =
+      Task.async(fn ->
+        db(fn ->
+          Repo.with_tenant!(u.id, fn ->
+            %RowFormat{dek_version: 1} =
+              RowFormat.lock_one(Note, %{id: note.id, dek_version: note.dek_version})
+
+            send(test, :locked)
+
+            receive do
+              :commit -> :ok
+            end
+          end)
+        end)
+      end)
+
+    assert_receive :locked, 10_000
+
+    # What a keystroke writes: its foreign key locks the note `FOR KEY SHARE`.
+    db(fn ->
+      Repo.with_tenant!(u.id, fn ->
+        Repo.query!("SET LOCAL lock_timeout = '2s'")
+
+        Repo.insert!(%CrdtUpdateLog{
+          note_id: note.id,
+          user_id: u.id,
+          vault_id: v.id,
+          update_ciphertext: <<1, 2, 3>>,
+          update_nonce: <<0::96>>,
+          inserted_at: DateTime.utc_now()
+        })
+      end)
+    end)
+
+    {:ok, dek} = db(fn -> Crypto.get_dek(u) end)
+
+    assert_raise Postgrex.Error, ~r/lock_not_available/, fn ->
+      db(fn ->
+        Repo.with_tenant!(u.id, fn ->
+          Repo.query!("SET LOCAL lock_timeout = '300ms'")
+          AadRebind.rebind_note(Fixtures.raw_note!(note.id), dek)
+        end)
+      end)
+    end
+
+    send(holder.pid, :commit)
+    Task.await(holder, 15_000)
   end
 
   defp await_blocked(tries \\ 500) do
