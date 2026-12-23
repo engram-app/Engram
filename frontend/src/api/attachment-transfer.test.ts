@@ -8,6 +8,8 @@ import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vi
 import { fromB64, toB64 } from "@/lib/base64";
 import { segmentCore, setSegmentCoreBytes } from "../lib/engram-core";
 import { coreFixture, wasmBytes } from "../lib/engram-core-wasm.test-support";
+import { AccountEndedError, endAccountWork } from "./account-work";
+import { setActiveVaultId } from "./active-vault";
 import {
 	DirectFallback,
 	directDownload,
@@ -17,6 +19,7 @@ import {
 	uploadAttachment,
 } from "./attachment-transfer";
 import { ApiError } from "./client";
+import { requestVaultId } from "./request-vault";
 import { captureServerFeatures, resetServerFeatures } from "./server-features";
 import { setSealWorkerFactory } from "./v3-seal-client";
 import { FakeSealWorker } from "./v3-seal-worker.test-support";
@@ -1282,5 +1285,99 @@ describe("format v2 regression (server lists only [2])", () => {
 		await directUpload(file(10), "a.bin", { partSize: PART });
 		expect(fake.starts[0]).not.toHaveProperty("format");
 		expect(fake.starts[0]).toHaveProperty("part_sha256");
+	});
+});
+
+// The user opens another vault while a file uploads. Every request of the upload
+// must still name the vault the file was picked for (#3232).
+describe("a vault switch during an upload", () => {
+	/** Records the vault of each API request and switches after the n-th. */
+	function track(switchAfter: number) {
+		const seen: string[] = [];
+		for (const call of [post, del, postRaw]) {
+			const answer = call.getMockImplementation() as (...a: unknown[]) => unknown;
+			call.mockImplementation((...args: unknown[]) => {
+				seen.push(`${requestVaultId()} ${args[0]}`);
+				if (seen.length === switchAfter) {
+					setActiveVaultId("vault-B");
+				}
+				return answer(...args);
+			});
+		}
+		return seen;
+	}
+	const elsewhere = (seen: string[]) => seen.filter((r) => !r.startsWith("vault-A "));
+	beforeEach(() => setActiveVaultId("vault-A"));
+	afterEach(() => setActiveVaultId(null));
+	const run = (opts = {}) => {
+		const upload = uploadAttachment(file(2 * PART + 5), "big.bin", {
+			partSize: PART,
+			batchBytes: 1,
+			retryMs: 1,
+			...opts,
+		});
+		return upload;
+	};
+
+	test("before the first request", async () => {
+		const seen = track(0);
+		const upload = run();
+		setActiveVaultId("vault-B");
+		await upload;
+		expect(seen.length).toBeGreaterThan(2);
+		expect(elsewhere(seen)).toEqual([]);
+	});
+
+	test.each([1, 2, 3])("after request %i, through part URLs and complete", async (n) => {
+		const seen = track(n);
+		await run();
+		expect(seen.some((r) => r.includes("part-urls"))).toBe(true);
+		expect(seen.at(-1)).toContain("/complete");
+		expect(elsewhere(seen)).toEqual([]);
+	});
+
+	test("while a lost complete is retried", async () => {
+		fake.onComplete = (_s, attempt) => {
+			setActiveVaultId("vault-B");
+			return attempt === 1 ? Promise.reject(new TypeError("Failed to fetch")) : null;
+		};
+		const seen = track(0);
+		await run().catch(() => undefined);
+		expect(seen.filter((r) => r.includes("/complete")).length).toBeGreaterThan(1);
+		expect(elsewhere(seen)).toEqual([]);
+	});
+
+	test("before the abort and the fallback to the server route", async () => {
+		fake.onStart = () => Promise.reject(new TypeError("Failed to fetch"));
+		const seen = track(1);
+		await run();
+		expect(seen.map((r) => r.split(" ")[0])).toEqual(["vault-A", "vault-A", "vault-A"]);
+		expect(seen.at(-1)).toContain("/attachments");
+	});
+
+	test("a file picked for one vault and started in another", async () => {
+		setActiveVaultId("vault-B");
+		const seen = track(0);
+		await run({ vaultId: "vault-A" });
+		expect(elsewhere(seen)).toEqual([]);
+	});
+
+	// The mocks take the place of the client, which refuses an aborted request.
+	test.each([1, 2, 3])("an account change after request %i sends nothing more", async (n) => {
+		const seen = track(0);
+		for (const call of [post, del, postRaw]) {
+			const answer = call.getMockImplementation() as (...a: unknown[]) => unknown;
+			call.mockImplementation(async (...args: unknown[]) => {
+				const opts = args.at(-1) as { signal?: AbortSignal } | undefined;
+				opts?.signal?.throwIfAborted?.();
+				const reply = await answer(...args);
+				if (seen.length === n) {
+					endAccountWork();
+				}
+				return reply;
+			});
+		}
+		await expect(run()).rejects.toBeInstanceOf(AccountEndedError);
+		expect(seen).toHaveLength(n);
 	});
 });

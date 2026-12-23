@@ -1,6 +1,19 @@
 import type { IndexeddbPersistence } from "y-indexeddb";
 import { within } from "@/lib/within";
 
+/** How long something that opened too late is kept for the next try: longer than the
+ *  30 s at most between two tries. */
+const KEEP_MS = 60_000;
+
+interface Opening<T> {
+	value: Promise<T>;
+	landed: boolean;
+	users: number;
+	/** Somebody gave up waiting. */
+	overdue: boolean;
+	expiry?: ReturnType<typeof setTimeout>;
+}
+
 /** This browser could not read its own copy of a note. Says nothing about the server. */
 export class LocalStoreError extends Error {
 	constructor(cause: unknown) {
@@ -13,10 +26,6 @@ export class LocalStoreError extends Error {
  *  once; this is for one that says nothing, e.g. while it is blocked. */
 export const STORE_WAIT_MS = 5000;
 
-export function withinStoreWait<T>(read: Promise<T>, ms = STORE_WAIT_MS): Promise<T> {
-	return within(read, ms, () => new LocalStoreError("no answer"));
-}
-
 /** Resolves when the stored note is loaded. y-indexeddb's `whenSynced` never settles
  *  if the open fails; only its `_db` promise tells. */
 export async function loaded(persistence: IndexeddbPersistence): Promise<void> {
@@ -27,33 +36,83 @@ export async function loaded(persistence: IndexeddbPersistence): Promise<void> {
 	await Promise.race([persistence.whenSynced, failed]);
 }
 
-/** One read per key at a time. A retry of a read that is already overdue is refused
- *  at once, so a store that says nothing holds the op queue up one time only. */
-export class StoreReads<T> {
-	private readonly running = new Map<string, { result: Promise<T>; overdue: boolean }>();
+/** Waits at most `STORE_WAIT_MS` for something to open and be used. What opens too late
+ *  is kept for the next try, so a store that is slow every time is still read. Until
+ *  then a try is refused at once, so it holds the op queue up one time only. */
+export class SlowOpenings<T> {
+	private readonly byKey = new Map<string, Opening<T>>();
+	private readonly close: (value: T) => void;
 
-	read(key: string, start: () => Promise<T>): Promise<T> {
-		const waiting = this.running.get(key);
-		if (waiting?.overdue) {
+	constructor(close: (value: T) => void) {
+		this.close = close;
+	}
+
+	/** `use` is not started once the wait is over. */
+	use<R>(
+		key: string,
+		open: () => Promise<T>,
+		use: (value: T) => R | Promise<R>,
+		ms = STORE_WAIT_MS,
+	): Promise<R> {
+		const opening = this.byKey.get(key) ?? this.start(key, open());
+		if (opening.overdue && !opening.landed) {
 			return Promise.reject(new LocalStoreError("still no answer"));
 		}
-		const run = waiting ?? { result: start(), overdue: false };
-		if (!waiting) {
-			this.running.set(key, run);
-			const done = () => {
-				if (this.running.get(key) === run) {
-					this.running.delete(key);
-				}
-			};
-			run.result.then(done, done);
-		}
-		return withinStoreWait(run.result).catch((err: unknown) => {
-			run.overdue = true; // only matters while it still runs
-			throw err;
+		clearTimeout(opening.expiry);
+		opening.users += 1;
+		let late = false;
+		const used = opening.value.then((value) => {
+			if (late) {
+				throw new LocalStoreError("no answer");
+			}
+			return use(value);
+		});
+		return within(used, ms, () => {
+			late = true;
+			opening.overdue = true;
+			return new LocalStoreError("no answer");
+		}).finally(() => {
+			opening.users -= 1;
+			if (late) {
+				this.keep(key, opening);
+			} else if (opening.users === 0) {
+				this.drop(key, opening);
+			}
 		});
 	}
 
+	/** Forget what is kept or still opening: it is out of date. */
+	drop(key: string, opening = this.byKey.get(key)): void {
+		if (opening && this.byKey.get(key) === opening) {
+			clearTimeout(opening.expiry);
+			this.byKey.delete(key);
+			opening.value.then(this.close, () => undefined);
+		}
+	}
+
 	clear(): void {
-		this.running.clear();
+		for (const key of [...this.byKey.keys()]) {
+			this.drop(key);
+		}
+	}
+
+	private start(key: string, value: Promise<T>): Opening<T> {
+		const opening: Opening<T> = { value, landed: false, users: 0, overdue: false };
+		this.byKey.set(key, opening);
+		value.then(
+			() => {
+				opening.landed = true;
+				this.keep(key, opening);
+			},
+			() => this.drop(key, opening), // the next try opens it again
+		);
+		return opening;
+	}
+
+	private keep(key: string, opening: Opening<T>): void {
+		if (opening.landed && opening.users === 0 && this.byKey.get(key) === opening) {
+			clearTimeout(opening.expiry);
+			opening.expiry = setTimeout(() => this.drop(key, opening), KEEP_MS);
+		}
 	}
 }

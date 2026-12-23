@@ -1445,6 +1445,8 @@ export default {
 	unknown: "tidak diketahui",
 	"Upload more": "Muat naik lebih banyak",
 	Upload: "Muat naik",
+	"You signed out or changed accounts, so the upload stopped.":
+		"Anda telah log keluar atau menukar akaun, jadi muat naik dihentikan.",
 	"Upgrade to upload attachments": "Tingkatkan untuk memuat naik lampiran",
 	"Free tier: text files only": "Pakej percuma: hanya fail teks",
 	"This file is over your plan's size limit.": "Fail ini melebihi had saiz langganan anda.",

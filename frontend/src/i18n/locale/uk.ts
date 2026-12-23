@@ -1580,6 +1580,8 @@ export default {
 	unknown: "невідомо",
 	"Upload more": "Завантажити ще",
 	Upload: "Завантажити",
+	"You signed out or changed accounts, so the upload stopped.":
+		"Ви вийшли з облікового запису або змінили його, тому завантаження зупинено.",
 	"Upgrade to upload attachments": "Оновіть підписку, щоб завантажувати вкладення",
 	"Free tier: text files only": "Безкоштовний тариф: лише текстові файли",
 	"This file is over your plan's size limit.": "Цей файл перевищує ліміт розміру вашого плану.",

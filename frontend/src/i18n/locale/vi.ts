@@ -1454,6 +1454,8 @@ export default {
 	unknown: "không xác định",
 	"Upload more": "Tải thêm",
 	Upload: "Tải lên",
+	"You signed out or changed accounts, so the upload stopped.":
+		"Bạn đã đăng xuất hoặc đổi tài khoản, vì vậy quá trình tải lên đã dừng.",
 	"Upgrade to upload attachments": "Nâng cấp để tải tệp đính kèm",
 	"Free tier: text files only": "Phiên bản miễn phí: chỉ hỗ trợ tệp văn bản",
 	"This file is over your plan's size limit.":

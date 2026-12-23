@@ -10,13 +10,15 @@ import { useCallback, useEffect, useRef } from "react";
 import { yCollab, yUndoManagerKeymap } from "y-codemirror.next";
 import type { Awareness } from "y-protocols/awareness";
 import type * as Y from "yjs";
-import { useT } from "@/i18n/locale-provider";
+import { requestVaultId } from "@/api/request-vault";
+import { useStableT, useT } from "@/i18n/locale-provider";
 import type { Translate } from "@/i18n/translate";
+import { notify } from "@/lib/notify";
 import { useAttachments, useUploadAttachment } from "../api/queries";
 import { undoManagerFor } from "../crdt/undo";
 import { useTheme } from "../theme/theme-provider";
 import { loadAttachmentUrl, resolveAttachmentTarget } from "./attachment-blob";
-import { uploadFilesTo } from "./attachment-upload/upload-files";
+import { announceUploads, uploadFilesTo } from "./attachment-upload/upload-files";
 import { refreshAttachmentEmbeds } from "./editor/attachment-embed";
 import { indentKeymap } from "./editor/format-commands";
 import { frontmatterShortcut } from "./editor/frontmatter-shortcut";
@@ -261,7 +263,8 @@ export default function NoteEditor({
 	onFrontmatterShortcut,
 }: NoteEditorProps) {
 	const { resolved } = useTheme();
-	const { t, renderedLocale } = useT();
+	const { t: tNow, renderedLocale } = useT();
+	const { t, tn } = useStableT();
 	const { data: attachments } = useAttachments();
 	// Read through a ref: the extension is baked into the state at creation, and a
 	// new list must neither recreate the view nor reconfigure the decoration layer
@@ -277,9 +280,9 @@ export default function NoteEditor({
 	// Stable for the view's lifetime, but always calls the latest translator, so
 	// a language switch reaches widgets built afterwards without recreating the
 	// view (which would detach yCollab).
-	const tRef = useRef(t);
+	const tRef = useRef(tNow);
 	// biome-ignore lint/nursery/useReactCompiler: latest-ref pattern, deliberate. Stable wrappers must always call the latest value without being recreated.
-	tRef.current = t;
+	tRef.current = tNow;
 	const translateText = useRef<Translate>((en, vars) => tRef.current(en, vars)).current;
 	const upload = useUploadAttachment();
 	const uploadRef = useRef(upload.mutateAsync);
@@ -291,13 +294,26 @@ export default function NoteEditor({
 	const drop = useRef<Parameters<typeof itemDrop>[0]>({
 		linkText: (item: DraggedVaultItem) => linkTextFor(item, attachmentsRef.current ?? []),
 		onFiles: async (files) => {
+			const view = viewRef.current;
+			const existing = attachmentsRef.current;
+			if (!existing) {
+				// Without the list a taken name looks free, and the upload would replace that file.
+				notify.error(t("Couldn't check your vault's files, so nothing was uploaded. Try again."));
+				return [];
+			}
 			const paths = await uploadFilesTo({
 				upload: uploadRef.current,
-				existing: attachmentsRef.current ?? [],
+				vaultId: requestVaultId(),
+				existing,
 				files,
 				folder: "",
 				t: translateText,
 			});
+			if (viewRef.current !== view) {
+				// The note was closed meanwhile, so there is no text to put a link in.
+				announceUploads(paths, "", t, tn);
+				return [];
+			}
 			return paths.map((path) => `![[${path}]]`);
 		},
 	}).current;

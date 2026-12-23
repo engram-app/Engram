@@ -1,7 +1,7 @@
-import { IndexeddbPersistence } from "y-indexeddb";
+import { fetchUpdates, IndexeddbPersistence } from "y-indexeddb";
 import * as Y from "yjs";
 import { rememberCrdtDb } from "./idb-registry";
-import { loaded } from "./local-store";
+import { LocalStoreError, loaded, SlowOpenings } from "./local-store";
 import { crdtMark } from "./perf";
 
 interface Entry {
@@ -28,6 +28,31 @@ async function readGen(persistence: IndexeddbPersistence): Promise<number> {
 	}
 }
 
+/** What this browser stored of a note, apart from the live doc. */
+interface StoredCopy {
+	doc: Y.Doc;
+	persistence: IndexeddbPersistence;
+	gen: number;
+}
+
+async function closeCopy({ doc, persistence }: Omit<StoredCopy, "gen">): Promise<void> {
+	// First, as destroying the doc would drop the promise a failed open rejects.
+	await persistence.destroy().catch(() => undefined);
+	doc.destroy();
+}
+
+async function openCopy(dbName: string): Promise<StoredCopy> {
+	const doc = new Y.Doc();
+	const persistence = new IndexeddbPersistence(dbName, doc);
+	try {
+		await loaded(persistence);
+		return { doc, persistence, gen: await readGen(persistence) };
+	} catch (err) {
+		await closeCopy({ doc, persistence });
+		throw err;
+	}
+}
+
 /**
  * Origin stamped on remotely-applied updates. The single update listener skips
  * these (the server already has them); web has no local file, so there is no
@@ -50,6 +75,7 @@ export interface CrdtManagerOptions {
 
 export class CrdtManager {
 	private readonly opts: CrdtManagerOptions;
+	private readonly copies = new SlowOpenings<StoredCopy>(closeCopy);
 	private readonly docs = new Map<string, Entry>();
 
 	constructor(opts: CrdtManagerOptions) {
@@ -111,6 +137,7 @@ export class CrdtManager {
 	async resetDoc(noteId: string, gen: number): Promise<void> {
 		const id = this.docId(noteId);
 		const old = this.docs.get(id);
+		this.copies.drop(id); // of the old lineage
 		if (old) {
 			this.docs.delete(id);
 			old.doc.destroy();
@@ -133,25 +160,27 @@ export class CrdtManager {
 
 	/** Read what this browser stored of a note, without opening the note: loading
 	 *  a doc into an entry sends its bytes to the server. Rejects if it cannot be read. */
-	async readStored<T>(noteId: string, read: (doc: Y.Doc, gen: number) => T): Promise<T> {
-		const stored = new Y.Doc();
-		const persistence = new IndexeddbPersistence(CRDT_IDB_PREFIX + this.docId(noteId), stored);
-		try {
-			await loaded(persistence);
-			return read(stored, await readGen(persistence));
-		} finally {
-			// First, as destroying the doc would drop the promise a failed open rejects.
-			await persistence.destroy().catch(() => undefined);
-			stored.destroy();
-		}
+	readStored<T>(noteId: string, read: (doc: Y.Doc, gen: number) => T, waitMs?: number): Promise<T> {
+		const id = this.docId(noteId);
+		const readNow = async ({ doc, persistence, gen }: StoredCopy) => {
+			// It may have been opened for an earlier try: add what was stored since.
+			await fetchUpdates(persistence).catch((err: unknown) => {
+				throw new LocalStoreError(err);
+			});
+			if ((await readGen(persistence)) !== gen) {
+				throw new LocalStoreError("replaced while it was read");
+			}
+			return read(doc, gen);
+		};
+		return this.copies.use(id, () => openCopy(CRDT_IDB_PREFIX + id), readNow, waitMs);
 	}
 
 	/** Bring what other tabs stored for an open note into its doc. */
-	async pullStored(noteId: string): Promise<void> {
+	async pullStored(noteId: string, waitMs?: number): Promise<void> {
 		if (!this.hasDoc(noteId)) {
 			return;
 		}
-		const update = await this.readStored(noteId, (doc) => Y.encodeStateAsUpdate(doc));
+		const update = await this.readStored(noteId, (doc) => Y.encodeStateAsUpdate(doc), waitMs);
 		if (this.hasDoc(noteId)) {
 			await this.applyRemoteUpdate(noteId, update);
 		}
@@ -169,6 +198,7 @@ export class CrdtManager {
 	}
 
 	async destroy(): Promise<void> {
+		this.copies.clear();
 		for (const [id, e] of this.docs) {
 			e.doc.destroy();
 			await e.persistence.destroy();

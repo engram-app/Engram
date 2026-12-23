@@ -1518,6 +1518,8 @@ export default {
 	unknown: "sconosciuto",
 	"Upload more": "Carica altro",
 	Upload: "Carica",
+	"You signed out or changed accounts, so the upload stopped.":
+		"Ti sei disconnesso o hai cambiato account, quindi il caricamento è stato interrotto.",
 	"Upgrade to upload attachments": "Aggiorna per caricare allegati",
 	"Free tier: text files only": "Piano gratuito: solo file di testo",
 	"This file is over your plan's size limit.":

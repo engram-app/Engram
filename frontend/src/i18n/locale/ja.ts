@@ -1445,6 +1445,8 @@ export default {
 	unknown: "不明",
 	"Upload more": "さらにアップロード",
 	Upload: "アップロード",
+	"You signed out or changed accounts, so the upload stopped.":
+		"ログアウトしたか、アカウントを切り替えたため、アップロードを停止しました。",
 	"Upgrade to upload attachments": "添付ファイルをアップロードするには、アップグレードしてください",
 	"Free tier: text files only": "無料版：テキストファイルのみ",
 	"This file is over your plan's size limit.": "このファイルは、プランのサイズ制限を超えています。",

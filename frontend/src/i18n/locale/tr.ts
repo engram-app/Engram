@@ -1458,6 +1458,8 @@ export default {
 	unknown: "bilinmeyen",
 	"Upload more": "Daha fazla yükle",
 	Upload: "Yükle",
+	"You signed out or changed accounts, so the upload stopped.":
+		"Oturumu kapattınız veya hesap değiştirdiniz, bu yüzden yükleme durduruldu.",
 	"Upgrade to upload attachments": "Ek yüklemek için yükseltin",
 	"Free tier: text files only": "Ücretsiz sürüm: sadece metin dosyaları",
 	"This file is over your plan's size limit.": "Bu dosya, aboneliğinizin boyut sınırını aşıyor.",
