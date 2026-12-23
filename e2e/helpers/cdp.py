@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import requests
@@ -1046,12 +1047,17 @@ class CdpClient:
         """Read the choice recorded by install_choice_spy(), if any."""
         return await self.evaluate(f"{PLUGIN_PATH}.__lastSyncChoice")
 
-    async def reload_plugin(self) -> None:
-        """Disable and re-enable engram-vault-sync to simulate plugin reload."""
+    async def reload_plugin(
+        self, before_load: Callable[[], Awaitable[None]] | None = None
+    ) -> None:
+        """Disable and re-enable engram-vault-sync to simulate plugin reload.
+        `before_load` runs in between, with no plugin instance around."""
         await self.evaluate(
             'app.plugins.disablePlugin("engram-vault-sync").then(() => "off")',
             await_promise=True,
         )
+        if before_load:
+            await before_load()
         await self.evaluate(
             'app.plugins.enablePlugin("engram-vault-sync").then(() => "on")',
             await_promise=True,

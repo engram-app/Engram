@@ -10,8 +10,14 @@ What the bug needs, and how the test makes sure of it:
   * a note this device only ever caught up on, so its document has no history:
     B is offline while A creates it, and never opens it;
   * a rename that is saved but not sent: `relocating` on its row in data.json;
-  * a startup that looks for edited files before the socket is up. Against a
-    local server that is a race, so B's sockets stay refused until it is done.
+  * a startup pass that looks for edited files before the socket is up. Against
+    a local server that is a race, so B's sockets stay refused until it is done.
+  * that pass really running. The plugin skips it when its note documents
+    (`crdtManager`) are not ready by then, and they wait for a server reply and
+    the wasm core, a few milliseconds either way. Skipped, the file is read only
+    after the rename has landed, and the text is there once even with the bug
+    (run 51339595247). So the test holds the pass until the documents are
+    ready, the order a slower manifest reply gives, and records what it read.
 
 `reload` restarts only the plugin and uses the suite's own A and B. `quit` and
 `kill` restart Obsidian itself, on a pair of their own (`fresh_instance_pair`),
@@ -24,12 +30,13 @@ it), an open editor, and a new note made at the old name.
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 import uuid
 
 import pytest
 
-from helpers.cdp import PLUGIN_PATH
+from helpers.cdp import PLUGIN_ID, PLUGIN_PATH
 from helpers.folder_ops import run_cleanup
 from helpers.latency import DELIVERY_TIMEOUT
 from helpers.vault import files_under, read_note, wait_for_content, write_note
@@ -51,16 +58,74 @@ async def _wait_saved_row(inst, cdp, path: str, field: str) -> None:
     raise AssertionError(f"precondition: no saved `{field}` for {path}: {rows.get(path)}")
 
 
-async def _wait_startup_pass(cdp, note_id: str) -> None:
-    """Poll until the startup pass has looked at the note's edited file. That
-    opens the note's document, whether or not the text may go in."""
-    manager = f"{PLUGIN_PATH}.crdtManager"
+# Runs before the plugin loads. Obsidian puts a new instance into
+# `app.plugins.plugins` before it calls onload, so a setter there gets hold of
+# it before any startup code. What the pass did stays in `window.__e2ePass`.
+_WATCH_STARTUP_PASS = """
+(() => {
+    const id = %s, all = app.plugins.plugins;
+    if (all[id]) throw new Error('the plugin is loaded already: too late to watch');
+    const pass = window.__e2ePass = { state: 'not started', notes: {} };
+    const watch = (manager) => {
+        const { projectedText, applyLocalEdit } = manager;
+        const note = (docId) => (pass.notes[docId] ??= {});
+        manager.projectedText = async function (docId) {
+            const text = await projectedText.apply(this, arguments);
+            note(docId).text = text;
+            return text;
+        };
+        manager.applyLocalEdit = async function (docId) {
+            try {
+                return await applyLocalEdit.apply(this, arguments);
+            } finally {
+                note(docId).offered = true;
+            }
+        };
+    };
+    Object.defineProperty(all, id, {
+        configurable: true,
+        enumerable: false,
+        get: () => undefined,
+        set: (plugin) => {
+            Object.defineProperty(all, id, {
+                configurable: true, enumerable: true, writable: true, value: plugin,
+            });
+            const before = plugin.reconcileThenReplayGateJournal;
+            plugin.reconcileThenReplayGateJournal = async function () {
+                await before.apply(this, arguments);
+                pass.state = 'waiting for crdtManager';
+                for (let i = 0; !plugin.crdtManager && i < 1500; i++) {
+                    await new Promise((done) => setTimeout(done, 20));
+                }
+                if (!plugin.crdtManager) return;
+                watch(plugin.crdtManager);
+                pass.state = 'running';
+            };
+        },
+    });
+    return true;
+})()
+""" % json.dumps(PLUGIN_ID)
+
+
+async def _start_offline_and_watched(cdp) -> None:
+    await cdp.refuse_socket()
+    await cdp.evaluate(_WATCH_STARTUP_PASS)
+
+
+async def _wait_startup_pass(cdp, note_id: str, disk: str) -> None:
+    """Poll until the startup pass has dealt with the note's edited file: it
+    offered the text to the note's document, or found it there already."""
     deadline = time.monotonic() + 60
-    while await cdp.evaluate(f"{manager}?.docs.has('{note_id}') === true") is not True:
-        assert time.monotonic() < deadline, "precondition: the startup pass never read the note"
+    while True:
+        seen = await cdp.evaluate("window.__e2ePass ?? null")
+        note = ((seen or {}).get("notes") or {}).get(note_id) or {}
+        if note.get("offered") or note.get("text") == disk:
+            return
+        assert time.monotonic() < deadline, (
+            f"precondition: the startup pass never read the note: {seen}"
+        )
         await asyncio.sleep(0.5)
-    # Resolves once the document is loaded: the pass waits for the same load.
-    await cdp.evaluate(f"{manager}.projectedText('{note_id}').then(() => 'ok')", await_promise=True)
 
 
 def _snapshot(api, vaults: dict, folder: str) -> dict[str, dict[str, str]]:
@@ -144,7 +209,8 @@ async def _rename_edit_restart(inst_a, inst_b, cdp_b, api, restart, peer_edits: 
         await cdp_b.refuse_socket()
         await cdp_b.disconnect_stream()
         await cdp_b.rename_file(old, new)
-        write_note(inst_b.vault_path, new, f"# Note\n\n{base}\n\n{edit}\n")
+        edited = f"# Note\n\n{base}\n\n{edit}\n"
+        await cdp_b.vault_write(new, edited)
         await _wait_saved_row(inst_b, cdp_b, new, "relocating")
         if peer:
             write_note(inst_a.vault_path, old, f"# Note\n\n{peer}\n\n{base}\n")
@@ -154,7 +220,7 @@ async def _rename_edit_restart(inst_a, inst_b, cdp_b, api, restart, peer_edits: 
         assert await cdp_b.evaluate(f"!!{PLUGIN_PATH}.settings.apiKey") is True, (
             "precondition: B lost its login in the restart"
         )
-        await _wait_startup_pass(cdp_b, note_id)
+        await _wait_startup_pass(cdp_b, note_id, edited)
         assert not await cdp_b.check_stream_connected(), "precondition: B must start offline"
         assert api.get_note(old) and not api.get_note(new), (
             "precondition: the server must not have the rename before B reconnects"
@@ -184,9 +250,11 @@ async def test_plugin_reload_keeps_the_text_once(
 ):
     await cdp_a.wait_for_stream_connected()
     await cdp_b.wait_for_stream_connected()
-    await _rename_edit_restart(
-        obsidian_a, obsidian_b, cdp_b, api_sync, cdp_b.reload_plugin, peer_edits
-    )
+
+    async def restart() -> None:
+        await cdp_b.reload_plugin(before_load=lambda: _start_offline_and_watched(cdp_b))
+
+    await _rename_edit_restart(obsidian_a, obsidian_b, cdp_b, api_sync, restart, peer_edits)
 
 
 @pytest.mark.asyncio
@@ -206,6 +274,8 @@ async def test_obsidian_restart_keeps_the_text_once(kill, fresh_instance_pair, r
 
     async def restart() -> None:
         inst_b.stop(keep_config=True, kill=kill)
-        await inst_b.async_start(restart=True, before_plugin=cdp_b.refuse_socket)
+        await inst_b.async_start(
+            restart=True, before_plugin=lambda: _start_offline_and_watched(cdp_b)
+        )
 
     await _rename_edit_restart(inst_a, inst_b, cdp_b, resumed_api, restart, peer_edits=False)
