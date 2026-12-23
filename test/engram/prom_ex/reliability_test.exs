@@ -66,6 +66,10 @@ defmodule Engram.PromEx.ReliabilityTest do
       assert :source in m.tags
     end
 
+    test "counts device refresh repeats by leeway (no user or family id)" do
+      assert %{tags: [:leeway]} = counter_for([:engram, :auth, :device_refresh_repeat])
+    end
+
     test "counts the RLS tenant-guard tripwire tagged by table" do
       assert %{tags: tags} = counter_for([:engram, :repo, :tenant_guard_violation])
       assert :table in tags
