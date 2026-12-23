@@ -14,8 +14,8 @@ defmodule Engram.MCP.ToolsBudgetTest do
   @output_schemas 10_500
 
   # import_chat_files is listed for ChatGPT's file picker and keeps OpenAI's
-  # exact schema (#3082); the probes go away with it.
-  @not_counted ~w(import_chat_files probe_chat_files probe_chat_file)
+  # exact schema (#3082).
+  @not_counted ~w(import_chat_files)
 
   # Flagged tools are counted: prod lists them.
   defp tools, do: Tools.wire_list(&(&1 not in @not_counted))

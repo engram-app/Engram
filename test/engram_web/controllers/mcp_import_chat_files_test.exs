@@ -183,7 +183,7 @@ defmodule EngramWeb.McpImportChatFilesTest do
              Map.new(result["structuredContent"]["files"], &{&1["file_id"], &1["status"]})
 
     text = result["content"] |> hd() |> Map.fetch!("text")
-    assert text =~ ~r/far\.pdf: refused: .*create_upload_link/
+    assert text =~ ~r/far\.pdf: refused: .*upload_attachment/
     refute text =~ "SECRET"
     assert [_] = all_enqueued(worker: ImportRemoteAttachments)
   end

@@ -268,8 +268,8 @@ defmodule Engram.MCP.Items do
   defp with_undo(error, op) do
     with_message(
       error,
-      ToolError.message(error) <>
-        " If part of it was deleted, restore_deleted with op_id #{op} brings that back."
+      String.trim_trailing(ToolError.message(error), ".") <>
+        ". If part of it was deleted, restore_deleted with op_id #{op} brings that back."
     )
   end
 
