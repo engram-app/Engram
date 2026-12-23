@@ -257,10 +257,10 @@ defmodule Engram.Bookkeeping.DrainTest do
     end
   end
 
-  # What a folder delete leaves in prod: trashed notes whose reference was
-  # released. Not drift, but every `folder_ref_id IS NULL` read of the plain
-  # reference index walks them. Without them that index finds the drift as
-  # cheaply as the drift index does.
+  # Trashed rows with no folder reference, as rename tombstones have
+  # (migration 20261111000000). Not drift, but every `folder_ref_id IS NULL`
+  # read of the plain reference index walks them. Without them that index
+  # finds the drift as cheaply as the drift index does.
   defp trash_released!(user, vault, folder) do
     notes = for i <- 1..150, do: %{path: "#{folder}/trashed#{i}.md"}
     ids = Engram.Fixtures.insert_notes!(user, vault, notes)
