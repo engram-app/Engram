@@ -752,7 +752,7 @@ defmodule Engram.MCP.HandlersSingleReadTest do
 
       [note] =
         conn
-        |> call_tool("get_notes", %{"paths" => [path]})
+        |> call_tool("get_notes", %{"paths" => [path], "format" => "both"})
         |> tool_ok!()
         |> json_response(200)
         |> get_in(["result", "structuredContent", "notes"])

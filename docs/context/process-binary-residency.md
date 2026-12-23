@@ -85,4 +85,4 @@ a value that never drops while the process is idle is pinned garbage.
 - Never cap or reject a user's frames to fix a memory spike: collect instead.
 - A controller that sends note text goes through `EngramWeb.LargeJson.send/2`,
   not `json/2`. A string that appears twice in a reply (MCP text block and
-  `structuredContent`) is escaped once and shared (`Engram.JsonStrings.Text`).
+  `structuredContent`, `get_notes` with `format: "both"`) is escaped once and shared (`Engram.JsonStrings.Text`).

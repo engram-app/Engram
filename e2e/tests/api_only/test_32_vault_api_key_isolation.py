@@ -249,6 +249,7 @@ def test_mcp_cannot_see_other_vault_notes(vault_setup):
     resp, status = api_a.mcp_call("get_notes", {
         "paths": ["E2E/VaultB-Secret.md"],
         "vault_id": vault_a_id,
+        "format": "json",
     })
     assert status == 200
     note = resp["result"]["structuredContent"]["notes"][0]

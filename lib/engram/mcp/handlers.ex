@@ -2710,11 +2710,11 @@ defmodule Engram.MCP.Handlers do
   def get_notes_budget, do: @get_notes_budget
 
   @doc """
-  `get_notes` as the MCP controller sends it: the same reply, with each note
-  body escaped for JSON once and shared by the text block and
-  `structuredContent` (`Engram.JsonStrings.Text`). The text is a `Text`, not
-  a binary, and each `content` a `Jason.Fragment`; the encoded bytes are
-  what `handle/4`'s reply encodes to.
+  `get_notes` as the MCP controller sends it: `handle/4`'s reply cut down to
+  what `format` asks for, with each note body escaped for JSON once
+  (`Engram.JsonStrings.Text`). The text block is a `Text`, not a binary, and
+  each `content` a `Jason.Fragment`; with `format: "both"` the two share the
+  escaped body and the encoded bytes are what `handle/4`'s reply encodes to.
   """
   def get_notes_wire(user, vault, args) do
     case args["format"] do
