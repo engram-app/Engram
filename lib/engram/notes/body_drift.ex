@@ -262,13 +262,14 @@ defmodule Engram.Notes.BodyDrift do
   Whether a canvas `doc` with no board (snapshot plus tail) never held one,
   given `row_state`, the row's decrypted CRDT state (nil: none): then a stored
   board is the only copy (`board_lost?/2`). If the row's state holds a board,
-  or `Engram.Notes.CanvasHeal` seeded it, the user emptied it and the stored
-  body only lags until the next checkpoint. A state that does not load keeps
-  the stored board.
+  or `Engram.Notes.CanvasHeal` seeded it since that state was stored, the user
+  emptied it and the stored body only lags until the next checkpoint. Once a
+  repair is stored, the row's state answers alone. A state that does not load
+  keeps the stored board.
   """
   @spec never_held_board?(Yex.Doc.t(), binary() | nil) :: boolean()
   def never_held_board?(doc, row_state) do
-    not CrdtBridge.seeded?(doc) and
+    not CrdtBridge.seeded_since?(doc, row_state) and
       case CrdtBridge.doc_from_state(row_state) do
         {:ok, row_doc} -> no_board?(CanvasCodec.project(row_doc))
         {:error, _} -> true

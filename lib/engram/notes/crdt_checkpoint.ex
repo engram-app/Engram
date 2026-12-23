@@ -622,9 +622,21 @@ defmodule Engram.Notes.CrdtCheckpoint do
   # a lineage and the union below would fold ours in as a rival. A miss writes
   # nothing and reports `:stale`, so the caller re-reads and judges again.
   defp do_markdown_checkpoint(note, vault_id, note_id, live_state, prune, opts, user) do
-    if Keyword.get(opts, :expect_no_state, false) and not is_nil(note.crdt_state_nonce),
-      do: fence_missed(note, note_id),
-      else: do_markdown_checkpoint_union(note, vault_id, note_id, live_state, prune, opts, user)
+    if (Keyword.get(opts, :expect_no_state, false) and not is_nil(note.crdt_state_nonce)) or
+         state_moved?(note, opts),
+       do: fence_missed(note, note_id),
+       else: do_markdown_checkpoint_union(note, vault_id, note_id, live_state, prune, opts, user)
+  end
+
+  # `captured_state:` (a canvas repair, `CanvasHeal`): the nonce of the state
+  # the doc was built from. Any other state here may hold rival ops under the
+  # repair's client id, which the union would drop or mix without a word.
+  # `snapshot_fence/2` holds it from here to the write.
+  defp state_moved?(note, opts) do
+    case Keyword.fetch(opts, :captured_state) do
+      {:ok, nonce} -> note.crdt_state_nonce != nonce
+      :error -> false
+    end
   end
 
   defp do_markdown_checkpoint_union(note, vault_id, note_id, live_state, prune, opts, user) do
@@ -648,7 +660,8 @@ defmodule Engram.Notes.CrdtCheckpoint do
         content_key: key,
         row_state: row_state,
         repaired?:
-          CrdtBridge.shape(note.path) == :canvas and CanvasHeal.repaired?(row_state, union_doc),
+          CrdtBridge.shape(note.path) == :canvas and
+            CanvasHeal.repaired?(row_state, union_doc, Keyword.get(opts, :repaired, false)),
         fanout: {raw_state, CrdtTransport.head_marker(union_doc)}
       })
     else
@@ -816,7 +829,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
       prev == content_hash ->
         # Text unchanged: compact the snapshot + prune, but do NOT touch
         # version/seq/content — legacy /changes pullers must not see phantom edits.
-        # Except a canvas repair (`CanvasHeal.repaired?/2`): the text is the
+        # Except a canvas repair (`CanvasHeal.repaired?/3`): the text is the
         # same, but the state holds a board devices could not see before, so
         # it takes a seq and goes out. Still no NoteCommitted job: the text is
         # what is already embedded.
@@ -944,7 +957,7 @@ defmodule Engram.Notes.CrdtCheckpoint do
           changeset.changes
           |> Map.drop([:mtime, :ctime])
           |> Map.put(:updated_at, DateTime.utc_now())
-          |> then(&if(m[:repaired?], do: Map.put(&1, :crdt_head, nil), else: &1))
+          |> Map.merge(repaired_columns(m))
           # Bookkeeping columns `Note.changeset/2` does not cast.
           |> Map.merge(format_only_columns(opts, note, content_hash))
           |> Map.to_list()
@@ -993,6 +1006,10 @@ defmodule Engram.Notes.CrdtCheckpoint do
         end
     end
   end
+
+  # A stored canvas repair resets the head marker with its seq.
+  defp repaired_columns(%{repaired?: true}), do: %{crdt_head: nil}
+  defp repaired_columns(_m), do: %{}
 
   # `:format_only` (see `checkpoint/5`): the write must replace exactly the
   # stored hash the caller classified, with exactly the canonical text's.

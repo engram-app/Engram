@@ -34,7 +34,7 @@ defmodule Engram.Notes.CanvasShapeTest do
 
   alias Engram.Crypto.HMAC
   alias Engram.Test.FakePressure
-  alias Engram.Workers.NoteCommitted
+  alias Engram.Workers.{CheckpointNote, NoteCommitted}
   alias Yex.Sync.SharedDoc
 
   @json ~s({"nodes":[{"id":"n1","type":"text","text":"hello","x":0,"y":0},) <>
@@ -582,6 +582,38 @@ defmodule Engram.Notes.CanvasShapeTest do
       {:ok, room} = CrdtRegistry.ensure_started(u.id, v.id, note.id)
       doc = SharedDoc.get_doc(room)
 
+      :ok = CrdtCheckpoint.checkpoint(u.id, v.id, note.id, doc)
+      healed = seq(u, v)
+      assert healed > seq
+      :ok = CrdtCheckpoint.checkpoint(u.id, v.id, note.id, doc)
+      assert seq(u, v) == healed
+    end
+
+    # The repair tells its checkpoint; the checkpoint does not ask the switch.
+    for shape <- [:text, :body] do
+      test "swept (#{shape}), the switch turned off before the checkpoint: still pushed once",
+           %{user: u, vault: v} do
+        note = idle!(u, v, unquote(shape))
+        seq = seq(u, v)
+        drop_mail()
+        inside_next_checkpoint(fn -> Application.put_env(:engram, :canvas_shape_heal, false) end)
+
+        assert CanvasHeal.heal_swept(u, v.id, note.id) == :fixed
+        refute CanvasHeal.enabled?()
+        assert seq(u, v) > seq
+        assert_receive %Phoenix.Socket.Broadcast{event: "note_yjs_update"}
+      end
+    end
+
+    test "seeded on open, the switch turned off before the save: still pushed once",
+         %{user: u, vault: v} do
+      note = idle!(u, v, :body)
+      seq = seq(u, v)
+      on_exit(fn -> CrdtRegistry.terminate_room(note.id) end)
+      {:ok, room} = CrdtRegistry.ensure_started(u.id, v.id, note.id)
+      Application.put_env(:engram, :canvas_shape_heal, false)
+
+      doc = SharedDoc.get_doc(room)
       :ok = CrdtCheckpoint.checkpoint(u.id, v.id, note.id, doc)
       healed = seq(u, v)
       assert healed > seq
@@ -1241,55 +1273,63 @@ defmodule Engram.Notes.CanvasShapeTest do
       assert CrdtBridge.body_of(room_doc(u, note.id)) == @json
     end
 
-    # The repair writes the text's cards into the maps under a random client id,
-    # and a merge keeps a card's write by the higher id. Under the lowest id a
-    # save always loses that merge, so only the version fence keeps it.
-    test "a save between the heal and its checkpoint is not overwritten",
-         %{user: u, vault: v} do
-      {note, result} =
-        heal_with_save(u, v, fn note, json ->
-          saved = CrdtBridge.seed_doc()
-          :ok = Yex.apply_update(saved, Yex.encode_state_as_update!(room_doc(u, note.id)))
-          :ok = CanvasCodec.seed_into(saved, json)
-          :ok = CrdtCheckpoint.checkpoint(u.id, v.id, note.id, saved)
-        end)
+    # Each race runs this often: a merge that picks its winner by a random
+    # client id would pass a single run half the time.
+    @races 24
 
-      assert result == :left
-      refute_received {:canvas_healed, _, _}
-      assert_save_kept(u, v, note)
+    # The save here mints other ops under the repair's own client id and clocks,
+    # so a merge of the two would drop one of them: only the fence keeps it.
+    test "a save between the heal and its checkpoint is not overwritten, #{@races} times",
+         %{user: u, vault: v} do
+      for i <- 1..@races do
+        path = "b#{i}.canvas"
+
+        {note, result} =
+          heal_with_save(u, v, path, fn note, json ->
+            {:ok, saved} = CrdtBridge.seed_doc(room_doc(u, note.id))
+            :ok = CanvasCodec.seed_into(saved, json)
+            :ok = CrdtCheckpoint.checkpoint(u.id, v.id, note.id, saved)
+          end)
+
+        assert result == :left
+        refute_received {:canvas_healed, _, _}
+        assert_save_kept(u, v, note, path)
+        drop_mail()
+      end
     end
 
-    # Under the note's server id either write can win. The save wins: the merge
-    # is the saved board, stored as `:fixed`. The repair wins: `:left`.
-    test "a REST save between the heal and its checkpoint is kept, whichever write wins",
+    test "a REST save between the heal and its checkpoint is kept, #{@races} times",
          %{user: u, vault: v} do
-      {note, result} =
-        heal_with_save(u, v, fn _note, json -> write(u, v, "b.canvas", json) end)
+      for i <- 1..@races do
+        path = "b#{i}.canvas"
+        {note, result} = heal_with_save(u, v, path, fn _note, json -> write(u, v, path, json) end)
 
-      assert result in [:left, :fixed]
-      assert_save_kept(u, v, note)
+        assert result == :left
+        assert_save_kept(u, v, note, path)
+      end
     end
 
     # `save` runs after the heal judged the board, before its checkpoint.
-    defp heal_with_save(user, vault, save) do
+    defp heal_with_save(user, vault, path, save) do
       ServiceConfig.put_override(:canvas_shape_heal, true)
-      note = bad_shape!(user, vault, "b.canvas")
+      note = bad_shape!(user, vault, path)
 
-      app_env!(:canvas_heal_snapshot, fn _raw ->
+      Application.put_env(:engram, :canvas_heal_snapshot, fn _raw ->
         _ = save.(note, String.replace(@json, "hello", "edited"))
         :ok
       end)
 
+      on_exit(fn -> Application.delete_env(:engram, :canvas_heal_snapshot) end)
       result = CanvasHeal.heal_swept(user, vault.id, note.id)
       Application.delete_env(:engram, :canvas_heal_snapshot)
       {note, result}
     end
 
     # In the stored body and in the doc, now and after the next pass.
-    defp assert_save_kept(user, vault, note) do
+    defp assert_save_kept(user, vault, note, path) do
       for pass <- [:first, :next] do
         if pass == :next, do: CanvasHeal.heal_swept(user, vault.id, note.id)
-        stored = get!(user, vault, "b.canvas").content
+        stored = get!(user, vault, path).content
 
         for board <- [stored, CanvasCodec.project(room_doc(user, note.id))] do
           assert nodes(board) == ["n1", "n2"]
@@ -1297,6 +1337,226 @@ defmodule Engram.Notes.CanvasShapeTest do
           refute board =~ "hello"
         end
       end
+    end
+
+    # `fun` runs once, inside the next checkpoint: after its row read, before
+    # it asks whether it stores a repair and before its write.
+    defp inside_next_checkpoint(fun) do
+      on_exit(fn -> Application.delete_env(:engram, :checkpoint_interleave_hook) end)
+
+      Application.put_env(:engram, :checkpoint_interleave_hook, fn
+        :after_row_read ->
+          Application.delete_env(:engram, :checkpoint_interleave_hook)
+          fun.()
+
+        _ ->
+          :ok
+      end)
+    end
+
+    # The card, the edge and the top-level key of a text board, all changed by a
+    # device that shows the board empty but has the file.
+    @keyed String.replace(@json, ~s({"nodes"), ~s({"look":"old","nodes"))
+    @device_edit @keyed
+                 |> String.replace("hello", "edited")
+                 |> String.replace(~s("toNode":"n2"), ~s("toNode":"n2","label":"edited"))
+                 |> String.replace("old", "edited")
+
+    defp keyed_text!(user, vault, path) do
+      note = write(user, vault, path, @keyed)
+      {:ok, %{state: state}} = CrdtBridge.merge_plaintext(nil, @keyed)
+      {:ok, doc} = CrdtBridge.doc_from_state(state)
+      put_state!(user, note.id, doc)
+      note
+    end
+
+    defp data(json), do: Jason.decode!(json)
+
+    defp merged(docs) do
+      doc = CrdtBridge.new_doc()
+      for d <- docs, do: :ok = Yex.apply_update(doc, Yex.encode_state_as_update!(d))
+      data(CanvasCodec.project(doc))
+    end
+
+    # No version moves on an append to the update log, so no fence sees either
+    # edit. `gap`: appended while the repair's checkpoint runs. `offline`: made
+    # before the repair on a copy without it, arriving after it.
+    for arrival <- [:gap, :offline] do
+      test "a device edit only in the update log wins over the repair (#{arrival}), #{@races} times",
+           %{user: u, vault: v} do
+        ServiceConfig.put_override(:canvas_shape_heal, true)
+        want = data(@device_edit)
+
+        lost =
+          for i <- 1..@races, reduce: [] do
+            lost ->
+              path = "d#{i}.canvas"
+              note = keyed_text!(u, v, path)
+              device = room_doc(u, note.id)
+              edit = fn -> edited!(u, v, note.id, device, @device_edit) end
+
+              if unquote(arrival) == :gap, do: inside_next_checkpoint(edit)
+              assert CanvasHeal.heal_swept(u, v.id, note.id) == :fixed
+              repaired = room_doc(u, note.id)
+              assert data(CanvasCodec.project(repaired)) == data(@keyed)
+              if unquote(arrival) == :offline, do: edit.()
+
+              read = data(get!(u, v, path).content)
+              orders = [merged([repaired, device]), merged([device, repaired])]
+
+              # The next checkpoint folds the edit in, then nothing is left.
+              {:ok, token} = CheckpointNote.rebuild_detached(u.id, v.id, note.id)
+              :ok = CheckpointNote.finalize(token)
+              stored = data(get!(u, v, path).content)
+              assert CanvasHeal.heal_swept(u, v.id, note.id) == :ok
+
+              undo = CanvasUndo.run(note_id: note.id, dry_run: false)
+              after_undo = data(get!(u, v, path).content)
+
+              if Enum.all?([read, stored, after_undo | orders], &(&1 == want)) do
+                # The repair changed nothing the stored body lacked, so an
+                # edited board is the only reason not to be `same_as_before`.
+                assert undo.counts == %{changed_since: 1}
+                lost
+              else
+                [i | lost]
+              end
+          end
+
+        assert {length(lost), @races} == {0, @races}
+      end
+    end
+
+    # A device's delete of a card the maps hold, in the gap: the repair does not
+    # write that card, so nothing brings it back.
+    test "a device's delete in the gap holds, #{@races} times", %{user: u, vault: v} do
+      ServiceConfig.put_override(:canvas_shape_heal, true)
+
+      for i <- 1..@races do
+        path = "x#{i}.canvas"
+        note = keyed_text!(u, v, path)
+        device = room_doc(u, note.id)
+        :ok = CanvasCodec.seed_into(device, @keyed)
+        put_state!(u, note.id, device)
+
+        inside_next_checkpoint(fn ->
+          edited!(u, v, note.id, device, ~s({"look":"old","nodes":[{"id":"n2"}],"edges":[]}))
+        end)
+
+        assert CanvasHeal.heal_swept(u, v.id, note.id) == :fixed
+        assert nodes(get!(u, v, path).content) == ["n2"]
+      end
+    end
+
+    # Without the state fence the second repair's ops, other ones under the same
+    # id and clocks, are partly dropped and partly added.
+    test "a repair that meets another node's repair writes nothing", %{user: u, vault: v} do
+      ServiceConfig.put_override(:canvas_shape_heal, true)
+      note = bad_shape!(u, v, "two.canvas")
+      # The stored body is what the repair writes, so its version does not move.
+      :ok = CrdtCheckpoint.checkpoint(u.id, v.id, note.id, room_doc(u, note.id))
+      version = get!(u, v, "two.canvas").version
+
+      app_env!(:canvas_heal_snapshot, fn _raw ->
+        Application.delete_env(:engram, :canvas_heal_snapshot)
+        # The other node reads one more device update than this one did.
+        edited!(u, v, note.id, room_doc(u, note.id), @json)
+        send(self(), {:other, CanvasHeal.heal_swept(u, v.id, note.id)})
+        send(self(), {:state, Yex.encode_state_as_update!(room_doc(u, note.id))})
+        :ok
+      end)
+
+      assert CanvasHeal.heal_swept(u, v.id, note.id) == :left
+      assert_received {:other, :fixed}
+      assert_received {:state, state}
+      {:ok, other} = CrdtBridge.doc_from_state(state)
+
+      now = room_doc(u, note.id)
+      assert Yex.encode_state_vector!(now) == Yex.encode_state_vector!(other)
+      assert get!(u, v, "two.canvas").version == version
+      assert data(get!(u, v, "two.canvas").content) == data(@json)
+      assert CanvasHeal.heal_swept(u, v.id, note.id) == :ok
+    end
+  end
+
+  # The repair writes under the lowest client id. A doc may already hold ops of
+  # that id, and a reader of the id must not take a repaired board for one
+  # seeded a moment ago, nor for one that never held a board.
+  describe "the repair's client id (#3136)" do
+    setup do
+      ServiceConfig.put_override(:canvas_shape_heal, true)
+      :ok
+    end
+
+    defp low_id_text!(user, vault, path, text, stored) do
+      note = write(user, vault, path, stored)
+      {:ok, doc} = CrdtBridge.seed_doc(CrdtBridge.new_doc())
+      :ok = Yex.Text.insert(Yex.Doc.get_text(doc, CrdtBridge.text_name()), 0, text)
+      assert CrdtBridge.clock_of(doc, 1) > 0
+      put_state!(user, note.id, doc)
+      note
+    end
+
+    test "text already written under that id: a device that has it gets every card",
+         %{user: u, vault: v} do
+      note = low_id_text!(u, v, "low.canvas", @json, @json)
+      device = room_doc(u, note.id)
+      offline = room_doc(u, note.id)
+      clock = CrdtBridge.clock_of(device, 1)
+
+      assert CanvasHeal.heal_swept(u, v.id, note.id) == :fixed
+      repaired = room_doc(u, note.id)
+      assert CrdtBridge.clock_of(repaired, 1) > clock
+
+      :ok = Yex.apply_update(device, Yex.encode_state_as_update!(repaired))
+      assert CrdtBridge.body_of(device) == ""
+      assert Jason.decode!(CanvasCodec.project(device)) == Jason.decode!(@json)
+      # The maps alone, as a device reads them.
+      assert Yex.Map.size(Yex.Doc.get_map(device, "nodes")) == 2
+
+      edited = String.replace(@json, "hello", "edited")
+      edited!(u, v, note.id, offline, edited)
+      assert Jason.decode!(get!(u, v, "low.canvas").content) == Jason.decode!(edited)
+      assert CanvasHeal.heal_swept(u, v.id, note.id) == :ok
+    end
+
+    test "ops of that id with no board do not pass for a seed: the stored board is kept",
+         %{user: u, vault: v} do
+      ServiceConfig.put_override(:canvas_shape_heal, false)
+      note = low_id_text!(u, v, "low.canvas", ~s({"nodes":[],"edges":[]}), @json)
+      :ok = CrdtCheckpoint.checkpoint(u.id, v.id, note.id, room_doc(u, note.id))
+      assert stored_nodes(u, note.id) == ["n1", "n2"]
+    end
+
+    test "a repaired board emptied on a device stays empty, read and stored",
+         %{user: u, vault: v} do
+      note = bad_shape!(u, v, "e.canvas")
+      assert CanvasHeal.heal_swept(u, v.id, note.id) == :fixed
+      edited!(u, v, note.id, room_doc(u, note.id), ~s({"nodes":[],"edges":[]}))
+      assert nodes(get!(u, v, "e.canvas").content) == []
+
+      {:ok, token} = CheckpointNote.rebuild_detached(u.id, v.id, note.id)
+      :ok = CheckpointNote.finalize(token)
+      assert stored_nodes(u, note.id) == []
+      assert CanvasHeal.heal_swept(u, v.id, note.id) == :ok
+      assert nodes(get!(u, v, "e.canvas").content) == []
+    end
+
+    # Text that is not a canvas is kept only in the stored body.
+    test "a repaired board, emptied, then saved as text that is no canvas: the text is kept",
+         %{user: u, vault: v} do
+      note = bad_shape!(u, v, "t.canvas")
+      assert CanvasHeal.heal_swept(u, v.id, note.id) == :fixed
+      write(u, v, "t.canvas", ~s({"nodes":[],"edges":[]}))
+
+      {:ok, _} =
+        Notes.upsert_note(u, v, %{"path" => "t.canvas", "content" => "not a canvas"},
+          actor: "api",
+          keep_opaque_canvas: true
+        )
+
+      :ok = CrdtCheckpoint.checkpoint(u.id, v.id, note.id, room_doc(u, note.id))
+      assert get!(u, v, "t.canvas").content == "not a canvas"
     end
   end
 

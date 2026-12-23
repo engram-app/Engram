@@ -82,8 +82,16 @@ node through the room, and the REST JSON is gone from the user's point of view.
   overlapping cards of both copies stacked the other way round.
 - A `reprojected` board keeps its CRDT state bytes; only `content_ct` is filled.
 - A repaired board takes a seq and is pushed once even if its text did not
-  change (`CanvasHeal.repaired?/2`, asked by the checkpoint), without an embed
-  job. Before that, idle devices kept the empty board.
+  change (`CanvasHeal.repaired?/3`, asked by the checkpoint), without an embed
+  job, also if the switch is turned off between the repair and its checkpoint. Before that, idle devices kept the empty board.
+- Every repair writes under client id 1, the lowest, through one function
+  (`CanvasHeal.repair/6`). A merge keeps the higher id's write of a card, so a
+  device edit the repair did not see (still in the update log, or made
+  offline) wins in either order. The version fence cannot see such an edit: an
+  append to the log moves no version. The copy it writes into holds the whole
+  doc, so the id's clock goes on and no op is dropped as known. The sweep's
+  checkpoint refuses a row whose state moved since the repair read it
+  (`captured_state:`), so two repairs never store rival ops under that id.
 - Sweep brakes: `Throttle.pressure/0` before a pass, each window and each heal,
   and a 200 ms pause per heal.
 - Undo (by hand, `canvas_shape_heal` off first):
