@@ -259,6 +259,11 @@ defmodule Engram.MCP.Tools do
     end)
   end
 
+  # OpenAI's example has no top-level `additionalProperties`, and this probe
+  # exists to be that example. An unknown key is still refused on the call.
+  defp wire_schema(%{name: "probe_chat_file"} = t), do: t.inputSchema
+  defp wire_schema(t), do: Map.put(t.inputSchema, "additionalProperties", false)
+
   # MCP Apps (spec 2026-12-18 section 6.1): the tool names the `ui://`
   # resource a host renders inline with its result. Hosts without MCP Apps
   # ignore it and show the text, which carries the link. Only while the
@@ -267,11 +272,6 @@ defmodule Engram.MCP.Tools do
     if Engram.Attachments.UploadLinks.enabled?(:widget),
       do: %{"ui" => %{"resourceUri" => Engram.MCP.Resources.app_uri()}}
   end
-
-  # OpenAI's example has no top-level `additionalProperties`, and this probe
-  # exists to be that example. An unknown key is still refused on the call.
-  defp wire_schema(%{name: "probe_chat_file"} = t), do: t.inputSchema
-  defp wire_schema(t), do: Map.put(t.inputSchema, "additionalProperties", false)
 
   # ChatGPT's `openai/fileParams` (spec 2026-12-18 section 7.2): ChatGPT
   # fills the named argument with `{download_url, file_id}` objects for files
@@ -294,7 +294,7 @@ defmodule Engram.MCP.Tools do
   defp listed?("create_upload_link"), do: Engram.Attachments.UploadLinks.enabled?()
   # The import and the probes are never listed together: until
   # `OPENAI_FILE_HOSTS` is set every pull is refused, so only the probes (which
-  # measure the argument shape and the download host) is offered; after it,
+  # measure the argument shape and the download host) are offered; after it,
   # only the import.
   defp listed?("import_chat_files"),
     do:
