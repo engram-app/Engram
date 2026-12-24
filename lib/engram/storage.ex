@@ -319,6 +319,40 @@ defmodule Engram.Storage do
     end
   end
 
+  # S3 `DeleteObjects` takes at most this many keys, and no adapter chunks.
+  @delete_keys_max 1_000
+
+  @doc "Most keys one `delete_keys/1` call may carry."
+  def delete_keys_max, do: @delete_keys_max
+
+  @doc """
+  Deletes `keys` (at most `delete_keys_max/0`) in one adapter call. If that
+  call deleted only some, falls back to one call per key, so the good ones
+  still count; if it failed outright every key failed, untried (storage is
+  down, and each try would wait out its retries). Returns the keys whose blob
+  is gone and each failure. A client that raises is the caller's to rescue.
+  """
+  @spec delete_keys([String.t()]) :: {MapSet.t(String.t()), [{String.t(), term()}]}
+  def delete_keys([]), do: {MapSet.new(), []}
+
+  def delete_keys(keys) when length(keys) <= @delete_keys_max do
+    keys = Enum.uniq(keys)
+
+    case adapter().delete_many(keys) do
+      {:ok, n} when n == length(keys) ->
+        {MapSet.new(keys), []}
+
+      {:error, reason} ->
+        {MapSet.new(), Enum.map(keys, &{&1, reason})}
+
+      {:ok, _some} ->
+        results = Enum.map(keys, &{&1, adapter().delete(&1)})
+
+        {for({key, :ok} <- results, into: MapSet.new(), do: key),
+         for({key, {:error, reason}} <- results, do: {key, reason})}
+    end
+  end
+
   @doc """
   The bucket account exports are written to (`STORAGE_EXPORT_BUCKET`), or nil
   for the attachments bucket (self-host and dev). The attachments bucket keeps

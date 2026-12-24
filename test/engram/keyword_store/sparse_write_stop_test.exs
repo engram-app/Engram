@@ -416,6 +416,7 @@ defmodule Engram.KeywordStore.SparseWriteStopTest do
       start_supervised!({Flags, {:file, path}})
       assert {:ok, _} = Task.yield(booting, 10_000)
       assert_enqueued(worker: ReconcileEmbeddings)
+      assert_enqueued(worker: Engram.Workers.TrashPurge)
       refute KeywordStore.sparse_written?()
       assert swept() == []
       assert Cursor.get("keyword:sparse_gap") == marker

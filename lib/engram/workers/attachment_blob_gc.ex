@@ -414,20 +414,23 @@ defmodule Engram.Workers.AttachmentBlobGC do
     )
   end
 
-  # The keys whose blob is gone. One batched call; if any key in it failed,
-  # fall back to one call per key so the batch's good keys still count.
+  # The keys whose blob is gone (`Storage.delete_keys/1`).
   #
   # Only this storage call is rescued: a client that raises is the S3 side
   # failing, and it must not stop the other vaults. Database errors in the
   # claim and finalize are NOT rescued, so the job fails and Oban records it.
   defp deleted_keys(rows) do
-    keys = rows |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
+    {gone, failed} = rows |> Enum.map(&elem(&1, 1)) |> Storage.delete_keys()
 
-    gone =
-      case Storage.adapter().delete_many(keys) do
-        {:ok, n} when n == length(keys) -> MapSet.new(keys)
-        _ -> keys |> Enum.filter(&delete_one/1) |> MapSet.new()
-      end
+    Enum.each(failed, fn {key, reason} ->
+      Logger.warning(
+        "attachment_blob_gc: blob delete failed, retrying next run",
+        Metadata.with_category(:warning, :oban,
+          storage_key: key,
+          reason: Metadata.safe_reason(reason)
+        )
+      )
+    end)
 
     {:ok, gone}
   rescue
@@ -441,23 +444,5 @@ defmodule Engram.Workers.AttachmentBlobGC do
       )
 
       :storage_raised
-  end
-
-  defp delete_one(key) do
-    case Storage.adapter().delete(key) do
-      :ok ->
-        true
-
-      {:error, reason} ->
-        Logger.warning(
-          "attachment_blob_gc: blob delete failed, retrying next run",
-          Metadata.with_category(:warning, :oban,
-            storage_key: key,
-            reason: Metadata.safe_reason(reason)
-          )
-        )
-
-        false
-    end
   end
 end

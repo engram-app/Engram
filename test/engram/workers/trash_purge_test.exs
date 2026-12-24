@@ -1,9 +1,10 @@
 defmodule Engram.Workers.TrashPurgeTest do
   @moduledoc """
-  `TrashPurge` hard-deletes notes trashed more than 30 days ago through
+  `TrashPurgeOwner` strips one owner's notes trashed past the window through
   `Engram.Notes.HardDelete`, every child row and blob included, and keeps
   everything else: younger trash, live notes, a note restored mid-run,
-  another tenant's note. Off unless the `trash_purge` flag is on.
+  another tenant's note. A delete schedules it, and `TrashPurge`, the daily
+  sweep, starts a lost one. Off unless the `trash_purge` flag is on.
   """
   use Engram.DataCase, async: false
   use Oban.Testing, repo: Engram.Repo
@@ -15,7 +16,10 @@ defmodule Engram.Workers.TrashPurgeTest do
   alias Engram.Repo
   alias Engram.ServiceConfig
   alias Engram.Storage
-  alias Engram.Workers.TrashPurge
+  alias Engram.Test.HookedStorage
+  alias Engram.Trash
+  alias Engram.Workers.{DeleteBlobs, DeleteNoteIndex}
+  alias Engram.Workers.{TrashPurge, TrashPurgeNote, TrashPurgeOwner}
 
   @skip [skip_tenant_check: true]
 
@@ -149,7 +153,7 @@ defmodule Engram.Workers.TrashPurgeTest do
 
     assert {:ok, "v1"} = Storage.adapter().get(key)
 
-    assert :ok = perform_job(TrashPurge, %{})
+    assert :ok = purge(u)
 
     for schema <- [ChunkPoint, NoteAttr, Revision],
         do: assert(count(schema, note.id) == 0, "#{inspect(schema)} row survived the strip")
@@ -177,7 +181,7 @@ defmodule Engram.Workers.TrashPurgeTest do
     switch_on()
     %{note: note, blob_key: key} = trashed_note(u, v, 29)
 
-    assert :ok = perform_job(TrashPurge, %{})
+    assert :ok = purge(u)
 
     assert untouched?(note.id)
     assert count(Revision, note.id) == 1
@@ -188,7 +192,7 @@ defmodule Engram.Workers.TrashPurgeTest do
     switch_on()
     note = insert(:note, user: u, vault: v, updated_at: days_ago(60))
 
-    assert :ok = perform_job(TrashPurge, %{})
+    assert :ok = purge(u)
     assert untouched?(note.id)
   end
 
@@ -211,7 +215,7 @@ defmodule Engram.Workers.TrashPurgeTest do
     ServiceConfig.put_override(:trash_purge, false)
     %{note: note} = trashed_note(u, v, 31)
 
-    sources = query_sources(fn -> assert :ok = perform_job(TrashPurge, %{}) end)
+    sources = query_sources(fn -> assert :ok = purge(u) end)
 
     assert sources -- ["service_overrides"] == [], "queried #{inspect(sources)} while off"
     assert untouched?(note.id)
@@ -221,20 +225,8 @@ defmodule Engram.Workers.TrashPurgeTest do
   test "switch absent: off by default", %{user: u, vault: v} do
     %{note: note} = trashed_note(u, v, 31)
 
-    assert :ok = perform_job(TrashPurge, %{})
+    assert :ok = purge(u)
     assert untouched?(note.id)
-  end
-
-  test "a run strips at most per_tenant notes of one owner", %{user: u, vault: v} do
-    switch_on()
-    a = trashed_note(u, v, 40).note
-    b = trashed_note(u, v, 40).note
-
-    assert :ok = TrashPurge.run(50, 1)
-    assert Enum.count([a.id, b.id], &stripped?/1) == 1
-
-    assert :ok = TrashPurge.run(50, 1)
-    assert Enum.all?([a.id, b.id], &stripped?/1)
   end
 
   # A plan window past 30 days: that owner's 40-day-old trash is still
@@ -244,27 +236,11 @@ defmodule Engram.Workers.TrashPurgeTest do
     insert(:user_limit_override, user: u, key: "trash_retention_days", value: %{"v" => 90})
     %{note: kept, point: point} = trashed_note(u, v, 40)
 
-    assert :ok = perform_job(TrashPurge, %{})
+    assert :ok = purge(u)
 
     assert untouched?(kept.id)
     assert count(ChunkPoint, kept.id) == 1, "a restorable note lost its chunk rows"
     refute Enum.any?(qdrant_deletes(), &(&1 =~ point)), "index delete of a restorable note"
-  end
-
-  # The batch goes to the oldest notes, not to whichever owner's id sorts
-  # first: the low-id owner's note is younger, so a run of one purges the
-  # high-id owner's.
-  test "a run spends its batch on the oldest notes across owners" do
-    switch_on()
-    low = insert(:user, id: "00000000-0000-7000-8000-000000000000")
-    high = insert(:user, id: "ffffffff-ffff-7fff-bfff-ffffffffffff")
-    young = trashed_note(low, insert(:vault, user: low), 31).note
-    old = trashed_note(high, insert(:vault, user: high), 100).note
-
-    assert :ok = TrashPurge.run(1, 10)
-
-    assert stripped?(old.id), "the oldest note was passed over"
-    assert untouched?(young.id)
   end
 
   # A rename mints a fresh tombstone row for the OLD path (content_hash "",
@@ -296,53 +272,10 @@ defmodule Engram.Workers.TrashPurgeTest do
 
     tomb = Engram.Fixtures.raw_note!(tomb_id)
 
-    assert :ok = perform_job(TrashPurge, %{})
+    assert :ok = purge(user)
 
     assert Engram.Fixtures.raw_note!(tomb_id) == tomb, "the rename tombstone was touched"
     assert stripped?(note.id), "the user-trashed note was not stripped"
-  end
-
-  test "discovery reads the trashed-notes index, oldest first", %{user: u, vault: v} do
-    switch_on()
-    # Prod's shape: live notes, some user trash, and far more tombstones a
-    # rename minted (never purged), which an index on every tombstone would
-    # walk on each run.
-    #
-    # 3000 tombstones, not a few hundred. The trashed index's cost turns on
-    # the `deleted_at` correlation (random v4 ids put the trashed notes in
-    # random heap order after `fresh`). Measured locally it sits at 0.70-0.74
-    # with 300 tombstones (their shared `deleted_at` ties sort by heap
-    # position), yet main's scheduled CI drew a full walk of
-    # `notes_vault_path_tombstone_index` plus a Sort (cost 97.6), the plan
-    # that wins with 300 tombstones only at a correlation near 0. With 3000
-    # the trashed index wins at any correlation (285 against 555 at 0), so
-    # the assertion no longer depends on which value ANALYZE lands on.
-    #
-    # The trash is spread over 25 owners, as in prod: with one owner every
-    # `user_id = $1` matches all of it, and the cost of a walk of
-    # `notes_trashed_deleted_at` ties the per-owner range on a 75-row index.
-    for _ <- 1..200, do: insert(:note, user: u, vault: v)
-
-    for _ <- 1..25 do
-      owner = insert(:user)
-      vault = insert(:vault, user: owner)
-      for d <- [20, 40], do: insert(:note, user: owner, vault: vault, deleted_at: days_ago(d))
-    end
-
-    tomb = insert(:note, user: u, vault: v, deleted_at: days_ago(60), content_hash: "")
-    clone!(tomb, 3000)
-
-    # The walk over owners and the read of the served owners' due notes.
-    [_walk, _take] = statements = discovery_statements(fn -> TrashPurge.run(50, 10) end)
-
-    for {sql, _params} <- statements do
-      plan =
-        Engram.QueryPlan.generic_plan(sql, analyze: ["notes"], fresh: true, bitmapscan: false)
-
-      assert plan =~ "notes_trashed_user_deleted_at", plan
-      refute plan =~ "Seq Scan", plan
-      refute plan =~ "Sort", "the index order should serve ORDER BY deleted_at\n" <> plan
-    end
   end
 
   # `n` copies of `note` with fresh ids. The record is built in FROM, once
@@ -364,26 +297,26 @@ defmodule Engram.Workers.TrashPurgeTest do
     )
   end
 
-  # The `{sql, params}` of each discovery statement `fun` sends: TrashPurge's
-  # own reads of `notes`, not the strips'.
-  defp discovery_statements(fun) do
+  # The `{sql, params}` of each read of `notes` that `fun` sends from `module`
+  # itself (not from the strips).
+  defp note_reads(module, fun) do
     me = self()
     {_, queries} = Engram.QueryRecorder.record(fun)
 
     for %{sql: sql, params: params, pid: ^me, caller: caller} <- queries,
         sql =~ ~s(FROM "notes"),
-        String.starts_with?(caller, "Engram.Workers.TrashPurge."),
+        String.starts_with?(caller, module),
         do: {sql, params}
   end
 
   test "a second run is a no-op", %{user: u, vault: v} do
     switch_on()
     %{note: note} = trashed_note(u, v, 31)
-    assert :ok = perform_job(TrashPurge, %{})
+    assert :ok = purge(u)
     stripped = Engram.Fixtures.raw_note!(note.id)
     _ = qdrant_deletes()
 
-    sources = query_sources(fn -> assert :ok = perform_job(TrashPurge, %{}) end)
+    sources = query_sources(fn -> assert :ok = purge(u) end)
 
     assert Engram.Fixtures.raw_note!(note.id) == stripped
     assert qdrant_deletes() == [], "the second run deleted index points again"
@@ -545,6 +478,18 @@ defmodule Engram.Workers.TrashPurgeTest do
     """)
   end
 
+  defp raise_on_every_strip do
+    Repo.query!("""
+    CREATE FUNCTION pg_temp.t1c_raise_all() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'strip boom'; END $$
+    """)
+
+    Repo.query!("""
+    CREATE TRIGGER t1c_raise_all BEFORE DELETE ON note_attrs FOR EACH ROW
+    EXECUTE FUNCTION pg_temp.t1c_raise_all()
+    """)
+  end
+
   defp capture_failed do
     test_pid = self()
     id = "trash-purge-failed-#{inspect(make_ref())}"
@@ -581,7 +526,7 @@ defmodule Engram.Workers.TrashPurgeTest do
       raise_on_strip(bad.id)
 
       # The bad note is the oldest, so it leads the batch.
-      assert :ok = TrashPurge.run(50, 10)
+      assert :ok = TrashPurgeOwner.run(u.id)
 
       assert Enum.all?(good, &stripped?(&1.id)), "a raising note stopped the batch"
       assert untouched?(bad.id)
@@ -597,7 +542,7 @@ defmodule Engram.Workers.TrashPurgeTest do
       other = trashed_note(u, v, 40).note
       live_strip_job(held)
 
-      assert :ok = TrashPurge.run(50, 10)
+      assert :ok = TrashPurgeOwner.run(u.id)
 
       assert untouched?(held.id), "discovery took a note its own job owns"
       refute Enum.any?(qdrant_deletes(), &(&1 =~ point)), "index delete of a held note"
@@ -620,7 +565,7 @@ defmodule Engram.Workers.TrashPurgeTest do
         set: [state: "discarded", discarded_at: DateTime.utc_now()]
       )
 
-      assert :ok = TrashPurge.run(50, 10)
+      assert :ok = TrashPurgeOwner.run(u.id)
 
       assert untouched?(held.id), "discovery took a note whose own job was discarded"
       refute Enum.any?(qdrant_deletes(), &(&1 =~ point)), "index delete of a held note"
@@ -632,69 +577,413 @@ defmodule Engram.Workers.TrashPurgeTest do
       bad = trashed_note(u, v, 60).note
       raise_on_strip(bad.id)
 
-      assert :ok = TrashPurge.run(50, 10)
-      assert :ok = TrashPurge.run(50, 10)
+      assert :ok = TrashPurgeOwner.run(u.id)
+      assert :ok = TrashPurgeOwner.run(u.id)
 
       assert [_] = all_enqueued(worker: @strip_note, args: %{"note_id" => bad.id})
     end
   end
 
-  describe "fair discovery (T1c)" do
-    # Prod shape: one owner bulk-deleted more than a scan page of notes long
-    # before anyone else trashed anything. Every run's oldest 500 rows are
-    # all theirs; another owner must still get a turn.
-    test "one owner with 600 old notes does not starve another owner", %{user: u, vault: v} do
-      switch_on()
-      for _ <- 1..600, do: insert(:note, user: u, vault: v, deleted_at: days_ago(90))
-
-      other = insert(:user)
-      theirs = trashed_note(other, insert(:vault, user: other), 31).note
-
-      assert :ok = TrashPurge.run(50, 10)
-
-      assert stripped?(theirs.id), "the big deleter's backlog starved another owner"
+  describe "scheduled by the delete" do
+    setup do
+      {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
+      %{user: user, vault: insert(:vault, user: user)}
     end
 
-    # The same holds for an owner whose plan window is longer: its younger
-    # trash is not due, and must not fill the pages either.
-    test "an owner's not-yet-due trash does not fill the scan", %{user: u, vault: v} do
-      switch_on()
-      insert(:user_limit_override, user: u, key: "trash_retention_days", value: %{"v" => 365})
-      for _ <- 1..600, do: insert(:note, user: u, vault: v, deleted_at: days_ago(90))
+    defp owner_jobs(user),
+      do: all_enqueued(worker: TrashPurgeOwner, args: %{"user_id" => user.id})
 
-      other = insert(:user)
-      theirs = trashed_note(other, insert(:vault, user: other), 31).note
+    # What the delete's own transaction queued.
+    defp run_index_jobs do
+      for job <- all_enqueued(worker: DeleteNoteIndex),
+          do: assert(:ok = perform_job(DeleteNoteIndex, job.args))
+    end
 
-      assert :ok = TrashPurge.run(50, 10)
+    defp write!(user, vault, path) do
+      {:ok, note} =
+        Engram.Notes.upsert_note(user, vault, %{"path" => path, "content" => path}, actor: "api")
 
-      assert stripped?(theirs.id), "not-yet-due trash starved another owner"
+      note
+    end
+
+    test "a single, a batch and a folder delete each schedule the owner's purge at expiry",
+         %{user: u, vault: v} do
+      a = write!(u, v, "a.md")
+      b = write!(u, v, "b.md")
+      write!(u, v, "F/c.md")
+
+      deletes = [
+        single: fn -> :ok = Engram.Notes.delete_note(u, v, a.path) end,
+        batch: fn -> {:ok, %{deleted: 1}} = Engram.Notes.batch_delete_notes(u, v, [b.id]) end,
+        folder: fn -> {:ok, _} = Engram.Notes.delete_folder(u, v, "F") end
+      ]
+
+      for {kind, delete} <- deletes do
+        Repo.delete_all(Oban.Job)
+        delete.()
+        assert owner_jobs(u) == [], "the #{kind} delete paid for the schedule itself"
+        run_index_jobs()
+
+        assert [job] = owner_jobs(u), "the #{kind} delete scheduled no purge"
+        due = Trash.purge_at(DateTime.utc_now(), nil)
+        assert abs(DateTime.diff(job.scheduled_at, due)) <= 120
+      end
+    end
+
+    test "a second delete adds no job and leaves the first one's time", %{user: u, vault: v} do
+      for p <- ["a.md", "b.md"], do: write!(u, v, p)
+      :ok = Engram.Notes.delete_note(u, v, "a.md")
+      run_index_jobs()
+      assert [first] = owner_jobs(u)
+
+      :ok = Engram.Notes.delete_note(u, v, "b.md")
+      run_index_jobs()
+      assert [second] = owner_jobs(u)
+      assert {second.id, second.scheduled_at} == {first.id, first.scheduled_at}
     end
   end
 
-  describe "bounded discovery (Engram#2996)" do
-    # The issue's scenario: an owner on a 365-day window with a backlog past
-    # 30 days that is not yet due, so every run passes over it. On main the
-    # second keyset page filtered `user_id NOT IN (...)` over an index on
-    # `deleted_at` alone and walked every row of that backlog. Measured as
-    # prod runs it: EXPLAIN (ANALYZE, BUFFERS) of each recorded discovery
-    # statement, with its recorded values, as `engram_maintenance`.
-    test "the buffers a run reads do not grow with one owner's backlog", %{user: u, vault: v} do
+  describe "one owner's run" do
+    test "takes a big delete in one run, in batches, and nobody else's", %{user: u, vault: v} do
+      switch_on()
+      for _ <- 1..25, do: insert(:note, user: u, vault: v, deleted_at: days_ago(40))
+      other = insert(:user)
+      theirs = trashed_note(other, insert(:vault, user: other), 40).note
+
+      assert :ok = TrashPurgeOwner.run(u.id, 10)
+
+      assert stripped_count(u) == 25
+      assert untouched?(theirs.id)
+      assert queued(u) == []
+    end
+
+    test "schedules the next run for the oldest trash left", %{user: u, vault: v} do
+      switch_on()
+      trashed_note(u, v, 40)
+      young = trashed_note(u, v, 10).note
+      trashed_note(u, v, 5)
+
+      assert :ok = purge(u)
+
+      assert [job] = queued(u)
+      assert abs(DateTime.diff(job.scheduled_at, Trash.purge_at(young.deleted_at, nil))) <= 120
+    end
+
+    test "waits for the end of the owner's longer window", %{user: u, vault: v} do
+      switch_on()
+      insert(:user_limit_override, user: u, key: "trash_retention_days", value: %{"v" => 90})
+      note = trashed_note(u, v, 40).note
+
+      assert :ok = purge(u)
+
+      assert untouched?(note.id)
+      assert [job] = queued(u)
+      assert abs(DateTime.diff(job.scheduled_at, Trash.purge_at(note.deleted_at, 90))) <= 120
+    end
+
+    test "out of time: stops after a batch and goes straight back in the queue",
+         %{user: u, vault: v} do
+      switch_on()
+      old = trashed_note(u, v, 50).note
+      newer = trashed_note(u, v, 40).note
+
+      assert :ok = TrashPurgeOwner.run(u.id, 1, 0)
+
+      assert stripped?(old.id) and untouched?(newer.id)
+      assert [job] = queued(u)
+      assert DateTime.diff(job.scheduled_at, DateTime.utc_now()) <= 1
+    end
+
+    # Each try can wait out a full timeout, on a queue with one slot.
+    test "the vector store down: one note tried, nothing erased, retried in an hour",
+         %{user: u, vault: v, bypass: bypass} do
+      switch_on()
+      points = for _ <- 1..5, do: trashed_note(u, v, 40).point
+      test_pid = self()
+
+      Bypass.stub(bypass, "POST", "/collections/engram_notes/points/delete", fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        send(test_pid, {:qdrant_delete, body})
+        Plug.Conn.send_resp(conn, 500, "down")
+      end)
+
+      ExUnit.CaptureLog.capture_log(fn -> assert :ok = TrashPurgeOwner.run(u.id, 2) end)
+
+      sent = Enum.join(qdrant_deletes())
+      assert Enum.count(points, &(sent =~ &1)) == 1
+      assert stripped_count(u) == 0
+      assert_retry_in_an_hour(u)
+    end
+
+    # A systematic error (a missing grant, a bad trigger) must not queue a job
+    # for every note of a big delete.
+    test "every strip raising: stops after one batch, retried in an hour", %{user: u, vault: v} do
+      switch_on()
+      for _ <- 1..6, do: trashed_note(u, v, 40)
+      raise_on_every_strip()
+
+      ExUnit.CaptureLog.capture_log(fn -> assert :ok = TrashPurgeOwner.run(u.id, 2) end)
+
+      assert stripped_count(u) == 0
+      assert length(all_enqueued(worker: TrashPurgeNote)) == 2
+      assert_retry_in_an_hour(u)
+    end
+
+    # The rows naming the blobs are gone once the batch commits, so a run
+    # killed between single deletes would leave the rest with no owner.
+    test "a batch's version blobs go in one storage call", %{user: u, vault: v} do
+      switch_on()
+      keys = for _ <- 1..3, do: trashed_note(u, v, 40).blob_key
+      test_pid = self()
+
+      HookedStorage.install()
+
+      for call <- [{:delete_many, 1}, {:delete, 1}] do
+        HookedStorage.hook(call, fn [arg] ->
+          send(test_pid, {elem(call, 0), arg})
+          :pass
+        end)
+      end
+
+      assert :ok = purge(u)
+
+      assert_received {:delete_many, got}
+      assert Enum.sort(got) == Enum.sort(keys)
+      refute_received {:delete_many, _}
+      refute_received {:delete, _}
+    end
+
+    # The rows naming the blobs are gone by then: the job is the only record.
+    for how <- [:partial, :error, :raise, :exit] do
+      @tag how: how
+      test "a bulk blob delete that ends in #{how} is retried until the blobs are gone",
+           %{user: u, vault: v, how: how} do
+        switch_on()
+        keys = for _ <- 1..3, do: trashed_note(u, v, 40).blob_key
+        HookedStorage.install()
+
+        HookedStorage.hook({:delete_many, 1}, fn _args ->
+          case how do
+            :partial -> {:ok, 2}
+            :error -> {:error, :down}
+            :raise -> raise "pool timeout"
+            :exit -> exit(:storage_gone)
+          end
+        end)
+
+        HookedStorage.hook({:delete, 1}, fn _args -> {:error, :down} end)
+        ExUnit.CaptureLog.capture_log(fn -> assert :ok = purge(u) end)
+
+        assert stripped_count(u) == 3
+        assert [job] = all_enqueued(worker: DeleteBlobs)
+        assert Enum.sort(job.args["keys"]) == Enum.sort(keys)
+
+        assert DateTime.diff(job.scheduled_at, DateTime.utc_now()) in 500..600
+
+        # Still down: the job stays Oban's to retry, and names no key.
+        HookedStorage.hook({:delete_many, 1}, fn _args -> {:error, :down} end)
+        assert {:error, "3 blobs left: :down"} = perform_job(DeleteBlobs, job.args)
+
+        HookedStorage.unhook({:delete_many, 1})
+        HookedStorage.unhook({:delete, 1})
+        assert :ok = perform_job(DeleteBlobs, job.args)
+        for key <- keys, do: assert({:error, :not_found} = Storage.adapter().get(key))
+      end
+    end
+
+    # A hung S3 call outlasts the job's timeout, whose kill nothing can catch.
+    test "a run killed while the bulk blob delete hangs leaves a job naming the blobs",
+         %{user: u, vault: v} do
+      switch_on()
+      keys = for _ <- 1..3, do: trashed_note(u, v, 40).blob_key
+      HookedStorage.install()
+      me = self()
+
+      HookedStorage.hook({:delete_many, 1}, fn _args ->
+        send(me, :in_bulk)
+        Process.sleep(:infinity)
+      end)
+
+      {pid, ref} =
+        spawn_monitor(fn ->
+          Process.put(:"$callers", [me])
+          TrashPurgeOwner.perform(%Oban.Job{args: %{"user_id" => u.id}})
+        end)
+
+      assert_receive :in_bulk, 10_000
+      # What Oban does when `timeout/1` runs out.
+      Process.exit(pid, Oban.TimeoutError.exception({TrashPurgeOwner, 300_000}))
+      assert_receive {:DOWN, ^ref, _, _, _}, 5_000
+
+      assert stripped_count(u) == 3
+      queued = [worker: DeleteBlobs] |> all_enqueued() |> Enum.flat_map(& &1.args["keys"])
+      assert Enum.sort(queued) == Enum.sort(keys)
+    end
+
+    test "a purge whose blobs all went leaves no retry job", %{user: u, vault: v} do
+      switch_on()
+      key = trashed_note(u, v, 40).blob_key
+
+      assert :ok = purge(u)
+
+      assert {:error, :not_found} = Storage.adapter().get(key)
+      assert all_enqueued(worker: DeleteBlobs) == []
+    end
+
+    # One bad note sends the batch to the one-by-one redo, which asks the
+    # vector store about every note, indexed or not.
+    test "the vector store down during the redo: one note tried, retried in an hour",
+         %{user: u, vault: v, bypass: bypass} do
+      switch_on()
+      notes = for _ <- 1..4, do: trashed_note(u, v, 40).note
+      raise_on_strip(List.last(notes).id)
+      Repo.delete_all(ChunkPoint, @skip)
+      test_pid = self()
+
+      Bypass.stub(bypass, "POST", "/collections/engram_notes/points/delete", fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        send(test_pid, {:qdrant_delete, body})
+        Plug.Conn.send_resp(conn, 500, "down")
+      end)
+
+      ExUnit.CaptureLog.capture_log(fn -> assert :ok = TrashPurgeOwner.run(u.id) end)
+
+      assert [_one_note] = Enum.uniq(qdrant_deletes())
+      assert stripped_count(u) == 0
+      assert all_enqueued(worker: TrashPurgeNote) == []
+      assert_retry_in_an_hour(u)
+    end
+
+    # `DeleteNoteIndex` already emptied the index when the note was trashed.
+    test "a note with no index rows left gets no index delete", %{user: u, vault: v} do
+      switch_on()
+      note = insert(:note, user: u, vault: v, deleted_at: days_ago(40))
+
+      assert :ok = purge(u)
+
+      assert stripped?(note.id)
+      assert qdrant_deletes() == []
+    end
+
+    test "a note restored since the read is kept, the rest of its batch goes",
+         %{user: u, vault: v} do
+      back = trashed_note(u, v, 40).note
+      gone = trashed_note(u, v, 40).note
+      picked = Enum.map([back, gone], &ref(&1, u, v))
+      Repo.update_all(from(n in Note, where: n.id == ^back.id), [set: [deleted_at: nil]], @skip)
+
+      assert {[id], []} = HardDelete.strip_batch(u.id, picked, days_ago(30))
+
+      assert id == gone.id
+      assert untouched?(back.id)
+      assert count(ChunkPoint, back.id) == 1, "the restored note lost its chunk rows"
+    end
+
+    test "reads the owner's range of the trash index, unsorted", %{user: u, vault: v} do
+      switch_on()
+
+      for _ <- 1..25 do
+        owner = insert(:user)
+        vault = insert(:vault, user: owner)
+        for d <- [20, 40], do: insert(:note, user: owner, vault: vault, deleted_at: days_ago(d))
+      end
+
+      for d <- [20, 40], do: insert(:note, user: u, vault: v, deleted_at: days_ago(d))
+      clone!(insert(:note, user: u, vault: v, deleted_at: days_ago(60), content_hash: ""), 3000)
+      Repo.query!("ANALYZE notes")
+
+      statements = note_reads("Engram.Workers.TrashPurgeOwner.", fn -> purge(u) end)
+      assert statements != []
+
+      for {sql, _params} <- statements do
+        plan =
+          Engram.QueryPlan.generic_plan(sql, analyze: ["notes"], fresh: true, bitmapscan: false)
+
+        assert plan =~ "notes_trashed_user_deleted_at", plan
+        refute plan =~ "Seq Scan", plan
+        refute plan =~ "Sort", plan
+      end
+    end
+  end
+
+  describe "the daily sweep" do
+    # Nothing in the trash when this shipped has a job. Found only once past
+    # due, a day-30 note would wait up to a day for the next sweep.
+    test "gives trash with no job one at its own expiry, whatever a newer delete scheduled",
+         %{user: u, vault: v} do
+      switch_on()
+      due = Trash.purge_at(DateTime.utc_now(), nil)
+      window = round(DateTime.diff(due, DateTime.utc_now()) / 86_400)
+      old = trashed_note(u, v, window - 1).note
+      :ok = TrashPurgeOwner.arm(u.id)
+
+      assert :ok = perform_job(TrashPurge, %{})
+
+      assert [job] = queued(u)
+      assert abs(DateTime.diff(job.scheduled_at, Trash.purge_at(old.deleted_at, nil))) <= 120
+      assert DateTime.after?(job.scheduled_at, DateTime.utc_now())
+    end
+
+    test "starts a job now for each owner past due, and only those", %{user: u, vault: v} do
+      switch_on()
+      late = trashed_note(u, v, 40).note
+      fresh = insert(:user)
+      trashed_note(fresh, insert(:vault, user: fresh), 10)
+      longer = insert(:user)
+      insert(:user_limit_override, user: longer, key: "trash_retention_days", value: %{"v" => 90})
+      trashed_note(longer, insert(:vault, user: longer), 40)
+
+      assert :ok = perform_job(TrashPurge, %{})
+
+      assert [job] = queued(u)
+      assert DateTime.diff(job.scheduled_at, DateTime.utc_now()) <= 1
+      assert queued(fresh) == [] and queued(longer) == []
+      assert untouched?(late.id), "the sweep erases nothing itself"
+    end
+
+    # A window shortened after the job was scheduled leaves it too late.
+    test "moves a job parked past the due time up to now, adding none", %{user: u, vault: v} do
+      switch_on()
+      trashed_note(u, v, 40)
+      later = DateTime.add(DateTime.utc_now(), 50, :day)
+      :ok = Engram.Jobs.schedule_for_user(TrashPurgeOwner, u.id, later)
+
+      assert :ok = perform_job(TrashPurge, %{})
+      assert :ok = perform_job(TrashPurge, %{})
+
+      assert [job] = queued(u)
+      assert DateTime.diff(job.scheduled_at, DateTime.utc_now()) <= 1
+    end
+
+    test "walks every owner, a page at a time" do
+      switch_on()
+
+      owners =
+        for _ <- 1..5 do
+          owner = insert(:user)
+          trashed_note(owner, insert(:vault, user: owner), 40)
+          owner
+        end
+
+      assert :ok = TrashPurge.run(2)
+      assert Enum.all?(owners, &match?([_], queued(&1)))
+    end
+
+    # Engram#2996: one row an owner, whatever its backlog.
+    test "the buffers it reads do not grow with one owner's backlog", %{user: u, vault: v} do
       switch_on()
       insert(:user_limit_override, user: u, key: "trash_retention_days", value: %{"v" => 365})
       backlog = insert(:note, user: u, vault: v, deleted_at: days_ago(90))
 
       clone!(backlog, 300)
-      small = discovery_buffers()
+      small = sweep_buffers(u)
       clone!(backlog, 1500)
-      big = discovery_buffers()
+      big = sweep_buffers(u)
 
-      assert big <= small + 30,
-             "discovery read #{small} buffers with a 301-note backlog, #{big} with 1801"
+      assert big <= small + 30, "#{small} buffers with 301 notes, #{big} with 1801"
     end
 
-    # On main `cutoff/2` read the user, its subscription and its override
-    # once per owner: about 3 queries an owner, up to 1,500 owners a run.
-    test "a run loads its owners' windows in a fixed number of queries" do
+    test "loads a page's windows in a fixed number of queries" do
       switch_on()
 
       [one, four] =
@@ -704,7 +993,7 @@ defmodule Engram.Workers.TrashPurgeTest do
             trashed_note(owner, insert(:vault, user: owner), 31)
           end
 
-          fn -> assert :ok = TrashPurge.run(50, 10) end
+          fn -> assert :ok = TrashPurge.run() end
           |> query_sources()
           |> Enum.count(&(&1 in ["users", "subscriptions", "user_limit_overrides"]))
         end
@@ -712,176 +1001,43 @@ defmodule Engram.Workers.TrashPurgeTest do
       assert one == four, "1 owner: #{one} window queries, 4 owners: #{four}"
     end
 
-    test "owners past the walk's cap are served by the next run" do
-      switch_on()
-      low = insert(:user, id: "00000000-0000-7000-8000-000000000000")
-      high = insert(:user, id: "ffffffff-ffff-7fff-bfff-ffffffffffff")
-      first = trashed_note(low, insert(:vault, user: low), 31).note
-      second = trashed_note(high, insert(:vault, user: high), 100).note
-
-      assert :ok = TrashPurge.run(50, 10, 1)
-      assert stripped?(first.id)
-      assert untouched?(second.id)
-
-      assert :ok = TrashPurge.run(50, 10, 1)
-      assert stripped?(second.id)
-    end
-
-    # A full batch leaves a due owner waiting: the next run starts at it
-    # rather than past the walk, which would skip it until the walk wraps.
-    test "an owner left waiting by a full batch is served by the next run" do
-      switch_on()
-
-      [a, b, c] =
-        for id <- ["1", "2", "3"],
-            do:
-              insert(:user, id: id <> String.duplicate("0", 7) <> "-0000-7000-8000-000000000000")
-
-      waiting = trashed_note(a, insert(:vault, user: a), 40).note
-      oldest = trashed_note(b, insert(:vault, user: b), 100).note
-      past = trashed_note(c, insert(:vault, user: c), 35).note
-
-      assert :ok = TrashPurge.run(1, 10, 2)
-      assert stripped?(oldest.id)
-      assert untouched?(waiting.id)
-
-      assert :ok = TrashPurge.run(1, 10, 2)
-      assert stripped?(waiting.id), "the waiting owner was skipped"
-      assert untouched?(past.id)
-    end
-
-    # `batch` caps notes, not owners: a served owner whose notes the cap cut
-    # got nothing this run, so it is still waiting. Moving the cursor past
-    # the walk would skip it until the walk wraps (a full owner cycle).
-    test "a served owner the batch cap cut is served by the next run" do
-      switch_on()
-
-      [a, b, c] =
-        for id <- ["1", "2", "3"],
-            do:
-              insert(:user, id: id <> String.duplicate("0", 7) <> "-0000-7000-8000-000000000000")
-
-      va = insert(:vault, user: a)
-      first = trashed_note(a, va, 100).note
-      second = trashed_note(a, va, 99).note
-      cut = trashed_note(b, insert(:vault, user: b), 40).note
-      _not_due = trashed_note(c, insert(:vault, user: c), 1).note
-
-      assert :ok = TrashPurge.run(2, 2, 2)
-      assert stripped?(first.id) and stripped?(second.id)
-      assert untouched?(cut.id)
-
-      assert :ok = TrashPurge.run(2, 2, 2)
-      assert stripped?(cut.id), "the owner cut by the batch cap was skipped"
-    end
-  end
-
-  # At 10 notes an hour per owner, 10,000 deleted notes took about 6 weeks
-  # past the 30 days. A run that leaves due notes queues the next one minutes
-  # later, so a big delete drains within a day while each run stays bounded.
-  describe "draining a big delete" do
-    defp queued, do: all_enqueued(worker: TrashPurge)
-
-    test "one run strips 50 of an owner's notes and queues the next within 5 minutes",
-         %{user: u, vault: v} do
-      switch_on()
-      for _ <- 1..55, do: insert(:note, user: u, vault: v, deleted_at: days_ago(40))
-
-      assert :ok = perform_job(TrashPurge, %{})
-
-      assert stripped_count(u) == 50
-      assert [next] = queued()
-      assert DateTime.diff(next.scheduled_at, DateTime.utc_now()) in 1..300
-
-      # The next run takes the rest. Nothing is left, so it queues nothing.
-      Repo.delete_all(Oban.Job)
-      assert :ok = perform_job(TrashPurge, %{})
-      assert stripped_count(u) == 55
-      assert queued() == []
-    end
-
-    test "one run strips 100 notes across owners" do
-      switch_on()
-
-      for _ <- 1..3 do
-        owner = insert(:user)
-        vault = insert(:vault, user: owner)
-        for _ <- 1..40, do: insert(:note, user: owner, vault: vault, deleted_at: days_ago(40))
-      end
-
-      assert :ok = perform_job(TrashPurge, %{})
-
-      assert Repo.aggregate(from(n in Note, where: n.content_hash == ""), :count, @skip) == 100
-      assert [_] = queued()
-    end
-
-    test "queues one next run, however many runs ask for it", %{user: u, vault: v} do
-      switch_on()
-      for _ <- 1..3, do: trashed_note(u, v, 40)
-
-      assert :ok = TrashPurge.run(50, 1)
-      assert :ok = TrashPurge.run(50, 1)
-
-      assert [_one] = queued()
-    end
-
-    # The owner with more left sits in the first window; the walk ends in the
-    # second, which has nothing left of its own.
-    test "a backlog in an earlier window of the walk still queues the next run" do
-      switch_on()
-      low = insert(:user, id: "00000000-0000-7000-8000-000000000000")
-      high = insert(:user, id: "ffffffff-ffff-7fff-bfff-ffffffffffff")
-      vault = insert(:vault, user: low)
-      for _ <- 1..2, do: trashed_note(low, vault, 40)
-      trashed_note(high, insert(:vault, user: high), 40)
-
-      assert :ok = TrashPurge.run(50, 1, 1)
-      Repo.delete_all(Oban.Job)
-      assert :ok = TrashPurge.run(50, 1, 1)
-
-      assert stripped_count(high) == 1
-      assert [_] = queued()
-    end
-
-    test "a run past its time budget stops, and the next takes the rest", %{user: u, vault: v} do
-      switch_on()
-      a = trashed_note(u, v, 50).note
-      b = trashed_note(u, v, 40).note
-
-      assert :ok = TrashPurge.run(50, 10, 1_000, 0)
-      assert stripped?(a.id)
-      assert untouched?(b.id)
-      assert [_] = queued()
-
-      assert :ok = TrashPurge.run(50, 10, 1_000, 0)
-      assert stripped?(b.id)
-    end
-
-    # The vector store down: every index delete fails, so the drain falls
-    # back to the hourly cron instead of retrying the outage every 5 minutes.
-    test "a run that mostly fails queues nothing", %{user: u, vault: v, bypass: bypass} do
-      switch_on()
-      for _ <- 1..3, do: trashed_note(u, v, 40)
-
-      Bypass.stub(bypass, "POST", "/collections/engram_notes/points/delete", fn conn ->
-        Plug.Conn.send_resp(conn, 500, "down")
-      end)
-
-      ExUnit.CaptureLog.capture_log(fn -> assert :ok = TrashPurge.run(50, 1) end)
-
-      assert stripped_count(u) == 0
-      assert queued() == []
-    end
-
-    test "switch off: a queued run does nothing and queues nothing", %{user: u, vault: v} do
+    test "switch off: schedules nothing", %{user: u, vault: v} do
       ServiceConfig.put_override(:trash_purge, false)
       trashed_note(u, v, 40)
 
       assert :ok = perform_job(TrashPurge, %{})
-      assert stripped_count(u) == 0
-      assert queued() == []
+      assert queued(u) == []
     end
   end
+
+  describe "the lookup every trashed note makes" do
+    test "reads the index of pending owner jobs under a generic plan", %{user: u} do
+      for _ <- 1..500, do: Oban.insert!(TrashPurgeOwner.new(%{user_id: Ecto.UUID.generate()}))
+
+      for _ <- 1..500, do: Oban.insert!(DeleteNoteIndex.new(%{user_id: u.id}))
+
+      {sql, _params} = Repo.to_sql(:all, TrashPurgeOwner.pending(u.id))
+      plan = Engram.QueryPlan.generic_plan(sql, analyze: ["oban_jobs"], fresh: true)
+
+      assert plan =~ "oban_jobs_trash_purge_owner_user_id_index", plan
+    end
+
+    test "sees a waiting job of this owner only", %{user: u} do
+      refute Repo.exists?(TrashPurgeOwner.pending(u.id))
+      :ok = TrashPurgeOwner.arm(insert(:user).id)
+      refute Repo.exists?(TrashPurgeOwner.pending(u.id))
+      :ok = TrashPurgeOwner.arm(u.id)
+      assert Repo.exists?(TrashPurgeOwner.pending(u.id))
+    end
+  end
+
+  defp assert_retry_in_an_hour(user) do
+    assert [job] = queued(user)
+    assert DateTime.diff(job.scheduled_at, DateTime.utc_now()) in 3500..3600
+  end
+
+  defp purge(user), do: perform_job(TrashPurgeOwner, %{"user_id" => user.id})
+  defp queued(user), do: all_enqueued(worker: TrashPurgeOwner, args: %{"user_id" => user.id})
 
   defp stripped_count(user) do
     Repo.aggregate(
@@ -891,17 +1047,16 @@ defmodule Engram.Workers.TrashPurgeTest do
     )
   end
 
-  # Shared buffers (hit + read) of one run's discovery statements, each
-  # re-run under EXPLAIN (ANALYZE, BUFFERS) with its recorded values as
-  # `engram_maintenance`. Adds a due owner first, so the run serves someone.
-  defp discovery_buffers do
-    other = insert(:user)
-    trashed_note(other, insert(:vault, user: other), 31)
+  # Shared buffers (hit + read) of one sweep's reads of `notes`, each re-run
+  # under EXPLAIN (ANALYZE, BUFFERS) as `engram_maintenance`. Bitmap scans and
+  # sorts are off: on a small sandboxed table the planner's pick between them
+  # and the ordered index can flap (`QueryPlan.rls_plans/4`).
+  defp sweep_buffers(user) do
+    opts = [role: "engram_maintenance", bitmapscan: false, sort: false]
 
-    fn -> assert :ok = TrashPurge.run(50, 10) end
-    |> discovery_statements()
+    note_reads("Engram.Workers.TrashPurge.", fn -> assert :ok = TrashPurge.run() end)
     |> Enum.map(fn {sql, params} ->
-      Engram.QueryPlan.rls_plans(other.id, sql, params, role: "engram_maintenance").custom
+      Engram.QueryPlan.rls_plans(user.id, sql, params, opts).custom
       |> Engram.QueryPlan.buffers()
     end)
     |> Enum.sum()
