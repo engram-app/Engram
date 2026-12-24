@@ -434,6 +434,28 @@ defmodule Engram.Accounts.LifecycleTest do
       for key <- theirs, do: assert(InMemory.exists?(key), "wrongly deleted: #{key}")
     end
 
+    test "deletes the user's exports from a bucket of their own, and nobody else's" do
+      Application.put_env(:engram, :storage_export_bucket, "exports-only")
+      on_exit(fn -> Application.delete_env(:engram, :storage_export_bucket) end)
+      user = insert(:user, external_id: nil)
+      other = insert(:user)
+      bucket = [bucket: "exports-only"]
+
+      [mine, theirs] =
+        for u <- [user, other] do
+          key = Engram.Storage.export_key(u.id, Ecto.UUID.generate(), Ecto.UUID.generate(), 1, 1)
+          {:ok, id} = InMemory.start_multipart(key, bucket)
+          {:ok, etag} = InMemory.upload_part(key, id, 1, "zip", bucket)
+          parts = [%{part_number: 1, etag: etag}]
+          {:ok, _} = InMemory.complete_multipart_upload(key, id, parts, bucket)
+          key
+        end
+
+      assert :ok = Lifecycle.hard_delete(user, :user)
+      assert {:error, _} = InMemory.get_range(mine, 0, 3, bucket)
+      assert {:ok, "zip"} = InMemory.get_range(theirs, 0, 3, bucket)
+    end
+
     # The orphan sweep finds departed users only by `<user_id>/`. If a version
     # blob delete fails twice, that prefix must stay so the sweep retries it.
     test "keeps the attachment prefix when the version blob delete fails" do

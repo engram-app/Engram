@@ -1,32 +1,84 @@
 defmodule Engram.Accounts.Export do
   @moduledoc """
-  Account data export: request, list, mint download URL.
+  Account data export: request one, see where it is, download it.
 
-  - Free tier: 1 export per lifetime (configured via LimitKeys).
-  - Paid tiers: 1 per 24h (configured via LimitKeys).
-  - Size cap per tier (configured via LimitKeys).
+  A request queues `Engram.Workers.AccountExport`, which writes one zip per
+  vault to storage. It is a full copy of the user's notes, so it lives
+  `ready_ttl_seconds/0` and is then deleted by `ExportExpirySweep`.
 
-  Worker streams Zstream → S3 multipart, per-vault, 10 GB max per part.
+  Quotas are `LimitKeys` (free: one ever, paid: one per 24 h, and a size cap).
+  Only an export the user got something out of counts, see `spent/1`.
   """
 
   import Ecto.Query
 
   alias Engram.Accounts.Export.Schema
+  alias Engram.Accounts.Export.Store
   alias Engram.Accounts.User
   alias Engram.Billing
   alias Engram.Repo
+  alias Engram.ServiceConfig
   alias Engram.Storage
+  alias Engram.Vaults.Vault
   alias Engram.Workers.AccountExport
 
-  # Pre-signed download URL TTL. Re-minted on every call so the user always
-  # has a fresh hour; we never persist signed URLs on the row.
-  @download_url_ttl_seconds 3_600
+  # Pre-signed download URL TTL: long enough to start the download, which may
+  # then run past it. Re-minted per click and never stored on the row.
+  @download_url_ttl_seconds 300
+
+  @ready_ttl_seconds 3 * 86_400
 
   # Rough per-note overhead to size-estimate the zipped JSON manifest
   # without summing the actual encrypted ciphertext lengths. 4 KB/note is
-  # generous enough to cover most markdown bodies plus frontmatter; the
-  # streaming worker re-checks the real size against the cap as it writes.
+  # generous enough to cover most markdown bodies plus frontmatter.
   @note_overhead_bytes 4_096
+
+  @doc "Seconds a ready export can be downloaded before it is deleted."
+  # No `@spec`: a constant body makes pos_integer() a dialyzer `contract_supertype`.
+  def ready_ttl_seconds, do: @ready_ttl_seconds
+
+  @doc """
+  Whether exports are offered at all: the `account_export` flag (default off),
+  and on SaaS a bucket of their own. The attachments bucket keeps deleted
+  versions for weeks there, so an "expired" export would not be gone.
+  """
+  @spec enabled?() :: boolean()
+  def enabled? do
+    ServiceConfig.get(:account_export, false) == true and
+      (Storage.export_bucket() != nil or
+         Application.get_env(:engram, :billing_enabled, false) != true)
+  end
+
+  @doc """
+  What Settings shows: the newest exports and whether a new one can be
+  requested now. `blocked` is nil or the reason `request/1` would give;
+  `retry_at` says when a `:rate_exceeded` ends.
+  """
+  @spec overview(User.t()) :: %{
+          exports: [Schema.t()],
+          blocked: atom() | nil,
+          retry_at: DateTime.t() | nil
+        }
+  def overview(%User{} = user) do
+    exports = list(user, 5)
+
+    blocked =
+      if Enum.any?(exports, &(&1.status in [:pending, :running])),
+        do: :already_running,
+        else: with(:ok <- admit(user), do: nil)
+
+    case blocked do
+      {:error, reason} -> %{exports: exports, blocked: reason, retry_at: retry_at(user, reason)}
+      reason -> %{exports: exports, blocked: reason, retry_at: nil}
+    end
+  end
+
+  @doc "Whether `export` holds an archive that can be downloaded now."
+  @spec downloadable?(Schema.t()) :: boolean()
+  def downloadable?(%Schema{status: :ready, s3_keys: [_ | _], expires_at: at}),
+    do: is_nil(at) or DateTime.after?(at, DateTime.utc_now())
+
+  def downloadable?(%Schema{}), do: false
 
   @spec list(User.t(), pos_integer()) :: [Schema.t()]
   def list(%User{} = user, limit \\ 10) do
@@ -41,12 +93,117 @@ defmodule Engram.Accounts.Export do
     end)
   end
 
-  @spec get(User.t(), integer()) :: {:ok, Schema.t()} | {:error, :not_found}
+  @spec get(User.t(), String.t()) :: {:ok, Schema.t()} | {:error, :not_found}
   def get(%User{} = user, export_id) do
-    case Repo.with_tenant!(user.id, fn -> Repo.get_by(Schema, id: export_id, user_id: user.id) end) do
-      nil -> {:error, :not_found}
-      %Schema{} = export -> {:ok, export}
+    with {:ok, id} <- Ecto.UUID.cast(export_id),
+         %Schema{} = export <-
+           Repo.with_tenant!(user.id, fn -> Repo.get_by(Schema, id: id, user_id: user.id) end) do
+      {:ok, export}
+    else
+      _ -> {:error, :not_found}
     end
+  end
+
+  @doc """
+  Starts the owner's download of archive `part`: a URL that works for a few
+  minutes, or `:stream` where the browser cannot reach storage and the app has
+  to send the bytes (`open_stream/3`).
+  """
+  @spec download(User.t(), String.t(), pos_integer()) ::
+          {:ok, {:url, String.t()} | :stream} | {:error, atom()}
+  def download(%User{} = user, export_id, part) do
+    with {:ok, export} <- get(user, export_id) do
+      case mint_download_url(export, part) do
+        {:ok, %{^part => url}} ->
+          :ok = mark_downloaded(export)
+          {:ok, {:url, url}}
+
+        {:error, :selfhost_uses_stream} ->
+          with {:ok, _entry} <- entry(export, part), do: {:ok, :stream}
+
+        {:error, _} = error ->
+          error
+      end
+    end
+  end
+
+  @doc "The bytes of the owner's archive `part`, for a store without download URLs."
+  @spec open_stream(User.t(), String.t(), pos_integer()) ::
+          {:ok, %{stream: Enumerable.t(), filename: String.t(), size_bytes: non_neg_integer()}}
+          | {:error, atom()}
+  def open_stream(%User{} = user, export_id, part) do
+    with {:ok, export} <- get(user, export_id),
+         :ok <- if(downloadable?(export), do: :ok, else: {:error, :not_ready}),
+         {:ok, entry} <- entry(export, part) do
+      :ok = mark_downloaded(export)
+
+      {:ok,
+       %{
+         stream: Store.stream(entry),
+         filename: filename(export, part),
+         size_bytes: entry["size_bytes"]
+       }}
+    end
+  end
+
+  # The first download is what makes a free user's one export count (`spent/1`).
+  defp mark_downloaded(export) do
+    now = DateTime.utc_now()
+
+    query = from(e in Schema, where: e.id == ^export.id and is_nil(e.downloaded_at))
+
+    _ =
+      Repo.with_tenant!(export.user_id, fn ->
+        Repo.update_all(query, set: [downloaded_at: now, updated_at: now])
+      end)
+
+    :ok
+  end
+
+  @doc """
+  Marks `export` failed and deletes what it had written. What cannot be deleted
+  now stays on the row for `ExportExpirySweep`.
+  """
+  @spec fail(Schema.t(), String.t()) :: :ok
+  def fail(%Schema{} = export, reason) do
+    save = fn changeset ->
+      Repo.with_tenant!(export.user_id, fn -> Repo.update(changeset, stale_error_field: :id) end)
+    end
+
+    case save.(Schema.changeset(export, %{status: :failed, error_reason: reason})) do
+      {:ok, failed} ->
+        _ = purge(failed, save)
+        :ok
+
+      # Deleted with its account meanwhile.
+      {:error, _} ->
+        Store.delete_all(export.user_id, export.id)
+    end
+  end
+
+  @doc """
+  Deletes the archives and open uploads `export` names and saves the row
+  (through `save`) with only what could not be deleted, so nothing is ever
+  forgotten while it may still exist. Returns those with their reasons.
+  """
+  @spec purge(Schema.t(), (Ecto.Changeset.t() -> term())) :: [{map(), term()}]
+  def purge(%Schema{} = export, save) do
+    keys = failures(export.s3_keys, &Store.delete/1)
+    uploads = failures(export.s3_upload_ids, &Store.abort/1)
+
+    _ =
+      save.(
+        Schema.changeset(export, %{
+          s3_keys: Enum.map(keys, &elem(&1, 0)),
+          s3_upload_ids: Enum.map(uploads, &elem(&1, 0))
+        })
+      )
+
+    keys ++ uploads
+  end
+
+  defp failures(entries, delete) do
+    for entry <- entries || [], {:error, reason} <- [delete.(entry)], do: {entry, reason}
   end
 
   @doc """
@@ -54,8 +211,8 @@ defmodule Engram.Accounts.Export do
 
   Always re-mints (no caching) so the URL window stays at
   `#{@download_url_ttl_seconds}s` from the moment the user clicks. On
-  self-host adapters returns `{:error, :selfhost_uses_stream}` so the
-  controller knows to stream bytes through itself instead.
+  storage the browser cannot reach (`Store.presign?/0`) returns
+  `{:error, :selfhost_uses_stream}` so the caller streams the bytes instead.
 
   Returns `{:error, :not_ready}` if the export is in any status other
   than `:ready` — non-:ready exports either have no `s3_keys` yet
@@ -77,33 +234,38 @@ defmodule Engram.Accounts.Export do
 
   def mint_download_url(%Schema{} = export, part), do: mint_ready_url(export, part)
 
-  defp mint_ready_url(%Schema{s3_keys: keys}, part) when is_integer(part) and part > 0 do
-    adapter = Storage.adapter()
-
-    cond do
-      adapter.selfhost?() ->
-        {:error, :selfhost_uses_stream}
-
-      entry = Enum.find(keys, &(part_of(&1) == part)) ->
-        url = adapter.sign_url(entry["key"], ttl: @download_url_ttl_seconds)
-        {:ok, %{part => url}}
-
-      true ->
-        {:error, :no_such_part}
+  defp mint_ready_url(%Schema{} = export, part) do
+    if Store.presign?() do
+      with {:ok, entry} <- entry(export, part) do
+        {:ok, %{part => Store.url(entry, filename(export, part), @download_url_ttl_seconds)}}
+      end
+    else
+      {:error, :selfhost_uses_stream}
     end
   end
 
-  defp part_of(%{"part" => p}) when is_integer(p), do: p
-  defp part_of(_), do: nil
+  defp entry(%Schema{s3_keys: keys}, part) do
+    case Enum.find(keys, &(&1["part"] == part)) do
+      nil -> {:error, :no_such_part}
+      entry -> {:ok, entry}
+    end
+  end
+
+  # No vault name: it would sit in the URL, and so in storage access logs.
+  defp filename(export, part) do
+    date = DateTime.to_date(export.ready_at || export.inserted_at)
+    "engram-export-#{date}-#{part}.zip"
+  end
 
   @spec request(User.t()) :: {:ok, Schema.t()} | {:error, atom()}
   def request(%User{} = user) do
-    with :ok <- rate_limit_check(user),
-         :ok <- size_estimate_check(user),
-         {:ok, export} <- insert_pending(user),
-         {:ok, _job} <- enqueue_worker(export) do
-      {:ok, export}
-    end
+    with :ok <- admit(user), do: insert_pending(user)
+  end
+
+  defp admit(user) do
+    with :ok <- if(enabled?(), do: :ok, else: {:error, :disabled}),
+         :ok <- rate_limit_check(user),
+         do: size_estimate_check(user)
   end
 
   # `mode: :savepoint` is load-bearing. A concurrent request trips the partial
@@ -114,7 +276,14 @@ defmodule Engram.Accounts.Export do
     changeset =
       Schema.changeset(%Schema{}, %{user_id: user.id, status: :pending, reason: :user_request})
 
-    Repo.with_tenant!(user.id, fn -> Repo.insert(changeset, mode: :savepoint) end)
+    # Row and job commit together: a row without a job would block the next
+    # request until the sweep failed it.
+    Repo.with_tenant!(user.id, fn ->
+      with {:ok, export} <- Repo.insert(changeset, mode: :savepoint) do
+        _job = Oban.insert!(worker_job(export))
+        {:ok, export}
+      end
+    end)
     |> case do
       {:ok, export} ->
         {:ok, export}
@@ -134,11 +303,8 @@ defmodule Engram.Accounts.Export do
 
   # `user_id` lets the worker scope every query with `with_tenant/2` instead of
   # discovering the owner from a row the tenant policy hides from it.
-  defp enqueue_worker(export) do
-    %{"export_id" => export.id, "user_id" => export.user_id}
-    |> AccountExport.new()
-    |> Oban.insert()
-  end
+  defp worker_job(export),
+    do: AccountExport.new(%{"export_id" => export.id, "user_id" => export.user_id})
 
   # ── Rate limiting ────────────────────────────────────────────────
   #
@@ -147,11 +313,9 @@ defmodule Engram.Accounts.Export do
   #   - account_exports_lifetime   (free: 1, paid: nil)
   #   - account_export_rate_per_24h (free: nil, paid: 1)
   #
-  # Failed exports never burn quota — only :ready and :expired count as
-  # "spent". In-flight (:pending / :running) rows are excluded from the
-  # 24h window too; the unique partial index handles concurrent requests
-  # separately so an in-flight retry surfaces as :already_running rather
-  # than :rate_exceeded.
+  # In-flight (:pending / :running) rows are excluded from the 24h window too;
+  # the unique partial index handles concurrent requests separately so an
+  # in-flight retry surfaces as :already_running rather than :rate_exceeded.
 
   # `Billing.cap/2` returns nil for every "no cap" spelling but hands a MALFORMED
   # override back unchanged (it must, to agree with `check_limit/3` — see its
@@ -169,7 +333,7 @@ defmodule Engram.Accounts.Export do
   defp check_lifetime_cap(user) do
     case Billing.cap(user, :account_exports_lifetime) do
       cap when is_integer(cap) ->
-        if count_exports(user, used_lifetime_q(user)) >= cap,
+        if count_exports(user, spent(user)) >= cap,
           do: {:error, :lifetime_exceeded},
           else: :ok
 
@@ -194,22 +358,46 @@ defmodule Engram.Accounts.Export do
   defp count_exports(user, query),
     do: Repo.with_tenant!(user.id, fn -> Repo.aggregate(query, :count) end)
 
-  defp used_lifetime_q(user) do
+  # The exports a user got something out of: downloaded, or still there to be
+  # downloaded and not empty. A failed one, an empty one and one that
+  # expired before the user came for it leave the quota as it was, so a free
+  # user never loses their only export to a missed email.
+  defp spent(user) do
+    now = DateTime.utc_now()
+
     from(e in Schema,
-      where: e.user_id == ^user.id and e.status in [:ready, :expired]
+      where: e.user_id == ^user.id,
+      where:
+        (e.status in [:ready, :expired] and not is_nil(e.downloaded_at)) or
+          (e.status == :ready and (is_nil(e.size_bytes) or e.size_bytes > 0) and
+             (is_nil(e.expires_at) or e.expires_at > ^now))
     )
   end
 
   defp recent_24h_q(user) do
-    cutoff = DateTime.utc_now() |> DateTime.add(-86_400, :second)
-
-    from(e in Schema,
-      where:
-        e.user_id == ^user.id and
-          e.inserted_at >= ^cutoff and
-          e.status in [:ready, :expired]
-    )
+    cutoff = DateTime.add(DateTime.utc_now(), -86_400, :second)
+    from(e in spent(user), where: e.inserted_at >= ^cutoff)
   end
+
+  # When the oldest export that fills the 24 h cap leaves the window.
+  defp retry_at(user, :rate_exceeded) do
+    cap = Billing.cap(user, :account_export_rate_per_24h)
+
+    if is_integer(cap) and cap > 0 do
+      query =
+        from(e in recent_24h_q(user),
+          order_by: [desc: e.inserted_at],
+          offset: ^(cap - 1),
+          limit: 1,
+          select: e.inserted_at
+        )
+
+      with %DateTime{} = at <- Repo.with_tenant!(user.id, fn -> Repo.one(query) end),
+           do: DateTime.add(at, 86_400, :second)
+    end
+  end
+
+  defp retry_at(_user, _reason), do: nil
 
   # ── Size estimation ──────────────────────────────────────────────
 
@@ -244,7 +432,9 @@ defmodule Engram.Accounts.Export do
   defp attachment_bytes(user) do
     Repo.one(
       from(a in "attachments",
-        where: a.user_id == type(^user.id, Ecto.UUID),
+        join: v in Vault,
+        on: v.id == a.vault_id and is_nil(v.deleted_at),
+        where: a.user_id == type(^user.id, Ecto.UUID) and is_nil(a.deleted_at),
         select: coalesce(sum(a.size_bytes), 0)
       )
     )
@@ -259,7 +449,10 @@ defmodule Engram.Accounts.Export do
     count =
       Repo.one(
         from(n in "notes",
-          where: n.user_id == type(^user.id, Ecto.UUID),
+          join: v in Vault,
+          on: v.id == n.vault_id and is_nil(v.deleted_at),
+          where:
+            n.user_id == type(^user.id, Ecto.UUID) and n.kind == "note" and is_nil(n.deleted_at),
           select: count(n.id)
         )
       ) || 0

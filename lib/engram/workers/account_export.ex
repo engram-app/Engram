@@ -1,40 +1,47 @@
 defmodule Engram.Workers.AccountExport do
   @moduledoc """
-  Streams a user's vaults into a multi-part zip on S3.
+  Builds an account export: one zip per vault (`Engram.Accounts.Export.Streamer`),
+  then the "ready" email (`Engram.Workers.AccountExportEmail`).
 
-  Happy-path scope (Task 12):
+  The row is the job's memory. A deploy, a crash or a timeout leaves it
+  `:running` with the finished archives in `s3_keys` and the open upload in
+  `s3_upload_ids`; the next attempt drops that upload and goes on with the
+  first vault that has no archive. A vault cut half way starts over, a zip
+  stream cannot be picked up in the middle.
 
-  1. Loads the `account_exports` row.
-  2. Flips status pending → running.
-  3. Delegates to `Engram.Accounts.Export.Streamer.run/2` to stream each
-     vault as one S3 multipart upload.
-  4. Persists the resulting `s3_keys` + `size_bytes` and flips status
-     to `:ready` with a 7-day `expires_at`.
+  A failed attempt keeps the row `:running` for the next one. Only the last one
+  marks it `:failed`, which costs the user no quota, and deletes what it wrote.
+  An attempt that is killed outright cannot do that:
+  `Engram.Workers.ExportExpirySweep` fails a row whose job is no longer queued.
 
-  Decryption (Task 13), 10 GB part split + error paths (Task 14), and
-  the "export ready" email (Task 16) are stubbed pending their tasks.
+  An account deleted meanwhile (`deleted_at` is set before anything is wiped)
+  stops the job at its next part, or at the end, and everything it stored goes.
   """
 
   use Oban.Worker,
     queue: :export,
-    max_attempts: 3,
+    # A deploy that cuts a running export spends an attempt.
+    max_attempts: 5,
     unique: Engram.Jobs.unique(__MODULE__)
 
   import Ecto.Query
 
+  alias Engram.Accounts
+  alias Engram.Accounts.Export
+  alias Engram.Accounts.Export.InterruptedError
   alias Engram.Accounts.Export.Schema
+  alias Engram.Accounts.Export.Store
   alias Engram.Accounts.Export.Streamer
+  alias Engram.Accounts.User
+  alias Engram.Crypto
+  alias Engram.Logger.Metadata
   alias Engram.Repo
+  alias Engram.ServiceConfig.Flags
+  alias Engram.Workers.AccountExportEmail
 
-  # 10 GB. The Streamer doesn't honour this yet (Task 14) — it ships a
-  # single part per vault — but we plumb the option so the worker contract
-  # is stable across the split.
-  @part_max_bytes 10_000_000_000
+  require Logger
 
-  # Ready exports stay downloadable for 7 days, after which
-  # `ExportExpirySweep` (Task 15) tombstones the row + deletes the s3
-  # blobs.
-  @ready_ttl_seconds 7 * 86_400
+  @flags_wait_s 15
 
   # `Jobs.longest_timeout/0` (55 min), just under the Lifeline `rescue_after`. This walks every row it
   # owns, and none of the long queues (crypto_backfill/export/cleanup) is
@@ -44,42 +51,143 @@ defmodule Engram.Workers.AccountExport do
   def timeout(_job), do: Engram.Jobs.longest_timeout()
 
   @impl Oban.Worker
-  def perform(%Oban.Job{args: %{"export_id" => id} = args}) do
-    case owner(args) do
-      # Row gone (user hard-deleted mid-export). Nothing to do.
-      nil -> :ok
-      {:error, _} = error -> error
-      user_id -> run(id, user_id)
+  def perform(%Oban.Job{args: %{"export_id" => id} = args} = job) do
+    # At boot jobs run before the flags load, and "off" fails the export.
+    if Flags.settled?() do
+      case owner(args) do
+        # Row gone (user hard-deleted mid-export). Nothing to do.
+        nil -> :ok
+        {:error, _} = error -> error
+        user_id -> run(id, user_id, job)
+      end
+    else
+      {:snooze, @flags_wait_s}
     end
   end
 
-  defp run(id, user_id) do
-    with {:ok, export} <- fetch_for_worker(id, user_id),
-         :ok <- abort_stale_multiparts(export),
-         {:ok, running} <- mark_running(export),
-         {:ok, parts, total_bytes} <- Streamer.run(running, part_max_bytes: @part_max_bytes),
-         {:ok, ready} <- mark_ready(running, parts, total_bytes),
-         :ok <- maybe_send_email(ready) do
-      :ok
-    else
-      {:error, :not_found} ->
-        # User was hard-deleted mid-export. Nothing to do.
+  defp run(id, user_id, job) do
+    case fetch(id, user_id) do
+      nil ->
+        # Deleted with its account. A killed attempt may have finished an
+        # archive after the account's files were wiped.
+        Store.delete_all(user_id, id)
+
+      # Finished by an attempt that was killed before Oban heard of it.
+      %Schema{status: status} when status in [:ready, :expired] ->
         :ok
 
-      {:error, reason} ->
-        handle_failure(id, user_id, reason)
+      %Schema{} = export ->
+        attempt(export, job)
     end
   end
 
-  defp owner(%{"user_id" => user_id}), do: user_id
+  defp attempt(export, job) do
+    last? = job.attempt >= job.max_attempts
 
-  # Jobs enqueued before `user_id` joined the args (#1758). The owner is what
+    with :ok <- readable(export.user_id),
+         {:ok, running} <- start(export) do
+      {:ok, archives, bytes} =
+        Streamer.run(running,
+          save: &save_progress(running, &1),
+          check: fn -> check(running) end,
+          last?: last?,
+          # An earlier attempt may have stopped because a plain zip was too small.
+          zip64: job.attempt > 1
+        )
+
+      finish(running, archives, bytes)
+    else
+      # A newer export is active (`account_exports_one_active_per_user`), and a
+      # retry of this one would hit it again: let the newer one win.
+      {:error, %Ecto.Changeset{errors: errors} = changeset} ->
+        fail(export, inspect(errors))
+        {:error, changeset}
+
+      {:error, reason} ->
+        retry(export, reason, last?)
+    end
+  rescue
+    e in InterruptedError ->
+      case e.reason do
+        :gone ->
+          # A user marked deleted still has the row, until the delete finishes.
+          :ok = fail(export, "account deleted")
+          Store.delete_all(export.user_id, export.id)
+
+        :disabled ->
+          fail(export, "disabled")
+          {:cancel, :disabled}
+
+        reason ->
+          retry(export, reason, job.attempt >= job.max_attempts)
+      end
+
+    e ->
+      Logger.error(
+        "account export attempt raised",
+        Metadata.with_category(:error, :data,
+          user_id: export.user_id,
+          reason: Metadata.safe_reason(e)
+        )
+      )
+
+      retry(export, e, job.attempt >= job.max_attempts)
+  end
+
+  defp retry(export, reason, last?) do
+    reason = Metadata.safe_reason(reason)
+    if last?, do: fail(export, reason)
+    {:error, reason}
+  end
+
+  # An account whose key cannot be opened would get a zip of nothing but
+  # warnings. One that never had a key holds nothing encrypted.
+  defp readable(user_id) do
+    case Accounts.get_user_uncached(user_id) do
+      %User{deleted_at: nil} = user ->
+        case Crypto.get_dek(user) do
+          {:ok, _} -> check_enabled()
+          {:error, :no_dek} -> check_enabled()
+          {:error, reason} -> {:error, reason}
+        end
+
+      _ ->
+        raise InterruptedError, reason: :gone
+    end
+  end
+
+  defp check_enabled,
+    do: if(Export.enabled?(), do: :ok, else: raise(InterruptedError, reason: :disabled))
+
+  # Before each part (at least 8 MiB): one indexed read, so a deleted account or
+  # the kill switch stops a long export within seconds.
+  defp check(export) do
+    _ = check_enabled()
+
+    live? = Repo.with_tenant!(export.user_id, fn -> Repo.exists?(active(export)) end)
+    if live?, do: :ok, else: raise(InterruptedError, reason: :gone)
+  end
+
+  # This export while it may still be written for: running, its owner not
+  # deleted. Every write below goes through it, so none lands on a row that was
+  # failed, or an account that was deleted, in the meantime.
+  defp active(export) do
+    from(e in Schema,
+      join: u in User,
+      on: u.id == e.user_id,
+      where: e.id == ^export.id and e.status == :running and is_nil(u.deleted_at)
+    )
+  end
+
+  # `user_id` was not always in the args (#1758). The owner is what
   # this read discovers, so no tenant can scope it; hence the maintenance pool.
   # ponytail: legacy bridge, delete once no pre-#1758 export job can be in flight.
   #
   # Refuses where RLS is enforced and no maintenance pool exists: there the read
   # returns nil, which is indistinguishable from "row gone", and the export
   # would sit :pending forever behind `account_exports_one_active_per_user`.
+  defp owner(%{"user_id" => user_id}), do: user_id
+
   defp owner(%{"export_id" => id}) do
     if Repo.tenancy_unsafe?() do
       {:error, :tenancy_unsafe}
@@ -90,76 +198,82 @@ defmodule Engram.Workers.AccountExport do
     end
   end
 
-  defp fetch_for_worker(id, user_id) do
-    case Repo.with_tenant!(user_id, fn -> Repo.get(Schema, id) end) do
-      nil ->
-        {:error, :not_found}
-
-      %Schema{} = schema ->
-        {:ok, Repo.preload(schema, :user)}
-    end
-  end
+  defp fetch(id, user_id), do: Repo.with_tenant!(user_id, fn -> Repo.get(Schema, id) end)
 
   # `mode: :savepoint`: an Oban retry of a :failed export, after the user has
   # requested a new one, trips `account_exports_one_active_per_user` on the
   # flip to :running. Without a savepoint `with_tenant/2`'s role reset dies
-  # with 25P02 and the job crashes instead of reaching `handle_failure/3`.
-  defp save(changeset) do
-    Repo.with_tenant!(changeset.data.user_id, fn ->
-      Repo.update(changeset, mode: :savepoint)
+  # with 25P02 and the job crashes instead of failing the export.
+  defp start(export) do
+    # A kept upload would only be aborted twice, and the bucket's own rule ends
+    # one that could not be aborted here.
+    Enum.each(export.s3_upload_ids || [], fn upload ->
+      case Store.abort(upload) do
+        :ok -> :ok
+        {:error, reason} -> warn("could not drop a stale upload", export, reason)
+      end
     end)
+
+    changeset = Schema.changeset(export, %{status: :running, s3_upload_ids: []})
+    Repo.with_tenant!(export.user_id, fn -> Repo.update(changeset, mode: :savepoint) end)
   end
 
-  defp mark_running(%Schema{} = export) do
-    export
-    |> Schema.changeset(%{status: :running})
-    |> save()
+  defp save_progress(export, fields) do
+    set = [updated_at: DateTime.utc_now()] ++ Map.to_list(fields)
+    if update_active(export, set) == 0, do: raise(InterruptedError, reason: :gone)
+    :ok
   end
 
-  defp mark_ready(%Schema{} = export, parts, total_bytes) do
+  defp update_active(export, set) do
+    {n, _} =
+      Repo.with_tenant!(export.user_id, fn -> Repo.update_all(active(export), set: set) end)
+
+    n
+  end
+
+  # The email is queued with the flip to :ready or not at all.
+  defp finish(export, archives, bytes) do
     now = DateTime.utc_now()
 
-    export
-    |> Schema.changeset(%{
+    set = [
       status: :ready,
-      s3_keys: parts,
+      s3_keys: archives,
       s3_upload_ids: [],
-      size_bytes: total_bytes,
+      size_bytes: bytes,
+      error_reason: nil,
       ready_at: now,
-      expires_at: DateTime.add(now, @ready_ttl_seconds, :second)
-    })
-    |> save()
+      expires_at: DateTime.add(now, Export.ready_ttl_seconds(), :second),
+      updated_at: now
+    ]
+
+    Repo.with_tenant!(export.user_id, fn ->
+      case Repo.update_all(active(export), set: set) do
+        {1, _} ->
+          if archives != [], do: AccountExportEmail.enqueue!(export)
+          :ok
+
+        {0, _} ->
+          :gone
+      end
+    end)
+    |> case do
+      :ok -> :ok
+      :gone -> raise InterruptedError, reason: :gone
+    end
   end
 
-  # Task 14 fills this in (looks at `s3_upload_ids` and calls
-  # `Storage.adapter().abort_multipart_upload/2` so a previous attempt
-  # crash doesn't leave dangling parts).
-  defp abort_stale_multiparts(_export), do: :ok
+  defp fail(export, reason) do
+    export = fetch(export.id, export.user_id)
+    if export, do: Export.fail(export, reason), else: :ok
+  end
 
-  # Task 16 wires `Engram.Mailer.send_export_ready/2`. No-op for now
-  # so the happy path completes end-to-end without dragging in mailer
-  # setup.
-  defp maybe_send_email(_export), do: :ok
-
-  # Minimal failure handling. Task 14 expands this with abort-multipart
-  # + structured error categorisation. For now we just tombstone the
-  # row so the user sees `:failed` instead of a stuck `:running`, and
-  # bubble the original error up to Oban so retry/backoff still kicks
-  # in.
-  defp handle_failure(id, user_id, reason) do
-    case Repo.with_tenant!(user_id, fn -> Repo.get(Schema, id) end) do
-      nil ->
-        :ok
-
-      %Schema{} = export ->
-        export
-        |> Schema.changeset(%{
-          status: :failed,
-          error_reason: inspect(reason)
-        })
-        |> save()
-    end
-
-    {:error, reason}
+  defp warn(message, export, reason) do
+    Logger.warning(
+      "account export: #{message}",
+      Metadata.with_category(:warning, :data,
+        user_id: export.user_id,
+        reason: Metadata.safe_reason(reason)
+      )
+    )
   end
 end

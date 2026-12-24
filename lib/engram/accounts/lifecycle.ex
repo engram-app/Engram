@@ -234,6 +234,13 @@ defmodule Engram.Accounts.Lifecycle do
     # anything a failure leaves.
     :ok = wipe_staging(user)
 
+    # Step 3c: exports in a bucket of their own, which `user_prefixes/1` does
+    # not list either (it covers the ones in the attachments bucket). An export
+    # still being written stops on `deleted_at` and deletes what it stored.
+    _ =
+      if bucket = Storage.export_bucket(),
+        do: wipe_storage_prefix(user, Storage.export_prefix(user.id), bucket: bucket)
+
     # Read before Step 4 deletes the row: the answer a delete_account feedback
     # submit stashed there is sent only once the delete commits.
     profile =
@@ -462,16 +469,20 @@ defmodule Engram.Accounts.Lifecycle do
     :ok
   end
 
+  # `delete_prefix/2` is optional: an adapter without buckets has only the plain one.
+  defp delete_prefix(prefix, []), do: Storage.adapter().delete_prefix(prefix)
+  defp delete_prefix(prefix, opts), do: Storage.adapter().delete_prefix(prefix, opts)
+
   # Single retry on first failure. Second failure: log, and
   # `Storage.delete_user_blobs/2` stops there, leaving `<user_id>/` for the
   # orphan sweep to find and retry.
-  defp wipe_storage_prefix(user, prefix) do
-    case Storage.adapter().delete_prefix(prefix) do
+  defp wipe_storage_prefix(user, prefix, opts \\ []) do
+    case delete_prefix(prefix, opts) do
       {:ok, _count} = ok ->
         ok
 
       {:error, first_reason} ->
-        case Storage.adapter().delete_prefix(prefix) do
+        case delete_prefix(prefix, opts) do
           {:ok, count} ->
             Logger.warning(
               "Storage prefix delete succeeded on retry during hard-delete",

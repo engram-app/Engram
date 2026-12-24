@@ -31,6 +31,57 @@ defmodule Engram.Accounts.ExportTest do
     |> Repo.insert!(skip_tenant_check: true)
   end
 
+  defp update!(changeset), do: Repo.update!(changeset, skip_tenant_check: true)
+
+  defp put_env(key, value) do
+    prev = Application.fetch_env(:engram, key)
+    Application.put_env(:engram, key, value)
+
+    on_exit(fn ->
+      case prev do
+        {:ok, v} -> Application.put_env(:engram, key, v)
+        :error -> Application.delete_env(:engram, key)
+      end
+    end)
+  end
+
+  describe "enabled?/0" do
+    test "SaaS needs a bucket of its own, self-host does not" do
+      put_env(:billing_enabled, true)
+      put_env(:storage_export_bucket, nil)
+      refute Export.enabled?()
+
+      put_env(:storage_export_bucket, "exports")
+      assert Export.enabled?()
+
+      put_env(:storage_export_bucket, "")
+      refute Export.enabled?()
+
+      put_env(:billing_enabled, false)
+      assert Export.enabled?()
+    end
+  end
+
+  describe "overview/1" do
+    test "says whether a new one can be asked for, and when" do
+      user = insert(:user) |> as_pro()
+      assert %{exports: [], blocked: nil, retry_at: nil} = Export.overview(user)
+
+      at = DateTime.add(DateTime.utc_now(), -3600, :second)
+      insert_export!(user, :ready, inserted_at: at)
+      assert %{exports: [_], blocked: :rate_exceeded, retry_at: retry_at} = Export.overview(user)
+      assert DateTime.diff(retry_at, at, :hour) == 24
+
+      other = insert(:user) |> as_pro()
+      {:ok, _} = Export.request(other)
+      assert %{blocked: :already_running} = Export.overview(other)
+
+      free = insert(:user)
+      insert_export!(free, :ready)
+      assert %{blocked: :lifetime_exceeded, retry_at: nil} = Export.overview(free)
+    end
+  end
+
   describe "request/1" do
     test "inserts pending row + enqueues worker" do
       user = insert(:user)
@@ -129,6 +180,48 @@ defmodule Engram.Accounts.ExportTest do
       assert {:ok, _} = Export.request(user)
     end
 
+    test "a free user's only export survives one that gave them nothing" do
+      yesterday = DateTime.add(DateTime.utc_now(), -5, :day)
+
+      missed = insert(:user)
+      insert_export!(missed, :expired, inserted_at: yesterday)
+      assert {:ok, _} = Export.request(missed)
+
+      empty = insert(:user)
+      insert_export!(empty, :ready) |> Ecto.Changeset.change(size_bytes: 0) |> update!()
+      assert {:ok, _} = Export.request(empty)
+
+      used = insert(:user)
+
+      insert_export!(used, :expired, inserted_at: yesterday)
+      |> Ecto.Changeset.change(downloaded_at: DateTime.utc_now())
+      |> update!()
+
+      assert {:error, :lifetime_exceeded} = Export.request(used)
+    end
+
+    test "trashed files and trashed vaults do not count towards the size cap" do
+      user = insert(:user)
+      vault = insert(:vault, user: user)
+      gone = insert(:vault, user: user, deleted_at: DateTime.utc_now(:second))
+      insert(:attachment, user: user, vault: gone, size_bytes: 2_000_000_000)
+
+      insert(:attachment,
+        user: user,
+        vault: vault,
+        size_bytes: 2_000_000_000,
+        deleted_at: DateTime.utc_now(:second)
+      )
+
+      assert {:ok, _} = Export.request(user)
+    end
+
+    test "switched off: refused, nothing queued" do
+      put_env(:account_export, false)
+      assert {:error, :disabled} = Export.request(insert(:user))
+      assert all_enqueued(worker: Engram.Workers.AccountExport) == []
+    end
+
     test "second concurrent request -> :already_running via unique index" do
       user = insert(:user) |> as_pro()
       {:ok, _} = Export.request(user)
@@ -219,7 +312,7 @@ defmodule Engram.Accounts.ExportTest do
       }
     end
 
-    test "saas → returns fresh 1h signed URL keyed by part" do
+    test "saas → returns fresh 5-minute signed URL keyed by part" do
       user = insert(:user) |> as_pro()
 
       export =
@@ -231,7 +324,13 @@ defmodule Engram.Accounts.ExportTest do
 
       expect(Engram.MockStorage, :sign_url, fn key, opts ->
         assert key == "exports/#{user.id}/abc/main.part-1of1.zip"
-        assert Keyword.get(opts, :ttl) == 3600
+        assert Keyword.get(opts, :ttl) == 300
+
+        assert {"response-content-disposition", disposition} =
+                 List.keyfind(opts[:query], "response-content-disposition", 0)
+
+        assert disposition =~ ~r/^attachment; filename="engram-export-[0-9-]{10}-1\.zip"$/
+
         "https://signed.example/" <> key <> "?sig=abc"
       end)
 

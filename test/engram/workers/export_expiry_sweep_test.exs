@@ -1,7 +1,7 @@
 defmodule Engram.Workers.ExportExpirySweepTest do
   @moduledoc """
   #859: an account export is a complete archive of a user's personal data.
-  Expired exports (past the 7-day download window) previously persisted in
+  Expired exports (past the 3-day download window) previously persisted in
   S3 indefinitely; the sweep was only ever a TODO comment in AccountExport
   ("Task 15"). GDPR-retention bug, not hygiene.
 
@@ -156,6 +156,64 @@ defmodule Engram.Workers.ExportExpirySweepTest do
     row = reload!(export)
     assert row.status == :expired
     assert row.s3_keys == [%{"part" => 1}]
+  end
+
+  test "what a failed export left behind goes too: archives and open uploads", %{user: user} do
+    k = put_blob!("exports/#{user.id}/left.zip")
+    open = "exports/#{user.id}/open.zip"
+    {:ok, upload_id} = InMemory.start_multipart(open, [])
+
+    export =
+      insert_export!(user, %{
+        status: :failed,
+        s3_keys: [%{"key" => k}],
+        s3_upload_ids: [%{"key" => open, "upload_id" => upload_id}]
+      })
+
+    assert :ok = perform_job(ExportExpirySweep, %{})
+    refute InMemory.exists?(k)
+    refute InMemory.multipart_open?(open)
+    assert %{status: :failed, s3_keys: [], s3_upload_ids: []} = reload!(export)
+  end
+
+  test "an upload completed by a job killed before it said so is deleted", %{user: user} do
+    k = put_blob!("exports/#{user.id}/unsaid.zip")
+
+    insert_export!(user, %{
+      status: :failed,
+      s3_upload_ids: [%{"key" => k, "upload_id" => "completed-already"}]
+    })
+
+    # What S3 answers for an upload that was completed.
+    Engram.Test.HookedStorage.install()
+
+    Engram.Test.HookedStorage.hook({:abort_multipart_upload, 2}, fn _ ->
+      {:error, :no_such_upload}
+    end)
+
+    assert :ok = perform_job(ExportExpirySweep, %{})
+    refute InMemory.exists?(k)
+  end
+
+  test "an export whose job is gone is failed, one still queued is not", %{user: user} do
+    long_ago = DateTime.add(DateTime.utc_now(), -2, :hour)
+    stuck = insert_export!(user, %{status: :running, expires_at: nil})
+    queued = insert_export!(insert(:user), %{status: :running, expires_at: nil})
+    fresh = insert_export!(insert(:user), %{status: :pending, expires_at: nil})
+
+    for e <- [stuck, queued] do
+      e |> Ecto.Changeset.change(updated_at: long_ago) |> Repo.update!(skip_tenant_check: true)
+    end
+
+    {:ok, _} =
+      %{"export_id" => queued.id, "user_id" => queued.user_id}
+      |> Engram.Workers.AccountExport.new()
+      |> Oban.insert()
+
+    assert :ok = perform_job(ExportExpirySweep, %{})
+    assert reload!(stuck).status == :failed
+    assert reload!(queued).status == :running
+    assert reload!(fresh).status == :pending
   end
 
   test "one export raising does not block the rest", %{user: user} do
