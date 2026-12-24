@@ -338,6 +338,7 @@ defmodule EngramWeb.McpController do
   defp legacy_gate(conn, header, params) do
     if is_binary(header) and header not in @supported_protocol_versions do
       conn
+      |> assign(:reject_reason, "mcp unsupported version #{safe_header_label(header)}")
       |> put_status(400)
       |> send_jsonrpc_error(
         jsonrpc_id(params["id"]),
@@ -539,7 +540,12 @@ defmodule EngramWeb.McpController do
       %{"code" => code, "message" => message}
       |> then(&if data, do: Map.put(&1, "data", data), else: &1)
 
+    # On the request's log line, which otherwise says 400 and nothing else.
+    # Never `bodyValue`: for `Mcp-Name` it is a tool argument.
+    detail = data && (data["header"] || data["requested"])
+
     conn
+    |> assign(:reject_reason, Enum.join(["mcp", message | List.wrap(detail)], " "))
     |> put_status(400)
     |> json(%{"jsonrpc" => "2.0", "id" => id, "error" => error})
   end

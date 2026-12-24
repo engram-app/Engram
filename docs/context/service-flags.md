@@ -415,6 +415,8 @@ Each node logs one line per changed key, `:data` category, warning level
 ```
 
 e.g. `service flag changed key=trash_purge old=false new=true source=appconfig`.
+A node that has just booted compares against nothing, so it logs `service flag
+loaded key=<key>` at info instead, one line per key with its starting value.
 Expect one line per running task (web and worker) within about a minute of
 the apply. `paused_accounts` logs counts and HMAC-hashed ids, never a raw id:
 `old=1 new=2 added=[<hash>] removed=[] source=appconfig`; match a user with
