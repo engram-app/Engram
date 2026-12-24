@@ -402,6 +402,34 @@ defmodule Engram.Analytics.EventLogTest do
       assert Enum.find(rollups, &(&1.last_date == d2)).notes == 2
     end
 
+    # A daily row can outlive an objection (a snapshot that read its users
+    # just before it): it expires like any other, but leaves no monthly total.
+    test "an opted-out user's daily rows are deleted without being folded" do
+      alias Engram.Insights.{UserDailyMetric, UserMonthlyMetric}
+      alias Engram.Insights.{VaultDailyMetric, VaultMonthlyMetric}
+
+      opted = insert(:user, analytics_opt_out_at: DateTime.utc_now())
+      other = insert(:user)
+      old = Date.add(Date.utc_today(), -92)
+
+      for u <- [opted, other] do
+        vault = insert(:vault, user: u)
+        Repo.insert!(%UserDailyMetric{user_id: u.id, date: old, searches: 1})
+
+        Repo.insert!(
+          %VaultDailyMetric{vault_id: vault.id, user_id: u.id, date: old, notes: 1},
+          skip_tenant_check: true
+        )
+      end
+
+      assert {:ok, 0} = perform_job(AnalyticsEventsPrune, %{})
+
+      assert Repo.aggregate(UserDailyMetric, :count) == 0
+      assert Repo.aggregate(VaultDailyMetric, :count) == 0
+      assert Repo.all(from(m in UserMonthlyMetric, select: m.user_id)) == [other.id]
+      assert Repo.all(from(m in VaultMonthlyMetric, select: m.user_id)) == [other.id]
+    end
+
     test "with the analytics_raw_retention flag false, daily metrics keep the old windows" do
       alias Engram.Insights.{UserDailyMetric, UserMonthlyMetric}
 

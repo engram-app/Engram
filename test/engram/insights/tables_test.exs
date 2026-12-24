@@ -4,7 +4,9 @@ defmodule Engram.Insights.TablesTest do
   alias Engram.Analytics.Event
   alias Engram.Insights.RoleChange
   alias Engram.Insights.UserDailyMetric
+  alias Engram.Insights.UserMonthlyMetric
   alias Engram.Insights.VaultDailyMetric
+  alias Engram.Insights.VaultMonthlyMetric
 
   defp count(schema), do: Repo.aggregate(schema, :count)
 
@@ -59,6 +61,27 @@ defmodule Engram.Insights.TablesTest do
     assert Repo.all(from(e in Event, select: e.user_id)) == [other.id]
     assert Repo.all(from(m in UserDailyMetric, select: m.user_id)) == [other.id]
     assert count(VaultDailyMetric) == 0
+  end
+
+  test "opting out deletes the user's monthly totals, and only theirs" do
+    user = insert(:user)
+    other = insert(:user)
+    month = Date.beginning_of_month(Date.utc_today())
+
+    for u <- [user, other] do
+      vault = insert(:vault, user: u)
+      Repo.insert!(%UserMonthlyMetric{user_id: u.id, month: month, last_date: month})
+
+      Repo.insert!(
+        %VaultMonthlyMetric{vault_id: vault.id, user_id: u.id, month: month, last_date: month},
+        skip_tenant_check: true
+      )
+    end
+
+    {:ok, _} = Engram.Accounts.set_analytics_opt_out(user)
+
+    assert Repo.all(from(m in UserMonthlyMetric, select: m.user_id)) == [other.id]
+    assert Repo.all(from(m in VaultMonthlyMetric, select: m.user_id)) == [other.id]
   end
 
   test "an anonymous event has no user" do

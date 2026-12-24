@@ -293,6 +293,44 @@ defmodule Engram.Workers.DailySnapshotTest do
     assert Repo.aggregate(VaultDailyMetric, :count) == 0
   end
 
+  # Opt-outs from before the monthly totals were deleted with the rest: the
+  # rows were kept. No step by hand: the next daily run clears them.
+  test "deletes everything still held on users who opted out earlier, and only theirs" do
+    alias Engram.Insights.{UserMonthlyMetric, VaultMonthlyMetric}
+
+    opted = insert(:user, analytics_opt_out_at: DateTime.add(DateTime.utc_now(), -60, :day))
+    other = insert(:user)
+    month = ~D[2026-01-01]
+
+    for u <- [opted, other] do
+      vault = insert(:vault, user: u)
+      Repo.insert!(%Event{user_id: u.id, event: "note_created", props: %{}})
+      Repo.insert!(%UserDailyMetric{user_id: u.id, date: month})
+      Repo.insert!(%UserMonthlyMetric{user_id: u.id, month: month, last_date: month})
+
+      for row <- [
+            %VaultDailyMetric{vault_id: vault.id, user_id: u.id, date: month},
+            %VaultMonthlyMetric{vault_id: vault.id, user_id: u.id, month: month, last_date: month}
+          ],
+          do: Repo.insert!(row, skip_tenant_check: true)
+    end
+
+    for _ <- 1..2 do
+      assert :ok = run_job()
+
+      for schema <- [
+            Event,
+            UserDailyMetric,
+            VaultDailyMetric,
+            UserMonthlyMetric,
+            VaultMonthlyMetric
+          ] do
+        owners = Repo.all(from(r in schema, distinct: true, select: r.user_id))
+        assert owners == [other.id], "#{inspect(schema)} holds rows of #{inspect(owners)}"
+      end
+    end
+  end
+
   test "is idempotent: a second run updates the same rows" do
     user = insert(:user)
     vault = insert(:vault, user: user)

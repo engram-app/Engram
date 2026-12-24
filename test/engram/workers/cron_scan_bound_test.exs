@@ -33,7 +33,7 @@ defmodule Engram.Workers.CronScanBoundTest do
     Engram.Workers.OrphanSweep =>
       "250 scroll pages and 250 chunk pages per run, plus one 1,000-row notes_path_tomb page of trashed notes (partial index, pinned: sorts off so no other plan serves the order), each resuming at a persisted cursor; tenants from one facet request",
     Engram.Workers.DailySnapshot =>
-      "copies vaults whose change_seq is unchanged; note counts and bytes from note_index_state",
+      "copies vaults whose change_seq is unchanged; note counts and bytes from note_index_state; one read of the opted-out users, then deletes by user_id index",
     Engram.Workers.PostHogPersonSync =>
       "account facts; note counts and bytes from note_index_state (narrow), small tables otherwise",
     Engram.Workers.ClientLogsPruner => "batched deletes, 20 batches per run",

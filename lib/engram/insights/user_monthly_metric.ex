@@ -2,6 +2,7 @@ defmodule Engram.Insights.UserMonthlyMetric do
   @moduledoc """
   One account's totals for one month, folded from `user_daily_metrics` as
   each day passes its 90-day retention (`Engram.Workers.AnalyticsEventsPrune`).
+  Deleted when the user opts out of analytics, like the daily rows.
   """
   use Ecto.Schema
 

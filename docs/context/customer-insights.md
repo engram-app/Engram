@@ -20,8 +20,10 @@ Event names and props are in `product-activity-analytics.md`.
    `account_deleted`'s plan as free/paid. Props pass an ALLOWLIST of bounded
    keys (`EventLog.allowed_keys/0`), strings cut at 64 chars: free text, a
    feedback reply address and any new unlisted prop are dropped until
-   someone lists them. Opting out deletes the user's rows here and in both
-   snapshot tables. The web app's own funnel events (paywall, checkout,
+   someone lists them. Opting out deletes the user's rows here, in both
+   snapshot tables and in both monthly tables; the daily snapshot job
+   deletes any left on users who opted out earlier
+   (`Accounts.delete_opted_out_analytics/0`). The web app's own funnel events (paywall, checkout,
    onboarding steps, connects) arrive through `POST /api/analytics/events`
    (browser session only, schema mirrored from `events.ts` in
    `Analytics.ClientEvents`, recorded here only, never forwarded to

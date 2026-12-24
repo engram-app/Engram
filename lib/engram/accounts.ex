@@ -330,8 +330,8 @@ defmodule Engram.Accounts do
   operator handling a privacy@ request runs it from a release shell:
   `{:ok, u} = find_by_normalized_email(EmailNormalizer.normalize(email))`, then
   `set_analytics_opt_out(u)`. A repeat keeps the original time and queues
-  erasure again. Our own copy (`analytics_events` and the daily snapshots) is
-  deleted with it, so withdrawing the objection later brings nothing back. The
+  erasure again. Our own copy (`analytics_events`, the daily snapshots and
+  their monthly totals) is deleted with it, so withdrawing the objection later brings nothing back. The
   stamp, the deletes and the erasure jobs commit together or not at all.
   """
   @spec set_analytics_opt_out(User.t()) :: {:ok, User.t()} | {:error, term()}
@@ -351,18 +351,58 @@ defmodule Engram.Accounts do
     end)
   end
 
-  # Our own copy goes with the PostHog person: the event log and the daily
-  # snapshots. Not tenant tables (no RLS), so no tenant scope applies.
+  # Everything we hold on a user's activity: the event log, the daily
+  # snapshots and the monthly totals folded from them. Not tenant tables (no
+  # RLS), so no tenant scope applies. Daily before monthly: a fold in flight
+  # (`AnalyticsEventsPrune`) holds the daily rows it deletes, so the daily
+  # delete waits for it and the monthly one then sees what it wrote.
+  @analytics_history [
+    Engram.Analytics.Event,
+    Engram.Insights.UserDailyMetric,
+    Engram.Insights.VaultDailyMetric,
+    Engram.Insights.UserMonthlyMetric,
+    Engram.Insights.VaultMonthlyMetric
+  ]
+
+  # Our own copy goes with the PostHog person.
   defp delete_analytics_history(user_id) do
-    for schema <- [
-          Engram.Analytics.Event,
-          Engram.Insights.UserDailyMetric,
-          Engram.Insights.VaultDailyMetric
-        ] do
+    for schema <- @analytics_history do
       Repo.delete_all(from(r in schema, where: r.user_id == ^user_id))
     end
 
     :ok
+  end
+
+  @opted_out_chunk 100
+
+  @doc """
+  Deletes whatever analytics history is still held on users who objected, and
+  returns the rows deleted. `set_analytics_opt_out/1` deletes it on the spot;
+  this heals what that missed: users who opted out before the monthly totals
+  were part of it, and a snapshot that read its users just before an
+  objection. Idempotent; run daily by `Engram.Workers.DailySnapshot`. Reads
+  the opted-out users once, then deletes by `user_id` index, a chunk of users
+  a statement. The flag is re-checked in each delete, so a user who has since
+  consented again keeps their new rows.
+  """
+  @spec delete_opted_out_analytics() :: non_neg_integer()
+  def delete_opted_out_analytics do
+    from(u in User, where: not is_nil(u.analytics_opt_out_at), select: u.id)
+    |> Repo.all()
+    |> Enum.chunk_every(@opted_out_chunk)
+    |> Enum.reduce(0, fn ids, total ->
+      Enum.reduce(@analytics_history, total, fn schema, acc ->
+        {n, _} =
+          from(r in schema,
+            join: u in User,
+            on: u.id == r.user_id,
+            where: r.user_id in ^ids and not is_nil(u.analytics_opt_out_at)
+          )
+          |> Repo.delete_all()
+
+        acc + n
+      end)
+    end)
   end
 
   @doc """
