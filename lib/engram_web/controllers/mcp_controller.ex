@@ -1622,6 +1622,11 @@ defmodule EngramWeb.McpController do
   defp run_metered(%{name: name} = tool, user, args, conn) when name in @unmetered_tools,
     do: dispatch_tool(tool, user, args, conn)
 
+  # A read of no paths reads nothing, so it spends nothing.
+  defp run_metered(%{name: name} = tool, user, %{"paths" => []} = args, conn)
+       when name in ~w(get_notes read_notes),
+       do: dispatch_tool(tool, user, args, conn)
+
   defp run_metered(tool, user, args, conn) do
     result = dispatch_tool(tool, user, args, conn)
 

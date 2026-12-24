@@ -434,7 +434,7 @@ defmodule Engram.ServiceConfig.Flags do
   defp log_loaded(flags, source) do
     Enum.each(flags, fn {key, _} ->
       Logger.info(
-        "service flag loaded key=#{key} #{shown(key, %{}, flags)} source=#{source}",
+        flag_line("loaded", key, %{}, flags, source),
         :info |> Metadata.with_category(:data) |> Metadata.ship_to_loki()
       )
     end)
@@ -446,11 +446,14 @@ defmodule Engram.ServiceConfig.Flags do
     |> Enum.reject(&(old[&1] == new[&1]))
     |> Enum.each(fn key ->
       Logger.warning(
-        "service flag changed key=#{key} #{shown(key, old, new)} source=#{source}",
+        flag_line("changed", key, old, new, source),
         Metadata.with_category(:warning, :data)
       )
     end)
   end
+
+  defp flag_line(verb, key, old, new, source),
+    do: "service flag #{verb} key=#{key} #{shown(key, old, new)} source=#{source}"
 
   # paused_accounts: counts and hashed ids, never a raw id.
   defp shown(:paused_accounts, old, new) do

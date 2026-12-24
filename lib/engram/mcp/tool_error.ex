@@ -113,15 +113,6 @@ defmodule Engram.MCP.ToolError do
 
   def result(message) when is_binary(message), do: result({:tool_error, message})
 
-  @doc """
-  The code `result/1` tags `error` with, for metrics: always one of `codes/0`,
-  never message text.
-  """
-  @spec code(t()) :: code()
-  def code({code, _message}) when code in @codes, do: code
-  def code({code, _message, _meta}) when code in @codes, do: code
-  def code(_bare_or_unknown), do: :tool_error
-
   @doc "The code a `result/1` map carries."
   @spec result_code(result()) :: String.t()
   def result_code(%{"_meta" => %{@meta_key => code}}), do: code

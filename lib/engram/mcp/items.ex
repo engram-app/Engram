@@ -278,7 +278,7 @@ defmodule Engram.MCP.Items do
 
   defp failed(error, item) do
     message = ToolError.message(error)
-    code = Atom.to_string(ToolError.code(error))
+    code = error |> ToolError.result() |> ToolError.result_code()
     item = Map.merge(item, %{"ok" => false, "error" => message, "error_code" => code})
     {:error, error, item}
   end
