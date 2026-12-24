@@ -5,9 +5,11 @@ import { makeUser } from "./account/section-test-helpers";
 import AccountPage from "./account-page";
 
 vi.mock("@clerk/react", () => ({
-	useUser: () => ({ user: makeUser(), isLoaded: true }),
+	useUser: () => ({
+		user: makeUser({ getSessions: vi.fn().mockResolvedValue([]) }),
+		isLoaded: true,
+	}),
 	useReverification: (fn: unknown) => fn,
-	useSessionList: () => ({ isLoaded: true, sessions: [] }),
 	useSession: () => ({ session: { id: "sess_current" } }),
 	useClerk: () => ({ signOut: vi.fn().mockResolvedValue({}) }),
 }));

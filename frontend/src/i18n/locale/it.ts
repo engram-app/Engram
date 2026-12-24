@@ -1219,6 +1219,7 @@ export default {
 	"Session revoked": "Sessione terminata",
 	"Could not revoke": "Impossibile terminare",
 	"Active sessions": "Sessioni attive",
+	"Could not load your sessions. Try again.": "Impossibile caricare le tue sessioni. Riprova.",
 	"Devices signed in to your account.": "Dispositivi collegati al tuo account.",
 	"{device} · {browser}": "{device} · {browser}",
 	Device: "Dispositivo",

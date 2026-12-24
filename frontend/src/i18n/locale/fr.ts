@@ -1220,6 +1220,7 @@ export default {
 	"Session revoked": "Session invalidée",
 	"Could not revoke": "Impossible d'invalider",
 	"Active sessions": "Sessions actives",
+	"Could not load your sessions. Try again.": "Impossible de charger tes sessions. Réessaie.",
 	"Devices signed in to your account.": "Appareils connectés à ton compte.",
 	"{device} · {browser}": "{device} · {browser}",
 	Device: "Appareil",

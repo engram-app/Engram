@@ -1205,6 +1205,8 @@ export default {
 	"Session revoked": "Sitzung beendet",
 	"Could not revoke": "Konnte Sitzung nicht beenden",
 	"Active sessions": "Aktive Sitzungen",
+	"Could not load your sessions. Try again.":
+		"Deine Sitzungen konnten nicht geladen werden. Versuche es erneut.",
 	"Devices signed in to your account.": "Geräte, die mit deinem Konto verbunden sind.",
 	"{device} · {browser}": "{device} · {browser}",
 	Device: "Gerät",

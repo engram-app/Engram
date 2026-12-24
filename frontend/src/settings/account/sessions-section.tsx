@@ -1,37 +1,41 @@
-import { useSession, useSessionList } from "@clerk/react";
-import type { SessionResource, SessionWithActivitiesResource } from "@clerk/shared/types";
+import { useSession, useUser } from "@clerk/react";
+import type { SessionWithActivitiesResource } from "@clerk/shared/types";
+import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useT } from "@/i18n/locale-provider";
 import { notify } from "@/lib/notify";
 import { SettingsSectionCard } from "./section-card";
 
-function hasActivities(s: SessionResource): s is SessionResource & SessionWithActivitiesResource {
-	// Only revoke() is required. `latestActivity` comes from the CDN-loaded
-	// clerk-js runtime, which nothing in this repo can typecheck or test, and the
-	// row below already falls back to "Device · Browser" without it — gating on
-	// it would empty the whole list (and the ability to sign other devices out)
-	// the first time a Clerk build set it conditionally.
-	return "revoke" in s && typeof s.revoke === "function";
-}
+// Clerk also returns ended, expired and revoked sessions.
+const SIGNED_IN = new Set(["active", "pending"]);
 
 export function SessionsSection() {
 	const { t } = useT();
-	const { isLoaded, sessions } = useSessionList();
+	const { user } = useUser();
 	const { session: active } = useSession();
 
-	if (!isLoaded) {
+	// `user.getSessions()` covers every device. `useSessionList()` holds only the
+	// sessions of this browser, so a sign-in elsewhere never showed up here.
+	const { data, isError } = useQuery({
+		queryKey: ["account-sessions", user?.id],
+		queryFn: () => user?.getSessions() ?? [],
+		enabled: Boolean(user),
+	});
+	// Clerk caches `getSessions()` on the user object, so asking again after a
+	// revoke returns the same list. Drop the row here instead.
+	const [revoked, setRevoked] = useState<readonly string[]>([]);
+
+	if (!(data || isError)) {
 		return null;
 	}
 
-	// `useSessionList()` is typed as `SessionResource[]`, but at runtime returns
-	// session-with-activities resources carrying `latestActivity` + `revoke()`.
-	// Checked rather than declared, so a Clerk build that stops sending revoke()
-	// drops that row instead of throwing when the button is pressed.
-	const list = (sessions ?? []).filter(hasActivities);
+	const list = (data ?? []).filter((s) => SIGNED_IN.has(s.status) && !revoked.includes(s.id));
 
 	async function revoke(s: SessionWithActivitiesResource) {
 		try {
 			await s.revoke();
+			setRevoked((ids) => [...ids, s.id]);
 			notify.success(t("Session revoked"));
 		} catch {
 			notify.error(t("Could not revoke"));
@@ -43,6 +47,11 @@ export function SessionsSection() {
 			title={t("Active sessions")}
 			description={t("Devices signed in to your account.")}
 		>
+			{isError ? (
+				<p className="text-destructive text-sm" role="alert">
+					{t("Could not load your sessions. Try again.")}
+				</p>
+			) : null}
 			<ul className="space-y-2">
 				{list.map((s) => {
 					const a = s.latestActivity;

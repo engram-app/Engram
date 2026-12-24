@@ -9,7 +9,7 @@ _Last verified: 2026-09-05 (live AWS + Qdrant Cloud read, baseline). Qdrant sect
 | Store | Identity | Backup mechanism | Verified state (2026-09-05, live) |
 |-------|----------|------------------|------------------------------|
 | **RDS Postgres** | `engram-prod` (PG 18.3, db.t4g.small, 20 GB, single-AZ) | Daily automated snapshots + PITR, 7-day retention, window 08:00–09:00 UTC | ✅ retention = 7d; **restore drill PASSED — RTO 7m34s, PITR RPO ~4 min, schema byte-identical** |
-| **S3 attachments** | `engram-saas-prod-attachments-751667630925` | Bucket versioning, noncurrent versions expire at 30 days | ✅ versioning **Enabled**; delete→restore proof **PASSED** (see below) |
+| **S3 attachments** | `engram-saas-prod-attachments-751667630925` | Bucket versioning, noncurrent versions expire at 55 days | ✅ versioning **Enabled**; delete→restore proof **PASSED** (see below) |
 | **Qdrant Cloud** | `engram-saas-prod-v3` (serves `QDRANT_URL`; mx1, 1 node, v1.19.2), plus `engram-saas-prod` and `-v2` | Cloud backups (volume snapshots), daily 15:00 UTC, 14-day retention, every prod cluster | ✅ schedules in TF with `delete_backups_on_destroy = false` (engram-infra `main/envs/prod/qdrant.tf`, checked 2026-10-25); **restore not drilled**. Re-embed from Postgres is the fallback (see below) |
 
 Single-AZ is intentional today (RPO/RTO accepted at current customer count; multi-AZ is the next step when traffic/SLO justify it — explicitly out of scope here).
@@ -45,7 +45,7 @@ Restored `rds:engram-prod-2026-09-05-08-14` into `engram-prod-drill255` (db.t4g.
 
 Proof run 2026-09-05 with the `engram-breakglass` identity: put, delete, confirm `NoSuchKey`, remove the delete marker, and the original came back md5-identical. The `engram-infra-operator` identity is control-plane only and gets `AccessDenied` on `s3:PutObject`; that separation is deliberate, do **not** broaden the operator policy.
 
-**Recovery window is 30 days, not forever.** The bucket lifecycle rule `expire-noncurrent-versions` sets `NoncurrentDays: 30`, so a deleted or overwritten attachment is recoverable for 30 days and then gone permanently. No cross-region replication at launch.
+**Recovery window is 55 days, not forever.** The bucket lifecycle rule `expire-noncurrent-versions` sets `NoncurrentDays: 55` (engram-infra `main/envs/prod/s3.tf`; 30 days of trash plus 55 stays under the 90 days the privacy policy promises), so a deleted or overwritten attachment is recoverable for 55 days after its blob goes and then gone permanently. No cross-region replication at launch.
 
 ### Qdrant Cloud: daily Cloud backups; re-embed is the fallback
 
