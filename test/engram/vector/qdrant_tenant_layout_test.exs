@@ -24,7 +24,7 @@ defmodule Engram.Vector.QdrantTenantLayoutTest do
   @vault "22222222-2222-2222-2222-222222222222"
 
   setup do
-    ServiceConfig.put_override(:qdrant_url, qdrant_url())
+    ServiceConfig.put_override(:qdrant_url, Engram.QdrantIntegration.url())
     ServiceConfig.put_override(:qdrant_reconcile_config, true)
     %{version: Qdrant.server_version()}
   end
@@ -141,7 +141,9 @@ defmodule Engram.Vector.QdrantTenantLayoutTest do
     |> Enum.chunk_every(500)
     |> Enum.each(fn batch ->
       {:ok, %{status: 200}} =
-        Req.put("#{qdrant_url()}/collections/#{col}/points?wait=true", json: %{points: batch})
+        Req.put("#{Engram.QdrantIntegration.url()}/collections/#{col}/points?wait=true",
+          json: %{points: batch}
+        )
     end)
 
     wait_indexed!(col, @n)
@@ -177,7 +179,7 @@ defmodule Engram.Vector.QdrantTenantLayoutTest do
 
   defp top(col, query, filter, params) do
     {:ok, %{status: 200, body: %{"result" => %{"points" => hits}}}} =
-      Req.post("#{qdrant_url()}/collections/#{col}/points/query",
+      Req.post("#{Engram.QdrantIntegration.url()}/collections/#{col}/points/query",
         json: %{query: query, using: "dense", filter: filter, limit: @k, params: params}
       )
 
@@ -185,7 +187,8 @@ defmodule Engram.Vector.QdrantTenantLayoutTest do
   end
 
   defp patch!(col, body) do
-    {:ok, %{status: 200}} = Req.patch("#{qdrant_url()}/collections/#{col}", json: body)
+    {:ok, %{status: 200}} =
+      Req.patch("#{Engram.QdrantIntegration.url()}/collections/#{col}", json: body)
   end
 
   # The optimizer builds the graph in the background; wait until every
@@ -204,10 +207,5 @@ defmodule Engram.Vector.QdrantTenantLayoutTest do
         Process.sleep(500)
         wait_indexed!(col, n, tries - 1)
     end
-  end
-
-  defp qdrant_url do
-    System.get_env("QDRANT_URL") ||
-      Application.get_env(:engram, :qdrant_url, "http://localhost:6333")
   end
 end

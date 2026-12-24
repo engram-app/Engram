@@ -16,7 +16,7 @@ defmodule Engram.Vector.QdrantDensePointIdsTest do
   @vault_id "22222222-2222-2222-2222-222222222222"
 
   setup do
-    ServiceConfig.put_override(:qdrant_url, qdrant_url())
+    ServiceConfig.put_override(:qdrant_url, Engram.QdrantIntegration.url())
 
     col =
       "engram_dense_ids_#{System.get_env("MIX_TEST_PARTITION")}_#{System.unique_integer([:positive])}"
@@ -61,9 +61,4 @@ defmodule Engram.Vector.QdrantDensePointIdsTest do
     do: %{id: id, vector: vector, payload: %{user_id: @user_id, vault_id: @vault_id}}
 
   defp keyword, do: %{indices: [1, 2], values: [1.0, 0.5]}
-
-  defp qdrant_url do
-    System.get_env("QDRANT_URL") ||
-      Application.get_env(:engram, :qdrant_url, "http://localhost:6333")
-  end
 end

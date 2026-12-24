@@ -1,6 +1,6 @@
 defmodule Engram.QdrantIntegration do
   @moduledoc """
-  What the real-Qdrant tests share: prod's limits on a test collection, and its
+  What the real-Qdrant tests share: the server, prod's limits on a test collection, and its
   drop when the test exits.
 
   `on_exit` runs in its own process, which does not see the test's
@@ -14,6 +14,13 @@ defmodule Engram.QdrantIntegration do
   alias Engram.ServiceConfig
   alias Engram.Vector.Qdrant
   alias Engram.Vector.QdrantLayout
+
+  @doc "The real server these tests run against."
+  @spec url() :: String.t()
+  def url do
+    System.get_env("QDRANT_URL") ||
+      Application.get_env(:engram, :qdrant_url, "http://localhost:6333")
+  end
 
   @doc """
   Turns on strict mode for `col` with prod's limits. `desired_strict/1` alone

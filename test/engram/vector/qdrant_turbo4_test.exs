@@ -21,7 +21,7 @@ defmodule Engram.Vector.QdrantTurbo4Test do
   @opts [user_id: @user_id, limit: 5]
 
   setup do
-    ServiceConfig.put_override(:qdrant_url, qdrant_url())
+    ServiceConfig.put_override(:qdrant_url, Engram.QdrantIntegration.url())
     ServiceConfig.put_override(:keyword_feed, true)
     ServiceConfig.put_override(:qdrant_keyword_probe, true)
     Engram.Cache.clear_local(:qdrant_keyword_vector)
@@ -93,7 +93,7 @@ defmodule Engram.Vector.QdrantTurbo4Test do
   # here would pass on a request that prod refuses.
   test "prod's limits are on: an add that asks for more time is refused", %{col: col} do
     assert {:ok, %{status: 400, body: %{"status" => %{"error" => error}}}} =
-             Req.put("#{qdrant_url()}/collections/#{col}/vectors/dense4",
+             Req.put("#{Engram.QdrantIntegration.url()}/collections/#{col}/vectors/dense4",
                params: [wait: true, timeout: 110],
                json: %{dense: %{size: @dims, distance: "Cosine", datatype: "turbo4"}},
                retry: false
@@ -220,10 +220,5 @@ defmodule Engram.Vector.QdrantTurbo4Test do
     assert Map.keys(stored(col, p.id)) == ["dense4"]
     assert {:ok, [%{qdrant_id: id}]} = Qdrant.search(col, p.vector["dense"], @opts)
     assert id == p.id
-  end
-
-  defp qdrant_url do
-    System.get_env("QDRANT_URL") ||
-      Application.get_env(:engram, :qdrant_url, "http://localhost:6333")
   end
 end
