@@ -129,6 +129,13 @@ defmodule Engram.Jobs do
     Engram.Workers.DeleteNoteIndex => [keys: [:note_id], period: :infinity, states: :incomplete],
     Engram.Workers.DataMigrationsRunner => [period: 3000, states: :incomplete],
     Engram.Workers.DrainStrandedTails => [period: 600, states: :incomplete],
+    # One drain: a run that leaves due notes queues its successor while
+    # executing, and the hourly cron entry joins a queued one.
+    Engram.Workers.TrashPurge => [
+      fields: [:worker],
+      period: :infinity,
+      states: [:available, :scheduled, :retryable]
+    ],
     # A trashed note whose strip raised inside the TrashPurge batch: one job
     # per note while it is live or discarded, so the batch hands a note off
     # once and Oban's attempts, backoff and discard are its only bookkeeping.

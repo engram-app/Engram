@@ -1,6 +1,6 @@
 defmodule Engram.Workers.TrashPurge do
   @moduledoc """
-  Hourly purge of notes trashed more than 30 days ago: each is STRIPPED
+  Paced purge of notes trashed more than 30 days ago: each is STRIPPED
   (`Engram.Notes.HardDelete.strip_trashed/2`), its content, children, index
   points and version blobs gone, its `notes` row kept as a tombstone.
   Attachments are never touched (shared, with their own trash and GC).
@@ -19,7 +19,20 @@ defmodule Engram.Workers.TrashPurge do
   `trash_purge` key is `true`.
 
   Paced: each run strips at most `@per_tenant` notes per owner and `@batch`
-  in all, oldest first; the next run takes the next ones. A tenant's window
+  in all, oldest first, one at a time, and stops after `@budget_ms`. A run
+  that leaves due notes queues the next one `@every_s` later (one queued at a
+  time, `Engram.Jobs`), so a backlog drains at up to 1,200 notes an hour, 600
+  for one owner, while each run stays bounded: 10,000 deleted notes take
+  about 17 hours. The hourly cron entry starts a drain and restarts a lost
+  one. A run where at least half the strips failed queues nothing: an outage
+  is retried hourly, not every few minutes.
+
+  The pace guards the database and the vector store. Each strip is a few
+  short transactions and one or two index deletes, the calls
+  `Engram.Workers.DeleteNoteIndex` already made when the note was trashed
+  (there two at a time and unpaced), here one at a time.
+
+  A tenant's window
   is the longer of 30 days and its plan's restore window
   (`Billing.trash_retention_days/1`), so nothing still restorable is
   stripped.
@@ -39,10 +52,11 @@ defmodule Engram.Workers.TrashPurge do
        `@held_slack` rows (room for notes held by a `TrashPurgeNote` job).
 
   So a run reads at most `@owners + 1` walk rows plus `batch * (per_tenant
-  + @held_slack)` note rows. An owner on a 365-day window with 200k
+  + @held_slack)` (6,000) note rows. An owner on a 365-day window with 200k
   not-yet-due notes costs one walk row. The next run resumes at the first
   owner left waiting, else after the walk; a walk that reached the end
-  starts over.
+  starts over. The cursor also carries whether an owner served earlier in the
+  walk has more due notes, so the drain goes on past the walk's end.
 
   Per-note isolation (T1c): a strip that raises hands its note to its own
   `Engram.Workers.TrashPurgeNote` job and the batch goes on. Discovery skips
@@ -58,7 +72,10 @@ defmodule Engram.Workers.TrashPurge do
   the time its turn comes is kept (`deleted_at` re-checked under the row
   lock). A failed index delete leaves the note for the next run.
   """
-  use Oban.Worker, queue: :maintenance, max_attempts: 3
+  use Oban.Worker,
+    queue: :maintenance,
+    max_attempts: 3,
+    unique: Engram.Jobs.unique(__MODULE__)
 
   import Ecto.Query
 
@@ -77,8 +94,10 @@ defmodule Engram.Workers.TrashPurge do
   @min_days 30
   @owners 1_000
   @held_slack 10
-  @per_tenant 10
-  @batch 50
+  @per_tenant 50
+  @batch 100
+  @budget_ms :timer.minutes(2)
+  @every_s 300
   @cursor "trash_purge"
   @first_uuid "00000000-0000-0000-0000-000000000000"
 
@@ -95,22 +114,25 @@ defmodule Engram.Workers.TrashPurge do
   end
 
   @doc false
-  def run(batch, per_tenant, owners \\ @owners) do
+  def run(batch, per_tenant, owners \\ @owners, budget_ms \\ @budget_ms) do
     Repo.maintenance_only(
       "trash_purge",
       "RLS is enforced and no maintenance pool is configured, so discovery would read zero rows",
-      fn -> purge({batch, per_tenant, owners}) end
+      fn -> purge({batch, per_tenant, owners}, budget_ms) end
     )
   end
 
-  defp purge(caps) do
+  defp purge(caps, budget_ms) do
     now = DateTime.utc_now()
+    deadline = System.monotonic_time(:millisecond) + budget_ms
+    found = DateTime.add(now, -@min_days, :day) |> discover(now, caps)
 
-    counts =
-      DateTime.add(now, -@min_days, :day)
-      |> discover(now, caps)
-      |> Enum.map(fn {note, cutoff} -> purge_one(note, cutoff) end)
-      |> Enum.frequencies()
+    {results, unreached} = strip_until(found.taken, deadline, [])
+    counts = Enum.frequencies(results)
+
+    waiting = found.waiting ++ Enum.map(unreached, fn {note, _cutoff} -> note.user_id end)
+    left? = resume(found.window, waiting, found.next, found.more?)
+    if left? and mostly_stripped?(counts), do: queue_next()
 
     Logger.info(
       "trash_purge stripped=#{counts[:stripped] || 0} kept=#{counts[:kept] || 0} " <>
@@ -121,11 +143,38 @@ defmodule Engram.Workers.TrashPurge do
     :ok
   end
 
+  # Strips `notes` in order until `deadline` (at least one, so every run gets
+  # somewhere). Returns the results and the notes not reached.
+  defp strip_until([], _deadline, results), do: {results, []}
+
+  defp strip_until([{note, cutoff} | rest], deadline, results) do
+    results = [purge_one(note, cutoff) | results]
+
+    if System.monotonic_time(:millisecond) >= deadline,
+      do: {results, rest},
+      else: strip_until(rest, deadline, results)
+  end
+
+  # A few bad notes do not stop a drain; an outage does.
+  defp mostly_stripped?(counts) do
+    failed = Map.get(counts, :failed, 0) + Map.get(counts, :handed_off, 0)
+    failed == 0 or Map.get(counts, :stripped, 0) > failed
+  end
+
+  # A failed insert is not fatal: the hourly cron entry starts a new drain.
+  defp queue_next do
+    _ = %{} |> new(schedule_in: @every_s) |> Oban.insert()
+    :ok
+  end
+
   # The run's notes, oldest first, as `{note, owner_cutoff}`: at most
-  # `per_tenant` per owner and `batch` in all (see the moduledoc's steps).
+  # `per_tenant` per owner and `batch` in all (see the moduledoc's steps),
+  # with what `resume/4` needs: the owners walked, those left waiting, the
+  # owner after the walk, and whether a served owner has more due notes (this
+  # run's or, from the cursor, an earlier one's in the same walk).
   defp discover(scan_cutoff, now, {batch, per_tenant, owners}) do
-    start = with %{"user_id" => id} <- Cursor.get(@cursor), do: id
-    {window, next} = walk(start, owners)
+    cursor = Cursor.get(@cursor) || %{}
+    {window, next} = walk(cursor["user_id"], owners)
 
     due = for {owner, oldest} <- window, DateTime.before?(oldest, scan_cutoff), do: owner
     cutoffs = cutoffs(due, now)
@@ -138,9 +187,15 @@ defmodule Engram.Workers.TrashPurge do
       |> Enum.sort_by(&elem(&1, 1), DateTime)
       |> Enum.split(batch)
 
-    {taken, cut} = take(served, cutoffs, batch, per_tenant)
-    resume(window, Enum.map(waiting, &elem(&1, 0)) ++ cut, next)
-    taken
+    {taken, cut, more?} = take(served, cutoffs, batch, per_tenant)
+
+    %{
+      taken: taken,
+      window: window,
+      waiting: Enum.map(waiting, &elem(&1, 0)) ++ cut,
+      next: next,
+      more?: more? or cursor["more"] == true
+    }
   end
 
   # Up to `owners` owners with trash, in `user_id` order from `start`
@@ -197,23 +252,31 @@ defmodule Engram.Workers.TrashPurge do
   end
 
   # The next run starts at the first owner left waiting (its due notes were
-  # not reached this run: not served, or served but cut by the batch cap),
-  # else at the owner after the walk; a walk that reached the end starts
-  # over.
-  defp resume(window, waiting, next) do
+  # not reached this run: not served, or served but cut by the batch cap or
+  # the time budget), else at the owner after the walk; a walk that reached
+  # the end starts over. True when there is more to do: owners not walked
+  # yet, or due notes left behind (`more?`, kept in the cursor until the walk
+  # ends, since the owner holding them may sit in an earlier window).
+  defp resume(window, waiting, next, more?) do
     left = MapSet.new(waiting)
 
     case Enum.find(window, &MapSet.member?(left, elem(&1, 0))) || {next, nil} do
-      {nil, _} -> Cursor.reset(@cursor)
-      {owner, _} -> Cursor.put(@cursor, %{"user_id" => owner})
+      {nil, _} ->
+        :ok = Cursor.reset(@cursor)
+        more?
+
+      {owner, _} ->
+        :ok = Cursor.put(@cursor, %{"user_id" => owner, "more" => more?})
+        true
     end
   end
 
   # Each served owner's due notes from its own index range, oldest first,
   # less those a `TrashPurgeNote` job holds: `per_tenant` an owner and
   # `batch` in all, oldest first across owners. Also returns the owners with
-  # a free due note the `batch` cap cut, so `resume/3` keeps them waiting.
-  defp take([], _cutoffs, _batch, _per_tenant), do: {[], []}
+  # a free due note the `batch` cap cut, so `resume/4` keeps them waiting, and
+  # whether an owner has due notes past its `per_tenant` share.
+  defp take([], _cutoffs, _batch, _per_tenant), do: {[], [], false}
 
   defp take(served, cutoffs, batch, per_tenant) do
     owners = Enum.map(served, &elem(&1, 0))
@@ -257,9 +320,17 @@ defmodule Engram.Workers.TrashPurge do
     free =
       rows |> Enum.map(& &1.id) |> then(&Jobs.reject_held(TrashPurgeNote, &1)) |> MapSet.new()
 
-    rows
-    |> Enum.filter(&MapSet.member?(free, &1.id))
-    |> Enum.group_by(& &1.user_id)
+    by_owner = rows |> Enum.filter(&MapSet.member?(free, &1.id)) |> Enum.group_by(& &1.user_id)
+    read = Enum.frequencies_by(rows, & &1.user_id)
+
+    # A full read may hide more behind held notes; an owner with no free note
+    # never counts, or its held ones would keep the drain going for nothing.
+    more? =
+      Enum.any?(by_owner, fn {owner, notes} ->
+        length(notes) > per_tenant or read[owner] >= per_tenant + @held_slack
+      end)
+
+    by_owner
     |> Enum.flat_map(fn {owner, notes} ->
       notes
       |> Enum.sort_by(& &1.deleted_at, DateTime)
@@ -268,7 +339,7 @@ defmodule Engram.Workers.TrashPurge do
     end)
     |> Enum.sort_by(&elem(&1, 0).deleted_at, DateTime)
     |> Enum.split(batch)
-    |> then(fn {taken, cut} -> {taken, Enum.map(cut, &elem(&1, 0).user_id)} end)
+    |> then(fn {taken, cut} -> {taken, Enum.map(cut, &elem(&1, 0).user_id), more?} end)
   end
 
   # Cross-tenant, on the maintenance pool: `run/3` refuses where that would

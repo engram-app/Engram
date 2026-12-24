@@ -323,7 +323,9 @@ config :engram, Oban,
         # while the table is unpartitioned).
         {"40 9 * * *", Engram.Workers.AnalyticsPartitions},
         # Hard delete of notes trashed > 30 days ago, a small paced batch
-        # per run; a no-op until the `trash_purge` flag is on.
+        # per run; a no-op until the `trash_purge` flag is on. While due notes
+        # are left each run queues the next 5 min out; this hourly entry
+        # starts a drain and restarts a lost one.
         {"22 * * * *", Engram.Workers.TrashPurge},
         # Self-healing data migrations (#1872): one pass of each one whose
         # ledger row is not done; a pass that finds no work closes it.

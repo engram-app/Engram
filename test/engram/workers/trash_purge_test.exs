@@ -44,7 +44,7 @@ defmodule Engram.Workers.TrashPurgeTest do
 
     user = insert(:user)
     vault = insert(:vault, user: user)
-    %{user: user, vault: vault}
+    %{user: user, vault: vault, bypass: bypass}
   end
 
   defp switch_on, do: ServiceConfig.put_override(:trash_purge, true)
@@ -774,6 +774,121 @@ defmodule Engram.Workers.TrashPurgeTest do
       assert :ok = TrashPurge.run(2, 2, 2)
       assert stripped?(cut.id), "the owner cut by the batch cap was skipped"
     end
+  end
+
+  # At 10 notes an hour per owner, 10,000 deleted notes took about 6 weeks
+  # past the 30 days. A run that leaves due notes queues the next one minutes
+  # later, so a big delete drains within a day while each run stays bounded.
+  describe "draining a big delete" do
+    defp queued, do: all_enqueued(worker: TrashPurge)
+
+    test "one run strips 50 of an owner's notes and queues the next within 5 minutes",
+         %{user: u, vault: v} do
+      switch_on()
+      for _ <- 1..55, do: insert(:note, user: u, vault: v, deleted_at: days_ago(40))
+
+      assert :ok = perform_job(TrashPurge, %{})
+
+      assert stripped_count(u) == 50
+      assert [next] = queued()
+      assert DateTime.diff(next.scheduled_at, DateTime.utc_now()) in 1..300
+
+      # The next run takes the rest. Nothing is left, so it queues nothing.
+      Repo.delete_all(Oban.Job)
+      assert :ok = perform_job(TrashPurge, %{})
+      assert stripped_count(u) == 55
+      assert queued() == []
+    end
+
+    test "one run strips 100 notes across owners" do
+      switch_on()
+
+      for _ <- 1..3 do
+        owner = insert(:user)
+        vault = insert(:vault, user: owner)
+        for _ <- 1..40, do: insert(:note, user: owner, vault: vault, deleted_at: days_ago(40))
+      end
+
+      assert :ok = perform_job(TrashPurge, %{})
+
+      assert Repo.aggregate(from(n in Note, where: n.content_hash == ""), :count, @skip) == 100
+      assert [_] = queued()
+    end
+
+    test "queues one next run, however many runs ask for it", %{user: u, vault: v} do
+      switch_on()
+      for _ <- 1..3, do: trashed_note(u, v, 40)
+
+      assert :ok = TrashPurge.run(50, 1)
+      assert :ok = TrashPurge.run(50, 1)
+
+      assert [_one] = queued()
+    end
+
+    # The owner with more left sits in the first window; the walk ends in the
+    # second, which has nothing left of its own.
+    test "a backlog in an earlier window of the walk still queues the next run" do
+      switch_on()
+      low = insert(:user, id: "00000000-0000-7000-8000-000000000000")
+      high = insert(:user, id: "ffffffff-ffff-7fff-bfff-ffffffffffff")
+      vault = insert(:vault, user: low)
+      for _ <- 1..2, do: trashed_note(low, vault, 40)
+      trashed_note(high, insert(:vault, user: high), 40)
+
+      assert :ok = TrashPurge.run(50, 1, 1)
+      Repo.delete_all(Oban.Job)
+      assert :ok = TrashPurge.run(50, 1, 1)
+
+      assert stripped_count(high) == 1
+      assert [_] = queued()
+    end
+
+    test "a run past its time budget stops, and the next takes the rest", %{user: u, vault: v} do
+      switch_on()
+      a = trashed_note(u, v, 50).note
+      b = trashed_note(u, v, 40).note
+
+      assert :ok = TrashPurge.run(50, 10, 1_000, 0)
+      assert stripped?(a.id)
+      assert untouched?(b.id)
+      assert [_] = queued()
+
+      assert :ok = TrashPurge.run(50, 10, 1_000, 0)
+      assert stripped?(b.id)
+    end
+
+    # The vector store down: every index delete fails, so the drain falls
+    # back to the hourly cron instead of retrying the outage every 5 minutes.
+    test "a run that mostly fails queues nothing", %{user: u, vault: v, bypass: bypass} do
+      switch_on()
+      for _ <- 1..3, do: trashed_note(u, v, 40)
+
+      Bypass.stub(bypass, "POST", "/collections/engram_notes/points/delete", fn conn ->
+        Plug.Conn.send_resp(conn, 500, "down")
+      end)
+
+      ExUnit.CaptureLog.capture_log(fn -> assert :ok = TrashPurge.run(50, 1) end)
+
+      assert stripped_count(u) == 0
+      assert queued() == []
+    end
+
+    test "switch off: a queued run does nothing and queues nothing", %{user: u, vault: v} do
+      ServiceConfig.put_override(:trash_purge, false)
+      trashed_note(u, v, 40)
+
+      assert :ok = perform_job(TrashPurge, %{})
+      assert stripped_count(u) == 0
+      assert queued() == []
+    end
+  end
+
+  defp stripped_count(user) do
+    Repo.aggregate(
+      from(n in Note, where: n.user_id == ^user.id and n.content_hash == ""),
+      :count,
+      @skip
+    )
   end
 
   # Shared buffers (hit + read) of one run's discovery statements, each

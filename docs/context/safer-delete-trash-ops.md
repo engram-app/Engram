@@ -57,8 +57,15 @@ spelling (nil, -1, self-host `:unlimited`) takes the Pro window: for retention,
 "unlimited" cannot mean "keep forever" or the GC never reaps. Floors at 1 day.
 `AttachmentBlobGC` cuts off per vault owner with that same function, and
 `restore_op` filters expired rows with it, so the two windows cannot disagree.
-Notes have no sweep in phase 1: an expired note tombstone just stops being
-restorable.
+Trashed notes are swept by `Engram.Workers.TrashPurge` (flag `trash_purge`):
+past the longer of 30 days and the owner's window, a note's content, children,
+index points and version blobs go and its row stays as a tombstone. Pace: at
+most 100 notes a run and 50 an owner, one at a time, 2 minutes at most; a run
+that leaves due notes queues the next 5 minutes later, so up to 1,200 notes an
+hour in all and 600 for one owner (10,000 deleted notes: about 17 hours). It
+was 50 an hour in all and 10 an owner, which took 6 weeks for the same delete
+and left a standing backlog. `trash_purge: false` stops a drain at its next
+run.
 
 **Only stamped tombstones get the retention.** A tombstone with no
 `delete_op_id` (plugin and REST deletes, which nothing can restore in phase 1)
