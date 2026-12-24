@@ -80,7 +80,51 @@ defmodule Engram.Workers.OrphanSweepMissingPointsTest do
     )
   end
 
+  defp mark!(chunk) do
+    Repo.update_all(where(ChunkPoint, point_id: ^chunk.point_id), [set: [no_point: true]],
+      skip_tenant_check: true
+    )
+  end
+
   defp reload(note), do: Engram.Fixtures.raw_note!(note.id)
+
+  # `Engram.Indexing.EmptyPoints`: a keyword-only chunk's row without a point.
+  # The note beside it shows that a lost point is still found and repaired.
+  test "leaves a row marked as having no point alone, and still flags a lost one", %{
+    bypass: bypass
+  } do
+    user = insert(:user)
+    vault = insert(:vault, user: user)
+    attrs = [user: user, vault: vault, embed_hash: "cafe", content_hash: "cafe"]
+    [skipped, lost] = insert_list(2, :note, attrs)
+
+    mark!(insert_chunk!(skipped, Ecto.UUID.generate()))
+    insert_chunk!(lost, Ecto.UUID.generate())
+
+    stub_qdrant(bypass, [])
+    assert :ok = perform_job(OrphanSweep, %{})
+
+    assert reload(skipped).embed_hash == "cafe"
+    assert reload(lost).embed_hash == nil
+  end
+
+  test "flags nothing when the removal job marks the row during the grace window", %{
+    bypass: bypass
+  } do
+    user = insert(:user)
+    vault = insert(:vault, user: user)
+    note = insert(:note, user: user, vault: vault, embed_hash: "cafe", content_hash: "cafe")
+    chunk = insert_chunk!(note, Ecto.UUID.generate())
+
+    prior = Application.get_env(:engram, :orphan_sweep_point_grace_fun)
+    Application.put_env(:engram, :orphan_sweep_point_grace_fun, fn -> mark!(chunk) end)
+    on_exit(fn -> Application.put_env(:engram, :orphan_sweep_point_grace_fun, prior) end)
+
+    stub_qdrant(bypass, [])
+    assert :ok = perform_job(OrphanSweep, %{})
+
+    assert reload(note).embed_hash == "cafe"
+  end
 
   test "clears embed_hash when a chunk names a point Qdrant does not have", %{
     bypass: bypass

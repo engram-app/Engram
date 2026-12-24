@@ -64,7 +64,9 @@ defmodule Engram.ServiceConfig.Flags do
     :keyword_vector_drop,
     :keyword_vector_drop_confirm,
     :dense_vector_drop,
-    :dense_vector_drop_confirm
+    :dense_vector_drop_confirm,
+    :empty_point_purge,
+    :empty_point_purge_confirm
   ]
   @max_paused 1000
   @max_body FileSource.max_bytes()

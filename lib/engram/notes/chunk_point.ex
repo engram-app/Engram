@@ -19,6 +19,11 @@ defmodule Engram.Notes.ChunkPoint do
   clears and re-keys it). A row copied from the legacy `chunks` table (R4's
   copy, or `Engram.Release.ChunksContract` on an install whose copy was
   still open) carries none.
+
+  `no_point`: true when Qdrant holds no point for the row on purpose
+  (`Engram.Indexing.EmptyPoints`). NULL on every other row: its point is
+  there, or it is lost and `Engram.Workers.OrphanSweep` has the note indexed
+  again.
   """
   use Ecto.Schema
 
@@ -35,5 +40,6 @@ defmodule Engram.Notes.ChunkPoint do
     field :position, :integer
     field :member_fps, :binary
     field :context_hmac, :string
+    field :no_point, :boolean
   end
 end

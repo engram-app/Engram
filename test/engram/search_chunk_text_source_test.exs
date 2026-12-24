@@ -624,6 +624,21 @@ defmodule Engram.SearchChunkTextSourceTest do
     assert [{%{count: 1}, %{reason: :point_gone}}] = events
   end
 
+  # `Engram.Indexing.EmptyPoints`: nothing to retrieve, and it is not gone.
+  test "a hit whose row says it has no point is kept, with no retrieve", ctx do
+    id = Ecto.UUID.generate()
+    insert_chunk!(ctx, id, 1)
+
+    Repo.update_all(from(p in ChunkPoint, where: p.point_id == ^id), [set: [no_point: true]],
+      skip_tenant_check: true
+    )
+
+    answer(ctx, [v5_point(ctx, id, 0.9)], [])
+
+    assert {{:ok, [%{text: ""}]}, _log} = with_log(fn -> search(ctx) end)
+    refute_received {:retrieve_body, _}
+  end
+
   test "a failed fallback retrieve fails the search, as a failed query does", ctx do
     id = Ecto.UUID.generate()
     insert_chunk!(ctx, id, 0)

@@ -15,7 +15,8 @@ defmodule Engram.FakeDenseStore do
 
   @doc """
   Starts it and points this test at it. `state` over the defaults: `:vectors`
-  (names the collection has), `:points` (`%{id => %{name => vector}}`).
+  (names the collection has), `:keyword` (whether it has the sparse one too),
+  `:points` (`%{id => %{name => vector}}`), `:payloads` (`%{id => map}`).
   Every request is sent to the test as `{:store, method, path, body}`.
   """
   def start(state \\ %{}) do
@@ -27,7 +28,9 @@ defmodule Engram.FakeDenseStore do
         Map.merge(
           %{
             vectors: ["dense"],
+            keyword: true,
             points: %{},
+            payloads: %{},
             on_disk: false,
             status: "green",
             version: "1.19.2",
@@ -85,6 +88,10 @@ defmodule Engram.FakeDenseStore do
   defp ok(result), do: {200, %{result: result, status: "ok"}}
   defp refused(status, message), do: {status, %{status: %{error: message}}}
 
+  # The collection exists, as on every boot but the first.
+  defp answer(_store, "PUT", @col, _body), do: refused(409, "already exists")
+  defp answer(_store, "PUT", @col <> "/index", _body), do: ok(%{status: "completed"})
+
   defp answer(store, method, path, body) do
     state = get(store)
 
@@ -103,6 +110,7 @@ defmodule Engram.FakeDenseStore do
       {"PUT", @col <> "/points/vectors"} -> update(store, body)
       {"POST", @col <> "/points"} -> retrieve(state, body)
       {"POST", @col <> "/points/scroll"} -> scroll(store, state, body)
+      {"POST", @col <> "/points/delete"} -> delete(store, body)
       {"POST", @col <> "/points/count"} -> ok(%{count: length(matching(state, body["filter"]))})
       {"POST", @col <> "/points/query"} -> ok(%{points: []})
       _ -> refused(404, "Not found")
@@ -121,7 +129,10 @@ defmodule Engram.FakeDenseStore do
 
     %{
       config: %{
-        params: %{vectors: vectors, sparse_vectors: %{keyword: %{modifier: "idf"}}},
+        params: %{
+          vectors: vectors,
+          sparse_vectors: if(state.keyword, do: %{keyword: %{modifier: "idf"}}, else: %{})
+        },
         optimizer_config: %{}
       },
       status: state.status,
@@ -148,14 +159,28 @@ defmodule Engram.FakeDenseStore do
 
   defp upsert(store, state, points) do
     with nil <- unknown_vector(state, Enum.flat_map(points, &Map.keys(&1["vector"]))) do
-      for p <- points, do: put_point(store, p["id"], p["vector"])
+      for p <- points do
+        put_point(store, p["id"], p["vector"])
+        Agent.update(store, &put_in(&1.payloads[p["id"]], p["payload"]))
+      end
+
       ok(%{status: "completed"})
     end
   end
 
+  # By id or by filter, the filter checked as the points are deleted.
+  defp delete(store, body) do
+    Agent.update(store, fn state ->
+      gone = body["points"] || matching(state, body["filter"])
+      %{state | points: Map.drop(state.points, gone)}
+    end)
+
+    ok(%{status: "completed"})
+  end
+
   # A write or a read that names a vector the collection lacks: refused whole.
   defp unknown_vector(state, names) do
-    case Enum.uniq(names) -- ["keyword" | state.vectors] do
+    case Enum.uniq(names) -- (if(state.keyword, do: ["keyword"], else: []) ++ state.vectors) do
       [] -> nil
       [name | _] -> refused(400, "Wrong input: Not existing vector name error: #{name}")
     end
@@ -180,7 +205,7 @@ defmodule Engram.FakeDenseStore do
             {:halt, {refused(404, "No point with id #{p["id"]} found"), s}}
 
           held ->
-            if holds?(held, body["update_filter"]),
+            if holds?(s, p["id"], held, body["update_filter"]),
               do: {:cont, {reply, put_in(s.points[p["id"]], Map.merge(held, p["vector"]))}},
               else: {:cont, {reply, s}}
         end
@@ -193,7 +218,8 @@ defmodule Engram.FakeDenseStore do
     {page, rest} = Enum.split(from, body["limit"])
 
     points =
-      for id <- page, do: %{id: id, vector: Map.take(state.points[id], body["with_vector"])}
+      for id <- page,
+          do: %{id: id, vector: Map.take(state.points[id], body["with_vector"] || [])}
 
     # What happens between the read of a page and its write.
     state.after_read.(store)
@@ -201,12 +227,18 @@ defmodule Engram.FakeDenseStore do
   end
 
   defp matching(state, filter),
-    do: for({id, held} <- Enum.sort(state.points), holds?(held, filter), do: id)
+    do: for({id, held} <- Enum.sort(state.points), holds?(state, id, held, filter), do: id)
 
-  defp holds?(_held, nil), do: true
+  defp holds?(_state, _id, _held, nil), do: true
 
-  defp holds?(held, filter) do
-    has = &is_map_key(held, &1["has_vector"])
+  defp holds?(state, id, held, filter) do
+    has = fn
+      %{"should" => any} -> Enum.any?(any, &holds?(state, id, held, %{"must" => [&1]}))
+      %{"has_vector" => name} -> is_map_key(held, name)
+      %{"has_id" => ids} -> id in ids
+      %{"key" => key, "match" => %{"value" => value}} -> state.payloads[id][key] == value
+    end
+
     Enum.all?(filter["must"] || [], has) and not Enum.any?(filter["must_not"] || [], has)
   end
 end
