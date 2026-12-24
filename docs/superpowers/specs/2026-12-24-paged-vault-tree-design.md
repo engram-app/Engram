@@ -70,6 +70,10 @@ page and are left out of the reply, so a reply can be short and not be the last.
 for changes since it. A later `head` would lose a row deleted between a children
 read and the walk.
 
+**A late children reply is dropped.** One whose `head` is below the seq the
+client has applied changes up to was read before them: it could bring a deleted
+row back, and no later change would remove it. The client asks again.
+
 An `implied` folder is a row nobody made by hand. It outlives its last file, and
 the old tree hides it then, so the client hides it while nothing is in it.
 

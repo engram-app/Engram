@@ -58,7 +58,8 @@ defmodule EngramWeb.VaultTreePagesController do
     summary: "What sits directly in the given folders",
     description:
       "One level of the tree, at most 500 rows a reply. An id that is not a live folder of " <>
-        "the vault has no children.",
+        "the vault has no children. Drop a reply whose `head` is below the sequence number " <>
+        "you have applied changes up to, and ask again.",
     tags: ["Vaults"],
     parameters: [
       ids: [

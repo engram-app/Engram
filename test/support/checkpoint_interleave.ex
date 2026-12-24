@@ -298,4 +298,17 @@ defmodule Engram.CheckpointInterleave do
     if left > 0, do: raise("#{left} oban_jobs still reference user #{user_id} after cleanup")
     :ok
   end
+
+  @doc "Returns once some connection waits on a lock; fails the test after 5 s."
+  def await_lock_wait(tries \\ 100)
+  def await_lock_wait(0), do: ExUnit.Assertions.flunk("nothing ever waited on a lock")
+
+  def await_lock_wait(tries) do
+    %{rows: [[n]]} =
+      Engram.Repo.query!(
+        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+      )
+
+    if n > 0, do: :ok, else: Process.sleep(50) && await_lock_wait(tries - 1)
+  end
 end

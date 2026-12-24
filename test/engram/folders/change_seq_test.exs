@@ -101,6 +101,17 @@ defmodule Engram.Folders.ChangeSeqTest do
     assert length(changed(u, v, h, %{})) == 1
   end
 
+  test "a seq given back is not taken for this transaction's own", %{user: u, vault: v} do
+    h = head(u, v)
+
+    Repo.with_tenant!(u.id, fn ->
+      :ok = Engram.Vaults.return_seq!(v.id, Engram.Vaults.next_seq!(v.id))
+      {:ok, _} = Rows.ensure_all(u, v.id, ["new"])
+    end)
+
+    assert [{:new, true}] = changed(u, v, h, %{})
+  end
+
   test "each vault in one transaction gets its own seq", %{user: u, vault: v} do
     other = insert(:vault, user: u)
     {h, ho} = {head(u, v), head(u, other)}

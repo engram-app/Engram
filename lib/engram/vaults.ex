@@ -128,10 +128,11 @@ defmodule Engram.Vaults do
   @doc """
   `lock_seq!/1` for a caller that may not own the vault: `:none` (nothing
   locked) when the row is not visible to the tenant, instead of raising.
+  `repo`: the caller's transaction's, as in `next_seq!/2`.
   """
-  @spec lock_seq(Ecto.UUID.t()) :: :ok | :none
-  def lock_seq(vault_id) do
-    case Repo.query!("SELECT 1 FROM vaults WHERE id = $1 FOR NO KEY UPDATE", [
+  @spec lock_seq(Ecto.UUID.t(), module()) :: :ok | :none
+  def lock_seq(vault_id, repo \\ Repo) do
+    case repo.query!("SELECT 1 FROM vaults WHERE id = $1 FOR NO KEY UPDATE", [
            Ecto.UUID.dump!(vault_id)
          ]) do
       %{num_rows: 1} -> :ok

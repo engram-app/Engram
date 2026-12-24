@@ -356,18 +356,40 @@ defmodule Engram.DataMigrations.FolderTable do
       %{id: id} ->
         # Present: set what the marker needs. Counts as a change only if a
         # row really changed (the daily pass must find none).
+        if make_explicit(repo, vault, id),
+          do: {id, {put(tree, key, id), bump(stats)}},
+          else: {id, {tree, stats}}
+    end
+  end
+
+  # The look first: the daily pass finds every row explicit and must not lock
+  # the vault for them.
+  defp make_explicit(repo, vault, id) do
+    case repo.query!("SELECT 1 FROM folders WHERE id = $1 AND NOT explicit", [id]) do
+      %{num_rows: 0} ->
+        false
+
+      _ ->
+        :ok = lock_vault(repo, vault)
+
         %{num_rows: n} =
           repo.query!(
             "UPDATE folders SET explicit = true, explicit_seq = COALESCE(explicit_seq, 0), " <>
               "updated_at = now() " <>
-              "WHERE id = $1 AND $2 AND NOT explicit",
-            [id, explicit?]
+              "WHERE id = $1 AND NOT explicit",
+            [id]
           )
 
-        if n > 0,
-          do: {id, {put(tree, key, id), bump(stats)}},
-          else: {id, {tree, stats}}
+        n > 0
     end
+  end
+
+  # Before a folder row's update: the row's change takes the vault's seq
+  # (`folders_set_change_seq`), and a writer takes the vault first (LOCK ORDER
+  # in `Engram.Vaults`).
+  defp lock_vault(repo, vault) do
+    _ = Vaults.lock_seq(Ecto.UUID.load!(vault), repo)
+    :ok
   end
 
   defp live_row(repo, vault, parent, name_hmac) do
@@ -419,6 +441,7 @@ defmodule Engram.DataMigrations.FolderTable do
   defp update_row(repo, ctx, row, explicit?) do
     {ct, nonce} = encrypt_name(ctx, row.id, row.segment)
     keys = Folder.name_keys(ctx.fk, row.segment, nonce)
+    :ok = lock_vault(repo, row.vault)
     seq = moved_seq(repo, row)
 
     repo.query!(
