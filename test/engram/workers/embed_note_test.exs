@@ -764,6 +764,24 @@ defmodule Engram.Workers.EmbedNoteTest do
       assert {:discard, _} = perform_job(EmbedNote, %{note_id: note.id})
     end
 
+    # #2277: prod counted discards that no log line explained.
+    test "a discard logs its note and reason", %{user: user} do
+      Logger.put_module_level(EmbedNote, :info)
+      on_exit(fn -> Logger.delete_module_level(EmbedNote) end)
+      note = insert(:note, user: user, deleted_at: DateTime.utc_now())
+
+      log =
+        ExUnit.CaptureLog.capture_log([metadata: [:note_id, :reason, :loki_ship]], fn ->
+          assert {:discard, _} =
+                   perform_job(EmbedNote, %{note_id: note.id, user_id: user.id})
+        end)
+
+      assert log =~ "embed job discarded"
+      assert log =~ "note_id=#{note.id}"
+      assert log =~ "reason="
+      assert log =~ "loki_ship=true"
+    end
+
     # T3.7 — RotationGate
     test "snoozes for 60 seconds when user's DEK rotation is in progress", %{
       note: note,

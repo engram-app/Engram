@@ -1182,6 +1182,34 @@ export default {
 		"Insira o código que enviamos para confirmar seu novo e-mail.",
 	"New email": "Novo e-mail",
 	"Update email": "Atualizar e-mail",
+	Export: "Exportar",
+	"Exporting...": "Exportando...",
+	"Could not start the export. Try again.":
+		"Não foi possível iniciar a exportação. Tente novamente.",
+	"We are making your export. You can close this page and come back.":
+		"Estamos preparando sua exportação. Você pode fechar esta página e retornar.",
+	"One of your vaults is too large to export.": "Um dos seus cofres é muito grande para exportar.",
+	"The last export failed.": "A última exportação falhou.",
+	"Your vaults are empty, so there is nothing to export.":
+		"Seus cofres estão vazios, então não há nada para exportar.",
+	"You have used the export included in your plan.": "Você usou a exportação inclusa no seu plano.",
+	"Your vaults are larger than your plan can export.":
+		"Seus cofres são maiores do que o que seu plano permite exportar.",
+	"You can export again on {date}.": "Você pode exportar novamente em {date}.",
+	"Ready until {date}.": "Disponível até {date}.",
+	"Download {name}": "Baixar {name}",
+	"Could not download the export. Try again.":
+		"Não foi possível baixar a exportação. Tente novamente.",
+	"Export your data": "Exportar seus dados",
+	"Get a zip of all notes and files in each vault.":
+		"Obtenha um arquivo ZIP de todas as notas e arquivos em cada cofre.",
+	"Download a copy first. Deleting your account deletes the export too.":
+		"Baixe uma cópia primeiro. Excluir sua conta também exclui a exportação.",
+	"{count} items could not be exported in full. See {file} in the zip.": {
+		one: "{count} item não pôde ser exportado completamente. Veja {file} no arquivo zip.",
+		many: "{count} itens não puderam ser exportados completamente. Veja {file} no arquivo zip.",
+		other: "{count} itens não puderam ser exportados completamente. Veja {file} no arquivo zip.",
+	},
 	"Choose the language Engram uses on this device.":
 		"Escolha o idioma que o Engram usa neste dispositivo.",
 	"New password must be at least 8 characters": "A nova senha deve ter pelo menos 8 caracteres",

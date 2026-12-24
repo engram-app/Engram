@@ -322,11 +322,9 @@ config :engram, Oban,
         # analytics_events monthly partitions, created ahead of time (no-op
         # while the table is unpartitioned).
         {"40 9 * * *", Engram.Workers.AnalyticsPartitions},
-        # Hard delete of notes past the trash window, a small paced batch
-        # per run; a no-op until the `trash_purge` flag is on. While due notes
-        # are left each run queues the next 5 min out; this hourly entry
-        # starts a drain and restarts a lost one.
-        {"22 * * * *", Engram.Workers.TrashPurge},
+        # Backstop for TrashPurgeOwner, the per-owner job a delete schedules
+        # for its expiry: starts one for any owner with trash past due.
+        {"22 10 * * *", Engram.Workers.TrashPurge},
         # Self-healing data migrations (#1872): one pass of each one whose
         # ledger row is not done; a pass that finds no work closes it.
         # Also at boot, so an upgrade heals without waiting up to an hour. A boot
@@ -382,7 +380,7 @@ config :engram, Oban,
         # candidate (heals a split no discovery path names by id).
         {"40 10 * * *", Engram.Workers.WarmCrdtHeads, args: %{"walk" => true}},
         {"5-59/15 * * * *", Engram.Workers.DrainStrandedTails},
-        # Export archives past the 7-day download window (#859).
+        # Export archives past the 3-day download window (#859).
         {"53 * * * *", Engram.Workers.ExportExpirySweep},
         # Chunked-upload sessions idle for 24h.
         {"25 * * * *", Engram.Workers.AttachmentUploadExpiry},

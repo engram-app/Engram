@@ -116,7 +116,7 @@ defmodule Engram.MCP.ReplySizeTest do
           ],
           do:
             assert(
-              {:error, "Invalid cursor" <> _} = Handlers.handle("list_folder", user, vault, args)
+              {:error, {:invalid_cursor, _}} = Handlers.handle("list_folder", user, vault, args)
             )
     end
   end

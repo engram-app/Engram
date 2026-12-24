@@ -1116,6 +1116,34 @@ export default {
 		"새 이메일로 확인하기 위해 보낸 코드를 입력하세요.",
 	"New email": "새 이메일",
 	"Update email": "이메일 변경",
+	Export: "내보내기",
+	"Exporting...": "내보내기 중...",
+	"Could not start the export. Try again.": "내보내기를 시작할 수 없습니다. 다시 시도해 주세요.",
+	"We are making your export. You can close this page and come back.":
+		"내보내기를 진행 중입니다. 이 페이지를 닫고 다시 방문하셔도 됩니다.",
+	"One of your vaults is too large to export.":
+		"귀하의 보관함 중 하나가 너무 커서 내보낼 수 없습니다.",
+	"The last export failed.": "마지막 내보내기가 실패했습니다.",
+	"Your vaults are empty, so there is nothing to export.":
+		"보관함이 비어 있어 내보낼 내용이 없습니다.",
+	"You have used the export included in your plan.":
+		"구독 플랜에 포함된 내보내기 횟수를 모두 사용했습니다.",
+	"Your vaults are larger than your plan can export.":
+		"보관함의 크기가 구독 플랜에서 지원하는 용량을 초과합니다.",
+	"You can export again on {date}.": "{date}에 다시 내보내기를 할 수 있습니다.",
+	"Ready until {date}.": "{date}까지 사용 가능합니다.",
+	"Download {name}": "{name} 다운로드",
+	"Could not download the export. Try again.":
+		"내보내기 다운로드에 실패했습니다. 다시 시도해 주세요.",
+	"Export your data": "데이터 내보내기",
+	"Get a zip of all notes and files in each vault.":
+		"각 보관함의 모든 노트와 파일을 압축 파일로 받으세요.",
+	"Download a copy first. Deleting your account deletes the export too.":
+		"먼저 다운로드한 후 삭제하세요. 계정을 삭제하면 내보내기 파일도 삭제됩니다.",
+	"{count} items could not be exported in full. See {file} in the zip.": {
+		other:
+			"{count}개의 항목은 전체적으로 내보낼 수 없었습니다. 압축 파일 내의 {file}을 확인하세요.",
+	},
 	"Choose the language Engram uses on this device.":
 		"이 기기에서 Engram이 사용할 언어를 선택하세요.",
 	"New password must be at least 8 characters": "새 비밀번호는 최소 8자 이상이어야 합니다",

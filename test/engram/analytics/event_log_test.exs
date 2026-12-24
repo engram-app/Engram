@@ -35,6 +35,16 @@ defmodule Engram.Analytics.EventLogTest do
       assert props == %{"vault_id" => "v1", "surface" => "web"}
     end
 
+    test "a failed tool call keeps its error code" do
+      Analytics.track(insert(:user), "mcp_tool_called", %{
+        tool: "get_notes",
+        error_code: "invalid_cursor"
+      })
+
+      assert [%Event{props: props}] = events()
+      assert props == %{"tool" => "get_notes", "error_code" => "invalid_cursor"}
+    end
+
     test "stores nothing for a user who opted out after the struct was loaded" do
       stale = insert(:user)
       {:ok, _} = Engram.Accounts.set_analytics_opt_out(stale)

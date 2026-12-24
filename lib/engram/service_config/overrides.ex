@@ -273,8 +273,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # high-volume raw events, flags-only, default on: `false` keeps them
     # two years like every other event.
     analytics_raw_retention: :boolean,
-    # `Engram.Workers.TrashPurge`, the hard delete of notes past the trash
-    # window (`Engram.Trash`), flags-only, default OFF: `true` lets the hourly run purge.
+    # `Engram.Workers.TrashPurgeOwner`, the hard delete of notes past the trash
+    # window (`Engram.Trash`), and its daily sweep `Engram.Workers.TrashPurge`,
+    # flags-only, default OFF.
     trash_purge: :boolean,
     # `Engram.Workers.CrdtCompact`, the rebuild of bloated CRDT docs as a new
     # lineage generation, flags-only, default OFF. Also refuses to run until
@@ -332,6 +333,10 @@ defmodule Engram.ServiceConfig.Overrides do
     # `Engram.Workers.RebuildReport`'s hourly state line, flags-only,
     # default OFF.
     rebuild_report: :boolean,
+    # The account export (`Engram.Accounts.Export.enabled?/0`), flags-only,
+    # default OFF: off hides the button, refuses every endpoint and stops a
+    # running export at its next part. Self-host reads `ACCOUNT_EXPORT_ENABLED`.
+    account_export: :boolean,
     # Flags-only (`Engram.ServiceConfig.Flags.paused?/1`, `Engram.ClientGate`):
     # `[%{"id" => uuid, "until" => UTC ISO 8601}]`. Never a DB row.
     paused_accounts: :paused_accounts
@@ -457,6 +462,7 @@ defmodule Engram.ServiceConfig.Overrides do
     dense_vector_drop: :flags_only,
     dense_vector_drop_confirm: :flags_only,
     rebuild_report: :flags_only,
+    account_export: :flags_only,
     body_keep: :flags_only,
     tool_folder_cleanup: :flags_only,
     path_write_stop: :flags_only,

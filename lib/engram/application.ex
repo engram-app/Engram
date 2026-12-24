@@ -489,6 +489,8 @@ defmodule Engram.Application do
            # sweep on the defaults would undo what a flag has stopped.
            _ = Engram.ServiceConfig.Flags.await_settled(@boot_sweep_flags_ms)
            _ = Engram.Workers.ReconcileEmbeddings.kick(%{"boot" => true})
+           # Trash expiring before the next daily sweep, with no job yet.
+           _ = Oban.insert(Engram.Workers.TrashPurge.new(%{}))
            # Only when the index versions changed: a rollback then
            # roll-forward self-heals; an ordinary deploy queues nothing.
            Engram.Workers.ReconcileEmbeddings.version_check_on_version_change(

@@ -1186,6 +1186,37 @@ export default {
 		"Introduce el código que te enviamos para confirmar tu nuevo correo electrónico.",
 	"New email": "Nuevo correo electrónico",
 	"Update email": "Actualizar correo electrónico",
+	Export: "Exportar",
+	"Exporting...": "Exportando...",
+	"Could not start the export. Try again.":
+		"No se pudo iniciar la exportación. Inténtalo de nuevo.",
+	"We are making your export. You can close this page and come back.":
+		"Estamos preparando tu exportación. Puedes cerrar esta página y volver.",
+	"One of your vaults is too large to export.":
+		"Una de tus bóvedas es demasiado grande para exportar.",
+	"The last export failed.": "La última exportación falló.",
+	"Your vaults are empty, so there is nothing to export.":
+		"Tus bóvedas están vacías, así que no hay nada que exportar.",
+	"You have used the export included in your plan.":
+		"Has utilizado la exportación incluida en tu plan.",
+	"Your vaults are larger than your plan can export.":
+		"Tus bóvedas son más grandes de lo que tu plan permite exportar.",
+	"You can export again on {date}.": "Puedes exportar de nuevo el {date}.",
+	"Ready until {date}.": "Disponible hasta el {date}.",
+	"Download {name}": "Descargar {name}",
+	"Could not download the export. Try again.":
+		"No se pudo descargar la exportación. Inténtalo de nuevo.",
+	"Export your data": "Exporta tus datos",
+	"Get a zip of all notes and files in each vault.":
+		"Obtén un archivo ZIP de todas las notas y archivos en cada bóveda.",
+	"Download a copy first. Deleting your account deletes the export too.":
+		"Descarga una copia primero. Eliminar tu cuenta también elimina la exportación.",
+	"{count} items could not be exported in full. See {file} in the zip.": {
+		one: "{count} elemento no se pudo exportar completamente. Consulta {file} en el archivo zip.",
+		many: "{count} elementos no se pudieron exportar completamente. Consulta {file} en el archivo zip.",
+		other:
+			"{count} elementos no se pudieron exportar completamente. Consulta {file} en el archivo zip.",
+	},
 	"Choose the language Engram uses on this device.":
 		"Elige el idioma que Engram usa en este dispositivo.",
 	"New password must be at least 8 characters":

@@ -13,7 +13,7 @@ defmodule Engram.TrashWindowTest do
   alias Engram.Notes.Note
   alias Engram.ServiceConfig
   alias Engram.Vaults.Vault
-  alias Engram.Workers.{AttachmentBlobGC, CleanupVault, TrashPurge}
+  alias Engram.Workers.{AttachmentBlobGC, CleanupVault, TrashPurgeOwner}
 
   @skip [skip_tenant_check: true]
   @hour 3600
@@ -100,7 +100,7 @@ defmodule Engram.TrashWindowTest do
         {key, file_op} = trashed_file(u, v, "a.png", at)
         vault = trashed_vault(u, at)
 
-        assert :ok = perform_job(TrashPurge, %{})
+        assert :ok = perform_job(TrashPurgeOwner, %{"user_id" => u.id})
         AttachmentBlobGC.sweep()
         assert {:snooze, s} = CleanupVault.perform_cleanup(vault, u.id)
         assert s in 1..@hour
@@ -131,7 +131,7 @@ defmodule Engram.TrashWindowTest do
         assert [] = Vaults.list_deleted_vaults(u)
         assert {:error, :purge_started} = Vaults.restore_vault(u, vault)
 
-        assert :ok = perform_job(TrashPurge, %{})
+        assert :ok = perform_job(TrashPurgeOwner, %{"user_id" => u.id})
         AttachmentBlobGC.sweep()
         assert :ok = CleanupVault.perform_cleanup(vault, u.id)
 
@@ -146,7 +146,7 @@ defmodule Engram.TrashWindowTest do
     Trash.put_switch_at(ago(1))
     {note, op} = trashed_note(u, v, "a.md", ago(29))
 
-    assert :ok = perform_job(TrashPurge, %{})
+    assert :ok = perform_job(TrashPurgeOwner, %{"user_id" => u.id})
 
     refute stripped?(note)
     assert {:ok, %{notes: 1}} = Folders.restore_op(u, v, op)
@@ -166,7 +166,7 @@ defmodule Engram.TrashWindowTest do
       assert {:ok, %{notes: 1}} = Folders.restore_op(free, vault, kept)
       assert {:ok, %{notes: 0}} = Folders.restore_op(free, vault, gone)
 
-      assert :ok = perform_job(TrashPurge, %{})
+      assert :ok = perform_job(TrashPurgeOwner, %{"user_id" => free.id})
       refute stripped?(late)
 
       {key, _} = trashed_file(free, vault, "gone.png", ago(7, -@hour))
@@ -180,7 +180,7 @@ defmodule Engram.TrashWindowTest do
     insert(:user_limit_override, user: u, key: "trash_retention_days", value: %{"v" => 90})
     {note, op} = trashed_note(u, v, "a.md", ago(60))
 
-    assert :ok = perform_job(TrashPurge, %{})
+    assert :ok = perform_job(TrashPurgeOwner, %{"user_id" => u.id})
     refute stripped?(note)
     assert {:ok, %{notes: 1}} = Folders.restore_op(u, v, op)
   end

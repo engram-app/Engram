@@ -20,6 +20,7 @@ defmodule Engram.Workers.DeleteNoteIndex do
   alias Engram.Notes.Note
   alias Engram.Repo
   alias Engram.Vector.Qdrant
+  alias Engram.Workers.TrashPurgeOwner
 
   require Logger
 
@@ -113,6 +114,8 @@ defmodule Engram.Workers.DeleteNoteIndex do
     :ok = Links.on_note_soft_deleted(user_id, note_id)
     # S1: its name terms go too (Postgres only).
     :ok = Engram.Search.NameTerms.on_note_deleted(user_id, note_id)
+    # The owner's trash purge, for when this note expires.
+    :ok = TrashPurgeOwner.arm(user_id)
 
     # Strict mode never refuses a delete; mapped anyway so a refusal is a
     # snooze here like on every other Qdrant writer. An outage snoozes too:

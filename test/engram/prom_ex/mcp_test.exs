@@ -36,6 +36,18 @@ defmodule Engram.PromEx.McpTest do
              end)
     end
 
+    test "calls are counted by tool, status and error code" do
+      metrics =
+        PromExMetrics.of(McpPlugin) |> List.wrap() |> Enum.flat_map(& &1.metrics)
+
+      assert [%Telemetry.Metrics.Counter{tags: [:tool, :status, :code]}] =
+               Enum.filter(
+                 metrics,
+                 &(match?(%Telemetry.Metrics.Counter{}, &1) and
+                     &1.event_name == [:engram, :mcp, :tool, :stop])
+               )
+    end
+
     test "declares a result_bytes distribution" do
       metrics =
         PromExMetrics.of(McpPlugin) |> List.wrap() |> Enum.flat_map(& &1.metrics)

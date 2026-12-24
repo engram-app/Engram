@@ -117,6 +117,29 @@ defmodule EngramWeb.McpModernEraTest do
     end
   end
 
+  # Prod: one client got a 400 every five minutes and no log line said why.
+  describe "a refused request says why on its log line" do
+    test "legacy version", %{conn: conn} do
+      conn =
+        conn
+        |> put_req_header("mcp-protocol-version", "1999-01-01")
+        |> post("/api/mcp", %{"jsonrpc" => "2.0", "id" => 1, "method" => "tools/list"})
+
+      assert conn.status == 400
+      assert conn.assigns.reject_reason == "mcp unsupported version 1999-01-01"
+    end
+
+    test "modern header mismatch: the header's name, never the body's value", %{conn: conn} do
+      conn =
+        conn
+        |> put_req_header("mcp-name", "other")
+        |> post_modern("tools/call", %{"name" => "private words", "arguments" => %{}})
+
+      assert conn.status == 400
+      assert conn.assigns.reject_reason == "mcp Header mismatch Mcp-Name"
+    end
+  end
+
   describe "version errors" do
     test "an unsupported version is -32022 naming what we support", %{conn: conn} do
       meta = modern_meta(%{@meta_version => "1900-01-01"})

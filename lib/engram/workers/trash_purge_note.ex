@@ -1,6 +1,6 @@
 defmodule Engram.Workers.TrashPurgeNote do
   @moduledoc """
-  Strips ONE trashed note whose strip raised inside a `TrashPurge` batch
+  Strips ONE trashed note whose strip raised inside a `TrashPurgeOwner` batch
   (SQL phase 2 T1c, spec D1). The batch hands the note here and goes on with
   the others, so one bad note can no longer crash the batch job and, being
   the oldest, lead every later run.
@@ -11,7 +11,7 @@ defmodule Engram.Workers.TrashPurgeNote do
   the root cause of a discarded note is fixed by hand.
 
   One job per note (`Engram.Jobs` policy, keyed on `note_id`, live or
-  discarded), and `TrashPurge` discovery skips a note that has one
+  discarded), and `TrashPurgeOwner` skips a note that has one
   (`Engram.Jobs.reject_held/2`), so the batch never takes a note this job owns.
 
   Same safety as the batch: `HardDelete.strip_trashed/2` re-checks
@@ -28,7 +28,7 @@ defmodule Engram.Workers.TrashPurgeNote do
 
   alias Engram.Notes.HardDelete
   alias Engram.ServiceConfig
-  alias Engram.Workers.TrashPurge
+  alias Engram.Workers.TrashPurgeOwner
 
   @doc "The job for `note` (`:id`, `:user_id`, `:vault_id`): ids only, no content."
   @spec job(%{id: Ecto.UUID.t(), user_id: Ecto.UUID.t(), vault_id: Ecto.UUID.t()}) ::
@@ -44,7 +44,7 @@ defmodule Engram.Workers.TrashPurgeNote do
       ) do
     if ServiceConfig.get(:trash_purge, false) == true do
       note = %{id: id, user_id: user_id, vault_id: vault_id}
-      strip(note, TrashPurge.cutoff(user_id, DateTime.utc_now()), job)
+      strip(note, TrashPurgeOwner.cutoff(user_id, DateTime.utc_now()), job)
     else
       :ok
     end
@@ -68,7 +68,7 @@ defmodule Engram.Workers.TrashPurgeNote do
   end
 
   defp count_discard(%Oban.Job{attempt: attempt, max_attempts: max}) when attempt >= max,
-    do: TrashPurge.count_failed("discarded")
+    do: TrashPurgeOwner.count_failed("discarded")
 
   defp count_discard(_job), do: :ok
 end

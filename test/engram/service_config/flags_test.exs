@@ -452,6 +452,17 @@ defmodule Engram.ServiceConfig.FlagsTest do
   end
 
   describe "change log" do
+    test "a node's first load is not a change: one info line per key" do
+      Logger.put_module_level(Flags, :info)
+      on_exit(fn -> Logger.delete_module_level(Flags) end)
+
+      log = capture_log(fn -> start_flags(%{"canvas_shape_heal" => true}) end)
+
+      assert log =~ "service flag loaded key=canvas_shape_heal old=(unset) new=true source=file"
+      refute log =~ "service flag changed"
+      refute log =~ "[warning]"
+    end
+
     test "one :data line per changed key with key, old, new and source; no raw user id" do
       id = Ecto.UUID.generate()
       path = start_flags(%{"canvas_shape_heal" => false})

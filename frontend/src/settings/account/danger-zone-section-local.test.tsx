@@ -12,6 +12,8 @@ vi.mock("../../auth/use-auth-adapter", () => ({
 	useAuthAdapter: () => ({ logout }),
 }));
 vi.mock("react-router", () => ({ useNavigate: () => navigate }));
+// Its own test covers it: export-section.test.tsx.
+vi.mock("./export-section", () => ({ ExportOffer: () => <p>export offer</p> }));
 vi.mock("../../api/queries", () => ({
 	useDeleteSelf: () => ({ mutateAsync: deleteMutate, isPending: false }),
 }));
@@ -23,6 +25,12 @@ beforeEach(() => {
 });
 
 describe("DangerZoneSectionLocal", () => {
+	it("offers an export before the delete", () => {
+		render(<DangerZoneSectionLocal />);
+		fireEvent.click(screen.getByRole("button", { name: /delete account/iu }));
+		expect(screen.getByText("export offer")).toBeInTheDocument();
+	});
+
 	it("requires password and submits delete", async () => {
 		deleteMutate.mockResolvedValueOnce(undefined);
 		render(<DangerZoneSectionLocal />);

@@ -216,16 +216,49 @@ defmodule Engram.Accounts.ExportRlsTest do
       assert Repo.reload!(export, skip_tenant_check: true).status == :pending
     end
 
-    # The one live path into the worker's failure branch: an Oban retry of a
-    # :failed export after the user already requested a new one. Flipping the
-    # old row to :running trips `account_exports_one_active_per_user` inside
-    # `with_tenant/2`, whose role reset then 25P02s unless the update has a
-    # savepoint to roll back to.
-    test "a retried export that collides with a newer one is marked :failed", %{user: user} do
+    test "a retried job of a failed export leaves it and the newer one alone", %{user: user} do
       old = insert_export!(user, :failed)
-      _new = insert_export!(user, :pending)
+      new = insert_export!(user, :pending)
 
-      assert {:error, %Ecto.Changeset{}} =
+      assert :ok =
+               as_prod_role_committing(fn ->
+                 perform_job(AccountExport, %{"export_id" => old.id, "user_id" => user.id})
+               end)
+
+      assert Repo.reload!(old, skip_tenant_check: true).status == :failed
+      assert Repo.reload!(new, skip_tenant_check: true).status == :pending
+    end
+
+    # The one live path into the worker's failure branch: between its read of
+    # the row and the flip to :running, the sweep fails the export and the user
+    # requests a new one. The flip trips `account_exports_one_active_per_user`
+    # inside `with_tenant/2`, whose role reset then 25P02s unless the update has
+    # a savepoint to roll back to.
+    test "an export overtaken by a newer one while it starts is marked :failed", %{user: user} do
+      old = insert_export!(user, :pending)
+      test = self()
+      handler = "overtake-#{old.id}"
+
+      overtake = fn _, _, %{source: source}, _ ->
+        if self() == test and source == "users" and :telemetry.detach(handler) == :ok do
+          Repo.with_tenant!(user.id, fn ->
+            Repo.update_all(from(e in Schema, where: e.id == ^old.id), set: [status: :failed])
+
+            Repo.insert!(
+              Schema.changeset(%Schema{}, %{
+                user_id: user.id,
+                status: :pending,
+                reason: :user_request
+              })
+            )
+          end)
+        end
+      end
+
+      :ok = :telemetry.attach(handler, [:engram, :repo, :query], overtake, nil)
+      on_exit(fn -> :telemetry.detach(handler) end)
+
+      assert {:cancel, :superseded} =
                as_prod_role_committing(fn ->
                  perform_job(AccountExport, %{"export_id" => old.id, "user_id" => user.id})
                end)

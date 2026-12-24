@@ -92,7 +92,32 @@ defmodule Engram.Workers.EmbedNote do
   def backoff(job), do: Oban.Worker.backoff(job)
 
   @impl Oban.Worker
-  def perform(%Oban.Job{args: args} = job) do
+  def perform(%Oban.Job{} = job) do
+    result = run(job)
+    :ok = log_discard(result, job)
+    result
+  end
+
+  # A discard is final and Oban's counter names no job, so say which note and
+  # why (#2277). Info: a note deleted before its job ran is normal. The string
+  # reasons hold row ids only.
+  defp log_discard({:discard, reason}, job) do
+    Logger.info(
+      "embed job discarded",
+      :info
+      |> Metadata.with_category(:search,
+        job_id: job.id,
+        worker: job.worker,
+        note_id: job.args["note_id"],
+        reason: if(is_binary(reason), do: reason, else: Metadata.safe_reason(reason))
+      )
+      |> Metadata.ship_to_loki()
+    )
+  end
+
+  defp log_discard(_result, _job), do: :ok
+
+  defp run(%Oban.Job{args: args} = job) do
     :ok = BackgroundPriority.demote()
     # T3.2 — `old_path_hmac` is a base64-encoded HMAC, never plaintext path.
     old_path_hmac_b64 = args["old_path_hmac"]

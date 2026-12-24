@@ -1,7 +1,7 @@
 defmodule Engram.Workers.ExportExpirySweepTest do
   @moduledoc """
   #859: an account export is a complete archive of a user's personal data.
-  Expired exports (past the 7-day download window) previously persisted in
+  Expired exports (past the 3-day download window) previously persisted in
   S3 indefinitely; the sweep was only ever a TODO comment in AccountExport
   ("Task 15"). GDPR-retention bug, not hygiene.
 
@@ -156,6 +156,125 @@ defmodule Engram.Workers.ExportExpirySweepTest do
     row = reload!(export)
     assert row.status == :expired
     assert row.s3_keys == [%{"part" => 1}]
+  end
+
+  test "what a failed export left behind goes too: archives and open uploads", %{user: user} do
+    k = put_blob!("exports/#{user.id}/left.zip")
+    open = "exports/#{user.id}/open.zip"
+    {:ok, upload_id} = InMemory.start_multipart(open, [])
+
+    export =
+      insert_export!(user, %{
+        status: :failed,
+        s3_keys: [%{"key" => k}],
+        s3_upload_ids: [%{"key" => open, "upload_id" => upload_id}]
+      })
+
+    assert :ok = perform_job(ExportExpirySweep, %{})
+    refute InMemory.exists?(k)
+    refute InMemory.multipart_open?(open)
+    assert %{status: :failed, s3_keys: [], s3_upload_ids: []} = reload!(export)
+  end
+
+  test "a late cleanup does not start the wait after a too-large export again", %{user: user} do
+    key = put_blob!("exports/#{user.id}/part-1.zip")
+
+    export =
+      user
+      |> insert_export!(%{status: :failed, s3_keys: [%{"key" => key}]})
+      |> Ecto.Changeset.change(
+        error_reason: "too_large",
+        updated_at: DateTime.add(DateTime.utc_now(), -25, :hour)
+      )
+      |> Repo.update!(skip_tenant_check: true)
+
+    assert :ok = perform_job(ExportExpirySweep, %{})
+    assert reload!(export).s3_keys == []
+    assert Engram.Accounts.Export.overview(user).blocked == nil
+  end
+
+  test "an upload completed by a job killed before it said so is deleted", %{user: user} do
+    k = put_blob!("exports/#{user.id}/unsaid.zip")
+
+    insert_export!(user, %{
+      status: :failed,
+      s3_upload_ids: [%{"key" => k, "upload_id" => "completed-already"}]
+    })
+
+    # What S3 answers for an upload that was completed.
+    Engram.Test.HookedStorage.install()
+
+    Engram.Test.HookedStorage.hook({:abort_multipart_upload, 2}, fn _ ->
+      {:error, :no_such_upload}
+    end)
+
+    assert :ok = perform_job(ExportExpirySweep, %{})
+    refute InMemory.exists?(k)
+  end
+
+  test "an export whose job is gone is failed, one still queued is not", %{user: user} do
+    long_ago = DateTime.add(DateTime.utc_now(), -2, :hour)
+    stuck = insert_export!(user, %{status: :running, expires_at: nil})
+    queued = insert_export!(insert(:user), %{status: :running, expires_at: nil})
+    fresh = insert_export!(insert(:user), %{status: :pending, expires_at: nil})
+
+    for e <- [stuck, queued] do
+      e |> Ecto.Changeset.change(updated_at: long_ago) |> Repo.update!(skip_tenant_check: true)
+    end
+
+    {:ok, _} =
+      %{"export_id" => queued.id, "user_id" => queued.user_id}
+      |> Engram.Workers.AccountExport.new()
+      |> Oban.insert()
+
+    assert :ok = perform_job(ExportExpirySweep, %{})
+    assert reload!(stuck).status == :failed
+    assert reload!(queued).status == :running
+    assert reload!(fresh).status == :pending
+  end
+
+  test "an export waiting for its next attempt is not abandoned", %{user: user} do
+    waiting = insert_export!(user, %{status: :running, expires_at: nil})
+
+    waiting
+    |> Ecto.Changeset.change(updated_at: DateTime.add(DateTime.utc_now(), -2, :hour))
+    |> Repo.update!(skip_tenant_check: true)
+
+    %{"export_id" => waiting.id, "user_id" => waiting.user_id}
+    |> Engram.Workers.AccountExport.new()
+    |> Ecto.Changeset.change(state: "retryable", attempt: 4)
+    |> Repo.insert!(skip_tenant_check: true)
+
+    assert :ok = perform_job(ExportExpirySweep, %{})
+    assert reload!(waiting).status == :running
+  end
+
+  test "what an abandoned export wrote goes in the same run", %{user: user} do
+    k = put_blob!("exports/#{user.id}/abandoned.zip")
+    export = insert_export!(user, %{status: :running, expires_at: nil, s3_keys: [%{"key" => k}]})
+
+    export
+    |> Ecto.Changeset.change(updated_at: DateTime.add(DateTime.utc_now(), -2, :hour))
+    |> Repo.update!(skip_tenant_check: true)
+
+    assert :ok = perform_job(ExportExpirySweep, %{})
+    refute InMemory.exists?(k)
+    assert %{status: :failed, s3_keys: []} = reload!(export)
+  end
+
+  test "the look for abandoned exports failing does not keep expired ones", %{user: user} do
+    k = put_blob!("exports/#{user.id}/due.zip")
+
+    insert_export!(user, %{
+      s3_keys: [%{"key" => k}],
+      expires_at: DateTime.add(DateTime.utc_now(), -1, :hour)
+    })
+
+    # Rolled back with the test's transaction.
+    Repo.query!("ALTER TABLE oban_jobs RENAME COLUMN args TO args_gone")
+
+    assert_raise Postgrex.Error, fn -> ExportExpirySweep.perform(%Oban.Job{args: %{}}) end
+    refute InMemory.exists?(k)
   end
 
   test "one export raising does not block the rest", %{user: user} do

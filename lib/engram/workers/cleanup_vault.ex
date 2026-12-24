@@ -217,8 +217,7 @@ defmodule Engram.Workers.CleanupVault do
              vault,
              Attachment,
              [:id, :storage_key],
-             fn _rows -> :ok end,
-             &blob_keys/1
+             fn _rows -> :ok end
            ) do
       purge_remainder(vault)
     else
@@ -293,19 +292,22 @@ defmodule Engram.Workers.CleanupVault do
     final =
       Repo.with_tenant(vault.user_id, fn ->
         vault_id = vault.id
-        if locked_for_purge?(vault_id), do: purge_rows(vault, vault_id), else: :restored
+
+        if locked_for_purge?(vault_id),
+          do: purge_rows(vault, vault_id, storage_keys),
+          else: :restored
       end)
 
     case final do
       {:ok, :restored} ->
         log_restored_mid_purge(vault)
 
-      {:ok, {revoked_keys, revoked_grants}} ->
-        finish_purge(vault, {storage_keys, multipart_uploads}, revoked_keys, revoked_grants)
+      {:ok, {blob_jobs, revoked_keys, revoked_grants}} ->
+        finish_purge(vault, {blob_jobs, multipart_uploads}, revoked_keys, revoked_grants)
     end
   end
 
-  defp purge_rows(vault, vault_id) do
+  defp purge_rows(vault, vault_id, storage_keys) do
     # Drop the owner's live-note counter by the notes this vault still holds
     # as live (deleted_at IS NULL). Soft-deleted notes were already
     # decremented at soft-delete time, so only the live set counts here.
@@ -370,17 +372,16 @@ defmodule Engram.Workers.CleanupVault do
     :ok = Engram.KeywordStore.delete_vault(vault.user_id, vault_id, :purge)
 
     Repo.delete!(vault)
-    {revoked, revoked_grants}
+    {HardDelete.queue_blobs!(storage_keys), revoked, revoked_grants}
   end
 
-  defp finish_purge(vault, {storage_keys, multipart_uploads}, revoked_keys, revoked_grants) do
+  defp finish_purge(vault, {blob_jobs, multipart_uploads}, revoked_keys, revoked_grants) do
     # An open socket authenticated with a revoked key or grant must not
     # outlive it: `drop_vault_from_grants/3` kicked the owner once, above.
 
-    # Post-commit: delete storage blobs (best-effort)
-    # If this fails, we have orphan blobs but no ghost rows — safe to retry
+    # Post-commit: delete storage blobs. What fails is left to its queued job.
     Enum.each(multipart_uploads, &abort_multipart/1)
-    HardDelete.delete_blobs(storage_keys)
+    HardDelete.delete_blobs(blob_jobs)
 
     # Actual user-facing lifecycle event: the vault and all its data are gone.
     Logger.info(
@@ -400,8 +401,8 @@ defmodule Engram.Workers.CleanupVault do
 
   # Deletes `schema` rows of `vault`, `batch_size()` at a time in id order,
   # until a batch comes back short. `in_txn` runs inside each batch's
-  # transaction with the deleted rows; `after_commit` after it commits.
-  defp delete_batches(vault, schema, fields, in_txn, after_commit \\ fn _rows -> :ok end) do
+  # transaction with the deleted rows; their blobs go after it commits.
+  defp delete_batches(vault, schema, fields, in_txn) do
     vault_id = vault.id
     size = batch_size()
 
@@ -416,12 +417,11 @@ defmodule Engram.Workers.CleanupVault do
       :restored ->
         :restored
 
-      {rows, blob_keys} ->
-        after_commit.(rows)
-        :ok = HardDelete.delete_blobs(blob_keys)
+      {rows, blob_jobs} ->
+        :ok = HardDelete.delete_blobs(blob_jobs)
 
         if length(rows) == size,
-          do: delete_batches(vault, schema, fields, in_txn, after_commit),
+          do: delete_batches(vault, schema, fields, in_txn),
           else: :ok
     end
   end
@@ -435,25 +435,26 @@ defmodule Engram.Workers.CleanupVault do
         select: r.id
       )
 
-    {rows, blob_keys} = delete_ids(schema, ids, fields)
+    {rows, blob_jobs} = delete_ids(schema, ids, fields)
     :ok = in_txn.(rows)
-    {rows, blob_keys}
+    {rows, blob_jobs}
   end
 
   # A note's delete cascades into its op log, revisions and links, so a
   # batch costs more than its row count: allow it longer than the
   # default 15s per-statement checkout timeout. Notes go through the shared
-  # hard delete, which also returns their revision blob keys.
+  # hard delete, which also queues their revision blobs.
   @batch_delete_opts [timeout: :timer.minutes(5)]
 
   defp delete_ids(Note, ids, fields), do: HardDelete.delete_rows!(ids, fields, @batch_delete_opts)
 
-  defp delete_ids(schema, ids, fields) do
+  defp delete_ids(Attachment, ids, fields) do
     {_n, rows} =
-      from(r in schema, where: r.id in subquery(ids), select: map(r, ^fields))
+      from(a in Attachment, where: a.id in subquery(ids), select: map(a, ^fields))
       |> Repo.delete_all(@batch_delete_opts)
 
-    {rows, []}
+    keys = for %{storage_key: key} when is_binary(key) <- rows, do: key
+    {rows, HardDelete.queue_blobs!(keys)}
   end
 
   # Soft-deleted notes were decremented at soft-delete time; folder markers
@@ -461,10 +462,6 @@ defmodule Engram.Workers.CleanupVault do
   defp dec_live_notes(vault, rows) do
     live = Enum.count(rows, &(&1.kind == "note" and is_nil(&1.deleted_at)))
     UsageMeters.dec_notes_count(vault.user_id, live)
-  end
-
-  defp blob_keys(rows) do
-    rows |> Enum.map(& &1.storage_key) |> Enum.reject(&is_nil/1) |> HardDelete.delete_blobs()
   end
 
   # Runs BEFORE the delete transaction, so it needs its own scope. Unscoped it
