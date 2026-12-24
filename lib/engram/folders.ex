@@ -255,10 +255,14 @@ defmodule Engram.Folders do
   # does not use up the budget its batched retry needs.
   defp spend_and_create(user, vault, inputs) do
     with :ok <- spend_create_budget(user),
-         do:
-           Notes.create_folder_markers(user, vault, inputs,
-             cap: Billing.cap(user, :explicit_folders_cap)
-           )
+         do: Notes.create_folder_markers(user, vault, inputs, cap: folder_cap(user))
+  end
+
+  # `Billing.cap/2` alone reads a limit it cannot parse as "no cap". Here such
+  # a one is 0: no new empty folder, as `check_limit/3` refuses.
+  defp folder_cap(user) do
+    if Billing.limit_enforced?(user, :explicit_folders_cap),
+      do: Billing.cap(user, :explicit_folders_cap) || 0
   end
 
   defp spend_create_budget(user) do
@@ -783,9 +787,9 @@ defmodule Engram.Folders do
          {:ok, atts} <- Attachments.plan_restore(user, vault, op_id, cutoff),
          # Folder rows before anything that points at them. The plans above
          # refuse without writing, so a refused restore leaves them deleted.
-         explicit = Repo.with_tenant!(user.id, fn -> restore_rows(user, vault, op_id) end),
+         explicit = restore_rows(user, vault, op_id),
          {:ok, folders} <- restore_markers(user, vault, notes.folders),
-         :ok <- broadcast_created(user, vault, explicit, nil),
+         :ok <- broadcast_restored(user, vault, explicit),
          {:ok, n} <- Notes.restore_notes(user, vault, op_id, notes.notes),
          {:ok, a} <- Attachments.restore_attachments(user, vault, atts.attachments) do
       {:ok,
@@ -816,13 +820,27 @@ defmodule Engram.Folders do
     if MarkerStop.on?() do
       # Revived explicit rows and the live rows an explicit one merged into.
       {_n, ids} = Rows.restore_op_explicit(user, vault.id, op_id)
-      {:ok, dek} = Crypto.get_dek(user)
-      live = Rows.paths_by_ids(dek, vault.id, ids)
-      for {id, name} <- live, do: %{created: true, id: id, name: name}
+      restored_entries(user, vault, ids)
     else
       _ = Rows.restore_op(user, vault.id, op_id)
       []
     end
+  end
+
+  defp restored_entries(_user, _vault, []), do: []
+
+  defp restored_entries(user, vault, ids) do
+    {:ok, dek} = Crypto.get_dek(user)
+    live = Repo.with_tenant!(user.id, fn -> Rows.paths_by_ids(dek, vault.id, ids) end)
+    for {id, name} <- live, do: %{created: true, id: id, name: name}
+  end
+
+  # Past one batch, no event per folder: a `folders.batch` that names none
+  # has every client re-read the list.
+  defp broadcast_restored(user, vault, entries) do
+    if length(entries) > Notes.max_batch_folders(),
+      do: broadcast_batch(user, vault, %{op: "create", folders: []}),
+      else: broadcast_created(user, vault, entries, nil)
   end
 
   # The marker create path already revives a tombstoned marker in place

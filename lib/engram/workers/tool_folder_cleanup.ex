@@ -14,12 +14,16 @@ defmodule Engram.Workers.ToolFolderCleanup do
   A plugin without the machine-folder rule trashes, on the user's disk, an
   empty folder the server stops listing, and Obsidian shows it a
   `node_modules` full of `.js` files as empty. So `on` refuses to run while
-  the plugin floor admits a version below `safe_plugin/0`.
+  the plugin floor this release was built with admits a version below
+  `safe_plugin/0`. The runtime `plugin_floor` lock does not count: it expires,
+  the delete does not.
 
   A cron tick (:02 of the hours in `config.exs`) starts it, one at a time
-  fleet-wide. A run a deploy cuts short starts over under the same `op_id`;
-  what it had deleted is no longer found. Loki: `tool folder cleanup`, a line
-  per vault that holds any, then `done` with the totals.
+  fleet-wide. A run cut short (deploy, timeout) goes on after the last vault it
+  finished, under the same `op_id`. A run in which a vault failed is walked
+  again by the next ticks, three walks at most. Loki: `tool folder cleanup`:
+  `started`, a line per vault that holds any, then `done` or `stopped` with the
+  totals, all with the `op_id`.
   """
   use Oban.Worker,
     queue: :crdt_backfill,
@@ -42,8 +46,13 @@ defmodule Engram.Workers.ToolFolderCleanup do
 
   @cursor "tool_folder_cleanup"
   @page 50
-  # Tool folders per transaction: each holds the vault's write lock.
+  # Folders per transaction: each holds the vault's write lock, and one
+  # `node_modules` can hold 56k. ~2k rows a second.
+  @rows 1_000
+  # Tool folders per dry-run read.
   @roots 50
+  @walks 3
+  @zero %{"vaults" => 0, "removed" => 0, "kept" => 0, "failed" => 0}
   # The first plugin release that keeps a tool folder the server dropped
   # (Engram-obsidian#853). Check its changelog before raising the floor to it.
   @safe_plugin "1.47.0"
@@ -56,26 +65,39 @@ defmodule Engram.Workers.ToolFolderCleanup do
   def timeout(_job), do: :timer.minutes(30)
 
   @impl Oban.Worker
-  def perform(%Oban.Job{}) do
+  def perform(%Oban.Job{}), do: tick()
+
+  @doc "One cron tick. Options are for tests: `safe_plugin:`, `rows:`."
+  @spec tick(keyword()) :: :ok | {:cancel, atom()}
+  def tick(opts \\ []) do
     mode = ServiceConfig.get(:tool_folder_cleanup, "off")
 
     case {mode, Cursor.get(@cursor)} do
-      {mode, nil} when mode in ["dry_run", "on"] -> start(mode, Ecto.UUID.generate())
       {mode, %{"mode" => mode, "state" => "done"}} -> :ok
-      {mode, %{"mode" => mode, "op_id" => op_id}} -> start(mode, op_id)
+      {mode, %{"mode" => mode} = run} -> start(run, opts)
+      {mode, _other} when mode in ["dry_run", "on"] -> start(new_run(mode), opts)
       {_off, nil} -> :ok
-      {mode, _other} -> with :ok <- Cursor.reset(@cursor), do: restart(mode)
+      {_off, _run} -> Cursor.reset(@cursor)
     end
   end
 
-  defp restart(mode) when mode in ["dry_run", "on"], do: start(mode, Ecto.UUID.generate())
-  defp restart(_off), do: :ok
+  defp new_run(mode) do
+    %{
+      "mode" => mode,
+      "state" => "running",
+      "op_id" => Ecto.UUID.generate(),
+      "walks" => 1,
+      "after" => nil,
+      "totals" => @zero
+    }
+  end
 
-  defp start(mode, op_id) do
-    with :ok <- NoteScan.guard(), :ok <- plugins_safe(mode) do
-      :ok = Cursor.put(@cursor, %{"mode" => mode, "state" => "running", "op_id" => op_id})
-      totals = walk(nil, mode, op_id, %{vaults: 0, removed: 0, kept: 0, failed: 0})
-      finish(totals, mode, op_id)
+  defp start(run, opts) do
+    with :ok <- NoteScan.guard(), :ok <- plugins_safe(run, opts) do
+      :ok = Cursor.put(@cursor, run)
+      # First, so a run stopped or lost at any later point can be undone.
+      log("started", run, %{}, [])
+      run |> walk(opts) |> finish()
     else
       {:error, reason} ->
         Logger.error(
@@ -87,32 +109,47 @@ defmodule Engram.Workers.ToolFolderCleanup do
     end
   end
 
-  defp plugins_safe("dry_run"), do: :ok
+  defp plugins_safe(%{"mode" => "dry_run"}, _opts), do: :ok
 
-  defp plugins_safe("on") do
-    if Version.compare(PluginVersion.effective_minimum().min, @safe_plugin) == :lt,
+  defp plugins_safe(%{"mode" => "on"}, opts) do
+    safe = Keyword.get(opts, :safe_plugin, @safe_plugin)
+
+    if Version.compare(PluginVersion.compiled_minimum(), safe) == :lt,
       do: {:error, :plugin_floor_too_low},
       else: :ok
   end
 
-  # A flag moved mid-run ends it unfinished: the next tick reads the new value.
-  defp walk(:stopped, _mode, _op_id, _totals), do: :stopped
-
-  defp walk(after_id, mode, op_id, totals) do
-    case page(after_id) do
+  # `{:ended | :stopped, run}`. A flag moved mid-run stops it: the next tick
+  # reads the new value.
+  defp walk(run, opts) do
+    case page(run["after"]) do
       [] ->
-        totals
+        {:ended, run}
 
       rows ->
-        {last, totals} =
-          Enum.reduce_while(rows, {after_id, totals}, fn {user, vault, id}, {_, acc} ->
-            if ServiceConfig.get(:tool_folder_cleanup, "off") == mode,
-              do: {:cont, {id, add(acc, clean(user, vault, mode, op_id))}},
-              else: {:halt, {:stopped, acc}}
-          end)
+        rows
+        |> Enum.reduce_while({:next, run}, fn {user, vault, id}, {:next, run} ->
+          if ServiceConfig.get(:tool_folder_cleanup, "off") == run["mode"],
+            do: {:cont, {:next, step(run, user, vault, id, opts)}},
+            else: {:halt, {:stopped, run}}
+        end)
+        |> case do
+          {:next, run} ->
+            :ok = Cursor.put(@cursor, run)
+            walk(run, opts)
 
-        walk(last, mode, op_id, totals)
+          stopped ->
+            stopped
+        end
     end
+  end
+
+  # Saved after each vault that held any, and each page (`walk/2`).
+  defp step(run, user, vault, id, opts) do
+    counts = clean(run, user, vault, opts)
+    run = %{run | "after" => id, "totals" => add(run["totals"], counts)}
+    if counts != %{}, do: :ok = Cursor.put(@cursor, run)
+    run
   end
 
   # Only vaults with an explicit folder can hold an uploaded empty one: one
@@ -138,85 +175,105 @@ defmodule Engram.Workers.ToolFolderCleanup do
   end
 
   # One unreadable vault is counted and the run goes on.
-  defp clean(user, vault, mode, op_id) do
-    case NoteScan.safe(fn -> clean_vault(user, vault, mode, op_id) end) do
+  defp clean(run, user, vault, opts) do
+    case NoteScan.safe(fn -> clean_vault(run, user, vault, opts) end) do
       {:error, _reason} ->
         Logger.warning(
           "tool folder cleanup vault failed",
-          Metadata.with_category(:warning, :data, [])
+          Metadata.with_category(:warning, :data, op_id: run["op_id"])
         )
 
-        %{failed: 1}
+        %{"failed" => 1}
 
       counts ->
         counts
     end
   end
 
-  defp clean_vault(%User{} = user, %Vault{} = vault, mode, op_id) do
-    roots = tool_roots(user, vault)
+  defp clean_vault(run, %User{} = user, %Vault{} = vault, opts) do
+    case tool_rows(user, vault) do
+      [] ->
+        %{}
 
-    counts =
-      roots
-      |> Map.keys()
-      |> Enum.chunk_every(@roots)
-      |> Enum.reduce(%{removed: 0, kept: 0}, fn folders, acc ->
-        add(acc, Repo.with_tenant!(user.id, fn -> remove(user, vault, folders, mode, op_id) end))
-      end)
-
-    if roots == %{}, do: %{}, else: counts |> Map.put(:vaults, 1) |> log_vault(vault, roots, mode)
+      rows ->
+        counts = Map.put(remove(run, user, vault, rows, opts), "vaults", 1)
+        why = rows |> Map.new(& &1.root) |> Map.values() |> Enum.frequencies()
+        log("vault", run, counts, vault_id: HMAC.hash_id(to_string(vault.id)), why: said(why))
+        counts
+    end
   end
 
-  defp clean_vault(_user, _vault, _mode, _op_id), do: {:error, :owner_missing}
+  defp clean_vault(_run, _user, _vault, _opts), do: {:error, :owner_missing}
 
-  # `%{topmost tool folder's path => its tool name}`.
-  defp tool_roots(user, vault) do
+  # The live folders that are or are in a tool folder. `root` is
+  # `ToolFolders.root/1`: the name in it is that module's own, never a user's.
+  defp tool_rows(user, vault) do
     {:ok, dek} = Crypto.get_dek(user)
     rows = Repo.with_tenant!(user.id, fn -> Rows.live_rows(user.id, vault.id) end)
 
-    for folder <- Rows.decrypt_tree(dek, rows),
-        root = ToolFolders.root(folder.path),
-        into: %{},
-        do: root
+    for f <- Rows.decrypt_tree(dek, rows),
+        root = ToolFolders.root(f.path),
+        do: %{id: f.id, root: root, depth: length(String.split(f.path, "/"))}
   end
 
-  defp remove(user, vault, folders, "dry_run", _op_id),
-    do: Rows.count_deletable(user, vault.id, folders)
+  defp remove(%{"mode" => "dry_run"}, user, vault, rows, _opts) do
+    rows
+    |> Enum.map(&elem(&1.root, 0))
+    |> Enum.uniq()
+    |> Enum.chunk_every(@roots)
+    |> Enum.reduce(%{}, fn folders, acc ->
+      %{removed: removed, kept: kept} =
+        Repo.with_tenant!(user.id, fn -> Rows.count_deletable(user, vault.id, folders) end)
 
-  defp remove(user, vault, folders, "on", op_id) do
-    %{kept: kept} = Rows.count_deletable(user, vault.id, folders)
-    %{removed: Rows.soft_delete(user, vault.id, folders, op_id), kept: kept}
+      add(acc, %{"removed" => removed, "kept" => kept})
+    end)
+  end
+
+  # Deepest first, so a folder's own are gone when its turn comes. A page is
+  # one depth: two rows of a chain never share a transaction.
+  defp remove(%{"mode" => "on", "op_id" => op_id}, user, vault, rows, opts) do
+    removed =
+      rows
+      |> Enum.group_by(& &1.depth, & &1.id)
+      |> Enum.sort(:desc)
+      |> Enum.flat_map(fn {_depth, ids} ->
+        Enum.chunk_every(ids, Keyword.get(opts, :rows, @rows))
+      end)
+      |> Enum.reduce(0, fn ids, n ->
+        n +
+          Repo.with_tenant!(user.id, fn ->
+            Rows.soft_delete_bare(user, vault.id, ids, op_id, &ToolFolders.in_tool_folder?/1)
+          end)
+      end)
+
+    %{"removed" => removed, "kept" => length(rows) - removed}
   end
 
   defp add(a, b), do: Map.merge(a, b, fn _key, x, y -> x + y end)
 
-  defp finish(:stopped, _mode, _op_id), do: :ok
+  defp finish({:stopped, run}), do: log("stopped", run, run["totals"], [])
 
-  defp finish(totals, mode, op_id) do
-    log("tool folder cleanup done", totals, mode: mode, op_id: op_id)
-    Cursor.put(@cursor, %{"mode" => mode, "state" => "done", "op_id" => op_id})
+  defp finish({:ended, %{"totals" => %{"failed" => n}, "walks" => walks} = run})
+       when n > 0 and walks < @walks do
+    log("walk ended, failed vaults are tried again", run, run["totals"], [])
+    # The next walk counts vaults and kept rows again; what `on` removed stays.
+    removed = if run["mode"] == "on", do: run["totals"]["removed"], else: 0
+    totals = %{@zero | "removed" => removed}
+    Cursor.put(@cursor, %{run | "after" => nil, "walks" => walks + 1, "totals" => totals})
   end
 
-  # The names are this module's own list, never a user's text.
-  defp log_vault(counts, vault, roots, mode) do
-    why =
-      roots
-      |> Map.values()
-      |> Enum.frequencies()
-      |> Enum.sort()
-      |> Enum.map_join(" ", fn {name, n} -> "#{name}=#{n}" end)
+  defp finish({:ended, run}) do
+    log("done", run, run["totals"], [])
+    Cursor.put(@cursor, %{run | "state" => "done"})
+  end
 
-    log("tool folder cleanup vault", counts,
-      mode: mode,
-      why: why,
-      vault_id: HMAC.hash_id(to_string(vault.id))
+  defp log(what, run, counts, meta) do
+    Logger.info(
+      String.trim("tool folder cleanup #{what} #{said(counts)}"),
+      DataMigration.progress_metadata([mode: run["mode"], op_id: run["op_id"]] ++ meta)
     )
-
-    counts
   end
 
-  defp log(line, counts, meta) do
-    said = counts |> Enum.sort() |> Enum.map_join(" ", fn {k, n} -> "#{k}=#{n}" end)
-    Logger.info("#{line} #{said}", DataMigration.progress_metadata(meta))
-  end
+  defp said(counts),
+    do: counts |> Enum.sort() |> Enum.map_join(" ", fn {k, n} -> "#{k}=#{n}" end)
 end

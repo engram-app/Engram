@@ -1544,19 +1544,66 @@ defmodule Engram.Folders.Rows do
         0
 
       {doomed, _kept} ->
-        # `explicit` is kept: listings read live rows only, and an undo
-        # (`restore_op/2`) brings the row back explicit with no marker to
-        # re-create it from (S6 step 4, phase 2).
-        {n, _} =
-          from(f in Folder, where: f.id in ^doomed and is_nil(f.deleted_at))
-          |> Repo.update_all(set: [deleted_at: now(), delete_op_id: op_id, updated_at: now()])
-
-        :ok = NameTerms.on_folders_deleted(doomed)
-        # The listings' caches and etags key on the vault seq: an empty
-        # explicit folder going away moves no notes row, so move it here.
-        if n > 0, do: Engram.Vaults.next_seq!(vault_id)
-        n
+        delete_ids(vault_id, doomed, op_id)
     end
+  end
+
+  defp delete_ids(_vault_id, [], _op_id), do: 0
+
+  defp delete_ids(vault_id, ids, op_id) do
+    # `explicit` is kept: listings read live rows only, and an undo
+    # (`restore_op/2`) brings the row back explicit with no marker to
+    # re-create it from (S6 step 4, phase 2).
+    {n, _} =
+      from(f in Folder, where: f.id in ^ids and is_nil(f.deleted_at))
+      |> Repo.update_all(set: [deleted_at: now(), delete_op_id: op_id, updated_at: now()])
+
+    :ok = NameTerms.on_folders_deleted(ids)
+    # The listings' caches and etags key on the vault seq: an empty
+    # explicit folder going away moves no notes row, so move it here.
+    if n > 0, do: Engram.Vaults.next_seq!(vault_id)
+    n
+  end
+
+  @doc """
+  Soft-deletes, of the live rows `ids`, those with nothing in them (no live
+  note, file, folder or marker) whose path still satisfies `match?`, stamped
+  `op_id`. Returns how many. For a subtree too big for `soft_delete/5`'s one
+  transaction: the caller sends the deepest rows first, a bounded page per
+  transaction. The path is read again under the vault lock, so a folder
+  renamed since the caller listed it stays. Runs inside the caller's tenant
+  transaction.
+  """
+  @spec soft_delete_bare(
+          Engram.Accounts.User.t(),
+          Ecto.UUID.t(),
+          [Ecto.UUID.t()],
+          Ecto.UUID.t(),
+          (String.t() -> boolean())
+        ) :: non_neg_integer()
+  def soft_delete_bare(user, vault_id, ids, op_id, match?) do
+    _ = Engram.Vaults.lock_seq(vault_id)
+    dek = dek!(user)
+    paths = chain_paths(dek, chain_rows(vault_id, ids), ids)
+    fk = Crypto.dek_filter_key_from_bytes(dek)
+    by_hmac = for {id, path} <- paths, match?.(path), do: {path_hmac(fk, path), id}
+
+    marked =
+      Engram.Notes.live_folder_marker_hmacs(user, vault_id, Enum.map(by_hmac, &elem(&1, 0)))
+
+    parents =
+      from(f in Folder,
+        where: f.parent_id in ^ids and is_nil(f.deleted_at),
+        distinct: true,
+        select: f.parent_id
+      )
+
+    held = MapSet.union(live_content_folders(ids), MapSet.new(Repo.all(parents)))
+
+    bare =
+      for {h, id} <- by_hmac, not MapSet.member?(marked, h), not MapSet.member?(held, id), do: id
+
+    delete_ids(vault_id, bare, op_id)
   end
 
   @doc """
@@ -1697,6 +1744,12 @@ defmodule Engram.Folders.Rows do
     end
   end
 
+  # Rows one transaction of an undo brings back: a transaction holds its
+  # connection for 15 s at most, and a revive writes ~2k rows a second.
+  @restore_page 5_000
+  # Rows per UPDATE.
+  @revive_page 1_000
+
   @doc """
   Brings back every folder row `soft_delete/5` stamped with `op_id`. Returns
   how many came back.
@@ -1709,6 +1762,10 @@ defmodule Engram.Folders.Rows do
   of the folder would miss their content. Rows arrive shallowest first, so a
   parent's outcome is known when its children are placed. A top row of the op
   whose own parent is no longer live stays deleted, with its subtree.
+
+  One transaction per `@restore_page` rows, so an op of any size comes back;
+  one cut short is finished by running it again (a row that is back no longer
+  carries the op, and the rows below it find it live).
   """
   @spec restore_op(map(), Ecto.UUID.t(), Ecto.UUID.t()) :: non_neg_integer()
   def restore_op(user, vault_id, op_id),
@@ -1723,7 +1780,19 @@ defmodule Engram.Folders.Rows do
   """
   @spec restore_op_explicit(map(), Ecto.UUID.t(), Ecto.UUID.t()) ::
           {non_neg_integer(), [Ecto.UUID.t()]}
-  def restore_op_explicit(_user, vault_id, op_id) do
+  def restore_op_explicit(user, vault_id, op_id),
+    do: restore_pages(user, vault_id, op_id, %{}, {0, []})
+
+  # `placed`: every row handled so far, to where it went (`:skip`: nowhere).
+  defp restore_pages(user, vault_id, op_id, placed, {n, explicit}) do
+    {placed, page_n, page_explicit, more?} =
+      Repo.with_tenant!(user.id, fn -> restore_page(user.id, vault_id, op_id, placed) end)
+
+    acc = {n + page_n, Enum.uniq(page_explicit ++ explicit)}
+    if more?, do: restore_pages(user, vault_id, op_id, placed, acc), else: acc
+  end
+
+  defp restore_page(user_id, vault_id, op_id, placed) do
     _ = Engram.Vaults.lock_seq(vault_id)
 
     rows =
@@ -1732,31 +1801,50 @@ defmodule Engram.Folders.Rows do
         select: %{id: f.id, parent_id: f.parent_id, name_hmac: f.name_hmac, explicit: f.explicit}
       )
       |> Repo.all()
+      |> Enum.reject(&Map.has_key?(placed, &1.id))
 
     by_id = Map.new(rows, &{&1.id, &1})
 
-    {revive, _placed} =
+    {page, rest} =
       rows
-      |> Enum.sort_by(&depth(&1, by_id, @max_depth))
-      |> Enum.reduce({[], %{}}, fn row, {revive, placed} ->
-        case place_restored(vault_id, row, by_id, placed) do
-          :skip -> {revive, placed}
-          {:merge, into} -> {[{:merge, row, into} | revive], Map.put(placed, row.id, into)}
-          {:revive, parent} -> {[{row.id, parent} | revive], Map.put(placed, row.id, row.id)}
-        end
+      |> Enum.map(&{depth(&1, by_id, @max_depth), &1})
+      |> Enum.sort_by(&elem(&1, 0))
+      |> Enum.split(@restore_page)
+
+    # A parent from before this page: only while it is still live.
+    parents = for {_, %{parent_id: p}} <- page, p && !by_id[p], uniq: true, do: p
+    targets = Map.new(parents, &{&1, Map.get(placed, &1, &1)})
+    live = targets |> Map.values() |> live_ids()
+    known = Map.new(targets, fn {p, to} -> {p, if(to in live, do: to, else: :skip)} end)
+
+    {moves, placed_now} =
+      page
+      |> Enum.chunk_by(&elem(&1, 0))
+      |> Enum.reduce({[], known}, fn level, {moves, placed} ->
+        found = place_level(user_id, vault_id, Enum.map(level, &elem(&1, 1)), placed)
+
+        {found ++ moves,
+         Map.merge(
+           placed,
+           Map.new(found, fn {row, how, to} ->
+             {row.id, if(how == :revive, do: row.id, else: to)}
+           end)
+         )}
       end)
 
-    {merges, revive} = Enum.split_with(revive, &match?({:merge, _, _}, &1))
     # An explicit row that merges into a live sibling makes it explicit (the
     # flag a marker re-create gave it before markers stopped).
-    targets = for {:merge, %{explicit: true}, into} <- merges, uniq: true, do: into
+    targets = for {%{explicit: true}, :merge, into} <- moves, uniq: true, do: into
     marked = mark_explicit_stamped(targets)
-    n = write_revived(revive)
+    n = write_revived(for {row, :revive, parent} <- moves, do: {row.id, parent})
     if n > 0 or marked > 0, do: Engram.Vaults.next_seq!(vault_id)
-    revived_explicit = for {id, _parent} <- revive, by_id[id].explicit, do: id
-    explicit = Enum.uniq(targets ++ revived_explicit)
+
+    explicit =
+      Enum.uniq(targets ++ for({%{explicit: true} = row, :revive, _} <- moves, do: row.id))
+
     :ok = stamp_placed(vault_id, explicit)
-    {n, explicit}
+    done = Map.new(moves, fn {row, _, _} -> {row.id, placed_now[row.id]} end)
+    {Map.merge(placed, done), n, explicit, rest != []}
   end
 
   # The explicit rows among `ids` that a rename, move or undo just placed,
@@ -1772,8 +1860,10 @@ defmodule Engram.Folders.Rows do
     if Engram.Folders.MarkerStop.on?() do
       seq = Engram.Vaults.raw_current_seq(vault_id)
 
-      from(f in Folder, where: f.id in ^ids and f.explicit)
-      |> Repo.update_all(set: [explicit_seq: seq])
+      for page <- Enum.chunk_every(ids, @revive_page) do
+        from(f in Folder, where: f.id in ^page and f.explicit)
+        |> Repo.update_all(set: [explicit_seq: seq])
+      end
     end
 
     :ok
@@ -1816,34 +1906,86 @@ defmodule Engram.Folders.Rows do
     end
   end
 
-  # Where a deleted row goes: `:skip` (its parent did not come back),
-  # `{:merge, live_id}` (a live row holds its place) or `{:revive, parent_id}`.
-  defp place_restored(vault_id, row, by_id, placed) do
-    parent =
-      cond do
-        is_nil(row.parent_id) -> {:ok, nil}
-        Map.has_key?(by_id, row.parent_id) -> Map.fetch(placed, row.parent_id)
-        live?(row.parent_id) -> {:ok, row.parent_id}
-        true -> :error
-      end
+  # Where each deleted row of one depth goes, as `{row, how, to}`: `:skip`
+  # (its parent did not come back), `:merge` (the live row `to` holds its
+  # place) or `:revive` (under `to`).
+  defp place_level(user_id, vault_id, rows, placed) do
+    {skipped, rows} =
+      rows
+      |> Enum.map(&{&1, &1.parent_id && Map.fetch!(placed, &1.parent_id)})
+      |> Enum.split_with(&match?({_, :skip}, &1))
 
-    case parent do
-      {:ok, parent_id} ->
-        case live_child(vault_id, parent_id, row.name_hmac) do
-          nil -> {:revive, parent_id}
-          %{id: id} -> {:merge, id}
+    taken =
+      live_children(user_id, vault_id, for({row, parent} <- rows, do: {parent, row.name_hmac}))
+
+    Enum.map(skipped, fn {row, _} -> {row, :skip, :skip} end) ++
+      Enum.map(rows, fn {row, parent} ->
+        case taken[{parent, row.name_hmac}] do
+          nil -> {row, :revive, parent}
+          id -> {row, :merge, id}
         end
-
-      _ ->
-        :skip
-    end
+      end)
   end
 
-  defp live?(id), do: Repo.exists?(from(f in Folder, where: f.id == ^id and is_nil(f.deleted_at)))
+  # `live_child/3` for many `{parent_id, name_hmac}` keys: `%{key => id}`. One
+  # index probe per key (LATERAL), never a join over the tenant's folders; the
+  # bound tenant and the unnamed send are `WalkSql.walk_many/0`'s.
+  defp live_children(user_id, vault_id, keys) do
+    for page <- Enum.chunk_every(keys, @revive_page),
+        {parent, names} <- Enum.group_by(page, &(elem(&1, 0) == nil)),
+        found <- live_children_page(user_id, vault_id, names, parent),
+        into: %{},
+        do: found
+  end
 
-  defp write_revived([]), do: 0
+  defp live_children_page(user_id, vault_id, keys, root?) do
+    {parents, names} = Enum.unzip(keys)
+
+    child =
+      from(f in Folder,
+        where: f.user_id == ^user_id and f.vault_id == ^vault_id and is_nil(f.deleted_at),
+        limit: 1
+      )
+
+    child =
+      if root?,
+        do: where(child, [f], is_nil(f.parent_id) and f.name_hmac == parent_as(:key).name),
+        else:
+          where(
+            child,
+            [f],
+            f.parent_id == parent_as(:key).parent and f.name_hmac == parent_as(:key).name
+          )
+
+    from(
+      k in fragment(
+        "SELECT * FROM unnest(?::uuid[], ?::bytea[]) AS t(parent, name)",
+        type(^parents, {:array, Ecto.UUID}),
+        type(^names, {:array, :binary})
+      ),
+      as: :key,
+      inner_lateral_join: f in subquery(select(child, [f], %{id: f.id})),
+      on: true,
+      select: {{type(k.parent, Ecto.UUID), type(k.name, :binary)}, f.id}
+    )
+    |> Repo.all(prepare: :unnamed)
+  end
+
+  defp live_ids(ids) do
+    for page <- Enum.chunk_every(Enum.uniq(ids) -- [:skip], @revive_page),
+        id <-
+          Repo.all(from(f in Folder, where: f.id in ^page and is_nil(f.deleted_at), select: f.id)),
+        into: MapSet.new(),
+        do: id
+  end
 
   defp write_revived(revive) do
+    revive
+    |> Enum.chunk_every(@revive_page)
+    |> Enum.reduce(0, fn page, n -> n + write_revived_page(page) end)
+  end
+
+  defp write_revived_page(revive) do
     {ids, parents} = Enum.unzip(revive)
 
     {n, _} =
@@ -1945,51 +2087,94 @@ defmodule Engram.Folders.Rows do
   once (the listings' caches and etags key on it) and stamps it in
   `explicit_seq` (`soft_delete/5`'s guard). O(folders x depth). Runs inside
   the caller's tenant transaction.
+
+  `cap` (nil: none) bounds the vault's EMPTY explicit folders (`room/4`).
+  The second element names the folders it refused, in the order given; one
+  that is explicit already never is. Decided under the lock, so racing creates
+  cannot pass it together.
   """
-  @spec make_explicit(map(), Ecto.UUID.t(), [String.t()]) :: %{String.t() => Ecto.UUID.t()}
-  def make_explicit(user, vault_id, folders) do
-    case not_explicit(user, vault_id, folders) do
-      [] ->
-        %{}
+  @spec make_explicit(map(), Ecto.UUID.t(), [String.t()], non_neg_integer() | nil) ::
+          {%{String.t() => Ecto.UUID.t()}, [String.t()]}
+  def make_explicit(user, vault_id, folders, cap \\ nil) do
+    new = not_explicit(user, vault_id, folders)
 
-      _ ->
-        seq = Engram.Vaults.next_seq!(vault_id)
-        # Again under the lock: a concurrent create may have done some.
-        todo = not_explicit(user, vault_id, folders)
-        :ok = ensure_markers(user, vault_id, Enum.map(todo, &{&1, mint_id()}), false)
-        ids = ids_by_path(user, vault_id, todo)
+    # Full already: refused without the vault's write lock, which a client
+    # that keeps asking would otherwise take each time.
+    if new == [] or room(user, vault_id, length(new), cap) == 0 do
+      {%{}, new}
+    else
+      seq = Engram.Vaults.next_seq!(vault_id)
+      # Again under the lock: a concurrent create may have done some.
+      new = not_explicit(user, vault_id, folders)
+      {todo, past} = Enum.split(new, room(user, vault_id, length(new), cap))
+      :ok = ensure_markers(user, vault_id, Enum.map(todo, &{&1, mint_id()}), false)
+      ids = ids_by_path(user, vault_id, todo)
 
-        from(f in Folder, where: f.vault_id == ^vault_id and f.id in ^Map.values(ids))
-        |> Repo.update_all(set: [explicit_seq: seq])
+      from(f in Folder, where: f.vault_id == ^vault_id and f.id in ^Map.values(ids))
+      |> Repo.update_all(set: [explicit_seq: seq])
 
-        ids
+      {ids, past}
     end
   end
 
-  @doc """
-  Which of `folders` would take the vault past `cap` explicit folders (nil: no
-  cap), in the order given. One that is explicit already is never named. Counts
-  at most `cap` entries of `folders_explicit_vault_live`. Read before the
-  write's lock, so racing creates (`Engram.Folders.CreateGate` allows a few)
-  can land slightly over. Runs inside the caller's tenant transaction.
-  """
-  @spec past_explicit_cap(map(), Ecto.UUID.t(), [String.t()], pos_integer() | nil) ::
-          [String.t()]
-  def past_explicit_cap(_user, _vault_id, _folders, nil), do: []
+  # How many of `wanted` new explicit folders fit under `cap`. A folder with a
+  # note or file under it, at any depth, does not count. The plain count of
+  # explicit folders (at most `cap` entries of `folders_explicit_vault_live`)
+  # settles it for all but a vault near its cap; past that, the exact one.
+  defp room(_user, _vault_id, wanted, nil), do: wanted
 
-  def past_explicit_cap(user, vault_id, folders, cap) do
-    held =
-      from(f in scoped(user.id, vault_id),
-        where: f.explicit and is_nil(f.deleted_at),
-        select: f.id,
-        limit: ^cap
+  defp room(user, vault_id, wanted, cap) do
+    explicit = from(f in scoped(user.id, vault_id), where: f.explicit and is_nil(f.deleted_at))
+
+    if cap - count_to(explicit, cap) >= wanted do
+      wanted
+    else
+      filled = from(t in "filled", select: type(t.id, Ecto.UUID))
+
+      empty =
+        from(f in explicit, where: f.id not in subquery(filled))
+        |> recursive_ctes(true)
+        |> with_cte("filled", as: ^filled_folders(user.id, vault_id))
+
+      min(wanted, cap - count_to(empty, cap))
+    end
+  end
+
+  defp count_to(query, cap) do
+    ids = from(f in query, select: f.id, limit: ^cap)
+    Repo.aggregate(ids, :count, prepare: :unnamed)
+  end
+
+  # The live folders with a live note or file in them, and every folder above.
+  defp filled_folders(user_id, vault_id) do
+    notes =
+      from(n in Engram.Notes.Note,
+        where: n.user_id == ^user_id and n.vault_id == ^vault_id,
+        where: n.kind == "note" and is_nil(n.deleted_at) and not is_nil(n.folder_ref_id),
+        select: %{id: n.folder_ref_id}
       )
 
-    room = cap - Repo.one(from(h in subquery(held), select: count()), prepare: :unnamed)
+    files =
+      from(a in Engram.Attachments.Attachment,
+        where: a.user_id == ^user_id and a.vault_id == ^vault_id,
+        where: is_nil(a.deleted_at) and not is_nil(a.folder_ref_id),
+        select: %{id: a.folder_ref_id}
+      )
 
-    if length(folders) <= room,
-      do: [],
-      else: user |> not_explicit(vault_id, folders) |> Enum.drop(room)
+    leaf =
+      from(f in scoped(user_id, vault_id),
+        where: f.id in subquery(union(notes, ^files)),
+        select: %{id: f.id, parent_id: f.parent_id}
+      )
+
+    up =
+      from(f in scoped(user_id, vault_id),
+        join: t in "filled",
+        on: t.parent_id == f.id,
+        select: %{id: f.id, parent_id: f.parent_id}
+      )
+
+    union(leaf, ^up)
   end
 
   @doc """

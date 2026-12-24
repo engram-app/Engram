@@ -4,7 +4,7 @@ defmodule Engram.Folders.CreateLimitsTest do
   # ones past the plan's cap; whatever a vault already holds stays.
   use Engram.DataCase, async: true
 
-  alias Engram.{Billing, Folders, Notes}
+  alias Engram.{Billing, Folders, Notes, Repo}
   alias Engram.Folders.ToolFolders
 
   setup do
@@ -60,9 +60,11 @@ defmodule Engram.Folders.CreateLimitsTest do
                )
     end
 
-    test "names fold case" do
-      assert ToolFolders.in_tool_folder?("a/Node_Modules/b")
-      refute ToolFolders.in_tool_folder?("a/b")
+    # The plugin's list compares the same way: a folder it does not know as a
+    # tool's could go to the trash on the user's disk after a cleanup here.
+    test "names match in their own case only" do
+      assert ToolFolders.in_tool_folder?("a/node_modules/b")
+      refute ToolFolders.in_tool_folder?("a/Node_Modules/b")
     end
   end
 
@@ -110,6 +112,58 @@ defmodule Engram.Folders.CreateLimitsTest do
       assert {:ok, %{folders: 1}} = Folders.restore_op(u, v, op)
       assert explicit(u, v) == ["a", "b"]
       assert {:ok, %{rejected: ["c"]}} = Folders.create_markers(u, v, ["c"])
+    end
+
+    test "a folder with a note or file under it does not count", %{user: u, vault: v} do
+      cap(u, 1)
+      assert {:ok, %{rejected: []}} = Folders.create_markers(u, v, ["a"])
+
+      {:ok, _} =
+        Notes.upsert_note(
+          u,
+          v,
+          %{"path" => "a/deep/n.md", "content" => "hi", "mtime" => 1.0},
+          actor: "api"
+        )
+
+      assert {:ok, reply} = Folders.create_markers(u, v, ["b", "c"])
+      assert Enum.map(reply.folders, & &1.name) == ["b"]
+      assert reply.rejected == ["c"]
+    end
+
+    test "a limit that cannot be read allows no new folder", %{user: u, vault: v} do
+      cap(u, "2")
+      assert {:ok, %{folders: [], reason: :folder_limit}} = Folders.create_markers(u, v, ["a"])
+    end
+
+    test "is checked again under the vault lock", %{user: u, vault: v} do
+      cap(u, 1)
+      me = self()
+
+      # What a racing create commits before this one gets the lock.
+      :telemetry.attach(
+        {__MODULE__, :race, me},
+        [:engram, :repo, :query],
+        fn _, _, %{query: sql}, _ ->
+          if self() == me and sql =~ "UPDATE vaults SET change_seq" and
+               Process.put(:raced, true) == nil do
+            Repo.with_tenant!(u.id, fn ->
+              {:ok, ids} = Engram.Folders.Rows.ensure_all(u, v.id, ["racer"])
+
+              Repo.update_all(
+                from(f in Engram.Folders.Folder, where: f.id in ^Map.values(ids)),
+                set: [explicit: true]
+              )
+            end)
+          end
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach({__MODULE__, :race, me}) end)
+      assert {:ok, %{rejected: ["mine"]}} = Folders.create_markers(u, v, ["mine"])
+      assert Process.get(:raced)
+      assert explicit(u, v) == ["racer"]
     end
 
     test "each vault has its own count", %{user: u, vault: v} do

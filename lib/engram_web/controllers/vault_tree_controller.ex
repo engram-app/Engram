@@ -43,11 +43,34 @@ defmodule EngramWeb.VaultTreeController do
     user = conn.assigns.current_user
     vault = conn.assigns.current_vault
 
+    # Nothing moved since the client's copy: one seq read, no slot.
     # One build per vault at a time: it holds every row and the encoded body,
     # and a client that went away does not stop it. The wait holds no database
     # connection. Sent after the slot is back, so a slow download holds none.
-    TreeGate.run(vault.id, fn -> build(conn, user, vault) end)
-    |> send_resp()
+    conn =
+      unchanged(conn, user, vault) ||
+        TreeGate.run(vault.id, fn -> build(conn, user, vault) end)
+
+    send_resp(conn)
+  end
+
+  # The 304, or nil. A real DEK fault still 500s in `build/3` rather than
+  # hiding behind one.
+  defp unchanged(conn, user, vault) do
+    if get_req_header(conn, "if-none-match") != [] and dek_usable?(Crypto.get_dek(user)) do
+      seq = Repo.with_tenant!(user.id, fn -> Vaults.raw_current_seq(vault.id) end)
+      etag = etag(user, vault, seq, Location.on?())
+      if ETag.matches?(conn, etag), do: conn |> put_cache_headers(etag) |> resp(304, "")
+    end
+  end
+
+  defp put_cache_headers(conn, etag) do
+    conn
+    |> put_resp_header("etag", etag)
+    # Per-user, per-vault body: a browser may keep it but must revalidate
+    # every time, and no shared cache may store it. Not on the Cloudflare
+    # Cache Rule (docs/context/edge-cache-request-varying-headers.md).
+    |> put_resp_header("cache-control", "private, no-cache")
   end
 
   defp build(conn, user, vault) do
@@ -73,14 +96,8 @@ defmodule EngramWeb.VaultTreeController do
         seq = Vaults.raw_current_seq(vault.id)
         etag = etag(user, vault, seq, names?)
 
-        cond do
-          # Nothing in the tree moved since the client's copy: answer from
-          # the seq read alone, before the note/folder/attachment queries.
-          # A real DEK fault still 500s below rather than hiding behind a 304.
-          dek_usable?(dek_result) and ETag.matches?(conn, etag) ->
-            %{seq: seq, etag: etag, not_modified: true}
-
-          match?({:ok, _}, dek_result) ->
+        case dek_result do
+          {:ok, _} ->
             folder_rows = Notes.raw_folder_count_rows(user, vault)
 
             %{
@@ -92,7 +109,7 @@ defmodule EngramWeb.VaultTreeController do
               moves: moves(user, vault, folder_rows, names?)
             }
 
-          true ->
+          _ ->
             # No usable DEK: nothing decryptable exists to fetch (:no_dek) or
             # the caller is about to 500 without using rows anyway (any other
             # error) — skip the note/folder/attachment queries entirely.
@@ -100,18 +117,9 @@ defmodule EngramWeb.VaultTreeController do
         end
       end)
 
-    conn =
-      conn
-      |> put_resp_header("etag", raw.etag)
-      # Per-user, per-vault body: a browser may keep it but must revalidate
-      # every time, and no shared cache may store it. Not on the Cloudflare
-      # Cache Rule (docs/context/edge-cache-request-varying-headers.md).
-      |> put_resp_header("cache-control", "private, no-cache")
+    conn = put_cache_headers(conn, raw.etag)
 
     case {raw, dek_result} do
-      {%{not_modified: true}, _} ->
-        resp(conn, 304, "")
-
       {_, {:ok, dek}} ->
         render_tree(conn, raw, dek, user, names?)
 

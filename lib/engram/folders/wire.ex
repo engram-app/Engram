@@ -23,7 +23,8 @@ defmodule Engram.Folders.Wire do
       `"invalid_name"` (not one path segment, or it sanitizes to nothing).
     * `"create"`: find-or-create by `(parent, name)`, like `Rows.ensure/4`
       for every other writer: an existing folder of that name is the same
-      folder, never a conflict.
+      folder, never a conflict. Refusals: `"invalid_name"`, `"folder_limit"`
+      (the plan's cap on empty folders), `"tool_folder"` (`ToolFolders`).
 
   Both ack `%{folder_id: id, seq: seq}`.
 
@@ -103,6 +104,9 @@ defmodule Engram.Folders.Wire do
           # nil: a move emptied the path between the create and this read.
           # `conflict` makes the client retry, never an ok with no id.
           if id, do: {:ok, %{folder_id: id, seq: seq}}, else: {:error, "conflict"}
+
+        {:ok, %{reason: reason}} when reason in [:folder_limit, :tool_folder] ->
+          {:error, Atom.to_string(reason)}
 
         {:ok, _rejected} ->
           {:error, "invalid_name"}

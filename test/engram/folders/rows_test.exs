@@ -209,6 +209,29 @@ defmodule Engram.Folders.RowsTest do
       assert Enum.all?(rows(u, v), &is_nil(&1.deleted_at))
     end
 
+    # 5,000 rows a transaction, 1,000 a lookup (`@restore_page`).
+    test "an op past one page comes back, the taken names merged", ctx do
+      %{user: u, vault: v, fk: fk} = ctx
+      paths = for i <- 1..1_300, d <- ["a", "a/b", "c"], do: "Top/p#{i}/#{d}"
+
+      for page <- Enum.chunk_every(paths, 1_500) do
+        in_tenant(u, fn -> {:ok, _} = Rows.ensure_all(u, v.id, page) end)
+      end
+
+      before = u |> rows(v) |> Enum.filter(&is_nil(&1.deleted_at)) |> length()
+      assert before == 5_201
+      op = Ecto.UUID.generate()
+      assert in_tenant(u, fn -> Rows.soft_delete(u, v.id, ["Top"], op) end) == before
+      taken = ensure!(u, v, "Top/p7")
+
+      # Top and p7 are taken; what was under p7 lands in the live one.
+      assert Rows.restore_op(u, v.id, op) == before - 2
+      live = u |> rows(v) |> Enum.filter(&is_nil(&1.deleted_at))
+      assert length(live) == before
+      assert %{parent_id: ^taken} = by_path(u, v, fk).("Top/p7/a")
+      assert by_path(u, v, fk).("Top/p1300/a/b")
+    end
+
     test "restore_op skips a row whose name a live sibling took", ctx do
       %{user: u, vault: v, fk: fk} = ctx
       ensure!(u, v, "A")

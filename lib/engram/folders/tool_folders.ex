@@ -22,25 +22,25 @@ defmodule Engram.Folders.ToolFolders do
     .angular .dart_tool .nyc_output .pnpm-store .cache
   ))
 
-  @doc "Whether `path` is, or is in, a folder only a tool makes. Any case."
+  @doc "Whether `path` is, or is in, a folder only a tool makes. Case counts, as in
+  the plugin: a tool never writes `Node_Modules`, a person might."
   @spec in_tool_folder?(String.t()) :: boolean()
   def in_tool_folder?(path), do: root(path) != nil
 
   @doc """
-  The topmost tool folder on `path` and its name, lower case:
+  The topmost tool folder on `path` and its name:
   `{"app/node_modules", "node_modules"}` for `app/node_modules/x`, else nil.
   """
   @spec root(String.t()) :: {String.t(), String.t()} | nil
   def root(path) do
     segments = String.split(path, "/")
 
-    case Enum.find_index(segments, &MapSet.member?(@names, String.downcase(&1))) do
+    case Enum.find_index(segments, &MapSet.member?(@names, &1)) do
       nil ->
         nil
 
       i ->
-        {segments |> Enum.take(i + 1) |> Enum.join("/"),
-         segments |> Enum.at(i) |> String.downcase()}
+        {segments |> Enum.take(i + 1) |> Enum.join("/"), Enum.at(segments, i)}
     end
   end
 end

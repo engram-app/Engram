@@ -185,7 +185,7 @@ defmodule Engram.Cache.Registry do
       evict_match: :first_elem,
       pg_channel: "note_counts_changed"
     },
-    # {vault_id, change_seq, what} => a decrypted whole-vault aggregate (tags,
+    # {vault_id, what} => {change_seq, a decrypted whole-vault aggregate} (tags,
     # types, folder counts, attachment folders; Engram.Notes.VaultScanCache).
     # Never evicted: every write to a note or attachment row takes a new
     # change_seq, and an entry answers only for the seq it holds, so a write

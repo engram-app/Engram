@@ -677,7 +677,7 @@ defmodule Engram.Notes do
   #{@max_batch_folders} entries, or the first per-folder error (the whole
   batch rolls back).
 
-  `cap:` bounds the vault's explicit folders (nil or absent: no bound). Inputs
+  `cap:` bounds the vault's empty explicit folders (nil or absent: no bound). Inputs
   past it are not made and are listed in `over_cap`.
   """
   @spec create_folder_markers(map(), map(), [String.t()], keyword()) ::
@@ -741,10 +741,7 @@ defmodule Engram.Notes do
 
   defp explicit_folder_batch(user, vault, names, cap) do
     with {:ok, user} <- Crypto.ensure_user_dek(user) do
-      Repo.with_tenant(user.id, fn ->
-        past = Rows.past_explicit_cap(user, vault.id, names, cap)
-        {Rows.make_explicit(user, vault.id, names -- past), past}
-      end)
+      Repo.with_tenant(user.id, fn -> Rows.make_explicit(user, vault.id, names, cap) end)
     end
   end
 
