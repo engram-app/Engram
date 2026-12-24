@@ -33,6 +33,11 @@ defmodule Engram.Workers.AccountExportTest do
     :ok
   end
 
+  defp put_env(key, value) do
+    Application.put_env(:engram, key, value)
+    on_exit(fn -> Application.delete_env(:engram, key) end)
+  end
+
   describe "perform/1 happy path" do
     test "streams a vault to S3 multipart and marks the export :ready" do
       user = insert(:user) |> as_pro()
@@ -249,6 +254,172 @@ defmodule Engram.Workers.AccountExportTest do
 
       Application.put_env(:engram, :account_export, true)
       assert {:ok, _} = Export.request(ctx.user)
+    end
+
+    test "the key service going away mid-export ends the attempt, not the notes", ctx do
+      HookedStorage.hook({:start_multipart, 2}, fn _ ->
+        HookedStorage.unhook({:start_multipart, 2})
+        Engram.StalledDekLoad.stall!(ctx.user.id)
+        :pass
+      end)
+
+      assert {:error, _} = run(ctx.export)
+      assert %{status: :running, s3_keys: []} = row(ctx.export)
+
+      # Still away on the last attempt: failed, never a zip of warnings.
+      assert {:error, _} = run(ctx.export, attempt: 5)
+      assert %{status: :failed, s3_keys: []} = row(ctx.export)
+      assert ExportZip.stored_keys() == []
+      assert all_enqueued(worker: AccountExportEmail) == []
+    end
+
+    test "waits spread over more than an hour, so an outage does not use them all up" do
+      waits = for n <- 1..4, do: AccountExport.backoff(%Oban.Job{attempt: n, max_attempts: 5})
+      assert waits == Enum.sort(waits)
+      assert Enum.sum(waits) >= 3_600
+      assert Enum.max(waits) < 3 * 3_600
+    end
+
+    defp kill_mid_upload(export) do
+      HookedStorage.hook({:upload_part, 4}, fn _ -> exit(:killed) end)
+      assert_raise Oban.CrashError, fn -> run(export) end
+      HookedStorage.unhook({:upload_part, 4})
+      assert %{s3_upload_ids: [upload]} = row(export)
+      upload
+    end
+
+    test "an upload that could not be dropped stays on the row until it is", ctx do
+      upload = kill_mid_upload(ctx.export)
+      HookedStorage.hook({:abort_multipart_upload, 2}, fn _ -> {:error, :timeout} end)
+      assert :ok = run(ctx.export, attempt: 2)
+
+      assert %{status: :ready, s3_keys: [first, _], s3_upload_ids: [^upload]} = row(ctx.export)
+      assert [_] = ExportZip.open_uploads()
+
+      HookedStorage.unhook({:abort_multipart_upload, 2})
+      assert :ok = perform_job(Engram.Workers.ExportExpirySweep, %{})
+      assert ExportZip.open_uploads() == []
+      # The finished zips are still there to be downloaded.
+      assert %{status: :ready, s3_keys: [_, _], s3_upload_ids: []} = row(ctx.export)
+      assert ExportZip.files(first) == %{"one.md" => "one"}
+    end
+
+    # "No such upload" makes the store delete the object, which by now is the
+    # good zip a later attempt wrote under the same key.
+    test "dropping a stale upload never deletes the finished zip at its key", ctx do
+      upload = kill_mid_upload(ctx.export)
+      HookedStorage.hook({:abort_multipart_upload, 2}, fn _ -> {:error, :timeout} end)
+      assert :ok = run(ctx.export, attempt: 2)
+      assert %{s3_keys: [first, _]} = row(ctx.export)
+      assert first["key"] == upload["key"]
+
+      HookedStorage.hook({:abort_multipart_upload, 2}, fn _ -> {:error, :no_such_upload} end)
+      assert :ok = perform_job(Engram.Workers.ExportExpirySweep, %{})
+      assert %{s3_upload_ids: []} = row(ctx.export)
+      assert ExportZip.files(first) == %{"one.md" => "one"}
+    end
+
+    test "too large to finish in one attempt: stops by itself and says so", ctx do
+      put_env(:account_export_time_limit_ms, 0)
+
+      assert {:cancel, :too_large} = run(ctx.export)
+      assert %{status: :failed, error_reason: "too_large", s3_keys: []} = row(ctx.export)
+      assert ExportZip.stored_keys() == []
+      assert ExportZip.open_uploads() == []
+      # It cost the user nothing.
+      assert {:ok, _} = Export.request(ctx.user)
+    end
+
+    test "an attempt that finished a vault goes on in the next one", ctx do
+      put_env(:account_export_time_limit_ms, 1_500)
+
+      HookedStorage.hook({:complete_multipart_upload, 3}, fn _ ->
+        Process.sleep(1_600)
+        :pass
+      end)
+
+      assert {:snooze, _} = run(ctx.export)
+      assert %{status: :running, s3_keys: [_]} = row(ctx.export)
+      assert ExportZip.open_uploads() == []
+
+      HookedStorage.unhook({:complete_multipart_upload, 3})
+      assert :ok = run(ctx.export)
+      assert %{status: :ready, s3_keys: [_, _]} = row(ctx.export)
+    end
+
+    test "a key rotation holds the export back, before it starts and while it runs", ctx do
+      lock = fn at ->
+        Engram.Accounts.User
+        |> Repo.get!(ctx.user.id, skip_tenant_check: true)
+        |> Ecto.Changeset.change(dek_rotation_locked_at: at)
+        |> Repo.update!(skip_tenant_check: true)
+      end
+
+      lock.(DateTime.utc_now())
+      assert {:snooze, 60} = run(ctx.export)
+      assert %{status: :pending} = row(ctx.export)
+
+      lock.(nil)
+
+      HookedStorage.hook({:start_multipart, 2}, fn _ ->
+        lock.(DateTime.utc_now())
+        :pass
+      end)
+
+      assert {:snooze, 60} = run(ctx.export, attempt: 5)
+      assert %{status: :running, s3_keys: []} = row(ctx.export)
+      assert ExportZip.open_uploads() == []
+
+      HookedStorage.unhook({:start_multipart, 2})
+      lock.(nil)
+      assert :ok = run(ctx.export)
+    end
+
+    test "a failed export stays failed, whatever became of the newer one", ctx do
+      ctx.export
+      |> row()
+      |> Ecto.Changeset.change(status: :failed)
+      |> Repo.update!(skip_tenant_check: true)
+
+      {:ok, newer} = Export.request(ctx.user)
+
+      refute match?({:error, _}, run(ctx.export))
+      assert :ok = run(newer)
+      refute match?({:error, _}, run(ctx.export, attempt: 2))
+
+      assert %{status: :failed, s3_keys: []} = row(ctx.export)
+      assert %{status: :ready} = row(newer)
+      assert [_one] = all_enqueued(worker: AccountExportEmail)
+    end
+
+    # Only the zip64 layout has this record.
+    defp zip64?(entry),
+      do: :binary.match(ExportZip.bytes(entry), <<0x06064B50::little-32>>) != :nomatch
+
+    test "a retry after a blip still writes plain zips", ctx do
+      HookedStorage.hook({:upload_part, 4}, fn _ -> {:error, :timeout} end)
+      assert {:error, _} = run(ctx.export)
+      HookedStorage.unhook({:upload_part, 4})
+      assert :ok = run(ctx.export, attempt: 2)
+      refute Enum.any?(row(ctx.export).s3_keys, &zip64?/1)
+    end
+
+    test "a plain zip that grew too large is written again as zip64, only that one", ctx do
+      put_env(:account_export_plain_max_bytes, 10)
+      assert {:snooze, _} = run(ctx.export)
+      assert %{status: :running, s3_keys: []} = row(ctx.export)
+      assert ExportZip.open_uploads() == []
+
+      # The first vault now fits; the second is a plain one again.
+      HookedStorage.hook({:complete_multipart_upload, 3}, fn _ ->
+        Application.delete_env(:engram, :account_export_plain_max_bytes)
+        :pass
+      end)
+
+      assert :ok = run(ctx.export)
+      assert %{status: :ready, s3_keys: [first, second], error_reason: nil} = row(ctx.export)
+      assert zip64?(first)
+      refute zip64?(second)
     end
 
     test "run again after it finished: nothing changes", ctx do

@@ -14,6 +14,11 @@ defmodule Engram.Workers.AccountExport do
   An attempt that is killed outright cannot do that:
   `Engram.Workers.ExportExpirySweep` fails a row whose job is no longer queued.
 
+  There is one export slot per node, so an attempt stops by itself shortly
+  before its timeout (`:out_of_time`). If it finished a vault, the next one
+  goes on from there, after whoever else is waiting. If not, no later attempt
+  will either: the export fails as too large instead of holding the slot again.
+
   An account deleted meanwhile (`deleted_at` is set before anything is wiped)
   stops the job at its next part, or at the end, and everything it stored goes.
   """
@@ -28,12 +33,14 @@ defmodule Engram.Workers.AccountExport do
 
   alias Engram.Accounts
   alias Engram.Accounts.Export
+  alias Engram.Accounts.Export.Contents
   alias Engram.Accounts.Export.InterruptedError
   alias Engram.Accounts.Export.Schema
   alias Engram.Accounts.Export.Store
   alias Engram.Accounts.Export.Streamer
   alias Engram.Accounts.User
-  alias Engram.Crypto
+  alias Engram.Crypto.RotationGate
+  alias Engram.Jobs
   alias Engram.Logger.Metadata
   alias Engram.Repo
   alias Engram.ServiceConfig.Flags
@@ -42,13 +49,30 @@ defmodule Engram.Workers.AccountExport do
   require Logger
 
   @flags_wait_s 15
+  @rotation_wait_s 60
+  # Lets the exports of others that are waiting go first.
+  @next_vaults_wait_s 60
+
+  # Kept free at the end of an attempt: the last part and its retries, closing
+  # the upload, and the cleanup when it stops.
+  @stop_before_timeout_ms :timer.minutes(5)
+
+  # The row's `error_reason` while the first vault still to do needs the large
+  # zip layout. Cleared with that vault.
+  @needs_zip64 "needs_zip64"
 
   # `Jobs.longest_timeout/0` (55 min), just under the Lifeline `rescue_after`. This walks every row it
   # owns, and none of the long queues (crypto_backfill/export/cleanup) is
   # user-facing — a slot held here costs nothing, while a kill mid-rotation
   # costs a lot. Finite is the point, not tight. See #1496.
   @impl Oban.Worker
-  def timeout(_job), do: Engram.Jobs.longest_timeout()
+  def timeout(_job), do: Jobs.longest_timeout()
+
+  # 5, 10, 20 and 40 minutes: a storage or key-service outage of up to an hour
+  # must not use up every attempt. The export stays "running" for the user
+  # meanwhile, and a waiting job is not "abandoned" to `ExportExpirySweep`.
+  @impl Oban.Worker
+  def backoff(%Oban.Job{attempt: attempt}), do: Jobs.capped_backoff(300, attempt - 1, 3_600, 0.1)
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"export_id" => id} = args} = job) do
@@ -72,8 +96,9 @@ defmodule Engram.Workers.AccountExport do
         # archive after the account's files were wiped.
         Store.delete_all(user_id, id)
 
-      # Finished by an attempt that was killed before Oban heard of it.
-      %Schema{status: status} when status in [:ready, :expired] ->
+      # Finished by an attempt that was killed before Oban heard of it. Failed
+      # is final too: the user may have made a newer one since.
+      %Schema{status: status} when status in [:ready, :expired, :failed] ->
         :ok
 
       %Schema{} = export ->
@@ -91,17 +116,16 @@ defmodule Engram.Workers.AccountExport do
           save: &save_progress(running, &1),
           check: fn -> check(running) end,
           last?: last?,
-          # An earlier attempt may have stopped because a plain zip was too small.
-          zip64: job.attempt > 1
+          deadline: System.monotonic_time(:millisecond) + time_limit_ms(),
+          zip64: running.error_reason == @needs_zip64
         )
 
       finish(running, archives, bytes)
     else
       # A newer export is active (`account_exports_one_active_per_user`), and a
       # retry of this one would hit it again: let the newer one win.
-      {:error, %Ecto.Changeset{errors: errors} = changeset} ->
-        _ = fail(export, inspect(errors))
-        {:error, changeset}
+      {:error, %Ecto.Changeset{errors: errors}} ->
+        with :ok <- fail(export, inspect(errors)), do: {:cancel, :superseded}
 
       {:error, reason} ->
         retry(export, reason, last?)
@@ -117,6 +141,16 @@ defmodule Engram.Workers.AccountExport do
 
         :disabled ->
           with :ok <- fail(export, "disabled"), do: {:cancel, :disabled}
+
+        :rotation_in_progress ->
+          {:snooze, @rotation_wait_s}
+
+        :out_of_time ->
+          out_of_time(export)
+
+        :needs_zip64 ->
+          _ = update_active(export, error_reason: @needs_zip64, updated_at: DateTime.utc_now())
+          {:snooze, 1}
 
         reason ->
           retry(export, reason, job.attempt >= job.max_attempts)
@@ -134,6 +168,26 @@ defmodule Engram.Workers.AccountExport do
       retry(export, e, job.attempt >= job.max_attempts)
   end
 
+  defp time_limit_ms do
+    Application.get_env(
+      :engram,
+      :account_export_time_limit_ms,
+      Jobs.longest_timeout() - @stop_before_timeout_ms
+    )
+  end
+
+  # `export` is the row as this attempt found it. `Export.failure/1` turns the
+  # reason into what Settings says.
+  defp out_of_time(export) do
+    case fetch(export.id, export.user_id) do
+      %Schema{s3_keys: keys} when length(keys) > length(export.s3_keys) ->
+        {:snooze, @next_vaults_wait_s}
+
+      _ ->
+        with :ok <- fail(export, "too_large"), do: {:cancel, :too_large}
+    end
+  end
+
   defp retry(export, reason, last?) do
     reason = Metadata.safe_reason(reason)
     _ = if last?, do: fail(export, reason)
@@ -143,16 +197,14 @@ defmodule Engram.Workers.AccountExport do
   # An account whose key cannot be opened would get a zip of nothing but
   # warnings. One that never had a key holds nothing encrypted.
   defp readable(user_id) do
-    case Accounts.get_user_uncached(user_id) do
-      %User{deleted_at: nil} = user ->
-        case Crypto.get_dek(user) do
-          {:ok, _} -> check_enabled()
-          {:error, :no_dek} -> check_enabled()
-          {:error, reason} -> {:error, reason}
-        end
-
-      _ ->
-        raise InterruptedError, reason: :gone
+    with %User{deleted_at: nil} = user <- Accounts.get_user_uncached(user_id),
+         :ok <- RotationGate.check_user(user),
+         nil <- Contents.key_fault(user) do
+      check_enabled()
+    else
+      {:key, _label} = fault -> {:error, fault}
+      {:error, :rotation_in_progress} -> raise InterruptedError, reason: :rotation_in_progress
+      _ -> raise InterruptedError, reason: :gone
     end
   end
 
@@ -205,21 +257,26 @@ defmodule Engram.Workers.AccountExport do
   # flip to :running. Without a savepoint `with_tenant/2`'s role reset dies
   # with 25P02 and the job crashes instead of failing the export.
   defp start(export) do
-    # A kept upload would only be aborted twice, and the bucket's own rule ends
-    # one that could not be aborted here.
-    Enum.each(export.s3_upload_ids || [], fn upload ->
-      case Store.abort(upload) do
-        :ok -> :ok
-        {:error, reason} -> warn("could not drop a stale upload", export, reason)
-      end
-    end)
+    # What cannot be dropped now stays on the row, through every save below:
+    # nothing else remembers it. The sweep tries again.
+    stale = Store.purge(export.s3_upload_ids || [], export.s3_keys || [])
+    Enum.each(stale, fn {_, why} -> warn("could not drop a stale upload", export, why) end)
 
-    changeset = Schema.changeset(export, %{status: :running, s3_upload_ids: []})
+    changeset =
+      Schema.changeset(export, %{status: :running, s3_upload_ids: Enum.map(stale, &elem(&1, 0))})
+
     Repo.with_tenant!(export.user_id, fn -> Repo.update(changeset, mode: :savepoint) end)
   end
 
-  defp save_progress(export, fields) do
-    set = [updated_at: DateTime.utc_now()] ++ Map.to_list(fields)
+  # `export` is what `start/1` returned: its uploads are the stale ones.
+  defp save_progress(export, %{s3_keys: keys, s3_upload_ids: open}) do
+    set = [
+      updated_at: DateTime.utc_now(),
+      s3_keys: keys,
+      s3_upload_ids: export.s3_upload_ids ++ open,
+      error_reason: if(keys == export.s3_keys, do: export.error_reason)
+    ]
+
     if update_active(export, set) == 0, do: raise(InterruptedError, reason: :gone)
     :ok
   end
@@ -238,7 +295,7 @@ defmodule Engram.Workers.AccountExport do
     set = [
       status: :ready,
       s3_keys: archives,
-      s3_upload_ids: [],
+      s3_upload_ids: export.s3_upload_ids,
       size_bytes: bytes,
       error_reason: nil,
       ready_at: now,
