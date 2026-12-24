@@ -227,7 +227,7 @@ defmodule Engram.Folders.Wire do
   lookup in `manifest/3`, next to the manifest's O(notes) path decrypts.
   """
   @spec manifest_rows(map()) :: [map()]
-  def manifest_rows(vault), do: Rows.live_rows(vault.id)
+  def manifest_rows(vault), do: Rows.live_rows(vault.user_id, vault.id)
 
   @doc """
   Adds the folder list and each note's `folder_id` and `name` to a rendered

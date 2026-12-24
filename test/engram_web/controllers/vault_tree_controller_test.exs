@@ -486,7 +486,7 @@ defmodule EngramWeb.VaultTreeTenantBlocksTest do
     {:ok, _vault, _} = Engram.Vaults.register_vault(user, "Blocks", Ecto.UUID.generate())
     {:ok, api_key, _} = Engram.Accounts.create_api_key(user, "test-key")
     lift_api_rps_cap!(user)
-    %{conn: put_req_header(conn, "authorization", "Bearer #{api_key}")}
+    %{conn: put_req_header(conn, "authorization", "Bearer #{api_key}"), user: user}
   end
 
   # Warm request caches (cleared, then one identical request): Auth's
@@ -509,5 +509,79 @@ defmodule EngramWeb.VaultTreeTenantBlocksTest do
     enters = TenantQueryCounter.count_tenant_enters(fun)
 
     assert length(enters) == 1, "expected 1 with_tenant block, got #{length(enters)}"
+  end
+
+  # The attachments' chains come from the same read, inside the same snapshot,
+  # whether or not a folder moved without a cascade.
+  test "an attachment in a folder adds no tenant block and no walk", %{conn: conn, user: user} do
+    post(conn, "/api/notes", %{path: "Test/A.md", content: "# A", mtime: 1_000.0})
+
+    post(conn, "/api/attachments", %{
+      path: "Test/Pics/img.png",
+      content_base64: Base.encode64("hi"),
+      mtime: 1_000.0
+    })
+
+    fun = fn -> conn |> get("/api/vault/tree") |> json_response(200) end
+    assert_one_block_no_walk!(fun, "Test/Pics/img.png")
+
+    Engram.FolderRows.move_uncascaded!(user, Engram.FolderRows.tree(user)["Test"].id, "Moved")
+    Engram.Cache.clear_local(:vault_scan)
+    assert_one_block_no_walk!(fun, "Moved/Pics/img.png")
+  end
+
+  defp assert_one_block_no_walk!(fun, path) do
+    Engram.DataCase.clear_request_caches()
+    fun.()
+    assert length(TenantQueryCounter.count_tenant_enters(fun)) == 1
+
+    me = self()
+    {body, queries} = Engram.QueryRecorder.record(fun)
+    refute Enum.any?(queries, &(&1.pid == me and &1.sql =~ "folder_up"))
+    assert [%{"path" => ^path}] = body["attachments"]
+  end
+
+  # The explicit folders and the notes' chains come out of the one read of the
+  # vault's folder rows. A recursive walk (`Rows.chain_rows/3`, the
+  # "folder_up" CTE) per use held the connection past its 15 s limit on a
+  # vault of thousands of folders.
+  test "reads the folder rows once, with no recursive walk", %{conn: conn} do
+    # An empty explicit folder, a nested one with a note, and a root note.
+    assert conn |> post("/api/folders", %{folder: "Empty/Deep"}) |> json_response(201)
+    post(conn, "/api/notes", %{path: "Area/Sub/A.md", content: "# A", mtime: 1_000.0})
+    post(conn, "/api/notes", %{path: "Root.md", content: "# R", mtime: 1_000.0})
+
+    test = self()
+    id = "tree-reads-#{System.unique_integer()}"
+
+    :telemetry.attach(
+      id,
+      [:engram, :repo, :query],
+      fn _, _, meta, _ -> if self() == test, do: send(test, {:sql, meta.source, meta.query}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(id) end)
+    body = conn |> get("/api/vault/tree") |> json_response(200)
+    :telemetry.detach(id)
+
+    sql = drain_sql([])
+    refute Enum.any?(sql, fn {_, q} -> q =~ "folder_up" end)
+    assert Enum.count(sql, fn {source, _} -> source == "folders" end) == 1
+
+    assert Enum.map(body["notes"], & &1["path"]) == ["Area/Sub/A.md", "Root.md"]
+    deep = Enum.find(body["folders"], &(&1["name"] == "Empty/Deep"))
+    assert deep["count"] == 0 and is_binary(deep["id"])
+    # The root row is read (a root note's chain) and never shown as a folder.
+    assert body["folder_tree"] |> Enum.map(& &1["name"]) |> Enum.sort() ==
+             ["Area", "Deep", "Empty", "Sub"]
+  end
+
+  defp drain_sql(acc) do
+    receive do
+      {:sql, source, q} -> drain_sql([{source, q} | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
   end
 end

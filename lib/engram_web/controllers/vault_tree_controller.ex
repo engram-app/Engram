@@ -73,15 +73,19 @@ defmodule EngramWeb.VaultTreeController do
             %{seq: seq, etag: etag, not_modified: true}
 
           match?({:ok, _}, dek_result) ->
+            folder_rows =
+              if names?, do: Rows.listing_rows(user.id, vault.id, Location.moved_column(vault.id))
+
             %{
               seq: seq,
               etag: etag,
               note_rows: Notes.raw_tree_note_rows(user, vault),
               folder_counts: Notes.raw_folder_counts_at(user, vault, seq),
-              explicit_folder_rows: Notes.raw_explicit_folder_rows(user, vault),
-              attachment_rows: Attachments.raw_tree_rows(user, vault)
+              explicit_folder_rows: Notes.raw_explicit_folder_rows(user, vault, folder_rows),
+              attachment_rows: Attachments.raw_tree_rows(user, vault),
+              folder_rows: folder_rows,
+              moves: moves(user, vault, folder_rows)
             }
-            |> with_folder_rows(user, vault, names?)
 
           true ->
             # No usable DEK: nothing decryptable exists to fetch (:no_dek) or
@@ -148,22 +152,15 @@ defmodule EngramWeb.VaultTreeController do
     ~s(") <> Base.url_encode64(binary_part(hash, 0, 16), padding: false) <> ~s(")
   end
 
-  # The folder rows (O(1) folder rename plan, #2523) with the S3 name reads
-  # on, read with the moved-folder probe folded in, and the moved notes'
-  # locations (nil unless a folder was moved without a cascade, never
-  # before S5). Inside the tree's snapshot.
-  defp with_folder_rows(raw, user, vault, names?) do
-    rows = if names?, do: Rows.live_rows(vault.id, Location.moved_column(vault.id))
-
-    # Names off still serves a moved vault's notes where they are
-    # (`Location`'s latch): one probe instead of the rows' moved column.
-    moves =
-      if rows,
-        do: Location.listing_moves(user, vault, rows),
-        else: Location.vault_moves(user, vault)
-
-    Map.merge(raw, %{folder_rows: rows, moves: moves})
-  end
+  # The notes' derived locations. With the name reads on, the one read of
+  # the vault's folder rows (`Rows.listing_rows/3`) is also the notes' chains
+  # and the explicit folders: walking them again per use held this
+  # connection for most of the request on a vault of thousands of folders.
+  # Names off still serves a moved vault's notes where they are
+  # (`Location`'s latch): one probe instead of the rows' moved column.
+  # Inside the tree's snapshot.
+  defp moves(user, vault, nil), do: Location.vault_moves(user, vault)
+  defp moves(user, vault, rows), do: Location.listing_moves_from(user, vault, rows)
 
   defp dek_usable?({:ok, _}), do: true
   defp dek_usable?({:error, :no_dek}), do: true
@@ -188,6 +185,7 @@ defmodule EngramWeb.VaultTreeController do
           {notes, %{}}
 
         rows ->
+          rows = Rows.without_root(rows, conn.assigns.current_vault.id)
           {notes, tree} = Location.place(notes, rows, dek)
           {notes, %{folder_tree: tree}}
       end
@@ -197,7 +195,7 @@ defmodule EngramWeb.VaultTreeController do
 
     explicit = Notes.decrypt_explicit_folder_rows(raw.explicit_folder_rows, dek)
     folders = Notes.combine_folders_payload(folder_counts, explicit)
-    attachments = Attachments.decrypt_tree_rows(raw.attachment_rows, user)
+    attachments = Attachments.decrypt_tree_rows(raw.attachment_rows, user, raw.folder_rows)
 
     json(
       conn,

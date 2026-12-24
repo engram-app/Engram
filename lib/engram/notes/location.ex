@@ -905,7 +905,8 @@ defmodule Engram.Notes.Location do
   end
 
   @doc """
-  What a whole-vault listing (`/sync/manifest`, `/vault/tree`) reads, in
+  What a whole-vault listing (`/sync/manifest`; `/vault/tree` has its folder
+  rows already and takes `listing_moves_from/3`) reads, in
   its own tenant transaction, to serve its notes at their derived paths:
   the vault's live notes' location columns (one O(notes) read of small
   columns, no content; `notes_manifest_name` covers it) and their chains.
@@ -931,6 +932,15 @@ defmodule Engram.Notes.Location do
   # Keyless rows need `moved__`, not `folders_moved__`: names off, it alone derives them.
   def listing_from(rows), do: if(on?() or moved?(rows), do: {rows, chains(rows) || []})
 
+  @doc """
+  `listing_moves/3` for a listing that read `Rows.listing_rows/3` (with
+  `moved_column/1`): those rows ARE the chains, so no chain is read.
+  """
+  @spec listing_moves_from(map(), map(), [map()]) :: {[map()], [map()]} | nil
+  def listing_moves_from(user, vault, folder_rows) do
+    if on?() or moved?(folder_rows), do: {move_rows(user, vault), folder_rows}
+  end
+
   @doc "`listing_moves/3` for a listing that read no rows with `moved_column/1`."
   @spec vault_moves(map(), map()) :: {[map()], [map()]} | nil
   def vault_moves(user, vault) do
@@ -939,17 +949,19 @@ defmodule Engram.Notes.Location do
   end
 
   defp read_moves(user, vault) do
-    rows =
-      Repo.all(
-        from(n in Engram.Notes.Note,
-          where:
-            n.user_id == ^user.id and n.vault_id == ^vault.id and is_nil(n.deleted_at) and
-              n.kind == "note",
-          select: map(n, ^[:id, :vault_id, :deleted_at | fields()])
-        )
-      )
-
+    rows = move_rows(user, vault)
     {rows, chains(rows) || []}
+  end
+
+  defp move_rows(user, vault) do
+    Repo.all(
+      from(n in Engram.Notes.Note,
+        where:
+          n.user_id == ^user.id and n.vault_id == ^vault.id and is_nil(n.deleted_at) and
+            n.kind == "note",
+        select: map(n, ^[:id, :vault_id, :deleted_at | fields()])
+      )
+    )
   end
 
   @doc """
