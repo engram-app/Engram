@@ -21,7 +21,7 @@ import { encodePathSegments } from "@/lib/path";
 import { randomUuid } from "@/lib/random-uuid";
 import type { PaddleClientConfig } from "../billing/paddle-checkout";
 import { heldOps } from "../crdt/held-ops";
-import { STALE_OP, UNSURE_OP } from "../crdt/op-dispatch";
+import { LIMIT_REASONS, limitMessage, STALE_OP, UNSURE_OP } from "../crdt/op-dispatch";
 import { OP_SAVED } from "../crdt/op-queue-controller";
 import { isUnsentNote } from "../crdt/op-queue-persist";
 import { uuid7 } from "../crdt/uuid7";
@@ -1295,8 +1295,8 @@ export function useCreateNote() {
 			if (joinRefused(err, t)) {
 				return;
 			}
-			if (err instanceof CrdtOpError && err.reason === "notes_cap_reached") {
-				notify.error(t("You've hit your note limit — upgrade to add more."));
+			if (err instanceof CrdtOpError && LIMIT_REASONS.has(err.reason)) {
+				notify.error(t(limitMessage(err.reason)));
 			} else if (err instanceof CrdtOpError && err.reason === "disconnected") {
 				notify.error(t("Reconnecting — can't create notes while offline."));
 			} else {

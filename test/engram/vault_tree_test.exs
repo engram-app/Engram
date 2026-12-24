@@ -310,6 +310,22 @@ defmodule Engram.VaultTreeTest do
     assert VaultTree.children(u, v, [], nil) == {:error, :invalid_ids}
   end
 
+  test "a file whose folder row died under it is in the changes", %{user: u, vault: v} do
+    # A merge rename retires the folder under a file uploaded meanwhile.
+    ref = Engram.FolderRows.ref("attachments", attachment(u, v, "S/a.png").id)
+    {store, head} = walk(u, v, 100)
+
+    commit(u)
+
+    Repo.with_tenant!(u.id, fn ->
+      Repo.query!("UPDATE folders SET deleted_at = now() WHERE id = $1", [Ecto.UUID.dump!(ref)])
+    end)
+
+    {store, _} = catch_up(u, v, store, head, 100)
+    {fresh, _} = walk(u, v, 100)
+    assert store == fresh
+  end
+
   test "a since past the head says to walk again", %{user: u, vault: v} do
     note(u, v, "n.md")
     commit(u)

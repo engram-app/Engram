@@ -261,6 +261,20 @@ defmodule Engram.Billing do
   @spec cap(term(), atom()) :: integer() | nil
   def cap(user, key), do: to_cap(effective_limit(user, key))
 
+  @doc """
+  The integer limit to enforce for `key`, nil when the plan has none. For a
+  gate that needs the number itself (room left, not one count against it).
+  Unlike `cap/2` it fails CLOSED: a value it cannot use is 0.
+  """
+  @spec enforced_cap(term(), atom()) :: non_neg_integer() | nil
+  def enforced_cap(user, key) do
+    case effective_limit(user, key) do
+      none when none in @no_cap -> nil
+      limit when is_integer(limit) and limit >= 0 -> limit
+      _unusable -> 0
+    end
+  end
+
   defp to_cap(-1), do: nil
   defp to_cap(n) when is_integer(n), do: n
   defp to_cap(_), do: nil

@@ -15,8 +15,6 @@ export default {
 		'"{name}" chưa được lưu trên máy chủ. Đang thử lại.',
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		'"{name}" chưa được xóa khỏi máy chủ. Đang thử lại.',
-	"You've hit your note limit — upgrade to add more.":
-		"Bạn đã đạt giới hạn ghi chú — nâng cấp để thêm nhiều hơn.",
 	"Changes can't be saved: your account can't sync right now.":
 		"Không thể lưu thay đổi: tài khoản của bạn không thể đồng bộ hóa ngay bây giờ.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -227,6 +225,9 @@ export default {
 	Unknown: "Không xác định",
 	"You've hit your note limit": "Bạn đã đạt giới hạn ghi chú",
 	"Upgrade to keep adding notes.": "Nâng cấp để tiếp tục thêm ghi chú.",
+	"This vault is at its folder limit": "Kho lưu trữ này đã đạt giới hạn thư mục",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"Các thư mục hiện có vẫn hoạt động. Hãy xóa bớt thư mục hoặc nâng cấp để thêm.",
 	"Free includes 1 vault": "Bản miễn phí bao gồm 1 kho lưu trữ",
 	"Upgrade for more vaults.": "Nâng cấp để có thêm kho lưu trữ.",
 	"Attachments are a Pro feature": "Tệp đính kèm là tính năng Pro",
@@ -519,6 +520,8 @@ export default {
 	"a number": "một số",
 	"How much the note matters, as a number.": "Mức độ quan trọng của ghi chú, dưới dạng một số.",
 	"A one-line summary of the note.": "Tóm tắt một dòng của ghi chú.",
+	"You've hit your note limit — upgrade to add more.":
+		"Bạn đã đạt giới hạn ghi chú — nâng cấp để thêm nhiều hơn.",
 	"Link Obsidian Vault": "Liên kết Kho lưu trữ Obsidian",
 	"Please sign in to link your Obsidian vault.":
 		"Vui lòng đăng nhập để liên kết Kho lưu trữ Obsidian của bạn.",
@@ -1140,6 +1143,32 @@ export default {
 		"Nhập mã mà chúng tôi đã gửi để xác nhận email mới của bạn.",
 	"New email": "Email mới",
 	"Update email": "Cập nhật email",
+	Export: "Xuất",
+	"Exporting...": "Đang xuất...",
+	"Could not start the export. Try again.": "Không thể bắt đầu quá trình xuất. Thử lại.",
+	"We are making your export. You can close this page and come back.":
+		"Chúng tôi đang thực hiện việc xuất dữ liệu của bạn. Bạn có thể đóng trang này và quay lại sau.",
+	"One of your vaults is too large to export.":
+		"Một trong các kho lưu trữ của bạn quá lớn để xuất.",
+	"The last export failed.": "Lần xuất cuối cùng đã thất bại.",
+	"Your vaults are empty, so there is nothing to export.":
+		"Kho lưu trữ của bạn trống, không có gì để xuất.",
+	"You have used the export included in your plan.":
+		"Bạn đã sử dụng số lần xuất được bao gồm trong gói của bạn.",
+	"Your vaults are larger than your plan can export.":
+		"Kho lưu trữ của bạn lớn hơn dung lượng cho phép xuất của gói.",
+	"You can export again on {date}.": "Bạn có thể xuất lại vào ngày {date}.",
+	"Ready until {date}.": "Sẵn sàng cho đến {date}.",
+	"Download {name}": "Tải xuống {name}",
+	"Could not download the export. Try again.": "Không thể tải xuống bản xuất. Thử lại.",
+	"Export your data": "Xuất dữ liệu của bạn",
+	"Get a zip of all notes and files in each vault.":
+		"Tải xuống một file zip chứa tất cả ghi chú và tệp trong mỗi kho lưu trữ.",
+	"Download a copy first. Deleting your account deletes the export too.":
+		"Tải xuống bản sao trước. Xóa tài khoản sẽ xóa cả bản xuất.",
+	"{count} items could not be exported in full. See {file} in the zip.": {
+		other: "{count} mục không thể xuất hoàn chỉnh. Xem {file} trong file zip.",
+	},
 	"Choose the language Engram uses on this device.":
 		"Chọn ngôn ngữ mà Engram sử dụng trên thiết bị này.",
 	"New password must be at least 8 characters": "Mật khẩu mới phải có ít nhất 8 ký tự",

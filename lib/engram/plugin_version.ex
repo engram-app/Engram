@@ -34,6 +34,11 @@ defmodule Engram.PluginVersion do
   protocol they don't speak, not to stop an attacker. Never put an
   entitlement, a quota, or an authorization decision behind it.
 
+  One exception, for now: `CrdtChannel` lets a new note from a plugin before
+  1.48.0 make its folder past `folders_cap`, since those builds hold every
+  other new note back on that refusal. A client that lies about its version
+  gains folders, no more. It ends when the floor here reaches 1.48.0.
+
   ## Everything unreadable is ALLOWED
 
   Absent, empty, unparseable, over-long, non-binary — all pass. Two reasons:

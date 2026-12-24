@@ -15,8 +15,6 @@ export default {
 		"“{name}” n'est pas encore enregistré sur le serveur. Tentative en cours.",
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		"“{name}” n'a pas encore été supprimé du serveur. Tentative en cours.",
-	"You've hit your note limit — upgrade to add more.":
-		"Tu as atteint ta limite de notes — passe à un abonnement supérieur pour en avoir plus.",
 	"Changes can't be saved: your account can't sync right now.":
 		"Les modifications ne peuvent pas être enregistrées : ton compte ne peut pas se synchroniser actuellement.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -240,6 +238,9 @@ export default {
 	"You've hit your note limit": "Tu as atteint ta limite de notes",
 	"Upgrade to keep adding notes.":
 		"Passe à une version payante pour continuer à ajouter des notes.",
+	"This vault is at its folder limit": "Ce coffre a atteint sa limite de dossiers",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"Les dossiers existants continuent de fonctionner. Supprime des dossiers ou passe à une version payante pour en ajouter.",
 	"Free includes 1 vault": "La version gratuite comprend 1 coffre",
 	"Upgrade for more vaults.": "Passe à une version payante pour plus de coffres.",
 	"Attachments are a Pro feature": "Les pièces jointes sont une fonctionnalité Pro",
@@ -534,6 +535,8 @@ export default {
 	"a number": "un nombre",
 	"How much the note matters, as a number.": "L'importance de la note, sous forme de nombre.",
 	"A one-line summary of the note.": "Un résumé en une ligne de la note.",
+	"You've hit your note limit — upgrade to add more.":
+		"Tu as atteint ta limite de notes — passe à un abonnement supérieur pour en avoir plus.",
 	"Link Obsidian Vault": "Lier le Coffre Obsidian",
 	"Please sign in to link your Obsidian vault.": "Connecte-toi pour lier ton Coffre Obsidian.",
 	"Finish setting up": "Terminer la configuration",
@@ -1182,6 +1185,35 @@ export default {
 		"Entrez le code que nous avons envoyé pour confirmer ton nouvel e-mail.",
 	"New email": "Nouvel e-mail",
 	"Update email": "Mettre à jour l'e-mail",
+	Export: "Exporter",
+	"Exporting...": "Exportation en cours...",
+	"Could not start the export. Try again.": "Impossible de démarrer l'exportation. Réessaie.",
+	"We are making your export. You can close this page and come back.":
+		"Nous préparons ton exportation. Tu peux fermer cette page et revenir.",
+	"One of your vaults is too large to export.":
+		"L'un de tes coffres est trop volumineux pour être exporté.",
+	"The last export failed.": "La dernière exportation a échoué.",
+	"Your vaults are empty, so there is nothing to export.":
+		"Tes coffres sont vides, il n'y a donc rien à exporter.",
+	"You have used the export included in your plan.":
+		"Tu as utilisé l'exportation incluse dans ton abonnement.",
+	"Your vaults are larger than your plan can export.":
+		"Tes coffres sont trop volumineux pour être exportés par ton abonnement.",
+	"You can export again on {date}.": "Tu peux exporter à nouveau le {date}.",
+	"Ready until {date}.": "Disponible jusqu'au {date}.",
+	"Download {name}": "Télécharger {name}",
+	"Could not download the export. Try again.": "Impossible de télécharger l'exportation. Réessaie.",
+	"Export your data": "Exporter tes données",
+	"Get a zip of all notes and files in each vault.":
+		"Obtiens une archive de toutes les notes et fichiers de chaque coffre.",
+	"Download a copy first. Deleting your account deletes the export too.":
+		"Télécharge une copie d'abord. Supprimer ton compte supprime aussi l'export.",
+	"{count} items could not be exported in full. See {file} in the zip.": {
+		one: "{count} élément n'a pas pu être exporté complètement. Consulte {file} dans le fichier zip.",
+		many: "{count} éléments n'ont pas pu être exportés complètement. Consulte {file} dans le fichier zip.",
+		other:
+			"{count} éléments n'ont pas pu être exportés complètement. Consulte {file} dans le fichier zip.",
+	},
 	"Choose the language Engram uses on this device.":
 		"Choisis la langue que Engram utilise sur cet appareil.",
 	"New password must be at least 8 characters":

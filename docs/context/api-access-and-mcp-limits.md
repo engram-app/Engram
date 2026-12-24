@@ -17,6 +17,7 @@ credential called; cost is metered where it is incurred.
 | `ai_searches_per_day` (the embed cost meter) | 50 | unlimited | unlimited | `Engram.Search.search/4` via `Engram.DailyBudget`, every transport |
 | `interactions_per_day` (every successful MCP `tools/call` but `list_vaults`, any credential; successful REST with an API key, plugin excepted) | 60 | unlimited | unlimited | `Engram.DailyBudget` from `McpController` `tools/call` dispatch (refusal is an `isError` tool result with the reset time and upgrade link) and `Plugs.RequireInteractionsBudget` (REST 402) |
 | `notes_cap` | 2,000 | 20,000 | 40,000 | note creates and restores (`Notes.check_notes_cap/2`); edits, reads and deletes of an over-cap account are never refused |
+| `folders_cap` (per vault, every folder a listing shows) | 1,000 | 10,000 | 20,000 | new folders by any create, new note or new file (`Engram.Folders.Rows`, 402 `folders_cap_exceeded`, socket `folders_cap_reached`); notes and files in folders the vault has, moves, renames and undo are never refused; plugins before 1.48.0 still get a new note's folder |
 | `index_points_cap` (search points, chunk rows) | 12,000 | 120,000 | 240,000 | `Indexing` floor + daily budget sweep (10:02 re-verify, always on); points cap = `notes_cap` x 6 |
 | `note_points_cap` (points per note, merged past it) | 128 | 1,024 | 1,024 | `Indexing.cap_chunks/3` |
 | `api_rps_cap` (API-key traffic, per user per second) | 30 | 30 | 30 | `RequireApiRpsBudget`; `0` also refuses API-key sockets (`ChannelGate.api_access/2`) |

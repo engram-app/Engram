@@ -201,16 +201,26 @@ two tombstones, two seq bumps, two Qdrant repaths and four broadcasts, on every 
 Projection cannot pick a winner and must not guess.
 
 **Vaults that already hold such pairs (#3216).** Plugins before Engram-obsidian#816 left a moved
-note's old path in the index. With the `index_duplicate_heal` switch on (default OFF), projection
-removes the extra entries through `Identity.dedupe/4` when one of them is the note's committed row
-path. It deletes index entries only: no row, no content. It leaves a note alone when no entry is at
-its row path, or when an entry appeared that the run did not see, since that may be a rename not
-projected yet. For the same reason it waits until this node has seen the same row path and index
-paths for an hour (cache `:index_duplicate_first_seen`, replaced on every run, so a duplicate that
-resolves and comes back waits again; a vault never open for an hour is not healed): a device that drops between its index write and its
-`crdt_create` looks like a duplicate. An error in the heal is logged and the run goes on. Counter:
-`engram_prom_ex_crdt_index_projection_duplicates_healed_total`, what a run asked for; a vault is
-healed when later runs report `duplicate_note_ids` 0.
+note's old path in the index. With the `index_duplicate_heal` switch on (default OFF),
+`Engram.Workers.RecheckIndexDuplicates` removes the extra entries through `Identity.dedupe/4` when
+one of them is the note's committed row path. It deletes index entries only: no row, no content. It
+leaves a note alone when no entry is at its row path, or when an entry appeared that it did not see,
+since that may be a rename not projected yet. For the same reason it waits until the same row path
+and index paths have stood for an hour: a device that drops between its index write and its
+`crdt_create` looks like a duplicate.
+
+- **The vault's pending job is the only record of the wait.** Projection never removes anything. Each
+  run brings the job's `first_seen` up to date, and a run that finds the vault clean deletes the job.
+  In one node's cache the record died with every deploy and in every quiet vault, and in prod nothing
+  was healed (2026-12-24).
+- **The recheck never projects.** A clock starts it, not a checkpoint, so the stored snapshot can be
+  behind the live index. Projecting that snapshot moved a note renamed meanwhile back to its old
+  path. It reads snapshot plus tail.
+- **A worker of its own**, because `ProjectVaultIndex` is unique per vault over pending jobs: an
+  hour-long wait there would swallow the vault's real projections.
+- An error is returned and Oban retries it. Counter:
+  `engram_prom_ex_crdt_index_projection_duplicates_healed_total` (phase `rechecked`), what a run
+  asked for; a vault is healed when later projection runs report `duplicate_note_ids` 0.
 
 **What consistency it actually provides:** eventually consistent with the last PERSISTED snapshot.
 The job can execute after a newer room has bound that snapshot and moved on, applying paths the

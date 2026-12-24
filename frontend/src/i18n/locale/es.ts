@@ -15,8 +15,6 @@ export default {
 		"“{name}” aún no se ha guardado en el servidor. Todavía intentando.",
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		"“{name}” aún no se ha eliminado del servidor. Todavía intentando.",
-	"You've hit your note limit — upgrade to add more.":
-		"Has alcanzado el límite de notas. Actualiza para añadir más.",
 	"Changes can't be saved: your account can't sync right now.":
 		"No se pueden guardar los cambios: tu cuenta no puede sincronizarse ahora mismo.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -239,6 +237,9 @@ export default {
 	Unknown: "Desconocido",
 	"You've hit your note limit": "Has alcanzado el límite de notas",
 	"Upgrade to keep adding notes.": "Actualiza para seguir añadiendo notas.",
+	"This vault is at its folder limit": "Esta bóveda alcanzó su límite de carpetas",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"Las carpetas que ya tiene siguen funcionando. Elimina algunas carpetas o actualiza para añadir más.",
 	"Free includes 1 vault": "La versión gratuita incluye 1 bóveda",
 	"Upgrade for more vaults.": "Actualiza para tener más bóvedas.",
 	"Attachments are a Pro feature": "Los adjuntos son una función Pro",
@@ -534,6 +535,8 @@ export default {
 	"a number": "un número",
 	"How much the note matters, as a number.": "Cuánta importancia tiene la nota, como un número.",
 	"A one-line summary of the note.": "Un resumen de una línea de la nota.",
+	"You've hit your note limit — upgrade to add more.":
+		"Has alcanzado el límite de notas. Actualiza para añadir más.",
 	"Link Obsidian Vault": "Vincular bóveda de Obsidian",
 	"Please sign in to link your Obsidian vault.":
 		"Inicia sesión para vincular tu bóveda de Obsidian.",
@@ -1183,6 +1186,37 @@ export default {
 		"Introduce el código que te enviamos para confirmar tu nuevo correo electrónico.",
 	"New email": "Nuevo correo electrónico",
 	"Update email": "Actualizar correo electrónico",
+	Export: "Exportar",
+	"Exporting...": "Exportando...",
+	"Could not start the export. Try again.":
+		"No se pudo iniciar la exportación. Inténtalo de nuevo.",
+	"We are making your export. You can close this page and come back.":
+		"Estamos preparando tu exportación. Puedes cerrar esta página y volver.",
+	"One of your vaults is too large to export.":
+		"Una de tus bóvedas es demasiado grande para exportar.",
+	"The last export failed.": "La última exportación falló.",
+	"Your vaults are empty, so there is nothing to export.":
+		"Tus bóvedas están vacías, así que no hay nada que exportar.",
+	"You have used the export included in your plan.":
+		"Has utilizado la exportación incluida en tu plan.",
+	"Your vaults are larger than your plan can export.":
+		"Tus bóvedas son más grandes de lo que tu plan permite exportar.",
+	"You can export again on {date}.": "Puedes exportar de nuevo el {date}.",
+	"Ready until {date}.": "Disponible hasta el {date}.",
+	"Download {name}": "Descargar {name}",
+	"Could not download the export. Try again.":
+		"No se pudo descargar la exportación. Inténtalo de nuevo.",
+	"Export your data": "Exporta tus datos",
+	"Get a zip of all notes and files in each vault.":
+		"Obtén un archivo ZIP de todas las notas y archivos en cada bóveda.",
+	"Download a copy first. Deleting your account deletes the export too.":
+		"Descarga una copia primero. Eliminar tu cuenta también elimina la exportación.",
+	"{count} items could not be exported in full. See {file} in the zip.": {
+		one: "{count} elemento no se pudo exportar completamente. Consulta {file} en el archivo zip.",
+		many: "{count} elementos no se pudieron exportar completamente. Consulta {file} en el archivo zip.",
+		other:
+			"{count} elementos no se pudieron exportar completamente. Consulta {file} en el archivo zip.",
+	},
 	"Choose the language Engram uses on this device.":
 		"Elige el idioma que Engram usa en este dispositivo.",
 	"New password must be at least 8 characters":

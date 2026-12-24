@@ -13,8 +13,13 @@ defmodule Engram.VaultTree do
   walks the pages, then asks for changes since that head: a row that changed,
   moved or died meanwhile is in the answer, so pages may be minutes apart and
   from different servers. A page is never wrong for a row it left out: every
-  write takes a seq past the head, folder rows by trigger
-  (`folders.change_seq`).
+  write that changes what the tree shows takes a seq past the head, folder rows
+  by trigger (`folders.change_seq`), and with them the files a dead folder
+  leaves behind (`folders_release_refs`).
+
+  A `children` reply can arrive after newer changes were applied, and would then
+  bring a deleted row back for good. The client drops a reply whose `head` is
+  below the seq it has applied changes up to, and asks again.
 
   Deleted rows are kept (`Engram.Workers.TrashPurge` strips a note and keeps
   its row), so a feed can start at any past seq. A `since` past the head (a

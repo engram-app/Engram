@@ -40,8 +40,11 @@ defmodule Engram.Accounts.LifecycleTest do
   alias Engram.Auth.RefreshToken
   alias Engram.Repo
   alias Engram.Storage.InMemory
+  alias Engram.Test.ExportZip
+  alias Engram.Test.HookedStorage
   alias Engram.Test.LogCapture
   alias Engram.Workers.PaddleCancelSubscription
+  alias Engram.Workers.PurgeExports
   alias Engram.Workers.PurgeUserVectors
 
   setup :verify_on_exit!
@@ -432,6 +435,110 @@ defmodule Engram.Accounts.LifecycleTest do
 
       for key <- mine, do: refute(InMemory.exists?(key), "left behind: #{key}")
       for key <- theirs, do: assert(InMemory.exists?(key), "wrongly deleted: #{key}")
+    end
+
+    test "deletes the user's exports from a bucket of their own, and nobody else's" do
+      Application.put_env(:engram, :storage_export_bucket, "exports-only")
+      on_exit(fn -> Application.delete_env(:engram, :storage_export_bucket) end)
+      user = insert(:user, external_id: nil)
+      other = insert(:user)
+      bucket = [bucket: "exports-only"]
+
+      [mine, theirs] =
+        for u <- [user, other] do
+          key = Engram.Storage.export_key(u.id, Ecto.UUID.generate(), Ecto.UUID.generate(), 1, 1)
+          {:ok, id} = InMemory.start_multipart(key, bucket)
+          {:ok, etag} = InMemory.upload_part(key, id, 1, "zip", bucket)
+          parts = [%{part_number: 1, etag: etag}]
+          {:ok, _} = InMemory.complete_multipart_upload(key, id, parts, bucket)
+          key
+        end
+
+      assert :ok = Lifecycle.hard_delete(user, :user)
+      assert {:error, _} = InMemory.get_range(mine, 0, 3, bucket)
+      assert {:ok, "zip"} = InMemory.get_range(theirs, 0, 3, bucket)
+    end
+
+    test "an export that could not be deleted is retried by a job once the account is gone" do
+      Application.put_env(:engram, :storage_export_bucket, "exports-only")
+      on_exit(fn -> Application.delete_env(:engram, :storage_export_bucket) end)
+      ExportZip.reset_storage()
+      HookedStorage.install()
+      down = fn _ -> {:error, {:http_error, 503, "SlowDown"}} end
+
+      for call <- [delete: 2, delete_prefix: 2, abort_multipart_upload: 3],
+          do: HookedStorage.hook(call, down)
+
+      user = insert(:user, external_id: nil)
+      zip = stored_export!(user, "exports-only")
+      open = open_upload!(user, "exports-only")
+      insert_export!(user, %{s3_keys: [zip], s3_upload_ids: [open]})
+
+      assert :ok = Lifecycle.hard_delete(user, :user)
+      refute Repo.get(User, user.id, skip_tenant_check: true)
+      assert [_] = ExportZip.stored_keys()
+
+      assert [job] = all_enqueued(worker: PurgeExports)
+      assert {:error, _} = perform_job(PurgeExports, job.args)
+
+      for call <- [delete: 2, delete_prefix: 2, abort_multipart_upload: 3],
+          do: HookedStorage.unhook(call)
+
+      assert :ok = perform_job(PurgeExports, job.args)
+      assert ExportZip.stored_keys() == []
+      assert ExportZip.open_uploads() == []
+    end
+
+    # The orphan sweep would never find it: a user who only wrote notes has no
+    # `<user_id>/` prefix.
+    test "exports in the attachments bucket that could not be deleted are retried too" do
+      ExportZip.reset_storage()
+      HookedStorage.install()
+      HookedStorage.hook({:delete_prefix, 1}, fn _ -> {:error, :s3_down} end)
+      user = insert(:user, external_id: nil)
+      {:ok, _} = InMemory.put("exports/#{user.id}/left.zip", "zip")
+
+      assert :ok = Lifecycle.hard_delete(user, :user)
+      assert [job] = all_enqueued(worker: PurgeExports)
+      HookedStorage.unhook({:delete_prefix, 1})
+      assert :ok = perform_job(PurgeExports, job.args)
+      assert ExportZip.stored_keys() == []
+    end
+
+    test "deletes exports and open uploads where their row says they are, whatever the bucket now" do
+      ExportZip.reset_storage()
+      user = insert(:user, external_id: nil)
+      other = insert(:user)
+      zip = stored_export!(user, "old-exports")
+      theirs = stored_export!(other, "old-exports")
+      insert_export!(user, %{s3_keys: [zip], s3_upload_ids: [open_upload!(user, "old-exports")]})
+
+      assert :ok = Lifecycle.hard_delete(user, :user)
+      assert ExportZip.stored_keys() == ["@old-exports/" <> theirs["key"]]
+      assert ExportZip.open_uploads() == []
+      assert all_enqueued(worker: PurgeExports) == []
+    end
+
+    defp insert_export!(user, attrs) do
+      %Engram.Accounts.Export.Schema{}
+      |> Engram.Accounts.Export.Schema.changeset(
+        Map.merge(%{user_id: user.id, status: :running, reason: :user_request}, attrs)
+      )
+      |> Repo.insert!(skip_tenant_check: true)
+    end
+
+    defp open_upload!(user, bucket) do
+      key = Engram.Storage.export_key(user.id, Ecto.UUID.generate(), Ecto.UUID.generate(), 1, 1)
+      {:ok, id} = InMemory.start_multipart(key, bucket: bucket)
+      %{"key" => key, "bucket" => bucket, "upload_id" => id}
+    end
+
+    defp stored_export!(user, bucket) do
+      %{"key" => key, "upload_id" => id} = open_upload!(user, bucket)
+      {:ok, etag} = InMemory.upload_part(key, id, 1, "zip", bucket: bucket)
+      parts = [%{part_number: 1, etag: etag}]
+      {:ok, _} = InMemory.complete_multipart_upload(key, id, parts, bucket: bucket)
+      %{"key" => key, "bucket" => bucket, "size_bytes" => 3}
     end
 
     # The orphan sweep finds departed users only by `<user_id>/`. If a version

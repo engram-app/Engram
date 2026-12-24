@@ -6,6 +6,10 @@ const TABLE: Record<LimitReason, LimitCopy> = {
 		title: msg("You've hit your note limit"),
 		body: msg("Upgrade to keep adding notes."),
 	},
+	folders_cap_exceeded: {
+		title: msg("This vault is at its folder limit"),
+		body: msg("Folders it already has keep working. Delete some folders or upgrade to add more."),
+	},
 	vaults_cap_exceeded: {
 		title: msg("Free includes 1 vault"),
 		body: msg("Upgrade for more vaults."),
@@ -67,6 +71,7 @@ const FALLBACK: LimitCopy = {
 
 type LimitReason =
 	| "notes_cap_exceeded"
+	| "folders_cap_exceeded"
 	| "vaults_cap_exceeded"
 	| "attachments_disabled"
 	| "attachments_quota_exceeded"

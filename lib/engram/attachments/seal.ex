@@ -451,6 +451,9 @@ defmodule Engram.Attachments.Seal do
         {:error, {:storage_cap_reached, _, _}} ->
           fail(up, "quota", final_of(up))
 
+        {:error, {:folders_cap_reached, _, _}} ->
+          fail(up, "folder_limit", final_of(up))
+
         {:error, :direct_refused_unverified} ->
           fail(up, "refused_unverified", final_of(up))
 

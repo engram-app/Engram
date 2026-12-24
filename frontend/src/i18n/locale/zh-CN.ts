@@ -15,7 +15,6 @@ export default {
 		"“{name}” 尚未保存在服务器上。正在尝试。",
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		"“{name}” 尚未从服务器上删除。正在尝试。",
-	"You've hit your note limit — upgrade to add more.": "您已达到笔记数量限制，升级以增加限制。",
 	"Changes can't be saved: your account can't sync right now.":
 		"无法保存更改：您的账号当前无法同步。",
 	"This folder can't be moved right now. Try again shortly.": "暂时无法移动此文件夹。请稍后再试。",
@@ -206,6 +205,9 @@ export default {
 	Unknown: "未知",
 	"You've hit your note limit": "您已达到笔记数量限制",
 	"Upgrade to keep adding notes.": "升级以继续添加笔记。",
+	"This vault is at its folder limit": "此仓库已达到文件夹数量上限",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"已有的文件夹可继续使用。如需添加更多，请删除一些文件夹或升级。",
 	"Free includes 1 vault": "免费版包含 1 个仓库",
 	"Upgrade for more vaults.": "升级以获得更多仓库。",
 	"Attachments are a Pro feature": "附件是 Pro 版功能",
@@ -486,6 +488,7 @@ export default {
 	"a number": "一个数字",
 	"How much the note matters, as a number.": "笔记的重要性，用数字表示。",
 	"A one-line summary of the note.": "笔记的简短摘要。",
+	"You've hit your note limit — upgrade to add more.": "您已达到笔记数量限制，升级以增加限制。",
 	"Link Obsidian Vault": "链接 Obsidian 仓库",
 	"Please sign in to link your Obsidian vault.": "请登录以链接您的 Obsidian 仓库。",
 	"Finish setting up": "完成设置",
@@ -1082,6 +1085,27 @@ export default {
 	"Enter the code we sent to confirm your new email.": "输入我们发送的验证码以确认你的新邮箱。",
 	"New email": "新邮箱",
 	"Update email": "更新邮箱",
+	Export: "导出",
+	"Exporting...": "导出中...",
+	"Could not start the export. Try again.": "无法开始导出。请重试。",
+	"We are making your export. You can close this page and come back.":
+		"正在为您导出。您可以关闭此页面稍后返回。",
+	"One of your vaults is too large to export.": "你的一个仓库太大，无法导出。",
+	"The last export failed.": "上次导出失败。",
+	"Your vaults are empty, so there is nothing to export.": "您的仓库为空，没有内容可导出。",
+	"You have used the export included in your plan.": "您已用完计划包含的导出次数。",
+	"Your vaults are larger than your plan can export.": "您的仓库超过了计划允许的导出大小。",
+	"You can export again on {date}.": "您可以在 {date} 再次导出。",
+	"Ready until {date}.": "可用时间至 {date}。",
+	"Download {name}": "下载 {name}",
+	"Could not download the export. Try again.": "无法下载导出文件。请重试。",
+	"Export your data": "导出你的数据",
+	"Get a zip of all notes and files in each vault.": "获取每个仓库的所有笔记和文件的压缩包。",
+	"Download a copy first. Deleting your account deletes the export too.":
+		"先下载一份副本。删除你的账号也会删除导出的数据。",
+	"{count} items could not be exported in full. See {file} in the zip.": {
+		other: "{count} 个项目未能完整导出。详情请查看压缩包中的 {file}。",
+	},
 	"Choose the language Engram uses on this device.": "选择 Engram 在此设备上使用的语言。",
 	"New password must be at least 8 characters": "新密码至少 8 个字符",
 	"Password changed — please sign in again": "密码已更改，请重新登录",

@@ -15,8 +15,6 @@ export default {
 		'"{name}" ще не збережено на сервері. Спроба триває.',
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		'"{name}" ще не видалено з сервера. Спроба триває.',
-	"You've hit your note limit — upgrade to add more.":
-		"Ви досягли ліміту нотаток — оновіть підписку, щоб додати більше.",
 	"Changes can't be saved: your account can't sync right now.":
 		"Зміни не вдалося зберегти: ваш обліковий запис не може синхронізуватися зараз.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -241,6 +239,9 @@ export default {
 	Unknown: "Невідомо",
 	"You've hit your note limit": "Ви досягли ліміту нотаток",
 	"Upgrade to keep adding notes.": "Оновіть, щоб продовжувати додавати замітки.",
+	"This vault is at its folder limit": "У цьому сховищі досягнуто ліміту папок",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"Наявні папки й надалі працюють. Щоб додати нові, видаліть частину папок або перейдіть на вищий тариф.",
 	"Free includes 1 vault": "Безкоштовна версія включає 1 сховище",
 	"Upgrade for more vaults.": "Оновіть для отримання більшої кількості сховищ.",
 	"Attachments are a Pro feature": "Вкладення – це функція Pro",
@@ -549,6 +550,8 @@ export default {
 	"a number": "число",
 	"How much the note matters, as a number.": "Наскільки важлива замітка, числом.",
 	"A one-line summary of the note.": "Короткий опис замітки.",
+	"You've hit your note limit — upgrade to add more.":
+		"Ви досягли ліміту нотаток — оновіть підписку, щоб додати більше.",
 	"Link Obsidian Vault": "Посилання на Obsidian сховище",
 	"Please sign in to link your Obsidian vault.":
 		"Будь ласка, увійдіть, щоб підключити ваше Obsidian сховище.",
@@ -1227,6 +1230,34 @@ export default {
 		"Введіть код, який ми надіслали, щоб підтвердити вашу нову електронну адресу.",
 	"New email": "Нова електронна адреса",
 	"Update email": "Оновити електронну адресу",
+	Export: "Експорт",
+	"Exporting...": "Експортування...",
+	"Could not start the export. Try again.": "Не вдалося розпочати експорт. Спробуйте ще раз.",
+	"We are making your export. You can close this page and come back.":
+		"Ми готуємо ваш експорт. Ви можете закрити цю сторінку та повернутися пізніше.",
+	"One of your vaults is too large to export.": "Одне з ваших сховищ занадто велике для експорту.",
+	"The last export failed.": "Останній експорт не вдався.",
+	"Your vaults are empty, so there is nothing to export.":
+		"Ваші сховища порожні, тому немає чого експортувати.",
+	"You have used the export included in your plan.":
+		"Ви використали ліміт експорту, передбачений вашим планом.",
+	"Your vaults are larger than your plan can export.":
+		"Ваші сховища занадто великі для експорту, передбаченого вашим планом.",
+	"You can export again on {date}.": "Ви можете знову експортувати {date}.",
+	"Ready until {date}.": "Готово до {date}.",
+	"Download {name}": "Завантажити {name}",
+	"Could not download the export. Try again.": "Не вдалося завантажити експорт. Спробуйте ще раз.",
+	"Export your data": "Експортуйте ваші дані",
+	"Get a zip of all notes and files in each vault.":
+		"Отримайте ZIP-архів усіх заміток і файлів у кожному сховищі.",
+	"Download a copy first. Deleting your account deletes the export too.":
+		"Спочатку завантажте копію. Видалення вашого облікового запису також видаляє експорт.",
+	"{count} items could not be exported in full. See {file} in the zip.": {
+		one: "{count} елемент не вдалося експортувати повністю. Див. {file} у zip-архіві.",
+		few: "{count} елементи не вдалося експортувати повністю. Див. {file} у zip-архіві.",
+		many: "{count} елементів не вдалося експортувати повністю. Див. {file} у zip-архіві.",
+		other: "{count} елементи не вдалося експортувати повністю. Див. {file} у zip-архіві.",
+	},
 	"Choose the language Engram uses on this device.":
 		"Оберіть мову, якою Engram буде використовуватись на цьому пристрої.",
 	"New password must be at least 8 characters": "Новий пароль має містити щонайменше 8 символів",

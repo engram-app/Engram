@@ -378,10 +378,21 @@ defmodule Engram.Crypto.UserDekRotation do
 
   # Each name is re-encrypted and its `name_hmac` re-keyed (a folder is a
   # segment, so the plaintext is all that is needed). The whole-path hash is not
-  # rewritten (S6 step 3, release J: nothing reads it).
+  # rewritten (S6 step 3, release J: nothing reads it). The vault rows are
+  # locked first: a re-keyed name takes its vault's seq
+  # (`folders_set_change_seq`), and a writer takes the vault before a folder
+  # (LOCK ORDER in `Engram.Vaults`).
   defp sweep_folders(%User{id: user_id}, old_dek, new_dek, new_filter_key, new_dek_version) do
     IdWindows.each_batch(user_id, Folder, fn batch_ids ->
       Repo.transaction(fn ->
+        from(v in Engram.Vaults.Vault,
+          where: v.user_id == ^user_id,
+          order_by: v.id,
+          select: v.id,
+          lock: "FOR NO KEY UPDATE"
+        )
+        |> Repo.all(skip_tenant_check: true)
+
         from(f in Folder, where: f.id in ^batch_ids, lock: "FOR UPDATE")
         |> Repo.all(skip_tenant_check: true)
         |> Enum.each(&rewrap_folder(&1, old_dek, new_dek, new_filter_key, new_dek_version))
