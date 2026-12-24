@@ -86,8 +86,10 @@ defmodule Engram.Accounts.Export.Store do
   end
 
   @doc "Bytes written so far, the unsent ones included."
-  @spec written(writer()) :: non_neg_integer()
-  def written(%__MODULE__{} = w), do: w.size + w.buffered
+  @spec written(writer()) :: integer()
+  def written(%__MODULE__{size: sent, buffered: buffered})
+      when is_integer(sent) and is_integer(buffered),
+      do: sent + buffered
 
   @doc """
   Drops an unfinished archive. An upload that is already gone may have been

@@ -249,7 +249,7 @@ defmodule Engram.Workers.AccountExport do
     Repo.with_tenant!(export.user_id, fn ->
       case Repo.update_all(active(export), set: set) do
         {1, _} ->
-          if archives != [], do: AccountExportEmail.enqueue!(export)
+          _ = if archives != [], do: AccountExportEmail.enqueue!(export)
           :ok
 
         {0, _} ->
