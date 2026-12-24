@@ -71,7 +71,9 @@ defmodule Engram.JobsTest do
           Jobs.schedule_for_user(WakeBudgetParked, id, DateTime.add(now, 1, :hour))
         end)
 
-      assert [%{sql: "UPDATE" <> _}] = Enum.filter(queries, &(&1.sql =~ "oban_jobs"))
+      # The recorder hears every process; this module is async.
+      mine = Enum.filter(queries, &(&1.pid == self() and &1.sql =~ "oban_jobs"))
+      assert [%{sql: "UPDATE" <> _}] = mine
     end
   end
 
