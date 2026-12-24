@@ -119,8 +119,9 @@ gives the optimizer more to clean. Best order: rebuild, then these flags.
 
 - How much disk and RAM comes back, and when. Qdrant frees a deleted point when it
   rebuilds the segment, by default once 20% of a segment is deleted
-  (`qdrant_deleted_threshold`). At 18% on average some segments stay below that
-  until more points are deleted there.
+  (`qdrant_deleted_threshold`). Prod's collection reads 10% (2026-12-24), so at 18%
+  on average most segments pass it. One that holds fewer empty points keeps them
+  until more are deleted there.
 - The time at prod size.
 
 ## Traps
