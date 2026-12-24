@@ -36,7 +36,7 @@ defmodule Engram.VaultTree do
 
   alias Engram.Attachments.Attachment
   alias Engram.{ConcurrencyGate, Crypto, FileTime, Native, Pager, Repo, Vaults}
-  alias Engram.Folders.{Folder, Rows}
+  alias Engram.Folders.Rows
   alias Engram.Logger.Metadata
   alias Engram.Notes.{Location, Note}
   alias Engram.VaultTree.Gate

@@ -318,6 +318,30 @@ defmodule Engram.VaultTreeTest do
     refute decode(VaultTree.changes(u, v, head, nil))["reset"]
   end
 
+  test "an old folder marker is never a note, live or deleted", %{user: u, vault: v} do
+    :ok = Engram.Fixtures.marker_rows(%{})
+    note(u, v, "n.md")
+    {:ok, marker} = Engram.Notes.create_folder_marker(u, v, "A")
+    assert marker.kind == "folder"
+
+    for {:ok, _} = reply <- [
+          VaultTree.page(u, v, nil),
+          VaultTree.changes(u, v, 0, nil),
+          VaultTree.children(u, v, [nil], nil)
+        ] do
+      assert %{"folders" => [%{"name" => "A"}], "notes" => [%{"name" => "n.md"}], "skipped" => 0} =
+               decode(reply)
+    end
+
+    Repo.with_tenant!(u.id, fn ->
+      Repo.update_all(from(n in Engram.Notes.Note, where: n.id == ^marker.id),
+        set: [deleted_at: DateTime.utc_now()]
+      )
+    end)
+
+    assert %{"notes" => [%{"name" => "n.md"}]} = decode(VaultTree.changes(u, v, 0, nil))
+  end
+
   test "a row whose name does not open is left out, the rest is served", %{user: u, vault: v} do
     bad = note(u, v, "bad.md")
     note(u, v, "good.md")

@@ -152,6 +152,8 @@ defmodule Engram.Logger.LogCallComplianceTest do
     "lib/engram_web/attachment_refusal.ex",
     "lib/engram/backfill/",
     "lib/engram/mcp/",
+    "lib/engram/vault_tree.ex",
+    "lib/engram/vault_tree/gate.ex",
     "lib/engram/vaults.ex",
     # Third widening. Review checked the previous one and found `workers/` held
     # the very defect this change is named after — `storage_key:` redacted by

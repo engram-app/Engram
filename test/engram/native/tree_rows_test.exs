@@ -1,5 +1,6 @@
 defmodule Engram.Native.TreeRowsTest do
-  use ExUnit.Case, async: true
+  # Not async: the leak test reads the node's native heap.
+  use ExUnit.Case, async: false
 
   alias Engram.Crypto.Envelope
   alias Engram.Native
