@@ -877,6 +877,8 @@ defmodule Engram.Folders.Rows do
 
   # `%{id => value.({path, moved?})}` for the ids `keep?.(moved?)` keeps.
   defp paths_of(_dek, [], _ids, _keep?, _value), do: %{}
+  # No name is opened for nothing: `rows` may be the whole vault's.
+  defp paths_of(_dek, _rows, [], _keep?, _value), do: %{}
 
   defp paths_of(dek, rows, ids, keep?, value) do
     named =
@@ -916,15 +918,15 @@ defmodule Engram.Folders.Rows do
   listing's `Engram.Notes.Location.moved_column/1`). Runs inside the
   caller's tenant transaction; decrypt outside it.
   """
-  @spec live_rows(Ecto.UUID.t(), map()) :: [map()]
-  def live_rows(vault_id, extra \\ %{}) do
-    from(f in live_rows_query(vault_id), where: f.id != ^root_id(vault_id))
+  @spec live_rows(Ecto.UUID.t(), Ecto.UUID.t(), map()) :: [map()]
+  def live_rows(user_id, vault_id, extra \\ %{}) do
+    from(f in live_rows_query(user_id, vault_id), where: f.id != ^root_id(vault_id))
     |> select_merge(^extra)
-    |> Repo.all()
+    |> Repo.all(prepare: :unnamed)
   end
 
   @doc """
-  `live_rows/2` for a listing that also needs the explicit folders and the
+  `live_rows/3` for a listing that also needs the explicit folders and the
   notes' chains: every live folder row, the root row INCLUDED, each with
   `explicit`, `cascaded` and `seq`. One read serves all three, in place of
   two recursive walks (`explicit_rows/3`, `chain_rows/3`) over the same rows:
@@ -933,25 +935,28 @@ defmodule Engram.Folders.Rows do
   `chain_rows/3` returns for any ids of the vault, so `chain_paths/3` and
   `chain_info/3` take them as they are; a tree takes `without_root/2`.
   """
-  @spec listing_rows(Ecto.UUID.t(), map()) :: [map()]
-  def listing_rows(vault_id, extra \\ %{}) do
-    from(f in live_rows_query(vault_id),
+  @spec listing_rows(Ecto.UUID.t(), Ecto.UUID.t(), map()) :: [map()]
+  def listing_rows(user_id, vault_id, extra \\ %{}) do
+    from(f in live_rows_query(user_id, vault_id),
       select_merge: %{explicit: f.explicit, cascaded: f.notes_cascaded, seq: f.seq}
     )
     |> select_merge(^extra)
-    |> Repo.all()
+    |> Repo.all(prepare: :unnamed)
   end
 
-  @doc "`listing_rows/2` as `live_rows/2` returns them: the root row is no folder a tree shows."
+  @doc "`listing_rows/3` as `live_rows/3` returns them: the root row is no folder a tree shows."
   @spec without_root([map()], Ecto.UUID.t()) :: [map()]
   def without_root(rows, vault_id) do
     root = root_id(vault_id)
     Enum.reject(rows, &(&1.id == root))
   end
 
-  defp live_rows_query(vault_id) do
-    from(f in Folder,
-      where: f.vault_id == ^vault_id and is_nil(f.deleted_at),
+  # `user_id` bound and run unnamed, as `explicit_rows/3`: with only the
+  # policy's tenant, or on a generic plan, it reads `folders_user`, every
+  # folder of every vault of the user.
+  defp live_rows_query(user_id, vault_id) do
+    from(f in scoped(user_id, vault_id),
+      where: is_nil(f.deleted_at),
       select: %{
         id: f.id,
         parent_id: f.parent_id,

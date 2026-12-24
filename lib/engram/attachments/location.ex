@@ -235,29 +235,35 @@ defmodule Engram.Attachments.Location do
   chain statement per vault (`Rows.chain_rows/3`, `moved_only`, one index
   probe unless the vault holds such a folder), in `user`'s tenant (the
   caller's transaction when it is in one), and one batch name decrypt for
-  the rows it places.
+  the rows it places. `folder_rows`: the vault's `Rows.listing_rows/3`,
+  when the caller read them with `rows`; then no chain is read.
   """
-  @spec shown_paths(map(), [map()], boolean() | :probe) :: %{Ecto.UUID.t() => String.t()}
-  def shown_paths(user, rows, on? \\ :probe) do
+  @spec shown_paths(map(), [map()], boolean() | :probe, [map()] | nil) ::
+          %{Ecto.UUID.t() => String.t()}
+  def shown_paths(user, rows, on? \\ :probe, folder_rows \\ nil) do
     with true <- if(on? == :probe, do: NoteLocation.on?(), else: on?),
          [_ | _] = named <- Enum.filter(rows, &derivable?/1),
-         {:ok, dek} <- Crypto.get_dek(user) do
-      chains =
-        Engram.Repo.with_tenant!(user.id, fn ->
-          named
-          |> Enum.group_by(& &1.vault_id, & &1.folder_ref_id)
-          |> Enum.flat_map(fn {vault_id, ids} ->
-            Rows.chain_rows(vault_id, Enum.uniq(ids), moved_only: true)
-          end)
-        end)
-
-      if chains == [],
-        do: %{},
-        else: NoteLocation.derive(:attachments, dek, named, &Rows.moved_paths(dek, chains, &1))
+         {:ok, dek} <- Crypto.get_dek(user),
+         [_ | _] = chains <- moved_chains(user, named, folder_rows) do
+      NoteLocation.derive(:attachments, dek, named, &Rows.moved_paths(dek, chains, &1))
     else
       _ -> %{}
     end
   end
+
+  defp moved_chains(user, named, nil) do
+    Engram.Repo.with_tenant!(user.id, fn ->
+      named
+      |> Enum.group_by(& &1.vault_id, & &1.folder_ref_id)
+      |> Enum.flat_map(fn {vault_id, ids} ->
+        Rows.chain_rows(vault_id, Enum.uniq(ids), moved_only: true)
+      end)
+    end)
+  end
+
+  # `moved_only` over rows already read: none unless a folder moved.
+  defp moved_chains(_user, _named, folder_rows),
+    do: if(Enum.any?(folder_rows, &(&1.cascaded == false)), do: folder_rows, else: [])
 
   @doc """
   What a whole-vault listing (`/sync/manifest`) serves for the attachments
@@ -312,11 +318,12 @@ defmodule Engram.Attachments.Location do
   `metas` (maps with `:id` and `:path`, decrypted from `rows`) with each
   path replaced by `shown_paths/3`'s.
   """
-  @spec put_paths(map(), [map()], [map()]) :: [map()]
-  def put_paths(_user, _rows, []), do: []
+  @spec put_paths(map(), [map()], [map()], [map()] | nil) :: [map()]
+  def put_paths(user, rows, metas, folder_rows \\ nil)
+  def put_paths(_user, _rows, [], _folder_rows), do: []
 
-  def put_paths(user, rows, metas) do
-    case shown_paths(user, rows) do
+  def put_paths(user, rows, metas, folder_rows) do
+    case shown_paths(user, rows, :probe, folder_rows) do
       none when none == %{} -> metas
       shown -> Enum.map(metas, &%{&1 | path: Map.get(shown, &1.id, &1.path)})
     end

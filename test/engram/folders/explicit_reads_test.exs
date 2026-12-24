@@ -115,6 +115,48 @@ defmodule Engram.Folders.ExplicitReadsTest do
     end)
   end
 
+  # The whole-vault folder reads (`Rows.listing_rows/3`, the tree;
+  # `Rows.live_rows/3`, the manifest) under RLS: one vault's folders, never
+  # `folders_user`. Bound to the vault alone they read it here. Their generic
+  # plan still does, so they run unnamed and only ever get the custom plan.
+  # Other tenants hold rows, as in prod: with one tenant in the table every
+  # index covers it all, and the choice turns on cost ties.
+  test "plan: the whole-vault folder reads are bound to the vault", %{user: u, vault: v} do
+    ensure_folders!(u, v, 400)
+    ensure_folders!(u, insert(:vault, user: u), 1000)
+
+    for _ <- 1..39 do
+      {:ok, other} = Engram.Crypto.ensure_user_dek(insert(:user))
+      ensure_folders!(other, insert(:vault, user: other), 40)
+    end
+
+    QueryPlan.fresh!("folders")
+    me = self()
+    pick = &(&1 =~ ~r/FROM "folders"/)
+
+    for {users, vaults} <- [{-1, 40}, {40, 40}],
+        read <- [&Rows.listing_rows/2, &Rows.live_rows/2] do
+      QueryPlan.folders_tenant_shape!(users, vaults)
+      fun = fn -> Repo.with_tenant!(u.id, fn -> read.(u.id, v.id) end) end
+      {_, queries} = QueryRecorder.record(fun)
+      [{sql, params}] = for %{sql: s, params: p, pid: ^me} <- queries, pick.(s), do: {s, p}
+      %{custom: custom} = QueryPlan.rls_plans(u.id, sql, params)
+      QueryPlan.assert_scans_vault_bound!(custom, fn -> plan_diagnostics(u, sql, params) end)
+      assert_never_named!(fun, pick)
+    end
+  end
+
+  defp ensure_folders!(user, vault, n) do
+    paths = for i <- 1..n, do: "F#{i}"
+    {:ok, _} = Repo.with_tenant!(user.id, fn -> Rows.ensure_all(user, vault.id, paths) end)
+  end
+
+  # The names of a whole vault's rows are not opened to place no folder.
+  test "chain_paths/3 of no ids opens no row", %{user: u} do
+    {:ok, dek} = Engram.Crypto.get_dek(u)
+    assert Rows.chain_paths(dek, [:unopened], []) == %{}
+  end
+
   # The explicit read (the statement of `fun` that `pick` matches) is bound
   # to the vault in its custom AND its forced generic plan, at the 40-tenant
   # statistics shape, at one where every tenant looks unique, and with dead

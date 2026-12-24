@@ -905,7 +905,8 @@ defmodule Engram.Notes.Location do
   end
 
   @doc """
-  What a whole-vault listing (`/sync/manifest`, `/vault/tree`) reads, in
+  What a whole-vault listing (`/sync/manifest`; `/vault/tree` has its folder
+  rows already and takes `listing_moves_from/3`) reads, in
   its own tenant transaction, to serve its notes at their derived paths:
   the vault's live notes' location columns (one O(notes) read of small
   columns, no content; `notes_manifest_name` covers it) and their chains.
@@ -932,7 +933,7 @@ defmodule Engram.Notes.Location do
   def listing_from(rows), do: if(on?() or moved?(rows), do: {rows, chains(rows) || []})
 
   @doc """
-  `listing_moves/3` for a listing that read `Rows.listing_rows/2` (with
+  `listing_moves/3` for a listing that read `Rows.listing_rows/3` (with
   `moved_column/1`): those rows ARE the chains, so no chain is read.
   """
   @spec listing_moves_from(map(), map(), [map()]) :: {[map()], [map()]} | nil

@@ -133,7 +133,7 @@ defmodule Engram.Folders.RootRowReadTest do
   test "listings show no root folder and give root notes no folder id", ctx do
     %{user: u, vault: v, new: new} = ctx
     {:ok, dek} = Crypto.get_dek(u)
-    rows = Repo.with_tenant!(u.id, fn -> Rows.live_rows(v.id) end)
+    rows = Repo.with_tenant!(u.id, fn -> Rows.live_rows(u.id, v.id) end)
 
     {[placed], folders} = Location.place([%{path: "new.md"}], rows, dek)
     assert placed.folder_id == nil

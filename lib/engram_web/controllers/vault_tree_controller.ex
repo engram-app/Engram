@@ -74,7 +74,7 @@ defmodule EngramWeb.VaultTreeController do
 
           match?({:ok, _}, dek_result) ->
             folder_rows =
-              if names?, do: Rows.listing_rows(vault.id, Location.moved_column(vault.id))
+              if names?, do: Rows.listing_rows(user.id, vault.id, Location.moved_column(vault.id))
 
             %{
               seq: seq,
@@ -153,7 +153,7 @@ defmodule EngramWeb.VaultTreeController do
   end
 
   # The notes' derived locations. With the name reads on, the one read of
-  # the vault's folder rows (`Rows.listing_rows/2`) is also the notes' chains
+  # the vault's folder rows (`Rows.listing_rows/3`) is also the notes' chains
   # and the explicit folders: walking them again per use held this
   # connection for most of the request on a vault of thousands of folders.
   # Names off still serves a moved vault's notes where they are
@@ -195,7 +195,7 @@ defmodule EngramWeb.VaultTreeController do
 
     explicit = Notes.decrypt_explicit_folder_rows(raw.explicit_folder_rows, dek)
     folders = Notes.combine_folders_payload(folder_counts, explicit)
-    attachments = Attachments.decrypt_tree_rows(raw.attachment_rows, user)
+    attachments = Attachments.decrypt_tree_rows(raw.attachment_rows, user, raw.folder_rows)
 
     json(
       conn,

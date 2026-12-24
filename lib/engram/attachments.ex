@@ -3038,9 +3038,12 @@ defmodule Engram.Attachments do
   updated_at/content_hash). Skips and logs any row that fails to decrypt —
   same tolerant behavior as `list_attachments/2`. Does no DB access; meant
   to run OUTSIDE any transaction.
+
+  `folder_rows`: the vault's `Rows.listing_rows/3`, read in the same snapshot
+  as `atts`. Without them the rows' folder chains are read here.
   """
-  @spec decrypt_tree_rows([Attachment.t()], map()) :: [map()]
-  def decrypt_tree_rows(atts, user) do
+  @spec decrypt_tree_rows([Attachment.t()], map(), [map()] | nil) :: [map()]
+  def decrypt_tree_rows(atts, user, folder_rows \\ nil) do
     # Reload if the caller's struct predates an earlier write's DEK
     # provisioning — same discipline scan_attachments/2 applies before its
     # own decrypt_each call, now enforced here instead of trusting every
@@ -3065,7 +3068,7 @@ defmodule Engram.Attachments do
 
     # Each row where it is shown (`Location`): under a folder moved without
     # a cascade, its folder row's path plus its name.
-    Location.put_paths(user, atts, metas)
+    Location.put_paths(user, atts, metas, folder_rows)
   end
 
   @doc """

@@ -8837,7 +8837,7 @@ defmodule Engram.Notes do
   MUST run inside the caller's `Repo.with_tenant/2`; pair with
   `decrypt_explicit_folder_rows/2` outside it (#1211).
 
-  `folder_rows`: the vault's `Rows.listing_rows/2` when the caller read them
+  `folder_rows`: the vault's `Rows.listing_rows/3` when the caller read them
   in the same snapshot. They hold the explicit rows and every chain, so
   nothing more is read.
   """
