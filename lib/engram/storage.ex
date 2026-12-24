@@ -322,10 +322,11 @@ defmodule Engram.Storage do
   def delete_keys_max, do: @delete_keys_max
 
   @doc """
-  Deletes `keys` (at most `delete_keys_max/0`) in one adapter call. If any key
-  in it failed, falls back to one call per key, so the good ones still count.
-  Returns the keys whose blob is gone and each failure. A client that raises is
-  the caller's to rescue.
+  Deletes `keys` (at most `delete_keys_max/0`) in one adapter call. If that
+  call deleted only some, falls back to one call per key, so the good ones
+  still count; if it failed outright every key failed, untried (storage is
+  down, and each try would wait out its retries). Returns the keys whose blob
+  is gone and each failure. A client that raises is the caller's to rescue.
   """
   @spec delete_keys([String.t()]) :: {MapSet.t(String.t()), [{String.t(), term()}]}
   def delete_keys([]), do: {MapSet.new(), []}
@@ -337,7 +338,10 @@ defmodule Engram.Storage do
       {:ok, n} when n == length(keys) ->
         {MapSet.new(keys), []}
 
-      _ ->
+      {:error, reason} ->
+        {MapSet.new(), Enum.map(keys, &{&1, reason})}
+
+      {:ok, _some} ->
         results = Enum.map(keys, &{&1, adapter().delete(&1)})
 
         {for({key, :ok} <- results, into: MapSet.new(), do: key),

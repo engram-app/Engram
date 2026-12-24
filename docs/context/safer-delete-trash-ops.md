@@ -90,9 +90,11 @@ that expiry, so a lost job is replaced before it is late.
 them. It replaced one fleet-wide job that erased 100 notes and then slept for 5
 minutes: about 3 s of work per run.
 
-A note's version blobs go right after its rows. If that storage call fails,
-`Engram.Workers.DeleteBlobs` retries it (20 attempts); a discard alerts, and its
-args hold the keys still to delete.
+The transaction that deletes a note's rows also queues
+`Engram.Workers.DeleteBlobs` with its version blobs' keys, 10 minutes out. The
+purge then deletes the blobs and drops the job, so the job runs only when the
+purge was killed or storage failed (20 attempts over days). A discard alerts:
+its args are the last record of the keys, and the Pruner deletes it 24 h later.
 
 **Only stamped tombstones get the retention.** A tombstone with no
 `delete_op_id` (plugin and REST deletes, which nothing can restore in phase 1)

@@ -778,6 +778,8 @@ defmodule Engram.Workers.TrashPurgeTest do
         assert [job] = all_enqueued(worker: DeleteBlobs)
         assert Enum.sort(job.args["keys"]) == Enum.sort(keys)
 
+        assert DateTime.diff(job.scheduled_at, DateTime.utc_now()) in 500..600
+
         # Still down: the job stays Oban's to retry, and names no key.
         HookedStorage.hook({:delete_many, 1}, fn _args -> {:error, :down} end)
         assert {:error, "3 blobs left: :down"} = perform_job(DeleteBlobs, job.args)
@@ -787,6 +789,45 @@ defmodule Engram.Workers.TrashPurgeTest do
         assert :ok = perform_job(DeleteBlobs, job.args)
         for key <- keys, do: assert({:error, :not_found} = Storage.adapter().get(key))
       end
+    end
+
+    # A hung S3 call outlasts the job's timeout, whose kill nothing can catch.
+    test "a run killed while the bulk blob delete hangs leaves a job naming the blobs",
+         %{user: u, vault: v} do
+      switch_on()
+      keys = for _ <- 1..3, do: trashed_note(u, v, 40).blob_key
+      HookedStorage.install()
+      me = self()
+
+      HookedStorage.hook({:delete_many, 1}, fn _args ->
+        send(me, :in_bulk)
+        Process.sleep(:infinity)
+      end)
+
+      {pid, ref} =
+        spawn_monitor(fn ->
+          Process.put(:"$callers", [me])
+          TrashPurgeOwner.perform(%Oban.Job{args: %{"user_id" => u.id}})
+        end)
+
+      assert_receive :in_bulk, 10_000
+      # What Oban does when `timeout/1` runs out.
+      Process.exit(pid, Oban.TimeoutError.exception({TrashPurgeOwner, 300_000}))
+      assert_receive {:DOWN, ^ref, _, _, _}, 5_000
+
+      assert stripped_count(u) == 3
+      queued = [worker: DeleteBlobs] |> all_enqueued() |> Enum.flat_map(& &1.args["keys"])
+      assert Enum.sort(queued) == Enum.sort(keys)
+    end
+
+    test "a purge whose blobs all went leaves no retry job", %{user: u, vault: v} do
+      switch_on()
+      key = trashed_note(u, v, 40).blob_key
+
+      assert :ok = purge(u)
+
+      assert {:error, :not_found} = Storage.adapter().get(key)
+      assert all_enqueued(worker: DeleteBlobs) == []
     end
 
     # One bad note sends the batch to the one-by-one redo, which asks the
@@ -1007,11 +1048,15 @@ defmodule Engram.Workers.TrashPurgeTest do
   end
 
   # Shared buffers (hit + read) of one sweep's reads of `notes`, each re-run
-  # under EXPLAIN (ANALYZE, BUFFERS) as `engram_maintenance`.
+  # under EXPLAIN (ANALYZE, BUFFERS) as `engram_maintenance`. Bitmap scans and
+  # sorts are off: on a small sandboxed table the planner's pick between them
+  # and the ordered index can flap (`QueryPlan.rls_plans/4`).
   defp sweep_buffers(user) do
+    opts = [role: "engram_maintenance", bitmapscan: false, sort: false]
+
     note_reads("Engram.Workers.TrashPurge.", fn -> assert :ok = TrashPurge.run() end)
     |> Enum.map(fn {sql, params} ->
-      Engram.QueryPlan.rls_plans(user.id, sql, params, role: "engram_maintenance").custom
+      Engram.QueryPlan.rls_plans(user.id, sql, params, opts).custom
       |> Engram.QueryPlan.buffers()
     end)
     |> Enum.sum()

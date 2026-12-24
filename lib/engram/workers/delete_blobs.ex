@@ -1,8 +1,10 @@
 defmodule Engram.Workers.DeleteBlobs do
   @moduledoc """
-  Retries a bulk blob delete that failed after its rows were deleted
-  (`Engram.Notes.HardDelete.delete_blobs/1`). The rows were the only record of
-  the keys, so without this job a storage failure would keep erased text in the
+  Deletes blobs whose rows are gone, when the purge that deleted the rows did
+  not (`Engram.Notes.HardDelete.queue_blobs!/1`). Queued in the transaction that
+  deletes the rows, which were the only record of the keys, and dropped by the
+  purge itself once the blobs are gone. So it runs only after a purge that was
+  killed or whose storage call failed; otherwise erased text would stay in the
   bucket for good. The log cannot stand in for it: `RedactFilter` scrubs keys.
 
   Args hold storage keys: UUIDs only, no path or content (`Engram.Storage`).
