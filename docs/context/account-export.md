@@ -86,7 +86,7 @@ it does not `fetch` it. The web and the worker task both need the variable and
 - An attempt stops by itself after 50 of its 55 minutes. There is one export
   slot per node, so: if it finished a vault, it goes on a minute later, behind
   whoever waits. If not, the export fails as `too_large`, which Settings says.
-  That costs no quota, so the user can ask again and use another 50 minutes.
+  That costs no quota, but the user can ask again only after 24 hours.
 - Images, video, audio, PDF and archives are stored without deflate
   (`MimeWhitelist.compressed?/1`), the rest is deflated.
 - `Export.Estimate` is the one size estimate, for the plan cap and for the zip

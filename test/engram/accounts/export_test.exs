@@ -197,6 +197,25 @@ defmodule Engram.Accounts.ExportTest do
       assert %{blocked: :too_large} = Export.overview(user)
     end
 
+    # It held the only export slot for the whole attempt: asked for again at
+    # once, one vault would keep everyone else waiting.
+    test "an export that ran out of time cannot be asked for again for a day" do
+      user = insert(:user) |> as_pro()
+      export = insert_export!(user, :failed, inserted_at: DateTime.utc_now())
+      fail_at = fn at -> Repo.update!(Ecto.Changeset.change(export, updated_at: at)) end
+      export |> Ecto.Changeset.change(error_reason: "too_large") |> Repo.update!()
+
+      failed_at = DateTime.add(DateTime.utc_now(), -3600, :second)
+      fail_at.(failed_at)
+      assert {:error, :rate_exceeded} = Export.request(user)
+      assert %{blocked: :rate_exceeded, retry_at: retry_at} = Export.overview(user)
+      assert DateTime.diff(retry_at, failed_at, :hour) == 24
+
+      fail_at.(DateTime.add(DateTime.utc_now(), -90_000, :second))
+      assert %{blocked: nil} = Export.overview(user)
+      assert {:ok, _} = Export.request(user)
+    end
+
     test "failed exports do NOT burn lifetime quota" do
       user = insert(:user)
       _failed = insert_export!(user, :failed)

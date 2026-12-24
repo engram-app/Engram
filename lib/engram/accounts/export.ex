@@ -342,9 +342,9 @@ defmodule Engram.Accounts.Export do
   defp rate_limit_check(%User{} = user) do
     # Each cap guards independently: an operator override can set both on one
     # user, and a first-match `cond` would silently skip the 24h cap.
-    with :ok <- check_lifetime_cap(user) do
-      check_24h_cap(user)
-    end
+    with :ok <- check_lifetime_cap(user),
+         :ok <- check_24h_cap(user),
+         do: if(too_large_at(user), do: {:error, :rate_exceeded}, else: :ok)
   end
 
   defp check_lifetime_cap(user) do
@@ -392,12 +392,36 @@ defmodule Engram.Accounts.Export do
   end
 
   defp recent_24h_q(user) do
-    cutoff = DateTime.add(DateTime.utc_now(), -86_400, :second)
-    from(e in spent(user), where: e.inserted_at >= ^cutoff)
+    from(e in spent(user), where: e.inserted_at >= ^day_ago())
   end
 
-  # When the oldest export that fills the 24 h cap leaves the window.
+  # When an export of the last 24 h ran out of time, on any plan: it held the
+  # export slot for a whole attempt, and would again.
+  defp too_large_at(user) do
+    query =
+      from(e in Schema,
+        where: e.user_id == ^user.id and e.status == :failed and e.error_reason == "too_large",
+        where: e.updated_at >= ^day_ago(),
+        select: max(e.updated_at)
+      )
+
+    Repo.with_tenant!(user.id, fn -> Repo.one(query) end)
+  end
+
+  defp day_ago, do: DateTime.add(DateTime.utc_now(), -86_400, :second)
+
+  # When the last thing in the way leaves the 24 h window.
   defp retry_at(user, :rate_exceeded) do
+    [cap_filled_at(user), too_large_at(user)]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.max(DateTime, fn -> nil end)
+    |> then(&(&1 && DateTime.add(&1, 86_400, :second)))
+  end
+
+  defp retry_at(_user, _reason), do: nil
+
+  # The oldest export that fills the 24 h cap.
+  defp cap_filled_at(user) do
     cap = Billing.cap(user, :account_export_rate_per_24h)
 
     if is_integer(cap) and cap > 0 do
@@ -409,12 +433,9 @@ defmodule Engram.Accounts.Export do
           select: e.inserted_at
         )
 
-      with %DateTime{} = at <- Repo.with_tenant!(user.id, fn -> Repo.one(query) end),
-           do: DateTime.add(at, 86_400, :second)
+      Repo.with_tenant!(user.id, fn -> Repo.one(query) end)
     end
   end
-
-  defp retry_at(_user, _reason), do: nil
 
   # ── Size cap ──────────────────────────────────────────────
 
