@@ -1549,6 +1549,9 @@ export default {
 	"Copy failed": "Salin gagal",
 	Duplicated: "Duplikat",
 	"Failed to load folders.": "Gagal memuat folder.",
+	"Some of your files could not be loaded. Reload the page to try again.":
+		"Beberapa file Anda tidak dapat dimuat. Muat ulang halaman untuk mencoba lagi.",
+	"Still loading your files…": "Masih memuat file Anda…",
 	"No notes yet.": "Belum ada catatan.",
 	"Copied {count} wikilinks": { other: "Disalin {count} tautan wiki" },
 	"Rename note": "Ganti nama catatan",
@@ -1558,6 +1561,8 @@ export default {
 	"Note not found": "Catatan tidak ditemukan",
 	"This note may have been moved or deleted.":
 		"Catatan ini mungkin telah dipindahkan atau dihapus.",
+	"Your notes are still loading. Try the link again in a moment.":
+		"Catatan Anda masih dimuat. Coba tautan lagi sebentar.",
 	"Invalid note id.": "ID catatan tidak valid.",
 	"Failed to load note: {message}": "Gagal memuat catatan: {message}",
 	"Still loading this note — try again in a moment":

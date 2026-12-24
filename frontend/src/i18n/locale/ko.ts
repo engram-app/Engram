@@ -1533,6 +1533,9 @@ export default {
 	"Copy failed": "복사 실패",
 	Duplicated: "중복됨",
 	"Failed to load folders.": "폴더 로드 실패.",
+	"Some of your files could not be loaded. Reload the page to try again.":
+		"일부 파일 로드에 실패했습니다. 페이지를 다시 로드하여 다시 시도하세요.",
+	"Still loading your files…": "파일 로딩 중입니다…",
 	"No notes yet.": "아직 노트를 생성하지 않았습니다.",
 	"Copied {count} wikilinks": { other: "{count}개의 위키링크 복사됨" },
 	"Rename note": "노트 이름 변경",
@@ -1541,6 +1544,8 @@ export default {
 	"Open tools": "도구 열기",
 	"Note not found": "노트를 찾을 수 없습니다",
 	"This note may have been moved or deleted.": "이 노트가 이동되었거나 삭제되었을 수 있습니다.",
+	"Your notes are still loading. Try the link again in a moment.":
+		"노트 로딩 중입니다. 잠시 후 다시 시도해 주세요.",
 	"Invalid note id.": "잘못된 노트 ID입니다.",
 	"Failed to load note: {message}": "노트 로드 실패: {message}",
 	"Still loading this note — try again in a moment":

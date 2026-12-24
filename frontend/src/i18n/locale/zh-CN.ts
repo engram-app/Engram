@@ -1474,6 +1474,9 @@ export default {
 	"Copy failed": "复制失败",
 	Duplicated: "已重复",
 	"Failed to load folders.": "加载文件夹失败。",
+	"Some of your files could not be loaded. Reload the page to try again.":
+		"某些文件无法加载。请刷新页面重试。",
+	"Still loading your files…": "正在加载你的文件…",
 	"No notes yet.": "暂无笔记。",
 	"Copied {count} wikilinks": { other: "复制了{count}个Wikilink" },
 	"Rename note": "重命名笔记",
@@ -1482,6 +1485,7 @@ export default {
 	"Open tools": "打开工具",
 	"Note not found": "找不到笔记",
 	"This note may have been moved or deleted.": "此笔记可能已被移动或删除。",
+	"Your notes are still loading. Try the link again in a moment.": "你的笔记仍在加载。请稍后再试。",
 	"Invalid note id.": "无效的笔记 ID。",
 	"Failed to load note: {message}": "加载笔记失败：{message}",
 	"Still loading this note — try again in a moment": "仍在加载此笔记，请稍后再试",

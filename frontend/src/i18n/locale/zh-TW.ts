@@ -1479,6 +1479,9 @@ export default {
 	"Copy failed": "複製失敗",
 	Duplicated: "已重複",
 	"Failed to load folders.": "載入資料夾失敗。",
+	"Some of your files could not be loaded. Reload the page to try again.":
+		"某些檔案無法載入。重新載入頁面後再試。",
+	"Still loading your files…": "正在載入您的檔案…",
 	"No notes yet.": "尚未有筆記。",
 	"Copied {count} wikilinks": { other: "複製了 {count} 個 Wikilink" },
 	"Rename note": "重新命名筆記",
@@ -1487,6 +1490,8 @@ export default {
 	"Open tools": "開啟工具",
 	"Note not found": "找不到筆記",
 	"This note may have been moved or deleted.": "此筆記可能已被移動或刪除。",
+	"Your notes are still loading. Try the link again in a moment.":
+		"您的筆記正在載入。稍後再試一次連結。",
 	"Invalid note id.": "無效的筆記 ID。",
 	"Failed to load note: {message}": "載入筆記失敗：{message}",
 	"Still loading this note — try again in a moment": "仍在載入此筆記 — 請稍後再試",
