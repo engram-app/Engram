@@ -16,7 +16,7 @@ defmodule Engram.Workers.ToolFolderCleanup do
   `node_modules` full of `.js` files as empty. So `on` refuses to run while
   the plugin floor admits a version below `safe_plugin/0`.
 
-  A cron tick (:50 of every hour but 10 UTC) starts it, one at a time
+  A cron tick (:02 of the hours in `config.exs`) starts it, one at a time
   fleet-wide. A run a deploy cuts short starts over under the same `op_id`;
   what it had deleted is no longer found. Loki: `tool folder cleanup`, a line
   per vault that holds any, then `done` with the totals.
@@ -174,8 +174,8 @@ defmodule Engram.Workers.ToolFolderCleanup do
     {:ok, dek} = Crypto.get_dek(user)
     rows = Repo.with_tenant!(user.id, fn -> Rows.live_rows(user.id, vault.id) end)
 
-    for %{path: path} <- Rows.decrypt_tree(dek, rows),
-        root = ToolFolders.root(path),
+    for folder <- Rows.decrypt_tree(dek, rows),
+        root = ToolFolders.root(folder.path),
         into: %{},
         do: root
   end

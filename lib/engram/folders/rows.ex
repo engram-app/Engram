@@ -1563,7 +1563,7 @@ defmodule Engram.Folders.Rows do
   What `soft_delete/5` of `folders` would do, read only: the rows it would
   delete (`removed`) and the ones content keeps (`kept`).
   """
-  @spec count_deletable(map(), Ecto.UUID.t(), [String.t()]) :: %{
+  @spec count_deletable(Engram.Accounts.User.t(), <<_::288>>, [String.t()]) :: %{
           removed: non_neg_integer(),
           kept: non_neg_integer()
         }

@@ -361,8 +361,9 @@ config :engram, Oban,
         # flag says so. Not 10:30, the inactivity cleanup's.
         {"30 0-9,11-23 * * *", Engram.Workers.BodyKeepRun},
         # Deletes stored `node_modules`-like empty folders while the
-        # `tool_folder_cleanup` flag says so.
-        {"50 0-9,11-23 * * *", Engram.Workers.ToolFolderCleanup},
+        # `tool_folder_cleanup` flag says so. The hours ReconcileEmbeddings
+        # leaves :02 free.
+        {"2 1,4,5,7,8,11,13,14,16,17,19,20,22,23 * * *", Engram.Workers.ToolFolderCleanup},
         {"38 * * * *", Engram.Workers.IdempotencyPrune},
         # Vector cache expiry: rows 24 h after insert, hourly in capped batches.
         {"8 * * * *", Engram.Workers.VectorCachePrune},

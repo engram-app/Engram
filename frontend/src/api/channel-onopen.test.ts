@@ -44,7 +44,7 @@ describe("connectChannel onOpen — structural backfill", () => {
 	// note/attachment structural changes are covered the same snapshot-diff way.
 	it("stales the vault tree and the dashboard note lists on (re)connect", async () => {
 		const invalidateQueries = vi.fn();
-		const queryClient = { invalidateQueries } as never;
+		const queryClient = { invalidateQueries, getQueryState: () => undefined } as never;
 
 		await connectChannel({
 			userId: "u1",

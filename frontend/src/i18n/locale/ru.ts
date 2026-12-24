@@ -30,6 +30,8 @@ export default {
 	"Reconnecting — can't create notes while offline.":
 		"Повторное подключение — создание заметок невозможно в автономном режиме.",
 	"Couldn't create the note. Try again.": "Не удалось создать заметку. Попробуйте ещё раз.",
+	"This vault has too many empty folders. Delete some before you add more.":
+		"В этом хранилище слишком много пустых папок. Удалите некоторые, прежде чем добавлять новые.",
 	"That folder name isn't allowed.": "Это имя папки недопустимо.",
 	"You don't have permission to create folders here.":
 		"У вас нет разрешения на создание папок здесь.",

@@ -9349,7 +9349,9 @@ defmodule Engram.Notes do
   def live_folder_rows(rows), do: for(%{folder_row: %{chain: true} = row} <- rows, do: row)
 
   @doc "The `counts` of `folder_listing/2`."
-  @spec decrypt_folder_count_rows([map()], binary()) :: [%{folder: String.t(), count: integer()}]
+  @spec decrypt_folder_count_rows([map()], <<_::256>>) :: [
+          %{folder: String.t(), count: integer()}
+        ]
   def decrypt_folder_count_rows(rows, dek), do: folder_listing(rows, dek).counts
 
   @doc """

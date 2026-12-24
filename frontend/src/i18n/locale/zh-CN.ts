@@ -27,6 +27,8 @@ export default {
 	"File no longer exists.": "文件已不存在。",
 	"Reconnecting — can't create notes while offline.": "正在重新连接 — 离线时无法创建笔记。",
 	"Couldn't create the note. Try again.": "无法创建笔记。请重试。",
+	"This vault has too many empty folders. Delete some before you add more.":
+		"这个仓库包含太多空文件夹。请先删除一些再添加更多。",
 	"That folder name isn't allowed.": "文件夹名称无效。",
 	"You don't have permission to create folders here.": "您没有在此处创建文件夹的权限。",
 	"Couldn't create the folder. Try again.": "无法创建文件夹。请重试。",

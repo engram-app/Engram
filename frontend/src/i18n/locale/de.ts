@@ -31,6 +31,8 @@ export default {
 		"Wiederverbindung – Notizen können nicht erstellt werden, wenn du offline bist.",
 	"Couldn't create the note. Try again.":
 		"Die Notiz konnte nicht erstellt werden. Versuche es erneut.",
+	"This vault has too many empty folders. Delete some before you add more.":
+		"Dieses Vault enthält zu viele leere Ordner. Lösche einige, bevor du weitere hinzufügst.",
 	"That folder name isn't allowed.": "Dieser Ordnername ist nicht erlaubt.",
 	"You don't have permission to create folders here.":
 		"Du hast keine Berechtigung, hier Ordner zu erstellen.",

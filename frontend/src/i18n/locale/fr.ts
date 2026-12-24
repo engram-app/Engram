@@ -30,6 +30,8 @@ export default {
 	"Reconnecting — can't create notes while offline.":
 		"Reconnexion — impossible de créer des notes hors ligne.",
 	"Couldn't create the note. Try again.": "Impossible de créer la note. Réessaie.",
+	"This vault has too many empty folders. Delete some before you add more.":
+		"Ce coffre contient trop de dossiers vides. Supprime-en avant d'en ajouter d'autres.",
 	"That folder name isn't allowed.": "Ce nom de dossier n'est pas autorisé.",
 	"You don't have permission to create folders here.":
 		"Tu n'as pas la permission de créer des dossiers ici.",

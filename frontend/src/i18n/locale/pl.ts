@@ -30,6 +30,8 @@ export default {
 	"Reconnecting — can't create notes while offline.":
 		"Ponowne łączenie — nie można tworzyć notatek w trybie offline.",
 	"Couldn't create the note. Try again.": "Nie można utworzyć notatki. Spróbuj ponownie.",
+	"This vault has too many empty folders. Delete some before you add more.":
+		"Ten sejf zawiera zbyt wiele pustych folderów. Usuń niektóre, zanim dodasz więcej.",
 	"That folder name isn't allowed.": "Ta nazwa folderu jest niedozwolona.",
 	"You don't have permission to create folders here.":
 		"Nie masz uprawnień do tworzenia folderów tutaj.",

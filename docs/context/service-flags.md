@@ -81,7 +81,7 @@ history, encrypted as it is, live and trashed notes alike
 
 `tool_folder_cleanup` (`off`, `dry_run` or `on`, default `off`, flags-only)
 soft-deletes the empty folders already stored under `node_modules`-like names
-(`Engram.Workers.ToolFolderCleanup`, next :50 except 10:50 UTC). Never a note
+(`Engram.Workers.ToolFolderCleanup`, at :02, two hours in three). Never a note
 or file: a folder holding one stays. Always `dry_run` first.
 
 - Loki: `|= "tool folder cleanup"`: a line per vault holding any, with counts
