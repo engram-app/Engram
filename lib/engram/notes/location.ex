@@ -1011,11 +1011,8 @@ defmodule Engram.Notes.Location do
   decrypt of O(folders) names; nothing per note but a map lookup.
   """
   @spec place([map()], [map()], <<_::256>>) :: {[map()], [map()]}
-  def place(notes, folder_rows, dek), do: place_in(notes, Rows.decrypt_tree(dek, folder_rows))
-
-  @doc "`place/3` for a caller that holds the decrypted tree (`Rows.decrypt_tree/2`)."
-  @spec place_in([map()], [map()]) :: {[map()], [map()]}
-  def place_in(notes, tree) do
+  def place(notes, folder_rows, dek) do
+    tree = Rows.decrypt_tree(dek, folder_rows)
     id_of = Map.new(tree, &{&1.path, &1.id})
 
     notes =
