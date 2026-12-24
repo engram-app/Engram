@@ -35,8 +35,8 @@ defmodule Engram.Accounts.Export.Streamer do
   Options: `save` (called with `%{s3_keys: _, s3_upload_ids: _}` after each
   change), `check` (called before each part is sent; raises to stop),
   `deadline` (monotonic milliseconds; past it `:out_of_time` is raised), `last?`
-  (see `Contents`), `zip64` (true forces the large layout on the first vault
-  still to do, the one an earlier attempt stopped at with `:needs_zip64`).
+  (see `Contents`), `zip64` (true forces the large layout on the next archive,
+  the one an earlier attempt stopped at with `:needs_zip64`).
   """
   # No `@spec`: `Repo.with_tenant!/2` returns `any()`, so a spec of the real
   # shape is reported as `invalid_contract` (`:underspecs`).
@@ -46,7 +46,9 @@ defmodule Engram.Accounts.Export.Streamer do
 
     archives =
       Enum.reduce(vault_ids, done, fn vault_id, archives ->
-        first? = vault_id == hd(vault_ids)
+        # Not the first id: an empty vault gets no archive, so it is still to
+        # do in every attempt and would keep zip64 from the one that needs it.
+        first? = archives == done
 
         zip_vault(
           export,

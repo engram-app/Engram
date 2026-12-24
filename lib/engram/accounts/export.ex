@@ -191,7 +191,9 @@ defmodule Engram.Accounts.Export do
   def purge(%Schema{} = export, save) do
     keys = Store.purge(export.s3_keys || [])
     uploads = Store.purge(export.s3_upload_ids || [])
-    _ = save.(Schema.changeset(export, %{s3_keys: kept(keys), s3_upload_ids: kept(uploads)}))
+    changeset = Schema.changeset(export, %{s3_keys: kept(keys), s3_upload_ids: kept(uploads)})
+    # `updated_at` says when a failed export failed (`too_large_at/1`).
+    _ = save.(Ecto.Changeset.force_change(changeset, :updated_at, export.updated_at))
     keys ++ uploads
   end
 

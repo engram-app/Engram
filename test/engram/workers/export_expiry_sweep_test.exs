@@ -176,6 +176,23 @@ defmodule Engram.Workers.ExportExpirySweepTest do
     assert %{status: :failed, s3_keys: [], s3_upload_ids: []} = reload!(export)
   end
 
+  test "a late cleanup does not start the wait after a too-large export again", %{user: user} do
+    key = put_blob!("exports/#{user.id}/part-1.zip")
+
+    export =
+      user
+      |> insert_export!(%{status: :failed, s3_keys: [%{"key" => key}]})
+      |> Ecto.Changeset.change(
+        error_reason: "too_large",
+        updated_at: DateTime.add(DateTime.utc_now(), -25, :hour)
+      )
+      |> Repo.update!(skip_tenant_check: true)
+
+    assert :ok = perform_job(ExportExpirySweep, %{})
+    assert reload!(export).s3_keys == []
+    assert Engram.Accounts.Export.overview(user).blocked == nil
+  end
+
   test "an upload completed by a job killed before it said so is deleted", %{user: user} do
     k = put_blob!("exports/#{user.id}/unsaid.zip")
 

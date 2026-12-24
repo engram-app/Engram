@@ -319,6 +319,19 @@ defmodule Engram.Workers.AccountExportTest do
       assert ExportZip.files(first) == %{"one.md" => "one"}
     end
 
+    # An empty vault gets no archive, so it is still to do in every attempt.
+    test "an empty vault before the one that needs zip64 does not restart it forever" do
+      {:ok, user} = user_with_dek_fixture()
+      as_pro(user)
+      [_empty, big] = Enum.sort_by([insert_vault!(user, "A"), insert_vault!(user, "B")], & &1.id)
+      insert_note!(user, big, %{path: "two.md", content: "two"})
+      {:ok, export} = Export.request(user)
+      put_env(:account_export_plain_max_bytes, 10)
+
+      assert {:snooze, _} = run(export)
+      assert :ok = run(export)
+    end
+
     test "too large to finish in one attempt: stops by itself and says so", ctx do
       put_env(:account_export_time_limit_ms, 0)
 

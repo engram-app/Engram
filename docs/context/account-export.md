@@ -97,8 +97,9 @@ it does not `fetch` it. The web and the worker task both need the variable and
 
 ## Limits
 
-- A vault that takes longer than 50 minutes cannot be exported. After a deploy
-  kills a job, Lifeline restarts it within the hour.
+- A vault that takes longer than 50 minutes cannot be exported, and it fails the
+  whole export: the zips already made of the account's other vaults go too.
+- After a deploy kills a job, Lifeline restarts it within the hour.
 - A format-1 attachment is one sealed blob and is read whole.
 - With Postgres storage, or a custom S3 endpoint without direct transfer, the
   zip is sent through the app and the browser holds it while saving.
