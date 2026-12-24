@@ -44,6 +44,7 @@ defmodule Engram.NotesGenericPlanTest do
     end
 
     seed_notes!(user, vault)
+    :ok = Engram.Fixtures.key_notes!(vault)
 
     Repo.query!("ALTER TABLE notes ALTER COLUMN user_id SET (n_distinct = 40)")
     Repo.query!("ALTER TABLE notes ALTER COLUMN vault_id SET (n_distinct = 40)")
@@ -78,20 +79,47 @@ defmodule Engram.NotesGenericPlanTest do
   defp plan_of(fun, pattern),
     do: QueryPlan.after_runs(fun, pattern, no_generic: true).custom
 
-  test "note_exists?/3 (note_by_path_query) reads notes_path_live", %{user: u, vault: v} do
-    plan = plan_of(fn -> assert Notes.note_exists?(u, v, "A.md") end, ~r/"path_id" = \$/)
-    assert plan =~ "notes_path_live", plan
+  # A path is looked up by its folder row and name, whose key is the index's.
+  for {what, read, pattern} <- [
+        {"note_exists?/3 (note_by_path_query)",
+         quote(do: fn u, v -> assert Notes.note_exists?(u, v, "A.md") end), "m\\.name_key = "},
+        {"get_note/3 (the full read with the body join)",
+         quote(do: fn u, v -> assert {:ok, _} = Notes.get_note(u, v, "A.md") end),
+         "m\\.name_key = "},
+        {"note_ids_for_paths/3",
+         quote(do: fn u, v -> Notes.note_ids_for_paths(u, v, ["A.md"]) end), "name_key"}
+      ] do
+    test "#{what} reads the name key's index", %{user: u, vault: v} do
+      plan = plan_of(fn -> unquote(read).(u, v) end, Regex.compile!(unquote(pattern)))
+      assert plan =~ "notes_by_name_key_live", plan
+    end
   end
 
-  test "get_note/3 (the full read with the body join) reads notes_path_live", ctx do
-    %{user: u, vault: v} = ctx
-    plan = plan_of(fn -> assert {:ok, _} = Notes.get_note(u, v, "A.md") end, ~r/"path_id" = \$/)
-    assert plan =~ "notes_path_live", plan
-  end
+  # A self-host before release P's drop: the stored path keys.
+  describe "stored paths" do
+    setup %{user: u, vault: v} do
+      :ok = Engram.Fixtures.keyed_paths!()
+      :ok = Notes.delete_note(u, v, "A.md")
+      {:ok, _} = Notes.upsert_note(u, v, %{"path" => "K.md", "content" => "x"}, actor: "api")
+      Repo.query!("ANALYZE notes")
+      :ok
+    end
 
-  test "note_ids_for_paths/3 reads notes_path_live", %{user: u, vault: v} do
-    plan = plan_of(fn -> Notes.note_ids_for_paths(u, v, ["A.md"]) end, ~r/"path_id" = ANY/)
-    assert plan =~ "notes_path_live", plan
+    test "note_exists?/3 (note_by_path_query) reads notes_path_live", %{user: u, vault: v} do
+      plan = plan_of(fn -> assert Notes.note_exists?(u, v, "K.md") end, ~r/"path_id" = \$/)
+      assert plan =~ "notes_path_live", plan
+    end
+
+    test "get_note/3 (the full read with the body join) reads notes_path_live", ctx do
+      %{user: u, vault: v} = ctx
+      plan = plan_of(fn -> assert {:ok, _} = Notes.get_note(u, v, "K.md") end, ~r/"path_id" = \$/)
+      assert plan =~ "notes_path_live", plan
+    end
+
+    test "note_ids_for_paths/3 reads notes_path_live", %{user: u, vault: v} do
+      plan = plan_of(fn -> Notes.note_ids_for_paths(u, v, ["K.md"]) end, ~r/"path_id" = ANY/)
+      assert plan =~ "notes_path_live", plan
+    end
   end
 
   # R9.5 step 3: a folder listing places a note by `folder_ref_id`, so it
@@ -103,8 +131,9 @@ defmodule Engram.NotesGenericPlanTest do
         ~r/"folder_ref_id" = \$/
       )
 
-    # Any reference index, named exactly (S1 added `notes_folder_ref_live_id`).
-    assert plan =~ ~r/(using|Scan on) notes_folder_ref(_live|_live_id)? /, plan
+    # Any index led by (vault_id, folder_ref_id), named exactly (S1 added
+    # `notes_folder_ref_live_id`, release L the unique `notes_name_live`).
+    assert plan =~ ~r/(using|Scan on) (notes_folder_ref(_live|_live_id)?|notes_name_live) /, plan
   end
 
   # Release O: link candidates are read by `basename_hmac` on a
@@ -125,6 +154,7 @@ defmodule Engram.NotesGenericPlanTest do
 
   test "wikilink resolution reads a basename_hmac index unnamed, never notes_basename",
        %{user: u, vault: v} do
+    :ok = Engram.Fixtures.keyed_paths!()
     refute Engram.Notes.Location.names_only?()
     plan = candidate_plan(u, v)
     assert candidate_buffers(plan, @either_basename_index) <= 4, "N\n#{plan}"
@@ -228,9 +258,9 @@ defmodule Engram.NotesGenericPlanTest do
   # whole heap (prod: ~257 MB, ~8 times a day, a swap spike on the 4 GB
   # box). A first-sync vault over ~8k notes still gets same-day stats.
   # The settings asserts are what guard both choices. The plan half only shows the remedy (an analyzed
-  # vault reads the path index); it passes on default statistics too, since
+  # vault reads the name-key index); it passes on default statistics too, since
   # this DB has fewer than 100 vaults and any of them fits the list.
-  test "notes keeps 1,000-entry stats and fast analyze; an analyzed new vault reads notes_path_live",
+  test "notes keeps 1,000-entry stats and fast analyze; an analyzed new vault reads its name keys",
        %{user: u} do
     %{rows: [[target, user_target]]} =
       Repo.query!("""
@@ -251,10 +281,11 @@ defmodule Engram.NotesGenericPlanTest do
     {:ok, _} = Notes.upsert_note(u, fresh, %{"path" => "A.md", "content" => "x"}, actor: "api")
 
     seed_notes!(u, fresh)
+    :ok = Engram.Fixtures.key_notes!(fresh)
 
     Repo.query!("ANALYZE notes")
-    plan = plan_of(fn -> assert Notes.note_exists?(u, fresh, "A.md") end, ~r/"path_id" = \$/)
-    assert plan =~ "notes_path_live", plan
+    plan = plan_of(fn -> assert Notes.note_exists?(u, fresh, "A.md") end, ~r/m\.name_key = /)
+    assert plan =~ "notes_by_name_key_live", plan
   end
 
   # Prod 2026-12-22, a burst of creates: `put_frame_times/5` and a full note

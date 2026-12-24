@@ -63,7 +63,7 @@ defmodule Engram.Crypto.UserDekRotationFoldersTest do
     # A soft-deleted folder with a trashed note in it. The note goes first,
     # as a recursive delete orders it: a live note under a dying folder row
     # is refused (`notes_live_folder_ref_check`).
-    Repo.query!("UPDATE notes SET deleted_at = now() WHERE id = $1", [Ecto.UUID.dump!(trashed.id)])
+    :ok = Engram.Fixtures.trash_notes!(trashed.id)
 
     Repo.query!(
       "UPDATE folders SET deleted_at = now() WHERE id = (SELECT folder_ref_id FROM notes WHERE id = $1)",

@@ -70,7 +70,7 @@ defmodule EngramWeb.McpToolAliasesTest do
     assert result["structuredContent"]["path"] == "A.md"
     assert result["structuredContent"]["content"] =~ "hi"
     [%{"text" => text}] = result["content"]
-    assert text =~ "get_note is deprecated; use get_notes"
+    assert text =~ "get_note is deprecated; use read_notes"
 
     assert_receive {[:engram, :mcp, :tool, :stop], ^ref, _, %{tool: :get_note, status: :ok}}
 

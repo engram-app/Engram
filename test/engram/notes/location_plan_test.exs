@@ -10,6 +10,8 @@ defmodule Engram.Notes.LocationPlanTest do
   # (docs/context/rls-leakproof-index-quals.md).
   use Engram.DataCase, async: false
 
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   alias Engram.{Crypto, DataMigrations, Notes}
   alias Engram.QueryPlan
   alias Engram.QueryRecorder

@@ -127,12 +127,12 @@ def _text(result: dict) -> str:
 
 
 def _get_notes(api, vault_id: str, paths: list[str]) -> tuple[dict, str, dict]:
-    result = api.mcp_tool("get_notes", {"paths": paths, "vault_id": vault_id, "format": "both"})
+    result = api.mcp_tool("read_notes", {"paths": paths, "vault_id": vault_id, "format": "both"})
     return {n["path"]: n for n in result["structuredContent"]["notes"]}, _text(result), result
 
 
 def _assert_get_notes(api, vault_id: str, live: list[str], gone: list[str] = ()) -> dict:
-    """MCP get_notes finds every `live` path AT that path (payload and the
+    """MCP read_notes finds every `live` path AT that path (payload and the
     `**Path:**` header) and none of `gone`. Asked three ways, so a failure
     names which: the live paths alone, the old paths alone, then both in one
     batch (a client holding a stale path asks exactly that). Returns
@@ -148,18 +148,18 @@ def _assert_get_notes(api, vault_id: str, live: list[str], gone: list[str] = ())
         first = first or by_path
         for path in want:
             assert by_path.get(path, {}).get("found") is True, (
-                f"get_notes ({how}) missed {path}: {result}"
+                f"read_notes ({how}) missed {path}: {result}"
             )
             assert f"**Path:** {path}\n" in text, (
-                f"get_notes ({how}) printed another path for {path}: {text}"
+                f"read_notes ({how}) printed another path for {path}: {text}"
             )
             folder = path.rsplit("/", 1)[0] if "/" in path else ""
             assert by_path[path].get("folder") == folder, (
-                f"get_notes ({how}) folder for {path}: {by_path[path]}"
+                f"read_notes ({how}) folder for {path}: {by_path[path]}"
             )
         for path in absent:
             assert by_path.get(path, {}).get("found") is not True, (
-                f"get_notes ({how}) still finds the old path {path}: {by_path.get(path)}"
+                f"read_notes ({how}) still finds the old path {path}: {by_path.get(path)}"
             )
     return first or {}
 
@@ -251,7 +251,7 @@ async def test_offline_nested_folder_rename_keeps_peer_edit(
 async def test_mcp_reads_moved_notes_at_new_path(
     vault_a, vault_b, cdp_a, cdp_b, api_sync, sync_vault_id
 ):
-    """After a REST move and then an MCP move, MCP get_notes, list_folder and
+    """After a REST move and then an MCP move, MCP read_notes, list_folder and
     search_notes (query, recent+folder and tag modes) show the NEW path, the
     old one finds nothing, and write_note at the new path edits the same note."""
     uid = _uid()

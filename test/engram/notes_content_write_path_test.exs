@@ -26,7 +26,7 @@ defmodule Engram.NotesContentWritePathTest do
 
   defp row(note), do: Engram.Fixtures.raw_note!(note.id)
 
-  test "a REST content update keeps the stored path and folder ciphertext", ctx do
+  test "a REST content update keeps the stored name and folder ciphertext", ctx do
     %{user: u, vault: v, note: n} = ctx
     before = row(n)
 
@@ -36,8 +36,12 @@ defmodule Engram.NotesContentWritePathTest do
     after_ = row(n)
 
     assert after_.content_hash != before.content_hash
-    assert after_.path_nonce == before.path_nonce
-    assert after_.path_ciphertext == before.path_ciphertext
+    assert is_binary(before.name_nonce)
+
+    for column <-
+          ~w(name_nonce name_ciphertext name_stamp folder_ref_id path_nonce path_ciphertext)a,
+        do: assert({column, Map.fetch!(after_, column)} == {column, Map.fetch!(before, column)})
+
     assert after_.folder_nonce == before.folder_nonce
     assert after_.link_keys_stamp == before.link_keys_stamp
   end
@@ -60,10 +64,11 @@ defmodule Engram.NotesContentWritePathTest do
     refute where =~ "crdt_state_ciphertext"
   end
 
-  test "a rename still rewrites the path", ctx do
+  test "a rename still rewrites the name", ctx do
     %{user: u, vault: v, note: n} = ctx
     before = row(n)
     {:ok, _} = Notes.rename_note(u, v, "Dir/A.md", "Dir/B.md")
-    assert row(n).path_nonce != before.path_nonce
+    assert row(n).name_nonce != before.name_nonce
+    Engram.Fixtures.assert_stored_at!(u, row(n), "Dir/B.md")
   end
 end

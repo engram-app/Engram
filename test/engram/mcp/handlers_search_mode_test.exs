@@ -17,7 +17,7 @@ defmodule Engram.MCP.HandlersSearchModeTest do
     assert vault_id["type"] == "string"
     # Not required (unlike navigation/write tools, which need it when multi-vault).
     refute "vault_id" in (tool.inputSchema["required"] || [])
-    assert vault_id["description"] =~ "ALL your vaults"
+    assert vault_id["description"] =~ "every vault"
   end
 
   # A kwsearch outage with the sparse store no longer written: the same
@@ -46,6 +46,26 @@ defmodule Engram.MCP.HandlersSearchModeTest do
       # structuredContent carries the same attribution the markdown labels.
       assert [%{"vault" => "Health", "vault_id" => "v1"}, %{"vault" => "Work"}] =
                structured["results"]
+    end
+
+    # Claude Code moves a reply over 50,000 characters to a file.
+    test "20 long hits all stay, cut around their match, under 50,000 characters" do
+      long =
+        String.duplicate("filler words\n", 230) <>
+          "the zebra protocol " <> String.duplicate("more\n", 60)
+
+      hits =
+        for i <- 1..20,
+            do: %{score: 0.9, source_path: "N#{i}.md", text: long, title: "N", tags: []}
+
+      {:ok, _text, structured} = Handlers.render_search({:ok, hits}, %{}, "zebra")
+
+      assert length(structured["results"]) == 20
+      assert Enum.all?(structured["results"], &(&1["text"] =~ "zebra protocol"))
+      assert String.length(Jason.encode!(structured)) < 50_000
+
+      {:ok, _text, few} = Handlers.render_search({:ok, Enum.take(hits, 5)}, %{}, "zebra")
+      assert Enum.all?(few["results"], &(&1["text"] == long))
     end
 
     test "single-vault mode (empty names) emits no vault label" do

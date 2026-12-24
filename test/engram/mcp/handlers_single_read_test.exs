@@ -268,6 +268,9 @@ defmodule Engram.MCP.HandlersSingleReadTest do
     :ok =
       Engram.Notes.CrdtCheckpoint.checkpoint(user.id, vault.id, stale.id, base, prune_ids: ids)
 
+    :ok = Engram.Fixtures.cached_write_gates(ctx)
+    {:ok, _} = Engram.Notes.authoritative_content(user, stale)
+
     {result, qs} =
       QueryRecorder.record(fn -> Engram.Notes.authoritative_content(user, stale) end)
 
@@ -281,7 +284,9 @@ defmodule Engram.MCP.HandlersSingleReadTest do
     reads =
       Enum.reject(qs, &(&1.source in ~w(tenant_txn tenant_enter tenant_exit tenant_exit_sandbox)))
 
-    assert [%{sql: sql}] = reads, report
+    # The other read places the note: no row stores a path, so its folder
+    # chain is walked (`Location.chains/1`).
+    assert [%{sql: sql}, %{source: "folder_up"}] = reads, report
     assert sql =~ ~s(FROM "notes") and sql =~ "crdt_update_log", report
   end
 
@@ -363,7 +368,7 @@ defmodule Engram.MCP.HandlersSingleReadTest do
   defp read_note(conn) do
     body =
       conn
-      |> call_tool("get_notes", %{"paths" => ["a.md"], "format" => "both"})
+      |> call_tool("read_notes", %{"paths" => ["a.md"], "format" => "both"})
       |> tool_ok!()
       |> json_response(200)
 
@@ -379,7 +384,7 @@ defmodule Engram.MCP.HandlersSingleReadTest do
     Engram.Crypto.hmac_content_hash(key, text)
   end
 
-  test "get_notes and REST GET serve an unfolded tail edit", ctx do
+  test "read_notes and REST GET serve an unfolded tail edit", ctx do
     %{conn: conn, user: user, vault: vault} = ctx
     {id, doc} = base_doc(user, vault)
     land_tail(user, vault, id, doc, &(&1 <> "TAILEDIT\n"))
@@ -441,7 +446,7 @@ defmodule Engram.MCP.HandlersSingleReadTest do
 
     body = json_response(conn, 200)
     assert body["result"]["isError"], inspect(body)
-    assert result_text(body) =~ "get_notes"
+    assert result_text(body) =~ "read_notes"
     assert body["result"]["_meta"]["engram.page/error_code"] == "version_conflict"
 
     text = text_of(user, vault, "a.md")
@@ -453,7 +458,7 @@ defmodule Engram.MCP.HandlersSingleReadTest do
        ctx do
     body =
       ctx.conn
-      |> call_tool("get_notes", %{"paths" => ["a.md"], "section" => "Body", "format" => "both"})
+      |> call_tool("read_notes", %{"paths" => ["a.md"], "section" => "Body", "format" => "both"})
       |> tool_ok!()
       |> json_response(200)
 
@@ -469,7 +474,7 @@ defmodule Engram.MCP.HandlersSingleReadTest do
   test "an outline read hands back no hash either", ctx do
     body =
       ctx.conn
-      |> call_tool("get_notes", %{"paths" => ["a.md"], "outline" => true, "format" => "both"})
+      |> call_tool("read_notes", %{"paths" => ["a.md"], "outline" => true, "format" => "both"})
       |> tool_ok!()
       |> json_response(200)
 
@@ -490,9 +495,11 @@ defmodule Engram.MCP.HandlersSingleReadTest do
   end
 
   # begin, enter, the moved-folder probe (`Location.named?/2`), the notes,
-  # commit: the tails ride in the notes statement.
-  test "a batch read serves each tailed note's current text in the same 5 statements", ctx do
+  # their folder chains (no row stores a path), commit: the tails ride in the
+  # notes statement.
+  test "a batch read serves each tailed note's current text in the same 6 statements", ctx do
     %{conn: conn, user: user, vault: vault} = ctx
+    :ok = Engram.Fixtures.cached_write_gates(ctx)
     put_note(user, vault, "b.md", "# B\n\nbee\n")
 
     for path <- ["a.md", "b.md"] do
@@ -502,7 +509,7 @@ defmodule Engram.MCP.HandlersSingleReadTest do
 
     Engram.DataCase.clear_request_caches()
     args = %{"paths" => ["a.md", "b.md"], "format" => "both"}
-    call = fn -> call_tool(conn, "get_notes", args) |> tool_ok!() end
+    call = fn -> call_tool(conn, "read_notes", args) |> tool_ok!() end
     call.()
     {conn2, qs} = QueryRecorder.record(call)
 
@@ -515,7 +522,7 @@ defmodule Engram.MCP.HandlersSingleReadTest do
     end
 
     qs = Enum.reject(qs, &(&1.source == "tenant_exit_sandbox"))
-    assert length(qs) == 5, QueryRecorder.format(qs)
+    assert length(qs) == 6, QueryRecorder.format(qs)
   end
 
   test "a note past the byte budget still serves its tail via the greedy pass", ctx do
@@ -744,7 +751,7 @@ defmodule Engram.MCP.HandlersSingleReadTest do
       |> json_response(200)
     end
 
-    test "MCP write_note with the get_notes hash writes over #{name}", ctx do
+    test "MCP write_note with the read_notes hash writes over #{name}", ctx do
       %{conn: conn, user: user, vault: vault} = ctx
       path = unquote(path)
       {id, doc} = base_doc(user, vault, path)
@@ -752,7 +759,7 @@ defmodule Engram.MCP.HandlersSingleReadTest do
 
       [note] =
         conn
-        |> call_tool("get_notes", %{"paths" => [path], "format" => "both"})
+        |> call_tool("read_notes", %{"paths" => [path], "format" => "both"})
         |> tool_ok!()
         |> json_response(200)
         |> get_in(["result", "structuredContent", "notes"])
@@ -812,7 +819,7 @@ defmodule Engram.MCP.HandlersSingleReadTest do
       |> json_response(200)
 
     assert body["result"]["isError"], inspect(body)
-    assert result_text(body) =~ "get_notes"
+    assert result_text(body) =~ "read_notes"
     assert body["result"]["_meta"]["engram.page/error_code"] == "version_conflict"
     assert text_of(user, vault, "a.md") == before
   end

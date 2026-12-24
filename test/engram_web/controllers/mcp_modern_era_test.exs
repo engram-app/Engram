@@ -77,7 +77,7 @@ defmodule EngramWeb.McpModernEraTest do
       result = json_response(post_modern(conn, "tools/list"), 200)["result"]
 
       assert result["resultType"] == "complete"
-      assert length(result["tools"]) == 22
+      assert length(result["tools"]) == 15
     end
 
     test "and serverInfo in _meta", %{conn: conn} do
@@ -278,6 +278,35 @@ defmodule EngramWeb.McpModernEraTest do
     end
   end
 
+  describe "Mcp-Name header" do
+    defp call_named(conn, header) do
+      conn
+      |> put_req_header("mcp-protocol-version", @modern)
+      |> put_req_header("mcp-method", "tools/call")
+      |> put_req_header("mcp-name", header)
+      |> post("/api/mcp", %{
+        "jsonrpc" => "2.0",
+        "id" => 1,
+        "method" => "tools/call",
+        "params" => %{"name" => "list_vaults", "arguments" => %{}, "_meta" => modern_meta()}
+      })
+    end
+
+    test "agreeing with the body is fine, plain or base64", %{conn: conn} do
+      encoded = "=?base64?" <> Base.encode64("list_vaults") <> "?="
+      assert conn |> call_named("list_vaults") |> json_response(200) |> Map.has_key?("result")
+      assert conn |> call_named(encoded) |> json_response(200) |> Map.has_key?("result")
+    end
+
+    test "disagreeing with the body is -32020 on HTTP 400", %{conn: conn} do
+      for header <- ["delete_item", "=?base64?" <> Base.encode64("x") <> "?=", "=?base64?!!?="] do
+        resp = conn |> call_named(header) |> json_response(400)
+        assert resp["error"]["code"] == -32_020
+        assert resp["error"]["data"]["header"] == "Mcp-Name"
+      end
+    end
+  end
+
   describe "notifications never get a response" do
     test "a removed method sent as a NOTIFICATION is acknowledged, not answered", %{conn: conn} do
       # JSON-RPC: "The receiver MUST NOT send a response" to a notification,
@@ -344,7 +373,7 @@ defmodule EngramWeb.McpModernEraTest do
 
       refute Map.has_key?(result, "resultType")
       refute Map.has_key?(result, "ttlMs")
-      assert length(result["tools"]) == 22
+      assert length(result["tools"]) == 15
     end
 
     test "a legacy-declared request is not held to modern _meta requirements", %{conn: conn} do
@@ -363,7 +392,7 @@ defmodule EngramWeb.McpModernEraTest do
         |> json_response(200)
         |> Map.fetch!("result")
 
-      assert length(result["tools"]) == 22
+      assert length(result["tools"]) == 15
       refute Map.has_key?(result, "resultType")
     end
 

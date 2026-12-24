@@ -21,10 +21,7 @@ defmodule Engram.Notes.NonVaultPathWritesTest do
   end
 
   # Every live note path; a registered vault may already hold its welcome note.
-  defp paths(user, vault) do
-    {:ok, notes} = Notes.list_tree_notes(user, vault)
-    notes |> Enum.map(& &1.path) |> Enum.sort()
-  end
+  defp paths(user, vault), do: Engram.Fixtures.live_paths(user, vault)
 
   describe "Notes.upsert_note/4" do
     test "refuses each non-vault path and writes nothing", %{user: user, vault: vault} do
@@ -146,7 +143,7 @@ defmodule Engram.Notes.NonVaultPathWritesTest do
     end
 
     # Agents root paths with `/`, and every MCP read already takes that form
-    # (`get_notes` sanitizes it). An MCP path is never an Obsidian file path,
+    # (`read_notes` sanitizes it). An MCP path is never an Obsidian file path,
     # so the leading `/` means the vault root on writes too, as it did before.
     test "a leading / is the vault root on MCP writes", %{user: user, vault: vault} do
       assert {:ok, _text, %{"path" => "Inbox/w.md"}} =

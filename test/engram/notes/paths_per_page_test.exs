@@ -35,7 +35,7 @@ defmodule Engram.Notes.PathsPerPageTest do
   defp feed(u, v), do: Notes.list_changes_by_seq(u, v, 0, limit: 500)
 
   defp get_notes(u, v, paths) do
-    {:ok, _text, result} = Engram.MCP.Handlers.handle("get_notes", u, v, %{"paths" => paths})
+    {:ok, _text, result} = Engram.MCP.Handlers.handle("read_notes", u, v, %{"paths" => paths})
     result
   end
 
@@ -63,7 +63,7 @@ defmodule Engram.Notes.PathsPerPageTest do
         do: assert(total == one + 4 * (div(n + 49, 50) - 1), "#{n}: #{total}")
   end
 
-  test "get_notes costs the same statements for 1 path and for 20", %{user: u, vault: v} do
+  test "read_notes costs the same statements for 1 path and for 20", %{user: u, vault: v} do
     write_range!(u, v, 1..20)
     path = fn i -> "D#{div(i, 10)}/n#{i}.md" end
 
@@ -166,7 +166,7 @@ defmodule Engram.Notes.PathsPerPageTest do
       assert Enum.find(live, &(&1.path == "F/v1.md")).content == "old format"
     end
 
-    test "get_notes: the same paths", %{user: u, vault: v} do
+    test "read_notes: the same paths", %{user: u, vault: v} do
       %{"notes" => notes} = get_notes(u, v, @live ++ ["F/trashed.md"])
       {found, missing} = Enum.split_with(notes, & &1["found"])
 

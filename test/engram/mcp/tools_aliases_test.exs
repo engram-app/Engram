@@ -4,19 +4,33 @@ defmodule Engram.MCP.ToolsAliasesTest do
   alias Engram.MCP.Tools
 
   @retired %{
-    "get_note" => "get_notes",
+    "get_note" => "read_notes",
+    "get_notes" => "read_notes",
     "list_folders" => "list_folder",
     "patch_note" => "edit_note",
     "update_section" => "edit_note",
-    "set_vault" => "list_vaults"
+    "set_vault" => "list_vaults",
+    "rename_note" => "move_item",
+    "rename_folder" => "move_item",
+    "move_attachment" => "move_item",
+    "delete_note" => "delete_item",
+    "delete_folder" => "delete_item",
+    "delete_attachment" => "delete_item",
+    "list_tags" => "list_properties",
+    "list_fields" => "list_properties",
+    "create_folder" => "create_note",
+    "suggest_folder" => "create_note",
+    "get_attachment_download_target" => "read_notes",
+    "get_attachment_upload_target" => "upload_attachment",
+    "create_upload_link" => "upload_attachment"
   }
 
   test "retired tools are not listed" do
     listed = Enum.map(Tools.list(), & &1.name)
     for {old, _} <- @retired, do: refute(old in listed, "#{old} is still listed")
-    # 22 live tools plus two dark ones: create_upload_link (until
-    # mcp_upload_links) and import_chat_files (until mcp_file_params).
-    assert length(listed) == 24
+    # 15 live tools plus a dark one: import_chat_files (until
+    # mcp_file_params).
+    assert length(listed) == 16
   end
 
   test "retired tools still resolve through get/1 and name their replacement" do

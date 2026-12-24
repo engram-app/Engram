@@ -135,37 +135,12 @@ defmodule Engram.Workers.ReconcilePointsBudgetTest do
         content: "x"
       })
 
-  # `n` copies of one fixture note, each with its own id and path_hmac, in one
-  # statement: `insert_note!` costs ~12 ms a note. Their ciphertext is the
-  # template's, so only a note made with `real: true` may run a pass.
+  # `n` notes, all but one of them `clone_note!` copies in one statement:
+  # `insert_note!` costs ~12 ms a note. Their ciphertext is the template's,
+  # so only a note made with `real: true` may run a pass.
   defp clone_notes(user, vault, n) do
     template = insert_note(user, vault)
-
-    {:ok, ids} =
-      Repo.with_tenant(user.id, fn ->
-        cols =
-          Repo.query!(
-            "SELECT column_name FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'notes' ORDER BY ordinal_position"
-          ).rows
-          |> List.flatten()
-          |> Enum.reject(&(&1 in ["id", "path_hmac"]))
-          |> Enum.join(", ")
-
-        %{rows: rows} =
-          Repo.query!(
-            """
-            INSERT INTO notes (id, path_hmac, #{cols})
-            SELECT gen_random_uuid(), decode(md5(random()::text || g), 'hex'), #{cols}
-            FROM notes, generate_series(2, $2) g WHERE id = $1
-            RETURNING id
-            """,
-            [Ecto.UUID.dump!(template.id), n]
-          )
-
-        [template.id | Enum.map(rows, fn [id] -> Ecto.UUID.load!(id) end)]
-      end)
-
-    ids
+    [template.id | Engram.Fixtures.clone_note!(template.id, n - 1)]
   end
 
   # Floored notes: keyword-only rows (token_count NULL, no hmac) spanning

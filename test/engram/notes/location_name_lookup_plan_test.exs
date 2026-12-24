@@ -6,7 +6,7 @@ defmodule Engram.Notes.LocationNameLookupPlanTest do
   # small statement (`Rows.ids_by_path/3`, covered by `ChainReadsTest` and
   # `WalkIndexCondTest`), so the `notes` statement is a bound-key probe with
   # no walk: god's ship blocker was the walk's planning inside the `notes`
-  # statement (MCP get_notes 21 -> 40 ms median on staging).
+  # statement (MCP read_notes 21 -> 40 ms median on staging).
   #
   # Planned as prod runs it, as `engram_app` under FORCE RLS at the
   # 40-tenant shape (docs/context/notes-generic-plan-mis-pick.md). It runs

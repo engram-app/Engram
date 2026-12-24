@@ -31,7 +31,7 @@ guarantees the plug is *invoked*; a path guard inside it decides whether it
 
 Same class, no plug involved — the gate was in a **controller action**.
 `AttachmentsController.rename/2` checked `attachments_enabled` and then called
-`Engram.Attachments.move_attachment/4`. The MCP `move_attachment` tool calls
+`Engram.Attachments.move_attachment/4`. The MCP `move_item` tool calls
 that same function directly, so REST was refused and MCP was not.
 
 The gate now lives in `move_attachment/4` itself, ahead of the row lookup (so a
@@ -66,7 +66,7 @@ inherits the gate silently and fails somewhere with no vocabulary for it.
 
 `upload/2`'s `attachments_enabled` and `attachments_all_types` checks stay in
 the controller: HTTP upload is the only way to create an attachment (MCP's
-`get_attachment_upload_target` just returns instructions pointing back at
+`upload_attachment` just returns instructions pointing back at
 `POST /api/attachments`), so there is no second caller to miss.
 
 ## The backstop that now covers this

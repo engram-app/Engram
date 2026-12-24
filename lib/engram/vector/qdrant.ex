@@ -312,7 +312,7 @@ defmodule Engram.Vector.Qdrant do
   # before asking again.
   defp delete_vector(col, name) do
     instrument(:delete_vector_name, fn ->
-      with :ok <- vector_name_result(Req.delete(vector_url(col, name), vector_name_opts())) do
+      with :ok <- vector_name_result(Req.delete(vector_url(col, name), vector_name_opts(110))) do
         {known, _} = last_vectors(col)
 
         _ =
@@ -328,9 +328,9 @@ defmodule Engram.Vector.Qdrant do
 
   defp vector_url(col, name), do: "#{base_url()}/collections/#{col}/vectors/#{name}"
 
-  defp vector_name_opts do
+  defp vector_name_opts(timeout_s) do
     Keyword.merge(req_opts(),
-      params: [wait: true, timeout: 110],
+      params: [wait: true, timeout: timeout_s],
       receive_timeout: 120_000,
       retry: false
     )
@@ -378,7 +378,9 @@ defmodule Engram.Vector.Qdrant do
   defp create_turbo4_vector(col, from) do
     name = QdrantLayout.turbo4()
     config = from |> Map.take(["size", "distance"]) |> Map.put("datatype", "turbo4")
-    opts = [json: %{dense: config}] ++ vector_name_opts()
+    # Strict mode refuses (400) a create whose `timeout` is over `max_timeout`; it
+    # never checks a delete's. Cut off early, the next run finds the vector.
+    opts = [json: %{dense: config}] ++ vector_name_opts(QdrantLayout.max_timeout_s())
 
     instrument(:create_vector_name, fn ->
       with :ok <- vector_name_result(Req.put(vector_url(col, name), opts)) do

@@ -8,8 +8,9 @@ defmodule Engram.Release.ChunksContractTest do
   schema.
 
   The step runs outside the sandbox (its DDL commits), so each test commits
-  its rows and, on exit, puts the table back with the drops migration's own
-  `down` statements (empty), so the shared test DB ends as R4 leaves it.
+  its rows, first puts the table back with the drops migration's own `down`
+  statements (empty), and on exit drops it again, so the shared test DB ends on
+  prod's shape (`Engram.ProdShape`).
   """
   use Engram.DataCase, async: false
 
@@ -47,7 +48,8 @@ defmodule Engram.Release.ChunksContractTest do
       owners = Agent.get(agent, & &1)
       Agent.stop(agent)
       delete_owners!(Enum.map(owners, &Ecto.UUID.dump!/1))
-      unboxed(fn -> Enum.each(restore, &Repo.query!/1) end)
+      # `delete_owners!` is done, so the table goes back to dropped (prod).
+      unboxed(fn -> Engram.ProdShape.recontract!(Repo, ChunksContract) end)
       clear_ledgers!()
       for [n, v] <- found, do: unboxed(fn -> :ok = DataMigrations.mark_done(n, v) end)
     end)
@@ -202,11 +204,10 @@ defmodule Engram.Release.ChunksContractTest do
     p1 = legacy_chunk!(live, 1)
     _ = legacy_chunk!(trashed, 0)
 
-    [live_id, user_id, trashed_id] =
-      Enum.map([live.id, live.user_id, trashed.id], &Ecto.UUID.dump!/1)
+    [live_id, user_id] = Enum.map([live.id, live.user_id], &Ecto.UUID.dump!/1)
 
     unboxed(fn ->
-      Repo.query!("UPDATE notes SET deleted_at = now() WHERE id = $1", [trashed_id])
+      Engram.Fixtures.trash_notes!(trashed.id)
 
       # Position 1 already has a twin (re-indexed under R4): kept as is.
       Repo.query!(

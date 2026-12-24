@@ -13,13 +13,13 @@ and indexing. Notes of any size still save, index and read.
 |---|---|---|---|
 | Note size | 10 MB in `Notes.upsert_note/4` (`:too_large`) and, for live edits, `CrdtBridge.fits?/2` before the apply (`note_too_large`) | write refused, nothing changes. Sync step 1 and reads still work | `replace_text`, append, section edits, link rewrite and CRDT frames had no check |
 | `replace_text` | result sized (hit count x delta) before the string is built | `10MB` error | 1M hits x 1 KB = a 1 GB string |
-| `get_notes` frontmatter check | `[ \t]*`, not `\s*` | n/a | 28.6 s on 200 KB of blank frontmatter lines |
+| `read_notes` frontmatter check | `[ \t]*`, not `\s*` | n/a | 28.6 s on 200 KB of blank frontmatter lines |
 | Frontmatter YAML fallback | 32 KB (`Frontmatter` `@yaml_max_bytes`) | block kept as text, `parse_status` reason `frontmatter_too_large` | 7-9 s on a 300 KB block, every save |
 | Chunks | `max(2000, len/512)` (`chunker.rs` `budget/1`) | tiny sections coalesce up to 2 KB; every byte still indexed | 1.7M chunks, 466 MB, ~13k Voyage calls |
 | Stored links | first 20,000 by position (`Parser.extract/1`), `[:engram, :links, :truncated]` | later edges not stored | 713 MB for 1.67M links |
 | Tags | 1,000 distinct (`meta.rs` `MAX_TAGS`), frontmatter first | later tags not stored | 1.16M tags, ~55 MB of hashes per Qdrant point |
 | Outline (MCP sections) | 100k headings+lines+ranges (`outline.rs`), see `native-nifs.md` | `too_complex` | ~2.5 GB comrak arena |
-| `get_notes` | 4 MB of content per call, first note always whole; notes fetched and rendered one at a time | later notes answer "fetch in its own call" | 20 x 10 MB ~ 1 GB |
+| `read_notes` | 4 MB of content per call, first note always whole; notes fetched and rendered one at a time | later notes answer "fetch in its own call" | 20 x 10 MB ~ 1 GB |
 
 `Parser.extract_all/1` is uncapped on purpose: the rename rewrite must change
 every occurrence or leave it dangling, and stores nothing.

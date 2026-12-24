@@ -339,11 +339,7 @@ defmodule Engram.SearchTest do
 
       point_id = insert_chunk!(user, note, Ecto.UUID.generate())
 
-      Engram.Repo.update_all(
-        from(n in Engram.Notes.Note, where: n.id == ^note.id),
-        [set: [deleted_at: DateTime.utc_now()]],
-        skip_tenant_check: true
-      )
+      Engram.Fixtures.trash_notes!(note.id)
 
       {:ok, enc} =
         Engram.Crypto.encrypt_qdrant_payload(
@@ -411,11 +407,7 @@ defmodule Engram.SearchTest do
           %{note: note, point_id: insert_chunk!(user, note, Ecto.UUID.generate())}
         end
 
-      Engram.Repo.update_all(
-        from(n in Engram.Notes.Note, where: n.id == ^deleted.note.id),
-        [set: [deleted_at: DateTime.utc_now()]],
-        skip_tenant_check: true
-      )
+      Engram.Fixtures.trash_notes!(deleted.note.id)
 
       results =
         [live_a, deleted, live_c]

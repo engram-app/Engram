@@ -10,13 +10,15 @@ defmodule Engram.MCP.ToolsAnnotationsTest do
   # limits for a WRITE (an upload with this connection's credential), so a
   # read-only grant must neither list nor call it (#174). Its download twin is
   # here: it hands out where to READ a file, which a read grant may do.
-  @read_only ~w(list_vaults set_vault search_notes list_tags list_fields list_folders list_folder
-                suggest_folder get_note get_notes get_attachment_download_target)
+  @read_only ~w(list_vaults read_notes get_notes set_vault search_notes list_properties list_tags list_fields
+                list_folders list_folder suggest_folder get_note
+                get_attachment_download_target)
 
   # Not purely additive (overwrites, removes, renames, moves), or a send that
   # cannot be taken back (OpenAI plugin guidelines 6.3).
   @destructive ~w(write_note edit_note patch_note update_section delete_note delete_folder
-                  delete_attachment rename_note rename_folder move_attachment send_feedback)
+                  delete_attachment rename_note rename_folder move_attachment send_feedback
+                  move_item delete_item update_frontmatter)
 
   test "every tool declares a title and all four hints" do
     for tool <- Tools.all_callable() do

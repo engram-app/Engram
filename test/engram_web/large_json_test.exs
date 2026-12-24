@@ -10,6 +10,7 @@ defmodule EngramWeb.LargeJsonTest do
 
   import Bitwise
 
+  alias Engram.JsonStrings.Text
   alias EngramWeb.LargeJson
 
   # Runs `send/2` in a fresh process that never collects on its own (huge
@@ -63,10 +64,16 @@ defmodule EngramWeb.LargeJsonTest do
   end
 
   test "a shared Text counts its unescaped size" do
-    small = Engram.JsonStrings.Text.new(String.duplicate("x", 4_096))
-    big = Engram.JsonStrings.Text.new(String.duplicate("x", LargeJson.collect_bytes()))
+    small = Text.new(String.duplicate("x", 4_096))
+    big = Text.new(String.duplicate("x", LargeJson.collect_bytes()))
 
     assert major_gcs(%{"text" => small}) == 0
     assert major_gcs(%{"text" => big}) == 1
+  end
+
+  # A 40 KB page of a 2 MB note left the whole note pinned.
+  test "a small Text made from a large one is followed by one collection" do
+    page = Text.new("a page", LargeJson.collect_bytes())
+    assert major_gcs(%{"text" => page}) == 1
   end
 end

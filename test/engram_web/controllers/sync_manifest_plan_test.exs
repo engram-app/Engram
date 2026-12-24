@@ -23,7 +23,13 @@ defmodule EngramWeb.SyncManifestPlanTest do
 
   @tables ~w(notes note_bodies attachments)
 
-  setup %{conn: conn} do
+  setup %{conn: conn} = ctx do
+    # Names off is a self-host before release P's drop, on its indexes.
+    if ctx[:names_off] do
+      :ok = Engram.Fixtures.keyed_paths!()
+      :ok = Engram.Fixtures.names_off!()
+    end
+
     user = insert(:user)
     vault = insert(:vault, user: user, is_default: true)
     {:ok, api_key, _} = Engram.Accounts.create_api_key(user, "test-key")
@@ -47,13 +53,17 @@ defmodule EngramWeb.SyncManifestPlanTest do
     QueryPlan.reading(queries, table)
   end
 
-  # The decoy rows carry random path ciphertext, so the render after the
-  # read raises; only the statement the read sent is wanted here.
+  # The decoy rows carry random path ciphertext and no name, so the render
+  # after the read raises (named reads refuse them, stored-path reads fail to
+  # decrypt); only the statement the read sent is wanted here.
   defp manifest(conn) do
+    refused =
+      if Engram.Notes.Location.on?(),
+        do: {EngramWeb.ManifestIncompleteError, ~r/a live note has no path/},
+        else: {RuntimeError, ~r/path decrypt failed/}
+
     fn ->
-      assert_raise RuntimeError, ~r/path decrypt failed/, fn ->
-        get(conn, "/api/sync/manifest")
-      end
+      assert_raise elem(refused, 0), elem(refused, 1), fn -> get(conn, "/api/sync/manifest") end
     end
   end
 
@@ -73,8 +83,7 @@ defmodule EngramWeb.SyncManifestPlanTest do
   end
 
   defp manifest_notes_sql(conn) do
-    # The first such statement: the decoys carry no name stamp, so with
-    # names on the named read is followed by the full read it falls back to.
+    # The first such statement, whatever follows it.
     [sql | _] =
       for sql <- statements(manifest(conn), "notes"), sql =~ ~s|uuid_send(n0."id")|, do: sql
 
@@ -95,8 +104,8 @@ defmodule EngramWeb.SyncManifestPlanTest do
   # per row. No other notes index and no heap scan of the vault.
   # With names off (the `note_name` ledger
   # not done) the manifest reads stored paths as before release N.
+  @tag :names_off
   test "the manifest's notes side is index-only on notes_manifest under a tenant", ctx do
-    Engram.Fixtures.names_off!()
     plan = plan(manifest_notes_sql(ctx.conn), ctx.user.id)
     assert plan =~ "Index Only Scan using notes_manifest on notes", plan
 
@@ -130,20 +139,20 @@ defmodule EngramWeb.SyncManifestPlanTest do
     # The named read runs only with release N's write gate open.
     :ok = Engram.KeylessNotes.install_shape!()
     :ok = Engram.ServiceConfig.put_override(:path_write_gate, true)
-    # The decoy rows' random path ciphertext fails the render's by-id step;
-    # only the read is wanted.
+    # The decoy rows' missing names refuse the render; only the read is
+    # wanted.
     {_, queries} =
       QueryRecorder.record(fn ->
         try do
           get(ctx.conn, "/api/sync/manifest")
         rescue
-          RuntimeError -> :decoys
+          EngramWeb.ManifestIncompleteError -> :decoys
         end
       end)
 
     me = self()
 
-    # The named read (the decoys' missing stamps then send it to the full read).
+    # The named read (the decoys' missing stamps then refuse the manifest).
     [%{sql: sql, params: params} | _] =
       for %{sql: sql, pid: ^me} = q <- queries, sql =~ ~s|uuid_send(n0."id")|, do: q
 
@@ -153,7 +162,10 @@ defmodule EngramWeb.SyncManifestPlanTest do
 
     # `notes c` is the completeness count (`live__`), index-only and bound
     # on the vault (EngramWeb.ManifestLocationFoldTest).
-    for {kind, plan} <- QueryPlan.rls_plans(ctx.user.id, sql, params, bitmapscan: false) do
+    for {kind, full} <- QueryPlan.rls_plans(ctx.user.id, sql, params, bitmapscan: false) do
+      # The generic plan keeps the keyless probe of a vault whose stored path
+      # keys are still an address, and never runs it.
+      plan = QueryPlan.executed(full)
       assert plan =~ "Index Only Scan using notes_manifest_name on notes", "#{kind}:\n#{plan}"
       refute plan =~ ~r/(Seq|Bitmap Heap) Scan on notes n\d/, "#{kind}:\n#{plan}"
 
@@ -168,8 +180,8 @@ defmodule EngramWeb.SyncManifestPlanTest do
   # the heap half. Each comes back exactly once from the statement the
   # manifest sends (run here as recorded, under the tenant: the render
   # cannot decrypt these rows).
+  @tag :names_off
   test "paths at 2,000 and 2,001 bytes and a NULL path each come back once", ctx do
-    Engram.Fixtures.names_off!()
     %{user: user, vault: vault} = ctx
 
     edge =

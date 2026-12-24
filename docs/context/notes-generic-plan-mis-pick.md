@@ -1,6 +1,6 @@
 # Keyed `notes` lookups run unnamed: the generic-plan mis-pick
 
-_Last verified: 2026-12-21_
+_Last verified: 2026-12-23_
 
 ## What this is
 
@@ -242,3 +242,20 @@ separates them.
 - Rule: a lookup by primary key composes from `scoped_live_id/3`. Test keyed
   lookups on a never-analyzed vault too, not only at the 40-tenant shape.
 - Not measured in prod: which plan the burst really ran.
+
+## Not a mis-pick: an index a test built that the planner may not use (2026-12-23, Engram#3141)
+
+- `LocationPlanTest` on CI read 302 pages of `idx_notes_user_created_rank`
+  instead of `notes_user_vault_path_v2`, on one of two runners. No cost tie:
+  the planner never saw the index. Only the two UNIQUE indexes that
+  `Fixtures.keyed_paths!/0` restores were missing from the plans.
+- A plain `CREATE INDEX` over a broken HOT chain (rows a suite with real
+  commits updated, not yet pruned) sets `pg_index.indcheckxmin`, and the index
+  is skipped until the creating transaction is over. In a sandbox that is the
+  whole test. `CLUSTER` (`QueryPlan.fresh!/1`) clears the flag on non-unique
+  indexes only.
+- Fix: `keyed_paths!/0` clears the flag (`KeyedPathsTest`). Prod and self-hosts
+  build these indexes CONCURRENTLY, long before the reads.
+- Rule: when a plan ignores an index a test created itself, read
+  `SELECT indexrelid::regclass FROM pg_index WHERE indcheckxmin` before
+  changing rows, statistics or the query.

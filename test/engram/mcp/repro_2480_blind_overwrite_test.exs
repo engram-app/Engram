@@ -37,14 +37,14 @@ defmodule Engram.MCP.Repro2480BlindOverwriteTest do
     content
   end
 
-  # The content_hash get_notes hands an agent for its later base_hash.
+  # The content_hash read_notes hands an agent for its later base_hash.
   defp read_hash(u, v, path \\ @path) do
-    {:ok, _text, %{"notes" => [note]}} = Handlers.handle("get_notes", u, v, %{"paths" => [path]})
+    {:ok, _text, %{"notes" => [note]}} = Handlers.handle("read_notes", u, v, %{"paths" => [path]})
     assert is_binary(note["content_hash"])
     note["content_hash"]
   end
 
-  # A live edit in the CRDT tail, not yet checkpointed into the row: get_notes
+  # A live edit in the CRDT tail, not yet checkpointed into the row: read_notes
   # serves row + tail, so the row's own content_hash is older than the view.
   defp land_tail!(u, v, path, line) do
     {:ok, row} = Notes.get_note(u, v, path)
@@ -58,7 +58,7 @@ defmodule Engram.MCP.Repro2480BlindOverwriteTest do
     _ = CrdtPersistence.update_v1(st, upd, row.id, doc)
   end
 
-  defp assert_conflict({:error, {:version_conflict, msg}}), do: assert(msg =~ "get_notes")
+  defp assert_conflict({:error, {:version_conflict, msg}}), do: assert(msg =~ "read_notes")
 
   # Client 2's read, then client 1's edit_note replace_section.
   defp stale_read_then_mcp_edit(u, v) do
@@ -170,7 +170,7 @@ defmodule Engram.MCP.Repro2480BlindOverwriteTest do
     assert {:ok, "hi\n"} = Notes.authoritative_content(u, note)
   end
 
-  test "2480 edge: write_note with the base_hash get_notes returned replaces the note", %{
+  test "2480 edge: write_note with the base_hash read_notes returned replaces the note", %{
     user: u,
     vault: v
   } do
@@ -440,7 +440,7 @@ defmodule Engram.MCP.Repro2480BlindOverwriteTest do
 
     assert msg =~ "base_hash = "
     assert msg =~ "content_hash"
-    assert msg =~ "get_notes"
+    assert msg =~ "read_notes"
     assert msg =~ "edit_note"
   end
 
@@ -453,11 +453,11 @@ defmodule Engram.MCP.Repro2480BlindOverwriteTest do
              })
 
     assert msg =~ "base_hash = "
-    assert msg =~ "get_notes"
+    assert msg =~ "read_notes"
     assert msg =~ "edit_note"
   end
 
-  test "after a rewrite over a live tail edit, the reply's content_hash is get_notes'", %{
+  test "after a rewrite over a live tail edit, the reply's content_hash is read_notes'", %{
     user: u,
     vault: v
   } do
@@ -475,14 +475,14 @@ defmodule Engram.MCP.Repro2480BlindOverwriteTest do
   end
 
   # Re-saving unchanged content over a pending tail is a no-op: the reply's
-  # content_hash must still be the one get_notes serves (not the row's older
+  # content_hash must still be the one read_notes serves (not the row's older
   # one), and nothing is broadcast because nothing changed. Review of #2518.
   for {shape, seed, line} <- [
         {"plain", @v0, "LIVE\n"},
         {"frontmatter-only", "---\ntags: [a]\n---\n", "LIVE\n"},
         {"CRLF", "# A\r\n\r\nline\r\n", "LIVE\r\n"}
       ] do
-    test "a no-op rewrite over a live tail edit returns get_notes' hash (#{shape})", %{
+    test "a no-op rewrite over a live tail edit returns read_notes' hash (#{shape})", %{
       user: u,
       vault: v
     } do
@@ -492,7 +492,7 @@ defmodule Engram.MCP.Repro2480BlindOverwriteTest do
         Notes.upsert_note(u, v, %{"path" => path, "content" => unquote(seed)}, actor: "api")
 
       land_tail!(u, v, path, unquote(line))
-      {:ok, _, %{"notes" => [seen]}} = Handlers.handle("get_notes", u, v, %{"paths" => [path]})
+      {:ok, _, %{"notes" => [seen]}} = Handlers.handle("read_notes", u, v, %{"paths" => [path]})
       EngramWeb.Endpoint.subscribe("sync:#{u.id}:#{v.id}")
 
       assert {:ok, _, %{"content_hash" => hash}} =

@@ -47,7 +47,7 @@ defmodule Engram.Maintenance.ChangeFeedTest do
     assert changed("p", 1) == []
     {:ok, a} = write(u, v, "a.md")
     {:ok, b} = write(u, v, "b.md")
-    Repo.query!("UPDATE notes SET deleted_at = now() WHERE id = $1", [Ecto.UUID.dump!(b.id)])
+    Engram.Fixtures.trash_notes!(b.id)
 
     assert [%{id: id}] = changed("p", 1)
     assert id == a.id

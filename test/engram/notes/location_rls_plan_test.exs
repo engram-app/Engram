@@ -20,6 +20,8 @@ defmodule Engram.Notes.LocationRlsPlanTest do
   # Not async: ALTER TABLE and the role drop.
   use Engram.DataCase, async: false
 
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   alias Engram.{Crypto, DataMigrations, Notes}
   alias Engram.QueryPlan
   alias Engram.QueryRecorder
@@ -314,7 +316,7 @@ defmodule Engram.Notes.LocationRlsPlanTest do
 
   # The other S3 reads that add a statement or a column (the feed page's
   # moved column, the chain reads of search, get-by-id and list_folder, and
-  # get_notes), in both vault states.
+  # read_notes), in both vault states.
   for moved? <- [false, true] do
     describe "S3 reads, moved folder #{moved?}" do
       setup ctx do
@@ -322,7 +324,7 @@ defmodule Engram.Notes.LocationRlsPlanTest do
         :ok
       end
 
-      test "get_notes", ctx do
+      test "read_notes", ctx do
         plans =
           plans(ctx.user, fn ->
             Notes.get_notes_within(ctx.user, ctx.vault, ["A/B/x.md", "top.md"], 10_000_000)

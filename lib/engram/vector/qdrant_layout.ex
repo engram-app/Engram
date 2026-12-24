@@ -211,8 +211,9 @@ defmodule Engram.Vector.QdrantLayout do
   # Qdrant Cloud's managed default, set here too so the cloud profile
   # (`QDRANT_STRICT_PROFILE=cloud` on staging) refuses an unindexed filtered
   # read as prod does (#2138). Prod already has it, so no PATCH moves it.
-  # Not `unindexed_filtering_update`: prod leaves it unset, and setting it
-  # would refuse update-by-filter on unindexed keys there.
+  # `unindexed_filtering_update` is not ours to set. Prod has it at false too
+  # (read 2026-12-23), so a delete or payload write by filter needs its index
+  # there. Only the real-server tests copy that, not the cloud profile.
   @unindexed_refused %{"unindexed_filtering_retrieve" => false}
 
   @doc """

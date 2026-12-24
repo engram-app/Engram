@@ -13,7 +13,7 @@ defmodule Engram.Links.ResolutionCharacterizationTest do
     `settle!/0` never re-extracts an unrelated source note. Re-extraction
     is the mechanism that would mask a missing target-side update.
   * **Reads go through the public read surface only**: `links_for_note/2`,
-    `backlinks_for_note/3`, MCP `get_notes`. Never the stored columns.
+    `backlinks_for_note/3`, MCP `read_notes`. Never the stored columns.
   * **Every lifecycle test reads BEFORE the change and again after it.** A
     resolve-on-read design caches per vault; a test that only reads after
     the change is green against a cache that never invalidates.
@@ -711,12 +711,12 @@ defmodule Engram.Links.ResolutionCharacterizationTest do
     end
   end
 
-  # ── MCP get_notes ────────────────────────────────────────────────────────
+  # ── MCP read_notes ────────────────────────────────────────────────────────
 
-  describe "MCP get_notes" do
+  describe "MCP read_notes" do
     defp mcp_links(user, vault, path) do
       assert {:ok, _text, %{"notes" => [n]}} =
-               Handlers.handle("get_notes", user, vault, %{
+               Handlers.handle("read_notes", user, vault, %{
                  "paths" => [path],
                  "include_links" => true
                })

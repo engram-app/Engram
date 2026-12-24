@@ -227,18 +227,7 @@ defmodule Engram.Notes.NoteIndexStateTest do
     setup %{user: u, vault: v} do
       seed = write!(u, v, "seed.md", "# S\n\nbody")
 
-      Repo.query!(
-        """
-        INSERT INTO notes
-        SELECT (r).* FROM (
-          SELECT jsonb_populate_record(null::notes,
-                   to_jsonb(n) || jsonb_build_object('id', gen_random_uuid(),
-                                                     'path', 'gen/' || g || '.md',
-                                                     'path_hmac', '\\\\x' || md5(g::text))) AS r
-          FROM notes n, generate_series(1, 2999) g WHERE n.id = $1) x
-        """,
-        [Ecto.UUID.dump!(seed.id)]
-      )
+      _ = Engram.Fixtures.clone_note!(seed.id, 2999)
 
       %{rows: [[total]]} = Repo.query!("SELECT count(*) FROM note_index_state")
       assert total == 3000

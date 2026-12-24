@@ -19,6 +19,8 @@ defmodule Engram.Workers.BackfillNoteNamesFleetTest do
   alias Engram.Workers.BackfillNoteNames
 
   setup do
+    # Names missing is a keyed-row state: the writes below must keep the path.
+    Engram.Fixtures.keyed_writes!()
     Engram.Test.MaintenancePool.start!()
 
     # Committed fixtures commit their side effects too: the writes enqueue

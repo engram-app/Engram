@@ -447,12 +447,7 @@ defmodule Engram.Workers.BackfillCrdtStateTest do
     %{user: user, vault: vault} = ctx
     note = legacy_note(user, vault, "gone.md", "BODY")
 
-    {:ok, _} =
-      Repo.with_tenant(user.id, fn ->
-        Repo.update_all(from(n in Note, where: n.id == ^note.id),
-          set: [deleted_at: DateTime.utc_now(:second)]
-        )
-      end)
+    Engram.Fixtures.trash_notes!(note.id, DateTime.utc_now(:second))
 
     assert BackfillCrdtState.enqueue_missing() == 0
   end

@@ -11,6 +11,8 @@ defmodule Engram.TenantQueryCounter do
   of sync with itself and silently stops asserting anything real.
   """
 
+  alias Engram.QueryRecorder
+
   @doc """
   Runs `fun`, returns the list of query texts for which `matcher.(query)` is
   truthy. Only queries issued by `from_pid` count (default: the caller), so a
@@ -46,11 +48,40 @@ defmodule Engram.TenantQueryCounter do
   one emits (`run_with_tenant/2` in `lib/engram/repo.ex`) — a re-entrant
   nested call for the same tenant emits none. One entry per block, not two
   (see `count_wire_statements/1` for enter+exit together).
+
+  Returns `Engram.QueryRecorder`'s entries (caller, params), so a failed
+  budget can name each block with `QueryRecorder.format/1`.
   """
   def count_tenant_enters(fun) do
-    # The bind parameter is what marks the ENTER: the exit statement also names
-    # `app.current_tenant` since #1761 (it clears it to ''), with no bind.
-    count_matching_queries(fun, &(&1 =~ "set_config('app.current_tenant', $1"))
+    me = self()
+    id = {__MODULE__, make_ref()}
+
+    # `Repo` tags every ENTER, whatever clauses it carries; the exit has no tag.
+    :telemetry.attach(
+      id,
+      [:engram, :repo, :query],
+      fn event, measurements, meta, _ ->
+        if self() == me and meta[:source] == "tenant_enter",
+          do: QueryRecorder.handle(event, measurements, meta, me)
+      end,
+      nil
+    )
+
+    try do
+      fun.()
+    after
+      :telemetry.detach(id)
+    end
+
+    collect_enters([])
+  end
+
+  defp collect_enters(acc) do
+    receive do
+      {:recorded_query, q} -> collect_enters([q | acc])
+    after
+      0 -> Enum.reverse(acc)
+    end
   end
 
   @doc """

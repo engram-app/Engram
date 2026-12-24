@@ -4,6 +4,8 @@ defmodule Engram.DataMigrations.NoteNameTest do
   # bounded hops (`BackfillNoteNames`), and closes on one clean walk. Red
   # before S2: neither module existed.
   use Engram.DataCase, async: false
+
+  setup {Engram.Fixtures, :mid_upgrade_shape}
   use Oban.Testing, repo: Engram.Repo
 
   import Engram.RlsCase

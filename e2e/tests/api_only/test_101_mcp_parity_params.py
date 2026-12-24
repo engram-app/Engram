@@ -85,7 +85,7 @@ def test_get_notes_include_links(scoped):
     missing = None
     while time.monotonic() < deadline:
         resp, status = api.mcp_call(
-            "get_notes",
+            "read_notes",
             {
                 "paths": [target, f"E2E/Nope-{tag}.md"],
                 "include_links": True,
@@ -113,7 +113,7 @@ def test_get_notes_outline(scoped):
     api.wait_for_note(path)
 
     resp, status = api.mcp_call(
-        "get_notes", {"paths": [path], "outline": True, "vault_id": vault_id, "format": "json"}
+        "read_notes", {"paths": [path], "outline": True, "vault_id": vault_id, "format": "json"}
     )
     assert status == 200
     result = resp["result"]

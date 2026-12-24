@@ -34,6 +34,9 @@ defmodule Engram.Vector.QdrantTurbo4Test do
     :ok = Qdrant.ensure_collection(col, @dims)
     Engram.QdrantIntegration.drop_on_exit(col)
 
+    # Prod's limits: without them a server takes calls that prod refuses.
+    :ok = Engram.QdrantIntegration.prod_limits(col)
+
     points = for _ <- 1..@points, do: point()
     :ok = Qdrant.upsert_points(col, points)
     %{col: col, points: points}
@@ -84,6 +87,20 @@ defmodule Engram.Vector.QdrantTurbo4Test do
       result ->
         result
     end
+  end
+
+  # Guards the guard: with the limits stored but not enforced, every other test
+  # here would pass on a request that prod refuses.
+  test "prod's limits are on: an add that asks for more time is refused", %{col: col} do
+    assert {:ok, %{status: 400, body: %{"status" => %{"error" => error}}}} =
+             Req.put("#{qdrant_url()}/collections/#{col}/vectors/dense4",
+               params: [wait: true, timeout: 110],
+               json: %{dense: %{size: @dims, distance: "Cosine", datatype: "turbo4"}},
+               retry: false
+             )
+
+    assert error =~ ~s(for "timeout")
+    assert {:ok, ["dense"]} = Qdrant.dense_vectors_stored(col)
   end
 
   test "add, on disk, fill, search, drop", %{col: col, points: points} do
@@ -156,7 +173,30 @@ defmodule Engram.Vector.QdrantTurbo4Test do
     assert {:error, {404, _}} =
              Qdrant.update_vectors(col, copies([deleted]), DenseVectors.lacks_turbo4())
 
-    assert {:ok, 0} = Qdrant.count(col, %{must: [%{has_id: [deleted.id]}]})
+    # Read by id, not counted with `has_id`: see the next test. `plain` shows
+    # the read finds a point that is there.
+    plain_id = plain.id
+    assert {:ok, [%{qdrant_id: ^plain_id}]} = Qdrant.retrieve(col, [deleted.id, plain_id], [])
+  end
+
+  # Why the test above does not count its deleted point with `has_id` (upstream
+  # issue 11056, fixed in 1.20.0). An older server skips a `must_not` that
+  # equals the indexed `must` it reads the points by. While it rebuilds a
+  # segment it answers `must: has_id A` there with `must_not: has_id <points
+  # deleted since the rebuild began>` added, so when those are exactly A it
+  # returns the deleted points until the rebuild ends. The delete itself is
+  # kept, and a read by id or a vector search leaves such points out another
+  # way. Both conditions sent by hand show it on a live point, no rebuild.
+  test "before 1.20 a must_not equal to the has_id beside it is ignored", ctx do
+    %{col: col, points: [%{id: a}, %{id: b} | _]} = ctx
+    ignored = if Version.compare(Qdrant.server_version(), "1.20.0") == :lt, do: 1, else: 0
+
+    assert {:ok, ^ignored} =
+             Qdrant.count(col, %{must: [%{has_id: [a]}], must_not: [%{has_id: [a]}]})
+
+    # Any other list is applied.
+    assert {:ok, 0} =
+             Qdrant.count(col, %{must: [%{has_id: [a]}], must_not: [%{has_id: [a, b]}]})
   end
 
   test "an upsert that names one vector drops the other", %{col: col, points: [p | _]} do

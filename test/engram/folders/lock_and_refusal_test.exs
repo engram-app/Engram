@@ -19,11 +19,6 @@ defmodule Engram.Folders.LockAndRefusalTest do
     note
   end
 
-  defp live_paths(user, vault) do
-    {:ok, notes} = Notes.list_tree_notes(user, vault)
-    notes |> Enum.map(& &1.path) |> Enum.sort()
-  end
-
   test "soft_delete and restore_op lock the vault row before updating folders", %{
     user: u,
     vault: v
@@ -77,7 +72,7 @@ defmodule Engram.Folders.LockAndRefusalTest do
     tree = FolderRows.tree(u)
     assert tree["B/Z"].id == t["A"].id
     refute tree["B"].id in [t["A"].id, t["B"].id]
-    assert "B/Z/x.md" in live_paths(u, v)
+    assert "B/Z/x.md" in Engram.Fixtures.live_paths(u, v)
     _ = Folders
   end
 end

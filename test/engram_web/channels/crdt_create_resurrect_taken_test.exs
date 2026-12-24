@@ -81,8 +81,8 @@ defmodule EngramWeb.CrdtCreateResurrectTakenTest do
 
       # The channel survived, B still holds its row and A stays deleted.
       assert Process.alive?(socket.channel_pid)
-      assert {:ok, %{id: b_id}} = Notes.get_note(user, vault, "F/b.md")
-      assert b_id == b.id
+      # By id: its stale name key is what no path lookup finds.
+      assert {:ok, %{path: "F/b.md"}} = Notes.get_note_by_id(user, vault, b.id)
       assert Repo.get!(Note, a.id, skip_tenant_check: true).deleted_at
     end
   end

@@ -104,7 +104,6 @@ defmodule Engram.Links.ResolveOnReadPropertyTest do
       # `user_id`, not the loaded `user`: an association makes the insert a
       # transaction of its own (two more round trips a run).
       vault = insert(:vault, user: nil, user_id: user.id)
-      enters = count_tenant_enters()
 
       # One tenant transaction per run. Every fixture insert and Links read
       # below opens its own `with_tenant` otherwise, and in the sandbox each
@@ -113,9 +112,12 @@ defmodule Engram.Links.ResolveOnReadPropertyTest do
       # took it past the 60s timeout on an oversubscribed runner. Nested
       # calls join this transaction, and resolution does not depend on which
       # transaction reads the rows.
-      Repo.with_tenant!(user.id, fn -> check_run(user, vault, notes, atts, targets, keys) end)
+      enters =
+        Engram.TenantQueryCounter.count_tenant_enters(fn ->
+          Repo.with_tenant!(user.id, fn -> check_run(user, vault, notes, atts, targets, keys) end)
+        end)
 
-      assert enters.() == 1
+      assert length(enters) == 1
     end
   end
 
@@ -166,35 +168,6 @@ defmodule Engram.Links.ResolveOnReadPropertyTest do
       want = for {{id, _}, i} <- Enum.with_index(expected), id == row.id, do: i
       got = backlinks |> Map.fetch!(row.id) |> length()
       assert got == length(want), "backlinks of #{row.path}: #{got} != #{length(want)}"
-    end
-  end
-
-  # Counts `tenant_enter` statements this process issues from now on.
-  defp count_tenant_enters do
-    me = self()
-    ref = make_ref()
-    id = {__MODULE__, ref}
-
-    :telemetry.attach(
-      id,
-      [:engram, :repo, :query],
-      fn _, _, metadata, _ ->
-        if self() == me and metadata.source == "tenant_enter", do: send(me, {ref, :enter})
-      end,
-      nil
-    )
-
-    fn ->
-      :telemetry.detach(id)
-      count_msgs(ref, 0)
-    end
-  end
-
-  defp count_msgs(ref, n) do
-    receive do
-      {^ref, :enter} -> count_msgs(ref, n + 1)
-    after
-      0 -> n
     end
   end
 end

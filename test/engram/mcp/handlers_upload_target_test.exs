@@ -176,10 +176,10 @@ defmodule Engram.MCP.HandlersUploadTargetTest do
   end
 
   describe "tool registration" do
-    test "is exposed in the MCP tool list, vault-scoped" do
-      tool = Enum.find(Tools.list(), &(&1.name == "get_attachment_upload_target"))
+    test "stays callable under its retired name, vault-scoped" do
+      {:ok, tool} = Tools.get("get_attachment_upload_target")
 
-      assert tool, "tool is not registered in Engram.MCP.Tools.list/0"
+      assert tool.deprecated_for
       assert is_function(tool.handler, 3)
       # `with_vault_id/1` injects this for every vault-scoped tool; without it a
       # multi-vault account cannot say which vault the upload targets.

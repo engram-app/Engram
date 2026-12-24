@@ -13,7 +13,11 @@ defmodule EngramWeb.SyncManifestRlsPlanTest do
 
   alias Engram.{Fixtures, KeylessNotes, Notes, QueryPlan, QueryRecorder, Repo}
 
+  # The keyless probe is sent only before release P's drop: after it every
+  # note is found by name and nothing asks (`WalkSql.named_probe/1`). The
+  # named read's plan on prod's shape is SyncManifestPlanTest's.
   setup %{conn: conn} do
+    :ok = Fixtures.keyed_paths!()
     :ok = KeylessNotes.install_shape!()
     Repo.query!("ALTER TABLE notes ALTER COLUMN user_id SET (n_distinct = 40)")
     Repo.query!("ALTER TABLE notes ALTER COLUMN vault_id SET (n_distinct = 40)")

@@ -309,7 +309,7 @@ defmodule Engram.MCP.HandlersTest do
     end
   end
 
-  describe "get_notes handler" do
+  describe "read_notes handler" do
     test "batch-reads multiple notes in one call", %{user: user, vault: vault} do
       {:ok, user} = Engram.Crypto.ensure_user_dek(user)
 
@@ -324,7 +324,7 @@ defmodule Engram.MCP.HandlersTest do
         )
 
       assert {:ok, body, _} =
-               Handlers.handle("get_notes", user, vault, %{"paths" => ["A.md", "B.md"]})
+               Handlers.handle("read_notes", user, vault, %{"paths" => ["A.md", "B.md"]})
 
       assert body =~ "alpha"
       assert body =~ "beta"
@@ -339,30 +339,30 @@ defmodule Engram.MCP.HandlersTest do
         )
 
       assert {:ok, body, _} =
-               Handlers.handle("get_notes", user, vault, %{"paths" => ["A.md", "gone.md"]})
+               Handlers.handle("read_notes", user, vault, %{"paths" => ["A.md", "gone.md"]})
 
       assert body =~ "alpha"
       assert body =~ "Note not found: gone.md"
     end
 
     test "rejects an empty paths list", %{user: user, vault: vault} do
-      assert {:error, _} = Handlers.handle("get_notes", user, vault, %{"paths" => []})
+      assert {:error, _} = Handlers.handle("read_notes", user, vault, %{"paths" => []})
     end
 
     test "rejects more than 20 paths", %{user: user, vault: vault} do
       paths = for i <- 1..21, do: "n#{i}.md"
-      assert {:error, msg} = Handlers.handle("get_notes", user, vault, %{"paths" => paths})
+      assert {:error, msg} = Handlers.handle("read_notes", user, vault, %{"paths" => paths})
       assert msg =~ "max 20"
     end
 
     # Element typing (`paths` is declared `array of string`) is enforced by the
     # dispatch-level schema validator before the handler runs — pinned in
-    # `EngramWeb.McpControllerTest`, "get_notes with wrong-typed elements inside
+    # `EngramWeb.McpControllerTest`, "read_notes with wrong-typed elements inside
     # a correctly-shaped array returns -32_602". The handler keeps only the two
     # checks the schema does not declare: minItems and maxItems.
 
     test "registered as a tool",
-      do: assert({:ok, %{name: "get_notes"}} = Tools.get("get_notes"))
+      do: assert({:ok, %{name: "read_notes"}} = Tools.get("read_notes"))
   end
 
   describe "create_folder handler: path sanitizing" do
@@ -531,6 +531,47 @@ defmodule Engram.MCP.HandlersTest do
 
       paths = Enum.map(page1["notes"] ++ page2["notes"], & &1["path"])
       assert Enum.sort(paths) == ["Pg/n1.md", "Pg/n2.md", "Pg/n3.md"]
+    end
+
+    # Claude Code moves a reply over 50,000 characters to a file.
+    test "a big folder comes in replies under 50,000 characters, each entry once", ctx do
+      {:ok, user} = Engram.Crypto.ensure_user_dek(ctx.user)
+      vault = ctx.vault
+      pad = String.duplicate("long name ", 18)
+
+      folders = for i <- 1..150, do: "Big/#{pad}#{i}"
+
+      for chunk <- Enum.chunk_every(folders, 50),
+          do: Engram.Folders.create_markers(user, vault, chunk)
+
+      notes = for i <- 1..120, do: "Big/#{pad}note #{i}.md"
+      for path <- notes, do: Engram.Fixtures.insert_note!(user, vault, %{path: path, title: path})
+
+      replies =
+        Stream.unfold(%{"folder" => "Big"}, fn
+          nil ->
+            nil
+
+          args ->
+            {:ok, text, reply} = Handlers.handle("list_folder", user, vault, args)
+            next = reply["next_cursor"]
+            {{text, reply}, next && Map.put(args, "cursor", next)}
+        end)
+        |> Enum.take(20)
+
+      for {text, reply} <- replies do
+        assert String.length(text) + String.length(Jason.encode!(reply)) < 50_000
+        assert reply["truncated"] == is_binary(reply["next_cursor"])
+      end
+
+      assert length(replies) in 3..19
+
+      listed = fn key, field ->
+        Enum.flat_map(replies, fn {_, r} -> Enum.map(r[key], & &1[field]) end)
+      end
+
+      assert Enum.sort(listed.("folders", "folder")) == Enum.sort(folders)
+      assert Enum.sort(listed.("notes", "path")) == Enum.sort(notes)
     end
 
     test "no cursor on a small folder: everything, next_cursor null", %{user: user, vault: vault} do

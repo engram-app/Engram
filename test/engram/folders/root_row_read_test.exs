@@ -6,6 +6,8 @@ defmodule Engram.Folders.RootRowReadTest do
   # if all of them were NULL.
   use Engram.DataCase, async: false
 
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   alias Engram.{Crypto, FolderRows, Notes, QueryPlan, QueryRecorder}
   alias Engram.Folders.{Rows, Wire}
   alias Engram.Insights.{Snapshot, VaultDailyMetric}

@@ -32,24 +32,16 @@ config :engram, :note_name_key_ledger, :done
 # done (`Engram.Folders.Rows.explicit_reads?/0`). A test of the marker
 # fallback puts a per-process override of `:explicit_folders_ledger`, `:read`.
 config :engram, :explicit_folders_ledger, :done
-# The S6 step 4 marker write stop (`Engram.Folders.MarkerStop.on?/0`) is
-# live on the real floor (release D). The suites keep exercising the marker
-# path a skipping self-host takes while its `folder_table` ledger is open (this
-# app env is a test-only lever since release J; no runtime override reaches
-# it); `MarkerStopTest` and the surfaces test opt in with
-# `put_override(:folder_marker_stop, true)`.
-config :engram, :folder_marker_stop, false
-
-# `Engram.Notes.PathWrites`: the suite writes note paths (release M's shape)
-# unless a test turns keyless writes on per process (`put_override/2`).
-config :engram, :path_write_gate, false
-# Release P's `Engram.Notes.PathWrites.contracted?/0`: false (the drop has
-# not run); a test that runs it sets `:db`.
-config :engram, :path_contracted, false
-# Release P's drop (`Engram.Release.NotesPathContract`) held: the floor now
-# reaches its reads release, so without this `mix test`'s pre-suite
-# `engram.migrate` would contract the shared test DB once its gates pass.
-# The suite runs on release O's schema; a test that runs the drop puts
+# Prod's post-contract shape: the marker write stop is live (release D),
+# `notes.path_*` writes are stopped and release P's drop has run. The test DB
+# matches (`Engram.ProdShape`). A test of an older shape restores it and puts
+# `put_override(:folder_marker_stop | :path_write_gate | :path_contracted,
+# false)` per process.
+config :engram, :folder_marker_stop, true
+config :engram, :path_write_gate, true
+config :engram, :path_contracted, true
+# Holds the boot contracts so `engram.migrate` alone never drops anything;
+# `engram.prod_shape` lifts it for its own run. A test that runs a drop puts
 # `:assume` and restores `:hold`.
 config :engram, :contract_floors, :hold
 # The OAuth limiter's coarse per-IP bucket (EngramWeb.Plugs.OAuthRateLimit):

@@ -28,8 +28,6 @@ defmodule EngramWeb.MarkerStopSurfacesTest do
     n
   end
 
-  defp explicit(user, vault), do: elem(Notes.list_explicit_folders(user, vault), 1)
-
   # One surface's create / rename / delete of an empty folder.
   defp surface(:rest, conn, _user, _vault) do
     %{
@@ -96,13 +94,13 @@ defmodule EngramWeb.MarkerStopSurfacesTest do
       s = surface(unquote(kind), conn, u, v)
 
       s.create.("Empty")
-      assert explicit(u, v) == ["Empty"]
+      assert Engram.Fixtures.explicit_folders(u, v) == ["Empty"]
 
       s.rename.("Empty", "Renamed")
-      assert explicit(u, v) == ["Renamed"]
+      assert Engram.Fixtures.explicit_folders(u, v) == ["Renamed"]
 
       s.delete.("Renamed")
-      assert explicit(u, v) == []
+      assert Engram.Fixtures.explicit_folders(u, v) == []
       assert markers(v) == 0
     end
   end
@@ -127,9 +125,9 @@ defmodule EngramWeb.MarkerStopSurfacesTest do
     op = Ecto.UUID.generate()
 
     assert {:ok, _} = Folders.batch_delete(u, v, [id], op_id: op)
-    assert explicit(u, v) == []
+    assert Engram.Fixtures.explicit_folders(u, v) == []
     assert {:ok, _} = Folders.restore_op(u, v, op)
-    assert explicit(u, v) == ["B"]
+    assert Engram.Fixtures.explicit_folders(u, v) == ["B"]
   end
 
   test "an undo that merges into a live folder moves the seq and keeps it explicit", ctx do
@@ -141,7 +139,7 @@ defmodule EngramWeb.MarkerStopSurfacesTest do
     before = Engram.Vaults.current_seq(u.id, v.id)
 
     assert {:ok, _} = Folders.restore_op(u, v, op)
-    assert "M" in explicit(u, v)
+    assert "M" in Engram.Fixtures.explicit_folders(u, v)
     assert Engram.Vaults.current_seq(u.id, v.id) > before
   end
 

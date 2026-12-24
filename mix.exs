@@ -239,6 +239,9 @@ defmodule Engram.MixProject do
         "ecto.create --quiet",
         "engram.prepare_database",
         "engram.migrate",
+        # Test env only (test/support): the contracts and prod's ACL on
+        # `public`, so the suite runs on the shape prod runs on.
+        "engram.prod_shape",
         "test"
       ],
       precommit: ["compile --warnings-as-errors", "deps.unlock --unused", "format", "test"],

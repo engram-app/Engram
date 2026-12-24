@@ -32,7 +32,8 @@ defmodule Engram.JsonStrings do
 
   @doc """
   `prepare/1`, and the plain bytes it pre-encoded: the summed size of every
-  string of `min_bytes/0` or more and every `Text` in `term`
+  string of `min_bytes/0` or more and every `Text` in `term` (what the
+  `Text` was made from, when that is more)
   (`EngramWeb.LargeJson` collects after sending a reply that carried many).
   """
   @spec prepare_sized(term()) :: {term(), non_neg_integer()}
@@ -49,7 +50,8 @@ defmodule Engram.JsonStrings do
   defp walk(s, sum) when is_binary(s) and byte_size(s) >= @min_bytes,
     do: {Jason.Fragment.new(encode(s)), sum + byte_size(s)}
 
-  defp walk(%Text{bytes: n} = text, sum), do: {Text.fragment(text), sum + n}
+  defp walk(%Text{bytes: n, read: read} = text, sum),
+    do: {Text.fragment(text), sum + max(n, read)}
 
   defp walk(list, sum) when is_list(list), do: Enum.map_reduce(list, sum, &walk/2)
 

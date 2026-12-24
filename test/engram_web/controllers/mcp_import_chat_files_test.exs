@@ -183,7 +183,7 @@ defmodule EngramWeb.McpImportChatFilesTest do
              Map.new(result["structuredContent"]["files"], &{&1["file_id"], &1["status"]})
 
     text = result["content"] |> hd() |> Map.fetch!("text")
-    assert text =~ ~r/far\.pdf: refused: .*create_upload_link/
+    assert text =~ ~r/far\.pdf: refused: .*upload_attachment/
     refute text =~ "SECRET"
     assert [_] = all_enqueued(worker: ImportRemoteAttachments)
   end
@@ -260,7 +260,7 @@ defmodule EngramWeb.McpImportChatFilesTest do
         |> json_response(200)
 
       assert body["result"]["isError"]
-      assert inspect(body) =~ "create_upload_link"
+      assert inspect(body) =~ "upload_attachment"
 
       for _ <- hosts do
         assert_received {[:engram, :attachments, :import_host_refused], ^ref, %{count: 1}, meta}
@@ -283,7 +283,7 @@ defmodule EngramWeb.McpImportChatFilesTest do
     end
   end
 
-  test "off without the flag or the staging bucket, pointing to create_upload_link",
+  test "off without the flag or the staging bucket, pointing to upload_attachment",
        %{conn: conn} do
     ServiceConfig.put_override(:mcp_file_params, false)
 
@@ -292,7 +292,7 @@ defmodule EngramWeb.McpImportChatFilesTest do
       |> call_tool("import_chat_files", %{"folder" => "Inbox", "files" => files(1)})
       |> tool_text()
 
-    assert text =~ "create_upload_link"
+    assert text =~ "upload_attachment"
 
     ServiceConfig.put_override(:mcp_file_params, true)
     Application.put_env(:engram, :storage_staging_bucket, nil)

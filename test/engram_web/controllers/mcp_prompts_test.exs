@@ -80,7 +80,7 @@ defmodule EngramWeb.McpPromptsTest do
   test "optional arguments may be omitted", %{conn: conn} do
     result = rpc(conn, "prompts/get", %{"name" => "save_conversation"})
     assert [%{"content" => %{"text" => text}}] = result["result"]["messages"]
-    assert text =~ "suggest_folder"
+    assert text =~ "let `create_note` pick one"
   end
 
   test "an unknown prompt is Invalid params", %{conn: conn} do

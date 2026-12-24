@@ -32,6 +32,7 @@ defmodule Engram.MCP.ToolError do
 
   @meta_key "engram.page/error_code"
   @limit_key_meta "engram.page/limit_key"
+  @retry_after_meta "engram.page/retry_after_s"
 
   @type code ::
           :vault_not_found
@@ -55,9 +56,10 @@ defmodule Engram.MCP.ToolError do
           | :invalid_canvas
           | :note_path
   @type meta :: %{String.t() => String.t()}
-  @type t :: String.t() | {code(), String.t()} | {code(), String.t(), meta()}
+  @type busy :: {:rate_limited, String.t(), %{String.t() => integer()}}
+  @type t :: String.t() | {code(), String.t()} | {code(), String.t(), meta()} | busy()
   @type result :: %{
-          required(String.t()) => boolean() | [map(), ...] | meta()
+          required(String.t()) => boolean() | [map(), ...] | map()
         }
 
   @spec codes() :: [code(), ...]
@@ -75,6 +77,18 @@ defmodule Engram.MCP.ToolError do
   @spec limit_refusal(atom(), String.t()) :: {:error, {:rate_limited, String.t(), meta()}}
   def limit_refusal(limit_key, message) when is_atom(limit_key) and is_binary(message),
     do: {:error, {:rate_limited, message, %{@limit_key_meta => Atom.to_string(limit_key)}}}
+
+  @doc """
+  Load that clears on its own: `rate_limited`, `message` ending in when to
+  retry, and the same wait in `_meta` for a program.
+  """
+  @spec busy(String.t()) :: busy()
+  def busy(message) when is_binary(message) do
+    retry_s = EngramWeb.Plugs.RetryAfter.busy_seconds()
+
+    {:rate_limited, "#{message}, then retry in #{retry_s} seconds.",
+     %{@retry_after_meta => retry_s}}
+  end
 
   @doc "The `CallToolResult` map for an error."
   @spec result(t()) :: result()
