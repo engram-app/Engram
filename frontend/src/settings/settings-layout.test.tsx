@@ -160,6 +160,21 @@ describe("SettingsDialog", () => {
 			expect(screen.getByRole("dialog").getAttribute("data-state")).toBe("open");
 		});
 
+		it("lets the prompt scroll", async () => {
+			renderDialog("account");
+			await settle();
+			const { password } = openClerkPrompt();
+
+			// fireEvent returns false when something called preventDefault.
+			expect(fireEvent.wheel(password, { deltaY: 100 })).toBe(true);
+			expect(
+				fireEvent.touchMove(password, {
+					touches: [{ clientX: 0, clientY: 0 }],
+					changedTouches: [{ clientX: 0, clientY: 0 }],
+				}),
+			).toBe(true);
+		});
+
 		it("Escape leaves settings open while the prompt is up, and closes it after", async () => {
 			renderDialog("account");
 			await settle();
