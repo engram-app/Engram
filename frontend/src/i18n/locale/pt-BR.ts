@@ -1216,9 +1216,9 @@ export default {
 	"Session revoked": "Sessão encerrada",
 	"Could not revoke": "Não foi possível encerrar",
 	"Active sessions": "Sessões ativas",
+	"Devices signed in to your account.": "Dispositivos conectados à sua conta.",
 	"Could not load your sessions. Reload the page.":
 		"Não foi possível carregar suas sessões. Recarregue a página.",
-	"Devices signed in to your account.": "Dispositivos conectados à sua conta.",
 	"{device} · {browser}": "{device} · {browser}",
 	Device: "Dispositivo",
 	Browser: "Navegador",

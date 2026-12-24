@@ -1177,9 +1177,9 @@ export default {
 	"Session revoked": "Phiên làm việc đã bị hủy",
 	"Could not revoke": "Không thể hủy",
 	"Active sessions": "Các phiên đang hoạt động",
+	"Devices signed in to your account.": "Các thiết bị đã đăng nhập vào tài khoản của bạn.",
 	"Could not load your sessions. Reload the page.":
 		"Không thể tải các phiên của bạn. Hãy tải lại trang.",
-	"Devices signed in to your account.": "Các thiết bị đã đăng nhập vào tài khoản của bạn.",
 	"{device} · {browser}": "{device} · {browser}",
 	Device: "Thiết bị",
 	Browser: "Trình duyệt",
