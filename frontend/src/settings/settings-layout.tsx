@@ -18,6 +18,7 @@ import { useMe } from "../api/queries";
 import { useConfig } from "../config-context";
 import { buildSettingsSections, type SettingsSection } from "./sections";
 import { type SettingsSectionKey, settingsTo } from "./settings-hash";
+import { keepOpenUnderClerkPrompt, useClerkPromptOverDialog } from "./use-clerk-prompt-over-dialog";
 
 // Keep this in sync with the duration-200 class on DialogPrimitive.Content
 // below — we hold the dialog mounted for one animation cycle after
@@ -113,6 +114,7 @@ export default function SettingsDialog({ section }: { section: SettingsSectionKe
 	const [open, setOpen] = useState(true);
 	const navigate = useNavigate();
 	const location = useLocation();
+	useClerkPromptOverDialog();
 
 	// A hash can name a section this build does not have (`#settings/billing` on
 	// self-host, `#settings/admin` as a non-admin). Fall back rather than render
@@ -139,6 +141,7 @@ export default function SettingsDialog({ section }: { section: SettingsSectionKe
 				<DialogOverlay className="bg-background/20 supports-backdrop-filter:backdrop-blur-sm" />
 				<DialogPrimitive.Content
 					aria-describedby={undefined}
+					onEscapeKeyDown={keepOpenUnderClerkPrompt}
 					// Full screen below md, centred dialog above it. On a phone the
 					// floating-modal treatment spent ~20% of the viewport width on inset
 					// — a 96vw gap, a border, a rounded corner — before any content, and

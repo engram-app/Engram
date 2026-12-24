@@ -433,3 +433,9 @@ html {
 .callout-content > :last-child {
 	margin-bottom: 0;
 }
+
+/* An open Radix dialog turns pointer events off for all of <body>; Clerk's
+   prompts sit there too. See settings/use-clerk-prompt-over-dialog.ts. */
+.cl-modalBackdrop {
+	pointer-events: auto;
+}
