@@ -49,7 +49,7 @@ import pytest
 import requests
 
 from helpers.api import ApiClient
-from helpers.billing import grant_test_plan
+from helpers.billing import grant_test_plan, set_limit
 from helpers.clerk import ClerkClient, e2e_email
 from helpers.clerk_auth import provision_clerk_user
 from helpers.sql import psql_one
@@ -172,11 +172,7 @@ def test_cancel_pro_to_free_over_limit():
     user_id = grant_test_plan(email)
     # grant_test_plan lifts notes_cap for every other test; this one asserts
     # the cap, so drop that single override again.
-    drop_cap = (
-        "DELETE FROM user_limit_overrides "
-        f"WHERE user_id = '{user_id}' AND key = 'notes_cap'"
-    )
-    psql_one(drop_cap, f"psql [{drop_cap}]")
+    set_limit(email, "notes_cap", None)
 
     # Onboarding (Free was the path; we'll overwrite to Pro next).
     api.session.post(f"{api.base_url}/onboarding/accept_free_tier", timeout=10)

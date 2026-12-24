@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 # would trip. Keep this minimal: only override the keys
 # whose Free defaults would prevent e2e from exercising the surface.
 # Tests that need to assert a specific gate (e.g. test_32 vault cap) set
-# their own override on top via their own SQL helper.
+# their own override on top with `set_limit`.
 #
 # -1 is the canonical "unlimited" sentinel (cap_json/-1 → null on the
 # wire; check_limit/-1 → :ok). A nil-valued override would fall through
@@ -88,6 +88,26 @@ def grant_test_plan(email: str) -> str:
     return user_id
 
 
+def set_limit(email: str, key: str, value: int | bool | None) -> None:
+    """Override one plan limit for ONE user; None goes back to the plan's own.
+
+    A DB trigger notifies on every write to the table, so the server's
+    override cache follows without a restart.
+    """
+    user = f"(SELECT id FROM users WHERE email = '{email}')"
+    if value is None:
+        sql = f"DELETE FROM user_limit_overrides WHERE user_id = {user} AND key = '{key}';"
+    else:
+        sql = (
+            "INSERT INTO user_limit_overrides (user_id, key, value, reason, set_by) "
+            f"VALUES ({user}, '{key}', '{json.dumps({'v': value})}'::jsonb, 'e2e-test', 'e2e') "
+            "ON CONFLICT (user_id, key) DO UPDATE "
+            "SET value = EXCLUDED.value, set_at = NOW();"
+        )
+    psql_checked(sql, f"set_limit({email}, {key})", "-tA")
+    logger.info("Set %s = %s for %s", key, value, email)
+
+
 def grant_vault_headroom(email: str) -> None:
     """Lift `vaults_cap` for ONE user, for a test that legitimately needs a
     second vault (test_98 re-syncs one local vault into a fresh server one).
@@ -98,12 +118,4 @@ def grant_vault_headroom(email: str) -> None:
     expected 402 into a 201 — the same leak the comments in that dict warn
     about, so the fix is opt-in rather than a wider default.
     """
-    sql = (
-        "INSERT INTO user_limit_overrides (user_id, key, value, reason, set_by) "
-        f"VALUES ((SELECT id FROM users WHERE email = '{email}'), 'vaults_cap', "
-        f"'{json.dumps({'v': -1})}'::jsonb, 'e2e-test', 'e2e') "
-        "ON CONFLICT (user_id, key) DO UPDATE "
-        "SET value = EXCLUDED.value, set_at = NOW();"
-    )
-    psql_checked(sql, f"grant_vault_headroom({email})", "-tA")
-    logger.info("Lifted vaults_cap for %s", email)
+    set_limit(email, "vaults_cap", -1)
