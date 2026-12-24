@@ -39,6 +39,8 @@ defmodule EngramWeb.RateLimiter do
           | :client_logs
           | :folder_create
           | :folder_create_gate
+          | :vault_tree_walk_gate
+          | :vault_tree_children_gate
           | :rest_write
           | :vault_create
           | :checkout_status
@@ -73,7 +75,7 @@ defmodule EngramWeb.RateLimiter do
 
   @doc """
   Emit `[:engram, :rate_limiter, :hit]` for one decision. Public for a refusal
-  made without a bucket (`Engram.Folders.CreateGate`).
+  made without a bucket (`Engram.ConcurrencyGate.run_or_refuse/4`).
   """
   @spec count(purpose(), :allow | :deny) :: :ok
   def count(purpose, result) do

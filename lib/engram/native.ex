@@ -146,6 +146,7 @@ defmodule Engram.Native do
     {:envelope_seal, :envelope_seal_nif, :envelope_seal_dirty_nif, 4},
     {:envelope_open, :envelope_open_nif, :envelope_open_dirty_nif, 4},
     {:envelope_open_many, :envelope_open_many_nif, :envelope_open_many_dirty_nif, 3},
+    {:tree_rows, :tree_rows_nif, :tree_rows_dirty_nif, 4},
     {:b64_decode, :b64_decode_nif, :b64_decode_dirty_nif, 1},
     {:b64_encode, :b64_encode_nif, :b64_encode_dirty_nif, 1},
     {:yjs_inserts_cr, :yjs_inserts_cr_nif, :yjs_inserts_cr_dirty_nif, 1},
@@ -662,6 +663,25 @@ defmodule Engram.Native do
     case sized(:envelope_open_many, bytes, [key, prefix, rows]) do
       nil -> :error
       plain -> {:ok, plain}
+    end
+  end
+
+  @doc """
+  One kind of file-tree rows as JSON objects joined by commas
+  (`native/engram_native/src/tree_rows.rs`): `{:ok, json, skipped}`, where
+  `skipped` rows had a name that did not open, or `:error` for a bad key or
+  id. Each row is `{raw_id, bind?, ct, nonce, raw_parent_id | nil, extra}`:
+  the AAD rule is `envelope_open_many/3`'s, `extra` is further JSON members,
+  each with its leading comma. The name is written under `label`. The caller
+  bounds the rows (`Engram.VaultTree`: one page).
+  """
+  def tree_rows(key, prefix, label, rows)
+      when byte_size(key) == 32 and label in ["name", "path"] and is_list(rows) do
+    bytes = Enum.reduce(rows, 0, fn row, acc -> acc + byte_size(elem(row, 2)) end)
+
+    case sized(:tree_rows, bytes, [key, prefix, label, rows]) do
+      {json, skipped} -> {:ok, json, skipped}
+      nil -> :error
     end
   end
 

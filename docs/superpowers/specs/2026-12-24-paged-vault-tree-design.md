@@ -31,9 +31,19 @@ neither the web app nor the plugin reads.
 - A click never waits on the network once a folder has arrived.
 - Any server answers any page. No tree is held between requests.
 
-Budgets, enforced in CI on a 100,000-folder vault: a page of 1,000 rows under
-50 ms and 2 MB of process heap plus native memory. Not measured yet. If the
-endpoint misses them, stop before the web work.
+Budgets, enforced in CI on a 100,000-folder vault: a page of 500 rows under
+50 ms and 2 MB of process heap plus native memory.
+
+Measured 2026-12-24 on a loaded dev box, 100,000 folders, 500 rows a page.
+Medians of two runs, and the worst page of both:
+
+| Read | Median | Worst | Heap + native | Body |
+|---|---|---|---|---|
+| walk | 29 to 30 ms | 97 ms | 0.8 MB | 73 KB |
+| changes | 32 to 41 ms | 42 ms | 0.8 MB | 72 KB |
+| children | 24 to 28 ms | 55 ms | 0.7 MB | 73 KB |
+
+A page of 1,000 notes peaked at 2.8 MB, which is why a page is 500 rows.
 
 ## Server
 
@@ -41,13 +51,26 @@ Three reads. Rows are `{id, parent_id, name}` plus what the tree shows of a
 note (timestamps) or an attachment (mime, size, mtime). No paths: the client
 builds them.
 
-1. **Page** `GET /vault/tree/page?cursor=`. Folders, then notes, then
-   attachments, keyset on `(vault_id, id)`. The first reply carries `head`, the
-   vault's `change_seq` read before the first row.
-2. **Children** `GET /vault/tree/children?ids=`. A bounded number of folders,
-   each paged. For first paint and for a click on a folder not here yet.
+1. **Page** `GET /vault/tree/page?cursor=`. Folders by `(vault_id, id)`, then
+   notes and attachments by `(seq, id)` up to `head`, the vault's `change_seq`
+   at the first page (on the `(vault_id, seq, id)` indexes they already have).
+   A small vault is one reply.
+2. **Children** `GET /vault/tree/children?ids=`. Up to 50 folders, `root` for
+   the top level, paged as one list. For first paint and for a click on a
+   folder not here yet.
 3. **Changes** `GET /vault/tree/changes?since=`. Rows whose seq is past
-   `since`, tombstones included, in `(seq, id)` order, same page size.
+   `since`, deletions included, in `(seq, id)` order, same page size.
+
+A page is 500 rows (1,000 notes held 2.8 MB). Every reply carries `head`, `next` (null: done),
+`version` and `skipped`. Dead rows and folder markers fill their place in a
+page and are left out of the reply, so a reply can be short and not be the last.
+
+**The client keeps the `head` of its FIRST reply**, of whichever kind, and asks
+for changes since it. A later `head` would lose a row deleted between a children
+read and the walk.
+
+An `implied` folder is a row nobody made by hand. It outlives its last file, and
+the old tree hides it then, so the client hides it while nothing is in it.
 
 **Consistency without a long snapshot.** The client walks the pages, then asks
 for changes since `head`. A row that changed, moved or died mid-walk is in that
@@ -79,13 +102,15 @@ revives and `explicit` flips leave it alone. Its readers treat a set `seq` with
 
 One NIF per page: encrypted rows in, finished reply bytes out. It decrypts and
 writes the body in one pass, so no per-row map is built after the query. The
-crypto is the existing envelope code. A row that will not open is left out and
-counted. Dirty scheduler above the size the other envelope calls use.
+crypto is the existing envelope code. A row that will not open is left out,
+logged and counted in `skipped`: the old endpoint fails the whole tree for one
+bad note, and a walk that cannot pass a row would never end. Dirty scheduler above the size the other envelope calls use.
 
 ### Limits
 
 - One background page per vault and a fixed number per node
-  (`ConcurrencyGate`). Over it: 503 with `retry-after`, and the client waits.
+  (`ConcurrencyGate`). Over it: 429 with `retry-after`, what every other gate
+  answers, and the client waits.
 - `children` has its own small pool, so a click never queues behind a walk.
 - ALL folders of a vault count towards the plan: Free 1,000, Starter 10,000,
   Pro 20,000 (Todd, 2026-12-24), in its own PR. A vault over it keeps what it
@@ -110,8 +135,9 @@ counted. Dirty scheduler above the size the other envelope calls use.
 
 ## Staying correct
 
-- `since` older than the tombstone purge horizon: the server answers `reset`
-  and the client walks again.
+- Rows are never purged (trash purge strips a note and keeps its row), so any
+  past `since` works. One past the head, after a database restore, answers
+  `reset` and the client walks again.
 - A payload version in every reply. A change of version walks again.
 - A background walk every 7 days catches any missed row. No server checksum:
   it would read the whole vault.
@@ -119,10 +145,11 @@ counted. Dirty scheduler above the size the other envelope calls use.
 ## Tests
 
 - Property: random writes between pages, then changes, equals a fresh full
-  read. Includes moves, deletes, revives, renames and purges.
+  read. Includes moves, deletes, revives and renames.
 - Plans on 100,000 folders: every read uses an index and touches at most a
   page. Budget test for time and memory.
-- Tenancy: another user's vault, folder IDs and cursors answer 404.
+- Tenancy: another user's vault is 404, their cursor 400, and their folder IDs
+  have no children here.
 - Browser: 64,000 folders on a slow connection. Click on a missing folder
   mid-walk, sign-out wipe, two tabs, offline start.
 

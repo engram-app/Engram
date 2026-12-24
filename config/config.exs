@@ -859,6 +859,25 @@ config :engram, :vault_tree_gate,
   acquire_timeout: 10_000,
   max_waiting: 64
 
+# The paged tree reads (Engram.VaultTree.Gate), PER NODE and keyed by vault.
+# One page is short, so a waiter past `acquire_timeout` ms means a busy node:
+# it gets a 429 and comes back.
+config :engram, :vault_tree_walk_gate,
+  limit: 3,
+  per_user: 1,
+  acquire_timeout: 2_500,
+  max_waiting: 64,
+  max_waiting_per_user: 8,
+  retry_after_ms: 1_000
+
+config :engram, :vault_tree_children_gate,
+  limit: 3,
+  per_user: 2,
+  acquire_timeout: 2_500,
+  max_waiting: 64,
+  max_waiting_per_user: 16,
+  retry_after_ms: 1_000
+
 # GET /api/billing/checkout-transactions/:id makes one live Paddle call per
 # request, against the API quota the webhook follow-ups and reconciliation
 # share. The SPA calls it once per "Try again". Keyed per user.

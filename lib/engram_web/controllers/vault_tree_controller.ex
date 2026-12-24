@@ -20,16 +20,14 @@ defmodule EngramWeb.VaultTreeController do
 
   alias Engram.Attachments
   alias Engram.Crypto
-  alias Engram.Logger.Metadata
   alias Engram.Notes
   alias Engram.Notes.Location
   alias Engram.Notes.TreeGate
   alias Engram.Repo
   alias Engram.Vaults
+  alias Engram.VaultTree
   alias EngramWeb.ETag
   alias EngramWeb.Schemas
-
-  require Logger
 
   operation(:show,
     operation_id: "vault-tree",
@@ -135,16 +133,7 @@ defmodule EngramWeb.VaultTreeController do
         # isn't. Log with enough to diagnose and let it fail loudly (500)
         # instead of disguising it as an empty vault. A transient load
         # failure (a stalled KMS call) raises as a retryable 503 instead.
-        Logger.error(
-          "vault tree: DEK unavailable, refusing to render",
-          Metadata.with_category(:error, :crypto,
-            user_id: user.id,
-            vault_id: vault.id,
-            reason: Crypto.format_dek_error(reason)
-          )
-        )
-
-        raise Crypto.DekUnavailableError, reason
+        VaultTree.refuse!(user, vault, reason)
     end
   end
 

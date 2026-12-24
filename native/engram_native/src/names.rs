@@ -34,11 +34,18 @@ pub struct Row<'a> {
     pub title: Option<(&'a [u8], &'a [u8])>,
 }
 
-fn open_name(key: &OpenKey, prefix: &[u8], row: &Row, field: (&[u8], &[u8])) -> Option<String> {
-    let mut aad = Vec::with_capacity(prefix.len() + row.id.len());
-    if row.bind {
+/// One name of row `id`; `bind`: its AAD binds the row id.
+pub fn open_name(
+    key: &OpenKey,
+    prefix: &[u8],
+    id: &[u8],
+    bind: bool,
+    field: (&[u8], &[u8]),
+) -> Option<String> {
+    let mut aad = Vec::with_capacity(prefix.len() + id.len());
+    if bind {
         aad.extend_from_slice(prefix);
-        aad.extend_from_slice(row.id);
+        aad.extend_from_slice(id);
     }
     let bytes = match key
         .open(field.0, field.1, &aad, NAME_INFLATE_MAX, |n| {
@@ -72,9 +79,9 @@ impl NameIndex {
         let key = OpenKey::new(key).ok()?;
         let mut entries = HashMap::with_capacity(rows.len());
         for row in rows {
-            let path = open_name(&key, path_prefix, row, row.path)?;
+            let path = open_name(&key, path_prefix, row.id, row.bind, row.path)?;
             let title = match row.title {
-                Some(t) => open_name(&key, title_prefix, row, t)?,
+                Some(t) => open_name(&key, title_prefix, row.id, row.bind, t)?,
                 None => String::new(),
             };
             entries.insert(id16(row.id)?, Entry { path, title });
