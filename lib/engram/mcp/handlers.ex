@@ -4,7 +4,7 @@ defmodule Engram.MCP.Handlers do
   Each function takes (user, vault, args) and returns a markdown-formatted string.
   """
 
-  alias Engram.Attachments.{Direct, UploadLinks, Uploads}
+  alias Engram.Attachments.{Direct, DownloadCopies, UploadLinks, Uploads}
   alias Engram.Folders.Rows
   alias Engram.JsonStrings
   alias Engram.KeywordStore.Shadow.Opens
@@ -1023,10 +1023,11 @@ defmodule Engram.MCP.Handlers do
     staged_files =
       if staged? do
         """
-        LARGE FILES (over #{Endpoint.max_body_bytes()} bytes), preferred: direct to storage.
+        PREFERRED for files of any size (from 1 byte): direct to storage, never through this server.
           1. POST #{base}/api/attachment-uploads/staged
              (json: path, size_bytes, optional mime_type, client_upload_id,
-              part_sha256: base64 SHA-256 of each 8 MiB part, first parts only)
+              part_sha256: base64 SHA-256 of each 8 MiB part, first parts only;
+              a file up to 8 MiB is one part)
              -> 201 {upload_id, part_size, part_count, urls}
           2. PUT each url with exactly that part's bytes, headers
              content-length and x-amz-checksum-sha256 as signed (no auth header).
@@ -1034,8 +1035,11 @@ defmodule Engram.MCP.Handlers do
              Per part: openssl dgst -sha256 -binary | base64
           3. POST #{base}/api/attachment-uploads/staged/<upload_id>/complete -> 202 sealing (or 200 if identical).
              Poll GET #{base}/api/attachment-uploads/<upload_id> until committed.
-          Up to #{staged_max} bytes. 409 staged_unavailable, or a network error reaching the storage host:
-          DELETE the session and use the parts protocol below.
+          Up to #{staged_max} bytes. 429 too_many_uploads: retry after the Retry-After seconds.
+          409 staged_unavailable, or a network error reaching the storage host:
+          DELETE any open session and use the fallback for the file's size below.
+
+        FALLBACK only, when direct to storage is refused or unreachable:
 
         """
       else
@@ -1069,13 +1073,13 @@ defmodule Engram.MCP.Handlers do
      """
      #{rest_transfer_preamble("uploaded", "Send", vault)}
 
-     SMALL FILES (up to #{Endpoint.max_body_bytes()} bytes): one raw request.
+     #{staged_files}SMALL FILES (up to #{Endpoint.max_body_bytes()} bytes): one raw request.
        POST #{base}/api/attachments?path=<vault-relative path>&mtime=<unix seconds>
        content-type: application/octet-stream
        body: the file bytes
        optional query: mime_type (inferred from the path extension when omitted)
 
-     #{staged_files}#{larger_files}
+     #{larger_files}
 
      limits for this account:
        max_bytes: #{max_bytes}
@@ -1085,6 +1089,8 @@ defmodule Engram.MCP.Handlers do
      422 note_path: .md and .canvas files are notes; use create_note or write_note instead.
      """,
      %{
+       # Always the raw POST, though the prose leads with staged uploads when
+       # on: a program that sends bytes here must never hit their JSON start.
        "url" => "#{base}/api/attachments",
        "method" => "POST",
        "max_body_bytes" => Endpoint.max_body_bytes(),
@@ -1112,55 +1118,118 @@ defmodule Engram.MCP.Handlers do
      )}
   end
 
+  # What only a direct answer has. `read_notes`, which has no output schema,
+  # returns them.
+  @direct_only ~w(credential expires_at fallback_url)
+
   def handle("get_attachment_download_target", user, vault, args) do
-    with path when path != "" <- Notes.PathSanitizer.sanitize(args["path"] || ""),
+    case attachment_target(user, vault, args["path"], DownloadCopies.wait_deadline()) do
+      {:preparing, text, retry_s} -> ToolError.preparing(text, retry_s)
+      # Exactly the published fields (`Tools`); the text has the rest.
+      {:ok, text, target} -> {:ok, text, Map.drop(target, @direct_only)}
+      error -> error
+    end
+  end
+
+  # Where to download the attachment at `path`: `{:ok, text, payload}`,
+  # `{:preparing, text, seconds}` while a worker makes the direct copy (waited
+  # for until `deadline`), or a tool error.
+  defp attachment_target(user, vault, asked, deadline) do
+    with path when path != "" <- Notes.PathSanitizer.sanitize(asked || ""),
          {:ok, %{} = att} <- Engram.Attachments.get_attachment_meta(user, vault, path),
          # The route answers a failed verify 410 blob_missing: no dead URL.
          # A pending one (`:verify_pending`) keeps its URL; the route says
          # when to retry.
          false <- Engram.Attachments.servable(att) == {:error, :unverified} do
-      url =
+      server_url =
         "#{EngramWeb.ApiUrl.base()}/api/attachments/#{Notes.PathSanitizer.url_encode(path)}?raw=1"
 
-      {:ok,
-       """
-       #{rest_transfer_preamble("downloaded", "Fetch", vault)}
+      payload = %{
+        "url" => server_url,
+        "method" => "GET",
+        "path" => path,
+        "vault_id" => to_string(vault.id),
+        "size_bytes" => att.size_bytes,
+        "mime_type" => att.mime_type
+      }
 
-         GET #{url}
+      case DownloadCopies.request(user, vault, att, wait_until: deadline) do
+        {:ready, %{url: url, expires_at: expires_at}} ->
+          {:ok, direct_target_text(url, expires_at, payload),
+           Map.merge(payload, %{
+             "url" => url,
+             "credential" => "none",
+             "expires_at" => DateTime.to_iso8601(expires_at),
+             "fallback_url" => server_url
+           })}
 
-       The response body is the original file (size_bytes: #{att.size_bytes},
-       mime_type: #{att.mime_type || "unknown"}). A Range header (bytes=N- or
-       bytes=N-M) fetches part of it. A 503 verify_pending means the file is
-       still being checked: retry after the Retry-After seconds.
-       """,
-       %{
-         "url" => url,
-         "method" => "GET",
-         "path" => path,
-         "vault_id" => to_string(vault.id),
-         "size_bytes" => att.size_bytes,
-         "mime_type" => att.mime_type
-       }}
+        {:preparing, retry_s} ->
+          {:preparing,
+           """
+           The download of #{path} (#{att.size_bytes} bytes) is being prepared. \
+           Make the same call again in #{retry_s} seconds to get its URL. \
+           Only if it is still being prepared after 5 more calls, GET #{server_url} with the \
+           headers "authorization: Bearer <the same token this MCP connection uses>" and \
+           "x-vault-id: #{vault.id}".\
+           """, retry_s}
+
+        :server ->
+          {:ok, server_target_text(server_url, att, vault), payload}
+      end
     else
       "" ->
         {:error, "path is required"}
 
       {:ok, nil} ->
-        ToolError.error(:attachment_not_found, "Attachment not found: #{args["path"]}")
+        ToolError.error(:attachment_not_found, "Attachment not found: #{asked}")
 
       true ->
         ToolError.error(
           :attachment_not_found,
-          "Attachment content missing (its upload failed verification): #{args["path"]}"
+          "Attachment content missing (its upload failed verification): #{asked}"
         )
 
       {:error, reason} ->
         log_and_error(
           "get_attachment_download_target",
           reason,
-          "Could not look up attachment: #{args["path"]}"
+          "Could not look up attachment: #{asked}"
         )
     end
+  end
+
+  defp server_target_text(url, att, vault) do
+    """
+    #{rest_transfer_preamble("downloaded", "Fetch", vault)}
+
+      GET #{url}
+
+    The response body is the original file (size_bytes: #{att.size_bytes},
+    mime_type: #{att.mime_type || "unknown"}). A Range header (bytes=N- or
+    bytes=N-M) fetches part of it. A 503 verify_pending means the file is
+    still being checked: retry after the Retry-After seconds.
+    """
+  end
+
+  defp direct_target_text(url, expires_at, payload) do
+    """
+    Download the file straight from storage. The bytes never pass through the
+    model. Send NO authorization header: the URL is the credential, so do not
+    share it.
+
+      GET #{url}
+
+    The response body is the original file (size_bytes: #{payload["size_bytes"]},
+    mime_type: #{payload["mime_type"] || "unknown"}). Start before #{DateTime.to_iso8601(expires_at)};
+    after that make the same call again for a new URL. A Range header (bytes=N-
+    or bytes=N-M) fetches part of it.
+
+    FALLBACK only, when the storage host is unreachable or answers 403 or 404
+    to a fresh URL:
+      GET #{payload["url"]}
+      authorization: Bearer <the same token this MCP connection uses>
+      x-vault-id: #{payload["vault_id"]}
+    """
   end
 
   defp create_markdown_note(user, vault, args, title) do
@@ -3089,6 +3158,8 @@ defmodule Engram.MCP.Handlers do
           mode: mode,
           scope: scope,
           bytes: page_bytes(args),
+          # One wait for the whole call, however many paths are files.
+          wait_until: DownloadCopies.wait_deadline(),
           # The text block already holds the YAML, and parsing can be slow.
           properties?: mode == :plain or args["format"] in ["json", "both"]
         }
@@ -3282,10 +3353,18 @@ defmodule Engram.MCP.Handlers do
   # A path with no note may be a file: say where to download it.
   defp attachment_entry(ctx, path) do
     with false <- Path.extname(path) in ["", ".md", ".canvas"],
-         {:ok, text, target} <-
-           handle("get_attachment_download_target", ctx.user, ctx.vault, %{"path" => path}) do
-      {"**Path:** #{path}\n\n#{text}",
-       %{"path" => path, "found" => true, "attachment" => Map.drop(target, ["path"])}}
+         {text, target} <-
+           (case attachment_target(ctx.user, ctx.vault, path, ctx.wait_until) do
+              {:ok, text, target} ->
+                {text, Map.delete(target, "path")}
+
+              {:preparing, text, retry_s} ->
+                {text, %{"status" => "preparing", "retry_after_s" => retry_s}}
+
+              _error ->
+                nil
+            end) do
+      {"**Path:** #{path}\n\n#{text}", %{"path" => path, "found" => true, "attachment" => target}}
     else
       _ -> nil
     end

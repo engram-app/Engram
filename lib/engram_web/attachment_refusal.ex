@@ -124,8 +124,8 @@ defmodule EngramWeb.AttachmentRefusal do
          use: "/api/attachment-uploads"
        }, []}
 
-  # Up to the single-request limit a file takes one raw `POST
-  # /api/attachments` (spec section 8).
+  # An empty file takes one raw `POST /api/attachments`
+  # (`Direct.staged_min_bytes/0`).
   def reply(_user, :use_single_request), do: {400, %{error: "use_single_request"}, []}
 
   def reply(_user, reason) when reason in [:too_many_files, :batch_too_large, :too_many_parts],

@@ -36,13 +36,14 @@ defmodule EngramWeb.AttachmentStagedController do
     operation_id: "attachment-staged-start",
     summary: "Start a staged upload straight to storage",
     description:
-      "For one file over the single-request limit: opens a multipart upload in the private " <>
+      "For one file of any size from 1 byte: opens a multipart upload in the private " <>
         "staging bucket and presigns one UploadPart URL per SHA-256 in `part_sha256` (8 MiB " <>
         "plaintext parts, at most 32 per call), each pinned to the part's length and SHA-256. " <>
-        "400 `use_single_request` for a file the single raw POST takes. 409 " <>
+        "400 `use_single_request` for an empty file, which takes the single raw POST. 409 " <>
         "`staged_unavailable` when staged uploads are off, the seal lane is busy, the hourly " <>
         "budget is spent or the file is over 20 GiB: use the parts protocol. URLs live 10 " <>
-        "minutes; a session stays open 12 hours.",
+        "minutes; a session stays open 12 hours. At most 50 sessions of files up to 11 MB " <>
+        "and 4 of larger ones may be open at once (429 `too_many_uploads`: retry shortly).",
     tags: ["Attachments"],
     request_body:
       {"File", "application/json", Schemas.AttachmentStagedStartRequest, required: true},
