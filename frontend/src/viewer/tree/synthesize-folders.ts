@@ -1,4 +1,5 @@
 import type { AttachmentSummary, Folder } from "../../api/queries";
+import { dirOf } from "../../api/vault-tree-patch";
 
 // Synthetic folders (attachment-only dirs not in /api/folders) carry this id
 // prefix. They have no backend record, so id-keyed backend calls (rename, move,
@@ -48,17 +49,14 @@ export function synthesizeFolders(real: Folder[], attachments: AttachmentSummary
 		let path = full;
 		while (path && !paths.has(path)) {
 			paths.add(path);
-			path = path.slice(0, Math.max(path.lastIndexOf("/"), 0));
+			path = dirOf(path);
 		}
 	};
 	for (const f of real) {
 		addPrefixes(f.name);
 	}
 	for (const a of attachments) {
-		const slash = a.path.lastIndexOf("/");
-		if (slash >= 0) {
-			addPrefixes(a.path.slice(0, slash));
-		}
+		addPrefixes(dirOf(a.path));
 	}
 
 	// A path's id: the real folder's id when present, else a stable synthetic id.
@@ -78,11 +76,10 @@ export function synthesizeFolders(real: Folder[], attachments: AttachmentSummary
 	}
 	return byDepth.flat().map((name) => {
 		const realFolder = realByName.get(name);
-		const slash = name.lastIndexOf("/");
-		const parentName = slash < 0 ? null : name.slice(0, slash);
+		const parentName = dirOf(name);
 		return {
 			id: idFor(name),
-			parent_id: parentName === null ? null : idFor(parentName),
+			parent_id: parentName === "" ? null : idFor(parentName),
 			name,
 			count: realFolder ? realFolder.count : 0,
 		};

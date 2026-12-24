@@ -94,3 +94,24 @@ it("starts over from a copy of the first version", async () => {
 	expect(await store.state()).toBeNull();
 	expect(await store.rows()).toEqual([]);
 });
+
+it("packing by a tab without locks keeps the rows of another tab's walk", async () => {
+	const a = await open("two-tabs");
+	const b = await open("two-tabs");
+	const walking: SyncState = {
+		...state(1),
+		gen: 2,
+		walk: { cursor: "p2", head: 9, gen: 2 },
+	};
+	const one = { drop: [], gen: 1, dropOlder: false };
+	await a.write({ ...one, put: [row("x"), row("y"), row("z")], dropOlder: true, state: state(1) });
+	for (let i = 0; i < MAX_LOOSE; i++) {
+		await a.write({ ...one, put: [row("x")], state: state(i) });
+	}
+	const two = { drop: [], gen: 2 };
+	await b.write({ ...two, put: [row("x"), row("y")], dropOlder: false, state: walking });
+	// Asked for before the walk began, stored after its first page.
+	await a.write({ ...one, put: [row("x")], state: state(9) });
+	await b.write({ ...two, put: [row("z")], dropOlder: true, state: { ...state(9), gen: 2 } });
+	expect((await b.rows()).map((r) => r.id).sort()).toEqual(["x", "y", "z"]);
+});

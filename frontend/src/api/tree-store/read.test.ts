@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { wipeCrdtIndexedDb } from "@/crdt/idb-wipe";
 import { STORE_WAIT_MS } from "@/crdt/local-store";
 import { ApiError } from "../client";
@@ -212,4 +212,99 @@ it("shows what is in a folder opened during the first load, ahead of the walk", 
 	expect(tree.folders.map((f) => f.name)).toEqual(["f"]);
 	await openWhileLoading(VAULT, ["f"]);
 	expect(asked().filter((path) => path.includes("ids=f"))).toHaveLength(2);
+});
+
+describe("a folder opened during a first load of several tries", () => {
+	const folder = (id: string) => ({ id, name: id, parent_id: null });
+	/** The signals of the tries that got to page 2; the first hangs there, the next at page 3. */
+	let tries: AbortSignal[];
+	let vault = 0;
+	const lastPart = () => names(progress.part.mock.lastCall?.[0]);
+
+	beforeEach(() => {
+		vault++;
+		tries = [];
+		get.mockImplementation((path: string, { signal: of }: { signal: AbortSignal }) => {
+			if (path.endsWith("ids=root")) {
+				return Promise.resolve(reply({ folders: [folder("f")] }));
+			}
+			if (path.endsWith("ids=f")) {
+				return Promise.resolve(reply({ notes: [{ ...note("in"), parent_id: "f" }] }));
+			}
+			if (path === "/vault/tree/page") {
+				return Promise.resolve(reply({ folders: [folder("f")], next: "p2" }));
+			}
+			if (path.endsWith("cursor=p2") && tries.push(of) === 2) {
+				return Promise.resolve(reply({ next: "p3" }));
+			}
+			return new Promise((_, reject) => {
+				of.addEventListener("abort", () => reject(of.reason));
+			});
+		});
+	});
+
+	const start = () => {
+		const stop = new AbortController();
+		const ended = readTreeCopy(`tries-${vault}`, stop.signal, progress).catch(() => undefined);
+		return async () => {
+			stop.abort();
+			await ended;
+		};
+	};
+
+	it("stays filled when the load starts again", async () => {
+		const stop = start();
+		await vi.waitFor(() => expect(tries).toHaveLength(1));
+		await openWhileLoading(`tries-${vault}`, ["f"]);
+		expect(lastPart()).toEqual(["f/in.md"]);
+		await stop();
+		progress.part.mockClear();
+		const stopAgain = start();
+		await vi.waitFor(() => expect(asked()).toContain("/vault/tree/page?cursor=p3"));
+		expect(progress.part).toHaveBeenCalled();
+		for (const [tree] of progress.part.mock.calls) {
+			expect(names(tree)).toEqual(["f/in.md"]);
+		}
+		await stopAgain();
+	});
+
+	it("is read by the next try when none ran", async () => {
+		const stop = start();
+		await vi.waitFor(() => expect(tries).toHaveLength(1));
+		await stop();
+		await openWhileLoading(`tries-${vault}`, ["f"]);
+		const stopAgain = start();
+		await vi.waitFor(() => expect(lastPart()).toEqual(["f/in.md"]));
+		await stopAgain();
+	});
+});
+
+it("builds the tree a few times for a folder of many pages, not once a page", async () => {
+	let finish: ((page: object) => void) | undefined;
+	let page = 0;
+	get.mockImplementation((path: string) => {
+		if (path.endsWith("ids=root")) {
+			return Promise.resolve(reply({ folders: [{ id: "f", name: "f", parent_id: null }] }));
+		}
+		if (path.includes("ids=f")) {
+			page++;
+			const next = page < 20 ? `c${page}` : null;
+			return Promise.resolve(reply({ notes: [{ ...note(`n${page}`), parent_id: "f" }], next }));
+		}
+		if (path.includes("/page")) {
+			return new Promise((resolve) => {
+				finish = resolve;
+			});
+		}
+		return Promise.resolve(reply({}));
+	});
+	const whole = readTreeCopy("many-pages", signal, progress);
+	await vi.waitFor(() => expect(finish).toBeDefined());
+	progress.part.mockClear();
+	await openWhileLoading("many-pages", ["f"]);
+	expect(names(progress.part.mock.lastCall?.[0])).toHaveLength(20);
+	// After pages 1, 2, 4, 8, 16 and the last.
+	expect(progress.part).toHaveBeenCalledTimes(6);
+	finish?.(reply({}));
+	await whole;
 });

@@ -32,6 +32,7 @@ import {
 	useDeleteVault,
 	useDuplicateNote,
 	useFolderNotes,
+	useFolders,
 	useMe,
 	useNote,
 	usePlanChangePreview,
@@ -46,6 +47,7 @@ import {
 	useUpdateConnectionAccess,
 	useUpdateProfile,
 	useUploadAttachment,
+	useVaultNotes,
 	useVaults,
 	type VaultTree,
 	vaultTreeQueryOptions,
@@ -2925,4 +2927,27 @@ describe("useCreateFolder refusals", () => {
 		await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(said)));
 		post.mockRestore();
 	});
+});
+
+it("builds the lists of a vault once for all hooks in use", () => {
+	const client = new QueryClient();
+	client.setQueryDefaults(["vault-tree"], { staleTime: Number.POSITIVE_INFINITY });
+	client.setQueryData(["vault-tree", getActiveVaultId()], {
+		folders: [{ id: "f", name: "F", count: 1, parent_id: null }],
+		notes: [{ id: "n", path: "F/n.md", created_at: "s", updated_at: "s" }],
+		attachments: [],
+	});
+	const { result } = renderHook(
+		() => [useFolders().data, useFolders().data, useVaultNotes().data, useVaultNotes().data],
+		{
+			wrapper: ({ children }: { children: React.ReactNode }) => (
+				<QueryClientProvider client={client}>{children}</QueryClientProvider>
+			),
+		},
+	);
+	const [folders, sameFolders, notes, sameNotes] = result.current;
+	expect(folders).toHaveLength(1);
+	expect(folders).toBe(sameFolders);
+	expect(notes).toHaveLength(1);
+	expect(notes).toBe(sameNotes);
 });

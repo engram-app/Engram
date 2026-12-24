@@ -91,11 +91,6 @@ function folderPathOf(deps: LoaderDeps, folderId: string): string | null {
 	return deps.folders.find((f) => f.id === folderId)?.name ?? null;
 }
 
-function attachmentDir(path: string): string {
-	const slash = path.lastIndexOf("/");
-	return slash < 0 ? "" : path.slice(0, slash);
-}
-
 function attachmentToTreeItem(a: AttachmentSummary): Extract<TreeItem, { kind: "attachment" }> {
 	return { kind: "attachment", id: a.id, path: a.path, mime: a.mime_type, size: a.size_bytes };
 }
@@ -116,7 +111,7 @@ function attachmentLoaderItem(deps: LoaderDeps, path: string): LoaderItem | unde
 }
 
 function attachmentItemsForDir(deps: LoaderDeps, dir: string): LoaderItem[] {
-	const list = (deps.attachments ?? []).filter((a) => attachmentDir(a.path) === dir);
+	const list = (deps.attachments ?? []).filter((a) => folderOf(a.path) === dir);
 	const sign = deps.sort.endsWith("-desc") ? -1 : 1;
 	const fname = (p: string) => p.split("/").pop() ?? p;
 	// Honor the temporal sort key via `mtime` so attachments order consistently

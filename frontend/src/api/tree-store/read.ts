@@ -26,7 +26,7 @@ interface Reads extends TreeApi {
 }
 
 /** The first loads under way in this page, by vault. */
-const loading = new Map<string, (paths: string[]) => Promise<void>>();
+const loading = new Map<string, FirstLoad>();
 
 /** `check` runs after each reply, before anything of it is stored. */
 function treeApi(vaultId: string, signal: AbortSignal, check: () => void): Reads {
@@ -54,10 +54,30 @@ function treeApi(vaultId: string, signal: AbortSignal, check: () => void): Reads
 	};
 }
 
+/** What somebody opened before the vault's first load ended. Outlives one try: a
+ *  new note cancels the read, and a failed one is tried again. */
+interface Opened {
+	mark: ReturnType<typeof wipeMark>;
+	paths: Set<string>;
+	rows: Map<string, TreeRow>;
+}
+const openedIn = new Map<string, Opened>();
+
+/** Nothing opened before a sign-out counts after it. */
+function openedOf(vaultId: string): Opened {
+	const mark = wipeMark();
+	const known = openedIn.get(vaultId);
+	if (known?.mark === mark) {
+		return known;
+	}
+	const fresh: Opened = { mark, paths: new Set(), rows: new Map() };
+	openedIn.set(vaultId, fresh);
+	return fresh;
+}
+
 /** What a first load shows: the rows stored so far, plus what is in the folders
  *  somebody opened. Those are not stored, the walk brings them again. */
 class FirstLoad {
-	private readonly opened = new Map<string, TreeRow>();
 	private readonly asked = new Set<string>();
 	private over = false;
 
@@ -66,6 +86,7 @@ class FirstLoad {
 		private readonly from: Reads,
 		private readonly progress: TreeProgress,
 		private readonly check: () => void,
+		private readonly opened: Opened,
 	) {}
 
 	async show(): Promise<void> {
@@ -76,42 +97,51 @@ class FirstLoad {
 		}
 	}
 
-	/** Each folder is asked for once; after a failure the walk still brings it. */
-	async open(paths: string[]): Promise<void> {
-		const fresh = paths.filter((path) => !this.asked.has(path));
-		if (fresh.length === 0) {
+	/** Read what is in the opened folders. Each is asked for once a try; after a
+	 *  failure the walk still brings it. One call at a time: the server refuses a
+	 *  burst, and a click must not cost a rebuild per page. */
+	async open(): Promise<void> {
+		if ([...this.opened.paths].every((path) => this.asked.has(path))) {
 			return;
 		}
-		for (const path of fresh) {
-			this.asked.add(path);
-		}
 		const known = folderIds(await this.rows());
-		const ids = fresh.flatMap((path) => known.get(path) ?? []);
-		const calls: Promise<void>[] = [];
-		for (let i = 0; i < ids.length; i += MAX_IDS) {
-			calls.push(this.read(ids.slice(i, i + MAX_IDS)));
+		const ids: string[] = [];
+		for (const path of this.opened.paths) {
+			const id = known.get(path);
+			if (id !== undefined && !this.asked.has(path)) {
+				this.asked.add(path);
+				ids.push(id);
+			}
 		}
-		await Promise.all(calls);
+		let pages = 0;
+		let shown = 0;
+		for (let i = 0; i < ids.length; i += MAX_IDS) {
+			const group = ids.slice(i, i + MAX_IDS);
+			let cursor: string | null = null;
+			do {
+				if (this.over) {
+					return;
+				}
+				const page: TreePage = await this.from.children(group, cursor);
+				for (const row of pageRows(page).put) {
+					this.opened.rows.set(row.id, row);
+				}
+				cursor = page.next;
+				pages++;
+				if (pages >= shown * 2 || (cursor === null && i + MAX_IDS >= ids.length)) {
+					shown = pages;
+					await this.show();
+				}
+			} while (cursor !== null);
+		}
 	}
 
 	end(): void {
 		this.over = true;
 	}
 
-	private async read(ids: string[]): Promise<void> {
-		let cursor: string | null = null;
-		do {
-			const page: TreePage = await this.from.children(ids, cursor);
-			for (const row of pageRows(page).put) {
-				this.opened.set(row.id, row);
-			}
-			await this.show();
-			cursor = page.next;
-		} while (cursor !== null && !this.over);
-	}
-
 	private async rows(): Promise<Iterable<TreeRow>> {
-		const all = new Map(this.opened);
+		const all = new Map(this.opened.rows);
 		for (const row of await this.store.rows()) {
 			all.set(row.id, row);
 		}
@@ -162,10 +192,11 @@ async function syncAndRead(
 	check: () => void,
 	shownBefore: Built | null,
 ): Promise<VaultTree> {
-	const first = (await isWhole(store)) ? null : new FirstLoad(store, from, progress, check);
+	const first = (await isWhole(store))
+		? null
+		: new FirstLoad(store, from, progress, check, openedOf(vaultId));
 	// Another tab may have finished one meanwhile.
 	const built = shownBefore ?? (await showCopy(store, progress, check));
-	const open = first && ((paths: string[]) => first.open(paths));
 	// After pages 1, 2, 4, 8...: building the tree costs all rows so far.
 	let pages = 0;
 	let shown = 0;
@@ -174,10 +205,12 @@ async function syncAndRead(
 		if (first && state.walk && pages >= shown * 2) {
 			shown = pages;
 			await first.show();
+			// Opened in an earlier try, or its id was not here yet.
+			first.open().catch(() => undefined);
 		}
 	};
-	if (open) {
-		loading.set(vaultId, open);
+	if (first) {
+		loading.set(vaultId, first);
 	}
 	try {
 		await syncTree(store, from, { onPage });
@@ -190,10 +223,11 @@ async function syncAndRead(
 		await syncTree(store, from);
 	} finally {
 		first?.end();
-		if (loading.get(vaultId) === open) {
+		if (first && loading.get(vaultId) === first) {
 			loading.delete(vaultId);
 		}
 	}
+	openedIn.delete(vaultId);
 	// Most visits find nothing new: reading and building it all again is the
 	// slowest part of them.
 	return built && sameRows(built.state, await store.state())
@@ -212,9 +246,12 @@ export interface TreeProgress {
 }
 
 /** Read what is in these folders now, while a first load runs: the walk reaches
- *  them in its own order. Nothing to do when none runs. */
+ *  them in its own order. Between two tries it is kept for the next one. */
 export async function openWhileLoading(vaultId: string, paths: string[]): Promise<void> {
-	await loading.get(vaultId)?.(paths);
+	for (const path of paths) {
+		openedOf(vaultId).paths.add(path);
+	}
+	await loading.get(vaultId)?.open();
 }
 
 /** The vault's tree from this browser's copy, brought up to date first. */

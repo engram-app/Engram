@@ -34,11 +34,15 @@ function replay(log: Entry[]): TreeRow[] {
 	return [...rows.values()];
 }
 
-/** Rewrite the log as full records. Only between walks: a record made here has
- *  one `gen`. */
+/** Rewrite the log as full records, all of one `gen`. Not when a walk's records
+ *  are among them: without Web Locks another tab can be on one, and its last page
+ *  would drop what was packed as old. */
 function pack(log: IDBObjectStore, meta: IDBObjectStore, gen: number): void {
 	const all: IDBRequest<Entry[]> = log.getAll();
 	all.onsuccess = () => {
+		if (all.result.some((entry) => entry.gen !== gen)) {
+			return;
+		}
 		const rows = replay(all.result);
 		log.clear();
 		for (let i = 0; i < rows.length; i += PACK) {

@@ -1,4 +1,5 @@
 import type { CompletionResult, CompletionSource } from "@codemirror/autocomplete";
+import { dirOf } from "@/api/vault-tree-patch";
 
 // Obsidian-style `[[` autocomplete, fed by the cached sync manifest
 // (path -> note id inventory; see api/queries.ts's useSyncManifest). Pure
@@ -11,11 +12,6 @@ function basename(path: string): string {
 }
 
 const MAX_CANDIDATES = 50;
-
-function dirname(path: string): string {
-	const idx = path.lastIndexOf("/");
-	return idx === -1 ? "" : path.slice(0, idx);
-}
 
 export interface WikiCompletionCandidate {
 	/** Basename, extension stripped -- what the user sees and what the [[ ]] apply() inserts. */
@@ -51,11 +47,11 @@ export function wikiCompletionCandidates(
 		const label = basename(path);
 		const labelLower = label.toLowerCase();
 		if (labelLower.startsWith(q)) {
-			prefix.push({ label, path, detail: dirname(path) });
+			prefix.push({ label, path, detail: dirOf(path) });
 		} else if (labelLower.includes(q)) {
-			basenameSubstring.push({ label, path, detail: dirname(path) });
+			basenameSubstring.push({ label, path, detail: dirOf(path) });
 		} else if (path.toLowerCase().includes(q)) {
-			pathSubstring.push({ label, path, detail: dirname(path) });
+			pathSubstring.push({ label, path, detail: dirOf(path) });
 		}
 	}
 	return [...prefix, ...basenameSubstring, ...pathSubstring].slice(0, MAX_CANDIDATES);
