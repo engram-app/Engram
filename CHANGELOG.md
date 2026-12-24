@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.127.0](https://github.com/engram-app/Engram/compare/0.126.0...0.127.0) (2026-12-24)
+
+
+### Features
+
+* 4-bit search vectors, off by default ([#3292](https://github.com/engram-app/Engram/issues/3292)) ([61cc9a2](https://github.com/engram-app/Engram/commit/61cc9a228df8a7b546d640012ad91fc126d2ef34))
+* **mcp:** 15 tools, paged reads, less context ([#3285](https://github.com/engram-app/Engram/issues/3285)) ([bb39c88](https://github.com/engram-app/Engram/commit/bb39c8853b3da3d63f995ad7b316a7ca8b69a31d))
+* **mcp:** connector metadata for AI app directories ([#3301](https://github.com/engram-app/Engram/issues/3301)) ([bd62a78](https://github.com/engram-app/Engram/commit/bd62a78aa8986a3baef6195ad4795f9df3705e6e))
+* **mcp:** keep replaced tools listed for ChatGPT ([#3303](https://github.com/engram-app/Engram/issues/3303)) ([33b8770](https://github.com/engram-app/Engram/commit/33b8770d3f55c6c02494731e7b96cca6d0dbdfe1))
+
+
+### Bug Fixes
+
+* add the 4-bit vector within prod's limit ([#3300](https://github.com/engram-app/Engram/issues/3300)) ([e9ffca7](https://github.com/engram-app/Engram/commit/e9ffca7d9d823e8bb4339f9a73f92be1d2108e98))
+* keyword results when the vector store is down ([#3291](https://github.com/engram-app/Engram/issues/3291)) ([ff7f210](https://github.com/engram-app/Engram/commit/ff7f210bfd641e2ced2051a766cb0be877c4a98d))
+* look deeper for quoted phrases ([#3293](https://github.com/engram-app/Engram/issues/3293)) ([2801e05](https://github.com/engram-app/Engram/commit/2801e057c57804d5be0d8328dcf81970499146af))
+* **mcp:** keep replies under the client cutoff ([#3297](https://github.com/engram-app/Engram/issues/3297)) ([fd077d8](https://github.com/engram-app/Engram/commit/fd077d8a5b86e1eb7aeb9bff0c0bd42657d52d48))
+* **mcp:** keep the extension in rename_note ([#3295](https://github.com/engram-app/Engram/issues/3295)) ([903e72b](https://github.com/engram-app/Engram/commit/903e72b725aa2a8336015c0a8aa3aecc57b4548e))
+
+
+### Performance Improvements
+
+* vault tree reads its folder rows once ([#3302](https://github.com/engram-app/Engram/issues/3302)) ([ee49c9a](https://github.com/engram-app/Engram/commit/ee49c9a893b5163407d64f5d05e53691cb6eccf3))
+
 ## [0.126.0](https://github.com/engram-app/Engram/compare/0.125.0...0.126.0) (2026-12-23)
 
 
