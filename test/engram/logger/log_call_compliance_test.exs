@@ -131,6 +131,8 @@ defmodule Engram.Logger.LogCallComplianceTest do
     "lib/engram/indexing.ex",
     # Writes the chunk rows (HMACs, offsets, point ids) of a note and recounts them.
     "lib/engram/indexing/chunk_rows.ex",
+    # Decides which chunks get no vector point; reads flags and collection state.
+    "lib/engram/indexing/empty_points.ex",
     # Holds paid Voyage vectors of note text, keyed by a hash of that text.
     "lib/engram/indexing/retained_vectors.ex",
     # The v5/v6 payload builders see frontmatter-derived values; the point id

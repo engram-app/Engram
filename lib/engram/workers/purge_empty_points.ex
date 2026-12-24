@@ -103,7 +103,7 @@ defmodule Engram.Workers.PurgeEmptyPoints do
       # Not asked again before the next hourly run: a switch goes on by a PR.
       :behind ->
         info("empty points stay: a node still writes them", row)
-        store(row, %{"skipping_at" => nil})
+        _ = store(row, %{"skipping_at" => nil})
         :ok
 
       :start ->
