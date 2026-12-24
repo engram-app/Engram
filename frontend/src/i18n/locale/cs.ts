@@ -1254,9 +1254,9 @@ export default {
 	"Session revoked": "Relace zrušena",
 	"Could not revoke": "Nelze zrušit",
 	"Active sessions": "Aktivní relace",
+	"Devices signed in to your account.": "Zařízení přihlášená k vašemu účtu.",
 	"Could not load your sessions. Reload the page.":
 		"Nepodařilo se načíst vaše relace. Načtěte stránku znovu.",
-	"Devices signed in to your account.": "Zařízení přihlášená k vašemu účtu.",
 	"{device} · {browser}": "{device} · {browser}",
 	Device: "Zařízení",
 	Browser: "Prohlížeč",

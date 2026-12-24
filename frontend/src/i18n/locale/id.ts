@@ -1174,9 +1174,9 @@ export default {
 	"Session revoked": "Sesi dibatalkan",
 	"Could not revoke": "Tidak dapat membatalkan",
 	"Active sessions": "Sesi aktif",
+	"Devices signed in to your account.": "Perangkat yang masuk ke akun Anda.",
 	"Could not load your sessions. Reload the page.":
 		"Tidak dapat memuat sesi Anda. Muat ulang halaman.",
-	"Devices signed in to your account.": "Perangkat yang masuk ke akun Anda.",
 	"{device} · {browser}": "{device} · {browser}",
 	Device: "Perangkat",
 	Browser: "Peramban",
