@@ -221,6 +221,12 @@ defmodule Engram.Jobs do
       keys: [:vault_id],
       states: [:available, :scheduled, :retryable]
     ],
+    # Pending only: a running recheck schedules the next one.
+    Engram.Workers.RecheckIndexDuplicates => [
+      keys: [:vault_id],
+      period: :infinity,
+      states: [:available, :scheduled, :retryable]
+    ],
     Engram.Workers.RebuildDryRun => [
       period: :infinity,
       keys: [:user_id],

@@ -205,10 +205,15 @@ note's old path in the index. With the `index_duplicate_heal` switch on (default
 removes the extra entries through `Identity.dedupe/4` when one of them is the note's committed row
 path. It deletes index entries only: no row, no content. It leaves a note alone when no entry is at
 its row path, or when an entry appeared that the run did not see, since that may be a rename not
-projected yet. For the same reason it waits until this node has seen the same row path and index
-paths for an hour (cache `:index_duplicate_first_seen`, replaced on every run, so a duplicate that
-resolves and comes back waits again; a vault never open for an hour is not healed): a device that drops between its index write and its
-`crdt_create` looks like a duplicate. An error in the heal is logged and the run goes on. Counter:
+projected yet. For the same reason it waits until the same row path and index paths have stood for
+an hour (cache `:index_duplicate_first_seen`, per node, replaced on every run, so a duplicate that
+resolves and comes back waits again). The run that first sees a duplicate also schedules
+`Engram.Workers.RecheckIndexDuplicates` for when the hour is over, carrying the first sighting in
+its args. So neither a deploy nor a quiet vault restarts the wait (prod 2026-12-24: both did, and
+nothing was healed). It is a worker of its own because `ProjectVaultIndex` is unique per vault over
+pending jobs: an hour-long wait there would swallow the vault's real projections. The wait is there
+because a device that drops between its index write and its `crdt_create` looks like a duplicate. An
+error in the heal is logged and the run goes on. Counter:
 `engram_prom_ex_crdt_index_projection_duplicates_healed_total`, what a run asked for; a vault is
 healed when later runs report `duplicate_note_ids` 0.
 

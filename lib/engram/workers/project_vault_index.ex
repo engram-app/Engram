@@ -78,8 +78,8 @@ defmodule Engram.Workers.ProjectVaultIndex do
   alias Engram.{Accounts, Cache, Crypto, Notes, Repo}
   alias Engram.Crypto.RotationGate
   alias Engram.Logger.Metadata
-  alias Engram.Notes.{CrdtIndexDoc, VaultIndexState}
-  alias Engram.Workers.ReleaseIndexEntries
+  alias Engram.Notes.{CrdtIndexDoc, Enqueue, VaultIndexState}
+  alias Engram.Workers.{RecheckIndexDuplicates, ReleaseIndexEntries}
 
   require Logger
 
@@ -114,9 +114,14 @@ defmodule Engram.Workers.ProjectVaultIndex do
 
   # A rename shows as a second path until its `crdt_create` moves the row, and
   # a device that loses its connection there can leave it for a while. Only a
-  # duplicate this node has seen unchanged for this long is healed.
+  # duplicate seen unchanged for this long is healed.
   @duplicate_cache :index_duplicate_first_seen
   @duplicate_grace_ms :timer.hours(1)
+  # Past the grace, so the recheck finds every sighting it carries old enough.
+  @recheck_margin_ms :timer.minutes(1)
+  # Sightings one recheck carries (~120 B each in `oban_jobs.args`). The rest
+  # are carried by the recheck that one schedules.
+  @recheck_max_notes 500
 
   # Ids named in the one summary line per run. Bounded so a 15k-id storm is
   # one short line, not a 15k-element list.
@@ -176,10 +181,15 @@ defmodule Engram.Workers.ProjectVaultIndex do
   end
 
   defp project_shedding(user, vault_id, job) do
-    project(user, vault_id)
+    project(user, vault_id, Map.get(job.args, "first_seen", %{}))
   rescue
     Engram.Vaults.SeqGate.BusyError -> busy(job)
   end
+
+  # A recheck is inserted an hour before it may run, so its age counts from
+  # `due`: from `inserted_at` it would give up on the first busy moment.
+  defp busy(%Oban.Job{args: %{"due" => due}} = job) when is_integer(due),
+    do: busy(%{job | args: %{}, inserted_at: DateTime.from_unix!(due)})
 
   defp busy(%Oban.Job{inserted_at: %DateTime{} = at}) do
     if DateTime.diff(DateTime.utc_now(), at) > @busy_give_up_s do
@@ -195,10 +205,10 @@ defmodule Engram.Workers.ProjectVaultIndex do
     {:snooze, @busy_snooze_s}
   end
 
-  defp project(user, vault_id) do
+  defp project(user, vault_id, first_seen) do
     case load_entries(user, vault_id) do
       {:ok, entries} ->
-        run(user, vault_id, entries)
+        run(user, vault_id, entries, first_seen)
 
       :none ->
         emit(:no_snapshot)
@@ -252,9 +262,9 @@ defmodule Engram.Workers.ProjectVaultIndex do
     end
   end
 
-  defp run(user, vault_id, entries) do
+  defp run(user, vault_id, entries, first_seen) do
     {entries, duplicates} = split_duplicates(entries)
-    left = heal_duplicates(user, vault_id, duplicates)
+    left = heal_duplicates(user, vault_id, duplicates, first_seen)
 
     # `scoped/2` is specced to take a struct OR a bare id and pattern-matches
     # `%{id: vault_id}`, so this bare map is a supported shape, not a stand-in
@@ -332,50 +342,107 @@ defmodule Engram.Workers.ProjectVaultIndex do
   # no note content. A note with no entry at its row path stays as it is, since
   # nothing says which path is right. Healed or not, this run projects none of
   # them: a healed note's kept entry already agrees with its row.
-  defp heal_duplicates(_user, vault_id, duplicates) when duplicates == %{} do
-    if heal_enabled?(), do: Cache.evict_local(@duplicate_cache, vault_id)
+  defp heal_duplicates(_user, vault_id, duplicates, _first_seen) when duplicates == %{} do
+    # Emptied, not evicted: "seen clean" makes the next duplicate a new one,
+    # and "not seen" leaves that to a recheck's `first_seen`.
+    if heal_enabled?() and match?({:ok, _}, Cache.get(@duplicate_cache, vault_id)),
+      do: Cache.put(@duplicate_cache, vault_id, %{})
+
     0
   end
 
-  defp heal_duplicates(user, vault_id, duplicates) do
+  defp heal_duplicates(user, vault_id, duplicates, first_seen) do
     healed =
-      if heal_enabled?(), do: remove_extra_paths(user, %{id: vault_id}, duplicates), else: 0
+      if heal_enabled?(),
+        do: remove_extra_paths(user, %{id: vault_id}, duplicates, first_seen),
+        else: 0
 
     left = map_size(duplicates) - healed
     log_duplicates(user.id, vault_id, left, healed)
     left
   end
 
-  # Per node: a vault that moves between nodes, or a deploy, waits again. The
-  # hash covers the row's path and the whole path set, so a note that moved or
-  # got another claim starts a new hour. The vault's entry is REPLACED, so a
-  # note that stopped being a duplicate is forgotten: a later rename that brings
-  # the same two paths back is a new one.
-  defp long_standing(vault_id, duplicates, notes) do
-    now = System.monotonic_time(:millisecond)
+  # `{standing, waiting}`. The fingerprint covers the row's path and the whole
+  # path set, so a note that moved or got another claim starts a new hour. The
+  # vault's entry is REPLACED, so a note that stopped being a duplicate is
+  # forgotten: a later rename that brings the same two paths back is a new one.
+  #
+  # The cache is per node and lost on a deploy. `first_seen` (a recheck's args)
+  # fills that gap only: it dates a sighting this node could not date itself,
+  # never one this node saw begin.
+  defp split_standing(vault_id, fingerprints, first_seen) do
+    now = System.system_time(:millisecond)
 
     before =
       case Cache.get(@duplicate_cache, vault_id) do
         {:ok, %{} = seen} -> seen
-        _ -> %{}
+        _ -> :unknown
       end
 
     seen =
-      Map.new(duplicates, fn {note_id, paths} ->
-        hash = :erlang.phash2({notes[note_id].path, Enum.sort(paths)})
+      Map.new(fingerprints, fn {note_id, print} ->
+        {since, dated?} = own_sighting(before, note_id, print, now)
 
-        case before do
-          %{^note_id => {^hash, since}} -> {note_id, {hash, since}}
-          _ -> {note_id, {hash, now}}
+        case first_seen do
+          %{^note_id => [^print, at]} when not dated? and is_integer(at) ->
+            {note_id, {print, min(at, since), true}}
+
+          _ ->
+            {note_id, {print, since, dated?}}
         end
       end)
 
     :ok = Cache.put(@duplicate_cache, vault_id, seen)
 
-    Map.filter(duplicates, fn {note_id, _paths} ->
-      {_hash, since} = Map.fetch!(seen, note_id)
+    Map.split_with(seen, fn {_id, {_print, since, _dated?}} ->
       now - since >= @duplicate_grace_ms
     end)
+  end
+
+  # `dated?`: this node knows when the duplicate began, because it had looked
+  # at the vault before and the duplicate was not there.
+  defp own_sighting(:unknown, _note_id, _print, now), do: {now, false}
+
+  defp own_sighting(before, note_id, print, now) do
+    case before do
+      %{^note_id => {^print, since, dated?}} -> {since, dated?}
+      _ -> {now, true}
+    end
+  end
+
+  # Keyed, because it is stored in `oban_jobs.args` too.
+  defp fingerprint(filter_key, row_path, paths) do
+    value = :erlang.term_to_binary({row_path, Enum.sort(paths)}, [:deterministic])
+    Base.encode64(Crypto.hmac_field(filter_key, value))
+  end
+
+  # Unique per vault over pending jobs, so a run that finds one waiting adds
+  # nothing. That recheck schedules the next one for what is too new for it.
+  defp schedule_recheck(_user, _vault_id, waiting) when waiting == %{}, do: :ok
+
+  defp schedule_recheck(user, vault_id, waiting) do
+    carried =
+      waiting
+      |> Enum.sort_by(fn {_id, {_print, since, _dated?}} -> since end)
+      |> Enum.take(@recheck_max_notes)
+
+    {_id, {_print, newest, _dated?}} = List.last(carried)
+    due = div(newest + @duplicate_grace_ms + @recheck_margin_ms, 1000)
+
+    args = %{
+      user_id: user.id,
+      vault_id: vault_id,
+      due: due,
+      first_seen: Map.new(carried, fn {id, {print, since, _dated?}} -> {id, [print, since]} end)
+    }
+
+    _ =
+      Enqueue.enqueue(
+        RecheckIndexDuplicates.new(args, scheduled_at: DateTime.from_unix!(due)),
+        "recheck_index_duplicates"
+      )
+
+    :ok
   end
 
   # The count comes from this read, not from re-reading the index: with a live
@@ -384,12 +451,15 @@ defmodule Engram.Workers.ProjectVaultIndex do
   # a note that moved in between is skipped there and seen by the next run.
   # It is what the step was ASKED to heal, so check `duplicate_note_ids` over
   # later runs before calling a vault healed.
-  defp remove_extra_paths(user, vault, duplicates) do
+  defp remove_extra_paths(user, vault, duplicates, first_seen) do
     with {:ok, notes} <- Notes.get_note_meta_by_ids(user, vault, Map.keys(duplicates)),
+         {:ok, key} <- Crypto.dek_filter_key(user),
          settled =
            Map.filter(duplicates, fn {id, paths} -> notes[id] && notes[id].path in paths end),
-         standing = long_standing(vault.id, settled, notes),
-         :ok <- Notes.dedupe_index(user, vault, standing) do
+         prints = Map.new(settled, fn {id, ps} -> {id, fingerprint(key, notes[id].path, ps)} end),
+         {standing, waiting} = split_standing(vault.id, prints, first_seen),
+         :ok = schedule_recheck(user, vault.id, waiting),
+         :ok <- Notes.dedupe_index(user, vault, Map.take(settled, Map.keys(standing))) do
       map_size(standing)
     else
       # `Identity` logged why. The next run retries.
