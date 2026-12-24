@@ -1,0 +1,250 @@
+defmodule Engram.Workers.TrashPurgeOwner do
+  @moduledoc """
+  Erases ONE owner's trash once it is past its window (`Engram.Trash.purge_at/3`:
+  28 days, 30 for deletions from before that was shortened, or the owner's
+  longer restore window), then schedules itself for the owner's next expiry.
+
+  The delete schedules it (`arm/1`, after its commit), so the work waits for
+  its due time instead of being polled for. One pending job per owner: an
+  owner's oldest trash expires first, so a pending job is already early enough
+  for any later delete. `Engram.Workers.TrashPurge` catches a lost one daily.
+
+  Each note is STRIPPED (`Engram.Notes.HardDelete.strip_batch/3`): content,
+  children, index points and version blobs gone, its `notes` row kept as a
+  tombstone. The catch-up feed (`Notes.list_changes_by_seq/4`) serves deletes
+  as rows past a device's cursor and the plugin applies them by path, so a
+  device offline since before the delete must still find the row. `seq` is not
+  bumped: a bump would re-send the delete to every device and buys nothing.
+  Attachments are never touched (shared, with their own trash and GC).
+
+  Rate: the `cleanup` queue is the throttle. `@batch` notes per transaction,
+  with no pause, for at most `@budget_ms`; an owner with more left goes to the
+  back of the queue, so a big delete cannot hold it from the others.
+
+  A batch that raises is redone one note at a time, and a note that raises
+  alone gets its own `Engram.Workers.TrashPurgeNote` job. A note whose index
+  delete failed is retried in `@retry_s`; a batch where every note failed ends
+  the run (an outage). Failures count `[:engram, :trash_purge, :failed]`
+  (`reason`: `"raised"`, `"index_delete"`, `"discarded"`).
+
+  Restore-safe and idempotent: `deleted_at` is re-checked under the row lock,
+  so a note restored in between is kept and a second run finds nothing. Off
+  unless the flags-only `trash_purge` key is `true`; the daily sweep restarts
+  owners once it is back on.
+  """
+  use Oban.Worker, queue: :cleanup, max_attempts: 3
+
+  import Ecto.Query
+
+  alias Engram.Accounts.User
+  alias Engram.Billing
+  alias Engram.Jobs
+  alias Engram.Logger.Metadata
+  alias Engram.Notes.HardDelete
+  alias Engram.Repo
+  alias Engram.ServiceConfig
+  alias Engram.Trash
+  alias Engram.Workers.TrashPurgeNote
+
+  require Logger
+
+  @batch 100
+  @budget_ms :timer.seconds(30)
+  @retry_s 3600
+  @failed_event [:engram, :trash_purge, :failed]
+  @none %{stripped: 0, kept: 0, failed: 0, handed_off: 0}
+
+  @impl Oban.Worker
+  def timeout(_job), do: :timer.minutes(5)
+
+  @impl Oban.Worker
+  def perform(%Oban.Job{args: %{"user_id" => user_id}}) do
+    if ServiceConfig.get(:trash_purge, false) == true, do: run(user_id), else: :ok
+  end
+
+  @doc """
+  Schedules `user_id`'s purge for when something trashed now expires. Call it
+  after the delete commits. Never raises: the delete has already happened, and
+  the daily sweep finds an owner this missed.
+  """
+  @spec arm(Ecto.UUID.t()) :: :ok
+  def arm(user_id) do
+    Jobs.schedule_for_user(__MODULE__, user_id, wake_at(DateTime.utc_now(), nil))
+  rescue
+    e ->
+      Logger.warning(
+        "trash_purge not scheduled, left to the daily sweep",
+        Metadata.with_category(:warning, :oban, reason: Metadata.safe_reason(e))
+      )
+
+      :ok
+  end
+
+  @doc "The moment before which `user_id`'s trash may be erased at `now`."
+  @spec cutoff(Ecto.UUID.t(), DateTime.t()) :: DateTime.t()
+  def cutoff(user_id, now), do: Trash.purge_cutoff(now, window_days(user_id))
+
+  @doc "Counts one purge failure (`trash_purge_failed_total{reason}`)."
+  @spec count_failed(String.t()) :: :ok
+  def count_failed(reason), do: :telemetry.execute(@failed_event, %{count: 1}, %{reason: reason})
+
+  @doc false
+  def run(user_id, batch \\ @batch, budget_ms \\ @budget_ms) do
+    days = window_days(user_id)
+    cutoff = Trash.purge_cutoff(DateTime.utc_now(), days)
+    deadline = System.monotonic_time(:millisecond) + budget_ms
+
+    {ended, skipped, counts} = drain(user_id, cutoff, batch, deadline, [], @none)
+    :ok = schedule_next(ended, user_id, days, skipped, counts)
+
+    Logger.info(
+      "trash_purge stripped=#{counts.stripped} kept=#{counts.kept} " <>
+        "failed=#{counts.failed} handed_off=#{counts.handed_off}",
+      Metadata.with_category(:info, :oban, [])
+    )
+
+    :ok
+  end
+
+  # Batches, oldest first, until nothing is due, the time is up or a whole
+  # batch failed. A stripped note leaves `user_trashed/1`, so each read starts
+  # at the front of the owner's index range; `skipped` (failed, or held by
+  # their own job) is what stays there.
+  defp drain(user_id, cutoff, batch, deadline, skipped, counts) do
+    case due(user_id, cutoff, batch, skipped) do
+      [] ->
+        {:drained, skipped, counts}
+
+      notes ->
+        free = notes |> Enum.map(& &1.id) |> then(&Jobs.reject_held(TrashPurgeNote, &1))
+        {mine, held} = Enum.split_with(notes, &(&1.id in free))
+        {done, left} = strip(user_id, mine, cutoff)
+
+        counts = Map.merge(counts, done, fn _key, a, b -> a + b end)
+        skipped = Enum.map(held, & &1.id) ++ left ++ skipped
+
+        cond do
+          mine != [] and done.failed == length(mine) -> {:outage, skipped, counts}
+          System.monotonic_time(:millisecond) >= deadline -> {:more, skipped, counts}
+          true -> drain(user_id, cutoff, batch, deadline, skipped, counts)
+        end
+    end
+  end
+
+  defp due(user_id, cutoff, batch, skipped) do
+    # `(user_id, deleted_at)` as a row compare: with the owner pinned it means
+    # `deleted_at < cutoff`, but only `notes_trashed_user_deleted_at` takes it
+    # as an index condition.
+    from(n in owned(user_id, skipped),
+      where:
+        fragment(
+          "(?, ?) < (?, ?)",
+          n.user_id,
+          n.deleted_at,
+          type(^user_id, Ecto.UUID),
+          type(^cutoff, :utc_datetime_usec)
+        ),
+      order_by: n.deleted_at,
+      limit: ^batch,
+      select: %{id: n.id, user_id: n.user_id, vault_id: n.vault_id}
+    )
+    |> read(user_id)
+  end
+
+  defp owned(user_id, skipped) do
+    from(n in HardDelete.user_trashed(),
+      where: n.user_id == ^user_id and n.id not in type(^skipped, {:array, Ecto.UUID})
+    )
+  end
+
+  defp read(query, user_id), do: Repo.with_tenant!(user_id, fn -> Repo.all(query) end)
+
+  # `{counts, ids}`: what happened, and the notes left due.
+  defp strip(_user_id, [], _cutoff), do: {@none, []}
+
+  defp strip(user_id, notes, cutoff) do
+    {stripped, failed} = HardDelete.strip_batch(user_id, notes, cutoff)
+    Enum.each(failed, fn {note, reason} -> index_delete_failed(note, reason) end)
+    kept = length(notes) - length(stripped) - length(failed)
+
+    {%{@none | stripped: length(stripped), kept: kept, failed: length(failed)},
+     Enum.map(failed, fn {note, _reason} -> note.id end)}
+  rescue
+    # The batch rolled back. One bad note must not hold the others.
+    _error -> strip_each(notes, cutoff)
+  end
+
+  defp strip_each(notes, cutoff) do
+    results = Enum.map(notes, &{&1.id, strip_one(&1, cutoff)})
+    counts = results |> Enum.frequencies_by(&elem(&1, 1)) |> then(&Map.merge(@none, &1))
+    {counts, for({id, result} <- results, result in [:failed, :handed_off], do: id)}
+  end
+
+  defp strip_one(note, cutoff) do
+    case HardDelete.strip_trashed(note, cutoff) do
+      {:error, reason} -> index_delete_failed(note, reason)
+      result -> result
+    end
+  rescue
+    e -> hand_off(note, e)
+  end
+
+  defp index_delete_failed(note, reason) do
+    log_failed("trash_purge index delete failed, retried later", note, reason)
+    count_failed("index_delete")
+    :failed
+  end
+
+  defp hand_off(note, error) do
+    count_failed("raised")
+
+    case Oban.insert(TrashPurgeNote.job(note)) do
+      {:ok, _job} ->
+        log_failed("trash_purge strip raised, handed to its own job", note, error)
+        :handed_off
+
+      {:error, _error} ->
+        log_failed("trash_purge strip raised and the hand-off failed, retried later", note, error)
+        :failed
+    end
+  end
+
+  defp log_failed(message, note, reason) do
+    Logger.warning(
+      message,
+      Metadata.with_category(:warning, :oban,
+        note_id: note.id,
+        reason: Metadata.safe_reason(reason)
+      )
+    )
+  end
+
+  # Time ran out: straight back in the queue, behind whoever is waiting. Notes
+  # failed: in an hour. Otherwise when the owner's oldest trash left expires.
+  defp schedule_next(:more, user_id, _days, _skipped, _counts), do: schedule_in(user_id, 0)
+
+  defp schedule_next(_ended, user_id, _days, _skipped, %{failed: failed}) when failed > 0,
+    do: schedule_in(user_id, @retry_s)
+
+  defp schedule_next(_ended, user_id, days, skipped, _counts) do
+    from(n in owned(user_id, skipped), order_by: n.deleted_at, limit: 1, select: n.deleted_at)
+    |> read(user_id)
+    |> case do
+      [] -> :ok
+      [oldest] -> Jobs.schedule_for_user(__MODULE__, user_id, wake_at(oldest, days))
+    end
+  end
+
+  defp schedule_in(user_id, seconds),
+    do: Jobs.schedule_for_user(__MODULE__, user_id, DateTime.add(DateTime.utc_now(), seconds))
+
+  # A minute past the expiry, so a bulk delete's notes are all due.
+  defp wake_at(deleted_at, days), do: deleted_at |> Trash.purge_at(days) |> DateTime.add(60)
+
+  defp window_days(user_id) do
+    case Repo.get(User, user_id) do
+      %User{} = user -> Billing.trash_retention_days(user)
+      nil -> nil
+    end
+  end
+end

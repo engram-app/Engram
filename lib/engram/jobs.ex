@@ -134,14 +134,13 @@ defmodule Engram.Jobs do
     Engram.Workers.DeleteNoteIndex => [keys: [:note_id], period: :infinity, states: :incomplete],
     Engram.Workers.DataMigrationsRunner => [period: 3000, states: :incomplete],
     Engram.Workers.DrainStrandedTails => [period: 600, states: :incomplete],
-    # One drain: a run that leaves due notes queues its successor while
-    # executing, and the hourly cron entry joins a queued one.
+    # The daily sweep; one waiting at a time.
     Engram.Workers.TrashPurge => [
       fields: [:worker],
       period: :infinity,
       states: [:available, :scheduled, :retryable]
     ],
-    # A trashed note whose strip raised inside the TrashPurge batch: one job
+    # A trashed note whose strip raised inside a TrashPurgeOwner batch: one job
     # per note while it is live or discarded, so the batch hands a note off
     # once and Oban's attempts, backoff and discard are its only bookkeeping.
     # A discarded job holds the note until the Pruner deletes it (a day), then
@@ -695,6 +694,36 @@ defmodule Engram.Jobs do
 
         Enum.reject(left, &MapSet.member?(discarded, to_string(&1)))
     end
+  end
+
+  @doc """
+  Makes sure `user_id` has a pending `worker` job at `at` or earlier: one
+  already due by then is left alone (no write), a later one is moved up, and
+  only without either is a job inserted. Plain statements, never Oban's unique
+  insert (its advisory lock would last to the end of a caller's transaction).
+  Two racing callers can insert two jobs, so `worker` must tolerate a second
+  run. A running job does not count: it schedules its own successor.
+  """
+  @spec schedule_for_user(module(), Ecto.UUID.t(), DateTime.t()) :: :ok
+  def schedule_for_user(worker, user_id, %DateTime{} = at) do
+    pending = pending_for_user(worker, user_id)
+
+    if not Repo.exists?(where(pending, [j], j.scheduled_at <= ^at)) do
+      {moved, _} = Repo.update_all(pending, set: [scheduled_at: at])
+      if moved == 0, do: {:ok, _} = Oban.insert(worker.new(%{user_id: user_id}, scheduled_at: at))
+    end
+
+    :ok
+  end
+
+  @doc "`worker`'s jobs for `user_id` that have not started (`pending_states/0`)."
+  @spec pending_for_user(module(), Ecto.UUID.t()) :: Ecto.Query.t()
+  def pending_for_user(worker, user_id) do
+    from(j in Oban.Job,
+      where:
+        j.worker == ^inspect(worker) and j.state in ^@pending_states and
+          fragment("? @> ?", j.args, type(^%{"user_id" => user_id}, :map))
+    )
   end
 
   @doc """

@@ -6,8 +6,8 @@ defmodule Engram.Repo.Migrations.DropNotesTrashedDeletedAtContract do
   #
   # `notes_trashed_user_deleted_at` (20261216160000) has the same predicate
   # with `user_id` in front and serves both reads of the only reader,
-  # `Engram.Workers.TrashPurge` (`walk/2`, `take/4`), since Engram#2996. On
-  # stale row estimates the planner still picked this one for `take/4` and
+  # the trash purge, since Engram#2996. On
+  # stale row estimates the planner still picked this one for the per-owner read and
   # filtered through other owners' trash: 186 buffers instead of 3.
   #
   # Rollback: a release from Engram#2996 on reads the other index. An older

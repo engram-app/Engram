@@ -8,8 +8,8 @@ defmodule Engram.Notes.HardDelete do
       chunk_points, note_attrs, note_index_state, note_bodies,
       note_revisions, note_links (as source), crdt_update_log,
       rebuild_manifest, embedding_cache.
-    * `strip_trashed/2` / `strip_rows!/2`, the strip, for
-      `Engram.Workers.TrashPurge` (trash past its window): the same children
+    * `strip_batch/3` / `strip_trashed/2` / `strip_rows!/2`, the strip, for
+      `Engram.Workers.TrashPurgeOwner` (trash past its window): the same children
       deleted explicitly, the body emptied, and the row kept as a tombstone
       the catch-up feed serves forever, since the plugin applies a catch-up
       delete by path (docs/context/tombstone-shown-path-plugin-deletes-by-path.md).
@@ -29,8 +29,8 @@ defmodule Engram.Notes.HardDelete do
   alias Engram.Indexing
   alias Engram.Indexing.ChunkRows
   alias Engram.Logger.Metadata
+  alias Engram.Notes.{ChunkPoint, Note, NoteBody, Revision}
   alias Engram.Notes.IndexState
-  alias Engram.Notes.{Note, NoteBody, Revision}
   alias Engram.Repo
   alias Engram.Search.NameTerms
   alias Engram.Storage
@@ -111,6 +111,54 @@ defmodule Engram.Notes.HardDelete do
     end
   end
 
+  @doc """
+  `strip_trashed/2` for many of one owner's notes in ONE transaction. Returns
+  `{stripped_ids, failed}`, `failed` being `{note, reason}` for each index
+  delete that failed (that note is untouched). Notes in neither were kept.
+  Raises, with nothing stripped, if any note's strip raises.
+
+  Only notes that still have `chunk_points` rows get an index delete:
+  `Engram.Workers.DeleteNoteIndex` ran when the note was trashed, and drops
+  those rows only after its Qdrant deletes succeeded.
+  """
+  @spec strip_batch(Ecto.UUID.t(), [map()], DateTime.t()) ::
+          {[Ecto.UUID.t()], [{map(), term()}]}
+  def strip_batch(user_id, notes, %DateTime{} = cutoff) do
+    failed = delete_leftover_index(user_id, notes)
+    failed_ids = MapSet.new(failed, fn {note, _reason} -> note.id end)
+    ids = for n <- notes, not MapSet.member?(failed_ids, n.id), do: n.id
+
+    {:ok, {stripped, keys}} =
+      Repo.with_tenant(user_id, fn ->
+        from(n in user_trashed(cutoff),
+          where: n.id in ^ids,
+          order_by: n.id,
+          select: n.id,
+          lock: "FOR UPDATE"
+        )
+        |> Repo.all()
+        |> then(&strip_rows!(user_id, &1))
+      end)
+
+    :ok = delete_blobs(keys)
+    {stripped, failed}
+  end
+
+  defp delete_leftover_index(user_id, notes) do
+    ids = Enum.map(notes, & &1.id)
+
+    {:ok, indexed} =
+      Repo.with_tenant(user_id, fn ->
+        from(p in ChunkPoint, where: p.note_id in ^ids, distinct: true, select: p.note_id)
+        |> Repo.all()
+      end)
+
+    for note <- notes,
+        note.id in indexed,
+        {:error, reason} <- [Indexing.delete_note_index(note, trashed_only: true)],
+        do: {note, reason}
+  end
+
   # Child rows keyed by `note_id` that a strip deletes (a row delete
   # cascades them). Not `note_index_state` and `note_bodies`: every note has
   # one of each (the bookkeeping canary reports a note without them and the
@@ -129,7 +177,7 @@ defmodule Engram.Notes.HardDelete do
   # delete reads (id, user, vault, kind, seq, deleted_at, the frozen path,
   # the name and folder ref the shown path is derived from), and title and
   # tags, which the shape CHECK requires on every note. `seq` is not bumped:
-  # see `Engram.Workers.TrashPurge`.
+  # see `Engram.Workers.TrashPurgeOwner`.
   @strip [
     content_hash: "",
     content_nonce: nil,
@@ -181,8 +229,7 @@ defmodule Engram.Notes.HardDelete do
 
   @doc """
   Notes a user trashed: the purge's predicate, and the partial predicate of
-  `notes_trashed_deleted_at` and `notes_trashed_user_deleted_at` (keep the
-  three in step). `content_hash <> ''` leaves out the tombstone a rename
+  `notes_trashed_user_deleted_at` (keep the two in step). `content_hash <> ''` leaves out the tombstone a rename
   mints for the old path (`Notes.rename_note/5`, the folder rename cascade):
   a fresh row with `content_hash: ""` that nobody trashed. A user delete is
   an UPDATE that keeps the note's real hash. A NULL hash (a CRDT create
