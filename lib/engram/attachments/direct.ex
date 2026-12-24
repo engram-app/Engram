@@ -53,6 +53,7 @@ defmodule Engram.Attachments.Direct do
   """
 
   import Ecto.Query
+  import Engram.Attachments.Uploads, only: [is_plan_cap: 1]
 
   alias Engram.Attachments
   alias Engram.Attachments.Attachment
@@ -1466,7 +1467,7 @@ defmodule Engram.Attachments.Direct do
   defp before_assembly(_user, _vault, _up, :assembled, _hash), do: :changed
 
   defp before_assembly(user, vault, up, _parts, hash) do
-    with :ok <- terminal(user, vault, up, Uploads.plan_room(user, vault, up)),
+    with :ok <- plan_room(user, vault, up),
          {:ok, dek} <- Crypto.get_dek(user),
          {:ok, path} <- Uploads.decrypt_path(up, dek),
          :ok <- terminal(user, vault, up, Attachments.note_path_gate(path)),
@@ -1493,6 +1494,15 @@ defmodule Engram.Attachments.Direct do
             :changed
         end
       end
+    end
+  end
+
+  # A key that would not load says nothing about the plan: the session stays
+  # for the retry.
+  defp plan_room(user, vault, up) do
+    case Uploads.plan_room(user, vault, up) do
+      {:error, {cap, _, _}} = err when is_plan_cap(cap) -> terminal(user, vault, up, err)
+      other -> other
     end
   end
 
@@ -1526,7 +1536,7 @@ defmodule Engram.Attachments.Direct do
       {:unchanged, att} ->
         Uploads.adopt(user, vault, up, att)
 
-      {:error, {cap, _, _}} = err when cap in [:storage_cap_reached, :folders_cap_reached] ->
+      {:error, {cap, _, _}} = err when is_plan_cap(cap) ->
         terminal(user, vault, up, err)
 
       {:error, :direct_refused_unverified} = err ->

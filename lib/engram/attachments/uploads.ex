@@ -59,6 +59,10 @@ defmodule Engram.Attachments.Uploads do
     do: from(u in Upload, where: u.user_id == ^user.id and u.vault_id == ^vault_id)
 
   @plan_caps [:storage_cap_reached, :folders_cap_reached]
+
+  @doc "A refusal by a plan limit: no retry changes it, so the session is dropped."
+  defguard is_plan_cap(cap) when cap in @plan_caps
+
   @request_types %{path: :string, size_bytes: :integer, mtime: :float, mime_type: :string}
 
   @doc """
@@ -506,7 +510,7 @@ defmodule Engram.Attachments.Uploads do
       # An abandoned one expires like any other open session.
       _ =
         case result do
-          {:error, {cap, _, _}} when cap in @plan_caps -> drop(user, vault, up)
+          {:error, {cap, _, _}} when is_plan_cap(cap) -> drop(user, vault, up)
           {:error, :note_path} -> drop(user, vault, up)
           _ -> :ok
         end
@@ -514,7 +518,7 @@ defmodule Engram.Attachments.Uploads do
       result
     else
       missing when is_list(missing) -> {:error, {:missing_parts, missing}}
-      {:error, {cap, _, _}} = err when cap in @plan_caps -> refuse(user, vault, up.id, err)
+      {:error, {cap, _, _}} = err when is_plan_cap(cap) -> refuse(user, vault, up.id, err)
       {:error, _} = err -> err
     end
   end

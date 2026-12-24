@@ -259,19 +259,9 @@ defmodule Engram.Folders do
          do: Notes.create_folder_markers(user, vault, inputs, cap: cap(user))
   end
 
-  @doc """
-  The most folders a vault of `user` may hold, nil when the plan has no limit.
-  `Billing.cap/2` reads a limit it cannot parse as "no cap"; here such a one is
-  0: no new folder, as `check_limit/3` refuses.
-  """
+  @doc "The most folders a vault of `user` may hold, nil when the plan has no limit."
   @spec cap(map()) :: non_neg_integer() | nil
-  def cap(user) do
-    case Billing.effective_limit(user, :folders_cap) do
-      none when none in [:unlimited, nil, -1] -> nil
-      limit when is_integer(limit) -> limit
-      _unreadable -> 0
-    end
-  end
+  def cap(user), do: Billing.enforced_cap(user, :folders_cap)
 
   defp spend_create_budget(user) do
     opts = Application.fetch_env!(:engram, :folder_create_rate_limit)

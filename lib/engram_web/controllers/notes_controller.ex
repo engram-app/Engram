@@ -36,7 +36,8 @@ defmodule EngramWeb.NotesController do
         "none). A `base_hash` write to a path that holds no note (renamed or deleted since " <>
         "the read) returns 409 `{conflict: true, reason: \"stale_base\"}` and creates " <>
         "nothing: re-read the note where it lives now. Notes over 10MB are rejected with " <>
-        "413, and exceeding the plan's note cap returns 402.",
+        "413, and exceeding the plan's note cap, or its folder cap with a note in a new " <>
+        "folder, returns 402.",
     tags: ["Notes"],
     request_body:
       {"Note to upsert", "application/json", Schemas.UpsertNoteRequest, required: true},

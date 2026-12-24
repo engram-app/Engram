@@ -100,6 +100,22 @@ defmodule Engram.Vaults do
   end
 
   @doc """
+  Gives back `seq`, the one `next_seq!/2` returned last in this transaction,
+  when nothing was written under it: a refusal that commits would otherwise
+  move the seq the listings' caches and etags key on. The row lock is still
+  held, so no other writer has read it; a seq moved again since stays.
+  """
+  @spec return_seq!(Ecto.UUID.t(), pos_integer()) :: :ok
+  def return_seq!(vault_id, seq) do
+    Repo.query!(
+      "UPDATE vaults SET change_seq = change_seq - 1 WHERE id = $1 AND change_seq = $2",
+      [Ecto.UUID.dump!(vault_id), seq]
+    )
+
+    :ok
+  end
+
+  @doc """
   Takes the vault row's seq lock without allocating a seq: the same row lock
   mode (`FOR NO KEY UPDATE`) the `change_seq` UPDATE takes, so a later
   `next_seq!`/`next_seq_block!` in the same transaction re-enters it. Call it

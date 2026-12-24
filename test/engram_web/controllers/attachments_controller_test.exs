@@ -824,6 +824,15 @@ defmodule EngramWeb.AttachmentsControllerTest do
       assert body["current"] == 1500
     end
 
+    # Read, a body past the ceiling is a 413: the 402 proves it was not.
+    test "a file past the folder limit is 402 before reading", %{conn: conn, user: user} do
+      insert(:user_limit_override, user: user, key: "folders_cap", value: %{"v" => 0})
+      too_big = :binary.copy("a", EngramWeb.Endpoint.max_body_bytes() + 1)
+
+      conn = raw_post(conn, %{path: "new/f.png", mtime: "1.0"}, too_big)
+      assert %{"reason" => "folders_cap_exceeded", "limit" => 0} = json_response(conn, 402)
+    end
+
     test "the early quota check nets out the file being replaced", %{conn: conn, user: user} do
       insert(:user_limit_override, user: user, key: "attachment_bytes_cap", value: %{"v" => 2000})
       assert json_response(raw_post(conn, %{path: "f.png"}, :binary.copy("a", 1500)), 200)

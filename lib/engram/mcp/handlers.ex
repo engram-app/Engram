@@ -3605,6 +3605,11 @@ defmodule Engram.MCP.Handlers do
   defp import_status_text("note_path"),
     do: "not saved: .md and .canvas files are notes; use create_note or write_note"
 
+  defp import_status_text("folders_cap_reached"),
+    do:
+      "not saved: this vault is at the plan's folder limit; use a folder it already has, " <>
+        "or delete one first"
+
   defp import_status_text("executable_refused"), do: "refused: executables are not allowed"
 
   defp import_status_text("attachment_must_be_text"),

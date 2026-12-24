@@ -191,6 +191,57 @@ defmodule Engram.Folders.CreateLimitsTest do
       assert {:ok, %{folders: [], reason: :folder_limit}} = Folders.create_markers(u, v, ["a"])
     end
 
+    test "a negative limit allows no new folder", %{user: u, vault: v} do
+      cap(u, -5)
+      assert {:ok, %{reason: :folder_limit}} = Folders.create_markers(u, v, ["c"])
+      assert {:error, {:folders_cap_reached, 0, 0}} = note(u, v, "c/n.md")
+    end
+
+    # Its row stays, but no listing shows it: the user has nothing to delete.
+    test "a folder whose last note was deleted or moved out frees its place", ctx do
+      %{user: u, vault: v} = ctx
+      cap(u, 3)
+      {:ok, _} = note(u, v, "a/1.md")
+      {:ok, _} = note(u, v, "b/deep/1.md")
+      :ok = Notes.delete_note(u, v, "a/1.md")
+      {:ok, _} = Notes.rename_note(u, v, "b/deep/1.md", "moved.md")
+      assert {:ok, []} = Notes.list_folders(u, v)
+      assert live(u, v) == ["a", "b", "b/deep"]
+
+      assert {:ok, %{rejected: []}} = Folders.create_markers(u, v, ["c"])
+      assert {:ok, _} = note(u, v, "d/e/1.md")
+      assert {:error, {:folders_cap_reached, 3, 3}} = note(u, v, "f/1.md")
+      assert {:ok, %{rejected: ["f"]}} = Folders.create_markers(u, v, ["f"])
+    end
+
+    test "a folder above a file, or above an explicit one, keeps its place", ctx do
+      %{user: u, vault: v} = ctx
+      file = %{"path" => "a/b/p.png", "content_base64" => Base.encode64("x"), "mtime" => 1.0}
+      {:ok, _} = Engram.Attachments.upsert_attachment(u, v, file)
+      {:ok, _} = Folders.create_markers(u, v, ["x/y"])
+      {:ok, _} = note(u, v, "gone/1.md")
+      :ok = Notes.delete_note(u, v, "gone/1.md")
+      cap(u, 4)
+      assert {:error, {:folders_cap_reached, 4, 4}} = note(u, v, "z/1.md")
+    end
+
+    test "a refused note leaves the vault's seq alone", %{user: u, vault: v} do
+      cap(u, 0)
+      seq = Engram.Vaults.current_seq(u.id, v.id)
+      assert {:error, {:folders_cap_reached, 0, 0}} = note(u, v, "c/1.md")
+      make = Notes.genesis_crdt_note(u, v, Ecto.UUID.generate(), "c/2.md", [])
+      assert {:error, {:folders_cap_reached, 0, 0}} = make
+      assert Engram.Vaults.current_seq(u.id, v.id) == seq
+    end
+
+    test "a refused file is told what the vault holds", %{user: u, vault: v} do
+      {:ok, _} = note(u, v, "a/1.md")
+      cap(u, 3)
+
+      assert %{"x/y/z/p.png" => {:folders_cap_reached, 3, 1}} =
+               Engram.Attachments.past_folder_cap(u, v, ["x/y/z/p.png"])
+    end
+
     test "is checked again under the vault lock", %{user: u, vault: v} do
       cap(u, 1)
       me = self()

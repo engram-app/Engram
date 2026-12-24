@@ -609,6 +609,21 @@ defmodule Engram.Attachments.DirectTest do
       assert data_versions(up.storage_key) == []
     end
 
+    test "a session whose path will not open is kept for the retry", ctx do
+      file = sealed("abc")
+      session = start!(ctx.user, ctx.vault, file, "new/a.txt")
+      :ok = put_all!(session, file)
+
+      Repo.update_all(
+        from(u in Engram.Attachments.Upload, where: u.id == ^file.id),
+        [set: [path_ciphertext: :crypto.strong_rand_bytes(32)]],
+        skip_tenant_check: true
+      )
+
+      assert {:error, _} = complete(ctx.user, ctx.vault, file)
+      assert session(file.id)
+    end
+
     test "a live row whose read-back failed is refused before S3, no version",
          %{user: user, vault: vault} do
       {_old, att} = upload!(user, vault, "a.png", "one")

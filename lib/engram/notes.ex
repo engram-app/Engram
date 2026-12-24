@@ -1830,6 +1830,11 @@ defmodule Engram.Notes do
             {:error, Ecto.Changeset.add_error(changeset, :path, "insert raced and vanished")}
         end
       else
+        {:error, {:folders_cap_reached, _, _}} = refused ->
+          :ok = Engram.Vaults.return_seq!(insert_attrs.vault_id, seq)
+          :ok = NoteCommitted.discard!(job)
+          refused
+
         {:error, reason} ->
           :ok = NoteCommitted.discard!(job)
           {:error, reason}

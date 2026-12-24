@@ -33,7 +33,8 @@ defmodule EngramWeb.AttachmentsController do
         "is also limited to text MIME types), any file type is accepted except executables, " <>
         "whose extension returns 415 (`extension_not_allowed`), and notes (`.md`, `.canvas`), " <>
         "whose path returns 422 (`note_path`), " <>
-        "the file must be within the per-plan size and total-quota limits (402), a raw body " <>
+        "the file must be within the per-plan size and total-quota limits (402), a path in a new " <>
+        "folder must fit the plan's folder limit (402 `folders_cap_exceeded`), a raw body " <>
         "over the request ceiling returns 413, a raw body that stalls returns 408, a non-numeric " <>
         "`mtime`, or a `mime_type` with illegal bytes (`invalid_mime_type`), returns 422, " <>
         "and a storage backend failure returns 502. " <>
@@ -172,8 +173,10 @@ defmodule EngramWeb.AttachmentsController do
 
     with {:ok, mtime} <- parse_mtime(params["mtime"]),
          :ok <- check_declared_length(conn, limit),
-         :ok <- check_declared_quota(conn, user, vault, params["path"]) do
-      read_raw(conn, user, vault, Map.put(params, "mtime", mtime), limit, bound_by)
+         :ok <- check_declared_quota(conn, user, vault, params["path"]),
+         :ok <- Attachments.check_folder_cap(user, vault, params["path"]) do
+      params = params |> Map.put("mtime", mtime) |> Map.put(:folder_checked, true)
+      read_raw(conn, user, vault, params, limit, bound_by)
     else
       :invalid_mtime ->
         conn
@@ -185,6 +188,9 @@ defmodule EngramWeb.AttachmentsController do
 
       {:error, {:storage_cap_reached, used, cap}} ->
         quota_exceeded(conn, used, cap)
+
+      {:error, {:folders_cap_reached, _, _} = reason} ->
+        EngramWeb.AttachmentRefusal.send_refusal(conn, reason)
     end
   end
 
@@ -332,8 +338,8 @@ defmodule EngramWeb.AttachmentsController do
       {:error, {:storage_cap_reached, used, limit}} ->
         quota_exceeded(conn, used, limit)
 
-      {:error, {:folders_cap_reached, limit, count}} ->
-        EngramWeb.LimitResponse.halt(conn, "folders_cap_exceeded", :folders_cap, limit, count)
+      {:error, {:folders_cap_reached, _, _} = reason} ->
+        EngramWeb.AttachmentRefusal.send_refusal(conn, reason)
 
       {:error, {:storage, _reason}} ->
         conn |> put_status(502) |> json(%{error: "failed to upload to storage backend"})

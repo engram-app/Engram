@@ -233,7 +233,7 @@ defmodule Engram.Attachments do
       end
 
       with :ok <- precheck_storage_cap(user, existing0, byte_size(plaintext)),
-           :ok <- precheck_folder(user, vault, path),
+           :ok <- if(attrs[:folder_checked], do: :ok, else: precheck_folder(user, vault, path)),
            {:ok, part_size, count, sealed} <- seal(plaintext, file_key, upload_id),
            sealing = %{upload_id: upload_id, segment_size: part_size, segment_count: count},
            {:ok, attrs0} <- prepare.(att_id0, sealing),
@@ -3789,6 +3789,20 @@ defmodule Engram.Attachments do
     end
   end
 
+  @doc """
+  `precheck_folder/3` before the body is read, for a path as the client sent
+  it. Pass `folder_checked: true` to the upsert that follows, which then does
+  not ask twice; the commit still decides under the vault lock.
+  """
+  @spec check_folder_cap(map(), map(), String.t()) ::
+          :ok | {:error, {:folders_cap_reached, non_neg_integer(), non_neg_integer()}}
+  def check_folder_cap(user, vault, path) do
+    case Crypto.ensure_user_dek(user) do
+      {:ok, user} -> precheck_folder(user, vault, PathSanitizer.sanitize(path))
+      _ -> :ok
+    end
+  end
+
   # A key error stands the early check down rather than guessing "no file to
   # net out", which is the stricter answer.
   defp existing_at(user, vault, path) do
@@ -3853,7 +3867,7 @@ defmodule Engram.Attachments do
 
   @doc """
   The `paths` whose folder would be new in a vault at `folders_cap`:
-  `%{path => {:folders_cap_reached, limit, limit}}`. Advisory, before any
+  `%{path => {:folders_cap_reached, limit, count}}`. Advisory, before any
   upload: the commit decides under the vault lock.
   """
   @spec past_folder_cap(map(), map(), [String.t()]) :: %{
@@ -3865,12 +3879,12 @@ defmodule Engram.Attachments do
 
     with [_ | _] <- names,
          cap when is_integer(cap) <- Engram.Folders.cap(user),
-         {_fit, [_ | _] = past} <-
+         {_fit, [_ | _] = past, count} <-
            Repo.with_tenant!(user.id, fn -> Rows.split_fitting(user, vault.id, names, cap) end) do
       for {path, folder} <- folders,
           folder in past,
           into: %{},
-          do: {path, {:folders_cap_reached, cap, cap}}
+          do: {path, {:folders_cap_reached, cap, count}}
     else
       _ -> %{}
     end
