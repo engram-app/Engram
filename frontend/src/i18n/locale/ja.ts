@@ -1169,6 +1169,8 @@ export default {
 	"Session revoked": "セッションを終了しました",
 	"Could not revoke": "終了できませんでした",
 	"Active sessions": "アクティブなセッション",
+	"Could not load your sessions. Reload the page.":
+		"セッションの読み込みに失敗しました。ページを再読み込みしてください。",
 	"Devices signed in to your account.": "アカウントにサインインしているデバイス",
 	"{device} · {browser}": "{device} · {browser}",
 	Device: "デバイス",

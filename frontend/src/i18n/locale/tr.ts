@@ -1179,6 +1179,8 @@ export default {
 	"Session revoked": "Oturum kapatıldı",
 	"Could not revoke": "Kapatılamadı",
 	"Active sessions": "Aktif oturumlar",
+	"Could not load your sessions. Reload the page.":
+		"Oturumlarınızı yükleyemedik. Lütfen sayfayı yenileyin.",
 	"Devices signed in to your account.": "Hesabınıza giriş yapmış cihazlar.",
 	"{device} · {browser}": "{device} · {browser}",
 	Device: "Cihaz",

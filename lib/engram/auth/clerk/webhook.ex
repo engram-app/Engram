@@ -17,6 +17,10 @@ defmodule Engram.Auth.Clerk.Webhook do
 
   - `user.deleted`: runs `Lifecycle.delete_account/2`. Returns `{:error, _}`
     on a transient failure so the controller answers non-2xx and Svix retries.
+  - `session.revoked`: disconnects the user's live sockets now and once more
+    after the session's last token has expired (`SessionRevokedDisconnect`).
+    Sockets carry no Clerk session id, so this is per user; the user's other
+    devices reconnect.
 
   All other event types no-op.
   """
@@ -25,8 +29,10 @@ defmodule Engram.Auth.Clerk.Webhook do
   alias Engram.Accounts.Lifecycle
   alias Engram.Auth.Clerk.UserPayload
   alias Engram.Auth.EmailNormalizer
+  alias Engram.Auth.SessionInvalidator
   alias Engram.Logger.Metadata
   alias Engram.Repo
+  alias Engram.Workers.SessionRevokedDisconnect
 
   require Logger
 
@@ -36,7 +42,21 @@ defmodule Engram.Auth.Clerk.Webhook do
   def handle(%{"type" => "user.created", "data" => data}), do: handle_user_created(data)
   def handle(%{"type" => "user.updated", "data" => data}), do: handle_user_updated(data)
   def handle(%{"type" => "user.deleted", "data" => data}), do: handle_user_deleted(data)
+  def handle(%{"type" => "session.revoked", "data" => data}), do: handle_session_revoked(data)
   def handle(_), do: :ok
+
+  # The job goes first: if it cannot be queued, Svix retries the whole event.
+  defp handle_session_revoked(%{"user_id" => clerk_id}) when is_binary(clerk_id) do
+    with {:ok, user} <- Accounts.find_by_external_id(clerk_id),
+         {:ok, _job} <- SessionRevokedDisconnect.enqueue(user.id) do
+      SessionInvalidator.disconnect_user(user.id)
+    else
+      {:error, :user_not_found} -> :ok
+      {:error, _} = err -> err
+    end
+  end
+
+  defp handle_session_revoked(_), do: :ok
 
   # Clerk fires `user.deleted` when an admin deletes a user from the Clerk
   # dashboard, when our own `Lifecycle.hard_delete` deletes the Clerk user, or

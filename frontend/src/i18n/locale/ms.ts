@@ -1173,6 +1173,8 @@ export default {
 	"Session revoked": "Sesi dibatalkan",
 	"Could not revoke": "Tidak dapat membatalkan",
 	"Active sessions": "Sesi aktif",
+	"Could not load your sessions. Reload the page.":
+		"Tidak dapat memuatkan sesi anda. Muat semula halaman.",
 	"Devices signed in to your account.": "Peranti yang log masuk ke akaun anda.",
 	"{device} · {browser}": "{device} · {browser}",
 	Device: "Peranti",
