@@ -136,6 +136,10 @@ if config_env() != :test do
   # a file on staging, nil on self-host. The test env has none.
   config :engram, :service_flags, Engram.RuntimeConfig.service_flags(&System.get_env/1)
 
+  # The account export on self-host, which has no flags source. SaaS reads the
+  # `account_export` flag, never this.
+  config :engram, :account_export, System.get_env("ACCOUNT_EXPORT_ENABLED") == "true"
+
   # Storage backend. Default "s3" is the SaaS/prod path (AWS S3) and the
   # standard self-host path (MinIO). "database" is a self-host-only convenience
   # (#297) that stores attachment bytes in Postgres `bytea` so a minified stack
@@ -156,6 +160,10 @@ if config_env() != :test do
              :storage_staging_bucket,
              System.get_env("STORAGE_STAGING_BUCKET")
              |> then(&if(&1 in [nil, ""], do: nil, else: &1))
+
+      # Account exports (`Engram.Storage.export_bucket/0`): unversioned, so a
+      # delete is final. Unset: the attachments bucket (self-host).
+      config :engram, :storage_export_bucket, System.get_env("STORAGE_EXPORT_BUCKET")
 
       # The Microsoft tenant a ChatGPT file's storage account must belong to
       # (`Engram.Attachments.BlobOwner.tenant/0`; unset: OpenAI's).
