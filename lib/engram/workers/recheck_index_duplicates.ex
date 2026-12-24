@@ -13,8 +13,8 @@ defmodule Engram.Workers.RecheckIndexDuplicates do
   projection the vault's checkpoints ask for meanwhile.
 
   Args: `first_seen` is `%{note_id => [fingerprint, unix ms]}`. The fingerprint
-  is an HMAC under the user's key, never a path: `oban_jobs.args` is plain
-  JSONB.
+  is an HMAC under the user's key and no path is stored, because
+  `oban_jobs.args` is plain JSONB.
   """
   use Oban.Worker,
     queue: :crdt_checkpoint,
