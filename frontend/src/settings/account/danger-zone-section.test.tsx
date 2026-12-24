@@ -27,6 +27,8 @@ vi.mock("@clerk/react/errors", () => ({
 }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 const submitFeedback = vi.fn().mockResolvedValue({ status: "ok" });
+// Its own test covers it: export-section.test.tsx.
+vi.mock("./export-section", () => ({ ExportOffer: () => <p>export offer</p> }));
 vi.mock("../../api/queries", () => ({
 	useSubmitFeedback: () => ({ mutateAsync: submitFeedback, isPending: false }),
 }));
@@ -60,6 +62,12 @@ describe("DangerZoneSection", () => {
 		openDialog();
 		expect(screen.getByRole("dialog", { name: /delete your account/iu })).toBeInTheDocument();
 		expect(screen.getByLabelText(/tell us more/iu)).toBeInTheDocument();
+	});
+
+	it("offers an export before the delete", () => {
+		render(<DangerZoneSection />);
+		openDialog();
+		expect(screen.getByText("export offer")).toBeInTheDocument();
 	});
 
 	it("keeps delete disabled until the confirmation phrase matches", () => {
