@@ -73,6 +73,26 @@ defmodule Engram.Trash do
   def expires_at(deleted_at, days, _switch_at), do: DateTime.add(deleted_at, days, :day)
 
   @doc """
+  When the purge may erase something deleted at `deleted_at` by an owner whose
+  restore window is `days`: the later of that window's end and the standard
+  one's. The one-row form of `purge_cutoff/3`.
+  """
+  @spec purge_at(DateTime.t(), pos_integer() | nil, DateTime.t()) :: DateTime.t()
+  def purge_at(deleted_at, days, switch_at \\ switch_at()) do
+    [days || @days, @days]
+    |> Enum.map(&expires_at(deleted_at, &1, switch_at))
+    |> Enum.max(DateTime)
+  end
+
+  @doc "Everything such an owner deleted before this moment may be erased at `now`."
+  @spec purge_cutoff(DateTime.t(), pos_integer() | nil, DateTime.t()) :: DateTime.t()
+  def purge_cutoff(now, days, switch_at \\ switch_at()) do
+    [days || @days, @days]
+    |> Enum.map(&cutoff(now, &1, switch_at))
+    |> Enum.min(DateTime)
+  end
+
+  @doc """
   Everything deleted before this moment, under a `days`-day window, has
   expired at `now`; nothing deleted from it on has. The set form of
   `expires_at/3`.

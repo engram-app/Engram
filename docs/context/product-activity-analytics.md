@@ -35,7 +35,7 @@ and throttling, free text dropped), whether or not PostHog is configured. See
 | Event | When | Throttle | Props |
 |---|---|---|---|
 | `surface_active` | web request (Clerk session), pushed Obsidian or web-editor edit, any MCP call or handshake | 1 per person per surface per 5 min (web editor has its own window) | `surface` (`web` `obsidian_sync` `mcp`), `events`, plus `plugin_version`, `client_type`, `platform` from the CRDT socket |
-| `mcp_tool_called` | MCP tool call (also argument-rejected ones) | 1 per person per tool per client per min | `tool` (allowlist, else `unknown`), `status`, `client`, `calls`, `errors` |
+| `mcp_tool_called` | MCP tool call (also argument-rejected ones) | 1 per person per tool per client per min | `tool` (allowlist, else `unknown`), `status`, `error_code` (a `ToolError` code or `none`), `client`, `calls`, `errors`. `status` and `error_code` describe the call that sent the event (on a rollup, the first folded call); `errors` may include other codes |
 | `mcp_client_connected` | MCP `initialize` | 1 per person per client family per hour | `client` (bucketed, else `other`) |
 | `plugin_linked`, `api_key_created`, `mcp_oauth_granted` | one-shot milestones | none | none |
 | `device_connected` | every device-code exchange | none | `platform` (`desktop` `mobile`, else null), `device_number` (live device-flow families incl. this one, null if the count failed; a re-link leaves the old family live until revoked/expired; 2+ = multi-device) |

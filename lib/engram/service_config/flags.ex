@@ -353,7 +353,9 @@ defmodule Engram.ServiceConfig.Flags do
     old = current()
 
     if flags != old do
-      :ok = log_changes(old, flags, kind(state))
+      if loaded?(),
+        do: :ok = log_changes(old, flags, kind(state)),
+        else: :ok = log_loaded(flags, kind(state))
     end
 
     # The first load stores even an empty map (`loaded?/0`).
@@ -427,17 +429,31 @@ defmodule Engram.ServiceConfig.Flags do
     for {id, until} <- paused_map(flags), active?(until, now), into: MapSet.new(), do: id
   end
 
+  # A node's first load compares against nothing: no flag changed, so no
+  # warning. Still one shipped line per key, the value this node started with.
+  defp log_loaded(flags, source) do
+    Enum.each(flags, fn {key, _} ->
+      Logger.info(
+        flag_line("loaded", key, %{}, flags, source),
+        :info |> Metadata.with_category(:data) |> Metadata.ship_to_loki()
+      )
+    end)
+  end
+
   defp log_changes(old, new, source) do
     (Map.keys(old) ++ Map.keys(new))
     |> Enum.uniq()
     |> Enum.reject(&(old[&1] == new[&1]))
     |> Enum.each(fn key ->
       Logger.warning(
-        "service flag changed key=#{key} #{shown(key, old, new)} source=#{source}",
+        flag_line("changed", key, old, new, source),
         Metadata.with_category(:warning, :data)
       )
     end)
   end
+
+  defp flag_line(verb, key, old, new, source),
+    do: "service flag #{verb} key=#{key} #{shown(key, old, new)} source=#{source}"
 
   # paused_accounts: counts and hashed ids, never a raw id.
   defp shown(:paused_accounts, old, new) do

@@ -58,7 +58,7 @@ defmodule Engram.PromEx.Notes do
 
     * `[:engram, :trash_purge, :failed]`: `%{count: 1}`, metadata
       `%{reason: "raised" | "index_delete" | "discarded"}`. A trash purge strip
-      failed (`Engram.Workers.TrashPurge.count_failed/1`): `raised` handed the
+      failed (`Engram.Workers.TrashPurgeOwner.count_failed/1`): `raised` handed the
       note to its own `TrashPurgeNote` job, `index_delete` is retried next
       run, `discarded` is a `TrashPurgeNote` job's last failed attempt (the
       alert-worthy one; its root cause is fixed by hand).

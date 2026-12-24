@@ -40,12 +40,12 @@ defmodule EngramWeb.McpActivityTest do
     %{conn: put_req_header(conn, "authorization", "Bearer #{api_key}"), user: user}
   end
 
-  defp call(conn, name) do
+  defp call(conn, name, args \\ %{}) do
     post(conn, "/api/mcp", %{
       "jsonrpc" => "2.0",
       "id" => 1,
       "method" => "tools/call",
-      "params" => %{"name" => name, "arguments" => %{}}
+      "params" => %{"name" => name, "arguments" => args}
     })
   end
 
@@ -74,6 +74,40 @@ defmodule EngramWeb.McpActivityTest do
     assert called["distinct_id"] == id
     assert called["properties"]["tool"] == "list_vaults"
     assert called["properties"]["status"] == "ok"
+  end
+
+  # Without the code a failure rate cannot be explained from what we record.
+  test "a failed call records which error it was, in the metric and the event", %{conn: conn} do
+    ref = make_ref()
+    me = self()
+
+    :telemetry.attach(
+      {__MODULE__, ref},
+      [:engram, :mcp, :tool, :stop],
+      fn _, _, meta, _ -> send(me, {ref, meta}) end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach({__MODULE__, ref}) end)
+
+    for {name, args, status, code} <- [
+          {"read_notes", %{"paths" => ["A.md"], "cursor" => "x"}, :error, "invalid_cursor"},
+          {"get_note", %{"source_path" => "Gone.md"}, :error, "note_not_found"},
+          {"write_note", %{"path" => 1}, :invalid_args, "invalid_arguments"},
+          {"list_vaults", %{}, :ok, "none"},
+          {"get_notes", %{"paths" => []}, :ok, "none"}
+        ] do
+      reply = call(conn, name, args) |> json_response(200)
+
+      assert_receive {^ref, %{status: ^status, code: ^code}}
+      assert reply["result"]["isError"] == (status != :ok)
+
+      if status != :ok,
+        do: assert(reply["result"]["_meta"]["engram.page/error_code"] == code)
+
+      assert [event] = for(e <- drain(), e["event"] == "mcp_tool_called", do: e)
+      assert event["properties"]["error_code"] == code
+    end
   end
 
   test "repeat calls: surface_active once, mcp_tool_called once per tool per window", %{

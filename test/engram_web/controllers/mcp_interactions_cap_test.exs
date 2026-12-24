@@ -64,6 +64,12 @@ defmodule EngramWeb.McpInteractionsCapTest do
     refute hd(result["content"])["text"] =~ "interactions_per_day"
   end
 
+  test "a read of no paths spends nothing", %{conn: conn, user: user} do
+    set_cap(user, 1)
+    for _ <- 1..3, do: refute(call(conn, "get_notes", %{"paths" => []})["result"]["isError"])
+    refute call(conn)["result"]["isError"]
+  end
+
   test "a read tool is refused too, not only search", %{conn: conn, user: user} do
     set_cap(user, 1)
     call(conn, "list_tags")

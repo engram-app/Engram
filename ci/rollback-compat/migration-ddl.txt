@@ -235,3 +235,7 @@
 20261224100000 CREATE TRIGGER folders_change_seq_update on public.folders
 # index_folders_change_seq_expand: one CREATE INDEX CONCURRENTLY.
 20261224100100 CREATE INDEX public.folders_change_seq
+# drop_notes_trashed_deleted_at_contract (Engram#3312): one DROP INDEX CONCURRENTLY.
+20261224110000 DROP index public.notes_trashed_deleted_at
+# index_oban_trash_purge_owner_expand (Engram#3316): one CREATE INDEX CONCURRENTLY.
+20261224120000 CREATE INDEX public.oban_jobs_trash_purge_owner_user_id_index

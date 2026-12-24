@@ -59,6 +59,7 @@ defmodule EngramWeb.Plugs.McpBodyParser do
     )
 
     conn
+    |> assign(:reject_reason, "mcp #{message}")
     |> put_resp_content_type("application/json")
     |> send_resp(
       status,

@@ -47,7 +47,7 @@ defmodule Engram.Workers.CronScanBoundTest do
     Engram.Workers.AnalyticsPartitions =>
       "catalog only: the parent's pg_inherits rows (pg_inherits_parent_index, about 30 at steady state), at most 12 months created per run; no table rows read",
     Engram.Workers.TrashPurge =>
-      "notes_trashed_user_deleted_at (partial): a loose index scan of up to 1,001 owners from a persisted cursor (one row each), then at most 60 due rows for each of 100 served owners; 100 purged per run, 50 per tenant, 2 min at most, the next run 5 min later while due notes are left; rows read do not grow with any owner's backlog (TrashPurgeTest, bounded discovery); off unless the trash_purge flag is on",
+      "notes_trashed_user_deleted_at (partial): a loose index scan of every owner with trash, 1,000 a page, one row each whatever the owner's backlog, plus each page's windows in 3 queries; one job upsert per owner due within 26 h; daily; off unless the trash_purge flag is on",
     Engram.Workers.BodyDriftAuditRun =>
       "notes by primary key, 100-row keyset pages from a persisted cursor (maintenance_cursors), 20 s per hop behind the backfill pressure gate; one full walk per flag flip, one cursor row read otherwise; off unless the body_drift_audit flag is on",
     Engram.Workers.DropKeywordVectors =>

@@ -6,7 +6,7 @@ defmodule Engram.PromEx.Mcp do
 
     * `[:engram, :mcp, :tool, :stop]` — `%{duration: native,
       result_bytes: integer}`, metadata `%{tool: atom, status: :ok |
-      :error | :invalid_args}`. `:invalid_args` covers a call rejected at
+      :error | :invalid_args, code: String.t()}`. `:invalid_args` covers a call rejected at
       the JSON-RPC dispatch layer before any handler ran (missing/wrong-type
       arguments — see `EngramWeb.McpController.validate_tool_args/2`).
 
@@ -34,7 +34,8 @@ defmodule Engram.PromEx.Mcp do
   Cardinality contract: `:tool` is a closed-set atom (the listed tools plus the
   retired names still dispatched under their own name, see
   `Engram.MCP.Tools.list/0` and `Engram.MCP.Tools.aliases/0`). `:status` is
-  `:ok | :error | :invalid_args`. NEVER add user_id or args.
+  `:ok | :error | :invalid_args`. `:code`, on the counter only, is one of
+  `Engram.MCP.ToolError.codes/0`, or "none" for a call that worked. NEVER add user_id or args.
   """
 
   use PromEx.Plugin
@@ -65,8 +66,8 @@ defmodule Engram.PromEx.Mcp do
         counter(
           metric_prefix ++ [:tool, :total],
           event_name: @stop_event,
-          description: "MCP tool calls by tool + status.",
-          tags: [:tool, :status]
+          description: "MCP tool calls by tool, status and error code.",
+          tags: [:tool, :status, :code]
         ),
         distribution(
           metric_prefix ++ [:tool, :result_bytes],

@@ -79,6 +79,17 @@ defmodule EngramWeb.ApiSpecCoverageTest do
   defp schema_example?(%{example: _present}, _spec), do: true
   defp schema_example?(_, _spec), do: false
 
+  # Session-only, and behind a flag that is off: the published docs must not
+  # offer them. The marketing site drops operations with this mark.
+  test "the account export endpoints stay out of the public docs", %{spec: spec} do
+    exports =
+      for {"/api/account/exports" <> _ = path, verb, op} <- operations(spec),
+          do: {verb, path, internal?(op)}
+
+    assert length(exports) == 4
+    assert Enum.all?(exports, &elem(&1, 2)), inspect(exports)
+  end
+
   test "every broadcast operation has a prose description", %{spec: spec} do
     missing =
       for {path, verb, op} <- operations(spec),

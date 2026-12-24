@@ -56,6 +56,11 @@ defmodule EngramWeb.McpParseErrorTest do
     refute log =~ ~s("method":)
   end
 
+  test "the request's log line gets the reason", %{conn: conn} do
+    conn = raw_post(conn, "/api/mcp", @malformed)
+    assert conn.assigns.reject_reason == "mcp Parse error"
+  end
+
   test "an unterminated array is a parse error too", %{conn: conn} do
     assert {400, _, @parse_error} =
              rendered(raw_post(conn, "/api/mcp", "["))
