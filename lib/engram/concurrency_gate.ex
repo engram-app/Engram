@@ -38,6 +38,7 @@ defmodule Engram.ConcurrencyGate do
   require Logger
 
   @type gate :: GenServer.server()
+  @type refusal :: {:error, {:rate_limited, pos_integer()}}
 
   def start_link(opts) do
     limits = %{
@@ -120,6 +121,33 @@ defmodule Engram.ConcurrencyGate do
     fun.()
   after
     release(gate)
+  end
+
+  @doc """
+  Run `fun` in a slot of `key`, or refuse with the error a spent rate-limit
+  budget gives, so every client already backs off on it. `purpose` names the
+  `config :engram` entry (`:acquire_timeout`, `:retry_after_ms`), its
+  `ServiceConfig` override and the rate-limiter metric's label. `fun` did not
+  run when this refuses; a gate that is down refuses too.
+  """
+  @spec run_or_refuse(atom(), gate(), term(), (-> result)) :: result | refusal() when result: var
+  def run_or_refuse(purpose, default_gate, key, fun) do
+    config =
+      Keyword.merge(
+        Application.fetch_env!(:engram, purpose),
+        Engram.ServiceConfig.get(purpose, [])
+      )
+
+    gate = Keyword.get(config, :gate, default_gate)
+
+    case acquire(gate, key, Keyword.fetch!(config, :acquire_timeout)) do
+      :ok ->
+        hold(gate, fun)
+
+      :busy ->
+        EngramWeb.RateLimiter.count(purpose, :deny)
+        {:error, {:rate_limited, Keyword.fetch!(config, :retry_after_ms)}}
+    end
   end
 
   @doc """

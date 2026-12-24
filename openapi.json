@@ -1678,15 +1678,6 @@
             "x-struct": null,
             "x-validate": null
           },
-          "folder_tree": {
-            "description": "Only while the server's folder-row reads are on: every live folder row, parents first. The root has no entry; its children have parent_id null.",
-            "items": {
-              "$ref": "#/components/schemas/FolderNode"
-            },
-            "type": "array",
-            "x-struct": null,
-            "x-validate": null
-          },
           "folders": {
             "items": {
               "$ref": "#/components/schemas/Folder"
@@ -2717,22 +2708,8 @@
             "x-struct": null,
             "x-validate": null
           },
-          "folder_id": {
-            "description": "With folder_tree only: the note's folder row (null at the root, or for a folder with no row yet).",
-            "format": "uuid",
-            "nullable": true,
-            "type": "string",
-            "x-struct": null,
-            "x-validate": null
-          },
           "id": {
             "format": "uuid",
-            "type": "string",
-            "x-struct": null,
-            "x-validate": null
-          },
-          "name": {
-            "description": "With folder_tree only: the last segment of path.",
             "type": "string",
             "x-struct": null,
             "x-validate": null
@@ -4670,6 +4647,162 @@
         "title": "AttachmentStagedStatus",
         "type": "object",
         "x-struct": "Elixir.EngramWeb.Schemas.AttachmentStagedStatus",
+        "x-validate": null
+      },
+      "VaultTreePage": {
+        "properties": {
+          "attachments": {
+            "items": {
+              "$ref": "#/components/schemas/VaultTreeRow"
+            },
+            "type": "array",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "folders": {
+            "items": {
+              "$ref": "#/components/schemas/VaultTreeRow"
+            },
+            "type": "array",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "head": {
+            "description": "The vault's sequence number. Ask for changes since the first `head` you were given.",
+            "type": "integer",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "next": {
+            "description": "Cursor; null on the last page.",
+            "nullable": true,
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "notes": {
+            "items": {
+              "$ref": "#/components/schemas/VaultTreeRow"
+            },
+            "type": "array",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "reset": {
+            "description": "Drop the kept rows and walk again.",
+            "type": "boolean",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "skipped": {
+            "description": "Rows left out: they did not decrypt.",
+            "type": "integer",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "version": {
+            "description": "Payload shape; a change means walk again.",
+            "type": "integer",
+            "x-struct": null,
+            "x-validate": null
+          }
+        },
+        "required": [
+          "version",
+          "head",
+          "next",
+          "skipped",
+          "folders",
+          "notes",
+          "attachments"
+        ],
+        "title": "VaultTreePage",
+        "type": "object",
+        "x-struct": "Elixir.EngramWeb.Schemas.VaultTreePage",
+        "x-validate": null
+      },
+      "VaultTreeRow": {
+        "properties": {
+          "created_at": {
+            "description": "Notes.",
+            "format": "date-time",
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "deleted": {
+            "description": "True on a deletion, which has only an id.",
+            "type": "boolean",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "implied": {
+            "description": "True on a folder nobody made by hand: hide it while nothing is in it.",
+            "type": "boolean",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "mime_type": {
+            "description": "Attachments.",
+            "nullable": true,
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "mtime": {
+            "description": "Attachments: client mtime (epoch seconds).",
+            "format": "float",
+            "nullable": true,
+            "type": "number",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "name": {
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "parent_id": {
+            "description": "The folder it sits in; null at the top level.",
+            "format": "uuid",
+            "nullable": true,
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "path": {
+            "description": "Instead of `name`: the full path of a file not placed by its folder yet.",
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "size_bytes": {
+            "description": "Attachments.",
+            "nullable": true,
+            "type": "integer",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "updated_at": {
+            "description": "Notes and attachments.",
+            "format": "date-time",
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "title": "VaultTreeRow",
+        "type": "object",
+        "x-struct": "Elixir.EngramWeb.Schemas.VaultTreeRow",
         "x-validate": null
       },
       "AccountExportDownload": {
@@ -9376,6 +9509,196 @@
         "summary": "Complete a staged upload",
         "tags": [
           "Attachments"
+        ]
+      }
+    },
+    "/api/vault/tree/changes": {
+      "get": {
+        "callbacks": {},
+        "description": "Oldest change first, at most 500 rows a reply. A deleted row is `id` and `deleted`. `reset` true means `since` is past the vault's head: walk the tree again.",
+        "operationId": "vault-tree-changes",
+        "parameters": [
+          {
+            "description": "",
+            "in": "query",
+            "name": "since",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "x-struct": null,
+              "x-validate": null
+            }
+          },
+          {
+            "description": "",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "x-struct": null,
+              "x-validate": null
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaultTreePage"
+                }
+              }
+            },
+            "description": "Tree rows"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "Invalid cursor or parameter"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "Too many tree reads at once; retry after `retry-after` seconds"
+          }
+        },
+        "summary": "Tree rows changed past a sequence number, deletions included",
+        "tags": [
+          "Vaults"
+        ]
+      }
+    },
+    "/api/vault/tree/children": {
+      "get": {
+        "callbacks": {},
+        "description": "One level of the tree, at most 500 rows a reply. An id that is not a live folder of the vault has no children. Drop a reply whose `head` is below the sequence number you have applied changes up to, and ask again.",
+        "operationId": "vault-tree-children",
+        "parameters": [
+          {
+            "description": "Folder ids separated by commas, `root` for the top level. At most 50.",
+            "in": "query",
+            "name": "ids",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "x-struct": null,
+              "x-validate": null
+            }
+          },
+          {
+            "description": "",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "x-struct": null,
+              "x-validate": null
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaultTreePage"
+                }
+              }
+            },
+            "description": "Tree rows"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "Invalid cursor or parameter"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "Too many tree reads at once; retry after `retry-after` seconds"
+          }
+        },
+        "summary": "What sits directly in the given folders",
+        "tags": [
+          "Vaults"
+        ]
+      }
+    },
+    "/api/vault/tree/page": {
+      "get": {
+        "callbacks": {},
+        "description": "Every folder, note and attachment of the vault, at most 500 rows a reply. Pass `next` back as `cursor` until it is null, and keep the `head` of the first reply for `/vault/tree/changes`: rows written during the walk are left to it.",
+        "operationId": "vault-tree-page",
+        "parameters": [
+          {
+            "description": "",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "x-struct": null,
+              "x-validate": null
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaultTreePage"
+                }
+              }
+            },
+            "description": "Tree rows"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "Invalid cursor or parameter"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "Too many tree reads at once; retry after `retry-after` seconds"
+          }
+        },
+        "summary": "Walk the vault tree one page at a time",
+        "tags": [
+          "Vaults"
         ]
       }
     },

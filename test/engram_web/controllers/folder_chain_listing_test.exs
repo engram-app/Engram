@@ -3,9 +3,8 @@ defmodule EngramWeb.FolderChainListingTest do
   # `/vault/tree` read through `Engram.Notes.Location`. A note under a folder
   # moved without a cascade (S5's write: one folder row, the notes keep their
   # old stored path) is listed where its folder row puts it; every other
-  # note at its stored path, exactly as before. Both listings gain additive
-  # `folder_id`/`name` per note and the folder rows (`folders` in the
-  # manifest, `folder_tree` in the tree) while the S3 name reads are on.
+  # note at its stored path, exactly as before. The manifest also has `folder_id`/`name`
+  # per note and the folder rows (`folders`).
   #
   # async: false: the name-reads gate is a node-wide cache entry.
   use EngramWeb.ConnCase, async: false
@@ -67,15 +66,21 @@ defmodule EngramWeb.FolderChainListingTest do
       m = manifest(conn)
       t = tree(conn)
 
-      for body <- [m["notes"], t["notes"]], {id, n} <- by_id(body) do
+      for {id, n} <- by_id(m["notes"]) do
         assert {n["path"], n["folder_id"], n["name"]} == expected[id]
       end
 
-      folders = Enum.sort_by(m["folders"], & &1["id"])
-      assert folders == Enum.sort_by(t["folder_tree"], & &1["id"])
-
       assert %{"id" => ^c, "parent_id" => ^b, "name" => "C"} =
-               Enum.find(folders, &(&1["id"] == c))
+               Enum.find(m["folders"], &(&1["id"] == c))
+
+      for {id, n} <- by_id(t["notes"]), do: assert(n["path"] == elem(expected[id], 0))
+
+      # The tree says every folder and note once: no second list of folders,
+      # nothing on a note its path already tells (7.4 of 16.5 MB, 2026-12-23).
+      refute Map.has_key?(t, "folder_tree")
+
+      for n <- t["notes"],
+          do: assert(Enum.sort(Map.keys(n)) == ~w(created_at id path updated_at))
 
       # The tree's counts shape is unchanged.
       assert Enum.all?(t["folders"], &Map.has_key?(&1, "count"))
@@ -95,10 +100,9 @@ defmodule EngramWeb.FolderChainListingTest do
         Ecto.UUID.dump!(other)
       ])
 
-      for body <- [manifest(conn), tree(conn)] do
-        n = by_id(body["notes"])[ids["A/B/x.md"]]
-        assert {n["path"], n["folder_id"]} == {"A/B/x.md", folder(u, v, "A/B")}
-      end
+      n = by_id(manifest(conn)["notes"])[ids["A/B/x.md"]]
+      assert {n["path"], n["folder_id"]} == {"A/B/x.md", folder(u, v, "A/B")}
+      assert by_id(tree(conn)["notes"])[ids["A/B/x.md"]]["path"] == "A/B/x.md"
     end
 
     # Release M: each listing reads the vault's note names once (the
@@ -114,17 +118,13 @@ defmodule EngramWeb.FolderChainListingTest do
     end
 
     # Release Q2: the wire is always on.
-    test "names on: both listings carry the folder fields", %{
+    test "names on: the manifest carries the folder fields", %{
       conn: conn
     } do
       m = manifest(conn)
       assert is_list(m["folders"])
       assert Enum.all?(m["notes"], &Map.has_key?(&1, "folder_id"))
       assert Enum.all?(m["notes"], &Map.has_key?(&1, "name"))
-
-      t = tree(conn)
-      assert is_list(t["folder_tree"])
-      assert Enum.all?(t["notes"], &Map.has_key?(&1, "folder_id"))
     end
 
     test "each listing reads in ONE read-only snapshot", %{conn: conn} do
@@ -172,23 +172,16 @@ defmodule EngramWeb.FolderChainListingTest do
     end
 
     # The manifest's folder fields are the folder-op wire's, always on since
-    # release Q2 (placed by the path each note is served at); the tree's are
-    # the name reads'.
+    # release Q2 (placed by the path each note is served at).
     @tag :mid_upgrade_shape
-    test "names off: stored paths, the tree has no new fields", %{conn: conn, ids: ids} do
+    test "names off: stored paths, in both listings", %{conn: conn, ids: ids} do
       names_off!()
       m = manifest(conn)
       t = tree(conn)
 
       assert is_list(m["folders"])
-      refute Map.has_key?(t, "folder_tree")
 
-      for n <- t["notes"] do
-        refute Map.has_key?(n, "folder_id")
-        refute Map.has_key?(n, "name")
-      end
-
-      assert by_id(m["notes"])[ids["A/B/x.md"]]["path"] == "A/B/x.md"
+      for body <- [m, t], do: assert(by_id(body["notes"])[ids["A/B/x.md"]]["path"] == "A/B/x.md")
     end
   end
 
@@ -211,16 +204,17 @@ defmodule EngramWeb.FolderChainListingTest do
       for body <- [manifest(conn), tree(conn)] do
         notes = by_id(body["notes"])
 
-        assert {notes[ids["A/B/x.md"]]["path"], notes[ids["A/B/x.md"]]["folder_id"]} ==
-                 {"A/Z/x.md", b}
-
-        assert {notes[ids["A/B/C/y.md"]]["path"], notes[ids["A/B/C/y.md"]]["folder_id"]} ==
-                 {"A/Z/C/y.md", c}
+        assert notes[ids["A/B/x.md"]]["path"] == "A/Z/x.md"
+        assert notes[ids["A/B/C/y.md"]]["path"] == "A/Z/C/y.md"
 
         # Untouched notes keep their stored path.
         assert notes[ids["top.md"]]["path"] == "top.md"
         assert notes[ids["A/b/Ünï 日本.md"]]["path"] == "A/b/Ünï 日本.md"
       end
+
+      notes = by_id(manifest(conn)["notes"])
+      assert notes[ids["A/B/x.md"]]["folder_id"] == b
+      assert notes[ids["A/B/C/y.md"]]["folder_id"] == c
     end
 
     # The derived paths do not depend on the wire.

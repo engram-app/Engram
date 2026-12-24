@@ -458,6 +458,8 @@ defmodule Engram.Application do
       # Bounds concurrent folder creates, which hold a connection each while
       # they queue on the vault row.
       Engram.Folders.CreateGate,
+      {Engram.VaultTree.Gate, :walk},
+      {Engram.VaultTree.Gate, :children},
       # Pyroscope continuous CPU profiler. Returns nil when GRAFANA_PYROSCOPE_URL
       # is unset (dev, test, self-host), and Enum.reject below filters it out.
       pyroscope_child(),

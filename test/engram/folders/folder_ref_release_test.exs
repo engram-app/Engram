@@ -550,7 +550,8 @@ defmodule Engram.Folders.FolderRefReleaseTest do
            |> String.trim_trailing(";")
            |> String.replace("public.", "")
            |> String.replace("NEW.vault_id", "$1::uuid")
-           |> String.replace("NEW.id", "$2::uuid")}
+           |> String.replace("NEW.id", "$2::uuid")
+           |> String.replace("NEW.change_seq", "1::bigint")}
         end)
 
       assert Enum.map(updates, &elem(&1, 0)) == ["notes", "attachments"]

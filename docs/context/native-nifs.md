@@ -668,6 +668,10 @@ in `cargo test --release` on the loaded dev box: 50k names, 64 ms per search.
 Why not a prefix blind index: see #1925 (leaks prefix structure, no fuzzy,
 truncation guidance makes it decrypt most of the vault anyway).
 
+`tree_rows` (`Engram.VaultTree`, 2026-12-24) is the third user of `open_name`:
+one page of file-tree rows, sealed names in and the reply's JSON out, so no
+decrypted name becomes an Elixir term. The caller bounds the rows.
+
 ### Base64 (`b64_decode` / `b64_encode`, 2026-10-16)
 
 `Engram.Native.decode64/1` and `encode64/1` replace `Base.decode64/1` and
@@ -944,7 +948,7 @@ EXCEPT small inputs on a hot path. Eighteen NIFs export a normal and a
 `_dirty_nif` variant: `link_extract`, `note_title`, `note_meta`, `utf8_scrub`,
 `cache_digests`, `chunk`,
 `frontmatter_split`, `frontmatter_parse`, `text_diff`, `utf16_offsets`,
-`hmac_hex_many`, `json_decode`, `json_string`, `envelope_seal`, `envelope_open`, `envelope_open_many`,
+`hmac_hex_many`, `json_decode`, `json_string`, `envelope_seal`, `envelope_open`, `envelope_open_many`, `tree_rows`,
 `b64_decode`, `b64_encode`, `yjs_inserts_cr`. `tokens_with_len` is always
 dirty (through `call/4`): it allocates and stems per token, and
 `keyword_encode_bench` found no size small enough to be safely inline.

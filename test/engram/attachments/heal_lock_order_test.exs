@@ -53,18 +53,6 @@ defmodule Engram.Attachments.HealLockOrderTest do
     h
   end
 
-  defp await_lock_wait(tries \\ 100)
-  defp await_lock_wait(0), do: flunk("the write never waited on the vault row")
-
-  defp await_lock_wait(tries) do
-    %{rows: [[n]]} =
-      Repo.query!(
-        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
-      )
-
-    if n > 0, do: :ok, else: Process.sleep(50) && await_lock_wait(tries - 1)
-  end
-
   test "the heal waits for the vault row before it touches the stale row",
        %{user: u, vault: v, att: att} do
     {:ok, fk} = Crypto.dek_filter_key(u)
@@ -95,7 +83,7 @@ defmodule Engram.Attachments.HealLockOrderTest do
         })
       end)
 
-    await_lock_wait()
+    CheckpointInterleave.await_lock_wait()
     # Waiting, and nothing healed yet: the stale row is as it was, and no
     # other transaction holds it.
     assert stored_hmac(u, att.id) == stale

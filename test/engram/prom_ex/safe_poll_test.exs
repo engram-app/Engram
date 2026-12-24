@@ -17,10 +17,10 @@ defmodule Engram.PromEx.SafePollTest do
   test "a failed read on a running repo still warns, without its message" do
     log =
       capture_log(fn ->
-        assert SafePoll.run("late", fn -> raise "secret" end) == :skip
+        assert SafePoll.run("late", fn -> raise "message-of-the-failed-read" end) == :skip
       end)
 
     assert log =~ "late gauge poll skipped: RuntimeError"
-    refute log =~ "secret"
+    refute log =~ "message-of-the-failed-read"
   end
 end

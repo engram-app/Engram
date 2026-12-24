@@ -366,6 +366,15 @@ config :engram, :search_gate,
 # Same for the vault tree gate (`Engram.Notes.TreeGateTest`).
 config :engram, :vault_tree_gate, limit: 10_000, max_waiting: 10_000
 
+# Same for the paged tree reads.
+for gate <- [:vault_tree_walk_gate, :vault_tree_children_gate] do
+  config :engram, gate,
+    limit: 10_000,
+    per_user: 10_000,
+    max_waiting: 10_000,
+    max_waiting_per_user: 10_000
+end
+
 # Same for the folder-create gate (`EngramWeb.FoldersCreateGateTest`).
 config :engram, :folder_create_gate,
   limit: 10_000,

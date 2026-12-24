@@ -27,8 +27,6 @@ defmodule Engram.Folders.CreateGate do
   """
 
   alias Engram.ConcurrencyGate
-  alias Engram.ServiceConfig
-  alias EngramWeb.RateLimiter
 
   def child_spec(opts), do: %{id: __MODULE__, start: {__MODULE__, :start_link, [opts]}}
 
@@ -40,24 +38,8 @@ defmodule Engram.Folders.CreateGate do
   end
 
   @doc "Run one folder-create call of `user_id` in a slot (see the moduledoc)."
-  @spec run(term(), (-> result)) :: result | {:error, {:rate_limited, pos_integer()}}
+  @spec run(term(), (-> result)) :: result | ConcurrencyGate.refusal()
         when result: var
-  def run(user_id, fun) do
-    config =
-      Keyword.merge(
-        Application.fetch_env!(:engram, :folder_create_gate),
-        ServiceConfig.get(:folder_create_gate, [])
-      )
-
-    gate = Keyword.get(config, :gate, __MODULE__)
-
-    case ConcurrencyGate.acquire(gate, user_id, Keyword.fetch!(config, :acquire_timeout)) do
-      :ok ->
-        ConcurrencyGate.hold(gate, fun)
-
-      :busy ->
-        RateLimiter.count(:folder_create_gate, :deny)
-        {:error, {:rate_limited, Keyword.fetch!(config, :retry_after_ms)}}
-    end
-  end
+  def run(user_id, fun),
+    do: ConcurrencyGate.run_or_refuse(:folder_create_gate, __MODULE__, user_id, fun)
 end

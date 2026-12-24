@@ -38,7 +38,11 @@ defmodule Engram.NotesScopeLintTest do
     # Vault purge deletes every row of the vault by id, folder markers
     # included (`HardDelete.delete_rows!/2`); the trash strip there filters
     # `kind == "note"` itself.
-    "engram/notes/hard_delete.ex"
+    "engram/notes/hard_delete.ex",
+    # The paged tree reads rows in seq order and drops markers from the reply
+    # (`encode/5`). Filtered in SQL, a run of them would make one page read
+    # past its size (`VaultTreeTest`, "an old folder marker is never a note").
+    "engram/vault_tree.ex"
   ]
 
   test "every from(_ in Note, ...) in lib/ filters by kind or is allowlisted" do

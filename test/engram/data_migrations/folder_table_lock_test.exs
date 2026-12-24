@@ -225,4 +225,64 @@ defmodule Engram.DataMigrations.FolderTableLockTest do
     assert {:ok, _} = Task.await(deleter, 15_000)
     assert note.id
   end
+
+  # A folder row's change takes its vault's seq (`folders_set_change_seq`), so
+  # a pass that updated the folder first held it while it waited for the vault,
+  # the reverse of a note create (vault, then the folder's row).
+  test "a pass takes the vault before a folder it marks explicit", %{user: user, vault: vault} do
+    :ok = Engram.Fixtures.marker_rows(%{})
+    {:ok, _} = Engram.Notes.create_folder_marker(user, vault, "Kept")
+    vault_id = Ecto.UUID.dump!(vault.id)
+
+    {:ok, _} =
+      Repo.with_tenant(user.id, fn ->
+        Repo.query!("UPDATE folders SET explicit = false WHERE vault_id = $1 AND id <> $1", [
+          vault_id
+        ])
+      end)
+
+    test = self()
+
+    writer =
+      Task.async(fn ->
+        CheckpointInterleave.checkout_real!()
+
+        Repo.with_tenant(user.id, fn ->
+          :ok = Engram.Vaults.lock_seq!(vault.id)
+          send(test, :locked)
+
+          receive do
+            :continue -> :ok
+          after
+            15_000 -> Repo.rollback(:test_timeout)
+          end
+
+          # NOWAIT: a pass that holds the row fails this at once.
+          Repo.query!(
+            "SELECT id FROM folders WHERE vault_id = $1 AND id <> $1 FOR SHARE NOWAIT",
+            [vault_id]
+          ).num_rows
+        end)
+      end)
+
+    assert_receive :locked, 5_000
+
+    pass =
+      Task.async(fn ->
+        CheckpointInterleave.checkout_real!()
+        FolderTable.run_pass(user_ids: [user.id])
+      end)
+
+    CheckpointInterleave.await_lock_wait()
+    send(writer.pid, :continue)
+    assert {:ok, 1} = Task.await(writer, 15_000)
+    assert {:more, _} = Task.await(pass, 15_000)
+
+    assert {:ok, %{rows: [[true]]}} =
+             Repo.with_tenant(user.id, fn ->
+               Repo.query!("SELECT explicit FROM folders WHERE vault_id = $1 AND id <> $1", [
+                 vault_id
+               ])
+             end)
+  end
 end

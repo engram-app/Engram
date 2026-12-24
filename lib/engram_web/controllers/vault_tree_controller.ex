@@ -20,16 +20,14 @@ defmodule EngramWeb.VaultTreeController do
 
   alias Engram.Attachments
   alias Engram.Crypto
-  alias Engram.Logger.Metadata
   alias Engram.Notes
   alias Engram.Notes.Location
   alias Engram.Notes.TreeGate
   alias Engram.Repo
   alias Engram.Vaults
+  alias Engram.VaultTree
   alias EngramWeb.ETag
   alias EngramWeb.Schemas
-
-  require Logger
 
   operation(:show,
     operation_id: "vault-tree",
@@ -80,7 +78,7 @@ defmodule EngramWeb.VaultTreeController do
     # calling Crypto.get_dek/1 again) means a DEK failure doesn't also pay
     # for the note/folder/attachment queries it can't use.
     dek_result = Crypto.get_dek(user)
-    # Read once: the ETag and the payload's shape must agree.
+    # Read once: the ETag and the payload must agree.
     names? = Location.on?()
 
     # One with_tenant block for every DB read this endpoint needs (was 5:
@@ -121,7 +119,7 @@ defmodule EngramWeb.VaultTreeController do
 
     case {raw, dek_result} do
       {_, {:ok, dek}} ->
-        render_tree(conn, raw, dek, user, names?)
+        render_tree(conn, raw, dek, user)
 
       {_, {:error, :no_dek}} ->
         # Brand-new user, zero writes yet: every upsert provisions a DEK, so
@@ -135,16 +133,7 @@ defmodule EngramWeb.VaultTreeController do
         # isn't. Log with enough to diagnose and let it fail loudly (500)
         # instead of disguising it as an empty vault. A transient load
         # failure (a stalled KMS call) raises as a retryable 503 instead.
-        Logger.error(
-          "vault tree: DEK unavailable, refusing to render",
-          Metadata.with_category(:error, :crypto,
-            user_id: user.id,
-            vault_id: vault.id,
-            reason: Crypto.format_dek_error(reason)
-          )
-        )
-
-        raise Crypto.DekUnavailableError, reason
+        VaultTree.refuse!(user, vault, reason)
     end
   end
 
@@ -158,8 +147,8 @@ defmodule EngramWeb.VaultTreeController do
   # the payload shape changes.
   defp etag(user, vault, seq, names?) do
     vsn = Application.spec(:engram, :vsn)
-    # The name reads change the payload's shape (`folder_tree`, `folder_id`),
-    # so flipping their switch retires every tag too.
+    # The name reads change where a path comes from, so flipping their switch
+    # retires every tag too.
     names = if names?, do: "n", else: "p"
     hash = :crypto.hash(:sha256, "#{user.id}:#{vault.id}:#{seq}:#{vsn}:#{names}")
     ~s(") <> Base.url_encode64(binary_part(hash, 0, 16), padding: false) <> ~s(")
@@ -189,32 +178,20 @@ defmodule EngramWeb.VaultTreeController do
     |> resp(200, Phoenix.json_library().encode_to_iodata!(body))
   end
 
-  defp render_tree(conn, raw, dek, user, names?) do
+  defp render_tree(conn, raw, dek, user) do
     moved = Location.listing_paths(user, raw.moves)
 
     notes =
       Notes.decrypt_tree_note_rows(raw.note_rows, dek, moved)
 
-    # Additive: each note's `folder_id` and `name`, and `folder_tree:
-    # [%{id, parent_id, name}]` (folder rows; `folders` keeps its counts
-    # shape for the SPA). Both absent with names off.
     listing = Notes.folder_listing(raw.folder_rows, dek)
-
-    {notes, extra} =
-      if names? do
-        {notes, tree} = Location.place_in(notes, listing.tree)
-        {notes, %{folder_tree: tree}}
-      else
-        {notes, %{}}
-      end
-
     folders = Notes.combine_folders_payload(listing.counts, listing.explicit)
     chains = Notes.live_folder_rows(raw.folder_rows)
     attachments = Attachments.decrypt_tree_rows(raw.attachment_rows, user, chains)
 
     put_json(
       conn,
-      Map.merge(extra, %{
+      %{
         folders: folders,
         notes: Enum.sort_by(notes, & &1.path),
         # decrypt_tree_rows/2 carries content_hash for the sync-facing listing;
@@ -224,7 +201,7 @@ defmodule EngramWeb.VaultTreeController do
         attachments:
           attachments |> Enum.sort_by(& &1.path) |> Enum.map(&Map.delete(&1, :content_hash)),
         change_seq: raw.seq
-      })
+      }
     )
   end
 end

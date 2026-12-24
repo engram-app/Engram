@@ -56,6 +56,7 @@ mod outline;
 mod state_vector;
 mod text_diff;
 mod tokenizer;
+mod tree_rows;
 mod utf8;
 mod vectors;
 mod yaml;
@@ -1562,6 +1563,46 @@ fn envelope_open_many<'a>(
 }
 
 sized_nif!(envelope_open_many, envelope_open_many_nif, envelope_open_many_dirty_nif, <'a>(env, key: Binary<'a>, prefix: Binary<'a>, rows: Vec<FieldRow<'a>>) [key, prefix, rows] -> (Option<Vec<Binary<'a>>>, usize));
+
+// One tree row: raw id, whether its AAD binds the id, name ciphertext and
+// nonce, raw parent id or nil, further JSON members.
+type TreeRow<'a> = (
+    Binary<'a>,
+    bool,
+    Binary<'a>,
+    Binary<'a>,
+    Option<Binary<'a>>,
+    Binary<'a>,
+);
+
+/// `tree_rows::encode`: `{json, skipped}` or nil, and the call's peak.
+fn tree_rows<'a>(
+    env: Env<'a>,
+    key: Binary<'a>,
+    prefix: Binary<'a>,
+    label: &'a str,
+    rows: Vec<TreeRow<'a>>,
+) -> (Option<(Binary<'a>, usize)>, usize) {
+    memory::measured(|| {
+        let rows: Vec<tree_rows::Row> = rows
+            .iter()
+            .map(|(id, bind, ct, nonce, parent, extra)| tree_rows::Row {
+                id,
+                bind: *bind,
+                name: (ct, nonce),
+                parent: parent.as_ref().map(|p| p.as_slice()),
+                extra,
+            })
+            .collect();
+        tree_rows::encode(&key, &prefix, label, &rows).map(|(json, skipped)| {
+            let mut b = NewBinary::new(env, json.len());
+            b.as_mut_slice().copy_from_slice(&json);
+            (b.into(), skipped)
+        })
+    })
+}
+
+sized_nif!(tree_rows, tree_rows_nif, tree_rows_dirty_nif, <'a>(env, key: Binary<'a>, prefix: Binary<'a>, label: &'a str, rows: Vec<TreeRow<'a>>) [key, prefix, label, rows] -> (Option<(Binary<'a>, usize)>, usize));
 
 #[rustler::resource_impl]
 impl rustler::Resource for names::NameIndex {}
