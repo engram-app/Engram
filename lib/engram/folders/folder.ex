@@ -66,6 +66,8 @@ defmodule Engram.Folders.Folder do
     # that change also rewrote the folder's notes (every writer before S5
     # does). Written from S5 on; nothing reads them yet.
     field :seq, :integer
+    # Set by the database (`folders_set_change_seq`), never by a writer.
+    field :change_seq, :integer
     field :notes_cascaded, :boolean, default: true
     field :dek_version, :integer
     field :explicit, :boolean, default: false

@@ -594,7 +594,11 @@ defmodule EngramWeb.VaultTreeTenantBlocksTest do
     deep = Enum.find(body["folders"], &(&1["name"] == "Empty/Deep"))
     assert deep["count"] == 0 and is_binary(deep["id"])
     # The root row is read (a root note's chain) and never shown as a folder.
-    assert body["folders"] |> Enum.map(& &1["name"]) |> Enum.sort() == ["", "Area/Sub", "Empty/Deep"]
+    assert body["folders"] |> Enum.map(& &1["name"]) |> Enum.sort() == [
+             "",
+             "Area/Sub",
+             "Empty/Deep"
+           ]
   end
 
   defp drain_sql(acc) do

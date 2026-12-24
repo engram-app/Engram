@@ -63,12 +63,17 @@ not: `folders.seq` is written by an uncascaded move only, and creates, deletes,
 revives and `explicit` flips leave it alone. Its readers treat a set `seq` with
 `notes_cascaded = false` as "moved", so the feed gets its own column:
 
-- `folders.change_seq bigint` (expand, nullable), set by every writer in
-  `Folders.Rows`, from the seq the op already took.
-- Index `(vault_id, change_seq, id)`, built concurrently. A page index on
-  `(vault_id, id)` for live rows if the plans need it.
+- `folders.change_seq bigint` (expand, nullable), set by a database trigger on
+  insert and on a change of parent, name, `explicit` or live/deleted. Some
+  twenty places write folder rows, and the previous release writes them too
+  during a deploy. A trigger misses none.
+- The value is the seq the writing transaction took, or a new one when it took
+  none. A second trigger notes each bump of `vaults.change_seq` in a
+  transaction-local setting, so 64,000 folders in one transaction share one seq.
+  (Head plus one was tried: it sends the last batch again on every reconnect.)
+- Index `(vault_id, change_seq, id)`, built concurrently. Pages use the
+  existing unique `(vault_id, id)`.
 - NULL means "before the feed", which a client that walked the pages has.
-- A lint test fails when a `folders` writer does not set it.
 
 ### Rust
 
@@ -82,9 +87,9 @@ counted. Dirty scheduler above the size the other envelope calls use.
 - One background page per vault and a fixed number per node
   (`ConcurrencyGate`). Over it: 503 with `retry-after`, and the client waits.
 - `children` has its own small pool, so a click never queues behind a walk.
-- Caps on ALL folders of a vault and on depth, as an abuse guard. Numbers are
-  Todd's call, from the fleet distribution. A note's sync is never refused for
-  its folders without that decision.
+- ALL folders of a vault count towards the plan: Free 1,000, Starter 10,000,
+  Pro 20,000 (Todd, 2026-12-24), in its own PR. A vault over it keeps what it
+  has, so pages must still hold for one of 64,000. Depth is capped at 64.
 
 ## Web app
 
