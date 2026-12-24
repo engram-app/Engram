@@ -162,9 +162,10 @@ defmodule Engram.Accounts.Export do
 
   @doc """
   Marks `export` failed and deletes what it had written. What cannot be deleted
-  now stays on the row for `ExportExpirySweep`.
+  now stays on the row for `ExportExpirySweep`. An error means the row is gone
+  and its archives could not be deleted: nothing remembers them but the caller.
   """
-  @spec fail(Schema.t(), String.t()) :: :ok
+  @spec fail(Schema.t(), String.t()) :: :ok | {:error, term()}
   def fail(%Schema{} = export, reason) do
     save = fn changeset ->
       Repo.with_tenant!(export.user_id, fn -> Repo.update(changeset, stale_error_field: :id) end)

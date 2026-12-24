@@ -8,6 +8,7 @@ defmodule Engram.Accounts.ExportTest do
   alias Engram.Accounts.Export
   alias Engram.Accounts.Export.Schema
   alias Engram.Repo
+  alias Engram.Test.HookedStorage
 
   setup :verify_on_exit!
 
@@ -59,6 +60,20 @@ defmodule Engram.Accounts.ExportTest do
 
       put_env(:billing_enabled, false)
       assert Export.enabled?()
+    end
+  end
+
+  describe "fail/2" do
+    test "says so when the row is gone and its archives could not be deleted" do
+      HookedStorage.install()
+      HookedStorage.hook({:delete_prefix, 1}, fn _ -> {:error, :s3_down} end)
+      export = insert_export!(insert(:user), :running)
+      Repo.delete!(export, skip_tenant_check: true)
+
+      assert {:error, :s3_down} = Export.fail(export, "x")
+
+      HookedStorage.unhook({:delete_prefix, 1})
+      assert :ok = Export.fail(export, "x")
     end
   end
 

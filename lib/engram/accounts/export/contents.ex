@@ -249,11 +249,8 @@ defmodule Engram.Accounts.Export.Contents do
       {:ok, %{content: {:segments, stream}}} ->
         with {:ok, bytes} <- collect(stream), do: {:ok, bytes, :done}
 
-      {:ok, %{content: bytes}} when is_binary(bytes) ->
+      {:ok, %{content: bytes}} ->
         {:ok, bytes, :done}
-
-      {:ok, _} ->
-        {:error, :unreadable}
 
       {:error, _} = error ->
         error

@@ -26,7 +26,16 @@ defmodule Engram.Accounts.Export.Store do
   defstruct [:key, :bucket, :upload_id, part_no: 1, parts: [], buffer: [], buffered: 0, size: 0]
 
   @type entry :: map()
-  @opaque writer :: %__MODULE__{}
+  @opaque writer :: %__MODULE__{
+            key: String.t(),
+            bucket: String.t() | nil,
+            upload_id: String.t() | nil,
+            part_no: pos_integer(),
+            parts: [map()],
+            buffer: iodata(),
+            buffered: non_neg_integer(),
+            size: non_neg_integer()
+          }
 
   @doc """
   Starts writing the archive at `key`, dropping what an earlier attempt left

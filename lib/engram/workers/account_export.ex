@@ -100,7 +100,7 @@ defmodule Engram.Workers.AccountExport do
       # A newer export is active (`account_exports_one_active_per_user`), and a
       # retry of this one would hit it again: let the newer one win.
       {:error, %Ecto.Changeset{errors: errors} = changeset} ->
-        fail(export, inspect(errors))
+        _ = fail(export, inspect(errors))
         {:error, changeset}
 
       {:error, reason} ->
@@ -111,12 +111,12 @@ defmodule Engram.Workers.AccountExport do
       case e.reason do
         :gone ->
           # A user marked deleted still has the row, until the delete finishes.
-          :ok = fail(export, "account deleted")
+          # Whatever `fail` could not delete, `delete_all` tries again and reports.
+          _ = fail(export, "account deleted")
           Store.delete_all(export.user_id, export.id)
 
         :disabled ->
-          fail(export, "disabled")
-          {:cancel, :disabled}
+          with :ok <- fail(export, "disabled"), do: {:cancel, :disabled}
 
         reason ->
           retry(export, reason, job.attempt >= job.max_attempts)
@@ -136,7 +136,7 @@ defmodule Engram.Workers.AccountExport do
 
   defp retry(export, reason, last?) do
     reason = Metadata.safe_reason(reason)
-    if last?, do: fail(export, reason)
+    _ = if last?, do: fail(export, reason)
     {:error, reason}
   end
 
