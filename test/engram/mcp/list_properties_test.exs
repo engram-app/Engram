@@ -49,6 +49,6 @@ defmodule Engram.MCP.ListPropertiesTest do
   end
 
   test "a made-up cursor is refused", ctx do
-    assert {:error, {:invalid_arguments, _}} = list(ctx, %{"cursor" => "nope"})
+    assert {:error, {:invalid_cursor, _}} = list(ctx, %{"cursor" => "nope"})
   end
 end

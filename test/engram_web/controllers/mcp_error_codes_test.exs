@@ -52,6 +52,8 @@ defmodule EngramWeb.McpErrorCodesTest do
   end
 
   test "an error with no specific cause still carries tool_error", %{conn: conn} do
-    conn |> call_tool("read_notes", %{"paths" => []}) |> assert_code("tool_error")
+    conn
+    |> call_tool("send_feedback", %{"message" => " ", "initiated_by" => "user"})
+    |> assert_code("tool_error")
   end
 end

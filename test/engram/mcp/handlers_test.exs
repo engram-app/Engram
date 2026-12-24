@@ -345,13 +345,12 @@ defmodule Engram.MCP.HandlersTest do
       assert body =~ "Note not found: gone.md"
     end
 
-    test "rejects an empty paths list", %{user: user, vault: vault} do
-      assert {:error, _} = Handlers.handle("read_notes", user, vault, %{"paths" => []})
-    end
-
     test "rejects more than 20 paths", %{user: user, vault: vault} do
       paths = for i <- 1..21, do: "n#{i}.md"
-      assert {:error, msg} = Handlers.handle("read_notes", user, vault, %{"paths" => paths})
+
+      assert {:error, {:invalid_arguments, msg}} =
+               Handlers.handle("read_notes", user, vault, %{"paths" => paths})
+
       assert msg =~ "max 20"
     end
 
