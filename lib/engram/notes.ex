@@ -6687,7 +6687,7 @@ defmodule Engram.Notes do
   defp finish_tombstone(user, vault, path, note, opts) do
     :ok = UsageMeters.dec_notes_count(user.id, 1)
 
-    :ok = after_trash_commit(user, [note.id])
+    :ok = stop_rooms_after_commit([note.id])
 
     _ = Enqueue.enqueue(delete_note_index_job(note), "delete_note_index")
 
@@ -6719,15 +6719,8 @@ defmodule Engram.Notes do
   # tombstone commits; a rolled-back delete leaves it alone. Loss-free: the
   # tail holds every update the room appended, and a later open of a deleted
   # note is refused at bind.
-  #
-  # Then the owner's purge is scheduled for when this trash expires.
-  defp after_trash_commit(_user, []), do: :ok
-
-  defp after_trash_commit(user, note_ids) do
-    Repo.after_commit(fn ->
-      Engram.Notes.CrdtRegistry.terminate_rooms(note_ids)
-      Engram.Workers.TrashPurgeOwner.arm(user.id)
-    end)
+  defp stop_rooms_after_commit(note_ids) do
+    Repo.after_commit(fn -> Engram.Notes.CrdtRegistry.terminate_rooms(note_ids) end)
   end
 
   @doc """
@@ -6962,7 +6955,7 @@ defmodule Engram.Notes do
       |> Enum.map(&(keyless_key(user, keyless, &1) |> delete_note_index_job()))
       |> Jobs.insert_chunked()
 
-    :ok = after_trash_commit(user, live_ids)
+    :ok = stop_rooms_after_commit(live_ids)
 
     seq = Engram.Vaults.next_seq!(vault.id)
     now = DateTime.utc_now()
@@ -11475,7 +11468,7 @@ defmodule Engram.Notes do
             Enum.count(matches, fn r -> r.kind == "note" and MapSet.member?(deleted, r.id) end)
 
           if real_count > 0, do: :ok = UsageMeters.dec_notes_count(user.id, real_count)
-          :ok = after_trash_commit(user, MapSet.to_list(deleted))
+          :ok = stop_rooms_after_commit(MapSet.to_list(deleted))
           {deleted, seq, matches}
         end)
 

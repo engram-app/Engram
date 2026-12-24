@@ -79,8 +79,9 @@ spelling (nil, -1, self-host `:unlimited`) takes the Pro window: for retention,
 Trashed notes are erased by `Engram.Workers.TrashPurgeOwner` (flag
 `trash_purge`), one job per owner: past the longer of the standard window and
 the owner's, a note's content, children, index points and version blobs go and
-its row stays as a tombstone. The delete schedules the job for the expiry; the
-job erases all that is due (100 notes a transaction, 30 s, then back of the
+its row stays as a tombstone. The delete's own index job
+(`DeleteNoteIndex`) schedules it for the expiry, so the delete pays no query for
+it; it erases all that is due (100 notes a transaction, 30 s, then back of the
 `cleanup` queue) and schedules itself for the owner's next expiry. The window is
 read when it runs, not when it is scheduled. `Engram.Workers.TrashPurge` (daily,
 10:22 UTC) starts a job for any owner past due without one.

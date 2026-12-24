@@ -2,9 +2,9 @@ defmodule Engram.Workers.TrashPurge do
   @moduledoc """
   Daily backstop for `Engram.Workers.TrashPurgeOwner`, which erases one
   owner's expired trash and is scheduled by the delete itself. This finds
-  owners whose oldest trash is due and makes sure each has a job now: one lost
-  to a crash between a delete's commit and its schedule, discarded, or parked
-  past the due time because the owner's window got shorter. It erases nothing.
+  owners whose oldest trash is due and makes sure each has a job now: one whose
+  schedule failed, whose job was discarded, or whose job is parked past the due
+  time because the owner's window got shorter. It erases nothing.
 
   Walks every owner with trash, `@owners` a page, one index descent of
   `notes_trashed_user_deleted_at` each (one row per owner, whatever its

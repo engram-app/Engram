@@ -17,7 +17,7 @@ defmodule Engram.Workers.TrashPurgeTest do
   alias Engram.ServiceConfig
   alias Engram.Storage
   alias Engram.Trash
-  alias Engram.Workers.{TrashPurge, TrashPurgeOwner}
+  alias Engram.Workers.{DeleteNoteIndex, TrashPurge, TrashPurgeOwner}
 
   @skip [skip_tenant_check: true]
 
@@ -579,6 +579,12 @@ defmodule Engram.Workers.TrashPurgeTest do
     defp owner_jobs(user),
       do: all_enqueued(worker: TrashPurgeOwner, args: %{"user_id" => user.id})
 
+    # What the delete's own transaction queued.
+    defp run_index_jobs do
+      for job <- all_enqueued(worker: DeleteNoteIndex),
+          do: assert(:ok = perform_job(DeleteNoteIndex, job.args))
+    end
+
     defp write!(user, vault, path) do
       {:ok, note} =
         Engram.Notes.upsert_note(user, vault, %{"path" => path, "content" => path}, actor: "api")
@@ -601,6 +607,8 @@ defmodule Engram.Workers.TrashPurgeTest do
       for {kind, delete} <- deletes do
         Repo.delete_all(Oban.Job)
         delete.()
+        assert owner_jobs(u) == [], "the #{kind} delete paid for the schedule itself"
+        run_index_jobs()
 
         assert [job] = owner_jobs(u), "the #{kind} delete scheduled no purge"
         due = Trash.purge_at(DateTime.utc_now(), nil)
@@ -611,9 +619,11 @@ defmodule Engram.Workers.TrashPurgeTest do
     test "a second delete adds no job and leaves the first one's time", %{user: u, vault: v} do
       for p <- ["a.md", "b.md"], do: write!(u, v, p)
       :ok = Engram.Notes.delete_note(u, v, "a.md")
+      run_index_jobs()
       assert [first] = owner_jobs(u)
 
       :ok = Engram.Notes.delete_note(u, v, "b.md")
+      run_index_jobs()
       assert [second] = owner_jobs(u)
       assert {second.id, second.scheduled_at} == {first.id, first.scheduled_at}
     end

@@ -708,12 +708,20 @@ defmodule Engram.Jobs do
   def schedule_for_user(worker, user_id, %DateTime{} = at) do
     pending = pending_for_user(worker, user_id)
 
-    if not Repo.exists?(where(pending, [j], j.scheduled_at <= ^at)) do
-      {moved, _} = Repo.update_all(pending, set: [scheduled_at: at])
-      if moved == 0, do: {:ok, _} = Oban.insert(worker.new(%{user_id: user_id}, scheduled_at: at))
-    end
+    if Repo.exists?(where(pending, [j], j.scheduled_at <= ^at)),
+      do: :ok,
+      else: move_or_insert(pending, worker, user_id, at)
+  end
 
-    :ok
+  defp move_or_insert(pending, worker, user_id, at) do
+    case Repo.update_all(pending, set: [scheduled_at: at]) do
+      {0, _} ->
+        {:ok, _job} = Oban.insert(worker.new(%{user_id: user_id}, scheduled_at: at))
+        :ok
+
+      {_moved, _} ->
+        :ok
+    end
   end
 
   @doc "`worker`'s jobs for `user_id` that have not started (`pending_states/0`)."

@@ -4,8 +4,10 @@ defmodule Engram.Workers.TrashPurgeOwner do
   28 days, 30 for deletions from before that was shortened, or the owner's
   longer restore window), then schedules itself for the owner's next expiry.
 
-  The delete schedules it (`arm/1`, after its commit), so the work waits for
-  its due time instead of being polled for. One pending job per owner: an
+  Trashing a note schedules it, through the `DeleteNoteIndex` job every delete
+  inserts in its own transaction (`arm/1`): the user's delete pays no query for
+  it, and a crash cannot lose it. So the work waits for its due time instead of
+  being polled for. One pending job per owner: an
   owner's oldest trash expires first, so a pending job is already early enough
   for any later delete. `Engram.Workers.TrashPurge` catches a lost one daily.
 
@@ -63,13 +65,15 @@ defmodule Engram.Workers.TrashPurgeOwner do
   end
 
   @doc """
-  Schedules `user_id`'s purge for when something trashed now expires. Call it
-  after the delete commits. Never raises: the delete has already happened, and
-  the daily sweep finds an owner this missed.
+  Schedules `user_id`'s purge for when something trashed now expires, unless
+  one is pending (one read, the usual case). Never raises: it must not cost the
+  caller its own work, and the daily sweep finds an owner this missed.
   """
   @spec arm(Ecto.UUID.t()) :: :ok
   def arm(user_id) do
-    Jobs.schedule_for_user(__MODULE__, user_id, wake_at(DateTime.utc_now(), nil))
+    if Repo.exists?(Jobs.pending_for_user(__MODULE__, user_id)),
+      do: :ok,
+      else: Jobs.schedule_for_user(__MODULE__, user_id, wake_at(DateTime.utc_now(), nil))
   rescue
     e ->
       Logger.warning(
