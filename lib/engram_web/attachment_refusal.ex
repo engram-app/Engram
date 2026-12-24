@@ -34,6 +34,9 @@ defmodule EngramWeb.AttachmentRefusal do
   def reply(user, {:storage_cap_reached, used, cap}),
     do: limit(user, "attachments_quota_exceeded", :attachment_bytes_cap, cap, used)
 
+  def reply(user, {:folders_cap_reached, max, count}),
+    do: limit(user, "folders_cap_exceeded", :folders_cap, max, count)
+
   def reply(_user, {:extension_not_allowed, ext}),
     do: {415, %{error: "extension_not_allowed", extension: ext}, []}
 

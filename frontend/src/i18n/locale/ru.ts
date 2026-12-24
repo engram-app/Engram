@@ -242,6 +242,9 @@ export default {
 	Unknown: "Неизвестно",
 	"You've hit your note limit": "Вы достигли лимита заметок",
 	"Upgrade to keep adding notes.": "Обновите подписку, чтобы добавлять больше заметок.",
+	"This vault is at its folder limit": "В этом хранилище достигнут лимит папок",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"Существующие папки продолжают работать. Чтобы добавить новые, удалите часть папок или перейдите на более высокий тариф.",
 	"Free includes 1 vault": "Бесплатная версия включает 1 хранилище",
 	"Upgrade for more vaults.": "Обновите подписку, чтобы получить больше хранилищ.",
 	"Attachments are a Pro feature": "Вложения – функция Pro",

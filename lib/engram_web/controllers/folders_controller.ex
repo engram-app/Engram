@@ -136,7 +136,7 @@ defmodule EngramWeb.FoldersController do
       "Creates an explicit folder marker so the folder can exist while empty. Returns 201 with " <>
         "the folder (count 0). Rejected with 422 and a `code`: `empty` (empty or root path), " <>
         "`tool_folder` (a folder only developer tools make, such as `node_modules`) or " <>
-        "`folder_limit` (the vault holds as many explicit folders as the plan allows).",
+        "`folder_limit` (the vault holds as many folders as the plan allows).",
     tags: ["Folders"],
     request_body:
       {"Folder path", "application/json", Schemas.CreateFolderRequest, required: true},

@@ -14,6 +14,21 @@ defmodule Engram.MCP.HandlersCreateNoteNoOverwriteTest do
     %{user: user, vault: vault}
   end
 
+  test "refuses a note whose folder would pass the plan's folder limit",
+       %{user: user, vault: vault} do
+    {:ok, _} = Notes.create_folder_marker(user, vault, "Has")
+    insert(:user_limit_override, user: user, key: "folders_cap", value: %{"v" => 0})
+    Engram.Billing.OverrideCache.evict(user.id)
+
+    make = fn folder ->
+      args = %{"title" => "T", "content" => "x", "suggested_folder" => folder}
+      inspect(Handlers.handle("create_note", user, vault, args))
+    end
+
+    assert make.("New") =~ "folders_cap_exceeded"
+    refute make.("Has") =~ "folders_cap_exceeded"
+  end
+
   test "refuses a path that already holds a note, leaving it untouched",
        %{user: user, vault: vault} do
     {:ok, _} =

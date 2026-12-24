@@ -239,6 +239,9 @@ export default {
 	Unknown: "Desconhecido",
 	"You've hit your note limit": "Você atingiu o limite de notas",
 	"Upgrade to keep adding notes.": "Assine para continuar adicionando notas.",
+	"This vault is at its folder limit": "Este cofre atingiu o limite de pastas",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"As pastas que ele já tem continuam funcionando. Exclua algumas pastas ou faça um upgrade para adicionar mais.",
 	"Free includes 1 vault": "A versão gratuita inclui 1 cofre",
 	"Upgrade for more vaults.": "Assine para ter mais cofres.",
 	"Attachments are a Pro feature": "Anexos são um recurso da versão Pro",

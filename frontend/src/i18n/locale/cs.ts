@@ -238,6 +238,9 @@ export default {
 	Unknown: "Není známo",
 	"You've hit your note limit": "Dosáhli jste limitu poznámek",
 	"Upgrade to keep adding notes.": "Aktualizujte, abyste mohli přidávat další poznámky.",
+	"This vault is at its folder limit": "Tento trezor dosáhl limitu složek",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"Složky, které už obsahuje, fungují dál. Chcete-li přidat další, smažte některé složky nebo upgradujte.",
 	"Free includes 1 vault": "Bezplatná verze zahrnuje 1 trezor",
 	"Upgrade for more vaults.": "Upgradujte pro více trezorů.",
 	"Attachments are a Pro feature": "Přílohy jsou funkce Pro",

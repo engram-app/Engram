@@ -227,6 +227,9 @@ export default {
 	Unknown: "Tidak diketahui",
 	"You've hit your note limit": "Anda telah mencapai batas catatan",
 	"Upgrade to keep adding notes.": "Tingkatkan untuk terus menambahkan catatan.",
+	"This vault is at its folder limit": "Vault ini sudah mencapai batas folder",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"Folder yang sudah ada tetap berfungsi. Hapus beberapa folder atau tingkatkan paket untuk menambah lagi.",
 	"Free includes 1 vault": "Gratis termasuk 1 vault",
 	"Upgrade for more vaults.": "Tingkatkan untuk lebih banyak vault.",
 	"Attachments are a Pro feature": "Lampiran adalah fitur Pro",

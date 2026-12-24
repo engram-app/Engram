@@ -206,6 +206,9 @@ export default {
 	Unknown: "未知",
 	"You've hit your note limit": "您已达到笔记数量限制",
 	"Upgrade to keep adding notes.": "升级以继续添加笔记。",
+	"This vault is at its folder limit": "此仓库已达到文件夹数量上限",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"已有的文件夹可继续使用。如需添加更多，请删除一些文件夹或升级。",
 	"Free includes 1 vault": "免费版包含 1 个仓库",
 	"Upgrade for more vaults.": "升级以获得更多仓库。",
 	"Attachments are a Pro feature": "附件是 Pro 版功能",
