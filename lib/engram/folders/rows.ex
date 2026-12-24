@@ -341,7 +341,7 @@ defmodule Engram.Folders.Rows do
       count
     else
       explicit = count_to(where(rows, [f], f.explicit), limit)
-      if explicit + missing > limit, do: explicit, else: count_listed(user_id, vault_id)
+      if explicit >= limit, do: explicit, else: count_listed(user_id, vault_id)
     end
   end
 

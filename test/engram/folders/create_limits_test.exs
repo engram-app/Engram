@@ -234,6 +234,22 @@ defmodule Engram.Folders.CreateLimitsTest do
       assert Engram.Vaults.current_seq(u.id, v.id) == seq
     end
 
+    test "a batch larger than the room left stays inside the limit", %{user: u, vault: v} do
+      {:ok, _} = note(u, v, "a/1.md")
+      {:ok, _} = note(u, v, "b/1.md")
+      cap(u, 3)
+
+      assert {:ok, %{rejected: ["d", "e", "f"]}} =
+               Folders.create_markers(u, v, ["c", "d", "e", "f"])
+    end
+
+    test "a refused deep note is told what the vault holds", %{user: u, vault: v} do
+      {:ok, _} = note(u, v, "a/1.md")
+      {:ok, _} = note(u, v, "b/1.md")
+      cap(u, 3)
+      assert {:error, {:folders_cap_reached, 3, 2}} = note(u, v, "w/x/y/z/1.md")
+    end
+
     test "a refused file is told what the vault holds", %{user: u, vault: v} do
       {:ok, _} = note(u, v, "a/1.md")
       cap(u, 3)
