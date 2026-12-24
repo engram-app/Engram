@@ -12,11 +12,12 @@ import {
 	handleFoldersBatch,
 	handleNoteChanged,
 } from "./channel";
-import { ApiError } from "./client";
+import { ApiError, api } from "./client";
 import {
 	invalidateVaultTree,
 	type NoteSummary,
 	useAttachments,
+	useBatchDeleteFolders,
 	useCreateNote,
 	useFolders,
 	useIsNote,
@@ -26,6 +27,7 @@ import {
 	useVaults,
 } from "./queries";
 import { captureServerFeatures, resetServerFeatures } from "./server-features";
+import { IdbTreeStore } from "./tree-store/idb";
 import { dirOf } from "./vault-tree-patch";
 
 // What the sidebar shows for one folder. The tree loader filters the vault's
@@ -944,7 +946,12 @@ describe("the paged tree", () => {
 			get.mockImplementation(() => answer);
 			const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 			const { result } = renderHook(
-				() => ({ old: useTreeIsOld(), files: useAttachments(), create: useCreateNote() }),
+				() => ({
+					old: useTreeIsOld(),
+					files: useAttachments(),
+					create: useCreateNote(),
+					drop: useBatchDeleteFolders(),
+				}),
 				{
 					wrapper: ({ children }: { children: React.ReactNode }) => (
 						<QueryClientProvider client={client}>
@@ -992,6 +999,39 @@ describe("the paged tree", () => {
 				}).result.current;
 			expect(isNote("n-known")).toBe(true);
 			expect(isNote("n-unknown")).toBe(false);
+		});
+
+		it("stays old when a change cancels the read after its last reply", async () => {
+			const { result, changes } = await setup("paged-old-4");
+			let release = (): void => undefined;
+			const gate = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			const real = IdbTreeStore.prototype.rows;
+			const rows = vi.spyOn(IdbTreeStore.prototype, "rows").mockImplementation(async function (
+				this: IdbTreeStore,
+			) {
+				await gate;
+				return real.call(this);
+			});
+			changes.resolve(page({ head: 2, attachments: [png("b", "new.png")] }));
+			await waitFor(() => expect(rows).toHaveBeenCalled());
+			get.mockImplementation(() => new Promise(() => undefined)); // the next read hangs
+			let confirm = (): void => undefined;
+			vi.mocked(api.post).mockReturnValueOnce(
+				new Promise((resolve) => {
+					confirm = () => resolve({ deleted: 1 });
+				}),
+			);
+			// Cancels the read, whose rows then arrive for nobody.
+			act(() => result.current.drop.mutate({ ids: ["f"] }));
+			await waitFor(() => expect(api.post).toHaveBeenCalled());
+			release();
+			await act(() => new Promise((r) => setTimeout(r, 50)));
+			rows.mockRestore();
+			await act(async () => confirm());
+			expect(result.current.files.data).toHaveLength(1);
+			expect(result.current.old).toBe(true);
 		});
 
 		it("stays old, and on show, when the changes cannot be read", async () => {

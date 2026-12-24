@@ -361,7 +361,8 @@ async function fetchVaultTreeFresh({
 			// coalesced into it and cleared by its success.
 			setTimeout(() => invalidateVaultTree(client, vaultId), 0);
 		}
-		landed = true;
+		// Cancelled while it waited for the browser copy: its rows reach nobody.
+		landed = !signal.aborted;
 		return rebasePendingTreeWrites(client, vaultId, patched ?? tree);
 	} finally {
 		if (landed) {

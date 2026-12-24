@@ -101,7 +101,7 @@ export function AttachmentUploadProvider({ children }: { children: React.ReactNo
 	attachmentsRef.current = attachments;
 	const retryFailedList = attachmentsQuery.isError
 		? () => {
-				attachmentsQuery.refetch().catch(() => undefined);
+				attachmentsQuery.refetch({ cancelRefetch: false }).catch(() => undefined);
 			}
 		: null;
 	const retryFailedListRef = useRef(retryFailedList);
