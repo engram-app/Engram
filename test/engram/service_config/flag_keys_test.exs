@@ -42,6 +42,13 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     assert Engram.ServiceConfig.get(:body_drift_audit, false) == false
   end
 
+  test "the account export's switch is a flags-only boolean" do
+    assert {:ok, :account_export} = Overrides.flag_key("account_export")
+    assert :account_export in Overrides.flags_only()
+    assert :ok = Overrides.validate(:account_export, true)
+    assert {:error, _} = Overrides.validate(:account_export, "on")
+  end
+
   test "the rebuild's switch and pause are flag keys, the drop's two flags-only" do
     for {key, ok, bad} <- [{:index_rebuild, "dry_run", true}, {:rebuild_max_disk_percent, 1, 0}] do
       assert {:ok, ^key} = Overrides.flag_key(Atom.to_string(key))

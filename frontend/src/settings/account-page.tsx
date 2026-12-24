@@ -4,6 +4,7 @@ import { CommunitySection } from "./account/community-section";
 import { ConnectedAccountsSection } from "./account/connected-accounts-section";
 import { DangerZoneSection } from "./account/danger-zone-section";
 import { EmailSection } from "./account/email-section";
+import { ExportSection } from "./account/export-section";
 import { LanguageSection } from "./account/language-section";
 import { PasswordSection } from "./account/password-section";
 import { PrivacySection } from "./account/privacy-section";
@@ -33,6 +34,7 @@ export default function AccountPage() {
 			<CommunitySection />
 			<SessionsSection />
 			<PrivacySection />
+			<ExportSection />
 			<DangerZoneSection />
 		</article>
 	);

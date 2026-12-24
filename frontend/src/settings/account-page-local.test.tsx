@@ -17,6 +17,9 @@ vi.mock("./account/email-readonly-section", () => ({
 vi.mock("./account/password-section-local", () => ({
 	PasswordSectionLocal: () => <div data-testid="password" />,
 }));
+vi.mock("./account/export-section", () => ({
+	ExportSection: () => <div data-testid="export" />,
+}));
 vi.mock("./account/danger-zone-section-local", () => ({
 	DangerZoneSectionLocal: () => <div data-testid="danger" />,
 }));
@@ -25,7 +28,15 @@ describe("AccountPageLocal", () => {
 	it("renders every section in order", () => {
 		render(<AccountPageLocal />);
 		expect(screen.getByRole("heading", { name: /account/iu })).toBeInTheDocument();
-		for (const id of ["profile", "appearance", "language", "email", "password", "danger"]) {
+		for (const id of [
+			"profile",
+			"appearance",
+			"language",
+			"email",
+			"password",
+			"export",
+			"danger",
+		]) {
 			expect(screen.getByTestId(id)).toBeInTheDocument();
 		}
 	});

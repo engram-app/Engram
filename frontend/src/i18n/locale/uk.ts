@@ -1230,6 +1230,34 @@ export default {
 		"Введіть код, який ми надіслали, щоб підтвердити вашу нову електронну адресу.",
 	"New email": "Нова електронна адреса",
 	"Update email": "Оновити електронну адресу",
+	Export: "Експорт",
+	"Exporting...": "Експортування...",
+	"Could not start the export. Try again.": "Не вдалося розпочати експорт. Спробуйте ще раз.",
+	"We are making your export. You can close this page and come back.":
+		"Ми готуємо ваш експорт. Ви можете закрити цю сторінку та повернутися пізніше.",
+	"One of your vaults is too large to export.": "Одне з ваших сховищ занадто велике для експорту.",
+	"The last export failed.": "Останній експорт не вдався.",
+	"Your vaults are empty, so there is nothing to export.":
+		"Ваші сховища порожні, тому немає чого експортувати.",
+	"You have used the export included in your plan.":
+		"Ви використали ліміт експорту, передбачений вашим планом.",
+	"Your vaults are larger than your plan can export.":
+		"Ваші сховища занадто великі для експорту, передбаченого вашим планом.",
+	"You can export again on {date}.": "Ви можете знову експортувати {date}.",
+	"Ready until {date}.": "Готово до {date}.",
+	"Download {name}": "Завантажити {name}",
+	"Could not download the export. Try again.": "Не вдалося завантажити експорт. Спробуйте ще раз.",
+	"Export your data": "Експортуйте ваші дані",
+	"Get a zip of all notes and files in each vault.":
+		"Отримайте ZIP-архів усіх заміток і файлів у кожному сховищі.",
+	"Download a copy first. Deleting your account deletes the export too.":
+		"Спочатку завантажте копію. Видалення вашого облікового запису також видаляє експорт.",
+	"{count} items could not be exported in full. See {file} in the zip.": {
+		one: "{count} елемент не вдалося експортувати повністю. Див. {file} у zip-архіві.",
+		few: "{count} елементи не вдалося експортувати повністю. Див. {file} у zip-архіві.",
+		many: "{count} елементів не вдалося експортувати повністю. Див. {file} у zip-архіві.",
+		other: "{count} елементи не вдалося експортувати повністю. Див. {file} у zip-архіві.",
+	},
 	"Choose the language Engram uses on this device.":
 		"Оберіть мову, якою Engram буде використовуватись на цьому пристрої.",
 	"New password must be at least 8 characters": "Новий пароль має містити щонайменше 8 символів",

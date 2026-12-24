@@ -506,6 +506,12 @@ defmodule EngramWeb.Router do
       # Account deletion is the most account-wide primitive there is.
       delete "/me", UsersController, :delete
 
+      # A full copy of the account: for the person, not for an app's grant.
+      get "/account/exports", AccountExportsController, :index
+      post "/account/exports", AccountExportsController, :create
+      post "/account/exports/:id/parts/:part/download", AccountExportsController, :download
+      get "/account/exports/:id/parts/:part/file", AccountExportsController, :file
+
       # Device-flow approval MINTS a device refresh token bound to any vault the
       # user owns (or a brand-new one via vault_id: "new"). `/auth/device/start`
       # is public, so without this a third-party grant could start its own

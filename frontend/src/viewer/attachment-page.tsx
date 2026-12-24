@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { useT } from "@/i18n/locale-provider";
 import { intlLocale } from "@/lib/intl-locale";
 import { notify } from "@/lib/notify";
+import { saveUrl } from "@/lib/save-blob";
 import { whenLoaded } from "@/lib/when-loaded";
 import { fetchAttachmentBlob } from "../api/attachment-transfer";
 import { ApiError, isNotFound } from "../api/client";
@@ -157,10 +158,7 @@ export default function AttachmentPage() {
 				setDownloading(false);
 			}
 		}
-		const a = document.createElement("a");
-		a.href = href;
-		a.download = filename;
-		a.click();
+		saveUrl(href, filename);
 		if (href !== url) {
 			// After the click has handed the blob to the download manager.
 			setTimeout(() => URL.revokeObjectURL(href), 0);

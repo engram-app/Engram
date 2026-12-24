@@ -1,32 +1,46 @@
 defmodule Engram.Workers.ExportExpirySweep do
   @moduledoc """
-  Hourly sweep of expired account exports (#859, "Task 15" in AccountExport).
+  Hourly sweep of account exports (#859): deletes every archive that is past its
+  download window, and what a failed export left behind.
 
   An export archive is a complete copy of a user's personal data; the
-  download window is 7 days (`expires_at` stamped by AccountExport). Rows
+  download window is 3 days (`expires_at` stamped by AccountExport). Rows
   past the window flip `:expired` FIRST — `mint_download_url` gates on
   `:ready`, so a half-deleted archive is never offered for download — then
-  their S3 blobs are deleted and cleared from `s3_keys`.
+  their stored archives are deleted and cleared from `s3_keys`.
+
+  It also fails an export whose job is no longer queued (every attempt was
+  killed): left `:running` it would block the user's next request for good.
 
   Failure semantics:
 
+    * An upload an earlier attempt of a finished export could not drop is
+      dropped here too, before its zips expire and without touching them.
     * A failed or malformed key entry is RETAINED on the (now `:expired`)
       row with a per-key warning, and the next run retries it — the sweep
-      also picks up `:expired` rows whose `s3_keys` is non-empty. Rows are
-      never cleared while a blob might survive (that would orphan personal
-      data in S3 with no record left to reap it).
+      also picks up `:expired` and `:failed` rows that still name an archive
+      or an open upload. Rows are never cleared while a blob might survive
+      (that would orphan personal data in S3 with no record left to reap it).
     * A raise while sweeping one export is caught + logged and the loop
       continues — one bad export never blocks every other user's cleanup.
+    * Expired archives go first: a failure to look for abandoned exports fails
+      the run (Oban retries it) after they are gone.
   """
   use Oban.Worker, queue: :maintenance, max_attempts: 3
 
   import Ecto.Query
 
+  alias Engram.Accounts.Export
   alias Engram.Accounts.Export.Schema
   alias Engram.Logger.Metadata
   alias Engram.Repo
+  alias Engram.Workers.AccountExport
 
   require Logger
+
+  # A row is only judged abandoned once nothing has touched it for this long:
+  # its job may be between two states.
+  @abandoned_after_s 15 * 60
 
   @impl Oban.Worker
   def timeout(_job), do: :timer.minutes(15)
@@ -51,24 +65,32 @@ defmodule Engram.Workers.ExportExpirySweep do
   # the app tripwire on the `Repo` fallback, which the gate above allows only
   # where RLS is not enforced.
   defp sweep do
-    adapter = Engram.Storage.adapter()
     repo = Repo.maintenance()
+    :ok = sweep_due(repo)
+    # What such an export wrote goes in the same run.
+    if fail_abandoned(repo) > 0, do: sweep_due(repo), else: :ok
+  end
+
+  defp sweep_due(repo) do
     now = DateTime.utc_now()
 
-    expired =
+    due =
       Repo.cross_tenant(fn ->
         repo.all(
           from(e in Schema,
             where:
               (e.status == :ready and e.expires_at <= ^now) or
-                (e.status == :expired and fragment("array_length(?, 1) > 0", e.s3_keys))
+                (e.status in [:ready, :expired, :failed] and
+                   fragment("coalesce(array_length(?, 1), 0) > 0", e.s3_upload_ids)) or
+                (e.status in [:expired, :failed] and
+                   fragment("coalesce(array_length(?, 1), 0) > 0", e.s3_keys))
           )
         )
       end)
 
-    Enum.each(expired, fn export ->
+    Enum.each(due, fn export ->
       try do
-        sweep_export(adapter, repo, export)
+        sweep_export(repo, export, now)
       rescue
         error ->
           Logger.error(
@@ -84,22 +106,26 @@ defmodule Engram.Workers.ExportExpirySweep do
     :ok
   end
 
-  defp sweep_export(adapter, repo, %Schema{} = export) do
-    # Expire BEFORE deleting: from this point the archive is not
-    # downloadable regardless of how far the blob deletes get.
-    {:ok, export} =
-      if export.status == :ready do
-        export
-        |> Schema.changeset(%{status: :expired})
-        |> save(repo)
-      else
-        {:ok, export}
-      end
+  defp sweep_export(repo, %Schema{} = export, now) do
+    save = &({:ok, _} = save(&1, repo))
 
-    results = Enum.map(export.s3_keys || [], &delete_blob(adapter, &1))
-    remaining = for {:failed, entry, _reason} <- results, do: entry
+    cond do
+      export.status != :ready ->
+        export |> Export.purge(save) |> warn_kept(export)
 
-    for {:failed, entry, reason} <- results do
+      export.expires_at && DateTime.compare(export.expires_at, now) != :gt ->
+        # Expire BEFORE deleting: from this point the archive is not
+        # downloadable regardless of how far the blob deletes get.
+        {:ok, expired} = export |> Schema.changeset(%{status: :expired}) |> save(repo)
+        expired |> Export.purge(save) |> warn_kept(export)
+
+      true ->
+        export |> Export.purge_uploads(save) |> warn_kept(export)
+    end
+  end
+
+  defp warn_kept(failed, export) do
+    for {entry, reason} <- failed do
       Logger.warning(
         "export_expiry_sweep: blob delete failed, key retained for next run",
         Metadata.with_category(:warning, :data,
@@ -110,25 +136,44 @@ defmodule Engram.Workers.ExportExpirySweep do
       )
     end
 
-    {:ok, _} =
-      export
-      |> Schema.changeset(%{s3_keys: remaining})
-      |> save(repo)
-
     :ok
   end
 
-  defp save(changeset, repo), do: Repo.cross_tenant(fn -> repo.update(changeset) end)
+  # How many it failed. The queue is part of the lookup: without it Postgres
+  # reads every pending job of every worker (`Engram.Jobs.unique/2`).
+  defp fail_abandoned(repo) do
+    before = DateTime.add(DateTime.utc_now(), -@abandoned_after_s, :second)
+    states = Enum.map(Oban.Job.states() -- [:completed, :discarded, :cancelled], &to_string/1)
 
-  defp delete_blob(adapter, %{"key" => key} = entry) when is_binary(key) do
-    case adapter.delete(key) do
-      :ok -> {:ok, entry}
-      {:error, reason} -> {:failed, entry, reason}
-      other -> {:failed, entry, other}
+    queued =
+      from(j in Oban.Job,
+        where: j.queue == "export" and j.worker == ^inspect(AccountExport) and j.state in ^states,
+        where: fragment("?->>'export_id'", j.args) == fragment("?::text", parent_as(:export).id)
+      )
+
+    abandoned =
+      from(e in Schema,
+        as: :export,
+        where: e.status in [:pending, :running] and e.updated_at < ^before,
+        where: not exists(queued)
+      )
+
+    {n, _} =
+      Repo.cross_tenant(fn ->
+        repo.update_all(abandoned,
+          set: [status: :failed, error_reason: "abandoned", updated_at: DateTime.utc_now()]
+        )
+      end)
+
+    if n > 0 do
+      Logger.warning(
+        "export_expiry_sweep: failed exports whose job is gone",
+        Metadata.with_category(:warning, :data, count: n)
+      )
     end
+
+    n
   end
 
-  # Malformed entry (no usable key): keep it + warn every run rather than
-  # silently counting it deleted — the blob may still exist in S3.
-  defp delete_blob(_adapter, entry), do: {:failed, entry, :missing_key}
+  defp save(changeset, repo), do: Repo.cross_tenant(fn -> repo.update(changeset) end)
 end

@@ -1184,6 +1184,34 @@ export default {
 		"Inserisci il codice che ti abbiamo inviato per confermare la tua nuova email.",
 	"New email": "Nuova email",
 	"Update email": "Aggiorna email",
+	Export: "Esporta",
+	"Exporting...": "Esportazione in corso...",
+	"Could not start the export. Try again.": "Impossibile avviare l'esportazione. Riprova.",
+	"We are making your export. You can close this page and come back.":
+		"Stiamo preparando la tua esportazione. Puoi chiudere questa pagina e tornare.",
+	"One of your vaults is too large to export.":
+		"Una delle tue vault è troppo grande per essere esportata.",
+	"The last export failed.": "L'ultima esportazione è fallita.",
+	"Your vaults are empty, so there is nothing to export.":
+		"I tuoi vault sono vuoti, quindi non c'è nulla da esportare.",
+	"You have used the export included in your plan.":
+		"Hai utilizzato l'esportazione inclusa nel tuo piano.",
+	"Your vaults are larger than your plan can export.":
+		"I tuoi vault sono più grandi di quanto il tuo piano permetta di esportare.",
+	"You can export again on {date}.": "Puoi esportare di nuovo il {date}.",
+	"Ready until {date}.": "Disponibile fino al {date}.",
+	"Download {name}": "Scarica {name}",
+	"Could not download the export. Try again.": "Impossibile scaricare l'esportazione. Riprova.",
+	"Export your data": "Esporta i tuoi dati",
+	"Get a zip of all notes and files in each vault.":
+		"Ottieni un file zip di tutte le note e i file in ogni vault.",
+	"Download a copy first. Deleting your account deletes the export too.":
+		"Scarica una copia prima. Eliminare il tuo account elimina anche l'esportazione.",
+	"{count} items could not be exported in full. See {file} in the zip.": {
+		one: "{count} elemento non è stato esportato completamente. Vedi {file} nello zip.",
+		many: "{count} elementi non sono stati esportati completamente. Consulta {file} nel file zip.",
+		other: "{count} elementi non sono stati esportati completamente. Vedi {file} nel file zip.",
+	},
 	"Choose the language Engram uses on this device.":
 		"Scegli la lingua che Engram utilizza su questo dispositivo.",
 	"New password must be at least 8 characters":
