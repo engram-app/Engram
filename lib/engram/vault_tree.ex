@@ -40,7 +40,7 @@ defmodule Engram.VaultTree do
   import Engram.Pager, only: [keyset_gt: 4]
 
   alias Engram.Attachments.Attachment
-  alias Engram.{ConcurrencyGate, Crypto, FileTime, Native, Pager, Repo, Vaults}
+  alias Engram.{ConcurrencyGate, Crypto, FileTime, Native, Pager, Repo, ServiceConfig, Vaults}
   alias Engram.Folders.Rows
   alias Engram.Logger.Metadata
   alias Engram.Notes.{Location, Note}
@@ -66,6 +66,10 @@ defmodule Engram.VaultTree do
 
   @type reply ::
           {:ok, iodata()} | {:error, :invalid_cursor | :invalid_ids} | ConcurrencyGate.refusal()
+
+  @doc "Whether clients are told to read the tree in pages (`paged_vault_tree`)."
+  @spec enabled?() :: boolean()
+  def enabled?, do: ServiceConfig.get(:paged_vault_tree, false) == true
 
   @doc "Folders one `children/5` call may name."
   def max_children_of, do: @max_children_of

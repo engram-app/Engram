@@ -1692,6 +1692,9 @@ export default {
 	"Copy failed": "Копіювання не вдалося",
 	Duplicated: "Дублікат",
 	"Failed to load folders.": "Не вдалося завантажити папки.",
+	"Some of your files could not be loaded. Reload the page to try again.":
+		"Деякі ваші файли не вдалося завантажити. Оновіть сторінку, щоб спробувати ще раз.",
+	"Still loading your files…": "Завантаження ваших файлів триває…",
 	"No notes yet.": "Поки немає заміток.",
 	"Copied {count} wikilinks": {
 		one: "Скопійовано {count} міжсторінкове посилання",
@@ -1705,6 +1708,8 @@ export default {
 	"Open tools": "Відкрити інструменти",
 	"Note not found": "Замітка не знайдена",
 	"This note may have been moved or deleted.": "Цю замітку було переміщено або видалено.",
+	"Your notes are still loading. Try the link again in a moment.":
+		"Ваші замітки все ще завантажуються. Спробуйте посилання пізніше.",
 	"Invalid note id.": "Невірний ідентифікатор замітки.",
 	"Failed to load note: {message}": "Не вдалося завантажити замітку: {message}",
 	"Still loading this note — try again in a moment":

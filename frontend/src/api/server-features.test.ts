@@ -5,6 +5,7 @@ import {
 	captureServerFeatures,
 	directAttachmentsEnabled,
 	isBlockedFileName,
+	pagedTreeEnabled,
 	resetServerFeatures,
 	setLinkServerFeatures,
 } from "./server-features";
@@ -39,6 +40,17 @@ it("goes direct only when a join reply says direct_attachments: true", () => {
 	captureServerFeatures({ features: { direct_attachments: true } });
 	captureServerFeatures({ features: {} });
 	expect(directAttachmentsEnabled()).toBe(false);
+});
+
+it("remembers the paged tree until a reply turns it off", () => {
+	expect(pagedTreeEnabled()).toBe(false);
+	captureServerFeatures({ features: { paged_vault_tree: true } });
+	expect(pagedTreeEnabled()).toBe(true);
+	// An upload link's reply does not name it.
+	setLinkServerFeatures({ formats: [2], part_size: 5 });
+	expect(pagedTreeEnabled()).toBe(true);
+	captureServerFeatures({ features: { paged_vault_tree: false } });
+	expect(pagedTreeEnabled()).toBe(false);
 });
 
 describe("isBlockedFileName", () => {

@@ -1566,6 +1566,9 @@ export default {
 	"Copy failed": "Sao chép thất bại",
 	Duplicated: "Đã trùng lặp",
 	"Failed to load folders.": "Không thể tải thư mục.",
+	"Some of your files could not be loaded. Reload the page to try again.":
+		"Một số tệp của bạn không thể tải. Tải lại trang để thử lại.",
+	"Still loading your files…": "Đang tải tệp của bạn…",
 	"No notes yet.": "Chưa có ghi chú nào.",
 	"Copied {count} wikilinks": {
 		one: "Đã sao chép {count} liên kết Wiki",
@@ -1577,6 +1580,8 @@ export default {
 	"Open tools": "Mở các công cụ",
 	"Note not found": "Không tìm thấy ghi chú",
 	"This note may have been moved or deleted.": "Ghi chú này có thể đã bị di chuyển hoặc xóa.",
+	"Your notes are still loading. Try the link again in a moment.":
+		"Ghi chú của bạn đang được tải. Thử lại liên kết sau một lát.",
 	"Invalid note id.": "ID ghi chú không hợp lệ.",
 	"Failed to load note: {message}": "Không thể tải ghi chú: {message}",
 	"Still loading this note — try again in a moment":

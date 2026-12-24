@@ -1558,6 +1558,9 @@ export default {
 	"Copy failed": "コピーに失敗しました",
 	Duplicated: "重複しています",
 	"Failed to load folders.": "フォルダの読み込みに失敗しました。",
+	"Some of your files could not be loaded. Reload the page to try again.":
+		"一部のファイルが読み込めませんでした。ページを再読み込みして再試行してください。",
+	"Still loading your files…": "ファイルの読み込み中…",
 	"No notes yet.": "まだノートはありません。",
 	"Copied {count} wikilinks": { other: "ウィキリンクを{count}つコピーしました" },
 	"Rename note": "ノートの名前を変更",
@@ -1566,6 +1569,8 @@ export default {
 	"Open tools": "ツールを開く",
 	"Note not found": "ノートが見つかりません",
 	"This note may have been moved or deleted.": "このノートは移動または削除された可能性があります。",
+	"Your notes are still loading. Try the link again in a moment.":
+		"ノートの読み込みが完了していません。しばらくしてから再度お試しください。",
 	"Invalid note id.": "無効なノートIDです。",
 	"Failed to load note: {message}": "ノートの読み込みに失敗しました: {message}",
 	"Still loading this note — try again in a moment":

@@ -50,10 +50,12 @@ vi.mock("./note-editor", () => ({
 		ytext,
 		onFrontmatterShortcut,
 		onView,
+		openWikiLink,
 	}: {
 		ytext: { toString: () => string };
 		onFrontmatterShortcut?: () => boolean;
 		onView?: (v: unknown) => void;
+		openWikiLink?: (permalink: string) => void;
 	}) => (
 		<div
 			data-testid="note-editor"
@@ -65,6 +67,13 @@ vi.mock("./note-editor", () => ({
 			    invariant is that it can never belong to a different note than the
 			    chrome above it, so the tests need to see it. */}
 			<span data-testid="editor-text">{ytext.toString()}</span>
+			<button
+				type="button"
+				data-testid="open-wiki-link"
+				onClick={() => openWikiLink?.("Existing Note")}
+			>
+				link
+			</button>
 			<button
 				type="button"
 				data-testid="type-frontmatter-fence"
@@ -102,6 +111,13 @@ vi.mock("../crdt/session", () => ({
 }));
 
 const useNoteMock = vi.fn();
+const { treeState } = vi.hoisted(() => ({
+	treeState: {
+		manifest: undefined as { notes: unknown[]; attachments: unknown[] } | undefined,
+		old: false,
+		failed: false,
+	},
+}));
 const {
 	createNoteMutate,
 	renameNoteMutate,
@@ -123,7 +139,8 @@ vi.mock("../api/queries", () => ({
 	useDuplicateNote: () => ({ mutate: duplicateNoteMutate, isPending: false }),
 	useBatchMoveNotes: () => ({ mutate: batchMoveMutate, isPending: false }),
 	useFolders: () => ({ data: [{ name: "folder" }, { name: "other" }], isLoading: false }),
-	useSyncManifest: () => ({ data: undefined }),
+	useSyncManifest: () => ({ data: treeState.manifest, isError: treeState.failed }),
+	useTreeIsOld: () => treeState.old,
 }));
 
 // Both must go through vi.hoisted — vi.mock factories are hoisted above plain
@@ -147,7 +164,7 @@ vi.mock("react-router", () => ({
 	useLocation: () => locationMock(),
 }));
 
-vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 
 const NOTE = {
 	id: "note-1",
@@ -181,6 +198,7 @@ describe("NotePage (CRDT)", () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
+		Object.assign(treeState, { manifest: undefined, old: false, failed: false });
 		syncListeners.clear();
 		paramsMock.itemId = "note-1";
 		paramsMock.slug = "my-vault";
@@ -205,6 +223,34 @@ describe("NotePage (CRDT)", () => {
 			expect(screen.getByTestId("editor-text")).toHaveTextContent("adopted body"),
 		);
 		expect(closeDoc).not.toHaveBeenCalledWith("note-1");
+	});
+
+	describe("a link to a note the lists do not have", () => {
+		const none = { notes: [], attachments: [] };
+		const clickLink = async () => {
+			renderPage();
+			fireEvent.click(await screen.findByTestId("open-wiki-link"));
+		};
+
+		it.each([
+			["the list has not loaded", { manifest: undefined }],
+			["the list is last visit's", { manifest: none, old: true }],
+		])("creates nothing while %s", async (_when, state) => {
+			Object.assign(treeState, state);
+			await clickLink();
+			expect(createNoteMutate).not.toHaveBeenCalled();
+		});
+
+		it.each([
+			["the list is up to date", { manifest: none }],
+			["the list could not be refreshed", { manifest: none, old: true, failed: true }],
+		])("creates the note once %s", async (_when, state) => {
+			Object.assign(treeState, state);
+			await clickLink();
+			expect(createNoteMutate).toHaveBeenCalledWith(
+				expect.objectContaining({ folder: "", name: "Existing Note.md" }),
+			);
+		});
 	});
 
 	it("opens + enrolls the CRDT doc for a .md note, keyed by note_id (not path)", async () => {

@@ -75,8 +75,9 @@ export function ActionDrawer({ title, actions, onPick, onClose, onSelectMore, ex
 				<button
 					type="button"
 					role="menuitem"
+					disabled={a.disabled}
 					onClick={pick(() => onPick(a.id))}
-					className={`${ROW} ${a.destructive ? "text-destructive" : ""}`}
+					className={`${ROW} disabled:opacity-50 ${a.destructive ? "text-destructive" : ""}`}
 				>
 					{/* aria-hidden so the menuitem's accessible name stays the label */}
 					<Icon aria-hidden="true" className="size-4 shrink-0" />

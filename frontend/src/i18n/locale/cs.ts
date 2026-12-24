@@ -1675,6 +1675,9 @@ export default {
 	"Copy failed": "Kopírování se nezdařilo",
 	Duplicated: "Duplikováno",
 	"Failed to load folders.": "Nepodařilo se načíst složky.",
+	"Some of your files could not be loaded. Reload the page to try again.":
+		"Některé vaše soubory se nepodařilo načíst. Obnovte stránku a zkuste to znovu.",
+	"Still loading your files…": "Probíhá načítání vašich souborů…",
 	"No notes yet.": "Zatím zde nejsou žádné poznámky.",
 	"Copied {count} wikilinks": {
 		one: "Zkopírovaný wikolink",
@@ -1688,6 +1691,8 @@ export default {
 	"Open tools": "Otevřít nástroje",
 	"Note not found": "Poznámka nenalezena",
 	"This note may have been moved or deleted.": "Tato poznámka mohla být přesunuta nebo smazána.",
+	"Your notes are still loading. Try the link again in a moment.":
+		"Vaše poznámky se stále načítají. Zkuste odkaz znovu za chvíli.",
 	"Invalid note id.": "Neplatné ID poznámky.",
 	"Failed to load note: {message}": "Nepodařilo se načíst poznámku: {message}",
 	"Still loading this note — try again in a moment":

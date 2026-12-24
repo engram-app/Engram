@@ -21,8 +21,12 @@ vi.mock("./attachment-page", () => ({ default: () => <div data-testid="attachmen
 
 let mockAttachments: AttachmentSummary[] | undefined = [];
 let mockLoading = false;
+let mockIsNote = false;
+let mockOld = false;
 vi.mock("../api/queries", () => ({
 	useAttachments: () => ({ data: mockAttachments, isLoading: mockLoading }),
+	useTreeIsOld: () => mockOld,
+	useIsNote: (_id: string, { enabled }: { enabled: boolean }) => enabled && mockIsNote,
 }));
 
 const att = (id: string): AttachmentSummary => ({
@@ -37,6 +41,8 @@ const att = (id: string): AttachmentSummary => ({
 beforeEach(() => {
 	mockAttachments = [];
 	mockLoading = false;
+	mockIsNote = false;
+	mockOld = false;
 });
 
 function renderAt(id: string) {
@@ -78,4 +84,27 @@ it("waits (no NotePage) while the attachments list is still loading on a cold de
 	expect(screen.getByRole("status")).toBeInTheDocument();
 	expect(screen.queryByTestId("note-page")).not.toBeInTheDocument();
 	expect(screen.queryByTestId("attachment-page")).not.toBeInTheDocument();
+});
+
+it("opens a note before the list has loaded, once its own request answers", async () => {
+	mockAttachments = undefined;
+	mockLoading = true;
+	mockIsNote = true;
+	renderAt("note-1");
+	expect(await screen.findByTestId("note-page")).toBeInTheDocument();
+});
+
+it("waits for an item last visit's list does not have", () => {
+	mockAttachments = [att("file-1")];
+	mockOld = true;
+	renderAt("file-2");
+	expect(screen.getByRole("status")).toBeInTheDocument();
+	expect(screen.queryByTestId("note-page")).not.toBeInTheDocument();
+});
+
+it("opens an attachment last visit's list has at once", async () => {
+	mockAttachments = [att("file-1")];
+	mockOld = true;
+	await renderAndAwaitChild("file-1");
+	expect(screen.getByTestId("attachment-page")).toBeInTheDocument();
 });

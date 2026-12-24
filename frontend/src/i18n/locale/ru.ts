@@ -1698,6 +1698,9 @@ export default {
 	"Copy failed": "Копирование не удалось",
 	Duplicated: "Дубликат",
 	"Failed to load folders.": "Не удалось загрузить папки.",
+	"Some of your files could not be loaded. Reload the page to try again.":
+		"Некоторые ваши файлы не удалось загрузить. Обновите страницу, чтобы повторить попытку.",
+	"Still loading your files…": "Файлы все еще загружаются…",
 	"No notes yet.": "Заметок пока нет.",
 	"Copied {count} wikilinks": {
 		one: "Скопировано {count} вики-ссылку",
@@ -1711,6 +1714,8 @@ export default {
 	"Open tools": "Открыть инструменты",
 	"Note not found": "Заметка не найдена",
 	"This note may have been moved or deleted.": "Эта заметка могла быть перемещена или удалена.",
+	"Your notes are still loading. Try the link again in a moment.":
+		"Ваши заметки все еще загружаются. Попробуйте ссылку позже.",
 	"Invalid note id.": "Неверный идентификатор заметки.",
 	"Failed to load note: {message}": "Не удалось загрузить заметку: {message}",
 	"Still loading this note — try again in a moment":

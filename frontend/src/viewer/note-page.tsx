@@ -28,6 +28,7 @@ import {
 	useNote,
 	useRenameNote,
 	useSyncManifest,
+	useTreeIsOld,
 } from "../api/queries";
 import { readRows } from "../crdt/frontmatter-doc";
 import { crdtMark } from "../crdt/perf";
@@ -159,7 +160,10 @@ export default function NotePage() {
 	// data. Gates the path-keyed actions below.
 	const chromeIsPlaceholder = isPlaceholderData && shown?.note.id === validId && !shown.handle;
 
-	const { data: manifest } = useSyncManifest();
+	const { data: manifest, isError: manifestFailed } = useSyncManifest();
+	const listIsOld = useTreeIsOld();
+	// Without the list, or with last visit's, a link to an existing note looks new.
+	const canCreateFromLink = manifest !== undefined && (!listIsOld || manifestFailed);
 	const { setEditor } = useActiveEditor();
 
 	const navigate = useNavigate();
@@ -218,9 +222,13 @@ export default function NotePage() {
 			if (!name || name === ".md") {
 				return;
 			}
+			if (!canCreateFromLink) {
+				notify.info(t("Your notes are still loading. Try the link again in a moment."));
+				return;
+			}
 			createNote({ folder, id: uuid7(), name, renameOnArrive: false });
 		},
-		[createNote],
+		[createNote, canCreateFromLink, t],
 	);
 	// Markdown links: resolve like Reading mode does, navigate in-app when the
 	// target is a note in this vault, and report false for everything else so

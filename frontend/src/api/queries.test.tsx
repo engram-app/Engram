@@ -50,7 +50,7 @@ import {
 	type VaultTree,
 	vaultTreeQueryOptions,
 } from "./queries";
-import { captureServerFeatures, resetServerFeatures } from "./server-features";
+import { captureServerFeatures, pagedTreeEnabled, resetServerFeatures } from "./server-features";
 import { dirOf } from "./vault-tree-patch";
 
 vi.mock("sonner", () => ({
@@ -2648,6 +2648,20 @@ describe("useAppBootstrap seeding useVaults", () => {
 		const vaults = renderHook(() => useVaults(), { wrapper });
 		await waitFor(() => expect(vaults.result.current.isFetching).toBe(false));
 		expect(vaults.result.current.data).toEqual([{ id: "42", slug: "work", name: "Work" }]);
+	});
+
+	it("tells the tree read whether this server has pages", async () => {
+		get.mockResolvedValueOnce({
+			onboarding: { enabled: false },
+			capabilities: { tier: "free", limits: {} },
+			vaults: { vaults: [], paged_vault_tree: true },
+		});
+
+		const boot = renderHook(() => useAppBootstrap(), { wrapper });
+		await waitFor(() => expect(boot.result.current.isSuccess).toBe(true));
+
+		expect(pagedTreeEnabled()).toBe(true);
+		resetServerFeatures();
 	});
 
 	// The reconcile has to happen HERE, inside the queryFn, and not in an effect

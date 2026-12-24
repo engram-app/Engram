@@ -28,6 +28,8 @@ interface Deps {
 	onMove: (sourceIds: string[], targetItemId: string) => void;
 	/** Delete key on the selection (or the focused row). Should confirm first. */
 	onDelete: (itemIds: string[]) => void;
+	/** False while the tree is still loading: rows cannot be renamed or dragged. */
+	canEdit?: boolean;
 }
 
 // The rows a Delete key acts on: the selection, else the row with focus.
@@ -160,6 +162,8 @@ export function useEngramTree(deps: Deps) {
 		// land at root. We have no persisted order, so the destination-folder
 		// highlight (isDragTarget) is the right affordance, not a reorder line.
 		canReorder: false,
+		canRename: () => deps.canEdit ?? true,
+		canDrag: () => deps.canEdit ?? true,
 		onRename: (item: ItemInstance<Data>, value: string) => deps.onRenameCommit(item.getId(), value),
 		onDrop: (dragged: ItemInstance<Data>[], target: DragTarget<Data>) => {
 			// HT normalizes `target.item` to the destination container (the parent

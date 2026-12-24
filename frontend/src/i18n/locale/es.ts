@@ -1641,6 +1641,9 @@ export default {
 	"Copy failed": "Copia fallida",
 	Duplicated: "Duplicado",
 	"Failed to load folders.": "No se pudieron cargar las carpetas.",
+	"Some of your files could not be loaded. Reload the page to try again.":
+		"Algunos de tus archivos no se pudieron cargar. Recarga la página para intentarlo de nuevo.",
+	"Still loading your files…": "Cargando tus archivos…",
 	"No notes yet.": "Aún no tienes notas.",
 	"Copied {count} wikilinks": {
 		one: "Wikienlace copiado",
@@ -1653,6 +1656,8 @@ export default {
 	"Open tools": "Abrir herramientas",
 	"Note not found": "Nota no encontrada",
 	"This note may have been moved or deleted.": "Esta nota podría haber sido movida o eliminada.",
+	"Your notes are still loading. Try the link again in a moment.":
+		"Tus notas aún se están cargando. Intenta el enlace en un momento.",
 	"Invalid note id.": "ID de nota inválido.",
 	"Failed to load note: {message}": "No se pudo cargar la nota: {message}",
 	"Still loading this note — try again in a moment":

@@ -1570,6 +1570,9 @@ export default {
 	"Copy failed": "Kopyalama başarısız oldu",
 	Duplicated: "Tekrarlanan",
 	"Failed to load folders.": "Klasörler yüklenemedi.",
+	"Some of your files could not be loaded. Reload the page to try again.":
+		"Bazı dosyalarınız yüklenemedi. Lütfen sayfayı yenileyerek tekrar deneyin.",
+	"Still loading your files…": "Dosyalarınız hala yükleniyor…",
 	"No notes yet.": "Henüz not yok.",
 	"Copied {count} wikilinks": {
 		one: "Kopyalandı wiki bağlantısı",
@@ -1581,6 +1584,8 @@ export default {
 	"Open tools": "Araçları aç",
 	"Note not found": "Not bulunamadı",
 	"This note may have been moved or deleted.": "Bu not taşınmış veya silinmiş olabilir.",
+	"Your notes are still loading. Try the link again in a moment.":
+		"Notlarınız hala yükleniyor. Bir süre sonra bağlantıyı tekrar deneyin.",
 	"Invalid note id.": "Geçersiz not kimliği.",
 	"Failed to load note: {message}": "Not yüklenemedi: {message}",
 	"Still loading this note — try again in a moment":

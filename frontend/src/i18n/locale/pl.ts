@@ -1678,6 +1678,9 @@ export default {
 	"Copy failed": "Kopiowanie nie powiodło się",
 	Duplicated: "Duplikat",
 	"Failed to load folders.": "Nie udało się załadować folderów.",
+	"Some of your files could not be loaded. Reload the page to try again.":
+		"Niektóre z twoich plików nie mogły zostać załadowane. Odśwież stronę i spróbuj ponownie.",
+	"Still loading your files…": "Nadal ładuję twoje pliki…",
 	"No notes yet.": "Brak notatek.",
 	"Copied {count} wikilinks": {
 		one: "Skopiowano wikilink",
@@ -1691,6 +1694,8 @@ export default {
 	"Open tools": "Otwórz narzędzia",
 	"Note not found": "Notatka nie znaleziona",
 	"This note may have been moved or deleted.": "Ta notatka mogła zostać przeniesiona lub usunięta.",
+	"Your notes are still loading. Try the link again in a moment.":
+		"Twoje notatki wciąż się ładują. Spróbuj ponownie za chwilę.",
 	"Invalid note id.": "Nieprawidłowy identyfikator notatki.",
 	"Failed to load note: {message}": "Nie udało się załadować notatki: {message}",
 	"Still loading this note — try again in a moment":

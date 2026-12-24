@@ -7,6 +7,7 @@ defmodule EngramWeb.VaultsController do
   alias Engram.Auth.DeviceFlow
   alias Engram.Vaults
   alias Engram.Vaults.WelcomeNote
+  alias Engram.VaultTree
 
   action_fallback EngramWeb.FallbackController
 
@@ -129,7 +130,10 @@ defmodule EngramWeb.VaultsController do
       # levels and `mcp:read`. The SPA shows the level pickers and "Read only"
       # only when it is present, so a new SPA never sends them to a server
       # that would silently ignore them.
-      access_levels: true
+      access_levels: true,
+      # The web app reads this list before the tree, so a new browser learns here
+      # that it can read the tree in pages, not only from the socket join reply.
+      paged_vault_tree: VaultTree.enabled?()
     }
   end
 

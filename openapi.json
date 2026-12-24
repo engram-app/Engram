@@ -168,6 +168,12 @@
             "x-struct": null,
             "x-validate": null
           },
+          "paged_vault_tree": {
+            "description": "True when the web app reads the vault tree in pages. Absent on servers that predate it.",
+            "type": "boolean",
+            "x-struct": null,
+            "x-validate": null
+          },
           "requested_at": {
             "description": "Present only when a `user_code` query param is supplied. When the device started this link. Null when the code is invalid.",
             "format": "date-time",
@@ -9576,7 +9582,8 @@
         "summary": "Tree rows changed past a sequence number, deletions included",
         "tags": [
           "Vaults"
-        ]
+        ],
+        "x-internal": true
       }
     },
     "/api/vault/tree/children": {
@@ -9643,7 +9650,8 @@
         "summary": "What sits directly in the given folders",
         "tags": [
           "Vaults"
-        ]
+        ],
+        "x-internal": true
       }
     },
     "/api/vault/tree/page": {
@@ -9699,7 +9707,8 @@
         "summary": "Walk the vault tree one page at a time",
         "tags": [
           "Vaults"
-        ]
+        ],
+        "x-internal": true
       }
     },
     "/api/account/exports/{id}/parts/{part}/download": {

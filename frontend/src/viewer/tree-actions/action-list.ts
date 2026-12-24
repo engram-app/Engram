@@ -69,6 +69,9 @@ const ROOT_ACTIONS: readonly Action[] = [
 	{ id: "new-folder", label: msg("New folder") },
 ];
 
+/** What acts on everything in a folder, or on a row the lists must hold. */
+const NEEDS_WHOLE_TREE: ReadonlySet<ActionId> = new Set(["rename", "move", "delete"]);
+
 interface Translator {
 	tn: Tn;
 }
@@ -94,6 +97,8 @@ export type Action = {
 	destructive?: boolean;
 	/** Set by `noteMenuActions` for the current view mode. The tree omits it. */
 	active?: boolean;
+	/** Shown, not to be picked now. */
+	disabled?: boolean;
 } & ({ label: MsgKey; translated?: undefined } | { label: UIText; translated: true });
 
 // Every folder gets the same menu, derived or not. A derived folder has no id
@@ -182,4 +187,9 @@ export { ACTION_ICONS };
  *  desktop dropdown and the mobile drawer so both group the same way. */
 export function startsGroup(action: Action, index: number): boolean {
 	return index > 0 && (action.id === "rename" || Boolean(action.destructive));
+}
+
+/** `actions` while the tree is still loading: a folder's contents are not known. */
+export function whileLoading(actions: readonly Action[]): readonly Action[] {
+	return actions.map((a) => (NEEDS_WHOLE_TREE.has(a.id) ? { ...a, disabled: true } : a));
 }

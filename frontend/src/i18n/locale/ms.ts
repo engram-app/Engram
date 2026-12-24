@@ -1555,6 +1555,9 @@ export default {
 	"Copy failed": "Salinan gagal",
 	Duplicated: "Terduplikasi",
 	"Failed to load folders.": "Gagal memuat folder.",
+	"Some of your files could not be loaded. Reload the page to try again.":
+		"Sesetengah fail anda tidak dapat dimuatkan. Muat semula halaman untuk cuba lagi.",
+	"Still loading your files…": "Masih memuatkan fail anda…",
 	"No notes yet.": "Tiada nota lagi.",
 	"Copied {count} wikilinks": { other: "Salin {count} Wikipautan" },
 	"Rename note": "Tukar nama nota",
@@ -1563,6 +1566,8 @@ export default {
 	"Open tools": "Buka alat",
 	"Note not found": "Nota tidak ditemui",
 	"This note may have been moved or deleted.": "Nota ini mungkin telah dipindahkan atau dipadam.",
+	"Your notes are still loading. Try the link again in a moment.":
+		"Nota anda masih dimuatkan. Cuba pautan itu lagi sebentar.",
 	"Invalid note id.": "ID nota tidak sah.",
 	"Failed to load note: {message}": "Gagal memuat nota: {message}",
 	"Still loading this note — try again in a moment": "Masih memuat nota ini — cuba lagi sebentar",

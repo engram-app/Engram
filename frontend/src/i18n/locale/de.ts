@@ -1606,6 +1606,9 @@ export default {
 	"Copy failed": "Fehler beim Kopieren",
 	Duplicated: "Dupliziert",
 	"Failed to load folders.": "Ordner konnten nicht geladen werden.",
+	"Some of your files could not be loaded. Reload the page to try again.":
+		"Einige deiner Dateien konnten nicht geladen werden. Lade die Seite neu, um es erneut zu versuchen.",
+	"Still loading your files…": "Lade noch deine Dateien…",
 	"No notes yet.": "Noch keine Notizen.",
 	"Copied {count} wikilinks": { one: "Kopierter Wikilink", other: "{count} Wikilinks kopiert" },
 	"Rename note": "Notiz umbenennen",
@@ -1615,6 +1618,8 @@ export default {
 	"Note not found": "Notiz nicht gefunden",
 	"This note may have been moved or deleted.":
 		"Diese Notiz wurde möglicherweise verschoben oder gelöscht.",
+	"Your notes are still loading. Try the link again in a moment.":
+		"Deine Notizen werden noch geladen. Versuche es in einer Minute noch einmal.",
 	"Invalid note id.": "Ungültige Notiz-ID.",
 	"Failed to load note: {message}": "Fehler beim Laden der Notiz: {message}",
 	"Still loading this note — try again in a moment":

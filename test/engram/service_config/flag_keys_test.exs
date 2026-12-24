@@ -10,6 +10,7 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
   alias Engram.Attachments.RemoteImport
   alias Engram.Attachments.UploadLinks
   alias Engram.ServiceConfig.Overrides
+  alias EngramWeb.UserChannel
 
   test "every flags-only key is a flag key, and every flag key is typed" do
     assert Overrides.flags_only() -- Overrides.flag_keys() == []
@@ -118,6 +119,14 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
   test "T1e retired the folder_ops key" do
     refute :folder_ops in Overrides.keys()
     assert Overrides.flag_key("folder_ops") == :error
+  end
+
+  test "the paged vault tree flag is a typed flag key with a DB fallback, default off" do
+    assert {:ok, :paged_vault_tree} = Overrides.flag_key("paged_vault_tree")
+    refute :paged_vault_tree in Overrides.flags_only()
+    assert :ok = Overrides.validate(:paged_vault_tree, true)
+    assert {:error, _} = Overrides.validate(:paged_vault_tree, "on")
+    assert UserChannel.features().paged_vault_tree == false
   end
 
   test "the MCP upload links flag is a typed flag key with a DB fallback, default off" do

@@ -19,6 +19,7 @@ defmodule EngramWeb.VaultTreePagesController do
       "Every folder, note and attachment of the vault, at most 500 rows a reply. Pass `next` " <>
         "back as `cursor` until it is null, and keep the `head` of the first reply for " <>
         "`/vault/tree/changes`: rows written during the walk are left to it.",
+    "x-internal": true,
     tags: ["Vaults"],
     parameters: [cursor: [in: :query, type: :string, required: false]],
     responses: [ok: @ok, bad_request: @bad, too_many_requests: @busy]
@@ -34,6 +35,7 @@ defmodule EngramWeb.VaultTreePagesController do
     description:
       "Oldest change first, at most 500 rows a reply. A deleted row is `id` and `deleted`. " <>
         "`reset` true means `since` is past the vault's head: walk the tree again.",
+    "x-internal": true,
     tags: ["Vaults"],
     parameters: [
       since: [in: :query, type: :integer, required: true],
@@ -60,6 +62,7 @@ defmodule EngramWeb.VaultTreePagesController do
       "One level of the tree, at most 500 rows a reply. An id that is not a live folder of " <>
         "the vault has no children. Drop a reply whose `head` is below the sequence number " <>
         "you have applied changes up to, and ask again.",
+    "x-internal": true,
     tags: ["Vaults"],
     parameters: [
       ids: [

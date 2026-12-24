@@ -123,13 +123,23 @@ bad note, and a walk that cannot pass a row would never end. Dirty scheduler abo
 
 ## Web app
 
-- Store: IndexedDB, one database per user and vault. Holds rows and the last
-  seq applied. Deleted on sign-out and user change by the wipe that already
+- Store: IndexedDB, one database per vault. Holds rows and the last seq applied. Deleted on sign-out and user change by the wipe that already
   covers note content.
-- Open: draw from the store, then ask for changes. No store: ask for the root
-  and the folders that were open, draw, then walk the pages in the background.
-- A Web Worker applies pages, sorts and builds paths. The sidebar already
-  draws only visible rows.
+- The store sits under the one tree query every reader already uses, so no
+  reader knows which endpoint filled it.
+- Open: draw from the store, then ask for changes. No store: ask for the top
+  level, draw, then walk the pages in the background.
+- During a first walk the part that is here goes to the sidebar alone. Every
+  other reader waits for the whole tree. A folder can look emptier than it is
+  until the walk ends, so the sidebar says it is loading and offers no delete,
+  move or rename until then.
+- The copy of last time is shown at once, but nothing takes a name for free by
+  it: uploads and "create the linked note" wait until its changes are read.
+- The switch is in the vault list and bootstrap replies, which come before the
+  tree, so a new browser never builds the whole tree on the server.
+- Pages are applied and paths built on the main thread, after pages 1, 2, 4,
+  8 and so on. The sidebar already draws only visible rows. A Web Worker is
+  added if the 64,000-folder check in a real browser shows stutter.
 - Several tabs: one syncs (Web Locks), the others are told.
 - Live events carry their seq. A gap, or a burst over one page, becomes one
   changes read after a random delay. The same delay spreads reconnects after a
@@ -143,7 +153,10 @@ bad note, and a walk that cannot pass a row would never end. Dirty scheduler abo
 - Rows are never purged (trash purge strips a note and keeps its row), so any
   past `since` works. One past the head, after a database restore, answers
   `reset` and the client walks again.
-- A payload version in every reply. A change of version walks again.
+- A payload version in every reply. A copy an older app version wrote walks
+  again. A tab older than the server's version keeps showing its copy and fails
+  its reads until it is reloaded, so a new version ships only with the old one
+  still served.
 - A background walk every 7 days catches any missed row. No server checksum:
   it would read the whole vault.
 

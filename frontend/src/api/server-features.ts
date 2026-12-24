@@ -13,6 +13,30 @@ let direct = false;
 // join reply lists more, so an older server is only ever sent format 2.
 let formats: unknown = [2];
 
+// The paged vault tree. Remembered across loads: the tree can be read before any
+// reply is here.
+const PAGED_TREE_KEY = "engram-paged-tree";
+
+function rememberPagedTree(on: boolean): void {
+	try {
+		if (on) {
+			globalThis.localStorage?.setItem(PAGED_TREE_KEY, "1");
+		} else {
+			globalThis.localStorage?.removeItem(PAGED_TREE_KEY);
+		}
+	} catch {
+		// Storage blocked: the whole-tree read stays.
+	}
+}
+
+/** Record what the vault list (`GET /vaults`, or in `/bootstrap`) says of the tree.
+ *  A list without it (an older server) leaves the state as it was. */
+export function captureVaultListFeatures(list: { paged_vault_tree?: unknown }): void {
+	if (typeof list.paged_vault_tree === "boolean") {
+		rememberPagedTree(list.paged_vault_tree);
+	}
+}
+
 /** Record the features of a sync join reply. A reply without them (an older
  *  server) leaves the state as it was. */
 export function captureServerFeatures(resp: unknown): void {
@@ -25,6 +49,10 @@ export function captureServerFeatures(resp: unknown): void {
 	const chunked = "chunked_attachment_upload" in features && features.chunked_attachment_upload;
 	partSize = chunked === true && typeof size === "number" && size > 0 ? size : null;
 	direct = "direct_attachments" in features && features.direct_attachments === true;
+	// An upload link's reply says nothing about the tree.
+	if ("paged_vault_tree" in features) {
+		rememberPagedTree(features.paged_vault_tree === true);
+	}
 	formats = "attachment_formats" in features ? features.attachment_formats : [2];
 	const list = "blocked_extensions" in features ? features.blocked_extensions : undefined;
 	if (Array.isArray(list)) {
@@ -49,6 +77,15 @@ export function setLinkServerFeatures(link: {
 			blocked_extensions: link.blocked_extensions,
 		},
 	});
+}
+
+/** True when the tree is read in pages into a copy in this browser. */
+export function pagedTreeEnabled(): boolean {
+	try {
+		return globalThis.localStorage?.getItem(PAGED_TREE_KEY) === "1";
+	} catch {
+		return false;
+	}
 }
 
 /** Part size when attachments can be uploaded in parts, else null. */
@@ -84,4 +121,5 @@ export function resetServerFeatures(): void {
 	blocked = new Set();
 	direct = false;
 	formats = [2];
+	rememberPagedTree(false);
 }

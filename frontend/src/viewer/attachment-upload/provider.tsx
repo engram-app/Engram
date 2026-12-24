@@ -1,7 +1,13 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { accountSignal } from "@/api/account-work";
 import { useActiveVaultId } from "@/api/active-vault";
-import { useAttachments, useCapabilities, useFolders, useUploadAttachment } from "@/api/queries";
+import {
+	useAttachments,
+	useCapabilities,
+	useFolders,
+	useTreeIsOld,
+	useUploadAttachment,
+} from "@/api/queries";
 import { requestVaultId } from "@/api/request-vault";
 import { useConfig } from "@/config-context";
 import { useStableT } from "@/i18n/locale-provider";
@@ -63,7 +69,9 @@ export function AttachmentUploadProvider({ children }: { children: React.ReactNo
 	const listVaultId = picked?.vaultId ?? activeVaultId;
 	const folders = useFolders(listVaultId).data ?? [];
 	const attachmentsQuery = useAttachments(listVaultId);
-	const attachments = attachmentsQuery.data;
+	// Last visit's copy does not count: a file added elsewhere since is not in it.
+	const listIsOld = useTreeIsOld(listVaultId);
+	const attachments = listIsOld ? undefined : attachmentsQuery.data;
 	const upload = useUploadAttachment();
 	const capabilities = useCapabilities().data;
 	const { billingEnabled } = useConfig();
@@ -91,6 +99,14 @@ export function AttachmentUploadProvider({ children }: { children: React.ReactNo
 	const attachmentsRef = useRef(attachments);
 	// biome-ignore lint/nursery/useReactCompiler: latest-ref pattern, deliberate. A deferred upload must claim against the list as it is once loaded, not as it was when the files arrived.
 	attachmentsRef.current = attachments;
+	const retryFailedList = attachmentsQuery.isError
+		? () => {
+				attachmentsQuery.refetch({ cancelRefetch: false }).catch(() => undefined);
+			}
+		: null;
+	const retryFailedListRef = useRef(retryFailedList);
+	// biome-ignore lint/nursery/useReactCompiler: latest-ref pattern, deliberate. Read together with attachmentsRef, so both describe the same render.
+	retryFailedListRef.current = retryFailedList;
 	const listVaultRef = useRef(listVaultId);
 	// biome-ignore lint/nursery/useReactCompiler: latest-ref pattern, deliberate. Read together with attachmentsRef, so both describe the same render.
 	listVaultRef.current = listVaultId;
@@ -127,6 +143,10 @@ export function AttachmentUploadProvider({ children }: { children: React.ReactNo
 				refuse();
 			} else if (attachmentsRef.current) {
 				run();
+			} else if (retryFailedListRef.current) {
+				// Already failed: nothing would wake a waiter. Read again for the next try.
+				retryFailedListRef.current();
+				refuse();
 			} else {
 				waiters.current.push({ vaultId, run, fail: refuse });
 			}

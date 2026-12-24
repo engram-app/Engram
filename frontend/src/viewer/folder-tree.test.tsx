@@ -83,6 +83,10 @@ const {
 		notes: [] as unknown[],
 		loading: false,
 		error: false,
+		// With `error`: the read failed, but there is a copy to show.
+		copy: false,
+		// A first load still running.
+		soFar: undefined as unknown,
 		attachments: [] as unknown[],
 		// What useNote hands back for the routed note id. `useNote` keeps the
 		// PREVIOUS note's data while the next one loads, so this can legitimately
@@ -114,7 +118,7 @@ vi.mock("../api/queries", async () => {
 		// fresh array per render makes useEngramTree rebuild, re-render, and
 		// rebuild again, forever.
 		useFolders: () => ({
-			data: mock.loading || mock.error ? undefined : synthesizedFolders(),
+			data: mock.loading || (mock.error && !mock.copy) ? undefined : synthesizedFolders(),
 			isLoading: mock.loading,
 			isError: mock.error,
 		}),
@@ -125,6 +129,7 @@ vi.mock("../api/queries", async () => {
 		// hooks in api/vault-tree.test.tsx ("FolderTree renders from a real
 		// /vault/tree payload"). Do not let that be deleted and leave this file
 		// as the only coverage.
+		useTreeSoFar: () => mock.soFar,
 		useAttachments: () => ({ data: mock.attachments, isLoading: false }),
 		useNote: () => ({ data: mock.activeNote, isLoading: false, error: null }),
 		// One array for the whole vault; the tree filters it per folder itself.
@@ -188,6 +193,8 @@ beforeEach(() => {
 	mock.notes = [{ ...DEFAULT_ROOT_NOTE }];
 	mock.loading = false;
 	mock.error = false;
+	mock.copy = false;
+	mock.soFar = undefined;
 	mock.attachments = [];
 	mock.activeNote = undefined;
 });
@@ -860,6 +867,49 @@ describe("FolderTree (HT)", () => {
 
 // OS files dropped on empty tree space upload to the vault root, no dialog. (Folder
 // and note rows aim at their own folder: see tree-row.test.)
+describe("FolderTree while the first load runs", () => {
+	beforeEach(() => {
+		mock.loading = true;
+		mock.soFar = { folders: DEFAULT_FOLDERS, notes: [], attachments: [] };
+	});
+
+	it("offers no delete, move or rename, and says it is loading", async () => {
+		renderTree();
+		const row = await screen.findByText("Projects");
+		expect(screen.getByRole("status")).toHaveTextContent("Still loading");
+		fireEvent.contextMenu(row);
+		for (const name of ["Delete", "Move to…", "Rename"]) {
+			expect(await screen.findByRole("menuitem", { name })).toBeDisabled();
+		}
+		expect(screen.getByRole("menuitem", { name: "New note here" })).toBeEnabled();
+	});
+
+	it("the Delete key asks nothing", async () => {
+		renderTree();
+		const row = (await screen.findByText("Projects")).closest("[role=treeitem]") as HTMLElement;
+		row.focus();
+		fireEvent.keyDown(row, { key: "Delete", code: "Delete" });
+		fireEvent.keyUp(row, { key: "Delete", code: "Delete" });
+		expect(screen.queryByText(/cannot be undone/u)).toBeNull();
+	});
+
+	it("says the list is incomplete when the load failed", async () => {
+		mock.loading = false;
+		mock.error = true;
+		renderTree();
+		expect(await screen.findByText("Projects")).toBeInTheDocument();
+		expect(screen.getByRole("status")).toHaveTextContent("could not be loaded");
+	});
+});
+
+it("keeps showing the copy when bringing it up to date fails", async () => {
+	mock.error = true;
+	mock.copy = true;
+	renderTree();
+	expect(await screen.findByText("Projects")).toBeInTheDocument();
+	expect(screen.queryByText("Failed to load folders.")).toBeNull();
+});
+
 describe("FolderTree file drops on the container", () => {
 	// The DOM test env drops `relatedTarget` from a DragEvent init, so set it directly.
 	const dragLeave = (el: Element, relatedTarget: Element | null) => {
