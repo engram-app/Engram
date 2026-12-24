@@ -1167,6 +1167,7 @@ export default {
 	"Download a copy first. Deleting your account deletes the export too.":
 		"Tải xuống bản sao trước. Xóa tài khoản sẽ xóa cả bản xuất.",
 	"{count} items could not be exported in full. See {file} in the zip.": {
+		one: "{count} mục không thể xuất hoàn chỉnh. Xem {file} trong file zip.",
 		other: "{count} mục không thể xuất hoàn chỉnh. Xem {file} trong file zip.",
 	},
 	"Choose the language Engram uses on this device.":
