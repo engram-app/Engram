@@ -115,6 +115,7 @@ defmodule Engram.OAuth.Client do
     field :kind, :string, default: "mcp"
     field :first_user_agent, :string
     # DB column was changed from :inet to :text (migration 20260530000005).
+    # Cleared 30 days after registration (`Engram.OAuth.clear_old_client_ips/0`).
     field :first_ip, :string, redact: true
 
     timestamps(type: :utc_datetime_usec)

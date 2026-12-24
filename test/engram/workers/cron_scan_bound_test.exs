@@ -64,7 +64,8 @@ defmodule Engram.Workers.CronScanBoundTest do
       "note_index_state (narrow) once NoteSizes is done, 100-row LIMIT, 25 compacted per run, daily; archive purge by expires_at (index); off unless the crdt_compaction flag is on",
     Engram.Workers.InstallPingsPruner => "11-row table, delete by age",
     Engram.Billing.Workers.OverrideExpirySweep => "expired overrides only, by expiry",
-    Engram.Workers.CleanupDeviceAuthWorker => "expired codes by expiry",
+    Engram.Workers.CleanupDeviceAuthWorker =>
+      "expired codes by expiry; registration IPs by the partial index oauth_clients_first_ip_inserted_at, 1,000 a batch",
     Engram.Workers.AttachmentUploadExpiry => "idle upload sessions by age (tiny table)",
     Engram.Workers.AttachmentBlobGC => "soft-deleted attachments by deleted_at, batched",
     Engram.Workers.VerifyAttachmentSweep =>
