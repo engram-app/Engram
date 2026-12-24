@@ -228,6 +228,15 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     assert Engram.ServiceConfig.get(:mcp_staged_uploads, false) == false
   end
 
+  # MCP direct downloads (spec 2026-12-24): same rollout as staged uploads.
+  test "the MCP direct downloads flag is a typed flag key with a DB fallback" do
+    assert {:ok, :mcp_direct_downloads} = Overrides.flag_key("mcp_direct_downloads")
+    refute :mcp_direct_downloads in Overrides.flags_only()
+    assert :ok = Overrides.validate(:mcp_direct_downloads, true)
+    assert {:error, _} = Overrides.validate(:mcp_direct_downloads, "on")
+    assert Engram.ServiceConfig.get(:mcp_direct_downloads, false) == false
+  end
+
   # `name_reads` and `canvas_shape_heal` each shipped without a flag key, so
   # a flags PR could not flip them (the parser drops unknown keys). Every
   # DataMigration's kill switch, the ServiceConfig key its `enabled?/0`

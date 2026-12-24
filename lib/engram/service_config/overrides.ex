@@ -206,6 +206,12 @@ defmodule Engram.ServiceConfig.Overrides do
     # `staged_unavailable/disabled`; open staged sessions still complete and
     # seal. Also off while `STORAGE_STAGING_BUCKET` is unset.
     mcp_staged_uploads: :boolean,
+    # MCP direct downloads (spec 2026-12-24,
+    # `Engram.Attachments.DownloadCopies.enabled?/0`), default OFF: off, the
+    # download tools name `GET /api/attachments/*path`; live copies still
+    # expire. Also off while `STORAGE_STAGING_BUCKET` is unset. Turn on only
+    # once the staging bucket's policy lets a presigned GET read `downloads/`.
+    mcp_direct_downloads: :boolean,
     # The daily embed token ceiling's kill switch (`Engram.EmbedCeiling`),
     # default on; off is the uncapped behaviour from before it.
     embed_daily_ceiling: :boolean,
@@ -397,6 +403,8 @@ defmodule Engram.ServiceConfig.Overrides do
     # MCP staged uploads: a reviewed flags PR (with its revert PR) on prod
     # and staging, a DB row on self-host.
     mcp_staged_uploads: :db_fallback,
+    # MCP direct downloads, same rollout as `mcp_staged_uploads`.
+    mcp_direct_downloads: :db_fallback,
     # The kwsearch reconcile's off switch (`ReconcileKeywordIndex.enabled?/0`),
     # default on: a reviewed flags PR stops the repair on prod and staging.
     keyword_reconcile: :db_fallback,

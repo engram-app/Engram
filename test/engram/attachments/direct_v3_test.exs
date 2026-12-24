@@ -886,7 +886,8 @@ defmodule Engram.Attachments.DirectV3Test do
       v2 = sealed_v2("hello")
       assert {:ok, [{:ok, _}]} = Direct.start(user, vault, [item_v2(v2, "a.txt")])
 
-      assert Uploads.open_sessions(user) == %{server: 0, direct: 1, pending_bytes: 5}
+      assert Uploads.open_sessions(user) ==
+               %{server: 0, staged_small: 0, direct: 1, pending_bytes: 5}
     end
 
     test "a v3 start with the write flag at its default goes v2", %{user: user, vault: vault} do

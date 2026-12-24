@@ -307,6 +307,19 @@ defmodule Engram.Storage do
   end
 
   @doc """
+  A new staging-bucket key for one decrypted download copy
+  (`Engram.Attachments.DownloadCopies`): `<user_id>/downloads/<random>`, 256
+  random bits, so holding one URL says nothing about another. Under the
+  user's prefix, which account delete wipes; `downloads/` is what the bucket
+  policy lets a presigned GET read, never an uploaded part.
+  """
+  @spec download_copy_key(String.t()) :: String.t()
+  def download_copy_key(user_id) do
+    {:ok, user_id} = Ecto.UUID.cast(user_id)
+    "#{user_id}/downloads/#{Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)}"
+  end
+
+  @doc """
   The adapter options every staging-bucket call carries (`bucket:`). Raises
   when no staging bucket is configured: a staging key must never reach the
   attachments bucket.

@@ -991,6 +991,8 @@ defmodule Engram.Vaults do
               end
 
               _ = Engram.Connections.revoke_by_vault(deleted.user_id, deleted.id)
+              # Not at the purge weeks later: a copy is plaintext.
+              :ok = Engram.Attachments.DownloadCopies.drop_vault(deleted.id)
 
               _ =
                 Engram.Workers.CleanupVault.enqueue(

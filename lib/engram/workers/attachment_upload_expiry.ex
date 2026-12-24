@@ -17,11 +17,15 @@ defmodule Engram.Workers.AttachmentUploadExpiry do
   failed delete to retry). Storage first: the row keeps its pointer until
   the staging delete succeeds. It also reports the age of the oldest such
   session, the plaintext-exposure gauge (alert at 2 h).
+
+  Last, the decrypted copies made for MCP downloads whose delete job never
+  finished (`Engram.Attachments.DownloadCopies.sweep/2`).
   """
   use Oban.Worker, queue: :maintenance, max_attempts: 3
 
   import Ecto.Query
 
+  alias Engram.Attachments.DownloadCopies
   alias Engram.Attachments.Upload
   alias Engram.Attachments.UploadLinks
   alias Engram.Attachments.Uploads
@@ -54,6 +58,7 @@ defmodule Engram.Workers.AttachmentUploadExpiry do
         :ok = sweep(DateTime.add(now, -@cutoff_hours * 3600, :second))
         :ok = sweep_staged(now)
         :ok = staged_gauge(now)
+        :ok = DownloadCopies.sweep(Repo.maintenance(), now)
         purge_links(now)
       end
     )

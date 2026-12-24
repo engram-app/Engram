@@ -1,16 +1,20 @@
 defmodule Engram.StagedSignUrlLintTest do
   @moduledoc """
   The staging bucket holds plaintext (spec 2026-12-18 section 9): the only
-  URL the server may presign on it is an UploadPart PUT (`method: :put`
-  with a `partNumber` query), never a GET or a whole-object PUT. AST check
-  over `lib/`: every `sign_url` call whose arguments mention the staging
-  bucket (`staging_opts` / `staging_bucket`) must carry both.
+  URLs the server may presign on it are an UploadPart PUT (`method: :put`
+  with a `partNumber` query) and, in `DownloadCopies` alone, the GET of a
+  download copy (spec 2026-12-24), which forces a download. Never a GET of an
+  uploaded part or a whole-object PUT. AST check over `lib/`: every `sign_url`
+  call whose arguments mention the staging bucket (`staging_opts` /
+  `staging_bucket`) must be one of the two.
   """
   use ExUnit.Case, async: true
 
   @lib Path.expand("../../lib", __DIR__)
 
-  test "staging bucket URLs are UploadPart PUTs only" do
+  @copies "engram/attachments/download_copies.ex"
+
+  test "staging bucket URLs are UploadPart PUTs, or a download copy's GET" do
     calls =
       for file <- Path.wildcard(Path.join(@lib, "**/*.ex")),
           {line, args} <- sign_url_calls(File.read!(file)),
@@ -22,10 +26,14 @@ defmodule Engram.StagedSignUrlLintTest do
     offenders =
       for {rel, line, args} <- calls,
           not (String.contains?(args, "method: :put") and String.contains?(args, "partNumber")),
+          not (rel == @copies and String.contains?(args, "copy.object_key") and
+                 String.contains?(args, "method: :get")),
           do: "#{rel}:#{line}"
 
+    assert Enum.count(calls, fn {rel, _, _} -> rel == @copies end) == 1
+
     assert offenders == [],
-           "a staging bucket URL must be `method: :put` with `partNumber`:\n" <>
+           "a staging bucket URL must be `method: :put` with `partNumber`, or a copy's GET:\n" <>
              Enum.join(offenders, "\n")
   end
 

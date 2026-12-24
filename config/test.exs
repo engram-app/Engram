@@ -386,6 +386,9 @@ config :engram, :folder_create_gate,
 # the job's results for up to 20 s (`Engram.MCP.Handlers`).
 config :engram, :remote_import_wait_ms, 0
 
+# An MCP download answers "preparing" at once instead of waiting for a worker.
+config :engram, :download_copy_wait_ms, 0
+
 # The keyword vector drop refuses a node that booted in the last 10 minutes
 # (`Engram.KeywordStore.sparse_quiet/0`), which every test node did.
 config :engram, :keyword_drop_quiet_ms, 0

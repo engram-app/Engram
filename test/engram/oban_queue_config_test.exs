@@ -100,6 +100,14 @@ defmodule Engram.ObanQueueConfigTest do
     assert configured_queue_limit(:attachment_import) == 2
   end
 
+  # Spec 2026-12-24: an agent waits for its download copy, so it never
+  # stands behind a v3 seal; 2 per node bounds the plaintext in memory.
+  test "MCP download copies run on their own queue of 2, their deletes on events" do
+    assert worker_queue(Engram.Workers.CopyAttachment) == :attachment_copy
+    assert configured_queue_limit(:attachment_copy) == 2
+    assert worker_queue(Engram.Workers.DropDownloadCopy) == :events
+  end
+
   test "the JWKS sweep runs on its own queue" do
     assert worker_queue(Engram.Workers.CimdJwksRefresh) == :cimd_refresh
   end

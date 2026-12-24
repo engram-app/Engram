@@ -40,11 +40,13 @@ defmodule Engram.Accounts.Export.Store do
 
   @doc """
   Starts writing the archive at `key`, dropping what an earlier attempt left
-  there. Returns the writer and the entry that `abort/1` takes.
+  there. Returns the writer and the entry that `abort/1` takes. MCP download
+  copies (`Engram.Attachments.DownloadCopies`) write through it too, in the
+  staging `bucket`.
   """
-  @spec open(String.t()) :: {writer(), entry()}
-  def open(key) do
-    writer = %__MODULE__{key: key, bucket: Storage.export_bucket()}
+  @spec open(String.t(), String.t() | nil) :: {writer(), entry()}
+  def open(key, bucket \\ Storage.export_bucket()) do
+    writer = %__MODULE__{key: key, bucket: bucket}
 
     if Storage.adapter().multipart?() do
       upload_id = ok!(call(:start_multipart, [key, opts(writer.bucket)]))

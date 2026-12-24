@@ -60,6 +60,13 @@ defmodule Engram.PromEx.FixedBucketsTest do
       2_500,
       10_000
     ],
+    "engram_prom_ex_reliability_attachment_download_copy_lifetime_seconds" => [
+      900,
+      1_800,
+      4_500,
+      7_200,
+      86_400
+    ],
     "engram_prom_ex_reliability_attachment_s3_put_milliseconds" => [
       50,
       100,

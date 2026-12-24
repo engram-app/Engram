@@ -47,6 +47,18 @@ defmodule Engram.Attachments.Uploads do
   # No @spec: literal body (dialyzer overspecs).
   def max_open_sessions, do: @max_open_sessions
 
+  # A staged session stays open until its seal job ran, so an agent sending
+  # a folder of small files needs more than the cap that bounds parked large
+  # ones. At 11 MB each this parks at most 550 MB of plaintext per user.
+  @max_small_staged_sessions 50
+
+  @doc "Open staged sessions one user may hold for `small_staged?/1` files."
+  def max_small_staged_sessions, do: @max_small_staged_sessions
+
+  @doc "Whether a staged file of `size` bytes is one the single request could carry."
+  @spec small_staged?(non_neg_integer()) :: boolean()
+  def small_staged?(size), do: size <= EngramWeb.BodyLimits.max_bytes()
+
   @doc "The part size new uploads use, advertised to clients."
   @spec part_size() :: pos_integer()
   def part_size, do: SegmentedCipher.part_size()
@@ -216,8 +228,9 @@ defmodule Engram.Attachments.Uploads do
   route and client-sealed `direct`, which have separate caps) and the bytes
   they declared, which count against the quota whatever the kind. A staged
   session (`server_seal`, spec 2026-12-18 section 7) is `direct` for its
-  pending commit but counts under the server cap, and stays open (pending
-  bytes) through sealing; a superseded or failed one counts nowhere here.
+  pending commit but counts under the server cap, or as `staged_small` when
+  `small_staged?/1`, and stays open (pending bytes) through sealing; a
+  superseded or failed one counts nowhere here.
 
   `v3_hour: true` adds `v3_hour_bytes`, the plaintext bytes of the format 3
   sessions the user started in the last hour, completed or not (the hourly
@@ -228,6 +241,7 @@ defmodule Engram.Attachments.Uploads do
   @spec open_sessions(map(), keyword()) :: %{
           required(:server) => non_neg_integer(),
           required(:direct) => non_neg_integer(),
+          required(:staged_small) => non_neg_integer(),
           required(:pending_bytes) => non_neg_integer(),
           optional(:v3_hour_bytes) => non_neg_integer()
         }
@@ -236,19 +250,28 @@ defmodule Engram.Attachments.Uploads do
       Repo.with_tenant(user.id, fn -> Repo.one(open_query(user, opts[:v3_hour])) end)
 
     case result do
-      {server, direct, pending} ->
-        %{server: server, direct: direct, pending_bytes: pending}
+      {server, direct, small, pending} ->
+        %{server: server, direct: direct, staged_small: small, pending_bytes: pending}
 
-      {server, direct, pending, v3_hour} ->
-        %{server: server, direct: direct, pending_bytes: pending, v3_hour_bytes: v3_hour}
+      {server, direct, small, pending, v3_hour} ->
+        %{
+          server: server,
+          direct: direct,
+          staged_small: small,
+          pending_bytes: pending,
+          v3_hour_bytes: v3_hour
+        }
     end
   end
 
   defp open_query(user, true) do
+    small = EngramWeb.BodyLimits.max_bytes()
+
     from(u in open_rows(user),
       select:
-        {filter(count(u.id), not u.direct or u.server_seal),
+        {filter(count(u.id), not u.direct or (u.server_seal and u.size_bytes > ^small)),
          filter(count(u.id), u.direct and not u.server_seal),
+         filter(count(u.id), u.server_seal and u.size_bytes <= ^small),
          type(coalesce(sum(u.size_bytes), 0), :integer),
          type(
            fragment(
@@ -261,10 +284,13 @@ defmodule Engram.Attachments.Uploads do
   end
 
   defp open_query(user, _v3_hour) do
+    small = EngramWeb.BodyLimits.max_bytes()
+
     from(u in open_rows(user),
       select:
-        {filter(count(u.id), not u.direct or u.server_seal),
+        {filter(count(u.id), not u.direct or (u.server_seal and u.size_bytes > ^small)),
          filter(count(u.id), u.direct and not u.server_seal),
+         filter(count(u.id), u.server_seal and u.size_bytes <= ^small),
          type(coalesce(sum(u.size_bytes), 0), :integer)}
     )
   end
@@ -668,16 +694,24 @@ defmodule Engram.Attachments.Uploads do
     end
   end
 
-  # The storage half: both calls, every time (an MPU that S3 completed is
-  # NoSuchUpload, an object never assembled is a no-op delete).
   defp clear_staging(%Upload{staging_key: nil}), do: :ok
 
-  defp clear_staging(%Upload{staging_key: key, s3_upload_id: s3_id}) do
+  defp clear_staging(%Upload{staging_key: key, s3_upload_id: s3_id}),
+    do: clear_staging_object(key, s3_id)
+
+  @doc """
+  Deletes one plaintext object from the staging bucket and aborts its
+  multipart upload (nil: none was opened). Both calls, every time: an upload
+  S3 completed is NoSuchUpload, an object never assembled is a no-op delete,
+  and "already gone" is `:ok`.
+  """
+  @spec clear_staging_object(String.t(), String.t() | nil) :: :ok | {:error, term()}
+  def clear_staging_object(key, s3_id) do
     opts = Storage.staging_opts()
     adapter = Storage.adapter()
+    aborted = if s3_id, do: adapter.abort_multipart_upload(key, s3_id, opts), else: :ok
 
-    with :ok <- staging_ok(adapter.abort_multipart_upload(key, s3_id, opts)),
-         do: staging_ok(adapter.delete(key, opts))
+    with :ok <- staging_ok(aborted), do: staging_ok(adapter.delete(key, opts))
   end
 
   defp staging_ok(:ok), do: :ok
