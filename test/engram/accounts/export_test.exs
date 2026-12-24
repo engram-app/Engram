@@ -188,6 +188,15 @@ defmodule Engram.Accounts.ExportTest do
       assert {:error, :too_large} = Export.request(user)
     end
 
+    test "notes count towards the size through the account's own counter" do
+      user = insert(:user)
+      assert %{blocked: nil} = Export.overview(user)
+
+      :ok = Engram.UsageMeters.inc_notes_count(user.id, 10_000_000)
+      assert {:error, :too_large} = Export.request(user)
+      assert %{blocked: :too_large} = Export.overview(user)
+    end
+
     test "failed exports do NOT burn lifetime quota" do
       user = insert(:user)
       _failed = insert_export!(user, :failed)

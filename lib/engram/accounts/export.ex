@@ -12,6 +12,7 @@ defmodule Engram.Accounts.Export do
 
   import Ecto.Query
 
+  alias Engram.Accounts.Export.Estimate
   alias Engram.Accounts.Export.Schema
   alias Engram.Accounts.Export.Store
   alias Engram.Accounts.User
@@ -19,7 +20,6 @@ defmodule Engram.Accounts.Export do
   alias Engram.Repo
   alias Engram.ServiceConfig
   alias Engram.Storage
-  alias Engram.Vaults.Vault
   alias Engram.Workers.AccountExport
 
   # Pre-signed download URL TTL: long enough to start the download, which may
@@ -27,11 +27,6 @@ defmodule Engram.Accounts.Export do
   @download_url_ttl_seconds 300
 
   @ready_ttl_seconds 3 * 86_400
-
-  # Rough per-note overhead to size-estimate the zipped JSON manifest
-  # without summing the actual encrypted ciphertext lengths. 4 KB/note is
-  # generous enough to cover most markdown bodies plus frontmatter.
-  @note_overhead_bytes 4_096
 
   @doc "Seconds a ready export can be downloaded before it is deleted."
   # No `@spec`: a constant body makes pos_integer() a dialyzer `contract_supertype`.
@@ -79,6 +74,11 @@ defmodule Engram.Accounts.Export do
     do: is_nil(at) or DateTime.after?(at, DateTime.utc_now())
 
   def downloadable?(%Schema{}), do: false
+
+  @doc "Why an export failed, where the user can be told more than that it did."
+  @spec failure(Schema.t()) :: :too_large | nil
+  def failure(%Schema{status: :failed, error_reason: "too_large"}), do: :too_large
+  def failure(%Schema{}), do: nil
 
   @spec list(User.t(), pos_integer()) :: [Schema.t()]
   def list(%User{} = user, limit \\ 10) do
@@ -189,22 +189,38 @@ defmodule Engram.Accounts.Export do
   """
   @spec purge(Schema.t(), (Ecto.Changeset.t() -> term())) :: [{map(), term()}]
   def purge(%Schema{} = export, save) do
-    keys = failures(export.s3_keys, &Store.delete/1)
-    uploads = failures(export.s3_upload_ids, &Store.abort/1)
-
-    _ =
-      save.(
-        Schema.changeset(export, %{
-          s3_keys: Enum.map(keys, &elem(&1, 0)),
-          s3_upload_ids: Enum.map(uploads, &elem(&1, 0))
-        })
-      )
-
+    keys = Store.purge(export.s3_keys || [])
+    uploads = Store.purge(export.s3_upload_ids || [])
+    _ = save.(Schema.changeset(export, %{s3_keys: kept(keys), s3_upload_ids: kept(uploads)}))
     keys ++ uploads
   end
 
-  defp failures(entries, delete) do
-    for entry <- entries || [], {:error, reason} <- [delete.(entry)], do: {entry, reason}
+  @doc """
+  `purge/2` for the open uploads alone, of an export whose archives stay:
+  attempts that were cut left them, and they could not be dropped then.
+  """
+  @spec purge_uploads(Schema.t(), (Ecto.Changeset.t() -> term())) :: [{map(), term()}]
+  def purge_uploads(%Schema{} = export, save) do
+    uploads = Store.purge(export.s3_upload_ids || [], export.s3_keys || [])
+    _ = save.(Schema.changeset(export, %{s3_upload_ids: kept(uploads)}))
+    uploads
+  end
+
+  defp kept(failed), do: Enum.map(failed, &elem(&1, 0))
+
+  @doc """
+  Deletes everything stored of the user's exports, for an account being
+  deleted: the rows go with it, so what is returned (for `PurgeExports`) is
+  all that remembers an archive that could not be deleted.
+  """
+  @spec purge_user(Ecto.UUID.t()) :: [map()]
+  def purge_user(user_id) do
+    exports =
+      Repo.with_tenant!(user_id, fn ->
+        Repo.all(from(e in Schema, where: e.user_id == ^user_id))
+      end)
+
+    user_id |> Store.user_entries(exports) |> Store.purge() |> kept()
   end
 
   @doc """
@@ -400,12 +416,12 @@ defmodule Engram.Accounts.Export do
 
   defp retry_at(_user, _reason), do: nil
 
-  # ── Size estimation ──────────────────────────────────────────────
+  # ── Size cap ──────────────────────────────────────────────
 
   defp size_estimate_check(%User{} = user) do
     case Billing.cap(user, :account_export_max_bytes) do
       cap when is_integer(cap) ->
-        if estimate_bytes(user) <= cap,
+        if Estimate.account_bytes(user.id) <= cap,
           do: :ok,
           else: {:error, :too_large}
 
@@ -416,48 +432,5 @@ defmodule Engram.Accounts.Export do
       _ ->
         :ok
     end
-  end
-
-  # Both reads sit inside ONE `with_tenant/2` block. `attachments` and `notes`
-  # both carry FORCE ROW LEVEL SECURITY, and unscoped they returned 0 and 0 —
-  # which is under every cap, so the gate FAILED OPEN and admitted an export
-  # far past `account_export_max_bytes`. A cap must never fail in that
-  # direction. `skip_tenant_check: true` could not help: it suppresses
-  # Engram's application-level tripwire and sets no Postgres session state.
-  defp estimate_bytes(user) do
-    Repo.with_tenant!(user.id, fn ->
-      attachment_bytes(user) + note_overhead(user)
-    end)
-  end
-
-  defp attachment_bytes(user) do
-    Repo.one(
-      from(a in "attachments",
-        join: v in Vault,
-        on: v.id == a.vault_id and is_nil(v.deleted_at),
-        where: a.user_id == type(^user.id, Ecto.UUID) and is_nil(a.deleted_at),
-        select: coalesce(sum(a.size_bytes), 0)
-      )
-    )
-    |> to_integer()
-  end
-
-  defp to_integer(nil), do: 0
-  defp to_integer(n) when is_integer(n), do: n
-  defp to_integer(%Decimal{} = d), do: Decimal.to_integer(d)
-
-  defp note_overhead(user) do
-    count =
-      Repo.one(
-        from(n in "notes",
-          join: v in Vault,
-          on: v.id == n.vault_id and is_nil(v.deleted_at),
-          where:
-            n.user_id == type(^user.id, Ecto.UUID) and n.kind == "note" and is_nil(n.deleted_at),
-          select: count(n.id)
-        )
-      ) || 0
-
-    count * @note_overhead_bytes
   end
 end

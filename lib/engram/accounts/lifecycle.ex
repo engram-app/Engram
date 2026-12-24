@@ -14,6 +14,8 @@ defmodule Engram.Accounts.Lifecycle do
   import Ecto.Query
 
   alias Engram.Accounts
+  alias Engram.Accounts.Export
+  alias Engram.Accounts.Export.Store
   alias Engram.Accounts.User
   alias Engram.Analytics
   alias Engram.Auth.SessionInvalidator
@@ -26,6 +28,7 @@ defmodule Engram.Accounts.Lifecycle do
   alias Engram.Storage
   alias Engram.Workers.AccountDeletedEmail
   alias Engram.Workers.PaddleCancelSubscription
+  alias Engram.Workers.PurgeExports
   alias Engram.Workers.PurgeUserVectors
 
   require Logger
@@ -225,7 +228,7 @@ defmodule Engram.Accounts.Lifecycle do
 
     # Step 3: every per-user storage prefix (attachments, exports, note
     # versions). Retry once on failure.
-    _ = Storage.delete_user_blobs(user.id, &wipe_storage_prefix(user, &1))
+    wiped = Storage.delete_user_blobs(user.id, &wipe_storage_prefix(user, &1))
 
     # Step 3b: staged (MCP) upload plaintext in the staging bucket, which
     # `user_prefixes/1` does not list (spec 2026-12-18 section 10): every
@@ -234,12 +237,11 @@ defmodule Engram.Accounts.Lifecycle do
     # anything a failure leaves.
     :ok = wipe_staging(user)
 
-    # Step 3c: exports in a bucket of their own, which `user_prefixes/1` does
-    # not list either (it covers the ones in the attachments bucket). An export
-    # still being written stops on `deleted_at` and deletes what it stored.
-    _ =
-      if bucket = Storage.export_bucket(),
-        do: wipe_storage_prefix(user, Storage.export_prefix(user.id), bucket: bucket)
+    # Step 3c: exports, wherever their rows say they are (a bucket of their
+    # own, or one that was configured before), open uploads included. What is
+    # left goes to a job queued inside the Step 4 transaction. An export still
+    # being written stops on `deleted_at` and deletes what it stored.
+    exports_left = unwiped_exports(user, wiped) ++ Export.purge_user(user.id)
 
     # Read before Step 4 deletes the row: the answer a delete_account feedback
     # submit stashed there is sent only once the delete commits.
@@ -296,6 +298,7 @@ defmodule Engram.Accounts.Lifecycle do
                   ) do
                {1, _} ->
                  _ = enqueue_vector_purge!(user.id)
+                 _ = enqueue_export_purge!(exports_left)
                  enqueue_owed_jobs!(user, paddle_retry)
 
                {0, _} ->
@@ -469,20 +472,28 @@ defmodule Engram.Accounts.Lifecycle do
     :ok
   end
 
-  # `delete_prefix/2` is optional: an adapter without buckets has only the plain one.
-  defp delete_prefix(prefix, []), do: Storage.adapter().delete_prefix(prefix)
-  defp delete_prefix(prefix, opts), do: Storage.adapter().delete_prefix(prefix, opts)
+  # The exports in the attachments bucket, when Step 3 stopped at them. Its
+  # other prefixes have a backstop, the orphan sweep: that finds a departed
+  # user by `<user_id>/`, which one who only ever wrote notes does not have.
+  defp unwiped_exports(user, wiped) do
+    left = Store.prefix_entry(user.id, nil, nil)
+
+    case wiped do
+      {:error, prefix, _reason} -> if prefix == left["prefix"], do: [left], else: []
+      {:ok, _count} -> []
+    end
+  end
 
   # Single retry on first failure. Second failure: log, and
   # `Storage.delete_user_blobs/2` stops there, leaving `<user_id>/` for the
   # orphan sweep to find and retry.
-  defp wipe_storage_prefix(user, prefix, opts \\ []) do
-    case delete_prefix(prefix, opts) do
+  defp wipe_storage_prefix(user, prefix) do
+    case Storage.adapter().delete_prefix(prefix) do
       {:ok, _count} = ok ->
         ok
 
       {:error, first_reason} ->
-        case delete_prefix(prefix, opts) do
+        case Storage.adapter().delete_prefix(prefix) do
           {:ok, count} ->
             Logger.warning(
               "Storage prefix delete succeeded on retry during hard-delete",
@@ -568,6 +579,16 @@ defmodule Engram.Accounts.Lifecycle do
     case PurgeUserVectors.enqueue(user_id) do
       {:ok, job} -> job
       {:error, reason} -> Repo.rollback({:vector_purge_enqueue, reason})
+    end
+  end
+
+  # Same rule for the exports Step 3c could not delete.
+  defp enqueue_export_purge!([]), do: nil
+
+  defp enqueue_export_purge!(entries) do
+    case PurgeExports.enqueue(entries) do
+      {:ok, job} -> job
+      {:error, reason} -> Repo.rollback({:export_purge_enqueue, reason})
     end
   end
 

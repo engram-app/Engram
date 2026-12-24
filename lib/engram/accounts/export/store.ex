@@ -14,6 +14,7 @@ defmodule Engram.Accounts.Export.Store do
   """
 
   alias Engram.Accounts.Export.InterruptedError
+  alias Engram.Accounts.Export.Schema
   alias Engram.Attachments.Direct
   alias Engram.Storage
 
@@ -94,16 +95,28 @@ defmodule Engram.Accounts.Export.Store do
   @doc """
   Drops an unfinished archive. An upload that is already gone may have been
   completed by a job killed before it could say so: then the archive goes.
+
+  Not when `finished` (archives that must stay) holds one at the same key: a
+  later attempt writes a vault again under the key the dropped one had.
   """
-  @spec abort(entry()) :: :ok | {:error, term()}
-  def abort(%{"key" => key, "upload_id" => id} = entry) when is_binary(key) and is_binary(id) do
+  @spec abort(entry(), [entry()]) :: :ok | {:error, term()}
+  def abort(entry, finished \\ [])
+
+  def abort(%{"key" => key, "upload_id" => id} = entry, finished)
+      when is_binary(key) and is_binary(id) do
     case call(:abort_multipart_upload, [key, id], entry["bucket"]) do
-      {:error, :no_such_upload} -> delete(entry)
+      {:error, :no_such_upload} -> delete_unless(entry, finished)
       other -> other
     end
   end
 
-  def abort(entry), do: delete(entry)
+  def abort(entry, finished), do: delete_unless(entry, finished)
+
+  defp delete_unless(entry, finished) do
+    if Enum.any?(finished, &(&1["key"] == entry["key"] and &1["bucket"] == entry["bucket"])),
+      do: :ok,
+      else: delete(entry)
+  end
 
   @doc "Deletes a finished archive. A missing one is `:ok`."
   @spec delete(entry()) :: :ok | {:error, term()}
@@ -114,23 +127,67 @@ defmodule Engram.Accounts.Export.Store do
   def delete(%{"key" => key} = entry) when is_binary(key),
     do: call(:delete, [key], entry["bucket"])
 
+  # Everything under a prefix (`user_entries/2`).
+  def delete(%{"prefix" => prefix} = entry) when is_binary(prefix) do
+    with {:ok, _} <- call(:delete_prefix, [prefix], entry["bucket"]), do: :ok
+  end
+
   # Malformed (no usable key): the caller keeps it, since the archive may exist.
   def delete(_entry), do: {:error, :missing_key}
+
+  @doc """
+  Deletes `entries`, open uploads and finished archives alike, and returns
+  those that may still exist, each with its reason. The one place that decides
+  what "deleted" means: the row, `ExportExpirySweep`, the account delete and
+  `PurgeExports` all keep exactly what this returns. `finished` as in
+  `abort/2`.
+  """
+  @spec purge([entry()], [entry()]) :: [{entry(), term()}]
+  def purge(entries, finished \\ []) do
+    for entry <- entries, {:error, reason} <- [try_abort(entry, finished)], do: {entry, reason}
+  end
+
+  # A client that raises is storage failing: the entry stays, the others go.
+  defp try_abort(entry, finished) do
+    abort(entry, finished)
+  rescue
+    e -> {:error, e}
+  end
+
+  @doc """
+  All there may be in storage of a user whose exports are `exports`, as entries
+  for `purge/2`: what the rows name, wherever that is, and the user's whole
+  prefix in every export bucket. The prefix in the attachments bucket is not
+  listed: `Engram.Storage.user_prefixes/1` covers it. A malformed row entry is
+  left out, no retry could ever delete it by name.
+  """
+  @spec user_entries(Ecto.UUID.t(), [Schema.t()]) :: [entry()]
+  def user_entries(user_id, exports) do
+    named =
+      exports
+      |> Enum.flat_map(&((&1.s3_upload_ids || []) ++ (&1.s3_keys || [])))
+      |> Enum.filter(&is_binary(&1["key"]))
+
+    buckets = [Storage.export_bucket() | Enum.map(named, & &1["bucket"])]
+
+    named ++
+      for(bucket <- Enum.uniq(buckets), bucket != nil, do: prefix_entry(user_id, nil, bucket))
+  end
+
+  @doc "The entry for all of a user's exports, or of one, in `bucket` (nil: the attachments one)."
+  @spec prefix_entry(Ecto.UUID.t(), Ecto.UUID.t() | nil, String.t() | nil) :: entry()
+  def prefix_entry(user_id, export_id, bucket) do
+    fields = %{"prefix" => Storage.export_prefix(user_id, export_id)}
+    if bucket, do: Map.put(fields, "bucket", bucket), else: fields
+  end
 
   @doc """
   Deletes everything stored for one export, for when its row is gone and
   cannot say what there is.
   """
   @spec delete_all(String.t(), String.t()) :: :ok | {:error, term()}
-  def delete_all(user_id, export_id) do
-    with {:ok, _} <-
-           call(
-             :delete_prefix,
-             [Storage.export_prefix(user_id, export_id)],
-             Storage.export_bucket()
-           ),
-         do: :ok
-  end
+  def delete_all(user_id, export_id),
+    do: delete(prefix_entry(user_id, export_id, Storage.export_bucket()))
 
   @doc """
   Whether a browser can fetch an archive straight from storage. A store behind
