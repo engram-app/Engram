@@ -22,6 +22,7 @@ import {
 	useRenameAttachment,
 	useRenameFolder,
 	useRenameNote,
+	useTreeSoFar,
 	useVaultNotes,
 } from "../api/queries";
 import { uuid7 } from "../crdt/uuid7";
@@ -74,13 +75,14 @@ type DialogState =
 
 export default function FolderTree() {
 	const { t, tn } = useT();
-	const { data: folders, isLoading, isError } = useFolders();
+	const soFar = useTreeSoFar();
+	const { data: folders = soFar?.folders, isLoading, isError } = useFolders();
 	// Every note in the vault, in one array. These three hooks are all views of
 	// the SAME `['vault-tree']` query, so this is one fetch and one observer set
 	// — and the loader below can answer "what is in this folder" synchronously
 	// instead of going and asking for it.
-	const { data: notes = EMPTY_NOTES } = useVaultNotes();
-	const { data: attachments = EMPTY_ATTACHMENTS } = useAttachments();
+	const { data: notes = soFar?.notes ?? EMPTY_NOTES } = useVaultNotes();
+	const { data: attachments = soFar?.attachments ?? EMPTY_ATTACHMENTS } = useAttachments();
 	const allFolders = folders ?? EMPTY_FOLDERS;
 	const { sort, pendingFolderRename, requestFolderRename, clearFolderRename, registerCollapseAll } =
 		useFolderTreeState();
@@ -704,14 +706,14 @@ export default function FolderTree() {
 	// tree grows. Without it these shrink to one line and pull FolderActions +
 	// VaultSwitcher up under the header — on an empty vault, and as a jump on
 	// every vault while it loads.
-	if (isLoading) {
+	if (isLoading && !soFar) {
 		return (
 			<p data-testid="folder-tree-root" className="flex-1 px-3 py-2 text-muted-foreground text-xs">
 				{t("Loading…")}
 			</p>
 		);
 	}
-	if (isError) {
+	if (isError && !soFar) {
 		return (
 			<p data-testid="folder-tree-root" className="flex-1 px-3 py-2 text-destructive text-xs">
 				{t("Failed to load folders.")}
@@ -756,7 +758,9 @@ export default function FolderTree() {
 					<FileDropTargetContext.Provider value={fileDropTarget}>
 						<div style={{ height: virtualizer.getTotalSize(), position: "relative" }}>
 							{isEmpty ? (
-								<p className="px-1 py-0.5 text-muted-foreground text-xs">{t("No notes yet.")}</p>
+								<p className="px-1 py-0.5 text-muted-foreground text-xs">
+									{isLoading ? t("Loading…") : t("No notes yet.")}
+								</p>
 							) : null}
 							{/* One outline around the folder a dragged file would land in: its row
 						    through its last descendant. Rows are fixed-height slots, so the

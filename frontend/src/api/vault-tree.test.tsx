@@ -12,13 +12,16 @@ import {
 	handleFoldersBatch,
 	handleNoteChanged,
 } from "./channel";
+import { ApiError } from "./client";
 import {
 	invalidateVaultTree,
 	type NoteSummary,
 	useAttachments,
 	useFolders,
+	useTreeSoFar,
 	useVaultNotes,
 } from "./queries";
+import { captureServerFeatures, resetServerFeatures } from "./server-features";
 import { dirOf } from "./vault-tree-patch";
 
 // What the sidebar shows for one folder. The tree loader filters the vault's
@@ -835,4 +838,87 @@ describe("folder creates and new attachments patch the tree", () => {
 		);
 		expect(treeCalls()).toBeLessThanOrEqual(2);
 	}, 30_000);
+});
+
+describe("the paged tree", () => {
+	beforeEach(() => captureServerFeatures({ features: { paged_vault_tree: true } }));
+	afterEach(resetServerFeatures);
+
+	const page = (over: object) => ({
+		version: 1,
+		head: 1,
+		next: null,
+		folders: [],
+		notes: [],
+		attachments: [],
+		...over,
+	});
+	const readNotes = () => {
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		return renderHook(() => useVaultNotes(), {
+			wrapper: ({ children }: { children: React.ReactNode }) => (
+				<QueryClientProvider client={client}>{children}</QueryClientProvider>
+			),
+		}).result;
+	};
+
+	it("fills the one tree query from the pages", async () => {
+		activeVault.id = "paged-1";
+		get.mockImplementation(async (path: string) =>
+			path.startsWith("/vault/tree/page")
+				? page({
+						folders: [{ id: "f", name: "Work", parent_id: null }],
+						notes: [{ id: "n", name: "a.md", parent_id: "f", created_at: "s", updated_at: "s" }],
+					})
+				: page({}),
+		);
+		const notes = readNotes();
+		await waitFor(() => expect(notes.current.data?.map((n) => n.path)).toEqual(["Work/a.md"]));
+		expect(get.mock.calls.map(([path]) => path)).not.toContain("/vault/tree");
+	});
+
+	it("shows the rows so far to the sidebar alone", async () => {
+		activeVault.id = "paged-3";
+		let last: ((reply: object) => void) | undefined;
+		get.mockImplementation((path: string) => {
+			const top = page({
+				notes: [{ id: "n", name: "a.md", parent_id: null, created_at: "s", updated_at: "s" }],
+			});
+			if (path.startsWith("/vault/tree/page")) {
+				return new Promise((resolve) => {
+					last = resolve;
+				});
+			}
+			return Promise.resolve(path.startsWith("/vault/tree/children") ? top : page({}));
+		});
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		const { result } = renderHook(() => ({ soFar: useTreeSoFar(), all: useVaultNotes().data }), {
+			wrapper: ({ children }: { children: React.ReactNode }) => (
+				<QueryClientProvider client={client}>{children}</QueryClientProvider>
+			),
+		});
+		await waitFor(() => expect(result.current.soFar?.notes.map((n) => n.path)).toEqual(["a.md"]));
+		expect(result.current.all).toBeUndefined();
+
+		await waitFor(() => expect(last).toBeDefined());
+		last?.(
+			page({
+				notes: [{ id: "m", name: "b.md", parent_id: null, created_at: "s", updated_at: "s" }],
+			}),
+		);
+		await waitFor(() => expect(result.current.all?.map((n) => n.path)).toEqual(["a.md", "b.md"]));
+		expect(result.current.soFar).toBeUndefined();
+	});
+
+	it("reads the whole tree from a server without the pages", async () => {
+		activeVault.id = "paged-2";
+		get.mockImplementation(async (path: string) => {
+			if (path === "/vault/tree") {
+				return BASE_TREE;
+			}
+			throw new ApiError(404, "not found");
+		});
+		const notes = readNotes();
+		await waitFor(() => expect(notes.current.data).toHaveLength(BASE_TREE.notes.length));
+	});
 });

@@ -3,6 +3,7 @@ import {
 	type MutationFunction,
 	type QueryClient,
 	type QueryFunctionContext,
+	skipToken,
 	type UseMutationOptions,
 	useMutation,
 	useQuery,
@@ -39,6 +40,8 @@ import { crdtCreateNote, crdtCreateNoteWithContent, crdtDeleteNote } from "./cha
 import { ApiError, api, isNotFound, UnsentNoteError } from "./client";
 import { CrdtOpError, isNameTaken, isPermanentJoinRefusal, toastJoinRefused } from "./crdt-ops";
 import { withVault } from "./request-vault";
+import { pagedTreeEnabled } from "./server-features";
+import { readTreeCopy, type TreeProgress } from "./tree-store/read";
 import {
 	type AttachmentEvent,
 	applyAttachmentEvents,
@@ -253,6 +256,13 @@ let treeInvalidationGen = 0;
 // already-correct steady-state path, never to a hang.
 const MAX_STALE_TREE_REFETCHES = 3;
 
+const treeSoFarKey = (vaultId: string | null | undefined) =>
+	["vault-tree-so-far", vaultId] as const;
+
+function readWholeTree(vaultId: string | null, signal: AbortSignal): Promise<VaultTree> {
+	return withVault(vaultId, () => api.get<VaultTree>("/vault/tree", { signal }));
+}
+
 /**
  * Fetch the vault tree, re-fetching if an invalidation landed mid-flight.
  *
@@ -292,9 +302,33 @@ async function fetchVaultTreeFresh({
 	let buffer = openTreeEventBuffer(vaultId);
 	let landed = false;
 	let seen = treeInvalidationGen;
+	const partKey = treeSoFarKey(vaultId);
+	const progress: TreeProgress = {
+		// `updatedAt: 0`: shown at once, still due for the read under way.
+		whole: (tree) => {
+			if (!signal.aborted && client.getQueryData(queryKey) === undefined) {
+				client.setQueryData(queryKey, rebasePendingTreeWrites(client, vaultId, tree), {
+					updatedAt: 0,
+				});
+			}
+		},
+		part: (tree) => {
+			if (!signal.aborted) {
+				client.setQueryData(partKey, tree);
+			}
+		},
+	};
 	try {
 		const read = () =>
-			withVault(vaultId ?? null, () => api.get<VaultTree>("/vault/tree", { signal }));
+			vaultId && pagedTreeEnabled()
+				? readTreeCopy(vaultId, signal, progress).catch((error: unknown) => {
+						// A server without the paged reads (one rolled back).
+						if (isNotFound(error)) {
+							return readWholeTree(vaultId, signal);
+						}
+						throw error;
+					})
+				: readWholeTree(vaultId ?? null, signal);
 		let tree = await read();
 		let patched = replayTreeEvents(tree, buffer);
 		for (
@@ -318,6 +352,9 @@ async function fetchVaultTreeFresh({
 		landed = true;
 		return rebasePendingTreeWrites(client, vaultId, patched ?? tree);
 	} finally {
+		if (landed) {
+			client.removeQueries({ queryKey: partKey, exact: true });
+		}
 		if (treeEventBuffers.get(vaultId) === buffer) {
 			treeEventBuffers.delete(vaultId);
 			// A cancel drops events nothing else holds: it reverts to data that may
@@ -683,6 +720,36 @@ export function useFolders(ofVault?: string | null) {
 		enabled: Boolean(vaultId),
 		select: selectFolders,
 	});
+}
+
+/** The rows of a first load still running, for the sidebar; undefined otherwise.
+ *  Everything else waits for the whole tree, or it would call an item missing
+ *  that has not come yet. */
+export function useTreeSoFar() {
+	const vaultId = useActiveVaultId();
+	const { data: tree } = useQuery<VaultTree>({
+		queryKey: treeSoFarKey(vaultId),
+		queryFn: skipToken,
+	});
+	return useMemo(
+		() =>
+			tree && {
+				folders: selectFolders(tree),
+				notes: selectAllNotes(tree),
+				attachments: selectAttachments(tree),
+			},
+		[tree],
+	);
+}
+
+/** True once the server gave a note for this id. Known long before the list of
+ *  a big vault is. */
+export function useIsNote(id: string | undefined, { enabled }: { enabled: boolean }): boolean {
+	const vaultId = useActiveVaultId();
+	return useQuery({
+		...noteQueryOptions(vaultId, id ?? ""),
+		enabled: enabled && Boolean(vaultId && id),
+	}).isSuccess;
 }
 
 export function useFolderNotes(folder: string, options?: { enabled?: boolean }) {

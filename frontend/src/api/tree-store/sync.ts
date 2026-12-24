@@ -76,6 +76,8 @@ export interface TreeStore {
 export interface TreeApi {
 	page(cursor: string | null): Promise<TreePage>;
 	changes(since: number, cursor: string | null): Promise<TreePage>;
+	/** What is at the top of the vault, for the first look at it. */
+	top?(): Promise<TreePage>;
 }
 
 /** What one page does to the rows. A tombstone may name a row never held. */
@@ -104,7 +106,7 @@ export function pageRows(page: TreePage): { put: TreeRow[]; drop: string[] } {
 export async function syncTree(
 	store: TreeStore,
 	api: TreeApi,
-	opts: { now?: () => number; onPage?: (state: SyncState) => void } = {},
+	opts: { now?: () => number; onPage?: (state: SyncState) => Promise<void> } = {},
 ): Promise<void> {
 	const now = opts.now ?? Date.now;
 	let state = await store.state();
@@ -117,8 +119,14 @@ export async function syncTree(
 	const save = async (page: TreePage, next: SyncState, dropOlder: boolean) => {
 		await store.write({ ...pageRows(page), gen: next.gen, dropOlder, state: next });
 		state = next;
-		opts.onPage?.(next);
+		await opts.onPage?.(next);
 	};
+
+	if (api.top && state.walk && !state.walk.cursor && state.walkedAt === null) {
+		const page = checked(await api.top());
+		// The walk brings these rows again; this reply's head is the first one.
+		await save(page, { ...state, walk: { ...state.walk, head: page.head } }, false);
+	}
 
 	let walks = 0;
 	while (true) {
@@ -164,4 +172,10 @@ export async function syncTree(
 			return;
 		}
 	}
+}
+
+/** Forget how far the copy is, keep its rows until the new walk ends. */
+export async function restartTree(store: TreeStore): Promise<void> {
+	const state = startWalk(await store.state());
+	await store.write({ put: [], drop: [], gen: state.gen, dropOlder: false, state });
 }

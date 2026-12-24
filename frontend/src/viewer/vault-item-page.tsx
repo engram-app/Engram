@@ -1,7 +1,7 @@
 import { lazy, Suspense } from "react";
 import { useParams } from "react-router";
 import { whenLoaded } from "@/lib/when-loaded";
-import { useAttachments } from "../api/queries";
+import { useAttachments, useIsNote } from "../api/queries";
 import LoadingPane from "./loading-pane";
 import { NotePage } from "./note-chunks";
 
@@ -18,16 +18,19 @@ const AttachmentPage = lazy(() => whenLoaded(import("./attachment-page")));
 export default function VaultItemPage() {
 	const { itemId: id } = useParams();
 	const { data: attachments, isLoading } = useAttachments();
+	const waiting = isLoading && !attachments;
+	const isNote = useIsNote(id, { enabled: waiting });
 
 	// Until the attachments list has loaded we can't tell a note id from an
 	// attachment id, so wait — don't guess "note" and mount NotePage, which would
 	// fire a doomed GET /notes/:id for an attachment id and flash a 404 error on a
 	// valid attachment deep-link. The list is warm from the sidebar on in-app nav,
-	// so this only briefly gates a cold deep-link / hard refresh. (If the list
+	// so this only briefly gates a cold deep-link / hard refresh, and a note opens
+	// as soon as its own request answers. (If the list
 	// outright failed, `attachments` is undefined → we fall through to NotePage,
 	// the common case — an accepted degradation since a failed list already breaks
 	// the sidebar.)
-	if (isLoading && !attachments) {
+	if (waiting && !isNote) {
 		return <LoadingPane />;
 	}
 	const isAttachment = attachments?.some((a) => a.id === id) ?? false;

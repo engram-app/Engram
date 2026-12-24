@@ -1,0 +1,124 @@
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { wipeCrdtIndexedDb } from "@/crdt/idb-wipe";
+import { ApiError } from "../client";
+import type { VaultTree } from "../queries";
+import { TREE_IDB_PREFIX } from "./idb";
+import { readTreeCopy } from "./read";
+
+const { get } = vi.hoisted(() => ({ get: vi.fn() }));
+vi.mock("../client", async () => ({
+	...(await vi.importActual<typeof import("../client")>("../client")),
+	api: { get },
+}));
+
+const VAULT = "v1";
+const { signal } = new AbortController();
+const note = (id: string) => ({
+	id,
+	name: `${id}.md`,
+	parent_id: null,
+	created_at: "s",
+	updated_at: "s",
+});
+const reply = (over: object) => ({
+	version: 1,
+	head: 5,
+	next: null,
+	skipped: 0,
+	folders: [],
+	notes: [],
+	attachments: [],
+	...over,
+});
+const asked = () => get.mock.calls.map(([path]) => path);
+const names = (tree: VaultTree) => tree.notes.map((n) => n.path).sort();
+const progress = { whole: vi.fn(), part: vi.fn() };
+const paths = async () => names(await readTreeCopy(VAULT, signal, progress));
+
+/** Two pages of one note each, then no changes. */
+function serve(path: string) {
+	if (path === "/vault/tree/children?ids=root") {
+		return reply({ notes: [note("a")] });
+	}
+	if (path === "/vault/tree/page") {
+		return reply({ notes: [note("a")], next: "p2" });
+	}
+	if (path === "/vault/tree/page?cursor=p2") {
+		return reply({ notes: [note("b")] });
+	}
+	return reply({});
+}
+
+beforeEach(async () => {
+	await wipeCrdtIndexedDb();
+	get.mockReset();
+	progress.whole.mockReset();
+	progress.part.mockReset();
+	get.mockImplementation(async (path: string) => serve(path));
+});
+
+afterEach(() => {
+	vi.unstubAllGlobals();
+});
+
+it("reads the vault once, then only what changed", async () => {
+	expect(await paths()).toEqual(["a.md", "b.md"]);
+	expect(asked()).toEqual([
+		"/vault/tree/children?ids=root",
+		"/vault/tree/page",
+		"/vault/tree/page?cursor=p2",
+		"/vault/tree/changes?since=5",
+	]);
+
+	get.mockClear();
+	get.mockResolvedValue(reply({ head: 7, notes: [{ id: "a", deleted: true }, note("c")] }));
+	expect(await paths()).toEqual(["b.md", "c.md"]);
+	expect(asked()).toEqual(["/vault/tree/changes?since=5"]);
+});
+
+it("walks again when the server cannot read a stored bookmark", async () => {
+	get.mockResolvedValueOnce(reply({}));
+	get.mockResolvedValueOnce(reply({ notes: [note("old")], next: "gone" }));
+	get.mockRejectedValueOnce(new Error("offline"));
+	await expect(paths()).rejects.toThrow("offline");
+
+	get.mockRejectedValueOnce(new ApiError(400, "invalid_cursor"));
+	expect(await paths()).toEqual(["a.md", "b.md"]);
+});
+
+it("keeps the copy in memory when IndexedDB does not work", async () => {
+	vi.stubGlobal("indexedDB", undefined);
+	expect(await paths()).toEqual(["a.md", "b.md"]);
+	get.mockClear();
+	expect(await paths()).toEqual(["a.md", "b.md"]);
+	expect(asked()).toEqual(["/vault/tree/changes?since=5"]);
+});
+
+it("deletes the copy at sign-out", async () => {
+	await paths();
+	const name = TREE_IDB_PREFIX + VAULT;
+	expect((await indexedDB.databases()).map((d) => d.name)).toContain(name);
+	await wipeCrdtIndexedDb();
+	expect((await indexedDB.databases()).map((d) => d.name)).not.toContain(name);
+});
+
+it("stores nothing that arrives after a sign-out", async () => {
+	get.mockImplementationOnce(async () => {
+		await wipeCrdtIndexedDb();
+		return reply({ notes: [note("secret")] });
+	});
+	await expect(paths()).rejects.toThrow("signed out");
+	expect(await paths()).toEqual(["a.md", "b.md"]);
+});
+
+it("shows a first load as it comes, and the last copy at once after that", async () => {
+	await paths();
+	expect(progress.part.mock.calls.map(([tree]) => names(tree))).toEqual([["a.md"], ["a.md"]]);
+	expect(progress.whole).not.toHaveBeenCalled();
+
+	progress.part.mockReset();
+	get.mockRejectedValueOnce(new Error("offline"));
+	await expect(paths()).rejects.toThrow("offline");
+	expect(progress.whole.mock.calls.map(([tree]) => names(tree))).toEqual([["a.md", "b.md"]]);
+	expect(progress.part).not.toHaveBeenCalled();
+});

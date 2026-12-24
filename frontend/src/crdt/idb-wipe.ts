@@ -1,3 +1,5 @@
+import { TREE_IDB_PREFIX } from "@/api/tree-store/idb";
+import { forgetMemoryCopies } from "@/api/tree-store/memory";
 import { forgetCrdtDbs, knownCrdtDbs } from "./idb-registry";
 import { CRDT_IDB_PREFIX } from "./manager";
 import { QUEUE_DB_NAME } from "./op-queue-persist";
@@ -32,7 +34,7 @@ function deleteDb(name: string, attempt = 1): Promise<void> {
 	});
 }
 
-/** Delete every CRDT IndexedDB database (all vaults). Called on logout / user
+/** Delete every CRDT IndexedDB database and every copy of a vault's tree (all vaults). Called on logout / user
  *  switch so plaintext note content does not outlive the session on a shared
  *  machine.
  *
@@ -49,6 +51,7 @@ function deleteDb(name: string, attempt = 1): Promise<void> {
  *  database that does not exist is a no-op, so over-listing is free. */
 export async function wipeCrdtIndexedDb(): Promise<void> {
 	markWiped(); // before anything is gone
+	forgetMemoryCopies();
 	if (typeof indexedDB === "undefined") {
 		return;
 	}
@@ -64,7 +67,7 @@ export async function wipeCrdtIndexedDb(): Promise<void> {
 	if (typeof indexedDB.databases === "function") {
 		const dbs = await indexedDB.databases();
 		for (const d of dbs) {
-			if (d.name?.startsWith(CRDT_IDB_PREFIX)) {
+			if (d.name?.startsWith(CRDT_IDB_PREFIX) || d.name?.startsWith(TREE_IDB_PREFIX)) {
 				names.add(d.name);
 			}
 		}

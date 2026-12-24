@@ -21,8 +21,10 @@ vi.mock("./attachment-page", () => ({ default: () => <div data-testid="attachmen
 
 let mockAttachments: AttachmentSummary[] | undefined = [];
 let mockLoading = false;
+let mockIsNote = false;
 vi.mock("../api/queries", () => ({
 	useAttachments: () => ({ data: mockAttachments, isLoading: mockLoading }),
+	useIsNote: (_id: string, { enabled }: { enabled: boolean }) => enabled && mockIsNote,
 }));
 
 const att = (id: string): AttachmentSummary => ({
@@ -37,6 +39,7 @@ const att = (id: string): AttachmentSummary => ({
 beforeEach(() => {
 	mockAttachments = [];
 	mockLoading = false;
+	mockIsNote = false;
 });
 
 function renderAt(id: string) {
@@ -78,4 +81,12 @@ it("waits (no NotePage) while the attachments list is still loading on a cold de
 	expect(screen.getByRole("status")).toBeInTheDocument();
 	expect(screen.queryByTestId("note-page")).not.toBeInTheDocument();
 	expect(screen.queryByTestId("attachment-page")).not.toBeInTheDocument();
+});
+
+it("opens a note before the list has loaded, once its own request answers", async () => {
+	mockAttachments = undefined;
+	mockLoading = true;
+	mockIsNote = true;
+	renderAt("note-1");
+	expect(await screen.findByTestId("note-page")).toBeInTheDocument();
 });

@@ -1,6 +1,8 @@
 import type { TreeRow } from "./rows";
 import type { SyncState, TreeStore, TreeWrite } from "./sync";
 
+const copies = new Map<string, MemoryTreeStore>();
+
 /** The copy for a browser with no IndexedDB: same rules, gone with the page. */
 export class MemoryTreeStore implements TreeStore {
 	private readonly held = new Map<string, { row: TreeRow; gen: number }>();
@@ -31,4 +33,16 @@ export class MemoryTreeStore implements TreeStore {
 		this.at = state;
 		return Promise.resolve();
 	}
+}
+
+/** The vault's copy in memory, made on first use. */
+export function memoryCopy(vaultId: string): MemoryTreeStore {
+	const store = copies.get(vaultId) ?? new MemoryTreeStore();
+	copies.set(vaultId, store);
+	return store;
+}
+
+/** For the sign-out wipe. */
+export function forgetMemoryCopies(): void {
+	copies.clear();
 }

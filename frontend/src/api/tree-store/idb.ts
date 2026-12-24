@@ -1,3 +1,5 @@
+import { rememberCrdtDb } from "@/crdt/idb-registry";
+import { LocalStoreError } from "@/crdt/local-store";
 import type { TreeRow } from "./rows";
 import type { SyncState, TreeStore, TreeWrite } from "./sync";
 
@@ -12,14 +14,34 @@ interface Held {
 	row: TreeRow;
 }
 
-function ask<T>(req: IDBRequest<T>): Promise<T> {
+/** Every failure is a `LocalStoreError`, also the throw of a closed handle:
+ *  the caller tells "this browser" from "the server" by it. */
+function attempt<T>(
+	run: (resolve: (value: T) => void, reject: (cause: unknown) => void) => void,
+): Promise<T> {
 	return new Promise((resolve, reject) => {
+		const fail = (cause: unknown) => reject(new LocalStoreError(cause));
+		try {
+			run(resolve, fail);
+		} catch (cause) {
+			fail(cause);
+		}
+	});
+}
+
+function ask<T>(start: () => IDBRequest<T>): Promise<T> {
+	return attempt((resolve, reject) => {
+		const req = start();
 		req.onsuccess = () => resolve(req.result);
 		req.onerror = () => reject(req.error);
 	});
 }
 
-/** The copy in IndexedDB: one database per user and vault. */
+/** Names here are file and folder names, so the sign-out wipe deletes every
+ *  database under this prefix. */
+export const TREE_IDB_PREFIX = "engram-tree/";
+
+/** The copy in IndexedDB: one database per vault. */
 export class IdbTreeStore implements TreeStore {
 	private constructor(private readonly db: IDBDatabase) {
 		// A sign-out wipe or a newer build in another tab must not wait for us.
@@ -27,7 +49,9 @@ export class IdbTreeStore implements TreeStore {
 	}
 
 	/** Null when this browser has no usable IndexedDB. */
-	static open(name: string): Promise<IdbTreeStore | null> {
+	static open(vaultId: string): Promise<IdbTreeStore | null> {
+		const name = TREE_IDB_PREFIX + vaultId;
+		rememberCrdtDb(name); // before it exists, or a wipe could miss it
 		return new Promise((resolve) => {
 			let req: IDBOpenDBRequest;
 			try {
@@ -51,19 +75,19 @@ export class IdbTreeStore implements TreeStore {
 	}
 
 	async state(): Promise<SyncState | null> {
-		const at = await ask<SyncState | undefined>(
+		const at = await ask<SyncState | undefined>(() =>
 			this.db.transaction(META).objectStore(META).get(STATE),
 		);
 		return at ?? null;
 	}
 
 	async rows(): Promise<TreeRow[]> {
-		const all = await ask<Held[]>(this.db.transaction(ROWS).objectStore(ROWS).getAll());
+		const all = await ask<Held[]>(() => this.db.transaction(ROWS).objectStore(ROWS).getAll());
 		return all.map((h) => h.row);
 	}
 
 	write({ put, gen, drop, dropOlder, state }: TreeWrite): Promise<void> {
-		return new Promise((resolve, reject) => {
+		return attempt<void>((resolve, reject) => {
 			const tx = this.db.transaction([ROWS, META], "readwrite");
 			tx.oncomplete = () => resolve();
 			tx.onabort = () => reject(tx.error);
