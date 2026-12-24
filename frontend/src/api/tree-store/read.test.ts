@@ -3,7 +3,7 @@ import { wipeCrdtIndexedDb } from "@/crdt/idb-wipe";
 import { STORE_WAIT_MS } from "@/crdt/local-store";
 import { ApiError } from "../client";
 import type { VaultTree } from "../queries";
-import { TREE_IDB_PREFIX } from "./idb";
+import { IdbTreeStore, TREE_IDB_PREFIX } from "./idb";
 import { readTreeCopy } from "./read";
 
 const { get } = vi.hoisted(() => ({ get: vi.fn() }));
@@ -126,6 +126,20 @@ it("shows a first load as it comes, and the last copy at once after that", async
 	await expect(paths()).rejects.toThrow("offline");
 	expect(progress.whole.mock.calls.map(([tree]) => names(tree))).toEqual([["a.md", "b.md"]]);
 	expect(progress.part).not.toHaveBeenCalled();
+});
+
+it("reads the copy once when nothing changed, again when something did", async () => {
+	await paths();
+	const rows = vi.spyOn(IdbTreeStore.prototype, "rows");
+	const tree = await readTreeCopy(VAULT, signal, progress);
+	expect(rows).toHaveBeenCalledTimes(1);
+	expect(tree).toBe(progress.whole.mock.calls[0]?.[0]);
+
+	progress.whole.mockReset();
+	get.mockResolvedValue(reply({ head: 7, notes: [note("c")] }));
+	expect(await paths()).toEqual(["a.md", "b.md", "c.md"]);
+	expect(rows).toHaveBeenCalledTimes(3);
+	rows.mockRestore();
 });
 
 it("shows the last copy while another tab holds the lock", async () => {

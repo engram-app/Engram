@@ -70,6 +70,17 @@ import {
 	upsertNote,
 } from "./vault-tree-patch";
 
+/** `select` runs once for every hook in use: the ones that build a new list from
+ *  a big vault share it. A tree is never edited in place, so it can be the key. */
+function oncePerTree<T>(build: (tree: VaultTree) => T): (tree: VaultTree) => T {
+	const built = new WeakMap<VaultTree, { value: T }>();
+	return (tree) => {
+		const known = built.get(tree) ?? { value: build(tree) };
+		built.set(tree, known);
+		return known.value;
+	};
+}
+
 // Hoisted so React Query treats the select identity as stable; otherwise an
 // inline arrow re-runs every render and returns a fresh array, breaking
 // memoized consumers (e.g. useEngramTree's rebuild useEffect).
@@ -87,13 +98,14 @@ import {
  * picker and the attachment upload dialog all read the raw list and quietly
  * lost those folders. One select, one answer to "what folders are there".
  */
-const selectFolders = (tree: VaultTree): Folder[] =>
+const selectFolders = oncePerTree((tree): Folder[] =>
 	synthesizeFolders(
 		tree.folders
 			.filter((f) => f.name !== "")
 			.map((f) => ({ ...f, id: f.id ?? syntheticFolderId(f.name) })),
 		tree.attachments,
-	);
+	),
+);
 
 const selectNotes = (data: { notes: NoteSummary[] }) => data.notes;
 
@@ -102,7 +114,7 @@ const selectAttachments = (tree: VaultTree): AttachmentSummary[] => tree.attachm
 // Every note in the vault, in the shape list consumers render. The sidebar
 // tree takes this whole array and filters per folder itself, which is cheaper
 // than a query per folder and cannot go stale relative to its siblings.
-const selectAllNotes = (tree: VaultTree): NoteSummary[] => tree.notes.map(treeNoteToSummary);
+const selectAllNotes = oncePerTree((tree): NoteSummary[] => tree.notes.map(treeNoteToSummary));
 
 // `ManifestNote` is `{ id, path }`; the tree rows carry those plus timestamps,
 // which callers ignore.

@@ -49,17 +49,29 @@ async function isWhole(store: TreeStore): Promise<boolean> {
 	return ((await store.state())?.walkedAt ?? null) !== null;
 }
 
+/** A tree built from the copy, and how far the copy was BEFORE it was read. */
+interface Built {
+	tree: VaultTree;
+	state: SyncState;
+}
+
+const sameRows = (a: SyncState, b: SyncState | null): boolean =>
+	a.gen === b?.gen && a.since === b.since && a.changes === b.changes && a.walkedAt === b.walkedAt;
+
 /** `check` throws when the rows read may no longer be shown. */
 async function showCopy(
 	store: TreeStore,
 	progress: TreeProgress,
 	check: () => void,
-): Promise<void> {
-	if (progress.wanted() && (await isWhole(store))) {
-		const rows = await store.rows();
-		check();
-		progress.whole(toVaultTree(rows));
+): Promise<Built | null> {
+	const state = await store.state();
+	if (!(progress.wanted() && state) || state.walkedAt === null) {
+		return null;
 	}
+	const tree = toVaultTree(await store.rows());
+	check();
+	progress.whole(tree);
+	return { tree, state };
 }
 
 async function syncAndRead(
@@ -67,9 +79,11 @@ async function syncAndRead(
 	from: TreeApi,
 	progress: TreeProgress,
 	check: () => void,
+	shownBefore: Built | null,
 ): Promise<VaultTree> {
 	const first = !(await isWhole(store));
-	await showCopy(store, progress, check); // another tab may have finished one meanwhile
+	// Another tab may have finished one meanwhile.
+	const built = shownBefore ?? (await showCopy(store, progress, check));
 	// After pages 1, 2, 4, 8...: building the tree costs all rows so far.
 	let pages = 0;
 	let shown = 0;
@@ -90,7 +104,11 @@ async function syncAndRead(
 		await restartTree(store);
 		await syncTree(store, from);
 	}
-	return toVaultTree(await store.rows());
+	// Most visits find nothing new: reading and building it all again is the
+	// slowest part of them.
+	return built && sameRows(built.state, await store.state())
+		? built.tree
+		: toVaultTree(await store.rows());
 }
 
 /** Shows the tree while it is brought up to date. */
@@ -118,8 +136,8 @@ export async function readTreeCopy(
 	const from = treeApi(vaultId, signal, stopIfWiped);
 	const read = async (store: TreeStore) => {
 		// Before the lock is ours: another tab may hold it for a whole walk.
-		await showCopy(store, progress, stopIfWiped);
-		return alone(vaultId, signal, () => syncAndRead(store, from, progress, stopIfWiped));
+		const built = await showCopy(store, progress, stopIfWiped);
+		return alone(vaultId, signal, () => syncAndRead(store, from, progress, stopIfWiped, built));
 	};
 	const kept = await IdbTreeStore.open(vaultId);
 	if (kept) {

@@ -43,13 +43,12 @@ export function synthesizeFolders(real: Folder[], attachments: AttachmentSummary
 	// Every folder path we must represent, plus all of its ancestor prefixes —
 	// sourced from both the real folder names and the attachment directories.
 	const paths = new Set<string>();
+	// Upwards, and only as far as is new: a path in the set has its ancestors there.
 	const addPrefixes = (full: string) => {
-		if (!full) {
-			return;
-		}
-		const segments = full.split("/");
-		for (let i = 1; i <= segments.length; i++) {
-			paths.add(segments.slice(0, i).join("/"));
+		let path = full;
+		while (path && !paths.has(path)) {
+			paths.add(path);
+			path = path.slice(0, Math.max(path.lastIndexOf("/"), 0));
 		}
 	};
 	for (const f of real) {
@@ -67,17 +66,25 @@ export function synthesizeFolders(real: Folder[], attachments: AttachmentSummary
 	const idFor = (name: string): string => realByName.get(name)?.id ?? syntheticFolderId(name);
 
 	// Emit shallow-first so parents precede children in the output.
-	return [...paths]
-		.sort((x, y) => x.split("/").length - y.split("/").length)
-		.map((name) => {
-			const realFolder = realByName.get(name);
-			const slash = name.lastIndexOf("/");
-			const parentName = slash < 0 ? null : name.slice(0, slash);
-			return {
-				id: idFor(name),
-				parent_id: parentName === null ? null : idFor(parentName),
-				name,
-				count: realFolder ? realFolder.count : 0,
-			};
-		});
+	const byDepth: string[][] = [];
+	for (const name of paths) {
+		const depth = name.split("/").length;
+		const same = byDepth[depth];
+		if (same) {
+			same.push(name);
+		} else {
+			byDepth[depth] = [name];
+		}
+	}
+	return byDepth.flat().map((name) => {
+		const realFolder = realByName.get(name);
+		const slash = name.lastIndexOf("/");
+		const parentName = slash < 0 ? null : name.slice(0, slash);
+		return {
+			id: idFor(name),
+			parent_id: parentName === null ? null : idFor(parentName),
+			name,
+			count: realFolder ? realFolder.count : 0,
+		};
+	});
 }
