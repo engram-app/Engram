@@ -25,7 +25,7 @@ defmodule Engram.Vector.FilterRoundtripTest do
   @vector List.duplicate(0.1, @dims)
 
   setup_all do
-    ServiceConfig.put_override(:qdrant_url, qdrant_url())
+    ServiceConfig.put_override(:qdrant_url, Engram.QdrantIntegration.url())
 
     col =
       "engram_rt_#{System.get_env("MIX_TEST_PARTITION")}_#{System.unique_integer([:positive])}_" <>
@@ -40,7 +40,7 @@ defmodule Engram.Vector.FilterRoundtripTest do
   end
 
   setup do
-    ServiceConfig.put_override(:qdrant_url, qdrant_url())
+    ServiceConfig.put_override(:qdrant_url, Engram.QdrantIntegration.url())
     Engram.Cache.clear_local(:note_id_filter)
     on_exit(fn -> Engram.Cache.clear_local(:note_id_filter) end)
     :ok
@@ -154,8 +154,10 @@ defmodule Engram.Vector.FilterRoundtripTest do
     # "no", so the very next filtered search takes the `n` scope.
     test "without the n index: ensure_collection rebuilds it and turns the n scope on",
          %{col: col} do
-      {:ok, %{status: 200}} = Req.delete("#{qdrant_url()}/collections/#{col}/index/n?wait=true")
-      url = qdrant_url()
+      {:ok, %{status: 200}} =
+        Req.delete("#{Engram.QdrantIntegration.url()}/collections/#{col}/index/n?wait=true")
+
+      url = Engram.QdrantIntegration.url()
 
       on_exit(fn ->
         ServiceConfig.put_override(:qdrant_url, url)
@@ -181,7 +183,7 @@ defmodule Engram.Vector.FilterRoundtripTest do
          %{col: col} do
       for {field, schema} <- [{"p", "keyword"}, {"fa[].k", "keyword"}] do
         {:ok, %{status: 200}} =
-          Req.put("#{qdrant_url()}/collections/#{col}/index?wait=true",
+          Req.put("#{Engram.QdrantIntegration.url()}/collections/#{col}/index?wait=true",
             json: %{field_name: field, field_schema: schema}
           )
       end
@@ -207,10 +209,5 @@ defmodule Engram.Vector.FilterRoundtripTest do
   defp schema(col) do
     {:ok, info} = Qdrant.collection_info(col)
     info["payload_schema"]
-  end
-
-  defp qdrant_url do
-    System.get_env("QDRANT_URL") ||
-      Application.get_env(:engram, :qdrant_url, "http://localhost:6333")
   end
 end

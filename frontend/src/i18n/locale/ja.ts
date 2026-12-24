@@ -1135,10 +1135,26 @@ export default {
 		"新しいメールアドレスを確認するために、送信したコードを入力してください",
 	"New email": "新しいメールアドレス",
 	"Update email": "メールアドレスを更新",
+	"Export your data": "データの書き出し",
+	"You get one zip per vault, with all its notes and files.":
+		"各保管庫ごとに1つのzipファイルが作成され、すべてのノートとファイルが含まれます。",
+	"We make your export in the background. Large vaults take longer.":
+		"エクスポートはバックグラウンドで実行されます。大きな保管庫では時間がかかります。",
+	"We email you when it is ready. You can close this page.":
+		"準備が完了したら、メールでお知らせします。このページを閉じても構いません。",
+	"Come back to this page to see when it is ready.":
+		"準備が完了したかどうかを確認するには、このページに戻ってください。",
+	"Download it here within 3 days. After that we delete it.":
+		"3日以内にこちらからダウンロードしてください。それ以降は削除します。",
+	"Your plan includes one export.": "契約プランには1回のエクスポートが含まれます。",
+	"You can export once every 24 hours.": "24時間ごとに1回のエクスポートが可能です。",
+	"Start export": "エクスポートを開始",
 	Export: "エクスポート",
 	"Exporting...": "エクスポート中...",
 	"Could not start the export. Try again.":
 		"エクスポートを開始できませんでした。もう一度お試しください。",
+	"We are making your export. We will email you when it is ready.":
+		"エクスポートを実行中です。準備が完了したら、メールでお知らせします。",
 	"We are making your export. You can close this page and come back.":
 		"エクスポート処理中です。このページを閉じても、後で戻って来られます。",
 	"One of your vaults is too large to export.":
@@ -1155,7 +1171,6 @@ export default {
 	"Download {name}": "{name} をダウンロード",
 	"Could not download the export. Try again.":
 		"エクスポートのダウンロードに失敗しました。もう一度お試しください。",
-	"Export your data": "データの書き出し",
 	"Get a zip of all notes and files in each vault.":
 		"各保管庫内のすべてのノートとファイルをまとめてzipファイルで取得します。",
 	"Download a copy first. Deleting your account deletes the export too.":

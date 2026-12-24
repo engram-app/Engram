@@ -36,15 +36,25 @@ defmodule Engram.Vector.PointIds do
   and the failure mode is the query raising mid-walk.
   """
   @spec known([String.t()]) :: MapSet.t(String.t())
-  def known(ids) do
-    repo = Repo.maintenance()
+  def known(ids), do: named(Repo.maintenance(), ids, ChunkPoint)
 
+  @doc """
+  The ids among `ids` whose row says it has no point on purpose
+  (`Engram.Indexing.EmptyPoints`): not lost, nothing to repair. Asked about
+  missing ids only: as a filter in `chunk_page/3` it would cost that walk,
+  which reads index pages alone, a heap read per row.
+  """
+  @spec left_out([String.t()]) :: MapSet.t(String.t())
+  def left_out(ids),
+    do: named(Repo.maintenance(), ids, where(ChunkPoint, [c], c.no_point))
+
+  defp named(repo, ids, rows) do
     ids
     |> cast_uuids()
     |> Enum.chunk_every(@id_query_batch)
     |> Enum.reduce(MapSet.new(), fn batch, acc ->
       Repo.cross_tenant(fn ->
-        ChunkPoint
+        rows
         |> where([c], c.point_id in ^batch)
         |> select([c], c.point_id)
         |> repo.all()

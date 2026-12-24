@@ -366,6 +366,9 @@ config :engram, Oban,
         # Hours left out hold a daily or weekly entry on the same minute.
         {"15 0-4,6-9,12-23 * * *", Engram.Workers.FillDense4},
         {"40 1-4,6-8,11-23 * * *", Engram.Workers.DropDenseVectors},
+        # Counts, then deletes, the points that hold no vector. A no-op without
+        # its flags. Not 10:22, the trash purge's.
+        {"22 0-9,11-23 * * *", Engram.Workers.PurgeEmptyPoints},
         # The index rebuild's state line, a no-op unless `rebuild_report` is on.
         {"45 0-9,11-23 * * *", Engram.Workers.RebuildReport},
         # Copies old stored bodies into version history while the `body_keep`

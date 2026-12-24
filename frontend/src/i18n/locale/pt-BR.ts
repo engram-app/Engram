@@ -1182,10 +1182,26 @@ export default {
 		"Insira o código que enviamos para confirmar seu novo e-mail.",
 	"New email": "Novo e-mail",
 	"Update email": "Atualizar e-mail",
+	"Export your data": "Exportar seus dados",
+	"You get one zip per vault, with all its notes and files.":
+		"Você recebe um arquivo zip para cada cofre, com todas as suas notas e arquivos.",
+	"We make your export in the background. Large vaults take longer.":
+		"Fazemos sua exportação em segundo plano. Cofres grandes levam mais tempo.",
+	"We email you when it is ready. You can close this page.":
+		"Enviaremos um e-mail quando estiver pronta. Você pode fechar esta página.",
+	"Come back to this page to see when it is ready.":
+		"Volte a esta página para ver quando estiver pronta.",
+	"Download it here within 3 days. After that we delete it.":
+		"Baixe-a aqui em 3 dias. Depois disso, a excluiremos.",
+	"Your plan includes one export.": "Seu plano inclui uma exportação.",
+	"You can export once every 24 hours.": "Você pode exportar uma vez a cada 24 horas.",
+	"Start export": "Iniciar exportação",
 	Export: "Exportar",
 	"Exporting...": "Exportando...",
 	"Could not start the export. Try again.":
 		"Não foi possível iniciar a exportação. Tente novamente.",
+	"We are making your export. We will email you when it is ready.":
+		"Estamos fazendo sua exportação. Enviaremos um e-mail quando estiver pronta.",
 	"We are making your export. You can close this page and come back.":
 		"Estamos preparando sua exportação. Você pode fechar esta página e retornar.",
 	"One of your vaults is too large to export.": "Um dos seus cofres é muito grande para exportar.",
@@ -1200,7 +1216,6 @@ export default {
 	"Download {name}": "Baixar {name}",
 	"Could not download the export. Try again.":
 		"Não foi possível baixar a exportação. Tente novamente.",
-	"Export your data": "Exportar seus dados",
 	"Get a zip of all notes and files in each vault.":
 		"Obtenha um arquivo ZIP de todas as notas e arquivos em cada cofre.",
 	"Download a copy first. Deleting your account deletes the export too.":

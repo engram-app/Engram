@@ -15,13 +15,13 @@ endpoint and no write path for it.
 Exactly the schema's properties (`Overrides.flag_keys/0`; change both
 together): `keyword_reconcile`, `client_logs_stop_writes`, `plugin_floor_enabled`,
 `plugin_floor`, `paused_accounts`, `folder_path_hash_drop`,
-`notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `notes_path_contract`, `path_write_stop`, `chunks_write_stop`, `analytics_raw_retention`, `body_drift_audit`, `body_audit_leftovers`, `canvas_shape_heal`, `index_duplicate_heal`, `reindex_c3`, `index_key_swap`, `index_window_abort`, `keyword_read`, `keyword_sparse_write`, `index_rebuild`, `rebuild_max_disk_percent`, `rebuild_report`, `account_export`, `keyword_vector_drop`, `keyword_vector_drop_confirm`, `dense4_add`, `dense4_write`, `dense4_fill`, `dense4_fill_points_per_s`, `dense4_read`, `dense4_oversampling`, `dense4_hnsw_ef`, `dense4_create`, `dense_vector_drop`, `dense_vector_drop_confirm`, and the other DataMigration kill switches
+`notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `notes_path_contract`, `path_write_stop`, `chunks_write_stop`, `analytics_raw_retention`, `body_drift_audit`, `body_audit_leftovers`, `canvas_shape_heal`, `index_duplicate_heal`, `reindex_c3`, `index_key_swap`, `index_window_abort`, `keyword_read`, `keyword_sparse_write`, `index_rebuild`, `rebuild_max_disk_percent`, `rebuild_report`, `account_export`, `keyword_vector_drop`, `keyword_vector_drop_confirm`, `dense4_add`, `dense4_write`, `dense4_fill`, `dense4_fill_points_per_s`, `dense4_read`, `dense4_oversampling`, `dense4_hnsw_ef`, `dense4_create`, `dense_vector_drop`, `dense_vector_drop_confirm`, `empty_point_skip`, `empty_point_purge`, `empty_point_purge_confirm`, and the other DataMigration kill switches
 (`attachment_name_key`, `folder_table_backfill`, `name_terms_backfill`, `note_meta_backfill`,
 `note_name_backfill`, `root_refs`; `FlagKeysTest` fails on any DataMigration kill switch left out). One map in `Overrides` (`@flags`) holds
 them and marks the flags-only ones, so a flags-only key cannot miss the flag-key list. Every key is optional; absent means the
 env value (app config / runtime.exs), then the caller's code default. Values are checked with the same validator
 as a DB override (`Overrides.validate/2`); an invalid one keeps the key's old
-value, except the `keyword_vector_drop*` and `dense_vector_drop*` keys, where it cancels.
+value, except the `keyword_vector_drop*`, `dense_vector_drop*` and `empty_point_purge*` keys, where it cancels.
 
 `keyword_reconcile` (boolean, default ON, DB row fallback on self-host) is the
 off switch of the kwsearch repair (`Engram.Workers.ReconcileKeywordIndex`):
@@ -35,7 +35,10 @@ every hour (`index-version-self-heal.md`). `keyword_vector_drop` and
 `keyword_vector_drop_confirm` (both flags-only) order a deletion with NO undo
 (`qdrant-keyword-vector-drop.md`). The `dense4_*` keys (all default OFF, DB row
 fallback on self-host) and `dense_vector_drop*` (flags-only, NO undo) move the
-search vectors to 4-bit, in the order `qdrant-4bit-vectors.md` gives.
+search vectors to 4-bit, in the order `qdrant-4bit-vectors.md` gives. The
+`empty_point_*` keys (flags-only, default OFF) stop writing, then delete, the
+points that hold no vector (`qdrant-empty-points.md`: raise the rollback floor
+first).
 
 **At boot, jobs run before the flags load** (Oban starts first; the reader loads
 on its own time). Code that destroys, starts or forgets something on a flag's

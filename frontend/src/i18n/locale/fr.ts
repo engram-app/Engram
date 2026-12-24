@@ -1185,9 +1185,25 @@ export default {
 		"Entrez le code que nous avons envoyé pour confirmer ton nouvel e-mail.",
 	"New email": "Nouvel e-mail",
 	"Update email": "Mettre à jour l'e-mail",
+	"Export your data": "Exporter tes données",
+	"You get one zip per vault, with all its notes and files.":
+		"Tu obtiens une archive par coffre, avec toutes tes notes et fichiers.",
+	"We make your export in the background. Large vaults take longer.":
+		"Nous effectuons ton export en arrière-plan. Les grands coffres prennent plus de temps.",
+	"We email you when it is ready. You can close this page.":
+		"Nous t'envoyons un e-mail quand c'est prêt. Tu peux fermer cette page.",
+	"Come back to this page to see when it is ready.":
+		"Reviens sur cette page pour voir quand c'est prêt.",
+	"Download it here within 3 days. After that we delete it.":
+		"Télécharge-le ici dans les 3 jours. Après, nous le supprimons.",
+	"Your plan includes one export.": "Ton abonnement inclut une exportation.",
+	"You can export once every 24 hours.": "Tu peux exporter une fois toutes les 24 heures.",
+	"Start export": "Démarrer l'export",
 	Export: "Exporter",
 	"Exporting...": "Exportation en cours...",
 	"Could not start the export. Try again.": "Impossible de démarrer l'exportation. Réessaie.",
+	"We are making your export. We will email you when it is ready.":
+		"Nous préparons ton export. Nous t'enverrons un e-mail quand ce sera prêt.",
 	"We are making your export. You can close this page and come back.":
 		"Nous préparons ton exportation. Tu peux fermer cette page et revenir.",
 	"One of your vaults is too large to export.":
@@ -1203,7 +1219,6 @@ export default {
 	"Ready until {date}.": "Disponible jusqu'au {date}.",
 	"Download {name}": "Télécharger {name}",
 	"Could not download the export. Try again.": "Impossible de télécharger l'exportation. Réessaie.",
-	"Export your data": "Exporter tes données",
 	"Get a zip of all notes and files in each vault.":
 		"Obtiens une archive de toutes les notes et fichiers de chaque coffre.",
 	"Download a copy first. Deleting your account deletes the export too.":

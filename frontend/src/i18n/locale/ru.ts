@@ -1234,9 +1234,25 @@ export default {
 		"Введите код, который мы отправили, чтобы подтвердить ваш новый адрес электронной почты.",
 	"New email": "Новый адрес электронной почты",
 	"Update email": "Обновить адрес электронной почты",
+	"Export your data": "Экспортировать ваши данные",
+	"You get one zip per vault, with all its notes and files.":
+		"Вы получаете один ZIP-архив для каждого хранилища, содержащий все заметки и файлы.",
+	"We make your export in the background. Large vaults take longer.":
+		"Мы выполняем экспорт в фоновом режиме. Экспорт больших хранилищ занимает больше времени.",
+	"We email you when it is ready. You can close this page.":
+		"Мы отправим вам письмо, когда экспорт будет готов. Вы можете закрыть эту страницу.",
+	"Come back to this page to see when it is ready.":
+		"Вернитесь на эту страницу, чтобы узнать, когда экспорт будет готов.",
+	"Download it here within 3 days. After that we delete it.":
+		"Скачайте его здесь в течение 3 дней. После этого мы удалим его.",
+	"Your plan includes one export.": "Ваш тарифный план включает один экспорт.",
+	"You can export once every 24 hours.": "Вы можете выполнять экспорт один раз в 24 часа.",
+	"Start export": "Начать экспорт",
 	Export: "Экспорт",
 	"Exporting...": "Экспорт...",
 	"Could not start the export. Try again.": "Не удалось начать экспорт. Попробуйте ещё раз.",
+	"We are making your export. We will email you when it is ready.":
+		"Мы выполняем экспорт. Мы отправим вам письмо, когда он будет готов.",
 	"We are making your export. You can close this page and come back.":
 		"Мы выполняем экспорт. Вы можете закрыть эту страницу и вернуться.",
 	"One of your vaults is too large to export.":
@@ -1252,7 +1268,6 @@ export default {
 	"Ready until {date}.": "Доступно до {date}.",
 	"Download {name}": "Скачать {name}",
 	"Could not download the export. Try again.": "Не удалось скачать экспорт. Попробуйте ещё раз.",
-	"Export your data": "Экспортировать ваши данные",
 	"Get a zip of all notes and files in each vault.":
 		"Получите архив со всеми заметками и файлами в каждом хранилище.",
 	"Download a copy first. Deleting your account deletes the export too.":

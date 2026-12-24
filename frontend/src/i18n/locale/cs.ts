@@ -1220,8 +1220,24 @@ export default {
 		"Zadejte kód, který jsme vám poslali, pro potvrzení vaší nové e-mailové adresy.",
 	"New email": "Nová e-mailová adresa",
 	"Update email": "Aktualizovat e-mail",
+	"Export your data": "Exportujte svá data",
+	"You get one zip per vault, with all its notes and files.":
+		"Získáte jeden ZIP archiv pro každý trezor, obsahující všechny poznámky a soubory.",
+	"We make your export in the background. Large vaults take longer.":
+		"Váš export provádíme na pozadí. U větších trezorů to trvá déle.",
+	"We email you when it is ready. You can close this page.":
+		"Zašleme vám e-mail, až bude hotovo. Můžete tuto stránku zavřít.",
+	"Come back to this page to see when it is ready.":
+		"Vraťte se na tuto stránku, abyste viděli, kdy bude hotovo.",
+	"Download it here within 3 days. After that we delete it.":
+		"Stáhněte si jej zde do 3 dnů. Poté jej smažeme.",
+	"Your plan includes one export.": "Váš tarif zahrnuje jeden export.",
+	"You can export once every 24 hours.": "Můžete exportovat jednou za 24 hodin.",
+	"Start export": "Spustit export",
 	"Exporting...": "Exportování...",
 	"Could not start the export. Try again.": "Nelze zahájit export. Zkuste to znovu.",
+	"We are making your export. We will email you when it is ready.":
+		"Provádíme váš export. Zašleme vám e-mail, až bude hotovo.",
 	"We are making your export. You can close this page and come back.":
 		"Probíhá vytváření vašeho exportu. Můžete tuto stránku zavřít a vrátit se.",
 	"One of your vaults is too large to export.":
@@ -1237,7 +1253,6 @@ export default {
 	"Ready until {date}.": "Platnost do {date}.",
 	"Download {name}": "Stáhnout {name}",
 	"Could not download the export. Try again.": "Nelze stáhnout export. Zkuste to znovu.",
-	"Export your data": "Exportujte svá data",
 	"Get a zip of all notes and files in each vault.":
 		"Získejte ZIP archiv se všemi poznámkami a soubory v každém trezoru.",
 	"Download a copy first. Deleting your account deletes the export too.":

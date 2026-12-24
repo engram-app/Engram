@@ -517,6 +517,7 @@ defmodule Engram.Workers.OrphanSweep do
                   not MapSet.member?(present, pid),
                   do: {note_id, pid}
 
+            missing = reject_left_out(missing)
             {last_id, _note_id, _pid, _uid} = List.last(rows)
 
             # Prepended, not appended: `candidates ++ missing` re-copies the
@@ -571,6 +572,8 @@ defmodule Engram.Workers.OrphanSweep do
             Enum.reject(candidates, fn {_note_id, pid} ->
               MapSet.member?(present, pid) or not MapSet.member?(live_rows, pid)
             end)
+            # Marked since the scan: its point was deleted on purpose.
+            |> reject_left_out()
 
           {:error, reason} ->
             # Same rule as the first probe: a failed question is not a "yes".
@@ -586,6 +589,12 @@ defmodule Engram.Workers.OrphanSweep do
 
       flag_notes_for_reindex(Enum.map(still_missing, fn {note_id, _pid} -> note_id end))
     end
+  end
+
+  # Rows that say they have no point (`Engram.Indexing.EmptyPoints`).
+  defp reject_left_out(missing) do
+    left_out = PointIds.left_out(Enum.map(missing, fn {_note_id, pid} -> pid end))
+    Enum.reject(missing, fn {_note_id, pid} -> MapSet.member?(left_out, pid) end)
   end
 
   defp flag_notes_for_reindex([]), do: 0

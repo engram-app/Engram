@@ -7,11 +7,13 @@ import {
 	useRequestExport,
 } from "@/api/account-exports";
 import { Button } from "@/components/ui/button";
+import { useConfig } from "@/config-context";
 import { useT } from "@/i18n/locale-provider";
 import { formatDate } from "@/lib/format-date";
 import { intlLocale } from "@/lib/intl-locale";
 import { notify } from "@/lib/notify";
 import { formatBytes } from "@/viewer/attachment-preview";
+import { ExportDialog } from "./export-dialog";
 import { SettingsSectionCard } from "./section-card";
 
 function RequestButton({ data }: { data: AccountExports }) {
@@ -27,19 +29,15 @@ function RequestButton({ data }: { data: AccountExports }) {
 	}
 
 	return (
-		<Button
-			type="button"
-			variant="outline"
-			className="max-sm:w-full"
+		<ExportDialog
+			label={label}
 			disabled={busy || data.blocked !== null}
-			onClick={() =>
+			onConfirm={() =>
 				request.mutate(undefined, {
 					onError: () => notify.error(t("Could not start the export. Try again.")),
 				})
 			}
-		>
-			{label}
-		</Button>
+		/>
 	);
 }
 
@@ -63,8 +61,15 @@ function ExportStatus({ data }: { data: AccountExports }) {
 
 function LatestStatus({ latest }: { latest: AccountExport | undefined }) {
 	const { t } = useT();
+	const { billingEnabled } = useConfig();
 	if (isExportActive(latest)) {
-		return <p>{t("We are making your export. You can close this page and come back.")}</p>;
+		return (
+			<p>
+				{billingEnabled
+					? t("We are making your export. We will email you when it is ready.")
+					: t("We are making your export. You can close this page and come back.")}
+			</p>
+		);
 	}
 	if (latest?.error === "too_large") {
 		return <p className="text-destructive">{t("One of your vaults is too large to export.")}</p>;

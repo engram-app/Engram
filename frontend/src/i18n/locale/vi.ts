@@ -1143,9 +1143,25 @@ export default {
 		"Nhập mã mà chúng tôi đã gửi để xác nhận email mới của bạn.",
 	"New email": "Email mới",
 	"Update email": "Cập nhật email",
+	"Export your data": "Xuất dữ liệu của bạn",
+	"You get one zip per vault, with all its notes and files.":
+		"Bạn nhận được một file zip cho mỗi kho lưu trữ, chứa tất cả ghi chú và tệp.",
+	"We make your export in the background. Large vaults take longer.":
+		"Chúng tôi thực hiện xuất dữ liệu của bạn trong nền. Các kho lưu trữ lớn mất nhiều thời gian hơn.",
+	"We email you when it is ready. You can close this page.":
+		"Chúng tôi sẽ gửi email cho bạn khi hoàn thành. Bạn có thể đóng trang này.",
+	"Come back to this page to see when it is ready.":
+		"Quay lại trang này để xem khi nào nó hoàn thành.",
+	"Download it here within 3 days. After that we delete it.":
+		"Tải xuống ở đây trong vòng 3 ngày. Sau đó chúng tôi sẽ xóa nó.",
+	"Your plan includes one export.": "Gói của bạn bao gồm một lần xuất dữ liệu.",
+	"You can export once every 24 hours.": "Bạn có thể xuất dữ liệu một lần mỗi 24 giờ.",
+	"Start export": "Bắt đầu xuất dữ liệu",
 	Export: "Xuất",
 	"Exporting...": "Đang xuất...",
 	"Could not start the export. Try again.": "Không thể bắt đầu quá trình xuất. Thử lại.",
+	"We are making your export. We will email you when it is ready.":
+		"Chúng tôi đang thực hiện xuất dữ liệu của bạn. Chúng tôi sẽ gửi email cho bạn khi hoàn thành.",
 	"We are making your export. You can close this page and come back.":
 		"Chúng tôi đang thực hiện việc xuất dữ liệu của bạn. Bạn có thể đóng trang này và quay lại sau.",
 	"One of your vaults is too large to export.":
@@ -1161,7 +1177,6 @@ export default {
 	"Ready until {date}.": "Sẵn sàng cho đến {date}.",
 	"Download {name}": "Tải xuống {name}",
 	"Could not download the export. Try again.": "Không thể tải xuống bản xuất. Thử lại.",
-	"Export your data": "Xuất dữ liệu của bạn",
 	"Get a zip of all notes and files in each vault.":
 		"Tải xuống một file zip chứa tất cả ghi chú và tệp trong mỗi kho lưu trữ.",
 	"Download a copy first. Deleting your account deletes the export too.":

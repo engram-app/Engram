@@ -1168,10 +1168,26 @@ export default {
 		"Gib den Code ein, den wir an deine neue E-Mail gesendet haben.",
 	"New email": "Neue E-Mail",
 	"Update email": "E-Mail aktualisieren",
+	"Export your data": "Exportiere deine Daten",
+	"You get one zip per vault, with all its notes and files.":
+		"Du erhältst eine ZIP-Datei pro Vault, mit allen Notizen und Dateien.",
+	"We make your export in the background. Large vaults take longer.":
+		"Wir erstellen deinen Export im Hintergrund. Große Vaults brauchen länger.",
+	"We email you when it is ready. You can close this page.":
+		"Wir senden dir eine E-Mail, wenn er fertig ist. Du kannst diese Seite schließen.",
+	"Come back to this page to see when it is ready.":
+		"Komme zu dieser Seite zurück, um zu sehen, wann er fertig ist.",
+	"Download it here within 3 days. After that we delete it.":
+		"Lade ihn hier innerhalb von 3 Tagen herunter. Danach löschen wir ihn.",
+	"Your plan includes one export.": "Dein Plan beinhaltet einen Export.",
+	"You can export once every 24 hours.": "Du kannst einmal alle 24 Stunden exportieren.",
+	"Start export": "Export starten",
 	Export: "Exportieren",
 	"Exporting...": "Exportiere...",
 	"Could not start the export. Try again.":
 		"Der Export konnte nicht gestartet werden. Versuche es erneut.",
+	"We are making your export. We will email you when it is ready.":
+		"Wir erstellen deinen Export. Wir senden dir eine E-Mail, wenn er fertig ist.",
 	"We are making your export. You can close this page and come back.":
 		"Wir erstellen deinen Export. Du kannst diese Seite schließen und später zurückkehren.",
 	"One of your vaults is too large to export.": "Eines deiner Vaults ist zu groß zum Exportieren.",
@@ -1187,7 +1203,6 @@ export default {
 	"Download {name}": "Herunterladen {name}",
 	"Could not download the export. Try again.":
 		"Der Download des Exports ist fehlgeschlagen. Versuche es erneut.",
-	"Export your data": "Exportiere deine Daten",
 	"Get a zip of all notes and files in each vault.":
 		"Erhalte eine ZIP-Datei aller Notizen und Dateien in jeder Vault.",
 	"Download a copy first. Deleting your account deletes the export too.":

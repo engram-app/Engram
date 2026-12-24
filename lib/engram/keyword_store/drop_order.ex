@@ -47,9 +47,10 @@ defmodule Engram.KeywordStore.DropOrder do
   def confirmation?(@confirm <> col), do: Regex.match?(@name, col)
   def confirmation?(_value), do: false
 
-  @doc "Whether `value` confirms `order`."
-  @spec confirms?(term(), t()) :: boolean()
-  def confirms?(value, order), do: value == @confirm <> order.collection
+  @doc "Whether `value` confirms `order`, or a delete in the collection named so."
+  @spec confirms?(term(), t() | String.t()) :: boolean()
+  def confirms?(value, %{collection: col}), do: confirms?(value, col)
+  def confirms?(value, col), do: value == @confirm <> col
 
   @doc "Whether the named backup is at most a day old, and not from the future."
   @spec fresh_backup?(t(), DateTime.t()) :: boolean()

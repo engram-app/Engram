@@ -84,6 +84,19 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
         do: assert(key in Overrides.flags_only())
   end
 
+  test "the empty points' switches are flags-only, default off, the confirmation a typed one" do
+    for key <- [:empty_point_skip, :empty_point_purge] do
+      assert key in Overrides.flags_only()
+      assert :ok = Overrides.validate(key, true)
+      assert {:error, _} = Overrides.validate(key, "on")
+      assert Engram.ServiceConfig.get(key, false) == false
+    end
+
+    assert :empty_point_purge_confirm in Overrides.flags_only()
+    assert :ok = Overrides.validate(:empty_point_purge_confirm, "no-undo:engram_notes")
+    assert {:error, _} = Overrides.validate(:empty_point_purge_confirm, true)
+  end
+
   test "the leftover count's switch is a flags-only boolean, default off" do
     assert {:ok, :body_audit_leftovers} = Overrides.flag_key("body_audit_leftovers")
     assert :body_audit_leftovers in Overrides.flags_only()

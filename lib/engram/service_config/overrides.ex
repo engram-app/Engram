@@ -340,6 +340,12 @@ defmodule Engram.ServiceConfig.Overrides do
     # flags-only, NO undo: the order and its confirmation.
     dense_vector_drop: :vector_drop_order,
     dense_vector_drop_confirm: :vector_drop_confirm,
+    # Points that hold no vector (`Engram.Indexing.EmptyPoints`), flags-only,
+    # default OFF: stop writing them; count, then with the confirmation
+    # delete, the stored ones (`Engram.Workers.PurgeEmptyPoints`).
+    empty_point_skip: :boolean,
+    empty_point_purge: :boolean,
+    empty_point_purge_confirm: :vector_drop_confirm,
     # `Engram.Workers.RebuildReport`'s hourly state line, flags-only,
     # default OFF.
     rebuild_report: :boolean,
@@ -476,6 +482,9 @@ defmodule Engram.ServiceConfig.Overrides do
     dense4_create: :db_fallback,
     dense_vector_drop: :flags_only,
     dense_vector_drop_confirm: :flags_only,
+    empty_point_skip: :flags_only,
+    empty_point_purge: :flags_only,
+    empty_point_purge_confirm: :flags_only,
     rebuild_report: :flags_only,
     account_export: :flags_only,
     body_keep: :flags_only,

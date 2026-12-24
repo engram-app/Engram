@@ -19,7 +19,7 @@ defmodule Engram.Vector.QdrantKeywordVectorDropTest do
   @opts [user_id: @user_id, limit: 5]
 
   setup do
-    ServiceConfig.put_override(:qdrant_url, qdrant_url())
+    ServiceConfig.put_override(:qdrant_url, Engram.QdrantIntegration.url())
     ServiceConfig.put_override(:keyword_feed, true)
     ServiceConfig.put_override(:qdrant_keyword_probe, true)
     Engram.Cache.clear_local(:qdrant_keyword_vector)
@@ -171,7 +171,8 @@ defmodule Engram.Vector.QdrantKeywordVectorDropTest do
 
     # The documented request (the runbook's "Undo").
     assert {:ok, %{status: 200}} =
-             Req.put("#{qdrant_url()}/collections/#{col}/vectors/keyword?wait=true",
+             Req.put(
+               "#{Engram.QdrantIntegration.url()}/collections/#{col}/vectors/keyword?wait=true",
                json: %{sparse: %{modifier: "idf"}}
              )
 
@@ -181,10 +182,5 @@ defmodule Engram.Vector.QdrantKeywordVectorDropTest do
     assert :ok = Qdrant.update_vectors(col, [%{id: first.id, vector: %{"keyword" => @sparse}}])
     assert {:ok, [%{qdrant_id: id}]} = Qdrant.sparse_search(col, @sparse, @opts)
     assert id == first.id
-  end
-
-  defp qdrant_url do
-    System.get_env("QDRANT_URL") ||
-      Application.get_env(:engram, :qdrant_url, "http://localhost:6333")
   end
 end

@@ -1140,9 +1140,25 @@ export default {
 		"Masukkan kode yang kami kirim untuk mengonfirmasi alamat email baru Anda.",
 	"New email": "Alamat email baru",
 	"Update email": "Perbarui email",
+	"Export your data": "Ekspor data Anda",
+	"You get one zip per vault, with all its notes and files.":
+		"Anda mendapatkan satu file ZIP untuk setiap vault, berisi semua catatan dan filenya.",
+	"We make your export in the background. Large vaults take longer.":
+		"Kami membuat ekspor Anda di latar belakang. Vault yang besar membutuhkan waktu lebih lama.",
+	"We email you when it is ready. You can close this page.":
+		"Kami akan mengirim email kepada Anda ketika sudah selesai. Anda dapat menutup halaman ini.",
+	"Come back to this page to see when it is ready.":
+		"Kembali ke halaman ini untuk melihat kapan sudah selesai.",
+	"Download it here within 3 days. After that we delete it.":
+		"Unduh di sini dalam 3 hari. Setelah itu kami akan menghapusnya.",
+	"Your plan includes one export.": "Paket Anda mencakup satu ekspor.",
+	"You can export once every 24 hours.": "Anda dapat melakukan ekspor sekali setiap 24 jam.",
+	"Start export": "Mulai ekspor",
 	Export: "Ekspor",
 	"Exporting...": "Mengekspor...",
 	"Could not start the export. Try again.": "Tidak dapat memulai ekspor. Coba lagi.",
+	"We are making your export. We will email you when it is ready.":
+		"Kami sedang membuat ekspor Anda. Kami akan mengirim email kepada Anda ketika sudah selesai.",
 	"We are making your export. You can close this page and come back.":
 		"Kami sedang membuat ekspor Anda. Anda dapat menutup halaman ini dan kembali lagi.",
 	"One of your vaults is too large to export.":
@@ -1158,7 +1174,6 @@ export default {
 	"Ready until {date}.": "Tersedia hingga {date}.",
 	"Download {name}": "Unduh {name}",
 	"Could not download the export. Try again.": "Tidak dapat mengunduh ekspor. Coba lagi.",
-	"Export your data": "Ekspor data Anda",
 	"Get a zip of all notes and files in each vault.":
 		"Dapatkan arsip ZIP dari semua catatan dan file di setiap vault.",
 	"Download a copy first. Deleting your account deletes the export too.":

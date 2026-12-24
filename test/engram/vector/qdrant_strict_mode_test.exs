@@ -30,7 +30,7 @@ defmodule Engram.Vector.QdrantStrictModeTest do
     # wipes the CI-provided URL for everything that runs after them: the client
     # then falls back to its compiled localhost:6333 default and every request
     # here dies with econnrefused against a perfectly healthy container.
-    ServiceConfig.put_override(:qdrant_url, qdrant_url())
+    ServiceConfig.put_override(:qdrant_url, Engram.QdrantIntegration.url())
 
     # Partitioned like search_integration_test: one Qdrant, several BEAMs.
     col =
@@ -56,7 +56,8 @@ defmodule Engram.Vector.QdrantStrictModeTest do
       limit: 1
     }
 
-    {:ok, resp} = Req.post("#{qdrant_url()}/collections/#{col}/points/query", json: body)
+    {:ok, resp} =
+      Req.post("#{Engram.QdrantIntegration.url()}/collections/#{col}/points/query", json: body)
 
     assert resp.status in 400..499,
            "strict mode is not enforcing: an unindexed filter returned #{resp.status}, " <>
@@ -68,7 +69,9 @@ defmodule Engram.Vector.QdrantStrictModeTest do
     filter = %{must: [%{key: "definitely_not_indexed", match: %{value: "x"}}]}
 
     assert {:ok, %{status: 400, body: %{"status" => %{"error" => error}}}} =
-             Req.post("#{qdrant_url()}/collections/#{col}/points/delete", json: %{filter: filter})
+             Req.post("#{Engram.QdrantIntegration.url()}/collections/#{col}/points/delete",
+               json: %{filter: filter}
+             )
 
     assert error =~ "Index required but not found"
   end
@@ -161,12 +164,12 @@ defmodule Engram.Vector.QdrantStrictModeTest do
       off = Engram.Vector.QdrantLayout.desired(Version.parse!("1.19.2"), nil, false, :cloud)
 
       {:ok, %{status: 200}} =
-        Req.patch("#{qdrant_url()}/collections/#{col}",
+        Req.patch("#{Engram.QdrantIntegration.url()}/collections/#{col}",
           json: Map.take(off, ["strict_mode_config"])
         )
 
       {:ok, %{status: 200, body: %{"result" => info}}} =
-        Req.get("#{qdrant_url()}/collections/#{col}")
+        Req.get("#{Engram.QdrantIntegration.url()}/collections/#{col}")
 
       applied = info["config"]["strict_mode_config"]
       assert applied["max_query_limit"] == 2_147_483_647
@@ -193,10 +196,5 @@ defmodule Engram.Vector.QdrantStrictModeTest do
         }
       }
     ])
-  end
-
-  defp qdrant_url do
-    System.get_env("QDRANT_URL") ||
-      Application.get_env(:engram, :qdrant_url, "http://localhost:6333")
   end
 end

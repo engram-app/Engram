@@ -1186,10 +1186,26 @@ export default {
 		"Introduce el código que te enviamos para confirmar tu nuevo correo electrónico.",
 	"New email": "Nuevo correo electrónico",
 	"Update email": "Actualizar correo electrónico",
+	"Export your data": "Exporta tus datos",
+	"You get one zip per vault, with all its notes and files.":
+		"Obtienes un archivo zip por bóveda, con todas sus notas y archivos.",
+	"We make your export in the background. Large vaults take longer.":
+		"Realizamos tu exportación en segundo plano. Las bóvedas grandes tardan más.",
+	"We email you when it is ready. You can close this page.":
+		"Te enviaremos un correo cuando esté listo. Puedes cerrar esta página.",
+	"Come back to this page to see when it is ready.":
+		"Vuelve a esta página para ver cuándo está listo.",
+	"Download it here within 3 days. After that we delete it.":
+		"Descárgalo aquí en 3 días. Después lo eliminamos.",
+	"Your plan includes one export.": "Tu plan incluye una exportación.",
+	"You can export once every 24 hours.": "Puedes exportar una vez cada 24 horas.",
+	"Start export": "Iniciar exportación",
 	Export: "Exportar",
 	"Exporting...": "Exportando...",
 	"Could not start the export. Try again.":
 		"No se pudo iniciar la exportación. Inténtalo de nuevo.",
+	"We are making your export. We will email you when it is ready.":
+		"Estamos realizando tu exportación. Te enviaremos un correo cuando esté listo.",
 	"We are making your export. You can close this page and come back.":
 		"Estamos preparando tu exportación. Puedes cerrar esta página y volver.",
 	"One of your vaults is too large to export.":
@@ -1206,7 +1222,6 @@ export default {
 	"Download {name}": "Descargar {name}",
 	"Could not download the export. Try again.":
 		"No se pudo descargar la exportación. Inténtalo de nuevo.",
-	"Export your data": "Exporta tus datos",
 	"Get a zip of all notes and files in each vault.":
 		"Obtén un archivo ZIP de todas las notas y archivos en cada bóveda.",
 	"Download a copy first. Deleting your account deletes the export too.":

@@ -1184,9 +1184,25 @@ export default {
 		"Inserisci il codice che ti abbiamo inviato per confermare la tua nuova email.",
 	"New email": "Nuova email",
 	"Update email": "Aggiorna email",
+	"Export your data": "Esporta i tuoi dati",
+	"You get one zip per vault, with all its notes and files.":
+		"Ottieni un file zip per ogni vault, con tutte le note e i file.",
+	"We make your export in the background. Large vaults take longer.":
+		"Effettuiamo l'esportazione in background. I vault più grandi richiedono più tempo.",
+	"We email you when it is ready. You can close this page.":
+		"Ti invieremo un'email quando sarà pronta. Puoi chiudere questa pagina.",
+	"Come back to this page to see when it is ready.":
+		"Torna a questa pagina per vedere quando è pronta.",
+	"Download it here within 3 days. After that we delete it.":
+		"Scaricala qui entro 3 giorni. Altrimenti la elimineremo.",
+	"Your plan includes one export.": "Il tuo piano include un'esportazione.",
+	"You can export once every 24 hours.": "Puoi esportare una volta ogni 24 ore.",
+	"Start export": "Avvia esportazione",
 	Export: "Esporta",
 	"Exporting...": "Esportazione in corso...",
 	"Could not start the export. Try again.": "Impossibile avviare l'esportazione. Riprova.",
+	"We are making your export. We will email you when it is ready.":
+		"Stiamo preparando la tua esportazione. Ti invieremo un'email quando sarà pronta.",
 	"We are making your export. You can close this page and come back.":
 		"Stiamo preparando la tua esportazione. Puoi chiudere questa pagina e tornare.",
 	"One of your vaults is too large to export.":
@@ -1202,7 +1218,6 @@ export default {
 	"Ready until {date}.": "Disponibile fino al {date}.",
 	"Download {name}": "Scarica {name}",
 	"Could not download the export. Try again.": "Impossibile scaricare l'esportazione. Riprova.",
-	"Export your data": "Esporta i tuoi dati",
 	"Get a zip of all notes and files in each vault.":
 		"Ottieni un file zip di tutte le note e i file in ogni vault.",
 	"Download a copy first. Deleting your account deletes the export too.":

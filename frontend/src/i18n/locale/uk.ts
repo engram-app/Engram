@@ -1230,9 +1230,25 @@ export default {
 		"Введіть код, який ми надіслали, щоб підтвердити вашу нову електронну адресу.",
 	"New email": "Нова електронна адреса",
 	"Update email": "Оновити електронну адресу",
+	"Export your data": "Експортуйте ваші дані",
+	"You get one zip per vault, with all its notes and files.":
+		"Ви отримуєте один ZIP-архів для кожного сховища, що містить усі ваші замітки та файли.",
+	"We make your export in the background. Large vaults take longer.":
+		"Ми виконуємо експорт у фоновому режимі. Для великих сховищ це займає більше часу.",
+	"We email you when it is ready. You can close this page.":
+		"Ми надішлемо вам електронного листа, коли експорт буде готовий. Ви можете закрити цю сторінку.",
+	"Come back to this page to see when it is ready.":
+		"Поверніться на цю сторінку, щоб побачити, коли експорт буде готовий.",
+	"Download it here within 3 days. After that we delete it.":
+		"Завантажте його тут протягом 3 днів. Після цього ми його видалимо.",
+	"Your plan includes one export.": "Ваш тарифний план включає один експорт.",
+	"You can export once every 24 hours.": "Ви можете виконувати експорт один раз на 24 години.",
+	"Start export": "Почати експорт",
 	Export: "Експорт",
 	"Exporting...": "Експортування...",
 	"Could not start the export. Try again.": "Не вдалося розпочати експорт. Спробуйте ще раз.",
+	"We are making your export. We will email you when it is ready.":
+		"Ми виконуємо ваш експорт. Ми надішлемо вам електронного листа, коли він буде готовий.",
 	"We are making your export. You can close this page and come back.":
 		"Ми готуємо ваш експорт. Ви можете закрити цю сторінку та повернутися пізніше.",
 	"One of your vaults is too large to export.": "Одне з ваших сховищ занадто велике для експорту.",
@@ -1247,7 +1263,6 @@ export default {
 	"Ready until {date}.": "Готово до {date}.",
 	"Download {name}": "Завантажити {name}",
 	"Could not download the export. Try again.": "Не вдалося завантажити експорт. Спробуйте ще раз.",
-	"Export your data": "Експортуйте ваші дані",
 	"Get a zip of all notes and files in each vault.":
 		"Отримайте ZIP-архів усіх заміток і файлів у кожному сховищі.",
 	"Download a copy first. Deleting your account deletes the export too.":

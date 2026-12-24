@@ -1145,9 +1145,25 @@ export default {
 		"Yeni e-postanızı doğrulamak için gönderdiğimiz kodu girin.",
 	"New email": "Yeni e-posta",
 	"Update email": "E-postayı güncelle",
+	"Export your data": "Verilerinizi dışa aktarın",
+	"You get one zip per vault, with all its notes and files.":
+		"Her kasa için, tüm notlarınızı ve dosyalarınızı içeren bir zip dosyası alırsınız.",
+	"We make your export in the background. Large vaults take longer.":
+		"Dışarı aktarmanızı arka planda yapıyoruz. Büyük kasalar daha uzun sürer.",
+	"We email you when it is ready. You can close this page.":
+		"Hazır olduğunda size e-posta göndeririz. Bu sayfayı kapatabilirsiniz.",
+	"Come back to this page to see when it is ready.":
+		"Hazır olduğunda görmek için bu sayfaya geri dönün.",
+	"Download it here within 3 days. After that we delete it.":
+		"3 gün içinde buradan indirin. Sonrasında sileceğiz.",
+	"Your plan includes one export.": "Aboneliğiniz bir dışarı aktarma içerir.",
+	"You can export once every 24 hours.": "Her 24 saatte bir bir kez dışarı aktarma yapabilirsiniz.",
+	"Start export": "Dışarı aktarma işlemini başlat",
 	Export: "Dışa aktar",
 	"Exporting...": "Dışa aktarılıyor...",
 	"Could not start the export. Try again.": "Dışa aktarma başlatılamadı. Lütfen tekrar deneyin.",
+	"We are making your export. We will email you when it is ready.":
+		"Dışarı aktarmanızı yapıyoruz. Hazır olduğunda size e-posta göndereceğiz.",
 	"We are making your export. You can close this page and come back.":
 		"Dışa aktarmanız yapılıyor. Bu sayfayı kapatıp daha sonra gelebilirsiniz.",
 	"One of your vaults is too large to export.":
@@ -1163,7 +1179,6 @@ export default {
 	"Ready until {date}.": "{date} tarihine kadar hazır.",
 	"Download {name}": "İndir {name}",
 	"Could not download the export. Try again.": "Dışa aktarma indirilemedi. Lütfen tekrar deneyin.",
-	"Export your data": "Verilerinizi dışa aktarın",
 	"Get a zip of all notes and files in each vault.":
 		"Her kasadaki tüm notların ve dosyaların arşivini alın.",
 	"Download a copy first. Deleting your account deletes the export too.":
