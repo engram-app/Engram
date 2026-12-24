@@ -1,0 +1,133 @@
+# Paged vault tree with a browser copy
+
+Status: approved by Todd 2026-12-24 (pick the design that scales to millions of
+users). Replaces `GET /api/vault/tree` for the web app. Nothing here reaches
+prod without a typed yes.
+
+## Problem
+
+`GET /api/vault/tree` returns the whole vault. On 2026-12-23 one free vault
+(64,194 live folders) importing with the web app open drove a prod web
+container to 1,677 of 1,844 MiB and its CPU to the limit, over 61 tree reads.
+#3302 and #3306 made each read cheaper and cap new empty folders. The cost
+still grows with the vault.
+
+Measured locally, 63,991 synthetic folders shaped like that vault, test build
+(debug NIF), no database time:
+
+| Step | ms |
+|---|---|
+| Decrypt names, one native call each | 280 |
+| Paths, counts, lists (Elixir) | 1,500 to 2,050 |
+| `place_in` + `combine_folders_payload` | 320 to 430 |
+| JSON | 1,020 to 1,270 |
+
+The body is 16.5 MB for 703 KB of names. 7.4 MB of it is `folder_tree`, which
+neither the web app nor the plugin reads.
+
+## Goal
+
+- No request does work that grows with the vault. Page size bounds it.
+- A click never waits on the network once a folder has arrived.
+- Any server answers any page. No tree is held between requests.
+
+Budgets, enforced in CI on a 100,000-folder vault: a page of 1,000 rows under
+50 ms and 2 MB of process heap plus native memory. Not measured yet. If the
+endpoint misses them, stop before the web work.
+
+## Server
+
+Three reads. Rows are `{id, parent_id, name}` plus what the tree shows of a
+note (timestamps) or an attachment (mime, size, mtime). No paths: the client
+builds them.
+
+1. **Page** `GET /vault/tree/page?cursor=`. Folders, then notes, then
+   attachments, keyset on `(vault_id, id)`. The first reply carries `head`, the
+   vault's `change_seq` read before the first row.
+2. **Children** `GET /vault/tree/children?ids=`. A bounded number of folders,
+   each paged. For first paint and for a click on a folder not here yet.
+3. **Changes** `GET /vault/tree/changes?since=`. Rows whose seq is past
+   `since`, tombstones included, in `(seq, id)` order, same page size.
+
+**Consistency without a long snapshot.** The client walks the pages, then asks
+for changes since `head`. A row that changed, moved or died mid-walk is in that
+answer, so pages may be read minutes apart by different servers.
+
+**Folder rename stays one row.** Children point at the parent by ID, so the
+feed carries the folder and nothing under it.
+
+### Database addition
+
+Notes and attachments already take a vault seq on every write. Folder rows do
+not: `folders.seq` is written by an uncascaded move only, and creates, deletes,
+revives and `explicit` flips leave it alone. Its readers treat a set `seq` with
+`notes_cascaded = false` as "moved", so the feed gets its own column:
+
+- `folders.change_seq bigint` (expand, nullable), set by every writer in
+  `Folders.Rows`, from the seq the op already took.
+- Index `(vault_id, change_seq, id)`, built concurrently. A page index on
+  `(vault_id, id)` for live rows if the plans need it.
+- NULL means "before the feed", which a client that walked the pages has.
+- A lint test fails when a `folders` writer does not set it.
+
+### Rust
+
+One NIF per page: encrypted rows in, finished reply bytes out. It decrypts and
+writes the body in one pass, so no per-row map is built after the query. The
+crypto is the existing envelope code. A row that will not open is left out and
+counted. Dirty scheduler above the size the other envelope calls use.
+
+### Limits
+
+- One background page per vault and a fixed number per node
+  (`ConcurrencyGate`). Over it: 503 with `retry-after`, and the client waits.
+- `children` has its own small pool, so a click never queues behind a walk.
+- Caps on ALL folders of a vault and on depth, as an abuse guard. Numbers are
+  Todd's call, from the fleet distribution. A note's sync is never refused for
+  its folders without that decision.
+
+## Web app
+
+- Store: IndexedDB, one database per user and vault. Holds rows and the last
+  seq applied. Deleted on sign-out and user change by the wipe that already
+  covers note content.
+- Open: draw from the store, then ask for changes. No store: ask for the root
+  and the folders that were open, draw, then walk the pages in the background.
+- A Web Worker applies pages, sorts and builds paths. The sidebar already
+  draws only visible rows.
+- Several tabs: one syncs (Web Locks), the others are told.
+- Live events carry their seq. A gap, or a burst over one page, becomes one
+  changes read after a random delay. The same delay spreads reconnects after a
+  deploy.
+- Pickers, search, dashboard and link lookups read the store. Until the walk
+  ends they say the list is still loading, and never report "not found".
+- No IndexedDB (private mode, quota): the same code on a memory store.
+
+## Staying correct
+
+- `since` older than the tombstone purge horizon: the server answers `reset`
+  and the client walks again.
+- A payload version in every reply. A change of version walks again.
+- A background walk every 7 days catches any missed row. No server checksum:
+  it would read the whole vault.
+
+## Tests
+
+- Property: random writes between pages, then changes, equals a fresh full
+  read. Includes moves, deletes, revives, renames and purges.
+- Plans on 100,000 folders: every read uses an index and touches at most a
+  page. Budget test for time and memory.
+- Tenancy: another user's vault, folder IDs and cursors answer 404.
+- Browser: 64,000 folders on a slow connection. Click on a missing folder
+  mid-walk, sign-out wipe, two tabs, offline start.
+
+## Rollout
+
+1. Drop `folder_tree` from the old endpoint.
+2. `change_seq`, its writers, the three reads, the NIF, the budgets.
+3. The web store behind a flag, off. Staging with the 64,000-folder vault.
+4. Flag on in prod by share of users (typed yes). Watch reply time, page memory
+   and walk count.
+5. Remove the old endpoint once no web build reads it (typed yes to release).
+
+Rollback at any step before 5: flag off. The old endpoint is still there.
