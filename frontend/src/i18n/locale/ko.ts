@@ -1116,9 +1116,25 @@ export default {
 		"새 이메일로 확인하기 위해 보낸 코드를 입력하세요.",
 	"New email": "새 이메일",
 	"Update email": "이메일 변경",
+	"Export your data": "데이터 내보내기",
+	"You get one zip per vault, with all its notes and files.":
+		"각 보관함마다 모든 노트와 파일이 담긴 압축 파일 하나를 제공합니다.",
+	"We make your export in the background. Large vaults take longer.":
+		"저희가 백그라운드에서 내보내기를 진행합니다. 큰 보관함은 시간이 더 오래 걸립니다.",
+	"We email you when it is ready. You can close this page.":
+		"완료되면 이메일로 알려드립니다. 이 페이지를 닫으셔도 됩니다.",
+	"Come back to this page to see when it is ready.":
+		"완료 여부를 확인하려면 이 페이지로 다시 오세요.",
+	"Download it here within 3 days. After that we delete it.":
+		"3일 이내에 여기에서 다운로드하세요. 그 이후에는 삭제됩니다.",
+	"Your plan includes one export.": "구독 플랜에는 내보내기 1회가 포함됩니다.",
+	"You can export once every 24 hours.": "24시간마다 한 번씩 내보내기를 할 수 있습니다.",
+	"Start export": "내보내기 시작",
 	Export: "내보내기",
 	"Exporting...": "내보내기 중...",
 	"Could not start the export. Try again.": "내보내기를 시작할 수 없습니다. 다시 시도해 주세요.",
+	"We are making your export. We will email you when it is ready.":
+		"저희가 내보내기를 진행 중입니다. 완료되면 이메일로 알려드리겠습니다.",
 	"We are making your export. You can close this page and come back.":
 		"내보내기를 진행 중입니다. 이 페이지를 닫고 다시 방문하셔도 됩니다.",
 	"One of your vaults is too large to export.":
@@ -1135,7 +1151,6 @@ export default {
 	"Download {name}": "{name} 다운로드",
 	"Could not download the export. Try again.":
 		"내보내기 다운로드에 실패했습니다. 다시 시도해 주세요.",
-	"Export your data": "데이터 내보내기",
 	"Get a zip of all notes and files in each vault.":
 		"각 보관함의 모든 노트와 파일을 압축 파일로 받으세요.",
 	"Download a copy first. Deleting your account deletes the export too.":

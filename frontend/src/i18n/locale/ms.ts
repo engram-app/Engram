@@ -1138,9 +1138,25 @@ export default {
 		"Masukkan kod yang kami hantar untuk mengesahkan alamat emel baharu anda.",
 	"New email": "Alamat emel baharu",
 	"Update email": "Kemas kini emel",
+	"Export your data": "Eksport data anda",
+	"You get one zip per vault, with all its notes and files.":
+		"Anda mendapat satu fail zip untuk setiap peti nota, bersama semua nota dan failnya.",
+	"We make your export in the background. Large vaults take longer.":
+		"Kami memproses eksport anda di latar belakang. Peti nota yang besar memerlukan masa yang lebih lama.",
+	"We email you when it is ready. You can close this page.":
+		"Kami akan menghantar e-mel kepada anda apabila ia selesai. Anda boleh menutup halaman ini.",
+	"Come back to this page to see when it is ready.":
+		"Kembali ke halaman ini untuk melihat bila ia selesai.",
+	"Download it here within 3 days. After that we delete it.":
+		"Muat turunnya di sini dalam tempoh 3 hari. Selepas itu, kami akan menghapusnya.",
+	"Your plan includes one export.": "Pelan anda termasuk satu eksport.",
+	"You can export once every 24 hours.": "Anda boleh mengeksport sekali setiap 24 jam.",
+	"Start export": "Mulakan eksport",
 	Export: "Eksport",
 	"Exporting...": "Mengeksport...",
 	"Could not start the export. Try again.": "Tidak dapat memulakan eksport. Cuba lagi.",
+	"We are making your export. We will email you when it is ready.":
+		"Kami sedang memproses eksport anda. Kami akan menghantar e-mel kepada anda apabila ia selesai.",
 	"We are making your export. You can close this page and come back.":
 		"Kami sedang membuat eksport anda. Anda boleh menutup halaman ini dan kembali.",
 	"One of your vaults is too large to export.":
@@ -1156,7 +1172,6 @@ export default {
 	"Ready until {date}.": "Sedia sehingga {date}.",
 	"Download {name}": "Muat turun {name}",
 	"Could not download the export. Try again.": "Tidak dapat memuat turun eksport. Cuba lagi.",
-	"Export your data": "Eksport data anda",
 	"Get a zip of all notes and files in each vault.":
 		"Dapatkan fail zip semua nota dan fail dalam setiap peti nota.",
 	"Download a copy first. Deleting your account deletes the export too.":
