@@ -54,7 +54,10 @@ defmodule EngramWeb.CrdtCreateQueryBudgetTest do
   # 21 -> 22: release P, a live note stores no path, so the create's by-path
   # lookup first resolves the folder row (`Folders.Rows.walk_ids/4`), then
   # reads the note by folder and name.
-  @statements 22
+  # 22 -> 24: the plan's folder limit, only when the note's folder is new (as
+  # `F` is here): the override read (cached for 60 s) and a count that stops at
+  # the limit. An existing folder costs neither (the test below).
+  @statements 24
   @tenant_txns 1
   @subscription_reads 0
 
@@ -124,6 +127,19 @@ defmodule EngramWeb.CrdtCreateQueryBudgetTest do
     refute Enum.any?(queries, &(&1 =~ ~s(UPDATE "notes"))), "the create rewrote its own row"
     assert tenant_txns == @tenant_txns, "#{tenant_txns} tenant transactions"
     assert subscription_reads == @subscription_reads, "#{subscription_reads} tier reads"
+  end
+
+  test "a create in a folder the vault has reads no folder limit", %{socket: socket} do
+    create(socket, "F/one.md", "# one")
+
+    queries =
+      TenantQueryCounter.count_matching_queries(
+        fn -> create(socket, "F/two.md", "# two") end,
+        &(&1 =~ "user_limit_overrides" or &1 =~ "count(*)"),
+        socket.channel_pid
+      )
+
+    assert queries == []
   end
 
   # Lock order: every note writer (append, move, rename, get_note_for_update)
