@@ -216,6 +216,50 @@ defmodule Engram.Workers.ExportExpirySweepTest do
     assert reload!(fresh).status == :pending
   end
 
+  test "an export waiting for its next attempt is not abandoned", %{user: user} do
+    waiting = insert_export!(user, %{status: :running, expires_at: nil})
+
+    waiting
+    |> Ecto.Changeset.change(updated_at: DateTime.add(DateTime.utc_now(), -2, :hour))
+    |> Repo.update!(skip_tenant_check: true)
+
+    %{"export_id" => waiting.id, "user_id" => waiting.user_id}
+    |> Engram.Workers.AccountExport.new()
+    |> Ecto.Changeset.change(state: "retryable", attempt: 4)
+    |> Repo.insert!(skip_tenant_check: true)
+
+    assert :ok = perform_job(ExportExpirySweep, %{})
+    assert reload!(waiting).status == :running
+  end
+
+  test "what an abandoned export wrote goes in the same run", %{user: user} do
+    k = put_blob!("exports/#{user.id}/abandoned.zip")
+    export = insert_export!(user, %{status: :running, expires_at: nil, s3_keys: [%{"key" => k}]})
+
+    export
+    |> Ecto.Changeset.change(updated_at: DateTime.add(DateTime.utc_now(), -2, :hour))
+    |> Repo.update!(skip_tenant_check: true)
+
+    assert :ok = perform_job(ExportExpirySweep, %{})
+    refute InMemory.exists?(k)
+    assert %{status: :failed, s3_keys: []} = reload!(export)
+  end
+
+  test "the look for abandoned exports failing does not keep expired ones", %{user: user} do
+    k = put_blob!("exports/#{user.id}/due.zip")
+
+    insert_export!(user, %{
+      s3_keys: [%{"key" => k}],
+      expires_at: DateTime.add(DateTime.utc_now(), -1, :hour)
+    })
+
+    # Rolled back with the test's transaction.
+    Repo.query!("ALTER TABLE oban_jobs RENAME COLUMN args TO args_gone")
+
+    assert_raise Postgrex.Error, fn -> ExportExpirySweep.perform(%Oban.Job{args: %{}}) end
+    refute InMemory.exists?(k)
+  end
+
   test "one export raising does not block the rest", %{user: user} do
     k_boom = put_blob!("exports/#{user.id}/boom.zip")
     k_fine = put_blob!("exports/#{user.id}/fine.zip")

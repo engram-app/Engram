@@ -14,6 +14,8 @@ defmodule Engram.Workers.ExportExpirySweep do
 
   Failure semantics:
 
+    * An upload an earlier attempt of a finished export could not drop is
+      dropped here too, before its zips expire and without touching them.
     * A failed or malformed key entry is RETAINED on the (now `:expired`)
       row with a per-key warning, and the next run retries it — the sweep
       also picks up `:expired` and `:failed` rows that still name an archive
@@ -21,6 +23,8 @@ defmodule Engram.Workers.ExportExpirySweep do
       (that would orphan personal data in S3 with no record left to reap it).
     * A raise while sweeping one export is caught + logged and the loop
       continues — one bad export never blocks every other user's cleanup.
+    * Expired archives go first: a failure to look for abandoned exports fails
+      the run (Oban retries it) after they are gone.
   """
   use Oban.Worker, queue: :maintenance, max_attempts: 3
 
@@ -62,28 +66,31 @@ defmodule Engram.Workers.ExportExpirySweep do
   # where RLS is not enforced.
   defp sweep do
     repo = Repo.maintenance()
-    :ok = fail_abandoned(repo)
+    :ok = sweep_due(repo)
+    # What such an export wrote goes in the same run.
+    if fail_abandoned(repo) > 0, do: sweep_due(repo), else: :ok
+  end
+
+  defp sweep_due(repo) do
     now = DateTime.utc_now()
 
-    expired =
+    due =
       Repo.cross_tenant(fn ->
         repo.all(
           from(e in Schema,
             where:
               (e.status == :ready and e.expires_at <= ^now) or
+                (e.status in [:ready, :expired, :failed] and
+                   fragment("coalesce(array_length(?, 1), 0) > 0", e.s3_upload_ids)) or
                 (e.status in [:expired, :failed] and
-                   fragment(
-                     "coalesce(array_length(?, 1), 0) + coalesce(array_length(?, 1), 0) > 0",
-                     e.s3_keys,
-                     e.s3_upload_ids
-                   ))
+                   fragment("coalesce(array_length(?, 1), 0) > 0", e.s3_keys))
           )
         )
       end)
 
-    Enum.each(expired, fn export ->
+    Enum.each(due, fn export ->
       try do
-        sweep_export(repo, export)
+        sweep_export(repo, export, now)
       rescue
         error ->
           Logger.error(
@@ -99,19 +106,26 @@ defmodule Engram.Workers.ExportExpirySweep do
     :ok
   end
 
-  defp sweep_export(repo, %Schema{} = export) do
-    # Expire BEFORE deleting: from this point the archive is not
-    # downloadable regardless of how far the blob deletes get.
-    {:ok, export} =
-      if export.status == :ready do
-        export
-        |> Schema.changeset(%{status: :expired})
-        |> save(repo)
-      else
-        {:ok, export}
-      end
+  defp sweep_export(repo, %Schema{} = export, now) do
+    save = &({:ok, _} = save(&1, repo))
 
-    for {entry, reason} <- Export.purge(export, &({:ok, _} = save(&1, repo))) do
+    cond do
+      export.status != :ready ->
+        export |> Export.purge(save) |> warn_kept(export)
+
+      export.expires_at && DateTime.compare(export.expires_at, now) != :gt ->
+        # Expire BEFORE deleting: from this point the archive is not
+        # downloadable regardless of how far the blob deletes get.
+        {:ok, expired} = export |> Schema.changeset(%{status: :expired}) |> save(repo)
+        expired |> Export.purge(save) |> warn_kept(export)
+
+      true ->
+        export |> Export.purge_uploads(save) |> warn_kept(export)
+    end
+  end
+
+  defp warn_kept(failed, export) do
+    for {entry, reason} <- failed do
       Logger.warning(
         "export_expiry_sweep: blob delete failed, key retained for next run",
         Metadata.with_category(:warning, :data,
@@ -125,14 +139,15 @@ defmodule Engram.Workers.ExportExpirySweep do
     :ok
   end
 
-  # What such an export wrote is deleted by the sweep right after.
+  # How many it failed. The queue is part of the lookup: without it Postgres
+  # reads every pending job of every worker (`Engram.Jobs.unique/2`).
   defp fail_abandoned(repo) do
     before = DateTime.add(DateTime.utc_now(), -@abandoned_after_s, :second)
     states = Enum.map(Oban.Job.states() -- [:completed, :discarded, :cancelled], &to_string/1)
 
     queued =
       from(j in Oban.Job,
-        where: j.worker == ^inspect(AccountExport) and j.state in ^states,
+        where: j.queue == "export" and j.worker == ^inspect(AccountExport) and j.state in ^states,
         where: fragment("?->>'export_id'", j.args) == fragment("?::text", parent_as(:export).id)
       )
 
@@ -157,7 +172,7 @@ defmodule Engram.Workers.ExportExpirySweep do
       )
     end
 
-    :ok
+    n
   end
 
   defp save(changeset, repo), do: Repo.cross_tenant(fn -> repo.update(changeset) end)
