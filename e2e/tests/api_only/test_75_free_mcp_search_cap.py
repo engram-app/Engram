@@ -31,9 +31,10 @@ import os
 import pytest
 
 from helpers.api import ApiClient
+from helpers.billing import set_limit
 from helpers.clerk import ClerkClient
 from helpers.oauth import provision_oauth_tokens
-from helpers.sql import psql_checked
+from helpers.sql import psql_one
 
 logger = logging.getLogger(__name__)
 
@@ -51,24 +52,16 @@ SEARCH_BUDGET = 1
 
 
 def _set_search_cap(clerk_user_id: str, value: int) -> None:
-    """Pin ai_searches_per_day for one user via an operator override.
+    """Pin ai_searches_per_day for one user.
 
-    Keyed on `users.external_id` (the Clerk user id) rather than email:
-    provision_oauth_tokens mints the email internally and does not return it.
-    A DB trigger pg_notifies on user_limit_overrides writes, so OverrideCache
-    picks this up without a restart.
+    provision_oauth_tokens mints the email internally and does not return it,
+    so it is read back by the Clerk user id.
     """
-    sql = (
-        "INSERT INTO user_limit_overrides (user_id, key, value, reason, set_by) "
-        f"VALUES ((SELECT id FROM users WHERE external_id = '{clerk_user_id}'), "
-        f"'ai_searches_per_day', '{{\"v\": {value}}}'::jsonb, 'e2e-test', 'e2e') "
-        "ON CONFLICT (user_id, key) DO UPDATE "
-        "SET value = EXCLUDED.value, set_at = NOW()"
+    email = psql_one(
+        f"SELECT email FROM users WHERE external_id = '{clerk_user_id}'",
+        "_set_search_cap",
     )
-    stdout = psql_checked(sql, "_set_search_cap")
-    assert "INSERT 0 1" in stdout, (
-        f"override did not apply (user not found?): {stdout.strip()}"
-    )
+    set_limit(email, "ai_searches_per_day", value)
 
 
 def test_free_mcp_search_cap_binds_and_is_shared_with_rest():
