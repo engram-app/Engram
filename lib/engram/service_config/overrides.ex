@@ -162,6 +162,10 @@ defmodule Engram.ServiceConfig.Overrides do
     # download-targets answers every row so; sessions already started still
     # finish. Turn on only once every node runs the direct routes.
     direct_attachments: :boolean,
+    # The web app reads the vault tree in pages into a copy in the browser
+    # (spec 2026-12-24), default OFF: off, it reads the whole tree in one
+    # reply. Turn on only once every node has the `/vault/tree/page` routes.
+    paged_vault_tree: :boolean,
     # MCP upload links (spec 2026-12-18, `Engram.Attachments.UploadLinks.enabled?/0`),
     # default OFF: off, `create_upload_link` is unlisted and refused, redeem
     # answers 410 and a live link session's next call 401.
@@ -366,6 +370,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # Direct attachments' kill switch, default off: a reviewed flags PR on
     # prod and staging, a DB row on self-host (MinIO presigns too).
     direct_attachments: :db_fallback,
+    # The paged vault tree's switch, default off: a reviewed flags PR on prod
+    # and staging, a DB row on self-host.
+    paged_vault_tree: :db_fallback,
     # MCP upload links' flag, default off: a reviewed flags PR on prod and
     # staging, a DB row on self-host.
     mcp_upload_links: :db_fallback,
