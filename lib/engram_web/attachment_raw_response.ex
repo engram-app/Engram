@@ -28,7 +28,7 @@ defmodule EngramWeb.AttachmentRawResponse do
     @moduledoc false
     # The cause (attachment id, segment) is logged where it is detected,
     # `Engram.Attachments.segment_stream/4`; this message carries none of it.
-    defexception message: "attachment body aborted mid-stream: segment unreadable"
+    defexception message: "body aborted mid-stream: stored bytes unreadable"
   end
 
   @spec send(Plug.Conn.t(), Engram.Attachments.Attachment.t(), boolean(), Plug.Conn.status()) ::
@@ -47,7 +47,11 @@ defmodule EngramWeb.AttachmentRawResponse do
 
   defp send_body(conn, _status, bytes) when is_binary(bytes), do: send_resp(conn, 200, bytes)
 
-  defp send_body(conn, status, {:segments, stream}) do
+  defp send_body(conn, status, {:segments, stream}), do: send_stream(conn, status, stream)
+
+  @doc "Sends a stream of `{:ok, bytes} | {:error, reason}` as the chunked body."
+  @spec send_stream(Plug.Conn.t(), Plug.Conn.status(), Enumerable.t()) :: Plug.Conn.t()
+  def send_stream(conn, status, stream) do
     Enum.reduce_while(stream, send_chunked(conn, status), fn
       {:ok, bytes}, conn ->
         case chunk(conn, bytes) do
