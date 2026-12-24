@@ -105,6 +105,11 @@ defmodule Engram.Storage do
   @callback restore_version(key :: String.t(), version_id :: String.t()) ::
               :ok | {:error, :unsupported | term()}
 
+  @doc """
+  Deletes every object under `prefix`. `{:ok, count}` means nothing is left:
+  a key the backend refused to delete makes it `{:error, {:delete_incomplete,
+  failed}}`, after the others were deleted.
+  """
   @callback delete_prefix(prefix :: String.t()) ::
               {:ok, non_neg_integer()} | {:error, term()}
 

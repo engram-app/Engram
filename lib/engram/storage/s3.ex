@@ -70,26 +70,33 @@ defmodule Engram.Storage.S3 do
 
   @impl true
   def delete_prefix(prefix, opts \\ []) when is_binary(prefix) and prefix != "",
-    do: delete_prefix_pages(prefix, [], 0, opts)
+    do: delete_prefix_pages(prefix, [], {0, 0}, opts)
 
   # ListObjects caps a page at 1000 keys; follow the marker (the last key of
   # the page, since NextMarker is only sent with a delimiter) until the
-  # listing is no longer truncated.
-  defp delete_prefix_pages(prefix, marker, acc, opts) do
+  # listing is no longer truncated. A key S3 refused to delete does not stop
+  # the rest, but the answer is then an error: every caller promises that
+  # nothing is left under the prefix.
+  defp delete_prefix_pages(prefix, marker, {deleted, failed}, opts) do
     case ExAws.S3.list_objects(bucket(opts), [prefix: prefix] ++ marker) |> ExAws.request() do
       {:ok, %{body: %{contents: contents, is_truncated: truncated}}} ->
         keys = Enum.map(contents, & &1.key)
 
         with {:ok, n} <- delete_many(keys, opts) do
+          counts = {deleted + n, failed + length(keys) - n}
+
           if truncated == "true" and keys != [],
-            do: delete_prefix_pages(prefix, [marker: List.last(keys)], acc + n, opts),
-            else: {:ok, acc + n}
+            do: delete_prefix_pages(prefix, [marker: List.last(keys)], counts, opts),
+            else: prefix_deleted(counts)
         end
 
       {:error, reason} ->
         {:error, reason}
     end
   end
+
+  defp prefix_deleted({deleted, 0}), do: {:ok, deleted}
+  defp prefix_deleted({_deleted, failed}), do: {:error, {:delete_incomplete, failed}}
 
   @impl true
   def delete_many(keys), do: delete_many(keys, [])
