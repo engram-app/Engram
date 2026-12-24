@@ -450,8 +450,18 @@ decision with its own data.
 > keep off the server; staged answers `400 use_single_request`). Files the
 > single request would take have their own cap of 50 open sessions per user:
 > a session stays open until it is sealed, so the cap of 4 would refuse a
-> folder of small files. The cost is that a small file is readable only after
-> its seal and verify jobs. The text below is the original reasoning.
+> folder of small files. They are sealed on
+> their own queue, `attachment_seal_small` (2 per worker node), which no larger
+> file can enter, and the job reads the stored object back before it commits
+> the row. So an overwrite shows the old file until the new one is proven, and
+> never `verify_pending`; a file that does not read back ends `failed` and the
+> old one stays. Larger files keep the lane and the verify job of sections 5
+> and 7. The cost is that a small file is readable only after its seal job.
+>
+> Deploys: a worker on an older release does not run this queue, so uploads
+> accepted by a new web node wait until the new worker is up. After a rollback
+> such jobs stay queued and the session expires (24 h); the path keeps its old
+> file. The text below is the original reasoning.
 
 Files of `size_bytes <= BodyLimits.max_bytes` (11,000,000) keep the single
 raw `POST /api/attachments`; staged start refuses them with `400

@@ -383,24 +383,31 @@ defmodule Engram.Attachments.Direct do
   # (spec 2026-12-16 section 6); otherwise it answers `format_unsupported`
   # and the client seals it v2. Retries of existing sessions were matched
   # first (`classify/6`) and are never refused here: open sessions finish.
-  # The lane is read (from this node's cache) only when a new v3 file asks.
+  # The lane is read (from this node's cache) only when a new v3 file asks. A
+  # small staged file never enters it (`Seal.job/1`), so its wait says nothing.
   defp admit_v3(classified) do
     if Enum.any?(classified, &match?({:new, %{format: 3}}, &1)) do
-      why =
-        cond do
-          not v3_enabled?() -> :flag
-          VerifyLane.behind?() -> :backpressure
-          true -> nil
-        end
+      enabled? = v3_enabled?()
+      behind? = VerifyLane.behind?()
 
       Enum.map(classified, fn
-        {:new, %{format: 3}} when why != nil -> {:error, {:format_unsupported, why}}
-        other -> other
+        {:new, %{format: 3} = r} = new ->
+          cond do
+            not enabled? -> {:error, {:format_unsupported, :flag}}
+            behind? and not own_lane?(r) -> {:error, {:format_unsupported, :backpressure}}
+            true -> new
+          end
+
+        other ->
+          other
       end)
     else
       classified
     end
   end
+
+  defp own_lane?(%{server_seal: true, size_bytes: size}), do: Uploads.small_staged?(size)
+  defp own_lane?(_r), do: false
 
   # Section 11's start counter: one event per file whose request cast, by
   # format and mime class only (no user, no path).

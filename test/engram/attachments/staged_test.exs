@@ -259,7 +259,6 @@ defmodule Engram.Attachments.StagedTest do
       assert %Upload{attachment_id: att_id, completed_at: %DateTime{}} = session(id)
       att = Repo.get(Attachment, att_id, skip_tenant_check: true)
       assert att.segment_count == 1
-      assert :ok = run_verify(att)
 
       assert {:ok, %{content: {:segments, stream}}} =
                Attachments.get_attachment(user, vault, "tiny.csv")
@@ -271,6 +270,62 @@ defmodule Engram.Attachments.StagedTest do
 
       assert {:ok, [{:error, :use_single_request}]} =
                start(user, vault, item("", "empty.csv", %{"part_sha256" => []}))
+    end
+
+    # #3331 review: a small overwrite used to replace the file at once, so it
+    # may not leave the path answering 503 until a second job has run.
+    test "a small overwrite is readable after its seal alone, old or new bytes",
+         %{user: user, vault: vault} do
+      :ok = HookedStorage.install()
+      {:ok, _} = Attachments.upsert_attachment(user, vault, %{path: "d.csv", content: "old"})
+      id = stage!(user, vault, "new bytes", "d.csv")
+      assert %{queue: "attachment_seal_small"} = seal_job!(id)
+
+      # Mid-seal, once the sealed object is being read back: still the old file.
+      HookedStorage.hook({:get_range_version, 4}, fn _ ->
+        HookedStorage.unhook({:get_range_version, 4})
+        assert read!(user, vault, "d.csv") == "old"
+        :pass
+      end)
+
+      EngramWeb.Endpoint.subscribe("sync:#{user.id}:#{vault.id}")
+      assert :ok = seal(id)
+      assert read!(user, vault, "d.csv") == "new bytes"
+      assert %Attachment{verified: true} = live(vault, session(id).path_hmac)
+      assert all_enqueued(worker: VerifyAttachment) == []
+      # Announced by the commit: no verdict follows to do it.
+      assert_received %Phoenix.Socket.Broadcast{payload: %{"event_type" => "upsert"}}
+    end
+
+    test "a small file that does not read back leaves the old one in place",
+         %{user: user, vault: vault} do
+      :ok = HookedStorage.install()
+      {:ok, _} = Attachments.upsert_attachment(user, vault, %{path: "d.csv", content: "old"})
+      id = stage!(user, vault, "new bytes", "d.csv")
+
+      HookedStorage.hook({:get_range_version, 4}, fn [_key, _v, _offset, len] ->
+        {:ok, :binary.copy(<<0>>, len)}
+      end)
+
+      assert :ok = seal(id)
+      HookedStorage.unhook({:get_range_version, 4})
+      assert %{seal_error: "failed", completed_at: nil} = session(id)
+      assert read!(user, vault, "d.csv") == "old"
+      refute InMemory.staged?(staged_key(user, id))
+      refute InMemory.exists?(session(id).sealed_key)
+    end
+
+    test "a storage error on the read-back retries from the commit",
+         %{user: user, vault: vault} do
+      :ok = HookedStorage.install()
+      id = stage!(user, vault, "new bytes", "d.csv")
+      HookedStorage.hook({:get_range_version, 4}, fn _ -> {:error, :timeout} end)
+      assert {:error, {:storage, _}} = seal(id)
+      assert %{completed_at: nil, assembled_at: %DateTime{}} = session(id)
+
+      HookedStorage.unhook({:get_range_version, 4})
+      assert :ok = seal(id)
+      assert read!(user, vault, "d.csv") == "new bytes"
     end
 
     # Every session stays open until its seal, so an agent sending a folder of
@@ -337,6 +392,9 @@ defmodule Engram.Attachments.StagedTest do
 
       assert {:ok, [{:error, {:format_unsupported, :backpressure}}]} =
                start(user, vault, item(big(), "a.csv"))
+
+      # A small file never enters that lane.
+      assert {:ok, [{:ok, _}]} = start(user, vault, item("small", "b.csv"))
     end
 
     test "a retried start replays the session; another size conflicts",

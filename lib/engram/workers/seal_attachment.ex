@@ -4,7 +4,11 @@ defmodule Engram.Workers.SealAttachment do
   spec `docs/superpowers/specs/2026-12-18-mcp-direct-uploads.md` section 5).
   A thin shell: the logic is `Engram.Attachments.Seal`'s.
 
-  On queue `attachment_verify_v3`, beside v3 verifies: `VerifyLane`'s
+  A file up to `BodyLimits.max_bytes` (`Uploads.small_staged?/1`) runs on
+  `attachment_seal_small`, 2 per worker node, and is read back before its row
+  is committed: large files never delay it and a reader never sees it pending.
+
+  A larger one is on queue `attachment_verify_v3`, beside v3 verifies: `VerifyLane`'s
   backpressure sums this job's `size_bytes` arg, and the lane's limit bounds
   how many seals and verifies run per node. Inserted by the staged complete
   in its own transaction (`Seal.job/1`: args `upload_id`, `user_id`,

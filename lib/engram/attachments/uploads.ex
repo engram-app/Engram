@@ -920,6 +920,9 @@ defmodule Engram.Attachments.Uploads do
   defp commit_attachment(user, vault, up, path, {dek, filter_key}, file_key, hash, opts) do
     basename_hmac = Crypto.hmac_field(filter_key, Links.basename_key(path))
     {seal_base, opts} = Keyword.pop(opts, :seal_base, :none)
+    # Pending its read-back, unless the caller already read the object back.
+    {verified?, opts} = Keyword.pop(opts, :verified, false)
+    pending? = up.direct and not verified?
 
     Attachments.commit_row(
       user,
@@ -957,7 +960,7 @@ defmodule Engram.Attachments.Uploads do
                file_key_nonce: key_nonce,
                upload_id: up.id
              }
-             |> Map.merge(pending_attrs(up))
+             |> Map.merge(pending_attrs(pending?))
              |> Map.merge(format_attrs(up))
              |> then(&Format.row_attrs(up.format, &1, user, vault))
              |> Map.merge(
@@ -974,7 +977,7 @@ defmodule Engram.Attachments.Uploads do
       # 2026-12-18 section 4.5), checked once, under the path lock.
       [
         {:no_replace, up.no_replace == true}
-        | if(up.direct, do: [{:direct, true} | opts], else: opts)
+        | if(pending?, do: [{:direct, true} | opts], else: opts)
       ]
     )
   end
@@ -993,7 +996,8 @@ defmodule Engram.Attachments.Uploads do
   # part. v3 (spec 2026-12-16 section 5): the plaintext layout (8 MiB
   # segments, packed into fewer parts), the sealed index and sealed size
   # the session holds.
-  defp format_attrs(%Upload{format: 3} = up) do
+  @doc false
+  def format_attrs(%Upload{format: 3} = up) do
     {:ok, segment_size, count} = SegmentedCipher.layout(up.size_bytes)
 
     %{
@@ -1004,16 +1008,18 @@ defmodule Engram.Attachments.Uploads do
     }
   end
 
-  defp format_attrs(%Upload{} = up),
+  def format_attrs(%Upload{} = up),
     do: %{segment_size: up.part_size, segment_count: up.part_count}
 
   # A client-sealed write is committed pending its read-back (spec section
   # 4): `verified` is PUT as nil by key presence, the one write that does.
   # `commit_row/8` enqueues its `VerifyAttachment` in the same transaction.
-  defp pending_attrs(%Upload{direct: true}),
+  # A small staged upload was read back before this (`Seal`): it commits as
+  # verified, like a server write, and is announced at once.
+  defp pending_attrs(true),
     do: %{verified: nil, verify_requested_at: DateTime.utc_now(), verify_reenqueues: 0}
 
-  defp pending_attrs(%Upload{}), do: %{}
+  defp pending_attrs(false), do: %{}
 
   # The session committed nothing: the live row already held its bytes. The
   # session is completed onto that row's blob, so a retried complete answers
