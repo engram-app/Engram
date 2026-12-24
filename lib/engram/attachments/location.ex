@@ -235,8 +235,9 @@ defmodule Engram.Attachments.Location do
   chain statement per vault (`Rows.chain_rows/3`, `moved_only`, one index
   probe unless the vault holds such a folder), in `user`'s tenant (the
   caller's transaction when it is in one), and one batch name decrypt for
-  the rows it places. `folder_rows`: the vault's `Rows.listing_rows/3`,
-  when the caller read them with `rows`; then no chain is read.
+  the rows it places. `folder_rows`: every live folder row of the
+  vault (`Notes.live_folder_rows/1`), when the caller read them with `rows`;
+  then no chain is read.
   """
   @spec shown_paths(map(), [map()], boolean() | :probe, [map()] | nil) ::
           %{Ecto.UUID.t() => String.t()}
@@ -261,9 +262,17 @@ defmodule Engram.Attachments.Location do
     end)
   end
 
-  # `moved_only` over rows already read: none unless a folder moved.
-  defp moved_chains(_user, _named, folder_rows),
-    do: if(Enum.any?(folder_rows, &(&1.cascaded == false)), do: folder_rows, else: [])
+  # `moved_only` over rows already read: none unless a folder moved, and then
+  # the named chains alone, so no other folder's name is opened.
+  defp moved_chains(_user, named, folder_rows) do
+    if Enum.any?(folder_rows, &(&1.cascaded == false)),
+      do:
+        Rows.on_chains(
+          folder_rows,
+          Enum.uniq_by(named, & &1.folder_ref_id) |> Enum.map(& &1.folder_ref_id)
+        ),
+      else: []
+  end
 
   @doc """
   What a whole-vault listing (`/sync/manifest`) serves for the attachments

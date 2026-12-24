@@ -30,6 +30,8 @@ export default {
 	"Reconnecting — can't create notes while offline.":
 		"Đang kết nối lại — không thể tạo ghi chú khi ngoại tuyến.",
 	"Couldn't create the note. Try again.": "Không thể tạo ghi chú. Thử lại.",
+	"This vault has too many empty folders. Delete some before you add more.":
+		"Kho lưu trữ này có quá nhiều thư mục trống. Xóa bớt trước khi thêm nữa.",
 	"That folder name isn't allowed.": "Tên thư mục này không được phép.",
 	"You don't have permission to create folders here.": "Bạn không có quyền tạo thư mục ở đây.",
 	"Couldn't create the folder. Try again.": "Không thể tạo thư mục. Thử lại.",

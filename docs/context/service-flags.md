@@ -79,6 +79,25 @@ history, encrypted as it is, live and trashed notes alike
 - `off` stops and forgets a run at the next tick. Copies already made stay.
 - The engram-infra `service_flags/schema.json` needs the property first.
 
+`tool_folder_cleanup` (`off`, `dry_run` or `on`, default `off`, flags-only)
+soft-deletes the empty folders already stored under `node_modules`-like names
+(`Engram.Workers.ToolFolderCleanup`, at :02, two hours in three). Never a note
+or file: a folder holding one stays. Always `dry_run` first.
+
+- Loki: `|= "tool folder cleanup"`: `started`, a line per vault holding any with
+  counts by tool name, then `done` or `stopped` with `removed`, `kept`, `vaults`,
+  `failed`. Every line has the `op_id`.
+- `on` refuses (`plugin_floor_too_low`) until the plugin floor BUILT INTO the
+  release (`PluginVersion.compiled_minimum/0`, not the `plugin_floor` lock, which
+  expires) is at `ToolFolderCleanup.safe_plugin/0`: an older plugin moves a `node_modules` the
+  server stops listing to the trash on the user's disk. Check that release's
+  changelog names Engram-obsidian#853 first.
+- A run cut short goes on from the last vault or page. A vault that failed is
+  tried again, three walks at most.
+- Undo, per vault: `Engram.Folders.restore_op(user, vault, op_id)`. Any size,
+  5,000 folders a transaction; one cut short is finished by running it again.
+- The engram-infra `service_flags/schema.json` needs the property first.
+
 `body_drift_audit` (boolean, default OFF, flags-only) runs the read-only
 `Engram.Notes.BodyDriftAudit` over every note, live and trashed, once per flip
 (`Engram.Workers.BodyDriftAuditRun`, a worker-node job; starts at the next

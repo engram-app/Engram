@@ -2,7 +2,7 @@ defmodule Engram.ConcurrencyGate do
   @moduledoc """
   A counting semaphore process: at most `:limit` holders at once, optionally
   at most `:per_key` of them per key, with a FIFO wait queue. The one server
-  behind `Engram.Sync.PageGate`, `Engram.MCP.ParseGate`, `Engram.Search.Gate`
+  behind `Engram.Sync.PageGate`, `Engram.Notes.TreeGate`, `Engram.MCP.ParseGate`, `Engram.Search.Gate`
   and `Engram.Folders.CreateGate`; each of those owns only its caller policy
   (degrade open, run in a task, refuse busy).
 
@@ -34,6 +34,8 @@ defmodule Engram.ConcurrencyGate do
   unregistered gate, addressed by pid, which is how tests isolate one).
   """
   use GenServer
+
+  require Logger
 
   @type gate :: GenServer.server()
 
@@ -118,6 +120,39 @@ defmodule Engram.ConcurrencyGate do
     fun.()
   after
     release(gate)
+  end
+
+  @doc """
+  Run `fun` in a slot of `key`, waiting up to `timeout` ms, and run it ANYWAY
+  when none comes: for a gate that smooths memory, not one that guards
+  correctness. The ungated cases are logged under `what`: the wait ran out or
+  the queue was full, the gate is not running, or the caller already holds a
+  slot (`acquire/3` refuses re-entry; the inner run holds, and releases,
+  nothing).
+  """
+  @spec run_open(gate(), term(), timeout(), String.t(), (-> result)) :: result when result: var
+  def run_open(gate, key, timeout, what, fun) do
+    status =
+      try do
+        acquire(gate, key, timeout)
+      rescue
+        ArgumentError -> :nested
+      end
+
+    case status do
+      :ok ->
+        hold(gate, fun)
+
+      # `acquire/3` already withdrew this caller from the queue, so the next
+      # freed slot cannot go to a process that stopped waiting.
+      :busy ->
+        Logger.warning("#{what} gate unavailable or saturated, running ungated", category: :sync)
+        fun.()
+
+      :nested ->
+        Logger.warning("#{what} gate re-entered, running nested call ungated", category: :sync)
+        fun.()
+    end
   end
 
   @doc "Give back the calling process's slot."

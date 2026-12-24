@@ -2223,7 +2223,7 @@
             "x-validate": null
           },
           "rejected": {
-            "description": "Inputs that sanitize to the vault root; nothing was created for them",
+            "description": "Inputs nothing was created for: the vault root, a tool's folder, or past the limit",
             "items": {
               "type": "string",
               "x-struct": null,
@@ -5047,7 +5047,7 @@
     "/api/folders/batch": {
       "post": {
         "callbacks": {},
-        "description": "Creates explicit folder markers for up to 500 folders in one transaction and returns 201 with one entry per distinct input: the `input` as sent and the `name` it was stored under. Idempotent per folder like `POST /folders`. Paths are sanitized (traversal segments and illegal characters stripped); inputs that sanitize to the root are listed in `rejected` and create nothing. More than 500 entries is rejected with 422.",
+        "description": "Creates explicit folder markers for up to 500 folders in one transaction and returns 201 with one entry per distinct input: the `input` as sent and the `name` it was stored under. Idempotent per folder like `POST /folders`. Paths are sanitized (traversal segments and illegal characters stripped). Inputs that sanitize to the root, name a folder only developer tools make, or are past the plan's folder limit are listed in `rejected` and create nothing. More than 500 entries is rejected with 422.",
         "operationId": "folders-batch-create",
         "parameters": [],
         "requestBody": {
@@ -5891,7 +5891,7 @@
       },
       "post": {
         "callbacks": {},
-        "description": "Creates an explicit folder marker so the folder can exist while empty. Returns 201 with the folder (count 0). An empty or root folder path is rejected with 422.",
+        "description": "Creates an explicit folder marker so the folder can exist while empty. Returns 201 with the folder (count 0). Rejected with 422 and a `code`: `empty` (empty or root path), `tool_folder` (a folder only developer tools make, such as `node_modules`) or `folder_limit` (the vault holds as many explicit folders as the plan allows).",
         "operationId": "folders-create",
         "parameters": [],
         "requestBody": {
@@ -5920,11 +5920,11 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Error"
+                  "$ref": "#/components/schemas/MessageError"
                 }
               }
             },
-            "description": "Empty/root folder rejected"
+            "description": "Folder refused"
           },
           "429": {
             "content": {

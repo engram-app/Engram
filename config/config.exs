@@ -362,6 +362,10 @@ config :engram, Oban,
         # Copies old stored bodies into version history while the `body_keep`
         # flag says so. Not 10:30, the inactivity cleanup's.
         {"30 0-9,11-23 * * *", Engram.Workers.BodyKeepRun},
+        # Deletes stored `node_modules`-like empty folders while the
+        # `tool_folder_cleanup` flag says so. The hours ReconcileEmbeddings
+        # leaves :02 free.
+        {"2 1,4,5,7,8,11,13,14,16,17,19,20,22,23 * * *", Engram.Workers.ToolFolderCleanup},
         {"38 * * * *", Engram.Workers.IdempotencyPrune},
         # Vector cache expiry: rows 24 h after insert, hourly in capped batches.
         {"8 * * * *", Engram.Workers.VectorCachePrune},
@@ -490,6 +494,7 @@ config :logger, :default_formatter,
     :saved,
     :why,
     :would_save,
+    :op_id,
     :cap,
     :category,
     :chain_broken,
@@ -845,6 +850,14 @@ config :engram, :folder_create_gate,
   max_waiting: 64,
   max_waiting_per_user: 32,
   retry_after_ms: 1_000
+
+# Whole-vault tree builds at once (Engram.Notes.TreeGate), PER NODE. CPU and
+# heap bound, so few; past `acquire_timeout` ms a caller builds anyway.
+config :engram, :vault_tree_gate,
+  limit: 4,
+  per_vault: 1,
+  acquire_timeout: 10_000,
+  max_waiting: 64
 
 # GET /api/billing/checkout-transactions/:id makes one live Paddle call per
 # request, against the API quota the webhook follow-ups and reconciliation

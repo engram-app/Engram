@@ -30,6 +30,8 @@ export default {
 	"Reconnecting — can't create notes while offline.":
 		"Navazuji spojení – nelze vytvářet poznámky v režimu offline.",
 	"Couldn't create the note. Try again.": "Poznámku nelze vytvořit. Zkuste to znovu.",
+	"This vault has too many empty folders. Delete some before you add more.":
+		"Tento trezor obsahuje příliš mnoho prázdných složek. Smažte některé, než přidáte další.",
 	"That folder name isn't allowed.": "Tento název složky není povolen.",
 	"You don't have permission to create folders here.": "Nemáte oprávnění vytvářet složky zde.",
 	"Couldn't create the folder. Try again.": "Nepodařilo se vytvořit složku. Zkuste to znovu.",

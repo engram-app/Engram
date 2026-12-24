@@ -30,6 +30,8 @@ export default {
 	"Reconnecting — can't create notes while offline.":
 		"Bağlantı kuruluyor — çevrimdışı olduğunuzda not oluşturamazsınız.",
 	"Couldn't create the note. Try again.": "Not oluşturulamadı. Lütfen tekrar deneyin.",
+	"This vault has too many empty folders. Delete some before you add more.":
+		"Bu kasada çok fazla boş klasör var. Devam etmeden önce bazılarını silin.",
 	"That folder name isn't allowed.": "Bu klasör adı izin verilmiyor.",
 	"You don't have permission to create folders here.": "Burada klasör oluşturma izniniz yok.",
 	"Couldn't create the folder. Try again.": "Klasörü oluşturulamadı. Lütfen tekrar deneyin.",

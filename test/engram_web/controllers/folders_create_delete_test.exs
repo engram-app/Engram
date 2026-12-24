@@ -21,6 +21,25 @@ defmodule EngramWeb.FoldersCreateDeleteTest do
       assert body["folder"]["count"] == 0
     end
 
+    test "a tool's folder is refused with its own code", %{conn: conn} do
+      body = json_response(post(conn, "/api/folders", %{"folder" => "a/node_modules/b"}), 422)
+      assert body["code"] == "tool_folder"
+      assert body["error"] =~ "node_modules"
+    end
+
+    test "past the plan's folder cap is refused with its own code", %{conn: conn, user: user} do
+      insert(:user_limit_override, user: user, key: "explicit_folders_cap", value: %{"v" => 1})
+      Engram.Billing.OverrideCache.evict(user.id)
+      assert json_response(post(conn, "/api/folders", %{"folder" => "a"}), 201)
+      body = json_response(post(conn, "/api/folders", %{"folder" => "b"}), 422)
+      assert body["code"] == "folder_limit"
+
+      batch = post(conn, "/api/folders/batch", %{"folders" => ["b", "a", "x/node_modules"]})
+      body = json_response(batch, 201)
+      assert Enum.map(body["folders"], & &1["name"]) == ["a"]
+      assert Enum.sort(body["rejected"]) == ["b", "x/node_modules"]
+    end
+
     test "idempotent on existing marker", %{conn: conn} do
       _ = post(conn, "/api/folders", %{"folder" => "Twice"})
       conn = post(conn, "/api/folders", %{"folder" => "Twice"})

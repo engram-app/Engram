@@ -360,6 +360,9 @@ config :engram, :search_gate,
   admission_max_waiting: 10_000,
   admission_max_waiting_per_user: 10_000
 
+# Same for the vault tree gate (`Engram.Notes.TreeGateTest`).
+config :engram, :vault_tree_gate, limit: 10_000, max_waiting: 10_000
+
 # Same for the folder-create gate (`EngramWeb.FoldersCreateGateTest`).
 config :engram, :folder_create_gate,
   limit: 10_000,

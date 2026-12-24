@@ -109,6 +109,11 @@ defmodule Engram.Jobs do
       period: :infinity,
       states: :incomplete
     ],
+    Engram.Workers.ToolFolderCleanup => [
+      fields: [:worker],
+      period: :infinity,
+      states: :incomplete
+    ],
     Engram.Workers.BookkeepingCanary => [period: 3000, states: :incomplete],
     Engram.Workers.BookkeepingDrain => [period: 600, states: :incomplete],
     Engram.Workers.CancelReasonMarker => [

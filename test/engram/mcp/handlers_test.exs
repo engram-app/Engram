@@ -382,6 +382,13 @@ defmodule Engram.MCP.HandlersTest do
       end
     end
 
+    test "a tool's folder is refused with the reason", %{user: user, vault: vault} do
+      assert {:error, msg} =
+               Handlers.handle("create_folder", user, vault, %{"folder" => "a/node_modules"})
+
+      assert msg =~ "developer tools"
+    end
+
     test "a folder that sanitizes to the root is refused", %{user: user, vault: vault} do
       assert {:error, _} = Handlers.handle("create_folder", user, vault, %{"folder" => ".."})
     end

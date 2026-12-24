@@ -30,6 +30,8 @@ export default {
 	"Reconnecting — can't create notes while offline.":
 		"再接続中 — オフライン時はノートを作成できません。",
 	"Couldn't create the note. Try again.": "ノートの作成に失敗しました。もう一度お試しください。",
+	"This vault has too many empty folders. Delete some before you add more.":
+		"この保管庫は空のフォルダが多すぎます。追加する前に、いくつか削除してください。",
 	"That folder name isn't allowed.": "そのフォルダ名は使用できません。",
 	"You don't have permission to create folders here.":
 		"ここではフォルダを作成する権限がありません。",

@@ -12,7 +12,13 @@ import {
 	handleFoldersBatch,
 	handleNoteChanged,
 } from "./channel";
-import { type NoteSummary, useAttachments, useFolders, useVaultNotes } from "./queries";
+import {
+	invalidateVaultTree,
+	type NoteSummary,
+	useAttachments,
+	useFolders,
+	useVaultNotes,
+} from "./queries";
 import { dirOf } from "./vault-tree-patch";
 
 // What the sidebar shows for one folder. The tree loader filters the vault's
@@ -318,6 +324,46 @@ describe("the vault tree is the single source for the sidebar views", () => {
 		await qc.cancelQueries({ queryKey: ["vault-tree", "42"] });
 
 		expect(signal?.aborted).toBe(true);
+	});
+
+	// Prod 2026-12-23: a 64,000-folder vault took 10 s or more per read, and each
+	// mutation restarted the read already out. The server finishes a read nobody
+	// waits for, so one tab held several whole-vault builds at once.
+	it("never has two tree reads out, and still reads after the last change", async () => {
+		const qc = newQc();
+		let out = 0;
+		let mostOut = 0;
+		let started = 0;
+		let slow = false;
+		get.mockImplementation(async (url: string) => {
+			if (url !== "/vault/tree") {
+				return legacyFrozen(url);
+			}
+			started++;
+			out++;
+			mostOut = Math.max(mostOut, out);
+			const answer = current;
+			if (slow) {
+				await new Promise((r) => setTimeout(r, 60));
+			}
+			out--;
+			return answer;
+		});
+		const { result } = renderHook(() => useNotesIn("Projects"), { wrapper: wrapperFor(qc) });
+		await waitFor(() => expect(result.current.data).toHaveLength(1));
+
+		slow = true;
+		started = 0;
+		for (let i = 0; i < 5; i++) {
+			invalidateVaultTree(qc, "42");
+			await new Promise((r) => setTimeout(r, 5));
+		}
+		current = { ...BASE_TREE, notes: BASE_TREE.notes.filter((n) => n.id !== "n1") };
+		invalidateVaultTree(qc, "42");
+
+		await waitFor(() => expect(result.current.data).toEqual([]));
+		expect(mostOut).toBe(1);
+		expect(started).toBe(2);
 	});
 
 	// The invariant CI caught: a cross-tab move must converge in the sidebar

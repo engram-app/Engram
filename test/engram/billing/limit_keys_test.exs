@@ -6,9 +6,9 @@ defmodule Engram.Billing.LimitKeysTest do
   alias Engram.Billing.LimitKeys
 
   describe "all/0" do
-    test "returns the 31 catalog keys" do
+    test "returns the 32 catalog keys" do
       keys = LimitKeys.all()
-      assert length(keys) == 31
+      assert length(keys) == 32
       assert :interactions_per_day in keys
       assert :notes_cap in keys
       assert :vaults_cap in keys
@@ -270,5 +270,12 @@ defmodule Engram.Billing.LimitKeysTest do
     assert LimitKeys.default_for(:notes_cap, :free) == 2_000
     assert LimitKeys.default_for(:notes_cap, :starter) == 20_000
     assert LimitKeys.default_for(:notes_cap, :pro) == 40_000
+  end
+
+  # Owner decision 2026-12-23, after one free vault reached 56k empty folders.
+  test "explicit_folders_cap defaults are 1,000 / 10,000 / 10,000" do
+    assert LimitKeys.default_for(:explicit_folders_cap, :free) == 1_000
+    assert LimitKeys.default_for(:explicit_folders_cap, :starter) == 10_000
+    assert LimitKeys.default_for(:explicit_folders_cap, :pro) == 10_000
   end
 end

@@ -55,6 +55,15 @@ defmodule Engram.Billing.LimitKeys do
     # already bounds. Residual risk is scripted vault-row creation, which
     # belongs to the rate limiter, not to a pricing tier.
     vaults_cap: %{type: :integer, defaults: %{free: 1, starter: 10, pro: nil}},
+    # Folders made on purpose, per VAULT: the full folder reads (tree, counts)
+    # cost one row each, so the bound sits where the read is. Folders that only
+    # hold notes do not count. Owner decision 2026-12-23, after one free vault
+    # reached 56k; that day no paid vault had more than 947. A vault over the
+    # cap keeps its folders and can add none (`Engram.Folders.create_markers/4`).
+    explicit_folders_cap: %{
+      type: :integer,
+      defaults: %{free: 1_000, starter: 10_000, pro: 10_000}
+    },
     # 1 / 10 / 50 GiB. Raised from 1 / 3 / 15 GiB in pricing v3.1.
     #
     # THIS IS AN EGRESS CEILING WEARING A STORAGE LABEL. Downloads stream

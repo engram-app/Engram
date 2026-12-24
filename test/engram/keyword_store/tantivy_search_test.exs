@@ -923,8 +923,9 @@ defmodule Engram.KeywordStore.TantivySearchTest do
     end
 
     defp with_degraded(fun) do
-      # This process's events only: another async test's search degrades too.
-      ref = Engram.OwnEvents.attach([[:engram, :search, :degraded]])
+      # This process's events only: another async test's search degrades too,
+      # or fails, and the captured log holds its lines as well.
+      ref = Engram.OwnEvents.attach([[:engram, :search, :degraded], [:engram, :search, :failed]])
       log = ExUnit.CaptureLog.capture_log(fn -> send(self(), {:r, fun.()}) end)
       assert_received {:r, result}
       {result, log, ref}
@@ -950,7 +951,7 @@ defmodule Engram.KeywordStore.TantivySearchTest do
       assert {:ok, [%{title: "zulu", text: "ferritin zulu"}, %{title: "alpha"}]} = result
       assert_degraded_once(ref, "transport_econnrefused")
       assert log =~ "Search degraded to keyword-only: vector store down"
-      refute log =~ "search failed"
+      refute_received {[:engram, :search, :failed], ^ref, _, _}
     end
 
     for status <- [500, 503, 408] do
@@ -983,6 +984,7 @@ defmodule Engram.KeywordStore.TantivySearchTest do
 
       assert {:error, {400, _}} = result
       assert log =~ "search failed"
+      assert_received {[:engram, :search, :failed], ^ref, _, _}
       refute_received {[:engram, :search, :degraded], ^ref, _, _}
     end
 
@@ -997,6 +999,7 @@ defmodule Engram.KeywordStore.TantivySearchTest do
 
       assert {:error, %Req.TransportError{}} = result
       assert log =~ "search failed"
+      assert_received {[:engram, :search, :failed], ^ref, _, _}
       refute_received {[:engram, :search, :degraded], ^ref, _, _}
     end
 
@@ -1136,7 +1139,7 @@ defmodule Engram.KeywordStore.TantivySearchTest do
         Bypass.down(dense)
         kwsearch(kw, 200, %{"hits" => [[point, 9.0], [a, 5.0]]})
 
-        {result, log, _ref} =
+        {result, _log, ref} =
           with_degraded(fn ->
             Search.search(user, vault, "ferritin", mode: unquote(mode), diversity: 0)
           end)
@@ -1144,7 +1147,7 @@ defmodule Engram.KeywordStore.TantivySearchTest do
         assert {:ok, [%{title: "old", text: ""}, %{title: "alpha", text: "ferritin alpha"}]} =
                  result
 
-        refute log =~ "search failed"
+        refute_received {[:engram, :search, :failed], ^ref, _, _}
       end
     end
 

@@ -307,6 +307,17 @@ defmodule EngramWeb.CrdtChannelFolderOpTest do
       assert id_of(user, vault, "A") == a
     end
 
+    test "a create the limits refuse says which one", %{user: user, vault: vault} do
+      insert(:user_limit_override, user: user, key: "explicit_folders_cap", value: %{"v" => 0})
+      Engram.Billing.OverrideCache.evict(user.id)
+      socket = join!(user, vault)
+
+      for {name, reason} <- [{"node_modules", "tool_folder"}, {"Ideas", "folder_limit"}] do
+        ref = push(socket, "folder_op", %{"op" => "create", "parent_id" => nil, "name" => name})
+        assert_reply ref, :error, %{reason: ^reason}
+      end
+    end
+
     test "create of a name that exists returns that folder, not a conflict",
          %{user: user, vault: vault, a: a, b: b} do
       socket = join!(user, vault)

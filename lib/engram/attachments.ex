@@ -3039,8 +3039,8 @@ defmodule Engram.Attachments do
   same tolerant behavior as `list_attachments/2`. Does no DB access; meant
   to run OUTSIDE any transaction.
 
-  `folder_rows`: the vault's `Rows.listing_rows/3`, read in the same snapshot
-  as `atts`. Without them the rows' folder chains are read here.
+  `folder_rows`: every live folder row of the vault (`Notes.live_folder_rows/1`),
+  read in the same snapshot as `atts`. Without them the rows' folder chains are read here.
   """
   @spec decrypt_tree_rows([Attachment.t()], map(), [map()] | nil) :: [map()]
   def decrypt_tree_rows(atts, user, folder_rows \\ nil) do

@@ -30,6 +30,8 @@ export default {
 	"Reconnecting — can't create notes while offline.":
 		"다시 연결 중입니다. 오프라인 상태에서는 노트를 만들 수 없습니다.",
 	"Couldn't create the note. Try again.": "노트 생성에 실패했습니다. 다시 시도해 주세요.",
+	"This vault has too many empty folders. Delete some before you add more.":
+		"이 보관함에는 비어 있는 폴더가 너무 많습니다. 더 추가하기 전에 일부를 삭제하세요.",
 	"That folder name isn't allowed.": "해당 폴더 이름은 사용할 수 없습니다.",
 	"You don't have permission to create folders here.": "여기에서 폴더를 만들 권한이 없습니다.",
 	"Couldn't create the folder. Try again.": "폴더 생성에 실패했습니다. 다시 시도해 주세요.",

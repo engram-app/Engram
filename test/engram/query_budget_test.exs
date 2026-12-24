@@ -241,7 +241,7 @@ defmodule Engram.QueryBudgetTest do
     # too); 14 onboarding actions; 17, 18 per-vault note and attachment
     # counts. (The index-cap override and live note count left with the cap.)
     "GET /api/bootstrap cold" => 19,
-    "GET folders" => 5,
+    "GET folders" => 4,
     "GET tags" => 4,
     # Task 7b. The old "crdt_msg update" (40) was a keystroke (7) plus a
     # checkpoint tick (33) that a timer happened to fire inside the window.

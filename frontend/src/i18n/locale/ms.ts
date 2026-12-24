@@ -30,6 +30,8 @@ export default {
 	"Reconnecting — can't create notes while offline.":
 		"Menyambung semula — tidak boleh mencipta nota semasa luar talian.",
 	"Couldn't create the note. Try again.": "Tidak dapat mencipta nota. Cuba lagi.",
+	"This vault has too many empty folders. Delete some before you add more.":
+		"Peti nota ini mempunyai terlalu banyak folder kosong. Padamkan beberapa sebelum anda menambah lagi.",
 	"That folder name isn't allowed.": "Nama folder itu tidak dibenarkan.",
 	"You don't have permission to create folders here.":
 		"Anda tidak mempunyai kebenaran untuk mencipta folder di sini.",
