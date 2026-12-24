@@ -222,7 +222,7 @@ defmodule Engram.Folders.Wire do
 
   @doc """
   The manifest's folder rows, read in the manifest's tenant transaction
-  (`Rows.live_rows/1`). Cost: one
+  (`Rows.live_rows/2`). Cost: one
   O(folders) read here, then O(folders) name decrypts plus an O(notes) map
   lookup in `manifest/3`, next to the manifest's O(notes) path decrypts.
   """

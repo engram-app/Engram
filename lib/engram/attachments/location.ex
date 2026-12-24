@@ -266,7 +266,11 @@ defmodule Engram.Attachments.Location do
   # the named chains alone, so no other folder's name is opened.
   defp moved_chains(_user, named, folder_rows) do
     if Enum.any?(folder_rows, &(&1.cascaded == false)),
-      do: Rows.on_chains(folder_rows, Enum.uniq_by(named, & &1.folder_ref_id) |> Enum.map(& &1.folder_ref_id)),
+      do:
+        Rows.on_chains(
+          folder_rows,
+          Enum.uniq_by(named, & &1.folder_ref_id) |> Enum.map(& &1.folder_ref_id)
+        ),
       else: []
   end
 

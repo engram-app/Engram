@@ -30,7 +30,7 @@ ships before 1b (writers + the `RootRefs` ledger), and a rolling deploy or a
 rollback runs them side by side, so every reader takes a NULL root reference
 and a root-row reference as the same root:
 
-- `Rows.live_rows/3` leaves the root row out, so listings (`Location.place/3`,
+- `Rows.live_rows/2` leaves the root row out, so listings (`Location.place/3`,
   the manifest) never show an empty-named folder and a root note's `folder_id`
   stays nil. The vault tree reads `Notes.raw_folder_count_rows/2`, which keeps the root
   row (a root note's chain needs it), and marks it `chain`, not `live`.

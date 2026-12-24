@@ -9312,7 +9312,7 @@ defmodule Engram.Notes do
           seq: f.seq,
           # On a note's chain (`live_folder_rows/1`): the root row too.
           chain: live?,
-          # The root row is no folder a listing shows (`Rows.live_rows/1`).
+          # The root row is no folder a listing shows (`Rows.live_rows/2`).
           live: live? and f.id != root_id,
           explicit: live? and explicit_rows? and f.explicit
         }

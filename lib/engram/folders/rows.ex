@@ -1044,7 +1044,7 @@ defmodule Engram.Folders.Rows do
   end
 
   @doc """
-  `live_rows/1` with names decrypted and each row's full `path`, as
+  `live_rows/2` with names decrypted and each row's full `path`, as
   `[%{id, parent_id, name, path}]`, parents before children. A row whose name
   or ancestor chain does not open (a dead or missing parent, a cycle) is
   left out: it has no place to show, and the FolderTable heal repairs it.
@@ -1061,7 +1061,7 @@ defmodule Engram.Folders.Rows do
     named |> Enum.group_by(& &1.parent_id) |> place(nil, "", []) |> Enum.reverse()
   end
 
-  # `live_rows/1`'s names in one native call (`Envelope.decrypt_many/3`, the
+  # `live_rows/2`'s names in one native call (`Envelope.decrypt_many/3`, the
   # batch the manifest's paths use), `{:ok, name} | :error` per row. The batch
   # is all-or-nothing, so a row that will not open sends the page through the
   # per-row decrypt, which skips just that row.

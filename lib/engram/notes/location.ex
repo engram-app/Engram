@@ -1002,7 +1002,7 @@ defmodule Engram.Notes.Location do
 
   @doc """
   The listing's additive folder fields (O(1) folder rename plan, Engram#2523),
-  from the vault's live folder rows (`Rows.live_rows/1`, read in the
+  from the vault's live folder rows (`Rows.live_rows/2`, read in the
   listing's transaction): each of `notes` (maps with the `path` they are
   served at) gains `folder_id` (nil at the root or for a folder with no row)
   and `name` (its last segment), and `folders` is `[%{id, parent_id, name}]`,
