@@ -83,12 +83,23 @@ Staging first. Each prod step needs its own typed yes.
    shuts. Loki: `empty points progress`, then `empty points walked to the end` and
    a count near 0. What is left has no row (the sweep's), was being written, or has
    a row with no text checksum. The next hourly run walks it again.
-5. Look at the next 11:00 UTC sweep as in step 3. Remove both purge flags.
+5. Before the next 11:00 UTC sweep: `VACUUM (ANALYZE) chunk_points` (an admin
+   session on the database). Marking 18% of the rows stays under autovacuum's
+   default 20%, so nothing else does it, and until then the sweep's index-only scan
+   reads the table.
+6. Look at the next 11:00 UTC sweep as in step 3. Remove both purge flags.
+
+The `points-drop` alert (more than 20% fewer points in 1 h) fires if the count in
+step 1 is over 20%. That is the removal, not an incident. If more than a few
+thousand are left after the first full walk, turn the purge flags off: the pace
+counts deleted points, so pages with nothing to delete follow each other unpaced.
 
 ## How to stop, and undo
 
 - Remove `empty_point_purge` or its confirmation (an invalid value counts as
-  removed), or `empty_point_skip`: the job stops before its next page of 256.
+  removed), or `empty_point_skip`: the job stops before its next page of 256, once
+  the worker has read the flags. It polls them every 60 s, so up to about 15,000
+  more empty points go after the flags change.
 - Deleted points do not come back by themselves, and nothing needs them. With
   `empty_point_skip` off a note's next index pass writes its own again. $0.
 - The marks stay, and stay right. Do not clear `no_point` by hand: the next sweep
