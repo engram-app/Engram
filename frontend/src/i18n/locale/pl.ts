@@ -15,8 +15,6 @@ export default {
 		"“{name}” jeszcze nie został zapisany na serwerze. Nadal próbuję.",
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		"“{name}” jeszcze nie został usunięty z serwera. Nadal próbuję.",
-	"You've hit your note limit — upgrade to add more.":
-		"Osiągnąłeś limit notatek — rozważ aktualizację, aby dodać więcej.",
 	"Changes can't be saved: your account can't sync right now.":
 		"Nie można zapisać zmian: aktualnie nie można zsynchronizować konta.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -548,6 +546,8 @@ export default {
 	"a number": "liczba",
 	"How much the note matters, as a number.": "Jak ważna jest notatka, jako liczba.",
 	"A one-line summary of the note.": "Krótkie podsumowanie notatki.",
+	"You've hit your note limit — upgrade to add more.":
+		"Osiągnąłeś limit notatek — rozważ aktualizację, aby dodać więcej.",
 	"Link Obsidian Vault": "Link do sejfu Obsidian",
 	"Please sign in to link your Obsidian vault.": "Zaloguj się, aby połączyć swój sejf Obsidian.",
 	"Finish setting up": "Zakończ konfigurację",

@@ -15,7 +15,6 @@ export default {
 		"「{name}」尚未儲存到伺服器。正在嘗試中。",
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		"「{name}」尚未從伺服器刪除。正在嘗試中。",
-	"You've hit your note limit — upgrade to add more.": "您已達到筆記數量上限，升級以增加上限。",
 	"Changes can't be saved: your account can't sync right now.":
 		"無法儲存變更：您的帳戶目前無法同步。",
 	"This folder can't be moved right now. Try again shortly.": "目前無法移動此資料夾。請稍後再試。",
@@ -490,6 +489,7 @@ export default {
 	"a number": "一個數字",
 	"How much the note matters, as a number.": "筆記的重要性，以數字表示。",
 	"A one-line summary of the note.": "筆記的簡短摘要。",
+	"You've hit your note limit — upgrade to add more.": "您已達到筆記數量上限，升級以增加上限。",
 	"Link Obsidian Vault": "連結 Obsidian 儲存庫",
 	"Please sign in to link your Obsidian vault.": "請登入以連結您的 Obsidian 儲存庫。",
 	"Finish setting up": "完成設定",

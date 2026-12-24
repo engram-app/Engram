@@ -15,8 +15,6 @@ export default {
 		"“{name}” はまだサーバーに保存されていません。試行中です。",
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		"“{name}” はまだサーバーから削除されていません。試行中です。",
-	"You've hit your note limit — upgrade to add more.":
-		"ノートの制限に達しました。追加するには、アップグレードしてください。",
 	"Changes can't be saved: your account can't sync right now.":
 		"変更を保存できません。現在、アカウントの同期ができません。",
 	"This folder can't be moved right now. Try again shortly.":
@@ -517,6 +515,8 @@ export default {
 	"a number": "数字",
 	"How much the note matters, as a number.": "ノートの重要度（数値）。",
 	"A one-line summary of the note.": "ノートの簡単な概要。",
+	"You've hit your note limit — upgrade to add more.":
+		"ノートの制限に達しました。追加するには、アップグレードしてください。",
 	"Link Obsidian Vault": "Obsidian 保管庫へのリンク",
 	"Please sign in to link your Obsidian vault.":
 		"Obsidian 保管庫をリンクするには、サインインしてください。",

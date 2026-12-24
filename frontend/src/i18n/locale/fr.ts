@@ -15,8 +15,6 @@ export default {
 		"“{name}” n'est pas encore enregistré sur le serveur. Tentative en cours.",
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		"“{name}” n'a pas encore été supprimé du serveur. Tentative en cours.",
-	"You've hit your note limit — upgrade to add more.":
-		"Tu as atteint ta limite de notes — passe à un abonnement supérieur pour en avoir plus.",
 	"Changes can't be saved: your account can't sync right now.":
 		"Les modifications ne peuvent pas être enregistrées : ton compte ne peut pas se synchroniser actuellement.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -537,6 +535,8 @@ export default {
 	"a number": "un nombre",
 	"How much the note matters, as a number.": "L'importance de la note, sous forme de nombre.",
 	"A one-line summary of the note.": "Un résumé en une ligne de la note.",
+	"You've hit your note limit — upgrade to add more.":
+		"Tu as atteint ta limite de notes — passe à un abonnement supérieur pour en avoir plus.",
 	"Link Obsidian Vault": "Lier le Coffre Obsidian",
 	"Please sign in to link your Obsidian vault.": "Connecte-toi pour lier ton Coffre Obsidian.",
 	"Finish setting up": "Terminer la configuration",
