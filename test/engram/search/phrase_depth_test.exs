@@ -127,6 +127,40 @@ defmodule Engram.Search.PhraseDepthTest do
     assert top.source_path == "N14.md"
   end
 
+  # Until the note-id backfill is done, points without `n` pass the vector
+  # store's filter, and the notes outside the scope are dropped after it.
+  test "out-of-scope hits do not use up the candidates checked", ctx do
+    corpus(ctx, [155])
+
+    Engram.QdrantStub.stub_healthy(ctx.bypass, "engram_notes",
+      payload_schema: fn -> %{"n" => %{"data_type" => "uuid"}} end
+    )
+
+    {:ok, inside} =
+      Repo.with_tenant(ctx.user.id, fn ->
+        Repo.all(
+          from(p in ChunkPoint,
+            where: p.point_id in ^Enum.map(71..210, &point_id/1),
+            select: p.note_id,
+            distinct: true
+          )
+        )
+      end)
+
+    Process.put(:inside, inside)
+    ServiceConfig.put_override(:note_filter, __MODULE__.Scope)
+
+    assert {:ok, hits} = search(ctx, ~s("red fox"), folder: "Health")
+    assert ids(hits) == [155, 71, 72, 73, 74]
+    assert received(:loaded) == [100, 40]
+  end
+
+  defmodule Scope do
+    @moduledoc false
+    def any?(opts), do: opts[:folder] != nil
+    def resolve(_u, _v, _f, _o), do: {:ok, {:ids, Process.get(:inside)}}
+  end
+
   test "vectors come for the pool the page is cut from, not for every candidate", ctx do
     corpus(ctx, [150])
 

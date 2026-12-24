@@ -871,6 +871,8 @@ defmodule Engram.Search do
           wanted = {phrases, detect_query_language(query)}
           full? = &page_full?(&1, &2, group?, limit, page_fetch)
 
+          ranked = ranked |> in_scope_hits(user, within) |> Enum.take(fetch_limit)
+
           with {:ok, {checked, hits}} <-
                  PhraseCheck.check(ranked, wanted, page_fetch, load, full?) do
             pool = Enum.take(checked, page_fetch)
@@ -1029,6 +1031,21 @@ defmodule Engram.Search do
   end
 
   defp scoped(candidates, _hits, _within), do: candidates
+
+  # A quoted, note-scoped search checks a fixed number of candidates, so
+  # while the `n` backfill runs (`oversample/1`) the points outside the scope
+  # go first, by one read of the chunk rows. Backfill done: nothing to read.
+  defp in_scope_hits(ranked, user, {:scope, scope} = within) do
+    if oversample(within) == 1 do
+      ranked
+    else
+      notes = Engram.Notes.note_ids_by_qdrant_points(user, Enum.map(ranked, & &1.qdrant_id))
+      keep? = scope_member(scope)
+      Enum.filter(ranked, &keep?.(notes[&1.qdrant_id]))
+    end
+  end
+
+  defp in_scope_hits(ranked, _user, _within), do: ranked
 
   # Each point's note (`point_ids`' chunk rows, one batched read) and the
   # notes the filter matches (one bounded `within:` resolve): post-filter
@@ -1601,6 +1618,8 @@ defmodule Engram.Search do
 
   defp without_payload({:error, reason} = error, candidates, search_opts) do
     if search_opts[:vector_outage] != nil and VectorOutage.outage?(reason) do
+      VectorOutage.mark(search_opts)
+
       Logger.warning(
         "search hits without their payload text: vector store down",
         Metadata.with_category(:warning, :search, reason: error_label(reason))
