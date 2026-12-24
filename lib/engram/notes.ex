@@ -353,7 +353,8 @@ defmodule Engram.Notes do
            qdrant_point_id: p.point_id,
            note_id: p.note_id,
            position: p.position,
-           slice_sum: p.slice_sum
+           slice_sum: p.slice_sum,
+           no_point: p.no_point
          }, struct(n, ^[:chunker_version | @note_meta_fields])}
     )
   end
@@ -489,6 +490,10 @@ defmodule Engram.Notes do
 
       {:stale, {text, heading}} ->
         Map.merge(hit, %{text: text, heading_path: heading, stale: true})
+
+      # No payload to fall back to.
+      :none when chunk.no_point ->
+        Map.put(hit, :no_point, true)
 
       :none ->
         hit

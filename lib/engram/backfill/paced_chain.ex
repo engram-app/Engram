@@ -117,4 +117,84 @@ defmodule Engram.Backfill.PacedChain do
   @doc "True once `deadline/1`'s moment has passed."
   @spec past?(number()) :: boolean()
   def past?(deadline), do: System.monotonic_time(:millisecond) > deadline
+
+  # How long every node must have been ready before a fleet-gated job acts:
+  # what a node began before it was ready has ended by then.
+  @fleet_wait_s 10 * 60
+
+  @doc """
+  Where a job stands that may act only once every node has been ready for 10
+  minutes. `ready?`: they all are now. `since`: when they were first seen to
+  be. `seen_at`: the job's last look, both unix seconds or nil.
+
+    * `:behind`: a node is not. Forget `since`.
+    * `:start`: they are, from `now` on. So too when the job last looked over 10
+      minutes ago: an older release may have come and gone unseen.
+    * `:wait`, then `:go`.
+  """
+  @spec fleet_wait(boolean(), integer() | nil, integer() | nil, integer()) ::
+          :behind | :start | :wait | :go
+  def fleet_wait(ready?, since, seen_at, now) do
+    cond do
+      not ready? -> :behind
+      since == nil or now - (seen_at || 0) > @fleet_wait_s -> :start
+      now - since < @fleet_wait_s -> :wait
+      true -> :go
+    end
+  end
+
+  # Until a job's next hop: right away, or once a gate may have opened.
+  @gap_s 1
+  @wait_s 60
+
+  @doc """
+  One hop over a store read in pages (a scroll, not a table): `page.(offset)`
+  handles one and answers `{:ok, next_offset, n}` or `{:error, reason}`.
+  `{:walked, done}` after the last page, else `{:stopped, offset, done, wait_s}`:
+  where to go on, and after how long.
+
+  Before each page `on?` (the job's flags: false stops, and the next run sees
+  why) and `open?` (the store's gate: false waits a minute) are asked. A failed
+  page goes to `failed` and is tried again in a minute. `per_s` is the most
+  items a second, `deadline` is `deadline/1`'s.
+  """
+  @spec pages(term(), non_neg_integer(), number(), %{
+          on?: (-> boolean()),
+          open?: (-> boolean()),
+          page: (term() -> {:ok, term(), non_neg_integer()} | {:error, term()}),
+          failed: (term() -> :ok),
+          per_s: pos_integer()
+        }) ::
+          {:walked, non_neg_integer()}
+          | {:stopped, term(), non_neg_integer(), 1 | 60}
+  def pages(offset, done, deadline, job) do
+    started = System.monotonic_time(:millisecond)
+
+    cond do
+      not job.on?.() ->
+        {:stopped, offset, done, @gap_s}
+
+      not job.open?.() ->
+        {:stopped, offset, done, @wait_s}
+
+      true ->
+        case job.page.(offset) do
+          {:ok, nil, n} ->
+            {:walked, done + n}
+
+          {:ok, next, n} ->
+            if past?(deadline) do
+              {:stopped, next, done + n, @gap_s}
+            else
+              took = System.monotonic_time(:millisecond) - started
+              Process.sleep(max(div(n * 1000, job.per_s) - took, 0))
+              pages(next, done + n, deadline, job)
+            end
+
+          {:error, reason} ->
+            :ok = job.failed.(reason)
+            {:stopped, offset, done, @wait_s}
+        end
+    end
+  end
 end

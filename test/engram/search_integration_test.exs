@@ -9,7 +9,7 @@ defmodule Engram.SearchIntegrationTest do
     # Per-process override: the Bypass suites delete the global `:qdrant_url`
     # on exit, so app env alone leaves this pointed at the compiled
     # localhost:6333 default once any of them has run.
-    Engram.ServiceConfig.put_override(:qdrant_url, qdrant_url())
+    Engram.ServiceConfig.put_override(:qdrant_url, Engram.QdrantIntegration.url())
 
     # Every tier embeds now, so indexing and the query both reach the
     # embedder. One fixed vector for both: this test is about the encryption
@@ -49,11 +49,6 @@ defmodule Engram.SearchIntegrationTest do
     {:ok, user: user, vault: vault, collection: col}
   end
 
-  defp qdrant_url do
-    System.get_env("QDRANT_URL") ||
-      Application.get_env(:engram, :qdrant_url, "http://localhost:6333")
-  end
-
   test "encrypted vault round-trip: upsert → raw payload is ciphertext → search returns plaintext",
        %{user: user, vault: vault, collection: col} do
     note =
@@ -80,7 +75,7 @@ defmodule Engram.SearchIntegrationTest do
     # Not a hardcoded port: CI runs Qdrant on an ephemeral one (see
     # test_helper.exs), so read the same URL the client uses.
     {:ok, resp} =
-      Req.post("#{qdrant_url()}/collections/#{col}/points/scroll",
+      Req.post("#{Engram.QdrantIntegration.url()}/collections/#{col}/points/scroll",
         json: %{limit: 10, with_payload: true}
       )
 

@@ -17,7 +17,7 @@ defmodule Engram.Folders.NoteFolderHashSearchTest do
   @moduletag :qdrant_integration
 
   setup do
-    Engram.ServiceConfig.put_override(:qdrant_url, qdrant_url())
+    Engram.ServiceConfig.put_override(:qdrant_url, Engram.QdrantIntegration.url())
     # The search path's prod budget is 5 s (`:qdrant_search_timeout`) with no
     # retry; each test searches a fresh collection on the shared test Qdrant
     # right after its payload indexes were built, so it gets the budget the
@@ -54,11 +54,6 @@ defmodule Engram.Folders.NoteFolderHashSearchTest do
     done!()
     %{user: user, vault: vault}
   end
-
-  defp qdrant_url,
-    do:
-      System.get_env("QDRANT_URL") ||
-        Application.get_env(:engram, :qdrant_url, "http://localhost:6333")
 
   defp done! do
     :ok = DataMigrations.mark_done(Stamps.name(), Stamps.version())

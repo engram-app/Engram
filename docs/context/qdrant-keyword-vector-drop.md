@@ -36,8 +36,8 @@ sparse store. The kwsearch feed is written as before.
 What stays the same:
 
 - **Points.** A keyword-only chunk still gets its Qdrant point, with an empty
-  vector map. OrphanSweep re-indexes a note whose chunk rows name a point Qdrant
-  does not hold, so leaving those points out would rewrite them forever.
+  vector map. Once the vector is dropped, those points can be left out and
+  deleted: `qdrant-empty-points.md`.
 - **Repair sweeps.** None of them looks at the stored vector. They compare
   Postgres stamps (`embed_hash`, `chunker_version`, `keyword_version`) and point
   ids. A keyword refresh still runs and feeds kwsearch. It, like an index pass,
@@ -232,7 +232,8 @@ From the v1.19.2 source (`lib/segment/src/segment/vector_name_ops.rs`,
   that is being optimized at that moment keeps its files until that one
   optimization ends, hence "collection green" above.
 - **Points stay**, including those left with no vector at all. The empty dense
-  slots of keyword-only points are not freed.
+  slots of keyword-only points are not freed: a step of its own,
+  `qdrant-empty-points.md`.
 - **Load:** each segment is write-locked while its files are unlinked, so
   searches on it wait and other writes queue. Expected short; not measured at
   prod size. Do it in a quiet hour and watch search p95.
@@ -279,6 +280,9 @@ have been the keyword one: ordinary work, one merge at a time.
 
 Not the same as undoing the stop: notes indexed BEFORE the stop lose their vector
 in the drop but keep a positive stamp, so nothing refreshes them by itself.
+Once `empty_point_skip` or the removal ran (`qdrant-empty-points.md`), chunk rows
+marked `no_point` have no point to refresh: the steps below fail on those notes
+until the points are written again.
 
 1. Check that the `keyword_read` flag says `tantivy`: with it on `sparse`,
    searches read the empty vector as soon as it exists. Then create it again:

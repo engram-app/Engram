@@ -239,3 +239,5 @@
 20261224130000 CREATE FUNCTION public.folders_release_refs()
 # index_folders_change_seq_expand: one CREATE INDEX CONCURRENTLY.
 20261224130100 CREATE INDEX public.folders_change_seq
+# add_chunk_points_no_point_expand: one ADD COLUMN.
+20261224140000 ALTER TABLE public.chunk_points

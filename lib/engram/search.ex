@@ -1602,9 +1602,12 @@ defmodule Engram.Search do
   # and counted (`point_gone`), as main never returned it. A failed retrieve
   # fails the search, as a failed query does, except a vector store outage in
   # a keyword or hybrid search (`VectorOutage`): the page stays, and its hits
-  # with no row text come back with an empty one (`text_missing`).
+  # with no row text come back with an empty one (`text_missing`). So does a hit
+  # whose row says it has no point (`no_point`): it is not gone.
   defp payload_fallback(candidates, hits, user, search_opts) do
-    case for(c <- candidates, is_nil(hits[c.qdrant_id].text), do: c.qdrant_id) do
+    needs? = fn hit -> is_nil(hit.text) and not is_map_key(hit, :no_point) end
+
+    case for(c <- candidates, needs?.(hits[c.qdrant_id]), do: c.qdrant_id) do
       [] ->
         {:ok, candidates}
 

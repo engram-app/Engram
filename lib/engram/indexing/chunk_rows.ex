@@ -94,11 +94,64 @@ defmodule Engram.Indexing.ChunkRows do
   end
 
   @doc """
+  Marks the rows of `point_ids` as having no point (`no_point`) and returns the
+  ids now marked, those marked before included. It leaves out a row whose note
+  another writer holds, and one with no text checksum: search may still show
+  that one's text from the point's payload.
+
+  Commit it before the points are deleted: a marked row whose point is still
+  there is harmless, a point deleted before its row says so reads as lost.
+  Across tenants, on the maintenance pool.
+  """
+  @spec mark_no_point!([Ecto.UUID.t()]) :: [Ecto.UUID.t()]
+  def mark_no_point!(point_ids) do
+    repo = Repo.maintenance()
+    rows = from(p in ChunkPoint, where: p.point_id in ^point_ids)
+
+    {:ok, marked} =
+      Repo.cross_tenant(fn ->
+        repo.transaction(fn ->
+          held =
+            from(p in rows, distinct: true, select: p.note_id)
+            |> repo.all()
+            |> lock_notes!(skip_locked: true, repo: repo)
+
+          {_, _} =
+            from(p in rows,
+              where: p.note_id in ^held and not is_nil(p.slice_sum) and is_nil(p.no_point)
+            )
+            |> repo.update_all(set: [no_point: true])
+
+          repo.all(from(p in rows, where: p.no_point, select: p.point_id))
+        end)
+      end)
+
+    marked
+  end
+
+  @doc "Takes `mark_no_point!/1` back, for points that turned out to hold a vector."
+  @spec clear_no_point!([Ecto.UUID.t()]) :: :ok
+  def clear_no_point!([]), do: :ok
+
+  def clear_no_point!(point_ids) do
+    repo = Repo.maintenance()
+
+    {_, _} =
+      Repo.cross_tenant(fn ->
+        from(p in ChunkPoint, where: p.point_id in ^point_ids and p.no_point)
+        |> repo.update_all(set: [no_point: nil])
+      end)
+
+    :ok
+  end
+
+  @doc """
   `note_id`'s `chunk_points` rows, as maps of `point_id`, `position`,
   `char_start`, `char_end`, `token_count`, `context_hmac`, `member_hmacs`
-  (`member_fps` read back as 16-hex prefixes) and `slice_sum` (nil when
+  (`member_fps` read back as 16-hex prefixes), `slice_sum` (nil when
   the point has no checksum, or was marked by `mark_covered!/3`: neither
-  says what text the point's keyword doc holds). In the caller's tenant.
+  says what text the point's keyword doc holds) and `no_point`. In the
+  caller's tenant.
   """
   @spec note_rows(Ecto.UUID.t()) :: [map()]
   def note_rows(note_id) do
@@ -112,7 +165,8 @@ defmodule Engram.Indexing.ChunkRows do
         token_count: p.token_count,
         context_hmac: p.context_hmac,
         member_hmacs: p.member_fps,
-        slice_sum: p.slice_sum
+        slice_sum: p.slice_sum,
+        no_point: p.no_point
       }
     )
     |> Repo.all()

@@ -14,6 +14,7 @@ defmodule Engram.Indexing do
   alias Engram.Embedders.UsageLabels
   alias Engram.EmbedModels
   alias Engram.Indexing.ChunkRows
+  alias Engram.Indexing.EmptyPoints
   alias Engram.Indexing.PayloadV6
   alias Engram.Indexing.PointId
   alias Engram.Indexing.RetainedVectors
@@ -1418,7 +1419,7 @@ defmodule Engram.Indexing do
       with {:ok, _} <- drop_written_if_deleted(committed, note, qdrant_points),
            :ok <-
              if(floor?,
-               do: drop_replaced_points(note, stale_point_ids, qdrant_points, reused_point_ids),
+               do: drop_replaced_points(note, stale_point_ids, qdrant_points, kept_ids(prepared)),
                else: drop_stale_points(reused_point_ids, stale_point_ids, note)
              ) do
         # Only once the rows are committed: a failed attempt is retried, and
@@ -1470,18 +1471,29 @@ defmodule Engram.Indexing do
   # planned. Unless the pass fed its kept points again (`refed?`), such a row
   # keeps the mark: its keyword doc still holds covering text, and the mark is
   # all that tells the next pass. Read off the delete, under the note's lock.
+  # So does a kept row `Engram.Workers.PurgeEmptyPoints` marked `no_point`
+  # meanwhile: its point is gone, and unmarked it would read as lost (a paid
+  # re-index).
   defp write_point_rows(note, %{point_rows: rows} = prepared) when is_list(rows) do
     {_, old} =
-      from(p in ChunkPoint, where: p.note_id == ^note.id, select: {p.point_id, p.slice_sum})
+      from(p in ChunkPoint,
+        where: p.note_id == ^note.id,
+        select: {p.point_id, p.slice_sum, p.no_point}
+      )
       |> Repo.delete_all(skip_tenant_check: true)
 
-    kept = if Map.get(prepared, :refed?, false), do: [], else: prepared.reused_point_ids
-    kept = MapSet.new(kept, &to_string/1)
+    kept = MapSet.new(prepared.reused_point_ids, &to_string/1)
+    unfed = if Map.get(prepared, :refed?, false), do: MapSet.new(), else: kept
     covered = ChunkRows.covered_sum()
-    marked = for {id, ^covered} <- old, id in kept, into: MapSet.new(), do: id
+    marked = for {id, ^covered, _absent} <- old, id in unfed, into: MapSet.new(), do: id
+    absent = for {id, _sum, true} <- old, id in kept, into: MapSet.new(), do: id
 
     rows
-    |> Enum.map(&if(to_string(&1.point_id) in marked, do: %{&1 | slice_sum: covered}, else: &1))
+    |> Enum.map(fn row ->
+      id = to_string(row.point_id)
+      row = if id in marked, do: %{row | slice_sum: covered}, else: row
+      if id in absent, do: %{row | no_point: true}, else: row
+    end)
     |> Enum.chunk_every(@insert_batch)
     |> Enum.each(&Repo.insert_all(ChunkPoint, &1, skip_tenant_check: true))
   end
@@ -1537,13 +1549,15 @@ defmodule Engram.Indexing do
   end
 
   # One event per outcome per committed pass: `point_kinds` holds the points
-  # this commit built, `reused_point_ids` the ones kept in place, of which
+  # this commit wrote (a chunk whose point was left out was built all the
+  # same), `reused_point_ids` the ones kept in place, of which
   # `legacy_reused` matched only their pre-R3c inputs (`legacy_reuse/6`).
   defp emit_chunks(%{point_kinds: kinds, reused_point_ids: reused} = prepared) do
     legacy = Map.get(prepared, :legacy_reused, 0)
+    left_out = Map.get(prepared, :left_out_point_ids, [])
 
     for {outcome, count} <- [
-          embedded: length(kinds),
+          embedded: length(kinds) + length(left_out),
           reused: length(reused) - legacy,
           legacy: legacy
         ],
@@ -1656,10 +1670,15 @@ defmodule Engram.Indexing do
   # refused delete left behind). Returns an error so the job retries: the
   # rows already name the floor point, and an `index_budget: "demote"`
   # retry (or the next edit) re-floors and finishes the delete.
-  defp drop_replaced_points(note, stale, points, reused) do
+  defp drop_replaced_points(note, stale, points, kept) do
     with :ok <- delete_point_ids(note, stale),
-         do: delete_note_points_except(note, Enum.map(points, & &1.id) ++ reused, :replaced)
+         do: delete_note_points_except(note, Enum.map(points, & &1.id) ++ kept, :replaced)
   end
+
+  # The ids the note's rows name and this pass did not write: the reused
+  # points, and the ones left out, whose keyword docs are filed under them.
+  defp kept_ids(prepared),
+    do: prepared.reused_point_ids ++ Map.get(prepared, :left_out_point_ids, [])
 
   # An index pass's own stale points (`KeywordStore.delete_pass_points/2`:
   # the feed's rows for them are the pass's in-commit `delete_note_except`).
@@ -2458,7 +2477,7 @@ defmodule Engram.Indexing do
   # cache; the normalized mean of a capped group's members' old points, when
   # every member has one (C13); else Voyage. Sparse vectors are local.
   defp rebuild_sources(note, dense?, %{rebuild: {rows, chunks}} = plan, _retained, ck, opts) do
-    old = for {hmac, id, _tokens, _members, _sum} <- rows, id != nil, do: {hmac, id}
+    old = for {hmac, id, _tokens, _members, _sum, _absent} <- rows, id != nil, do: {hmac, id}
     by_member = for {hmac, id} <- old, hmac != nil, into: %{}, do: {short_hmac(hmac), id}
     sources = Enum.map(plan.entries, &old_sources(&1, dense?, by_member))
 
@@ -2660,7 +2679,7 @@ defmodule Engram.Indexing do
   defp known_hmacs(rows),
     do:
       MapSet.new(
-        for {hmac, _point_id, _tokens, members, _sum} <- rows,
+        for {hmac, _point_id, _tokens, members, _sum, _absent} <- rows,
             h <- [hmac && short_hmac(hmac) | members || []],
             h != nil,
             do: h
@@ -3047,16 +3066,19 @@ defmodule Engram.Indexing do
       |> Enum.map(&drop_members/1)
 
     existing =
-      for {hmac, point_id, tokens, _members, _sum} <- rows,
+      for {hmac, point_id, tokens, _members, _sum, _absent} <- rows,
           point_id != nil,
           do: {hmac, point_id, tokens}
+
+    absent = for {_h, id, _t, _m, _s, true} <- rows, into: MapSet.new(), do: id
+    unusable = unusable_absent(absent, existing, chunks, dense?)
 
     # A nil hmac is a row written before the column existed, or one whose key
     # a DEK rotation invalidated. It names a real point that still has to be
     # cleaned up, so it stays in `existing` — it just can never be matched.
     by_hmac =
       existing
-      |> Enum.reject(fn {hmac, _point_id, _tokens} -> is_nil(hmac) end)
+      |> Enum.reject(fn {hmac, point_id, _tokens} -> is_nil(hmac) or point_id in unusable end)
       |> Enum.group_by(
         fn {hmac, _point_id, _tokens} -> hmac end,
         fn {_hmac, point_id, tokens} -> {point_id, tokens} end
@@ -3074,7 +3096,11 @@ defmodule Engram.Indexing do
         end
       end)
 
-    sums = for {_hmac, id, _tokens, _members, sum} <- rows, id != nil, into: %{}, do: {id, sum}
+    sums =
+      for {_hmac, id, _tokens, _members, sum, _absent} <- rows,
+          id != nil,
+          into: %{},
+          do: {id, sum}
 
     {entries, legacy} =
       legacy_reuse(entries, alts, {left, sums}, note, content_key, dense?)
@@ -3085,11 +3111,30 @@ defmodule Engram.Indexing do
       entries: entries,
       dense?: dense?,
       reused_point_ids: reused,
+      absent_point_ids: Enum.filter(reused, &(&1 in absent)),
       legacy_reused: legacy,
       refeed?: legacy > 0 or maybe_covered?(rows),
       retitled: retitled_chunks(entries, rows, reused, content_key, note, dense?),
       stale_point_ids: Enum.map(existing, fn {_h, id, _t} -> id end) -- reused
     }
+  end
+
+  # The rows of `absent` (`no_point`: Qdrant holds nothing for them) that no
+  # chunk may take. A keyword-only chunk may while such points are left out: it
+  # needs none. Once they are written again it gets its point back, which costs
+  # no embedding. A dense chunk never may: there is no vector to keep.
+  defp unusable_absent(absent, existing, chunks, dense?) do
+    if MapSet.size(absent) == 0 or not EmptyPoints.skip?() do
+      absent
+    else
+      keyword_only =
+        for c <- chunks, not dense_chunk?(c, dense?), into: MapSet.new(), do: c.context_hmac
+
+      for {hmac, id, _tokens} <- existing,
+          id in absent and hmac not in keyword_only,
+          into: MapSet.new(),
+          do: id
+    end
   end
 
   # Whether a bulk load may have fed one of `rows` text other than its own
@@ -3102,7 +3147,10 @@ defmodule Engram.Indexing do
   # and while a rebuild is `on` a pass keeps an old stamp (`Rebuild.pass_stamp/3`),
   # which would feed the whole note on every edit.
   defp maybe_covered?(rows),
-    do: Enum.any?(rows, fn {_hmac, id, _tokens, _members, sum} -> id != nil and sum == nil end)
+    do:
+      Enum.any?(rows, fn {_hmac, id, _tokens, _members, sum, _absent} ->
+        id != nil and sum == nil
+      end)
 
   # The chunks this pass re-embeds ONLY because their title or heading prefix
   # moved (Engram#2655, by design): the text is the text a stored row was
@@ -3142,7 +3190,7 @@ defmodule Engram.Indexing do
     taken = MapSet.new(reused)
 
     stale_sums =
-      for {_hmac, id, _tokens, _members, sum} <- rows,
+      for {_hmac, id, _tokens, _members, sum, _absent} <- rows,
           id != nil,
           sum != nil,
           not MapSet.member?(taken, id),
@@ -3337,7 +3385,7 @@ defmodule Engram.Indexing do
 
     Enum.map(
       rows,
-      &{&1.context_hmac, &1.point_id, &1.token_count, &1.member_hmacs, &1.slice_sum}
+      &{&1.context_hmac, &1.point_id, &1.token_count, &1.member_hmacs, &1.slice_sum, &1.no_point}
     )
   end
 
@@ -3677,7 +3725,7 @@ defmodule Engram.Indexing do
   defp standalone_hmacs(rows),
     do:
       MapSet.new(
-        for {hmac, point_id, _tokens, nil, _sum} <- rows,
+        for {hmac, point_id, _tokens, nil, _sum, _absent} <- rows,
             hmac != nil and point_id != nil,
             do: short_hmac(hmac)
       )
@@ -4404,6 +4452,7 @@ defmodule Engram.Indexing do
 
     with {:ok, built, pending} <-
            keyword_index(note, built, key, refeed),
+         built = leave_out_empty(built, plan.dense?),
          {:ok, prepared} <- prepared_map(note, plan, built, dek, note_payload, rebuild?, flat),
          do:
            {:ok,
@@ -4413,6 +4462,26 @@ defmodule Engram.Indexing do
               # Asked before and after: a flag flipped in between counts as skipped.
               keyword_sparse?: built == [] or (sparse? and KeywordStore.sparse_written?())
             })}
+  end
+
+  # A keyword-only chunk's point that holds no vector is not written while
+  # `EmptyPoints.skip?/0`; its row says so (`no_point`). After
+  # `keyword_index/4`, which feeds the chunk under its id either way. A dense
+  # chunk with no vector is a fault, not a choice: written as before.
+  defp leave_out_empty(built, dense?) do
+    if EmptyPoints.skip?() do
+      Enum.map(built, fn
+        %{point: %{id: id, vector: vector}, chunk: chunk} = b when vector == %{} ->
+          if dense_chunk?(chunk, dense?),
+            do: b,
+            else: Map.merge(b, %{point: nil, left_out: id})
+
+        b ->
+          b
+      end)
+    else
+      built
+    end
   end
 
   # The note's keyword docs go through the keyword store with their note's
@@ -4478,14 +4547,17 @@ defmodule Engram.Indexing do
 
   defp prepared_map(note, plan, built, dek, note_payload, rebuild?, flat) do
     qdrant_points = for(%{point: p} <- built, p != nil, do: p)
+    left_out = for %{left_out: id} <- built, do: id
+    absent = MapSet.new(left_out ++ Map.get(plan, :absent_point_ids, []))
 
     {:ok,
      %{
        note: note,
        chunk_rows: Enum.map(built, & &1.row),
-       point_rows: point_rows(plan.entries, built, dek),
+       point_rows: point_rows(plan.entries, built, dek, absent),
        qdrant_points: qdrant_points,
-       point_kinds: for(%{kind: k, dense?: d} <- built, do: {k, d}),
+       left_out_point_ids: left_out,
+       point_kinds: for(%{kind: k, dense?: d, point: %{}} <- built, do: {k, d}),
        # Straight from the plan, not re-derived from `built`. Two independent
        # derivations of the same list is how "reused" and "not deleted" drift
        # apart, and the drift is silent: an id in one list but not the other
@@ -4522,7 +4594,9 @@ defmodule Engram.Indexing do
   # candidate pool (up to 4x the limit): ~145 ms at 1 MB, ~650 ms at 3 MB,
   # ~1.5 s at 10 MB. Slice by char_start/char_end (or Task.async_stream per
   # note) if big notes show up in search latency.
-  defp point_rows(entries, built, dek) do
+  # `absent`: the ids left out of Qdrant (`EmptyPoints`), here or by the pass
+  # whose row is reused.
+  defp point_rows(entries, built, dek, absent) do
     ck = Crypto.dek_content_hash_key_from_bytes(dek)
 
     Enum.zip_with(entries, built, fn entry, %{row: row} ->
@@ -4538,7 +4612,8 @@ defmodule Engram.Indexing do
         context_hmac: row.context_hmac,
         slice_sum: text_sum(ck, chunk.text),
         position: row.position,
-        member_fps: member_fps(row.member_hmacs)
+        member_fps: member_fps(row.member_hmacs),
+        no_point: if(row.qdrant_point_id in absent, do: true)
       }
     end)
   end

@@ -55,9 +55,7 @@ defmodule Engram.Workers.FillDense4 do
 
   @page 64
   @hop_ms 20_000
-  @gap_s 1
   @wait_s 60
-  @dual_s 10 * 60
   @tries 3
   @points_per_s 250
 
@@ -122,29 +120,26 @@ defmodule Engram.Workers.FillDense4 do
   defp step(row, col, opts) do
     now = Keyword.get_lazy(opts, :now, fn -> System.system_time(:second) end)
 
-    cond do
-      not row["on_disk"] ->
-        on_disk(row, col)
+    if row["on_disk"] do
+      case PacedChain.fleet_wait(all_dual?(opts), row["dual_at"], row["seen_at"], now) do
+        :behind ->
+          info("4-bit fill waits: a node does not write both vectors yet", row)
+          store(row, col, %{"dual_at" => nil, "offset" => nil}, @wait_s)
 
-      not all_dual?(opts) ->
-        info("4-bit fill waits: a node does not write both vectors yet", row)
-        store(row, col, %{"dual_at" => nil, "offset" => nil}, @wait_s)
+        :start ->
+          info("4-bit fill starts in 10 minutes: every node writes both vectors", row)
+          store(row, col, %{"dual_at" => now, "seen_at" => now, "offset" => nil}, @wait_s)
 
-      row["dual_at"] == nil or not watched?(row, now) ->
-        info("4-bit fill starts in 10 minutes: every node writes both vectors", row)
-        store(row, col, %{"dual_at" => now, "seen_at" => now, "offset" => nil}, @wait_s)
+        :wait ->
+          store(row, col, %{"seen_at" => now}, @wait_s)
 
-      now - row["dual_at"] < @dual_s ->
-        store(row, col, %{"seen_at" => now}, @wait_s)
-
-      true ->
-        hop(row, col, now, opts)
+        :go ->
+          hop(row, col, now, opts)
+      end
+    else
+      on_disk(row, col)
     end
   end
-
-  # A wait counts only while this job keeps asking the nodes. With the fill off
-  # for a day, an older release may have come and gone unseen.
-  defp watched?(row, now), do: now - (row["seen_at"] || 0) <= @dual_s
 
   defp all_dual?(opts) do
     peer_opts = Keyword.drop(opts, [:now, :hop_ms])
@@ -156,7 +151,15 @@ defmodule Engram.Workers.FillDense4 do
   defp hop(row, col, now, opts) do
     deadline = opts |> Keyword.get(:hop_ms, @hop_ms) |> PacedChain.deadline()
 
-    case pages(col, row["offset"], row["copied"], deadline) do
+    job = %{
+      on?: fn -> flag?(:dense4_fill) end,
+      open?: fn -> Rebuild.qdrant_open?() and Rebuild.memory_room?() end,
+      page: &copy_page(col, &1, @tries),
+      failed: &warn("4-bit fill page failed, tried again later", &1),
+      per_s: ServiceConfig.get(:dense4_fill_points_per_s, @points_per_s)
+    }
+
+    case PacedChain.pages(row["offset"], row["copied"], deadline, job) do
       {:walked, copied} ->
         walked = Map.merge(row, %{"copied" => copied, "offset" => nil, "seen_at" => now})
         finish(row, walked, col, opts)
@@ -165,43 +168,6 @@ defmodule Engram.Workers.FillDense4 do
         info("4-bit fill progress", %{row | "copied" => copied})
         store(row, col, %{"offset" => offset, "copied" => copied, "seen_at" => now}, wait_s)
     end
-  end
-
-  defp pages(col, offset, copied, deadline) do
-    started = System.monotonic_time(:millisecond)
-
-    cond do
-      # The next run sees the flag off and ends the job.
-      not flag?(:dense4_fill) ->
-        {:stopped, offset, copied, @gap_s}
-
-      not (Rebuild.qdrant_open?() and Rebuild.memory_room?()) ->
-        {:stopped, offset, copied, @wait_s}
-
-      true ->
-        case copy_page(col, offset, @tries) do
-          {:ok, nil, n} ->
-            {:walked, copied + n}
-
-          {:ok, next, n} ->
-            if PacedChain.past?(deadline) do
-              {:stopped, next, copied + n, @gap_s}
-            else
-              pause(n, started)
-              pages(col, next, copied + n, deadline)
-            end
-
-          {:error, reason} ->
-            :ok = warn("4-bit fill page failed, tried again later", reason)
-            {:stopped, offset, copied, @wait_s}
-        end
-    end
-  end
-
-  defp pause(n, started) do
-    rate = ServiceConfig.get(:dense4_fill_points_per_s, @points_per_s)
-    took = System.monotonic_time(:millisecond) - started
-    Process.sleep(max(div(n * 1000, rate) - took, 0))
   end
 
   defp copy_page(col, offset, tries) do
