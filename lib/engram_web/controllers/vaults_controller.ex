@@ -61,9 +61,14 @@ defmodule EngramWeb.VaultsController do
       )
 
     counts = Vaults.content_counts_for(user, vaults)
+    switch_at = if vaults != [], do: Engram.Trash.switch_at()
 
     json(conn, %{
-      vaults: Enum.map(vaults, &deleted_vault_json(&1, Map.get(counts, &1.id, @zero_counts)))
+      vaults:
+        Enum.map(
+          vaults,
+          &deleted_vault_json(&1, Map.get(counts, &1.id, @zero_counts), switch_at)
+        )
     })
   end
 
@@ -464,17 +469,14 @@ defmodule EngramWeb.VaultsController do
     }
   end
 
-  defp deleted_vault_json(vault, counts) do
+  defp deleted_vault_json(vault, counts, switch_at) do
     vault
     |> vault_json(counts)
     |> Map.merge(%{
       deleted_at: vault.deleted_at,
-      purge_at: purge_at(vault.deleted_at)
+      purge_at: Engram.Trash.expires_at(vault.deleted_at, Engram.Trash.days(), switch_at)
     })
   end
-
-  defp purge_at(nil), do: nil
-  defp purge_at(deleted_at), do: Engram.Trash.expires_at(deleted_at)
 
   # Every per-vault action routes through here: parse the id, then check it
   # against what THIS request's credential may reach. A vault-scoped OAuth

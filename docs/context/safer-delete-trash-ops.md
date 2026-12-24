@@ -59,8 +59,19 @@ migration as 7 days after it ran (so a late release or a short rollback never
 cuts a promised 30). Over the two days after it the window tapers from 30 to
 28. Never compute `now - days` yourself: `Trash.cutoff/3` (sets) and
 `Trash.expires_at/3` (one row) are the same rule, so restore, purge and the
-date shown cannot disagree. After a rollback longer than a week, move the row
-before releasing again. Read ONLY through `Billing.trash_retention_days/1`. Every "no cap"
+date shown cannot disagree.
+
+**After a rollback longer than a week, move the row before releasing again**,
+while the old release is still live. Skipping it costs users 2 of the 30 days
+they were told:
+
+```sql
+UPDATE maintenance_cursors SET updated_at = now(), cursor = jsonb_build_object('at',
+  to_char((now() + interval '7 days') AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))
+WHERE name = 'trash_window_28_days';
+```
+
+Read `trash_retention_days` ONLY through `Billing.trash_retention_days/1`. Every "no cap"
 spelling (nil, -1, self-host `:unlimited`) takes the Pro window: for retention,
 "unlimited" cannot mean "keep forever" or the GC never reaps. Floors at 1 day.
 `AttachmentBlobGC` cuts off per vault owner with that same function, and
