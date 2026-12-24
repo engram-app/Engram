@@ -63,6 +63,7 @@ const {
 	batchDeleteFoldersMutate,
 	batchMoveFoldersMutate,
 	createNoteMutate,
+	openWhileLoading,
 	createFolderMutate,
 	createdFolder,
 	deleteFolderMutate,
@@ -73,6 +74,7 @@ const {
 	batchDeleteFoldersMutate: vi.fn(),
 	batchMoveFoldersMutate: vi.fn(),
 	createNoteMutate: vi.fn(),
+	openWhileLoading: vi.fn(),
 	createFolderMutate: vi.fn(),
 	// Path the mocked create resolves with, so the rename-on-create effect fires.
 	createdFolder: { path: "Projects/untitled" },
@@ -130,6 +132,7 @@ vi.mock("../api/queries", async () => {
 		// /vault/tree payload"). Do not let that be deleted and leave this file
 		// as the only coverage.
 		useTreeSoFar: () => mock.soFar,
+		useOpenWhileLoading: () => openWhileLoading,
 		useAttachments: () => ({ data: mock.attachments, isLoading: false }),
 		useNote: () => ({ data: mock.activeNote, isLoading: false, error: null }),
 		// One array for the whole vault; the tree filters it per folder itself.
@@ -891,6 +894,15 @@ describe("FolderTree while the first load runs", () => {
 		fireEvent.keyDown(row, { key: "Delete", code: "Delete" });
 		fireEvent.keyUp(row, { key: "Delete", code: "Delete" });
 		expect(screen.queryByText(/cannot be undone/u)).toBeNull();
+	});
+
+	it("asks for what is in a folder when it is opened", async () => {
+		openWhileLoading.mockReset();
+		renderTree();
+		const row = await screen.findByText("Projects");
+		expect(openWhileLoading).not.toHaveBeenCalled();
+		fireEvent.click(row);
+		await waitFor(() => expect(openWhileLoading).toHaveBeenCalledWith(["Projects"]));
 	});
 
 	it("says the list is incomplete when the load failed", async () => {

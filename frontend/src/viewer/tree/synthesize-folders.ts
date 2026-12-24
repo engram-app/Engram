@@ -1,4 +1,5 @@
 import type { AttachmentSummary, Folder } from "../../api/queries";
+import { dirOf } from "../../api/vault-tree-patch";
 
 // Synthetic folders (attachment-only dirs not in /api/folders) carry this id
 // prefix. They have no backend record, so id-keyed backend calls (rename, move,
@@ -43,23 +44,19 @@ export function synthesizeFolders(real: Folder[], attachments: AttachmentSummary
 	// Every folder path we must represent, plus all of its ancestor prefixes —
 	// sourced from both the real folder names and the attachment directories.
 	const paths = new Set<string>();
+	// Upwards, and only as far as is new: a path in the set has its ancestors there.
 	const addPrefixes = (full: string) => {
-		if (!full) {
-			return;
-		}
-		const segments = full.split("/");
-		for (let i = 1; i <= segments.length; i++) {
-			paths.add(segments.slice(0, i).join("/"));
+		let path = full;
+		while (path && !paths.has(path)) {
+			paths.add(path);
+			path = dirOf(path);
 		}
 	};
 	for (const f of real) {
 		addPrefixes(f.name);
 	}
 	for (const a of attachments) {
-		const slash = a.path.lastIndexOf("/");
-		if (slash >= 0) {
-			addPrefixes(a.path.slice(0, slash));
-		}
+		addPrefixes(dirOf(a.path));
 	}
 
 	// A path's id: the real folder's id when present, else a stable synthetic id.
@@ -67,17 +64,24 @@ export function synthesizeFolders(real: Folder[], attachments: AttachmentSummary
 	const idFor = (name: string): string => realByName.get(name)?.id ?? syntheticFolderId(name);
 
 	// Emit shallow-first so parents precede children in the output.
-	return [...paths]
-		.sort((x, y) => x.split("/").length - y.split("/").length)
-		.map((name) => {
-			const realFolder = realByName.get(name);
-			const slash = name.lastIndexOf("/");
-			const parentName = slash < 0 ? null : name.slice(0, slash);
-			return {
-				id: idFor(name),
-				parent_id: parentName === null ? null : idFor(parentName),
-				name,
-				count: realFolder ? realFolder.count : 0,
-			};
-		});
+	const byDepth: string[][] = [];
+	for (const name of paths) {
+		const depth = name.split("/").length;
+		const same = byDepth[depth];
+		if (same) {
+			same.push(name);
+		} else {
+			byDepth[depth] = [name];
+		}
+	}
+	return byDepth.flat().map((name) => {
+		const realFolder = realByName.get(name);
+		const parentName = dirOf(name);
+		return {
+			id: idFor(name),
+			parent_id: parentName === "" ? null : idFor(parentName),
+			name,
+			count: realFolder ? realFolder.count : 0,
+		};
+	});
 }
