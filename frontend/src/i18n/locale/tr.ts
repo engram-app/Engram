@@ -1147,6 +1147,8 @@ export default {
 	"Could not start the export. Try again.": "Dışa aktarma başlatılamadı. Lütfen tekrar deneyin.",
 	"We are making your export. You can close this page and come back.":
 		"Dışa aktarmanız yapılıyor. Bu sayfayı kapatıp daha sonra gelebilirsiniz.",
+	"One of your vaults is too large to export.":
+		"Kasalarınızdan biri dışa aktarılmak için çok büyük.",
 	"The last export failed.": "Son dışa aktarma başarısız oldu.",
 	"Your vaults are empty, so there is nothing to export.":
 		"Kasalarınız boş, bu yüzden dışa aktarılacak bir şey yok.",

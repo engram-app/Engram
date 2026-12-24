@@ -19,6 +19,7 @@ const READY: AccountExport = {
 	requested_at: "2026-12-24T10:00:00Z",
 	expires_at: "2026-12-27T12:00:00Z",
 	size_bytes: 3_145_728,
+	error: null,
 	archives: [
 		{ part: 1, vault_name: "Work", size_bytes: 2_097_152, warnings: 0 },
 		{ part: 2, vault_name: null, size_bytes: 1_048_576, warnings: 2 },
@@ -105,6 +106,24 @@ describe("ExportSection", () => {
 		show(state({ exports: [{ ...READY, status: "failed", archives: [] }] }));
 		expect(await screen.findByText("The last export failed.")).toBeInTheDocument();
 		expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+	});
+
+	it("says when a vault is too large, and does not ask to try the same again", async () => {
+		show(state({ exports: [{ ...READY, status: "failed", error: "too_large", archives: [] }] }));
+		expect(await screen.findByText(/vaults is too large to export/iu)).toBeInTheDocument();
+		expect(screen.queryByText("The last export failed.")).not.toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+	});
+
+	it("takes the button away when a download is refused because the export expired", async () => {
+		show(state({ exports: [READY] }));
+		const button = await screen.findByRole("button", { name: "Download Work" });
+		api.get.mockResolvedValue(state({ exports: [{ ...READY, status: "expired", archives: [] }] }));
+		api.post.mockRejectedValue(new Error("409"));
+		fireEvent.click(button);
+
+		await waitFor(() => expect(toast.error).toHaveBeenCalled());
+		await waitFor(() => expect(button).not.toBeInTheDocument());
 	});
 
 	it("keeps an earlier zip downloadable when a later export failed", async () => {

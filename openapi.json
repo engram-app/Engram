@@ -4768,6 +4768,16 @@
             "type": "string",
             "x-struct": null,
             "x-validate": null
+          },
+          "error": {
+            "description": "Why it failed, when there is more to say than that it did. `too_large`: a vault takes longer than one export may run, so a new request fails too.",
+            "enum": [
+              "too_large"
+            ],
+            "nullable": true,
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
           }
         },
         "required": [
@@ -4776,6 +4786,7 @@
           "requested_at",
           "expires_at",
           "size_bytes",
+          "error",
           "archives"
         ],
         "title": "AccountExport",

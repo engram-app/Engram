@@ -16,6 +16,8 @@ interface AccountExport {
 	requested_at: string;
 	expires_at: string | null;
 	size_bytes: number | null;
+	/** Why it failed, when there is more to say than that it did. */
+	error: "too_large" | null;
 	archives: ExportArchive[];
 }
 
@@ -55,6 +57,7 @@ export function useRequestExport() {
 /** Saves one archive. The link works for a few minutes, so it is asked for per
  *  click. A server whose storage the browser cannot reach sends the zip itself. */
 export function useDownloadExport() {
+	const qc = useQueryClient();
 	return useMutation({
 		mutationFn: async ({ id, part }: { id: string; part: number }) => {
 			const base = `${PATH}/${id}/parts/${part}`;
@@ -66,6 +69,8 @@ export function useDownloadExport() {
 			}
 			saveBlob(await api.getBlob(`${base}/file`), `engram-export-${part}.zip`);
 		},
+		// Refused: it may have expired since the list was read.
+		onError: () => qc.invalidateQueries({ queryKey: KEY }),
 	});
 }
 

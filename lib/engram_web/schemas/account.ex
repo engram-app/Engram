@@ -135,6 +135,14 @@ defmodule EngramWeb.Schemas.AccountExport do
       requested_at: %Schema{type: :string, format: :"date-time"},
       expires_at: %Schema{type: :string, format: :"date-time", nullable: true},
       size_bytes: %Schema{type: :integer, nullable: true},
+      error: %Schema{
+        type: :string,
+        nullable: true,
+        enum: ["too_large"],
+        description:
+          "Why it failed, when there is more to say than that it did. `too_large`: a vault " <>
+            "takes longer than one export may run, so a new request fails too."
+      },
       archives: %Schema{
         type: :array,
         description: "One zip per vault; empty unless the export can be downloaded now.",
@@ -153,7 +161,7 @@ defmodule EngramWeb.Schemas.AccountExport do
         }
       }
     },
-    required: [:id, :status, :requested_at, :expires_at, :size_bytes, :archives]
+    required: [:id, :status, :requested_at, :expires_at, :size_bytes, :error, :archives]
   })
 end
 

@@ -52,6 +52,17 @@ defmodule EngramWeb.AccountExportsControllerTest do
     end)
   end
 
+  test "a failed export says so when it was too large, and gives no other detail", %{user: user} do
+    id = ready_export!(user)
+    shown = fn -> user |> as() |> get("/api/account/exports") |> json_response(200) end
+
+    change!(id, status: :failed, error_reason: "too_large")
+    assert %{"exports" => [%{"status" => "failed", "error" => "too_large"}]} = shown.()
+
+    change!(id, error_reason: "http_error 503 SlowDown")
+    assert %{"exports" => [%{"status" => "failed", "error" => nil}]} = shown.()
+  end
+
   test "request, wait, download through the server", %{user: user} do
     assert %{"enabled" => true, "exports" => [], "blocked" => nil} =
              user |> as() |> get("/api/account/exports") |> json_response(200)

@@ -1138,6 +1138,8 @@ export default {
 		"エクスポートを開始できませんでした。もう一度お試しください。",
 	"We are making your export. You can close this page and come back.":
 		"エクスポート処理中です。このページを閉じても、後で戻って来られます。",
+	"One of your vaults is too large to export.":
+		"あなたの保管庫のいずれかが、エクスポートするには大きすぎます。",
 	"The last export failed.": "最後にエクスポートに失敗しました。",
 	"Your vaults are empty, so there is nothing to export.":
 		"保管庫が空なので、エクスポートできるものがありません。",

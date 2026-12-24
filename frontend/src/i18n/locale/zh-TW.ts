@@ -1088,6 +1088,7 @@ export default {
 	"Could not start the export. Try again.": "匯出失敗。請重試。",
 	"We are making your export. You can close this page and come back.":
 		"我們正在匯出您的資料。您可以關閉此頁面稍後再回來。",
+	"One of your vaults is too large to export.": "您的其中一個儲存庫太大，無法匯出。",
 	"The last export failed.": "上次匯出失敗。",
 	"Your vaults are empty, so there is nothing to export.":
 		"您的儲存庫是空的，沒有任何內容可以匯出。",

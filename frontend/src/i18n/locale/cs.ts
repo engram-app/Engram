@@ -1221,6 +1221,8 @@ export default {
 	"Could not start the export. Try again.": "Nelze zahájit export. Zkuste to znovu.",
 	"We are making your export. You can close this page and come back.":
 		"Probíhá vytváření vašeho exportu. Můžete tuto stránku zavřít a vrátit se.",
+	"One of your vaults is too large to export.":
+		"Jeden z vašich trezorů je příliš velký pro export.",
 	"The last export failed.": "Poslední export selhal.",
 	"Your vaults are empty, so there is nothing to export.":
 		"Vaše trezory jsou prázdné, takže není co exportovat.",

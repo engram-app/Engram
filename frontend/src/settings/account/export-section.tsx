@@ -19,7 +19,9 @@ function RequestButton({ data }: { data: AccountExports }) {
 	const request = useRequestExport();
 	const [latest] = data.exports;
 	const busy = request.isPending || isExportActive(latest);
-	let label = latest?.status === "failed" ? t("Try again") : t("Export");
+	// Trying again does not make a vault smaller.
+	const retry = latest?.status === "failed" && latest.error !== "too_large";
+	let label = retry ? t("Try again") : t("Export");
 	if (busy) {
 		label = t("Exporting...");
 	}
@@ -63,6 +65,9 @@ function LatestStatus({ latest }: { latest: AccountExport | undefined }) {
 	const { t } = useT();
 	if (isExportActive(latest)) {
 		return <p>{t("We are making your export. You can close this page and come back.")}</p>;
+	}
+	if (latest?.error === "too_large") {
+		return <p className="text-destructive">{t("One of your vaults is too large to export.")}</p>;
 	}
 	if (latest?.status === "failed") {
 		return <p className="text-destructive">{t("The last export failed.")}</p>;

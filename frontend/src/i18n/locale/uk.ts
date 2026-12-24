@@ -1232,6 +1232,7 @@ export default {
 	"Could not start the export. Try again.": "Не вдалося розпочати експорт. Спробуйте ще раз.",
 	"We are making your export. You can close this page and come back.":
 		"Ми готуємо ваш експорт. Ви можете закрити цю сторінку та повернутися пізніше.",
+	"One of your vaults is too large to export.": "Одне з ваших сховищ занадто велике для експорту.",
 	"The last export failed.": "Останній експорт не вдався.",
 	"Your vaults are empty, so there is nothing to export.":
 		"Ваші сховища порожні, тому немає чого експортувати.",

@@ -165,6 +165,7 @@ defmodule EngramWeb.AccountExportsController do
       requested_at: export.inserted_at,
       expires_at: export.expires_at,
       size_bytes: export.size_bytes,
+      error: Export.failure(export),
       archives:
         if(downloadable?, do: Enum.map(export.s3_keys, &archive_json(&1, names)), else: [])
     }

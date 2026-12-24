@@ -1087,6 +1087,7 @@ export default {
 	"Could not start the export. Try again.": "无法开始导出。请重试。",
 	"We are making your export. You can close this page and come back.":
 		"正在为您导出。您可以关闭此页面稍后返回。",
+	"One of your vaults is too large to export.": "你的一个仓库太大，无法导出。",
 	"The last export failed.": "上次导出失败。",
 	"Your vaults are empty, so there is nothing to export.": "您的仓库为空，没有内容可导出。",
 	"You have used the export included in your plan.": "您已用完计划包含的导出次数。",

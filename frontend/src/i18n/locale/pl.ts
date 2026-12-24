@@ -1222,6 +1222,7 @@ export default {
 	"Could not start the export. Try again.": "Nie udało się rozpocząć eksportu. Spróbuj ponownie.",
 	"We are making your export. You can close this page and come back.":
 		"Przygotowujemy eksport. Możesz zamknąć tę stronę i wrócić.",
+	"One of your vaults is too large to export.": "Jeden z twoich sejfów jest zbyt duży do eksportu.",
 	"The last export failed.": "Ostatni eksport się nie powiódł.",
 	"Your vaults are empty, so there is nothing to export.":
 		"Twoje sejfy są puste, więc nie ma nic do eksportu.",

@@ -1236,6 +1236,8 @@ export default {
 	"Could not start the export. Try again.": "Не удалось начать экспорт. Попробуйте ещё раз.",
 	"We are making your export. You can close this page and come back.":
 		"Мы выполняем экспорт. Вы можете закрыть эту страницу и вернуться.",
+	"One of your vaults is too large to export.":
+		"Одно из ваших хранилищ слишком велико для экспорта.",
 	"The last export failed.": "Последний экспорт не удался.",
 	"Your vaults are empty, so there is nothing to export.":
 		"Ваши хранилища пусты, поэтому нет ничего для экспорта.",

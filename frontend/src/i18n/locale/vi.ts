@@ -1145,6 +1145,8 @@ export default {
 	"Could not start the export. Try again.": "Không thể bắt đầu quá trình xuất. Thử lại.",
 	"We are making your export. You can close this page and come back.":
 		"Chúng tôi đang thực hiện việc xuất dữ liệu của bạn. Bạn có thể đóng trang này và quay lại sau.",
+	"One of your vaults is too large to export.":
+		"Một trong các kho lưu trữ của bạn quá lớn để xuất.",
 	"The last export failed.": "Lần xuất cuối cùng đã thất bại.",
 	"Your vaults are empty, so there is nothing to export.":
 		"Kho lưu trữ của bạn trống, không có gì để xuất.",

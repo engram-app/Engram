@@ -1140,6 +1140,8 @@ export default {
 	"Could not start the export. Try again.": "Tidak dapat memulakan eksport. Cuba lagi.",
 	"We are making your export. You can close this page and come back.":
 		"Kami sedang membuat eksport anda. Anda boleh menutup halaman ini dan kembali.",
+	"One of your vaults is too large to export.":
+		"Salah satu peti nota anda terlalu besar untuk dieksport.",
 	"The last export failed.": "Eksport terakhir gagal.",
 	"Your vaults are empty, so there is nothing to export.":
 		"Peti nota anda kosong, jadi tidak ada apa yang boleh dieksport.",

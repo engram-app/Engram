@@ -1118,6 +1118,8 @@ export default {
 	"Could not start the export. Try again.": "내보내기를 시작할 수 없습니다. 다시 시도해 주세요.",
 	"We are making your export. You can close this page and come back.":
 		"내보내기를 진행 중입니다. 이 페이지를 닫고 다시 방문하셔도 됩니다.",
+	"One of your vaults is too large to export.":
+		"귀하의 보관함 중 하나가 너무 커서 내보낼 수 없습니다.",
 	"The last export failed.": "마지막 내보내기가 실패했습니다.",
 	"Your vaults are empty, so there is nothing to export.":
 		"보관함이 비어 있어 내보낼 내용이 없습니다.",

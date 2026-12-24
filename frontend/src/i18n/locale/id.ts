@@ -1142,6 +1142,8 @@ export default {
 	"Could not start the export. Try again.": "Tidak dapat memulai ekspor. Coba lagi.",
 	"We are making your export. You can close this page and come back.":
 		"Kami sedang membuat ekspor Anda. Anda dapat menutup halaman ini dan kembali lagi.",
+	"One of your vaults is too large to export.":
+		"Salah satu vault Anda terlalu besar untuk diekspor.",
 	"The last export failed.": "Ekspor terakhir gagal.",
 	"Your vaults are empty, so there is nothing to export.":
 		"Vault Anda kosong, jadi tidak ada yang bisa diekspor.",

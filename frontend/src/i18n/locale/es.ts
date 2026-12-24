@@ -1189,6 +1189,8 @@ export default {
 		"No se pudo iniciar la exportación. Inténtalo de nuevo.",
 	"We are making your export. You can close this page and come back.":
 		"Estamos preparando tu exportación. Puedes cerrar esta página y volver.",
+	"One of your vaults is too large to export.":
+		"Una de tus bóvedas es demasiado grande para exportar.",
 	"The last export failed.": "La última exportación falló.",
 	"Your vaults are empty, so there is nothing to export.":
 		"Tus bóvedas están vacías, así que no hay nada que exportar.",
