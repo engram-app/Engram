@@ -1,8 +1,8 @@
 """Test 114: at the plan's folder limit, a note in a new folder waits on the device.
 
 The real plugin against the real server:
-  - a note that needs a new folder stays on this device, listed as held, and
-    the server gets neither the note nor the folder;
+  - a note that needs a new folder stays on this device, and the server gets
+    neither the note nor the folder;
   - a new note in a folder the server has still syncs, and so does an edit;
   - freeing a folder sends the held note, with no restart and no user action.
 
@@ -23,7 +23,7 @@ from helpers.vault import write_note
 ROOT = "FolderLimit114"
 HOLDS_FROM = "1.48.0"
 MANIFEST = "app.plugins.manifests['engram-vault-sync']"
-ISSUES = "app.plugins.plugins['engram-vault-sync'].syncEngine.issues"
+CAP_GATE = "app.plugins.plugins['engram-vault-sync'].syncEngine.notesCapGate"
 
 
 def _folders(api) -> set[str]:
@@ -32,15 +32,14 @@ def _folders(api) -> set[str]:
     return {f["name"] for f in api.get_vault_tree()["folders"] if f["name"]}
 
 
-async def _wait_held(cdp, path: str) -> None:
+async def _wait_held(cdp, folder: str) -> None:
+    """The server refused `folder` and the plugin holds what is in it."""
     deadline = time.monotonic() + DELIVERY_TIMEOUT
-    issue = None
     while time.monotonic() < deadline:
-        issue = await cdp.evaluate(f"{ISSUES}.get({path!r})?.category ?? null")
-        if issue == "folder_limit":
+        if await cdp.evaluate(f"{CAP_GATE}.holdsFolder({folder!r})") is True:
             return
         await asyncio.sleep(0.5)
-    raise TimeoutError(f"{path} never listed as held at the folder limit (issue: {issue})")
+    raise TimeoutError(f"{folder} never held at the folder limit")
 
 
 async def _raise_version(cdp) -> str:
@@ -75,7 +74,7 @@ async def test_note_in_new_folder_waits_at_the_limit(isolation_user, vault_c, cd
         set_limit(email, "folders_cap", len(before))
 
         write_note(vault_c, held, "# Held\nwritten at the limit")
-        await _wait_held(cdp_c, held)
+        await _wait_held(cdp_c, f"{ROOT}/New")
 
         # A folder the server has takes new notes and edits.
         write_note(vault_c, second, "# Second")
