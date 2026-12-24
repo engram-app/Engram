@@ -27,7 +27,9 @@ ISSUES = "app.plugins.plugins['engram-vault-sync'].syncEngine.issues"
 
 
 def _folders(api) -> set[str]:
-    return {f["name"] for f in api.get_vault_tree()["folders"]}
+    """What the limit counts. The top of a vault with notes in it is listed
+    too, with an empty name, and is no folder."""
+    return {f["name"] for f in api.get_vault_tree()["folders"] if f["name"]}
 
 
 async def _wait_held(cdp, path: str) -> None:
