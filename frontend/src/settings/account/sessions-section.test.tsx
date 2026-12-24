@@ -15,7 +15,7 @@ const other = {
 	status: "active",
 	lastActiveAt: new Date("2026-12-20T10:00:00Z"),
 	latestActivity: { deviceType: "iPhone", browserName: "Safari", city: "Warsaw", country: "PL" },
-	revoke: vi.fn().mockResolvedValue({}),
+	revoke: vi.fn(),
 };
 
 const getSessions = vi.fn();
@@ -60,6 +60,11 @@ describe("SessionsSection", () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		getSessions.mockResolvedValue([current, other]);
+		// Clerk updates the session object in place.
+		other.status = "active";
+		other.revoke.mockReset().mockImplementation(async () => {
+			other.status = "revoked";
+		});
 	});
 
 	it("lists a session signed in on another device", async () => {
@@ -105,6 +110,22 @@ describe("SessionsSection", () => {
 		await waitFor(() => expect(prompt).toHaveBeenCalledOnce());
 		expect(screen.getByText(/iphone/iu)).toBeInTheDocument();
 		expect(toast.error).not.toHaveBeenCalled();
+	});
+
+	// Offline, Clerk's revoke() resolves without revoking anything.
+	it("keeps the row and says so when nothing was revoked", async () => {
+		other.revoke.mockReset().mockResolvedValue(undefined);
+		renderSection();
+		fireEvent.click(await screen.findByRole("button", { name: /revoke .*iphone/iu }));
+		await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Could not revoke"));
+		expect(screen.getByText(/iphone/iu)).toBeInTheDocument();
+		expect(toast.success).not.toHaveBeenCalled();
+	});
+
+	it("lists a session that still has a sign-in step to finish", async () => {
+		getSessions.mockResolvedValue([current, { ...other, status: "pending" }]);
+		renderSection();
+		expect(await screen.findByText(/iphone/iu)).toBeInTheDocument();
 	});
 
 	it("shows where and when a session was last active", async () => {

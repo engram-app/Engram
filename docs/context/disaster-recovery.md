@@ -110,7 +110,7 @@ Oban.insert!(Engram.Workers.OrphanSweep.new(%{"force" => true}))
 
 Without that flag, the sweep aborts every tick and the notes are never repaired — silently, since an aborted pass flags nothing and otherwise looks like a clean one.
 
-**S3 attachment loss / accidental delete.** Versioning is on — remove the delete marker (or restore the prior version) for the affected key; proven above. Bulk loss: re-list versions and restore. Recoverable for 30 days only; no cross-region replication at launch.
+**S3 attachment loss / accidental delete.** Versioning is on — remove the delete marker (or restore the prior version) for the affected key; proven above. Bulk loss: re-list versions and restore. Recoverable for 55 days only; no cross-region replication at launch.
 
 **Qdrant Cloud cluster lost or account compromised.** Rotate the Qdrant API key (`engram-infra/docs/context/qdrant-prod-cluster.md`), then restore the newest good Cloud backup into a new cluster and re-point TF (the restore route above). Fall back to the full rebuild only when no backup is usable. Search is keyword-only until the rebuild completes; reads and writes of note content are unaffected (Postgres is ground truth).
 

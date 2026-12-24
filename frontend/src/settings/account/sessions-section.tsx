@@ -34,11 +34,11 @@ export function SessionsSection() {
 		// Clerk caches the failed answer too; only a page reload asks again.
 		retry: false,
 	});
-	// Clerk caches `getSessions()` on the user object, so asking again after a
-	// revoke returns the same list. Drop the row here instead.
 	// Clerk refuses a revoke more than 10 minutes after sign-in until the user
 	// verifies again; this shows that prompt.
 	const revokeSession = useReverification((s: SessionWithActivitiesResource) => s.revoke());
+	// Clerk caches `getSessions()` on the user object, so asking again after a
+	// revoke returns the same list. Drop the row here instead.
 	const [revoked, setRevoked] = useState<readonly string[]>([]);
 
 	if (!(data || isError)) {
@@ -50,6 +50,10 @@ export function SessionsSection() {
 	async function revoke(s: SessionWithActivitiesResource) {
 		try {
 			await revokeSession(s);
+			// Offline, Clerk resolves without revoking. A real revoke updates the status.
+			if (SIGNED_IN.has(s.status)) {
+				throw new Error("not revoked");
+			}
 			setRevoked((ids) => [...ids, s.id]);
 			notify.success(t("Session revoked"));
 		} catch (e) {
