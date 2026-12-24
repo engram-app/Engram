@@ -107,10 +107,11 @@ defmodule Engram.Vaults do
   """
   @spec return_seq!(Ecto.UUID.t(), pos_integer()) :: :ok
   def return_seq!(vault_id, seq) do
-    Repo.query!(
-      "UPDATE vaults SET change_seq = change_seq - 1 WHERE id = $1 AND change_seq = $2",
-      [Ecto.UUID.dump!(vault_id), seq]
-    )
+    _ =
+      Repo.query!(
+        "UPDATE vaults SET change_seq = change_seq - 1 WHERE id = $1 AND change_seq = $2",
+        [Ecto.UUID.dump!(vault_id), seq]
+      )
 
     :ok
   end
