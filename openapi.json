@@ -9345,6 +9345,7 @@
     "/api/vault/tree/changes": {
       "get": {
         "callbacks": {},
+        "description": "Oldest change first, at most 500 rows a reply. A deleted row is `id` and `deleted`. `reset` true means `since` is past the vault's head: walk the tree again.",
         "operationId": "vault-tree-changes",
         "parameters": [
           {
@@ -9411,6 +9412,7 @@
     "/api/vault/tree/children": {
       "get": {
         "callbacks": {},
+        "description": "One level of the tree, at most 500 rows a reply. An id that is not a live folder of the vault has no children.",
         "operationId": "vault-tree-children",
         "parameters": [
           {
@@ -9477,6 +9479,7 @@
     "/api/vault/tree/page": {
       "get": {
         "callbacks": {},
+        "description": "Every folder, note and attachment of the vault, at most 500 rows a reply. Pass `next` back as `cursor` until it is null, and keep the `head` of the first reply for `/vault/tree/changes`: rows written during the walk are left to it.",
         "operationId": "vault-tree-page",
         "parameters": [
           {

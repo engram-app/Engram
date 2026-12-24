@@ -15,6 +15,10 @@ defmodule EngramWeb.VaultTreePagesController do
   operation(:page,
     operation_id: "vault-tree-page",
     summary: "Walk the vault tree one page at a time",
+    description:
+      "Every folder, note and attachment of the vault, at most 500 rows a reply. Pass `next` " <>
+        "back as `cursor` until it is null, and keep the `head` of the first reply for " <>
+        "`/vault/tree/changes`: rows written during the walk are left to it.",
     tags: ["Vaults"],
     parameters: [cursor: [in: :query, type: :string, required: false]],
     responses: [ok: @ok, bad_request: @bad, too_many_requests: @busy]
@@ -27,6 +31,9 @@ defmodule EngramWeb.VaultTreePagesController do
   operation(:changes,
     operation_id: "vault-tree-changes",
     summary: "Tree rows changed past a sequence number, deletions included",
+    description:
+      "Oldest change first, at most 500 rows a reply. A deleted row is `id` and `deleted`. " <>
+        "`reset` true means `since` is past the vault's head: walk the tree again.",
     tags: ["Vaults"],
     parameters: [
       since: [in: :query, type: :integer, required: true],
@@ -49,6 +56,9 @@ defmodule EngramWeb.VaultTreePagesController do
   operation(:children,
     operation_id: "vault-tree-children",
     summary: "What sits directly in the given folders",
+    description:
+      "One level of the tree, at most 500 rows a reply. An id that is not a live folder of " <>
+        "the vault has no children.",
     tags: ["Vaults"],
     parameters: [
       ids: [
