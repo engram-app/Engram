@@ -874,6 +874,20 @@ defmodule Engram.VaultsTest do
       }
     end
 
+    test "tells a device linked to the vault before its socket is kicked", %{user: user} do
+      {:ok, vault, _} = Vaults.register_vault(user, "Linked", Ecto.UUID.generate())
+      insert(:device_refresh_token, user: user, vault: vault)
+      EngramWeb.Endpoint.subscribe("sync:#{user.id}:#{vault.id}")
+      EngramWeb.Endpoint.subscribe("user_socket:#{user.id}")
+
+      assert {:ok, _} = Vaults.delete_vault(user, vault.id)
+
+      # A bare variable takes the FIRST message of each receive, so order counts.
+      assert_receive %Phoenix.Socket.Broadcast{event: first}
+      assert_receive %Phoenix.Socket.Broadcast{event: second}
+      assert {first, second} == {"vault_deleted", "disconnect"}
+    end
+
     test "a vault that was not deleted announces nothing", %{user: user} do
       missing = Ecto.UUID.generate()
       EngramWeb.Endpoint.subscribe("sync:#{user.id}:#{missing}")

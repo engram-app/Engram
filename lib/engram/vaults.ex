@@ -990,6 +990,17 @@ defmodule Engram.Vaults do
                 promote_next_default(user.id)
               end
 
+              # Connected devices unlink the vault on this. A device that misses it
+              # learns from its next join, refused with `vault_not_found`. Sent
+              # after commit, and queued before the revoke below, which kicks the
+              # sockets of devices linked to this vault.
+              _ =
+                Engram.Sync.Broadcast.emit(
+                  "sync:#{deleted.user_id}:#{deleted.id}",
+                  "vault_deleted",
+                  %{"vault_id" => deleted.id}
+                )
+
               _ = Engram.Connections.revoke_by_vault(deleted.user_id, deleted.id)
 
               _ =
@@ -1029,16 +1040,6 @@ defmodule Engram.Vaults do
         # checkpoints against rows being purged (2026-07-07 error storms).
         # Post-commit on purpose — a rolled-back delete must not kill rooms.
         _ = Engram.Notes.kill_live_rooms_for_vault(deleted.user_id, deleted.id)
-
-        # Connected devices unlink the vault on this. A device that misses it
-        # learns from its next join, refused with `vault_not_found`.
-        _ =
-          Engram.Sync.Broadcast.emit(
-            "sync:#{deleted.user_id}:#{deleted.id}",
-            "vault_deleted",
-            %{"vault_id" => deleted.id}
-          )
-
         # Deleting the last vault can flip the onboarding gate back to
         # failing — drop the cached pass verdict so it re-derives.
         Engram.Onboarding.GateCache.evict(user.id)
