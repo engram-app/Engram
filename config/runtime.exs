@@ -136,8 +136,8 @@ if config_env() != :test do
   # a file on staging, nil on self-host. The test env has none.
   config :engram, :service_flags, Engram.RuntimeConfig.service_flags(&System.get_env/1)
 
-  # The account export on self-host, which has no flags source. SaaS reads the
-  # `account_export` flag, never this.
+  # The account export on self-host, which has no flags source. SaaS leaves
+  # it unset: a set `account_export` flag wins over it, an absent one does not.
   config :engram, :account_export, System.get_env("ACCOUNT_EXPORT_ENABLED") == "true"
 
   # Storage backend. Default "s3" is the SaaS/prod path (AWS S3) and the
