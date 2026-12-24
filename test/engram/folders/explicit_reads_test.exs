@@ -115,13 +115,13 @@ defmodule Engram.Folders.ExplicitReadsTest do
     end)
   end
 
-  # The whole-vault folder reads (`Rows.listing_rows/3`, the tree;
-  # `Rows.live_rows/3`, the manifest) under RLS: one vault's folders, never
+  # The whole-vault folder read of the manifest (`Rows.live_rows/2`) under
+  # RLS: one vault's folders, never
   # `folders_user`. Bound to the vault alone they read it here. Their generic
   # plan still does, so they run unnamed and only ever get the custom plan.
   # Other tenants hold rows, as in prod: with one tenant in the table every
   # index covers it all, and the choice turns on cost ties.
-  test "plan: the whole-vault folder reads are bound to the vault", %{user: u, vault: v} do
+  test "plan: the whole-vault folder read is bound to the vault", %{user: u, vault: v} do
     ensure_folders!(u, v, 400)
     ensure_folders!(u, insert(:vault, user: u), 1000)
 
@@ -134,10 +134,9 @@ defmodule Engram.Folders.ExplicitReadsTest do
     me = self()
     pick = &(&1 =~ ~r/FROM "folders"/)
 
-    for {users, vaults} <- [{-1, 40}, {40, 40}],
-        read <- [&Rows.listing_rows/2, &Rows.live_rows/2] do
+    for {users, vaults} <- [{-1, 40}, {40, 40}] do
       QueryPlan.folders_tenant_shape!(users, vaults)
-      fun = fn -> Repo.with_tenant!(u.id, fn -> read.(u.id, v.id) end) end
+      fun = fn -> Repo.with_tenant!(u.id, fn -> Rows.live_rows(u.id, v.id) end) end
       {_, queries} = QueryRecorder.record(fun)
       [{sql, params}] = for %{sql: s, params: p, pid: ^me} <- queries, pick.(s), do: {s, p}
       %{custom: custom} = QueryPlan.rls_plans(u.id, sql, params)
@@ -171,7 +170,7 @@ defmodule Engram.Folders.ExplicitReadsTest do
   # alone first (`QueryPlan.fresh!/1`), so dead rows an earlier test in the
   # partition left (a rolled-back insert keeps its pages) cannot decide the
   # plan; the dead-entries shape adds its own.
-  defp assert_vault_bound_plans!(user, fun, pick, scope \\ & &1) do
+  defp assert_vault_bound_plans!(user, fun, pick) do
     me = self()
     other_vault_folders!(user)
     QueryPlan.fresh!("folders")
@@ -184,7 +183,7 @@ defmodule Engram.Folders.ExplicitReadsTest do
       %{custom: custom, generic: generic} = QueryPlan.rls_plans(user.id, sql, params)
 
       for {kind, plan} <- [custom: custom, generic: generic] do
-        QueryPlan.assert_scans_vault_bound!(scope.(plan), fn ->
+        QueryPlan.assert_scans_vault_bound!(plan, fn ->
           "#{kind} plan, n_distinct #{users}/#{vaults}, #{dead} dead rows\n" <>
             plan_diagnostics(user, sql, params)
         end)
@@ -374,41 +373,18 @@ defmodule Engram.Folders.ExplicitReadsTest do
   defp row_id(user, path), do: FolderRows.tree(user)[path].id
   defp dump(id), do: Ecto.UUID.dump!(id)
 
-  # The #2639 review, L2: the folder counts' explicit leg as the app role.
-  test "plan: the counts' explicit leg is the partial index under RLS", %{user: u, vault: v} do
-    Engram.Fixtures.insert_notes!(u, v, for(i <- 1..400, do: %{path: "F#{i}/n.md"}))
+  # The explicit flag comes with the folder rows (leg 5): a leg of its own read
+  # every explicit folder a second time (56,000 rows a listing, prod 2026-12-23).
+  test "the counts read the vault's folders once", %{user: u, vault: v} do
     {:ok, _} = Notes.create_folder_markers(u, v, ["E1", "E2"])
 
-    assert_vault_bound_plans!(
-      u,
-      fn ->
-        # The listing caches the counts under the vault seq.
-        Engram.Cache.clear_local(:vault_scan)
-        Engram.DataCase.clear_request_caches()
-        Notes.list_folders_with_counts(u, v)
-      end,
-      &(&1 =~ "UNION ALL" and &1 =~ ~r/"explicit"/),
-      &explicit_leg/1
-    )
-  end
+    {_, queries} =
+      QueryRecorder.record(fn ->
+        Repo.with_tenant!(u.id, fn -> Notes.raw_folder_count_rows(u, v) end)
+      end)
 
-  # The counts statement's explicit leg (leg 6, the union's second part) as
-  # its own plan subtree: the lines under `"*SELECT* 2"`, by indentation.
-  defp explicit_leg(plan) do
-    lines = String.split(plan, "\n")
-    start = Enum.find_index(lines, &(&1 =~ ~s("*SELECT* 2")))
-    assert start, "no explicit leg:\n" <> plan
-    indent = fn line -> byte_size(line) - byte_size(String.trim_leading(line)) end
-    depth = indent.(Enum.at(lines, start))
-
-    leg =
-      lines
-      |> Enum.drop(start + 1)
-      |> Enum.take_while(&(indent.(&1) > depth or String.trim(&1) == ""))
-
-    leg = Enum.join([Enum.at(lines, start) | leg], "\n")
-    assert leg =~ "explicit", "the second part is not the explicit leg:\n" <> plan
-    leg
+    assert [one] = QueryPlan.reading(queries, "folders")
+    assert length(Regex.scan(~r/FROM "folders"/, one)) == 1
   end
 
   # The counts' folder-rows leg (leg 5, every folder row of the vault) as the

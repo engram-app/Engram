@@ -47,7 +47,7 @@ else waiting they run at once on full worker capacity.
 `crdt:` (#2523 S4) is always on since release Q2 (the `folder_ops` switch is
 gone; its key left the registry in T1e); the join replies still advertise it
 as `features.folder_ops: true` for old plugins. Both ops ack `{folder_id, seq}`; refusals are
-`conflict`, `cycle`, `not_found`, `invalid_name` (plus `bad_frame`,
+`conflict`, `cycle`, `not_found`, `invalid_name`, on a create `folder_limit` and `tool_folder` (plus `bad_frame`,
 `rate_limited`). Create is find-or-create by (parent, name).
 Owner: `Engram.Folders.Wire`. While on, the `crdt_create` reply also carries
 the note's `folder_id`, and `GET /api/sync/manifest` carries `folders: [{id,

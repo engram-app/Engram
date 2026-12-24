@@ -24,6 +24,7 @@ import {
 	useBatchMoveNotes,
 	useCancelSubscription,
 	useConfirmPlanChange,
+	useCreateFolder,
 	useCreateNote,
 	useCreateVault,
 	useDeleteFolder,
@@ -2889,5 +2890,25 @@ describe("useFolderNotes", () => {
 		for (const call of get.mock.calls) {
 			expect(call[1]).toEqual({ signal: ctl.signal });
 		}
+	});
+});
+
+describe("useCreateFolder refusals", () => {
+	it.each([
+		["folder_limit", /too many empty folders/],
+		["tool_folder", /isn't allowed/],
+	])("a 422 %s says why", async (code, said) => {
+		vi.mocked(toast.error).mockClear();
+		const post = vi
+			.spyOn(api, "post")
+			.mockRejectedValue(new ApiError(422, "refused", undefined, code));
+		const qc = new QueryClient();
+		const wrapper = ({ children }: { children: React.ReactNode }) => (
+			<QueryClientProvider client={qc}>{children}</QueryClientProvider>
+		);
+		const { result } = renderHook(() => useCreateFolder(), { wrapper });
+		result.current.mutate({ parent: "" });
+		await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(said)));
+		post.mockRestore();
 	});
 });

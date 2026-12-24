@@ -108,8 +108,9 @@ defmodule EngramWeb.FolderChainListingTest do
       me = self()
       notes_reads = for %{sql: s, pid: ^me} <- queries, s =~ ~s(FROM "notes"), do: s
       assert [_, _] = Enum.filter(notes_reads, &(&1 =~ ~s(n0."name_ciphertext")))
-      # One moved-folder probe per listing (the chain reads only select the column).
-      assert [_, _] = for(%{sql: s, pid: ^me} <- queries, s =~ "NOT m.notes_cascaded", do: s)
+      # The manifest's moved-folder probe (the chain reads only select the
+      # column). The tree reads every note's location, so it needs none.
+      assert [_] = for(%{sql: s, pid: ^me} <- queries, s =~ "NOT m.notes_cascaded", do: s)
     end
 
     # Release Q2: the wire is always on.

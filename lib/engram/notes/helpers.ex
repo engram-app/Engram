@@ -172,9 +172,9 @@ defmodule Engram.Notes.Helpers do
   """
   @spec extract_folder(String.t()) :: String.t()
   def extract_folder(path) do
-    case String.split(path, "/") do
-      [_filename] -> ""
-      parts -> parts |> Enum.drop(-1) |> Enum.join("/")
+    case :binary.matches(path, "/") do
+      [] -> ""
+      slashes -> binary_part(path, 0, slashes |> List.last() |> elem(0))
     end
   end
 

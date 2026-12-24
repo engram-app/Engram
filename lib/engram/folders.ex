@@ -42,9 +42,11 @@ defmodule Engram.Folders do
   alias Engram.Attachments.WriteStop, as: AttachmentWriteStop
   alias Engram.Billing
   alias Engram.Crypto
+  alias Engram.Crypto.HMAC
   alias Engram.Folders.CreateGate
   alias Engram.Folders.MarkerStop
   alias Engram.Folders.Rows
+  alias Engram.Folders.ToolFolders
   alias Engram.Folders.Wire
   alias Engram.Folders.WriteStop
   alias Engram.Logger.Metadata
@@ -177,31 +179,90 @@ defmodule Engram.Folders do
   A re-create of a live folder changes nothing, so it broadcasts nothing; a
   peer would only re-poll `/folders/explicit` for it.
 
+  `rejected` lists every input that was not made, and `reason` says why (the
+  one to act on first, when a batch has several; nil when nothing was):
+  `:folder_limit` past the plan's `explicit_folders_cap`, `:tool_folder` for a
+  folder only tools make (`ToolFolders`), `:empty` for the root. Released
+  plugins treat `rejected` as final for the pass, so none retries in a loop.
+  Undo does not come through here, so it is never refused.
+
   `origin_device_id:` names the device that asked, for its `folder_changed`
   echo (`Engram.Folders.Wire`).
   """
   @spec create_markers(map(), map(), [String.t()], keyword()) ::
-          {:ok, %{folders: [map()], rejected: [String.t()]}}
+          {:ok, %{folders: [map()], rejected: [String.t()], reason: refusal() | nil}}
           | {:error, {:rate_limited, non_neg_integer()} | term()}
   def create_markers(user, vault, inputs, opts \\ []) when is_list(inputs) do
     # Validate first: a request that can write nothing (empty, all-root, over
     # the batch cap) spends no budget.
-    with {:ok, [_ | _], _rejected} <- Notes.prepare_folder_inputs(inputs),
-         {:ok, %{folders: entries}} = ok <-
-           CreateGate.run(user.id, fn -> spend_and_create(user, vault, inputs) end) do
+    with {:ok, kept, empty} <- Notes.prepare_folder_inputs(inputs),
+         {tool, keep} =
+           Enum.split_with(kept, fn {_in, name} -> ToolFolders.in_tool_folder?(name) end),
+         {:ok, %{folders: entries, over_cap: over_cap}} <-
+           create_kept(user, vault, Enum.map(keep, &elem(&1, 0))) do
       broadcast_created(user, vault, entries, opts[:origin_device_id])
-      ok
-    else
-      {:ok, [], rejected} -> {:ok, %{folders: [], rejected: rejected}}
-      {:error, _} = err -> err
+      tool = Enum.map(tool, &elem(&1, 0))
+      log_refused(user, vault, length(tool), length(over_cap))
+
+      {:ok,
+       %{
+         folders: entries,
+         rejected: empty ++ tool ++ over_cap,
+         reason: refusal(over_cap, tool, empty)
+       }}
     end
   end
+
+  @typedoc "Why a folder create was refused (`create_markers/4`)."
+  @type refusal :: :folder_limit | :tool_folder | :empty
+
+  defp refusal([_ | _], _tool, _empty), do: :folder_limit
+  defp refusal(_over_cap, [_ | _], _empty), do: :tool_folder
+  defp refusal(_over_cap, _tool, [_ | _]), do: :empty
+  defp refusal(_over_cap, _tool, _empty), do: nil
+
+  @doc "What to tell the person whose single folder create was refused."
+  @spec refusal_message(refusal()) :: String.t()
+  def refusal_message(:folder_limit),
+    do:
+      "this vault has as many empty folders as the plan allows; delete some first " <>
+        "(folders that hold notes are not limited)"
+
+  def refusal_message(:tool_folder),
+    do: "folders that developer tools make, such as node_modules, are not stored"
+
+  def refusal_message(:empty), do: "folder must not be empty"
+
+  # Counts, never names: this is how an import like the 2026-12-23 one shows.
+  defp log_refused(_user, _vault, 0, 0), do: :ok
+
+  defp log_refused(user, vault, tool, over_cap) do
+    Logger.info(
+      "folder_create refused tool=#{tool} over_cap=#{over_cap}",
+      Metadata.with_category(:info, :sync,
+        user_id: HMAC.hash_user_id(to_string(user.id)),
+        vault_id: HMAC.hash_id(to_string(vault.id))
+      )
+    )
+  end
+
+  defp create_kept(_user, _vault, []), do: {:ok, %{folders: [], over_cap: []}}
+
+  defp create_kept(user, vault, inputs),
+    do: CreateGate.run(user.id, fn -> spend_and_create(user, vault, inputs) end)
 
   # Budget inside the slot: a call the gate refuses spends nothing, so a burst
   # does not use up the budget its batched retry needs.
   defp spend_and_create(user, vault, inputs) do
     with :ok <- spend_create_budget(user),
-         do: Notes.create_folder_markers(user, vault, inputs)
+         do: Notes.create_folder_markers(user, vault, inputs, cap: folder_cap(user))
+  end
+
+  # `Billing.cap/2` alone reads a limit it cannot parse as "no cap". Here such
+  # a one is 0: no new empty folder, as `check_limit/3` refuses.
+  defp folder_cap(user) do
+    if Billing.limit_enforced?(user, :explicit_folders_cap),
+      do: Billing.cap(user, :explicit_folders_cap) || 0
   end
 
   defp spend_create_budget(user) do
@@ -726,9 +787,9 @@ defmodule Engram.Folders do
          {:ok, atts} <- Attachments.plan_restore(user, vault, op_id, cutoff),
          # Folder rows before anything that points at them. The plans above
          # refuse without writing, so a refused restore leaves them deleted.
-         explicit = Repo.with_tenant!(user.id, fn -> restore_rows(user, vault, op_id) end),
+         explicit = restore_rows(user, vault, op_id),
          {:ok, folders} <- restore_markers(user, vault, notes.folders),
-         :ok <- broadcast_created(user, vault, explicit, nil),
+         :ok <- broadcast_restored(user, vault, explicit),
          {:ok, n} <- Notes.restore_notes(user, vault, op_id, notes.notes),
          {:ok, a} <- Attachments.restore_attachments(user, vault, atts.attachments) do
       {:ok,
@@ -756,16 +817,36 @@ defmodule Engram.Folders do
   # back are returned as created entries for `broadcast_created/4` (peers
   # re-poll `/folders/explicit`). Markers on: none, `restore_markers/3` does it.
   defp restore_rows(user, vault, op_id) do
+    # Each page is back at once, so clients hear of it even if a later one fails.
+    reread = fn -> broadcast_reread(user, vault) end
+
     if MarkerStop.on?() do
       # Revived explicit rows and the live rows an explicit one merged into.
-      {_n, ids} = Rows.restore_op_explicit(user, vault.id, op_id)
-      {:ok, dek} = Crypto.get_dek(user)
-      live = Rows.paths_by_ids(dek, vault.id, ids)
-      for {id, name} <- live, do: %{created: true, id: id, name: name}
+      {_n, ids} = Rows.restore_op_explicit(user, vault.id, op_id, reread)
+      restored_entries(user, vault, ids)
     else
-      _ = Rows.restore_op(user, vault.id, op_id)
+      _ = Rows.restore_op_explicit(user, vault.id, op_id, reread)
       []
     end
+  end
+
+  defp restored_entries(_user, _vault, []), do: []
+
+  defp restored_entries(user, vault, ids) do
+    {:ok, dek} = Crypto.get_dek(user)
+    live = Repo.with_tenant!(user.id, fn -> Rows.paths_by_ids(dek, vault.id, ids) end)
+    for {id, name} <- live, do: %{created: true, id: id, name: name}
+  end
+
+  # A `folders.batch` that names none has every client re-read the list.
+  defp broadcast_reread(user, vault),
+    do: broadcast_batch(user, vault, %{op: "create", folders: []})
+
+  # Past one batch, no event per folder.
+  defp broadcast_restored(user, vault, entries) do
+    if length(entries) > Notes.max_batch_folders(),
+      do: broadcast_reread(user, vault),
+      else: broadcast_created(user, vault, entries, nil)
   end
 
   # The marker create path already revives a tombstoned marker in place

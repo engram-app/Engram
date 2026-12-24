@@ -92,6 +92,16 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     assert Engram.ServiceConfig.get(:body_keep, "off") == "off"
   end
 
+  test "the tool folder cleanup's trigger is a flags-only mode, default off" do
+    assert :tool_folder_cleanup in Overrides.flags_only()
+
+    for mode <- ~w(off dry_run on),
+        do: assert(:ok = Overrides.validate(:tool_folder_cleanup, mode))
+
+    assert {:error, _} = Overrides.validate(:tool_folder_cleanup, true)
+    assert Engram.ServiceConfig.get(:tool_folder_cleanup, "off") == "off"
+  end
+
   test "release P retired the name_reads kill switch" do
     refute :name_reads in Overrides.flag_keys()
   end

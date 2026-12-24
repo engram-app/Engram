@@ -359,6 +359,27 @@ defmodule EngramWeb.VaultTreeControllerTest do
       assert etag!(second) == etag
     end
 
+    test "an unchanged tree does not wait for a build slot", %{conn: conn, vault: vault} do
+      etag = conn |> tree() |> etag!()
+      me = self()
+
+      holder =
+        Task.async(fn ->
+          Engram.Notes.TreeGate.run(vault.id, fn ->
+            send(me, :held)
+            receive do: (:go -> :ok)
+          end)
+        end)
+
+      assert_receive :held
+      {us, resp} = :timer.tc(fn -> tree(conn, etag) end)
+      send(holder.pid, :go)
+      Task.await(holder)
+      assert resp.status == 304
+      # The wait for a slot is 10 s.
+      assert us < 5_000_000
+    end
+
     test "matches a weak or listed If-None-Match the way browsers send it", %{conn: conn} do
       etag = conn |> tree() |> etag!()
 
@@ -567,7 +588,7 @@ defmodule EngramWeb.VaultTreeTenantBlocksTest do
 
     sql = drain_sql([])
     refute Enum.any?(sql, fn {_, q} -> q =~ "folder_up" end)
-    assert Enum.count(sql, fn {source, _} -> source == "folders" end) == 1
+    assert Enum.count(sql, fn {_, q} -> q =~ ~s(FROM "folders") end) == 1
 
     assert Enum.map(body["notes"], & &1["path"]) == ["Area/Sub/A.md", "Root.md"]
     deep = Enum.find(body["folders"], &(&1["name"] == "Empty/Deep"))

@@ -30,10 +30,10 @@ ships before 1b (writers + the `RootRefs` ledger), and a rolling deploy or a
 rollback runs them side by side, so every reader takes a NULL root reference
 and a root-row reference as the same root:
 
-- `Rows.live_rows/3` leaves the root row out, so listings (`Location.place/3`,
+- `Rows.live_rows/2` leaves the root row out, so listings (`Location.place/3`,
   the manifest) never show an empty-named folder and a root note's `folder_id`
-  stays nil. The vault tree reads `Rows.listing_rows/3`, which keeps the root
-  row (a root note's chain needs it), and drops it with `Rows.without_root/2`.
+  stays nil. The vault tree reads `Notes.raw_folder_count_rows/2`, which keeps the root
+  row (a root note's chain needs it), and marks it `chain`, not `live`.
 - `Rows.public_ref/2` turns the root row into nil wherever a reference
   reaches the wire (`Location.wire_fields/2`, `Wire.create_reply/3`).
 - The root page (`Notes.list_notes_in_folder_page/4` for `""`) reads two
@@ -131,7 +131,7 @@ Listings read an empty folder's existence from `folders.explicit`, not from
 the `kind = 'folder'` marker rows: `GET /folders/explicit`, `GET /folders`,
 `GET /vault/tree` and the folder counts (MCP `list_folder`) go through
 `Notes.raw_explicit_folder_rows/2` (`Rows.explicit_rows/2`, index
-`folders_explicit_vault_live`, and `folders_explicit_user_vault (user_id, vault_id) WHERE explicit`, which keeps a partial-index fallback to one vault; the counts' folder-rows leg can still read `folders_user`, a known gap pending a `folders_user` drop). With names on, `GET /vault/tree` takes the explicit folders from the `Rows.listing_rows/3` it already read, not from `Rows.explicit_rows/3`. The id a listing hands out is the folder row's;
+`folders_explicit_vault_live`, and `folders_explicit_user_vault (user_id, vault_id) WHERE explicit`, which keeps a partial-index fallback to one vault; the counts' folder-rows leg can still read `folders_user`, a known gap pending a `folders_user` drop). With names on, `GET /vault/tree` takes the explicit folders and the chains from the counts' rows it already read, not from `Rows.explicit_rows/3`. The id a listing hands out is the folder row's;
 the id-keyed operations (batch delete/move, notes by folder id) resolve it,
 and still resolve a marker's id (a marker made after its folder's row keeps
 its own id, and the previous release listed it). The flag is trusted only
