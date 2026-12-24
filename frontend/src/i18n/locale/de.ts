@@ -1165,6 +1165,34 @@ export default {
 		"Gib den Code ein, den wir an deine neue E-Mail gesendet haben.",
 	"New email": "Neue E-Mail",
 	"Update email": "E-Mail aktualisieren",
+	Export: "Exportieren",
+	"Exporting...": "Exportiere...",
+	"Could not start the export. Try again.":
+		"Der Export konnte nicht gestartet werden. Versuche es erneut.",
+	"We are making your export. You can close this page and come back.":
+		"Wir erstellen deinen Export. Du kannst diese Seite schließen und später zurückkehren.",
+	"The last export failed.": "Der letzte Export ist fehlgeschlagen.",
+	"Your vaults are empty, so there is nothing to export.":
+		"Deine Vaults sind leer, es gibt also nichts zu exportieren.",
+	"You have used the export included in your plan.":
+		"Du hast den im Rahmen deines Abonnements enthaltenen Export genutzt.",
+	"Your vaults are larger than your plan can export.":
+		"Deine Vaults sind größer als die Exportkapazität deines Abonnements.",
+	"You can export again on {date}.": "Du kannst erneut am {date} exportieren.",
+	"Ready until {date}.": "Gültig bis {date}.",
+	"Download {name}": "Herunterladen {name}",
+	"Could not download the export. Try again.":
+		"Der Download des Exports ist fehlgeschlagen. Versuche es erneut.",
+	"Export your data": "Exportiere deine Daten",
+	"Get a zip of all notes and files in each vault.":
+		"Erhalte eine ZIP-Datei aller Notizen und Dateien in jeder Vault.",
+	"Download a copy first. Deleting your account deletes the export too.":
+		"Lade zuerst eine Kopie herunter. Das Löschen deines Kontos löscht auch den Export.",
+	"{count} items could not be exported in full. See {file} in the zip.": {
+		one: "{count} Element konnte nicht vollständig exportiert werden. Siehe {file} in der ZIP-Datei.",
+		other:
+			"{count} Elemente konnten nicht vollständig exportiert werden. Siehe {file} im ZIP-Archiv.",
+	},
 	"Choose the language Engram uses on this device.":
 		"Wähle die Sprache aus, die Engram auf diesem Gerät verwendet.",
 	"New password must be at least 8 characters":
@@ -1205,9 +1233,9 @@ export default {
 	"Session revoked": "Sitzung beendet",
 	"Could not revoke": "Konnte Sitzung nicht beenden",
 	"Active sessions": "Aktive Sitzungen",
+	"Devices signed in to your account.": "Geräte, die mit deinem Konto verbunden sind.",
 	"Could not load your sessions. Reload the page.":
 		"Deine Sitzungen konnten nicht geladen werden. Lade die Seite neu.",
-	"Devices signed in to your account.": "Geräte, die mit deinem Konto verbunden sind.",
 	"{device} · {browser}": "{device} · {browser}",
 	Device: "Gerät",
 	Browser: "Browser",

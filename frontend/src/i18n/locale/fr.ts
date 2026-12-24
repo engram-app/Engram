@@ -1182,6 +1182,33 @@ export default {
 		"Entrez le code que nous avons envoyé pour confirmer ton nouvel e-mail.",
 	"New email": "Nouvel e-mail",
 	"Update email": "Mettre à jour l'e-mail",
+	Export: "Exporter",
+	"Exporting...": "Exportation en cours...",
+	"Could not start the export. Try again.": "Impossible de démarrer l'exportation. Réessaie.",
+	"We are making your export. You can close this page and come back.":
+		"Nous préparons ton exportation. Tu peux fermer cette page et revenir.",
+	"The last export failed.": "La dernière exportation a échoué.",
+	"Your vaults are empty, so there is nothing to export.":
+		"Tes coffres sont vides, il n'y a donc rien à exporter.",
+	"You have used the export included in your plan.":
+		"Tu as utilisé l'exportation incluse dans ton abonnement.",
+	"Your vaults are larger than your plan can export.":
+		"Tes coffres sont trop volumineux pour être exportés par ton abonnement.",
+	"You can export again on {date}.": "Tu peux exporter à nouveau le {date}.",
+	"Ready until {date}.": "Disponible jusqu'au {date}.",
+	"Download {name}": "Télécharger {name}",
+	"Could not download the export. Try again.": "Impossible de télécharger l'exportation. Réessaie.",
+	"Export your data": "Exporter tes données",
+	"Get a zip of all notes and files in each vault.":
+		"Obtiens une archive de toutes les notes et fichiers de chaque coffre.",
+	"Download a copy first. Deleting your account deletes the export too.":
+		"Télécharge une copie d'abord. Supprimer ton compte supprime aussi l'export.",
+	"{count} items could not be exported in full. See {file} in the zip.": {
+		one: "{count} élément n'a pas pu être exporté complètement. Consulte {file} dans le fichier zip.",
+		many: "{count} éléments n'ont pas pu être exportés complètement. Consulte {file} dans le fichier zip.",
+		other:
+			"{count} éléments n'ont pas pu être exportés complètement. Consulte {file} dans le fichier zip.",
+	},
 	"Choose the language Engram uses on this device.":
 		"Choisis la langue que Engram utilise sur cet appareil.",
 	"New password must be at least 8 characters":
@@ -1220,9 +1247,9 @@ export default {
 	"Session revoked": "Session invalidée",
 	"Could not revoke": "Impossible d'invalider",
 	"Active sessions": "Sessions actives",
+	"Devices signed in to your account.": "Appareils connectés à ton compte.",
 	"Could not load your sessions. Reload the page.":
 		"Impossible de charger tes sessions. Recharge la page.",
-	"Devices signed in to your account.": "Appareils connectés à ton compte.",
 	"{device} · {browser}": "{device} · {browser}",
 	Device: "Appareil",
 	Browser: "Navigateur",
