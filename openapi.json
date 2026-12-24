@@ -9443,7 +9443,8 @@
         "summary": "Start a download",
         "tags": [
           "Account"
-        ]
+        ],
+        "x-internal": true
       }
     },
     "/api/account/exports/{id}/parts/{part}/file": {
@@ -9513,7 +9514,8 @@
         "summary": "Download an archive through the server",
         "tags": [
           "Account"
-        ]
+        ],
+        "x-internal": true
       }
     },
     "/api/account/exports": {
@@ -9537,7 +9539,8 @@
         "summary": "List account exports",
         "tags": [
           "Account"
-        ]
+        ],
+        "x-internal": true
       },
       "post": {
         "callbacks": {},
@@ -9609,7 +9612,8 @@
         "summary": "Request an account export",
         "tags": [
           "Account"
-        ]
+        ],
+        "x-internal": true
       }
     }
   },
