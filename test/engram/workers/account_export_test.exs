@@ -326,8 +326,8 @@ defmodule Engram.Workers.AccountExportTest do
       assert %{status: :failed, error_reason: "too_large", s3_keys: []} = row(ctx.export)
       assert ExportZip.stored_keys() == []
       assert ExportZip.open_uploads() == []
-      # It cost the user nothing.
-      assert {:ok, _} = Export.request(ctx.user)
+      # It used no quota (not `:lifetime_exceeded`), but the next one waits a day.
+      assert {:error, :rate_exceeded} = Export.request(ctx.user)
     end
 
     test "an attempt that finished a vault goes on in the next one", ctx do
