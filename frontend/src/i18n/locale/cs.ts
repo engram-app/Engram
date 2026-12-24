@@ -15,8 +15,6 @@ export default {
 		"„{name}“ ještě nebyla uložena na serveru. Stále se to pokouším.",
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		"„{name}“ ještě nebyla smazána ze serveru. Stále se to pokouším.",
-	"You've hit your note limit — upgrade to add more.":
-		"Dosařili jste limit poznámek – upgradujte pro přidání dalších.",
 	"Changes can't be saved: your account can't sync right now.":
 		"Změny nelze uložit: váš účet nemůže být synchronizován.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -238,6 +236,9 @@ export default {
 	Unknown: "Není známo",
 	"You've hit your note limit": "Dosáhli jste limitu poznámek",
 	"Upgrade to keep adding notes.": "Aktualizujte, abyste mohli přidávat další poznámky.",
+	"This vault is at its folder limit": "Tento trezor dosáhl limitu složek",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"Složky, které už obsahuje, fungují dál. Chcete-li přidat další, smažte některé složky nebo upgradujte.",
 	"Free includes 1 vault": "Bezplatná verze zahrnuje 1 trezor",
 	"Upgrade for more vaults.": "Upgradujte pro více trezorů.",
 	"Attachments are a Pro feature": "Přílohy jsou funkce Pro",
@@ -543,6 +544,8 @@ export default {
 	"a number": "číslo",
 	"How much the note matters, as a number.": "Důležitost poznámky, jako číslo.",
 	"A one-line summary of the note.": "Stručný popis poznámky.",
+	"You've hit your note limit — upgrade to add more.":
+		"Dosařili jste limit poznámek – upgradujte pro přidání dalších.",
 	"Link Obsidian Vault": "Propojit trezor Obsidian",
 	"Please sign in to link your Obsidian vault.":
 		"Přihlaste se, abyste mohli propojit svůj trezor Obsidian.",
@@ -1217,6 +1220,34 @@ export default {
 		"Zadejte kód, který jsme vám poslali, pro potvrzení vaší nové e-mailové adresy.",
 	"New email": "Nová e-mailová adresa",
 	"Update email": "Aktualizovat e-mail",
+	"Exporting...": "Exportování...",
+	"Could not start the export. Try again.": "Nelze zahájit export. Zkuste to znovu.",
+	"We are making your export. You can close this page and come back.":
+		"Probíhá vytváření vašeho exportu. Můžete tuto stránku zavřít a vrátit se.",
+	"One of your vaults is too large to export.":
+		"Jeden z vašich trezorů je příliš velký pro export.",
+	"The last export failed.": "Poslední export selhal.",
+	"Your vaults are empty, so there is nothing to export.":
+		"Vaše trezory jsou prázdné, takže není co exportovat.",
+	"You have used the export included in your plan.":
+		"Vyčerpali jste počet exportů zahrnutý ve vašem plánu.",
+	"Your vaults are larger than your plan can export.":
+		"Vaše trezory jsou větší, než kolik dat váš plán umožňuje exportovat.",
+	"You can export again on {date}.": "Můžete exportovat znovu dne {date}.",
+	"Ready until {date}.": "Platnost do {date}.",
+	"Download {name}": "Stáhnout {name}",
+	"Could not download the export. Try again.": "Nelze stáhnout export. Zkuste to znovu.",
+	"Export your data": "Exportujte svá data",
+	"Get a zip of all notes and files in each vault.":
+		"Získejte ZIP archiv se všemi poznámkami a soubory v každém trezoru.",
+	"Download a copy first. Deleting your account deletes the export too.":
+		"Nejdříve si stáhněte kopii. Smazání vašeho účtu také smaže export.",
+	"{count} items could not be exported in full. See {file} in the zip.": {
+		one: "{count} položka se nepodařilo exportovat kompletně. Viz {file} v archivu ZIP.",
+		few: "{count} položky nebyly možné exportovat kompletně. Viz {file} v archivu ZIP.",
+		many: "{count} položky nebyly možné exportovat kompletně. Viz {file} v archivu ZIP.",
+		other: "{count} položek nebylo možné exportovat kompletně. Viz {file} v archivu ZIP.",
+	},
 	"Choose the language Engram uses on this device.":
 		"Zvolte jazyk, který Engram používá na tomto zařízení.",
 	"New password must be at least 8 characters": "Nové heslo musí mít alespoň 8 znaků",
@@ -1254,9 +1285,9 @@ export default {
 	"Session revoked": "Relace zrušena",
 	"Could not revoke": "Nelze zrušit",
 	"Active sessions": "Aktivní relace",
+	"Devices signed in to your account.": "Zařízení přihlášená k vašemu účtu.",
 	"Could not load your sessions. Reload the page.":
 		"Nepodařilo se načíst vaše relace. Načtěte stránku znovu.",
-	"Devices signed in to your account.": "Zařízení přihlášená k vašemu účtu.",
 	"{device} · {browser}": "{device} · {browser}",
 	Device: "Zařízení",
 	Browser: "Prohlížeč",

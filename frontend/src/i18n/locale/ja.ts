@@ -15,8 +15,6 @@ export default {
 		"“{name}” はまだサーバーに保存されていません。試行中です。",
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		"“{name}” はまだサーバーから削除されていません。試行中です。",
-	"You've hit your note limit — upgrade to add more.":
-		"ノートの制限に達しました。追加するには、アップグレードしてください。",
 	"Changes can't be saved: your account can't sync right now.":
 		"変更を保存できません。現在、アカウントの同期ができません。",
 	"This folder can't be moved right now. Try again shortly.":
@@ -225,6 +223,9 @@ export default {
 	Unknown: "不明",
 	"You've hit your note limit": "ノートの制限に達しました",
 	"Upgrade to keep adding notes.": "ノートを追加するには、アップグレードしてください。",
+	"This vault is at its folder limit": "この保管庫はフォルダ数の上限に達しました",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"既存のフォルダは引き続き使えます。追加するには、フォルダを削除するか、アップグレードしてください。",
 	"Free includes 1 vault": "無料版には1つの保管庫が含まれます",
 	"Upgrade for more vaults.": "より多くの保管庫が必要な場合は、アップグレードしてください。",
 	"Attachments are a Pro feature": "添付ファイルはPro版の機能です",
@@ -514,6 +515,8 @@ export default {
 	"a number": "数字",
 	"How much the note matters, as a number.": "ノートの重要度（数値）。",
 	"A one-line summary of the note.": "ノートの簡単な概要。",
+	"You've hit your note limit — upgrade to add more.":
+		"ノートの制限に達しました。追加するには、アップグレードしてください。",
 	"Link Obsidian Vault": "Obsidian 保管庫へのリンク",
 	"Please sign in to link your Obsidian vault.":
 		"Obsidian 保管庫をリンクするには、サインインしてください。",
@@ -1132,6 +1135,35 @@ export default {
 		"新しいメールアドレスを確認するために、送信したコードを入力してください",
 	"New email": "新しいメールアドレス",
 	"Update email": "メールアドレスを更新",
+	Export: "エクスポート",
+	"Exporting...": "エクスポート中...",
+	"Could not start the export. Try again.":
+		"エクスポートを開始できませんでした。もう一度お試しください。",
+	"We are making your export. You can close this page and come back.":
+		"エクスポート処理中です。このページを閉じても、後で戻って来られます。",
+	"One of your vaults is too large to export.":
+		"あなたの保管庫のいずれかが、エクスポートするには大きすぎます。",
+	"The last export failed.": "最後にエクスポートに失敗しました。",
+	"Your vaults are empty, so there is nothing to export.":
+		"保管庫が空なので、エクスポートできるものがありません。",
+	"You have used the export included in your plan.":
+		"プランに含まれるエクスポート機能の使用回数を超えました。",
+	"Your vaults are larger than your plan can export.":
+		"保管庫のサイズが、プランで許可されているエクスポート量を超えています。",
+	"You can export again on {date}.": "{date} に再度エクスポートできます。",
+	"Ready until {date}.": "{date} まで有効です。",
+	"Download {name}": "{name} をダウンロード",
+	"Could not download the export. Try again.":
+		"エクスポートのダウンロードに失敗しました。もう一度お試しください。",
+	"Export your data": "データの書き出し",
+	"Get a zip of all notes and files in each vault.":
+		"各保管庫内のすべてのノートとファイルをまとめてzipファイルで取得します。",
+	"Download a copy first. Deleting your account deletes the export too.":
+		"まずはコピーをダウンロードしてください。アカウントを削除すると、書き出しも削除されます。",
+	"{count} items could not be exported in full. See {file} in the zip.": {
+		other:
+			"{count}個の項目は、完全にエクスポートできませんでした。詳細は、zipファイル内の{file}をご覧ください。",
+	},
 	"Choose the language Engram uses on this device.":
 		"Engram がこのデバイスで使用する言語を選択します。",
 	"New password must be at least 8 characters": "新しいパスワードは 8 文字以上である必要があります",
@@ -1169,9 +1201,9 @@ export default {
 	"Session revoked": "セッションを終了しました",
 	"Could not revoke": "終了できませんでした",
 	"Active sessions": "アクティブなセッション",
+	"Devices signed in to your account.": "アカウントにサインインしているデバイス",
 	"Could not load your sessions. Reload the page.":
 		"セッションの読み込みに失敗しました。ページを再読み込みしてください。",
-	"Devices signed in to your account.": "アカウントにサインインしているデバイス",
 	"{device} · {browser}": "{device} · {browser}",
 	Device: "デバイス",
 	Browser: "ブラウザ",

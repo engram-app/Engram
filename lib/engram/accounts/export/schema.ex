@@ -13,8 +13,8 @@ defmodule Engram.Accounts.Export.Schema do
   @reasons ~w[user_request pre_delete inactivity]a
 
   @type t :: %__MODULE__{
-          id: integer() | nil,
-          user_id: integer() | nil,
+          id: Ecto.UUID.t() | nil,
+          user_id: Ecto.UUID.t() | nil,
           status: atom() | nil,
           s3_keys: [map()],
           s3_upload_ids: [map()],

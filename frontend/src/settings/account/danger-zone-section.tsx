@@ -19,6 +19,7 @@ import { notify } from "@/lib/notify";
 import { ROUTES } from "@/routes";
 import { useSubmitFeedback } from "../../api/queries";
 import { useAuthAdapter } from "../../auth/use-auth-adapter";
+import { ExportOffer } from "./export-section";
 import { SettingsSectionCard } from "./section-card";
 
 const CONFIRM = "delete my account";
@@ -104,6 +105,7 @@ export function DangerZoneSection() {
 								)}
 							</DialogDescription>
 						</DialogHeader>
+						<ExportOffer />
 						<form
 							className="space-y-4"
 							onSubmit={(e) => {

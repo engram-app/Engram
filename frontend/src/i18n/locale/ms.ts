@@ -15,8 +15,6 @@ export default {
 		'"{name}" belum disimpan di pelayan lagi. Masih cuba.',
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		'"{name}" belum dipadam di pelayan lagi. Masih cuba.',
-	"You've hit your note limit — upgrade to add more.":
-		"Anda telah mencapai had nota anda — tingkatkan untuk menambah lebih banyak.",
 	"Changes can't be saved: your account can't sync right now.":
 		"Perubahan tidak dapat disimpan: akaun anda tidak dapat disegerakkan sekarang.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -230,6 +228,9 @@ export default {
 	Unknown: "Tidak diketahui",
 	"You've hit your note limit": "Anda telah mencapai had nota anda",
 	"Upgrade to keep adding notes.": "Tingkatkan untuk terus menambah nota.",
+	"This vault is at its folder limit": "Peti nota ini telah mencapai had folder",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"Folder sedia ada terus berfungsi. Padam beberapa folder atau naik taraf untuk menambah lagi.",
 	"Free includes 1 vault": "Versi percuma termasuk 1 peti nota",
 	"Upgrade for more vaults.": "Tingkatkan untuk lebih banyak peti nota.",
 	"Attachments are a Pro feature": "Lampiran adalah ciri Pro",
@@ -518,6 +519,8 @@ export default {
 	"a number": "sebuah nombor",
 	"How much the note matters, as a number.": "Seberapa pentingnya nota ini, sebagai nombor.",
 	"A one-line summary of the note.": "Ringkasan satu baris nota tersebut.",
+	"You've hit your note limit — upgrade to add more.":
+		"Anda telah mencapai had nota anda — tingkatkan untuk menambah lebih banyak.",
 	"Link Obsidian Vault": "Pautkan Peti Nota Obsidian",
 	"Please sign in to link your Obsidian vault.":
 		"Sila log masuk untuk pautkan Peti Nota Obsidian anda.",
@@ -1135,6 +1138,32 @@ export default {
 		"Masukkan kod yang kami hantar untuk mengesahkan alamat emel baharu anda.",
 	"New email": "Alamat emel baharu",
 	"Update email": "Kemas kini emel",
+	Export: "Eksport",
+	"Exporting...": "Mengeksport...",
+	"Could not start the export. Try again.": "Tidak dapat memulakan eksport. Cuba lagi.",
+	"We are making your export. You can close this page and come back.":
+		"Kami sedang membuat eksport anda. Anda boleh menutup halaman ini dan kembali.",
+	"One of your vaults is too large to export.":
+		"Salah satu peti nota anda terlalu besar untuk dieksport.",
+	"The last export failed.": "Eksport terakhir gagal.",
+	"Your vaults are empty, so there is nothing to export.":
+		"Peti nota anda kosong, jadi tidak ada apa yang boleh dieksport.",
+	"You have used the export included in your plan.":
+		"Anda telah menggunakan kuota eksport yang disertakan dalam langganan anda.",
+	"Your vaults are larger than your plan can export.":
+		"Peti nota anda lebih besar daripada yang boleh dieksport oleh langganan anda.",
+	"You can export again on {date}.": "Anda boleh mengeksport semula pada {date}.",
+	"Ready until {date}.": "Sedia sehingga {date}.",
+	"Download {name}": "Muat turun {name}",
+	"Could not download the export. Try again.": "Tidak dapat memuat turun eksport. Cuba lagi.",
+	"Export your data": "Eksport data anda",
+	"Get a zip of all notes and files in each vault.":
+		"Dapatkan fail zip semua nota dan fail dalam setiap peti nota.",
+	"Download a copy first. Deleting your account deletes the export too.":
+		"Muat turun salinan terlebih dahulu. Memadam akaun anda juga memadam fail eksport.",
+	"{count} items could not be exported in full. See {file} in the zip.": {
+		other: "{count} item tidak dapat dieksport sepenuhnya. Lihat {file} dalam fail zip.",
+	},
 	"Choose the language Engram uses on this device.":
 		"Pilih bahasa yang digunakan oleh Engram pada peranti ini.",
 	"New password must be at least 8 characters":
@@ -1173,9 +1202,9 @@ export default {
 	"Session revoked": "Sesi dibatalkan",
 	"Could not revoke": "Tidak dapat membatalkan",
 	"Active sessions": "Sesi aktif",
+	"Devices signed in to your account.": "Peranti yang log masuk ke akaun anda.",
 	"Could not load your sessions. Reload the page.":
 		"Tidak dapat memuatkan sesi anda. Muat semula halaman.",
-	"Devices signed in to your account.": "Peranti yang log masuk ke akaun anda.",
 	"{device} · {browser}": "{device} · {browser}",
 	Device: "Peranti",
 	Browser: "Penyemak imbas",

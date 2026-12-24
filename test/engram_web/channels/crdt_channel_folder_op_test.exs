@@ -20,13 +20,13 @@ defmodule EngramWeb.CrdtChannelFolderOpTest do
   defp id_of(user, vault, path),
     do: Repo.with_tenant!(user.id, fn -> Rows.ids_by_path(user, vault.id, [path]) end)[path]
 
-  defp join!(user, vault) do
+  defp join!(user, vault, assigns \\ %{}) do
     socket =
-      socket(EngramWeb.UserSocket, "user_#{user.id}", %{
-        current_user: user,
-        current_api_key: nil,
-        device_id: "dev-1"
-      })
+      socket(
+        EngramWeb.UserSocket,
+        "user_#{user.id}",
+        Map.merge(%{current_user: user, current_api_key: nil, device_id: "dev-1"}, assigns)
+      )
 
     {:ok, _, joined} =
       subscribe_and_join(socket, EngramWeb.CrdtChannel, "crdt:#{user.id}:#{vault.id}", %{
@@ -308,7 +308,7 @@ defmodule EngramWeb.CrdtChannelFolderOpTest do
     end
 
     test "a create the limits refuse says which one", %{user: user, vault: vault} do
-      insert(:user_limit_override, user: user, key: "explicit_folders_cap", value: %{"v" => 0})
+      insert(:user_limit_override, user: user, key: "folders_cap", value: %{"v" => 0})
       Engram.Billing.OverrideCache.evict(user.id)
       socket = join!(user, vault)
 
@@ -316,6 +316,29 @@ defmodule EngramWeb.CrdtChannelFolderOpTest do
         ref = push(socket, "folder_op", %{"op" => "create", "parent_id" => nil, "name" => name})
         assert_reply ref, :error, %{reason: ^reason}
       end
+    end
+
+    # Plugins before 1.48.0 take the refusal as a failing server and hold back
+    # every new note, so theirs still pass.
+    test "a new note in a new folder is refused past the limit, not for an old plugin",
+         %{user: user, vault: vault} do
+      insert(:user_limit_override, user: user, key: "folders_cap", value: %{"v" => 1})
+      Engram.Billing.OverrideCache.evict(user.id)
+
+      create = fn assigns, path ->
+        frame = %{"doc_id" => Ecto.UUID.generate(), "path" => path}
+        push(join!(user, vault, assigns), "crdt_create", frame)
+      end
+
+      for assigns <- [%{}, %{plugin_version: "1.48.0"}] do
+        ref = create.(assigns, "New/n.md")
+        assert_reply ref, :error, %{reason: "folders_cap_reached", limit: 1}
+        ref = create.(assigns, "A/#{map_size(assigns)}.md")
+        assert_reply ref, :ok, _
+      end
+
+      ref = create.(%{plugin_version: "1.47.0"}, "New/n.md")
+      assert_reply ref, :ok, _
     end
 
     test "create of a name that exists returns that folder, not a conflict",

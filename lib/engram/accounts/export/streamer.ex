@@ -1,236 +1,138 @@
 defmodule Engram.Accounts.Export.Streamer do
   @moduledoc """
-  Zips one vault per archive and streams it into an S3 multipart upload,
-  returning the s3_keys list the `account_exports` row records.
+  Writes one zip per vault of an export (`Contents` names what goes in, `Store`
+  puts it away) and returns the entries the `account_exports` row records.
 
-  ## MVP scope (Task 12)
+  Storage keys are built from ids only, never a vault or file name: a key ends
+  up in plaintext on the row, in URLs and in access logs.
 
-  Happy path only — one part per vault (`part: 1, of: 1`). The 10 GB part
-  split and decryption of note bodies are stubbed pending Task 13/14.
-  See the per-helper notes below for TODOs.
+  A vault with no notes and no files gets no zip (MinIO refuses to complete an
+  upload of zero bytes), so an account holding nothing ends with no archives.
 
-  Attachments are **not** written to the zip. The `Attachment.content`
-  field is virtual (it's fetched from S3 lazily by
-  `Engram.Crypto.maybe_decrypt_attachment_fields/2`), so a plain
-  `Repo.all` here would emit zero-byte entries. Task 13 will wire the
-  real S3-fetch-and-decrypt path; until then attachments are deferred
-  entirely — no zip entries are written for them.
-
-  Empty vaults (no notes, no attachments) skip the multipart upload
-  altogether: AWS S3 would accept a sole 0-byte part, but MinIO and
-  Garage reject `CompleteMultipartUpload` on a zero-byte sole part. A
-  user with only empty vaults therefore ends with `s3_keys: []` —
-  `mark_ready` still flips the status to `:ready`, and any subsequent
-  `mint_download_url` call returns `{:error, :no_such_part}`.
-
-  S3 keys are keyed by `vault.id`, not the vault's slug or name: both derive
-  from the (encrypted) vault name, and the key is stored in plaintext on the
-  export row and in the bucket listing.
+  Not tied to one attempt: `save` is told about every upload it opens and every
+  zip it finishes, so a restarted job can drop the first and skip the second.
   """
 
-  import Ecto.Query
-
+  alias Engram.Accounts.Export.Contents
+  alias Engram.Accounts.Export.Estimate
+  alias Engram.Accounts.Export.InterruptedError
   alias Engram.Accounts.Export.Schema
-  alias Engram.Notes.Note
-  alias Engram.Notes.NoteBody
-  alias Engram.Repo
+  alias Engram.Accounts.Export.Store
   alias Engram.Storage
-  alias Engram.Vaults.Vault
 
-  # Minimum S3 part size for non-final parts (5 MiB). The streamer buffers
-  # zip output until at least this much has accumulated, then flushes a
-  # part. The final flush in `finalize_buffer/4` releases whatever's left
-  # — S3 allows the last part to be < 5 MiB.
-  @min_part_bytes 5 * 1024 * 1024
-
-  @type part_map :: %{
-          required(String.t()) => term()
-        }
+  # Past either of these a zip needs the zip64 layout, which some older
+  # unpackers refuse and 7-Zip warns about. So it is used only when the vault
+  # may get there: an estimate with room to spare, and a hard stop
+  # (`checked/3`) should a plain zip outgrow it anyway.
+  @zip64_bytes 3_000_000_000
+  @zip64_entries 60_000
+  @plain_max_bytes 4_200_000_000
 
   @doc """
-  Streams every non-deleted vault for `export.user_id` into S3, one zip
-  per vault. Returns the s3_keys list (one map per part) and the total
-  byte size across all parts.
+  Zips every live vault of `export` that `export.s3_keys` does not hold yet.
+  Returns all archives, the earlier ones included, and their total size.
+
+  Options: `save` (called with `%{s3_keys: _, s3_upload_ids: _}` after each
+  change), `check` (called before each part is sent; raises to stop),
+  `deadline` (monotonic milliseconds; past it `:out_of_time` is raised), `last?`
+  (see `Contents`), `zip64` (true forces the large layout on the next archive,
+  the one an earlier attempt stopped at with `:needs_zip64`).
   """
-  # No `@spec`, and it is the tenant scoping below that costs it.
-  # `Repo.with_tenant!/2` unwraps `{:ok, term()}`, so it returns `any()` by
-  # construction — the vault list flows out of it untyped, through the reduce,
-  # into both the parts list and the byte total. Dialyzer's success typing is
-  # therefore `{:ok, [any()], _}`, and with the `:underspecs` flag any spec
-  # narrower than that is reported as `invalid_contract` (it was, on CI, as
-  # `streamer.ex:56:invalid_contract`). The only spec that would match is
-  # `{:ok, [any()], any()}`, which documents nothing the `@doc` above does not
-  # already say. Same reasoning as `Engram.Repo.tenant_tables/0`.
-  def run(%Schema{user_id: user_id} = export, _opts) do
-    # Scoped per query, NOT by wrapping `run/2`: everything below opens a
-    # multipart upload and streams zip bytes to S3, and `with_tenant/2` runs a
-    # transaction — wrapping the whole function would pin a DB connection for
-    # the entire upload.
-    #
-    # Unscoped this came back `[]` under an enforced policy, so `run/2`
-    # returned `{:ok, [], 0}` and the worker marked the export `:ready` with
-    # `s3_keys: []`: a successful, EMPTY export of the user's own data, with
-    # nothing logged.
-    vaults =
-      Repo.with_tenant!(user_id, fn ->
-        Repo.all(
-          from(v in Vault,
-            where: v.user_id == ^user_id and is_nil(v.deleted_at),
-            order_by: [asc: v.id]
-          )
+  # No `@spec`: `Repo.with_tenant!/2` returns `any()`, so a spec of the real
+  # shape is reported as `invalid_contract` (`:underspecs`).
+  def run(%Schema{} = export, opts) do
+    done = export.s3_keys || []
+    vault_ids = Estimate.vault_ids(export.user_id) -- Enum.map(done, & &1["vault_id"])
+
+    archives =
+      Enum.reduce(vault_ids, done, fn vault_id, archives ->
+        # Not the first id: an empty vault gets no archive, so it is still to
+        # do in every attempt and would keep zip64 from the one that needs it.
+        first? = archives == done
+
+        zip_vault(
+          export,
+          vault_id,
+          archives,
+          Keyword.update(opts, :zip64, false, &(&1 and first?))
         )
       end)
 
-    {acc_parts, total} =
-      Enum.reduce(vaults, {[], 0}, fn vault, {acc_parts, acc_bytes} ->
-        {vault_parts, vault_bytes} = zip_vault(export, vault)
-        {[vault_parts | acc_parts], acc_bytes + vault_bytes}
-      end)
-
-    parts =
-      acc_parts
-      |> Enum.reverse()
-      |> List.flatten()
-
-    {:ok, parts, total}
+    {:ok, archives, archives |> Enum.map(& &1["size_bytes"]) |> Enum.sum()}
   end
 
-  # MVP: one part per vault. Task 14 will split at @part_max_bytes (10 GB).
-  #
-  # Short-circuits before opening the multipart upload when the vault
-  # has no entries to emit. This is the MinIO/Garage gate — those
-  # backends reject `CompleteMultipartUpload` on a zero-byte sole part.
-  defp zip_vault(export, vault) do
-    case zip_entries(export, vault) do
-      [] ->
-        {[], 0}
+  defp zip_vault(export, vault_id, done, opts) do
+    in_time!(opts[:deadline])
+    contents = Contents.open(export.user_id, vault_id, last?: opts[:last?] == true)
 
-      entries ->
-        storage = Storage.adapter()
-        key = part_key(export, vault, 1, 1)
-
-        {:ok, upload_id} = storage.start_multipart(key)
-
-        {total_bytes, finished_parts} =
-          entries
-          |> Zstream.zip()
-          |> stream_to_multipart(storage, key, upload_id)
-
-        if total_bytes == 0 do
-          # Zstream emitted only EOCD framing (no actual entries). Abort
-          # rather than complete the upload — same MinIO/Garage rationale
-          # as the empty-entries short-circuit above.
-          :ok = storage.abort_multipart_upload(key, upload_id)
-          {[], 0}
-        else
-          {:ok, _version} =
-            Engram.Storage.written_version(
-              storage.complete_multipart_upload(key, upload_id, finished_parts)
-            )
-
-          part_map = %{
-            "key" => key,
-            "size_bytes" => total_bytes,
-            "part" => 1,
-            "of" => 1,
-            "vault_id" => vault.id
-          }
-
-          {[part_map], total_bytes}
-        end
+    try do
+      if Contents.count(contents) == 0,
+        do: done,
+        else: done ++ [write_zip(export, vault_id, done, contents, opts)]
+    after
+      Contents.close(contents)
     end
   end
 
-  # Build the zstream entry list for a vault. MVP: notes are emitted as
-  # opaque ciphertext blobs because we don't have a DEK in scope (Task
-  # 13 wires decryption). Attachments are NOT emitted — see the
-  # moduledoc for why. Filenames use the row id so the zip remains
-  # deterministic and `.obsidian/`-filtering work in Task 14 has clean
-  # paths to match against once we decrypt.
-  defp zip_entries(%Schema{user_id: user_id}, %Vault{id: vault_id}) do
-    notes =
-      Repo.with_tenant!(user_id, fn ->
-        Repo.all(
-          from(n in Note,
-            # The policy now scopes this by `user_id` too, so that clause is no
-            # longer the SOLE cross-tenant guarantee it was documented as. Keep
-            # it anyway: it is what narrows the read to THIS vault, and it
-            # stays correct for `Engram.Repo.maintenance()`, which is exempt
-            # from the policy by design.
-            where:
-              n.user_id == ^user_id and
-                n.vault_id == ^vault_id and
-                n.kind == "note" and
-                is_nil(n.deleted_at),
-            order_by: [asc: n.id]
-          )
-          # Only the content ciphertext is exported: not the CRDT state.
-          |> NoteBody.select_note([:id, :content_ciphertext])
+  defp write_zip(export, vault_id, done, contents, opts) do
+    save = Keyword.get(opts, :save, fn _ -> :ok end)
+    check = Keyword.get(opts, :check, fn -> :ok end)
+    zip64? = opts[:zip64] == true or zip64?(export.user_id, vault_id, contents)
+
+    {writer, upload} = Store.open(Storage.export_key(export.user_id, export.id, vault_id, 1, 1))
+
+    try do
+      save.(%{s3_keys: done, s3_upload_ids: [upload]})
+
+      archive =
+        contents
+        |> Contents.entries()
+        |> Zstream.zip(zip64: zip64?)
+        |> Enum.reduce(
+          writer,
+          &(&2 |> Store.write(&1, check) |> checked(zip64?, opts[:deadline]))
         )
-      end)
+        |> Store.finish()
+        |> Map.merge(%{
+          "vault_id" => vault_id,
+          # The archive's number within the export, what a download asks for.
+          "part" => length(done) + 1,
+          # Archives per vault: always one.
+          "of" => 1,
+          "warnings" => Contents.warning_count(contents)
+        })
 
-    Enum.map(notes, fn note ->
-      Zstream.entry("notes/note-#{note.id}.md", [note_payload(note)])
-    end)
+      save.(%{s3_keys: done ++ [archive], s3_upload_ids: []})
+      archive
+    rescue
+      e ->
+        _ = Store.abort(upload)
+        reraise e, __STACKTRACE__
+    end
   end
 
-  # Decryption via the user's DEK lands in Plan Task 13; until then we
-  # ship the ciphertext so the multipart pipeline gets exercised
-  # end-to-end without a half-built decrypt path.
-  defp note_payload(%Note{content_ciphertext: nil}), do: ""
-  defp note_payload(%Note{content_ciphertext: ct}) when is_binary(ct), do: ct
+  defp checked(writer, zip64?, deadline) do
+    in_time!(deadline)
 
-  # Consumes the zstream chunk stream, flushing S3 parts every
-  # @min_part_bytes. Returns {total_bytes_uploaded, parts_list}, where
-  # parts_list is the `[%{part_number: integer, etag: binary}]` shape
-  # the Storage.complete_multipart_upload/3 callback expects, in
-  # ascending part_number order.
-  defp stream_to_multipart(stream, storage, key, upload_id) do
-    {buf, part_no, acc_parts, total} =
-      Enum.reduce(stream, {<<>>, 1, [], 0}, fn chunk, {buf, part_no, acc_parts, total} ->
-        chunk = IO.iodata_to_binary(chunk)
-        buf = buf <> chunk
+    if not zip64? and Store.written(writer) > plain_max_bytes(),
+      do: raise(InterruptedError, reason: :needs_zip64)
 
-        if byte_size(buf) >= @min_part_bytes do
-          {:ok, etag} = storage.upload_part(key, upload_id, part_no, buf)
-
-          {<<>>, part_no + 1, [%{part_number: part_no, etag: etag} | acc_parts],
-           total + byte_size(buf)}
-        else
-          {buf, part_no, acc_parts, total}
-        end
-      end)
-
-    finalize_buffer(buf, part_no, acc_parts, total, storage, key, upload_id)
+    writer
   end
 
-  # Returns parts in ascending part_number order. Both branches that
-  # emit parts prepend onto `acc_parts` (kept in descending order during
-  # the reduce in `stream_to_multipart/4`) and then reverse once here.
+  defp plain_max_bytes,
+    do: Application.get_env(:engram, :account_export_plain_max_bytes, @plain_max_bytes)
 
-  # No buffered bytes and no parts flushed — total is 0 (truly empty
-  # zip stream). Caller (`zip_vault/2`) handles the abort.
-  defp finalize_buffer(<<>>, _part_no, [], 0 = total, _storage, _key, _upload_id) do
-    {total, []}
+  defp in_time!(nil), do: :ok
+
+  defp in_time!(deadline) do
+    if System.monotonic_time(:millisecond) >= deadline,
+      do: raise(InterruptedError, reason: :out_of_time),
+      else: :ok
   end
 
-  # Stream finished cleanly on a part boundary; nothing left to flush.
-  defp finalize_buffer(<<>>, _part_no, acc_parts, total, _storage, _key, _upload_id) do
-    {total, Enum.reverse(acc_parts)}
-  end
-
-  # Flush the trailing buffer as the final part.
-  defp finalize_buffer(buf, part_no, acc_parts, total, storage, key, upload_id) do
-    {:ok, etag} = storage.upload_part(key, upload_id, part_no, buf)
-
-    parts =
-      [%{part_number: part_no, etag: etag} | acc_parts]
-      |> Enum.reverse()
-
-    {total + byte_size(buf), parts}
-  end
-
-  defp part_key(export, vault, idx, of) do
-    Storage.export_key(export.user_id, export.id, vault.id, idx, of)
+  defp zip64?(user_id, vault_id, contents) do
+    Contents.count(contents) > @zip64_entries or
+      Estimate.vault_bytes(user_id, vault_id, Contents.note_count(contents)) > @zip64_bytes
   end
 end

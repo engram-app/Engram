@@ -15,8 +15,6 @@ export default {
 		"“{name}” jeszcze nie został zapisany na serwerze. Nadal próbuję.",
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		"“{name}” jeszcze nie został usunięty z serwera. Nadal próbuję.",
-	"You've hit your note limit — upgrade to add more.":
-		"Osiągnąłeś limit notatek — rozważ aktualizację, aby dodać więcej.",
 	"Changes can't be saved: your account can't sync right now.":
 		"Nie można zapisać zmian: aktualnie nie można zsynchronizować konta.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -237,6 +235,9 @@ export default {
 	Unknown: "Nieznany",
 	"You've hit your note limit": "Osiągnąłeś limit notatek",
 	"Upgrade to keep adding notes.": "Zaktualizuj, aby móc dodawać więcej notatek.",
+	"This vault is at its folder limit": "Ten sejf osiągnął limit folderów",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"Istniejące foldery nadal działają. Aby dodać kolejne, usuń część folderów lub przejdź na wyższy plan.",
 	"Free includes 1 vault": "W wersji darmowej masz 1 sejf",
 	"Upgrade for more vaults.": "Zaktualizuj, aby mieć więcej sejfów.",
 	"Attachments are a Pro feature": "Załączniki to funkcja dla Pro",
@@ -545,6 +546,8 @@ export default {
 	"a number": "liczba",
 	"How much the note matters, as a number.": "Jak ważna jest notatka, jako liczba.",
 	"A one-line summary of the note.": "Krótkie podsumowanie notatki.",
+	"You've hit your note limit — upgrade to add more.":
+		"Osiągnąłeś limit notatek — rozważ aktualizację, aby dodać więcej.",
 	"Link Obsidian Vault": "Link do sejfu Obsidian",
 	"Please sign in to link your Obsidian vault.": "Zaloguj się, aby połączyć swój sejf Obsidian.",
 	"Finish setting up": "Zakończ konfigurację",
@@ -1217,6 +1220,34 @@ export default {
 		"Wprowadź kod, który wysłaliśmy, aby potwierdzić nowy adres e-mail.",
 	"New email": "Nowy adres e-mail",
 	"Update email": "Zaktualizuj adres e-mail",
+	Export: "Eksport",
+	"Exporting...": "Eksportowanie...",
+	"Could not start the export. Try again.": "Nie udało się rozpocząć eksportu. Spróbuj ponownie.",
+	"We are making your export. You can close this page and come back.":
+		"Przygotowujemy eksport. Możesz zamknąć tę stronę i wrócić.",
+	"One of your vaults is too large to export.": "Jeden z twoich sejfów jest zbyt duży do eksportu.",
+	"The last export failed.": "Ostatni eksport się nie powiódł.",
+	"Your vaults are empty, so there is nothing to export.":
+		"Twoje sejfy są puste, więc nie ma nic do eksportu.",
+	"You have used the export included in your plan.": "Wykorzystano limit eksportów w Twoim planie.",
+	"Your vaults are larger than your plan can export.":
+		"Twoje sejfy są większe niż limit eksportów w Twoim planie.",
+	"You can export again on {date}.": "Możesz ponownie eksportować {date}.",
+	"Ready until {date}.": "Dostępne do {date}.",
+	"Download {name}": "Pobierz {name}",
+	"Could not download the export. Try again.": "Nie udało się pobrać eksportu. Spróbuj ponownie.",
+	"Export your data": "Eksportuj swoje dane",
+	"Get a zip of all notes and files in each vault.":
+		"Pobierz archiwum ze wszystkimi notatkami i plikami w każdym sejfie.",
+	"Download a copy first. Deleting your account deletes the export too.":
+		"Najpierw pobierz kopię. Usunięcie konta usuwa również eksport.",
+	"{count} items could not be exported in full. See {file} in the zip.": {
+		one: "{count} element nie mógł zostać w pełni wyeksportowany. Zobacz {file} w archiwum ZIP.",
+		few: "{count} elementy nie mogły zostać w pełni wyeksportowane. Zobacz {file} w archiwum ZIP.",
+		many: "{count} elementów nie można było w pełni wyeksportować. Zobacz {file} w archiwum ZIP.",
+		other:
+			"{count} elementy nie mogły zostać w pełni wyeksportowane. Zobacz {file} w archiwum ZIP.",
+	},
 	"Choose the language Engram uses on this device.":
 		"Wybierz język, w którym Engram będzie wyświetlany na tym urządzeniu.",
 	"New password must be at least 8 characters": "Nowe hasło musi mieć co najmniej 8 znaków",
@@ -1254,9 +1285,9 @@ export default {
 	"Session revoked": "Sesja zakończona",
 	"Could not revoke": "Nie można zakończyć sesji",
 	"Active sessions": "Aktywne sesje",
+	"Devices signed in to your account.": "Urządzenia zalogowane do twojego konta.",
 	"Could not load your sessions. Reload the page.":
 		"Nie udało się załadować twoich sesji. Odśwież stronę.",
-	"Devices signed in to your account.": "Urządzenia zalogowane do twojego konta.",
 	"{device} · {browser}": "{device} · {browser}",
 	Device: "Urządzenie",
 	Browser: "Przeglądarka",

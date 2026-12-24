@@ -1133,6 +1133,7 @@ defmodule Engram.Attachments.RemoteImport do
 
   # A refusal the user can act on keeps its own code.
   defp seal_code(%{seal_error: "note_path"}), do: "note_path"
+  defp seal_code(%{seal_error: "folder_limit"}), do: "folders_cap_reached"
   defp seal_code(_status), do: "seal_failed"
 
   # A failed attempt's staged session (if it opened) is aborted through the

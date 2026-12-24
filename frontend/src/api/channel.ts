@@ -5,6 +5,7 @@ import { noteName } from "@/lib/note-name";
 import { notify } from "@/lib/notify";
 import { buildGenesisFrame } from "../crdt/genesis";
 import { heldOps, opPath, setHeldOps } from "../crdt/held-ops";
+import { limitMessage } from "../crdt/op-dispatch";
 import { CrdtOpQueueController, type CreateKind } from "../crdt/op-queue-controller";
 import { createIndexedDbPersister } from "../crdt/op-queue-persist";
 import {
@@ -925,7 +926,7 @@ export async function connectChannel({
 				notify.error(t("“{name}” isn't deleted on the server yet. Still trying.", { name }));
 			}
 		},
-		onLimitSurfaced: () => notify.error(t("You've hit your note limit — upgrade to add more.")),
+		onLimitSurfaced: (_op, reason) => notify.error(t(limitMessage(reason))),
 		persister,
 		mintId: () => uuid7(),
 	});

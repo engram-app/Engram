@@ -15,8 +15,6 @@ export default {
 		"“{name}” belum disimpan di server. Masih mencoba.",
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		"“{name}” belum dihapus dari server. Masih mencoba.",
-	"You've hit your note limit — upgrade to add more.":
-		"Anda telah mencapai batas catatan — tingkatkan untuk menambahkan lebih banyak.",
 	"Changes can't be saved: your account can't sync right now.":
 		"Perubahan tidak dapat disimpan: akun Anda tidak dapat disinkronkan saat ini.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -227,6 +225,9 @@ export default {
 	Unknown: "Tidak diketahui",
 	"You've hit your note limit": "Anda telah mencapai batas catatan",
 	"Upgrade to keep adding notes.": "Tingkatkan untuk terus menambahkan catatan.",
+	"This vault is at its folder limit": "Vault ini sudah mencapai batas folder",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"Folder yang sudah ada tetap berfungsi. Hapus beberapa folder atau tingkatkan paket untuk menambah lagi.",
 	"Free includes 1 vault": "Gratis termasuk 1 vault",
 	"Upgrade for more vaults.": "Tingkatkan untuk lebih banyak vault.",
 	"Attachments are a Pro feature": "Lampiran adalah fitur Pro",
@@ -516,6 +517,8 @@ export default {
 	"a number": "sebuah angka",
 	"How much the note matters, as a number.": "Seberapa pentingnya catatan, sebagai angka.",
 	"A one-line summary of the note.": "Ringkasan satu baris dari catatan tersebut.",
+	"You've hit your note limit — upgrade to add more.":
+		"Anda telah mencapai batas catatan — tingkatkan untuk menambahkan lebih banyak.",
 	"Link Obsidian Vault": "Tautkan Obsidian Vault",
 	"Please sign in to link your Obsidian vault.":
 		"Silakan masuk untuk menautkan Obsidian vault Anda.",
@@ -1137,6 +1140,32 @@ export default {
 		"Masukkan kode yang kami kirim untuk mengonfirmasi alamat email baru Anda.",
 	"New email": "Alamat email baru",
 	"Update email": "Perbarui email",
+	Export: "Ekspor",
+	"Exporting...": "Mengekspor...",
+	"Could not start the export. Try again.": "Tidak dapat memulai ekspor. Coba lagi.",
+	"We are making your export. You can close this page and come back.":
+		"Kami sedang membuat ekspor Anda. Anda dapat menutup halaman ini dan kembali lagi.",
+	"One of your vaults is too large to export.":
+		"Salah satu vault Anda terlalu besar untuk diekspor.",
+	"The last export failed.": "Ekspor terakhir gagal.",
+	"Your vaults are empty, so there is nothing to export.":
+		"Vault Anda kosong, jadi tidak ada yang bisa diekspor.",
+	"You have used the export included in your plan.":
+		"Anda telah menggunakan kuota ekspor yang termasuk dalam paket Anda.",
+	"Your vaults are larger than your plan can export.":
+		"Vault Anda terlalu besar untuk diekspor sesuai paket Anda.",
+	"You can export again on {date}.": "Anda dapat mengekspor lagi pada {date}.",
+	"Ready until {date}.": "Tersedia hingga {date}.",
+	"Download {name}": "Unduh {name}",
+	"Could not download the export. Try again.": "Tidak dapat mengunduh ekspor. Coba lagi.",
+	"Export your data": "Ekspor data Anda",
+	"Get a zip of all notes and files in each vault.":
+		"Dapatkan arsip ZIP dari semua catatan dan file di setiap vault.",
+	"Download a copy first. Deleting your account deletes the export too.":
+		"Unduh salinannya terlebih dahulu. Menghapus akun Anda juga menghapus ekspor.",
+	"{count} items could not be exported in full. See {file} in the zip.": {
+		other: "{count} item tidak dapat diekspor sepenuhnya. Lihat {file} di dalam file ZIP.",
+	},
 	"Choose the language Engram uses on this device.":
 		"Pilih bahasa yang digunakan Engram pada perangkat ini.",
 	"New password must be at least 8 characters": "Kata sandi baru harus minimal 8 karakter",
@@ -1174,9 +1203,9 @@ export default {
 	"Session revoked": "Sesi dibatalkan",
 	"Could not revoke": "Tidak dapat membatalkan",
 	"Active sessions": "Sesi aktif",
+	"Devices signed in to your account.": "Perangkat yang masuk ke akun Anda.",
 	"Could not load your sessions. Reload the page.":
 		"Tidak dapat memuat sesi Anda. Muat ulang halaman.",
-	"Devices signed in to your account.": "Perangkat yang masuk ke akun Anda.",
 	"{device} · {browser}": "{device} · {browser}",
 	Device: "Perangkat",
 	Browser: "Peramban",

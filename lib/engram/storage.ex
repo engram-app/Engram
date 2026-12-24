@@ -105,6 +105,11 @@ defmodule Engram.Storage do
   @callback restore_version(key :: String.t(), version_id :: String.t()) ::
               :ok | {:error, :unsupported | term()}
 
+  @doc """
+  Deletes every object under `prefix`. `{:ok, count}` means nothing is left:
+  a key the backend refused to delete makes it `{:error, {:delete_incomplete,
+  failed}}`, after the others were deleted.
+  """
   @callback delete_prefix(prefix :: String.t()) ::
               {:ok, non_neg_integer()} | {:error, term()}
 
@@ -167,9 +172,8 @@ defmodule Engram.Storage do
   # `checksum: :sha256`. A completed or aborted upload is
   # `{:error, :no_such_upload}`.
   #
-  # Selfhost adapters (`Database`) raise on the multipart calls —
-  # account export on selfhost streams bytes through the controller
-  # directly (see Task 22) and never goes through this code path.
+  # `Database` raises on the multipart calls: `Engram.Accounts.Export.Store`
+  # writes an export there as numbered chunk objects instead.
 
   @callback start_multipart(key :: String.t()) ::
               {:ok, upload_id :: String.t()} | {:error, term()}
@@ -349,6 +353,21 @@ defmodule Engram.Storage do
     end
   end
 
+  @doc """
+  The bucket account exports are written to (`STORAGE_EXPORT_BUCKET`), or nil
+  for the attachments bucket (self-host and dev). The attachments bucket keeps
+  deleted versions for weeks in prod, so an archive deleted there is still
+  recoverable: SaaS needs this bucket, unversioned
+  (`Engram.Accounts.Export.enabled?/0` refuses without it).
+  """
+  @spec export_bucket() :: String.t() | nil
+  def export_bucket do
+    case Application.get_env(:engram, :storage_export_bucket) do
+      b when is_binary(b) and b != "" -> b
+      _ -> nil
+    end
+  end
+
   @doc "Returns the configured storage adapter module."
   def adapter, do: Application.get_env(:engram, :storage, __MODULE__.S3)
 
@@ -424,6 +443,23 @@ defmodule Engram.Storage do
   def export_key(user_id, export_id, vault_id, idx, of)
       when is_binary(user_id) and is_binary(export_id) and is_binary(vault_id) do
     "#{@exports_root}#{user_id}/#{export_id}/#{vault_id}.part-#{idx}of#{of}.zip"
+  end
+
+  @doc """
+  The prefix of one user's exports, or of one export: every `export_key/5`
+  under it. Casts both ids, as `user_prefixes/1` does, so a delete by it can
+  never widen.
+  """
+  @spec export_prefix(String.t(), String.t() | nil) :: String.t()
+  def export_prefix(user_id, export_id \\ nil) do
+    {:ok, user_id} = Ecto.UUID.cast(user_id)
+
+    if export_id do
+      {:ok, export_id} = Ecto.UUID.cast(export_id)
+      "#{@exports_root}#{user_id}/#{export_id}/"
+    else
+      "#{@exports_root}#{user_id}/"
+    end
   end
 
   @doc """

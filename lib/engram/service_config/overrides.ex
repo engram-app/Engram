@@ -333,6 +333,10 @@ defmodule Engram.ServiceConfig.Overrides do
     # `Engram.Workers.RebuildReport`'s hourly state line, flags-only,
     # default OFF.
     rebuild_report: :boolean,
+    # The account export (`Engram.Accounts.Export.enabled?/0`), flags-only,
+    # default OFF: off hides the button, refuses every endpoint and stops a
+    # running export at its next part. Self-host reads `ACCOUNT_EXPORT_ENABLED`.
+    account_export: :boolean,
     # Flags-only (`Engram.ServiceConfig.Flags.paused?/1`, `Engram.ClientGate`):
     # `[%{"id" => uuid, "until" => UTC ISO 8601}]`. Never a DB row.
     paused_accounts: :paused_accounts
@@ -458,6 +462,7 @@ defmodule Engram.ServiceConfig.Overrides do
     dense_vector_drop: :flags_only,
     dense_vector_drop_confirm: :flags_only,
     rebuild_report: :flags_only,
+    account_export: :flags_only,
     body_keep: :flags_only,
     tool_folder_cleanup: :flags_only,
     path_write_stop: :flags_only,
