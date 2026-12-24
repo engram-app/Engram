@@ -96,21 +96,18 @@ defmodule Engram.Search.PhraseDepthTest do
   test "trashed notes in the first hundred do not leave the page short", ctx do
     corpus(ctx, [170])
 
-    {:ok, _} =
+    {:ok, notes} =
       Repo.with_tenant(ctx.user.id, fn ->
-        Repo.update_all(
-          from(n in Notes.Note,
-            where:
-              n.id in subquery(
-                from(p in ChunkPoint,
-                  where: p.point_id in ^Enum.map(1..150, &point_id/1),
-                  select: p.note_id
-                )
-              )
-          ),
-          set: [deleted_at: DateTime.utc_now()]
+        Repo.all(
+          from(p in ChunkPoint,
+            where: p.point_id in ^Enum.map(1..150, &point_id/1),
+            distinct: true,
+            select: p.note_id
+          )
         )
       end)
+
+    Engram.Fixtures.trash_notes!(notes)
 
     assert {:ok, hits} = search(ctx, ~s("red fox"))
     assert ids(hits) == [170, 151, 152, 153, 154]
