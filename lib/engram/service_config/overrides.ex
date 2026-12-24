@@ -273,8 +273,8 @@ defmodule Engram.ServiceConfig.Overrides do
     # high-volume raw events, flags-only, default on: `false` keeps them
     # two years like every other event.
     analytics_raw_retention: :boolean,
-    # `Engram.Workers.TrashPurge`, the hard delete of notes trashed more than
-    # 30 days ago, flags-only, default OFF: `true` lets the hourly run purge.
+    # `Engram.Workers.TrashPurge`, the hard delete of notes past the trash
+    # window (`Engram.Trash`), flags-only, default OFF: `true` lets the hourly run purge.
     trash_purge: :boolean,
     # `Engram.Workers.CrdtCompact`, the rebuild of bloated CRDT docs as a new
     # lineage generation, flags-only, default OFF. Also refuses to run until

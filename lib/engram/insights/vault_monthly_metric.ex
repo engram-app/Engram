@@ -2,7 +2,7 @@ defmodule Engram.Insights.VaultMonthlyMetric do
   @moduledoc """
   One vault's size at the end of the last folded day of a month, from
   `vault_daily_metrics` (`Engram.Workers.AnalyticsEventsPrune`). Vault id
-  only, never its name.
+  only, never its name. Deleted when the user opts out of analytics.
   """
   use Ecto.Schema
 

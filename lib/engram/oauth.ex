@@ -17,6 +17,7 @@ defmodule Engram.OAuth do
   alias Engram.Analytics.McpClient
   alias Engram.Crypto.OneTimeToken
   alias Engram.Logger.Metadata
+  alias Engram.Maintenance.Prune
   alias Engram.OAuth.{AuthorizationCode, Cimd, Client, RefreshToken}
   alias Engram.Repo
 
@@ -1940,6 +1941,46 @@ defmodule Engram.OAuth do
       |> delete_tokens_locked()
 
     {codes + revoked_tokens + expired_tokens + consumed_tokens, nil}
+  end
+
+  @client_ip_days 30
+  @client_ip_batch 1_000
+
+  @doc """
+  Clears the IP a client registered from (`oauth_clients.first_ip`) 30 days
+  after registration and returns the rows cleared. Its only reader is the
+  Connections page, where it helps a user recognise a connection they just
+  made; rate limits and token checks never read it. Run hourly by
+  `Engram.Workers.CleanupDeviceAuthWorker`, in bounded batches
+  (`Engram.Maintenance.Prune`), oldest first.
+
+  Touches that one column and never deletes a row: every connection a client
+  holds hangs off its registration. `updated_at` stays, as nothing about the
+  registration changed.
+  """
+  @spec clear_old_client_ips() :: non_neg_integer()
+  def clear_old_client_ips do
+    cutoff = DateTime.add(DateTime.utc_now(), -@client_ip_days, :day)
+    Prune.batched(&clear_client_ip_batch(cutoff, &1), @client_ip_batch)
+  end
+
+  # An ordered read of `oauth_clients_first_ip_inserted_at` (partial, so a
+  # cleared row leaves it), then primary-key probes. The LIMIT is a literal:
+  # see `Engram.Maintenance.Prune`.
+  defp clear_client_ip_batch(cutoff, _batch) do
+    ids =
+      from(c in Client,
+        where: not is_nil(c.first_ip) and c.inserted_at < ^cutoff,
+        order_by: c.inserted_at,
+        limit: @client_ip_batch,
+        select: c.client_id
+      )
+
+    {n, _} =
+      from(c in Client, where: fragment("? = ANY(ARRAY(?))", c.client_id, subquery(ids)))
+      |> Repo.update_all(set: [first_ip: nil])
+
+    n
   end
 
   # A code reaped without ever being exchanged: the client never came back

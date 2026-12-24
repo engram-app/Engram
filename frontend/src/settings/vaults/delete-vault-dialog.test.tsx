@@ -27,9 +27,9 @@ const vault = {
 describe("DeleteVaultDialog", () => {
 	beforeEach(() => vi.clearAllMocks());
 
-	it("educates about the 30-day window and remote-only scope", () => {
+	it("educates about the 28-day window and remote-only scope", () => {
 		render(<DeleteVaultDialog vault={vault} open onOpenChange={() => {}} />);
-		expect(screen.getByText(/30 days/iu)).toBeInTheDocument();
+		expect(screen.getByText(/28 days/iu)).toBeInTheDocument();
 		expect(screen.getByText(/synced to your devices/iu)).toBeInTheDocument();
 		expect(screen.getByText(/142/u)).toBeInTheDocument();
 	});

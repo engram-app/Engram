@@ -1389,7 +1389,7 @@ export default {
 	'Delete "{name}"?': 'Удалить "{name}"?',
 	"This vault holds {notes} and {attachments}.":
 		"В этом хранилище содержится {notes} и {attachments}.",
-	"recoverable for 30 days": "Можно восстановить в течение 30 дней",
+	"recoverable for 28 days": "Можно восстановить в течение 28 дней",
 	"synced to your devices": "синхронизировано с вашими устройствами",
 	'Type "{name}" to confirm': 'Введите "{name}", чтобы подтвердить',
 	"Delete vault": "Удалить хранилище",
@@ -1414,8 +1414,8 @@ export default {
 	"Vault permanently deleted": "Хранилище окончательно удалено",
 	"Could not delete": "Не удалось удалить",
 	"Recently deleted": "Недавно удалено",
-	"Deleted vaults are kept for 30 days. Restore them, or remove them permanently.":
-		"Удалённые хранилища хранятся в течение 30 дней. Восстановите их или удалите навсегда.",
+	"Deleted vaults are kept for 28 days. Restore them, or remove them permanently.":
+		"Удалённые хранилища хранятся в течение 28 дней. Восстановите их или удалите навсегда.",
 	Purges: "Очистить",
 	"Theme: light": "Тема: светлая",
 	"Theme: dark": "Тема: темная",

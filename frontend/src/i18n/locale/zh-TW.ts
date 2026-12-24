@@ -1227,7 +1227,7 @@ export default {
 	"Vault moved to trash": "儲存庫已移至垃圾桶",
 	'Delete "{name}"?': '刪除 "{name}"？',
 	"This vault holds {notes} and {attachments}.": "此儲存庫包含 {notes} 和 {attachments}。",
-	"recoverable for 30 days": "可在 30 天內恢復",
+	"recoverable for 28 days": "可在 28 天內恢復",
 	"synced to your devices": "與你的裝置同步",
 	'Type "{name}" to confirm': '輸入 "{name}" 以確認',
 	"Delete vault": "刪除儲存庫",
@@ -1246,8 +1246,8 @@ export default {
 	"Vault permanently deleted": "儲存庫已永久刪除",
 	"Could not delete": "無法刪除",
 	"Recently deleted": "最近刪除",
-	"Deleted vaults are kept for 30 days. Restore them, or remove them permanently.":
-		"已刪除的儲存庫會保留 30 天。恢復它們，或永久刪除。",
+	"Deleted vaults are kept for 28 days. Restore them, or remove them permanently.":
+		"已刪除的儲存庫會保留 28 天。恢復它們，或永久刪除。",
 	Purges: "清除",
 	"Theme: light": "主題：淺色",
 	"Theme: dark": "主題：深色",

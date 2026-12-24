@@ -1293,7 +1293,7 @@ export default {
 	'Delete "{name}"?': '"{name}" silinsin mi?',
 	"This vault holds {notes} and {attachments}.":
 		"Bu kasa içinde {notes} ve {attachments} bulunmaktadır.",
-	"recoverable for 30 days": "30 gün içinde kurtarılabilir",
+	"recoverable for 28 days": "28 gün içinde kurtarılabilir",
 	"synced to your devices": "Cihazlarınıza senkronize edildi",
 	'Type "{name}" to confirm': 'Onaylamak için "{name}" yazın',
 	"Delete vault": "Kasayı sil",
@@ -1313,8 +1313,8 @@ export default {
 	"Vault permanently deleted": "Kasa kalıcı olarak silindi",
 	"Could not delete": "Silme başarısız",
 	"Recently deleted": "Yakın zamanda silinenler",
-	"Deleted vaults are kept for 30 days. Restore them, or remove them permanently.":
-		"Silinen kasalar 30 gün saklanır. Geri yükleyin veya kalıcı olarak silin.",
+	"Deleted vaults are kept for 28 days. Restore them, or remove them permanently.":
+		"Silinen kasalar 28 gün saklanır. Geri yükleyin veya kalıcı olarak silin.",
 	Purges: "Temizleme",
 	"Theme: light": "Tema: açık",
 	"Theme: dark": "Tema: koyu",

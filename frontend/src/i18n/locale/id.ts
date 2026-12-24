@@ -1286,7 +1286,7 @@ export default {
 	"Vault moved to trash": "Vault dipindahkan ke tempat sampah",
 	'Delete "{name}"?': 'Hapus "{name}"?',
 	"This vault holds {notes} and {attachments}.": "Vault ini berisi {notes} dan {attachments}.",
-	"recoverable for 30 days": "dapat dipulihkan selama 30 hari",
+	"recoverable for 28 days": "dapat dipulihkan selama 28 hari",
 	"synced to your devices": "disinkronkan ke perangkat Anda",
 	'Type "{name}" to confirm': 'Ketik "{name}" untuk konfirmasi',
 	"Delete vault": "Hapus vault",
@@ -1306,8 +1306,8 @@ export default {
 	"Vault permanently deleted": "Vault dihapus secara permanen",
 	"Could not delete": "Tidak dapat menghapus",
 	"Recently deleted": "Dihapus baru-baru ini",
-	"Deleted vaults are kept for 30 days. Restore them, or remove them permanently.":
-		"Vault yang dihapus disimpan selama 30 hari. Pulihkan atau hapus secara permanen.",
+	"Deleted vaults are kept for 28 days. Restore them, or remove them permanently.":
+		"Vault yang dihapus disimpan selama 28 hari. Pulihkan atau hapus secara permanen.",
 	Purges: "Pembersihan",
 	"Theme: light": "Tema: terang",
 	"Theme: dark": "Tema: gelap",

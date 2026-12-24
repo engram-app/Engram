@@ -97,7 +97,7 @@ function legacyVaultLabel(connection: Connection, t: Translate): string {
 				// scope. OAuth grants narrow themselves when a vault is deleted, but
 				// `api_key_vaults` rows outlive a soft delete until the purge worker
 				// runs, so a restricted key can outlive its vault by up to the
-				// 30-day restore window. Naming the state beats printing a raw UUID
+				// restore window. Naming the state beats printing a raw UUID
 				// — and the entry must still be COUNTED, because a key restricted to
 				// one deleted vault would otherwise render empty and read as
 				// unrestricted.

@@ -25,7 +25,9 @@ defmodule Engram.Workers.AnalyticsEventsPrune do
   overlapping run never double-counts. Oldest first, `@metrics_batch` rows a
   statement, at most `Prune.max_batches/0` statements a run per table (the
   backlog drains over runs). With the flag off they keep the old windows
-  (user 730 days, vault 180) and nothing is folded.
+  (user 730 days, vault 180) and nothing is folded. A row of a user who opted
+  out of analytics is deleted without being folded: their monthly totals went
+  with the objection (`Accounts.set_analytics_opt_out/1`) and must not return.
   """
   use Oban.Worker, queue: :maintenance, max_attempts: 3
 
@@ -124,6 +126,9 @@ defmodule Engram.Workers.AnalyticsEventsPrune do
   )
   """
 
+  # Deleted but never folded: a user who objected has no totals.
+  @consented "WHERE NOT EXISTS (SELECT 1 FROM users u WHERE u.id = d.user_id AND u.analytics_opt_out_at IS NOT NULL)"
+
   # Each state column's value on the group's latest (captured) day, and the
   # upsert that keeps the newer one.
   @user_latest Enum.map_join(
@@ -159,7 +164,7 @@ defmodule Engram.Workers.AnalyticsEventsPrune do
                         max(date) AS last_date,
                         max(date) FILTER (WHERE captured_at IS NOT NULL) AS state_date,
                         #{@user_latest}
-                 FROM d GROUP BY 1, 2
+                 FROM d #{@consented} GROUP BY 1, 2
                ), t AS (
                  SELECT user_id, month, jsonb_object_agg(k, v) AS mcp_tool_calls FROM (
                    SELECT d.user_id, date_trunc('month', d.date)::date AS month, e.k, sum(e.v::bigint) AS v
@@ -201,7 +206,7 @@ defmodule Engram.Workers.AnalyticsEventsPrune do
                          (array_agg(user_id ORDER BY date DESC))[1] AS user_id,
                          count(*) AS days, max(date) AS last_date,
                          #{@vault_latest}
-                  FROM d GROUP BY 1, 2
+                  FROM d #{@consented} GROUP BY 1, 2
                 ), ins AS (
                   INSERT INTO vault_monthly_metrics AS r
                     (vault_id, month, user_id, days, last_date, #{Enum.join(@vault_state, ", ")})

@@ -1292,7 +1292,7 @@ export default {
 	"Vault moved to trash": "Kho lưu trữ đã được chuyển vào thùng rác",
 	'Delete "{name}"?': 'Xóa "{name}"?',
 	"This vault holds {notes} and {attachments}.": "Kho lưu trữ này chứa {notes} và {attachments}.",
-	"recoverable for 30 days": "có thể khôi phục trong 30 ngày",
+	"recoverable for 28 days": "có thể khôi phục trong 28 ngày",
 	"synced to your devices": "đồng bộ hóa với thiết bị của bạn",
 	'Type "{name}" to confirm': 'Nhập "{name}" để xác nhận',
 	"Delete vault": "Xóa kho lưu trữ",
@@ -1312,8 +1312,8 @@ export default {
 	"Vault permanently deleted": "Kho lưu trữ đã bị xóa vĩnh viễn",
 	"Could not delete": "Không thể xóa",
 	"Recently deleted": "Đã xóa gần đây",
-	"Deleted vaults are kept for 30 days. Restore them, or remove them permanently.":
-		"Các kho lưu trữ đã xóa được giữ trong 30 ngày. Khôi phục chúng hoặc xóa vĩnh viễn.",
+	"Deleted vaults are kept for 28 days. Restore them, or remove them permanently.":
+		"Các kho lưu trữ đã xóa được giữ trong 28 ngày. Khôi phục chúng hoặc xóa vĩnh viễn.",
 	Purges: "Xóa sạch",
 	"Theme: light": "Chủ đề: sáng",
 	"Theme: dark": "Chủ đề: tối",

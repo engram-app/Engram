@@ -374,6 +374,19 @@ defmodule EngramWeb.VaultsControllerTest do
       assert item["attachment_count"] == 1
     end
 
+    test "reads the trash switch at most twice however many vaults", %{conn: conn, user: user} do
+      for i <- 1..11 do
+        {:ok, v, _} = Vaults.register_vault(user, "Trashed #{i}", Ecto.UUID.generate())
+        {:ok, _} = Vaults.delete_vault(user, v.id)
+      end
+
+      {conn, queries} =
+        Engram.QueryRecorder.record(fn -> get(conn, "/api/vaults?deleted=true") end)
+
+      assert length(json_response(conn, 200)["vaults"]) == 11
+      assert Enum.count(queries, &(&1.sql =~ "maintenance_cursors")) <= 2
+    end
+
     test "active listing excludes deleted vaults", %{conn: conn, user: user} do
       {:ok, v, _} = Vaults.register_vault(user, "Trashed", Ecto.UUID.generate())
       {:ok, _} = Vaults.delete_vault(user, v.id)

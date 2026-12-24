@@ -84,6 +84,8 @@ defmodule Engram.Logger.LogCallComplianceTest do
     # Boot-time TLS/OpenSSL capability line, no user data; in scope for the
     # same reason as tenancy_guard: a raw term added later gets scanned.
     "lib/engram/tls.ex",
+    # Dates only and no Logger call today; in scope for the same reason.
+    "lib/engram/trash.ex",
     # Reads note and user ids to drive repairs and logs COUNTS only; in scope
     # so a future log of an id or a raw term is scanned.
     "lib/engram/bookkeeping/",

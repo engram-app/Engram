@@ -1266,7 +1266,7 @@ export default {
 	'Delete "{name}"?': '"{name}"을 삭제하시겠습니까?',
 	"This vault holds {notes} and {attachments}.":
 		"이 보관함에는 {notes}과 {attachments}이 있습니다.",
-	"recoverable for 30 days": "30일 동안 복구 가능합니다",
+	"recoverable for 28 days": "28일 동안 복구 가능합니다",
 	"synced to your devices": "기기에 동기화됨",
 	'Type "{name}" to confirm': '확인을 위해 "{name}"을 입력하세요',
 	"Delete vault": "보관함 삭제",
@@ -1286,8 +1286,8 @@ export default {
 	"Vault permanently deleted": "보관함을 영구 삭제했습니다",
 	"Could not delete": "삭제할 수 없습니다",
 	"Recently deleted": "최근 삭제됨",
-	"Deleted vaults are kept for 30 days. Restore them, or remove them permanently.":
-		"삭제된 보관함은 30일 동안 보관됩니다. 복원하거나 영구적으로 삭제할 수 있습니다.",
+	"Deleted vaults are kept for 28 days. Restore them, or remove them permanently.":
+		"삭제된 보관함은 28일 동안 보관됩니다. 복원하거나 영구적으로 삭제할 수 있습니다.",
 	Purges: "삭제",
 	"Theme: light": "테마: 밝음",
 	"Theme: dark": "테마: 어두움",

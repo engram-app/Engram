@@ -1338,7 +1338,7 @@ export default {
 	"Vault moved to trash": "Bóveda movida a la papelera",
 	'Delete "{name}"?': '¿Eliminar "{name}"?',
 	"This vault holds {notes} and {attachments}.": "Esta bóveda contiene {notes} y {attachments}.",
-	"recoverable for 30 days": "recuperable durante 30 días",
+	"recoverable for 28 days": "recuperable durante 28 días",
 	"synced to your devices": "sincronizado con tus dispositivos",
 	'Type "{name}" to confirm': 'Escribe "{name}" para confirmar',
 	"Delete vault": "Eliminar bóveda",
@@ -1363,8 +1363,8 @@ export default {
 	"Vault permanently deleted": "Bóveda eliminada permanentemente",
 	"Could not delete": "No se pudo eliminar",
 	"Recently deleted": "Eliminados recientemente",
-	"Deleted vaults are kept for 30 days. Restore them, or remove them permanently.":
-		"Las bóvedas eliminadas se conservan durante 30 días. Restaúralas o elimínalas permanentemente.",
+	"Deleted vaults are kept for 28 days. Restore them, or remove them permanently.":
+		"Las bóvedas eliminadas se conservan durante 28 días. Restaúralas o elimínalas permanentemente.",
 	Purges: "Purge",
 	"Theme: light": "Tema: claro",
 	"Theme: dark": "Tema: oscuro",

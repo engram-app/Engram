@@ -29,7 +29,9 @@ defmodule EngramWeb.Schemas.Vault do
         type: :string,
         format: :"date-time",
         nullable: true,
-        description: "When a soft-deleted vault is hard-purged (deleted_at + 30d)."
+        description:
+          "When a soft-deleted vault is hard-purged and stops being restorable: deleted_at + " <>
+            "#{Engram.Trash.days()} days (30 for one deleted before the window was shortened)."
       }
     },
     required: [:id, :name]

@@ -220,3 +220,7 @@
 20261222150000 DROP index public.chunk_points_note_id_position_index
 # index_notes_by_name_key_live_expand (Engram#3170): one CREATE INDEX CONCURRENTLY.
 20261222190000 CREATE INDEX public.notes_by_name_key_live
+# index_oauth_clients_first_ip_expand: one CREATE INDEX CONCURRENTLY.
+20261223230000 CREATE INDEX public.oauth_clients_first_ip_inserted_at
+# set_trash_window_switch_migrate: one row in maintenance_cursors, no DDL.
+20261223233000 -

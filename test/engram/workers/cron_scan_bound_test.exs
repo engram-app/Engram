@@ -33,7 +33,7 @@ defmodule Engram.Workers.CronScanBoundTest do
     Engram.Workers.OrphanSweep =>
       "250 scroll pages and 250 chunk pages per run, plus one 1,000-row notes_path_tomb page of trashed notes (partial index, pinned: sorts off so no other plan serves the order), each resuming at a persisted cursor; tenants from one facet request",
     Engram.Workers.DailySnapshot =>
-      "copies vaults whose change_seq is unchanged; note counts and bytes from note_index_state",
+      "copies vaults whose change_seq is unchanged; note counts and bytes from note_index_state; one read of the opted-out users, then deletes by user_id index",
     Engram.Workers.PostHogPersonSync =>
       "account facts; note counts and bytes from note_index_state (narrow), small tables otherwise",
     Engram.Workers.ClientLogsPruner => "batched deletes, 20 batches per run",
@@ -47,7 +47,7 @@ defmodule Engram.Workers.CronScanBoundTest do
     Engram.Workers.AnalyticsPartitions =>
       "catalog only: the parent's pg_inherits rows (pg_inherits_parent_index, about 30 at steady state), at most 12 months created per run; no table rows read",
     Engram.Workers.TrashPurge =>
-      "notes_trashed_user_deleted_at (partial): a loose index scan of up to 1,001 owners from a persisted cursor (one row each), then at most 20 due rows for each of 50 served owners; 50 purged per run, 10 per tenant; rows read do not grow with any owner's backlog (TrashPurgeTest, bounded discovery); off unless the trash_purge flag is on",
+      "notes_trashed_user_deleted_at (partial): a loose index scan of up to 1,001 owners from a persisted cursor (one row each), then at most 60 due rows for each of 100 served owners; 100 purged per run, 50 per tenant, 2 min at most, the next run 5 min later while due notes are left; rows read do not grow with any owner's backlog (TrashPurgeTest, bounded discovery); off unless the trash_purge flag is on",
     Engram.Workers.BodyDriftAuditRun =>
       "notes by primary key, 100-row keyset pages from a persisted cursor (maintenance_cursors), 20 s per hop behind the backfill pressure gate; one full walk per flag flip, one cursor row read otherwise; off unless the body_drift_audit flag is on",
     Engram.Workers.DropKeywordVectors =>
@@ -66,7 +66,8 @@ defmodule Engram.Workers.CronScanBoundTest do
       "note_index_state (narrow) once NoteSizes is done, 100-row LIMIT, 25 compacted per run, daily; archive purge by expires_at (index); off unless the crdt_compaction flag is on",
     Engram.Workers.InstallPingsPruner => "11-row table, delete by age",
     Engram.Billing.Workers.OverrideExpirySweep => "expired overrides only, by expiry",
-    Engram.Workers.CleanupDeviceAuthWorker => "expired codes by expiry",
+    Engram.Workers.CleanupDeviceAuthWorker =>
+      "expired codes by expiry; registration IPs by the partial index oauth_clients_first_ip_inserted_at, 1,000 a batch",
     Engram.Workers.AttachmentUploadExpiry => "idle upload sessions by age (tiny table)",
     Engram.Workers.AttachmentBlobGC => "soft-deleted attachments by deleted_at, batched",
     Engram.Workers.VerifyAttachmentSweep =>

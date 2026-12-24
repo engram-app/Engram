@@ -1333,7 +1333,7 @@ export default {
 	"Vault moved to trash": "Cofre movido para a lixeira",
 	'Delete "{name}"?': 'Excluir "{name}"?',
 	"This vault holds {notes} and {attachments}.": "Este cofre contém {notes} e {attachments}.",
-	"recoverable for 30 days": "recuperável por 30 dias",
+	"recoverable for 28 days": "recuperável por 28 dias",
 	"synced to your devices": "sincronizado com seus dispositivos",
 	'Type "{name}" to confirm': 'Digite "{name}" para confirmar',
 	"Delete vault": "Excluir cofre",
@@ -1354,8 +1354,8 @@ export default {
 	"Vault permanently deleted": "Cofre excluído permanentemente",
 	"Could not delete": "Não foi possível excluir",
 	"Recently deleted": "Excluídos recentemente",
-	"Deleted vaults are kept for 30 days. Restore them, or remove them permanently.":
-		"Cofres excluídos são mantidos por 30 dias. Restaure-os ou remova-os permanentemente.",
+	"Deleted vaults are kept for 28 days. Restore them, or remove them permanently.":
+		"Cofres excluídos são mantidos por 28 dias. Restaure-os ou remova-os permanentemente.",
 	Purges: "Limpar",
 	"Theme: light": "Tema: claro",
 	"Theme: dark": "Tema: escuro",

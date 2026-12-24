@@ -61,9 +61,14 @@ defmodule EngramWeb.VaultsController do
       )
 
     counts = Vaults.content_counts_for(user, vaults)
+    switch_at = if vaults != [], do: Engram.Trash.switch_at()
 
     json(conn, %{
-      vaults: Enum.map(vaults, &deleted_vault_json(&1, Map.get(counts, &1.id, @zero_counts)))
+      vaults:
+        Enum.map(
+          vaults,
+          &deleted_vault_json(&1, Map.get(counts, &1.id, @zero_counts), switch_at)
+        )
     })
   end
 
@@ -219,12 +224,14 @@ defmodule EngramWeb.VaultsController do
     operation_id: "vaults-delete",
     summary: "Soft-delete a vault",
     description:
-      "Soft-deletes the vault, keeping it restorable for 30 days before it is permanently purged. " <>
+      "Soft-deletes the vault, keeping it restorable for #{Engram.Trash.days()} days before it is permanently purged. " <>
         "Returns 404 when no such vault exists.",
     tags: ["Vaults"],
     parameters: [id: [in: :path, type: :string, required: true, description: "Vault UUID"]],
     responses: [
-      ok: {"Soft-deleted (restorable for 30 days)", "application/json", Schemas.VaultDeleted},
+      ok:
+        {"Soft-deleted (restorable for #{Engram.Trash.days()} days)", "application/json",
+         Schemas.VaultDeleted},
       forbidden:
         {"Vault only readable by the credential: this needs write access to the vault",
          "application/json", Schemas.MessageError},
@@ -255,9 +262,9 @@ defmodule EngramWeb.VaultsController do
     operation_id: "vaults-restore",
     summary: "Restore a soft-deleted vault",
     description:
-      "Restores a soft-deleted vault back to active within its 30-day window. Returns 402 when " <>
+      "Restores a soft-deleted vault back to active within its #{Engram.Trash.days()}-day window. Returns 402 when " <>
         "restoring would exceed the plan's vault cap, 409 once its permanent deletion has " <>
-        "started, and 404 when no such vault exists.",
+        "started or its window is over, and 404 when no such vault exists.",
     tags: ["Vaults"],
     parameters: [id: [in: :path, type: :string, required: true, description: "Vault UUID"]],
     responses: [
@@ -309,7 +316,8 @@ defmodule EngramWeb.VaultsController do
     operation_id: "vaults-purge",
     summary: "Permanently purge a vault",
     tags: ["Vaults"],
-    description: "Immediate, irreversible hard delete — skips the 30-day soft-delete window.",
+    description:
+      "Immediate, irreversible hard delete — skips the #{Engram.Trash.days()}-day soft-delete window.",
     parameters: [id: [in: :path, type: :string, required: true, description: "Vault UUID"]],
     responses: [
       ok: {"Purged", "application/json", Schemas.VaultPurged},
@@ -461,17 +469,14 @@ defmodule EngramWeb.VaultsController do
     }
   end
 
-  defp deleted_vault_json(vault, counts) do
+  defp deleted_vault_json(vault, counts, switch_at) do
     vault
     |> vault_json(counts)
     |> Map.merge(%{
       deleted_at: vault.deleted_at,
-      purge_at: purge_at(vault.deleted_at)
+      purge_at: Engram.Trash.expires_at(vault.deleted_at, Engram.Trash.days(), switch_at)
     })
   end
-
-  defp purge_at(nil), do: nil
-  defp purge_at(deleted_at), do: DateTime.add(deleted_at, 30 * 86_400, :second)
 
   # Every per-vault action routes through here: parse the id, then check it
   # against what THIS request's credential may reach. A vault-scoped OAuth

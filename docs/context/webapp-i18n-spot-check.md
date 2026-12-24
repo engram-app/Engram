@@ -44,7 +44,7 @@ App is at http://127.0.0.1:5173 through the SSH tunnel (see `local-browser-cdp-t
 - [ ] **Onboarding, self-host:** tools -> vault (Obsidian panel, "starting fresh" panel; the vault name field starts as the translated default; untouched, it is stored as English `My Vault`) -> dashboard.
 - [ ] **Onboarding, SaaS:** Clerk sign-up -> agreement (intro, privacy link and checkbox translated; the Terms body stays English) -> billing (Continue with Free; Pro/Starter/Free names) -> tools -> vault -> dashboard.
 - [ ] **Settings > Account:** profile, Appearance (theme label reads `Theme: light|dark|system` as whole sentences), Language, session/sign-out, account deletion wording.
-- [ ] **Settings > Vaults:** list, create, rename, delete, deleted-vaults (trash, "Purges" column, 30-day recovery sentence).
+- [ ] **Settings > Vaults:** list, create, rename, delete, deleted-vaults (trash, "Purges" column, 28-day recovery sentence).
 - [ ] **Settings > Connections:** device vs external connection wording ("1 active {kind}" sentences), revoke/disconnect dialogs, free-tier limit text with the `{upgrade}` link.
 - [ ] **Settings > API keys:** create, copy, revoke, scopes label.
 - [ ] **Settings > Billing (SaaS):** current plan, plan cards, change/cancel panels, proration summary (Charge/Credit/Change/Effective), billing history, alerts. Dates and money follow the app language (not the browser's).

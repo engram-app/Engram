@@ -518,7 +518,7 @@ defmodule EngramWeb.Router do
       # the human at the keyboard rather than an app acting on their behalf.
       # An OAuth grant — even an all-vaults one — is consent to read and write
       # notes; it is not consent to destroy a vault beyond recovery. Its sibling
-      # `delete` is soft and restorable (30-day window + a `restore` route), so
+      # `delete` is soft and restorable (`Engram.Trash` window + a `restore` route), so
       # that one stays on the per-vault scope check in VaultsController, which
       # is the right guard for a reversible action.
       post "/vaults/:id/purge", VaultsController, :purge

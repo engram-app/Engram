@@ -1369,7 +1369,7 @@ export default {
 	"Vault moved to trash": "Trezor přesunut do koše",
 	'Delete "{name}"?': 'Odstranit "{name}"?',
 	"This vault holds {notes} and {attachments}.": "Tento trezor obsahuje {notes} a {attachments}.",
-	"recoverable for 30 days": "obnovitelný po dobu 30 dnů",
+	"recoverable for 28 days": "obnovitelný po dobu 28 dnů",
 	"synced to your devices": "synchronizováno s vašimi zařízeními",
 	'Type "{name}" to confirm': 'Zadejte "{name}" pro potvrzení',
 	"Delete vault": "Odstranit trezor",
@@ -1394,8 +1394,8 @@ export default {
 	"Vault permanently deleted": "Trezor trvale odstraněn",
 	"Could not delete": "Smazání se nepodařilo",
 	"Recently deleted": "Nedávno smazané",
-	"Deleted vaults are kept for 30 days. Restore them, or remove them permanently.":
-		"Smazané trezory jsou uloženy po dobu 30 dnů. Obnovte je nebo je trvale odstraňte.",
+	"Deleted vaults are kept for 28 days. Restore them, or remove them permanently.":
+		"Smazané trezory jsou uloženy po dobu 28 dnů. Obnovte je nebo je trvale odstraňte.",
 	Purges: "Vymazat",
 	"Theme: light": "Motiv: světlý",
 	"Theme: dark": "Motiv: tmavý",
