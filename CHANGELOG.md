@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.127.1](https://github.com/engram-app/Engram/compare/0.127.0...0.127.1) (2026-12-24)
+
+
+### Bug Fixes
+
+* keep settings open under a Clerk prompt ([#3311](https://github.com/engram-app/Engram/issues/3311)) ([ef9c90e](https://github.com/engram-app/Engram/commit/ef9c90ea36b64c5a710a62e4e99cf54a36f758f4))
+* keep the retention promises we publish ([#3309](https://github.com/engram-app/Engram/issues/3309)) ([ee78c67](https://github.com/engram-app/Engram/commit/ee78c67010db62a2e137ec8050300f1024c217ba))
+* list sessions from every device ([#3308](https://github.com/engram-app/Engram/issues/3308)) ([83988a8](https://github.com/engram-app/Engram/commit/83988a8f00b2f1e53df9b56d5ea4f0545b7ffb40))
+
+
+### Performance Improvements
+
+* read vault folders once, cap empty ones ([#3306](https://github.com/engram-app/Engram/issues/3306)) ([6c7916a](https://github.com/engram-app/Engram/commit/6c7916a98e4f033cd8c2575402b564f73fc33031))
+
 ## [0.127.0](https://github.com/engram-app/Engram/compare/0.126.0...0.127.0) (2026-12-24)
 
 
