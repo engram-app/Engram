@@ -31,7 +31,8 @@ neither the web app nor the plugin reads.
 - A click never waits on the network once a folder has arrived.
 - Any server answers any page. No tree is held between requests.
 
-Budgets, enforced in CI on a 100,000-folder vault: a page of 500 rows under
+Budgets on a 100,000-folder vault (CI checks the memory on a small vault, the
+`:bench` test the rest): a page of 500 rows under
 50 ms and 2 MB of process heap plus native memory.
 
 Measured 2026-12-24 on a loaded dev box, 100,000 folders, 500 rows a page.
