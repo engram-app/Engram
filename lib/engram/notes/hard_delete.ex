@@ -1,15 +1,15 @@
 defmodule Engram.Notes.HardDelete do
   @moduledoc """
   The two ways a note's content leaves for good, sharing their pieces
-  (`blob_keys/1`, `delete_blobs/1`):
+  (`blob_keys/1`, `queue_blobs!/1`, `delete_blobs/1`):
 
     * `delete_rows!/3`, the row delete, for `Engram.Workers.CleanupVault`
       (vault purge). FK `ON DELETE CASCADE` from `notes` takes chunks,
       chunk_points, note_attrs, note_index_state, note_bodies,
       note_revisions, note_links (as source), crdt_update_log,
       rebuild_manifest, embedding_cache.
-    * `strip_trashed/2` / `strip_rows!/2`, the strip, for
-      `Engram.Workers.TrashPurge` (trash past its window): the same children
+    * `strip_batch/3` / `strip_trashed/2` / `strip_rows!/2`, the strip, for
+      `Engram.Workers.TrashPurgeOwner` (trash past its window): the same children
       deleted explicitly, the body emptied, and the row kept as a tombstone
       the catch-up feed serves forever, since the plugin applies a catch-up
       delete by path (docs/context/tombstone-shown-path-plugin-deletes-by-path.md).
@@ -17,7 +17,9 @@ defmodule Engram.Notes.HardDelete do
   Both: revision blobs (`Storage.revision_key/4`, one per version, never
   shared by another note) are read BEFORE the rows go and deleted only after
   commit (`delete_blobs/1`), so a rollback never leaves a row naming a
-  deleted blob. Qdrant and keyword points go through
+  deleted blob. The rows were the only record of the keys, so the transaction
+  that deletes them queues a job naming them (`queue_blobs!/1`): a run killed
+  or failing before the blobs are gone leaves that job to finish. Qdrant and keyword points go through
   `Indexing.delete_note_index/2`, the existing per-note index delete.
 
   Attachments are not owned by a note (rows of their own, keyed by path,
@@ -29,22 +31,24 @@ defmodule Engram.Notes.HardDelete do
   alias Engram.Indexing
   alias Engram.Indexing.ChunkRows
   alias Engram.Logger.Metadata
+  alias Engram.Notes.{ChunkPoint, Note, NoteBody, Revision}
   alias Engram.Notes.IndexState
-  alias Engram.Notes.{Note, NoteBody, Revision}
   alias Engram.Repo
   alias Engram.Search.NameTerms
   alias Engram.Storage
+  alias Engram.Vector.Qdrant
+  alias Engram.Workers.DeleteBlobs
 
   require Logger
 
   @doc """
   Deletes the notes `ids` (a list, or a query selecting ids) names, inside
-  the caller's tenant transaction. Returns `{rows, blob_keys}`: the deleted
-  rows as maps of `fields`, and the storage keys to pass to `delete_blobs/1`
-  once the transaction commits. `opts` go to `Repo.delete_all/2`.
+  the caller's tenant transaction. Returns `{rows, blob_jobs}`: the deleted
+  rows as maps of `fields`, and the jobs to pass to `delete_blobs/1` once the
+  transaction commits. `opts` go to `Repo.delete_all/2`.
   """
   @spec delete_rows!([Ecto.UUID.t()] | Ecto.Query.t(), [atom()], keyword()) ::
-          {[map()], [String.t()]}
+          {[map()], [Oban.Job.t()]}
   def delete_rows!(ids, fields \\ [:id], opts \\ [])
 
   def delete_rows!(%Ecto.Query{} = query, fields, opts),
@@ -59,7 +63,7 @@ defmodule Engram.Notes.HardDelete do
       from(n in Note, where: n.id in type(^ids, {:array, Ecto.UUID}), select: map(n, ^fields))
       |> Repo.delete_all(opts)
 
-    {rows, blob_keys}
+    {rows, queue_blobs!(blob_keys)}
   end
 
   @doc "Revision blob keys of the notes `ids` (a list, or a query selecting ids) names."
@@ -73,13 +77,31 @@ defmodule Engram.Notes.HardDelete do
     )
   end
 
+  # Longer than the callers can still be on it: a hung S3 call is about 300 s
+  # of retries, and the purge jobs time out at 5 min.
+  @blob_job_delay_s 600
+
   @doc """
-  Best-effort post-commit blob delete (note versions here, attachment blobs
-  in `CleanupVault`). A failure logs and leaves an orphan blob, never a row
-  naming a missing blob.
+  Queues the delete of the blobs `keys`, inside the transaction that deletes
+  the rows naming them, so either both happen or neither. The job waits
+  `@blob_job_delay_s`: `delete_blobs/1` normally does its work right after the
+  commit.
   """
-  @spec delete_blobs([String.t()]) :: :ok
-  def delete_blobs(keys), do: Enum.each(keys, &delete_blob/1)
+  @spec queue_blobs!([String.t()]) :: [Oban.Job.t()]
+  def queue_blobs!(keys) do
+    keys
+    |> Enum.uniq()
+    |> Enum.chunk_every(Storage.delete_keys_max())
+    |> Enum.map(&Oban.insert!(DeleteBlobs.new(%{keys: &1}, schedule_in: @blob_job_delay_s)))
+  end
+
+  @doc """
+  Deletes the blobs `queue_blobs!/1` queued, after its transaction committed,
+  and drops each job whose blobs are all gone. A failure logs and leaves the
+  job to retry.
+  """
+  @spec delete_blobs([Oban.Job.t()]) :: :ok
+  def delete_blobs(jobs), do: Enum.each(jobs, &delete_job_blobs/1)
 
   @doc """
   Strips one trashed note if it is still trashed and was deleted before
@@ -99,17 +121,82 @@ defmodule Engram.Notes.HardDelete do
         ) :: :stripped | :kept | {:error, term()}
   def strip_trashed(%{id: id, user_id: user_id} = note, %DateTime{} = cutoff) do
     with :ok <- Indexing.delete_note_index(note, trashed_only: true) do
-      {:ok, {ids, keys}} =
+      {:ok, {ids, blob_jobs}} =
         Repo.with_tenant(user_id, fn ->
           from(n in user_trashed(cutoff), where: n.id == ^id, select: n.id, lock: "FOR UPDATE")
           |> Repo.all()
           |> then(&strip_rows!(user_id, &1))
         end)
 
-      :ok = delete_blobs(keys)
+      :ok = delete_blobs(blob_jobs)
       if ids == [], do: :kept, else: :stripped
     end
   end
+
+  @doc """
+  `strip_trashed/2` for many of one owner's notes in ONE transaction. Returns
+  `{stripped_ids, failed}`, `failed` being `{note, reason}` for each index
+  delete that failed (that note is untouched). Notes in neither were kept.
+  Raises, with nothing stripped, if any note's strip raises.
+
+  Only notes that still have `chunk_points` rows get an index delete:
+  `Engram.Workers.DeleteNoteIndex` ran when the note was trashed, and drops
+  those rows only after its Qdrant deletes succeeded.
+  """
+  @spec strip_batch(Ecto.UUID.t(), [map()], DateTime.t()) ::
+          {[Ecto.UUID.t()], [{map(), term()}]}
+  def strip_batch(user_id, notes, %DateTime{} = cutoff) do
+    failed = delete_leftover_index(user_id, notes)
+    failed_ids = MapSet.new(failed, fn {note, _reason} -> note.id end)
+    ids = for n <- notes, not MapSet.member?(failed_ids, n.id), do: n.id
+
+    {:ok, {stripped, blob_jobs}} =
+      Repo.with_tenant(user_id, fn ->
+        from(n in user_trashed(cutoff),
+          where: n.id in ^ids,
+          order_by: n.id,
+          select: n.id,
+          lock: "FOR UPDATE"
+        )
+        |> Repo.all()
+        |> then(&strip_rows!(user_id, &1))
+      end)
+
+    :ok = delete_blobs(blob_jobs)
+    {stripped, failed}
+  end
+
+  defp delete_leftover_index(user_id, notes) do
+    ids = Enum.map(notes, & &1.id)
+
+    {:ok, indexed} =
+      Repo.with_tenant(user_id, fn ->
+        from(p in ChunkPoint, where: p.note_id in ^ids, distinct: true, select: p.note_id)
+        |> Repo.all()
+      end)
+
+    notes |> Enum.filter(&(&1.id in indexed)) |> delete_index([])
+  end
+
+  # An outage fails the rest untried: each try can wait out a full timeout.
+  defp delete_index([], failed), do: failed
+
+  defp delete_index([note | rest], failed) do
+    case Indexing.delete_note_index(note, trashed_only: true) do
+      :ok ->
+        delete_index(rest, failed)
+
+      {:error, reason} ->
+        if index_outage?(reason),
+          do: Enum.map([note | rest], &{&1, reason}) ++ failed,
+          else: delete_index(rest, [{note, reason} | failed])
+    end
+  end
+
+  @doc "Whether a failed index delete means the vector store is down or refusing, not this note."
+  @spec index_outage?(term()) :: boolean()
+  def index_outage?(reason) when reason in [:qdrant_backpressure, :qdrant_wait_timeout], do: true
+  def index_outage?(reason), do: Qdrant.transient_error?(reason)
 
   # Child rows keyed by `note_id` that a strip deletes (a row delete
   # cascades them). Not `note_index_state` and `note_bodies`: every note has
@@ -129,7 +216,7 @@ defmodule Engram.Notes.HardDelete do
   # delete reads (id, user, vault, kind, seq, deleted_at, the frozen path,
   # the name and folder ref the shown path is derived from), and title and
   # tags, which the shape CHECK requires on every note. `seq` is not bumped:
-  # see `Engram.Workers.TrashPurge`.
+  # see `Engram.Workers.TrashPurgeOwner`.
   @strip [
     content_hash: "",
     content_nonce: nil,
@@ -153,9 +240,9 @@ defmodule Engram.Notes.HardDelete do
   hold their row locks: deletes their child rows and name terms, empties
   their body, and clears their content columns (`content_hash: ""` takes
   them out of `user_trashed/1`, so a strip is never repeated). Returns
-  `{ids, blob_keys}`, the keys for `delete_blobs/1` after commit.
+  `{ids, blob_jobs}`, the jobs for `delete_blobs/1` after commit.
   """
-  @spec strip_rows!(Ecto.UUID.t(), [Ecto.UUID.t()]) :: {[Ecto.UUID.t()], [String.t()]}
+  @spec strip_rows!(Ecto.UUID.t(), [Ecto.UUID.t()]) :: {[Ecto.UUID.t()], [Oban.Job.t()]}
   def strip_rows!(_user_id, []), do: {[], []}
 
   def strip_rows!(user_id, ids) do
@@ -176,14 +263,14 @@ defmodule Engram.Notes.HardDelete do
       from(n in Note, where: n.id in type(^ids, {:array, Ecto.UUID}) and n.kind == "note")
       |> IndexState.update_all(set: @strip)
 
-    {ids, blob_keys}
+    {ids, queue_blobs!(blob_keys)}
   end
 
   @doc """
   Notes a user trashed: the purge's predicate, and the partial predicate of
-  `notes_trashed_deleted_at` and `notes_trashed_user_deleted_at` (keep the
-  three in step). `content_hash <> ''` leaves out the tombstone a rename
-  mints for the old path (`Notes.rename_note/5`, the folder rename cascade):
+  `notes_trashed_user_deleted_at` (keep the two in step).
+  `content_hash <> ''` leaves out the tombstone a rename mints for the old
+  path (`Notes.rename_note/5`, the folder rename cascade):
   a fresh row with `content_hash: ""` that nobody trashed. A user delete is
   an UPDATE that keeps the note's real hash. A NULL hash (a CRDT create
   whose content never landed) is left out too: kept, never purged.
@@ -205,25 +292,25 @@ defmodule Engram.Notes.HardDelete do
 
   defp id_query(%Ecto.Query{} = query), do: query
 
-  defp delete_blob(key) do
-    case Storage.adapter().delete(key) do
-      :ok ->
-        :ok
-
-      {:error, reason} ->
-        Logger.warning(
-          "hard delete: storage delete failed",
-          Metadata.with_category(:warning, :oban,
-            storage_key: key,
-            reason: Metadata.safe_reason(reason)
-          )
-        )
+  defp delete_job_blobs(%Oban.Job{args: %{keys: keys}} = job) do
+    case Storage.delete_keys(keys) do
+      {_gone, []} -> Oban.delete_job(job)
+      {_gone, [{_key, reason} | _] = failed} -> log_blobs_left("failed", length(failed), reason)
     end
   rescue
-    e ->
-      Logger.warning(
-        "hard delete: storage delete raised",
-        Metadata.with_category(:warning, :oban, storage_key: key, reason: Metadata.safe_reason(e))
+    e -> log_blobs_left("raised", length(keys), e)
+  catch
+    :exit, reason -> log_blobs_left("exited", length(keys), reason)
+  end
+
+  # Counts only: `RedactFilter` scrubs storage keys, the job holds them.
+  defp log_blobs_left(how, count, reason) do
+    Logger.warning(
+      "hard delete: storage delete #{how}, left to its retry job",
+      Metadata.with_category(:warning, :oban,
+        key_count: count,
+        reason: Metadata.safe_reason(reason)
       )
+    )
   end
 end

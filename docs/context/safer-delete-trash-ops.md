@@ -76,15 +76,25 @@ spelling (nil, -1, self-host `:unlimited`) takes the Pro window: for retention,
 "unlimited" cannot mean "keep forever" or the GC never reaps. Floors at 1 day.
 `AttachmentBlobGC` cuts off per vault owner with that same function, and
 `restore_op` filters expired rows with it, so the two windows cannot disagree.
-Trashed notes are swept by `Engram.Workers.TrashPurge` (flag `trash_purge`):
-past the longer of the standard window and the owner's, a note's content, children,
-index points and version blobs go and its row stays as a tombstone. Pace: at
-most 100 notes a run and 50 an owner, one at a time, 2 minutes at most; a run
-that leaves due notes queues the next 5 minutes later, so up to 1,200 notes an
-hour in all and 600 for one owner (10,000 deleted notes: about 17 hours). It
-was 50 an hour in all and 10 an owner, which took 6 weeks for the same delete
-and left a standing backlog. `trash_purge: false` stops a drain at its next
-run.
+Trashed notes are erased by `Engram.Workers.TrashPurgeOwner` (flag
+`trash_purge`), one job per owner: past the longer of the standard window and
+the owner's, a note's content, children, index points and version blobs go and
+its row stays as a tombstone. The delete's own index job
+(`DeleteNoteIndex`) schedules it for the expiry, so the delete pays no query for
+it; it erases all that is due (100 notes a transaction, 30 s, then back of the
+`cleanup` queue) and schedules itself for the owner's next expiry. The window is
+read when it runs, not when it is scheduled. `Engram.Workers.TrashPurge` (daily,
+10:22 UTC, and at boot) gives any owner whose trash expires within 26 h a job at
+that expiry, so a lost job is replaced before it is late.
+`trash_purge: false` stops both; the next sweep after it is back on restarts
+them. It replaced one fleet-wide job that erased 100 notes and then slept for 5
+minutes: about 3 s of work per run.
+
+The transaction that deletes a note's rows also queues
+`Engram.Workers.DeleteBlobs` with its version blobs' keys, 10 minutes out. The
+purge then deletes the blobs and drops the job, so the job runs only when the
+purge was killed or storage failed (20 attempts over days). A discard alerts:
+its args are the last record of the keys, and the Pruner deletes it 24 h later.
 
 **Only stamped tombstones get the retention.** A tombstone with no
 `delete_op_id` (plugin and REST deletes, which nothing can restore in phase 1)

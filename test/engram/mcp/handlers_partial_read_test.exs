@@ -97,14 +97,31 @@ defmodule Engram.MCP.HandlersPartialReadTest do
   end
 
   test "section takes one path, must be non-blank, and excludes outline", %{user: u, vault: v} do
-    assert {:error, "section reads one note at a time; pass a single path"} =
+    assert {:error, {:invalid_arguments, "section reads one note at a time; pass a single path"}} =
              get(u, v, %{"paths" => ["P.md", "Q.md"], "section" => "Todo"})
 
-    assert {:error, "section must name a heading, e.g. \"Todo\""} =
+    assert {:error, {:invalid_arguments, "section must name a heading, e.g. \"Todo\""}} =
              get(u, v, %{"paths" => ["P.md"], "section" => " "})
 
-    assert {:error, "Pass section or outline, not both"} =
+    assert {:error, {:invalid_arguments, "Pass section or outline, not both"}} =
              get(u, v, %{"paths" => ["P.md"], "section" => "Todo", "outline" => true})
+  end
+
+  test "an empty section is no section", %{user: u, vault: v} do
+    whole = get(u, v, %{"paths" => ["P.md", "Q.md"]})
+    assert {:ok, _, %{"notes" => [%{"found" => true}, %{"found" => true}]}} = whole
+    assert get(u, v, %{"paths" => ["P.md", "Q.md"], "section" => ""}) == whole
+  end
+
+  test "no paths is an empty answer, not an error", %{user: u, vault: v} do
+    for extra <- [%{}, %{"section" => "Todo"}, %{"outline" => true}, %{"cursor" => "x"}] do
+      assert {:ok, "No paths were given" <> _, %{"notes" => [], "next_cursor" => nil}} =
+               get(u, v, Map.put(extra, "paths", []))
+    end
+  end
+
+  test "a bad cursor has its own code", %{user: u, vault: v} do
+    assert {:error, {:invalid_cursor, _}} = get(u, v, %{"paths" => ["P.md"], "cursor" => "x"})
   end
 
   # Review Focus 5

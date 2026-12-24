@@ -46,6 +46,7 @@ defmodule Engram.Workers.WakeBudgetParked do
   alias Engram.Billing
   alias Engram.DataMigrations.IndexVersions
   alias Engram.EmbedCeiling
+  alias Engram.Jobs
   alias Engram.Notes.IndexState
   alias Engram.Notes.Note
   alias Engram.Repo
@@ -211,33 +212,16 @@ defmodule Engram.Workers.WakeBudgetParked do
     schedule(user_id, at)
   end
 
-  defp pending?(user_id), do: Repo.exists?(pending_query(user_id))
-
-  # Not started (`Jobs.pending_states/0`): a running wake schedules its own
-  # successor.
-  defp pending_query(user_id) do
-    from(j in Oban.Job,
-      where:
-        j.worker == ^inspect(__MODULE__) and j.state in ^Engram.Jobs.pending_states() and
-          fragment("? @> ?", j.args, type(^%{"user_id" => user_id}, :map))
-    )
-  end
+  # Not started: a running wake schedules its own successor.
+  defp pending?(user_id), do: Repo.exists?(Jobs.pending_for_user(__MODULE__, user_id))
 
   @doc """
   Puts `user_id`'s wake at `at`, or moves a pending one earlier. Plain UPDATE
   then INSERT: safe inside a caller's transaction (see the moduledoc).
   """
   @spec schedule(Ecto.UUID.t(), DateTime.t()) :: :ok
-  def schedule(user_id, %DateTime{} = at) do
-    {moved, _} =
-      user_id
-      |> pending_query()
-      |> update([j], set: [scheduled_at: fragment("LEAST(?, ?)", j.scheduled_at, ^at)])
-      |> Repo.update_all([])
-
-    _ = if moved == 0, do: {:ok, _} = Oban.insert(new(%{user_id: user_id}, scheduled_at: at))
-    :ok
-  end
+  def schedule(user_id, %DateTime{} = at),
+    do: Jobs.schedule_for_user(__MODULE__, user_id, at)
 
   # What meters this user's embeds: Free's bucket, the daily ceiling
   # (`Engram.EmbedCeiling`, paid), or nothing (self-host, a -1 override, the

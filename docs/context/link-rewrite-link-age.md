@@ -41,8 +41,8 @@ notes for all of the page's targets. Three reads, none growing with the vault:
 - Notes and attachments: the vault's rows changed after the rename's `seq`,
   at most 1,000 of each, on `(vault_id, seq, id)`. The rename's own rows are at
   or below that `seq`. No other account's rows are read, and no vault-sized
-  read: an index by deletion time (`notes_trashed_deleted_at`) serves every
-  account and was picked for a large user, so it is not used. The read runs
+  read: an index by deletion time (`notes_trashed_deleted_at`, since dropped)
+  served every account and was picked for a large user. The read runs
   with sorts off (`Repo.index_order_only/2`): without that the planner read a
   whole 1,500-row vault and sorted it.
 - Jobs: this vault's rewrite jobs (`args @> {"rewrite_vault": ...}` on
