@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { toast } from "sonner";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AccountExport, AccountExports } from "@/api/account-exports";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { ExportOffer, ExportSection } from "./export-section";
 
 const { api, saveBlob } = vi.hoisted(() => ({
@@ -110,6 +111,30 @@ describe("ExportSection", () => {
 		expect(dialog).not.toHaveTextContent(/email|your plan/iu);
 	});
 
+	it("cannot start once the server says no while the dialog is open", async () => {
+		api.get.mockResolvedValue(state());
+		const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+		render(
+			<QueryClientProvider client={client}>
+				<ExportSection />
+			</QueryClientProvider>,
+		);
+		fireEvent.click(await exportButton());
+		client.setQueryData(["account-exports"], state({ blocked: "already_running" }));
+		await waitFor(() =>
+			expect(screen.getByRole("button", { name: "Start export" })).toBeDisabled(),
+		);
+	});
+
+	it.each([
+		[true, /we will email you/iu],
+		[false, /close this page and come back/iu],
+	])("says how you hear about it (billing %s)", async (billed, line) => {
+		config.billingEnabled = billed;
+		show(state({ exports: [{ ...READY, status: "running", archives: [] }] }));
+		expect(await screen.findByText(line)).toBeInTheDocument();
+	});
+
 	it("says so when the request fails", async () => {
 		show(state());
 		api.post.mockRejectedValue(new Error("nope"));
@@ -196,6 +221,22 @@ describe("ExportSection", () => {
 });
 
 describe("ExportOffer", () => {
+	it("keeps focus in the dialog around it after starting", async () => {
+		show(
+			state(),
+			<Dialog open>
+				<DialogContent aria-describedby={undefined}>
+					<DialogTitle>Outer</DialogTitle>
+					<ExportOffer />
+				</DialogContent>
+			</Dialog>,
+		);
+		api.post.mockReturnValue(new Promise(() => undefined));
+		await startExport();
+		await screen.findByRole("button", { name: "Exporting..." });
+		await waitFor(() => expect(screen.getByRole("dialog", { name: "Outer" })).toHaveFocus());
+	});
+
 	it("warns that the export goes with the account, and does not submit the form it is near", async () => {
 		const onSubmit = vi.fn((e: Event) => e.preventDefault());
 		show(

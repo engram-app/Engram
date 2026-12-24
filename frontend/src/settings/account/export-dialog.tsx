@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import { usePlan } from "@/billing/use-plan";
 import { Button } from "@/components/ui/button";
 import {
@@ -28,15 +29,31 @@ export function ExportDialog({
 	const { t } = useT();
 	const { billingEnabled } = useConfig();
 	const plan = usePlan();
+	const trigger = useRef<HTMLButtonElement>(null);
 
 	return (
 		<Dialog>
 			<DialogTrigger asChild>
-				<Button type="button" variant="outline" className="max-sm:w-full" disabled={disabled}>
+				<Button
+					ref={trigger}
+					type="button"
+					variant="outline"
+					className="max-sm:w-full"
+					disabled={disabled}
+				>
 					{label}
 				</Button>
 			</DialogTrigger>
-			<DialogContent>
+			<DialogContent
+				className="max-h-[90dvh] overflow-y-auto"
+				onCloseAutoFocus={(e) => {
+					// A started export disables the trigger: keep focus in the dialog around it.
+					if (trigger.current?.disabled) {
+						e.preventDefault();
+						trigger.current.closest<HTMLElement>('[role="dialog"]')?.focus();
+					}
+				}}
+			>
 				<DialogHeader>
 					<DialogTitle>{t("Export your data")}</DialogTitle>
 					<DialogDescription>
@@ -66,7 +83,7 @@ export function ExportDialog({
 						</Button>
 					</DialogClose>
 					<DialogClose asChild>
-						<Button type="button" onClick={onConfirm}>
+						<Button type="button" disabled={disabled} onClick={onConfirm}>
 							{t("Start export")}
 						</Button>
 					</DialogClose>
