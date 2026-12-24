@@ -119,6 +119,13 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     refute UploadLinks.enabled?(:widget)
   end
 
+  test "the flag that keeps old tool names for ChatGPT is a typed flag key with a DB fallback" do
+    assert {:ok, :mcp_chatgpt_old_tools} = Overrides.flag_key("mcp_chatgpt_old_tools")
+    refute :mcp_chatgpt_old_tools in Overrides.flags_only()
+    assert :ok = Overrides.validate(:mcp_chatgpt_old_tools, false)
+    assert {:error, _} = Overrides.validate(:mcp_chatgpt_old_tools, "off")
+  end
+
   test "the ChatGPT file import flag is a typed flag key with a DB fallback, default off" do
     assert {:ok, :mcp_file_params} = Overrides.flag_key("mcp_file_params")
     refute :mcp_file_params in Overrides.flags_only()
