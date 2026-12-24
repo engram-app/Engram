@@ -219,17 +219,21 @@ defmodule Engram.KeywordStore.Tantivy do
     end
   end
 
-  # kwsearch answers ids and scores. A keyword-only search that diversifies
-  # (`with_vector: true`, set by `Engram.Search` when MMR runs) needs each
-  # hit's dense vector, which the sparse store returns with its hits: one
-  # batched retrieve by point id (`Qdrant.attach_vectors/2`, as hybrid
-  # fusion does). A hit the vector service lacks, or a failed retrieve,
-  # leaves `vector: nil`; MMR scores such a hit by relevance alone
-  # (`Engram.Search.MMR`), so the page still answers. Once this search has
-  # seen the vector store down, it does not ask again.
-  defp with_vectors([], _search_opts), do: []
+  @doc """
+  kwsearch answers ids and scores. A keyword-only search that diversifies
+  (`with_vector: true`, set by `Engram.Search` when MMR runs) needs each
+  hit's dense vector, which the sparse store returns with its hits: one
+  batched retrieve by point id (`Qdrant.attach_vectors/2`, as hybrid
+  fusion does). A hit the vector service lacks, or a failed retrieve,
+  leaves `vector: nil`; MMR scores such a hit by relevance alone
+  (`Engram.Search.MMR`), so the page still answers. A quoted search calls
+  this for its pool, after the phrase check. Once this search has seen the
+  vector store down, it does not ask again.
+  """
+  @spec with_vectors([map()], keyword()) :: [map()]
+  def with_vectors([], _search_opts), do: []
 
-  defp with_vectors(hits, search_opts) do
+  def with_vectors(hits, search_opts) do
     if Keyword.get(search_opts, :with_vector, false) and not VectorOutage.marked?(search_opts) do
       case Qdrant.attach_vectors(nil, hits) do
         {:ok, hits} ->

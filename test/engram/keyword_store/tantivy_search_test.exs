@@ -1177,6 +1177,29 @@ defmodule Engram.KeywordStore.TantivySearchTest do
       refute_received {[:engram, :search, :degraded], ^ref, _, _}
     end
 
+    # A quoted search reads its hits' text before it asks for the vectors.
+    for diversity <- [0, 0.3] do
+      test "quoted keyword mode, diversity #{diversity}: ONE vector-store request",
+           %{dense: dense, kw: kw, user: user, vault: vault, ids: {a, _m, z}} do
+        old = insert_note!(user, vault, %{path: "old.md", title: "old"})
+        point = insert_chunk!(user, old, Ecto.UUID.generate(), [])
+        dense_failing(dense, 503)
+        kwsearch(kw, 200, %{"hits" => [[z, 9.0], [a, 5.0], [point, 1.0]]})
+
+        {result, _log, _ref} =
+          with_degraded(fn ->
+            Search.search(user, vault, ~s("ferritin"),
+              mode: :keyword,
+              diversity: unquote(diversity)
+            )
+          end)
+
+        assert {:ok, [%{title: "zulu"}, %{title: "alpha"}, %{title: "old"}]} = result
+        assert_received {:dense_request, "/points"}
+        refute_received {:dense_request, _}
+      end
+    end
+
     test "MCP search_notes answers with the keyword hits",
          %{dense: dense, kw: kw, user: user, vault: vault, ids: {_a, _m, z}} do
       embed_ok()

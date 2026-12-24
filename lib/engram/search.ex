@@ -819,7 +819,7 @@ defmodule Engram.Search do
     rerank_for_user? = reranker_active?() and profile.reranker and is_binary(query)
     page_fetch = if group? or rerank_for_user? or diversify?, do: pool, else: limit
     # A quoted phrase is checked against the top candidates (`PhraseCheck`),
-    # so such a query fetches that many; the page is cut back after.
+    # so such a query fetches that many ids; the page is cut back after.
     phrases = if mode in [:keyword, :hybrid], do: quoted_phrases(query), else: []
 
     fetch_limit =
@@ -845,7 +845,8 @@ defmodule Engram.Search do
           [user_id: to_string(user.id), limit: qdrant_limit]
           |> then(&put_vault_filter(&1, vault, opts))
           |> Keyword.merge(filter_kw)
-          |> Keyword.put(:with_vector, diversify?)
+          |> Keyword.put(:with_vector, diversify? and phrases == [])
+          |> Keyword.put(:mark_dense_only, phrases != [])
           |> Keyword.put(:full_precision, profile.full_precision)
           |> Keyword.put(:tenant_idf, mode in [:keyword, :hybrid] and tenant_idf?(user))
           |> Keyword.put(:vector_outage, if(mode in [:keyword, :hybrid], do: VectorOutage.new()))
@@ -864,22 +865,24 @@ defmodule Engram.Search do
             &in_scope(&1, user, within)
           )
 
-        with {:ok, {candidates, hits}} <-
-               ranked_hits(legs, user, search_opts, within, fetch_limit),
-             {:ok, candidates} <- payload_fallback(candidates, hits, user, search_opts),
-             vaults_by_id = load_candidate_vaults(user, vault, candidates),
-             {:ok, decrypted} <-
-               phase(:decrypt, fn ->
-                 decrypt_candidates(candidates, user, vaults_by_id, hits)
-               end) do
-          decrypted =
-            if phrases == [],
-              do: decrypted,
-              else:
-                decrypted
-                |> PhraseCheck.promote(phrases, detect_query_language(query))
-                |> Enum.take(page_fetch)
+        load = &load_hits(&1, user, vault, within, search_opts)
 
+        check = fn ranked ->
+          wanted = {phrases, detect_query_language(query)}
+          full? = &page_full?(&1, &2, group?, limit, page_fetch)
+
+          ranked = ranked |> in_scope_hits(user, within) |> Enum.take(fetch_limit)
+
+          with {:ok, {checked, hits}} <-
+                 PhraseCheck.check(ranked, wanted, page_fetch, load, full?) do
+            pool = Enum.take(checked, page_fetch)
+            {:ok, {if(diversify?, do: pool_vectors(pool, user, search_opts), else: pool), hits}}
+          end
+        end
+
+        with {:ok, ranked} <- ranked_hits(legs, user, search_opts, within, fetch_limit),
+             {:ok, {decrypted, hits}} <-
+               if(phrases == [], do: load.(ranked), else: check.(ranked)) do
           rerank_module = if rerank_for_user?, do: reranker(), else: Engram.Rerankers.None
 
           with {:ok, ranked} <-
@@ -893,6 +896,39 @@ defmodule Engram.Search do
 
       {:error, _} = error ->
         error
+    end
+  end
+
+  # The ranked candidates with their text, and their rows: the Postgres rows
+  # (`postgres_hits/2`), the scope check, the payload fallback, the decrypt.
+  defp load_hits(ranked, user, vault, within, search_opts) do
+    with {:ok, {candidates, hits}} <- postgres_hits(ranked, user),
+         candidates = scoped(candidates, hits, within),
+         {:ok, candidates} <- payload_fallback(candidates, hits, user, search_opts),
+         vaults_by_id = load_candidate_vaults(user, vault, candidates),
+         {:ok, decrypted} <-
+           phase(:decrypt, fn -> decrypt_candidates(candidates, user, vaults_by_id, hits) end),
+         do: {:ok, {decrypted, hits}}
+  end
+
+  # Whether these exact matches fill the page: enough for `limit` results
+  # (notes when grouped), or for the whole pool the page is cut from.
+  defp page_full?(exact, hits, group?, limit, pool) do
+    results = if group?, do: Enum.uniq_by(exact, &hits[&1.qdrant_id].note_id), else: exact
+    length(results) >= limit or length(exact) >= pool
+  end
+
+  # A quoted search's dense vectors for MMR, fetched after the cut: about 12
+  # KB of JSON each, so for the pool and not for every candidate checked. A
+  # failed or refused fetch leaves the pool in relevance order.
+  defp pool_vectors(pool, user, search_opts) do
+    opts = Keyword.put(search_opts, :with_vector, true)
+
+    case phase(:retrieve, fn ->
+           qdrant(user, fn -> {:ok, KeywordStore.Tantivy.with_vectors(pool, opts)} end)
+         end) do
+      {:ok, with_vectors} -> with_vectors
+      {:error, _busy} -> pool
     end
   end
 
@@ -969,7 +1005,7 @@ defmodule Engram.Search do
     end
   end
 
-  # The ranked candidates with their Postgres rows (`postgres_hits/2`).
+  # The ranked candidates, not loaded yet (`load_hits/5`).
   #
   # A `:too_wide` search (`within`) post-filters a pool sized by the
   # filter's matching fraction (`oversample/1`, at most 16x); when that
@@ -978,24 +1014,38 @@ defmodule Engram.Search do
   # (`embed_once/5`), so a search's cost stays bounded. Each post-filtered
   # search counts once in `[:engram, :search, :post_filter]` by rounds and
   # whether the page came back short.
-  defp ranked_hits(legs, user, search_opts, nil, _keep) do
-    with {:ok, candidates} <- legs.(search_opts), do: postgres_hits(candidates, user)
-  end
-
-  # A note-scoped search: a hit whose note is outside the scope (a point
-  # without `n` let through by `is_empty(n)`) is dropped, from the chunk rows
-  # `postgres_hits/2` already read. No extra query.
-  defp ranked_hits(legs, user, search_opts, {:scope, scope}, keep) do
-    with {:ok, {candidates, hits}} <- ranked_hits(legs, user, search_opts, nil, keep) do
-      keep? = scope_member(scope)
-      {:ok, {Enum.filter(candidates, &keep?.(hits[&1.qdrant_id].note_id)), hits}}
-    end
-  end
+  defp ranked_hits(legs, _user, search_opts, nil, _keep), do: legs.(search_opts)
+  defp ranked_hits(legs, _user, search_opts, {:scope, _scope}, _keep), do: legs.(search_opts)
 
   # `:post_filter`: the hybrid leg reads the legs' notes before fusing them
   # (`scoped_hybrid/5`).
   defp ranked_hits(legs, user, search_opts, within, keep),
     do: post_filtered(legs, user, Keyword.put(search_opts, :post_filter, within), within, keep, 1)
+
+  # A note-scoped search: a hit whose note is outside the scope (a point
+  # without `n` let through by `is_empty(n)`) is dropped, from the chunk rows
+  # `postgres_hits/2` already read. No extra query.
+  defp scoped(candidates, hits, {:scope, scope}) do
+    keep? = scope_member(scope)
+    Enum.filter(candidates, &keep?.(hits[&1.qdrant_id].note_id))
+  end
+
+  defp scoped(candidates, _hits, _within), do: candidates
+
+  # A quoted, note-scoped search checks a fixed number of candidates, so
+  # while the `n` backfill runs (`oversample/1`) the points outside the scope
+  # go first, by one read of the chunk rows. Backfill done: nothing to read.
+  defp in_scope_hits(ranked, user, {:scope, scope} = within) do
+    if oversample(within) == 1 do
+      ranked
+    else
+      notes = Engram.Notes.note_ids_by_qdrant_points(user, Enum.map(ranked, & &1.qdrant_id))
+      keep? = scope_member(scope)
+      Enum.filter(ranked, &keep?.(notes[&1.qdrant_id]))
+    end
+  end
+
+  defp in_scope_hits(ranked, _user, _within), do: ranked
 
   # Each point's note (`point_ids`' chunk rows, one batched read) and the
   # notes the filter matches (one bounded `within:` resolve): post-filter
@@ -1019,7 +1069,7 @@ defmodule Engram.Search do
   # The notes of `note_ids` (the name leg's, at most 150) the search's
   # filter allows, decided BEFORE fusion: an out-of-scope name hit must not
   # take a page slot from an in-scope Qdrant hit. Same rules as the Qdrant
-  # candidates' (`ranked_hits/5`, `within_filter/4`); one bounded resolve
+  # candidates' (`scoped/3`, `within_filter/4`); one bounded resolve
   # for a `:too_wide` filter.
   # No name hit: nothing to resolve (a `within: []` resolve still opens a
   # tenant transaction and walks the folder).
@@ -1057,7 +1107,7 @@ defmodule Engram.Search do
         if rowless > 0, do: emit_hit_dropped(:no_chunk_row, rowless, user)
 
         # Only the survivors are loaded and decrypted, once.
-        postgres_hits(kept, user)
+        {:ok, kept}
       end
     end
   end
@@ -1568,6 +1618,8 @@ defmodule Engram.Search do
 
   defp without_payload({:error, reason} = error, candidates, search_opts) do
     if search_opts[:vector_outage] != nil and VectorOutage.outage?(reason) do
+      VectorOutage.mark(search_opts)
+
       Logger.warning(
         "search hits without their payload text: vector store down",
         Metadata.with_category(:warning, :search, reason: error_label(reason))

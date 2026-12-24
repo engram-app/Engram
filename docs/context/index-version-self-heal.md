@@ -260,15 +260,21 @@ points): sparse index + storage was 4.64 GB, and pairs were 50 to 70% of the
 sparse entries. The founder decided to drop them; v5 is unigram-only again.
 
 **Quoted phrases now work at query time** (`Engram.Search.PhraseCheck`): when
-the query has a double-quoted span, the top 100 fused candidates (constants in
-that module) have their chunk text, already loaded and decrypted by the
-search path, checked by the Rust tokenizer (`phrase_matches_nif`): the
+the query has a double-quoted span, up to 150 of the top 200 fused candidates
+(constants in that module; the top 100 before 2026-12-23) have their chunk text
+checked by the Rust tokenizer (`phrase_matches_nif`): the
 language-stemmed raw-token stream of the text must hold the phrase's stream
 contiguously. Matches are promoted above non-matches (stable, nothing is
 filtered, empty or missing text is just unverified). Text is read only up to
 64 KB per candidate, so a phrase deep in a floor point stays unverified. The
-fetch limit rises to 100 for such queries and the page is cut back to its
-usual size after promotion. Telemetry: `engram_prom_ex_search_phrase_checked_total`
+id fetch limit rises to 200 for such queries and the page is cut back to its
+usual size after promotion. Loading a hit is the expensive part (its note is
+read, decrypted and chunked again), so past the first 100 only 50 more are
+loaded, only when the first 100 hold too few exact matches to fill the page,
+and never a hit that only the meaning leg returned. Loading all 200 ranks
+about the same (quoted nDCG@10 1.000 against 0.998, and 0.980 at 100) for
+twice the extra loads. The dense vectors for MMR are fetched after the cut,
+for the pool only. Telemetry: `engram_prom_ex_search_phrase_checked_total`
 and `..._phrase_promoted_total` (no query text). `search_performed` carries
 `quoted: true|false` to see how often phrases are used.
 
