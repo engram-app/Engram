@@ -791,6 +791,21 @@ defmodule EngramWeb.VaultAccessLevelsTest do
              |> Map.get("access_levels")
     end
 
+    # A new browser reads the tree before its socket join says anything.
+    test "GET /api/vaults and /api/bootstrap say whether the tree is paged", ctx do
+      {:ok, session} = Local.issue_access_token(ctx.user.external_id, ctx.user.email)
+
+      told = fn ->
+        list = session |> as() |> get("/api/vaults") |> json_response(200)
+        boot = session |> as() |> get("/api/bootstrap") |> json_response(200)
+        {list["paged_vault_tree"], boot["vaults"]["paged_vault_tree"]}
+      end
+
+      assert told.() == {false, false}
+      Engram.ServiceConfig.put_override(:paged_vault_tree, true)
+      assert told.() == {true, true}
+    end
+
     defp consent(ctx, extra) do
       {_verifier, challenge} = pkce_pair()
       {:ok, session} = Local.issue_access_token(ctx.user.external_id, ctx.user.email)

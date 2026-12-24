@@ -40,7 +40,7 @@ import { crdtCreateNote, crdtCreateNoteWithContent, crdtDeleteNote } from "./cha
 import { ApiError, api, isNotFound, UnsentNoteError } from "./client";
 import { CrdtOpError, isNameTaken, isPermanentJoinRefusal, toastJoinRefused } from "./crdt-ops";
 import { withVault } from "./request-vault";
-import { pagedTreeEnabled } from "./server-features";
+import { captureVaultListFeatures, pagedTreeEnabled } from "./server-features";
 import { readTreeCopy, type TreeProgress } from "./tree-store/read";
 import {
 	type AttachmentEvent,
@@ -259,6 +259,12 @@ const MAX_STALE_TREE_REFETCHES = 3;
 const treeSoFarKey = (vaultId: string | null | undefined) =>
 	["vault-tree-so-far", vaultId] as const;
 
+/** True while the tree shown is the copy of last time and its read has not
+ *  finished. Beside the tree, not in it: an optimistic patch of an old copy
+ *  leaves it an old copy. */
+const treeIsOldKey = (vaultId: string | null | undefined) =>
+	["vault-tree-is-old", vaultId] as const;
+
 function readWholeTree(vaultId: string | null, signal: AbortSignal): Promise<VaultTree> {
 	return withVault(vaultId, () => api.get<VaultTree>("/vault/tree", { signal }));
 }
@@ -303,10 +309,16 @@ async function fetchVaultTreeFresh({
 	let landed = false;
 	let seen = treeInvalidationGen;
 	const partKey = treeSoFarKey(vaultId);
+	const oldKey = treeIsOldKey(vaultId);
+	const wanted = () => !signal.aborted && client.getQueryData(queryKey) === undefined;
 	const progress: TreeProgress = {
+		wanted,
 		// `updatedAt: 0`: shown at once, still due for the read under way.
 		whole: (tree) => {
-			if (!signal.aborted && client.getQueryData(queryKey) === undefined) {
+			if (wanted()) {
+				// Kept as long as the page: dropped early, the copy would pass as read.
+				client.setQueryDefaults(oldKey, { gcTime: Number.POSITIVE_INFINITY });
+				client.setQueryData(oldKey, true);
 				client.setQueryData(queryKey, rebasePendingTreeWrites(client, vaultId, tree), {
 					updatedAt: 0,
 				});
@@ -353,7 +365,9 @@ async function fetchVaultTreeFresh({
 		return rebasePendingTreeWrites(client, vaultId, patched ?? tree);
 	} finally {
 		if (landed) {
+			// Observers hear of this in the same batch as of the tree returned above.
 			client.removeQueries({ queryKey: partKey, exact: true });
+			client.setQueryData(oldKey, false);
 		}
 		if (treeEventBuffers.get(vaultId) === buffer) {
 			treeEventBuffers.delete(vaultId);
@@ -628,6 +642,9 @@ function restoreTree(
 interface VaultsPayload {
 	vaults: Vault[];
 	access_levels?: boolean;
+	/** The tree can be read in pages. Here because this list is always read
+	 *  before the tree, also in a browser that never joined the sync channel. */
+	paged_vault_tree?: boolean;
 }
 
 const vaultsQuery = {
@@ -638,6 +655,7 @@ const vaultsQuery = {
 		// the active vault: deleting/purging a vault only invalidates this key,
 		// so without this the store would keep pointing at the vault the user
 		// just deleted (404ing every request) until a full reload.
+		captureVaultListFeatures(data);
 		reconcileActiveVault(data.vaults);
 		return data;
 	},
@@ -722,6 +740,16 @@ export function useFolders(ofVault?: string | null) {
 	});
 }
 
+/** Whether the tree on show is the copy of last time, not checked with the server
+ *  yet. What it lacks may exist, so nothing may take a name for free by it. */
+export function useTreeIsOld(ofVault?: string | null): boolean {
+	const activeVaultId = useActiveVaultId();
+	return (
+		useQuery<boolean>({ queryKey: treeIsOldKey(ofVault ?? activeVaultId), queryFn: skipToken })
+			.data === true
+	);
+}
+
 /** The rows of a first load still running, for the sidebar; undefined otherwise.
  *  Everything else waits for the whole tree, or it would call an item missing
  *  that has not come yet. */
@@ -746,10 +774,17 @@ export function useTreeSoFar() {
  *  a big vault is. */
 export function useIsNote(id: string | undefined, { enabled }: { enabled: boolean }): boolean {
 	const vaultId = useActiveVaultId();
-	return useQuery({
+	const holdsNote = useCallback((tree: VaultTree) => tree.notes.some((n) => n.id === id), [id]);
+	const listed = useQuery({
+		...vaultTreeQueryOptions(vaultId),
+		enabled: false,
+		select: holdsNote,
+	}).data;
+	const loaded = useQuery({
 		...noteQueryOptions(vaultId, id ?? ""),
 		enabled: enabled && Boolean(vaultId && id),
 	}).isSuccess;
+	return enabled && (listed === true || loaded);
 }
 
 export function useFolderNotes(folder: string, options?: { enabled?: boolean }) {
@@ -1288,10 +1323,15 @@ export function useCreateNote() {
 			});
 		},
 		onError: (err, _vars, ctx) => {
-			if (settledElsewhere(err)) {
+			const superseded = settledElsewhere(err);
+			if (!superseded) {
+				restoreTree(qc, vaultId, ctx?.tree, ctx?.patched);
+			}
+			// `onMutate` cancelled the read that was under way, also on a first load.
+			invalidateVaultTree(qc, vaultId);
+			if (superseded) {
 				return; // the newer op's own patch is what the list should show
 			}
-			restoreTree(qc, vaultId, ctx?.tree, ctx?.patched);
 			if (joinRefused(err, t)) {
 				return;
 			}
@@ -1845,6 +1885,7 @@ export function useAppBootstrap() {
 			qc.setQueryData(["onboarding", "status"], data.onboarding);
 			qc.setQueryData(["capabilities"], data.capabilities);
 			qc.setQueryData(["vaults"], data.vaults);
+			captureVaultListFeatures(data.vaults);
 			// Runs here, not in an effect: parent effects fire AFTER their
 			// children's, so a gate-level effect would land one render too late and
 			// the sidebar's folder/attachment queries would already have gone out

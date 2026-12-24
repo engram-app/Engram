@@ -15,6 +15,7 @@
 
 import { within } from "../lib/within";
 import { rlog } from "../observability/remote-log";
+import { idbAnswer, openIdb } from "./idb";
 import { STORE_WAIT_MS } from "./local-store";
 import type { CrdtOp } from "./op-queue";
 import { wipeMark } from "./wipe-mark";
@@ -23,27 +24,11 @@ const DB_NAME = "engram-crdt-queue";
 const STORE = "ops";
 const DB_VERSION = 1;
 
-/** IndexedDB handle, or null when the API is absent. Opened lazily, once. */
 function openDb(): Promise<IDBDatabase | null> {
-	if (typeof indexedDB === "undefined") {
-		return Promise.resolve(null);
-	}
-	return new Promise((resolve) => {
-		let req: IDBOpenDBRequest;
-		try {
-			req = indexedDB.open(DB_NAME, DB_VERSION);
-		} catch {
-			resolve(null);
-			return;
+	return openIdb(DB_NAME, DB_VERSION, (db) => {
+		if (!db.objectStoreNames.contains(STORE)) {
+			db.createObjectStore(STORE);
 		}
-		req.onupgradeneeded = () => {
-			if (!req.result.objectStoreNames.contains(STORE)) {
-				req.result.createObjectStore(STORE);
-			}
-		};
-		req.onsuccess = () => resolve(req.result);
-		req.onerror = () => resolve(null); // treat any open failure as "no store"
-		req.onblocked = () => resolve(null);
 	});
 }
 
@@ -52,13 +37,7 @@ function tx<T>(
 	mode: IDBTransactionMode,
 	run: (store: IDBObjectStore) => IDBRequest<T>,
 ): Promise<T> {
-	return new Promise((resolve, reject) => {
-		const store = db.transaction(STORE, mode).objectStore(STORE);
-		const req = run(store);
-		req.onsuccess = () => resolve(req.result);
-		req.onerror = () => reject(req.error);
-		store.transaction.onabort = () => reject(store.transaction.error);
-	});
+	return idbAnswer(() => run(db.transaction(STORE, mode).objectStore(STORE)));
 }
 
 /** `read`, or `fallback` if the store does not answer: sending waits for it. */

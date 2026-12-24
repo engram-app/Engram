@@ -14,7 +14,6 @@ defmodule EngramWeb.UserChannel do
 
   alias Engram.Attachments.Direct
   alias Engram.Permissions
-  alias Engram.ServiceConfig
   alias EngramWeb.ChannelGate
 
   # `vault_created` carries the DECRYPTED vault name and `vault_populated`
@@ -67,7 +66,7 @@ defmodule EngramWeb.UserChannel do
       # store that presigns. `features/1` withholds it from an OAuth grant.
       direct_attachments: Direct.enabled?(),
       # The web app reads the vault tree in pages (`Engram.VaultTree`).
-      paged_vault_tree: ServiceConfig.get(:paged_vault_tree, false) == true,
+      paged_vault_tree: Engram.VaultTree.enabled?(),
       # The attachment formats a client may seal for direct upload (spec
       # 2026-12-16 section 8). `features/1` adds 3 for a credential the
       # direct routes accept, with the `attachments_v3` write flag on.

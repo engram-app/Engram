@@ -1,5 +1,6 @@
+import { idbAnswer, openIdb } from "@/crdt/idb";
 import { rememberCrdtDb } from "@/crdt/idb-registry";
-import { LocalStoreError } from "@/crdt/local-store";
+import { LocalStoreError, STORE_WAIT_MS } from "@/crdt/local-store";
 import type { TreeRow } from "./rows";
 import type { SyncState, TreeStore, TreeWrite } from "./sync";
 
@@ -16,26 +17,12 @@ interface Held {
 
 /** Every failure is a `LocalStoreError`, also the throw of a closed handle:
  *  the caller tells "this browser" from "the server" by it. */
-function attempt<T>(
-	run: (resolve: (value: T) => void, reject: (cause: unknown) => void) => void,
-): Promise<T> {
-	return new Promise((resolve, reject) => {
-		const fail = (cause: unknown) => reject(new LocalStoreError(cause));
-		try {
-			run(resolve, fail);
-		} catch (cause) {
-			fail(cause);
-		}
+const orStoreError = <T>(answer: Promise<T>): Promise<T> =>
+	answer.catch((cause: unknown) => {
+		throw new LocalStoreError(cause);
 	});
-}
 
-function ask<T>(start: () => IDBRequest<T>): Promise<T> {
-	return attempt((resolve, reject) => {
-		const req = start();
-		req.onsuccess = () => resolve(req.result);
-		req.onerror = () => reject(req.error);
-	});
-}
+const ask = <T>(start: () => IDBRequest<T>): Promise<T> => orStoreError(idbAnswer(start));
 
 /** Names here are file and folder names, so the sign-out wipe deletes every
  *  database under this prefix. */
@@ -49,25 +36,15 @@ export class IdbTreeStore implements TreeStore {
 	}
 
 	/** Null when this browser has no usable IndexedDB. */
-	static open(vaultId: string): Promise<IdbTreeStore | null> {
+	static async open(vaultId: string): Promise<IdbTreeStore | null> {
 		const name = TREE_IDB_PREFIX + vaultId;
 		rememberCrdtDb(name); // before it exists, or a wipe could miss it
-		return new Promise((resolve) => {
-			let req: IDBOpenDBRequest;
-			try {
-				req = indexedDB.open(name, 1);
-			} catch {
-				resolve(null);
-				return;
-			}
-			req.onupgradeneeded = () => {
-				req.result.createObjectStore(ROWS, { keyPath: "id" }).createIndex(BY_GEN, "gen");
-				req.result.createObjectStore(META);
-			};
-			req.onsuccess = () => resolve(new IdbTreeStore(req.result));
-			req.onerror = () => resolve(null);
-			req.onblocked = () => resolve(null);
-		});
+		const create = (made: IDBDatabase) => {
+			made.createObjectStore(ROWS, { keyPath: "id" }).createIndex(BY_GEN, "gen");
+			made.createObjectStore(META);
+		};
+		const db = await openIdb(name, 1, create, STORE_WAIT_MS);
+		return db && new IdbTreeStore(db);
 	}
 
 	close(): void {
@@ -87,7 +64,7 @@ export class IdbTreeStore implements TreeStore {
 	}
 
 	write({ put, gen, drop, dropOlder, state }: TreeWrite): Promise<void> {
-		return attempt<void>((resolve, reject) => {
+		const written = new Promise<void>((resolve, reject) => {
 			const tx = this.db.transaction([ROWS, META], "readwrite");
 			tx.oncomplete = () => resolve();
 			tx.onabort = () => reject(tx.error);
@@ -110,5 +87,6 @@ export class IdbTreeStore implements TreeStore {
 			}
 			tx.objectStore(META).put(state, STATE);
 		});
+		return orStoreError(written);
 	}
 }

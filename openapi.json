@@ -168,6 +168,12 @@
             "x-struct": null,
             "x-validate": null
           },
+          "paged_vault_tree": {
+            "description": "True when the web app reads the vault tree in pages. Absent on servers that predate it.",
+            "type": "boolean",
+            "x-struct": null,
+            "x-validate": null
+          },
           "requested_at": {
             "description": "Present only when a `user_code` query param is supplied. When the device started this link. Null when the code is invalid.",
             "format": "date-time",

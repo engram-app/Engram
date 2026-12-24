@@ -66,6 +66,11 @@ defmodule EngramWeb.Schemas.VaultsResponse do
           "True when this server supports per-vault access levels and `mcp:read` on OAuth " <>
             "grants and API keys. Absent on servers that predate them."
       },
+      paged_vault_tree: %Schema{
+        type: :boolean,
+        description:
+          "True when the web app reads the vault tree in pages. Absent on servers that predate it."
+      },
       suggested_vault_name: %Schema{
         type: :string,
         nullable: true,

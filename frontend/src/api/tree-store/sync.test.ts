@@ -170,3 +170,34 @@ describe.each(stores)("syncTree on %s", (_name, open) => {
 		expect(await store.rows()).toEqual([]);
 	});
 });
+
+it("drops a row deleted before an interrupted first load resumes", async () => {
+	const rows = new Map([
+		["gone", { seq: 1, dead: false }],
+		["kept", { seq: 2, dead: false }],
+	]);
+	let head = 2;
+	let offline = true;
+	const reply = (list: [string, { dead: boolean }][]): TreePage => ({
+		version: 1,
+		head,
+		next: null,
+		notes: [],
+		attachments: [],
+		folders: list.map(([id, r]) =>
+			r.dead ? { id, deleted: true as const } : { id, name: id, parent_id: null },
+		),
+	});
+	const live = () => reply([...rows].filter(([, r]) => !r.dead));
+	const api: TreeApi = {
+		top: () => Promise.resolve(live()),
+		page: () => (offline ? Promise.reject(new Error("offline")) : Promise.resolve(live())),
+		changes: (since) => Promise.resolve(reply([...rows].filter(([, r]) => r.seq > since))),
+	};
+	const store = new MemoryTreeStore();
+	await expect(syncTree(store, api)).rejects.toThrow("offline");
+	rows.set("gone", { seq: ++head, dead: true });
+	offline = false;
+	await syncTree(store, api);
+	expect(toVaultTree(await store.rows()).folders.map((f) => f.name)).toEqual(["kept"]);
+});

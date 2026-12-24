@@ -13,8 +13,8 @@ let direct = false;
 // join reply lists more, so an older server is only ever sent format 2.
 let formats: unknown = [2];
 
-// The paged vault tree. Remembered across loads: the tree is read before the
-// join reply is here.
+// The paged vault tree. Remembered across loads: the tree can be read before any
+// reply is here.
 const PAGED_TREE_KEY = "engram-paged-tree";
 
 function rememberPagedTree(on: boolean): void {
@@ -26,6 +26,14 @@ function rememberPagedTree(on: boolean): void {
 		}
 	} catch {
 		// Storage blocked: the whole-tree read stays.
+	}
+}
+
+/** Record what the vault list (`GET /vaults`, or in `/bootstrap`) says of the tree.
+ *  A list without it (an older server) leaves the state as it was. */
+export function captureVaultListFeatures(list: { paged_vault_tree?: unknown }): void {
+	if (typeof list.paged_vault_tree === "boolean") {
+		rememberPagedTree(list.paged_vault_tree);
 	}
 }
 

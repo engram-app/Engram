@@ -47,11 +47,12 @@ export function ContextMenu({ actions, position, onPick, onClose }: Props) {
 						key={a.id}
 						type="button"
 						role="menuitem"
+						disabled={a.disabled}
 						onClick={() => {
 							onPick(a.id);
 							onClose();
 						}}
-						className={`flex w-full items-center gap-2 rounded-sm px-2 py-1 text-left text-sm hover:bg-accent ${
+						className={`flex w-full items-center gap-2 rounded-sm px-2 py-1 text-left text-sm hover:bg-accent disabled:pointer-events-none disabled:opacity-50 ${
 							// Destructive keeps its red on hover — recolouring it to
 							// accent-foreground would drop the one cue that this item
 							// is the dangerous one, exactly when the cursor is on it.

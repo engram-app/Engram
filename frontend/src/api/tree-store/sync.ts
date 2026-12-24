@@ -124,8 +124,10 @@ export async function syncTree(
 
 	if (api.top && state.walk && !state.walk.cursor && state.walkedAt === null) {
 		const page = checked(await api.top());
-		// The walk brings these rows again; this reply's head is the first one.
-		await save(page, { ...state, walk: { ...state.walk, head: page.head } }, false);
+		// The walk brings these rows again. The FIRST head stays, also when an earlier
+		// try stopped right here: a row it stored may have been deleted since.
+		const head = state.walk.head ?? page.head;
+		await save(page, { ...state, walk: { ...state.walk, head } }, false);
 	}
 
 	let walks = 0;

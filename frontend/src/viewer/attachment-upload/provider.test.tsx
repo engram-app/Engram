@@ -12,9 +12,17 @@ let mockLimits: Record<string, number | null> = {
 // undefined = the attachments list has not loaded yet.
 let mockAttachments: { path: string; size_bytes: number }[] | undefined;
 let mockAttachmentsError = false;
+// The list on show is last visit's.
+let mockOld = false;
+const refetchList = vi.fn(() => Promise.resolve());
 vi.mock("@/api/queries", () => ({
 	useFolders: () => ({ data: [{ name: "docs" }] }),
-	useAttachments: () => ({ data: mockAttachments, isError: mockAttachmentsError }),
+	useAttachments: () => ({
+		data: mockAttachments,
+		isError: mockAttachmentsError,
+		refetch: refetchList,
+	}),
+	useTreeIsOld: () => mockOld,
 	useUploadAttachment: () => ({ mutateAsync }),
 	useCapabilities: () => ({ data: { tier: "free", limits: mockLimits, plan_limits: {} } }),
 }));
@@ -65,6 +73,7 @@ beforeEach(() => {
 	mockLimits = { max_file_bytes: null, attachment_bytes_cap: null };
 	mockAttachments = [{ path: "docs/a.png", size_bytes: 3 }];
 	mockAttachmentsError = false;
+	mockOld = false;
 });
 
 describe("AttachmentUploadProvider plan limits", () => {
@@ -325,6 +334,45 @@ describe("AttachmentUploadProvider drops", () => {
 			rerender(tree());
 			expect(await screen.findByTestId("dialog")).toHaveTextContent("a.png");
 		});
+
+		// A file added on another device since is not in last visit's list.
+		it("a drop waits while the list is last visit's", async () => {
+			mockAttachments = [];
+			mockOld = true;
+			mutateAsync.mockResolvedValue({});
+			const { rerender } = render(tree());
+			fireEvent.click(screen.getByText("drop"));
+			await act(async () => {
+				await Promise.resolve();
+			});
+			expect(mutateAsync).not.toHaveBeenCalled();
+			mockAttachments = [{ path: "docs/a.png", size_bytes: 3 }];
+			mockOld = false;
+			rerender(tree());
+			await waitFor(() =>
+				expect(mutateAsync).toHaveBeenCalledWith(
+					expect.objectContaining({ path: expect.stringMatching(/^docs\/a \d+\.png$/u) }),
+				),
+			);
+		});
+
+		it.each([
+			["nothing is loaded", undefined, false],
+			["last visit's list is on show", [], true],
+		])(
+			"after a failed read, with %s, a drop is refused and the list read again",
+			async (_when, list, old) => {
+				mockAttachments = list;
+				mockOld = old;
+				mockAttachmentsError = true;
+				render(tree());
+				fireEvent.click(screen.getByText("drop"));
+				const { toast } = await import("sonner");
+				await waitFor(() => expect(toast.error).toHaveBeenCalled());
+				expect(refetchList).toHaveBeenCalled();
+				expect(mutateAsync).not.toHaveBeenCalled();
+			},
+		);
 
 		it("a list that fails to load uploads nothing and says so", async () => {
 			mockAttachments = undefined;

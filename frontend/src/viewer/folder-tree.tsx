@@ -38,7 +38,13 @@ import { TreeRowVirtualized } from "./tree/tree-row-virtualized";
 import { parseItemId, ROOT_ID } from "./tree/types";
 import { useEngramTree } from "./tree/use-engram-tree";
 import { ActionDrawer } from "./tree-actions/action-drawer";
-import { type ActionId, actionsFor, selectionActions } from "./tree-actions/action-list";
+import {
+	type Action,
+	type ActionId,
+	actionsFor,
+	selectionActions,
+	whileLoading,
+} from "./tree-actions/action-list";
 import { ContextMenu } from "./tree-actions/context-menu";
 import { DeleteConfirm } from "./tree-actions/delete-confirm";
 import { nextCopyName } from "./tree-actions/duplicate";
@@ -76,7 +82,12 @@ type DialogState =
 export default function FolderTree() {
 	const { t, tn } = useT();
 	const soFar = useTreeSoFar();
-	const { data: folders = soFar?.folders, isLoading, isError } = useFolders();
+	const { data: wholeFolders, isLoading, isError } = useFolders();
+	const folders = wholeFolders ?? soFar?.folders;
+	// A first load still running. A folder can hold far more than is here, so
+	// nothing may delete, move or rename by it.
+	const partial = wholeFolders === undefined && soFar !== undefined;
+	const offered = partial ? whileLoading : (actions: readonly Action[]) => actions;
 	// Every note in the vault, in one array. These three hooks are all views of
 	// the SAME `['vault-tree']` query, so this is one fetch and one observer set
 	// — and the loader below can answer "what is in this folder" synchronously
@@ -211,7 +222,11 @@ export default function FolderTree() {
 		scrollParentRef: scrollRef,
 		onRenameCommit,
 		onMove,
+		canEdit: !partial,
 		onDelete: (ids) => {
+			if (partial) {
+				return;
+			}
 			const targets = actionableSelection(ids);
 			if (targets.length > 0) {
 				openDelete(targets);
@@ -713,7 +728,7 @@ export default function FolderTree() {
 			</p>
 		);
 	}
-	if (isError && !soFar) {
+	if (isError && !folders) {
 		return (
 			<p data-testid="folder-tree-root" className="flex-1 px-3 py-2 text-destructive text-xs">
 				{t("Failed to load folders.")}
@@ -733,6 +748,13 @@ export default function FolderTree() {
 
 	return (
 		<>
+			{partial ? (
+				<p role="status" className="px-3 py-1 text-muted-foreground text-xs">
+					{isError
+						? t("Some of your files could not be loaded. Reload the page to try again.")
+						: t("Still loading your files…")}
+				</p>
+			) : null}
 			<ScrollArea
 				viewportRef={scrollRef}
 				// The rows are the tab stops; the viewport scrolls to the focused one.
@@ -813,14 +835,14 @@ export default function FolderTree() {
 			)}
 			{dialog.kind === "context" && (
 				<ContextMenu
-					actions={
+					actions={offered(
 						dialog.selection
 							? selectionActions(
 									dialog.selection.map(kindOf).filter((k) => k !== "root"),
 									{ tn },
 								)
-							: actionsFor({ kind: kindOf(dialog.itemId) })
-					}
+							: actionsFor({ kind: kindOf(dialog.itemId) }),
+					)}
 					position={dialog.position}
 					onPick={(actionId) =>
 						dialog.selection
@@ -836,7 +858,7 @@ export default function FolderTree() {
 			{dialog.kind === "drawer" && (
 				<ActionDrawer
 					title={titleForItem(dialog.itemId)}
-					actions={actionsFor({ kind: kindOf(dialog.itemId) })}
+					actions={offered(actionsFor({ kind: kindOf(dialog.itemId) }))}
 					onPick={(actionId) => handleActionPick(actionId, dialog.itemId)}
 					// Same reasoning as the context menu above.
 					onClose={() => setDialog((prev) => (prev.kind === "drawer" ? { kind: "none" } : prev))}

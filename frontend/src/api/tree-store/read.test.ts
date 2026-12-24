@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { wipeCrdtIndexedDb } from "@/crdt/idb-wipe";
+import { STORE_WAIT_MS } from "@/crdt/local-store";
 import { ApiError } from "../client";
 import type { VaultTree } from "../queries";
 import { TREE_IDB_PREFIX } from "./idb";
@@ -32,7 +33,7 @@ const reply = (over: object) => ({
 });
 const asked = () => get.mock.calls.map(([path]) => path);
 const names = (tree: VaultTree) => tree.notes.map((n) => n.path).sort();
-const progress = { whole: vi.fn(), part: vi.fn() };
+const progress = { wanted: vi.fn(), whole: vi.fn(), part: vi.fn() };
 const paths = async () => names(await readTreeCopy(VAULT, signal, progress));
 
 /** Two pages of one note each, then no changes. */
@@ -54,11 +55,15 @@ beforeEach(async () => {
 	get.mockReset();
 	progress.whole.mockReset();
 	progress.part.mockReset();
+	// As the tree query: not wanted once something is shown.
+	progress.wanted.mockReset();
+	progress.wanted.mockImplementation(() => progress.whole.mock.calls.length === 0);
 	get.mockImplementation(async (path: string) => serve(path));
 });
 
 afterEach(() => {
 	vi.unstubAllGlobals();
+	vi.useRealTimers();
 });
 
 it("reads the vault once, then only what changed", async () => {
@@ -121,4 +126,33 @@ it("shows a first load as it comes, and the last copy at once after that", async
 	await expect(paths()).rejects.toThrow("offline");
 	expect(progress.whole.mock.calls.map(([tree]) => names(tree))).toEqual([["a.md", "b.md"]]);
 	expect(progress.part).not.toHaveBeenCalled();
+});
+
+it("shows the last copy while another tab holds the lock", async () => {
+	await paths();
+	vi.stubGlobal("navigator", { locks: { request: () => new Promise(() => undefined) } });
+	get.mockClear();
+	paths().catch(() => undefined);
+	await vi.waitFor(() => expect(progress.whole).toHaveBeenCalled());
+	expect(names(progress.whole.mock.calls[0]?.[0])).toEqual(["a.md", "b.md"]);
+	expect(asked()).toEqual([]);
+});
+
+it("does not build the last copy when nobody waits for it", async () => {
+	await paths();
+	progress.wanted.mockReturnValue(false);
+	expect(await paths()).toEqual(["a.md", "b.md"]);
+	expect(progress.whole).not.toHaveBeenCalled();
+});
+
+it("uses the copy in memory when IndexedDB never answers", async () => {
+	vi.useFakeTimers();
+	const late = { onsuccess: () => undefined, result: { close: vi.fn() } };
+	vi.stubGlobal("indexedDB", { open: () => late });
+	const read = readTreeCopy("v-slow", signal, progress);
+	await vi.advanceTimersByTimeAsync(STORE_WAIT_MS);
+	expect(names(await read)).toEqual(["a.md", "b.md"]);
+
+	late.onsuccess(); // too late to use, and open it would block the wipe
+	expect(late.result.close).toHaveBeenCalled();
 });
