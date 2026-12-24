@@ -1085,9 +1085,24 @@ export default {
 	"Enter the code we sent to confirm your new email.": "输入我们发送的验证码以确认你的新邮箱。",
 	"New email": "新邮箱",
 	"Update email": "更新邮箱",
+	"Export your data": "导出你的数据",
+	"You get one zip per vault, with all its notes and files.":
+		"每个仓库会生成一个压缩包，包含所有笔记和文件。",
+	"We make your export in the background. Large vaults take longer.":
+		"我们会在后台进行导出。大型仓库需要更长时间。",
+	"We email you when it is ready. You can close this page.":
+		"准备好后，我们会发送邮件通知。您可以关闭此页面。",
+	"Come back to this page to see when it is ready.": "稍后返回此页面查看导出进度。",
+	"Download it here within 3 days. After that we delete it.":
+		"请在3天内在此处下载。之后我们会删除。",
+	"Your plan includes one export.": "您的套餐包含一次导出。",
+	"You can export once every 24 hours.": "您可以每24小时导出一次。",
+	"Start export": "开始导出",
 	Export: "导出",
 	"Exporting...": "导出中...",
 	"Could not start the export. Try again.": "无法开始导出。请重试。",
+	"We are making your export. We will email you when it is ready.":
+		"我们正在导出您的数据。准备好后，我们会发送邮件通知。",
 	"We are making your export. You can close this page and come back.":
 		"正在为您导出。您可以关闭此页面稍后返回。",
 	"One of your vaults is too large to export.": "你的一个仓库太大，无法导出。",
@@ -1099,7 +1114,6 @@ export default {
 	"Ready until {date}.": "可用时间至 {date}。",
 	"Download {name}": "下载 {name}",
 	"Could not download the export. Try again.": "无法下载导出文件。请重试。",
-	"Export your data": "导出你的数据",
 	"Get a zip of all notes and files in each vault.": "获取每个仓库的所有笔记和文件的压缩包。",
 	"Download a copy first. Deleting your account deletes the export too.":
 		"先下载一份副本。删除你的账号也会删除导出的数据。",

@@ -1086,9 +1086,24 @@ export default {
 	"Enter the code we sent to confirm your new email.": "輸入我們發送至你的新郵件地址的驗證碼。",
 	"New email": "新郵件地址",
 	"Update email": "更新郵件地址",
+	"Export your data": "匯出你的資料",
+	"You get one zip per vault, with all its notes and files.":
+		"每個儲存庫會產生一個壓縮檔，包含所有筆記和檔案。",
+	"We make your export in the background. Large vaults take longer.":
+		"我們會在背景中進行匯出。大型儲存庫需要較長時間。",
+	"We email you when it is ready. You can close this page.":
+		"匯出完成時，我們會發送電子郵件。您可以關閉此頁面。",
+	"Come back to this page to see when it is ready.": "返回此頁面查看匯出進度。",
+	"Download it here within 3 days. After that we delete it.":
+		"請在 3 天內在此處下載。之後我們會刪除它。",
+	"Your plan includes one export.": "您的方案包含一次匯出。",
+	"You can export once every 24 hours.": "您可以每 24 小時匯出一次。",
+	"Start export": "開始匯出",
 	Export: "匯出",
 	"Exporting...": "匯出中...",
 	"Could not start the export. Try again.": "匯出失敗。請重試。",
+	"We are making your export. We will email you when it is ready.":
+		"我們正在進行匯出。匯出完成時，我們會發送電子郵件。",
 	"We are making your export. You can close this page and come back.":
 		"我們正在匯出您的資料。您可以關閉此頁面稍後再回來。",
 	"One of your vaults is too large to export.": "您的其中一個儲存庫太大，無法匯出。",
@@ -1101,7 +1116,6 @@ export default {
 	"Ready until {date}.": "可用時間至 {date}。",
 	"Download {name}": "下載 {name}",
 	"Could not download the export. Try again.": "下載匯出檔案失敗。請重試。",
-	"Export your data": "匯出你的資料",
 	"Get a zip of all notes and files in each vault.": "取得每個儲存庫中所有筆記和檔案的壓縮包。",
 	"Download a copy first. Deleting your account deletes the export too.":
 		"先下載一份副本。刪除你的帳號也會刪除匯出檔案。",

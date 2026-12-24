@@ -1220,9 +1220,25 @@ export default {
 		"Wprowadź kod, który wysłaliśmy, aby potwierdzić nowy adres e-mail.",
 	"New email": "Nowy adres e-mail",
 	"Update email": "Zaktualizuj adres e-mail",
+	"Export your data": "Eksportuj swoje dane",
+	"You get one zip per vault, with all its notes and files.":
+		"Otrzymasz jeden plik ZIP dla każdego sejfu, zawierający wszystkie notatki i pliki.",
+	"We make your export in the background. Large vaults take longer.":
+		"Eksportujemy dane w tle. Duże sejfy wymagają więcej czasu.",
+	"We email you when it is ready. You can close this page.":
+		"Wyślemy Ci e-mail, gdy będzie gotowe. Możesz zamknąć tę stronę.",
+	"Come back to this page to see when it is ready.":
+		"Wróć do tej strony, aby sprawdzić, kiedy będzie gotowe.",
+	"Download it here within 3 days. After that we delete it.":
+		"Pobierz go tutaj w ciągu 3 dni. Po tym czasie go usuwamy.",
+	"Your plan includes one export.": "Twój plan obejmuje jeden eksport.",
+	"You can export once every 24 hours.": "Możesz eksportować raz na 24 godziny.",
+	"Start export": "Rozpocznij eksport",
 	Export: "Eksport",
 	"Exporting...": "Eksportowanie...",
 	"Could not start the export. Try again.": "Nie udało się rozpocząć eksportu. Spróbuj ponownie.",
+	"We are making your export. We will email you when it is ready.":
+		"Przygotowujemy Twój eksport. Wyślemy Ci e-mail, gdy będzie gotowe.",
 	"We are making your export. You can close this page and come back.":
 		"Przygotowujemy eksport. Możesz zamknąć tę stronę i wrócić.",
 	"One of your vaults is too large to export.": "Jeden z twoich sejfów jest zbyt duży do eksportu.",
@@ -1236,7 +1252,6 @@ export default {
 	"Ready until {date}.": "Dostępne do {date}.",
 	"Download {name}": "Pobierz {name}",
 	"Could not download the export. Try again.": "Nie udało się pobrać eksportu. Spróbuj ponownie.",
-	"Export your data": "Eksportuj swoje dane",
 	"Get a zip of all notes and files in each vault.":
 		"Pobierz archiwum ze wszystkimi notatkami i plikami w każdym sejfie.",
 	"Download a copy first. Deleting your account deletes the export too.":
