@@ -817,12 +817,15 @@ defmodule Engram.Folders do
   # back are returned as created entries for `broadcast_created/4` (peers
   # re-poll `/folders/explicit`). Markers on: none, `restore_markers/3` does it.
   defp restore_rows(user, vault, op_id) do
+    # Each page is back at once, so clients hear of it even if a later one fails.
+    reread = fn -> broadcast_reread(user, vault) end
+
     if MarkerStop.on?() do
       # Revived explicit rows and the live rows an explicit one merged into.
-      {_n, ids} = Rows.restore_op_explicit(user, vault.id, op_id)
+      {_n, ids} = Rows.restore_op_explicit(user, vault.id, op_id, reread)
       restored_entries(user, vault, ids)
     else
-      _ = Rows.restore_op(user, vault.id, op_id)
+      _ = Rows.restore_op_explicit(user, vault.id, op_id, reread)
       []
     end
   end
@@ -835,11 +838,14 @@ defmodule Engram.Folders do
     for {id, name} <- live, do: %{created: true, id: id, name: name}
   end
 
-  # Past one batch, no event per folder: a `folders.batch` that names none
-  # has every client re-read the list.
+  # A `folders.batch` that names none has every client re-read the list.
+  defp broadcast_reread(user, vault),
+    do: broadcast_batch(user, vault, %{op: "create", folders: []})
+
+  # Past one batch, no event per folder.
   defp broadcast_restored(user, vault, entries) do
     if length(entries) > Notes.max_batch_folders(),
-      do: broadcast_batch(user, vault, %{op: "create", folders: []}),
+      do: broadcast_reread(user, vault),
       else: broadcast_created(user, vault, entries, nil)
   end
 

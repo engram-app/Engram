@@ -1777,19 +1777,27 @@ defmodule Engram.Folders.Rows do
   merged into (it stays deleted; its flag moves there). What a caller tells
   peers about (`Engram.Folders.restore_op/3`). Any of these moves the vault
   seq once (an empty explicit folder coming back moves no notes row).
+  `after_page` runs after each page but the last, whose rows are back even if
+  a later page fails.
   """
-  @spec restore_op_explicit(map(), Ecto.UUID.t(), Ecto.UUID.t()) ::
+  @spec restore_op_explicit(map(), Ecto.UUID.t(), Ecto.UUID.t(), (-> term())) ::
           {non_neg_integer(), [Ecto.UUID.t()]}
-  def restore_op_explicit(user, vault_id, op_id),
-    do: restore_pages(user, vault_id, op_id, %{}, {0, []})
+  def restore_op_explicit(user, vault_id, op_id, after_page \\ fn -> :ok end),
+    do: restore_pages(user, vault_id, op_id, after_page, %{}, {0, []})
 
   # `placed`: every row handled so far, to where it went (`:skip`: nowhere).
-  defp restore_pages(user, vault_id, op_id, placed, {n, explicit}) do
+  defp restore_pages(user, vault_id, op_id, after_page, placed, {n, explicit}) do
     {placed, page_n, page_explicit, more?} =
       Repo.with_tenant!(user.id, fn -> restore_page(user.id, vault_id, op_id, placed) end)
 
     acc = {n + page_n, Enum.uniq(page_explicit ++ explicit)}
-    if more?, do: restore_pages(user, vault_id, op_id, placed, acc), else: acc
+
+    if more? do
+      _ = after_page.()
+      restore_pages(user, vault_id, op_id, after_page, placed, acc)
+    else
+      acc
+    end
   end
 
   defp restore_page(user_id, vault_id, op_id, placed) do
@@ -1817,11 +1825,12 @@ defmodule Engram.Folders.Rows do
     live = targets |> Map.values() |> live_ids()
     known = Map.new(targets, fn {p, to} -> {p, if(to in live, do: to, else: :skip)} end)
 
-    {moves, placed_now} =
+    {moves, placed_now, _taken} =
       page
       |> Enum.chunk_by(&elem(&1, 0))
-      |> Enum.reduce({[], known}, fn level, {moves, placed} ->
-        found = place_level(user_id, vault_id, Enum.map(level, &elem(&1, 1)), placed)
+      |> Enum.reduce({[], known, %{}}, fn level, {moves, placed, taken} ->
+        {found, taken} =
+          place_level(user_id, vault_id, Enum.map(level, &elem(&1, 1)), placed, taken)
 
         {found ++ moves,
          Map.merge(
@@ -1829,7 +1838,7 @@ defmodule Engram.Folders.Rows do
            Map.new(found, fn {row, how, to} ->
              {row.id, if(how == :revive, do: row.id, else: to)}
            end)
-         )}
+         ), taken}
       end)
 
     # An explicit row that merges into a live sibling makes it explicit (the
@@ -1911,22 +1920,30 @@ defmodule Engram.Folders.Rows do
   # Where each deleted row of one depth goes, as `{row, how, to}`: `:skip`
   # (its parent did not come back), `:merge` (the live row `to` holds its
   # place) or `:revive` (under `to`).
-  defp place_level(user_id, vault_id, rows, placed) do
+  defp place_level(user_id, vault_id, rows, placed, taken) do
     {skipped, rows} =
       rows
       |> Enum.map(&{&1, &1.parent_id && Map.fetch!(placed, &1.parent_id)})
       |> Enum.split_with(&match?({_, :skip}, &1))
 
+    # Places this page already gave out count too: one op can hold two rows of
+    # one name (deleted, made again, deleted by a later walk).
     taken =
-      live_children(user_id, vault_id, for({row, parent} <- rows, do: {parent, row.name_hmac}))
+      user_id
+      |> live_children(vault_id, for({row, parent} <- rows, do: {parent, row.name_hmac}))
+      |> Map.merge(taken)
 
-    Enum.map(skipped, fn {row, _} -> {row, :skip, :skip} end) ++
-      Enum.map(rows, fn {row, parent} ->
-        case taken[{parent, row.name_hmac}] do
-          nil -> {row, :revive, parent}
-          id -> {row, :merge, id}
+    {found, taken} =
+      Enum.map_reduce(rows, taken, fn {row, parent}, taken ->
+        key = {parent, row.name_hmac}
+
+        case taken[key] do
+          nil -> {{row, :revive, parent}, Map.put(taken, key, row.id)}
+          id -> {{row, :merge, id}, taken}
         end
       end)
+
+    {Enum.map(skipped, fn {row, _} -> {row, :skip, :skip} end) ++ found, taken}
   end
 
   # `live_child/3` for many `{parent_id, name_hmac}` keys: `%{key => id}`. One

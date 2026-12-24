@@ -204,6 +204,36 @@ defmodule Engram.Workers.ToolFolderCleanupTest do
     assert live(u, second) == ["Ideas", "app", "app/src"]
   end
 
+  test "a vault that fails half way counts and names what is gone", %{user: u, vault: v} do
+    store(u, v, ["app/node_modules/a", "app/node_modules/b"])
+
+    # Dies on the last page, the top folder's.
+    Repo.query!("""
+    CREATE FUNCTION pg_temp.cut() RETURNS trigger LANGUAGE plpgsql AS
+    $$ BEGIN RAISE EXCEPTION 'cut'; END $$
+    """)
+
+    [top] =
+      Repo.with_tenant!(u.id, fn ->
+        ids = Engram.Folders.Rows.ids_by_path(u, v.id, ["app/node_modules"])
+        Map.values(ids)
+      end)
+
+    Repo.query!("""
+    CREATE TRIGGER cut BEFORE UPDATE ON folders FOR EACH ROW
+    WHEN (OLD.id = '#{top}' AND NEW.deleted_at IS NOT NULL) EXECUTE FUNCTION pg_temp.cut()
+    """)
+
+    log = run("on", [rows: 1] ++ @floor_raised)
+    assert live(u, v) == ["app", "app/node_modules"]
+
+    vault_line =
+      log |> String.split("\n") |> Enum.find(&(&1 =~ "cleanup vault failed=1 removed=2"))
+
+    assert vault_line =~ Engram.Crypto.HMAC.hash_id(to_string(v.id))
+    assert vault_line =~ op_id()
+  end
+
   test "a vault that fails is tried again, three walks at most", %{user: u, vault: v} do
     store(u, v, @tree)
 

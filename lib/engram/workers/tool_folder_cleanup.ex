@@ -146,7 +146,7 @@ defmodule Engram.Workers.ToolFolderCleanup do
 
   # Saved after each vault that held any, and each page (`walk/2`).
   defp step(run, user, vault, id, opts) do
-    counts = clean(run, user, vault, opts)
+    counts = clean(run, user, vault, id, opts)
     run = %{run | "after" => id, "totals" => add(run["totals"], counts)}
     if counts != %{}, do: :ok = Cursor.put(@cursor, run)
     run
@@ -175,12 +175,15 @@ defmodule Engram.Workers.ToolFolderCleanup do
   end
 
   # One unreadable vault is counted and the run goes on.
-  defp clean(run, user, vault, opts) do
+  defp clean(run, user, vault, id, opts) do
     case NoteScan.safe(fn -> clean_vault(run, user, vault, opts) end) do
       {:error, _reason} ->
         Logger.warning(
           "tool folder cleanup vault failed",
-          Metadata.with_category(:warning, :data, op_id: run["op_id"])
+          Metadata.with_category(:warning, :data,
+            op_id: run["op_id"],
+            vault_id: HMAC.hash_id(to_string(id))
+          )
         )
 
         %{"failed" => 1}
@@ -232,21 +235,31 @@ defmodule Engram.Workers.ToolFolderCleanup do
   # Deepest first, so a folder's own are gone when its turn comes. A page is
   # one depth: two rows of a chain never share a transaction.
   defp remove(%{"mode" => "on", "op_id" => op_id}, user, vault, rows, opts) do
-    removed =
+    pages =
       rows
       |> Enum.group_by(& &1.depth, & &1.id)
       |> Enum.sort(:desc)
       |> Enum.flat_map(fn {_depth, ids} ->
         Enum.chunk_every(ids, Keyword.get(opts, :rows, @rows))
       end)
-      |> Enum.reduce(0, fn ids, n ->
-        n +
-          Repo.with_tenant!(user.id, fn ->
-            Rows.soft_delete_bare(user, vault.id, ids, op_id, &ToolFolders.in_tool_folder?/1)
-          end)
-      end)
 
-    %{"removed" => removed, "kept" => length(rows) - removed}
+    remove_pages(pages, 0, length(rows), fn ids ->
+      Repo.with_tenant!(user.id, fn ->
+        Rows.soft_delete_bare(user, vault.id, ids, op_id, &ToolFolders.in_tool_folder?/1)
+      end)
+    end)
+  end
+
+  defp remove_pages([], removed, all, _delete),
+    do: %{"removed" => removed, "kept" => all - removed}
+
+  # A page that fails ends the vault for this walk. The pages before it are
+  # gone, so they are counted, and the vault's line names it for an undo.
+  defp remove_pages([ids | rest], removed, all, delete) do
+    case NoteScan.safe(fn -> delete.(ids) end) do
+      {:error, _reason} -> %{"removed" => removed, "failed" => 1}
+      n -> remove_pages(rest, removed + n, all, delete)
+    end
   end
 
   defp add(a, b), do: Map.merge(a, b, fn _key, x, y -> x + y end)

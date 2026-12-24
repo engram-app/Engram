@@ -209,6 +209,22 @@ defmodule Engram.Folders.RowsTest do
       assert Enum.all?(rows(u, v), &is_nil(&1.deleted_at))
     end
 
+    # Deleted, made again, deleted by a later walk of the same op.
+    for {again, back} <- [{"T/M/a", 1}, {"T/M", 2}] do
+      test "two rows of one op and one name come back as one (#{again})", ctx do
+        %{user: u, vault: v, fk: fk} = ctx
+        op = Ecto.UUID.generate()
+
+        for path <- ["T/M", unquote(again)] do
+          ensure!(u, v, "T/M/a")
+          in_tenant(u, fn -> Rows.soft_delete(u, v.id, [path], op) end)
+        end
+
+        assert Rows.restore_op(u, v.id, op) == unquote(back)
+        assert by_path(u, v, fk).("T/M/a")
+      end
+    end
+
     # 5,000 rows a transaction, 1,000 a lookup (`@restore_page`).
     test "an op past one page comes back, the taken names merged", ctx do
       %{user: u, vault: v, fk: fk} = ctx
@@ -225,7 +241,13 @@ defmodule Engram.Folders.RowsTest do
       taken = ensure!(u, v, "Top/p7")
 
       # Top and p7 are taken; what was under p7 lands in the live one.
-      assert Rows.restore_op(u, v.id, op) == before - 2
+      me = self()
+      page = fn -> send(me, {:page, length(Enum.reject(rows(u, v), & &1.deleted_at))}) end
+      assert {back, _} = Rows.restore_op_explicit(u, v.id, op, page)
+      assert back == before - 2
+      # Told once, with the first page already back.
+      assert_received {:page, n} when n > 4_900 and n < before
+      refute_received {:page, _}
       live = u |> rows(v) |> Enum.filter(&is_nil(&1.deleted_at))
       assert length(live) == before
       assert %{parent_id: ^taken} = by_path(u, v, fk).("Top/p7/a")
