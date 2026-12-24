@@ -601,7 +601,7 @@ defmodule Engram.MCP.HandlersTest do
           actor: "api"
         )
 
-      assert {:error, "Invalid cursor" <> _} =
+      assert {:error, {:invalid_cursor, "Invalid cursor" <> _}} =
                Handlers.handle("list_folder", user, vault, %{"folder" => "S", "cursor" => "x"})
     end
   end

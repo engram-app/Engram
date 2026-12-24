@@ -279,7 +279,7 @@ defmodule Engram.MCP.Handlers do
 
       {:error, :invalid_cursor} ->
         ToolError.error(
-          :invalid_arguments,
+          :invalid_cursor,
           "unknown cursor: pass next_cursor exactly as returned, or leave it out to start over"
         )
     end
@@ -327,8 +327,11 @@ defmodule Engram.MCP.Handlers do
       folders = for {{:folder, _}, f} <- extras, do: f
       render_folder({:ok, notes, atts, Enum.sort_by(folders, & &1["folder"]), next}, folder)
     else
-      {:error, :invalid_cursor} -> {:error, "Invalid cursor: restart list_folder without one."}
-      error -> render_folder(error, folder)
+      {:error, :invalid_cursor} ->
+        ToolError.error(:invalid_cursor, "Invalid cursor: restart list_folder without one.")
+
+      error ->
+        render_folder(error, folder)
     end
   end
 
@@ -2996,6 +2999,8 @@ defmodule Engram.MCP.Handlers do
 
   defp get_notes(user, vault, args, mode) do
     paths = args["paths"] || []
+    # Some models fill every optional field: an empty section is no section.
+    args = if args["section"] == "", do: Map.delete(args, "section"), else: args
     section = args["section"]
     outline? = args["outline"] == true
 
@@ -3003,20 +3008,28 @@ defmodule Engram.MCP.Handlers do
     # schema validator (mcp_controller.ex). The checks left are the ones the
     # schema does NOT declare.
     cond do
+      # A script that reads whatever a folder holds asks for nothing when the
+      # folder is empty. That is an empty answer, not a failed call.
       paths == [] ->
-        {:error, "paths must be a non-empty array"}
+        read_page(user, vault, [], Map.drop(args, ["section", "cursor"]), mode)
 
       length(paths) > 20 ->
-        {:error, "Too many paths (max 20). Split into multiple calls."}
+        ToolError.error(
+          :invalid_arguments,
+          "Too many paths (max 20). Split into multiple calls."
+        )
 
       is_binary(section) and outline? ->
-        {:error, "Pass section or outline, not both"}
+        ToolError.error(:invalid_arguments, "Pass section or outline, not both")
 
       is_binary(section) and String.trim(section) == "" ->
-        {:error, "section must name a heading, e.g. \"Todo\""}
+        ToolError.error(:invalid_arguments, "section must name a heading, e.g. \"Todo\"")
 
       is_binary(section) and length(paths) > 1 ->
-        {:error, "section reads one note at a time; pass a single path"}
+        ToolError.error(
+          :invalid_arguments,
+          "section reads one note at a time; pass a single path"
+        )
 
       true ->
         read_page(user, vault, paths, args, mode)
@@ -3035,7 +3048,7 @@ defmodule Engram.MCP.Handlers do
     case Pager.decode(scope, args["cursor"]) do
       {:error, :invalid_cursor} ->
         ToolError.error(
-          :invalid_arguments,
+          :invalid_cursor,
           "unknown cursor: repeat the same call with next_cursor exactly as returned, or " <>
             "leave cursor out to start over"
         )
@@ -3155,7 +3168,12 @@ defmodule Engram.MCP.Handlers do
     # Each entry's text is iodata until here. :plain joins it into the text
     # block (the one copy of every body); :wire keeps the escaped bodies as
     # pieces of one JSON string and escapes only the headers around them.
-    text = Enum.intersperse(Enum.map(rendered, &elem(&1, 0)) ++ more, "\n\n---\n\n")
+    texts =
+      if rendered == [],
+        do: ["No paths were given, so no notes were read."],
+        else: Enum.map(rendered, &elem(&1, 0))
+
+    text = Enum.intersperse(texts ++ more, "\n\n---\n\n")
 
     text =
       if ctx.mode == :wire,

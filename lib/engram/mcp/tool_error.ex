@@ -27,7 +27,7 @@ defmodule Engram.MCP.ToolError do
     path_conflict version_conflict invalid_path invalid_arguments
     note_not_found note_too_large notes_cap_exceeded rate_limited tool_error
     attachment_not_found section_not_found folder_not_found note_state_drift
-    folder_unavailable invalid_canvas note_path
+    folder_unavailable invalid_canvas note_path invalid_cursor
   )a
 
   @meta_key "engram.page/error_code"
@@ -55,6 +55,7 @@ defmodule Engram.MCP.ToolError do
           | :folder_unavailable
           | :invalid_canvas
           | :note_path
+          | :invalid_cursor
   @type meta :: %{String.t() => String.t() | [String.t()]}
   @type busy :: {:rate_limited, String.t(), %{String.t() => integer()}}
   @type t :: String.t() | {code(), String.t()} | {code(), String.t(), meta()} | busy()
@@ -111,6 +112,19 @@ defmodule Engram.MCP.ToolError do
     do: result({:tool_error, message, meta})
 
   def result(message) when is_binary(message), do: result({:tool_error, message})
+
+  @doc """
+  The code `result/1` tags `error` with, for metrics: always one of `codes/0`,
+  never message text.
+  """
+  @spec code(t()) :: code()
+  def code({code, _message}) when code in @codes, do: code
+  def code({code, _message, _meta}) when code in @codes, do: code
+  def code(_bare_or_unknown), do: :tool_error
+
+  @doc "The code a `result/1` map carries."
+  @spec result_code(result()) :: String.t()
+  def result_code(%{"_meta" => %{@meta_key => code}}), do: code
 
   @doc "The human-readable message, without the code."
   @spec message(t()) :: String.t()

@@ -1064,10 +1064,10 @@ defmodule EngramWeb.McpController do
     :telemetry.execute(
       [:engram, :mcp, :tool, :stop],
       %{duration: System.monotonic_time() - start_mono, result_bytes: byte_size_safe(msg)},
-      %{tool: tool_atom, status: :invalid_args}
+      %{tool: tool_atom, status: :invalid_args, code: "invalid_arguments"}
     )
 
-    emit_tool_analytics(user, tool_atom, :invalid_args)
+    emit_tool_analytics(user, tool_atom, :invalid_args, "invalid_arguments")
   end
 
   # ChatGPT fills `files` itself, so a rejected call is our only evidence of
@@ -1247,14 +1247,15 @@ defmodule EngramWeb.McpController do
     )
 
     {result, status, result_bytes} = run_tool_handler(tool, user, vault, args)
+    code = result_code(result)
 
     :telemetry.execute(
       [:engram, :mcp, :tool, :stop],
       %{duration: System.monotonic_time() - start_mono, result_bytes: result_bytes},
-      %{tool: tool_atom, status: status}
+      %{tool: tool_atom, status: status, code: code}
     )
 
-    emit_tool_analytics(user, tool_atom, status)
+    emit_tool_analytics(user, tool_atom, status, code)
 
     result
   end
@@ -1353,11 +1354,11 @@ defmodule EngramWeb.McpController do
 
   # Product analytics, not ops telemetry: who is using MCP and which tools. Every
   # label is bounded (`tool_atom` is `:unknown` off the allowlist; `status` is a
-  # fixed atom), so no client-supplied text reaches PostHog. The tool event is
+  # fixed atom; `code` is one of `ToolError.codes/0` or "none"), so no client-supplied text reaches PostHog. The tool event is
   # throttled per user, tool and client (1/min) so an agent loop cannot flood
   # PostHog; `calls` and `errors` carry every call folded into the window, so
   # call volume per tool per client stays exact.
-  defp emit_tool_analytics(user, tool_atom, status) do
+  defp emit_tool_analytics(user, tool_atom, status, code) do
     Engram.Analytics.track_activity(user, :mcp)
     tool = Atom.to_string(tool_atom)
     client = current_client_family()
@@ -1367,7 +1368,7 @@ defmodule EngramWeb.McpController do
       "mcp_tool_called",
       "#{tool}:#{client}",
       60_000,
-      %{tool: tool, status: Atom.to_string(status), client: client},
+      %{tool: tool, status: Atom.to_string(status), client: client, error_code: code},
       %{calls: 1, errors: if(status == :ok, do: 0, else: 1)}
     )
   end
@@ -1764,6 +1765,11 @@ defmodule EngramWeb.McpController do
     do: %{"content" => [%{"type" => "text", "text" => text}], "isError" => false}
 
   defp error_result(err), do: {:ok, ToolError.result(err)}
+
+  # Why the call failed, as the client was told it: a `ToolError` code, or
+  # "none". Read off the reply, so a metric and the reply cannot disagree.
+  defp result_code({:ok, %{"isError" => true} = result}), do: ToolError.result_code(result)
+  defp result_code(_ok), do: "none"
 
   # -- Vault resolution --
 
