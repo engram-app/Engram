@@ -4,7 +4,7 @@ import { STORE_WAIT_MS } from "@/crdt/local-store";
 import { ApiError } from "../client";
 import type { VaultTree } from "../queries";
 import { IdbTreeStore, TREE_IDB_PREFIX } from "./idb";
-import { readTreeCopy } from "./read";
+import { openWhileLoading, readTreeCopy } from "./read";
 
 const { get } = vi.hoisted(() => ({ get: vi.fn() }));
 vi.mock("../client", async () => ({
@@ -169,4 +169,47 @@ it("uses the copy in memory when IndexedDB never answers", async () => {
 
 	late.onsuccess(); // too late to use, and open it would block the wipe
 	expect(late.result.close).toHaveBeenCalled();
+});
+
+it("shows what is in a folder opened during the first load, ahead of the walk", async () => {
+	const folder = (id: string, over = {}) => ({ id, name: id, parent_id: null, ...over });
+	let finish: ((page: object) => void) | undefined;
+	get.mockImplementation((path: string) => {
+		if (path.endsWith("children?ids=root")) {
+			return Promise.resolve(reply({ folders: [folder("f", { implied: true })] }));
+		}
+		if (path.endsWith("children?ids=f")) {
+			return Promise.resolve(reply({ notes: [{ ...note("in"), parent_id: "f" }], next: "more" }));
+		}
+		if (path.endsWith("children?ids=f&cursor=more")) {
+			return Promise.resolve(reply({ folders: [folder("sub", { parent_id: "f" })] }));
+		}
+		if (path.includes("/page")) {
+			return new Promise((resolve) => {
+				finish = resolve;
+			});
+		}
+		return Promise.resolve(reply({}));
+	});
+	const whole = readTreeCopy(VAULT, signal, progress);
+	await vi.waitFor(() => expect(finish).toBeDefined());
+	// Listed though nothing in it came yet, or nobody could open it.
+	expect(progress.part.mock.lastCall?.[0].folders).toMatchObject([{ name: "f" }]);
+
+	await openWhileLoading(VAULT, ["f", "unknown"]);
+	const part: VaultTree = progress.part.mock.lastCall?.[0];
+	expect(names(part)).toEqual(["f/in.md"]);
+	expect(part.folders.map((f) => f.name)).toEqual(["f", "f/sub"]);
+
+	const calls = get.mock.calls.length;
+	await openWhileLoading(VAULT, ["f"]);
+	expect(get.mock.calls.length).toBe(calls);
+
+	// The walk decides in the end: what was gone by then is not kept.
+	finish?.(reply({ folders: [folder("f")] }));
+	const tree = await whole;
+	expect(tree.notes).toEqual([]);
+	expect(tree.folders.map((f) => f.name)).toEqual(["f"]);
+	await openWhileLoading(VAULT, ["f"]);
+	expect(asked().filter((path) => path.includes("ids=f"))).toHaveLength(2);
 });

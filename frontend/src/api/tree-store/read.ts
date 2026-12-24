@@ -6,8 +6,9 @@ import type { VaultTree } from "../queries";
 import { withVault } from "../request-vault";
 import { IdbTreeStore } from "./idb";
 import { memoryCopy } from "./memory";
-import { toVaultTree } from "./rows";
+import { folderIds, type TreeRow, toVaultTree } from "./rows";
 import {
+	pageRows,
 	restartTree,
 	type SyncState,
 	syncTree,
@@ -16,8 +17,19 @@ import {
 	type TreeStore,
 } from "./sync";
 
+/** Folders one `/vault/tree/children` call may name. */
+const MAX_IDS = 50;
+
+interface Reads extends TreeApi {
+	/** What is directly in these folders. */
+	children(ids: string[], cursor: string | null): Promise<TreePage>;
+}
+
+/** The first loads under way in this page, by vault. */
+const loading = new Map<string, (paths: string[]) => Promise<void>>();
+
 /** `check` runs after each reply, before anything of it is stored. */
-function treeApi(vaultId: string, signal: AbortSignal, check: () => void): TreeApi {
+function treeApi(vaultId: string, signal: AbortSignal, check: () => void): Reads {
 	const get = async (path: string, params: Record<string, string | null>) => {
 		const query = new URLSearchParams();
 		for (const [key, value] of Object.entries(params)) {
@@ -32,11 +44,79 @@ function treeApi(vaultId: string, signal: AbortSignal, check: () => void): TreeA
 		check();
 		return reply;
 	};
+	const children = (ids: string[], cursor: string | null) =>
+		get("children", { ids: ids.join(","), cursor });
 	return {
 		page: (cursor) => get("page", { cursor }),
 		changes: (since, cursor) => get("changes", { since: String(since), cursor }),
-		top: () => get("children", { ids: "root" }),
+		top: () => children(["root"], null),
+		children,
 	};
+}
+
+/** What a first load shows: the rows stored so far, plus what is in the folders
+ *  somebody opened. Those are not stored, the walk brings them again. */
+class FirstLoad {
+	private readonly opened = new Map<string, TreeRow>();
+	private readonly asked = new Set<string>();
+	private over = false;
+
+	constructor(
+		private readonly store: TreeStore,
+		private readonly from: Reads,
+		private readonly progress: TreeProgress,
+		private readonly check: () => void,
+	) {}
+
+	async show(): Promise<void> {
+		const rows = await this.rows();
+		if (!this.over) {
+			this.check();
+			this.progress.part(toVaultTree(rows, { part: true }));
+		}
+	}
+
+	/** Each folder is asked for once; after a failure the walk still brings it. */
+	async open(paths: string[]): Promise<void> {
+		const fresh = paths.filter((path) => !this.asked.has(path));
+		if (fresh.length === 0) {
+			return;
+		}
+		for (const path of fresh) {
+			this.asked.add(path);
+		}
+		const known = folderIds(await this.rows());
+		const ids = fresh.flatMap((path) => known.get(path) ?? []);
+		const calls: Promise<void>[] = [];
+		for (let i = 0; i < ids.length; i += MAX_IDS) {
+			calls.push(this.read(ids.slice(i, i + MAX_IDS)));
+		}
+		await Promise.all(calls);
+	}
+
+	end(): void {
+		this.over = true;
+	}
+
+	private async read(ids: string[]): Promise<void> {
+		let cursor: string | null = null;
+		do {
+			const page: TreePage = await this.from.children(ids, cursor);
+			for (const row of pageRows(page).put) {
+				this.opened.set(row.id, row);
+			}
+			await this.show();
+			cursor = page.next;
+		} while (cursor !== null && !this.over);
+	}
+
+	private async rows(): Promise<Iterable<TreeRow>> {
+		const all = new Map(this.opened);
+		for (const row of await this.store.rows()) {
+			all.set(row.id, row);
+		}
+		return all.values();
+	}
 }
 
 /** One tab at a time per vault: two walks would do the same work twice. */
@@ -75,15 +155,17 @@ async function showCopy(
 }
 
 async function syncAndRead(
+	vaultId: string,
 	store: TreeStore,
-	from: TreeApi,
+	from: Reads,
 	progress: TreeProgress,
 	check: () => void,
 	shownBefore: Built | null,
 ): Promise<VaultTree> {
-	const first = !(await isWhole(store));
+	const first = (await isWhole(store)) ? null : new FirstLoad(store, from, progress, check);
 	// Another tab may have finished one meanwhile.
 	const built = shownBefore ?? (await showCopy(store, progress, check));
+	const open = first && ((paths: string[]) => first.open(paths));
 	// After pages 1, 2, 4, 8...: building the tree costs all rows so far.
 	let pages = 0;
 	let shown = 0;
@@ -91,9 +173,12 @@ async function syncAndRead(
 		pages++;
 		if (first && state.walk && pages >= shown * 2) {
 			shown = pages;
-			progress.part(toVaultTree(await store.rows()));
+			await first.show();
 		}
 	};
+	if (open) {
+		loading.set(vaultId, open);
+	}
 	try {
 		await syncTree(store, from, { onPage });
 	} catch (error) {
@@ -103,6 +188,11 @@ async function syncAndRead(
 		}
 		await restartTree(store);
 		await syncTree(store, from);
+	} finally {
+		first?.end();
+		if (loading.get(vaultId) === open) {
+			loading.delete(vaultId);
+		}
 	}
 	// Most visits find nothing new: reading and building it all again is the
 	// slowest part of them.
@@ -121,6 +211,12 @@ export interface TreeProgress {
 	part(tree: VaultTree): void;
 }
 
+/** Read what is in these folders now, while a first load runs: the walk reaches
+ *  them in its own order. Nothing to do when none runs. */
+export async function openWhileLoading(vaultId: string, paths: string[]): Promise<void> {
+	await loading.get(vaultId)?.(paths);
+}
+
 /** The vault's tree from this browser's copy, brought up to date first. */
 export async function readTreeCopy(
 	vaultId: string,
@@ -137,7 +233,9 @@ export async function readTreeCopy(
 	const read = async (store: TreeStore) => {
 		// Before the lock is ours: another tab may hold it for a whole walk.
 		const built = await showCopy(store, progress, stopIfWiped);
-		return alone(vaultId, signal, () => syncAndRead(store, from, progress, stopIfWiped, built));
+		return alone(vaultId, signal, () =>
+			syncAndRead(vaultId, store, from, progress, stopIfWiped, built),
+		);
 	};
 	const kept = await IdbTreeStore.open(vaultId);
 	if (kept) {

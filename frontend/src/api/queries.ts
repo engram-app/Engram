@@ -41,7 +41,7 @@ import { ApiError, api, isNotFound, UnsentNoteError } from "./client";
 import { CrdtOpError, isNameTaken, isPermanentJoinRefusal, toastJoinRefused } from "./crdt-ops";
 import { withVault } from "./request-vault";
 import { captureVaultListFeatures, pagedTreeEnabled } from "./server-features";
-import { readTreeCopy, type TreeProgress } from "./tree-store/read";
+import { openWhileLoading, readTreeCopy, type TreeProgress } from "./tree-store/read";
 import {
 	type AttachmentEvent,
 	applyAttachmentEvents,
@@ -780,6 +780,20 @@ export function useTreeSoFar() {
 				attachments: selectAttachments(tree),
 			},
 		[tree],
+	);
+}
+
+/** Asks for what is in the folders open in the sidebar while a first load runs. */
+export function useOpenWhileLoading(): (paths: string[]) => void {
+	const vaultId = useActiveVaultId();
+	return useCallback(
+		(paths) => {
+			if (vaultId) {
+				// A failure costs nothing: the load brings the same rows later.
+				openWhileLoading(vaultId, paths).catch(() => undefined);
+			}
+		},
+		[vaultId],
 	);
 }
 

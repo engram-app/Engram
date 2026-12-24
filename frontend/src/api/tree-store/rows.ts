@@ -61,9 +61,28 @@ export interface FileRow extends Placed {
 }
 export type TreeRow = FolderRow | NoteRow | FileRow;
 
+/** The id of each folder by its path. */
+export function folderIds(rows: Iterable<TreeRow>): Map<string, string> {
+	const folders = new Map<string, FolderRow>();
+	for (const row of rows) {
+		if (row.kind === "folder") {
+			folders.set(row.id, row);
+		}
+	}
+	const ids = new Map<string, string>();
+	for (const [id, path] of folderPaths(folders)) {
+		if (path) {
+			ids.set(path, id);
+		}
+	}
+	return ids;
+}
+
 /** The rows as the `VaultTree` every tree reader takes. A row whose folder is
- *  not here (still to come, or deleted) is left out, never shown at the root. */
-export function toVaultTree(rows: Iterable<TreeRow>): VaultTree {
+ *  not here (still to come, or deleted) is left out, never shown at the root.
+ *  `part`: more rows are to come, so an implied folder with nothing in it yet is
+ *  listed too, or nobody could open it. */
+export function toVaultTree(rows: Iterable<TreeRow>, { part = false } = {}): VaultTree {
 	const folders = new Map<string, FolderRow>();
 	const notes: NoteRow[] = [];
 	const files: FileRow[] = [];
@@ -110,7 +129,7 @@ export function toVaultTree(rows: Iterable<TreeRow>): VaultTree {
 		const count = counts.get(f.id) ?? 0;
 		// `/vault/tree` lists an implied folder only for its own notes, with no
 		// id: readers take a null id as "goes away when its last note does".
-		if (name && (!f.implied || count > 0)) {
+		if (name && (!f.implied || count > 0 || part)) {
 			const parent = f.implied || f.parent_id === null ? undefined : folders.get(f.parent_id);
 			const parent_id = parent && !parent.implied ? parent.id : null;
 			tree.folders.push({ id: f.implied ? null : f.id, name, count, parent_id });

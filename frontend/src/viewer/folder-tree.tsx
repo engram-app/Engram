@@ -19,6 +19,7 @@ import {
 	useDuplicateNote,
 	useFolders,
 	useNote,
+	useOpenWhileLoading,
 	useRenameAttachment,
 	useRenameFolder,
 	useRenameNote,
@@ -233,6 +234,22 @@ export default function FolderTree() {
 			}
 		},
 	});
+
+	// The walk of a big vault reaches a folder in its own time: ask for the open
+	// ones now. Each is asked for once, however often this runs.
+	const openWhileLoading = useOpenWhileLoading();
+	const openPaths = partial
+		? items.flatMap((i) => {
+				const { item } = i.getItemData();
+				return item.kind === "folder" && item.path && i.isExpanded() ? [item.path] : [];
+			})
+		: [];
+	const openKey = openPaths.join("\0");
+	useEffect(() => {
+		if (openKey) {
+			openWhileLoading(openKey.split("\0"));
+		}
+	}, [openKey, openWhileLoading]);
 
 	// The toolbar's collapse button lives in a sibling component, so hand it the
 	// tree's own collapse rather than mirroring expansion state up into context.
