@@ -154,14 +154,15 @@ defmodule Engram.Workers.RecheckIndexDuplicates do
     put_pending(user, vault_id, pending, seen)
   end
 
+  defp put_pending(_user, _vault_id, [], []), do: :ok
+
   defp put_pending(_user, _vault_id, pending, []) do
     ids = Enum.map(pending, & &1.id)
 
-    if ids != [] do
+    {_deleted, _} =
       Repo.delete_all(
         from(j in Oban.Job, where: j.id in ^ids and j.state in ^Jobs.pending_states())
       )
-    end
 
     :ok
   end
@@ -170,11 +171,13 @@ defmodule Engram.Workers.RecheckIndexDuplicates do
     first_seen = Map.new(seen)
 
     # Not one updated: none was waiting, or it started since it was read.
-    if not Enum.any?(pending, &put_sightings(&1, first_seen, Jobs.pending_states())) do
-      due = DateTime.from_unix!(oldest + @grace_ms + @margin_ms, :millisecond)
-      args = %{user_id: user.id, vault_id: vault_id, first_seen: first_seen}
-      Enqueue.enqueue(new(args, scheduled_at: due), "recheck_index_duplicates")
-    end
+    # A failed insert is logged there; the next projection run dates it again.
+    _ =
+      if not Enum.any?(pending, &put_sightings(&1, first_seen, Jobs.pending_states())) do
+        due = DateTime.from_unix!(oldest + @grace_ms + @margin_ms, :millisecond)
+        args = %{user_id: user.id, vault_id: vault_id, first_seen: first_seen}
+        Enqueue.enqueue(new(args, scheduled_at: due), "recheck_index_duplicates")
+      end
 
     :ok
   end
