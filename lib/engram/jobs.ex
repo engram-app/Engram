@@ -746,6 +746,24 @@ defmodule Engram.Jobs do
   end
 
   @doc """
+  The vault's `worker` jobs that are pending or running, as `%{id, state,
+  args}`, oldest first. `@>` so the GIN `oban_jobs_args_index` serves it.
+  """
+  @spec unfinished_for_vault(module(), String.t()) ::
+          [%{id: pos_integer(), state: String.t(), args: map()}]
+  def unfinished_for_vault(worker, vault_id) do
+    Repo.all(
+      from(j in Oban.Job,
+        where: j.worker == ^inspect(worker),
+        where: j.state in ^["executing" | @pending_states],
+        where: fragment("? @> ?", j.args, ^%{vault_id: vault_id}),
+        order_by: [asc: j.id],
+        select: map(j, [:id, :state, :args])
+      )
+    )
+  end
+
+  @doc """
   How many `worker` jobs are pending (scheduled, available, executing or
   retryable), counted up to `cap` (the scan stops there).
   """

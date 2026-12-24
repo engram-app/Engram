@@ -182,7 +182,7 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     assert {:ok, :index_duplicate_heal} = Overrides.flag_key("index_duplicate_heal")
     refute :index_duplicate_heal in Overrides.flags_only()
     assert :ok = Overrides.validate(:index_duplicate_heal, true)
-    refute Engram.Workers.ProjectVaultIndex.heal_enabled?()
+    refute Engram.Workers.RecheckIndexDuplicates.heal_enabled?()
   end
 
   # Attachments v3 (spec 2026-12-16 section 9): the write flag, the read
