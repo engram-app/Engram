@@ -1860,10 +1860,12 @@ defmodule Engram.Folders.Rows do
     if Engram.Folders.MarkerStop.on?() do
       seq = Engram.Vaults.raw_current_seq(vault_id)
 
-      for page <- Enum.chunk_every(ids, @revive_page) do
+      ids
+      |> Enum.chunk_every(@revive_page)
+      |> Enum.each(fn page ->
         from(f in Folder, where: f.id in ^page and f.explicit)
         |> Repo.update_all(set: [explicit_seq: seq])
-      end
+      end)
     end
 
     :ok
