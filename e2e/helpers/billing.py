@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 # would trip. Keep this minimal: only override the keys
 # whose Free defaults would prevent e2e from exercising the surface.
 # Tests that need to assert a specific gate (e.g. test_32 vault cap) set
-# their own override on top via their own SQL helper.
+# their own override on top with `set_limit`.
 #
 # -1 is the canonical "unlimited" sentinel (cap_json/-1 → null on the
 # wire; check_limit/-1 → :ok). A nil-valued override would fall through
@@ -88,7 +88,7 @@ def grant_test_plan(email: str) -> str:
     return user_id
 
 
-def set_limit(email: str, key: str, value: int | None) -> None:
+def set_limit(email: str, key: str, value: int | bool | None) -> None:
     """Override one plan limit for ONE user; None goes back to the plan's own.
 
     A DB trigger notifies on every write to the table, so the server's

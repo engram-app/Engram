@@ -48,6 +48,7 @@ import pytest
 
 from helpers import direct_s3 as d
 from helpers.backend_rpc import backend_rpc
+from helpers.billing import set_limit
 
 STAGING = os.environ.get("ENGRAM_E2E_TARGET") == "staging"
 API_URL = os.environ.get("ENGRAM_API_URL") or "http://localhost:8100/api"
@@ -81,30 +82,6 @@ def _row(sql: str, id_: str) -> str:
 
 
 MAX_FILE_BYTES = 64 * MIB
-
-
-def _file_cap(email: str, value: int | None) -> None:
-    """Set (or with None, drop) the `max_file_bytes` limit override of the CI
-    user `email`, then evict its cached overrides."""
-    if value is None:
-        sql = (
-            "delete from user_limit_overrides where key = 'max_file_bytes' "
-            "and user_id = (select id from users where email = $1)"
-        )
-    else:
-        sql = (
-            "insert into user_limit_overrides (user_id, key, value, reason, set_by) "
-            "select id, 'max_file_bytes', jsonb_build_object('v', "
-            f"{int(value)}), 'e2e test_111', 'e2e' from users where email = $1 "
-            "on conflict (user_id, key) do update set value = excluded.value, set_at = now()"
-        )
-    rpc(
-        "Engram.Repo.cross_tenant(fn -> "
-        f'Ecto.Adapters.SQL.query!(Engram.Repo.maintenance(), "{sql}", ["{email}"]); '
-        f"%{{rows: [[id]]}} = Ecto.Adapters.SQL.query!(Engram.Repo.maintenance(), "
-        f'"select id::text from users where email = $1", ["{email}"]); '
-        "Engram.Billing.OverrideCache.evict(id) end)"
-    )
 
 
 # ── Fixtures ─────────────────────────────────────────────────────────────
@@ -164,14 +141,14 @@ def tenant_a(request, direct_on, run_dir):
         client = d.DirectClient(API_URL, request.getfixturevalue("sync_user")[2])
         # The CI plan caps a file below 20 MiB (402 file_too_large); lift it for
         # this user only while this module runs (test_26 asserts the cap).
-        _file_cap(email, MAX_FILE_BYTES)
+        set_limit(email, "max_file_bytes", MAX_FILE_BYTES)
     written: list[str] = []
     client.written = written
     try:
         yield client
     finally:
         if not STAGING:
-            _file_cap(email, None)
+            set_limit(email, "max_file_bytes", None)
     # Clean up the run folder only (a real account on staging).
     failed = [
         p

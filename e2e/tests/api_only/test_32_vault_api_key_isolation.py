@@ -22,7 +22,7 @@ import time
 import pytest
 
 from helpers.api import ApiClient
-from helpers.billing import grant_test_plan
+from helpers.billing import grant_test_plan, set_limit
 from helpers.clerk import ClerkClient, e2e_email
 from helpers.clerk_auth import provision_clerk_user
 from helpers.crypto_probe import (
@@ -30,7 +30,6 @@ from helpers.crypto_probe import (
     wait_for_chunks_committed,
     wait_for_qdrant_indexed,
 )
-from helpers.sql import psql_checked
 
 logger = logging.getLogger(__name__)
 
@@ -43,20 +42,8 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _set_vault_limit(user_id: str, limit: int) -> None:
-    """Insert/update a user_limit_overrides row to set vaults_cap via SQL."""
-    sql = (
-        f"INSERT INTO user_limit_overrides "
-        f"(user_id, key, value, reason, set_by) "
-        f"VALUES ('{user_id}', 'vaults_cap', '{{\"v\": {limit}}}'::jsonb, 'e2e-test', 'e2e') "
-        f"ON CONFLICT (user_id, key) DO UPDATE SET "
-        f"value = '{{\"v\": {limit}}}'::jsonb, set_at = NOW()"
-    )
-    psql_checked(sql, "_set_vault_limit")
-
-
 def _register_test_user(ts: int):
-    """Create a Clerk user and return (user_id, api_client, clerk_client, clerk_user_id).
+    """Create a Clerk user and return (email, api_client, clerk_client, clerk_user_id).
 
     Uses Clerk Backend API to create the user, then provisions them
     in Engram via the real auth pipeline (Clerk JWT → find_or_create).
@@ -70,12 +57,11 @@ def _register_test_user(ts: int):
     )
 
     # Lift pricing v2 §G Free-tier gates (api_rps_cap=0 would 429 /me)
-    # before any api-key call. grant_test_plan returns the user_id via
-    # email lookup, so we don't need a /me round-trip just to find it.
-    user_id = grant_test_plan(email)
+    # before any api-key call.
+    grant_test_plan(email)
 
     api = ApiClient(API_URL, api_key)
-    return user_id, api, clerk_client, clerk_user_id
+    return email, api, clerk_client, clerk_user_id
 
 
 @pytest.fixture(scope="module")
@@ -86,7 +72,7 @@ def vault_setup():
     1. Create Clerk user (default: vaults_cap=1)
     2. Create vault A (succeeds — first vault)
     3. Verify vault B blocked by limit (402)
-    4. Lift limit via user_overrides SQL
+    4. Lift the limit with an override
     5. Create vault B (succeeds now)
     6. Seed notes in both vaults
 
@@ -98,7 +84,7 @@ def vault_setup():
     clerk_user_id = None
 
     try:
-        user_id, unrestricted_api, clerk_client, clerk_user_id = _register_test_user(ts)
+        email, unrestricted_api, clerk_client, clerk_user_id = _register_test_user(ts)
 
         # Create vault A (within default limit of 1)
         vault_a_data, status = unrestricted_api.register_vault("Vault A", f"client-a-{ts}")
@@ -113,7 +99,7 @@ def vault_setup():
         )
 
         # Lift the limit via user_overrides
-        _set_vault_limit(user_id, 5)
+        set_limit(email, "vaults_cap", 5)
 
         # Now vault B should succeed
         vault_b_data, status = unrestricted_api.register_vault("Vault B", f"client-b-{ts}")
@@ -130,7 +116,6 @@ def vault_setup():
         api_b.wait_for_note("E2E/VaultB-Secret.md")
 
         yield {
-            "user_id": user_id,
             "unrestricted_api": unrestricted_api,
             "vault_a_id": vault_a_id,
             "vault_b_id": vault_b_id,

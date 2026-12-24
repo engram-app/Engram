@@ -28,9 +28,8 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 import requests
 
-from helpers.billing import grant_test_plan, grant_vault_headroom
+from helpers.billing import grant_test_plan, grant_vault_headroom, set_limit
 from helpers.clerk import e2e_email
-from helpers.sql import psql_checked
 
 logger = logging.getLogger(__name__)
 
@@ -625,30 +624,8 @@ def _set_obsidian_cap(email: str, cap: int) -> None:
     behaviour. Setting both keeps the pin honest whichever endpoint is under
     test.
     """
-    keys = ("obsidian_connections_cap", "concurrent_devices")
-    values = ", ".join(
-        f"((SELECT id FROM users WHERE email = '{email}'), "
-        f"'{key}', '{{\"v\": {cap}}}'::jsonb, 'e2e-test', 'e2e')"
-        for key in keys
-    )
-    sql = (
-        f"INSERT INTO user_limit_overrides (user_id, key, value, reason, set_by) "
-        f"VALUES {values} "
-        f"ON CONFLICT (user_id, key) DO UPDATE "
-        f"SET value = EXCLUDED.value, set_at = NOW()"
-    )
-    psql_checked(sql, "_set_obsidian_cap")
-
-
-def _lift_rps_cap(email: str) -> None:
-    """Set api_rps_cap=1000 so test requests aren't 429'd."""
-    sql = (
-        f"INSERT INTO user_limit_overrides (user_id, key, value, reason, set_by) "
-        f"VALUES ((SELECT id FROM users WHERE email = '{email}'), "
-        f"'api_rps_cap', '{{\"v\": 1000}}'::jsonb, 'e2e-test', 'e2e') "
-        f"ON CONFLICT (user_id, key) DO UPDATE SET value = EXCLUDED.value, set_at = NOW()"
-    )
-    psql_checked(sql, "_lift_rps_cap")
+    for key in ("obsidian_connections_cap", "concurrent_devices"):
+        set_limit(email, key, cap)
 
 
 # ── Device-flow tests ─────────────────────────────────────────────────────────
@@ -808,7 +785,7 @@ async def test_free_tier_cap_blocks_second_device_authorize(clerk_client):
     """
     clerk_user_id, jwt, email = _make_clerk_user(clerk_client)
     _set_obsidian_cap(email, 1)
-    _lift_rps_cap(email)
+    set_limit(email, "api_rps_cap", 1000)
     try:
         vault_id = create_vault(jwt, f"e2e-vault-{_ts()}")
 

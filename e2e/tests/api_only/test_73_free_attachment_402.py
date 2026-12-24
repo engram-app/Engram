@@ -27,10 +27,10 @@ from datetime import datetime
 import pytest
 
 from helpers.api import ApiClient
+from helpers.billing import set_limit
 from helpers.clerk import ClerkClient, e2e_email
 from helpers.clerk_auth import provision_clerk_user
 from helpers.vault import TINY_PNG
-from helpers.sql import psql_checked
 
 logger = logging.getLogger(__name__)
 
@@ -46,24 +46,6 @@ pytestmark = pytest.mark.skipif(
 
 def _ts() -> str:
     return datetime.now().strftime("%Y%m%d%H%M%S%f")
-
-
-def _revoke_all_types(email: str) -> None:
-    """Turn attachments_all_types OFF for one user via an operator override.
-
-    No tier defaults to text-only since Free gained every MIME type, so this
-    is the only way left to exercise the attachment_must_be_text branch. A DB
-    trigger pg_notifies on user_limit_overrides writes, so the per-node
-    OverrideCache picks this up without a restart.
-    """
-    sql = (
-        f"INSERT INTO user_limit_overrides (user_id, key, value, reason, set_by) "
-        f"VALUES ((SELECT id FROM users WHERE email = '{email}'), "
-        f"'attachments_all_types', '{{\"v\": false}}'::jsonb, 'e2e-test', 'e2e') "
-        f"ON CONFLICT (user_id, key) DO UPDATE "
-        f"SET value = EXCLUDED.value, set_at = NOW()"
-    )
-    psql_checked(sql, "_revoke_all_types")
 
 
 def test_free_attachment_uploads_and_402_shape():
@@ -130,7 +112,7 @@ def test_free_attachment_uploads_and_402_shape():
     # No tier defaults to text-only any more, but the gate is still reachable
     # by operator override. The plugin reads this exact body to decide its
     # "needs Pro" marker, so keep the wire contract under test.
-    _revoke_all_types(email)
+    set_limit(email, "attachments_all_types", False)
     payload2 = dict(payload, path="image2.png", mtime=time.time())
     blocked = api_v.session.post(
         f"{api_v.base_url}/attachments", json=payload2, timeout=10,
