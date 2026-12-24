@@ -135,7 +135,7 @@ defmodule EngramWeb.CrdtCreateQueryBudgetTest do
     queries =
       TenantQueryCounter.count_matching_queries(
         fn -> create(socket, "F/two.md", "# two") end,
-        &(&1 =~ "user_limit_overrides" or &1 =~ "count(*)"),
+        &(&1 =~ "user_limit_overrides" or &1 =~ ~r{^SELECT count.*FROM "folders"}),
         socket.channel_pid
       )
 
