@@ -861,6 +861,27 @@ defmodule Engram.VaultsTest do
       assert Engram.Notes.CrdtRegistry.lookup(note.id) == nil
     end
 
+    test "tells the vault's connected devices, once it is deleted", %{user: user} do
+      {:ok, vault, _} = Vaults.register_vault(user, "Announced", Ecto.UUID.generate())
+      EngramWeb.Endpoint.subscribe("sync:#{user.id}:#{vault.id}")
+      vault_id = vault.id
+
+      assert {:ok, _} = Vaults.delete_vault(user, vault_id)
+
+      assert_receive %Phoenix.Socket.Broadcast{
+        event: "vault_deleted",
+        payload: %{"vault_id" => ^vault_id}
+      }
+    end
+
+    test "a vault that was not deleted announces nothing", %{user: user} do
+      missing = Ecto.UUID.generate()
+      EngramWeb.Endpoint.subscribe("sync:#{user.id}:#{missing}")
+
+      assert {:error, :not_found} = Vaults.delete_vault(user, missing)
+      refute_receive %Phoenix.Socket.Broadcast{event: "vault_deleted"}, 50
+    end
+
     test "kill_live_rooms_for_vault never raises (post-commit cleanup)", %{user: user} do
       # Runs inside delete_vault's post-commit tap: a raise there would 500 a
       # COMMITTED delete and skip the GateCache eviction. Cleanup must not

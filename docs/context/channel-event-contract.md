@@ -84,6 +84,7 @@ clients ignore it. Attachment events carry it too, from
 | `folder_changed` | `{folder_id, parent_id, name, seq, deleted, device_id}` | After a folder rename, move or create from any surface | One event per folder; `device_id` for echo suppression (`Engram.Folders.Wire`) |
 | `note_changed` (folder nudge) | `{event_type: "upsert", kind: "note", path}`, no id/content/hash/seq | With each `folder_changed` | Old plugins (1.36.0 to 1.39.2) answer it with a seq catch-up; `path` is the folder's new path, never ending in `.md`/`.canvas` |
 | `notes.batch` (delete/move) | `{op: "delete"\|"move", ids, target_folder_id?}` | After batch delete / batch move | Batch-op notification |
+| `vault_deleted` | `{vault_id}` | The vault was moved to trash (`Engram.Vaults.delete_vault/2`) | Connected devices unlink it and stop syncing. A device that misses it learns from its next join, refused with `vault_not_found` |
 | `vault_created` | `{vault_id, ...}` (topic `user:{user_id}`) | A vault is created (`Engram.Vaults.broadcast_vault_created/2`) | FTUX listener — onboarding waits for this alongside `vault_populated` |
 | `vault_populated` | `{vault_id}` (topic `user:{user_id}`) | First note lands in an empty vault | FTUX listener |
 | `presence_state` / `presence_diff` | Phoenix Presence shapes | Join / device change | Connected-device tracking |

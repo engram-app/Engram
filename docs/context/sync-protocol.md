@@ -39,7 +39,7 @@ The device-cursor table (`vault_device_cursors`) was dropped 2026-09-08 (dead si
 Full snapshot for first-sync + drift reconciliation: projects ONLY path-ciphertext + nonce + `content_hash` (not `content_ciphertext` — a 10k-note vault would OOM BEAM otherwise), decrypts paths server-side, sorts. A user with no DEK (zero writes) short-circuits to an empty manifest.
 
 ## Realtime channel (`EngramWeb.SyncChannel`)
-Topic `sync:{user_id}:{vault_id}` (join asserts the user owns both). Client→Server: none; all writes ride the `crdt:` channel and unknown frames get a `"gone"` error reply. Server→Client: `note_changed`, `notes.batch`, presence. **The channel is a live nudge, not the source of truth; catch-up always goes through `crdt_catchup_since`.** See `channel-event-contract.md` for the event payloads.
+Topic `sync:{user_id}:{vault_id}` (join asserts the user owns both). Client→Server: none; all writes ride the `crdt:` channel and unknown frames get a `"gone"` error reply. Server→Client: `note_changed`, `notes.batch`, `vault_deleted`, presence. **The channel is a live nudge, not the source of truth; catch-up always goes through `crdt_catchup_since`.** See `channel-event-contract.md` for the event payloads.
 
 ## Key modules
 - `lib/engram/sync.ex`: `merged_changes_page/7`
