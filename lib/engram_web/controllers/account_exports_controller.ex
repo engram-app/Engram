@@ -26,6 +26,7 @@ defmodule EngramWeb.AccountExportsController do
     operation_id: "account-exports-list",
     summary: "List account exports",
     description: "The newest exports, and whether a new one can be requested now.",
+    "x-internal": true,
     tags: ["Account"],
     responses: [ok: {"Exports", "application/json", Schemas.AccountExportsResponse}]
   )
@@ -41,6 +42,7 @@ defmodule EngramWeb.AccountExportsController do
     summary: "Request an account export",
     description:
       "Queues one zip per vault with every note and file. An email is sent when it is ready.",
+    "x-internal": true,
     tags: ["Account"],
     responses: [
       accepted: {"Requested", "application/json", Schemas.AccountExportsResponse},
@@ -67,6 +69,7 @@ defmodule EngramWeb.AccountExportsController do
     description:
       "Returns a link that works for a few minutes, or a null `url` where storage cannot be " <>
         "reached by the client: then fetch `file`.",
+    "x-internal": true,
     tags: ["Account"],
     parameters: @part_params,
     responses: [
@@ -88,6 +91,7 @@ defmodule EngramWeb.AccountExportsController do
     operation_id: "account-exports-file",
     summary: "Download an archive through the server",
     description: "The zip itself, for a server whose storage the client cannot reach.",
+    "x-internal": true,
     tags: ["Account"],
     parameters: @part_params,
     responses: [
