@@ -32,6 +32,8 @@ defmodule Engram.StoredPathDecryptLintTest do
   )
 
   @allowed %{
+    {"engram/accounts/export/contents.ex", :stored_path} =>
+      "the stored fallback under `AttachmentLocation.shown_paths/2`",
     {"engram/attachments.ex", :get_attachment_meta} =>
       "served at the path it was asked at: the lookup found the row there",
     {"engram/attachments.ex", :move_settled} =>

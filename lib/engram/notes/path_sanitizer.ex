@@ -290,7 +290,9 @@ defmodule Engram.Notes.PathSanitizer do
 
   defp collapse_spaces(s), do: Regex.replace(~r/ {2,}/, s, " ")
 
-  defp truncate_segment(s, max_bytes) do
+  @doc "Cuts one path segment to at most `max_bytes` bytes, on a codepoint boundary."
+  @spec truncate_segment(String.t(), non_neg_integer()) :: String.t()
+  def truncate_segment(s, max_bytes) do
     if byte_size(s) <= max_bytes do
       s
     else

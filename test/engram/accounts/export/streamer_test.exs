@@ -1,226 +1,388 @@
 defmodule Engram.Accounts.Export.StreamerTest do
   @moduledoc """
-  Unit tests for `Engram.Accounts.Export.Streamer` covering the hardening
-  pass 2 invariants:
-
-    * attachments are **not** emitted into the zip (deferred to Task 13 —
-      `Attachment.content` is a virtual field, the schema query never
-      materialises ciphertext from S3, so emitting them would write 0
-      bytes).
-    * empty vaults abort the multipart upload rather than completing a
-      sole 0-byte part (MinIO/Garage reject that; AWS would accept it).
-      End state for a user with only empty vaults: `s3_keys: []`,
-      `status: :ready`.
-    * the s3_keys list is returned in ascending part_number order across
-      flushes (catches a reverse bug in the O(n²) → prepend+reverse
-      refactor).
+  What an export zip holds (`Contents`) and how it is stored (`Store`), through
+  `Streamer.run/2`. The job around it is `Engram.Workers.AccountExportTest`.
   """
 
   use Engram.DataCase, async: false
-  use Oban.Testing, repo: Engram.Repo
 
-  import Engram.Factory
-  import Mox
+  import Engram.Fixtures
+  import Engram.Test.ExportZip, only: [files: 1, open_uploads: 0, stored_keys: 0]
 
-  alias Engram.Accounts.Export
+  alias Engram.Accounts.Export.InterruptedError
+  alias Engram.Accounts.Export.Schema
+  alias Engram.Accounts.Export.Store
   alias Engram.Accounts.Export.Streamer
+  alias Engram.Attachments.Attachment
+  alias Engram.Attachments.Uploads
   alias Engram.Repo
   alias Engram.Storage.InMemory
-  alias Engram.Workers.AccountExport
+  alias Engram.Test.AttachmentsV3
+  alias Engram.Test.ExportZip
+  alias Engram.Test.HeldBinaries
+  alias Engram.Test.HookedStorage
 
-  setup :verify_on_exit!
-
-  defp as_pro(user) do
-    insert(:subscription, user: user, tier: "pro", status: "active")
-    user
-  end
+  @warnings "EXPORT-WARNINGS.txt"
+  @mib 1_048_576
 
   setup do
-    InMemory.ensure_table()
-    :ets.delete_all_objects(:engram_test_storage_in_memory)
+    ExportZip.reset_storage()
+    Application.put_env(:engram, :account_export_retry_ms, 0)
+    on_exit(fn -> Application.delete_env(:engram, :account_export_retry_ms) end)
 
-    case :ets.whereis(:engram_test_storage_in_memory_multipart) do
-      :undefined -> :ok
-      _ -> :ets.delete_all_objects(:engram_test_storage_in_memory_multipart)
-    end
-
-    :ok
+    {:ok, user} = user_with_dek_fixture()
+    insert(:subscription, user: user, tier: "pro", status: "active")
+    %{user: user, vault: insert_vault!(user, "Main")}
   end
 
-  describe "no vault slug leaves the database" do
-    test "the S3 key is keyed by vault id and the part map carries no name" do
-      user = insert(:user) |> as_pro()
-      vault = insert(:vault, user: user)
-      _note = insert(:note, user: user, vault: vault)
-
-      {:ok, export} = Export.request(user)
-      assert :ok = perform_job(AccountExport, %{"export_id" => export.id})
-
-      [part] = Repo.reload!(export, skip_tenant_check: true).s3_keys
-      assert part["key"] == "exports/#{user.id}/#{export.id}/#{vault.id}.part-1of1.zip"
-      refute Map.has_key?(part, "vault_name")
-    end
+  defp export!(user) do
+    %Schema{}
+    |> Schema.changeset(%{user_id: user.id, status: :running, reason: :user_request})
+    |> Repo.insert!(skip_tenant_check: true)
   end
 
-  describe "attachments are not emitted (deferred to Task 13)" do
-    test "vault with attachments produces a zip containing no attachment entries" do
-      user = insert(:user) |> as_pro()
-      vault = insert(:vault, user: user)
-      _note = insert(:note, user: user, vault: vault)
-      _attachment = insert(:attachment, user: user, vault: vault, size_bytes: 1024)
-
-      {:ok, export} = Export.request(user)
-      assert :ok = perform_job(AccountExport, %{"export_id" => export.id})
-
-      reloaded = Repo.reload!(export, skip_tenant_check: true)
-      [%{"key" => key}] = reloaded.s3_keys
-      {:ok, zip_bytes} = InMemory.get(key)
-
-      {:ok, entries} = :zip.table(zip_bytes)
-
-      filenames =
-        Enum.flat_map(entries, fn
-          {:zip_file, name, _info, _comment, _offset, _size} -> [to_string(name)]
-          _ -> []
-        end)
-
-      refute Enum.any?(filenames, &String.starts_with?(&1, "attachments/")),
-             "expected no attachment entries in zip, got: #{inspect(filenames)}"
-
-      assert Enum.any?(filenames, &String.starts_with?(&1, "notes/")),
-             "expected at least one note entry, got: #{inspect(filenames)}"
-    end
+  defp run!(user, opts \\ []) do
+    export = export!(user)
+    {:ok, archives, total} = Streamer.run(export, opts)
+    # One active export per user: let a test run a second one.
+    Repo.delete!(export, skip_tenant_check: true)
+    assert total == archives |> Enum.map(& &1["size_bytes"]) |> Enum.sum()
+    archives
   end
 
-  describe "empty vault aborts multipart upload" do
-    test "user with one empty vault: s3_keys: [], status: :ready, no zero-byte part stored" do
-      user = insert(:user) |> as_pro()
-      _vault = insert(:vault, user: user)
-
-      {:ok, export} = Export.request(user)
-      assert :ok = perform_job(AccountExport, %{"export_id" => export.id})
-
-      reloaded = Repo.reload!(export, skip_tenant_check: true)
-      assert reloaded.status == :ready
-      assert reloaded.s3_keys == []
-      assert reloaded.size_bytes == 0
-    end
-
-    test "mint_download_url returns :no_such_part for any part when all vaults empty" do
-      user = insert(:user) |> as_pro()
-      _vault = insert(:vault, user: user)
-
-      {:ok, export} = Export.request(user)
-      assert :ok = perform_job(AccountExport, %{"export_id" => export.id})
-
-      reloaded = Repo.reload!(export, skip_tenant_check: true)
-      # selfhost InMemory adapter short-circuits before :no_such_part, so
-      # we assert the s3_keys-empty invariant directly here (the actual
-      # :no_such_part wiring is covered in export_test.exs against a
-      # non-selfhost mock).
-      assert reloaded.s3_keys == []
-    end
-
-    test "Storage.abort_multipart_upload is called and complete_multipart_upload is NOT (MinIO/Garage gate)" do
-      # Swap to Mox-controlled adapter for this test only so we can assert
-      # the multipart sequence. Engram.MockStorage is the Mox double for
-      # the Engram.Storage behaviour (test/support/mocks.ex).
-      Application.put_env(:engram, :storage, Engram.MockStorage)
-      on_exit(fn -> Application.put_env(:engram, :storage, Engram.Storage.InMemory) end)
-
-      user = insert(:user) |> as_pro()
-      _vault = insert(:vault, user: user)
-
-      {:ok, export} = Export.request(user)
-
-      # Empty vault: no start/upload/complete; no abort either, because
-      # the streamer short-circuits before opening the multipart upload.
-      expect(Engram.MockStorage, :start_multipart, 0, fn _ -> :unreachable end)
-      expect(Engram.MockStorage, :upload_part, 0, fn _, _, _, _ -> :unreachable end)
-      expect(Engram.MockStorage, :complete_multipart_upload, 0, fn _, _, _ -> :unreachable end)
-      expect(Engram.MockStorage, :abort_multipart_upload, 0, fn _, _ -> :unreachable end)
-
-      assert :ok = perform_job(AccountExport, %{"export_id" => export.id})
-
-      reloaded = Repo.reload!(export, skip_tenant_check: true)
-      assert reloaded.status == :ready
-      assert reloaded.s3_keys == []
-    end
+  defp put_bucket(name) do
+    Application.put_env(:engram, :storage_export_bucket, name)
+    on_exit(fn -> Application.delete_env(:engram, :storage_export_bucket) end)
   end
 
-  describe "part ordering" do
-    test "multi-part vault: s3_keys parts are in ascending part_number order" do
-      # Force the streamer to flush multiple parts by stuffing one vault
-      # with many notes whose ciphertext sums above @min_part_bytes
-      # (5 MiB). Each note carries ~64 KiB random ciphertext; ~100 notes
-      # yields ~6.4 MiB, enough for ≥ 2 parts after zstream framing.
-      user = insert(:user) |> as_pro()
-      vault = insert(:vault, user: user)
+  defp v2!(user, vault, path, bytes) do
+    {:ok, up} = Uploads.start(user, vault, %{path: path, size_bytes: byte_size(bytes)})
 
-      big_payload = :crypto.strong_rand_bytes(64 * 1024)
+    bytes
+    |> chunks(up.part_size)
+    |> Enum.with_index(1)
+    |> Enum.each(fn {part, n} -> {:ok, _} = Uploads.put_part(user, vault, up.id, n, part) end)
 
-      Enum.each(1..100, fn _ ->
-        insert(:note,
-          user: user,
-          vault: vault,
-          content_ciphertext: big_payload
+    {:ok, att} = Uploads.complete(user, vault, up.id)
+    Repo.get!(Attachment, att.id, skip_tenant_check: true)
+  end
+
+  defp chunks(bytes, size) when byte_size(bytes) <= size, do: [bytes]
+
+  defp chunks(bytes, size) do
+    <<part::binary-size(^size), rest::binary>> = bytes
+    [part | chunks(rest, size)]
+  end
+
+  describe "contents" do
+    test "notes and canvases are readable, at their real paths", %{user: user, vault: vault} do
+      insert_note!(user, vault, %{path: "Projects/Plan.md", content: "# Plan\n\nÜmlaut ✓"})
+      insert_note!(user, vault, %{path: "Root.md", content: "root"})
+      board = ~s({"nodes":[],"edges":[]})
+      insert_note!(user, vault, %{path: "Boards/Map.canvas", content: board})
+
+      [archive] = run!(user)
+
+      assert files(archive) == %{
+               "Projects/Plan.md" => "# Plan\n\nÜmlaut ✓",
+               "Root.md" => "root",
+               "Boards/Map.canvas" => board
+             }
+
+      assert archive["warnings"] == 0
+      assert archive["vault_id"] == vault.id
+      # A storage key reaches URLs and access logs: ids only.
+      assert archive["key"] =~ ~r"^exports/#{user.id}/[0-9a-f-]{36}/#{vault.id}\.part-1of1\.zip$"
+      refute inspect(archive) =~ "Main"
+    end
+
+    test "text the live document holds is exported, not only the stored body", ctx do
+      {:ok, note} =
+        Engram.Notes.upsert_note(ctx.user, ctx.vault, %{"path" => "Live.md", "content" => "one"},
+          actor: "api"
         )
+
+      {:ok, _} =
+        Engram.Notes.upsert_note(ctx.user, ctx.vault, %{"path" => "Live.md", "content" => "two"},
+          actor: "api"
+        )
+
+      [archive] = run!(ctx.user)
+      assert %{"Live.md" => "two"} = files(archive)
+      assert note.path == "Live.md"
+    end
+
+    test "files of every storage format come out byte for byte", %{user: user, vault: vault} do
+      small = :crypto.strong_rand_bytes(5_000)
+      # Over one 8 MiB segment, so the later-segment path runs too.
+      large = :crypto.strong_rand_bytes(9 * @mib)
+      text = String.duplicate("compressible ", 700_000)
+
+      v1_attachment!(user, vault, "img/v1.png", small)
+      v2!(user, vault, "img/v2.png", large)
+      user_v3 = v2!(user, vault, "doc/v3.txt", text)
+      AttachmentsV3.v3_row!(user, user_v3, text)
+
+      [archive] = run!(user)
+      files = files(archive)
+
+      assert archive["warnings"] == 0
+      assert files["img/v1.png"] == small
+      assert files["img/v2.png"] == large
+      assert files["doc/v3.txt"] == text
+    end
+
+    test "an empty file is exported as an empty file", %{user: user, vault: vault} do
+      {:ok, _} =
+        Engram.Attachments.upsert_attachment(user, vault, %{path: "empty.txt", content: ""})
+
+      [archive] = run!(user)
+      assert files(archive) == %{"empty.txt" => ""}
+    end
+
+    test "trashed notes, trashed files and trashed vaults are left out", ctx do
+      %{user: user, vault: vault} = ctx
+      insert_note!(user, vault, %{path: "Keep.md", content: "keep"})
+      insert_note!(user, vault, %{path: "Gone.md", content: "gone"})
+      {:ok, _} = Engram.Attachments.upsert_attachment(user, vault, %{path: "g.png", content: "x"})
+      _ = Engram.Notes.delete_note(user, vault, "Gone.md")
+      _ = Engram.Attachments.delete_attachment(user, vault, "g.png")
+
+      trashed = insert_vault!(user, "Trashed")
+      insert_note!(user, trashed, %{path: "T.md", content: "t"})
+
+      trashed
+      |> Ecto.Changeset.change(deleted_at: DateTime.utc_now(:second))
+      |> Repo.update!(skip_tenant_check: true)
+
+      assert [archive] = run!(user)
+      assert files(archive) == %{"Keep.md" => "keep"}
+    end
+
+    test "another user's rows in the same vault never come along", ctx do
+      insert_note!(ctx.user, ctx.vault, %{path: "Mine.md", content: "mine"})
+      insert(:note, user: insert(:user), vault: ctx.vault)
+
+      [archive] = run!(ctx.user)
+      assert files(archive) == %{"Mine.md" => "mine"}
+      assert archive["warnings"] == 0
+    end
+
+    test "names that clash get a suffix, a real file wins over ours", ctx do
+      insert_note!(ctx.user, ctx.vault, %{path: "a/Note.md", content: "1"})
+      insert_note!(ctx.user, ctx.vault, %{path: "a/note.md", content: "2"})
+
+      {:ok, _} =
+        Engram.Attachments.upsert_attachment(ctx.user, ctx.vault, %{
+          path: @warnings,
+          content: "the user's own"
+        })
+
+      [archive] = run!(ctx.user)
+      files = files(archive)
+
+      assert map_size(files) == 3
+      assert files |> Map.values() |> Enum.sort() == ["1", "2", "the user's own"]
+      assert files |> Map.keys() |> Enum.uniq_by(&String.downcase/1) |> length() == 3
+      assert files["EXPORT-WARNINGS (2).txt"] == "the user's own"
+    end
+
+    test "one zip per vault, numbered across the export; an empty vault has none", ctx do
+      second = insert_vault!(ctx.user, "Second")
+      insert_vault!(ctx.user, "Empty")
+      insert_note!(ctx.user, ctx.vault, %{path: "A.md", content: "a"})
+      insert_note!(ctx.user, second, %{path: "B.md", content: "b"})
+
+      archives = run!(ctx.user)
+
+      assert Enum.map(archives, & &1["part"]) == [1, 2]
+
+      assert archives |> Enum.map(& &1["vault_id"]) |> Enum.sort() ==
+               Enum.sort([ctx.vault.id, second.id])
+
+      by_vault = Map.new(archives, &{&1["vault_id"], files(&1)})
+      assert by_vault[ctx.vault.id] == %{"A.md" => "a"}
+      assert by_vault[second.id] == %{"B.md" => "b"}
+    end
+
+    test "nothing to export stores nothing", %{user: user} do
+      assert run!(user) == []
+      assert stored_keys() == []
+      assert open_uploads() == []
+    end
+  end
+
+  describe "items that cannot be read" do
+    test "are skipped and listed, the rest is exported", %{user: user, vault: vault} do
+      insert_note!(user, vault, %{path: "Good.md", content: "good"})
+      bad = insert_note!(user, vault, %{path: "Bad.md", content: "bad"})
+      nameless = insert(:note, user: user, vault: vault)
+
+      Repo.query!("UPDATE note_bodies SET content_ct = $1 WHERE note_id = $2", [
+        :crypto.strong_rand_bytes(64),
+        Ecto.UUID.dump!(bad.id)
+      ])
+
+      lost = v1_attachment!(user, vault, "img/lost.png", "bytes")
+      :ok = InMemory.delete(lost.storage_key)
+
+      [archive] = run!(user)
+      files = files(archive)
+
+      assert Map.keys(files) == [@warnings, "Good.md"]
+      assert files["Good.md"] == "good"
+      assert files[@warnings] =~ "Note: Bad.md (could not be read)"
+      assert files[@warnings] =~ "Note: id #{nameless.id} (could not be read)"
+      assert files[@warnings] =~ "File: img/lost.png (its content is missing from our storage)"
+      assert archive["warnings"] == 3
+    end
+
+    test "a file whose later part is damaged is kept in part and listed", ctx do
+      bytes = :crypto.strong_rand_bytes(9 * @mib)
+      att = v2!(ctx.user, ctx.vault, "video.bin", bytes)
+      {:ok, sealed} = InMemory.get(att.storage_key)
+      size = byte_size(sealed) - 1
+      <<head::binary-size(^size), last>> = sealed
+      {:ok, _} = InMemory.put(att.storage_key, <<head::binary, Bitwise.bxor(last, 1)>>)
+
+      [archive] = run!(ctx.user)
+      files = files(archive)
+
+      assert files["video.bin"] == binary_part(bytes, 0, 8 * @mib)
+      assert files[@warnings] =~ "File: video.bin (could only be read in part"
+    end
+
+    test "storage being down is not 'unreadable': the attempt ends, nothing stays open", ctx do
+      insert_note!(ctx.user, ctx.vault, %{path: "N.md", content: "n"})
+      v1_attachment!(ctx.user, ctx.vault, "a.png", "bytes")
+      HookedStorage.install()
+      HookedStorage.hook({:get, 1}, fn _ -> {:error, {:http_error, 503, "SlowDown"}} end)
+
+      export = export!(ctx.user)
+      assert_raise InterruptedError, fn -> Streamer.run(export, []) end
+      Repo.delete!(export, skip_tenant_check: true)
+      assert open_uploads() == []
+      assert stored_keys() == []
+
+      # The last attempt takes what it can get.
+      [archive] = run!(ctx.user, last?: true)
+      assert %{"N.md" => "n", @warnings => warnings} = files(archive)
+      assert warnings =~ "File: a.png"
+    end
+
+    test "a blip is retried within the attempt", ctx do
+      v1_attachment!(ctx.user, ctx.vault, "a.png", "bytes")
+      HookedStorage.install()
+      blips = :counters.new(1, [])
+
+      HookedStorage.hook({:get, 1}, fn _ ->
+        :counters.add(blips, 1, 1)
+        if :counters.get(blips, 1) <= 2, do: {:error, :timeout}, else: :pass
       end)
 
-      {:ok, export} = Export.request(user)
-      assert :ok = perform_job(AccountExport, %{"export_id" => export.id})
-
-      reloaded = Repo.reload!(export, skip_tenant_check: true)
-
-      part_numbers = Enum.map(reloaded.s3_keys, & &1["part"])
-
-      assert part_numbers == Enum.sort(part_numbers),
-             "expected ascending part order, got: #{inspect(part_numbers)}"
+      [archive] = run!(ctx.user)
+      assert files(archive) == %{"a.png" => "bytes"}
     end
   end
 
-  describe "Streamer.run/2 direct" do
-    test "user with one non-empty vault returns parts in ascending order and total bytes > 0" do
-      user = insert(:user) |> as_pro()
-      vault = insert(:vault, user: user)
-      _note = insert(:note, user: user, vault: vault)
+  describe "storage" do
+    test "goes to the export bucket when there is one, and only there", ctx do
+      put_bucket("exports-only")
+      insert_note!(ctx.user, ctx.vault, %{path: "N.md", content: "n"})
 
-      {:ok, export} = Export.request(user)
-      assert {:ok, parts, total} = Streamer.run(Repo.reload!(export, skip_tenant_check: true), [])
+      [archive] = run!(ctx.user)
 
-      assert is_list(parts)
-      assert total > 0
-      part_numbers = Enum.map(parts, & &1["part"])
-      assert part_numbers == Enum.sort(part_numbers)
+      assert archive["bucket"] == "exports-only"
+      assert stored_keys() == ["@exports-only/" <> archive["key"]]
+      assert files(archive) == %{"N.md" => "n"}
+
+      # The setting changed since: the archive is still found where it is.
+      put_bucket(nil)
+      assert files(archive) == %{"N.md" => "n"}
+      assert :ok = Store.delete(archive)
+      assert stored_keys() == []
     end
 
-    test "excludes notes owned by another user even if they share the vault_id" do
-      user = insert(:user) |> as_pro()
-      vault = insert(:vault, user: user)
-      mine = insert(:note, user: user, vault: vault)
+    test "the zip64 layout holds the same files", ctx do
+      insert_note!(ctx.user, ctx.vault, %{path: "N.md", content: "n"})
+      [archive] = run!(ctx.user, zip64: true)
 
-      # A row whose user_id is a different tenant but whose vault_id collides.
-      # zip_entries bypasses RLS (skip_tenant_check), so the explicit user_id
-      # predicate is the only thing keeping this out of the owner's export.
-      other = insert(:user)
-      foreign = insert(:note, user: other, vault: vault)
+      assert files(archive) == %{"N.md" => "n"}
+      # The zip64 end-of-directory record is there, and not in a small zip.
+      signature = <<0x06064B50::little-32>>
+      assert :binary.match(ExportZip.bytes(archive), signature) != :nomatch
+      [plain] = run!(ctx.user)
+      assert :binary.match(ExportZip.bytes(plain), signature) == :nomatch
+    end
 
-      {:ok, export} = Export.request(user)
+    test "a vault larger than any part never sits in memory", ctx do
+      bytes = :crypto.strong_rand_bytes(60 * @mib)
+      att = v2!(ctx.user, ctx.vault, "big.bin", bytes)
+      # The in-memory store hands out slices of this object: not the export's.
+      {:ok, sealed} = InMemory.get(att.storage_key)
+      parent = self()
+      HookedStorage.install()
 
-      assert {:ok, [%{"key" => key} | _], _total} =
-               Streamer.run(Repo.reload!(export, skip_tenant_check: true), [])
+      HookedStorage.hook({:upload_part, 4}, fn [_, _, n, part] ->
+        skip = MapSet.new([sealed_id(sealed)])
+        send(parent, {:part, n, byte_size(part), HeldBinaries.bytes(parent, skip)})
+        :pass
+      end)
 
-      {:ok, zip_bytes} = InMemory.get(key)
-      {:ok, entries} = :zip.table(zip_bytes)
+      {:ok, archives, _} = Streamer.run(export!(ctx.user), [])
+      assert [%{"size_bytes" => size}] = archives
+      assert size > 59 * @mib
 
-      filenames =
-        Enum.flat_map(entries, fn
-          {:zip_file, name, _info, _comment, _offset, _size} -> [to_string(name)]
-          _ -> []
-        end)
+      sizes = for {n, len, _held} <- drain_parts(), do: {n, len}
+      assert length(sizes) >= 4
+      held = Process.get(:held)
+      # The test itself holds `bytes`: 60 MiB. On top: a part, its buffer and
+      # the segment being zipped.
+      assert Enum.max(held) - 60 * @mib < 40 * @mib
+    end
 
-      assert "notes/note-#{mine.id}.md" in filenames
-      refute "notes/note-#{foreign.id}.md" in filenames
+    test "Postgres storage: numbered chunks, read back and deleted whole", ctx do
+      insert_note!(ctx.user, ctx.vault, %{path: "N.md", content: "n"})
+      prev = Application.get_env(:engram, :storage)
+      Application.put_env(:engram, :storage, Engram.Storage.Database)
+      on_exit(fn -> Application.put_env(:engram, :storage, prev) end)
+
+      {:ok, _} =
+        Engram.Attachments.upsert_attachment(ctx.user, ctx.vault, %{
+          path: "big.bin",
+          content: :crypto.strong_rand_bytes(9 * @mib)
+        })
+
+      [archive] = run!(ctx.user)
+
+      assert archive["chunks"] == 2
+      assert %{"N.md" => "n", "big.bin" => _} = files(archive)
+      refute Store.presign?()
+
+      count = fn ->
+        Repo.query!("SELECT count(*) FROM storage_objects WHERE storage_key LIKE 'exports/%'").rows
+      end
+
+      assert count.() == [[2]]
+      assert :ok = Store.delete(archive)
+      assert count.() == [[0]]
+    end
+  end
+
+  defp sealed_id(sealed) do
+    # The id of the refc binary behind `sealed`, as `Process.info` names it.
+    size = byte_size(sealed)
+    {:binary, refs} = Process.info(self(), :binary)
+    Enum.find_value(refs, fn {id, len, _} -> if len == size, do: id end)
+  end
+
+  defp drain_parts(acc \\ []) do
+    receive do
+      {:part, n, len, held} ->
+        Process.put(:held, [held | Process.get(:held, [])])
+        drain_parts([{n, len, held} | acc])
+    after
+      0 -> Enum.reverse(acc)
     end
   end
 end
