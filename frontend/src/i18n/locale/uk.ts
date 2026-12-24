@@ -1265,8 +1265,8 @@ export default {
 	"Session revoked": "Сесія скасована",
 	"Could not revoke": "Не вдалося скасувати",
 	"Active sessions": "Активні сесії",
-	"Could not load your sessions. Try again.":
-		"Не вдалося завантажити ваші сесії. Спробуйте ще раз.",
+	"Could not load your sessions. Reload the page.":
+		"Не вдалося завантажити ваші сесії. Перезавантажте сторінку.",
 	"Devices signed in to your account.": "Пристрої, підключені до вашого облікового запису.",
 	"{device} · {browser}": "{device} · {browser}",
 	Device: "Пристрій",

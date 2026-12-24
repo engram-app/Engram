@@ -1150,7 +1150,8 @@ export default {
 	"Session revoked": "세션 만료",
 	"Could not revoke": "만료에 실패했습니다",
 	"Active sessions": "활성 세션",
-	"Could not load your sessions. Try again.": "세션 로드에 실패했습니다. 다시 시도하세요.",
+	"Could not load your sessions. Reload the page.":
+		"세션 로드에 실패했습니다. 페이지를 새로고침하세요.",
 	"Devices signed in to your account.": "계정에 로그인된 기기.",
 	"{device} · {browser}": "{device} · {browser}",
 	Device: "기기",

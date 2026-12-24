@@ -1116,7 +1116,7 @@ export default {
 	"Session revoked": "会话已失效",
 	"Could not revoke": "无法失效",
 	"Active sessions": "活跃会话",
-	"Could not load your sessions. Try again.": "无法加载你的会话。请重试。",
+	"Could not load your sessions. Reload the page.": "无法加载你的会话。请重新加载页面。",
 	"Devices signed in to your account.": "已登录的设备。",
 	"{device} · {browser}": "{device} · {browser}",
 	Device: "设备",
