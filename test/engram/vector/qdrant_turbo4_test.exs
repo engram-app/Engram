@@ -34,6 +34,9 @@ defmodule Engram.Vector.QdrantTurbo4Test do
     :ok = Qdrant.ensure_collection(col, @dims)
     Engram.QdrantIntegration.drop_on_exit(col)
 
+    # Prod's limits: without them a server takes calls that prod refuses.
+    :ok = Engram.QdrantIntegration.prod_limits(col)
+
     points = for _ <- 1..@points, do: point()
     :ok = Qdrant.upsert_points(col, points)
     %{col: col, points: points}
@@ -84,6 +87,20 @@ defmodule Engram.Vector.QdrantTurbo4Test do
       result ->
         result
     end
+  end
+
+  # Guards the guard: with the limits stored but not enforced, every other test
+  # here would pass on a request that prod refuses.
+  test "prod's limits are on: an add that asks for more time is refused", %{col: col} do
+    assert {:ok, %{status: 400, body: %{"status" => %{"error" => error}}}} =
+             Req.put("#{qdrant_url()}/collections/#{col}/vectors/dense4",
+               params: [wait: true, timeout: 110],
+               json: %{dense: %{size: @dims, distance: "Cosine", datatype: "turbo4"}},
+               retry: false
+             )
+
+    assert error =~ ~s(for "timeout")
+    assert {:ok, ["dense"]} = Qdrant.dense_vectors_stored(col)
   end
 
   test "add, on disk, fill, search, drop", %{col: col, points: points} do

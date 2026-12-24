@@ -3262,6 +3262,22 @@ defmodule Engram.Attachments do
   end
 
   @doc """
+  The next `limit` or so of `list_in_folder/3`, in id order, after the
+  attachment `after_id` (nil = from the start). Decrypts those rows, not the
+  whole folder. The third element is the id to go on after, nil at the end;
+  rows whose path no longer matches are dropped, so a page can be short, even
+  empty, with more behind it.
+  """
+  @spec list_in_folder_page(map(), map(), String.t(), String.t() | nil, pos_integer()) ::
+          {:ok, [map()], String.t() | nil} | {:error, term()}
+  def list_in_folder_page(user, vault, folder, after_id, limit) do
+    opts = [direct: true, page: {after_id, limit}]
+
+    with {:ok, %{metas: metas, resume: resume}} <- scan_under(user, vault, [folder], opts),
+         do: {:ok, Enum.sort_by(metas, & &1.id), resume}
+  end
+
+  @doc """
   The folders (full paths, sorted, never the root) that hold a live attachment
   directly: the ones `list_in_folder/3` answers for. Cached per vault seq
   (`VaultScanCache`): every write that adds, moves, trashes or restores an
@@ -3354,23 +3370,34 @@ defmodule Engram.Attachments do
   stored path stays authoritative, the reference only narrows what is read.
   """
   @spec scan_under(map(), map(), [String.t()], keyword()) ::
-          {:ok, %{metas: [map()], unreadable: non_neg_integer(), keyed?: boolean()}}
+          {:ok,
+           %{
+             metas: [map()],
+             unreadable: non_neg_integer(),
+             keyed?: boolean(),
+             resume: String.t() | nil
+           }}
           | {:error, term()}
   def scan_under(user, vault, folders, opts \\ [])
-  def scan_under(_user, _vault, [], _opts), do: {:ok, %{metas: [], unreadable: 0, keyed?: true}}
+
+  def scan_under(_user, _vault, [], _opts),
+    do: {:ok, %{metas: [], unreadable: 0, keyed?: true, resume: nil}}
 
   def scan_under(user, vault, folders, opts) do
     user = fresh_user(user)
     direct? = Keyword.get(opts, :direct, false)
+    page = opts[:page]
     folders = Enum.map(folders, &String.trim_trailing(&1, "/"))
 
     # One snapshot (`Repo.with_tenant_snapshot!/2`): a heal stamping a row
     # between the stale and the placed read cannot hide it.
     {:ok,
-     Repo.with_tenant_snapshot!(user.id, fn -> candidate_rows(user, vault, folders, direct?) end)}
+     Repo.with_tenant_snapshot!(user.id, fn ->
+       candidate_rows(user, vault, folders, direct?, page)
+     end)}
     |> unwrap_tenant()
     |> case do
-      {:ok, rows} ->
+      {:ok, {rows, resume}} ->
         decrypted = decrypt_tree_rows(rows, user)
         metas = Enum.filter(decrypted, &in_folders?(&1.path, folders, direct?))
         found = MapSet.new(metas, & &1.id)
@@ -3378,6 +3405,7 @@ defmodule Engram.Attachments do
         {:ok,
          %{
            metas: metas,
+           resume: resume,
            unreadable: length(rows) - length(decrypted),
            # Every row in the folders can be found by its folder row and
            # name: `name_key`, the trigger's verdict, which the by-name lookup
@@ -3398,13 +3426,17 @@ defmodule Engram.Attachments do
   # Stale first, as the notes readers read drift first: harmless in the
   # caller's snapshot, and right for a READ COMMITTED caller (a row stamped
   # after the stale read is placed by the time the placed read runs).
-  defp candidate_rows(user, vault, folders, direct?) do
+  #
+  # `page` is `{after_id, limit}` or nil for every row (`list_in_folder_page/5`).
+  # Returns the rows and the id the next page resumes after. The stale rows are
+  # none once healed, so only the placed ones are limited.
+  defp candidate_rows(user, vault, folders, direct?, page) do
     base = candidates(user, vault)
 
     if not direct? and "" in folders do
-      Repo.all(base)
+      {Repo.all(base), nil}
     else
-      stale = Repo.all(stale_candidates(user, vault))
+      stale = user |> stale_candidates(vault) |> after_id(page) |> Repo.all()
       ids = folder_ids(user, vault, folders, direct?)
 
       trusted =
@@ -3414,14 +3446,32 @@ defmodule Engram.Attachments do
 
       placed = Rows.attachment_ref_placed()
 
+      placed_rows =
+        from(a in base, where: ^dynamic([a], ^trusted and ^placed))
+        |> after_id(page)
+        |> first_ids(page)
+        |> Repo.all()
+
       # A row stamped between the two reads (a READ COMMITTED caller) is in
       # both: keep it once.
-      Enum.uniq_by(
-        stale ++ Repo.all(from(a in base, where: ^dynamic([a], ^trusted and ^placed))),
-        & &1.id
-      )
+      rows = Enum.uniq_by(stale ++ placed_rows, & &1.id)
+
+      case resume_id(placed_rows, page) do
+        nil -> {rows, nil}
+        # Stale rows past the placed page wait for theirs.
+        resume -> {Enum.filter(rows, &(&1.id <= resume)), resume}
+      end
     end
   end
+
+  defp after_id(query, {id, _limit}) when is_binary(id), do: where(query, [a], a.id > ^id)
+  defp after_id(query, _page), do: query
+
+  defp first_ids(query, {_id, limit}), do: from(a in query, order_by: [asc: a.id], limit: ^limit)
+  defp first_ids(query, nil), do: query
+
+  defp resume_id(rows, {_id, limit}) when length(rows) == limit, do: List.last(rows).id
+  defp resume_id(_rows, _page), do: nil
 
   # `name_key` too: whether a folder rename may leave the row in place.
   defp candidates(user, vault) do

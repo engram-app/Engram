@@ -9523,7 +9523,9 @@ defmodule Engram.Notes do
   only. Keyset-paged on `id` (the title is encrypted, so SQL cannot order by
   it); each page is sorted by title in BEAM. Options: `:limit` (see
   `Engram.Pager.limit/1`), `:cursor` (a `next_cursor` from the previous page;
-  none means the first page). `next_cursor` is nil on the last page.
+  none means the first page), `:fit` (given the page's notes, how many of them
+  to keep, at least one; the cursor then resumes after those). `next_cursor` is
+  nil on the last page.
   """
   @spec list_notes_in_folder_page(map(), map(), String.t(), keyword()) ::
           {:ok, %{notes: [Note.t()], next_cursor: String.t() | nil}}
@@ -9585,9 +9587,10 @@ defmodule Engram.Notes do
           page
           |> decrypt_stored!(user)
           |> then(&Location.put_paths(user, &1, chains))
-          |> Enum.sort_by(& &1.title)
 
-        {:ok, %{notes: notes, next_cursor: next_cursor}}
+        {notes, next_cursor} = fit_page(notes, next_cursor, scope, opts[:fit])
+
+        {:ok, %{notes: Enum.sort_by(notes, & &1.title), next_cursor: next_cursor}}
       end
     else
       {:error, :no_dek} ->
@@ -9596,6 +9599,16 @@ defmodule Engram.Notes do
         {:ok, %{notes: [], next_cursor: nil}}
     end
   end
+
+  # `notes` are still in cursor (id) order here.
+  defp fit_page([_ | _] = notes, next_cursor, scope, fit) when is_function(fit, 1) do
+    case Enum.split(notes, fit.(notes)) do
+      {_all, []} -> {notes, next_cursor}
+      {kept, _rest} -> {kept, Pager.encode(scope, List.last(kept).id)}
+    end
+  end
+
+  defp fit_page(notes, next_cursor, _scope, _fit), do: {notes, next_cursor}
 
   # The notes directly in `folder` ("" = the root), as a `where` on a notes
   # query. `drift` MUST be read before this is called (it reads the rows):
