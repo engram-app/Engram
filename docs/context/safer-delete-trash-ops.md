@@ -84,7 +84,8 @@ its row stays as a tombstone. The delete's own index job
 it; it erases all that is due (100 notes a transaction, 30 s, then back of the
 `cleanup` queue) and schedules itself for the owner's next expiry. The window is
 read when it runs, not when it is scheduled. `Engram.Workers.TrashPurge` (daily,
-10:22 UTC) starts a job for any owner past due without one.
+10:22 UTC, and at boot) gives any owner whose trash expires within 26 h a job at
+that expiry, so a lost job is replaced before it is late.
 `trash_purge: false` stops both; the next sweep after it is back on restarts
 them. It replaced one fleet-wide job that erased 100 notes and then slept for 5
 minutes: about 3 s of work per run.

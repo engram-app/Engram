@@ -1,10 +1,15 @@
 defmodule Engram.Workers.TrashPurge do
   @moduledoc """
   Daily backstop for `Engram.Workers.TrashPurgeOwner`, which erases one
-  owner's expired trash and is scheduled by the delete itself. This finds
-  owners whose oldest trash is due and makes sure each has a job now: one whose
-  schedule failed, whose job was discarded, or whose job is parked past the due
-  time because the owner's window got shorter. It erases nothing.
+  owner's expired trash and is normally scheduled when a note is trashed. This
+  makes sure each owner whose oldest trash expires before the next sweep has a
+  job at that expiry (now, if it has passed): one whose schedule failed, whose
+  job was discarded, or whose job is parked too late because the owner's window
+  got shorter. Looking `@ahead_s` ahead means trash without a job is still
+  erased on time, not found late. It erases nothing itself.
+
+  Also queued at boot (`Engram.Application.boot_sweep_child/1`), so trash that
+  expires between a deploy and the next daily run is covered.
 
   Walks every owner with trash, `@owners` a page, one index descent of
   `notes_trashed_user_deleted_at` each (one row per owner, whatever its
@@ -25,7 +30,6 @@ defmodule Engram.Workers.TrashPurge do
 
   alias Engram.Accounts.User
   alias Engram.Billing
-  alias Engram.Jobs
   alias Engram.Logger.Metadata
   alias Engram.Notes.HardDelete
   alias Engram.Repo
@@ -36,6 +40,8 @@ defmodule Engram.Workers.TrashPurge do
   require Logger
 
   @owners 1_000
+  # A day to the next sweep, plus slack for a late one.
+  @ahead_s 26 * 3600
   @first_uuid "00000000-0000-0000-0000-000000000000"
 
   @impl Oban.Worker
@@ -52,28 +58,35 @@ defmodule Engram.Workers.TrashPurge do
       "trash_purge",
       "RLS is enforced and no maintenance pool is configured, so discovery would read zero rows",
       fn ->
-        now = DateTime.utc_now()
-        {seen, due} = sweep(nil, owners, now, Trash.switch_at(), {0, 0})
+        by = DateTime.add(DateTime.utc_now(), @ahead_s)
+        {seen, due} = sweep(nil, owners, by, Trash.switch_at(), {0, 0})
 
         Logger.info(
-          "trash_purge sweep owners=#{seen} due=#{due}",
+          "trash_purge sweep owners=#{seen} scheduled=#{due}",
           Metadata.with_category(:info, :oban, [])
         )
       end
     )
   end
 
-  defp sweep(start, owners, now, switch_at, {seen, due}) do
+  # `by`: owners whose oldest trash expires before it get a job.
+  defp sweep(start, owners, by, switch_at, {seen, due}) do
     {window, next} = walk(start, owners)
-    standard = Trash.purge_cutoff(now, nil, switch_at)
+    standard = Trash.purge_cutoff(by, nil, switch_at)
     old = Enum.filter(window, fn {_owner, oldest} -> DateTime.before?(oldest, standard) end)
-    cutoffs = cutoffs(Enum.map(old, &elem(&1, 0)), now, switch_at)
+    days = window_days(Enum.map(old, &elem(&1, 0)))
 
-    late = for {owner, oldest} <- old, DateTime.before?(oldest, cutoffs[owner]), do: owner
-    Enum.each(late, &Jobs.schedule_for_user(TrashPurgeOwner, &1, now))
+    soon =
+      Enum.filter(old, fn {owner, oldest} ->
+        DateTime.before?(oldest, Trash.purge_cutoff(by, days[owner], switch_at))
+      end)
 
-    counts = {seen + length(window), due + length(late)}
-    if next, do: sweep(next, owners, now, switch_at, counts), else: counts
+    Enum.each(soon, fn {owner, oldest} ->
+      TrashPurgeOwner.schedule(owner, oldest, days[owner], switch_at)
+    end)
+
+    counts = {seen + length(window), due + length(soon)}
+    if next, do: sweep(next, owners, by, switch_at, counts), else: counts
   end
 
   # Up to `owners` owners with trash, in `user_id` order from `start`
@@ -133,16 +146,13 @@ defmodule Engram.Workers.TrashPurge do
   # read blind (`Repo.maintenance_only/3`).
   defp read(query), do: Repo.cross_tenant(fn -> Repo.maintenance().all(query) end)
 
-  # Each owner's purge cutoff: the users with their subscriptions in two reads
-  # and the overrides in one, whatever the owner count.
-  defp cutoffs([], _now, _switch_at), do: %{}
+  # Each owner's restore window in days: the users with their subscriptions in
+  # two reads and the overrides in one, whatever the owner count.
+  defp window_days([]), do: %{}
 
-  defp cutoffs(owners, now, switch_at) do
-    days =
-      from(u in User, where: u.id in type(^owners, {:array, Ecto.UUID}), preload: :subscription)
-      |> read()
-      |> Billing.trash_retention_days_by_user()
-
-    Map.new(owners, &{&1, Trash.purge_cutoff(now, Map.get(days, &1), switch_at)})
+  defp window_days(owners) do
+    from(u in User, where: u.id in type(^owners, {:array, Ecto.UUID}), preload: :subscription)
+    |> read()
+    |> Billing.trash_retention_days_by_user()
   end
 end

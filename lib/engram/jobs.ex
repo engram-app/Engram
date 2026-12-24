@@ -426,6 +426,7 @@ defmodule Engram.Jobs do
         oban_jobs_state_discarded_at_index
         oban_jobs_embed_note_note_id_index
         oban_jobs_rewrite_note_links_old_basename_hmac_index
+        oban_jobs_trash_purge_owner_user_id_index
       ) ++ extra_reindex()
     ]
   end
@@ -697,31 +698,29 @@ defmodule Engram.Jobs do
   end
 
   @doc """
-  Makes sure `user_id` has a pending `worker` job at `at` or earlier: one
-  already due by then is left alone (no write), a later one is moved up, and
-  only without either is a job inserted. Plain statements, never Oban's unique
-  insert (its advisory lock would last to the end of a caller's transaction).
-  Two racing callers can insert two jobs, so `worker` must tolerate a second
-  run. A running job does not count: it schedules its own successor.
+  Puts `user_id`'s `worker` job at `at`, or moves a pending one EARLIER
+  (`LEAST`), never later. One plain UPDATE, then an INSERT if it matched
+  nothing, never Oban's unique insert (its advisory lock would last to the end
+  of a caller's transaction). The UPDATE comes first and always writes: it
+  locks the pending job, so Oban cannot start it before a caller's transaction
+  commits what that job must see.
+
+  Two callers racing past the UPDATE insert two jobs, so `worker` must
+  tolerate a second run. A running job does not count: it schedules its own
+  successor.
   """
   @spec schedule_for_user(module(), Ecto.UUID.t(), DateTime.t()) :: :ok
   def schedule_for_user(worker, user_id, %DateTime{} = at) do
-    pending = pending_for_user(worker, user_id)
+    {moved, _} =
+      worker
+      |> pending_for_user(user_id)
+      |> update([j], set: [scheduled_at: fragment("LEAST(?, ?)", j.scheduled_at, ^at)])
+      |> Repo.update_all([])
 
-    if Repo.exists?(where(pending, [j], j.scheduled_at <= ^at)),
-      do: :ok,
-      else: move_or_insert(pending, worker, user_id, at)
-  end
+    _ =
+      if moved == 0, do: {:ok, _} = Oban.insert(worker.new(%{user_id: user_id}, scheduled_at: at))
 
-  defp move_or_insert(pending, worker, user_id, at) do
-    case Repo.update_all(pending, set: [scheduled_at: at]) do
-      {0, _} ->
-        {:ok, _job} = Oban.insert(worker.new(%{user_id: user_id}, scheduled_at: at))
-        :ok
-
-      {_moved, _} ->
-        :ok
-    end
+    :ok
   end
 
   @doc "`worker`'s jobs for `user_id` that have not started (`pending_states/0`)."

@@ -34,6 +34,7 @@ defmodule Engram.Notes.HardDelete do
   alias Engram.Repo
   alias Engram.Search.NameTerms
   alias Engram.Storage
+  alias Engram.Vector.Qdrant
 
   require Logger
 
@@ -76,10 +77,15 @@ defmodule Engram.Notes.HardDelete do
   @doc """
   Best-effort post-commit blob delete (note versions here, attachment blobs
   in `CleanupVault`). A failure logs and leaves an orphan blob, never a row
-  naming a missing blob.
+  naming a missing blob. Bulk calls, not one per blob: the rows naming these
+  keys are gone, so a run killed part way leaves the rest with no owner.
   """
   @spec delete_blobs([String.t()]) :: :ok
-  def delete_blobs(keys), do: Enum.each(keys, &delete_blob/1)
+  def delete_blobs(keys) do
+    keys
+    |> Enum.chunk_every(Storage.delete_keys_max())
+    |> Enum.each(&delete_blob_chunk/1)
+  end
 
   @doc """
   Strips one trashed note if it is still trashed and was deleted before
@@ -153,11 +159,28 @@ defmodule Engram.Notes.HardDelete do
         |> Repo.all()
       end)
 
-    for note <- notes,
-        note.id in indexed,
-        {:error, reason} <- [Indexing.delete_note_index(note, trashed_only: true)],
-        do: {note, reason}
+    notes |> Enum.filter(&(&1.id in indexed)) |> delete_index([])
   end
+
+  # An outage fails the rest untried: each try can wait out a full timeout.
+  defp delete_index([], failed), do: failed
+
+  defp delete_index([note | rest], failed) do
+    case Indexing.delete_note_index(note, trashed_only: true) do
+      :ok ->
+        delete_index(rest, failed)
+
+      {:error, reason} ->
+        if index_outage?(reason),
+          do: Enum.map([note | rest], &{&1, reason}) ++ failed,
+          else: delete_index(rest, [{note, reason} | failed])
+    end
+  end
+
+  @doc "Whether a failed index delete means the vector store is down or refusing, not this note."
+  @spec index_outage?(term()) :: boolean()
+  def index_outage?(reason) when reason in [:qdrant_backpressure, :qdrant_wait_timeout], do: true
+  def index_outage?(reason), do: Qdrant.transient_error?(reason)
 
   # Child rows keyed by `note_id` that a strip deletes (a row delete
   # cascades them). Not `note_index_state` and `note_bodies`: every note has
@@ -229,8 +252,9 @@ defmodule Engram.Notes.HardDelete do
 
   @doc """
   Notes a user trashed: the purge's predicate, and the partial predicate of
-  `notes_trashed_user_deleted_at` (keep the two in step). `content_hash <> ''` leaves out the tombstone a rename
-  mints for the old path (`Notes.rename_note/5`, the folder rename cascade):
+  `notes_trashed_user_deleted_at` (keep the two in step).
+  `content_hash <> ''` leaves out the tombstone a rename mints for the old
+  path (`Notes.rename_note/5`, the folder rename cascade):
   a fresh row with `content_hash: ""` that nobody trashed. A user delete is
   an UPDATE that keeps the note's real hash. A NULL hash (a CRDT create
   whose content never landed) is left out too: kept, never purged.
@@ -252,25 +276,26 @@ defmodule Engram.Notes.HardDelete do
 
   defp id_query(%Ecto.Query{} = query), do: query
 
-  defp delete_blob(key) do
-    case Storage.adapter().delete(key) do
-      :ok ->
-        :ok
+  defp delete_blob_chunk(keys) do
+    {_gone, failed} = Storage.delete_keys(keys)
 
-      {:error, reason} ->
-        Logger.warning(
-          "hard delete: storage delete failed",
-          Metadata.with_category(:warning, :oban,
-            storage_key: key,
-            reason: Metadata.safe_reason(reason)
-          )
+    Enum.each(failed, fn {key, reason} ->
+      Logger.warning(
+        "hard delete: storage delete failed",
+        Metadata.with_category(:warning, :oban,
+          storage_key: key,
+          reason: Metadata.safe_reason(reason)
         )
-    end
+      )
+    end)
   rescue
     e ->
       Logger.warning(
         "hard delete: storage delete raised",
-        Metadata.with_category(:warning, :oban, storage_key: key, reason: Metadata.safe_reason(e))
+        Metadata.with_category(:warning, :oban,
+          key_count: length(keys),
+          reason: Metadata.safe_reason(e)
+        )
       )
   end
 end

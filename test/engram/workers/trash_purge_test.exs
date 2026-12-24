@@ -16,8 +16,9 @@ defmodule Engram.Workers.TrashPurgeTest do
   alias Engram.Repo
   alias Engram.ServiceConfig
   alias Engram.Storage
+  alias Engram.Test.HookedStorage
   alias Engram.Trash
-  alias Engram.Workers.{DeleteNoteIndex, TrashPurge, TrashPurgeOwner}
+  alias Engram.Workers.{DeleteNoteIndex, TrashPurge, TrashPurgeNote, TrashPurgeOwner}
 
   @skip [skip_tenant_check: true]
 
@@ -476,6 +477,18 @@ defmodule Engram.Workers.TrashPurgeTest do
     """)
   end
 
+  defp raise_on_every_strip do
+    Repo.query!("""
+    CREATE FUNCTION pg_temp.t1c_raise_all() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN RAISE EXCEPTION 'strip boom'; END $$
+    """)
+
+    Repo.query!("""
+    CREATE TRIGGER t1c_raise_all BEFORE DELETE ON note_attrs FOR EACH ROW
+    EXECUTE FUNCTION pg_temp.t1c_raise_all()
+    """)
+  end
+
   defp capture_failed do
     test_pid = self()
     id = "trash-purge-failed-#{inspect(make_ref())}"
@@ -680,20 +693,73 @@ defmodule Engram.Workers.TrashPurgeTest do
       assert DateTime.diff(job.scheduled_at, DateTime.utc_now()) <= 1
     end
 
-    test "the vector store down: one batch, nothing erased, retried in an hour",
+    # Each try can wait out a full timeout, on a queue with one slot.
+    test "the vector store down: one note tried, nothing erased, retried in an hour",
          %{user: u, vault: v, bypass: bypass} do
       switch_on()
-      for _ <- 1..3, do: trashed_note(u, v, 40)
+      points = for _ <- 1..5, do: trashed_note(u, v, 40).point
+      test_pid = self()
 
       Bypass.stub(bypass, "POST", "/collections/engram_notes/points/delete", fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        send(test_pid, {:qdrant_delete, body})
         Plug.Conn.send_resp(conn, 500, "down")
       end)
 
       ExUnit.CaptureLog.capture_log(fn -> assert :ok = TrashPurgeOwner.run(u.id, 2) end)
 
+      sent = Enum.join(qdrant_deletes())
+      assert Enum.count(points, &(sent =~ &1)) == 1
       assert stripped_count(u) == 0
-      assert [job] = queued(u)
-      assert DateTime.diff(job.scheduled_at, DateTime.utc_now()) in 3500..3600
+      assert_retry_in_an_hour(u)
+    end
+
+    # A systematic error (a missing grant, a bad trigger) must not queue a job
+    # for every note of a big delete.
+    test "every strip raising: stops after one batch, retried in an hour", %{user: u, vault: v} do
+      switch_on()
+      for _ <- 1..6, do: trashed_note(u, v, 40)
+      raise_on_every_strip()
+
+      ExUnit.CaptureLog.capture_log(fn -> assert :ok = TrashPurgeOwner.run(u.id, 2) end)
+
+      assert stripped_count(u) == 0
+      assert length(all_enqueued(worker: TrashPurgeNote)) == 2
+      assert_retry_in_an_hour(u)
+    end
+
+    # The rows naming the blobs are gone once the batch commits, so a run
+    # killed between single deletes would leave the rest with no owner.
+    test "a batch's version blobs go in one storage call", %{user: u, vault: v} do
+      switch_on()
+      keys = for _ <- 1..3, do: trashed_note(u, v, 40).blob_key
+      test_pid = self()
+
+      HookedStorage.install()
+
+      for call <- [{:delete_many, 1}, {:delete, 1}] do
+        HookedStorage.hook(call, fn [arg] ->
+          send(test_pid, {elem(call, 0), arg})
+          :pass
+        end)
+      end
+
+      assert :ok = purge(u)
+
+      assert_received {:delete_many, got}
+      assert Enum.sort(got) == Enum.sort(keys)
+      refute_received {:delete_many, _}
+      refute_received {:delete, _}
+    end
+
+    test "an exit inside a batch does not kill the run", %{user: u, vault: v} do
+      switch_on()
+      note = trashed_note(u, v, 40).note
+      HookedStorage.install()
+      HookedStorage.hook({:delete_many, 1}, fn _args -> exit(:storage_gone) end)
+
+      assert :ok = purge(u)
+      assert stripped?(note.id)
     end
 
     # `DeleteNoteIndex` already emptied the index when the note was trashed.
@@ -749,6 +815,23 @@ defmodule Engram.Workers.TrashPurgeTest do
   end
 
   describe "the daily sweep" do
+    # Nothing in the trash when this shipped has a job. Found only once past
+    # due, a day-30 note would wait up to a day for the next sweep.
+    test "gives trash with no job one at its own expiry, whatever a newer delete scheduled",
+         %{user: u, vault: v} do
+      switch_on()
+      due = Trash.purge_at(DateTime.utc_now(), nil)
+      window = round(DateTime.diff(due, DateTime.utc_now()) / 86_400)
+      old = trashed_note(u, v, window - 1).note
+      :ok = TrashPurgeOwner.arm(u.id)
+
+      assert :ok = perform_job(TrashPurge, %{})
+
+      assert [job] = queued(u)
+      assert abs(DateTime.diff(job.scheduled_at, Trash.purge_at(old.deleted_at, nil))) <= 120
+      assert DateTime.after?(job.scheduled_at, DateTime.utc_now())
+    end
+
     test "starts a job now for each owner past due, and only those", %{user: u, vault: v} do
       switch_on()
       late = trashed_note(u, v, 40).note
@@ -833,6 +916,32 @@ defmodule Engram.Workers.TrashPurgeTest do
       assert :ok = perform_job(TrashPurge, %{})
       assert queued(u) == []
     end
+  end
+
+  describe "the lookup every trashed note makes" do
+    test "reads the index of pending owner jobs under a generic plan", %{user: u} do
+      for _ <- 1..500, do: Oban.insert!(TrashPurgeOwner.new(%{user_id: Ecto.UUID.generate()}))
+
+      for _ <- 1..500, do: Oban.insert!(DeleteNoteIndex.new(%{user_id: u.id}))
+
+      {sql, _params} = Repo.to_sql(:all, TrashPurgeOwner.pending(u.id))
+      plan = Engram.QueryPlan.generic_plan(sql, analyze: ["oban_jobs"], fresh: true)
+
+      assert plan =~ "oban_jobs_trash_purge_owner_user_id_index", plan
+    end
+
+    test "sees a waiting job of this owner only", %{user: u} do
+      refute Repo.exists?(TrashPurgeOwner.pending(u.id))
+      :ok = TrashPurgeOwner.arm(insert(:user).id)
+      refute Repo.exists?(TrashPurgeOwner.pending(u.id))
+      :ok = TrashPurgeOwner.arm(u.id)
+      assert Repo.exists?(TrashPurgeOwner.pending(u.id))
+    end
+  end
+
+  defp assert_retry_in_an_hour(user) do
+    assert [job] = queued(user)
+    assert DateTime.diff(job.scheduled_at, DateTime.utc_now()) in 3500..3600
   end
 
   defp purge(user), do: perform_job(TrashPurgeOwner, %{"user_id" => user.id})

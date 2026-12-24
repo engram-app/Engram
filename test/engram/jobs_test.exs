@@ -13,6 +13,68 @@ defmodule Engram.JobsTest do
     |> Repo.update!()
   end
 
+  describe "schedule_for_user/3" do
+    alias Engram.Workers.WakeBudgetParked
+
+    setup do
+      %{id: Ecto.UUID.generate(), now: DateTime.utc_now()}
+    end
+
+    defp times(id) do
+      for job <- all_enqueued(worker: WakeBudgetParked, args: %{"user_id" => id}),
+          do: job.scheduled_at
+    end
+
+    test "inserts one job, moves it earlier, never later", %{id: id, now: now} do
+      [soon, mid, late] = for h <- [1, 2, 3], do: DateTime.add(now, h, :hour)
+
+      :ok = Jobs.schedule_for_user(WakeBudgetParked, id, mid)
+      assert times(id) == [mid]
+      :ok = Jobs.schedule_for_user(WakeBudgetParked, id, late)
+      assert times(id) == [mid]
+      :ok = Jobs.schedule_for_user(WakeBudgetParked, id, soon)
+      assert times(id) == [soon]
+    end
+
+    # An earlier job lands between this call's statements.
+    test "a job inserted by a racing caller is not pushed later", %{id: id, now: now} do
+      soon = DateTime.add(now, 1, :hour)
+      me = self()
+      handler = "schedule-race-#{id}"
+
+      :telemetry.attach(
+        handler,
+        [:engram, :repo, :query],
+        fn _event, _measurements, %{source: source}, _ ->
+          if self() == me and source == "oban_jobs" and not Process.get(:raced, false) do
+            Process.put(:raced, true)
+            Oban.insert!(WakeBudgetParked.new(%{user_id: id}, scheduled_at: soon))
+          end
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler) end)
+      :ok = Jobs.schedule_for_user(WakeBudgetParked, id, DateTime.add(now, 28, :day))
+
+      assert Process.get(:raced), "the race never happened"
+      assert soon in times(id)
+    end
+
+    # The UPDATE locks the pending job, so Oban cannot start it before the
+    # caller's transaction commits. A read in front of it would not.
+    test "its first statement writes the pending job", %{id: id, now: now} do
+      :ok = Jobs.schedule_for_user(WakeBudgetParked, id, now)
+
+      {_, queries} =
+        Engram.QueryRecorder.record(fn ->
+          Jobs.schedule_for_user(WakeBudgetParked, id, DateTime.add(now, 1, :hour))
+        end)
+
+      assert [%{sql: "UPDATE" <> _}] = Enum.filter(queries, &(&1.sql =~ "oban_jobs"))
+    end
+  end
+
   describe "capped_backoff/3" do
     test "doubles from the base per step and stops at the cap" do
       assert Jobs.capped_backoff(30, 0, 600) == 30
