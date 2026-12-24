@@ -202,15 +202,6 @@ def tool_refusal(body: dict) -> str:
     return tool_text(body)
 
 
-def write_refusal_text(body: dict) -> str:
-    """Refusal text whichever layer refused: a scope gate (`mcp:read`) answers
-    with a JSON-RPC error, a per-vault level with an isError tool result."""
-    if "error" in body:
-        return body["error"].get("message", "")
-    assert body["result"]["isError"] is True, f"write was NOT refused: {body}"
-    return tool_text(body)
-
-
 def assert_mcp_reads(token: str, vault_id: str, name: str):
     got = mcp_call(token, "read_notes", {"vault_id": vault_id, "paths": ["a.md"]})
     assert "error" not in got and not got["result"].get("isError"), got
@@ -388,7 +379,7 @@ def test_mcp_read_grant_never_writes(user):
 
     up = assert_upload_refused(user, tok, a, "upload under mcp:read")
     assert up.status_code == 403 and up.json().get("error") == "read_only_grant", up.text
-    text = write_refusal_text(mcp_call(tok, "write_note", {"vault_id": a, "path": "m.md", "content": "x"}))
+    text = tool_refusal(mcp_call(tok, "write_note", {"vault_id": a, "path": "m.md", "content": "x"}))
     assert "read-only" in text, text
     assert rest_read(user.legacy_key, a, "m.md").status_code == 404, "m.md was written"
     assert_mcp_reads(tok, a, "A")

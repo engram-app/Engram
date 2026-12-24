@@ -186,7 +186,7 @@ defmodule EngramWeb.WellKnownController do
           "supportedProtocolVersions" => EngramWeb.McpController.supported_protocol_versions()
         }
       ],
-      "serverInfo" => EngramWeb.McpController.server_info(),
+      "serverInfo" => EngramWeb.McpController.handshake_server_info(),
       "authentication" => %{"required" => true, "schemes" => ["oauth2"]},
       "tools" => Engram.MCP.Tools.wire_list(),
       "resources" => [Engram.MCP.Resources.template()],
@@ -246,9 +246,24 @@ defmodule EngramWeb.WellKnownController do
   OpenAI plugin-directory domain verification. Serves the token from
   `OPENAI_APPS_CHALLENGE` as the bare body; 404 when unset (self-host).
   """
-  def openai_apps_challenge(conn, _params) do
-    case Application.get_env(:engram, :openai_apps_challenge) do
-      token when is_binary(token) and token != "" -> text(conn, token)
+  def openai_apps_challenge(conn, _params),
+    do: domain_proof(conn, :openai_apps_challenge, &text(conn, &1))
+
+  @doc """
+  Google Connected Console domain verification. Serves the token from
+  `GOOGLE_CONNECTED_APPS_TOKEN` in the JSON file Google hands out; 404 when
+  unset (self-host). Google follows no redirect:
+  https://developers.google.com/connected-apps/gpc/perform-the-steps
+  """
+  def google_connected_apps(conn, _params),
+    do:
+      domain_proof(conn, :google_connected_apps_token, fn token ->
+        json(conn, %{"verification_tokens" => [token]})
+      end)
+
+  defp domain_proof(conn, key, render) do
+    case Application.get_env(:engram, key) do
+      token when is_binary(token) and token != "" -> render.(token)
       _ -> send_resp(conn, 404, "")
     end
   end

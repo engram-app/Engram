@@ -216,7 +216,7 @@ defmodule EngramWeb.McpUploadWidgetTest do
     test "no _meta.ui on the tool and no token in the result _meta", %{conn: conn} do
       tool = upload_tool(conn)
       assert tool
-      refute Map.has_key?(tool, "_meta")
+      refute Map.has_key?(tool["_meta"], "ui")
 
       result = mint(recycle(conn))["result"]
       refute result["isError"]
@@ -237,7 +237,7 @@ defmodule EngramWeb.McpUploadWidgetTest do
       ServiceConfig.put_override(:mcp_upload_links, false)
 
       # The tool stays listed for source "agent", without the box.
-      refute Map.has_key?(upload_tool(conn), "_meta")
+      refute Map.has_key?(upload_tool(conn)["_meta"], "ui")
       assert rpc(recycle(conn), "resources/read", %{"uri" => @uri})["error"]["code"] == -32_002
       resources = rpc(recycle(conn), "resources/list")["result"]["resources"]
       refute Enum.any?(resources, &(&1["uri"] == @uri))

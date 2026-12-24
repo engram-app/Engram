@@ -85,6 +85,14 @@ defmodule EngramWeb.McpReadScopeTest do
     |> Enum.map(& &1["name"])
   end
 
+  # Refused as a tool result, not a protocol error, so it can carry the
+  # sign-in challenge.
+  defp refusal(body) do
+    refute body["error"]
+    assert %{"isError" => true, "content" => [%{"text" => text}]} = body["result"]
+    text
+  end
+
   # Every tool a client is served: dark tools stay unlisted while their flag
   # is off (it is, in these tests).
   defp full_names, do: for(t <- Tools.list(), not Tools.dark?(t.name), do: t.name)
@@ -179,8 +187,87 @@ defmodule EngramWeb.McpReadScopeTest do
         |> call_tool("write_note", %{"path" => "new.md", "content" => "x"})
         |> json_response(200)
 
-      assert body["error"]["message"] =~ "read-only"
+      assert refusal(body) =~ "read-only"
       assert {:error, :not_found} = Engram.Notes.get_note(u, v, "new.md")
+    end
+
+    # OpenAI, "Triggering authentication UI": the challenge needs both `error`
+    # and `error_description`, and points at the resource metadata.
+    test "the refusal asks ChatGPT to sign the user in for the write scope", %{
+      user: u,
+      client: c
+    } do
+      body =
+        build_conn()
+        |> bearer(grant(u, c, "mcp:read"))
+        |> call_tool("write_note", %{"path" => "new.md", "content" => "x"})
+        |> json_response(200)
+
+      assert [challenge] = body["result"]["_meta"]["mcp/www_authenticate"]
+      assert "Bearer " <> params = challenge
+
+      params =
+        Map.new(
+          Regex.scan(~r/(\w+)="([^"]*)"/, params, capture: :all_but_first),
+          &List.to_tuple/1
+        )
+
+      assert %{"error" => "insufficient_scope", "scope" => "mcp"} = params
+      assert params["error_description"] != ""
+
+      metadata = params["resource_metadata"] |> URI.parse() |> Map.fetch!(:path)
+      assert build_conn() |> get(metadata) |> json_response(200) |> Map.has_key?("resource")
+    end
+
+    test "mcp:read is refused exactly the tools that write vault data", %{user: u, client: c} do
+      token = grant(u, c, "mcp:read")
+
+      for t <- Tools.wire_list(fn _name -> true end) do
+        body =
+          build_conn()
+          |> bearer(token)
+          |> call_tool(t["name"], %{"nope" => 1})
+          |> json_response(200)
+
+        # The scope gate answers before arguments are checked, so a tool the
+        # grant may call gets as far as the bad argument.
+        want =
+          if Tools.writes_vault?(t["name"]),
+            do: "read-only",
+            else: ~s(Unknown argument "nope")
+
+        assert refusal(body) =~ want, t["name"]
+      end
+    end
+
+    # A client may request only the scope one tool declares. With `mcp:read`
+    # on the read tools that would leave the user on a read-only connection
+    # that neither consent nor Settings can widen.
+    test "asking for any tool's declared scope gives every tool", %{user: u, client: c} do
+      scopes =
+        for t <- Tools.wire_list(), scheme <- t["securitySchemes"], do: scheme["scopes"]
+
+      for scope <- scopes |> Enum.map(&Enum.join(&1, " ")) |> Enum.uniq() do
+        names = build_conn() |> bearer(grant(u, c, scope)) |> tool_names()
+        assert full_names() -- names == [], scope
+      end
+    end
+
+    test "an API key with no writable vault is refused without a sign-in prompt", %{
+      user: u,
+      vault: v
+    } do
+      {:ok, key, _} =
+        Engram.Accounts.create_api_key(u, "ro", {%{v.id => "read"}, "none"})
+
+      body =
+        build_conn()
+        |> bearer(%{"access_token" => key})
+        |> call_tool("write_note", %{"path" => "new.md", "content" => "x"})
+        |> json_response(200)
+
+      assert refusal(body) =~ "read-only"
+      refute Map.has_key?(body["result"]["_meta"], "mcp/www_authenticate")
     end
 
     # It hands out where (and with which credential) to UPLOAD: a write.
@@ -197,7 +284,7 @@ defmodule EngramWeb.McpReadScopeTest do
         |> call_tool("get_attachment_upload_target", %{})
         |> json_response(200)
 
-      assert body["error"]["message"] =~ "read-only"
+      assert refusal(body) =~ "read-only"
     end
 
     # It hands out where to READ an attachment, and the download it names

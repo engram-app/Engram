@@ -100,6 +100,18 @@
   ],
   "tools": [
     {
+      "_meta": {
+        "openai/toolInvocation/invoked": "Checked your vaults",
+        "openai/toolInvocation/invoking": "Looking up your vaults…",
+        "securitySchemes": [
+          {
+            "scopes": [
+              "mcp"
+            ],
+            "type": "oauth2"
+          }
+        ]
+      },
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": true,
@@ -161,9 +173,29 @@
         ],
         "type": "object"
       },
+      "securitySchemes": [
+        {
+          "scopes": [
+            "mcp"
+          ],
+          "type": "oauth2"
+        }
+      ],
       "title": "List Vaults"
     },
     {
+      "_meta": {
+        "openai/toolInvocation/invoked": "Searched your notes",
+        "openai/toolInvocation/invoking": "Searching your notes…",
+        "securitySchemes": [
+          {
+            "scopes": [
+              "mcp"
+            ],
+            "type": "oauth2"
+          }
+        ]
+      },
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": true,
@@ -338,9 +370,29 @@
         ],
         "type": "object"
       },
+      "securitySchemes": [
+        {
+          "scopes": [
+            "mcp"
+          ],
+          "type": "oauth2"
+        }
+      ],
       "title": "Search Notes"
     },
     {
+      "_meta": {
+        "openai/toolInvocation/invoked": "Checked tags and properties",
+        "openai/toolInvocation/invoking": "Looking up tags and properties…",
+        "securitySchemes": [
+          {
+            "scopes": [
+              "mcp"
+            ],
+            "type": "oauth2"
+          }
+        ]
+      },
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": true,
@@ -496,9 +548,29 @@
         ],
         "type": "object"
       },
+      "securitySchemes": [
+        {
+          "scopes": [
+            "mcp"
+          ],
+          "type": "oauth2"
+        }
+      ],
       "title": "List Properties"
     },
     {
+      "_meta": {
+        "openai/toolInvocation/invoked": "Looked in your folders",
+        "openai/toolInvocation/invoking": "Looking in your folders…",
+        "securitySchemes": [
+          {
+            "scopes": [
+              "mcp"
+            ],
+            "type": "oauth2"
+          }
+        ]
+      },
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": true,
@@ -629,9 +701,29 @@
         ],
         "type": "object"
       },
+      "securitySchemes": [
+        {
+          "scopes": [
+            "mcp"
+          ],
+          "type": "oauth2"
+        }
+      ],
       "title": "List Folder Contents"
     },
     {
+      "_meta": {
+        "openai/toolInvocation/invoked": "Finished reading",
+        "openai/toolInvocation/invoking": "Reading your notes…",
+        "securitySchemes": [
+          {
+            "scopes": [
+              "mcp"
+            ],
+            "type": "oauth2"
+          }
+        ]
+      },
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": true,
@@ -689,9 +781,29 @@
         "type": "object"
       },
       "name": "read_notes",
+      "securitySchemes": [
+        {
+          "scopes": [
+            "mcp"
+          ],
+          "type": "oauth2"
+        }
+      ],
       "title": "Read Notes"
     },
     {
+      "_meta": {
+        "openai/toolInvocation/invoked": "Finished creating the note",
+        "openai/toolInvocation/invoking": "Creating a note…",
+        "securitySchemes": [
+          {
+            "scopes": [
+              "mcp"
+            ],
+            "type": "oauth2"
+          }
+        ]
+      },
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": false,
@@ -754,9 +866,29 @@
         ],
         "type": "object"
       },
+      "securitySchemes": [
+        {
+          "scopes": [
+            "mcp"
+          ],
+          "type": "oauth2"
+        }
+      ],
       "title": "Create Note"
     },
     {
+      "_meta": {
+        "openai/toolInvocation/invoked": "Finished writing the note",
+        "openai/toolInvocation/invoking": "Writing the note…",
+        "securitySchemes": [
+          {
+            "scopes": [
+              "mcp"
+            ],
+            "type": "oauth2"
+          }
+        ]
+      },
       "annotations": {
         "destructiveHint": true,
         "idempotentHint": true,
@@ -818,9 +950,29 @@
         ],
         "type": "object"
       },
+      "securitySchemes": [
+        {
+          "scopes": [
+            "mcp"
+          ],
+          "type": "oauth2"
+        }
+      ],
       "title": "Write Note"
     },
     {
+      "_meta": {
+        "openai/toolInvocation/invoked": "Finished adding to the note",
+        "openai/toolInvocation/invoking": "Adding to the note…",
+        "securitySchemes": [
+          {
+            "scopes": [
+              "mcp"
+            ],
+            "type": "oauth2"
+          }
+        ]
+      },
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": false,
@@ -889,9 +1041,29 @@
         ],
         "type": "object"
       },
+      "securitySchemes": [
+        {
+          "scopes": [
+            "mcp"
+          ],
+          "type": "oauth2"
+        }
+      ],
       "title": "Append to Note"
     },
     {
+      "_meta": {
+        "openai/toolInvocation/invoked": "Finished editing the note",
+        "openai/toolInvocation/invoking": "Editing the note…",
+        "securitySchemes": [
+          {
+            "scopes": [
+              "mcp"
+            ],
+            "type": "oauth2"
+          }
+        ]
+      },
       "annotations": {
         "destructiveHint": true,
         "idempotentHint": false,
@@ -1011,9 +1183,29 @@
         ],
         "type": "object"
       },
+      "securitySchemes": [
+        {
+          "scopes": [
+            "mcp"
+          ],
+          "type": "oauth2"
+        }
+      ],
       "title": "Edit Note"
     },
     {
+      "_meta": {
+        "openai/toolInvocation/invoked": "Finished updating properties",
+        "openai/toolInvocation/invoking": "Updating note properties…",
+        "securitySchemes": [
+          {
+            "scopes": [
+              "mcp"
+            ],
+            "type": "oauth2"
+          }
+        ]
+      },
       "annotations": {
         "destructiveHint": true,
         "idempotentHint": true,
@@ -1091,9 +1283,29 @@
         ],
         "type": "object"
       },
+      "securitySchemes": [
+        {
+          "scopes": [
+            "mcp"
+          ],
+          "type": "oauth2"
+        }
+      ],
       "title": "Update Frontmatter"
     },
     {
+      "_meta": {
+        "openai/toolInvocation/invoked": "Finished moving items",
+        "openai/toolInvocation/invoking": "Moving items…",
+        "securitySchemes": [
+          {
+            "scopes": [
+              "mcp"
+            ],
+            "type": "oauth2"
+          }
+        ]
+      },
       "annotations": {
         "destructiveHint": true,
         "idempotentHint": false,
@@ -1183,9 +1395,29 @@
         ],
         "type": "object"
       },
+      "securitySchemes": [
+        {
+          "scopes": [
+            "mcp"
+          ],
+          "type": "oauth2"
+        }
+      ],
       "title": "Move or Rename"
     },
     {
+      "_meta": {
+        "openai/toolInvocation/invoked": "Finished moving items to trash",
+        "openai/toolInvocation/invoking": "Moving items to trash…",
+        "securitySchemes": [
+          {
+            "scopes": [
+              "mcp"
+            ],
+            "type": "oauth2"
+          }
+        ]
+      },
       "annotations": {
         "destructiveHint": true,
         "idempotentHint": true,
@@ -1289,9 +1521,29 @@
         ],
         "type": "object"
       },
+      "securitySchemes": [
+        {
+          "scopes": [
+            "mcp"
+          ],
+          "type": "oauth2"
+        }
+      ],
       "title": "Delete"
     },
     {
+      "_meta": {
+        "openai/toolInvocation/invoked": "Finished restoring",
+        "openai/toolInvocation/invoking": "Restoring from trash…",
+        "securitySchemes": [
+          {
+            "scopes": [
+              "mcp"
+            ],
+            "type": "oauth2"
+          }
+        ]
+      },
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": true,
@@ -1374,9 +1626,29 @@
         ],
         "type": "object"
       },
+      "securitySchemes": [
+        {
+          "scopes": [
+            "mcp"
+          ],
+          "type": "oauth2"
+        }
+      ],
       "title": "Restore Deleted"
     },
     {
+      "_meta": {
+        "openai/toolInvocation/invoked": "Finished preparing the upload",
+        "openai/toolInvocation/invoking": "Preparing the upload…",
+        "securitySchemes": [
+          {
+            "scopes": [
+              "mcp"
+            ],
+            "type": "oauth2"
+          }
+        ]
+      },
       "annotations": {
         "destructiveHint": false,
         "idempotentHint": false,
@@ -1466,9 +1738,29 @@
         ],
         "type": "object"
       },
+      "securitySchemes": [
+        {
+          "scopes": [
+            "mcp"
+          ],
+          "type": "oauth2"
+        }
+      ],
       "title": "Upload Attachment"
     },
     {
+      "_meta": {
+        "openai/toolInvocation/invoked": "Finished sending feedback",
+        "openai/toolInvocation/invoking": "Sending feedback…",
+        "securitySchemes": [
+          {
+            "scopes": [
+              "mcp"
+            ],
+            "type": "oauth2"
+          }
+        ]
+      },
       "annotations": {
         "destructiveHint": true,
         "idempotentHint": false,
@@ -1531,6 +1823,14 @@
         ],
         "type": "object"
       },
+      "securitySchemes": [
+        {
+          "scopes": [
+            "mcp"
+          ],
+          "type": "oauth2"
+        }
+      ],
       "title": "Send Feedback"
     }
   ]

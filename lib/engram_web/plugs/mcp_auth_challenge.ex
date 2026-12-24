@@ -42,8 +42,6 @@ defmodule EngramWeb.Plugs.McpAuthChallenge do
   end
 
   defp put_challenge(%Plug.Conn{status: 401} = conn) do
-    url = OAuthMetadata.resource_metadata_url(conn)
-
     # `Plugs.Auth` marks a presented-but-bad bearer (#1974); the client needs
     # BOTH the error and the discovery pointer, so they are merged. Any other
     # challenge set upstream is more specific than ours and is left alone.
@@ -52,7 +50,7 @@ defmodule EngramWeb.Plugs.McpAuthChallenge do
         Plug.Conn.put_resp_header(
           conn,
           "www-authenticate",
-          ~s(Bearer resource_metadata="#{url}", scope="mcp", error="#{error}")
+          OAuthMetadata.bearer_challenge(conn, scope: "mcp", error: error)
         )
 
       # Empty, or the bare `Bearer` `Plugs.Auth` sets for a missing credential.
@@ -60,7 +58,7 @@ defmodule EngramWeb.Plugs.McpAuthChallenge do
         Plug.Conn.put_resp_header(
           conn,
           "www-authenticate",
-          ~s(Bearer resource_metadata="#{url}", scope="mcp")
+          OAuthMetadata.bearer_challenge(conn, scope: "mcp")
         )
 
       _ ->

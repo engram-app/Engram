@@ -336,12 +336,13 @@ defmodule EngramWeb.Router do
     get "/mcp/server-card", WellKnownController, :mcp_server_card
   end
 
-  # OpenAI's plugin portal proves we own the MCP domain by fetching this and
-  # comparing the body to the token it issued. No pipeline: `:api` 406s a
-  # text/plain Accept, and `:public_cacheable` would pin a stale token at the
-  # edge after a new draft rotates it.
+  # OpenAI's plugin portal and Google Connected Console prove we own the MCP
+  # domain by fetching these and comparing the token to the one they issued. No
+  # pipeline: `:api` 406s a text/plain Accept, and `:public_cacheable` would pin
+  # a stale token at the edge after a new draft rotates it.
   scope "/.well-known", EngramWeb do
     get "/openai-apps-challenge", WellKnownController, :openai_apps_challenge
+    get "/google-connected-apps", WellKnownController, :google_connected_apps
   end
 
   # OAuth 2.1 endpoints — public + rate-limited per IP. Endpoint handlers

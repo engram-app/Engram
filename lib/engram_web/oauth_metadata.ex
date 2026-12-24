@@ -154,6 +154,18 @@ defmodule EngramWeb.OAuthMetadata do
   end
 
   @doc """
+  An RFC 6750 `Bearer` challenge pointing at this resource's metadata, with
+  `params` after it in the given order. Values are ours, never client text:
+  they go into quoted strings unescaped.
+  """
+  @spec bearer_challenge(Plug.Conn.t(), keyword(String.t())) :: String.t()
+  def bearer_challenge(conn, params) do
+    [{:resource_metadata, resource_metadata_url(conn)} | params]
+    |> Enum.map_join(", ", fn {key, value} -> ~s(#{key}="#{value}") end)
+    |> then(&"Bearer #{&1}")
+  end
+
+  @doc """
   True only on the saas dedicated MCP host that `HostRewrite` serves at the bare
   root. Selfhost leaves `:host_rewrite` unset, so this is always false there.
   """

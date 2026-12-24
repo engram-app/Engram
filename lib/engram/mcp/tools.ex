@@ -4,7 +4,7 @@ defmodule Engram.MCP.Tools do
   Each tool maps to a handler function in Engram.MCP.Handlers.
   """
 
-  alias Engram.MCP.{Handlers, Items}
+  alias Engram.MCP.{Handlers, Items, ToolMeta}
 
   # `outputSchema` is OPTIONAL and added per-tool (#1660). Declaring it is a
   # promise: a tool that advertises one MUST return `structuredContent` on
@@ -302,10 +302,8 @@ defmodule Engram.MCP.Tools do
           schema -> Map.put(base, "outputSchema", schema)
         end
 
-      case wire_meta(t.name) do
-        nil -> base
-        meta -> Map.put(base, "_meta", meta)
-      end
+      own_meta = wire_meta(t.name) || %{}
+      Map.merge(base, ToolMeta.descriptor(t.name, own_meta))
     end)
   end
 

@@ -156,6 +156,7 @@ defmodule EngramWeb.Plugs.HostRewrite do
     "/.well-known/oauth-protected-resource",
     "/.well-known/oauth-authorization-server",
     "/.well-known/openai-apps-challenge",
+    "/.well-known/google-connected-apps",
     "/.well-known/mcp/server-card.json",
     "/.well-known/ai-catalog.json"
   ]

@@ -21,14 +21,15 @@ defmodule Engram.MCP.ToolsWireListTest do
     assert length(wire) == length(Tools.list())
 
     for t <- wire do
-      # `_meta` only on the tools that declare one (`openai/fileParams`).
       allowed =
-        ["name", "title", "description", "inputSchema", "annotations", "outputSchema"] ++
-          if t["name"] == "import_chat_files",
-            do: ["_meta"],
-            else: []
+        ~w(name title description inputSchema annotations outputSchema securitySchemes _meta)
 
       assert Map.keys(t) -- allowed == []
+
+      # Any other `_meta` key belongs to one tool (`openai/fileParams`).
+      common = ~w(securitySchemes openai/toolInvocation/invoking openai/toolInvocation/invoked)
+      own = if t["name"] == "import_chat_files", do: ["openai/fileParams"], else: []
+      assert Map.keys(t["_meta"]) -- common == own
 
       assert is_binary(t["name"]) and is_binary(t["description"])
       refute Map.has_key?(t, "handler")
@@ -48,7 +49,7 @@ defmodule Engram.MCP.ToolsWireListTest do
 
     # ChatGPT is told which argument to fill with the chat's files.
     tool = Enum.find(Tools.wire_list(), &(&1["name"] == "import_chat_files"))
-    assert tool["_meta"] == %{"openai/fileParams" => ["files"]}
+    assert tool["_meta"]["openai/fileParams"] == ["files"]
     assert tool["inputSchema"]["properties"]["files"]["maxItems"] == 20
 
     # Without a staging bucket the import is off whatever the flags say.
@@ -85,7 +86,11 @@ defmodule Engram.MCP.ToolsWireListTest do
   }
 
   test "every ChatGPT file param declares OpenAI's file object, key for key" do
-    tools = Enum.filter(Tools.wire_list(fn _name -> true end), &(&1["_meta"] != nil))
+    tools =
+      Enum.filter(
+        Tools.wire_list(fn _name -> true end),
+        &(&1["_meta"]["openai/fileParams"] != nil)
+      )
 
     assert Enum.map(tools, & &1["name"]) == ["import_chat_files"]
 

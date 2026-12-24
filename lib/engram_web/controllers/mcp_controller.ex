@@ -22,6 +22,7 @@ defmodule EngramWeb.McpController do
   alias Engram.MCP.Tools
   alias Engram.Vaults.SeqGate
   alias EngramWeb.LargeJson
+  alias EngramWeb.OAuthMetadata
   alias EngramWeb.Plugs.GzipLarge
 
   require Logger
@@ -35,12 +36,34 @@ defmodule EngramWeb.McpController do
     "completions" => %{}
   }
 
+  # `openai-plugin/assets/logo.png` at 96 px and 64 colours, 3.4 KB. Claude
+  # takes one inline PNG or JPEG of 64 to 128 px under 10 KB, and fetches no URL
+  # (https://claude.com/docs/connectors/building/mcp-apps/design-guidelines,
+  # "Declare an app icon for Claude").
+  #
+  # No `sizes`, which is optional: it became an array late, and clients built on
+  # TypeScript SDK 1.18 or rmcp 0.7 / 0.8.0 read a string there and would refuse
+  # the whole handshake.
+  @icon_path "priv/mcp/icon.png"
+  @external_resource @icon_path
+  @icon %{
+    "src" => "data:image/png;base64," <> Base.encode64(File.read!(@icon_path)),
+    "mimeType" => "image/png"
+  }
+
   @doc """
-  The `serverInfo` every handshake reports, and the server card too. The
-  version is the build version, the same number `/api/health` reports.
+  Who this server is, on every modern reply. The version is the build version,
+  the same number `/api/health` reports.
   """
   def server_info,
     do: %{"name" => "engram", "version" => to_string(Application.spec(:engram, :vsn))}
+
+  @doc """
+  `server_info/0` plus the icon (4.6 KB), for the places a client reads once:
+  `initialize`, `server/discover` and the server card. `icons` is defined from
+  revision `2025-11-25`; the older schemas allow unknown keys here.
+  """
+  def handshake_server_info, do: Map.put(server_info(), "icons", [@icon])
 
   @doc "Capabilities every handshake advertises. The server card's tripwire test reads it."
   def capabilities, do: @capabilities
@@ -702,7 +725,7 @@ defmodule EngramWeb.McpController do
     {:ok,
      %{
        "protocolVersion" => requested_protocol_version(params) |> negotiate_protocol_version(),
-       "serverInfo" => server_info(),
+       "serverInfo" => handshake_server_info(),
        "capabilities" => @capabilities,
        "instructions" => @instructions
      }}
@@ -733,7 +756,9 @@ defmodule EngramWeb.McpController do
      %{
        "supportedVersions" => @supported_protocol_versions,
        "capabilities" => @capabilities,
-       "instructions" => @instructions
+       "instructions" => @instructions,
+       # This era's only place for it; `modern_result/2` keeps what is here.
+       "_meta" => %{@meta_server_info => handshake_server_info()}
      }}
   end
 
@@ -863,9 +888,11 @@ defmodule EngramWeb.McpController do
         {:error, -32_602, "Unknown tool: #{tool_name_label(name)}"}
 
       :read_only_grant ->
-        {:error, -32_602,
-         "This connection was granted read-only access: #{name} changes vault data and is not " <>
-           "available. Reconnect without \"Read only\" to allow changes."}
+        error_result(
+          {:vault_read_only,
+           "This connection was granted read-only access: #{name} changes vault data and is not " <>
+             "available. Reconnect without \"Read only\" to allow changes.", sign_in_meta(conn)}
+        )
 
       {:error, tool_name, msg} ->
         # `with`/`else` doesn't carry earlier clauses' bindings into `else` —
@@ -953,6 +980,25 @@ defmodule EngramWeb.McpController do
       else: :ok
   end
 
+  # What makes ChatGPT offer to sign the user in again (OpenAI, "Triggering
+  # authentication UI"; both `error` and `error_description` are required).
+  # Only for an OAuth grant: an API key has no sign-in that would help.
+  #
+  # A missing or expired token never gets here: the pipeline answers it with
+  # the HTTP 401 the MCP spec requires (`McpAuthChallenge`).
+  defp sign_in_meta(%{assigns: %{oauth_scope: scope}} = conn) when is_binary(scope) do
+    challenge =
+      OAuthMetadata.bearer_challenge(conn,
+        scope: Engram.OAuth.write_scope(),
+        error: "insufficient_scope",
+        error_description: "This connection is read-only. Sign in again and allow changes."
+      )
+
+    %{"mcp/www_authenticate" => [challenge]}
+  end
+
+  defp sign_in_meta(_conn), do: %{}
+
   # The OAuth client the credential was issued to, else what the request calls
   # itself: OpenAI documents no marker for its scan of a published plugin. Codex
   # shares the client, so it counts too. Never an authorization input.
@@ -985,8 +1031,9 @@ defmodule EngramWeb.McpController do
   # vault each call acts on is checked here, after it is resolved. The tool is
   # listed and the call well-formed, so this is a Tool Execution Error
   # (`isError: true`) the model can act on by picking another vault, the same
-  # shape as a no-access vault. `check_read_only_grant/2` stays a protocol
-  # error: there the tool is not in this credential's `tools/list` at all.
+  # shape as a no-access vault. No sign-in challenge here, unlike
+  # `check_read_only_grant/2`: another vault is the likelier fix, and the
+  # grant already holds the write scope.
   defp check_vault_writable(conn, tool, vault) do
     if not Tools.writes_vault?(tool.name) or
          Engram.Permissions.decide(Engram.Permissions.vault_scope(conn), vault, :write) == :ok do

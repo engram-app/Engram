@@ -34,7 +34,8 @@ defmodule Engram.OAuth do
   # `mcp:read` (#174) narrows a grant to the read-only MCP tools. Scopes are a
   # union (RFC 6749 §3.3), so `mcp` already covers it.
   @read_scope "mcp:read"
-  @valid_scopes ["mcp", @read_scope]
+  @write_scope "mcp"
+  @valid_scopes [@write_scope, @read_scope]
   @max_requested_scopes 16
   # The id no vault has: the legacy `vault_ids` of a leveled grant with no
   # write vault (see `resolve_selection/3`).
@@ -437,6 +438,10 @@ defmodule Engram.OAuth do
   @spec scopes_supported() :: [String.t()]
   def scopes_supported, do: @valid_scopes
 
+  @doc "The scope that reads and writes vault data: what we ask a client to request."
+  @spec write_scope() :: String.t()
+  def write_scope, do: @write_scope
+
   @doc "The rollback-safety sentinel a leveled grant stores in `vault_ids`: an id no vault has."
   @spec no_vault() :: String.t()
   def no_vault, do: @no_vault
@@ -452,7 +457,7 @@ defmodule Engram.OAuth do
   @spec read_only_scope?(term()) :: boolean()
   def read_only_scope?(scope) when is_binary(scope) do
     requested = String.split(scope, " ", trim: true)
-    @read_scope in requested and "mcp" not in requested
+    @read_scope in requested and @write_scope not in requested
   end
 
   def read_only_scope?(_scope), do: false
