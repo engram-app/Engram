@@ -31,8 +31,6 @@ defmodule Engram.Sync.PageGate do
   """
   alias Engram.ConcurrencyGate
 
-  require Logger
-
   # Derived from the DB pool, never hardcoded. Every page build checks out a
   # connection for its read, so N slots is N connections unavailable to
   # checkpoints, other channels and the seq feed. A flat number also goes stale
@@ -70,38 +68,9 @@ defmodule Engram.Sync.PageGate do
     gate = Keyword.get(opts, :gate, __MODULE__)
     timeout = Keyword.get(opts, :timeout, @default_timeout)
 
-    case acquire(gate, timeout) do
-      :ok ->
-        ConcurrencyGate.hold(gate, fun)
-
-      # Timed out, or the gate is not running (self-host boots without it,
-      # and tests may not start it). Either way the work still has to happen.
-      # `acquire/3` has already withdrawn this caller from the queue, so the
-      # next freed slot cannot be handed to a channel that stopped waiting.
-      :busy ->
-        Logger.warning("sync page gate unavailable or saturated, building page ungated",
-          category: :sync
-        )
-
-        fun.()
-
-      # This process already holds a slot (a nested page build). The shared
-      # gate refuses re-entry with a raise; crashing the channel would strand
-      # the sync, so the inner page runs ungated and, holding nothing,
-      # releases nothing (the outer slot stays the outer call's).
-      :nested ->
-        Logger.warning("sync page gate re-entered, building nested page ungated",
-          category: :sync
-        )
-
-        fun.()
-    end
-  end
-
-  defp acquire(gate, timeout) do
-    ConcurrencyGate.acquire(gate, nil, timeout)
-  rescue
-    ArgumentError -> :nested
+    # Self-host boots without the gate and tests may not start it; a nested page
+    # build must not crash the channel. Both run ungated.
+    ConcurrencyGate.run_open(gate, nil, timeout, "sync page", fun)
   end
 
   @doc """

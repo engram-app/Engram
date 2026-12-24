@@ -134,13 +134,15 @@ defmodule EngramWeb.FoldersController do
     summary: "Create a folder",
     description:
       "Creates an explicit folder marker so the folder can exist while empty. Returns 201 with " <>
-        "the folder (count 0). An empty or root folder path is rejected with 422.",
+        "the folder (count 0). Rejected with 422 and a `code`: `empty` (empty or root path), " <>
+        "`tool_folder` (a folder only developer tools make, such as `node_modules`) or " <>
+        "`folder_limit` (the vault holds as many explicit folders as the plan allows).",
     tags: ["Folders"],
     request_body:
       {"Folder path", "application/json", Schemas.CreateFolderRequest, required: true},
     responses: [
       created: {"Created", "application/json", Schemas.FolderResponse},
-      unprocessable_entity: {"Empty/root folder rejected", "application/json", Schemas.Error},
+      unprocessable_entity: {"Folder refused", "application/json", Schemas.MessageError},
       too_many_requests:
         {"`rate_limited`: the per-user folder-create budget is spent, or too many creates " <>
            "are in flight; retry after " <>
@@ -160,10 +162,10 @@ defmodule EngramWeb.FoldersController do
 
         conn |> put_status(:created) |> json(body)
 
-      {:ok, %{rejected: [_]}} ->
+      {:ok, %{reason: reason}} ->
         conn
         |> put_status(422)
-        |> json(%{error: "folder must not be empty"})
+        |> json(%{error: Folders.refusal_message(reason), code: reason})
 
       {:error, {:rate_limited, retry_after_ms}} ->
         Halt.rate_limited(conn, retry_after_ms)
@@ -186,8 +188,9 @@ defmodule EngramWeb.FoldersController do
       "Creates explicit folder markers for up to 500 folders in one transaction and returns 201 " <>
         "with one entry per distinct input: the `input` as sent and the `name` it was stored " <>
         "under. Idempotent per folder like `POST /folders`. Paths are sanitized (traversal " <>
-        "segments and illegal characters stripped); inputs that sanitize to the root are listed " <>
-        "in `rejected` and create nothing. More than 500 entries is rejected with 422.",
+        "segments and illegal characters stripped). Inputs that sanitize to the root, name a " <>
+        "folder only developer tools make, or are past the plan's folder limit are listed in " <>
+        "`rejected` and create nothing. More than 500 entries is rejected with 422.",
     tags: ["Folders"],
     request_body:
       {"Folder paths", "application/json", Schemas.BatchCreateFoldersRequest, required: true},

@@ -567,7 +567,7 @@ defmodule EngramWeb.VaultTreeTenantBlocksTest do
 
     sql = drain_sql([])
     refute Enum.any?(sql, fn {_, q} -> q =~ "folder_up" end)
-    assert Enum.count(sql, fn {source, _} -> source == "folders" end) == 1
+    assert Enum.count(sql, fn {_, q} -> q =~ ~s(FROM "folders") end) == 1
 
     assert Enum.map(body["notes"], & &1["path"]) == ["Area/Sub/A.md", "Root.md"]
     deep = Enum.find(body["folders"], &(&1["name"] == "Empty/Deep"))

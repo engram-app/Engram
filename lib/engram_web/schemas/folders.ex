@@ -136,7 +136,8 @@ defmodule EngramWeb.Schemas.BatchCreateFoldersResponse do
       rejected: %Schema{
         type: :array,
         items: %Schema{type: :string},
-        description: "Inputs that sanitize to the vault root; nothing was created for them"
+        description:
+          "Inputs nothing was created for: the vault root, a tool's folder, or past the limit"
       }
     },
     required: [:folders, :rejected]

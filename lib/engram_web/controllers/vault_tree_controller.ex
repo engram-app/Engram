@@ -20,10 +20,10 @@ defmodule EngramWeb.VaultTreeController do
 
   alias Engram.Attachments
   alias Engram.Crypto
-  alias Engram.Folders.Rows
   alias Engram.Logger.Metadata
   alias Engram.Notes
   alias Engram.Notes.Location
+  alias Engram.Notes.TreeGate
   alias Engram.Repo
   alias Engram.Vaults
   alias EngramWeb.ETag
@@ -43,6 +43,14 @@ defmodule EngramWeb.VaultTreeController do
     user = conn.assigns.current_user
     vault = conn.assigns.current_vault
 
+    # One build per vault at a time: it holds every row and the encoded body,
+    # and a client that went away does not stop it. The wait holds no database
+    # connection. Sent after the slot is back, so a slow download holds none.
+    TreeGate.run(vault.id, fn -> build(conn, user, vault) end)
+    |> send_resp()
+  end
+
+  defp build(conn, user, vault) do
     # Computed once, before the transaction opens — no DB access (a pure
     # struct decrypt), so nothing is lost by resolving it up front instead
     # of inside with_tenant. Branching on the precomputed value below (never
@@ -73,18 +81,15 @@ defmodule EngramWeb.VaultTreeController do
             %{seq: seq, etag: etag, not_modified: true}
 
           match?({:ok, _}, dek_result) ->
-            folder_rows =
-              if names?, do: Rows.listing_rows(user.id, vault.id, Location.moved_column(vault.id))
+            folder_rows = Notes.raw_folder_count_rows(user, vault)
 
             %{
               seq: seq,
               etag: etag,
               note_rows: Notes.raw_tree_note_rows(user, vault),
-              folder_counts: Notes.raw_folder_counts_at(user, vault, seq),
-              explicit_folder_rows: Notes.raw_explicit_folder_rows(user, vault, folder_rows),
-              attachment_rows: Attachments.raw_tree_rows(user, vault),
               folder_rows: folder_rows,
-              moves: moves(user, vault, folder_rows)
+              attachment_rows: Attachments.raw_tree_rows(user, vault),
+              moves: moves(user, vault, folder_rows, names?)
             }
 
           true ->
@@ -105,15 +110,15 @@ defmodule EngramWeb.VaultTreeController do
 
     case {raw, dek_result} do
       {%{not_modified: true}, _} ->
-        send_resp(conn, 304, "")
+        resp(conn, 304, "")
 
       {_, {:ok, dek}} ->
-        render_tree(conn, raw, dek, user)
+        render_tree(conn, raw, dek, user, names?)
 
       {_, {:error, :no_dek}} ->
         # Brand-new user, zero writes yet: every upsert provisions a DEK, so
         # no DEK means nothing encrypted exists to render.
-        json(conn, empty_tree(raw.seq))
+        put_json(conn, empty_tree(raw.seq))
 
       {_, {:error, reason}} ->
         # Anything else (:unrecognised_blob, a propagated unwrap_dek/2
@@ -152,15 +157,14 @@ defmodule EngramWeb.VaultTreeController do
     ~s(") <> Base.url_encode64(binary_part(hash, 0, 16), padding: false) <> ~s(")
   end
 
-  # The notes' derived locations. With the name reads on, the one read of
-  # the vault's folder rows (`Rows.listing_rows/3`) is also the notes' chains
-  # and the explicit folders: walking them again per use held this
-  # connection for most of the request on a vault of thousands of folders.
-  # Names off still serves a moved vault's notes where they are
-  # (`Location`'s latch): one probe instead of the rows' moved column.
-  # Inside the tree's snapshot.
-  defp moves(user, vault, nil), do: Location.vault_moves(user, vault)
-  defp moves(user, vault, rows), do: Location.listing_moves_from(user, vault, rows)
+  # Where each note sits by its folder row and name. With names on, its chain
+  # comes out of the folder rows already read: a recursive read of them again
+  # was most of the time this held its connection on a vault of thousands of
+  # folders. Names off, only a vault with a moved folder needs it.
+  defp moves(user, vault, rows, true),
+    do: Location.listing_moves_from(user, vault, Notes.live_folder_rows(rows))
+
+  defp moves(user, vault, _rows, false), do: Location.vault_moves(user, vault)
 
   defp dek_usable?({:ok, _}), do: true
   defp dek_usable?({:error, :no_dek}), do: true
@@ -170,7 +174,14 @@ defmodule EngramWeb.VaultTreeController do
     %{folders: [], notes: [], attachments: [], change_seq: current_seq}
   end
 
-  defp render_tree(conn, raw, dek, user) do
+  # `json/2` without the send.
+  defp put_json(conn, body) do
+    conn
+    |> put_resp_content_type("application/json")
+    |> resp(200, Phoenix.json_library().encode_to_iodata!(body))
+  end
+
+  defp render_tree(conn, raw, dek, user, names?) do
     moved = Location.listing_paths(user, raw.moves)
 
     notes =
@@ -179,25 +190,21 @@ defmodule EngramWeb.VaultTreeController do
     # Additive: each note's `folder_id` and `name`, and `folder_tree:
     # [%{id, parent_id, name}]` (folder rows; `folders` keeps its counts
     # shape for the SPA). Both absent with names off.
-    {notes, extra} =
-      case raw.folder_rows do
-        nil ->
-          {notes, %{}}
+    listing = Notes.folder_listing(raw.folder_rows, dek)
 
-        rows ->
-          rows = Rows.without_root(rows, conn.assigns.current_vault.id)
-          {notes, tree} = Location.place(notes, rows, dek)
-          {notes, %{folder_tree: tree}}
+    {notes, extra} =
+      if names? do
+        {notes, tree} = Location.place_in(notes, listing.tree)
+        {notes, %{folder_tree: tree}}
+      else
+        {notes, %{}}
       end
 
-    folder_counts =
-      Notes.folder_counts_at(conn.assigns.current_vault, raw.seq, raw.folder_counts, dek)
+    folders = Notes.combine_folders_payload(listing.counts, listing.explicit)
+    chains = Notes.live_folder_rows(raw.folder_rows)
+    attachments = Attachments.decrypt_tree_rows(raw.attachment_rows, user, chains)
 
-    explicit = Notes.decrypt_explicit_folder_rows(raw.explicit_folder_rows, dek)
-    folders = Notes.combine_folders_payload(folder_counts, explicit)
-    attachments = Attachments.decrypt_tree_rows(raw.attachment_rows, user, raw.folder_rows)
-
-    json(
+    put_json(
       conn,
       Map.merge(extra, %{
         folders: folders,

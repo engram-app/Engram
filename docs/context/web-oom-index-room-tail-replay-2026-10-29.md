@@ -20,7 +20,7 @@ SaaS prod, ECS web tasks (`role="web"`). Exposure exists in 0.67.0 and 0.68.0 al
 
 ## Key Commands / Patterns (how to diagnose next time)
 - CloudWatch Logs group `/ecs/engram-saas-prod`, stream `engram-engram-firelens-<task>`: grep for `replay_tail`. Crashed tasks logged `DBConnection ... checked out the connection for longer than 15000ms` at the replay lines.
-- Pyroscope `{role="web"}`, group by function: `replay_tail` was 64% of web CPU from 01:20Z to 01:50Z.
+- Pyroscope (datasource `grafanacloud-profiles`, type `process_cpu:cpu:nanoseconds:cpu:nanoseconds`, at most 1 day per query): `{service_name="engram-saas-prod"}` for web, `{service_name="engram-worker-prod"}` for workers. There is no `role` label on profiles, so `{role="web"}` returns nothing and looks like missing data. CPU only, no heap profile. Here, grouped by function: `replay_tail` was 64% of web CPU from 01:20Z to 01:50Z.
 - Prometheus `engram_prom_ex_beam_memory_binary_total_bytes` per `task` label: binary climbs to about 1 GB while heap is flat.
 - After the fix: the `index_tail` metric (phases incl. `corrupt_row`) shows the tail size and fold activity; a tail that stays well above 500 rows means folds are failing.
 

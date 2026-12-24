@@ -658,7 +658,7 @@ defmodule Engram.Notes do
   @max_batch_request Batch.batch_request_max()
   @max_batch_folders @max_batch_request
 
-  @doc "Folders per `create_folder_markers/3` call."
+  @doc "Folders per `create_folder_markers/4` call."
   @spec max_batch_folders() :: 500
   def max_batch_folders, do: @max_batch_folders
 
@@ -676,13 +676,20 @@ defmodule Engram.Notes do
   to the root (`..`, `""`). `{:error, :batch_too_large}` above
   #{@max_batch_folders} entries, or the first per-folder error (the whole
   batch rolls back).
+
+  `cap:` bounds the vault's explicit folders (nil or absent: no bound). Inputs
+  past it are not made and are listed in `over_cap`.
   """
-  @spec create_folder_markers(map(), map(), [String.t()]) ::
-          {:ok, %{folders: [map()], rejected: [String.t()]}} | {:error, term()}
-  def create_folder_markers(user, vault, inputs) when is_list(inputs) do
+  @spec create_folder_markers(map(), map(), [String.t()], keyword()) ::
+          {:ok, %{folders: [map()], rejected: [String.t()], over_cap: [String.t()]}}
+          | {:error, term()}
+  def create_folder_markers(user, vault, inputs, opts \\ []) when is_list(inputs) do
     with {:ok, kept, rejected} <- prepare_folder_inputs(inputs),
-         {:ok, created} <-
-           upsert_folder_batch(user, vault, kept |> Enum.map(&elem(&1, 1)) |> Enum.uniq()) do
+         names = kept |> Enum.map(&elem(&1, 1)) |> Enum.uniq(),
+         {:ok, {created, past}} <- upsert_folder_batch(user, vault, names, opts[:cap]) do
+      past = MapSet.new(past)
+      {over_cap, kept} = Enum.split_with(kept, fn {_input, name} -> name in past end)
+
       folders =
         Enum.map(kept, fn {input, name} ->
           %{
@@ -693,12 +700,12 @@ defmodule Engram.Notes do
           }
         end)
 
-      {:ok, %{folders: folders, rejected: rejected}}
+      {:ok, %{folders: folders, rejected: rejected, over_cap: Enum.map(over_cap, &elem(&1, 0))}}
     end
   end
 
   @doc """
-  The pure half of `create_folder_markers/3`, no DB: dedupes and sanitizes
+  The pure half of `create_folder_markers/4`, no DB: dedupes and sanitizes
   the inputs. Returns `{:ok, kept, rejected}`, where `kept` is
   `[{input, name}]` for inputs that name a folder and `rejected` lists the
   inputs that sanitize to the root, or `{:error, :batch_too_large}` above
@@ -719,18 +726,25 @@ defmodule Engram.Notes do
     {:ok, kept, Enum.map(rejected, &elem(&1, 0))}
   end
 
-  defp upsert_folder_batch(_user, _vault, []), do: {:ok, %{}}
+  # `{created, past_cap}`: name => id for the folders this call made, and the
+  # names refused by `cap`.
+  defp upsert_folder_batch(_user, _vault, [], _cap), do: {:ok, {%{}, []}}
 
-  defp upsert_folder_batch(user, vault, names) do
-    if MarkerStop.on?(),
-      do: explicit_folder_batch(user, vault, names),
-      else: upsert_marker_batch(user, vault, names)
+  defp upsert_folder_batch(user, vault, names, cap) do
+    if MarkerStop.on?() do
+      explicit_folder_batch(user, vault, names, cap)
+    else
+      # No cap: only a self-host that skipped releases still writes markers.
+      with {:ok, created} <- upsert_marker_batch(user, vault, names), do: {:ok, {created, []}}
+    end
   end
 
-  # Markers stopped: name => id for the folders this call made explicit.
-  defp explicit_folder_batch(user, vault, names) do
+  defp explicit_folder_batch(user, vault, names, cap) do
     with {:ok, user} <- Crypto.ensure_user_dek(user) do
-      Repo.with_tenant(user.id, fn -> Rows.make_explicit(user, vault.id, names) end)
+      Repo.with_tenant(user.id, fn ->
+        past = Rows.past_explicit_cap(user, vault.id, names, cap)
+        {Rows.make_explicit(user, vault.id, names -- past), past}
+      end)
     end
   end
 
@@ -8836,26 +8850,15 @@ defmodule Engram.Notes do
   once `Rows.explicit_reads?/0`, else the `kind = 'folder'` marker rows.
   MUST run inside the caller's `Repo.with_tenant/2`; pair with
   `decrypt_explicit_folder_rows/2` outside it (#1211).
-
-  `folder_rows`: the vault's `Rows.listing_rows/3` when the caller read them
-  in the same snapshot. They hold the explicit rows and every chain, so
-  nothing more is read.
   """
-  @spec raw_explicit_folder_rows(map(), map(), [map()] | nil) ::
+  @spec raw_explicit_folder_rows(map(), map()) ::
           {:folders, {[Ecto.UUID.t()], [map()]}} | {:markers, [Note.t()]}
-  def raw_explicit_folder_rows(user, vault, folder_rows \\ nil) do
+  def raw_explicit_folder_rows(user, vault) do
     # compat: the marker read serves a self-host whose FolderTable ledger is
     # still open; it goes with the marker rows (S6 step 4, phase 3, #2523).
-    cond do
-      not Rows.explicit_reads?() ->
-        {:markers, raw_folder_marker_rows(user, vault)}
-
-      folder_rows ->
-        {:folders, {for(%{explicit: true, id: id} <- folder_rows, do: id), folder_rows}}
-
-      true ->
-        {:folders, Rows.explicit_rows(user.id, vault.id)}
-    end
+    if Rows.explicit_reads?(),
+      do: {:folders, Rows.explicit_rows(user.id, vault.id)},
+      else: {:markers, raw_folder_marker_rows(user, vault)}
   end
 
   @doc "`[%{id, folder}]` from `raw_explicit_folder_rows/2`. Pure: no DB access."
@@ -8866,23 +8869,25 @@ defmodule Engram.Notes do
   def decrypt_explicit_folder_rows({:folders, {ids, rows}}, dek) do
     paths = Rows.chain_paths(dek, rows, ids)
 
-    # A row whose name or ancestor chain will not open is left out, as the
-    # folder counts leave it out; say so (a count, no ids or names), since an
-    # empty folder missing here is one the plugin may trash locally.
-    dropped = length(ids) - map_size(paths)
-
-    if dropped > 0,
-      do:
-        Logger.warning(
-          "explicit folders: rows whose path did not open left out of the listing",
-          Metadata.with_category(:warning, :sync, count: dropped)
-        )
+    warn_explicit_dropped(length(ids) - map_size(paths))
 
     for {id, path} <- paths, do: %{id: id, folder: path}
   end
 
   def decrypt_explicit_folder_rows({:markers, markers}, dek),
     do: Enum.map(markers, &(&1 |> hydrate_folder_marker(dek) |> Map.take([:id, :folder])))
+
+  # A row whose name or ancestor chain will not open is left out, as the
+  # folder counts leave it out; say so (a count, no ids or names), since an
+  # empty folder missing from the list is one the plugin may trash locally.
+  defp warn_explicit_dropped(0), do: :ok
+
+  defp warn_explicit_dropped(dropped) do
+    Logger.warning(
+      "explicit folders: rows whose path did not open left out of the listing",
+      Metadata.with_category(:warning, :sync, count: dropped)
+    )
+  end
 
   @doc """
   Returns hydrated folder marker rows (kind="folder", non-deleted) for the
@@ -8943,34 +8948,37 @@ defmodule Engram.Notes do
   """
   @spec folders_payload(Engram.Accounts.User.t(), map()) :: [map()]
   def folders_payload(user, vault) do
-    # One transaction for both reads; decrypt after it (no connection held
-    # across CPU work). No DEK means no notes, as in list_folders_with_counts/2.
+    # Decrypt after the transaction (no connection held across CPU work). No
+    # DEK means no notes, as in list_folders_with_counts/2.
     case Crypto.get_dek(user) do
       {:ok, dek} ->
-        {seq, counts, explicit} =
-          Repo.with_tenant_snapshot!(user.id, fn ->
-            seq = Engram.Vaults.raw_current_seq(vault.id)
-            {seq, raw_folder_counts_at(user, vault, seq), raw_explicit_folder_rows(user, vault)}
-          end)
-
-        combine_folders_payload(
-          folder_counts_at(vault, seq, counts, dek),
-          decrypt_explicit_folder_rows(explicit, dek)
-        )
+        cached_folders(user, vault, dek)
 
       {:error, :no_dek} ->
         []
     end
   end
 
+  # The one cached folder listing of a vault: `list_folders_with_counts/2` is
+  # a view of it, so the two share the read and keep one copy.
+  defp cached_folders(user, vault, dek) do
+    VaultScanCache.read(
+      user,
+      vault,
+      :folder_counts,
+      fn -> raw_folder_count_rows(user, vault) end,
+      fn rows ->
+        listing = folder_listing(rows, dek)
+        combine_folders_payload(listing.counts, listing.explicit)
+      end
+    )
+  end
+
   @doc """
-  Combines `list_folders_with_counts/2`'s `[%{folder:, count:}]` and
-  `decrypt_explicit_folder_rows/2`'s `[%{id:, folder:}]` into the id/name/count/
-  parent_id shape `folders_payload/2` returns. Pure — no DB access. Split
-  out so `VaultTreeController` can call it directly after fetching both
-  row sets inside one transaction instead of the two separate transactions
-  `folders_payload/2` would open (#1211) — this is the SAME business rule
-  as `folders_payload/2`, not a second implementation of it.
+  Combines `folder_listing/2`'s `counts` and `explicit` into the id/name/count/
+  parent_id shape `folders_payload/2` returns. Pure, no DB access. Split out
+  so `VaultTreeController` serves the same rule from its own transaction
+  (#1211).
   """
   @spec combine_folders_payload([%{folder: String.t(), count: integer()}], [
           %{id: Ecto.UUID.t(), folder: String.t()}
@@ -9058,9 +9066,9 @@ defmodule Engram.Notes do
   defp folder_parent_path(""), do: nil
 
   defp folder_parent_path(folder) do
-    case folder |> String.split("/") |> Enum.drop(-1) do
-      [] -> nil
-      segments -> Enum.join(segments, "/")
+    case Rows.parent_path(folder) do
+      "" -> nil
+      parent -> parent
     end
   end
 
@@ -9189,16 +9197,7 @@ defmodule Engram.Notes do
       {:ok, _filter_key} ->
         {:ok, dek} = Crypto.get_dek(user)
 
-        counts =
-          VaultScanCache.read(
-            user,
-            vault,
-            :folder_counts,
-            fn -> raw_folder_count_rows(user, vault) end,
-            &decrypt_folder_count_rows(&1, dek)
-          )
-
-        {:ok, counts}
+        {:ok, for(f <- cached_folders(user, vault, dek), do: %{folder: f.name, count: f.count})}
 
       {:error, :no_dek} ->
         {:ok, []}
@@ -9223,7 +9222,7 @@ defmodule Engram.Notes do
     # ONE statement, so one snapshot whatever the caller's isolation (a heal
     # or a rename committing between two reads could otherwise count a note
     # in neither group or in both, and the cache would keep that under the
-    # same seq). A `UNION ALL` of five legs, each on its own index and
+    # same seq). A `UNION ALL`, each leg on its own index and
     # decrypted outside Postgres:
     #  * the live notes grouped by `folder_ref_id` (leg 4), the folder ROW
     #    they sit in, on `notes_folder_ref_live_id` (no folder envelope is
@@ -9232,33 +9231,18 @@ defmodule Engram.Notes do
     #    two root groups sum into one entry;
     #  * the drift notes (`drift_query/2`, leg 1, count 1 each), placed by
     #    their own folder envelope: 0 rows in steady state;
-    #  * the explicit folders (count 0), so an empty explicit folder is
-    #    listed: their folder rows (leg 6, a reference like leg 4's) once
-    #    `Rows.explicit_reads?/0`, else the folder markers' envelopes (leg 3);
     #  * the vault's folder rows (leg 5; `ref:` is the parent, `count:` 1 when
     #    live), which name those references (a folder's name is one segment,
-    #    so a path is assembled from its ancestors).
+    #    so a path is assembled from its ancestors). `explicit:` marks the
+    #    explicit folders, listed even while empty;
+    #  * until `Rows.explicit_reads?/0`, the folder markers' envelopes (leg 3)
+    #    say which folders are explicit instead.
     # The root is the NULL group minus the drift: the same rows as the root
     # page of `list_notes_in_folder_page/4`.
-    explicit =
-      if Rows.explicit_reads?() do
-        from(f in Rows.scoped(user.id, vault.id),
-          where: f.explicit and is_nil(f.deleted_at),
-          select: %{
-            leg: fragment("6"),
-            id: fragment("NULL::uuid"),
-            vault_id: fragment("NULL::uuid"),
-            ref: f.id,
-            dv: fragment("NULL::int"),
-            ct: fragment("NULL::bytea"),
-            nonce: fragment("NULL::bytea"),
-            count: fragment("0")
-          }
-        )
-      else
-        # compat: goes with the marker rows (S6 step 4, phase 3, #2523).
-        drift_select(from(n in scoped_live(user, vault), where: n.kind == "folder"), 3, 0)
-      end
+    explicit_rows? = Rows.explicit_reads?()
+    drift = drift_query(user, vault)
+    # compat: goes with the marker rows (S6 step 4, phase 3, #2523).
+    markers = drift_select(from(n in scoped_live(user, vault), where: n.kind == "folder"), 3, 0)
 
     groups =
       from(n in scoped_live(user, vault),
@@ -9272,7 +9256,10 @@ defmodule Engram.Notes do
           dv: fragment("NULL::int"),
           ct: fragment("NULL::bytea"),
           nonce: fragment("NULL::bytea"),
-          count: count()
+          count: count(),
+          explicit: fragment("false"),
+          cascaded: fragment("NULL::boolean"),
+          seq: fragment("NULL::bigint")
         }
       )
 
@@ -9286,13 +9273,15 @@ defmodule Engram.Notes do
           dv: f.dek_version,
           ct: f.name_ciphertext,
           nonce: f.name_nonce,
-          count: fragment("CASE WHEN ? IS NULL THEN 1 ELSE 0 END", f.deleted_at)
+          count: fragment("CASE WHEN ? IS NULL THEN 1 ELSE 0 END", f.deleted_at),
+          explicit: f.explicit,
+          cascaded: f.notes_cascaded,
+          seq: f.seq
         }
       )
 
     by_leg =
-      drift_query(user, vault)
-      |> union_all(^explicit)
+      if(explicit_rows?, do: drift, else: union_all(drift, ^markers))
       |> union_all(^groups)
       |> union_all(^folders)
       # Unnamed: a generic plan costs an average tenant and reads leg 5 on
@@ -9306,64 +9295,102 @@ defmodule Engram.Notes do
           vid == vault.id,
           do: e
 
+    root_id = Rows.root_id(vault.id)
+
     {folder_rows, live} =
       Map.get(by_leg, 5, [])
       |> Enum.reduce({[], MapSet.new()}, fn f, {rows, live} ->
-        row = %{id: f.id, parent_id: f.ref, dv: f.dv, ct: f.ct, nonce: f.nonce}
-        {[%{folder_row: row} | rows], if(f.count == 1, do: MapSet.put(live, f.id), else: live)}
-      end)
+        live? = f.count == 1
 
-    grouped = Map.get(by_leg, 4, []) ++ Map.get(by_leg, 6, [])
+        row = %{
+          id: f.id,
+          parent_id: f.ref,
+          dek_version: f.dv,
+          ct: f.ct,
+          nonce: f.nonce,
+          cascaded: f.cascaded,
+          seq: f.seq,
+          # On a note's chain (`live_folder_rows/1`): the root row too.
+          chain: live?,
+          # The root row is no folder a listing shows (`Rows.live_rows/1`).
+          live: live? and f.id != root_id,
+          explicit: live? and explicit_rows? and f.explicit
+        }
+
+        {[%{folder_row: row} | rows], if(live?, do: MapSet.put(live, f.id), else: live)}
+      end)
 
     # A group whose reference names a dead row (none since
     # `folders_release_refs`) is not listed.
     {root, by_ref} =
-      Enum.reduce(grouped, {0, []}, fn
+      Enum.reduce(Map.get(by_leg, 4, []), {0, []}, fn
         %{ref: nil, count: count}, {_, refs} ->
           {count, refs}
 
         %{ref: ref, count: count}, {root, refs} ->
-          if MapSet.member?(live, ref),
-            do: {root, [%{ref: ref, count: count} | refs]},
-            else: {root, refs}
+          entry =
+            if ref == root_id, do: %{folder: "", count: count}, else: %{ref: ref, count: count}
+
+          {root, if(MapSet.member?(live, ref), do: [entry | refs], else: refs)}
       end)
 
     root = root - Enum.count(envelopes, &(&1.leg == 1))
 
     by_ref ++
-      if(by_ref == [], do: [], else: Enum.reverse(folder_rows)) ++
-      Enum.map(envelopes, &Map.take(&1, [:id, :dv, :ct, :nonce, :count])) ++
+      folder_rows ++
+      Enum.map(envelopes, fn e ->
+        e |> Map.take([:id, :dv, :ct, :nonce, :count]) |> Map.put(:marker, e.leg == 3)
+      end) ++
       if(root > 0, do: [%{folder: "", count: root}], else: [])
   end
 
-  @doc """
-  The folder counts at `seq` (read by the caller in the same transaction):
-  `{:cached, counts}` from `VaultScanCache`, else `{:rows, raw rows}` for
-  `folder_counts_at/4`. MUST run inside the caller's `Repo.with_tenant/2`.
-  """
-  @spec raw_folder_counts_at(map(), map(), integer()) :: {:cached, [map()]} | {:rows, [map()]}
-  def raw_folder_counts_at(user, vault, seq) do
-    case VaultScanCache.get(vault.id, seq, :folder_counts) do
-      {:ok, counts} -> {:cached, counts}
-      :miss -> {:rows, raw_folder_count_rows(user, vault)}
-    end
-  end
+  @doc "Every live folder row, the root's too, among `raw_folder_count_rows/2`'s rows."
+  @spec live_folder_rows([map()]) :: [map()]
+  def live_folder_rows(rows), do: for(%{folder_row: %{chain: true} = row} <- rows, do: row)
 
-  @doc "Decrypts (and caches) what `raw_folder_counts_at/3` returned. No DB access."
-  @spec folder_counts_at(map(), integer(), {:cached, [map()]} | {:rows, [map()]}, binary()) ::
-          [%{folder: String.t(), count: integer()}]
-  def folder_counts_at(_vault, _seq, {:cached, counts}, _dek), do: counts
-
-  def folder_counts_at(vault, seq, {:rows, rows}, dek) do
-    counts = decrypt_folder_count_rows(rows, dek)
-    VaultScanCache.put(vault.id, seq, :folder_counts, counts)
-    counts
-  end
-
-  @doc "Decrypts `raw_folder_count_rows/2`'s rows. Pure — no DB access."
+  @doc "The `counts` of `folder_listing/2`."
   @spec decrypt_folder_count_rows([map()], binary()) :: [%{folder: String.t(), count: integer()}]
-  def decrypt_folder_count_rows(rows, dek) do
-    by_id = for %{folder_row: row} <- rows, into: %{}, do: {row.id, row}
+  def decrypt_folder_count_rows(rows, dek), do: folder_listing(rows, dek).counts
+
+  @doc """
+  Everything a folder listing shows, from `raw_folder_count_rows/2`'s rows
+  (one read, each name opened once, each path built once from its parent's):
+
+    * `tree`: every live folder, `Rows.decrypt_tree/2`'s shape;
+    * `counts`: `[%{folder, count}]`, sorted: the folders holding a note and
+      the explicit ones;
+    * `explicit`: `[%{id, folder}]`, the explicit folders.
+
+  A vault of 64,000 folders used to pay the read, the decrypt and the path
+  building three times per tree request (prod 2026-12-23). Pure, no DB access.
+  """
+  @spec folder_listing([map()], binary()) :: %{
+          tree: [map()],
+          counts: [%{folder: String.t(), count: integer()}],
+          explicit: [%{id: Ecto.UUID.t(), folder: String.t()}]
+        }
+  def folder_listing(rows, dek) do
+    tree = Rows.decrypt_tree(dek, for(%{folder_row: %{live: true} = row} <- rows, do: row))
+    path_of = Map.new(tree, &{&1.id, &1.path})
+
+    explicit_ids = for %{folder_row: %{explicit: true, id: id}} <- rows, do: id
+    explicit = for id <- explicit_ids, path = path_of[id], do: %{id: id, folder: path}
+    warn_explicit_dropped(length(explicit_ids) - length(explicit))
+
+    refs = Enum.map(explicit_ids, &%{ref: &1, count: 0})
+    {counts, markers} = folder_counts(refs ++ rows, path_of, dek)
+
+    %{tree: tree, counts: counts, explicit: explicit ++ markers}
+  end
+
+  # `{counts, the marker rows' [%{id, folder}]}`. A reference the tree does not
+  # place (a dead ancestor, a name that will not open) takes the row-by-row
+  # walk, which still names it or reports it.
+  defp folder_counts(rows, path_of, dek) do
+    by_id =
+      if Enum.any?(rows, &(is_map_key(&1, :ref) and not is_map_key(path_of, &1.ref))),
+        do: for(%{folder_row: row} <- rows, into: %{}, do: {row.id, row}),
+        else: %{}
 
     {entries, memo} =
       Enum.flat_map_reduce(rows, %{}, fn
@@ -9371,23 +9398,25 @@ defmodule Engram.Notes do
           {[], memo}
 
         %{folder: folder, count: count}, memo ->
-          {[{folder, count}], memo}
+          {[{folder, count, nil}], memo}
+
+        %{ref: ref, count: count}, memo when is_map_key(path_of, ref) ->
+          {[{Map.fetch!(path_of, ref), count, nil}], memo}
 
         %{ref: ref, count: count}, memo ->
-          # Only the chains of referenced folders are opened. One that will not
-          # open is logged (ids only) and left out of the listing: the rest of
-          # the vault keeps being served.
+          # One that will not open is logged (ids only) and left out of the
+          # listing: the rest of the vault keeps being served.
           case folder_row_path(ref, by_id, dek, memo) do
-            {:ok, path, memo} -> {[{path, count}], memo}
+            {:ok, path, memo} -> {[{path, count, nil}], memo}
             {:error, memo} -> {[], memo}
           end
 
         # A drift or marker envelope that will not open is left out (and
         # counted), as the listing leaves it out: the rest of the vault keeps
         # being served.
-        %{id: id, dv: dv, ct: ct, nonce: nonce, count: count}, memo ->
+        %{id: id, dv: dv, ct: ct, nonce: nonce, count: count, marker: marker?}, memo ->
           case Envelope.decrypt(ct, nonce, dek, Crypto.row_aad(:notes, :folder, id, dv)) do
-            {:ok, folder} -> {[{folder, count}], memo}
+            {:ok, folder} -> {[{folder, count, if(marker?, do: id)}], memo}
             :error -> {[], Map.update(memo, :undecryptable, 1, &(&1 + 1))}
           end
       end)
@@ -9399,14 +9428,17 @@ defmodule Engram.Notes do
           Metadata.with_category(:warning, :sync, count: n)
         )
 
-    entries
-    # One folder can arrive twice (a reference group, a drift note, a marker),
-    # so sum by name.
-    |> Enum.reduce(%{}, fn {folder, count}, acc ->
-      Map.update(acc, folder, count, &(&1 + count))
-    end)
-    |> Enum.map(fn {folder, count} -> %{folder: folder, count: count} end)
-    |> Enum.sort_by(& &1.folder)
+    counts =
+      entries
+      # One folder can arrive twice (a reference group, a drift note, a marker,
+      # its explicit flag), so sum by name.
+      |> Enum.reduce(%{}, fn {folder, count, _}, acc ->
+        Map.update(acc, folder, count, &(&1 + count))
+      end)
+      |> Enum.map(fn {folder, count} -> %{folder: folder, count: count} end)
+      |> Enum.sort_by(& &1.folder)
+
+    {counts, for({folder, _, id} when id != nil <- entries, do: %{id: id, folder: folder})}
   end
 
   # `{:ok, full path, memo}` for the folder row `id`, assembled from its
@@ -9437,7 +9469,7 @@ defmodule Engram.Notes do
                  row.ct,
                  row.nonce,
                  dek,
-                 Crypto.row_aad(:folders, :name, id, row.dv)
+                 Crypto.row_aad(:folders, :name, id, row.dek_version)
                ) do
             {:ok, name} ->
               path = if parent_path, do: parent_path <> "/" <> name, else: name
@@ -10501,7 +10533,10 @@ defmodule Engram.Notes do
         dv: n.dek_version,
         ct: n.folder_ciphertext,
         nonce: n.folder_nonce,
-        count: fragment("?::bigint", ^count)
+        count: fragment("?::bigint", ^count),
+        explicit: fragment("false"),
+        cascaded: fragment("NULL::boolean"),
+        seq: fragment("NULL::bigint")
       }
     )
   end

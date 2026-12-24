@@ -31,6 +31,7 @@ defmodule Engram.Folders.Rows do
   alias Engram.DataMigrations.FolderTable
   alias Engram.Folders.{Folder, WalkSql}
   alias Engram.Logger.Metadata
+  alias Engram.Notes.Helpers
   alias Engram.Repo
   alias Engram.Search.NameTerms
 
@@ -83,7 +84,7 @@ defmodule Engram.Folders.Rows do
 
   @doc "The parent path of `path` (\"\" for a folder at the root)."
   @spec parent_path(String.t()) :: String.t()
-  def parent_path(path), do: path |> String.split("/") |> Enum.drop(-1) |> Enum.join("/")
+  def parent_path(path), do: Helpers.extract_folder(path)
 
   @doc """
   The id of `vault_id`'s root folder row: the vault's own id (S6 step 1,
@@ -727,6 +728,26 @@ defmodule Engram.Folders.Rows do
   end
 
   @doc """
+  `chain_rows/3` out of `rows`, every live folder row of the vault (the root
+  row too) already read: `ids` and their ancestors, in memory. The rest is
+  left out so nobody decrypts the names of folders that hold no note.
+  """
+  @spec on_chains([map()], [Ecto.UUID.t()]) :: [map()]
+  def on_chains(rows, ids) do
+    by_id = Map.new(rows, &{&1.id, &1})
+    ids |> Enum.reduce(%{}, &climb(by_id, &1, &2)) |> Map.values()
+  end
+
+  # Stops at a row already taken, so a shared ancestor is climbed once and a
+  # cycle ends.
+  defp climb(by_id, id, taken) when is_map_key(by_id, id) and not is_map_key(taken, id) do
+    row = Map.fetch!(by_id, id)
+    climb(by_id, row.parent_id, Map.put(taken, id, row))
+  end
+
+  defp climb(_by_id, _id, taken), do: taken
+
+  @doc """
   The live folder rows on the parent chains of `ids` in `vault_id`, names
   still encrypted (what `chain_paths/3` and `moved_paths/3` take): ONE
   recursive read. The CTE is a UNION, so a shared ancestor is read once: at
@@ -886,77 +907,61 @@ defmodule Engram.Folders.Rows do
           into: %{},
           do: {r.id, {r.parent_id, name, Map.get(r, :cascaded, true) == false}}
 
-    for id <- ids,
-        {path, moved?} <- [chain_path(named, id, [], false, 0)],
-        keep?.(moved?),
-        into: %{},
-        do: {id, value.({path, moved?})}
+    {found, _memo} =
+      Enum.reduce(ids, {%{}, %{}}, fn id, {found, memo} ->
+        case chain_path(named, id, memo, 0) do
+          {{path, moved?, _}, memo} ->
+            {if(keep?.(moved?), do: Map.put(found, id, value.({path, moved?})), else: found),
+             memo}
+
+          nil ->
+            {found, memo}
+        end
+      end)
+
+    found
   end
 
-  # Joins `id`'s chain up to the root, and whether a folder on it was moved
-  # without a cascade; nil when a link is missing or the chain outruns
-  # `@max_depth` (a cycle never reaches the root).
-  defp chain_path(_named, _id, _acc, _moved?, depth) when depth > @max_depth, do: nil
+  # `{{path, moved?, links above}, memo}` for `id`: its parent's answer plus
+  # one name, so a folder shared by many chains is joined once. `moved?`: a
+  # folder on the chain was moved without a cascade. nil when a link is missing
+  # or the chain outruns `@max_depth` (a cycle never reaches the root); never
+  # memoized, since a chain cut by its start says nothing of the links above.
+  defp chain_path(_named, _id, _memo, depth) when depth > @max_depth, do: nil
 
-  defp chain_path(named, id, acc, moved?, depth) do
-    case named do
-      %{^id => {nil, name, m}} ->
-        {Enum.join([name | acc], "/"), moved? or m}
+  defp chain_path(named, id, memo, depth) do
+    case {memo, named} do
+      {%{^id => {_, _, above} = hit}, _} ->
+        if depth + above <= @max_depth, do: {hit, memo}
 
-      %{^id => {parent, name, m}} ->
-        chain_path(named, parent, [name | acc], moved? or m, depth + 1)
+      {_, %{^id => {nil, name, moved?}}} ->
+        remember(memo, id, {name, moved?, 0})
+
+      {_, %{^id => {parent, name, moved?}}} ->
+        with {{path, above_moved?, above}, memo} <- chain_path(named, parent, memo, depth + 1),
+             do: remember(memo, id, {path <> "/" <> name, moved? or above_moved?, above + 1})
 
       _ ->
         nil
     end
   end
 
+  defp remember(memo, id, answer), do: {answer, Map.put(memo, id, answer)}
+
   @doc """
   Every live folder row of `vault_id`, names still encrypted: what
   `decrypt_tree/2` takes. O(folders). Not the root row (`root_id/1`): it
-  is no folder a listing shows. `extra`: more select fields (a
-  listing's `Engram.Notes.Location.moved_column/1`). Runs inside the
-  caller's tenant transaction; decrypt outside it.
+  is no folder a listing shows. Runs inside the caller's
+  tenant transaction; decrypt outside it.
+
+  `user_id` bound and run unnamed, as `explicit_rows/3`: with only the
+  policy's tenant, or on a generic plan, it reads `folders_user`, every
+  folder of every vault of the user.
   """
-  @spec live_rows(Ecto.UUID.t(), Ecto.UUID.t(), map()) :: [map()]
-  def live_rows(user_id, vault_id, extra \\ %{}) do
-    from(f in live_rows_query(user_id, vault_id), where: f.id != ^root_id(vault_id))
-    |> select_merge(^extra)
-    |> Repo.all(prepare: :unnamed)
-  end
-
-  @doc """
-  `live_rows/3` for a listing that also needs the explicit folders and the
-  notes' chains: every live folder row, the root row INCLUDED, each with
-  `explicit`, `cascaded` and `seq`. One read serves all three, in place of
-  two recursive walks (`explicit_rows/3`, `chain_rows/3`) over the same rows:
-  on a vault of thousands of folders those walks were most of the time
-  `/vault/tree` held its connection. The rows are a superset of what
-  `chain_rows/3` returns for any ids of the vault, so `chain_paths/3` and
-  `chain_info/3` take them as they are; a tree takes `without_root/2`.
-  """
-  @spec listing_rows(Ecto.UUID.t(), Ecto.UUID.t(), map()) :: [map()]
-  def listing_rows(user_id, vault_id, extra \\ %{}) do
-    from(f in live_rows_query(user_id, vault_id),
-      select_merge: %{explicit: f.explicit, cascaded: f.notes_cascaded, seq: f.seq}
-    )
-    |> select_merge(^extra)
-    |> Repo.all(prepare: :unnamed)
-  end
-
-  @doc "`listing_rows/3` as `live_rows/3` returns them: the root row is no folder a tree shows."
-  @spec without_root([map()], Ecto.UUID.t()) :: [map()]
-  def without_root(rows, vault_id) do
-    root = root_id(vault_id)
-    Enum.reject(rows, &(&1.id == root))
-  end
-
-  # `user_id` bound and run unnamed, as `explicit_rows/3`: with only the
-  # policy's tenant, or on a generic plan, it reads `folders_user`, every
-  # folder of every vault of the user.
-  defp live_rows_query(user_id, vault_id) do
+  @spec live_rows(Ecto.UUID.t(), Ecto.UUID.t()) :: [map()]
+  def live_rows(user_id, vault_id) do
     from(f in scoped(user_id, vault_id),
-      where: is_nil(f.deleted_at),
+      where: is_nil(f.deleted_at) and f.id != ^root_id(vault_id),
       select: %{
         id: f.id,
         parent_id: f.parent_id,
@@ -965,6 +970,7 @@ defmodule Engram.Folders.Rows do
         nonce: f.name_nonce
       }
     )
+    |> Repo.all(prepare: :unnamed)
   end
 
   @doc """
@@ -1047,13 +1053,12 @@ defmodule Engram.Folders.Rows do
   def decrypt_tree(dek, rows) do
     named =
       for {r, {:ok, name}} <- Enum.zip(rows, decrypt_names(dek, rows)),
-          into: %{},
-          do: {r.id, %{id: r.id, parent_id: r.parent_id, name: name}}
+          do: %{id: r.id, parent_id: r.parent_id, name: name}
 
     # Depth-first from the root, so a row is reached only through live, named
     # parents (preorder: parents first). A cycle never links to the root, so
     # it is never reached. Recursion is as deep as the tree.
-    named |> Map.values() |> Enum.group_by(& &1.parent_id) |> place(nil, "")
+    named |> Enum.group_by(& &1.parent_id) |> place(nil, "", []) |> Enum.reverse()
   end
 
   # `live_rows/1`'s names in one native call (`Envelope.decrypt_many/3`, the
@@ -1075,12 +1080,14 @@ defmodule Engram.Folders.Rows do
     end
   end
 
-  defp place(children, parent, prefix) do
+  # Prepends (the caller reverses), so a folder's row is copied once, not once
+  # per level above it.
+  defp place(children, parent, prefix, acc) do
     children
     |> Map.get(parent, [])
-    |> Enum.flat_map(fn kid ->
-      row = Map.put(kid, :path, Path.join(prefix, kid.name))
-      [row | place(children, kid.id, row.path)]
+    |> Enum.reduce(acc, fn kid, acc ->
+      path = prefix <> kid.name
+      place(children, kid.id, path <> "/", [Map.put(kid, :path, path) | acc])
     end)
   end
 
@@ -1532,9 +1539,44 @@ defmodule Engram.Folders.Rows do
     # that skip this lock can deadlock (40P01).
     _ = Engram.Vaults.lock_seq(vault_id)
 
+    case doomed(user, vault_id, folders, since_seq) do
+      {[], _kept} ->
+        0
+
+      {doomed, _kept} ->
+        # `explicit` is kept: listings read live rows only, and an undo
+        # (`restore_op/2`) brings the row back explicit with no marker to
+        # re-create it from (S6 step 4, phase 2).
+        {n, _} =
+          from(f in Folder, where: f.id in ^doomed and is_nil(f.deleted_at))
+          |> Repo.update_all(set: [deleted_at: now(), delete_op_id: op_id, updated_at: now()])
+
+        :ok = NameTerms.on_folders_deleted(doomed)
+        # The listings' caches and etags key on the vault seq: an empty
+        # explicit folder going away moves no notes row, so move it here.
+        if n > 0, do: Engram.Vaults.next_seq!(vault_id)
+        n
+    end
+  end
+
+  @doc """
+  What `soft_delete/5` of `folders` would do, read only: the rows it would
+  delete (`removed`) and the ones content keeps (`kept`).
+  """
+  @spec count_deletable(map(), Ecto.UUID.t(), [String.t()]) :: %{
+          removed: non_neg_integer(),
+          kept: non_neg_integer()
+        }
+  def count_deletable(user, vault_id, folders) do
+    {doomed, kept} = doomed(user, vault_id, folders, nil)
+    %{removed: length(doomed), kept: kept}
+  end
+
+  # `{ids to delete, how many rows of the subtrees stay}`.
+  defp doomed(user, vault_id, folders, since_seq) do
     case subtree_at(user, vault_id, folders) do
       {_at, []} ->
-        0
+        {[], 0}
 
       {at, rows} ->
         ids = Enum.map(rows, & &1.id)
@@ -1550,20 +1592,8 @@ defmodule Engram.Folders.Rows do
 
         keep = with_ancestors(MapSet.union(content, marked), parents)
 
-        doomed = Enum.reject(ids, &MapSet.member?(keep, &1))
-
-        # `explicit` is kept: listings read live rows only, and an undo
-        # (`restore_op/2`) brings the row back explicit with no marker to
-        # re-create it from (S6 step 4, phase 2).
-        {n, _} =
-          from(f in Folder, where: f.id in ^doomed and is_nil(f.deleted_at))
-          |> Repo.update_all(set: [deleted_at: now(), delete_op_id: op_id, updated_at: now()])
-
-        :ok = NameTerms.on_folders_deleted(doomed)
-        # The listings' caches and etags key on the vault seq: an empty
-        # explicit folder going away moves no notes row, so move it here.
-        if n > 0, do: Engram.Vaults.next_seq!(vault_id)
-        n
+        {kept, doomed} = Enum.split_with(ids, &MapSet.member?(keep, &1))
+        {doomed, length(kept)}
     end
   end
 
@@ -1934,6 +1964,32 @@ defmodule Engram.Folders.Rows do
 
         ids
     end
+  end
+
+  @doc """
+  Which of `folders` would take the vault past `cap` explicit folders (nil: no
+  cap), in the order given. One that is explicit already is never named. Counts
+  at most `cap` entries of `folders_explicit_vault_live`. Read before the
+  write's lock, so racing creates (`Engram.Folders.CreateGate` allows a few)
+  can land slightly over. Runs inside the caller's tenant transaction.
+  """
+  @spec past_explicit_cap(map(), Ecto.UUID.t(), [String.t()], pos_integer() | nil) ::
+          [String.t()]
+  def past_explicit_cap(_user, _vault_id, _folders, nil), do: []
+
+  def past_explicit_cap(user, vault_id, folders, cap) do
+    held =
+      from(f in scoped(user.id, vault_id),
+        where: f.explicit and is_nil(f.deleted_at),
+        select: f.id,
+        limit: ^cap
+      )
+
+    room = cap - Repo.one(from(h in subquery(held), select: count()), prepare: :unnamed)
+
+    if length(folders) <= room,
+      do: [],
+      else: user |> not_explicit(vault_id, folders) |> Enum.drop(room)
   end
 
   @doc """

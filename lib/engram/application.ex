@@ -384,6 +384,8 @@ defmodule Engram.Application do
       # Bounds concurrent catch-up page builds. Absent, merged_changes_page
       # degrades open rather than failing, so ordering here is not critical.
       Engram.Sync.PageGate,
+      # Same policy for whole-vault tree builds, one per vault.
+      Engram.Notes.TreeGate,
       # Per-vault write queue so seq-lock waiters hold no pool connection.
       {PartitionSupervisor, child_spec: Engram.Vaults.SeqGate, name: Engram.Vaults.SeqGate},
       # Dedicated LISTEN/NOTIFY connection (Engram.Cache.Listener) so raw-SQL

@@ -42,9 +42,11 @@ defmodule Engram.Folders do
   alias Engram.Attachments.WriteStop, as: AttachmentWriteStop
   alias Engram.Billing
   alias Engram.Crypto
+  alias Engram.Crypto.HMAC
   alias Engram.Folders.CreateGate
   alias Engram.Folders.MarkerStop
   alias Engram.Folders.Rows
+  alias Engram.Folders.ToolFolders
   alias Engram.Folders.Wire
   alias Engram.Folders.WriteStop
   alias Engram.Logger.Metadata
@@ -177,31 +179,86 @@ defmodule Engram.Folders do
   A re-create of a live folder changes nothing, so it broadcasts nothing; a
   peer would only re-poll `/folders/explicit` for it.
 
+  `rejected` lists every input that was not made, and `reason` says why (the
+  one to act on first, when a batch has several; nil when nothing was):
+  `:folder_limit` past the plan's `explicit_folders_cap`, `:tool_folder` for a
+  folder only tools make (`ToolFolders`), `:empty` for the root. Released
+  plugins treat `rejected` as final for the pass, so none retries in a loop.
+  Undo does not come through here, so it is never refused.
+
   `origin_device_id:` names the device that asked, for its `folder_changed`
   echo (`Engram.Folders.Wire`).
   """
   @spec create_markers(map(), map(), [String.t()], keyword()) ::
-          {:ok, %{folders: [map()], rejected: [String.t()]}}
+          {:ok, %{folders: [map()], rejected: [String.t()], reason: refusal() | nil}}
           | {:error, {:rate_limited, non_neg_integer()} | term()}
   def create_markers(user, vault, inputs, opts \\ []) when is_list(inputs) do
     # Validate first: a request that can write nothing (empty, all-root, over
     # the batch cap) spends no budget.
-    with {:ok, [_ | _], _rejected} <- Notes.prepare_folder_inputs(inputs),
-         {:ok, %{folders: entries}} = ok <-
-           CreateGate.run(user.id, fn -> spend_and_create(user, vault, inputs) end) do
+    with {:ok, kept, empty} <- Notes.prepare_folder_inputs(inputs),
+         {tool, keep} =
+           Enum.split_with(kept, fn {_in, name} -> ToolFolders.in_tool_folder?(name) end),
+         {:ok, %{folders: entries, over_cap: over_cap}} <-
+           create_kept(user, vault, Enum.map(keep, &elem(&1, 0))) do
       broadcast_created(user, vault, entries, opts[:origin_device_id])
-      ok
-    else
-      {:ok, [], rejected} -> {:ok, %{folders: [], rejected: rejected}}
-      {:error, _} = err -> err
+      tool = Enum.map(tool, &elem(&1, 0))
+      log_refused(user, vault, length(tool), length(over_cap))
+
+      {:ok,
+       %{
+         folders: entries,
+         rejected: empty ++ tool ++ over_cap,
+         reason: refusal(over_cap, tool, empty)
+       }}
     end
   end
+
+  @typedoc "Why a folder create was refused (`create_markers/4`)."
+  @type refusal :: :folder_limit | :tool_folder | :empty
+
+  defp refusal([_ | _], _tool, _empty), do: :folder_limit
+  defp refusal(_over_cap, [_ | _], _empty), do: :tool_folder
+  defp refusal(_over_cap, _tool, [_ | _]), do: :empty
+  defp refusal(_over_cap, _tool, _empty), do: nil
+
+  @doc "What to tell the person whose single folder create was refused."
+  @spec refusal_message(refusal()) :: String.t()
+  def refusal_message(:folder_limit),
+    do:
+      "this vault has as many empty folders as the plan allows; delete some first " <>
+        "(folders that hold notes are not limited)"
+
+  def refusal_message(:tool_folder),
+    do: "folders that developer tools make, such as node_modules, are not stored"
+
+  def refusal_message(:empty), do: "folder must not be empty"
+
+  # Counts, never names: this is how an import like the 2026-12-23 one shows.
+  defp log_refused(_user, _vault, 0, 0), do: :ok
+
+  defp log_refused(user, vault, tool, over_cap) do
+    Logger.info(
+      "folder_create refused tool=#{tool} over_cap=#{over_cap}",
+      Metadata.with_category(:info, :sync,
+        user_id: HMAC.hash_user_id(to_string(user.id)),
+        vault_id: HMAC.hash_id(to_string(vault.id))
+      )
+    )
+  end
+
+  defp create_kept(_user, _vault, []), do: {:ok, %{folders: [], over_cap: []}}
+
+  defp create_kept(user, vault, inputs),
+    do: CreateGate.run(user.id, fn -> spend_and_create(user, vault, inputs) end)
 
   # Budget inside the slot: a call the gate refuses spends nothing, so a burst
   # does not use up the budget its batched retry needs.
   defp spend_and_create(user, vault, inputs) do
     with :ok <- spend_create_budget(user),
-         do: Notes.create_folder_markers(user, vault, inputs)
+         do:
+           Notes.create_folder_markers(user, vault, inputs,
+             cap: Billing.cap(user, :explicit_folders_cap)
+           )
   end
 
   defp spend_create_budget(user) do

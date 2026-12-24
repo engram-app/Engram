@@ -339,8 +339,8 @@ defmodule Engram.MCP.Handlers do
       {:ok, %{folders: [%{name: name}]}} ->
         {:ok, "Created folder: #{name}", %{"folder" => name}}
 
-      {:ok, %{rejected: [_]}} ->
-        {:error, "folder must be a non-empty path"}
+      {:ok, %{reason: reason}} ->
+        {:error, Engram.Folders.refusal_message(reason)}
 
       {:error, {:rate_limited, retry_after_ms}} ->
         {:error,

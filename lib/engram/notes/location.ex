@@ -933,12 +933,15 @@ defmodule Engram.Notes.Location do
   def listing_from(rows), do: if(on?() or moved?(rows), do: {rows, chains(rows) || []})
 
   @doc """
-  `listing_moves/3` for a listing that read `Rows.listing_rows/3` (with
-  `moved_column/1`): those rows ARE the chains, so no chain is read.
+  `vault_moves/2` with names on (`on?/0`), for a listing that already read
+  `folder_rows`, every live folder row of the vault: the chains are picked
+  out of them (`Rows.on_chains/2`), with no recursive read.
   """
-  @spec listing_moves_from(map(), map(), [map()]) :: {[map()], [map()]} | nil
+  @spec listing_moves_from(map(), map(), [map()]) :: {[map()], [map()]}
   def listing_moves_from(user, vault, folder_rows) do
-    if on?() or moved?(folder_rows), do: {move_rows(user, vault), folder_rows}
+    rows = move_rows(user, vault)
+    ids = for row <- rows, derivable?(row), uniq: true, do: row.folder_ref_id
+    {rows, Rows.on_chains(folder_rows, ids)}
   end
 
   @doc "`listing_moves/3` for a listing that read no rows with `moved_column/1`."
@@ -1008,8 +1011,11 @@ defmodule Engram.Notes.Location do
   decrypt of O(folders) names; nothing per note but a map lookup.
   """
   @spec place([map()], [map()], binary()) :: {[map()], [map()]}
-  def place(notes, folder_rows, dek) do
-    tree = Rows.decrypt_tree(dek, folder_rows)
+  def place(notes, folder_rows, dek), do: place_in(notes, Rows.decrypt_tree(dek, folder_rows))
+
+  @doc "`place/3` for a caller that holds the decrypted tree (`Rows.decrypt_tree/2`)."
+  @spec place_in([map()], [map()]) :: {[map()], [map()]}
+  def place_in(notes, tree) do
     id_of = Map.new(tree, &{&1.path, &1.id})
 
     notes =

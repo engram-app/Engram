@@ -291,8 +291,8 @@ async function fetchVaultTreeFresh({
 	// fresh buffer: events seen before it was issued are already in its answer.
 	let buffer = openTreeEventBuffer(vaultId);
 	let landed = false;
+	let seen = treeInvalidationGen;
 	try {
-		let seen = treeInvalidationGen;
 		const read = () =>
 			withVault(vaultId ?? null, () => api.get<VaultTree>("/vault/tree", { signal }));
 		let tree = await read();
@@ -307,9 +307,10 @@ async function fetchVaultTreeFresh({
 			tree = await read();
 			patched = replayTreeEvents(tree, buffer);
 		}
-		if (patched === null) {
+		if (patched === null || treeInvalidationGen !== seen) {
 			// Out of retries with an event that still needs the server (see
-			// `replayTreeEvents`). Owe one refetch rather than drop it. A timer, not a
+			// `replayTreeEvents`) or an invalidation that landed during the last
+			// read. Owe one refetch rather than drop it. A timer, not a
 			// direct call: invalidating before this fetch settles would be
 			// coalesced into it and cleared by its success.
 			setTimeout(() => invalidateVaultTree(client, vaultId), 0);
@@ -324,7 +325,9 @@ async function fetchVaultTreeFresh({
 			// above. A failure needs none: the query is in `error`, so the next
 			// event re-fetches (`applyVaultTreeEvents`), with no loop and no backoff
 			// to bypass while the server keeps failing.
-			if (signal.aborted && !(landed || isEmptyBuffer(buffer))) {
+			// The same for an invalidation that left its re-read to this fetch.
+			const owed = treeInvalidationGen !== seen || !isEmptyBuffer(buffer);
+			if (signal.aborted && !landed && owed) {
 				setTimeout(() => invalidateVaultTree(client, vaultId), 0);
 			}
 		}
@@ -957,7 +960,13 @@ export function vaultTreeQueryOptions(vaultId: string | null | undefined) {
  */
 export function invalidateVaultTree(qc: QueryClient, vaultId: string | null | undefined): void {
 	treeInvalidationGen++;
-	qc.invalidateQueries({ queryKey: ["vault-tree", vaultId] });
+	const queryKey = ["vault-tree", vaultId];
+	// A read already out is not restarted: the server builds the abandoned one to
+	// the end, and on a big vault that is seconds of work per click.
+	// `fetchVaultTreeFresh` sees the new generation and reads again when this one
+	// lands. Marked stale all the same, so a read that FAILS leaves it owed.
+	const reading = qc.getQueryState(queryKey)?.fetchStatus === "fetching";
+	qc.invalidateQueries(reading ? { queryKey, refetchType: "none" } : { queryKey });
 }
 
 /** One note's body. Shared by useNote and the first-view prefetch so both hit
@@ -1272,7 +1281,9 @@ export function useCreateFolder() {
 			invalidateVaultTree(qc, vaultId);
 		},
 		onError: (err) => {
-			if (err instanceof ApiError && err.status === 422) {
+			if (err instanceof ApiError && err.code === "folder_limit") {
+				notify.error(t("This vault has too many empty folders. Delete some before you add more."));
+			} else if (err instanceof ApiError && err.status === 422) {
 				notify.error(t("That folder name isn't allowed."));
 			} else if (err instanceof ApiError && err.status === 403) {
 				notify.error(t("You don't have permission to create folders here."));
