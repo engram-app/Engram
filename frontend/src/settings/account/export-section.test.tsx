@@ -10,6 +10,12 @@ const { api, saveBlob } = vi.hoisted(() => ({
 	saveBlob: vi.fn(),
 }));
 vi.mock("@/api/client", async (original) => ({ ...(await original<object>()), api }));
+const { config, billing } = vi.hoisted(() => ({
+	config: { billingEnabled: true },
+	billing: { data: { tier: "pro" } },
+}));
+vi.mock("@/config-context", () => ({ useConfig: () => config }));
+vi.mock("@/api/queries", () => ({ useBillingStatus: () => billing }));
 vi.mock("@/lib/save-blob", () => ({ saveBlob, saveUrl: vi.fn() }));
 vi.mock("sonner", () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 
@@ -38,7 +44,16 @@ function show(data: AccountExports, ui = <ExportSection />) {
 
 const exportButton = () => screen.findByRole("button", { name: "Export" });
 
-beforeEach(() => vi.clearAllMocks());
+async function startExport() {
+	fireEvent.click(await exportButton());
+	fireEvent.click(await screen.findByRole("button", { name: "Start export" }));
+}
+
+beforeEach(() => {
+	vi.clearAllMocks();
+	config.billingEnabled = true;
+	billing.data.tier = "pro";
+});
 afterEach(() => vi.unstubAllGlobals());
 
 describe("ExportSection", () => {
@@ -55,17 +70,50 @@ describe("ExportSection", () => {
 			blocked: "already_running",
 		});
 		api.post.mockResolvedValue(running);
-		fireEvent.click(await exportButton());
+		await startExport();
 
 		expect(await screen.findByText(/making your export/iu)).toBeInTheDocument();
 		expect(api.post).toHaveBeenCalledWith("/account/exports");
 		expect(screen.getByRole("button", { name: "Exporting..." })).toBeDisabled();
 	});
 
+	it("explains the export first, and starts nothing on cancel", async () => {
+		show(state());
+		fireEvent.click(await exportButton());
+		const dialog = await screen.findByRole("dialog", { name: "Export your data" });
+		expect(dialog).toHaveTextContent(/one zip per vault/iu);
+		expect(dialog).toHaveTextContent(/email you when it is ready/iu);
+		expect(dialog).toHaveTextContent(/within 3 days/iu);
+
+		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+		await waitFor(() => expect(dialog).not.toBeInTheDocument());
+		expect(api.post).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		["free", /plan includes one export/iu],
+		["pro", /once every 24 hours/iu],
+	])("says how often the %s plan can export", async (tier, limit) => {
+		billing.data.tier = tier;
+		show(state());
+		fireEvent.click(await exportButton());
+		expect(await screen.findByRole("dialog")).toHaveTextContent(limit);
+	});
+
+	it("promises no email and no plan limit on a self-hosted server", async () => {
+		config.billingEnabled = false;
+		billing.data.tier = "free";
+		show(state());
+		fireEvent.click(await exportButton());
+		const dialog = await screen.findByRole("dialog");
+		expect(dialog).toHaveTextContent(/come back to this page/iu);
+		expect(dialog).not.toHaveTextContent(/email|your plan/iu);
+	});
+
 	it("says so when the request fails", async () => {
 		show(state());
 		api.post.mockRejectedValue(new Error("nope"));
-		fireEvent.click(await exportButton());
+		await startExport();
 		await waitFor(() => expect(toast.error).toHaveBeenCalled());
 	});
 
@@ -158,7 +206,7 @@ describe("ExportOffer", () => {
 		);
 		api.post.mockResolvedValue(state());
 		expect(await screen.findByText(/deletes the export too/iu)).toBeInTheDocument();
-		fireEvent.click(await exportButton());
+		await startExport();
 		await waitFor(() => expect(api.post).toHaveBeenCalled());
 		expect(onSubmit).not.toHaveBeenCalled();
 	});
