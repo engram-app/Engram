@@ -2,7 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { act } from "react";
 import { MemoryRouter, useLocation } from "react-router";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { EngramConfig } from "../config";
 import { ConfigProvider } from "../config-context";
 import { ThemeProvider } from "../theme/theme-provider";
@@ -129,6 +129,49 @@ describe("SettingsDialog", () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	describe("with a Clerk prompt on top", () => {
+		// Clerk appends its prompt to <body>, outside the dialog.
+		function openClerkPrompt() {
+			const backdrop = document.createElement("div");
+			backdrop.className = "cl-modalBackdrop";
+			const password = document.createElement("input");
+			backdrop.append(password);
+			document.body.append(backdrop);
+			return { backdrop, password };
+		}
+		// Radix starts listening for outside presses a tick after it opens.
+		const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 20)));
+
+		afterEach(() => document.querySelector(".cl-modalBackdrop")?.remove());
+
+		it("keeps settings open and leaves focus in the prompt on a click there", async () => {
+			renderDialog("account");
+			await settle();
+			const { password } = openClerkPrompt();
+
+			fireEvent.pointerDown(password);
+			password.focus();
+			fireEvent.click(password);
+			await settle();
+
+			expect(document.activeElement).toBe(password);
+			expect(screen.getByRole("dialog").getAttribute("data-state")).toBe("open");
+		});
+
+		it("Escape leaves settings open while the prompt is up, and closes it after", async () => {
+			renderDialog("account");
+			await settle();
+			const { backdrop, password } = openClerkPrompt();
+
+			fireEvent.keyDown(password, { key: "Escape" });
+			expect(screen.getByRole("dialog").getAttribute("data-state")).toBe("open");
+
+			backdrop.remove();
+			fireEvent.keyDown(document.body, { key: "Escape" });
+			expect(screen.queryByRole("dialog")?.getAttribute("data-state")).not.toBe("open");
+		});
 	});
 
 	it("falls back to account when the section is unavailable in this config", async () => {
