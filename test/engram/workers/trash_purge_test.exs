@@ -18,7 +18,8 @@ defmodule Engram.Workers.TrashPurgeTest do
   alias Engram.Storage
   alias Engram.Test.HookedStorage
   alias Engram.Trash
-  alias Engram.Workers.{DeleteNoteIndex, TrashPurge, TrashPurgeNote, TrashPurgeOwner}
+  alias Engram.Workers.{DeleteBlobs, DeleteNoteIndex}
+  alias Engram.Workers.{TrashPurge, TrashPurgeNote, TrashPurgeOwner}
 
   @skip [skip_tenant_check: true]
 
@@ -752,14 +753,64 @@ defmodule Engram.Workers.TrashPurgeTest do
       refute_received {:delete, _}
     end
 
-    test "an exit inside a batch does not kill the run", %{user: u, vault: v} do
-      switch_on()
-      note = trashed_note(u, v, 40).note
-      HookedStorage.install()
-      HookedStorage.hook({:delete_many, 1}, fn _args -> exit(:storage_gone) end)
+    # The rows naming the blobs are gone by then: the job is the only record.
+    for how <- [:partial, :error, :raise, :exit] do
+      @tag how: how
+      test "a bulk blob delete that ends in #{how} is retried until the blobs are gone",
+           %{user: u, vault: v, how: how} do
+        switch_on()
+        keys = for _ <- 1..3, do: trashed_note(u, v, 40).blob_key
+        HookedStorage.install()
 
-      assert :ok = purge(u)
-      assert stripped?(note.id)
+        HookedStorage.hook({:delete_many, 1}, fn _args ->
+          case how do
+            :partial -> {:ok, 2}
+            :error -> {:error, :down}
+            :raise -> raise "pool timeout"
+            :exit -> exit(:storage_gone)
+          end
+        end)
+
+        HookedStorage.hook({:delete, 1}, fn _args -> {:error, :down} end)
+        ExUnit.CaptureLog.capture_log(fn -> assert :ok = purge(u) end)
+
+        assert stripped_count(u) == 3
+        assert [job] = all_enqueued(worker: DeleteBlobs)
+        assert Enum.sort(job.args["keys"]) == Enum.sort(keys)
+
+        # Still down: the job stays Oban's to retry, and names no key.
+        HookedStorage.hook({:delete_many, 1}, fn _args -> {:error, :down} end)
+        assert {:error, "3 blobs left: :down"} = perform_job(DeleteBlobs, job.args)
+
+        HookedStorage.unhook({:delete_many, 1})
+        HookedStorage.unhook({:delete, 1})
+        assert :ok = perform_job(DeleteBlobs, job.args)
+        for key <- keys, do: assert({:error, :not_found} = Storage.adapter().get(key))
+      end
+    end
+
+    # One bad note sends the batch to the one-by-one redo, which asks the
+    # vector store about every note, indexed or not.
+    test "the vector store down during the redo: one note tried, retried in an hour",
+         %{user: u, vault: v, bypass: bypass} do
+      switch_on()
+      notes = for _ <- 1..4, do: trashed_note(u, v, 40).note
+      raise_on_strip(List.last(notes).id)
+      Repo.delete_all(ChunkPoint, @skip)
+      test_pid = self()
+
+      Bypass.stub(bypass, "POST", "/collections/engram_notes/points/delete", fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        send(test_pid, {:qdrant_delete, body})
+        Plug.Conn.send_resp(conn, 500, "down")
+      end)
+
+      ExUnit.CaptureLog.capture_log(fn -> assert :ok = TrashPurgeOwner.run(u.id) end)
+
+      assert [_one_note] = Enum.uniq(qdrant_deletes())
+      assert stripped_count(u) == 0
+      assert all_enqueued(worker: TrashPurgeNote) == []
+      assert_retry_in_an_hour(u)
     end
 
     # `DeleteNoteIndex` already emptied the index when the note was trashed.

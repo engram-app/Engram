@@ -214,16 +214,33 @@ defmodule Engram.Workers.TrashPurgeOwner do
     :exit, _reason -> strip_each(notes, cutoff)
   end
 
-  defp strip_each(notes, cutoff) do
-    results = Enum.map(notes, &{&1.id, strip_one(&1, cutoff)})
-    counts = results |> Enum.frequencies_by(&elem(&1, 1)) |> then(&Map.merge(@none, &1))
-    {counts, for({id, result} <- results, result in [:failed, :handed_off], do: id), false}
+  defp strip_each(notes, cutoff), do: strip_each(notes, cutoff, @none, [])
+
+  defp strip_each([], _cutoff, counts, left), do: {counts, left, false}
+
+  defp strip_each([note | rest] = notes, cutoff, counts, left) do
+    case strip_one(note, cutoff) do
+      # Each further try can wait out a full timeout, so the rest fail untried.
+      {:outage, reason} ->
+        Enum.each(notes, &index_delete_failed(&1, reason))
+        counts = Map.update!(counts, :failed, &(&1 + length(notes)))
+        {counts, Enum.map(notes, & &1.id) ++ left, true}
+
+      result ->
+        left = if result in [:failed, :handed_off], do: [note.id | left], else: left
+        strip_each(rest, cutoff, Map.update!(counts, result, &(&1 + 1)), left)
+    end
   end
 
   defp strip_one(note, cutoff) do
     case HardDelete.strip_trashed(note, cutoff) do
-      {:error, reason} -> index_delete_failed(note, reason)
-      result -> result
+      {:error, reason} ->
+        if HardDelete.index_outage?(reason),
+          do: {:outage, reason},
+          else: index_delete_failed(note, reason)
+
+      result ->
+        result
     end
   rescue
     e -> hand_off(note, e)
@@ -262,7 +279,8 @@ defmodule Engram.Workers.TrashPurgeOwner do
   end
 
   # Time ran out: straight back in the queue, behind whoever is waiting. An
-  # outage, or notes that failed: in an hour. Otherwise when the owner's oldest trash left expires.
+  # outage, or notes that failed: in an hour. Otherwise when the owner's oldest
+  # trash left expires.
   defp schedule_next(:more, user_id, _days, _skipped, _counts), do: schedule_in(user_id, 0)
 
   defp schedule_next(ended, user_id, _days, _skipped, %{failed: failed})

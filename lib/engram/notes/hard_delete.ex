@@ -35,6 +35,7 @@ defmodule Engram.Notes.HardDelete do
   alias Engram.Search.NameTerms
   alias Engram.Storage
   alias Engram.Vector.Qdrant
+  alias Engram.Workers.DeleteBlobs
 
   require Logger
 
@@ -75,14 +76,16 @@ defmodule Engram.Notes.HardDelete do
   end
 
   @doc """
-  Best-effort post-commit blob delete (note versions here, attachment blobs
-  in `CleanupVault`). A failure logs and leaves an orphan blob, never a row
-  naming a missing blob. Bulk calls, not one per blob: the rows naming these
-  keys are gone, so a run killed part way leaves the rest with no owner.
+  Post-commit blob delete (note versions here, attachment blobs in
+  `CleanupVault`), so no row ever names a missing blob. The rows naming these
+  keys are gone: hence bulk calls, not one per blob (a run killed part way
+  leaves the rest with no owner), and a call that fails is handed to
+  `Engram.Workers.DeleteBlobs`, which retries it.
   """
   @spec delete_blobs([String.t()]) :: :ok
   def delete_blobs(keys) do
     keys
+    |> Enum.uniq()
     |> Enum.chunk_every(Storage.delete_keys_max())
     |> Enum.each(&delete_blob_chunk/1)
   end
@@ -277,25 +280,28 @@ defmodule Engram.Notes.HardDelete do
   defp id_query(%Ecto.Query{} = query), do: query
 
   defp delete_blob_chunk(keys) do
-    {_gone, failed} = Storage.delete_keys(keys)
-
-    Enum.each(failed, fn {key, reason} ->
-      Logger.warning(
-        "hard delete: storage delete failed",
-        Metadata.with_category(:warning, :oban,
-          storage_key: key,
-          reason: Metadata.safe_reason(reason)
-        )
-      )
-    end)
+    case Storage.adapter().delete_many(keys) do
+      {:ok, n} when n == length(keys) -> :ok
+      {:ok, n} -> delete_later(keys, "failed", {:partial, n})
+      {:error, reason} -> delete_later(keys, "failed", reason)
+    end
   rescue
-    e ->
-      Logger.warning(
-        "hard delete: storage delete raised",
-        Metadata.with_category(:warning, :oban,
-          key_count: length(keys),
-          reason: Metadata.safe_reason(e)
-        )
+    e -> delete_later(keys, "raised", e)
+  catch
+    :exit, reason -> delete_later(keys, "raised", reason)
+  end
+
+  # The rows naming these keys are gone, so the job is their only record.
+  defp delete_later(keys, how, reason) do
+    Logger.warning(
+      "hard delete: storage delete #{how}, handed to a retry job",
+      Metadata.with_category(:warning, :oban,
+        key_count: length(keys),
+        reason: Metadata.safe_reason(reason)
       )
+    )
+
+    {:ok, _job} = Oban.insert(DeleteBlobs.new(%{keys: keys}))
+    :ok
   end
 end

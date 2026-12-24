@@ -90,6 +90,10 @@ that expiry, so a lost job is replaced before it is late.
 them. It replaced one fleet-wide job that erased 100 notes and then slept for 5
 minutes: about 3 s of work per run.
 
+A note's version blobs go right after its rows. If that storage call fails,
+`Engram.Workers.DeleteBlobs` retries it (20 attempts); a discard alerts, and its
+args hold the keys still to delete.
+
 **Only stamped tombstones get the retention.** A tombstone with no
 `delete_op_id` (plugin and REST deletes, which nothing can restore in phase 1)
 keeps the old 24 h GC grace: holding its bytes for the window would only cost
