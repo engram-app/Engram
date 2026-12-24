@@ -556,7 +556,17 @@ defmodule Engram.Vaults do
         )
       end)
 
-    Enum.map(vaults, &decrypt_vault_if_needed(&1, user))
+    switch_at = if vaults != [], do: Engram.Trash.switch_at()
+    now = DateTime.utc_now()
+
+    vaults
+    |> Enum.filter(
+      &DateTime.after?(
+        Engram.Trash.expires_at(&1.deleted_at, Engram.Trash.days(), switch_at),
+        now
+      )
+    )
+    |> Enum.map(&decrypt_vault_if_needed(&1, user))
   end
 
   @doc """
@@ -926,7 +936,8 @@ defmodule Engram.Vaults do
   If the deleted vault was the default, promotes the next oldest non-deleted vault.
 
   Note: background cleanup (Qdrant vectors, S3 attachments) is handled by
-  CleanupVault — a job is enqueued here scheduled 30 days out.
+  CleanupVault — a job is enqueued here for the end of the trash window
+  (`Engram.Trash`).
 
   Returns {:ok, vault} or {:error, :not_found}.
   """
@@ -962,7 +973,14 @@ defmodule Engram.Vaults do
               end
 
               _ = Engram.Connections.revoke_by_vault(deleted.user_id, deleted.id)
-              _ = Engram.Workers.CleanupVault.enqueue(deleted.id, deleted.user_id)
+
+              _ =
+                Engram.Workers.CleanupVault.enqueue(
+                  deleted.id,
+                  deleted.user_id,
+                  deleted.deleted_at
+                )
+
               _ = Engram.Workers.VaultDeletedEmail.enqueue(deleted.user_id, deleted.id)
               emit_vault_count(deleted.user_id, :deleted)
 
@@ -1016,6 +1034,8 @@ defmodule Engram.Vaults do
   (`purge_started_at`, stamped by CleanupVault before the first batch): the
   purge commits in batches, so a vault whose purge failed part-way is missing
   rows and must not come back as if whole. The purge job retries to the end.
+  Same answer once its trash window is over (`Engram.Trash.expires_at/3`), the
+  moment from which that purge may run.
 
   Returns {:ok, vault}, {:error, {:limit_reached, limit, current}},
   {:error, :purge_started}, or {:error, :not_found}.
@@ -1044,44 +1064,51 @@ defmodule Engram.Vaults do
           {:error, :purge_started}
 
         vault ->
-          # Skip the COUNT when no cap applies (#1502). Unlike insert_vault/4
-          # this count has no second consumer — it feeds `check_limit/3` and the
-          # 402 body, nothing else. The `0` is never observable: it can only
-          # reach the error tuple below via `{:error, :limit_reached}`, which
-          # `check_limit/3` cannot return when the cap is unenforced.
-          active_count =
-            if Billing.limit_enforced?(user, :vaults_cap), do: count_vaults(user.id), else: 0
-
-          case Billing.check_limit(user, :vaults_cap, active_count) do
-            {:error, :limit_reached} ->
-              limit = Billing.effective_limit(user, :vaults_cap)
-              {:error, {:limit_reached, limit, active_count}}
-
-            :ok ->
-              vault
-              |> Vault.changeset(%{deleted_at: nil})
-              |> Repo.update()
-              |> case do
-                {:ok, v} ->
-                  emit_vault_count(user.id, :restored)
-                  # crdt_state_seed skips deleted vaults, so it may have
-                  # closed while this one sat in the trash. Same transaction:
-                  # a rolled-back restore enqueues nothing.
-                  {:ok, _} = Engram.Workers.BackfillCrdtState.enqueue_vault(user.id, v.id)
-                  # IndexVersions skips deleted vaults too, so its notes may sit
-                  # on an older index version: one version re-check, same
-                  # transaction.
-                  {:ok, _} = Engram.Workers.ReconcileEmbeddings.version_check(v.id)
-                  {:ok, decrypt_vault_if_needed(v, user)}
-
-                other ->
-                  other
-              end
-          end
+          if DateTime.after?(Engram.Trash.expires_at(vault.deleted_at), DateTime.utc_now()),
+            do: restore_locked(user, vault),
+            else: {:error, :purge_started}
       end
     end)
     |> unwrap_transaction()
     |> tap(fn _ -> evict_vaults(user.id) end)
+  end
+
+  # `vault` is locked, deleted and inside its trash window.
+  defp restore_locked(user, vault) do
+    # Skip the COUNT when no cap applies (#1502). Unlike insert_vault/4
+    # this count has no second consumer — it feeds `check_limit/3` and the
+    # 402 body, nothing else. The `0` is never observable: it can only
+    # reach the error tuple below via `{:error, :limit_reached}`, which
+    # `check_limit/3` cannot return when the cap is unenforced.
+    active_count =
+      if Billing.limit_enforced?(user, :vaults_cap), do: count_vaults(user.id), else: 0
+
+    case Billing.check_limit(user, :vaults_cap, active_count) do
+      {:error, :limit_reached} ->
+        limit = Billing.effective_limit(user, :vaults_cap)
+        {:error, {:limit_reached, limit, active_count}}
+
+      :ok ->
+        vault
+        |> Vault.changeset(%{deleted_at: nil})
+        |> Repo.update()
+        |> case do
+          {:ok, v} ->
+            emit_vault_count(user.id, :restored)
+            # crdt_state_seed skips deleted vaults, so it may have
+            # closed while this one sat in the trash. Same transaction:
+            # a rolled-back restore enqueues nothing.
+            {:ok, _} = Engram.Workers.BackfillCrdtState.enqueue_vault(user.id, v.id)
+            # IndexVersions skips deleted vaults too, so its notes may sit
+            # on an older index version: one version re-check, same
+            # transaction.
+            {:ok, _} = Engram.Workers.ReconcileEmbeddings.version_check(v.id)
+            {:ok, decrypt_vault_if_needed(v, user)}
+
+          other ->
+            other
+        end
+    end
   end
 
   @doc """

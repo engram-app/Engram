@@ -51,14 +51,22 @@ attachments and only S3 versioning saved the blobs (#2159).
 
 ## Retention
 
-`trash_retention_days` in `LimitKeys`: 7 Free, 30 Starter/Pro (pending product
-confirmation). Read ONLY through `Billing.trash_retention_days/1`. Every "no cap"
+`trash_retention_days` in `LimitKeys`: 7 Free, 28 Starter/Pro. The 28 lives in
+`Engram.Trash.days/0`, which vaults and the note purge use too.
+**Deletions from before the window was shortened keep 30 days:** the moment is
+the `trash_window_28_days` row of `maintenance_cursors`, written by the
+migration as 7 days after it ran (so a late release or a short rollback never
+cuts a promised 30). Over the two days after it the window tapers from 30 to
+28. Never compute `now - days` yourself: `Trash.cutoff/3` (sets) and
+`Trash.expires_at/3` (one row) are the same rule, so restore, purge and the
+date shown cannot disagree. After a rollback longer than a week, move the row
+before releasing again. Read ONLY through `Billing.trash_retention_days/1`. Every "no cap"
 spelling (nil, -1, self-host `:unlimited`) takes the Pro window: for retention,
 "unlimited" cannot mean "keep forever" or the GC never reaps. Floors at 1 day.
 `AttachmentBlobGC` cuts off per vault owner with that same function, and
 `restore_op` filters expired rows with it, so the two windows cannot disagree.
 Trashed notes are swept by `Engram.Workers.TrashPurge` (flag `trash_purge`):
-past the longer of 30 days and the owner's window, a note's content, children,
+past the longer of the standard window and the owner's, a note's content, children,
 index points and version blobs go and its row stays as a tombstone. Pace: at
 most 100 notes a run and 50 an owner, one at a time, 2 minutes at most; a run
 that leaves due notes queues the next 5 minutes later, so up to 1,200 notes an
@@ -69,18 +77,18 @@ run.
 
 **Only stamped tombstones get the retention.** A tombstone with no
 `delete_op_id` (plugin and REST deletes, which nothing can restore in phase 1)
-keeps the old 24 h GC grace: holding its bytes for 30 days would only cost
+keeps the old 24 h GC grace: holding its bytes for the window would only cost
 storage. `eligible/2` in the GC: `deleted_at < grace AND (delete_op_id IS NULL
 OR deleted_at < retention)`.
 
 **Accepted risk: the window follows the CURRENT plan.** Retention is read at
 sweep and restore time, not stamped at delete time. A Pro user who deletes
-(told 30 days) then downgrades to Free loses the blobs at day 7; the reverse
+(told 28 days) then downgrades to Free loses the blobs at day 7; the reverse
 (Free delete, then upgrade) can bring notes back with their attachments
 `:unavailable` if the GC already reaped them. The tool description and the
 `restorable_until` schema say "on your current plan". Pinning needs a column
 (`restorable_until` per row); not worth it for phase 1. Self-host has no knob:
-`cap/2` is nil with enforcement off, so it is always the 30-day Pro window.
+`cap/2` is nil with enforcement off, so it is always the Pro window.
 
 ## Traps
 

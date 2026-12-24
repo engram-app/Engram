@@ -1222,7 +1222,7 @@ export default {
 	"Vault moved to trash": "仓库已移至回收站",
 	'Delete "{name}"?': '删除 "{name}"？',
 	"This vault holds {notes} and {attachments}.": "此仓库包含 {notes} 和 {attachments}。",
-	"recoverable for 30 days": "可恢复 30 天",
+	"recoverable for 28 days": "可恢复 28 天",
 	"synced to your devices": "已同步到你的设备",
 	'Type "{name}" to confirm': '输入 "{name}" 确认',
 	"Delete vault": "删除仓库",
@@ -1241,8 +1241,8 @@ export default {
 	"Vault permanently deleted": "仓库已永久删除",
 	"Could not delete": "删除失败",
 	"Recently deleted": "最近删除",
-	"Deleted vaults are kept for 30 days. Restore them, or remove them permanently.":
-		"删除的仓库会保留30天。恢复它们，或永久删除。",
+	"Deleted vaults are kept for 28 days. Restore them, or remove them permanently.":
+		"删除的仓库会保留28天。恢复它们，或永久删除。",
 	Purges: "清理",
 	"Theme: light": "主题：浅色",
 	"Theme: dark": "主题：深色",

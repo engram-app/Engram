@@ -165,7 +165,10 @@ defmodule Engram.QueryBudgetTest do
     # tombstone, usage_meters, the index-delete job insert + its pg_notify,
     # the release joining the warm-up's pending release job (one UPDATE, no
     # insert: ReleaseIndexEntries.enqueue/3 coalesces per vault), commit.
-    "mcp delete_note" => 13,
+    # 14, raised from 13: the result's `restorable_until` reads when the
+    # 28-day trash window starts (`Trash.switch_at/0`, one primary-key read).
+    # Not cached: a stale answer would promise a date the purge disagrees with.
+    "mcp delete_note" => 14,
     # Read target 5; floor 6: begin, enter, change_seq (it decides whether the
     # rows are read at all), notes rows, attachments rows, commit. The notes
     # read also carries the moved-folder probe (O(1) folder rename plan,

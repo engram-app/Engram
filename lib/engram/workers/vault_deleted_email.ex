@@ -13,9 +13,8 @@ defmodule Engram.Workers.VaultDeletedEmail do
   alias Engram.Crypto
   alias Engram.Mailer
   alias Engram.Repo
+  alias Engram.Trash
   alias Engram.Vaults.Vault
-
-  @retention_days 30
 
   @impl Oban.Worker
   def timeout(_job), do: :timer.minutes(15)
@@ -44,8 +43,7 @@ defmodule Engram.Workers.VaultDeletedEmail do
         :ok
 
       true ->
-        purge_at = DateTime.add(vault.deleted_at, @retention_days * 86_400, :second)
-        purge_date = DateTime.to_date(purge_at)
+        purge_date = vault.deleted_at |> Trash.expires_at() |> DateTime.to_date()
 
         # The section goes in the hash and `highlight` stays in the real query
         # string: a query placed inside a hash is never parsed by

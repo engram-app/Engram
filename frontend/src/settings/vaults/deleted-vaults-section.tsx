@@ -106,7 +106,7 @@ export function DeletedVaultsSection() {
 		<SettingsSectionCard
 			title={t("Recently deleted")}
 			description={t(
-				"Deleted vaults are kept for 30 days. Restore them, or remove them permanently.",
+				"Deleted vaults are kept for 28 days. Restore them, or remove them permanently.",
 			)}
 		>
 			<table className="w-full text-sm">

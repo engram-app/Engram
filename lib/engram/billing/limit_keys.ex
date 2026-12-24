@@ -227,8 +227,13 @@ defmodule Engram.Billing.LimitKeys do
     # (`Engram.Workers.AttachmentBlobGC`). Read ONLY through
     # `Billing.trash_retention_days/1`: "no cap" (nil, -1, self-host's
     # :unlimited) cannot mean "keep forever", or the GC never reaps, so it
-    # falls back to the Pro window. Defaults pending product confirmation.
-    trash_retention_days: %{type: :integer, defaults: %{free: 7, starter: 30, pro: 30}},
+    # falls back to the Pro window. Paid plans get the standard window, whose
+    # days live in `Engram.Trash` (deletions from before it was shortened
+    # keep the older one).
+    trash_retention_days: %{
+      type: :integer,
+      defaults: %{free: 7, starter: Engram.Trash.days(), pro: Engram.Trash.days()}
+    },
     # Gated in `Engram.Search.cross_vault_allowed/2`; the MCP transport bypasses
     # it deliberately (product decision 2026-07-10).
     cross_vault_search: %{type: :boolean, defaults: %{free: false, starter: false, pro: true}},

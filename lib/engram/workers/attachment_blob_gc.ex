@@ -50,6 +50,7 @@ defmodule Engram.Workers.AttachmentBlobGC do
   alias Engram.Logger.Metadata
   alias Engram.Repo
   alias Engram.Storage
+  alias Engram.Trash
   alias Engram.Vaults.Vault
 
   require Logger
@@ -89,21 +90,23 @@ defmodule Engram.Workers.AttachmentBlobGC do
   def sweep do
     now = DateTime.utc_now()
     grace = DateTime.add(now, -@grace_hours * 3600, :second)
-    _ = settle_stranded_claims(now, grace)
+    switch_at = Trash.switch_at()
+    _ = settle_stranded_claims(now, grace, switch_at)
 
     {grace, grace}
     |> candidate_vaults()
     |> Enum.reduce(0, fn {vault_id, user_id}, reaped ->
-      reaped + sweep_vault(vault_id, {grace, retention_cutoff(user_id, now, grace)}, nil, 0)
+      retention = retention_cutoff(user_id, now, grace, switch_at)
+      reaped + sweep_vault(vault_id, {grace, retention}, nil, 0)
     end)
   end
 
   # The owner's retention, read through the same resolver a restore uses so
   # the two windows cannot disagree. Read on the maintenance pool: the GC
   # has no tenant. A vanished owner has nobody to restore for: the grace.
-  defp retention_cutoff(user_id, now, grace) do
+  defp retention_cutoff(user_id, now, grace, switch_at) do
     case Repo.cross_tenant(fn -> Repo.maintenance().get(User, user_id) end) do
-      %User{} = user -> DateTime.add(now, -Billing.trash_retention_days(user), :day)
+      %User{} = user -> Trash.cutoff(now, Billing.trash_retention_days(user), switch_at)
       nil -> grace
     end
   end
@@ -124,7 +127,7 @@ defmodule Engram.Workers.AttachmentBlobGC do
   # Elixir, so past @batch stale due claims a not-due row can wait one run
   # (the normal sweep clears the due ones meanwhile). Filter `due?` in SQL if
   # that ever matters.
-  defp settle_stranded_claims(now, grace) do
+  defp settle_stranded_claims(now, grace, switch_at) do
     stale = DateTime.add(now, -@stale_claim_minutes * 60, :second)
 
     query =
@@ -150,7 +153,7 @@ defmodule Engram.Workers.AttachmentBlobGC do
       rows
       |> Enum.map(& &1.user_id)
       |> Enum.uniq()
-      |> Map.new(&{&1, retention_cutoff(&1, now, grace)})
+      |> Map.new(&{&1, retention_cutoff(&1, now, grace, switch_at)})
 
     rows
     |> Enum.reject(&due?(&1, grace, retention[&1.user_id]))

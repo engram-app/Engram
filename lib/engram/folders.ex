@@ -53,6 +53,7 @@ defmodule Engram.Folders do
   alias Engram.Notes.PathUniques
   alias Engram.Repo
   alias Engram.Sync.Broadcast
+  alias Engram.Trash
   alias Engram.Vaults
   alias Engram.Vector.Qdrant
   alias Engram.Workers.RewriteNoteLinks
@@ -720,7 +721,7 @@ defmodule Engram.Folders do
   end
 
   defp do_restore_op(user, vault, op_id) do
-    cutoff = DateTime.add(DateTime.utc_now(), -Billing.trash_retention_days(user), :day)
+    cutoff = Trash.cutoff(DateTime.utc_now(), Billing.trash_retention_days(user))
 
     with {:ok, notes} <- Notes.plan_restore(user, vault, op_id, cutoff),
          {:ok, atts} <- Attachments.plan_restore(user, vault, op_id, cutoff),
@@ -743,13 +744,13 @@ defmodule Engram.Folders do
   end
 
   @doc """
-  When a delete made now stops being restorable for `user`: now plus
-  `Billing.trash_retention_days/1`. What a delete reports as
-  `restorable_until`.
+  When a delete made now stops being restorable for `user`
+  (`Engram.Trash.expires_at/3` under `Billing.trash_retention_days/1`). What a
+  delete reports as `restorable_until`.
   """
   @spec restorable_until(map()) :: DateTime.t()
   def restorable_until(user),
-    do: DateTime.add(DateTime.utc_now(:second), Billing.trash_retention_days(user), :day)
+    do: Trash.expires_at(DateTime.utc_now(:second), Billing.trash_retention_days(user))
 
   # Revives the op's folder rows. Markers stopped (S6 step 4), an empty
   # explicit folder has no marker to re-create, so the explicit rows that came

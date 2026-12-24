@@ -88,8 +88,8 @@ defmodule Engram.Billing.LimitKeysTest do
       assert LimitKeys.default_for(:inactivity_delete_days, :free) == 90
       # Safer delete (#609): how long a deleted item stays restorable.
       assert LimitKeys.default_for(:trash_retention_days, :free) == 7
-      assert LimitKeys.default_for(:trash_retention_days, :starter) == 30
-      assert LimitKeys.default_for(:trash_retention_days, :pro) == 30
+      assert LimitKeys.default_for(:trash_retention_days, :starter) == 28
+      assert LimitKeys.default_for(:trash_retention_days, :pro) == 28
     end
 
     test "starter tier matrix matches spec §9.2" do

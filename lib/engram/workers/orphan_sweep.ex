@@ -712,7 +712,7 @@ defmodule Engram.Workers.OrphanSweep do
   # (`(vault_id, path_id, seq) WHERE deleted_at IS NOT NULL`) from a
   # persisted cursor, then `idx_chunks_note` and vault primary-key lookups
   # for that page only. A short page wraps. Notes in a soft-deleted vault
-  # are `CleanupVault`'s (the 30-day restore window), so they are skipped.
+  # are `CleanupVault`'s (the trash window), so they are skipped.
   #
   # A re-queued delete of an old trashed note never reaches a newer note at
   # the same path: per-note deletes match by note id `n` only (R3b).

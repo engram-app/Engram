@@ -73,7 +73,7 @@ export function DeleteVaultDialog({
 							text="It moves to trash and is {recoverable}, then permanently deleted."
 							slots={{
 								recoverable: (
-									<strong className="text-foreground">{t("recoverable for 30 days")}</strong>
+									<strong className="text-foreground">{t("recoverable for 28 days")}</strong>
 								),
 							}}
 						/>

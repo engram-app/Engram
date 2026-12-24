@@ -469,7 +469,15 @@ defmodule Engram.Workers.CleanupVaultTest do
       refute Repo.get(Vault, vault.id, skip_tenant_check: true)
     end
 
+    # Inside its window: past it the purge may run any moment, so a restore is
+    # refused then even before the first batch (`Engram.TrashWindowTest`).
     test "a vault whose purge has not started still restores", %{user: user, vault: vault} do
+      Repo.update_all(
+        from(v in Vault, where: v.id == ^vault.id),
+        [set: [deleted_at: DateTime.add(DateTime.utc_now(:second), -5, :day)]],
+        skip_tenant_check: true
+      )
+
       assert {:ok, restored} = Vaults.restore_vault(user, vault.id)
       assert restored.id == vault.id
       refute Repo.get!(Vault, vault.id, skip_tenant_check: true).deleted_at

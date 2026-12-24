@@ -1367,7 +1367,7 @@ export default {
 	"Vault moved to trash": "Sejf przeniesiony do kosza",
 	'Delete "{name}"?': 'Usuń "{name}"?',
 	"This vault holds {notes} and {attachments}.": "Ten sejf zawiera {notes} i {attachments}.",
-	"recoverable for 30 days": "Możliwość odzyskania przez 30 dni",
+	"recoverable for 28 days": "Możliwość odzyskania przez 28 dni",
 	"synced to your devices": "Synchronizowany z twoimi urządzeniami",
 	'Type "{name}" to confirm': 'Wpisz "{name}" aby potwierdzić',
 	"Delete vault": "Usuń sejf",
@@ -1392,8 +1392,8 @@ export default {
 	"Vault permanently deleted": "Sejf trwale usunięty",
 	"Could not delete": "Nie udało się usunąć",
 	"Recently deleted": "Ostatnio usunięte",
-	"Deleted vaults are kept for 30 days. Restore them, or remove them permanently.":
-		"Usunięte sejfy są przechowywane przez 30 dni. Przywróć je lub usuń trwale.",
+	"Deleted vaults are kept for 28 days. Restore them, or remove them permanently.":
+		"Usunięte sejfy są przechowywane przez 28 dni. Przywróć je lub usuń trwale.",
 	Purges: "Czyszczenie",
 	"Theme: light": "Motyw: jasny",
 	"Theme: dark": "Motyw: ciemny",

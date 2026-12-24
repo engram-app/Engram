@@ -1286,7 +1286,7 @@ export default {
 	'Delete "{name}"?': 'Padam "{name}"?',
 	"This vault holds {notes} and {attachments}.":
 		"Peti nota ini mengandungi {notes} dan {attachments}.",
-	"recoverable for 30 days": "boleh dipulihkan selama 30 hari",
+	"recoverable for 28 days": "boleh dipulihkan selama 28 hari",
 	"synced to your devices": "disinkronkan ke peranti anda",
 	'Type "{name}" to confirm': 'Ketik "{name}" untuk mengesahkan',
 	"Delete vault": "Padam peti nota",
@@ -1307,8 +1307,8 @@ export default {
 	"Vault permanently deleted": "Peti nota dipadam secara kekal",
 	"Could not delete": "Tidak dapat padam",
 	"Recently deleted": "Telah dipadam baru-baru ini",
-	"Deleted vaults are kept for 30 days. Restore them, or remove them permanently.":
-		"Peti nota yang dipadam disimpan selama 30 hari. Pulihkan atau padamkannya secara kekal.",
+	"Deleted vaults are kept for 28 days. Restore them, or remove them permanently.":
+		"Peti nota yang dipadam disimpan selama 28 hari. Pulihkan atau padamkannya secara kekal.",
 	Purges: "Pembersihan",
 	"Theme: light": "Tema: terang",
 	"Theme: dark": "Tema: gelap",

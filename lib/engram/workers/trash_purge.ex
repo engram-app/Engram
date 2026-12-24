@@ -1,6 +1,7 @@
 defmodule Engram.Workers.TrashPurge do
   @moduledoc """
-  Paced purge of notes trashed more than 30 days ago: each is STRIPPED
+  Paced purge of notes trashed longer ago than the trash window
+  (`Engram.Trash`, 28 days; 30 for deletions from before it was shortened): each is STRIPPED
   (`Engram.Notes.HardDelete.strip_trashed/2`), its content, children, index
   points and version blobs gone, its `notes` row kept as a tombstone.
   Attachments are never touched (shared, with their own trash and GC).
@@ -33,7 +34,7 @@ defmodule Engram.Workers.TrashPurge do
   (there two at a time and unpaced), here one at a time.
 
   A tenant's window
-  is the longer of 30 days and its plan's restore window
+  is the longer of that and its plan's restore window
   (`Billing.trash_retention_days/1`), so nothing still restorable is
   stripped.
 
@@ -46,7 +47,7 @@ defmodule Engram.Workers.TrashPurge do
        cursor (`Engram.Maintenance.Cursor`), one index descent each: an
        owner's first entry is its oldest trash. One row per owner.
     2. Load those owners' windows in a fixed number of queries
-       (`cutoffs/2`), and keep the owners whose oldest note is due.
+       (`cutoffs/3`), and keep the owners whose oldest note is due.
     3. Serve the `batch` owners with the oldest due note: read each one's
        due notes from its own index range, at most `per_tenant` plus
        `@held_slack` rows (room for notes held by a `TrashPurgeNote` job).
@@ -87,11 +88,11 @@ defmodule Engram.Workers.TrashPurge do
   alias Engram.Notes.HardDelete
   alias Engram.Repo
   alias Engram.ServiceConfig
+  alias Engram.Trash
   alias Engram.Workers.TrashPurgeNote
 
   require Logger
 
-  @min_days 30
   @owners 1_000
   @held_slack 10
   @per_tenant 50
@@ -125,7 +126,7 @@ defmodule Engram.Workers.TrashPurge do
   defp purge(caps, budget_ms) do
     now = DateTime.utc_now()
     deadline = System.monotonic_time(:millisecond) + budget_ms
-    found = DateTime.add(now, -@min_days, :day) |> discover(now, caps)
+    found = discover(now, Trash.switch_at(), caps)
 
     {results, unreached} = strip_until(found.taken, deadline, [])
     counts = Enum.frequencies(results)
@@ -172,12 +173,13 @@ defmodule Engram.Workers.TrashPurge do
   # with what `resume/4` needs: the owners walked, those left waiting, the
   # owner after the walk, and whether a served owner has more due notes (this
   # run's or, from the cursor, an earlier one's in the same walk).
-  defp discover(scan_cutoff, now, {batch, per_tenant, owners}) do
+  defp discover(now, switch_at, {batch, per_tenant, owners}) do
+    scan_cutoff = window_cutoff(nil, now, switch_at)
     cursor = Cursor.get(@cursor) || %{}
     {window, next} = walk(cursor["user_id"], owners)
 
     due = for {owner, oldest} <- window, DateTime.before?(oldest, scan_cutoff), do: owner
-    cutoffs = cutoffs(due, now)
+    cutoffs = cutoffs(due, now, switch_at)
 
     {served, waiting} =
       window
@@ -351,31 +353,39 @@ defmodule Engram.Workers.TrashPurge do
   # one (`Billing.trash_retention_days_by_user/1`), whatever the owner count.
   # Cross-tenant like discovery, so only for `run/3`; `cutoff/2` stays
   # tenant-scoped for `TrashPurgeNote`.
-  defp cutoffs([], _now), do: %{}
+  defp cutoffs([], _now, _switch_at), do: %{}
 
-  defp cutoffs(owners, now) do
+  defp cutoffs(owners, now, switch_at) do
     days =
       from(u in User, where: u.id in type(^owners, {:array, Ecto.UUID}), preload: :subscription)
       |> read()
       |> Billing.trash_retention_days_by_user()
 
-    Map.new(owners, &{&1, window_cutoff(Map.get(days, &1), now)})
+    Map.new(owners, &{&1, window_cutoff(Map.get(days, &1), now, switch_at)})
   end
 
   @doc """
-  The strip cutoff for `user_id`'s trash at `now`: the longer of 30 days and
+  The strip cutoff for `user_id`'s trash at `now`: the longer of the standard
+  window (`Engram.Trash`) and
   the owner's plan restore window. Used by `TrashPurgeNote`.
   """
   @spec cutoff(Ecto.UUID.t(), DateTime.t()) :: DateTime.t()
   def cutoff(user_id, now) do
-    case Repo.get(User, user_id) do
-      %User{} = user -> window_cutoff(Billing.trash_retention_days(user), now)
-      nil -> window_cutoff(nil, now)
-    end
+    days =
+      case Repo.get(User, user_id) do
+        %User{} = user -> Billing.trash_retention_days(user)
+        nil -> nil
+      end
+
+    window_cutoff(days, now, Trash.switch_at())
   end
 
-  # A missing user keeps the 30-day floor.
-  defp window_cutoff(days, now), do: DateTime.add(now, -max(@min_days, days || @min_days), :day)
+  # The standard window is the floor; a missing user (nil) gets it.
+  defp window_cutoff(days, now, switch_at) do
+    [days || Trash.days(), Trash.days()]
+    |> Enum.map(&Trash.cutoff(now, &1, switch_at))
+    |> Enum.min(DateTime)
+  end
 
   @doc """
   Counts one purge failure (`trash_purge_failed_total{reason}`): `"raised"`

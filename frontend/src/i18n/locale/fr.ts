@@ -1331,7 +1331,7 @@ export default {
 	"Vault moved to trash": "Coffre déplacé vers la corbeille",
 	'Delete "{name}"?': 'Supprimer "{name}" ?',
 	"This vault holds {notes} and {attachments}.": "Ce coffre contient {notes} et {attachments}.",
-	"recoverable for 30 days": "récupérable pendant 30 jours",
+	"recoverable for 28 days": "récupérable pendant 28 jours",
 	"synced to your devices": "synchronisé avec tes appareils",
 	'Type "{name}" to confirm': 'Tape "{name}" pour confirmer',
 	"Delete vault": "Supprimer le coffre",
@@ -1356,8 +1356,8 @@ export default {
 	"Vault permanently deleted": "Coffre supprimé définitivement",
 	"Could not delete": "Impossible de supprimer",
 	"Recently deleted": "Récemment supprimés",
-	"Deleted vaults are kept for 30 days. Restore them, or remove them permanently.":
-		"Les coffres supprimés sont conservés pendant 30 jours. Restaure-les ou supprime-les définitivement.",
+	"Deleted vaults are kept for 28 days. Restore them, or remove them permanently.":
+		"Les coffres supprimés sont conservés pendant 28 jours. Restaure-les ou supprime-les définitivement.",
 	Purges: "Nettoyage",
 	"Theme: light": "Thème : clair",
 	"Theme: dark": "Thème : sombre",

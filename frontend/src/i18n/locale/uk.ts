@@ -1379,7 +1379,7 @@ export default {
 	"Vault moved to trash": "Сховище переміщено до кошика",
 	'Delete "{name}"?': 'Видалити "{name}"?',
 	"This vault holds {notes} and {attachments}.": "Це сховище містить {notes} та {attachments}.",
-	"recoverable for 30 days": "можна відновити протягом 30 днів",
+	"recoverable for 28 days": "можна відновити протягом 28 днів",
 	"synced to your devices": "синхронізовано з вашими пристроями",
 	'Type "{name}" to confirm': 'Введіть "{name}", щоб підтвердити',
 	"Delete vault": "Видалити сховище",
@@ -1404,8 +1404,8 @@ export default {
 	"Vault permanently deleted": "Сховище назавжди видалено",
 	"Could not delete": "Не вдалося видалити",
 	"Recently deleted": "Останні видалені",
-	"Deleted vaults are kept for 30 days. Restore them, or remove them permanently.":
-		"Видалені сховища зберігаються протягом 30 днів. Відновіть їх або видаліть назавжди.",
+	"Deleted vaults are kept for 28 days. Restore them, or remove them permanently.":
+		"Видалені сховища зберігаються протягом 28 днів. Відновіть їх або видаліть назавжди.",
 	Purges: "Очистити",
 	"Theme: light": "Тема: світла",
 	"Theme: dark": "Тема: темна",

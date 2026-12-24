@@ -1330,7 +1330,7 @@ export default {
 	"Vault moved to trash": "Vault spostata nel cestino",
 	'Delete "{name}"?': 'Eliminare "{name}"?',
 	"This vault holds {notes} and {attachments}.": "Questa vault contiene {notes} e {attachments}.",
-	"recoverable for 30 days": "recuperabile per 30 giorni",
+	"recoverable for 28 days": "recuperabile per 28 giorni",
 	"synced to your devices": "sincronizzato con i tuoi dispositivi",
 	'Type "{name}" to confirm': 'Digita "{name}" per confermare',
 	"Delete vault": "Elimina vault",
@@ -1355,8 +1355,8 @@ export default {
 	"Vault permanently deleted": "Vault eliminata definitivamente",
 	"Could not delete": "Impossibile eliminare",
 	"Recently deleted": "Eliminati di recente",
-	"Deleted vaults are kept for 30 days. Restore them, or remove them permanently.":
-		"I vault eliminati vengono conservati per 30 giorni. Ripristinali o eliminali definitivamente.",
+	"Deleted vaults are kept for 28 days. Restore them, or remove them permanently.":
+		"I vault eliminati vengono conservati per 28 giorni. Ripristinali o eliminali definitivamente.",
 	Purges: "Pulizia",
 	"Theme: light": "Tema: chiaro",
 	"Theme: dark": "Tema: scuro",

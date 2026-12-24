@@ -2,7 +2,8 @@ defmodule Engram.Workers.CleanupVault do
   @moduledoc """
   Oban worker: hard-deletes all data for a soft-deleted vault after the retention period.
 
-  Scheduled 30 days after soft-delete. If the vault has been restored (deleted_at cleared)
+  Scheduled for the end of the trash window (`Engram.Trash`); a job that runs
+  sooner snoozes until then. If the vault has been restored (deleted_at cleared)
   or doesn't exist, the job is a no-op.
 
   Cleanup order:
@@ -37,13 +38,11 @@ defmodule Engram.Workers.CleanupVault do
   alias Engram.Notes.{HardDelete, Note}
   alias Engram.Permissions
   alias Engram.Repo
+  alias Engram.Trash
   alias Engram.UsageMeters
   alias Engram.Vaults.Vault
 
   require Logger
-
-  @retention_days 30
-  @retention_secs @retention_days * 86_400
 
   # `Jobs.longest_timeout/0` (55 min), just under the Lifeline `rescue_after`. This walks every row it
   # owns, and none of the long queues (crypto_backfill/export/cleanup) is
@@ -53,11 +52,12 @@ defmodule Engram.Workers.CleanupVault do
   def timeout(_job), do: Engram.Jobs.longest_timeout()
 
   @doc """
-  Enqueues a CleanupVault job scheduled 30 days from now.
+  Enqueues a CleanupVault job for a vault deleted at `deleted_at`, scheduled
+  for the end of its trash window.
   """
-  def enqueue(vault_id, user_id) do
+  def enqueue(vault_id, user_id, deleted_at \\ DateTime.utc_now()) do
     %{vault_id: vault_id, user_id: user_id}
-    |> new(scheduled_at: DateTime.add(DateTime.utc_now(), @retention_days, :day))
+    |> new(scheduled_at: Trash.expires_at(deleted_at))
     |> Oban.insert()
   end
 
@@ -131,8 +131,8 @@ defmodule Engram.Workers.CleanupVault do
 
         :ok
 
-      not force and retention_age_secs(vault) < @retention_secs ->
-        snooze = @retention_secs - retention_age_secs(vault)
+      not force and secs_left(vault) > 0 ->
+        snooze = secs_left(vault)
 
         Logger.debug(
           "CleanupVault: vault not yet at retention — snoozing",
@@ -151,8 +151,10 @@ defmodule Engram.Workers.CleanupVault do
     end
   end
 
-  defp retention_age_secs(vault) do
-    DateTime.diff(DateTime.utc_now(), vault.deleted_at, :second)
+  # Rounded up, so a run never lands inside the window's last second.
+  defp secs_left(vault) do
+    ms = DateTime.diff(Trash.expires_at(vault.deleted_at), DateTime.utc_now(), :millisecond)
+    ceil(ms / 1000)
   end
 
   # Returns the real owner's id when `vault_id` exists but belongs to someone

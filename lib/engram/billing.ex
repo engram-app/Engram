@@ -271,7 +271,8 @@ defmodule Engram.Billing do
   `trash_retention_days` read through `cap/2`. Every "no cap" spelling,
   self-host's enforcement-off included, takes the Pro default instead: for
   retention, unlimited cannot mean "keep forever" without the blob GC never
-  reaping anything.
+  reaping anything. Turn it into a moment only through `Engram.Trash`
+  (`expires_at/3`, `cutoff/3`).
   """
   @spec trash_retention_days(term()) :: pos_integer()
   def trash_retention_days(user), do: retention_days(cap(user, :trash_retention_days))

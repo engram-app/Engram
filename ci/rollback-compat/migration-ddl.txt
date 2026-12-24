@@ -222,3 +222,5 @@
 20261222190000 CREATE INDEX public.notes_by_name_key_live
 # index_oauth_clients_first_ip_expand: one CREATE INDEX CONCURRENTLY.
 20261223230000 CREATE INDEX public.oauth_clients_first_ip_inserted_at
+# set_trash_window_switch_migrate: one row in maintenance_cursors, no DDL.
+20261223233000 -

@@ -1282,7 +1282,7 @@ export default {
 	'Delete "{name}"?': '"{name}" を削除しますか？',
 	"This vault holds {notes} and {attachments}.":
 		"この保管庫には {notes} と {attachments} が含まれています。",
-	"recoverable for 30 days": "30日間は復元可能です",
+	"recoverable for 28 days": "28日間は復元可能です",
 	"synced to your devices": "デバイスと同期中",
 	'Type "{name}" to confirm': '確認のため "{name}" と入力してください',
 	"Delete vault": "保管庫を削除",
@@ -1303,8 +1303,8 @@ export default {
 	"Vault permanently deleted": "保管庫を完全に削除しました",
 	"Could not delete": "削除できませんでした",
 	"Recently deleted": "最近削除したもの",
-	"Deleted vaults are kept for 30 days. Restore them, or remove them permanently.":
-		"削除された保管庫は30日間保持されます。復元するか、完全に削除します。",
+	"Deleted vaults are kept for 28 days. Restore them, or remove them permanently.":
+		"削除された保管庫は28日間保持されます。復元するか、完全に削除します。",
 	Purges: "削除",
 	"Theme: light": "テーマ: 明るい",
 	"Theme: dark": "テーマ: 濃い",
