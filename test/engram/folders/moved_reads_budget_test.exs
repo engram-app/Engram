@@ -40,7 +40,9 @@ defmodule Engram.Folders.MovedReadsBudgetTest do
   # revived batch (a resurrect, a restore chunk), not per note, so an old
   # value the trash kept cannot outlive new frontmatter.
   @resurrect 30
-  @restore 62
+  # +1: the trash window's switch date (`Engram.Trash.switch_at/0`), one
+  # primary-key read per restore, not per note.
+  @restore 63
 
   setup {Engram.Fixtures, :cached_write_gates}
 
