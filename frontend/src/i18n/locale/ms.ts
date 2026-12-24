@@ -15,8 +15,6 @@ export default {
 		'"{name}" belum disimpan di pelayan lagi. Masih cuba.',
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		'"{name}" belum dipadam di pelayan lagi. Masih cuba.',
-	"You've hit your note limit — upgrade to add more.":
-		"Anda telah mencapai had nota anda — tingkatkan untuk menambah lebih banyak.",
 	"Changes can't be saved: your account can't sync right now.":
 		"Perubahan tidak dapat disimpan: akaun anda tidak dapat disegerakkan sekarang.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -230,6 +228,9 @@ export default {
 	Unknown: "Tidak diketahui",
 	"You've hit your note limit": "Anda telah mencapai had nota anda",
 	"Upgrade to keep adding notes.": "Tingkatkan untuk terus menambah nota.",
+	"This vault is at its folder limit": "Peti nota ini telah mencapai had folder",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"Folder sedia ada terus berfungsi. Padam beberapa folder atau naik taraf untuk menambah lagi.",
 	"Free includes 1 vault": "Versi percuma termasuk 1 peti nota",
 	"Upgrade for more vaults.": "Tingkatkan untuk lebih banyak peti nota.",
 	"Attachments are a Pro feature": "Lampiran adalah ciri Pro",
@@ -518,6 +519,8 @@ export default {
 	"a number": "sebuah nombor",
 	"How much the note matters, as a number.": "Seberapa pentingnya nota ini, sebagai nombor.",
 	"A one-line summary of the note.": "Ringkasan satu baris nota tersebut.",
+	"You've hit your note limit — upgrade to add more.":
+		"Anda telah mencapai had nota anda — tingkatkan untuk menambah lebih banyak.",
 	"Link Obsidian Vault": "Pautkan Peti Nota Obsidian",
 	"Please sign in to link your Obsidian vault.":
 		"Sila log masuk untuk pautkan Peti Nota Obsidian anda.",

@@ -28,7 +28,7 @@ defmodule EngramWeb.FoldersCreateDeleteTest do
     end
 
     test "past the plan's folder cap is refused with its own code", %{conn: conn, user: user} do
-      insert(:user_limit_override, user: user, key: "explicit_folders_cap", value: %{"v" => 1})
+      insert(:user_limit_override, user: user, key: "folders_cap", value: %{"v" => 1})
       Engram.Billing.OverrideCache.evict(user.id)
       assert json_response(post(conn, "/api/folders", %{"folder" => "a"}), 201)
       body = json_response(post(conn, "/api/folders", %{"folder" => "b"}), 422)

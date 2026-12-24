@@ -71,6 +71,7 @@ export type UpgradeSource = (typeof UPGRADE_SOURCES)[number];
 // plus "other" for one this build does not know.
 export const LIMIT_REASONS = [
 	"notes_cap_exceeded",
+	"folders_cap_exceeded",
 	"vaults_cap_exceeded",
 	"attachments_disabled",
 	"attachments_quota_exceeded",

@@ -15,8 +15,6 @@ export default {
 		'"{name}" henüz sunucuya kaydedilmedi. Hala deniyor.',
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		'"{name}" henüz sunucudan silinmedi. Hala deniyor.',
-	"You've hit your note limit — upgrade to add more.":
-		"Not sayınızın limiti aşıldı — daha fazla not için yükseltin.",
 	"Changes can't be saved: your account can't sync right now.":
 		"Değişiklikler kaydedilemedi: hesabınız şu anda senkronize olamıyor.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -233,6 +231,9 @@ export default {
 	Unknown: "Bilinmiyor",
 	"You've hit your note limit": "Not limitinizi aştınız",
 	"Upgrade to keep adding notes.": "Not eklemeye devam etmek için yükseltin.",
+	"This vault is at its folder limit": "Bu kasa klasör sınırına ulaştı",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"Mevcut klasörler çalışmaya devam eder. Daha fazla eklemek için bazı klasörleri silin veya planınızı yükseltin.",
 	"Free includes 1 vault": "Ücretsiz sürümde 1 kasa bulunur",
 	"Upgrade for more vaults.": "Daha fazla kasa için yükseltin.",
 	"Attachments are a Pro feature": "Ekler, Pro özelliğidir",
@@ -523,6 +524,8 @@ export default {
 	"a number": "bir sayı",
 	"How much the note matters, as a number.": "Notun önemi, bir sayı olarak.",
 	"A one-line summary of the note.": "Notun tek cümlelik bir özeti.",
+	"You've hit your note limit — upgrade to add more.":
+		"Not sayınızın limiti aşıldı — daha fazla not için yükseltin.",
 	"Link Obsidian Vault": "Obsidian Kasasına Bağlan",
 	"Please sign in to link your Obsidian vault.":
 		"Obsidian kasanızı bağlamak için lütfen giriş yapın.",

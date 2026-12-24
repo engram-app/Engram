@@ -15,8 +15,6 @@ export default {
 		"„{name}“ ještě nebyla uložena na serveru. Stále se to pokouším.",
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		"„{name}“ ještě nebyla smazána ze serveru. Stále se to pokouším.",
-	"You've hit your note limit — upgrade to add more.":
-		"Dosařili jste limit poznámek – upgradujte pro přidání dalších.",
 	"Changes can't be saved: your account can't sync right now.":
 		"Změny nelze uložit: váš účet nemůže být synchronizován.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -238,6 +236,9 @@ export default {
 	Unknown: "Není známo",
 	"You've hit your note limit": "Dosáhli jste limitu poznámek",
 	"Upgrade to keep adding notes.": "Aktualizujte, abyste mohli přidávat další poznámky.",
+	"This vault is at its folder limit": "Tento trezor dosáhl limitu složek",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"Složky, které už obsahuje, fungují dál. Chcete-li přidat další, smažte některé složky nebo upgradujte.",
 	"Free includes 1 vault": "Bezplatná verze zahrnuje 1 trezor",
 	"Upgrade for more vaults.": "Upgradujte pro více trezorů.",
 	"Attachments are a Pro feature": "Přílohy jsou funkce Pro",
@@ -543,6 +544,8 @@ export default {
 	"a number": "číslo",
 	"How much the note matters, as a number.": "Důležitost poznámky, jako číslo.",
 	"A one-line summary of the note.": "Stručný popis poznámky.",
+	"You've hit your note limit — upgrade to add more.":
+		"Dosařili jste limit poznámek – upgradujte pro přidání dalších.",
 	"Link Obsidian Vault": "Propojit trezor Obsidian",
 	"Please sign in to link your Obsidian vault.":
 		"Přihlaste se, abyste mohli propojit svůj trezor Obsidian.",

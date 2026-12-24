@@ -8,6 +8,10 @@ describe("limit-copy", () => {
 		expect(c.body).toBeTruthy();
 	});
 
+	it("maps folders_cap_exceeded", () => {
+		expect(copyFor("folders_cap_exceeded").title).toMatch(/folder limit/iu);
+	});
+
 	it("maps attachments_disabled", () => {
 		expect(copyFor("attachments_disabled").title).toMatch(/pro feature/iu);
 	});

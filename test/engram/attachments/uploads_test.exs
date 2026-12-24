@@ -12,6 +12,7 @@ defmodule Engram.Attachments.UploadsTest do
   alias Engram.Attachments.SegmentedCipher
   alias Engram.Attachments.Upload
   alias Engram.Attachments.Uploads
+  alias Engram.Billing.OverrideCache
   alias Engram.Crypto
   alias Engram.Storage.InMemory
 
@@ -73,6 +74,16 @@ defmodule Engram.Attachments.UploadsTest do
 
       assert {:error, {:storage_cap_reached, 0, 1000}} =
                Uploads.start(user, vault, %{path: "a.png", size_bytes: 2000, mtime: 1.0})
+    end
+
+    test "a file whose folder would pass the plan's folder limit", %{user: user, vault: vault} do
+      insert(:user_limit_override, user: user, key: "folders_cap", value: %{"v" => 0})
+      OverrideCache.evict(user.id)
+
+      assert {:error, {:folders_cap_reached, 0, 0}} =
+               Uploads.start(user, vault, %{path: "new/a.png", size_bytes: 10, mtime: 1.0})
+
+      assert {:ok, _} = Uploads.start(user, vault, %{path: "a.png", size_bytes: 10, mtime: 1.0})
     end
 
     test "a storage backend without multipart", %{user: user, vault: vault} do
@@ -397,6 +408,18 @@ defmodule Engram.Attachments.UploadsTest do
       assert {:error, :not_found} = Uploads.status(user, vault, up.id)
     end
 
+    test "the folder limit reached while the parts went up drops the session",
+         %{user: user, vault: vault, bytes: bytes} do
+      up = start!(user, vault, "videos/clip.mp4", byte_size(bytes))
+      put_all(user, vault, up, bytes)
+      insert(:user_limit_override, user: user, key: "folders_cap", value: %{"v" => 0})
+      OverrideCache.evict(user.id)
+
+      assert {:error, {:folders_cap_reached, 0, 0}} = Uploads.complete(user, vault, up.id)
+      refute InMemory.exists?(up.storage_key)
+      assert {:error, :not_found} = Uploads.status(user, vault, up.id)
+    end
+
     test "a v1 upload that took the path first: one live row, key bound to its id", %{
       user: user,
       vault: vault,
@@ -482,7 +505,7 @@ defmodule Engram.Attachments.UploadsTest do
     } do
       insert(:user_limit_override, user: user, key: "attachment_bytes_cap", value: %{"v" => 1000})
       # setup's start already cached the default cap.
-      Engram.Billing.OverrideCache.evict(user.id)
+      OverrideCache.evict(user.id)
       {:ok, v1} = Attachments.upsert_attachment(user, vault, %{path: "a.png", content: "v1"})
       {:ok, _v2} = Attachments.upsert_attachment(user, vault, %{path: "a.png", content: "v2"})
 

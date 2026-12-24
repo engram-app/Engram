@@ -429,6 +429,7 @@ defmodule EngramWeb.CrdtChannel do
              lane: lane,
              # `new: true`: this only makes a note, it never moves or revives one.
              only_new: payload["new"] == true,
+             folder_cap: folder_refusal_known?(socket.assigns[:plugin_version]),
              # The reply's folder chain (`Wire.create_reply/3`), read in the
              # row transaction rather than a tenant transaction of its own.
              in_txn: &Wire.put_create_reply(user, vault, &1)
@@ -478,6 +479,13 @@ defmodule EngramWeb.CrdtChannel do
           })
 
           {:reply, {:error, %{reason: "notes_cap_reached", limit: limit}}, socket}
+
+        {:error, {:folders_cap_reached, limit, _count}} ->
+          Engram.Analytics.track_limit_hit(socket.assigns.current_user, :folders_cap, %{
+            surface: Atom.to_string(activity_surface(socket.assigns[:client_type]))
+          })
+
+          {:reply, {:error, %{reason: "folders_cap_reached", limit: limit}}, socket}
 
         {:error, :recently_deleted} ->
           sync_error(socket, :recently_deleted)
@@ -3066,4 +3074,12 @@ defmodule EngramWeb.CrdtChannel do
   # Per-socket room ceiling. Read from config at call time (not compiled in) so
   # ops can lower it live via Application.put_env under abuse, no redeploy.
   defp max_rooms, do: Application.get_env(:engram, :max_rooms_per_socket, @default_max_rooms)
+
+  # An older plugin takes a reason it does not know as a failing server and
+  # holds back every new note, those for folders it already has too. Its notes
+  # still pass; its folder creates and files are refused like anyone's. Goes
+  # when the plugin floor reaches this version.
+  @folder_refusal_since "1.48.0"
+  defp folder_refusal_known?(plugin_version),
+    do: not Engram.PluginVersion.below?(plugin_version, @folder_refusal_since)
 end

@@ -272,10 +272,11 @@ defmodule Engram.Billing.LimitKeysTest do
     assert LimitKeys.default_for(:notes_cap, :pro) == 40_000
   end
 
-  # Owner decision 2026-12-23, after one free vault reached 56k empty folders.
-  test "explicit_folders_cap defaults are 1,000 / 10,000 / 10,000" do
-    assert LimitKeys.default_for(:explicit_folders_cap, :free) == 1_000
-    assert LimitKeys.default_for(:explicit_folders_cap, :starter) == 10_000
-    assert LimitKeys.default_for(:explicit_folders_cap, :pro) == 10_000
+  # Owner decision 2026-12-24: every folder counts, half of notes_cap.
+  test "folders_cap is half of notes_cap on every plan" do
+    for {tier, n} <- [free: 1_000, starter: 10_000, pro: 20_000] do
+      assert LimitKeys.default_for(:folders_cap, tier) == n
+      assert LimitKeys.default_for(:notes_cap, tier) == 2 * n
+    end
   end
 end

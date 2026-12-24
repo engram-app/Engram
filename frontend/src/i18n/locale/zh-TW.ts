@@ -15,7 +15,6 @@ export default {
 		"「{name}」尚未儲存到伺服器。正在嘗試中。",
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		"「{name}」尚未從伺服器刪除。正在嘗試中。",
-	"You've hit your note limit — upgrade to add more.": "您已達到筆記數量上限，升級以增加上限。",
 	"Changes can't be saved: your account can't sync right now.":
 		"無法儲存變更：您的帳戶目前無法同步。",
 	"This folder can't be moved right now. Try again shortly.": "目前無法移動此資料夾。請稍後再試。",
@@ -206,6 +205,9 @@ export default {
 	Unknown: "未知",
 	"You've hit your note limit": "您已達到筆記數量上限",
 	"Upgrade to keep adding notes.": "升級以繼續新增筆記。",
+	"This vault is at its folder limit": "此儲存庫已達到資料夾數量上限",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"現有的資料夾可繼續使用。如需新增更多，請刪除一些資料夾或升級。",
 	"Free includes 1 vault": "免費版包含 1 個儲存庫",
 	"Upgrade for more vaults.": "升級以獲得更多儲存庫。",
 	"Attachments are a Pro feature": "附件是 Pro 版功能",
@@ -487,6 +489,7 @@ export default {
 	"a number": "一個數字",
 	"How much the note matters, as a number.": "筆記的重要性，以數字表示。",
 	"A one-line summary of the note.": "筆記的簡短摘要。",
+	"You've hit your note limit — upgrade to add more.": "您已達到筆記數量上限，升級以增加上限。",
 	"Link Obsidian Vault": "連結 Obsidian 儲存庫",
 	"Please sign in to link your Obsidian vault.": "請登入以連結您的 Obsidian 儲存庫。",
 	"Finish setting up": "完成設定",

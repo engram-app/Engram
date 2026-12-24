@@ -15,8 +15,6 @@ export default {
 		"“{name}” wurde noch nicht auf dem Server gespeichert. Versuche es noch.",
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		"“{name}” wurde noch nicht vom Server gelöscht. Versuche es noch.",
-	"You've hit your note limit — upgrade to add more.":
-		"Du hast dein Notizlimit erreicht — aktualisiere dein Abonnement, um mehr hinzuzufügen.",
 	"Changes can't be saved: your account can't sync right now.":
 		"Änderungen können nicht gespeichert werden: Dein Konto kann derzeit nicht synchronisiert werden.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -240,6 +238,9 @@ export default {
 	Unknown: "Unbekannt",
 	"You've hit your note limit": "Du hast dein Notizlimit erreicht",
 	"Upgrade to keep adding notes.": "Upgrade, um weitere Notizen hinzuzufügen.",
+	"This vault is at its folder limit": "Dieser Vault hat sein Ordnerlimit erreicht",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"Bereits vorhandene Ordner funktionieren weiter. Lösche einige Ordner oder führe ein Upgrade durch, um weitere hinzuzufügen.",
 	"Free includes 1 vault": "Kostenlos beinhaltet 1 Vault",
 	"Upgrade for more vaults.": "Upgrade für mehr Vaults.",
 	"Attachments are a Pro feature": "Anhänge sind eine Pro-Funktion",
@@ -534,6 +535,8 @@ export default {
 	"a number": "eine Zahl",
 	"How much the note matters, as a number.": "Wie wichtig die Notiz ist, als Zahl.",
 	"A one-line summary of the note.": "Eine kurze Zusammenfassung der Notiz.",
+	"You've hit your note limit — upgrade to add more.":
+		"Du hast dein Notizlimit erreicht — aktualisiere dein Abonnement, um mehr hinzuzufügen.",
 	"Link Obsidian Vault": "Obsidian Vault verknüpfen",
 	"Please sign in to link your Obsidian vault.":
 		"Melde dich an, um deinen Obsidian Vault zu verknüpfen.",

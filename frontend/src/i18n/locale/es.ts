@@ -15,8 +15,6 @@ export default {
 		"“{name}” aún no se ha guardado en el servidor. Todavía intentando.",
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		"“{name}” aún no se ha eliminado del servidor. Todavía intentando.",
-	"You've hit your note limit — upgrade to add more.":
-		"Has alcanzado el límite de notas. Actualiza para añadir más.",
 	"Changes can't be saved: your account can't sync right now.":
 		"No se pueden guardar los cambios: tu cuenta no puede sincronizarse ahora mismo.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -239,6 +237,9 @@ export default {
 	Unknown: "Desconocido",
 	"You've hit your note limit": "Has alcanzado el límite de notas",
 	"Upgrade to keep adding notes.": "Actualiza para seguir añadiendo notas.",
+	"This vault is at its folder limit": "Esta bóveda alcanzó su límite de carpetas",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"Las carpetas que ya tiene siguen funcionando. Elimina algunas carpetas o actualiza para añadir más.",
 	"Free includes 1 vault": "La versión gratuita incluye 1 bóveda",
 	"Upgrade for more vaults.": "Actualiza para tener más bóvedas.",
 	"Attachments are a Pro feature": "Los adjuntos son una función Pro",
@@ -534,6 +535,8 @@ export default {
 	"a number": "un número",
 	"How much the note matters, as a number.": "Cuánta importancia tiene la nota, como un número.",
 	"A one-line summary of the note.": "Un resumen de una línea de la nota.",
+	"You've hit your note limit — upgrade to add more.":
+		"Has alcanzado el límite de notas. Actualiza para añadir más.",
 	"Link Obsidian Vault": "Vincular bóveda de Obsidian",
 	"Please sign in to link your Obsidian vault.":
 		"Inicia sesión para vincular tu bóveda de Obsidian.",

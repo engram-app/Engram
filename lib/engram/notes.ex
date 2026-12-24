@@ -677,7 +677,7 @@ defmodule Engram.Notes do
   #{@max_batch_folders} entries, or the first per-folder error (the whole
   batch rolls back).
 
-  `cap:` bounds the vault's empty explicit folders (nil or absent: no bound). Inputs
+  `cap:` bounds the vault's folders (nil or absent: no bound). Inputs
   past it are not made and are listed in `over_cap`.
   """
   @spec create_folder_markers(map(), map(), [String.t()], keyword()) ::
@@ -1691,6 +1691,7 @@ defmodule Engram.Notes do
     # in the attrs so a re-mint keeps them.
     {crdt_doc, insert_attrs} = Map.pop(base_attrs, :crdt_doc)
     {write_opts, insert_attrs} = Map.pop(insert_attrs, :embed_opts, [])
+    {folder_cap?, insert_attrs} = Map.pop(insert_attrs, :folder_cap?, true)
 
     with {:ok, crdt} <-
            maybe_merge_crdt(
@@ -1749,88 +1750,94 @@ defmodule Engram.Notes do
       # Test seam: a competing row can land here (a path or id race).
       interleave_hook(:before_bare_insert)
       seq = Engram.Vaults.next_seq!(insert_attrs.vault_id)
-      folder_ref = ensure_folder_row!(user, insert_attrs.vault_id, folder)
-
-      changeset =
-        changeset
-        |> Ecto.Changeset.put_change(:seq, seq)
-        |> Ecto.Changeset.put_change(:folder_ref_id, folder_ref)
 
       # The content nonce this insert wrote: fresh per encryption, so a row
       # holding it is the row this insert made.
       ours = changeset.changes.content_nonce
 
-      case Repo.insert(changeset, on_conflict: :nothing) do
-        {:ok, _} ->
-          case refind(lookup_query, changeset, note_id, ours) do
-            # Ours: its id AND its nonce. A row with our id but another
-            # nonce is a create with the same client id that committed
-            # first (an offline replay racing the live push), and this
-            # INSERT no-op'd: it is theirs, and its body is left alone.
-            # The lookup ran before our body row existed, so it read the
-            # `notes` copy; carry the written values instead.
-            %Note{id: ^note_id, content_nonce: ^ours} = inserted ->
-              _ = NoteBody.put!({note_id, changeset.changes})
-              :ok = UsageMeters.inc_notes_count(user.id, 1)
-              body = Map.take(changeset.changes, NoteBody.body_fields())
-              # The path it was written at: a keyless row (release N)
-              # decrypts none, and every caller announces this one.
-              {:inserted, %{struct(inserted, body) | path: sanitized_path, folder: folder}, crdt}
+      # A new note is refused, like one past `notes_cap`, when its folder would
+      # be new and the vault is at `folders_cap`.
+      cap = if folder_cap?, do: fn -> Engram.Folders.cap(user) end
 
-            %Note{} = existing ->
-              :ok = NoteCommitted.discard!(job)
-              {:raced, existing}
+      with {:ok, folder_ref} <-
+             Rows.ensure(user, insert_attrs.vault_id, folder, root: true, cap: cap),
+           changeset =
+             Ecto.Changeset.change(changeset, seq: seq, folder_ref_id: folder_ref),
+           {:ok, _} <- Repo.insert(changeset, on_conflict: :nothing) do
+        case refind(lookup_query, changeset, note_id, ours) do
+          # Ours: its id AND its nonce. A row with our id but another
+          # nonce is a create with the same client id that committed
+          # first (an offline replay racing the live push), and this
+          # INSERT no-op'd: it is theirs, and its body is left alone.
+          # The lookup ran before our body row existed, so it read the
+          # `notes` copy; carry the written values instead.
+          %Note{id: ^note_id, content_nonce: ^ours} = inserted ->
+            _ = NoteBody.put!({note_id, changeset.changes})
+            :ok = UsageMeters.inc_notes_count(user.id, 1)
+            body = Map.take(changeset.changes, NoteBody.body_fields())
+            # The path it was written at: a keyless row (release N)
+            # decrypts none, and every caller announces this one.
+            {:inserted, %{struct(inserted, body) | path: sanitized_path, folder: folder}, crdt}
 
-            nil when remint? ->
-              :ok = NoteCommitted.discard!(job)
+          %Note{} = existing ->
+            :ok = NoteCommitted.discard!(job)
+            {:raced, existing}
 
-              cond do
-                # Another live note holds this folder row and exact name
-                # (`notes_name_live`) though no lookup found it at the path
-                # (its name keys are stale or untrusted): the path is taken.
-                # The same changeset error as a path index refusal, so every
-                # surface answers it as it answers that one (the wire's
-                # `id_conflict`, which the web app name-bumps on).
-                name_taken?(changeset, note_id) ->
-                  {:error,
-                   Ecto.Changeset.add_error(changeset, :user_id, "has already been taken",
-                     constraint: :unique,
-                     constraint_name: "notes_name_live"
-                   )}
+          nil when remint? ->
+            :ok = NoteCommitted.discard!(job)
 
-                # The path's key may be held by a note moved without a cascade
-                # (S5): free it and insert again, else it was the id.
-                free_stale_slot(user, insert_attrs.vault_id, sanitized_path) == :freed ->
-                  do_bare_insert(
-                    base_attrs,
-                    user,
-                    sanitized_path,
-                    folder,
-                    note_id,
-                    lookup_query,
-                    false
-                  )
+            cond do
+              # Another live note holds this folder row and exact name
+              # (`notes_name_live`) though no lookup found it at the path
+              # (its name keys are stale or untrusted): the path is taken.
+              # The same changeset error as a path index refusal, so every
+              # surface answers it as it answers that one (the wire's
+              # `id_conflict`, which the web app name-bumps on).
+              name_taken?(changeset, note_id) ->
+                {:error,
+                 Ecto.Changeset.add_error(changeset, :user_id, "has already been taken",
+                   constraint: :unique,
+                   constraint_name: "notes_name_live"
+                 )}
 
-                true ->
-                  remint_own_id(
-                    base_attrs,
-                    user,
-                    sanitized_path,
-                    folder,
-                    note_id,
-                    lookup_query,
-                    changeset
-                  )
-              end
+              # The path's key may be held by a note moved without a cascade
+              # (S5): free it and insert again, else it was the id.
+              free_stale_slot(user, insert_attrs.vault_id, sanitized_path) == :freed ->
+                do_bare_insert(
+                  base_attrs,
+                  user,
+                  sanitized_path,
+                  folder,
+                  note_id,
+                  lookup_query,
+                  false
+                )
 
-            nil ->
-              :ok = NoteCommitted.discard!(job)
-              {:error, Ecto.Changeset.add_error(changeset, :path, "insert raced and vanished")}
-          end
+              true ->
+                remint_own_id(
+                  base_attrs,
+                  user,
+                  sanitized_path,
+                  folder,
+                  note_id,
+                  lookup_query,
+                  changeset
+                )
+            end
 
-        {:error, changeset} ->
+          nil ->
+            :ok = NoteCommitted.discard!(job)
+            {:error, Ecto.Changeset.add_error(changeset, :path, "insert raced and vanished")}
+        end
+      else
+        {:error, {:folders_cap_reached, _, _}} = refused ->
+          :ok = Engram.Vaults.return_seq!(insert_attrs.vault_id, seq)
           :ok = NoteCommitted.discard!(job)
-          {:error, changeset}
+          refused
+
+        {:error, reason} ->
+          :ok = NoteCommitted.discard!(job)
+          {:error, reason}
       end
     end
   end
@@ -2061,6 +2068,9 @@ defmodule Engram.Notes do
   is returned where it is, not moved, and a deleted one is
   `{:error, :recently_deleted}` however old. For a client that sends the same
   create again because it never heard the answer.
+
+  `folder_cap: false` makes the note's folder even past `folders_cap`, for a
+  client that would hold every other new note back on that refusal.
   """
   @spec genesis_crdt_note(map(), map(), String.t(), String.t(), keyword()) ::
           {:ok, Note.t()}
@@ -2072,6 +2082,7 @@ defmodule Engram.Notes do
           | {:error, :path_taken, Note.t()}
           | {:error, :version_conflict, Note.t()}
           | {:error, {:notes_cap_reached, non_neg_integer(), non_neg_integer()}}
+          | {:error, {:folders_cap_reached, non_neg_integer(), non_neg_integer()}}
           | {:error, Ecto.Changeset.t()}
           # Crypto/KMS failure class (Crypto.ensure_user_dek / encrypt_note_fields
           # / maybe_merge_crdt / dek_filter_key can each return a bare
@@ -2102,7 +2113,8 @@ defmodule Engram.Notes do
            body: Keyword.get(opts, :body),
            lane: Keyword.get(opts, :lane),
            in_txn: Keyword.get(opts, :in_txn),
-           only_new: Keyword.get(opts, :only_new, false)
+           only_new: Keyword.get(opts, :only_new, false),
+           folder_cap?: Keyword.get(opts, :folder_cap, true)
          },
          {:ran, result, _claimed?} <- run_genesis(genesis, initial_claim(opts)) do
       {result, seed_outcome} = take_seed(result)
@@ -2364,7 +2376,7 @@ defmodule Engram.Notes do
           folder,
           canonical_id,
           g[:body],
-          g[:lane]
+          Map.take(g, [:lane, :folder_cap?])
         )
 
       :none ->
@@ -2376,7 +2388,7 @@ defmodule Engram.Notes do
           folder,
           nil,
           g[:body],
-          g[:lane]
+          Map.take(g, [:lane, :folder_cap?])
         )
     end
   end
@@ -2458,7 +2470,7 @@ defmodule Engram.Notes do
          folder,
          taken_id,
          body,
-         lane
+         create
        ) do
     case note_by_path_query(user, vault, sanitized_path) do
       {:ok, lookup_query} ->
@@ -2483,7 +2495,7 @@ defmodule Engram.Notes do
                    folder,
                    lookup_query,
                    body,
-                   lane
+                   create
                  ) do
               {:ok, _note, _tag} = ok ->
                 if taken_id, do: log_id_taken(user, vault.id, taken_id, canonical_id)
@@ -3024,7 +3036,7 @@ defmodule Engram.Notes do
   # inserted WITH its content and the client's own CRDT state: one notes
   # version and no in-transaction checkpoint (#1409's seed used to UPDATE the
   # bare row it had just inserted). Without it the row is bare, as before.
-  defp genesis_insert_bare(user, vault, id, sanitized_path, folder, lookup_query, body, lane) do
+  defp genesis_insert_bare(user, vault, id, sanitized_path, folder, lookup_query, body, create) do
     now = DateTime.utc_now()
 
     # A body is CRDT state encrypted under the user's current DEK, which a
@@ -3045,7 +3057,8 @@ defmodule Engram.Notes do
       created_at: now,
       updated_at: now,
       # The create's lane, for its NoteCommitted job (`commit_opts/2`).
-      embed_opts: [lane: lane]
+      embed_opts: [lane: create.lane],
+      folder_cap?: create.folder_cap?
     }
 
     with :ok <- check_notes_cap(user) do

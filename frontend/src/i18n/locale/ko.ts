@@ -15,8 +15,6 @@ export default {
 		'"{name}"은 아직 서버에 저장되지 않았습니다. 계속 시도 중입니다.',
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		'"{name}"은 아직 서버에서 삭제되지 않았습니다. 계속 시도 중입니다.',
-	"You've hit your note limit — upgrade to add more.":
-		"노트 제한에 도달했습니다. 더 많은 노트를 사용하려면 업그레이드하세요.",
 	"Changes can't be saved: your account can't sync right now.":
 		"변경 사항을 저장할 수 없습니다. 현재 계정 동기화가 되지 않습니다.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -220,6 +218,9 @@ export default {
 	Unknown: "알 수 없음",
 	"You've hit your note limit": "노트 제한에 도달했습니다",
 	"Upgrade to keep adding notes.": "더 많은 노트를 추가하려면 업그레이드하세요.",
+	"This vault is at its folder limit": "이 보관함이 폴더 한도에 도달했습니다",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"기존 폴더는 계속 사용할 수 있습니다. 더 추가하려면 폴더를 삭제하거나 업그레이드하세요.",
 	"Free includes 1 vault": "무료 버전은 1개의 보관함을 제공합니다",
 	"Upgrade for more vaults.": "더 많은 보관함을 원하시면 업그레이드하세요.",
 	"Attachments are a Pro feature": "첨부 파일은 Pro 기능입니다",
@@ -506,6 +507,8 @@ export default {
 	"a number": "숫자",
 	"How much the note matters, as a number.": "노트의 중요도 (숫자로 표시).",
 	"A one-line summary of the note.": "노트의 한 줄 요약.",
+	"You've hit your note limit — upgrade to add more.":
+		"노트 제한에 도달했습니다. 더 많은 노트를 사용하려면 업그레이드하세요.",
 	"Link Obsidian Vault": "Obsidian 보관함 연결",
 	"Please sign in to link your Obsidian vault.": "Obsidian 보관함을 연결하려면 로그인하세요.",
 	"Finish setting up": "설정 완료",

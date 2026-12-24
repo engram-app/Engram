@@ -15,8 +15,6 @@ export default {
 		"“{name}” ещё не сохранена на сервере. Попытка продолжается.",
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		"“{name}” ещё не удалена с сервера. Попытка продолжается.",
-	"You've hit your note limit — upgrade to add more.":
-		"Вы достигли лимита заметок — обновите подписку, чтобы добавить больше.",
 	"Changes can't be saved: your account can't sync right now.":
 		"Изменения не могут быть сохранены: в данный момент ваша учётная запись не может синхронизироваться.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -242,6 +240,9 @@ export default {
 	Unknown: "Неизвестно",
 	"You've hit your note limit": "Вы достигли лимита заметок",
 	"Upgrade to keep adding notes.": "Обновите подписку, чтобы добавлять больше заметок.",
+	"This vault is at its folder limit": "В этом хранилище достигнут лимит папок",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"Существующие папки продолжают работать. Чтобы добавить новые, удалите часть папок или перейдите на более высокий тариф.",
 	"Free includes 1 vault": "Бесплатная версия включает 1 хранилище",
 	"Upgrade for more vaults.": "Обновите подписку, чтобы получить больше хранилищ.",
 	"Attachments are a Pro feature": "Вложения – функция Pro",
@@ -551,6 +552,8 @@ export default {
 	"a number": "число",
 	"How much the note matters, as a number.": "Насколько важна заметка, в виде числа.",
 	"A one-line summary of the note.": "Краткое описание заметки.",
+	"You've hit your note limit — upgrade to add more.":
+		"Вы достигли лимита заметок — обновите подписку, чтобы добавить больше.",
 	"Link Obsidian Vault": "Подключить хранилище Obsidian",
 	"Please sign in to link your Obsidian vault.":
 		"Пожалуйста, войдите, чтобы подключить ваше хранилище Obsidian.",

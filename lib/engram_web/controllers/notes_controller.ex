@@ -36,7 +36,8 @@ defmodule EngramWeb.NotesController do
         "none). A `base_hash` write to a path that holds no note (renamed or deleted since " <>
         "the read) returns 409 `{conflict: true, reason: \"stale_base\"}` and creates " <>
         "nothing: re-read the note where it lives now. Notes over 10MB are rejected with " <>
-        "413, and exceeding the plan's note cap returns 402.",
+        "413, and exceeding the plan's note cap, or its folder cap with a note in a new " <>
+        "folder, returns 402.",
     tags: ["Notes"],
     request_body:
       {"Note to upsert", "application/json", Schemas.UpsertNoteRequest, required: true},
@@ -129,17 +130,8 @@ defmodule EngramWeb.NotesController do
         {:error, :invalid_path} = error ->
           error
 
-        {:error, {:notes_cap_reached, limit, current}} ->
-          # Pricing v2 §G — Free notes_cap (and Starter at higher ceiling)
-          # enforced server-side. 402 Payment Required signals plan limit
-          # via the standardized LimitResponse shape (see Free-tier launch §4.5).
-          EngramWeb.LimitResponse.halt(
-            conn,
-            "notes_cap_exceeded",
-            :notes_cap,
-            limit,
-            current
-          )
+        {:error, {cap, limit, current}} when cap in [:notes_cap_reached, :folders_cap_reached] ->
+          past_cap(conn, cap, limit, current)
 
         {:error, :recently_deleted} ->
           # Delete-wins: a create at a path deleted seconds ago, identical
@@ -197,6 +189,14 @@ defmodule EngramWeb.NotesController do
       end
     end
   end
+
+  # A new note past the plan's note limit, or one whose folder would pass its
+  # folder limit: 402 in the shared limit shape.
+  defp past_cap(conn, :notes_cap_reached, limit, current),
+    do: EngramWeb.LimitResponse.halt(conn, "notes_cap_exceeded", :notes_cap, limit, current)
+
+  defp past_cap(conn, :folders_cap_reached, limit, current),
+    do: EngramWeb.LimitResponse.halt(conn, "folders_cap_exceeded", :folders_cap, limit, current)
 
   operation(:append,
     operation_id: "notes-append",
@@ -341,9 +341,10 @@ defmodule EngramWeb.NotesController do
   defp append_response(conn, _user, _path, {_, {:error, :stale_tail}}),
     do: conflict_reason(conn, "concurrent_edit")
 
-  # Append-as-create past the plan's notes cap: upsert/2's 402.
-  defp append_response(conn, _user, _path, {_, {:error, {:notes_cap_reached, limit, current}}}),
-    do: EngramWeb.LimitResponse.halt(conn, "notes_cap_exceeded", :notes_cap, limit, current)
+  # Append-as-create past a plan cap: upsert/2's 402.
+  defp append_response(conn, _user, _path, {_, {:error, {cap, limit, current}}})
+       when cap in [:notes_cap_reached, :folders_cap_reached],
+       do: past_cap(conn, cap, limit, current)
 
   defp append_response(conn, _user, _path, {_, {:error, %Ecto.Changeset{} = changeset}}),
     do: conn |> put_status(422) |> json(%{errors: format_errors(changeset)})

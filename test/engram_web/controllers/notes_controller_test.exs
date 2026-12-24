@@ -837,6 +837,18 @@ defmodule EngramWeb.NotesControllerTest do
       assert body["current"] == 2
     end
 
+    test "a note whose folder would pass folders_cap is 402, on both routes", ctx do
+      insert(:user_limit_override, user: ctx.user, key: "folders_cap", value: %{"v" => 0})
+      new = post(ctx.conn, "/api/notes", %{path: "F/A.md", content: "a", mtime: 1.0})
+      append = post(ctx.conn, "/api/notes/append", %{path: "F/B.md", text: "x"})
+
+      for conn <- [new, append] do
+        body = json_response(conn, 402)
+        assert %{"reason" => "folders_cap_exceeded", "limit_key" => "folders_cap"} = body
+        assert %{"limit" => 0, "current" => 0} = body
+      end
+    end
+
     # Append-as-create past the cap used to reach the changeset clause and 500.
     test "append-as-create past the cap returns 402, not 500", %{conn: conn, user: user} do
       insert(:user_limit_override, user: user, key: "notes_cap", value: %{"v" => 1})

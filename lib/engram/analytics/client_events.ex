@@ -20,7 +20,8 @@ defmodule Engram.Analytics.ClientEvents do
     "upgrade_source" =>
       ~w(checklist paywall user_menu sidebar_footer direct mcp mcp_warn plugin email),
     "cadence" => ~w(monthly annual),
-    "limit_reason" => ~w(notes_cap_exceeded vaults_cap_exceeded attachments_disabled
+    "limit_reason" =>
+      ~w(notes_cap_exceeded folders_cap_exceeded vaults_cap_exceeded attachments_disabled
       attachments_quota_exceeded file_too_large concurrent_devices_exceeded device_swap_cooldown
       ai_searches_per_day_exceeded attachment_must_be_text obsidian_connections_exceeded
       account_suspended no_tier other),

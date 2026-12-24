@@ -25,7 +25,7 @@ defmodule Engram.MCP.ToolError do
   @codes ~w(
     vault_not_found vault_required vault_ambiguous vault_read_only
     path_conflict version_conflict invalid_path invalid_arguments
-    note_not_found note_too_large notes_cap_exceeded rate_limited tool_error
+    note_not_found note_too_large notes_cap_exceeded folders_cap_exceeded rate_limited tool_error
     attachment_not_found section_not_found folder_not_found note_state_drift
     folder_unavailable invalid_canvas note_path
   )a
@@ -46,6 +46,7 @@ defmodule Engram.MCP.ToolError do
           | :note_not_found
           | :note_too_large
           | :notes_cap_exceeded
+          | :folders_cap_exceeded
           | :rate_limited
           | :tool_error
           | :attachment_not_found

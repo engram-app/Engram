@@ -15,7 +15,6 @@ export default {
 		"“{name}” 尚未保存在服务器上。正在尝试。",
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		"“{name}” 尚未从服务器上删除。正在尝试。",
-	"You've hit your note limit — upgrade to add more.": "您已达到笔记数量限制，升级以增加限制。",
 	"Changes can't be saved: your account can't sync right now.":
 		"无法保存更改：您的账号当前无法同步。",
 	"This folder can't be moved right now. Try again shortly.": "暂时无法移动此文件夹。请稍后再试。",
@@ -206,6 +205,9 @@ export default {
 	Unknown: "未知",
 	"You've hit your note limit": "您已达到笔记数量限制",
 	"Upgrade to keep adding notes.": "升级以继续添加笔记。",
+	"This vault is at its folder limit": "此仓库已达到文件夹数量上限",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"已有的文件夹可继续使用。如需添加更多，请删除一些文件夹或升级。",
 	"Free includes 1 vault": "免费版包含 1 个仓库",
 	"Upgrade for more vaults.": "升级以获得更多仓库。",
 	"Attachments are a Pro feature": "附件是 Pro 版功能",
@@ -486,6 +488,7 @@ export default {
 	"a number": "一个数字",
 	"How much the note matters, as a number.": "笔记的重要性，用数字表示。",
 	"A one-line summary of the note.": "笔记的简短摘要。",
+	"You've hit your note limit — upgrade to add more.": "您已达到笔记数量限制，升级以增加限制。",
 	"Link Obsidian Vault": "链接 Obsidian 仓库",
 	"Please sign in to link your Obsidian vault.": "请登录以链接您的 Obsidian 仓库。",
 	"Finish setting up": "完成设置",

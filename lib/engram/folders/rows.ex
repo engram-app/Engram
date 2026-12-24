@@ -184,7 +184,10 @@ defmodule Engram.Folders.Rows do
 
   Options: `explicit: marker_id` makes the leaf an explicit folder that keeps
   the marker's UUID (the backfill's rule); an existing live row is marked
-  explicit and keeps its own id.
+  explicit and keeps its own id. `cap: fun` is the plan's folder limit, called
+  only when a row is missing (nil: none). If the missing rows would pass it,
+  nothing is written: `{:error, {:folders_cap_reached, limit, count}}`. Hold
+  the vault seq lock for an exact answer.
   """
   @spec ensure(map(), Ecto.UUID.t(), String.t(), keyword()) ::
           {:ok, Ecto.UUID.t() | nil} | {:error, term()}
@@ -196,7 +199,9 @@ defmodule Engram.Folders.Rows do
         if opts[:root], do: ensure_root(user, vault_id), else: {:ok, nil}
 
       path ->
-        with {:ok, ids} <- ensure_set(user, vault_id, %{path => Keyword.get(opts, :explicit)}),
+        targets = %{path => Keyword.get(opts, :explicit)}
+
+        with {:ok, ids} <- ensure_set(user, vault_id, targets, true, opts[:cap]),
              do: {:ok, ids[path]}
     end
   end
@@ -234,16 +239,18 @@ defmodule Engram.Folders.Rows do
   defp normalize(folder), do: folder |> String.split("/", trim: true) |> Enum.join("/")
 
   # Both entry points below are `ensure/4` for a set: one code path, set-based.
-  defp ensure_set(user, vault_id, targets, stamp? \\ true) do
+  defp ensure_set(user, vault_id, targets, stamp? \\ true, cap \\ nil) do
     targets = Map.delete(targets, "")
 
     if map_size(targets) == 0 do
       {:ok, %{}}
     else
       with {:ok, dek} <- Crypto.get_dek(user),
-           {:ok, fk} <- Crypto.dek_filter_key(user) do
-        ctx = %{user_id: user.id, vault_id: vault_id, dek: dek, fk: fk}
-        ids = resolve_all(ctx, targets)
+           {:ok, fk} <- Crypto.dek_filter_key(user),
+           ctx = %{user_id: user.id, vault_id: vault_id, dek: dek, fk: fk},
+           {paths, known} = known_paths(ctx, targets),
+           :ok <- check_cap(ctx, Enum.count(paths, &is_nil(known[&1])), cap) do
+        ids = resolve_all(ctx, targets, paths, known)
         # A marker's row, stamped like FolderMarkerDelete stamped every
         # marker-era row: since release J writes no folder path hash, release
         # I's reconcile (a rollback target) would clear it unstamped.
@@ -303,14 +310,133 @@ defmodule Engram.Folders.Rows do
     :ok
   end
 
+  # Every path `targets` needs, ancestors too, and the ids of those there now.
+  defp known_paths(ctx, targets) do
+    paths = targets |> Map.keys() |> Enum.flat_map(&prefixes/1) |> Enum.uniq()
+    {paths, walk_ids(ctx.user_id, ctx.fk, ctx.vault_id, paths)}
+  end
+
+  defp check_cap(_ctx, 0, _cap), do: :ok
+  defp check_cap(_ctx, _missing, nil), do: :ok
+
+  defp check_cap(ctx, missing, cap) when is_function(cap, 0) do
+    limit = cap.()
+    count = limit && count_held(ctx.user_id, ctx.vault_id, limit, missing)
+
+    if limit && count + missing > limit,
+      do: {:error, {:folders_cap_reached, limit, count}},
+      else: :ok
+  end
+
+  # How many folders the vault holds against `limit`, before `missing` more.
+  # A folder whose last note or file went away keeps its row, and no listing
+  # shows it: such a row must not take a place the user cannot free. The rows
+  # are counted first, a bounded read; which of them count is asked only when
+  # the rows alone would refuse.
+  defp count_held(user_id, vault_id, limit, missing) do
+    rows = from(f in live_folders(user_id, vault_id), select: f.id)
+    count = count_to(rows, limit)
+
+    if count + missing <= limit do
+      count
+    else
+      explicit = count_to(where(rows, [f], f.explicit), limit)
+      if explicit >= limit, do: explicit, else: count_listed(user_id, vault_id)
+    end
+  end
+
+  defp count_to(ids, limit),
+    do: Repo.aggregate(limit(ids, ^limit), :count, prepare: :unnamed)
+
+  # The vault's live rows, the root aside.
+  defp live_folders(user_id, vault_id) do
+    from(f in scoped(user_id, vault_id),
+      where: is_nil(f.deleted_at) and f.id != ^root_id(vault_id)
+    )
+  end
+
+  # The folders a listing shows: explicit, or holding a live note or file, or
+  # above one of those.
+  defp count_listed(user_id, vault_id) do
+    explicit = from(f in live_folders(user_id, vault_id), where: f.explicit, select: %{id: f.id})
+
+    notes =
+      from(n in live_note_refs(),
+        where: n.user_id == ^user_id and n.vault_id == ^vault_id,
+        select: %{id: n.folder_ref_id}
+      )
+
+    files =
+      from(a in live_file_refs(),
+        where: a.user_id == ^user_id and a.vault_id == ^vault_id,
+        select: %{id: a.folder_ref_id}
+      )
+
+    up =
+      from(f in Folder,
+        join: h in "folder_held",
+        on: f.id == h.id,
+        where: not is_nil(f.parent_id),
+        select: %{id: f.parent_id}
+      )
+
+    # UNION drops repeats, so each folder is walked once.
+    held = explicit |> union(^notes) |> union(^files) |> union(^up)
+
+    from(h in "folder_held",
+      where: h.id != type(^root_id(vault_id), Ecto.UUID),
+      select: count()
+    )
+    |> recursive_ctes(true)
+    |> with_cte("folder_held", as: ^held)
+    |> Repo.one(prepare: :unnamed)
+  end
+
+  @doc """
+  Splits `folders`, in order, into those that fit under `cap` (nil: none) and
+  those that do not, and says how many the vault holds (nil when that did not
+  matter). A folder costs its missing rows, ancestors too; one that is there
+  already always fits. Runs inside the caller's tenant transaction.
+  """
+  @spec split_fitting(map(), Ecto.UUID.t(), [String.t()], non_neg_integer() | nil) ::
+          {[String.t()], [String.t()], non_neg_integer() | nil}
+  def split_fitting(_user, _vault_id, folders, nil), do: {folders, [], nil}
+
+  def split_fitting(user, vault_id, folders, cap) do
+    known = ids_by_path(user, vault_id, folders |> Enum.flat_map(&prefixes/1) |> Enum.uniq())
+    missing = for {path, nil} <- known, into: MapSet.new(), do: path
+
+    if MapSet.size(missing) == 0 do
+      {folders, [], nil}
+    else
+      count = count_held(user.id, vault_id, cap, MapSet.size(missing))
+      room = max(cap - count, 0)
+
+      {fit, past, _} =
+        Enum.reduce(folders, {[], [], {missing, room}}, fn folder, {fit, past, {missing, room}} ->
+          new = Enum.filter(prefixes(folder), &MapSet.member?(missing, &1))
+
+          if length(new) <= room,
+            do:
+              {[folder | fit], past,
+               {MapSet.difference(missing, MapSet.new(new)), room - length(new)}},
+            else: {fit, [folder | past], {missing, room}}
+        end)
+
+      {Enum.reverse(fit), Enum.reverse(past), count}
+    end
+  end
+
   # `targets`: %{folder => marker id | nil}. Returns %{folder => leaf id}.
   # One walk of every prefix down the parent chain (`walk_ids/4`, the readers'
   # walk, so a writer and a reader always agree on which row a path names),
   # then one insert per depth level (parents first).
   defp resolve_all(ctx, targets) do
-    paths = targets |> Map.keys() |> Enum.flat_map(&prefixes/1) |> Enum.uniq()
-    known = walk_ids(ctx.user_id, ctx.fk, ctx.vault_id, paths)
+    {paths, known} = known_paths(ctx, targets)
+    resolve_all(ctx, targets, paths, known)
+  end
 
+  defp resolve_all(ctx, targets, paths, known) do
     ids =
       paths
       |> Enum.filter(&is_nil(known[&1]))
@@ -1606,6 +1732,19 @@ defmodule Engram.Folders.Rows do
     delete_ids(vault_id, bare, op_id)
   end
 
+  # Live notes and files that sit in a folder: what keeps a folder listed.
+  defp live_note_refs do
+    from(n in Engram.Notes.Note,
+      where: n.kind == "note" and is_nil(n.deleted_at) and not is_nil(n.folder_ref_id)
+    )
+  end
+
+  defp live_file_refs do
+    from(a in Engram.Attachments.Attachment,
+      where: is_nil(a.deleted_at) and not is_nil(a.folder_ref_id)
+    )
+  end
+
   @doc """
   What `soft_delete/5` of `folders` would do, read only: the rows it would
   delete (`removed`) and the ones content keeps (`kept`).
@@ -1647,15 +1786,15 @@ defmodule Engram.Folders.Rows do
   # Folder ids (among `ids`) that a live note or attachment points at.
   defp live_content_folders(ids) do
     notes =
-      from(n in Engram.Notes.Note,
-        where: n.kind == "note" and n.folder_ref_id in ^ids and is_nil(n.deleted_at),
+      from(n in live_note_refs(),
+        where: n.folder_ref_id in ^ids,
         distinct: true,
         select: n.folder_ref_id
       )
 
     attachments =
-      from(a in Engram.Attachments.Attachment,
-        where: a.folder_ref_id in ^ids and is_nil(a.deleted_at),
+      from(a in live_file_refs(),
+        where: a.folder_ref_id in ^ids,
         distinct: true,
         select: a.folder_ref_id
       )
@@ -2107,9 +2246,9 @@ defmodule Engram.Folders.Rows do
   `explicit_seq` (`soft_delete/5`'s guard). O(folders x depth). Runs inside
   the caller's tenant transaction.
 
-  `cap` (nil: none) bounds the vault's EMPTY explicit folders (`room/4`).
+  `cap` (nil: none) bounds the vault's live folders (`split_fitting/4`).
   The second element names the folders it refused, in the order given; one
-  that is explicit already never is. Decided under the lock, so racing creates
+  that is there already never is. Decided under the lock, so racing creates
   cannot pass it together.
   """
   @spec make_explicit(map(), Ecto.UUID.t(), [String.t()], non_neg_integer() | nil) ::
@@ -2119,13 +2258,13 @@ defmodule Engram.Folders.Rows do
 
     # Full already: refused without the vault's write lock, which a client
     # that keeps asking would otherwise take each time.
-    if new == [] or room(user, vault_id, length(new), cap) == 0 do
+    if match?({[], _, _}, split_fitting(user, vault_id, new, cap)) do
       {%{}, new}
     else
       seq = Engram.Vaults.next_seq!(vault_id)
       # Again under the lock: a concurrent create may have done some.
       new = not_explicit(user, vault_id, folders)
-      {todo, past} = Enum.split(new, room(user, vault_id, length(new), cap))
+      {todo, past, _count} = split_fitting(user, vault_id, new, cap)
       :ok = ensure_markers(user, vault_id, Enum.map(todo, &{&1, mint_id()}), false)
       ids = ids_by_path(user, vault_id, todo)
 
@@ -2134,66 +2273,6 @@ defmodule Engram.Folders.Rows do
 
       {ids, past}
     end
-  end
-
-  # How many of `wanted` new explicit folders fit under `cap`. A folder with a
-  # note or file under it, at any depth, does not count. The plain count of
-  # explicit folders (at most `cap` entries of `folders_explicit_vault_live`)
-  # settles it for all but a vault near its cap; past that, the exact one.
-  defp room(_user, _vault_id, wanted, nil), do: wanted
-
-  defp room(user, vault_id, wanted, cap) do
-    explicit = from(f in scoped(user.id, vault_id), where: f.explicit and is_nil(f.deleted_at))
-
-    if cap - count_to(explicit, cap) >= wanted do
-      wanted
-    else
-      filled = from(t in "filled", select: type(t.id, Ecto.UUID))
-
-      empty =
-        from(f in explicit, where: f.id not in subquery(filled))
-        |> recursive_ctes(true)
-        |> with_cte("filled", as: ^filled_folders(user.id, vault_id))
-
-      min(wanted, cap - count_to(empty, cap))
-    end
-  end
-
-  defp count_to(query, cap) do
-    ids = from(f in query, select: f.id, limit: ^cap)
-    Repo.aggregate(ids, :count, prepare: :unnamed)
-  end
-
-  # The live folders with a live note or file in them, and every folder above.
-  defp filled_folders(user_id, vault_id) do
-    notes =
-      from(n in Engram.Notes.Note,
-        where: n.user_id == ^user_id and n.vault_id == ^vault_id,
-        where: n.kind == "note" and is_nil(n.deleted_at) and not is_nil(n.folder_ref_id),
-        select: %{id: n.folder_ref_id}
-      )
-
-    files =
-      from(a in Engram.Attachments.Attachment,
-        where: a.user_id == ^user_id and a.vault_id == ^vault_id,
-        where: is_nil(a.deleted_at) and not is_nil(a.folder_ref_id),
-        select: %{id: a.folder_ref_id}
-      )
-
-    leaf =
-      from(f in scoped(user_id, vault_id),
-        where: f.id in subquery(union(notes, ^files)),
-        select: %{id: f.id, parent_id: f.parent_id}
-      )
-
-    up =
-      from(f in scoped(user_id, vault_id),
-        join: t in "filled",
-        on: t.parent_id == f.id,
-        select: %{id: f.id, parent_id: f.parent_id}
-      )
-
-    union(leaf, ^up)
   end
 
   @doc """
