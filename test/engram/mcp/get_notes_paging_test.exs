@@ -71,7 +71,7 @@ defmodule Engram.MCP.GetNotesPagingTest do
     for p <- ~w(a.md b.md c.md), do: put(ctx, p, long(120))
     {:ok, _, %{"next_cursor" => next}} = get(ctx, %{"paths" => ["a.md", "b.md"]})
 
-    assert {:error, {:invalid_arguments, _}} =
+    assert {:error, {:invalid_cursor, _}} =
              get(ctx, %{"paths" => ["c.md", "a.md"], "cursor" => next})
   end
 
@@ -103,7 +103,7 @@ defmodule Engram.MCP.GetNotesPagingTest do
   test "a made-up cursor is refused", ctx do
     put(ctx, "a.md", "x")
 
-    assert {:error, {:invalid_arguments, _}} =
+    assert {:error, {:invalid_cursor, _}} =
              get(ctx, %{"paths" => ["a.md"], "cursor" => "nope"})
   end
 
