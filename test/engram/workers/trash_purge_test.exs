@@ -685,6 +685,8 @@ defmodule Engram.Workers.TrashPurgeTest do
 
       clone!(backlog, 300)
       small = discovery_buffers()
+      # Estimates go stale here: the plan must not depend on them (#3312).
+      Repo.query!("ANALYZE notes")
       clone!(backlog, 1500)
       big = discovery_buffers()
 
