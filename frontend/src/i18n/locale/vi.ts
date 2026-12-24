@@ -15,8 +15,6 @@ export default {
 		'"{name}" chưa được lưu trên máy chủ. Đang thử lại.',
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		'"{name}" chưa được xóa khỏi máy chủ. Đang thử lại.',
-	"You've hit your note limit — upgrade to add more.":
-		"Bạn đã đạt giới hạn ghi chú — nâng cấp để thêm nhiều hơn.",
 	"Changes can't be saved: your account can't sync right now.":
 		"Không thể lưu thay đổi: tài khoản của bạn không thể đồng bộ hóa ngay bây giờ.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -522,6 +520,8 @@ export default {
 	"a number": "một số",
 	"How much the note matters, as a number.": "Mức độ quan trọng của ghi chú, dưới dạng một số.",
 	"A one-line summary of the note.": "Tóm tắt một dòng của ghi chú.",
+	"You've hit your note limit — upgrade to add more.":
+		"Bạn đã đạt giới hạn ghi chú — nâng cấp để thêm nhiều hơn.",
 	"Link Obsidian Vault": "Liên kết Kho lưu trữ Obsidian",
 	"Please sign in to link your Obsidian vault.":
 		"Vui lòng đăng nhập để liên kết Kho lưu trữ Obsidian của bạn.",

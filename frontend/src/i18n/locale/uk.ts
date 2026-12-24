@@ -15,8 +15,6 @@ export default {
 		'"{name}" ще не збережено на сервері. Спроба триває.',
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		'"{name}" ще не видалено з сервера. Спроба триває.',
-	"You've hit your note limit — upgrade to add more.":
-		"Ви досягли ліміту нотаток — оновіть підписку, щоб додати більше.",
 	"Changes can't be saved: your account can't sync right now.":
 		"Зміни не вдалося зберегти: ваш обліковий запис не може синхронізуватися зараз.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -552,6 +550,8 @@ export default {
 	"a number": "число",
 	"How much the note matters, as a number.": "Наскільки важлива замітка, числом.",
 	"A one-line summary of the note.": "Короткий опис замітки.",
+	"You've hit your note limit — upgrade to add more.":
+		"Ви досягли ліміту нотаток — оновіть підписку, щоб додати більше.",
 	"Link Obsidian Vault": "Посилання на Obsidian сховище",
 	"Please sign in to link your Obsidian vault.":
 		"Будь ласка, увійдіть, щоб підключити ваше Obsidian сховище.",

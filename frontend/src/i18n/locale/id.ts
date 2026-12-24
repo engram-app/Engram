@@ -15,8 +15,6 @@ export default {
 		"“{name}” belum disimpan di server. Masih mencoba.",
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		"“{name}” belum dihapus dari server. Masih mencoba.",
-	"You've hit your note limit — upgrade to add more.":
-		"Anda telah mencapai batas catatan — tingkatkan untuk menambahkan lebih banyak.",
 	"Changes can't be saved: your account can't sync right now.":
 		"Perubahan tidak dapat disimpan: akun Anda tidak dapat disinkronkan saat ini.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -519,6 +517,8 @@ export default {
 	"a number": "sebuah angka",
 	"How much the note matters, as a number.": "Seberapa pentingnya catatan, sebagai angka.",
 	"A one-line summary of the note.": "Ringkasan satu baris dari catatan tersebut.",
+	"You've hit your note limit — upgrade to add more.":
+		"Anda telah mencapai batas catatan — tingkatkan untuk menambahkan lebih banyak.",
 	"Link Obsidian Vault": "Tautkan Obsidian Vault",
 	"Please sign in to link your Obsidian vault.":
 		"Silakan masuk untuk menautkan Obsidian vault Anda.",
