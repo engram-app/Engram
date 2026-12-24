@@ -12,7 +12,7 @@ defmodule Engram.Auth.SessionInvalidator do
 
     * API key revoke, refresh-token-family revoke, OAuth revoke
     * account self-delete, admin soft-delete, admin suspend
-    * Clerk `user.deleted` webhook
+    * Clerk `user.deleted` and `session.revoked` webhooks
     * Paddle subscription cancel / tier downgrade
 
   Fire-and-forget. If no sockets are listening, `Phoenix.PubSub` drops it.

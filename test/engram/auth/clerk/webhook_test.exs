@@ -1,6 +1,8 @@
 defmodule Engram.Auth.Clerk.WebhookTest do
   use Engram.DataCase, async: false
 
+  use Oban.Testing, repo: Engram.Repo
+
   import Mox
   import Engram.Test.ObanEmail, only: [deliver_account_notices: 0]
 
@@ -8,6 +10,7 @@ defmodule Engram.Auth.Clerk.WebhookTest do
   alias Engram.Auth.Clerk.Webhook
   alias Engram.Repo
   alias Engram.Storage.InMemory
+  alias Engram.Workers.SessionRevokedDisconnect
 
   setup :verify_on_exit!
 
@@ -158,6 +161,42 @@ defmodule Engram.Auth.Clerk.WebhookTest do
 
       assert :ok = user_created("user_replay", "replay@gmail.com")
       assert Repo.get(User, x.id, skip_tenant_check: true)
+    end
+  end
+
+  describe "session.revoked" do
+    defp session_revoked(clerk_id) do
+      Webhook.handle(%{
+        "type" => "session.revoked",
+        "data" => %{"id" => "sess_1", "user_id" => clerk_id, "status" => "revoked"}
+      })
+    end
+
+    test "disconnects the owner now, and again once the last token has expired" do
+      user = insert(:user, external_id: "clerk_user_revoke_1")
+      other = insert(:user, external_id: "clerk_user_revoke_2")
+      EngramWeb.Endpoint.subscribe("user_socket:#{user.id}")
+      EngramWeb.Endpoint.subscribe("user_socket:#{other.id}")
+
+      assert :ok = session_revoked("clerk_user_revoke_1")
+
+      topic = "user_socket:#{user.id}"
+      assert_receive %Phoenix.Socket.Broadcast{topic: ^topic, event: "disconnect"}
+      refute_receive %Phoenix.Socket.Broadcast{event: "disconnect"}, 50
+
+      # Clerk session tokens live 60 s: a revoked device can reconnect with its
+      # last one until then.
+      assert [job] = all_enqueued(worker: SessionRevokedDisconnect)
+      assert DateTime.diff(job.scheduled_at, DateTime.utc_now()) in 65..90
+
+      assert :ok = perform_job(SessionRevokedDisconnect, job.args)
+      assert_receive %Phoenix.Socket.Broadcast{topic: ^topic, event: "disconnect"}
+    end
+
+    test "ignores a user we do not know, and a payload without one" do
+      assert :ok = session_revoked("clerk_user_unknown")
+      assert :ok = Webhook.handle(%{"type" => "session.revoked", "data" => %{"id" => "sess_1"}})
+      assert [] = all_enqueued(worker: SessionRevokedDisconnect)
     end
   end
 
