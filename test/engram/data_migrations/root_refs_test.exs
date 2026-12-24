@@ -6,6 +6,8 @@ defmodule Engram.DataMigrations.RootRefsTest do
   # touched; the kill switch stops every pass.
   use Engram.DataCase, async: false
 
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   import ExUnit.CaptureLog
 
   alias Engram.Backfill.IdWindows

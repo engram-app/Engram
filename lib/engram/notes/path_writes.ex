@@ -62,10 +62,10 @@ defmodule Engram.Notes.PathWrites do
   link-key columns are gone, or its index drops have begun). From then on
   names are a note's only address whatever any flag says: path writes stay
   stopped (`stop?/0`) and the manifest never takes its full-read fallback. Cached a minute per node in
-  prod (`:path_contracted` unset). Test builds set it false
-  (config/test.exs: no statement per call, no cached answer leaking between
-  sandboxes); a test that runs the drop sets it `:db` (the catalog,
-  uncached).
+  prod (`:path_contracted` unset). Test builds set it true, as the test
+  database is on prod's shape (config/test.exs: no statement per call, no
+  cached answer leaking between sandboxes); a test on the older shape sets it
+  false, and one that runs the drop `:db` (the catalog, uncached).
   """
   @spec contracted?() :: boolean()
   def contracted? do
@@ -82,8 +82,9 @@ defmodule Engram.Notes.PathWrites do
   end
 
   # `:path_write_gate` is unset in prod (the catalog is read); test builds
-  # set it (config/test.exs: false, so the suite writes paths unless a test
-  # turns it on), since a cached answer would leak between sandboxes.
+  # set it (config/test.exs: true, so the suite writes no path; a test of the
+  # older shape turns it off), since a cached answer would leak between
+  # sandboxes.
   defp gate? do
     case ServiceConfig.get(:path_write_gate, :read) do
       :read -> Engram.Cache.fetch(:path_write_gate, :ready, &db_ready?/0)

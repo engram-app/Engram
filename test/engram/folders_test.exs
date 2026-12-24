@@ -956,9 +956,9 @@ defmodule Engram.FoldersTest do
       rename_folder_row_in_place!(user, vault, "Docs", "Moved")
 
       assert {:ok, %{notes: 0}} = Notes.delete_scanned(user, vault, matches)
-      # By id: the note survived, still served at its stored path (its folder
-      # row was renamed in place, a cascaded row, so S3 keeps the stored path).
-      assert {:ok, %{path: "Docs/a.md"}} = Notes.get_note_by_id(user, vault, note.id)
+      # By id: the note survived. It holds no path, so it is served under its
+      # folder row's new name.
+      assert {:ok, %{path: "Moved/a.md"}} = Notes.get_note_by_id(user, vault, note.id)
     end
 
     test "a delete of the live folder still removes its notes", %{user: user, vault: vault} do
@@ -978,6 +978,8 @@ defmodule Engram.FoldersTest do
     # A drift note (no folder row reference) is placed by its own envelope, so
     # its fence is that envelope's nonce: unchanged since the scan, deleted.
     test "a drift note with no folder reference is still deleted", %{user: user, vault: vault} do
+      # A live note with no folder row only exists with a stored path.
+      Engram.Fixtures.keyed_writes!()
       {:ok, user} = Engram.Crypto.ensure_user_dek(user)
 
       {:ok, note} =
@@ -1006,6 +1008,8 @@ defmodule Engram.FoldersTest do
       user: user,
       vault: vault
     } do
+      # A live note with no folder row only exists with a stored path.
+      Engram.Fixtures.keyed_writes!()
       {:ok, user} = Engram.Crypto.ensure_user_dek(user)
 
       {:ok, note} =

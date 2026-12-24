@@ -10,6 +10,7 @@ defmodule EngramWeb.NameReadsOffListingTest do
 
   setup %{conn: conn} do
     Engram.ServiceConfig.put_override(:service_overrides_enabled, true)
+    :ok = Engram.Fixtures.keyed_paths!()
     :ok = KeylessNotes.install_shape!()
     {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
     vault = insert(:vault, user: user, is_default: true)

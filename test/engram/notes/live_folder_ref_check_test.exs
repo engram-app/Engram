@@ -170,19 +170,38 @@ defmodule Engram.Notes.LiveFolderRefCheckTest do
     end
   end
 
+  # A live note with no stored path has only its folder row and name, so its
+  # shape CHECK refuses the NULL first. A row written before release P's drop
+  # still stores its path, and only this check covers it.
+  @kinds [
+    {"no stored path", :keyless, "notes_kind_shape_v5_check"},
+    {"a stored path", :keyed, "notes_live_folder_ref_check"}
+  ]
+
+  defp note_of!(:keyless, user, vault, path), do: note!(user, vault, path)
+
+  defp note_of!(:keyed, user, vault, path) do
+    :ok = Engram.Fixtures.keyed_writes!()
+    note = note!(user, vault, path)
+    assert is_binary(Engram.Fixtures.raw_note!(note.id).path_hmac)
+    note
+  end
+
   describe "notes_live_folder_ref_check" do
-    test "a live note with a NULL reference is refused", %{user: u, vault: v} do
-      note = note!(u, v, "A/live.md")
+    for {what, kind, constraint} <- @kinds do
+      test "a live note with a NULL reference is refused, #{what}", %{user: u, vault: v} do
+        note = note_of!(unquote(kind), u, v, "A/live.md")
 
-      error =
-        assert_raise Postgrex.Error, fn ->
-          Repo.query!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [
-            Ecto.UUID.dump!(note.id)
-          ])
-        end
+        error =
+          assert_raise Postgrex.Error, fn ->
+            Repo.query!("UPDATE notes SET folder_ref_id = NULL WHERE id = $1", [
+              Ecto.UUID.dump!(note.id)
+            ])
+          end
 
-      assert error.postgres.code == :check_violation
-      assert error.postgres.constraint == "notes_live_folder_ref_check"
+        assert error.postgres.code == :check_violation
+        assert error.postgres.constraint == unquote(constraint)
+      end
     end
 
     test "a live root note with a NULL reference is refused", %{user: u, vault: v} do
@@ -202,27 +221,30 @@ defmodule Engram.Notes.LiveFolderRefCheckTest do
     # folder row still holds. Under the check that is refused: the folder
     # write fails, nothing changes, and the note keeps its reference (the
     # drift row the drain used to heal is never written).
-    test "a folder row dying under a live note", %{user: u, vault: v} do
-      note = note!(u, v, "D/n.md")
-      row = ref(note.id)
+    for {what, kind, constraint} <- @kinds do
+      test "a folder row dying under a live note, #{what}", %{user: u, vault: v} do
+        note = note_of!(unquote(kind), u, v, "D/n.md")
+        row = ref(note.id)
 
-      assert {:error, %Postgrex.Error{postgres: pg}} =
-               Repo.transaction(fn ->
-                 case Repo.query("UPDATE folders SET deleted_at = now() WHERE id = $1", [
-                        Ecto.UUID.dump!(row)
-                      ]) do
-                   {:error, error} -> Repo.rollback(error)
-                   {:ok, _} -> :ok
-                 end
-               end)
+        assert {:error, %Postgrex.Error{postgres: pg}} =
+                 Repo.transaction(fn ->
+                   case Repo.query("UPDATE folders SET deleted_at = now() WHERE id = $1", [
+                          Ecto.UUID.dump!(row)
+                        ]) do
+                     {:error, error} -> Repo.rollback(error)
+                     {:ok, _} -> :ok
+                   end
+                 end)
 
-      assert pg.code == :check_violation
-      assert pg.constraint == "notes_live_folder_ref_check"
-      assert ref(note.id) == row
-      assert Engram.FolderRows.row(row).deleted_at == nil
+        assert pg.code == :check_violation
+        assert pg.constraint == unquote(constraint)
+        assert ref(note.id) == row
+        assert Engram.FolderRows.row(row).deleted_at == nil
+      end
     end
 
-    test "a tombstone and a folder marker may hold NULL", %{user: u, vault: v} do
+    test "a tombstone and a folder marker may hold NULL", %{user: u, vault: v} = ctx do
+      :ok = Engram.Fixtures.marker_rows(ctx)
       note = note!(u, v, "A/dead.md")
       :ok = Notes.delete_note(u, v, "A/dead.md")
       {:ok, marker} = Notes.create_folder_marker(u, v, "Marked")

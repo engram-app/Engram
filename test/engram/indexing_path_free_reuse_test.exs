@@ -80,11 +80,15 @@ defmodule Engram.IndexingPathFreeReuseTest do
 
   # The stored row, decrypted: what EmbedNote hands to `index_note/2`.
   defp fresh(note, ctx) do
+    user = Repo.reload!(ctx.user, skip_tenant_check: true)
+
     {:ok, note} =
       note.id
       |> Engram.Fixtures.raw_note!()
-      |> Engram.Crypto.maybe_decrypt_note_fields(Repo.reload!(ctx.user, skip_tenant_check: true))
+      |> Engram.Crypto.maybe_decrypt_note_fields(user)
 
+    # A keyless row's path comes from its folder rows, as the worker reads it.
+    [note] = Engram.Notes.Location.put_paths(user, [note])
     note
   end
 

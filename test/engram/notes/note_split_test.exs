@@ -62,6 +62,7 @@ defmodule Engram.Notes.NoteSplitTest do
   defp in_step?(body, nonce, ct), do: body == merged(nonce, ct)
 
   test "a note write fills the core keys and its body", %{user: u, vault: v} do
+    :ok = Engram.Fixtures.keyed_paths!()
     note = write!(u, v, "Dir/Some Note.md", "---\ntype: idea\ntags: [a, b]\n---\n# T\n\nbody")
     r = row(note.id)
 
@@ -84,6 +85,25 @@ defmodule Engram.Notes.NoteSplitTest do
     assert in_step?(r["b_content"], r["content_nonce"], r["content_ciphertext"])
     assert in_step?(r["b_crdt"], r["crdt_state_nonce"], r["crdt_state_ciphertext"])
     assert r["b_key"] == r["dek_version"]
+  end
+
+  # Prod's shape: no stored path, so no path id derives; the rest as above.
+  test "a write that stores no path fills the other core keys and its body",
+       %{user: u, vault: v} do
+    note = write!(u, v, "Dir/Some Note.md", "---\ntype: idea\ntags: [a, b]\n---\n# T\n\nbody")
+    r = row(note.id)
+
+    assert {r["path_hmac"], r["path_id"]} == {nil, nil}
+    assert {r["folder_hmac"], r["folder_id"]} == {nil, nil}
+    assert r["name_key"] == r["name_ci_hmac"] <> r["folder_ref_id"]
+    assert Ecto.UUID.load!(r["basename_id"]) == id16(r["basename_hmac"])
+    assert Ecto.UUID.load!(r["type_id"]) == id16(r["type_hmac"])
+    assert Enum.map(r["tag_ids"], &Ecto.UUID.load!/1) == Enum.map(r["tags_hmac"], &id16/1)
+    assert r["is_folder"] == false
+    assert r["key_version"] == r["dek_version"]
+    assert r["content_digest"] == Base.decode16!(r["content_hash"], case: :lower)
+    assert r["has_body"]
+    assert in_step?(r["b_content"], r["content_nonce"], r["content_ciphertext"])
   end
 
   test "the body the trigger merged in SQL opens with the app's envelope", %{user: u, vault: v} do
@@ -127,7 +147,8 @@ defmodule Engram.Notes.NoteSplitTest do
     assert row(note.id)["b_head"] == nil
   end
 
-  test "a folder marker gets keys and no body", %{user: u, vault: v} do
+  test "a folder marker gets keys and no body", %{user: u, vault: v} = ctx do
+    :ok = Engram.Fixtures.marker_rows(ctx)
     {:ok, _} = Notes.create_folder_marker(u, v, "Marked")
 
     %{rows: [[is_folder, has_body]]} =
@@ -144,6 +165,7 @@ defmodule Engram.Notes.NoteSplitTest do
   end
 
   test "a malformed source derives NULL instead of failing the write", %{user: u, vault: v} do
+    :ok = Engram.Fixtures.keyed_paths!()
     note = write!(u, v, "odd.md", "x")
     id = Ecto.UUID.dump!(note.id)
 
@@ -193,6 +215,7 @@ defmodule Engram.Notes.NoteSplitTest do
 
   describe "NoteSplit" do
     test "fills rows written before the triggers, then reports done", %{user: u, vault: v} do
+      :ok = Engram.Fixtures.keyed_paths!()
       a = write!(u, v, "a.md", "a")
       b = write!(u, v, "b.md", "b")
 

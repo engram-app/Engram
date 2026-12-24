@@ -51,6 +51,8 @@ defmodule Engram.Migrations.ValidateLiveFolderRefCheckTest do
   end
 
   test "a live note with a NULL reference: the migration completes, the check stays NOT VALID" do
+    # A live note with no folder row only exists with a stored path.
+    Engram.Fixtures.keyed_writes!()
     {:ok, user} = Engram.Crypto.ensure_user_dek(insert(:user))
     {:ok, vault, _} = Engram.Vaults.register_vault(user, "Q3v", Ecto.UUID.generate())
 

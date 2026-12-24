@@ -339,7 +339,12 @@ defmodule Engram.NotesBroadcastTest do
     end
   end
 
-  describe "delete_folder/3 empty-folder broadcast" do
+  # On prod an empty folder is no note row: `Folders.delete/4`'s callers send
+  # `folders.batch` (folders_create_delete_test.exs). Until a self-host's
+  # folder ledger closes, its marker row sends this event.
+  describe "delete_folder/3 empty-folder broadcast (marker rows)" do
+    setup {Engram.Fixtures, :marker_rows}
+
     test "deleting an empty folder still broadcasts a note_changed delete event", %{
       user: user,
       vault: vault

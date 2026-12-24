@@ -8,6 +8,8 @@ defmodule Engram.Notes.LocationLatchTest do
   # two notes were shown at one path.
   use Engram.DataCase, async: false
 
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   alias Engram.Crypto.NameKeys
   alias Engram.{FolderRows, Folders}
   alias Engram.Folders.WalkSql

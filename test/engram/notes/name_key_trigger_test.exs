@@ -9,6 +9,9 @@ defmodule Engram.Notes.NameKeyTriggerTest do
   alias Engram.Notes
   alias Engram.Repo
 
+  # Tagged: a live note with no folder reference (prod's shape CHECK refuses one).
+  setup {Engram.Fixtures, :shape_by_tag}
+
   setup do
     {:ok, user} = Crypto.ensure_user_dek(insert(:user))
     vault = insert(:vault, user: user)
@@ -38,6 +41,7 @@ defmodule Engram.Notes.NameKeyTriggerTest do
     assert key == ci <> ref
   end
 
+  @tag :mid_upgrade_shape
   test "a root note keys on the root row; with no reference it has none", %{user: u, vault: v} do
     note = note!(u, v, "top.md")
     {key, ci, ref} = row(note.id)
@@ -60,13 +64,14 @@ defmodule Engram.Notes.NameKeyTriggerTest do
     assert {nil, _, _} = row(note.id)
 
     Repo.query!(
-      "UPDATE notes SET name_stamp = path_nonce || $2::bytea WHERE id = $1",
+      "UPDATE notes SET name_stamp = coalesce(path_nonce, name_nonce) || $2::bytea WHERE id = $1",
       [Ecto.UUID.dump!(note.id), NameKeys.version()]
     )
 
     assert {^key, _, _} = row(note.id)
   end
 
+  @tag :mid_upgrade_shape
   test "the folder row's release clears it", %{user: u, vault: v} do
     note = note!(u, v, "A/x.md")
 
@@ -82,6 +87,7 @@ defmodule Engram.Notes.NameKeyTriggerTest do
   # `notes_folder_ref_live_only` blanks `folder_ref_id` on a restore whose
   # folder row is trashed. A restore that names only `deleted_at` must still
   # recompute the key, or a revived folder row would match it by name.
+  @tag :mid_upgrade_shape
   test "a restore into a trashed folder row clears it", %{user: u, vault: v} do
     Engram.LegacyNullRefs.allow!()
     note = note!(u, v, "A/x.md")

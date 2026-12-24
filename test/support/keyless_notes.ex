@@ -24,9 +24,19 @@ defmodule Engram.KeylessNotes do
 
   @spec keyless!(Ecto.UUID.t()) :: :ok
   def keyless!(id) do
+    # Release P's drop takes the link key columns.
+    %{rows: dropped} =
+      Repo.query!(
+        "SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' " <>
+          "AND table_name = 'notes' AND column_name = 'path_ci_hmac'"
+      )
+
+    link_keys = if dropped == [], do: "", else: "path_ci_hmac = NULL, path_length = NULL, "
+
     Repo.query!(
       "UPDATE notes SET path_hmac = NULL, path_ciphertext = NULL, path_nonce = NULL, " <>
-        "path_ci_hmac = NULL, path_length = NULL, link_keys_stamp = NULL, " <>
+        link_keys <>
+        "link_keys_stamp = NULL, " <>
         "name_stamp = name_nonce || $2 WHERE id = $1",
       [Ecto.UUID.dump!(id), NameKeys.version()]
     )

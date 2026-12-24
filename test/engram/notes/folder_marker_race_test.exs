@@ -24,7 +24,6 @@ defmodule Engram.Notes.FolderMarkerRaceTest do
   use Engram.DataCase, async: false
 
   alias Engram.Notes
-  alias Engram.Notes.Note
 
   setup do
     user = insert(:user)
@@ -34,37 +33,45 @@ defmodule Engram.Notes.FolderMarkerRaceTest do
     %{user: user, vault: vault}
   end
 
-  test "parallel create_folder_marker for the same folder all succeed, one marker",
-       %{user: user, vault: vault} do
-    parent = self()
+  # Prod writes only the folder row; a self-host before its folder ledger
+  # closes writes the marker row the race was found on.
+  for {shape, stop?} <- [{"folder row", true}, {"marker row", false}] do
+    describe "create_folder_marker, #{shape}" do
+      setup do: Engram.ServiceConfig.put_override(:folder_marker_stop, unquote(stop?))
 
-    results =
-      1..4
-      |> Task.async_stream(
-        fn _ ->
-          # Allow the spawned task to use the parent's sandbox connection.
-          Ecto.Adapters.SQL.Sandbox.allow(Engram.Repo, parent, self())
-          Notes.create_folder_marker(user, vault, "Shared")
-        end,
-        max_concurrency: 4,
-        ordered: false,
-        timeout: 5_000
-      )
-      |> Enum.map(fn {:ok, r} -> r end)
+      test "parallel create_folder_marker for the same folder all succeed, one marker",
+           %{user: user, vault: vault} do
+        parent = self()
 
-    assert Enum.all?(results, &match?({:ok, %Note{}}, &1)),
-           "every concurrent create must succeed (no 500/abort), got: #{inspect(results)}"
+        results =
+          1..4
+          |> Task.async_stream(
+            fn _ ->
+              # Allow the spawned task to use the parent's sandbox connection.
+              Ecto.Adapters.SQL.Sandbox.allow(Engram.Repo, parent, self())
+              Notes.create_folder_marker(user, vault, "Shared")
+            end,
+            max_concurrency: 4,
+            ordered: false,
+            timeout: 5_000
+          )
+          |> Enum.map(fn {:ok, r} -> r end)
 
-    ids = results |> Enum.map(fn {:ok, m} -> m.id end) |> Enum.uniq()
+        assert Enum.all?(results, &match?({:ok, %{id: _, folder: "Shared"}}, &1)),
+               "every concurrent create must succeed (no 500/abort), got: #{inspect(results)}"
 
-    assert length(ids) == 1,
-           "expected the concurrent creates to converge on one marker, got: #{inspect(ids)}"
-  end
+        ids = results |> Enum.map(fn {:ok, m} -> m.id end) |> Enum.uniq()
 
-  test "create_folder_marker is idempotent across sequential calls",
-       %{user: user, vault: vault} do
-    {:ok, m1} = Notes.create_folder_marker(user, vault, "Foo")
-    {:ok, m2} = Notes.create_folder_marker(user, vault, "Foo")
-    assert m1.id == m2.id
+        assert length(ids) == 1,
+               "expected the concurrent creates to converge on one marker, got: #{inspect(ids)}"
+      end
+
+      test "create_folder_marker is idempotent across sequential calls",
+           %{user: user, vault: vault} do
+        {:ok, m1} = Notes.create_folder_marker(user, vault, "Foo")
+        {:ok, m2} = Notes.create_folder_marker(user, vault, "Foo")
+        assert m1.id == m2.id
+      end
+    end
   end
 end

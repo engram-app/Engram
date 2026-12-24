@@ -39,6 +39,8 @@ defmodule Engram.MCP.GetNotesPagingTest do
     assert Enum.map_join(parts, & &1["content"]) == content
     assert Enum.all?(parts, &(byte_size(&1["content"]) <= Page.max_bytes()))
     assert Enum.all?(parts, &(&1["partial"] and is_nil(&1["content_hash"])))
+    # Claude Code moves a reply over 50,000 characters to a file.
+    assert Enum.all?(pages, &(String.length(Jason.encode!(&1)) < 48_000))
   end
 
   test "notes that fit a page are never cut, keep their hash, and come once in order", ctx do

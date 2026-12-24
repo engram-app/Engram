@@ -139,6 +139,7 @@ defmodule Engram.Folders.CheckpointAnnounceRaceTest do
   # The re-read's cost lands only on a vault that holds a moved folder:
   # measured as the same checkpoint before and after the vault's first move.
   test "only a vault with a moved folder pays for the re-read", ctx do
+    :ok = Engram.Fixtures.cached_write_gates(ctx)
     %{user: u, vault: v} = ctx
     note = Notes.get_note(u, v, "A/n1.md") |> elem(1)
     _ = count!(u, v, note, "warm")

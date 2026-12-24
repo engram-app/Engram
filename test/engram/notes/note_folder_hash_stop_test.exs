@@ -44,7 +44,8 @@ defmodule Engram.Notes.NoteFolderHashStopTest do
     assert hash_at(root.id) == nil
   end
 
-  test "a marker keeps its hash", %{user: u, vault: v} do
+  test "a marker keeps its hash", %{user: u, vault: v} = ctx do
+    :ok = Engram.Fixtures.marker_rows(ctx)
     {:ok, marker} = Notes.create_folder_marker(u, v, "M")
     assert is_binary(hash_at(marker.id))
   end

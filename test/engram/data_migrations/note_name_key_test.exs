@@ -7,6 +7,8 @@ defmodule Engram.DataMigrations.NoteNameKeyTest do
   # `MaintenancePoolRegistryTest`, which takes every registered migration.
   use Engram.DataCase, async: false
 
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   alias Engram.DataMigrations
   alias Engram.DataMigrations.NoteNameKey
   alias Engram.Fixtures

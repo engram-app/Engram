@@ -9,13 +9,27 @@ defmodule Engram.Folders.MovedReadsBudgetTest do
 
   alias Engram.{Crypto, Folders, Notes, QueryRecorder}
 
-  @same 3
+  # Release P (`path_contracted`, prod): a live note stores no path, so these
+  # counts are no longer "nothing". Per operation, each a real statement:
+  #   * same 3 -> 5: the note's folder chain, twice (its shown path for the
+  #     compare, then the path of the row handed back);
+  #   * relocate 45 -> 51: that chain in the claim, in the write (twice, as
+  #     above) and in the after-transaction index settle, plus the folder walk
+  #     of the target path in the claim and in the write;
+  #   * resurrect 27 -> 30: "is the target path held" is the moved probe, the
+  #     by-path probe, the folder walk and the name read instead of the one
+  #     `notes_path_live` statement;
+  #   * restore 54 -> 62: each of its two "which paths are held" reads
+  #     (`Notes.ids_at/3`: the plan, the index claim) is a walk and a name read
+  #     in one tenant transaction and the moved probe in another (7 with their
+  #     enters and exits) instead of one stored-key statement (3).
+  @same 5
   # +7 for the relocate's after-transaction settle (#2622): one roomless index
   # fold reading the committed row. Constant per relocate.
   # S6 step 3's one hash per path (`PathHmacs.put/2`) costs +1 per newly
   # created folder LEVEL while the write stop is inert; with it on (as here)
   # a new row has no hash, so no statement.
-  @relocate 45
+  @relocate 51
   # +1 for the resurrect race fix (#2609): the moved-folder bit read with the
   # row can be a stale `false`, so it is re-read under the vault seq lock.
   # That one statement (`moved_or_keyed/4`) also probes `notes_path_live` for
@@ -25,8 +39,10 @@ defmodule Engram.Folders.MovedReadsBudgetTest do
   # +1 each for the revival's `note_attrs` replace (#3067): one DELETE per
   # revived batch (a resurrect, a restore chunk), not per note, so an old
   # value the trash kept cannot outlive new frontmatter.
-  @resurrect 27
-  @restore 54
+  @resurrect 30
+  @restore 62
+
+  setup {Engram.Fixtures, :cached_write_gates}
 
   setup do
     # Fresh node caches (as query_budget_test.exs), so the warm-up refills
@@ -44,13 +60,12 @@ defmodule Engram.Folders.MovedReadsBudgetTest do
     note
   end
 
-  defp statements(fun) do
+  defp assert_statements(budget, fun) do
     {_, queries} = QueryRecorder.record(fun)
     me = self()
-    for %{pid: ^me, sql: sql} <- queries, sql not in ["begin", "commit"], do: sql
+    sent = for %{pid: ^me} = q <- queries, q.sql not in ["begin", "commit"], do: q
+    assert length(sent) == budget, "#{length(sent)} statements\n" <> QueryRecorder.format(sent)
   end
-
-  defp count!(fun), do: fun |> statements() |> length()
 
   # Node caches (the names ledger, plans) are warmed by one identical call
   # first, so a cold or expired entry never shows up as a statement.
@@ -58,14 +73,17 @@ defmodule Engram.Folders.MovedReadsBudgetTest do
     w = put!(u, v, "A/w.md")
     {:ok, _} = Notes.genesis_crdt_note(u, v, w.id, "A/w.md")
     n = put!(u, v, "A/x.md")
-    assert count!(fn -> {:ok, _} = Notes.genesis_crdt_note(u, v, n.id, "A/x.md") end) == @same
+    assert_statements(@same, fn -> {:ok, _} = Notes.genesis_crdt_note(u, v, n.id, "A/x.md") end)
   end
 
   test "a CRDT relocate", %{user: u, vault: v} do
     w = put!(u, v, "A/w.md")
     {:ok, _} = Notes.genesis_crdt_note(u, v, w.id, "W/w.md")
     n = put!(u, v, "A/y.md")
-    assert count!(fn -> {:ok, _} = Notes.genesis_crdt_note(u, v, n.id, "B/y.md") end) == @relocate
+
+    assert_statements(@relocate, fn ->
+      {:ok, _} = Notes.genesis_crdt_note(u, v, n.id, "B/y.md")
+    end)
   end
 
   test "a CRDT resurrect at another path", %{user: u, vault: v} do
@@ -75,14 +93,15 @@ defmodule Engram.Folders.MovedReadsBudgetTest do
     n = put!(u, v, "A/z.md")
     :deleted = Notes.delete_note_reporting(u, v, "A/z.md")
 
-    assert count!(fn -> {:ok, _} = Notes.genesis_crdt_note(u, v, n.id, "C/z.md") end) ==
-             @resurrect
+    assert_statements(@resurrect, fn ->
+      {:ok, _} = Notes.genesis_crdt_note(u, v, n.id, "C/z.md")
+    end)
   end
 
   test "an undo of a three-note delete", %{user: u, vault: v} do
     _ = Folders.restore_op(u, v, delete_three!(u, v, "W"))
     op = delete_three!(u, v, "D")
-    assert count!(fn -> Folders.restore_op(u, v, op) end) == @restore
+    assert_statements(@restore, fn -> Folders.restore_op(u, v, op) end)
   end
 
   defp delete_three!(u, v, folder) do

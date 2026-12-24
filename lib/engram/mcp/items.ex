@@ -155,7 +155,7 @@ defmodule Engram.MCP.Items do
   # it drops the .md, and devices stop seeing a note.
   defp refuse_folder_name(user, vault, kind, from, to) do
     if kind != "folder" and not String.ends_with?(to, "/") and
-         (not keeps_extension?(PathSanitizer.sanitize(from), PathSanitizer.sanitize(to)) or
+         (not PathSanitizer.keeps_extension?(from, to) or
             folder?(user, vault, to)),
        do:
          ToolError.error(
@@ -164,26 +164,6 @@ defmodule Engram.MCP.Items do
              "with its extension"
          ),
        else: :ok
-  end
-
-  # A note keeps its own extension: as a canvas, markdown does not open, and
-  # `note_file?/1` also takes names that only some filesystem reads as a note
-  # ("a.md.", ".md"). Case counts: `CrdtBridge.markdown_path?/1` and the plugin
-  # do not take "b.MD" for markdown, so its live edits would leave every read.
-  # One stored under such a name may keep it or move to a real one. Any
-  # other file keeps an extension, and what follows the dot in "Archive v1.2"
-  # or "2. Areas" is not one: an extension has a letter and no space, unless it
-  # is the one the file had (".001").
-  defp keeps_extension?(from, to) do
-    {old, new} = {Path.extname(from), Path.extname(to)}
-    real = String.downcase(old)
-    note_exts = PathSanitizer.note_extensions()
-
-    cond do
-      real in note_exts -> new in [old, real]
-      PathSanitizer.note_file?(from) -> new in note_exts
-      true -> old == "" or String.downcase(new) == real or new =~ ~r/\A\.\S*\p{L}\S*\z/u
-    end
   end
 
   defp move_as(kind, user, vault, from, to) do

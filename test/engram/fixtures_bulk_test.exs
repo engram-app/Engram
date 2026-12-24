@@ -54,16 +54,17 @@ defmodule Engram.FixturesBulkTest do
         do: assert(row("vaults", "id", vault.id, [])["user_id"] == user.id)
   end
 
-  test "clones: each its own id and path, with the given columns set", ctx do
+  test "clones: each its own id and address, with the given columns set", ctx do
     {:ok, user} = Engram.Crypto.ensure_user_dek(ctx.user)
     note = Fixtures.insert_note!(user, ctx.bulk, %{path: "a.md"})
-    :ok = Fixtures.clone_note!(note.id, 3)
-    :ok = Fixtures.clone_note!(note.id, 2, %{"deleted_at" => "now", "seq" => 99})
+    assert [_, _, _] = Fixtures.clone_note!(note.id, 3)
+    assert [_, _] = Fixtures.clone_note!(note.id, 2, %{"deleted_at" => "now", "seq" => 99})
 
-    counts = fn where ->
+    # A live row's address is its name, a tombstone's its stored path.
+    counts = fn key, where ->
       %{rows: [row]} =
         Repo.query!(
-          "SELECT count(DISTINCT id), count(DISTINCT path_hmac) FROM notes " <>
+          "SELECT count(DISTINCT id), count(DISTINCT #{key}) FROM notes " <>
             "WHERE vault_id = $1 AND #{where}",
           [Ecto.UUID.dump!(ctx.bulk.id)]
         )
@@ -71,7 +72,7 @@ defmodule Engram.FixturesBulkTest do
       row
     end
 
-    assert counts.("deleted_at IS NULL") == [4, 4]
-    assert counts.("deleted_at IS NOT NULL AND seq = 99") == [2, 2]
+    assert counts.("name_hmac", "deleted_at IS NULL") == [4, 4]
+    assert counts.("path_hmac", "deleted_at IS NOT NULL AND seq = 99") == [2, 2]
   end
 end

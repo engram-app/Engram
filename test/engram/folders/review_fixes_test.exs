@@ -4,6 +4,10 @@ defmodule Engram.Folders.ReviewFixesTest do
   # still found, and the backfill and listings survive bad rows.
   use Engram.DataCase, async: false
 
+  # Tagged: a live note with no folder reference (prod's shape CHECK refuses
+  # one: it would have no path) or a marker row.
+  setup {Engram.Fixtures, :shape_by_tag}
+
   import Ecto.Query
 
   alias Engram.{Attachments, Folders, Notes, Repo}
@@ -22,20 +26,6 @@ defmodule Engram.Folders.ReviewFixesTest do
       Notes.upsert_note(user, vault, %{"path" => path, "content" => "# T\n\nbody"}, actor: "api")
 
     note
-  end
-
-  # Where each live note is shown: `list_tree_notes/2` rows carry the stored
-  # path, which a folder moved as one row (release Q2's only move) leaves
-  # behind; `get_note_by_id/3` derives it.
-  defp live_paths(user, vault) do
-    {:ok, notes} = Notes.list_tree_notes(user, vault)
-
-    notes
-    |> Enum.map(fn %{id: id} ->
-      {:ok, note} = Notes.get_note_by_id(user, vault, id)
-      note.path
-    end)
-    |> Enum.sort()
   end
 
   defp folder_rows(user, vault) do
@@ -57,7 +47,7 @@ defmodule Engram.Folders.ReviewFixesTest do
       assert {:error, :invalid_path} = Notes.rename_folder(u, v, "A", "A/B")
 
       assert folder_rows(u, v) == before
-      assert live_paths(u, v) == ["A/x.md"]
+      assert Engram.Fixtures.live_paths(u, v) == ["A/x.md"]
       # And the vault still works: this is the call that used to hang.
       assert {:ok, %{notes: 1}} = Folders.delete(u, v, "A", recursive: true)
     end
@@ -98,12 +88,12 @@ defmodule Engram.Folders.ReviewFixesTest do
       put_note(u, v, "X/new.md")
 
       assert {:ok, %{notes: 1}} = Folders.restore_op(u, v, op)
-      assert live_paths(u, v) == ["X/new.md", "X/old.md"]
+      assert Engram.Fixtures.live_paths(u, v) == ["X/new.md", "X/old.md"]
 
       # The restored note was re-pointed at the live row, and the delete takes both.
       live_id = FolderRows.tree(u)["X"].id
       assert {:ok, %{notes: 2}} = Folders.delete(u, v, "X", recursive: true)
-      assert live_paths(u, v) == []
+      assert Engram.Fixtures.live_paths(u, v) == []
       _ = live_id
     end
 
@@ -111,6 +101,7 @@ defmodule Engram.Folders.ReviewFixesTest do
     # (20261106100200) NULLs every live reference, and an attachment's stamp,
     # in the statement that soft-deletes the row. The note is then drift,
     # which every folder reader places by its decrypted folder (#2485 delta).
+    @tag :mid_upgrade_shape
     test "a soft-deleted row's content is released and found by every reader", ctx do
       Engram.LegacyNullRefs.allow!()
       %{user: u, vault: v} = ctx
@@ -139,11 +130,11 @@ defmodule Engram.Folders.ReviewFixesTest do
       # Release Q2: a rename never moves drift silently. It is refused
       # until the heal places the note, then the folder row moves.
       assert {:error, :folder_unavailable} = Folders.rename(u, v, "Y", "Z")
-      assert live_paths(u, v) == ["Y/n.md"]
+      assert Engram.Fixtures.live_paths(u, v) == ["Y/n.md"]
 
       FolderTable.run_pass(user_ids: [u.id])
       assert {:ok, %{notes: 1, attachments: 1}} = Folders.rename(u, v, "Y", "Z")
-      assert live_paths(u, v) == ["Z/n.md"]
+      assert Engram.Fixtures.live_paths(u, v) == ["Z/n.md"]
     end
 
     test "the release trigger is installed and enabled on folders" do
@@ -188,6 +179,7 @@ defmodule Engram.Folders.ReviewFixesTest do
   end
 
   describe "backfill hardening" do
+    @tag :mid_upgrade_shape
     test "a user under a DEK rotation lock is skipped and written nothing", %{user: u, vault: v} do
       Engram.LegacyNullRefs.allow!()
       # A previous-release write: no reference, no folder row.
@@ -240,6 +232,7 @@ defmodule Engram.Folders.ReviewFixesTest do
       assert opts[:blocked] == 0
     end
 
+    @tag :mid_upgrade_shape
     test "a marker whose UUID names a tombstoned row revives it instead of failing", ctx do
       %{user: u, vault: v} = ctx
       {:ok, %{folders: [%{id: marker}]}} = Notes.create_folder_markers(u, v, ["Mk"])

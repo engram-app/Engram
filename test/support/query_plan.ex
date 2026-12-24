@@ -301,6 +301,19 @@ defmodule Engram.QueryPlan do
   defp literal(%NaiveDateTime{} = t, type), do: "'#{NaiveDateTime.to_iso8601(t)}'::#{type}"
   defp literal(value, type) when is_number(value) or is_boolean(value), do: "#{value}::#{type}"
 
+  @doc """
+  `plan` (`EXPLAIN ANALYZE`) without its `(never executed)` nodes: what the
+  statement read, for one whose other arm a flag it carries switches off
+  (`Engram.Folders.WalkSql.named_probe/1`; a generic plan keeps both arms).
+  """
+  @spec executed(String.t()) :: String.t()
+  def executed(plan) do
+    plan
+    |> String.split(~r/\n(?=\s*->)/)
+    |> Enum.reject(&(&1 =~ "(never executed)"))
+    |> Enum.join("\n")
+  end
+
   @doc "The top node's `shared hit + read` buffer count of an `rls_plans/3` plan."
   @spec buffers(String.t()) :: non_neg_integer()
   def buffers(plan) do

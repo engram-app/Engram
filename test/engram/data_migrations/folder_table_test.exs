@@ -3,6 +3,8 @@ defmodule Engram.DataMigrations.FolderTableTest do
   # notes, attachments and markers written before the trigger existed.
   use Engram.DataCase, async: false
 
+  setup {Engram.Fixtures, :mid_upgrade_shape}
+
   import Engram.RlsCase
 
   alias Engram.Attachments

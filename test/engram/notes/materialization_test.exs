@@ -48,9 +48,8 @@ defmodule Engram.Notes.MaterializationTest do
     # "a/b/c.md" implies folders "a" and "a/b". "x/y.md" implies "x". = 3 inserts.
     assert {:ok, %{inserted: 3, existing: 0}} = Materialization.run(user, vault)
 
-    markers = Notes.list_folder_markers(user, vault)
-    paths = markers |> Enum.map(& &1.folder) |> Enum.sort()
-    assert paths == ["a", "a/b", "x"]
+    {:ok, paths} = Notes.list_explicit_folders(user, vault)
+    assert Enum.sort(paths) == ["a", "a/b", "x"]
   end
 
   test "idempotent re-run reports existing, inserts nothing", %{user: user, vault: vault} do
@@ -70,7 +69,10 @@ defmodule Engram.Notes.MaterializationTest do
     assert {:ok, %{inserted: 0, existing: 2}} = Materialization.run(user, vault)
   end
 
-  test "preserves HMAC binding on inserted markers", %{user: user, vault: vault} do
+  # A self-host before its folder ledger closes still writes marker rows.
+  test "preserves HMAC binding on inserted markers", %{user: user, vault: vault} = ctx do
+    :ok = Engram.Fixtures.marker_rows(ctx)
+
     {:ok, _} =
       Notes.upsert_note(
         user,
@@ -89,7 +91,7 @@ defmodule Engram.Notes.MaterializationTest do
     assert byte_size(marker.folder_hmac) == 32
   end
 
-  test "un-deletes a soft-deleted marker and counts it as inserted", %{
+  test "brings a deleted folder back and counts it as inserted", %{
     user: user,
     vault: vault
   } do
@@ -105,20 +107,18 @@ defmodule Engram.Notes.MaterializationTest do
         actor: "api"
       )
 
-    # First run materializes the "Projects" marker.
+    # First run materializes the "Projects" folder.
     {:ok, %{inserted: 1, existing: 0}} = Materialization.run(user, vault)
 
-    # Soft-delete the marker out from under us.
+    # Delete the folder out from under us.
     {:ok, :deleted} = Notes.delete_folder_marker(user, vault, "Projects")
-    assert Notes.list_folder_markers(user, vault) == []
+    assert {:ok, []} = Notes.list_explicit_folders(user, vault)
 
-    # Re-run: create_folder_marker/3 un-deletes the existing row, and
+    # Re-run: create_folder_marker/3 makes the existing row explicit, and
     # because it returns {:ok, _}, our heuristic counter records it as
     # `inserted: 1` (documented behavior).
     assert {:ok, %{inserted: 1, existing: 0}} = Materialization.run(user, vault)
 
-    [marker] = Notes.list_folder_markers(user, vault)
-    assert marker.folder == "Projects"
-    assert marker.deleted_at == nil
+    assert {:ok, ["Projects"]} = Notes.list_explicit_folders(user, vault)
   end
 end

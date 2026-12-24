@@ -4,6 +4,8 @@ defmodule Engram.Workers.BackfillCrdtHeadIndexTest do
   # `notes` and never an index on the head (HOT, NoteBodyReadTest).
   use Engram.DataCase, async: false
 
+  import Ecto.Query
+
   alias Engram.Notes
   alias Engram.QueryPlan
   alias Engram.QueryRecorder
@@ -65,11 +67,15 @@ defmodule Engram.Workers.BackfillCrdtHeadIndexTest do
     Application.put_env(:engram, :crdt_head_candidate_cap, 2)
     on_exit(fn -> Application.delete_env(:engram, :crdt_head_candidate_cap) end)
 
-    Repo.query!("UPDATE notes SET deleted_at = now()")
+    Engram.Notes.Note
+    |> where([n], is_nil(n.deleted_at))
+    |> select([n], n.id)
+    |> Repo.all(skip_tenant_check: true)
+    |> Engram.Fixtures.trash_notes!()
 
     for i <- 1..3 do
       {:ok, n} = Notes.upsert_note(u, v, %{"path" => "t#{i}.md", "content" => "t"}, actor: "api")
-      Repo.query!("UPDATE notes SET deleted_at = now() WHERE id = $1", [Ecto.UUID.dump!(n.id)])
+      Engram.Fixtures.trash_notes!(n.id)
     end
 
     {:ok, _} = Notes.upsert_note(u, v, %{"path" => "live.md", "content" => "l"}, actor: "api")

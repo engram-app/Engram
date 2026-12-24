@@ -1,5 +1,7 @@
 defmodule Engram.DataMigrations.NoteMetaTest do
   use Engram.DataCase, async: false
+
+  setup {Engram.Fixtures, :mid_upgrade_shape}
   use Oban.Testing, repo: Engram.Repo
 
   import Ecto.Query

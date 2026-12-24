@@ -32,7 +32,7 @@ defmodule Engram.NotesWholeVaultPlanTest do
   alias Engram.Fixtures
   alias Engram.Notes
   alias Engram.Notes.FieldCatalog
-  alias Engram.QueryPlan
+  alias Engram.{QueryPlan, QueryRecorder}
 
   @moduletag timeout: 180_000
 
@@ -171,16 +171,21 @@ defmodule Engram.NotesWholeVaultPlanTest do
   end
 
   test "get_note_meta_by_ids fetches each id by primary key", %{user: u, vault: v, ids: ids} do
-    plans =
-      QueryPlan.after_runs(
-        fn ->
-          {:ok, found} = Notes.get_note_meta_by_ids(u, v, ids)
-          assert map_size(found) == @real
-        end,
-        ~r/FROM "notes"/
-      )
+    {_, queries} =
+      QueryRecorder.record(fn ->
+        {:ok, found} = Notes.get_note_meta_by_ids(u, v, ids)
+        assert map_size(found) == @real
+      end)
 
-    assert_pkey_only(plans)
+    me = self()
+
+    [%{sql: sql, params: params}] =
+      for %{pid: ^me} = q <- queries, q.sql =~ ~s(FROM "notes"), do: q
+
+    # What each plan reads: the generic one keeps the keyless probe of a
+    # vault whose stored path keys are still an address, and never runs it.
+    plans = QueryPlan.rls_plans(u.id, sql, params)
+    assert_pkey_only(Map.new(plans, fn {mode, plan} -> {mode, QueryPlan.executed(plan)} end))
   end
 
   test "get_note_meta_by_ids still drops trashed, foreign and malformed ids", ctx do
@@ -203,14 +208,15 @@ defmodule Engram.NotesWholeVaultPlanTest do
   end
 
   # The new index must not take a key lookup's place: on a path lookup it is
-  # a 16-byte vault walk next to the path's own index.
-  test "a path lookup still reads notes_path_live", %{user: u, vault: v} do
+  # a 16-byte vault walk next to the name's own index.
+  test "a path lookup still reads the name key's index", %{user: u, vault: v} do
     %{custom: custom} =
       QueryPlan.after_runs(
         fn -> assert Notes.note_exists?(u, v, "F/n1.md") end,
-        ~r/"path_id" = \$/
+        ~r/m\.name_key = \$/
       )
 
-    assert custom =~ "notes_path_live", custom
+    assert custom =~ "notes_by_name_key_live", custom
+    refute custom =~ "notes_user_vault_live", custom
   end
 end

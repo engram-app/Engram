@@ -32,9 +32,14 @@ defmodule Engram.Vector.QdrantKeywordVectorDropTest do
     :ok = Qdrant.ensure_collection(col, @dims)
     Engram.QdrantIntegration.drop_on_exit(col)
 
+    # The drop asks for 110 s, over prod's `max_timeout` of 30, and must pass.
+    :ok = Engram.QdrantIntegration.prod_limits(col)
+
     dense = for _ <- 1..@points, do: point(%{"dense" => vector(), "keyword" => @sparse})
     bare = point(%{"keyword" => @sparse})
-    :ok = Qdrant.upsert_points(col, [bare | dense])
+
+    for page <- Enum.chunk_every([bare | dense], Qdrant.max_write_batch()),
+        do: :ok = Qdrant.upsert_points(col, page)
 
     %{col: col, bare: bare, dense: dense}
   end

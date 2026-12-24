@@ -23,6 +23,7 @@ defmodule Engram.Notes.LocationTest do
   alias Engram.ServiceConfig
 
   setup do
+    Engram.Fixtures.keyed_paths!()
     {:ok, user} = Crypto.ensure_user_dek(insert(:user))
     vault = insert(:vault, user: user)
 

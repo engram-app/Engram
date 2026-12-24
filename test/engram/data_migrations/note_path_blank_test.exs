@@ -4,6 +4,8 @@ defmodule Engram.DataMigrations.NotePathBlankTest do
   # The fleet maintenance-pool path of the same pass runs in
   # `MaintenancePoolRegistryTest`, which takes every registered migration.
   use Engram.DataCase, async: false
+
+  setup {Engram.Fixtures, :mid_upgrade_shape}
   use Oban.Testing, repo: Engram.Repo
 
   alias Engram.Crypto.NameKeys

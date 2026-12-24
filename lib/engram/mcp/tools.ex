@@ -191,6 +191,8 @@ defmodule Engram.MCP.Tools do
   # handler and schemas, so an old call behaves exactly as before. Remove an
   # alias only after 60 days AND 30 consecutive days of zero calls:
   #   sum by (tool) (increase(engram_prom_ex_mcp_tool_total{env="prod",tool="<old>"}[30d]))
+  # get_notes needs only the 30 days of zero calls, no 60-day minimum (Todd,
+  # 2026-12-23).
   @retired %{
     "get_note" => "read_notes",
     "get_notes" => "read_notes",
@@ -867,12 +869,12 @@ defmodule Engram.MCP.Tools do
           "next_cursor" => %{
             "type" => ["string", "null"],
             "description" =>
-              "Pass as cursor to list the next page of notes; null on the last page. Attachments and subfolders are returned on the first page only."
+              "Pass as cursor to list the next page; null on the last page. Attachments and subfolders come before notes."
           },
           "truncated" => %{
             "type" => "boolean",
             "description" =>
-              "True while more notes remain (next_cursor is not null): this page is not the whole folder."
+              "True while more entries remain (next_cursor is not null): this page is not the whole folder."
           },
           "notes" => %{
             "type" => "array",

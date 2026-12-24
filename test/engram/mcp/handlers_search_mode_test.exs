@@ -48,6 +48,26 @@ defmodule Engram.MCP.HandlersSearchModeTest do
                structured["results"]
     end
 
+    # Claude Code moves a reply over 50,000 characters to a file.
+    test "20 long hits all stay, cut around their match, under 50,000 characters" do
+      long =
+        String.duplicate("filler words\n", 230) <>
+          "the zebra protocol " <> String.duplicate("more\n", 60)
+
+      hits =
+        for i <- 1..20,
+            do: %{score: 0.9, source_path: "N#{i}.md", text: long, title: "N", tags: []}
+
+      {:ok, _text, structured} = Handlers.render_search({:ok, hits}, %{}, "zebra")
+
+      assert length(structured["results"]) == 20
+      assert Enum.all?(structured["results"], &(&1["text"] =~ "zebra protocol"))
+      assert String.length(Jason.encode!(structured)) < 50_000
+
+      {:ok, _text, few} = Handlers.render_search({:ok, Enum.take(hits, 5)}, %{}, "zebra")
+      assert Enum.all?(few["results"], &(&1["text"] == long))
+    end
+
     test "single-vault mode (empty names) emits no vault label" do
       results = {:ok, [%{score: 0.9, vault_id: "v1", source_path: "A.md", text: "x", title: "A"}]}
 

@@ -307,7 +307,7 @@ defmodule Engram.Workers.BackfillCrdtHeadTest do
       {:ok, trashed} =
         Notes.upsert_note(user, vault, %{path: "T.md", content: "# T", mtime: 1.0}, actor: "api")
 
-      raw!("UPDATE notes SET deleted_at = now() WHERE id = $1", trashed)
+      Engram.Fixtures.trash_notes!(trashed.id)
 
       assert :ok =
                perform_job(BackfillCrdtHead, %{

@@ -151,9 +151,9 @@ defmodule EngramWeb.CrdtChannelFolderOpTest do
       assert_reply ref, :ok, _
       assert {:ok, _} = Engram.Notes.get_note(user, vault, "D/sub/n.md")
 
-      live = user |> Engram.Notes.list_folder_markers(vault) |> Enum.map(& &1.folder)
-      assert Enum.count(live, &(&1 == "D/sub")) == 1
-      refute "S/sub" in live
+      # Both were kept empty folders; the merge leaves the target's alone.
+      assert Engram.Fixtures.explicit_folders(user, vault) == ["A", "B", "D/sub"]
+      assert id_of(user, vault, "S/sub") == nil
 
       d = id_of(user, vault, "D")
       ref = push(socket, "folder_op", move(d, b, "D"))

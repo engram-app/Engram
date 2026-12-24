@@ -249,6 +249,33 @@ defmodule Engram.Notes.PathSanitizer do
     path |> canonical_segment() |> trim_windows() |> String.ends_with?(@note_extensions)
   end
 
+  @doc """
+  Whether a move from `from` to `to` leaves the file what it is. A move that
+  only changes the folder always does, whatever the name.
+
+  A note keeps its own extension: as a canvas, markdown does not open, and
+  `note_file?/1` also takes names that only some filesystem reads as a note
+  ("a.md.", ".md"). Case counts: `CrdtBridge.markdown_path?/1` and the plugin
+  do not take "b.MD" for markdown, so its live edits would leave every read.
+  One stored under such a name may keep it or move to a real one. Any other
+  file keeps an extension, and what follows the dot in "Archive v1.2" or
+  "2. Areas" is not one: an extension has a letter and no space, unless it is
+  the one the file had (".001").
+  """
+  @spec keeps_extension?(String.t(), String.t()) :: boolean()
+  def keeps_extension?(from, to) do
+    {from, to} = {sanitize(from), sanitize(to)}
+    {old, new} = {Path.extname(from), Path.extname(to)}
+    real = String.downcase(old)
+
+    cond do
+      Path.basename(from) == Path.basename(to) -> true
+      real in @note_extensions -> new in [old, real]
+      note_file?(from) -> new in @note_extensions
+      true -> old == "" or String.downcase(new) == real or new =~ ~r/\A\.\S*\p{L}\S*\z/u
+    end
+  end
+
   # Windows drops trailing dots and spaces when it resolves a name.
   defp trim_windows(part), do: String.replace(part, ~r/[. ]+\z/, "")
 

@@ -1,5 +1,8 @@
 defmodule Engram.NotesPathIndexPlanTest do
-  # Guard: every lookup of a live note by path can use the path index.
+  # Guard: every lookup of a live note by path can use the path index, on a
+  # self-host that still has it (`keyed_paths`: before release P's drop;
+  # prod's lookups by name are in `NotesGenericPlanTest` and
+  # `LocationNameLookupPlanTest`), and of a trashed one the tombstones'.
   #
   # The only index on `path_hmac` for live rows is the partial
   # `notes_user_vault_path_v2 ... WHERE deleted_at IS NULL AND kind = 'note'`.
@@ -9,7 +12,8 @@ defmodule Engram.NotesPathIndexPlanTest do
   # row by row instead (2026-10-20 audit, P0-1). Folder markers have
   # `path_hmac IS NULL` by `notes_kind_shape_check`, so adding the kind filter
   # changes no result.
-  use Engram.DataCase, async: true
+  # Not async: `keyed_paths!/0` locks `notes` until the sandbox rolls back.
+  use Engram.DataCase, async: false
 
   alias Engram.Notes
   alias Engram.QueryPlan
@@ -18,7 +22,8 @@ defmodule Engram.NotesPathIndexPlanTest do
   @live_index "notes_user_vault_path_v2"
   @tomb_index "notes_vault_path_tombstone_index"
 
-  setup do
+  setup ctx do
+    if ctx[:keyed_paths], do: :ok = Engram.Fixtures.keyed_paths!()
     user = insert(:user)
     insert(:user_limit_override, user: user, key: "vaults_cap", value: %{"v" => -1})
     {:ok, user} = Engram.Crypto.ensure_user_dek(user)
@@ -53,16 +58,19 @@ defmodule Engram.NotesPathIndexPlanTest do
     end
   end
 
+  @tag :keyed_paths
   test "note_exists?/3 (note_by_path_query) uses the live path index", %{user: u, vault: v} do
     assert_index(path_lookups(fn -> assert Notes.note_exists?(u, v, "A.md") end), @live_index)
   end
 
+  @tag :keyed_paths
   test "note_ids_for_paths/3 uses the live path index, with and without a vault", ctx do
     %{user: u, vault: v} = ctx
     assert_index(path_lookups(fn -> Notes.note_ids_for_paths(u, v, ["A.md"]) end), @live_index)
     assert_index(path_lookups(fn -> Notes.note_ids_for_paths(u, nil, ["A.md"]) end), @live_index)
   end
 
+  @tag :keyed_paths
   test "rename's claim check (note_ids_at) uses the live path index", %{user: u, vault: v} do
     sqls = path_lookups(fn -> {:ok, _} = Notes.rename_note(u, v, "A.md", "B.md") end)
     assert_index(sqls, @live_index)

@@ -2241,7 +2241,7 @@ defmodule Engram.NotesTest do
       %{user: user, vault: vault}
     end
 
-    test "populates path_hmac, path_ciphertext, path_nonce", %{user: user, vault: vault} do
+    test "stores the encrypted name and folder row, no path", %{user: user, vault: vault} do
       {:ok, note} =
         Engram.Notes.upsert_note(
           user,
@@ -2253,12 +2253,9 @@ defmodule Engram.NotesTest do
           actor: "api"
         )
 
-      {:ok, filter_key} = Engram.Crypto.dek_filter_key(user)
-      expected_hmac = Engram.Crypto.hmac_field(filter_key, "projects/q3/secret.md")
-
-      assert note.path_hmac == expected_hmac
-      assert is_binary(note.path_ciphertext)
-      assert byte_size(note.path_nonce) == 12
+      row = Engram.Fixtures.raw_note!(note.id)
+      Engram.Fixtures.assert_stored_at!(user, row, "projects/q3/secret.md")
+      assert byte_size(row.name_nonce) == 12
     end
 
     test "populates folder_hmac, folder_ciphertext, folder_nonce", %{user: user, vault: vault} do
@@ -2348,11 +2345,11 @@ defmodule Engram.NotesTest do
                  actor: "api"
                )
 
-      assert is_binary(note.path_hmac),
-             "path_hmac must be set — Phase B must not silently skip for no-DEK user"
-
-      assert is_binary(note.path_ciphertext)
-      assert byte_size(note.path_nonce) == 12
+      # Encrypted under the DEK the write provisioned, not silently skipped.
+      user = Engram.Repo.reload!(raw_user)
+      row = Engram.Fixtures.raw_note!(note.id)
+      Engram.Fixtures.assert_stored_at!(user, row, "secure/file.md")
+      assert byte_size(row.name_nonce) in [12, 13]
     end
   end
 
@@ -2632,11 +2629,11 @@ defmodule Engram.NotesTest do
           Engram.Fixtures.raw_note(before.id)
         end)
 
-      {:ok, filter_key} = Engram.Crypto.dek_filter_key(user)
-      assert after_row.path_hmac == Engram.Crypto.hmac_field(filter_key, "New/Note.md")
+      Engram.Fixtures.assert_stored_at!(user, after_row, "New/Note.md")
       # Release Q2: a note carries no folder hash.
       assert after_row.folder_hmac == nil
-      refute after_row.path_hmac == before.path_hmac
+      # The rename is the folder row's: the note points at the same one.
+      assert after_row.folder_ref_id == before.folder_ref_id
     end
   end
 
@@ -2664,10 +2661,10 @@ defmodule Engram.NotesTest do
       refute "Old" in names
     end
 
-    test "renames a marker-only folder", %{user: user, vault: vault} do
+    test "renames an empty folder", %{user: user, vault: vault} do
       {:ok, _} = Notes.create_folder_marker(user, vault, "LonelyOld")
 
-      {:ok, _count} = Notes.rename_folder(user, vault, "LonelyOld", "LonelyNew")
+      {:ok, %{folders: 1}} = Engram.Folders.rename(user, vault, "LonelyOld", "LonelyNew")
 
       {:ok, folders} = Notes.list_folders_with_counts(user, vault)
       names = Enum.map(folders, & &1.folder)
@@ -2702,9 +2699,8 @@ defmodule Engram.NotesTest do
           Engram.Fixtures.raw_note(before.id)
         end)
 
-      {:ok, filter_key} = Engram.Crypto.dek_filter_key(user)
-      assert after_row.path_hmac == Engram.Crypto.hmac_field(filter_key, "Folder/New.md")
-      refute after_row.path_hmac == before.path_hmac
+      Engram.Fixtures.assert_stored_at!(user, after_row, "Folder/New.md")
+      refute after_row.name_hmac == before.name_hmac
     end
   end
 
@@ -2818,17 +2814,19 @@ defmodule Engram.NotesTest do
   # delete_folder/3 (cascading)
   # ---------------------------------------------------------------------------
 
-  describe "delete_folder/3" do
-    test "soft-deletes an empty folder marker", %{user: user, vault: vault} do
+  # A user's folder delete is `Folders.delete/4`: on prod the folder is its
+  # `folders` row, which `Notes.delete_folder/3` (notes only) leaves.
+  describe "folder delete" do
+    test "deletes an empty folder", %{user: user, vault: vault} do
       {:ok, _marker} = Notes.create_folder_marker(user, vault, "Empty")
 
-      assert {:ok, %{deleted: 1}} = Notes.delete_folder(user, vault, "Empty")
+      assert {:ok, %{notes: 0}} = Engram.Folders.delete(user, vault, "Empty")
 
       {:ok, folders} = Notes.list_folders_with_counts(user, vault)
       refute "Empty" in Enum.map(folders, & &1.folder)
     end
 
-    test "cascades through folder marker and direct child notes", %{user: user, vault: vault} do
+    test "cascades through the folder and its direct child notes", %{user: user, vault: vault} do
       {:ok, _marker} = Notes.create_folder_marker(user, vault, "Doomed")
 
       {:ok, _} =
@@ -2843,7 +2841,7 @@ defmodule Engram.NotesTest do
           actor: "api"
         )
 
-      assert {:ok, %{deleted: 2}} = Notes.delete_folder(user, vault, "Doomed")
+      assert {:ok, %{notes: 1}} = Engram.Folders.delete(user, vault, "Doomed", recursive: true)
 
       assert {:error, :not_found} = Notes.get_note(user, vault, "Doomed/a.md")
 
@@ -2851,7 +2849,7 @@ defmodule Engram.NotesTest do
       refute "Doomed" in Enum.map(folders, & &1.folder)
     end
 
-    test "cascades through nested subfolders (marker + sub-marker + nested note)",
+    test "cascades through nested subfolders (folder + subfolder + nested note)",
          %{user: user, vault: vault} do
       {:ok, _} = Notes.create_folder_marker(user, vault, "a")
       {:ok, _} = Notes.create_folder_marker(user, vault, "a/b")
@@ -2868,7 +2866,7 @@ defmodule Engram.NotesTest do
           actor: "api"
         )
 
-      assert {:ok, %{deleted: 3}} = Notes.delete_folder(user, vault, "a")
+      assert {:ok, %{notes: 1}} = Engram.Folders.delete(user, vault, "a", recursive: true)
 
       assert {:error, :not_found} = Notes.get_note(user, vault, "a/b/c.md")
 
@@ -2895,19 +2893,22 @@ defmodule Engram.NotesTest do
           actor: "api"
         )
 
-      assert {:ok, %{deleted: 1}} = Notes.delete_folder(user, vault, "Proj")
+      assert {:ok, %{notes: 0}} = Engram.Folders.delete(user, vault, "Proj", recursive: true)
+      assert {:ok, ["Projects"]} = Notes.list_explicit_folders(user, vault)
 
       # Projects/keep.md must still be readable.
       assert {:ok, %{path: "Projects/keep.md"}} =
                Notes.get_note(user, vault, "Projects/keep.md")
     end
 
-    test "idempotent: re-deleting an already-deleted folder returns {:ok, %{deleted: 0}}",
+    test "idempotent: re-deleting an already-deleted folder deletes nothing",
          %{user: user, vault: vault} do
       {:ok, _} = Notes.create_folder_marker(user, vault, "Once")
-      {:ok, %{deleted: 1}} = Notes.delete_folder(user, vault, "Once")
+      {:ok, _} = Notes.upsert_note(user, vault, %{path: "Once/a.md"}, actor: "api")
+      assert {:ok, %{notes: 1}} = Engram.Folders.delete(user, vault, "Once", recursive: true)
+      assert {:ok, []} = Notes.list_explicit_folders(user, vault)
 
-      assert {:ok, %{deleted: 0}} = Notes.delete_folder(user, vault, "Once")
+      assert {:ok, %{notes: 0}} = Engram.Folders.delete(user, vault, "Once", recursive: true)
     end
 
     test "returns {:ok, %{deleted: 0}} for nonexistent folder", %{user: user, vault: vault} do
@@ -2960,7 +2961,7 @@ defmodule Engram.NotesTest do
       # Drain the upsert broadcast emitted by upsert_note/3.
       assert_receive %Phoenix.Socket.Broadcast{event: "note_changed"}
 
-      assert {:ok, %{deleted: 2}} = Notes.delete_folder(user, vault, "Watched")
+      assert {:ok, %{notes: 1}} = Engram.Folders.delete(user, vault, "Watched", recursive: true)
 
       assert_receive %Phoenix.Socket.Broadcast{
         event: "note_changed",

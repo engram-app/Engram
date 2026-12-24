@@ -14,6 +14,10 @@ defmodule Engram.Folders.FullPathHmacRetiredTest do
   """
   use Engram.DataCase, async: false
 
+  # Tagged: the marker writes' stamp (0; a row made with markers stopped takes
+  # the vault's seq).
+  setup {Engram.Fixtures, :shape_by_tag}
+
   alias Engram.Crypto.UserDekRotation
   alias Engram.DataMigrations.FolderTable
   alias Engram.Folders
@@ -121,14 +125,11 @@ defmodule Engram.Folders.FullPathHmacRetiredTest do
       Repo.query!("SELECT count(*) FROM folders WHERE user_id = $1", [Ecto.UUID.dump!(user.id)])
 
     assert rows > 5
-    assert explicit_folders(user, vault) == ["E/F"]
+    assert Engram.Fixtures.explicit_folders(user, vault) == ["E/F"]
   end
 
   defp close_reconcile_ledger!,
     do: Engram.DataMigrations.mark_done("explicit_folder_reconcile", 1)
-
-  defp explicit_folders(user, vault),
-    do: elem(Notes.list_explicit_folders(user, vault), 1) |> Enum.sort()
 
   defp explicit_seqs(user_id) do
     Repo.query!(
@@ -153,7 +154,7 @@ defmodule Engram.Folders.FullPathHmacRetiredTest do
     close_reconcile_ledger!()
     Engram.ReleaseIReconcile.run!()
 
-    assert explicit_folders(user, vault) == ["Ghost"]
+    assert Engram.Fixtures.explicit_folders(user, vault) == ["Ghost"]
     assert explicit_seqs(user.id) == [0]
   end
 
@@ -198,6 +199,7 @@ defmodule Engram.Folders.FullPathHmacRetiredTest do
   # Delta review L3: a restore with markers written revives the row in one
   # leg and re-creates its marker (which stamps) in another; the revive
   # itself stamps, so a failed marker leg leaves no unstamped row.
+  @tag :mid_upgrade_shape
   test "a revived explicit row is stamped by the revive itself", %{user: user, vault: vault} do
     {:ok, %{folders: [%{id: id}]}} = Notes.create_folder_markers(user, vault, ["Rev"])
     op = Ecto.UUID.generate()
@@ -221,6 +223,7 @@ defmodule Engram.Folders.FullPathHmacRetiredTest do
   # self-host whose `folder_table` ledger is open, so `MarkerStop` is off) and
   # the rows `FolderTable` makes explicit from markers are stamped as written:
   # the boot stamp ran before them.
+  @tag :mid_upgrade_shape
   test "rows J makes explicit from a marker are stamped", %{user: user, vault: vault} do
     Engram.ServiceConfig.put_override(:folder_marker_stop, true)
     Engram.ServiceConfig.put_override(:explicit_folders_ledger, :read)

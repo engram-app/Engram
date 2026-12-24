@@ -143,6 +143,7 @@ Defaults: REST 500, MCP 200; hard max 1,000 (`Engram.Batch`). Rows come in **id 
 not title; a client that wants title order sorts the concatenated pages. A client that
 sends no cursor gets the first page only, so it must read `truncated`. Cursors are
 signed, bound to user, vault and (for folder notes) folder, and never expire. A bad
-cursor is `400 invalid_cursor`. MCP sends attachments and subfolders on page one only.
+cursor is `400 invalid_cursor`. MCP lists attachments, then subfolders, then notes under one
+cursor, and ends a page early at `Engram.MCP.Page.max_bytes/0`.
 `GET /api/sync/quiescence` reads at most `Batch.quiescence_cap` pending checkpoints; past
 it `checkpoints_capped` is true and `pending_checkpoints` is at least 1 (never "quiet").
