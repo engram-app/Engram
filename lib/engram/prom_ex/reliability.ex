@@ -89,7 +89,7 @@ defmodule Engram.PromEx.Reliability do
       `..._attachment_download_target_total`, tags `[:result]`: each MCP
       download answer (`ready`, `preparing`, or why the server route was
       named: `disabled`, `empty`, `too_large`, `unverified`, `budget`,
-      `failed`); spec 2026-12-24. `[:engram, :attachments, :download_copy]` →
+      `behind`, `gone`, `failed`); spec 2026-12-24. `[:engram, :attachments, :download_copy]` →
       `..._attachment_download_copy_total` and `_bytes_total`, tags
       `[:result]` (`ready`, `stale`, `failed`).
       `[:engram, :attachments, :download_copy_deleted]` →

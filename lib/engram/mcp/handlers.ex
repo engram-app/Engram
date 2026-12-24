@@ -1035,7 +1035,8 @@ defmodule Engram.MCP.Handlers do
              Per part: openssl dgst -sha256 -binary | base64
           3. POST #{base}/api/attachment-uploads/staged/<upload_id>/complete -> 202 sealing (or 200 if identical).
              Poll GET #{base}/api/attachment-uploads/<upload_id> until committed.
-          Up to #{staged_max} bytes. 429 too_many_uploads: retry after the Retry-After seconds.
+          Up to #{staged_max} bytes. 429 too_many_uploads: DELETE any session you gave up on,
+          then retry after the Retry-After seconds; after two 429s in a row use the fallback below.
           409 staged_unavailable, or a network error reaching the storage host:
           DELETE any open session and use the fallback for the file's size below.
 
@@ -1154,7 +1155,13 @@ defmodule Engram.MCP.Handlers do
       }
 
       case DownloadCopies.request(user, vault, att, wait_until: deadline) do
-        {:ready, %{url: url, expires_at: expires_at}} ->
+        {:ready, %{url: url, expires_at: expires_at} = ready} ->
+          payload =
+            Map.merge(payload, %{
+              "size_bytes" => ready.size_bytes,
+              "mime_type" => ready.mime_type
+            })
+
           {:ok, direct_target_text(url, expires_at, payload),
            Map.merge(payload, %{
              "url" => url,
@@ -3158,8 +3165,6 @@ defmodule Engram.MCP.Handlers do
           mode: mode,
           scope: scope,
           bytes: page_bytes(args),
-          # One wait for the whole call, however many paths are files.
-          wait_until: DownloadCopies.wait_deadline(),
           # The text block already holds the YAML, and parsing can be slow.
           properties?: mode == :plain or args["format"] in ["json", "both"]
         }
@@ -3350,11 +3355,12 @@ defmodule Engram.MCP.Handlers do
   defp missing_entry(path),
     do: {"Note not found: #{path}", %{"path" => path, "found" => false}}
 
-  # A path with no note may be a file: say where to download it.
+  # A path with no note may be a file: say where to download it. No wait for
+  # its copy: this call is one transaction, so its job starts after it.
   defp attachment_entry(ctx, path) do
     with false <- Path.extname(path) in ["", ".md", ".canvas"],
          {text, target} <-
-           (case attachment_target(ctx.user, ctx.vault, path, ctx.wait_until) do
+           (case attachment_target(ctx.user, ctx.vault, path, :no_wait) do
               {:ok, text, target} ->
                 {text, Map.delete(target, "path")}
 

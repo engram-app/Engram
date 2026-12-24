@@ -72,6 +72,9 @@ defmodule Engram.Attachments.DownloadCopiesTest do
         skip_tenant_check: true
       )
 
+  defp jobs(worker),
+    do: Repo.all(from(j in Oban.Job, where: j.worker == ^inspect(worker)))
+
   defp args(copy), do: %{"copy_id" => copy.id, "user_id" => copy.user_id}
 
   defp run_copy(copy),
@@ -196,6 +199,16 @@ defmodule Engram.Attachments.DownloadCopiesTest do
       assert :ok = drop(old)
       refute InMemory.staged?(old.object_key)
       assert InMemory.staged?(new.object_key)
+    end
+
+    # The caller read the row before the overwrite; the copy is of the new one.
+    test "a request holding the old row keeps and serves the new version's copy", ctx do
+      old = upload!(ctx, "version one")
+      {_url, copy} = ready!(ctx, upload!(ctx, "version two, longer"))
+
+      assert {:ready, %{url: url, size_bytes: 19}} = request(ctx, old)
+      assert {:ok, "version two, longer"} = InMemory.get_presigned(url)
+      assert %{dropped_at: nil} = Repo.reload!(copy, skip_tenant_check: true)
     end
 
     test "a file overwritten before the job ran is not copied", ctx do
@@ -389,6 +402,63 @@ defmodule Engram.Attachments.DownloadCopiesTest do
       refute InMemory.multipart_open?(copy.object_key, bucket: @bucket)
     end
 
+    # A raise or a kill on the last attempt never reaches `give_up/1`.
+    test "a crash on the last attempt sends the agent to the server at once", ctx do
+      :ok = HookedStorage.install()
+      att = upload!(ctx, random_text(@part + 5))
+      assert {:preparing, _} = request(ctx, att)
+
+      HookedStorage.hook({:upload_part, 5}, fn _ -> raise DBConnection.ConnectionError, "gone" end)
+
+      for _ <- 1..4, do: Oban.drain_queue(queue: :attachment_copy, with_scheduled: true)
+      assert [%{state: "discarded"}] = jobs(CopyAttachment)
+
+      assert :server = request(ctx, att)
+      assert [%{failed_at: %DateTime{}}] = copies()
+    end
+
+    # The other run finishes at whichever storage call this one makes first.
+    test "a duplicate run leaves the ready copy's object", ctx do
+      :ok = HookedStorage.install()
+      bytes = random_text(@part + 5)
+      att = upload!(ctx, bytes)
+      assert {:preparing, _} = request(ctx, att)
+      [copy] = copies()
+
+      other_run = fn _ ->
+        for call <- [{:delete, 2}, {:start_multipart, 2}], do: HookedStorage.unhook(call)
+        assert :ok = run_copy(copy)
+        :pass
+      end
+
+      HookedStorage.hook({:delete, 2}, other_run)
+      HookedStorage.hook({:start_multipart, 2}, other_run)
+
+      assert :ok = run_copy(copy)
+      assert {:ready, %{url: url}} = request(ctx, att)
+      assert {:ok, ^bytes} = InMemory.get_presigned(url)
+      refute InMemory.multipart_open?(copy.object_key, bucket: @bucket)
+    end
+
+    # An upload another run aborted must not take the finished object with it.
+    test "a run whose upload was aborted leaves the ready copy's object", ctx do
+      :ok = HookedStorage.install()
+      bytes = random_text(@part + 5)
+      att = upload!(ctx, bytes)
+      assert {:preparing, _} = request(ctx, att)
+      [copy] = copies()
+
+      HookedStorage.hook({:upload_part, 5}, fn _ ->
+        HookedStorage.unhook({:upload_part, 5})
+        assert :ok = run_copy(copy)
+        :pass
+      end)
+
+      _ = run_copy(copy)
+      assert {:ready, %{url: url}} = request(ctx, att)
+      assert {:ok, ^bytes} = InMemory.get_presigned(url)
+    end
+
     test "a copy no worker made in time is given up", ctx do
       att = upload!(ctx, "bytes")
       assert {:preparing, _} = request(ctx, att)
@@ -430,6 +500,82 @@ defmodule Engram.Attachments.DownloadCopiesTest do
       for att <- atts, do: assert({:preparing, _} = request(ctx, att))
       assert length(copies()) == DownloadCopies.max_preparing()
     end
+  end
+
+  describe "sharing the slots" do
+    defp age_jobs!(copy_id, seconds) do
+      Repo.update_all(
+        from(j in Oban.Job, where: fragment("?->>'copy_id'", j.args) == ^copy_id),
+        set: [scheduled_at: DateTime.add(DateTime.utc_now(), -seconds)]
+      )
+    end
+
+    defp running!(copy, at) do
+      Repo.update_all(
+        from(j in Oban.Job,
+          where:
+            j.worker == "Engram.Workers.CopyAttachment" and
+              fragment("?->>'copy_id'", j.args) == ^copy.id
+        ),
+        set: [state: "executing", attempted_at: at]
+      )
+    end
+
+    test "with every slot taken the server route answers, queueing nothing", ctx do
+      waiting = upload!(ctx, "waiting")
+      assert {:preparing, _} = request(ctx, waiting)
+      [copy] = copies()
+      next = upload!(ctx, "next", "b.pdf")
+
+      age_jobs!(copy.id, 3)
+      assert {:preparing, _} = request(ctx, waiting)
+      age_jobs!(copy.id, 10)
+      assert :server = request(ctx, next)
+      assert :server = request(ctx, waiting)
+      assert [_] = copies()
+
+      # Running is not waiting.
+      running!(copy, DateTime.utc_now())
+      assert {:preparing, _} = request(ctx, waiting)
+      assert {:preparing, _} = request(ctx, next)
+    end
+
+    test "a user's second copy waits its turn without holding a slot", ctx do
+      for p <- ["a.pdf", "b.pdf"], do: request(ctx, upload!(ctx, p, p))
+      [first, second] = copies()
+      now = DateTime.utc_now()
+      running!(first, DateTime.add(now, -1))
+
+      assert {:snooze, 2} = run_copy(second)
+      assert [_, %{ready_at: nil, dropped_at: nil}] = copies()
+      # The one that started first is not held up by the later one.
+      refute DownloadCopies.wait_turn?(args(first), DateTime.add(now, -1))
+      # A run a deploy cut hours ago holds nobody up.
+      running!(first, DateTime.add(now, -7_200))
+      assert :ok = run_copy(second)
+    end
+
+    test "another user's copy does not hold it up", ctx do
+      assert {:preparing, _} = request(ctx, upload!(ctx, "bytes"))
+      [copy] = copies()
+      running!(copy, DateTime.add(DateTime.utc_now(), -1))
+
+      args = %{"copy_id" => Ecto.UUID.generate(), "user_id" => Ecto.UUID.generate()}
+      refute DownloadCopies.wait_turn?(args, DateTime.utc_now())
+    end
+  end
+
+  test "a delete of many files queues its drop jobs in one statement", ctx do
+    paths = for i <- 1..5, do: "f#{i}.pdf"
+    for p <- paths, do: request(ctx, upload!(ctx, p, p))
+
+    {_, inserts} =
+      Engram.ObanInsertCount.count(fn ->
+        Repo.with_tenant!(ctx.user.id, fn -> DownloadCopies.drop_vault(ctx.vault.id) end)
+      end)
+
+    assert inserts == 1
+    assert Enum.all?(copies(), & &1.dropped_at)
   end
 
   describe "the tools" do

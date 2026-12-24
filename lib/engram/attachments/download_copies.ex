@@ -41,6 +41,7 @@ defmodule Engram.Attachments.DownloadCopies do
   alias Engram.Attachments.DownloadCopy
   alias Engram.Attachments.Format
   alias Engram.Attachments.Uploads
+  alias Engram.Jobs
   alias Engram.Logger.Metadata
   alias Engram.Repo
   alias Engram.ServiceConfig
@@ -69,6 +70,14 @@ defmodule Engram.Attachments.DownloadCopies do
   @keep_rows_s 7200
   @page 100
   @poll_ms 250
+  # The queue is behind once its oldest waiting job has waited this long: no
+  # slot is free, so the server route answers instead.
+  @lane_wait_s 5
+  # A copy waiting this long for the user's own earlier one, or between
+  # retries, goes through the server too.
+  @own_wait_s 60
+  @queue "attachment_copy"
+  @unfinished ~w(available scheduled executing retryable)
 
   @outcome_event [:engram, :attachments, :download_copy]
   @request_event [:engram, :attachments, :download_target]
@@ -76,7 +85,13 @@ defmodule Engram.Attachments.DownloadCopies do
   @age_event [:engram, :attachments, :download_copy_age]
 
   @type answer ::
-          {:ready, %{url: String.t(), expires_at: DateTime.t()}}
+          {:ready,
+           %{
+             url: String.t(),
+             expires_at: DateTime.t(),
+             size_bytes: pos_integer(),
+             mime_type: String.t() | nil
+           }}
           | {:preparing, pos_integer()}
           | :server
 
@@ -115,14 +130,18 @@ defmodule Engram.Attachments.DownloadCopies do
   How the caller, already authorized for `vault`, downloads its live row
   `att` (from `Attachments.get_attachment_meta/3`):
 
-    * `{:ready, %{url, expires_at}}`: a presigned GET of the plaintext;
+    * `{:ready, target}`: a presigned GET of the plaintext, with the size
+      and type of the version it serves (`att` may have been overwritten
+      since the caller read it);
     * `{:preparing, seconds}`: ask again after that long;
     * `:server`: use `GET /api/attachments/*path` (off, an empty file, a
       file too large to copy, one still being verified, a spent hourly
-      budget, or a copy that just failed).
+      budget, no free worker slot, or a copy that just failed).
 
-  `:wait_until` (monotonic ms) bounds the wait for a new copy; the default
-  is `wait_deadline/0`.
+  `:wait_until` (monotonic ms, or `:no_wait`) bounds the wait for a new copy; the default
+  is `wait_deadline/0`. Inside a transaction it never waits: the row and its
+  job are invisible to the worker until the commit, so waiting could only
+  hold the connection and the user's lock for nothing.
   """
   @spec request(map(), map(), Attachment.t(), keyword()) :: answer()
   def request(user, vault, %Attachment{} = att, opts \\ []) do
@@ -130,11 +149,13 @@ defmodule Engram.Attachments.DownloadCopies do
       if enabled?() do
         deadline = Keyword.get_lazy(opts, :wait_until, &wait_deadline/0)
 
-        with :ok <- copyable(att) do
-          user |> acquire(vault, att) |> await(user, vault, att, deadline) |> answer(att)
+        # Before the lock: most refusals need no database.
+        case copyable(att) do
+          :ok -> user |> acquire(vault, att) |> await(user, vault, deadline) |> answer()
+          refused -> answer({refused, att})
         end
       else
-        server(:disabled)
+        answer({{:server, :disabled}, att})
       end
 
     :telemetry.execute(@request_event, %{count: 1, bytes: att.size_bytes}, %{result: result})
@@ -148,42 +169,41 @@ defmodule Engram.Attachments.DownloadCopies do
       trunc(Application.get_env(:engram, :download_copy_wait_ms, 8_000))
   end
 
-  defp server(why), do: {why, :server}
-
   defp copyable(%Attachment{size_bytes: size} = att) do
     cond do
-      size < 1 -> server(:empty)
-      size > Direct.v3_hourly_plaintext_bytes() -> server(:too_large)
-      not Format.segmented?(att) and size > @max_whole_bytes -> server(:too_large)
-      Attachments.servable(att) != :ok -> server(:unverified)
+      size < 1 -> {:server, :empty}
+      size > Direct.v3_hourly_plaintext_bytes() -> {:server, :too_large}
+      not Format.segmented?(att) and size > @max_whole_bytes -> {:server, :too_large}
+      Attachments.servable(att) != :ok -> {:server, :unverified}
       true -> :ok
     end
   end
 
   # Polls a copy in the making until it is decided or the deadline passes.
   # Holds no connection while it sleeps.
-  defp await({:preparing, %DownloadCopy{} = copy}, user, vault, att, deadline) do
-    left = deadline - System.monotonic_time(:millisecond)
+  defp await({{:preparing, %DownloadCopy{} = copy}, att}, user, vault, deadline) do
+    # Monotonic time may be negative: "no wait" is not a number.
+    left = if deadline == :no_wait, do: 0, else: deadline - System.monotonic_time(:millisecond)
 
-    if left > 0 do
+    if left > 0 and not Repo.in_transaction?() do
       Process.sleep(min(@poll_ms, left))
 
       case load(copy.user_id, copy.id) do
         %DownloadCopy{ready_at: nil, dropped_at: nil} = copy ->
-          await({:preparing, copy}, user, vault, att, deadline)
+          await({{:preparing, copy}, att}, user, vault, deadline)
 
         # Ready, or gone: only `acquire/3` hands out a URL.
         _ ->
           acquire(user, vault, att)
       end
     else
-      {:preparing, copy}
+      {{:preparing, copy}, att}
     end
   end
 
-  defp await(other, _user, _vault, _att, _deadline), do: other
+  defp await(other, _user, _vault, _deadline), do: other
 
-  defp answer({:ready, copy}, att) do
+  defp answer({{:ready, copy}, att}) do
     url =
       Storage.adapter().sign_url(
         copy.object_key,
@@ -191,11 +211,18 @@ defmodule Engram.Attachments.DownloadCopies do
           Storage.staging_opts()
       )
 
-    {:ready, {:ready, %{url: url, expires_at: copy.expires_at}}}
+    target = %{
+      url: url,
+      expires_at: copy.expires_at,
+      size_bytes: att.size_bytes,
+      mime_type: att.mime_type
+    }
+
+    {:ready, {:ready, target}}
   end
 
-  defp answer({:preparing, _copy}, att), do: {:preparing, {:preparing, retry_after(att)}}
-  defp answer({:server, why}, _att), do: server(why)
+  defp answer({{:preparing, _copy}, att}), do: {:preparing, {:preparing, retry_after(att)}}
+  defp answer({{:server, why}, _att}), do: {why, :server}
 
   # About 50 MB a second, so a large file is not polled every 5 s.
   defp retry_after(att), do: att.size_bytes |> div(50_000_000) |> max(5) |> min(60)
@@ -213,12 +240,15 @@ defmodule Engram.Attachments.DownloadCopies do
 
   # The live copy of the object `att` names, its life extended for one more
   # URL, or a new one with its job, under the user's lock: `{:ready, copy}`,
-  # `{:preparing, copy | nil}` or `{:server, why}`.
+  # `{:preparing, copy | nil}` or `{:server, why}`, with the row it is of. The
+  # row is read again here: the caller's may be from before an overwrite, and
+  # judging by it would drop the copy of the newer version.
   defp acquire(user, vault, att) do
     {:ok, result} =
       Repo.with_tenant(user.id, fn ->
         :ok = Repo.advisory_lock!("attachment_download_copy:" <> user.id)
         now = DateTime.utc_now(:second)
+        att = Repo.one(live_row(user.id, vault.id, att.id)) || %{att | storage_key: nil}
 
         {current, stale} =
           from(c in DownloadCopy,
@@ -229,7 +259,13 @@ defmodule Engram.Attachments.DownloadCopies do
 
         # Copies of a version the file no longer has.
         :ok = drop_ids(Enum.map(stale, & &1.id))
-        current(List.first(current), user, vault, att, now)
+
+        with true <- is_binary(att.storage_key) || {:server, :gone},
+             :ok <- copyable(att) do
+          {current(List.first(current), user, vault, att, now), att}
+        else
+          refused -> {refused, att}
+        end
       end)
 
     result
@@ -246,6 +282,9 @@ defmodule Engram.Attachments.DownloadCopies do
           use_.bytes + att.size_bytes > Direct.v3_hourly_plaintext_bytes() ->
         {:server, :budget}
 
+      behind?(now) ->
+        {:server, :behind}
+
       # Its own files are ahead in the queue: ask again.
       use_.preparing >= @max_preparing ->
         {:preparing, nil}
@@ -256,12 +295,23 @@ defmodule Engram.Attachments.DownloadCopies do
   end
 
   defp current(%DownloadCopy{ready_at: nil} = copy, _user, _vault, _att, now) do
-    if past?(copy.expires_at, now) do
-      # No worker finished it in time.
-      :ok = fail_ids([copy.id])
-      {:server, :failed}
-    else
-      {:preparing, copy}
+    state = job_state(copy)
+
+    cond do
+      # Its job is gone (discarded after a crash or a kill on the last
+      # attempt, which never reaches `give_up/1`), or no worker made it in
+      # time. Unless it became ready since the read above.
+      state == nil or past?(copy.expires_at, now) ->
+        if fail(copy), do: {:server, :failed}, else: {:preparing, copy}
+
+      state == "executing" ->
+        {:preparing, copy}
+
+      past?(DateTime.add(copy.inserted_at, @own_wait_s), now) or behind?(now) ->
+        {:server, :behind}
+
+      true ->
+        {:preparing, copy}
     end
   end
 
@@ -283,6 +333,34 @@ defmodule Engram.Attachments.DownloadCopies do
         do: {:ready, %{copy | expires_at: expires}},
         else: current(nil, user, vault, att, now)
     end
+  end
+
+  # The state of the copy's unfinished job, nil when it has none.
+  defp job_state(copy) do
+    Repo.one(
+      from(j in Oban.Job,
+        where:
+          j.state in @unfinished and j.queue == @queue and
+            fragment("? @> ?", j.args, type(^%{"copy_id" => copy.id}, :map)),
+        select: j.state,
+        limit: 1
+      )
+    )
+  end
+
+  # Whether every slot is taken: the oldest job that is due and not running.
+  # A copy waiting for its own user's (`wait_turn?/2`) is `scheduled`, so one
+  # user's burst does not count. Oban's (state, queue, ...) index.
+  defp behind?(now) do
+    oldest =
+      Repo.one(
+        from(j in Oban.Job,
+          where: j.state == "available" and j.queue == @queue,
+          select: min(j.scheduled_at)
+        )
+      )
+
+    oldest != nil and DateTime.diff(now, oldest) > @lane_wait_s
   end
 
   # One statement over the user's last hours of copies (their own index).
@@ -338,6 +416,32 @@ defmodule Engram.Attachments.DownloadCopies do
   # ── The copy job ───────────────────────────────────────────────────
 
   @doc """
+  Whether the job of `args`, started at `at`, must wait: another copy of the
+  same user started before it and still runs. One at a time per user, so
+  nobody holds every slot. The order is total, so two that start together
+  never both wait. A job past its own timeout was cut by a deploy, not
+  running, and holds nobody up.
+  """
+  @spec wait_turn?(map(), DateTime.t()) :: boolean()
+  def wait_turn?(%{"copy_id" => id, "user_id" => user_id}, at) do
+    now = DateTime.utc_now()
+
+    from(j in Oban.Job,
+      where:
+        j.state == "executing" and j.queue == @queue and
+          fragment("?->>'user_id'", j.args) == ^user_id and
+          fragment("?->>'copy_id'", j.args) != ^id,
+      select: {j.attempted_at, fragment("?->>'copy_id'", j.args), j.args["size_bytes"]}
+    )
+    |> Repo.all()
+    |> Enum.any?(fn {started, other, size} ->
+      DateTime.diff(now, started, :millisecond) < CopyAttachment.timeout_ms(size) and
+        {DateTime.to_unix(started, :microsecond), other} <
+          {DateTime.to_unix(at, :microsecond), id}
+    end)
+  end
+
+  @doc """
   One run of a copy job: `:ok` once the copy is ready, or was dropped or
   superseded meanwhile (nothing left in storage), `{:error, reason}` to
   retry. A retry starts over.
@@ -371,16 +475,10 @@ defmodule Engram.Attachments.DownloadCopies do
   defp source(copy) do
     att =
       Repo.with_tenant!(copy.user_id, fn ->
-        Repo.one(
-          from(a in Attachment,
-            join: v in Vault,
-            on: v.id == a.vault_id and v.user_id == ^copy.user_id and is_nil(v.deleted_at),
-            where:
-              a.id == ^copy.attachment_id and a.user_id == ^copy.user_id and
-                a.vault_id == ^copy.vault_id and a.storage_key == ^copy.source_key and
-                is_nil(a.deleted_at)
-          )
-        )
+        copy.user_id
+        |> live_row(copy.vault_id, copy.attachment_id)
+        |> where([a], a.storage_key == ^copy.source_key)
+        |> Repo.one()
       end)
 
     with %Attachment{} <- att,
@@ -392,10 +490,22 @@ defmodule Engram.Attachments.DownloadCopies do
     end
   end
 
+  # The live row, in a live vault, of its owner.
+  defp live_row(user_id, vault_id, id) do
+    from(a in Attachment,
+      join: v in Vault,
+      on: v.id == a.vault_id and v.user_id == ^user_id and is_nil(v.deleted_at),
+      where:
+        a.id == ^id and a.user_id == ^user_id and a.vault_id == ^vault_id and
+          is_nil(a.deleted_at)
+    )
+  end
+
   defp copy(copy, user, att) do
     started = System.monotonic_time(:millisecond)
-    # An earlier attempt's upload.
-    _ = Uploads.clear_staging_object(copy.object_key, copy.s3_upload_id)
+    # An earlier attempt's upload. Never the object: a duplicate run may have
+    # finished it and made the copy ready since `copy` was read.
+    :ok = abort_upload(copy, copy.s3_upload_id)
 
     {writer, upload} = Store.open(copy.object_key, Storage.staging_bucket())
 
@@ -413,17 +523,33 @@ defmodule Engram.Attachments.DownloadCopies do
         end
 
       {:error, :dropped} ->
-        _ = Store.abort(upload)
+        :ok = abort_upload(copy, upload["upload_id"])
         lost(copy)
 
       {:error, reason} ->
-        _ = Store.abort(upload)
+        :ok = abort_upload(copy, upload["upload_id"])
         failed(copy, reason)
     end
   rescue
     # A storage call inside the writer. Its reason only: an exception's own
     # text could carry the key.
     e in InterruptedError -> {:error, {:storage, Metadata.safe_reason(e.reason)}}
+  end
+
+  # Best effort, and not `Store.abort/1`, which deletes the object when the
+  # upload is gone. What stays is on the row (the delete job aborts it) or
+  # falls to the bucket's lifecycle rule.
+  defp abort_upload(_copy, nil), do: :ok
+
+  defp abort_upload(copy, upload_id) do
+    _ =
+      Storage.adapter().abort_multipart_upload(
+        copy.object_key,
+        upload_id,
+        Storage.staging_opts()
+      )
+
+    :ok
   end
 
   # The object is gone for good: retrying cannot help.
@@ -614,10 +740,20 @@ defmodule Engram.Attachments.DownloadCopies do
   defp drop_ids([]), do: :ok
   defp drop_ids(ids), do: drop_where(dynamic([c], c.id in ^ids))
 
-  defp fail_ids(ids), do: drop_where(dynamic([c], c.id in ^ids), failed_at: now())
+  # `false`: it became ready, or was dropped, meanwhile.
+  defp fail(copy) do
+    drop_rows(dynamic([c], c.id == ^copy.id and is_nil(c.ready_at)), failed_at: now()) > 0
+  end
 
-  defp drop_where(where, set \\ []) do
-    {_n, copies} =
+  defp drop_where(where) do
+    _ = drop_rows(where, [])
+    :ok
+  end
+
+  # The number of copies dropped. One statement for the rows and one per
+  # chunk of jobs: a vault delete holds its lock here.
+  defp drop_rows(where, set) do
+    {n, copies} =
       Repo.update_all(
         from(c in DownloadCopy,
           where: is_nil(c.dropped_at),
@@ -627,11 +763,14 @@ defmodule Engram.Attachments.DownloadCopies do
         set: [dropped_at: now()] ++ set
       )
 
-    for {id, user_id} <- copies do
-      {:ok, _} = Oban.insert(DropDownloadCopy.new(%{"copy_id" => id, "user_id" => user_id}))
-    end
+    _ =
+      copies
+      |> Enum.map(fn {id, user_id} ->
+        DropDownloadCopy.new(%{"copy_id" => id, "user_id" => user_id})
+      end)
+      |> Jobs.insert_chunked()
 
-    :ok
+    n
   end
 
   defp now, do: DateTime.utc_now(:second)
@@ -706,14 +845,11 @@ defmodule Engram.Attachments.DownloadCopies do
     purge_rows(repo, DateTime.add(now, -@keep_rows_s))
   end
 
-  # Keyset pages over the rows with bytes, so one that keeps failing is
+  # Keyset pages over the overdue rows with bytes, so one that keeps failing is
   # visited once a run and never blocks the next.
   defp sweep_pages(repo, now, last) do
-    batch = Repo.cross_tenant(fn -> repo.all(page_query(last)) end)
-
-    for copy <- batch,
-        copy.dropped_at != nil or past?(delete_at(copy.expires_at), now),
-        do: _ = expire(%{"copy_id" => copy.id, "user_id" => copy.user_id})
+    batch = Repo.cross_tenant(fn -> repo.all(overdue_page(now, last)) end)
+    for copy <- batch, do: _ = expire(%{"copy_id" => copy.id, "user_id" => copy.user_id})
 
     case List.last(batch) do
       nil -> :ok
@@ -721,9 +857,12 @@ defmodule Engram.Attachments.DownloadCopies do
     end
   end
 
-  defp page_query(last) do
+  defp overdue_page(now, last) do
+    due = DateTime.add(now, -@grace_s)
+
     from(c in DownloadCopy,
       where: not is_nil(c.object_key),
+      where: not is_nil(c.dropped_at) or c.expires_at <= ^due,
       where: ^after_page(last),
       order_by: [asc: c.inserted_at, asc: c.id],
       limit: @page

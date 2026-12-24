@@ -11,8 +11,12 @@ defmodule Engram.Workers.CopyAttachment do
     * Queue `attachment_copy`, 2 per worker node: a person is waiting, so it
       never stands behind a v3 seal or verify.
     * Unique on `copy_id` (`Engram.Jobs`), `executing` included.
+    * One at a time per user: a second waits its turn as `scheduled`, so its
+      slot is free (`DownloadCopies.wait_turn?/2`).
     * Retries are quick (2, 4, 8 s): the agent is polling. The last failed
-      attempt ends the copy, and the server route serves the file.
+      attempt ends the copy, and the server route serves the file. A crash or
+      a kill there leaves a discarded job, which the next request reads as
+      failed.
   """
   use Oban.Worker,
     queue: :attachment_copy,
@@ -25,6 +29,7 @@ defmodule Engram.Workers.CopyAttachment do
   # A copy reads and writes one segment at a time, where a verify only
   # reads, several at once.
   @copy_factor 4
+  @turn_s 2
 
   @impl Oban.Worker
   def backoff(%Oban.Job{attempt: attempt}),
@@ -39,7 +44,13 @@ defmodule Engram.Workers.CopyAttachment do
     do: min(@copy_factor * VerifyAttachment.timeout_ms(size), Engram.Jobs.longest_timeout())
 
   @impl Oban.Worker
-  def perform(%Oban.Job{args: args, attempt: attempt, max_attempts: max}) do
+  def perform(%Oban.Job{args: args, attempted_at: at} = job) do
+    if DownloadCopies.wait_turn?(args, at || DateTime.utc_now()),
+      do: {:snooze, @turn_s},
+      else: run(job)
+  end
+
+  defp run(%Oban.Job{args: args, attempt: attempt, max_attempts: max}) do
     case DownloadCopies.run(args) do
       {:error, _} = err when attempt >= max ->
         _ = DownloadCopies.give_up(args)

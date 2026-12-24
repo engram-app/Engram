@@ -20,15 +20,15 @@ Code: `Engram.Attachments.DownloadCopies` (life cycle),
 
 | # | Decision | Why |
 |---|---|---|
-| D1 | **A worker decrypts, never a web node.** Own queue `attachment_copy`, 2 per worker node. | The point of the change. An agent waits, so it must not queue behind a v3 seal. |
+| D1 | **A worker decrypts, never a web node.** Own queue `attachment_copy`, 2 per worker node. | The point of the change. An agent waits, so it must not queue behind a v3 seal. One copy at a time per user (a second waits as `scheduled`, holding no slot), so nobody takes both. |
 | D2 | **One decrypt path**: `Attachments.load_content/3`, which every download uses (formats 1, 2, 3), written out through the export archive writer (`Accounts.Export.Store`). | No second reader to keep right. v2 and v3 hold one 8 MiB segment plus one part. |
 | D3 | **Format 1 files over 32 MiB stay on the server route.** | v1 is one sealed blob, opened whole: memory is not bounded by a segment. |
-| D4 | **The call waits up to 8 s, then answers `attachment_preparing`** with a retry time (5 to 60 s by size). `read_notes` shares one wait over all its paths. | Most files are ready within the wait. An error result, because the tool's output schema requires `url` and strict clients refuse a success without it. |
+| D4 | **The call waits up to 8 s, then answers `attachment_preparing`** with a retry time (5 to 60 s by size). `get_attachment_download_target` runs outside the MCP request transaction, or the worker could not see its job. `read_notes` is one transaction, so it queues the copy and answers "preparing" at once. A request inside any transaction never sleeps. | Most files are ready within the wait. An error result, because the tool's output schema requires `url` and strict clients refuse a success without it. |
 | D5 | **A copy is reused for 1 h.** Each answer signs a fresh 600 s URL and moves the delete to its expiry plus 5 min. | A repeat download costs no decrypt. The bound keeps plaintext from living on through polling: about 75 min at most. |
 | D6 | **The version is the row's `storage_key`**, fresh on every write and kept by a move. A copy matches only the key the row has now, at request and again at job time. | An overwritten file is never served from an old copy. |
 | D7 | **Budget per user, rolling hour: 20 GiB and 600 copies; 20 in the making at once.** Past the hour's budget the server route answers; past 20 the agent is told to wait. | Same byte budget as direct uploads. Never an outage, only the old path. |
 | D8 | **The URL has no file name.** `response-content-disposition=attachment`, the stored content type (octet-stream when malformed), `private, no-store`. | Signed query values reach S3 access logs, and names are encrypted at rest. The tool result already gives the path. |
-| D9 | **The server route is the fallback everywhere**: flag off, no staging bucket (self-host), an empty file, a file still being verified, over 20 GiB, a copy that failed in the last 5 min. Each direct answer also names it. | Some sandboxes cannot reach the storage host. |
+| D9 | **The server route is the fallback everywhere**: flag off, no staging bucket (self-host), an empty file, a file still being verified, over 20 GiB, a copy that failed in the last 5 min, no free slot (the oldest due job has waited over 5 s), or a copy that has waited 60 s for the user's own earlier one. Each direct answer also names it. | Some sandboxes cannot reach the storage host. |
 | D10 | **The published `get_attachment_download_target` schema and fields do not change**; the fallback, the expiry and "send no authorization header" are in its text. `read_notes` also returns them as fields. | ChatGPT holds the published tool list, and strict clients check replies against it. |
 
 ## 3. Life of a copy
@@ -36,7 +36,8 @@ Code: `Engram.Attachments.DownloadCopies` (life cycle),
 1. The tool authorizes the vault as today and loads the live row.
 2. Under the user's advisory lock it finds the live copy for (attachment,
    `storage_key`), or inserts a row, its copy job and a delete job at the
-   deadline, in one transaction.
+   deadline, in one transaction. The file's row is read again under the lock,
+   so a request that raced an overwrite serves the new version.
 3. The job re-reads row, owner and vault under the tenant, checks the version
    and the verify state, streams the file into one multipart upload, checks
    the byte count and marks the copy ready.
@@ -80,13 +81,14 @@ the accepted trade.
 | Case | Result |
 |---|---|
 | Worker killed mid-copy | Oban retries, aborts the old upload and starts over. |
+| Crash or timeout on the last attempt | The job is discarded; the next request finds no unfinished job, ends the copy and names the server route. |
 | Copy dropped while the job writes | The job stops at the next segment. If it had already finished the object, it restores the pointer and deletes it. |
 | Vault or account purged while the job writes | The row is gone; the job deletes its own object. |
-| Two runs of one copy (rescued job) | Same key and same bytes; "ready" is set once, and the loser leaves the object. |
+| Two runs of one copy (rescued job) | Same key and same bytes; "ready" is set once. A run only ever aborts uploads, never deletes the object, unless the copy was dropped. |
 | Storage down | 4 attempts over about 15 s, then the copy ends and the server route answers for 5 min. |
 | Stored object missing | Ends at once; the server route reports it as it does today. |
 | Read slots busy, key rotation | An error like any other: retried. |
-| No worker running | "Preparing" until the deadline (30 min plus the run time), then the server route. |
+| No worker running, or every slot busy | The server route, once the oldest due job has waited 5 s. |
 | Flag turned off | New answers use the server route at once. Live copies still expire. |
 
 ## 6. Telemetry
@@ -106,3 +108,10 @@ exist, set hourly. **Alert past 7200 s.**
 
 Then flip staging, download one file of each format, and check the copy is
 gone 15 min later. Until step 2 is applied every direct URL answers 403.
+
+## 8. Rollback order
+
+Before rolling back to a release without this feature, with the flag on: turn
+the flag off, wait 80 min, then roll back. The older release has neither the
+delete job nor the sweep, so copies still live then would stay until the
+bucket's 1-day rule.

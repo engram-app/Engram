@@ -1393,8 +1393,10 @@ defmodule EngramWeb.McpController do
   # move_item and delete_item run those same renames and deletes, item by item.
   # import_chat_files waits for the job it enqueues: inside a transaction the
   # job stays invisible until the wait ends, with the vault's gate held.
+  # get_attachment_download_target waits the same way for its copy job.
   @no_request_txn ~w(search_notes suggest_folder delete_folder rename_note rename_folder
-                     move_item delete_item restore_deleted import_chat_files)
+                     move_item delete_item restore_deleted import_chat_files
+                     get_attachment_download_target)
 
   defp busy_result(tool, reason) do
     log_shed(tool, reason)
