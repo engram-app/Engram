@@ -1849,14 +1849,23 @@ defmodule Engram.Vector.Qdrant do
   `delete_by_note/4`, keeping the points in `keep_ids`.
   """
   def delete_by_note_except(col, user_id, vault_id, note_id, keep_ids) do
-    col = col || collection()
-
     filter = note_filter(user_id, vault_id, note_id)
 
     filter =
       if keep_ids == [], do: filter, else: Map.put(filter, :must_not, [%{has_id: keep_ids}])
 
-    opts = write_opts(%{filter: filter})
+    delete_matching(col, filter)
+  end
+
+  @doc """
+  Delete every point `filter` matches, checked by the server as it deletes. An
+  empty filter matches the whole collection. `purpose` picks the `req_opts/1`
+  profile.
+  """
+  @spec delete_matching(String.t() | nil, map(), :search | :indexing) :: :ok | {:error, term()}
+  def delete_matching(col, filter, purpose \\ :indexing) do
+    col = col || collection()
+    opts = write_opts(%{filter: filter}, purpose)
 
     instrument(:delete, fn ->
       case Req.post("#{base_url()}/collections/#{col}/points/delete", opts) do
@@ -1890,42 +1899,14 @@ defmodule Engram.Vector.Qdrant do
   delete) and OrphanSweep — single Qdrant call regardless of vault count.
   `purpose` picks the `req_opts/1` profile; all three are background work.
   """
-  def delete_by_user(col \\ nil, user_id, purpose \\ :indexing) do
-    col = col || collection()
-
-    filter = %{must: [match_filter(:user, user_id)]}
-    opts = write_opts(%{filter: filter}, purpose)
-
-    instrument(:delete, fn ->
-      case Req.post("#{base_url()}/collections/#{col}/points/delete", opts) do
-        # Missing collection: nothing to delete. See `delete_points/2`.
-        {:ok, %{status: 200, body: body}} -> applied(body)
-        {:ok, %{status: 404}} -> :ok
-        {:ok, %{status: status, body: body}} -> write_error(status, body)
-        {:error, reason} -> {:error, reason}
-      end
-    end)
-  end
+  def delete_by_user(col \\ nil, user_id, purpose \\ :indexing),
+    do: delete_matching(col, %{must: [match_filter(:user, user_id)]}, purpose)
 
   @doc """
   Delete all points for a given user+vault combination (vault-level cleanup).
   """
   def delete_by_vault(col \\ nil, user_id, vault_id) do
-    col = col || collection()
-
-    filter = %{must: [match_filter(:user, user_id), match_filter(:vault, vault_id)]}
-
-    opts = write_opts(%{filter: filter})
-
-    instrument(:delete, fn ->
-      case Req.post("#{base_url()}/collections/#{col}/points/delete", opts) do
-        # Missing collection: nothing to delete. See `delete_points/2`.
-        {:ok, %{status: 200, body: body}} -> applied(body)
-        {:ok, %{status: 404}} -> :ok
-        {:ok, %{status: status, body: body}} -> write_error(status, body)
-        {:error, reason} -> {:error, reason}
-      end
-    end)
+    delete_matching(col, %{must: [match_filter(:user, user_id), match_filter(:vault, vault_id)]})
   end
 
   @doc """
