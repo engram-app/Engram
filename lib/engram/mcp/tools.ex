@@ -277,11 +277,12 @@ defmodule Engram.MCP.Tools do
   delete in between. Ends with the `mcp_chatgpt_old_tools` flag.
   """
   @spec wire_replaced() :: [map()]
-  def wire_replaced do
-    if Engram.ServiceConfig.get(:mcp_chatgpt_old_tools, true) == true,
-      do: aliases() |> Enum.filter(&(&1.name in @listed_until_15 and listed?(&1.name))) |> wire(),
-      else: []
-  end
+  def wire_replaced,
+    do: aliases() |> Enum.filter(&(&1.name in @listed_until_15 and listed?(&1.name))) |> wire()
+
+  @doc "Whether the overlap is on. Asked before the caller's OAuth client is looked up."
+  @spec overlap?() :: boolean()
+  def overlap?, do: Engram.ServiceConfig.get(:mcp_chatgpt_old_tools, true) == true
 
   defp wire(tools) do
     Enum.map(tools, fn t ->
@@ -1074,11 +1075,18 @@ defmodule Engram.MCP.Tools do
   defp get_notes_def do
     tool = read_notes_def()
 
+    format = %{
+      tool.inputSchema["properties"]["format"]
+      | "default" => "both",
+        "description" =>
+          "both, and text under this older name: each note twice. json: structuredContent, for programs."
+    }
+
     %{
       tool
       | name: "get_notes",
         description: "Older name of read_notes, which sends each note once. " <> tool.description,
-        inputSchema: put_in(tool.inputSchema, ["properties", "format", "default"], "both"),
+        inputSchema: put_in(tool.inputSchema, ["properties", "format"], format),
         handler: &Handlers.get_notes_wire(&1, &2, &3)
     }
   end

@@ -742,7 +742,8 @@ defmodule EngramWeb.McpController do
   # per-vault check stays at call time: a credential that can write SOME vault
   # lists the write tools. No plan gate: API keys write on every tier (#1974).
   defp dispatch(conn, "tools/list", _params) do
-    tools = Tools.wire_list() ++ if(chatgpt?(conn), do: Tools.wire_replaced(), else: [])
+    replaced = if Tools.overlap?() and chatgpt?(conn), do: Tools.wire_replaced(), else: []
+    tools = Tools.wire_list() ++ replaced
 
     tools =
       if read_only_grant?(conn),

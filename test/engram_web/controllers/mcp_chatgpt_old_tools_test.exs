@@ -110,4 +110,31 @@ defmodule EngramWeb.McpChatgptOldToolsTest do
     Engram.ServiceConfig.put_override(:mcp_chatgpt_old_tools, false)
     assert chatgpt.() == ctx.new
   end
+
+  test "get_notes says that format text still sends each note twice", ctx do
+    token = token(ctx.user, %{"scope" => "mcp", "client_id" => client(@chatgpt)})
+    get_notes = Enum.find(listed(token), &(&1["name"] == "get_notes"))
+    vault = hd(Engram.Vaults.list_vaults(ctx.user))
+    note = %{"path" => "A.md", "content" => "body", "mtime" => 1.0}
+    {:ok, _} = Engram.Notes.upsert_note(ctx.user, vault, note, actor: "api")
+
+    reply =
+      build_conn()
+      |> put_req_header("authorization", "Bearer #{token}")
+      |> call_tool("get_notes", %{"paths" => ["A.md"], "format" => "text"})
+      |> json_response(200)
+
+    assert %{"notes" => [%{"content" => "body" <> _}]} = reply["result"]["structuredContent"]
+    text = get_notes["inputSchema"]["properties"]["format"]["description"]
+    assert text =~ ~r/text[^.]*twice/, text
+  end
+
+  test "with the overlap over, tools/list does not look up the OAuth client", ctx do
+    Engram.ServiceConfig.put_override(:mcp_chatgpt_old_tools, false)
+    claims = %{"scope" => "mcp", "client_id" => client("https://claude.ai/oauth/client.json")}
+    token = token(ctx.user, claims)
+
+    {_, queries} = Engram.QueryRecorder.record(fn -> listed(token) end)
+    assert Enum.filter(queries, &(&1.pid == self() and &1.sql =~ "oauth_clients")) == []
+  end
 end
