@@ -54,15 +54,17 @@ defmodule Engram.MCP.ToolMeta do
 
   @doc """
   The descriptor keys for tool `name`, with `own` (the tool's own `_meta`)
-  kept. `writes?` is `Tools.writes_vault?/1`, what the scope gate asks, so the
-  declared scope is the enforced one. `_meta` repeats `securitySchemes` for
-  clients that read only `_meta`.
+  kept. `_meta` repeats `securitySchemes` for clients that read only `_meta`.
+
+  Every tool declares the full scope, the one our 401 asks for, read tools
+  too: a client may request only what one tool declares, and a grant asked for
+  as `mcp:read` can never be widened to write. Read only stays the user's
+  choice on the consent page.
   """
-  @spec descriptor(String.t(), boolean(), map()) :: map()
-  def descriptor(name, writes?, own \\ %{}) do
-    scope = OAuth.scope_for(if writes?, do: :write, else: :read)
+  @spec descriptor(String.t(), map()) :: map()
+  def descriptor(name, own \\ %{}) do
     {invoking, invoked} = Map.fetch!(@status, name)
-    schemes = [%{"type" => "oauth2", "scopes" => [scope]}]
+    schemes = [%{"type" => "oauth2", "scopes" => [OAuth.write_scope()]}]
 
     %{
       "securitySchemes" => schemes,

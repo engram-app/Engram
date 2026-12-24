@@ -106,7 +106,7 @@
         "securitySchemes": [
           {
             "scopes": [
-              "mcp:read"
+              "mcp"
             ],
             "type": "oauth2"
           }
@@ -176,7 +176,7 @@
       "securitySchemes": [
         {
           "scopes": [
-            "mcp:read"
+            "mcp"
           ],
           "type": "oauth2"
         }
@@ -190,7 +190,7 @@
         "securitySchemes": [
           {
             "scopes": [
-              "mcp:read"
+              "mcp"
             ],
             "type": "oauth2"
           }
@@ -373,7 +373,7 @@
       "securitySchemes": [
         {
           "scopes": [
-            "mcp:read"
+            "mcp"
           ],
           "type": "oauth2"
         }
@@ -387,7 +387,7 @@
         "securitySchemes": [
           {
             "scopes": [
-              "mcp:read"
+              "mcp"
             ],
             "type": "oauth2"
           }
@@ -551,7 +551,7 @@
       "securitySchemes": [
         {
           "scopes": [
-            "mcp:read"
+            "mcp"
           ],
           "type": "oauth2"
         }
@@ -565,7 +565,7 @@
         "securitySchemes": [
           {
             "scopes": [
-              "mcp:read"
+              "mcp"
             ],
             "type": "oauth2"
           }
@@ -704,7 +704,7 @@
       "securitySchemes": [
         {
           "scopes": [
-            "mcp:read"
+            "mcp"
           ],
           "type": "oauth2"
         }
@@ -718,7 +718,7 @@
         "securitySchemes": [
           {
             "scopes": [
-              "mcp:read"
+              "mcp"
             ],
             "type": "oauth2"
           }
@@ -784,7 +784,7 @@
       "securitySchemes": [
         {
           "scopes": [
-            "mcp:read"
+            "mcp"
           ],
           "type": "oauth2"
         }
@@ -1755,7 +1755,7 @@
         "securitySchemes": [
           {
             "scopes": [
-              "mcp:read"
+              "mcp"
             ],
             "type": "oauth2"
           }
@@ -1826,7 +1826,7 @@
       "securitySchemes": [
         {
           "scopes": [
-            "mcp:read"
+            "mcp"
           ],
           "type": "oauth2"
         }

@@ -55,7 +55,7 @@ defmodule Engram.MCP.ToolError do
           | :folder_unavailable
           | :invalid_canvas
           | :note_path
-  @type meta :: %{String.t() => String.t()}
+  @type meta :: %{String.t() => String.t() | [String.t()]}
   @type busy :: {:rate_limited, String.t(), %{String.t() => integer()}}
   @type t :: String.t() | {code(), String.t()} | {code(), String.t(), meta()} | busy()
   @type result :: %{

@@ -438,10 +438,9 @@ defmodule Engram.OAuth do
   @spec scopes_supported() :: [String.t()]
   def scopes_supported, do: @valid_scopes
 
-  @doc "The narrowest scope that reads, or that writes, vault data."
-  @spec scope_for(:read | :write) :: String.t()
-  def scope_for(:read), do: @read_scope
-  def scope_for(:write), do: @write_scope
+  @doc "The scope that reads and writes vault data: what we ask a client to request."
+  @spec write_scope() :: String.t()
+  def write_scope, do: @write_scope
 
   @doc "The rollback-safety sentinel a leveled grant stores in `vault_ids`: an id no vault has."
   @spec no_vault() :: String.t()

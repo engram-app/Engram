@@ -1,8 +1,8 @@
 defmodule Engram.MCP.ToolMetaTest do
   @moduledoc """
   What each tool descriptor tells an app's own UI (OpenAI "Tool descriptor
-  parameters" and "Triggering authentication UI"). That a declared scope is
-  the one the server really enforces is proven in `EngramWeb.McpReadScopeTest`.
+  parameters" and "Triggering authentication UI"). What a grant with the
+  declared scope can do is proven in `EngramWeb.McpReadScopeTest`.
   """
   use ExUnit.Case, async: true
 
@@ -19,18 +19,17 @@ defmodule Engram.MCP.ToolMetaTest do
     end
   end
 
-  test "a tool that writes vault data asks for mcp, any other for mcp:read" do
+  test "every tool asks for the full scope, so no client asks for read alone" do
     for t <- Tools.all_callable() do
-      want = if Tools.writes_vault?(t.name), do: "mcp", else: "mcp:read"
-      meta = ToolMeta.descriptor(t.name, Tools.writes_vault?(t.name))
-      assert [%{"scopes" => [^want]}] = meta["securitySchemes"], t.name
+      meta = ToolMeta.descriptor(t.name)
+      assert [%{"scopes" => ["mcp"]}] = meta["securitySchemes"], t.name
     end
   end
 
   # Retired names too: they are listed again for a client that still needs them.
   test "every tool has short plain status text for before and after the call" do
     for t <- Tools.all_callable() do
-      meta = ToolMeta.descriptor(t.name, true)["_meta"]
+      meta = ToolMeta.descriptor(t.name)["_meta"]
       invoking = meta["openai/toolInvocation/invoking"]
       invoked = meta["openai/toolInvocation/invoked"]
 

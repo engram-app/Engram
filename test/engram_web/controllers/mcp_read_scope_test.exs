@@ -208,14 +208,10 @@ defmodule EngramWeb.McpReadScopeTest do
       assert build_conn() |> get(metadata) |> json_response(200) |> Map.has_key?("resource")
     end
 
-    # `securitySchemes` is a promise to the client: a grant with exactly the
-    # declared scope can call the tool, and less is refused.
-    test "every tool's declared scope is the one enforced", %{user: u, client: c} do
+    test "mcp:read is refused exactly the tools that write vault data", %{user: u, client: c} do
       token = grant(u, c, "mcp:read")
 
       for t <- Tools.wire_list(fn _name -> true end) do
-        [%{"scopes" => [scope]}] = t["securitySchemes"]
-
         body =
           build_conn()
           |> bearer(token)
@@ -224,8 +220,25 @@ defmodule EngramWeb.McpReadScopeTest do
 
         # The scope gate answers before arguments are checked, so a tool the
         # grant may call gets as far as the bad argument.
-        want = if scope == "mcp", do: "read-only", else: ~s(Unknown argument "nope")
+        want =
+          if Tools.writes_vault?(t["name"]),
+            do: "read-only",
+            else: ~s(Unknown argument "nope")
+
         assert refusal(body) =~ want, t["name"]
+      end
+    end
+
+    # A client may request only the scope one tool declares. With `mcp:read`
+    # on the read tools that would leave the user on a read-only connection
+    # that neither consent nor Settings can widen.
+    test "asking for any tool's declared scope gives every tool", %{user: u, client: c} do
+      scopes =
+        for t <- Tools.wire_list(), scheme <- t["securitySchemes"], do: scheme["scopes"]
+
+      for scope <- scopes |> Enum.map(&Enum.join(&1, " ")) |> Enum.uniq() do
+        names = build_conn() |> bearer(grant(u, c, scope)) |> tool_names()
+        assert full_names() -- names == [], scope
       end
     end
 

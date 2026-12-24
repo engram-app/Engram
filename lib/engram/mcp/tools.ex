@@ -282,7 +282,7 @@ defmodule Engram.MCP.Tools do
         end
 
       own_meta = wire_meta(t.name) || %{}
-      Map.merge(base, ToolMeta.descriptor(t.name, writes_vault?(t.name), own_meta))
+      Map.merge(base, ToolMeta.descriptor(t.name, own_meta))
     end)
   end
 

@@ -986,7 +986,7 @@ defmodule EngramWeb.McpController do
   defp sign_in_meta(%{assigns: %{oauth_scope: scope}} = conn) when is_binary(scope) do
     challenge =
       OAuthMetadata.bearer_challenge(conn,
-        scope: Engram.OAuth.scope_for(:write),
+        scope: Engram.OAuth.write_scope(),
         error: "insufficient_scope",
         error_description: "This connection is read-only. Sign in again and allow changes."
       )
