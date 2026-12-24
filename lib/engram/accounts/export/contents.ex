@@ -15,6 +15,11 @@ defmodule Engram.Accounts.Export.Contents do
   in the zip: it stays, and is listed as incomplete. An outage is not
   "unreadable": it raises `InterruptedError` so the job runs again, until the last
   attempt (`last?`), which takes what it can get.
+
+  The user's key is the exception (`key_fault/1`): without it nothing can be
+  read, and the readers report that as damage. So it is asked for on its own,
+  and its failure ends the last attempt too, rather than list a whole vault as
+  unreadable. A key rotation in progress ends any attempt.
   """
 
   import Ecto.Query
@@ -28,10 +33,12 @@ defmodule Engram.Accounts.Export.Contents do
   alias Engram.Attachments.Format
   alias Engram.Attachments.Location, as: AttachmentLocation
   alias Engram.Crypto
+  alias Engram.Crypto.RotationGate
   alias Engram.Notes
   alias Engram.Notes.Location
   alias Engram.Notes.Note
   alias Engram.Repo
+  alias Engram.Storage.MimeWhitelist
 
   @warnings_file "EXPORT-WARNINGS.txt"
   @page 200
@@ -79,6 +86,10 @@ defmodule Engram.Accounts.Export.Contents do
   @spec count(t()) :: non_neg_integer()
   def count(%__MODULE__{} = c), do: length(c.note_ids) + length(c.attachment_ids)
 
+  @doc "How many of them are notes."
+  @spec note_count(t()) :: non_neg_integer()
+  def note_count(%__MODULE__{} = c), do: length(c.note_ids)
+
   @doc "How many of them were left out or are incomplete, once `entries/1` was consumed."
   @spec warning_count(t()) :: non_neg_integer()
   def warning_count(%__MODULE__{} = c), do: :ets.info(c.warnings, :size)
@@ -98,15 +109,40 @@ defmodule Engram.Accounts.Export.Contents do
     |> Stream.chunk_every(@page)
     |> Stream.flat_map(fn page ->
       # Fresh for every page: a key rotation may have run since the last.
-      user = user!(c)
+      user = keyed_user!(c)
       Stream.flat_map(rows.(c, user, page), &entry.(c, user, &1))
     end)
   end
 
   defp user!(c) do
-    case Accounts.get_user_uncached(c.user_id) do
-      %User{deleted_at: nil} = user -> user
+    with %User{deleted_at: nil} = user <- Accounts.get_user_uncached(c.user_id),
+         :ok <- RotationGate.check_user(user) do
+      user
+    else
+      # Rows already moved to the new key would read as damaged.
+      {:error, :rotation_in_progress} -> raise InterruptedError, reason: :rotation_in_progress
       _ -> raise InterruptedError, reason: :gone
+    end
+  end
+
+  # `user!/1` with a key that loads.
+  defp keyed_user!(c) do
+    user = user!(c)
+    :ok = retrying(c, user, &if(fault = key_fault(&1), do: {:error, fault}, else: :ok))
+    user
+  end
+
+  @doc """
+  `{:key, label}` when the user's key does not load, whatever the reason: a
+  stalled or throttled key service, a refusal, a key that no longer opens. Nil
+  when it does, or when there is none (nothing of theirs is encrypted).
+  """
+  @spec key_fault(User.t()) :: {:key, atom()} | nil
+  def key_fault(%User{} = user) do
+    case Crypto.get_dek(user) do
+      {:ok, _dek} -> nil
+      {:error, :no_dek} -> nil
+      {:error, _reason} = failed -> {:key, Crypto.key_reason(failed)}
     end
   end
 
@@ -129,7 +165,21 @@ defmodule Engram.Accounts.Export.Contents do
         )
       end)
 
-    paths = Location.paths(user, rows)
+    with_paths(c, user, rows, &Location.paths/2)
+  end
+
+  # `rows` with the path each is shown at. The readers answer nil for a path
+  # that does not decrypt AND for a key that did not load just then, so those
+  # are read once more with a key known to load.
+  defp with_paths(c, user, rows, read) do
+    paths = read.(user, rows)
+
+    paths =
+      case Enum.filter(rows, &is_nil(paths[&1.id])) do
+        [] -> paths
+        unread -> Map.merge(paths, read.(keyed_user!(c), unread))
+      end
+
     Enum.map(rows, &{&1, paths[&1.id]})
   end
 
@@ -154,7 +204,7 @@ defmodule Engram.Accounts.Export.Contents do
   # -- attachments ------------------------------------------------------------
 
   defp attachment_rows(c, user, ids) do
-    fields = AttachmentLocation.row_fields() ++ [:mtime_at, :updated_at]
+    fields = AttachmentLocation.row_fields() ++ [:mime_type, :mtime_at, :updated_at]
 
     rows =
       Repo.with_tenant!(user.id, fn ->
@@ -167,8 +217,12 @@ defmodule Engram.Accounts.Export.Contents do
         )
       end)
 
+    with_paths(c, user, rows, &attachment_paths/2)
+  end
+
+  defp attachment_paths(user, rows) do
     shown = AttachmentLocation.shown_paths(user, rows)
-    Enum.map(rows, &{&1, Map.get_lazy(shown, &1.id, fn -> stored_path(&1, user) end)})
+    Map.new(rows, &{&1.id, Map.get_lazy(shown, &1.id, fn -> stored_path(&1, user) end)})
   end
 
   defp stored_path(row, user) do
@@ -267,16 +321,21 @@ defmodule Engram.Accounts.Export.Contents do
   # -- failures ---------------------------------------------------------------
 
   # Every failure gets a second look with a freshly loaded user: a key rotation
-  # or a replaced blob between two reads looks like corruption once.
+  # or a replaced blob between two reads looks like corruption once. The key is
+  # asked for again here: the readers call its failure `:decrypt_failed`.
   defp retrying(c, user, read, attempt \\ 1) do
     case read.(user) do
       {:error, reason} ->
+        reason = key_fault(user) || reason
         passing? = passing?(reason)
 
         cond do
           attempt < if(passing?, do: @attempts, else: 2) ->
             if passing?, do: Process.sleep(retry_ms() * attempt)
             retrying(c, user!(c), read, attempt + 1)
+
+          match?({:key, _}, reason) ->
+            raise InterruptedError, reason: reason
 
           # Not an outage: the read-back of a file uploaded moments ago.
           passing? and reason != :verify_pending and not c.last? ->
@@ -293,6 +352,8 @@ defmodule Engram.Accounts.Export.Contents do
 
   defp passing?(reason) when reason in [:read_busy, :verify_pending], do: true
   defp passing?({:storage, reason}), do: reason not in @missing
+  defp passing?({:key, _label}), do: true
+  # Loaded again by the time `key_fault/1` asked.
   defp passing?(reason), do: Crypto.transient_dek_error?(reason)
 
   defp retry_ms, do: Application.get_env(:engram, :account_export_retry_ms, 2_000)
@@ -331,20 +392,31 @@ defmodule Engram.Accounts.Export.Contents do
         c.warnings
         |> :ets.tab2list()
         |> Enum.map(fn {_n, kind, what, why} ->
-          [kind, ": ", String.replace(what, ~r/[[:cntrl:]]/u, " "), " (", why, ")\n"]
+          # A path stored long ago may not be valid UTF-8, on which `/u` raises.
+          what = what |> String.replace_invalid("_") |> String.replace(~r/[[:cntrl:]]/u, " ")
+          [kind, ": ", what, " (", why, ")\n"]
         end)
 
       head = "These items are missing from this export, or incomplete:\n\n"
-      [zip_entry(@warnings_file, [[head | lines]], DateTime.utc_now())]
+      [zip_entry(@warnings_file, [[head | lines]], DateTime.utc_now(), Zstream.Coder.Deflate)]
     end
   end
 
-  defp entry(c, path, stream, row),
-    do: zip_entry(EntryNames.place(c.names, path), stream, row.mtime_at || row.updated_at)
+  defp entry(c, path, stream, row) do
+    name = EntryNames.place(c.names, path)
+    zip_entry(name, stream, row.mtime_at || row.updated_at, coder(row))
+  end
+
+  # Deflating a photo or a video again is most of an export's CPU time.
+  defp coder(%Attachment{mime_type: mime}) do
+    if MimeWhitelist.compressed?(mime), do: Zstream.Coder.Stored, else: Zstream.Coder.Deflate
+  end
+
+  defp coder(%Note{}), do: Zstream.Coder.Deflate
 
   # Zip dates run from 1980 to 2107; a clock outside that must not break the file.
-  defp zip_entry(name, stream, at) do
+  defp zip_entry(name, stream, at, coder) do
     at = if at.year in 1980..2107, do: at, else: %{at | year: 1980}
-    Zstream.entry(name, stream, mtime: at)
+    Zstream.entry(name, stream, mtime: at, coder: coder)
   end
 end

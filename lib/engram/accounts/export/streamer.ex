@@ -13,58 +13,54 @@ defmodule Engram.Accounts.Export.Streamer do
   zip it finishes, so a restarted job can drop the first and skip the second.
   """
 
-  import Ecto.Query
-
   alias Engram.Accounts.Export.Contents
+  alias Engram.Accounts.Export.Estimate
   alias Engram.Accounts.Export.InterruptedError
   alias Engram.Accounts.Export.Schema
   alias Engram.Accounts.Export.Store
-  alias Engram.Attachments
-  alias Engram.Repo
   alias Engram.Storage
-  alias Engram.Vaults.Vault
 
   # Past either of these a zip needs the zip64 layout, which some older
-  # unpackers refuse. So it is used only when the vault may get there: an
-  # estimate with room to spare, and a hard stop (`checked/2`) should a plain
-  # zip outgrow it anyway.
+  # unpackers refuse and 7-Zip warns about. So it is used only when the vault
+  # may get there: an estimate with room to spare, and a hard stop
+  # (`checked/3`) should a plain zip outgrow it anyway.
   @zip64_bytes 3_000_000_000
   @zip64_entries 60_000
   @plain_max_bytes 4_200_000_000
-  # Stored note text is compressed; plaintext is never this many times larger
-  # in practice, and `checked/2` holds if it is.
-  @note_growth 20
 
   @doc """
   Zips every live vault of `export` that `export.s3_keys` does not hold yet.
   Returns all archives, the earlier ones included, and their total size.
 
   Options: `save` (called with `%{s3_keys: _, s3_upload_ids: _}` after each
-  change), `check` (called before each part is sent; raises to stop), `last?`
-  (see `Contents`), `zip64` (true forces the large layout).
+  change), `check` (called before each part is sent; raises to stop),
+  `deadline` (monotonic milliseconds; past it `:out_of_time` is raised), `last?`
+  (see `Contents`), `zip64` (true forces the large layout on the first vault
+  still to do, the one an earlier attempt stopped at with `:needs_zip64`).
   """
   # No `@spec`: `Repo.with_tenant!/2` returns `any()`, so a spec of the real
   # shape is reported as `invalid_contract` (`:underspecs`).
   def run(%Schema{} = export, opts) do
     done = export.s3_keys || []
-    vault_ids = vault_ids(export.user_id) -- Enum.map(done, & &1["vault_id"])
-    archives = Enum.reduce(vault_ids, done, &zip_vault(export, &1, &2, opts))
+    vault_ids = Estimate.vault_ids(export.user_id) -- Enum.map(done, & &1["vault_id"])
+
+    archives =
+      Enum.reduce(vault_ids, done, fn vault_id, archives ->
+        first? = vault_id == hd(vault_ids)
+
+        zip_vault(
+          export,
+          vault_id,
+          archives,
+          Keyword.update(opts, :zip64, false, &(&1 and first?))
+        )
+      end)
+
     {:ok, archives, archives |> Enum.map(& &1["size_bytes"]) |> Enum.sum()}
   end
 
-  defp vault_ids(user_id) do
-    Repo.with_tenant!(user_id, fn ->
-      Repo.all(
-        from(v in Vault,
-          where: v.user_id == ^user_id and is_nil(v.deleted_at),
-          order_by: v.id,
-          select: v.id
-        )
-      )
-    end)
-  end
-
   defp zip_vault(export, vault_id, done, opts) do
+    in_time!(opts[:deadline])
     contents = Contents.open(export.user_id, vault_id, last?: opts[:last?] == true)
 
     try do
@@ -90,7 +86,10 @@ defmodule Engram.Accounts.Export.Streamer do
         contents
         |> Contents.entries()
         |> Zstream.zip(zip64: zip64?)
-        |> Enum.reduce(writer, &(&2 |> Store.write(&1, check) |> checked(zip64?)))
+        |> Enum.reduce(
+          writer,
+          &(&2 |> Store.write(&1, check) |> checked(zip64?, opts[:deadline]))
+        )
         |> Store.finish()
         |> Map.merge(%{
           "vault_id" => vault_id,
@@ -110,36 +109,28 @@ defmodule Engram.Accounts.Export.Streamer do
     end
   end
 
-  defp checked(writer, true), do: writer
+  defp checked(writer, zip64?, deadline) do
+    in_time!(deadline)
 
-  defp checked(writer, false) do
-    if Store.written(writer) > @plain_max_bytes, do: raise(InterruptedError, reason: :needs_zip64)
+    if not zip64? and Store.written(writer) > plain_max_bytes(),
+      do: raise(InterruptedError, reason: :needs_zip64)
+
     writer
+  end
+
+  defp plain_max_bytes,
+    do: Application.get_env(:engram, :account_export_plain_max_bytes, @plain_max_bytes)
+
+  defp in_time!(nil), do: :ok
+
+  defp in_time!(deadline) do
+    if System.monotonic_time(:millisecond) >= deadline,
+      do: raise(InterruptedError, reason: :out_of_time),
+      else: :ok
   end
 
   defp zip64?(user_id, vault_id, contents) do
     Contents.count(contents) > @zip64_entries or
-      estimated_bytes(user_id, vault_id) > @zip64_bytes
+      Estimate.vault_bytes(user_id, vault_id, Contents.note_count(contents)) > @zip64_bytes
   end
-
-  defp estimated_bytes(user_id, vault_id) do
-    Repo.with_tenant!(user_id, fn ->
-      files =
-        Repo.aggregate(Attachments.scoped_live(%{id: user_id}, vault_id), :sum, :size_bytes) || 0
-
-      notes =
-        Repo.one(
-          from(n in Engram.Notes.scoped_live(%{id: user_id}, vault_id),
-            join: b in Engram.Notes.NoteBody,
-            on: b.note_id == n.id,
-            select: sum(b.content_bytes)
-          )
-        ) || 0
-
-      to_integer(files) + @note_growth * to_integer(notes)
-    end)
-  end
-
-  defp to_integer(%Decimal{} = d), do: Decimal.to_integer(d)
-  defp to_integer(n), do: n
 end

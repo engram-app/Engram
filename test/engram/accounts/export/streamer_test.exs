@@ -270,6 +270,55 @@ defmodule Engram.Accounts.Export.StreamerTest do
       assert warnings =~ "File: a.png"
     end
 
+    test "a key that stops loading ends the attempt, the last one too, and is never a warning",
+         ctx do
+      for n <- 1..2, do: v1_attachment!(ctx.user, ctx.vault, "#{n}.png", "bytes")
+      HookedStorage.install()
+
+      # The first file's bytes are read, then the key service goes away.
+      HookedStorage.hook({:get, 1}, fn _ ->
+        HookedStorage.unhook({:get, 1})
+        Engram.StalledDekLoad.stall!(ctx.user.id)
+        :pass
+      end)
+
+      export = export!(ctx.user)
+      error = assert_raise InterruptedError, fn -> Streamer.run(export, last?: true) end
+      assert {:key, _} = error.reason
+      assert stored_keys() == []
+      assert open_uploads() == []
+    end
+
+    test "a key that no longer opens is a fault, not damage in every note", ctx do
+      for n <- 1..3, do: insert_note!(ctx.user, ctx.vault, %{path: "#{n}.md", content: "n"})
+
+      ctx.user
+      |> Ecto.Changeset.change(encrypted_dek: :crypto.strong_rand_bytes(60))
+      |> Repo.update!(skip_tenant_check: true)
+
+      :ok = Engram.Crypto.DekCache.invalidate(ctx.user.id)
+      export = export!(ctx.user)
+      error = assert_raise InterruptedError, fn -> Streamer.run(export, last?: true) end
+      assert {:key, _} = error.reason
+    end
+
+    test "a stored path with broken bytes is still listed", ctx do
+      lost = v1_attachment!(ctx.user, ctx.vault, "lost.png", "bytes")
+      :ok = InMemory.delete(lost.storage_key)
+      {:ok, dek} = Engram.Crypto.get_dek(ctx.user)
+      aad = Engram.Crypto.aad_for_row(:attachments, :path, lost.id)
+      {ct, nonce} = Engram.Crypto.Envelope.encrypt("lo" <> <<0xFF>> <> "st.png", dek, aad)
+
+      Repo.query!(
+        "UPDATE attachments SET path_ciphertext = $1, path_nonce = $2, dek_version = 2 WHERE id = $3",
+        [ct, nonce, Ecto.UUID.dump!(lost.id)]
+      )
+
+      [archive] = run!(ctx.user)
+      assert files(archive)[@warnings] =~ "File: lo"
+      assert files(archive)[@warnings] =~ "st.png"
+    end
+
     test "a blip is retried within the attempt", ctx do
       v1_attachment!(ctx.user, ctx.vault, "a.png", "bytes")
       HookedStorage.install()
@@ -286,6 +335,23 @@ defmodule Engram.Accounts.Export.StreamerTest do
   end
 
   describe "storage" do
+    test "a type that is compressed already is stored as it is, the rest is deflated", ctx do
+      bytes = String.duplicate("a", 100_000)
+      size = fn archives -> hd(archives)["size_bytes"] end
+
+      for path <- ["a.jpg", "b.mp4", "c.pdf", "d.zip"] do
+        v1_attachment!(ctx.user, ctx.vault, path, bytes)
+        assert run!(ctx.user) |> size.() > 100_000, path
+        assert files(hd(run!(ctx.user))) == %{path => bytes}
+        _ = Engram.Attachments.delete_attachment(ctx.user, ctx.vault, path)
+      end
+
+      for path <- ["a.svg", "b.txt", "c.wav"],
+          do: v1_attachment!(ctx.user, ctx.vault, path, bytes)
+
+      assert run!(ctx.user) |> size.() < 10_000
+    end
+
     test "goes to the export bucket when there is one, and only there", ctx do
       put_bucket("exports-only")
       insert_note!(ctx.user, ctx.vault, %{path: "N.md", content: "n"})
