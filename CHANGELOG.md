@@ -1,5 +1,31 @@
 # Changelog
 
+## [0.128.0](https://github.com/engram-app/Engram/compare/0.127.1...0.128.0) (2026-12-24)
+
+
+### Features
+
+* account export in Settings ([#3313](https://github.com/engram-app/Engram/issues/3313)) ([2c04692](https://github.com/engram-app/Engram/commit/2c0469259a062017d7d0b1d18400b7a9e9297b1b))
+* **i18n:** translate new web-app and email strings ([#3310](https://github.com/engram-app/Engram/issues/3310)) ([b1c9af2](https://github.com/engram-app/Engram/commit/b1c9af2755f0a567d15e02343d0878c8068500b0))
+* **i18n:** translate new web-app and email strings ([#3321](https://github.com/engram-app/Engram/issues/3321)) ([a37b420](https://github.com/engram-app/Engram/commit/a37b4206cd8fdbb9862d6042b8824b0ead569c9a))
+* **i18n:** translate new web-app and email strings ([#3326](https://github.com/engram-app/Engram/issues/3326)) ([8ecc891](https://github.com/engram-app/Engram/commit/8ecc8912e0b0618643615266a2540eaa884dba48))
+* keep the vault tree in the browser ([#3328](https://github.com/engram-app/Engram/issues/3328)) ([02c239c](https://github.com/engram-app/Engram/commit/02c239c9339bcb06c763a9aae7b575cd01f5a604))
+* limit every folder in a vault by plan ([#3314](https://github.com/engram-app/Engram/issues/3314)) ([83e2e8d](https://github.com/engram-app/Engram/commit/83e2e8db4eeb031a56cab3eb87498b49ef26a775))
+* purge trash with one job per owner ([#3316](https://github.com/engram-app/Engram/issues/3316)) ([8fea376](https://github.com/engram-app/Engram/commit/8fea376b3d6289f439e11297a2a7384819e84760))
+* read the vault tree in pages ([#3319](https://github.com/engram-app/Engram/issues/3319)) ([62a324e](https://github.com/engram-app/Engram/commit/62a324e460dba91e8bc112b677eda5190e06827e))
+
+
+### Bug Fixes
+
+* log why jobs and requests are refused ([#3323](https://github.com/engram-app/Engram/issues/3323)) ([88e528b](https://github.com/engram-app/Engram/commit/88e528ba79f2c4b9677fd94c68930aedd32feecd))
+* mark account export endpoints internal ([#3327](https://github.com/engram-app/Engram/issues/3327)) ([d192222](https://github.com/engram-app/Engram/commit/d192222096dc830f9f7e33a96951e0568a2b7b72))
+* recheck duplicate paths after the hour ([#3315](https://github.com/engram-app/Engram/issues/3315)) ([44230aa](https://github.com/engram-app/Engram/commit/44230aab5461482ad314c2339c747d06980523ea))
+
+
+### Performance Improvements
+
+* store the vault tree a page at a time ([#3329](https://github.com/engram-app/Engram/issues/3329)) ([85d0e13](https://github.com/engram-app/Engram/commit/85d0e132da044e9f3b4800088642aeb582ba5f7c))
+
 ## [0.127.1](https://github.com/engram-app/Engram/compare/0.127.0...0.127.1) (2026-12-24)
 
 
