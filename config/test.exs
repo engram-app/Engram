@@ -173,6 +173,9 @@ config :engram, :qdrant_retry, false
 # Use in-memory ETS storage in tests — no DB I/O, no S3 required
 config :engram, :storage, Engram.Storage.InMemory
 
+# The account export is off by default; its tests turn it off where that matters.
+config :engram, :account_export, true
+
 # Disable Oban queues/plugins in test — jobs must be triggered explicitly via perform_job/2
 # Use Oban.Testing.with_testing_mode(:inline, fn -> ... end) in tests that need inline execution
 config :engram, Oban, testing: :manual

@@ -1145,6 +1145,34 @@ export default {
 		"Yeni e-postanızı doğrulamak için gönderdiğimiz kodu girin.",
 	"New email": "Yeni e-posta",
 	"Update email": "E-postayı güncelle",
+	Export: "Dışa aktar",
+	"Exporting...": "Dışa aktarılıyor...",
+	"Could not start the export. Try again.": "Dışa aktarma başlatılamadı. Lütfen tekrar deneyin.",
+	"We are making your export. You can close this page and come back.":
+		"Dışa aktarmanız yapılıyor. Bu sayfayı kapatıp daha sonra gelebilirsiniz.",
+	"One of your vaults is too large to export.":
+		"Kasalarınızdan biri dışa aktarılmak için çok büyük.",
+	"The last export failed.": "Son dışa aktarma başarısız oldu.",
+	"Your vaults are empty, so there is nothing to export.":
+		"Kasalarınız boş, bu yüzden dışa aktarılacak bir şey yok.",
+	"You have used the export included in your plan.":
+		"Planınızdaki dışa aktarma hakkınızı kullandınız.",
+	"Your vaults are larger than your plan can export.":
+		"Kasalarınız, planınızın izin verdiği boyuttan büyük.",
+	"You can export again on {date}.": "Tekrar {date} tarihinde dışa aktarabilirsiniz.",
+	"Ready until {date}.": "{date} tarihine kadar hazır.",
+	"Download {name}": "İndir {name}",
+	"Could not download the export. Try again.": "Dışa aktarma indirilemedi. Lütfen tekrar deneyin.",
+	"Export your data": "Verilerinizi dışa aktarın",
+	"Get a zip of all notes and files in each vault.":
+		"Her kasadaki tüm notların ve dosyaların arşivini alın.",
+	"Download a copy first. Deleting your account deletes the export too.":
+		"Önce bir kopyasını indirin. Hesabınızı silmek, dışa aktarıyı da siler.",
+	"{count} items could not be exported in full. See {file} in the zip.": {
+		one: "{count} öğe tam olarak dışa aktarılamadı. Zip dosyasındaki {file} bölümüne bakın.",
+		other:
+			"{count} öğe tam olarak dışa aktarılamadı. Detaylar için zip dosyasındaki {file} bölümüne bakın.",
+	},
 	"Choose the language Engram uses on this device.":
 		"Engram uygulamasının bu cihazdaki dilini seçin.",
 	"New password must be at least 8 characters": "Yeni şifre en az 8 karakter olmalıdır",

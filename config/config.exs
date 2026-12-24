@@ -382,7 +382,7 @@ config :engram, Oban,
         # candidate (heals a split no discovery path names by id).
         {"40 10 * * *", Engram.Workers.WarmCrdtHeads, args: %{"walk" => true}},
         {"5-59/15 * * * *", Engram.Workers.DrainStrandedTails},
-        # Export archives past the 7-day download window (#859).
+        # Export archives past the 3-day download window (#859).
         {"53 * * * *", Engram.Workers.ExportExpirySweep},
         # Chunked-upload sessions idle for 24h.
         {"25 * * * *", Engram.Workers.AttachmentUploadExpiry},

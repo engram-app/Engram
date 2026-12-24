@@ -4804,6 +4804,176 @@
         "type": "object",
         "x-struct": "Elixir.EngramWeb.Schemas.VaultTreeRow",
         "x-validate": null
+      },
+      "AccountExportDownload": {
+        "properties": {
+          "url": {
+            "nullable": true,
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "title": "AccountExportDownload",
+        "type": "object",
+        "x-struct": "Elixir.EngramWeb.Schemas.AccountExportDownload",
+        "x-validate": null
+      },
+      "AccountExport": {
+        "properties": {
+          "archives": {
+            "description": "One zip per vault; empty unless the export can be downloaded now.",
+            "items": {
+              "properties": {
+                "part": {
+                  "type": "integer",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "size_bytes": {
+                  "type": "integer",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "vault_name": {
+                  "nullable": true,
+                  "type": "string",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "warnings": {
+                  "description": "Items left out or incomplete, listed in EXPORT-WARNINGS.txt.",
+                  "type": "integer",
+                  "x-struct": null,
+                  "x-validate": null
+                }
+              },
+              "required": [
+                "part",
+                "vault_name",
+                "size_bytes",
+                "warnings"
+              ],
+              "type": "object",
+              "x-struct": null,
+              "x-validate": null
+            },
+            "type": "array",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "expires_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "requested_at": {
+            "format": "date-time",
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "size_bytes": {
+            "nullable": true,
+            "type": "integer",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "running",
+              "ready",
+              "failed",
+              "expired"
+            ],
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "error": {
+            "description": "Why it failed, when there is more to say than that it did. `too_large`: a vault takes longer than one export may run, so a new request fails too.",
+            "enum": [
+              "too_large"
+            ],
+            "nullable": true,
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          }
+        },
+        "required": [
+          "id",
+          "status",
+          "requested_at",
+          "expires_at",
+          "size_bytes",
+          "error",
+          "archives"
+        ],
+        "title": "AccountExport",
+        "type": "object",
+        "x-struct": "Elixir.EngramWeb.Schemas.AccountExport",
+        "x-validate": null
+      },
+      "AccountExportsResponse": {
+        "properties": {
+          "blocked": {
+            "description": "Why a new export cannot be requested now; null when it can.",
+            "enum": [
+              "already_running",
+              "lifetime_exceeded",
+              "rate_exceeded",
+              "too_large"
+            ],
+            "nullable": true,
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "enabled": {
+            "description": "False: this server offers no exports.",
+            "type": "boolean",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "exports": {
+            "items": {
+              "$ref": "#/components/schemas/AccountExport"
+            },
+            "type": "array",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "retry_at": {
+            "format": "date-time",
+            "nullable": true,
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          }
+        },
+        "required": [
+          "enabled",
+          "exports",
+          "blocked",
+          "retry_at"
+        ],
+        "title": "AccountExportsResponse",
+        "type": "object",
+        "x-struct": "Elixir.EngramWeb.Schemas.AccountExportsResponse",
+        "x-validate": null
       }
     },
     "securitySchemes": {
@@ -9529,6 +9699,239 @@
         "summary": "Walk the vault tree one page at a time",
         "tags": [
           "Vaults"
+        ]
+      }
+    },
+    "/api/account/exports/{id}/parts/{part}/download": {
+      "post": {
+        "callbacks": {},
+        "description": "Returns a link that works for a few minutes, or a null `url` where storage cannot be reached by the client: then fetch `file`.",
+        "operationId": "account-exports-download",
+        "parameters": [
+          {
+            "description": "Export id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "x-struct": null,
+              "x-validate": null
+            }
+          },
+          {
+            "description": "Archive number",
+            "in": "path",
+            "name": "part",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "x-struct": null,
+              "x-validate": null
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountExportDownload"
+                }
+              }
+            },
+            "description": "Download"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "No such export or archive"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "not_ready, or expired"
+          }
+        },
+        "summary": "Start a download",
+        "tags": [
+          "Account"
+        ]
+      }
+    },
+    "/api/account/exports/{id}/parts/{part}/file": {
+      "get": {
+        "callbacks": {},
+        "description": "The zip itself, for a server whose storage the client cannot reach.",
+        "operationId": "account-exports-file",
+        "parameters": [
+          {
+            "description": "Export id",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "x-struct": null,
+              "x-validate": null
+            }
+          },
+          {
+            "description": "Archive number",
+            "in": "path",
+            "name": "part",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "x-struct": null,
+              "x-validate": null
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/zip": {
+                "schema": {
+                  "format": "binary",
+                  "type": "string",
+                  "x-struct": null,
+                  "x-validate": null
+                }
+              }
+            },
+            "description": "Zip"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "No such export or archive"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "not_ready, or expired"
+          }
+        },
+        "summary": "Download an archive through the server",
+        "tags": [
+          "Account"
+        ]
+      }
+    },
+    "/api/account/exports": {
+      "get": {
+        "callbacks": {},
+        "description": "The newest exports, and whether a new one can be requested now.",
+        "operationId": "account-exports-list",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountExportsResponse"
+                }
+              }
+            },
+            "description": "Exports"
+          }
+        },
+        "summary": "List account exports",
+        "tags": [
+          "Account"
+        ]
+      },
+      "post": {
+        "callbacks": {},
+        "description": "Queues one zip per vault with every note and file. An email is sent when it is ready.",
+        "operationId": "account-exports-create",
+        "parameters": [],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountExportsResponse"
+                }
+              }
+            },
+            "description": "Requested"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "lifetime_exceeded"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "Exports are switched off"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "already_running"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "too_large"
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "rate_exceeded"
+          }
+        },
+        "summary": "Request an account export",
+        "tags": [
+          "Account"
         ]
       }
     }

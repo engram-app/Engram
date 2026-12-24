@@ -1143,6 +1143,32 @@ export default {
 		"Nhập mã mà chúng tôi đã gửi để xác nhận email mới của bạn.",
 	"New email": "Email mới",
 	"Update email": "Cập nhật email",
+	Export: "Xuất",
+	"Exporting...": "Đang xuất...",
+	"Could not start the export. Try again.": "Không thể bắt đầu quá trình xuất. Thử lại.",
+	"We are making your export. You can close this page and come back.":
+		"Chúng tôi đang thực hiện việc xuất dữ liệu của bạn. Bạn có thể đóng trang này và quay lại sau.",
+	"One of your vaults is too large to export.":
+		"Một trong các kho lưu trữ của bạn quá lớn để xuất.",
+	"The last export failed.": "Lần xuất cuối cùng đã thất bại.",
+	"Your vaults are empty, so there is nothing to export.":
+		"Kho lưu trữ của bạn trống, không có gì để xuất.",
+	"You have used the export included in your plan.":
+		"Bạn đã sử dụng số lần xuất được bao gồm trong gói của bạn.",
+	"Your vaults are larger than your plan can export.":
+		"Kho lưu trữ của bạn lớn hơn dung lượng cho phép xuất của gói.",
+	"You can export again on {date}.": "Bạn có thể xuất lại vào ngày {date}.",
+	"Ready until {date}.": "Sẵn sàng cho đến {date}.",
+	"Download {name}": "Tải xuống {name}",
+	"Could not download the export. Try again.": "Không thể tải xuống bản xuất. Thử lại.",
+	"Export your data": "Xuất dữ liệu của bạn",
+	"Get a zip of all notes and files in each vault.":
+		"Tải xuống một file zip chứa tất cả ghi chú và tệp trong mỗi kho lưu trữ.",
+	"Download a copy first. Deleting your account deletes the export too.":
+		"Tải xuống bản sao trước. Xóa tài khoản sẽ xóa cả bản xuất.",
+	"{count} items could not be exported in full. See {file} in the zip.": {
+		other: "{count} mục không thể xuất hoàn chỉnh. Xem {file} trong file zip.",
+	},
 	"Choose the language Engram uses on this device.":
 		"Chọn ngôn ngữ mà Engram sử dụng trên thiết bị này.",
 	"New password must be at least 8 characters": "Mật khẩu mới phải có ít nhất 8 ký tự",

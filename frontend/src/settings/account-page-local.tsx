@@ -2,6 +2,7 @@ import { useT } from "@/i18n/locale-provider";
 import { AppearanceSection } from "./account/appearance-section";
 import { DangerZoneSectionLocal } from "./account/danger-zone-section-local";
 import { EmailReadonlySection } from "./account/email-readonly-section";
+import { ExportSection } from "./account/export-section";
 import { LanguageSection } from "./account/language-section";
 import { PasswordSectionLocal } from "./account/password-section-local";
 import { ProfileSectionLocal } from "./account/profile-section-local";
@@ -21,6 +22,7 @@ export default function AccountPageLocal() {
 			<LanguageSection />
 			<EmailReadonlySection />
 			<PasswordSectionLocal />
+			<ExportSection />
 			<DangerZoneSectionLocal />
 		</article>
 	);

@@ -1220,6 +1220,34 @@ export default {
 		"Wprowadź kod, który wysłaliśmy, aby potwierdzić nowy adres e-mail.",
 	"New email": "Nowy adres e-mail",
 	"Update email": "Zaktualizuj adres e-mail",
+	Export: "Eksport",
+	"Exporting...": "Eksportowanie...",
+	"Could not start the export. Try again.": "Nie udało się rozpocząć eksportu. Spróbuj ponownie.",
+	"We are making your export. You can close this page and come back.":
+		"Przygotowujemy eksport. Możesz zamknąć tę stronę i wrócić.",
+	"One of your vaults is too large to export.": "Jeden z twoich sejfów jest zbyt duży do eksportu.",
+	"The last export failed.": "Ostatni eksport się nie powiódł.",
+	"Your vaults are empty, so there is nothing to export.":
+		"Twoje sejfy są puste, więc nie ma nic do eksportu.",
+	"You have used the export included in your plan.": "Wykorzystano limit eksportów w Twoim planie.",
+	"Your vaults are larger than your plan can export.":
+		"Twoje sejfy są większe niż limit eksportów w Twoim planie.",
+	"You can export again on {date}.": "Możesz ponownie eksportować {date}.",
+	"Ready until {date}.": "Dostępne do {date}.",
+	"Download {name}": "Pobierz {name}",
+	"Could not download the export. Try again.": "Nie udało się pobrać eksportu. Spróbuj ponownie.",
+	"Export your data": "Eksportuj swoje dane",
+	"Get a zip of all notes and files in each vault.":
+		"Pobierz archiwum ze wszystkimi notatkami i plikami w każdym sejfie.",
+	"Download a copy first. Deleting your account deletes the export too.":
+		"Najpierw pobierz kopię. Usunięcie konta usuwa również eksport.",
+	"{count} items could not be exported in full. See {file} in the zip.": {
+		one: "{count} element nie mógł zostać w pełni wyeksportowany. Zobacz {file} w archiwum ZIP.",
+		few: "{count} elementy nie mogły zostać w pełni wyeksportowane. Zobacz {file} w archiwum ZIP.",
+		many: "{count} elementów nie można było w pełni wyeksportować. Zobacz {file} w archiwum ZIP.",
+		other:
+			"{count} elementy nie mogły zostać w pełni wyeksportowane. Zobacz {file} w archiwum ZIP.",
+	},
 	"Choose the language Engram uses on this device.":
 		"Wybierz język, w którym Engram będzie wyświetlany na tym urządzeniu.",
 	"New password must be at least 8 characters": "Nowe hasło musi mieć co najmniej 8 znaków",

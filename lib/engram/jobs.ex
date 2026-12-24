@@ -221,6 +221,12 @@ defmodule Engram.Jobs do
       keys: [:vault_id],
       states: [:available, :scheduled, :retryable]
     ],
+    # Pending only: a running recheck schedules the next one.
+    Engram.Workers.RecheckIndexDuplicates => [
+      keys: [:vault_id],
+      period: :infinity,
+      states: [:available, :scheduled, :retryable]
+    ],
     Engram.Workers.RebuildDryRun => [
       period: :infinity,
       keys: [:user_id],
@@ -737,6 +743,24 @@ defmodule Engram.Jobs do
       |> Repo.all()
 
     {Enum.take(ids, limit), length(ids) > limit}
+  end
+
+  @doc """
+  The vault's `worker` jobs that are pending or running, as `%{id, state,
+  args}`, oldest first. `@>` so the GIN `oban_jobs_args_index` serves it.
+  """
+  @spec unfinished_for_vault(module(), String.t()) ::
+          [%{id: pos_integer(), state: String.t(), args: map()}]
+  def unfinished_for_vault(worker, vault_id) do
+    Repo.all(
+      from(j in Oban.Job,
+        where: j.worker == ^inspect(worker),
+        where: j.state in ^["executing" | @pending_states],
+        where: fragment("? @> ?", j.args, ^%{vault_id: vault_id}),
+        order_by: [asc: j.id],
+        select: map(j, [:id, :state, :args])
+      )
+    )
   end
 
   @doc """

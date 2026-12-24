@@ -1138,6 +1138,32 @@ export default {
 		"Masukkan kod yang kami hantar untuk mengesahkan alamat emel baharu anda.",
 	"New email": "Alamat emel baharu",
 	"Update email": "Kemas kini emel",
+	Export: "Eksport",
+	"Exporting...": "Mengeksport...",
+	"Could not start the export. Try again.": "Tidak dapat memulakan eksport. Cuba lagi.",
+	"We are making your export. You can close this page and come back.":
+		"Kami sedang membuat eksport anda. Anda boleh menutup halaman ini dan kembali.",
+	"One of your vaults is too large to export.":
+		"Salah satu peti nota anda terlalu besar untuk dieksport.",
+	"The last export failed.": "Eksport terakhir gagal.",
+	"Your vaults are empty, so there is nothing to export.":
+		"Peti nota anda kosong, jadi tidak ada apa yang boleh dieksport.",
+	"You have used the export included in your plan.":
+		"Anda telah menggunakan kuota eksport yang disertakan dalam langganan anda.",
+	"Your vaults are larger than your plan can export.":
+		"Peti nota anda lebih besar daripada yang boleh dieksport oleh langganan anda.",
+	"You can export again on {date}.": "Anda boleh mengeksport semula pada {date}.",
+	"Ready until {date}.": "Sedia sehingga {date}.",
+	"Download {name}": "Muat turun {name}",
+	"Could not download the export. Try again.": "Tidak dapat memuat turun eksport. Cuba lagi.",
+	"Export your data": "Eksport data anda",
+	"Get a zip of all notes and files in each vault.":
+		"Dapatkan fail zip semua nota dan fail dalam setiap peti nota.",
+	"Download a copy first. Deleting your account deletes the export too.":
+		"Muat turun salinan terlebih dahulu. Memadam akaun anda juga memadam fail eksport.",
+	"{count} items could not be exported in full. See {file} in the zip.": {
+		other: "{count} item tidak dapat dieksport sepenuhnya. Lihat {file} dalam fail zip.",
+	},
 	"Choose the language Engram uses on this device.":
 		"Pilih bahasa yang digunakan oleh Engram pada peranti ini.",
 	"New password must be at least 8 characters":

@@ -19,6 +19,7 @@ import { serverErrorMessage } from "@/lib/server-error";
 import { useDeleteSelf } from "../../api/queries";
 import { useAuthAdapter } from "../../auth/use-auth-adapter";
 import { ROUTES } from "../../routes";
+import { ExportOffer } from "./export-section";
 import { SettingsSectionCard } from "./section-card";
 
 export function DangerZoneSectionLocal() {
@@ -91,6 +92,7 @@ export function DangerZoneSectionLocal() {
 							)}
 						</DialogDescription>
 					</DialogHeader>
+					<ExportOffer />
 					<fieldset className="space-y-3">
 						<label className="block font-medium text-foreground text-sm">
 							{t("Password")}

@@ -243,6 +243,49 @@ defmodule Engram.Storage.S3Test do
       assert Agent.get(deleted, & &1) == ["revisions/u/a", "revisions/u/b", "revisions/u/c"]
     end
 
+    # DeleteObjects answers 200 with the failures in its body. The caller of a
+    # prefix delete promises the data is gone, so it must hear about them.
+    test "a key that could not be deleted is an error, the other pages still go", %{
+      bypass: bypass
+    } do
+      {:ok, posts} = Agent.start_link(fn -> 0 end)
+
+      Bypass.expect(bypass, fn conn ->
+        conn = Plug.Conn.fetch_query_params(conn)
+
+        case {conn.method, conn.query_params["marker"]} do
+          {"GET", nil} ->
+            Plug.Conn.resp(
+              conn,
+              200,
+              "<ListBucketResult><IsTruncated>true</IsTruncated>" <>
+                "<Contents><Key>p/a</Key></Contents></ListBucketResult>"
+            )
+
+          {"GET", "p/a"} ->
+            Plug.Conn.resp(
+              conn,
+              200,
+              "<ListBucketResult><IsTruncated>false</IsTruncated>" <>
+                "<Contents><Key>p/b</Key></Contents></ListBucketResult>"
+            )
+
+          {"POST", _} ->
+            {:ok, _, conn} = Plug.Conn.read_body(conn)
+
+            errors =
+              if Agent.get_and_update(posts, &{&1, &1 + 1}) == 0,
+                do: "<Error><Key>p/a</Key><Code>InternalError</Code></Error>",
+                else: ""
+
+            Plug.Conn.resp(conn, 200, "<DeleteResult>" <> errors <> "</DeleteResult>")
+        end
+      end)
+
+      assert {:error, {:delete_incomplete, 1}} = S3.delete_prefix("p/")
+      assert Agent.get(posts, & &1) == 2
+    end
+
     test "stops on a list failure instead of reporting success", %{bypass: bypass} do
       Bypass.expect(bypass, "GET", "/#{@bucket}/", fn conn ->
         Plug.Conn.resp(conn, 500, "boom")

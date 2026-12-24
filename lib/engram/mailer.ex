@@ -14,6 +14,7 @@ defmodule Engram.Mailer do
   - `send_legal_notice/3`
   - `send_connected/3`
   - `send_plan_ended/2`
+  - `send_export_ready/3`
   """
 
   alias Engram.Accounts.User
@@ -275,6 +276,26 @@ defmodule Engram.Mailer do
     """
 
     render_and_deliver(email, I18n.t(l, "Your Engram {plan} plan has ended", plan: plan), body, l)
+  end
+
+  @doc """
+  Tells a user their account export can be downloaded until `expires` (UTC).
+  Links to Settings, never to the archive: an email is forwarded and scanned,
+  so the download needs a signed-in session.
+  """
+  def send_export_ready(%User{email: email} = user, %Date{} = expires, opts \\ []) do
+    l = I18n.locale_for(user)
+    settings_url = EngramWeb.FrontendUrl.url("/#settings/account")
+
+    body = """
+    <mj-text>#{greeting(l, user)}</mj-text>
+    <mj-text>#{t(l, "The export of your notes and files is ready. You can download it from your account settings until {date}.", date: I18n.date(l, expires))}</mj-text>
+    #{button(settings_url, t(l, "Go to your export"))}
+    <mj-text>#{t(l, "After that date we delete it. If you did not ask for this export, write to us at {email}.", email: "support@engram.page")}</mj-text>
+    <mj-text>#{t(l, "The Engram team")}</mj-text>
+    """
+
+    render_and_deliver(email, I18n.t(l, "Your Engram export is ready"), body, l, opts)
   end
 
   defp billing_url, do: EngramWeb.Endpoint.url() <> "/settings/billing"

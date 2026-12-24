@@ -105,6 +105,26 @@ defmodule Engram.Storage.MimeWhitelist do
     end
   end
 
+  # Media that is not compressed, and archives that are.
+  @raw_media ~w(image/svg+xml image/bmp image/x-ms-bmp image/tiff image/x-icon
+                image/vnd.microsoft.icon audio/wav audio/x-wav audio/wave audio/vnd.wave
+                audio/aiff audio/x-aiff audio/midi)
+  @archives ~w(application/zip application/x-zip-compressed application/gzip application/x-gzip
+               application/x-7z-compressed application/vnd.rar application/x-rar-compressed
+               application/x-bzip2 application/x-xz application/zstd application/epub+zip)
+
+  @doc """
+  Whether files of this type are compressed already, so deflating them again
+  costs CPU and saves nothing: images, video, audio, PDF and archives.
+  """
+  @spec compressed?(String.t() | nil) :: boolean()
+  def compressed?(mime) do
+    type = normalize(mime)
+
+    type in @archives or
+      (type not in @raw_media and mime_class(type) in [:image, :video, :audio, :pdf])
+  end
+
   @doc """
   The `Content-Type` to serve for a stored `mime_type`: the stored string
   verbatim when it is one well-formed media type, else

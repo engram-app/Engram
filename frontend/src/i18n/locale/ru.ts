@@ -1234,6 +1234,36 @@ export default {
 		"Введите код, который мы отправили, чтобы подтвердить ваш новый адрес электронной почты.",
 	"New email": "Новый адрес электронной почты",
 	"Update email": "Обновить адрес электронной почты",
+	Export: "Экспорт",
+	"Exporting...": "Экспорт...",
+	"Could not start the export. Try again.": "Не удалось начать экспорт. Попробуйте ещё раз.",
+	"We are making your export. You can close this page and come back.":
+		"Мы выполняем экспорт. Вы можете закрыть эту страницу и вернуться.",
+	"One of your vaults is too large to export.":
+		"Одно из ваших хранилищ слишком велико для экспорта.",
+	"The last export failed.": "Последний экспорт не удался.",
+	"Your vaults are empty, so there is nothing to export.":
+		"Ваши хранилища пусты, поэтому нет ничего для экспорта.",
+	"You have used the export included in your plan.":
+		"Вы использовали лимит экспорта, включённый в ваш тарифный план.",
+	"Your vaults are larger than your plan can export.":
+		"Ваши хранилища больше, чем позволяет экспортировать ваш тарифный план.",
+	"You can export again on {date}.": "Вы можете выполнить экспорт снова {date}.",
+	"Ready until {date}.": "Доступно до {date}.",
+	"Download {name}": "Скачать {name}",
+	"Could not download the export. Try again.": "Не удалось скачать экспорт. Попробуйте ещё раз.",
+	"Export your data": "Экспортировать ваши данные",
+	"Get a zip of all notes and files in each vault.":
+		"Получите архив со всеми заметками и файлами в каждом хранилище.",
+	"Download a copy first. Deleting your account deletes the export too.":
+		"Сначала скачайте копию. Удаление вашей учётной записи также удалит экспорт.",
+	"{count} items could not be exported in full. See {file} in the zip.": {
+		one: "{count} элемент не удалось экспортировать полностью. Подробности смотрите в файле {file} в архиве.",
+		few: "{count} элемента не удалось экспортировать полностью. Подробности смотрите в файле {file} в архиве.",
+		many: "{count} элементов не удалось экспортировать полностью. Подробности смотрите в файле {file} в архиве.",
+		other:
+			"{count} элемента не удалось экспортировать полностью. Подробности смотрите в файле {file} в архиве.",
+	},
 	"Choose the language Engram uses on this device.":
 		"Выберите язык, который Engram использует на этом устройстве.",
 	"New password must be at least 8 characters": "Новый пароль должен содержать не менее 8 символов",
