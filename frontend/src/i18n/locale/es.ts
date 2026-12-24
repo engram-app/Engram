@@ -239,6 +239,9 @@ export default {
 	Unknown: "Desconocido",
 	"You've hit your note limit": "Has alcanzado el límite de notas",
 	"Upgrade to keep adding notes.": "Actualiza para seguir añadiendo notas.",
+	"This vault is at its folder limit": "Esta bóveda alcanzó su límite de carpetas",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"Las carpetas que ya tiene siguen funcionando. Elimina algunas carpetas o actualiza para añadir más.",
 	"Free includes 1 vault": "La versión gratuita incluye 1 bóveda",
 	"Upgrade for more vaults.": "Actualiza para tener más bóvedas.",
 	"Attachments are a Pro feature": "Los adjuntos son una función Pro",

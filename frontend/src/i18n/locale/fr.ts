@@ -240,6 +240,9 @@ export default {
 	"You've hit your note limit": "Tu as atteint ta limite de notes",
 	"Upgrade to keep adding notes.":
 		"Passe à une version payante pour continuer à ajouter des notes.",
+	"This vault is at its folder limit": "Ce coffre a atteint sa limite de dossiers",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"Les dossiers existants continuent de fonctionner. Supprime des dossiers ou passe à une version payante pour en ajouter.",
 	"Free includes 1 vault": "La version gratuite comprend 1 coffre",
 	"Upgrade for more vaults.": "Passe à une version payante pour plus de coffres.",
 	"Attachments are a Pro feature": "Les pièces jointes sont une fonctionnalité Pro",

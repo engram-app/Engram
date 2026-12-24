@@ -24,7 +24,7 @@ defmodule Engram.Folders.Wire do
     * `"create"`: find-or-create by `(parent, name)`, like `Rows.ensure/4`
       for every other writer: an existing folder of that name is the same
       folder, never a conflict. Refusals: `"invalid_name"`, `"folder_limit"`
-      (the plan's cap on empty folders), `"tool_folder"` (`ToolFolders`).
+      (the plan's cap on folders), `"tool_folder"` (`ToolFolders`).
 
   Both ack `%{folder_id: id, seq: seq}`.
 

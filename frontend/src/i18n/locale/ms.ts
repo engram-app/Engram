@@ -230,6 +230,9 @@ export default {
 	Unknown: "Tidak diketahui",
 	"You've hit your note limit": "Anda telah mencapai had nota anda",
 	"Upgrade to keep adding notes.": "Tingkatkan untuk terus menambah nota.",
+	"This vault is at its folder limit": "Peti nota ini telah mencapai had folder",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"Folder sedia ada terus berfungsi. Padam beberapa folder atau naik taraf untuk menambah lagi.",
 	"Free includes 1 vault": "Versi percuma termasuk 1 peti nota",
 	"Upgrade for more vaults.": "Tingkatkan untuk lebih banyak peti nota.",
 	"Attachments are a Pro feature": "Lampiran adalah ciri Pro",

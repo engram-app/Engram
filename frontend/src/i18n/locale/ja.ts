@@ -225,6 +225,9 @@ export default {
 	Unknown: "不明",
 	"You've hit your note limit": "ノートの制限に達しました",
 	"Upgrade to keep adding notes.": "ノートを追加するには、アップグレードしてください。",
+	"This vault is at its folder limit": "この保管庫はフォルダ数の上限に達しました",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"既存のフォルダは引き続き使えます。追加するには、フォルダを削除するか、アップグレードしてください。",
 	"Free includes 1 vault": "無料版には1つの保管庫が含まれます",
 	"Upgrade for more vaults.": "より多くの保管庫が必要な場合は、アップグレードしてください。",
 	"Attachments are a Pro feature": "添付ファイルはPro版の機能です",

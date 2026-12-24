@@ -233,6 +233,9 @@ export default {
 	Unknown: "Bilinmiyor",
 	"You've hit your note limit": "Not limitinizi aştınız",
 	"Upgrade to keep adding notes.": "Not eklemeye devam etmek için yükseltin.",
+	"This vault is at its folder limit": "Bu kasa klasör sınırına ulaştı",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"Mevcut klasörler çalışmaya devam eder. Daha fazla eklemek için bazı klasörleri silin veya planınızı yükseltin.",
 	"Free includes 1 vault": "Ücretsiz sürümde 1 kasa bulunur",
 	"Upgrade for more vaults.": "Daha fazla kasa için yükseltin.",
 	"Attachments are a Pro feature": "Ekler, Pro özelliğidir",

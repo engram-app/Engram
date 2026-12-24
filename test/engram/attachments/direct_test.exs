@@ -19,6 +19,7 @@ defmodule Engram.Attachments.DirectTest do
   alias Engram.Attachments.Upload
   alias Engram.Attachments.Uploads
   alias Engram.Attachments.Verify
+  alias Engram.Billing.OverrideCache
   alias Engram.Repo
   alias Engram.ServiceConfig
   alias Engram.Storage.InMemory
@@ -576,8 +577,34 @@ defmodule Engram.Attachments.DirectTest do
       up = session(file.id)
 
       insert(:user_limit_override, user: user, key: "attachment_bytes_cap", value: %{"v" => 10})
-      Engram.Billing.OverrideCache.evict(user.id)
+      OverrideCache.evict(user.id)
       assert {:error, {:storage_cap_reached, _, 10}} = complete(user, vault, file)
+      assert session(file.id) == nil
+      assert data_versions(up.storage_key) == []
+    end
+
+    test "at the folder limit a new folder's file is refused, the rest of the batch opens",
+         %{user: user, vault: vault} do
+      insert(:user_limit_override, user: user, key: "folders_cap", value: %{"v" => 0})
+      OverrideCache.evict(user.id)
+
+      assert {:ok, [{:error, {:folders_cap_reached, 0, 0}}, {:ok, _}]} =
+               Direct.start(user, vault, [
+                 item(sealed("a"), "new/a.txt"),
+                 item(sealed("b"), "b.txt")
+               ])
+    end
+
+    test "the folder limit reached before complete drops the session, no version",
+         %{user: user, vault: vault} do
+      file = sealed("abc")
+      session = start!(user, vault, file, "new/a.txt")
+      :ok = put_all!(session, file)
+      up = session(file.id)
+      insert(:user_limit_override, user: user, key: "folders_cap", value: %{"v" => 0})
+      OverrideCache.evict(user.id)
+
+      assert {:error, {:folders_cap_reached, 0, 0}} = complete(user, vault, file)
       assert session(file.id) == nil
       assert data_versions(up.storage_key) == []
     end

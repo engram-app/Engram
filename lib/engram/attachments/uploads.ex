@@ -58,6 +58,7 @@ defmodule Engram.Attachments.Uploads do
   def scoped(user, vault_id),
     do: from(u in Upload, where: u.user_id == ^user.id and u.vault_id == ^vault_id)
 
+  @plan_caps [:storage_cap_reached, :folders_cap_reached]
   @request_types %{path: :string, size_bytes: :integer, mtime: :float, mime_type: :string}
 
   @doc """
@@ -78,6 +79,7 @@ defmodule Engram.Attachments.Uploads do
              | :note_path
              | {:too_large, integer()}
              | {:storage_cap_reached, integer(), integer()}
+             | {:folders_cap_reached, integer(), integer()}
              | :too_many_uploads
              | :multipart_unsupported
              | :rotation_in_progress
@@ -106,7 +108,8 @@ defmodule Engram.Attachments.Uploads do
          existing = Attachments.fetch_existing(user, vault.id, path_hmac),
          # Early refusal before the multipart starts; authoritative under the
          # lock at the insert.
-         :ok <- check_capacity(user, existing, req.size_bytes) do
+         :ok <- check_capacity(user, existing, req.size_bytes),
+         :ok <- Attachments.precheck_folder(user, vault, path) do
       id = Ecto.UUID.generate()
       att_id = if existing, do: existing.id, else: Ecto.UUID.generate()
       {wrapped, key_nonce} = SegmentedCipher.wrap_key(SegmentedCipher.new_file_key(), dek, att_id)
@@ -486,8 +489,8 @@ defmodule Engram.Attachments.Uploads do
           {:ok, Attachment.t()} | {:error, term()}
   def complete_session(user, vault, %Upload{} = up, opts \\ []) do
     with [] <- Enum.to_list(1..up.part_count) -- done(up),
-         # Early quota refusal: no point assembling and reading back the file.
-         :ok <- quota(user, vault, up),
+         # Early plan refusal: no point assembling and reading back the file.
+         :ok <- plan_room(user, vault, up),
          {:ok, file_key} <- file_key(user, up, up.attachment_id),
          {:ok, up} <- assemble(user, vault, up),
          {:ok, hash} <- content_hash(user, up, file_key) do
@@ -497,13 +500,13 @@ defmodule Engram.Attachments.Uploads do
           other -> other
         end
 
-      # A quota or note-path refusal is not retryable: drop it. A stale
+      # A plan or note-path refusal is not retryable: drop it. A stale
       # base_hash (#2163) keeps the session: it is assembled, so the client
       # can complete it again with the current hash without re-uploading.
       # An abandoned one expires like any other open session.
       _ =
         case result do
-          {:error, {:storage_cap_reached, _, _}} -> drop(user, vault, up)
+          {:error, {cap, _, _}} when cap in @plan_caps -> drop(user, vault, up)
           {:error, :note_path} -> drop(user, vault, up)
           _ -> :ok
         end
@@ -511,7 +514,7 @@ defmodule Engram.Attachments.Uploads do
       result
     else
       missing when is_list(missing) -> {:error, {:missing_parts, missing}}
-      {:error, {:storage_cap_reached, _, _}} = err -> refuse(user, vault, up.id, err)
+      {:error, {cap, _, _}} = err when cap in @plan_caps -> refuse(user, vault, up.id, err)
       {:error, _} = err -> err
     end
   end
@@ -794,10 +797,16 @@ defmodule Engram.Attachments.Uploads do
   @doc false
   def path_aad(upload_id), do: Crypto.aad_for_row(:attachment_uploads, :path, upload_id)
 
+  # The plan's storage quota and folder limit, before storage assembles the
+  # parts: a refusal after that leaves a dead object version behind.
   @doc false
-  def quota(user, vault, %Upload{} = up) do
+  def plan_room(user, vault, %Upload{} = up) do
     existing = Attachments.fetch_existing(user, vault.id, up.path_hmac)
-    Attachments.validate_storage_cap(user, existing, up.size_bytes)
+
+    with :ok <- Attachments.validate_storage_cap(user, existing, up.size_bytes),
+         {:ok, dek} <- Crypto.get_dek(user),
+         {:ok, path} <- decrypt_path(up, dek),
+         do: Attachments.precheck_folder(user, vault, path)
   end
 
   # `content_hash` v2 (`Attachments.content_hash/2`) of the whole plaintext,

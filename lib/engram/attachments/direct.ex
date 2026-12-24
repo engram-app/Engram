@@ -775,7 +775,11 @@ defmodule Engram.Attachments.Direct do
   # lock with the capacity checked again. A refused or conflicting item's
   # multipart upload is aborted; no URL was handed out for it.
   defp open_new(user, vault, keys, classified) do
-    {fit, refusals} = capacity(user, for({:new, r} <- classified, do: r))
+    new = for {:new, r} <- classified, do: r
+    no_folder = Attachments.past_folder_cap(user, vault, Enum.map(new, & &1.path))
+    {past, new} = Enum.split_with(new, &Map.has_key?(no_folder, &1.path))
+    {fit, refusals} = capacity(user, new)
+    refusals = Enum.into(past, refusals, &{&1.id, {:error, no_folder[&1.path]}})
 
     created =
       fit
@@ -1462,7 +1466,7 @@ defmodule Engram.Attachments.Direct do
   defp before_assembly(_user, _vault, _up, :assembled, _hash), do: :changed
 
   defp before_assembly(user, vault, up, _parts, hash) do
-    with :ok <- terminal(user, vault, up, Uploads.quota(user, vault, up)),
+    with :ok <- terminal(user, vault, up, Uploads.plan_room(user, vault, up)),
          {:ok, dek} <- Crypto.get_dek(user),
          {:ok, path} <- Uploads.decrypt_path(up, dek),
          :ok <- terminal(user, vault, up, Attachments.note_path_gate(path)),
@@ -1522,7 +1526,7 @@ defmodule Engram.Attachments.Direct do
       {:unchanged, att} ->
         Uploads.adopt(user, vault, up, att)
 
-      {:error, {:storage_cap_reached, _, _}} = err ->
+      {:error, {cap, _, _}} = err when cap in [:storage_cap_reached, :folders_cap_reached] ->
         terminal(user, vault, up, err)
 
       {:error, :direct_refused_unverified} = err ->

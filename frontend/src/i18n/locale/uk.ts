@@ -241,6 +241,9 @@ export default {
 	Unknown: "Невідомо",
 	"You've hit your note limit": "Ви досягли ліміту нотаток",
 	"Upgrade to keep adding notes.": "Оновіть, щоб продовжувати додавати замітки.",
+	"This vault is at its folder limit": "У цьому сховищі досягнуто ліміту папок",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"Наявні папки й надалі працюють. Щоб додати нові, видаліть частину папок або перейдіть на вищий тариф.",
 	"Free includes 1 vault": "Безкоштовна версія включає 1 сховище",
 	"Upgrade for more vaults.": "Оновіть для отримання більшої кількості сховищ.",
 	"Attachments are a Pro feature": "Вкладення – це функція Pro",

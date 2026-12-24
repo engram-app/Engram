@@ -237,6 +237,9 @@ export default {
 	Unknown: "Nieznany",
 	"You've hit your note limit": "Osiągnąłeś limit notatek",
 	"Upgrade to keep adding notes.": "Zaktualizuj, aby móc dodawać więcej notatek.",
+	"This vault is at its folder limit": "Ten sejf osiągnął limit folderów",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"Istniejące foldery nadal działają. Aby dodać kolejne, usuń część folderów lub przejdź na wyższy plan.",
 	"Free includes 1 vault": "W wersji darmowej masz 1 sejf",
 	"Upgrade for more vaults.": "Zaktualizuj, aby mieć więcej sejfów.",
 	"Attachments are a Pro feature": "Załączniki to funkcja dla Pro",

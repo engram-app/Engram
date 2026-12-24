@@ -182,7 +182,7 @@ defmodule Engram.Folders do
 
   `rejected` lists every input that was not made, and `reason` says why (the
   one to act on first, when a batch has several; nil when nothing was):
-  `:folder_limit` past the plan's `explicit_folders_cap`, `:tool_folder` for a
+  `:folder_limit` past the plan's `folders_cap`, `:tool_folder` for a
   folder only tools make (`ToolFolders`), `:empty` for the root. Released
   plugins treat `rejected` as final for the pass, so none retries in a loop.
   Undo does not come through here, so it is never refused.
@@ -226,8 +226,8 @@ defmodule Engram.Folders do
   @spec refusal_message(refusal()) :: String.t()
   def refusal_message(:folder_limit),
     do:
-      "this vault has as many empty folders as the plan allows; delete some first " <>
-        "(folders that hold notes are not limited)"
+      "this vault has as many folders as the plan allows; delete some first " <>
+        "(folders it already has keep syncing)"
 
   def refusal_message(:tool_folder),
     do: "folders that developer tools make, such as node_modules, are not stored"
@@ -256,14 +256,18 @@ defmodule Engram.Folders do
   # does not use up the budget its batched retry needs.
   defp spend_and_create(user, vault, inputs) do
     with :ok <- spend_create_budget(user),
-         do: Notes.create_folder_markers(user, vault, inputs, cap: folder_cap(user))
+         do: Notes.create_folder_markers(user, vault, inputs, cap: cap(user))
   end
 
-  # `Billing.cap/2` alone reads a limit it cannot parse as "no cap". Here such
-  # a one is 0: no new empty folder, as `check_limit/3` refuses.
-  defp folder_cap(user) do
-    if Billing.limit_enforced?(user, :explicit_folders_cap),
-      do: Billing.cap(user, :explicit_folders_cap) || 0
+  @doc """
+  The most folders a vault of `user` may hold, nil when the plan has no limit.
+  `Billing.cap/2` alone reads a limit it cannot parse as "no cap"; here such a
+  one is 0: no new folder, as `check_limit/3` refuses.
+  """
+  @spec cap(map()) :: non_neg_integer() | nil
+  def cap(user) do
+    if Billing.limit_enforced?(user, :folders_cap),
+      do: Billing.cap(user, :folders_cap) || 0
   end
 
   defp spend_create_budget(user) do

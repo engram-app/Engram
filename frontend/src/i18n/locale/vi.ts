@@ -227,6 +227,9 @@ export default {
 	Unknown: "Không xác định",
 	"You've hit your note limit": "Bạn đã đạt giới hạn ghi chú",
 	"Upgrade to keep adding notes.": "Nâng cấp để tiếp tục thêm ghi chú.",
+	"This vault is at its folder limit": "Kho lưu trữ này đã đạt giới hạn thư mục",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"Các thư mục hiện có vẫn hoạt động. Hãy xóa bớt thư mục hoặc nâng cấp để thêm.",
 	"Free includes 1 vault": "Bản miễn phí bao gồm 1 kho lưu trữ",
 	"Upgrade for more vaults.": "Nâng cấp để có thêm kho lưu trữ.",
 	"Attachments are a Pro feature": "Tệp đính kèm là tính năng Pro",

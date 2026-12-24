@@ -233,6 +233,7 @@ defmodule Engram.Attachments do
       end
 
       with :ok <- precheck_storage_cap(user, existing0, byte_size(plaintext)),
+           :ok <- precheck_folder(user, vault, path),
            {:ok, part_size, count, sealed} <- seal(plaintext, file_key, upload_id),
            sealing = %{upload_id: upload_id, segment_size: part_size, segment_count: count},
            {:ok, attrs0} <- prepare.(att_id0, sealing),
@@ -963,32 +964,34 @@ defmodule Engram.Attachments do
 
       # The folder row (nil at the root) after the vault lock, like every
       # writer: the attachment points at it by id next to its stored path.
-      {:ok, folder_ref} =
-        Rows.ensure(user, changeset_attrs.vault_id, Helpers.extract_folder(path))
+      cap = fn -> Engram.Folders.cap(user) end
 
-      changeset_attrs =
-        changeset_attrs
-        |> Map.put(:seq, seq)
-        |> Map.merge(Map.new(Rows.attachment_ref(folder_ref, changeset_attrs.path_nonce)))
-        |> then(fn attrs ->
-          case existing do
-            %Attachment{version: v} -> Map.put(attrs, :version, v + 1)
-            _ -> attrs
-          end
-        end)
+      with {:ok, folder_ref} <-
+             Rows.ensure(user, changeset_attrs.vault_id, Helpers.extract_folder(path), cap: cap) do
+        changeset_attrs =
+          changeset_attrs
+          |> Map.put(:seq, seq)
+          |> Map.merge(Map.new(Rows.attachment_ref(folder_ref, changeset_attrs.path_nonce)))
+          |> then(fn attrs ->
+            case existing do
+              %Attachment{version: v} -> Map.put(attrs, :version, v + 1)
+              _ -> attrs
+            end
+          end)
 
-      case existing do
-        nil ->
-          :ok = evict_counts(user.id)
+        case existing do
+          nil ->
+            :ok = evict_counts(user.id)
 
-          %Attachment{id: fallback_id}
-          |> Attachment.changeset(changeset_attrs)
-          |> Repo.insert()
+            %Attachment{id: fallback_id}
+            |> Attachment.changeset(changeset_attrs)
+            |> Repo.insert()
 
-        att ->
-          att
-          |> Attachment.changeset(changeset_attrs)
-          |> Repo.update()
+          att ->
+            att
+            |> Attachment.changeset(changeset_attrs)
+            |> Repo.update()
+        end
       end
     end)
     |> unwrap_tenant()
@@ -3834,6 +3837,44 @@ defmodule Engram.Attachments do
   end
 
   defp quota_check(_user, _limit, _existing, _size), do: :ok
+
+  @doc """
+  Refuses an upload to `path` whose folder would be new in a vault at
+  `folders_cap`. Before any bytes; the commit asks again under the vault lock.
+  """
+  @spec precheck_folder(map(), map(), String.t()) ::
+          :ok | {:error, {:folders_cap_reached, non_neg_integer(), non_neg_integer()}}
+  def precheck_folder(user, vault, path) do
+    case past_folder_cap(user, vault, [path]) do
+      %{^path => refusal} -> {:error, refusal}
+      _ -> :ok
+    end
+  end
+
+  @doc """
+  The `paths` whose folder would be new in a vault at `folders_cap`:
+  `%{path => {:folders_cap_reached, limit, limit}}`. Advisory, before any
+  upload: the commit decides under the vault lock.
+  """
+  @spec past_folder_cap(map(), map(), [String.t()]) :: %{
+          String.t() => {:folders_cap_reached, non_neg_integer(), non_neg_integer()}
+        }
+  def past_folder_cap(user, vault, paths) do
+    folders = Map.new(paths, &{&1, Helpers.extract_folder(&1)})
+    names = folders |> Map.values() |> Enum.uniq() |> List.delete("")
+
+    with [_ | _] <- names,
+         cap when is_integer(cap) <- Engram.Folders.cap(user),
+         {_fit, [_ | _] = past} <-
+           Repo.with_tenant!(user.id, fn -> Rows.split_fitting(user, vault.id, names, cap) end) do
+      for {path, folder} <- folders,
+          folder in past,
+          into: %{},
+          do: {path, {:folders_cap_reached, cap, cap}}
+    else
+      _ -> %{}
+    end
+  end
 
   # The pre-check before the blob PUT: advisory, like check_storage_cap/4.
   # It answers :ok from the last usage this node saw when the upload fits on

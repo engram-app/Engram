@@ -332,6 +332,9 @@ defmodule EngramWeb.AttachmentsController do
       {:error, {:storage_cap_reached, used, limit}} ->
         quota_exceeded(conn, used, limit)
 
+      {:error, {:folders_cap_reached, limit, count}} ->
+        EngramWeb.LimitResponse.halt(conn, "folders_cap_exceeded", :folders_cap, limit, count)
+
       {:error, {:storage, _reason}} ->
         conn |> put_status(502) |> json(%{error: "failed to upload to storage backend"})
 

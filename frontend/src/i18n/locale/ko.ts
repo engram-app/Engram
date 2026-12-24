@@ -220,6 +220,9 @@ export default {
 	Unknown: "알 수 없음",
 	"You've hit your note limit": "노트 제한에 도달했습니다",
 	"Upgrade to keep adding notes.": "더 많은 노트를 추가하려면 업그레이드하세요.",
+	"This vault is at its folder limit": "이 보관함이 폴더 한도에 도달했습니다",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"기존 폴더는 계속 사용할 수 있습니다. 더 추가하려면 폴더를 삭제하거나 업그레이드하세요.",
 	"Free includes 1 vault": "무료 버전은 1개의 보관함을 제공합니다",
 	"Upgrade for more vaults.": "더 많은 보관함을 원하시면 업그레이드하세요.",
 	"Attachments are a Pro feature": "첨부 파일은 Pro 기능입니다",

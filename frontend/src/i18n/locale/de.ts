@@ -240,6 +240,9 @@ export default {
 	Unknown: "Unbekannt",
 	"You've hit your note limit": "Du hast dein Notizlimit erreicht",
 	"Upgrade to keep adding notes.": "Upgrade, um weitere Notizen hinzuzufügen.",
+	"This vault is at its folder limit": "Dieser Vault hat sein Ordnerlimit erreicht",
+	"Folders it already has keep working. Delete some folders or upgrade to add more.":
+		"Bereits vorhandene Ordner funktionieren weiter. Lösche einige Ordner oder führe ein Upgrade durch, um weitere hinzuzufügen.",
 	"Free includes 1 vault": "Kostenlos beinhaltet 1 Vault",
 	"Upgrade for more vaults.": "Upgrade für mehr Vaults.",
 	"Attachments are a Pro feature": "Anhänge sind eine Pro-Funktion",

@@ -2429,6 +2429,13 @@ defmodule Engram.MCP.Handlers do
             "to add more."
         )
 
+      {:error, {:folders_cap_reached, limit, _count}} ->
+        ToolError.error(
+          :folders_cap_exceeded,
+          "folders_cap: this vault is at your plan's limit of #{limit} folders. Use a " <>
+            "folder it already has, or delete one first."
+        )
+
       {:error, %Ecto.Changeset{errors: errors}} when is_list(errors) ->
         if Keyword.has_key?(errors, :path),
           do: ToolError.error(:invalid_path, "path is empty or invalid"),
