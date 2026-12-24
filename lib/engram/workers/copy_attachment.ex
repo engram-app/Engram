@@ -42,7 +42,7 @@ defmodule Engram.Workers.CopyAttachment do
   def perform(%Oban.Job{args: args, attempt: attempt, max_attempts: max}) do
     case DownloadCopies.run(args) do
       {:error, _} = err when attempt >= max ->
-        :ok = DownloadCopies.give_up(args)
+        _ = DownloadCopies.give_up(args)
         err
 
       other ->

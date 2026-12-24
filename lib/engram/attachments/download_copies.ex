@@ -145,7 +145,7 @@ defmodule Engram.Attachments.DownloadCopies do
   @spec wait_deadline() :: integer()
   def wait_deadline do
     System.monotonic_time(:millisecond) +
-      Application.get_env(:engram, :download_copy_wait_ms, 8_000)
+      trunc(Application.get_env(:engram, :download_copy_wait_ms, 8_000))
   end
 
   defp server(why), do: {why, :server}
@@ -354,8 +354,12 @@ defmodule Engram.Attachments.DownloadCopies do
     end
   end
 
-  @doc "The last attempt failed: the copy ends, and the server route serves the file."
-  @spec give_up(map()) :: :ok
+  @doc """
+  The last attempt failed: the copy ends, and the server route serves the
+  file. An error means the storage delete failed too: the row keeps its
+  pointer, so the delete job and the hourly sweep still remove the bytes.
+  """
+  @spec give_up(map()) :: :ok | {:error, {:storage, String.t()}}
   def give_up(%{"copy_id" => id, "user_id" => user_id}) do
     case load(user_id, id) do
       %DownloadCopy{ready_at: nil, dropped_at: nil} = copy -> end_copy(copy, :failed)

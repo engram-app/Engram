@@ -316,7 +316,7 @@ defmodule Engram.Storage do
   @spec download_copy_key(String.t()) :: String.t()
   def download_copy_key(user_id) do
     {:ok, user_id} = Ecto.UUID.cast(user_id)
-    "#{user_id}/downloads/#{Base.url_encode64(:crypto.strong_rand_bytes(32), padding: false)}"
+    "#{user_id}/downloads/#{Engram.Crypto.OneTimeToken.raw()}"
   end
 
   @doc """

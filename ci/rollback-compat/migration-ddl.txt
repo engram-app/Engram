@@ -239,3 +239,19 @@
 20261224130000 CREATE FUNCTION public.folders_release_refs()
 # index_folders_change_seq_expand: one CREATE INDEX CONCURRENTLY.
 20261224130100 CREATE INDEX public.folders_change_seq
+# create_attachment_download_copies_expand: two foreign keys, then RLS on and
+# forced.
+20261224150000 CREATE TABLE public.attachment_download_copies
+20261224150000 CREATE INDEX public.attachment_download_copies_pkey
+20261224150000 ALTER TABLE public.attachment_download_copies
+20261224150000 ALTER TABLE public.attachment_download_copies
+20261224150000 CREATE INDEX public.attachment_download_copies_live
+20261224150000 CREATE INDEX public.attachment_download_copies_user_id
+20261224150000 CREATE INDEX public.attachment_download_copies_vault_id
+20261224150000 CREATE INDEX public.attachment_download_copies_bytes
+20261224150000 CREATE INDEX public.attachment_download_copies_spent
+20261224150000 ALTER TABLE public.attachment_download_copies
+20261224150000 ALTER TABLE public.attachment_download_copies
+20261224150000 CREATE POLICY tenant_isolation_attachment_download_copies on public.attachment_download_copies
+20261224150000 CREATE POLICY maintenance_all on public.attachment_download_copies
+20261224150000 GRANT -

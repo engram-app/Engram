@@ -355,6 +355,25 @@ defmodule Engram.Attachments.DownloadCopiesTest do
       assert {:preparing, _} = request(ctx, att)
     end
 
+    test "giving up while deletes fail too keeps the pointer", ctx do
+      :ok = HookedStorage.install()
+      att = upload!(ctx, random_text(@part + 5))
+      assert {:preparing, _} = request(ctx, att)
+      [copy] = copies()
+      HookedStorage.hook({:upload_part, 5}, fn _ -> {:error, :timeout} end)
+      HookedStorage.hook({:delete, 2}, fn _ -> {:error, :timeout} end)
+      job = Map.put(args(copy), "size_bytes", copy.size_bytes)
+
+      assert {:error, _} = perform_job(CopyAttachment, job, attempt: 4, max_attempts: 4)
+      assert [%{failed_at: %DateTime{}, object_key: key}] = copies()
+      assert key == copy.object_key
+      assert :server = request(ctx, att)
+
+      HookedStorage.unhook({:delete, 2})
+      assert :ok = drop(copy)
+      assert [%{object_key: nil}] = copies()
+    end
+
     test "a retry starts over and leaves no open upload", ctx do
       :ok = HookedStorage.install()
       bytes = random_text(@part + 5)
