@@ -9576,7 +9576,8 @@
         "summary": "Tree rows changed past a sequence number, deletions included",
         "tags": [
           "Vaults"
-        ]
+        ],
+        "x-internal": true
       }
     },
     "/api/vault/tree/children": {
@@ -9643,7 +9644,8 @@
         "summary": "What sits directly in the given folders",
         "tags": [
           "Vaults"
-        ]
+        ],
+        "x-internal": true
       }
     },
     "/api/vault/tree/page": {
@@ -9699,7 +9701,8 @@
         "summary": "Walk the vault tree one page at a time",
         "tags": [
           "Vaults"
-        ]
+        ],
+        "x-internal": true
       }
     },
     "/api/account/exports/{id}/parts/{part}/download": {
