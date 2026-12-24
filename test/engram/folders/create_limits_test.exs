@@ -102,9 +102,14 @@ defmodule Engram.Folders.CreateLimitsTest do
 
     test "deleting a folder frees a place, and undo is not refused", %{user: u, vault: v} do
       cap(u, 1)
+      op = Ecto.UUID.generate()
       {:ok, _} = Folders.create_markers(u, v, ["a"])
-      {:ok, _} = Folders.delete(u, v, "a")
+      {:ok, _} = Folders.delete(u, v, "a", recursive: true, op_id: op)
       assert {:ok, %{rejected: []}} = Folders.create_markers(u, v, ["b"])
+
+      assert {:ok, %{folders: 1}} = Folders.restore_op(u, v, op)
+      assert explicit(u, v) == ["a", "b"]
+      assert {:ok, %{rejected: ["c"]}} = Folders.create_markers(u, v, ["c"])
     end
 
     test "each vault has its own count", %{user: u, vault: v} do

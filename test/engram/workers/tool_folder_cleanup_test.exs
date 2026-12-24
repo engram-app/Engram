@@ -22,7 +22,7 @@ defmodule Engram.Workers.ToolFolderCleanupTest do
   # Straight to the rows, as they were stored before creates refused them.
   defp store(user, vault, paths) do
     Repo.with_tenant!(user.id, fn ->
-      ids = Rows.ensure_all(user, vault.id, paths)
+      {:ok, ids} = Rows.ensure_all(user, vault.id, paths)
 
       Repo.update_all(from(f in Folders.Folder, where: f.id in ^Map.values(ids)),
         set: [explicit: true]
@@ -41,7 +41,7 @@ defmodule Engram.Workers.ToolFolderCleanupTest do
     capture_log(fn -> send(self(), {:result, Run.perform(%Oban.Job{})}) end)
   end
 
-  defp floor(version) do
+  defp plugin_floor(version) do
     ServiceConfig.put_override(:plugin_floor, %{
       "min" => version,
       "update_to" => version,
@@ -67,7 +67,7 @@ defmodule Engram.Workers.ToolFolderCleanupTest do
   test "on deletes tool folders only, and the logged op brings them back", %{user: u, vault: v} do
     store(u, v, @tree)
     before = live(u, v)
-    floor(Run.safe_plugin())
+    plugin_floor(Run.safe_plugin())
     run("on")
     assert_received {:result, :ok}
     assert live(u, v) == ["Ideas", "app", "app/src"]
@@ -84,7 +84,7 @@ defmodule Engram.Workers.ToolFolderCleanupTest do
     {:ok, note} =
       Notes.upsert_note(u, v, %{"path" => path, "content" => "hi", "mtime" => 1.0}, actor: "api")
 
-    floor(Run.safe_plugin())
+    plugin_floor(Run.safe_plugin())
     log = run("on")
     assert live(u, v) == ["Ideas", "app", "app/node_modules", "app/node_modules/a", "app/src"]
     assert log =~ "kept=2 removed=2"
