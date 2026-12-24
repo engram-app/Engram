@@ -228,13 +228,14 @@
 20261224110000 DROP index public.notes_trashed_deleted_at
 # index_oban_trash_purge_owner_expand (Engram#3316): one CREATE INDEX CONCURRENTLY.
 20261224120000 CREATE INDEX public.oban_jobs_trash_purge_owner_user_id_index
-# folders_change_seq_trigger_expand: one ADD COLUMN, two functions, three
-# triggers, as the event trigger logs them.
+# folders_change_seq_trigger_expand: one ADD COLUMN, three functions (one
+# replaced), three triggers, as the event trigger logs them.
 20261224130000 ALTER TABLE public.folders
 20261224130000 CREATE FUNCTION public.vaults_note_seq()
 20261224130000 CREATE TRIGGER vaults_note_seq on public.vaults
 20261224130000 CREATE FUNCTION public.folders_set_change_seq()
 20261224130000 CREATE TRIGGER folders_change_seq_insert on public.folders
 20261224130000 CREATE TRIGGER folders_change_seq_update on public.folders
+20261224130000 CREATE FUNCTION public.folders_release_refs()
 # index_folders_change_seq_expand: one CREATE INDEX CONCURRENTLY.
 20261224130100 CREATE INDEX public.folders_change_seq
