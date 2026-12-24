@@ -308,6 +308,13 @@ defmodule Engram.Jobs do
     # window and `executing` included, so a re-run of the tool while the job
     # runs adds nothing (the job re-reads the link's results before every
     # file); `completed` excluded, so a re-run after it finished starts one.
+    # One copy job per download copy; the agent's repeat calls add none.
+    Engram.Workers.CopyAttachment => [
+      fields: [:worker, :args],
+      keys: [:copy_id],
+      period: :infinity,
+      states: [:available, :scheduled, :executing, :retryable]
+    ],
     Engram.Workers.ImportRemoteAttachments => [
       fields: [:worker, :args],
       keys: [:link_id],

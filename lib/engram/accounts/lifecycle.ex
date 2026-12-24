@@ -458,6 +458,7 @@ defmodule Engram.Accounts.Lifecycle do
 
   defp wipe_staging(user) do
     :ok = Engram.Attachments.Uploads.drop_staged(user, :all)
+    :ok = Engram.Attachments.DownloadCopies.purge(user, :all)
 
     if Storage.staging_bucket() do
       case Storage.adapter().delete_prefix("#{user.id}/", Storage.staging_opts()) do

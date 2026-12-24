@@ -23,7 +23,7 @@ a private staging bucket, and a background job seals it.
 | E2 | **Plaintext parts are exactly the v3 segments.** Part size is `PART_SIZE` (8 MiB), which is also the digest chunk, so part `n` is segment `n-1` and its SHA-256 is the digest's chunk hash. Every presigned part pins `Content-Length` and `x-amz-checksum-sha256`; at complete the server stores the per-part SHA-256 values S3 reports in ListParts on the `staged` session (sealed under the file key) and derives the file's plaintext digest from them. The agent never computes Engram's custom digest. | 4 |
 | E3 | **No row until sealed; then the standard pending read-back.** Complete records the session as `staged`; the seal job commits the row pending (`verified = nil`) with the usual `VerifyAttachment` job on the v3 lane. While sealing, the path still serves its previous version (or 404 for a new file); between the seal commit and the verdict, reads get the existing `503 verify_pending` + `Retry-After: 5`. A newer write to the path while sealing wins (compare-and-set at the seal commit). | 6 |
 | E4 | **One v3 lane, one budget.** Seal jobs run on queue `attachment_verify_v3` beside v3 verifies, so `VerifyLane` backpressure, the 20 GiB/hour per-user v3 budget, the queue limit and the memory table all cover them with no new knob. Quota counts plaintext `size_bytes`. Seal bytes are summed unweighted: a known launch limit (owner decision 2026-12-18), section 7. | 7 |
-| E5 | **Small files stay on the single-request route.** Staged start refuses files up to `BodyLimits.max_bytes` (11,000,000 bytes); those keep the one raw `POST /api/attachments`. | 8 |
+| E5 | **OVERRIDDEN 2026-12-24 by Todd: every size from 1 byte goes staged; the single-request route is only the fallback (section 8).** Originally: small files stay on the single-request route. Staged start refuses files up to `BodyLimits.max_bytes` (11,000,000 bytes); those keep the one raw `POST /api/attachments`. | 8 |
 | E6 | **Fallbacks are the server routes.** Flag off, lane behind, budget spent, no staging bucket configured (self-host and local adapters: unchanged, they keep the server route), a live row that failed verify, or an agent sandbox that cannot reach the S3 host: the agent uses the existing parts protocol (`/api/attachment-uploads`), which stays forever. | 9 |
 | E7 | **Rollback is a flag.** `mcp_staged_uploads` (default off). Sealed rows are plain v3; the v3 release floor already covers their readers. | 12 |
 
@@ -443,6 +443,26 @@ decision with its own data.
 
 ## 8. Small files (E5)
 
+> **Overridden 2026-12-24.** Staged uploads take any size from 1 byte
+> (`staged_min_bytes` = 1) and the tool leads with them, so no agent upload
+> crosses the web server. The single-request route stays as the fallback when
+> staged is off or storage is unreachable, and for an empty file (no bytes to
+> keep off the server; staged answers `400 use_single_request`). Files the
+> single request would take have their own cap of 50 open sessions per user:
+> a session stays open until it is sealed, so the cap of 4 would refuse a
+> folder of small files. They are sealed on
+> their own queue, `attachment_seal_small` (2 per worker node), which no larger
+> file can enter, and the job reads the stored object back before it commits
+> the row. So an overwrite shows the old file until the new one is proven, and
+> never `verify_pending`; a file that does not read back ends `failed` and the
+> old one stays. Larger files keep the lane and the verify job of sections 5
+> and 7. The cost is that a small file is readable only after its seal job.
+>
+> Deploys: a worker on an older release does not run this queue, so uploads
+> accepted by a new web node wait until the new worker is up. After a rollback
+> such jobs stay queued and the session expires (24 h); the path keeps its old
+> file. The text below is the original reasoning.
+
 Files of `size_bytes <= BodyLimits.max_bytes` (11,000,000) keep the single
 raw `POST /api/attachments`; staged start refuses them with `400
 {error: "use_single_request"}`. Why:
@@ -503,7 +523,7 @@ LARGE FILES (over <max_body_bytes> bytes), preferred: direct to storage.
 ```
 
 The structured output gains optional `staged_uploads_url`,
-`staged_part_size`, `staged_min_bytes` (= `max_body_bytes + 1`) and
+`staged_part_size`, `staged_min_bytes` (1 since 2026-12-24) and
 `staged_max_bytes` (the hourly v3 budget, 20 GiB, or the plan's cap if
 lower; larger files use the parts protocol); no
 existing field changes or becomes required. The tool description gains one
@@ -707,7 +727,7 @@ OAuth grant from the existing MCP E2E fixture) and an API-key client.
 | MCP token on `/attachment-uploads/direct` | 403 (unchanged) |
 | MCP token, 40 MB text file, staged | 202 sealing, then committed v3 row; `?raw=1` byte-identical; `sealed_size` well below 40 MB |
 | 40 MB JPEG | committed v3, raw-sealed segments |
-| 11,000,000 bytes staged | `400 use_single_request`; same file via `POST /attachments` works |
+| 0 bytes staged | `400 use_single_request`; same file via `POST /attachments` works (any size from 1 byte since 2026-12-24) |
 | Part PUT short, long, or wrong checksum | 403 / 400 from S3 |
 | One part never PUT, then complete | `409 missing_parts: [n]`; PUT it, complete succeeds |
 | Read during sealing (overwrite) | previous version served |

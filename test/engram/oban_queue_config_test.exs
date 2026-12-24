@@ -102,6 +102,26 @@ defmodule Engram.ObanQueueConfigTest do
     assert configured_queue_limit(:attachment_import) == 2
   end
 
+  # #3331 review: a small staged upload never stands behind a multi-GB seal.
+  test "small staged seals have their own queue of 2, large ones the v3 lane" do
+    alias Engram.Attachments.Seal
+    alias Engram.Attachments.Upload
+    small = EngramWeb.BodyLimits.max_bytes()
+    queue = fn size -> Seal.job(%Upload{size_bytes: size}).changes.queue end
+
+    assert configured_queue_limit(:attachment_seal_small) == 2
+    assert queue.(small) == "attachment_seal_small"
+    assert queue.(small + 1) == "attachment_verify_v3"
+  end
+
+  # Spec 2026-12-24: an agent waits for its download copy, so it never
+  # stands behind a v3 seal; 2 per node bounds the plaintext in memory.
+  test "MCP download copies run on their own queue of 2, their deletes on events" do
+    assert worker_queue(Engram.Workers.CopyAttachment) == :attachment_copy
+    assert configured_queue_limit(:attachment_copy) == 2
+    assert worker_queue(Engram.Workers.DropDownloadCopy) == :events
+  end
+
   test "the JWKS sweep runs on its own queue" do
     assert worker_queue(Engram.Workers.CimdJwksRefresh) == :cimd_refresh
   end

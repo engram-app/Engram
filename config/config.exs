@@ -267,7 +267,18 @@ config :engram, Oban,
     # no queues). Pulls are network bound and stay off the v3 lane so they
     # never starve seals; each job holds at most an 11 MB buffer or one
     # 8 MiB part. ObanQueueConfigTest pins it.
-    attachment_import: 2
+    attachment_import: 2,
+    # Seals of small staged (MCP) uploads, read back in the same job
+    # (Engram.Workers.SealAttachment). Per node; no file over 11 MB enters, so
+    # an agent's small write never waits for a large one on
+    # attachment_verify_v3. About 40 MiB a job. ObanQueueConfigTest pins it.
+    attachment_seal_small: 2,
+    # Decrypted copies for MCP downloads (Engram.Workers.CopyAttachment, spec
+    # 2026-12-24). Per node, worker role only. An agent is waiting, so never
+    # behind a v3 seal. Each job holds one 8 MiB segment sealed and open plus
+    # one part (about 32 MiB; a format 1 file at most 32 MiB twice).
+    # ObanQueueConfigTest pins it.
+    attachment_copy: 2
   ],
   plugins: [
     # The oban_jobs Pruner (retention) and Reindexer are added at boot by

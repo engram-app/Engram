@@ -1654,9 +1654,9 @@ defmodule Engram.MCP.Tools do
         "Get the endpoints and this account's limits for uploading an attachment " <>
           "(any file type except executables; .md and .canvas are notes, use create_note " <>
           "or write_note). Returns how to send the file yourself " <>
-          "using the credential already authorizing this connection: one raw request " <>
-          "for small files, a resumable parts protocol above max_body_bytes, and " <>
-          "direct-to-storage for large files when offered. The bytes " <>
+          "using the credential already authorizing this connection: direct to storage " <>
+          "for every size when offered, else one raw request for small files and a " <>
+          "resumable parts protocol above max_body_bytes. The bytes " <>
           "do not pass through this tool. Call before uploading to learn the size cap " <>
           "and which file types the plan allows.",
       inputSchema: %{
@@ -1667,7 +1667,11 @@ defmodule Engram.MCP.Tools do
       outputSchema: %{
         "type" => "object",
         "properties" => %{
-          "url" => %{"type" => "string"},
+          "url" => %{
+            "type" => "string",
+            "description" =>
+              "The single raw request; the fallback when staged_uploads_url is offered"
+          },
           "method" => %{"type" => "string"},
           "uploads_url" => %{
             "type" => "string",
@@ -1680,7 +1684,7 @@ defmodule Engram.MCP.Tools do
           "staged_uploads_url" => %{
             "type" => "string",
             "description" =>
-              "When offered: start URL of direct-to-storage uploads for large files"
+              "When offered, use first: start URL of direct-to-storage uploads, for files of any size"
           },
           "staged_part_size" => %{
             "type" => "integer",
@@ -1714,9 +1718,11 @@ defmodule Engram.MCP.Tools do
       name: "get_attachment_download_target",
       description:
         "Get the URL to download an attachment (image, PDF, or other file) by its " <>
-          "vault path, with its size and type. Returns how to fetch the file yourself " <>
-          "using the credential already authorizing this connection; the server " <>
-          "returns the original bytes. The bytes do not pass through this tool.",
+          "vault path, with its size and type. Returns how to fetch the original " <>
+          "bytes yourself: straight from storage with a short-lived URL that needs no " <>
+          "credential when offered, else with the credential already authorizing this " <>
+          "connection. If it answers that the file is being prepared, call it again " <>
+          "after the wait it names. The bytes do not pass through this tool.",
       inputSchema: %{
         "type" => "object",
         "properties" => %{
@@ -1730,7 +1736,12 @@ defmodule Engram.MCP.Tools do
       outputSchema: %{
         "type" => "object",
         "properties" => %{
-          "url" => %{"type" => "string", "description" => "GET this; streams the raw bytes"},
+          "url" => %{
+            "type" => "string",
+            "description" =>
+              "GET this; streams the raw bytes. With an X-Amz-Signature it is its own " <>
+                "credential: send no authorization header"
+          },
           "method" => %{"type" => "string"},
           "path" => %{"type" => "string"},
           "vault_id" => %{"type" => "string", "description" => "Send as the x-vault-id header"},

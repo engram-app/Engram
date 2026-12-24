@@ -1,5 +1,5 @@
 defmodule EngramWeb.Schemas.AttachmentStagedStartRequest do
-  @moduledoc "One large file an agent uploads straight to storage as plaintext (staged)."
+  @moduledoc "One file an agent uploads straight to storage as plaintext (staged)."
   alias OpenApiSpex.Schema
   require OpenApiSpex
 
@@ -18,7 +18,7 @@ defmodule EngramWeb.Schemas.AttachmentStagedStartRequest do
       path: %Schema{type: :string},
       size_bytes: %Schema{
         type: :integer,
-        description: "Over the single-request limit (max_body_bytes) and at most 20 GiB"
+        description: "From 1 byte to 20 GiB"
       },
       mtime: %Schema{type: :number, format: :float},
       mime_type: %Schema{type: :string, nullable: true},

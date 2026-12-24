@@ -47,6 +47,18 @@ defmodule Engram.Attachments.Uploads do
   # No @spec: literal body (dialyzer overspecs).
   def max_open_sessions, do: @max_open_sessions
 
+  # A staged session stays open until its seal job ran, so an agent sending
+  # a folder of small files needs more than the cap that bounds parked large
+  # ones. At 11 MB each this parks at most 550 MB of plaintext per user.
+  @max_small_staged_sessions 50
+
+  @doc "Open staged sessions one user may hold for `small_staged?/1` files."
+  def max_small_staged_sessions, do: @max_small_staged_sessions
+
+  @doc "Whether a staged file of `size` bytes is one the single request could carry."
+  @spec small_staged?(non_neg_integer()) :: boolean()
+  def small_staged?(size), do: size <= EngramWeb.BodyLimits.max_bytes()
+
   @doc "The part size new uploads use, advertised to clients."
   @spec part_size() :: pos_integer()
   def part_size, do: SegmentedCipher.part_size()
@@ -216,8 +228,9 @@ defmodule Engram.Attachments.Uploads do
   route and client-sealed `direct`, which have separate caps) and the bytes
   they declared, which count against the quota whatever the kind. A staged
   session (`server_seal`, spec 2026-12-18 section 7) is `direct` for its
-  pending commit but counts under the server cap, and stays open (pending
-  bytes) through sealing; a superseded or failed one counts nowhere here.
+  pending commit but counts under the server cap, or as `staged_small` when
+  `small_staged?/1`, and stays open (pending bytes) through sealing; a
+  superseded or failed one counts nowhere here.
 
   `v3_hour: true` adds `v3_hour_bytes`, the plaintext bytes of the format 3
   sessions the user started in the last hour, completed or not (the hourly
@@ -228,6 +241,7 @@ defmodule Engram.Attachments.Uploads do
   @spec open_sessions(map(), keyword()) :: %{
           required(:server) => non_neg_integer(),
           required(:direct) => non_neg_integer(),
+          required(:staged_small) => non_neg_integer(),
           required(:pending_bytes) => non_neg_integer(),
           optional(:v3_hour_bytes) => non_neg_integer()
         }
@@ -236,19 +250,28 @@ defmodule Engram.Attachments.Uploads do
       Repo.with_tenant(user.id, fn -> Repo.one(open_query(user, opts[:v3_hour])) end)
 
     case result do
-      {server, direct, pending} ->
-        %{server: server, direct: direct, pending_bytes: pending}
+      {server, direct, small, pending} ->
+        %{server: server, direct: direct, staged_small: small, pending_bytes: pending}
 
-      {server, direct, pending, v3_hour} ->
-        %{server: server, direct: direct, pending_bytes: pending, v3_hour_bytes: v3_hour}
+      {server, direct, small, pending, v3_hour} ->
+        %{
+          server: server,
+          direct: direct,
+          staged_small: small,
+          pending_bytes: pending,
+          v3_hour_bytes: v3_hour
+        }
     end
   end
 
   defp open_query(user, true) do
+    small = EngramWeb.BodyLimits.max_bytes()
+
     from(u in open_rows(user),
       select:
-        {filter(count(u.id), not u.direct or u.server_seal),
+        {filter(count(u.id), not u.direct or (u.server_seal and u.size_bytes > ^small)),
          filter(count(u.id), u.direct and not u.server_seal),
+         filter(count(u.id), u.server_seal and u.size_bytes <= ^small),
          type(coalesce(sum(u.size_bytes), 0), :integer),
          type(
            fragment(
@@ -261,10 +284,13 @@ defmodule Engram.Attachments.Uploads do
   end
 
   defp open_query(user, _v3_hour) do
+    small = EngramWeb.BodyLimits.max_bytes()
+
     from(u in open_rows(user),
       select:
-        {filter(count(u.id), not u.direct or u.server_seal),
+        {filter(count(u.id), not u.direct or (u.server_seal and u.size_bytes > ^small)),
          filter(count(u.id), u.direct and not u.server_seal),
+         filter(count(u.id), u.server_seal and u.size_bytes <= ^small),
          type(coalesce(sum(u.size_bytes), 0), :integer)}
     )
   end
@@ -668,16 +694,24 @@ defmodule Engram.Attachments.Uploads do
     end
   end
 
-  # The storage half: both calls, every time (an MPU that S3 completed is
-  # NoSuchUpload, an object never assembled is a no-op delete).
   defp clear_staging(%Upload{staging_key: nil}), do: :ok
 
-  defp clear_staging(%Upload{staging_key: key, s3_upload_id: s3_id}) do
+  defp clear_staging(%Upload{staging_key: key, s3_upload_id: s3_id}),
+    do: clear_staging_object(key, s3_id)
+
+  @doc """
+  Deletes one plaintext object from the staging bucket and aborts its
+  multipart upload (nil: none was opened). Both calls, every time: an upload
+  S3 completed is NoSuchUpload, an object never assembled is a no-op delete,
+  and "already gone" is `:ok`.
+  """
+  @spec clear_staging_object(String.t(), String.t() | nil) :: :ok | {:error, term()}
+  def clear_staging_object(key, s3_id) do
     opts = Storage.staging_opts()
     adapter = Storage.adapter()
+    aborted = if s3_id, do: adapter.abort_multipart_upload(key, s3_id, opts), else: :ok
 
-    with :ok <- staging_ok(adapter.abort_multipart_upload(key, s3_id, opts)),
-         do: staging_ok(adapter.delete(key, opts))
+    with :ok <- staging_ok(aborted), do: staging_ok(adapter.delete(key, opts))
   end
 
   defp staging_ok(:ok), do: :ok
@@ -886,6 +920,9 @@ defmodule Engram.Attachments.Uploads do
   defp commit_attachment(user, vault, up, path, {dek, filter_key}, file_key, hash, opts) do
     basename_hmac = Crypto.hmac_field(filter_key, Links.basename_key(path))
     {seal_base, opts} = Keyword.pop(opts, :seal_base, :none)
+    # Pending its read-back, unless the caller already read the object back.
+    {verified?, opts} = Keyword.pop(opts, :verified, false)
+    pending? = up.direct and not verified?
 
     Attachments.commit_row(
       user,
@@ -923,7 +960,7 @@ defmodule Engram.Attachments.Uploads do
                file_key_nonce: key_nonce,
                upload_id: up.id
              }
-             |> Map.merge(pending_attrs(up))
+             |> Map.merge(pending_attrs(pending?))
              |> Map.merge(format_attrs(up))
              |> then(&Format.row_attrs(up.format, &1, user, vault))
              |> Map.merge(
@@ -940,7 +977,7 @@ defmodule Engram.Attachments.Uploads do
       # 2026-12-18 section 4.5), checked once, under the path lock.
       [
         {:no_replace, up.no_replace == true}
-        | if(up.direct, do: [{:direct, true} | opts], else: opts)
+        | if(pending?, do: [{:direct, true} | opts], else: opts)
       ]
     )
   end
@@ -959,7 +996,8 @@ defmodule Engram.Attachments.Uploads do
   # part. v3 (spec 2026-12-16 section 5): the plaintext layout (8 MiB
   # segments, packed into fewer parts), the sealed index and sealed size
   # the session holds.
-  defp format_attrs(%Upload{format: 3} = up) do
+  @doc false
+  def format_attrs(%Upload{format: 3} = up) do
     {:ok, segment_size, count} = SegmentedCipher.layout(up.size_bytes)
 
     %{
@@ -970,16 +1008,18 @@ defmodule Engram.Attachments.Uploads do
     }
   end
 
-  defp format_attrs(%Upload{} = up),
+  def format_attrs(%Upload{} = up),
     do: %{segment_size: up.part_size, segment_count: up.part_count}
 
   # A client-sealed write is committed pending its read-back (spec section
   # 4): `verified` is PUT as nil by key presence, the one write that does.
   # `commit_row/8` enqueues its `VerifyAttachment` in the same transaction.
-  defp pending_attrs(%Upload{direct: true}),
+  # A small staged upload was read back before this (`Seal`): it commits as
+  # verified, like a server write, and is announced at once.
+  defp pending_attrs(true),
     do: %{verified: nil, verify_requested_at: DateTime.utc_now(), verify_reenqueues: 0}
 
-  defp pending_attrs(%Upload{}), do: %{}
+  defp pending_attrs(false), do: %{}
 
   # The session committed nothing: the live row already held its bytes. The
   # session is completed onto that row's blob, so a retried complete answers

@@ -122,7 +122,14 @@ defmodule Engram.MCP.HandlersUploadTargetTest do
       assert text =~ "x-amz-checksum-sha256"
       assert payload["staged_uploads_url"] =~ "/api/attachment-uploads/staged"
       assert payload["staged_part_size"] == 8 * 1024 * 1024
-      assert payload["staged_min_bytes"] == EngramWeb.BodyLimits.max_bytes() + 1
+      # Every size goes direct, and both forms of the answer say so first.
+      assert payload["staged_min_bytes"] == 1
+      {staged_at, _} = :binary.match(text, "/api/attachment-uploads/staged")
+      {raw_at, _} = :binary.match(text, "/api/attachments?path=")
+      {parts_at, _} = :binary.match(text, "/parts/<n>")
+      assert staged_at < raw_at and raw_at < parts_at
+      assert text =~ "after two 429s in a row use the fallback"
+      assert text =~ "any size"
       assert is_integer(payload["staged_max_bytes"])
       # The parts protocol stays as the fallback.
       assert payload["uploads_url"] =~ "/api/attachment-uploads"

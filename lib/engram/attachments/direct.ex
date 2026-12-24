@@ -179,9 +179,13 @@ defmodule Engram.Attachments.Direct do
     end
   end
 
-  @doc "The smallest file a staged start accepts: one past the single-request limit."
+  @doc """
+  The smallest file a staged start accepts: 1 byte, so agent bytes of every
+  size skip the web server (owner decision 2026-12-24, over spec decision
+  E5). An empty file has no bytes to upload and takes the single request.
+  """
   # No @spec: literal body (dialyzer overspecs), as `Envelope.tag_bytes/0`.
-  def staged_min_bytes, do: EngramWeb.BodyLimits.max_bytes() + 1
+  def staged_min_bytes, do: 1
 
   @doc """
   Whether new direct sessions may be format 3: the `attachments_v3` write
@@ -379,24 +383,31 @@ defmodule Engram.Attachments.Direct do
   # (spec 2026-12-16 section 6); otherwise it answers `format_unsupported`
   # and the client seals it v2. Retries of existing sessions were matched
   # first (`classify/6`) and are never refused here: open sessions finish.
-  # The lane is read (from this node's cache) only when a new v3 file asks.
+  # The lane is read (from this node's cache) only when a new v3 file asks. A
+  # small staged file never enters it (`Seal.job/1`), so its wait says nothing.
   defp admit_v3(classified) do
     if Enum.any?(classified, &match?({:new, %{format: 3}}, &1)) do
-      why =
-        cond do
-          not v3_enabled?() -> :flag
-          VerifyLane.behind?() -> :backpressure
-          true -> nil
-        end
+      enabled? = v3_enabled?()
+      behind? = VerifyLane.behind?()
 
       Enum.map(classified, fn
-        {:new, %{format: 3}} when why != nil -> {:error, {:format_unsupported, why}}
-        other -> other
+        {:new, %{format: 3} = r} = new ->
+          cond do
+            not enabled? -> {:error, {:format_unsupported, :flag}}
+            behind? and not own_lane?(r) -> {:error, {:format_unsupported, :backpressure}}
+            true -> new
+          end
+
+        other ->
+          other
       end)
     else
       classified
     end
   end
+
+  defp own_lane?(%{server_seal: true, size_bytes: size}), do: Uploads.small_staged?(size)
+  defp own_lane?(_r), do: false
 
   # Section 11's start counter: one event per file whose request cast, by
   # format and mime class only (no user, no path).
@@ -507,8 +518,8 @@ defmodule Engram.Attachments.Direct do
 
   # A staged file: format 3 sealed by the server, plaintext parts of
   # `part_size` (the digest chunks), digests for at most #{@max_staged_urls}
-  # of them. Files the single request takes are refused (spec section 8),
-  # and so is one past the hourly v3 budget, which it could never fit.
+  # of them. An empty file is refused (`staged_min_bytes/0`), and so is one
+  # past the hourly v3 budget, which it could never fit.
   defp staged_shape(req, sums, part_size, count) do
     cond do
       req[:sealed_lens] != nil -> {:error, {:invalid, :sealed_lens}}
@@ -819,17 +830,20 @@ defmodule Engram.Attachments.Direct do
   # else `format_unsupported` (spec 2026-12-16 section 6).
   # `{fit, %{id => {:error, reason}}}`.
   # A staged file counts under the server route's cap (4, `Uploads`), not
-  # the client-sealed one (spec 2026-12-18 section 7).
+  # the client-sealed one (spec 2026-12-18 section 7); one the single
+  # request could carry has its own, larger cap.
   defp capacity(user, candidates) do
-    %{direct: open, server: server, pending_bytes: pending, v3_hour_bytes: v3_hour} =
-      Uploads.open_sessions(user, v3_hour: true)
+    %{pending_bytes: pending, v3_hour_bytes: v3_hour} =
+      open = Uploads.open_sessions(user, v3_hour: true)
+
+    counts = %{client: open.direct, staged: open.server, staged_small: open.staged_small}
 
     quota = quota_state(user)
 
     {fit, refusals, _acc} =
       Enum.reduce(
         candidates,
-        {[], %{}, {%{client: open, staged: server}, pending, v3_hour}},
+        {[], %{}, {counts, pending, v3_hour}},
         fn r,
            {fit, refusals,
             {counts, bytes, v3} =
@@ -858,7 +872,12 @@ defmodule Engram.Attachments.Direct do
     {Enum.reverse(fit), refusals}
   end
 
-  defp open_cap(%{server_seal: true}), do: {:staged, Uploads.max_open_sessions()}
+  defp open_cap(%{server_seal: true, size_bytes: size}) do
+    if Uploads.small_staged?(size),
+      do: {:staged_small, Uploads.max_small_staged_sessions()},
+      else: {:staged, Uploads.max_open_sessions()}
+  end
+
   defp open_cap(_r), do: {:client, @max_open}
 
   defp quota_state(user) do

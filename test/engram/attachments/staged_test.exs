@@ -250,11 +250,98 @@ defmodule Engram.Attachments.StagedTest do
   # ── Refusals ───────────────────────────────────────────────────────
 
   describe "start" do
-    test "a file the single request takes is refused", %{user: user, vault: vault} do
-      small = random_text(EngramWeb.BodyLimits.max_bytes())
+    # Todd 2026-12-24, over spec decision E5: every size goes direct. Only an
+    # empty file, which has no bytes to keep off the server, does not.
+    test "a 1-byte file is staged, sealed and served; a 0-byte one is refused",
+         %{user: user, vault: vault} do
+      id = stage!(user, vault, "x", "tiny.csv")
+      assert :ok = seal(id)
+      assert %Upload{attachment_id: att_id, completed_at: %DateTime{}} = session(id)
+      att = Repo.get(Attachment, att_id, skip_tenant_check: true)
+      assert att.segment_count == 1
+
+      assert {:ok, %{content: {:segments, stream}}} =
+               Attachments.get_attachment(user, vault, "tiny.csv")
+
+      assert Enum.to_list(stream) == [{:ok, "x"}]
+      refute InMemory.staged?(staged_key(user, id))
+
+      assert Direct.staged_min_bytes() == 1
 
       assert {:ok, [{:error, :use_single_request}]} =
-               start(user, vault, item(small, "a.csv", %{"part_sha256" => []}))
+               start(user, vault, item("", "empty.csv", %{"part_sha256" => []}))
+    end
+
+    # #3331 review: a small overwrite used to replace the file at once, so it
+    # may not leave the path answering 503 until a second job has run.
+    test "a small overwrite is readable after its seal alone, old or new bytes",
+         %{user: user, vault: vault} do
+      :ok = HookedStorage.install()
+      {:ok, _} = Attachments.upsert_attachment(user, vault, %{path: "d.csv", content: "old"})
+      id = stage!(user, vault, "new bytes", "d.csv")
+      assert %{queue: "attachment_seal_small"} = seal_job!(id)
+
+      # Mid-seal, once the sealed object is being read back: still the old file.
+      HookedStorage.hook({:get_range_version, 4}, fn _ ->
+        HookedStorage.unhook({:get_range_version, 4})
+        assert read!(user, vault, "d.csv") == "old"
+        :pass
+      end)
+
+      EngramWeb.Endpoint.subscribe("sync:#{user.id}:#{vault.id}")
+      assert :ok = seal(id)
+      assert read!(user, vault, "d.csv") == "new bytes"
+      assert %Attachment{verified: true} = live(vault, session(id).path_hmac)
+      assert all_enqueued(worker: VerifyAttachment) == []
+      # Announced by the commit: no verdict follows to do it.
+      assert_received %Phoenix.Socket.Broadcast{payload: %{"event_type" => "upsert"}}
+    end
+
+    test "a small file that does not read back leaves the old one in place",
+         %{user: user, vault: vault} do
+      :ok = HookedStorage.install()
+      {:ok, _} = Attachments.upsert_attachment(user, vault, %{path: "d.csv", content: "old"})
+      id = stage!(user, vault, "new bytes", "d.csv")
+
+      HookedStorage.hook({:get_range_version, 4}, fn [_key, _v, _offset, len] ->
+        {:ok, :binary.copy(<<0>>, len)}
+      end)
+
+      assert :ok = seal(id)
+      HookedStorage.unhook({:get_range_version, 4})
+      assert %{seal_error: "failed", completed_at: nil} = session(id)
+      assert read!(user, vault, "d.csv") == "old"
+      refute InMemory.staged?(staged_key(user, id))
+      refute InMemory.exists?(session(id).sealed_key)
+    end
+
+    test "a storage error on the read-back retries from the commit",
+         %{user: user, vault: vault} do
+      :ok = HookedStorage.install()
+      id = stage!(user, vault, "new bytes", "d.csv")
+      HookedStorage.hook({:get_range_version, 4}, fn _ -> {:error, :timeout} end)
+      assert {:error, {:storage, _}} = seal(id)
+      assert %{completed_at: nil, assembled_at: %DateTime{}} = session(id)
+
+      HookedStorage.unhook({:get_range_version, 4})
+      assert :ok = seal(id)
+      assert read!(user, vault, "d.csv") == "new bytes"
+    end
+
+    # Every session stays open until its seal, so an agent sending a folder of
+    # small files would hit the cap of 4 that bounds parked large files.
+    test "small files have their own open-session cap, apart from large ones",
+         %{user: user, vault: vault} do
+      cap = Uploads.max_small_staged_sessions()
+      small = "small"
+      for i <- 1..cap, do: start!(user, vault, small, "s#{i}.csv")
+
+      assert %{server: 0, staged_small: ^cap} = Uploads.open_sessions(user)
+      assert {:ok, [{:error, :too_many_uploads}]} = start(user, vault, item(small, "past.csv"))
+
+      # The parts protocol and large staged files are not held up by them.
+      assert {:ok, _} = start(user, vault, item(big(), "big.csv"))
+      assert %{server: 1} = Uploads.open_sessions(user)
     end
 
     test "a file past the hourly v3 budget is too_large", %{user: user, vault: vault} do
@@ -305,6 +392,9 @@ defmodule Engram.Attachments.StagedTest do
 
       assert {:ok, [{:error, {:format_unsupported, :backpressure}}]} =
                start(user, vault, item(big(), "a.csv"))
+
+      # A small file never enters that lane.
+      assert {:ok, [{:ok, _}]} = start(user, vault, item("small", "b.csv"))
     end
 
     test "a retried start replays the session; another size conflicts",

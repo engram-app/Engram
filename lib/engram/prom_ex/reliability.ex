@@ -85,6 +85,19 @@ defmodule Engram.PromEx.Reliability do
       `..._attachment_staged_plaintext_age_seconds`: the oldest session whose
       plaintext may still be in the staging bucket, set by the hourly expiry
       sweep; alert past 7200 s (2 h), the plaintext-exposure alarm.
+    * `[:engram, :attachments, :download_target]` →
+      `..._attachment_download_target_total`, tags `[:result]`: each MCP
+      download answer (`ready`, `preparing`, or why the server route was
+      named: `disabled`, `empty`, `too_large`, `unverified`, `budget`,
+      `behind`, `gone`, `failed`); spec 2026-12-24. `[:engram, :attachments, :download_copy]` →
+      `..._attachment_download_copy_total` and `_bytes_total`, tags
+      `[:result]` (`ready`, `stale`, `failed`).
+      `[:engram, :attachments, :download_copy_deleted]` →
+      `..._attachment_download_copy_lifetime_seconds`: how long a decrypted
+      copy existed; past 4500 s its delete was late.
+      `[:engram, :attachments, :download_copy_age]` →
+      `..._attachment_download_copy_age_seconds`: the oldest copy whose bytes
+      may still exist, set by the hourly sweep; alert past 7200 s.
     * `[:engram, :abuse, :inactivity_sweep_failed]` →
       `..._inactivity_sweep_failed_total`, tags `[:step, :kind]` — one user's
       step in the daily inactivity sweep raised, exited, threw or returned an
@@ -130,9 +143,10 @@ defmodule Engram.PromEx.Reliability do
 
   use PromEx.Plugin
 
+  alias Engram.Attachments.DownloadCopies
   alias Engram.Attachments.Seal
   alias Engram.PromEx.Buckets
-  alias Engram.PromEx.Reliability.{UploadBytesBuckets, UploadMsBuckets}
+  alias Engram.PromEx.Reliability.{CopyLifetimeBuckets, UploadBytesBuckets, UploadMsBuckets}
   alias Engram.Workers.AttachmentUploadExpiry
 
   @fanout_drain_event [:engram, :fanout_pacer, :drain]
@@ -357,6 +371,40 @@ defmodule Engram.PromEx.Reliability do
             "Age of the oldest staged session whose plaintext may still be in the staging " <>
               "bucket, seconds (hourly). Alert past 7200."
         ),
+        counter(
+          metric_prefix ++ [:attachment_download_target, :total],
+          event_name: DownloadCopies.request_event(),
+          description: "MCP download answers: direct, preparing, or why the server route.",
+          tags: [:result]
+        ),
+        counter(
+          metric_prefix ++ [:attachment_download_copy, :total],
+          event_name: DownloadCopies.outcome_event(),
+          description: "Decrypted download copy jobs, by result.",
+          tags: [:result]
+        ),
+        sum(
+          metric_prefix ++ [:attachment_download_copy, :bytes, :total],
+          event_name: DownloadCopies.outcome_event(),
+          measurement: :bytes,
+          description: "Plaintext bytes of decrypted download copy jobs, by result.",
+          tags: [:result]
+        ),
+        distribution(
+          metric_prefix ++ [:attachment_download_copy_lifetime, :seconds],
+          event_name: DownloadCopies.deleted_event(),
+          measurement: :age_s,
+          description: "How long a decrypted download copy existed before its delete.",
+          reporter_options: Buckets.opts(CopyLifetimeBuckets)
+        ),
+        last_value(
+          metric_prefix ++ [:attachment_download_copy_age_seconds],
+          event_name: DownloadCopies.age_event(),
+          measurement: :age_s,
+          description:
+            "Age of the oldest decrypted download copy whose bytes may still exist, " <>
+              "seconds (hourly). Alert past 7200."
+        ),
         sum(
           metric_prefix ++ [:attachment_direct_complete, :plaintext_bytes, :total],
           event_name: [:engram, :attachments, :direct_complete],
@@ -467,4 +515,9 @@ end
 defmodule Engram.PromEx.Reliability.UploadBytesBuckets do
   @moduledoc false
   use Engram.PromEx.Buckets, [10_000, 100_000, 1_000_000, 5_000_000, 25_000_000, 100_000_000]
+end
+
+defmodule Engram.PromEx.Reliability.CopyLifetimeBuckets do
+  @moduledoc false
+  use Engram.PromEx.Buckets, [900, 1_800, 4_500, 7_200, 86_400]
 end

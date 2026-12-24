@@ -27,7 +27,7 @@ defmodule Engram.MCP.ToolError do
     path_conflict version_conflict invalid_path invalid_arguments
     note_not_found note_too_large notes_cap_exceeded folders_cap_exceeded rate_limited tool_error
     attachment_not_found section_not_found folder_not_found note_state_drift
-    folder_unavailable invalid_canvas note_path invalid_cursor
+    folder_unavailable invalid_canvas note_path invalid_cursor attachment_preparing
   )a
 
   @meta_key "engram.page/error_code"
@@ -57,9 +57,12 @@ defmodule Engram.MCP.ToolError do
           | :invalid_canvas
           | :note_path
           | :invalid_cursor
+          | :attachment_preparing
   @type meta :: %{String.t() => String.t() | [String.t()]}
   @type busy :: {:rate_limited, String.t(), %{String.t() => integer()}}
-  @type t :: String.t() | {code(), String.t()} | {code(), String.t(), meta()} | busy()
+  @type preparing :: {:attachment_preparing, String.t(), %{String.t() => integer()}}
+  @type t ::
+          String.t() | {code(), String.t()} | {code(), String.t(), meta()} | busy() | preparing()
   @type result :: %{
           required(String.t()) => boolean() | [map(), ...] | map()
         }
@@ -91,6 +94,16 @@ defmodule Engram.MCP.ToolError do
     {:rate_limited, "#{message}, then retry in #{retry_s} seconds.",
      %{@retry_after_meta => retry_s}}
   end
+
+  @doc """
+  A download copy still being made: `message`, and the wait in `_meta`. An
+  error, not a result with another shape: a client that listed the tool
+  before would refuse a result without its `url`.
+  """
+  @spec preparing(String.t(), pos_integer()) ::
+          {:error, {:attachment_preparing, String.t(), %{String.t() => integer()}}}
+  def preparing(message, retry_s) when is_binary(message) and is_integer(retry_s),
+    do: {:error, {:attachment_preparing, message, %{@retry_after_meta => retry_s}}}
 
   @doc "The `CallToolResult` map for an error."
   @spec result(t()) :: result()

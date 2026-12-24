@@ -32,6 +32,7 @@ defmodule Engram.Workers.CleanupVault do
 
   alias Engram.Accounts.ApiKey
   alias Engram.Attachments.Attachment
+  alias Engram.Attachments.DownloadCopies
   alias Engram.Attachments.Upload
   alias Engram.Attachments.Uploads
   alias Engram.Logger.Metadata
@@ -276,6 +277,7 @@ defmodule Engram.Workers.CleanupVault do
     # Staged (MCP) upload plaintext first, in the staging bucket, storage
     # before row (spec 2026-12-18 section 10); never blocks the purge.
     :ok = Uploads.drop_staged(%{id: vault.user_id}, vault)
+    :ok = DownloadCopies.purge(%{id: vault.user_id}, vault)
 
     # Collect storage keys BEFORE deleting the remaining DB rows. Upload
     # sessions are not batch-deleted: the vault row's FK cascade drops them

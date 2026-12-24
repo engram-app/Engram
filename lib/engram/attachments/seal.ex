@@ -9,7 +9,8 @@ defmodule Engram.Attachments.Seal do
   the core's packing rule (`Native.segment_part_closes_v3/2`, never an
   Elixir copy of it), writes the sealed object into the attachments bucket,
   commits the row pending its usual read-back (`Uploads.commit/6` with the
-  compare-and-set base) and deletes the staging object.
+  compare-and-set base) and deletes the staging object. A small file is read
+  back first and commits verified.
 
   The only module that opens `part_sums_ct` (the per-part SHA-256 values,
   sealed under the file key: raw unkeyed chunk hashes in Postgres would be
@@ -28,10 +29,12 @@ defmodule Engram.Attachments.Seal do
 
   alias Engram.Accounts
   alias Engram.Attachments
+  alias Engram.Attachments.Attachment
   alias Engram.Attachments.Direct
   alias Engram.Attachments.SegmentedCipher
   alias Engram.Attachments.Upload
   alias Engram.Attachments.Uploads
+  alias Engram.Attachments.VerifyLane
   alias Engram.Crypto
   alias Engram.Crypto.Envelope
   alias Engram.Crypto.RotationGate
@@ -46,6 +49,9 @@ defmodule Engram.Attachments.Seal do
   # AAD of the sealed part sums: this prefix, then the raw 16-byte upload id.
   @sums_aad "attachments\0staged-part-sums\0"
   @event [:engram, :attachments, :staged_seal]
+  @small_queue "attachment_seal_small"
+  # Segment GETs in flight when a small file is read back: all it has.
+  @read_back_concurrency 2
 
   @doc "The telemetry event of each seal run's outcome (section 11)."
   def event, do: @event
@@ -111,15 +117,20 @@ defmodule Engram.Attachments.Seal do
   @doc """
   The session's seal job: unique on `upload_id`, with the tenant, the vault
   and `size_bytes` (which `VerifyLane` sums, so the lane sees seal backlog).
+  A file the single request could carry goes on its own queue, which no
+  large file can hold up (`Uploads.small_staged?/1`).
   """
   @spec job(Upload.t()) :: Oban.Job.changeset()
   def job(%Upload{} = up) do
-    SealAttachment.new(%{
-      "upload_id" => up.id,
-      "user_id" => up.user_id,
-      "vault_id" => up.vault_id,
-      "size_bytes" => up.size_bytes
-    })
+    SealAttachment.new(
+      %{
+        "upload_id" => up.id,
+        "user_id" => up.user_id,
+        "vault_id" => up.vault_id,
+        "size_bytes" => up.size_bytes
+      },
+      queue: if(Uploads.small_staged?(up.size_bytes), do: @small_queue, else: VerifyLane.queue())
+    )
   end
 
   # ── The run ────────────────────────────────────────────────────────
@@ -415,12 +426,14 @@ defmodule Engram.Attachments.Seal do
   defp commit(user, %Upload{} = up, file_key, digest, started) do
     with {:ok, vault} <- vault(up),
          {:ok, digest} <- digest_for(up, file_key, digest),
+         {:ok, verified?} <- read_back(up, file_key, digest),
          {:ok, content_key} <- Crypto.dek_content_hash_key(user) do
       hash = Attachments.content_hash(content_key, digest)
       sealed = %{up | storage_key: up.sealed_key, storage_version_id: up.sealed_version_id}
 
       case Uploads.commit(user, vault, sealed, file_key, hash,
-             seal_base: {up.seal_base_id, up.seal_base_storage_key}
+             seal_base: {up.seal_base_id, up.seal_base_storage_key},
+             verified: verified?
            ) do
         {:ok, _att} ->
           outcome(up, :committed, started)
@@ -473,8 +486,39 @@ defmodule Engram.Attachments.Seal do
       {:error, :no_part_sums} ->
         fail(up, "part_sums", final_of(up))
 
+      # Nothing was committed: the path keeps the file it had.
+      {:error, :read_back_failed} ->
+        fail(up, "failed", final_of(up))
+
       {:error, _} = err ->
         err
+    end
+  end
+
+  # A small file's stored object is read back here, before its row exists, so
+  # a reader sees the old file or the new one and never `verify_pending`.
+  # `{:ok, false}`: a large one, which commits pending `VerifyAttachment`
+  # (reading it twice in one job would double an already long run).
+  defp read_back(up, file_key, digest) do
+    if Uploads.small_staged?(up.size_bytes) do
+      %Attachment{
+        encryption_version: up.format,
+        storage_key: up.sealed_key,
+        storage_version_id: up.sealed_version_id,
+        size_bytes: up.size_bytes,
+        upload_id: up.id
+      }
+      |> struct!(Uploads.format_attrs(up))
+      |> Attachments.stored_object()
+      |> Attachments.read_back_digest(file_key, concurrency: @read_back_concurrency, exact: true)
+      |> case do
+        {:ok, ^digest} -> {:ok, true}
+        {:ok, _other} -> {:error, :read_back_failed}
+        {:error, :segment_corrupt} -> {:error, :read_back_failed}
+        {:error, {:storage, reason}} -> {:error, {:storage, Metadata.safe_reason(reason)}}
+      end
+    else
+      {:ok, false}
     end
   end
 

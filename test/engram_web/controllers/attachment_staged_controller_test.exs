@@ -106,9 +106,13 @@ defmodule EngramWeb.AttachmentStagedControllerTest do
              |> json_response(200)
   end
 
-  test "a file the single request takes is use_single_request", %{conn: conn} do
+  test "a small file is staged like a large one; an empty one is use_single_request",
+       %{conn: conn} do
+    assert %{"part_count" => 1, "urls" => [%{"n" => 1}]} =
+             conn |> start("0123456789", "small.csv") |> json_response(201)
+
     res =
-      post(conn, "/api/attachment-uploads/staged", %{path: "a.csv", size_bytes: 10, mtime: 1.0})
+      post(conn, "/api/attachment-uploads/staged", %{path: "a.csv", size_bytes: 0, mtime: 1.0})
 
     assert %{"error" => "use_single_request"} = json_response(res, 400)
   end

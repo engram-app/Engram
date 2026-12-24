@@ -14,6 +14,7 @@ defmodule Engram.Attachments do
 
   alias Engram.Attachments.Attachment
   alias Engram.Attachments.BulkUpdate
+  alias Engram.Attachments.DownloadCopies
   alias Engram.Attachments.Format
   alias Engram.Attachments.Location
   alias Engram.Attachments.SegmentedCipher
@@ -1683,8 +1684,8 @@ defmodule Engram.Attachments do
             if Repo.exists?(live) do
               seq = Engram.Vaults.next_seq!(vault.id)
 
-              {count, _} =
-                Repo.update_all(live,
+              {count, ids} =
+                Repo.update_all(select(live, [a], a.id),
                   set: [
                     deleted_at: now,
                     updated_at: now,
@@ -1694,6 +1695,7 @@ defmodule Engram.Attachments do
                 )
 
               if count > 0, do: :ok = evict_counts(user.id)
+              :ok = DownloadCopies.drop_attachments(ids)
               {count, seq}
             else
               {0, nil}
@@ -2708,6 +2710,7 @@ defmodule Engram.Attachments do
               )
           end
 
+        :ok = DownloadCopies.drop_attachments(deleted_ids)
         seq_of = Map.new(id_seqs)
         {deleted_ids, Map.new(returned, fn {id, hmac} -> {hmac, seq_of[id]} end)}
       end
