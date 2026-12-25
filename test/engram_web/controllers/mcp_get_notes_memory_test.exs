@@ -28,7 +28,7 @@ defmodule EngramWeb.McpGetNotesMemoryTest do
     {:ok, api_key, _} = Engram.Accounts.create_api_key(user, "test-key")
     lift_api_rps_cap!(user)
 
-    {:ok, _} =
+    {:ok, note} =
       Engram.Notes.upsert_note(
         user,
         vault,
@@ -38,7 +38,12 @@ defmodule EngramWeb.McpGetNotesMemoryTest do
 
     # `both` is the shape these two bound: one escaped body shared by two halves.
     args = %{"paths" => ["Big/Note.md"], "vault_id" => to_string(vault.id), "format" => "both"}
-    %{conn: put_req_header(conn, "authorization", "Bearer #{api_key}"), args: args}
+
+    %{
+      conn: put_req_header(conn, "authorization", "Bearer #{api_key}"),
+      args: args,
+      id: "#{vault.id}/#{note.id}"
+    }
   end
 
   # Markdown-shaped text: a `\n` (escaped in JSON) every ~60 bytes, quotes,
@@ -153,5 +158,18 @@ defmodule EngramWeb.McpGetNotesMemoryTest do
       assert after_send < 0.1 * @size,
              "#{inspect(extra)}: held #{after_send} B (#{multiple(after_send)}x) after the send"
     end
+  end
+
+  test "so are those of ChatGPT's fetch, which returns one part of the note", ctx do
+    after_send =
+      in_request_process(fn ->
+        Engram.ServiceConfig.put_override(:mcp_search_fetch, true)
+        conn = call_tool(ctx.conn, "fetch", %{"id" => ctx.id})
+        200 = conn.status
+        true = conn.resp_body =~ "next_id"
+        held() - byte_size(conn.resp_body)
+      end)
+
+    assert after_send < 0.1 * @size, "held #{after_send} B after the send"
   end
 end

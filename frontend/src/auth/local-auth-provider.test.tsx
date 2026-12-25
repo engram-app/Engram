@@ -68,3 +68,36 @@ describe("LocalAuthProvider register", () => {
 		expect(markBootstrapComplete).not.toHaveBeenCalled();
 	});
 });
+
+describe("LocalAuthProvider refresh", () => {
+	// No user means the local stores are deleted, with the edits not sent yet.
+	it.each([
+		[503, false],
+		[429, false],
+		[401, true],
+	])("a %i ends the session: %s", async (status, ends) => {
+		const token = `h.${btoa(JSON.stringify({ email: "a@b.com", exp: Date.now() / 1000 + 30 }))}.s`;
+		const answers = [json(200, { access_token: token })];
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(() => answers.shift() ?? json(status, {})),
+		);
+		let adapter: AuthAdapter | null = null;
+		const now = () => adapter as unknown as AuthAdapter;
+		function Grab() {
+			adapter = useContext(AuthContext);
+			return null;
+		}
+		render(
+			<LocalAuthProvider>
+				<Grab />
+			</LocalAuthProvider>,
+		);
+		await waitFor(() => expect(now()?.isSignedIn).toBe(true));
+		await act(async () => {
+			expect(await now().getToken()).toBeNull(); // about to expire, so it refreshes
+		});
+		expect(now().user === null).toBe(ends);
+		expect(now().isSignedIn).toBe(!ends);
+	});
+});

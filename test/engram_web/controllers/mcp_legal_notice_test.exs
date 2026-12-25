@@ -24,13 +24,13 @@ defmodule EngramWeb.McpLegalNoticeTest do
   end
 
   defp text(tool, user) do
-    {{:ok, %{"content" => [%{"text" => text}]}}, :ok, _} =
+    {{:ok, %{"content" => [%{"text" => "result"} | notes]}}, :ok, _} =
       McpController.run_tool_handler(tool, user, nil, %{})
 
-    text
+    Enum.map_join(notes, "\n", & &1["text"])
   end
 
-  test "a pending legal change is appended once a day, not on every call", %{
+  test "a pending legal change is told once a day, not on every call", %{
     user: user,
     tool: tool
   } do
@@ -63,6 +63,25 @@ defmodule EngramWeb.McpLegalNoticeTest do
     LegalFixtures.reset_version_cache()
 
     assert text(tool, user) =~ "accept it at https://app.engram.page/onboard/agreement"
+  end
+
+  test "the notice stays out of a text that is JSON", %{user: user} do
+    LegalFixtures.insert_version(
+      document: "privacy_policy",
+      version: "2026-10-12",
+      material: false,
+      effective_date: ~D[2099-11-11]
+    )
+
+    LegalFixtures.reset_version_cache()
+    payload = %{"results" => []}
+    tool = %{name: "search", handler: fn _, _, _ -> {:ok, Jason.encode!(payload), payload} end}
+
+    {{:ok, %{"content" => [%{"text" => json} | rest]}}, :ok, _} =
+      McpController.run_tool_handler(tool, user, nil, %{})
+
+    assert Jason.decode!(json) == payload
+    assert inspect(rest) =~ "Privacy Policy"
   end
 
   test "nothing is appended without a pending change", %{user: user, tool: tool} do

@@ -80,6 +80,16 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
 
     assert :ok = Overrides.validate(:dense4_fill_points_per_s, 250)
 
+    # The compare's sample is a share of searches.
+    assert {:ok, :dense4_shadow} = Overrides.flag_key("dense4_shadow")
+    refute :dense4_shadow in Overrides.flags_only()
+    for share <- [0, 0.05, 1], do: assert(:ok = Overrides.validate(:dense4_shadow, share))
+
+    for bad <- [-0.1, 1.1, 50, true],
+        do: assert({:error, _} = Overrides.validate(:dense4_shadow, bad))
+
+    assert Engram.ServiceConfig.get(:dense4_shadow, 0) == 0
+
     for key <- [:dense_vector_drop, :dense_vector_drop_confirm],
         do: assert(key in Overrides.flags_only())
   end
@@ -163,6 +173,13 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     refute :mcp_chatgpt_old_tools in Overrides.flags_only()
     assert :ok = Overrides.validate(:mcp_chatgpt_old_tools, false)
     assert {:error, _} = Overrides.validate(:mcp_chatgpt_old_tools, "off")
+  end
+
+  test "the search and fetch flag is a typed flag key with a DB fallback, default off" do
+    assert {:ok, :mcp_search_fetch} = Overrides.flag_key("mcp_search_fetch")
+    refute :mcp_search_fetch in Overrides.flags_only()
+    assert {:error, _} = Overrides.validate(:mcp_search_fetch, "on")
+    refute Engram.MCP.Citations.enabled?()
   end
 
   test "the ChatGPT file import flag is a typed flag key with a DB fallback, default off" do

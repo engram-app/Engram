@@ -37,6 +37,7 @@ typed yes. Run them on staging first.
 |---|---|
 | Which vector is written, which is read | `Engram.Vector.DenseVectors` |
 | Add and fill | `Engram.Workers.FillDense4` |
+| Compare both on live searches | `Engram.Search.Dense4Shadow` |
 | Delete the 16-bit one | `Engram.Workers.DropDenseVectors`, on the machinery shared with the keyword drop (`Engram.Vector.VectorDrop`) |
 
 ## Before
@@ -69,7 +70,7 @@ One flags PR each. Wait for the "go on when" before the next one.
 | 1 | `dense4_add: true` | Adds the empty vector | Loki has no `the 4-bit vector was not added`, and `GET /collections/engram_notes` shows `dense4_512` with `size` 512 |
 | 2 | `dense4_write: true` | Every point write stores both | All tasks have polled it (about 2 minutes) |
 | 3 | `dense4_fill: true` | Moves the empty vector on disk, waits 10 minutes, copies the old points | Loki: `4-bit fill verified: points missing the 4-bit vector = 0` |
-| 4 | `dense4_read: true` | Searches read the 4-bit vector | Quality and p95 latency are accepted, for as long as you want a way back |
+| 4 | `dense4_read: true` | Searches read the 4-bit vector | Before it: the compare below, read and accepted. After it: p95 latency is accepted, for as long as you want a way back |
 | 5 | `dense_vector_drop`, then `dense_vector_drop_confirm` | **Deletes the 16-bit vectors. NO UNDO** | Loki: `dense vector drop done` |
 | 6 | `dense4_create: true` | New collections get only the 4-bit vector | optional, any time after 4 |
 
@@ -84,6 +85,169 @@ values are also Qdrant's strict-mode ceilings, so they cannot go higher. The
 The fill job starts at minute 15 (not at 05, 10 and 11 UTC). At 250 points a
 second 1.92M points take at least 2.2 hours, plus every pause of the gate:
 over 75% disk, near the memory limit, or while Qdrant's optimizer is behind.
+
+## Step 4: measure it on live searches first
+
+`dense4_shadow` (a share of searches, 0 to 1, default 0) compares the two
+vectors on real searches while users still get the 16-bit answer
+(`Engram.Search.Dense4Shadow`). It starts once a search has its answer, uses the
+query vector that search already paid for (no Voyage call) and the same filter,
+and only emits numbers. It needs steps 1 to 3: without a `verified` fill it does
+nothing. Start at `0.05`; `0` is the off switch, within about a minute. Turn it
+off once you have read it. It also stops by itself when `dense` is deleted.
+
+**What both are held against (`reference`):**
+
+- `exact`: an exact search on `dense`, for accounts under 25,000 points. It reads
+  every 2,048-byte vector the filter matches: at most 51 MB, 0.4 s at 125 MB/s
+  (an assumed disk speed, not measured).
+- `union`: the two top 10s together, put in order by their exact similarity, a
+  lookup of at most 20 points. For accounts of 25,000 points and more, for a size
+  that could not be counted, and when the exact search failed. **It cannot show a
+  result that both searches miss**, so its numbers read too high. It does show
+  which of the two is better, and by how much. Never average the two references
+  together.
+
+**What a compare costs Qdrant:** the 16-bit and the 4-bit search, then the exact
+one or the lookup (or both), and one keyword read for a hybrid search, one after
+the other. At most one compare per user in 10 minutes and one at a time, both per
+node (two web nodes: twice that). Each request needs a free search slot with one
+to spare and ends after 3 seconds (Qdrant gives up at 2). A slot is not a Qdrant
+thread: an exact search uses one thread per segment, so it can hold all 4 for its
+0.4 s, or up to 2 s on a slow disk. Watch the live search p95 when you raise the share.
+
+| Metric (`engram_prom_ex_search_` before each) | Meaning |
+|---|---|
+| `dense4_shadow_total{outcome,failed,reference,size}` | compares: `ok`, `empty` (no hits), `busy` (dropped, or no free slot), `error`. `failed` names the request that failed: `dense`, `dense4`, `exact`, `scores` (the lookup), or `none`. `ok` with `failed="exact"` used the union instead |
+| `dense4_shadow_top10_percent`, `dense4_shadow_top5_percent` `{vector,stage,size,reference}` | share of the reference's top 10 (5) also found |
+| `dense4_shadow_top1_total{vector,stage,size,reference,top1}` | first hit `same` as the reference's, or `different` |
+| `dense4_shadow_similarity_per_10k{vector,size,reference}` | exact similarity of the 10 hits added up, over the reference's: 10,000 is as good, a missing hit counts 0 |
+| `dense4_shadow_milliseconds{vector,size,status}` | time of each search, failed ones (`status="error"`) too; `vector` can also be `exact` |
+| `dense4_shadow_open_dense4_rank`, `dense4_shadow_open_dense_rank`, `dense4_shadow_open_total{found_by}` | rank of a note the user then opened (11 = not in the list) |
+
+`vector`: `dense` is today's search, `dense4` the 4-bit one. `stage`: `meaning`
+is the vector search alone, `fused` is after the keyword half is mixed in,
+nearest to what users see. `size`: the account's points, `under_5k`,
+`under_25k`, `under_100k`, `over_100k`, or `unknown` (not counted, or the compare
+was dropped or crashed before that; a crash is in Loki as `4-bit shadow compare
+failed`).
+
+The queries use `max_over_time`, not `increase`: every deploy starts new series,
+and `increase` drops the first value of each, which is all there is of a rare
+failure. Set `[7d]` to cover the whole compare. A task that was already running
+when the range starts counts from its own start.
+
+### Read it in this order
+
+**1. Failures of the 4-bit search.** A search that times out has no quality
+number, so nothing below shows it.
+
+```promql
+sum by (size, failed) (max_over_time(engram_prom_ex_search_dense4_shadow_total{failed!="none"}[7d]))
+sum by (size, outcome) (max_over_time(engram_prom_ex_search_dense4_shadow_total[7d]))
+# p95 of each search, failed ones included (2500 also means "over 2500")
+histogram_quantile(0.95, sum by (vector, size, le) (max_over_time(engram_prom_ex_search_dense4_shadow_milliseconds_bucket[7d])))
+```
+
+**2. Coverage: `ok` compares per size.** One compare per user in 10 minutes per
+node, so one busy account gives at most 12 an hour. That slows it down, it does
+not stop it: over a day it can still be most of a size with few accounts. A size with no row was not measured. It did not pass.
+
+```promql
+sum by (size, reference) (max_over_time(engram_prom_ex_search_dense4_shadow_total{outcome="ok"}[7d]))
+```
+
+**3. Quality, by vector AND size.** The headline is the first query: `dense4` in
+each `size` and `reference`, against the healthy profile under "Go or stop".
+`dense` next to it shows how far today's search is from exact. Never read it without `size`: small
+accounts are searched almost exactly and hide a loss on large ones.
+
+```promql
+# THE number: average share of the reference's top 10 the meaning search finds
+sum by (vector, size, reference) (max_over_time(engram_prom_ex_search_dense4_shadow_top10_percent_sum{stage="meaning"}[7d]))
+  / sum by (vector, size, reference) (max_over_time(engram_prom_ex_search_dense4_shadow_top10_percent_count{stage="meaning"}[7d]))
+# The same with the keyword half mixed in, nearest to what users see
+sum by (vector, size, reference) (max_over_time(engram_prom_ex_search_dense4_shadow_top10_percent_sum{stage="fused"}[7d]))
+  / sum by (vector, size, reference) (max_over_time(engram_prom_ex_search_dense4_shadow_top10_percent_count{stage="fused"}[7d]))
+# Closeness in meaning, 1 = as good as the reference
+sum by (vector, size, reference) (max_over_time(engram_prom_ex_search_dense4_shadow_similarity_per_10k_sum[7d]))
+  / sum by (vector, size, reference) (max_over_time(engram_prom_ex_search_dense4_shadow_similarity_per_10k_count[7d])) / 10000
+# Top 5
+sum by (vector, size, reference) (max_over_time(engram_prom_ex_search_dense4_shadow_top5_percent_sum{stage="fused"}[7d]))
+  / sum by (vector, size, reference) (max_over_time(engram_prom_ex_search_dense4_shadow_top5_percent_count{stage="fused"}[7d]))
+# Same first hit
+sum by (vector, size, reference) (max_over_time(engram_prom_ex_search_dense4_shadow_top1_total{stage="fused", top1="same"}[7d]))
+  / sum by (vector, size, reference) (max_over_time(engram_prom_ex_search_dense4_shadow_top1_total{stage="fused"}[7d]))
+# Mean rank of opened notes (lower is better), 4-bit then 16-bit
+sum(max_over_time(engram_prom_ex_search_dense4_shadow_open_dense4_rank_sum[7d]))
+  / sum(max_over_time(engram_prom_ex_search_dense4_shadow_open_dense4_rank_count[7d]))
+sum(max_over_time(engram_prom_ex_search_dense4_shadow_open_dense_rank_sum[7d]))
+  / sum(max_over_time(engram_prom_ex_search_dense4_shadow_open_dense_rank_count[7d]))
+```
+
+### Go or stop
+
+Proposed limits. The switch is Todd's decision: agree on them before you read the
+numbers.
+
+**A healthy 512 does not return the same ten.** The reference is made of all 1,024
+numbers. Offline, on 542 questions with known answers over 6,307 chunks
+(2026-12-25, `calibrate.py` in the workspace's `reports/2026-12-25-cut-512-check`,
+4-bit imitated), 512 numbers at 4-bit gave:
+
+| Notes embedded with | Same top 10 (`meaning`) | Closeness | Right note in the top 5 | Right note in the top 10 |
+|---|---|---|---|---|
+| lite | 75% | 0.983 | 71.0%, was 72.5% | 77.1%, was 77.3% |
+| large | 74% | 0.980 | 72.1%, was 72.7% | 75.8%, was 77.7% |
+
+In the last two columns 512 is 0.2 to 1.8 points lower, each +-1.7 to 1.9, so a
+loss of up to about 3.5 is not ruled out. So the live
+numbers are held against this profile, not against 100%. They show whether prod
+behaves like that test. They cannot show by themselves that users find less.
+
+| | Go: all of these, in every size that has accounts | Stop: any one of these |
+|---|---|---|
+| Failures | `failed="dense4"` under 1% of at least 300 compares | 1% or more, or clearly more than `failed="dense"` |
+| Coverage | at least 400 `ok` compares (about +-1.5 points on the top 10) | fewer: not measured, wait or raise the share. For a size with only a few accounts, decide on that openly |
+| Top 10 (`meaning`) | `dense4` at 70% or more | under 70%, once the kind of searches is checked (below) |
+| Closeness, sizes of 5,000 points and more | `dense4` at 0.975 or more | under 0.975 |
+
+- `fused` has no limit: it was not calibrated. Expect it above `meaning`, because
+  the keyword half is the same in both. Under `meaning` is a reason to look.
+- An account far larger than the test has more near-equal chunks, so a lower
+  overlap there can be normal. It is still a stop until someone has looked.
+- 4-bit alone, at all 1,024 numbers, lost 2.5 points of top 10 on the offline
+  large account, over the 2 points allowed before that test. Todd chose 4-bit
+  knowing that. If 512 stops here, 1,024 at 4-bit is the way back, with no new
+  embedding while `dense` exists.
+- `under_5k` has no closeness limit: a healthy 512 reads 0.97 there, or a little
+  lower.
+- **The kind of search matters.** A healthy 512 finds 74 to 81% of the top 10 on
+  natural questions, but 58 to 70% on exact words, names and quoted phrases. Many
+  of those can pull a healthy size under 70%, so check that before you call it a
+  stop.
+- **For 25,000 points and more a pass means "about as good as a healthy 512"**,
+  measured on the union only, which reads up to about 4 points high when `dense`
+  itself misses many.
+- On a stop, leave `dense4_read` off. `dense4_oversampling` and `dense4_hnsw_ef`
+  are at their ceilings already, so there is no setting left to raise.
+
+### What the numbers leave out
+
+- Hits are chunks, not notes: two chunks of one note count as two.
+- `fused` leaves out the title and folder-name matches, the reranker and the
+  spreading of similar results, so it is near the user's page, not equal to it.
+  It is missing when the keyword read failed. A search for 5 results is compared
+  at 10, which searches a little wider.
+- Not sampled: keyword-only searches, and searches whose folder or tag filter
+  is applied after Qdrant (too many notes to send as ids).
+- Latency is unfair to the 4-bit vector: the live search has just read the same
+  16-bit data into memory, and nothing else reads the 4-bit one yet.
+- Opened notes favour `dense`, whose list the user saw. Read them only as a
+  warning sign. Blind spots: `keyword-shadow-quality.md`, section B.
+- The compares show as `op="shadow_search"` in the Qdrant request metrics, so
+  live search latency (`op="search"`) stays clean; the keyword read counts under
+  `sparse_search`.
 
 ## Turn it back
 
@@ -199,7 +363,10 @@ metrics count its memory under `dense`.
 
 - Search latency on prod's CPU, and at `hnsw_ef` 512 under load.
 - The disk peak and the time of the fill at prod size.
-- Quality on large accounts beyond the evaluation above.
+- Quality on large accounts beyond the evaluation above (`dense4_shadow`
+  measures it).
+- What the compare's exact search costs prod's Qdrant: the disk speed behind its
+  25,000-point ceiling is assumed.
 
 ## Traps
 

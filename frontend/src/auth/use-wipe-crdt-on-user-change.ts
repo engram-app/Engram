@@ -1,28 +1,52 @@
-import { useEffect, useRef } from "react";
-import { wipeCrdtIndexedDb } from "../crdt/idb-wipe";
-import { clearRecent } from "../layout/recent-searches";
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+	claimLocalData,
+	dropLocalData,
+	holdsOthersData,
+	takeOverLocalData,
+} from "./local-data-owner";
 
-/** Delete all CRDT IndexedDB content — and the local search history — when the
- *  authenticated user changes
- *  (switch or logout). Mirrors useClearQueryCacheOnUserChange: skips first
- *  mount, fires on any subsequent identity change. Fire-and-forget — the
- *  channel teardown (useChannel cleanup → stopCrdtSession) closes live DB
- *  connections in parallel; deleteDatabase resolves best-effort on blocked. */
-export function useWipeCrdtOnUserChange(userId: string | undefined): void {
-	const prevRef = useRef<string | undefined>(undefined);
+/** Delete all CRDT IndexedDB content, and the local search history, when the
+ *  authenticated user changes: on sign-out, on a switch, and on a page load
+ *  where the last user on this browser was someone else.
+ *
+ *  Returns whether `userId` may use the local stores. The auth provider must
+ *  report "not loaded" until then: a store opened earlier would be deleted with
+ *  the old ones. */
+export function useWipeCrdtOnUserChange(userId: string | undefined): boolean {
+	// One per sign-in, so an answer for an earlier one is told apart, also when the
+	// same user comes back. Asked once: another tab may change the record later.
+	const visit = useMemo(
+		() => ({ userId, mustWait: userId !== undefined && holdsOthersData(userId) }),
+		[userId],
+	);
+	const current = useRef<typeof visit | undefined>(undefined);
+	const hadUser = useRef(false);
+	const [wiped, setWiped] = useState<typeof visit | undefined>(undefined);
 	useEffect(() => {
-		if (prevRef.current === userId) {
+		const previous = current.current?.userId;
+		current.current = visit;
+		if (previous === visit.userId) {
 			return;
 		}
-		if (prevRef.current !== undefined) {
-			// Search terms are the user's words and were surviving sign-out in
-			// localStorage under a key with no owner. First and synchronous: the
-			// wipe below is async, so ordering only matters if the wipe throws
-			// SYNCHRONOUSLY, which .catch() would not catch. Cheap insurance on a
-			// sign-out path.
-			clearRecent();
-			wipeCrdtIndexedDb().catch((e) => console.warn("CRDT IndexedDB wipe failed", e));
+		if (visit.userId === undefined) {
+			if (previous !== undefined) {
+				dropLocalData(previous);
+			}
+			return;
 		}
-		prevRef.current = userId;
-	}, [userId]);
+		const late = hadUser.current;
+		hadUser.current = true;
+		const ready = claimLocalData(visit.userId, previous)
+			? Promise.resolve() // another tab finished it since the render
+			: takeOverLocalData(visit.userId, previous, late);
+		if (visit.mustWait) {
+			ready.then(() => {
+				if (current.current === visit) {
+					setWiped(visit);
+				}
+			});
+		}
+	}, [visit]);
+	return !visit.mustWait || wiped === visit;
 }

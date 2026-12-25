@@ -107,8 +107,8 @@ defmodule Engram.Search.Gate do
   Run `fun` in a slot of the same per-request gate, but only if one is free
   RIGHT NOW with one more left over and nobody queued; else
   `{:error, :search_busy}` at once. For background samples beside live
-  searches (`Engram.KeywordStore.Shadow`): it never waits, never queues
-  ahead of a live search, and holds its own key (`:keyword_shadow`), so it
+  searches (`Engram.KeywordStore.Shadow`, `Engram.Search.Dense4Shadow`): it
+  never waits, never queues ahead of a live search, and holds its own key (`:keyword_shadow`), so it
   never uses a user's per-user slots. Emits `[:engram, :search, :gate]` with
   `gate: :shadow`, so it never counts as live traffic.
   """
@@ -121,6 +121,10 @@ defmodule Engram.Search.Gate do
     :telemetry.execute(@event, %{wait: 0}, %{outcome: status, gate: :shadow, upstream: :none})
     hold(status, gate, fun)
   end
+
+  @doc "`try_run/1` for one Qdrant request: a full connection pool reads as busy too."
+  @spec try_qdrant((-> result)) :: result | {:error, :search_busy} when result: var
+  def try_qdrant(fun), do: try_run(fn -> pool_busy(:qdrant, fun) end)
 
   @doc """
   Admit one WHOLE search (query embed, Postgres reads, every Qdrant request)

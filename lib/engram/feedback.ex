@@ -61,6 +61,10 @@ defmodule Engram.Feedback do
           | :invalid_source
           | :invalid_initiated_by
 
+  @doc "Messages an hour each sender may spend (`allow?/2`)."
+  @spec hourly_limits() :: %{user: 20, model: 5}
+  def hourly_limits, do: %{user: @hourly_limit, model: @model_hourly_limit}
+
   @doc """
   Spend one unit of the user's hourly feedback budget. Feedback a model sends
   unasked (MCP `initiated_by: "model"`) draws on its own smaller budget, so a

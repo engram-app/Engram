@@ -102,7 +102,7 @@ defmodule Engram.Vector.DenseVectors do
         @turbo4
 
       [@float16, @turbo4] ->
-        if flag?(:dense4_read) and flag?(:dense4_write) and verified?(col),
+        if flag?(:dense4_read) and filled?(col),
           do: @turbo4,
           else: @float16
 
@@ -110,6 +110,14 @@ defmodule Engram.Vector.DenseVectors do
         @float16
     end
   end
+
+  @doc """
+  Whether both vectors can be searched and compared
+  (`Engram.Search.Dense4Shadow`): the collection has both, and the 4-bit one
+  is as complete as `dense4_read` needs it.
+  """
+  @spec comparable?(String.t()) :: boolean()
+  def comparable?(col), do: names(col) == [@float16, @turbo4] and filled?(col)
 
   @doc """
   The names to ask for when stored vectors are read back to be written again.
@@ -207,6 +215,9 @@ defmodule Engram.Vector.DenseVectors do
 
   defp flag?(key), do: ServiceConfig.get(key, false) == true
   defp probed?, do: ServiceConfig.get(:qdrant_keyword_probe, true)
+
+  # Every point has a 4-bit vector, and keeps it on the next write.
+  defp filled?(col), do: flag?(:dense4_write) and verified?(col)
 
   defp verified?(col) do
     Cache.fetch(:dense4_verified, col, fn ->

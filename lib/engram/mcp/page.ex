@@ -13,6 +13,13 @@ defmodule Engram.MCP.Page do
   @spec max_bytes() :: 40_000
   def max_bytes, do: @max_bytes
 
+  # Links are extra text, so a read that asks for them gets less note text.
+  @max_bytes_with_links 30_000
+
+  @doc "Note text one read may carry when it also sends links."
+  @spec max_bytes_with_links() :: 30_000
+  def max_bytes_with_links, do: @max_bytes_with_links
+
   @doc "What a listing row costs: its JSON, and at most as much again as a text row."
   @spec row_bytes(map()) :: pos_integer()
   def row_bytes(row), do: 2 * (byte_size(Jason.encode!(row)) + 1)
