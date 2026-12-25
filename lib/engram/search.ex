@@ -15,6 +15,7 @@ defmodule Engram.Search do
   alias Engram.Logger.Metadata
   alias Engram.Notes.Helpers
   alias Engram.Parsers.Markdown
+  alias Engram.Search.Dense4Shadow
   alias Engram.Search.FieldFilters
   alias Engram.Search.Fusion
   alias Engram.Search.Gate
@@ -89,7 +90,10 @@ defmodule Engram.Search do
   - `:updated_after`/`:updated_before`: filters to OKF `timestamp` DateTime bounds
   - `:cross_vault` — when true, search across all vaults (billing-gated)
   """
-  def search(user, vault, query, opts \\ []) do
+  def search(user, vault, query, opts \\ []),
+    do: Dense4Shadow.after_search(fn -> checked_search(user, vault, query, opts) end)
+
+  defp checked_search(user, vault, query, opts) do
     # Entitlement BEFORE budget, and both ahead of the telemetry span.
     #
     # Order is load-bearing: a cross-vault search the user is not entitled to is
@@ -1195,8 +1199,12 @@ defmodule Engram.Search do
   # Vector leg: embed query → dense Qdrant search (existing behavior preserved).
   defp run_legs(:vector, user, query, search_opts, profile) do
     case query_embedding(query, search_opts, profile) do
-      {:ok, [vector]} -> qdrant(user, fn -> Qdrant.search(collection(), vector, search_opts) end)
-      {:error, _} = err -> embed_failed(err)
+      {:ok, [vector]} ->
+        :ok = Dense4Shadow.sample(vector, nil, search_opts)
+        qdrant(user, fn -> Qdrant.search(collection(), vector, search_opts) end)
+
+      {:error, _} = err ->
+        embed_failed(err)
     end
   end
 
@@ -1240,6 +1248,8 @@ defmodule Engram.Search do
       {:ok, [vector]} ->
         case sparse_query(user, query) do
           {:ok, sparse} ->
+            :ok = Dense4Shadow.sample(vector, sparse, search_opts)
+
             result =
               case search_opts[:post_filter] do
                 nil ->
@@ -1252,6 +1262,7 @@ defmodule Engram.Search do
             dense_down(result, user, search_opts)
 
           :no_vault ->
+            :ok = Dense4Shadow.sample(vector, nil, search_opts)
             qdrant(user, fn -> Qdrant.search(collection(), vector, search_opts) end)
         end
 
@@ -1486,7 +1497,9 @@ defmodule Engram.Search do
   # ponytail: nothing evicts this on re-index; the count only feeds a
   # threshold, so up to 10 minutes stale is fine. Evict from the indexing
   # commit if the threshold ever needs to be exact.
-  defp tenant_points(user) do
+  @doc "The account's points (at most 10 minutes old), or 0 when they could not be counted."
+  @spec tenant_points(%{:id => term(), optional(atom()) => term()}) :: non_neg_integer()
+  def tenant_points(user) do
     Engram.Cache.fetch(:tenant_points, user.id, fn ->
       Engram.Indexing.point_count(user.id)
     end)

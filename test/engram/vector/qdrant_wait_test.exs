@@ -85,6 +85,24 @@ defmodule Engram.Vector.QdrantWaitTest do
     assert query == %{"timeout" => "4"}
   end
 
+  test "a background search's own `:timeout_ms` bounds the server", %{bypass: bypass} do
+    path = "/collections/#{@col}/points/query"
+    capture(bypass, "POST", path, ~s({"result":{"points":[]},"status":"ok"}))
+    assert {:ok, []} = Qdrant.search(@col, [0.1], user_id: @user, timeout_ms: 3_000)
+    assert_receive {:query, ^path, %{"timeout" => "2"}}
+  end
+
+  test "and the client: a server that never answers costs that long, not the search budget" do
+    # Accepts the connection (the listen backlog does) and never answers.
+    {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false])
+    {:ok, port} = :inet.port(listen)
+    ServiceConfig.put_override(:qdrant_url, "http://127.0.0.1:#{port}")
+    ServiceConfig.put_override(:qdrant_search_timeout, 60_000)
+
+    assert {:error, %Req.TransportError{reason: :timeout}} =
+             Qdrant.search(@col, [0.1], user_id: @user, timeout_ms: 100)
+  end
+
   test "the search server timeout follows the client budget and never reaches 0" do
     ServiceConfig.put_override(:qdrant_search_timeout, 30_000)
     assert Qdrant.server_timeout_s(:search) == 29

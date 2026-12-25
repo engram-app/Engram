@@ -325,6 +325,19 @@ defmodule Engram.KeywordStore do
     end
   end
 
+  @doc """
+  The keyword leg from the store searches read, for a background compare
+  (`Engram.Search.Dense4Shadow`): no fallback, not counted as a read, and it
+  starts no compare of its own.
+  """
+  @spec keyword_leg(KeywordIndex.sparse(), keyword()) :: {:ok, [map()]} | {:error, term()}
+  def keyword_leg(sparse, search_opts) do
+    case read() do
+      :tantivy -> Tantivy.keyword_hits(sparse, search_opts)
+      :sparse -> impl().search(sparse, search_opts)
+    end
+  end
+
   @spec hybrid_search(term(), KeywordIndex.sparse(), keyword()) ::
           {:ok, [map()]} | Tantivy.dense_down() | {:error, term()}
   def hybrid_search(dense, sparse, search_opts) do

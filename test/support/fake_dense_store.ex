@@ -17,7 +17,8 @@ defmodule Engram.FakeDenseStore do
   @doc """
   Starts it and points this test at it. `state` over the defaults: `:vectors`
   (names the collection has), `:dims` (their sizes), `:keyword` (whether it has
-  the sparse one too), `:points` (`%{id => %{name => vector}}`), `:payloads` (`%{id => map}`).
+  the sparse one too), `:points` (`%{id => %{name => vector}}`), `:payloads` (`%{id => map}`),
+  `:hits` (what one query, its body given, answers: `[{id, score}]`, or `:down`).
   Every request is sent to the test as `{:store, method, path, body}`.
   """
   def start(state \\ %{}) do
@@ -39,7 +40,8 @@ defmodule Engram.FakeDenseStore do
             used: 10,
             resident: 100_000_000,
             fail: nil,
-            after_read: fn _state -> nil end
+            after_read: fn _state -> nil end,
+            hits: fn _query -> [] end
           },
           state
         )
@@ -115,6 +117,7 @@ defmodule Engram.FakeDenseStore do
       {"POST", @col <> "/points/delete"} -> delete(store, body)
       {"POST", @col <> "/points/count"} -> ok(%{count: length(matching(state, body["filter"]))})
       {"POST", @col <> "/points/query"} -> query(state, body)
+      {"POST", @col <> "/points/query/batch"} -> batch(state, body)
       _ -> refused(404, "Not found")
     end
   end
@@ -201,7 +204,17 @@ defmodule Engram.FakeDenseStore do
 
   defp query(state, body) do
     named = if is_list(body["query"]), do: [{body["using"], body["query"]}], else: []
-    wrong_size(state, named) || ok(%{points: []})
+    wrong_size(state, named) || found(state, body)
+  end
+
+  defp batch(state, body),
+    do: ok(for q <- body["searches"], {200, %{result: points}} <- [found(state, q)], do: points)
+
+  defp found(state, body) do
+    case state.hits.(body) do
+      :down -> refused(500, "down")
+      hits -> ok(%{points: for({id, score} <- hits, do: %{id: id, score: score})})
+    end
   end
 
   defp retrieve(state, body) do

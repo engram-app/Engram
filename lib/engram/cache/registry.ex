@@ -320,6 +320,15 @@ defmodule Engram.Cache.Registry do
     # user_id => the account's point count, for the tenant IDF threshold. A
     # soft value (it only feeds a >= 1,000 test), TTL-only.
     %{name: :tenant_points, ttl: 600_000, cache_nil: false, evict_match: :key, pg_channel: nil},
+    # user_id => true while the user had a 4-bit shadow compare on this node
+    # (Search.Dense4Shadow): the TTL is how long until they may have another.
+    %{
+      name: :dense4_shadow_user,
+      ttl: 600_000,
+      cache_nil: false,
+      evict_match: :key,
+      pg_channel: nil
+    },
     # {vault_id, {user_id, change_seq}} => the vault's field catalog
     # (Notes.FieldCatalog), decrypted. A write moves change_seq, so an old
     # entry is never read again; an index pass (which writes note_attrs but

@@ -189,6 +189,32 @@ defmodule Engram.PromEx.FixedBucketsTest do
       1_000,
       2_500
     ],
+    # New with the 4-bit vector's shadow compare, not a re-pin.
+    "engram_prom_ex_search_dense4_shadow_top5_percent" => [0, 10, 25, 50, 75, 90, 99, 100],
+    "engram_prom_ex_search_dense4_shadow_top10_percent" => [0, 10, 25, 50, 75, 90, 99, 100],
+    "engram_prom_ex_search_dense4_shadow_similarity_per_10k" => [
+      9_000,
+      9_500,
+      9_800,
+      9_900,
+      9_950,
+      9_990,
+      10_000
+    ],
+    "engram_prom_ex_search_dense4_shadow_milliseconds" => [
+      1,
+      5,
+      10,
+      25,
+      50,
+      100,
+      250,
+      500,
+      1_000,
+      2_500
+    ],
+    "engram_prom_ex_search_dense4_shadow_open_dense4_rank" => [1, 2, 3, 5, 10],
+    "engram_prom_ex_search_dense4_shadow_open_dense_rank" => [1, 2, 3, 5, 10],
     "engram_prom_ex_search_keyword_shadow_overlap_percent" => [50, 80, 90, 95, 99, 100],
     # New with the shadow quality metrics, not a re-pin.
     "engram_prom_ex_search_keyword_shadow_overlap_top3_percent" => [

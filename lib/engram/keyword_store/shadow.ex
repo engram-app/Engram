@@ -18,7 +18,7 @@ defmodule Engram.KeywordStore.Shadow do
   sample costs one extra keyword-only query on each store: at most
   ONE runs at a time (else the sample is dropped), and the sparse one takes
   a slot of the live searches' gate only when one is free right now with
-  another to spare, under its own key (`Engram.Search.Gate.try_run/1`): it
+  another to spare, under its own key (`Engram.Search.Gate.try_qdrant/1`): it
   never waits, never queues, never uses a user's per-user slots, and is
   dropped (outcome `busy`) instead (reviews M2, N1).
 
@@ -96,16 +96,14 @@ defmodule Engram.KeywordStore.Shadow do
   defp compare_sparse(sparse, opts, tantivy, t_us) do
     {s_us, sparse_hits} =
       :timer.tc(fn ->
-        Gate.try_run(fn ->
-          Gate.pool_busy(:qdrant, fn -> KeywordStore.impl().search(sparse, opts) end)
-        end)
+        Gate.try_qdrant(fn -> KeywordStore.impl().search(sparse, opts) end)
       end)
 
     case {tantivy, sparse_hits} do
       {{:ok, t}, {:ok, s}} ->
         {t, s} = {Enum.take(t, @top), Enum.take(s, @top)}
         :ok = emit(:ok, quality(point_ids(t), point_ids(s)), t_us, s_us)
-        remember(Keyword.fetch!(opts, :user_id), t, s)
+        remember(Keyword.fetch!(opts, :user_id), t, s, :keyword)
 
       {_, {:error, :search_busy}} ->
         emit(:busy, @no_quality, t_us, s_us)
@@ -115,12 +113,15 @@ defmodule Engram.KeywordStore.Shadow do
     end
   end
 
-  # Both lists as ranked note ids, for the user's next open (`Opens`).
-  # One read of the points' notes, after the compare was emitted.
-  defp remember(user_id, tantivy, sparse) do
-    points = Enum.uniq(point_ids(tantivy) ++ point_ids(sparse))
+  @doc """
+  Keeps the two ranked hit lists of a `kind` of compare as note ids, for the
+  user's next open (`Opens`). One read of the points' notes.
+  """
+  @spec remember(term(), [map()], [map()], Opens.kind()) :: :ok
+  def remember(user_id, first, second, kind) do
+    points = Enum.uniq(point_ids(first) ++ point_ids(second))
     notes = Notes.note_ids_by_qdrant_points(%User{id: to_string(user_id)}, points)
-    Opens.record(user_id, note_ranks(tantivy, notes), note_ranks(sparse, notes))
+    Opens.record(user_id, note_ranks(first, notes), note_ranks(second, notes), kind: kind)
   end
 
   defp emit(outcome, quality, t_us, s_us) do
@@ -195,5 +196,7 @@ defmodule Engram.KeywordStore.Shadow do
     |> Enum.uniq()
   end
 
-  defp point_ids(hits), do: hits |> Enum.map(&to_string(&1.qdrant_id)) |> Enum.uniq()
+  @doc "The hits' point ids, in rank order."
+  @spec point_ids([map()]) :: [String.t()]
+  def point_ids(hits), do: hits |> Enum.map(&to_string(&1.qdrant_id)) |> Enum.uniq()
 end

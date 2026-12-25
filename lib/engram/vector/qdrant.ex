@@ -2052,15 +2052,31 @@ defmodule Engram.Vector.Qdrant do
                      (Phase B.2.3 — base64-encoded HMAC, no plaintext folder)
   - `:tags_hmac`   — filter to points with ANY of these tag HMACs
                      (Phase B.2.3 — base64-encoded list, no plaintext tags)
+
+  For a background compare (`Engram.Search.Dense4Shadow`):
+  - `:using`: the dense vector to search, whatever `dense4_read` says
+  - `:exact`: compare every vector: no graph, no quantization
+  - `:point_ids`: only these points, on top of the filter
+  - `:timeout_ms`: a shorter client timeout; the server's is 1 s under it
+  - `:op`: the request metric's `op` (default `:search`)
   """
   def search(col \\ nil, vector, search_opts) do
     col = col || collection()
 
     search_opts = using_dense(col, search_opts)
 
-    instrument(:search, fn ->
-      do_search(col, [json: search_body(vector, search_opts)] ++ req_opts(:search))
+    instrument(Keyword.get(search_opts, :op, :search), fn ->
+      do_search(col, search_req(search_body(vector, search_opts), search_opts))
     end)
+  end
+
+  defp search_req(body, search_opts) do
+    opts = [json: body] ++ req_opts(:search)
+
+    case search_opts[:timeout_ms] do
+      nil -> opts
+      ms -> Keyword.merge(opts, receive_timeout: ms, server_timeout_s: max(div(ms, 1000) - 1, 1))
+    end
   end
 
   # The dense vector this search reads (`:using`), decided once per request:
@@ -2075,7 +2091,7 @@ defmodule Engram.Vector.Qdrant do
     base = %{
       query: DenseVectors.fit(vector, using(search_opts)),
       using: using(search_opts),
-      filter: build_tenant_filter(search_opts),
+      filter: search_opts |> build_tenant_filter() |> only_points(search_opts[:point_ids]),
       limit: Keyword.get(search_opts, :limit, 5),
       with_payload: false
     }
@@ -2086,6 +2102,9 @@ defmodule Engram.Vector.Qdrant do
     end
     |> maybe_with_vector(search_opts)
   end
+
+  defp only_points(filter, nil), do: filter
+  defp only_points(filter, ids), do: Map.update!(filter, :must, &(&1 ++ [%{has_id: ids}]))
 
   # MMR's vectors ride on the pool query itself (one call), and only when
   # MMR runs (`:with_vector`, set by `Engram.Search` at diversity > 0).
@@ -2099,6 +2118,12 @@ defmodule Engram.Vector.Qdrant do
   # (exact-cosine traversal over full floats); otherwise the binary funnel. The
   # 4-bit vector gets a wider search, both parts tunable (`DenseVectors`).
   defp quantization_params(search_opts) do
+    if Keyword.get(search_opts, :exact, false),
+      do: %{exact: true, quantization: %{ignore: true}},
+      else: approximate_params(search_opts)
+  end
+
+  defp approximate_params(search_opts) do
     turbo4? = using(search_opts) == QdrantLayout.turbo4()
 
     quantization =
@@ -2254,7 +2279,7 @@ defmodule Engram.Vector.Qdrant do
     search_opts = using_dense(col, search_opts)
 
     instrument(:sparse_search, fn ->
-      do_search(col, [json: sparse_search_body(sparse, search_opts)] ++ req_opts(:search))
+      do_search(col, search_req(sparse_search_body(sparse, search_opts), search_opts))
     end)
   end
 
@@ -2596,11 +2621,13 @@ defmodule Engram.Vector.Qdrant do
   defp batch_results(other), do: {:error, {200, other}}
 
   defp do_query(col, path, opts, parse) do
+    {timeout_s, opts} = Keyword.pop(opts, :server_timeout_s, server_timeout_s(:search))
+
     resp =
       Tracer.with_span "qdrant.query" do
         Req.post(
           "#{base_url()}/collections/#{col}#{path}",
-          opts ++ [params: [timeout: server_timeout_s(:search)], decode_body: false]
+          opts ++ [params: [timeout: timeout_s], decode_body: false]
         )
         |> Engram.Observability.Otel.mark_http_result()
       end
