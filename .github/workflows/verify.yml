@@ -3799,7 +3799,9 @@ jobs:
         run: bash test/scripts/wait_embedder_test.sh
 
       - name: pre-push hook self-check
-        run: bash test/scripts/pre_push_hook_test.sh
+        run: |
+          bash test/scripts/pre_push_hook_test.sh
+          bash test/scripts/pre_commit_hook_test.sh
 
       - name: e2e job summary self-check
         run: bash test/scripts/e2e_job_summary_test.sh

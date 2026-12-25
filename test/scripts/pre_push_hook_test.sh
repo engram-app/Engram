@@ -17,7 +17,7 @@ git update-ref refs/remotes/origin/main HEAD
 push() { # <remote_ref> [sha]
   : > "$TMP/calls"
   echo "refs/heads/feat/x ${2:-$(git rev-parse HEAD)} $1 0" |
-    PATH="$TMP/bin:$PATH" bash "$ROOT/.githooks/pre-push" > "$TMP/out" 2>&1
+    PATH="$TMP/bin:$PATH" ENGRAM_WARM_CHECKOUT="$TMP/warm" bash "$ROOT/.githooks/pre-push" > "$TMP/out" 2>&1
 }
 
 echo d > a.md; g add -A; g commit -qm docs
@@ -34,4 +34,37 @@ for t in format credo; do
 done
 push refs/tags/v1 && [ ! -s "$TMP/calls" ] || fail "a tag push runs nothing"
 push refs/heads/other "$(git rev-parse HEAD~1)" && [ ! -s "$TMP/calls" ] || fail "a push of another commit runs nothing"
-echo "ok: pre-push checks changed Elixir files, blocks on findings only"
+
+# With the shared checkout: same findings, from a worktree with nothing built.
+# The fakes for mix live on PATH, so only git and the files are real.
+rm -rf "${TMP:?}/repo/deps" "${TMP:?}/repo/_build"
+g worktree add -q --detach "$TMP/warm" HEAD
+mkdir -p priv/repo/migrations; echo '{}' > mcp-tools.json
+echo 'y' > c.ex; g add -A; g commit -qm more
+cat > "$TMP/bin/mix" <<MIX
+#!/bin/sh
+echo "\$(git rev-parse HEAD) \$*" >> "$TMP/calls"
+[ "\$1" = engram.mcp.tools_json ] && echo "\${TOOLS:-{\}}" > "\$2"
+[ "\$1" = "\${SLOW_TASK:-}" ] && sleep 5
+if [ "\$1" = "\${FAIL_TASK:-}" ]; then echo "\${FAIL_TEXT:-lib/x.ex:3 bad}"; exit "\${FAIL_CODE:-1}"; fi
+exit 0
+MIX
+push refs/heads/feat/x || fail "clean code pushes: $(cat "$TMP/out")"
+for t in "compile --warnings-as-errors" "format --check-formatted b.ex c.ex" "credo --strict b.ex c.ex" \
+  "sobelow --exit low --skip" "engram.lint.limit_keys" "engram.mcp.tools_json"; do
+  grep -q "^$(git rev-parse HEAD) $t" "$TMP/calls" || fail "runs '$t' on the pushed commit: $(cat "$TMP/calls")"
+done
+for t in compile format credo sobelow engram.lint.limit_keys; do
+  if FAIL_TASK=$t push refs/heads/feat/x; then fail "a $t finding blocks the push"; fi
+  grep -q 'lib/x.ex:3 bad' "$TMP/out" || fail "a $t finding is shown"
+done
+if TOOLS='{"a":1}' push refs/heads/feat/x; then fail "a stale mcp-tools.json blocks the push"; fi
+FAIL_TASK=compile FAIL_TEXT='could not fetch dep' push refs/heads/feat/x && grep -q 'did not finish' "$TMP/out" ||
+  fail "a broken shared checkout lets the push through, and says so"
+FAIL_TASK=credo FAIL_CODE=137 push refs/heads/feat/x && grep -q 'credo could not run' "$TMP/out" ||
+  fail "a killed check lets the push through, and says so"
+SLOW_TASK=credo ENGRAM_PUSH_LIMIT=2 push refs/heads/feat/x && grep -q 'did not finish' "$TMP/out" ||
+  fail "a time-out lets the push through, and says so"
+g reset -q --hard HEAD~2; echo e > a.md; g commit -qam docs2
+push refs/heads/feat/x && [ ! -s "$TMP/calls" ] || fail "a docs-only push runs no mix"
+echo "ok: pre-push checks the pushed commit, blocks on findings only"

@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Pre-commit hook: formats the staged files and stages the result. Elixir (mix
+# format), frontend (Biome, which also lints) and Rust (rustfmt). About 2 s.
+#
+# Needs nothing in this worktree: tools come from the shared checkout that
+# scripts/warm-checkout.sh makes. A missing tool skips its files; pre-push and
+# CI check them again. A file that also has unstaged edits is left alone.
+set -euo pipefail
+
+cd "$(git rev-parse --show-toplevel)"
+root=$PWD
+warm="${ENGRAM_WARM_CHECKOUT:-$HOME/.cache/engram-typecheck}"
+
+staged() { # <pathspec>...: staged files with no unstaged edits, into $files
+  mapfile -t files < <(comm -23 \
+    <(git diff --cached --name-only --diff-filter=ACMR -- "$@" | sort) \
+    <(git diff --name-only | sort))
+  [ "${#files[@]}" -gt 0 ]
+}
+stop() { echo "pre-commit: $1" >&2; exit 1; }
+
+if staged '*.ex' '*.exs'; then
+  from=$root; [ -d deps/ecto_sql ] || from=$warm
+  if [ -d "$from/deps/ecto_sql" ]; then
+    run=(); if command -v mise > /dev/null; then run=(mise exec --); fi
+    # A hook's GIT_* variables would point mix at the wrong repo.
+    (unset $(git rev-parse --local-env-vars) && cd "$from" && "${run[@]}" mix format "${files[@]/#/$root/}") ||
+      stop "mix format could not read a staged file"
+    git add -- "${files[@]}"
+  fi
+fi
+
+if staged 'frontend/*'; then
+  biome=$root/frontend/node_modules/.bin/biome; [ -x "$biome" ] || biome=$warm/frontend/node_modules/.bin/biome
+  if [ -x "$biome" ]; then
+    (cd frontend && "$biome" check --write --error-on-warnings --no-errors-on-unmatched \
+      --files-ignore-unknown=true "${files[@]#frontend/}") || stop "fix the Biome findings above"
+    git add -- "${files[@]}"
+  fi
+fi
+
+if staged 'native/*.rs' && command -v rustfmt > /dev/null; then
+  for f in "${files[@]}"; do
+    # Through stdin, or rustfmt also rewrites the modules this file declares.
+    out="$(cd native && rustfmt --edition 2021 < "$root/$f" && echo x)" || stop "rustfmt could not read $f"
+    printf '%s' "${out%x}" | cmp -s - "$f" || { printf '%s' "${out%x}" > "$f"; git add -- "$f"; }
+  done
+fi
