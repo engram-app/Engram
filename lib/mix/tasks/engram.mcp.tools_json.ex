@@ -36,7 +36,7 @@ defmodule Mix.Tasks.Engram.Mcp.ToolsJson do
           "tools" => Engram.MCP.Tools.wire_list(&(not Engram.MCP.Tools.dark?(&1))),
           "prompts" => Engram.MCP.Prompts.wire_list(),
           "resources" => [Engram.MCP.Resources.template()],
-          "docs" => %{"errors" => Engram.MCP.ToolError.docs(), "limits" => limits()}
+          "docs" => string_keys(%{errors: Engram.MCP.ToolError.docs(), limits: limits()})
         },
         pretty: true
       )
@@ -44,6 +44,10 @@ defmodule Mix.Tasks.Engram.Mcp.ToolsJson do
     File.write!(path, json <> "\n")
     Mix.shell().info("wrote #{path}")
   end
+
+  # Atom keys come out in another order on another VM, which fails CI's check
+  # that the committed file is fresh. String keys are sorted.
+  defp string_keys(docs), do: docs |> Jason.encode!() |> Jason.decode!()
 
   # `null` = no limit.
   defp limits do
