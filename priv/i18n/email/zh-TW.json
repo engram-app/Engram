@@ -66,6 +66,7 @@
 	"Your notes are your AI's memory.": "您的筆記是 AI 的記憶。",
 	"App analytics now linked to your account (email, plan, usage counts). The content of your notes is never sent.": "應用程式分析現在與您的帳戶連結 (電子郵件、方案、使用量)。您的筆記內容絕不會被傳送。",
 	"Paddle's payment-recovery tool now loads on the homepage and, for customers who have subscribed, in the app. Paddle and ProfitWell receive your IP address and browser user agent, and in the app also your Paddle customer ID and how you use the app.": "Paddle 的付款恢復工具現在會在首頁載入，對已訂閱的客戶也會在應用程式內載入。Paddle 和 ProfitWell 會收到你的 IP 位址和瀏覽器使用者代理程式，在應用程式內還會收到你的 Paddle 客戶 ID 以及你使用應用程式的方式。",
+	"Our Privacy Policy now says more clearly what we collect, who receives it and how long we keep it. Deleted notes are now erased after 28 days instead of 30, and you can export all your notes and files yourself.": "我們的隱私權政策現在更清楚地說明我們收集什麼、誰接收以及保存多久。已刪除的筆記現在會在 28 天後刪除，而不是 30 天，您也可以自行匯出所有筆記和檔案。",
 	"Vault": "儲存庫",
 	"Note": "筆記",
 	"Sync": "同步",

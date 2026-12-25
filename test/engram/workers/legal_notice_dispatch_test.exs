@@ -47,11 +47,9 @@ defmodule Engram.Workers.LegalNoticeDispatchTest do
   test "deploying the silent 2026-10-14 privacy version emails nobody" do
     assert :ok = Seeder.seed()
 
-    # Later announced versions (2026-12-05) are stamped too: this test is about
-    # 2026-10-14 only, and the 12-05 send has its own test below.
-    from(v in TermsVersion,
-      where: v.document == "privacy_policy" and v.version in ["2026-10-12", "2026-12-05"]
-    )
+    # The announced versions are stamped: this test is about 2026-10-14 only,
+    # and the later sends have their own test below.
+    from(v in TermsVersion, where: v.document == "privacy_policy" and v.version != "2026-10-14")
     |> Repo.update_all([set: [notified_at: DateTime.utc_now()]], skip_tenant_check: true)
 
     assert :ok = Seeder.seed()
@@ -60,29 +58,32 @@ defmodule Engram.Workers.LegalNoticeDispatchTest do
     assert Engram.Legal.required_floor("privacy_policy") == nil
   end
 
-  # The shipped 2026-12-05 entry: notice-only, so the first dispatch after a
-  # deploy before its effective date emails each user once and a second run
-  # sends nothing more. From 2026-12-19 on, the same row is no longer due: a
-  # deploy that late announces nothing, and this test must not turn CI red.
-  test "the shipped privacy 2026-12-05 version emails once, notice-only", %{live: live} do
-    assert :ok = Seeder.seed()
+  # The shipped notice-only entries: the first dispatch after a deploy before
+  # the effective date emails each user once and a second run sends nothing
+  # more. From that date on the same row is no longer due: a deploy that late
+  # announces nothing, and this test must not turn CI red.
+  for {version, effective} <- [{"2026-12-05", ~D[2026-12-19]}, {"2026-12-24", ~D[2027-01-07]}] do
+    test "the shipped privacy #{version} version emails once, notice-only", %{live: live} do
+      version = unquote(version)
+      assert :ok = Seeder.seed()
 
-    from(v in TermsVersion, where: v.document == "privacy_policy" and v.version != "2026-12-05")
-    |> Repo.update_all([set: [notified_at: DateTime.utc_now()]], skip_tenant_check: true)
+      from(v in TermsVersion, where: v.document == "privacy_policy" and v.version != ^version)
+      |> Repo.update_all([set: [notified_at: DateTime.utc_now()]], skip_tenant_check: true)
 
-    assert :ok = perform_job(LegalNoticeDispatch, %{})
+      assert :ok = perform_job(LegalNoticeDispatch, %{})
 
-    if Date.before?(Date.utc_today(), ~D[2026-12-19]) do
-      assert {live.id, "notice", "2026-12-05"} in email_jobs()
-    else
-      assert email_jobs() == []
+      if Date.before?(Date.utc_today(), unquote(Macro.escape(effective))) do
+        assert {live.id, "notice", version} in email_jobs()
+      else
+        assert email_jobs() == []
+      end
+
+      sent = length(email_jobs())
+
+      assert :ok = perform_job(LegalNoticeDispatch, %{})
+      assert length(email_jobs()) == sent
+      assert Engram.Legal.required_floor("privacy_policy") == nil
     end
-
-    sent = length(email_jobs())
-
-    assert :ok = perform_job(LegalNoticeDispatch, %{})
-    assert length(email_jobs()) == sent
-    assert Engram.Legal.required_floor("privacy_policy") == nil
   end
 
   # The claim and the job inserts commit together. A failed insert must leave

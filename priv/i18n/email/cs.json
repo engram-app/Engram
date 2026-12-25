@@ -66,6 +66,7 @@
 	"Your notes are your AI's memory.": "Vaše poznámky jsou pamětí vašeho AI asistenta.",
 	"App analytics now linked to your account (email, plan, usage counts). The content of your notes is never sent.": "Analytika aplikace je nyní propojena s vaším účtem (e-mail, plán, počty použití). Obsah vašich poznámek není nikdy odesílán.",
 	"Paddle's payment-recovery tool now loads on the homepage and, for customers who have subscribed, in the app. Paddle and ProfitWell receive your IP address and browser user agent, and in the app also your Paddle customer ID and how you use the app.": "Nástroj Paddle pro obnovu plateb se nyní načítá na domovské stránce a u zákazníků, kteří si předplatili, také v aplikaci. Paddle a ProfitWell dostávají vaši IP adresu a user agent prohlížeče a v aplikaci také vaše ID zákazníka u Paddle a údaje o tom, jak aplikaci používáte.",
+	"Our Privacy Policy now says more clearly what we collect, who receives it and how long we keep it. Deleted notes are now erased after 28 days instead of 30, and you can export all your notes and files yourself.": "Naše zásady ochrany osobních údajů nyní jasněji uvádějí, co shromažďujeme, kdo to obdrží a jak dlouho to uchováváme. Smazané poznámky jsou nyní mazány po 28 dnech namísto 30, a vy si můžete sami exportovat všechny své poznámky a soubory.",
 	"Vault": "Trezor",
 	"Note": "Poznámka",
 	"Sync": "Synchronizace",

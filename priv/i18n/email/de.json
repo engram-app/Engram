@@ -66,6 +66,7 @@
 	"Your notes are your AI's memory.": "Deine Notizen sind das Gedächtnis deiner KI.",
 	"App analytics now linked to your account (email, plan, usage counts). The content of your notes is never sent.": "App-Analysen sind jetzt mit deinem Konto verknüpft (E-Mail, Abo, Nutzungszahlen). Der Inhalt deiner Notizen wird nie gesendet.",
 	"Paddle's payment-recovery tool now loads on the homepage and, for customers who have subscribed, in the app. Paddle and ProfitWell receive your IP address and browser user agent, and in the app also your Paddle customer ID and how you use the app.": "Das Zahlungswiederherstellungs-Tool von Paddle wird jetzt auf der Startseite und für Kunden, die ein Abonnement abgeschlossen haben, auch in der App geladen. Paddle und ProfitWell erhalten deine IP-Adresse und den Browser-User-Agent, in der App zusätzlich deine Paddle-Kunden-ID und Angaben dazu, wie du die App nutzt.",
+	"Our Privacy Policy now says more clearly what we collect, who receives it and how long we keep it. Deleted notes are now erased after 28 days instead of 30, and you can export all your notes and files yourself.": "Unsere Datenschutzrichtlinie erklärt jetzt deutlicher, was wir sammeln, wer es erhält und wie lange wir es aufbewahren. Gelöschte Notizen werden jetzt nach 28 Tagen anstelle von 30 Tagen gelöscht, und du kannst alle deine Notizen und Dateien selbst exportieren.",
 	"Vault": "Vault",
 	"Note": "Notiz",
 	"Sync": "Synchronisieren",
