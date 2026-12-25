@@ -46,6 +46,7 @@ import { applyVaultTreeEvents, invalidateVaultTree, type VaultTree } from "./que
 import { requestVaultId } from "./request-vault";
 import { captureServerFeatures } from "./server-features";
 import { isBlankNote, makeServerRow } from "./server-row";
+import { createSocketToken, type GetToken, type SocketToken } from "./socket-token";
 import { createUserSocket } from "./user-socket";
 import {
 	type AttachmentEvent,
@@ -105,30 +106,9 @@ let crdtVaultId: string | null = null;
 // sessionGeneration guard.
 let connectGeneration = 0;
 
-// The socket's params are a FUNCTION, so phoenix re-reads the token on every
-// (re)connect (a static object would freeze the token phoenix replays forever —
-// after a long idle that token is expired and every reconnect fails auth, which
-// is why the socket never self-heals until a page reload). reconnectWithFreshToken
-// updates this before reconnecting; phoenix's own heartbeat/visibility reconnects
-// then pick up whatever's current.
-let latestToken: string | null = null;
-
-// Clerk session tokens live 60s, so ANY phoenix-initiated reconnect >60s after
-// the last explicit connect replays an expired token — and the wake triggers
-// (focus/online/visibility) demonstrably don't fire on an unattended tab (prod
-// 2026-07-15: one tab replayed a single frozen token for 8h at ~7s cadence).
-// socket.onError fires on every failed attempt, so the token refreshes THERE:
-// the next retry (phoenix backoff caps at 5s) reads authToken() and self-heals.
-let latestGetToken: ConnectOptions["getToken"] | null = null;
-let tokenRefreshInFlight = false;
-
-// A just-refused token can come back from Clerk's cache when the browser clock
-// runs behind the server (prod 2026-10-17: one tab replayed an expired token
-// 14x in 70 s), so the retry path mints past the cache. At most once per
-// FORCED_MINT_INTERVAL_MS: in a backend outage every retry errors, and a forced
-// mint per retry would hit Clerk from every open tab every ~5 s.
-const FORCED_MINT_INTERVAL_MS = 30_000;
-let lastForcedMintAt = Number.NEGATIVE_INFINITY;
+// The live socket's login token; one per connection, so an answer that lands
+// after a teardown cannot reach the next connection.
+let socketToken: SocketToken | null = null;
 
 // The crdt room is reliably usable only once its join succeeded (sync status
 // "synced"). A non-null-but-connecting/errored channel would accept a push that
@@ -155,37 +135,10 @@ function noteDownWhenHidden(): void {
 	}
 }
 
-async function refreshTokenForRetry(): Promise<void> {
-	if (!latestGetToken || tokenRefreshInFlight) {
-		return;
-	}
-	tokenRefreshInFlight = true;
-	const gen = connectGeneration;
-	try {
-		const skipCache = Date.now() - lastForcedMintAt >= FORCED_MINT_INTERVAL_MS;
-		if (skipCache) {
-			lastForcedMintAt = Date.now();
-		}
-		const token = await latestGetToken({ skipCache });
-		// A teardown/vault switch landed mid-fetch, or Clerk returned nothing —
-		// keep the previous token; the next onError attempts another refresh.
-		if (gen === connectGeneration && token) {
-			latestToken = token;
-		}
-	} catch {
-		// Clerk can't mint right now (session refresh failing, network down).
-		// Nothing to write; the retry loop keeps probing via onError.
-	} finally {
-		tokenRefreshInFlight = false;
-	}
-}
-
 interface ConnectOptions {
 	userId: string;
 	vaultId: string;
-	// `skipCache` only on the error path: a just-refused token must not be
-	// handed back from cache (browser clock behind the server, prod 2026-10-17).
-	getToken: (opts?: { skipCache?: boolean }) => Promise<string | null>;
+	getToken: GetToken;
 	queryClient: QueryClient;
 	// The caller's `t` (useT) for the plan-limit toast.
 	t: Translate;
@@ -710,23 +663,13 @@ export async function connectChannel({
 		return;
 	}
 
-	latestToken = token ?? "";
-	latestGetToken = getToken;
-	lastForcedMintAt = Number.NEGATIVE_INFINITY;
-	socket = createUserSocket(() => latestToken ?? "", {
+	socketToken = createSocketToken(getToken, token ?? "");
+	socket = createUserSocket(socketToken, {
 		// `caps=name_taken`: this bundle reads `id_conflict` as a taken name
 		// (`isNameTaken`), so the backend may send it. An older bundle sends no
 		// caps and keeps `create_failed`, the reply its name bump keys on.
 		params: () => ({ caps: "name_taken" }),
 		reconnectAfterMs: (tries: number) => computeReconnectMs(tries, serverJitterMs),
-	});
-
-	// Fires on every failed (re)connect attempt — incl. an auth 403 on an
-	// expired token. Refresh before the next backoff step retries; clerk-js
-	// caches tokens ~60s so per-attempt refresh is cheap.
-	socket.onError(() => {
-		// Never rejects (catches internally) — safe as a floating call.
-		refreshTokenForRetry();
 	});
 
 	socket.connect();
@@ -1192,20 +1135,18 @@ export function isSocketConnected(): boolean {
  *
  * No-op when there is no live socket (the mount effect owns the initial connect).
  */
-export async function reconnectWithFreshToken(
-	getToken: () => Promise<string | null>,
-): Promise<void> {
-	if (!socket) {
+export async function reconnectWithFreshToken(getToken: GetToken): Promise<void> {
+	if (!(socket && socketToken)) {
 		return;
 	}
 	const gen = connectGeneration;
-	const token = await getToken();
+	const renewed = await socketToken.renew(getToken);
 	// A vault switch / teardown (disconnectChannel bumps the generation and nulls
 	// the socket) ran during the token fetch — don't reconnect a dead/replaced socket.
-	if (gen !== connectGeneration || !socket) {
+	// Nor when a later request answered first: whoever made it reconnects.
+	if (gen !== connectGeneration || !socket || !renewed) {
 		return;
 	}
-	latestToken = token ?? "";
 	// Reconnect only AFTER teardown completes: phoenix's disconnect() tears the
 	// conn down asynchronously (sets `disconnecting`), and a synchronous connect()
 	// would start a second conn mid-teardown. The callback runs once the old conn
@@ -1293,11 +1234,7 @@ export function installSocketHealthTriggers(
 
 export function disconnectChannel() {
 	connectGeneration++;
-	latestGetToken = null;
-	// A getToken() hung across this teardown must not block refreshes for the
-	// NEXT connection forever (review 2026-07-15) — the generation guard
-	// already discards its eventual result.
-	tokenRefreshInFlight = false;
+	socketToken = null;
 	__resetNoteChangeBatch();
 	unsentEdits?.stop(); // before the queue, which saves what this adds
 	unsentEdits = null;

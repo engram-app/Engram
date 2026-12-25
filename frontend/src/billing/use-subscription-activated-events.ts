@@ -1,5 +1,6 @@
 import type { Socket } from "phoenix";
 import { useEffect } from "react";
+import { createSocketToken } from "../api/socket-token";
 import { createUserSocket } from "../api/user-socket";
 import { useAuthAdapter } from "../auth/use-auth-adapter";
 
@@ -41,7 +42,7 @@ export function useSubscriptionActivatedEvents({ userId, enabled, onActivated }:
 				return;
 			}
 
-			socket = createUserSocket(() => token);
+			socket = createUserSocket(createSocketToken(getToken, token));
 			socket.connect();
 
 			const channel = socket.channel(`user:${userId}`);

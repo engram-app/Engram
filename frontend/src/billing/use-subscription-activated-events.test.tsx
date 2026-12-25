@@ -30,6 +30,7 @@ const {
 			connect: socketConnectMock,
 			channel: socketChannelMock,
 			disconnect: socketDisconnectMock,
+			onError: vi.fn(),
 		});
 	});
 	return {

@@ -3,7 +3,7 @@ import { englishT } from "@/i18n/translate";
 import { connectChannel, disconnectChannel } from "./channel";
 
 // A socket auth-reject loop replayed one frozen expired token for hours (prod
-// 2026-07-15): phoenix re-reads authToken() per attempt, but latestToken only
+// 2026-07-15): phoenix re-reads authToken() per attempt, but the token only
 // changed on connectChannel/reconnectWithFreshToken, and the health triggers
 // (focus/online/visibility) demonstrably don't fire on an unattended — or even
 // an actively used — tab. socket.onError is the one signal that fires on every
@@ -90,7 +90,7 @@ describe("token refresh on socket error", () => {
 	// During a backend outage every retry errors. A forced mint per retry would
 	// hit Clerk from every open tab every ~5 s; the cache absorbs the rest.
 	it("forces a fresh mint at most once per 30 s", async () => {
-		vi.useFakeTimers({ toFake: ["Date"] });
+		vi.useFakeTimers({ toFake: ["performance"] });
 		try {
 			const getToken = vi.fn(async (_opts?: { skipCache?: boolean }) => "tok-A");
 			await connectChannel({ userId: "u1", vaultId: "v1", getToken, queryClient, t: englishT });
@@ -102,7 +102,7 @@ describe("token refresh on socket error", () => {
 			await flush();
 			expect(getToken).toHaveBeenLastCalledWith({ skipCache: false });
 
-			vi.setSystemTime(Date.now() + 30_000);
+			vi.advanceTimersByTime(30_000);
 			errorCb();
 			await flush();
 			expect(getToken).toHaveBeenLastCalledWith({ skipCache: true });
@@ -169,6 +169,42 @@ describe("token refresh on socket error", () => {
 });
 
 describe("stuck refresh flag (review 2026-07-15)", () => {
+	// Without a deadline, a getToken that never settles keeps every later
+	// refresh from starting.
+	it("a getToken that never settles does not block refreshes for good", async () => {
+		vi.useFakeTimers({ toFake: ["performance"] });
+		try {
+			let hang = false;
+			const getToken = vi.fn((_opts?: { skipCache?: boolean }) =>
+				hang ? new Promise<string>(() => {}) : Promise.resolve("tok-A"),
+			);
+			await connectChannel({ userId: "u1", vaultId: "v1", getToken, queryClient, t: englishT });
+			const errorCb = sockets[0]!.onError.mock.calls[0]![0] as () => void;
+
+			hang = true;
+			errorCb();
+			await flush();
+			expect(getToken).toHaveBeenCalledTimes(2);
+
+			// Still waiting on that one: a retry does not pile up another.
+			vi.advanceTimersByTime(29_000);
+			errorCb();
+			await flush();
+			expect(getToken).toHaveBeenCalledTimes(2);
+
+			hang = false;
+			getToken.mockResolvedValueOnce("tok-B");
+			vi.advanceTimersByTime(1000);
+			errorCb();
+			await flush();
+			// Past the cache, which can hold the request that never settled.
+			expect(getToken).toHaveBeenLastCalledWith({ skipCache: true });
+			expect(sockets[0]!.opts.authToken()).toBe("tok-B");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("a getToken hung across a teardown does not block the next connection's refresh", async () => {
 		let hang = false;
 		await connectChannel({
@@ -191,7 +227,7 @@ describe("stuck refresh flag (review 2026-07-15)", () => {
 		});
 		let current = "tok-NEW";
 		// Swap the getToken result and fire an error on the new socket: without
-		// the teardown reset, tokenRefreshInFlight is still true and this
+		// the teardown reset, the hung refresh still counts as running and this
 		// refresh is silently skipped — the frozen-token loop all over again.
 		current = "tok-NEWER";
 		await connectChannel({
