@@ -188,6 +188,11 @@ defmodule Engram.ServiceConfig.Overrides do
     # Engram's skills over the MCP skills extension (`Engram.MCP.Skills`),
     # default OFF: not declared, not listed, not readable.
     mcp_skills: :boolean,
+    # ChatGPT's @ picker (`Engram.MCP.Mentions`), default OFF: not declared, not
+    # listed, refused.
+    mcp_mentions: :boolean,
+    # ChatGPT's account label (`Engram.MCP.Profile`), default OFF: unlisted, refused.
+    mcp_profile: :boolean,
     # The tool names replaced by the 15-tool list stay listed for ChatGPT
     # (`Engram.MCP.Tools.wire_replaced/0`), default ON. Off once OpenAI has
     # approved every new tool of the published plugin.
@@ -424,6 +429,9 @@ defmodule Engram.ServiceConfig.Overrides do
     mcp_images: :db_fallback,
     # The skills extension, same rollout as `mcp_upload_links`.
     mcp_skills: :db_fallback,
+    # ChatGPT's @ picker and account label, same rollout as `mcp_upload_links`.
+    mcp_mentions: :db_fallback,
+    mcp_profile: :db_fallback,
     # The old tool names for ChatGPT, same rollout as `mcp_upload_links`.
     mcp_chatgpt_old_tools: :db_fallback,
     # ChatGPT's `search` and `fetch`, same rollout as `mcp_upload_links`.

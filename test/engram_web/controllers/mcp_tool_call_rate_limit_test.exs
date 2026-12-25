@@ -69,6 +69,9 @@ defmodule EngramWeb.McpToolCallRateLimitTest do
   defp tool_call(token),
     do: rpc(token, "tools/call", %{"name" => "list_vaults", "arguments" => %{}})
 
+  defp mention(token),
+    do: rpc(token, "tools/call", %{"name" => "mention_notes", "arguments" => %{"query" => "x"}})
+
   # The limiter's windows are epoch-aligned; a burst must not straddle an edge
   # (`EngramWeb.RateLimiter.fresh_window_wait_ms/1`), or the denied call lands
   # in a new window. Per-user keys, so no global bucket wipe is needed.
@@ -123,6 +126,21 @@ defmodule EngramWeb.McpToolCallRateLimitTest do
 
     assert json_response(tool_call(token), 200)["result"]
     assert json_response(tool_call(token), 429)
+  end
+
+  test "typing in the @ picker spends nothing, but a cap of 0 stops it too", %{user: user} do
+    Engram.ServiceConfig.put_override(:mcp_mentions, true)
+    set_cap(user, 1)
+    token = oauth_token(user)
+    at_fresh_window()
+
+    for _ <- 1..3, do: assert(json_response(mention(token), 200)["result"]["structuredContent"])
+    assert json_response(tool_call(token), 200)["result"]
+    assert json_response(tool_call(token), 429)
+
+    blocked = ensure_external_id(insert(:user))
+    set_cap(blocked, 0)
+    assert json_response(mention(oauth_token(blocked)), 429)
   end
 
   test "API-key traffic is under api_rps_cap, not this budget", %{user: user} do

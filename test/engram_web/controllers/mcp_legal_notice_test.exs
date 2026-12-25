@@ -53,6 +53,29 @@ defmodule EngramWeb.McpLegalNoticeTest do
     refute text(tool, user) =~ "Privacy Policy"
   end
 
+  test "a reply only ChatGPT's screens read carries no notice and does not use it up", %{
+    user: user,
+    tool: tool
+  } do
+    LegalFixtures.insert_version(
+      document: "privacy_policy",
+      version: "2026-10-12",
+      material: false,
+      effective_date: ~D[2099-11-11]
+    )
+
+    LegalFixtures.reset_version_cache()
+
+    for name <- ~w(mention_notes get_account) do
+      screen = %{name: name, handler: fn _user, _vaults, _args -> {:ok, "{}", %{}} end}
+
+      assert {{:ok, %{"content" => [_only]}}, :ok, _} =
+               McpController.run_tool_handler(screen, user, [], %{})
+    end
+
+    assert text(tool, user) =~ "Privacy Policy"
+  end
+
   test "a material change tells the user to accept it", %{user: user, tool: tool} do
     LegalFixtures.insert_version(
       version: "2026-10-12",

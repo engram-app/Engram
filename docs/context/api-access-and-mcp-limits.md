@@ -15,13 +15,13 @@ credential called; cost is metered where it is incurred.
 | Limit | Free | Starter | Pro | Where it is enforced |
 |---|---|---|---|---|
 | `ai_searches_per_day` (the embed cost meter) | 50 | unlimited | unlimited | `Engram.Search.search/4` via `Engram.DailyBudget`, every transport |
-| `interactions_per_day` (every successful MCP `tools/call` but `list_vaults`, any credential; successful REST with an API key, plugin excepted) | 60 | unlimited | unlimited | `Engram.DailyBudget` from `McpController` `tools/call` dispatch (refusal is an `isError` tool result with the reset time and upgrade link) and `Plugs.RequireInteractionsBudget` (REST 402) |
+| `interactions_per_day` (every successful MCP `tools/call` but `list_vaults`, `mention_notes` and `get_account`, any credential; successful REST with an API key, plugin excepted) | 60 | unlimited | unlimited | `Engram.DailyBudget` from `McpController` `tools/call` dispatch (refusal is an `isError` tool result with the reset time and upgrade link) and `Plugs.RequireInteractionsBudget` (REST 402) |
 | `notes_cap` | 2,000 | 20,000 | 40,000 | note creates and restores (`Notes.check_notes_cap/2`); edits, reads and deletes of an over-cap account are never refused |
 | `folders_cap` (per vault, every folder a listing shows) | 1,000 | 10,000 | 20,000 | new folders by any create, new note or new file (`Engram.Folders.Rows`, 402 `folders_cap_exceeded`, socket `folders_cap_reached`); notes and files in folders the vault has, moves, renames and undo are never refused; plugins before 1.48.0 still get a new note's folder |
 | `index_points_cap` (search points, chunk rows) | 12,000 | 120,000 | 240,000 | `Indexing` floor + daily budget sweep (10:02 re-verify, always on); points cap = `notes_cap` x 6 |
 | `note_points_cap` (points per note, merged past it) | 128 | 1,024 | 1,024 | `Indexing.cap_chunks/3` |
 | `api_rps_cap` (API-key traffic, per user per second) | 30 | 30 | 30 | `RequireApiRpsBudget`; `0` also refuses API-key sockets (`ChannelGate.api_access/2`) |
-| `mcp_tool_calls_per_min` (MCP `tools/call` without an API key, i.e. OAuth) | 120 | 120 | 120 | `McpController.handle/2`, 429 + `Retry-After`; off when limits are not enforced (self-host) |
+| `mcp_tool_calls_per_min` (MCP `tools/call` without an API key, i.e. OAuth; `mention_notes` is not counted, but 0 refuses it too) | 120 | 120 | 120 | `McpController.handle/2`, 429 + `Retry-After`; off when limits are not enforced (self-host) |
 | `rest_writes_per_min` (REST `POST /api/notes`, every caller but an API-key script; sustained window 2x per 10 min) | 300 | 300 | 300 | `SyncRateLimit.check_rest_write/1`, 429 + `Retry-After`; off when limits are not enforced (self-host) |
 | `PreAuthRateLimit` (per endpoint family) | 600/min | 600/min | 600/min | `:authed_api` pipeline |
 | `obsidian_connections_cap` / `concurrent_devices` | 2 | unlimited | unlimited | OAuth consent / device-flow authorize (UNCHANGED) |
@@ -88,6 +88,8 @@ Charged after the call, refusals are free, busy results are free.
 | `create_note` / `write_note` with no folder (auto-placement) | MCP | Yes, charged; on a spent budget the note lands in the default folder, the write still succeeds |
 | `read_notes`, `list_folder`, `list_properties` | MCP | No for search; yes for `interactions_per_day` |
 | `list_vaults` | MCP | No for either (session opener, never refused) |
+| `mention_notes` (ChatGPT's @ picker, `mcp_mentions`) | MCP | No for either, and not in `mcp_tool_calls_per_min`: one call per keystroke. Bounded at 30 per 10 s, shared with `completion/complete` |
+| `get_account` (ChatGPT's account label, `mcp_profile`) | MCP | No for either |
 | All write, edit, rename, delete, restore tools | MCP | No |
 | Reads and writes over REST, sockets, plugin sync | all | No for search; REST with a non-plugin API key spends `interactions_per_day` |
 

@@ -203,16 +203,17 @@ defmodule Engram.MCP.Resources do
   defp result(resources, cursor), do: %{"resources" => resources, "nextCursor" => cursor}
 
   defp entries(vault, notes, vaults) do
-    prefix? = length(vaults) > 1
+    Enum.map(notes, &entry(vault, &1.path, &1.title, vaults))
+  end
 
-    Enum.map(notes, fn note ->
-      %{
-        "uri" => uri(vault, note.path),
-        "name" => if(prefix?, do: "#{vault.name} › #{note.path}", else: note.path),
-        "title" => note.title || note.path,
-        "mimeType" => @mime
-      }
-    end)
+  @doc "One note as a resource. Its name says which of `vaults` it is in when there are several."
+  def entry(vault, path, title, vaults) do
+    %{
+      "uri" => uri(vault, path),
+      "name" => if(match?([_, _ | _], vaults), do: "#{vault.name} › #{path}", else: path),
+      "title" => title || path,
+      "mimeType" => @mime
+    }
   end
 
   # `{v}` starts a vault from the top; `{v, u, i}` continues after the note

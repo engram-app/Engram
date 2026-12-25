@@ -18,6 +18,8 @@ defmodule EngramWeb.McpController do
   alias Engram.MCP.Citations
   alias Engram.MCP.Handlers
   alias Engram.MCP.Images
+  alias Engram.MCP.Mentions
+  alias Engram.MCP.Profile
   alias Engram.MCP.Prompts
   alias Engram.MCP.Resources
   alias Engram.MCP.Skills
@@ -257,7 +259,7 @@ defmodule EngramWeb.McpController do
 
   defp tool_call_budget(
          %{assigns: %{current_user: %{} = user} = assigns},
-         %{"method" => "tools/call"}
+         %{"method" => "tools/call"} = rpc
        )
        when not is_map_key(assigns, :current_api_key) do
     case Engram.Billing.cap(user, :mcp_tool_calls_per_min) do
@@ -267,12 +269,7 @@ defmodule EngramWeb.McpController do
         {:deny, 0, nil}
 
       limit when is_integer(limit) and limit > 0 ->
-        "mcp_tool_call:#{user.id}"
-        |> EngramWeb.RateLimiter.hit(@tool_call_window_ms, limit, :mcp_tool_call)
-        |> case do
-          {:allow, _count} -> :ok
-          {:deny, retry_after_ms} -> {:deny, limit, retry_after_ms}
-        end
+        count_tool_call(rpc, user, limit)
 
       _unlimited ->
         :ok
@@ -280,6 +277,22 @@ defmodule EngramWeb.McpController do
   end
 
   defp tool_call_budget(_conn, _params), do: :ok
+
+  # One call per keystroke, by ChatGPT and not the model: it must not use up the
+  # minute the model's own calls need. `path_completion_budget/1` bounds it.
+  defp count_tool_call(%{"params" => %{"name" => "mention_notes"}}, _user, _limit), do: :ok
+
+  defp count_tool_call(_rpc, user, limit) do
+    case EngramWeb.RateLimiter.hit(
+           "mcp_tool_call:#{user.id}",
+           @tool_call_window_ms,
+           limit,
+           :mcp_tool_call
+         ) do
+      {:allow, _count} -> :ok
+      {:deny, retry_after_ms} -> {:deny, limit, retry_after_ms}
+    end
+  end
 
   # The REST refusal shape; `McpErrorEnvelope` turns it into a JSON-RPC error
   # (status kept, body in `data`), like every other MCP pipeline refusal.
@@ -738,7 +751,7 @@ defmodule EngramWeb.McpController do
      %{
        "protocolVersion" => requested_protocol_version(params) |> negotiate_protocol_version(),
        "serverInfo" => handshake_server_info(),
-       "capabilities" => @capabilities,
+       "capabilities" => Mentions.declare(@capabilities),
        "instructions" => @instructions
      }}
   end
@@ -768,7 +781,7 @@ defmodule EngramWeb.McpController do
      %{
        "supportedVersions" => @supported_protocol_versions,
        # Skills need this era, so `initialize` and the card do not name them.
-       "capabilities" => Skills.declare(@capabilities),
+       "capabilities" => @capabilities |> Skills.declare() |> Mentions.declare(),
        "instructions" => @instructions,
        # This era's only place for it; `modern_result/2` keeps what is here.
        "_meta" => %{@meta_server_info => handshake_server_info()}
@@ -1425,8 +1438,9 @@ defmodule EngramWeb.McpController do
   # import_chat_files waits for the job it enqueues: inside a transaction the
   # job stays invisible until the wait ends, with the vault's gate held.
   # get_attachment_download_target waits the same way for its copy job.
+  # mention_notes can wait for a vault's name index to be built.
   @no_request_txn ~w(search_notes search suggest_folder delete_folder rename_note rename_folder
-                     move_item delete_item restore_deleted import_chat_files
+                     move_item delete_item restore_deleted import_chat_files mention_notes
                      get_attachment_download_target)
 
   defp busy_result(tool, reason) do
@@ -1448,12 +1462,19 @@ defmodule EngramWeb.McpController do
     )
   end
 
+  # Called by ChatGPT's own screens (the @ picker, the account list), not for
+  # the user's question: no model reads the reply.
+  @screen_tools ~w(mention_notes get_account)
+
   @doc false
   def run_tool_handler(tool, user, vault, args) do
     case call_handler(tool, user, vault, args) do
       {:ok, text} ->
         text = deprecation_note(tool, text)
-        result = text |> text_result() |> add_images(tool, user, vault, args) |> legal_note(user)
+
+        result =
+          text |> text_result() |> add_images(tool, user, vault, args) |> legal_note(tool, user)
+
         {{:ok, result}, :ok, byte_size_safe(text)}
 
       # A converted tool (#1660) answers with both renderings. `content` stays
@@ -1466,7 +1487,7 @@ defmodule EngramWeb.McpController do
           text
           |> text_result()
           |> add_images(tool, user, vault, args)
-          |> legal_note(user)
+          |> legal_note(tool, user)
           |> Map.put("structuredContent", structured)
 
         # `text` only, deliberately. A previous pass added a second Jason.encode
@@ -1488,7 +1509,7 @@ defmodule EngramWeb.McpController do
         result =
           text
           |> text_result()
-          |> legal_note(user)
+          |> legal_note(tool, user)
           |> Map.put("structuredContent", structured)
           |> Map.put("_meta", meta)
 
@@ -1604,7 +1625,9 @@ defmodule EngramWeb.McpController do
   # on a tool result for the model to relay (#321). Once a day per user (the
   # `:mcp_legal_note` cache TTL), not every call. Its own block, as for
   # `with_near_cap_notice/2`: a tool's text can be JSON.
-  defp legal_note(result, user) do
+  defp legal_note(result, %{name: name}, _user) when name in @screen_tools, do: result
+
+  defp legal_note(result, _tool, user) do
     with :miss <- Engram.Cache.get(:mcp_legal_note, user.id),
          [_ | _] = notices <- Engram.Onboarding.legal_notices(user) do
       :ok = Engram.Cache.put(:mcp_legal_note, user.id, true)
@@ -1662,7 +1685,7 @@ defmodule EngramWeb.McpController do
   # `list_vaults` is every client's session opener and the recovery call when
   # no vault resolves; it is neither checked nor charged, so a capped user can
   # still discover their vaults and a session start costs nothing.
-  @unmetered_tools ["list_vaults"]
+  @unmetered_tools ["list_vaults" | @screen_tools]
 
   defp check_interactions(%{name: name}, _user) when name in @unmetered_tools, do: :ok
 
@@ -1733,6 +1756,28 @@ defmodule EngramWeb.McpController do
             error_result(err)
         end
     end
+  end
+
+  # The @ picker (`Engram.MCP.Mentions`). Past the typing budget it suggests
+  # nothing until the window turns, as `completion/complete` does.
+  defp dispatch_tool(%{name: "mention_notes"} = tool, user, args, conn) do
+    if Mentions.enabled?() do
+      vaults =
+        case path_completion_budget(user) do
+          {:allow, _} -> accessible_vaults(user, conn)
+          _ -> []
+        end
+
+      call_tool(tool, user, vaults, Map.put(args, :client, completion_client(conn)))
+    else
+      error_result("mention_notes is not available on this server")
+    end
+  end
+
+  defp dispatch_tool(%{name: "get_account"} = tool, user, args, conn) do
+    if Profile.enabled?(),
+      do: call_tool(tool, user, accessible_vaults(user, conn), args),
+      else: error_result("get_account is not available on this server")
   end
 
   # `list_vaults` and `set_vault` don't operate on a single vault's contents, so
