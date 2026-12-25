@@ -63,13 +63,14 @@ CI runs it for free. Before pushing run:
 
 ```bash
 mix format && mix credo --strict
-mix dialyzer                                         # not in the pre-push hook; CI runs it
 mix test <files-you-changed> test/lint/ --warnings-as-errors
 ```
 
 - Git hooks (`scripts/install-hooks.sh`): pre-commit formats staged files; pre-push runs
   CI's fast checks on the pushed commit in one shared compiled checkout
   (`scripts/warm-checkout.sh`), so a worktree needs no build. Fix findings; never bypass.
+  Changed a `@spec` or a return value? `ENGRAM_DIALYZER=1 git push` adds dialyzer (about
+  2 min); do not run `mix dialyzer` in a worktree (8 min cold). CI always runs it.
 - `test/lint/` is mandatory even on a targeted run (meta-tests a targeted run skips).
 - `--warnings-as-errors` matches CI; with a warm `_build` it can pass silently, so
   use `mix compile --force --warnings-as-errors` to reproduce CI.

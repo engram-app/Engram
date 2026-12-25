@@ -5,6 +5,9 @@
 # not in the pushing worktree, so a fresh worktree needs no build of its own.
 # One push at a time. Only checks whose files changed run.
 #
+# Dialyzer adds over a minute, also in incremental mode, so it is opt-in:
+# ENGRAM_DIALYZER=1 git push. Worth it after changing a @spec or a return value.
+#
 # Blocks on a finding only. A busy checkout, a time-out or a broken setup lets
 # the push through with a note, and CI checks it. Without the shared checkout,
 # format and credo run here if this worktree has compiled deps.
@@ -94,6 +97,7 @@ in_warm_checkout() {
         start limit-keys mixp engram.lint.limit_keys
       fi
       start mcp-tools mcp_tools_fresh
+      if [ "${ENGRAM_DIALYZER:-}" = 1 ]; then start dialyzer mixp dialyzer --quiet; fi
     fi
   fi
   finish

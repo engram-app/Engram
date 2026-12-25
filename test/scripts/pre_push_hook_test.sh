@@ -58,6 +58,8 @@ for t in compile format credo sobelow engram.lint.limit_keys; do
   if FAIL_TASK=$t push refs/heads/feat/x; then fail "a $t finding blocks the push"; fi
   grep -q 'lib/x.ex:3 bad' "$TMP/out" || fail "a $t finding is shown"
 done
+if grep -q dialyzer "$TMP/calls"; then fail "dialyzer is opt-in"; fi
+if ENGRAM_DIALYZER=1 FAIL_TASK=dialyzer push refs/heads/feat/x; then fail "a dialyzer finding blocks when asked for"; fi
 if TOOLS='{"a":1}' push refs/heads/feat/x; then fail "a stale mcp-tools.json blocks the push"; fi
 FAIL_TASK=compile FAIL_TEXT='could not fetch dep' push refs/heads/feat/x && grep -q 'did not finish' "$TMP/out" ||
   fail "a broken shared checkout lets the push through, and says so"
