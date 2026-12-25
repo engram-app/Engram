@@ -1475,7 +1475,7 @@ defmodule Engram.Crypto.UserDekRotationTest do
         queries
         |> Engram.QueryRecorder.transactions()
         |> Enum.filter(fn stmts ->
-          Enum.any?(stmts, &(&1 =~ ~r/UPDATE "users".*encrypted_dek/s))
+          Enum.any?(stmts, &(&1 =~ ~r/UPDATE "users".*"encrypted_dek" =/s))
         end)
 
       assert Enum.any?(flip, &(&1 =~ ~r/INSERT INTO "maintenance_cursors"/))
@@ -2680,36 +2680,6 @@ defmodule Engram.Crypto.UserDekRotationTest do
   end
 
   # ---------------------------------------------------------------------------
-  # Stale lock takeover (orchestrator-level)
-  # ---------------------------------------------------------------------------
-
-  describe "rotate_user/1 — stale lock takeover" do
-    test "rotates successfully when lock is stale (>10 min old)", %{user: user} do
-      # Simulate a prior rotation that crashed and left the lock set 11 min ago.
-      stale_at = DateTime.add(DateTime.utc_now(), -11 * 60, :second)
-
-      {1, _} =
-        Repo.update_all(
-          from(u in Engram.Accounts.User, where: u.id == ^user.id),
-          [set: [dek_rotation_locked_at: stale_at]],
-          skip_tenant_check: true
-        )
-
-      assert :ok = UserDekRotation.rotate_user(user.id)
-
-      reloaded =
-        Repo.one!(from(u in Engram.Accounts.User, where: u.id == ^user.id),
-          skip_tenant_check: true
-        )
-
-      # Lock must be cleared after successful rotation.
-      assert is_nil(reloaded.dek_rotation_locked_at)
-      # DEK version must have advanced.
-      assert reloaded.dek_version == user.dek_version + 1
-    end
-  end
-
-  # ---------------------------------------------------------------------------
   # Concurrent operators
   # ---------------------------------------------------------------------------
 
@@ -2719,9 +2689,9 @@ defmodule Engram.Crypto.UserDekRotationTest do
       # Share the sandbox connection with the spawned tasks so they can hit the
       # same DB. This matches the pattern used in ensure_user_dek_race_test.exs.
       # Under ExUnit sandbox semantics both tasks serialize through one DB
-      # connection, which means the advisory lock in RotationLock.acquire/1
+      # connection, which means the row lock in RotationLock.acquire/2
       # serializes them: the first task acquires, the second sees a fresh
-      # (non-stale) locked_at and returns :rotation_in_progress.
+      # heartbeat and returns :rotation_in_progress.
       parent = self()
 
       results =

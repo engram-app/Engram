@@ -121,7 +121,7 @@ defmodule Engram.Attachments.Verify do
         Attachments.rewritten_by_older_release?(att) ->
           verdict(user, att, current, true, nil)
 
-        # Defensive (spec M-4): RotationLock.acquire/1 waits for pending
+        # Defensive (spec M-4): RotationLock.acquire/2 waits for pending
         # rows, so this needs a rotation that ran past the drain cap, or an
         # operator re-verify of an old row. The hash was never confirmed
         # under its own key and no longer can be.

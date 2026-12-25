@@ -538,4 +538,14 @@ defmodule Engram.Workers.ExtractNoteLinksTest do
       assert repair.args["sweep"] == true
     end
   end
+
+  test "a rotation that starts after the check refuses the links", %{user: user, vault: vault} do
+    {:ok, note} =
+      Notes.upsert_note(user, vault, %{"path" => "S.md", "content" => "see [[X]]"}, actor: "api")
+
+    locked? = Engram.RotationRace.lock_after_check(user)
+    assert {:snooze, 60} = perform_job(ExtractNoteLinks, %{note_id: note.id})
+    assert locked?.()
+    assert Links.links_for_note(user, note.id) == []
+  end
 end

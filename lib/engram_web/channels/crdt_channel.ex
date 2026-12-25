@@ -18,7 +18,7 @@ defmodule EngramWeb.CrdtChannel do
 
   use Phoenix.Channel
 
-  alias Engram.Crypto.HMAC
+  alias Engram.Crypto.{HMAC, RotationGate}
   alias Engram.FileTime
   alias Engram.Folders.Wire
   alias Engram.Logger.Metadata
@@ -401,163 +401,165 @@ defmodule EngramWeb.CrdtChannel do
   # as real STEP1s.
   @impl true
   def handle_in("crdt_create", %{"doc_id" => doc_id, "path" => path} = payload, socket) do
-    b64 = Map.get(payload, "b64")
+    gated_reply(socket, fn ->
+      b64 = Map.get(payload, "b64")
 
-    with :ok <- check_rate(socket, state_frame_class(b64)),
-         {:ok, note_id} <- cast_doc_id(doc_id),
-         :ok <- validate_create_path(path),
-         {:ok, lane} <- admit_create(socket, note_id) do
-      user = socket.assigns.current_user
-      vault = socket.assigns.vault
+      with :ok <- check_rate(socket, state_frame_class(b64)),
+           {:ok, note_id} <- cast_doc_id(doc_id),
+           :ok <- validate_create_path(path),
+           {:ok, lane} <- admit_create(socket, note_id) do
+        user = socket.assigns.current_user
+        vault = socket.assigns.vault
 
-      # The frame is decoded once, up front (pure, no DB). A fresh row is
-      # inserted WITH it (`:body`); every other leg seeds it after the fact.
-      # Either way the seed runs inside the row's own transaction when the row
-      # is new, so the vault's other devices are never told about a note
-      # before its body exists (#1409; see Notes.genesis_crdt_note/5 `:seed`).
-      body = genesis_body(b64, path)
+        # The frame is decoded once, up front (pure, no DB). A fresh row is
+        # inserted WITH it (`:body`); every other leg seeds it after the fact.
+        # Either way the seed runs inside the row's own transaction when the row
+        # is new, so the vault's other devices are never told about a note
+        # before its body exists (#1409; see Notes.genesis_crdt_note/5 `:seed`).
+        body = genesis_body(b64, path)
 
-      seed = fn
-        {:inserted, note} -> seeded_by_insert(user, vault, note)
-        note -> maybe_seed_detached(user, vault, note, body)
-      end
+        seed = fn
+          {:inserted, note} -> seeded_by_insert(user, vault, note)
+          note -> maybe_seed_detached(user, vault, note, body)
+        end
 
-      case Notes.genesis_crdt_note(user, vault, note_id, path,
-             origin: socket.assigns[:client_type],
-             seed: seed,
-             body: body_doc(body),
-             lane: lane,
-             # `new: true`: this only makes a note, it never moves or revives one.
-             only_new: payload["new"] == true,
-             folder_cap: folder_refusal_known?(socket.assigns[:plugin_version]),
-             # The reply's folder chain (`Wire.create_reply/3`), read in the
-             # row transaction rather than a tenant transaction of its own.
-             in_txn: &Wire.put_create_reply(user, vault, &1)
-           ) do
-        # A bulk import creates notes without ever sending an edit frame, so
-        # count the create itself or an import-only user never shows as active.
-        # `:seeded` is the one leg that made (or revived) a row: a create,
-        # so it alone spends the vault's create budget.
-        {:seeded, note, outcome} ->
-          :ok = SyncRateLimit.charge_vault_create(vault.id)
-          note_created_activity(socket)
-          put_frame_times(socket, note.id, payload)
-          reply_created(note, reconcile_with_row(outcome, note), socket)
+        case Notes.genesis_crdt_note(user, vault, note_id, path,
+               origin: socket.assigns[:client_type],
+               seed: seed,
+               body: body_doc(body),
+               lane: lane,
+               # `new: true`: this only makes a note, it never moves or revives one.
+               only_new: payload["new"] == true,
+               folder_cap: folder_refusal_known?(socket.assigns[:plugin_version]),
+               # The reply's folder chain (`Wire.create_reply/3`), read in the
+               # row transaction rather than a tenant transaction of its own.
+               in_txn: &Wire.put_create_reply(user, vault, &1)
+             ) do
+          # A bulk import creates notes without ever sending an edit frame, so
+          # count the create itself or an import-only user never shows as active.
+          # `:seeded` is the one leg that made (or revived) a row: a create,
+          # so it alone spends the vault's create budget.
+          {:seeded, note, outcome} ->
+            :ok = SyncRateLimit.charge_vault_create(vault.id)
+            note_created_activity(socket)
+            put_frame_times(socket, note.id, payload)
+            reply_created(note, reconcile_with_row(outcome, note), socket)
 
-        {:ok, note} ->
-          note_created_activity(socket)
-          put_frame_times(socket, note.id, payload)
-          reply_created(note, note |> seed.() |> reconcile_with_row(note), socket)
+          {:ok, note} ->
+            note_created_activity(socket)
+            put_frame_times(socket, note.id, payload)
+            reply_created(note, note |> seed.() |> reconcile_with_row(note), socket)
 
-        {:adopted, note} ->
-          put_frame_times(socket, note.id, payload)
-          # Unchanged behaviour for the single create: the client's crdtCreate
-          # promise resolves to the authoritative id and pushFile's ADOPT then
-          # transfers the local body onto that lineage. Only the BATCH leg has to
-          # distinguish this from a create (it reports frame-applied, not id).
-          #
-          # #1409: seeded is ALWAYS false here even when the client sent a b64:
-          # adopting means the path is owned by a different live note, and applying our
-          # frame to it would overwrite that note's body. The ADOPT path transfers
-          # the body deliberately; this must not shortcut it.
-          # `occupied`, not `absent`: the row at this path holds ANOTHER note's
-          # body. The ADOPT path transfers ours onto that lineage deliberately;
-          # a blind push would union two bodies into one note (#476).
-          reply_created(note, :occupied, socket)
+          {:adopted, note} ->
+            put_frame_times(socket, note.id, payload)
+            # Unchanged behaviour for the single create: the client's crdtCreate
+            # promise resolves to the authoritative id and pushFile's ADOPT then
+            # transfers the local body onto that lineage. Only the BATCH leg has to
+            # distinguish this from a create (it reports frame-applied, not id).
+            #
+            # #1409: seeded is ALWAYS false here even when the client sent a b64:
+            # adopting means the path is owned by a different live note, and applying our
+            # frame to it would overwrite that note's body. The ADOPT path transfers
+            # the body deliberately; this must not shortcut it.
+            # `occupied`, not `absent`: the row at this path holds ANOTHER note's
+            # body. The ADOPT path transfers ours onto that lineage deliberately;
+            # a blind push would union two bodies into one note (#476).
+            reply_created(note, :occupied, socket)
 
-        {:error, :id_conflict, note} ->
-          sync_error(socket, :id_conflict)
-          {:reply, {:error, %{reason: "id_conflict", doc_id: note.id}}, socket}
+          {:error, :id_conflict, note} ->
+            sync_error(socket, :id_conflict)
+            {:reply, {:error, %{reason: "id_conflict", doc_id: note.id}}, socket}
 
-        {:error, :version_conflict, note} ->
-          sync_error(socket, :version_conflict)
-          {:reply, {:error, %{reason: "version_conflict", doc_id: note.id}}, socket}
+          {:error, :version_conflict, note} ->
+            sync_error(socket, :version_conflict)
+            {:reply, {:error, %{reason: "version_conflict", doc_id: note.id}}, socket}
 
-        {:error, {:notes_cap_reached, limit, _count}} ->
-          Engram.Analytics.track_limit_hit(socket.assigns.current_user, :notes_cap, %{
-            surface: Atom.to_string(activity_surface(socket.assigns[:client_type]))
-          })
+          {:error, {:notes_cap_reached, limit, _count}} ->
+            Engram.Analytics.track_limit_hit(socket.assigns.current_user, :notes_cap, %{
+              surface: Atom.to_string(activity_surface(socket.assigns[:client_type]))
+            })
 
-          {:reply, {:error, %{reason: "notes_cap_reached", limit: limit}}, socket}
+            {:reply, {:error, %{reason: "notes_cap_reached", limit: limit}}, socket}
 
-        {:error, {:folders_cap_reached, limit, _count}} ->
-          Engram.Analytics.track_limit_hit(socket.assigns.current_user, :folders_cap, %{
-            surface: Atom.to_string(activity_surface(socket.assigns[:client_type]))
-          })
+          {:error, {:folders_cap_reached, limit, _count}} ->
+            Engram.Analytics.track_limit_hit(socket.assigns.current_user, :folders_cap, %{
+              surface: Atom.to_string(activity_surface(socket.assigns[:client_type]))
+            })
 
-          {:reply, {:error, %{reason: "folders_cap_reached", limit: limit}}, socket}
+            {:reply, {:error, %{reason: "folders_cap_reached", limit: limit}}, socket}
 
-        {:error, :recently_deleted} ->
-          sync_error(socket, :recently_deleted)
+          {:error, :recently_deleted} ->
+            sync_error(socket, :recently_deleted)
 
-          # Delete-wins (#970): a stale device tried to un-delete a note within
-          # the delete window. The delete stands; the client trashes its local
-          # copy on this reply instead of wedging on a resurrect forever.
-          {:reply, {:error, %{reason: "recently_deleted"}}, socket}
+            # Delete-wins (#970): a stale device tried to un-delete a note within
+            # the delete window. The delete stands; the client trashes its local
+            # copy on this reply instead of wedging on a resurrect forever.
+            {:reply, {:error, %{reason: "recently_deleted"}}, socket}
 
-        # A live note KEYED at the path a resurrect asked for
-        # (`Notes.shown_check/5`), refused before the write.
-        {:error, :path_taken, note} ->
-          reply_name_taken(socket, note.id, "keyed_holder")
+          # A live note KEYED at the path a resurrect asked for
+          # (`Notes.shown_check/5`), refused before the write.
+          {:error, :path_taken, note} ->
+            reply_name_taken(socket, note.id, "keyed_holder")
 
-        {:error, :conflict} ->
-          # The index refused the claim. Final only when a LIVE note holds the
-          # path: a just-deleted note's entry is released by
-          # ReleaseIndexEntries, so a retry succeeds and must stay retryable.
-          if live_at?(user, vault, path) do
-            reply_name_taken(socket, note_id, "index_claim")
-          else
-            log_create_failed(socket, note_id, "index claim conflict, no live holder")
-            {:reply, {:error, %{reason: "create_failed"}}, socket}
-          end
-
-        {:error, %Ecto.Changeset{} = cs} ->
-          # A "target taken" index (`PathUniques`, e.g. a stale name key
-          # holding `notes_name_live`) is a taken name; any other changeset
-          # failure stays a clean create_failed.
-          case taken_by(cs) do
-            nil ->
-              log_create_failed(socket, note_id, "changeset: #{inspect(cs.errors)}")
+          {:error, :conflict} ->
+            # The index refused the claim. Final only when a LIVE note holds the
+            # path: a just-deleted note's entry is released by
+            # ReleaseIndexEntries, so a retry succeeds and must stay retryable.
+            if live_at?(user, vault, path) do
+              reply_name_taken(socket, note_id, "index_claim")
+            else
+              log_create_failed(socket, note_id, "index claim conflict, no live holder")
               {:reply, {:error, %{reason: "create_failed"}}, socket}
+            end
 
-            constraint ->
-              reply_name_taken(socket, note_id, constraint)
-          end
+          {:error, %Ecto.Changeset{} = cs} ->
+            # A "target taken" index (`PathUniques`, e.g. a stale name key
+            # holding `notes_name_live`) is a taken name; any other changeset
+            # failure stays a clean create_failed.
+            case taken_by(cs) do
+              nil ->
+                log_create_failed(socket, note_id, "changeset: #{inspect(cs.errors)}")
+                {:reply, {:error, %{reason: "create_failed"}}, socket}
 
-        {:error, reason} ->
-          # Catch-all for the crypto/KMS error class (a first-write user whose
-          # DEK wrap fails, an encrypt or filter-key error): genesis_crdt_note/4
-          # can return a bare {:error, term} that matches none of the arms above.
-          # Without this the case raised CaseClauseError and crashed the channel.
-          # {:error, term()} is in genesis_crdt_note/4's @spec, so dialyzer sees
-          # this arm as reachable (it was wrongly removed before on a lying spec).
-          #
-          # error_kind/1, never inspect(reason): this is precisely the crypto/KMS
-          # class, whose error terms can embed a wrapped DEK or an AWS response
-          # body, and RedactFilter scrubs metadata keys only, never the message.
-          log_create_failed(socket, note_id, inspect(Engram.Telemetry.error_kind(reason)))
-          {:reply, {:error, %{reason: "create_failed"}}, socket}
+              constraint ->
+                reply_name_taken(socket, note_id, constraint)
+            end
+
+          {:error, reason} ->
+            # Catch-all for the crypto/KMS error class (a first-write user whose
+            # DEK wrap fails, an encrypt or filter-key error): genesis_crdt_note/4
+            # can return a bare {:error, term} that matches none of the arms above.
+            # Without this the case raised CaseClauseError and crashed the channel.
+            # {:error, term()} is in genesis_crdt_note/4's @spec, so dialyzer sees
+            # this arm as reachable (it was wrongly removed before on a lying spec).
+            #
+            # error_kind/1, never inspect(reason): this is precisely the crypto/KMS
+            # class, whose error terms can embed a wrapped DEK or an AWS response
+            # body, and RedactFilter scrubs metadata keys only, never the message.
+            log_create_failed(socket, note_id, inspect(Engram.Telemetry.error_kind(reason)))
+            {:reply, {:error, %{reason: "create_failed"}}, socket}
+        end
+      else
+        {:error, :rate_limited} ->
+          {:reply, {:error, %{reason: "rate_limited"}}, socket}
+
+        # Retryable, and nothing was written: the client sends the same create
+        # again after `retry_after_ms` (docs/api-contract.md, workspace repo).
+        {:error, {:rate_limited, retry_after_ms}} ->
+          {:reply, {:error, %{reason: "rate_limited", retry_after_ms: retry_after_ms}}, socket}
+
+        {:error, :bad_doc_id} ->
+          {:reply, {:error, %{reason: "bad_doc_id"}}, socket}
+
+        # `reason: "bad_doc_id"` on purpose: it is in every released plugin's
+        # TERMINAL list (crdt-op-dispatch.ts), so the op is dropped and logged and
+        # no local file is touched. Any reason a plugin does not know (the old
+        # `bad_path` included) reads as a server fault and pauses EVERY create in
+        # the vault with backoff. `error` names the real cause for new clients.
+        {:error, :invalid_path} ->
+          {:reply, {:error, %{reason: "bad_doc_id", error: "invalid_path"}}, socket}
       end
-    else
-      {:error, :rate_limited} ->
-        {:reply, {:error, %{reason: "rate_limited"}}, socket}
-
-      # Retryable, and nothing was written: the client sends the same create
-      # again after `retry_after_ms` (docs/api-contract.md, workspace repo).
-      {:error, {:rate_limited, retry_after_ms}} ->
-        {:reply, {:error, %{reason: "rate_limited", retry_after_ms: retry_after_ms}}, socket}
-
-      {:error, :bad_doc_id} ->
-        {:reply, {:error, %{reason: "bad_doc_id"}}, socket}
-
-      # `reason: "bad_doc_id"` on purpose: it is in every released plugin's
-      # TERMINAL list (crdt-op-dispatch.ts), so the op is dropped and logged and
-      # no local file is touched. Any reason a plugin does not know (the old
-      # `bad_path` included) reads as a server fault and pauses EVERY create in
-      # the vault with backoff. `error` names the real cause for new clients.
-      {:error, :invalid_path} ->
-        {:reply, {:error, %{reason: "bad_doc_id", error: "invalid_path"}}, socket}
-    end
+    end)
   end
 
   # Room-FREE full-state read for a cold note (#1409).
@@ -741,6 +743,9 @@ defmodule EngramWeb.CrdtChannel do
       # each is identical (fall back to the room handshake, which is always
       # correct and merely more expensive), and the diagnostic detail rides the
       # log line where it cannot be echoed to a caller.
+      {:error, :rotation_in_progress} ->
+        {:reply, {:error, %{reason: "busy"}}, socket}
+
       {:error, reason} ->
         log_doc_update_failed(note_id_or_nil(doc_id), reason)
         {:reply, {:error, %{reason: "doc_update_failed"}}, socket}
@@ -968,18 +973,20 @@ defmodule EngramWeb.CrdtChannel do
   # The plugin's folder op (#2523 S4), owned by `Engram.Folders.Wire`.
   @impl true
   def handle_in("folder_op", payload, socket) when is_map(payload) do
-    case check_rate(socket, :handshake) do
-      :ok ->
-        %{current_user: user, vault: vault} = socket.assigns
+    gated_reply(socket, fn ->
+      case check_rate(socket, :handshake) do
+        :ok ->
+          %{current_user: user, vault: vault} = socket.assigns
 
-        case Wire.apply_op(user, vault, payload, socket.assigns[:device_id]) do
-          {:ok, ack} -> {:reply, {:ok, ack}, socket}
-          {:error, reason} -> {:reply, {:error, %{reason: reason}}, socket}
-        end
+          case Wire.apply_op(user, vault, payload, socket.assigns[:device_id]) do
+            {:ok, ack} -> {:reply, {:ok, ack}, socket}
+            {:error, reason} -> {:reply, {:error, %{reason: reason}}, socket}
+          end
 
-      {:error, :rate_limited} ->
-        {:reply, {:error, %{reason: "rate_limited"}}, socket}
-    end
+        {:error, :rate_limited} ->
+          {:reply, {:error, %{reason: "rate_limited"}}, socket}
+      end
+    end)
   end
 
   def handle_in(_event, _payload, socket), do: unknown_event(socket)
@@ -1019,6 +1026,22 @@ defmodule EngramWeb.CrdtChannel do
   # it (`handle_info({ref, reply})`), in the same step that frees the slot: a
   # task that replied to the socket itself raced its own :DOWN against the
   # client's next delete, which then hit the in-flight guard as `busy`.
+  # The join refuses a user whose key is being rotated, but a frame can arrive
+  # after that lock and before the disconnect. `rate_limited` with a wait, not
+  # `busy`: the plugin takes any other reason for a folder op as final, and a
+  # create that is only told to wait spends none of its attempts.
+  @rotation_retry_ms 10_000
+  defp gated_reply(socket, fun) do
+    case RotationGate.run(fun) do
+      {:error, :rotation_in_progress} ->
+        reply = %{reason: "rate_limited", retry_after_ms: @rotation_retry_ms}
+        {:reply, {:error, reply}, socket}
+
+      result ->
+        result
+    end
+  end
+
   defp delete_off_channel(socket, note_id, base_sv) do
     user = socket.assigns.current_user
     vault = socket.assigns.vault
@@ -1030,11 +1053,13 @@ defmodule EngramWeb.CrdtChannel do
           # Idempotent: a :not_found means the row is already gone, the
           # desired end state, so it still replies :ok. origin_device_id
           # (#970) lets THIS device drop its own note_changed echo.
-          case Notes.delete_note_by_id(user, vault, note_id,
-                 origin_device_id: device_id,
-                 gate_timeout: Engram.Vaults.SeqGate.channel_wait_ms(),
-                 base_sv: base_sv
-               ) do
+          case RotationGate.gated(fn ->
+                 Notes.delete_note_by_id(user, vault, note_id,
+                   origin_device_id: device_id,
+                   gate_timeout: Engram.Vaults.SeqGate.channel_wait_ms(),
+                   base_sv: base_sv
+                 )
+               end) do
             # The note gained content this device never saw (#745): it stays,
             # and the client gets the live row to restore it. Terminal for the
             # plugin. The web may send it once more (`delete_retry_fields/3`).
@@ -1056,7 +1081,7 @@ defmodule EngramWeb.CrdtChannel do
         rescue
           # A shed wait is load, not a fault: a retryable reason, which both
           # clients' op queues retry on backoff.
-          Engram.Vaults.SeqGate.BusyError ->
+          _ in [Engram.Vaults.SeqGate.BusyError, Engram.Crypto.RotationInProgressError] ->
             {:error, %{reason: "busy"}}
 
           # Anything else still answers (also retryable), rather than leaving
@@ -1207,7 +1232,10 @@ defmodule EngramWeb.CrdtChannel do
     user = socket.assigns.current_user
     vault = socket.assigns.vault
 
-    task = Task.Supervisor.async_nolink(Engram.TaskSupervisor, fn -> apply.(user, vault) end)
+    task =
+      Task.Supervisor.async_nolink(Engram.TaskSupervisor, fn ->
+        RotationGate.run(fn -> apply.(user, vault) end)
+      end)
 
     case Task.yield(task, @room_free_apply_ms) do
       {:ok, result} ->

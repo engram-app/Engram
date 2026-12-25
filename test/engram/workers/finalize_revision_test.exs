@@ -221,4 +221,11 @@ defmodule Engram.Workers.FinalizeRevisionTest do
     assert parked.finalize_failed_at
     assert parked.pending_ciphertext
   end
+
+  test "a rotation in progress refuses the copy", %{user: u, note: n, baseline: b} do
+    :ok = Engram.RotationRace.lock!(u)
+    assert {:snooze, 60} = perform_job(FinalizeRevision, %{note_id: n.id, user_id: u.id})
+    assert reload(u, b.id).storage_key == nil
+    assert reload(u, b.id).pending_ciphertext == b.pending_ciphertext
+  end
 end

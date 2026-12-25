@@ -75,7 +75,9 @@ defmodule Engram.Workers.FinalizeRevision do
     case Accounts.get_user(user_id) do
       # The account is gone, and its note_revisions rows cascaded with it.
       nil -> :ok
-      user -> finalize_note(note_id, user)
+      # The copy is uploaded inside its transaction, so a rotation that wants to
+      # start meanwhile waits for it, or tries again later.
+      user -> Engram.Crypto.RotationGate.run_job(fn -> finalize_note(note_id, user) end)
     end
   end
 

@@ -1288,15 +1288,15 @@ defmodule EngramWeb.CrdtChannelTest do
       assert CrdtRegistry.lookup(id) == room
     end
 
-    test "a DEK rotation in progress reports seeded: false and leaves the row empty", %{
+    test "a DEK rotation in progress refuses the create whole", %{
       socket: socket,
       user: user,
       vault: vault
     } do
-      # CrdtCheckpoint.checkpoint/5 returns :ok when it SKIPS for rotation
-      # (#1341). Building the reply from that :ok would tell the plugin the file
-      # is synced while nothing was written — and a fresh import has no later
-      # bind to replay from, so the note would just be empty forever.
+      # This used to insert the row without its body and answer seeded: false.
+      # The row's own name is sealed too, so behind the sweep it would have been
+      # unreadable for good (#3198). Told to wait, the client keeps the create,
+      # body included, in its queue.
       id = Ecto.UUID.generate()
 
       {:ok, _} =
@@ -1314,10 +1314,8 @@ defmodule EngramWeb.CrdtChannelTest do
           "b64" => frame_for_content("must not be reported as synced")
         })
 
-      assert_reply ref, :ok, %{doc_id: ^id, seeded: false}
-
-      assert {:ok, note} = Notes.get_note_by_id(user, vault, id)
-      assert note.content == ""
+      assert_reply ref, :error, %{reason: "rate_limited", retry_after_ms: _}
+      assert {:error, :not_found} = Notes.get_note_by_id(user, vault, id)
     end
 
     test "a decline caused by a concurrent write is distinguishable from an empty server (#476)",
@@ -2364,6 +2362,65 @@ defmodule EngramWeb.CrdtChannelTest do
 
     defp push_edit(socket, note_id, frame) do
       push(socket, "crdt_msg", %{"doc_id" => note_id, "b64" => Base.encode64(frame)})
+    end
+
+    # The rotation has the lock, and its disconnect has not reached the socket.
+    test "an edit that meets a key rotation is refused, and lands when sent again", ctx do
+      %{socket: socket, user: user, vault: vault, note: note} = ctx
+      _ = handshake_room(socket, note.id)
+      frame = delta_frame(socket, note.id, "TYPED-")
+
+      {:ok, sealed, _dek} =
+        Engram.Crypto.KeyProvider.Local.rotate_dek(user.encrypted_dek, %{user_id: user.id})
+
+      {:ok, %{slice: slice}} = Engram.Crypto.RotationLock.acquire(user.id, sealed)
+
+      ref = push_edit(socket, note.id, frame)
+      assert_reply ref, :error, %{reason: "room_unavailable"}, 3000
+
+      :ok = Engram.Crypto.RotationLock.pause(user.id, slice)
+      assert :ok = Engram.Crypto.UserDekRotation.rotate_user(user.id)
+
+      # The client kept the edit and sends it again on its next connection.
+      rotated = Repo.get!(Engram.Accounts.User, user.id, skip_tenant_check: true)
+      CrdtRegistry.terminate_room(note.id)
+      again = join_second(rotated, vault)
+      ref = push_edit(again, note.id, frame)
+      assert_reply ref, :ok, %{}, 3000
+
+      assert rotated.encrypted_dek != user.encrypted_dek
+      assert durable_text(rotated, vault, note.id) == "TYPED-base"
+    end
+
+    # The join refuses a locked user, but a frame can arrive after the lock and
+    # before the rotation's disconnect closes the socket.
+    test "a create that meets a key rotation is told to wait", ctx do
+      %{socket: socket, user: user, vault: vault} = ctx
+      :ok = Engram.RotationRace.lock!(user)
+
+      id = UUIDv7.generate()
+      ref = push(socket, "crdt_create", %{"doc_id" => id, "path" => "Notes/locked.md"})
+      assert_reply ref, :error, %{reason: "rate_limited", retry_after_ms: _}, 3000
+      assert {:error, :not_found} = Notes.get_note_by_id(user, vault, id)
+    end
+
+    test "a delete that meets a key rotation is refused as busy", ctx do
+      %{socket: socket, user: user, vault: vault, note: note} = ctx
+      :ok = Engram.RotationRace.lock!(user)
+
+      ref = push(socket, "crdt_delete", %{"doc_id" => note.id})
+      assert_reply ref, :error, %{reason: "busy"}, 3000
+      assert {:ok, _} = Notes.get_note_by_id(user, vault, note.id)
+    end
+
+    test "a room-free update that meets a key rotation is refused", ctx do
+      %{socket: socket, user: user, vault: vault, note: note} = ctx
+      frame = delta_frame(socket, note.id, "TYPED-")
+      :ok = Engram.RotationRace.lock!(user)
+
+      ref = push(socket, "crdt_doc_update", %{"doc_id" => note.id, "b64" => Base.encode64(frame)})
+      assert_reply ref, :error, %{reason: "busy"}, 3000
+      assert durable_text(user, vault, note.id) == "base"
     end
 
     test "a failed append is not acked, whichever socket confirms first", ctx do

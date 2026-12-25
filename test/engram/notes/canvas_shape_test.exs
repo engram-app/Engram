@@ -2060,4 +2060,16 @@ defmodule Engram.Notes.CanvasShapeTest do
       {:more, _} -> drain(n - 1)
     end
   end
+
+  test "a rotation that starts after the check refuses the heal", %{user: u, vault: v} do
+    ServiceConfig.put_override(:canvas_shape_heal, true)
+    bad = bad_shape!(u, v, "bad.canvas")
+    before = CrdtBridge.body_of(room_doc(u, bad.id))
+
+    locked? = Engram.RotationRace.lock_after_check(u)
+    assert CanvasShape.run_pass(batch: 1) != :done
+    assert locked?.()
+    refute_received {:canvas_healed, "text_seeded", _}
+    assert CrdtBridge.body_of(room_doc(u, bad.id)) == before
+  end
 end

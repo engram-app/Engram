@@ -586,6 +586,20 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
              "the heal must not touch the note's row"
     end
 
+    test "a rotation that starts after the check refuses the heal", ctx do
+      ServiceConfig.put_override(:index_duplicate_heal, true)
+      n = note(ctx, "New/n.md")
+      seed_index(ctx, [{"Old/n.md", n.id}, {"New/n.md", n.id}])
+      assert :ok = run(ctx)
+      before = tenant_index_ciphertext(ctx)
+
+      # After the index step's own check too: its write is refused.
+      locked? = Engram.RotationRace.lock_after_check(ctx.user, 2)
+      assert {:snooze, 30} = recheck_an_hour_later()
+      assert locked?.()
+      assert tenant_index_ciphertext(ctx) == before
+    end
+
     test "the heal goes through a live room, so open devices get it", ctx do
       ServiceConfig.put_override(:index_duplicate_heal, true)
       n = note(ctx, "New/n.md")
@@ -1690,5 +1704,18 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
     assert_received {:projected, %{applied: 0, conflict: 0}}
     assert row.() == before
     assert path_of(ctx, n.id) == "B/x.md"
+  end
+
+  test "a rotation that starts after the check refuses the moves", ctx do
+    n = note(ctx, "before.md")
+    seed_index(ctx, [{"after.md", n.id}])
+
+    locked? = Engram.RotationRace.lock_after_check(ctx.user)
+
+    assert {:snooze, 30} =
+             perform_job(ProjectVaultIndex, %{user_id: ctx.user.id, vault_id: ctx.vault.id})
+
+    assert locked?.()
+    assert path_of(ctx, n.id) == "before.md"
   end
 end

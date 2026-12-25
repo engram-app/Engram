@@ -29,13 +29,18 @@ defmodule Engram.Drainer do
   @draining_key {__MODULE__, :draining}
 
   @doc """
-  True once drain/1 has started. Read per-request by
+  True once this node has begun to stop. A DEK rotation ends its slice on it
+  (`Engram.Crypto.RotationLock.hold/4`). Read per-request by
   `EngramWeb.Plugs.DrainConnClose` so responses carry `connection: close`
   during the drain window and clients stop reusing keep-alive connections
   that are about to go half-open (the wedged-request class, plugin #244).
   """
   @spec draining?() :: boolean()
   def draining?, do: :persistent_term.get(@draining_key, false)
+
+  @doc "Says that this node is stopping (`draining?/0`). Every node does, clustered or not."
+  @spec mark_draining() :: :ok
+  def mark_draining, do: :persistent_term.put(@draining_key, true)
 
   @doc false
   @spec reset_draining_for_test() :: :ok
@@ -49,7 +54,7 @@ defmodule Engram.Drainer do
     pause_oban = Keyword.get(opts, :pause_oban, &default_pause_oban/0)
     grace_ms = Keyword.get(opts, :grace_ms, @default_grace_ms)
 
-    :persistent_term.put(@draining_key, true)
+    mark_draining()
 
     Logger.info(
       "drain: starting graceful shutdown",

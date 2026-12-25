@@ -65,14 +65,14 @@ defmodule Engram.Cache.RequestLookupsTest do
     # writers are followed on the SAME node by a read that must see them (a
     # rotation drains rooms whose checkpoints gate on the lock; a suspended
     # user's next request), so each evicts locally after its commit.
-    test "RotationLock acquire and release are visible to the next get_user on the writing node" do
+    test "RotationLock acquire and finish are visible to the next get_user on the writing node" do
       user = insert(:user)
       assert Accounts.get_user(user.id).dek_rotation_locked_at == nil
 
-      {:ok, _} = Engram.Crypto.RotationLock.acquire(user.id)
+      {:ok, run} = Engram.Crypto.RotationLock.acquire(user.id, "sealed")
       assert %DateTime{} = Accounts.get_user(user.id).dek_rotation_locked_at
 
-      :ok = Engram.Crypto.RotationLock.release(user.id)
+      {:ok, :done} = Engram.Crypto.RotationLock.finish(user.id, run.slice, 2, fn -> :done end)
       assert Accounts.get_user(user.id).dek_rotation_locked_at == nil
     end
 

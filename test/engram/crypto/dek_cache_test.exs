@@ -237,7 +237,7 @@ defmodule Engram.Crypto.DekCacheTest do
     test "a free slot is claimed; a cached DEK is returned" do
       assert {:claimed, token} = DekCache.claim_or_await(1)
       assert :ok = DekCache.put_if_claimed(1, token, @dek)
-      assert {:ok, @dek} = DekCache.claim_or_await(1)
+      assert {:ok, @dek, 1} = DekCache.claim_or_await(1)
     end
 
     test "a waiter gets the loader's DEK without claiming" do
@@ -245,7 +245,7 @@ defmodule Engram.Crypto.DekCacheTest do
       waiter = park_waiter(1)
 
       assert :ok = DekCache.put_if_claimed(1, token, @dek)
-      assert {:ok, @dek} = Task.await(waiter)
+      assert {:ok, @dek, 1} = Task.await(waiter)
     end
 
     test "a waiter gets the loader's error when the loader releases with one" do
@@ -265,7 +265,7 @@ defmodule Engram.Crypto.DekCacheTest do
       assert :ok = DekCache.release(1, old, :kms_throttled)
       refute Task.yield(waiter, 0)
       assert :ok = DekCache.put_if_claimed(1, new, @dek)
-      assert {:ok, @dek} = Task.await(waiter)
+      assert {:ok, @dek, 1} = Task.await(waiter)
     end
 
     test "a waiter retries when the slot is invalidated mid-load" do
@@ -329,7 +329,7 @@ defmodule Engram.Crypto.DekCacheTest do
       waiter = park_waiter(1)
 
       :ok = DekCache.put_if_claimed(1, token, @dek)
-      {:ok, @dek} = Task.await(waiter)
+      {:ok, @dek, 1} = Task.await(waiter)
       assert_receive {[:engram, :crypto, :dek_cache], ^ref, %{count: 1}, %{outcome: :coalesced}}
     end
 
@@ -359,7 +359,7 @@ defmodule Engram.Crypto.DekCacheTest do
       DekCache.put(1, @dek)
       ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :crypto, :dek_cache]])
 
-      {:ok, @dek} = DekCache.claim_or_await(1)
+      {:ok, @dek, 1} = DekCache.claim_or_await(1)
       assert_receive {[:engram, :crypto, :dek_cache], ^ref, %{count: 1}, %{outcome: :coalesced}}
     end
   end

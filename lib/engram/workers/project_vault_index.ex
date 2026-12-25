@@ -141,14 +141,24 @@ defmodule Engram.Workers.ProjectVaultIndex do
         # key the sweep is moving underneath it (#1341). `check/1`: `user` is
         # the cached row, which may not have seen another node's lock yet.
         case RotationGate.check(user.id) do
-          {:error, :rotation_in_progress} ->
-            emit(:snoozed_rotation)
-            {:snooze, 30}
-
-          _ ->
-            project_or_snooze(user, vault_id, job)
+          {:error, :rotation_in_progress} -> rotating()
+          _ -> gated_project(user, vault_id, job)
         end
     end
+  end
+
+  # Each move is its own transaction, so a rotation can start between two of
+  # them. The next run finds the ones already made and moves the rest.
+  defp gated_project(user, vault_id, job) do
+    case RotationGate.run(fn -> project_or_snooze(user, vault_id, job) end) do
+      {:error, :rotation_in_progress} -> rotating()
+      result -> result
+    end
+  end
+
+  defp rotating do
+    emit(:snoozed_rotation)
+    {:snooze, 30}
   end
 
   # A rename can shed with SeqGate.BusyError when the vault's write queue is

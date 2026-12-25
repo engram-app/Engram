@@ -390,7 +390,11 @@ The orchestrator chooses the new dek_version internally (`current + 1`). Operato
 
 ### Rotation is off by default
 
-Every way in (Mix task, rpc, Oban worker) refuses with `:rotation_disabled` and changes nothing unless the node runs with `DEK_ROTATION_ENABLED=true` (exactly `true`; `TRUE`, `1` or an empty value refuse). Reason: a run that stops halfway (restart, deploy, error) loses the new key, and with it every row it already converted (#3198). **It is not safe to switch on until #3198 is done.** If a leaked key leaves no choice, take a database snapshot first and get the owner's yes: the snapshot is the only way back. The Mix task exits 8 and the worker discards a job that runs while the switch is off.
+Every way in (Mix task, rpc, Oban worker) refuses with `:rotation_disabled` and changes nothing unless the node runs with `DEK_ROTATION_ENABLED=true` (exactly `true`; `TRUE`, `1` or an empty value refuse). The Mix task exits 8 and the worker discards a job that runs while the switch is off.
+
+A run that stops halfway no longer loses the new key: it is saved, sealed, on the user row before the first row changes, and the next run goes on under it (see "A run that stopped"). **Leave the switch off all the same until #3198 is closed.** What is still missing is listed there; version history, for one, is not converted, so a rotation leaves it unreadable. If a leaked key leaves no choice, take a database snapshot first and get the owner's yes.
+
+**The switch also stops a resume.** Do not unset it, or deploy without it, while a rotation is unfinished: the user stays locked out until it is back on.
 
 **Before switching on, cancel unfinished rotation jobs.** A job that is still waiting, or parked by a rebuild (`suspended`), was never refused and starts by itself once the switch is on. List them:
 
@@ -398,12 +402,12 @@ Every way in (Mix task, rpc, Oban worker) refuses with `:rotation_disabled` and 
     WHERE worker = 'Engram.Workers.RotateUserDek'
       AND state NOT IN ('completed', 'discarded', 'cancelled');
 
-If one is `executing`, a rotation is running: let it finish, because cancelling kills it halfway. Otherwise cancel them in a remote console, then run the query again and expect no rows:
+If one has `"resume": true` in its args, a rotation has started: let it finish. If one is `executing`, let it finish too. Otherwise cancel them in a remote console, then run the query again and expect no rows:
 
     import Ecto.Query
     Oban.cancel_all_jobs(from j in Oban.Job, where: j.worker == "Engram.Workers.RotateUserDek")
 
-Unset the variable again after the rotation.
+Unset the variable again after the rotation, once "Verify completion" holds.
 
 ### Pre-rotation checks
 
@@ -411,7 +415,7 @@ Unset the variable again after the rotation.
 
        psql $DATABASE_URL -c "SELECT id, dek_rotation_locked_at FROM users WHERE id = :user_id;"
 
-   If `dek_rotation_locked_at` is set, **stop, whatever its age.** Under 10 minutes a rotation is most likely running: let it finish. Older than that, it is either a long run still going or one that was cut off. Do not start another: `RotationLock.acquire/2` would take the old lock over, and a new run cannot open the rows the first one converted (#3198). Find out which it is; a run that was cut off is a restore from the snapshot, see "Folder rows" below.
+   If `dek_rotation_locked_at` is set, a rotation has started and is not finished. Do not clear the lock; see "A run that stopped".
 
 2. Capture the rollback reference:
 
@@ -419,7 +423,11 @@ Unset the variable again after the rotation.
 
    Store `dek_version` for verification post-rotation.
 
-3. Notify the user (if appropriate) that their account will be unavailable for ~60s. Reads + writes return 503 during the window.
+3. Check that the attachment bucket has versioning on. If not, copy the user's v1 files (query under "A run that stopped") as well: a rotation replaces them in place, and the database snapshot does not hold them.
+
+4. Import links of the user (valid up to 24 hours) stop working at the rotation. The user makes a new one afterwards.
+
+5. Notify the user (if appropriate) that their account will be unavailable for ~60s. Reads + writes return 503 during the window.
 
 ### Rotation command
 
@@ -435,7 +443,7 @@ Production (release rpc — synchronous, fits short rotations < 1 min). Prod is 
 
     # (Staging on FastRaid: docker exec engram /app/bin/engram rpc "...")
 
-Production (Oban worker, for rotations too long for an rpc call). It does **not** survive a restart: a deploy or a node restart in the middle loses the new key, like every other way in (#3198). Hold deploys until it is done:
+Production (Oban worker, for rotations too long for an rpc call). It works in slices of 5 minutes and survives a restart or a deploy:
 
     Engram.Workers.RotateUserDek.new(%{"user_id" => <ID>}) |> Oban.insert()
 
@@ -445,13 +453,40 @@ Worker uniqueness on `[:user_id]` collapses duplicate enqueues to the same job �
 
 `folders` (`Engram.Folders.Rows`) holds one encrypted segment name per folder (AAD `folders\0name\0<row id>`) plus `name_hmac` and `full_path_hmac` (equal to `notes.folder_hmac`). The rotation rewraps the names and recomputes both HMACs in one transaction per user (`sweep_folders/5`: the path HMAC needs the ancestors' plaintext, so it reads every folder of the user once). It runs BEFORE the notes sweep: rewriting a note's `folder_hmac` fires `notes_set_folder_ref`, which resolves the folder by the new `full_path_hmac`; folders left on the old hash would null every `folder_ref_id`. Not touched by the other sweeps, with reasons: master-key rotation and provider migration rewrap only `users.encrypted_dek`; `ReencodeEnvelopes` handles compressible columns only (folder names are not in its policy); `AadRebind` handles legacy rows (`dek_version` 1) and a folder row is never written legacy; the account export writes note content only; vault purge and account delete remove folder rows by the `vault_id` cascade (notes and attachments are deleted first, so the `ON DELETE SET NULL` lookups, served by the vault-leading indexes, find nothing).
 
-A mid-rotation crash is an operator restore, not a rerun. Every `rotate_user` call mints a NEW DEK, so rows a crashed run already rewrapped (folder rows commit first, in one transaction, then notes, vaults, attachments and the rest) sit under a key that was never stored in `users.encrypted_dek`; a rerun opens neither key on them and raises `both_deks_failed`. The "resume is best-effort" note below holds only for rows the crashed run did not reach. Recovery is a database snapshot taken before the rotation. (Persisting the new wrapped DEK before the sweeps would make a rerun possible; not done.)
+### A run that stopped
+
+The user stays locked, and nothing converted is lost. `users.encrypted_dek_pending` holds the new key, sealed, and `dek_rotation_progress` holds the position:
+
+    BEGIN;
+    SET LOCAL app.current_tenant = '<ID>';
+    SELECT state, slice, cursor, heartbeat_at FROM dek_rotation_progress WHERE user_id = '<ID>';
+    COMMIT;
+
+- `heartbeat_at` under 10 minutes old: a run is live. Let it work.
+- Older, or NULL: no run is live. A rotation started by the worker has a standby job, which takes over at most about 12 minutes after a kill. One started by the Mix task or rpc has none: the hourly `ReleaseRebuildHeld` job takes it over, or run the command again.
+- To resume by hand, give the same command again. It uses the saved key and starts at the saved position; it does not make another key.
+
+If each run stops at the same place, the cause is in the error log (category `:crypto`). Fix that and run again. **One cause has no way out yet:** a v1 attachment whose file is missing from storage, or a row that neither key opens, stops every run, and the user stays locked out. There is no step to accept the loss and go on (#3198). So check before you start that every v1 file of the user exists:
+
+    BEGIN;
+    SET LOCAL app.current_tenant = '<ID>';
+    SELECT id, storage_key FROM attachments
+     WHERE user_id = '<ID>' AND encryption_version = 1 AND storage_key IS NOT NULL;
+    COMMIT;
+
+ **Never clear `dek_rotation_locked_at` or `encrypted_dek_pending` by hand:** the second is the only copy of the key that opens the converted rows.
+
+While a rotation is unfinished, `dek_rotation_locked_at` shows a date in the year 9999. That is on purpose: older releases take over a lock older than 10 minutes, and would replace the saved key.
+
+An attachment in the v1 format is replaced in place in S3. The nonce of its new ciphertext is saved in `dek_rotation_progress.file_nonces` before the upload, so a stop between the upload and the row's update loses nothing.
+
+One rare case is still open (#3198): a run whose upload hangs for over 10 minutes is taken over, and the late upload then replaces the file the second run wrote. The file no longer opens; only the bucket's earlier version brings it back.
 
 ### Expected duration
 
 - 1k notes: ~10s
 - 10k notes: ~60s
-- 100k notes: not yet benchmarked. The user is locked out for the whole run on every route, and no route survives a restart (#3198), so use a planned window with deploys on hold.
+- 100k notes: not yet benchmarked. The user is locked out for the whole run on every route, so use a planned window.
 
 ### Telemetry to watch
 
@@ -467,7 +502,7 @@ Both must hold:
 - `dek_version` advanced by exactly 1 from the pre-rotation snapshot.
 - `dek_rotation_locked_at` is NULL.
 
-If `dek_version` did not advance OR `dek_rotation_locked_at` is still set, rotation failed mid-flight. Inspect Logger.error output (category `:crypto`) for the failing phase, fix the underlying cause. Do NOT assume a re-run resumes: each run generates a fresh DEK, so rows a failed run already rewrapped are under a key that was never stored and the re-run raises on them (see "Folder rows" above). The decrypt-as-discriminator only tolerates rows rotated under the SAME new DEK; recovery from a crash after the first sweep is a restore from the pre-rotation snapshot.
+If `dek_version` did not advance or `dek_rotation_locked_at` is still set, the rotation is not finished: see "A run that stopped".
 
 ### Keyword copies under the old key (security F5)
 
@@ -487,21 +522,18 @@ The update walks the partial index `chunk_points_with_display_index` (`user_id` 
 
 ### Rollback
 
-DEK rotation has NO clean rollback once `users.encrypted_dek` is flipped (final phase of the orchestrator). Pre-flip rollback: re-acquire the lock, manually clear `attachments.dek_version_pending` and revert any partially-rotated rows from a backup. Post-flip rollback: not supported. Restore from a database snapshot taken before the rotation if absolutely required.
+DEK rotation has NO clean rollback once `users.encrypted_dek` is flipped (final phase of the orchestrator). Before the flip, go forward: finish the rotation under the saved key. There is no way back to the old key short of a snapshot. Post-flip rollback: not supported. Restore from a database snapshot taken before the rotation if absolutely required.
 
 The lock-during-rotation contract, `RotationLockCheck` plug for REST routes plus `RotationGate` checks in the channel gate (`EngramWeb.ChannelGate`), CRDT persistence and Oban writers (`BackfillCrdtHead`), blocks all per-user write paths during the rotation window. Reads are also gated to avoid the brief sweep-progress window where rotated rows would decrypt-fail under the still-cached old DEK. The post-flip risks are operator error in the rotation command itself (catastrophic but defended by pre-flight checks above) and any new writer that accesses the user's DEK without going through the gate.
 
-### Half-state recovery (after a mid-attachment crash)
+### Half-state recovery (a rotation by an older release)
 
-If the rotation crashed mid-attachment (BEAM died between the S3 PUT and the second DB transaction in `sweep_attachments`), the user is left with:
+Releases before the saved key (#3198) kept the new key in memory. If such a run was cut off, the user is left with:
 
-- `users.dek_rotation_locked_at` non-null (intentional — operator must investigate).
-- One or more `attachments.dek_version_pending` non-null (the half-rotated rows).
-- S3 blobs for those attachments encrypted under a DEK that is permanently lost (the in-flight DEK_new from the dead BEAM's heap).
+- `users.dek_rotation_locked_at` set and `users.encrypted_dek_pending` NULL.
+- Rows, and stored files in the v1 format, under a key that is gone.
 
-Stale-lock takeover (after 10 min) is REFUSED in this state — `acquire/1` returns `{:error, :half_state_pending}`, the worker discards `:half_state_pending`, the Mix task exits with code 5. This is intentional: a fresh rotation would generate a different DEK and corrupt the half-rotated S3 blobs irreversibly.
-
-Notes and folders are converted before attachments, so they are already under the lost key too. **Do not clear the lock or `dek_version_pending` and do not run the rotation again:** that unlocks an account whose notes can't be read.
+This release never takes such a lock over: `acquire/3` returns `{:error, :half_state_pending}` once the lock is 10 minutes old, the worker discards the job, the Mix task exits 5. **Do not clear the lock or `dek_version_pending` and do not run the rotation again:** that unlocks an account whose notes can't be read.
 
 Recovery:
 
@@ -511,7 +543,7 @@ Recovery:
        SELECT id, vault_id, storage_key, dek_version, dek_version_pending FROM attachments
         WHERE user_id = :user_id AND dek_version_pending IS NOT NULL;
 
-3. Restore the user's data from the database snapshot taken before the rotation, as for any other interrupted run (see "Folder rows" above). The lock and `dek_version_pending` come back as they were before it.
+3. Restore the user's data from the database snapshot taken before the rotation, the only way back. The lock and `dek_version_pending` come back as they were before it.
 4. The rotation also overwrote stored files (attachments in the v1 format), not only the half-rotated ones. The restored rows need the versions from before the rotation: bring those back from S3 versioning.
 5. Check that the user's notes and attachments open before telling them it is fixed.
 

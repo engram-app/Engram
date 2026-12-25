@@ -5,7 +5,7 @@ defmodule Engram.Workers.RotateUserDekTest do
   import Ecto.Query, only: [from: 2]
 
   alias Engram.Repo
-  alias Engram.Workers.RotateUserDek
+  alias Engram.Workers.{ReleaseRebuildHeld, RotateUserDek}
 
   # Stub Qdrant scroll with empty results so the Qdrant sweep phase passes
   # without a real Qdrant instance. Mirrors the pattern in user_dek_rotation_test.exs.
@@ -45,7 +45,7 @@ defmodule Engram.Workers.RotateUserDekTest do
       assert [%{state: "suspended"}] = all_enqueued(worker: RotateUserDek)
 
       Engram.ServiceConfig.put_override(:index_rebuild, "off")
-      assert :ok = perform_job(Engram.Workers.ReleaseRebuildHeld, %{})
+      assert :ok = perform_job(ReleaseRebuildHeld, %{})
       assert %{success: 1} = Oban.drain_queue(queue: :crypto_backfill)
 
       reloaded =
@@ -66,9 +66,11 @@ defmodule Engram.Workers.RotateUserDekTest do
 
       Engram.ServiceConfig.put_override(:index_rebuild, "off")
       assert :ok = perform_job(RotateUserDek, %{"user_id" => user.id})
-      assert [] = all_enqueued(worker: RotateUserDek)
+      # Only its standby, which starts nothing.
+      assert [%{state: "scheduled", args: %{"resume" => true}}] =
+               all_enqueued(worker: RotateUserDek)
 
-      assert :ok = perform_job(Engram.Workers.ReleaseRebuildHeld, %{})
+      assert :ok = perform_job(ReleaseRebuildHeld, %{})
       assert %{success: 0} = Oban.drain_queue(queue: :crypto_backfill)
 
       reloaded =
@@ -115,6 +117,219 @@ defmodule Engram.Workers.RotateUserDekTest do
 
       user_id = user.id
       assert_receive {:snooze_telemetry, %{count: 1, attempt: _}, %{user_id: ^user_id}}, 500
+    end
+  end
+
+  describe "slices and restarts (#3198)" do
+    setup do
+      Application.put_env(:engram, :dek_rotation_slice_ms, 0)
+      on_exit(fn -> Application.delete_env(:engram, :dek_rotation_slice_ms) end)
+    end
+
+    defp row(user), do: Repo.get!(Engram.Accounts.User, user.id, skip_tenant_check: true)
+    defp drain(opts \\ []), do: Oban.drain_queue([queue: :crypto_backfill] ++ opts)
+
+    defp drain_all, do: drain(with_scheduled: true, with_recursion: true, with_limit: 1)
+
+    # Runs one slice of a queued job, and leaves the rest of the rotation.
+    defp first_slice!(user) do
+      {:ok, job} = Oban.insert(RotateUserDek.new(%{"user_id" => user.id}))
+      assert %{snoozed: 1} = drain()
+      assert row(user).encrypted_dek_pending
+      job
+    end
+
+    defp heartbeat!(user, ago_seconds) do
+      at = DateTime.add(DateTime.utc_now(), -ago_seconds, :second)
+
+      Repo.with_tenant!(user.id, fn ->
+        %{num_rows: 1} =
+          Repo.query!("UPDATE dek_rotation_progress SET heartbeat_at = $2 WHERE user_id = $1", [
+            Ecto.UUID.dump!(user.id),
+            at
+          ])
+      end)
+    end
+
+    defp set_state!(job, state) do
+      {1, _} = Repo.update_all(from(j in Oban.Job, where: j.id == ^job.id), set: [state: state])
+    end
+
+    defp standby(user) do
+      Repo.all(
+        from(j in Oban.Job,
+          where: j.worker == "Engram.Workers.RotateUserDek" and j.state == "scheduled",
+          where: fragment("?->>'user_id'", j.args) == ^user.id,
+          order_by: j.id
+        )
+      )
+    end
+
+    test "one job rotates once, slice after slice", %{user: user} do
+      Engram.Fixtures.insert_vault!(user, "Rewarmed")
+      {:ok, _} = Oban.insert(RotateUserDek.new(%{"user_id" => user.id}))
+
+      # One at a time, as the queue runs them. The second is the standby,
+      # which finds nothing left to do.
+      assert %{success: 2, snoozed: snoozed, failure: 0} = drain_all()
+
+      # The re-warm is queued right after a saved position, where a slice ends.
+      assert_enqueued(worker: Engram.Workers.BackfillCrdtHead)
+
+      assert snoozed > 3
+      assert row(user).dek_version == 2
+      assert row(user).dek_rotation_locked_at == nil
+    end
+
+    test "a job whose rotation another job finished does not start a second", %{user: user} do
+      job = first_slice!(user)
+      assert %{"resume" => true} = Repo.reload!(job).args
+
+      assert :ok = Engram.Crypto.UserDekRotation.rotate_user(user.id)
+      assert row(user).dek_version == 2
+
+      assert %{success: 2} = drain(with_scheduled: true)
+      assert row(user).dek_version == 2
+      assert row(user).encrypted_dek_pending == nil
+    end
+
+    test "a job that may only resume starts nothing", %{user: user} do
+      assert :ok = perform_job(RotateUserDek, %{"user_id" => user.id, "resume" => true})
+      assert row(user).dek_version == 1
+      assert row(user).encrypted_dek_pending == nil
+    end
+
+    test "a killed job's rotation is finished by its standby, without the cron", %{user: user} do
+      job = first_slice!(user)
+      # Killed: the row says executing, the heartbeat has stopped.
+      set_state!(job, "executing")
+      heartbeat!(user, 700)
+      assert [%{args: %{"resume" => true}, scheduled_at: at}] = standby(user)
+      assert DateTime.diff(at, DateTime.utc_now(), :second) <= 120
+
+      assert %{success: success, failure: 0} = drain_all()
+      assert success >= 1
+      assert row(user).dek_version == 2
+
+      # Lifeline puts the dead job back later.
+      set_state!(job, "available")
+      assert %{success: 1} = drain()
+      assert row(user).dek_version == 2
+      assert row(user).encrypted_dek_pending == nil
+    end
+
+    test "a standby leaves a live run alone and looks again in 2 minutes", %{user: user} do
+      job = first_slice!(user)
+      set_state!(job, "executing")
+      heartbeat!(user, 5)
+
+      assert %{snoozed: 1} = drain(with_scheduled: true)
+      assert [%{scheduled_at: at}] = standby(user)
+      assert DateTime.diff(at, DateTime.utc_now(), :second) in 100..121
+      assert row(user).dek_version == 1
+    end
+
+    test "the cron replaces a lost standby, once", %{user: user} do
+      job = first_slice!(user)
+      set_state!(job, "executing")
+      [standby] = standby(user)
+      Repo.delete!(standby)
+      heartbeat!(user, 700)
+
+      assert :ok = perform_job(ReleaseRebuildHeld, %{})
+      assert :ok = perform_job(ReleaseRebuildHeld, %{})
+      assert [%{args: %{"resume" => true}}] = standby(user)
+
+      drain_all()
+      assert row(user).dek_version == 2
+    end
+
+    # A deploy, with a real Oban: the node stops while the job is mid-slice.
+    test "a node that stops hands over at once, without standby or cron", %{user: user} do
+      Application.put_env(:engram, :dek_rotation_slice_ms, 60_000)
+      on_exit(&Engram.Drainer.reset_draining_for_test/0)
+      test_pid = self()
+
+      :telemetry.attach(
+        "stop-mid-slice",
+        [:engram, :repo, :query],
+        fn _, _, %{query: query}, _ ->
+          if query =~ ~r/UPDATE "dek_rotation_progress".*"cursor"/s and !Process.get(:held) do
+            Process.put(:held, true)
+            send(test_pid, {:mid_slice, self()})
+
+            receive do
+              :go_on -> :ok
+            after
+              10_000 -> :ok
+            end
+          end
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach("stop-mid-slice") end)
+      {:ok, job} = Oban.insert(RotateUserDek.new(%{"user_id" => user.id}))
+
+      first = start_node!(:first_node)
+      assert_receive {:mid_slice, worker}, 10_000
+      :telemetry.detach("stop-mid-slice")
+
+      # The order of a real stop: prep_stop, then the supervision tree.
+      Engram.Application.prep_stop(nil)
+      stopping = Task.async(fn -> Supervisor.stop(first) end)
+      send(worker, :go_on)
+      Task.await(stopping, 15_000)
+
+      assert %{state: "scheduled", args: %{"resume" => true}} = Repo.reload!(job)
+      assert row(user).encrypted_dek_pending
+      assert row(user).dek_version == 1
+
+      # Neither may help.
+      Repo.delete_all(from(j in Oban.Job, where: j.id != ^job.id))
+      Engram.Drainer.reset_draining_for_test()
+      second = start_node!(:second_node)
+
+      done? =
+        Enum.any?(1..100, fn _ ->
+          Process.sleep(100)
+          row(user).dek_version == 2
+        end)
+
+      Supervisor.stop(second)
+      assert done?
+      assert row(user).dek_rotation_locked_at == nil
+    end
+
+    defp start_node!(name) do
+      {:ok, pid} =
+        Oban.start_link(
+          name: name,
+          repo: Repo,
+          queues: [crypto_backfill: 1],
+          # Not `false`: that also turns off the staging of scheduled jobs.
+          plugins: [],
+          testing: :disabled,
+          notifier: Oban.Notifiers.PG,
+          peer: Oban.Peers.Isolated,
+          stage_interval: 50,
+          shutdown_grace_period: 10_000
+        )
+
+      pid
+    end
+
+    test "the cron queues nothing without an unfinished rotation" do
+      assert :ok = perform_job(ReleaseRebuildHeld, %{})
+      assert [] = all_enqueued(worker: RotateUserDek)
+    end
+
+    test "the rebuild does not hold a rotation that has started", %{user: user} do
+      first_slice!(user)
+      Engram.ServiceConfig.put_override(:index_rebuild, "on")
+
+      assert %{success: 2} = drain_all()
+      assert row(user).dek_version == 2
     end
   end
 
