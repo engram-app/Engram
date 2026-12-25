@@ -16,7 +16,9 @@ successor; no per-sweep cap) selects notes whose stamp is behind and sends
 them to the cheapest worker that brings them current. It queues
 `RebuildStaleNote` and `RefreshKeywordVectors` only while
 `Rebuild.qdrant_open?/0` holds; with the gate shut it skips them and the
-next chained run asks again.
+next chained run asks again. While 5,000 `RebuildStaleNote` jobs are pending
+it also skips the fleet version walk: that walk reads all of `notes` and, with
+a full queue, only re-stamps notes already queued.
 
 | Change | Bump | Stamp | Sweep sends to | Cost |
 |---|---|---|---|---|

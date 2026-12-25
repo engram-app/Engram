@@ -348,6 +348,44 @@ defmodule Engram.Workers.ReconcileEmbeddingsTest do
       assert Engram.Fixtures.raw_note!(skipped.id).embed_retry_after == nil
     end
 
+    # Prod 2026-12-25: with ~220k rebuilds queued, every 5-minute run walked
+    # all of `notes` and re-stamped the queued notes whose backoff had lapsed.
+    test "a full rebuild queue holds the version walk, which resumes once it drains" do
+      user = insert(:user)
+      lapsed = DateTime.add(DateTime.utc_now(), -60, :second)
+
+      [queued, waiting] =
+        for _ <- 1..2, do: current_note(user, chunker_version: nil, embed_retry_after: lapsed)
+
+      job = Oban.insert!(RebuildStaleNote.new(%{note_id: queued.id, user_id: user.id}))
+      edited = current_note(user, content_hash: "new")
+
+      {_, queries} =
+        QueryRecorder.record(fn ->
+          assert :ok = perform_job(ReconcileEmbeddings, %{"rebuild_backlog" => 1})
+        end)
+
+      # No id-window walk, no stamp, no new rebuild.
+      refute Enum.any?(queries, &(&1.sql =~ ~r/FROM "notes" AS n0 WHERE \(n0."id" > /))
+      assert [%{id: id}] = all_enqueued(worker: RebuildStaleNote)
+      assert id == job.id
+
+      for n <- [queued, waiting] do
+        stamp = Engram.Fixtures.raw_note!(n.id).embed_retry_after
+        assert DateTime.before?(stamp, DateTime.utc_now())
+      end
+
+      # An edit whose embed was lost is still found, and the chain goes on.
+      assert_enqueued(worker: EmbedNote, args: %{"note_id" => edited.id})
+      assert_enqueued(worker: ReconcileEmbeddings)
+
+      Repo.delete!(job)
+      assert :ok = perform_job(ReconcileEmbeddings, %{"rebuild_backlog" => 1})
+
+      rebuilt = for j <- all_enqueued(worker: RebuildStaleNote), do: j.args["note_id"]
+      assert Enum.sort(rebuilt) == Enum.sort([queued.id, waiting.id])
+    end
+
     # The kill switch: off, the sweep queues nothing and stamps nothing, so
     # the notes are still eligible the tick after it is turned back on.
     test "keyword_refresh off stops the keyword sweep; on resumes it" do

@@ -98,6 +98,15 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   @budget_users 20
   @budget_notes 200
 
+  # The fleet version walk waits while this many `RebuildStaleNote` jobs are
+  # pending. The walk reads every notes window and stamps every version-stale
+  # note whose backoff lapsed, queued or not: with ~220k notes queued for a
+  # two-day pass, that was 332 windows every 5 minutes and ~434k row rewrites
+  # an hour that queued nothing (prod 2026-12-25). Below it the walk tops the
+  # queue up and finds any lost job. At the pass's ~300 jobs a minute this
+  # many outlast three hops. Tests pass a smaller `"rebuild_backlog"` arg.
+  @rebuild_backlog 5_000
+
   # A chained run's delay, and the daily re-verify's hop limit: the cadence
   # and the throughput of the old 5-minute cron, only while work remains.
   @chain_seconds 300
@@ -338,8 +347,12 @@ defmodule Engram.Workers.ReconcileEmbeddings do
     # tiny table, every run, so a restore's plain kick sees its request.
     pending = Cursor.family(@version_check_pending)
 
-    %{open?: open?, qdrant_open?: qdrant_open?, version_term?: version_term?} =
-      gates(reverify?, pending != [])
+    %{
+      open?: open?,
+      qdrant_open?: qdrant_open?,
+      backlog?: backlog?,
+      version_term?: version_term?
+    } = gates(reverify?, pending, Map.get(args, "rebuild_backlog", @rebuild_backlog))
 
     version_stale =
       if version_term?, do: IndexVersions.stale_dynamic(versions), else: dynamic(false)
@@ -535,6 +548,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
       open?: open?,
       reverify?: reverify?,
       qdrant_open?: qdrant_open?,
+      backlog?: backlog?,
       version_term?: version_term?,
       pending: pending,
       scope: scope
@@ -542,9 +556,11 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   end
 
   # Whether a version rollout is open, whether the Qdrant gate lets per-note
-  # Qdrant work through (read only when this run would queue any), and so
-  # whether the version term and keyword top-up run.
-  defp gates(reverify?, version_check?) do
+  # Qdrant work through (read only when this run would queue any), whether the
+  # rebuild queue is still full (read only for a fleet walk), and so whether
+  # the version term and keyword top-up run.
+  defp gates(reverify?, pending, rebuild_backlog) do
+    version_check? = pending != []
     open? = not IndexVersions.done?()
     qdrant_open? = not (open? or reverify? or version_check?) or qdrant_open?()
 
@@ -554,10 +570,18 @@ defmodule Engram.Workers.ReconcileEmbeddings do
     # change at boot (`version_check/1`).
     # Not daily: that walk was the 04:02 slow statement (Job Load Audit
     # 2026-11-03).
+    walk? = (open? or version_check?) and qdrant_open?
+
+    # A restore's check reads its own vault alone, so it never waits.
+    backlog? =
+      walk? and version_scope(open?, pending) == :fleet and
+        Engram.Jobs.pending_count(RebuildStaleNote, rebuild_backlog) >= rebuild_backlog
+
     %{
       open?: open?,
       qdrant_open?: qdrant_open?,
-      version_term?: (open? or version_check?) and qdrant_open?
+      backlog?: backlog?,
+      version_term?: walk? and not backlog?
     }
   end
 
@@ -584,7 +608,10 @@ defmodule Engram.Workers.ReconcileEmbeddings do
       run.version_term? and run.scope == :fleet and
         sweep_keyword_stale(run.now, run.paid, run.page_size, run.versions)
 
-    more? = reverify_more? or keyword_more? or not run.qdrant_open?
+    # A requested check held back by the backlog is work left. An open
+    # rollout chains anyway.
+    held_check? = run.backlog? and run.pending != []
+    more? = reverify_more? or keyword_more? or not run.qdrant_open? or held_check?
     :ok = settle_version_check(run, more?)
     chain(args, run.open?, more?, run.pending != [])
   end
