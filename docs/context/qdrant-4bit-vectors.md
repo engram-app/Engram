@@ -187,7 +187,7 @@ searches can miss it for those minutes.
 
 Once every node runs the new release, delete `dense4` to free its disk and
 memory, from a remote console on staging: `Engram.Vector.Qdrant.drop_vector(
-"engram_notes", "dense4", Engram.Vector.Qdrant.server_version())`. Until then the
+"obsidian_notes", "dense4", Engram.Vector.Qdrant.server_version())`. Until then the
 metrics count its memory under `dense`.
 
 ## Not proven
