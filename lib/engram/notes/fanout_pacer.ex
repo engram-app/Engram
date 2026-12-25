@@ -150,16 +150,8 @@ defmodule Engram.Notes.FanoutPacer do
 
   @impl true
   def init(:ok) do
-    _ =
-      for table <- [@table, @queued] do
-        :ets.new(table, [
-          :named_table,
-          :public,
-          :set,
-          read_concurrency: true,
-          write_concurrency: true
-        ])
-      end
+    opts = [:named_table, :public, :set, read_concurrency: true, write_concurrency: true]
+    Enum.each([@table, @queued], &:ets.new(&1, opts))
 
     _ = Process.send_after(self(), :sweep, sweep_interval_ms())
     {:ok, %{queues: %{}, draining: false}}
