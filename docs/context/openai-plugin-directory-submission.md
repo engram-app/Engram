@@ -1,9 +1,9 @@
 # Context Doc: OpenAI (ChatGPT) Plugin Directory Submission
 
-_Last verified: 2026-10-03_
+_Last verified: 2026-12-25_
 
 ## Status
-Working. Submitted for review; domain verification and reviewer login both pass.
+Published in the ChatGPT plugin directory (confirmed by Todd, 2026-12-23). Domain verification and reviewer login both pass. Listing work for the other directories: Engram#3299.
 
 ## What This Is
 How Engram is packaged and submitted to the ChatGPT plugin directory, plus the traps hit on the way: duplicate-plugin MCP URL lock, domain verification through the MCP host, and a reviewer login that must not ask for any code.

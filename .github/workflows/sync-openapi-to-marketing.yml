@@ -1,8 +1,9 @@
-name: Sync OpenAPI spec to marketing
+name: Sync API and MCP tool docs to marketing
 
-# When the canonical spec changes on main, open a PR in engram-marketing
-# updating the copy the docs site renders. The backend is the source of
-# truth (openapi.json is drift-gated in CI on PRs); this just propagates it.
+# When the API spec or the MCP tool list changes on main, open a PR in
+# engram-marketing updating the docs site. The backend is the source of
+# truth (openapi.json and mcp-tools.json are drift-gated in CI on PRs);
+# this just propagates them.
 #
 # Mirrors the engram-infra image-bump job in verify.yml: App token →
 # checkout target repo → edit file → peter-evans/create-pull-request.
@@ -16,7 +17,7 @@ name: Sync OpenAPI spec to marketing
 on:
   push:
     branches: [main]
-    paths: ["openapi.json"]
+    paths: ["openapi.json", "mcp-tools.json"]
 
 # Serialize overlapping merges so two rapid spec changes don't race on the
 # shared bot branch.
@@ -32,7 +33,7 @@ jobs:
     environment: release  # release credentials; admits main + release-v* only
     runs-on: [self-hosted, linux, x64, isolated]
     steps:
-      - name: Checkout backend (for openapi.json)
+      - name: Checkout backend (for openapi.json and mcp-tools.json)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Generate engram-marketing App installation token
@@ -57,8 +58,13 @@ jobs:
           # triggers GitHub's "Duplicate header: Authorization" 400.
           persist-credentials: false
 
-      - name: Copy spec into marketing
-        run: cp openapi.json marketing/src/openapi/engram.json
+      # The runner's own bun, not setup-bun: that rewrites the shared binary
+      # under other jobs. The script has no dependencies to install.
+      - name: Copy both into marketing and write the tools page
+        run: |
+          cp openapi.json marketing/src/openapi/engram.json
+          cp mcp-tools.json marketing/src/mcp/tools.json
+          bun marketing/scripts/gen-mcp-tools.ts
 
       - name: Open / update PR in engram-marketing
         id: open-pr
@@ -75,20 +81,20 @@ jobs:
           # blocks at merge with "Commits must have verified signatures."
           sign-commits: true
           commit-message: |
-            docs: sync OpenAPI spec from backend
+            docs: sync API and MCP docs from backend
 
             Automated sync from engram-app/Engram@${{ github.sha }}.
-          title: "docs: sync OpenAPI spec from backend"
+          title: "docs: sync API and MCP docs from backend"
           body: |
-            Automated sync of `src/openapi/engram.json` from the backend's
-            generated OpenAPI spec.
+            Automated sync of `src/openapi/engram.json` and
+            `src/mcp/tools.json` from the backend, with the MCP tools page
+            generated from the second.
 
             Source commit: ${{ github.repository }}@${{ github.sha }}
 
-            The backend is the source of truth (`openapi.json`, drift-gated
-            in CI). This PR updates the copy the docs site renders at
-            `/docs/api`. Marketing CI (Build) validates the spec renders;
-            merge to deploy.
+            The backend is the source of truth (both files are drift-gated
+            in its CI). This PR updates `/docs/api` and `/docs/mcp/tools`.
+            Marketing CI (Build) validates both render; merge to deploy.
           labels: |
             automated
             docs
