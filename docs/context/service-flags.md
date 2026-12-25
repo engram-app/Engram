@@ -16,7 +16,7 @@ Exactly the schema's properties (`Overrides.flag_keys/0`; change both
 together): `keyword_reconcile`, `client_logs_stop_writes`, `plugin_floor_enabled`,
 `plugin_floor`, `paused_accounts`, `folder_path_hash_drop`,
 `notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `notes_path_contract`, `path_write_stop`, `chunks_write_stop`, `analytics_raw_retention`, `body_drift_audit`, `body_audit_leftovers`, `canvas_shape_heal`, `index_duplicate_heal`, `reindex_c3`, `index_key_swap`, `index_window_abort`, `keyword_read`, `keyword_sparse_write`, `index_rebuild`, `rebuild_max_disk_percent`, `rebuild_report`, `account_export`, `keyword_vector_drop`, `keyword_vector_drop_confirm`, `dense4_add`, `dense4_write`, `dense4_fill`, `dense4_fill_points_per_s`, `dense4_read`, `dense4_oversampling`, `dense4_hnsw_ef`, `dense4_create`, `dense4_shadow` (a number from 0 to 1), `dense_vector_drop`, `dense_vector_drop_confirm`, `empty_point_skip`, `empty_point_purge`, `empty_point_purge_confirm`, and the other DataMigration kill switches
-(`attachment_name_key`, `folder_table_backfill`, `name_terms_backfill`, `note_meta_backfill`,
+(`attachment_name_key`, `attachment_reseal` with its `_scope`, `_per_s` and `_undo`, `folder_table_backfill`, `name_terms_backfill`, `note_meta_backfill`,
 `note_name_backfill`, `root_refs`; `FlagKeysTest` fails on any DataMigration kill switch left out). One map in `Overrides` (`@flags`) holds
 them and marks the flags-only ones, so a flags-only key cannot miss the flag-key list. Every key is optional; absent means the
 env value (app config / runtime.exs), then the caller's code default. Values are checked with the same validator
@@ -51,6 +51,12 @@ can set it.
 canvas heal: the `CanvasShape` DataMigration sweep and the bind-time seed (a
 board only the stored body holds) in `Engram.Notes.CanvasHeal` (docs/context/rest-canvas-empty-on-device.md). Turn it
 on only by a reviewed flags PR, after a staging proof.
+
+`attachment_reseal` (boolean, default OFF, DB row fallback on self-host) re-seals
+format 1 attachments as format 2. `attachment_reseal_scope` (`admins`, the
+default, or `all`) says whose files, `attachment_reseal_per_s` (1..20, default 1)
+how fast, and `attachment_reseal_undo` (boolean, default OFF) holds it and puts
+the files back (docs/context/attachment-reseal.md).
 
 `index_duplicate_heal` (boolean, default OFF, DB row fallback on self-host) lets
 the index projection remove a note's extra index paths, keeping the one its row

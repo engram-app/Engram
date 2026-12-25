@@ -65,6 +65,13 @@ defmodule Engram.Jobs do
       period: :infinity,
       states: [:available, :scheduled, :retryable]
     ],
+    # One attachment re-seal (or undo) chain at a time; a hop inserts its own
+    # successor while executing.
+    Engram.Workers.ResealAttachments => [
+      fields: [:worker],
+      period: :infinity,
+      states: [:available, :scheduled, :retryable]
+    ],
     # One paced name-terms backfill chain at a time; a hop inserts its own
     # successor while executing.
     Engram.Workers.BackfillNameTerms => [

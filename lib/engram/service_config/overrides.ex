@@ -215,6 +215,15 @@ defmodule Engram.ServiceConfig.Overrides do
     # expire. Also off while `STORAGE_STAGING_BUCKET` is unset. Turn on only
     # once the staging bucket's policy lets a presigned GET read `downloads/`.
     mcp_direct_downloads: :boolean,
+    # Format 1 attachments re-sealed as format 2
+    # (`Engram.DataMigrations.AttachmentReseal`), default OFF. On, it takes
+    # `attachment_reseal_scope`'s users: `admins` (the default) or `all`.
+    # `attachment_reseal_undo` (default off) puts re-sealed files back while
+    # their old object is kept, and holds the re-seal.
+    attachment_reseal: :boolean,
+    attachment_reseal_scope: {:enum, ~w(admins all)},
+    attachment_reseal_per_s: {:integer, 1..20},
+    attachment_reseal_undo: :boolean,
     # The daily embed token ceiling's kill switch (`Engram.EmbedCeiling`),
     # default on; off is the uncapped behaviour from before it.
     embed_daily_ceiling: :boolean,
@@ -427,6 +436,10 @@ defmodule Engram.ServiceConfig.Overrides do
     # ServiceConfig key) is a flag key too, so a prod stop is a reviewed
     # flags PR, never an rpc. FlagKeysTest fails on any one left out.
     attachment_name_key: :db_fallback,
+    attachment_reseal: :db_fallback,
+    attachment_reseal_scope: :db_fallback,
+    attachment_reseal_per_s: :db_fallback,
+    attachment_reseal_undo: :db_fallback,
     note_name_key: :db_fallback,
     note_path_blank: :db_fallback,
     folder_table_backfill: :db_fallback,

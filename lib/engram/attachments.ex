@@ -1221,7 +1221,7 @@ defmodule Engram.Attachments do
 
     case Storage.adapter().get(key) do
       {:ok, ciphertext} ->
-        decrypt(att, ciphertext, user)
+        open_whole(att, ciphertext, user)
 
       {:error, :not_found} ->
         :ok = reconcile_blobs(att)
@@ -4093,7 +4093,12 @@ defmodule Engram.Attachments do
   # mutate the caller's). Read paths use this before any DEK derivation.
   defp fresh_user(user), do: Crypto.fresh_user(user)
 
-  defp decrypt(%Attachment{content_nonce: nonce} = att, ciphertext, user) do
+  @doc false
+  # A format 1 object opened whole: `att` with its plaintext in `content`.
+  # Shared by the read path and the re-seal (`Engram.Attachments.Reseal`).
+  @spec open_whole(Attachment.t(), binary(), map()) ::
+          {:ok, Attachment.t()} | {:error, :decrypt_failed}
+  def open_whole(%Attachment{content_nonce: nonce} = att, ciphertext, user) do
     aad =
       if is_integer(att.dek_version) and att.dek_version >= 2,
         do: Crypto.aad_for_row(:attachments, :content, att.id),

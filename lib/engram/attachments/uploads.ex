@@ -939,7 +939,7 @@ defmodule Engram.Attachments.Uploads do
           # duplicate concurrent complete (or an abort that got there first)
           # finds no open session and rolls back.
           with :ok <- mark_completed(user, vault, up, id),
-               :ok <- same_base(seal_base, existing) do
+               :ok <- same_base(recorded_base(seal_base, user, vault, up), existing) do
             # A different row won the path since start (a single-request upload,
             # or the claimed row was deleted): bind the file key to the winner's
             # id. A 32-byte rewrap, not a re-encrypt.
@@ -987,6 +987,41 @@ defmodule Engram.Attachments.Uploads do
   # still be the base complete recorded, `{id, storage_key}` (a content
   # write always moves `storage_key`; a verdict, a move or a touch moves
   # only `seq`), or none for none. Else a newer write won: `:superseded`.
+  # Read here, not from the caller's struct: a re-seal of the same content
+  # moves the base along (`move_seal_base/4`), under the same path lock.
+  defp recorded_base(:none, _user, _vault, _up), do: :none
+
+  defp recorded_base(:recorded, user, vault, %Upload{id: id}) do
+    Repo.with_tenant!(user.id, fn ->
+      Repo.one!(
+        from(u in scoped(user, vault),
+          where: u.id == ^id,
+          select: {u.seal_base_id, u.seal_base_storage_key}
+        )
+      )
+    end)
+  end
+
+  @doc false
+  # For a write that moves a live row to another object holding the SAME
+  # content (`Engram.Attachments.Reseal`): an upload already waiting to
+  # replace that row still replaces it. Inside the caller's tenant
+  # transaction, which holds the row's path lock.
+  @spec move_seal_base(Ecto.UUID.t(), Ecto.UUID.t(), String.t(), String.t()) :: :ok
+  def move_seal_base(user_id, attachment_id, old_key, new_key) do
+    _ =
+      Repo.update_all(
+        from(u in Upload,
+          where:
+            u.user_id == ^user_id and u.seal_base_id == ^attachment_id and
+              u.seal_base_storage_key == ^old_key and is_nil(u.completed_at)
+        ),
+        set: [seal_base_storage_key: new_key]
+      )
+
+    :ok
+  end
+
   defp same_base(:none, _existing), do: :ok
   defp same_base({nil, nil}, nil), do: :ok
   defp same_base({id, key}, %Attachment{id: id, storage_key: key}), do: :ok

@@ -193,7 +193,12 @@ defmodule Engram.Backfill.IdWindows do
   `:from` (a `t:cursor/0`) resumes a walk: the fleet walk after that key,
   or the per-user walk at that user, after that key, then every later user.
   """
-  @spec reduce_all(module(), term(), (list(), ctx(), term() -> step_result()), keyword()) ::
+  @spec reduce_all(
+          Ecto.Queryable.t(),
+          term(),
+          (list(), ctx(), term() -> step_result()),
+          keyword()
+        ) ::
           result()
   def reduce_all(schema, acc, fun, opts \\ []) do
     {from_user, from_after} = Keyword.get(opts, :from) || {nil, nil}

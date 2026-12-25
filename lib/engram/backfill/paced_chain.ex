@@ -50,7 +50,7 @@ defmodule Engram.Backfill.PacedChain do
   `:writes`, `:started_ms`, `:clock` and `:sleep`, and `IdWindows.reduce/5`'s `:batch_size` and
   `:fun_in_tenant`.
   """
-  @spec walk(module(), cursor(), acc, (list(), IdWindows.ctx(), acc -> acc), keyword()) ::
+  @spec walk(Ecto.Queryable.t(), cursor(), acc, (list(), IdWindows.ctx(), acc -> acc), keyword()) ::
           {:stopped, cursor(), acc} | {:walked, acc} | {:aborted, acc}
         when acc: term()
   def walk(schema, from, acc, step, opts) do

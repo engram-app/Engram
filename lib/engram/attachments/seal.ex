@@ -432,7 +432,7 @@ defmodule Engram.Attachments.Seal do
       sealed = %{up | storage_key: up.sealed_key, storage_version_id: up.sealed_version_id}
 
       case Uploads.commit(user, vault, sealed, file_key, hash,
-             seal_base: {up.seal_base_id, up.seal_base_storage_key},
+             seal_base: :recorded,
              verified: verified?
            ) do
         {:ok, _att} ->

@@ -19,6 +19,8 @@ defmodule Engram.Attachments.StagedTest do
   alias Engram.Attachments
   alias Engram.Attachments.Attachment
   alias Engram.Attachments.Direct
+  alias Engram.Attachments.Reseal
+  alias Engram.Attachments.ResealRecord
   alias Engram.Attachments.Seal
   alias Engram.Attachments.Upload
   alias Engram.Attachments.Uploads
@@ -966,5 +968,58 @@ defmodule Engram.Attachments.StagedTest do
       )
 
     :ok
+  end
+
+  describe "a re-seal of the file an upload is waiting to replace" do
+    setup %{user: user, vault: vault} do
+      :ok = HookedStorage.install()
+      old = Engram.Fixtures.v1_attachment!(user, vault, "a.csv", "old bytes")
+      %{old: old, bytes: big()}
+    end
+
+    test "before the seal: the upload still wins", ctx do
+      %{user: user, vault: vault, old: old, bytes: bytes} = ctx
+      id = stage!(user, vault, bytes, "a.csv")
+      assert :ok = Reseal.convert(old.id, user.id)
+
+      assert :ok = seal(id)
+      assert %{completed_at: %DateTime{}, superseded_at: nil} = session(id)
+      assert :ok = run_verify(Repo.get!(Attachment, old.id, skip_tenant_check: true))
+      assert read!(user, vault, "a.csv") == bytes
+    end
+
+    test "undone before the seal: the upload still wins", ctx do
+      %{user: user, vault: vault, old: old, bytes: bytes} = ctx
+      assert :ok = Reseal.convert(old.id, user.id)
+
+      rec =
+        Repo.get_by!(ResealRecord, [attachment_id: old.id], skip_tenant_check: true)
+
+      id = stage!(user, vault, bytes, "a.csv")
+      assert :ok = Reseal.revert(rec.id, user.id)
+
+      assert :ok = seal(id)
+      assert %{completed_at: %DateTime{}, superseded_at: nil} = session(id)
+      assert :ok = run_verify(Repo.get!(Attachment, old.id, skip_tenant_check: true))
+      assert read!(user, vault, "a.csv") == bytes
+    end
+
+    test "between the seal's load and its commit: the upload still wins", ctx do
+      %{user: user, vault: vault, old: old} = ctx
+      id = stage!(user, vault, "new bytes", "a.csv")
+      test = self()
+
+      # A small file: its read-back, after the seal loaded its session.
+      HookedStorage.hook({:get_range_version, 4}, fn _ ->
+        HookedStorage.unhook({:get_range_version, 4})
+        send(test, {:reseal, Reseal.convert(old.id, user.id)})
+        :pass
+      end)
+
+      assert :ok = seal(id)
+      assert_received {:reseal, :ok}
+      assert %{completed_at: %DateTime{}, superseded_at: nil} = session(id)
+      assert read!(user, vault, "a.csv") == "new bytes"
+    end
   end
 end
