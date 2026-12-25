@@ -123,7 +123,7 @@ export default {
 	"New note": "Ghi chú mới",
 	Edited: "Đã chỉnh sửa",
 	"Renamed or moved": "Đã đổi tên hoặc di chuyển",
-	"And {count} other notes": { other: "Và {count} ghi chú khác" },
+	"And {count} other notes": { one: "Và {count} ghi chú khác", other: "Và {count} ghi chú khác" },
 	"Billing history": "Lịch sử thanh toán",
 	"No transactions yet.": "Chưa có giao dịch nào.",
 	Date: "Ngày",
