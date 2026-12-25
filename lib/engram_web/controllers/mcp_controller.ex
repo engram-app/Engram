@@ -15,6 +15,7 @@ defmodule EngramWeb.McpController do
   alias Engram.DailyBudget
   alias Engram.JsonStrings.Text
   alias Engram.Logger.Metadata
+  alias Engram.MCP.Citations
   alias Engram.MCP.Handlers
   alias Engram.MCP.Prompts
   alias Engram.MCP.Resources
@@ -773,8 +774,8 @@ defmodule EngramWeb.McpController do
   # per-vault check stays at call time: a credential that can write SOME vault
   # lists the write tools. No plan gate: API keys write on every tier (#1974).
   defp dispatch(conn, "tools/list", _params) do
-    replaced = if Tools.overlap?() and chatgpt?(conn), do: Tools.wire_replaced(), else: []
-    tools = Tools.wire_list() ++ replaced
+    extras = if Tools.chatgpt_extras?() and chatgpt?(conn), do: Tools.wire_chatgpt(), else: []
+    tools = Tools.wire_list() ++ extras
 
     tools =
       if read_only_grant?(conn),
@@ -1394,7 +1395,7 @@ defmodule EngramWeb.McpController do
   # import_chat_files waits for the job it enqueues: inside a transaction the
   # job stays invisible until the wait ends, with the vault's gate held.
   # get_attachment_download_target waits the same way for its copy job.
-  @no_request_txn ~w(search_notes suggest_folder delete_folder rename_note rename_folder
+  @no_request_txn ~w(search_notes search suggest_folder delete_folder rename_note rename_folder
                      move_item delete_item restore_deleted import_chat_files
                      get_attachment_download_target)
 
@@ -1661,6 +1662,27 @@ defmodule EngramWeb.McpController do
   defp dispatch_tool(%{name: "send_feedback"} = tool, user, args, conn) do
     ua = conn |> get_req_header("user-agent") |> List.first()
     call_tool(tool, user, [], Map.put(args, "user_agent", ua))
+  end
+
+  # ChatGPT's `search` and `fetch` (`Engram.MCP.Citations`). The vault comes
+  # from the id, and goes through the same scope check as a named one.
+  defp dispatch_tool(%{name: name} = tool, user, args, conn) when name in ~w(search fetch) do
+    cond do
+      not Citations.enabled?() ->
+        error_result("#{name} is not available on this server")
+
+      name == "search" ->
+        search_across_accessible(tool, user, args, conn)
+
+      true ->
+        case Citations.parse_id(args["id"]) do
+          {:ok, ref} ->
+            resolve_and_call(tool, user, %{"vault_id" => ref.vault_id, ref: ref}, conn)
+
+          {:error, err} ->
+            error_result(err)
+        end
+    end
   end
 
   # `list_vaults` and `set_vault` don't operate on a single vault's contents, so

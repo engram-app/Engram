@@ -165,6 +165,13 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     assert {:error, _} = Overrides.validate(:mcp_chatgpt_old_tools, "off")
   end
 
+  test "the search and fetch flag is a typed flag key with a DB fallback, default off" do
+    assert {:ok, :mcp_search_fetch} = Overrides.flag_key("mcp_search_fetch")
+    refute :mcp_search_fetch in Overrides.flags_only()
+    assert {:error, _} = Overrides.validate(:mcp_search_fetch, "on")
+    refute Engram.MCP.Citations.enabled?()
+  end
+
   test "the ChatGPT file import flag is a typed flag key with a DB fallback, default off" do
     assert {:ok, :mcp_file_params} = Overrides.flag_key("mcp_file_params")
     refute :mcp_file_params in Overrides.flags_only()

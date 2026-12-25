@@ -104,12 +104,7 @@ defmodule Engram.MCP.Handlers do
   def handle("search_notes", user, {:cross_vault, vaults}, args) do
     names = Map.new(vaults, &{to_string(&1.id), &1.name})
 
-    opts =
-      Keyword.merge(build_search_opts(args),
-        cross_vault: true,
-        allow_cross_vault: true,
-        vault_ids: Enum.map(vaults, &to_string(&1.id))
-      )
+    opts = Keyword.merge(build_search_opts(args), cross_vault_opts(vaults))
 
     case search_kind(args) do
       {:ok, :recent} ->
@@ -1755,6 +1750,14 @@ defmodule Engram.MCP.Handlers do
       do: Keyword.put(opts, :diversity, args["diversity"]),
       else: opts
   end
+
+  @doc "Search options that span exactly `vaults`, the credential's set."
+  def cross_vault_opts(vaults),
+    do: [
+      cross_vault: true,
+      allow_cross_vault: true,
+      vault_ids: Enum.map(vaults, &to_string(&1.id))
+    ]
 
   @doc "Map the MCP `mode` arg to a Search mode (unknown → :hybrid)."
   def search_mode(args), do: Search.parse_mode(args["mode"])
