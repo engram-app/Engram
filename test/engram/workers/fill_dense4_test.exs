@@ -36,19 +36,19 @@ defmodule Engram.Workers.FillDense4Test do
   defp off(flag), do: ServiceConfig.put_override(flag, false)
   defp id(n), do: n |> Integer.to_string() |> String.pad_leading(4, "0")
   defp old_points(n), do: Map.new(1..n//1, &{id(&1), %{"dense" => @old}})
-  defp both(vector), do: %{"dense" => vector, "dense4" => vector}
+  defp both(vector), do: %{"dense" => vector, "dense4_512" => vector}
 
   defp store(n, state \\ %{}),
-    do: Store.start(Map.merge(%{vectors: ["dense", "dense4"], points: old_points(n)}, state))
+    do: Store.start(Map.merge(%{vectors: ["dense", "dense4_512"], points: old_points(n)}, state))
 
   defp copying, do: on([:dense4_write, :dense4_fill])
-  defp state, do: Cursor.get("dense4_fill")["state"]
+  defp state, do: Cursor.get("dense4_512_fill")["state"]
 
   # The vector is on disk, and every node has written both for 10 minutes.
   defp waited do
     now = System.system_time(:second)
     assert {:snooze, 60} = FillDense4.run(now: now)
-    if Cursor.get("dense4_fill")["dual_at"] == nil, do: FillDense4.run(now: now)
+    if Cursor.get("dense4_512_fill")["dual_at"] == nil, do: FillDense4.run(now: now)
     now + 600
   end
 
@@ -68,7 +68,7 @@ defmodule Engram.Workers.FillDense4Test do
       store(3)
       assert :ok = FillDense4.run()
       assert requests() == []
-      assert Cursor.get("dense4_fill") == nil
+      assert Cursor.get("dense4_512_fill") == nil
     end
 
     test "a write stores and a search reads the 16-bit vector only, with today's params" do
@@ -99,7 +99,7 @@ defmodule Engram.Workers.FillDense4Test do
       on([:dense4_read])
       copying()
       assert :ok = FillDense4.run(now: waited())
-      assert DenseVectors.read_name(@col) == "dense4"
+      assert DenseVectors.read_name(@col) == "dense4_512"
 
       # The collection comes back from a backup made before the add.
       clear()
@@ -107,14 +107,14 @@ defmodule Engram.Workers.FillDense4Test do
       off(:dense4_fill)
       on([:dense4_add])
       assert :ok = FillDense4.run()
-      assert Store.get(store).vectors == ["dense", "dense4"]
+      assert Store.get(store).vectors == ["dense", "dense4_512"]
       assert DenseVectors.read_name(@col) == "dense"
 
       on([:dense4_fill])
       now = waited()
       assert Store.get(store).on_disk
       assert :ok = FillDense4.run(now: now)
-      assert DenseVectors.read_name(@col) == "dense4"
+      assert DenseVectors.read_name(@col) == "dense4_512"
     end
 
     test "adds it once, as turbo4 with the 16-bit one's shape" do
@@ -124,13 +124,16 @@ defmodule Engram.Workers.FillDense4Test do
       assert :ok = FillDense4.run()
 
       assert [body] =
-               for({"PUT", "/collections/engram_notes/vectors/dense4", b} <- requests(), do: b)
+               for(
+                 {"PUT", "/collections/engram_notes/vectors/dense4_512", b} <- requests(),
+                 do: b
+               )
 
       assert body == %{
                "dense" => %{"size" => 4, "distance" => "Cosine", "datatype" => "turbo4"}
              }
 
-      assert Store.get(store).vectors == ["dense", "dense4"]
+      assert Store.get(store).vectors == ["dense", "dense4_512"]
     end
 
     test "is refused without disk headroom and on an older server" do
@@ -169,7 +172,7 @@ defmodule Engram.Workers.FillDense4Test do
     assert Enum.all?(Store.points(store), fn {_, v} -> v == both(@old) end)
 
     assert %{"state" => "verified", "on_disk" => true, "copied" => 150} =
-             Cursor.get("dense4_fill")
+             Cursor.get("dense4_512_fill")
   end
 
   test "waits 10 minutes from the moment every node writes both" do
@@ -180,7 +183,7 @@ defmodule Engram.Workers.FillDense4Test do
 
     behind = [peers: fn -> [@peer] end, multicall: fn [@peer] -> [{:ok, 0}] end]
     assert {:snooze, 60} = FillDense4.run([now: now] ++ behind)
-    assert Cursor.get("dense4_fill")["dual_at"] == nil
+    assert Cursor.get("dense4_512_fill")["dual_at"] == nil
     # The wait is over again, from the start.
     assert {:snooze, 60} = FillDense4.run(now: now)
     assert {:snooze, 60} = FillDense4.run(now: now + 599)
@@ -267,7 +270,7 @@ defmodule Engram.Workers.FillDense4Test do
     now = waited()
 
     assert {:snooze, 1} = FillDense4.run(now: now, hop_ms: -1)
-    assert %{"offset" => "0065", "copied" => 64} = Cursor.get("dense4_fill")
+    assert %{"offset" => "0065", "copied" => 64} = Cursor.get("dense4_512_fill")
     requests()
     assert :ok = FillDense4.run(now: now)
     assert Enum.all?(Store.points(store), fn {_, v} -> v == both(@old) end)
@@ -280,9 +283,9 @@ defmodule Engram.Workers.FillDense4Test do
     store = store(150)
     copying()
     now = waited()
-    row = Cursor.get("dense4_fill")
+    row = Cursor.get("dense4_512_fill")
     assert {:snooze, 1} = FillDense4.run(now: now, hop_ms: -1)
-    Cursor.put("dense4_fill", row)
+    Cursor.put("dense4_512_fill", row)
     # An edit after the copy, before the walk comes by again.
     assert :ok = upsert(id(1), @new)
     requests()
@@ -297,7 +300,7 @@ defmodule Engram.Workers.FillDense4Test do
 
     assert sent == Enum.map(65..150, &id/1)
     assert Store.points(store)[id(1)] == both(@new)
-    assert Enum.all?(Store.points(store), fn {_, v} -> is_map_key(v, "dense4") end)
+    assert Enum.all?(Store.points(store), fn {_, v} -> is_map_key(v, "dense4_512") end)
   end
 
   test "a failed page keeps the place and is tried again" do
@@ -317,7 +320,7 @@ defmodule Engram.Workers.FillDense4Test do
 
     for behind <- [%{used: 76}, %{status: "yellow"}] do
       clear()
-      Cursor.reset("dense4_fill")
+      Cursor.reset("dense4_512_fill")
       store = store(3, behind)
       now = waited()
       assert {:snooze, 60} = FillDense4.run(now: now)
@@ -334,11 +337,11 @@ defmodule Engram.Workers.FillDense4Test do
       now = waited()
       assert DenseVectors.read_name(@col) == "dense"
       assert :ok = FillDense4.run(now: now)
-      assert DenseVectors.read_name(@col) == "dense4"
+      assert DenseVectors.read_name(@col) == "dense4_512"
 
       requests()
       assert {:ok, []} = Qdrant.search(@col, @new, user_id: Ecto.UUID.generate(), limit: 5)
-      assert [{_, _, %{"using" => "dense4", "params" => params}}] = requests()
+      assert [{_, _, %{"using" => "dense4_512", "params" => params}}] = requests()
       assert params["hnsw_ef"] == 512
       if q = params["quantization"], do: assert(q["oversampling"] == 4.0)
 
@@ -351,7 +354,7 @@ defmodule Engram.Workers.FillDense4Test do
       on([:dense4_read])
       copying()
       assert :ok = FillDense4.run(now: waited())
-      assert DenseVectors.read_name(@col) == "dense4"
+      assert DenseVectors.read_name(@col) == "dense4_512"
 
       off(:dense4_write)
       assert :ok = upsert(id(1), @new)
@@ -363,7 +366,7 @@ defmodule Engram.Workers.FillDense4Test do
       assert DenseVectors.read_name(@col) == "dense"
       assert :ok = FillDense4.run(now: waited())
       assert Store.points(store)[id(1)] == both(@new)
-      assert DenseVectors.read_name(@col) == "dense4"
+      assert DenseVectors.read_name(@col) == "dense4_512"
     end
 
     test "the hourly count takes it back when it finds a point without one" do
@@ -415,20 +418,129 @@ defmodule Engram.Workers.FillDense4Test do
       store = store(0)
       on([:dense4_write])
       assert :ok = upsert("a", @new)
-      Store.set(store, %{vectors: ["dense4"]})
+      Store.set(store, %{vectors: ["dense4_512"]})
       assert :ok = upsert("b", @new)
-      assert Store.points(store)["b"] == %{"dense4" => @new}
+      assert Store.points(store)["b"] == %{"dense4_512" => @new}
       # From then on no flag points anything at the vector that is gone.
       Enum.each([:dense4_write, :dense4_read], &off/1)
-      assert DenseVectors.read_name(@col) == "dense4"
-      assert DenseVectors.copy_names(@col) == ["dense4"]
+      assert DenseVectors.read_name(@col) == "dense4_512"
+      assert DenseVectors.copy_names(@col) == ["dense4_512"]
+    end
+  end
+
+  # The store refuses a vector of another size than its field's, as the server.
+  describe "the 4-bit vector holds the first 512 numbers" do
+    defp long(dims), do: Enum.map(1..dims, &(&1 / 1))
+
+    defp find(vector),
+      do: Qdrant.search(@col, vector, user_id: Ecto.UUID.generate(), limit: 5)
+
+    test "in the add, the fill, a write and a search, also after the delete" do
+      vector = long(1024)
+      first = Enum.take(vector, 512)
+
+      store =
+        store(0, %{
+          vectors: ["dense"],
+          dims: %{"dense" => 1024},
+          points: %{id(1) => %{"dense" => vector}}
+        })
+
+      on([:dense4_add, :dense4_read])
+      copying()
+      now = waited()
+      assert Store.get(store).dims == %{"dense" => 1024, "dense4_512" => 512}
+      assert :ok = FillDense4.run(now: now)
+      # Packed, as an index pass sends it.
+      assert :ok = upsert(id(2), Engram.Native.pack_f32(vector))
+
+      for {_id, held} <- Store.points(store),
+          do: assert(held == %{"dense" => vector, "dense4_512" => first})
+
+      assert {:ok, []} = find(vector)
+      assert {_, _, %{"using" => "dense4_512", "query" => query}} = List.last(requests())
+      assert query == first
+
+      off(:dense4_read)
+      assert {:ok, []} = find(vector)
+      assert {_, _, %{"using" => "dense", "query" => query}} = List.last(requests())
+      assert query == vector
+
+      # Deleted by another node. The 512 numbers read back are written again as
+      # they are: an unchanged chunk is not embedded again.
+      Store.set(store, %{vectors: ["dense4_512"], points: %{id(1) => %{"dense4_512" => first}}})
+      assert {:ok, [%{vector: back}]} = Qdrant.retrieve(@col, [id(1)], with_vector: true)
+      assert back == first
+      assert :ok = upsert(id(3), Engram.Native.pack_f32(back))
+      assert :ok = upsert(id(4), vector)
+      for {_id, held} <- Store.points(store), do: assert(held == %{"dense4_512" => first})
+      assert {:ok, []} = find(vector)
+    end
+
+    test "in the meaning half of a hybrid search" do
+      vector = long(1024)
+
+      query = fn using ->
+        opts = [using: using, user_id: Ecto.UUID.generate()]
+        body = Qdrant.hybrid_search_body(vector, %{indices: [1], values: [0.5]}, opts)
+        hd(body.searches).query
+      end
+
+      assert query.("dense4_512") == Enum.take(vector, 512)
+      assert query.("dense") == vector
+    end
+
+    test "or all of a shorter one" do
+      on([:dense4_add, :dense4_write])
+
+      for {dims, kept} <- [{300, 300}, {512, 512}, {768, 512}] do
+        clear()
+        store = store(0, %{vectors: ["dense"], dims: %{"dense" => dims}})
+        assert :ok = FillDense4.run()
+        assert Store.get(store).dims["dense4_512"] == kept
+        assert :ok = upsert("a", long(dims))
+        assert Store.points(store)["a"]["dense4_512"] == Enum.take(long(dims), kept)
+      end
+    end
+
+    # Staging's, made by the release before this one, whose nodes may still run.
+    test "beside an older `dense4` of 1,024, which is never written, read or trusted" do
+      vector = long(1024)
+
+      store =
+        store(0, %{
+          vectors: ["dense", "dense4"],
+          dims: %{"dense" => 1024, "dense4" => 1024},
+          points: %{id(1) => %{"dense" => vector, "dense4" => vector}}
+        })
+
+      old_row = %{"collection" => @col, "state" => "verified", "on_disk" => true}
+      Cursor.put("dense4_fill", old_row)
+
+      on([:dense4_read, :dense4_write])
+      assert :ok = upsert(id(2), vector)
+      assert Store.points(store)[id(2)] == %{"dense" => vector}
+      assert {:ok, []} = find(vector)
+      assert {_, _, %{"using" => "dense"}} = List.last(requests())
+
+      on([:dense4_add, :dense4_fill])
+      assert :ok = FillDense4.run(now: waited())
+      assert Store.get(store).vectors == ["dense", "dense4", "dense4_512"]
+
+      for {_id, held} <- Store.points(store),
+          do: assert(held["dense4_512"] == Enum.take(vector, 512))
+
+      assert DenseVectors.read_name(@col) == "dense4_512"
+      assert Cursor.get("dense4_fill") == old_row
+      # What the fill asks a node, so one of the older release counts as behind.
+      refute function_exported?(DenseVectors, :dual_writes, 0)
     end
   end
 
   test "a node that remembers both vectors finds the drop, even with every flag off" do
     store = store(0)
     assert DenseVectors.read_name(@col) == "dense"
-    Store.set(store, %{vectors: ["dense4"]})
+    Store.set(store, %{vectors: ["dense4_512"]})
 
     # A minute later.
     key = {Qdrant.base_url(), @col}
@@ -436,7 +548,7 @@ defmodule Engram.Workers.FillDense4Test do
     :ok = Engram.Cache.put(:qdrant_keyword_vector, key, {known, at - 60_000})
 
     assert DenseVectors.read_name(@col) == "dense"
-    assert eventually(fn -> DenseVectors.read_name(@col) == "dense4" end)
+    assert eventually(fn -> DenseVectors.read_name(@col) == "dense4_512" end)
   end
 
   test "a stored vector is still read back right after the 16-bit one was dropped" do
@@ -446,7 +558,7 @@ defmodule Engram.Workers.FillDense4Test do
     assert vector == @old
 
     # Dropped by another node; this one still remembers both names.
-    Store.set(store, %{vectors: ["dense4"], points: %{"a" => %{"dense4" => @old}}})
+    Store.set(store, %{vectors: ["dense4_512"], points: %{"a" => %{"dense4_512" => @old}}})
     assert {:ok, [%{vector: vector}]} = read.()
     assert vector == @old
   end

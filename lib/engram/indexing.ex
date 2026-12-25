@@ -1720,7 +1720,7 @@ defmodule Engram.Indexing do
     points
     |> point_batches()
     |> Enum.reduce_while(:ok, fn batch, :ok ->
-      case Qdrant.upsert_points(collection(), Enum.map(batch, &Qdrant.unpack_point/1)) do
+      case Qdrant.upsert_points(collection(), batch) do
         :ok -> {:cont, collect_garbage(n)}
         other -> {:halt, other}
       end

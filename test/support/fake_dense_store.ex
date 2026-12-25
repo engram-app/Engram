@@ -4,8 +4,9 @@ defmodule Engram.FakeDenseStore do
   it keeps which vectors each point holds and applies writes as Qdrant 1.19.2
   does (an upsert replaces the whole point; `PUT points/vectors` never creates
   one, answers 404 for a missing one, and checks `update_filter` per point as
-  it writes). `test/engram/vector/qdrant_turbo4_test.exs` holds the real server
-  to the same behaviour.
+  it writes; a vector of another size than its field's is refused).
+  `test/engram/vector/qdrant_turbo4_test.exs` holds the real server to the same
+  behaviour.
   """
 
   alias Engram.ServiceConfig
@@ -15,8 +16,8 @@ defmodule Engram.FakeDenseStore do
 
   @doc """
   Starts it and points this test at it. `state` over the defaults: `:vectors`
-  (names the collection has), `:keyword` (whether it has the sparse one too),
-  `:points` (`%{id => %{name => vector}}`), `:payloads` (`%{id => map}`).
+  (names the collection has), `:dims` (their sizes), `:keyword` (whether it has
+  the sparse one too), `:points` (`%{id => %{name => vector}}`), `:payloads` (`%{id => map}`).
   Every request is sent to the test as `{:store, method, path, body}`.
   """
   def start(state \\ %{}) do
@@ -28,6 +29,7 @@ defmodule Engram.FakeDenseStore do
         Map.merge(
           %{
             vectors: ["dense"],
+            dims: %{"dense" => 4, "dense4_512" => 4},
             keyword: true,
             points: %{},
             payloads: %{},
@@ -104,27 +106,26 @@ defmodule Engram.FakeDenseStore do
       {"GET", @col <> "/memory"} -> ok(%{total: %{disk_bytes: 1_000_000_000}})
       {"GET", @col <> "/optimizations"} -> ok(%{summary: %{queued_points: 0}})
       {"PATCH", @col} -> set(store, %{on_disk: true}) && ok(true)
-      {"PUT", @col <> "/vectors/dense4"} -> add(store, state)
+      {"PUT", @col <> "/vectors/dense4_512"} -> add(store, state, body["dense"]["size"])
       {"DELETE", @col <> "/vectors/dense"} -> drop(store, state)
       {"PUT", @col <> "/points"} -> upsert(store, state, body["points"])
-      {"PUT", @col <> "/points/vectors"} -> update(store, body)
+      {"PUT", @col <> "/points/vectors"} -> update(store, state, body)
       {"POST", @col <> "/points"} -> retrieve(state, body)
       {"POST", @col <> "/points/scroll"} -> scroll(store, state, body)
       {"POST", @col <> "/points/delete"} -> delete(store, body)
       {"POST", @col <> "/points/count"} -> ok(%{count: length(matching(state, body["filter"]))})
-      {"POST", @col <> "/points/query"} -> ok(%{points: []})
+      {"POST", @col <> "/points/query"} -> query(state, body)
       _ -> refused(404, "Not found")
     end
   end
 
   defp info(state) do
     vectors =
-      Map.new(state.vectors, fn
-        "dense" ->
-          {"dense", %{size: 4, distance: "Cosine", datatype: "float16", on_disk: true}}
+      Map.new(state.vectors, fn name ->
+        {type, on_disk} =
+          if name == "dense", do: {"float16", true}, else: {"turbo4", state.on_disk}
 
-        "dense4" ->
-          {"dense4", %{size: 4, distance: "Cosine", datatype: "turbo4", on_disk: state.on_disk}}
+        {name, %{size: state.dims[name], distance: "Cosine", datatype: type, on_disk: on_disk}}
       end)
 
     %{
@@ -148,8 +149,10 @@ defmodule Engram.FakeDenseStore do
     """
   end
 
-  defp add(store, state),
-    do: set(store, %{vectors: Enum.uniq(state.vectors ++ ["dense4"])}) && ok(true)
+  defp add(store, state, size) do
+    vectors = Enum.uniq(state.vectors ++ ["dense4_512"])
+    set(store, %{vectors: vectors, dims: Map.put(state.dims, "dense4_512", size)}) && ok(true)
+  end
 
   defp drop(store, state) do
     points = Map.new(state.points, fn {id, v} -> {id, Map.delete(v, "dense")} end)
@@ -158,7 +161,8 @@ defmodule Engram.FakeDenseStore do
   end
 
   defp upsert(store, state, points) do
-    with nil <- unknown_vector(state, Enum.flat_map(points, &Map.keys(&1["vector"]))) do
+    with nil <- unknown_vector(state, Enum.flat_map(points, &Map.keys(&1["vector"]))),
+         nil <- wrong_size(state, Enum.flat_map(points, & &1["vector"])) do
       for p <- points do
         put_point(store, p["id"], p["vector"])
         Agent.update(store, &put_in(&1.payloads[p["id"]], p["payload"]))
@@ -186,6 +190,20 @@ defmodule Engram.FakeDenseStore do
     end
   end
 
+  defp wrong_size(state, named) do
+    Enum.find_value(named, fn {name, vector} ->
+      want = state.dims[name]
+
+      if want && length(vector) != want,
+        do: refused(400, "Vector dimension error: expected dim: #{want}, got #{length(vector)}")
+    end)
+  end
+
+  defp query(state, body) do
+    named = if is_list(body["query"]), do: [{body["using"], body["query"]}], else: []
+    wrong_size(state, named) || ok(%{points: []})
+  end
+
   defp retrieve(state, body) do
     with nil <- unknown_vector(state, body["with_vector"] || []) do
       ok(
@@ -197,7 +215,11 @@ defmodule Engram.FakeDenseStore do
   end
 
   # As 1.19.2: what comes before a missing point may already be applied.
-  defp update(store, body) do
+  defp update(store, state, body) do
+    wrong_size(state, Enum.flat_map(body["points"], & &1["vector"])) || apply_update(store, body)
+  end
+
+  defp apply_update(store, body) do
     Agent.get_and_update(store, fn state ->
       Enum.reduce_while(body["points"], {ok(%{status: "completed"}), state}, fn p, {reply, s} ->
         case s.points[p["id"]] do
