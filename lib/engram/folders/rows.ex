@@ -1666,11 +1666,8 @@ defmodule Engram.Folders.Rows do
     _ = Engram.Vaults.lock_seq(vault_id)
 
     case doomed(user, vault_id, folders, since_seq) do
-      {[], _kept} ->
-        0
-
-      {doomed, _kept} ->
-        delete_ids(vault_id, doomed, op_id)
+      [] -> 0
+      doomed -> delete_ids(vault_id, doomed, op_id)
     end
   end
 
@@ -1709,13 +1706,7 @@ defmodule Engram.Folders.Rows do
         ) :: non_neg_integer()
   def soft_delete_bare(user, vault_id, ids, op_id, match?) do
     _ = Engram.Vaults.lock_seq(vault_id)
-    dek = dek!(user)
-    paths = chain_paths(dek, chain_rows(vault_id, ids), ids)
-    fk = Crypto.dek_filter_key_from_bytes(dek)
-    by_hmac = for {id, path} <- paths, match?.(path), do: {path_hmac(fk, path), id}
-
-    marked =
-      Engram.Notes.live_folder_marker_hmacs(user, vault_id, Enum.map(by_hmac, &elem(&1, 0)))
+    {matching, filled} = matching_and_filled(user, vault_id, ids, match?)
 
     parents =
       from(f in Folder,
@@ -1724,12 +1715,33 @@ defmodule Engram.Folders.Rows do
         select: f.parent_id
       )
 
-    held = MapSet.union(live_content_folders(ids), MapSet.new(Repo.all(parents)))
+    held = MapSet.union(filled, MapSet.new(Repo.all(parents)))
+    delete_ids(vault_id, Enum.reject(matching, &MapSet.member?(held, &1)), op_id)
+  end
 
-    bare =
-      for {h, id} <- by_hmac, not MapSet.member?(marked, h), not MapSet.member?(held, id), do: id
+  @doc """
+  The ids of the live rows `ids` that `soft_delete_bare/5` would keep for what
+  is in them: a live note, file or marker. Read only, and not their live
+  folders: the caller adds the folders above (`with_ancestors/2`).
+  """
+  @spec filled(Engram.Accounts.User.t(), Ecto.UUID.t(), [Ecto.UUID.t()]) ::
+          MapSet.t(Ecto.UUID.t())
+  def filled(user, vault_id, ids),
+    do: user |> matching_and_filled(vault_id, ids, fn _path -> true end) |> elem(1)
 
-    delete_ids(vault_id, bare, op_id)
+  # `{those of `ids` whose current path satisfies `match?`, those with a live
+  # note, file or marker}`.
+  defp matching_and_filled(user, vault_id, ids, match?) do
+    dek = dek!(user)
+    paths = chain_paths(dek, chain_rows(vault_id, ids), ids)
+    fk = Crypto.dek_filter_key_from_bytes(dek)
+    by_hmac = for {id, path} <- paths, match?.(path), do: {path_hmac(fk, path), id}
+
+    named =
+      Engram.Notes.live_folder_marker_hmacs(user, vault_id, Enum.map(by_hmac, &elem(&1, 0)))
+
+    marked = for {h, id} <- by_hmac, MapSet.member?(named, h), into: MapSet.new(), do: id
+    {Enum.map(by_hmac, &elem(&1, 1)), MapSet.union(marked, live_content_folders(ids))}
   end
 
   # Live notes and files that sit in a folder: what keeps a folder listed.
@@ -1745,24 +1757,11 @@ defmodule Engram.Folders.Rows do
     )
   end
 
-  @doc """
-  What `soft_delete/5` of `folders` would do, read only: the rows it would
-  delete (`removed`) and the ones content keeps (`kept`).
-  """
-  @spec count_deletable(Engram.Accounts.User.t(), <<_::288>>, [String.t()]) :: %{
-          removed: non_neg_integer(),
-          kept: non_neg_integer()
-        }
-  def count_deletable(user, vault_id, folders) do
-    {doomed, kept} = doomed(user, vault_id, folders, nil)
-    %{removed: length(doomed), kept: kept}
-  end
-
-  # `{ids to delete, how many rows of the subtrees stay}`.
+  # The ids to delete.
   defp doomed(user, vault_id, folders, since_seq) do
     case subtree_at(user, vault_id, folders) do
       {_at, []} ->
-        {[], 0}
+        []
 
       {at, rows} ->
         ids = Enum.map(rows, & &1.id)
@@ -1778,8 +1777,7 @@ defmodule Engram.Folders.Rows do
 
         keep = with_ancestors(MapSet.union(content, marked), parents)
 
-        {kept, doomed} = Enum.split_with(ids, &MapSet.member?(keep, &1))
-        {doomed, length(kept)}
+        Enum.reject(ids, &MapSet.member?(keep, &1))
     end
   end
 
@@ -1870,7 +1868,9 @@ defmodule Engram.Folders.Rows do
     for {h, id} <- by_hmac, MapSet.member?(named, h), into: MapSet.new(), do: id
   end
 
-  defp with_ancestors(set, parents) do
+  @doc "`set` and every folder above one of it, `parents` being id to parent id."
+  @spec with_ancestors(MapSet.t(id), %{id => id | nil}) :: MapSet.t(id) when id: Ecto.UUID.t()
+  def with_ancestors(set, parents) do
     Enum.reduce(set, set, fn id, acc -> climb(id, parents, acc, @max_depth) end)
   end
 

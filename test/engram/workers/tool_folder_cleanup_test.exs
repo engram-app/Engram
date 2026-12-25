@@ -83,6 +83,24 @@ defmodule Engram.Workers.ToolFolderCleanupTest do
     refute log =~ "app/"
   end
 
+  test "a dry run counts what on removes, a bounded page of folders a read", ctx do
+    %{user: u, vault: v} = ctx
+    store(u, v, for(i <- 1..12, do: "app/node_modules/p#{i}/lib"))
+    note = %{"path" => "app/node_modules/p3/lib/README.md", "content" => "hi", "mtime" => 1.0}
+    {:ok, _} = Notes.upsert_note(u, v, note, actor: "api")
+
+    # Runs in this process (`on_query/2`).
+    on_query(~r/"folder_ref_id" = ANY/, fn %{params: params} ->
+      ids = params |> Enum.filter(&is_list/1) |> Enum.map(&length/1) |> Enum.max()
+      Process.put(:most_ids, max(ids, Process.get(:most_ids, 0)))
+    end)
+
+    # lib, p3 and node_modules stay; 11 lib and 11 p go.
+    assert run("dry_run", rows: 5) =~ "done failed=0 kept=3 removed=22 vaults=1"
+    assert Process.get(:most_ids) == 5
+    assert run("on", [rows: 5] ++ @floor_raised) =~ "done failed=0 kept=3 removed=22 vaults=1"
+  end
+
   test "on deletes tool folders only, and the logged op brings them back", %{user: u, vault: v} do
     store(u, v, @tree)
     before = live(u, v)

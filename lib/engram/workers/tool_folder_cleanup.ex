@@ -49,8 +49,6 @@ defmodule Engram.Workers.ToolFolderCleanup do
   # Folders per transaction: each holds the vault's write lock, and one
   # `node_modules` can hold 56k. ~2k rows a second.
   @rows 1_000
-  # Tool folders per dry-run read.
-  @roots 50
   @walks 3
   @zero %{"vaults" => 0, "removed" => 0, "kept" => 0, "failed" => 0}
   # The first plugin release that keeps a tool folder the server dropped
@@ -216,20 +214,31 @@ defmodule Engram.Workers.ToolFolderCleanup do
 
     for f <- Rows.decrypt_tree(dek, rows),
         root = ToolFolders.root(f.path),
-        do: %{id: f.id, root: root, depth: length(String.split(f.path, "/"))}
+        do: %{
+          id: f.id,
+          parent_id: f.parent_id,
+          root: root,
+          depth: length(String.split(f.path, "/"))
+        }
   end
 
-  defp remove(%{"mode" => "dry_run"}, user, vault, rows, _opts) do
-    rows
-    |> Enum.map(&elem(&1.root, 0))
-    |> Enum.uniq()
-    |> Enum.chunk_every(@roots)
-    |> Enum.reduce(%{}, fn folders, acc ->
-      %{removed: removed, kept: kept} =
-        Repo.with_tenant!(user.id, fn -> Rows.count_deletable(user, vault.id, folders) end)
+  # A page of ids at a time, as `on` deletes: one read of a whole
+  # `node_modules` held about 14 KB a folder (staging, 2026-12-24).
+  defp remove(%{"mode" => "dry_run"}, user, vault, rows, opts) do
+    filled =
+      rows
+      |> Enum.map(& &1.id)
+      |> Enum.chunk_every(Keyword.get(opts, :rows, @rows))
+      |> Enum.reduce(MapSet.new(), fn ids, acc ->
+        MapSet.union(
+          acc,
+          Repo.with_tenant!(user.id, fn -> Rows.filled(user, vault.id, ids) end)
+        )
+      end)
 
-      add(acc, %{"removed" => removed, "kept" => kept})
-    end)
+    held = Rows.with_ancestors(filled, Map.new(rows, &{&1.id, &1.parent_id}))
+    kept = Enum.count(rows, &MapSet.member?(held, &1.id))
+    %{"removed" => length(rows) - kept, "kept" => kept}
   end
 
   # Deepest first, so a folder's own are gone when its turn comes. A page is
