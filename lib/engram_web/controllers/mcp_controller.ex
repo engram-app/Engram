@@ -1439,7 +1439,6 @@ defmodule EngramWeb.McpController do
           |> add_images(tool, user, vault, args)
           |> legal_note(user)
           |> Map.put("structuredContent", structured)
-          |> Map.put("structuredContent", structured)
 
         # `text` only, deliberately. A previous pass added a second Jason.encode
         # here so the size metric would count structuredContent too. That was

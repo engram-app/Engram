@@ -1,9 +1,10 @@
 defmodule EngramWeb.McpImagesTest do
   @moduledoc "`read_notes` on one image path returns the picture (`Engram.MCP.Images`)."
-  use EngramWeb.ConnCase, async: true
+  use EngramWeb.ConnCase, async: false
 
   alias Engram.Attachments
   alias Engram.MCP.Images
+  alias Engram.Test.HookedStorage
 
   @png <<0x89, "PNG\r\n", 0x1A, "\n", 1, 2, 3>>
 
@@ -44,6 +45,54 @@ defmodule EngramWeb.McpImagesTest do
 
     assert text =~ "Shots/A.PNG"
     assert image == %{"type" => "image", "data" => Base.encode64(@png), "mimeType" => "image/png"}
+  end
+
+  test "`both` carries the picture and structuredContent", ctx do
+    store(ctx, "a.png", @png)
+    result = read(ctx, %{"paths" => ["a.png"], "format" => "both"})
+    assert [_] = images(result)
+    assert %{"notes" => [%{"attachment" => %{"url" => _}}]} = result["structuredContent"]
+  end
+
+  test "a path that needs cleaning still shows its picture", ctx do
+    store(ctx, "Shots/A.png", @png)
+
+    for asked <- ["Shots/A.png ", "Shots/A%2Epng"] do
+      result = read(ctx, %{"paths" => [asked]})
+      assert [_] = images(result)
+      assert hd(result["content"])["text"] =~ "/api/attachments/Shots/A.png"
+    end
+  end
+
+  for {name, answer} <- [
+        raises: quote(do: raise("storage down")),
+        exits: quote(do: exit(:storage_down)),
+        hangs: quote(do: Process.sleep(:infinity)),
+        "finds no file": quote(do: {:error, :not_found})
+      ] do
+    test "the address survives a picture read that #{name}", ctx do
+      store(ctx, "a.png", @png)
+      HookedStorage.install()
+      Application.put_env(:engram, :mcp_image_read_ms, 1_000)
+      on_exit(fn -> Application.delete_env(:engram, :mcp_image_read_ms) end)
+
+      test = self()
+
+      for {fun, arity} <- Engram.Storage.behaviour_info(:callbacks),
+          fun in [:get, :get_range, :get_range_version] do
+        HookedStorage.hook({fun, arity}, fn _args ->
+          send(test, :storage_read)
+          unquote(answer)
+        end)
+      end
+
+      result = read(ctx, %{"paths" => ["a.png"]})
+      assert_received :storage_read
+      refute result["isError"]
+      assert images(result) == []
+      assert hd(result["content"])["text"] =~ "/api/attachments/a.png"
+      assert List.last(result["content"])["text"] =~ "could not be read"
+    end
   end
 
   test "the type is the one the bytes have", ctx do
