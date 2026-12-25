@@ -101,7 +101,7 @@ export default function LocalAuthProvider({ children }: { children: React.ReactN
 	}, [getToken]);
 
 	useClearQueryCacheOnUserChange(queryClient, user?.email);
-	useWipeCrdtOnUserChange(user?.email);
+	const localDataReady = useWipeCrdtOnUserChange(user?.email);
 
 	const login = useCallback(async (email: string, password: string) => {
 		const res = await fetch(joinApiUrl(getApiBase(), "/api/auth/login"), {
@@ -165,7 +165,7 @@ export default function LocalAuthProvider({ children }: { children: React.ReactN
 
 	const adapter: AuthAdapter = useMemo(
 		() => ({
-			isLoaded,
+			isLoaded: isLoaded && localDataReady,
 			isSignedIn: Boolean(accessToken),
 			user,
 			getToken,
@@ -174,7 +174,7 @@ export default function LocalAuthProvider({ children }: { children: React.ReactN
 			logout,
 			hasBuiltInUI: false,
 		}),
-		[isLoaded, accessToken, user, getToken, login, register, logout],
+		[isLoaded, localDataReady, accessToken, user, getToken, login, register, logout],
 	);
 
 	return <AuthContext.Provider value={adapter}>{children}</AuthContext.Provider>;

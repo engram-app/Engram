@@ -65,7 +65,7 @@ function ClerkAdapterInner({ children }: { children: React.ReactNode }) {
 	const clerkUserId = clerk.user?.id;
 
 	useClearQueryCacheOnUserChange(queryClient, clerkUserId);
-	useWipeCrdtOnUserChange(clerkUserId);
+	const localDataReady = useWipeCrdtOnUserChange(clerkUserId);
 
 	const email = clerk.user?.primaryEmailAddress?.emailAddress;
 	const imageUrl = clerk.user?.imageUrl;
@@ -139,14 +139,14 @@ function ClerkAdapterInner({ children }: { children: React.ReactNode }) {
 
 	const adapter: AuthAdapter = useMemo(
 		() => ({
-			isLoaded,
+			isLoaded: isLoaded && localDataReady,
 			isSignedIn: isSignedIn ?? false,
 			user: isSignedIn && email ? { email, imageUrl } : null,
 			getToken: tokenGetter,
 			logout,
 			hasBuiltInUI: true,
 		}),
-		[isLoaded, isSignedIn, email, imageUrl, tokenGetter, logout],
+		[isLoaded, localDataReady, isSignedIn, email, imageUrl, tokenGetter, logout],
 	);
 
 	return <AuthContext.Provider value={adapter}>{children}</AuthContext.Provider>;
