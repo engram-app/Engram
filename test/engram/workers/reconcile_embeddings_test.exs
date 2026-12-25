@@ -386,6 +386,49 @@ defmodule Engram.Workers.ReconcileEmbeddingsTest do
       assert Enum.sort(rebuilt) == Enum.sort([queued.id, waiting.id])
     end
 
+    # Re-verify hops would repeat the note-cap walk and release nothing.
+    test "a check held in an open rollout chains a plain run, not re-verify hops" do
+      user = insert(:user)
+      note = current_note(user, chunker_version: nil)
+      Oban.insert!(RebuildStaleNote.new(%{note_id: note.id, user_id: user.id}))
+      :ok = ReconcileEmbeddings.request_version_check(note.vault_id)
+
+      args = %{"mode" => "reverify", "hop" => 3, "rebuild_backlog" => 1}
+      assert :ok = perform_job(ReconcileEmbeddings, args)
+
+      assert [%{args: next}] = all_enqueued(worker: ReconcileEmbeddings)
+      assert next == %{}
+      assert [_] = Cursor.family("reconcile:version_check")
+    end
+
+    test "a restore's check does not wait for the rebuild queue once the rollout closed" do
+      user = insert(:user)
+      [note, other] = for _ <- 1..2, do: current_note(user, chunker_version: nil)
+      Oban.insert!(RebuildStaleNote.new(%{note_id: other.id, user_id: user.id}))
+      :ok = DataMigrations.mark_done(IndexVersions.name(), 1)
+      :ok = ReconcileEmbeddings.request_version_check(note.vault_id)
+
+      assert :ok = perform_job(ReconcileEmbeddings, %{"rebuild_backlog" => 1})
+      assert_enqueued(worker: RebuildStaleNote, args: %{"note_id" => note.id})
+    end
+
+    test "a fleet check held by the rebuild queue keeps its request and its hops" do
+      user = insert(:user)
+      note = current_note(user, chunker_version: nil)
+      Oban.insert!(RebuildStaleNote.new(%{note_id: note.id, user_id: user.id}))
+      :ok = DataMigrations.mark_done(IndexVersions.name(), 1)
+      :ok = ReconcileEmbeddings.request_version_check()
+
+      args = %{"mode" => "reverify", "rebuild_backlog" => 1}
+      assert :ok = perform_job(ReconcileEmbeddings, args)
+      assert Cursor.get("reconcile:version_check")
+
+      assert_enqueued(
+        worker: ReconcileEmbeddings,
+        args: %{"mode" => "reverify", "hop" => 1}
+      )
+    end
+
     # The kill switch: off, the sweep queues nothing and stamps nothing, so
     # the notes are still eligible the tick after it is turned back on.
     test "keyword_refresh off stops the keyword sweep; on resumes it" do

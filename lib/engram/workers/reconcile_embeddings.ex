@@ -610,7 +610,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
 
     # A requested check held back by the backlog is work left. An open
     # rollout chains anyway.
-    held_check? = run.backlog? and run.pending != []
+    held_check? = run.backlog? and run.pending != [] and not run.open?
     more? = reverify_more? or keyword_more? or not run.qdrant_open? or held_check?
     :ok = settle_version_check(run, more?)
     chain(args, run.open?, more?, run.pending != [])
