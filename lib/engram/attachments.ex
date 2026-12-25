@@ -1106,6 +1106,22 @@ defmodule Engram.Attachments do
     end
   end
 
+  @doc "The whole of a loaded `content` (`load_content/3`) as one binary, or its first error."
+  @spec collect(binary() | {:segments, Enumerable.t()}) :: {:ok, binary()} | {:error, term()}
+  def collect(content) when is_binary(content), do: {:ok, content}
+
+  def collect({:segments, stream}) do
+    stream
+    |> Enum.reduce_while({:ok, []}, fn
+      {:ok, bytes}, {:ok, acc} -> {:cont, {:ok, [acc | bytes]}}
+      {:error, _} = error, _acc -> {:halt, error}
+    end)
+    |> case do
+      {:ok, iodata} -> {:ok, IO.iodata_to_binary(iodata)}
+      error -> error
+    end
+  end
+
   # Staging measured a read-back at 0.3 to 9.6 s, so a client retries soon.
   @verify_retry_after_s 5
 

@@ -262,7 +262,16 @@ defmodule Engram.MCP.Tools do
   cannot drift.
   """
   @spec wire_list() :: [map()]
-  def wire_list, do: wire_list(&listed?/1)
+  def wire_list do
+    tools = wire_list(&listed?/1)
+    if Engram.MCP.Images.enabled?(), do: Enum.map(tools, &says_images/1), else: tools
+  end
+
+  # Here, not in the definition: the published snapshot cannot read a flag.
+  defp says_images(%{"name" => "read_notes"} = tool),
+    do: Map.update!(tool, "description", &(&1 <> " One image path alone also shows the picture."))
+
+  defp says_images(tool), do: tool
 
   @doc """
   `wire_list/0` over the tools whose name `listed?` accepts. The snapshot

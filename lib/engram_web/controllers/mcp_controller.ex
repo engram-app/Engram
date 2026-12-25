@@ -17,6 +17,7 @@ defmodule EngramWeb.McpController do
   alias Engram.Logger.Metadata
   alias Engram.MCP.Citations
   alias Engram.MCP.Handlers
+  alias Engram.MCP.Images
   alias Engram.MCP.Prompts
   alias Engram.MCP.Resources
   alias Engram.MCP.ToolError
@@ -1423,7 +1424,8 @@ defmodule EngramWeb.McpController do
     case call_handler(tool, user, vault, args) do
       {:ok, text} ->
         text = deprecation_note(tool, text)
-        {{:ok, text |> text_result() |> legal_note(user)}, :ok, byte_size_safe(text)}
+        result = text |> text_result() |> add_images(tool, user, vault, args) |> legal_note(user)
+        {{:ok, result}, :ok, byte_size_safe(text)}
 
       # A converted tool (#1660) answers with both renderings. `content` stays
       # mandatory — `structuredContent` is additive, and a client that ignores
@@ -1434,7 +1436,9 @@ defmodule EngramWeb.McpController do
         result =
           text
           |> text_result()
+          |> add_images(tool, user, vault, args)
           |> legal_note(user)
+          |> Map.put("structuredContent", structured)
           |> Map.put("structuredContent", structured)
 
         # `text` only, deliberately. A previous pass added a second Jason.encode
@@ -1511,6 +1515,10 @@ defmodule EngramWeb.McpController do
       {error_result(message), :error, byte_size_safe(message)}
   end
 
+  # After the call's transaction, never in it: this reads storage.
+  defp add_images(result, tool, user, vault, args),
+    do: add_blocks(result, Images.blocks(tool.name, user, vault, args))
+
   defp call_handler(%{name: name} = tool, user, vault, args) when name in @no_request_txn,
     do: tool.handler.(user, vault, args)
 
@@ -1578,8 +1586,11 @@ defmodule EngramWeb.McpController do
     end
   end
 
-  defp add_text_block(%{"content" => content} = result, text),
-    do: %{result | "content" => content ++ [%{"type" => "text", "text" => text}]}
+  defp add_text_block(result, text),
+    do: add_blocks(result, [%{"type" => "text", "text" => text}])
+
+  defp add_blocks(%{"content" => content} = result, blocks),
+    do: %{result | "content" => content ++ blocks}
 
   defp legal_sentence(notice) do
     date = Calendar.strftime(notice.effective_date, "%B %-d, %Y")

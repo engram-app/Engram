@@ -954,13 +954,13 @@ defmodule EngramWeb.AttachmentsController do
   defp range_within(first, last, size), do: {first, min(last || size - 1, size - 1)}
 
   # compat(plugin): raw_attachment_download - remove when plugin floor includes Engram-obsidian#555 (#1877)
-  defp show_json(conn, %{content: {:segments, stream}} = att) do
+  defp show_json(conn, %{content: {:segments, _} = content} = att) do
     # The base64 body of a file over the single-request ceiling is the
     # oversized response this ceiling exists to prevent.
     if att.size_bytes > EngramWeb.Endpoint.max_body_bytes() do
       use_raw_download(conn)
     else
-      case collect_segments(stream) do
+      case Attachments.collect(content) do
         {:ok, bytes} -> show_json(conn, %{att | content: bytes})
         {:error, reason} -> fetch_error(conn, reason)
       end
@@ -982,17 +982,6 @@ defmodule EngramWeb.AttachmentsController do
       created_at: att.created_at,
       updated_at: att.updated_at
     })
-  end
-
-  defp collect_segments(stream) do
-    Enum.reduce_while(stream, {:ok, []}, fn
-      {:ok, bytes}, {:ok, acc} -> {:cont, {:ok, [acc | bytes]}}
-      {:error, _} = err, _acc -> {:halt, err}
-    end)
-    |> case do
-      {:ok, iodata} -> {:ok, IO.iodata_to_binary(iodata)}
-      err -> err
-    end
   end
 
   operation(:delete,
