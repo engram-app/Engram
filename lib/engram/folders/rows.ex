@@ -1734,14 +1734,9 @@ defmodule Engram.Folders.Rows do
   defp matching_and_filled(user, vault_id, ids, match?) do
     dek = dek!(user)
     paths = chain_paths(dek, chain_rows(vault_id, ids), ids)
-    fk = Crypto.dek_filter_key_from_bytes(dek)
-    by_hmac = for {id, path} <- paths, match?.(path), do: {path_hmac(fk, path), id}
-
-    named =
-      Engram.Notes.live_folder_marker_hmacs(user, vault_id, Enum.map(by_hmac, &elem(&1, 0)))
-
-    marked = for {h, id} <- by_hmac, MapSet.member?(named, h), into: MapSet.new(), do: id
-    {Enum.map(by_hmac, &elem(&1, 1)), MapSet.union(marked, live_content_folders(ids))}
+    matching = Map.filter(paths, fn {_id, path} -> match?.(path) end)
+    marked = marked_ids(user, vault_id, dek, matching)
+    {Map.keys(matching), MapSet.union(marked, live_content_folders(ids))}
   end
 
   # Live notes and files that sit in a folder: what keeps a folder listed.
@@ -1862,8 +1857,13 @@ defmodule Engram.Folders.Rows do
   # not matched (its content still keeps it).
   defp live_marker_folders(user, vault_id, rows, at) do
     dek = dek!(user)
+    marked_ids(user, vault_id, dek, chain_names(dek, rows, at))
+  end
+
+  # The ids in `paths` (`{id, path}` pairs) whose path a live marker names.
+  defp marked_ids(user, vault_id, dek, paths) do
     fk = Crypto.dek_filter_key_from_bytes(dek)
-    by_hmac = for {id, path} <- chain_names(dek, rows, at), do: {path_hmac(fk, path), id}
+    by_hmac = for {id, path} <- paths, do: {path_hmac(fk, path), id}
     named = Engram.Notes.live_folder_marker_hmacs(user, vault_id, Enum.map(by_hmac, &elem(&1, 0)))
     for {h, id} <- by_hmac, MapSet.member?(named, h), into: MapSet.new(), do: id
   end

@@ -101,6 +101,23 @@ defmodule Engram.Workers.ToolFolderCleanupTest do
     assert run("on", [rows: 5] ++ @floor_raised) =~ "done failed=0 kept=3 removed=22 vaults=1"
   end
 
+  test "a dry run counts the folders above an unreadable name as kept, as on does", ctx do
+    %{user: u, vault: v} = ctx
+    store(u, v, ["app/node_modules/a/lib", "app/node_modules/b"])
+
+    Repo.with_tenant!(u.id, fn ->
+      %{"app/node_modules/a/lib" => id} = Rows.ids_by_path(u, v.id, ["app/node_modules/a/lib"])
+
+      Repo.update_all(from(f in Folders.Folder, where: f.id == ^id),
+        set: [name_ciphertext: <<0>>]
+      )
+    end)
+
+    # node_modules and a stay above it; b goes.
+    assert run("dry_run") =~ "done failed=0 kept=2 removed=1 vaults=1"
+    assert run("on") =~ "done failed=0 kept=2 removed=1 vaults=1"
+  end
+
   test "on deletes tool folders only, and the logged op brings them back", %{user: u, vault: v} do
     store(u, v, @tree)
     before = live(u, v)

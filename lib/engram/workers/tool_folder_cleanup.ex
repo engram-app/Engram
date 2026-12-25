@@ -208,16 +208,23 @@ defmodule Engram.Workers.ToolFolderCleanup do
 
   # The live folders that are or are in a tool folder. `root` is
   # `ToolFolders.root/1`: the name in it is that module's own, never a user's.
+  # `holds_unreadable?`: a live folder whose name does not open sits in it. That
+  # one is not listed, and the delete keeps the folders above it.
   defp tool_rows(user, vault) do
     {:ok, dek} = Crypto.get_dek(user)
     rows = Repo.with_tenant!(user.id, fn -> Rows.live_rows(user.id, vault.id) end)
 
-    for f <- Rows.decrypt_tree(dek, rows),
+    tree = Rows.decrypt_tree(dek, rows)
+    read = MapSet.new(tree, & &1.id)
+    above_unreadable = for r <- rows, r.id not in read, into: MapSet.new(), do: r.parent_id
+
+    for f <- tree,
         root = ToolFolders.root(f.path),
         do: %{
           id: f.id,
           parent_id: f.parent_id,
           root: root,
+          holds_unreadable?: f.id in above_unreadable,
           depth: length(String.split(f.path, "/"))
         }
   end
@@ -225,11 +232,13 @@ defmodule Engram.Workers.ToolFolderCleanup do
   # A page of ids at a time, as `on` deletes: one read of a whole
   # `node_modules` held about 14 KB a folder (staging, 2026-12-24).
   defp remove(%{"mode" => "dry_run"}, user, vault, rows, opts) do
+    unreadable = for r <- rows, r.holds_unreadable?, into: MapSet.new(), do: r.id
+
     filled =
       rows
       |> Enum.map(& &1.id)
       |> Enum.chunk_every(Keyword.get(opts, :rows, @rows))
-      |> Enum.reduce(MapSet.new(), fn ids, acc ->
+      |> Enum.reduce(unreadable, fn ids, acc ->
         MapSet.union(
           acc,
           Repo.with_tenant!(user.id, fn -> Rows.filled(user, vault.id, ids) end)
