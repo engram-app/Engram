@@ -21,6 +21,7 @@ export function useWipeCrdtOnUserChange(userId: string | undefined): boolean {
 		[userId],
 	);
 	const current = useRef<typeof visit | undefined>(undefined);
+	const hadUser = useRef(false);
 	const [wiped, setWiped] = useState<typeof visit | undefined>(undefined);
 	useEffect(() => {
 		const previous = current.current?.userId;
@@ -34,9 +35,11 @@ export function useWipeCrdtOnUserChange(userId: string | undefined): boolean {
 			}
 			return;
 		}
+		const late = hadUser.current;
+		hadUser.current = true;
 		const ready = claimLocalData(visit.userId, previous)
 			? Promise.resolve() // another tab finished it since the render
-			: takeOverLocalData(visit.userId, previous);
+			: takeOverLocalData(visit.userId, previous, late);
 		if (visit.mustWait) {
 			ready.then(() => {
 				if (current.current === visit) {

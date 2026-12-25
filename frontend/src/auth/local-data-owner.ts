@@ -94,29 +94,47 @@ export function claimLocalData(userId: string, previous: string | undefined): bo
 }
 
 /** Delete the last user's data and record `userId` as the owner. Settles within
- *  `WIPE_WAIT_MS`. After a wipe that failed or ran over the record says it is still
- *  `due`: the next page load tries again, and a late sign-out in another tab sees
- *  that `userId` is at work. `previous` was on this page before. */
-export async function takeOverLocalData(userId: string, previous?: string): Promise<void> {
-	const work = locked(async () => {
-		if (readOwner() === mark(userId)) {
-			if (previous !== undefined) {
-				dropPageData(); // stored here since that tab began
-			}
-			return; // another tab did it
+ *  `WIPE_WAIT_MS`. Until the wipe is done the record says it is `due`: the next page
+ *  load tries again, and another tab sees that `userId` is at work.
+ *
+ *  `previous` was on this page until now. `late`: this page has had a user, so a
+ *  wipe already due for `userId` is one another tab tried. That tab is open, and a
+ *  second try would take its unsent edits. */
+export async function takeOverLocalData(
+	userId: string,
+	previous?: string,
+	late = previous !== undefined,
+): Promise<void> {
+	const dropOwn = () => {
+		if (previous !== undefined) {
+			dropPageData(); // stored here since the other tab began
 		}
+	};
+	const tried = late && readOwner() === due(userId);
+	// Before the wait: a sign-out or another sign-in meanwhile then has the last word.
+	if (holdsOthersData(userId)) {
 		writeOwner(due(userId));
+	}
+	const isOurs = () => {
+		const owner = readOwner();
+		return owner === null || owner === due(userId); // null: storage is blocked
+	};
+	const work = locked(async () => {
+		if (tried || !isOurs()) {
+			dropOwn();
+			return;
+		}
 		clearHttpCache(); // holds the last user's file names; needs this user's token
 		await wipe();
-		writeOwner(mark(userId));
+		if (isOurs()) {
+			writeOwner(mark(userId));
+		}
 	});
 	try {
 		await within(work, WIPE_WAIT_MS, () => new Error("still running"));
 	} catch (e) {
 		console.warn("Local data wipe failed", e);
-		if (holdsOthersData(userId)) {
-			writeOwner(due(userId));
-		}
+		dropOwn();
 	}
 }
 
