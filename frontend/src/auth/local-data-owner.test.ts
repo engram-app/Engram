@@ -128,11 +128,13 @@ describe("local data with more than one tab, or a wipe that goes wrong", () => {
 		});
 		vi.stubGlobal("navigator", {
 			locks: {
-				request: async (_: string, { signal }: { signal: AbortSignal }, run: () => unknown) => {
+				request: async (_: string, ...rest: unknown[]) => {
+					const run = rest.at(-1) as () => unknown;
+					const signal = rest.length > 1 ? (rest[0] as LockOptions).signal : undefined;
 					await Promise.race([
 						stuck,
 						new Promise((_ok, no) => {
-							signal.addEventListener("abort", () => no(signal.reason));
+							signal?.addEventListener("abort", () => no(signal.reason));
 						}),
 					]);
 					return run();
@@ -141,9 +143,12 @@ describe("local data with more than one tab, or a wipe that goes wrong", () => {
 		});
 		const limit = new AbortController();
 		vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
 		const taken = takeOverLocalData("u2");
 		limit.abort();
+		await vi.advanceTimersByTimeAsync(5000);
 		await taken;
+		vi.useRealTimers();
 
 		await store("engram-crdt/v2/u2-unsent");
 		free();
@@ -157,7 +162,9 @@ describe("local data with more than one tab, or a wipe that goes wrong", () => {
 		dropLocalData("u1");
 		dropLocalData("u1");
 		await settle();
+		// The first tab's: the note and the queue.
 		requests[0]?.onsuccess?.();
+		requests[1]?.onsuccess?.();
 		await settle();
 		expect(claimLocalData("u2", undefined)).toBe(false);
 	});
