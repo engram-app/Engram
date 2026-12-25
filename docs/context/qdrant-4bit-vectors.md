@@ -114,7 +114,7 @@ the other. At most one compare per user in 10 minutes and one at a time, both pe
 node (two web nodes: twice that). Each request needs a free search slot with one
 to spare and ends after 3 seconds (Qdrant gives up at 2). A slot is not a Qdrant
 thread: an exact search uses one thread per segment, so it can hold all 4 for its
-0.4 s. Watch the live search p95 when you raise the share.
+0.4 s, or up to 2 s on a slow disk. Watch the live search p95 when you raise the share.
 
 | Metric (`engram_prom_ex_search_` before each) | Meaning |
 |---|---|
@@ -149,26 +149,26 @@ sum by (size, outcome) (max_over_time(engram_prom_ex_search_dense4_shadow_total[
 histogram_quantile(0.95, sum by (vector, size, le) (max_over_time(engram_prom_ex_search_dense4_shadow_milliseconds_bucket[7d])))
 ```
 
-**2. Coverage: `ok` compares per size.** One compare per user in 10 minutes, so
-no account can fill the sample alone, but a size with few accounts is still those
-few. A size with no row was not measured. It did not pass.
+**2. Coverage: `ok` compares per size.** One compare per user in 10 minutes per
+node, so one busy account gives at most 12 an hour. That slows it down, it does
+not stop it: over a day it can still be most of a size with few accounts. A size with no row was not measured. It did not pass.
 
 ```promql
 sum by (size, reference) (max_over_time(engram_prom_ex_search_dense4_shadow_total{outcome="ok"}[7d]))
 ```
 
-**3. Quality, by vector AND size.** The headline is the first query: `dense4` next
-to `dense` in the same `size` and `reference`. The difference is what switching
-costs, because `dense` is not perfect either. Never read it without `size`: small
+**3. Quality, by vector AND size.** The headline is the first query: `dense4` in
+each `size` and `reference`, against the healthy profile under "Go or stop".
+`dense` next to it shows how far today's search is from exact. Never read it without `size`: small
 accounts are searched almost exactly and hide a loss on large ones.
 
 ```promql
-# THE number: average share of the reference's top 10 users would keep
-sum by (vector, size, reference) (max_over_time(engram_prom_ex_search_dense4_shadow_top10_percent_sum{stage="fused"}[7d]))
-  / sum by (vector, size, reference) (max_over_time(engram_prom_ex_search_dense4_shadow_top10_percent_count{stage="fused"}[7d]))
-# The same for the meaning half alone
+# THE number: average share of the reference's top 10 the meaning search finds
 sum by (vector, size, reference) (max_over_time(engram_prom_ex_search_dense4_shadow_top10_percent_sum{stage="meaning"}[7d]))
   / sum by (vector, size, reference) (max_over_time(engram_prom_ex_search_dense4_shadow_top10_percent_count{stage="meaning"}[7d]))
+# The same with the keyword half mixed in, nearest to what users see
+sum by (vector, size, reference) (max_over_time(engram_prom_ex_search_dense4_shadow_top10_percent_sum{stage="fused"}[7d]))
+  / sum by (vector, size, reference) (max_over_time(engram_prom_ex_search_dense4_shadow_top10_percent_count{stage="fused"}[7d]))
 # Closeness in meaning, 1 = as good as the reference
 sum by (vector, size, reference) (max_over_time(engram_prom_ex_search_dense4_shadow_similarity_per_10k_sum[7d]))
   / sum by (vector, size, reference) (max_over_time(engram_prom_ex_search_dense4_shadow_similarity_per_10k_count[7d])) / 10000
@@ -187,18 +187,38 @@ sum(max_over_time(engram_prom_ex_search_dense4_shadow_open_dense_rank_sum[7d]))
 
 ### Go or stop
 
-Proposed limits, not measured ones: agree on them before you read the numbers.
+Proposed limits. The switch is Todd's decision: agree on them before you read the
+numbers.
+
+**A healthy 512 does not return the same ten.** The reference is made of all 1,024
+numbers. Offline, on 542 questions with known answers over 6,307 chunks
+(2026-12-25, `calibrate.py` in the workspace's `reports/2026-12-25-cut-512-check`,
+4-bit imitated), 512 numbers at 4-bit gave:
+
+| Notes embedded with | Same top 10 (`meaning`) | Closeness | Right note in the top 5 | Right note in the top 10 |
+|---|---|---|---|---|
+| lite | 75% | 0.983 | 71.0%, was 72.5% | 77.1%, was 77.3% |
+| large | 74% | 0.980 | 72.1%, was 72.7% | 75.8%, was 77.7% |
+
+The differences in the last two columns are within +-2 points. So the live
+numbers are held against this profile, not against 100%. They show whether prod
+behaves like that test. They cannot show by themselves that users find less.
 
 | | Go: all of these, in every size that has accounts | Stop: any one of these |
 |---|---|---|
-| Failures | `failed="dense4"` under 1% of that size's compares | 1% or more, or clearly more than `failed="dense"` |
-| Coverage | at least 100 `ok` compares | fewer: not measured, wait or raise the share. For a size with only a few accounts, decide on that openly |
-| Top 10 (`fused`) | `dense4` at most 3 points under `dense` | more than 3 points under, in any one size |
-| Closeness | `dense4` at most 0.01 under `dense` | more than 0.01 under |
+| Failures | `failed="dense4"` under 1% of at least 300 compares | 1% or more, or clearly more than `failed="dense"` |
+| Coverage | at least 400 `ok` compares (about +-1.5 points on the top 10) | fewer: not measured, wait or raise the share. For a size with only a few accounts, decide on that openly |
+| Top 10 (`meaning`) | `dense4` at 70% or more | under 70% |
+| Closeness | `dense4` at 0.975 or more | under 0.975 |
 
-- **Overlap down but closeness level** means the 4-bit search found other notes
-  that fit about as well. That is a judgement call, not a loss. Both down is a
-  real loss.
+- `fused` has no limit: it was not calibrated. Expect it above `meaning`, because
+  the keyword half is the same in both. Under `meaning` is a reason to look.
+- An account far larger than the test has more near-equal chunks, so a lower
+  overlap there can be normal. It is still a stop until someone has looked.
+- 4-bit alone, at all 1,024 numbers, lost 2.5 points of top 10 on the offline
+  large account, over the 2 points allowed before that test. Todd chose 4-bit
+  knowing that. If 512 stops here, 1,024 at 4-bit is the way back, with no new
+  embedding while `dense` exists.
 - **For 25,000 points and more a pass means "no worse than today's search"**, not
   "finds everything": only the union is measured there.
 - On a stop, leave `dense4_read` off. `dense4_oversampling` and `dense4_hnsw_ef`
