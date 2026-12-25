@@ -15,6 +15,13 @@ defmodule Engram.Accounts.User do
   @doc "Every value `users.role` can hold."
   def roles, do: @roles
 
+  @doc """
+  The roles of the people who run this install: `admin` on self-host,
+  `operator` on SaaS.
+  """
+  @spec staff_roles() :: [String.t()]
+  def staff_roles, do: ~w(admin operator)
+
   schema "users" do
     field :email, :string, redact: true
     field :normalized_email, :string, redact: true

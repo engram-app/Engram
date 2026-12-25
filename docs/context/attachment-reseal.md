@@ -20,7 +20,7 @@ files over.
 | Key | Default | What |
 |---|---|---|
 | `attachment_reseal` | off | runs it |
-| `attachment_reseal_scope` | `admins` | `admins`: only users with role `admin`; `all`: everyone |
+| `attachment_reseal_scope` | `admins` | `admins`: only users with role `admin` (self-host) or `operator` (SaaS); `all`: everyone |
 | `attachment_reseal_per_s` | 1 | files a second |
 | `attachment_reseal_undo` | off | holds the re-seal and puts files back, hourly start |
 

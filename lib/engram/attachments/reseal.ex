@@ -82,8 +82,8 @@ defmodule Engram.Attachments.Reseal do
 
   @doc """
   The live format 1 attachments among `ids`, in a live vault of a live user,
-  as `{id, user_id}`. `scope` `:admins` keeps only admin users' files. `ctx`
-  is `IdWindows`' window context; runs outside any transaction.
+  as `{id, user_id}`. `scope` `:admins` keeps only the files of
+  `User.staff_roles/0`. `ctx` is `IdWindows`' window context; runs outside any transaction.
   """
   @spec candidates([Ecto.UUID.t()], IdWindows.ctx(), :admins | :all) ::
           [{Ecto.UUID.t(), Ecto.UUID.t()}]
@@ -99,7 +99,11 @@ defmodule Engram.Attachments.Reseal do
         select: {a.id, a.user_id}
       )
 
-    query = if scope == :admins, do: where(query, [_a, _v, u], u.role == "admin"), else: query
+    query =
+      if scope == :admins,
+        do: where(query, [_a, _v, u], u.role in ^User.staff_roles()),
+        else: query
+
     read(ctx, query)
   end
 
