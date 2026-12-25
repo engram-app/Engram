@@ -20,6 +20,7 @@ defmodule EngramWeb.McpController do
   alias Engram.MCP.Images
   alias Engram.MCP.Prompts
   alias Engram.MCP.Resources
+  alias Engram.MCP.Skills
   alias Engram.MCP.ToolError
   alias Engram.MCP.Tools
   alias Engram.Vaults.SeqGate
@@ -179,6 +180,9 @@ defmodule EngramWeb.McpController do
     "tools/list" => %{"ttlMs" => 3_600_000, "cacheScope" => "private"},
     "prompts/list" => %{"ttlMs" => 3_600_000, "cacheScope" => "public"},
     "resources/templates/list" => %{"ttlMs" => 3_600_000, "cacheScope" => "public"},
+    # Compiled in, the same for every caller.
+    "skills/list" => %{"ttlMs" => 3_600_000, "cacheScope" => "public"},
+    "skills/get" => %{"ttlMs" => 3_600_000, "cacheScope" => "public"},
     # Per user and per credential scope, and notes change constantly.
     "resources/list" => %{"ttlMs" => 60_000, "cacheScope" => "private"},
     "resources/read" => %{"ttlMs" => 0, "cacheScope" => "private"}
@@ -763,7 +767,8 @@ defmodule EngramWeb.McpController do
     {:ok,
      %{
        "supportedVersions" => @supported_protocol_versions,
-       "capabilities" => @capabilities,
+       # Skills need this era, so `initialize` and the card do not name them.
+       "capabilities" => Skills.declare(@capabilities),
        "instructions" => @instructions,
        # This era's only place for it; `modern_result/2` keeps what is here.
        "_meta" => %{@meta_server_info => handshake_server_info()}
@@ -817,11 +822,29 @@ defmodule EngramWeb.McpController do
   end
 
   defp dispatch(conn, "resources/read", %{"uri" => uri}) when is_binary(uri) do
-    if Resources.app_uri?(uri), do: read_app(uri), else: read_note(conn, uri)
+    cond do
+      Skills.uri?(uri) -> skill_result(Skills.contents(uri))
+      Resources.app_uri?(uri) -> read_app(uri)
+      true -> read_note(conn, uri)
+    end
   end
 
   defp dispatch(_conn, "resources/read", _params) do
     {:error, -32_602, "Invalid params: uri required"}
+  end
+
+  defp dispatch(_conn, "skills/list", _params) do
+    if Skills.enabled?(), do: {:ok, %{"skills" => Skills.list()}}, else: method_not_found()
+  end
+
+  # Answered whatever the client declared: Claude does not name the extension
+  # on every request.
+  defp dispatch(_conn, "skills/get", params) do
+    uri = if is_non_struct_map(params), do: params["uri"]
+
+    if Skills.enabled?(),
+      do: skill_result(with {:ok, entry} <- Skills.get(uri), do: {:ok, %{"skill" => entry}}),
+      else: method_not_found()
   end
 
   defp dispatch(
@@ -924,8 +947,14 @@ defmodule EngramWeb.McpController do
   end
 
   defp dispatch(_conn, _method, _params) do
-    {:error, -32_601, "Method not found"}
+    method_not_found()
   end
+
+  defp method_not_found, do: {:error, -32_601, "Method not found"}
+
+  # The extension wants -32602 here, not the -32002 of the other resources.
+  defp skill_result({:ok, result}), do: {:ok, result}
+  defp skill_result(:error), do: {:error, -32_602, "No skill is served at this uri"}
 
   # The upload widget heads the first page while its flag is on.
   defp with_app_entry(result, nil) do
