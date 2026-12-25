@@ -28,6 +28,9 @@ defmodule EngramWeb.McpSearchFetchTest do
   defp fetch(key, id),
     do: (key |> as() |> call_tool("fetch", %{"id" => id}) |> json_response(200))["result"]
 
+  defp search(key, query),
+    do: (key |> as() |> call_tool("search", %{"query" => query}) |> json_response(200))["result"]
+
   defp listed(key, agent) do
     key
     |> as()
@@ -44,7 +47,10 @@ defmodule EngramWeb.McpSearchFetchTest do
 
     Engram.ServiceConfig.put_override(:mcp_search_fetch, false)
     refute Enum.any?(listed(ctx.key, "openai-mcp/1.0.0"), &(&1 in ~w(search fetch)))
-    assert fetch(ctx.key, "x")["isError"]
+
+    note = note(ctx.user, ctx.vault, "N.md", "text")
+    assert inspect(fetch(ctx.key, "#{ctx.vault.id}/#{note.id}")) =~ "not available"
+    assert inspect(search(ctx.key, "text")) =~ "not available"
   end
 
   test "fetch returns OpenAI's shape, as JSON text too, with no vault named", ctx do
@@ -67,13 +73,16 @@ defmodule EngramWeb.McpSearchFetchTest do
 
     first = fetch(ctx.key, "#{ctx.vault.id}/#{note.id}")["structuredContent"]
     assert next = first["metadata"]["next_id"]
+    # Said in the text as well: a client may not show the model `metadata`.
+    assert first["text"] =~ "For the next part, fetch the id #{next}]"
 
     parts =
       first
       |> Stream.iterate(&fetch(ctx.key, &1["metadata"]["next_id"])["structuredContent"])
       |> Enum.reduce_while([], fn part, done ->
         step = if part["metadata"]["next_id"], do: :cont, else: :halt
-        {step, [part["text"] | done]}
+        [text | _] = String.split(part["text"], "\n\n[This note goes on.")
+        {step, [text | done]}
       end)
 
     assert parts |> Enum.reverse() |> Enum.join() == whole.content
@@ -89,11 +98,19 @@ defmodule EngramWeb.McpSearchFetchTest do
     {:ok, stored} = Engram.Notes.get_note_by_id(ctx.user, ctx.vault, note.id)
     hash = Engram.MCP.NotesPage.hash(stored.content)
 
+    stranger = insert(:user)
+    {:ok, stranger} = Engram.Crypto.ensure_user_dek(stranger)
+    {:ok, theirs, _} = Engram.Vaults.register_vault(stranger, "Theirs", Ecto.UUID.generate())
+    their_note = note(stranger, theirs, "T.md", "their text")
+
     for bad <- [
           "",
           "E.md",
           id <> "@1.#{hash}",
+          id <> "@#{byte_size(stored.content)}.#{hash}",
           id <> "@99999.#{hash}",
+          "#{theirs.id}/#{their_note.id}",
+          "#{ctx.vault.id}/#{their_note.id}",
           "#{ctx.vault.id}/#{Ecto.UUID.generate()}",
           "#{Ecto.UUID.generate()}/#{note.id}",
           # Right note, wrong vault.
@@ -120,7 +137,7 @@ defmodule EngramWeb.McpSearchFetchTest do
   end
 
   test "search rows carry id, title and url, and skip a hit with no note", ctx do
-    hit = %{vault_id: ctx.vault.id, note_id: "n1", title: nil, source_path: "Dir/A b.md"}
+    hit = %{vault_id: ctx.vault.id, note_id: "n1", title: nil, source_path: "Dir/A b.canvas"}
     gone = %{hit | note_id: nil}
     foreign = %{hit | vault_id: Ecto.UUID.generate()}
 
@@ -134,7 +151,8 @@ defmodule EngramWeb.McpSearchFetchTest do
   end
 
   test "a blank search is refused", ctx do
-    result = ctx.key |> as() |> call_tool("search", %{"query" => " "}) |> json_response(200)
-    assert result["result"]["isError"]
+    result = search(ctx.key, " ")
+    assert result["isError"]
+    assert result["_meta"]["engram.page/error_code"] == "invalid_arguments"
   end
 end

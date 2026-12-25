@@ -3315,9 +3315,6 @@ defmodule Engram.MCP.Handlers do
     size = byte_size(content)
 
     cond do
-      at.offset > 0 and (at.offset >= size or at.hash != NotesPage.hash(content)) ->
-        :changed
-
       at.offset == 0 and size <= left ->
         {text, payload} = render_note(note, ctx)
         size = size + entry_bytes("", Map.delete(payload, "content"))
@@ -3335,25 +3332,27 @@ defmodule Engram.MCP.Handlers do
         :next_page
 
       true ->
-        :ok = Opens.opened(ctx.user.id, note.id)
-        render_part(ctx, note, content, at)
+        with {:ok, part, stop, more} <-
+               NotesPage.part(content, at.offset, at.hash, ctx.bytes) do
+          :ok = Opens.opened(ctx.user.id, note.id)
+          render_part(ctx, note, at, part, stop, more)
+        end
     end
   end
 
   # Part of a note: no content_hash (`partial_read/1`), on the last part too,
   # so a part can never pass write_note's guard as if it were the whole.
-  defp render_part(ctx, note, content, at) do
-    {part, stop} = NotesPage.cut(content, at.offset, ctx.bytes)
-    size = byte_size(content)
+  defp render_part(ctx, note, at, part, stop, more) do
+    size = byte_size(note.content)
     {text, payload} = render_note(partial_read(note), ctx, part)
     label = "**Part of this note:** bytes #{at.offset + 1} to #{stop} of #{size}\n"
     # Links belong to the note, so they come once, with its first part.
     links = if at.offset == 0 and ctx.links, do: link_source(note, :stored)
     entry = {[label, text], Map.put(payload, "partial", true), links}
 
-    if stop == size,
-      do: {:ok, entry, byte_size(part)},
-      else: {:cut, entry, {at.index, stop, NotesPage.hash(content)}}
+    if more,
+      do: {:cut, entry, {at.index, stop, more}},
+      else: {:ok, entry, byte_size(part)}
   end
 
   # The larger of the two halves: a client counts the one it reads.

@@ -1422,15 +1422,21 @@ defmodule EngramWeb.McpController do
   def run_tool_handler(tool, user, vault, args) do
     case call_handler(tool, user, vault, args) do
       {:ok, text} ->
-        text = tool |> deprecation_note(text) |> legal_note(user)
-        {{:ok, text_result(text)}, :ok, byte_size_safe(text)}
+        text = deprecation_note(tool, text)
+        {{:ok, text |> text_result() |> legal_note(user)}, :ok, byte_size_safe(text)}
 
       # A converted tool (#1660) answers with both renderings. `content` stays
       # mandatory — `structuredContent` is additive, and a client that ignores
       # it must still get a usable answer.
       {:ok, text, structured} when is_map(structured) ->
-        text = tool |> deprecation_note(text) |> legal_note(user)
-        result = Map.put(text_result(text), "structuredContent", structured)
+        text = deprecation_note(tool, text)
+
+        result =
+          text
+          |> text_result()
+          |> legal_note(user)
+          |> Map.put("structuredContent", structured)
+
         # `text` only, deliberately. A previous pass added a second Jason.encode
         # here so the size metric would count structuredContent too. That was
         # wrong three ways: prod relabels
@@ -1445,11 +1451,12 @@ defmodule EngramWeb.McpController do
       # Plus a result `_meta` for an MCP Apps view (the upload widget's link
       # token, spec 2026-12-18 section 6.3): for the view, not the model.
       {:ok, text, structured, meta} when is_map(structured) and is_map(meta) ->
-        text = tool |> deprecation_note(text) |> legal_note(user)
+        text = deprecation_note(tool, text)
 
         result =
           text
           |> text_result()
+          |> legal_note(user)
           |> Map.put("structuredContent", structured)
           |> Map.put("_meta", meta)
 
@@ -1559,16 +1566,20 @@ defmodule EngramWeb.McpController do
 
   # MCP-only users never see the web banner, so a pending legal change rides
   # on a tool result for the model to relay (#321). Once a day per user (the
-  # `:mcp_legal_note` cache TTL), not every call.
-  defp legal_note(text, user) do
+  # `:mcp_legal_note` cache TTL), not every call. Its own block, as for
+  # `with_near_cap_notice/2`: a tool's text can be JSON.
+  defp legal_note(result, user) do
     with :miss <- Engram.Cache.get(:mcp_legal_note, user.id),
          [_ | _] = notices <- Engram.Onboarding.legal_notices(user) do
       :ok = Engram.Cache.put(:mcp_legal_note, user.id, true)
-      Text.append(text, "\n\n" <> Enum.map_join(notices, "\n", &legal_sentence/1))
+      add_text_block(result, Enum.map_join(notices, "\n", &legal_sentence/1))
     else
-      _ -> text
+      _ -> result
     end
   end
+
+  defp add_text_block(%{"content" => content} = result, text),
+    do: %{result | "content" => content ++ [%{"type" => "text", "text" => text}]}
 
   defp legal_sentence(notice) do
     date = Calendar.strftime(notice.effective_date, "%B %-d, %Y")
@@ -1647,8 +1658,8 @@ defmodule EngramWeb.McpController do
   # tool's outputSchema describes.
   defp with_near_cap_notice(result, nil), do: result
 
-  defp with_near_cap_notice({:ok, %{"content" => content} = body}, notice),
-    do: {:ok, %{body | "content" => content ++ [%{"type" => "text", "text" => notice}]}}
+  defp with_near_cap_notice({:ok, %{"content" => _} = body}, notice),
+    do: {:ok, add_text_block(body, notice)}
 
   defp with_near_cap_notice(result, _notice), do: result
 

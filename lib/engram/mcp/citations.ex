@@ -16,12 +16,14 @@ defmodule Engram.MCP.Citations do
   ends in `@<offset>.<hash>` (`Engram.MCP.NotesPage`).
   """
 
+  alias Engram.JsonStrings.Text
   alias Engram.KeywordStore.Shadow.Opens
   alias Engram.MCP.Handlers
   alias Engram.MCP.NotesPage
   alias Engram.MCP.Page
   alias Engram.MCP.ToolError
   alias Engram.Notes
+  alias Engram.Notes.Helpers
   alias Engram.Search
   alias EngramWeb.FrontendUrl
 
@@ -94,54 +96,59 @@ defmodule Engram.MCP.Citations do
   @doc "The `fetch` handler. `args[:ref]` is the parsed id, its vault already checked."
   def fetch(user, vault, %{ref: ref}) do
     with {:ok, note} <- Notes.get_note_by_id(user, vault, ref.note_id),
-         {:ok, text, next} <- part(note.content || "", ref.part) do
+         content = note.content || "",
+         {:ok, text, next} <- part(content, ref.part) do
       :ok = Opens.opened(user.id, note.id)
       id = "#{vault.id}/#{note.id}"
+      next_id = if next, do: id <> next
       metadata = %{"path" => note.path, "vault" => vault.name}
 
-      reply(%{
-        "id" => id,
-        "title" => title(note.title, note.path),
-        "text" => text,
-        "url" => url(vault, note.id),
-        "metadata" => if(next, do: Map.put(metadata, "next_id", id <> next), else: metadata)
-      })
+      reply(
+        %{
+          "id" => id,
+          "title" => title(note.title, note.path),
+          "text" => if(next_id, do: text <> goes_on(next_id), else: text),
+          "url" => url(vault, note.id),
+          "metadata" => if(next_id, do: Map.put(metadata, "next_id", next_id), else: metadata)
+        },
+        byte_size(content)
+      )
     else
       {:error, :not_found} -> ToolError.error(:note_not_found, "No note has this id.")
       error -> error
     end
   end
 
-  # The text goes out twice (`reply/1`), so a part is half a page.
-  defp part(content, at) do
-    hash = NotesPage.hash(content)
-    {offset, was} = at || {0, hash}
+  # In the text too: a client may keep `metadata` from the model, which would
+  # then take the first part for the whole note.
+  defp goes_on(next_id),
+    do: "\n\n[This note goes on. For the next part, fetch the id #{next_id}]"
 
-    cond do
-      was != hash ->
+  # The text goes out twice (`reply/2`), so a part is half a page.
+  defp part(content, at) do
+    {offset, was} = at || {0, nil}
+
+    case NotesPage.part(content, offset, was, div(Page.max_bytes(), 2)) do
+      :changed ->
         ToolError.error(
           :version_conflict,
           "The note changed while you were reading it in parts. Fetch its first id again."
         )
 
-      offset > byte_size(content) ->
-        ToolError.error(:invalid_arguments, @bad_id)
-
-      true ->
-        {text, stop} = NotesPage.cut(content, offset, div(Page.max_bytes(), 2))
-
+      {:ok, text, stop, more} ->
         # An offset we never handed out can fall inside a character.
         if String.valid?(text),
-          do: {:ok, text, if(stop < byte_size(content), do: "@#{stop}.#{hash}")},
+          do: {:ok, text, if(more, do: "@#{stop}.#{more}")},
           else: ToolError.error(:invalid_arguments, @bad_id)
     end
   end
 
-  defp title(title, path) when title in [nil, ""], do: Path.basename(path || "", ".md")
+  defp title(title, path) when title in [nil, ""], do: Helpers.title_fallback(path || "")
   defp title(title, _path), do: title
 
   # The web app's own address of a note (`frontend/src/routes.ts`).
   defp url(vault, note_id), do: FrontendUrl.url("/v/#{vault.slug}/#{note_id}")
 
-  defp reply(payload), do: {:ok, Jason.encode!(payload), payload}
+  # `read`: the bytes of the text this was made from (`JsonStrings.Text`).
+  defp reply(payload, read \\ 0), do: {:ok, Text.new(Jason.encode!(payload), read), payload}
 end

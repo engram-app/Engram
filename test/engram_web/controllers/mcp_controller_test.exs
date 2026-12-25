@@ -1337,7 +1337,43 @@ defmodule EngramWeb.McpControllerTest do
     end
 
     test "bare search on a >1 vault subset searches exactly that subset",
-         %{conn: conn, bypass: bypass, user: user, va: va, vb: vb, vc: vc} do
+         %{va: va, vb: vb, vc: vc} = ctx do
+      text = ctx |> subset_search("search_notes") |> Map.get("content") |> inspect()
+
+      # The rendered hits are labelled with the vaults they came from.
+      assert text =~ to_string(va.id)
+      assert text =~ to_string(vb.id)
+      # C was never granted — it must not appear, even as a label.
+      refute text =~ to_string(vc.id)
+    end
+
+    test "ChatGPT's search covers that subset too, with ids that fetch opens",
+         %{conn: conn, user: user, va: va, vb: vb} = ctx do
+      Engram.ServiceConfig.put_override(:mcp_search_fetch, true)
+      insert(:user_limit_override, user: user, key: "ai_searches_per_day", value: %{"v" => 10})
+      {left, 10} = Engram.DailyBudget.peek(user, :ai_searches_per_day)
+
+      result = subset_search(ctx, "search")
+      found = result["structuredContent"]
+
+      assert Jason.decode!(hd(result["content"])["text"]) == found
+      assert Engram.DailyBudget.peek(user, :ai_searches_per_day) == {left - 1, 10}
+
+      vaults = Enum.map(found["results"], &(&1["id"] |> String.split("/") |> hd()))
+      assert Enum.sort(vaults) == Enum.sort([to_string(va.id), to_string(vb.id)])
+
+      for %{"id" => id, "title" => title} <- found["results"] do
+        assert title == "Findme"
+        fetched = conn |> call_tool("fetch", %{"id" => id}) |> json_response(200)
+        assert fetched["result"]["structuredContent"]["id"] == id
+      end
+    end
+
+    # What `tool` answers with one hit in vault A and one in B, after checking
+    # that it asked for those two vaults alone.
+    defp subset_search(ctx, tool) do
+      %{conn: conn, bypass: bypass, user: user, va: va, vb: vb, vc: vc} = ctx
+
       Mox.stub(Engram.MockEmbedder, :embed_texts, fn _texts, _opts ->
         {:ok, [[0.1, 0.2, 0.3]]}
       end)
@@ -1362,11 +1398,9 @@ defmodule EngramWeb.McpControllerTest do
         end
       )
 
-      conn = call_tool(conn, "search_notes", %{"query" => "findme"})
-      resp = json_response(conn, 200)
-      text = resp["result"]["content"] |> Enum.map_join(" ", & &1["text"])
-
-      refute resp["result"]["isError"] == true
+      conn = call_tool(conn, tool, %{"query" => "findme"})
+      result = json_response(conn, 200)["result"]
+      refute result["isError"] == true
 
       # The safety property: ONE query, every leg of it carrying an any-match
       # filter over exactly the accessible set. Not a nil filter, and never a
@@ -1383,11 +1417,7 @@ defmodule EngramWeb.McpControllerTest do
         refute to_string(vc.id) in ids
       end
 
-      # And the rendered hits are labelled with the vaults they came from.
-      assert text =~ to_string(va.id)
-      assert text =~ to_string(vb.id)
-      # C was never granted — it must not appear, even as a label.
-      refute text =~ to_string(vc.id)
+      result
     end
 
     # A Qdrant point on a note in `vault`: search reads its text from the

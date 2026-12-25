@@ -16,7 +16,7 @@ defmodule Engram.MCP.NotesPage do
   the last heading in the second half, else after the last blank line there,
   else after the last line, else between two characters.
   """
-  @spec cut(String.t(), non_neg_integer(), pos_integer()) :: {String.t(), pos_integer()}
+  @spec cut(String.t(), non_neg_integer(), pos_integer()) :: {String.t(), non_neg_integer()}
   def cut(text, offset, max) do
     left = byte_size(text) - offset
 
@@ -27,6 +27,25 @@ defmodule Engram.MCP.NotesPage do
       size = last(window, ~r/\n(?=\#{1,6} )/) || last(window, ~r/\n\r?\n/) || last(window, ~r/\n/)
       size = size || char_boundary(text, offset, max)
       {binary_part(text, offset, size), offset + size}
+    end
+  end
+
+  @doc """
+  At most `max` bytes of a note that is read in parts, from `offset`: the part,
+  where it ends, and `hash/1` of the note when more remains. `was` is the hash
+  the part before gave. `:changed` when the note is another text now, or has
+  nothing at `offset`.
+  """
+  @spec part(String.t(), non_neg_integer(), String.t() | nil, pos_integer()) ::
+          {:ok, String.t(), non_neg_integer(), String.t() | nil} | :changed
+  def part(content, offset, was, max) do
+    hash = hash(content)
+
+    if offset > 0 and (offset >= byte_size(content) or was != hash) do
+      :changed
+    else
+      {part, stop} = cut(content, offset, max)
+      {:ok, part, stop, if(stop < byte_size(content), do: hash)}
     end
   end
 
