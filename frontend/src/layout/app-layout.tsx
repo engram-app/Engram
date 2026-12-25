@@ -8,6 +8,7 @@ import { useBillingStatus } from "../api/queries";
 import { useChannel } from "../api/use-channel";
 import { BillingAlertBanner } from "../billing/billing-alert-banner";
 import { UsageBanner } from "../billing/usage-limits";
+import { UnsentBanner } from "../crdt/unsent-banner";
 import { LegalNoticeBanner } from "../legal/legal-notice-banner";
 import { useConnectionCreatedNotice } from "../oauth/use-connection-created-notice";
 import { AttachmentUploadProvider } from "../viewer/attachment-upload/provider";
@@ -97,6 +98,7 @@ function DesktopLayout() {
 						<TrialBanner />
 						<LegalNoticeBanner />
 						<UsageBanner />
+						<UnsentBanner />
 						{/* No floating expand button: the rail's tool group is now the one
 						    discoverable way to open this panel, for every tool. */}
 						<div className="relative z-10 flex-1 overflow-hidden p-6">

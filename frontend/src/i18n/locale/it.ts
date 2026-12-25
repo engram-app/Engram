@@ -111,6 +111,25 @@ export default {
 	"Loading...": "Caricamento...",
 	"An account with this email already exists": "Esiste già un account con questa email",
 	"Contact support to restore access.": "Contatta l'assistenza per ripristinare l'accesso.",
+	"Sending your last changes…": "Invio delle ultime modifiche…",
+	"Sign out and lose these changes?": "Disconnetterti e perdere queste modifiche?",
+	"Sign out anyway?": "Disconnettersi comunque?",
+	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
+		"Non sono ancora state inviate a Engram e sono presenti solo in questo browser. Disconnettersi le elimina.",
+	"This browser may hold changes that were not sent to Engram yet. Signing out deletes them.":
+		"Questo browser potrebbe contenere modifiche che non sono state ancora inviate a Engram. Disconnettersi le cancellerà.",
+	Untitled: "Senza titolo",
+	"Sign out anyway": "Disconnettersi comunque",
+	"Stay signed in": "Rimani connesso",
+	Deleted: "Eliminato",
+	"New note": "Nuova nota",
+	Edited: "Modificato",
+	"Renamed or moved": "Rinomato o spostato",
+	"And {count} other notes": {
+		one: "E un'altra nota",
+		many: "E {count} altre note",
+		other: "E altre {count} note",
+	},
 	"Billing history": "Cronologia dei pagamenti",
 	"No transactions yet.": "Nessuna transazione ancora.",
 	Date: "Data",
@@ -534,6 +553,8 @@ export default {
 	"A one-line summary of the note.": "Un breve riassunto della nota.",
 	"You've hit your note limit — upgrade to add more.":
 		"Hai raggiunto il limite di note: aggiorna per aggiungerne altre.",
+	"Your changes are saved in this browser. Waiting to be sent: {count}":
+		"Le tue modifiche sono salvate in questo browser. In attesa di essere inviate: {count}",
 	"Link Obsidian Vault": "Collega la vault Obsidian",
 	"Please sign in to link your Obsidian vault.":
 		"Effettua l'accesso per collegare la tua vault Obsidian.",
@@ -797,7 +818,6 @@ export default {
 	"Create a vault": "Crea una vault",
 	Files: "File",
 	"File actions": "Azioni sui file",
-	"New note": "Nuova nota",
 	"Create note": "Crea nota",
 	"New folder": "Nuova cartella",
 	"Create folder": "Crea cartella",

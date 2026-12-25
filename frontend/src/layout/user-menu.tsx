@@ -14,6 +14,7 @@ import {
 import { useT } from "@/i18n/locale-provider";
 import { msg } from "@/i18n/msg";
 import type { MsgKey } from "@/i18n/ui-text";
+import { useSignOut } from "../auth/unsent-check";
 import { useAuthAdapter } from "../auth/use-auth-adapter";
 import { useOpenBilling } from "../billing/use-open-billing";
 import { usePlan } from "../billing/use-plan";
@@ -40,7 +41,8 @@ const THEME_OPTIONS: ReadonlyArray<{ value: ThemeChoice; label: MsgKey; Icon: ty
 const THEME_KEYS: readonly ThemeChoice[] = THEME_OPTIONS.map((o) => o.value);
 
 export default function UserMenu() {
-	const { user, logout } = useAuthAdapter();
+	const { user } = useAuthAdapter();
+	const signOut = useSignOut();
 	const { t } = useT();
 	const { theme, setTheme } = useTheme();
 	const location = useLocation();
@@ -130,7 +132,7 @@ export default function UserMenu() {
 					<DropdownMenuItem
 						className="gap-2.5 px-3 py-2.5 text-sm"
 						onSelect={() => {
-							logout();
+							signOut();
 						}}
 					>
 						<LogOut className="size-4" />

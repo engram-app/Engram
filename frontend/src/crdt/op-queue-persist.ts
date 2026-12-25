@@ -15,6 +15,7 @@
 
 import { within } from "../lib/within";
 import { rlog } from "../observability/remote-log";
+import { makesNote } from "./held-ops";
 import { idbAnswer, openIdb } from "./idb";
 import { STORE_WAIT_MS } from "./local-store";
 import type { CrdtOp } from "./op-queue";
@@ -167,15 +168,45 @@ function adoptOldList(db: IDBDatabase, oldKey: string, key: string): Promise<voi
 	});
 }
 
+/** Every op saved in this browser, of all vaults and tabs, by the list it is in.
+ *  Null if that cannot be read, which is not the same as none. */
+function allSavedOps(): Promise<{ key: string; op: CrdtOp }[] | null> {
+	if (typeof indexedDB === "undefined") {
+		return Promise.resolve([]); // nothing can be saved here
+	}
+	const read = withDb<{ key: string; op: CrdtOp }[] | null>(null, async (db) => {
+		const store = db.transaction(STORE, "readonly").objectStore(STORE);
+		const [keys, lists] = await Promise.all([
+			idbAnswer(() => store.getAllKeys()),
+			idbAnswer<unknown[]>(() => store.getAll()),
+		]);
+		// The lists of finished ops hold ids only.
+		return lists.flatMap((list, i) =>
+			savedOps(list)
+				.filter((op) => typeof op === "object")
+				.map((op) => ({ key: String(keys[i]), op })),
+		);
+	});
+	return answerOr(read, null);
+}
+
+/** What `userId` has saved here, in any vault. Null if unknown: the list cannot be
+ *  read, or it is not known who `userId` is while somebody has something saved. */
+export async function savedOpsOf(userId: string | undefined): Promise<CrdtOp[] | null> {
+	const all = await allSavedOps();
+	if (all === null || (userId === undefined && all.length > 0)) {
+		return null;
+	}
+	return all
+		.filter(({ key }) => key.startsWith(`v2:${userId}:`) || key.startsWith(`${userId}:`))
+		.map(({ op }) => op);
+}
+
 /** Whether some saved queue holds the create of this note: the server does not
  *  have it because it was never sent. */
-export function isUnsentNote(noteId: string): Promise<boolean> {
-	return withDb(false, async (db) => {
-		const lists = await tx<unknown[]>(db, "readonly", (s) => s.getAll());
-		return lists
-			.flatMap(savedOps)
-			.some((op) => op.docId === noteId && (op.genesis || op.kind === "text"));
-	});
+export async function isUnsentNote(noteId: string): Promise<boolean> {
+	const all = await allSavedOps();
+	return all?.some(({ op }) => op.docId === noteId && makesNote(op)) ?? false;
 }
 
 /** A load/save target for the queue's persisted op list. */

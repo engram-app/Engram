@@ -3,7 +3,7 @@ import * as encoding from "lib0/encoding";
 import * as syncProtocol from "y-protocols/sync";
 import { fromB64, toB64 } from "../lib/base64";
 import { rlog } from "../observability/remote-log";
-import { type CrdtManager, REMOTE_ORIGIN } from "./manager";
+import { type CrdtManager, REMOTE_ORIGIN, type StateBefore } from "./manager";
 import { crdtMark } from "./perf";
 
 /** Outer y-protocols message-type tag — we only speak `messageSync`. */
@@ -17,7 +17,8 @@ export function updateFrame(update: Uint8Array): string {
 	return toB64(encoding.toUint8Array(encoder));
 }
 
-export type CrdtSend = (docId: string, frame: string, gen: number) => void;
+/** `before` is set if the frame is an edit made here: what the doc held before it. */
+export type CrdtSend = (docId: string, frame: string, gen: number, before?: StateBefore) => void;
 
 export interface CrdtChannelOptions {
 	manager: CrdtManager;
@@ -49,8 +50,8 @@ export class CrdtChannel {
 	}
 
 	/** Every frame goes out tagged with the generation of the doc it came from. */
-	private transport(docId: string, frame: string): void {
-		this.send(docId, frame, this.mgr.getGen(docId));
+	private transport(docId: string, frame: string, before?: StateBefore): void {
+		this.send(docId, frame, this.mgr.getGen(docId), before);
 	}
 
 	async startSync(path: string): Promise<void> {
@@ -87,8 +88,8 @@ export class CrdtChannel {
 		this.initiated.delete(this.mgr.docId(path));
 	}
 
-	sendUpdateRaw(docId: string, update: Uint8Array): void {
-		this.transport(docId, updateFrame(update));
+	sendUpdateRaw(docId: string, update: Uint8Array, before?: StateBefore): void {
+		this.transport(docId, updateFrame(update), before);
 	}
 
 	/** `gen` is the generation the server tagged the frame with (absent from a

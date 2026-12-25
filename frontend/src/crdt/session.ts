@@ -1,8 +1,8 @@
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
-import { toB64 } from "../lib/base64";
+import { fromB64, toB64 } from "../lib/base64";
 import { rlog } from "../observability/remote-log";
-import { CrdtChannel, updateFrame } from "./channel";
+import { CrdtChannel, type CrdtSend, updateFrame } from "./channel";
 import { CrdtEnrollment } from "./enrollment";
 import { knownCrdtDbs } from "./idb-registry";
 import { LocalStoreError, SlowOpenings, STORE_WAIT_MS } from "./local-store";
@@ -108,13 +108,28 @@ const REBASE_MAX_ATTEMPTS = 6;
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
+/** Wait until nobody types in the note. False if that takes too long. */
+async function quiet(s: Session, noteId: string): Promise<boolean> {
+	for (let i = 0; i < 30; i++) {
+		const before = Y.snapshot(await s.manager.getDoc(noteId));
+		await sleep(1000);
+		if (session !== s) {
+			return false;
+		}
+		if (Y.equalSnapshots(before, Y.snapshot(await s.manager.getDoc(noteId)))) {
+			return true;
+		}
+	}
+	return false;
+}
+
 async function recoverLineage(noteId: string, serverGen: number): Promise<void> {
 	const s = session;
 	const rebase = rebaseTransport;
 	if (!(s && rebase)) {
 		return;
 	}
-	const doc = await s.manager.getDoc(noteId);
+	let doc = await s.manager.getDoc(noteId);
 	const localGen = s.manager.getGen(noteId);
 	// Equal: a late reply about the generation this doc already holds. An
 	// OLDER one is a late frame or a restored server: the rebase asks the
@@ -122,12 +137,26 @@ async function recoverLineage(noteId: string, serverGen: number): Promise<void> 
 	if (serverGen === localGen || session !== s) {
 		return;
 	}
-	const update = await s.manager.encodeStateAsUpdate(noteId);
-	const text = doc.getText("content").toString();
+	let sent = Y.snapshot(doc);
 	let reply: RebaseReply = { ok: false, reason: "busy" };
 	for (let attempt = 0; attempt < REBASE_MAX_ATTEMPTS; attempt++) {
-		reply = await rebase(noteId, localGen, toB64(update));
-		if (reply.ok || !["busy", "rate_limited", "timeout"].includes(reply.reason)) {
+		sent = Y.snapshot(doc);
+		reply = await rebase(noteId, localGen, toB64(Y.encodeStateAsUpdate(doc)));
+		if (session !== s) {
+			return;
+		}
+		doc = await s.manager.getDoc(noteId); // closed, or closed and opened again, since
+		if (reply.ok) {
+			if (Y.equalSnapshots(sent, Y.snapshot(doc))) {
+				break;
+			}
+			if (!(await quiet(s, noteId))) {
+				return;
+			}
+			doc = await s.manager.getDoc(noteId);
+			continue;
+		}
+		if (!["busy", "rate_limited", "timeout"].includes(reply.reason)) {
 			break;
 		}
 		await sleep(Math.min(1000 * 2 ** attempt, 30_000));
@@ -140,6 +169,9 @@ async function recoverLineage(noteId: string, serverGen: number): Promise<void> 
 		`lineage recovery note=${noteId} gen ${localGen}->${serverGen} result=${reply.ok ? reply.outcome : reply.reason}`,
 	);
 	if (reply.ok) {
+		if (!Y.equalSnapshots(sent, Y.snapshot(doc))) {
+			return; // still typing: keep the doc, the next stale reply starts over
+		}
 		await adopt(s, noteId, reply.gen);
 		return;
 	}
@@ -156,7 +188,7 @@ async function recoverLineage(noteId: string, serverGen: number): Promise<void> 
 					"crdt",
 					`lineage: server is at gen ${reply.gen}, behind note=${noteId} gen ${localGen}; adopting`,
 				);
-				await keepTextThenAdopt(s, noteId, text, reply.gen);
+				await keepTextThenAdopt(s, noteId, reply.gen);
 				return;
 			}
 			// The doc already IS the current lineage (its generation record was
@@ -168,7 +200,7 @@ async function recoverLineage(noteId: string, serverGen: number): Promise<void> 
 			return;
 		case "lineage_expired":
 		case "frame_too_large":
-			await keepTextThenAdopt(s, noteId, text, reply.gen ?? serverGen);
+			await keepTextThenAdopt(s, noteId, reply.gen ?? serverGen);
 			return;
 		default:
 			// busy past the budget, not found, or an unknown reply: keep the doc.
@@ -179,14 +211,17 @@ async function recoverLineage(noteId: string, serverGen: number): Promise<void> 
 
 /** The local doc cannot carry over: keep its text as a conflict copy, then
  *  adopt the server's lineage of generation `gen`. */
-async function keepTextThenAdopt(
-	s: Session,
-	noteId: string,
-	text: string,
-	gen: number,
-): Promise<void> {
+async function keepTextThenAdopt(s: Session, noteId: string, gen: number): Promise<void> {
+	if (!(await quiet(s, noteId))) {
+		return;
+	}
+	const text = (await s.manager.getDoc(noteId)).getText("content").toString();
 	if (text.trim() !== "" && conflictCopy) {
 		await conflictCopy(noteId, text);
+		const now = await s.manager.getDoc(noteId);
+		if (session !== s || now.getText("content").toString() !== text) {
+			return; // typed since: keep the doc, the next stale reply copies all of it
+		}
 	}
 	await adopt(s, noteId, gen);
 }
@@ -223,13 +258,27 @@ interface NoteText {
 /** Docs of open notes whose text is wanted; the manager owns and closes them. */
 const liveDocs = new SlowOpenings<Y.Doc>(() => undefined);
 
-function textFrame(doc: Y.Doc, gen: number): NoteText["frame"] {
-	return Y.encodeStateVector(doc).length > 1
-		? { b64: updateFrame(Y.encodeStateAsUpdate(doc)), gen }
-		: null;
+/** The server takes 5 MB in one frame (`@max_frame_bytes`), which is this in base64. */
+const MAX_FRAME_B64 = 6_600_000;
+
+/** All of the text, so nothing depends on what the server has. Only if that is too
+ *  much for one frame: what was added since `base`. */
+function textFrame(doc: Y.Doc, gen: number, base?: string): NoteText["frame"] {
+	if (Y.encodeStateVector(doc).length <= 1) {
+		return null;
+	}
+	const all = updateFrame(Y.encodeStateAsUpdate(doc));
+	const b64 =
+		base && all.length > MAX_FRAME_B64
+			? updateFrame(Y.encodeStateAsUpdate(doc, fromB64(base)))
+			: all;
+	return { b64, gen };
 }
 
-async function readNewNoteText(noteId: string): Promise<NoteText> {
+/** The text this browser has of a note whose text the server may lack. An open note
+ *  also starts its live sync. Rejects if the local store cannot be read or does not
+ *  answer in time. */
+export async function unsentText(noteId: string, base?: string): Promise<NoteText> {
 	const s = session;
 	if (!s) {
 		throw new Error("no CRDT session");
@@ -243,7 +292,7 @@ async function readNewNoteText(noteId: string): Promise<NoteText> {
 	if (!manager.hasDoc(noteId)) {
 		// Not opened for this: loading a doc sends its bytes at once, also when the
 		// store answers after the queue stopped waiting.
-		const frame = await manager.readStored(noteId, textFrame);
+		const frame = await manager.readStored(noteId, (doc, gen) => textFrame(doc, gen, base));
 		check();
 		return { frame };
 	}
@@ -269,7 +318,7 @@ async function readNewNoteText(noteId: string): Promise<NoteText> {
 				s.enrollment.reset(noteId);
 				s.enrollment.enroll(noteId);
 			}
-			return { frame: textFrame(doc, manager.getGen(noteId)), unread };
+			return { frame: textFrame(doc, manager.getGen(noteId), base), unread };
 		},
 	);
 }
@@ -386,7 +435,7 @@ export interface StartSessionOpts {
 	vaultId: string;
 	/** Transport out: push a base64 y-protocols frame for docId (a note_id) to
 	 *  the server, with the lineage generation of the local doc. */
-	push: (docId: string, b64: string, gen: number) => void;
+	push: CrdtSend;
 	/** `crdt_rebase`: carry a stale doc's unsynced edits onto the note's
 	 *  current generation. `b64` is the whole doc as a v1 update. */
 	rebase?: (docId: string, gen: number, b64: string) => Promise<RebaseReply>;
@@ -403,7 +452,7 @@ export function startCrdtSession(opts: StartSessionOpts): void {
 	// channel is assigned before any update tick fires.
 	let channel: CrdtChannel;
 	const manager = new CrdtManager({
-		onUpdate: (docId, update) => channel.sendUpdateRaw(docId, update),
+		onUpdate: (docId, update, _origin, before) => channel.sendUpdateRaw(docId, update, before),
 		onPersistError: opts.onPersistError,
 	});
 	channel = new CrdtChannel({
@@ -503,12 +552,6 @@ export async function openDoc(
 	}
 	crdtMark(noteId, "open:resolved");
 	return { ytext, awareness, doc: ytext.doc! };
-}
-
-/** All the text this browser has of a note the server just made. An open note also
- *  starts its live sync. Rejects if the local store cannot be read or does not answer in time. */
-export function newNoteText(noteId: string): Promise<NoteText> {
-	return readNewNoteText(noteId);
 }
 
 /** What this browser has seen of a note's text, or null if it never held it. An

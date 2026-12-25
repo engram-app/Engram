@@ -1,5 +1,5 @@
 import { collideBump } from "@/lib/collide-bump";
-import { opPath } from "../crdt/held-ops";
+import { makesNote, opPath } from "../crdt/held-ops";
 import type { CrdtOp } from "../crdt/op-queue";
 import type { VaultTree, VaultTreeAttachment, VaultTreeFolder, VaultTreeNote } from "./queries";
 
@@ -117,11 +117,7 @@ export function applyHeldOps(tree: VaultTree, ops: readonly CrdtOp[]): VaultTree
 	let next = deletes.length > 0 ? removeNotes(tree, deletes) : tree;
 	for (const op of ops) {
 		const path = opPath(op);
-		if (
-			(op.genesis || op.kind === "text") &&
-			path !== null &&
-			!next.notes.some((n) => n.id === op.docId)
-		) {
+		if (makesNote(op) && path !== null && !next.notes.some((n) => n.id === op.docId)) {
 			const at = new Date(op.enqueuedAt).toISOString();
 			const row = { id: op.docId, path, pending: true, created_at: at, updated_at: at };
 			next = upsertNote(next, row);

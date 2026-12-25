@@ -51,6 +51,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - Parallelising channel work (`Task.async_stream`) without starving the DB pool / killing the channel → `docs/context/channel-parallelism-db-pool.md`
 - Unit-suite flake `could not checkout the connection owned by #PID` (sandbox shares the owner's connection — `pool_size` is NOT the lever) → `docs/context/channel-parallelism-db-pool.md`
 - FanoutPacer hot/cold rules, why a note won't warm to HOT, testing it without flaking → `docs/context/fanout-pacer-hot-cold-and-testing.md`
+- Web app: text typed offline is not sent, sign-out asks about (or loses) unsent changes, or you are adding an op to the saved queue → `docs/context/web-unsent-changes.md`
 - A web-app rename reverts to its old path, or you are adding a write path that moves a note's row → `docs/context/crdt-create-is-a-rename.md`
 - A rename rewrite changed a link it should not have, left one unchanged, or you are writing `note_links` rows or reading their `inserted_at` → `docs/context/link-rewrite-link-age.md`
 - Who owns note→path identity (`filemeta_v0` map is authoritative; claim before the row moves, outside any transaction) → `docs/context/crdt-identity-authority.md`

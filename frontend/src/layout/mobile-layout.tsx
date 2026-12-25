@@ -14,6 +14,7 @@ import {
 import { useT } from "@/i18n/locale-provider";
 import { BillingAlertBanner } from "../billing/billing-alert-banner";
 import { UsageBanner } from "../billing/usage-limits";
+import { UnsentBanner } from "../crdt/unsent-banner";
 import { LegalNoticeBanner } from "../legal/legal-notice-banner";
 import FolderTree from "../viewer/folder-tree";
 import FolderActions from "./folder-actions";
@@ -77,6 +78,7 @@ export default function MobileLayout() {
 			<LegalNoticeBanner />
 			<BillingAlertBanner />
 			<UsageBanner />
+			<UnsentBanner />
 			<div className="relative flex min-h-0 flex-1 flex-col">
 				{/* Obsidian-style: no title bar, just the corner buttons floating over
 			    the page, so text scrolls past behind them. The icons sit on small
