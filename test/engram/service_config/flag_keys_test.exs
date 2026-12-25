@@ -187,6 +187,8 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     refute :mcp_file_params in Overrides.flags_only()
     assert :ok = Overrides.validate(:mcp_file_params, true)
     assert {:error, _} = Overrides.validate(:mcp_file_params, "on")
+    assert {:ok, :mcp_images} = Overrides.flag_key("mcp_images")
+    assert :ok = Overrides.validate(:mcp_images, true)
     refute UploadLinks.enabled?(:file_params)
     refute RemoteImport.enabled?()
   end

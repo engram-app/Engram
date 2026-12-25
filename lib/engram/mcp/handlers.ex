@@ -3365,7 +3365,7 @@ defmodule Engram.MCP.Handlers do
   # A path with no note may be a file: say where to download it. No wait for
   # its copy: this call is one transaction, so its job starts after it.
   defp attachment_entry(ctx, path) do
-    with false <- Path.extname(path) in ["", ".md", ".canvas"],
+    with false <- Path.extname(Notes.PathSanitizer.sanitize(path)) in ["", ".md", ".canvas"],
          {text, target} <-
            (case attachment_target(ctx.user, ctx.vault, path, :no_wait) do
               {:ok, text, target} ->

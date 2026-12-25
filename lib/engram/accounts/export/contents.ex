@@ -293,29 +293,19 @@ defmodule Engram.Accounts.Export.Contents do
     last = min(offset + att.segment_size, att.size_bytes) - 1
 
     with {:ok, stream} <- Attachments.segment_stream(user, att, offset, last),
-         {:ok, bytes} <- collect(stream) do
+         {:ok, bytes} <- Attachments.collect({:segments, stream}) do
       {:ok, bytes, if(last + 1 < att.size_bytes, do: {att.storage_key, last + 1}, else: :done)}
     end
   end
 
   defp read_whole(user, att) do
     case Attachments.load_content(user, att) do
-      {:ok, %{content: {:segments, stream}}} ->
-        with {:ok, bytes} <- collect(stream), do: {:ok, bytes, :done}
-
-      {:ok, %{content: bytes}} ->
-        {:ok, bytes, :done}
+      {:ok, %{content: content}} ->
+        with {:ok, bytes} <- Attachments.collect(content), do: {:ok, bytes, :done}
 
       {:error, _} = error ->
         error
     end
-  end
-
-  defp collect(stream) do
-    Enum.reduce_while(stream, {:ok, []}, fn
-      {:ok, bytes}, {:ok, acc} -> {:cont, {:ok, [acc | bytes]}}
-      {:error, _} = error, _acc -> {:halt, error}
-    end)
   end
 
   # -- failures ---------------------------------------------------------------

@@ -182,6 +182,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # `mcp_staged_uploads`. Off, `import_chat_files` is
     # unlisted and refused, and queued imports end `disabled`.
     mcp_file_params: :boolean,
+    # `read_notes` on one image path also returns the picture
+    # (`Engram.MCP.Images`), default OFF.
+    mcp_images: :boolean,
     # The tool names replaced by the 15-tool list stay listed for ChatGPT
     # (`Engram.MCP.Tools.wire_replaced/0`), default ON. Off once OpenAI has
     # approved every new tool of the published plugin.
@@ -413,6 +416,8 @@ defmodule Engram.ServiceConfig.Overrides do
     mcp_upload_widget: :db_fallback,
     # The ChatGPT file import's flag, same rollout as `mcp_upload_links`.
     mcp_file_params: :db_fallback,
+    # The picture in `read_notes`, same rollout as `mcp_upload_links`.
+    mcp_images: :db_fallback,
     # The old tool names for ChatGPT, same rollout as `mcp_upload_links`.
     mcp_chatgpt_old_tools: :db_fallback,
     # ChatGPT's `search` and `fetch`, same rollout as `mcp_upload_links`.
