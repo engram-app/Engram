@@ -110,14 +110,20 @@ defmodule Engram.Pager do
 
   @doc "`(sort, id) > (cursor_sort, cursor_id)` for an ascending feed; `id` is a UUID. Pass the cursor values bare: the macro pins them."
   defmacro keyset_gt(sort, id, cursor_sort, cursor_id) do
+    row_gt_ast(
+      sort,
+      id,
+      quote(do: ^unquote(cursor_sort)),
+      quote(do: type(^unquote(cursor_id), Ecto.UUID))
+    )
+  end
+
+  @doc "`(a, b) > (x, y)` with all four given as query expressions, so the caller pins and types its own values."
+  defmacro row_gt(a, b, x, y), do: row_gt_ast(a, b, x, y)
+
+  defp row_gt_ast(a, b, x, y) do
     quote do
-      fragment(
-        "(?, ?) > (?, ?)",
-        unquote(sort),
-        unquote(id),
-        ^unquote(cursor_sort),
-        type(^unquote(cursor_id), Ecto.UUID)
-      )
+      fragment("(?, ?) > (?, ?)", unquote(a), unquote(b), unquote(x), unquote(y))
     end
   end
 

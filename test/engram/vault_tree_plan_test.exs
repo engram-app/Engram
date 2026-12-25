@@ -152,6 +152,76 @@ defmodule Engram.VaultTreePlanTest do
     for plan <- plans, do: assert_bounded(plan)
   end
 
+  # Ids are time ordered, so past an old vault's last row sit only newer
+  # tenants' rows; and with few folders in use, a primary-key walk looks cheap.
+  test "where a big vault's rows end, no read goes on", %{user: u, vault: v, ids: ids} do
+    for t <- 1..10 do
+      {:ok, other} = Crypto.ensure_user_dek(insert(:user))
+      theirs = insert(:vault, user: other)
+      paths = for i <- 1..200, do: "T#{t}-#{i}"
+      {:ok, _} = Repo.with_tenant!(other.id, fn -> Rows.ensure_all(other, theirs.id, paths) end)
+    end
+
+    real_shares!("folders")
+    walk = ends(u, &VaultTree.page(u, v, &1, limit: @limit), 5)
+
+    pics = ids["Big/S1"]
+    file = insert(:attachment, user: u, vault: v)
+
+    row =
+      file
+      |> Map.take(Engram.Attachments.Attachment.__schema__(:fields))
+      |> Map.put(:folder_ref_id, pics)
+
+    rows =
+      for i <- 1..1_500,
+          do: %{row | id: UUIDv7.generate(), seq: i, path_hmac: :crypto.strong_rand_bytes(32)}
+
+    for rows <- Enum.chunk_every(rows, 500),
+        do: Repo.insert_all(Engram.Attachments.Attachment, rows, skip_tenant_check: true)
+
+    real_shares!("attachments")
+    root = ends(u, &VaultTree.children(u, v, [nil], &1, limit: @limit), 1)
+    folder = ends(u, &VaultTree.children(u, v, [pics], &1, limit: @limit), 1)
+
+    assert %{walk: walk, root: root, folder: folder} == %{walk: [], root: [], folder: []}
+  end
+
+  # The setup's fixed 40 hides a vault that holds half the table.
+  defp real_shares!(table) do
+    for column <- ~w(vault_id user_id),
+        do: Repo.query!("ALTER TABLE #{table} ALTER COLUMN #{column} RESET (n_distinct)")
+
+    QueryPlan.fresh!(table)
+  end
+
+  # What the last `n` pages of `read` do past their bound.
+  defp ends(user, read, n) do
+    for cursor <- cursors(read, n),
+        {_, plans} = plans(user, fn -> read.(cursor) end),
+        plan <- plans,
+        reason = unbounded(plan),
+        uniq: true,
+        do: reason
+  end
+
+  defp unbounded(plan) do
+    assert_bounded(plan)
+    nil
+  rescue
+    e in ExUnit.AssertionError ->
+      ~r/using \w+|Rows Removed by Filter: \d+/ |> Regex.scan(e.message) |> List.flatten()
+  end
+
+  defp cursors(read, n) do
+    nil
+    |> Stream.unfold(fn
+      :done -> nil
+      cursor -> {cursor, next(read.(cursor)) || :done}
+    end)
+    |> Enum.take(-n)
+  end
+
   defp parent(user, id),
     do:
       Repo.with_tenant!(user.id, fn ->

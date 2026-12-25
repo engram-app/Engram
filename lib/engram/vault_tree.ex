@@ -37,11 +37,11 @@ defmodule Engram.VaultTree do
   """
 
   import Ecto.Query
-  import Engram.Pager, only: [keyset_gt: 4]
+  import Engram.Pager, only: [keyset_gt: 4, row_gt: 4]
 
   alias Engram.Attachments.Attachment
   alias Engram.{ConcurrencyGate, Crypto, FileTime, Native, Pager, Repo, ServiceConfig, Vaults}
-  alias Engram.Folders.Rows
+  alias Engram.Folders.{Folder, Rows}
   alias Engram.Logger.Metadata
   alias Engram.Notes.{Location, Note}
   alias Engram.VaultTree.Gate
@@ -143,11 +143,15 @@ defmodule Engram.VaultTree do
 
   # ---- the walk ------------------------------------------------------------
 
+  # A range on the vault, not `=`: Postgres drops a column fixed by `=` from the
+  # order, and may then walk the primary key through every newer tenant's rows.
+  # `<=` and the row comparison together leave this vault alone.
   defp walk(user, vault, head, {:folders, id}, limit) do
     rows =
       Repo.all(
-        from(f in Rows.scoped(user.id, vault.id),
-          where: f.id > ^id,
+        from(f in Folder,
+          where: f.user_id == ^user.id and f.vault_id <= ^vault.id,
+          where: row_gt(f.vault_id, f.id, type(^vault.id, Ecto.UUID), type(^id, Ecto.UUID)),
           order_by: [asc: f.vault_id, asc: f.id],
           limit: ^(limit + 1),
           select: map(f, @folder_fields)
@@ -291,16 +295,29 @@ defmodule Engram.VaultTree do
   end
 
   # One index range per folder, so a page reads its own rows whatever sits in
-  # the folders after it.
+  # the folders after it. A range on the folder for the reason in `walk/5`; it
+  # also makes the cursor an index bound, so a page skips the pages before it.
   defp leg_query(kind, parents, parent, id, user, vault, limit) do
     column = parent_column(kind)
     parents = Enum.filter(parents, &(&1 >= parent))
 
     inside =
       from(r in live_of(kind, user, vault),
-        where: field(r, ^column) == parent_as(:p).id,
-        where: parent_as(:p).id > type(^parent, Ecto.UUID) or r.id > ^id,
-        order_by: [asc: r.id],
+        where: field(r, ^column) <= parent_as(:p).id,
+        where:
+          row_gt(
+            field(r, ^column),
+            r.id,
+            parent_as(:p).id,
+            fragment(
+              "CASE WHEN ? = ? THEN ? ELSE ? END",
+              parent_as(:p).id,
+              type(^parent, Ecto.UUID),
+              type(^id, Ecto.UUID),
+              type(^@first, Ecto.UUID)
+            )
+          ),
+        order_by: [asc: field(r, ^column), asc: r.id],
         limit: ^limit
       )
       |> select_fields(kind)
