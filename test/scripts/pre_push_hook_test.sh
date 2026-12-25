@@ -79,6 +79,7 @@ SLOW_TASK=credo ENGRAM_PUSH_LIMIT=2 push refs/heads/feat/x && grep -q 'did not f
 printf '#!/bin/sh\n[ "$1" = "${BUN_FAIL:-}" ] && exit 1\n[ "$2" != "${BUN_FINDING:-}" ]\n' > "$TMP/bin/bun"; chmod +x "$TMP/bin/bun"
 mkdir -p frontend; echo 1 > frontend/bun.lock; mkdir -p "$TMP/warm/frontend/node_modules"; echo node_modules >> .gitignore
 g add -A; g commit -qm frontend
+echo old > "$TMP/warm/frontend/node_modules/.bun.lock"
 if BUN_FAIL=install FAIL_TASK=credo push refs/heads/feat/x; then fail "Elixir findings block when bun install fails"; fi
 grep -q 'frontend-install did not finish' "$TMP/out" || fail "says that the frontend was not checked"
 [ ! -e "$TMP/warm/frontend/node_modules/.bun.lock" ] || fail "a failed install is tried again"
@@ -86,6 +87,14 @@ for t in tsc ci; do
   if BUN_FINDING=$t FAIL_TASK=deps.get push refs/heads/feat/x; then fail "a frontend finding ($t) blocks when deps.get fails"; fi
 done
 push refs/heads/feat/x || fail "a clean frontend change pushes: $(cat "$TMP/out")"
+
+# native/ pins its own toolchain, so rustfmt is judged there.
+mkdir -p native; echo 'fn a() {}' > native/a.rs; g add -A; g commit -qm rust
+printf '#!/bin/sh\ncase $PWD in */native) [ "$2" = --version ] ;; *) exit 1 ;; esac\n' > "$TMP/bin/cargo"; chmod +x "$TMP/bin/cargo"
+if push refs/heads/feat/x; then fail "a cargo fmt finding blocks"; fi
+printf '#!/bin/sh\ncase $PWD in */native) exit 1 ;; esac\n' > "$TMP/bin/cargo"
+push refs/heads/feat/x || fail "a pinned toolchain without rustfmt does not block"
+g reset -q --hard HEAD~1
 
 # As installed: the shim runs origin/main's copy.
 mkdir .githooks; cp "$ROOT/.githooks/"{lib.sh,pre-push} .githooks/; g add -A; g commit -qm hooks

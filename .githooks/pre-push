@@ -68,7 +68,7 @@ finish() {
 
 has_mix() { mixp --version; }
 has_bun() { bun --version; }
-has_rustfmt() { cargo fmt --version; }
+has_rustfmt() { (cd native && cargo fmt --version); } # native/ pins its own toolchain
 has_gnu_find() { find --version; }
 has_workflow_lint() { python3 -c 'import yaml' && [ -e scripts/lint_workflow_run_blocks.py ] && [ -e scripts/check_workflow_secret_env.py ]; }
 has_snapshot_check() { has_mix && [ -e scripts/check_mcp_tools_snapshot.py ]; }

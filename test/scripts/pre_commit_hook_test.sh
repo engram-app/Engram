@@ -48,6 +48,8 @@ commit || fail "a Biome that cannot start does not block"
 cp "$TMP/biome" "$biome"
 printf '#!/bin/sh\nexit 1\n' > "$TMP/bin/rustfmt"; echo z > native/z.rs; g add native
 commit || fail "a rustfmt that does not work does not block"
+printf '#!/bin/sh\ncase $PWD in */native) exit 1 ;; esac\n' > "$TMP/bin/rustfmt"; echo y > native/y.rs; g add native
+commit || fail "a pinned toolchain without rustfmt does not block"
 
 echo lint > frontend/a.ts; g add frontend
 if commit; then fail "a Biome finding blocks the commit"; fi

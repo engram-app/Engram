@@ -52,11 +52,12 @@ if staged 'frontend/*'; then
   fi
 fi
 
+native_rustfmt() { (cd native && rustfmt --version); } # native/ pins its own toolchain
 if staged 'native/*.rs' && command -v rustfmt > /dev/null; then
   for f in "${files[@]}"; do
     # Through stdin, or rustfmt also rewrites the modules this file declares.
     if ! out="$(cd native && rustfmt --edition 2021 < "$root/$f" && echo x)"; then
-      failed "rustfmt could not read $f" rustfmt --version
+      failed "rustfmt could not read $f" native_rustfmt
       break
     fi
     printf '%s' "${out%x}" | cmp -s - "$f" || { printf '%s' "${out%x}" > "$f"; restage "$f"; }
