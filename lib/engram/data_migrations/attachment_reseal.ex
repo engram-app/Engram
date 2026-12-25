@@ -34,7 +34,14 @@ defmodule Engram.DataMigrations.AttachmentReseal do
   def version, do: 1
 
   @impl true
-  def enabled?, do: ServiceConfig.get(:attachment_reseal, false) == true
+  def enabled?, do: ServiceConfig.get(:attachment_reseal, false) == true and not undo?()
+
+  @doc """
+  Is the undo on (`attachment_reseal_undo`, default off)? It holds this
+  ledger as switched off does: no pass, and its stuck clock stands still.
+  """
+  @spec undo?() :: boolean()
+  def undo?, do: ServiceConfig.get(:attachment_reseal_undo, false) == true
 
   @impl true
   def reverify?, do: true
@@ -71,8 +78,18 @@ defmodule Engram.DataMigrations.AttachmentReseal do
   @spec walked(non_neg_integer()) :: :ok
   def walked(converted), do: WalkMemo.walked(memo(), converted)
 
+  @doc """
+  Files went back to format 1: whatever the last walk found and a closed
+  ledger no longer hold, so the re-seal starts again once the undo is off.
+  """
+  @spec undone() :: :ok
+  def undone do
+    Enum.each([:admins, :all], &WalkMemo.forget(memo(&1)))
+    DataMigrations.reopen(name(), version())
+  end
+
   # Per scope: a fruitless `admins` walk says nothing about `all`.
-  defp memo, do: "#{@last_walk}:#{scope()}"
+  defp memo(scope \\ scope()), do: "#{@last_walk}:#{scope}"
 
   defp left? do
     scope = scope()

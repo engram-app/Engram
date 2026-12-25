@@ -26,7 +26,8 @@ files over.
 
 The two on/off switches are read before every file, the scope every 20 files,
 the pace once a minute. Turn it on for `admins`, check those files, then
-set `all`.
+set `all`. If the ledger had closed by then, `all` starts at the daily
+re-check (10:00 UTC), not at once.
 
 ## Undo
 
@@ -34,7 +35,12 @@ The format 1 object is kept for 30 days after the swap, named by a row in
 `attachment_reseals`. Until then `attachment_reseal_undo` puts a file back,
 after opening the old object. A file cannot be put back once it was edited, its
 row is gone, or the user's DEK was rotated: the hourly sweep then deletes the old
-object at once. No old object expires by age while the undo is on. After a rotation it must not outlive the retired key.
+object at once, because after a rotation it must not outlive the retired key.
+No old object expires by age while the undo is on.
+
+The undo starts at minute 25 of the hour. While it is on, the ledger is held (no
+pass, no stuck alert). Once files went back it is reopened, so turning the undo
+off converts them again within the hour.
 
 ## Skipped files
 

@@ -25,7 +25,6 @@ defmodule Engram.Workers.ResealAttachments do
   alias Engram.DataMigrations
   alias Engram.DataMigrations.AttachmentReseal, as: Ledger
   alias Engram.Logger.Metadata
-  alias Engram.ServiceConfig
 
   require Logger
 
@@ -46,7 +45,7 @@ defmodule Engram.Workers.ResealAttachments do
   @doc "Starts putting files back, while `attachment_reseal_undo` is on."
   @spec start_undo() :: :ok
   def start_undo do
-    if undo?() and not DataMigrations.jobs_in_flight?(__MODULE__) do
+    if Ledger.undo?() and not DataMigrations.jobs_in_flight?(__MODULE__) do
       {:ok, _} = Oban.insert(new(%{"mode" => "undo"}))
       :ok
     else
@@ -69,12 +68,8 @@ defmodule Engram.Workers.ResealAttachments do
     end
   end
 
-  @doc "Is the undo on (`attachment_reseal_undo`, default off)?"
-  @spec undo?() :: boolean()
-  def undo?, do: ServiceConfig.get(:attachment_reseal_undo, false) == true
-
-  defp on?(%{"mode" => "undo"}), do: undo?()
-  defp on?(_args), do: Ledger.enabled?() and not undo?()
+  defp on?(%{"mode" => "undo"}), do: Ledger.undo?()
+  defp on?(_args), do: Ledger.enabled?()
 
   defp label(%{"mode" => "undo"}), do: "attachment_reseal_undo"
   defp label(_args), do: "attachment_reseal"
@@ -109,6 +104,8 @@ defmodule Engram.Workers.ResealAttachments do
       left: skipped(acc),
       result: status
     )
+
+    if args["mode"] == "undo" and acc.done > 0, do: :ok = Ledger.undone()
 
     total = Map.get(args, "done", 0) + acc.done
     hop = Map.get(args, "hop", 0) + 1
