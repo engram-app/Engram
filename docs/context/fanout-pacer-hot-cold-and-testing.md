@@ -1,6 +1,6 @@
 # Context Doc: FanoutPacer — hot/cold classification and how to test it
 
-_Last verified: 2026-10-03_
+_Last verified: 2026-12-25_
 
 ## Status
 
@@ -19,7 +19,15 @@ them differently, which is the source of both its value and its testing traps.
 
 - **HOT** — the note had a fan-out within `fanout_hot_window_ms`. Someone is
   actively editing it, so the frame broadcasts **inline** and never enters the
-  GenServer. This is the latency-critical path.
+  GenServer. This is the latency-critical path. One exception keeps a note's
+  frames in order (#2286): while the note still has a frame queued, its HOT
+  frame goes to the GenServer, which sends the note's queued frames first and
+  this one right after, ahead of the backlog. Before that, the second frame
+  overtook the first. A live edit's frame holds only its own change, so the
+  device saw a missing edit and opened a room to repair the note (the plugin's
+  `heal_room_fallback other=`).
+  Each vault's backlog keeps its frames by note, so this never reads the other
+  notes' frames: one process serves every vault on the node.
 - **COLD** — not seen recently. The frame is enqueued and drained in batches of
   `fanout_drain_batch` every `fanout_drain_interval_ms`, so a genesis flood of a
   large vault cannot flood the channel.
@@ -29,12 +37,17 @@ them differently, which is the source of both its value and its testing traps.
 `emit/4` is written as:
 
 ```elixir
-if pacing_enabled?() and cold?(note_id) do
+cond do
+  not pacing_enabled?() -> Broadcast.emit(topic, event, payload)
+  cold?(note_id) -> hand_over(:enqueue, topic, event, payload, note_id)
+  queued?(note_id) -> hand_over(:send_after_queued, topic, event, payload, note_id)
+  true -> Broadcast.emit(topic, event, payload)
+end
 ```
 
 `cold?/1` is what **writes the ETS hot-mark** — it records "note seen now" as a
-side effect of classifying. Because `and` short-circuits, disabling pacing means
-`cold?/1` is *never called*, so nothing is ever marked seen.
+side effect of classifying. `cond` stops at the first match, so disabling pacing
+means `cold?/1` is *never called*, so nothing is ever marked seen.
 
 **Consequence for tests:** you cannot warm a note to HOT via the inline path. A
 test that flips `:fanout_pacing_enabled` to `false`, emits, then flips it back
@@ -72,8 +85,8 @@ rejected. So an absent topic key proves those frames are already broadcast.
 
 Verify such a test by **mutation**, since a timing test going green proves very
 little: delete the `:ets.insert` hot-mark in `cold?/1` so nothing can ever become
-HOT, and confirm the bypass assert fails. (Avoid mutating the `and` expression
-itself — `cold?(note_id) || true` trips warnings-as-errors and never compiles.)
+HOT, and confirm the bypass assert fails. (Avoid mutating the `cond` conditions
+themselves: `cold?(note_id) || true` trips warnings-as-errors and never compiles.)
 
 ## Gotchas
 
