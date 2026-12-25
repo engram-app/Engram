@@ -990,6 +990,17 @@ defmodule Engram.Vaults do
                 promote_next_default(user.id)
               end
 
+              # Connected devices unlink the vault on this. A device that misses it
+              # learns from its next join, refused with `vault_not_found`. Sent
+              # after commit, and queued before the revoke below, which kicks the
+              # sockets of devices linked to this vault.
+              _ =
+                Engram.Sync.Broadcast.emit(
+                  "sync:#{deleted.user_id}:#{deleted.id}",
+                  "vault_deleted",
+                  %{"vault_id" => deleted.id}
+                )
+
               _ = Engram.Connections.revoke_by_vault(deleted.user_id, deleted.id)
               # Not at the purge weeks later: a copy is plaintext.
               :ok = Engram.Attachments.DownloadCopies.drop_vault(deleted.id)
