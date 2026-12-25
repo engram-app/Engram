@@ -19,6 +19,8 @@ defmodule Engram.Attachments.StagedTest do
   alias Engram.Attachments
   alias Engram.Attachments.Attachment
   alias Engram.Attachments.Direct
+  alias Engram.Attachments.Reseal
+  alias Engram.Attachments.ResealRecord
   alias Engram.Attachments.Seal
   alias Engram.Attachments.Upload
   alias Engram.Attachments.Uploads
@@ -978,7 +980,7 @@ defmodule Engram.Attachments.StagedTest do
     test "before the seal: the upload still wins", ctx do
       %{user: user, vault: vault, old: old, bytes: bytes} = ctx
       id = stage!(user, vault, bytes, "a.csv")
-      assert :ok = Engram.Attachments.Reseal.convert(old.id, user.id)
+      assert :ok = Reseal.convert(old.id, user.id)
 
       assert :ok = seal(id)
       assert %{completed_at: %DateTime{}, superseded_at: nil} = session(id)
@@ -988,15 +990,13 @@ defmodule Engram.Attachments.StagedTest do
 
     test "undone before the seal: the upload still wins", ctx do
       %{user: user, vault: vault, old: old, bytes: bytes} = ctx
-      assert :ok = Engram.Attachments.Reseal.convert(old.id, user.id)
+      assert :ok = Reseal.convert(old.id, user.id)
 
       rec =
-        Repo.get_by!(Engram.Attachments.ResealRecord, [attachment_id: old.id],
-          skip_tenant_check: true
-        )
+        Repo.get_by!(ResealRecord, [attachment_id: old.id], skip_tenant_check: true)
 
       id = stage!(user, vault, bytes, "a.csv")
-      assert :ok = Engram.Attachments.Reseal.revert(rec.id, user.id)
+      assert :ok = Reseal.revert(rec.id, user.id)
 
       assert :ok = seal(id)
       assert %{completed_at: %DateTime{}, superseded_at: nil} = session(id)
@@ -1012,7 +1012,7 @@ defmodule Engram.Attachments.StagedTest do
       # A small file: its read-back, after the seal loaded its session.
       HookedStorage.hook({:get_range_version, 4}, fn _ ->
         HookedStorage.unhook({:get_range_version, 4})
-        send(test, {:reseal, Engram.Attachments.Reseal.convert(old.id, user.id)})
+        send(test, {:reseal, Reseal.convert(old.id, user.id)})
         :pass
       end)
 
