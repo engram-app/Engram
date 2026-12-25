@@ -15,7 +15,7 @@ import { cn } from "@/lib/utils";
 import { sendSignupAttribution } from "../analytics/attribution";
 import { track } from "../analytics/track";
 import { type OnboardingStep, useOnboardingStatus } from "../api/queries";
-import { useAuthAdapter } from "../auth/use-auth-adapter";
+import { useSignOut } from "../auth/unsent-check";
 import AuthShell from "../layout/auth-shell";
 import LoadingScreen from "../layout/loading-screen";
 import { isMember } from "../lib/is-member";
@@ -31,7 +31,7 @@ function stepFromPath(pathname: string): OnboardingStep | null {
 
 export default function OnboardLayout() {
 	const { t } = useT();
-	const { logout } = useAuthAdapter();
+	const signOut = useSignOut();
 	const { pathname } = useLocation();
 	const { data, isLoading } = useOnboardingStatus();
 	const [confirmCancel, setConfirmCancel] = useState(false);
@@ -153,7 +153,7 @@ export default function OnboardLayout() {
 						size="icon"
 						aria-label={t("Sign out")}
 						title={t("Sign out")}
-						onClick={() => logout()}
+						onClick={() => signOut()}
 					>
 						<LogOut aria-hidden="true" />
 					</Button>

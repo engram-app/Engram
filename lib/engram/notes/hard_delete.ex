@@ -1,7 +1,7 @@
 defmodule Engram.Notes.HardDelete do
   @moduledoc """
   The two ways a note's content leaves for good, sharing their pieces
-  (`blob_keys/1`, `queue_blobs!/1`, `delete_blobs/1`):
+  (`delete_revisions!/2`, `queue_blobs!/1`, `delete_blobs/1`):
 
     * `delete_rows!/3`, the row delete, for `Engram.Workers.CleanupVault`
       (vault purge). FK `ON DELETE CASCADE` from `notes` takes chunks,
@@ -15,11 +15,13 @@ defmodule Engram.Notes.HardDelete do
       delete by path (docs/context/tombstone-shown-path-plugin-deletes-by-path.md).
 
   Both: revision blobs (`Storage.revision_key/4`, one per version, never
-  shared by another note) are read BEFORE the rows go and deleted only after
-  commit (`delete_blobs/1`), so a rollback never leaves a row naming a
-  deleted blob. The rows were the only record of the keys, so the transaction
-  that deletes them queues a job naming them (`queue_blobs!/1`): a run killed
-  or failing before the blobs are gone leaves that job to finish. Qdrant and keyword points go through
+  shared by another note) are named by the delete of their rows itself, so a
+  key `Engram.Workers.FinalizeRevision` commits meanwhile is not missed
+  (#3325), and deleted only after commit (`delete_blobs/1`), so a rollback
+  never leaves a row naming a deleted blob. The rows were the only record of
+  the keys, so the transaction that deletes them queues a job naming them
+  (`queue_blobs!/1`): a run killed or failing before the blobs are gone leaves
+  that job to finish. Qdrant and keyword points go through
   `Indexing.delete_note_index/2`, the existing per-note index delete.
 
   Attachments are not owned by a note (rows of their own, keyed by path,
@@ -57,7 +59,17 @@ defmodule Engram.Notes.HardDelete do
   def delete_rows!([], _fields, _opts), do: {[], []}
 
   def delete_rows!(ids, fields, opts) do
-    blob_keys = blob_keys(ids)
+    # Locked first, so no version can be added between the two deletes.
+    ids =
+      from(n in Note,
+        where: n.id in type(^ids, {:array, Ecto.UUID}),
+        order_by: n.id,
+        select: n.id,
+        lock: "FOR UPDATE"
+      )
+      |> Repo.all(opts)
+
+    blob_keys = delete_revisions!(ids, opts)
 
     {_n, rows} =
       from(n in Note, where: n.id in type(^ids, {:array, Ecto.UUID}), select: map(n, ^fields))
@@ -66,15 +78,36 @@ defmodule Engram.Notes.HardDelete do
     {rows, queue_blobs!(blob_keys)}
   end
 
-  @doc "Revision blob keys of the notes `ids` (a list, or a query selecting ids) names."
-  @spec blob_keys([Ecto.UUID.t()] | Ecto.Query.t()) :: [String.t()]
-  def blob_keys(ids) do
-    Repo.all(
+  # Deletes the versions of the notes `note_ids`, whose row locks the caller
+  # holds, and returns their blob keys for `queue_blobs!/1`.
+  #
+  # The keys come from the DELETE, not a read before it: it waits for a
+  # `FinalizeRevision` in flight and returns the key that run committed.
+  #
+  # That job stores the blob before it writes the key, so a version still
+  # pending may have one too (its key write timed out behind this delete, or
+  # was lost). Its key is known from the row. Queued but not returned: the
+  # caller deletes what it gets at once, and an upload still in flight would
+  # land after that.
+  defp delete_revisions!(note_ids, opts \\ []) do
+    {_n, rows} =
       from(r in Revision,
-        where: r.note_id in subquery(id_query(ids)) and not is_nil(r.storage_key),
-        select: r.storage_key
+        where: r.note_id in type(^note_ids, {:array, Ecto.UUID}),
+        select: %{
+          key: r.storage_key,
+          pending?: not is_nil(r.pending_ciphertext),
+          ids: {r.user_id, r.vault_id, r.note_id, r.id}
+        }
       )
-    )
+      |> Repo.delete_all(opts)
+
+    _ =
+      queue_blobs!(
+        for %{key: nil, pending?: true, ids: {user_id, vault_id, note_id, id}} <- rows,
+            do: Storage.revision_key(user_id, vault_id, note_id, id)
+      )
+
+    for %{key: key} when is_binary(key) <- rows, do: key
   end
 
   # Longer than the callers can still be on it: a hung S3 call is about 300 s
@@ -199,12 +232,12 @@ defmodule Engram.Notes.HardDelete do
   def index_outage?(reason), do: Qdrant.transient_error?(reason)
 
   # Child rows keyed by `note_id` that a strip deletes (a row delete
-  # cascades them). Not `note_index_state` and `note_bodies`: every note has
-  # one of each (the bookkeeping canary reports a note without them and the
-  # fills re-create them), so they are emptied instead.
+  # cascades them), besides `note_revisions` (`delete_revisions!/2`). Not
+  # `note_index_state` and `note_bodies`: every note has one of each (the
+  # bookkeeping canary reports a note without them and the fills re-create
+  # them), so they are emptied instead.
   @children [
     {"note_attrs", :note_id},
-    {"note_revisions", :note_id},
     {"crdt_update_log", :note_id},
     {"note_links", :source_note_id},
     {"rebuild_manifest", :note_id},
@@ -246,7 +279,7 @@ defmodule Engram.Notes.HardDelete do
   def strip_rows!(_user_id, []), do: {[], []}
 
   def strip_rows!(user_id, ids) do
-    blob_keys = blob_keys(ids)
+    blob_keys = delete_revisions!(ids)
 
     for {table, key} <- @children do
       from(r in table, where: field(r, ^key) in type(^ids, {:array, Ecto.UUID}))
@@ -286,11 +319,6 @@ defmodule Engram.Notes.HardDelete do
   @spec user_trashed(DateTime.t()) :: Ecto.Query.t()
   def user_trashed(%DateTime{} = cutoff),
     do: where(user_trashed(), [n], n.deleted_at < ^cutoff)
-
-  defp id_query(ids) when is_list(ids),
-    do: from(n in Note, where: n.id in type(^ids, {:array, Ecto.UUID}), select: n.id)
-
-  defp id_query(%Ecto.Query{} = query), do: query
 
   defp delete_job_blobs(%Oban.Job{args: %{keys: keys}} = job) do
     case Storage.delete_keys(keys) do

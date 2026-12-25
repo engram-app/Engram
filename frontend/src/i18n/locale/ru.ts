@@ -113,6 +113,26 @@ export default {
 	"An account with this email already exists":
 		"Учётная запись с этим адресом электронной почты уже существует",
 	"Contact support to restore access.": "Обратитесь в службу поддержки для восстановления доступа.",
+	"Sending your last changes…": "Отправка ваших последних изменений…",
+	"Sign out and lose these changes?": "Выйти и потерять эти изменения?",
+	"Sign out anyway?": "Выйти, несмотря ни на что?",
+	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
+		"Они ещё не были отправлены в Engram и находятся только в этом браузере. Выход удалит их.",
+	"This browser may hold changes that were not sent to Engram yet. Signing out deletes them.":
+		"Этот браузер может содержать изменения, которые ещё не были отправлены в Engram. Выход удалит их.",
+	Untitled: "Без названия",
+	"Sign out anyway": "Выйти все равно",
+	"Stay signed in": "Оставаться в системе",
+	Deleted: "Удалено",
+	"New note": "Новая заметка",
+	Edited: "Отредактировано",
+	"Renamed or moved": "Переименовано или перемещено",
+	"And {count} other notes": {
+		one: "И ещё {count} заметка",
+		few: "И ещё {count} заметки",
+		many: "И ещё {count} заметок",
+		other: "И ещё {count} заметки",
+	},
 	"Billing history": "История платежей",
 	"No transactions yet.": "Операций пока нет.",
 	Date: "Дата",
@@ -554,6 +574,8 @@ export default {
 	"A one-line summary of the note.": "Краткое описание заметки.",
 	"You've hit your note limit — upgrade to add more.":
 		"Вы достигли лимита заметок — обновите подписку, чтобы добавить больше.",
+	"Your changes are saved in this browser. Waiting to be sent: {count}":
+		"Ваши изменения сохранены в этом браузере. Ожидание отправки: {count}",
 	"Link Obsidian Vault": "Подключить хранилище Obsidian",
 	"Please sign in to link your Obsidian vault.":
 		"Пожалуйста, войдите, чтобы подключить ваше хранилище Obsidian.",
@@ -831,7 +853,6 @@ export default {
 	"Create a vault": "Создать хранилище",
 	Files: "Файлы",
 	"File actions": "Действия с файлами",
-	"New note": "Новая заметка",
 	"Create note": "Создать заметку",
 	"New folder": "Новая папка",
 	"Create folder": "Создать папку",

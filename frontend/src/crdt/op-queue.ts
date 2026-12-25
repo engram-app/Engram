@@ -36,9 +36,17 @@ function mustDeliver(op: CrdtOp): boolean {
 function supersede(prev: CrdtOp, next: CrdtOp): CrdtOp | null {
 	if (next.kind === "text") {
 		if (prev.kind === "create") {
+			// What is owed is an edit only if nothing of a new note was owed before.
+			if (!(prev.genesis || prev.owesText)) {
+				prev.edit = next.edit;
+				prev.base = next.base;
+			}
 			prev.owesText = true;
 		}
-		return prev.kind === "text" ? next : null;
+		if (prev.kind !== "text") {
+			return null;
+		}
+		return next.edit ? null : next;
 	}
 	// The server does not have the text of an existing note yet: that goes first.
 	const textFirst = prev.kind === "text" || prev.textFirst;
@@ -51,10 +59,10 @@ function supersede(prev: CrdtOp, next: CrdtOp): CrdtOp | null {
 		return next;
 	}
 	if (next.kind === "delete") {
-		return { ...next, textFirst };
+		return { ...next, textFirst, base: prev.base };
 	}
 	if (prev.kind === "text") {
-		return { ...next, owesText: true, textFirst };
+		return { ...next, owesText: true, textFirst, edit: prev.edit, base: prev.base };
 	}
 	// A rename of a note not created yet IS its create, at the new path. `prev`
 	// may have reached the server without an answer, so its path is one the
@@ -65,6 +73,8 @@ function supersede(prev: CrdtOp, next: CrdtOp): CrdtOp | null {
 		genesis: next.genesis || prev.genesis,
 		owesText: next.owesText || prev.owesText,
 		textFirst,
+		edit: prev.edit,
+		base: prev.base,
 		from: [
 			...new Set([
 				...(prev.from ?? []),
@@ -78,13 +88,13 @@ function supersede(prev: CrdtOp, next: CrdtOp): CrdtOp | null {
 
 /** The note was made in this browser, and the server has not confirmed all of it. */
 export function madeHere(op: CrdtOp): boolean {
-	return op.kind === "text" || op.genesis === true || op.owesText === true;
+	return op.genesis === true || (!op.edit && (op.kind === "text" || op.owesText === true));
 }
 
 /** One outbound CRDT op. `attempts` counts failed send attempts so far. */
 export interface CrdtOp {
 	id: string;
-	/** `text`: the note was made, its text is not confirmed by the server yet. */
+	/** `text`: the note is on the server, some of its text is not confirmed yet. */
 	kind: "create" | "delete" | "text";
 	docId: string;
 	payload: unknown;
@@ -96,6 +106,13 @@ export interface CrdtOp {
 	genesis?: boolean;
 	/** A rename or move of a note whose text is still owed. */
 	owesText?: boolean;
+	/** The text owed is an edit to a note the server had already, not a new note's.
+	 *  A field and not a kind: an earlier version takes an unknown kind for a create. */
+	edit?: boolean;
+	/** Edit only: the text before its first unsent change (a base64 state vector). */
+	base?: string;
+	/** Text only: more was typed while it was being sent, so it is sent once more. */
+	again?: boolean;
 	/** A rename, move or delete that must not overtake the text still owed. */
 	textFirst?: boolean;
 	/** Rename or move: the paths the note can have if nobody else moved it. */
@@ -177,6 +194,8 @@ export interface CrdtOpQueueDeps {
 	onStuck?: (op: CrdtOp) => void;
 	/** A pass over the queue ended. */
 	onFlushed?: () => void;
+	/** The pending ops may be others than before. */
+	onChange?: () => void;
 	/** The op stays queued but is not retried before the next connection. */
 	onRest?: (op: CrdtOp) => void;
 	random?: () => number;
@@ -222,6 +241,7 @@ export class CrdtOpQueue {
 	private readonly onStuck?: (op: CrdtOp) => void;
 	private readonly onRest?: (op: CrdtOp) => void;
 	private readonly onFlushed?: () => void;
+	private readonly onChange?: () => void;
 	private readonly random: () => number;
 	private readonly opts: CrdtOpQueueOptions;
 
@@ -237,6 +257,7 @@ export class CrdtOpQueue {
 		this.onStuck = deps.onStuck;
 		this.onRest = deps.onRest;
 		this.onFlushed = deps.onFlushed;
+		this.onChange = deps.onChange;
 		this.random = deps.random ?? Math.random;
 		this.heldSince = deps.now();
 		this.opts = { ...DEFAULT_OPTIONS, ...deps.options };
@@ -272,19 +293,27 @@ export class CrdtOpQueue {
 		this.entries.clear();
 		const now = this.now();
 		for (const op of ops) {
-			this.put({ ...op, enqueuedAt: now, attempts: 0, held: true });
+			this.put({ ...op, enqueuedAt: now, attempts: 0, held: true, again: undefined });
 		}
 		for (const { op } of fresh) {
 			this.put(op);
 		}
+		this.onChange?.();
 	}
 
-	/** Drop every pending op (onDrop with `reason`) and persist the empty queue. */
-	dropAll(reason: DropReason): void {
+	/** Drop every pending op (onDrop with `reason`), or put in its place what
+	 *  `keep` makes of it, and persist what is left. */
+	dropAll(reason: DropReason, keep: (op: CrdtOp) => CrdtOp | null = () => null): void {
 		const ops = this.pending();
 		this.entries.clear();
 		for (const op of ops) {
-			this.onDrop?.(op, reason);
+			const kept = keep(op);
+			if (kept) {
+				this.entries.set(kept.docId, { op: kept, nextAttemptAt: 0 });
+			}
+			if (kept !== op) {
+				this.onDrop?.(op, reason);
+			}
 		}
 		this.schedulePersist();
 	}
@@ -292,6 +321,7 @@ export class CrdtOpQueue {
 	/** Forget every pending op: nobody is told, nothing is written. */
 	forget(): void {
 		this.entries.clear();
+		this.onChange?.();
 	}
 
 	/** Send nothing more, also from a flush that is running, and write a pending
@@ -315,6 +345,46 @@ export class CrdtOpQueue {
 		this.put(op);
 		this.pausedUntil = 0; // the user is here: try now, once
 		this.schedulePersist();
+	}
+
+	/** Text not known to be on the server, to be sent in `delayMs`. Nobody pressed
+	 *  anything for it, so it does not end a pause as `enqueue` does. */
+	owe(op: CrdtOp, delayMs: number): void {
+		this.put(op);
+		const entry = this.entries.get(op.docId);
+		if (entry?.op.id === op.id) {
+			entry.nextAttemptAt = this.now() + delayMs;
+		}
+		this.schedulePersist();
+	}
+
+	/** Not before `delayMs` from now, if it is still the pending op. */
+	postpone({ docId, id }: Pick<CrdtOp, "docId" | "id">, delayMs: number): void {
+		const entry = this.entries.get(docId);
+		if (entry?.op.id === id) {
+			entry.nextAttemptAt = this.now() + delayMs;
+		}
+	}
+
+	/** Everything is due now, also what was waiting after a failure. */
+	hurry(): void {
+		this.pausedUntil = 0;
+		for (const entry of this.entries.values()) {
+			entry.nextAttemptAt = 0;
+		}
+	}
+
+	/** Take back an op that turned out not to be needed, if it is still the one. */
+	withdraw({ docId, id }: Pick<CrdtOp, "docId" | "id">): void {
+		if (this.entries.get(docId)?.op.id === id) {
+			this.entries.delete(docId);
+			this.schedulePersist();
+		}
+	}
+
+	/** The pending op of a note. */
+	get(docId: string): CrdtOp | undefined {
+		return this.entries.get(docId)?.op;
 	}
 
 	/** `op` takes the place of the one just acked for its note. */
@@ -422,6 +492,7 @@ export class CrdtOpQueue {
 
 	/** Debounced persist: coalesces rapid mutations into one write. */
 	private schedulePersist(): void {
+		this.onChange?.();
 		if (!this.persistFn || this.persistTimer !== null) {
 			return;
 		}
@@ -507,7 +578,11 @@ export class CrdtOpQueue {
 		if (this.entries.get(docId) !== entry) {
 			return;
 		}
-		if (result === "ok") {
+		if (result === "ok" && entry.op.again) {
+			entry.op.again = undefined;
+			entry.op.attempts = 0;
+			entry.nextAttemptAt = 0;
+		} else if (result === "ok") {
 			this.entries.delete(docId);
 			this.stuckTold &&= this.entries.size > 0;
 			this.onAck?.(entry.op);

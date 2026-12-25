@@ -614,7 +614,7 @@ pointer index, a handful of rows), abort the staging MPU or delete the
 staging object, storage first as above. Callers:
 
 - `CleanupVault` calls it before `purge_remainder`'s final transaction, and
-  its existing `collect_storage_keys` (F14) skips `server_seal` rows, whose
+  its `upload_session_blobs` (F14) skips `server_seal` rows, whose
   `storage_key` / `s3_upload_id` name the staging bucket and would
   otherwise be aborted or deleted in the attachments bucket (a no-op that
   logs a NoSuchUpload warning and leaves the plaintext).
@@ -764,7 +764,7 @@ OAuth grant from the existing MCP E2E fixture) and an API-key client.
 | `Engram.Attachments.Seal` (new) | Owns server-side v3 sealing and the only code that opens `part_sums_ct`: the segment callback on the existing bounded fetcher (`read_back_digest`'s), per-part check, packing via the core, index, final MPU, commit hand-off, staging delete. Column-scoped session writes only (section 5). |
 | `Engram.Workers.SealAttachment` (new) | Thin Oban shell on `attachment_verify_v3`; its unique policy registered in `Engram.Jobs`. |
 | `Engram.Attachments.Uploads` | `mark_completed` claim extended with `superseded_at IS NULL AND seal_error IS NULL`; `commit/6` takes the `{id, storage_key}` base compare option; `drop/3`, `adopt/4`, `expire/1`, `status/3`, `abort/3` know staged sessions and clean staging **storage first** (row kept, `staging_key` set, on failure); new `drop_staged/2` (the one staging cleanup both delete paths call); `open_sessions/2` counts staged sessions under the server cap and skips terminal ones (the v3 budget subquery is unchanged and keeps counting them). |
-| `Engram.Workers.CleanupVault` | Calls `Uploads.drop_staged/2` before the final transaction; `collect_storage_keys` skips `server_seal` rows. |
+| `Engram.Workers.CleanupVault` | Calls `Uploads.drop_staged/2` before the final transaction; `upload_session_blobs` skips `server_seal` rows. |
 | `Engram.Accounts.Lifecycle` | Step 3 calls `Uploads.drop_staged/2` for all vaults, then a best-effort staging-bucket `delete_prefix("<user_id>/")`. |
 | `Engram.Workers.AttachmentUploadExpiry` | Second paged pass on the `staging_key IS NOT NULL` `inserted_at` index: open at 12 h, uncommitted at 24 h, committed or terminal with bytes left (retry the delete). Kept terminal rows go on the existing 24 h idle pass. |
 | `Engram.Attachments.Upload` | Changeset branch: `server_seal` sessions have format 3 and null plan, index and sealed size until sealed. |

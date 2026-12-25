@@ -112,6 +112,26 @@ export default {
 	"An account with this email already exists":
 		"Обліковий запис з цією електронною адресою вже існує",
 	"Contact support to restore access.": "Зв'яжіться зі службою підтримки, щоб відновити доступ.",
+	"Sending your last changes…": "Надсилання ваших останніх змін…",
+	"Sign out and lose these changes?": "Вийти та втратити ці зміни?",
+	"Sign out anyway?": "Ви все одно хочете вийти?",
+	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
+		"Вони ще не були відправлені до Engram і знаходяться лише в цьому браузері. Вихід призведе до їх видалення.",
+	"This browser may hold changes that were not sent to Engram yet. Signing out deletes them.":
+		"Цей браузер може містити зміни, які ще не були відправлені в Engram. Вихід призведе до їх видалення.",
+	Untitled: "Без назви",
+	"Sign out anyway": "Вийти, ігноруючи попередження",
+	"Stay signed in": "Залишитися в системі",
+	Deleted: "Видалено",
+	"New note": "Нова замітка",
+	Edited: "Відредаговано",
+	"Renamed or moved": "Перейменовано або переміщено",
+	"And {count} other notes": {
+		one: "І ще {count} замітка",
+		few: "І ще {count} замітки",
+		many: "І ще {count} заміток",
+		other: "І ще {count} замітки",
+	},
 	"Billing history": "Історія платежів",
 	"No transactions yet.": "Поки немає транзакцій.",
 	Date: "Дата",
@@ -552,6 +572,8 @@ export default {
 	"A one-line summary of the note.": "Короткий опис замітки.",
 	"You've hit your note limit — upgrade to add more.":
 		"Ви досягли ліміту нотаток — оновіть підписку, щоб додати більше.",
+	"Your changes are saved in this browser. Waiting to be sent: {count}":
+		"Ваші зміни збережено в цьому браузері. Очікує відправки: {count}",
 	"Link Obsidian Vault": "Посилання на Obsidian сховище",
 	"Please sign in to link your Obsidian vault.":
 		"Будь ласка, увійдіть, щоб підключити ваше Obsidian сховище.",
@@ -828,7 +850,6 @@ export default {
 	"Create a vault": "Створити сховище",
 	Files: "Файли",
 	"File actions": "Дії з файлами",
-	"New note": "Нова замітка",
 	"Create note": "Створити замітку",
 	"New folder": "Нова папка",
 	"Create folder": "Створити папку",

@@ -109,6 +109,21 @@ export default {
 	"Loading...": "Yükleniyor...",
 	"An account with this email already exists": "Bu e-posta adresiyle zaten bir hesap mevcut",
 	"Contact support to restore access.": "Erişimi yeniden sağlamak için destek ile iletişime geçin.",
+	"Sending your last changes…": "Son değişiklikleriniz gönderiliyor…",
+	"Sign out and lose these changes?": "Oturumu kapatıp bu değişiklikleri kaybetmek ister misiniz?",
+	"Sign out anyway?": "Yine de çıkış yap?",
+	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
+		"Bunlar henüz Engram adresine gönderilmedi ve sadece bu tarayıcıda mevcut. Oturumu kapatmak bunları siler.",
+	"This browser may hold changes that were not sent to Engram yet. Signing out deletes them.":
+		"Bu tarayıcı, henüz Engram ile senkronize edilmemiş değişiklikler içerebilir. Çıkış yapmak bunları siler.",
+	Untitled: "Başlık Yok",
+	"Sign out anyway": "Yine de oturumu kapat",
+	"Stay signed in": "Oturum açık kalsın",
+	Deleted: "Silindi",
+	"New note": "Yeni not",
+	Edited: "Düzenlendi",
+	"Renamed or moved": "Yeniden adlandırıldı veya taşındı",
+	"And {count} other notes": { one: "Ve {count} tane daha not", other: "Ve {count} diğer not" },
 	"Billing history": "Ödeme geçmişi",
 	"No transactions yet.": "Henüz işlem yok.",
 	Date: "Tarih",
@@ -526,6 +541,8 @@ export default {
 	"A one-line summary of the note.": "Notun tek cümlelik bir özeti.",
 	"You've hit your note limit — upgrade to add more.":
 		"Not sayınızın limiti aşıldı — daha fazla not için yükseltin.",
+	"Your changes are saved in this browser. Waiting to be sent: {count}":
+		"Değişiklikleriniz bu tarayıcıda kaydedildi. Gönderilmeyi bekleyen: {count}",
 	"Link Obsidian Vault": "Obsidian Kasasına Bağlan",
 	"Please sign in to link your Obsidian vault.":
 		"Obsidian kasanızı bağlamak için lütfen giriş yapın.",
@@ -769,7 +786,6 @@ export default {
 	"Create a vault": "Kasa oluştur",
 	Files: "Dosyalar",
 	"File actions": "Dosya işlemleri",
-	"New note": "Yeni not",
 	"Create note": "Not oluştur",
 	"New folder": "Yeni klasör",
 	"Create folder": "Klasör oluştur",

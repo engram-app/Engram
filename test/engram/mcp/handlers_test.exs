@@ -345,13 +345,74 @@ defmodule Engram.MCP.HandlersTest do
       assert body =~ "Note not found: gone.md"
     end
 
-    test "rejects more than 20 paths", %{user: user, vault: vault} do
-      paths = for i <- 1..21, do: "n#{i}.md"
+    # A client that lists a folder and reads all of it sent more than 20 paths
+    # and was refused every time (prod 2026-12-24).
+    for outline <- [false, true] do
+      test "reads more than 20 paths 20 at a time, outline #{outline}", ctx do
+        %{user: user, vault: vault} = ctx
+        {:ok, user} = Engram.Crypto.ensure_user_dek(user)
 
-      assert {:error, {:invalid_arguments, msg}} =
+        for i <- [1, 20, 21, 40, 41] do
+          {:ok, _} =
+            Notes.upsert_note(
+              user,
+              vault,
+              %{"path" => "n#{i}.md", "content" => "# H#{i}", "mtime" => 1.0},
+              actor: "api"
+            )
+        end
+
+        paths = for i <- 1..41, do: "n#{i}.md"
+        args = %{"paths" => paths, "outline" => unquote(outline)}
+
+        read = fn cursor ->
+          args = if cursor, do: Map.put(args, "cursor", cursor), else: args
+          assert {:ok, body, reply} = Handlers.handle("read_notes", user, vault, args)
+          assert body =~ "More remains." == (reply["next_cursor"] != nil)
+          {Enum.map(reply["notes"], & &1["path"]), reply["next_cursor"]}
+        end
+
+        {first, cursor} = read.(nil)
+        {second, cursor} = read.(cursor)
+        {third, last} = read.(cursor)
+
+        assert Enum.map([first, second, third], &length/1) == [20, 20, 1]
+        assert first ++ second ++ third == paths
+        assert last == nil
+      end
+    end
+
+    test "exactly 20 paths leave no cursor", %{user: user, vault: vault} do
+      paths = for i <- 1..20, do: "n#{i}.md"
+
+      assert {:ok, _body, %{"next_cursor" => nil}} =
                Handlers.handle("read_notes", user, vault, %{"paths" => paths})
+    end
 
-      assert msg =~ "max 20"
+    test "a page that ends early on a long list skips no path", %{user: user, vault: vault} do
+      {:ok, user} = Engram.Crypto.ensure_user_dek(user)
+      long = Enum.map_join(1..100, "\n\n", &"## H#{&1}\n\n#{String.duplicate("word ", 200)}")
+
+      {:ok, _} =
+        Notes.upsert_note(user, vault, %{"path" => "n20.md", "content" => long, "mtime" => 1.0},
+          actor: "api"
+        )
+
+      paths = for i <- 1..41, do: "n#{i}.md"
+
+      pages =
+        Stream.unfold(%{"paths" => paths}, fn
+          nil ->
+            nil
+
+          args ->
+            {:ok, _, reply} = Handlers.handle("read_notes", user, vault, args)
+            cursor = reply["next_cursor"]
+            {Enum.map(reply["notes"], & &1["path"]), cursor && Map.put(args, "cursor", cursor)}
+        end)
+
+      # A cut note repeats its path once per part.
+      assert pages |> Stream.take(50) |> Enum.concat() |> Enum.dedup() == paths
     end
 
     # Element typing (`paths` is declared `array of string`) is enforced by the

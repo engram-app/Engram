@@ -111,6 +111,25 @@ export default {
 	"Loading...": "Chargement...",
 	"An account with this email already exists": "Un compte avec cette adresse e-mail existe déjà",
 	"Contact support to restore access.": "Contacte le support pour rétablir l'accès.",
+	"Sending your last changes…": "Envoi de tes derniers changements…",
+	"Sign out and lose these changes?": "Te déconnecter et perdre ces changements ?",
+	"Sign out anyway?": "Te déconnecter quand même ?",
+	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
+		"Ils n'ont pas encore été envoyés à Engram et ne sont présents que dans ce navigateur. La déconnexion les supprimera.",
+	"This browser may hold changes that were not sent to Engram yet. Signing out deletes them.":
+		"Ce navigateur peut contenir des modifications qui n'ont pas encore été envoyées à Engram. La déconnexion les supprimera.",
+	Untitled: "Sans titre",
+	"Sign out anyway": "Te déconnecter quand même",
+	"Stay signed in": "Rester connecté",
+	Deleted: "Supprimé",
+	"New note": "Nouvelle note",
+	Edited: "Modifié",
+	"Renamed or moved": "Renommé ou déplacé",
+	"And {count} other notes": {
+		one: "Et {count} autre note",
+		many: "Et {count} autres notes",
+		other: "Et {count} autres notes",
+	},
 	"Billing history": "Historique des paiements",
 	"No transactions yet.": "Aucune transaction pour le moment.",
 	Date: "Date",
@@ -537,6 +556,8 @@ export default {
 	"A one-line summary of the note.": "Un résumé en une ligne de la note.",
 	"You've hit your note limit — upgrade to add more.":
 		"Tu as atteint ta limite de notes — passe à un abonnement supérieur pour en avoir plus.",
+	"Your changes are saved in this browser. Waiting to be sent: {count}":
+		"Tes modifications sont enregistrées dans ce navigateur. En attente d'envoi : {count}",
 	"Link Obsidian Vault": "Lier le Coffre Obsidian",
 	"Please sign in to link your Obsidian vault.": "Connecte-toi pour lier ton Coffre Obsidian.",
 	"Finish setting up": "Terminer la configuration",
@@ -805,7 +826,6 @@ export default {
 	"Create a vault": "Créer un coffre",
 	Files: "Fichiers",
 	"File actions": "Actions sur les fichiers",
-	"New note": "Nouvelle note",
 	"Create note": "Créer une note",
 	"New folder": "Nouveau dossier",
 	"Create folder": "Créer un dossier",

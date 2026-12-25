@@ -1,6 +1,8 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ApiError } from "../../api/client";
+import { UnsentCheckHost } from "../../auth/unsent-check";
+import { setHeldOps } from "../../crdt/held-ops";
 import { PasswordSectionLocal } from "./password-section-local";
 
 const { logout, apiPost, navigate } = vi.hoisted(() => ({
@@ -38,6 +40,36 @@ describe("PasswordSectionLocal", () => {
 
 		expect(await screen.findByText(/passwords do not match/iu)).toBeInTheDocument();
 		expect(apiPost).not.toHaveBeenCalled();
+	});
+
+	it("changes nothing when unsent changes would be lost and the user stays", async () => {
+		setHeldOps({
+			vaultId: "v",
+			pending: () => [
+				{ id: "1", kind: "text", docId: "a", payload: {}, enqueuedAt: 0, attempts: 0 },
+			],
+			isLive: () => false,
+			sendNow: vi.fn(),
+		});
+		render(
+			<>
+				<PasswordSectionLocal />
+				<UnsentCheckHost />
+			</>,
+		);
+		fireEvent.change(screen.getByLabelText(/current password/iu), { target: { value: "old" } });
+		fireEvent.change(screen.getByLabelText(/^new password$/iu), { target: { value: "newpass12" } });
+		fireEvent.change(screen.getByLabelText(/confirm new password/iu), {
+			target: { value: "newpass12" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: /change password/iu }));
+		fireEvent.click(await screen.findByRole("button", { name: "Stay signed in" }));
+		await waitFor(() =>
+			expect(screen.getByRole("button", { name: /change password/iu })).toBeEnabled(),
+		);
+		setHeldOps(null);
+		expect(apiPost).not.toHaveBeenCalled();
+		expect(logout).not.toHaveBeenCalled();
 	});
 
 	it("submits, logs out, and redirects on success", async () => {

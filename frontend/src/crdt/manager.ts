@@ -66,9 +66,19 @@ export const REMOTE_ORIGIN = "remote";
  *  DBs (Clerk, etc.). */
 export const CRDT_IDB_PREFIX = "engram-crdt/";
 
+/** A state vector as Yjs keeps it: how much of each client's edits a doc holds. */
+export type StateBefore = Map<number, number>;
+
 export interface CrdtManagerOptions {
 	/** Emitted on every local Y.Doc update (origin !== REMOTE_ORIGIN). */
-	onUpdate: (docId: string, update: Uint8Array, origin: unknown) => void;
+	onUpdate: (
+		docId: string,
+		update: Uint8Array,
+		origin: unknown,
+		/** What the doc held before an edit made here. Absent for stored text that is
+		 *  being loaded. */
+		before?: StateBefore,
+	) => void;
 	/** IndexedDB persistence failure (e.g. quota). Sync continues over the WS. */
 	onPersistError?: (noteId: string, err: unknown) => void;
 }
@@ -236,11 +246,11 @@ export class CrdtManager {
 		persistence.on("error", (err: unknown) => this.opts.onPersistError?.(noteId, err));
 		// Single listener: local updates go to the channel; remote-origin updates
 		// are skipped. No disk-flush listener — the web has no local file.
-		doc.on("update", (update: Uint8Array, origin: unknown) => {
+		doc.on("update", (update: Uint8Array, origin: unknown, _doc, { beforeState }) => {
 			if (origin === REMOTE_ORIGIN) {
 				return;
 			}
-			this.opts.onUpdate(id, update, origin);
+			this.opts.onUpdate(id, update, origin, origin === persistence ? undefined : beforeState);
 		});
 		// y-indexeddb (9.0.12) never fires `synced` once destroy() runs, so a
 		// bare whenSynced would hang every awaiter if the doc is closed mid-load.

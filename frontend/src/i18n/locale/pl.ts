@@ -109,6 +109,26 @@ export default {
 	"Loading...": "Ładowanie…",
 	"An account with this email already exists": "Konto z tym adresem e-mail już istnieje",
 	"Contact support to restore access.": "Skontaktuj się z działem pomocy, aby odzyskać dostęp.",
+	"Sending your last changes…": "Wysyłam ostatnie zmiany…",
+	"Sign out and lose these changes?": "Wylogować się i stracić te zmiany?",
+	"Sign out anyway?": "Czy chcesz się wylogować mimo to?",
+	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
+		"Jeszcze nie zostały wysłane do Engram i znajdują się tylko w tej przeglądarce. Wylogowanie je usunie.",
+	"This browser may hold changes that were not sent to Engram yet. Signing out deletes them.":
+		"Ta przeglądarka może zawierać zmiany, które nie zostały jeszcze wysłane do Engram. Wylogowanie usunie je.",
+	Untitled: "Bez tytułu",
+	"Sign out anyway": "Wyloguj się mimo wszystko",
+	"Stay signed in": "Pozostań zalogowany",
+	Deleted: "Usunięto",
+	"New note": "Nowa notatka",
+	Edited: "Edytowano",
+	"Renamed or moved": "Zmieniono nazwę lub przeniesiono",
+	"And {count} other notes": {
+		one: "I jeszcze {count} notatka",
+		few: "I {count} inne notatki",
+		many: "I {count} innych notatek",
+		other: "I {count} inne notatki",
+	},
 	"Billing history": "Historia płatności",
 	"No transactions yet.": "Brak transakcji.",
 	Date: "Data",
@@ -548,6 +568,8 @@ export default {
 	"A one-line summary of the note.": "Krótkie podsumowanie notatki.",
 	"You've hit your note limit — upgrade to add more.":
 		"Osiągnąłeś limit notatek — rozważ aktualizację, aby dodać więcej.",
+	"Your changes are saved in this browser. Waiting to be sent: {count}":
+		"Twoje zmiany zostały zapisane w tej przeglądarce. Oczekuje na wysłanie: {count}",
 	"Link Obsidian Vault": "Link do sejfu Obsidian",
 	"Please sign in to link your Obsidian vault.": "Zaloguj się, aby połączyć swój sejf Obsidian.",
 	"Finish setting up": "Zakończ konfigurację",
@@ -818,7 +840,6 @@ export default {
 	"Create a vault": "Utwórz sejf",
 	Files: "Pliki",
 	"File actions": "Akcje dla plików",
-	"New note": "Nowa notatka",
 	"Create note": "Utwórz notatkę",
 	"New folder": "Nowy folder",
 	"Create folder": "Utwórz folder",

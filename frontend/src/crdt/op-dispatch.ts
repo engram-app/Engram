@@ -115,8 +115,8 @@ export interface CrdtOpChannel {
 	/** `baseSv`: refuse (`stale_base`) if the note holds edits outside it. */
 	crdtDelete(docId: string, baseSv?: string): Promise<{ doc_id: string }>;
 	/** Send what this browser has of the note's text; resolves once the server
-	 *  has stored it. */
-	sendText?(docId: string): Promise<void>;
+	 *  has stored it. Too much for one message: what was added since `base`. */
+	sendText?(docId: string, base?: string): Promise<void>;
 }
 
 /** The server's current row of a note. */
@@ -232,8 +232,8 @@ export function makeCrdtOpSend(hooks: CrdtSendHooks): (op: CrdtOp) => Promise<Se
 	 *  hold them up; any other failure does. */
 	const sendOwedText = async (op: CrdtOp, ch: CrdtOpChannel): Promise<void> => {
 		try {
-			await ch.sendText?.(op.docId);
-			op.owesText = false;
+			await ch.sendText?.(op.docId, op.base);
+			op.owesText = op.again === true;
 		} catch (err) {
 			const reason = crdtOpFailureReason(err);
 			const final =
@@ -244,6 +244,7 @@ export function makeCrdtOpSend(hooks: CrdtSendHooks): (op: CrdtOp) => Promise<Se
 			}
 		}
 		op.textFirst = false;
+		op.again = undefined;
 	};
 
 	const dispatch = async (op: CrdtOp): Promise<SendResult> => {
@@ -275,7 +276,7 @@ export function makeCrdtOpSend(hooks: CrdtSendHooks): (op: CrdtOp) => Promise<Se
 			return ch;
 		}
 		if (op.kind === "text") {
-			await ch.sendText?.(op.docId);
+			await ch.sendText?.(op.docId, op.base);
 			hooks.onTextSent?.(op.docId);
 			return "ok";
 		}
@@ -338,7 +339,7 @@ export function makeCrdtOpSend(hooks: CrdtSendHooks): (op: CrdtOp) => Promise<Se
 				return refuse(op, reason);
 			}
 			if (reason && TERMINAL_REASONS.has(reason)) {
-				if (op.kind === "create" && (op.genesis || op.owesText)) {
+				if (op.kind === "create" && (op.genesis || (op.owesText && !op.edit))) {
 					return reason === "id_conflict" && hooks.onNameTaken?.(op) ? "ok" : refuse(op, reason);
 				}
 				hooks.onTerminal(op, reason); // must not vanish; must not retry forever

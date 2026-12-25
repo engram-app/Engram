@@ -112,6 +112,25 @@ export default {
 	"Loading...": "Cargando...",
 	"An account with this email already exists": "Ya existe una cuenta con este correo electrónico",
 	"Contact support to restore access.": "Contacta con soporte para recuperar el acceso.",
+	"Sending your last changes…": "Enviando tus últimos cambios…",
+	"Sign out and lose these changes?": "¿Cerrar sesión y perder estos cambios?",
+	"Sign out anyway?": "¿Cerrar sesión de todos modos?",
+	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
+		"Aún no se han enviado a Engram y solo están en este navegador. Cerrar sesión los borra.",
+	"This browser may hold changes that were not sent to Engram yet. Signing out deletes them.":
+		"Este navegador podría tener cambios que aún no se enviaron a Engram. Cerrar sesión los eliminará.",
+	Untitled: "Sin título",
+	"Sign out anyway": "Cerrar sesión de todos modos",
+	"Stay signed in": "Mantener la sesión iniciada",
+	Deleted: "Eliminado",
+	"New note": "Nueva nota",
+	Edited: "Editado",
+	"Renamed or moved": "Renombrado o movido",
+	"And {count} other notes": {
+		one: "Y {count} nota más",
+		many: "Y {count} otras notas",
+		other: "Y {count} otras notas",
+	},
 	"Billing history": "Historial de facturación",
 	"No transactions yet.": "Aún no hay transacciones.",
 	Date: "Fecha",
@@ -537,6 +556,8 @@ export default {
 	"A one-line summary of the note.": "Un resumen de una línea de la nota.",
 	"You've hit your note limit — upgrade to add more.":
 		"Has alcanzado el límite de notas. Actualiza para añadir más.",
+	"Your changes are saved in this browser. Waiting to be sent: {count}":
+		"Tus cambios se guardan en este navegador. Esperando a ser enviados: {count}",
 	"Link Obsidian Vault": "Vincular bóveda de Obsidian",
 	"Please sign in to link your Obsidian vault.":
 		"Inicia sesión para vincular tu bóveda de Obsidian.",
@@ -806,7 +827,6 @@ export default {
 	"Create a vault": "Crear una bóveda",
 	Files: "Archivos",
 	"File actions": "Acciones con archivos",
-	"New note": "Nueva nota",
 	"Create note": "Crear nota",
 	"New folder": "Nueva carpeta",
 	"Create folder": "Crear carpeta",

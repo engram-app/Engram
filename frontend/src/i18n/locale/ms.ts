@@ -111,6 +111,21 @@ export default {
 	"Loading...": "Memuatkan...",
 	"An account with this email already exists": "Sudah ada akaun dengan e-mel ini",
 	"Contact support to restore access.": "Hubungi sokongan untuk memulihkan akses.",
+	"Sending your last changes…": "Mengirimkan perubahan terakhir anda…",
+	"Sign out and lose these changes?": "Keluar dan kehilangan perubahan ini?",
+	"Sign out anyway?": "Keluar dari sistem, tetap?",
+	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
+		"Perubahan tersebut belum dihantar ke Engram dan hanya ada dalam penyemak imbas ini. Keluar akan menghapusnya.",
+	"This browser may hold changes that were not sent to Engram yet. Signing out deletes them.":
+		"Pelayar ini mungkin menyimpan perubahan yang belum dihantar ke Engram. Keluar akan memadamkannya.",
+	Untitled: "Tanpa tajuk",
+	"Sign out anyway": "Keluar juga",
+	"Stay signed in": "Tetap log masuk",
+	Deleted: "Dihapuskan",
+	"New note": "Nota baharu",
+	Edited: "Diedit",
+	"Renamed or moved": "Diganti nama atau dipindahkan",
+	"And {count} other notes": { other: "Dan {count} nota lain" },
 	"Billing history": "Sejarah pembayaran",
 	"No transactions yet.": "Tiada transaksi lagi.",
 	Date: "Tarikh",
@@ -521,6 +536,8 @@ export default {
 	"A one-line summary of the note.": "Ringkasan satu baris nota tersebut.",
 	"You've hit your note limit — upgrade to add more.":
 		"Anda telah mencapai had nota anda — tingkatkan untuk menambah lebih banyak.",
+	"Your changes are saved in this browser. Waiting to be sent: {count}":
+		"Perubahan anda disimpan dalam penyemak imbas ini. Menunggu untuk dihantar: {count}",
 	"Link Obsidian Vault": "Pautkan Peti Nota Obsidian",
 	"Please sign in to link your Obsidian vault.":
 		"Sila log masuk untuk pautkan Peti Nota Obsidian anda.",
@@ -764,7 +781,6 @@ export default {
 	"Create a vault": "Cipta peti nota",
 	Files: "Fail",
 	"File actions": "Tindakan fail",
-	"New note": "Nota baharu",
 	"Create note": "Buat nota",
 	"New folder": "Folder baharu",
 	"Create folder": "Buat folder",

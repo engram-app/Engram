@@ -110,6 +110,21 @@ export default {
 	"Loading...": "Memuat...",
 	"An account with this email already exists": "Akun dengan email ini sudah ada",
 	"Contact support to restore access.": "Hubungi dukungan untuk memulihkan akses.",
+	"Sending your last changes…": "Mengirim perubahan terakhir Anda…",
+	"Sign out and lose these changes?": "Keluar dan hilangkan perubahan ini?",
+	"Sign out anyway?": "Keluar tetap?",
+	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
+		"Perubahan tersebut belum dikirim ke Engram dan hanya ada di browser ini. Keluar akan menghapusnya.",
+	"This browser may hold changes that were not sent to Engram yet. Signing out deletes them.":
+		"Browser ini mungkin menyimpan perubahan yang belum dikirim ke Engram. Keluar akan menghapus perubahan tersebut.",
+	Untitled: "Tanpa judul",
+	"Sign out anyway": "Keluar saja",
+	"Stay signed in": "Tetap masuk",
+	Deleted: "Dihapus",
+	"New note": "Catatan baru",
+	Edited: "Diedit",
+	"Renamed or moved": "Diganti nama atau dipindahkan",
+	"And {count} other notes": { other: "Dan {count} catatan lainnya" },
 	"Billing history": "Riwayat pembayaran",
 	"No transactions yet.": "Belum ada transaksi.",
 	Date: "Tanggal",
@@ -519,6 +534,8 @@ export default {
 	"A one-line summary of the note.": "Ringkasan satu baris dari catatan tersebut.",
 	"You've hit your note limit — upgrade to add more.":
 		"Anda telah mencapai batas catatan — tingkatkan untuk menambahkan lebih banyak.",
+	"Your changes are saved in this browser. Waiting to be sent: {count}":
+		"Perubahan Anda disimpan di browser ini. Menunggu untuk dikirim: {count}",
 	"Link Obsidian Vault": "Tautkan Obsidian Vault",
 	"Please sign in to link your Obsidian vault.":
 		"Silakan masuk untuk menautkan Obsidian vault Anda.",
@@ -763,7 +780,6 @@ export default {
 	"Create a vault": "Buat vault",
 	Files: "Berkas",
 	"File actions": "Aksi berkas",
-	"New note": "Catatan baru",
 	"Create note": "Buat catatan",
 	"New folder": "Folder baru",
 	"Create folder": "Buat folder",

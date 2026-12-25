@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { track } from "../analytics/track";
@@ -182,10 +182,10 @@ describe("OnboardLayout", () => {
 		expect(screen.getByText("resolver landing")).toBeInTheDocument();
 	});
 
-	it("signs the user out mid-flow", () => {
+	it("signs the user out mid-flow", async () => {
 		renderAt("/onboard/heard", SAAS);
 		fireEvent.click(screen.getByRole("button", { name: /sign out/iu }));
-		expect(logout).toHaveBeenCalled();
+		await waitFor(() => expect(logout).toHaveBeenCalled());
 	});
 });
 

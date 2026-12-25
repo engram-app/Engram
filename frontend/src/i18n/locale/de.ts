@@ -115,6 +115,24 @@ export default {
 	"An account with this email already exists": "Ein Konto mit dieser E-Mail existiert bereits",
 	"Contact support to restore access.":
 		"Kontaktiere den Support, um den Zugriff wiederherzustellen.",
+	"Sending your last changes…": "Deine letzten Änderungen werden gesendet…",
+	"Sign out and lose these changes?": "Abmelden und diese Änderungen verlieren?",
+	"Sign out anyway?": "Trotzdem abmelden?",
+	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
+		"Sie wurden noch nicht an Engram gesendet und befinden sich nur in diesem Browser. Beim Abmelden werden sie gelöscht.",
+	"This browser may hold changes that were not sent to Engram yet. Signing out deletes them.":
+		"Dieser Browser könnte Änderungen enthalten, die noch nicht an Engram gesendet wurden. Abmelden löscht sie.",
+	Untitled: "Ohne Titel",
+	"Sign out anyway": "Trotzdem abmelden",
+	"Stay signed in": "Angemeldet bleiben",
+	Deleted: "Gelöscht",
+	"New note": "Neue Notiz",
+	Edited: "Bearbeitet",
+	"Renamed or moved": "Umbenannt oder verschoben",
+	"And {count} other notes": {
+		one: "Und noch {count} weitere Notiz",
+		other: "Und {count} weitere Notizen",
+	},
 	"Billing history": "Abrechnungshistorie",
 	"No transactions yet.": "Noch keine Transaktionen.",
 	Date: "Datum",
@@ -537,6 +555,8 @@ export default {
 	"A one-line summary of the note.": "Eine kurze Zusammenfassung der Notiz.",
 	"You've hit your note limit — upgrade to add more.":
 		"Du hast dein Notizlimit erreicht — aktualisiere dein Abonnement, um mehr hinzuzufügen.",
+	"Your changes are saved in this browser. Waiting to be sent: {count}":
+		"Deine Änderungen werden in diesem Browser gespeichert. Warten auf den Versand: {count}",
 	"Link Obsidian Vault": "Obsidian Vault verknüpfen",
 	"Please sign in to link your Obsidian vault.":
 		"Melde dich an, um deinen Obsidian Vault zu verknüpfen.",
@@ -786,7 +806,6 @@ export default {
 	"Create a vault": "Vault erstellen",
 	Files: "Dateien",
 	"File actions": "Dateiaktionen",
-	"New note": "Neue Notiz",
 	"Create note": "Notiz erstellen",
 	"New folder": "Neuer Ordner",
 	"Create folder": "Ordner erstellen",
