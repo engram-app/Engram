@@ -632,6 +632,90 @@ defmodule Engram.Workers.CleanupVaultTest do
     end
   end
 
+  # The rows are the only record of their blobs' keys (#3325).
+  describe "perform_cleanup/2 — blob keys are queued with the row delete" do
+    alias Engram.Notes.Revision
+    alias Engram.Test.HookedStorage
+    alias Engram.Workers.DeleteBlobs
+
+    setup do
+      bypass = Bypass.open()
+      Application.put_env(:engram, :qdrant_url, "http://localhost:#{bypass.port}")
+      on_exit(fn -> Application.delete_env(:engram, :qdrant_url) end)
+      stub_qdrant(bypass)
+
+      # Storage down: every queued job stays, naming its blobs.
+      HookedStorage.install()
+      HookedStorage.hook({:delete_many, 1}, fn _ -> {:error, :down} end)
+
+      user = insert(:user)
+
+      vault =
+        insert(:vault, user: user, deleted_at: DateTime.add(DateTime.utc_now(:second), -31, :day))
+
+      %{user: user, vault: vault}
+    end
+
+    defp revision!(user, vault, note, key) do
+      Repo.insert!(
+        %Revision{
+          note_id: note.id,
+          user_id: user.id,
+          vault_id: vault.id,
+          actor: "api",
+          origin: "edit",
+          storage_key: key,
+          blob_nonce: <<0>>,
+          session_started_at: DateTime.utc_now()
+        },
+        skip_tenant_check: true
+      )
+    end
+
+    defp queued_keys,
+      do:
+        [worker: DeleteBlobs] |> all_enqueued() |> Enum.flat_map(& &1.args["keys"]) |> Enum.sort()
+
+    test "note versions and attachments, when storage is down", %{user: user, vault: vault} do
+      revision!(user, vault, insert(:note, user: user, vault: vault), "test/version")
+      insert(:attachment, user: user, vault: vault, storage_key: "test/attachment")
+
+      capture_log(fn -> assert :ok = CleanupVault.perform_cleanup(vault.id, user.id) end)
+
+      refute Repo.get(Vault, vault.id, skip_tenant_check: true)
+      assert queued_keys() == ["test/attachment", "test/version"]
+    end
+
+    # Lands after the batches and after the upload sessions were read, so only
+    # the final transaction's own deletes can see it.
+    test "rows that land just before the final delete", %{user: user, vault: vault} do
+      once = :atomics.new(1, [])
+      id = "late-rows-#{inspect(make_ref())}"
+
+      :telemetry.attach(
+        id,
+        [:engram, :repo, :query],
+        fn _event, _measurements, meta, _ ->
+          if meta.query =~ ~r/^SELECT .* FROM "attachment_uploads" .*"server_seal"/s and
+               meta.query =~ "assembled_at" and :atomics.add_get(once, 1, 1) == 1 do
+            revision!(user, vault, insert(:note, user: user, vault: vault), "test/late-version")
+            insert(:attachment, user: user, vault: vault, storage_key: "test/late-attachment")
+          end
+        end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(id) end)
+
+      capture_log(fn -> assert :ok = CleanupVault.perform_cleanup(vault.id, user.id) end)
+
+      assert :atomics.get(once, 1) >= 1
+      refute Repo.get(Vault, vault.id, skip_tenant_check: true)
+      assert "test/late-attachment" in queued_keys()
+      assert "test/late-version" in queued_keys()
+    end
+  end
+
   describe "perform_cleanup/2 — chunked upload sessions" do
     alias Engram.Attachments.{Upload, Uploads}
     alias Engram.Storage.InMemory

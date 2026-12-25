@@ -126,3 +126,38 @@ defmodule Engram.StorageTest do
     end
   end
 end
+
+defmodule Engram.StorageDeleteKeysTest do
+  # The storage adapter is global.
+  use ExUnit.Case, async: false
+
+  alias Engram.Storage
+  alias Engram.Test.HookedStorage
+
+  setup do
+    HookedStorage.install()
+    me = self()
+
+    HookedStorage.hook({:delete, 1}, fn [key] ->
+      send(me, {:delete, key})
+      if key == "bad", do: {:error, :denied}, else: :ok
+    end)
+  end
+
+  test "an outright failure fails every key without trying them one by one" do
+    HookedStorage.hook({:delete_many, 1}, fn _ -> {:error, :down} end)
+
+    assert {gone, failed} = Storage.delete_keys(["a", "b"])
+    assert gone == MapSet.new()
+    assert Enum.sort(failed) == [{"a", :down}, {"b", :down}]
+    refute_received {:delete, _}
+  end
+
+  test "a partial delete tries each key and reports only what is left" do
+    HookedStorage.hook({:delete_many, 1}, fn _ -> {:ok, 1} end)
+
+    assert {MapSet.new(["a"]), [{"bad", :denied}]} == Storage.delete_keys(["a", "bad"])
+    assert_received {:delete, "a"}
+    assert_received {:delete, "bad"}
+  end
+end
