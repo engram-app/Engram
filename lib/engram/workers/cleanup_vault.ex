@@ -15,9 +15,10 @@ defmodule Engram.Workers.CleanupVault do
      note's chunk rows go with it (FK cascade)
   4. One transaction for the remainder: notes, attachments, keys,
      grants, api_key_vaults, the vault row
-  5. Remaining storage blobs (post-commit, best-effort), only after the DB is
-     authoritative, chunked upload sessions included (open multipart uploads
-     aborted), note version blobs included (`Engram.Notes.HardDelete`)
+  5. Remaining storage blobs, post-commit, chunked upload sessions and note
+     versions included. Step 4 queued a job naming them, which retries what
+     fails here (`Engram.Notes.HardDelete`). Open multipart uploads are
+     aborted, best-effort
   """
 
   # Deliberately NO Oban `unique` key: a restore-then-re-delete cycle needs a
@@ -191,6 +192,10 @@ defmodule Engram.Workers.CleanupVault do
   # Private
   # ---------------------------------------------------------------------------
 
+  # What `dec_live_notes/2` and `delete_ids/3` read of the deleted rows.
+  @note_fields [:id, :kind, :deleted_at]
+  @attachment_fields [:id, :storage_key]
+
   defp run_cleanup(vault) do
     # Qdrant is best-effort, so okay before the DB deletes: points are derived
     # data that can be re-indexed.
@@ -212,12 +217,12 @@ defmodule Engram.Workers.CleanupVault do
     # vault the user has taken back and may be syncing into.
     with :ok <- mark_purge_started(vault),
          :ok <-
-           delete_batches(vault, Note, [:id, :kind, :deleted_at], &dec_live_notes(vault, &1)),
+           delete_batches(vault, Note, @note_fields, &dec_live_notes(vault, &1)),
          :ok <-
            delete_batches(
              vault,
              Attachment,
-             [:id, :storage_key],
+             @attachment_fields,
              fn _rows -> :ok end
            ) do
       purge_remainder(vault)
@@ -279,11 +284,6 @@ defmodule Engram.Workers.CleanupVault do
     :ok = Uploads.drop_staged(%{id: vault.user_id}, vault)
     :ok = DownloadCopies.purge(%{id: vault.user_id}, vault)
 
-    # Collect storage keys BEFORE deleting the remaining DB rows. Upload
-    # sessions are not batch-deleted: the vault row's FK cascade drops them
-    # in the final transaction, so they are all still here.
-    {storage_keys, multipart_uploads} = collect_storage_keys(vault)
-
     # DB transaction: delete all rows, making DB authoritative.
     #
     # `with_tenant/2` IS the transaction — it opens one — so this replaces the
@@ -296,7 +296,7 @@ defmodule Engram.Workers.CleanupVault do
         vault_id = vault.id
 
         if locked_for_purge?(vault_id),
-          do: purge_rows(vault, vault_id, storage_keys),
+          do: purge_rows(vault, vault_id),
           else: :restored
       end)
 
@@ -304,34 +304,21 @@ defmodule Engram.Workers.CleanupVault do
       {:ok, :restored} ->
         log_restored_mid_purge(vault)
 
-      {:ok, {blob_jobs, revoked_keys, revoked_grants}} ->
-        finish_purge(vault, {blob_jobs, multipart_uploads}, revoked_keys, revoked_grants)
+      {:ok, {blobs, revoked_keys, revoked_grants}} ->
+        finish_purge(vault, blobs, revoked_keys, revoked_grants)
     end
   end
 
-  defp purge_rows(vault, vault_id, storage_keys) do
-    # Drop the owner's live-note counter by the notes this vault still holds
-    # as live (deleted_at IS NULL). Soft-deleted notes were already
-    # decremented at soft-delete time, so only the live set counts here.
-    live_notes =
-      Repo.one(
-        from(n in Note,
-          where:
-            n.vault_id == ^vault_id and is_nil(n.deleted_at) and
-              n.kind == "note",
-          select: count(n.id)
-        )
-      ) || 0
+  # The caller holds the vault's row lock, so no note, attachment or upload
+  # session can be added until this commits: the keys below are all there are.
+  defp purge_rows(vault, vault_id) do
+    {session_keys, multipart_uploads} = upload_session_blobs(vault_id)
 
-    Note
-    |> where(vault_id: ^vault_id)
-    |> Repo.delete_all()
+    {notes, note_jobs} = delete_ids(Note, row_ids(Note, vault_id), @note_fields)
+    :ok = dec_live_notes(vault, notes)
 
-    :ok = UsageMeters.dec_notes_count(vault.user_id, live_notes)
-
-    Attachment
-    |> where(vault_id: ^vault_id)
-    |> Repo.delete_all()
+    {_attachments, attachment_jobs} =
+      delete_ids(Attachment, row_ids(Attachment, vault_id), @attachment_fields)
 
     # Revoke every key that reaches NOTHING once this vault is gone, before
     # its mapping rows go. A pre-#332 key with no `api_key_vaults` rows is
@@ -374,7 +361,11 @@ defmodule Engram.Workers.CleanupVault do
     :ok = Engram.KeywordStore.delete_vault(vault.user_id, vault_id, :purge)
 
     Repo.delete!(vault)
-    {HardDelete.queue_blobs!(storage_keys), revoked, revoked_grants}
+
+    # A completed session shares its key with the attachment row, so two jobs
+    # can name it: deleting a key twice is a no-op.
+    blob_jobs = note_jobs ++ attachment_jobs ++ HardDelete.queue_blobs!(session_keys)
+    {{blob_jobs, multipart_uploads}, revoked, revoked_grants}
   end
 
   defp finish_purge(vault, {blob_jobs, multipart_uploads}, revoked_keys, revoked_grants) do
@@ -429,18 +420,15 @@ defmodule Engram.Workers.CleanupVault do
   end
 
   defp delete_batch(schema, vault_id, size, fields, in_txn) do
-    ids =
-      from(r in schema,
-        where: r.vault_id == ^vault_id,
-        order_by: r.id,
-        limit: ^size,
-        select: r.id
-      )
-
+    ids = schema |> row_ids(vault_id) |> limit(^size)
     {rows, blob_jobs} = delete_ids(schema, ids, fields)
     :ok = in_txn.(rows)
     {rows, blob_jobs}
   end
+
+  # Every row of the vault, folder markers included.
+  defp row_ids(schema, vault_id),
+    do: from(r in schema, where: r.vault_id == ^vault_id, order_by: r.id, select: r.id)
 
   # A note's delete cascades into its op log, revisions and links, so a
   # batch costs more than its row count: allow it longer than the
@@ -466,47 +454,26 @@ defmodule Engram.Workers.CleanupVault do
     UsageMeters.dec_notes_count(vault.user_id, live)
   end
 
-  # Runs BEFORE the delete transaction, so it needs its own scope. Unscoped it
-  # returned `[]`, and the blobs for every attachment in the vault were left
-  # in S3 with no row pointing at them — unreachable by any other cleanup path
-  # except the weekly orphan sweep.
-  #
-  # Chunked upload sessions too: a session's blob has no attachment row until
+  # Chunked upload sessions: a session's blob has no attachment row until
   # complete commits, and the vault FK cascade drops the session row, the only
   # pointer to it. An assembled session holds an object; an unassembled one an
-  # open multipart upload, aborted here (the bucket lifecycle rule is only the
-  # 7-day backstop).
-  defp collect_storage_keys(vault) do
-    Repo.with_tenant!(vault.user_id, fn ->
-      attachment_keys =
-        Attachment
-        |> where(vault_id: ^vault.id)
-        |> where([a], not is_nil(a.storage_key))
-        |> select([a], a.storage_key)
-        |> Repo.all()
-
-      # A staged session's `storage_key` / `s3_upload_id` name the staging
-      # bucket (`drop_staged/2` above cleans it): acted on here they would
-      # hit the attachments bucket. Its sealed object, once committed, is the
-      # attachment row's key above.
-      sessions =
-        Upload
-        |> where(vault_id: ^vault.id)
-        |> where([u], not u.server_seal)
-        |> select([u], {u.storage_key, u.s3_upload_id, not is_nil(u.assembled_at)})
-        |> Repo.all()
-
-      # Note version blobs of whatever notes the batches left.
-      revision_keys =
-        HardDelete.blob_keys(
-          from(n in Note, where: n.vault_id == ^vault.id and n.kind == "note", select: n.id)
+  # open multipart upload, aborted after commit (the bucket lifecycle rule is
+  # only the 7-day backstop).
+  #
+  # A staged session's `storage_key` / `s3_upload_id` name the staging bucket
+  # (`drop_staged/2` above cleans it): acted on here they would hit the
+  # attachments bucket. Its sealed object, once committed, is the attachment
+  # row's key.
+  defp upload_session_blobs(vault_id) do
+    sessions =
+      Repo.all(
+        from(u in Upload,
+          where: u.vault_id == ^vault_id and not u.server_seal,
+          select: {u.storage_key, u.s3_upload_id, not is_nil(u.assembled_at)}
         )
+      )
 
-      # A completed session shares its key with the attachment row.
-      keys = Enum.uniq(attachment_keys ++ revision_keys ++ Enum.map(sessions, &elem(&1, 0)))
-      multipart = for {key, s3_id, false} <- sessions, do: {key, s3_id}
-      {keys, multipart}
-    end)
+    {Enum.map(sessions, &elem(&1, 0)), for({key, s3_id, false} <- sessions, do: {key, s3_id})}
   end
 
   defp abort_multipart({key, s3_upload_id}) do
