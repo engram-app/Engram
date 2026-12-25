@@ -23,6 +23,10 @@ defmodule Engram.Backfill.WalkMemo do
   def walked(key, fixed),
     do: Cursor.put(key, %{"fixed" => fixed, "at" => DateTime.to_iso8601(DateTime.utc_now())})
 
+  @doc "Forgets the last walk `key`: the rows it left may be fixable now."
+  @spec forget(String.t()) :: :ok
+  def forget(key), do: Cursor.reset(key)
+
   @doc "True while the last complete walk `key` fixed nothing and is under `retry_after_s/0` old."
   @spec fruitless?(String.t()) :: boolean()
   def fruitless?(key) do

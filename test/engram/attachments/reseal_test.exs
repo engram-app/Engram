@@ -13,7 +13,7 @@ defmodule Engram.Attachments.ResealTest do
   alias Engram.DataMigrations.AttachmentReseal
   alias Engram.Storage.InMemory
   alias Engram.Test.HookedStorage
-  alias Engram.Workers.ResealAttachments
+  alias Engram.Workers.{DataMigrationsRunner, ResealAttachments}
 
   setup do
     HookedStorage.install()
@@ -577,7 +577,7 @@ defmodule Engram.Attachments.ResealTest do
       refute AttachmentReseal.enabled?()
       assert :ok = run()
       assert formats(ids) == [1]
-      assert :skipped = Engram.Workers.DataMigrationsRunner.run(AttachmentReseal)
+      assert :skipped = DataMigrationsRunner.run(AttachmentReseal)
     end
 
     test "by default it takes admin users' files only", %{ids: ids, user: user} do
@@ -618,6 +618,25 @@ defmodule Engram.Attachments.ResealTest do
 
       assert :ok = run()
       assert formats(ids) == [1]
+    end
+
+    test "undo keeps the ledger quiet, and turned off the re-seal starts again", %{ids: ids} do
+      assert :ok = run()
+      # A second walk converts nothing, and the ledger closes on that.
+      assert :ok = run()
+      assert :done = DataMigrationsRunner.run(AttachmentReseal)
+
+      ServiceConfig.put_override(:attachment_reseal_undo, true)
+      assert :ok = run(%{"mode" => "undo"})
+      assert formats(ids) == [1]
+      assert :skipped = DataMigrationsRunner.run(AttachmentReseal)
+      refute_enqueued(worker: ResealAttachments)
+
+      ServiceConfig.put_override(:attachment_reseal_undo, false)
+      assert :more = DataMigrationsRunner.run(AttachmentReseal)
+      assert_enqueued(worker: ResealAttachments, args: %{"mode" => "convert"})
+      assert :ok = run()
+      assert formats(ids) == [2]
     end
   end
 end
