@@ -350,7 +350,8 @@ defmodule Engram.Crypto.UserDekRotation do
         save: fn key ->
           position = %{"done" => done, "sweep" => name, "after" => key}
           RotationLock.save_position!(user_id, slice, position)
-        end
+        end,
+        save_nonce: &RotationLock.save_file_nonce!(user_id, slice, &1, &2)
       }
 
       with :ok <- sweep.(walk) do
@@ -774,6 +775,9 @@ defmodule Engram.Crypto.UserDekRotation do
   #   Txn 2: dek_version = new_dek_version, dek_version_pending = nil,
   #           rewrap path_ciphertext/path_nonce + recompute path_hmac
   #
+  # A run that stops between the PUT and Txn 2 leaves a file under a nonce no
+  # row holds, so the nonce is saved before the PUT (`replaced_nonce/4`).
+  #
   # The cursor query picks up rows where either dek_version < new_dek_version OR
   # dek_version_pending == new_dek_version so a crash after Txn 1 is re-tried.
   # Since we now iterate ALL rows (no dek_version filter on the cursor), rows
@@ -830,7 +834,7 @@ defmodule Engram.Crypto.UserDekRotation do
                    old_dek,
                    new_dek,
                    new_filter_key,
-                   walk.save
+                   walk
                  ) do
               :ok -> {:cont, :ok}
               {:error, _} = err -> {:halt, err}
@@ -861,11 +865,11 @@ defmodule Engram.Crypto.UserDekRotation do
          old_dek,
          new_dek,
          new_filter_key,
-         save
+         walk
        ) do
     with {:ok, _} <- mark_pending(user_id, att_id, new_dek_version),
          {:ok, attachment, recrypt_result} <-
-           recrypt_blob(user_id, att_id, old_dek, new_dek, new_dek_version) do
+           recrypt_blob(user_id, att_id, old_dek, new_dek, new_dek_version, walk.save_nonce) do
       finalize_attachment(
         attachment,
         new_dek_version,
@@ -873,7 +877,7 @@ defmodule Engram.Crypto.UserDekRotation do
         new_dek,
         new_filter_key,
         recrypt_result,
-        save
+        walk.save
       )
     end
   end
@@ -908,7 +912,7 @@ defmodule Engram.Crypto.UserDekRotation do
 
   # Returns {:ok, attachment, {:rotated, new_nonce}} when S3 PUT succeeded (blob now under new DEK)
   # Returns {:ok, attachment, :already_rotated} when blob is already under new DEK (prior crashed run)
-  defp recrypt_blob(user_id, att_id, old_dek, new_dek, new_dek_version) do
+  defp recrypt_blob(user_id, att_id, old_dek, new_dek, new_dek_version, save_nonce) do
     # Storage MatchError fix: use Repo.one/2 + nil case for concurrent hard-delete safety
     #
     # Tenant scope ends with this read: everything below it is S3 I/O, which
@@ -941,7 +945,7 @@ defmodule Engram.Crypto.UserDekRotation do
     # the rotation transaction rolls back instead of recrypting it as v1.
     if Engram.Attachments.Format.segmented?(attachment),
       do: rewrap_file_key(attachment, old_dek, new_dek, new_dek_version),
-      else: recrypt_v1_blob(attachment, old_dek, new_dek, new_dek_version)
+      else: recrypt_v1_blob(attachment, old_dek, new_dek, new_dek_version, save_nonce)
   end
 
   # Formats v2 and v3: the DEK wraps only the per-file key. Rewrapping those 32 bytes
@@ -975,7 +979,7 @@ defmodule Engram.Crypto.UserDekRotation do
     end
   end
 
-  defp recrypt_v1_blob(attachment, old_dek, new_dek, new_dek_version) do
+  defp recrypt_v1_blob(attachment, old_dek, new_dek, new_dek_version, save_nonce) do
     att_id = attachment.id
 
     ct =
@@ -1000,32 +1004,53 @@ defmodule Engram.Crypto.UserDekRotation do
     old_aad = old_aad_for(:attachments, :content, attachment)
     new_aad = Crypto.aad_for_row(:attachments, :content, attachment.id)
 
-    case try_rewrap(ct, attachment.content_nonce, old_dek, new_dek, old_aad, new_aad,
-           table: :attachments,
-           phase: :sweep_attachments_blob,
-           log: "T3.7 sweep_attachments: S3 blob decrypt failed under both old and new DEK",
-           log_meta: [user_id: attachment.user_id, row_id: att_id, column: :content],
-           on_both_failed:
-             {:raise,
-              "T3.7 sweep_attachments: S3 blob decrypt failed under both old and new DEK " <>
-                "for att id=#{att_id} new_dek_version=#{new_dek_version}"}
-         ) do
-      {:ok, plaintext} ->
-        # Row was under old DEK — re-encrypt with new DEK and PUT to S3
-        {new_ct, new_nonce} = Envelope.encrypt(plaintext, new_dek, new_aad)
+    case replaced_nonce(attachment, ct, new_dek, new_aad) do
+      nonce when is_binary(nonce) ->
+        {:ok, attachment, {:rotated, nonce}}
 
-        case Engram.Storage.adapter().put(attachment.storage_key, new_ct,
-               content_type: attachment.mime_type
-             )
-             |> Engram.Storage.written_version() do
-          {:ok, _version} -> {:ok, attachment, {:rotated, new_nonce}}
-          {:error, _} = err -> err
+      nil ->
+        case try_rewrap(ct, attachment.content_nonce, old_dek, new_dek, old_aad, new_aad,
+               table: :attachments,
+               phase: :sweep_attachments_blob,
+               log: "T3.7 sweep_attachments: S3 blob decrypt failed under both old and new DEK",
+               log_meta: [user_id: attachment.user_id, row_id: att_id, column: :content],
+               on_both_failed:
+                 {:raise,
+                  "T3.7 sweep_attachments: S3 blob decrypt failed under both old and new DEK " <>
+                    "for att id=#{att_id} new_dek_version=#{new_dek_version}"}
+             ) do
+          {:ok, plaintext} ->
+            # Row was under old DEK — re-encrypt with new DEK and PUT to S3. Its
+            # nonce first: the PUT replaces the only copy the row can open.
+            {new_ct, new_nonce} = Envelope.encrypt(plaintext, new_dek, new_aad)
+
+            {:ok, :ok} =
+              Repo.with_tenant(attachment.user_id, fn -> save_nonce.(att_id, new_nonce) end)
+
+            case Engram.Storage.adapter().put(attachment.storage_key, new_ct,
+                   content_type: attachment.mime_type
+                 )
+                 |> Engram.Storage.written_version() do
+              {:ok, _version} -> {:ok, attachment, {:rotated, new_nonce}}
+              {:error, _} = err -> err
+            end
+
+          :already_rotated ->
+            # Already rotated — skip the S3 PUT, just finalize the DB row
+            {:ok, attachment, :already_rotated}
         end
-
-      :already_rotated ->
-        # Already rotated — skip the S3 PUT, just finalize the DB row
-        {:ok, attachment, :already_rotated}
     end
+  end
+
+  # An earlier run replaced the file and stopped before the row's update: the
+  # saved nonce that opens it, or nil.
+  defp replaced_nonce(attachment, ct, new_dek, new_aad) do
+    {:ok, nonces} =
+      Repo.with_tenant(attachment.user_id, fn ->
+        RotationLock.file_nonces(attachment.user_id, attachment.id)
+      end)
+
+    Enum.find(nonces, &match?({:ok, _}, Envelope.decrypt(ct, &1, new_dek, new_aad)))
   end
 
   defp finalize_attachment(

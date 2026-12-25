@@ -21,7 +21,8 @@ defmodule Engram.Repo.Migrations.AddDekRotationProgressExpand do
   - `dek_rotation_progress`: one row per user with a rotation under way.
     `slice` numbers its runs, `cursor` is where the current one is,
     `heartbeat_at` tells a live run from a dead one (NULL: stopped cleanly),
-    `unreadable` holds ids of rows neither key opens, and `encrypted_old_dek`
+    `unreadable` holds ids of rows neither key opens, `file_nonces` what
+    opens the file being replaced, and `encrypted_old_dek`
     the retired key, sealed, while the search index is still being repaired.
 
   Both columns are catalog-only (nullable, or a constant default). The CHECK
@@ -47,6 +48,7 @@ defmodule Engram.Repo.Migrations.AddDekRotationProgressExpand do
         slice bigint NOT NULL DEFAULT 1,
         cursor jsonb NOT NULL DEFAULT '{}',
         unreadable jsonb NOT NULL DEFAULT '{}',
+        file_nonces jsonb NOT NULL DEFAULT '{}',
         encrypted_old_dek bytea,
         heartbeat_at timestamptz,
         inserted_at timestamptz NOT NULL DEFAULT now()

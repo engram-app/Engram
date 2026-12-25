@@ -5,6 +5,7 @@ defmodule Engram.Crypto.RotationProgress do
 
   `slice` numbers the runs: a run that finds another number here has been
   taken over. `heartbeat_at` is NULL once a run has stopped cleanly.
+  `file_nonces` is `RotationLock.save_file_nonce!/4`'s.
   """
   use Ecto.Schema
 
@@ -14,6 +15,7 @@ defmodule Engram.Crypto.RotationProgress do
     field :slice, :integer, default: 1
     field :cursor, :map, default: %{}
     field :unreadable, :map, default: %{}
+    field :file_nonces, :map, default: %{}
     field :encrypted_old_dek, :binary, redact: true
     field :heartbeat_at, :utc_datetime_usec
     field :inserted_at, :utc_datetime_usec, read_after_writes: true

@@ -417,6 +417,38 @@ defmodule Engram.Crypto.DekRotationResumeTest do
       end
     end
 
+    # The stored file is replaced in place, before its row says how to open it.
+    test "a file replaced right before the stop still opens", %{user: user, vault: vault} do
+      id = Engram.Fixtures.v1_attachment!(user, vault, "f.bin", "file bytes").id
+      stored = fn -> Repo.get!(Engram.Attachments.Attachment, id, skip_tenant_check: true) end
+      {:ok, before} = Engram.Storage.adapter().get(stored.().storage_key)
+
+      # Only the write after the upload clears the mark.
+      stop = fn ->
+        Repo.query!(
+          "CREATE TRIGGER stop_rotation BEFORE UPDATE ON attachments FOR EACH ROW WHEN " <>
+            "(OLD.dek_version_pending IS NOT NULL AND NEW.dek_version_pending IS NULL) " <>
+            "EXECUTE FUNCTION stop_rotation()"
+        )
+
+        catch_error(UserDekRotation.rotate_user(user.id))
+        Repo.query!("DROP TRIGGER stop_rotation ON attachments")
+      end
+
+      stop.()
+      {:ok, replaced} = Engram.Storage.adapter().get(stored.().storage_key)
+      assert replaced != before
+
+      # Stopped there again: the rerun must not lose what opens it either.
+      stop.()
+
+      assert :ok = UserDekRotation.rotate_user(user.id)
+      assert_finished_and_readable(user, vault)
+
+      assert {:ok, %{content: "file bytes"}} =
+               Engram.Fixtures.get_attachment(row(user), vault, "f.bin")
+    end
+
     test "is refused to a run that was taken over", %{user: user} do
       {%{slice: 1}, _sealed, _dek} = start!(user)
       :ok = RotationLock.pause(user.id, 1)

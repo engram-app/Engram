@@ -159,6 +159,35 @@ defmodule Engram.Crypto.RotationLock do
   end
 
   @doc """
+  Saves the nonce of a file's new ciphertext, before the file is replaced in
+  place: a run that stops after the upload and before the row's update would
+  otherwise leave a file no key opens. One file at a time; every nonce tried
+  for it is kept, since an upload given up on can still land.
+  """
+  @spec save_file_nonce!(Ecto.UUID.t(), pos_integer(), Ecto.UUID.t(), binary()) :: :ok
+  def save_file_nonce!(user_id, slice, file_id, nonce) do
+    nonces = Enum.map([nonce | file_nonces(user_id, file_id)], &Base.encode64/1)
+
+    case Repo.update_all(progress(user_id, slice),
+           set: [file_nonces: %{"id" => file_id, "nonces" => nonces}]
+         ) do
+      {1, _} -> :ok
+      {0, _} -> raise Engram.Crypto.RotationTakenOverError
+    end
+  end
+
+  @doc "The nonces `save_file_nonce!/4` kept for the file, the last one first."
+  @spec file_nonces(Ecto.UUID.t(), Ecto.UUID.t()) :: [binary()]
+  def file_nonces(user_id, file_id) do
+    case Repo.one(
+           from(p in RotationProgress, where: p.user_id == ^user_id, select: p.file_nonces)
+         ) do
+      %{"id" => ^file_id, "nonces" => nonces} -> Enum.map(nonces, &Base.decode64!/1)
+      _ -> []
+    end
+  end
+
+  @doc """
   Raises `RotationTakenOverError` unless run `slice` holds the rotation, and
   keeps it so until the caller's transaction ends: a takeover locks the user
   row `FOR UPDATE`, which waits for this `FOR KEY SHARE`. Two statements,
@@ -173,7 +202,8 @@ defmodule Engram.Crypto.RotationLock do
 
     if not Repo.exists?(progress(user_id, slice)), do: raise(Engram.Crypto.RotationTakenOverError)
 
-    saved? = Process.get(:engram_dek_rotation_saved)
+    # Only the first transaction after a saved position may end the slice.
+    saved? = Process.delete(:engram_dek_rotation_saved)
     deadline = Process.get(:engram_dek_rotation_deadline)
 
     if saved? && deadline &&
