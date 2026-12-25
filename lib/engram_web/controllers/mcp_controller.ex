@@ -257,13 +257,9 @@ defmodule EngramWeb.McpController do
   # limiter call at all.
   @tool_call_window_ms 60_000
 
-  # One call per keystroke, by ChatGPT and not the model: it must not use up the
-  # minute the model's own calls need. `path_completion_budget/1` bounds it.
-  defp tool_call_budget(_conn, %{"params" => %{"name" => "mention_notes"}}), do: :ok
-
   defp tool_call_budget(
          %{assigns: %{current_user: %{} = user} = assigns},
-         %{"method" => "tools/call"}
+         %{"method" => "tools/call"} = rpc
        )
        when not is_map_key(assigns, :current_api_key) do
     case Engram.Billing.cap(user, :mcp_tool_calls_per_min) do
@@ -273,12 +269,7 @@ defmodule EngramWeb.McpController do
         {:deny, 0, nil}
 
       limit when is_integer(limit) and limit > 0 ->
-        "mcp_tool_call:#{user.id}"
-        |> EngramWeb.RateLimiter.hit(@tool_call_window_ms, limit, :mcp_tool_call)
-        |> case do
-          {:allow, _count} -> :ok
-          {:deny, retry_after_ms} -> {:deny, limit, retry_after_ms}
-        end
+        count_tool_call(rpc, user, limit)
 
       _unlimited ->
         :ok
@@ -286,6 +277,22 @@ defmodule EngramWeb.McpController do
   end
 
   defp tool_call_budget(_conn, _params), do: :ok
+
+  # One call per keystroke, by ChatGPT and not the model: it must not use up the
+  # minute the model's own calls need. `path_completion_budget/1` bounds it.
+  defp count_tool_call(%{"params" => %{"name" => "mention_notes"}}, _user, _limit), do: :ok
+
+  defp count_tool_call(_rpc, user, limit) do
+    case EngramWeb.RateLimiter.hit(
+           "mcp_tool_call:#{user.id}",
+           @tool_call_window_ms,
+           limit,
+           :mcp_tool_call
+         ) do
+      {:allow, _count} -> :ok
+      {:deny, retry_after_ms} -> {:deny, limit, retry_after_ms}
+    end
+  end
 
   # The REST refusal shape; `McpErrorEnvelope` turns it into a JSON-RPC error
   # (status kept, body in `data`), like every other MCP pipeline refusal.
@@ -1455,12 +1462,19 @@ defmodule EngramWeb.McpController do
     )
   end
 
+  # Called by ChatGPT's own screens (the @ picker, the account list), not for
+  # the user's question: no model reads the reply.
+  @screen_tools ~w(mention_notes get_account)
+
   @doc false
   def run_tool_handler(tool, user, vault, args) do
     case call_handler(tool, user, vault, args) do
       {:ok, text} ->
         text = deprecation_note(tool, text)
-        result = text |> text_result() |> add_images(tool, user, vault, args) |> legal_note(user)
+
+        result =
+          text |> text_result() |> add_images(tool, user, vault, args) |> legal_note(tool, user)
+
         {{:ok, result}, :ok, byte_size_safe(text)}
 
       # A converted tool (#1660) answers with both renderings. `content` stays
@@ -1473,7 +1487,7 @@ defmodule EngramWeb.McpController do
           text
           |> text_result()
           |> add_images(tool, user, vault, args)
-          |> legal_note(user)
+          |> legal_note(tool, user)
           |> Map.put("structuredContent", structured)
 
         # `text` only, deliberately. A previous pass added a second Jason.encode
@@ -1495,7 +1509,7 @@ defmodule EngramWeb.McpController do
         result =
           text
           |> text_result()
-          |> legal_note(user)
+          |> legal_note(tool, user)
           |> Map.put("structuredContent", structured)
           |> Map.put("_meta", meta)
 
@@ -1611,7 +1625,9 @@ defmodule EngramWeb.McpController do
   # on a tool result for the model to relay (#321). Once a day per user (the
   # `:mcp_legal_note` cache TTL), not every call. Its own block, as for
   # `with_near_cap_notice/2`: a tool's text can be JSON.
-  defp legal_note(result, user) do
+  defp legal_note(result, %{name: name}, _user) when name in @screen_tools, do: result
+
+  defp legal_note(result, _tool, user) do
     with :miss <- Engram.Cache.get(:mcp_legal_note, user.id),
          [_ | _] = notices <- Engram.Onboarding.legal_notices(user) do
       :ok = Engram.Cache.put(:mcp_legal_note, user.id, true)
@@ -1669,8 +1685,7 @@ defmodule EngramWeb.McpController do
   # `list_vaults` is every client's session opener and the recovery call when
   # no vault resolves; it is neither checked nor charged, so a capped user can
   # still discover their vaults and a session start costs nothing.
-  # The other two are called by ChatGPT's screens, not for the user's question.
-  @unmetered_tools ~w(list_vaults mention_notes get_account)
+  @unmetered_tools ["list_vaults" | @screen_tools]
 
   defp check_interactions(%{name: name}, _user) when name in @unmetered_tools, do: :ok
 

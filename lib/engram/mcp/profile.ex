@@ -17,7 +17,14 @@ defmodule Engram.MCP.Profile do
     # Never change this input: ChatGPT would see every account as a new one.
     id = "acct_" <> binary_part(Engram.Crypto.sha256_hex("openai-profile:#{user.id}"), 0, 32)
     vault = Enum.find(vaults, & &1.is_default) || List.first(vaults)
-    payload = if vault, do: %{"id" => id, "nickname" => vault.name}, else: %{"id" => id}
+
+    # A name that could not be decrypted is nil: left out, as OpenAI asks.
+    payload =
+      case vault do
+        %{name: name} when is_binary(name) -> %{"id" => id, "nickname" => name}
+        _ -> %{"id" => id}
+      end
+
     {:ok, Jason.encode!(payload), payload}
   end
 end

@@ -29,6 +29,26 @@ defmodule EngramWeb.McpMentionsTest do
     |> Map.fetch!("result")
   end
 
+  # `server/discover`, the handshake of the 2026-07-28 revision.
+  defp discover(key) do
+    meta = %{
+      "io.modelcontextprotocol/protocolVersion" => "2026-07-28",
+      "io.modelcontextprotocol/clientCapabilities" => %{}
+    }
+
+    key
+    |> as()
+    |> put_req_header("mcp-protocol-version", "2026-07-28")
+    |> post("/api/mcp", %{
+      "jsonrpc" => "2.0",
+      "id" => 1,
+      "method" => "server/discover",
+      "params" => %{"_meta" => meta}
+    })
+    |> json_response(200)
+    |> get_in(["result", "capabilities", "extensions"])
+  end
+
   defp call(key, tool, args \\ %{}),
     do: (key |> as() |> call_tool(tool, args) |> json_response(200))["result"]
 
@@ -73,6 +93,12 @@ defmodule EngramWeb.McpMentionsTest do
   test "nothing typed yet offers the notes changed last", ctx do
     note(ctx.user, ctx.vault, "One.md")
     assert [%{"name" => "Main › One.md"}] = items(ctx.key, "")
+
+    # One vault with a full list must not hide a newer note in the next.
+    for i <- 1..20, do: note(ctx.user, ctx.vault, "Old #{i}.md")
+    note(ctx.user, ctx.other, "Newest.md")
+    assert [%{"name" => "Other › Newest.md"} | rest] = items(ctx.key, "")
+    assert length(rest) == 19
   end
 
   test "a key limited to one vault is offered nothing from another", ctx do
@@ -93,6 +119,24 @@ defmodule EngramWeb.McpMentionsTest do
 
     call(ctx.key, "list_folder", %{"vault_id" => ctx.vault.id})
     refute DailyBudget.usage(ctx.user, :interactions_per_day) == before
+  end
+
+  test "fast typing past the budget gets empty answers, not errors", ctx do
+    note(ctx.user, ctx.vault, "Launch plan.md")
+    # Builds the name index, so the burst is all fast searches.
+    items(ctx.key, "warm")
+    EngramWeb.RateLimiter.await_fresh_window!()
+    # 65 > two windows' worth (2 x 30), so a burst over one window edge still
+    # has at least 5 refused.
+    results = for _ <- 1..65, do: items(ctx.key, "launch")
+    assert [%{"name" => "Main › Launch plan.md"}] = hd(results)
+    assert Enum.count(results, &(&1 == [])) >= 5
+  end
+
+  test "a vault name that cannot be read is left out of the label", ctx do
+    vaults = [%{is_default: true, name: nil}]
+    assert {:ok, _, %{"id" => _} = payload} = Engram.MCP.Profile.get(ctx.user, vaults, %{})
+    assert Map.keys(payload) == ["id"]
   end
 
   test "the account label is stable, differs by account and holds no email", ctx do
@@ -120,6 +164,7 @@ defmodule EngramWeb.McpMentionsTest do
     assert declared.() ==
              %{"openai/mentions" => %{"searchTool" => "mention_notes", "searchHint" => "notes"}}
 
+    assert discover(ctx.key)["openai/mentions"]["searchTool"] == "mention_notes"
     assert ~w(mention_notes get_account) -- names.("openai-mcp/1.0.0") == []
     assert names.("claude-code/2.1.357") == Enum.map(Tools.wire_list(), & &1["name"])
 
@@ -129,6 +174,7 @@ defmodule EngramWeb.McpMentionsTest do
     Engram.ServiceConfig.put_override(:mcp_mentions, false)
     Engram.ServiceConfig.put_override(:mcp_profile, false)
     assert declared.() == nil
+    refute Map.has_key?(discover(ctx.key) || %{}, "openai/mentions")
 
     assert ~w(mention_notes get_account) -- names.("openai-mcp/1.0.0") ==
              ~w(mention_notes get_account)

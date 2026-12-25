@@ -16,8 +16,8 @@ defmodule Engram.MCP.Mentions do
 
   @extension "openai/mentions"
   @tool "mention_notes"
-  # A picker shows a handful. The vault cap bounds how many name indexes one
-  # keystroke can build.
+  # A picker shows a handful. The vault cap bounds how many name indexes (or
+  # recent-note reads) one keystroke can cost.
   @items 20
   @vaults 10
 
@@ -44,10 +44,16 @@ defmodule Engram.MCP.Mentions do
     {:ok, Jason.encode!(payload), payload}
   end
 
-  # Nothing typed yet: the notes changed last.
+  # Nothing typed yet: the notes changed last, in any vault.
   defp entries(user, vaults, "", _client) do
-    {:ok, %{"resources" => recent}} = Resources.list(user, vaults, nil)
-    recent
+    vaults
+    |> Enum.take(@vaults)
+    |> Enum.flat_map(fn vault ->
+      {:ok, notes} = Engram.Notes.list_recent_notes(user, vault, @items)
+      Enum.map(notes, &{&1.updated_at, Resources.entry(vault, &1.path, &1.title, vaults)})
+    end)
+    |> Enum.sort_by(&elem(&1, 0), {:desc, DateTime})
+    |> Enum.map(&elem(&1, 1))
   end
 
   # Best of every vault first, then the second best of every vault.
