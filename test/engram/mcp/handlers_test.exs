@@ -389,6 +389,32 @@ defmodule Engram.MCP.HandlersTest do
                Handlers.handle("read_notes", user, vault, %{"paths" => paths})
     end
 
+    test "a page that ends early on a long list skips no path", %{user: user, vault: vault} do
+      {:ok, user} = Engram.Crypto.ensure_user_dek(user)
+      long = Enum.map_join(1..100, "\n\n", &"## H#{&1}\n\n#{String.duplicate("word ", 200)}")
+
+      {:ok, _} =
+        Notes.upsert_note(user, vault, %{"path" => "n20.md", "content" => long, "mtime" => 1.0},
+          actor: "api"
+        )
+
+      paths = for i <- 1..41, do: "n#{i}.md"
+
+      pages =
+        Stream.unfold(%{"paths" => paths}, fn
+          nil ->
+            nil
+
+          args ->
+            {:ok, _, reply} = Handlers.handle("read_notes", user, vault, args)
+            cursor = reply["next_cursor"]
+            {Enum.map(reply["notes"], & &1["path"]), cursor && Map.put(args, "cursor", cursor)}
+        end)
+
+      # A cut note repeats its path once per part.
+      assert pages |> Stream.take(50) |> Enum.concat() |> Enum.dedup() == paths
+    end
+
     # Element typing (`paths` is declared `array of string`) is enforced by the
     # dispatch-level schema validator before the handler runs — pinned in
     # `EngramWeb.McpControllerTest`, "read_notes with wrong-typed elements inside
