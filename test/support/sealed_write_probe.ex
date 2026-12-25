@@ -49,6 +49,9 @@ defmodule Engram.SealedWriteProbe do
       "FolderTable.gated/3: row lock on the user until commit, and dek_version compared"
   }
 
+  # What tests build their rows with; no code in lib/ calls it.
+  @test_writers ["Engram.FactoryRepo", "Engram.Fixtures"]
+
   # Steps of a gated job that tests call by themselves. In the job, a frame of
   # the job is outside them, so the write is still seen if the job's gate goes.
   @steps [
@@ -114,7 +117,7 @@ defmodule Engram.SealedWriteProbe do
          {writer, fun} =
            Enum.find(ours, fn {name, _} -> name not in ["Engram.Repo", inspect(__MODULE__)] end),
          # A test's own write from a hook inside the job (a staged race).
-         false <- String.ends_with?(writer, "Test") do
+         false <- String.ends_with?(writer, "Test") or writer in @test_writers do
       :ets.insert(
         __MODULE__,
         {"#{entry}.#{from} writes #{table} (#{column}) in #{writer}.#{fun}"}
