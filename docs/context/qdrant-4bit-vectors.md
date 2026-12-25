@@ -166,9 +166,14 @@ chunk in a rebuild, the average of a merged chunk) are read from `dense4_512` an
 written back: no new embedding. Similar notes average it inside Qdrant. Going
 back to 1,024 numbers, or any size over 512, is a paid re-embed of everything.
 
-Qdrant's thresholds for building and using a search graph are in KB too: a
-segment or an account needs about eight times as many points before it gets one,
-and below that every vector is compared. Not measured.
+**From step 4 on, more searches compare every vector.** Qdrant's full-scan
+threshold (`full_scan_threshold`, 10,000 KB by default) goes by the searched
+vector's own size: up to about 39,000 matching points in a segment at 260 bytes,
+5,000 at the 16-bit vector's 2,048. Below it the search graph is not used and
+`dense4_hnsw_ef` has no effect. Exact, but more work per search. Not measured.
+
+After the delete the threshold for building a graph, also in KB and by a
+segment's largest vector, takes about eight times as many points as well.
 
 Afterwards the segment cap, a size in KB, holds about eight times as many points,
 because Qdrant sizes a segment by its largest vector: the optimizer may merge
