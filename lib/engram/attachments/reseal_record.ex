@@ -23,6 +23,8 @@ defmodule Engram.Attachments.ResealRecord do
     field :dek_version, :integer
     # nil: the attachment does not point at `new_key` (not yet, or put back).
     field :swapped_at, :utc_datetime
+    # Claimed for deletion: no swap or put back may use the record any more.
+    field :dropping_at, :utc_datetime
     field :inserted_at, :utc_datetime, read_after_writes: true
   end
 end

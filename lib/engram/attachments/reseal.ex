@@ -11,21 +11,33 @@ defmodule Engram.Attachments.Reseal do
     1. reads the format 1 object, opens it, and checks its size and hash
        against the row;
     2. records both object keys (`attachment_reseals`) BEFORE the upload, so
-       a crash leaves no object that nothing names;
+       a crash leaves no object that nothing names. One record per attachment:
+       a second run on the same file finds it and skips;
     3. seals it as format 2 under a fresh key, stores it, reads it back and
        compares the digest;
     4. swaps the row, only if it is still the exact row read in step 1.
        Under the path lock every upload takes, and the rotation gate.
 
-  An edit, a move out of the way, a delete or a key rotation in between makes
-  the swap match nothing: the new object is deleted and the row is untouched.
-  Anything that does not check out is skipped, never repaired here.
+  An edit, a rename, a delete or a key rotation in between makes the swap
+  match nothing: the new object is deleted and the row is untouched. Anything
+  that does not check out is skipped, never repaired here. An upload that was
+  already waiting to replace the file still replaces it
+  (`Uploads.move_seal_base/4`).
 
   The old object is kept for #{30} days, and `revert/1` puts a file back while
   it is there. `sweep/1` deletes it after that, or as soon as putting back is
   impossible or unwanted: the attachment moved on to another object, its row
   is gone, or the user's DEK was rotated (the old object is sealed under the
   retired key, which must not outlive the rotation).
+
+  ## Who may delete an object
+
+  Only whoever claimed the record: `dropping_at`, set in one UPDATE that
+  repeats the state it was decided on (swapped or not). `mark/2`, in the
+  swap's and the put back's own transaction, needs an unclaimed record, and
+  the two UPDATEs wait for each other on the record's row. So either the row
+  moved and nothing is deleted, or the claim stands and the row does not
+  move. The claim holder then deletes only what no attachment points at.
 
   Keys and names never reach a log line.
   """
@@ -35,13 +47,14 @@ defmodule Engram.Attachments.Reseal do
   alias Engram.Accounts
   alias Engram.Accounts.User
   alias Engram.Attachments
-  alias Engram.Attachments.{Attachment, Format, ResealRecord, SegmentedCipher}
+  alias Engram.Attachments.{Attachment, Format, ResealRecord, SegmentedCipher, Uploads}
   alias Engram.Backfill.IdWindows
   alias Engram.Crypto
   alias Engram.Crypto.RotationGate
   alias Engram.Logger.Metadata
   alias Engram.Repo
   alias Engram.Storage
+  alias Engram.Vaults
   alias Engram.Vaults.Vault
 
   require Logger
@@ -59,6 +72,7 @@ defmodule Engram.Attachments.Reseal do
           | :hash_mismatch
           | :read_back_failed
           | :no_old_copy
+          | :in_progress
           | :rotation_in_progress
           | :no_key
           | :storage
@@ -75,12 +89,12 @@ defmodule Engram.Attachments.Reseal do
           [{Ecto.UUID.t(), Ecto.UUID.t()}]
   def candidates(ids, ctx, scope) do
     query =
-      from(a in Format.whole_rows(Attachment),
+      from(a in Format.live_whole_rows(),
         join: v in Vault,
         on: v.id == a.vault_id and is_nil(v.deleted_at),
         join: u in User,
         on: u.id == a.user_id and is_nil(u.deleted_at),
-        where: a.id in ^ids and is_nil(a.deleted_at) and a.verified == true,
+        where: a.id in ^ids and a.verified == true,
         order_by: a.id,
         select: {a.id, a.user_id}
       )
@@ -95,15 +109,14 @@ defmodule Engram.Attachments.Reseal do
     read(
       ctx,
       from(r in ResealRecord,
-        where: r.id in ^ids and not is_nil(r.swapped_at),
+        where: r.id in ^ids and not is_nil(r.swapped_at) and is_nil(r.dropping_at),
         order_by: r.id,
         select: {r.id, r.user_id}
       )
     )
   end
 
-  defp read(%{user_id: nil, repo: repo}, query), do: Repo.cross_tenant(fn -> repo.all(query) end)
-  defp read(%{user_id: uid}, query), do: Repo.with_tenant!(uid, fn -> Repo.all(query) end)
+  defp read(ctx, query), do: in_ctx(ctx, & &1.all(query))
 
   # -- Format 1 to format 2 ----------------------------------------------------
 
@@ -115,8 +128,8 @@ defmodule Engram.Attachments.Reseal do
            {:ok, plaintext} <- open(user, att),
            digest = SegmentedCipher.plaintext_digest([plaintext]),
            :ok <- same_content(user, att, plaintext, digest),
-           :ok <- drop_unswapped(user_id, att_id) do
-        reseal(user, att, plaintext, digest)
+           {:ok, record} <- record(user, att) do
+        reseal(user, att, record, plaintext, digest)
       end
     end)
   end
@@ -125,10 +138,10 @@ defmodule Engram.Attachments.Reseal do
     row =
       Repo.with_tenant!(user_id, fn ->
         Repo.one(
-          from(a in Format.whole_rows(Attachment),
+          from(a in Format.live_whole_rows(),
             where:
-              a.id == ^id and a.user_id == ^user_id and is_nil(a.deleted_at) and
-                is_nil(a.dek_version_pending) and not is_nil(a.storage_key)
+              a.id == ^id and a.user_id == ^user_id and is_nil(a.dek_version_pending) and
+                not is_nil(a.storage_key)
           )
         )
       end)
@@ -179,40 +192,52 @@ defmodule Engram.Attachments.Reseal do
   defp expected_hash(_att, key, plaintext, _digest),
     do: Crypto.hmac_content_hash(key, plaintext)
 
-  defp reseal(user, att, plaintext, digest) do
-    record = record!(user, att)
-
-    case store(att, plaintext, digest, record) do
-      {:ok, columns, file_key} ->
-        case swap(user, att, record, columns, file_key) do
-          :ok -> :ok
-          {:skip, _} = skip -> drop(record, skip)
-        end
-
+  defp reseal(user, att, record, plaintext, digest) do
+    with {:ok, columns, file_key} <- store(att, plaintext, digest, record),
+         :ok <- swap(user, att, record, columns, file_key) do
+      :ok
+    else
       {:skip, _} = skip ->
-        drop(record, skip)
+        :ok = discard_new(record)
+        skip
     end
   rescue
     # The gate raises from inside a tenant transaction, after the upload.
     e ->
-      RotationGate.ungated(fn -> drop_unswapped(user.id, att.id) end)
+      _ = RotationGate.ungated(fn -> discard_new(record) end)
       reraise e, __STACKTRACE__
   end
 
-  defp record!(user, att) do
-    Repo.with_tenant!(user.id, fn ->
-      Repo.insert!(%ResealRecord{
-        user_id: user.id,
-        vault_id: att.vault_id,
-        attachment_id: att.id,
-        old_key: att.storage_key,
-        old_nonce: att.content_nonce,
-        old_version_id: att.storage_version_id,
-        old_key_fp: att.storage_key_fp,
-        new_key: Storage.object_key(user.id, att.vault_id, Ecto.UUID.generate()),
-        dek_version: user.dek_version
-      })
-    end)
+  # The record is also the lock: a second run on this file, or one that died
+  # and is not swept yet, already holds the attachment's one record.
+  defp record(user, att) do
+    record = %ResealRecord{
+      id: Ecto.UUID.generate(),
+      user_id: user.id,
+      vault_id: att.vault_id,
+      attachment_id: att.id,
+      old_key: att.storage_key,
+      old_nonce: att.content_nonce,
+      old_version_id: att.storage_version_id,
+      old_key_fp: att.storage_key_fp,
+      new_key: Storage.object_key(user.id, att.vault_id, Ecto.UUID.generate()),
+      dek_version: user.dek_version
+    }
+
+    row =
+      record
+      |> Map.take(ResealRecord.__schema__(:fields) -- [:inserted_at, :swapped_at, :dropping_at])
+      |> Map.to_list()
+
+    {n, _} =
+      Repo.with_tenant!(user.id, fn ->
+        Repo.insert_all(ResealRecord, [row],
+          on_conflict: :nothing,
+          conflict_target: [:attachment_id]
+        )
+      end)
+
+    if n == 1, do: {:ok, record}, else: {:skip, :in_progress}
   end
 
   defp store(att, plaintext, digest, record) do
@@ -266,19 +291,9 @@ defmodule Engram.Attachments.Reseal do
       |> Map.drop([:user_id, :vault_id, :deleted_at, :dek_version])
       |> Map.to_list()
 
-    locked(user, att.path_hmac, record.dek_version, fn ->
-      {n, _} =
-        Repo.update_all(
-          from(a in Format.whole_rows(Attachment),
-            where:
-              a.id == ^att.id and a.user_id == ^user.id and a.storage_key == ^att.storage_key and
-                a.content_nonce == ^att.content_nonce and is_nil(a.deleted_at) and
-                is_nil(a.dek_version_pending)
-          ),
-          set: set
-        )
-
-      if n == 1, do: mark(record, DateTime.utc_now(:second)), else: {:error, :changed}
+    move(user, att, record, DateTime.utc_now(:second), fn ->
+      from(a in Format.live_whole_rows(), where: a.content_nonce == ^att.content_nonce)
+      |> update(set: ^set)
     end)
   end
 
@@ -298,8 +313,11 @@ defmodule Engram.Attachments.Reseal do
            {:ok, plaintext} <- open(user, old),
            digest = SegmentedCipher.plaintext_digest([plaintext]),
            :ok <- same_content(user, old, plaintext, digest),
-           :ok <- put_back(user, att, record) do
-        drop(record, :ok)
+           :ok <-
+             move(user, att, record, nil, fn ->
+               update(Attachment, set: ^old_columns(record))
+             end) do
+        discard_new(record)
       end
     end)
   end
@@ -311,7 +329,7 @@ defmodule Engram.Attachments.Reseal do
           from(r in ResealRecord,
             join: a in Attachment,
             on: a.id == r.attachment_id and a.storage_key == r.new_key,
-            where: r.id == ^record_id and not is_nil(r.swapped_at),
+            where: r.id == ^record_id and not is_nil(r.swapped_at) and is_nil(r.dropping_at),
             select: {r, a}
           )
         )
@@ -335,22 +353,6 @@ defmodule Engram.Attachments.Reseal do
 
   defp old_row(att, record), do: struct!(att, old_columns(record))
 
-  defp put_back(user, att, record) do
-    locked(user, att.path_hmac, record.dek_version, fn ->
-      {n, _} =
-        Repo.update_all(
-          from(a in Attachment,
-            where:
-              a.id == ^att.id and a.user_id == ^user.id and a.storage_key == ^record.new_key and
-                is_nil(a.dek_version_pending)
-          ),
-          set: old_columns(record)
-        )
-
-      if n == 1, do: mark(record, nil), else: {:error, :changed}
-    end)
-  end
-
   # -- Shared ------------------------------------------------------------------
 
   defp gated(fun) do
@@ -370,16 +372,43 @@ defmodule Engram.Attachments.Reseal do
     end
   end
 
-  # Lock order as `Attachments.commit_row/8`: path, then the users row.
-  defp locked(user, path_hmac, dek_version, fun) do
+  # The one write that moves a row between its two objects, both ways:
+  # `att` is the row as read, `swapped_at` what the record says after it.
+  # Matches only a row still on that object at that path: the lock is on the
+  # path as read, so a renamed file is left for the next walk.
+  #
+  # Lock order as `Attachments.commit_row/8`: path, vault, then the users row
+  # (an account delete takes the vaults before the users row, #2339).
+  defp move(user, att, record, swapped_at, update) do
+    to = if swapped_at, do: record.new_key, else: record.old_key
+
     result =
       Repo.transaction(fn ->
-        :ok = Attachments.acquire_path_lock(user.id, path_hmac)
+        :ok = Attachments.acquire_path_lock(user.id, att.path_hmac)
 
-        with :ok <- Attachments.rotation_gate(user, dek_version),
-             :ok <- Repo.with_tenant!(user.id, fun) do
+        with :ok <- Repo.with_tenant!(user.id, fn -> Vaults.lock_seq(att.vault_id) end),
+             :ok <- Attachments.rotation_gate(user, record.dek_version),
+             :ok <-
+               Repo.with_tenant!(user.id, fn ->
+                 query =
+                   where(
+                     update.(),
+                     [a],
+                     a.id == ^att.id and a.user_id == ^user.id and
+                       a.storage_key == ^att.storage_key and a.path_hmac == ^att.path_hmac and
+                       is_nil(a.dek_version_pending)
+                   )
+
+                 with {1, _} <- Repo.update_all(query, []),
+                      :ok <- mark(record, swapped_at) do
+                   Uploads.move_seal_base(user.id, att.id, att.storage_key, to)
+                 else
+                   _ -> {:error, :changed}
+                 end
+               end) do
           :ok
         else
+          :none -> Repo.rollback(:gone)
           {:error, reason} -> Repo.rollback(reason)
         end
       end)
@@ -390,49 +419,22 @@ defmodule Engram.Attachments.Reseal do
     end
   end
 
+  # Refused once the record is claimed for deletion.
   defp mark(record, at) do
-    {1, _} =
-      Repo.update_all(from(r in ResealRecord, where: r.id == ^record.id), set: [swapped_at: at])
+    query = from(r in ResealRecord, where: r.id == ^record.id and is_nil(r.dropping_at))
 
+    case Repo.update_all(query, set: [swapped_at: at]) do
+      {1, _} -> :ok
+      {0, _} -> {:error, :changed}
+    end
+  end
+
+  # This run's format 2 object, when the row does not point at it, and its
+  # record. Whatever fails here is the sweep's.
+  defp discard_new(%{user_id: user_id, id: id}) do
+    ctx = %{user_id: user_id, repo: Repo}
+    _ = ctx |> claim([], [id]) |> delete_claimed(ctx)
     :ok
-  end
-
-  # The format 2 object of a record whose attachment does not point at it,
-  # then the record. A failed delete keeps the record for the sweep.
-  defp drop(record, result) do
-    _ = RotationGate.ungated(fn -> drop_unswapped(record.user_id, record.attachment_id) end)
-    result
-  end
-
-  # Only a record without a swap: a swap that did commit is never undone here.
-  defp drop_unswapped(user_id, att_id) do
-    record =
-      Repo.with_tenant!(user_id, fn ->
-        Repo.one(from(r in ResealRecord, where: r.attachment_id == ^att_id))
-      end)
-
-    case record do
-      nil -> :ok
-      %{swapped_at: nil} -> delete_object(record, record.new_key)
-      # An earlier re-seal of a file that is format 1 again (a restored
-      # version, a put back that stopped half way): its old object is the
-      # sweep's to delete, once nothing points at it.
-      _ -> {:skip, :changed}
-    end
-  end
-
-  defp delete_object(record, key) do
-    case Storage.adapter().delete(key) do
-      :ok ->
-        Repo.with_tenant!(record.user_id, fn ->
-          Repo.delete_all(from(r in ResealRecord, where: r.id == ^record.id))
-        end)
-
-        :ok
-
-      {:error, _} ->
-        {:skip, :storage}
-    end
   end
 
   # -- Sweep -------------------------------------------------------------------
@@ -440,16 +442,18 @@ defmodule Engram.Attachments.Reseal do
   @doc """
   Deletes what re-seals left behind (see the moduledoc) and the records that
   named it. Walks the records in id windows; an object any attachment row
-  still points at is never deleted.
+  still points at is never deleted. While `undo?`, no old object expires by
+  age: the undo needs it.
   """
-  @spec sweep(DateTime.t()) :: :ok
-  def sweep(now) do
+  @spec sweep(DateTime.t(), boolean()) :: :ok
+  def sweep(now, undo? \\ false) do
     {:ok, {deleted, failed}} =
       IdWindows.reduce_all(
         ResealRecord,
         {0, 0},
         fn ids, ctx, {deleted, failed} ->
-          {d, f} = sweep_window(ids, ctx, now)
+          {swapped, unswapped} = due(ids, ctx, now, undo?)
+          {d, f} = ctx |> claim(swapped, unswapped) |> delete_claimed(ctx)
           {:cont, {deleted + d, failed + f}}
         end,
         batch_size: 500,
@@ -466,11 +470,16 @@ defmodule Engram.Attachments.Reseal do
     :ok
   end
 
-  defp sweep_window(ids, ctx, now) do
-    kept_until = DateTime.add(now, -@keep_days, :day)
+  # The ids to claim, split by the state that makes them due. None of these
+  # reasons can stop being true while the record stays in that state.
+  defp due(ids, ctx, now, undo?) do
+    # While undoing, nothing is older than this.
+    kept_until =
+      if undo?, do: ~U[1970-01-01 00:00:00Z], else: DateTime.add(now, -@keep_days, :day)
+
     stale = DateTime.add(now, -@stale_s, :second)
 
-    due =
+    rows =
       read(
         ctx,
         from(r in ResealRecord,
@@ -480,55 +489,76 @@ defmodule Engram.Attachments.Reseal do
           on: u.id == r.user_id,
           where: r.id in ^ids,
           where:
-            (is_nil(r.swapped_at) and r.inserted_at < ^stale) or
+            not is_nil(r.dropping_at) or
+              (is_nil(r.swapped_at) and r.inserted_at < ^stale) or
               (not is_nil(r.swapped_at) and
                  (r.swapped_at < ^kept_until or is_nil(a.id) or is_nil(a.storage_key) or
                     a.storage_key != r.new_key or u.dek_version != r.dek_version)),
-          select: %{
-            id: r.id,
-            user_id: r.user_id,
-            key:
-              fragment(
-                "CASE WHEN ? IS NULL THEN ? ELSE ? END",
-                r.swapped_at,
-                r.new_key,
-                r.old_key
-              )
-          }
+          select: {r.id, not is_nil(r.swapped_at)}
         )
       )
 
-    if due == [], do: {0, 0}, else: delete_due(due, ctx)
+    {swapped, unswapped} = Enum.split_with(rows, &elem(&1, 1))
+    {Enum.map(swapped, &elem(&1, 0)), Enum.map(unswapped, &elem(&1, 0))}
   end
 
-  defp delete_due(due, ctx) do
-    keys = Enum.map(due, & &1.key)
-    users = due |> Enum.map(& &1.user_id) |> Enum.uniq()
+  # The records claimed, committed before anything is deleted. One that was
+  # swapped or put back since it was read no longer matches.
+  defp claim(_ctx, [], []), do: []
+
+  defp claim(ctx, swapped, unswapped) do
+    query =
+      from(r in ResealRecord,
+        where:
+          (r.id in ^swapped and not is_nil(r.swapped_at)) or
+            (r.id in ^unswapped and is_nil(r.swapped_at)),
+        select: map(r, [:id, :user_id, :old_key, :new_key, :swapped_at])
+      )
+
+    {_n, claimed} =
+      in_ctx(ctx, fn repo ->
+        repo.update_all(query, set: [dropping_at: DateTime.utc_now(:second)])
+      end)
+
+    claimed
+  end
+
+  defp delete_claimed([], _ctx), do: {0, 0}
+
+  defp delete_claimed(claimed, ctx) do
+    # Unswapped: only the object that was never used. Swapped: either, since
+    # a file that moved on may have left both behind.
+    by_record =
+      Map.new(claimed, fn r ->
+        {r.id, if(r.swapped_at, do: [r.old_key, r.new_key], else: [r.new_key])}
+      end)
+
+    keys = by_record |> Map.values() |> List.flatten()
+    users = claimed |> Enum.map(& &1.user_id) |> Enum.uniq()
 
     used =
-      ctx
-      |> read(
+      read(
+        ctx,
         from(a in Attachment,
           where: a.user_id in ^users and a.storage_key in ^keys,
           select: a.storage_key
         )
       )
-      |> MapSet.new()
 
-    {free, held} = Enum.split_with(due, &(&1.key not in used))
-    {gone, failed} = Storage.delete_keys(Enum.map(free, & &1.key))
+    {_gone, failures} = Storage.delete_keys(keys -- used)
+    failed = Enum.map(failures, &elem(&1, 0))
 
-    # A record whose object is in use says nothing true any more: drop it,
-    # keep the object.
-    spent = for r <- free, r.key in gone, do: r.id
-    ids = spent ++ Enum.map(held, & &1.id)
-    query = from(r in ResealRecord, where: r.id in ^ids)
+    # A record goes once nothing it names is left to delete.
+    done = for {id, named} <- by_record, not Enum.any?(named, &(&1 in failed)), do: id
 
-    case ctx do
-      %{user_id: nil, repo: repo} -> Repo.cross_tenant(fn -> repo.delete_all(query) end)
-      %{user_id: uid} -> Repo.with_tenant!(uid, fn -> Repo.delete_all(query) end)
-    end
+    {n, _} =
+      in_ctx(ctx, fn repo ->
+        repo.delete_all(from(r in ResealRecord, where: r.id in ^done))
+      end)
 
-    {length(spent), length(failed)}
+    {n, map_size(by_record) - n}
   end
+
+  defp in_ctx(%{user_id: nil, repo: repo}, fun), do: Repo.cross_tenant(fn -> fun.(repo) end)
+  defp in_ctx(%{user_id: uid}, fun), do: Repo.with_tenant!(uid, fn -> fun.(Repo) end)
 end

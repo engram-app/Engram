@@ -62,7 +62,7 @@ defmodule Engram.Workers.AttachmentUploadExpiry do
         :ok = sweep_staged(now)
         :ok = staged_gauge(now)
         :ok = DownloadCopies.sweep(Repo.maintenance(), now)
-        :ok = Reseal.sweep(now)
+        :ok = Reseal.sweep(now, ResealAttachments.undo?())
         :ok = ResealAttachments.start_undo()
         purge_links(now)
       end

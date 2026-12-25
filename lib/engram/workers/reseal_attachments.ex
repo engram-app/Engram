@@ -1,8 +1,8 @@
 defmodule Engram.Workers.ResealAttachments do
   @moduledoc """
   The `Engram.DataMigrations.AttachmentReseal` chain: each hop walks
-  `attachments` in small id windows and re-seals the live format 1 files of
-  each, one at a time, at most `per_s/0` a second. A hop stops after
+  the live format 1 files in small id windows (a partial index holds only
+  those) and re-seals them, one at a time, at most `per_s/0` a second. A hop stops after
   #{60} s and inserts its successor at its cursor, so a restart resumes where
   it stopped. The switch is read before every file. Off, the chain ends.
 
@@ -20,7 +20,7 @@ defmodule Engram.Workers.ResealAttachments do
     max_attempts: 5,
     unique: Engram.Jobs.unique(__MODULE__)
 
-  alias Engram.Attachments.{Attachment, Reseal, ResealRecord}
+  alias Engram.Attachments.{Format, Reseal, ResealRecord}
   alias Engram.Backfill.{PacedChain, Throttle}
   alias Engram.DataMigrations
   alias Engram.DataMigrations.AttachmentReseal, as: Ledger
@@ -69,7 +69,9 @@ defmodule Engram.Workers.ResealAttachments do
     end
   end
 
-  defp undo?, do: ServiceConfig.get(:attachment_reseal_undo, false) == true
+  @doc "Is the undo on (`attachment_reseal_undo`, default off)?"
+  @spec undo?() :: boolean()
+  def undo?, do: ServiceConfig.get(:attachment_reseal_undo, false) == true
 
   defp on?(%{"mode" => "undo"}), do: undo?()
   defp on?(_args), do: Ledger.enabled?() and not undo?()
@@ -80,7 +82,7 @@ defmodule Engram.Workers.ResealAttachments do
   defp hop(args) do
     started = Throttle.now_ms()
     deadline = started + Map.get(args, "hop_ms", @hop_ms)
-    {schema, files, step} = work(args, Ledger.scope())
+    {schema, files, step} = work(args)
 
     result =
       PacedChain.walk(
@@ -125,11 +127,12 @@ defmodule Engram.Workers.ResealAttachments do
     end
   end
 
-  defp work(%{"mode" => "undo"}, _scope),
+  defp work(%{"mode" => "undo"}),
     do: {ResealRecord, &Reseal.revertible/2, &Reseal.revert/2}
 
-  defp work(_args, scope),
-    do: {Attachment, &Reseal.candidates(&1, &2, scope), &Reseal.convert/2}
+  # The scope is read per window, so narrowing it holds within seconds.
+  defp work(_args),
+    do: {Format.live_whole_rows(), &Reseal.candidates(&1, &2, Ledger.scope()), &Reseal.convert/2}
 
   defp one({id, user_id}, acc, step, args) do
     if on?(args) do

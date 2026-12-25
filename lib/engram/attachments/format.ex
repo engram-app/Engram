@@ -27,6 +27,7 @@ defmodule Engram.Attachments.Format do
 
   import Ecto.Query, only: [from: 2]
 
+  alias Engram.Attachments.Attachment
   alias Engram.Attachments.InflateGate
   alias Engram.Attachments.SegmentedCipher
   alias Engram.Crypto
@@ -181,9 +182,13 @@ defmodule Engram.Attachments.Format do
     end
   end
 
-  @doc "`query` (attachments), only the rows whose content is format 1."
-  @spec whole_rows(Ecto.Queryable.t()) :: Ecto.Query.t()
-  def whole_rows(query), do: from(a in query, where: a.encryption_version == ^@whole)
+  @doc """
+  The live attachments whose content is format 1. The literal is on purpose:
+  only then does a generic plan use the partial index `attachments_whole_live`.
+  """
+  @spec live_whole_rows() :: Ecto.Query.t()
+  def live_whole_rows,
+    do: from(a in Attachment, where: a.encryption_version == 1 and is_nil(a.deleted_at))
 
   @doc """
   Every content column of a format 1 row sealed with `nonce`, the segmented

@@ -18,7 +18,7 @@ defmodule Engram.DataMigrations.AttachmentReseal do
   """
   @behaviour Engram.DataMigration
 
-  alias Engram.Attachments.{Attachment, Reseal}
+  alias Engram.Attachments.{Format, Reseal}
   alias Engram.Backfill.{IdWindows, Throttle, WalkMemo}
   alias Engram.DataMigrations
   alias Engram.ServiceConfig
@@ -79,7 +79,7 @@ defmodule Engram.DataMigrations.AttachmentReseal do
 
     {:ok, found?} =
       IdWindows.reduce_all(
-        Attachment,
+        Format.live_whole_rows(),
         false,
         fn ids, ctx, _found? ->
           if Reseal.candidates(ids, ctx, scope) == [], do: {:cont, false}, else: {:halt, true}

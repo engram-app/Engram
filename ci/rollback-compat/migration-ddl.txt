@@ -288,3 +288,6 @@
 20261225120000 CREATE POLICY tenant_isolation_attachment_reseals on public.attachment_reseals
 20261225120000 CREATE POLICY maintenance_all on public.attachment_reseals
 20261225120000 GRANT -
+
+# index_attachments_whole_live_expand: one CREATE INDEX CONCURRENTLY.
+20261225120100 CREATE INDEX public.attachments_whole_live

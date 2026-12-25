@@ -24,7 +24,8 @@ files over.
 | `attachment_reseal_per_s` | 1 | files a second |
 | `attachment_reseal_undo` | off | holds the re-seal and puts files back, hourly start |
 
-All are read before every file. Turn it on for `admins`, check those files, then
+The two on/off switches are read before every file, the scope every 20 files,
+the pace once a minute. Turn it on for `admins`, check those files, then
 set `all`.
 
 ## Undo
@@ -33,7 +34,7 @@ The format 1 object is kept for 30 days after the swap, named by a row in
 `attachment_reseals`. Until then `attachment_reseal_undo` puts a file back,
 after opening the old object. A file cannot be put back once it was edited, its
 row is gone, or the user's DEK was rotated: the hourly sweep then deletes the old
-object at once. After a rotation it must not outlive the retired key.
+object at once. No old object expires by age while the undo is on. After a rotation it must not outlive the retired key.
 
 ## Skipped files
 

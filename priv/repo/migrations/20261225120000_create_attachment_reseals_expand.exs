@@ -37,6 +37,7 @@ defmodule Engram.Repo.Migrations.CreateAttachmentResealsExpand do
       new_key text NOT NULL,
       dek_version bigint NOT NULL,
       swapped_at timestamptz,
+      dropping_at timestamptz,
       inserted_at timestamptz NOT NULL DEFAULT now()
     )
     """

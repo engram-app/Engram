@@ -967,4 +967,60 @@ defmodule Engram.Attachments.StagedTest do
 
     :ok
   end
+
+  describe "a re-seal of the file an upload is waiting to replace" do
+    setup %{user: user, vault: vault} do
+      :ok = HookedStorage.install()
+      old = Engram.Fixtures.v1_attachment!(user, vault, "a.csv", "old bytes")
+      %{old: old, bytes: big()}
+    end
+
+    test "before the seal: the upload still wins", ctx do
+      %{user: user, vault: vault, old: old, bytes: bytes} = ctx
+      id = stage!(user, vault, bytes, "a.csv")
+      assert :ok = Engram.Attachments.Reseal.convert(old.id, user.id)
+
+      assert :ok = seal(id)
+      assert %{completed_at: %DateTime{}, superseded_at: nil} = session(id)
+      assert :ok = run_verify(Repo.get!(Attachment, old.id, skip_tenant_check: true))
+      assert read!(user, vault, "a.csv") == bytes
+    end
+
+    test "undone before the seal: the upload still wins", ctx do
+      %{user: user, vault: vault, old: old, bytes: bytes} = ctx
+      assert :ok = Engram.Attachments.Reseal.convert(old.id, user.id)
+
+      rec =
+        Repo.get_by!(Engram.Attachments.ResealRecord, [attachment_id: old.id],
+          skip_tenant_check: true
+        )
+
+      id = stage!(user, vault, bytes, "a.csv")
+      assert :ok = Engram.Attachments.Reseal.revert(rec.id, user.id)
+
+      assert :ok = seal(id)
+      assert %{completed_at: %DateTime{}, superseded_at: nil} = session(id)
+      assert :ok = run_verify(Repo.get!(Attachment, old.id, skip_tenant_check: true))
+      assert read!(user, vault, "a.csv") == bytes
+    end
+
+    test "while the seal runs: the upload still wins", ctx do
+      %{user: user, vault: vault, old: old, bytes: bytes} = ctx
+      id = stage!(user, vault, bytes, "a.csv")
+      test = self()
+
+      # The seal has loaded its session and assembles its object.
+      HookedStorage.hook({:complete_multipart_upload, 3}, fn _ ->
+        HookedStorage.unhook({:complete_multipart_upload, 3})
+        send(test, {:reseal, Engram.Attachments.Reseal.convert(old.id, user.id)})
+        :pass
+      end)
+
+      assert :ok = seal(id)
+      assert_received {:reseal, :ok}
+      assert %{completed_at: %DateTime{}, superseded_at: nil} = session(id)
+      assert :ok = run_verify(Repo.get!(Attachment, old.id, skip_tenant_check: true))
+      assert read!(user, vault, "a.csv") == bytes
+    end
+  end
 end

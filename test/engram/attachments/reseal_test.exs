@@ -177,14 +177,18 @@ defmodule Engram.Attachments.ResealTest do
       assert record(att.id) == nil
     end
 
-    test "a rename in between keeps both the new name and the conversion", ctx do
+    test "a rename in between: skipped, and the next run takes it", ctx do
       %{user: user, vault: vault, att: att} = ctx
 
       during(fn ->
         {:ok, _} = Attachments.move_attachment(user, vault, "a/pic.png", "b/new.png")
       end)
 
-      _ = Reseal.convert(att.id, user.id)
+      assert {:skip, :changed} = Reseal.convert(att.id, user.id)
+      assert {format(att.id), record(att.id)} == {1, nil}
+      assert read(user, vault, "b/new.png") == "the bytes"
+
+      assert :ok = Reseal.convert(att.id, user.id)
       assert read(user, vault, "b/new.png") == "the bytes"
     end
 
@@ -249,7 +253,7 @@ defmodule Engram.Attachments.ResealTest do
       assert read(user, vault, "a/pic.png") == "the bytes"
     end
 
-    test "a run that died after the upload: the next one cleans up and finishes", ctx do
+    test "a run that died after the upload: the sweep cleans up, then it works", ctx do
       %{user: user, vault: vault, att: att} = ctx
       during(fn -> Process.exit(self(), :kill) end)
       {pid, ref} = spawn_monitor(fn -> Reseal.convert(att.id, user.id) end)
@@ -258,10 +262,41 @@ defmodule Engram.Attachments.ResealTest do
 
       left = record(att.id)
       assert %{swapped_at: nil} = left
+      assert stored?(left.new_key)
       assert format(att.id) == 1
 
-      assert :ok = Reseal.convert(att.id, user.id)
+      # It may still be running: nothing touches it for an hour.
+      sweep()
+      assert {:skip, :in_progress} = Reseal.convert(att.id, user.id)
+      assert stored?(left.new_key)
+
+      age(left, :inserted_at, 7_200)
+      sweep()
       refute stored?(left.new_key)
+      assert :ok = Reseal.convert(att.id, user.id)
+      assert read(user, vault, "a/pic.png") == "the bytes"
+    end
+
+    test "a second run on the same file leaves the first one's object alone", ctx do
+      %{user: user, vault: vault, att: att} = ctx
+      test = self()
+      during(fn -> send(test, {:second, Reseal.convert(att.id, user.id)}) end)
+
+      assert :ok = Reseal.convert(att.id, user.id)
+      assert_received {:second, {:skip, :in_progress}}
+      assert read(user, vault, "a/pic.png") == "the bytes"
+    end
+
+    test "a record the sweep claimed mid-run stops the swap", ctx do
+      %{user: user, vault: vault, att: att} = ctx
+
+      during(fn ->
+        age(record(att.id), :inserted_at, 7_200)
+        sweep()
+      end)
+
+      assert {:skip, :changed} = Reseal.convert(att.id, user.id)
+      assert format(att.id) == 1
       assert read(user, vault, "a/pic.png") == "the bytes"
     end
   end
@@ -347,6 +382,69 @@ defmodule Engram.Attachments.ResealTest do
       assert read(user, vault, "a/pic.png") == "the bytes"
     end
 
+    test "an undo that lands while the sweep deletes keeps the file", ctx do
+      %{user: user, vault: vault, att: att} = ctx
+      assert :ok = Reseal.convert(att.id, user.id)
+      rec = record(att.id)
+      age(rec, :swapped_at, 31 * 86_400)
+      test = self()
+
+      HookedStorage.hook({:delete_many, 1}, fn _ ->
+        HookedStorage.unhook({:delete_many, 1})
+        send(test, {:undo, Reseal.revert(rec.id, user.id)})
+        :pass
+      end)
+
+      sweep()
+      assert_received {:undo, {:skip, :gone}}
+      assert format(att.id) == 2
+      assert read(user, vault, "a/pic.png") == "the bytes"
+    end
+
+    test "a record claimed after the undo read it stops the undo", ctx do
+      %{user: user, vault: vault, att: att} = ctx
+      assert :ok = Reseal.convert(att.id, user.id)
+      rec = record(att.id)
+      age(rec, :swapped_at, 31 * 86_400)
+
+      # The undo has read the record and now opens the old object.
+      HookedStorage.hook({:get, 1}, fn [key] ->
+        HookedStorage.unhook({:get, 1})
+        answer = InMemory.get(key)
+        sweep()
+        answer
+      end)
+
+      assert {:skip, :changed} = Reseal.revert(rec.id, user.id)
+      assert format(att.id) == 2
+      assert read(user, vault, "a/pic.png") == "the bytes"
+    end
+
+    test "while undoing, no old object expires by age", ctx do
+      %{user: user, att: att} = ctx
+      assert :ok = Reseal.convert(att.id, user.id)
+      age(record(att.id), :swapped_at, 31 * 86_400)
+      Reseal.sweep(DateTime.utc_now(), true)
+      assert stored?(att.storage_key)
+      assert :ok = Reseal.revert(record(att.id).id, user.id)
+    end
+
+    test "a file that moved on leaves neither object behind", ctx do
+      %{user: user, vault: vault, att: att} = ctx
+      assert :ok = Reseal.convert(att.id, user.id)
+      new_key = row(att.id).storage_key
+      # The edit's own delete of the object it replaced fails.
+      HookedStorage.hook({:delete, 1}, fn _ -> {:error, :down} end)
+      {:ok, _} = Attachments.upsert_attachment(user, vault, %{path: "a/pic.png", content: "v2"})
+      HookedStorage.unhook({:delete, 1})
+      assert stored?(new_key)
+
+      sweep()
+      refute stored?(new_key)
+      refute stored?(att.storage_key)
+      assert read(user, vault, "a/pic.png") == "v2"
+    end
+
     test "a failed delete is tried again", ctx do
       %{user: user, att: att} = ctx
       assert :ok = Reseal.convert(att.id, user.id)
@@ -360,6 +458,23 @@ defmodule Engram.Attachments.ResealTest do
       sweep()
       assert record(att.id) == nil
       refute stored?(att.storage_key)
+    end
+  end
+
+  test "the walk for format 1 files reads the partial index, on a generic plan too", ctx do
+    query =
+      from(a in Engram.Attachments.Format.live_whole_rows(),
+        where: a.id > ^"00000000-0000-0000-0000-000000000000",
+        order_by: a.id,
+        limit: 20,
+        select: a.id
+      )
+
+    {sql, params} = Repo.to_sql(:all, query)
+
+    for role <- ["engram_app", "engram_maintenance"],
+        {_kind, plan} <- Engram.QueryPlan.rls_plans(ctx.user.id, sql, params, role: role) do
+      assert plan =~ "attachments_whole_live"
     end
   end
 
