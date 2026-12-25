@@ -75,7 +75,7 @@ defmodule EngramWeb.Plugs.RotationLockCheck do
   # Every non-tool method EngramWeb.MCPController dispatches is a read.
   @mcp_read_methods ~w(initialize ping server/discover tools/list prompts/list prompts/get
                        resources/list resources/read resources/templates/list
-                       completion/complete)
+                       completion/complete skills/list skills/get)
 
   defp mcp_read?(%Plug.Conn{path_info: ["api", "mcp"], body_params: body}) do
     case body do

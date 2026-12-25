@@ -61,7 +61,14 @@ Source: engram-workspace `docs/context/messaging.md`, ChatGPT variant. OpenAI fl
 The platform "Connect" button only connects OpenAI's scanner, not your ChatGPT account. To use it yourself: enable ChatGPT Developer mode, add `https://mcp.engram.page` as a custom app, then OAuth in as the reviewer account.
 
 ### After publication
-OpenAI rescans the MCP server daily. Tool changes need no new ZIP. Metadata or skills changes need a new ZIP and another review. Skills follow-up: issue #1816.
+OpenAI rescans the MCP server daily. Tool changes need no new ZIP. Metadata or skills changes need a new ZIP and another review.
+
+### Skills
+`openai-plugin/skills/<name>/SKILL.md` (get-started, save, recall) is the one source for both apps:
+- **ChatGPT**: in the ZIP. OpenAI finds the folder by itself; `onboardingSkill` in `plugin.json` names the first one. "Check skills" is a required scan and can take up to 2 hours.
+- **Claude**: `Engram.MCP.Skills` embeds the files at compile time and serves them over the MCP skills extension (beta), behind the `mcp_skills` flag, default off. Declared only in `server/discover` (revision 2026-07-28); `initialize` never names it. Test with `claude mcp add --transport http <name> <url>`, then View skills in `/mcp`.
+
+A new skill also goes in `@names` in `Engram.MCP.Skills`; `skills_test.exs` fails until it does. Raise `version` in `plugin.json` for every ZIP. Do not also bundle the skills in a Claude plugin: they would appear twice.
 
 ## Auth: reviewer login without codes
 OpenAI requires reviewer creds that "work immediately without MFA approval, email or SMS codes, magic links".
@@ -104,4 +111,4 @@ Never decrypt the key to stdout.
 - engram-infra `main/envs/prod/ecs.tf`, PR #1297
 - engram-marketing PR #208 (support page)
 - engram-workspace `docs/context/messaging.md` (listing copy)
-- Issue #1816 (skills follow-up)
+- Issue #1816 (skills)

@@ -173,6 +173,8 @@ COPY priv priv
 # source for both).
 COPY frontend/src/i18n/locale/keys frontend/src/i18n/locale/keys
 COPY frontend/src/i18n/frontmatter-key-fields.json frontend/src/i18n/frontmatter-key-fields.json
+# Engram.MCP.Skills embeds the skills the ChatGPT plugin ships (one source).
+COPY openai-plugin/skills openai-plugin/skills
 # EngramWeb.CSP reads the Content-Security-Policy shared with the saas bundle
 # at compile time.
 COPY frontend/scripts/csp-policy.json frontend/scripts/csp-policy.json

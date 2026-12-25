@@ -99,7 +99,7 @@ defmodule EngramWeb.Plugs.RotationLockCheckCacheTest do
     test "an MCP read-only tool trusts the cached user (no query)", %{conn: conn, user: user} do
       read_methods =
         ~w(tools/list prompts/list prompts/get resources/list resources/read
-           resources/templates/list completion/complete)
+           resources/templates/list completion/complete skills/list skills/get)
 
       for body <- [tool_call("read_notes") | Enum.map(read_methods, &%{"method" => &1})] do
         {conn, qs} =
