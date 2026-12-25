@@ -19,18 +19,21 @@ defmodule Engram.Workers.AttachmentUploadExpiry do
   session, the plaintext-exposure gauge (alert at 2 h).
 
   Last, the decrypted copies made for MCP downloads whose delete job never
-  finished (`Engram.Attachments.DownloadCopies.sweep/2`).
+  finished (`Engram.Attachments.DownloadCopies.sweep/2`), and the objects a
+  re-seal left behind (`Engram.Attachments.Reseal.sweep/1`).
   """
   use Oban.Worker, queue: :maintenance, max_attempts: 3
 
   import Ecto.Query
 
   alias Engram.Attachments.DownloadCopies
+  alias Engram.Attachments.Reseal
   alias Engram.Attachments.Upload
   alias Engram.Attachments.UploadLinks
   alias Engram.Attachments.Uploads
   alias Engram.Logger.Metadata
   alias Engram.Repo
+  alias Engram.Workers.ResealAttachments
 
   require Logger
 
@@ -59,6 +62,8 @@ defmodule Engram.Workers.AttachmentUploadExpiry do
         :ok = sweep_staged(now)
         :ok = staged_gauge(now)
         :ok = DownloadCopies.sweep(Repo.maintenance(), now)
+        :ok = Reseal.sweep(now)
+        :ok = ResealAttachments.start_undo()
         purge_links(now)
       end
     )

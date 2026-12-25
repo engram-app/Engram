@@ -289,6 +289,8 @@ defmodule Engram.Workers.DataMigrationsRunnerTest do
     Engram.ServiceConfig.put_override(:canvas_shape_heal, true)
     # NotePathBlank ships off too (before the path contract it is `:more`).
     Engram.ServiceConfig.put_override(:note_path_blank, true)
+    # AttachmentReseal ships off until staging validates it.
+    Engram.ServiceConfig.put_override(:attachment_reseal, true)
     # PersonOriginBackfill is disabled (no ledger row) without PostHog reads.
     posthog = [:posthog_key, :posthog_erasure_api_key, :posthog_project_id]
     prior = Map.new(posthog, &{&1, Application.fetch_env(:engram, &1)})
@@ -374,7 +376,8 @@ defmodule Engram.Workers.DataMigrationsRunnerTest do
   @ships_off [
     Engram.DataMigrations.NoteMeta,
     Engram.DataMigrations.CanvasShape,
-    Engram.DataMigrations.NotePathBlank
+    Engram.DataMigrations.NotePathBlank,
+    Engram.DataMigrations.AttachmentReseal
   ]
 
   test "every data migration newer than the kill-switch rule has a working kill switch" do

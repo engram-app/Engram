@@ -25,11 +25,14 @@ defmodule Engram.Attachments.Format do
   `Engram.Attachments.InflateGate`.
   """
 
+  import Ecto.Query, only: [from: 2]
+
   alias Engram.Attachments.InflateGate
   alias Engram.Attachments.SegmentedCipher
   alias Engram.Crypto
   alias Engram.Native
 
+  @whole 1
   @known [1, 2, 3]
   @segmented [2, 3]
   @v2_queue "attachment_verify"
@@ -176,6 +179,21 @@ defmodule Engram.Attachments.Format do
       2 -> Map.take(att, @v2_columns)
       3 -> Map.take(att, @v2_columns ++ [:segment_index, :sealed_size])
     end
+  end
+
+  @doc "`query` (attachments), only the rows whose content is format 1."
+  @spec whole_rows(Ecto.Queryable.t()) :: Ecto.Query.t()
+  def whole_rows(query), do: from(a in query, where: a.encryption_version == ^@whole)
+
+  @doc """
+  Every content column of a format 1 row sealed with `nonce`, the segmented
+  ones cleared: puts a re-sealed row back (`Engram.Attachments.Reseal`).
+  """
+  @spec whole_columns(binary()) :: keyword()
+  def whole_columns(nonce) when is_binary(nonce) do
+    (@v2_columns ++ [:segment_index, :sealed_size])
+    |> Enum.map(&{&1, nil})
+    |> Keyword.merge(encryption_version: @whole, content_nonce: nonce)
   end
 
   # -- Stored objects and their layout ----------------------------------------

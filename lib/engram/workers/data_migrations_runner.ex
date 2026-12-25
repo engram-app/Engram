@@ -49,7 +49,8 @@ defmodule Engram.Workers.DataMigrationsRunner do
     Engram.DataMigrations.NoteNameKey,
     Engram.DataMigrations.NotePathBlank,
     Engram.DataMigrations.NoteMeta,
-    Engram.DataMigrations.CanvasShape
+    Engram.DataMigrations.CanvasShape,
+    Engram.DataMigrations.AttachmentReseal
   ]
 
   @impl Oban.Worker
