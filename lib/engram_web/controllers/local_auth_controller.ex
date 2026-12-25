@@ -247,7 +247,7 @@ defmodule EngramWeb.LocalAuthController do
   Public preview for an invite link. Non-enumerating: returns `%{valid: false}`
   for any unknown/expired/revoked/exhausted token rather than 404.
   """
-  def invite_preview(conn, %{"token" => token}) do
+  def invite_preview(conn, %{"token" => token}) when is_binary(token) do
     json(conn, Invites.preview(token))
   end
 

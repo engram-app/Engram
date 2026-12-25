@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import LocalSignUp from "./local-sign-up";
 
 const { register, auth, boot } = vi.hoisted(() => ({
@@ -168,5 +168,76 @@ describe("LocalSignUp return_to", () => {
 			"href",
 			"/sign-in?return_to=%2Foauth%2Fconsent%3Fclient_id%3Dabc",
 		);
+	});
+});
+
+describe("LocalSignUp invite link", () => {
+	const fetchMock = vi.fn();
+
+	function Probe() {
+		const { pathname, search, hash } = useLocation();
+		return <span data-testid="location">{`${pathname}${search}${hash}`}</span>;
+	}
+
+	function renderInvite(entry: string) {
+		boot.value = { bootstrap_pending: false, registration_mode: "invite_only" };
+		return render(
+			<MemoryRouter initialEntries={[entry]}>
+				<LocalSignUp />
+				<Probe />
+				<Link to="/sign-up#invite=second">other invite</Link>
+			</MemoryRouter>,
+		);
+	}
+
+	beforeEach(() => {
+		window.sessionStorage.clear();
+		fetchMock.mockResolvedValue({ json: async () => ({ valid: true, label: "Family" }) });
+		vi.stubGlobal("fetch", fetchMock);
+	});
+	afterEach(() => vi.unstubAllGlobals());
+
+	async function submit() {
+		fireEvent.change(screen.getByLabelText(/email/iu), { target: { value: "a@b.test" } });
+		fireEvent.change(screen.getByLabelText(/^password/iu), { target: { value: "hunter2hunter2" } });
+		fireEvent.change(screen.getByLabelText(/confirm/iu), { target: { value: "hunter2hunter2" } });
+		const [form] = document.getElementsByTagName("form");
+		if (!form) {
+			throw new Error("no form");
+		}
+		fireEvent.submit(form);
+		await waitFor(() => expect(register).toHaveBeenCalled());
+	}
+
+	it.each(["/sign-up#invite=first", "/sign-up?invite=first"])(
+		"takes the invite of %s out of the URL and uses it",
+		async (entry) => {
+			renderInvite(entry);
+			await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/sign-up"));
+
+			const [url, init] = fetchMock.mock.calls[0] ?? [];
+			expect(url).not.toContain("first");
+			expect(JSON.parse(init.body)).toEqual({ token: "first" });
+
+			await submit();
+			expect(register).toHaveBeenCalledWith("a@b.test", "hunter2hunter2", "first", undefined);
+			await waitFor(() =>
+				expect(window.sessionStorage.getItem("engram:handoff:invite")).toBeNull(),
+			);
+		},
+	);
+
+	it("survives a reload after the scrub", async () => {
+		renderInvite("/sign-up#invite=first").unmount();
+		renderInvite("/sign-up");
+		await submit();
+		expect(register).toHaveBeenCalledWith("a@b.test", "hunter2hunter2", "first", undefined);
+	});
+
+	it("a second link in the same tab wins", async () => {
+		renderInvite("/sign-up#invite=first");
+		fireEvent.click(screen.getByText("other invite"));
+		await submit();
+		expect(register).toHaveBeenCalledWith("a@b.test", "hunter2hunter2", "second", undefined);
 	});
 });

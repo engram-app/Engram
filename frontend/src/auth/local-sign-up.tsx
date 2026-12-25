@@ -11,10 +11,12 @@ import { getApiBase, joinApiUrl } from "../api/base";
 import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "../lib/support";
 import { ROUTES } from "../routes";
 import AuthLayout from "./auth-layout";
+import { takeCredential } from "./credential-handoff";
 import { safeReturnTo } from "./safe-return-to";
 import { authUrlWithReturnTo } from "./sign-in-redirect";
 import { useAuthAdapter } from "./use-auth-adapter";
 import { useBootstrap } from "./use-bootstrap";
+import { useLinkSecret } from "./use-link-secret";
 
 interface InvitePreview {
 	valid: boolean;
@@ -72,7 +74,7 @@ export default function LocalSignUp() {
 	const { register, isSignedIn } = useAuthAdapter();
 	const navigate = useNavigate();
 	const [searchParams] = useSearchParams();
-	const invite = searchParams.get("invite") ?? "";
+	const invite = useLinkSecret("invite", ROUTES.SIGN_UP);
 	// Mirrors local-sign-in.tsx. Landing unconditionally on HOME dropped an
 	// in-flight OAuth authorization for anyone who signed up mid-flow.
 	const returnTo = safeReturnTo(searchParams.get("return_to"));
@@ -104,7 +106,12 @@ export default function LocalSignUp() {
 		if (!invite) {
 			return;
 		}
-		fetch(joinApiUrl(getApiBase(), `/api/auth/invite/${encodeURIComponent(invite)}`))
+		// In the body: a path ends up in access logs.
+		fetch(joinApiUrl(getApiBase(), "/api/auth/invite/preview"), {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify({ token: invite }),
+		})
 			.then((r) => r.json())
 			.then((p: InvitePreview) => setFetchedPreview({ invite, preview: p }))
 			.catch(() => setFetchedPreview({ invite, preview: { valid: false } }));
@@ -131,6 +138,8 @@ export default function LocalSignUp() {
 				invite || undefined,
 				bootstrap?.bootstrap_pending ? setupToken.trim() : undefined,
 			);
+			// Spent.
+			takeCredential("invite", ROUTES.SIGN_UP);
 		} catch (err) {
 			setError(
 				registrationErrorMessage(err instanceof Error ? err.message : "Registration failed", t),

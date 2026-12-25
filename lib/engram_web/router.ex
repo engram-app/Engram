@@ -445,7 +445,7 @@ defmodule EngramWeb.Router do
     post "/logout", LocalAuthController, :logout
 
     # Public preview — confirms an invite is valid + shows its label before signup.
-    get "/invite/:token", LocalAuthController, :invite_preview
+    post "/invite/preview", LocalAuthController, :invite_preview
 
     # Public self-host bootstrap probe — drives first-run UX on the sign-in/up pages.
     get "/bootstrap", LocalAuthController, :bootstrap

@@ -18,7 +18,7 @@ defmodule EngramWeb.Admin.InviteControllerTest do
     assert String.contains?(body["url"], body["token"])
     # The path must match the frontend route exactly — `/sign-up`, not
     # `/signup`. Caught after a hand-test 404 on a copied invite link.
-    assert body["url"] =~ ~r{/sign-up\?invite=}
+    assert body["url"] =~ ~r{/sign-up#invite=}
     assert body["invite"]["label"] == "Mom"
     assert body["invite"]["max_uses"] == 3
   end
@@ -35,7 +35,7 @@ defmodule EngramWeb.Admin.InviteControllerTest do
       |> post(~p"/api/admin/invites", %{label: "Mom"})
       |> json_response(201)
 
-    assert body["url"] == EngramWeb.Endpoint.url() <> "/sign-up?invite=#{body["token"]}"
+    assert body["url"] == EngramWeb.Endpoint.url() <> "/sign-up#invite=#{body["token"]}"
     refute body["url"] =~ "api.engram.page"
   end
 

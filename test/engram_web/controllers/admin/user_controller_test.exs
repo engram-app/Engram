@@ -59,7 +59,7 @@ defmodule EngramWeb.Admin.UserControllerTest do
     assert is_binary(body["token"])
     assert String.contains?(body["url"], body["token"])
     # Path must match the frontend route (`/reset-password`).
-    assert body["url"] =~ ~r{/reset-password\?token=}
+    assert body["url"] =~ ~r{/reset-password#token=}
   end
 
   # This link carries a live credential in its query string and gets handed to a
@@ -79,7 +79,7 @@ defmodule EngramWeb.Admin.UserControllerTest do
       |> post(~p"/api/admin/users/#{m.id}/password-reset")
       |> json_response(201)
 
-    assert body["url"] == EngramWeb.Endpoint.url() <> "/reset-password?token=#{body["token"]}"
+    assert body["url"] == EngramWeb.Endpoint.url() <> "/reset-password#token=#{body["token"]}"
     refute body["url"] =~ "api.engram.page"
   end
 end

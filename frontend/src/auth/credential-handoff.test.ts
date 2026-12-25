@@ -81,7 +81,7 @@ describe("credential handoff", () => {
 	});
 
 	it("picks credentials out of a query string and ignores the rest", () => {
-		stashCredentialsFrom("?code=ENGR-7X4K&ref=newsletter", "/link");
+		stashCredentialsFrom({ pathname: "/link", search: "?code=ENGR-7X4K&ref=newsletter", hash: "" });
 		expect(takeCredential("code", "/link")).toBe("ENGR-7X4K");
 		expect(takeCredential("ref", "/link")).toBe("");
 	});
