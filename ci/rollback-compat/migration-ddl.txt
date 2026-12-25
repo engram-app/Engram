@@ -275,3 +275,16 @@
 20261225010000 GRANT -
 20261225010000 CREATE FUNCTION public.dek_write_gate(uuid)
 20261225010000 CREATE INDEX public.users_dek_pending
+
+# create_attachment_reseals_expand: one foreign key (users), two indexes, then
+# RLS on and forced, two policies and the grant.
+20261225120000 CREATE TABLE public.attachment_reseals
+20261225120000 CREATE INDEX public.attachment_reseals_pkey
+20261225120000 ALTER TABLE public.attachment_reseals
+20261225120000 CREATE INDEX public.attachment_reseals_attachment_id
+20261225120000 CREATE INDEX public.attachment_reseals_user_id
+20261225120000 ALTER TABLE public.attachment_reseals
+20261225120000 ALTER TABLE public.attachment_reseals
+20261225120000 CREATE POLICY tenant_isolation_attachment_reseals on public.attachment_reseals
+20261225120000 CREATE POLICY maintenance_all on public.attachment_reseals
+20261225120000 GRANT -
