@@ -4,8 +4,9 @@
 group_paths() {
   case "$1" in
     # native/: the Rust NIF crate rustler compiles during `mix compile`.
-    # frontend/: files lib/ compiles in (csp.ex, key_aliases.ex, tools_json).
-    elixir-src)  echo "lib config mix.lock native frontend/scripts/csp-policy.json frontend/src/i18n/frontmatter-key-fields.json frontend/src/i18n/locale/keys mcp-tools.json" ;; # mix.exs handled separately (version-stripped)
+    # frontend/, openai-plugin/: files lib/ compiles in (csp.ex, key_aliases.ex,
+    # tools_json, mcp/skills.ex).
+    elixir-src)  echo "lib config mix.lock native frontend/scripts/csp-policy.json frontend/src/i18n/frontmatter-key-fields.json frontend/src/i18n/locale/keys mcp-tools.json openai-plugin/skills" ;; # mix.exs handled separately (version-stripped)
     # Not just test/: the unit-tests JOB also runs the OpenAPI drift gate
     # (diffs the committed openapi.json against a fresh regen) and squawk
     # (which auto-discovers .squawk.toml from cwd). Both were outside every
@@ -15,7 +16,7 @@ group_paths() {
     # as .credo.exs living in lint-config.
     # The rest are files a test reads from outside test/ (groups_test.sh scans
     # the sources and fails on one that is missing here).
-    unit-tests)  echo "test openapi.json .squawk.toml .env.example certs/rds-global-bundle.pem ci/exunit-timings.tsv ci/rollback-compat/boot-ddl.txt docker-compose.dev.yml docs/context/environment-variables.md e2e/headless/run.ts e2e/helpers/billing.py e2e/load/grant.sql entrypoint.sh frontend/src/analytics/events.ts frontend/src/spa-routes.json server.json" ;;
+    unit-tests)  echo "test openapi.json .squawk.toml .env.example certs/rds-global-bundle.pem ci/exunit-timings.tsv ci/rollback-compat/boot-ddl.txt docker-compose.dev.yml docs/context/environment-variables.md e2e/headless/run.ts e2e/helpers/billing.py e2e/load/grant.sql entrypoint.sh frontend/src/analytics/events.ts frontend/src/spa-routes.json openai-plugin/plugin.json server.json" ;;
     # The verify.yml `native` jobs (cargo fmt/clippy/test, wasm32 guard). Its
     # Rust tests include_str! goldens under test/support/fixtures, so those
     # are inputs too, and so is the committed web wasm module the job

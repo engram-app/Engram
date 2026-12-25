@@ -144,7 +144,7 @@ env:
   # build-and-publish-image's DEPLOYABLE diff, so a path added to the
   # Dockerfile cannot reach one list and miss the other. Missing native/
   # here once meant a native-only merge redeployed the OLD image.
-  DEPLOYABLE_PATHS: "Dockerfile entrypoint.sh .dockerignore rel mix.exs mix.lock config lib priv frontend native"
+  DEPLOYABLE_PATHS: "Dockerfile entrypoint.sh .dockerignore rel mix.exs mix.lock config lib priv frontend native openai-plugin/skills"
 
   # Central FastRaid MinIO credentials for the attachment store, at WORKFLOW
   # level for the same reason LOCAL_REGISTRY is: every job that so much as
@@ -405,7 +405,7 @@ jobs:
           # mix.exs, which is hashed below with its version line stripped.
           BACKEND_HASH=$({
             git ls-tree -r HEAD -- \
-              lib priv config test frontend native \
+              lib priv config test frontend native openai-plugin \
               Dockerfile entrypoint.sh .dockerignore \
               rel mix.lock \
               .formatter.exs .credo.exs .dialyzer_ignore.exs .sobelow-conf .sobelow-skips \
