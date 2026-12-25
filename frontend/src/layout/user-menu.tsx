@@ -14,7 +14,7 @@ import {
 import { useT } from "@/i18n/locale-provider";
 import { msg } from "@/i18n/msg";
 import type { MsgKey } from "@/i18n/ui-text";
-import { useUnsentCheck } from "../auth/unsent-check";
+import { useSignOut } from "../auth/unsent-check";
 import { useAuthAdapter } from "../auth/use-auth-adapter";
 import { useOpenBilling } from "../billing/use-open-billing";
 import { usePlan } from "../billing/use-plan";
@@ -41,8 +41,8 @@ const THEME_OPTIONS: ReadonlyArray<{ value: ThemeChoice; label: MsgKey; Icon: ty
 const THEME_KEYS: readonly ThemeChoice[] = THEME_OPTIONS.map((o) => o.value);
 
 export default function UserMenu() {
-	const { user, logout } = useAuthAdapter();
-	const unsent = useUnsentCheck();
+	const { user } = useAuthAdapter();
+	const signOut = useSignOut();
 	const { t } = useT();
 	const { theme, setTheme } = useTheme();
 	const location = useLocation();
@@ -131,10 +131,8 @@ export default function UserMenu() {
 					<DropdownMenuSeparator />
 					<DropdownMenuItem
 						className="gap-2.5 px-3 py-2.5 text-sm"
-						onSelect={async () => {
-							if (await unsent.mayLeave()) {
-								logout();
-							}
+						onSelect={() => {
+							signOut();
 						}}
 					>
 						<LogOut className="size-4" />
@@ -142,7 +140,6 @@ export default function UserMenu() {
 					</DropdownMenuItem>
 				</DropdownMenuContent>
 			</DropdownMenu>
-			{unsent.dialog}
 			{/* Mounted only while open: no idle mutation hook on every page. */}
 			{feedbackOpen ? <FeedbackDialog open onOpenChange={setFeedbackOpen} /> : null}
 		</>

@@ -111,8 +111,11 @@ export default {
 	"Contact support to restore access.": "Liên hệ bộ phận hỗ trợ để khôi phục quyền truy cập.",
 	"Sending your last changes…": "Đang gửi những thay đổi cuối cùng của bạn…",
 	"Sign out and lose these changes?": "Đăng xuất và mất những thay đổi này?",
+	"Sign out anyway?": "Đăng xuất vẫn tiếp tục?",
 	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
 		"Chúng chưa được gửi đến Engram và chỉ nằm trong trình duyệt này. Đăng xuất sẽ xóa chúng.",
+	"This browser may hold changes that were not sent to Engram yet. Signing out deletes them.":
+		"Trình duyệt này có thể chứa các thay đổi chưa được gửi đến Engram. Đăng xuất sẽ xóa chúng.",
 	Untitled: "Không tiêu đề",
 	"Sign out anyway": "Đăng xuất",
 	"Stay signed in": "Tiếp tục đăng nhập",
@@ -120,7 +123,7 @@ export default {
 	"New note": "Ghi chú mới",
 	Edited: "Đã chỉnh sửa",
 	"Renamed or moved": "Đã đổi tên hoặc di chuyển",
-	"and {count} more": { other: "và {count} mục khác" },
+	"{count} more notes": { other: "{count} ghi chú khác" },
 	"Billing history": "Lịch sử thanh toán",
 	"No transactions yet.": "Chưa có giao dịch nào.",
 	Date: "Ngày",
@@ -534,8 +537,8 @@ export default {
 	"A one-line summary of the note.": "Tóm tắt một dòng của ghi chú.",
 	"You've hit your note limit — upgrade to add more.":
 		"Bạn đã đạt giới hạn ghi chú — nâng cấp để thêm nhiều hơn.",
-	"{count} changes are not sent yet. They are saved in this browser.": {
-		other: "{count} thay đổi chưa được gửi. Chúng được lưu trong trình duyệt này.",
+	"{count} changes saved in this browser, waiting to be sent.": {
+		other: "{count} thay đổi đã lưu trong trình duyệt này, đang chờ gửi.",
 	},
 	"Link Obsidian Vault": "Liên kết Kho lưu trữ Obsidian",
 	"Please sign in to link your Obsidian vault.":

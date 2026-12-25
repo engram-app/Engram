@@ -103,8 +103,11 @@ export default {
 	"Contact support to restore access.": "联系客服恢复访问权限。",
 	"Sending your last changes…": "发送您的最新更改…",
 	"Sign out and lose these changes?": "退出登录，会丢失这些更改吗？",
+	"Sign out anyway?": "退出登录吗？",
 	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
 		"它们尚未发送到 Engram，仅存在于此浏览器中。退出登录会删除它们。",
+	"This browser may hold changes that were not sent to Engram yet. Signing out deletes them.":
+		"浏览器可能包含尚未发送到 Engram 的更改。退出登录会删除这些更改。",
 	Untitled: "未命名",
 	"Sign out anyway": "无论如何退出登录",
 	"Stay signed in": "保持登录状态",
@@ -112,7 +115,7 @@ export default {
 	"New note": "新笔记",
 	Edited: "已编辑",
 	"Renamed or moved": "已重命名或移动",
-	"and {count} more": { other: "和 {count} 个更多" },
+	"{count} more notes": { other: "{count} 更多笔记" },
 	"Billing history": "账单记录",
 	"No transactions yet.": "暂无交易。",
 	Date: "日期",
@@ -501,8 +504,8 @@ export default {
 	"How much the note matters, as a number.": "笔记的重要性，用数字表示。",
 	"A one-line summary of the note.": "笔记的简短摘要。",
 	"You've hit your note limit — upgrade to add more.": "您已达到笔记数量限制，升级以增加限制。",
-	"{count} changes are not sent yet. They are saved in this browser.": {
-		other: "{count} 更改尚未发送。已保存在此浏览器中。",
+	"{count} changes saved in this browser, waiting to be sent.": {
+		other: "此浏览器已保存 {count} 个更改，等待发送。",
 	},
 	"Link Obsidian Vault": "链接 Obsidian 仓库",
 	"Please sign in to link your Obsidian vault.": "请登录以链接您的 Obsidian 仓库。",

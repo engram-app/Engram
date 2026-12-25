@@ -1,131 +1,139 @@
-import { type ReactNode, useRef, useState } from "react";
-import { Button } from "@/components/ui/button";
-import {
-	Dialog,
-	DialogContent,
-	DialogDescription,
-	DialogFooter,
-	DialogHeader,
-	DialogTitle,
-} from "@/components/ui/dialog";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import type { User } from "@/api/queries";
+import { queryClient } from "@/api/query-client";
 import { useT } from "@/i18n/locale-provider";
-import { msg } from "@/i18n/msg";
-import type { MsgKey } from "@/i18n/ui-text";
-import { noteName } from "@/lib/note-name";
 import { notify } from "@/lib/notify";
-import { isSendingHeldOps, opPath, pendingOps, sendHeldOps } from "../crdt/held-ops";
+import { whenLoaded } from "@/lib/when-loaded";
+import { isSendingHeldOps, pendingOps, sendHeldOps } from "../crdt/held-ops";
 import type { CrdtOp } from "../crdt/op-queue";
-import { allSavedOps } from "../crdt/op-queue-persist";
+import { savedOpsOf } from "../crdt/op-queue-persist";
+import { captureError } from "../sentry";
+import { useAuthAdapter } from "./use-auth-adapter";
+
+// Lazy: the host mounts at the router root, and hardly anybody sees the dialog.
+const loadDialog = () =>
+	whenLoaded(import("./unsent-dialog")).then((m) => ({ default: m.UnsentDialog }));
+const UnsentDialog = lazy(loadDialog);
 
 /** How long a sign-out waits for changes that are being sent. */
 const WAIT_MS = 5000;
 const LOOK_AGAIN_MS = 200;
-/** The dialog names this many notes and counts the rest. */
-const MAX_NAMED = 5;
 const SENDING_TOAST = "sending-unsent";
 
-/** What a sign-out would delete, after a try to send it. */
-async function unsentAfterTrying(onWait: () => void): Promise<CrdtOp[]> {
+interface Host {
+	/** Whether to go although `left` would be lost. Null: what is left is unknown. */
+	ask: (left: CrdtOp[] | null) => Promise<boolean>;
+	/** Changes are being sent, or no longer. */
+	sending: (on: boolean) => void;
+}
+let host: Host | null = null;
+let checking = false;
+
+/** What a sign-out would delete, after a try to send it. Null if that is unknown. */
+async function unsentAfterTrying(): Promise<CrdtOp[] | null> {
 	sendHeldOps();
 	const lookAgain = () => new Promise((r) => setTimeout(r, LOOK_AGAIN_MS));
 	const end = Date.now() + WAIT_MS;
 	if (isSendingHeldOps()) {
-		onWait();
+		host?.sending(true);
 		while (isSendingHeldOps() && Date.now() < end) {
 			await lookAgain();
 		}
 		await lookAgain(); // the saved list is written a moment after an op is delivered
+		host?.sending(false);
 	}
 	// Saved too, not only pending: another vault's and another tab's go as well.
-	const ops = [...pendingOps(), ...(await allSavedOps())];
-	return [...new Map(ops.map((op) => [op.id, op])).values()];
-}
-
-function whatChanged(op: CrdtOp): MsgKey {
-	if (op.kind === "delete") {
-		return msg("Deleted");
+	const pending = pendingOps();
+	const me = queryClient.getQueryData<{ user: User }>(["me"]);
+	const saved = await savedOpsOf(me?.user.id);
+	if (saved === null) {
+		return pending.length > 0 ? pending : null;
 	}
-	if (op.genesis) {
-		return msg("New note");
-	}
-	return op.kind === "text" ? msg("Edited") : msg("Renamed or moved");
+	return [...new Map([...pending, ...saved].map((op) => [op.id, op])).values()];
 }
 
 /**
  * Signing out deletes everything this browser stores, also what the server never
- * got (#3226). `mayLeave` sends that first. If some is left, it asks, and answers
- * false when the user stays. Render `dialog` somewhere.
+ * got (#3226). This sends that first. If some is left, it asks, and answers false
+ * when the user stays.
  */
-export function useUnsentCheck(): { mayLeave: () => Promise<boolean>; dialog: ReactNode } {
-	const { t, tn } = useT();
-	const [left, setLeft] = useState<CrdtOp[]>([]);
-	const [open, setOpen] = useState(false);
-	const answer = useRef<((leave: boolean) => void) | null>(null);
-	const checking = useRef(false);
-
-	const mayLeave = async () => {
-		if (checking.current) {
-			return false; // a second tap: the first one goes on
+export async function mayLeave(): Promise<boolean> {
+	if (checking) {
+		return false; // a second tap: the first one goes on
+	}
+	checking = true;
+	try {
+		const left = await unsentAfterTrying();
+		if (left?.length === 0) {
+			return true;
 		}
-		checking.current = true;
-		try {
-			const ops = await unsentAfterTrying(() =>
-				notify.loading(t("Sending your last changes…"), { id: SENDING_TOAST }),
-			);
-			notify.dismiss(SENDING_TOAST);
-			if (ops.length === 0) {
-				return true;
+		if (!host) {
+			captureError(new Error("sign-out question without UnsentCheckHost"));
+			return false; // cannot ask, so nothing is deleted
+		}
+		return await host.ask(left);
+	} finally {
+		checking = false;
+	}
+}
+
+/** Sign out as the user's own choice. Every such button uses this; a sign-out that
+ *  must happen (account deleted, session refused) calls the adapter's `logout`. */
+export function useSignOut(): () => Promise<void> {
+	const { logout } = useAuthAdapter();
+	return async () => {
+		if (await mayLeave()) {
+			await logout();
+		}
+	};
+}
+
+/** Shows the question. Mounted once above all layouts, so it outlives the menu the
+ *  sign-out was clicked in. */
+export function UnsentCheckHost() {
+	const { t } = useT();
+	const [question, setQuestion] = useState<{
+		left: CrdtOp[] | null;
+		answer: (leave: boolean) => void;
+	} | null>(null);
+	const open = useRef<((leave: boolean) => void) | null>(null);
+
+	useEffect(() => {
+		const mine: Host = {
+			ask: (left) =>
+				new Promise((resolve) => {
+					const answer = (leave: boolean) => {
+						setQuestion(null);
+						open.current = null;
+						resolve(leave);
+					};
+					open.current = answer;
+					setQuestion({ left, answer });
+				}),
+			sending: (on) =>
+				on
+					? notify.loading(t("Sending your last changes…"), { id: SENDING_TOAST })
+					: notify.dismiss(SENDING_TOAST),
+		};
+		host = mine;
+		return () => {
+			if (host === mine) {
+				host = null;
 			}
-			setLeft(ops);
-			setOpen(true);
-			return await new Promise<boolean>((resolve) => {
-				answer.current = resolve;
-			});
-		} finally {
-			checking.current = false;
-		}
-	};
-	const close = (leave: boolean) => {
-		setOpen(false);
-		answer.current?.(leave);
-		answer.current = null;
-	};
+		};
+	}, [t]);
+	useEffect(() => {
+		// The question comes up when there is no connection to load it over.
+		loadDialog().catch((err) => {
+			console.warn("[unsent-dialog] chunk warm-up failed (non-fatal):", err);
+		});
+		// Gone without an answer: the user stays, and can be asked again.
+		return () => open.current?.(false);
+	}, []);
 
-	const more = left.length - MAX_NAMED;
-	const dialog = (
-		<Dialog open={open} onOpenChange={(next) => !next && close(false)}>
-			<DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-md">
-				<DialogHeader>
-					<DialogTitle>{t("Sign out and lose these changes?")}</DialogTitle>
-					<DialogDescription>
-						{t(
-							"They were not sent to Engram yet and are only in this browser. Signing out deletes them.",
-						)}
-					</DialogDescription>
-				</DialogHeader>
-				<ul className="min-w-0 space-y-1 text-sm">
-					{left.slice(0, MAX_NAMED).map((op) => (
-						<li key={op.id} className="flex justify-between gap-4">
-							<span className="truncate">{noteName(opPath(op) ?? "") || t("Untitled")}</span>
-							<span className="shrink-0 text-muted-foreground">{t(whatChanged(op))}</span>
-						</li>
-					))}
-					{more > 0 ? (
-						<li className="text-muted-foreground">
-							{tn({ one: "and {count} more", other: "and {count} more" }, more)}
-						</li>
-					) : null}
-				</ul>
-				<DialogFooter>
-					<Button type="button" variant="destructive" onClick={() => close(true)}>
-						{t("Sign out anyway")}
-					</Button>
-					<Button type="button" onClick={() => close(false)}>
-						{t("Stay signed in")}
-					</Button>
-				</DialogFooter>
-			</DialogContent>
-		</Dialog>
-	);
-	return { mayLeave, dialog };
+	return question ? (
+		<Suspense fallback={null}>
+			<UnsentDialog left={question.left} onAnswer={question.answer} />
+		</Suspense>
+	) : null;
 }

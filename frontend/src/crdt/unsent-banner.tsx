@@ -29,8 +29,8 @@ export function UnsentBanner() {
 		<aside role="status" className="bg-muted px-4 py-2 text-center text-muted-foreground text-sm">
 			{tn(
 				{
-					one: "{count} change is not sent yet. It is saved in this browser.",
-					other: "{count} changes are not sent yet. They are saved in this browser.",
+					one: "{count} change saved in this browser, waiting to be sent.",
+					other: "{count} changes saved in this browser, waiting to be sent.",
 				},
 				count,
 			)}

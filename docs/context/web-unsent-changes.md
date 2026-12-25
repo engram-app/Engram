@@ -16,7 +16,7 @@ So `frontend/src/crdt/unsent-edits.ts` follows every edit to its answer, and put
 |---|---|
 | typed while the topic is not joined | at once |
 | refused, or timed out | at once |
-| no answer for 3 s, or the page is hidden | now, sent 10 s later, withdrawn if answered before |
+| no answer for 3 s, or the page is hidden | now, sent 10 s after the last answer, withdrawn once all are answered |
 | the connection is given up (vault switch) | at once |
 
 The op holds no text. The text is read from the note's local store when the op is
@@ -31,14 +31,22 @@ sent, so one op covers any amount of typing.
   create with an empty path, so a rollback would send those.
 - **All of the text is sent, not a diff**, so nothing depends on what the server has.
   Only text over one frame (5 MB) is sent as the difference from `base`.
+- **An op that is being sent is never replaced by a newer edit.** It is marked `again`
+  and stays. A new op would start without the failures of the old one (no backoff: the
+  whole note went out every few seconds while typing), and the answer to the later edit
+  would withdraw what the earlier one still owed.
+- **A refused account keeps text, and drops the rest** (`refuse`): the refusal can end,
+  and nobody rolls typed text back. Only `account_deleted` drops all.
 - **Loading a stored note is not an edit.** y-indexeddb applies the stored bytes as an
   update; `manager.ts` tells them apart by origin.
 
 ## Signing out
 
-The sign-out wipe deletes this list and all local notes. `useUnsentCheck`
-(`frontend/src/auth/unsent-check.tsx`) runs before every sign-out somebody clicks: it
-sends what it can for up to 5 s, then asks, naming the notes of every vault.
+The sign-out wipe deletes this list and all local notes. `useSignOut`
+(`frontend/src/auth/unsent-check.tsx`) is for every sign-out somebody clicks: it sends
+what it can for up to 5 s, then asks, naming the notes of every vault of this user. If
+the list cannot be read it asks without names. The dialog lives in `UnsentCheckHost` at
+the router root, because the menu it was clicked in can close meanwhile.
 
 A sign-out nobody clicked (session expired or revoked) still wipes without asking. So
 does deleting the account.

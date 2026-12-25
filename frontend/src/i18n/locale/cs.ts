@@ -112,8 +112,11 @@ export default {
 	"Contact support to restore access.": "Kontaktujte podporu pro obnovení přístupu.",
 	"Sending your last changes…": "Odesílám vaše poslední změny…",
 	"Sign out and lose these changes?": "Odhlásit se a ztratit tyto změny?",
+	"Sign out anyway?": "Odhlásit se i přesto?",
 	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
 		"Ještě nebyly odeslány do Engram a jsou pouze v tomto prohlížeči. Odhlášení je smaže.",
+	"This browser may hold changes that were not sent to Engram yet. Signing out deletes them.":
+		"Tento prohlížeč může obsahovat změny, které ještě nebyly odeslány do Engram. Odhlášením je smažete.",
 	Untitled: "Bez názvu",
 	"Sign out anyway": "Přesto se odhlásit",
 	"Stay signed in": "Zůstat přihlášen",
@@ -121,11 +124,11 @@ export default {
 	"New note": "Nová poznámka",
 	Edited: "Upraveno",
 	"Renamed or moved": "Přejmenováno nebo přesunuto",
-	"and {count} more": {
-		one: "a ještě {count} další",
-		few: "a {count} další",
-		many: "a {count} další",
-		other: "a {count} dalších",
+	"{count} more notes": {
+		one: "Ještě jedna poznámka",
+		few: "Ještě {count} poznámky",
+		many: "Ještě {count} poznámky",
+		other: "Ještě {count} poznámek",
 	},
 	"Billing history": "Historie plateb",
 	"No transactions yet.": "Zatím žádné transakce.",
@@ -563,11 +566,11 @@ export default {
 	"A one-line summary of the note.": "Stručný popis poznámky.",
 	"You've hit your note limit — upgrade to add more.":
 		"Dosařili jste limit poznámek – upgradujte pro přidání dalších.",
-	"{count} changes are not sent yet. They are saved in this browser.": {
-		one: "{count} změna ještě nebyla odeslána. Je uložena v tomto prohlížeči.",
-		few: "{count} změny ještě nebyly odeslány. Jsou uloženy v tomto prohlížeči.",
-		many: "{count} změny ještě nebyly odeslány. Jsou uloženy v tomto prohlížeči.",
-		other: "{count} změn ještě nebylo odesláno. Jsou uloženy v tomto prohlížeči.",
+	"{count} changes saved in this browser, waiting to be sent.": {
+		one: "{count} změna uložena v tomto prohlížeči, čeká na odeslání.",
+		few: "{count} změny uloženo v tomto prohlížeči čeká se na odeslání.",
+		many: "{count} změny uloženo v tomto prohlížeči čeká se na odeslání.",
+		other: "{count} změn uloženo v tomto prohlížeči, čeká se na odeslání.",
 	},
 	"Link Obsidian Vault": "Propojit trezor Obsidian",
 	"Please sign in to link your Obsidian vault.":

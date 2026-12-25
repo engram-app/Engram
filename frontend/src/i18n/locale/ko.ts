@@ -108,8 +108,11 @@ export default {
 	"Contact support to restore access.": "접근 권한 복구를 위해 지원팀에 문의하세요.",
 	"Sending your last changes…": "마지막 변경 사항을 전송 중입니다…",
 	"Sign out and lose these changes?": "로그아웃 시 이 변경 사항이 사라집니다?",
+	"Sign out anyway?": "그래도 로그아웃하시겠습니까?",
 	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
 		"아직 Engram에 전송되지 않았으며, 이 브라우저에만 저장되어 있습니다. 로그아웃하면 삭제됩니다.",
+	"This browser may hold changes that were not sent to Engram yet. Signing out deletes them.":
+		"이 브라우저에 아직 Engram으로 전송되지 않은 변경 사항이 있을 수 있습니다. 로그아웃하면 해당 내용이 삭제됩니다.",
 	Untitled: "제목 없음",
 	"Sign out anyway": "그래도 로그아웃",
 	"Stay signed in": "로그인 유지",
@@ -117,7 +120,7 @@ export default {
 	"New note": "새 노트",
 	Edited: "편집됨",
 	"Renamed or moved": "이름 변경 또는 이동됨",
-	"and {count} more": { other: "그리고 {count} 개 더" },
+	"{count} more notes": { other: "{count} 개의 추가 노트" },
 	"Billing history": "결제 내역",
 	"No transactions yet.": "아직 거래 내역이 없습니다.",
 	Date: "날짜",
@@ -521,8 +524,8 @@ export default {
 	"A one-line summary of the note.": "노트의 한 줄 요약.",
 	"You've hit your note limit — upgrade to add more.":
 		"노트 제한에 도달했습니다. 더 많은 노트를 사용하려면 업그레이드하세요.",
-	"{count} changes are not sent yet. They are saved in this browser.": {
-		other: "{count} 변경 사항은 아직 전송되지 않았습니다. 이 브라우저에 저장되어 있습니다.",
+	"{count} changes saved in this browser, waiting to be sent.": {
+		other: "이 브라우저에 {count}개의 변경 사항이 저장되어 있으며, 전송 대기 중입니다.",
 	},
 	"Link Obsidian Vault": "Obsidian 보관함 연결",
 	"Please sign in to link your Obsidian vault.": "Obsidian 보관함을 연결하려면 로그인하세요.",

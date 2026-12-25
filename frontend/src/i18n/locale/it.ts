@@ -113,8 +113,11 @@ export default {
 	"Contact support to restore access.": "Contatta l'assistenza per ripristinare l'accesso.",
 	"Sending your last changes…": "Invio delle ultime modifiche…",
 	"Sign out and lose these changes?": "Disconnetterti e perdere queste modifiche?",
+	"Sign out anyway?": "Disconnettersi comunque?",
 	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
 		"Non sono ancora state inviate a Engram e sono presenti solo in questo browser. Disconnettersi le elimina.",
+	"This browser may hold changes that were not sent to Engram yet. Signing out deletes them.":
+		"Questo browser potrebbe contenere modifiche che non sono state ancora inviate a Engram. Disconnettersi le cancellerà.",
 	Untitled: "Senza titolo",
 	"Sign out anyway": "Disconnettersi comunque",
 	"Stay signed in": "Rimani connesso",
@@ -122,7 +125,11 @@ export default {
 	"New note": "Nuova nota",
 	Edited: "Modificato",
 	"Renamed or moved": "Rinomato o spostato",
-	"and {count} more": { one: "e {count} altro", many: "e {count} altre", other: "e altre {count}" },
+	"{count} more notes": {
+		one: "{count} altra nota",
+		many: "{count} di note in più",
+		other: "{count} note in più",
+	},
 	"Billing history": "Cronologia dei pagamenti",
 	"No transactions yet.": "Nessuna transazione ancora.",
 	Date: "Data",
@@ -546,10 +553,10 @@ export default {
 	"A one-line summary of the note.": "Un breve riassunto della nota.",
 	"You've hit your note limit — upgrade to add more.":
 		"Hai raggiunto il limite di note: aggiorna per aggiungerne altre.",
-	"{count} changes are not sent yet. They are saved in this browser.": {
-		one: "{count} modifica non è stata ancora inviata. È salvata in questo browser.",
-		many: "{count} modifiche non sono ancora state inviate. Sono salvate in questo browser.",
-		other: "{count} modifiche non sono ancora state inviate. Sono salvate in questo browser.",
+	"{count} changes saved in this browser, waiting to be sent.": {
+		one: "{count} modifica salvata in questo browser, in attesa di essere inviata.",
+		many: "{count} modifiche salvate in questo browser, in attesa di essere inviate.",
+		other: "{count} modifiche salvate in questo browser, in attesa di essere inviate.",
 	},
 	"Link Obsidian Vault": "Collega la vault Obsidian",
 	"Please sign in to link your Obsidian vault.":

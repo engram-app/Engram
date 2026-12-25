@@ -111,8 +111,11 @@ export default {
 	"Contact support to restore access.": "Erişimi yeniden sağlamak için destek ile iletişime geçin.",
 	"Sending your last changes…": "Son değişiklikleriniz gönderiliyor…",
 	"Sign out and lose these changes?": "Oturumu kapatıp bu değişiklikleri kaybetmek ister misiniz?",
+	"Sign out anyway?": "Yine de çıkış yap?",
 	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
 		"Bunlar henüz Engram adresine gönderilmedi ve sadece bu tarayıcıda mevcut. Oturumu kapatmak bunları siler.",
+	"This browser may hold changes that were not sent to Engram yet. Signing out deletes them.":
+		"Bu tarayıcı, henüz Engram ile senkronize edilmemiş değişiklikler içerebilir. Çıkış yapmak bunları siler.",
 	Untitled: "Başlık Yok",
 	"Sign out anyway": "Yine de oturumu kapat",
 	"Stay signed in": "Oturum açık kalsın",
@@ -120,7 +123,7 @@ export default {
 	"New note": "Yeni not",
 	Edited: "Düzenlendi",
 	"Renamed or moved": "Yeniden adlandırıldı veya taşındı",
-	"and {count} more": { one: "ve {count} tane daha", other: "ve {count} tane daha" },
+	"{count} more notes": { one: "{count} tane daha not", other: "{count} daha fazla not" },
 	"Billing history": "Ödeme geçmişi",
 	"No transactions yet.": "Henüz işlem yok.",
 	Date: "Tarih",
@@ -538,9 +541,9 @@ export default {
 	"A one-line summary of the note.": "Notun tek cümlelik bir özeti.",
 	"You've hit your note limit — upgrade to add more.":
 		"Not sayınızın limiti aşıldı — daha fazla not için yükseltin.",
-	"{count} changes are not sent yet. They are saved in this browser.": {
-		one: "{count} değişiklik henüz gönderilmedi. Bu tarayıcıda kaydedildi.",
-		other: "{count} değişiklik henüz gönderilmedi. Bunlar bu tarayıcıda kaydedildi.",
+	"{count} changes saved in this browser, waiting to be sent.": {
+		one: "{count} değişiklik bu tarayıcıda kaydedildi, gönderilmeyi bekliyor.",
+		other: "Bu tarayıcıda {count} değişiklik kaydedildi, gönderilmeyi bekliyor.",
 	},
 	"Link Obsidian Vault": "Obsidian Kasasına Bağlan",
 	"Please sign in to link your Obsidian vault.":

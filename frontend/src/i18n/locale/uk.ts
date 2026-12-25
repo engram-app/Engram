@@ -114,8 +114,11 @@ export default {
 	"Contact support to restore access.": "Зв'яжіться зі службою підтримки, щоб відновити доступ.",
 	"Sending your last changes…": "Надсилання ваших останніх змін…",
 	"Sign out and lose these changes?": "Вийти та втратити ці зміни?",
+	"Sign out anyway?": "Ви все одно хочете вийти?",
 	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
 		"Вони ще не були відправлені до Engram і знаходяться лише в цьому браузері. Вихід призведе до їх видалення.",
+	"This browser may hold changes that were not sent to Engram yet. Signing out deletes them.":
+		"Цей браузер може містити зміни, які ще не були відправлені в Engram. Вихід призведе до їх видалення.",
 	Untitled: "Без назви",
 	"Sign out anyway": "Вийти, ігноруючи попередження",
 	"Stay signed in": "Залишитися в системі",
@@ -123,11 +126,11 @@ export default {
 	"New note": "Нова замітка",
 	Edited: "Відредаговано",
 	"Renamed or moved": "Перейменовано або переміщено",
-	"and {count} more": {
-		one: "і ще {count}",
-		few: "і ще {count}",
-		many: "і ще {count}",
-		other: "і ще {count}",
+	"{count} more notes": {
+		one: "Ще {count} замітка",
+		few: "Ще {count} заміток",
+		many: "Ще {count} заміток",
+		other: "Ще {count} заміток",
 	},
 	"Billing history": "Історія платежів",
 	"No transactions yet.": "Поки немає транзакцій.",
@@ -569,11 +572,11 @@ export default {
 	"A one-line summary of the note.": "Короткий опис замітки.",
 	"You've hit your note limit — upgrade to add more.":
 		"Ви досягли ліміту нотаток — оновіть підписку, щоб додати більше.",
-	"{count} changes are not sent yet. They are saved in this browser.": {
-		one: "{count} зміна ще не відправлено. Вони збережені в цьому браузері.",
-		few: "{count} зміни ще не відправлені. Вони збережені в цьому браузері.",
-		many: "{count} змін ще не відправлено. Вони збережені в цьому браузері.",
-		other: "{count} зміни ще не відправлені. Вони збережені в цьому браузері.",
+	"{count} changes saved in this browser, waiting to be sent.": {
+		one: "{count} зміна збережено в цьому браузері, очікує відправлення.",
+		few: "{count} зміни збережено в цьому браузері, очікують відправлення.",
+		many: "{count} змін збережено в цьому браузері, очікують відправлення.",
+		other: "{count} зміни збережено в цьому браузері, очікують відправлення.",
 	},
 	"Link Obsidian Vault": "Посилання на Obsidian сховище",
 	"Please sign in to link your Obsidian vault.":

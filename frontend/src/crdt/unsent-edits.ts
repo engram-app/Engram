@@ -5,8 +5,8 @@ import type { CrdtOp } from "./op-queue";
  *  milliseconds, so ordinary typing writes nothing. */
 const NOTE_DOWN_MS = 3000;
 
-/** How much later a written-down edit is sent once more, if still unanswered. Longer
- *  than a push may take, so a slow server is not sent everything twice. */
+/** How long after the last answer a written-down edit is sent once more. Longer than
+ *  a push may take, so a slow server is not sent everything twice. */
 const SEND_AGAIN_MS = 10_000;
 
 interface Waiting {
@@ -23,7 +23,12 @@ export interface UnsentEditsDeps {
 	/** Edits reach the server now. */
 	isLive: () => boolean;
 	/** Queue the note's text to be sent. The op, or undefined if one covers it. */
-	owe: (docId: string, before: StateBefore, delayMs: number) => CrdtOp | undefined;
+	owe: (
+		docId: string,
+		before: StateBefore,
+		when: { delayMs: number; typedNow: boolean },
+	) => CrdtOp | undefined;
+	postpone: (op: CrdtOp, delayMs: number) => void;
 	withdraw: (op: CrdtOp) => void;
 }
 
@@ -43,7 +48,7 @@ export class UnsentEdits {
 	/** An edit is being sent. Call the result with whether the server took it. */
 	sent(docId: string, before: StateBefore): (confirmed: boolean) => void {
 		if (!this.deps.isLive()) {
-			this.deps.owe(docId, before, 0);
+			this.deps.owe(docId, before, { delayMs: 0, typedNow: true });
 			return () => undefined;
 		}
 		const w = this.waiting.get(docId) ?? this.start(docId, before);
@@ -52,7 +57,9 @@ export class UnsentEdits {
 			w.count -= 1;
 			if (!confirmed) {
 				w.op = undefined; // needed after all
-				this.deps.owe(docId, w.before, 0);
+				this.deps.owe(docId, w.before, { delayMs: 0, typedNow: false });
+			} else if (w.op) {
+				this.deps.postpone(w.op, SEND_AGAIN_MS);
 			}
 			if (w.count === 0 && this.waiting.get(docId) === w) {
 				this.end(docId, w);
@@ -86,7 +93,7 @@ export class UnsentEdits {
 	}
 
 	private write(docId: string, w: Waiting): void {
-		w.op = this.deps.owe(docId, w.before, SEND_AGAIN_MS) ?? w.op;
+		w.op = this.deps.owe(docId, w.before, { delayMs: SEND_AGAIN_MS, typedNow: false }) ?? w.op;
 	}
 
 	private end(docId: string, w: Waiting): void {

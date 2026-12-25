@@ -17,6 +17,7 @@ import { CrdtOpQueueController } from "../crdt/op-queue-controller";
 import { createIndexedDbPersister } from "../crdt/op-queue-persist";
 import { closeDoc, enroll, openDoc } from "../crdt/session";
 import { uuid7 } from "../crdt/uuid7";
+import { markWiped } from "../crdt/wipe-mark";
 import { fromB64, toB64 } from "../lib/base64";
 import { setActiveVaultId } from "./active-vault";
 import { connectChannel, disconnectChannel } from "./channel";
@@ -1740,6 +1741,79 @@ describe("an edit to an existing note without a connection", () => {
 		expect(isSendingHeldOps()).toBe(false);
 		expect(text(OLD())).toBe("Old. New.");
 	});
+
+	it("is still owed when it fails after a later edit was answered", async () => {
+		const { page, note } = await openSynced();
+		h.hold.add("crdt_msg");
+		h.pushes.length = 0;
+		await type(note, "One. ");
+		act(() => edits()[0]?.reply("error", { reason: "room_unavailable" }));
+		await settle();
+		const [, op] = edits();
+		await type(note, "Two.");
+		const second = edits().at(-1);
+		const hidden = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+		document.dispatchEvent(new Event("visibilitychange"));
+		hidden.mockRestore();
+		act(() => op?.reply("error", { reason: "room_unavailable" }));
+		await settle();
+		act(() => second?.reply("ok", {}));
+		await settle();
+		closeDoc(OLD());
+		page.close();
+		h.hold.clear();
+		await (await openPage()).connect();
+		expect(text(OLD())).toBe("Old. One. Two.");
+	});
+
+	it.each([
+		{ why: "onboarding_required", kept: true },
+		{ why: "account_suspended", kept: true },
+		{ why: "account_deleted", kept: false },
+	])("outlives a refused account ($why): $kept", async ({ why, kept }) => {
+		const { page, note } = await openSynced();
+		drop();
+		await type(note, "New.");
+		const [op] = await saved();
+		page.close();
+		const persister = createIndexedDbPersister("u", vaultId);
+		const ctrl = new CrdtOpQueueController({
+			channel: () => null,
+			remapId: () => undefined,
+			onDropSurfaced: () => undefined,
+			onLimitSurfaced: () => undefined,
+			persister,
+			mintId: uuid7,
+		});
+		await ctrl.start();
+		// What a rename rolled back by the refusal leaves: the text, at its old path.
+		ctrl.enqueueCreate(OLD(), "mine.md", { from: "old.md" }).catch(() => undefined);
+		ctrl.refuse(why);
+		const during = ctrl.oweText("typed-meanwhile", () => ({ path: "b.md", base: "AA==" }));
+		expect(during !== undefined).toBe(kept);
+		await settle();
+		ctrl.stop();
+		await settle();
+		const left = (await saved()).filter((o) => o.docId === OLD());
+		expect(left).toHaveLength(kept ? 1 : 0);
+		if (kept) {
+			expect(left[0]).toMatchObject({
+				kind: "text",
+				edit: true,
+				payload: { path: "old.md" },
+				base: op?.base,
+			});
+		}
+	});
+
+	it("is not written down again by a timer after another tab signed out", async () => {
+		const { note } = await openSynced();
+		h.hold.add("crdt_msg");
+		await type(note, "New.");
+		markWiped(); // the other tab
+		await act(() => new Promise<void>((r) => setTimeout(r, 3200)));
+		expect(await saved()).toEqual([]);
+	}, 10_000);
 
 	it("reading a stored note is not an edit", async () => {
 		const { page: first } = await openSynced();

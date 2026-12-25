@@ -114,8 +114,11 @@ export default {
 	"Contact support to restore access.": "復旧のため、サポートにお問い合わせください。",
 	"Sending your last changes…": "最終変更を送信しています…",
 	"Sign out and lose these changes?": "ログアウトすると、これらの変更は失われますか？",
+	"Sign out anyway?": "ログアウトしますか？",
 	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
 		"まだ Engram に送信されておらず、このブラウザでのみ保存されています。ログアウトすると削除されます。",
+	"This browser may hold changes that were not sent to Engram yet. Signing out deletes them.":
+		"このブラウザには、Engramにまだ送信されていない変更が含まれている可能性があります。ログアウトすると、それらは削除されます。",
 	Untitled: "タイトルなし",
 	"Sign out anyway": "ログアウトします",
 	"Stay signed in": "ログイン状態を維持します",
@@ -123,7 +126,7 @@ export default {
 	"New note": "新規ノート",
 	Edited: "編集済み",
 	"Renamed or moved": "名前を変更または移動済み",
-	"and {count} more": { other: "および {count} 個以上" },
+	"{count} more notes": { other: "{count} 個のノートを追加" },
 	"Billing history": "支払い履歴",
 	"No transactions yet.": "まだ取引履歴はありません。",
 	Date: "日付",
@@ -529,8 +532,8 @@ export default {
 	"A one-line summary of the note.": "ノートの簡単な概要。",
 	"You've hit your note limit — upgrade to add more.":
 		"ノートの制限に達しました。追加するには、アップグレードしてください。",
-	"{count} changes are not sent yet. They are saved in this browser.": {
-		other: "{count} の変更はまだ送信されていません。このブラウザに保存されています。",
+	"{count} changes saved in this browser, waiting to be sent.": {
+		other: "このブラウザで保存された{count}の変更が、送信待ちです。",
 	},
 	"Link Obsidian Vault": "Obsidian 保管庫へのリンク",
 	"Please sign in to link your Obsidian vault.":

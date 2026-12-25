@@ -232,7 +232,7 @@ export function makeCrdtOpSend(hooks: CrdtSendHooks): (op: CrdtOp) => Promise<Se
 	 *  hold them up; any other failure does. */
 	const sendOwedText = async (op: CrdtOp, ch: CrdtOpChannel): Promise<void> => {
 		try {
-			await ch.sendText?.(op.docId);
+			await ch.sendText?.(op.docId, op.base);
 			op.owesText = false;
 		} catch (err) {
 			const reason = crdtOpFailureReason(err);

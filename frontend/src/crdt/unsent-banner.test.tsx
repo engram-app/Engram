@@ -27,7 +27,9 @@ it("tells after a few seconds that changes are not sent, and goes away once they
 	change([op, { ...op, docId: "b" }]);
 	expect(screen.queryByRole("status")).toBeNull();
 	act(() => vi.advanceTimersByTime(5000));
-	expect(screen.getByRole("status")).toHaveTextContent("2 changes are not sent yet.");
+	expect(screen.getByRole("status")).toHaveTextContent(
+		"2 changes saved in this browser, waiting to be sent",
+	);
 	change([]);
 	expect(screen.queryByRole("status")).toBeNull();
 	change([op]); // starts over

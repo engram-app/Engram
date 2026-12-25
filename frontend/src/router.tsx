@@ -5,6 +5,7 @@ import AuthGuard from "./auth/auth-guard";
 import CatchAllRoute from "./auth/catch-all-route";
 import SignInPage from "./auth/sign-in";
 import SignUpPage from "./auth/sign-up";
+import { UnsentCheckHost } from "./auth/unsent-check";
 import { UpgradeDialogProvider } from "./billing/upgrade-dialog-provider";
 import type { EngramConfig } from "./config";
 import LoadingScreen from "./layout/loading-screen";
@@ -107,6 +108,7 @@ function RootLayout() {
 	return (
 		<UpgradeDialogProvider>
 			<Outlet />
+			<UnsentCheckHost />
 		</UpgradeDialogProvider>
 	);
 }

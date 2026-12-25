@@ -112,8 +112,11 @@ export default {
 	"Contact support to restore access.": "Hubungi dukungan untuk memulihkan akses.",
 	"Sending your last changes…": "Mengirim perubahan terakhir Anda…",
 	"Sign out and lose these changes?": "Keluar dan hilangkan perubahan ini?",
+	"Sign out anyway?": "Keluar tetap?",
 	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
 		"Perubahan tersebut belum dikirim ke Engram dan hanya ada di browser ini. Keluar akan menghapusnya.",
+	"This browser may hold changes that were not sent to Engram yet. Signing out deletes them.":
+		"Browser ini mungkin menyimpan perubahan yang belum dikirim ke Engram. Keluar akan menghapus perubahan tersebut.",
 	Untitled: "Tanpa judul",
 	"Sign out anyway": "Keluar saja",
 	"Stay signed in": "Tetap masuk",
@@ -121,7 +124,7 @@ export default {
 	"New note": "Catatan baru",
 	Edited: "Diedit",
 	"Renamed or moved": "Diganti nama atau dipindahkan",
-	"and {count} more": { other: "dan {count} lainnya" },
+	"{count} more notes": { other: "{count} catatan lagi" },
 	"Billing history": "Riwayat pembayaran",
 	"No transactions yet.": "Belum ada transaksi.",
 	Date: "Tanggal",
@@ -531,8 +534,8 @@ export default {
 	"A one-line summary of the note.": "Ringkasan satu baris dari catatan tersebut.",
 	"You've hit your note limit — upgrade to add more.":
 		"Anda telah mencapai batas catatan — tingkatkan untuk menambahkan lebih banyak.",
-	"{count} changes are not sent yet. They are saved in this browser.": {
-		other: "Perubahan {count} belum dikirim. Mereka disimpan di browser ini.",
+	"{count} changes saved in this browser, waiting to be sent.": {
+		other: "{count} perubahan disimpan di browser ini, menunggu untuk dikirim.",
 	},
 	"Link Obsidian Vault": "Tautkan Obsidian Vault",
 	"Please sign in to link your Obsidian vault.":

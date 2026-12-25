@@ -122,12 +122,21 @@ async function recoverLineage(noteId: string, serverGen: number): Promise<void> 
 	if (serverGen === localGen || session !== s) {
 		return;
 	}
-	const update = await s.manager.encodeStateAsUpdate(noteId);
-	const text = doc.getText("content").toString();
+	let sent = Y.snapshot(doc);
 	let reply: RebaseReply = { ok: false, reason: "busy" };
 	for (let attempt = 0; attempt < REBASE_MAX_ATTEMPTS; attempt++) {
-		reply = await rebase(noteId, localGen, toB64(update));
-		if (reply.ok || !["busy", "rate_limited", "timeout"].includes(reply.reason)) {
+		sent = Y.snapshot(doc);
+		reply = await rebase(noteId, localGen, toB64(Y.encodeStateAsUpdate(doc)));
+		if (session !== s) {
+			return;
+		}
+		if (reply.ok) {
+			if (Y.equalSnapshots(sent, Y.snapshot(doc))) {
+				break;
+			}
+			continue; // typed since: the server takes the same doc again, and only adds that
+		}
+		if (!["busy", "rate_limited", "timeout"].includes(reply.reason)) {
 			break;
 		}
 		await sleep(Math.min(1000 * 2 ** attempt, 30_000));
@@ -140,6 +149,9 @@ async function recoverLineage(noteId: string, serverGen: number): Promise<void> 
 		`lineage recovery note=${noteId} gen ${localGen}->${serverGen} result=${reply.ok ? reply.outcome : reply.reason}`,
 	);
 	if (reply.ok) {
+		if (!Y.equalSnapshots(sent, Y.snapshot(doc))) {
+			return; // still typing: keep the doc, the next stale reply starts over
+		}
 		await adopt(s, noteId, reply.gen);
 		return;
 	}
@@ -156,7 +168,7 @@ async function recoverLineage(noteId: string, serverGen: number): Promise<void> 
 					"crdt",
 					`lineage: server is at gen ${reply.gen}, behind note=${noteId} gen ${localGen}; adopting`,
 				);
-				await keepTextThenAdopt(s, noteId, text, reply.gen);
+				await keepTextThenAdopt(s, noteId, doc, reply.gen);
 				return;
 			}
 			// The doc already IS the current lineage (its generation record was
@@ -168,7 +180,7 @@ async function recoverLineage(noteId: string, serverGen: number): Promise<void> 
 			return;
 		case "lineage_expired":
 		case "frame_too_large":
-			await keepTextThenAdopt(s, noteId, text, reply.gen ?? serverGen);
+			await keepTextThenAdopt(s, noteId, doc, reply.gen ?? serverGen);
 			return;
 		default:
 			// busy past the budget, not found, or an unknown reply: keep the doc.
@@ -182,11 +194,15 @@ async function recoverLineage(noteId: string, serverGen: number): Promise<void> 
 async function keepTextThenAdopt(
 	s: Session,
 	noteId: string,
-	text: string,
+	doc: Y.Doc,
 	gen: number,
 ): Promise<void> {
+	const text = doc.getText("content").toString();
 	if (text.trim() !== "" && conflictCopy) {
 		await conflictCopy(noteId, text);
+		if (session !== s || doc.getText("content").toString() !== text) {
+			return; // typed since: keep the doc, the next stale reply copies all of it
+		}
 	}
 	await adopt(s, noteId, gen);
 }

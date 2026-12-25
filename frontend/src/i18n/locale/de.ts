@@ -117,8 +117,11 @@ export default {
 		"Kontaktiere den Support, um den Zugriff wiederherzustellen.",
 	"Sending your last changes…": "Deine letzten Änderungen werden gesendet…",
 	"Sign out and lose these changes?": "Abmelden und diese Änderungen verlieren?",
+	"Sign out anyway?": "Trotzdem abmelden?",
 	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
 		"Sie wurden noch nicht an Engram gesendet und befinden sich nur in diesem Browser. Beim Abmelden werden sie gelöscht.",
+	"This browser may hold changes that were not sent to Engram yet. Signing out deletes them.":
+		"Dieser Browser könnte Änderungen enthalten, die noch nicht an Engram gesendet wurden. Abmelden löscht sie.",
 	Untitled: "Ohne Titel",
 	"Sign out anyway": "Trotzdem abmelden",
 	"Stay signed in": "Angemeldet bleiben",
@@ -126,7 +129,7 @@ export default {
 	"New note": "Neue Notiz",
 	Edited: "Bearbeitet",
 	"Renamed or moved": "Umbenannt oder verschoben",
-	"and {count} more": { one: "und {count} weitere", other: "und {count} weitere" },
+	"{count} more notes": { one: "{count} weitere Notiz", other: "{count} weitere Notizen" },
 	"Billing history": "Abrechnungshistorie",
 	"No transactions yet.": "Noch keine Transaktionen.",
 	Date: "Datum",
@@ -549,10 +552,9 @@ export default {
 	"A one-line summary of the note.": "Eine kurze Zusammenfassung der Notiz.",
 	"You've hit your note limit — upgrade to add more.":
 		"Du hast dein Notizlimit erreicht — aktualisiere dein Abonnement, um mehr hinzuzufügen.",
-	"{count} changes are not sent yet. They are saved in this browser.": {
-		one: "{count} Änderung wurde noch nicht gesendet. Sie ist in diesem Browser gespeichert.",
-		other:
-			"{count} Änderungen wurden noch nicht gesendet. Sie werden in diesem Browser gespeichert.",
+	"{count} changes saved in this browser, waiting to be sent.": {
+		one: "{count} Änderung gespeichert, wartet auf Übertragung.",
+		other: "{count} Änderungen in diesem Browser gespeichert, warten auf den Versand.",
 	},
 	"Link Obsidian Vault": "Obsidian Vault verknüpfen",
 	"Please sign in to link your Obsidian vault.":

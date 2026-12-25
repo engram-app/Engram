@@ -313,19 +313,30 @@ function sendCrdtRebase(
 	});
 }
 
-/** What to report for text the server refused with `err`. If the note was compacted,
- *  that is fixed meanwhile and the text counts as not sent yet: the next try has
- *  the new lineage. */
-function recoverIfStale(noteId: string, err: unknown): unknown {
-	if (!(err instanceof CrdtOpError && ["lineage_stale", "room_unavailable"].includes(err.reason))) {
-		return err;
-	}
-	const { reply } = err;
+/** Starts the recovery if the server refused text because the doc here is of another
+ *  lineage. False if that is not why.
+ *
+ *  `lineage_stale`: the note was compacted, and the text was NOT applied.
+ *  `room_unavailable` with a generation: this doc is AHEAD of the room, which was
+ *  bound just before a compaction (a retry heals it) or comes from a database restored
+ *  from before one (it never will). Recovery asks the row which. */
+function startLineageRecovery(noteId: string, reply: unknown): boolean {
 	if (!(typeof reply === "object" && reply && "gen" in reply && typeof reply.gen === "number")) {
-		return err;
+		return false;
+	}
+	if (!["lineage_stale", "room_unavailable"].includes(reasonOf(reply))) {
+		return false;
 	}
 	crdtHandleLineageStale(noteId, reply.gen);
-	return new CrdtOpError("room_unavailable", err.event);
+	return true;
+}
+
+/** What to report for text the server refused with `err`. If that is being recovered
+ *  from, the text counts as not sent yet: the next try has the new lineage. */
+function retryIfRecovering(noteId: string, err: unknown): unknown {
+	return err instanceof CrdtOpError && startLineageRecovery(noteId, err.reply)
+		? new CrdtOpError("room_unavailable", err.event)
+		: err;
 }
 
 /** The local text of a note whose old lineage the server no longer holds, kept
@@ -792,17 +803,8 @@ export async function connectChannel({
 						"crdt",
 						`crdt_msg push rejected note=${docId} reason=${resp?.reason ?? "unknown"}`,
 					);
-					if (resp?.reason === "lineage_stale" && typeof resp.gen === "number") {
-						// The note was compacted to a newer lineage: the frame was NOT
-						// applied, and re-sending it never will be. Rebase, then reset.
-						crdtHandleLineageStale(docId, resp.gen);
-						return;
-					}
-					if (resp?.reason === "room_unavailable" && typeof resp.gen === "number") {
-						// This doc is AHEAD of the room: a room bound just before a
-						// compaction (the retry below heals it) or a database restored
-						// from before one (it never will). Recovery asks the row which.
-						crdtHandleLineageStale(docId, resp.gen);
+					if (startLineageRecovery(docId, resp) && resp?.reason === "lineage_stale") {
+						return; // re-sending this frame never helps
 					}
 					if (resp?.reason === "frame_too_large") {
 						// Retrying would re-send the same oversized diff and loop.
@@ -878,7 +880,7 @@ export async function connectChannel({
 							const key = frame && `${frame.gen}:${frame.b64}`;
 							if (frame && key !== partSent.get(id)) {
 								await pushRequest(ch, "crdt_msg", { doc_id: id, ...frame }).catch((err) => {
-									throw recoverIfStale(id, err);
+									throw retryIfRecovering(id, err);
 								});
 							}
 							if (unread) {
@@ -969,15 +971,16 @@ export async function connectChannel({
 	const queue = opQueue;
 	const edits = new UnsentEdits({
 		isLive: () => opsLive,
-		owe: (id, before, delayMs) =>
+		owe: (id, before, when) =>
 			queue.oweText(
 				id,
 				() => ({
 					path: readTree()?.notes.find((n) => n.id === id)?.path ?? "",
 					base: toB64(encodeStateVector(before)),
 				}),
-				delayMs,
+				when,
 			),
+		postpone: (op, delayMs) => queue.postpone(op, delayMs),
 		withdraw: (op) => queue.withdraw(op),
 	});
 	unsentEdits = edits;

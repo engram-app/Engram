@@ -151,6 +151,55 @@ describe("lineage recovery", () => {
 		expect(h!.ytext.toString()).toBe("");
 	});
 
+	it("text typed while the rebase is under way is carried over too", async () => {
+		const id = nextId();
+		const carried: string[] = [];
+		const rebase = vi.fn(async (_id: string, _gen: number, b64: string) => {
+			const got = new Y.Doc();
+			Y.applyUpdate(
+				got,
+				Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)),
+			);
+			carried.push(got.getText("content").toString());
+			if (carried.length === 1) {
+				(await openDoc(id))!.ytext.insert(5, "Two.");
+			}
+			return { ok: true, gen: 3, outcome: "rebased" } as const;
+		});
+		startCrdtSession({ vaultId: "v", push: () => {}, rebase });
+		(await openDoc(id))!.ytext.insert(0, "One. ");
+		handleLineageStale(id, 3);
+		await __lineageRecovery(id);
+		expect(carried).toEqual(["One. ", "One. Two."]);
+		expect((await openDoc(id))!.ytext.toString()).toBe("");
+	});
+
+	it("typing that does not pause keeps the doc, for the next try", async () => {
+		const id = nextId();
+		const rebase = vi.fn(async () => {
+			(await openDoc(id))!.ytext.insert(0, "x");
+			return { ok: true, gen: 3, outcome: "rebased" } as const;
+		});
+		startCrdtSession({ vaultId: "v", push: () => {}, rebase });
+		(await openDoc(id))!.ytext.insert(0, "One.");
+		handleLineageStale(id, 3);
+		await __lineageRecovery(id);
+		expect((await openDoc(id))!.ytext.toString()).toMatch(/^x+One\.$/u);
+	});
+
+	it("text typed while the conflict copy is made is not dropped", async () => {
+		const id = nextId();
+		const keepConflictCopy = vi.fn(async () => {
+			(await openDoc(id))!.ytext.insert(0, "x");
+		});
+		const rebase = async () => ({ ok: false, reason: "lineage_expired", gen: 3 }) as const;
+		startCrdtSession({ vaultId: "v", push: () => {}, rebase, keepConflictCopy });
+		(await openDoc(id))!.ytext.insert(0, "One.");
+		handleLineageStale(id, 3);
+		await __lineageRecovery(id);
+		expect((await openDoc(id))!.ytext.toString()).toBe("xOne.");
+	});
+
 	it("lineage_expired keeps the local text as a conflict copy, then adopts", async () => {
 		const { id, keepConflictCopy, resets } = await staleSession({
 			ok: false,

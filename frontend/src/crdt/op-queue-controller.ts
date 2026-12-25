@@ -35,6 +35,9 @@ import {
 } from "./op-queue";
 import type { Persister } from "./op-queue-persist";
 
+/** The one join refusal that cannot end. */
+const ACCOUNT_GONE = "account_deleted";
+
 interface Deferred<T> {
 	resolve: (v: T) => void;
 	reject: (e: unknown) => void;
@@ -148,6 +151,7 @@ export class CrdtOpQueueController {
 				if (!this.isCurrent(op)) {
 					return; // a newer op took over, and its caller is the one waiting
 				}
+				op.again = undefined; // refused for good, whatever was typed since
 				const claimed = this.settleReject(op.docId, new CrdtOpError(reason, opEvent(op)));
 				const kept = { [STALE_OP]: "stale", [UNSURE_OP]: "unsure" } as const;
 				const why = reason === STALE_OP || reason === UNSURE_OP ? kept[reason] : "terminal";
@@ -275,10 +279,42 @@ export class CrdtOpQueueController {
 	 * the refusal reason (the mutations roll back) and reject new ones at once
 	 * until a join succeeds. The ops are discarded, not kept for later: their
 	 * callers already rolled back, so a later delivery would be a ghost write.
+	 * Text is kept: nothing rolls that back, and the refusal can end (new terms
+	 * accepted, account no longer suspended). Not if the account is gone.
 	 */
 	refuse(reason: string): void {
 		this.refusedReason = reason;
-		this.queue.dropAll("refused");
+		this.queue.dropAll("refused", (op) => (reason === ACCOUNT_GONE ? null : this.textOwedBy(op)));
+	}
+
+	/** What is left of `op` without the change its caller rolled back. */
+	private textOwedBy(op: CrdtOp): CrdtOp | null {
+		if (op.kind === "text") {
+			return op;
+		}
+		if (op.genesis || !(op.owesText || op.textFirst)) {
+			return null;
+		}
+		const path = op.from?.[0] ?? opPath(op) ?? "";
+		return this.textOp(op.docId, path, op);
+	}
+
+	private textOp(
+		docId: string,
+		path: string,
+		{ edit, base }: Pick<CrdtOp, "edit" | "base">,
+	): CrdtOp {
+		return {
+			id: this.mintId(),
+			kind: "text",
+			edit,
+			base,
+			docId,
+			payload: { path },
+			scope: this.scope,
+			enqueuedAt: this.now(),
+			attempts: 0,
+		};
 	}
 
 	/** The join was accepted: hold ops again (the handshake may still be
@@ -373,43 +409,38 @@ export class CrdtOpQueueController {
 
 	/** Note down that the server may lack an edit to a note, so it is sent also if
 	 *  the note is never opened again. Nothing waits for it. The op made for this,
-	 *  or undefined if what is queued already covers it. */
+	 *  or undefined if what is queued already covers it. `typedNow` is false if a
+	 *  timer or an answer asks: after a sign-out in another tab only a key press
+	 *  counts as going on here. */
 	oweText(
 		docId: string,
 		what: () => { path: string; base: string },
-		delayMs = 0,
+		{ delayMs = 0, typedNow = true } = {},
 	): CrdtOp | undefined {
-		if (this.refusedReason !== null) {
+		if (this.refusedReason === ACCOUNT_GONE) {
 			return undefined;
 		}
 		if (this.endIfWiped()) {
+			if (!typedNow) {
+				return undefined;
+			}
 			this.persister.renew();
 		}
 		const queued = this.queue.get(docId);
-		// Text is read when it is sent, so one op covers all typed until then. One on
-		// its way may have been read already.
-		const onItsWay = this.queue.isFlushing() && this.sending === queued;
-		const covered =
-			queued &&
-			(queued.kind === "delete" ||
-				queued.genesis ||
-				queued.owesText ||
-				(queued.kind === "text" && !onItsWay));
-		if (covered) {
+		if (queued?.kind === "text") {
+			// Text is read when it is sent, so one op covers all typed until then. One
+			// on its way may have been read already. It is not replaced: a new op would
+			// know nothing of its failures, nor of the edits it was made for.
+			if (this.queue.isFlushing() && this.sending === queued) {
+				queued.again = true;
+			}
+			return undefined;
+		}
+		if (queued && (queued.kind === "delete" || queued.genesis || queued.owesText)) {
 			return undefined;
 		}
 		const { path, base } = what();
-		const op: CrdtOp = {
-			id: this.mintId(),
-			kind: "text",
-			edit: true,
-			docId,
-			payload: { path },
-			base,
-			scope: this.scope,
-			enqueuedAt: this.now(),
-			attempts: 0,
-		};
+		const op = this.textOp(docId, path, { edit: true, base });
 		this.queue.owe(op, delayMs);
 		if (delayMs === 0) {
 			this.kickTick();
@@ -421,6 +452,11 @@ export class CrdtOpQueueController {
 	sendNow(): void {
 		this.queue.hurry();
 		this.kickTick();
+	}
+
+	/** The server is answering, only slowly: leave it more time. */
+	postpone(op: CrdtOp, delayMs: number): void {
+		this.queue.postpone(op, delayMs);
 	}
 
 	/** The server has the edit after all. */
@@ -496,20 +532,11 @@ export class CrdtOpQueueController {
 
 	/** The note exists; the text typed before that is a delivery of its own, saved
 	 *  like any other, so a page closed right now still sends it later. */
-	private queueText({ docId, payload, genesis, owesText, edit }: CrdtOp): void {
+	private queueText({ docId, payload, genesis, owesText, edit, base }: CrdtOp): void {
 		if (!(genesis || owesText)) {
 			return;
 		}
-		this.queue.follow({
-			id: this.mintId(),
-			kind: "text",
-			docId,
-			payload,
-			edit,
-			scope: this.scope,
-			enqueuedAt: this.now(),
-			attempts: 0,
-		});
+		this.queue.follow(this.textOp(docId, opPath({ payload }) ?? "", { edit, base }));
 		this.kickAfterFlush();
 	}
 

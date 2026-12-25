@@ -37,7 +37,10 @@ function supersede(prev: CrdtOp, next: CrdtOp): CrdtOp | null {
 	if (next.kind === "text") {
 		if (prev.kind === "create") {
 			// What is owed is an edit only if nothing of a new note was owed before.
-			prev.edit = prev.genesis || prev.owesText ? prev.edit : next.edit;
+			if (!(prev.genesis || prev.owesText)) {
+				prev.edit = next.edit;
+				prev.base = next.base;
+			}
 			prev.owesText = true;
 		}
 		if (prev.kind !== "text") {
@@ -56,10 +59,10 @@ function supersede(prev: CrdtOp, next: CrdtOp): CrdtOp | null {
 		return next;
 	}
 	if (next.kind === "delete") {
-		return { ...next, textFirst };
+		return { ...next, textFirst, base: prev.base };
 	}
 	if (prev.kind === "text") {
-		return { ...next, owesText: true, textFirst, edit: prev.edit };
+		return { ...next, owesText: true, textFirst, edit: prev.edit, base: prev.base };
 	}
 	// A rename of a note not created yet IS its create, at the new path. `prev`
 	// may have reached the server without an answer, so its path is one the
@@ -71,6 +74,7 @@ function supersede(prev: CrdtOp, next: CrdtOp): CrdtOp | null {
 		owesText: next.owesText || prev.owesText,
 		textFirst,
 		edit: prev.edit,
+		base: prev.base,
 		from: [
 			...new Set([
 				...(prev.from ?? []),
@@ -107,6 +111,8 @@ export interface CrdtOp {
 	edit?: boolean;
 	/** Edit only: the text before its first unsent change (a base64 state vector). */
 	base?: string;
+	/** Text only: more was typed while it was being sent, so it is sent once more. */
+	again?: boolean;
 	/** A rename, move or delete that must not overtake the text still owed. */
 	textFirst?: boolean;
 	/** Rename or move: the paths the note can have if nobody else moved it. */
@@ -287,7 +293,7 @@ export class CrdtOpQueue {
 		this.entries.clear();
 		const now = this.now();
 		for (const op of ops) {
-			this.put({ ...op, enqueuedAt: now, attempts: 0, held: true });
+			this.put({ ...op, enqueuedAt: now, attempts: 0, held: true, again: undefined });
 		}
 		for (const { op } of fresh) {
 			this.put(op);
@@ -295,12 +301,19 @@ export class CrdtOpQueue {
 		this.onChange?.();
 	}
 
-	/** Drop every pending op (onDrop with `reason`) and persist the empty queue. */
-	dropAll(reason: DropReason): void {
+	/** Drop every pending op (onDrop with `reason`), or put in its place what
+	 *  `keep` makes of it, and persist what is left. */
+	dropAll(reason: DropReason, keep: (op: CrdtOp) => CrdtOp | null = () => null): void {
 		const ops = this.pending();
 		this.entries.clear();
 		for (const op of ops) {
-			this.onDrop?.(op, reason);
+			const kept = keep(op);
+			if (kept) {
+				this.entries.set(kept.docId, { op: kept, nextAttemptAt: 0 });
+			}
+			if (kept !== op) {
+				this.onDrop?.(op, reason);
+			}
 		}
 		this.schedulePersist();
 	}
@@ -343,6 +356,14 @@ export class CrdtOpQueue {
 			entry.nextAttemptAt = this.now() + delayMs;
 		}
 		this.schedulePersist();
+	}
+
+	/** Not before `delayMs` from now, if it is still the pending op. */
+	postpone({ docId, id }: Pick<CrdtOp, "docId" | "id">, delayMs: number): void {
+		const entry = this.entries.get(docId);
+		if (entry?.op.id === id) {
+			entry.nextAttemptAt = this.now() + delayMs;
+		}
 	}
 
 	/** Everything is due now, also what was waiting after a failure. */
@@ -557,7 +578,11 @@ export class CrdtOpQueue {
 		if (this.entries.get(docId) !== entry) {
 			return;
 		}
-		if (result === "ok") {
+		if (result === "ok" && entry.op.again) {
+			entry.op.again = undefined;
+			entry.op.attempts = 0;
+			entry.nextAttemptAt = 0;
+		} else if (result === "ok") {
 			this.entries.delete(docId);
 			this.stuckTold &&= this.entries.size > 0;
 			this.onAck?.(entry.op);

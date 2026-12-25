@@ -6,7 +6,7 @@ import { useT } from "@/i18n/locale-provider";
 import { notify } from "@/lib/notify";
 import { serverErrorMessage } from "@/lib/server-error";
 import { api } from "../../api/client";
-import { useUnsentCheck } from "../../auth/unsent-check";
+import { mayLeave } from "../../auth/unsent-check";
 import { useAuthAdapter } from "../../auth/use-auth-adapter";
 import { ROUTES } from "../../routes";
 import { SettingsSectionCard } from "./section-card";
@@ -14,7 +14,6 @@ import { SettingsSectionCard } from "./section-card";
 export function PasswordSectionLocal() {
 	const { t } = useT();
 	const { logout } = useAuthAdapter();
-	const unsent = useUnsentCheck();
 	const navigate = useNavigate();
 	const [oldPw, setOldPw] = useState("");
 	const [newPw, setNewPw] = useState("");
@@ -38,7 +37,7 @@ export function PasswordSectionLocal() {
 		setSubmitting(true);
 		try {
 			// Before the change: that ends this session, and nothing can be sent after it.
-			if (!(await unsent.mayLeave())) {
+			if (!(await mayLeave())) {
 				return;
 			}
 			await api.post("/auth/password/change", { old_password: oldPw, new_password: newPw });
@@ -57,7 +56,6 @@ export function PasswordSectionLocal() {
 			title={t("Password")}
 			description={t("Changing your password signs you out on all devices.")}
 		>
-			{unsent.dialog}
 			<form onSubmit={onSubmit} className="space-y-3">
 				<label className="block font-medium text-foreground text-sm">
 					{t("Current password")}
