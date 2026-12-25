@@ -41,6 +41,7 @@ const { channelHandlers, socketChannel, socketConnect, socketDisconnect, socketC
 				connect: socketConnect,
 				channel: socketChannel,
 				disconnect: socketDisconnect,
+				onError: vi.fn(),
 			});
 		});
 		return { channelHandlers, socketChannel, socketConnect, socketDisconnect, socketCtor };

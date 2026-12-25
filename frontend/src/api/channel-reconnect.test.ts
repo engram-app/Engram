@@ -126,6 +126,31 @@ describe("token refresh on reconnect", () => {
 		expect(socket.connect).toHaveBeenCalledTimes(1); // only the initial connect
 	});
 
+	it("does not bounce the socket when a newer token already arrived", async () => {
+		await connectChannel({
+			userId: "u1",
+			vaultId: "v1",
+			getToken: async () => "tok-A",
+			queryClient,
+			t: englishT,
+		});
+		const socket = sockets[0]!;
+
+		let release!: (t: string) => void;
+		const slow = reconnectWithFreshToken(
+			() =>
+				new Promise<string>((r) => {
+					release = r;
+				}),
+		);
+		await reconnectWithFreshToken(async () => "tok-NEW");
+		release("tok-OLD");
+		await slow;
+
+		expect(socket.opts.authToken()).toBe("tok-NEW");
+		expect(socket.disconnect).toHaveBeenCalledTimes(1);
+	});
+
 	it("does not revive an orphaned socket if a teardown lands during phoenix's async close", async () => {
 		await connectChannel({
 			userId: "u1",

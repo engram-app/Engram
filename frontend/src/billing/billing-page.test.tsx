@@ -50,6 +50,7 @@ const { channelHandlers, socketCtor } = vi.hoisted(() => {
 			connect: vi.fn(),
 			channel: vi.fn(() => channelMock),
 			disconnect: vi.fn(),
+			onError: vi.fn(),
 		});
 	});
 	return { channelHandlers, socketCtor };

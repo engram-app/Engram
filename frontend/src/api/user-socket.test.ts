@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { createSocketToken } from "./socket-token";
 import { createUserSocket } from "./user-socket";
 
 // Records what the real phoenix Socket hands its transport, so the test sees
@@ -13,6 +14,8 @@ class RecordingTransport {
 	send() {}
 }
 
+const noMint = async () => null;
+
 const PREFIX = "base64url.bearer.phx.";
 
 function tokenFromProtocols(protocols: string[] | undefined): string | undefined {
@@ -23,7 +26,7 @@ function tokenFromProtocols(protocols: string[] | undefined): string | undefined
 describe("createUserSocket", () => {
 	it("keeps the token out of the URL and sends it as a subprotocol", () => {
 		opened.length = 0;
-		const socket = createUserSocket(() => "secret.jwt-token_value", {
+		const socket = createUserSocket(createSocketToken(noMint, "secret.jwt-token_value"), {
 			transport: RecordingTransport as never,
 		});
 		socket.connect();
@@ -36,15 +39,15 @@ describe("createUserSocket", () => {
 		socket.disconnect();
 	});
 
-	it("reads the latest token on every (re)connect", () => {
+	it("reads the latest token on every (re)connect", async () => {
 		opened.length = 0;
-		let current = "first";
-		const socket = createUserSocket(() => current, {
+		const token = createSocketToken(noMint, "first");
+		const socket = createUserSocket(token, {
 			transport: RecordingTransport as never,
 		});
 		socket.connect();
 		socket.disconnect();
-		current = "second";
+		await token.renew(async () => "second");
 		socket.connect();
 
 		expect(opened.map((o) => tokenFromProtocols(o.protocols))).toEqual(["first", "second"]);
@@ -53,7 +56,7 @@ describe("createUserSocket", () => {
 
 	it("passes other params through in the URL", () => {
 		opened.length = 0;
-		const socket = createUserSocket(() => "t", {
+		const socket = createUserSocket(createSocketToken(noMint, "t"), {
 			params: () => ({ caps: "name_taken" }),
 			transport: RecordingTransport as never,
 		});
