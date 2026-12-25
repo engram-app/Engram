@@ -200,7 +200,8 @@ numbers. Offline, on 542 questions with known answers over 6,307 chunks
 | lite | 75% | 0.983 | 71.0%, was 72.5% | 77.1%, was 77.3% |
 | large | 74% | 0.980 | 72.1%, was 72.7% | 75.8%, was 77.7% |
 
-The differences in the last two columns are within +-2 points. So the live
+In the last two columns 512 is 0.2 to 1.8 points lower, each +-1.7 to 1.9, so a
+loss of up to about 3.5 is not ruled out. So the live
 numbers are held against this profile, not against 100%. They show whether prod
 behaves like that test. They cannot show by themselves that users find less.
 
@@ -208,8 +209,8 @@ behaves like that test. They cannot show by themselves that users find less.
 |---|---|---|
 | Failures | `failed="dense4"` under 1% of at least 300 compares | 1% or more, or clearly more than `failed="dense"` |
 | Coverage | at least 400 `ok` compares (about +-1.5 points on the top 10) | fewer: not measured, wait or raise the share. For a size with only a few accounts, decide on that openly |
-| Top 10 (`meaning`) | `dense4` at 70% or more | under 70% |
-| Closeness | `dense4` at 0.975 or more | under 0.975 |
+| Top 10 (`meaning`) | `dense4` at 70% or more | under 70%, once the kind of searches is checked (below) |
+| Closeness, sizes of 5,000 points and more | `dense4` at 0.975 or more | under 0.975 |
 
 - `fused` has no limit: it was not calibrated. Expect it above `meaning`, because
   the keyword half is the same in both. Under `meaning` is a reason to look.
@@ -219,8 +220,15 @@ behaves like that test. They cannot show by themselves that users find less.
   large account, over the 2 points allowed before that test. Todd chose 4-bit
   knowing that. If 512 stops here, 1,024 at 4-bit is the way back, with no new
   embedding while `dense` exists.
-- **For 25,000 points and more a pass means "no worse than today's search"**, not
-  "finds everything": only the union is measured there.
+- `under_5k` has no closeness limit: a healthy 512 reads 0.97 there, or a little
+  lower.
+- **The kind of search matters.** A healthy 512 finds 74 to 81% of the top 10 on
+  natural questions, but 58 to 70% on exact words, names and quoted phrases. Many
+  of those can pull a healthy size under 70%, so check that before you call it a
+  stop.
+- **For 25,000 points and more a pass means "about as good as a healthy 512"**,
+  measured on the union only, which reads up to about 4 points high when `dense`
+  itself misses many.
 - On a stop, leave `dense4_read` off. `dense4_oversampling` and `dense4_hnsw_ef`
   are at their ceilings already, so there is no setting left to raise.
 
