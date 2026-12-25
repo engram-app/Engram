@@ -27,7 +27,10 @@ export default function ResetPasswordPage() {
 	const [confirm, setConfirm] = useState("");
 	const [error, setError] = useState("");
 	const [loading, setLoading] = useState(false);
-	const [done, setDone] = useState(false);
+	// Tied to the token: a second link opened in this tab does not reload the
+	// page, and must get the form.
+	const [spentToken, setSpentToken] = useState("");
+	const done = spentToken !== "" && spentToken === token;
 
 	async function submit(e: FormEvent) {
 		e.preventDefault();
@@ -54,7 +57,9 @@ export default function ResetPasswordPage() {
 			if (res.ok) {
 				// Spent. Nothing should be able to replay it from this tab.
 				takeCredential("token", RESET_PATH);
-				setDone(true);
+				setSpentToken(token);
+				setPassword("");
+				setConfirm("");
 			} else {
 				const body = await res.json().catch(() => ({}));
 				// 422 invalid_token is the common case — keep the copy non-leaky.

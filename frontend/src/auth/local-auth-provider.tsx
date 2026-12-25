@@ -124,7 +124,7 @@ export default function LocalAuthProvider({ children }: { children: React.ReactN
 	const register = useCallback(
 		async (email: string, password: string, invite?: string, setupToken?: string) => {
 			// Self-host registration may be gated by invite_only mode; if the user
-			// arrived via `/signup?invite=…` we pass the token here so the backend
+			// arrived via `/sign-up#invite=…` we pass the token here so the backend
 			// can atomically redeem it. The first-run admin claim instead needs the
 			// one-time setup token from the server log.
 			const body = {

@@ -12,7 +12,7 @@
  * these tests exist for, and until now this page had no tests at all.
  */
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router";
+import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stashCredential } from "@/auth/credential-handoff";
 import { signInRedirectTarget } from "@/auth/sign-in-redirect";
@@ -41,6 +41,7 @@ function renderPage(entry: string) {
 						<>
 							<ResetPasswordPage />
 							<LocationProbe />
+							<Link to="/reset-password#token=two">other link</Link>
 						</>
 					}
 				/>
@@ -97,6 +98,19 @@ describe("ResetPasswordPage token handling", () => {
 
 		await waitFor(() => expect(fetchMock).toHaveBeenCalled());
 		expect(sentBody(0).token).toBe("query-tok");
+	});
+
+	// Only the fragment changes, so the browser does not reload the page.
+	it("offers the form again for a second link after a finished reset", async () => {
+		renderPage("/reset-password#token=one");
+		await submitPasswords("hunter2hunter2");
+		await screen.findByText("Password updated");
+
+		fireEvent.click(screen.getByText("other link"));
+		expect(await screen.findByLabelText(/new password/iu)).toHaveValue("");
+		await submitPasswords("hunter3hunter3");
+		await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+		expect(sentBody(1).token).toBe("two");
 	});
 
 	it("still submits the token it scrubbed", async () => {

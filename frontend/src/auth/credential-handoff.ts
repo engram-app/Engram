@@ -65,10 +65,10 @@ interface LinkParts {
 }
 
 /** `raw` (a query or a fragment) without its credentials. Left as written when
- *  it has none: a heading anchor is not a param list. */
+ *  it has none: `#code` is a heading anchor, `#code=x` is a credential. */
 function withoutCredentials(raw: string, lead: "?" | "#"): string {
 	const params = new URLSearchParams(raw.slice(raw.startsWith(lead) ? 1 : 0));
-	if (!CREDENTIAL_PARAMS.some((name) => params.has(name))) {
+	if (!CREDENTIAL_PARAMS.some((name) => params.getAll(name).some(Boolean))) {
 		return raw;
 	}
 	for (const name of CREDENTIAL_PARAMS) {
