@@ -46,10 +46,12 @@ defmodule Engram.Workers.ResealAttachments do
   @doc "Starts putting files back, while `attachment_reseal_undo` is on."
   @spec start_undo() :: :ok
   def start_undo do
-    if undo?() and not DataMigrations.jobs_in_flight?(__MODULE__),
-      do: {:ok, _} = Oban.insert(new(%{"mode" => "undo"}))
-
-    :ok
+    if undo?() and not DataMigrations.jobs_in_flight?(__MODULE__) do
+      {:ok, _} = Oban.insert(new(%{"mode" => "undo"}))
+      :ok
+    else
+      :ok
+    end
   end
 
   @impl Oban.Worker
@@ -150,7 +152,7 @@ defmodule Engram.Workers.ResealAttachments do
   defp skipped(acc), do: acc.skipped |> Map.values() |> Enum.sum()
 
   defp warn_skipped(args, skipped) do
-    for {reason, n} <- skipped do
+    Enum.each(skipped, fn {reason, n} ->
       Logger.warning(
         "attachment reseal skipped files",
         Metadata.with_category(:warning, :data,
@@ -159,7 +161,7 @@ defmodule Engram.Workers.ResealAttachments do
           total_count: n
         )
       )
-    end
+    end)
   end
 
   defp outcome({:stopped, _at, acc}), do: {:stopped, acc}

@@ -35,7 +35,7 @@ defmodule Engram.Repo.Migrations.CreateAttachmentResealsExpand do
       old_version_id text,
       old_key_fp bigint,
       new_key text NOT NULL,
-      dek_version integer NOT NULL,
+      dek_version bigint NOT NULL,
       swapped_at timestamptz,
       inserted_at timestamptz NOT NULL DEFAULT now()
     )
