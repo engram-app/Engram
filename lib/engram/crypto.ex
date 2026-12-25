@@ -298,9 +298,9 @@ defmodule Engram.Crypto do
   def get_dek(%User{id: user_id} = user) do
     mark_sensitive()
 
-    case DekCache.get(user_id) do
-      {:ok, dek} ->
-        {:ok, dek}
+    case DekCache.fetch(user_id) do
+      {:ok, dek, generation} ->
+        loaded(user_id, dek, generation)
 
       :miss ->
         load_dek(user, @dek_load_retries)
@@ -313,12 +313,18 @@ defmodule Engram.Crypto do
   # holder, so contention never turns into competing unwraps.
   defp load_dek(user, retries) do
     case DekCache.claim_or_await(user.id) do
-      {:ok, dek} -> {:ok, dek}
+      {:ok, dek, generation} -> loaded(user.id, dek, generation)
       {:error, _} = err -> err
       {:claimed, token} -> load_claimed(user, token)
       :retry when retries > 0 -> load_dek(user, retries - 1)
       :retry -> {:error, :dek_load_contended}
     end
+  end
+
+  # A gated write is refused if the key moved since (`RotationGate`).
+  defp loaded(user_id, dek, generation) do
+    :ok = Engram.Crypto.RotationGate.key_loaded(user_id, generation)
+    {:ok, dek}
   end
 
   # Claim BEFORE reading the blob: a flip that commits after the read
@@ -347,45 +353,56 @@ defmodule Engram.Crypto do
   # final flip, and unwrapping that retired blob would put the old DEK back
   # into DekCache for its whole TTL. One query per DekCache miss (hourly).
   # A struct with no row (built, never inserted) keeps its own blob.
-  defp wrapped_dek(%User{id: user_id, encrypted_dek: blob, dek_version: version}) do
+  defp wrapped_dek(%User{id: user_id} = user) do
     case Engram.Repo.one(
-           from(u in User, where: u.id == ^user_id, select: {u.encrypted_dek, u.dek_version}),
+           from(u in User,
+             where: u.id == ^user_id,
+             select: {u.encrypted_dek, u.dek_version, u.dek_generation}
+           ),
            skip_tenant_check: true
          ) do
-      nil -> {blob, version}
+      nil -> {user.encrypted_dek, user.dek_version, user.dek_generation}
       fresh -> fresh
     end
   end
 
-  defp unwrap_and_cache(_user_id, _token, {nil, _version}), do: {:error, :no_dek}
+  defp unwrap_and_cache(_user_id, _token, {nil, _version, _generation}), do: {:error, :no_dek}
 
-  defp unwrap_and_cache(user_id, token, {blob, dek_version}) do
-    # Phase 3 — dispatch unwrap by blob tag, not by Resolver.provider/0.
-    # Lets mixed-state fleets read seamlessly during Local↔KMS backfill
-    # windows. Writes still follow Resolver (see ensure_user_dek/1).
-    case KeyProvider.identify_from_blob(blob) do
-      {:ok, source_provider} ->
-        # T3.5 / M4 — pass user.dek_version + master_key_version so the
-        # provider can gate the `_PREVIOUS` fallback (audit M4).
-        ctx = %{
-          user_id: user_id,
-          dek_version: dek_version,
-          master_key_version: Engram.Crypto.Config.master_key_version()
-        }
-
-        case source_provider.unwrap_dek(blob, ctx) do
-          {:ok, dek} ->
-            _ = DekCache.put_if_claimed(user_id, token, dek)
-            maybe_enqueue_lazy_migration(user_id, source_provider)
-            {:ok, dek}
-
-          {:error, _} = err ->
-            err
-        end
-
-      {:error, :unrecognised_blob} ->
-        {:error, :unrecognised_blob}
+  defp unwrap_and_cache(user_id, token, {blob, dek_version, generation}) do
+    with {:ok, dek, source_provider} <- unwrap_blob(user_id, blob, dek_version) do
+      _ = DekCache.put_if_claimed(user_id, token, dek, nil, generation)
+      maybe_enqueue_lazy_migration(user_id, source_provider)
+      loaded(user_id, dek, generation)
     end
+  end
+
+  @doc """
+  The key a rotation saved for this user (`users.encrypted_dek_pending`).
+  Never cached: until the rotation finishes, the user's key is the old one.
+  """
+  @spec open_pending_dek(User.t()) :: {:ok, <<_::256>>} | {:error, term()}
+  def open_pending_dek(%User{id: user_id, encrypted_dek_pending: blob, dek_version: version})
+      when is_binary(blob) do
+    mark_sensitive()
+
+    with {:ok, dek, _provider} <- unwrap_blob(user_id, blob, version), do: {:ok, dek}
+  end
+
+  # Phase 3 — dispatch unwrap by blob tag, not by Resolver.provider/0.
+  # Lets mixed-state fleets read seamlessly during Local↔KMS backfill
+  # windows. Writes still follow Resolver (see ensure_user_dek/1).
+  defp unwrap_blob(user_id, blob, dek_version) do
+    # T3.5 / M4 — pass user.dek_version + master_key_version so the
+    # provider can gate the `_PREVIOUS` fallback (audit M4).
+    ctx = %{
+      user_id: user_id,
+      dek_version: dek_version,
+      master_key_version: Engram.Crypto.Config.master_key_version()
+    }
+
+    with {:ok, provider} <- KeyProvider.identify_from_blob(blob),
+         {:ok, dek} <- provider.unwrap_dek(blob, ctx),
+         do: {:ok, dek, provider}
   end
 
   # Phase 3 — fire-and-forget lazy migration. Never blocks the read path,

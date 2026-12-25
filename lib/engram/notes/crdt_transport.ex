@@ -15,6 +15,7 @@ defmodule Engram.Notes.CrdtTransport do
   import Ecto.Query
 
   alias Engram.{Crypto, Native, Notes, Repo}
+  alias Engram.Crypto.RotationGate
   alias Engram.Logger.Metadata
 
   alias Engram.Notes.{
@@ -233,6 +234,7 @@ defmodule Engram.Notes.CrdtTransport do
              | :note_too_large
              | :missing_dependencies
              | :room_unavailable
+             | :rotation_in_progress
              | {:lineage_stale, non_neg_integer()}}
   def apply_update(
         user,
@@ -272,8 +274,14 @@ defmodule Engram.Notes.CrdtTransport do
       {:error, {:lineage_stale, _current}} = stale ->
         stale
 
-      # ensure_started failure, a room that timed out / died mid-apply, or a
-      # tail append that failed.
+      # A key rotation refuses the append: the client waits it out, a new
+      # handshake would be refused too.
+      {:error, :append_failed} ->
+        if RotationGate.check(user.id) == {:error, :rotation_in_progress},
+          do: {:error, :rotation_in_progress},
+          else: {:error, :room_unavailable}
+
+      # ensure_started failure, or a room that timed out / died mid-apply.
       {:error, _reason} ->
         {:error, :room_unavailable}
     end

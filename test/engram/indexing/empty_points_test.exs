@@ -218,6 +218,25 @@ defmodule Engram.Indexing.EmptyPointsTest do
     assert Enum.all?(points, &(&1["vector"] == %{}))
   end
 
+  # `docs/context/qdrant-4bit-vectors.md`, after step 5.
+  test "with only the 512-number vector left, a rebuild copies it and pays nothing", ctx do
+    note = write(ctx, @content)
+    index(ctx, note)
+    left = Enum.map(1..512, &(&1 / 1))
+    points = Map.new(stored(ctx), &{&1, %{"dense4_512" => left}})
+    assert points != %{}
+    dims = %{"dense4_512" => 512}
+    Store.set(ctx.store, %{vectors: ["dense4_512"], dims: dims, points: points})
+    clear()
+    _ = sent()
+
+    index(ctx, note, rebuild: true)
+
+    assert {[_ | _] = written, 0} = sent()
+    for point <- written, do: assert(point["vector"] == %{"dense4_512" => left})
+    assert Store.points(ctx.store) == points
+  end
+
   test "a marked row never passes for a stored vector: the dense chunk is embedded", ctx do
     note = write(ctx, @content)
     index(ctx, note)

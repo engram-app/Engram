@@ -42,15 +42,24 @@ defmodule Engram.Crypto.DekCache do
 
   @spec get(user_id :: String.t()) :: {:ok, <<_::256>>} | :miss
   def get(user_id) do
+    with {:ok, dek, _generation} <- fetch(user_id), do: {:ok, dek}
+  end
+
+  @doc """
+  `get/1` with the key's generation (`users.dek_generation` when it was
+  loaded), which a gated write compares (`Engram.Crypto.RotationGate`).
+  """
+  @spec fetch(user_id :: String.t()) :: {:ok, <<_::256>>, pos_integer()} | :miss
+  def fetch(user_id) do
     case :ets.lookup(@table, user_id) do
-      [{^user_id, {@pending, _token}, _}] ->
+      [{^user_id, {@pending, _token}, _, _}] ->
         emit_lookup(:miss)
         :miss
 
-      [{^user_id, dek, expires_at}] ->
+      [{^user_id, dek, expires_at, generation}] ->
         if :erlang.system_time(:millisecond) < expires_at do
           emit_lookup(:hit)
-          {:ok, dek}
+          {:ok, dek, generation}
         else
           # T3.3 — eviction of an expired entry must go through the owner
           # process. Foreign processes cannot delete from a :protected ETS
@@ -75,14 +84,14 @@ defmodule Engram.Crypto.DekCache do
   end
 
   @spec put(user_id :: String.t(), dek :: <<_::256>>, ttl_ms :: non_neg_integer() | nil) :: :ok
-  def put(user_id, <<_::256>> = dek, ttl_ms \\ nil) do
+  def put(user_id, <<_::256>> = dek, ttl_ms \\ nil, generation \\ 1) do
     ttl = ttl_ms || Application.get_env(:engram, :dek_cache_ttl_ms, 3_600_000)
     expires_at = :erlang.system_time(:millisecond) + ttl
     # GenServer.call (sync) so callers downstream can rely on the cache
     # being hot before the next read. The audit suggested cast for "writes
     # are rare," but cache-miss is paired with a network unwrap or DB
     # round-trip that already cost ms — one extra GenServer hop is noise.
-    GenServer.call(__MODULE__, {:put, user_id, dek, expires_at})
+    GenServer.call(__MODULE__, {:put, user_id, dek, expires_at, generation})
   end
 
   @doc """
@@ -112,7 +121,7 @@ defmodule Engram.Crypto.DekCache do
   than wait on itself.
   """
   @spec claim_or_await(user_id :: String.t()) ::
-          {:ok, <<_::256>>} | {:claimed, reference()} | {:error, term()} | :retry
+          {:ok, <<_::256>>, pos_integer()} | {:claimed, reference()} | {:error, term()} | :retry
   def claim_or_await(user_id) do
     # ServiceConfig: a test overrides it per process (async-safe).
     await_ms = Engram.ServiceConfig.get(:dek_await_ms, @await_ms)
@@ -142,12 +151,17 @@ defmodule Engram.Crypto.DekCache do
   it loaded for its own operation, but it is not cached. Provisioning
   (`ensure_user_dek/1`) has no race and keeps the unconditional `put/3`.
   """
-  @spec put_if_claimed(String.t(), reference(), <<_::256>>, non_neg_integer() | nil) ::
-          :ok | :stale
-  def put_if_claimed(user_id, token, <<_::256>> = dek, ttl_ms \\ nil) do
+  @spec put_if_claimed(
+          String.t(),
+          reference(),
+          <<_::256>>,
+          non_neg_integer() | nil,
+          pos_integer()
+        ) :: :ok | :stale
+  def put_if_claimed(user_id, token, <<_::256>> = dek, ttl_ms \\ nil, generation \\ 1) do
     ttl = ttl_ms || Application.get_env(:engram, :dek_cache_ttl_ms, 3_600_000)
     expires_at = :erlang.system_time(:millisecond) + ttl
-    GenServer.call(__MODULE__, {:put_if_claimed, user_id, token, dek, expires_at})
+    GenServer.call(__MODULE__, {:put_if_claimed, user_id, token, dek, expires_at, generation})
   end
 
   @spec invalidate(user_id :: String.t()) :: :ok
@@ -204,8 +218,8 @@ defmodule Engram.Crypto.DekCache do
   end
 
   @impl true
-  def handle_call({:put, user_id, dek, expires_at}, _from, state) do
-    :ets.insert(@table, {user_id, dek, expires_at})
+  def handle_call({:put, user_id, dek, expires_at, generation}, _from, state) do
+    :ets.insert(@table, {user_id, dek, expires_at, generation})
     {:reply, :ok, settle(state, user_id)}
   end
 
@@ -220,7 +234,7 @@ defmodule Engram.Crypto.DekCache do
     now = :erlang.system_time(:millisecond)
 
     case :ets.lookup(@table, user_id) do
-      [{^user_id, {@pending, token}, expires_at}] when now < expires_at ->
+      [{^user_id, {@pending, token}, expires_at, _}] when now < expires_at ->
         if loader?(state, user_id, token, pid) do
           {token, state} = new_claim(state, user_id, pid)
           {:reply, {:claimed, token}, state}
@@ -228,11 +242,11 @@ defmodule Engram.Crypto.DekCache do
           {:noreply, %{state | waiters: Map.update(state.waiters, user_id, [from], &[from | &1])}}
         end
 
-      [{^user_id, dek, expires_at}] when is_binary(dek) and now < expires_at ->
+      [{^user_id, dek, expires_at, generation}] when is_binary(dek) and now < expires_at ->
         # Filled between the caller's get/1 miss and this call: an unwrap
         # saved, same as a served waiter.
         emit_lookup(:coalesced)
-        {:reply, {:ok, dek}, state}
+        {:reply, {:ok, dek, generation}, state}
 
       _ ->
         {token, state} = new_claim(state, user_id, pid)
@@ -243,7 +257,7 @@ defmodule Engram.Crypto.DekCache do
   @impl true
   def handle_call({:release, user_id, token, reason}, _from, state) do
     case :ets.lookup(@table, user_id) do
-      [{^user_id, {@pending, ^token}, _}] ->
+      [{^user_id, {@pending, ^token}, _, _}] ->
         :ets.delete(@table, user_id)
         {:reply, :ok, settle(state, user_id, {:error, reason})}
 
@@ -253,12 +267,12 @@ defmodule Engram.Crypto.DekCache do
   end
 
   @impl true
-  def handle_call({:put_if_claimed, user_id, token, dek, expires_at}, _from, state) do
+  def handle_call({:put_if_claimed, user_id, token, dek, expires_at, generation}, _from, state) do
     # Check-and-insert in the owner, which serializes it against every
     # invalidate (calls and peer dek_evict messages alike).
     case :ets.lookup(@table, user_id) do
-      [{^user_id, {@pending, ^token}, _}] ->
-        :ets.insert(@table, {user_id, dek, expires_at})
+      [{^user_id, {@pending, ^token}, _, _}] ->
+        :ets.insert(@table, {user_id, dek, expires_at, generation})
         {:reply, :ok, settle(state, user_id)}
 
       _ ->
@@ -297,7 +311,7 @@ defmodule Engram.Crypto.DekCache do
     # Re-check expiry under the owner — another caller may have already
     # refreshed the entry. Only delete if still expired.
     case :ets.lookup(@table, user_id) do
-      [{^user_id, _dek, expires_at}] ->
+      [{^user_id, _dek, expires_at, _}] ->
         if :erlang.system_time(:millisecond) >= expires_at do
           :ets.delete(@table, user_id)
         end
@@ -334,7 +348,7 @@ defmodule Engram.Crypto.DekCache do
   def handle_info({:DOWN, mref, :process, _pid, _reason}, state) do
     case Map.pop(state.loaders, mref) do
       {{user_id, token, _pid}, loaders} ->
-        :ets.match_delete(@table, {user_id, {@pending, token}, :_})
+        :ets.match_delete(@table, {user_id, {@pending, token}, :_, :_})
         {:noreply, settle(%{state | loaders: loaders}, user_id)}
 
       {nil, _} ->
@@ -349,7 +363,7 @@ defmodule Engram.Crypto.DekCache do
   defp new_claim(state, user_id, pid) do
     token = make_ref()
     expires_at = :erlang.system_time(:millisecond) + @pending_ms
-    :ets.insert(@table, {user_id, {@pending, token}, expires_at})
+    :ets.insert(@table, {user_id, {@pending, token}, expires_at, nil})
     state = settle(state, user_id)
     {token, put_in(state.loaders[Process.monitor(pid)], {user_id, token, pid})}
   end
@@ -365,8 +379,8 @@ defmodule Engram.Crypto.DekCache do
   defp settle(state, user_id, empty \\ :retry) do
     current =
       case :ets.lookup(@table, user_id) do
-        [{^user_id, {@pending, token}, _}] -> {:pending, token}
-        [{^user_id, dek, _}] -> {:ok, dek}
+        [{^user_id, {@pending, token}, _, _}] -> {:pending, token}
+        [{^user_id, dek, _, generation}] -> {:ok, dek, generation}
         [] -> empty
       end
 
@@ -406,7 +420,7 @@ defmodule Engram.Crypto.DekCache do
     now = :erlang.system_time(:millisecond)
 
     :ets.foldl(
-      fn {user_id, _dek, expires_at}, _acc ->
+      fn {user_id, _dek, expires_at, _}, _acc ->
         if now >= expires_at, do: :ets.delete(@table, user_id)
         nil
       end,

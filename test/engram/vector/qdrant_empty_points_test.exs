@@ -45,10 +45,10 @@ defmodule Engram.Vector.QdrantEmptyPointsTest do
     empty = for _ <- 1..3, do: upsert(col, %{})
     dense = upsert(col, %{"dense" => vector()})
     turbo = upsert(col, %{})
-    :ok = Qdrant.update_vectors(col, [%{id: turbo, vector: %{"dense4" => vector()}}])
+    :ok = Qdrant.update_vectors(col, [%{id: turbo, vector: %{"dense4_512" => vector()}}])
 
     {:ok, names} = Qdrant.dense_vectors_stored(col)
-    assert names == ["dense", "dense4"]
+    assert names == ["dense", "dense4_512"]
     filter = EmptyPoints.filter(names)
 
     assert {:ok, 3} = Qdrant.count(col, filter)

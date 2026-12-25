@@ -257,3 +257,21 @@
 20261224150000 CREATE POLICY tenant_isolation_attachment_download_copies on public.attachment_download_copies
 20261224150000 CREATE POLICY maintenance_all on public.attachment_download_copies
 20261224150000 GRANT -
+# add_dek_rotation_progress_expand (Engram#3198): two ADD COLUMN, DROP
+# CONSTRAINT IF EXISTS, ADD CONSTRAINT NOT VALID and VALIDATE on users, then
+# the table with RLS, then one CONCURRENTLY index. Object identities NOT yet confirmed by a run.
+20261225010000 ALTER TABLE public.users
+20261225010000 ALTER TABLE public.users
+20261225010000 ALTER TABLE public.users
+20261225010000 ALTER TABLE public.users
+20261225010000 ALTER TABLE public.users
+20261225010000 CREATE TABLE public.dek_rotation_progress
+20261225010000 CREATE INDEX public.dek_rotation_progress_pkey
+20261225010000 ALTER TABLE public.dek_rotation_progress
+20261225010000 ALTER TABLE public.dek_rotation_progress
+20261225010000 ALTER TABLE public.dek_rotation_progress
+20261225010000 CREATE POLICY tenant_isolation_dek_rotation_progress on public.dek_rotation_progress
+20261225010000 CREATE POLICY maintenance_all on public.dek_rotation_progress
+20261225010000 GRANT -
+20261225010000 CREATE FUNCTION public.dek_write_gate(uuid)
+20261225010000 CREATE INDEX public.users_dek_pending

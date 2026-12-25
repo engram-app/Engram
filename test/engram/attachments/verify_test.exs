@@ -332,12 +332,12 @@ defmodule Engram.Attachments.VerifyTest do
          %{user: user, vault: vault} do
       att = pending!(user, vault, "a.png", "bytes")
 
-      assert {:error, :verify_pending} = RotationLock.acquire(user.id)
+      assert {:error, :verify_pending} = RotationLock.acquire(user.id, "sealed")
       requested = Repo.reload!(user, skip_tenant_check: true).dek_rotation_requested_at
       assert %DateTime{} = requested
 
       # The deferral clock is kept, not restarted, by the next deferral.
-      assert {:error, :verify_pending} = RotationLock.acquire(user.id)
+      assert {:error, :verify_pending} = RotationLock.acquire(user.id, "sealed")
       assert Repo.reload!(user, skip_tenant_check: true).dek_rotation_requested_at == requested
 
       assert {:snooze, 60} =
@@ -346,9 +346,8 @@ defmodule Engram.Attachments.VerifyTest do
       assert :ok = run(att)
       assert raw(att.id).verified == true
 
-      assert {:ok, _} = RotationLock.acquire(user.id)
+      assert {:ok, _} = RotationLock.acquire(user.id, "sealed")
       assert is_nil(Repo.reload!(user, skip_tenant_check: true).dek_rotation_requested_at)
-      RotationLock.release(user.id)
     end
 
     test "a verdict while a rotation holds the user snoozes and writes nothing",
@@ -396,7 +395,7 @@ defmodule Engram.Attachments.VerifyTest do
           skip_tenant_check: true
         )
 
-      assert {:error, :verify_pending} = RotationLock.acquire(user.id)
+      assert {:error, :verify_pending} = RotationLock.acquire(user.id, "sealed")
       now = Repo.reload!(user, skip_tenant_check: true).dek_rotation_requested_at
       assert DateTime.diff(now, old, :second) > 16 * 3600
     end

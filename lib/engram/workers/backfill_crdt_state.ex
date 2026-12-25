@@ -163,7 +163,7 @@ defmodule Engram.Workers.BackfillCrdtState do
     case RotationGate.check(user_id) do
       {:error, :rotation_in_progress} -> {:snooze, 60}
       {:error, :user_not_found} -> {:discard, :user_deleted}
-      :ok -> run(user_id, vault_id, cursor)
+      :ok -> RotationGate.run_job(fn -> run(user_id, vault_id, cursor) end)
     end
   end
 

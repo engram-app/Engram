@@ -1,22 +1,25 @@
 defmodule Engram.Vector.DenseVectors do
   @moduledoc """
   Which stored form of the dense vector is written and which is searched, while
-  a collection moves from 16-bit (`dense`) to 4-bit (`dense4`) vectors.
+  a collection moves from 16-bit (`dense`) to 4-bit (`dense4_512`) vectors.
   Runbook: `docs/context/qdrant-4bit-vectors.md`. Every flag is off by default,
   and then nothing here differs from a collection that only ever had `dense`.
 
     * `dense4_write`: every point write carries both (`write_names/1`).
-    * `dense4_read`: searches read `dense4` (`read_name/1`), and only while
-      the fill has verified that no point lacks it.
+    * `dense4_read`: searches read `dense4_512` (`read_name/1`), and only
+      while the fill has verified that no point lacks it.
+
+  The 4-bit vector holds the first 512 numbers of the 16-bit one. Everything
+  sent under a name, stored or searched, goes through `fit/2`.
 
   What the collection HAS decides first, the flags second
   (`Qdrant.dense_vectors/2`): Qdrant answers 400 to a write or search naming a
   vector that is not there. So once `dense` is dropped, no flag can point
   anything at it.
 
-  ## Why a point can lack `dense4`
+  ## Why a point can lack `dense4_512`
 
-  An upsert replaces the whole point, so one written without `dense4` loses it.
+  An upsert replaces the whole point, so one written without it loses it.
   That happens only on a node whose `dense4_write` is off. Such a write first
   starts the fill over (`restart_fill/1`): searches return to `dense` before
   they could miss the point, and the copy waits its 10 minutes again. A node
@@ -35,7 +38,8 @@ defmodule Engram.Vector.DenseVectors do
   @turbo4 QdrantLayout.turbo4()
   @flags [:dense4_add, :dense4_write, :dense4_fill, :dense4_read]
   # `Engram.Workers.FillDense4`'s row, which says whether the copy is complete.
-  @cursor "dense4_fill"
+  # Named after the vector: an older release's row is about another one.
+  @cursor "#{@turbo4}_fill"
 
   @doc "The name of the fill's `Engram.Maintenance.Cursor` row."
   def cursor, do: @cursor
@@ -70,12 +74,25 @@ defmodule Engram.Vector.DenseVectors do
     end
   end
 
-  @doc "`vector` as a caller built it, its dense vector under each of `names`."
+  @doc "`vector` as a caller built it, its dense vector under each of `names`, cut to fit."
   @spec stored(map(), [String.t()]) :: map()
   def stored(%{@float16 => dense} = vector, names),
-    do: vector |> Map.delete(@float16) |> Map.merge(Map.new(names, &{&1, dense}))
+    do: vector |> Map.delete(@float16) |> Map.merge(Map.new(names, &{&1, fit(dense, &1)}))
 
   def stored(vector, _names), do: vector
+
+  @doc """
+  `vector` (a list, or packed float32) as the vector called `name` takes it: the
+  4-bit one takes the first `QdrantLayout.turbo4_dims/1` numbers. A shorter one
+  stays as it is. Not scaled back to length 1: Qdrant does that itself for a
+  cosine vector, on every write and to every query.
+  """
+  @spec fit([number()] | binary(), String.t()) :: [number()] | binary()
+  def fit(vector, @turbo4) when is_binary(vector),
+    do: binary_part(vector, 0, 4 * QdrantLayout.turbo4_dims(div(byte_size(vector), 4)))
+
+  def fit(vector, @turbo4), do: Enum.take(vector, QdrantLayout.turbo4_dims(length(vector)))
+  def fit(vector, _name), do: vector
 
   @doc "The dense vector searches read."
   @spec read_name(String.t()) :: String.t()
@@ -123,10 +140,11 @@ defmodule Engram.Vector.DenseVectors do
 
   @doc """
   1 while this node writes both vectors and has its real flag values, else 0:
-  what the fill asks every node before it copies.
+  what the fill asks every node before it copies. An older release answers its
+  own `dual_writes/0` about another 4-bit vector, hence the new name.
   """
-  @spec dual_writes() :: 0 | 1
-  def dual_writes do
+  @spec dual_writes_512() :: 0 | 1
+  def dual_writes_512 do
     both? = names(Qdrant.collection_name()) == [@float16, @turbo4]
     if both? and flag?(:dense4_write) and Flags.settled?(), do: 1, else: 0
   end

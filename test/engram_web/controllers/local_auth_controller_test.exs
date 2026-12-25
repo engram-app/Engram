@@ -413,18 +413,18 @@ defmodule EngramWeb.LocalAuthControllerTest do
     end
   end
 
-  describe "GET /api/auth/invite/:token" do
+  describe "POST /api/auth/invite/preview" do
     test "previews a valid invite", %{conn: conn} do
       admin = insert(:user, role: "admin")
       {:ok, {raw, _}} = Engram.Invites.create_invite(admin, %{label: "Family"})
-      conn = get(conn, ~p"/api/auth/invite/#{raw}")
+      conn = post(conn, ~p"/api/auth/invite/preview", %{token: raw})
       body = json_response(conn, 200)
       assert body["valid"] == true
       assert body["label"] == "Family"
     end
 
     test "reports invalid for an unknown token (non-enumerating)", %{conn: conn} do
-      conn = get(conn, ~p"/api/auth/invite/garbage")
+      conn = post(conn, ~p"/api/auth/invite/preview", %{token: "garbage"})
       assert json_response(conn, 200)["valid"] == false
     end
   end

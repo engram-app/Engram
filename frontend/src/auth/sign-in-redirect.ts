@@ -1,5 +1,5 @@
 import { ROUTES } from "../routes";
-import { CREDENTIAL_PARAMS, stashCredentialsFrom } from "./credential-handoff";
+import { stashCredentialsFrom, withoutLinkCredentials } from "./credential-handoff";
 
 // Build the sign-in URL for a signed-out user, preserving where they were
 // headed as an encoded `return_to` so the post-login redirect lands them
@@ -12,8 +12,8 @@ import { CREDENTIAL_PARAMS, stashCredentialsFrom } from "./credential-handoff";
  *  `return_to` is round-tripped through the sign-in page and handed to Clerk as
  *  `forceRedirectUrl`, so anything in it sits in the address bar and in history
  *  for the whole login journey, and goes to a third party on the way. The
- *  device code (`/link?code=`) and the password-reset token both arrive that
- *  way, so both are stripped — and stashed first, per credential-handoff, so
+ *  device code (`/link?code=`) and the password-reset token both arrive in a
+ *  link, so both are stripped — and stashed first, per credential-handoff, so
  *  the destination page still gets them. */
 export function signInRedirectTarget(location: {
 	pathname: string;
@@ -24,15 +24,10 @@ export function signInRedirectTarget(location: {
 	// destination page can still use it. Done here rather than at the two call
 	// sites because this function is the single seam every sign-in redirect
 	// passes through — a third caller would otherwise silently drop the code.
-	stashCredentialsFrom(location.search, location.pathname);
+	stashCredentialsFrom(location);
 
-	const params = new URLSearchParams(location.search);
-	for (const key of CREDENTIAL_PARAMS) {
-		params.delete(key);
-	}
-	const search = params.toString();
-	const returnTo = location.pathname + (search ? `?${search}` : "") + location.hash;
-	return authUrlWithReturnTo(ROUTES.SIGN_IN, returnTo);
+	const { pathname, search, hash } = withoutLinkCredentials(location);
+	return authUrlWithReturnTo(ROUTES.SIGN_IN, pathname + search + hash);
 }
 
 /** Attach `return_to` to an auth route, or leave it bare when the destination
@@ -46,7 +41,7 @@ export function signInRedirectTarget(location: {
  *
  *  `returnTo` MUST already be stripped and sanitized — pass the output of
  *  `safeReturnTo`, or a value this module built. Unlike `signInRedirectTarget`
- *  this does NOT stash-and-strip `CREDENTIAL_PARAMS`, so handing it a raw
+ *  this does NOT stash and strip credentials, so handing it a raw
  *  `location.search` would put a device code or reset token into an href and
  *  then into Clerk's hands. Every current caller reads through `safeReturnTo`
  *  first; a new one that skips it is the way that guarantee gets lost. */

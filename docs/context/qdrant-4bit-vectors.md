@@ -1,17 +1,34 @@
 # Context Doc: move the search vectors from 16-bit to 4-bit
 
-_Last verified: 2026-12-23 (code, unit tests and Qdrant v1.19.2 source; `QdrantTurbo4Test` checks it on CI's real Qdrant; not yet run on staging or prod)_
+_Last verified: 2026-12-24 (code and Qdrant v1.19.2 source; `QdrantTurbo4Test` checks it on CI's real Qdrant; the 512-number vector has not run on staging or prod)_
 
 ## What this is
 
 Every Qdrant point stores its meaning vector (1,024 numbers) as `dense`, 16 bits
-a number: 2,048 bytes. Qdrant's `turbo4` type stores the same vector in 516
-bytes. `dense4` is that second vector. The numbers are copied inside Qdrant's
-own data: no Voyage call, no cost, no Qdrant upgrade (needs 1.19.2, prod's
-version).
+a number: 2,048 bytes. `dense4_512` is a second vector: the first 512 of those
+numbers in Qdrant's `turbo4` type, 4 bits each, 260 bytes. The numbers are copied
+inside Qdrant's own data: no Voyage call, no cost, no Qdrant upgrade (needs
+1.19.2, prod's version).
+
+- **Size.** `QdrantLayout.turbo4_dims/1` is the one source: 512, or all numbers
+  of a shorter vector. `DenseVectors.fit/2` cuts everything sent under the name:
+  writes, the fill's copies, search queries.
+- **Why a cut works.** Voyage-4 vectors may be cut to their first 512 numbers.
+  Many self-host models do not allow that: there, keep the flags off unless the
+  model's card says shorter vectors work.
+- **No scaling after the cut.** For a cosine vector Qdrant scales to length 1 on
+  every write (`NamedVectors::preprocess`) and every query
+  (`TurboQueryScorer::new`). `QdrantTurbo4Test` checks both.
+- **The size is in the name** because a stored vector cannot be resized, and the
+  release before this one uses `dense4` for all 1,024 numbers. Each release sees
+  only its own name, so neither sends a wrong size (Qdrant refuses it, 400), also
+  while a deploy runs both. For another size, change the constant: the name
+  follows, and the same steps run again.
 
 Todd chose 4-bit on 2026-12-23, knowing that the evaluation's fixed rule failed
-it on a large account (about 2.5 points of quality lost at `hnsw_ef` 512).
+it on a large account (about 2.5 points of quality lost at `hnsw_ef` 512). He
+locked 512 numbers in November (roadmap D5, D16). The size audit of 2026-12-23
+put that cut at about 1% of top-5 hits.
 
 Every step has its own flag, all off by default. Each step on prod needs its own
 typed yes. Run them on staging first.
@@ -25,18 +42,20 @@ typed yes. Run them on staging first.
 ## Before
 
 1. The new keys are in engram-infra's `service_flags/schema.json`. No flags PR
-   can set them before that.
+   can set them before that. **Every node runs the release that knows
+   `dense4_512` before `dense4_add` goes on**: the release before it would add
+   its own 1,024-number `dense4`.
 2. **Disk.** The add and the move on disk are refused unless the projected peak
    (used + 0.35x the collection) stays under 80%. Prod was at 71% on 2026-12-22,
    so expect a refusal there until the keyword vectors are dropped
    (`qdrant-keyword-vector-drop.md`, estimated 35% after). Without disk numbers
    (`/sys_metrics` exists on Qdrant Cloud only) a collection of 1 GiB or more is
    refused: check the size on staging first.
-3. Extra disk until the delete, estimated for 1.92M points: 1.0 GB of vectors,
-   0.25 GB of binary copies, a second search graph, and dead copies while the
+3. Extra disk until the delete, estimated for 1.92M points: 0.5 GB of vectors,
+   0.12 GB of binary copies (64 bytes each), a second search graph, and dead copies while the
    optimizer catches up. Not measured.
-4. **Memory.** The binary copies stay in RAM (`always_ram`): about 245 MB more
-   for 1.92M points, 6 points of a 4 GiB node, until the delete. The fill stops 5
+4. **Memory.** The binary copies stay in RAM (`always_ram`): about 123 MB more
+   for 1.92M points, 3 points of a 4 GiB node, until the delete. The fill stops 5
    points under the user-write preflight. If it stops for good there, take the
    4-bit vector's memory into account before you raise anything: past the limit
    Qdrant refuses users' writes too.
@@ -47,7 +66,7 @@ One flags PR each. Wait for the "go on when" before the next one.
 
 | # | Flag | What it does | Go on when |
 |---|---|---|---|
-| 1 | `dense4_add: true` | Adds the empty vector | Loki has no `the 4-bit vector was not added`, and `GET /collections/engram_notes` shows `dense4` |
+| 1 | `dense4_add: true` | Adds the empty vector | Loki has no `the 4-bit vector was not added`, and `GET /collections/engram_notes` shows `dense4_512` with `size` 512 |
 | 2 | `dense4_write: true` | Every point write stores both | All tasks have polled it (about 2 minutes) |
 | 3 | `dense4_fill: true` | Moves the empty vector on disk, waits 10 minutes, copies the old points | Loki: `4-bit fill verified: points missing the 4-bit vector = 0` |
 | 4 | `dense4_read: true` | Searches read the 4-bit vector | Quality and p95 latency are accepted, for as long as you want a way back |
@@ -76,10 +95,12 @@ over 75% disk, near the memory limit, or while Qdrant's optimizer is behind.
 | Within 30 minutes of `armed` | remove either drop flag | Cancels the delete |
 | After the delete | none | A paid re-embed, or a restored backup that loses every write since |
 
-**An image rollback below the first release with this feature: set
-`dense4_read: false` and `dense4_fill: false` first.** The older release writes only `dense`, and does not
-take the verification back. When the newer release returns, turn the fill on and
-leave the read off until a new `verified` line: its count finds those points.
+**An image rollback below the first release with `dense4_512`: set
+`dense4_add: false`, `dense4_read: false` and `dense4_fill: false` first.** The
+older release writes only `dense`, does not take the verification back, and with
+`dense4_add` on adds its own 1,024-number `dense4`. When the newer release
+returns, turn the fill on and leave the read off until a new `verified` line: its
+count finds those points.
 
 ## Why no vector is stale or missing
 
@@ -137,14 +158,42 @@ It looks at minute 40 (not at 00, 05, 09 and 10 UTC). Its own refusals:
 | `points_not_counted` | Qdrant did not answer the count |
 
 **Raise the rollback floor first**, as for the keyword drop: every release
-without this feature refuses the collection at boot once `dense` is gone, and
+without `dense4_512` refuses the collection at boot once `dense` is gone, and
 stops indexing (`rollback-floor.md`).
 
-Afterwards the segment cap, a size in KB, holds about four times as many points,
+**Afterwards 512 numbers are all there is.** Vectors used again (an unchanged
+chunk in a rebuild, the average of a merged chunk) are read from `dense4_512` and
+written back: no new embedding. Similar notes average it inside Qdrant. Going
+back to 1,024 numbers, or any size over 512, is a paid re-embed of everything.
+
+**From step 4 on, more searches compare every vector.** Qdrant's full-scan
+threshold (`full_scan_threshold`, 10,000 KB by default) goes by the searched
+vector's own size: up to about 39,000 matching points in a segment at 260 bytes,
+5,000 at the 16-bit vector's 2,048. Below it the search graph is not used and
+`dense4_hnsw_ef` has no effect. Exact, but more work per search. Not measured.
+
+After the delete the threshold for building a graph, also in KB and by a
+segment's largest vector, takes about eight times as many points as well.
+
+Afterwards the segment cap, a size in KB, holds about eight times as many points,
 because Qdrant sizes a segment by its largest vector: the optimizer may merge
 segments, each build taking more RAM. A collection made with `dense4_create` has
 the smaller cap from the start (`QdrantLayout.create_params/3`). Decide on
 lowering prod's `max_segment_size` before the delete.
+
+## Staging's older `dense4`
+
+Staging has a 1,024-number `dense4` from the release before; prod never had one.
+The new release ignores it. Its flags are already on, so `dense4_512` is added,
+filled and verified by itself, and searches read `dense` until then. The fill
+waits until no older node is left. While a deploy runs both releases, a write by
+a new node removes the old `dense4` from that point, so an older node's meaning
+searches can miss it for those minutes.
+
+Once every node runs the new release, delete `dense4` to free its disk and
+memory, from a remote console on staging: `Engram.Vector.Qdrant.drop_vector(
+"obsidian_notes", "dense4", Engram.Vector.Qdrant.server_version())`. Until then the
+metrics count its memory under `dense`.
 
 ## Not proven
 
@@ -158,5 +207,5 @@ lowering prod's `max_segment_size` before the delete.
   Until then Qdrant keeps the vector in RAM, so nothing is copied before it.
 - Moving an EMPTY vector on disk can still make Qdrant rewrite segments. The
   fill's gate waits for it.
-- In the metrics `dense4` is a `component` of its own next to `dense`
+- In the metrics `dense4_512` is a `component` of its own next to `dense`
   (`engram_prom_ex_qdrant_ram_bytes`).

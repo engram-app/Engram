@@ -89,7 +89,7 @@ defmodule Engram.Indexing.VectorCache do
   # Six parameters whatever the row count. Writes nothing while the user's
   # DEK rotation is running or once the DEK version moved past `$6` (nil:
   # no version check), so no row lands under a key being rotated away.
-  # `FOR SHARE` makes the check a lock: `RotationLock.acquire/1` updates the
+  # `FOR SHARE` makes the check a lock: `RotationLock.acquire/2` updates the
   # same users row, so it waits for an in-flight write to commit, and the
   # rotation's scan then sees (and re-keys) that row.
   @put_many_sql """
@@ -301,15 +301,21 @@ defmodule Engram.Indexing.VectorCache do
   re-keyed under its content-hash subkey, from the digest inside the
   ciphertext. No text and no Voyage call. Resumable: a row that already opens
   under the new DEK is skipped, one that opens under neither is dropped (a
-  cache row is only ever worth one embed).
+  cache row is only ever worth one embed). Starts after `walk.after` (a key,
+  hex) and calls `walk.save` with each batch's last key, in the batch's
+  transaction.
   """
-  @spec rotate(String.t(), <<_::256>>, <<_::256>>) :: :ok
-  def rotate(user_id, <<_::256>> = old_dek, <<_::256>> = new_dek) do
+  @spec rotate(String.t(), <<_::256>>, <<_::256>>, %{
+          after: String.t() | nil,
+          save: (String.t() -> :ok)
+        }) :: :ok
+  def rotate(user_id, <<_::256>> = old_dek, <<_::256>> = new_dek, walk) do
     new_content_key = Engram.Crypto.dek_content_hash_key_from_bytes(new_dek)
-    rotate_loop(user_id, old_dek, new_dek, new_content_key, <<>>)
+    after_key = Base.decode16!(walk.after || "")
+    rotate_loop(user_id, old_dek, new_dek, new_content_key, after_key, walk.save)
   end
 
-  defp rotate_loop(user_id, old_dek, new_dek, new_content_key, after_key) do
+  defp rotate_loop(user_id, old_dek, new_dek, new_content_key, after_key, save) do
     rows =
       Repo.with_tenant!(user_id, fn ->
         from(e in Entry,
@@ -322,6 +328,8 @@ defmodule Engram.Indexing.VectorCache do
       end)
 
     if rows != [] do
+      last_key = rows |> List.last() |> elem(0)
+
       {moved, gone} =
         Enum.reduce(rows, {[], []}, fn {key, note_id, ct, nonce}, {moved, gone} ->
           case Envelope.decrypt(ct, nonce, old_dek, aad(user_id, key)) do
@@ -358,10 +366,10 @@ defmodule Engram.Indexing.VectorCache do
         {_, _} =
           Repo.delete_all(from(e in Entry, where: e.user_id == ^user_id and e.key in ^gone))
 
-        :ok
+        save.(Base.encode16(last_key))
       end)
 
-      rotate_loop(user_id, old_dek, new_dek, new_content_key, rows |> List.last() |> elem(0))
+      rotate_loop(user_id, old_dek, new_dek, new_content_key, last_key, save)
     else
       :ok
     end

@@ -15,7 +15,8 @@ defmodule Engram.Vector.QdrantTurbo4Test do
 
   @moduletag :qdrant_integration
 
-  @dims 64
+  # More than the 4-bit vector keeps.
+  @dims 768
   @user_id "11111111-1111-4111-8111-111111111111"
   @points 200
   @opts [user_id: @user_id, limit: 5]
@@ -69,20 +70,22 @@ defmodule Engram.Vector.QdrantTurbo4Test do
   end
 
   defp copies(points),
-    do: for(p <- points, do: %{id: p.id, vector: %{"dense4" => p.vector["dense"]}})
+    do: for(p <- points, do: %{id: p.id, vector: DenseVectors.stored(p.vector, ["dense4_512"])})
+
+  defp first_512(point), do: Enum.take(point.vector["dense"], 512)
+  defp norm(v), do: :math.sqrt(Enum.sum(Enum.map(v, &(&1 * &1))))
 
   defp cosine(a, b) do
     dot = Enum.zip_with(a, b, &(&1 * &2)) |> Enum.sum()
-    norm = fn v -> :math.sqrt(Enum.sum(Enum.map(v, &(&1 * &1)))) end
-    dot / (norm.(a) * norm.(b))
+    dot / (norm(a) * norm(b))
   end
 
   # The drop refuses a collection that is still optimizing.
-  defp drop(col, tries \\ 100) do
-    case Qdrant.drop_vector(col, "dense", Qdrant.server_version()) do
+  defp drop(col, name, tries \\ 100) do
+    case Qdrant.drop_vector(col, name, Qdrant.server_version()) do
       {:error, {:not_settled, _, _}} when tries > 0 ->
         Process.sleep(100)
-        drop(col, tries - 1)
+        drop(col, name, tries - 1)
 
       result ->
         result
@@ -93,7 +96,7 @@ defmodule Engram.Vector.QdrantTurbo4Test do
   # here would pass on a request that prod refuses.
   test "prod's limits are on: an add that asks for more time is refused", %{col: col} do
     assert {:ok, %{status: 400, body: %{"status" => %{"error" => error}}}} =
-             Req.put("#{Engram.QdrantIntegration.url()}/collections/#{col}/vectors/dense4",
+             Req.put("#{Engram.QdrantIntegration.url()}/collections/#{col}/vectors/dense4_512",
                params: [wait: true, timeout: 110],
                json: %{dense: %{size: @dims, distance: "Cosine", datatype: "turbo4"}},
                retry: false
@@ -107,12 +110,12 @@ defmodule Engram.Vector.QdrantTurbo4Test do
     assert :ok = Qdrant.add_turbo4_vector(col)
     assert :ok = Qdrant.add_turbo4_vector(col)
     assert missing(col) == @points
-    assert :ok = Qdrant.put_on_disk(col, "dense4")
+    assert :ok = Qdrant.put_on_disk(col, "dense4_512")
 
     {:ok, info} = Qdrant.collection_info(col)
 
-    assert %{"datatype" => "turbo4", "on_disk" => true} =
-             info["config"]["params"]["vectors"]["dense4"]
+    assert %{"datatype" => "turbo4", "on_disk" => true, "size" => 512} =
+             info["config"]["params"]["vectors"]["dense4_512"]
 
     for page <- Enum.chunk_every(points, 64),
         do: assert(:ok = Qdrant.update_vectors(col, copies(page), DenseVectors.lacks_turbo4()))
@@ -121,33 +124,47 @@ defmodule Engram.Vector.QdrantTurbo4Test do
 
     [first | _] = points
     held = stored(col, first.id)
-    assert cosine(held["dense4"], first.vector["dense"]) > 0.95
+    assert length(held["dense"]) == @dims
+    assert length(held["dense4_512"]) == 512
+    assert cosine(held["dense4_512"], first_512(first)) > 0.95
     query = first.vector["dense"]
 
-    assert {:ok, [%{qdrant_id: id} | _]} =
-             Qdrant.search(col, query, [using: "dense4"] ++ @opts)
+    # The server scales what it stores and what it is asked for to length 1, so
+    # the cut needs no scaling of its own: the numbers sent are about 6.5 long.
+    assert norm(first_512(first)) > 5
+    assert_in_delta norm(held["dense4_512"]), 1, 0.2
+
+    assert {:ok, [%{qdrant_id: id, score: score} | _]} =
+             Qdrant.search(col, query, [using: "dense4_512"] ++ @opts)
 
     assert id == first.id
+    assert_in_delta score, 1, 0.2
 
-    assert :ok = drop(col)
-    assert Map.keys(stored(col, first.id)) == ["dense4"]
+    assert :ok = drop(col, "dense")
+    assert Map.keys(stored(col, first.id)) == ["dense4_512"]
 
     # Another node, which has not read the collection since the drop, reads the
     # vector back to write it again.
     key = {Qdrant.base_url(), col}
     {:ok, {known, at}} = Engram.Cache.get(:qdrant_keyword_vector, key)
-    stale = {%{known | dense: ["dense", "dense4"]}, at}
+    stale = {%{known | dense: ["dense", "dense4_512"]}, at}
     :ok = Engram.Cache.put(:qdrant_keyword_vector, key, stale)
 
     assert {:ok, [%{vector: [_ | _] = back}]} =
              Qdrant.retrieve(col, [first.id], with_vector: true)
 
-    assert cosine(back, query) > 0.95
+    assert cosine(back, first_512(first)) > 0.95
+
+    # Written again as it was read: an unchanged chunk needs no new embedding.
+    copy = %{point() | vector: %{"dense" => back}}
+    assert :ok = Qdrant.upsert_points(col, [copy])
+    assert cosine(stored(col, copy.id)["dense4_512"], first_512(first)) > 0.95
+    assert :ok = Qdrant.delete_points(col, [copy.id])
 
     # From here writes and searches use what is left, whatever the flags say.
     new = point()
     assert :ok = Qdrant.upsert_points(col, [new])
-    assert Map.keys(stored(col, new.id)) == ["dense4"]
+    assert Map.keys(stored(col, new.id)) == ["dense4_512"]
     assert {:ok, [%{qdrant_id: ^id} | _]} = Qdrant.search(col, query, @opts)
     assert :ok = Qdrant.ensure_collection(col, @dims)
 
@@ -167,8 +184,8 @@ defmodule Engram.Vector.QdrantTurbo4Test do
     assert :ok =
              Qdrant.update_vectors(col, copies([edited, plain]), DenseVectors.lacks_turbo4())
 
-    assert cosine(stored(col, edited.id)["dense4"], now.vector["dense"]) > 0.95
-    assert is_map_key(stored(col, plain.id), "dense4")
+    assert cosine(stored(col, edited.id)["dense4_512"], first_512(now)) > 0.95
+    assert is_map_key(stored(col, plain.id), "dense4_512")
 
     assert {:error, {404, _}} =
              Qdrant.update_vectors(col, copies([deleted]), DenseVectors.lacks_turbo4())
@@ -199,6 +216,31 @@ defmodule Engram.Vector.QdrantTurbo4Test do
              Qdrant.count(col, %{must: [%{has_id: [a]}], must_not: [%{has_id: [a, b]}]})
   end
 
+  # Staging's, made by the release before this one.
+  test "an older, uncut `dense4` stays apart, and can be deleted", ctx do
+    %{col: col, points: [p | _]} = ctx
+
+    assert {:ok, %{status: 200}} =
+             Req.put("#{Engram.QdrantIntegration.url()}/collections/#{col}/vectors/dense4",
+               params: [wait: true, timeout: 30],
+               json: %{dense: %{size: @dims, distance: "Cosine", datatype: "turbo4"}},
+               retry: false
+             )
+
+    old = %{id: p.id, vector: %{"dense4" => p.vector["dense"]}}
+    assert :ok = Qdrant.update_vectors(col, [old])
+
+    assert :ok = Qdrant.add_turbo4_vector(col)
+    ServiceConfig.put_override(:dense4_write, true)
+    new = point()
+    assert :ok = Qdrant.upsert_points(col, [new])
+    assert Enum.sort(Map.keys(stored(col, new.id))) == ["dense", "dense4_512"]
+
+    assert :ok = drop(col, "dense4")
+    assert Map.keys(stored(col, p.id)) == ["dense"]
+    assert {:ok, ["dense", "dense4_512"]} = Qdrant.dense_vectors_stored(col)
+  end
+
   test "an upsert that names one vector drops the other", %{col: col, points: [p | _]} do
     :ok = Qdrant.add_turbo4_vector(col)
     :ok = Qdrant.update_vectors(col, copies([p]))
@@ -217,7 +259,7 @@ defmodule Engram.Vector.QdrantTurbo4Test do
 
     p = point()
     assert :ok = Qdrant.upsert_points(col, [p])
-    assert Map.keys(stored(col, p.id)) == ["dense4"]
+    assert Map.keys(stored(col, p.id)) == ["dense4_512"]
     assert {:ok, [%{qdrant_id: id}]} = Qdrant.search(col, p.vector["dense"], @opts)
     assert id == p.id
   end

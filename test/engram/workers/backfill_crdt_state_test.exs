@@ -551,4 +551,17 @@ defmodule Engram.Workers.BackfillCrdtStateTest do
     {:ok, doc} = CrdtBridge.doc_from_state(state)
     assert CrdtBridge.text_of(doc) == "IMPORTANT BODY"
   end
+
+  test "a rotation that starts after the check refuses the seed", ctx do
+    %{user: user, vault: vault} = ctx
+    note = legacy_note(user, vault, "race.md", "body")
+
+    locked? = Engram.RotationRace.lock_after_check(user)
+
+    assert {:snooze, 60} =
+             perform_job(BackfillCrdtState, %{user_id: user.id, vault_id: vault.id})
+
+    assert locked?.()
+    assert reload(user, note.id).crdt_state_ciphertext == nil
+  end
 end

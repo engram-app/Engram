@@ -58,17 +58,24 @@ defmodule Engram.Workers.HealKeyAliases do
   def perform(%Oban.Job{args: %{"user_id" => user_id} = args}) do
     # A heal re-encrypts the OKF fields: under a DEK a rotation is replacing
     # they would not decrypt afterwards, so it waits the rotation out.
-    with %User{} = user <- Repo.get(User, user_id),
-         :ok <- RotationGate.check_user(user),
-         {:ok, fk} <- Crypto.dek_filter_key(user) do
-      notes = Repo.with_tenant!(user_id, fn -> Repo.all(page(user_id, args["after"])) end)
-      Enum.each(notes, &heal(&1, user, fk))
+    case Repo.get(User, user_id) do
+      nil ->
+        :ok
 
-      continue(user_id, notes)
-    else
-      nil -> :ok
-      {:error, :rotation_in_progress} -> {:snooze, 60}
-      {:error, _} = err -> err
+      user ->
+        RotationGate.run_job(fn ->
+          with :ok <- RotationGate.check_user(user),
+               {:ok, notes} <- heal_page(user, args["after"]),
+               do: continue(user_id, notes)
+        end)
+    end
+  end
+
+  defp heal_page(%User{id: user_id} = user, after_id) do
+    with {:ok, fk} <- Crypto.dek_filter_key(user) do
+      notes = Repo.with_tenant!(user_id, fn -> Repo.all(page(user_id, after_id)) end)
+      Enum.each(notes, &heal(&1, user, fk))
+      {:ok, notes}
     end
   end
 

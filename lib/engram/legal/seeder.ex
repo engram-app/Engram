@@ -77,6 +77,16 @@ defmodule Engram.Legal.Seeder do
         effective_date: ~D[2026-12-19],
         changelog:
           "Paddle's payment-recovery tool now loads on the homepage and, for customers who have subscribed, in the app. Paddle and ProfitWell receive your IP address and browser user agent, and in the app also your Paddle customer ID and how you use the app."
+      },
+      # Notice-only, announced: says in more detail what already happens, and
+      # shortens the trash to 28 days. The notice runs from deploy to
+      # 2027-01-07; a deploy on or after that date emails nobody, so move the
+      # date before a later release.
+      "2026-12-24" => %{
+        material: false,
+        effective_date: ~D[2027-01-07],
+        changelog:
+          "Our Privacy Policy now says more clearly what we collect, who receives it and how long we keep it. Deleted notes are now erased after 28 days instead of 30, and you can export all your notes and files yourself."
       }
     }
   }

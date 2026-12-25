@@ -29,8 +29,8 @@ defmodule Engram.Workers.DropDenseVectorsTest do
 
     store =
       Store.start(%{
-        vectors: ["dense", "dense4"],
-        points: %{"a" => %{"dense" => @vector, "dense4" => @vector}}
+        vectors: ["dense", "dense4_512"],
+        points: %{"a" => %{"dense" => @vector, "dense4_512" => @vector}}
       })
 
     fill(%{})
@@ -43,7 +43,7 @@ defmodule Engram.Workers.DropDenseVectorsTest do
 
   defp fill(fields) do
     row = %{"collection" => @col, "state" => "verified", "on_disk" => true}
-    Cursor.put("dense4_fill", Map.merge(row, fields))
+    Cursor.put("dense4_512_fill", Map.merge(row, fields))
     Engram.Cache.clear_local(:dense4_verified)
   end
 
@@ -72,7 +72,7 @@ defmodule Engram.Workers.DropDenseVectorsTest do
     assert log =~ "deleting the stored 16-bit dense vectors, no undo"
     assert_received {:store, "DELETE", @delete, _}
     assert state() == "done"
-    assert Store.points(ctx.store) == %{"a" => %{"dense4" => @vector}}
+    assert Store.points(ctx.store) == %{"a" => %{"dense4_512" => @vector}}
 
     run(DateTime.add(ctx.now, 7200))
     refute_deleted()

@@ -379,40 +379,51 @@ defmodule Engram.Workers.EmbedNote do
   # gate, the decrypt in run_embed and both halves of Indexing all take it.
   # Nothing below may re-resolve it. See #1502.
   defp run_and_stamp(note, user, vault, old_path_hmac_b64, job, opts) do
-    case RotationGate.check_user(user) do
-      {:error, :rotation_in_progress} ->
-        :telemetry.execute(
-          [:engram, :crypto, :rotate, :dek, :gate_blocked],
-          %{count: 1},
-          %{gate_path: :worker, op: :embed_note}
-        )
+    with :ok <- RotationGate.check_user(user),
+         {:error, :rotation_in_progress} = refused <-
+           RotationGate.run(fn -> gated_run(note, user, vault, old_path_hmac_b64, job, opts) end) do
+      rotation_blocked(refused)
+    else
+      {:error, :rotation_in_progress} = refused -> rotation_blocked(refused)
+      result -> result
+    end
+  end
 
-        {:snooze, 60}
+  defp rotation_blocked({:error, :rotation_in_progress}) do
+    :telemetry.execute(
+      [:engram, :crypto, :rotate, :dek, :gate_blocked],
+      %{count: 1},
+      %{gate_path: :worker, op: :embed_note}
+    )
 
-      :ok ->
-        # An over-budget pass still runs, sparse-only: cancelling it (the
-        # old behaviour) left the note with no BM25 index either, so it
-        # vanished from keyword search too. The meter is charged inside
-        # the pass, by the reservation (see `reserve_embed_tokens/2`).
-        case CrashGuard.check(note, job) |> preflight() do
-          # Qdrant is near strict mode's write refusal: wait BEFORE reserving
-          # tokens or paying Voyage for vectors it may refuse to store.
-          :over_pressure ->
-            Qdrant.backpressure_snooze(:preflight)
+    {:snooze, 60}
+  end
 
-          :run ->
-            case guarded_embed(note, user, vault, old_path_hmac_b64, opts) do
-              :ok ->
-                :ok
+  # Every write in here is refused once a rotation starts, never held across
+  # the Voyage call: the lock lasts one transaction.
+  defp gated_run(note, user, vault, old_path_hmac_b64, job, opts) do
+    # An over-budget pass still runs, sparse-only: cancelling it (the
+    # old behaviour) left the note with no BM25 index either, so it
+    # vanished from keyword search too. The meter is charged inside
+    # the pass, by the reservation (see `reserve_embed_tokens/2`).
+    case CrashGuard.check(note, job) |> preflight() do
+      # Qdrant is near strict mode's write refusal: wait BEFORE reserving
+      # tokens or paying Voyage for vectors it may refuse to store.
+      :over_pressure ->
+        Qdrant.backpressure_snooze(:preflight)
 
-              other ->
-                _ = maybe_mark_poison(note, other, job)
-                other
-            end
+      :run ->
+        case guarded_embed(note, user, vault, old_path_hmac_b64, opts) do
+          :ok ->
+            :ok
 
           other ->
+            _ = maybe_mark_poison(note, other, job)
             other
         end
+
+      other ->
+        other
     end
   end
 
@@ -451,7 +462,8 @@ defmodule Engram.Workers.EmbedNote do
   catch
     # `release/2` never raises, so the original is what propagates.
     kind, reason ->
-      CrashGuard.release(note, started_at)
+      # Ungated: a refused embed did not crash, so it must not leave a strike.
+      RotationGate.ungated(fn -> CrashGuard.release(note, started_at) end)
       :erlang.raise(kind, reason, __STACKTRACE__)
   else
     {:ok, :stamp_cleared} ->

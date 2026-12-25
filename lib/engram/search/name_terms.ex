@@ -625,15 +625,25 @@ defmodule Engram.Search.NameTerms do
   @doc """
   DEK rotation (`Engram.Crypto.UserDekRotation`, before the flip, after the
   notes and folders sweeps re-keyed `basename_hmac` / `name_hmac`): every
-  live ref of the user, rewritten under the NEW key. Postgres only.
+  live ref of the user, rewritten under the NEW key. Postgres only. Starts
+  after `walk.after` and calls `walk.save` with each window's last id, in that
+  window's transaction.
   """
-  @spec resync(Ecto.UUID.t(), binary(), binary(), module()) :: :ok
-  def resync(user_id, new_dek, new_fk, schema) do
-    Engram.Backfill.IdWindows.each_batch(user_id, schema, fn ids ->
-      rows = stale_rows(schema, Repo, ids, :all)
-      _ = rewrite(Repo, schema, user_id, {new_dek, new_fk}, rows, :wait)
-      :ok
-    end)
+  @spec resync(Ecto.UUID.t(), binary(), binary(), module(), %{
+          after: Ecto.UUID.t() | nil,
+          save: (Ecto.UUID.t() -> :ok)
+        }) :: :ok
+  def resync(user_id, new_dek, new_fk, schema, walk) do
+    Engram.Backfill.IdWindows.each_batch(
+      user_id,
+      schema,
+      fn ids ->
+        rows = stale_rows(schema, Repo, ids, :all)
+        _ = rewrite(Repo, schema, user_id, {new_dek, new_fk}, rows, :wait)
+        walk.save.(List.last(ids))
+      end,
+      after: walk.after
+    )
   end
 
   @doc "The stale-index predicate texts, by table (the drain probes and their pin test)."

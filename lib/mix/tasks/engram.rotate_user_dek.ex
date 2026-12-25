@@ -37,12 +37,13 @@ defmodule Mix.Tasks.Engram.RotateUserDek do
 
   - `0` — rotation complete
   - `1` — rotation FAILED — investigate before retry
-  - `2`: lock held: another rotation is running or was cut off; do not retry
-    before you know which (runbook T3.7.4, pre-rotation check 1)
+  - `2`: busy: another run is live or stopped under 10 minutes ago, or the user
+    is saving; run again later
+    (runbook T3.7.4, "A run that stopped")
   - `3` — user not found
   - `4` — FATAL: user deleted during rotation; data state may be inconsistent — investigate before retry
-  - `5`: FATAL: prior rotation crashed mid-attachment with non-null `dek_version_pending`;
-    notes and folders are already under a lost key. Do not clear the lock or
+  - `5`: FATAL: a rotation by an older release was cut off and its new key was
+    not saved; rows it converted are under a lost key. Do not clear the lock or
     retry: restore the database snapshot (runbook, "Half-state recovery")
   - `6` — attachment verifies are pending (direct-to-S3 uploads); the rotation
     waits for them. Retry in a minute; after 10 minutes the user's direct
@@ -90,11 +91,14 @@ defmodule Mix.Tasks.Engram.RotateUserDek do
 
         exit({:shutdown, 6})
 
-      {:error, :rotation_in_progress} ->
+      # `writes_running`: a save was under way each time it tried to start.
+      {:error, busy}
+      when busy in [:rotation_in_progress, :rotation_taken_over, :writes_running] ->
         IO.puts(
           :stderr,
-          "ERROR: lock held: another rotation is running or was cut off; do not retry before " <>
-            "you know which (section T3.7.4 of the encryption operations runbook)"
+          "WAIT: busy (#{busy}): another run of this rotation is live or stopped under 10 " <>
+            "minutes ago, or the user is saving; run again later (section T3.7.4 of the " <>
+            "encryption operations runbook)"
         )
 
         exit({:shutdown, 2})
@@ -114,8 +118,8 @@ defmodule Mix.Tasks.Engram.RotateUserDek do
       {:error, :half_state_pending} ->
         IO.puts(
           :stderr,
-          "FATAL: prior rotation crashed mid-attachment with non-null dek_version_pending; " <>
-            "notes and folders are already under a lost key. Do not clear the lock or retry: restore " <>
+          "FATAL: a rotation by an older release was cut off and its new key was not saved; " <>
+            "rows it converted are under a lost key. Do not clear the lock or retry: restore " <>
             "the database snapshot (Half-state recovery in the encryption operations runbook)"
         )
 
@@ -124,8 +128,8 @@ defmodule Mix.Tasks.Engram.RotateUserDek do
       {:error, :rotation_disabled} ->
         IO.puts(
           :stderr,
-          "ERROR: refused, nothing changed: DEK rotation is off because an interrupted run loses " <>
-            "data (#3198). Before setting DEK_ROTATION_ENABLED, read section T3.7.4 of the " <>
+          "ERROR: refused, nothing changed: DEK rotation is off because it does not convert " <>
+            "everything yet (#3198). Before setting DEK_ROTATION_ENABLED, read section T3.7.4 of the " <>
             "encryption operations runbook"
         )
 

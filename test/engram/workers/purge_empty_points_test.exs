@@ -122,11 +122,11 @@ defmodule Engram.Workers.PurgeEmptyPointsTest do
   test "confirmed, it deletes the points with no vector and marks their rows", ctx do
     confirm()
     empty = Enum.sort(for _ <- 1..3, do: point(ctx, %{}))
-    Store.set(ctx.store, %{vectors: ["dense", "dense4"]})
+    Store.set(ctx.store, %{vectors: ["dense", "dense4_512"]})
     vector = @dense["dense"]
 
     kept =
-      for held <- [@dense, %{"dense4" => vector}, Map.put(@dense, "dense4", vector)],
+      for held <- [@dense, %{"dense4_512" => vector}, Map.put(@dense, "dense4_512", vector)],
           do: point(ctx, held)
 
     now = waited()

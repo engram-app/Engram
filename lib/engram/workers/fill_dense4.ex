@@ -1,7 +1,7 @@
 defmodule Engram.Workers.FillDense4 do
   @moduledoc """
-  Gives every stored point its 4-bit vector, copied from the 16-bit one the
-  server already holds: no embedding, so no cost. Off without its flags.
+  Gives every stored point its 4-bit vector, the first 512 numbers of the 16-bit
+  one the server already holds: no embedding, so no cost. Off without its flags.
   Runbook: `docs/context/qdrant-4bit-vectors.md`.
 
     * `dense4_add`: adds the empty vector (`Qdrant.add_turbo4_vector/1`).
@@ -28,8 +28,8 @@ defmodule Engram.Workers.FillDense4 do
   An hourly cron entry starts one job fleet-wide, which snoozes between hops of
   20 s. Before each page: the flag, the rebuild's disk, queue and optimizer
   gate (`Rebuild.qdrant_open?/0`, 75% disk), and room in Qdrant's memory
-  (`Rebuild.memory_room?/0`): each copy adds a 128-byte binary one that stays
-  in RAM, about 245 MB for 1.92M points. `dense4_fill_points_per_s` sets the
+  (`Rebuild.memory_room?/0`): each copy adds a 64-byte binary one that stays
+  in RAM, about 123 MB for 1.92M points. `dense4_fill_points_per_s` sets the
   speed. The place is one `Engram.Maintenance.Cursor` row; a page copied
   twice after a crash is skipped by the server. Once verified, the hourly run
   counts again, and any point found missing starts a new walk.
@@ -144,8 +144,8 @@ defmodule Engram.Workers.FillDense4 do
   defp all_dual?(opts) do
     peer_opts = Keyword.drop(opts, [:now, :hop_ms])
 
-    DenseVectors.dual_writes() == 1 and
-      Readiness.peers_report(DenseVectors, :dual_writes, 1, peer_opts) == :ok
+    DenseVectors.dual_writes_512() == 1 and
+      Readiness.peers_report(DenseVectors, :dual_writes_512, 1, peer_opts) == :ok
   end
 
   defp hop(row, col, now, opts) do
@@ -238,7 +238,7 @@ defmodule Engram.Workers.FillDense4 do
   defp missing(col), do: Qdrant.count(col, DenseVectors.missing_filter())
 
   # Before the first copy, while the vector is empty: Qdrant creates it in RAM,
-  # and 1.9M copies of 516 bytes are about 1 GB.
+  # and 1.9M copies of 260 bytes are about 0.5 GB.
   defp on_disk(row, col) do
     case Qdrant.put_on_disk(col, QdrantLayout.turbo4()) do
       :ok ->

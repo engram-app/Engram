@@ -21,6 +21,10 @@ defmodule EngramWeb.Plugs.RotationLockCheck do
 
   def init(opts), do: opts
 
+  # An assistant reads this out to the user (`McpErrorEnvelope`).
+  @message "Your vault is temporarily locked while its encryption key is replaced. " <>
+             "Your notes are safe. Try again in a minute."
+
   # Direct complete answers a rotation per file, with whether S3 already
   # assembled it (#2896 M-1: an assembled file must retry complete, never
   # fall back to the server route), so it takes no whole-request 503. Safe:
@@ -49,7 +53,8 @@ defmodule EngramWeb.Plugs.RotationLockCheck do
           conn.path_info == ["api", "mcp"] ->
             case RotationGate.check(user_id) do
               {:error, :rotation_in_progress} -> halt_rotating(conn)
-              _ -> conn
+              # And gated: a rotation can start after this check.
+              _ -> gate_request(conn)
             end
 
           # REST: the write's own tenant transaction reads the lock in its
@@ -91,7 +96,7 @@ defmodule EngramWeb.Plugs.RotationLockCheck do
     Process.put(:engram_write_gate, true)
 
     register_before_send(conn, fn conn ->
-      Process.delete(:engram_write_gate)
+      RotationGate.close()
 
       if match?(%RotationInProgressError{}, conn.assigns[:reason]) and
            get_resp_header(conn, "retry-after") == [],
@@ -118,5 +123,6 @@ defmodule EngramWeb.Plugs.RotationLockCheck do
   the rotation refusal per item inside a batch (`EngramWeb.AttachmentRefusal`).
   """
   @spec reply() :: {503, map(), [{String.t(), String.t()}]}
-  def reply, do: {503, %{error: "rotation_in_progress"}, [{"retry-after", "60"}]}
+  def reply,
+    do: {503, %{error: "rotation_in_progress", message: @message}, [{"retry-after", "60"}]}
 end

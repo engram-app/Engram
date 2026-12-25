@@ -412,7 +412,7 @@ defmodule Engram.Workers.ReencodeEnvelopesTest do
     test "a user mid-rotation is snoozed with no writes", %{user: u, vault: v} do
       note = legacy_note!(u, v, "a.md", @big)
       before = reload(Note, id: note.id)
-      {:ok, _} = RotationLock.acquire(u.id)
+      {:ok, _} = RotationLock.acquire(u.id, "sealed")
 
       assert {:snooze, _} = run(u)
       assert reload(Note, id: note.id) == before
@@ -425,7 +425,7 @@ defmodule Engram.Workers.ReencodeEnvelopesTest do
          %{user: u, vault: v} do
       note = legacy_note!(u, v, "a.md", @big)
       before = reload(Note, id: note.id)
-      {:ok, _} = RotationLock.acquire(u.id)
+      {:ok, _} = RotationLock.acquire(u.id, "sealed")
 
       assert {:snooze, _} =
                perform_job(ReencodeEnvelopes, %{"user_id" => u.id}, meta: %{"snoozed" => 59})
@@ -640,7 +640,7 @@ defmodule Engram.Workers.ReencodeEnvelopesTest do
         [:engram, :reencode_envelopes, :batch],
         fn _e, _m, _meta, _c ->
           :counters.add(seen, 1, 1)
-          if :counters.get(seen, 1) == 2, do: {:ok, _} = RotationLock.acquire(u.id)
+          if :counters.get(seen, 1) == 2, do: {:ok, _} = RotationLock.acquire(u.id, "sealed")
         end,
         nil
       )

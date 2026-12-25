@@ -12,7 +12,7 @@
  * these tests exist for, and until now this page had no tests at all.
  */
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router";
+import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { stashCredential } from "@/auth/credential-handoff";
 import { signInRedirectTarget } from "@/auth/sign-in-redirect";
@@ -25,8 +25,8 @@ vi.mock("@/theme/theme-toggle", () => ({
 }));
 
 function LocationProbe() {
-	const { pathname, search } = useLocation();
-	return <span data-testid="location">{`${pathname}${search}`}</span>;
+	const { pathname, search, hash } = useLocation();
+	return <span data-testid="location">{`${pathname}${search}${hash}`}</span>;
 }
 
 // Remounts on each render() call, which is how a reload is simulated: the
@@ -41,6 +41,7 @@ function renderPage(entry: string) {
 						<>
 							<ResetPasswordPage />
 							<LocationProbe />
+							<Link to="/reset-password#token=two">other link</Link>
 						</>
 					}
 				/>
@@ -81,7 +82,7 @@ afterEach(() => {
 
 describe("ResetPasswordPage token handling", () => {
 	it("scrubs the token out of the URL", async () => {
-		renderPage("/reset-password?token=secret-tok");
+		renderPage("/reset-password#token=secret-tok");
 
 		await waitFor(() =>
 			expect(screen.getByTestId("location")).toHaveTextContent("/reset-password"),
@@ -89,8 +90,31 @@ describe("ResetPasswordPage token handling", () => {
 		expect(screen.getByTestId("location").textContent).not.toContain("secret-tok");
 	});
 
+	// Links made before the token moved to the fragment are valid for a while.
+	it("scrubs and submits the token of an older link", async () => {
+		renderPage("/reset-password?token=query-tok");
+		await waitFor(() => expect(screen.getByTestId("location").textContent).toBe("/reset-password"));
+		await submitPasswords("hunter2hunter2");
+
+		await waitFor(() => expect(fetchMock).toHaveBeenCalled());
+		expect(sentBody(0).token).toBe("query-tok");
+	});
+
+	// Only the fragment changes, so the browser does not reload the page.
+	it("offers the form again for a second link after a finished reset", async () => {
+		renderPage("/reset-password#token=one");
+		await submitPasswords("hunter2hunter2");
+		await screen.findByText("Password updated");
+
+		fireEvent.click(screen.getByText("other link"));
+		expect(await screen.findByLabelText(/new password/iu)).toHaveValue("");
+		await submitPasswords("hunter3hunter3");
+		await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
+		expect(sentBody(1).token).toBe("two");
+	});
+
 	it("still submits the token it scrubbed", async () => {
-		renderPage("/reset-password?token=secret-tok");
+		renderPage("/reset-password#token=secret-tok");
 		await submitPasswords("hunter2hunter2");
 
 		await waitFor(() => expect(fetchMock).toHaveBeenCalled());
@@ -101,7 +125,7 @@ describe("ResetPasswordPage token handling", () => {
 	// from history. Twice, because `take` deletes on read — the first fix put
 	// it back, and this is what proves that.
 	it("survives two reloads after the scrub", async () => {
-		renderPage("/reset-password?token=secret-tok").unmount();
+		renderPage("/reset-password#token=secret-tok").unmount();
 		renderPage("/reset-password").unmount();
 		renderPage("/reset-password");
 
@@ -113,7 +137,7 @@ describe("ResetPasswordPage token handling", () => {
 
 	// Spent tokens must not be replayable from a tab left open.
 	it("clears the handoff once the reset succeeds", async () => {
-		renderPage("/reset-password?token=secret-tok");
+		renderPage("/reset-password#token=secret-tok");
 		await submitPasswords("hunter2hunter2");
 		await screen.findByText(/password updated/iu);
 
@@ -124,7 +148,7 @@ describe("ResetPasswordPage token handling", () => {
 	// retry the user is about to make cannot work.
 	it("keeps the token available after a failed submit", async () => {
 		fetchMock.mockResolvedValue({ ok: false, json: async () => ({ error: "weak_password" }) });
-		renderPage("/reset-password?token=secret-tok");
+		renderPage("/reset-password#token=secret-tok");
 		await submitPasswords("hunter2hunter2");
 		await screen.findByRole("alert");
 
@@ -138,8 +162,8 @@ describe("ResetPasswordPage token handling", () => {
 	// A fresh link opened in the same tab must win over the stale stash, or the
 	// user is silently resetting with a token they did not just click.
 	it("prefers a token in the URL over a held one", async () => {
-		renderPage("/reset-password?token=old-tok").unmount();
-		renderPage("/reset-password?token=new-tok");
+		renderPage("/reset-password#token=old-tok").unmount();
+		renderPage("/reset-password#token=new-tok");
 
 		await submitPasswords("hunter2hunter2");
 
@@ -152,7 +176,7 @@ describe("ResetPasswordPage token handling", () => {
 	// — so they stay green for any value of it, including a wrong one. This one
 	// routes through signInRedirectTarget, which reads the real pathname.
 	it("accepts a token stashed by the sign-in redirect from this path", async () => {
-		signInRedirectTarget({ pathname: "/reset-password", search: "?token=redirect-tok", hash: "" });
+		signInRedirectTarget({ pathname: "/reset-password", search: "", hash: "#token=redirect-tok" });
 
 		renderPage("/reset-password");
 		await submitPasswords("hunter2hunter2");

@@ -20,6 +20,11 @@ defmodule Engram.Indexing.UnpackPointTest do
     assert unpacked.payload == p.payload
   end
 
+  test "a vector that is not packed stays as it is" do
+    p = %{id: "a", vector: %{"dense" => [0.5], "keyword" => %{indices: [1], values: [0.5]}}}
+    assert Qdrant.unpack_point(p) == p
+  end
+
   test "points without a payload (update_vectors) are left payload-free" do
     p = Map.delete(point(), :payload)
     refute Map.has_key?(Qdrant.unpack_point(p), :payload)

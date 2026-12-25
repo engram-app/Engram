@@ -62,8 +62,14 @@ defmodule Engram.Workers.RecheckIndexDuplicates do
       # Switched off, or purged meanwhile.
       is_nil(user) -> :ok
       RotationGate.check(user.id) == {:error, :rotation_in_progress} -> {:snooze, 30}
-      true -> heal(user, vault_id, Map.get(args, "first_seen", %{}))
+      true -> gated_heal(user, vault_id, Map.get(args, "first_seen", %{}))
     end
+  end
+
+  # A rotation can start after the check. The run repeats safely: what it
+  # removed already is no duplicate any more.
+  defp gated_heal(user, vault_id, first_seen) do
+    RotationGate.run_job(fn -> heal(user, vault_id, first_seen) end, 30)
   end
 
   @doc """

@@ -128,4 +128,14 @@ defmodule Engram.Workers.HealKeyAliasesTest do
 
     assert Migration.run_pass() == :done
   end
+
+  test "a rotation that starts after the check refuses the heal", ctx do
+    note = indexed(ctx, "---\n種類: 会議\n---\n# A\n", nil)
+    before = row(note)
+
+    locked? = Engram.RotationRace.lock_after_check(ctx.user)
+    assert {:snooze, 60} = perform_job(HealKeyAliases, %{"user_id" => ctx.user.id})
+    assert locked?.()
+    assert row(note) == before
+  end
 end
