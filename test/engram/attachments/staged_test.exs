@@ -1004,14 +1004,14 @@ defmodule Engram.Attachments.StagedTest do
       assert read!(user, vault, "a.csv") == bytes
     end
 
-    test "while the seal runs: the upload still wins", ctx do
-      %{user: user, vault: vault, old: old, bytes: bytes} = ctx
-      id = stage!(user, vault, bytes, "a.csv")
+    test "between the seal's load and its commit: the upload still wins", ctx do
+      %{user: user, vault: vault, old: old} = ctx
+      id = stage!(user, vault, "new bytes", "a.csv")
       test = self()
 
-      # The seal has loaded its session and assembles its object.
-      HookedStorage.hook({:complete_multipart_upload, 3}, fn _ ->
-        HookedStorage.unhook({:complete_multipart_upload, 3})
+      # A small file: its read-back, after the seal loaded its session.
+      HookedStorage.hook({:get_range_version, 4}, fn _ ->
+        HookedStorage.unhook({:get_range_version, 4})
         send(test, {:reseal, Engram.Attachments.Reseal.convert(old.id, user.id)})
         :pass
       end)
@@ -1019,8 +1019,7 @@ defmodule Engram.Attachments.StagedTest do
       assert :ok = seal(id)
       assert_received {:reseal, :ok}
       assert %{completed_at: %DateTime{}, superseded_at: nil} = session(id)
-      assert :ok = run_verify(Repo.get!(Attachment, old.id, skip_tenant_check: true))
-      assert read!(user, vault, "a.csv") == bytes
+      assert read!(user, vault, "a.csv") == "new bytes"
     end
   end
 end

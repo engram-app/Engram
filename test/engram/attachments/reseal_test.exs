@@ -420,6 +420,56 @@ defmodule Engram.Attachments.ResealTest do
       assert read(user, vault, "a/pic.png") == "the bytes"
     end
 
+    # Both sides past their reads: the sweep holds its claim and is about to
+    # delete when the other one gets to its write.
+    defp race_the_delete(name_arity, run) do
+      test = self()
+
+      HookedStorage.hook(name_arity, fn args ->
+        HookedStorage.unhook(name_arity)
+        answer = apply(InMemory, elem(name_arity, 0), args)
+        send(test, :waiting)
+        receive do: (:go -> answer)
+      end)
+
+      task = Task.async(run)
+      assert_receive :waiting, 5_000
+
+      fn ->
+        HookedStorage.hook({:delete_many, 1}, fn _ ->
+          HookedStorage.unhook({:delete_many, 1})
+          send(task.pid, :go)
+          send(test, {:lost, Task.await(task)})
+          :pass
+        end)
+
+        sweep()
+        assert_received {:lost, {:skip, :changed}}
+      end
+    end
+
+    test "an undo that writes while the sweep deletes is refused", ctx do
+      %{user: user, vault: vault, att: att} = ctx
+      assert :ok = Reseal.convert(att.id, user.id)
+      rec = record(att.id)
+      finish = race_the_delete({:get, 1}, fn -> Reseal.revert(rec.id, user.id) end)
+      age(rec, :swapped_at, 31 * 86_400)
+      finish.()
+
+      assert format(att.id) == 2
+      assert read(user, vault, "a/pic.png") == "the bytes"
+    end
+
+    test "a swap that writes while the sweep deletes is refused", ctx do
+      %{user: user, vault: vault, att: att} = ctx
+      finish = race_the_delete({:put, 3}, fn -> Reseal.convert(att.id, user.id) end)
+      age(record(att.id), :inserted_at, 7_200)
+      finish.()
+
+      assert format(att.id) == 1
+      assert read(user, vault, "a/pic.png") == "the bytes"
+    end
+
     test "while undoing, no old object expires by age", ctx do
       %{user: user, att: att} = ctx
       assert :ok = Reseal.convert(att.id, user.id)
@@ -462,6 +512,13 @@ defmodule Engram.Attachments.ResealTest do
   end
 
   test "the walk for format 1 files reads the partial index, on a generic plan too", ctx do
+    # One format 1 file among many others, as once the re-seal is nearly done:
+    # with only format 1 files the primary key costs the same.
+    for _ <- 1..1000,
+        do: insert(:attachment, user: ctx.user, vault: ctx.vault, encryption_version: 2)
+
+    Engram.QueryPlan.fresh!("attachments")
+
     query =
       from(a in Engram.Attachments.Format.live_whole_rows(),
         where: a.id > ^"00000000-0000-0000-0000-000000000000",
