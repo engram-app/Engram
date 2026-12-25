@@ -188,6 +188,8 @@ export interface CrdtOpQueueDeps {
 	onStuck?: (op: CrdtOp) => void;
 	/** A pass over the queue ended. */
 	onFlushed?: () => void;
+	/** The pending ops may be others than before. */
+	onChange?: () => void;
 	/** The op stays queued but is not retried before the next connection. */
 	onRest?: (op: CrdtOp) => void;
 	random?: () => number;
@@ -233,6 +235,7 @@ export class CrdtOpQueue {
 	private readonly onStuck?: (op: CrdtOp) => void;
 	private readonly onRest?: (op: CrdtOp) => void;
 	private readonly onFlushed?: () => void;
+	private readonly onChange?: () => void;
 	private readonly random: () => number;
 	private readonly opts: CrdtOpQueueOptions;
 
@@ -248,6 +251,7 @@ export class CrdtOpQueue {
 		this.onStuck = deps.onStuck;
 		this.onRest = deps.onRest;
 		this.onFlushed = deps.onFlushed;
+		this.onChange = deps.onChange;
 		this.random = deps.random ?? Math.random;
 		this.heldSince = deps.now();
 		this.opts = { ...DEFAULT_OPTIONS, ...deps.options };
@@ -288,6 +292,7 @@ export class CrdtOpQueue {
 		for (const { op } of fresh) {
 			this.put(op);
 		}
+		this.onChange?.();
 	}
 
 	/** Drop every pending op (onDrop with `reason`) and persist the empty queue. */
@@ -303,6 +308,7 @@ export class CrdtOpQueue {
 	/** Forget every pending op: nobody is told, nothing is written. */
 	forget(): void {
 		this.entries.clear();
+		this.onChange?.();
 	}
 
 	/** Send nothing more, also from a flush that is running, and write a pending
@@ -337,6 +343,14 @@ export class CrdtOpQueue {
 			entry.nextAttemptAt = this.now() + delayMs;
 		}
 		this.schedulePersist();
+	}
+
+	/** Everything is due now, also what was waiting after a failure. */
+	hurry(): void {
+		this.pausedUntil = 0;
+		for (const entry of this.entries.values()) {
+			entry.nextAttemptAt = 0;
+		}
 	}
 
 	/** Take back an op that turned out not to be needed, if it is still the one. */
@@ -457,6 +471,7 @@ export class CrdtOpQueue {
 
 	/** Debounced persist: coalesces rapid mutations into one write. */
 	private schedulePersist(): void {
+		this.onChange?.();
 		if (!this.persistFn || this.persistTimer !== null) {
 			return;
 		}

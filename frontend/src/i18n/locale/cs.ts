@@ -110,6 +110,23 @@ export default {
 	"Loading...": "Načítá se…",
 	"An account with this email already exists": "Účet s touto e-mailovou adresou již existuje",
 	"Contact support to restore access.": "Kontaktujte podporu pro obnovení přístupu.",
+	"Sending your last changes…": "Odesílám vaše poslední změny…",
+	"Sign out and lose these changes?": "Odhlásit se a ztratit tyto změny?",
+	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
+		"Ještě nebyly odeslány do Engram a jsou pouze v tomto prohlížeči. Odhlášení je smaže.",
+	Untitled: "Bez názvu",
+	"Sign out anyway": "Přesto se odhlásit",
+	"Stay signed in": "Zůstat přihlášen",
+	Deleted: "Smazáno",
+	"New note": "Nová poznámka",
+	Edited: "Upraveno",
+	"Renamed or moved": "Přejmenováno nebo přesunuto",
+	"and {count} more": {
+		one: "a ještě {count} další",
+		few: "a {count} další",
+		many: "a {count} další",
+		other: "a {count} dalších",
+	},
 	"Billing history": "Historie plateb",
 	"No transactions yet.": "Zatím žádné transakce.",
 	Date: "Datum",
@@ -546,6 +563,12 @@ export default {
 	"A one-line summary of the note.": "Stručný popis poznámky.",
 	"You've hit your note limit — upgrade to add more.":
 		"Dosařili jste limit poznámek – upgradujte pro přidání dalších.",
+	"{count} changes are not sent yet. They are saved in this browser.": {
+		one: "{count} změna ještě nebyla odeslána. Je uložena v tomto prohlížeči.",
+		few: "{count} změny ještě nebyly odeslány. Jsou uloženy v tomto prohlížeči.",
+		many: "{count} změny ještě nebyly odeslány. Jsou uloženy v tomto prohlížeči.",
+		other: "{count} změn ještě nebylo odesláno. Jsou uloženy v tomto prohlížeči.",
+	},
 	"Link Obsidian Vault": "Propojit trezor Obsidian",
 	"Please sign in to link your Obsidian vault.":
 		"Přihlaste se, abyste mohli propojit svůj trezor Obsidian.",
@@ -820,7 +843,6 @@ export default {
 	"Create a vault": "Vytvořit trezor",
 	Files: "Soubory",
 	"File actions": "Akce se soubory",
-	"New note": "Nová poznámka",
 	"Create note": "Vytvořit poznámku",
 	"New folder": "Nová složka",
 	"Create folder": "Vytvořit složku",
@@ -1234,6 +1256,7 @@ export default {
 	"Your plan includes one export.": "Váš tarif zahrnuje jeden export.",
 	"You can export once every 24 hours.": "Můžete exportovat jednou za 24 hodin.",
 	"Start export": "Spustit export",
+	Export: "Exportovat",
 	"Exporting...": "Exportování...",
 	"Could not start the export. Try again.": "Nelze zahájit export. Zkuste to znovu.",
 	"We are making your export. We will email you when it is ready.":

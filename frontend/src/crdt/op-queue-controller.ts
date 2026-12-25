@@ -90,6 +90,8 @@ export interface CrdtOpQueueControllerDeps {
 	) => string | null | undefined | Promise<string | null>;
 	/** A pass over the queue ended. */
 	onFlushed?: () => void;
+	/** The pending ops may be others than before. */
+	onChange?: () => void;
 	/** A transient plan-limit block — surface once (upgrade toast). */
 	onLimitSurfaced: (op: CrdtOp, reason: string) => void;
 	persister: Persister;
@@ -192,6 +194,7 @@ export class CrdtOpQueueController {
 			options: deps.queueOptions,
 			onStuck: deps.onStuck,
 			onFlushed: deps.onFlushed,
+			onChange: deps.onChange,
 			// It stays queued with nothing more to wait for: free the caller.
 			onRest: (op) => this.settleReject(op.docId, new CrdtOpError(OP_SAVED, opEvent(op))),
 			onDrop: (op, reason) => {
@@ -412,6 +415,12 @@ export class CrdtOpQueueController {
 			this.kickTick();
 		}
 		return op;
+	}
+
+	/** Try all of it now, once: the user is waiting for it. */
+	sendNow(): void {
+		this.queue.hurry();
+		this.kickTick();
 	}
 
 	/** The server has the edit after all. */

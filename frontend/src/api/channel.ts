@@ -5,7 +5,7 @@ import type { Translate } from "@/i18n/translate";
 import { noteName } from "@/lib/note-name";
 import { notify } from "@/lib/notify";
 import { buildGenesisFrame } from "../crdt/genesis";
-import { heldOps, opPath, setHeldOps } from "../crdt/held-ops";
+import { heldOps, heldOpsChanged, opPath, setHeldOps } from "../crdt/held-ops";
 import { limitMessage } from "../crdt/op-dispatch";
 import { CrdtOpQueueController, type CreateKind } from "../crdt/op-queue-controller";
 import { createIndexedDbPersister } from "../crdt/op-queue-persist";
@@ -953,6 +953,7 @@ export async function connectChannel({
 				refreshTree.schedule();
 			}
 		},
+		onChange: heldOpsChanged,
 		onStuck: (op) => {
 			const name = noteName(opPath(op) ?? "");
 			if (op.kind !== "delete") {
@@ -981,7 +982,15 @@ export async function connectChannel({
 	});
 	unsentEdits = edits;
 	document.addEventListener("visibilitychange", noteDownWhenHidden); // once, however often
-	setHeldOps({ vaultId, pending: () => queue.pending() });
+	setHeldOps({
+		vaultId,
+		pending: () => queue.pending(),
+		isLive: () => opsLive,
+		sendNow: () => {
+			edits.noteDown();
+			queue.sendNow();
+		},
+	});
 	opQueue
 		.start()
 		.then(() => {

@@ -168,13 +168,20 @@ function adoptOldList(db: IDBDatabase, oldKey: string, key: string): Promise<voi
 	});
 }
 
+/** Every op saved in this browser, of all vaults and tabs. */
+export function allSavedOps(): Promise<CrdtOp[]> {
+	const read = withDb<CrdtOp[]>([], async (db) => {
+		const lists = await tx<unknown[]>(db, "readonly", (s) => s.getAll());
+		// The lists of finished ops hold ids only.
+		return lists.flatMap(savedOps).filter((op) => typeof op === "object");
+	});
+	return answerOr(read, []);
+}
+
 /** Whether some saved queue holds the create of this note: the server does not
  *  have it because it was never sent. */
-export function isUnsentNote(noteId: string): Promise<boolean> {
-	return withDb(false, async (db) => {
-		const lists = await tx<unknown[]>(db, "readonly", (s) => s.getAll());
-		return lists.flatMap(savedOps).some((op) => op.docId === noteId && makesNote(op));
-	});
+export async function isUnsentNote(noteId: string): Promise<boolean> {
+	return (await allSavedOps()).some((op) => op.docId === noteId && makesNote(op));
 }
 
 /** A load/save target for the queue's persisted op list. */

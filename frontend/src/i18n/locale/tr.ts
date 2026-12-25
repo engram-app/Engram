@@ -109,6 +109,18 @@ export default {
 	"Loading...": "Yükleniyor...",
 	"An account with this email already exists": "Bu e-posta adresiyle zaten bir hesap mevcut",
 	"Contact support to restore access.": "Erişimi yeniden sağlamak için destek ile iletişime geçin.",
+	"Sending your last changes…": "Son değişiklikleriniz gönderiliyor…",
+	"Sign out and lose these changes?": "Oturumu kapatıp bu değişiklikleri kaybetmek ister misiniz?",
+	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
+		"Bunlar henüz Engram adresine gönderilmedi ve sadece bu tarayıcıda mevcut. Oturumu kapatmak bunları siler.",
+	Untitled: "Başlık Yok",
+	"Sign out anyway": "Yine de oturumu kapat",
+	"Stay signed in": "Oturum açık kalsın",
+	Deleted: "Silindi",
+	"New note": "Yeni not",
+	Edited: "Düzenlendi",
+	"Renamed or moved": "Yeniden adlandırıldı veya taşındı",
+	"and {count} more": { one: "ve {count} tane daha", other: "ve {count} tane daha" },
 	"Billing history": "Ödeme geçmişi",
 	"No transactions yet.": "Henüz işlem yok.",
 	Date: "Tarih",
@@ -526,6 +538,10 @@ export default {
 	"A one-line summary of the note.": "Notun tek cümlelik bir özeti.",
 	"You've hit your note limit — upgrade to add more.":
 		"Not sayınızın limiti aşıldı — daha fazla not için yükseltin.",
+	"{count} changes are not sent yet. They are saved in this browser.": {
+		one: "{count} değişiklik henüz gönderilmedi. Bu tarayıcıda kaydedildi.",
+		other: "{count} değişiklik henüz gönderilmedi. Bunlar bu tarayıcıda kaydedildi.",
+	},
 	"Link Obsidian Vault": "Obsidian Kasasına Bağlan",
 	"Please sign in to link your Obsidian vault.":
 		"Obsidian kasanızı bağlamak için lütfen giriş yapın.",
@@ -769,7 +785,6 @@ export default {
 	"Create a vault": "Kasa oluştur",
 	Files: "Dosyalar",
 	"File actions": "Dosya işlemleri",
-	"New note": "Yeni not",
 	"Create note": "Not oluştur",
 	"New folder": "Yeni klasör",
 	"Create folder": "Klasör oluştur",

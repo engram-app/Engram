@@ -10,6 +10,7 @@ import * as syncProtocol from "y-protocols/sync";
 import { applyUpdate, Doc, encodeStateAsUpdate, encodeStateVector } from "yjs";
 import { englishT } from "@/i18n/translate";
 import { applyParsedFrontmatter } from "../crdt/frontmatter-doc";
+import { isSendingHeldOps, pendingOps, sendHeldOps } from "../crdt/held-ops";
 import { rememberCrdtDb } from "../crdt/idb-registry";
 import { type CrdtOp, CrdtOpQueue } from "../crdt/op-queue";
 import { CrdtOpQueueController } from "../crdt/op-queue-controller";
@@ -64,6 +65,8 @@ const h = vi.hoisted(() => ({
 	source: Promise.resolve(),
 	/** Runs while the server answers a read of the live document. */
 	onRefused: vi.fn(),
+	/** The note was compacted: text of an earlier generation is refused until rebased. */
+	stale: null as { gen: number; rebase: (b64: string) => void } | null,
 	/** A server that does not say whether typing is still unsaved (0.123.0). */
 	oldServer: false,
 }));
@@ -71,11 +74,16 @@ const server = h.server as Map<string, Row>;
 
 function serve(
 	event: string,
-	p: { doc_id: string; path?: string; new?: boolean; b64?: string; base_sv?: string },
+	p: { doc_id: string; path?: string; new?: boolean; b64?: string; base_sv?: string; gen?: number },
 	reply: Reply,
 ) {
 	const row = server.get(p.doc_id);
-	if (event === "crdt_create" && p.new && row) {
+	if (h.stale && event === "crdt_msg" && p.gen !== h.stale.gen) {
+		reply("error", { reason: "lineage_stale", gen: h.stale.gen });
+	} else if (h.stale && event === "crdt_rebase" && p.b64) {
+		h.stale.rebase(p.b64);
+		reply("ok", { gen: h.stale.gen, outcome: "rebased" });
+	} else if (event === "crdt_create" && p.new && row) {
 		reply("ok", { doc_id: row.id }); // made already: it stays where it is
 	} else if (event === "crdt_create" && p.path) {
 		const holder = [...server.values()].find((r) => r.path === p.path && r.id !== p.doc_id);
@@ -307,6 +315,7 @@ beforeEach(() => {
 	h.toast.mockClear();
 	h.onRefused.mockReset();
 	h.oldServer = false;
+	h.stale = null;
 });
 afterEach(() => {
 	disconnectChannel();
@@ -1675,6 +1684,61 @@ describe("an edit to an existing note without a connection", () => {
 			["“old” was moved, renamed or deleted elsewhere, so your change was not made."],
 		]);
 		expect(await saved()).toEqual([]);
+	});
+
+	it("of a note the server compacted meanwhile is carried over", async () => {
+		const { page: first, note } = await openSynced();
+		drop();
+		await type(note, "New.");
+		first.close();
+		h.hold.clear();
+		const page = await openPage();
+		const compacted = new Doc();
+		h.stale = {
+			gen: 3,
+			rebase: (b64) => {
+				const theirs = new Doc();
+				applyUpdate(theirs, fromB64(b64));
+				compacted.getText("content").insert(0, theirs.getText("content").toString());
+				put(OLD(), "old.md", undefined, compacted);
+			},
+		};
+		await page.connect();
+		later(1);
+		await act(() => new Promise<void>((r) => setTimeout(r, 5500)));
+		expect(text(OLD())).toBe("Old. New.");
+		expect(await saved()).toEqual([]);
+		expect(h.toast).not.toHaveBeenCalled();
+	}, 20_000);
+
+	it("is written down when the page goes into the background", async () => {
+		const { note } = await openSynced();
+		h.hold.add("crdt_msg");
+		await type(note, "New.");
+		const hidden = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+		document.dispatchEvent(new Event("visibilitychange"));
+		hidden.mockRestore();
+		await settle();
+		expect((await saved()).map((o) => o.docId)).toEqual([OLD()]);
+	});
+
+	it("is known to the sign-out check, which gets it sent", async () => {
+		const { page, note } = await openSynced();
+		drop();
+		await type(note, "New.");
+		closeDoc(OLD());
+		expect(pendingOps().map((o) => o.docId)).toEqual([OLD()]);
+		expect(isSendingHeldOps()).toBe(false);
+		await page.connect(); // tried, and no answer
+		act(() => edits().at(-1)?.reply("error", { reason: "busy" }));
+		await settle();
+		h.hold.clear();
+		expect(isSendingHeldOps()).toBe(true);
+		sendHeldOps(); // does not wait for the next retry
+		await settle();
+		await settle();
+		expect(isSendingHeldOps()).toBe(false);
+		expect(text(OLD())).toBe("Old. New.");
 	});
 
 	it("reading a stored note is not an edit", async () => {

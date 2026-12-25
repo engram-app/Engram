@@ -112,6 +112,23 @@ export default {
 	"An account with this email already exists":
 		"Обліковий запис з цією електронною адресою вже існує",
 	"Contact support to restore access.": "Зв'яжіться зі службою підтримки, щоб відновити доступ.",
+	"Sending your last changes…": "Надсилання ваших останніх змін…",
+	"Sign out and lose these changes?": "Вийти та втратити ці зміни?",
+	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
+		"Вони ще не були відправлені до Engram і знаходяться лише в цьому браузері. Вихід призведе до їх видалення.",
+	Untitled: "Без назви",
+	"Sign out anyway": "Вийти, ігноруючи попередження",
+	"Stay signed in": "Залишитися в системі",
+	Deleted: "Видалено",
+	"New note": "Нова замітка",
+	Edited: "Відредаговано",
+	"Renamed or moved": "Перейменовано або переміщено",
+	"and {count} more": {
+		one: "і ще {count}",
+		few: "і ще {count}",
+		many: "і ще {count}",
+		other: "і ще {count}",
+	},
 	"Billing history": "Історія платежів",
 	"No transactions yet.": "Поки немає транзакцій.",
 	Date: "Дата",
@@ -552,6 +569,12 @@ export default {
 	"A one-line summary of the note.": "Короткий опис замітки.",
 	"You've hit your note limit — upgrade to add more.":
 		"Ви досягли ліміту нотаток — оновіть підписку, щоб додати більше.",
+	"{count} changes are not sent yet. They are saved in this browser.": {
+		one: "{count} зміна ще не відправлено. Вони збережені в цьому браузері.",
+		few: "{count} зміни ще не відправлені. Вони збережені в цьому браузері.",
+		many: "{count} змін ще не відправлено. Вони збережені в цьому браузері.",
+		other: "{count} зміни ще не відправлені. Вони збережені в цьому браузері.",
+	},
 	"Link Obsidian Vault": "Посилання на Obsidian сховище",
 	"Please sign in to link your Obsidian vault.":
 		"Будь ласка, увійдіть, щоб підключити ваше Obsidian сховище.",
@@ -828,7 +851,6 @@ export default {
 	"Create a vault": "Створити сховище",
 	Files: "Файли",
 	"File actions": "Дії з файлами",
-	"New note": "Нова замітка",
 	"Create note": "Створити замітку",
 	"New folder": "Нова папка",
 	"Create folder": "Створити папку",

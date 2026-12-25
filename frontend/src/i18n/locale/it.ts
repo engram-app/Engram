@@ -111,6 +111,18 @@ export default {
 	"Loading...": "Caricamento...",
 	"An account with this email already exists": "Esiste già un account con questa email",
 	"Contact support to restore access.": "Contatta l'assistenza per ripristinare l'accesso.",
+	"Sending your last changes…": "Invio delle ultime modifiche…",
+	"Sign out and lose these changes?": "Disconnetterti e perdere queste modifiche?",
+	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
+		"Non sono ancora state inviate a Engram e sono presenti solo in questo browser. Disconnettersi le elimina.",
+	Untitled: "Senza titolo",
+	"Sign out anyway": "Disconnettersi comunque",
+	"Stay signed in": "Rimani connesso",
+	Deleted: "Eliminato",
+	"New note": "Nuova nota",
+	Edited: "Modificato",
+	"Renamed or moved": "Rinomato o spostato",
+	"and {count} more": { one: "e {count} altro", many: "e {count} altre", other: "e altre {count}" },
 	"Billing history": "Cronologia dei pagamenti",
 	"No transactions yet.": "Nessuna transazione ancora.",
 	Date: "Data",
@@ -534,6 +546,11 @@ export default {
 	"A one-line summary of the note.": "Un breve riassunto della nota.",
 	"You've hit your note limit — upgrade to add more.":
 		"Hai raggiunto il limite di note: aggiorna per aggiungerne altre.",
+	"{count} changes are not sent yet. They are saved in this browser.": {
+		one: "{count} modifica non è stata ancora inviata. È salvata in questo browser.",
+		many: "{count} modifiche non sono ancora state inviate. Sono salvate in questo browser.",
+		other: "{count} modifiche non sono ancora state inviate. Sono salvate in questo browser.",
+	},
 	"Link Obsidian Vault": "Collega la vault Obsidian",
 	"Please sign in to link your Obsidian vault.":
 		"Effettua l'accesso per collegare la tua vault Obsidian.",
@@ -797,7 +814,6 @@ export default {
 	"Create a vault": "Crea una vault",
 	Files: "File",
 	"File actions": "Azioni sui file",
-	"New note": "Nuova nota",
 	"Create note": "Crea nota",
 	"New folder": "Nuova cartella",
 	"Create folder": "Crea cartella",

@@ -5,10 +5,50 @@ import type { CrdtOp } from "./op-queue";
  * module so the list (`api/queries`) needs no import from the connection
  * (`api/channel`).
  */
-let source: { vaultId: string; pending: () => CrdtOp[] } | null = null;
+let source: {
+	vaultId: string;
+	pending: () => CrdtOp[];
+	/** Ops go out now, rather than wait for a connection. */
+	isLive: () => boolean;
+	/** Try everything unconfirmed at once. */
+	sendNow: () => void;
+} | null = null;
+
+const listeners = new Set<() => void>();
 
 export function setHeldOps(next: typeof source): void {
 	source = next;
+	heldOpsChanged();
+}
+
+export function heldOpsChanged(): void {
+	for (const listener of listeners) {
+		listener();
+	}
+}
+
+export function subscribeToHeldOps(listener: () => void): () => void {
+	listeners.add(listener);
+	return () => listeners.delete(listener);
+}
+
+/** The live connection's undelivered ops, whatever their vault. */
+export function pendingOps(): CrdtOp[] {
+	return source?.pending() ?? [];
+}
+
+export function heldCount(): number {
+	return pendingOps().length;
+}
+
+/** Try everything unconfirmed at once. */
+export function sendHeldOps(): void {
+	source?.sendNow();
+}
+
+/** Waiting may help: there is a connection, and something left to send over it. */
+export function isSendingHeldOps(): boolean {
+	return source?.isLive() === true && heldCount() > 0;
 }
 
 /** Ops of `vaultId` that have not reached the server yet. */

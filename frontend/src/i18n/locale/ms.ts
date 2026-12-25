@@ -111,6 +111,18 @@ export default {
 	"Loading...": "Memuatkan...",
 	"An account with this email already exists": "Sudah ada akaun dengan e-mel ini",
 	"Contact support to restore access.": "Hubungi sokongan untuk memulihkan akses.",
+	"Sending your last changes…": "Mengirimkan perubahan terakhir anda…",
+	"Sign out and lose these changes?": "Keluar dan kehilangan perubahan ini?",
+	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
+		"Perubahan tersebut belum dihantar ke Engram dan hanya ada dalam penyemak imbas ini. Keluar akan menghapusnya.",
+	Untitled: "Tanpa tajuk",
+	"Sign out anyway": "Keluar juga",
+	"Stay signed in": "Tetap log masuk",
+	Deleted: "Dihapuskan",
+	"New note": "Nota baharu",
+	Edited: "Diedit",
+	"Renamed or moved": "Diganti nama atau dipindahkan",
+	"and {count} more": { other: "dan {count} lagi" },
 	"Billing history": "Sejarah pembayaran",
 	"No transactions yet.": "Tiada transaksi lagi.",
 	Date: "Tarikh",
@@ -521,6 +533,9 @@ export default {
 	"A one-line summary of the note.": "Ringkasan satu baris nota tersebut.",
 	"You've hit your note limit — upgrade to add more.":
 		"Anda telah mencapai had nota anda — tingkatkan untuk menambah lebih banyak.",
+	"{count} changes are not sent yet. They are saved in this browser.": {
+		other: "{count} perubahan belum dihantar. Ia disimpan dalam penyemak imbas ini.",
+	},
 	"Link Obsidian Vault": "Pautkan Peti Nota Obsidian",
 	"Please sign in to link your Obsidian vault.":
 		"Sila log masuk untuk pautkan Peti Nota Obsidian anda.",
@@ -764,7 +779,6 @@ export default {
 	"Create a vault": "Cipta peti nota",
 	Files: "Fail",
 	"File actions": "Tindakan fail",
-	"New note": "Nota baharu",
 	"Create note": "Buat nota",
 	"New folder": "Folder baharu",
 	"Create folder": "Buat folder",

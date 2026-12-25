@@ -109,6 +109,18 @@ export default {
 	"Loading...": "Đang tải...",
 	"An account with this email already exists": "Đã có tài khoản với email này",
 	"Contact support to restore access.": "Liên hệ bộ phận hỗ trợ để khôi phục quyền truy cập.",
+	"Sending your last changes…": "Đang gửi những thay đổi cuối cùng của bạn…",
+	"Sign out and lose these changes?": "Đăng xuất và mất những thay đổi này?",
+	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
+		"Chúng chưa được gửi đến Engram và chỉ nằm trong trình duyệt này. Đăng xuất sẽ xóa chúng.",
+	Untitled: "Không tiêu đề",
+	"Sign out anyway": "Đăng xuất",
+	"Stay signed in": "Tiếp tục đăng nhập",
+	Deleted: "Đã xóa",
+	"New note": "Ghi chú mới",
+	Edited: "Đã chỉnh sửa",
+	"Renamed or moved": "Đã đổi tên hoặc di chuyển",
+	"and {count} more": { other: "và {count} mục khác" },
 	"Billing history": "Lịch sử thanh toán",
 	"No transactions yet.": "Chưa có giao dịch nào.",
 	Date: "Ngày",
@@ -522,6 +534,9 @@ export default {
 	"A one-line summary of the note.": "Tóm tắt một dòng của ghi chú.",
 	"You've hit your note limit — upgrade to add more.":
 		"Bạn đã đạt giới hạn ghi chú — nâng cấp để thêm nhiều hơn.",
+	"{count} changes are not sent yet. They are saved in this browser.": {
+		other: "{count} thay đổi chưa được gửi. Chúng được lưu trong trình duyệt này.",
+	},
 	"Link Obsidian Vault": "Liên kết Kho lưu trữ Obsidian",
 	"Please sign in to link your Obsidian vault.":
 		"Vui lòng đăng nhập để liên kết Kho lưu trữ Obsidian của bạn.",
@@ -768,7 +783,6 @@ export default {
 	"Create a vault": "Tạo kho lưu trữ",
 	Files: "Tệp",
 	"File actions": "Các thao tác với tệp",
-	"New note": "Ghi chú mới",
 	"Create note": "Tạo ghi chú",
 	"New folder": "Thư mục mới",
 	"Create folder": "Tạo thư mục",

@@ -112,6 +112,18 @@ export default {
 	"Loading...": "読み込み中...",
 	"An account with this email already exists": "このメールアドレスでアカウントが既に存在します",
 	"Contact support to restore access.": "復旧のため、サポートにお問い合わせください。",
+	"Sending your last changes…": "最終変更を送信しています…",
+	"Sign out and lose these changes?": "ログアウトすると、これらの変更は失われますか？",
+	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
+		"まだ Engram に送信されておらず、このブラウザでのみ保存されています。ログアウトすると削除されます。",
+	Untitled: "タイトルなし",
+	"Sign out anyway": "ログアウトします",
+	"Stay signed in": "ログイン状態を維持します",
+	Deleted: "削除済み",
+	"New note": "新規ノート",
+	Edited: "編集済み",
+	"Renamed or moved": "名前を変更または移動済み",
+	"and {count} more": { other: "および {count} 個以上" },
 	"Billing history": "支払い履歴",
 	"No transactions yet.": "まだ取引履歴はありません。",
 	Date: "日付",
@@ -517,6 +529,9 @@ export default {
 	"A one-line summary of the note.": "ノートの簡単な概要。",
 	"You've hit your note limit — upgrade to add more.":
 		"ノートの制限に達しました。追加するには、アップグレードしてください。",
+	"{count} changes are not sent yet. They are saved in this browser.": {
+		other: "{count} の変更はまだ送信されていません。このブラウザに保存されています。",
+	},
 	"Link Obsidian Vault": "Obsidian 保管庫へのリンク",
 	"Please sign in to link your Obsidian vault.":
 		"Obsidian 保管庫をリンクするには、サインインしてください。",
@@ -760,7 +775,6 @@ export default {
 	"Create a vault": "保管庫を作成",
 	Files: "ファイル",
 	"File actions": "ファイル操作",
-	"New note": "新規ノート",
 	"Create note": "ノートを作成",
 	"New folder": "新規フォルダ",
 	"Create folder": "フォルダを作成",

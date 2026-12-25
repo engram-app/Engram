@@ -113,6 +113,18 @@ export default {
 	"Loading...": "Carregando...",
 	"An account with this email already exists": "Uma conta com este e-mail já existe",
 	"Contact support to restore access.": "Entre em contato com o suporte para restaurar o acesso.",
+	"Sending your last changes…": "Enviando suas últimas alterações…",
+	"Sign out and lose these changes?": "Desconectar e perder essas alterações?",
+	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
+		"Elas ainda não foram enviadas para Engram e estão apenas neste navegador. Desconectar as exclui.",
+	Untitled: "Sem título",
+	"Sign out anyway": "Desconectar mesmo assim",
+	"Stay signed in": "Manter conectado",
+	Deleted: "Excluído",
+	"New note": "Nova nota",
+	Edited: "Editado",
+	"Renamed or moved": "Renomeado ou movido",
+	"and {count} more": { one: "e mais {count}", many: "e mais {count}", other: "e mais {count}" },
 	"Billing history": "Histórico de pagamentos",
 	"No transactions yet.": "Ainda não há transações.",
 	Date: "Data",
@@ -535,6 +547,11 @@ export default {
 	"A one-line summary of the note.": "Um resumo de uma linha da nota.",
 	"You've hit your note limit — upgrade to add more.":
 		"Você atingiu o limite de notas — faça um upgrade para adicionar mais.",
+	"{count} changes are not sent yet. They are saved in this browser.": {
+		one: "{count}. As alterações ainda não foram enviadas. Elas estão salvas neste navegador.",
+		many: "{count} alterações ainda não foram enviadas. Elas estão salvas neste navegador.",
+		other: "{count} alterações ainda não foram enviadas. Elas estão salvas neste navegador.",
+	},
 	"Link Obsidian Vault": "Linkar Cofre Obsidian",
 	"Please sign in to link your Obsidian vault.":
 		"Por favor, faça login para linkar seu cofre Obsidian.",
@@ -801,7 +818,6 @@ export default {
 	"Create a vault": "Criar um cofre",
 	Files: "Arquivos",
 	"File actions": "Ações com arquivos",
-	"New note": "Nova nota",
 	"Create note": "Criar nota",
 	"New folder": "Nova pasta",
 	"Create folder": "Criar pasta",

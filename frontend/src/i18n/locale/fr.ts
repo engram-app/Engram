@@ -111,6 +111,22 @@ export default {
 	"Loading...": "Chargement...",
 	"An account with this email already exists": "Un compte avec cette adresse e-mail existe déjà",
 	"Contact support to restore access.": "Contacte le support pour rétablir l'accès.",
+	"Sending your last changes…": "Envoi de tes derniers changements…",
+	"Sign out and lose these changes?": "Te déconnecter et perdre ces changements ?",
+	"They were not sent to Engram yet and are only in this browser. Signing out deletes them.":
+		"Ils n'ont pas encore été envoyés à Engram et ne sont présents que dans ce navigateur. La déconnexion les supprimera.",
+	Untitled: "Sans titre",
+	"Sign out anyway": "Te déconnecter quand même",
+	"Stay signed in": "Rester connecté",
+	Deleted: "Supprimé",
+	"New note": "Nouvelle note",
+	Edited: "Modifié",
+	"Renamed or moved": "Renommé ou déplacé",
+	"and {count} more": {
+		one: "et {count} de plus",
+		many: "et {count} de plus",
+		other: "et {count} autres",
+	},
 	"Billing history": "Historique des paiements",
 	"No transactions yet.": "Aucune transaction pour le moment.",
 	Date: "Date",
@@ -537,6 +553,12 @@ export default {
 	"A one-line summary of the note.": "Un résumé en une ligne de la note.",
 	"You've hit your note limit — upgrade to add more.":
 		"Tu as atteint ta limite de notes — passe à un abonnement supérieur pour en avoir plus.",
+	"{count} changes are not sent yet. They are saved in this browser.": {
+		one: "{count} modification n'a pas encore été envoyée. Elle est enregistrée dans ce navigateur.",
+		many: "{count} modifications n'ont pas encore été envoyées. Elles sont sauvegardées dans ce navigateur.",
+		other:
+			"{count} modifications n'ont pas encore été envoyées. Elles sont enregistrées dans ce navigateur.",
+	},
 	"Link Obsidian Vault": "Lier le Coffre Obsidian",
 	"Please sign in to link your Obsidian vault.": "Connecte-toi pour lier ton Coffre Obsidian.",
 	"Finish setting up": "Terminer la configuration",
@@ -805,7 +827,6 @@ export default {
 	"Create a vault": "Créer un coffre",
 	Files: "Fichiers",
 	"File actions": "Actions sur les fichiers",
-	"New note": "Nouvelle note",
 	"Create note": "Créer une note",
 	"New folder": "Nouveau dossier",
 	"Create folder": "Créer un dossier",
