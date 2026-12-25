@@ -1904,7 +1904,10 @@ defmodule Engram.MCP.Handlers do
 
   defp with_served_hash(_result, structured, _sent), do: structured
 
-  defp written_text(text, %{"content_hash" => _}), do: text
+  # In the text too: some clients (Gemini) do not read `structuredContent`, and
+  # the next whole-note write needs the hash.
+  defp written_text(text, %{"content_hash" => hash}),
+    do: Enum.join([text | hash_lines(%{content_hash: hash})], "\n")
 
   defp written_text(text, _no_hash) do
     text <>
