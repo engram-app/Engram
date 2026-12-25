@@ -13,6 +13,10 @@ vi.mock("../auth/use-auth-adapter", () => ({
 	useAuthAdapter: () => ({ user: { email: "todd@example.com" }, logout: vi.fn() }),
 }));
 
+// The real page calls Clerk's useUser, and nothing here renders a ClerkProvider:
+// it threw in whichever test was running when the lazy import resolved.
+vi.mock("./account-page", () => ({ default: () => <p>Account page</p> }));
+
 const testConfig: EngramConfig = {
 	authProvider: "clerk",
 	clerkPublishableKey: "",

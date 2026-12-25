@@ -1,6 +1,6 @@
 import { TREE_IDB_PREFIX } from "@/api/tree-store/idb";
 import { forgetMemoryCopies } from "@/api/tree-store/memory";
-import { forgetCrdtDbs, knownCrdtDbs } from "./idb-registry";
+import { dbsOpenedHere, forgetCrdtDbs, knownCrdtDbs } from "./idb-registry";
 import { CRDT_IDB_PREFIX } from "./manager";
 import { QUEUE_DB_NAME } from "./op-queue-persist";
 import { markWiped } from "./wipe-mark";
@@ -9,29 +9,47 @@ const BLOCKED_RETRY_ATTEMPTS = 5;
 const BLOCKED_RETRY_DELAY_MS = 300;
 
 function deleteDb(name: string, attempt = 1): Promise<void> {
-	return new Promise((resolve) => {
+	return new Promise((resolve, reject) => {
 		const req = indexedDB.deleteDatabase(name);
 		req.onsuccess = () => resolve();
-		req.onerror = () => resolve();
+		req.onerror = () => reject(req.error ?? new Error(`could not delete ${name}`));
 		req.onblocked = () => {
 			// onblocked fires when another connection (e.g. manager.destroy hasn't
 			// closed the IDB handle yet) is still open.  stopCrdtSession closes
 			// connections within milliseconds in the common case, so a short retry
-			// window closes the race.  This bounded blocked-retry is the ONLY
-			// retry: the caller (useWipeCrdtOnUserChange) fires once per identity
-			// change and does not retry, so the race must be resolved here.
+			// window closes the race. After it the wipe fails, and is not tried
+			// again before the next page load (auth/local-data-owner.ts).
 			if (attempt < BLOCKED_RETRY_ATTEMPTS) {
 				setTimeout(() => {
-					deleteDb(name, attempt + 1).then(resolve);
+					deleteDb(name, attempt + 1).then(resolve, reject);
 				}, BLOCKED_RETRY_DELAY_MS);
 			} else {
 				console.warn(
 					`[engram] wipeCrdtIndexedDb: "${name}" still blocked after ${BLOCKED_RETRY_ATTEMPTS} attempts — giving up`,
 				);
-				resolve();
+				reject(new Error(`${name} is still open`));
 			}
 		};
 	});
+}
+
+/** Rejects if one was not deleted, but not before all have answered: the caller
+ *  lets the next user in then. */
+async function deleteAll(names: Iterable<string>): Promise<void> {
+	const answers = await Promise.allSettled([...names].map((n) => deleteDb(n)));
+	const failed = answers.find((a) => a.status === "rejected");
+	if (failed) {
+		throw failed.reason;
+	}
+}
+
+/** Delete what this page stored, and nothing of another tab's. The op queue
+ *  stays: tabs share that database, and its lists are per user. */
+export async function wipeDbsOpenedHere(): Promise<void> {
+	forgetMemoryCopies();
+	if (typeof indexedDB !== "undefined") {
+		await deleteAll(dbsOpenedHere());
+	}
 }
 
 /** Delete every CRDT IndexedDB database and every copy of a vault's tree (all vaults). Called on logout / user
@@ -48,7 +66,9 @@ function deleteDb(name: string, attempt = 1): Promise<void> {
  *    but can miss a doc written by an older build.
  *
  *  Neither is complete alone; together they cover both gaps. Deleting a
- *  database that does not exist is a no-op, so over-listing is free. */
+ *  database that does not exist is a no-op, so over-listing is free.
+ *
+ *  Rejects, with the registry kept, if a database is still there. */
 export async function wipeCrdtIndexedDb(): Promise<void> {
 	markWiped(); // before anything is gone
 	forgetMemoryCopies();
@@ -73,7 +93,7 @@ export async function wipeCrdtIndexedDb(): Promise<void> {
 		}
 	}
 
-	await Promise.all([...names].map((n) => deleteDb(n)));
+	await deleteAll(names);
 
 	// Only after the deletes have settled — a registry cleared up front would
 	// lose the names if the page went away mid-wipe, and those databases would
