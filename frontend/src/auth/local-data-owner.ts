@@ -1,6 +1,8 @@
-import { wipeCrdtIndexedDb } from "../crdt/idb-wipe";
+import { wipeCrdtIndexedDb, wipeDbsOpenedHere } from "../crdt/idb-wipe";
+import { hash } from "../i18n/core/core";
 import { clearRecent } from "../layout/recent-searches";
 import { within } from "../lib/within";
+import { clearHttpCache } from "./clear-http-cache";
 
 /**
  * Whose data this browser's local stores hold. Kept in localStorage because a
@@ -10,20 +12,14 @@ import { within } from "../lib/within";
  */
 const OWNER_KEY = "engram-local-owner";
 const LOCK = "engram-local-owner";
-/** On record from sign-out until the data is gone: nobody may use it as it is. */
+/** On record from sign-out to the next sign-in, which deletes again: another
+ *  tab may have stored something meanwhile, or the delete not have finished. */
 const LEFT = "signed-out";
 /** The app waits for the wipe, but not forever: some browsers never answer. */
 const WIPE_WAIT_MS = 5000;
 
 /** Not the id itself: self-host passes an email, and the next person can read this. */
-function mark(userId: string): string {
-	const PRIME = 4_294_967_291;
-	let hash = 7;
-	for (const char of userId) {
-		hash = (hash * 131 + (char.codePointAt(0) ?? 0)) % PRIME;
-	}
-	return hash.toString(36);
-}
+const mark = (userId: string): string => hash(userId);
 
 function readOwner(): string | null {
 	try {
@@ -46,16 +42,27 @@ function writeOwner(owner: string | null): void {
 }
 
 /** One tab at a time: a second tab's late wipe would delete what the new user
- *  has already stored through the first. */
+ *  has already stored through the first. For the same reason a wipe that has not
+ *  started in time does not start later: the next page load does it. */
 function locked(run: () => Promise<void>): Promise<void> {
 	const locks = globalThis.navigator?.locks;
-	return locks ? locks.request(LOCK, run) : run();
+	return locks ? locks.request(LOCK, { signal: AbortSignal.timeout(WIPE_WAIT_MS) }, run) : run();
 }
 
 /** Synchronous first: the wipe is async, and must not keep the words if it throws. */
 async function wipe(): Promise<void> {
 	clearRecent();
 	await wipeCrdtIndexedDb();
+}
+
+/** Another tab has taken over for the next user: delete what this page stored for
+ *  the last one, and leave that tab's alone. */
+function dropPageData(): void {
+	clearRecent();
+	wipeDbsOpenedHere().catch((e) => {
+		console.warn("Local data wipe failed", e);
+		writeOwner(LEFT); // the next page load deletes it all
+	});
 }
 
 /** Whether the record names someone other than `userId`. */
@@ -73,18 +80,23 @@ export function claimLocalData(userId: string, previous: string | undefined): bo
 	if (holdsOthersData(userId) || (readOwner() === null && previous !== undefined)) {
 		return false;
 	}
+	if (previous !== undefined) {
+		dropPageData();
+	}
 	writeOwner(mark(userId));
 	return true;
 }
 
 /** Delete the last user's data and record `userId` as the owner. Settles within
- *  `WIPE_WAIT_MS`. A wipe that failed or ran over leaves the old owner on
- *  record, so the next page load tries again. */
+ *  `WIPE_WAIT_MS`. A wipe that failed or ran over leaves `LEFT` on record, so the
+ *  next page load tries again. */
 export async function takeOverLocalData(userId: string): Promise<void> {
 	const work = locked(async () => {
 		if (readOwner() === mark(userId)) {
 			return; // another tab did it
 		}
+		writeOwner(LEFT);
+		clearHttpCache(); // holds the last user's file names; needs this user's token
 		await wipe();
 		writeOwner(mark(userId));
 	});
@@ -95,18 +107,18 @@ export async function takeOverLocalData(userId: string): Promise<void> {
 	}
 }
 
-/** Sign-out: delete the data. A page closed before the end leaves `LEFT` on
- *  record, so the next sign-in deletes the rest. */
-export function dropLocalData(): void {
+/** `userId` signed out: delete the data, unless it is someone else's by now. */
+export function dropLocalData(userId: string): void {
+	if (readOwner() !== LEFT && holdsOthersData(userId)) {
+		dropPageData();
+		return;
+	}
 	clearRecent();
 	writeOwner(LEFT);
 	locked(async () => {
-		if (readOwner() !== LEFT && readOwner() !== null) {
-			return; // the next user is in, and wiped first
-		}
-		await wipe();
-		if (readOwner() === LEFT) {
-			writeOwner(null);
+		const owner = readOwner();
+		if (owner === LEFT || owner === null) {
+			await wipe();
 		}
 	}).catch((e) => console.warn("Local data wipe failed", e));
 }

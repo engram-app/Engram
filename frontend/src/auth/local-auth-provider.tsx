@@ -58,8 +58,13 @@ export default function LocalAuthProvider({ children }: { children: React.ReactN
 					}
 					return token;
 				}
-				setAccessToken(null);
-				setUser(null);
+				// Only a 401 ends the session. A restart (503) or the rate limit (429)
+				// does not, and no user means the local stores are deleted, with the
+				// edits not sent yet.
+				if (res.status === 401) {
+					setAccessToken(null);
+					setUser(null);
+				}
 				return null;
 			})
 			.catch((err) => {

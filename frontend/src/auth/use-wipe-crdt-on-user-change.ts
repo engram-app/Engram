@@ -14,21 +14,36 @@ import {
  *  report "not loaded" until then: a store opened earlier would be deleted with
  *  the old ones. */
 export function useWipeCrdtOnUserChange(userId: string | undefined): boolean {
-	const prevRef = useRef<string | undefined>(undefined);
-	const [wipedFor, setWipedFor] = useState<string | undefined>(undefined);
-	// Asked once per user: later another tab may change the record under this one.
-	const mustWait = useMemo(() => userId !== undefined && holdsOthersData(userId), [userId]);
+	// One per sign-in, so an answer for an earlier one is told apart, also when the
+	// same user comes back. Asked once: another tab may change the record later.
+	const visit = useMemo(
+		() => ({ userId, mustWait: userId !== undefined && holdsOthersData(userId) }),
+		[userId],
+	);
+	const current = useRef<typeof visit | undefined>(undefined);
+	const [wiped, setWiped] = useState<typeof visit | undefined>(undefined);
 	useEffect(() => {
-		const previous = prevRef.current;
-		if (previous === userId) {
+		const previous = current.current?.userId;
+		current.current = visit;
+		if (previous === visit.userId) {
 			return;
 		}
-		prevRef.current = userId;
-		if (userId === undefined) {
-			dropLocalData();
-		} else if (!claimLocalData(userId, previous)) {
-			takeOverLocalData(userId).then(() => setWipedFor(userId));
+		if (visit.userId === undefined) {
+			if (previous !== undefined) {
+				dropLocalData(previous);
+			}
+			return;
 		}
-	}, [userId]);
-	return !mustWait || wipedFor === userId;
+		const ready = claimLocalData(visit.userId, previous)
+			? Promise.resolve() // another tab finished it since the render
+			: takeOverLocalData(visit.userId);
+		if (visit.mustWait) {
+			ready.then(() => {
+				if (current.current === visit) {
+					setWiped(visit);
+				}
+			});
+		}
+	}, [visit]);
+	return !visit.mustWait || wiped === visit;
 }

@@ -3,7 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useWipeCrdtOnUserChange } from "./use-wipe-crdt-on-user-change";
 
 const wipe = vi.fn(() => Promise.resolve());
-vi.mock("../crdt/idb-wipe", () => ({ wipeCrdtIndexedDb: () => wipe() }));
+vi.mock("../crdt/idb-wipe", () => ({
+	wipeCrdtIndexedDb: () => wipe(),
+	wipeDbsOpenedHere: () => Promise.resolve(),
+}));
+vi.mock("./clear-http-cache", () => ({ clearHttpCache: () => {} }));
 
 describe("useWipeCrdtOnUserChange", () => {
 	beforeEach(() => window.localStorage.clear());
@@ -105,6 +109,8 @@ describe("useWipeCrdtOnUserChange", () => {
 });
 
 describe("search history is cleared with the same edge", () => {
+	beforeEach(() => window.localStorage.clear());
+
 	// Recent searches are the user's own words ("severance agreement lawyer"),
 	// stored in localStorage under a key with no user in it and no expiry. On a
 	// shared machine the next person to open the search panel read them.

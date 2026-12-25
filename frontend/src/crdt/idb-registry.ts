@@ -70,6 +70,9 @@ function writeRegistry(names: string[]): void {
  */
 let cache: Set<string> | null = null;
 
+/** The names this page asked for, whoever else knows them. */
+const openedHere = new Set<string>();
+
 function load(): Set<string> {
 	if (cache === null) {
 		cache = new Set(readRegistry());
@@ -80,6 +83,7 @@ function load(): Set<string> {
 /** Record a CRDT database name so the logout wipe can find it without
  *  `indexedDB.databases()`. Idempotent; safe to call on every doc open. */
 export function rememberCrdtDb(name: string): void {
+	openedHere.add(name);
 	const names = load();
 	if (names.has(name)) {
 		return;
@@ -95,10 +99,17 @@ export function knownCrdtDbs(): string[] {
 	return [...load()];
 }
 
+/** Every database this page has opened, for the wipe that must leave alone what
+ *  another tab stores for the next user. */
+export function dbsOpenedHere(): string[] {
+	return [...openedHere];
+}
+
 /** Drop the registry. Called by the wipe once the databases are gone, so the
  *  list does not grow without bound across sessions. */
 export function forgetCrdtDbs(): void {
 	cache = null;
+	openedHere.clear();
 	try {
 		globalThis.localStorage?.removeItem(REGISTRY_KEY);
 	} catch {
