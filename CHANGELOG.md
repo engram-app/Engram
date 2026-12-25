@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.130.0](https://github.com/engram-app/Engram/compare/0.129.0...0.130.0) (2026-12-25)
+
+
+### Features
+
+* compare 4-bit and 16-bit search live ([#3357](https://github.com/engram-app/Engram/issues/3357)) ([aa6e98d](https://github.com/engram-app/Engram/commit/aa6e98dce74753a4be5cfda6811a3a43e71b3e8f))
+* **crypto:** resume a key rotation that stopped ([#3340](https://github.com/engram-app/Engram/issues/3340)) ([9cc4907](https://github.com/engram-app/Engram/commit/9cc49075d194f67ec8cb759d9c53deae00984978))
+* **i18n:** translate new web-app and email strings ([#3341](https://github.com/engram-app/Engram/issues/3341)) ([673508f](https://github.com/engram-app/Engram/commit/673508f27b550d6ba1139b95b16684532cb7c7c8))
+* **mcp:** add search and fetch for ChatGPT ([#3356](https://github.com/engram-app/Engram/issues/3356)) ([8a2958d](https://github.com/engram-app/Engram/commit/8a2958d1d3b081f30b98b73b9b0167ac7275a76d))
+* **mcp:** ChatGPT @ picker, account label ([#3368](https://github.com/engram-app/Engram/issues/3368)) ([fa2fcd2](https://github.com/engram-app/Engram/commit/fa2fcd23628544282d7a8e9697c889e60d1f9b0d))
+* **mcp:** ship Engram skills to ChatGPT, Claude ([#3365](https://github.com/engram-app/Engram/issues/3365)) ([2b798b4](https://github.com/engram-app/Engram/commit/2b798b463924cd38dc82c6777d2651bcf0227c3d))
+* **mcp:** show the picture in read_notes ([#3360](https://github.com/engram-app/Engram/issues/3360)) ([5331e48](https://github.com/engram-app/Engram/commit/5331e489e8670cf9cd6030a376dec5de3b20871b))
+* re-seal old attachments as format 2 ([#3358](https://github.com/engram-app/Engram/issues/3358)) ([77adddd](https://github.com/engram-app/Engram/commit/77adddd7b369e02e885f0ab2911559c7f4cd5e2a))
+* run CI's fast checks on commit and push ([#3361](https://github.com/engram-app/Engram/issues/3361)) ([c87c18b](https://github.com/engram-app/Engram/commit/c87c18b6fa87e294f40b00177ea91d0f39b93415))
+* sync MCP tool docs to marketing on merge ([#3353](https://github.com/engram-app/Engram/issues/3353)) ([9f03ab4](https://github.com/engram-app/Engram/commit/9f03ab4efd915cff51304f0b81a0bca29171d09f))
+
+
+### Bug Fixes
+
+* **attachments:** re-seal operators' files first ([#3364](https://github.com/engram-app/Engram/issues/3364)) ([337ea47](https://github.com/engram-app/Engram/commit/337ea47bacba7f33cb44ed9cc05f76d81b24abc8)), refs [#3358](https://github.com/engram-app/Engram/issues/3358)
+* **attachments:** undo holds the re-seal ledger ([#3366](https://github.com/engram-app/Engram/issues/3366)) ([07ee5bb](https://github.com/engram-app/Engram/commit/07ee5bb2894ab304605f51e64bc266c364027499)), refs [#3358](https://github.com/engram-app/Engram/issues/3358)
+* keep 512 numbers in the 4-bit vector ([#3346](https://github.com/engram-app/Engram/issues/3346)) ([6b49799](https://github.com/engram-app/Engram/commit/6b49799aa79e08b3d17885f050b3dfe14d72dc91))
+* keep link tokens out of server logs ([#3345](https://github.com/engram-app/Engram/issues/3345)) ([bbb19e1](https://github.com/engram-app/Engram/commit/bbb19e1861de79235f557d426ccd396846f7471b))
+* **sync:** keep a note's live edits in order ([#3351](https://github.com/engram-app/Engram/issues/3351)) ([65921b2](https://github.com/engram-app/Engram/commit/65921b2a96567a27cc213c1537eab5b5f098bdb8))
+* **web:** renew the login token on every socket ([#3369](https://github.com/engram-app/Engram/issues/3369)) ([855db45](https://github.com/engram-app/Engram/commit/855db45ea6c4c730e6832bf8e4762e700e07b80f))
+* **web:** wipe the last user's notes on load ([#3354](https://github.com/engram-app/Engram/issues/3354)) ([f098d68](https://github.com/engram-app/Engram/commit/f098d684fee3889f8823e998cb30930da7da2c15))
+
 ## [0.129.0](https://github.com/engram-app/Engram/compare/0.128.0...0.129.0) (2026-12-25)
 
 
