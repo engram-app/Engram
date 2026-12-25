@@ -96,9 +96,9 @@ defmodule Engram.Notes.FanoutPacerTest do
     # flake). Emitting before subscribing keeps the warm-up out of the mailbox
     # entirely, so the assert below can only ever match the bypass frame.
     #
-    # Note the warm-up MUST be paced: emit/4 short-circuits on
-    # `pacing_enabled?() and cold?(note_id)`, so warming with pacing disabled
-    # would skip cold?/1, never mark the note seen, and leave it COLD.
+    # Note the warm-up MUST be paced: emit/4 checks `pacing_enabled?()` before
+    # `cold?(note_id)`, so warming with pacing disabled would skip cold?/1,
+    # never mark the note seen, and leave it COLD.
     FanoutPacer.emit(topic, "note_yjs_update", payload("live"), "live")
     await_drained(topic)
     EngramWeb.Endpoint.subscribe(topic)
@@ -145,6 +145,37 @@ defmodule Engram.Notes.FanoutPacerTest do
     await_drained(topic)
     refute_received %Phoenix.Socket.Broadcast{payload: %{"note_id" => "live"}}
     assert :ets.lookup(:fanout_queued, "live") == []
+  end
+
+  # The pacer is one process for every vault on the node, so a frame that skips
+  # the backlog must not read the backlog.
+  test "a frame that skips the backlog costs the same behind a long one" do
+    Application.put_env(:engram, :fanout_pacing_enabled, true)
+    Application.put_env(:engram, :fanout_hot_window_ms, 60_000)
+    # No drain tick inside the measurement.
+    Application.put_env(:engram, :fanout_drain_interval_ms, 600_000)
+
+    short = reductions_per_skip("sync:u8:short", 200)
+    long = reductions_per_skip("sync:u8:long", 10_000)
+
+    assert long < short * 3, "#{long} reductions behind 10,000 frames, #{short} behind 200"
+  end
+
+  defp reductions_per_skip(topic, backlog) do
+    FanoutPacer.reset()
+    pacer = Process.whereis(FanoutPacer)
+    ids = for i <- 1..backlog, do: "#{topic}-#{i}"
+    for id <- ids, do: FanoutPacer.emit(topic, "note_yjs_update", payload(id), id)
+    _ = :sys.get_state(FanoutPacer)
+    EngramWeb.Endpoint.subscribe(topic)
+
+    {:reductions, before} = Process.info(pacer, :reductions)
+    skipping = Enum.take(ids, -100)
+    for id <- skipping, do: FanoutPacer.emit(topic, "note_yjs_update", payload(id), id)
+    # Two frames each: the queued one and the one that pulled it out.
+    for _ <- 1..200, do: assert_receive(%Phoenix.Socket.Broadcast{topic: ^topic}, 10_000)
+    {:reductions, now} = Process.info(pacer, :reductions)
+    div(now - before, 100)
   end
 
   # Pins the emitter side of the #1004 gauges. Engram.PromEx.Reliability reads

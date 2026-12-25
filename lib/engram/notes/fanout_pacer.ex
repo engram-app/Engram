@@ -6,11 +6,12 @@ defmodule Engram.Notes.FanoutPacer do
 
   Both emit sites (`CrdtPersistence.update_v1/4` delta, `CrdtDeliver.fanout_idle/3`
   full-state) call `emit/4` instead of `Broadcast.emit/3`. Classification is by
-  per-note recency, done at the CALL SITE via a public ETS table so the live-edit
-  hot path never enters this GenServer:
+  per-note recency, done at the CALL SITE via a public ETS table, so a live edit
+  enters this GenServer only when its note still has frames queued here:
 
     * HOT  — the note had a fan-out within `hot_window_ms` (someone is actively
-             editing it) → broadcast immediately, bypassing the pacer.
+             editing it) → broadcast immediately from the caller, unless the
+             note has frames queued (below).
     * COLD — first touch / stale (bulk enrollment) → enqueued and drained per-vault
              at a bounded rate, room-free and never dropped.
 
@@ -23,7 +24,7 @@ defmodule Engram.Notes.FanoutPacer do
   The `:fanout_hot` ETS table is periodically swept to evict stale entries and
   keep its size bounded.
 
-  ponytail: single pacer process + one ETS table. Shard by vault (a Registry of
+  ponytail: single pacer process + two ETS tables. Shard by vault (a Registry of
   per-vault pacers) only if fan-out throughput on one node ever measurably
   saturates this process; at current scale one process is ample.
   """
@@ -51,7 +52,8 @@ defmodule Engram.Notes.FanoutPacer do
   @doc """
   Fan out `event`/`payload` on `topic` for `note_id`, paced when enabled.
 
-  HOT (recent) notes broadcast inline; COLD notes are enqueued for paced drain.
+  HOT (recent) notes broadcast inline, or right after their own queued frames
+  when they have any; COLD notes are enqueued for paced drain.
   When pacing is disabled, always broadcasts inline (test/rollback path).
   """
   @spec emit(String.t(), String.t(), map(), String.t()) :: :ok
@@ -164,24 +166,31 @@ defmodule Engram.Notes.FanoutPacer do
     {:reply, :ok, %{state | queues: %{}, draining: false}}
   end
 
+  # A topic's backlog is `{turns, frames, depth}`: a FIFO of note ids, one turn
+  # per queued frame, and the frames by note. Taking one note's frames out never
+  # reads the others; the turns it leaves behind are skipped when they come up.
   @impl true
-  def handle_cast({:enqueue, topic, frame}, %{queues: queues} = state) do
-    q = Map.get(queues, topic, :queue.new())
-    queues = Map.put(queues, topic, :queue.in(frame, q))
+  def handle_cast({:enqueue, topic, {_, _, note_id} = frame}, %{queues: queues} = state) do
+    {turns, frames, depth} = Map.get(queues, topic, {:queue.new(), %{}, 0})
+    frames = Map.update(frames, note_id, [frame], &[frame | &1])
+    queues = Map.put(queues, topic, {:queue.in(note_id, turns), frames, depth + 1})
     {:noreply, ensure_draining(%{state | queues: queues})}
   end
 
   # The note is being edited now: its queued frames skip the backlog with it.
-  # An emptied queue stays for the next drain tick to remove.
+  # An emptied backlog stays for the next drain tick to remove.
   @impl true
   def handle_cast({:send_after_queued, topic, {_, _, note_id} = frame}, state) do
-    q = Map.get(state.queues, topic, :queue.new())
-    {ours, rest} = q |> :queue.to_list() |> Enum.split_with(&(elem(&1, 2) == note_id))
-    Enum.each(ours ++ [frame], &broadcast(topic, &1))
-
     queues =
-      if ours == [], do: state.queues, else: Map.put(state.queues, topic, :queue.from_list(rest))
+      with {turns, frames, depth} <- state.queues[topic],
+           {[_ | _] = ours, rest} <- Map.pop(frames, note_id) do
+        ours |> Enum.reverse() |> Enum.each(&broadcast(topic, &1))
+        Map.put(state.queues, topic, {turns, rest, depth - length(ours)})
+      else
+        _ -> state.queues
+      end
 
+    broadcast(topic, frame)
     {:noreply, %{state | queues: queues}}
   end
 
@@ -190,10 +199,10 @@ defmodule Engram.Notes.FanoutPacer do
     queues =
       state.queues
       |> Enum.map(fn {topic, q} -> {topic, drain_topic(topic, q, drain_batch())} end)
-      |> Enum.reject(fn {_topic, q} -> :queue.is_empty(q) end)
+      |> Enum.reject(fn {_topic, {_turns, _frames, depth}} -> depth == 0 end)
       |> Map.new()
 
-    depths = Enum.map(queues, fn {_topic, q} -> :queue.len(q) end)
+    depths = Enum.map(queues, fn {_topic, {_turns, _frames, depth}} -> depth end)
     total = Enum.sum(depths)
     max_depth = Enum.max([0 | depths])
 
@@ -226,19 +235,24 @@ defmodule Engram.Notes.FanoutPacer do
     {:noreply, state}
   end
 
-  # Pop up to `n` frames off `q` and broadcast each on `topic` (per-vault FIFO).
-  defp drain_topic(topic, q, n) when n > 0 do
-    case :queue.out(q) do
-      {{:value, frame}, q2} ->
-        broadcast(topic, frame)
-        drain_topic(topic, q2, n - 1)
+  # Broadcast up to `n` frames on `topic`, oldest first (per-vault FIFO).
+  defp drain_topic(topic, {turns, frames, depth}, n) when n > 0 and depth > 0 do
+    {{:value, note_id}, turns} = :queue.out(turns)
 
-      {:empty, q2} ->
-        q2
+    case Map.pop(frames, note_id) do
+      # Its frames already went out ahead of the backlog.
+      {nil, _} ->
+        drain_topic(topic, {turns, frames, depth}, n)
+
+      {ours, rest} ->
+        {newer, [oldest]} = Enum.split(ours, -1)
+        broadcast(topic, oldest)
+        frames = if newer == [], do: rest, else: Map.put(rest, note_id, newer)
+        drain_topic(topic, {turns, frames, depth - 1}, n - 1)
     end
   end
 
-  defp drain_topic(_topic, q, _n), do: q
+  defp drain_topic(_topic, backlog, _n), do: backlog
 
   # Counted off only once it is out: until then the note's next frame must
   # still come through here.
