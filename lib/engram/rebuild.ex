@@ -38,7 +38,9 @@ defmodule Engram.Rebuild do
   a halted pass skipped released their notes' sweep backoff
   (`Engram.Workers.RebuildStaleNote`), and one caught mid-flight retries
   after 60 s. Without the kick the next reconcile run (the rollout chain
-  every 5 minutes while IndexVersions is open) picks the notes up.
+  every 5 minutes while IndexVersions is open) picks the notes up. Either
+  way a note the halt released is queued only once fewer than 5,000 rebuild
+  jobs are pending (`ReconcileEmbeddings`); until then the queue is full.
 
   ## Pricing by plan
 
