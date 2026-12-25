@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.129.0](https://github.com/engram-app/Engram/compare/0.128.0...0.129.0) (2026-12-25)
+
+
+### Features
+
+* AI-tool files go straight to and from S3 ([#3331](https://github.com/engram-app/Engram/issues/3331)) ([645f17e](https://github.com/engram-app/Engram/commit/645f17e92bc2a8ad2c1edd2a52317e9e9863b295))
+* announce the 2026-12-24 privacy policy ([#3343](https://github.com/engram-app/Engram/issues/3343)) ([69e934b](https://github.com/engram-app/Engram/commit/69e934bf9328ac18fd660c197c35802b02c50835))
+* explain an export before it starts ([#3330](https://github.com/engram-app/Engram/issues/3330)) ([89452c1](https://github.com/engram-app/Engram/commit/89452c1e60cdb78cd74a3d555d33f66d5d3ed4ba))
+* leave out Qdrant points without a vector ([#3332](https://github.com/engram-app/Engram/issues/3332)) ([cb5e6a6](https://github.com/engram-app/Engram/commit/cb5e6a618a35a2ec07e90a0be7fbf37c9250c786))
+
+
+### Bug Fixes
+
+* count tool folders a page at a time ([#3337](https://github.com/engram-app/Engram/issues/3337)) ([3a99db8](https://github.com/engram-app/Engram/commit/3a99db89a6a495af531e8acc21734a20e11ae6ea))
+* **mcp:** page a read of more than 20 notes ([#3336](https://github.com/engram-app/Engram/issues/3336)) ([62bee88](https://github.com/engram-app/Engram/commit/62bee88d6a2b7d42b98f38a821efc2062a3a2de6))
+* queue files saved while a purge runs ([#3339](https://github.com/engram-app/Engram/issues/3339)) ([d6eaaac](https://github.com/engram-app/Engram/commit/d6eaaac504f871e874f469ff93bd6e7eefc0b513))
+* read one vault for the top of the file tree ([#3344](https://github.com/engram-app/Engram/issues/3344)) ([e1ab43b](https://github.com/engram-app/Engram/commit/e1ab43b8728a95d6ef78a37f8bed1c868a130aa8))
+* tell devices when a vault is deleted ([#3334](https://github.com/engram-app/Engram/issues/3334)) ([3b01960](https://github.com/engram-app/Engram/commit/3b019609af57a3d36807ad2bc9d165d2a06eab34))
+* **web:** stop losing unsent text ([#3338](https://github.com/engram-app/Engram/issues/3338)) ([2ef1fed](https://github.com/engram-app/Engram/commit/2ef1fed337e512e9a304ac8e1866a2e79bd3cf18))
+
+
+### Performance Improvements
+
+* hold version walk while rebuilds queue ([#3342](https://github.com/engram-app/Engram/issues/3342)) ([5a6732f](https://github.com/engram-app/Engram/commit/5a6732f10f4baf0544313e5aac542cb65f895e46))
+
 ## [0.128.0](https://github.com/engram-app/Engram/compare/0.127.1...0.128.0) (2026-12-24)
 
 
