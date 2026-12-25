@@ -18,6 +18,8 @@ defmodule EngramWeb.McpController do
   alias Engram.MCP.Citations
   alias Engram.MCP.Handlers
   alias Engram.MCP.Images
+  alias Engram.MCP.Mentions
+  alias Engram.MCP.Profile
   alias Engram.MCP.Prompts
   alias Engram.MCP.Resources
   alias Engram.MCP.Skills
@@ -254,6 +256,10 @@ defmodule EngramWeb.McpController do
   # `Billing.cap/2` is nil when limits are not enforced (self-host): no
   # limiter call at all.
   @tool_call_window_ms 60_000
+
+  # One call per keystroke, by ChatGPT and not the model: it must not use up the
+  # minute the model's own calls need. `path_completion_budget/1` bounds it.
+  defp tool_call_budget(_conn, %{"params" => %{"name" => "mention_notes"}}), do: :ok
 
   defp tool_call_budget(
          %{assigns: %{current_user: %{} = user} = assigns},
@@ -738,7 +744,7 @@ defmodule EngramWeb.McpController do
      %{
        "protocolVersion" => requested_protocol_version(params) |> negotiate_protocol_version(),
        "serverInfo" => handshake_server_info(),
-       "capabilities" => @capabilities,
+       "capabilities" => Mentions.declare(@capabilities),
        "instructions" => @instructions
      }}
   end
@@ -768,7 +774,7 @@ defmodule EngramWeb.McpController do
      %{
        "supportedVersions" => @supported_protocol_versions,
        # Skills need this era, so `initialize` and the card do not name them.
-       "capabilities" => Skills.declare(@capabilities),
+       "capabilities" => @capabilities |> Skills.declare() |> Mentions.declare(),
        "instructions" => @instructions,
        # This era's only place for it; `modern_result/2` keeps what is here.
        "_meta" => %{@meta_server_info => handshake_server_info()}
@@ -1425,8 +1431,9 @@ defmodule EngramWeb.McpController do
   # import_chat_files waits for the job it enqueues: inside a transaction the
   # job stays invisible until the wait ends, with the vault's gate held.
   # get_attachment_download_target waits the same way for its copy job.
+  # mention_notes can wait for a vault's name index to be built.
   @no_request_txn ~w(search_notes search suggest_folder delete_folder rename_note rename_folder
-                     move_item delete_item restore_deleted import_chat_files
+                     move_item delete_item restore_deleted import_chat_files mention_notes
                      get_attachment_download_target)
 
   defp busy_result(tool, reason) do
@@ -1662,7 +1669,8 @@ defmodule EngramWeb.McpController do
   # `list_vaults` is every client's session opener and the recovery call when
   # no vault resolves; it is neither checked nor charged, so a capped user can
   # still discover their vaults and a session start costs nothing.
-  @unmetered_tools ["list_vaults"]
+  # The other two are called by ChatGPT's screens, not for the user's question.
+  @unmetered_tools ~w(list_vaults mention_notes get_account)
 
   defp check_interactions(%{name: name}, _user) when name in @unmetered_tools, do: :ok
 
@@ -1733,6 +1741,28 @@ defmodule EngramWeb.McpController do
             error_result(err)
         end
     end
+  end
+
+  # The @ picker (`Engram.MCP.Mentions`). Past the typing budget it suggests
+  # nothing until the window turns, as `completion/complete` does.
+  defp dispatch_tool(%{name: "mention_notes"} = tool, user, args, conn) do
+    if Mentions.enabled?() do
+      vaults =
+        case path_completion_budget(user) do
+          {:allow, _} -> accessible_vaults(user, conn)
+          _ -> []
+        end
+
+      call_tool(tool, user, vaults, Map.put(args, :client, completion_client(conn)))
+    else
+      error_result("mention_notes is not available on this server")
+    end
+  end
+
+  defp dispatch_tool(%{name: "get_account"} = tool, user, args, conn) do
+    if Profile.enabled?(),
+      do: call_tool(tool, user, accessible_vaults(user, conn), args),
+      else: error_result("get_account is not available on this server")
   end
 
   # `list_vaults` and `set_vault` don't operate on a single vault's contents, so

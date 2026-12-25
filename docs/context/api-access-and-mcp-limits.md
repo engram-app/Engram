@@ -88,6 +88,8 @@ Charged after the call, refusals are free, busy results are free.
 | `create_note` / `write_note` with no folder (auto-placement) | MCP | Yes, charged; on a spent budget the note lands in the default folder, the write still succeeds |
 | `read_notes`, `list_folder`, `list_properties` | MCP | No for search; yes for `interactions_per_day` |
 | `list_vaults` | MCP | No for either (session opener, never refused) |
+| `mention_notes` (ChatGPT's @ picker, `mcp_mentions`) | MCP | No for either, and not in `mcp_tool_calls_per_min`: one call per keystroke. Bounded at 30 per 10 s, shared with `completion/complete` |
+| `get_account` (ChatGPT's account label, `mcp_profile`) | MCP | No for either |
 | All write, edit, rename, delete, restore tools | MCP | No |
 | Reads and writes over REST, sockets, plugin sync | all | No for search; REST with a non-plugin API key spends `interactions_per_day` |
 

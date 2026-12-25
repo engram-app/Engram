@@ -19,6 +19,8 @@ defmodule Engram.MCP.ToolMeta do
     "set_vault" => {"Checking the vault…", "Checked the vault"},
     "search" => {"Searching your notes…", "Searched your notes"},
     "fetch" => {"Reading your note…", "Finished reading"},
+    "mention_notes" => {"Looking for notes…", "Looked for notes"},
+    "get_account" => {"Checking the account…", "Checked the account"},
     "search_notes" => {"Searching your notes…", "Searched your notes"},
     "list_properties" => {"Looking up tags and properties…", "Checked tags and properties"},
     "list_tags" => {"Looking up your tags…", "Checked your tags"},

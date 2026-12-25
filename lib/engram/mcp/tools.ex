@@ -5,7 +5,7 @@ defmodule Engram.MCP.Tools do
   """
 
   alias Engram.MCP.Citations
-  alias Engram.MCP.{Handlers, Items, ToolMeta}
+  alias Engram.MCP.{Handlers, Items, Mentions, Profile, ToolMeta}
 
   # `outputSchema` is OPTIONAL and added per-tool (#1660). Declaring it is a
   # promise: a tool that advertises one MUST return `structuredContent` on
@@ -33,7 +33,8 @@ defmodule Engram.MCP.Tools do
   # Tools that do NOT operate on a single vault's contents, so they take no
   # `vault_id`: `list_vaults` spans all of them and `set_vault` has its own.
   # `search` spans them too, and `fetch`'s id names its vault.
-  @vault_scoping_exempt ~w(list_vaults set_vault send_feedback search fetch)
+  @vault_scoping_exempt ~w(list_vaults set_vault send_feedback search fetch
+                          mention_notes get_account)
 
   # MCP is stateless HTTP JSON-RPC: there is no session to hold an "active vault"
   # between tool calls, so every vault-scoped tool advertises an optional
@@ -100,6 +101,8 @@ defmodule Engram.MCP.Tools do
     "list_vaults" => {"List Vaults", true, false, true},
     "search" => {"Search", true, false, true},
     "fetch" => {"Fetch Note", true, false, true},
+    "mention_notes" => {"Mention Notes", true, false, true},
+    "get_account" => {"Get Account", true, false, true},
     "send_feedback" => {"Send Feedback", false, true, false},
     "set_vault" => {"Check Vault", true, false, true},
     "search_notes" => {"Search Notes", true, false, true},
@@ -249,12 +252,17 @@ defmodule Engram.MCP.Tools do
   end
 
   @spec all_callable() :: [tool_def()]
-  def all_callable, do: list() ++ citations() ++ aliases()
+  def all_callable, do: list() ++ citations() ++ mentions() ++ profile() ++ aliases()
 
   # In a shape OpenAI fixed (`Engram.MCP.Citations`), and never in `list/0`:
   # every other client has search_notes and read_notes.
   defp citations,
     do: Enum.map([search_def(), fetch_def()], &(&1 |> with_vault_id() |> with_annotations()))
+
+  # What ChatGPT's own screens call (the @ picker, the account list). Never in
+  # `list/0`: no other client has a use for them.
+  defp mentions, do: Enum.map([mention_notes_def()], &with_annotations/1)
+  defp profile, do: Enum.map([get_account_def()], &with_annotations/1)
 
   @doc """
   The exact `tools/list` payload: what `McpController` serves and what
@@ -298,16 +306,19 @@ defmodule Engram.MCP.Tools do
   def wire_replaced,
     do: aliases() |> Enum.filter(&(&1.name in @listed_until_15 and listed?(&1.name))) |> wire()
 
-  @doc "What ChatGPT is listed beside `wire_list/0`: the replaced tools, and `search` and `fetch`."
+  @doc "What ChatGPT is listed beside `wire_list/0`: the replaced tools, `search` and `fetch`, and what its own screens call."
   @spec wire_chatgpt() :: [map()]
   def wire_chatgpt do
     if(overlap?(), do: wire_replaced(), else: []) ++
-      if(Citations.enabled?(), do: wire(citations()), else: [])
+      if(Citations.enabled?(), do: wire(citations()), else: []) ++
+      if(Mentions.enabled?(), do: wire(mentions()), else: []) ++
+      if(Profile.enabled?(), do: wire(profile()), else: [])
   end
 
   @doc "Whether ChatGPT is listed anything more. Asked before its OAuth client is looked up."
   @spec chatgpt_extras?() :: boolean()
-  def chatgpt_extras?, do: overlap?() or Citations.enabled?()
+  def chatgpt_extras?,
+    do: overlap?() or Citations.enabled?() or Mentions.enabled?() or Profile.enabled?()
 
   @doc "Whether the replaced tools are still listed for ChatGPT."
   @spec overlap?() :: boolean()
@@ -349,6 +360,8 @@ defmodule Engram.MCP.Tools do
   # fills the named argument with `{download_url, file_id}` objects for files
   # in the chat or the user's Library. Other hosts ignore the key.
   defp wire_meta("import_chat_files"), do: %{"openai/fileParams" => ["files"]}
+
+  defp wire_meta("get_account"), do: %{"openai/profile" => true}
 
   defp wire_meta(_name), do: nil
 
@@ -576,6 +589,63 @@ defmodule Engram.MCP.Tools do
         "required" => ["id", "title", "text", "url"]
       },
       handler: &Citations.fetch/3
+    }
+  end
+
+  defp mention_notes_def do
+    %{
+      name: "mention_notes",
+      description:
+        "Suggests notes by name while the user types an @ mention. To find notes by content use search_notes.",
+      inputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "query" => %{
+            "type" => "string",
+            "description" => "Part of a name or path. Empty: the notes changed last"
+          }
+        },
+        "required" => ["query"]
+      },
+      outputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "items" => %{
+            "type" => "array",
+            "items" => %{
+              "type" => "object",
+              "properties" => %{
+                "type" => %{"type" => "string", "const" => "resource_link"},
+                "uri" => %{"type" => "string"},
+                "name" => %{"type" => "string"},
+                "title" => %{"type" => "string"},
+                "mimeType" => %{"type" => "string"}
+              },
+              "required" => ["type", "uri", "name"]
+            }
+          }
+        },
+        "required" => ["items"]
+      },
+      handler: &Mentions.search/3
+    }
+  end
+
+  defp get_account_def do
+    %{
+      name: "get_account",
+      description: "Says which Engram account this connection is, to tell several apart.",
+      inputSchema: %{"type" => "object", "properties" => %{}},
+      outputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "id" => %{"type" => "string"},
+          "nickname" => %{"type" => "string", "description" => "The name of its first vault"}
+        },
+        "required" => ["id"],
+        "additionalProperties" => false
+      },
+      handler: &Profile.get/3
     }
   end
 
