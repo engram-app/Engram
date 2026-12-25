@@ -20,22 +20,30 @@ defmodule Engram.MCP.HandlersEchoStoredPathTest do
   end
 
   test "write_note echoes the stored path", %{user: user, vault: vault} do
-    assert {:ok, text, %{"path" => "a/b.md"}} =
+    assert {:ok, text, %{"path" => "a/b.md"} = structured} =
              Handlers.handle("write_note", user, vault, %{"path" => "a//b.md", "content" => "x"})
 
-    assert text == "Note saved: a/b.md\n" <> Handlers.index_delay_hint()
+    assert text ==
+             "Note saved: a/b.md\n**Content hash:** #{structured["content_hash"]}\n" <>
+               Handlers.index_delay_hint()
+
+    assert is_binary(structured["content_hash"])
     assert Notes.note_exists?(user, vault, "a/b.md")
   end
 
   test "create_note echoes the stored path", %{user: user, vault: vault} do
-    assert {:ok, text, %{"path" => "a/x/c.md"}} =
+    assert {:ok, text, %{"path" => "a/x/c.md"} = structured} =
              Handlers.handle("create_note", user, vault, %{
                "title" => "c",
                "suggested_folder" => "a/../x",
                "content" => "x"
              })
 
-    assert text == "Note created: a/x/c.md\n" <> Handlers.index_delay_hint()
+    assert text ==
+             "Note created: a/x/c.md\n**Content hash:** #{structured["content_hash"]}\n" <>
+               Handlers.index_delay_hint()
+
+    assert is_binary(structured["content_hash"])
   end
 
   test "rename_note echoes the stored new path", %{user: user, vault: vault} do

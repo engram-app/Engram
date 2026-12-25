@@ -4,6 +4,7 @@ defmodule EngramWeb.SearchController do
   alias EngramWeb.Schemas
 
   alias Engram.Notes
+  alias Engram.Notes.Helpers
   alias Engram.Pager
   alias Engram.Search
   alias Engram.Search.NoteFilter
@@ -114,7 +115,7 @@ defmodule EngramWeb.SearchController do
               %{
                 id: n.id,
                 path: n.path,
-                title: n.title || derive_title(n.path),
+                title: n.title || Helpers.title_fallback(n.path),
                 folder: n.folder || derive_folder(n.path),
                 heading_path: nil,
                 snippet: "",
@@ -242,14 +243,6 @@ defmodule EngramWeb.SearchController do
     end
   end
 
-  defp derive_title(path) do
-    path
-    |> String.split("/")
-    |> List.last()
-    |> Kernel.||("")
-    |> String.replace_suffix(".md", "")
-  end
-
   defp do_search(conn, user, vault, query, note_limit, opts) do
     case Search.search(user, vault, query, opts) do
       {:error, :search_cap_exceeded, limit} ->
@@ -271,7 +264,7 @@ defmodule EngramWeb.SearchController do
             %{
               id: Map.get(ids, {r.vault_id, r.source_path}),
               path: r.source_path,
-              title: r.title || derive_title(r.source_path),
+              title: r.title || Helpers.title_fallback(r.source_path),
               folder: derive_folder(r.source_path),
               heading_path: r.heading_path,
               snippet: r.text,

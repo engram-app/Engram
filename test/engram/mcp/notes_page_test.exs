@@ -31,4 +31,12 @@ defmodule Engram.MCP.NotesPageTest do
     text = :binary.copy(<<0x80>>, 100)
     assert IO.iodata_to_binary(parts(text, 7)) == text
   end
+
+  test "a part is refused once the note is another text, or has no more" do
+    hash = NotesPage.hash("one\ntwo\n")
+    assert {:ok, "one\n", 4, ^hash} = NotesPage.part("one\ntwo\n", 0, nil, 6)
+    assert {:ok, "two\n", 8, nil} = NotesPage.part("one\ntwo\n", 4, hash, 6)
+    assert :changed = NotesPage.part("one\nsix\n", 4, hash, 6)
+    assert :changed = NotesPage.part("one\ntwo\n", 8, hash, 6)
+  end
 end

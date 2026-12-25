@@ -4,6 +4,7 @@ defmodule Engram.MCP.Tools do
   Each tool maps to a handler function in Engram.MCP.Handlers.
   """
 
+  alias Engram.MCP.Citations
   alias Engram.MCP.{Handlers, Items, ToolMeta}
 
   # `outputSchema` is OPTIONAL and added per-tool (#1660). Declaring it is a
@@ -31,7 +32,8 @@ defmodule Engram.MCP.Tools do
 
   # Tools that do NOT operate on a single vault's contents, so they take no
   # `vault_id`: `list_vaults` spans all of them and `set_vault` has its own.
-  @vault_scoping_exempt ~w(list_vaults set_vault send_feedback)
+  # `search` spans them too, and `fetch`'s id names its vault.
+  @vault_scoping_exempt ~w(list_vaults set_vault send_feedback search fetch)
 
   # MCP is stateless HTTP JSON-RPC: there is no session to hold an "active vault"
   # between tool calls, so every vault-scoped tool advertises an optional
@@ -96,6 +98,8 @@ defmodule Engram.MCP.Tools do
   # Each value: {title, readOnlyHint, destructiveHint, idempotentHint}.
   @annotations %{
     "list_vaults" => {"List Vaults", true, false, true},
+    "search" => {"Search", true, false, true},
+    "fetch" => {"Fetch Note", true, false, true},
     "send_feedback" => {"Send Feedback", false, true, false},
     "set_vault" => {"Check Vault", true, false, true},
     "search_notes" => {"Search Notes", true, false, true},
@@ -245,7 +249,12 @@ defmodule Engram.MCP.Tools do
   end
 
   @spec all_callable() :: [tool_def()]
-  def all_callable, do: list() ++ aliases()
+  def all_callable, do: list() ++ citations() ++ aliases()
+
+  # In a shape OpenAI fixed (`Engram.MCP.Citations`), and never in `list/0`:
+  # every other client has search_notes and read_notes.
+  defp citations,
+    do: Enum.map([search_def(), fetch_def()], &(&1 |> with_vault_id() |> with_annotations()))
 
   @doc """
   The exact `tools/list` payload: what `McpController` serves and what
@@ -280,7 +289,18 @@ defmodule Engram.MCP.Tools do
   def wire_replaced,
     do: aliases() |> Enum.filter(&(&1.name in @listed_until_15 and listed?(&1.name))) |> wire()
 
-  @doc "Whether the overlap is on. Asked before the caller's OAuth client is looked up."
+  @doc "What ChatGPT is listed beside `wire_list/0`: the replaced tools, and `search` and `fetch`."
+  @spec wire_chatgpt() :: [map()]
+  def wire_chatgpt do
+    if(overlap?(), do: wire_replaced(), else: []) ++
+      if(Citations.enabled?(), do: wire(citations()), else: [])
+  end
+
+  @doc "Whether ChatGPT is listed anything more. Asked before its OAuth client is looked up."
+  @spec chatgpt_extras?() :: boolean()
+  def chatgpt_extras?, do: overlap?() or Citations.enabled?()
+
+  @doc "Whether the replaced tools are still listed for ChatGPT."
   @spec overlap?() :: boolean()
   def overlap?, do: Engram.ServiceConfig.get(:mcp_chatgpt_old_tools, true) == true
 
@@ -479,6 +499,74 @@ defmodule Engram.MCP.Tools do
         "required" => ["status"]
       },
       handler: &Handlers.handle("send_feedback", &1, &2, &3)
+    }
+  end
+
+  defp search_def do
+    %{
+      name: "search",
+      description:
+        "Search the user's notes in every vault this connection can use. Returns up to 10 notes, best first, each with an id for fetch and a link to the note.",
+      inputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "query" => %{"type" => "string", "description" => "What to look for"}
+        },
+        "required" => ["query"]
+      },
+      outputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "results" => %{
+            "type" => "array",
+            "items" => %{
+              "type" => "object",
+              "properties" => %{
+                "id" => %{"type" => "string"},
+                "title" => %{"type" => "string"},
+                "url" => %{"type" => "string", "description" => "Opens the note in Engram"}
+              },
+              "required" => ["id", "title", "url"]
+            }
+          }
+        },
+        "required" => ["results"]
+      },
+      handler: &Citations.search/3
+    }
+  end
+
+  defp fetch_def do
+    %{
+      name: "fetch",
+      description:
+        "Read one note by the id search returned. A long note comes in parts: metadata.next_id is the id of the next one.",
+      inputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "id" => %{"type" => "string", "description" => "An id from search or next_id"}
+        },
+        "required" => ["id"]
+      },
+      outputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "id" => %{"type" => "string"},
+          "title" => %{"type" => "string"},
+          "text" => %{"type" => "string", "description" => "The note's markdown"},
+          "url" => %{"type" => "string", "description" => "Opens the note in Engram"},
+          "metadata" => %{
+            "type" => "object",
+            "properties" => %{
+              "path" => %{"type" => "string"},
+              "vault" => %{"type" => "string"},
+              "next_id" => %{"type" => "string", "description" => "Absent on the last part"}
+            }
+          }
+        },
+        "required" => ["id", "title", "text", "url"]
+      },
+      handler: &Citations.fetch/3
     }
   end
 

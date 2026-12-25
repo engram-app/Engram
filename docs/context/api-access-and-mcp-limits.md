@@ -82,6 +82,8 @@ Charged after the call, refusals are free, busy results are free.
 | `search_notes` with `query` | MCP, REST, web, plugin | Yes, 1 per call (all vaults = still 1) |
 | `search_notes` with `similar_to` | MCP | No for `ai_searches_per_day` (`Search.similar/4`, no query embed); yes for `interactions_per_day` |
 | `search_notes` with no query (recent list, filters only) | MCP | No (`Search.filter_page/4`) |
+| `search` (ChatGPT only, `mcp_search_fetch`) | MCP | Yes, 1 per call over all vaults; also 1 for `interactions_per_day` |
+| `fetch` (ChatGPT only, `mcp_search_fetch`) | MCP | No for search; yes for `interactions_per_day`, 1 per part of a long note |
 | `suggest_folder` (retired, still callable) | MCP | Yes |
 | `create_note` / `write_note` with no folder (auto-placement) | MCP | Yes, charged; on a spent budget the note lands in the default folder, the write still succeeds |
 | `read_notes`, `list_folder`, `list_properties` | MCP | No for search; yes for `interactions_per_day` |

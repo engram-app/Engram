@@ -17,6 +17,8 @@ defmodule Engram.MCP.ToolMeta do
   @status %{
     "list_vaults" => {"Looking up your vaults…", "Checked your vaults"},
     "set_vault" => {"Checking the vault…", "Checked the vault"},
+    "search" => {"Searching your notes…", "Searched your notes"},
+    "fetch" => {"Reading your note…", "Finished reading"},
     "search_notes" => {"Searching your notes…", "Searched your notes"},
     "list_properties" => {"Looking up tags and properties…", "Checked tags and properties"},
     "list_tags" => {"Looking up your tags…", "Checked your tags"},

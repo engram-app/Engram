@@ -15,6 +15,7 @@ defmodule EngramWeb.McpController do
   alias Engram.DailyBudget
   alias Engram.JsonStrings.Text
   alias Engram.Logger.Metadata
+  alias Engram.MCP.Citations
   alias Engram.MCP.Handlers
   alias Engram.MCP.Prompts
   alias Engram.MCP.Resources
@@ -773,8 +774,8 @@ defmodule EngramWeb.McpController do
   # per-vault check stays at call time: a credential that can write SOME vault
   # lists the write tools. No plan gate: API keys write on every tier (#1974).
   defp dispatch(conn, "tools/list", _params) do
-    replaced = if Tools.overlap?() and chatgpt?(conn), do: Tools.wire_replaced(), else: []
-    tools = Tools.wire_list() ++ replaced
+    extras = if Tools.chatgpt_extras?() and chatgpt?(conn), do: Tools.wire_chatgpt(), else: []
+    tools = Tools.wire_list() ++ extras
 
     tools =
       if read_only_grant?(conn),
@@ -1394,7 +1395,7 @@ defmodule EngramWeb.McpController do
   # import_chat_files waits for the job it enqueues: inside a transaction the
   # job stays invisible until the wait ends, with the vault's gate held.
   # get_attachment_download_target waits the same way for its copy job.
-  @no_request_txn ~w(search_notes suggest_folder delete_folder rename_note rename_folder
+  @no_request_txn ~w(search_notes search suggest_folder delete_folder rename_note rename_folder
                      move_item delete_item restore_deleted import_chat_files
                      get_attachment_download_target)
 
@@ -1421,15 +1422,21 @@ defmodule EngramWeb.McpController do
   def run_tool_handler(tool, user, vault, args) do
     case call_handler(tool, user, vault, args) do
       {:ok, text} ->
-        text = tool |> deprecation_note(text) |> legal_note(user)
-        {{:ok, text_result(text)}, :ok, byte_size_safe(text)}
+        text = deprecation_note(tool, text)
+        {{:ok, text |> text_result() |> legal_note(user)}, :ok, byte_size_safe(text)}
 
       # A converted tool (#1660) answers with both renderings. `content` stays
       # mandatory — `structuredContent` is additive, and a client that ignores
       # it must still get a usable answer.
       {:ok, text, structured} when is_map(structured) ->
-        text = tool |> deprecation_note(text) |> legal_note(user)
-        result = Map.put(text_result(text), "structuredContent", structured)
+        text = deprecation_note(tool, text)
+
+        result =
+          text
+          |> text_result()
+          |> legal_note(user)
+          |> Map.put("structuredContent", structured)
+
         # `text` only, deliberately. A previous pass added a second Jason.encode
         # here so the size metric would count structuredContent too. That was
         # wrong three ways: prod relabels
@@ -1444,11 +1451,12 @@ defmodule EngramWeb.McpController do
       # Plus a result `_meta` for an MCP Apps view (the upload widget's link
       # token, spec 2026-12-18 section 6.3): for the view, not the model.
       {:ok, text, structured, meta} when is_map(structured) and is_map(meta) ->
-        text = tool |> deprecation_note(text) |> legal_note(user)
+        text = deprecation_note(tool, text)
 
         result =
           text
           |> text_result()
+          |> legal_note(user)
           |> Map.put("structuredContent", structured)
           |> Map.put("_meta", meta)
 
@@ -1558,16 +1566,20 @@ defmodule EngramWeb.McpController do
 
   # MCP-only users never see the web banner, so a pending legal change rides
   # on a tool result for the model to relay (#321). Once a day per user (the
-  # `:mcp_legal_note` cache TTL), not every call.
-  defp legal_note(text, user) do
+  # `:mcp_legal_note` cache TTL), not every call. Its own block, as for
+  # `with_near_cap_notice/2`: a tool's text can be JSON.
+  defp legal_note(result, user) do
     with :miss <- Engram.Cache.get(:mcp_legal_note, user.id),
          [_ | _] = notices <- Engram.Onboarding.legal_notices(user) do
       :ok = Engram.Cache.put(:mcp_legal_note, user.id, true)
-      Text.append(text, "\n\n" <> Enum.map_join(notices, "\n", &legal_sentence/1))
+      add_text_block(result, Enum.map_join(notices, "\n", &legal_sentence/1))
     else
-      _ -> text
+      _ -> result
     end
   end
+
+  defp add_text_block(%{"content" => content} = result, text),
+    do: %{result | "content" => content ++ [%{"type" => "text", "text" => text}]}
 
   defp legal_sentence(notice) do
     date = Calendar.strftime(notice.effective_date, "%B %-d, %Y")
@@ -1646,8 +1658,8 @@ defmodule EngramWeb.McpController do
   # tool's outputSchema describes.
   defp with_near_cap_notice(result, nil), do: result
 
-  defp with_near_cap_notice({:ok, %{"content" => content} = body}, notice),
-    do: {:ok, %{body | "content" => content ++ [%{"type" => "text", "text" => notice}]}}
+  defp with_near_cap_notice({:ok, %{"content" => _} = body}, notice),
+    do: {:ok, add_text_block(body, notice)}
 
   defp with_near_cap_notice(result, _notice), do: result
 
@@ -1661,6 +1673,27 @@ defmodule EngramWeb.McpController do
   defp dispatch_tool(%{name: "send_feedback"} = tool, user, args, conn) do
     ua = conn |> get_req_header("user-agent") |> List.first()
     call_tool(tool, user, [], Map.put(args, "user_agent", ua))
+  end
+
+  # ChatGPT's `search` and `fetch` (`Engram.MCP.Citations`). The vault comes
+  # from the id, and goes through the same scope check as a named one.
+  defp dispatch_tool(%{name: name} = tool, user, args, conn) when name in ~w(search fetch) do
+    cond do
+      not Citations.enabled?() ->
+        error_result("#{name} is not available on this server")
+
+      name == "search" ->
+        search_across_accessible(tool, user, args, conn)
+
+      true ->
+        case Citations.parse_id(args["id"]) do
+          {:ok, ref} ->
+            resolve_and_call(tool, user, %{"vault_id" => ref.vault_id, ref: ref}, conn)
+
+          {:error, err} ->
+            error_result(err)
+        end
+    end
   end
 
   # `list_vaults` and `set_vault` don't operate on a single vault's contents, so
