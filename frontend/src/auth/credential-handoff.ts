@@ -2,9 +2,9 @@
  * Carry a URL-borne credential across a sign-in redirect without putting it in
  * the URL.
  *
- * Two credentials arrive as query params: the RFC 8628 device code on `/link`
- * (the plugin opens `verification_uri_complete`) and the password-reset token.
- * Both used to ride `return_to` through the sign-in page and on to Clerk as
+ * Three credentials arrive in a link: the RFC 8628 device code on `/link` (the
+ * plugin opens `verification_uri_complete`), the password-reset token and the
+ * sign-up invite. The first two used to ride `return_to` through the sign-in page and on to Clerk as
  * `forceRedirectUrl`, so they sat in the address bar, in history, and in the
  * Referer of every same-origin request for the whole login journey.
  *
@@ -18,7 +18,7 @@
  * redirect it has to survive, and nothing else. `take` deletes on read.
  *
  * Read-once is not the same as short-lived, and the reset token is the
- * exception: ResetPasswordPage puts it BACK after reading, because a user who
+ * exception: `useLinkSecret` puts it BACK after reading, because a user who
  * mistypes and reloads twice would otherwise be stranded with no way forward
  * but re-opening the email. So an ABANDONED reset leaves its token in
  * sessionStorage for the life of the tab. That is a deliberate trade against
@@ -55,8 +55,47 @@ function normalizePath(pathname: string): string {
 	return path;
 }
 
-/** Query params that are credentials rather than navigation state. */
-export const CREDENTIAL_PARAMS = ["code", "token"] as const;
+/** Link params that are credentials rather than navigation state. */
+const CREDENTIAL_PARAMS = ["code", "token", "invite"] as const;
+
+interface LinkParts {
+	pathname: string;
+	search: string;
+	hash: string;
+}
+
+/** `raw` (a query or a fragment) without its credentials. Left as written when
+ *  it has none: `#code` is a heading anchor, `#code=x` is a credential. */
+function withoutCredentials(raw: string, lead: "?" | "#"): string {
+	const params = new URLSearchParams(raw.slice(raw.startsWith(lead) ? 1 : 0));
+	if (!CREDENTIAL_PARAMS.some((name) => params.getAll(name).some(Boolean))) {
+		return raw;
+	}
+	for (const name of CREDENTIAL_PARAMS) {
+		params.delete(name);
+	}
+	const rest = params.toString();
+	return rest ? lead + rest : "";
+}
+
+/** The credential `name` of a link. In the fragment (`#token=`), which a
+ *  browser sends to no server; the query form is read for links made by an
+ *  older release, and for the device code. */
+export function linkCredential(name: string, { search, hash }: LinkParts): string {
+	return (
+		new URLSearchParams(hash.replace(/^#/u, "")).get(name) ||
+		new URLSearchParams(search).get(name) ||
+		""
+	);
+}
+
+export function withoutLinkCredentials({ pathname, search, hash }: LinkParts): LinkParts {
+	return {
+		pathname,
+		search: withoutCredentials(search, "?"),
+		hash: withoutCredentials(hash, "#"),
+	};
+}
 
 export function stashCredential(name: string, value: string, pathname: string): void {
 	if (typeof window === "undefined" || !value) {
@@ -104,14 +143,10 @@ export function takeCredential(name: string, pathname: string): string {
 	}
 }
 
-/** Stash every credential param present in `search`, before it is stripped,
- *  stamped with the path it arrived on. */
-export function stashCredentialsFrom(search: string, pathname: string): void {
-	const params = new URLSearchParams(search);
+/** Stash every credential of a link, before it is stripped, stamped with the
+ *  path it arrived on. */
+export function stashCredentialsFrom(location: LinkParts): void {
 	for (const name of CREDENTIAL_PARAMS) {
-		const value = params.get(name);
-		if (value) {
-			stashCredential(name, value, pathname);
-		}
+		stashCredential(name, linkCredential(name, location), location.pathname);
 	}
 }

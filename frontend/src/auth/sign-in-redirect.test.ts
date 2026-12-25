@@ -65,6 +65,20 @@ describe("credentials never ride the return_to", () => {
 		expect(decoded).toContain("#top");
 		expect(decoded).not.toContain("SECRET");
 	});
+
+	it.each(["#code", "#token", "#invite"])("keeps the heading anchor %s", (hash) => {
+		const target = signInRedirectTarget({ pathname: "/v/work/n1", search: "", hash });
+		expect(decodeURIComponent(target)).toBe(`/sign-in?return_to=/v/work/n1${hash}`);
+	});
+
+	it("strips a credential from the fragment", () => {
+		const target = signInRedirectTarget({
+			pathname: "/reset-password",
+			search: "?ref=mail",
+			hash: "#token=abc123secret",
+		});
+		expect(decodeURIComponent(target)).toBe("/sign-in?return_to=/reset-password?ref=mail");
+	});
 });
 
 describe("authUrlWithReturnTo", () => {

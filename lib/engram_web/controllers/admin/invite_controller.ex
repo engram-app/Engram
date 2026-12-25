@@ -48,7 +48,7 @@ defmodule EngramWeb.Admin.InviteController do
   # the full reasoning. `conn.scheme` is :http behind an edge that terminates
   # TLS, which would hand out a plaintext link carrying this live token, and
   # `conn.host` may be a backend host that serves no SPA.
-  defp invite_url(raw), do: EngramWeb.Endpoint.url() <> "/sign-up?invite=#{raw}"
+  defp invite_url(raw), do: EngramWeb.Endpoint.url() <> "/sign-up#invite=#{raw}"
 
   defp parse_int(nil, default), do: default
   defp parse_int(v, _default) when is_integer(v), do: v

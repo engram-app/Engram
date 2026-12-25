@@ -121,8 +121,9 @@ defmodule EngramWeb.Plugs.RateLimitTest do
 
     # None of these is gated by a high-entropy secret (or has no need of a
     # higher limit), so they must not ride along with the device routes.
-    for path <- ~w(/api/auth/login /api/auth/register /api/auth/refresh /api/auth/logout
-                   /api/auth/password/reset /api/telemetry/ping /api/auth/clear-cache) do
+    for path <-
+          ~w(/api/auth/login /api/auth/register /api/auth/refresh /api/auth/logout
+                   /api/auth/password/reset /api/auth/invite/preview /api/telemetry/ping /api/auth/clear-cache) do
       test "#{path} stays at #{@strict_limit} per IP" do
         if unquote(path) in @slow,
           do: EngramWeb.RateLimiter.reset_buckets!(@slow_ms),
@@ -136,7 +137,7 @@ defmodule EngramWeb.Plugs.RateLimitTest do
       end
     end
 
-    for path <- ~w(/api/auth/bootstrap /api/auth/invite/some-token) do
+    for path <- ~w(/api/auth/bootstrap) do
       test "GET #{path} stays at #{@strict_limit} per IP" do
         EngramWeb.RateLimiter.reset_buckets!()
         for _ <- 1..@strict_limit, do: refute(get(build_conn(), unquote(path)).status == 429)

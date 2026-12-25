@@ -749,6 +749,7 @@ config :mime, :types, %{
 config :phoenix, :filter_parameters, [
   "password",
   "token",
+  "invite",
   "secret",
   "code",
   "authorization",
