@@ -5,7 +5,7 @@ defmodule Engram.Workers.RotateUserDekTest do
   import Ecto.Query, only: [from: 2]
 
   alias Engram.Repo
-  alias Engram.Workers.{ResumeDekRotations, RotateUserDek}
+  alias Engram.Workers.{ReleaseRebuildHeld, RotateUserDek}
 
   # Stub Qdrant scroll with empty results so the Qdrant sweep phase passes
   # without a real Qdrant instance. Mirrors the pattern in user_dek_rotation_test.exs.
@@ -45,7 +45,7 @@ defmodule Engram.Workers.RotateUserDekTest do
       assert [%{state: "suspended"}] = all_enqueued(worker: RotateUserDek)
 
       Engram.ServiceConfig.put_override(:index_rebuild, "off")
-      assert :ok = perform_job(Engram.Workers.ReleaseRebuildHeld, %{})
+      assert :ok = perform_job(ReleaseRebuildHeld, %{})
       assert %{success: 1} = Oban.drain_queue(queue: :crypto_backfill)
 
       reloaded =
@@ -70,7 +70,7 @@ defmodule Engram.Workers.RotateUserDekTest do
       assert [%{state: "scheduled", args: %{"resume" => true}}] =
                all_enqueued(worker: RotateUserDek)
 
-      assert :ok = perform_job(Engram.Workers.ReleaseRebuildHeld, %{})
+      assert :ok = perform_job(ReleaseRebuildHeld, %{})
       assert %{success: 0} = Oban.drain_queue(queue: :crypto_backfill)
 
       reloaded =
@@ -236,8 +236,8 @@ defmodule Engram.Workers.RotateUserDekTest do
       Repo.delete!(standby)
       heartbeat!(user, 700)
 
-      assert :ok = perform_job(ResumeDekRotations, %{})
-      assert :ok = perform_job(ResumeDekRotations, %{})
+      assert :ok = perform_job(ReleaseRebuildHeld, %{})
+      assert :ok = perform_job(ReleaseRebuildHeld, %{})
       assert [%{args: %{"resume" => true}}] = standby(user)
 
       drain_all()
@@ -320,7 +320,7 @@ defmodule Engram.Workers.RotateUserDekTest do
     end
 
     test "the cron queues nothing without an unfinished rotation" do
-      assert :ok = perform_job(ResumeDekRotations, %{})
+      assert :ok = perform_job(ReleaseRebuildHeld, %{})
       assert [] = all_enqueued(worker: RotateUserDek)
     end
 

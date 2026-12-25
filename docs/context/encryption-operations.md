@@ -459,7 +459,7 @@ The user stays locked, and nothing converted is lost. `users.encrypted_dek_pendi
     COMMIT;
 
 - `heartbeat_at` under 10 minutes old: a run is live. Let it work.
-- Older, or NULL: no run is live. The standby job takes over by itself, at most about 12 minutes after a kill. `ResumeDekRotations` queues a job if the standby is gone.
+- Older, or NULL: no run is live. The standby job takes over by itself, at most about 12 minutes after a kill. The hourly `ReleaseRebuildHeld` job queues one if the standby is gone.
 - To resume by hand, give the same command again. It uses the saved key and starts at the saved position; it does not make another key.
 
 If each run stops at the same place, the cause is in the error log (category `:crypto`). Fix that and run again. **Never clear `dek_rotation_locked_at` or `encrypted_dek_pending` by hand:** the second is the only copy of the key that opens the converted rows.

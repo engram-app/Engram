@@ -16,10 +16,8 @@ defmodule Engram.Workers.CronScanBoundTest do
   use ExUnit.Case, async: true
 
   @bounded %{
-    Engram.Workers.ResumeDekRotations =>
-      "users with an unfinished key rotation: partial index users_dek_pending, 100 per run",
     Engram.Workers.ReleaseRebuildHeld =>
-      "oban_jobs rows held by the rebuild (state/queue index), a no-op while the rebuild is on",
+      "oban_jobs rows held by the rebuild (state/queue index), a no-op while the rebuild is on; users with an unfinished key rotation: partial index users_dek_pending, 100 per run",
     Engram.Workers.BookkeepingCanary =>
       "primary-key range reads: 20 random positions x 10 notes, checks on those ids only",
     Engram.Workers.BookkeepingDrain =>

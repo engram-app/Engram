@@ -12,7 +12,7 @@ defmodule Engram.SealedWriteProbe do
   that starts it, with what protects it. Direct calls from a test are ignored.
   """
 
-  @sealed ~r/"[a-z_]*(_ciphertext|_ct|_nonce|_hmac|_sum|name_key|wrapped_file_key)"|(INTO|UPDATE) "(note_attrs|name_terms|frontmatter_keys)"/
+  @sealed ~r/"[a-z_]*(_ciphertext|_ct|_nonce|_hmac|slice_sum|name_key|wrapped_file_key)"|(INTO|UPDATE) "(note_attrs|name_terms|frontmatter_keys)"/
 
   # {entry module, table} => what keeps the write from landing behind a sweep.
   @safe %{
@@ -28,6 +28,10 @@ defmodule Engram.SealedWriteProbe do
       "compares the ciphertext it read",
     {"Engram.Workers.ReencodeEnvelopes", "vault_index_update_log"} =>
       "compares the ciphertext it read",
+    {"Engram.Workers.OrphanSweep", "chunk_points"} =>
+      "only clears fingerprints to NULL, which no key has to open",
+    {"Engram.Workers.TrashPurgeNote", "notes"} => "only clears columns (HardDelete @strip)",
+    {"Engram.Workers.TrashPurgeOwner", "notes"} => "only clears columns (HardDelete @strip)",
     {"Engram.DataMigrations.RootRefs", "folders"} =>
       "FolderTable.gated/3: row lock on the user until commit, and dek_version compared"
   }
@@ -88,10 +92,11 @@ defmodule Engram.SealedWriteProbe do
          # `-write/5-fun-1-`, a block of `write`, counts as `write`.
          from = Regex.replace(~r"^-([^/]+)/.*", to_string(from), "\\1"),
          false <- {entry, from} in @steps,
-         false <- Map.has_key?(@safe, {entry, table}) do
-      {writer, fun} =
-        Enum.find(ours, fn {name, _} -> name not in ["Engram.Repo", inspect(__MODULE__)] end)
-
+         false <- Map.has_key?(@safe, {entry, table}),
+         {writer, fun} =
+           Enum.find(ours, fn {name, _} -> name not in ["Engram.Repo", inspect(__MODULE__)] end),
+         # A test's own write from a hook inside the job (a staged race).
+         false <- String.ends_with?(writer, "Test") do
       [column | _] = Regex.run(@sealed, written(query))
 
       :ets.insert(

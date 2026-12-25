@@ -78,7 +78,7 @@ defmodule Engram.Repo.Migrations.AddDekRotationProgressExpand do
     execute """
     CREATE OR REPLACE FUNCTION dek_write_gate(
       uid uuid, OUT open boolean, OUT locked boolean, OUT generation bigint
-    ) LANGUAGE plpgsql VOLATILE AS $$
+    ) LANGUAGE plpgsql VOLATILE SET search_path = '' AS $$
     BEGIN
       open := pg_try_advisory_xact_lock_shared(hashtextextended('dek_writes:' || uid::text, 0));
       SELECT u.dek_rotation_locked_at IS NOT NULL, u.dek_generation

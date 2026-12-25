@@ -25,7 +25,8 @@ defmodule Engram.Workers.RotateUserDek do
   (`"resume"`), which looks every 2 minutes and takes over once the heartbeat
   is 10 minutes old: at most about 12 minutes after a kill, at any hour, if
   the queue has a free slot. After the rotation it finds nothing and ends.
-  `Engram.Workers.ResumeDekRotations` is the backstop for a lost standby.
+  `queue_unfinished/0`, hourly from `Engram.Workers.ReleaseRebuildHeld`, is the
+  backstop for a lost standby.
 
   Return-value semantics:
   - `:ok` — rotation succeeded
@@ -61,6 +62,7 @@ defmodule Engram.Workers.RotateUserDek do
 
   @slice_ms :timer.minutes(5)
   @standby_s 120
+  @max_unfinished 100
 
   # `Jobs.longest_timeout/0` (55 min), just under the Lifeline `rescue_after` — the longest value that is
   # not dead code. Generous because this queue is operator-triggered and
@@ -160,6 +162,16 @@ defmodule Engram.Workers.RotateUserDek do
 
     :ok
   end
+
+  @doc """
+  Queues a resume for every user whose rotation has started and is not
+  finished (#3198), at most #{@max_unfinished}: a backstop, for a standby that
+  is gone or a rotation started without a job. Queued whether or not a run is
+  live: the job finds that out from the heartbeat and leaves a live one alone.
+  """
+  @spec queue_unfinished() :: :ok
+  def queue_unfinished,
+    do: Enum.each(RotationLock.pending_user_ids(@max_unfinished), &queue_resume(&1, 0))
 
   defp snooze(user_id, attempt, reason) do
     :telemetry.execute(
