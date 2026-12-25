@@ -36,9 +36,14 @@ function mustDeliver(op: CrdtOp): boolean {
 function supersede(prev: CrdtOp, next: CrdtOp): CrdtOp | null {
 	if (next.kind === "text") {
 		if (prev.kind === "create") {
+			// What is owed is an edit only if nothing of a new note was owed before.
+			prev.edit = prev.genesis || prev.owesText ? prev.edit : next.edit;
 			prev.owesText = true;
 		}
-		return prev.kind === "text" ? next : null;
+		if (prev.kind !== "text") {
+			return null;
+		}
+		return next.edit ? { ...next, edit: prev.edit, base: prev.base } : next;
 	}
 	// The server does not have the text of an existing note yet: that goes first.
 	const textFirst = prev.kind === "text" || prev.textFirst;
@@ -54,7 +59,7 @@ function supersede(prev: CrdtOp, next: CrdtOp): CrdtOp | null {
 		return { ...next, textFirst };
 	}
 	if (prev.kind === "text") {
-		return { ...next, owesText: true, textFirst };
+		return { ...next, owesText: true, textFirst, edit: prev.edit };
 	}
 	// A rename of a note not created yet IS its create, at the new path. `prev`
 	// may have reached the server without an answer, so its path is one the
@@ -65,6 +70,7 @@ function supersede(prev: CrdtOp, next: CrdtOp): CrdtOp | null {
 		genesis: next.genesis || prev.genesis,
 		owesText: next.owesText || prev.owesText,
 		textFirst,
+		edit: prev.edit,
 		from: [
 			...new Set([
 				...(prev.from ?? []),
@@ -78,13 +84,13 @@ function supersede(prev: CrdtOp, next: CrdtOp): CrdtOp | null {
 
 /** The note was made in this browser, and the server has not confirmed all of it. */
 export function madeHere(op: CrdtOp): boolean {
-	return op.kind === "text" || op.genesis === true || op.owesText === true;
+	return op.genesis === true || (!op.edit && (op.kind === "text" || op.owesText === true));
 }
 
 /** One outbound CRDT op. `attempts` counts failed send attempts so far. */
 export interface CrdtOp {
 	id: string;
-	/** `text`: the note was made, its text is not confirmed by the server yet. */
+	/** `text`: the note is on the server, some of its text is not confirmed yet. */
 	kind: "create" | "delete" | "text";
 	docId: string;
 	payload: unknown;
@@ -96,6 +102,11 @@ export interface CrdtOp {
 	genesis?: boolean;
 	/** A rename or move of a note whose text is still owed. */
 	owesText?: boolean;
+	/** The text owed is an edit to a note the server had already, not a new note's.
+	 *  A field and not a kind: an earlier version takes an unknown kind for a create. */
+	edit?: boolean;
+	/** Edit only: the text before its first unsent change (a base64 state vector). */
+	base?: string;
 	/** A rename, move or delete that must not overtake the text still owed. */
 	textFirst?: boolean;
 	/** Rename or move: the paths the note can have if nobody else moved it. */
@@ -315,6 +326,30 @@ export class CrdtOpQueue {
 		this.put(op);
 		this.pausedUntil = 0; // the user is here: try now, once
 		this.schedulePersist();
+	}
+
+	/** Text not known to be on the server, to be sent in `delayMs`. Nobody pressed
+	 *  anything for it, so it does not end a pause as `enqueue` does. */
+	owe(op: CrdtOp, delayMs: number): void {
+		this.put(op);
+		const entry = this.entries.get(op.docId);
+		if (entry?.op.id === op.id) {
+			entry.nextAttemptAt = this.now() + delayMs;
+		}
+		this.schedulePersist();
+	}
+
+	/** Take back an op that turned out not to be needed, if it is still the one. */
+	withdraw({ docId, id }: Pick<CrdtOp, "docId" | "id">): void {
+		if (this.entries.get(docId)?.op.id === id) {
+			this.entries.delete(docId);
+			this.schedulePersist();
+		}
+	}
+
+	/** The pending op of a note. */
+	get(docId: string): CrdtOp | undefined {
+		return this.entries.get(docId)?.op;
 	}
 
 	/** `op` takes the place of the one just acked for its note. */

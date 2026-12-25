@@ -15,6 +15,7 @@
 
 import { within } from "../lib/within";
 import { rlog } from "../observability/remote-log";
+import { makesNote } from "./held-ops";
 import { idbAnswer, openIdb } from "./idb";
 import { STORE_WAIT_MS } from "./local-store";
 import type { CrdtOp } from "./op-queue";
@@ -172,9 +173,7 @@ function adoptOldList(db: IDBDatabase, oldKey: string, key: string): Promise<voi
 export function isUnsentNote(noteId: string): Promise<boolean> {
 	return withDb(false, async (db) => {
 		const lists = await tx<unknown[]>(db, "readonly", (s) => s.getAll());
-		return lists
-			.flatMap(savedOps)
-			.some((op) => op.docId === noteId && (op.genesis || op.kind === "text"));
+		return lists.flatMap(savedOps).some((op) => op.docId === noteId && makesNote(op));
 	});
 }
 

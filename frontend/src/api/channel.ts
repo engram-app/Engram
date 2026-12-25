@@ -1,5 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { Channel, Socket } from "phoenix";
+import { encodeStateVector } from "yjs";
 import type { Translate } from "@/i18n/translate";
 import { noteName } from "@/lib/note-name";
 import { notify } from "@/lib/notify";
@@ -16,7 +17,6 @@ import {
 	handleRoomClosed as crdtHandleRoomClosed,
 	getCrdtSyncStatus,
 	localStateVector,
-	newNoteText,
 	notifyCrdtChannelError,
 	notifyCrdtChannelJoined,
 	type RebaseReply,
@@ -24,8 +24,11 @@ import {
 	scheduleRehandshake as scheduleCrdtRehandshake,
 	startCrdtSession,
 	stopCrdtSession,
+	unsentText,
 } from "../crdt/session";
+import { UnsentEdits } from "../crdt/unsent-edits";
 import { uuid7 } from "../crdt/uuid7";
+import { toB64 } from "../lib/base64";
 import { createCoalescer } from "../lib/coalesce";
 import { rlog } from "../observability/remote-log";
 import {
@@ -90,6 +93,7 @@ const connectionCreatedListeners = new Set<(p: ConnectionCreatedPayload) => void
 // — issue #1030. Instantiated per connection; ops issued while the topic isn't
 // joined are held and delivered on reconnect instead of being dropped.
 let opQueue: CrdtOpQueueController | null = null;
+let unsentEdits: UnsentEdits | null = null;
 /** The vault `crdtChannel` and `opQueue` belong to. */
 let crdtVaultId: string | null = null;
 
@@ -142,6 +146,13 @@ function assertVault(event: string): void {
 
 function joinedCrdtChannel(): PushChannel | null {
 	return getCrdtSyncStatus() === "synced" ? crdtChannel : null;
+}
+
+/** The page is going into the background, and may be closed there without a word. */
+function noteDownWhenHidden(): void {
+	if (document.visibilityState === "hidden") {
+		unsentEdits?.noteDown();
+	}
 }
 
 async function refreshTokenForRetry(): Promise<void> {
@@ -300,6 +311,21 @@ function sendCrdtRebase(
 			})
 			.receive("timeout", () => resolve({ ok: false, reason: "timeout" }));
 	});
+}
+
+/** What to report for text the server refused with `err`. If the note was compacted,
+ *  that is fixed meanwhile and the text counts as not sent yet: the next try has
+ *  the new lineage. */
+function recoverIfStale(noteId: string, err: unknown): unknown {
+	if (!(err instanceof CrdtOpError && ["lineage_stale", "room_unavailable"].includes(err.reason))) {
+		return err;
+	}
+	const { reply } = err;
+	if (!(typeof reply === "object" && reply && "gen" in reply && typeof reply.gen === "number")) {
+		return err;
+	}
+	crdtHandleLineageStale(noteId, reply.gen);
+	return new CrdtOpError("room_unavailable", err.event);
 }
 
 /** The local text of a note whose old lineage the server no longer holds, kept
@@ -749,16 +775,19 @@ export async function connectChannel({
 		vaultId,
 		rebase: (docId, lineageGen, b64) => sendCrdtRebase(joinedCrdtChannel(), docId, lineageGen, b64),
 		keepConflictCopy: (noteId, text) => keepLineageConflictCopy(queryClient, vaultId, noteId, text),
-		push: (docId, b64, lineageGen) => {
+		push: (docId, b64, lineageGen, before) => {
+			const answered = before && unsentEdits?.sent(docId, before);
 			crdtChannel
 				?.push("crdt_msg", { doc_id: docId, b64, gen: lineageGen })
 				.receive("ok", () => {
+					answered?.(true);
 					// Successful ack: the channel is healthy for this note. Clear its
 					// re-handshake backoff so the breaker re-arms and the next genuine
 					// failure starts from the base delay (not a stale escalated one).
 					clearCrdtRehandshakeBackoff(docId);
 				})
 				.receive("error", (resp: { reason?: string; gen?: number }) => {
+					answered?.(false);
 					rlog().warn(
 						"crdt",
 						`crdt_msg push rejected note=${docId} reason=${resp?.reason ?? "unknown"}`,
@@ -785,6 +814,7 @@ export async function connectChannel({
 					scheduleCrdtRehandshake(docId, resp?.reason === "rate_limited" ? 2000 : 1000);
 				})
 				.receive("timeout", () => {
+					answered?.(false);
 					// The server acks every routed crdt_msg (backend 2026-07-14), so a
 					// timeout is REAL non-delivery now, not the old always-fires noise
 					// that re-handshook every open note every ~3.5s forever.
@@ -840,14 +870,16 @@ export async function connectChannel({
 						scope: ch.topic.replace(/^crdt:/u, ""),
 						crdtCreate: (id, p, isNew) => sendCrdtCreate(ch, id, p, isNew),
 						crdtDelete: (id, baseSv) => sendCrdtDelete(ch, id, baseSv),
-						sendText: async (id) => {
-							const { frame, unread } = await newNoteText(id);
+						sendText: async (id, base) => {
+							const { frame, unread } = await unsentText(id, base);
 							if (persister.ended()) {
 								throw new CrdtOpError("signed_out", "crdt_msg");
 							}
 							const key = frame && `${frame.gen}:${frame.b64}`;
 							if (frame && key !== partSent.get(id)) {
-								await pushRequest(ch, "crdt_msg", { doc_id: id, ...frame });
+								await pushRequest(ch, "crdt_msg", { doc_id: id, ...frame }).catch((err) => {
+									throw recoverIfStale(id, err);
+								});
 							}
 							if (unread) {
 								if (key) {
@@ -890,8 +922,11 @@ export async function connectChannel({
 			refreshList();
 		},
 		// After a reload no mutation waits for the op, so its message comes from here.
-		onUnclaimedDrop: (op) =>
-			notify.error(op.kind === "delete" ? t("Delete failed.") : t("Rename failed.")),
+		onUnclaimedDrop: (op) => {
+			if (op.kind !== "text") {
+				notify.error(op.kind === "delete" ? t("Delete failed.") : t("Rename failed."));
+			}
+		},
 		// The note stays in the list, and opens with its text.
 		onRefused: (op) => {
 			const name = noteName(opPath(op) ?? "");
@@ -931,6 +966,21 @@ export async function connectChannel({
 		mintId: () => uuid7(),
 	});
 	const queue = opQueue;
+	const edits = new UnsentEdits({
+		isLive: () => opsLive,
+		owe: (id, before, delayMs) =>
+			queue.oweText(
+				id,
+				() => ({
+					path: readTree()?.notes.find((n) => n.id === id)?.path ?? "",
+					base: toB64(encodeStateVector(before)),
+				}),
+				delayMs,
+			),
+		withdraw: (op) => queue.withdraw(op),
+	});
+	unsentEdits = edits;
+	document.addEventListener("visibilitychange", noteDownWhenHidden); // once, however often
 	setHeldOps({ vaultId, pending: () => queue.pending() });
 	opQueue
 		.start()
@@ -1237,6 +1287,8 @@ export function disconnectChannel() {
 	// already discards its eventual result.
 	tokenRefreshInFlight = false;
 	__resetNoteChangeBatch();
+	unsentEdits?.stop(); // before the queue, which saves what this adds
+	unsentEdits = null;
 	if (opQueue) {
 		opQueue.stop();
 		opQueue = null;

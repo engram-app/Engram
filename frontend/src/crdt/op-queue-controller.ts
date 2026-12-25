@@ -165,7 +165,9 @@ export class CrdtOpQueueController {
 				if (this.endIfWiped()) {
 					return "held";
 				}
-				const where = op.held ? await this.persister.find(op.id) : "saved";
+				// An edit is sent in any case: it may have grown here since another tab
+				// sent it, and the server takes the same text twice as once.
+				const where = op.held && !op.edit ? await this.persister.find(op.id) : "saved";
 				if (where === "missing") {
 					await this.saveAgain();
 				}
@@ -366,6 +368,57 @@ export class CrdtOpQueueController {
 		return {};
 	}
 
+	/** Note down that the server may lack an edit to a note, so it is sent also if
+	 *  the note is never opened again. Nothing waits for it. The op made for this,
+	 *  or undefined if what is queued already covers it. */
+	oweText(
+		docId: string,
+		what: () => { path: string; base: string },
+		delayMs = 0,
+	): CrdtOp | undefined {
+		if (this.refusedReason !== null) {
+			return undefined;
+		}
+		if (this.endIfWiped()) {
+			this.persister.renew();
+		}
+		const queued = this.queue.get(docId);
+		// Text is read when it is sent, so one op covers all typed until then. One on
+		// its way may have been read already.
+		const onItsWay = this.queue.isFlushing() && this.sending === queued;
+		const covered =
+			queued &&
+			(queued.kind === "delete" ||
+				queued.genesis ||
+				queued.owesText ||
+				(queued.kind === "text" && !onItsWay));
+		if (covered) {
+			return undefined;
+		}
+		const { path, base } = what();
+		const op: CrdtOp = {
+			id: this.mintId(),
+			kind: "text",
+			edit: true,
+			docId,
+			payload: { path },
+			base,
+			scope: this.scope,
+			enqueuedAt: this.now(),
+			attempts: 0,
+		};
+		this.queue.owe(op, delayMs);
+		if (delayMs === 0) {
+			this.kickTick();
+		}
+		return op;
+	}
+
+	/** The server has the edit after all. */
+	withdraw(op: CrdtOp): void {
+		this.queue.withdraw(op);
+	}
+
 	/** A pass over the queue is running. */
 	isSending(): boolean {
 		return this.queue.isFlushing();
@@ -434,7 +487,7 @@ export class CrdtOpQueueController {
 
 	/** The note exists; the text typed before that is a delivery of its own, saved
 	 *  like any other, so a page closed right now still sends it later. */
-	private queueText({ docId, payload, genesis, owesText }: CrdtOp): void {
+	private queueText({ docId, payload, genesis, owesText, edit }: CrdtOp): void {
 		if (!(genesis || owesText)) {
 			return;
 		}
@@ -443,6 +496,7 @@ export class CrdtOpQueueController {
 			kind: "text",
 			docId,
 			payload,
+			edit,
 			scope: this.scope,
 			enqueuedAt: this.now(),
 			attempts: 0,

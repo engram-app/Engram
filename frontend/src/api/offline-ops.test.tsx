@@ -14,7 +14,7 @@ import { rememberCrdtDb } from "../crdt/idb-registry";
 import { type CrdtOp, CrdtOpQueue } from "../crdt/op-queue";
 import { CrdtOpQueueController } from "../crdt/op-queue-controller";
 import { createIndexedDbPersister } from "../crdt/op-queue-persist";
-import { closeDoc, openDoc } from "../crdt/session";
+import { closeDoc, enroll, openDoc } from "../crdt/session";
 import { uuid7 } from "../crdt/uuid7";
 import { fromB64, toB64 } from "../lib/base64";
 import { setActiveVaultId } from "./active-vault";
@@ -1505,4 +1505,184 @@ describe("a note's local store that does not open", () => {
 		always = false;
 		await act(() => vi.waitFor(() => expect(server.size).toBe(0), 15_000));
 	}, 30_000);
+});
+
+// #3255: an edit of a note the server already has, typed while it cannot get there.
+describe("an edit to an existing note without a connection", () => {
+	/** Its own per test: this browser keeps what it stored of a note. */
+	const OLD = () => `0190dddd-0000-7000-8000-0000000001${String(runs).padStart(2, "0")}`;
+	const edits = () => h.pushes.filter((p) => p.event === "crdt_msg");
+	const saved = () => createIndexedDbPersister("u", vaultId).load();
+	/** A connected page with the note open and synced. */
+	const openSynced = async () => {
+		const doc = new Doc();
+		doc.getText("content").insert(0, "Old. ");
+		put(OLD(), "old.md", undefined, doc);
+		const page = await openPage();
+		await page.connect();
+		const note = await openDoc(OLD());
+		enroll(OLD());
+		await settle();
+		if (note?.ytext.toString() !== "Old. ") {
+			throw new Error("not synced");
+		}
+		return { page, note };
+	};
+	/** The connection is gone: nothing sent from now on arrives. */
+	const drop = () => {
+		h.hold.add("crdt_msg");
+		act(() => h.drops.at(-1)?.());
+	};
+	const type = async (note: Awaited<ReturnType<typeof openDoc>>, words: string) => {
+		note?.ytext.insert(note.ytext.length, words);
+		await settle();
+	};
+
+	it.each(["another note open", "the page reloaded"])("is sent with %s", async (how) => {
+		const { page: first, note } = await openSynced();
+		let page = first;
+		drop();
+		await type(note, "New.");
+		closeDoc(OLD());
+		await settle();
+		if (how === "the page reloaded") {
+			page.close();
+			page = await openPage();
+		}
+		expect(text(OLD())).toBe("Old. ");
+		h.hold.clear();
+		await page.connect();
+		expect(text(OLD())).toBe("Old. New.");
+		expect(await saved()).toEqual([]);
+		expect(h.toast).not.toHaveBeenCalled();
+	});
+
+	it("is saved as one op, however much is typed", async () => {
+		const { note } = await openSynced();
+		drop();
+		await type(note, "a");
+		const [op] = await saved();
+		await type(note, "b");
+		await type(note, "c");
+		expect(op).toMatchObject({ kind: "text", docId: OLD(), payload: { path: "old.md" } });
+		expect((await saved()).map((o) => o.id)).toEqual([op?.id]);
+	});
+
+	it("is not lost when it is typed while the earlier part is on its way", async () => {
+		const { page, note } = await openSynced();
+		drop();
+		await type(note, "One. ");
+		h.pushes.length = 0;
+		await page.connect(); // its text is sent, and gets no answer
+		const [sending] = edits();
+		await type(note, "Two.");
+		page.close();
+		act(() => sending?.reply("ok", {}));
+		h.hold.clear();
+		await (await openPage()).connect();
+		expect(text(OLD())).toBe("Old. One. Two.");
+	});
+
+	it("is sent later when the server refused it", async () => {
+		const { page, note } = await openSynced();
+		h.refuse.set("crdt_msg", "busy");
+		await type(note, "New.");
+		page.close();
+		h.refuse.clear();
+		await (await openPage()).connect();
+		expect(text(OLD())).toBe("Old. New.");
+	});
+
+	it("is sent later when the page went away before the answer", async () => {
+		const { page, note } = await openSynced();
+		h.hold.add("crdt_msg");
+		await type(note, "New.");
+		expect(await saved()).toEqual([]); // it can still be answered
+		page.close();
+		h.hold.clear();
+		await (await openPage()).connect();
+		expect(text(OLD())).toBe("Old. New.");
+	});
+
+	it("that gets no answer for seconds is saved, and withdrawn once it has one", async () => {
+		const { note } = await openSynced();
+		h.hold.add("crdt_msg");
+		h.pushes.length = 0;
+		await type(note, "New.");
+		await act(() => new Promise<void>((r) => setTimeout(r, 3200)));
+		expect((await saved()).map((o) => o.docId)).toEqual([OLD()]);
+		const [push] = edits();
+		act(() => push?.reply("ok", {}));
+		await settle();
+		expect(await saved()).toEqual([]);
+		expect(edits()).toHaveLength(1); // slow is not lost: not sent twice
+	}, 10_000);
+
+	it("leaves nothing to send when the server has it", async () => {
+		const { page, note } = await openSynced();
+		await type(note, "New.");
+		closeDoc(OLD());
+		expect(await saved()).toEqual([]);
+		act(() => h.drops.at(-1)?.());
+		h.pushes.length = 0;
+		await page.connect();
+		expect(edits()).toEqual([]);
+	});
+
+	it("goes out before a rename made after it", async () => {
+		const { page, note } = await openSynced();
+		drop();
+		await type(note, "New.");
+		act(() =>
+			page.result.current.rename.mutate({ id: OLD(), old_path: "old.md", new_path: "mine.md" }),
+		);
+		await settle();
+		page.close();
+		h.hold.clear();
+		await (await openPage()).connect();
+		expect(server.get(OLD())?.path).toBe("mine.md");
+		expect(text(OLD())).toBe("Old. New.");
+	});
+
+	it("goes out after a rename made before it, also when the name was taken", async () => {
+		const { page, note } = await openSynced();
+		put("theirs", "mine.md");
+		drop();
+		act(() =>
+			page.result.current.rename.mutate({ id: OLD(), old_path: "old.md", new_path: "mine.md" }),
+		);
+		await settle();
+		await type(note, "New.");
+		page.close();
+		h.hold.clear();
+		await (await openPage()).connect();
+		expect(server.get(OLD())?.path).toBe("old.md");
+		expect(text(OLD())).toBe("Old. New.");
+	});
+
+	it("of a note deleted elsewhere: the user is told, and it is not listed again", async () => {
+		const { page: first, note } = await openSynced();
+		drop();
+		await type(note, "New.");
+		first.close();
+		server.clear();
+		h.hold.clear();
+		const page = await openPage();
+		expect(page.list()).toEqual([]);
+		await page.connect();
+		expect(server.size).toBe(0);
+		expect(h.toast.mock.calls).toEqual([
+			["“old” was moved, renamed or deleted elsewhere, so your change was not made."],
+		]);
+		expect(await saved()).toEqual([]);
+	});
+
+	it("reading a stored note is not an edit", async () => {
+		const { page: first } = await openSynced();
+		first.close();
+		await openPage();
+		await openDoc(OLD());
+		await settle();
+		expect(await saved()).toEqual([]);
+	});
 });

@@ -1,8 +1,8 @@
 import { Awareness } from "y-protocols/awareness";
 import * as Y from "yjs";
-import { toB64 } from "../lib/base64";
+import { fromB64, toB64 } from "../lib/base64";
 import { rlog } from "../observability/remote-log";
-import { CrdtChannel, updateFrame } from "./channel";
+import { CrdtChannel, type CrdtSend, updateFrame } from "./channel";
 import { CrdtEnrollment } from "./enrollment";
 import { knownCrdtDbs } from "./idb-registry";
 import { LocalStoreError, SlowOpenings, STORE_WAIT_MS } from "./local-store";
@@ -223,13 +223,27 @@ interface NoteText {
 /** Docs of open notes whose text is wanted; the manager owns and closes them. */
 const liveDocs = new SlowOpenings<Y.Doc>(() => undefined);
 
-function textFrame(doc: Y.Doc, gen: number): NoteText["frame"] {
-	return Y.encodeStateVector(doc).length > 1
-		? { b64: updateFrame(Y.encodeStateAsUpdate(doc)), gen }
-		: null;
+/** The server takes 5 MB in one frame (`@max_frame_bytes`), which is this in base64. */
+const MAX_FRAME_B64 = 6_600_000;
+
+/** All of the text, so nothing depends on what the server has. Only if that is too
+ *  much for one frame: what was added since `base`. */
+function textFrame(doc: Y.Doc, gen: number, base?: string): NoteText["frame"] {
+	if (Y.encodeStateVector(doc).length <= 1) {
+		return null;
+	}
+	const all = updateFrame(Y.encodeStateAsUpdate(doc));
+	const b64 =
+		base && all.length > MAX_FRAME_B64
+			? updateFrame(Y.encodeStateAsUpdate(doc, fromB64(base)))
+			: all;
+	return { b64, gen };
 }
 
-async function readNewNoteText(noteId: string): Promise<NoteText> {
+/** The text this browser has of a note whose text the server may lack. An open note
+ *  also starts its live sync. Rejects if the local store cannot be read or does not
+ *  answer in time. */
+export async function unsentText(noteId: string, base?: string): Promise<NoteText> {
 	const s = session;
 	if (!s) {
 		throw new Error("no CRDT session");
@@ -243,7 +257,7 @@ async function readNewNoteText(noteId: string): Promise<NoteText> {
 	if (!manager.hasDoc(noteId)) {
 		// Not opened for this: loading a doc sends its bytes at once, also when the
 		// store answers after the queue stopped waiting.
-		const frame = await manager.readStored(noteId, textFrame);
+		const frame = await manager.readStored(noteId, (doc, gen) => textFrame(doc, gen, base));
 		check();
 		return { frame };
 	}
@@ -269,7 +283,7 @@ async function readNewNoteText(noteId: string): Promise<NoteText> {
 				s.enrollment.reset(noteId);
 				s.enrollment.enroll(noteId);
 			}
-			return { frame: textFrame(doc, manager.getGen(noteId)), unread };
+			return { frame: textFrame(doc, manager.getGen(noteId), base), unread };
 		},
 	);
 }
@@ -386,7 +400,7 @@ export interface StartSessionOpts {
 	vaultId: string;
 	/** Transport out: push a base64 y-protocols frame for docId (a note_id) to
 	 *  the server, with the lineage generation of the local doc. */
-	push: (docId: string, b64: string, gen: number) => void;
+	push: CrdtSend;
 	/** `crdt_rebase`: carry a stale doc's unsynced edits onto the note's
 	 *  current generation. `b64` is the whole doc as a v1 update. */
 	rebase?: (docId: string, gen: number, b64: string) => Promise<RebaseReply>;
@@ -403,7 +417,7 @@ export function startCrdtSession(opts: StartSessionOpts): void {
 	// channel is assigned before any update tick fires.
 	let channel: CrdtChannel;
 	const manager = new CrdtManager({
-		onUpdate: (docId, update) => channel.sendUpdateRaw(docId, update),
+		onUpdate: (docId, update, _origin, before) => channel.sendUpdateRaw(docId, update, before),
 		onPersistError: opts.onPersistError,
 	});
 	channel = new CrdtChannel({
@@ -503,12 +517,6 @@ export async function openDoc(
 	}
 	crdtMark(noteId, "open:resolved");
 	return { ytext, awareness, doc: ytext.doc! };
-}
-
-/** All the text this browser has of a note the server just made. An open note also
- *  starts its live sync. Rejects if the local store cannot be read or does not answer in time. */
-export function newNoteText(noteId: string): Promise<NoteText> {
-	return readNewNoteText(noteId);
 }
 
 /** What this browser has seen of a note's text, or null if it never held it. An
