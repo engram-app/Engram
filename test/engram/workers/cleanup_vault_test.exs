@@ -338,8 +338,9 @@ defmodule Engram.Workers.CleanupVaultTest do
         |> Engram.QueryRecorder.transactions()
         |> Enum.count(fn stmts -> Enum.any?(stmts, &(&1 =~ ~s(DELETE FROM "notes"))) end)
 
-      # 6 notes at 2 per batch is 3 batches; the final transaction is a 4th.
-      assert deleting_notes >= 4, Engram.QueryRecorder.format(queries)
+      # 6 notes at 2 per batch is 3 batches; nothing is left for the final
+      # transaction.
+      assert deleting_notes == 3, Engram.QueryRecorder.format(queries)
 
       assert UsageMeters.notes_count(user.id) == 0
 
@@ -687,8 +688,9 @@ defmodule Engram.Workers.CleanupVaultTest do
     end
 
     # Lands after the batches and after the upload sessions were read, so only
-    # the final transaction's own deletes can see it.
-    test "rows that land just before the final delete", %{user: user, vault: vault} do
+    # the final transaction's own delete can see it. `HardDeleteRaceTest` has
+    # the same for a note version.
+    test "an attachment that lands just before the final delete", %{user: user, vault: vault} do
       once = :atomics.new(1, [])
       id = "late-rows-#{inspect(make_ref())}"
 
@@ -698,7 +700,6 @@ defmodule Engram.Workers.CleanupVaultTest do
         fn _event, _measurements, meta, _ ->
           if meta.query =~ ~r/^SELECT .* FROM "attachment_uploads" .*"server_seal"/s and
                meta.query =~ "assembled_at" and :atomics.add_get(once, 1, 1) == 1 do
-            revision!(user, vault, insert(:note, user: user, vault: vault), "test/late-version")
             insert(:attachment, user: user, vault: vault, storage_key: "test/late-attachment")
           end
         end,
@@ -711,8 +712,7 @@ defmodule Engram.Workers.CleanupVaultTest do
 
       assert :atomics.get(once, 1) >= 1
       refute Repo.get(Vault, vault.id, skip_tenant_check: true)
-      assert "test/late-attachment" in queued_keys()
-      assert "test/late-version" in queued_keys()
+      assert queued_keys() == ["test/late-attachment"]
     end
   end
 

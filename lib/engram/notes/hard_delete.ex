@@ -1,7 +1,7 @@
 defmodule Engram.Notes.HardDelete do
   @moduledoc """
   The two ways a note's content leaves for good, sharing their pieces
-  (`take_blob_keys!/2`, `queue_blobs!/1`, `delete_blobs/1`):
+  (`delete_revisions!/2`, `queue_blobs!/1`, `delete_blobs/1`):
 
     * `delete_rows!/3`, the row delete, for `Engram.Workers.CleanupVault`
       (vault purge). FK `ON DELETE CASCADE` from `notes` takes chunks,
@@ -59,7 +59,17 @@ defmodule Engram.Notes.HardDelete do
   def delete_rows!([], _fields, _opts), do: {[], []}
 
   def delete_rows!(ids, fields, opts) do
-    blob_keys = take_blob_keys!(ids, opts)
+    # Locked first, so no version can be added between the two deletes.
+    ids =
+      from(n in Note,
+        where: n.id in type(^ids, {:array, Ecto.UUID}),
+        order_by: n.id,
+        select: n.id,
+        lock: "FOR UPDATE"
+      )
+      |> Repo.all(opts)
+
+    blob_keys = delete_revisions!(ids, opts)
 
     {_n, rows} =
       from(n in Note, where: n.id in type(^ids, {:array, Ecto.UUID}), select: map(n, ^fields))
@@ -68,35 +78,36 @@ defmodule Engram.Notes.HardDelete do
     {rows, queue_blobs!(blob_keys)}
   end
 
-  @doc """
-  Deletes the versions of the notes `ids` (a list, or a query selecting ids)
-  names, inside the caller's tenant transaction, and returns their blob keys
-  for `queue_blobs!/1`. Locks the notes first, so no version can be added
-  before the caller deletes them.
-  """
-  @spec take_blob_keys!([Ecto.UUID.t()] | Ecto.Query.t(), keyword()) :: [String.t()]
-  def take_blob_keys!(ids, opts \\ []) do
-    from(n in Note,
-      where: n.id in subquery(id_query(ids)),
-      order_by: n.id,
-      select: n.id,
-      lock: "FOR UPDATE"
-    )
-    |> Repo.all(opts)
-    |> delete_revisions!(opts)
-  end
-
+  # Deletes the versions of the notes `note_ids`, whose row locks the caller
+  # holds, and returns their blob keys for `queue_blobs!/1`.
+  #
   # The keys come from the DELETE, not a read before it: it waits for a
   # `FinalizeRevision` in flight and returns the key that run committed.
+  #
+  # That job stores the blob before it writes the key, so a version still
+  # pending may have one too (its key write timed out behind this delete, or
+  # was lost). Its key is known from the row. Queued but not returned: the
+  # caller deletes what it gets at once, and an upload still in flight would
+  # land after that.
   defp delete_revisions!(note_ids, opts \\ []) do
-    {_n, keys} =
+    {_n, rows} =
       from(r in Revision,
         where: r.note_id in type(^note_ids, {:array, Ecto.UUID}),
-        select: r.storage_key
+        select: %{
+          key: r.storage_key,
+          pending?: not is_nil(r.pending_ciphertext),
+          ids: {r.user_id, r.vault_id, r.note_id, r.id}
+        }
       )
       |> Repo.delete_all(opts)
 
-    Enum.reject(keys, &is_nil/1)
+    _ =
+      queue_blobs!(
+        for %{key: nil, pending?: true, ids: {user_id, vault_id, note_id, id}} <- rows,
+            do: Storage.revision_key(user_id, vault_id, note_id, id)
+      )
+
+    for %{key: key} when is_binary(key) <- rows, do: key
   end
 
   # Longer than the callers can still be on it: a hung S3 call is about 300 s
@@ -308,11 +319,6 @@ defmodule Engram.Notes.HardDelete do
   @spec user_trashed(DateTime.t()) :: Ecto.Query.t()
   def user_trashed(%DateTime{} = cutoff),
     do: where(user_trashed(), [n], n.deleted_at < ^cutoff)
-
-  defp id_query(ids) when is_list(ids),
-    do: from(n in Note, where: n.id in type(^ids, {:array, Ecto.UUID}), select: n.id)
-
-  defp id_query(%Ecto.Query{} = query), do: query
 
   defp delete_job_blobs(%Oban.Job{args: %{keys: keys}} = job) do
     case Storage.delete_keys(keys) do

@@ -192,6 +192,10 @@ defmodule Engram.Workers.CleanupVault do
   # Private
   # ---------------------------------------------------------------------------
 
+  # What `dec_live_notes/2` and `delete_ids/3` read of the deleted rows.
+  @note_fields [:id, :kind, :deleted_at]
+  @attachment_fields [:id, :storage_key]
+
   defp run_cleanup(vault) do
     # Qdrant is best-effort, so okay before the DB deletes: points are derived
     # data that can be re-indexed.
@@ -213,12 +217,12 @@ defmodule Engram.Workers.CleanupVault do
     # vault the user has taken back and may be syncing into.
     with :ok <- mark_purge_started(vault),
          :ok <-
-           delete_batches(vault, Note, [:id, :kind, :deleted_at], &dec_live_notes(vault, &1)),
+           delete_batches(vault, Note, @note_fields, &dec_live_notes(vault, &1)),
          :ok <-
            delete_batches(
              vault,
              Attachment,
-             [:id, :storage_key],
+             @attachment_fields,
              fn _rows -> :ok end
            ) do
       purge_remainder(vault)
@@ -305,39 +309,16 @@ defmodule Engram.Workers.CleanupVault do
     end
   end
 
-  # A note's delete cascades into its op log, revisions and links, so a
-  # batch costs more than its row count: allow it longer than the
-  # default 15s per-statement checkout timeout. Notes go through the shared
-  # hard delete, which also queues their revision blobs.
-  @batch_delete_opts [timeout: :timer.minutes(5)]
-
   # The caller holds the vault's row lock, so no note, attachment or upload
   # session can be added until this commits: the keys below are all there are.
   defp purge_rows(vault, vault_id) do
     {session_keys, multipart_uploads} = upload_session_blobs(vault_id)
 
-    # Drop the owner's live-note counter by the notes this vault still holds
-    # as live (deleted_at IS NULL). Soft-deleted notes were already
-    # decremented at soft-delete time, so only the live set counts here.
-    live_notes =
-      Repo.one(
-        from(n in Note,
-          where:
-            n.vault_id == ^vault_id and is_nil(n.deleted_at) and
-              n.kind == "note",
-          select: count(n.id)
-        )
-      ) || 0
+    {notes, note_jobs} = delete_ids(Note, row_ids(Note, vault_id), @note_fields)
+    :ok = dec_live_notes(vault, notes)
 
-    notes = where(Note, vault_id: ^vault_id)
-    revision_keys = HardDelete.take_blob_keys!(select(notes, [n], n.id), @batch_delete_opts)
-    Repo.delete_all(notes, @batch_delete_opts)
-
-    :ok = UsageMeters.dec_notes_count(vault.user_id, live_notes)
-
-    {_, attachment_keys} =
-      from(a in Attachment, where: a.vault_id == ^vault_id, select: a.storage_key)
-      |> Repo.delete_all()
+    {_attachments, attachment_jobs} =
+      delete_ids(Attachment, row_ids(Attachment, vault_id), @attachment_fields)
 
     # Revoke every key that reaches NOTHING once this vault is gone, before
     # its mapping rows go. A pre-#332 key with no `api_key_vaults` rows is
@@ -381,10 +362,10 @@ defmodule Engram.Workers.CleanupVault do
 
     Repo.delete!(vault)
 
-    # A completed session shares its key with the attachment row;
-    # `queue_blobs!/1` names each key once.
-    keys = Enum.reject(attachment_keys, &is_nil/1) ++ revision_keys ++ session_keys
-    {{HardDelete.queue_blobs!(keys), multipart_uploads}, revoked, revoked_grants}
+    # A completed session shares its key with the attachment row, so two jobs
+    # can name it: deleting a key twice is a no-op.
+    blob_jobs = note_jobs ++ attachment_jobs ++ HardDelete.queue_blobs!(session_keys)
+    {{blob_jobs, multipart_uploads}, revoked, revoked_grants}
   end
 
   defp finish_purge(vault, {blob_jobs, multipart_uploads}, revoked_keys, revoked_grants) do
@@ -439,18 +420,21 @@ defmodule Engram.Workers.CleanupVault do
   end
 
   defp delete_batch(schema, vault_id, size, fields, in_txn) do
-    ids =
-      from(r in schema,
-        where: r.vault_id == ^vault_id,
-        order_by: r.id,
-        limit: ^size,
-        select: r.id
-      )
-
+    ids = schema |> row_ids(vault_id) |> limit(^size)
     {rows, blob_jobs} = delete_ids(schema, ids, fields)
     :ok = in_txn.(rows)
     {rows, blob_jobs}
   end
+
+  # Every row of the vault, folder markers included.
+  defp row_ids(schema, vault_id),
+    do: from(r in schema, where: r.vault_id == ^vault_id, order_by: r.id, select: r.id)
+
+  # A note's delete cascades into its op log, revisions and links, so a
+  # batch costs more than its row count: allow it longer than the
+  # default 15s per-statement checkout timeout. Notes go through the shared
+  # hard delete, which also queues their revision blobs.
+  @batch_delete_opts [timeout: :timer.minutes(5)]
 
   defp delete_ids(Note, ids, fields), do: HardDelete.delete_rows!(ids, fields, @batch_delete_opts)
 
