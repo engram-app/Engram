@@ -28,7 +28,7 @@ defmodule Engram.MCP.Images do
   @spec enabled?() :: boolean()
   def enabled?, do: Engram.ServiceConfig.get(:mcp_images, false) == true
 
-  @spec max_bytes() :: pos_integer()
+  @spec max_bytes() :: 750_000
   def max_bytes, do: @max_bytes
 
   @doc """

@@ -18,7 +18,7 @@ defmodule EngramWeb.McpImagesTest do
     %{user: user, vault: vault, key: key}
   end
 
-  defp put(ctx, path, content),
+  defp store(ctx, path, content),
     do:
       {:ok, _} =
         Attachments.upsert_attachment(ctx.user, ctx.vault, %{path: path, content: content})
@@ -37,7 +37,7 @@ defmodule EngramWeb.McpImagesTest do
     do: Enum.find(Engram.MCP.Tools.wire_list(), &(&1["name"] == "read_notes"))["description"]
 
   test "one image path returns the picture after its download address", ctx do
-    put(ctx, "Shots/A.PNG", @png)
+    store(ctx, "Shots/A.PNG", @png)
 
     assert %{"content" => [%{"type" => "text", "text" => text}, image]} =
              read(ctx, %{"paths" => ["Shots/A.PNG"]})
@@ -47,20 +47,20 @@ defmodule EngramWeb.McpImagesTest do
   end
 
   test "the type is the one the bytes have", ctx do
-    put(ctx, "a.jpg", @png)
+    store(ctx, "a.jpg", @png)
     assert [%{"mimeType" => "image/png"}] = images(read(ctx, %{"paths" => ["a.jpg"]}))
 
-    put(ctx, "b.png", "<svg onload=alert(1)>")
+    store(ctx, "b.png", "<svg onload=alert(1)>")
     result = read(ctx, %{"paths" => ["b.png"]})
     assert images(result) == []
     assert List.last(result["content"])["text"] =~ "not a picture"
   end
 
   test "a file over the limit keeps its address and says why", ctx do
-    put(ctx, "ok.png", @png <> String.duplicate("x", Images.max_bytes() - byte_size(@png)))
+    store(ctx, "ok.png", @png <> String.duplicate("x", Images.max_bytes() - byte_size(@png)))
     assert [_] = images(read(ctx, %{"paths" => ["ok.png"]}))
 
-    put(ctx, "big.png", @png <> String.duplicate("x", Images.max_bytes()))
+    store(ctx, "big.png", @png <> String.duplicate("x", Images.max_bytes()))
     result = read(ctx, %{"paths" => ["big.png"]})
     assert images(result) == []
     assert hd(result["content"])["text"] =~ "/api/attachments/big.png"
@@ -68,8 +68,8 @@ defmodule EngramWeb.McpImagesTest do
   end
 
   test "no picture for several paths, json, other files, or with the flag off", ctx do
-    put(ctx, "a.png", @png)
-    put(ctx, "b.pdf", "%PDF-1.7")
+    store(ctx, "a.png", @png)
+    store(ctx, "b.pdf", "%PDF-1.7")
     assert [_] = images(read(ctx, %{"paths" => ["a.png"]}))
 
     assert images(read(ctx, %{"paths" => ["a.png", "a.png"]})) == []
@@ -85,7 +85,7 @@ defmodule EngramWeb.McpImagesTest do
   end
 
   test "a key limited to another vault gets no picture", ctx do
-    put(ctx, "a.png", @png)
+    store(ctx, "a.png", @png)
     {:ok, other, _} = Engram.Vaults.register_vault(ctx.user, "Other", Ecto.UUID.generate())
     {:ok, limited, row} = Engram.Accounts.create_api_key(ctx.user, "limited")
 
