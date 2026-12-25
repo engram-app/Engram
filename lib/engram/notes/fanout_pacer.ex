@@ -166,14 +166,14 @@ defmodule Engram.Notes.FanoutPacer do
     {:reply, :ok, %{state | queues: %{}, draining: false}}
   end
 
-  # A topic's backlog is `{turns, frames, depth}`: a FIFO of note ids, one turn
+  # A topic's backlog is `{turns, frames, count}`: a FIFO of note ids, one turn
   # per queued frame, and the frames by note. Taking one note's frames out never
   # reads the others; the turns it leaves behind are skipped when they come up.
   @impl true
   def handle_cast({:enqueue, topic, {_, _, note_id} = frame}, %{queues: queues} = state) do
-    {turns, frames, depth} = Map.get(queues, topic, {:queue.new(), %{}, 0})
+    {turns, frames, count} = Map.get(queues, topic, {:queue.new(), %{}, 0})
     frames = Map.update(frames, note_id, [frame], &[frame | &1])
-    queues = Map.put(queues, topic, {:queue.in(note_id, turns), frames, depth + 1})
+    queues = Map.put(queues, topic, {:queue.in(note_id, turns), frames, count + 1})
     {:noreply, ensure_draining(%{state | queues: queues})}
   end
 
@@ -182,10 +182,10 @@ defmodule Engram.Notes.FanoutPacer do
   @impl true
   def handle_cast({:send_after_queued, topic, {_, _, note_id} = frame}, state) do
     queues =
-      with {turns, frames, depth} <- state.queues[topic],
+      with {turns, frames, count} <- state.queues[topic],
            {[_ | _] = ours, rest} <- Map.pop(frames, note_id) do
         ours |> Enum.reverse() |> Enum.each(&broadcast(topic, &1))
-        Map.put(state.queues, topic, {turns, rest, depth - length(ours)})
+        Map.put(state.queues, topic, {turns, rest, count - length(ours)})
       else
         _ -> state.queues
       end
@@ -199,10 +199,10 @@ defmodule Engram.Notes.FanoutPacer do
     queues =
       state.queues
       |> Enum.map(fn {topic, q} -> {topic, drain_topic(topic, q, drain_batch())} end)
-      |> Enum.reject(fn {_topic, {_turns, _frames, depth}} -> depth == 0 end)
+      |> Enum.reject(fn {_topic, {_turns, _frames, count}} -> count == 0 end)
       |> Map.new()
 
-    depths = Enum.map(queues, fn {_topic, {_turns, _frames, depth}} -> depth end)
+    depths = Enum.map(queues, fn {_topic, {_turns, _frames, count}} -> count end)
     total = Enum.sum(depths)
     max_depth = Enum.max([0 | depths])
 
@@ -236,19 +236,19 @@ defmodule Engram.Notes.FanoutPacer do
   end
 
   # Broadcast up to `n` frames on `topic`, oldest first (per-vault FIFO).
-  defp drain_topic(topic, {turns, frames, depth}, n) when n > 0 and depth > 0 do
+  defp drain_topic(topic, {turns, frames, count}, n) when n > 0 and count > 0 do
     {{:value, note_id}, turns} = :queue.out(turns)
 
     case Map.pop(frames, note_id) do
       # Its frames already went out ahead of the backlog.
       {nil, _} ->
-        drain_topic(topic, {turns, frames, depth}, n)
+        drain_topic(topic, {turns, frames, count}, n)
 
       {ours, rest} ->
         {newer, [oldest]} = Enum.split(ours, -1)
         broadcast(topic, oldest)
         frames = if newer == [], do: rest, else: Map.put(rest, note_id, newer)
-        drain_topic(topic, {turns, frames, depth - 1}, n - 1)
+        drain_topic(topic, {turns, frames, count - 1}, n - 1)
     end
   end
 
