@@ -36,7 +36,7 @@ export function useWipeCrdtOnUserChange(userId: string | undefined): boolean {
 		}
 		const ready = claimLocalData(visit.userId, previous)
 			? Promise.resolve() // another tab finished it since the render
-			: takeOverLocalData(visit.userId);
+			: takeOverLocalData(visit.userId, previous);
 		if (visit.mustWait) {
 			ready.then(() => {
 				if (current.current === visit) {

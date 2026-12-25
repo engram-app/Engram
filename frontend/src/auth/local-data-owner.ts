@@ -21,6 +21,9 @@ const WIPE_WAIT_MS = 5000;
 /** Not the id itself: self-host passes an email, and the next person can read this. */
 const mark = (userId: string): string => hash(userId);
 
+/** `userId` is in, and the last user's data may still be here. */
+const due = (userId: string): string => `${LEFT}:${mark(userId)}`;
+
 function readOwner(): string | null {
 	try {
 		return globalThis.localStorage?.getItem(OWNER_KEY) ?? null;
@@ -58,10 +61,13 @@ async function wipe(): Promise<void> {
 /** Another tab has taken over for the next user: delete what this page stored for
  *  the last one, and leave that tab's alone. */
 function dropPageData(): void {
+	const owner = readOwner();
 	clearRecent();
 	wipeDbsOpenedHere().catch((e) => {
 		console.warn("Local data wipe failed", e);
-		writeOwner(LEFT); // the next page load deletes it all
+		if (owner !== null && !owner.startsWith(LEFT) && readOwner() === owner) {
+			writeOwner(`${LEFT}:${owner}`); // the next page load deletes it all
+		}
 	});
 }
 
@@ -88,14 +94,18 @@ export function claimLocalData(userId: string, previous: string | undefined): bo
 }
 
 /** Delete the last user's data and record `userId` as the owner. Settles within
- *  `WIPE_WAIT_MS`. A wipe that failed or ran over leaves `LEFT` on record, so the
- *  next page load tries again. */
-export async function takeOverLocalData(userId: string): Promise<void> {
+ *  `WIPE_WAIT_MS`. After a wipe that failed or ran over the record says it is still
+ *  `due`: the next page load tries again, and a late sign-out in another tab sees
+ *  that `userId` is at work. `previous` was on this page before. */
+export async function takeOverLocalData(userId: string, previous?: string): Promise<void> {
 	const work = locked(async () => {
 		if (readOwner() === mark(userId)) {
+			if (previous !== undefined) {
+				dropPageData(); // stored here since that tab began
+			}
 			return; // another tab did it
 		}
-		writeOwner(LEFT);
+		writeOwner(due(userId));
 		clearHttpCache(); // holds the last user's file names; needs this user's token
 		await wipe();
 		writeOwner(mark(userId));
@@ -104,12 +114,15 @@ export async function takeOverLocalData(userId: string): Promise<void> {
 		await within(work, WIPE_WAIT_MS, () => new Error("still running"));
 	} catch (e) {
 		console.warn("Local data wipe failed", e);
+		if (holdsOthersData(userId)) {
+			writeOwner(due(userId));
+		}
 	}
 }
 
 /** `userId` signed out: delete the data, unless it is someone else's by now. */
 export function dropLocalData(userId: string): void {
-	if (readOwner() !== LEFT && holdsOthersData(userId)) {
+	if (![LEFT, due(userId)].includes(readOwner() ?? LEFT) && holdsOthersData(userId)) {
 		dropPageData();
 		return;
 	}
