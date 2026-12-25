@@ -13,7 +13,7 @@ defmodule Engram.DataMigrations.AttachmentReseal do
 
   Ships OFF: `enabled?/0` is the `attachment_reseal` service override,
   default false. `attachment_reseal_scope` is `admins` until set to `all`,
-  so switching it on touches only admin users' files first.
+  so switching it on touches only admins' and operators' files first.
   `attachment_reseal_per_s` (default 1) is the pace in files a second.
   """
   @behaviour Engram.DataMigration

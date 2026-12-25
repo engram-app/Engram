@@ -2,7 +2,7 @@ defmodule Engram.Workers.ResealAttachmentsFleetTest do
   @moduledoc """
   The attachment re-seal, its undo and its sweep on the fleet path prod takes:
   the walk and the sweep on the maintenance pool as `engram_maintenance`, over
-  committed files of two tenants. The rest of the suite runs the per-user pool.
+  committed files of three tenants. The rest of the suite runs the per-user pool.
   """
   use Engram.DataCase, async: false
   use Oban.Testing, repo: Engram.Repo
@@ -25,7 +25,7 @@ defmodule Engram.Workers.ResealAttachmentsFleetTest do
 
     made =
       committed(fn ->
-        for {role, i} <- [{"member", 1}, {"admin", 2}] do
+        for {role, i} <- [{"member", 1}, {"admin", 2}, {"operator", 3}] do
           {:ok, user} = Engram.Crypto.ensure_user_dek(insert(:user, role: role))
           insert(:user_limit_override, user: user, key: "vaults_cap", value: %{"v" => -1})
           {:ok, vault, _} = Engram.Vaults.register_vault(user, "Reseal#{i}", Ecto.UUID.generate())
@@ -45,7 +45,8 @@ defmodule Engram.Workers.ResealAttachmentsFleetTest do
       end)
     end)
 
-    %{member: hd(made), admin: List.last(made)}
+    [member, admin, operator] = made
+    %{member: member, admin: admin, operator: operator}
   end
 
   defp committed(fun), do: Sandbox.unboxed_run(Repo, fun)
@@ -69,34 +70,35 @@ defmodule Engram.Workers.ResealAttachmentsFleetTest do
     end)
   end
 
-  test "admins first, then everyone, back again, and the old objects expire", ctx do
-    %{member: member, admin: admin} = ctx
+  test "our own accounts first, then everyone, back again, and the old objects expire", ctx do
+    %{member: member, admin: admin, operator: operator} = ctx
+    all = [member, admin, operator]
     assert {:fleet, _} = TenantScan.pool()
 
     assert :ok = run("convert")
-    assert {format(member), format(admin)} == {1, 2}
+    assert Enum.map(all, &format/1) == [1, 2, 2]
 
     ServiceConfig.put_override(:attachment_reseal_scope, "all")
     assert :ok = run("convert")
-    assert {format(member), format(admin)} == {2, 2}
+    assert Enum.map(all, &format/1) == [2, 2, 2]
     assert :done = committed(fn -> AttachmentReseal.run_pass() end)
 
     ServiceConfig.put_override(:attachment_reseal_undo, true)
     assert :ok = run("undo")
-    assert {format(member), format(admin)} == {1, 1}
-    assert records([member, admin]) == 0
+    assert Enum.map(all, &format/1) == [1, 1, 1]
+    assert records(all) == 0
 
     ServiceConfig.put_override(:attachment_reseal_undo, false)
     assert :ok = run("convert")
-    assert records([member, admin]) == 2
+    assert records(all) == 3
 
     in_a_month = DateTime.add(DateTime.utc_now(), 31, :day)
     assert :ok = committed(fn -> Reseal.sweep(in_a_month) end)
-    assert records([member, admin]) == 0
+    assert records(all) == 0
 
-    for {_user, att} <- [member, admin],
+    for {_user, att} <- all,
         do: assert({:error, :not_found} = InMemory.get(att.storage_key))
 
-    assert {format(member), format(admin)} == {2, 2}
+    assert Enum.map(all, &format/1) == [2, 2, 2]
   end
 end

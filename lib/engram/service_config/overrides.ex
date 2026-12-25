@@ -220,7 +220,8 @@ defmodule Engram.ServiceConfig.Overrides do
     mcp_direct_downloads: :boolean,
     # Format 1 attachments re-sealed as format 2
     # (`Engram.DataMigrations.AttachmentReseal`), default OFF. On, it takes
-    # `attachment_reseal_scope`'s users: `admins` (the default) or `all`.
+    # `attachment_reseal_scope`'s users: `admins` (the default, operators
+    # included) or `all`.
     # `attachment_reseal_undo` (default off) puts re-sealed files back while
     # their old object is kept, and holds the re-seal.
     attachment_reseal: :boolean,

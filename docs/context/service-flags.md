@@ -54,7 +54,7 @@ on only by a reviewed flags PR, after a staging proof.
 
 `attachment_reseal` (boolean, default OFF, DB row fallback on self-host) re-seals
 format 1 attachments as format 2. `attachment_reseal_scope` (`admins`, the
-default, or `all`) says whose files, `attachment_reseal_per_s` (1..20, default 1)
+default, operators included, or `all`) says whose files, `attachment_reseal_per_s` (1..20, default 1)
 how fast, and `attachment_reseal_undo` (boolean, default OFF) holds it and puts
 the files back (docs/context/attachment-reseal.md).
 
