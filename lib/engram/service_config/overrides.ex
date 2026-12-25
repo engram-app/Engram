@@ -40,7 +40,7 @@ defmodule Engram.ServiceConfig.Overrides do
 
   `put/3` and `delete/2` validate the key against `keys/0` and the value
   against its type, log key, old and new value and the operator, then evict
-  cluster-wide. Values are booleans, short enums and bounded integers, so nothing logged is a
+  cluster-wide. Values are booleans, short enums and bounded numbers, so nothing logged is a
   secret.
 
   ## Flags
@@ -336,6 +336,10 @@ defmodule Engram.ServiceConfig.Overrides do
     dense4_oversampling: {:integer, 1..4},
     dense4_hnsw_ef: {:integer, 1..512},
     dense4_create: :boolean,
+    # The share of live searches compared on both vectors, before
+    # `dense4_read` goes on (`Engram.Search.Dense4Shadow`). Default 0: off.
+    # Metrics only, never changes a search.
+    dense4_shadow: :share,
     # The one-off drop of the 16-bit vectors (`Engram.Workers.DropDenseVectors`),
     # flags-only, NO undo: the order and its confirmation.
     dense_vector_drop: :vector_drop_order,
@@ -480,6 +484,7 @@ defmodule Engram.ServiceConfig.Overrides do
     dense4_oversampling: :db_fallback,
     dense4_hnsw_ef: :db_fallback,
     dense4_create: :db_fallback,
+    dense4_shadow: :db_fallback,
     dense_vector_drop: :flags_only,
     dense_vector_drop_confirm: :flags_only,
     empty_point_skip: :flags_only,
@@ -828,6 +833,7 @@ defmodule Engram.ServiceConfig.Overrides do
         :boolean -> is_boolean(value)
         {:enum, allowed} -> value in allowed
         {:integer, range} -> is_integer(value) and value in range
+        :share -> is_number(value) and value >= 0 and value <= 1
         :plugin_lock -> match?({:ok, _}, Engram.PluginVersion.parse_lock(value))
         :paused_accounts -> match?({:ok, _}, Flags.parse_paused(value))
         :vector_drop_order -> match?({:ok, _}, DropOrder.parse(value))

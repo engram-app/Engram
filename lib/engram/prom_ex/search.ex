@@ -31,8 +31,8 @@ defmodule Engram.PromEx.Search do
       note-id count sent, bucketed (`0`, `1-99`, `100-1023`, `1024-10240`,
       `none`).
     * `engram_prom_ex_search_gate_total` (tags `[:outcome, :gate,
-      :upstream]`: `ok` or `busy`; `admission`, `qdrant`, `pool` or `shadow`, the keyword shadow
-      sample, never live traffic) and `engram_prom_ex_search_gate_wait_milliseconds`: every
+      :upstream]`: `ok` or `busy`; `admission`, `qdrant`, `pool` or `shadow`, a shadow
+      compare's sample, never live traffic) and `engram_prom_ex_search_gate_wait_milliseconds`: every
       search through `Engram.Search.Gate`, `[:engram, :search, :gate]`.
     * `engram_prom_ex_search_hits_dropped_total`: sum of `count` from
       `[:engram, :search, :hit_dropped]`, tag `[:reason]`.
@@ -77,7 +77,8 @@ defmodule Engram.PromEx.Search do
     OverlapBuckets,
     PhaseBuckets,
     RankBuckets,
-    ShareBuckets
+    ShareBuckets,
+    SimilarityBuckets
   }
 
   @stop_event [:engram, :search, :request, :stop]
@@ -87,6 +88,11 @@ defmodule Engram.PromEx.Search do
   @failed_event [:engram, :search, :failed]
   @keyword_shadow_event [:engram, :search, :keyword_shadow]
   @keyword_shadow_open_event [:engram, :search, :keyword_shadow_open]
+  @dense4_shadow_event [:engram, :search, :dense4_shadow]
+  @dense4_agreement_event [:engram, :search, :dense4_shadow_agreement]
+  @dense4_similarity_event [:engram, :search, :dense4_shadow_similarity]
+  @dense4_duration_event [:engram, :search, :dense4_shadow_duration]
+  @dense4_open_event [:engram, :search, :dense4_shadow_open]
   @keyword_breaker_event [:engram, :search, :keyword_breaker]
   @keyword_reconcile_event [:engram, :keyword_reconcile, :run]
   @keyword_repair_event [:engram, :keyword_reconcile, :repair]
@@ -503,8 +509,71 @@ defmodule Engram.PromEx.Search do
           measurement: :promoted,
           description: "Search candidates a quoted-phrase match moved up."
         )
-      ] ++ heal_metrics(metric_prefix)
+      ] ++ dense4_shadow_metrics(metric_prefix) ++ heal_metrics(metric_prefix)
     )
+  end
+
+  # The 4-bit vector against the 16-bit one (`Engram.Search.Dense4Shadow`;
+  # how to read them: docs/context/qdrant-4bit-vectors.md, step 4).
+  defp dense4_shadow_metrics(metric_prefix) do
+    [
+      counter(metric_prefix ++ [:dense4_shadow, :total],
+        event_name: @dense4_shadow_event,
+        description: "Compares of the 4-bit and the 16-bit vector, by outcome.",
+        tags: [:outcome, :size]
+      ),
+      distribution(metric_prefix ++ [:dense4_shadow_top5, :percent],
+        event_name: @dense4_agreement_event,
+        measurement: :top5_pct,
+        description: "Hits shared with the exact search's top 5, percent.",
+        reporter_options: Buckets.opts(ShareBuckets),
+        tags: [:vector, :stage, :size]
+      ),
+      distribution(metric_prefix ++ [:dense4_shadow_top10, :percent],
+        event_name: @dense4_agreement_event,
+        measurement: :top10_pct,
+        description: "Share of the exact search's top 10 also returned, percent.",
+        reporter_options: Buckets.opts(ShareBuckets),
+        tags: [:vector, :stage, :size]
+      ),
+      counter(metric_prefix ++ [:dense4_shadow_top1, :total],
+        event_name: @dense4_agreement_event,
+        description: "Compares by whether the first hit is the exact search's.",
+        tags: [:vector, :stage, :size, :top1]
+      ),
+      distribution(metric_prefix ++ [:dense4_shadow_similarity, :per_10k],
+        event_name: @dense4_similarity_event,
+        measurement: :per_10k,
+        description:
+          "Mean exact similarity of the top 10 over the exact search's (10000 = equal).",
+        reporter_options: Buckets.opts(SimilarityBuckets),
+        tags: [:vector, :size]
+      ),
+      distribution(metric_prefix ++ [:dense4_shadow, :milliseconds],
+        event_name: @dense4_duration_event,
+        measurement: :ms,
+        description: "Latency of each vector search of a compare.",
+        reporter_options: Buckets.opts(FilterResolveBuckets),
+        tags: [:vector, :size]
+      ),
+      distribution(metric_prefix ++ [:dense4_shadow_open_dense4, :rank],
+        event_name: @dense4_open_event,
+        measurement: :dense4_rank,
+        description: "4-bit rank of a note opened after a compare (11 = absent).",
+        reporter_options: Buckets.opts(RankBuckets)
+      ),
+      distribution(metric_prefix ++ [:dense4_shadow_open_dense, :rank],
+        event_name: @dense4_open_event,
+        measurement: :dense_rank,
+        description: "16-bit rank of a note opened after a compare (11 = absent).",
+        reporter_options: Buckets.opts(RankBuckets)
+      ),
+      counter(metric_prefix ++ [:dense4_shadow_open, :total],
+        event_name: @dense4_open_event,
+        description: "Notes opened after a compare, by the vector(s) that returned them.",
+        tags: [:found_by]
+      )
+    ]
   end
 
   defp heal_metrics(metric_prefix) do
@@ -547,4 +616,9 @@ end
 defmodule Engram.PromEx.Search.RankBuckets do
   @moduledoc "Rank of an opened note in a shadow compare leg: 1 to 10, absent (11) in +Inf."
   use Engram.PromEx.Buckets, [1, 2, 3, 5, 10]
+end
+
+defmodule Engram.PromEx.Search.SimilarityBuckets do
+  @moduledoc "Similarity kept in a 4-bit shadow compare, in ten-thousandths (10000 is all of it)."
+  use Engram.PromEx.Buckets, [9_000, 9_500, 9_800, 9_900, 9_950, 9_990, 10_000]
 end

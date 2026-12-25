@@ -128,7 +128,7 @@ defmodule Engram.KeywordStore.ShadowOpensTest do
     test "a compare past its TTL is ignored and then swept", %{ref: ref, user: user} do
       [n1] = ids(1)
       past = System.monotonic_time(:millisecond) - Opens.ttl_ms() - 1
-      :ok = Opens.record(user, [n1], [n1], past)
+      :ok = Opens.record(user, [n1], [n1], at: past)
 
       :ok = Opens.opened(user, n1)
       refute_received {@open_event, ^ref, _, _}
