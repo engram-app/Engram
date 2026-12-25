@@ -3026,11 +3026,11 @@ defmodule Engram.MCP.Handlers do
     end
   end
 
-  # Note text one get_notes reply may carry (`Page.max_bytes/0`); links are
-  # extra text, so a call that asks for them gets less of it, and `both`
-  # sends the text twice.
+  # Note text one get_notes reply may carry; `both` sends the text twice.
   defp page_bytes(args) do
-    bytes = if args["include_links"] == true, do: 30_000, else: Page.max_bytes()
+    bytes =
+      if args["include_links"] == true, do: Page.max_bytes_with_links(), else: Page.max_bytes()
+
     if args["format"] == "both", do: div(bytes, 2), else: bytes
   end
 

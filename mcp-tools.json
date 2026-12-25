@@ -1,4 +1,155 @@
 {
+  "docs": {
+    "errors": [
+      {
+        "code": "invalid_arguments",
+        "action": "Fix it and retry.",
+        "meaning": "An argument is missing, unknown or out of range."
+      },
+      {
+        "code": "vault_required",
+        "action": "Pass `vault_id`.",
+        "meaning": "The connection has several vaults and none was named."
+      },
+      {
+        "code": "vault_not_found",
+        "action": "Call `list_vaults` and use the ID.",
+        "meaning": "No vault you can use matches."
+      },
+      {
+        "code": "vault_ambiguous",
+        "action": "Call `list_vaults` and use the ID.",
+        "meaning": "More than one vault matches the name."
+      },
+      {
+        "code": "vault_read_only",
+        "action": "Change it under **Settings → Connections**.",
+        "meaning": "The connection has only Read access to this vault."
+      },
+      {
+        "code": "note_not_found",
+        "action": "Check the path.",
+        "meaning": "No note has this path."
+      },
+      {
+        "code": "attachment_not_found",
+        "action": "Check the path.",
+        "meaning": "No attachment has this path."
+      },
+      {
+        "code": "folder_not_found",
+        "action": "Check the path.",
+        "meaning": "No folder has this path."
+      },
+      {
+        "code": "section_not_found",
+        "action": "Read the note's outline.",
+        "meaning": "The note has no such heading."
+      },
+      {
+        "code": "path_conflict",
+        "action": "Choose another path.",
+        "meaning": "The path is taken. Nothing was overwritten."
+      },
+      {
+        "code": "version_conflict",
+        "action": "Read it again and retry.",
+        "meaning": "The note changed since it was read. Nothing was written."
+      },
+      {
+        "code": "invalid_path",
+        "action": "Fix it and retry.",
+        "meaning": "The path is empty or not allowed."
+      },
+      {
+        "code": "note_path",
+        "action": "Use a note tool.",
+        "meaning": "`.md` and `.canvas` files are notes, not attachments."
+      },
+      {
+        "code": "invalid_canvas",
+        "action": "Fix it and retry.",
+        "meaning": "The text is not a valid canvas."
+      },
+      {
+        "code": "invalid_cursor",
+        "action": "Repeat the call without it.",
+        "meaning": "The `cursor` is not one this call returned."
+      },
+      {
+        "code": "note_too_large",
+        "action": "Split it.",
+        "meaning": "The note is over the size limit."
+      },
+      {
+        "code": "notes_cap_exceeded",
+        "action": "Delete notes to add more.",
+        "meaning": "The plan's note limit is reached."
+      },
+      {
+        "code": "folders_cap_exceeded",
+        "action": "Use a folder it already has, or delete one.",
+        "meaning": "The vault is at the plan's folder limit."
+      },
+      {
+        "code": "attachment_preparing",
+        "action": "Retry after the wait in the message.",
+        "meaning": "The file's download copy is still being made."
+      },
+      {
+        "code": "note_state_drift",
+        "action": "Try again later.",
+        "meaning": "The server cannot safely change this note right now."
+      },
+      {
+        "code": "folder_unavailable",
+        "action": "Try again later.",
+        "meaning": "The folder cannot be moved right now."
+      },
+      {
+        "code": "rate_limited",
+        "action": "Wait.",
+        "meaning": "A limit was reached. The message says when to retry."
+      },
+      {
+        "code": "tool_error",
+        "action": "Read the message.",
+        "meaning": "Anything else."
+      }
+    ],
+    "limits": {
+      "feedback_per_hour": {
+        "user": 20,
+        "model": 5
+      },
+      "note_bytes": 10485760,
+      "page_bytes": 40000,
+      "page_bytes_with_links": 30000,
+      "plans": {
+        "free": {
+          "trash_retention_days": 7,
+          "api_rps_cap": 30,
+          "mcp_tool_calls_per_min": 120,
+          "ai_searches_per_day": 50,
+          "interactions_per_day": 60
+        },
+        "starter": {
+          "trash_retention_days": 28,
+          "api_rps_cap": 30,
+          "mcp_tool_calls_per_min": 120,
+          "ai_searches_per_day": null,
+          "interactions_per_day": null
+        },
+        "pro": {
+          "trash_retention_days": 28,
+          "api_rps_cap": 30,
+          "mcp_tool_calls_per_min": 120,
+          "ai_searches_per_day": null,
+          "interactions_per_day": null
+        }
+      }
+    }
+  },
   "prompts": [
     {
       "arguments": [
