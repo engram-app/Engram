@@ -120,7 +120,7 @@ let latestToken: string | null = null;
 // socket.onError fires on every failed attempt, so the token refreshes THERE:
 // the next retry (phoenix backoff caps at 5s) reads authToken() and self-heals.
 let latestGetToken: ConnectOptions["getToken"] | null = null;
-let tokenRefreshInFlight = false;
+let tokenRefresh: { startedAt: number } | null = null;
 
 // A just-refused token can come back from Clerk's cache when the browser clock
 // runs behind the server (prod 2026-10-17: one tab replayed an expired token
@@ -156,10 +156,18 @@ function noteDownWhenHidden(): void {
 }
 
 async function refreshTokenForRetry(): Promise<void> {
-	if (!latestGetToken || tokenRefreshInFlight) {
+	if (!latestGetToken) {
 		return;
 	}
-	tokenRefreshInFlight = true;
+	// A getToken() that never settles must not block refreshes for good (prod
+	// 2026-12-20: one tab sent the same expired token for 22 h). Given up on
+	// after the forced-mint interval, so the next try always skips the cache,
+	// which can hold the request that is stuck.
+	if (tokenRefresh && Date.now() - tokenRefresh.startedAt < FORCED_MINT_INTERVAL_MS) {
+		return;
+	}
+	const refresh = { startedAt: Date.now() };
+	tokenRefresh = refresh;
 	const gen = connectGeneration;
 	try {
 		const skipCache = Date.now() - lastForcedMintAt >= FORCED_MINT_INTERVAL_MS;
@@ -176,7 +184,10 @@ async function refreshTokenForRetry(): Promise<void> {
 		// Clerk can't mint right now (session refresh failing, network down).
 		// Nothing to write; the retry loop keeps probing via onError.
 	} finally {
-		tokenRefreshInFlight = false;
+		// One that was given up on must not clear its successor.
+		if (tokenRefresh === refresh) {
+			tokenRefresh = null;
+		}
 	}
 }
 
@@ -1297,7 +1308,7 @@ export function disconnectChannel() {
 	// A getToken() hung across this teardown must not block refreshes for the
 	// NEXT connection forever (review 2026-07-15) — the generation guard
 	// already discards its eventual result.
-	tokenRefreshInFlight = false;
+	tokenRefresh = null;
 	__resetNoteChangeBatch();
 	unsentEdits?.stop(); // before the queue, which saves what this adds
 	unsentEdits = null;

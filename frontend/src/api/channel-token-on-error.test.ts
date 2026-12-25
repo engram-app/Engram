@@ -169,6 +169,42 @@ describe("token refresh on socket error", () => {
 });
 
 describe("stuck refresh flag (review 2026-07-15)", () => {
+	// Prod 2026-12-20: one tab sent the same expired token for 22 hours. A
+	// getToken that never settles kept every later refresh from starting.
+	it("a getToken that never settles does not block refreshes for good", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			let hang = false;
+			const getToken = vi.fn((_opts?: { skipCache?: boolean }) =>
+				hang ? new Promise<string>(() => {}) : Promise.resolve("tok-A"),
+			);
+			await connectChannel({ userId: "u1", vaultId: "v1", getToken, queryClient, t: englishT });
+			const errorCb = sockets[0]!.onError.mock.calls[0]![0] as () => void;
+
+			hang = true;
+			errorCb();
+			await flush();
+			expect(getToken).toHaveBeenCalledTimes(2);
+
+			// Still waiting on that one: a retry does not pile up another.
+			vi.setSystemTime(Date.now() + 29_000);
+			errorCb();
+			await flush();
+			expect(getToken).toHaveBeenCalledTimes(2);
+
+			hang = false;
+			getToken.mockResolvedValueOnce("tok-B");
+			vi.setSystemTime(Date.now() + 1000);
+			errorCb();
+			await flush();
+			// Past the cache, which can hold the request that never settled.
+			expect(getToken).toHaveBeenLastCalledWith({ skipCache: true });
+			expect(sockets[0]!.opts.authToken()).toBe("tok-B");
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("a getToken hung across a teardown does not block the next connection's refresh", async () => {
 		let hang = false;
 		await connectChannel({
@@ -191,7 +227,7 @@ describe("stuck refresh flag (review 2026-07-15)", () => {
 		});
 		let current = "tok-NEW";
 		// Swap the getToken result and fire an error on the new socket: without
-		// the teardown reset, tokenRefreshInFlight is still true and this
+		// the teardown reset, the hung refresh still counts as running and this
 		// refresh is silently skipped — the frozen-token loop all over again.
 		current = "tok-NEWER";
 		await connectChannel({
