@@ -29,11 +29,17 @@ defmodule Engram.MCP.Citations do
   @uuid "[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
   @bad_id "Unknown id: pass an id exactly as search or fetch returned it."
 
+  @type ref :: %{
+          vault_id: String.t(),
+          note_id: String.t(),
+          part: {non_neg_integer(), String.t()} | nil
+        }
+
   @spec enabled?() :: boolean()
   def enabled?, do: Engram.ServiceConfig.get(:mcp_search_fetch, false) == true
 
   @doc "The vault, note and part an `id` names."
-  @spec parse_id(term()) :: {:ok, map()} | {:error, term()}
+  @spec parse_id(term()) :: {:ok, ref()} | {:error, {ToolError.code(), String.t()}}
   def parse_id(id) when is_binary(id) do
     case Regex.run(~r/\A(#{@uuid})\/(#{@uuid})(?:@(\d{1,9})\.([\w-]{12}))?\z/, id) do
       [_, vault_id, note_id] ->
