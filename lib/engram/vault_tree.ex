@@ -280,9 +280,11 @@ defmodule Engram.VaultTree do
     column = parent_column(kind)
 
     # The root's own row has no parent either; it is not a folder to show.
+    # Ordered by the NULL column too: Postgres does not see that `IS NULL` fixes
+    # it, so by id alone it walks the primary key, every user's rows.
     from(r in live_of(kind, user, vault),
       where: is_nil(field(r, ^column)) and r.id > ^id and r.id != ^Rows.root_id(vault.id),
-      order_by: [asc: r.id],
+      order_by: [asc: field(r, ^column), asc: r.id],
       limit: ^limit
     )
     |> select_fields(kind)

@@ -118,6 +118,40 @@ defmodule Engram.VaultTreePlanTest do
     end
   end
 
+  # Prod 2026-12-25: with nothing at the top of the vault to fill a page, the
+  # read walked every user's attachments by id (5 s, a 503).
+  test "the top level reads this vault's rows, not every user's", %{user: other, vault: big} do
+    {:ok, user} = Crypto.ensure_user_dek(insert(:user))
+    vault = insert(:vault, user: user)
+
+    {:ok, _} =
+      Repo.with_tenant!(user.id, fn -> Rows.ensure_all(user, vault.id, ["Mine/a", "Also"]) end)
+
+    mine = insert(:attachment, user: user, vault: vault)
+
+    row =
+      mine
+      |> Map.take(Engram.Attachments.Attachment.__schema__(:fields))
+      |> Map.merge(%{user_id: other.id, vault_id: big.id})
+
+    rows =
+      for i <- 1..2_000,
+          do: %{row | id: Ecto.UUID.generate(), seq: i, path_hmac: :crypto.strong_rand_bytes(32)}
+
+    for rows <- Enum.chunk_every(rows, 500),
+        do: Repo.insert_all(Engram.Attachments.Attachment, rows, skip_tenant_check: true)
+
+    for table <- ~w(folders attachments), do: QueryPlan.fresh!(table)
+
+    {{:ok, _}, plans} =
+      plans(user, fn -> VaultTree.children(user, vault, [nil], nil, limit: @limit) end)
+
+    for table <- ~w(folders attachments),
+        do: assert(Enum.any?(plans, fn {sql, _} -> sql =~ ~s(FROM "#{table}") end))
+
+    for plan <- plans, do: assert_bounded(plan)
+  end
+
   defp parent(user, id),
     do:
       Repo.with_tenant!(user.id, fn ->
