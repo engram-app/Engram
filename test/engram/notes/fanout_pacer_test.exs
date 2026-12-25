@@ -114,6 +114,39 @@ defmodule Engram.Notes.FanoutPacerTest do
     assert_receive(%Phoenix.Socket.Broadcast{payload: %{"note_id" => "live"}}, 150)
   end
 
+  # A live edit's frame holds only its own change (`CrdtPersistence.update_v1/4`).
+  # A device that gets the second before the first is missing its base, and
+  # opens a room for the note to repair it (#2286).
+  test "a note's frames arrive in order when its first one is queued" do
+    Application.put_env(:engram, :fanout_pacing_enabled, true)
+    Application.put_env(:engram, :fanout_hot_window_ms, 60_000)
+    Application.put_env(:engram, :fanout_drain_batch, 1)
+    Application.put_env(:engram, :fanout_drain_interval_ms, 80)
+
+    topic = "sync:u7:v7"
+    EngramWeb.Endpoint.subscribe(topic)
+
+    # Ahead of "live" in the queue: its later frames must not wait for these.
+    for i <- 1..20, do: FanoutPacer.emit(topic, "note_yjs_update", payload("b#{i}"), "b#{i}")
+
+    for i <- 1..3 do
+      FanoutPacer.emit(topic, "note_yjs_update", Map.put(payload("live"), "n", i), "live")
+    end
+
+    order =
+      for _ <- 1..3 do
+        assert_receive %Phoenix.Socket.Broadcast{payload: %{"note_id" => "live", "n" => n}}, 400
+        n
+      end
+
+    assert order == [1, 2, 3]
+
+    # Sent once each, and the note goes back to being sent inline.
+    await_drained(topic)
+    refute_received %Phoenix.Socket.Broadcast{payload: %{"note_id" => "live"}}
+    assert :ets.lookup(:fanout_queued, "live") == []
+  end
+
   # Pins the emitter side of the #1004 gauges. Engram.PromEx.Reliability reads
   # these measurement keys by name, so renaming one here would leave the prod
   # dashboards reporting nothing — silently, and exactly when a queue is

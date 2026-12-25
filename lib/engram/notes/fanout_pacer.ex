@@ -14,6 +14,12 @@ defmodule Engram.Notes.FanoutPacer do
     * COLD — first touch / stale (bulk enrollment) → enqueued and drained per-vault
              at a bounded rate, room-free and never dropped.
 
+  A note's frames always go out in the order they were emitted. A live edit's
+  frame holds only its own change, so a device that gets one before the frame it
+  builds on opens a room to repair the note (#2286). A HOT frame for a note that
+  still has frames queued therefore goes through the pacer too, which sends that
+  note's queued frames first and this one right after, ahead of the backlog.
+
   The `:fanout_hot` ETS table is periodically swept to evict stale entries and
   keep its size bounded.
 
@@ -28,6 +34,8 @@ defmodule Engram.Notes.FanoutPacer do
   require Logger
 
   @table :fanout_hot
+  # note_id => frames handed to the pacer and not broadcast yet. No row = none.
+  @queued :fanout_queued
 
   @default_pacing_enabled true
   @default_hot_window_ms 2_000
@@ -51,10 +59,11 @@ defmodule Engram.Notes.FanoutPacer do
     if test_dropped?(note_id) do
       :ok
     else
-      if pacing_enabled?() and cold?(note_id) do
-        GenServer.cast(__MODULE__, {:enqueue, topic, event, payload})
-      else
-        Broadcast.emit(topic, event, payload)
+      cond do
+        not pacing_enabled?() -> Broadcast.emit(topic, event, payload)
+        cold?(note_id) -> hand_over(:enqueue, topic, event, payload, note_id)
+        queued?(note_id) -> hand_over(:send_after_queued, topic, event, payload, note_id)
+        true -> Broadcast.emit(topic, event, payload)
       end
     end
 
@@ -128,18 +137,29 @@ defmodule Engram.Notes.FanoutPacer do
     cold
   end
 
+  defp queued?(note_id), do: :ets.member(@queued, note_id)
+
+  # Counted before the cast, so the note's next frame cannot be sent inline
+  # while this one is still in the pacer's mailbox.
+  defp hand_over(how, topic, event, payload, note_id) do
+    _ = :ets.update_counter(@queued, note_id, 1, {note_id, 0})
+    GenServer.cast(__MODULE__, {how, topic, {event, payload, note_id}})
+  end
+
   # Server -----------------------------------------------------------------
 
   @impl true
   def init(:ok) do
     _ =
-      :ets.new(@table, [
-        :named_table,
-        :public,
-        :set,
-        read_concurrency: true,
-        write_concurrency: true
-      ])
+      for table <- [@table, @queued] do
+        :ets.new(table, [
+          :named_table,
+          :public,
+          :set,
+          read_concurrency: true,
+          write_concurrency: true
+        ])
+      end
 
     _ = Process.send_after(self(), :sweep, sweep_interval_ms())
     {:ok, %{queues: %{}, draining: false}}
@@ -148,14 +168,29 @@ defmodule Engram.Notes.FanoutPacer do
   @impl true
   def handle_call(:reset, _from, state) do
     :ets.delete_all_objects(@table)
+    :ets.delete_all_objects(@queued)
     {:reply, :ok, %{state | queues: %{}, draining: false}}
   end
 
   @impl true
-  def handle_cast({:enqueue, topic, event, payload}, %{queues: queues} = state) do
+  def handle_cast({:enqueue, topic, frame}, %{queues: queues} = state) do
     q = Map.get(queues, topic, :queue.new())
-    queues = Map.put(queues, topic, :queue.in({event, payload}, q))
+    queues = Map.put(queues, topic, :queue.in(frame, q))
     {:noreply, ensure_draining(%{state | queues: queues})}
+  end
+
+  # The note is being edited now: its queued frames skip the backlog with it.
+  # An emptied queue stays for the next drain tick to remove.
+  @impl true
+  def handle_cast({:send_after_queued, topic, {_, _, note_id} = frame}, state) do
+    q = Map.get(state.queues, topic, :queue.new())
+    {ours, rest} = q |> :queue.to_list() |> Enum.split_with(&(elem(&1, 2) == note_id))
+    Enum.each(ours ++ [frame], &broadcast(topic, &1))
+
+    queues =
+      if ours == [], do: state.queues, else: Map.put(state.queues, topic, :queue.from_list(rest))
+
+    {:noreply, %{state | queues: queues}}
   end
 
   @impl true
@@ -202,8 +237,8 @@ defmodule Engram.Notes.FanoutPacer do
   # Pop up to `n` frames off `q` and broadcast each on `topic` (per-vault FIFO).
   defp drain_topic(topic, q, n) when n > 0 do
     case :queue.out(q) do
-      {{:value, {event, payload}}, q2} ->
-        Broadcast.emit(topic, event, payload)
+      {{:value, frame}, q2} ->
+        broadcast(topic, frame)
         drain_topic(topic, q2, n - 1)
 
       {:empty, q2} ->
@@ -212,6 +247,14 @@ defmodule Engram.Notes.FanoutPacer do
   end
 
   defp drain_topic(_topic, q, _n), do: q
+
+  # Counted off only once it is out: until then the note's next frame must
+  # still come through here.
+  defp broadcast(topic, {event, payload, note_id}) do
+    Broadcast.emit(topic, event, payload)
+    _ = :ets.update_counter(@queued, note_id, -1, {note_id, 0})
+    :ets.select_delete(@queued, [{{note_id, :"$1"}, [{:"=<", :"$1", 0}], [true]}])
+  end
 
   # Arm the drain timer exactly once; subsequent enqueues ride the running loop.
   defp ensure_draining(%{draining: true} = state), do: state

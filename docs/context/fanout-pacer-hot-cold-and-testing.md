@@ -1,6 +1,6 @@
 # Context Doc: FanoutPacer — hot/cold classification and how to test it
 
-_Last verified: 2026-10-03_
+_Last verified: 2026-12-25_
 
 ## Status
 
@@ -19,7 +19,13 @@ them differently, which is the source of both its value and its testing traps.
 
 - **HOT** — the note had a fan-out within `fanout_hot_window_ms`. Someone is
   actively editing it, so the frame broadcasts **inline** and never enters the
-  GenServer. This is the latency-critical path.
+  GenServer. This is the latency-critical path. One exception keeps a note's
+  frames in order (#2286): while the note still has a frame queued, its HOT
+  frame goes to the GenServer, which sends the note's queued frames first and
+  this one right after, ahead of the backlog. Before that, the second frame
+  overtook the first. A live edit's frame holds only its own change, so the
+  device saw a missing edit and opened a room to repair the note (the plugin's
+  `heal_room_fallback other=`).
 - **COLD** — not seen recently. The frame is enqueued and drained in batches of
   `fanout_drain_batch` every `fanout_drain_interval_ms`, so a genesis flood of a
   large vault cannot flood the channel.
