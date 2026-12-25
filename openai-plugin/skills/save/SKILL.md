@@ -26,6 +26,8 @@ With more than one vault, pass `vault_id` on every call. If the user did not say
 
 `append_to_note` adds the text again if you repeat the call. After an unclear result, read the note before you try again.
 
+Before you replace a section, read the note with `read_notes` and pass its `content_hash` as `base_hash`. A search result shows only part of a section, and replacing a section also replaces the smaller headings under it. Keep everything the user did not ask you to change, and ask first if text of theirs would go. To add text, insert a section instead.
+
 ## 3. Replace a whole note only with consent
 
 Ask first. Then read the full note with `read_notes` and pass its `content_hash` as `base_hash`. If the write reports that the note changed, read it again and redo your change on the new text. Never drop text you did not mean to remove.

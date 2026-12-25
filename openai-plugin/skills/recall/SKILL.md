@@ -20,6 +20,8 @@ If the first search finds nothing useful, try once more with other words or fewe
 
 Search results show only parts of notes. Open the best ones with `read_notes`, several paths in one call.
 
+With more than one vault, each result names its vault. Pass it as `vault_id`, and read notes from different vaults in separate calls.
+
 For a long note, ask for its `outline` first and then the one `section` you need. If the reply has a `next_cursor`, call again with it to get the rest.
 
 ## 3. Answer

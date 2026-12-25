@@ -25,23 +25,15 @@ defmodule Engram.MCP.Skills do
              uri = @scheme <> name <> "/SKILL.md"
              [_, head, _body] = String.split(text, "---\n", parts: 3)
 
-             # One plain `key: value` per line; `skills_test.exs` holds the
-             # files to that by comparing with a real YAML parser.
-             frontmatter =
-               for line <- String.split(head, "\n", trim: true), into: %{} do
-                 [key, value] = String.split(line, ": ", parts: 2)
-                 {key, value}
-               end
-
-             digest = :sha256 |> :crypto.hash(text) |> Base.encode16(case: :lower)
+             digest = "sha256:" <> Engram.Crypto.sha256_hex(text)
 
              %{
                text: text,
                entry: %{
                  "uri" => uri,
-                 "frontmatter" => frontmatter,
+                 "frontmatter" => YamlElixir.read_from_string!(head),
                  "resources" => [
-                   %{"uri" => uri, "digest" => "sha256:" <> digest, "size" => byte_size(text)}
+                   %{"uri" => uri, "digest" => digest, "size" => byte_size(text)}
                  ]
                }
              }

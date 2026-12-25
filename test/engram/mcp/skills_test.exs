@@ -53,6 +53,18 @@ defmodule Engram.MCP.SkillsTest do
     end
   end
 
+  test "the skills keep the user's text and name the right vault" do
+    text = Map.new(files())
+    assert text["save"] =~ ~r/replace a section, read the note with `read_notes`/
+    assert text["recall"] =~ ~r/more than one vault.*`vault_id`/s
+    refute text["get-started"] =~ "roughly how much"
+  end
+
+  # An entry lists every file of its skill, and `Skills` lists one.
+  test "a skill is one file" do
+    for {name, _} <- files(), do: assert(File.ls!(Path.join(@dir, name)) == ["SKILL.md"])
+  end
+
   test "the plugin's onboarding skill exists" do
     plugin = "openai-plugin/plugin.json" |> File.read!() |> Jason.decode!()
     path = plugin["extensions"]["com.openai"]["onboardingSkill"]

@@ -66,7 +66,7 @@ OpenAI rescans the MCP server daily. Tool changes need no new ZIP. Metadata or s
 ### Skills
 `openai-plugin/skills/<name>/SKILL.md` (get-started, save, recall) is the one source for both apps:
 - **ChatGPT**: in the ZIP. OpenAI finds the folder by itself; `onboardingSkill` in `plugin.json` names the first one. "Check skills" is a required scan and can take up to 2 hours.
-- **Claude**: `Engram.MCP.Skills` embeds the files at compile time and serves them over the MCP skills extension (beta), behind the `mcp_skills` flag, default off. Only on revision 2026-07-28. Test with `claude mcp add --transport http <name> <url>`, then View skills in `/mcp`.
+- **Claude**: `Engram.MCP.Skills` embeds the files at compile time and serves them over the MCP skills extension (beta), behind the `mcp_skills` flag, default off. Declared only in `server/discover` (revision 2026-07-28); `initialize` never names it. Test with `claude mcp add --transport http <name> <url>`, then View skills in `/mcp`.
 
 A new skill also goes in `@names` in `Engram.MCP.Skills`; `skills_test.exs` fails until it does. Raise `version` in `plugin.json` for every ZIP. Do not also bundle the skills in a Claude plugin: they would appear twice.
 
