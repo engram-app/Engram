@@ -334,6 +334,34 @@ defmodule Engram.Crypto.DekRotationResumeTest do
     end
   end
 
+  test "a renamed attachment: the row left at the old path does not stop the rotation",
+       %{user: user, vault: vault} do
+    attachments = Engram.Attachments
+    {:ok, _} = attachments.upsert_attachment(user, vault, %{path: "a.bin", content: "file bytes"})
+    {:ok, _} = attachments.move_attachment(user, vault, "a.bin", "b.bin")
+
+    left = fn ->
+      Repo.one!(
+        from(a in Engram.Attachments.Attachment,
+          where: a.user_id == ^user.id and not is_nil(a.deleted_at)
+        ),
+        skip_tenant_check: true
+      )
+    end
+
+    before = left.()
+    assert before.wrapped_file_key
+
+    assert :ok = UserDekRotation.rotate_user(user.id)
+    assert_finished_and_readable(user, vault)
+
+    assert {:ok, %{content: "file bytes"}} =
+             Engram.Fixtures.get_attachment(row(user), vault, "b.bin")
+
+    # Its copy of the live file's key, under the old DEK, is gone.
+    assert left.().wrapped_file_key != before.wrapped_file_key
+  end
+
   # A row already converted is made unreadable before the rerun: a sweep that
   # went over it again would raise, so finishing proves it did not.
   describe "in slices" do

@@ -943,9 +943,29 @@ defmodule Engram.Crypto.UserDekRotation do
     # Formats 2 and 3 seal under a per-file key (a v3 row's index is under
     # that key too, so it is untouched); an unknown format raises here and
     # the rotation transaction rolls back instead of recrypting it as v1.
-    if Engram.Attachments.Format.segmented?(attachment),
-      do: rewrap_file_key(attachment, old_dek, new_dek, new_dek_version),
-      else: recrypt_v1_blob(attachment, old_dek, new_dek, new_dek_version, save_nonce)
+    segmented? = Engram.Attachments.Format.segmented?(attachment)
+
+    cond do
+      attachment.deleted_at && is_nil(attachment.storage_key) ->
+        {:ok, attachment, without_file(att_id, segmented?, new_dek)}
+
+      segmented? ->
+        rewrap_file_key(attachment, old_dek, new_dek, new_dek_version)
+
+      true ->
+        recrypt_v1_blob(attachment, old_dek, new_dek, new_dek_version, save_nonce)
+    end
+  end
+
+  # A deleted row with no file: a rename left it at the old path, or
+  # `AttachmentBlobGC` took its file. A rename copies the LIVE row's file key,
+  # which is bound to that row's id, so it opens under neither DEK here, but a
+  # leaked old DEK still opens it. A key of no file replaces it.
+  defp without_file(_att_id, false, _new_dek), do: :already_rotated
+
+  defp without_file(att_id, true, new_dek) do
+    {wrapped, nonce} = SegmentedCipher.wrap_key(:crypto.strong_rand_bytes(32), new_dek, att_id)
+    {:rewrapped_key, wrapped, nonce}
   end
 
   # Formats v2 and v3: the DEK wraps only the per-file key. Rewrapping those 32 bytes
@@ -978,10 +998,6 @@ defmodule Engram.Crypto.UserDekRotation do
         {:ok, attachment, :already_rotated}
     end
   end
-
-  # Trashed, and `AttachmentBlobGC` has deleted the file: only the row is left.
-  defp recrypt_v1_blob(%{storage_key: nil} = attachment, _old, _new, _version, _save_nonce),
-    do: {:ok, attachment, :already_rotated}
 
   defp recrypt_v1_blob(attachment, old_dek, new_dek, new_dek_version, save_nonce) do
     att_id = attachment.id
