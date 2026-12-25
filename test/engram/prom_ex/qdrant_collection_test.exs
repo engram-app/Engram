@@ -172,7 +172,7 @@ defmodule Engram.PromEx.QdrantCollectionTest do
     memory = %{
       vectors: [
         %{name: "dense", storage: %{ram_bytes: 5}, index: %{ram_bytes: 1}},
-        %{name: "dense4", storage: %{ram_bytes: 70}, index: %{ram_bytes: 7}}
+        %{name: "dense4_512", storage: %{ram_bytes: 70}, index: %{ram_bytes: 7}}
       ]
     }
 
@@ -182,7 +182,7 @@ defmodule Engram.PromEx.QdrantCollectionTest do
 
     assert :ok = Plugin.execute_collection_metrics()
     assert_receive {@ram_event, %{ram_bytes: 6}, %{component: "dense"}}
-    assert_receive {@ram_event, %{ram_bytes: 77}, %{component: "dense4"}}
+    assert_receive {@ram_event, %{ram_bytes: 77}, %{component: "dense4_512"}}
   end
 
   test "a yellow collection with a failing optimizer reads 0", %{bypass: bypass} do

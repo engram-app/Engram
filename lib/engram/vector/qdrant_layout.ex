@@ -61,8 +61,14 @@ defmodule Engram.Vector.QdrantLayout do
   # The dense vector's two forms: float16, and Qdrant's 4-bit `turbo4`
   # (docs/context/qdrant-4bit-vectors.md). A collection has the first, both
   # while it moves, then the second.
+  #
+  # The 4-bit one keeps the first 512 numbers, and its name says so: a vector's
+  # size cannot be changed in place, and the release before this one writes and
+  # reads all 1,024 under `dense4`. Under a name of its own neither can send the
+  # other's size. A new size is a new name.
   @float16 "dense"
-  @turbo4 "dense4"
+  @turbo4_dims 512
+  @turbo4 "dense4_#{@turbo4_dims}"
 
   @storage %{
     "vectors" => %{@float16 => %{"on_disk" => true}},
@@ -89,9 +95,9 @@ defmodule Engram.Vector.QdrantLayout do
   @max_segment_size_kb 128_000
 
   # The same ~64k points for a collection whose largest vector is the 4-bit
-  # one (516 bytes at 1,024 numbers): the RAM a segment build takes goes by
+  # one (260 bytes at 512 numbers): the RAM a segment build takes goes by
   # points, not by the vector's size.
-  @turbo4_max_segment_size_kb 32_250
+  @turbo4_max_segment_size_kb 16_250
 
   # Payload fields every tenant-scoped op filters on. Qdrant Cloud strict-mode
   # rejects (400) a filter on an un-indexed field, so each must have an index
@@ -183,6 +189,13 @@ defmodule Engram.Vector.QdrantLayout do
 
   @doc "The name of the 4-bit dense vector."
   def turbo4, do: @turbo4
+
+  @doc """
+  How many numbers the 4-bit vector keeps of one of `dims`: the first 512, all
+  of a shorter one. The one source of its size.
+  """
+  @spec turbo4_dims(pos_integer()) :: pos_integer()
+  def turbo4_dims(dims), do: min(dims, @turbo4_dims)
 
   @doc "True on a Qdrant proven with 4-bit vectors (1.19.2 and later); false when unknown."
   @spec turbo4?(Version.t() | nil) :: boolean()
@@ -516,7 +529,8 @@ defmodule Engram.Vector.QdrantLayout do
 
   defp vector_bytes("float16", size), do: 2 * size
   defp vector_bytes("uint8", size), do: size
-  # Two numbers a byte and a 4-byte scale: 516 at 1,024 (measured on 1.19.2).
+  # Two numbers a byte and a 4-byte scale: 516 at 1,024 (measured on 1.19.2),
+  # so 260 at 512.
   defp vector_bytes("turbo4", size), do: div(size + 1, 2) + 4
   defp vector_bytes(_float32, size), do: 4 * size
 
@@ -530,20 +544,20 @@ defmodule Engram.Vector.QdrantLayout do
   @doc """
   Create-collection body: the desired storage params for `version` plus shape.
   `turbo4?`: the 4-bit vector instead of the 16-bit one, where the server has
-  it (`turbo4?/1`).
+  it (`turbo4?/1`), at its own size (`turbo4_dims/1`).
   """
   @spec create_params(pos_integer(), Version.t() | nil, boolean()) :: map()
   def create_params(dims, version \\ nil, turbo4? \\ false) do
-    {name, datatype, segment_kb} =
+    {name, datatype, size, segment_kb} =
       if turbo4? and turbo4?(version),
-        do: {@turbo4, "turbo4", @turbo4_max_segment_size_kb},
-        else: {@float16, "float16", @max_segment_size_kb}
+        do: {@turbo4, "turbo4", turbo4_dims(dims), @turbo4_max_segment_size_kb},
+        else: {@float16, "float16", dims, @max_segment_size_kb}
 
     # float16 halves dense storage (Task 15.1). Only a NEW collection gets
     # it: `diff/2` never compares the datatype, so an existing float32
     # collection is not drift and boot never PATCHes it (Qdrant cannot
     # convert in place).
-    dense = %{"size" => dims, "distance" => "Cosine", "on_disk" => true, "datatype" => datatype}
+    dense = %{"size" => size, "distance" => "Cosine", "on_disk" => true, "datatype" => datatype}
     body = Map.put(storage(version, false), "vectors", %{name => dense})
 
     if tenant_layout?(version),

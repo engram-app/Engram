@@ -341,10 +341,10 @@ defmodule Engram.Vector.Qdrant do
   defp vector_name_result({:error, reason}), do: {:error, reason}
 
   @doc """
-  Add the 4-bit vector (`QdrantLayout.turbo4/0`) next to the 16-bit one, empty
-  on every point. `:ok` when it is there already. Refused below the first
-  version proven with it, and while the disk has no room for the fill
-  (`headroom/2`).
+  Add the 4-bit vector (`QdrantLayout.turbo4/0`) next to the 16-bit one, at its
+  own size (`QdrantLayout.turbo4_dims/1`), empty on every point. `:ok` when it
+  is there already. Refused below the first version proven with it, and while
+  the disk has no room for the fill (`headroom/2`).
 
   Qdrant takes only size, distance and datatype here; on disk is a call of its
   own, before the fill (`put_on_disk/2`).
@@ -377,7 +377,13 @@ defmodule Engram.Vector.Qdrant do
 
   defp create_turbo4_vector(col, from) do
     name = QdrantLayout.turbo4()
-    config = from |> Map.take(["size", "distance"]) |> Map.put("datatype", "turbo4")
+
+    config = %{
+      "size" => QdrantLayout.turbo4_dims(from["size"]),
+      "distance" => from["distance"],
+      "datatype" => "turbo4"
+    }
+
     # Strict mode refuses (400) a create whose `timeout` is over `max_timeout`; it
     # never checks a delete's. Cut off early, the next run finds the vector.
     opts = [json: %{dense: config}] ++ vector_name_opts(QdrantLayout.max_timeout_s())
@@ -1542,7 +1548,8 @@ defmodule Engram.Vector.Qdrant do
   Upsert a batch of points. Each point: `%{id, vector: %{name => v}, payload}`.
   A caller names its dense vector `"dense"`; it is stored under every dense
   vector the collection is written with (`DenseVectors.write_names/1`). The one
-  place that decides it, so no write path can leave the 4-bit vector out.
+  place that decides it, so no write path can leave the 4-bit vector out or
+  send it at the wrong size. Vectors may be packed (`unpack_point/1`).
   """
   def upsert_points(col \\ nil, points) do
     col = col || collection()
@@ -1570,7 +1577,11 @@ defmodule Engram.Vector.Qdrant do
   defp put_points(col, points, names) do
     serialized =
       Enum.map(points, fn p ->
-        %{id: p.id, vector: DenseVectors.stored(p.vector, names), payload: p.payload}
+        unpack_point(%{
+          id: p.id,
+          vector: DenseVectors.stored(p.vector, names),
+          payload: p.payload
+        })
       end)
 
     opts = write_opts(%{points: serialized})
@@ -1798,10 +1809,12 @@ defmodule Engram.Vector.Qdrant do
   A point ready to send: each packed vector (a float32 binary, or a packed
   sparse `%{indices, values}`) as a pre-encoded JSON fragment. Unpacking to a
   float list and letting Jason walk it was the heap peak of indexing (~26 MB
-  per 64-point batch).
+  per 64-point batch). A vector that is not packed stays as it is.
   """
-  def unpack_point(%{vector: named} = point),
+  def unpack_point(%{vector: %{} = named} = point),
     do: %{point | vector: Map.new(named, fn {name, v} -> {name, vector_json(v)} end)}
+
+  def unpack_point(point), do: point
 
   # Formatted in Rust: no per-float term, each value its shortest f32 decimal.
   defp vector_json(dense) when is_binary(dense),
@@ -1809,6 +1822,8 @@ defmodule Engram.Vector.Qdrant do
 
   defp vector_json(%{indices: indices, values: values}) when is_binary(indices),
     do: Jason.Fragment.new(Engram.Native.sparse_json(indices, values))
+
+  defp vector_json(plain), do: plain
 
   @doc """
   Delete the listed point ids outright. Empty list is a no-op.
@@ -2058,7 +2073,7 @@ defmodule Engram.Vector.Qdrant do
   @doc false
   def search_body(vector, search_opts) do
     base = %{
-      query: vector,
+      query: DenseVectors.fit(vector, using(search_opts)),
       using: using(search_opts),
       filter: build_tenant_filter(search_opts),
       limit: Keyword.get(search_opts, :limit, 5),
@@ -2473,7 +2488,7 @@ defmodule Engram.Vector.Qdrant do
 
     dense_leg =
       %{
-        query: dense,
+        query: DenseVectors.fit(dense, using(search_opts)),
         using: using(search_opts),
         filter: filter,
         limit: limit,

@@ -416,7 +416,7 @@ defmodule Engram.Vector.QdrantLayoutTest do
 
   describe "the 4-bit vector" do
     @turbo4 %{
-      "size" => 1024,
+      "size" => 512,
       "distance" => "Cosine",
       "on_disk" => true,
       "datatype" => "turbo4"
@@ -430,7 +430,7 @@ defmodule Engram.Vector.QdrantLayoutTest do
                QdrantLayout.create_params(1024, @v1182)
 
       body = QdrantLayout.create_params(1024, @v1192, true)
-      assert body["vectors"] == %{"dense4" => @turbo4}
+      assert body["vectors"] == %{"dense4_512" => @turbo4}
 
       # The same ~64k points a segment as the 16-bit layout's cap.
       info = %{
@@ -441,6 +441,12 @@ defmodule Engram.Vector.QdrantLayoutTest do
       }
 
       assert QdrantLayout.segment_points(info) == 64_000
+    end
+
+    test "it keeps 512 numbers, all of a shorter vector, and `dense` keeps every one" do
+      size = &QdrantLayout.create_params(&1, @v1192, true)["vectors"]["dense4_512"]["size"]
+      assert Enum.map([2048, 1024, 768, 512, 300], size) == [512, 512, 512, 512, 300]
+      assert QdrantLayout.create_params(1024, @v1192)["vectors"]["dense"]["size"] == 1024
     end
 
     test "segment_points/1 goes by the largest vector" do
@@ -455,8 +461,8 @@ defmodule Engram.Vector.QdrantLayoutTest do
         })
       end
 
-      assert points.(%{"dense" => dense, "dense4" => @turbo4}) == 64_000
-      assert points.(%{"dense4" => @turbo4}) == div(128_000 * 1024, 516)
+      assert points.(%{"dense" => dense, "dense4_512" => @turbo4}) == 64_000
+      assert points.(%{"dense4_512" => @turbo4}) == div(128_000 * 1024, 260)
     end
 
     test "the reconcile names only a vector the collection has" do
@@ -464,13 +470,16 @@ defmodule Engram.Vector.QdrantLayoutTest do
       config = @prod_info["config"]
       off = %{@turbo4 | "on_disk" => false}
 
-      both = put_in(config, ["params", "vectors", "dense4"], off)
+      both = put_in(config, ["params", "vectors", "dense4_512"], off)
       assert Map.keys(QdrantLayout.diff(both, desired)["vectors"]) == ["dense"]
 
-      alone = put_in(config, ["params", "vectors"], %{"dense4" => off})
-      assert QdrantLayout.diff(alone, desired)["vectors"] == %{"dense4" => %{"on_disk" => true}}
+      alone = put_in(config, ["params", "vectors"], %{"dense4_512" => off})
 
-      done = put_in(config, ["params", "vectors"], %{"dense4" => @turbo4})
+      assert QdrantLayout.diff(alone, desired)["vectors"] == %{
+               "dense4_512" => %{"on_disk" => true}
+             }
+
+      done = put_in(config, ["params", "vectors"], %{"dense4_512" => @turbo4})
       refute is_map_key(QdrantLayout.diff(done, desired), "vectors")
     end
   end
