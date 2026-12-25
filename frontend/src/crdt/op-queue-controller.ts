@@ -415,7 +415,7 @@ export class CrdtOpQueueController {
 	oweText(
 		docId: string,
 		what: () => { path: string; base: string },
-		{ delayMs = 0, typedNow = true } = {},
+		{ delayMs = 0, typedNow = true, unanswered = false } = {},
 	): CrdtOp | undefined {
 		if (this.refusedReason === ACCOUNT_GONE) {
 			return undefined;
@@ -431,10 +431,18 @@ export class CrdtOpQueueController {
 			// Text is read when it is sent, so one op covers all typed until then. One
 			// on its way may have been read already. It is not replaced: a new op would
 			// know nothing of its failures, nor of the edits it was made for.
-			if (this.queue.isFlushing() && this.sending === queued) {
+			if (!unanswered && this.queue.isFlushing() && this.sending === queued) {
 				queued.again = true;
 			}
 			return undefined;
+		}
+		if (
+			queued?.textFirst &&
+			queued.owesText &&
+			this.queue.isFlushing() &&
+			this.sending === queued
+		) {
+			queued.again = true;
 		}
 		if (queued && (queued.kind === "delete" || queued.genesis || queued.owesText)) {
 			return undefined;

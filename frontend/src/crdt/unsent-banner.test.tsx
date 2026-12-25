@@ -28,7 +28,7 @@ it("tells after a few seconds that changes are not sent, and goes away once they
 	expect(screen.queryByRole("status")).toBeNull();
 	act(() => vi.advanceTimersByTime(5000));
 	expect(screen.getByRole("status")).toHaveTextContent(
-		"2 changes saved in this browser, waiting to be sent",
+		"Your changes are saved in this browser. Waiting to be sent: 2",
 	);
 	change([]);
 	expect(screen.queryByRole("status")).toBeNull();

@@ -115,7 +115,7 @@ export default {
 	"New note": "新笔记",
 	Edited: "已编辑",
 	"Renamed or moved": "已重命名或移动",
-	"{count} more notes": { other: "{count} 更多笔记" },
+	"And {count} other notes": { other: "还有 {count} 篇笔记" },
 	"Billing history": "账单记录",
 	"No transactions yet.": "暂无交易。",
 	Date: "日期",
@@ -504,9 +504,8 @@ export default {
 	"How much the note matters, as a number.": "笔记的重要性，用数字表示。",
 	"A one-line summary of the note.": "笔记的简短摘要。",
 	"You've hit your note limit — upgrade to add more.": "您已达到笔记数量限制，升级以增加限制。",
-	"{count} changes saved in this browser, waiting to be sent.": {
-		other: "此浏览器已保存 {count} 个更改，等待发送。",
-	},
+	"Your changes are saved in this browser. Waiting to be sent: {count}":
+		"你的更改已保存在此浏览器中。等待发送：{count}",
 	"Link Obsidian Vault": "链接 Obsidian 仓库",
 	"Please sign in to link your Obsidian vault.": "请登录以链接您的 Obsidian 仓库。",
 	"Finish setting up": "完成设置",

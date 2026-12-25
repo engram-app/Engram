@@ -126,7 +126,7 @@ export default {
 	"New note": "新規ノート",
 	Edited: "編集済み",
 	"Renamed or moved": "名前を変更または移動済み",
-	"{count} more notes": { other: "{count} 個のノートを追加" },
+	"And {count} other notes": { other: "その他の {count} 個のノート" },
 	"Billing history": "支払い履歴",
 	"No transactions yet.": "まだ取引履歴はありません。",
 	Date: "日付",
@@ -532,9 +532,8 @@ export default {
 	"A one-line summary of the note.": "ノートの簡単な概要。",
 	"You've hit your note limit — upgrade to add more.":
 		"ノートの制限に達しました。追加するには、アップグレードしてください。",
-	"{count} changes saved in this browser, waiting to be sent.": {
-		other: "このブラウザで保存された{count}の変更が、送信待ちです。",
-	},
+	"Your changes are saved in this browser. Waiting to be sent: {count}":
+		"このブラウザで変更が保存されています。送信待ち: {count}",
 	"Link Obsidian Vault": "Obsidian 保管庫へのリンク",
 	"Please sign in to link your Obsidian vault.":
 		"Obsidian 保管庫をリンクするには、サインインしてください。",

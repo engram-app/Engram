@@ -123,7 +123,7 @@ export default {
 	"New note": "Ghi chú mới",
 	Edited: "Đã chỉnh sửa",
 	"Renamed or moved": "Đã đổi tên hoặc di chuyển",
-	"{count} more notes": { other: "{count} ghi chú khác" },
+	"And {count} other notes": { other: "Và {count} ghi chú khác" },
 	"Billing history": "Lịch sử thanh toán",
 	"No transactions yet.": "Chưa có giao dịch nào.",
 	Date: "Ngày",
@@ -537,9 +537,8 @@ export default {
 	"A one-line summary of the note.": "Tóm tắt một dòng của ghi chú.",
 	"You've hit your note limit — upgrade to add more.":
 		"Bạn đã đạt giới hạn ghi chú — nâng cấp để thêm nhiều hơn.",
-	"{count} changes saved in this browser, waiting to be sent.": {
-		other: "{count} thay đổi đã lưu trong trình duyệt này, đang chờ gửi.",
-	},
+	"Your changes are saved in this browser. Waiting to be sent: {count}":
+		"Các thay đổi của bạn đã được lưu trong trình duyệt này. Đang chờ gửi: {count}",
 	"Link Obsidian Vault": "Liên kết Kho lưu trữ Obsidian",
 	"Please sign in to link your Obsidian vault.":
 		"Vui lòng đăng nhập để liên kết Kho lưu trữ Obsidian của bạn.",

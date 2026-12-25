@@ -46,7 +46,7 @@ function supersede(prev: CrdtOp, next: CrdtOp): CrdtOp | null {
 		if (prev.kind !== "text") {
 			return null;
 		}
-		return next.edit ? { ...next, edit: prev.edit, base: prev.base } : next;
+		return next.edit ? null : next;
 	}
 	// The server does not have the text of an existing note yet: that goes first.
 	const textFirst = prev.kind === "text" || prev.textFirst;

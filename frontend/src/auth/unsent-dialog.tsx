@@ -75,7 +75,7 @@ export function UnsentDialog({
 						))}
 						{more > 0 ? (
 							<li className="text-muted-foreground">
-								{tn({ one: "{count} more note", other: "{count} more notes" }, more)}
+								{tn({ one: "And {count} other note", other: "And {count} other notes" }, more)}
 							</li>
 						) : null}
 					</ul>

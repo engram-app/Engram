@@ -120,7 +120,7 @@ export default {
 	"New note": "새 노트",
 	Edited: "편집됨",
 	"Renamed or moved": "이름 변경 또는 이동됨",
-	"{count} more notes": { other: "{count} 개의 추가 노트" },
+	"And {count} other notes": { other: "그리고 {count}개의 다른 노트" },
 	"Billing history": "결제 내역",
 	"No transactions yet.": "아직 거래 내역이 없습니다.",
 	Date: "날짜",
@@ -524,9 +524,8 @@ export default {
 	"A one-line summary of the note.": "노트의 한 줄 요약.",
 	"You've hit your note limit — upgrade to add more.":
 		"노트 제한에 도달했습니다. 더 많은 노트를 사용하려면 업그레이드하세요.",
-	"{count} changes saved in this browser, waiting to be sent.": {
-		other: "이 브라우저에 {count}개의 변경 사항이 저장되어 있으며, 전송 대기 중입니다.",
-	},
+	"Your changes are saved in this browser. Waiting to be sent: {count}":
+		"변경 사항은 이 브라우저에 저장되었습니다. 전송 대기 중: {count}",
 	"Link Obsidian Vault": "Obsidian 보관함 연결",
 	"Please sign in to link your Obsidian vault.": "Obsidian 보관함을 연결하려면 로그인하세요.",
 	"Finish setting up": "설정 완료",

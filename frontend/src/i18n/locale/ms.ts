@@ -125,7 +125,7 @@ export default {
 	"New note": "Nota baharu",
 	Edited: "Diedit",
 	"Renamed or moved": "Diganti nama atau dipindahkan",
-	"{count} more notes": { other: "{count} nota lagi" },
+	"And {count} other notes": { other: "Dan {count} nota lain" },
 	"Billing history": "Sejarah pembayaran",
 	"No transactions yet.": "Tiada transaksi lagi.",
 	Date: "Tarikh",
@@ -536,9 +536,8 @@ export default {
 	"A one-line summary of the note.": "Ringkasan satu baris nota tersebut.",
 	"You've hit your note limit — upgrade to add more.":
 		"Anda telah mencapai had nota anda — tingkatkan untuk menambah lebih banyak.",
-	"{count} changes saved in this browser, waiting to be sent.": {
-		other: "{count} perubahan disimpan dalam penyemak imbas ini, menunggu untuk dihantar.",
-	},
+	"Your changes are saved in this browser. Waiting to be sent: {count}":
+		"Perubahan anda disimpan dalam penyemak imbas ini. Menunggu untuk dihantar: {count}",
 	"Link Obsidian Vault": "Pautkan Peti Nota Obsidian",
 	"Please sign in to link your Obsidian vault.":
 		"Sila log masuk untuk pautkan Peti Nota Obsidian anda.",

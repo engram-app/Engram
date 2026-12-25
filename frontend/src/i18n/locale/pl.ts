@@ -123,11 +123,11 @@ export default {
 	"New note": "Nowa notatka",
 	Edited: "Edytowano",
 	"Renamed or moved": "Zmieniono nazwę lub przeniesiono",
-	"{count} more notes": {
-		one: "{count} więcej notatki",
-		few: "{count} więcej notatek",
-		many: "{count} więcej notatek",
-		other: "{count} więcej notatek",
+	"And {count} other notes": {
+		one: "I jeszcze {count} notatka",
+		few: "I {count} inne notatki",
+		many: "I {count} innych notatek",
+		other: "I {count} inne notatki",
 	},
 	"Billing history": "Historia płatności",
 	"No transactions yet.": "Brak transakcji.",
@@ -568,12 +568,8 @@ export default {
 	"A one-line summary of the note.": "Krótkie podsumowanie notatki.",
 	"You've hit your note limit — upgrade to add more.":
 		"Osiągnąłeś limit notatek — rozważ aktualizację, aby dodać więcej.",
-	"{count} changes saved in this browser, waiting to be sent.": {
-		one: "{count} zmiana zapisana w tej przeglądarce, oczekuje wysłania.",
-		few: "{count} zmiany zapisane w tej przeglądarce, czekają na wysłanie.",
-		many: "{count} zmian zapisanych w przeglądarce, oczekuje wysłania.",
-		other: "{count} zmiany zapisane w tej przeglądarce, czekają na wysłanie.",
-	},
+	"Your changes are saved in this browser. Waiting to be sent: {count}":
+		"Twoje zmiany zostały zapisane w tej przeglądarce. Oczekuje na wysłanie: {count}",
 	"Link Obsidian Vault": "Link do sejfu Obsidian",
 	"Please sign in to link your Obsidian vault.": "Zaloguj się, aby połączyć swój sejf Obsidian.",
 	"Finish setting up": "Zakończ konfigurację",

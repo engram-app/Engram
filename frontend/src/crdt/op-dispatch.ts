@@ -233,7 +233,7 @@ export function makeCrdtOpSend(hooks: CrdtSendHooks): (op: CrdtOp) => Promise<Se
 	const sendOwedText = async (op: CrdtOp, ch: CrdtOpChannel): Promise<void> => {
 		try {
 			await ch.sendText?.(op.docId, op.base);
-			op.owesText = false;
+			op.owesText = op.again === true;
 		} catch (err) {
 			const reason = crdtOpFailureReason(err);
 			const final =
@@ -244,6 +244,7 @@ export function makeCrdtOpSend(hooks: CrdtSendHooks): (op: CrdtOp) => Promise<Se
 			}
 		}
 		op.textFirst = false;
+		op.again = undefined;
 	};
 
 	const dispatch = async (op: CrdtOp): Promise<SendResult> => {

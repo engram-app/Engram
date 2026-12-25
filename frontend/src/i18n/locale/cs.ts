@@ -124,11 +124,11 @@ export default {
 	"New note": "Nová poznámka",
 	Edited: "Upraveno",
 	"Renamed or moved": "Přejmenováno nebo přesunuto",
-	"{count} more notes": {
-		one: "Ještě jedna poznámka",
-		few: "Ještě {count} poznámky",
-		many: "Ještě {count} poznámky",
-		other: "Ještě {count} poznámek",
+	"And {count} other notes": {
+		one: "A ještě {count} poznámka",
+		few: "A ještě {count} další poznámky",
+		many: "A ještě {count} další poznámky",
+		other: "A dalších {count} poznámek",
 	},
 	"Billing history": "Historie plateb",
 	"No transactions yet.": "Zatím žádné transakce.",
@@ -566,12 +566,8 @@ export default {
 	"A one-line summary of the note.": "Stručný popis poznámky.",
 	"You've hit your note limit — upgrade to add more.":
 		"Dosařili jste limit poznámek – upgradujte pro přidání dalších.",
-	"{count} changes saved in this browser, waiting to be sent.": {
-		one: "{count} změna uložena v tomto prohlížeči, čeká na odeslání.",
-		few: "{count} změny uloženo v tomto prohlížeči čeká se na odeslání.",
-		many: "{count} změny uloženo v tomto prohlížeči čeká se na odeslání.",
-		other: "{count} změn uloženo v tomto prohlížeči, čeká se na odeslání.",
-	},
+	"Your changes are saved in this browser. Waiting to be sent: {count}":
+		"Vaše změny jsou uloženy v tomto prohlížeči. Čeká se na odeslání: {count}",
 	"Link Obsidian Vault": "Propojit trezor Obsidian",
 	"Please sign in to link your Obsidian vault.":
 		"Přihlaste se, abyste mohli propojit svůj trezor Obsidian.",

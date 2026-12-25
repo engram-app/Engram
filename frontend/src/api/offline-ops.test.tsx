@@ -1766,6 +1766,30 @@ describe("an edit to an existing note without a connection", () => {
 		expect(text(OLD())).toBe("Old. One. Two.");
 	});
 
+	it("is still owed when it fails while a rename sends the text before it", async () => {
+		const { page, note } = await openSynced();
+		drop();
+		await type(note, "One. ");
+		act(() =>
+			page.result.current.rename.mutate({ id: OLD(), old_path: "old.md", new_path: "mine.md" }),
+		);
+		await settle();
+		h.pushes.length = 0;
+		h.hold.add("crdt_msg");
+		await page.connect();
+		// The first is the handshake of the open note, then the text the rename waits for.
+		const [, first] = edits();
+		await type(note, "Two.");
+		const second = edits().at(-1);
+		act(() => second?.reply("error", { reason: "busy" }));
+		await settle();
+		closeDoc(OLD());
+		act(() => first?.reply("ok", {}));
+		await settle();
+		await settle();
+		expect((await saved()).map((o) => o.kind)).toEqual(["text"]);
+	});
+
 	it.each([
 		{ why: "onboarding_required", kept: true },
 		{ why: "account_suspended", kept: true },

@@ -115,7 +115,7 @@ export default {
 	"New note": "新筆記",
 	Edited: "已編輯",
 	"Renamed or moved": "已重新命名或移動",
-	"{count} more notes": { other: "{count} 更多筆記" },
+	"And {count} other notes": { other: "還有 {count} 篇其他筆記" },
 	"Billing history": "帳單紀錄",
 	"No transactions yet.": "尚未有任何交易。",
 	Date: "日期",
@@ -505,9 +505,8 @@ export default {
 	"How much the note matters, as a number.": "筆記的重要性，以數字表示。",
 	"A one-line summary of the note.": "筆記的簡短摘要。",
 	"You've hit your note limit — upgrade to add more.": "您已達到筆記數量上限，升級以增加上限。",
-	"{count} changes saved in this browser, waiting to be sent.": {
-		other: "本瀏覽器已儲存 {count} 變更，等待傳送。",
-	},
+	"Your changes are saved in this browser. Waiting to be sent: {count}":
+		"您的變更已在本瀏覽器中儲存。正在傳送：{count}",
 	"Link Obsidian Vault": "連結 Obsidian 儲存庫",
 	"Please sign in to link your Obsidian vault.": "請登入以連結您的 Obsidian 儲存庫。",
 	"Finish setting up": "完成設定",

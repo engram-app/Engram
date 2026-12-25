@@ -123,7 +123,7 @@ export default {
 	"New note": "Yeni not",
 	Edited: "Düzenlendi",
 	"Renamed or moved": "Yeniden adlandırıldı veya taşındı",
-	"{count} more notes": { one: "{count} tane daha not", other: "{count} daha fazla not" },
+	"And {count} other notes": { one: "Ve {count} tane daha not", other: "Ve {count} diğer not" },
 	"Billing history": "Ödeme geçmişi",
 	"No transactions yet.": "Henüz işlem yok.",
 	Date: "Tarih",
@@ -541,10 +541,8 @@ export default {
 	"A one-line summary of the note.": "Notun tek cümlelik bir özeti.",
 	"You've hit your note limit — upgrade to add more.":
 		"Not sayınızın limiti aşıldı — daha fazla not için yükseltin.",
-	"{count} changes saved in this browser, waiting to be sent.": {
-		one: "{count} değişiklik bu tarayıcıda kaydedildi, gönderilmeyi bekliyor.",
-		other: "Bu tarayıcıda {count} değişiklik kaydedildi, gönderilmeyi bekliyor.",
-	},
+	"Your changes are saved in this browser. Waiting to be sent: {count}":
+		"Değişiklikleriniz bu tarayıcıda kaydedildi. Gönderilmeyi bekleyen: {count}",
 	"Link Obsidian Vault": "Obsidian Kasasına Bağlan",
 	"Please sign in to link your Obsidian vault.":
 		"Obsidian kasanızı bağlamak için lütfen giriş yapın.",

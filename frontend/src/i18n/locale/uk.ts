@@ -126,11 +126,11 @@ export default {
 	"New note": "Нова замітка",
 	Edited: "Відредаговано",
 	"Renamed or moved": "Перейменовано або переміщено",
-	"{count} more notes": {
-		one: "Ще {count} замітка",
-		few: "Ще {count} заміток",
-		many: "Ще {count} заміток",
-		other: "Ще {count} заміток",
+	"And {count} other notes": {
+		one: "І ще {count} замітка",
+		few: "І ще {count} замітки",
+		many: "І ще {count} заміток",
+		other: "І ще {count} замітки",
 	},
 	"Billing history": "Історія платежів",
 	"No transactions yet.": "Поки немає транзакцій.",
@@ -572,12 +572,8 @@ export default {
 	"A one-line summary of the note.": "Короткий опис замітки.",
 	"You've hit your note limit — upgrade to add more.":
 		"Ви досягли ліміту нотаток — оновіть підписку, щоб додати більше.",
-	"{count} changes saved in this browser, waiting to be sent.": {
-		one: "{count} зміна збережено в цьому браузері, очікує відправлення.",
-		few: "{count} зміни збережено в цьому браузері, очікують відправлення.",
-		many: "{count} змін збережено в цьому браузері, очікують відправлення.",
-		other: "{count} зміни збережено в цьому браузері, очікують відправлення.",
-	},
+	"Your changes are saved in this browser. Waiting to be sent: {count}":
+		"Ваші зміни збережено в цьому браузері. Очікує відправки: {count}",
 	"Link Obsidian Vault": "Посилання на Obsidian сховище",
 	"Please sign in to link your Obsidian vault.":
 		"Будь ласка, увійдіть, щоб підключити ваше Obsidian сховище.",

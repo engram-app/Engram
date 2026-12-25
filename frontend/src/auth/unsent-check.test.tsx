@@ -93,7 +93,7 @@ describe("signing out", () => {
 			Array.from({ length: 8 }, (_, i) => op(i)),
 		);
 		await press("Sign out");
-		expect(await screen.findByRole("dialog")).toHaveTextContent("3 more notes");
+		expect(await screen.findByRole("dialog")).toHaveTextContent("And 3 other notes");
 	});
 
 	it("sends first, and does not ask if that works", async () => {

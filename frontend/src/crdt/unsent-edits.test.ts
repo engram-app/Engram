@@ -10,7 +10,12 @@ beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
 
 /** How often the whole note goes out in ten minutes of typing. */
-async function wholeNoteSends(answer: { afterMs: number; error?: string }) {
+async function wholeNoteSends(answer: {
+	afterMs: number;
+	error?: string;
+	/** Only the first edit is refused. */
+	refuseFirst?: boolean;
+}) {
 	let sends = 0;
 	const reply = () =>
 		new Promise<void>((resolve, reject) => {
@@ -52,7 +57,7 @@ async function wholeNoteSends(answer: { afterMs: number; error?: string }) {
 	for (let t = 0; t < TEN_MINUTES; t += 200) {
 		const answered = edits.sent("a", new Map());
 		reply().then(
-			() => answered(true),
+			() => answered(!(answer.refuseFirst && t === 0)),
 			() => answered(false),
 		);
 		await vi.advanceTimersByTimeAsync(200);
@@ -67,8 +72,19 @@ it.each([
 	{ server: "is busy", answer: { afterMs: 300, error: "busy" }, most: 15 },
 	{ server: "answers after 4 seconds", answer: { afterMs: 4000 }, most: 0 },
 	{ server: "answers at once", answer: { afterMs: 50 }, most: 0 },
+	{ server: "refuses one edit", answer: { afterMs: 2000, refuseFirst: true }, most: 2 },
 ])("typing for 10 minutes while the server $server: at most $most whole notes", async (c) => {
 	expect(await wholeNoteSends(c.answer)).toBeLessThanOrEqual(c.most);
+});
+
+it("a saved edit that loads late is not withdrawn with a newer one", () => {
+	const queue = new CrdtOpQueue({ send: async () => "ok", now: () => 0 });
+	const text = { kind: "text", docId: "a", payload: {}, edit: true, enqueuedAt: 0, attempts: 0 };
+	const newer = { ...text, id: "newer" } as CrdtOp;
+	queue.owe(newer, 0);
+	queue.load([{ ...text, id: "saved" } as CrdtOp]);
+	queue.withdraw(newer);
+	expect(queue.all()).toMatchObject([{ id: "saved" }]);
 });
 
 it("an edit joined with a rename keeps what the text was before it", () => {

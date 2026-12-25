@@ -4,6 +4,7 @@ import { CrdtChannel } from "./channel";
 import { CrdtManager } from "./manager";
 import {
 	__lineageRecovery,
+	closeDoc,
 	handleLineageStale,
 	openDoc,
 	type RebaseReply,
@@ -185,6 +186,75 @@ describe("lineage recovery", () => {
 		handleLineageStale(id, 3);
 		await __lineageRecovery(id);
 		expect((await openDoc(id))!.ytext.toString()).toMatch(/^x+One\.$/u);
+	}, 15_000);
+
+	it("ten seconds of typing make one conflict copy, with all of it", async () => {
+		const id = nextId();
+		const copies: string[] = [];
+		const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+		startCrdtSession({
+			vaultId: "v",
+			// Every frame of the old generation is refused, as the server does.
+			push: () => handleLineageStale(id, 3),
+			rebase: async () => {
+				await wait(300);
+				return { ok: false, reason: "lineage_expired", gen: 3 };
+			},
+			keepConflictCopy: async (_id, text) => {
+				await wait(300);
+				copies.push(text);
+			},
+		});
+		const { ytext } = (await openDoc(id))!;
+		let typed = "";
+		for (let i = 0; i < 65; i++) {
+			const key = String.fromCharCode(97 + (i % 26));
+			ytext.insert(typed.length, key);
+			typed += key;
+			await wait(150);
+		}
+		handleLineageStale(id, 3);
+		await __lineageRecovery(id);
+		expect(copies).toEqual([typed]);
+	}, 25_000);
+
+	it("text typed after the note was closed and opened again is carried too", async () => {
+		const id = nextId();
+		const carried: string[] = [];
+		const rebase = vi.fn(async (_id: string, _gen: number, b64: string) => {
+			const got = new Y.Doc();
+			Y.applyUpdate(
+				got,
+				Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)),
+			);
+			carried.push(got.getText("content").toString());
+			if (carried.length === 1) {
+				closeDoc(id);
+				(await openDoc(id))!.ytext.insert(0, "New. ");
+			}
+			return { ok: true, gen: 3, outcome: "rebased" } as const;
+		});
+		startCrdtSession({ vaultId: "v", push: () => {}, rebase });
+		(await openDoc(id))!.ytext.insert(0, "One.");
+		handleLineageStale(id, 3);
+		await __lineageRecovery(id);
+		expect(carried).toEqual(["One.", "New. One."]);
+	}, 10_000);
+
+	it("a note closed meanwhile does not keep old text under the new generation", async () => {
+		const id = nextId();
+		const rebase = async () => {
+			closeDoc(id);
+			return { ok: true, gen: 3, outcome: "rebased" } as const;
+		};
+		startCrdtSession({ vaultId: "v", push: () => {}, rebase });
+		(await openDoc(id))!.ytext.insert(0, "Old text.");
+		handleLineageStale(id, 3);
+		await __lineageRecovery(id);
+		stopCrdtSession();
+		const stored = mkManager();
+		expect((await stored.getSharedText(id)).toString()).toBe("");
+		expect(stored.getGen(id)).toBe(3);
 	});
 
 	it("text typed while the conflict copy is made is not dropped", async () => {

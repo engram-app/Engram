@@ -26,7 +26,7 @@ export interface UnsentEditsDeps {
 	owe: (
 		docId: string,
 		before: StateBefore,
-		when: { delayMs: number; typedNow: boolean },
+		when: { delayMs: number; typedNow: boolean; unanswered?: boolean },
 	) => CrdtOp | undefined;
 	postpone: (op: CrdtOp, delayMs: number) => void;
 	withdraw: (op: CrdtOp) => void;
@@ -86,14 +86,16 @@ export class UnsentEdits {
 	}
 
 	private start(docId: string, before: StateBefore): Waiting {
-		const timer = setInterval(() => this.write(docId, w), NOTE_DOWN_MS);
+		const timer = setInterval(() => this.write(docId, w, true), NOTE_DOWN_MS);
 		const w: Waiting = { count: 0, before, timer };
 		this.waiting.set(docId, w);
 		return w;
 	}
 
-	private write(docId: string, w: Waiting): void {
-		w.op = this.deps.owe(docId, w.before, { delayMs: SEND_AGAIN_MS, typedNow: false }) ?? w.op;
+	private write(docId: string, w: Waiting, unanswered = false): void {
+		w.op =
+			this.deps.owe(docId, w.before, { delayMs: SEND_AGAIN_MS, typedNow: false, unanswered }) ??
+			w.op;
 	}
 
 	private end(docId: string, w: Waiting): void {

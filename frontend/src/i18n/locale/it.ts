@@ -125,10 +125,10 @@ export default {
 	"New note": "Nuova nota",
 	Edited: "Modificato",
 	"Renamed or moved": "Rinomato o spostato",
-	"{count} more notes": {
-		one: "{count} altra nota",
-		many: "{count} di note in più",
-		other: "{count} note in più",
+	"And {count} other notes": {
+		one: "E un'altra nota",
+		many: "E {count} altre note",
+		other: "E altre {count} note",
 	},
 	"Billing history": "Cronologia dei pagamenti",
 	"No transactions yet.": "Nessuna transazione ancora.",
@@ -553,11 +553,8 @@ export default {
 	"A one-line summary of the note.": "Un breve riassunto della nota.",
 	"You've hit your note limit — upgrade to add more.":
 		"Hai raggiunto il limite di note: aggiorna per aggiungerne altre.",
-	"{count} changes saved in this browser, waiting to be sent.": {
-		one: "{count} modifica salvata in questo browser, in attesa di essere inviata.",
-		many: "{count} modifiche salvate in questo browser, in attesa di essere inviate.",
-		other: "{count} modifiche salvate in questo browser, in attesa di essere inviate.",
-	},
+	"Your changes are saved in this browser. Waiting to be sent: {count}":
+		"Le tue modifiche sono salvate in questo browser. In attesa di essere inviate: {count}",
 	"Link Obsidian Vault": "Collega la vault Obsidian",
 	"Please sign in to link your Obsidian vault.":
 		"Effettua l'accesso per collegare la tua vault Obsidian.",
