@@ -3096,12 +3096,6 @@ defmodule Engram.MCP.Handlers do
       paths == [] ->
         read_page(user, vault, [], Map.drop(args, ["section", "cursor"]), mode)
 
-      length(paths) > 20 ->
-        ToolError.error(
-          :invalid_arguments,
-          "Too many paths (max 20). Split into multiple calls."
-        )
-
       is_binary(section) and outline? ->
         ToolError.error(:invalid_arguments, "Pass section or outline, not both")
 
@@ -3118,6 +3112,10 @@ defmodule Engram.MCP.Handlers do
         read_page(user, vault, paths, args, mode)
     end
   end
+
+  # The most notes one reply reads. A longer `paths` goes on at the cursor, like
+  # a reply that ran out of room.
+  @notes_per_page 20
 
   # One reply's worth of the call, from its cursor on. A cursor names a position
   # in `paths`, so its scope holds the arguments it came from.
@@ -3156,9 +3154,13 @@ defmodule Engram.MCP.Handlers do
         # text is part of the note) or an outline (no text kept).
         links = links? && if(outline? or is_binary(section), do: :stored, else: :text)
 
+        {left, rest} = paths |> Enum.drop(from.index) |> Enum.split(@notes_per_page)
+
         ctx = %{
           user: user,
           vault: vault,
+          # Where the next page starts when this one takes all of `left`.
+          after_page: if(rest != [], do: {from.index + @notes_per_page, 0, nil}),
           outline?: outline?,
           links: links,
           gate: gate,
@@ -3176,7 +3178,6 @@ defmodule Engram.MCP.Handlers do
           with {:ok, [{path, note}]} <- narrow_to_section([{hd(paths), whole}], section, gate),
                do: render_notes(ctx, [{path, fn -> note end}], from, content_bytes(whole))
         else
-          left = Enum.drop(paths, from.index)
           render_notes(ctx, get_notes_entries(ctx, left, fetch), from)
         end
     end
@@ -3230,6 +3231,7 @@ defmodule Engram.MCP.Handlers do
         "A note changed while you were reading it in parts. Leave cursor out to start over."
       )
     else
+      next = next || ctx.after_page
       page_reply(ctx, Enum.reverse(rendered), next && Pager.encode(ctx.scope, next), read)
     end
   end
