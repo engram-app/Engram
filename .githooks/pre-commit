@@ -1,0 +1,65 @@
+#!/usr/bin/env bash
+# Pre-commit hook: formats the staged files and stages the result. Elixir (mix
+# format), frontend (Biome, which also lints) and Rust (rustfmt). About 2 s.
+#
+# Needs nothing in this worktree: tools come from the shared checkout that
+# scripts/warm-checkout.sh makes. A missing or broken tool skips its files;
+# pre-push and CI check them again. A file with unstaged edits is left alone.
+((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404)) || exit 0
+set -euo pipefail
+declare -F mixp > /dev/null || . "$(dirname "$0")/lib.sh" 2> /dev/null || exit 0
+
+# `git commit <path>` uses a throwaway index, so the real one would keep the
+# unformatted text and the next commit would bring it back.
+case "${GIT_INDEX_FILE:-}" in *next-index-*) exit 0 ;; esac
+
+cd "$(git rev-parse --show-toplevel)"
+root=$PWD
+
+staged() { # <pathspec>...: staged regular files with no unstaged edits, into $files
+  local f all
+  files=()
+  mapfile -d '' -t all < <(comm -z -23 \
+    <(git diff --cached --name-only -z --diff-filter=ACMR -- "$@" | sort -z) \
+    <(git diff --name-only -z | sort -z))
+  for f in "${all[@]}"; do if [ -f "$f" ] && [ ! -L "$f" ]; then files+=("$f"); fi; done
+  [ "${#files[@]}" -gt 0 ]
+}
+restage() { git --literal-pathspecs add -- "$@"; }
+# failed <message> <probe>...: blocks only if the tool itself works.
+failed() {
+  local message=$1; shift
+  if "$@" > /dev/null 2>&1; then echo "pre-commit: $message" >&2; exit 1; fi
+  echo "pre-commit: '$1' does not work here, its files are not checked (CI will)" >&2
+}
+
+if staged '*.ex' '*.exs'; then
+  from=$root; [ -d deps/ecto_sql ] || from=$WARM
+  # A hook's GIT_* variables would point mix at the wrong repo.
+  in_mix() { (unset $(git rev-parse --local-env-vars) && cd "$from" && mixp "$@"); }
+  if [ -d "$from/deps/ecto_sql" ]; then
+    if in_mix format "${files[@]/#/$root/}"; then restage "${files[@]}"
+    else failed "mix format could not read a staged file" in_mix --version; fi
+  fi
+fi
+
+if staged 'frontend/*'; then
+  biome=$root/frontend/node_modules/.bin/biome; [ -x "$biome" ] || biome=$WARM/frontend/node_modules/.bin/biome
+  if [ -x "$biome" ]; then
+    if (cd frontend && "$biome" check --write --error-on-warnings --no-errors-on-unmatched \
+      --files-ignore-unknown=true "${files[@]#frontend/}"); then restage "${files[@]}"
+    else failed "fix the Biome findings above" "$biome" --version; fi
+  fi
+fi
+
+native_rustfmt() { (cd native && rustfmt --version); } # native/ pins its own toolchain
+if staged 'native/*.rs' && command -v rustfmt > /dev/null; then
+  for f in "${files[@]}"; do
+    # Through stdin, or rustfmt also rewrites the modules this file declares.
+    if ! out="$(cd native && rustfmt --edition 2021 < "$root/$f" && echo x)"; then
+      failed "rustfmt could not read $f" native_rustfmt
+      break
+    fi
+    printf '%s' "${out%x}" | cmp -s - "$f" || { printf '%s' "${out%x}" > "$f"; restage "$f"; }
+  done
+fi

@@ -71,7 +71,8 @@ without Docker — i.e. you're hacking on the app itself.
 mix deps.get
 make dev-db-up                  # Postgres :5433 + Qdrant :6334 (Docker)
 mix ecto.setup                  # create DB + migrations + seeds
-bash scripts/install-hooks.sh   # one-time: enables the pre-push format + credo check
+bash scripts/install-hooks.sh   # one-time: format on commit, fast checks on push
+bash scripts/warm-checkout.sh   # one-time, ~15 min: the checkout the push checks run in
 ```
 
 ### Configure
