@@ -12,7 +12,7 @@ chmod +x "$TMP/bin/"*
 cd "$TMP/repo"
 git init -q -b feat/x
 g() { git -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false -c core.hooksPath=/dev/null "$@"; }
-printf 'deps\n_build\n' > .gitignore; echo a > gone.ex; g add -A; g commit -qm base
+printf 'deps\n_build\n' > .gitignore; echo a > gone.ex; mkdir lib; echo x > lib/x.ex; g add -A; g commit -qm base
 git update-ref refs/remotes/origin/main HEAD
 push() { # <remote_ref> [sha]
   : > "$TMP/calls"
@@ -39,11 +39,14 @@ push refs/heads/other "$(git rev-parse HEAD~1)" && [ ! -s "$TMP/calls" ] || fail
 # The fakes for mix live on PATH, so only git and the files are real.
 rm -rf "${TMP:?}/repo/deps" "${TMP:?}/repo/_build"
 g worktree add -q --detach "$TMP/warm" HEAD
-mkdir -p priv/repo/migrations; echo '{}' > mcp-tools.json
+push refs/heads/feat/x && grep -q 'no compiled deps' "$TMP/out" || fail "a half-built shared checkout is not used"
+mkdir -p "$TMP/warm/_build"; touch "$TMP/warm/_build/.hooks-ready"
+mkdir scripts; cp "$ROOT/scripts/check_mcp_tools_snapshot.py" scripts/; echo '{}' > mcp-tools.json
 echo 'y' > c.ex; g add -A; g commit -qm more
 cat > "$TMP/bin/mix" <<MIX
 #!/bin/sh
 echo "\$(git rev-parse HEAD) \$*" >> "$TMP/calls"
+[ "\$1" = --version ] && exit "\${BROKEN_MIX:-0}"
 [ "\$1" = engram.mcp.tools_json ] && echo "\${TOOLS:-{\}}" > "\$2"
 [ "\$1" = "\${SLOW_TASK:-}" ] && sleep 5
 if [ "\$1" = "\${FAIL_TASK:-}" ]; then echo "\${FAIL_TEXT:-lib/x.ex:3 bad}"; exit "\${FAIL_CODE:-1}"; fi
@@ -63,10 +66,35 @@ if ENGRAM_DIALYZER=1 FAIL_TASK=dialyzer push refs/heads/feat/x; then fail "a dia
 if TOOLS='{"a":1}' push refs/heads/feat/x; then fail "a stale mcp-tools.json blocks the push"; fi
 FAIL_TASK=compile FAIL_TEXT='could not fetch dep' push refs/heads/feat/x && grep -q 'did not finish' "$TMP/out" ||
   fail "a broken shared checkout lets the push through, and says so"
-FAIL_TASK=credo FAIL_CODE=137 push refs/heads/feat/x && grep -q 'credo could not run' "$TMP/out" ||
+FAIL_TASK=credo FAIL_CODE=137 push refs/heads/feat/x && grep -q 'credo did not finish' "$TMP/out" ||
   fail "a killed check lets the push through, and says so"
+FAIL_TASK=compile FAIL_TEXT='    (elixir 1.17.3) lib/file.ex:1385: File.write!/3' push refs/heads/feat/x || fail "a crash inside Elixir is not a finding"
+FAIL_TASK=compile FAIL_CODE=137 push refs/heads/feat/x || fail "a killed compile is not a finding"
+BROKEN_MIX=1 FAIL_TASK=credo push refs/heads/feat/x || fail "a finding from a mix that does not work is not one"
+if FAIL_TASK=credo SLOW_TASK=sobelow ENGRAM_PUSH_LIMIT=3 push refs/heads/feat/x; then fail "a finding made before the time-out still blocks"; fi
 SLOW_TASK=credo ENGRAM_PUSH_LIMIT=2 push refs/heads/feat/x && grep -q 'did not finish' "$TMP/out" ||
   fail "a time-out lets the push through, and says so"
-g reset -q --hard HEAD~2; echo e > a.md; g commit -qam docs2
+
+# A failed install or deps fetch skips its own checks, not the others.
+printf '#!/bin/sh\n[ "$1" = "${BUN_FAIL:-}" ] && exit 1\n[ "$2" != "${BUN_FINDING:-}" ]\n' > "$TMP/bin/bun"; chmod +x "$TMP/bin/bun"
+mkdir -p frontend; echo 1 > frontend/bun.lock; mkdir -p "$TMP/warm/frontend/node_modules"; echo node_modules >> .gitignore
+g add -A; g commit -qm frontend
+if BUN_FAIL=install FAIL_TASK=credo push refs/heads/feat/x; then fail "Elixir findings block when bun install fails"; fi
+grep -q 'frontend-install did not finish' "$TMP/out" || fail "says that the frontend was not checked"
+[ ! -e "$TMP/warm/frontend/node_modules/.bun.lock" ] || fail "a failed install is tried again"
+for t in tsc ci; do
+  if BUN_FINDING=$t FAIL_TASK=deps.get push refs/heads/feat/x; then fail "a frontend finding ($t) blocks when deps.get fails"; fi
+done
+push refs/heads/feat/x || fail "a clean frontend change pushes: $(cat "$TMP/out")"
+
+# As installed: the shim runs origin/main's copy.
+mkdir .githooks; cp "$ROOT/.githooks/"{lib.sh,pre-push} .githooks/; g add -A; g commit -qm hooks
+git update-ref refs/remotes/origin/main HEAD; echo z > z.ex; g add -A; g commit -qm z
+bash "$ROOT/scripts/install-hooks.sh" pre-push > /dev/null
+if echo "x $(git rev-parse HEAD) refs/heads/x 0" | FAIL_TASK=credo PATH="$TMP/bin:$PATH" ENGRAM_WARM_CHECKOUT="$TMP/warm" .git/hooks/pre-push > "$TMP/out" 2>&1; then
+  fail "the installed hook blocks on a finding: $(cat "$TMP/out")"; fi
+grep -q 'lib/x.ex:3 bad' "$TMP/out" || fail "the installed hook shows the finding: $(cat "$TMP/out")"
+
+g reset -q --hard HEAD~4; git update-ref refs/remotes/origin/main HEAD; echo e > a.md; g commit -qam docs2
 push refs/heads/feat/x && [ ! -s "$TMP/calls" ] || fail "a docs-only push runs no mix"
 echo "ok: pre-push checks the pushed commit, blocks on findings only"

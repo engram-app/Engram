@@ -15,7 +15,9 @@ for hook in "$@"; do
 #!/usr/bin/env bash
 # From scripts/install-hooks.sh: runs origin/main's .githooks/$hook.
 hook="\$(git show origin/main:.githooks/$hook 2> /dev/null)" || exit 0
-exec bash -c "\$hook" $hook "\$@"
+lib="\$(git show origin/main:.githooks/lib.sh 2> /dev/null)" || lib=
+exec bash -c "\$lib
+\$hook" $hook "\$@"
 SHIM
   chmod +x "$hooks/$hook"
 done

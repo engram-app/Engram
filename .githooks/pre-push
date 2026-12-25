@@ -8,105 +8,135 @@
 # Dialyzer adds over a minute, also in incremental mode, so it is opt-in:
 # ENGRAM_DIALYZER=1 git push. Worth it after changing a @spec or a return value.
 #
-# Blocks on a finding only. A busy checkout, a time-out or a broken setup lets
-# the push through with a note, and CI checks it. Without the shared checkout,
-# format and credo run here if this worktree has compiled deps.
+# Blocks on a finding only. A busy checkout, a time-out or a broken tool skips
+# that check with a note, and CI runs it. Without the shared checkout, format
+# and credo run here if this worktree has compiled deps.
+((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1] >= 404)) || exit 0
 set -euo pipefail
+declare -F mixp > /dev/null || . "$(dirname "$0")/lib.sh" 2> /dev/null || exit 0
 
 cd "$(git rev-parse --show-toplevel)"
 
 # stdin: one "<local_ref> <local_sha> <remote_ref> <remote_sha>" per ref.
-head="$(git rev-parse HEAD)"
+HEAD_SHA="$(git rev-parse HEAD)"
 pushes_head=false
 while read -r _ local_sha remote_ref _; do
-  if [ "$local_sha" = "$head" ] && [[ "$remote_ref" == refs/heads/* ]]; then pushes_head=true; fi
+  if [ "$local_sha" = "$HEAD_SHA" ] && [[ "$remote_ref" == refs/heads/* ]]; then pushes_head=true; fi
 done
 [ "$pushes_head" = true ] || exit 0
 git rev-parse --verify --quiet origin/main > /dev/null || exit 0
 
 # A hook's GIT_* variables would point git in the shared checkout at this one.
 unset $(git rev-parse --local-env-vars)
-export HEAD_SHA=$head WARM="${ENGRAM_WARM_CHECKOUT:-$HOME/.cache/engram-typecheck}"
+LIMIT="${ENGRAM_PUSH_LIMIT:-240}"
 
-# The pinned OTP: another one corrupts the rebar deps
-# (docs/context/worktree-push-otp-mismatch-rebar-dep.md).
-mixp() { if command -v mise > /dev/null; then mise exec -- mix "$@"; else mix "$@"; fi; }
 changed() { git diff --name-only --no-renames "origin/main...$HEAD_SHA" -- "$@" | grep -q .; }
-
-# start <name> <command>...: in the background; `finish` prints the failures.
-start() {
-  local name=$1; shift
-  ("$@" > "$OUT/$name.out" 2>&1; echo $? > "$OUT/$name.rc") &
+elixir_files() { # into $files
+  mapfile -d '' -t files < <(git diff --name-only -z --no-renames --diff-filter=d "origin/main...$HEAD_SHA" -- '*.ex' '*.exs')
+  [ "${#files[@]}" -gt 0 ]
 }
+
+# limited <command>...: within what is left of the time limit.
+limited() {
+  local left=$((LIMIT - SECONDS))
+  [ "$left" -gt 0 ] || return 124
+  timeout -k 5 "$left" bash -c '"$@"' _ "$@"
+}
+# start <name> <probe> <command>...: in the background. A failure counts only
+# if the probe shows that the tools for it work here.
+start() {
+  local name=$1 probe=$2; shift 2
+  (
+    rc=0
+    limited "$@" > "$OUT/$name.out" 2>&1 || rc=$?
+    if [ "$rc" != 0 ] && [ "$rc" -lt 124 ]; then "$probe" > /dev/null 2>&1 || rc=127; fi
+    echo "$rc" > "$OUT/$name.rc"
+  ) &
+}
+skip() { echo 127 > "$OUT/$1.rc"; }
 finish() {
   wait
   local rc bad=0 f name
   for f in "$OUT"/*.rc; do
     [ -e "$f" ] || continue
     rc=$(cat "$f"); name=$(basename "$f" .rc)
-    if [ "$rc" -ge 124 ]; then echo "pre-push: $name could not run, CI will check it" >&2
+    if [ "${rc:-127}" -ge 124 ]; then echo "pre-push: $name did not finish, CI will check it" >&2
     elif [ "$rc" != 0 ]; then echo "--- $name"; tail -n 60 "$OUT/$name.out"; bad=1; fi
   done
   return $bad
 }
 
-mcp_tools_fresh() {
-  mixp engram.mcp.tools_json "$OUT/tools.json" &&
-    python3 -c 'import json,sys; a,b=(json.load(open(p)) for p in sys.argv[1:]); sys.exit(a!=b and "mcp-tools.json is stale. Run: mix engram.mcp.tools_json")' \
-      mcp-tools.json "$OUT/tools.json"
-}
+has_mix() { mixp --version; }
+has_bun() { bun --version; }
+has_rustfmt() { cargo fmt --version; }
+has_gnu_find() { find --version; }
+has_workflow_lint() { python3 -c 'import yaml' && [ -e scripts/lint_workflow_run_blocks.py ] && [ -e scripts/check_workflow_secret_env.py ]; }
+has_snapshot_check() { has_mix && [ -e scripts/check_mcp_tools_snapshot.py ]; }
+
+mcp_tools_fresh() { mixp engram.mcp.tools_json "$OUT/tools.json" && python3 scripts/check_mcp_tools_snapshot.py "$OUT/tools.json"; }
 frontend_types() { cd frontend && bun run tsc --noEmit; }
-frontend_biome() { cd frontend && ./node_modules/.bin/biome ci .; }
+frontend_biome() { cd frontend && bun run ci; }
 rust_format() { cd native && cargo fmt --all --check; }
 
+# A real compile error names a file of ours; anything else is this checkout.
+compile_names_our_file() {
+  local path
+  while read -r path; do
+    if git ls-files --error-unmatch -- "$path" > /dev/null 2>&1 || git ls-files --error-unmatch -- "native/$path" > /dev/null 2>&1; then return 0; fi
+  done < <(grep -oE '[A-Za-z0-9_./-]+\.(exs?|h?eex|rs):[0-9]+' "$OUT/compile.out" | cut -d: -f1 | sort -u)
+  return 1
+}
+
+check_elixir() {
+  export MIX_ENV=dev CARGO_BUILD_JOBS=2
+  if ! limited mixp deps.get --check-locked > "$OUT/deps.log" 2>&1 && ! limited mixp deps.get > "$OUT/deps.log" 2>&1; then
+    skip elixir-deps; return
+  fi
+  local rc=0 files
+  limited mixp compile --warnings-as-errors > "$OUT/compile.out" 2>&1 || rc=$?
+  if [ "$rc" != 0 ]; then
+    if [ "$rc" = 1 ] && compile_names_our_file; then echo 1 > "$OUT/compile.rc"; else skip compile; fi
+    return
+  fi
+  if elixir_files; then
+    start format has_mix mixp format --check-formatted "${files[@]}"
+    start credo has_mix mixp credo --strict "${files[@]}"
+    start sobelow has_mix mixp sobelow --exit low --skip
+    start limit-keys has_mix mixp engram.lint.limit_keys
+  fi
+  start mcp-tools has_snapshot_check mcp_tools_fresh
+  if [ "${ENGRAM_DIALYZER:-}" = 1 ]; then start dialyzer has_mix mixp dialyzer --quiet; fi
+}
+
 in_warm_checkout() {
-  OUT=$(mktemp -d); trap 'rm -rf "${OUT:?}"' EXIT
-  cd "$WARM"
+  OUT=$(mktemp -d) || exit 75
+  export OUT
+  trap 'rm -rf "${OUT:?}"' EXIT
+  cd "$WARM" || exit 75
   exec 9> "$WARM.lock"
   flock -w 60 9 || { echo "pre-push: another push is being checked, CI will check this one" >&2; exit 75; }
+  SECONDS=0
   git checkout -q --detach --force "$HEAD_SHA" || exit 75
 
   if changed .github scripts test/scripts; then
-    start workflow-lint python3 scripts/lint_workflow_run_blocks.py .github/workflows/*.yml .github/actions/*/action.yml scripts/*.sh test/scripts/*.sh
-    start workflow-secrets python3 scripts/check_workflow_secret_env.py .github/workflows/*.yml
+    start workflow-lint has_workflow_lint python3 scripts/lint_workflow_run_blocks.py .github/workflows/*.yml .github/actions/*/action.yml scripts/*.sh test/scripts/*.sh
+    start workflow-secrets has_workflow_lint python3 scripts/check_workflow_secret_env.py .github/workflows/*.yml
   fi
-  if changed priv/repo/migrations; then start migration-versions bash priv/repo/check_migration_versions.sh tree; fi
-  if changed 'native/*.rs' && command -v cargo > /dev/null; then start rust-format rust_format; fi
-  if changed frontend && [ -d frontend/node_modules ]; then
-    if ! cmp -s frontend/bun.lock frontend/node_modules/.bun.lock; then
-      (cd frontend && bun install --frozen-lockfile --ignore-scripts) > "$OUT/install.out" 2>&1 || exit 75
-      cp frontend/bun.lock frontend/node_modules/.bun.lock
-    fi
-    start frontend-biome frontend_biome
-    start frontend-types frontend_types
+  if changed priv/repo/migrations; then start migration-versions has_gnu_find bash priv/repo/check_migration_versions.sh tree; fi
+  if changed 'native/*.rs'; then start rust-format has_rustfmt rust_format; fi
+  if changed frontend; then
+    if limited frontend_install > "$OUT/install.log" 2>&1; then
+      start frontend-biome has_bun frontend_biome
+      start frontend-types has_bun frontend_types
+    else skip frontend-install; fi
   fi
-
-  if changed '*.ex' '*.exs' mix.lock native mcp-tools.json; then
-    export MIX_ENV=dev CARGO_BUILD_JOBS=2
-    mixp deps.get --check-locked > "$OUT/deps.log" 2>&1 || mixp deps.get > "$OUT/deps.log" 2>&1 || exit 75
-    if ! mixp compile --warnings-as-errors > "$OUT/compile.log" 2>&1; then
-      # A real error names a file of ours; anything else is this checkout.
-      grep -qE '(^|[^/a-z_])(lib|config|native)/[^ ]+:[0-9]+' "$OUT/compile.log" || exit 75
-      cp "$OUT/compile.log" "$OUT/compile.out"; echo 1 > "$OUT/compile.rc"
-    else
-      mapfile -t files < <(git diff --name-only --no-renames --diff-filter=d "origin/main...$HEAD_SHA" -- '*.ex' '*.exs')
-      if [ "${#files[@]}" -gt 0 ]; then
-        start format mixp format --check-formatted "${files[@]}"
-        start credo mixp credo --strict "${files[@]}"
-        start sobelow mixp sobelow --exit low --skip
-        start limit-keys mixp engram.lint.limit_keys
-      fi
-      start mcp-tools mcp_tools_fresh
-      if [ "${ENGRAM_DIALYZER:-}" = 1 ]; then start dialyzer mixp dialyzer --quiet; fi
-    fi
-  fi
+  if changed '*.ex' '*.exs' mix.lock native mcp-tools.json; then check_elixir; fi
   finish
 }
 
 in_this_worktree() {
-  mapfile -t files < <(git diff --name-only --diff-filter=d origin/main...HEAD -- '*.ex' '*.exs')
-  [ "${#files[@]}" -gt 0 ] || return 0
-  local env="" e
+  local env="" e failed=0 files
+  elixir_files || return 0
   for e in dev test; do
     if [ -d "_build/$e/lib/credo/ebin" ]; then env=$e; break; fi
   done
@@ -114,20 +144,22 @@ in_this_worktree() {
     echo "pre-push: no compiled deps here, format and credo not checked (CI will)"
     return 0
   fi
-  local failed=0
   MIX_ENV=$env mixp format --check-formatted "${files[@]}" || failed=1
   MIX_ENV=$env mixp credo --strict "${files[@]}" || failed=1
+  if [ "$failed" = 1 ] && ! has_mix > /dev/null 2>&1; then return 75; fi
   return $failed
 }
 
 rc=0
-if [ -e "$WARM/.git" ]; then
-  # One memory cap and one time limit around all of it. The functions travel as
-  # exports, because systemd-run expands ${...} in its arguments.
+if [ -e "$WARM_READY" ] && command -v flock > /dev/null && command -v timeout > /dev/null; then
+  # One memory cap around all of it. The functions travel as exports, because
+  # systemd-run expands ${...} in its arguments.
+  export HEAD_SHA LIMIT WARM
   export -f $(compgen -A function)
   cap=(nice -n 19)
   if systemd-run --user --scope -q true 2> /dev/null; then cap=(systemd-run --user --scope -q -p MemoryMax=4G nice -n 19); fi
-  timeout "${ENGRAM_PUSH_LIMIT:-240}" "${cap[@]}" bash -c in_warm_checkout || rc=$?
+  # A backstop: the lock wait, then the checks, which keep their own limit.
+  timeout $((LIMIT + 90)) "${cap[@]}" bash -c in_warm_checkout || rc=$?
 else
   in_this_worktree || rc=$?
 fi
