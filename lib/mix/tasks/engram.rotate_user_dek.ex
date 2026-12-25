@@ -37,7 +37,8 @@ defmodule Mix.Tasks.Engram.RotateUserDek do
 
   - `0` — rotation complete
   - `1` — rotation FAILED — investigate before retry
-  - `2`: another run is live, or stopped under 10 minutes ago; run again later
+  - `2`: busy: another run is live or stopped under 10 minutes ago, or the user
+    is saving; run again later
     (runbook T3.7.4, "A run that stopped")
   - `3` — user not found
   - `4` — FATAL: user deleted during rotation; data state may be inconsistent — investigate before retry
@@ -90,11 +91,14 @@ defmodule Mix.Tasks.Engram.RotateUserDek do
 
         exit({:shutdown, 6})
 
-      {:error, :rotation_in_progress} ->
+      # `writes_running`: a save was under way each time it tried to start.
+      {:error, busy}
+      when busy in [:rotation_in_progress, :rotation_taken_over, :writes_running] ->
         IO.puts(
           :stderr,
-          "ERROR: another run of this rotation is live, or stopped under 10 minutes ago; run " <>
-            "again later (section T3.7.4 of the encryption operations runbook)"
+          "WAIT: busy (#{busy}): another run of this rotation is live or stopped under 10 " <>
+            "minutes ago, or the user is saving; run again later (section T3.7.4 of the " <>
+            "encryption operations runbook)"
         )
 
         exit({:shutdown, 2})

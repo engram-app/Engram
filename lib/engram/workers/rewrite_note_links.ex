@@ -311,7 +311,7 @@ defmodule Engram.Workers.RewriteNoteLinks do
       case RotationGate.check(args["user_id"]) do
         {:error, :rotation_in_progress} -> {:snooze, 60}
         {:error, :user_not_found} -> {:discard, :user_deleted}
-        :ok -> gated_run(stamp_renamed_at(args, inserted_at))
+        :ok -> RotationGate.run_job(fn -> run(stamp_renamed_at(args, inserted_at)) end)
       end
     end
   end
@@ -330,13 +330,6 @@ defmodule Engram.Workers.RewriteNoteLinks do
 
         {:snooze,
          Engram.Jobs.capped_backoff(@pressure_snooze, snoozed, @pressure_snooze_max, 0.25)}
-    end
-  end
-
-  defp gated_run(args) do
-    case RotationGate.run(fn -> run(args) end) do
-      {:error, :rotation_in_progress} -> {:snooze, 60}
-      result -> result
     end
   end
 

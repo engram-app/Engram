@@ -811,8 +811,8 @@ defmodule Engram.Crypto.UserDekRotation do
     {:ok, ids} =
       Repo.with_tenant(user_id, fn ->
         from(a in Engram.Attachments.Attachment,
+          # Trashed ones too: an undo must still open them.
           where: a.user_id == ^user_id and a.id > ^last_id,
-          where: is_nil(a.deleted_at),
           order_by: a.id,
           limit: ^@batch_size,
           select: a.id
@@ -978,6 +978,10 @@ defmodule Engram.Crypto.UserDekRotation do
         {:ok, attachment, :already_rotated}
     end
   end
+
+  # Trashed, and `AttachmentBlobGC` has deleted the file: only the row is left.
+  defp recrypt_v1_blob(%{storage_key: nil} = attachment, _old, _new, _version, _save_nonce),
+    do: {:ok, attachment, :already_rotated}
 
   defp recrypt_v1_blob(attachment, old_dek, new_dek, new_dek_version, save_nonce) do
     att_id = attachment.id

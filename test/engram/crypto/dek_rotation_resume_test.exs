@@ -303,6 +303,37 @@ defmodule Engram.Crypto.DekRotationResumeTest do
     end
   end
 
+  describe "a trashed attachment" do
+    setup %{user: user, vault: vault} do
+      att = Engram.Fixtures.v1_attachment!(user, vault, "t.bin", "file bytes")
+      op = Ecto.UUID.generate()
+      :deleted = Engram.Attachments.delete_attachment_reporting(user, vault, "t.bin", op_id: op)
+      {:ok, att: att, op: op}
+    end
+
+    test "still opens when its delete is undone after a rotation", ctx do
+      assert :ok = UserDekRotation.rotate_user(ctx.user.id)
+      user = row(ctx.user)
+
+      assert {:ok, %{attachments: 1}} = Engram.Folders.restore_op(user, ctx.vault, ctx.op)
+
+      assert {:ok, %{content: "file bytes"}} =
+               Engram.Fixtures.get_attachment(user, ctx.vault, "t.bin")
+    end
+
+    test "whose file is gone does not stop the rotation", ctx do
+      {1, _} =
+        Repo.update_all(
+          from(a in Engram.Attachments.Attachment, where: a.id == ^ctx.att.id),
+          [set: [storage_key: nil]],
+          skip_tenant_check: true
+        )
+
+      assert :ok = UserDekRotation.rotate_user(ctx.user.id)
+      assert_finished_and_readable(ctx.user, ctx.vault)
+    end
+  end
+
   # A row already converted is made unreadable before the rerun: a sweep that
   # went over it again would raise, so finishing proves it did not.
   describe "in slices" do

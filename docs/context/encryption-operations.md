@@ -423,7 +423,11 @@ Unset the variable again after the rotation, once "Verify completion" holds.
 
    Store `dek_version` for verification post-rotation.
 
-3. Notify the user (if appropriate) that their account will be unavailable for ~60s. Reads + writes return 503 during the window.
+3. Check that the attachment bucket has versioning on. If not, copy the user's v1 files (query under "A run that stopped") as well: a rotation replaces them in place, and the database snapshot does not hold them.
+
+4. Import links of the user (valid up to 24 hours) stop working at the rotation. The user makes a new one afterwards.
+
+5. Notify the user (if appropriate) that their account will be unavailable for ~60s. Reads + writes return 503 during the window.
 
 ### Rotation command
 
@@ -459,14 +463,24 @@ The user stays locked, and nothing converted is lost. `users.encrypted_dek_pendi
     COMMIT;
 
 - `heartbeat_at` under 10 minutes old: a run is live. Let it work.
-- Older, or NULL: no run is live. The standby job takes over by itself, at most about 12 minutes after a kill. The hourly `ReleaseRebuildHeld` job queues one if the standby is gone.
+- Older, or NULL: no run is live. A rotation started by the worker has a standby job, which takes over at most about 12 minutes after a kill. One started by the Mix task or rpc has none: the hourly `ReleaseRebuildHeld` job takes it over, or run the command again.
 - To resume by hand, give the same command again. It uses the saved key and starts at the saved position; it does not make another key.
 
-If each run stops at the same place, the cause is in the error log (category `:crypto`). Fix that and run again. **Never clear `dek_rotation_locked_at` or `encrypted_dek_pending` by hand:** the second is the only copy of the key that opens the converted rows.
+If each run stops at the same place, the cause is in the error log (category `:crypto`). Fix that and run again. **One cause has no way out yet:** a v1 attachment whose file is missing from storage, or a row that neither key opens, stops every run, and the user stays locked out. There is no step to accept the loss and go on (#3198). So check before you start that every v1 file of the user exists:
+
+    BEGIN;
+    SET LOCAL app.current_tenant = '<ID>';
+    SELECT id, storage_key FROM attachments
+     WHERE user_id = '<ID>' AND encryption_version = 1 AND storage_key IS NOT NULL;
+    COMMIT;
+
+ **Never clear `dek_rotation_locked_at` or `encrypted_dek_pending` by hand:** the second is the only copy of the key that opens the converted rows.
 
 While a rotation is unfinished, `dek_rotation_locked_at` shows a date in the year 9999. That is on purpose: older releases take over a lock older than 10 minutes, and would replace the saved key.
 
 An attachment in the v1 format is replaced in place in S3. The nonce of its new ciphertext is saved in `dek_rotation_progress.file_nonces` before the upload, so a stop between the upload and the row's update loses nothing.
+
+One rare case is still open (#3198): a run whose upload hangs for over 10 minutes is taken over, and the late upload then replaces the file the second run wrote. The file no longer opens; only the bucket's earlier version brings it back.
 
 ### Expected duration
 

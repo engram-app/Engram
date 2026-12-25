@@ -10,9 +10,15 @@ defmodule Engram.SealedWriteProbe do
 
   A write that is safe without the gate is listed in `@safe`, by the module
   that starts it, with what protects it. Direct calls from a test are ignored.
+
+  It does not see: a write from a room process or a Task (no job or request on
+  its stack), one through the maintenance repo, and one in a plain
+  `Repo.transaction` under `gated/1`, whose lock only a tenant transaction takes.
   """
 
-  @sealed ~r/"[a-z_]*(_ciphertext|_ct|_nonce|_hmac|slice_sum|name_key|wrapped_file_key)"|(INTO|UPDATE) "(note_attrs|name_terms|frontmatter_keys)"/
+  # Quoted (Ecto) or not (raw SQL).
+  @sealed ~r/\b[a-z_]*(?:_ciphertext|_ct|_nonce|_hmac|slice_sum|name_key|wrapped_file_key)\b|\b(?:INTO|UPDATE) "?(?:note_attrs|name_terms|frontmatter_keys)\b/
+  @write ~r/\b(?:INSERT INTO|UPDATE) "?([a-z_]+)/
 
   # {entry module, table} => what keeps the write from landing behind a sweep.
   @safe %{
@@ -32,6 +38,13 @@ defmodule Engram.SealedWriteProbe do
       "only clears fingerprints to NULL, which no key has to open",
     {"Engram.Workers.TrashPurgeNote", "notes"} => "only clears columns (HardDelete @strip)",
     {"Engram.Workers.TrashPurgeOwner", "notes"} => "only clears columns (HardDelete @strip)",
+    {"Engram.Workers.ReencodeEnvelopes", "note_bodies"} =>
+      "in one transaction with the nonce compare on notes",
+    {"Engram.DataMigrations.NotePathBlank", "notes"} => "only clears columns",
+    {"Engram.DataMigrations.NoteSizes", "note_bodies"} =>
+      "sets content_ct to itself, under a row lock",
+    {"Engram.DataMigrations.FolderTable", "folders"} =>
+      "gated/3: row lock on the user until commit, and dek_version compared",
     {"Engram.DataMigrations.RootRefs", "folders"} =>
       "FolderTable.gated/3: row lock on the user until commit, and dek_version compared"
   }
@@ -72,21 +85,26 @@ defmodule Engram.SealedWriteProbe do
   end
 
   @doc "Does the statement set a sealed or keyed column? One only in its WHERE does not count."
-  def sealed_write?(query) do
-    query =~ ~r/^\s*(INSERT|UPDATE|WITH)\b/ and query =~ ~r/\b(INSERT INTO|UPDATE) "/ and
-      written(query) =~ @sealed
-  end
+  def sealed_write?(query), do: sealed_writes(query) != []
 
-  # From the write itself (a CTE may read sealed columns first) to its WHERE.
-  defp written(query) do
-    [write] = Regex.run(~r/\b(?:INSERT INTO|UPDATE) ".*/s, query)
-    write |> String.split(~r/ WHERE | RETURNING /) |> hd()
+  # `{table, column}` of each write in the statement that sets a sealed column.
+  # A write runs from its keyword (a CTE may read sealed columns first) to its
+  # WHERE.
+  defp sealed_writes(query) do
+    if query =~ ~r/^\s*(INSERT|UPDATE|WITH)\b/ do
+      for write <- Regex.split(~r/(?=\b(?:INSERT INTO|UPDATE) "?[a-z])/, query),
+          [_, table] <- [Regex.run(@write, write)],
+          [column | _] <- [Regex.run(@sealed, hd(String.split(write, ~r/\s(WHERE|RETURNING)\s/)))],
+          do: {table, column}
+    else
+      []
+    end
   end
 
   defp note(query) do
     {:current_stacktrace, stack} = Process.info(self(), :current_stacktrace)
     ours = for {m, f, _, _} <- stack, name = inspect(m), name =~ ~r/^Engram/, do: {name, f}
-    [_, table] = Regex.run(~r/\b(?:INSERT INTO|UPDATE) "([a-z_]+)"/, query)
+    [{table, column} | _] = sealed_writes(query)
 
     with {entry, from} <- ours |> Enum.reverse() |> Enum.find(&entry?/1),
          # `-write/5-fun-1-`, a block of `write`, counts as `write`.
@@ -97,8 +115,6 @@ defmodule Engram.SealedWriteProbe do
            Enum.find(ours, fn {name, _} -> name not in ["Engram.Repo", inspect(__MODULE__)] end),
          # A test's own write from a hook inside the job (a staged race).
          false <- String.ends_with?(writer, "Test") do
-      [column | _] = Regex.run(@sealed, written(query))
-
       :ets.insert(
         __MODULE__,
         {"#{entry}.#{from} writes #{table} (#{column}) in #{writer}.#{fun}"}

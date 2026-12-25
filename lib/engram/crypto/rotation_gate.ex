@@ -119,6 +119,16 @@ defmodule Engram.Crypto.RotationGate do
     Engram.Crypto.RotationInProgressError -> {:error, :rotation_in_progress}
   end
 
+  @doc "`run/1` as a job's result: a refusal, `fun`'s own included, snoozes it."
+  @spec run_job((-> result), pos_integer()) :: result | {:snooze, pos_integer()}
+        when result: term()
+  def run_job(fun, snooze_s \\ 60) do
+    case run(fun) do
+      {:error, :rotation_in_progress} -> {:snooze, snooze_s}
+      result -> result
+    end
+  end
+
   @doc "Ends the gate of a unit of work, and forgets the keys it loaded."
   @spec close() :: :ok
   def close do

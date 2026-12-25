@@ -47,7 +47,7 @@ defmodule Engram.RotationGateLintTest do
           file != "engram/crypto/rotation_gate.ex",
           code = code(path),
           code =~ ~r/RotationGate\.check(_user)?\(/,
-          not (code =~ ~r/RotationGate\.(run|gated)\(/ or code =~ "gate_request("),
+          not (code =~ ~r/RotationGate\.(run|run_job|gated)\(/ or code =~ "gate_request("),
           do: file
 
     assert Enum.sort(alone) == @check_only |> Map.keys() |> Enum.sort()
@@ -62,6 +62,27 @@ defmodule Engram.RotationGateLintTest do
            )
 
     refute SealedWriteProbe.sealed_write?(~s|SELECT n0."path_nonce" FROM "notes" AS n0|)
+
+    # Raw SQL quotes nothing: one of each shape in lib/.
+    assert SealedWriteProbe.sealed_write?(
+             "INSERT INTO crdt_update_log (id, note_id, update_ciphertext)\nVALUES ($1, $2, $3)"
+           )
+
+    assert SealedWriteProbe.sealed_write?(
+             "UPDATE attachments AS a\nSET path_hmac = v.h\nFROM v\nWHERE a.id = v.id"
+           )
+
+    assert SealedWriteProbe.sealed_write?(
+             "WITH l AS (UPDATE vaults SET seq = 1 WHERE id = $1) UPDATE note_bodies SET content_ct = $2"
+           )
+
+    refute SealedWriteProbe.sealed_write?(
+             "UPDATE notes n SET seq = 1\nWHERE n.path_hmac = $1\nRETURNING n.path_nonce"
+           )
+
+    refute SealedWriteProbe.sealed_write?(
+             "WITH n AS (SELECT path_nonce FROM notes FOR UPDATE) SELECT 1 FROM n"
+           )
 
     # The CTE reads a sealed column, the write sets none.
     refute SealedWriteProbe.sealed_write?(
