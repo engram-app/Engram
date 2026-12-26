@@ -1,0 +1,247 @@
+defmodule EngramWeb.McpVaultIndexTest do
+  @moduledoc "A folder's `_index.md` rides on vault lists, folder lists and saves (`Engram.MCP.VaultIndex`)."
+  use EngramWeb.ConnCase, async: false
+
+  alias Engram.MCP.Tools
+  alias Engram.Notes
+
+  setup do
+    user = insert(:user)
+    {:ok, user} = Engram.Crypto.ensure_user_dek(user)
+    insert(:user_limit_override, user: user, key: "vaults_cap", value: %{"v" => -1})
+    {:ok, vault, _} = Engram.Vaults.register_vault(user, "Main", Ecto.UUID.generate())
+    {:ok, key, _} = Engram.Accounts.create_api_key(user, "k")
+    lift_api_rps_cap!(user)
+    Engram.ServiceConfig.put_override(:mcp_vault_index, true)
+    %{user: user, vault: vault, key: key}
+  end
+
+  defp note(ctx, path, content) do
+    {:ok, _} =
+      Notes.upsert_note(
+        ctx.user,
+        ctx.vault,
+        %{"path" => path, "content" => content, "mtime" => 1.0},
+        actor: "api"
+      )
+  end
+
+  defp call(ctx, tool, args) do
+    args = if tool == "list_vaults", do: args, else: Map.put_new(args, "vault_id", ctx.vault.id)
+
+    result =
+      build_conn()
+      |> put_req_header("authorization", "Bearer #{ctx.key}")
+      |> call_tool(tool, args)
+      |> json_response(200)
+      |> Map.fetch!("result")
+
+    refute result["isError"]
+    {Enum.map_join(result["content"], "\n", & &1["text"]), result["structuredContent"]}
+  end
+
+  describe "list_vaults" do
+    test "shows the first paragraph of the top index", ctx do
+      note(
+        ctx,
+        "_index.md",
+        "---\ntags: [x]\n---\n# Main\n\nWork notes.\nNot health.\n\n## Rules\nsecret"
+      )
+
+      assert {text, %{"vaults" => [vault]}} = call(ctx, "list_vaults", %{})
+      assert vault["purpose"] == "Work notes. Not health."
+      assert text =~ "Work notes. Not health."
+      refute text =~ "secret"
+    end
+
+    test "vaults share the room: a short purpose stays whole, a long one ends at a sentence",
+         ctx do
+      {:ok, second, _} = Engram.Vaults.register_vault(ctx.user, "Two", Ecto.UUID.generate())
+      note(ctx, "_index.md", "Short one.")
+      note(%{ctx | vault: second}, "_index.md", String.duplicate("Ten chars. ", 900))
+      assert {_, %{"vaults" => vaults}} = call(ctx, "list_vaults", %{})
+      purposes = Map.new(vaults, &{&1["name"], &1["purpose"]})
+      assert purposes["Main"] == "Short one."
+      assert String.length(purposes["Two"]) in 5_900..6_000
+      assert String.ends_with?(purposes["Two"], "Ten chars. ...")
+    end
+
+    test "a purpose under the limit is never cut", ctx do
+      note(ctx, "_index.md", String.duplicate("é", 900))
+      assert {_, %{"vaults" => [%{"purpose" => purpose}]}} = call(ctx, "list_vaults", %{})
+      assert purpose == String.duplicate("é", 900)
+    end
+
+    test "says nothing without an index, or with an empty one", ctx do
+      assert {_, %{"vaults" => [vault]}} = call(ctx, "list_vaults", %{})
+      refute Map.has_key?(vault, "purpose")
+      note(ctx, "_index.md", "---\ntags: [x]\n---\n\n")
+      assert {_, %{"vaults" => [vault]}} = call(ctx, "list_vaults", %{})
+      refute Map.has_key?(vault, "purpose")
+    end
+  end
+
+  describe "list_folder" do
+    test "starts with the closest index, then those above it", ctx do
+      note(ctx, "_index.md", "TOP rules")
+      note(ctx, "Clients/_Index.md", "CLIENT rules")
+      note(ctx, "Clients/Acme/A.md", "a")
+      note(ctx, "Other/_index.md", "OTHER rules")
+      assert {text, %{"index" => index}} = call(ctx, "list_folder", %{"folder" => "Clients/Acme"})
+      assert index =~ ~r/Clients\/_Index\.md.*CLIENT rules.*TOP rules/s
+      refute index =~ "OTHER"
+      assert String.starts_with?(text, index)
+      assert text =~ "Clients/Acme/A.md"
+    end
+
+    test "an empty index counts as missing", ctx do
+      note(ctx, "_index.md", "TOP rules")
+      note(ctx, "A/_index.md", "\n  \n")
+      note(ctx, "A/n.md", "n")
+      assert {_, %{"index" => index}} = call(ctx, "list_folder", %{"folder" => "A"})
+      refute index =~ "A/_index.md"
+      assert index =~ "TOP rules"
+    end
+
+    test "a long index is cut at a line end and says so", ctx do
+      note(ctx, "_index.md", Enum.map_join(1..2_000, "\n", &"line #{&1}"))
+      assert {_, %{"index" => index}} = call(ctx, "list_folder", %{})
+      assert byte_size(index) < 4_400
+      assert index =~ ~r/\nline \d+\nCut here\. Read the rest with read_notes\./
+    end
+
+    test "all indexes together stay under the reply limit", ctx do
+      for path <- ~w(_index.md A/_index.md A/B/_index.md A/B/C/_index.md),
+          do: note(ctx, path, String.duplicate("word word\n", 600))
+
+      assert {_, %{"index" => index}} = call(ctx, "list_folder", %{"folder" => "A/B/C"})
+      assert byte_size(index) <= 8_600
+    end
+
+    test "only the first page carries it", ctx do
+      note(ctx, "_index.md", "TOP rules")
+      for n <- 1..3, do: note(ctx, "n#{n}.md", "x")
+
+      assert {_, %{"next_cursor" => cursor, "index" => _}} =
+               call(ctx, "list_folder", %{"limit" => 1})
+
+      assert is_binary(cursor)
+      {text, page} = call(ctx, "list_folder", %{"limit" => 1, "cursor" => cursor})
+      refute Map.has_key?(page, "index")
+      refute text =~ "TOP rules"
+    end
+  end
+
+  describe "saves" do
+    setup ctx do
+      note(ctx, "_index.md", "TOP rules")
+      note(ctx, "Clients/_index.md", "CLIENT rules")
+      :ok
+    end
+
+    test "a new note gets the closest index alone", ctx do
+      for {tool, args} <- [
+            {"write_note", %{"path" => "Clients/Acme/New.md", "content" => "x"}},
+            {"create_note",
+             %{"title" => "T", "content" => "x", "suggested_folder" => "Clients/Acme"}},
+            {"append_to_note", %{"path" => "Clients/Acme/App.md", "text" => "x"}}
+          ] do
+        {text, %{"index" => index}} = call(ctx, tool, args)
+        assert index =~ "CLIENT rules", tool
+        assert index =~ "Check the note fits it", tool
+        refute index =~ "TOP rules", tool
+        assert text =~ index, tool
+      end
+    end
+
+    test "an append to a note that exists asks where the text belongs", ctx do
+      note(ctx, "Clients/Acme.md", "a")
+
+      {_, %{"index" => index}} =
+        call(ctx, "append_to_note", %{"path" => "Clients/Acme.md", "text" => "b"})
+
+      assert index =~ "CLIENT rules"
+      assert index =~ "remove it here"
+    end
+
+    test "replacing a note, or saving an index, says nothing", ctx do
+      {_, %{"content_hash" => hash}} =
+        call(ctx, "write_note", %{"path" => "Clients/B.md", "content" => "x"})
+
+      for args <- [
+            %{"path" => "Clients/B.md", "content" => "y", "base_hash" => hash},
+            %{"path" => "Clients/New/_index.md", "content" => "rules"}
+          ] do
+        {_, saved} = call(ctx, "write_note", args)
+        refute Map.has_key?(saved, "index")
+      end
+    end
+
+    test "a save that makes a folder names the ones already beside it", ctx do
+      note(ctx, "Clients/Birch/a.md", "a")
+
+      Engram.Repo.with_tenant!(ctx.user.id, fn ->
+        Engram.Repo.update_all(Engram.Folders.Folder,
+          set: [inserted_at: ~U[2026-01-01 00:00:00.000000Z]]
+        )
+      end)
+
+      {_, %{"index" => index}} =
+        call(ctx, "write_note", %{"path" => "Clients/birch co/2026/n.md", "content" => "x"})
+
+      assert index =~ "This made a new folder. Folders already in Clients: Birch."
+
+      {_, %{"index" => index}} =
+        call(ctx, "write_note", %{"path" => "Clients/Birch/b.md", "content" => "x"})
+
+      refute index =~ "new folder"
+    end
+
+    test "stays at 2 KB", ctx do
+      note(ctx, "Big/_index.md", String.duplicate("word word\n", 2_000))
+
+      {_, %{"index" => index}} =
+        call(ctx, "write_note", %{"path" => "Big/a.md", "content" => "x"})
+
+      assert byte_size(index) <= 2_400
+    end
+  end
+
+  test "another user's index is never shown", ctx do
+    other = insert(:user)
+    {:ok, other} = Engram.Crypto.ensure_user_dek(other)
+    {:ok, vault, _} = Engram.Vaults.register_vault(other, "Main", Ecto.UUID.generate())
+    note(%{user: other, vault: vault}, "_index.md", "THEIRS")
+    {text, _} = call(ctx, "list_folder", %{})
+    refute text =~ "THEIRS"
+  end
+
+  test "a failed index read keeps the reply" do
+    reply = {:ok, "Note saved: a.md", %{"path" => "a.md"}}
+    vault = %{id: Ecto.UUID.generate()}
+    # Not a user: every read fails.
+    assert Engram.MCP.VaultIndex.add(reply, "write_note", %{}, vault, %{}) == reply
+  end
+
+  test "with the flag off nothing changes", ctx do
+    note(ctx, "_index.md", "TOP rules")
+    on = Tools.wire_list()
+    Engram.ServiceConfig.put_override(:mcp_vault_index, false)
+    off = Tools.wire_list()
+    assert {text, page} = call(ctx, "list_folder", %{})
+    refute Map.has_key?(page, "index")
+    refute text =~ "TOP rules"
+
+    size = fn tools ->
+      Enum.sum_by(
+        tools,
+        &(String.length(&1["description"]) + String.length(Jason.encode!(&1["inputSchema"])))
+      )
+    end
+
+    assert on != off
+    # The model-facing text has no room left (`Engram.MCP.ToolsBudgetTest`).
+    assert size.(on) <= size.(off)
+    refute inspect(off, limit: :infinity, printable_limit: :infinity) =~ "after its index"
+  end
+end

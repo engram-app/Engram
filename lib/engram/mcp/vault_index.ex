@@ -1,0 +1,268 @@
+defmodule Engram.MCP.VaultIndex do
+  @moduledoc """
+  A folder's index: an ordinary note named `_index.md` that says, in the user's
+  own words, what belongs in that folder and those below it, and how notes
+  there are written. The closest one wins. Engram checks nothing in it.
+
+  AI rarely opens one unasked, so the replies where it matters carry it:
+  `list_vaults` the first paragraph of each vault's top index, `list_folder`
+  every index that applies, a save the closest one.
+
+  Added after the call's transaction has ended (`EngramWeb.McpController`), to
+  a reply that is already complete, so no failure here can undo a save or cost
+  the caller its reply. In the text and in `structuredContent`: some clients
+  show the model only one of them.
+
+  Behind the `mcp_vault_index` flag, default off.
+  """
+
+  alias Engram.Folders.Rows
+  alias Engram.Logger.Metadata
+  alias Engram.Notes
+  alias Engram.Notes.Frontmatter
+  alias Engram.Notes.PathSanitizer
+  alias Engram.Repo
+  alias Engram.Text
+
+  require Logger
+
+  # Lookups by path are exact, so the spellings people use are asked for.
+  @names ~w(_index.md _Index.md _INDEX.md)
+  # Shared by the vaults of one list: ten can each say 600 characters. Measured
+  # 2026-12-26 (24 notes, 5 vaults): one line places the plain ones, the
+  # awkward ones need the sentences that say what goes where, and a cut at 300
+  # lost some of those. So a few vaults show all they wrote.
+  @purpose_chars 6_000
+  # Every save pays for its index, so a save gets the closest one, shorter.
+  @save_bytes 2_000
+  @index_bytes 4_000
+  @reply_bytes 8_000
+  # Read at most this much stored text, and this many levels and vaults: one
+  # statement per call, one per vault for `list_vaults`.
+  @read_bytes 256_000
+  @levels 12
+  @vaults 20
+  # A folder row this young was made by the call that just ended.
+  @new_folder_s 10
+  @folders 40
+
+  @spec enabled?() :: boolean()
+  def enabled?, do: Engram.ServiceConfig.get(:mcp_vault_index, false) == true
+
+  @doc "Adds the index to the `reply` of `tool`, or returns it unchanged."
+  @spec add(term(), String.t(), map(), term(), map()) :: term()
+  def add({:ok, text, structured} = reply, tool, user, scope, args) when is_map(structured) do
+    if enabled?(), do: put(tool, text, structured, user, scope, args) || reply, else: reply
+  rescue
+    error ->
+      Logger.error(
+        "mcp vault index failed",
+        Metadata.with_category(:error, :http,
+          tool: tool,
+          reason_label: Engram.Telemetry.error_kind(error)
+        )
+      )
+
+      reply
+  end
+
+  def add(reply, _tool, _user, _scope, _args), do: reply
+
+  defp put("list_vaults", text, %{"vaults" => rows} = structured, user, vaults, _args) do
+    purposes =
+      for vault <- Enum.take(vaults, @vaults),
+          [%{text: index} | _] <- [indexes(user, vault, "")],
+          purpose = purpose(index),
+          into: %{},
+          do: {to_string(vault.id), purpose}
+
+    if purposes != %{} do
+      share = share(Enum.map(purposes, fn {_id, purpose} -> String.length(purpose) end))
+      purposes = Map.new(purposes, fn {id, purpose} -> {id, shorten(purpose, share)} end)
+
+      rows =
+        Enum.map(rows, fn row ->
+          case Map.fetch(purposes, row["id"]) do
+            {:ok, purpose} -> Map.put(row, "purpose", purpose)
+            :error -> row
+          end
+        end)
+
+      lines = for %{"purpose" => purpose} = row <- rows, do: "- **#{row["name"]}**: #{purpose}"
+      text = Enum.join([text, "", "What each vault is for:" | lines], "\n")
+      {:ok, text, %{structured | "vaults" => rows}}
+    end
+  end
+
+  defp put("list_folder", _text, _structured, _user, _vault, %{"cursor" => cursor})
+       when is_binary(cursor),
+       do: nil
+
+  defp put("list_folder", text, structured, user, vault, args) do
+    folder = args["folder"] || ""
+
+    case indexes(user, vault, folder) do
+      [] ->
+        nil
+
+      found ->
+        index = render(found, @index_bytes, @reply_bytes)
+        {:ok, index <> "\n\n" <> text, Map.put(structured, "index", index)}
+    end
+  end
+
+  defp put(tool, text, %{"path" => path} = structured, user, vault, args)
+       when tool in ~w(create_note write_note append_to_note) do
+    with ask when is_binary(ask) <- ask(tool, structured, args),
+         false <- Path.basename(path) in @names,
+         [closest | _] <- indexes(user, vault, folder_of(path)) do
+      index =
+        beside(user, vault, folder_of(path)) <>
+          ask <> "\n\n" <> render([closest], @save_bytes, @save_bytes)
+
+      {:ok, text <> "\n\n" <> index, Map.put(structured, "index", index)}
+    else
+      _ -> nil
+    end
+  end
+
+  defp put(_tool, _text, _structured, _user, _scope, _args), do: nil
+
+  @fits "This folder's index is below. Check the note fits it."
+
+  defp ask("append_to_note", %{"created" => false}, _args),
+    do:
+      "This folder's index is below. If the text belongs in another note, move it: " <>
+        "remove it here too."
+
+  # With a base_hash the call replaced a note that was already placed.
+  defp ask("write_note", _structured, %{"base_hash" => hash}) when hash not in [nil, ""], do: nil
+  defp ask(_tool, _structured, _args), do: @fits
+
+  # A save that made a folder names the ones already there: AI invents
+  # `contacts` beside a `Contacts` it never looked for.
+  defp beside(user, vault, folder) do
+    since = DateTime.add(DateTime.utc_now(), -@new_folder_s)
+
+    found =
+      Repo.with_tenant!(user.id, fn ->
+        Rows.beside_new(user, vault.id, folder, since, @folders)
+      end)
+
+    case found do
+      nil ->
+        ""
+
+      {parent, names} ->
+        "This made a new folder. Folders already in #{if parent == "", do: "the vault", else: parent}: " <>
+          Enum.join(Enum.sort(names), ", ") <> ".\n"
+    end
+  end
+
+  # The indexes that apply to `folder`, closest first, blank ones left out.
+  defp indexes(user, vault, folder) do
+    paths = for level <- levels(folder), name <- @names, do: Path.join(level, name)
+
+    for {path, fetch} <- Notes.get_notes_within(user, vault, paths, @read_bytes),
+        text = index_text(fetch.()),
+        do: %{path: path, text: text}
+  end
+
+  # The folder, then each one above it, then the vault's top.
+  defp levels(folder) do
+    parts = folder |> PathSanitizer.sanitize() |> String.split("/", trim: true)
+
+    length(parts)..0//-1
+    |> Enum.map(&(parts |> Enum.take(&1) |> Enum.join("/")))
+    |> then(&(Enum.take(&1, @levels) ++ [""]))
+    |> Enum.uniq()
+  end
+
+  defp index_text(:over_budget), do: "Too long to show here. Read it with read_notes."
+
+  defp index_text(%{content: content}) when is_binary(content) do
+    {_frontmatter, body} = Frontmatter.split(content)
+    body = String.trim(body)
+    if body != "", do: body
+  end
+
+  defp index_text(_none), do: nil
+
+  # The first paragraph that is not a heading, on one line.
+  defp purpose(index) do
+    index
+    |> String.split(~r/\R\s*\R/, trim: true)
+    |> Enum.find_value(fn block ->
+      line =
+        block
+        |> String.split(~r/\R/, trim: true)
+        |> Enum.reject(&String.starts_with?(&1, "#"))
+        |> Enum.map_join(" ", &String.trim/1)
+
+      if line != "", do: line
+    end)
+  end
+
+  # The most each may show so that all fit: what a short one leaves goes to
+  # the longer ones.
+  defp share(lengths) do
+    lengths
+    |> Enum.sort()
+    |> Enum.reduce({@purpose_chars, length(lengths), 0}, fn size, {left, count, _share} ->
+      share = div(left, count)
+      {left - min(size, share), count - 1, share}
+    end)
+    |> elem(2)
+  end
+
+  # At the end of a sentence where there is one.
+  defp shorten(purpose, max) do
+    kept = Text.truncate(purpose, max)
+
+    cond do
+      kept == purpose -> purpose
+      match = Regex.run(~r/^.*[.!?。](?=\s|$)/su, kept) -> hd(match) <> " ..."
+      true -> kept <> "..."
+    end
+  end
+
+  defp render(found, each, total) do
+    {parts, _left} =
+      Enum.flat_map_reduce(found, total, fn index, left ->
+        text = cut(index.text, min(each, left))
+        part = "Index for #{where(index.path)} (#{index.path}):\n#{text}"
+        if left > 0, do: {[part], left - byte_size(text)}, else: {:halt, left}
+      end)
+
+    Enum.join(parts, "\n\n")
+  end
+
+  defp where(path) do
+    case folder_of(path) do
+      "" -> "the whole vault"
+      folder -> folder
+    end
+  end
+
+  defp cut(text, max) when byte_size(text) <= max, do: text
+
+  defp cut(text, max) do
+    head = binary_part(text, 0, max)
+
+    kept =
+      case :binary.matches(head, "\n") do
+        # One long line: codepoints are at most 4 bytes.
+        [] -> Text.truncate(text, div(max, 4))
+        ends -> binary_part(head, 0, ends |> List.last() |> elem(0))
+      end
+
+    kept <> "\nCut here. Read the rest with read_notes."
+  end
+
+  defp folder_of(path) do
+    case Path.dirname(path) do
+      "." -> ""
+      folder -> folder
+    end
+  end
+end

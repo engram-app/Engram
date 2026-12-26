@@ -25,6 +25,7 @@ defmodule EngramWeb.McpController do
   alias Engram.MCP.Skills
   alias Engram.MCP.ToolError
   alias Engram.MCP.Tools
+  alias Engram.MCP.VaultIndex
   alias Engram.Vaults.SeqGate
   alias EngramWeb.LargeJson
   alias EngramWeb.OAuthMetadata
@@ -1468,7 +1469,9 @@ defmodule EngramWeb.McpController do
 
   @doc false
   def run_tool_handler(tool, user, vault, args) do
-    case call_handler(tool, user, vault, args) do
+    case tool
+         |> call_handler(user, vault, args)
+         |> VaultIndex.add(tool.name, user, vault, args) do
       {:ok, text} ->
         text = deprecation_note(tool, text)
 

@@ -732,6 +732,57 @@ defmodule Engram.Folders.Rows do
   @spec ids_at(map(), Ecto.UUID.t(), [String.t()]) :: [Ecto.UUID.t()]
   def ids_at(user, vault_id, folders), do: roots(user, vault_id, folders)
 
+  @doc """
+  The folders that sat beside a folder a write created since `since`: `{parent
+  path, names}`, at most `limit`, for the topmost such folder on the way to
+  `path`; nil when every one is older. Index probes only, never a scan of the
+  vault's folders. Runs inside the caller's tenant transaction.
+  """
+  @spec beside_new(map(), Ecto.UUID.t(), String.t(), DateTime.t(), pos_integer()) ::
+          {String.t(), [String.t()]} | nil
+  def beside_new(user, vault_id, path, since, limit) do
+    paths = prefixes(path)
+    ids = ids_by_path(user, vault_id, paths)
+    known = ids |> Map.values() |> Enum.reject(&is_nil/1)
+
+    new =
+      from(f in scoped(user.id, vault_id),
+        where: f.id in ^known and f.inserted_at >= ^since,
+        select: {f.id, f.parent_id}
+      )
+      |> Repo.all(prepare: :unnamed)
+      |> Map.new()
+
+    with top when is_binary(top) <- Enum.find(paths, &is_map_key(new, ids[&1])),
+         [_ | _] = names <- names_under(user, vault_id, new[ids[top]], Map.keys(new), limit),
+         do: {parent_path(top), names},
+         else: (_none -> nil)
+  end
+
+  defp names_under(user, vault_id, parent_id, except, limit) do
+    under =
+      if parent_id,
+        do: dynamic([f], f.parent_id == ^parent_id),
+        else: dynamic([f], is_nil(f.parent_id) and f.id != ^root_id(vault_id))
+
+    rows =
+      from(f in scoped(user.id, vault_id),
+        where: ^under,
+        where: is_nil(f.deleted_at) and f.id not in ^except,
+        order_by: f.id,
+        limit: ^limit,
+        select: %{
+          id: f.id,
+          dek_version: f.dek_version,
+          ct: f.name_ciphertext,
+          nonce: f.name_nonce
+        }
+      )
+      |> Repo.all(prepare: :unnamed)
+
+    for {:ok, name} <- decrypt_names(dek!(user), rows), do: name
+  end
+
   defp roots(user, vault_id, folders) do
     user
     |> ids_by_path(vault_id, folders)
