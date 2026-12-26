@@ -5,19 +5,21 @@ defmodule Engram.MCP.FolderOverview do
   tags and properties in use and how many notes carry them, and how notes are
   named. Facts only; it suggests no rule.
 
-  Its cost does not grow with the folder: notes are judged by the newest
-  200, found by the vault's recency index, and folders come from the map
-  `list_folder` already caches. Properties come from the search index, so a
-  note edited a moment ago can be missing from them.
+  Notes are judged by the newest 200, and folders come from the map
+  `list_folder` already caches. A large folder whose notes are all old costs
+  more: the recency index is walked past every newer note of the vault.
+  Properties come from the search index, so a note edited a moment ago can be
+  missing from them.
   """
 
   import Ecto.Query, only: [dynamic: 2]
 
   alias Engram.Folders.Rows
+  alias Engram.MCP.FieldTable
   alias Engram.Notes
   alias Engram.Notes.FieldCatalog
   alias Engram.Repo
-  alias Engram.Text
+  alias Engram.Vector.Qdrant
 
   @notes 200
   @names 20
@@ -25,15 +27,12 @@ defmodule Engram.MCP.FolderOverview do
   @properties 30
   @values 8
   @value_chars 60
-  @folder_lines 200
   @index_lines 100
   @levels 2
   # Folders side by side past this are alike (one per client, one per month):
   # a few stand for the rest.
   @siblings 12
   @examples 5
-  # As a search scope (`Engram.Vector.Qdrant.max_ids/0`).
-  @scope_folders 2_048
 
   @doc """
   The overview of `folder` ("" = the vault) as text. `folders` is every folder
@@ -68,9 +67,13 @@ defmodule Engram.MCP.FolderOverview do
 
   defp newest(user, vault, folder) do
     ids =
-      Repo.with_tenant!(user.id, fn -> Rows.subtree_refs(user, vault.id, [folder]) end)
-      |> Enum.take(@scope_folders)
-      |> Enum.map(& &1.id)
+      Repo.with_tenant!(user.id, fn ->
+        # As many as a search scope takes, shallowest first.
+        case Rows.ids_by_path(user, vault.id, [folder])[folder] do
+          nil -> []
+          root -> Rows.descendant_ids(vault.id, root, Qdrant.max_ids(), user_id: user.id)
+        end
+      end)
 
     if ids == [], do: [], else: recent(user, vault, where: dynamic([n], n.folder_ref_id in ^ids))
   end
@@ -110,7 +113,7 @@ defmodule Engram.MCP.FolderOverview do
 
       Enum.join(
         ["**Folders:** #{length(paths)}, with the notes in and below each"] ++
-          capped(tree, @folder_lines) ++ own_index(paths, indexed),
+          tree ++ own_index(paths, indexed),
         "\n"
       )
     end
@@ -185,39 +188,20 @@ defmodule Engram.MCP.FolderOverview do
     fields = Enum.reject(fields, &(&1.name == "tags"))
 
     if fields != [] do
-      rows =
-        for f <- Enum.take(fields, @properties),
-            do:
-              "| #{cell(f.name)} | #{f.note_count} | #{Enum.join(f.kinds, ", ")} | #{in_use(f)} |"
-
+      rows = for f <- Enum.take(fields, @properties), do: FieldTable.row(f, @values, @value_chars)
       rest = length(fields) - @properties
 
       Enum.join(
         [
           "**Properties**, of #{read} notes:",
           "",
-          "| Name | Notes | Kinds | In use |",
-          "|---|---|---|---|"
+          "| Name | Kinds | Notes | Range | In use |",
+          "|---|---|---|---|---|"
         ] ++
           rows ++ if(rest > 0, do: ["", "#{rest} more properties."], else: []),
         "\n"
       )
     end
-  end
-
-  defp in_use(field) do
-    range =
-      for %{min: min, max: max} <- [field.number_range, field.date_range], do: "#{min} to #{max}"
-
-    values = Enum.map(field.values, &"#{cell(&1.value)} (#{&1.count})")
-    Enum.join(range ++ values, ", ")
-  end
-
-  # User text inside a table cell.
-  defp cell(value) do
-    short = Text.truncate(value, @value_chars)
-    short = if short == value, do: short, else: short <> "..."
-    short |> String.replace(~r/\s+/, " ") |> String.replace("|", "\\|")
   end
 
   defp name_lines([]), do: nil

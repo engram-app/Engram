@@ -40,7 +40,10 @@ defmodule Engram.MCP.NewProperties do
   # A longer value is a sentence, not a choice.
   @value_chars 60
   @distinct 64
-  @count_to 50
+  # Enough to tell reused values from one-offs; more would cost every save.
+  @count_to 10
+  # New values looked up for one save.
+  @asked 500
 
   # `(SELECT ... LIMIT 1) IS NOT NULL`, not EXISTS: the planner may answer an
   # EXISTS by hashing every row of the vault.
@@ -137,15 +140,26 @@ defmodule Engram.MCP.NewProperties do
       })
 
     named = Map.new(FrontmatterKeys.named(), fn {name, id} -> {id, Atom.to_string(name)} end)
-    own = Map.new(ids, fn {hmac, id} -> {id, flat.names[hmac]} end)
-    texts = Map.new(tags ++ strings(values), &{&1, true}) |> Map.keys()
+    own = own_names(ctx, values, ids)
 
     %{
       ids: rows |> Enum.map(& &1.key_id) |> Enum.uniq() |> Map.new(&{&1, own[&1] || named[&1]}),
       unknown: for({hmac, name} <- flat.names, not is_map_key(ids, hmac), do: name),
-      rows: for(%{h: h, key_id: id} when is_binary(h) <- rows, do: {id, h}),
-      texts: texts
+      rows: for(%{h: h, key_id: id} when is_binary(h) <- rows, do: {id, h}) |> Enum.uniq(),
+      texts: Enum.uniq(tags ++ strings(values))
     }
+  end
+
+  # `%{property id => the name the note writes}`: `date` is stored as `created`.
+  defp own_names(ctx, values, ids) do
+    for {key, value} <- values,
+        flat = FlatFields.from_values(%{key => value}, ctx.fk),
+        %{key_id: id} <-
+          flat
+          |> FlatFields.put_key_ids(ids)
+          |> FlatFields.attr_rows(%{id: nil, user_id: nil, vault_id: nil}),
+        reduce: %{},
+        do: (acc -> Map.put_new(acc, id, key))
   end
 
   defp strings(values) do
@@ -173,12 +187,12 @@ defmodule Engram.MCP.NewProperties do
 
   defp names(ctx, folder, new) do
     beside = beside(ctx, folder)
+    new = Enum.take(new, @names)
+    alike = alike_names(ctx, new)
 
     lines =
-      for name <- Enum.take(new, @names),
-          alike <- [alike_name(ctx, name)],
-          alike || beside != [] do
-        "- property `#{shown(name)}`" <> if(alike, do: ", like `#{alike}` in use", else: "")
+      for name <- new, alike[name] || beside != [] do
+        "- property `#{shown(name)}`" <> like(alike[name])
       end
 
     if lines != [] and beside != [],
@@ -186,21 +200,28 @@ defmodule Engram.MCP.NewProperties do
       else: lines
   end
 
-  defp alike_name(ctx, name) do
-    spellings = spellings(name)
-    ids = FrontmatterKeys.lookup(ctx.user.id, Enum.map(spellings, &FilterId.key_hmac(ctx.fk, &1)))
+  defp like(nil), do: ""
+  defp like(text), do: ", like `#{shown(text)}` in use"
+
+  # `%{name => another spelling of it that the vault uses}`.
+  defp alike_names(ctx, names) do
+    pairs =
+      for name <- names,
+          other <- spellings(name),
+          do: {name, other, FilterId.key_hmac(ctx.fk, other)}
+
+    ids = FrontmatterKeys.lookup(ctx.user.id, Enum.map(pairs, &elem(&1, 2)))
     named = Map.new(FrontmatterKeys.named(), fn {name, id} -> {Atom.to_string(name), id} end)
 
-    by_id =
-      for spelling <- spellings,
-          id = named[spelling] || ids[FilterId.key_hmac(ctx.fk, spelling)],
-          into: %{},
-          do: {id, spelling}
+    found =
+      for {name, other, hmac} <- pairs, id = named[other] || ids[hmac], do: {name, other, id}
 
-    case known_keys(ctx, Map.keys(by_id)) do
-      [id | _] -> by_id[id]
-      [] -> nil
-    end
+    known = known_keys(ctx, found |> Enum.map(&elem(&1, 2)) |> Enum.uniq())
+
+    for {name, other, id} <- found,
+        id in known,
+        reduce: %{},
+        do: (acc -> Map.put_new(acc, name, other))
   end
 
   # The properties the folder's newest notes have.
@@ -228,25 +249,27 @@ defmodule Engram.MCP.NewProperties do
   defp values(ctx, saved, known) do
     by_id =
       ctx
-      |> new_values(Enum.filter(saved.rows, fn {id, _h} -> id in known end))
-      |> Enum.map(fn {id, h} -> {id, Enum.find(saved.texts, &(hash(ctx, id, &1) == h))} end)
+      |> new_values(
+        saved.rows
+        |> Enum.filter(fn {id, _h} -> id in known end)
+        |> Enum.take(@asked)
+      )
+      |> name_values(ctx, saved.texts)
       |> Enum.filter(fn {_id, text} -> text && String.length(text) <= @value_chars end)
       |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
       |> Enum.sort()
       |> Enum.take(@properties)
+      |> Enum.map(fn {id, texts} -> {id, Enum.take(texts, @names)} end)
 
     if by_id == [] do
       []
     else
       in_use = in_use(ctx, Enum.map(by_id, &elem(&1, 0)))
+      alike = alike_values(ctx, by_id)
 
-      for {id, texts} <- by_id,
-          text <- Enum.take(texts, @names),
-          alike <- [alike_value(ctx, id, text)],
-          alike || in_use[id] do
-        "- `#{saved.ids[id]}: #{shown(text)}`" <>
-          if(alike, do: ", like `#{alike}` in use", else: "") <>
-          if(in_use[id], do: ". In use: #{in_use[id]}", else: "")
+      for {id, texts} <- by_id, text <- texts, alike[{id, text}] || in_use[id] do
+        "- `#{shown(saved.ids[id])}: #{shown(text)}`" <>
+          like(alike[{id, text}]) <> if(in_use[id], do: ". In use: #{in_use[id]}", else: "")
       end
     end
   end
@@ -254,13 +277,37 @@ defmodule Engram.MCP.NewProperties do
   defp new_values(_ctx, []), do: []
   defp new_values(ctx, rows), do: rows -- known_values(ctx, rows)
 
-  defp alike_value(ctx, id, text) do
-    by_hash = text |> spellings() |> Map.new(&{hash(ctx, id, &1), &1})
+  # Each text is hashed once per way of hashing, never once per value.
+  defp name_values(rows, ctx, texts) do
+    by_hash =
+      for id <- rows |> Enum.map(&elem(&1, 0)) |> Enum.uniq_by(&hash_kind/1),
+          text <- texts,
+          into: %{},
+          do: {hash(ctx, id, text), text}
 
-    case known_values(ctx, for({h, _text} <- by_hash, do: {id, h})) do
-      [{_id, h} | _] -> by_hash[h]
-      [] -> nil
-    end
+    for {id, h} <- rows, do: {id, by_hash[h]}
+  end
+
+  defp hash_kind(id) do
+    if id in [FrontmatterKeys.named_id(:tags), FrontmatterKeys.named_id(:type)],
+      do: id,
+      else: :value
+  end
+
+  # `%{{property id, value} => another spelling of it that the vault uses}`.
+  defp alike_values(ctx, by_id) do
+    tried =
+      for {id, texts} <- by_id,
+          text <- texts,
+          other <- spellings(text),
+          do: {{id, text}, other, {id, hash(ctx, id, other)}}
+
+    known = ctx |> known_values(Enum.map(tried, &elem(&1, 2))) |> MapSet.new()
+
+    for {value, other, row} <- tried,
+        MapSet.member?(known, row),
+        reduce: %{},
+        do: (acc -> Map.put_new(acc, value, other))
   end
 
   # `%{property id => its values, most used first}`, for those with a fixed set.
@@ -296,6 +343,8 @@ defmodule Engram.MCP.NewProperties do
 
   defp known_keys(ctx, ids),
     do: Repo.query!(@known_keys_sql, [ctx.id, ids]).rows |> List.flatten()
+
+  defp known_values(_ctx, []), do: []
 
   defp known_values(ctx, rows) do
     {ids, hashes} = Enum.unzip(rows)
