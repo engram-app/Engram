@@ -27,9 +27,16 @@ defmodule Engram.Workers.AccountDeletedEmailTest do
   defp restore(key, nil), do: Application.delete_env(:engram, key)
   defp restore(key, value), do: Application.put_env(:engram, key, value)
 
-  # A window long enough to outlive the test, holding one send, already taken.
+  # One send, already taken. Windows start at multiples of their length on the
+  # wall clock, so a 10-minute one could roll over mid-test. This one rolls over
+  # in 2033.
   defp fill_pacer do
-    Application.put_env(:engram, :email_send_rate, limit: 1, scale_ms: 600_000, max_wait_ms: 0)
+    Application.put_env(:engram, :email_send_rate,
+      limit: 1,
+      scale_ms: 1_000_000_000_000,
+      max_wait_ms: 0
+    )
+
     _ = SendRate.await()
     assert {:error, {:rate_limited, nil}} = SendRate.await()
   end
