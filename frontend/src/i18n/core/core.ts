@@ -1,4 +1,4 @@
-// i18n-core 907195dc
+// i18n-core 4ff8b053
 // The translategemma pipeline shared by the web app, the Obsidian plugin and the
 // marketing site: prompts, the checks an answer must pass, and catalog state.
 // Canonical copy: engram-app/Engram frontend/src/i18n/core/. The other repos
@@ -66,7 +66,13 @@ const PLACEHOLDER = /\{[^{}]+\}/gu;
 // `<name attrs>`, `</name>`, `<name />` in rich-text copy.
 const TAG = /<(?<close>\/?)(?<name>[a-zA-Z][\w-]*)\b(?<attrs>[^>]*?)(?<self>\/?)>/gu;
 const NUMBERED = /<\/?\d+\s*\/?>|\{\d+\}/u;
-const LITERAL = /`[^`]+`|https?:\/\/\S+|[\w.+-]+@[\w-]+\.[\w.]+/gu;
+// Copied verbatim: code spans, URLs (a bare "http://" too) and addresses. A URL
+// stops before the sentence's punctuation, which each language writes its own way
+// ("http://，"): counting it rejected every correct answer (Engram-obsidian#812).
+const LITERAL = /`[^`]+`|https?:\/\/(?:\S*[^\s.,;:!?'")\]”’»…])?|[\w.+-]+@[\w-]+\.[\w.]*\w/gu;
+// A URL or address must not run on: "page.pages" and "page-login.example" are
+// other sites.
+const RUNS_ON = /^(?:[\w/~=&%#@]|[.:?-]\w)/u;
 const CJK_STOP = /(?<stop>[。！？])\s+/gu;
 // Labels lead with an emoji or a mark ("🔄 Sync Center", "✓ {count} synced"); the
 // model sometimes drops one, or pastes a glossary term's emoji into a sentence.
@@ -321,6 +327,17 @@ const LOANWORDS: Record<string, readonly string[]> = {
 	zh: ["bug", "markdown"],
 };
 
+function copied(lit: string, out: string): boolean {
+	if (lit.startsWith("`")) {
+		return out.includes(lit);
+	}
+	// A hyphen cannot start a host: "https://-Adresse" is a German compound.
+	return out
+		.split(lit)
+		.slice(1)
+		.some((rest) => !RUNS_ON.test(rest) || (lit.endsWith("://") && rest.startsWith("-")));
+}
+
 // True when any of `texts` (a source, and the source without its tokens and
 // brands) reads as one listed phrase: "Obsidian Sync" whole, "Feedback" alone.
 function isLoanword(code: string, ...texts: string[]): boolean {
@@ -484,6 +501,8 @@ function translator<T extends string>(profile: Profile<T>) {
 			// "<Claude>", "<보유한>": brackets around a word in copy that has no tags.
 			out = out.replace(/<(?<word>[^<>/\s][^<>]{0,40})>/gu, "$<word>");
 		}
+		// "{附件}": braces around a translated word. No placeholder is non-ASCII.
+		out = out.replace(/\{(?<word>[^{}]*[^\x20-\x7e][^{}]*)\}/gu, "$<word>");
 		// "*Backend* Engram": emphasis the source never asked for shows as literal stars.
 		if (!src.includes("*")) {
 			out = out.replace(/\*(?<word>[^*\s](?:[^*]*[^*\s])?)\*/gu, "$<word>");
@@ -521,7 +540,7 @@ function translator<T extends string>(profile: Profile<T>) {
 			// A plural sample ("2 of {indexed} notes") came back as "{indexed} of {indexed}".
 			numbers: !numbers(src, true).every((n) => numbers(out).includes(n)),
 			newlines: out.split("\n").length !== src.split("\n").length,
-			literal: !(src.match(LITERAL) ?? []).every((lit) => out.includes(lit)),
+			literal: !(src.match(LITERAL) ?? []).every((lit) => copied(lit, out)),
 			brand: !brands.every((b) => !hasBrand(src, b) || hasBrand(out, b, true)),
 			// Both ways: a label keeps its emoji, and a sentence does not gain one.
 			symbols: symbols(src) !== symbols(out),

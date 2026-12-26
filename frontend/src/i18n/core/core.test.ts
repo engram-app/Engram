@@ -245,6 +245,46 @@ describe("problems", () => {
 	});
 });
 
+describe("URL literals", () => {
+	const src = "This uses http://, so switch to https://.";
+
+	it("leaves the sentence's punctuation out of a URL", () => {
+		expect(tr.problems(src, "这里使用 http://，请改用 https://。", "zh")).toEqual([]);
+	});
+
+	it("still requires the URL itself, bare scheme included", () => {
+		expect(tr.problems(src, "这里使用 http，请改用 https://。", "zh")).toContain("literal");
+		expect(tr.problems("Switch to https:// now", "请立即切换", "zh")).toContain("literal");
+		expect(tr.problems("Open http://127.0.0.1:4000.", "打开 http://127.0.0.1。", "zh")).toContain(
+			"literal",
+		);
+	});
+});
+
+describe("URL literals that run on", () => {
+	it("rejects another site that starts with the same URL", () => {
+		const src = "Sign up at https://app.engram.page.";
+		for (const url of ["https://app.engram.pages", "https://app.engram.page-login.example"]) {
+			expect(tr.problems(src, `请在 ${url} 注册。`, "zh")).toContain("literal");
+		}
+	});
+
+	it("leaves the punctuation out of an address or a quoted URL", () => {
+		expect(tr.problems("Write to me@engram.page.", "请发邮件至 me@engram.page。", "zh")).toEqual(
+			[],
+		);
+		expect(
+			tr.problems("Open “https://engram.page” now.", "现在打开「https://engram.page」。", "zh"),
+		).toEqual([]);
+	});
+});
+
+describe("braced words", () => {
+	it("drops braces the model put around a translated word, keeps placeholders", () => {
+		expect(tr.cleanOutput("{count} files", "{count} 個 {附件}", "zh")).toBe("{count} 個 附件");
+	});
+});
+
 describe("isBrandOnly", () => {
 	it("is true when nothing but brands, placeholders and punctuation remains", () => {
 		expect(tr.isBrandOnly("Pro")).toBe(true);
