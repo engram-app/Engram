@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.130.1](https://github.com/engram-app/Engram/compare/0.130.0...0.130.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **index:** let a rebuild with parked notes finish ([#3370](https://github.com/engram-app/Engram/issues/3370)) ([99cdd02](https://github.com/engram-app/Engram/commit/99cdd024859438e63121d7ba4d675c6bf2f74a46))
+
 ## [0.130.0](https://github.com/engram-app/Engram/compare/0.129.0...0.130.0) (2026-12-25)
 
 
