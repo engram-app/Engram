@@ -47,7 +47,8 @@ defmodule Engram.MCP.SkillsTest do
     # Values, reply fields and file names the text also puts in code style, and
     # `overview`, which is listed with `mcp_vault_index` on only.
     other = ~w(keyword content_hash next_cursor overview _index.md _templates
-      _skills _skills/<name>.md name description ~/.claude/skills .claude/skills)
+      _skills _skills/<name>.md _skills/<name>/<file>.md name description
+      ~/.claude/skills .claude/skills)
     known = Enum.map(tools, & &1["name"]) ++ arguments ++ other
 
     # An example note, between ``` lines, is not code.
@@ -100,6 +101,22 @@ defmodule Engram.MCP.SkillsTest do
     assert text["bring-skills-in"] =~ "Never save over a skill"
     assert text["make-a-skill"] =~ "Never put a password, key or token in it"
     assert text["make-a-skill"] =~ "Do not send, delete or publish anything for a try"
+  end
+
+  # `write_note` replaces a note only with `base_hash`, and its refusal tells an AI to send one.
+  test "a user's skill is not saved over, guessed at or left unreadable" do
+    text = Map.new(files())
+    assert text["bring-skills-in"] =~ "Never open a file outside that folder"
+    assert text["bring-skills-in"] =~ "check all of it again"
+    assert text["bring-skills-in"] =~ ~s(Write "Ask the user first" before each one)
+    assert text["make-a-skill"] =~ "do not pay for, write, move or change anything"
+
+    for name <- ~w(make-a-skill bring-skills-in) do
+      assert text[name] =~ "refuses a path that is taken. Do not try again with one", name
+      assert text[name] =~ "in double quotes", name
+      assert text[name] =~ "Name a place only if the user told you where it is", name
+      assert text[name] =~ "pass it as `vault_id`", name
+    end
   end
 
   # An entry lists every file of its skill, and `Skills` lists one.
