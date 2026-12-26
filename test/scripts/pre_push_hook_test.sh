@@ -54,15 +54,41 @@ exit 0
 MIX
 push refs/heads/feat/x || fail "clean code pushes: $(cat "$TMP/out")"
 for t in "compile --warnings-as-errors" "format --check-formatted b.ex c.ex" "credo --strict b.ex c.ex" \
-  "sobelow --exit low --skip" "engram.lint.limit_keys" "engram.mcp.tools_json"; do
+  "engram.mcp.tools_json"; do
   grep -q "^$(git rev-parse HEAD) $t" "$TMP/calls" || fail "runs '$t' on the pushed commit: $(cat "$TMP/calls")"
 done
-for t in compile format credo sobelow engram.lint.limit_keys; do
+if grep -qE 'sobelow|limit_keys' "$TMP/calls"; then fail "sobelow is left to CI, limit-keys runs only for files that name Billing"; fi
+echo 'Billing.cap(u, :x)' > bill.ex; g add -A; g commit -qm billing
+for t in compile format credo engram.lint.limit_keys; do
   if FAIL_TASK=$t push refs/heads/feat/x; then fail "a $t finding blocks the push"; fi
   grep -q 'lib/x.ex:3 bad' "$TMP/out" || fail "a $t finding is shown"
 done
 if grep -q dialyzer "$TMP/calls"; then fail "dialyzer is opt-in"; fi
 if ENGRAM_DIALYZER=1 FAIL_TASK=dialyzer push refs/heads/feat/x; then fail "a dialyzer finding blocks when asked for"; fi
+
+# Dialyzer after an agent's push: in the background, one result file per push.
+results="$TMP/warm.dialyzer"
+settled() { for _ in $(seq 50); do compgen -G "$results/$1.*.wait" > /dev/null || return 0; sleep 0.1; done; fail "background dialyzer ends"; }
+sha=$(git rev-parse HEAD)
+[ ! -e "$results" ] || fail "no background dialyzer outside an agent session"
+CLAUDE_CODE_SESSION_ID=s1 FAIL_TASK=dialyzer push refs/heads/feat/x || fail "a background dialyzer finding does not block"
+settled s1; grep -q 'lib/x.ex:3 bad' "$results/s1.$sha.bad" || fail "a background finding is kept for the agent: $(ls "$results")"
+CLAUDE_CODE_SESSION_ID=s2 push refs/heads/feat/x || fail "clean code pushes"
+settled s2; if compgen -G "$results/s2.*" > /dev/null; then fail "a clean dialyzer leaves nothing"; fi
+CLAUDE_CODE_SESSION_ID=s3 FAIL_TASK=dialyzer FAIL_CODE=137 push refs/heads/feat/x || fail "clean code pushes"
+settled s3; if compgen -G "$results/s3.*" > /dev/null; then fail "a killed dialyzer is not a finding"; fi
+CLAUDE_CODE_SESSION_ID=s3 push refs/heads/feat/x && grep -q 'background dialyzer did not finish' "$TMP/out" || fail "the next push says that it broke"
+settled s3; [ ! -e "$results/broken" ] || fail "a clean run clears that"
+CLAUDE_CODE_SESSION_ID=s4 FAIL_TASK=credo push refs/heads/feat/x && fail "a credo finding blocks the push"
+if grep -q dialyzer "$TMP/calls"; then fail "no background dialyzer for a blocked push"; fi
+CLAUDE_CODE_SESSION_ID=s5 ENGRAM_DIALYZER=0 push refs/heads/feat/x || fail "clean code pushes"
+if grep -q dialyzer "$TMP/calls"; then fail "ENGRAM_DIALYZER=0 turns it off"; fi
+t=$SECONDS; CLAUDE_CODE_SESSION_ID=s6 SLOW_TASK=dialyzer FAIL_TASK=dialyzer push refs/heads/feat/x || fail "clean code pushes"
+[ $((SECONDS - t)) -lt 4 ] || fail "the push does not wait for the background dialyzer"
+if FAIL_TASK=credo push refs/heads/feat/x; then fail "the next push stops the background dialyzer and is checked"; fi
+[ $((SECONDS - t)) -lt 5 ] || fail "the next push does not wait for the background dialyzer"
+settled s6; sleep 5; if compgen -G "$results/s6.*" > /dev/null; then fail "a stopped dialyzer reports nothing"; fi
+
 if TOOLS='{"a":1}' push refs/heads/feat/x; then fail "a stale mcp-tools.json blocks the push"; fi
 FAIL_TASK=compile FAIL_TEXT='could not fetch dep' push refs/heads/feat/x && grep -q 'did not finish' "$TMP/out" ||
   fail "a broken shared checkout lets the push through, and says so"
@@ -71,7 +97,7 @@ FAIL_TASK=credo FAIL_CODE=137 push refs/heads/feat/x && grep -q 'credo did not f
 FAIL_TASK=compile FAIL_TEXT='    (elixir 1.17.3) lib/file.ex:1385: File.write!/3' push refs/heads/feat/x || fail "a crash inside Elixir is not a finding"
 FAIL_TASK=compile FAIL_CODE=137 push refs/heads/feat/x || fail "a killed compile is not a finding"
 BROKEN_MIX=1 FAIL_TASK=credo push refs/heads/feat/x || fail "a finding from a mix that does not work is not one"
-if FAIL_TASK=credo SLOW_TASK=sobelow ENGRAM_PUSH_LIMIT=3 push refs/heads/feat/x; then fail "a finding made before the time-out still blocks"; fi
+if FAIL_TASK=credo SLOW_TASK=format ENGRAM_PUSH_LIMIT=3 push refs/heads/feat/x; then fail "a finding made before the time-out still blocks"; fi
 SLOW_TASK=credo ENGRAM_PUSH_LIMIT=2 push refs/heads/feat/x && grep -q 'did not finish' "$TMP/out" ||
   fail "a time-out lets the push through, and says so"
 
@@ -104,6 +130,6 @@ if echo "x $(git rev-parse HEAD) refs/heads/x 0" | FAIL_TASK=credo PATH="$TMP/bi
   fail "the installed hook blocks on a finding: $(cat "$TMP/out")"; fi
 grep -q 'lib/x.ex:3 bad' "$TMP/out" || fail "the installed hook shows the finding: $(cat "$TMP/out")"
 
-g reset -q --hard HEAD~4; git update-ref refs/remotes/origin/main HEAD; echo e > a.md; g commit -qam docs2
+g reset -q --hard HEAD~5; git update-ref refs/remotes/origin/main HEAD; echo e > a.md; g commit -qam docs2
 push refs/heads/feat/x && [ ! -s "$TMP/calls" ] || fail "a docs-only push runs no mix"
 echo "ok: pre-push checks the pushed commit, blocks on findings only"
