@@ -123,21 +123,13 @@ defmodule Engram.Embedders.VoyageTest do
 
     # A timeout may have reached the model and still be running; retrying it
     # would double the wait on a user-blocking path.
-    test "query purpose does not retry a timeout", %{bypass: bypass} do
-      {:ok, counter} = Agent.start_link(fn -> 0 end)
-
-      Bypass.stub(bypass, "POST", "/v1/embeddings", fn conn ->
-        Agent.update(counter, &(&1 + 1))
-        Process.sleep(300)
-        Plug.Conn.send_resp(conn, 200, ~s({"data":[{"embedding":[0.1]}]}))
-      end)
+    test "query purpose does not retry a timeout" do
+      listen = silent_server()
 
       assert {:error, %Req.TransportError{reason: :timeout}} =
                Voyage.embed_texts(["x"], purpose: :query, receive_timeout: 50)
 
-      Process.sleep(350)
-      assert Agent.get(counter, & &1) == 1
-      Bypass.pass(bypass)
+      assert count_requests(listen) == 1
     end
 
     test "retry_query? retries only failures that never got a response" do
@@ -331,23 +323,44 @@ defmodule Engram.Embedders.VoyageTest do
     end
 
     # H6: a timed-out request may still have been billed; a retry pays again.
-    test "a maintenance request that times out makes exactly one call", %{bypass: bypass} do
-      {:ok, counter} = Agent.start_link(fn -> 0 end)
-
-      Bypass.stub(bypass, "POST", "/v1/embeddings", fn conn ->
-        Agent.update(counter, &(&1 + 1))
-        Process.sleep(1_500)
-        Plug.Conn.send_resp(conn, 200, ~s({"data":[{"embedding":[0.1]}]}))
-      end)
+    test "a maintenance request that times out makes exactly one call" do
+      listen = silent_server()
 
       assert {:error, %Req.TransportError{reason: :timeout}} =
-               Voyage.embed_texts(["x"], purpose: :maintenance, receive_timeout: 500)
+               Voyage.embed_texts(["x"], purpose: :maintenance, receive_timeout: 50)
 
-      # Past Req's 1 s backoff, so a retry would have reached the stub.
-      Process.sleep(1_200)
-      assert Agent.get(counter, & &1) == 1
-      # The client hung up on the sleeping handler; that is the point.
-      Bypass.pass(bypass)
+      assert count_requests(listen) == 1
+    end
+  end
+
+  # A server that never answers, for counting the attempts of a call that times
+  # out. No server code races the client's timeout: nothing accepts until the
+  # call is over. The kernel completes each handshake and queues the connection,
+  # with its bytes, even after the client hangs up. A Bypass handler does not
+  # work here: a hang-up kills it, possibly before it has counted the request.
+  defp silent_server do
+    {:ok, listen} = :gen_tcp.listen(0, [:binary, active: false])
+    {:ok, port} = :inet.port(listen)
+    ServiceConfig.put_override(:voyage_url, "http://localhost:#{port}")
+    listen
+  end
+
+  # Retries run inside the call, so once it returns every attempt is queued.
+  defp count_requests(listen, count \\ 0) do
+    case :gen_tcp.accept(listen, 100) do
+      {:ok, sock} ->
+        sent = read_to_close(sock, "")
+        count_requests(listen, count + length(:binary.matches(sent, "POST /v1/embeddings")))
+
+      {:error, :timeout} ->
+        count
+    end
+  end
+
+  defp read_to_close(sock, acc) do
+    case :gen_tcp.recv(sock, 0, 1_000) do
+      {:ok, data} -> read_to_close(sock, acc <> data)
+      {:error, _} -> acc
     end
   end
 
