@@ -261,6 +261,30 @@ describe("URL literals", () => {
 	});
 });
 
+describe("URL literals that run on", () => {
+	it("rejects another site that starts with the same URL", () => {
+		const src = "Sign up at https://app.engram.page.";
+		for (const url of ["https://app.engram.pages", "https://app.engram.page-login.example"]) {
+			expect(tr.problems(src, `请在 ${url} 注册。`, "zh")).toContain("literal");
+		}
+	});
+
+	it("leaves the punctuation out of an address or a quoted URL", () => {
+		expect(tr.problems("Write to me@engram.page.", "请发邮件至 me@engram.page。", "zh")).toEqual(
+			[],
+		);
+		expect(
+			tr.problems("Open “https://engram.page” now.", "现在打开「https://engram.page」。", "zh"),
+		).toEqual([]);
+	});
+});
+
+describe("braced words", () => {
+	it("drops braces the model put around a translated word, keeps placeholders", () => {
+		expect(tr.cleanOutput("{count} files", "{count} 個 {附件}", "zh")).toBe("{count} 個 附件");
+	});
+});
+
 describe("isBrandOnly", () => {
 	it("is true when nothing but brands, placeholders and punctuation remains", () => {
 		expect(tr.isBrandOnly("Pro")).toBe(true);
