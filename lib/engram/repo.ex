@@ -17,7 +17,7 @@ defmodule Engram.Repo do
   # only tightens the guard, it doesn't change behavior. `chunks` left the
   # list in release R5, which drops it (`Engram.Release.ChunksContract`): a
   # listed table that is gone reads as RLS inactive to `TenancyGuard`.
-  @tenant_tables ~w(notes attachments api_keys vaults user_agreements onboarding_actions crdt_update_log note_links vault_index_states vault_index_update_log account_exports note_revisions subscriptions note_bodies note_attrs frontmatter_keys embedding_cache chunk_points rebuild_manifest rebuild_manifest_vaults attachment_uploads note_index_state folders name_terms keyword_feed keyword_deletions crdt_lineage_archive upload_links attachment_download_copies attachment_reseals dek_rotation_progress)a
+  @tenant_tables ~w(notes attachments api_keys vaults user_agreements onboarding_actions crdt_update_log note_links vault_index_states vault_index_update_log account_exports note_revisions subscriptions note_bodies note_attrs frontmatter_keys embedding_cache chunk_points rebuild_manifest rebuild_manifest_vaults attachment_uploads note_index_state folders name_terms keyword_feed keyword_deletions crdt_lineage_archive upload_links attachment_download_copies attachment_reseals dek_rotation_progress plugin_refusals)a
 
   @doc """
   The tables guarded by `prepare_query/3`, which must equal the set of tables

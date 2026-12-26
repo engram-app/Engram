@@ -73,6 +73,11 @@ defmodule EngramWeb.PluginVersionGateChannelTest do
     test "an old plugin is refused with everything it needs to recover", ctx do
       assert {:error, payload} = join_crdt(ctx.user, ctx.vault.id, @ancient)
 
+      assert [%{plugin_version: @ancient}] =
+               Engram.Repo.with_tenant!(ctx.user.id, fn ->
+                 Engram.Repo.all(Engram.PluginRefusals.Refusal)
+               end)
+
       # LITERALS. Comparing against PluginVersion.minimum()/update_url() would
       # re-derive the expectation from the module under test and pass even if
       # that module were corrupted.

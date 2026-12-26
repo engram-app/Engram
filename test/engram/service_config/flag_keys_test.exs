@@ -50,6 +50,14 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     assert {:error, _} = Overrides.validate(:account_export, "on")
   end
 
+  test "the plugin update email's switch is a flags-only boolean, default off" do
+    assert {:ok, :plugin_update_email} = Overrides.flag_key("plugin_update_email")
+    assert :plugin_update_email in Overrides.flags_only()
+    assert :ok = Overrides.validate(:plugin_update_email, true)
+    assert {:error, _} = Overrides.validate(:plugin_update_email, "on")
+    refute Engram.PluginRefusals.sending?()
+  end
+
   test "the rebuild's switch and pause are flag keys, the drop's two flags-only" do
     for {key, ok, bad} <- [{:index_rebuild, "dry_run", true}, {:rebuild_max_disk_percent, 1, 0}] do
       assert {:ok, ^key} = Overrides.flag_key(Atom.to_string(key))

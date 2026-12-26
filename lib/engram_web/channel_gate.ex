@@ -116,6 +116,7 @@ defmodule EngramWeb.ChannelGate do
   alias Engram.Crypto.RotationGate
   alias Engram.Logger.Metadata
   alias Engram.Onboarding
+  alias Engram.PluginRefusals
   alias Engram.UsageMeters
 
   require Logger
@@ -173,6 +174,17 @@ defmodule EngramWeb.ChannelGate do
     end
   end
 
+  defp gate_client(user, plugin_version, obsidian?) do
+    case ClientGate.check(user, plugin_version, obsidian?) do
+      {:error, %{reason: "plugin_upgrade_required"} = refusal} = refused ->
+        :ok = PluginRefusals.record(user, refusal)
+        refused
+
+      verdict ->
+        verdict
+    end
+  end
+
   defp do_check(%Engram.Accounts.User{id: user_id}, api_key, plugin_version, obsidian?, topic) do
     # One read, shared by both checks — `gate/2` is told not to re-read.
     #
@@ -226,7 +238,7 @@ defmodule EngramWeb.ChannelGate do
           # TRADE-OFF above gives: refusing a join without stamping would let
           # `InactivityCleanup` soft-delete an account that is syncing daily
           # and merely running an old plugin. Data loss beats a stale row.
-          with :ok <- ClientGate.check(fresh, plugin_version, obsidian?) do
+          with :ok <- gate_client(fresh, plugin_version, obsidian?) do
             api_access(fresh, api_key)
           end
         end

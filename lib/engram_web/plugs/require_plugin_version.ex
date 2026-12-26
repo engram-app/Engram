@@ -20,9 +20,9 @@ defmodule EngramWeb.Plugs.RequirePluginVersion do
   blocked. `ChannelGate` already refuses that trade for `api_access/2` in as
   many words, "data loss beats a stale row". Message precedence is worth less.
 
-  The version is assigned whether or not the request is refused. It is read by
-  nothing today; it exists so a refusal is attributable in a debugger and so a
-  future consumer has a conn key rather than a re-read header. The tracked
+  The version is assigned whether or not the request is refused. A refusal
+  is recorded (`Engram.PluginRefusals`, which emails a user refused for a day)
+  and carries its reason and bounded version on the request log line. The tracked
   signal for "who is on what version" is the `ws connect` log line
   (`EngramWeb.UserSocket`), which costs one field per socket rather than one
   per request — and which lands in CloudWatch, not Loki.
@@ -55,7 +55,11 @@ defmodule EngramWeb.Plugs.RequirePluginVersion do
       {:error, refusal} ->
         {reason, body} = Map.pop!(refusal, :reason)
 
+        :ok = Engram.PluginRefusals.record(conn.assigns[:current_user], refusal)
+
         conn
+        |> assign(:reject_reason, reason)
+        |> assign(:reject_meta, plugin_version: PluginVersion.loggable(reported) || "none")
         |> put_resp_header("retry-after", "3600")
         |> Halt.json(Engram.ClientGate.http_status(reason), Map.put(body, :error, reason))
     end
