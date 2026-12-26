@@ -157,6 +157,11 @@ defmodule Engram.QueryBudgetTest do
     # optimistic read-modify-write (Task 7 ruling F1) instead of the tail read
     # (the tail rides in the read statement).
     "mcp append_to_note" => 17,
+    # With `mcp_vault_index` on: one more tenant transaction (3) after the
+    # call's own, with the index lookup (moved-folder probe, folder walk,
+    # read: 3) and the new-folder check (walk, rows: 2).
+    "mcp append_to_note with index" => 25,
+    "mcp list_vaults with index" => 10,
     # As append_to_note, but the note read (and the section parse it feeds)
     # runs before the request transaction, in its own short one (+3: begin,
     # enter, commit), so a seconds-long parse holds no pool connection.
@@ -416,6 +421,24 @@ defmodule Engram.QueryBudgetTest do
         conn
         |> call_tool("append_to_note", %{"path" => "Work/Existing.md", "text" => "appended"})
         |> tool_ok!()
+      end)
+    end
+
+    test "mcp append_to_note with index", %{conn: conn} do
+      Engram.ServiceConfig.put_override(:mcp_vault_index, true)
+
+      measure("mcp append_to_note with index", true, fn ->
+        conn
+        |> call_tool("append_to_note", %{"path" => "Work/Existing.md", "text" => "appended"})
+        |> tool_ok!()
+      end)
+    end
+
+    test "mcp list_vaults with index", %{conn: conn} do
+      Engram.ServiceConfig.put_override(:mcp_vault_index, true)
+
+      measure("mcp list_vaults with index", true, fn ->
+        conn |> call_tool("list_vaults", %{}) |> tool_ok!()
       end)
     end
 

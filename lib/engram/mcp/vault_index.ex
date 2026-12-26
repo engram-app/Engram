@@ -20,6 +20,7 @@ defmodule Engram.MCP.VaultIndex do
   alias Engram.Logger.Metadata
   alias Engram.Notes
   alias Engram.Notes.Frontmatter
+  alias Engram.Notes.Helpers
   alias Engram.Notes.PathSanitizer
   alias Engram.Repo
   alias Engram.Text
@@ -28,6 +29,8 @@ defmodule Engram.MCP.VaultIndex do
 
   # Lookups by path are exact, so the spellings people use are asked for.
   @names ~w(_index.md _Index.md _INDEX.md)
+  @saves ~w(create_note write_note append_to_note)
+  @tools ~w(list_vaults list_folder) ++ @saves
   # Shared by the vaults of one list: ten can each say 600 characters. Measured
   # 2026-12-26 (24 notes, 5 vaults): one line places the plain ones, the
   # awkward ones need the sentences that say what goes where, and a cut at 300
@@ -39,8 +42,8 @@ defmodule Engram.MCP.VaultIndex do
   @reply_bytes 8_000
   # Less room than this shows a fragment, so the index is left out.
   @least_bytes 200
-  # Read at most this much stored text, and this many levels and vaults: one
-  # statement per call, one per vault for `list_vaults`.
+  # Notes read past this much stored text are not read; the closest index is
+  # read whatever its size. One read per call, one per vault for `list_vaults`.
   @read_bytes 256_000
   @levels 12
   @vaults 20
@@ -54,14 +57,22 @@ defmodule Engram.MCP.VaultIndex do
   @doc "Adds the index to the `reply` of `tool`, or returns it unchanged."
   @spec add(term(), String.t(), map(), term(), map()) :: term()
   def add({:ok, text, structured} = reply, tool, user, scope, args) when is_map(structured) do
-    if enabled?(), do: put(tool, text, structured, user, scope, args) || reply, else: reply
-  rescue
-    error ->
+    if tool in @tools and enabled?() do
+      # One transaction for every read below: each would open its own.
+      Repo.with_tenant!(user.id, fn -> put(tool, text, structured, user, scope, args) end) ||
+        reply
+    else
+      reply
+    end
+  catch
+    # An exit too (a timed-out key load): the save is committed, and an error
+    # here would make an agent repeat it.
+    _kind, reason ->
       Logger.error(
         "mcp vault index failed",
         Metadata.with_category(:error, :http,
           tool: tool,
-          reason_label: Engram.Telemetry.error_kind(error)
+          reason_label: Engram.Telemetry.error_kind(reason)
         )
       )
 
@@ -97,7 +108,7 @@ defmodule Engram.MCP.VaultIndex do
   end
 
   defp put("list_folder", _text, _structured, _user, _vault, %{"cursor" => cursor})
-       when is_binary(cursor),
+       when cursor not in [nil, ""],
        do: nil
 
   defp put("list_folder", text, structured, user, vault, args) do
@@ -114,12 +125,12 @@ defmodule Engram.MCP.VaultIndex do
   end
 
   defp put(tool, text, %{"path" => path} = structured, user, vault, args)
-       when tool in ~w(create_note write_note append_to_note) do
+       when tool in @saves do
     with ask when is_binary(ask) <- ask(tool, structured, args),
          false <- Path.basename(path) in @names,
-         [closest | _] <- indexes(user, vault, folder_of(path)) do
+         [closest | _] <- indexes(user, vault, Helpers.extract_folder(path)) do
       index =
-        beside(user, vault, folder_of(path)) <>
+        beside(user, vault, Helpers.extract_folder(path)) <>
           ask <> "\n\n" <> render([closest], @save_bytes, @save_bytes)
 
       {:ok, text <> "\n\n" <> index, Map.put(structured, "index", index)}
@@ -146,18 +157,15 @@ defmodule Engram.MCP.VaultIndex do
   defp beside(user, vault, folder) do
     since = DateTime.add(DateTime.utc_now(), -@new_folder_s)
 
-    found =
-      Repo.with_tenant!(user.id, fn ->
-        Rows.beside_new(user, vault.id, folder, since, @folders)
-      end)
-
-    case found do
+    case Rows.beside_new(user, vault.id, folder, since, @folders) do
       nil ->
         ""
 
       {parent, names} ->
-        "This made a new folder. Folders already in #{if parent == "", do: "the vault", else: parent}: " <>
-          Enum.join(Enum.sort(names), ", ") <> ".\n"
+        where = if parent == "", do: "the vault", else: parent
+        list = names |> Enum.sort() |> Enum.join(", ")
+        some = if length(names) == @folders, do: "Some of the folders", else: "Folders"
+        "This made a new folder. #{some} already in #{where}: #{list}.\n"
     end
   end
 
@@ -180,7 +188,7 @@ defmodule Engram.MCP.VaultIndex do
     |> Enum.uniq()
   end
 
-  defp index_text(:over_budget), do: "Too long to show here. Read it with read_notes."
+  defp index_text(:over_budget), do: "Not shown here. Read it with read_notes."
 
   defp index_text(%{content: content}) when is_binary(content) do
     {_frontmatter, body} = Frontmatter.split(content)
@@ -192,13 +200,15 @@ defmodule Engram.MCP.VaultIndex do
 
   # The first paragraph that is not a heading, on one line.
   defp purpose(index) do
+    # The start is enough, and a note can be megabytes.
     index
-    |> String.split(~r/\R\s*\R/, trim: true)
+    |> String.byte_slice(0, 4 * @purpose_chars)
+    |> String.split(~r/\R\s*\R/u, trim: true)
     |> Enum.find_value(fn block ->
       line =
         block
-        |> String.split(~r/\R/, trim: true)
-        |> Enum.reject(&String.starts_with?(&1, "#"))
+        |> String.split(~r/\R/u, trim: true)
+        |> Enum.reject(&(&1 =~ ~r/^\#{1,6}\s/))
         |> Enum.map_join(" ", &String.trim/1)
 
       if line != "", do: line
@@ -244,7 +254,7 @@ defmodule Engram.MCP.VaultIndex do
   end
 
   defp where(path) do
-    case folder_of(path) do
+    case Helpers.extract_folder(path) do
       "" -> "the whole vault"
       folder -> folder
     end
@@ -253,22 +263,18 @@ defmodule Engram.MCP.VaultIndex do
   defp cut(text, max) when byte_size(text) <= max, do: text
 
   defp cut(text, max) do
-    head = binary_part(text, 0, max)
+    head = String.byte_slice(text, 0, max)
 
+    # At a line end when one is near; a paragraph can be one long line.
     kept =
       case :binary.matches(head, "\n") do
-        # One long line: codepoints are at most 4 bytes.
-        [] -> Text.truncate(text, div(max, 4))
-        ends -> binary_part(head, 0, ends |> List.last() |> elem(0))
+        [] -> head
+        ends -> ends |> List.last() |> elem(0) |> line_end(head, max)
       end
 
     kept <> "\nCut here. Read the rest with read_notes."
   end
 
-  defp folder_of(path) do
-    case Path.dirname(path) do
-      "." -> ""
-      folder -> folder
-    end
-  end
+  defp line_end(at, head, max) when at * 4 >= max * 3, do: binary_part(head, 0, at)
+  defp line_end(_at, head, _max), do: head
 end
