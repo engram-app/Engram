@@ -769,9 +769,9 @@ defmodule Engram.Folders.Rows do
       from(f in scoped(user.id, vault_id),
         where: ^under,
         where: is_nil(f.deleted_at) and f.id not in ^except,
-        # The key order of `folders_live_parent_id`: by id alone, IS NULL (the
-        # root) could not use it and might walk every tenant's folders.
-        order_by: [f.parent_id, f.id],
+        # The key order of the name indexes. An order that ends in `id` alone
+        # could walk the primary key, so every tenant's folders.
+        order_by: [f.parent_id, f.name_hmac],
         limit: ^limit,
         select: %{
           id: f.id,

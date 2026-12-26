@@ -101,7 +101,7 @@ defmodule Engram.Folders.WalkIndexCondTest do
   # `beside_new/5` lists the folders beside a new one: a limited walk of one
   # parent's rows in index order, at the root (`parent_id IS NULL`) too, never
   # the primary key or the vault.
-  test "beside_new: the siblings come in the parent index's order", %{user: u, vault: v} do
+  test "beside_new: the siblings come in a name index's order", %{user: u, vault: v} do
     long_ago = ~U[2026-01-01 00:00:00.000000Z]
 
     Repo.with_tenant!(u.id, fn ->
@@ -121,7 +121,8 @@ defmodule Engram.Folders.WalkIndexCondTest do
       plan =
         plans(u, fn -> Rows.beside_new(u, v.id, path, since, 40) end, "name_ciphertext").custom
 
-      assert plan =~ ~r/Index.* using folders_(live_)?parent\w* on folders/, plan
+      assert plan =~ ~r/Index.* using folders_(live|parent)_name\w* on folders/, plan
+      assert plan =~ ~r/Index Cond: .*parent_id/, plan
       refute plan =~ "folders_pkey", plan
       refute plan =~ "Sort", plan
     end
