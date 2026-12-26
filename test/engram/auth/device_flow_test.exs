@@ -862,15 +862,31 @@ defmodule Engram.Auth.DeviceFlowTest do
         sent = if next == :chain, do: chained, else: next
 
         log =
-          ExUnit.CaptureLog.capture_log([metadata: [:client_next]], fn ->
+          ExUnit.CaptureLog.capture_log([metadata: :all], fn ->
             assert {:error, :invalid_refresh_token} =
                      DeviceFlow.refresh_access_token(d.old, sent)
           end)
 
         assert log =~ "client_next=#{expected}"
+        refute log =~ d.old
         refute log =~ chained
         if is_binary(sent), do: refute(log =~ sent)
       end
+    end
+
+    # So one `unknown` is no proof of a new cause.
+    test "a plugin updated after it lost a reply logs an unknown next token" do
+      d = fresh_device()
+      {:ok, _lost} = DeviceFlow.refresh_access_token(d.old)
+      age_family(d.family_id, 600)
+
+      log =
+        ExUnit.CaptureLog.capture_log([metadata: [:client_next]], fn ->
+          assert {:error, :invalid_refresh_token} =
+                   DeviceFlow.refresh_access_token(d.old, next_token())
+        end)
+
+      assert log =~ "client_next=unknown"
     end
 
     test "both tokens replaced inside the window: a server-minted child, as the old one alone" do

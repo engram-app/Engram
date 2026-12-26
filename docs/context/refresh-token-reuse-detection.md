@@ -25,7 +25,7 @@ benign retries.
   - revoked **within** leeway → benign retry: `issue_child` in same family, no
     re-revocation.
   - revoked **outside** leeway (or older token) → **reuse breach**:
-    `invalidate_family/1` runs `delete_all where family_id == ^fid` and returns `{:error, :invalid_refresh_token}`. It
+    `invalidate_family/3` runs `delete_all where family_id == ^fid` and returns `{:error, :invalid_refresh_token}`. It
     **deletes** rather than `update_all` set `revoked_at` — a freshly-revoked
     current token would otherwise land *inside* the leeway and be misclassified
     as benign on next presentation. A `Logger.warning` records the breach
@@ -39,9 +39,13 @@ benign retries.
   Raise it together with porting MCP's checks into one shared module.
 - **Reuse log** carries `seconds_since_revoked`: seconds = duplicate concurrent
   presentation, hours = a second device sharing a synced token or a rotation
-  the client never persisted. `client_next` says whether the client has the
-  lost-reply fix below: `none` = a plugin older than 1.46.1; `unknown` or
-  `replaced` = a fixed one, so a different cause.
+  the client never persisted. `client_next` says what the client named
+  as its next token (the lost-reply fix below): `none` = absent or malformed, a
+  plugin older than 1.46.1. `unknown` = a token the server never stored: a fixed
+  plugin NOW, but the reply may have been lost before it updated, or its save
+  may have failed. `replaced` = a used-up token of the same sign-in, also a
+  fixed plugin. One `unknown` proves no new cause; a second one for a user who
+  signed in again on a fixed plugin does.
 - **Tests** — `test/engram/auth/device_flow_test.exs` +
   `test/engram_web/controllers/device_auth_controller_test.exs` cover: normal
   rotation chain, reuse within leeway → ok, **reuse outside leeway → whole family
