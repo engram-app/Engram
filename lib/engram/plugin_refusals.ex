@@ -29,6 +29,7 @@ defmodule Engram.PluginRefusals do
 
   import Ecto.Query
 
+  alias Engram.Accounts.User
   alias Engram.Logger.Metadata
   alias Engram.PluginRefusals.Refusal
   alias Engram.PluginVersion
@@ -50,13 +51,13 @@ defmodule Engram.PluginRefusals do
   `Engram.ClientGate`. Always `:ok`: a failure here must not change what the
   refused client is told, so it is logged and the next hour tries again.
   """
-  @spec record(%{id: Ecto.UUID.t()} | nil, map(), DateTime.t()) :: :ok
+  @spec record(User.t() | nil, map(), DateTime.t()) :: :ok
   def record(user, refusal, now \\ DateTime.utc_now())
 
   # A bare plug call: the pipeline authenticates before the version check.
   def record(nil, _refusal, _now), do: :ok
 
-  def record(%{id: user_id}, %{min_version: floor} = refusal, now) do
+  def record(%User{id: user_id}, %{min_version: floor} = refusal, now) do
     key = "plugin_refusal:#{user_id}:#{floor}"
 
     case EngramWeb.RateLimiter.hit(key, @record_window_ms, 1, :plugin_refusal) do
@@ -112,7 +113,7 @@ defmodule Engram.PluginRefusals do
   defp due(%Refusal{due_at: %DateTime{}}, _now, false), do: :ok
 
   defp due(row, now, sending?) do
-    if sending?, do: PluginUpdateEmail.enqueue!(row.user_id, row.floor)
+    _ = if sending?, do: PluginUpdateEmail.enqueue!(row.user_id, row.floor)
 
     {1, _} =
       from(r in Refusal, where: r.id == ^row.id)

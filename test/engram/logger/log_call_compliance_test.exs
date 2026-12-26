@@ -47,6 +47,9 @@ defmodule Engram.Logger.LogCallComplianceTest do
     # the audit line is scanned.
     "lib/engram/admin/",
     "lib/engram/client_gate.ex",
+    # Holds a client-sent plugin version and logs it: scanned, so it stays the
+    # bounded `PluginVersion.loggable/1` value.
+    "lib/engram/plugin_refusals",
     # Carries user-written free text (survey detail, cancel note, feedback
     # message), which can hold anything a note can.
     "lib/engram/feedback.ex",

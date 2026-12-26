@@ -126,7 +126,7 @@ defmodule Engram.PluginRefusalsTest do
 
   test "a failed write is logged, never raised" do
     # No such user: the foreign key refuses the row.
-    ghost = %{id: Ecto.UUID.generate()}
+    ghost = %Engram.Accounts.User{id: Ecto.UUID.generate()}
 
     {result, events} =
       LogCapture.with_events(fn ->
