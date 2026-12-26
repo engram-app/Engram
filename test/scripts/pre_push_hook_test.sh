@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # .githooks/pre-push with a fake `mix`: what it checks, and when it blocks.
 set -euo pipefail
+unset CLAUDE_CODE_SESSION_ID # set in an agent's shell
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 fail() { echo "FAIL: $1"; exit 1; }
@@ -48,7 +49,7 @@ cat > "$TMP/bin/mix" <<MIX
 echo "\$(git rev-parse HEAD) \$*" >> "$TMP/calls"
 [ "\$1" = --version ] && exit "\${BROKEN_MIX:-0}"
 [ "\$1" = engram.mcp.tools_json ] && echo "\${TOOLS:-{\}}" > "\$2"
-[ "\$1" = "\${SLOW_TASK:-}" ] && sleep 5
+case " \${SLOW_TASK:-} " in *" \$1 "*) sleep 5 ;; esac
 if [ "\$1" = "\${FAIL_TASK:-}" ]; then echo "\${FAIL_TEXT:-lib/x.ex:3 bad}"; exit "\${FAIL_CODE:-1}"; fi
 exit 0
 MIX
@@ -88,6 +89,19 @@ t=$SECONDS; CLAUDE_CODE_SESSION_ID=s6 SLOW_TASK=dialyzer FAIL_TASK=dialyzer push
 if FAIL_TASK=credo push refs/heads/feat/x; then fail "the next push stops the background dialyzer and is checked"; fi
 [ $((SECONDS - t)) -lt 5 ] || fail "the next push does not wait for the background dialyzer"
 settled s6; sleep 5; if compgen -G "$results/s6.*" > /dev/null; then fail "a stopped dialyzer reports nothing"; fi
+
+# A push still in its checks when the next one arrives: its dialyzer is stopped too.
+CLAUDE_CODE_SESSION_ID=s7 SLOW_TASK='compile dialyzer' push refs/heads/feat/x & sleep 1
+t=$SECONDS; CLAUDE_CODE_SESSION_ID=s8 ENGRAM_DIALYZER=0 push refs/heads/feat/x || fail "clean code pushes"
+[ $((SECONDS - t)) -lt 8 ] || fail "a waiting push stops a dialyzer that starts later"
+wait
+CLAUDE_CODE_SESSION_ID=s9 FAIL_TASK=dialyzer FAIL_TEXT='b.ex:1 bad' push refs/heads/feat/x || fail "clean code pushes"
+settled s9; [ ! -e "$results/broken" ] || fail "only a log that names none of our files is a broken run"
+mv "$results" "$results.keep"; touch "$results"
+CLAUDE_CODE_SESSION_ID=s1 push refs/heads/feat/x || fail "an unwritable result folder does not block"
+rm "$results"; mkdir "$results"; mkdir "$results/s1.$(git rev-parse HEAD).wait"
+CLAUDE_CODE_SESSION_ID=s1 push refs/heads/feat/x || fail "an unwritable result file does not block"
+rm -r "$results"; mv "$results.keep" "$results"
 
 if TOOLS='{"a":1}' push refs/heads/feat/x; then fail "a stale mcp-tools.json blocks the push"; fi
 FAIL_TASK=compile FAIL_TEXT='could not fetch dep' push refs/heads/feat/x && grep -q 'did not finish' "$TMP/out" ||

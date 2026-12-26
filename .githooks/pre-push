@@ -82,12 +82,12 @@ frontend_types() { cd frontend && bun run tsc --noEmit; }
 frontend_biome() { cd frontend && bun run ci; }
 rust_format() { cd native && cargo fmt --all --check; }
 
-# A real compile error names a file of ours; anything else is this checkout.
-compile_names_our_file() {
+# A real finding names a file of ours; anything else is this checkout.
+names_our_file() { # <log on stdin>
   local path
   while read -r path; do
     if git ls-files --error-unmatch -- "$path" > /dev/null 2>&1 || git ls-files --error-unmatch -- "native/$path" > /dev/null 2>&1; then return 0; fi
-  done < <(grep -oE '[A-Za-z0-9_./-]+\.(exs?|h?eex|rs):[0-9]+' "$OUT/compile.out" | cut -d: -f1 | sort -u)
+  done < <(grep -oE '[A-Za-z0-9_./-]+\.(exs?|h?eex|rs):[0-9]+' | cut -d: -f1 | sort -u)
   return 1
 }
 
@@ -99,7 +99,7 @@ check_elixir() {
   local rc=0 files
   limited mixp compile --warnings-as-errors > "$OUT/compile.out" 2>&1 || rc=$?
   if [ "$rc" != 0 ]; then
-    if [ "$rc" = 1 ] && compile_names_our_file; then echo 1 > "$OUT/compile.rc"; else skip compile; fi
+    if [ "$rc" = 1 ] && names_our_file < "$OUT/compile.out"; then echo 1 > "$OUT/compile.rc"; else skip compile; fi
     return
   fi
   if elixir_files; then
@@ -129,7 +129,7 @@ background_dialyzer() {
   local rc=0 out
   out=$(timeout -k 5 300 bash -c 'mixp dialyzer --quiet' 2>&1) || rc=$?
   if [ "$rc" = 0 ]; then rm -f "$WARM.dialyzer/broken"
-  elif [ "$rc" -lt 124 ] && grep -qE '^(lib|test)/[^ ]+:[0-9]+' <<< "$out"; then
+  elif [ "$rc" -lt 124 ] && names_our_file <<< "$out"; then
     tail -n 60 <<< "$out" > "$RESULT.tmp" && mv "$RESULT.tmp" "$RESULT.bad"
   else tail -n 60 <<< "exit code $rc"$'\n'"$out" > "$WARM.dialyzer/broken"; fi
   rm -f "$RESULT.wait" "$WARM.dialyzer/pid"
@@ -149,7 +149,11 @@ in_warm_checkout() {
   trap 'rm -rf "${OUT:?}"' EXIT
   cd "$WARM" || exit 75
   exec 9> "$WARM.lock"
-  flock -n 9 || { stop_background_dialyzer; flock -w 90 9; } || { echo "pre-push: another push is being checked, CI will check this one" >&2; exit 75; }
+  local waited=0
+  until flock -w 1 9; do
+    stop_background_dialyzer # it can also start while this push waits
+    [ $((++waited)) -lt 90 ] || { echo "pre-push: another push is being checked, CI will check this one" >&2; exit 75; }
+  done
   SECONDS=0
   git checkout -q --detach --force "$HEAD_SHA" || exit 75
 
@@ -168,7 +172,7 @@ in_warm_checkout() {
   local dialyzer_after=false
   if changed '*.ex' '*.exs' mix.lock native mcp-tools.json; then check_elixir; fi
   finish || return
-  if [ "$dialyzer_after" = true ] && [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then start_background_dialyzer; fi
+  if [ "$dialyzer_after" = true ] && [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then start_background_dialyzer || true; fi
 }
 
 in_this_worktree() {
