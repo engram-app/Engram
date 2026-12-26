@@ -1182,7 +1182,7 @@ defmodule EngramWeb.McpController do
   # without being advertised, so it is checked for membership but never
   # listed in the "Valid arguments" a caller sees.
   defp validate_tool_args(tool, args) do
-    properties = get_in(tool.inputSchema, ["properties"]) || %{}
+    properties = Tools.params(tool)
     declared = MapSet.new(Map.keys(properties) ++ Map.get(tool, :hidden_params, []))
     unknown = args |> Map.keys() |> Enum.reject(&MapSet.member?(declared, &1))
 
@@ -1581,8 +1581,13 @@ defmodule EngramWeb.McpController do
     do: tool.handler.(user, vault, args)
 
   # Many notes: each commits on its own, as in move_item.
-  defp call_handler(%{name: "update_frontmatter"} = tool, user, vault, %{"paths" => _} = args),
-    do: tool.handler.(user, vault, args)
+  defp call_handler(
+         %{name: "update_frontmatter"} = tool,
+         user,
+         vault,
+         %{"paths" => [_ | _]} = args
+       ),
+       do: tool.handler.(user, vault, args)
 
   # External work goes first, outside the transaction: create_note's folder
   # placement (Voyage + Qdrant), and the user's DEK. Provisioning commits in

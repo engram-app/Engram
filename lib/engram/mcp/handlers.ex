@@ -321,19 +321,9 @@ defmodule Engram.MCP.Handlers do
     {:ok, text, %{"folders" => structured}}
   end
 
-  def handle("list_folder", user, vault, %{"overview" => overview} = args) do
-    cond do
-      not VaultIndex.enabled?() or overview in [false, nil] ->
-        handle("list_folder", user, vault, Map.delete(args, "overview"))
-
-      overview == true ->
-        folder_overview(user, vault, args["folder"] || "")
-
-      # A hidden parameter, so the argument check has not typed it.
-      true ->
-        ToolError.error(:invalid_arguments, "overview must be true or false")
-    end
-  end
+  # Refused before this while the flag is off (`Tools.params/1`).
+  def handle("list_folder", user, vault, %{"overview" => true} = args),
+    do: folder_overview(user, vault, args["folder"] || "")
 
   def handle("list_folder", user, vault, args) do
     folder = args["folder"] || ""
@@ -568,9 +558,10 @@ defmodule Engram.MCP.Handlers do
     end
   end
 
-  # Many notes: a preview first, then each written by the clause below.
-  def handle("update_frontmatter", user, vault, %{"paths" => paths} = args) do
-    paths = if is_list(paths), do: Enum.map(paths, &if(is_binary(&1), do: mcp_path(&1), else: &1))
+  # Many notes: a preview first, then each written by the clauses below.
+  def handle("update_frontmatter", user, vault, %{"paths" => paths} = args)
+      when is_list(paths) do
+    paths = Enum.map(paths, &mcp_path/1)
     change = Map.take(args, ~w(set unset add remove))
 
     BulkProperties.run(
@@ -585,35 +576,16 @@ defmodule Engram.MCP.Handlers do
     )
   end
 
+  # With one path it would drop the check the caller asked for.
+  def handle("update_frontmatter", _user, _vault, %{"preview_id" => id}) when is_binary(id),
+    do: ToolError.error(:invalid_arguments, "preview_id goes with paths, as in the preview.")
+
   def handle("update_frontmatter", user, vault, args) do
     path = mcp_path(args["path"])
-    ops = frontmatter_ops(args)
 
-    rebuild = fn content ->
-      with {:ok, text} <- FrontmatterEdit.apply(content, ops), do: text
-    end
-
-    result = rmw_upsert(user, vault, path, rebuild, rmw_opts(args))
-    missing = {:error, {:note_not_found, "Note not found: #{path}"}}
-
-    reply =
-      upsert_reply(
-        if(result == {:error, :not_found}, do: missing, else: result),
-        [
-          ok: "Frontmatter updated: #{path}",
-          conflict: "Note changed concurrently; retry: #{path}",
-          error: "Failed to update frontmatter: #{path}"
-        ],
-        %{"path" => path}
-      )
-
-    case {reply, result} do
-      {{:ok, text, payload}, {:ok, %{content: content}}} when is_binary(content) ->
-        {:ok, text, Map.put(payload, "frontmatter", FrontmatterEdit.properties(content))}
-
-      _ ->
-        reply
-    end
+    if FrontmatterEdit.takes?(path),
+      do: edit_frontmatter(user, vault, path, args),
+      else: ToolError.error(:invalid_arguments, "This file has no properties: #{path}")
   end
 
   def handle("rename_note", user, vault, args) do
@@ -1336,6 +1308,36 @@ defmodule Engram.MCP.Handlers do
   # this module with a name it doesn't implement.
 
   # -- update_frontmatter --
+
+  defp edit_frontmatter(user, vault, path, args) do
+    ops = frontmatter_ops(args)
+
+    rebuild = fn content ->
+      with {:ok, text} <- FrontmatterEdit.apply(content, ops), do: text
+    end
+
+    result = rmw_upsert(user, vault, path, rebuild, rmw_opts(args))
+    missing = {:error, {:note_not_found, "Note not found: #{path}"}}
+
+    reply =
+      upsert_reply(
+        if(result == {:error, :not_found}, do: missing, else: result),
+        [
+          ok: "Frontmatter updated: #{path}",
+          conflict: "Note changed concurrently; retry: #{path}",
+          error: "Failed to update frontmatter: #{path}"
+        ],
+        %{"path" => path}
+      )
+
+    case {reply, result} do
+      {{:ok, text, payload}, {:ok, %{content: content}}} when is_binary(content) ->
+        {:ok, text, Map.put(payload, "frontmatter", FrontmatterEdit.properties(content))}
+
+      _ ->
+        reply
+    end
+  end
 
   defp frontmatter_ops(args) do
     %{

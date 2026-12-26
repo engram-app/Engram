@@ -2,6 +2,8 @@ defmodule EngramWeb.McpBulkPropertiesTest do
   @moduledoc "`update_frontmatter` over many notes: a preview, then the change (`Engram.MCP.BulkProperties`)."
   use EngramWeb.ConnCase, async: false
 
+  alias Engram.MCP.BulkProperties
+  alias Engram.MCP.Handlers
   alias Engram.MCP.Tools
   alias Engram.Notes
 
@@ -166,8 +168,8 @@ defmodule EngramWeb.McpBulkPropertiesTest do
     for {args, says} <- [
           {%{"paths" => [], "set" => %{"a" => 1}}, "1 to 20"},
           {%{"paths" => Enum.map(1..21, &"n#{&1}.md"), "set" => %{"a" => 1}}, "1 to 20"},
-          {%{"paths" => "a.md", "set" => %{"a" => 1}}, "1 to 20"},
-          {%{"paths" => ["a.md", 3], "set" => %{"a" => 1}}, "list of paths"},
+          {%{"paths" => "a.md", "set" => %{"a" => 1}}, "argument(s): paths"},
+          {%{"paths" => ["a.md", 3], "set" => %{"a" => 1}}, "argument(s): paths"},
           {%{"paths" => ["a.md"], "path" => "b.md", "set" => %{"a" => 1}}, "leave out path"},
           {%{"paths" => ["a.md"]}, "Name a property"},
           {%{"paths" => ["a.md"], "set" => Map.new(1..11, &{"k#{&1}", 1})}, "at most 10"}
@@ -177,12 +179,95 @@ defmodule EngramWeb.McpBulkPropertiesTest do
     end
   end
 
+  test "a blank property that goes or comes is shown as that", ctx do
+    note(ctx, "blank.md", "---\ndue:\nstatus: draft\n---\nA")
+    {:ok, text, reply} = call(ctx, %{"paths" => ["blank.md"], "unset" => ["due"]})
+    assert text =~ "due: (blank) -> (none)"
+    assert [%{"before" => %{"due" => nil}, "after" => gone}] = reply["results"]
+    refute Map.has_key?(gone, "due")
+
+    {:ok, text, reply} = call(ctx, %{"paths" => ["b.md"], "set" => %{"due" => nil}})
+    assert text =~ "due: (none) -> (blank)"
+    assert [%{"before" => none, "after" => %{"due" => nil}}] = reply["results"]
+    refute Map.has_key?(none, "due")
+  end
+
+  test "null for paths and preview_id is an edit of one note", ctx do
+    args = %{"path" => "a.md", "set" => %{"status" => "done"}}
+    assert {:ok, _, _} = call(ctx, Map.merge(args, %{"paths" => nil, "preview_id" => nil}))
+    assert text_of(ctx, "a.md") =~ "status: done"
+  end
+
+  for flag <- [true, false] do
+    test "a preview_id without paths writes nothing, flag #{flag}", ctx do
+      Engram.ServiceConfig.put_override(:mcp_bulk_properties, unquote(flag))
+      args = %{"path" => "a.md", "set" => %{"status" => "done"}, "preview_id" => "stale"}
+      assert {:error, text, _} = call(ctx, args)
+      assert text =~ "preview_id"
+      assert text_of(ctx, "a.md") =~ "status: draft"
+    end
+  end
+
+  test "both halves of the reply fit a client, and what did not is named", ctx do
+    links = for i <- 1..40, do: "https://example.com/source/#{i}/a-longer-page-name"
+    paths = for i <- 1..20, do: "n#{i}.md"
+    for p <- paths, do: note(ctx, p, "---\nsources: #{Jason.encode!(links)}\n---\nx")
+    args = %{"paths" => paths, "add" => %{"sources" => ["https://example.com/new"]}}
+    {:ok, text, reply} = call(ctx, args)
+    assert String.length(text) < 50_000
+    assert String.length(Jason.encode!(reply)) < 50_000
+    assert text =~ "- n20.md: cannot change, too long to show with the others"
+
+    {:ok, _, done} = call(ctx, Map.put(args, "preview_id", reply["preview_id"]))
+    assert String.length(Jason.encode!(done)) < 50_000
+    assert text_of(ctx, "n1.md") =~ "example.com/new"
+    refute text_of(ctx, "n20.md") =~ "example.com/new"
+  end
+
+  test "a value too long for so many notes is refused before any is read", ctx do
+    args = %{"paths" => @paths, "set" => %{"k" => String.duplicate("x", 20_000)}}
+    assert {:error, text, _} = call(ctx, args)
+    assert text =~ "too long for 3 notes"
+  end
+
+  test "a note whose write crashed keeps its old value in the reply", ctx do
+    ops = %{set: %{"status" => "new"}, unset: [], add: %{}, remove: %{}}
+    args = %{"paths" => ["a.md", "b.md"]}
+    {:ok, _, %{"preview_id" => id}} = BulkProperties.run(ctx.user, ctx.vault, args, ops, nil)
+
+    write = fn path, hash ->
+      one = %{"path" => path, "base_hash" => hash, "set" => ops.set}
+      reply = Handlers.handle("update_frontmatter", ctx.user, ctx.vault, one)
+      if path == "b.md", do: raise("after its commit"), else: reply
+    end
+
+    args = Map.put(args, "preview_id", id)
+    {:ok, _, %{"results" => results}} = BulkProperties.run(ctx.user, ctx.vault, args, ops, write)
+    assert text_of(ctx, "b.md") =~ "status: new"
+    assert %{"ok" => false, "before" => %{"status" => "done"}} = List.last(results)
+  end
+
+  test "a canvas and a base have no properties, many at once or one", ctx do
+    note(ctx, "c.canvas", ~s({"nodes":[],"edges":[]}))
+    note(ctx, "d.base", "views: []")
+    set = %{"status" => "x"}
+
+    for path <- ~w(c.canvas d.base) do
+      before = text_of(ctx, path)
+      assert {:error, text, _} = call(ctx, %{"paths" => [path], "set" => set})
+      assert text =~ "it has no properties"
+      assert {:error, text, _} = call(ctx, %{"path" => path, "set" => set})
+      assert text =~ "This file has no properties"
+      assert text_of(ctx, path) == before
+    end
+  end
+
   test "with the flag off paths is refused and the tool list is the old one", ctx do
     on = Tools.wire_list()
     Engram.ServiceConfig.put_override(:mcp_bulk_properties, false)
     off = Tools.wire_list()
     assert {:error, text, _} = call(ctx, @set)
-    assert text =~ "Pass one path"
+    assert text =~ ~s(Unknown argument "paths")
     assert text_of(ctx, "a.md") =~ "status: draft"
 
     refute inspect(off, limit: :infinity, printable_limit: :infinity) =~ "preview_id"

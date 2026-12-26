@@ -13,15 +13,17 @@ defmodule Engram.MCP.BulkProperties do
   keep no history to undo from.
   """
 
-  alias Engram.MCP.{Items, ToolError}
+  alias Engram.MCP.{FieldTable, Items, ToolError}
   alias Engram.Notes
   alias Engram.Notes.FrontmatterEdit
-  alias Engram.Text
 
   # Whole notes are read, so a call's share of memory is bounded.
   @read_bytes 10_000_000
   @properties 10
   @value_chars 100
+  # A client shows its model only the start of a result over 50,000 characters
+  # (`ReplySizeTest`), and with it goes the id or the old values.
+  @reply_bytes 45_000
 
   def enabled?, do: Engram.ServiceConfig.get(:mcp_bulk_properties, false) == true
 
@@ -34,7 +36,8 @@ defmodule Engram.MCP.BulkProperties do
   def run(user, vault, args, ops, write) do
     with :ok <- allowed(args),
          {:ok, paths} <- Items.batch(args["paths"]),
-         {:ok, names} <- names(ops) do
+         {:ok, names} <- names(ops),
+         :ok <- fits(ops, length(paths)) do
       plans = plans(user, vault, Enum.uniq(paths), ops, names)
       id = preview_id(vault, plans, ops)
 
@@ -47,20 +50,9 @@ defmodule Engram.MCP.BulkProperties do
   end
 
   defp allowed(args) do
-    cond do
-      not enabled?() ->
-        ToolError.error(:invalid_arguments, "paths is not available here. Pass one path.")
-
-      args["path"] || args["base_hash"] ->
-        ToolError.error(:invalid_arguments, "With paths, leave out path and base_hash.")
-
-      # A hidden parameter, so the argument check has not typed it.
-      is_list(args["paths"]) and not Enum.all?(args["paths"], &is_binary/1) ->
-        ToolError.error(:invalid_arguments, "paths must be a list of paths")
-
-      true ->
-        :ok
-    end
+    if args["path"] || args["base_hash"],
+      do: ToolError.error(:invalid_arguments, "With paths, leave out path and base_hash."),
+      else: :ok
   end
 
   defp names(ops) do
@@ -82,20 +74,43 @@ defmodule Engram.MCP.BulkProperties do
     end
   end
 
+  # The new values are in the reply once per note.
+  defp fits(ops, count) do
+    if byte_size(Jason.encode!(ops)) * count <= @reply_bytes,
+      do: :ok,
+      else:
+        ToolError.error(
+          :invalid_arguments,
+          "These values are too long for #{count} notes at once. Pass fewer paths."
+        )
+  end
+
   # ---- what would change ---------------------------------------------------
 
   # `{:change, path, hash, [{name, before, after}]}`, `{:same, path, hash}` or
   # `{:refused, path, why}` for each path, in order.
   defp plans(user, vault, paths, ops, names) do
     # One note's text at a time: only its few values are kept.
-    for {path, fetch} <- Notes.get_notes_within(user, vault, paths, @read_bytes),
-        do: plan(path, fetch.(), ops, names)
+    user
+    |> Notes.get_notes_within(vault, paths, @read_bytes)
+    |> Enum.map_reduce(0, fn {path, fetch}, bytes ->
+      plan = plan(path, fetch.(), ops, names)
+      size = max(byte_size(Jason.encode!(item(plan))), byte_size(line(plan)))
+
+      if match?({:change, _, _, _}, plan) and bytes + size > @reply_bytes,
+        do: {{:refused, path, "too long to show with the others; change it alone"}, bytes},
+        else: {plan, bytes + size}
+    end)
+    |> elem(0)
   end
 
   defp plan(path, %{content: text, content_hash: hash}, ops, names) when is_binary(text) do
-    case FrontmatterEdit.apply(text, ops) do
-      {:ok, ^text} -> {:same, path, hash}
-      {:ok, new} -> {:change, path, hash, differences(text, new, names)}
+    with true <- FrontmatterEdit.takes?(path) || {:error, "it has no properties"},
+         {:ok, new} <- FrontmatterEdit.apply(text, ops) do
+      if new == text,
+        do: {:same, path, hash},
+        else: {:change, path, hash, differences(text, new, names)}
+    else
       {:error, why} -> {:refused, path, why}
     end
   end
@@ -109,7 +124,11 @@ defmodule Engram.MCP.BulkProperties do
 
   defp differences(old, new, names) do
     {old, new} = {FrontmatterEdit.properties(old), FrontmatterEdit.properties(new)}
-    for name <- names, old[name] != new[name], do: {name, old[name], new[name]}
+
+    # `:none` is no such property; nil is one left blank.
+    for name <- names,
+        Map.fetch(old, name) != Map.fetch(new, name),
+        do: {name, Map.get(old, name, :none), Map.get(new, name, :none)}
   end
 
   # Only what a second call must find unchanged. No secret: it guards against a
@@ -158,8 +177,28 @@ defmodule Engram.MCP.BulkProperties do
       with {:ok, _text, _payload} <- write.(path, hash),
            do: {:ok, "Changed " <> String.trim_leading(line(change), "- "), item(change)}
     end)
+    |> with_before(by_path)
     |> with_rest(rest)
   end
+
+  # A write that crashed may have landed, so its old values are named too.
+  defp with_before({:ok, text, %{"results" => results} = payload}, by_path) do
+    results =
+      Enum.map(results, fn
+        %{"ok" => false, "error_code" => "version_conflict"} = result ->
+          result
+
+        %{"ok" => false, "path" => path} = result ->
+          Map.put(result, "before", item(by_path[path])["before"])
+
+        result ->
+          result
+      end)
+
+    {:ok, text, %{payload | "results" => results}}
+  end
+
+  defp with_before(error, _by_path), do: error
 
   defp with_rest({:ok, text, %{"results" => results} = payload}, rest) do
     text = Enum.join([text | Enum.map(rest, &line/1)], "\n")
@@ -185,21 +224,15 @@ defmodule Engram.MCP.BulkProperties do
   defp item({:change, path, _hash, changes}) do
     %{
       "path" => path,
-      "before" => Map.new(changes, fn {name, old, _new} -> {name, old} end),
-      "after" => Map.new(changes, fn {name, _old, new} -> {name, new} end)
+      "before" => for({name, old, _new} <- changes, old != :none, into: %{}, do: {name, old}),
+      "after" => for({name, _old, new} <- changes, new != :none, into: %{}, do: {name, new})
     }
   end
 
   defp item({:same, path, _hash}), do: %{"path" => path, "same" => true}
   defp item({:refused, path, why}), do: %{"path" => path, "ok" => false, "error" => why}
 
-  defp shown(nil), do: "(none)"
-
-  defp shown(value) do
-    text =
-      if is_binary(value), do: String.replace(value, ~r/\s+/u, " "), else: Jason.encode!(value)
-
-    cut = Text.truncate(text, @value_chars)
-    if cut == text, do: text, else: cut <> "..."
-  end
+  defp shown(:none), do: "(none)"
+  defp shown(nil), do: "(blank)"
+  defp shown(value), do: FieldTable.value(value, @value_chars)
 end

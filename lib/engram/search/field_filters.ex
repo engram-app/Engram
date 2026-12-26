@@ -21,9 +21,12 @@ defmodule Engram.Search.FieldFilters do
   user never wrote is `{:unknown_field, key}`; while the account is at its
   key limit it may have been skipped, so it is `{:field_not_indexed, key}`.
 
-  `missing` takes no value and matches the notes without the key. It reads
-  what the index pass wrote, so a note saved a moment ago can still match. An
-  unknown key is an error here too: a typo would otherwise match every note.
+  `missing` takes no value and matches the notes with no value for the key that
+  a filter can use. That is every note without the key, and also one whose value
+  is not indexed: a map, a string over 256 bytes, or the wrong kind for a named
+  key (`priority: high`, `due: next week`). It reads what the index pass wrote,
+  so a note saved a moment ago can still match. An unknown key is an error here
+  too: a typo would otherwise match every note.
 
   Values: a string or boolean is an exact match; a number compares as a
   number (a quoted YAML number is a string and matches as one); an ISO date
@@ -165,10 +168,22 @@ defmodule Engram.Search.FieldFilters do
 
   defp parse(other), do: {:error, {:invalid_field_filter, echo(inspect(other))}}
 
+  @doc """
+  What a property name stands for: two names with the same answer are one
+  property to a filter (`date` and `created`, `Status` and `status`).
+  """
+  @spec same_as(String.t()) :: term()
+  def same_as(key) do
+    lower = fold(key)
+    Map.get(@named, lower, lower)
+  end
+
   # NFKC + lower case, and a localized alias is its English field
   # (`KeyAliases`), the same fold the extraction side applies.
+  defp fold(key), do: KeyAliases.canonical(key) || OkfFields.normalize_type(key)
+
   defp field(key, op, value) do
-    lower = KeyAliases.canonical(key) || OkfFields.normalize_type(key)
+    lower = fold(key)
 
     cond do
       Map.has_key?(@named, lower) -> {:ok, {{:named, @named[lower], key}, op, value}}

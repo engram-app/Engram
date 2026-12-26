@@ -5,7 +5,7 @@ defmodule Engram.MCP.Tools do
   """
 
   alias Engram.MCP.Citations
-  alias Engram.MCP.{Handlers, Items, Mentions, Profile, ToolMeta}
+  alias Engram.MCP.{BulkProperties, Handlers, Items, Mentions, Profile, ToolMeta, VaultIndex}
 
   # `outputSchema` is OPTIONAL and added per-tool (#1660). Declaring it is a
   # promise: a tool that advertises one MUST return `structuredContent` on
@@ -24,12 +24,40 @@ defmodule Engram.MCP.Tools do
           # so the dispatch-level unknown-argument check in mcp_controller.ex
           # must still let them through. See edit_note's old_text/new_text.
           optional(:hidden_params) => [String.t()],
+          # `%{"path" => "paths"}`: a required argument another one stands in for.
           optional(:instead_of) => %{String.t() => String.t()},
+          # Arguments that exist only while a flag is on, with their schemas:
+          # refused as unknown while it is off, checked like any other while on.
+          # Here and not in inputSchema, which the published snapshot reads.
+          optional(:gated_params) => {(-> boolean()), %{String.t() => map()}},
           required(:handler) => (map(), map(), map() ->
                                    {:ok, String.t()}
                                    | {:ok, String.t(), map()}
                                    | {:error, String.t()})
         }
+
+  @overview_param %{"type" => "boolean", "description" => "Instead of the notes"}
+  @properties_param %{
+    "type" => "array",
+    "items" => %{"type" => "string"},
+    "description" => "Which to show"
+  }
+
+  @bulk_params %{
+    "paths" => %{"type" => "array", "items" => %{"type" => "string"}},
+    "preview_id" => %{"type" => "string", "description" => "Applies that preview"}
+  }
+
+  @doc "The arguments `tool` takes now: its declared ones and those of a flag that is on."
+  @spec params(tool_def()) :: %{String.t() => map()}
+  def params(tool) do
+    declared = tool.inputSchema["properties"] || %{}
+
+    case tool[:gated_params] do
+      {on?, gated} -> if on?.(), do: Map.merge(declared, gated), else: declared
+      nil -> declared
+    end
+  end
 
   # Tools that do NOT operate on a single vault's contents, so they take no
   # `vault_id`: `list_vaults` spans all of them and `set_vault` has its own.
@@ -276,11 +304,11 @@ defmodule Engram.MCP.Tools do
     tools = if Engram.MCP.Images.enabled?(), do: Enum.map(tools, &says_images/1), else: tools
 
     tools =
-      if Engram.MCP.VaultIndex.enabled?(),
+      if VaultIndex.enabled?(),
         do: Enum.map(tools, &(&1 |> says_index() |> short_vault_id())),
         else: tools
 
-    if Engram.MCP.BulkProperties.enabled?(), do: Enum.map(tools, &says_bulk/1), else: tools
+    if BulkProperties.enabled?(), do: Enum.map(tools, &says_bulk/1), else: tools
   end
 
   defp says_bulk(%{"name" => "update_frontmatter"} = tool) do
@@ -293,10 +321,7 @@ defmodule Engram.MCP.Tools do
     )
     |> update_in(
       ["inputSchema", "properties"],
-      &Map.merge(&1, %{
-        "paths" => %{"type" => "array", "items" => %{"type" => "string"}},
-        "preview_id" => %{"type" => "string", "description" => "Applies that preview"}
-      })
+      &Map.merge(&1, @bulk_params)
     )
     |> put_in(["inputSchema", "properties", "remove", "description"], "Values to take out")
     |> put_in(["inputSchema", "properties", "base_hash", "description"], "As in edit_note")
@@ -351,10 +376,7 @@ defmodule Engram.MCP.Tools do
         "below it, with note counts. With overview, how the folder or vault is organized: " <>
         "use before organizing notes or writing an index (_index.md)."
     )
-    |> put_in(["inputSchema", "properties", "overview"], %{
-      "type" => "boolean",
-      "description" => "Instead of the notes"
-    })
+    |> put_in(["inputSchema", "properties", "overview"], @overview_param)
     |> put_in(["outputSchema", "properties", "overview"], %{"type" => "string"})
     |> put_shown_properties("notes")
     |> put_index_schema()
@@ -374,7 +396,10 @@ defmodule Engram.MCP.Tools do
     |> put_shown_properties("results")
     |> update_in(["inputSchema", "properties", "fields"], fn fields ->
       fields
-      |> Map.update!("description", &String.replace(&1, " list_p", " missing: no value. list_p"))
+      |> Map.update!(
+        "description",
+        &String.replace(&1, " list_p", " missing: no filterable value. list_p")
+      )
       |> update_in(["items", "properties", "op", "enum"], &(&1 ++ ["missing"]))
       |> put_in(["items", "required"], ["key"])
     end)
@@ -384,11 +409,7 @@ defmodule Engram.MCP.Tools do
 
   defp put_shown_properties(tool, list) do
     tool
-    |> put_in(["inputSchema", "properties", "properties"], %{
-      "type" => "array",
-      "items" => %{"type" => "string"},
-      "description" => "Properties to show"
-    })
+    |> put_in(["inputSchema", "properties", "properties"], @properties_param)
     |> put_in(
       ["outputSchema", "properties", list, "items", "properties", "properties"],
       %{"type" => "object"}
@@ -838,7 +859,7 @@ defmodule Engram.MCP.Tools do
     %{
       name: "search_notes",
       # Listed by `says_index/1` with the flag on only.
-      hidden_params: ["properties"],
+      gated_params: {&VaultIndex.enabled?/0, %{"properties" => @properties_param}},
       description:
         "Search notes by meaning, exact words or both, in every vault unless vault_id is given. Without query, lists the latest updated notes; with similar_to, notes like that one. Filters always apply.",
       inputSchema: %{
@@ -1129,8 +1150,7 @@ defmodule Engram.MCP.Tools do
           }),
         "required" => ["path"]
       },
-      # Listed by `says_bulk/1` with the flag on only.
-      hidden_params: ~w(paths preview_id),
+      gated_params: {&BulkProperties.enabled?/0, @bulk_params},
       instead_of: %{"path" => "paths"},
       handler: &Handlers.handle("update_frontmatter", &1, &2, &3)
     }
@@ -1180,7 +1200,9 @@ defmodule Engram.MCP.Tools do
       description:
         "List the notes, attachments and subfolders directly in one folder. With recursive, also every folder below it, with note counts. To find notes by content use search_notes.",
       # Listed by `says_index/1` with the flag on only.
-      hidden_params: ["overview", "properties"],
+      gated_params:
+        {&VaultIndex.enabled?/0,
+         %{"overview" => @overview_param, "properties" => @properties_param}},
       inputSchema: %{
         "type" => "object",
         "properties" => %{

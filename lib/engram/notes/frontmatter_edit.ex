@@ -10,6 +10,7 @@ defmodule Engram.Notes.FrontmatterEdit do
   """
 
   alias Engram.Notes.Frontmatter
+  alias Engram.Parsers.Markdown
 
   @type ops :: %{
           set: map(),
@@ -39,14 +40,28 @@ defmodule Engram.Notes.FrontmatterEdit do
     end
   end
 
+  @doc "Whether the file at `path` can hold properties: a canvas or a base cannot."
+  @spec takes?(String.t()) :: boolean()
+  def takes?(path), do: not Markdown.data_file?(path)
+
   @doc "The note's properties as a plain map; `%{}` when it has none that can be read."
   @spec properties(String.t()) :: map()
   def properties(text) do
+    case read(text) do
+      {:ok, properties} -> properties
+      :error -> %{}
+    end
+  end
+
+  @doc "The note's properties, `%{}` with no block, `:error` when its block cannot be read."
+  @spec read(String.t()) :: {:ok, map()} | :error
+  def read(text) do
     with {block, _body} when is_binary(block) <- Frontmatter.split(text),
          {:ok, _order, values, _raws} <- Frontmatter.parse_for_ingest(block) do
-      decoded(values)
+      {:ok, decoded(values)}
     else
-      _ -> %{}
+      {nil, _body} -> {:ok, %{}}
+      _ -> :error
     end
   end
 

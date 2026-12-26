@@ -33,6 +33,14 @@ defmodule Engram.MCP.FieldTable do
     end)
   end
 
+  @doc "A property's value on one line, cut at `chars`: text as it is, the rest as JSON."
+  @spec value(term(), pos_integer() | :all) :: String.t()
+  def value(value, chars \\ :all)
+  def value(value, chars) when is_binary(value), do: value |> one_line() |> short(chars)
+  def value(value, chars), do: value |> Jason.encode!() |> short(chars)
+
+  defp one_line(text), do: String.replace(text, ~r/\s+/u, " ")
+
   defp short(text, :all), do: text
 
   defp short(text, chars) do

@@ -90,7 +90,8 @@ defmodule Engram.MCP.NewProperties do
   """
 
   # A live note for each value about to be named, among its first `@count_to`:
-  # a value only trashed notes have is not in use.
+  # a value only trashed notes have is not in use. One whose first `@count_to`
+  # are all trashed is left out too: it is advice, and the bound keeps it cheap.
   @samples_sql """
   SELECT t.k, t.h, l.note_id FROM unnest($2::int2[], $3::bytea[]) AS t(k, h)
   CROSS JOIN LATERAL (
