@@ -59,7 +59,7 @@ defmodule Engram.Workers.ProjectVaultIndex do
 
   A live room's changes are in the tail log until it folds, so the snapshot can
   be minutes old. A run that read only the snapshot moved a note renamed since
-  back to its old path: the room exits when the vault goes quiet, this job runs
+  back to where it was. The room exits when the vault goes quiet, this job runs
   5 s later, and a rename in between was undone on every device (e2e test_113).
   Entries come from `CrdtIndexPersistence.load_entries/2` (snapshot plus tail),
   and are read again before anything moves (`still_claimed/4`).
@@ -383,8 +383,12 @@ defmodule Engram.Workers.ProjectVaultIndex do
     Enum.filter(entries, &(not moves?(&1, notes) or claim(&1) in now))
   end
 
-  defp moves?({path, %{"note_id" => id}}, notes),
-    do: match?(%{^id => %{path: at}} when at != path, notes)
+  defp moves?({path, %{"note_id" => id}}, notes) do
+    case notes do
+      %{^id => note} -> note.path != path
+      _ -> false
+    end
+  end
 
   defp moves?(_entry, _notes), do: false
 
