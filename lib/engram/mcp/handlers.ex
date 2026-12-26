@@ -8,11 +8,25 @@ defmodule Engram.MCP.Handlers do
   alias Engram.Folders.Rows
   alias Engram.JsonStrings
   alias Engram.KeywordStore.Shadow.Opens
-  alias Engram.MCP.{NotesPage, Page, ParseGate, Sections, ToolError}
+
+  alias Engram.MCP.{
+    FieldTable,
+    FolderOverview,
+    NotesPage,
+    Page,
+    ParseGate,
+    Sections,
+    ToolError,
+    VaultIndex
+  }
+
   alias Engram.{Notes, Pager, Repo, Search}
   alias Engram.Notes.{Frontmatter, FrontmatterEdit, TitleHeading}
   alias Engram.Workers.EmbedNote
   alias EngramWeb.Endpoint
+
+  # Values shown per property in the text of `list_fields`.
+  @text_values 10
 
   # #1710: every MCP note write is the "mcp" history actor. The
   # HandlersWriteActorTest counts that every upsert_note call passes this.
@@ -221,7 +235,7 @@ defmodule Engram.MCP.Handlers do
         "No fields found. Fields appear once notes with frontmatter have been indexed."
       else
         ["| Field | Kinds | Notes | Range | Top values |", "|---|---|---|---|---|"]
-        |> Kernel.++(Enum.map(fields, &field_row/1))
+        |> Kernel.++(Enum.map(fields, &FieldTable.row(&1, @text_values)))
         |> Kernel.++(["", @fields_hint])
         |> Enum.join("\n")
       end
@@ -240,8 +254,8 @@ defmodule Engram.MCP.Handlers do
         {:ok, fields} = Engram.Notes.FieldCatalog.list(user, vault)
 
         rows =
-          Enum.map(tags, &{:tag, "| #{cell(&1.name)} | #{&1.count} |", tag_json(&1)}) ++
-            Enum.map(fields, &{:field, field_row(&1), field_json(&1)})
+          Enum.map(tags, &{:tag, "| #{FieldTable.cell(&1.name)} | #{&1.count} |", tag_json(&1)}) ++
+            Enum.map(fields, &{:field, FieldTable.row(&1, @text_values), field_json(&1)})
 
         {page, next} =
           Page.take(rows, offset || 0, fn {_kind, row, json} ->
@@ -304,6 +318,20 @@ defmodule Engram.MCP.Handlers do
       Enum.map(folders, fn {folder, count} -> %{"folder" => folder, "count" => count} end)
 
     {:ok, text, %{"folders" => structured}}
+  end
+
+  def handle("list_folder", user, vault, %{"overview" => overview} = args) do
+    cond do
+      not VaultIndex.enabled?() or overview in [false, nil] ->
+        handle("list_folder", user, vault, Map.delete(args, "overview"))
+
+      overview == true ->
+        folder_overview(user, vault, args["folder"] || "")
+
+      # A hidden parameter, so the argument check has not typed it.
+      true ->
+        ToolError.error(:invalid_arguments, "overview must be true or false")
+    end
   end
 
   def handle("list_folder", user, vault, args) do
@@ -1297,37 +1325,10 @@ defmodule Engram.MCP.Handlers do
 
   # -- list_fields --
 
-  @text_values 10
-
   defp tag_json(tag), do: %{"name" => tag.name, "count" => tag.count}
 
   defp table(_head, []), do: nil
   defp table(head, rows), do: Enum.join([head | Enum.map(rows, &elem(&1, 1))], "\n")
-
-  defp field_row(f) do
-    range =
-      [f.number_range, f.date_range]
-      |> Enum.reject(&is_nil/1)
-      |> Enum.map_join("; ", &"#{&1.min} to #{&1.max}")
-
-    values =
-      f.values |> Enum.take(@text_values) |> Enum.map_join(", ", &"#{&1.value} (#{&1.count})")
-
-    kinds = Enum.join(f.kinds, ", ") <> if(f.list, do: " (list)", else: "")
-
-    "| " <> Enum.map_join([f.name, kinds, f.note_count, range, values], " | ", &cell/1) <> " |"
-  end
-
-  # Names and values are user text: keep each inside its table cell.
-  defp cell(v),
-    do:
-      v
-      |> to_string()
-      |> String.replace(["\\", "|", "\r", "\n"], fn
-        "\\" -> "\\\\"
-        "|" -> "\\|"
-        _ -> " "
-      end)
 
   defp field_json(f) do
     range = fn
@@ -2354,6 +2355,29 @@ defmodule Engram.MCP.Handlers do
 
   defp folder_label(folder) when folder in ["", nil], do: "(root)"
   defp folder_label(folder), do: folder
+
+  # The summary instead of the lists, which stay in the reply (empty) because
+  # the tool's outputSchema requires them.
+  defp folder_overview(user, vault, folder) do
+    folder = folder |> Notes.PathSanitizer.sanitize() |> String.trim("/")
+
+    case all_folders(user, vault) do
+      {:ok, folders} when folder == "" or is_map_key(folders, folder) ->
+        indexed = VaultIndex.folders(user, vault)
+        text = FolderOverview.text(user, vault, folder, folders, indexed)
+        {:ok, _, lists} = render_folder({:ok, [], [], []}, folder)
+        {:ok, text, Map.put(lists, "overview", text)}
+
+      {:ok, _folders} ->
+        ToolError.error(
+          :invalid_arguments,
+          "No folder #{folder}. list_folder without overview shows what is there."
+        )
+
+      error ->
+        render_folder(error, folder)
+    end
+  end
 
   # Every folder of the vault, `%{path => notes directly inside}`: the folders
   # that hold a note (or were created on purpose), those that hold an

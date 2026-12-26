@@ -303,16 +303,55 @@ defmodule Engram.MCP.Tools do
       "description",
       "List the notes, attachments and subfolders directly in one folder, after its index: " <>
         "what belongs there and how notes are written. With recursive, also every folder " <>
-        "below it, with note counts."
+        "below it, with note counts. With overview, how the folder or vault is organized: " <>
+        "use before organizing notes or writing an index (_index.md)."
     )
+    |> put_in(["inputSchema", "properties", "overview"], %{
+      "type" => "boolean",
+      "description" => "Facts for writing the folder's index, instead of the note list"
+    })
+    |> put_in(["outputSchema", "properties", "overview"], %{"type" => "string"})
     |> put_index_schema()
   end
 
   defp says_index(%{"name" => name} = tool)
-       when name in ~w(create_note write_note append_to_note),
-       do: put_index_schema(tool)
+       when name in ~w(create_note write_note),
+       do: tool |> without_repeats() |> put_index_schema() |> put_new_properties_schema()
 
-  defp says_index(tool), do: tool
+  defp says_index(%{"name" => "append_to_note"} = tool),
+    do: tool |> without_repeats() |> put_index_schema()
+
+  defp says_index(%{"name" => "update_frontmatter"} = tool), do: put_new_properties_schema(tool)
+
+  defp says_index(tool), do: without_repeats(tool)
+
+  # What another tool's description also says: the room for `overview`.
+  @repeats %{
+    "write_note" => {" create_note takes a title and can pick the folder.", ""},
+    "append_to_note" => {" To change existing text use edit_note or write_note.", ""},
+    "edit_note" =>
+      {"For the whole note use write_note, to add at the end append_to_note, for properties " <>
+         "update_frontmatter.", "For properties use update_frontmatter."},
+    "list_properties" =>
+      {"Use it to see what topics exist, or to get exact names and values for the tags and " <>
+         "fields filters of search_notes.",
+       "Use it for the tags and fields filters of search_notes."}
+  }
+
+  defp without_repeats(%{"name" => name} = tool) do
+    case @repeats do
+      %{^name => {said, short}} ->
+        Map.update!(tool, "description", &String.replace(&1, said, short))
+
+      _ ->
+        tool
+    end
+  end
+
+  defp put_new_properties_schema(%{"outputSchema" => _} = tool),
+    do: put_in(tool, ["outputSchema", "properties", "new_properties"], %{"type" => "string"})
+
+  defp put_new_properties_schema(tool), do: tool
 
   defp put_index_schema(tool),
     do: put_in(tool, ["outputSchema", "properties", "index"], %{"type" => "string"})
@@ -1064,6 +1103,8 @@ defmodule Engram.MCP.Tools do
       name: "list_folder",
       description:
         "List the notes, attachments and subfolders directly in one folder. With recursive, also every folder below it, with note counts. To find notes by content use search_notes.",
+      # Listed by `says_index/1` with the flag on only.
+      hidden_params: ["overview"],
       inputSchema: %{
         "type" => "object",
         "properties" => %{

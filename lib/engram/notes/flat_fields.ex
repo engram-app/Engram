@@ -123,9 +123,11 @@ defmodule Engram.Notes.FlatFields do
   def from_frontmatter({_block, parsed}, filter_key),
     do: parsed |> OkfFields.values() |> from_values(filter_key)
 
-  defp from_values(values, _filter_key) when values == %{}, do: @empty
+  @doc "`extract/2` from decoded frontmatter values (`OkfFields.values/1`)."
+  @spec from_values(%{String.t() => term()}, binary()) :: t()
+  def from_values(values, _filter_key) when values == %{}, do: @empty
 
-  defp from_values(values, fk) do
+  def from_values(values, fk) do
     v = lower_keys(values)
     {verified_by, verified_at} = latest_verified(v["verified"])
 
