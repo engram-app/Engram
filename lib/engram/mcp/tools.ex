@@ -315,8 +315,13 @@ defmodule Engram.MCP.Tools do
   end
 
   defp says_index(%{"name" => name} = tool)
-       when name in ~w(create_note write_note append_to_note),
-       do: tool |> without_repeats() |> put_index_schema()
+       when name in ~w(create_note write_note),
+       do: tool |> without_repeats() |> put_index_schema() |> put_new_properties_schema()
+
+  defp says_index(%{"name" => "append_to_note"} = tool),
+    do: tool |> without_repeats() |> put_index_schema()
+
+  defp says_index(%{"name" => "update_frontmatter"} = tool), do: put_new_properties_schema(tool)
 
   defp says_index(tool), do: without_repeats(tool)
 
@@ -342,6 +347,11 @@ defmodule Engram.MCP.Tools do
         tool
     end
   end
+
+  defp put_new_properties_schema(%{"outputSchema" => _} = tool),
+    do: put_in(tool, ["outputSchema", "properties", "new_properties"], %{"type" => "string"})
+
+  defp put_new_properties_schema(tool), do: tool
 
   defp put_index_schema(tool),
     do: put_in(tool, ["outputSchema", "properties", "index"], %{"type" => "string"})

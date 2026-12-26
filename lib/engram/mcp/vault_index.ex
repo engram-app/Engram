@@ -21,6 +21,7 @@ defmodule Engram.MCP.VaultIndex do
   alias Engram.Crypto
   alias Engram.Folders.Rows
   alias Engram.Logger.Metadata
+  alias Engram.MCP.NewProperties
   alias Engram.Notes
   alias Engram.Notes.Frontmatter
   alias Engram.Notes.Helpers
@@ -34,7 +35,7 @@ defmodule Engram.MCP.VaultIndex do
   # Lookups by path are exact, so the spellings people use are asked for.
   @names ~w(_index.md _Index.md _INDEX.md)
   @saves ~w(create_note write_note append_to_note)
-  @tools ~w(list_vaults list_folder) ++ @saves
+  @tools ~w(list_vaults list_folder update_frontmatter) ++ @saves
   # Shared by the vaults of one list: ten can each say 600 characters. Measured
   # 2026-12-26 (24 notes, 5 vaults): one line places the plain ones, the
   # awkward ones need the sentences that say what goes where, and a cut at 300
@@ -93,8 +94,10 @@ defmodule Engram.MCP.VaultIndex do
   def add({:ok, text, structured} = reply, tool, user, scope, args) when is_map(structured) do
     if tool in @tools and enabled?() do
       # One transaction for every read below: each would open its own.
-      Repo.with_tenant!(user.id, fn -> put(tool, text, structured, user, scope, args) end) ||
-        reply
+      Repo.with_tenant!(user.id, fn ->
+        (put(tool, text, structured, user, scope, args) || reply)
+        |> put_new(user, scope, new_content(tool, structured, args))
+      end)
     else
       reply
     end
@@ -192,6 +195,39 @@ defmodule Engram.MCP.VaultIndex do
   end
 
   defp put(_tool, _text, _structured, _user, _scope, _args), do: nil
+
+  # What the save brought that the vault does not have yet.
+  defp put_new(reply, _user, _vault, nil), do: reply
+
+  defp put_new({:ok, text, %{"path" => path} = structured}, user, vault, content) do
+    case NewProperties.text(user, vault, path, content) do
+      nil -> {:ok, text, structured}
+      new -> {:ok, text <> "\n\n" <> new, Map.put(structured, "new_properties", new)}
+    end
+  end
+
+  defp new_content(tool, %{"path" => _}, %{"content" => content})
+       when tool in ~w(create_note write_note) and is_binary(content),
+       do: content
+
+  # The properties the call set or added to, as a block of their own (JSON is
+  # YAML): the note's others are not its doing.
+  defp new_content("update_frontmatter", %{"path" => _, "frontmatter" => all}, args) do
+    named =
+      for ops <- [args["set"], args["add"]],
+          is_map(ops),
+          {key, _} <- ops,
+          do: String.downcase(key)
+
+    lines =
+      for {key, value} <- all,
+          String.downcase(key) in named,
+          do: [Jason.encode!(key), ": ", Jason.encode!(value), "\n"]
+
+    if lines != [], do: IO.iodata_to_binary(["---\n", lines, "---\n"])
+  end
+
+  defp new_content(_tool, _structured, _args), do: nil
 
   defp missing(folder, found) do
     {what, path} =

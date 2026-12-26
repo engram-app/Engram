@@ -363,6 +363,82 @@ defmodule EngramWeb.McpVaultIndexTest do
     end
   end
 
+  describe "new properties and values" do
+    defp with_status(ctx) do
+      for {status, n} <- Enum.with_index(~w(approved approved draft draft)) do
+        content = "---\nstatus: #{status}\nissue: abc-#{n}\ntags: [tax]\n---\nx"
+        Engram.FieldCatalogHelpers.write_indexed!(ctx.user, ctx.vault, "S/n#{n}.md", content)
+      end
+    end
+
+    defp save(ctx, frontmatter, path \\ "S/new.md") do
+      {text, reply} =
+        call(ctx, "write_note", %{"path" => path, "content" => "---\n#{frontmatter}\n---\nx"})
+
+      if reply["new_properties"], do: assert(text =~ reply["new_properties"])
+      reply["new_properties"]
+    end
+
+    test "a new value of a fixed set is named, with those in use", ctx do
+      with_status(ctx)
+      new = save(ctx, "status: approved-design")
+      assert new =~ "- `status: approved-design`. In use: "
+      assert new =~ "approved, draft" or new =~ "draft, approved"
+    end
+
+    test "values and names in use, in any case, say nothing", ctx do
+      with_status(ctx)
+      assert save(ctx, "Status: Approved\ntags: [tax]") == nil
+    end
+
+    test "a new value of free text says nothing", ctx do
+      with_status(ctx)
+      assert save(ctx, "issue: abc-99") == nil
+    end
+
+    test "another spelling of a value or a name is matched to the one in use", ctx do
+      with_status(ctx)
+      new = save(ctx, "tags: [taxes]\nissues: abc-1")
+      assert new =~ "- `tags: taxes`, like `tax` in use"
+      assert new =~ "- property `issues`, like `issue` in use"
+    end
+
+    test "a new property is named where the folder's notes have properties", ctx do
+      with_status(ctx)
+      new = save(ctx, "mood: good")
+      assert new =~ "- property `mood`\n"
+      assert new =~ ~r/Properties in this folder: .*status/
+      assert save(ctx, "weather: good", "Empty/n.md") == nil
+    end
+
+    test "a property of another vault or a deleted note is not in use", ctx do
+      {:ok, other, _} = Engram.Vaults.register_vault(ctx.user, "Other", Ecto.UUID.generate())
+      with_status(%{ctx | vault: other})
+      assert save(ctx, "status: approved-design") == nil
+
+      with_status(ctx)
+      for n <- 0..3, do: Engram.Notes.delete_note(ctx.user, ctx.vault, "S/n#{n}.md")
+      refute save(ctx, "status: approved-design") =~ "In use:"
+    end
+
+    test "update_frontmatter reports what the call set, not the rest", ctx do
+      with_status(ctx)
+      note(ctx, "S/u.md", "---\nmood: good\n---\nx")
+
+      {_, reply} =
+        call(ctx, "update_frontmatter", %{"path" => "S/u.md", "set" => %{"status" => "aproved"}})
+
+      assert reply["new_properties"] =~ "`status: aproved`"
+      refute reply["new_properties"] =~ "mood"
+    end
+
+    test "with the flag off nothing is said", ctx do
+      with_status(ctx)
+      Engram.ServiceConfig.put_override(:mcp_vault_index, false)
+      assert save(ctx, "status: approved-design") == nil
+    end
+  end
+
   test "a failed index read keeps the reply" do
     reply = {:ok, "Note saved: a.md", %{"path" => "a.md"}}
     vault = %{id: Ecto.UUID.generate()}

@@ -129,7 +129,7 @@ defmodule Engram.Notes.FieldCatalog do
   `values` most used values of each. For a bounded set of notes (a folder's
   newest): one read by primary key, not cached.
   """
-  @spec of_notes(map(), map(), [Ecto.UUID.t()], pos_integer()) :: {:ok, [field()]}
+  @spec of_notes(map(), map(), [Ecto.UUID.t()], non_neg_integer()) :: {:ok, [field()]}
   def of_notes(_user, _vault, [], _values), do: {:ok, []}
 
   def of_notes(user, vault, ids, values) do
@@ -290,9 +290,11 @@ defmodule Engram.Notes.FieldCatalog do
   # one-note values sit on disjoint notes still pay up to 50 x keys decrypts
   # on a cache miss (the CRDT state is never loaded). Cap the samples if a
   # cold catalog shows up in traces.
-  defp value_texts(_user, _vault, [], _fk), do: {true, %{}}
+  @doc false
+  # Rows as `@values_sql` gives them: the hash second, the sample note last.
+  def value_texts(_user, _vault, [], _fk), do: {true, %{}}
 
-  defp value_texts(user, vault, values, fk) do
+  def value_texts(user, vault, values, fk) do
     ids = values |> Enum.map(&List.last/1) |> Enum.uniq() |> Enum.map(&Ecto.UUID.load!/1)
 
     # Each sample by primary key, never a walk of the vault.
