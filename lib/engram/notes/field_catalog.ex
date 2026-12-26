@@ -98,6 +98,18 @@ defmodule Engram.Notes.FieldCatalog do
   WHERE rn <= #{@top_values}
   """
 
+  # The same counts over chosen notes (`$2`), found by primary key.
+  @of_notes_stats_sql String.replace(
+                        @stats_sql,
+                        "WHERE vault_id = $1 AND",
+                        "WHERE vault_id = $1 AND note_id = ANY($2) AND"
+                      )
+  @of_notes_values_sql String.replace(
+                         @values_sql,
+                         "WHERE a.vault_id = $1 AND",
+                         "WHERE a.vault_id = $1 AND a.note_id = ANY($2) AND"
+                       )
+
   @named_names Map.new(FrontmatterKeys.named(), fn {name, id} -> {id, Atom.to_string(name)} end)
 
   @doc "The fields of `vault`, most used first. `{:ok, []}` for a user without a DEK."
@@ -106,9 +118,31 @@ defmodule Engram.Notes.FieldCatalog do
     with {:ok, fk} <- Crypto.dek_filter_key(user),
          {:ok, dek} <- Crypto.get_dek(user),
          seq when is_integer(seq) <- current_seq(user, vault) do
-      {:ok, cached(user, vault, seq, fn -> build(user, vault, fk, dek) end)}
+      {:ok, cached(user, vault, seq, fn -> build(user, vault, fk, dek, whole(vault)) end)}
     else
       _no_dek_or_vault -> {:ok, []}
+    end
+  end
+
+  @doc """
+  The fields that the notes `ids` of `vault` use, most used first, with the
+  `values` most used values of each. For a bounded set of notes (a folder's
+  newest): one read by primary key, not cached.
+  """
+  @spec of_notes(map(), map(), [Ecto.UUID.t()], pos_integer()) :: {:ok, [field()]}
+  def of_notes(_user, _vault, [], _values), do: {:ok, []}
+
+  def of_notes(user, vault, ids, values) do
+    with {:ok, fk} <- Crypto.dek_filter_key(user),
+         {:ok, dek} <- Crypto.get_dek(user) do
+      params = [Ecto.UUID.dump!(vault.id), Enum.map(ids, &Ecto.UUID.dump!/1)]
+
+      {_complete?, fields} =
+        build(user, vault, fk, dek, {@of_notes_stats_sql, @of_notes_values_sql, params, values})
+
+      {:ok, fields}
+    else
+      _no_dek -> {:ok, []}
     end
   end
 
@@ -152,12 +186,14 @@ defmodule Engram.Notes.FieldCatalog do
     Repo.with_tenant!(user.id, fn -> Repo.one(query) end)
   end
 
-  defp build(user, vault, fk, dek) do
+  defp whole(vault), do: {@stats_sql, @values_sql, [Ecto.UUID.dump!(vault.id)], @top_values}
+
+  defp build(user, vault, fk, dek, {stats_sql, values_sql, params, top}) do
     {stats, values, keys} =
       Repo.with_tenant!(user.id, fn ->
-        params = [Ecto.UUID.dump!(vault.id)]
-        stats = Repo.query!(@stats_sql, params).rows
-        values = Repo.query!(@values_sql, params).rows
+        stats = Repo.query!(stats_sql, params).rows
+        # Each key's rows come most used first (`rn`).
+        values = values_sql |> Repo.query!(params) |> Map.fetch!(:rows) |> top_of_each(top)
         user_ids = for [id | _] <- stats, id >= FrontmatterKeys.first_user_id(), do: id
 
         keys =
@@ -193,6 +229,16 @@ defmodule Engram.Notes.FieldCatalog do
 
     {if(names_ok? and texts_ok?, do: :ok, else: :partial), fields}
   end
+
+  defp top_of_each(rows, @top_values), do: rows
+
+  defp top_of_each(rows, top),
+    do:
+      rows
+      |> Enum.group_by(&hd/1)
+      |> Enum.flat_map(fn {_key, rows} ->
+        rows |> Enum.sort_by(fn [_k, _h, count, _s] -> -count end) |> Enum.take(top)
+      end)
 
   defp field(name, [_id, h?, n?, d?, notes, rows, n_min, n_max, d_min, d_max], values) do
     %{

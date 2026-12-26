@@ -16,10 +16,14 @@ defmodule Engram.MCP.VaultIndex do
   Behind the `mcp_vault_index` flag, default off.
   """
 
+  import Ecto.Query, only: [from: 2]
+
+  alias Engram.Crypto
   alias Engram.Folders.Rows
   alias Engram.Logger.Metadata
   alias Engram.Notes
   alias Engram.Notes.Frontmatter
+  alias Engram.Notes.Name
   alias Engram.Notes.PathSanitizer
   alias Engram.Repo
   alias Engram.Text
@@ -50,6 +54,36 @@ defmodule Engram.MCP.VaultIndex do
 
   @spec enabled?() :: boolean()
   def enabled?, do: Engram.ServiceConfig.get(:mcp_vault_index, false) == true
+
+  @doc "The folders of `vault` that have an index of their own (\"\" = the vault), at most 500."
+  @spec folders(map(), map()) :: [String.t()]
+  def folders(user, vault) do
+    with {:ok, fk} <- Crypto.dek_filter_key(user),
+         {:ok, dek} <- Crypto.get_dek(user) do
+      # Every spelling of the name shares one key, and `name_key` is that key
+      # then the folder's id: one range of `notes_name_key_live`.
+      key = Name.ci_hmac(fk, hd(@names))
+      {from, to} = {key <> <<0::128>>, key <> :binary.copy(<<255>>, 16)}
+      root = Rows.root_id(vault.id)
+
+      Repo.with_tenant!(user.id, fn ->
+        ids =
+          Repo.all(
+            from(n in Notes.scoped_live(user, vault),
+              where: fragment("name_key BETWEEN ? AND ?", ^from, ^to),
+              select: n.folder_ref_id,
+              limit: 500
+            )
+          )
+
+        paths = Rows.paths_by_ids(dek, vault.id, Enum.reject(ids, &(&1 in [nil, root])))
+        top = if Enum.any?(ids, &(&1 in [nil, root])), do: [""], else: []
+        top ++ (paths |> Map.values() |> Enum.reject(&is_nil/1))
+      end)
+    else
+      _no_dek -> []
+    end
+  end
 
   @doc "Adds the index to the `reply` of `tool`, or returns it unchanged."
   @spec add(term(), String.t(), map(), term(), map()) :: term()
@@ -100,6 +134,24 @@ defmodule Engram.MCP.VaultIndex do
        when is_binary(cursor),
        do: nil
 
+  # Asked how the folder is organized: say what an index is where one is missing.
+  # Only here, so nobody is told who did not ask.
+  defp put("list_folder", text, %{"overview" => _} = structured, user, vault, _args) do
+    folder = structured["folder"]
+    found = indexes(user, vault, folder)
+
+    own? =
+      match?([%{path: path} | _] when is_binary(path), found) and
+        folder_of(hd(found).path) == folder
+
+    index =
+      [if(own?, do: nil, else: missing(folder, found)), render(found, @index_bytes, @reply_bytes)]
+      |> Enum.reject(&(&1 in [nil, ""]))
+      |> Enum.join("\n\n")
+
+    {:ok, index <> "\n\n" <> text, Map.put(structured, "index", index)}
+  end
+
   defp put("list_folder", text, structured, user, vault, args) do
     folder = args["folder"] || ""
 
@@ -129,6 +181,19 @@ defmodule Engram.MCP.VaultIndex do
   end
 
   defp put(_tool, _text, _structured, _user, _scope, _args), do: nil
+
+  defp missing(folder, found) do
+    {what, path} =
+      if folder == "", do: {"This vault", "_index.md"}, else: {folder, folder <> "/_index.md"}
+
+    "#{what} has NO index of its own" <>
+      if(found == [], do: ". ", else: "; the one below, from further up, applies. ") <>
+      "Without one, AI guesses where notes go and how they are written, and guesses " <>
+      "differently each time. An index is a note at #{path} that says, in the user's own " <>
+      "way, what belongs here and how notes are named, tagged and formatted. It covers the " <>
+      "folders below too. Draft one from the facts below, show it to the user, and save it " <>
+      "with write_note only after they agree."
+  end
 
   @fits "This folder's index is below. Check the note fits it."
 

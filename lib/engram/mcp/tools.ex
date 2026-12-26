@@ -303,8 +303,14 @@ defmodule Engram.MCP.Tools do
       "description",
       "List the notes, attachments and subfolders directly in one folder, after its index: " <>
         "what belongs there and how notes are written. With recursive, also every folder " <>
-        "below it, with note counts."
+        "below it, with note counts. With overview, how the folder or vault is organized: " <>
+        "use before organizing notes or writing an index (_index.md)."
     )
+    |> put_in(["inputSchema", "properties", "overview"], %{
+      "type" => "boolean",
+      "description" => "Facts for writing the folder's index, instead of the note list"
+    })
+    |> put_in(["outputSchema", "properties", "overview"], %{"type" => "string"})
     |> put_index_schema()
   end
 

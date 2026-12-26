@@ -306,6 +306,12 @@ defmodule Engram.MCP.Handlers do
     {:ok, text, %{"folders" => structured}}
   end
 
+  def handle("list_folder", user, vault, %{"overview" => true} = args) do
+    if VaultIndex.enabled?(),
+      do: folder_overview(user, vault, args["folder"] || ""),
+      else: handle("list_folder", user, vault, Map.delete(args, "overview"))
+  end
+
   def handle("list_folder", user, vault, args) do
     folder = args["folder"] || ""
     recursive? = args["recursive"] || false
@@ -2354,6 +2360,29 @@ defmodule Engram.MCP.Handlers do
 
   defp folder_label(folder) when folder in ["", nil], do: "(root)"
   defp folder_label(folder), do: folder
+
+  # The summary instead of the lists, which stay in the reply (empty) because
+  # the tool's outputSchema requires them.
+  defp folder_overview(user, vault, folder) do
+    folder = folder |> Notes.PathSanitizer.sanitize() |> String.trim("/")
+
+    case all_folders(user, vault) do
+      {:ok, folders} when folder == "" or is_map_key(folders, folder) ->
+        indexed = VaultIndex.folders(user, vault)
+        text = FolderOverview.text(user, vault, folder, folders, indexed)
+        {:ok, _, lists} = render_folder({:ok, [], [], []}, folder)
+        {:ok, text, Map.put(lists, "overview", text)}
+
+      {:ok, _folders} ->
+        ToolError.error(
+          :invalid_arguments,
+          "No folder #{folder}. list_folder without overview shows what is there."
+        )
+
+      error ->
+        render_folder(error, folder)
+    end
+  end
 
   # Every folder of the vault, `%{path => notes directly inside}`: the folders
   # that hold a note (or were created on purpose), those that hold an
