@@ -273,8 +273,22 @@ defmodule Engram.MCP.Tools do
   def wire_list do
     tools = wire_list(&listed?/1)
     tools = if Engram.MCP.Images.enabled?(), do: Enum.map(tools, &says_images/1), else: tools
-    if Engram.MCP.VaultIndex.enabled?(), do: Enum.map(tools, &says_index/1), else: tools
+
+    if Engram.MCP.VaultIndex.enabled?(),
+      do: Enum.map(tools, &(&1 |> says_index() |> short_vault_id())),
+      else: tools
   end
+
+  # On every vault tool, so the shorter form makes room for `properties`.
+  defp short_vault_id(%{"inputSchema" => %{"properties" => %{"vault_id" => _}}} = tool),
+    do:
+      update_in(
+        tool,
+        ["inputSchema", "properties", "vault_id", "description"],
+        &String.replace(&1, "Required if you have several.", "Required if several.")
+      )
+
+  defp short_vault_id(tool), do: tool
 
   # Here, not in the definition: the published snapshot cannot read a flag.
   defp says_images(%{"name" => "read_notes"} = tool),
@@ -303,16 +317,81 @@ defmodule Engram.MCP.Tools do
       "description",
       "List the notes, attachments and subfolders directly in one folder, after its index: " <>
         "what belongs there and how notes are written. With recursive, also every folder " <>
-        "below it, with note counts."
+        "below it, with note counts. With overview, how the folder or vault is organized: " <>
+        "use before organizing notes or writing an index (_index.md)."
     )
+    |> put_in(["inputSchema", "properties", "overview"], %{
+      "type" => "boolean",
+      "description" => "Instead of the notes"
+    })
+    |> put_in(["outputSchema", "properties", "overview"], %{"type" => "string"})
+    |> put_shown_properties("notes")
     |> put_index_schema()
   end
 
   defp says_index(%{"name" => name} = tool)
-       when name in ~w(create_note write_note append_to_note),
-       do: put_index_schema(tool)
+       when name in ~w(create_note write_note),
+       do: tool |> without_repeats() |> put_index_schema() |> put_new_properties_schema()
 
-  defp says_index(tool), do: tool
+  defp says_index(%{"name" => "append_to_note"} = tool),
+    do: tool |> without_repeats() |> put_index_schema()
+
+  defp says_index(%{"name" => "update_frontmatter"} = tool), do: put_new_properties_schema(tool)
+
+  defp says_index(%{"name" => "search_notes"} = tool) do
+    tool
+    |> put_shown_properties("results")
+    |> update_in(["inputSchema", "properties", "fields"], fn fields ->
+      fields
+      |> Map.update!("description", &String.replace(&1, " list_p", " missing: no value. list_p"))
+      |> update_in(["items", "properties", "op", "enum"], &(&1 ++ ["missing"]))
+      |> put_in(["items", "required"], ["key"])
+    end)
+  end
+
+  defp says_index(tool), do: without_repeats(tool)
+
+  defp put_shown_properties(tool, list) do
+    tool
+    |> put_in(["inputSchema", "properties", "properties"], %{
+      "type" => "array",
+      "items" => %{"type" => "string"},
+      "description" => "Properties to show"
+    })
+    |> put_in(
+      ["outputSchema", "properties", list, "items", "properties", "properties"],
+      %{"type" => "object"}
+    )
+  end
+
+  # What another tool's description also says: the room for `overview`.
+  @repeats %{
+    "read_notes" => {" A reply that did not fit gives a next_cursor.", ""},
+    "write_note" => {" create_note takes a title and can pick the folder.", ""},
+    "append_to_note" => {" To change existing text use edit_note or write_note.", ""},
+    "edit_note" =>
+      {"For the whole note use write_note, to add at the end append_to_note, for properties " <>
+         "update_frontmatter.", "For properties use update_frontmatter."},
+    "list_properties" =>
+      {"Use it to see what topics exist, or to get exact names and values for the tags and " <>
+         "fields filters of search_notes.",
+       "Use it for the tags and fields filters of search_notes."}
+  }
+
+  defp without_repeats(%{"name" => name} = tool) do
+    case @repeats do
+      %{^name => {said, short}} ->
+        Map.update!(tool, "description", &String.replace(&1, said, short))
+
+      _ ->
+        tool
+    end
+  end
+
+  defp put_new_properties_schema(%{"outputSchema" => _} = tool),
+    do: put_in(tool, ["outputSchema", "properties", "new_properties"], %{"type" => "string"})
+
+  defp put_new_properties_schema(tool), do: tool
 
   defp put_index_schema(tool),
     do: put_in(tool, ["outputSchema", "properties", "index"], %{"type" => "string"})
@@ -727,6 +806,8 @@ defmodule Engram.MCP.Tools do
   defp search_notes_def do
     %{
       name: "search_notes",
+      # Listed by `says_index/1` with the flag on only.
+      hidden_params: ["properties"],
       description:
         "Search notes by meaning, exact words or both, in every vault unless vault_id is given. Without query, lists the latest updated notes; with similar_to, notes like that one. Filters always apply.",
       inputSchema: %{
@@ -1064,6 +1145,8 @@ defmodule Engram.MCP.Tools do
       name: "list_folder",
       description:
         "List the notes, attachments and subfolders directly in one folder. With recursive, also every folder below it, with note counts. To find notes by content use search_notes.",
+      # Listed by `says_index/1` with the flag on only.
+      hidden_params: ["overview", "properties"],
       inputSchema: %{
         "type" => "object",
         "properties" => %{

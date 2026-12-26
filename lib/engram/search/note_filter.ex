@@ -461,6 +461,14 @@ defmodule Engram.Search.NoteFilter do
   defp spec({:range, _field, key_id, :n, range}, ctx),
     do: in_attrs(ctx, key_id, Enum.reduce(range, dynamic(true), &num/2))
 
+  # One read per value column: each has its own partial index.
+  defp spec({:missing, key_id}, ctx) do
+    has_h = in_attrs(ctx, key_id, dynamic([a], not is_nil(a.h)))
+    has_n = in_attrs(ctx, key_id, dynamic([a], not is_nil(a.n)))
+    has_d = in_attrs(ctx, key_id, dynamic([a], not is_nil(a.d)))
+    dynamic(not (^has_h or ^has_n or ^has_d))
+  end
+
   defp spec({:any, specs}, ctx),
     do: Enum.reduce(specs, dynamic(false), &dynamic(^&2 or ^spec(&1, ctx)))
 

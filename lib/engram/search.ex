@@ -252,7 +252,7 @@ defmodule Engram.Search do
   def input_error_message({:invalid_field_filter, key}, _param),
     do:
       "fields: invalid filter on #{inspect(key)}; use {key, op, value} with op " <>
-        "eq, in (a list of at most 100), gt, gte, lt, lte, after or before"
+        "eq, in (a list of at most 100), gt, gte, lt, lte, after, before or missing"
 
   def input_error_message({:too_many_field_filters, max}, _param),
     do: "fields: at most #{max} field filters per search"
