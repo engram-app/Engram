@@ -1,4 +1,4 @@
-// i18n-core 907195dc
+// i18n-core 05b58373
 // The translategemma pipeline shared by the web app, the Obsidian plugin and the
 // marketing site: prompts, the checks an answer must pass, and catalog state.
 // Canonical copy: engram-app/Engram frontend/src/i18n/core/. The other repos
@@ -66,7 +66,10 @@ const PLACEHOLDER = /\{[^{}]+\}/gu;
 // `<name attrs>`, `</name>`, `<name />` in rich-text copy.
 const TAG = /<(?<close>\/?)(?<name>[a-zA-Z][\w-]*)\b(?<attrs>[^>]*?)(?<self>\/?)>/gu;
 const NUMBERED = /<\/?\d+\s*\/?>|\{\d+\}/u;
-const LITERAL = /`[^`]+`|https?:\/\/\S+|[\w.+-]+@[\w-]+\.[\w.]+/gu;
+// Copied verbatim: code spans, URLs (a bare "http://" too) and addresses. A URL
+// stops before the sentence's punctuation, which each language writes its own way
+// ("http://，"): counting it rejected every correct answer (Engram-obsidian#812).
+const LITERAL = /`[^`]+`|https?:\/\/(?:\S*[^\s.,;:!?'")\]])?|[\w.+-]+@[\w-]+\.[\w.]+/gu;
 const CJK_STOP = /(?<stop>[。！？])\s+/gu;
 // Labels lead with an emoji or a mark ("🔄 Sync Center", "✓ {count} synced"); the
 // model sometimes drops one, or pastes a glossary term's emoji into a sentence.

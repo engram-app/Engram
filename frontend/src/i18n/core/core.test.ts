@@ -245,6 +245,22 @@ describe("problems", () => {
 	});
 });
 
+describe("URL literals", () => {
+	const src = "This uses http://, so switch to https://.";
+
+	it("leaves the sentence's punctuation out of a URL", () => {
+		expect(tr.problems(src, "这里使用 http://，请改用 https://。", "zh")).toEqual([]);
+	});
+
+	it("still requires the URL itself, bare scheme included", () => {
+		expect(tr.problems(src, "这里使用 http，请改用 https://。", "zh")).toContain("literal");
+		expect(tr.problems("Switch to https:// now", "请立即切换", "zh")).toContain("literal");
+		expect(tr.problems("Open http://127.0.0.1:4000.", "打开 http://127.0.0.1。", "zh")).toContain(
+			"literal",
+		);
+	});
+});
+
 describe("isBrandOnly", () => {
 	it("is true when nothing but brands, placeholders and punctuation remains", () => {
 		expect(tr.isBrandOnly("Pro")).toBe(true);
