@@ -116,6 +116,9 @@ defmodule EngramWeb.McpVaultIndexTest do
 
       assert {_, %{"index" => index}} = call(ctx, "list_folder", %{"folder" => "A/B/C"})
       assert byte_size(index) <= 8_600
+      assert index =~ "(A/B/C/_index.md)"
+      assert index =~ "(A/B/_index.md)"
+      refute index =~ "(_index.md)"
     end
 
     test "only the first page carries it", ctx do

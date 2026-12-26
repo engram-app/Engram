@@ -37,6 +37,8 @@ defmodule Engram.MCP.VaultIndex do
   @save_bytes 2_000
   @index_bytes 4_000
   @reply_bytes 8_000
+  # Less room than this shows a fragment, so the index is left out.
+  @least_bytes 200
   # Read at most this much stored text, and this many levels and vaults: one
   # statement per call, one per vault for `list_vaults`.
   @read_bytes 256_000
@@ -228,10 +230,14 @@ defmodule Engram.MCP.VaultIndex do
 
   defp render(found, each, total) do
     {parts, _left} =
-      Enum.flat_map_reduce(found, total, fn index, left ->
-        text = cut(index.text, min(each, left))
-        part = "Index for #{where(index.path)} (#{index.path}):\n#{text}"
-        if left > 0, do: {[part], left - byte_size(text)}, else: {:halt, left}
+      Enum.flat_map_reduce(found, total, fn
+        _index, left when left < @least_bytes ->
+          {:halt, left}
+
+        index, left ->
+          text = cut(index.text, min(each, left))
+          part = "Index for #{where(index.path)} (#{index.path}):\n#{text}"
+          {[part], left - byte_size(text)}
       end)
 
     Enum.join(parts, "\n\n")
