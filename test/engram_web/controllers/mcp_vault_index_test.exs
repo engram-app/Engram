@@ -3,6 +3,7 @@ defmodule EngramWeb.McpVaultIndexTest do
   use EngramWeb.ConnCase, async: false
 
   alias Engram.MCP.Tools
+  alias Engram.MCP.VaultIndex
   alias Engram.Notes
 
   setup do
@@ -519,13 +520,26 @@ defmodule EngramWeb.McpVaultIndexTest do
     reply = {:ok, "Note saved: a.md", %{"path" => "a.md"}}
     vault = %{id: Ecto.UUID.generate()}
     # Not a user: every read fails.
-    assert Engram.MCP.VaultIndex.add(reply, "write_note", %{}, vault, %{}) == reply
+    assert VaultIndex.add(reply, "write_note", %{}, vault, %{}) == reply
   end
 
   test "an exit while reading keeps the reply", ctx do
     reply = {:ok, "- V", %{"vaults" => [%{"id" => "x", "name" => "V"}]}}
     vaults = Stream.map([1], fn _ -> exit(:timeout) end)
-    assert Engram.MCP.VaultIndex.add(reply, "list_vaults", ctx.user, vaults, %{}) == reply
+    assert VaultIndex.add(reply, "list_vaults", ctx.user, vaults, %{}) == reply
+  end
+
+  test "a failed new-property check keeps the index", ctx do
+    note(ctx, "_index.md", "TOP rules")
+    Engram.Repo.query!("ALTER TABLE note_attrs RENAME TO note_attrs_gone")
+    reply = {:ok, "Note created: a.md", %{"path" => "a.md"}}
+    args = %{"content" => "---\nstatus: x\n---\nx"}
+
+    assert {:ok, text, saved} =
+             VaultIndex.add(reply, "create_note", ctx.user, ctx.vault, args)
+
+    assert text =~ "TOP rules"
+    refute Map.has_key?(saved, "new_properties")
   end
 
   test "with the flag off nothing changes", ctx do

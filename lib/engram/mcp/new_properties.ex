@@ -6,9 +6,10 @@ defmodule Engram.MCP.NewProperties do
   time and nobody notices. It states facts and refuses nothing.
 
   Silent about free text: a property counts as a fixed set of values only when
-  at least half its uses are values more than one note has. In two real vaults
-  that cleanly parts `status` or `clinic` (0.50 and up) from `duration` or
-  `visit` (0.00).
+  at least half its uses are values more than one note has, each value counted
+  up to 10 notes. In two real vaults that parted `status` or `clinic` (0.50 and
+  up) from `duration` or `visit` (0.00), measured with counts up to 50: at 10, a
+  property with many one-off values can fall silent.
 
   Index probes only, so a save costs the same in any vault: one per name and
   value, and for a new value at most 64 distinct values of its property.
@@ -40,7 +41,8 @@ defmodule Engram.MCP.NewProperties do
   # A longer value is a sentence, not a choice.
   @value_chars 60
   @distinct 64
-  # Enough to tell reused values from one-offs; more would cost every save.
+  # Bounds what a save costs. A value weighs at most this many notes in
+  # `fixed_set?/1`, so many one-off values outweigh a popular one.
   @count_to 10
   # New values looked up for one save.
   @asked 500
@@ -152,14 +154,21 @@ defmodule Engram.MCP.NewProperties do
 
   # `%{property id => the name the note writes}`: `date` is stored as `created`.
   defp own_names(ctx, values, ids) do
+    named = Map.new(FrontmatterKeys.named(), fn {name, id} -> {Atom.to_string(name), id} end)
+
     for {key, value} <- values,
         flat = FlatFields.from_values(%{key => value}, ctx.fk),
         %{key_id: id} <-
           flat
           |> FlatFields.put_key_ids(ids)
           |> FlatFields.attr_rows(%{id: nil, user_id: nil, vault_id: nil}),
-        reduce: %{},
-        do: (acc -> Map.put_new(acc, id, key))
+        reduce: %{} do
+      # `source` over `resource`, where a note has both: its value is the one kept.
+      acc ->
+        if id == named[String.downcase(key)],
+          do: Map.put(acc, id, key),
+          else: Map.put_new(acc, id, key)
+    end
   end
 
   defp strings(values) do

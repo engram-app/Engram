@@ -100,6 +100,16 @@ defmodule Engram.MCP.NewPropertiesTest do
       refute text =~ "created"
     end
 
+    test "of two names for one property, the one whose value is kept", ctx do
+      for i <- 1..3 do
+        write_indexed!(ctx.user, ctx.vault, "S/n#{i}.md", "---\nsource: web\n---\nx")
+      end
+
+      text = new(ctx, "source: A\nresource: B")
+      assert text =~ "`source: A`"
+      refute text =~ "resource: A"
+    end
+
     test "runs as many statements for many new names and values as for one", ctx do
       for i <- 1..4 do
         write_indexed!(
