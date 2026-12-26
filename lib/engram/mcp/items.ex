@@ -69,11 +69,7 @@ defmodule Engram.MCP.Items do
   end
 
   @doc false
-  def batch([_ | _] = items) when length(items) <= @max_items do
-    if Enum.all?(items, &is_binary/1),
-      do: {:ok, items},
-      else: ToolError.error(:invalid_arguments, "paths must be a list of paths")
-  end
+  def batch([_ | _] = items) when length(items) <= @max_items, do: {:ok, items}
 
   def batch(_items),
     do: ToolError.error(:invalid_arguments, "paths must hold 1 to #{@max_items} entries")

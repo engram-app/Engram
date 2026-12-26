@@ -54,6 +54,10 @@ defmodule Engram.MCP.BulkProperties do
       args["path"] || args["base_hash"] ->
         ToolError.error(:invalid_arguments, "With paths, leave out path and base_hash.")
 
+      # A hidden parameter, so the argument check has not typed it.
+      is_list(args["paths"]) and not Enum.all?(args["paths"], &is_binary/1) ->
+        ToolError.error(:invalid_arguments, "paths must be a list of paths")
+
       true ->
         :ok
     end
