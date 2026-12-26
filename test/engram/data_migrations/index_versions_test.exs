@@ -70,6 +70,49 @@ defmodule Engram.DataMigrations.IndexVersionsTest do
     assert IndexVersions.run_pass() == :more
   end
 
+  describe "a note parked until edited" do
+    setup %{user: u, vault: v} do
+      note = insert(:note, user: u, vault: v)
+      current!(note)
+      set!(note, embed_retry_after: EmbedNote.parked_until_edited())
+      %{note: note}
+    end
+
+    # No sweep queues it again, so the pass could never close.
+    test "on an old chunker does not keep it open", %{note: note} do
+      set!(note, chunker_version: Markdown.chunker_version() - 1)
+      assert IndexVersions.run_pass() == :done
+    end
+
+    test "on an old chunker and keyword version does not keep it open", %{note: note} do
+      set!(note, chunker_version: Markdown.chunker_version() - 1, keyword_version: nil)
+      assert IndexVersions.run_pass() == :done
+    end
+
+    test "on an old keyword version alone keeps it open", %{note: note} do
+      set!(note, keyword_version: nil)
+      assert IndexVersions.run_pass() == :more
+    end
+
+    # The sweep lets a budget park through for its version (#2197).
+    test "by the embed budget keeps it open", %{note: note} do
+      set!(note, chunker_version: Markdown.chunker_version() - 1, embed_budget_parked: true)
+      assert IndexVersions.run_pass() == :more
+    end
+  end
+
+  test "a stale note on a cooldown keeps it open", %{user: u, vault: v} do
+    note = insert(:note, user: u, vault: v)
+    current!(note)
+
+    set!(note,
+      chunker_version: Markdown.chunker_version() - 1,
+      embed_retry_after: DateTime.add(DateTime.utc_now(), 3600)
+    )
+
+    assert IndexVersions.run_pass() == :more
+  end
+
   test "a note waiting for its first embed does not keep it open", %{user: u, vault: v} do
     note = insert(:note, user: u, vault: v)
     set!(note, content_hash: "new", embed_hash: nil, chunker_version: nil, keyword_version: nil)

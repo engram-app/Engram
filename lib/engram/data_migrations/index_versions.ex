@@ -24,6 +24,7 @@ defmodule Engram.DataMigrations.IndexVersions do
   alias Engram.Rebuild
   alias Engram.Repo
   alias Engram.Vaults.Vault
+  alias Engram.Workers.EmbedNote
 
   @impl true
   def name, do: name(Rebuild.target_versions())
@@ -87,7 +88,9 @@ defmodule Engram.DataMigrations.IndexVersions do
   # Content-stale notes are excluded: the live sweep embeds them, which
   # stamps current versions. Counting them would hold this open on every
   # install that is being written to. The cooldown filter is NOT applied: a
-  # stale note inside a cooldown still needs its rebuild.
+  # stale note inside a cooldown still needs its rebuild. A park until edited
+  # is not a cooldown: no sweep queues that note again, so it is excluded
+  # (`never_rebuilt_dynamic/1`).
   @impl true
   def run_pass do
     versions = Rebuild.target_versions()
@@ -95,10 +98,29 @@ defmodule Engram.DataMigrations.IndexVersions do
     stale =
       content_current_notes()
       |> where(^dynamic([n], ^stale_dynamic(versions) or ^keyword_stale_dynamic(versions)))
+      |> where(^dynamic([n], not (^never_rebuilt_dynamic(versions))))
       |> select(1)
       |> DataMigrations.any_row?()
 
     if stale, do: :more, else: :done
+  end
+
+  # A version-stale note the rebuild refused (over its note or account budget,
+  # or a second payment for the same content) is parked until edited, and
+  # `ReconcileEmbeddings` skips it at its current content. 13 such notes held
+  # the prod 2x pass open after every other note was rebuilt (2026-12-26). It
+  # stays searchable at its old version, and the edit that ends the park
+  # re-cuts it. A budget park IS let through for its version, so it still
+  # counts. So does a parked note stale only on its keyword version: the
+  # keyword sweep reaches it. TRUE or FALSE, never NULL: it is negated.
+  defp never_rebuilt_dynamic(versions) do
+    dynamic(
+      [n],
+      not is_nil(n.embed_retry_after) and
+        n.embed_retry_after == ^EmbedNote.parked_until_edited() and
+        (is_nil(n.embed_budget_parked) or not n.embed_budget_parked) and
+        ^stale_dynamic(versions)
+    )
   end
 
   @doc """
