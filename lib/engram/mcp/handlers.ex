@@ -320,19 +320,9 @@ defmodule Engram.MCP.Handlers do
     {:ok, text, %{"folders" => structured}}
   end
 
-  def handle("list_folder", user, vault, %{"overview" => overview} = args) do
-    cond do
-      not VaultIndex.enabled?() or overview in [false, nil] ->
-        handle("list_folder", user, vault, Map.delete(args, "overview"))
-
-      overview == true ->
-        folder_overview(user, vault, args["folder"] || "")
-
-      # A hidden parameter, so the argument check has not typed it.
-      true ->
-        ToolError.error(:invalid_arguments, "overview must be true or false")
-    end
-  end
+  # Refused before this while the flag is off (`Tools.params/1`).
+  def handle("list_folder", user, vault, %{"overview" => true} = args),
+    do: folder_overview(user, vault, args["folder"] || "")
 
   def handle("list_folder", user, vault, args) do
     folder = args["folder"] || ""

@@ -5,21 +5,19 @@ defmodule Engram.MCP.ShownProperties do
   without reading each one. Behind `mcp_vault_index`.
 
   A value is stored only as a hash outside the note, so the notes are read:
-  the first 60 of a reply, in one statement per 20, while their stored
-  text fits 2 MB. The reply says which notes it did not get to. A failed read
-  leaves the reply as it was.
+  the first 60 of a reply, in one statement per vault and 20 notes, while their
+  text fits 2 MB in all, give or take one note. At most 10 properties. The reply says what it
+  left out, so "none of these" is always true. A failed read leaves the reply as
+  it was.
   """
 
-  alias Engram.Logger.Metadata
+  alias Engram.MCP.KeepReply
   alias Engram.MCP.VaultIndex
   alias Engram.Notes
   alias Engram.Notes.FrontmatterEdit
-  alias Engram.Notes.KeyAliases
-  alias Engram.Notes.OkfFields
   alias Engram.Repo
+  alias Engram.Search.FieldFilters
   alias Engram.Text
-
-  require Logger
 
   @tools %{
     "search_notes" => {"results", "source_path"},
@@ -34,32 +32,25 @@ defmodule Engram.MCP.ShownProperties do
 
   @doc "The `reply` of `tool` with the properties named in `args`, or as it was."
   @spec add(term(), String.t(), map(), map() | {:cross_vault, [map()]}, map()) :: term()
-  def add({:ok, text, structured} = reply, tool, user, scope, %{"properties" => names})
+  def add({:ok, text, structured} = reply, tool, user, scope, %{"properties" => [_ | _] = names})
       when is_map_key(@tools, tool) do
     {list, path_key} = @tools[tool]
     rows = structured[list] || []
-    # A hidden parameter, so nothing has checked that it is a list.
-    wanted = names |> List.wrap() |> wanted()
+    {names, over} = names |> Enum.uniq_by(&FieldFilters.same_as/1) |> Enum.split(@properties)
 
-    if rows != [] and wanted != [] and VaultIndex.enabled?(),
-      do: put(text, structured, {list, path_key}, rows, wanted, user, scope),
-      else: reply
-  catch
-    _kind, reason ->
-      Logger.error(
-        "mcp shown properties failed",
-        Metadata.with_category(:error, :http,
-          tool: tool,
-          reason_label: Engram.Telemetry.error_kind(reason)
-        )
-      )
-
+    if rows != [] and VaultIndex.enabled?() do
+      KeepReply.run(reply, tool, "mcp shown properties failed", fn ->
+        wanted = MapSet.new(names, &FieldFilters.same_as/1)
+        put(text, structured, {list, path_key}, rows, {wanted, over}, user, scope)
+      end)
+    else
       reply
+    end
   end
 
   def add(reply, _tool, _user, _scope, _args), do: reply
 
-  defp put(text, structured, {list, path_key}, rows, wanted, user, scope) do
+  defp put(text, structured, {list, path_key}, rows, {wanted, over}, user, scope) do
     vaults = with %{} = vault <- scope, do: {:one, vault}
     refs = rows |> Enum.map(&ref(&1, path_key, vaults)) |> Enum.reject(&is_nil/1) |> Enum.uniq()
 
@@ -71,24 +62,22 @@ defmodule Engram.MCP.ShownProperties do
     rows =
       Enum.map(rows, fn row ->
         case Map.fetch(shown, ref(row, path_key, vaults)) do
-          {:ok, properties} -> Map.put(row, "properties", properties)
-          :error -> row
+          {:ok, %{} = properties} -> Map.put(row, "properties", properties)
+          _ -> row
         end
       end)
 
-    {:ok, text <> "\n\n" <> lines(refs, shown), Map.put(structured, list, rows)}
+    lines = Enum.join(lines(refs, shown) ++ over_line(over), "\n")
+    {:ok, text <> "\n\n" <> lines, Map.put(structured, list, rows)}
   end
 
-  defp wanted(names),
-    do:
-      names
-      |> Enum.filter(&is_binary/1)
-      |> Enum.map(&fold/1)
-      |> Enum.uniq()
-      |> Enum.take(@properties)
+  defp over_line([]), do: []
 
-  # As the filters fold a name, so `Status` and a localized `type` match too.
-  defp fold(name), do: KeyAliases.canonical(name) || OkfFields.normalize_type(name)
+  defp over_line(over) do
+    named = over |> Enum.take(@properties) |> Enum.map_join(", ", &Text.truncate(&1, 60))
+    more = if length(over) > @properties, do: " and more", else: ""
+    ["Not looked up: #{named}#{more}. Ask for at most #{@properties} at a time."]
+  end
 
   # `{vault, path}`: a cross-vault search can show one path from two vaults.
   defp ref(row, path_key, vaults) do
@@ -104,21 +93,47 @@ defmodule Engram.MCP.ShownProperties do
   end
 
   defp read(refs, user, wanted) do
-    share = div(@read_bytes, max(1, ceil(length(refs) / @per_read)))
+    reads =
+      for {vault, refs} <- Enum.group_by(refs, &elem(&1, 0)),
+          paths <- refs |> Enum.map(&elem(&1, 1)) |> Enum.chunk_every(@per_read),
+          do: {vault, paths}
 
-    for {vault, refs} <- Enum.group_by(refs, &elem(&1, 0)),
-        paths <- refs |> Enum.map(&elem(&1, 1)) |> Enum.chunk_every(@per_read),
-        {path, fetch} <- Notes.get_notes_within(user, vault, paths, share),
-        %{content: content} when is_binary(content) <- [fetch.()],
-        into: %{},
-        do: {{vault, path}, pick(content, wanted)}
+    # Every read ships its first note whatever its size, so what was read is
+    # counted: past the limit the remaining vaults are left out.
+    {found, _left, _reads} =
+      Enum.reduce(reads, {%{}, @read_bytes, length(reads)}, fn
+        _read, {found, left, n} when left <= 0 ->
+          {found, left, n - 1}
+
+        {vault, paths}, {found, left, n} ->
+          {more, bytes} = read_some(user, vault, paths, max(div(left, n), 1), wanted)
+          {Map.merge(found, more), left - bytes, n - 1}
+      end)
+
+    found
+  end
+
+  defp read_some(user, vault, paths, max_bytes, wanted) do
+    user
+    |> Notes.get_notes_within(vault, paths, max_bytes)
+    |> Enum.reduce({%{}, 0}, fn {path, fetch}, {found, bytes} ->
+      case fetch.() do
+        %{content: content} when is_binary(content) ->
+          {Map.put(found, {vault, path}, pick(content, wanted)), bytes + byte_size(content)}
+
+        _ ->
+          {found, bytes}
+      end
+    end)
   end
 
   defp pick(content, wanted) do
-    for {name, value} <- FrontmatterEdit.properties(content),
-        fold(name) in wanted,
-        into: %{},
-        do: {name, short(value)}
+    with {:ok, properties} <- FrontmatterEdit.read(content) do
+      for {name, value} <- properties,
+          FieldFilters.same_as(name) in wanted,
+          into: %{},
+          do: {name, short(value)}
+    end
   end
 
   defp short(value) when is_binary(value), do: Text.truncate(value, @value_chars)
@@ -130,16 +145,17 @@ defmodule Engram.MCP.ShownProperties do
 
   defp short(value), do: value
 
-  # In reply order, while they fit.
+  # In reply order, each that still fits. The first always does, and takes at
+  # most half the room, so one long note does not hide the short ones after it.
   defp fit(refs, found) do
     refs
     |> Enum.filter(&is_map_key(found, &1))
-    |> Enum.reduce_while({%{}, 0}, fn ref, {kept, bytes} ->
-      bytes = bytes + byte_size(line(ref, found[ref]))
+    |> Enum.reduce({%{}, 0}, fn ref, {kept, bytes} ->
+      size = byte_size(line(ref, found[ref]))
 
-      if bytes > @reply_bytes,
-        do: {:halt, {kept, bytes}},
-        else: {:cont, {Map.put(kept, ref, found[ref]), bytes}}
+      if kept != %{} and bytes + size > @reply_bytes,
+        do: {kept, bytes},
+        else: {Map.put(kept, ref, found[ref]), bytes + min(size, div(@reply_bytes, 2))}
     end)
     |> elem(0)
   end
@@ -149,12 +165,13 @@ defmodule Engram.MCP.ShownProperties do
 
     rest =
       if left != [],
-        do: ["Not read for #{length(left)} more notes. Ask for fewer at a time."],
+        do: ["Left out for #{length(left)} more notes. Ask for fewer notes or properties."],
         else: []
 
-    Enum.join(["Properties:" | Enum.map(have, &line(&1, shown[&1]))] ++ rest, "\n")
+    ["Properties:" | Enum.map(have, &line(&1, shown[&1]))] ++ rest
   end
 
+  defp line({_vault, path}, :error), do: "- #{path}: its frontmatter cannot be read"
   defp line({_vault, path}, properties) when properties == %{}, do: "- #{path}: none of these"
 
   defp line({_vault, path}, properties),

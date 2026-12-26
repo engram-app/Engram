@@ -1182,7 +1182,7 @@ defmodule EngramWeb.McpController do
   # without being advertised, so it is checked for membership but never
   # listed in the "Valid arguments" a caller sees.
   defp validate_tool_args(tool, args) do
-    properties = get_in(tool.inputSchema, ["properties"]) || %{}
+    properties = Tools.params(tool)
     declared = MapSet.new(Map.keys(properties) ++ Map.get(tool, :hidden_params, []))
     unknown = args |> Map.keys() |> Enum.reject(&MapSet.member?(declared, &1))
 

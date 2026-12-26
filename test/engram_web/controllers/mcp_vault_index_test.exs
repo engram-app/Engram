@@ -41,6 +41,18 @@ defmodule EngramWeb.McpVaultIndexTest do
     {Enum.map_join(result["content"], "\n", & &1["text"]), result["structuredContent"]}
   end
 
+  defp refused(ctx, tool, args) do
+    result =
+      build_conn()
+      |> put_req_header("authorization", "Bearer #{ctx.key}")
+      |> call_tool(tool, Map.put(args, "vault_id", ctx.vault.id))
+      |> json_response(200)
+      |> Map.fetch!("result")
+
+    assert result["isError"], inspect(args)
+    Enum.map_join(result["content"], "\n", & &1["text"])
+  end
+
   describe "list_vaults" do
     test "shows the first paragraph of the top index", ctx do
       note(
@@ -269,21 +281,14 @@ defmodule EngramWeb.McpVaultIndexTest do
     end
 
     test "an overview that is not true or false is an error", ctx do
-      conn = put_req_header(build_conn(), "authorization", "Bearer #{ctx.key}")
-      args = %{"vault_id" => ctx.vault.id, "overview" => "true"}
-
-      result =
-        conn |> call_tool("list_folder", args) |> json_response(200) |> Map.fetch!("result")
-
-      assert result["isError"]
+      assert refused(ctx, "list_folder", %{"overview" => "true"}) =~ "overview"
     end
 
-    test "with the flag off the argument does nothing", ctx do
-      note(ctx, "n.md", "x")
+    test "with the flag off the argument is unknown, and not named as valid", ctx do
       Engram.ServiceConfig.put_override(:mcp_vault_index, false)
-      {_, reply} = overview(ctx)
-      refute Map.has_key?(reply, "overview")
-      assert [%{"path" => "n.md"}] = reply["notes"]
+      text = refused(ctx, "list_folder", %{"overview" => true})
+      assert text =~ ~s(Unknown argument "overview")
+      refute text =~ ~r/Valid arguments:.*overview/
     end
   end
 
@@ -423,20 +428,87 @@ defmodule EngramWeb.McpVaultIndexTest do
       for n <- 1..63, do: note(ctx, "n#{n}.md", "---\nmood: good\n---\nx")
       {text, %{"notes" => notes}} = call(ctx, "list_folder", %{"properties" => ["mood"]})
       assert Enum.count(notes, & &1["properties"]) == 60
-      assert text =~ "Not read for 3 more notes."
+      assert text =~ "Left out for 3 more notes."
     end
 
-    test "one name that is not in a list counts as a list of one", ctx do
-      note(ctx, "a.md", "---\nmood: calm\n---\nx")
-      {_, %{"notes" => notes}} = call(ctx, "list_folder", %{"properties" => "mood"})
-      assert Enum.any?(notes, &(&1["properties"] == %{"mood" => "calm"}))
+    test "names past the tenth are named as not looked up", ctx do
+      note(ctx, "b.md", "---\np12: only\n---\nx")
+      names = for n <- 1..12, do: "p#{n}"
+      {text, _} = call(ctx, "list_folder", %{"properties" => names})
+      assert text =~ "Not looked up: p11, p12. Ask for at most 10 at a time."
     end
 
-    test "with the flag off the argument does nothing", ctx do
-      note(ctx, "a.md", "---\nmood: good\n---\nx")
+    test "a name finds the property under the names a filter takes for it", ctx do
+      note(ctx, "a.md", "---\ndate: 2026-01-02\nmodified: 2026-01-03\nresource: web\n---\nx")
+      args = %{"properties" => ~w(created updated source)}
+      {_, %{"notes" => [note]}} = call(ctx, "list_folder", args)
+      assert %{"date" => _, "modified" => _, "resource" => "web"} = note["properties"]
+    end
+
+    test "frontmatter that cannot be read is not called empty", ctx do
+      note(ctx, "a.md", "---\nstatus: draft\nbad: [1, 2\n---\nx")
+      {text, %{"notes" => [note]}} = call(ctx, "list_folder", %{"properties" => ["status"]})
+      assert text =~ "- a.md: its frontmatter cannot be read"
+      refute Map.has_key?(note, "properties")
+    end
+
+    test "a note too long to show leaves room for the ones after it", ctx do
+      long = Enum.map_join(1..10, "\n", &"p#{&1}: #{String.duplicate("😀", 200)}")
+      names = for n <- 1..10, do: "p#{n}"
+      for path <- ~w(a b), do: note(ctx, "#{path}.md", "---\n#{long}\n---\nx")
+      note(ctx, "c.md", "---\np1: short\n---\nx")
+      {text, _} = call(ctx, "list_folder", %{"properties" => names})
+      assert text =~ "- c.md: p1: short"
+      assert text =~ "Left out for 1 more notes."
+    end
+
+    test "the read limit is shared by the vaults of one reply", ctx do
+      body = Base.encode64(:crypto.strong_rand_bytes(525_000))
+
+      for n <- 1..4 do
+        {:ok, vault, _} =
+          Engram.Vaults.register_vault(ctx.user, "V#{n}", Ecto.UUID.generate())
+
+        for path <- ~w(a b),
+            do: note(%{ctx | vault: vault}, "#{path}.md", "---\nk: v\n---\n#{body}")
+
+        vault
+      end
+
+      vaults = Engram.Vaults.list_vaults(ctx.user)
+
+      rows =
+        for vault <- vaults,
+            path <- ~w(a.md b.md),
+            do: %{"source_path" => path, "vault_id" => to_string(vault.id)}
+
+      {:ok, _, %{"results" => shown}} =
+        Engram.MCP.ShownProperties.add(
+          {:ok, "found", %{"results" => rows}},
+          "search_notes",
+          ctx.user,
+          {:cross_vault, vaults},
+          %{"properties" => ["k"]}
+        )
+
+      # 700 kB each and 2 MB for the reply: three notes, not one or two per vault.
+      assert Enum.count(shown, & &1["properties"]) == 3
+    end
+
+    test "names that are not a list of text are refused", ctx do
+      for bad <- [%{"a" => 1}, 5, true, "date, modified", [["date"]]],
+          tool <- ~w(list_folder search_notes),
+          do: assert(refused(ctx, tool, %{"properties" => bad}) =~ "properties")
+    end
+
+    test "with the flag off the argument is unknown", ctx do
       Engram.ServiceConfig.put_override(:mcp_vault_index, false)
-      {_, %{"notes" => [row]}} = call(ctx, "list_folder", %{"properties" => ["mood"]})
-      refute Map.has_key?(row, "properties")
+
+      for tool <- ~w(list_folder search_notes),
+          do:
+            assert(
+              refused(ctx, tool, %{"properties" => ["mood"]}) =~ ~s(Unknown argument "properties")
+            )
     end
   end
 

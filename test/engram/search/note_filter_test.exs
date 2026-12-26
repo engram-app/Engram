@@ -95,6 +95,31 @@ defmodule Engram.Search.NoteFilterTest do
           do: assert(missing.(key) == {:ids, ids(all -- have)}, key)
     end
 
+    # The index holds what a filter can use, and `missing` is its complement:
+    # documented in `FieldFilters`, the tool text and the REST schema.
+    test "missing also matches a value no filter can use", ctx do
+      long = String.duplicate("x", 300)
+
+      notes =
+        for {fm, i} <-
+              Enum.with_index([
+                "priority: high",
+                "due: next week",
+                "author: {name: Bob}",
+                "summary: #{long}",
+                "mood:"
+              ]),
+            do: note!(ctx, "n#{i}.md", fm)
+
+      note!(ctx, "ok.md", "priority: 1\ndue: 2026-01-01\nauthor: Bob\nsummary: s\nmood: calm")
+
+      for {key, note} <- Enum.zip(~w(priority due author summary mood), notes) do
+        {:ids, ids} = resolve(ctx, %{fields: [%{"key" => key, "op" => "missing"}]}, cap: 10)
+        assert note.id in ids, key
+        assert length(ids) == 5, key
+      end
+    end
+
     test "missing with another filter needs both, and an unknown key is an error", ctx do
       note!(ctx, "a.md", "mood: good\ntags: [x]")
       b = note!(ctx, "b.md", "tags: [x]")
@@ -713,6 +738,31 @@ defmodule Engram.Search.NoteFilterTest do
 
       assert plan =~ "note_attrs_vault_id_key_id_h_index", plan
       refute plan =~ ~r/Seq Scan on notes/, plan
+    end
+
+    # A row per tag no longer fits a hash in a large vault, and Postgres then
+    # scans them all once per note: 40,000 notes with 8 tags took over 12 s.
+    test "missing hashes one row per note, however many tags each has", ctx do
+      notes = for i <- 1..40, do: note!(ctx, "n#{i}.md", "tags: [t]")
+      tags = Engram.Notes.FrontmatterKeys.named_id(:tags)
+
+      Engram.Repo.query!(
+        "INSERT INTO note_attrs (note_id, user_id, vault_id, key_id, ord, h) " <>
+          "SELECT n, $2, $3, $4, o, sha256((n::text || o)::bytea) " <>
+          "FROM unnest($1::uuid[]) n, generate_series(1, 300) o",
+        [
+          Enum.map(notes, &Ecto.UUID.dump!(&1.id)),
+          Ecto.UUID.dump!(ctx.user.id),
+          Ecto.UUID.dump!(ctx.vault.id),
+          tags
+        ]
+      )
+
+      sql = statement(ctx, %{fields: [%{"key" => "tags", "op" => "missing"}]})
+      Engram.Repo.query!("SET LOCAL work_mem = '64kB'")
+      plan = QueryPlan.generic_plan(sql, analyze: ~w(notes note_attrs), seqscan: true)
+      assert plan =~ "hashed SubPlan", plan
+      refute plan =~ "Materialize", plan
     end
 
     # Staging 2026-11-05: `folder_ref_id = ANY OR folder_id = ANY` (in a
