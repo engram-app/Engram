@@ -235,6 +235,22 @@ content it loaded) and Indexing counts the refusal in
 `engram_prom_ex_indexing_maintenance_refused_total{reason}`. The edit's own
 pass ends the park (an over-cap edit floors the note, as any edit does).
 
+A parked version-stale note does not hold the pass open
+(`IndexVersions.run_pass/0`, 2026-12-26): no sweep queues it again, so 13
+notes kept the prod 2x pass from ever closing, with the queue empty and the
+spend at 0. A note gets there by a refusal, a second payment for the same
+content, or a cost-drift park (`Rebuild.park_drift/2`, 257 in 45 days). For
+the 13 the cause is inferred, most likely older drift parks: prod has no route
+to read the rows. They stay searchable at the old version until edited, except
+that a key rotation or a keyword version bump leaves such a note out of
+keyword search until its next edit (search by meaning still finds it).
+
+A pass that closed logs `data migration pass` with `result=done` for its
+`index_versions` name (the runner: at boot and at minute 33). `target=` in the
+hourly rebuild report does NOT show it: under `on` it always names the build.
+Turn `index_rebuild` off only
+after that line, or new notes are cut at the old version and paid for twice.
+
 Why park and not floor: flooring would drop dense vectors from paying users'
 notes (a product call), and a floored note that cannot fit its cap is not
 promotable either.
