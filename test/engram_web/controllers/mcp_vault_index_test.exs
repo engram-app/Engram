@@ -176,6 +176,116 @@ defmodule EngramWeb.McpVaultIndexTest do
     end
   end
 
+  describe "list_folder with overview" do
+    defp indexed(ctx, path, content),
+      do: Engram.FieldCatalogHelpers.write_indexed!(ctx.user, ctx.vault, path, content)
+
+    defp overview(ctx, args \\ %{}),
+      do: call(ctx, "list_folder", Map.put(args, "overview", true))
+
+    test "counts tags and properties of the folder alone, folders below included", ctx do
+      indexed(ctx, "Labs/a.md", "---\ntags: [labs]\nprovider: Reyes\nglucose: 90\n---\nx")
+      indexed(ctx, "Labs/2026/b.md", "---\ntags: [labs, cbc]\nprovider: Reyes\n---\nx")
+      indexed(ctx, "Other/c.md", "---\ntags: [work]\nstatus: draft\n---\nx")
+      {text, reply} = overview(ctx, %{"folder" => "Labs"})
+      facts = reply["overview"]
+      assert text =~ facts
+      assert facts =~ "**Notes here and below:** 2"
+      assert facts =~ "**Tags**, of 2 notes: labs 2, cbc 1"
+      assert facts =~ "| provider | string | 2 |  | Reyes (2) |"
+      assert facts =~ ~r/\| glucose \| number \| 1 \| 90/
+      assert facts =~ "- Labs/2026 (1)"
+      assert facts =~ "- Labs/2026/b.md"
+      refute facts =~ "status"
+      refute facts =~ "Other"
+    end
+
+    test "still answers in the shape list_folder promises", ctx do
+      note(ctx, "A/n.md", "x")
+      {_, reply} = overview(ctx, %{"folder" => "A"})
+
+      assert %{"folder" => "A", "notes" => [], "attachments" => [], "folders" => []} = reply
+      assert %{"next_cursor" => nil, "truncated" => false} = reply
+    end
+
+    test "without an index says so and why it matters, and drafts nothing", ctx do
+      note(ctx, "A/n.md", "x")
+      {_, %{"index" => index}} = overview(ctx)
+      assert index =~ "This vault has NO index of its own"
+      assert index =~ "a note at _index.md"
+      {_, %{"index" => index}} = overview(ctx, %{"folder" => "A"})
+      assert index =~ "A has NO index of its own"
+      assert index =~ "A/_index.md"
+      # Only when asked for the overview.
+      {text, page} = call(ctx, "list_folder", %{"folder" => "A"})
+      refute Map.has_key?(page, "index")
+      refute text =~ "NO index"
+    end
+
+    test "with an index shows it, and marks every folder that has one", ctx do
+      note(ctx, "_index.md", "TOP rules")
+      note(ctx, "A/B/C/_INDEX.md", "DEEP rules")
+      note(ctx, "A/B/D/n.md", "x")
+      {_, reply} = overview(ctx)
+      assert reply["index"] =~ "TOP rules"
+      refute reply["index"] =~ "NO index"
+      assert reply["overview"] =~ ~r/own index:\*\*\n- A\/B\/C$/m
+      # Three levels down without one: counted, not listed.
+      assert reply["overview"] =~ "- A/B (2)"
+      refute reply["overview"] =~ "- A/B/D ("
+
+      {_, %{"index" => index}} = overview(ctx, %{"folder" => "A/B"})
+      assert index =~ "the one below, from further up, applies"
+      assert index =~ "TOP rules"
+    end
+
+    test "folders alike are cut to a few and a count", ctx do
+      for n <- 10..29, do: note(ctx, "Clients/C#{n}/n.md", "x")
+      note(ctx, "Clients/C25/_index.md", "rules")
+      {_, %{"overview" => facts}} = overview(ctx)
+      assert facts =~ "- Clients/C10 (1)"
+      assert facts =~ "- 15 more in Clients (16)"
+      refute facts =~ "- Clients/C20 ("
+      # A folder with its own index is named wherever it is.
+      assert facts =~ ~r/^- Clients\/C25$/m
+    end
+
+    test "a folder that is not there is an error", ctx do
+      conn = put_req_header(build_conn(), "authorization", "Bearer #{ctx.key}")
+      args = %{"vault_id" => ctx.vault.id, "folder" => "Nope", "overview" => true}
+
+      result =
+        conn |> call_tool("list_folder", args) |> json_response(200) |> Map.fetch!("result")
+
+      assert result["isError"]
+    end
+
+    test "user text cannot break the table", ctx do
+      indexed(ctx, "a.md", "---\nk: \"a | b\"\nesc: 'c\\|d'\n---\nx")
+      {_, %{"overview" => facts}} = overview(ctx)
+      assert facts =~ "a \\| b (1)"
+      assert facts =~ ~S[c\\\|d (1)]
+    end
+
+    test "an overview that is not true or false is an error", ctx do
+      conn = put_req_header(build_conn(), "authorization", "Bearer #{ctx.key}")
+      args = %{"vault_id" => ctx.vault.id, "overview" => "true"}
+
+      result =
+        conn |> call_tool("list_folder", args) |> json_response(200) |> Map.fetch!("result")
+
+      assert result["isError"]
+    end
+
+    test "with the flag off the argument does nothing", ctx do
+      note(ctx, "n.md", "x")
+      Engram.ServiceConfig.put_override(:mcp_vault_index, false)
+      {_, reply} = overview(ctx)
+      refute Map.has_key?(reply, "overview")
+      assert [%{"path" => "n.md"}] = reply["notes"]
+    end
+  end
+
   describe "saves" do
     setup ctx do
       note(ctx, "_index.md", "TOP rules")
@@ -261,6 +371,82 @@ defmodule EngramWeb.McpVaultIndexTest do
         call(ctx, "write_note", %{"path" => "Big/a.md", "content" => "x"})
 
       assert byte_size(index) <= 2_400
+    end
+  end
+
+  describe "new properties and values" do
+    defp with_status(ctx) do
+      for {status, n} <- Enum.with_index(~w(approved approved draft draft)) do
+        content = "---\nstatus: #{status}\nissue: abc-#{n}\ntags: [tax]\n---\nx"
+        Engram.FieldCatalogHelpers.write_indexed!(ctx.user, ctx.vault, "S/n#{n}.md", content)
+      end
+    end
+
+    defp save(ctx, frontmatter, path \\ "S/new.md") do
+      {text, reply} =
+        call(ctx, "write_note", %{"path" => path, "content" => "---\n#{frontmatter}\n---\nx"})
+
+      if reply["new_properties"], do: assert(text =~ reply["new_properties"])
+      reply["new_properties"]
+    end
+
+    test "a new value of a fixed set is named, with those in use", ctx do
+      with_status(ctx)
+      new = save(ctx, "status: approved-design")
+      assert new =~ "- `status: approved-design`. In use: "
+      assert new =~ "approved, draft" or new =~ "draft, approved"
+    end
+
+    test "values and names in use, in any case, say nothing", ctx do
+      with_status(ctx)
+      assert save(ctx, "Status: Approved\ntags: [tax]") == nil
+    end
+
+    test "a new value of free text says nothing", ctx do
+      with_status(ctx)
+      assert save(ctx, "issue: abc-99") == nil
+    end
+
+    test "another spelling of a value or a name is matched to the one in use", ctx do
+      with_status(ctx)
+      new = save(ctx, "tags: [taxes]\nissues: abc-1")
+      assert new =~ "- `tags: taxes`, like `tax` in use"
+      assert new =~ "- property `issues`, like `issue` in use"
+    end
+
+    test "a new property is named where the folder's notes have properties", ctx do
+      with_status(ctx)
+      new = save(ctx, "mood: good")
+      assert new =~ "- property `mood`\n"
+      assert new =~ ~r/Properties in this folder: .*status/
+      assert save(ctx, "weather: good", "Empty/n.md") == nil
+    end
+
+    test "a property of another vault or a deleted note is not in use", ctx do
+      {:ok, other, _} = Engram.Vaults.register_vault(ctx.user, "Other", Ecto.UUID.generate())
+      with_status(%{ctx | vault: other})
+      assert save(ctx, "status: approved-design") == nil
+
+      with_status(ctx)
+      for n <- 0..3, do: Engram.Notes.delete_note(ctx.user, ctx.vault, "S/n#{n}.md")
+      assert save(ctx, "status: approved-design") == nil
+    end
+
+    test "update_frontmatter reports what the call set, not the rest", ctx do
+      with_status(ctx)
+      note(ctx, "S/u.md", "---\nmood: good\n---\nx")
+
+      {_, reply} =
+        call(ctx, "update_frontmatter", %{"path" => "S/u.md", "set" => %{"status" => "aproved"}})
+
+      assert reply["new_properties"] =~ "`status: aproved`"
+      refute reply["new_properties"] =~ "mood"
+    end
+
+    test "with the flag off nothing is said", ctx do
+      with_status(ctx)
+      Engram.ServiceConfig.put_override(:mcp_vault_index, false)
+      assert save(ctx, "status: approved-design") == nil
     end
   end
 
