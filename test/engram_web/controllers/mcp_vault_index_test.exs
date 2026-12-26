@@ -264,7 +264,7 @@ defmodule EngramWeb.McpVaultIndexTest do
       indexed(ctx, "a.md", "---\nk: \"a | b\"\nesc: 'c\\|d'\n---\nx")
       {_, %{"overview" => facts}} = overview(ctx)
       assert facts =~ "a \\| b (1)"
-      assert facts =~ ~S(c\\\|d (1\))
+      assert facts =~ ~S[c\\\|d (1)]
     end
 
     test "an overview that is not true or false is an error", ctx do
