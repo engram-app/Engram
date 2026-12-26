@@ -172,7 +172,7 @@ defmodule Engram.MCP.NewProperties do
 
     lines =
       for name <- Enum.take(new, @names),
-          alike = alike_name(ctx, name),
+          alike <- [alike_name(ctx, name)],
           alike || beside != [] do
         "- property `#{shown(name)}`" <> if(alike, do: ", like `#{alike}` in use", else: "")
       end
@@ -238,7 +238,7 @@ defmodule Engram.MCP.NewProperties do
 
       for {id, texts} <- by_id,
           text <- Enum.take(texts, @names),
-          alike = alike_value(ctx, id, text),
+          alike <- [alike_value(ctx, id, text)],
           alike || in_use[id] do
         "- `#{saved.ids[id]}: #{shown(text)}`" <>
           if(alike, do: ", like `#{alike}` in use", else: "") <>

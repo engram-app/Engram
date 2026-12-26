@@ -118,7 +118,7 @@ defmodule Engram.Notes.FieldCatalog do
     with {:ok, fk} <- Crypto.dek_filter_key(user),
          {:ok, dek} <- Crypto.get_dek(user),
          seq when is_integer(seq) <- current_seq(user, vault) do
-      {:ok, cached(user, vault, seq, fn -> build(user, vault, fk, dek, whole(vault)) end)}
+      {:ok, cached(user, vault, seq, fn -> build(user, vault, fk, dek, :all, @top_values) end)}
     else
       _no_dek_or_vault -> {:ok, []}
     end
@@ -135,10 +135,7 @@ defmodule Engram.Notes.FieldCatalog do
   def of_notes(user, vault, ids, values) do
     with {:ok, fk} <- Crypto.dek_filter_key(user),
          {:ok, dek} <- Crypto.get_dek(user) do
-      params = [Ecto.UUID.dump!(vault.id), Enum.map(ids, &Ecto.UUID.dump!/1)]
-
-      {_complete?, fields} =
-        build(user, vault, fk, dek, {@of_notes_stats_sql, @of_notes_values_sql, params, values})
+      {_complete?, fields} = build(user, vault, fk, dek, ids, values)
 
       {:ok, fields}
     else
@@ -186,14 +183,24 @@ defmodule Engram.Notes.FieldCatalog do
     Repo.with_tenant!(user.id, fn -> Repo.one(query) end)
   end
 
-  defp whole(vault), do: {@stats_sql, @values_sql, [Ecto.UUID.dump!(vault.id)], @top_values}
+  defp count(vault, :all) do
+    params = [Ecto.UUID.dump!(vault.id)]
+    {Repo.query!(@stats_sql, params).rows, Repo.query!(@values_sql, params).rows}
+  end
 
-  defp build(user, vault, fk, dek, {stats_sql, values_sql, params, top}) do
+  defp count(vault, ids) do
+    params = [Ecto.UUID.dump!(vault.id), Enum.map(ids, &Ecto.UUID.dump!/1)]
+
+    {Repo.query!(@of_notes_stats_sql, params).rows,
+     Repo.query!(@of_notes_values_sql, params).rows}
+  end
+
+  defp build(user, vault, fk, dek, notes, top) do
     {stats, values, keys} =
       Repo.with_tenant!(user.id, fn ->
-        stats = Repo.query!(stats_sql, params).rows
+        {stats, values} = count(vault, notes)
         # Each key's rows come most used first (`rn`).
-        values = values_sql |> Repo.query!(params) |> Map.fetch!(:rows) |> top_of_each(top)
+        values = top_of_each(values, top)
         user_ids = for [id | _] <- stats, id >= FrontmatterKeys.first_user_id(), do: id
 
         keys =

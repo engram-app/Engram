@@ -418,7 +418,7 @@ defmodule EngramWeb.McpVaultIndexTest do
 
       with_status(ctx)
       for n <- 0..3, do: Engram.Notes.delete_note(ctx.user, ctx.vault, "S/n#{n}.md")
-      refute save(ctx, "status: approved-design") =~ "In use:"
+      assert save(ctx, "status: approved-design") == nil
     end
 
     test "update_frontmatter reports what the call set, not the rest", ctx do

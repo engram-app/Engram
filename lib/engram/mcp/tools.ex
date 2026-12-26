@@ -1103,6 +1103,8 @@ defmodule Engram.MCP.Tools do
       name: "list_folder",
       description:
         "List the notes, attachments and subfolders directly in one folder. With recursive, also every folder below it, with note counts. To find notes by content use search_notes.",
+      # Listed by `says_index/1` with the flag on only.
+      hidden_params: ["overview"],
       inputSchema: %{
         "type" => "object",
         "properties" => %{
