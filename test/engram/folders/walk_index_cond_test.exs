@@ -118,7 +118,9 @@ defmodule Engram.Folders.WalkIndexCondTest do
 
       assert length(found) == names
 
-      plan = plans(u, fn -> Rows.beside_new(u, v.id, path, since, 40) end, "LIMIT").custom
+      plan =
+        plans(u, fn -> Rows.beside_new(u, v.id, path, since, 40) end, "name_ciphertext").custom
+
       assert plan =~ ~r/Index.* using folders_(live_)?parent\w* on folders/, plan
       refute plan =~ "folders_pkey", plan
       refute plan =~ "Sort", plan
