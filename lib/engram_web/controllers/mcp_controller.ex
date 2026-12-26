@@ -1233,6 +1233,10 @@ defmodule EngramWeb.McpController do
   defp validate_declared_args(tool, args, properties) do
     required = get_in(tool.inputSchema, ["required"]) || []
 
+    # `paths` in place of a tool's required `path`, where it takes both.
+    instead = for {key, other} <- Map.get(tool, :instead_of, %{}), args[other], do: key
+    required = required -- instead
+
     invalid =
       Enum.filter(Map.keys(properties), fn key ->
         case Map.get(args, key) do
@@ -1574,6 +1578,10 @@ defmodule EngramWeb.McpController do
     do: add_blocks(result, Images.blocks(tool.name, user, vault, args))
 
   defp call_handler(%{name: name} = tool, user, vault, args) when name in @no_request_txn,
+    do: tool.handler.(user, vault, args)
+
+  # Many notes: each commits on its own, as in move_item.
+  defp call_handler(%{name: "update_frontmatter"} = tool, user, vault, %{"paths" => _} = args),
     do: tool.handler.(user, vault, args)
 
   # External work goes first, outside the transaction: create_note's folder

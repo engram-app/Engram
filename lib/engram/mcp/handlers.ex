@@ -10,6 +10,7 @@ defmodule Engram.MCP.Handlers do
   alias Engram.KeywordStore.Shadow.Opens
 
   alias Engram.MCP.{
+    BulkProperties,
     FieldTable,
     FolderOverview,
     NotesPage,
@@ -567,15 +568,26 @@ defmodule Engram.MCP.Handlers do
     end
   end
 
+  # Many notes: a preview first, then each written by the clause below.
+  def handle("update_frontmatter", user, vault, %{"paths" => paths} = args) do
+    paths = if is_list(paths), do: Enum.map(paths, &if(is_binary(&1), do: mcp_path(&1), else: &1))
+    change = Map.take(args, ~w(set unset add remove))
+
+    BulkProperties.run(
+      user,
+      vault,
+      %{args | "paths" => paths},
+      frontmatter_ops(args),
+      fn path, hash ->
+        one = Map.merge(change, %{"path" => path, "base_hash" => hash})
+        handle("update_frontmatter", user, vault, one)
+      end
+    )
+  end
+
   def handle("update_frontmatter", user, vault, args) do
     path = mcp_path(args["path"])
-
-    ops = %{
-      set: args["set"] || %{},
-      unset: args["unset"] || [],
-      add: args["add"] || %{},
-      remove: args["remove"] || %{}
-    }
+    ops = frontmatter_ops(args)
 
     rebuild = fn content ->
       with {:ok, text} <- FrontmatterEdit.apply(content, ops), do: text
@@ -1322,6 +1334,17 @@ defmodule Engram.MCP.Handlers do
   # No "unknown tool" clause: `Tools.get/1` gates dispatch in mcp_controller.ex,
   # which answers -32602 for a name that has no definition, so nothing can reach
   # this module with a name it doesn't implement.
+
+  # -- update_frontmatter --
+
+  defp frontmatter_ops(args) do
+    %{
+      set: args["set"] || %{},
+      unset: args["unset"] || [],
+      add: args["add"] || %{},
+      remove: args["remove"] || %{}
+    }
+  end
 
   # -- list_fields --
 

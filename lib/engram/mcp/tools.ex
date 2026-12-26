@@ -24,6 +24,7 @@ defmodule Engram.MCP.Tools do
           # so the dispatch-level unknown-argument check in mcp_controller.ex
           # must still let them through. See edit_note's old_text/new_text.
           optional(:hidden_params) => [String.t()],
+          optional(:instead_of) => %{String.t() => String.t()},
           required(:handler) => (map(), map(), map() ->
                                    {:ok, String.t()}
                                    | {:ok, String.t(), map()}
@@ -274,10 +275,40 @@ defmodule Engram.MCP.Tools do
     tools = wire_list(&listed?/1)
     tools = if Engram.MCP.Images.enabled?(), do: Enum.map(tools, &says_images/1), else: tools
 
-    if Engram.MCP.VaultIndex.enabled?(),
-      do: Enum.map(tools, &(&1 |> says_index() |> short_vault_id())),
-      else: tools
+    tools =
+      if Engram.MCP.VaultIndex.enabled?(),
+        do: Enum.map(tools, &(&1 |> says_index() |> short_vault_id())),
+        else: tools
+
+    if Engram.MCP.BulkProperties.enabled?(), do: Enum.map(tools, &says_bulk/1), else: tools
   end
+
+  defp says_bulk(%{"name" => "update_frontmatter"} = tool) do
+    tool
+    |> Map.put(
+      "description",
+      "Change the frontmatter (Obsidian properties, tags included) of one note, or of up to " <>
+        "20 with paths: the first call only previews. Name each property once, in set, " <>
+        "unset, add or remove. Tags in the body are not changed."
+    )
+    |> update_in(
+      ["inputSchema", "properties"],
+      &Map.merge(&1, %{
+        "paths" => %{"type" => "array", "items" => %{"type" => "string"}},
+        "preview_id" => %{"type" => "string", "description" => "Applies that preview"}
+      })
+    )
+    |> put_in(["inputSchema", "properties", "remove", "description"], "Values to take out")
+    |> put_in(["inputSchema", "properties", "base_hash", "description"], "As in edit_note")
+    |> put_in(["inputSchema", "required"], [])
+    |> update_in(
+      ["outputSchema", "properties"],
+      &Map.merge(&1, %{"preview_id" => %{"type" => "string"}, "results" => %{"type" => "array"}})
+    )
+    |> put_in(["outputSchema", "required"], [])
+  end
+
+  defp says_bulk(tool), do: tool
 
   # On every vault tool, so the shorter form makes room for `properties`.
   defp short_vault_id(%{"inputSchema" => %{"properties" => %{"vault_id" => _}}} = tool),
@@ -1098,6 +1129,9 @@ defmodule Engram.MCP.Tools do
           }),
         "required" => ["path"]
       },
+      # Listed by `says_bulk/1` with the flag on only.
+      hidden_params: ~w(paths preview_id),
+      instead_of: %{"path" => "paths"},
       handler: &Handlers.handle("update_frontmatter", &1, &2, &3)
     }
   end
