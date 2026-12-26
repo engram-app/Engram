@@ -57,12 +57,14 @@ defmodule Engram.Workers.ProjectVaultIndex do
 
   ## Never from the snapshot alone
 
-  A live room's changes are in the tail log until it folds, so the snapshot can
-  be minutes old. A run that read only the snapshot moved a note renamed since
-  back to where it was. The room exits when the vault goes quiet, this job runs
-  5 s later, and a rename in between was undone on every device (e2e test_113).
-  Entries come from `CrdtIndexPersistence.load_entries/2` (snapshot plus tail),
-  and are read again before anything moves (`still_claimed/4`).
+  The moves to make come from the saved snapshot alone. A claim made since is
+  left out on purpose: its rename may still be moving the row, and doing that
+  move here would make the rename itself answer `:conflict`.
+
+  The snapshot can be minutes old, so a move is made only if the index still
+  claims it now (`still_claimed/4`). Without that check a note renamed since
+  went back to its old path on every device: the room exits when the vault goes
+  quiet and this job runs 5 s later (e2e test_113).
 
   ## Why it goes through `rename_note/4`
 
@@ -202,7 +204,7 @@ defmodule Engram.Workers.ProjectVaultIndex do
   end
 
   defp project(user, vault_id) do
-    case CrdtIndexPersistence.load_entries(user, vault_id) do
+    case CrdtIndexPersistence.saved_entries(user, vault_id) do
       {:ok, entries} ->
         run(user, vault_id, entries)
 
@@ -368,8 +370,6 @@ defmodule Engram.Workers.ProjectVaultIndex do
     if Enum.any?(entries, &moves?(&1, notes)) do
       case CrdtIndexPersistence.load_entries(user, vault_id) do
         {:ok, now} -> {:ok, drop_outdated(entries, notes, now)}
-        # The vault's index went away meanwhile: nothing claims a move.
-        :none -> {:ok, drop_outdated(entries, notes, %{})}
         error -> error
       end
     else

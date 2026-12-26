@@ -95,10 +95,6 @@ defmodule Engram.Workers.RecheckIndexDuplicates do
            Notes.dedupe_index(user, %{id: vault_id}, Map.take(duplicates, Map.keys(standing))) do
       report(user.id, vault_id, map_size(standing))
       record(user, vault_id, waiting)
-    else
-      # No index, so no duplicates.
-      :none -> :ok
-      error -> error
     end
   end
 

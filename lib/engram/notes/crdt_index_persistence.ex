@@ -80,7 +80,7 @@ defmodule Engram.Notes.CrdtIndexPersistence do
   """
   @behaviour Yex.Sync.SharedDoc.PersistenceBehaviour
 
-  import Ecto.Query, only: [from: 2, where: 3, order_by: 3]
+  import Ecto.Query, only: [where: 3, order_by: 3]
 
   alias Engram.Accounts
   alias Engram.Backfill.IdWindows
@@ -642,36 +642,80 @@ defmodule Engram.Notes.CrdtIndexPersistence do
   end
 
   @doc """
-  The vault's index entries as of now (`load_doc/2`: snapshot plus tail), or
-  `:none` for a vault that never saved a snapshot.
+  The entries of the saved snapshot alone, or `:none` for a vault that never
+  saved one. Claims made since are missing: see `load_entries/2`.
   """
-  @spec load_entries(map(), String.t()) :: {:ok, map()} | :none | {:error, term()}
-  def load_entries(user, vault_id) do
-    saved? =
-      Repo.with_tenant!(user.id, fn ->
-        Repo.exists?(from(s in VaultIndexState, where: s.vault_id == ^vault_id))
-      end)
+  @spec saved_entries(map(), String.t()) :: {:ok, map()} | :none | {:error, term()}
+  def saved_entries(user, vault_id) do
+    Repo.with_tenant!(user.id, fn ->
+      case Repo.get(VaultIndexState, vault_id) do
+        nil ->
+          :none
 
-    with true <- saved?, {:ok, doc} <- load_doc(user, vault_id) do
-      {:ok, doc |> Yex.Doc.get_map(CrdtIndexDoc.map_name()) |> Yex.Map.to_map()}
-    else
-      false -> :none
-      error -> error
+        row ->
+          doc = Yex.Doc.new()
+          with :ok <- apply_snapshot(doc, row, user), do: {:ok, entries(doc)}
+      end
+    end)
+  end
+
+  @doc """
+  The entries as of now, empty for a vault without an index.
+
+  A live room is asked first: it answers after every earlier claim, and it also
+  holds a claim whose tail row is not written yet or failed to write. A room
+  that does not answer is an error, never a reason to read less. Without a room:
+  snapshot plus tail under the fold lock, so no fold moves rows from one to the
+  other between the two reads.
+  """
+  @spec load_entries(map(), String.t()) :: {:ok, map()} | {:error, term()}
+  def load_entries(user, vault_id) do
+    with :none <- room_entries(vault_id) do
+      Repo.with_tenant!(user.id, fn ->
+        :ok = Repo.advisory_lock!(fold_lock(vault_id))
+        with {:ok, doc} <- load_doc(user, vault_id), do: {:ok, entries(doc)}
+      end)
     end
+  end
+
+  defp entries(doc), do: doc |> Yex.Doc.get_map(CrdtIndexDoc.map_name()) |> Yex.Map.to_map()
+
+  defp room_entries(vault_id) do
+    case :global.whereis_name({:crdt_index, vault_id}) do
+      :undefined ->
+        :none
+
+      room ->
+        case CrdtRoom.run(&ask_room(room, vault_id, &1), &entries/1) do
+          {:ran, entries} -> {:ok, entries}
+          :gone -> :none
+          {:error, _} = error -> error
+          _ -> {:error, :index_room_no_answer}
+        end
+    end
+  end
+
+  # A room that exited has folded or left its tail rows, so the log is complete.
+  defp ask_room(room, vault_id, fun) do
+    CrdtRoom.update_doc(room, fun, metadata: [vault_id: vault_id])
+  catch
+    :exit, {:timeout, _} -> {:error, :index_room_timeout}
+    :exit, _ -> :gone
   end
 
   defp load_snapshot_into(doc, user, vault_id) do
     case Repo.get(VaultIndexState, vault_id) do
-      nil ->
-        :ok
+      nil -> :ok
+      row -> apply_snapshot(doc, row, user)
+    end
+  end
 
-      row ->
-        with {:ok, snapshot} <- Crypto.decrypt_index_state(row, user) do
-          case Yex.apply_update(doc, snapshot) do
-            :ok -> :ok
-            _ -> {:error, :corrupt_snapshot}
-          end
-        end
+  defp apply_snapshot(doc, row, user) do
+    with {:ok, snapshot} <- Crypto.decrypt_index_state(row, user) do
+      case Yex.apply_update(doc, snapshot) do
+        :ok -> :ok
+        _ -> {:error, :corrupt_snapshot}
+      end
     end
   end
 

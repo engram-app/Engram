@@ -413,7 +413,7 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
       handler_id = {__MODULE__, make_ref()}
 
       # The rename lands once the job has read the index, before it reads the
-      # rows: right after the transaction that read the tail log.
+      # rows: right after the transaction that read the snapshot.
       :telemetry.attach(
         handler_id,
         [:engram, :repo, :query],
@@ -422,7 +422,7 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
             self() != test_pid or Process.get(:renamed) ->
               :ok
 
-            q =~ "vault_index_update_log" ->
+            q =~ "vault_index_states" and q =~ "state_ciphertext" ->
               Process.put(:index_read, true)
 
             Process.get(:index_read) == true and not Repo.in_transaction?() ->
@@ -444,6 +444,22 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
 
       assert Process.get(:renamed), "the rename never ran"
       assert path_of(ctx, n.id) == "New/during.md"
+    end
+
+    # What the snapshot says may be outdated, and only the room knows.
+    test "nothing moves while the live room does not answer", ctx do
+      n = note(ctx, "Old/mute.md")
+      seed_index(ctx, [{"New/mute.md", n.id}])
+      {:ok, room} = CrdtIndexRegistry.ensure_observed(ctx.user.id, ctx.vault.id)
+      :ok = :sys.suspend(room)
+
+      assert {:error, :index_room_timeout} = run(ctx)
+      assert path_of(ctx, n.id) == "Old/mute.md"
+
+      :ok = :sys.resume(room)
+      assert :ok = run(ctx)
+      assert path_of(ctx, n.id) == "New/mute.md"
+      :ok = SharedDoc.unobserve(room)
     end
 
     # #1341. The snapshot path encrypts, and users.encrypted_dek holds the OLD
@@ -915,7 +931,6 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
       ServiceConfig.put_override(:index_duplicate_heal, true)
       n = note(ctx, "New/n.md")
       seed_index(ctx, [{"Old/n.md", n.id}, {"New/n.md", n.id}])
-      assert :ok = run(ctx)
       {:ok, room} = CrdtIndexRegistry.ensure_observed(ctx.user.id, ctx.vault.id)
 
       # An older plugin's rename: it drops the path it left, not the stale one.
@@ -929,6 +944,7 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
           end)
         end)
 
+      assert :ok = run(ctx)
       assert :ok = recheck_an_hour_later()
 
       assert %{"note_id" => id} = read_live(room, "Fresh/n.md")
