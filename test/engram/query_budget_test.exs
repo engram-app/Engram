@@ -158,9 +158,10 @@ defmodule Engram.QueryBudgetTest do
     # (the tail rides in the read statement).
     "mcp append_to_note" => 17,
     # With `mcp_vault_index` on: one more tenant transaction (3) after the
-    # call's own, for the index lookup and the new-folder check. list_vaults
+    # call's own, for the index lookup and, with an index found, the check for
+    # a folder this save made (the walk, then the rows' age: 2). list_vaults
     # adds its lookup per vault inside one transaction; this user has one.
-    "mcp append_to_note with index" => 24,
+    "mcp append_to_note with index" => 26,
     "mcp list_vaults with index" => 8,
     # As append_to_note, but the note read (and the section parse it feeds)
     # runs before the request transaction, in its own short one (+3: begin,
@@ -424,8 +425,23 @@ defmodule Engram.QueryBudgetTest do
       end)
     end
 
-    test "mcp append_to_note with index", %{conn: conn} do
+    test "mcp append_to_note with index", %{conn: conn, user: user, vault: vault} do
       Engram.ServiceConfig.put_override(:mcp_vault_index, true)
+
+      {:ok, _} =
+        Engram.Notes.upsert_note(
+          user,
+          vault,
+          %{"path" => "_index.md", "content" => "Rules", "mtime" => 1.0},
+          actor: "api"
+        )
+
+      # The setup's folders are seconds old, so they would count as new.
+      Engram.Repo.with_tenant!(user.id, fn ->
+        Engram.Repo.update_all(Engram.Folders.Folder,
+          set: [inserted_at: ~U[2026-01-01 00:00:00.000000Z]]
+        )
+      end)
 
       measure("mcp append_to_note with index", true, fn ->
         conn
