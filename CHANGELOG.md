@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.131.0](https://github.com/engram-app/Engram/compare/0.130.1...0.131.0) (2026-12-26)
+
+
+### Features
+
+* email users stuck on an old plugin ([#3374](https://github.com/engram-app/Engram/issues/3374)) ([8306de8](https://github.com/engram-app/Engram/commit/8306de845a7072b60306d52e45134515cfc623d7))
+* faster push checks, dialyzer after push ([#3375](https://github.com/engram-app/Engram/issues/3375)) ([56e7e21](https://github.com/engram-app/Engram/commit/56e7e2168b139b3edc7780a4d7975833bb7f9e5e))
+* folder index in MCP replies, flag off ([#3379](https://github.com/engram-app/Engram/issues/3379)) ([cf49d8d](https://github.com/engram-app/Engram/commit/cf49d8d3d49b5ff513f7fc637ec7483f15c7cbe3))
+
+
+### Bug Fixes
+
+* **auth:** log if a signed-out plugin has the fix ([#3377](https://github.com/engram-app/Engram/issues/3377)) ([4d58bb0](https://github.com/engram-app/Engram/commit/4d58bb0fe26d4114c38de2ee4e5aedd7bfe3fb90))
+
 ## [0.130.1](https://github.com/engram-app/Engram/compare/0.130.0...0.130.1) (2026-12-26)
 
 
