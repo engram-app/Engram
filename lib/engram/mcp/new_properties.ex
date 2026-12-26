@@ -7,9 +7,8 @@ defmodule Engram.MCP.NewProperties do
 
   Silent about free text: a property counts as a fixed set of values only when
   at least half its uses are values more than one note has, each value counted
-  up to 10 notes. In two real vaults that parted `status` or `clinic` (0.50 and
-  up) from `duration` or `visit` (0.00), measured with counts up to 50: at 10, a
-  property with many one-off values can fall silent.
+  up to 50 notes. In two real vaults that parted `status` or `clinic` (0.50 and
+  up) from `duration` or `visit` (0.00).
 
   Index probes only, so a save costs the same in any vault: one per name and
   value, and for a new value at most 64 distinct values of its property.
@@ -43,7 +42,7 @@ defmodule Engram.MCP.NewProperties do
   @distinct 64
   # Bounds what a save costs. A value weighs at most this many notes in
   # `fixed_set?/1`, so many one-off values outweigh a popular one.
-  @count_to 10
+  @count_to 50
   # New values looked up for one save.
   @asked 500
 
@@ -66,7 +65,8 @@ defmodule Engram.MCP.NewProperties do
   """
 
   # Each property's distinct values, one index probe per value, with how many
-  # live notes have it (counted to `@count_to`) and one of them.
+  # notes have it, counted to `@count_to`. Trashed notes count too: looking each
+  # note up was most of the cost, and this only weighs values.
   @values_sql """
   WITH RECURSIVE v(k, h, i) AS (
     SELECT t.k, (SELECT a.h FROM note_attrs a
@@ -79,15 +79,30 @@ defmodule Engram.MCP.NewProperties do
                  ORDER BY a.h LIMIT 1), v.i + 1
     FROM v WHERE v.h IS NOT NULL AND v.i < #{@distinct}
   )
-  SELECT v.k, v.h, c.notes, c.sample FROM v CROSS JOIN LATERAL (
-    SELECT count(*) AS notes, min(s.note_id::text)::uuid AS sample FROM (
-      SELECT a.note_id FROM note_attrs a
+  SELECT v.k, v.h, (
+    SELECT count(*) FROM (
+      SELECT 1 FROM note_attrs a
       WHERE a.vault_id = $1 AND a.key_id = v.k AND a.h = v.h
-        AND (SELECT t.deleted_at FROM notes t WHERE t.id = a.note_id) IS NULL
       LIMIT #{@count_to}
     ) s
-  ) c
-  WHERE v.h IS NOT NULL AND c.notes > 0
+  ) FROM v
+  WHERE v.h IS NOT NULL
+  """
+
+  # A live note for each value about to be named, among its first `@count_to`:
+  # a value only trashed notes have is not in use. One whose first `@count_to`
+  # are all trashed is left out too: it is advice, and the bound keeps it cheap.
+  @samples_sql """
+  SELECT t.k, t.h, l.note_id FROM unnest($2::int2[], $3::bytea[]) AS t(k, h)
+  CROSS JOIN LATERAL (
+    SELECT s.note_id FROM (
+      SELECT a.note_id FROM note_attrs a
+      WHERE a.vault_id = $1 AND a.key_id = t.k AND a.h = t.h
+      LIMIT #{@count_to}
+    ) s
+    WHERE (SELECT n.deleted_at IS NULL FROM notes n WHERE n.id = s.note_id)
+    LIMIT 1
+  ) l
   """
 
   @doc """
@@ -324,19 +339,25 @@ defmodule Engram.MCP.NewProperties do
     kept =
       Repo.query!(@values_sql, [ctx.id, ids]).rows
       |> Enum.group_by(&hd/1)
-      |> Enum.filter(fn {_id, rows} -> fixed_set?(for [_k, _h, notes, _s] <- rows, do: notes) end)
-      |> Map.new(fn {id, rows} ->
-        {id, rows |> Enum.sort_by(fn [_k, _h, notes, _s] -> -notes end) |> Enum.take(@in_use)}
+      |> Enum.filter(fn {_id, rows} -> fixed_set?(for [_k, _h, notes] <- rows, do: notes) end)
+      |> Enum.flat_map(fn {_id, rows} ->
+        rows |> Enum.sort_by(fn [_k, _h, notes] -> -notes end) |> Enum.take(@in_use)
       end)
 
-    {_complete?, texts} =
-      FieldCatalog.value_texts(ctx.user, ctx.vault, kept |> Map.values() |> Enum.concat(), ctx.fk)
+    live = live_samples(ctx, kept)
+    {_complete?, texts} = FieldCatalog.value_texts(ctx.user, ctx.vault, live, ctx.fk)
+    live = MapSet.new(live, fn [id, h, _note] -> {id, h} end)
 
-    for {id, rows} <- kept,
-        found = for([_k, h, _notes, _s] <- rows, text = texts[h], do: shown(text)),
-        found != [],
-        into: %{},
-        do: {id, Enum.join(found, ", ")}
+    for([id, h, _notes] <- kept, {id, h} in live, text = texts[h], do: {id, shown(text)})
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Map.new(fn {id, texts} -> {id, Enum.join(texts, ", ")} end)
+  end
+
+  defp live_samples(_ctx, []), do: []
+
+  defp live_samples(ctx, rows) do
+    {ids, hashes} = rows |> Enum.map(fn [id, h, _notes] -> {id, h} end) |> Enum.unzip()
+    Repo.query!(@samples_sql, [ctx.id, ids, hashes]).rows
   end
 
   @doc false

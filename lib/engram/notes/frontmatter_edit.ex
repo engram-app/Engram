@@ -10,6 +10,7 @@ defmodule Engram.Notes.FrontmatterEdit do
   """
 
   alias Engram.Notes.Frontmatter
+  alias Engram.Parsers.Markdown
 
   @type ops :: %{
           set: map(),
@@ -38,6 +39,10 @@ defmodule Engram.Notes.FrontmatterEdit do
       finish(order ++ new, values, body, [kept, raws])
     end
   end
+
+  @doc "Whether the file at `path` can hold properties: a canvas or a base cannot."
+  @spec takes?(String.t()) :: boolean()
+  def takes?(path), do: path |> String.downcase() |> Markdown.data_file?() |> Kernel.not()
 
   @doc "The note's properties as a plain map; `%{}` when it has none that can be read."
   @spec properties(String.t()) :: map()

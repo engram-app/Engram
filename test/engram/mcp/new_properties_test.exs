@@ -100,6 +100,28 @@ defmodule Engram.MCP.NewPropertiesTest do
       refute text =~ "created"
     end
 
+    test "a popular value still counts among many one-off spellings", ctx do
+      for i <- 1..30 do
+        write_indexed!(ctx.user, ctx.vault, "S/d#{i}.md", "---\nstatus: done\n---\nx")
+      end
+
+      for i <- 1..11 do
+        write_indexed!(ctx.user, ctx.vault, "S/o#{i}.md", "---\nstatus: odd#{i}\n---\nx")
+      end
+
+      assert new(ctx, "status: finished") =~ "In use: done"
+    end
+
+    test "a trashed note's values are no longer in use", ctx do
+      for i <- 1..3 do
+        write_indexed!(ctx.user, ctx.vault, "S/n#{i}.md", "---\nstatus: gone\n---\nx")
+      end
+
+      assert new(ctx, "status: other") =~ "In use: gone"
+      for i <- 1..3, do: :ok = Engram.Notes.delete_note(ctx.user, ctx.vault, "S/n#{i}.md")
+      refute (new(ctx, "status: other") || "") =~ "gone"
+    end
+
     test "of two names for one property, the one whose value is kept", ctx do
       for i <- 1..3 do
         write_indexed!(ctx.user, ctx.vault, "S/n#{i}.md", "---\nsource: web\n---\nx")

@@ -199,6 +199,8 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     assert :ok = Overrides.validate(:mcp_images, true)
     assert {:ok, :mcp_vault_index} = Overrides.flag_key("mcp_vault_index")
     refute Engram.MCP.VaultIndex.enabled?()
+    assert {:ok, :mcp_bulk_properties} = Overrides.flag_key("mcp_bulk_properties")
+    refute Engram.MCP.BulkProperties.enabled?()
     assert {:ok, :mcp_mentions} = Overrides.flag_key("mcp_mentions")
     assert {:ok, :mcp_profile} = Overrides.flag_key("mcp_profile")
     refute Engram.MCP.Mentions.enabled?()

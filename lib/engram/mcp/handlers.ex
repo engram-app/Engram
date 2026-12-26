@@ -10,6 +10,7 @@ defmodule Engram.MCP.Handlers do
   alias Engram.KeywordStore.Shadow.Opens
 
   alias Engram.MCP.{
+    BulkProperties,
     FieldTable,
     FolderOverview,
     NotesPage,
@@ -557,41 +558,34 @@ defmodule Engram.MCP.Handlers do
     end
   end
 
+  # Many notes: a preview first, then each written by the clauses below.
+  def handle("update_frontmatter", user, vault, %{"paths" => paths} = args)
+      when is_list(paths) do
+    paths = Enum.map(paths, &mcp_path/1)
+    change = Map.take(args, ~w(set unset add remove))
+
+    BulkProperties.run(
+      user,
+      vault,
+      %{args | "paths" => paths},
+      frontmatter_ops(args),
+      fn path, hash ->
+        one = Map.merge(change, %{"path" => path, "base_hash" => hash})
+        handle("update_frontmatter", user, vault, one)
+      end
+    )
+  end
+
+  # With one path it would drop the check the caller asked for.
+  def handle("update_frontmatter", _user, _vault, %{"preview_id" => id}) when is_binary(id),
+    do: ToolError.error(:invalid_arguments, "preview_id goes with paths, as in the preview.")
+
   def handle("update_frontmatter", user, vault, args) do
     path = mcp_path(args["path"])
 
-    ops = %{
-      set: args["set"] || %{},
-      unset: args["unset"] || [],
-      add: args["add"] || %{},
-      remove: args["remove"] || %{}
-    }
-
-    rebuild = fn content ->
-      with {:ok, text} <- FrontmatterEdit.apply(content, ops), do: text
-    end
-
-    result = rmw_upsert(user, vault, path, rebuild, rmw_opts(args))
-    missing = {:error, {:note_not_found, "Note not found: #{path}"}}
-
-    reply =
-      upsert_reply(
-        if(result == {:error, :not_found}, do: missing, else: result),
-        [
-          ok: "Frontmatter updated: #{path}",
-          conflict: "Note changed concurrently; retry: #{path}",
-          error: "Failed to update frontmatter: #{path}"
-        ],
-        %{"path" => path}
-      )
-
-    case {reply, result} do
-      {{:ok, text, payload}, {:ok, %{content: content}}} when is_binary(content) ->
-        {:ok, text, Map.put(payload, "frontmatter", FrontmatterEdit.properties(content))}
-
-      _ ->
-        reply
-    end
+    if FrontmatterEdit.takes?(path),
+      do: edit_frontmatter(user, vault, path, args),
+      else: ToolError.error(:invalid_arguments, "This file has no properties: #{path}")
   end
 
   def handle("rename_note", user, vault, args) do
@@ -1312,6 +1306,47 @@ defmodule Engram.MCP.Handlers do
   # No "unknown tool" clause: `Tools.get/1` gates dispatch in mcp_controller.ex,
   # which answers -32602 for a name that has no definition, so nothing can reach
   # this module with a name it doesn't implement.
+
+  # -- update_frontmatter --
+
+  defp edit_frontmatter(user, vault, path, args) do
+    ops = frontmatter_ops(args)
+
+    rebuild = fn content ->
+      with {:ok, text} <- FrontmatterEdit.apply(content, ops), do: text
+    end
+
+    result = rmw_upsert(user, vault, path, rebuild, rmw_opts(args))
+    missing = {:error, {:note_not_found, "Note not found: #{path}"}}
+
+    reply =
+      upsert_reply(
+        if(result == {:error, :not_found}, do: missing, else: result),
+        [
+          ok: "Frontmatter updated: #{path}",
+          conflict: "Note changed concurrently; retry: #{path}",
+          error: "Failed to update frontmatter: #{path}"
+        ],
+        %{"path" => path}
+      )
+
+    case {reply, result} do
+      {{:ok, text, payload}, {:ok, %{content: content}}} when is_binary(content) ->
+        {:ok, text, Map.put(payload, "frontmatter", FrontmatterEdit.properties(content))}
+
+      _ ->
+        reply
+    end
+  end
+
+  defp frontmatter_ops(args) do
+    %{
+      set: args["set"] || %{},
+      unset: args["unset"] || [],
+      add: args["add"] || %{},
+      remove: args["remove"] || %{}
+    }
+  end
 
   # -- list_fields --
 

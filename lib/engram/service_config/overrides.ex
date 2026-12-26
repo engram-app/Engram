@@ -188,6 +188,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # A folder's `_index.md` in vault lists, folder lists and saves
     # (`Engram.MCP.VaultIndex`), default OFF.
     mcp_vault_index: :boolean,
+    # One property change over many notes, with a preview
+    # (`Engram.MCP.BulkProperties`), default OFF.
+    mcp_bulk_properties: :boolean,
     # Engram's skills over the MCP skills extension (`Engram.MCP.Skills`),
     # default OFF: not declared, not listed, not readable.
     mcp_skills: :boolean,
@@ -435,6 +438,8 @@ defmodule Engram.ServiceConfig.Overrides do
     mcp_images: :db_fallback,
     # The folder index in replies, same rollout as `mcp_upload_links`.
     mcp_vault_index: :db_fallback,
+    # Property changes over many notes, same rollout as `mcp_upload_links`.
+    mcp_bulk_properties: :db_fallback,
     # The skills extension, same rollout as `mcp_upload_links`.
     mcp_skills: :db_fallback,
     # ChatGPT's @ picker and account label, same rollout as `mcp_upload_links`.

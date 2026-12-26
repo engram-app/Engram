@@ -68,10 +68,29 @@ defmodule Engram.MCP.Items do
     end
   end
 
-  defp batch([_ | _] = items) when length(items) <= @max_items, do: {:ok, items}
+  @doc false
+  def batch([_ | _] = items) when length(items) <= @max_items, do: {:ok, items}
 
-  defp batch(_items),
+  def batch(_items),
     do: ToolError.error(:invalid_arguments, "paths must hold 1 to #{@max_items} entries")
+
+  @doc """
+  Runs `fun` on each path, as `move_item` does: each commits on its own, and a
+  crash after one landed keeps the reply. `fun` gives `{:ok, text, item}` or a
+  tool error.
+  """
+  @spec each_path([String.t()], (String.t() -> term())) ::
+          {:ok, String.t(), map()} | {:error, ToolError.t()}
+  def each_path(paths, fun) do
+    paths
+    |> each(&%{"path" => &1}, fn path ->
+      case fun.(path) do
+        {:ok, text, item} -> {:ok, text, Map.put(item, "ok", true), %{}}
+        {:error, error} -> failed(error, %{"path" => path})
+      end
+    end)
+    |> reply(%{})
+  end
 
   # Runs `fun` on each path in order. Each item commits on its own, so a crash
   # or a shed write after one landed must not lose the reply: it holds the undo

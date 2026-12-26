@@ -4,8 +4,16 @@ defmodule Engram.MCP.Tools do
   Each tool maps to a handler function in Engram.MCP.Handlers.
   """
 
-  alias Engram.MCP.Citations
-  alias Engram.MCP.{Handlers, Items, Mentions, Profile, ToolMeta, VaultIndex}
+  alias Engram.MCP.{
+    BulkProperties,
+    Citations,
+    Handlers,
+    Items,
+    Mentions,
+    Profile,
+    ToolMeta,
+    VaultIndex
+  }
 
   # `outputSchema` is OPTIONAL and added per-tool (#1660). Declaring it is a
   # promise: a tool that advertises one MUST return `structuredContent` on
@@ -24,6 +32,8 @@ defmodule Engram.MCP.Tools do
           # so the dispatch-level unknown-argument check in mcp_controller.ex
           # must still let them through. See edit_note's old_text/new_text.
           optional(:hidden_params) => [String.t()],
+          # `%{"path" => "paths"}`: a required argument another one stands in for.
+          optional(:instead_of) => %{String.t() => String.t()},
           # Arguments that exist only while a flag is on, with their schemas:
           # refused as unknown while it is off, checked like any other while on.
           # Here and not in inputSchema, which the published snapshot reads.
@@ -39,6 +49,11 @@ defmodule Engram.MCP.Tools do
     "type" => "array",
     "items" => %{"type" => "string"},
     "description" => "Which to show"
+  }
+
+  @bulk_params %{
+    "paths" => %{"type" => "array", "items" => %{"type" => "string"}},
+    "preview_id" => %{"type" => "string", "description" => "Applies that preview"}
   }
 
   @doc "The arguments `tool` takes now: its declared ones and those of a flag that is on."
@@ -296,10 +311,44 @@ defmodule Engram.MCP.Tools do
     tools = wire_list(&listed?/1)
     tools = if Engram.MCP.Images.enabled?(), do: Enum.map(tools, &says_images/1), else: tools
 
-    if VaultIndex.enabled?(),
-      do: Enum.map(tools, &(&1 |> says_index() |> short_vault_id())),
-      else: tools
+    tools =
+      if VaultIndex.enabled?(),
+        do: Enum.map(tools, &(&1 |> says_index() |> short_vault_id())),
+        else: tools
+
+    if BulkProperties.enabled?(), do: Enum.map(tools, &says_bulk/1), else: tools
   end
+
+  defp says_bulk(%{"name" => "update_frontmatter"} = tool) do
+    tool
+    |> Map.put(
+      "description",
+      "Change the frontmatter (Obsidian properties, tags included) of one note, or of up to " <>
+        "20 with paths: the first call only previews. Name each property once, in set, " <>
+        "unset, add or remove. Tags in the body are not changed."
+    )
+    |> update_in(
+      ["inputSchema", "properties"],
+      &Map.merge(&1, @bulk_params)
+    )
+    |> put_in(["inputSchema", "properties", "remove", "description"], "Values to take out")
+    |> put_in(
+      ["inputSchema", "properties", "base_hash", "description"],
+      "read_notes content_hash"
+    )
+    |> put_in(["inputSchema", "required"], [])
+    |> update_in(
+      ["outputSchema", "properties"],
+      &Map.merge(&1, %{
+        "preview_id" => %{"type" => "string"},
+        "results" => %{"type" => "array"},
+        "next" => %{"type" => "string"}
+      })
+    )
+    |> put_in(["outputSchema", "required"], [])
+  end
+
+  defp says_bulk(tool), do: tool
 
   # On every vault tool, so the shorter form makes room for `properties`.
   defp short_vault_id(%{"inputSchema" => %{"properties" => %{"vault_id" => _}}} = tool),
@@ -1116,6 +1165,8 @@ defmodule Engram.MCP.Tools do
           }),
         "required" => ["path"]
       },
+      gated_params: {&BulkProperties.enabled?/0, @bulk_params},
+      instead_of: %{"path" => "paths"},
       handler: &Handlers.handle("update_frontmatter", &1, &2, &3)
     }
   end

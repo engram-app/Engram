@@ -11,6 +11,7 @@ defmodule Engram.MCP.ShownProperties do
   it was.
   """
 
+  alias Engram.MCP.FieldTable
   alias Engram.MCP.KeepReply
   alias Engram.MCP.VaultIndex
   alias Engram.Notes
@@ -189,8 +190,7 @@ defmodule Engram.MCP.ShownProperties do
   defp line({_vault, path}, properties) when properties == %{}, do: "- #{path}: none of these"
 
   defp line({_vault, path}, properties),
-    do: "- #{path}: " <> Enum.map_join(properties, "; ", fn {k, v} -> "#{k}: #{shown(v)}" end)
-
-  defp shown(value) when is_binary(value), do: String.replace(value, ~r/\s+/u, " ")
-  defp shown(value), do: Jason.encode!(value)
+    do:
+      "- #{path}: " <>
+        Enum.map_join(properties, "; ", fn {k, v} -> "#{k}: #{FieldTable.value(v)}" end)
 end

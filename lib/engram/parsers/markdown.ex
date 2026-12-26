@@ -48,6 +48,10 @@ defmodule Engram.Parsers.Markdown do
 
   @data_exts [".canvas", ".base"]
 
+  @doc "Whether `path` is a structured file (JSON canvas, Obsidian base), not a markdown note."
+  @spec data_file?(String.t()) :: boolean()
+  def data_file?(path), do: Path.extname(path) in @data_exts
+
   @doc """
   Version of the chunking algorithm in this build (#1620).
 
@@ -154,7 +158,7 @@ defmodule Engram.Parsers.Markdown do
     fallback = if legacy?, do: Helpers.title_fallback(path), else: ""
 
     # Structured files (JSON canvas, Obsidian bases) are keyword-only whole.
-    data? = Path.extname(path) in @data_exts
+    data? = data_file?(path)
 
     fm = frontmatter(content, given_frontmatter(raw, content, opts))
 
