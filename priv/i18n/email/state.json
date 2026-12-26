@@ -181,7 +181,9 @@
 	},
 	"zh-CN": {
 		"translator": "5c2ee588",
-		"failed": {},
+		"failed": {
+			"Thank you for using Engram. It looks like one of your devices has an older version of the Engram plugin for Obsidian, which can no longer sync. We are sorry for the trouble.": "2026-12-26"
+		},
 		"one": {},
 		"glossary": {
 			"Note": "笔记",

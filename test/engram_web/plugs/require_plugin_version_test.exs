@@ -73,6 +73,26 @@ defmodule EngramWeb.Plugs.RequirePluginVersionTest do
       assert Plug.Conn.get_resp_header(result, "retry-after") == ["3600"]
     end
 
+    test "a refusal is recorded and names the version for the request log", %{conn: conn} do
+      user = insert(:user)
+
+      refuse = fn conn ->
+        conn |> Plug.Conn.assign(:current_user, user) |> RequirePluginVersion.call([])
+      end
+
+      result = conn |> with_version("1.30.0") |> refuse.()
+      assert result.assigns.reject_reason == "plugin_upgrade_required"
+      assert result.assigns.reject_meta == [plugin_version: "1.30.0"]
+
+      assert [%{floor: "1.43.0", plugin_version: "1.30.0"}] =
+               Engram.Repo.with_tenant!(user.id, fn ->
+                 Engram.Repo.all(Engram.PluginRefusals.Refusal)
+               end)
+
+      result = conn |> with_ua("obsidian/1.15.1") |> refuse.()
+      assert result.assigns.reject_meta == [plugin_version: "none"]
+    end
+
     test "426s an Obsidian user agent sending an empty version header", %{conn: conn} do
       result =
         conn |> with_ua("obsidian/1.15.1") |> with_version("") |> RequirePluginVersion.call([])

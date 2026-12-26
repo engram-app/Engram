@@ -143,7 +143,7 @@ defmodule Engram.PluginVersion do
   # manifest is in flight (Engram-obsidian#591). 1.36.0 is the release
   # release-please published with both fixes.
   #
-  # 1.43.0 (2026-12-11): CRDT compaction (Engram#2932, Engram-obsidian#770)
+  # 1.43.0 (2026-12-19): CRDT compaction (Engram#2932, Engram-obsidian#770)
   # rebuilds a bloated note as a new lineage generation. Plugins below 1.43.0
   # do not send `gen` and cannot recover from `lineage_stale`, so they would
   # sit refused on every compacted note. 1.43.0 is the first release-please

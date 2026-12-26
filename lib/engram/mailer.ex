@@ -13,6 +13,7 @@ defmodule Engram.Mailer do
   - `send_vault_deletion_notice/4`
   - `send_legal_notice/3`
   - `send_connected/3`
+  - `send_plugin_update/3`
   - `send_plan_ended/2`
   - `send_export_ready/3`
   """
@@ -296,6 +297,26 @@ defmodule Engram.Mailer do
     """
 
     render_and_deliver(email, I18n.t(l, "Your Engram export is ready"), body, l, opts)
+  end
+
+  @doc """
+  Tells a user one device runs a plugin too old to sync, and how to update to
+  `version`. Says "one of your devices": others may be fine, and nothing here
+  knows of lost data.
+  """
+  def send_plugin_update(%User{email: email} = user, version, opts \\ []) do
+    l = I18n.locale_for(user)
+
+    body = """
+    <mj-text>#{greeting(l, user)}</mj-text>
+    <mj-text>#{t(l, "Thank you for using Engram. It looks like one of your devices has an older version of the Engram plugin for Obsidian, which can no longer sync. We are sorry for the trouble.")}</mj-text>
+    <mj-text>#{t(l, "Changes you make on that device will not reach Engram until the plugin there is updated to version {version} or newer.", version: version)}</mj-text>
+    <mj-text>#{t(l, "To update, open Obsidian on that device, go to Settings, then Community plugins, and choose Check for updates. Then update {plugin}.", plugin: "Engram Vault Sync")}</mj-text>
+    <mj-text>#{t(l, "If you have already updated, or something else went wrong, reply to this email or write to {email} and we will help.", email: "support@engram.page")}</mj-text>
+    <mj-text>#{t(l, "The Engram team")}</mj-text>
+    """
+
+    render_and_deliver(email, I18n.t(l, "Update your Engram plugin for Obsidian"), body, l, opts)
   end
 
   defp billing_url, do: EngramWeb.Endpoint.url() <> "/settings/billing"

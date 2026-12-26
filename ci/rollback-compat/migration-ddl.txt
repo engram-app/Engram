@@ -291,3 +291,15 @@
 
 # index_attachments_whole_live_expand: one CREATE INDEX CONCURRENTLY.
 20261225120100 CREATE INDEX public.attachments_whole_live
+
+# create_plugin_refusals_expand: a new table, its primary key, user foreign key
+# and unique index, RLS on and forced, two policies and the grant.
+20261226020000 CREATE TABLE public.plugin_refusals
+20261226020000 CREATE INDEX public.plugin_refusals_pkey
+20261226020000 ALTER TABLE public.plugin_refusals
+20261226020000 CREATE INDEX public.plugin_refusals_user_id_floor
+20261226020000 ALTER TABLE public.plugin_refusals
+20261226020000 ALTER TABLE public.plugin_refusals
+20261226020000 CREATE POLICY tenant_isolation_plugin_refusals on public.plugin_refusals
+20261226020000 CREATE POLICY maintenance_all on public.plugin_refusals
+20261226020000 GRANT -
