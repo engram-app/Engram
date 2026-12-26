@@ -22,7 +22,7 @@ defmodule EngramWeb.Schemas.SearchRequest do
         type: :array,
         description:
           "Frontmatter filters, each {key, op, value}; op one of eq (default), in, gt, " <>
-            "gte, lt, lte, after, before. Keys: see GET /api/fields.",
+            "gte, lt, lte, after, before, missing (no value). Keys: see GET /api/fields.",
         items: %Schema{type: :object}
       },
       tags: %Schema{type: :array, items: %Schema{type: :string}},

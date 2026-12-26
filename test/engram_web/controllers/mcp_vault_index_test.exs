@@ -363,6 +363,65 @@ defmodule EngramWeb.McpVaultIndexTest do
     end
   end
 
+  describe "properties of the notes found" do
+    test "list_folder shows the ones asked for, in any case, and says which have none", ctx do
+      note(ctx, "a.md", "---\nStatus: draft\ndue: 2026-01-02\ntags: [x, y]\nmood: good\n---\nx")
+      note(ctx, "b.md", "x")
+      args = %{"properties" => ["status", "tags", "due"]}
+      {text, %{"notes" => notes}} = call(ctx, "list_folder", args)
+      shown = Map.new(notes, &{&1["path"], &1["properties"]})
+      assert %{"Status" => "draft", "tags" => ["x", "y"], "due" => "2026-01-02"} = shown["a.md"]
+      refute Map.has_key?(shown["a.md"], "mood")
+      assert shown["b.md"] == %{}
+      assert text =~ "- a.md: Status: draft"
+      assert text =~ "- b.md: none of these"
+    end
+
+    test "search_notes shows them and finds the notes missing one", ctx do
+      write = &Engram.FieldCatalogHelpers.write_indexed!(ctx.user, ctx.vault, &1, &2)
+      write.("a.md", "---\nstatus: draft\nmood: good\n---\nx")
+      write.("b.md", "---\nmood: bad\n---\nx")
+
+      args = %{
+        "fields" => [%{"key" => "status", "op" => "missing"}],
+        "properties" => ["mood"]
+      }
+
+      assert {_, %{"results" => [%{"source_path" => "b.md", "properties" => %{"mood" => "bad"}}]}} =
+               call(ctx, "search_notes", args)
+    end
+
+    test "across vaults each result shows its own note's", ctx do
+      {:ok, other, _} = Engram.Vaults.register_vault(ctx.user, "Other", Ecto.UUID.generate())
+      note(ctx, "a.md", "---\nmood: here\n---\nx")
+      note(%{ctx | vault: other}, "a.md", "---\nmood: there\n---\nx")
+      conn = put_req_header(build_conn(), "authorization", "Bearer #{ctx.key}")
+
+      result =
+        conn
+        |> call_tool("search_notes", %{"properties" => ["mood"]})
+        |> json_response(200)
+        |> get_in(["result", "structuredContent", "results"])
+
+      assert Map.new(result, &{&1["vault_id"], &1["properties"]["mood"]}) ==
+               %{to_string(ctx.vault.id) => "here", to_string(other.id) => "there"}
+    end
+
+    test "a long list says how many notes were not read", ctx do
+      for n <- 1..63, do: note(ctx, "n#{n}.md", "---\nmood: good\n---\nx")
+      {text, %{"notes" => notes}} = call(ctx, "list_folder", %{"properties" => ["mood"]})
+      assert Enum.count(notes, & &1["properties"]) == 60
+      assert text =~ "Not read for 3 more notes."
+    end
+
+    test "with the flag off the argument does nothing", ctx do
+      note(ctx, "a.md", "---\nmood: good\n---\nx")
+      Engram.ServiceConfig.put_override(:mcp_vault_index, false)
+      {_, %{"notes" => [row]}} = call(ctx, "list_folder", %{"properties" => ["mood"]})
+      refute Map.has_key?(row, "properties")
+    end
+  end
+
   describe "new properties and values" do
     defp with_status(ctx) do
       for {status, n} <- Enum.with_index(~w(approved approved draft draft)) do

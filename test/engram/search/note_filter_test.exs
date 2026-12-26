@@ -71,6 +71,41 @@ defmodule Engram.Search.NoteFilterTest do
       assert NoteFilter.any?(tags: ["x"])
     end
 
+    test "missing matches the notes without the key, whatever kind its values are", ctx do
+      text = note!(ctx, "text.md", "status: draft\nmood: good\ntags: [a]\ntype: spec")
+      number = note!(ctx, "number.md", "mood: 3\npriority: 1")
+      date = note!(ctx, "date.md", "mood: 2026-01-01\ncreated: 2026-01-01")
+      none = note!(ctx, "none.md")
+
+      missing = fn key ->
+        resolve(ctx, %{fields: [%{"key" => key, "op" => "missing"}]}, cap: 10)
+      end
+
+      all = [text, number, date, none]
+
+      for {key, have} <- [
+            {"mood", [text, number, date]},
+            {"Mood", [text, number, date]},
+            {"status", [text]},
+            {"tags", [text]},
+            {"type", [text]},
+            {"priority", [number]},
+            {"created", [date]}
+          ],
+          do: assert(missing.(key) == {:ids, ids(all -- have)}, key)
+    end
+
+    test "missing with another filter needs both, and an unknown key is an error", ctx do
+      note!(ctx, "a.md", "mood: good\ntags: [x]")
+      b = note!(ctx, "b.md", "tags: [x]")
+      note!(ctx, "c.md")
+      missing = %{"key" => "mood", "op" => "missing"}
+      assert resolve(ctx, %{tags: ["x"], fields: [missing]}) == {:ids, ids([b])}
+
+      assert {:error, {:unknown_field, "moood"}} =
+               NoteFilter.resolve(ctx.user, ctx.vault, %{fields: [%{missing | "key" => "moood"}]})
+    end
+
     test "exactly cap matches is :ids; cap + 1 flips to the complement", ctx do
       [a, b, c] = for p <- ~w(a b c), do: note!(ctx, "#{p}.md", "tags: [t]")
       d = note!(ctx, "d.md")
