@@ -5,7 +5,7 @@ defmodule Engram.MCP.Tools do
   """
 
   alias Engram.MCP.Citations
-  alias Engram.MCP.{Handlers, Items, Mentions, Profile, ToolMeta}
+  alias Engram.MCP.{Handlers, Items, Mentions, Profile, ToolMeta, VaultIndex}
 
   # `outputSchema` is OPTIONAL and added per-tool (#1660). Declaring it is a
   # promise: a tool that advertises one MUST return `structuredContent` on
@@ -296,7 +296,7 @@ defmodule Engram.MCP.Tools do
     tools = wire_list(&listed?/1)
     tools = if Engram.MCP.Images.enabled?(), do: Enum.map(tools, &says_images/1), else: tools
 
-    if Engram.MCP.VaultIndex.enabled?(),
+    if VaultIndex.enabled?(),
       do: Enum.map(tools, &(&1 |> says_index() |> short_vault_id())),
       else: tools
   end
@@ -825,7 +825,7 @@ defmodule Engram.MCP.Tools do
     %{
       name: "search_notes",
       # Listed by `says_index/1` with the flag on only.
-      gated_params: {&Engram.MCP.VaultIndex.enabled?/0, %{"properties" => @properties_param}},
+      gated_params: {&VaultIndex.enabled?/0, %{"properties" => @properties_param}},
       description:
         "Search notes by meaning, exact words or both, in every vault unless vault_id is given. Without query, lists the latest updated notes; with similar_to, notes like that one. Filters always apply.",
       inputSchema: %{
@@ -1165,7 +1165,7 @@ defmodule Engram.MCP.Tools do
         "List the notes, attachments and subfolders directly in one folder. With recursive, also every folder below it, with note counts. To find notes by content use search_notes.",
       # Listed by `says_index/1` with the flag on only.
       gated_params:
-        {&Engram.MCP.VaultIndex.enabled?/0,
+        {&VaultIndex.enabled?/0,
          %{"overview" => @overview_param, "properties" => @properties_param}},
       inputSchema: %{
         "type" => "object",
