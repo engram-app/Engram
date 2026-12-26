@@ -42,16 +42,22 @@ defmodule Engram.MCP.NewProperties do
   @distinct 64
   @count_to 50
 
+  # `(SELECT ... LIMIT 1) IS NOT NULL`, not EXISTS: the planner may answer an
+  # EXISTS by hashing every row of the vault.
   @known_keys_sql """
   SELECT t.k FROM unnest($2::int2[]) AS t(k)
-  WHERE EXISTS (SELECT 1 FROM note_attrs a WHERE a.vault_id = $1 AND a.key_id = t.k AND a.h IS NOT NULL)
-     OR EXISTS (SELECT 1 FROM note_attrs a WHERE a.vault_id = $1 AND a.key_id = t.k AND a.n IS NOT NULL)
-     OR EXISTS (SELECT 1 FROM note_attrs a WHERE a.vault_id = $1 AND a.key_id = t.k AND a.d IS NOT NULL)
+  WHERE (SELECT 1 FROM note_attrs a
+         WHERE a.vault_id = $1 AND a.key_id = t.k AND a.h IS NOT NULL LIMIT 1) IS NOT NULL
+     OR (SELECT 1 FROM note_attrs a
+         WHERE a.vault_id = $1 AND a.key_id = t.k AND a.n IS NOT NULL LIMIT 1) IS NOT NULL
+     OR (SELECT 1 FROM note_attrs a
+         WHERE a.vault_id = $1 AND a.key_id = t.k AND a.d IS NOT NULL LIMIT 1) IS NOT NULL
   """
 
   @known_values_sql """
   SELECT t.k, t.h FROM unnest($2::int2[], $3::bytea[]) AS t(k, h)
-  WHERE EXISTS (SELECT 1 FROM note_attrs a WHERE a.vault_id = $1 AND a.key_id = t.k AND a.h = t.h)
+  WHERE (SELECT 1 FROM note_attrs a
+         WHERE a.vault_id = $1 AND a.key_id = t.k AND a.h = t.h LIMIT 1) IS NOT NULL
   """
 
   # Each property's distinct values, one index probe per value, with how many
@@ -72,9 +78,7 @@ defmodule Engram.MCP.NewProperties do
     SELECT count(*) AS notes, min(s.note_id::text)::uuid AS sample FROM (
       SELECT a.note_id FROM note_attrs a
       WHERE a.vault_id = $1 AND a.key_id = v.k AND a.h = v.h
-        AND NOT EXISTS (
-          SELECT 1 FROM notes t WHERE t.id = a.note_id AND t.deleted_at IS NOT NULL
-        )
+        AND (SELECT t.deleted_at FROM notes t WHERE t.id = a.note_id) IS NULL
       LIMIT #{@count_to}
     ) s
   ) c

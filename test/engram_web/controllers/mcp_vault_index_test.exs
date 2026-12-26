@@ -245,9 +245,9 @@ defmodule EngramWeb.McpVaultIndexTest do
       {_, %{"overview" => facts}} = overview(ctx)
       assert facts =~ "- Clients/C10 (1)"
       assert facts =~ "- 15 more in Clients (16)"
-      refute facts =~ "- Clients/C20"
+      refute facts =~ "- Clients/C20 ("
       # A folder with its own index is named wherever it is.
-      assert facts =~ "\n- Clients/C25"
+      assert facts =~ ~r/^- Clients\/C25$/m
     end
 
     test "a folder that is not there is an error", ctx do

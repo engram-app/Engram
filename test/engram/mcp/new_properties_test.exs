@@ -54,6 +54,7 @@ defmodule Engram.MCP.NewPropertiesTest do
     for {sql, params} <- probes do
       plan = QueryPlan.rls_plans(user.id, sql, params).custom
       refute plan =~ "Seq Scan on note_attrs", plan
+      refute plan =~ "hashed SubPlan", plan
 
       for cond <-
             Regex.scan(~r/on note_attrs .*\n\s*Index Cond: (.*)/, plan, capture: :all_but_first) do
