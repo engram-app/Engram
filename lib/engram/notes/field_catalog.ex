@@ -42,6 +42,7 @@ defmodule Engram.Notes.FieldCatalog do
   alias Engram.Vector.FilterId
 
   @top_values 50
+  @samples_at_once 20
   @day 86_400
 
   @type field :: %{
@@ -98,16 +99,18 @@ defmodule Engram.Notes.FieldCatalog do
   WHERE rn <= #{@top_values}
   """
 
-  # The same counts over chosen notes (`$2`), found by primary key.
+  # The same counts over chosen notes (`$2`), found by primary key. The vault
+  # is checked, not offered as a key: a vault the statistics have not seen (a
+  # first sync) is costed at one row, and its whole index would be read.
   @of_notes_stats_sql String.replace(
                         @stats_sql,
                         "WHERE vault_id = $1 AND",
-                        "WHERE vault_id = $1 AND note_id = ANY($2) AND"
+                        "WHERE (vault_id = $1) IS TRUE AND note_id = ANY($2) AND"
                       )
   @of_notes_values_sql String.replace(
                          @values_sql,
                          "WHERE a.vault_id = $1 AND",
-                         "WHERE a.vault_id = $1 AND a.note_id = ANY($2) AND"
+                         "WHERE (a.vault_id = $1) IS TRUE AND a.note_id = ANY($2) AND"
                        )
 
   @named_names Map.new(FrontmatterKeys.named(), fn {name, id} -> {id, Atom.to_string(name)} end)
@@ -302,8 +305,16 @@ defmodule Engram.Notes.FieldCatalog do
   def value_texts(_user, _vault, [], _fk), do: {true, %{}}
 
   def value_texts(user, vault, values, fk) do
-    ids = values |> Enum.map(&List.last/1) |> Enum.uniq() |> Enum.map(&Ecto.UUID.load!/1)
+    values
+    |> Enum.map(&List.last/1)
+    |> Enum.uniq()
+    |> Enum.map(&Ecto.UUID.load!/1)
+    |> Enum.chunk_every(@samples_at_once)
+    |> Enum.reduce({true, %{}}, &sample_texts(user, vault, &1, fk, &2))
+  end
 
+  # A sample is a whole note, so few are held at once and only texts are kept.
+  defp sample_texts(user, vault, ids, fk, found) do
     # Each sample by primary key, never a walk of the vault.
     query =
       Notes.scoped_live(user, vault)
@@ -315,7 +326,7 @@ defmodule Engram.Notes.FieldCatalog do
     notes
     |> Crypto.decrypt_notes_batch(user)
     |> Enum.zip(notes)
-    |> Enum.reduce({true, %{}}, fn
+    |> Enum.reduce(found, fn
       {{:ok, note}, _row}, {ok?, acc} ->
         {ok?, Map.merge(acc, note_texts(note, fk))}
 

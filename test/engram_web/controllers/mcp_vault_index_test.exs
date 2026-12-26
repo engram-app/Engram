@@ -192,8 +192,8 @@ defmodule EngramWeb.McpVaultIndexTest do
       assert text =~ facts
       assert facts =~ "**Notes here and below:** 2"
       assert facts =~ "**Tags**, of 2 notes: labs 2, cbc 1"
-      assert facts =~ "| provider | 2 | string | Reyes (2) |"
-      assert facts =~ ~r/\| glucose \| 1 \| number \| 90/
+      assert facts =~ "| provider | string | 2 |  | Reyes (2) |"
+      assert facts =~ ~r/\| glucose \| number \| 1 \| 90/
       assert facts =~ "- Labs/2026 (1)"
       assert facts =~ "- Labs/2026/b.md"
       refute facts =~ "status"
@@ -261,9 +261,20 @@ defmodule EngramWeb.McpVaultIndexTest do
     end
 
     test "user text cannot break the table", ctx do
-      indexed(ctx, "a.md", "---\nk: \"a | b\"\n---\nx")
+      indexed(ctx, "a.md", "---\nk: \"a | b\"\nesc: 'c\\|d'\n---\nx")
       {_, %{"overview" => facts}} = overview(ctx)
       assert facts =~ "a \\| b (1)"
+      assert facts =~ ~S(c\\\|d (1\))
+    end
+
+    test "an overview that is not true or false is an error", ctx do
+      conn = put_req_header(build_conn(), "authorization", "Bearer #{ctx.key}")
+      args = %{"vault_id" => ctx.vault.id, "overview" => "true"}
+
+      result =
+        conn |> call_tool("list_folder", args) |> json_response(200) |> Map.fetch!("result")
+
+      assert result["isError"]
     end
 
     test "with the flag off the argument does nothing", ctx do

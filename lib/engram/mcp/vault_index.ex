@@ -93,14 +93,27 @@ defmodule Engram.MCP.VaultIndex do
   @spec add(term(), String.t(), map(), term(), map()) :: term()
   def add({:ok, text, structured} = reply, tool, user, scope, args) when is_map(structured) do
     if tool in @tools and enabled?() do
-      # One transaction for every read below: each would open its own.
-      Repo.with_tenant!(user.id, fn ->
-        (put(tool, text, structured, user, scope, args) || reply)
-        |> put_new(user, scope, new_content(tool, structured, args))
-      end)
+      with_index =
+        guarded(tool, user, reply, fn -> put(tool, text, structured, user, scope, args) end)
+
+      # Apart, so its failure cannot take the index along.
+      case new_content(tool, structured, args) do
+        nil ->
+          with_index
+
+        content ->
+          guarded(tool, user, with_index, fn -> put_new(with_index, user, scope, content) end)
+      end
     else
       reply
     end
+  end
+
+  def add(reply, _tool, _user, _scope, _args), do: reply
+
+  # One transaction for every read in `fun`: each would open its own.
+  defp guarded(tool, user, reply, fun) do
+    Repo.with_tenant!(user.id, fun) || reply
   catch
     # An exit too (a timed-out key load): the save is committed, and an error
     # here would make an agent repeat it.
@@ -115,8 +128,6 @@ defmodule Engram.MCP.VaultIndex do
 
       reply
   end
-
-  def add(reply, _tool, _user, _scope, _args), do: reply
 
   defp put("list_vaults", text, %{"vaults" => rows} = structured, user, vaults, _args) do
     purposes =
@@ -197,8 +208,6 @@ defmodule Engram.MCP.VaultIndex do
   defp put(_tool, _text, _structured, _user, _scope, _args), do: nil
 
   # What the save brought that the vault does not have yet.
-  defp put_new(reply, _user, _vault, nil), do: reply
-
   defp put_new({:ok, text, %{"path" => path} = structured}, user, vault, content) do
     case NewProperties.text(user, vault, path, content) do
       nil -> {:ok, text, structured}

@@ -5,8 +5,12 @@
 # not in the pushing worktree, so a fresh worktree needs no build of its own.
 # One push at a time. Only checks whose files changed run.
 #
-# Dialyzer adds over a minute, also in incremental mode, so it is opt-in:
-# ENGRAM_DIALYZER=1 git push. Worth it after changing a @spec or a return value.
+# Dialyzer adds over a minute, also in incremental mode. After an agent's push it
+# runs in the background, and the next push stops it. A finding is left in
+# $WARM.dialyzer/<session>.<sha>.bad, where the agent's own hook picks it up.
+# ENGRAM_DIALYZER=1 git push waits for it and blocks; ENGRAM_DIALYZER=0 skips it.
+#
+# Sobelow is left to CI: it was the slowest check here and rarely finds anything.
 #
 # Blocks on a finding only. A busy checkout, a time-out or a broken tool skips
 # that check with a note, and CI runs it. Without the shared checkout, format
@@ -78,12 +82,12 @@ frontend_types() { cd frontend && bun run tsc --noEmit; }
 frontend_biome() { cd frontend && bun run ci; }
 rust_format() { cd native && cargo fmt --all --check; }
 
-# A real compile error names a file of ours; anything else is this checkout.
-compile_names_our_file() {
+# A real finding names a file of ours; anything else is this checkout.
+names_our_file() { # <log on stdin>
   local path
   while read -r path; do
     if git ls-files --error-unmatch -- "$path" > /dev/null 2>&1 || git ls-files --error-unmatch -- "native/$path" > /dev/null 2>&1; then return 0; fi
-  done < <(grep -oE '[A-Za-z0-9_./-]+\.(exs?|h?eex|rs):[0-9]+' "$OUT/compile.out" | cut -d: -f1 | sort -u)
+  done < <(grep -oE '[A-Za-z0-9_./-]+\.(exs?|h?eex|rs):[0-9]+' | cut -d: -f1 | sort -u)
   return 1
 }
 
@@ -95,17 +99,48 @@ check_elixir() {
   local rc=0 files
   limited mixp compile --warnings-as-errors > "$OUT/compile.out" 2>&1 || rc=$?
   if [ "$rc" != 0 ]; then
-    if [ "$rc" = 1 ] && compile_names_our_file; then echo 1 > "$OUT/compile.rc"; else skip compile; fi
+    if [ "$rc" = 1 ] && names_our_file < "$OUT/compile.out"; then echo 1 > "$OUT/compile.rc"; else skip compile; fi
     return
   fi
   if elixir_files; then
     start format has_mix mixp format --check-formatted "${files[@]}"
     start credo has_mix mixp credo --strict "${files[@]}"
-    start sobelow has_mix mixp sobelow --exit low --skip
-    start limit-keys has_mix mixp engram.lint.limit_keys
+    # It judges Billing calls against a catalog in Engram.Billing.
+    if grep -qF Billing -- "${files[@]}"; then start limit-keys has_mix mixp engram.lint.limit_keys; fi
+    [ "${ENGRAM_DIALYZER:-}" = 0 ] || [ "${ENGRAM_DIALYZER:-}" = 1 ] || dialyzer_after=true
   fi
   start mcp-tools has_snapshot_check mcp_tools_fresh
   if [ "${ENGRAM_DIALYZER:-}" = 1 ]; then start dialyzer has_mix mixp dialyzer --quiet; fi
+}
+
+# Its own session, so that pkill -s reaches everything it started. It keeps the
+# lock (fd 9) while it runs.
+start_background_dialyzer() {
+  mkdir -p "$WARM.dialyzer" || return 0
+  export RESULT="$WARM.dialyzer/$CLAUDE_CODE_SESSION_ID.$HEAD_SHA"
+  rm -f "$RESULT.bad"
+  find "$WARM.dialyzer" -name '*.bad*' -mmin +1440 -delete || true # its session is gone
+  if [ -e "$WARM.dialyzer/broken" ]; then echo "pre-push: the last background dialyzer did not finish, see $WARM.dialyzer/broken" >&2; fi
+  setsid bash -c background_dialyzer < /dev/null > /dev/null 2>&1 &
+  echo $! > "$WARM.dialyzer/pid"
+  echo $! > "$RESULT.wait"
+}
+background_dialyzer() {
+  local rc=0 out
+  out=$(timeout -k 5 300 bash -c 'mixp dialyzer --quiet' 2>&1) || rc=$?
+  if [ "$rc" = 0 ]; then rm -f "$WARM.dialyzer/broken"
+  elif [ "$rc" -lt 124 ] && names_our_file <<< "$out"; then
+    tail -n 60 <<< "$out" > "$RESULT.tmp" && mv "$RESULT.tmp" "$RESULT.bad"
+  else tail -n 60 <<< "exit code $rc"$'\n'"$out" > "$WARM.dialyzer/broken"; fi
+  rm -f "$RESULT.wait" "$WARM.dialyzer/pid"
+}
+# Only while something holds the lock, and only if the process is still ours.
+stop_background_dialyzer() {
+  local pid
+  pid=$(cat "$WARM.dialyzer/pid" 2> /dev/null) || return 0
+  grep -qa background_dialyzer "/proc/$pid/cmdline" 2> /dev/null || return 0
+  pkill -KILL -s "$pid" || true
+  rm -f "$WARM.dialyzer/pid" "$WARM.dialyzer/"*.wait
 }
 
 in_warm_checkout() {
@@ -114,7 +149,11 @@ in_warm_checkout() {
   trap 'rm -rf "${OUT:?}"' EXIT
   cd "$WARM" || exit 75
   exec 9> "$WARM.lock"
-  flock -w 60 9 || { echo "pre-push: another push is being checked, CI will check this one" >&2; exit 75; }
+  local waited=0
+  until flock -w 1 9; do
+    stop_background_dialyzer # it can also start while this push waits
+    [ $((++waited)) -lt 90 ] || { echo "pre-push: another push is being checked, CI will check this one" >&2; exit 75; }
+  done
   SECONDS=0
   git checkout -q --detach --force "$HEAD_SHA" || exit 75
 
@@ -130,8 +169,10 @@ in_warm_checkout() {
       start frontend-types has_bun frontend_types
     else skip frontend-install; fi
   fi
+  local dialyzer_after=false
   if changed '*.ex' '*.exs' mix.lock native mcp-tools.json; then check_elixir; fi
-  finish
+  finish || return
+  if [ "$dialyzer_after" = true ] && [ -n "${CLAUDE_CODE_SESSION_ID:-}" ]; then start_background_dialyzer || true; fi
 }
 
 in_this_worktree() {
@@ -159,7 +200,7 @@ if [ -e "$WARM_READY" ] && command -v flock > /dev/null && command -v timeout > 
   cap=(nice -n 19)
   if systemd-run --user --scope -q true 2> /dev/null; then cap=(systemd-run --user --scope -q -p MemoryMax=4G nice -n 19); fi
   # A backstop: the lock wait, then the checks, which keep their own limit.
-  timeout $((LIMIT + 90)) "${cap[@]}" bash -c in_warm_checkout || rc=$?
+  timeout $((LIMIT + 120)) "${cap[@]}" bash -c in_warm_checkout || rc=$?
 else
   in_this_worktree || rc=$?
 fi
