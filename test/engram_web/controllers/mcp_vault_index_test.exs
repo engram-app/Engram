@@ -463,6 +463,19 @@ defmodule EngramWeb.McpVaultIndexTest do
     assert Engram.MCP.VaultIndex.add(reply, "list_vaults", ctx.user, vaults, %{}) == reply
   end
 
+  test "a failed new-property check keeps the index", ctx do
+    note(ctx, "_index.md", "TOP rules")
+    Engram.Repo.query!("ALTER TABLE note_attrs RENAME TO note_attrs_gone")
+    reply = {:ok, "Note created: a.md", %{"path" => "a.md"}}
+    args = %{"content" => "---\nstatus: x\n---\nx"}
+
+    assert {:ok, text, saved} =
+             Engram.MCP.VaultIndex.add(reply, "create_note", ctx.user, ctx.vault, args)
+
+    assert text =~ "TOP rules"
+    refute Map.has_key?(saved, "new_properties")
+  end
+
   test "with the flag off nothing changes", ctx do
     note(ctx, "_index.md", "TOP rules")
     on = Tools.wire_list()
