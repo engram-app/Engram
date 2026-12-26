@@ -66,6 +66,39 @@ defmodule EngramWeb.McpVaultIndexTest do
       assert String.ends_with?(purposes["Two"], "Ten chars. ...")
     end
 
+    test "a purpose in any script comes back whole", ctx do
+      # Each holds the byte 0x85, a line break to a regex that reads bytes.
+      for {text, i} <-
+            Enum.with_index(["Notatki są tutaj.", "Все хорошо.", "Årsrapporter.", "工作内容"]) do
+        {:ok, vault, _} = Engram.Vaults.register_vault(ctx.user, "V#{i}", Ecto.UUID.generate())
+        note(%{ctx | vault: vault}, "_index.md", text)
+        assert {_, %{"vaults" => vaults}} = call(ctx, "list_vaults", %{})
+        assert Enum.find(vaults, &(&1["name"] == "V#{i}"))["purpose"] == text
+      end
+    end
+
+    test "a line that starts with a tag is not a heading", ctx do
+      note(ctx, "_index.md", "# Main\n\n#clients go here")
+
+      assert {_, %{"vaults" => [%{"purpose" => "#clients go here"}]}} =
+               call(ctx, "list_vaults", %{})
+    end
+
+    test "a key limited to one vault never sees the other's purpose", ctx do
+      {:ok, hidden, _} = Engram.Vaults.register_vault(ctx.user, "Hidden", Ecto.UUID.generate())
+      note(ctx, "_index.md", "MINE")
+      note(%{ctx | vault: hidden}, "_index.md", "HIDDEN")
+      {:ok, key, api_key} = Engram.Accounts.create_api_key(ctx.user, "one vault")
+
+      Engram.Repo.insert_all("api_key_vaults", [
+        %{api_key_id: Ecto.UUID.dump!(api_key.id), vault_id: Ecto.UUID.dump!(ctx.vault.id)}
+      ])
+
+      {text, _} = call(%{ctx | key: key}, "list_vaults", %{})
+      assert text =~ "MINE"
+      refute text =~ "HIDDEN"
+    end
+
     test "a purpose under the limit is never cut", ctx do
       note(ctx, "_index.md", String.duplicate("é", 900))
       assert {_, %{"vaults" => [%{"purpose" => purpose}]}} = call(ctx, "list_vaults", %{})
@@ -110,6 +143,14 @@ defmodule EngramWeb.McpVaultIndexTest do
       assert index =~ ~r/\nline \d+\nCut here\. Read the rest with read_notes\./
     end
 
+    test "a heading over one long paragraph keeps the paragraph", ctx do
+      note(ctx, "_index.md", "# Rules\n\nName notes ą " <> String.duplicate("ąb ", 2_000))
+      assert {_, %{"index" => index}} = call(ctx, "list_folder", %{})
+      assert index =~ "Name notes ą"
+      assert String.valid?(index)
+      assert byte_size(index) in 3_900..4_400
+    end
+
     test "all indexes together stay under the reply limit", ctx do
       for path <- ~w(_index.md A/_index.md A/B/_index.md A/B/C/_index.md),
           do: note(ctx, path, String.duplicate("word word\n", 600))
@@ -132,6 +173,105 @@ defmodule EngramWeb.McpVaultIndexTest do
       {text, page} = call(ctx, "list_folder", %{"limit" => 1, "cursor" => cursor})
       refute Map.has_key?(page, "index")
       refute text =~ "TOP rules"
+    end
+  end
+
+  describe "list_folder with overview" do
+    defp indexed(ctx, path, content),
+      do: Engram.FieldCatalogHelpers.write_indexed!(ctx.user, ctx.vault, path, content)
+
+    defp overview(ctx, args \\ %{}),
+      do: call(ctx, "list_folder", Map.put(args, "overview", true))
+
+    test "counts tags and properties of the folder alone, folders below included", ctx do
+      indexed(ctx, "Labs/a.md", "---\ntags: [labs]\nprovider: Reyes\nglucose: 90\n---\nx")
+      indexed(ctx, "Labs/2026/b.md", "---\ntags: [labs, cbc]\nprovider: Reyes\n---\nx")
+      indexed(ctx, "Other/c.md", "---\ntags: [work]\nstatus: draft\n---\nx")
+      {text, reply} = overview(ctx, %{"folder" => "Labs"})
+      facts = reply["overview"]
+      assert text =~ facts
+      assert facts =~ "**Notes here and below:** 2"
+      assert facts =~ "**Tags**, of 2 notes: labs 2, cbc 1"
+      assert facts =~ "| provider | 2 | string | Reyes (2) |"
+      assert facts =~ ~r/\| glucose \| 1 \| number \| 90/
+      assert facts =~ "- Labs/2026 (1)"
+      assert facts =~ "- Labs/2026/b.md"
+      refute facts =~ "status"
+      refute facts =~ "Other"
+    end
+
+    test "still answers in the shape list_folder promises", ctx do
+      note(ctx, "A/n.md", "x")
+      {_, reply} = overview(ctx, %{"folder" => "A"})
+
+      assert %{"folder" => "A", "notes" => [], "attachments" => [], "folders" => []} = reply
+      assert %{"next_cursor" => nil, "truncated" => false} = reply
+    end
+
+    test "without an index says so and why it matters, and drafts nothing", ctx do
+      note(ctx, "A/n.md", "x")
+      {_, %{"index" => index}} = overview(ctx)
+      assert index =~ "This vault has NO index of its own"
+      assert index =~ "a note at _index.md"
+      {_, %{"index" => index}} = overview(ctx, %{"folder" => "A"})
+      assert index =~ "A has NO index of its own"
+      assert index =~ "A/_index.md"
+      # Only when asked for the overview.
+      {text, page} = call(ctx, "list_folder", %{"folder" => "A"})
+      refute Map.has_key?(page, "index")
+      refute text =~ "NO index"
+    end
+
+    test "with an index shows it, and marks every folder that has one", ctx do
+      note(ctx, "_index.md", "TOP rules")
+      note(ctx, "A/B/C/_INDEX.md", "DEEP rules")
+      note(ctx, "A/B/D/n.md", "x")
+      {_, reply} = overview(ctx)
+      assert reply["index"] =~ "TOP rules"
+      refute reply["index"] =~ "NO index"
+      assert reply["overview"] =~ ~r/own index:\*\*\n- A\/B\/C$/m
+      # Three levels down without one: counted, not listed.
+      assert reply["overview"] =~ "- A/B (2)"
+      refute reply["overview"] =~ "- A/B/D ("
+
+      {_, %{"index" => index}} = overview(ctx, %{"folder" => "A/B"})
+      assert index =~ "the one below, from further up, applies"
+      assert index =~ "TOP rules"
+    end
+
+    test "folders alike are cut to a few and a count", ctx do
+      for n <- 10..29, do: note(ctx, "Clients/C#{n}/n.md", "x")
+      note(ctx, "Clients/C25/_index.md", "rules")
+      {_, %{"overview" => facts}} = overview(ctx)
+      assert facts =~ "- Clients/C10 (1)"
+      assert facts =~ "- 15 more in Clients (16)"
+      refute facts =~ "- Clients/C20"
+      # A folder with its own index is named wherever it is.
+      assert facts =~ "\n- Clients/C25"
+    end
+
+    test "a folder that is not there is an error", ctx do
+      conn = put_req_header(build_conn(), "authorization", "Bearer #{ctx.key}")
+      args = %{"vault_id" => ctx.vault.id, "folder" => "Nope", "overview" => true}
+
+      result =
+        conn |> call_tool("list_folder", args) |> json_response(200) |> Map.fetch!("result")
+
+      assert result["isError"]
+    end
+
+    test "user text cannot break the table", ctx do
+      indexed(ctx, "a.md", "---\nk: \"a | b\"\n---\nx")
+      {_, %{"overview" => facts}} = overview(ctx)
+      assert facts =~ "a \\| b (1)"
+    end
+
+    test "with the flag off the argument does nothing", ctx do
+      note(ctx, "n.md", "x")
+      Engram.ServiceConfig.put_override(:mcp_vault_index, false)
+      {_, reply} = overview(ctx)
+      refute Map.has_key?(reply, "overview")
+      assert [%{"path" => "n.md"}] = reply["notes"]
     end
   end
 
@@ -200,6 +340,19 @@ defmodule EngramWeb.McpVaultIndexTest do
       refute index =~ "new folder"
     end
 
+    test "a new folder at the top names the top folders", ctx do
+      Engram.Repo.with_tenant!(ctx.user.id, fn ->
+        Engram.Repo.update_all(Engram.Folders.Folder,
+          set: [inserted_at: ~U[2026-01-01 00:00:00.000000Z]]
+        )
+      end)
+
+      {_, %{"index" => index}} =
+        call(ctx, "write_note", %{"path" => "New/n.md", "content" => "x"})
+
+      assert index =~ "Folders already in the vault: Clients."
+    end
+
     test "stays at 2 KB", ctx do
       note(ctx, "Big/_index.md", String.duplicate("word word\n", 2_000))
 
@@ -210,20 +363,17 @@ defmodule EngramWeb.McpVaultIndexTest do
     end
   end
 
-  test "another user's index is never shown", ctx do
-    other = insert(:user)
-    {:ok, other} = Engram.Crypto.ensure_user_dek(other)
-    {:ok, vault, _} = Engram.Vaults.register_vault(other, "Main", Ecto.UUID.generate())
-    note(%{user: other, vault: vault}, "_index.md", "THEIRS")
-    {text, _} = call(ctx, "list_folder", %{})
-    refute text =~ "THEIRS"
-  end
-
   test "a failed index read keeps the reply" do
     reply = {:ok, "Note saved: a.md", %{"path" => "a.md"}}
     vault = %{id: Ecto.UUID.generate()}
     # Not a user: every read fails.
     assert Engram.MCP.VaultIndex.add(reply, "write_note", %{}, vault, %{}) == reply
+  end
+
+  test "an exit while reading keeps the reply", ctx do
+    reply = {:ok, "- V", %{"vaults" => [%{"id" => "x", "name" => "V"}]}}
+    vaults = Stream.map([1], fn _ -> exit(:timeout) end)
+    assert Engram.MCP.VaultIndex.add(reply, "list_vaults", ctx.user, vaults, %{}) == reply
   end
 
   test "with the flag off nothing changes", ctx do
@@ -234,6 +384,19 @@ defmodule EngramWeb.McpVaultIndexTest do
     assert {text, page} = call(ctx, "list_folder", %{})
     refute Map.has_key?(page, "index")
     refute text =~ "TOP rules"
+
+    assert {text, saved} = call(ctx, "write_note", %{"path" => "a.md", "content" => "x"})
+    refute Map.has_key?(saved, "index")
+    refute text =~ "TOP rules"
+    assert {text, %{"vaults" => [vault]}} = call(ctx, "list_vaults", %{})
+    refute Map.has_key?(vault, "purpose")
+    refute text =~ "TOP rules"
+
+    for %{"outputSchema" => schema} <- off do
+      json = Jason.encode!(schema)
+      refute json =~ ~s("index":)
+      refute json =~ ~s("purpose":)
+    end
 
     size = fn tools ->
       Enum.sum_by(

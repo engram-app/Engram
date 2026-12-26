@@ -8,7 +8,7 @@ defmodule Engram.MCP.Handlers do
   alias Engram.Folders.Rows
   alias Engram.JsonStrings
   alias Engram.KeywordStore.Shadow.Opens
-  alias Engram.MCP.{NotesPage, Page, ParseGate, Sections, ToolError}
+  alias Engram.MCP.{FolderOverview, NotesPage, Page, ParseGate, Sections, ToolError, VaultIndex}
   alias Engram.{Notes, Pager, Repo, Search}
   alias Engram.Notes.{Frontmatter, FrontmatterEdit, TitleHeading}
   alias Engram.Workers.EmbedNote

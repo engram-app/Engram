@@ -25,8 +25,8 @@ defmodule Engram.MCP.FolderOverview do
   @properties 30
   @values 8
   @value_chars 60
-  # Folders shown: two levels down, plus any with its own index.
   @folder_lines 200
+  @index_lines 100
   @levels 2
   # Folders side by side past this are alike (one per client, one per month):
   # a few stand for the rest.
@@ -86,54 +86,82 @@ defmodule Engram.MCP.FolderOverview do
   # ---- folders -------------------------------------------------------------
 
   @doc false
+  # The folders with an index first: they are where the rules change. Then the
+  # tree, two levels down, each with every note below it.
   def folder_lines(below, folder, indexed) do
-    paths = below |> Map.keys() |> Enum.reject(&(&1 in ["", folder])) |> Enum.sort()
+    paths = below |> Map.keys() |> Enum.reject(&(&1 in ["", folder]))
 
     if paths != [] do
-      shown =
-        paths
-        |> Enum.filter(&(depth(&1, folder) <= @levels or &1 in indexed))
-        |> Enum.group_by(&Rows.parent_path/1)
-        |> Enum.flat_map(fn {parent, siblings} -> siblings(parent, siblings, below, indexed) end)
-        |> Enum.sort()
+      totals = totals(below, folder)
+      by_parent = totals |> Map.keys() |> Enum.group_by(&Rows.parent_path/1)
 
-      lines = shown |> Enum.take(@folder_lines) |> Enum.map(&elem(&1, 1))
+      tree =
+        folder
+        |> siblings(by_parent, totals)
+        |> Enum.flat_map(fn {path, line} ->
+          [
+            line
+            | if(path,
+                do: for({_, sub} <- siblings(path, by_parent, totals), do: "  " <> sub),
+                else: []
+              )
+          ]
+        end)
 
       Enum.join(
-        ["**Folders:** #{length(paths)} (notes directly inside)" | lines] ++
-          more(length(shown) - length(lines)),
+        ["**Folders:** #{length(paths)}, with the notes in and below each"] ++
+          capped(tree, @folder_lines) ++ own_index(paths, indexed),
         "\n"
       )
     end
   end
 
-  defp more(0), do: []
-  defp more(n), do: ["- and #{n} more lines. Open one folder at a time for the rest."]
-
-  # `{sort key, line}` each. The line for the rest sorts after its siblings.
-  defp siblings(parent, paths, below, indexed) do
-    {own, plain} = Enum.split_with(paths, &(&1 in indexed))
-
-    {kept, rest} =
-      if length(plain) > @siblings, do: Enum.split(plain, @examples), else: {plain, []}
-
-    lines =
-      Enum.map(own, &{&1, "- #{&1} (#{below[&1]}), has its own index"}) ++
-        Enum.map(kept, &{&1, "- #{&1} (#{below[&1]})"})
-
-    case rest do
+  defp own_index(paths, indexed) do
+    case paths |> Enum.filter(&(&1 in indexed)) |> Enum.sort() do
       [] ->
-        lines
+        []
 
-      rest ->
-        notes = Enum.sum_by(rest, &below[&1])
-        where = if parent == "", do: "at the top", else: "in #{parent}"
-        lines ++ [{List.last(rest), "- #{length(rest)} more #{where} (#{notes})"}]
+      own ->
+        ["", "**Folders with their own index:**"] ++
+          capped(Enum.map(own, &"- #{&1}"), @index_lines)
     end
   end
 
-  defp depth(path, ""), do: path |> String.split("/") |> length()
-  defp depth(path, folder), do: path |> String.replace_prefix(folder <> "/", "") |> depth("")
+  defp capped(lines, max) do
+    rest = length(lines) - max
+    Enum.take(lines, max) ++ if(rest > 0, do: ["- and #{rest} more lines"], else: [])
+  end
+
+  # `%{path => notes in and below it}` for the folders up to `@levels` down.
+  defp totals(below, folder) do
+    base = folder |> String.split("/", trim: true) |> length()
+
+    for {path, count} <- below, path != "", end_at <- ends(path, base), reduce: %{} do
+      acc -> Map.update(acc, binary_part(path, 0, end_at), count, &(&1 + count))
+    end
+  end
+
+  # Where `path`'s first `@levels` folders past `base` end.
+  defp ends(path, base) do
+    slashes = for {at, _} <- :binary.matches(path, "/"), do: at
+    Enum.slice(slashes ++ [byte_size(path)], base, @levels)
+  end
+
+  # `{path, line}` each; the line that stands for the rest has no path.
+  defp siblings(parent, by_parent, totals) do
+    paths = by_parent |> Map.get(parent, []) |> Enum.sort()
+
+    {kept, rest} =
+      if length(paths) > @siblings, do: Enum.split(paths, @examples), else: {paths, []}
+
+    lines = Enum.map(kept, &{&1, "- #{&1} (#{totals[&1]})"})
+    where = if parent == "", do: "at the top", else: "in #{parent}"
+
+    if rest == [],
+      do: lines,
+      else:
+        lines ++ [{nil, "- #{length(rest)} more #{where} (#{Enum.sum_by(rest, &totals[&1])})"}]
+  end
 
   # ---- notes ---------------------------------------------------------------
 
