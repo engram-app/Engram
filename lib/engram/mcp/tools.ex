@@ -332,11 +332,18 @@ defmodule Engram.MCP.Tools do
       &Map.merge(&1, @bulk_params)
     )
     |> put_in(["inputSchema", "properties", "remove", "description"], "Values to take out")
-    |> put_in(["inputSchema", "properties", "base_hash", "description"], "As in edit_note")
+    |> put_in(
+      ["inputSchema", "properties", "base_hash", "description"],
+      "read_notes content_hash"
+    )
     |> put_in(["inputSchema", "required"], [])
     |> update_in(
       ["outputSchema", "properties"],
-      &Map.merge(&1, %{"preview_id" => %{"type" => "string"}, "results" => %{"type" => "array"}})
+      &Map.merge(&1, %{
+        "preview_id" => %{"type" => "string"},
+        "results" => %{"type" => "array"},
+        "next" => %{"type" => "string"}
+      })
     )
     |> put_in(["outputSchema", "required"], [])
   end

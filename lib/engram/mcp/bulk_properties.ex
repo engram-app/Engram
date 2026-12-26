@@ -23,7 +23,7 @@ defmodule Engram.MCP.BulkProperties do
   @value_chars 100
   # A client shows its model only the start of a result over 50,000 characters
   # (`ReplySizeTest`), and with it goes the id or the old values.
-  @reply_bytes 45_000
+  @reply_bytes 40_000
 
   def enabled?, do: Engram.ServiceConfig.get(:mcp_bulk_properties, false) == true
 
@@ -98,7 +98,9 @@ defmodule Engram.MCP.BulkProperties do
       size = max(byte_size(Jason.encode!(item(plan))), byte_size(line(plan)))
 
       if match?({:change, _, _, _}, plan) and bytes + size > @reply_bytes,
-        do: {{:refused, path, "too long to show with the others; change it alone"}, bytes},
+        do:
+          {{:refused, path, "too long to show with the others; change it alone, with path"},
+           bytes},
         else: {plan, bytes + size}
     end)
     |> elem(0)
@@ -160,9 +162,14 @@ defmodule Engram.MCP.BulkProperties do
     text =
       "#{why}Nothing is written yet. This would change #{count} of #{length(plans)} notes:\n" <>
         Enum.map_join(plans, "\n", &line/1) <>
-        "\nShow this to the user. To apply it, repeat the call with preview_id #{id}."
+        "\nShow this to the user and wait for a yes. To apply it, repeat the call with preview_id #{id}."
 
-    {:ok, text, %{"preview_id" => id, "results" => Enum.map(plans, &item/1)}}
+    # Some clients show the model this half only (Claude Code), so it says so too.
+    next =
+      "#{why}Nothing is written yet. Show the user these changes and wait for a yes. " <>
+        "To apply them, repeat the call with preview_id."
+
+    {:ok, text, %{"preview_id" => id, "results" => Enum.map(plans, &item/1), "next" => next}}
   end
 
   defp apply_all(plans, write) do

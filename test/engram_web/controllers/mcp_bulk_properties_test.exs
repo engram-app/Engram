@@ -60,6 +60,8 @@ defmodule EngramWeb.McpBulkPropertiesTest do
     assert text =~ "- b.md: no change"
     assert text =~ "- c.md: status: (none) -> done"
     assert text =~ reply["preview_id"]
+    # A client may show its model the structured half only.
+    assert reply["next"] =~ "Nothing is written yet. Show the user these changes"
     [a | _] = reply["results"]
 
     assert a == %{
@@ -216,7 +218,9 @@ defmodule EngramWeb.McpBulkPropertiesTest do
     {:ok, text, reply} = call(ctx, args)
     assert String.length(text) < 50_000
     assert String.length(Jason.encode!(reply)) < 50_000
-    assert text =~ "- n20.md: cannot change, too long to show with the others"
+
+    assert text =~
+             "- n20.md: cannot change, too long to show with the others; change it alone, with path"
 
     {:ok, _, done} = call(ctx, Map.put(args, "preview_id", reply["preview_id"]))
     assert String.length(Jason.encode!(done)) < 50_000
@@ -249,10 +253,10 @@ defmodule EngramWeb.McpBulkPropertiesTest do
 
   test "a canvas and a base have no properties, many at once or one", ctx do
     note(ctx, "c.canvas", ~s({"nodes":[],"edges":[]}))
-    note(ctx, "d.base", "views: []")
+    for path <- ~w(d.base U.BASE), do: note(ctx, path, "views: []")
     set = %{"status" => "x"}
 
-    for path <- ~w(c.canvas d.base) do
+    for path <- ~w(c.canvas d.base U.BASE) do
       before = text_of(ctx, path)
       assert {:error, text, _} = call(ctx, %{"paths" => [path], "set" => set})
       assert text =~ "it has no properties"
