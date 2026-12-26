@@ -312,7 +312,7 @@ defmodule Engram.Auth.DeviceFlow do
 
   # Runs under `RefreshLeeway.lock_user!/1`, so no revoke of this user's
   # tokens can commit between this read and the child insert.
-  defp classify_refresh(token_hash, nil, now), do: rotate(token_hash, nil, now)
+  defp classify_refresh(token_hash, nil, now), do: rotate(token_hash, nil, now, :none)
 
   # The client named its next token (#3236). Whether `next` is already stored
   # tells a first send from the repeat of one whose reply was lost. Apart from
@@ -331,7 +331,7 @@ defmodule Engram.Auth.DeviceFlow do
         {:error, :invalid_refresh_token}
 
       {_, nil} ->
-        rotate(token_hash, next, now)
+        rotate(token_hash, next, now, :unknown)
 
       # `next` is the live successor of a replaced `old`: this rotation is
       # done, only its reply was lost. Ends when cleanup deletes `old`, a week
@@ -344,7 +344,7 @@ defmodule Engram.Auth.DeviceFlow do
       # thief ask again and again unseen, until the device rotates `old` and
       # the same request lands inside the leeway.
       {%{family_id: fid}, %{family_id: fid}} ->
-        rotate(token_hash, nil, now)
+        rotate(token_hash, nil, now, :replaced)
 
       # Another sign-in's token. Refused without a kill: it is no evidence that
       # `old` was stolen.
@@ -400,7 +400,8 @@ defmodule Engram.Auth.DeviceFlow do
   end
 
   # `next` (or nil: the server mints one) becomes the child's token.
-  defp rotate(token_hash, next, now) do
+  # `client_next` is what the client named, for the breach log only.
+  defp rotate(token_hash, next, now, client_next) do
     case usable_token(token_hash, now) do
       nil ->
         {:error, :invalid_refresh_token}
@@ -431,7 +432,7 @@ defmodule Engram.Auth.DeviceFlow do
           # §4.14.2). Invalidate the whole family so the legitimate holder of
           # the current token is forced to re-authenticate.
           RefreshLeeway.family_live?(old_token) ->
-            invalidate_family(old_token, now)
+            invalidate_family(old_token, now, client_next)
             {:error, :invalid_refresh_token}
 
           # Family already dead (Disconnect, vault delete): refuse, and keep the
@@ -604,13 +605,18 @@ defmodule Engram.Auth.DeviceFlow do
   # `seconds_since_revoked` splits the causes apart: seconds means a concurrent
   # duplicate presentation, hours means a second device sharing a synced token
   # or a rotation the client never persisted.
-  defp invalidate_family(old_token, now) do
+  #
+  # `client_next` says whether the client has the lost-reply fix (#3236):
+  # `:none` is one without it. A fixed one sends `:unknown` (a token not stored
+  # here) or `:replaced` (one of this family, itself used up).
+  defp invalidate_family(old_token, now, client_next) do
     Logger.warning(
       "device refresh-token reuse detected; revoking family",
       Engram.Logger.Metadata.with_category(:warning, :auth,
         family_id: old_token.family_id,
         user_id: old_token.user_id,
-        seconds_since_revoked: DateTime.diff(now, old_token.revoked_at)
+        seconds_since_revoked: DateTime.diff(now, old_token.revoked_at),
+        client_next: client_next
       )
     )
 

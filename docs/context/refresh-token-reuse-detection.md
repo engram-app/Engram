@@ -39,7 +39,9 @@ benign retries.
   Raise it together with porting MCP's checks into one shared module.
 - **Reuse log** carries `seconds_since_revoked`: seconds = duplicate concurrent
   presentation, hours = a second device sharing a synced token or a rotation
-  the client never persisted.
+  the client never persisted. `client_next` says whether the client has the
+  lost-reply fix below: `none` = a plugin older than 1.46.1; `unknown` or
+  `replaced` = a fixed one, so a different cause.
 - **Tests** — `test/engram/auth/device_flow_test.exs` +
   `test/engram_web/controllers/device_auth_controller_test.exs` cover: normal
   rotation chain, reuse within leeway → ok, **reuse outside leeway → whole family

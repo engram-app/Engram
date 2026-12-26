@@ -851,6 +851,28 @@ defmodule Engram.Auth.DeviceFlowTest do
       assert all_rows() == []
     end
 
+    # Tells a plugin without the lost-reply fix (`none`) from a fixed one.
+    test "reuse detection logs what the client named as its next token" do
+      for {expected, next} <- [{"none", nil}, {"unknown", next_token()}, {"replaced", :chain}] do
+        d = fresh_device()
+        chained = next_token()
+        {:ok, _} = DeviceFlow.refresh_access_token(d.old, chained)
+        {:ok, _} = DeviceFlow.refresh_access_token(chained)
+        age_family(d.family_id, 31)
+        sent = if next == :chain, do: chained, else: next
+
+        log =
+          ExUnit.CaptureLog.capture_log([metadata: [:client_next]], fn ->
+            assert {:error, :invalid_refresh_token} =
+                     DeviceFlow.refresh_access_token(d.old, sent)
+          end)
+
+        assert log =~ "client_next=#{expected}"
+        refute log =~ chained
+        if is_binary(sent), do: refute(log =~ sent)
+      end
+    end
+
     test "both tokens replaced inside the window: a server-minted child, as the old one alone" do
       d = fresh_device()
       next = next_token()
