@@ -7,6 +7,8 @@ description: Finds and answers from the user's Engram notes, with the note paths
 
 ## 1. Search
 
+If you know the area, start there. Call `list_folder` on it: its index, `_index.md`, names the key notes. Then search with `folder` set. If you do not know the area, search wide.
+
 Call `search_notes`. Leave out `vault_id` to search every vault.
 
 - An idea or a question: describe it in plain words and leave `mode` at its default.
@@ -14,13 +16,15 @@ Call `search_notes`. Leave out `vault_id` to search every vault.
 - A time or a place: use the date, `folder`, `tags` or `type` filters.
 - The latest notes: leave out `query`.
 
-If the first search finds nothing useful, try once more with other words or fewer filters before you say there is nothing.
+If the first search finds nothing useful, try once more with other words or fewer filters, and without `folder`, before you say there is nothing.
 
 ## 2. Read before you answer
 
 Search results show only parts of notes. Open the best ones with `read_notes`, several paths in one call.
 
 With more than one vault, each result names its vault. Pass it as `vault_id`, and read notes from different vaults in separate calls.
+
+If a good note links to others on the topic, open those too.
 
 For a long note, ask for its `outline` first and then the one `section` you need. If the reply has a `next_cursor`, call again with it to get the rest.
 

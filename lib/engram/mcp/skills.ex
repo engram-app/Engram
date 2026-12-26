@@ -1,6 +1,7 @@
 defmodule Engram.MCP.Skills do
   @moduledoc """
-  Engram's skills (how to save, how to recall, first steps) over the MCP skills
+  Engram's skills (first steps, how to save and recall, and how to set up and follow
+  a vault's index notes) over the MCP skills
   extension `io.modelcontextprotocol/skills`: `skills/list`, `skills/get` and
   `resources/read` of `skill://` URIs. Claude loads them from the server.
 
@@ -15,7 +16,7 @@ defmodule Engram.MCP.Skills do
 
   @extension "io.modelcontextprotocol/skills"
   @scheme "skill://"
-  @names ~w(get-started save recall)
+  @names ~w(get-started save recall organize tidy make-a-template)
   @dir "openai-plugin/skills"
 
   @skills (for name <- @names do
