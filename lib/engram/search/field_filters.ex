@@ -2,7 +2,7 @@ defmodule Engram.Search.FieldFilters do
   @moduledoc """
   Search filters on any frontmatter key (2026-10-20 rulings): each filter is
   `%{key, op, value}` with `op` one of `eq` (default), `in`, `gt`, `gte`,
-  `lt`, `lte`, `after`, `before`. Postgres resolves them
+  `lt`, `lte`, `after`, `before`, `missing`. Postgres resolves them
   (`Engram.Search.NoteFilter`, over `note_attrs`); an unknown key is an
   explicit error, never an empty result.
 
@@ -21,6 +21,13 @@ defmodule Engram.Search.FieldFilters do
   user never wrote is `{:unknown_field, key}`; while the account is at its
   key limit it may have been skipped, so it is `{:field_not_indexed, key}`.
 
+  `missing` takes no value and matches the notes with no value for the key that
+  a filter can use. That is every note without the key, and also one whose value
+  is not indexed: a map, a string over 256 bytes, or the wrong kind for a named
+  key (`priority: high`, `due: next week`). It reads what the index pass wrote,
+  so a note saved a moment ago can still match. An unknown key is an error here
+  too: a typo would otherwise match every note.
+
   Values: a string or boolean is an exact match; a number compares as a
   number (a quoted YAML number is a string and matches as one); an ISO date
   or datetime compares as a date, except on a named exact field, which holds
@@ -37,7 +44,7 @@ defmodule Engram.Search.FieldFilters do
   alias Engram.Notes.OkfFields
   alias Engram.Vector.FilterId
 
-  @ops ~w(eq in gt gte lt lte after before)
+  @ops ~w(eq in gt gte lt lte after before missing)
   @range_ops %{"gt" => :gt, "gte" => :gte, "lt" => :lt, "lte" => :lte}
   @day 86_400
   @max_filters 16
@@ -92,6 +99,7 @@ defmodule Engram.Search.FieldFilters do
           | {:status, boolean(), [binary()]}
           | {:range, atom() | nil, integer(), :n | :d, map()}
           | {:any, [spec()]}
+          | {:missing, integer()}
 
   @doc """
   The parsed `filters` (`t:spec/0`), or the first error: the one parse the
@@ -160,10 +168,22 @@ defmodule Engram.Search.FieldFilters do
 
   defp parse(other), do: {:error, {:invalid_field_filter, echo(inspect(other))}}
 
+  @doc """
+  What a property name stands for: two names with the same answer are one
+  property to a filter (`date` and `created`, `Status` and `status`).
+  """
+  @spec same_as(String.t()) :: term()
+  def same_as(key) do
+    lower = fold(key)
+    Map.get(@named, lower, lower)
+  end
+
   # NFKC + lower case, and a localized alias is its English field
   # (`KeyAliases`), the same fold the extraction side applies.
+  defp fold(key), do: KeyAliases.canonical(key) || OkfFields.normalize_type(key)
+
   defp field(key, op, value) do
-    lower = KeyAliases.canonical(key) || OkfFields.normalize_type(key)
+    lower = fold(key)
 
     cond do
       Map.has_key?(@named, lower) -> {:ok, {{:named, @named[lower], key}, op, value}}
@@ -173,6 +193,15 @@ defmodule Engram.Search.FieldFilters do
   end
 
   # -- named fields ---------------------------------------------------------
+
+  defp spec({:named, :type, _key}, "missing", _value, _ctx),
+    do: {:ok, {:missing, named_id(:type)}}
+
+  defp spec({:named, :tags, _key}, "missing", _value, _ctx),
+    do: {:ok, {:missing, named_id(:tags)}}
+
+  defp spec({:named, {_kind, field}, _key}, "missing", _value, _ctx),
+    do: {:ok, {:missing, key_id(field)}}
 
   defp spec({:named, :type, key}, op, value, ctx) do
     with {:ok, values} <- exact_values(op, value, key) do
@@ -233,6 +262,8 @@ defmodule Engram.Search.FieldFilters do
       do: {:error, {:field_not_indexed, echo(key)}},
       else: {:error, {:unknown_field, echo(key)}}
   end
+
+  defp user_spec(id, "missing", _value, _fk, _key), do: {:ok, {:missing, id}}
 
   defp user_spec(id, "in", values, fk, key) do
     if Enum.all?(values, &exact?/1) do

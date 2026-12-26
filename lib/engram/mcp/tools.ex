@@ -5,7 +5,7 @@ defmodule Engram.MCP.Tools do
   """
 
   alias Engram.MCP.Citations
-  alias Engram.MCP.{Handlers, Items, Mentions, Profile, ToolMeta}
+  alias Engram.MCP.{Handlers, Items, Mentions, Profile, ToolMeta, VaultIndex}
 
   # `outputSchema` is OPTIONAL and added per-tool (#1660). Declaring it is a
   # promise: a tool that advertises one MUST return `structuredContent` on
@@ -24,11 +24,33 @@ defmodule Engram.MCP.Tools do
           # so the dispatch-level unknown-argument check in mcp_controller.ex
           # must still let them through. See edit_note's old_text/new_text.
           optional(:hidden_params) => [String.t()],
+          # Arguments that exist only while a flag is on, with their schemas:
+          # refused as unknown while it is off, checked like any other while on.
+          # Here and not in inputSchema, which the published snapshot reads.
+          optional(:gated_params) => {(-> boolean()), %{String.t() => map()}},
           required(:handler) => (map(), map(), map() ->
                                    {:ok, String.t()}
                                    | {:ok, String.t(), map()}
                                    | {:error, String.t()})
         }
+
+  @overview_param %{"type" => "boolean", "description" => "Instead of the notes"}
+  @properties_param %{
+    "type" => "array",
+    "items" => %{"type" => "string"},
+    "description" => "Which to show"
+  }
+
+  @doc "The arguments `tool` takes now: its declared ones and those of a flag that is on."
+  @spec params(tool_def()) :: %{String.t() => map()}
+  def params(tool) do
+    declared = tool.inputSchema["properties"] || %{}
+
+    case tool[:gated_params] do
+      {on?, gated} -> if on?.(), do: Map.merge(declared, gated), else: declared
+      nil -> declared
+    end
+  end
 
   # Tools that do NOT operate on a single vault's contents, so they take no
   # `vault_id`: `list_vaults` spans all of them and `set_vault` has its own.
@@ -273,8 +295,22 @@ defmodule Engram.MCP.Tools do
   def wire_list do
     tools = wire_list(&listed?/1)
     tools = if Engram.MCP.Images.enabled?(), do: Enum.map(tools, &says_images/1), else: tools
-    if Engram.MCP.VaultIndex.enabled?(), do: Enum.map(tools, &says_index/1), else: tools
+
+    if VaultIndex.enabled?(),
+      do: Enum.map(tools, &(&1 |> says_index() |> short_vault_id())),
+      else: tools
   end
+
+  # On every vault tool, so the shorter form makes room for `properties`.
+  defp short_vault_id(%{"inputSchema" => %{"properties" => %{"vault_id" => _}}} = tool),
+    do:
+      update_in(
+        tool,
+        ["inputSchema", "properties", "vault_id", "description"],
+        &String.replace(&1, "Required if you have several.", "Required if several.")
+      )
+
+  defp short_vault_id(tool), do: tool
 
   # Here, not in the definition: the published snapshot cannot read a flag.
   defp says_images(%{"name" => "read_notes"} = tool),
@@ -306,11 +342,9 @@ defmodule Engram.MCP.Tools do
         "below it, with note counts. With overview, how the folder or vault is organized: " <>
         "use before organizing notes or writing an index (_index.md)."
     )
-    |> put_in(["inputSchema", "properties", "overview"], %{
-      "type" => "boolean",
-      "description" => "Facts for writing the folder's index, instead of the note list"
-    })
+    |> put_in(["inputSchema", "properties", "overview"], @overview_param)
     |> put_in(["outputSchema", "properties", "overview"], %{"type" => "string"})
+    |> put_shown_properties("notes")
     |> put_index_schema()
   end
 
@@ -323,10 +357,34 @@ defmodule Engram.MCP.Tools do
 
   defp says_index(%{"name" => "update_frontmatter"} = tool), do: put_new_properties_schema(tool)
 
+  defp says_index(%{"name" => "search_notes"} = tool) do
+    tool
+    |> put_shown_properties("results")
+    |> update_in(["inputSchema", "properties", "fields"], fn fields ->
+      fields
+      |> Map.update!(
+        "description",
+        &String.replace(&1, " list_p", " missing: no filterable value. list_p")
+      )
+      |> update_in(["items", "properties", "op", "enum"], &(&1 ++ ["missing"]))
+      |> put_in(["items", "required"], ["key"])
+    end)
+  end
+
   defp says_index(tool), do: without_repeats(tool)
+
+  defp put_shown_properties(tool, list) do
+    tool
+    |> put_in(["inputSchema", "properties", "properties"], @properties_param)
+    |> put_in(
+      ["outputSchema", "properties", list, "items", "properties", "properties"],
+      %{"type" => "object"}
+    )
+  end
 
   # What another tool's description also says: the room for `overview`.
   @repeats %{
+    "read_notes" => {" A reply that did not fit gives a next_cursor.", ""},
     "write_note" => {" create_note takes a title and can pick the folder.", ""},
     "append_to_note" => {" To change existing text use edit_note or write_note.", ""},
     "edit_note" =>
@@ -766,6 +824,8 @@ defmodule Engram.MCP.Tools do
   defp search_notes_def do
     %{
       name: "search_notes",
+      # Listed by `says_index/1` with the flag on only.
+      gated_params: {&VaultIndex.enabled?/0, %{"properties" => @properties_param}},
       description:
         "Search notes by meaning, exact words or both, in every vault unless vault_id is given. Without query, lists the latest updated notes; with similar_to, notes like that one. Filters always apply.",
       inputSchema: %{
@@ -1104,7 +1164,9 @@ defmodule Engram.MCP.Tools do
       description:
         "List the notes, attachments and subfolders directly in one folder. With recursive, also every folder below it, with note counts. To find notes by content use search_notes.",
       # Listed by `says_index/1` with the flag on only.
-      hidden_params: ["overview"],
+      gated_params:
+        {&VaultIndex.enabled?/0,
+         %{"overview" => @overview_param, "properties" => @properties_param}},
       inputSchema: %{
         "type" => "object",
         "properties" => %{

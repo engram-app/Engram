@@ -250,6 +250,15 @@ defmodule Engram.Search.FieldFiltersTest do
              {:error, {:unknown_field, "nope"}}
   end
 
+  test "every op but missing needs a value", ctx do
+    for op <- ~w(eq in gt gte lt lte after before),
+        key <- ~w(status type tags priority due phase) do
+      assert run(ctx, [%{"key" => key, "op" => op}]) == {:error, {:invalid_field_filter, key}}
+    end
+
+    assert run(ctx, [%{"key" => "status"}]) == {:error, {:invalid_field_filter, "status"}}
+  end
+
   test "unfilterable keys are reserved; a bad op or value is invalid", ctx do
     assert run(ctx, [%{"key" => "Title", "value" => "x"}]) ==
              {:error, {:reserved_field, "Title"}}

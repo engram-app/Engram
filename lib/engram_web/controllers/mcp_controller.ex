@@ -22,6 +22,7 @@ defmodule EngramWeb.McpController do
   alias Engram.MCP.Profile
   alias Engram.MCP.Prompts
   alias Engram.MCP.Resources
+  alias Engram.MCP.ShownProperties
   alias Engram.MCP.Skills
   alias Engram.MCP.ToolError
   alias Engram.MCP.Tools
@@ -1181,7 +1182,7 @@ defmodule EngramWeb.McpController do
   # without being advertised, so it is checked for membership but never
   # listed in the "Valid arguments" a caller sees.
   defp validate_tool_args(tool, args) do
-    properties = get_in(tool.inputSchema, ["properties"]) || %{}
+    properties = Tools.params(tool)
     declared = MapSet.new(Map.keys(properties) ++ Map.get(tool, :hidden_params, []))
     unknown = args |> Map.keys() |> Enum.reject(&MapSet.member?(declared, &1))
 
@@ -1471,6 +1472,7 @@ defmodule EngramWeb.McpController do
   def run_tool_handler(tool, user, vault, args) do
     case tool
          |> call_handler(user, vault, args)
+         |> ShownProperties.add(tool.name, user, vault, args)
          |> VaultIndex.add(tool.name, user, vault, args) do
       {:ok, text} ->
         text = deprecation_note(tool, text)

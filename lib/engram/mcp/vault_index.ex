@@ -20,7 +20,8 @@ defmodule Engram.MCP.VaultIndex do
 
   alias Engram.Crypto
   alias Engram.Folders.Rows
-  alias Engram.Logger.Metadata
+
+  alias Engram.MCP.KeepReply
   alias Engram.MCP.NewProperties
   alias Engram.Notes
   alias Engram.Notes.Frontmatter
@@ -29,8 +30,6 @@ defmodule Engram.MCP.VaultIndex do
   alias Engram.Notes.PathSanitizer
   alias Engram.Repo
   alias Engram.Text
-
-  require Logger
 
   # Lookups by path are exact, so the spellings people use are asked for.
   @names ~w(_index.md _Index.md _INDEX.md)
@@ -113,20 +112,9 @@ defmodule Engram.MCP.VaultIndex do
 
   # One transaction for every read in `fun`: each would open its own.
   defp guarded(tool, user, reply, fun) do
-    Repo.with_tenant!(user.id, fun) || reply
-  catch
-    # An exit too (a timed-out key load): the save is committed, and an error
-    # here would make an agent repeat it.
-    _kind, reason ->
-      Logger.error(
-        "mcp vault index failed",
-        Metadata.with_category(:error, :http,
-          tool: tool,
-          reason_label: Engram.Telemetry.error_kind(reason)
-        )
-      )
-
-      reply
+    KeepReply.run(reply, tool, "mcp vault index failed", fn ->
+      Repo.with_tenant!(user.id, fun)
+    end)
   end
 
   defp put("list_vaults", text, %{"vaults" => rows} = structured, user, vaults, _args) do
