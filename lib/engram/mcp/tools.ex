@@ -272,7 +272,8 @@ defmodule Engram.MCP.Tools do
   @spec wire_list() :: [map()]
   def wire_list do
     tools = wire_list(&listed?/1)
-    if Engram.MCP.Images.enabled?(), do: Enum.map(tools, &says_images/1), else: tools
+    tools = if Engram.MCP.Images.enabled?(), do: Enum.map(tools, &says_images/1), else: tools
+    if Engram.MCP.VaultIndex.enabled?(), do: Enum.map(tools, &says_index/1), else: tools
   end
 
   # Here, not in the definition: the published snapshot cannot read a flag.
@@ -280,6 +281,41 @@ defmodule Engram.MCP.Tools do
     do: Map.update!(tool, "description", &(&1 <> " One image path alone also shows the picture."))
 
   defp says_images(tool), do: tool
+
+  # The model-facing text is at its limit, so each line replaces one that
+  # another tool's description repeats.
+  defp says_index(%{"name" => "list_vaults"} = tool) do
+    tool
+    |> Map.put(
+      "description",
+      "List the vaults this connection can use and what each is for. " <>
+        "Other tools take a name or ID as vault_id."
+    )
+    |> put_in(
+      ["outputSchema", "properties", "vaults", "items", "properties", "purpose"],
+      %{"type" => "string"}
+    )
+  end
+
+  defp says_index(%{"name" => "list_folder"} = tool) do
+    tool
+    |> Map.put(
+      "description",
+      "List the notes, attachments and subfolders directly in one folder, after its index: " <>
+        "what belongs there and how notes are written. With recursive, also every folder " <>
+        "below it, with note counts."
+    )
+    |> put_index_schema()
+  end
+
+  defp says_index(%{"name" => name} = tool)
+       when name in ~w(create_note write_note append_to_note),
+       do: put_index_schema(tool)
+
+  defp says_index(tool), do: tool
+
+  defp put_index_schema(tool),
+    do: put_in(tool, ["outputSchema", "properties", "index"], %{"type" => "string"})
 
   @doc """
   `wire_list/0` over the tools whose name `listed?` accepts. The snapshot

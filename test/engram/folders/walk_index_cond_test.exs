@@ -98,6 +98,36 @@ defmodule Engram.Folders.WalkIndexCondTest do
     assert QueryPlan.buffers(big.custom) <= 3 * 3, big.custom
   end
 
+  # `beside_new/5` lists the folders beside a new one: a limited walk of one
+  # parent's rows in index order, at the root (`parent_id IS NULL`) too, never
+  # the primary key or the vault.
+  test "beside_new: the siblings come in a name index's order", %{user: u, vault: v} do
+    long_ago = ~U[2026-01-01 00:00:00.000000Z]
+
+    Repo.with_tenant!(u.id, fn ->
+      Repo.update_all(Engram.Folders.Folder, set: [inserted_at: long_ago])
+      Rows.ensure_all(u, v.id, ["New", "Big/New"])
+    end)
+
+    QueryPlan.fresh!("folders")
+    since = DateTime.add(DateTime.utc_now(), -60)
+
+    for {path, names} <- [{"New", 2}, {"Big/New", 40}] do
+      assert {_parent, found} =
+               Repo.with_tenant!(u.id, fn -> Rows.beside_new(u, v.id, path, since, 40) end)
+
+      assert length(found) == names
+
+      plan =
+        plans(u, fn -> Rows.beside_new(u, v.id, path, since, 40) end, "name_ciphertext").custom
+
+      assert plan =~ ~r/Index.* using folders_(live|parent)_name\w* on folders/, plan
+      assert plan =~ ~r/Index Cond: .*parent_id/, plan
+      refute plan =~ "folders_pkey", plan
+      refute plan =~ "Sort", plan
+    end
+  end
+
   # S6 step 3: the writers find a path's rows with the same walk (no
   # `full_path_hmac` read), so `ensure/4` costs one probe a level too.
   test "ensure's walk (the writers' read): name_hmac keys every level, buffers flat",

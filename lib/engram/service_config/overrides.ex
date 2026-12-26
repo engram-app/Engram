@@ -185,6 +185,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # `read_notes` on one image path also returns the picture
     # (`Engram.MCP.Images`), default OFF.
     mcp_images: :boolean,
+    # A folder's `_index.md` in vault lists, folder lists and saves
+    # (`Engram.MCP.VaultIndex`), default OFF.
+    mcp_vault_index: :boolean,
     # Engram's skills over the MCP skills extension (`Engram.MCP.Skills`),
     # default OFF: not declared, not listed, not readable.
     mcp_skills: :boolean,
@@ -430,6 +433,8 @@ defmodule Engram.ServiceConfig.Overrides do
     mcp_file_params: :db_fallback,
     # The picture in `read_notes`, same rollout as `mcp_upload_links`.
     mcp_images: :db_fallback,
+    # The folder index in replies, same rollout as `mcp_upload_links`.
+    mcp_vault_index: :db_fallback,
     # The skills extension, same rollout as `mcp_upload_links`.
     mcp_skills: :db_fallback,
     # ChatGPT's @ picker and account label, same rollout as `mcp_upload_links`.
