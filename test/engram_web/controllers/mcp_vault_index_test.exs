@@ -425,6 +425,12 @@ defmodule EngramWeb.McpVaultIndexTest do
       assert text =~ "Not read for 3 more notes."
     end
 
+    test "one name that is not in a list counts as a list of one", ctx do
+      note(ctx, "a.md", "---\nmood: calm\n---\nx")
+      {_, %{"notes" => notes}} = call(ctx, "list_folder", %{"properties" => "mood"})
+      assert Enum.any?(notes, &(&1["properties"] == %{"mood" => "calm"}))
+    end
+
     test "with the flag off the argument does nothing", ctx do
       note(ctx, "a.md", "---\nmood: good\n---\nx")
       Engram.ServiceConfig.put_override(:mcp_vault_index, false)

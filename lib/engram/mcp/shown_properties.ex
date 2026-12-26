@@ -34,13 +34,15 @@ defmodule Engram.MCP.ShownProperties do
 
   @doc "The `reply` of `tool` with the properties named in `args`, or as it was."
   @spec add(term(), String.t(), map(), map() | {:cross_vault, [map()]}, map()) :: term()
-  def add({:ok, text, structured} = reply, tool, user, scope, %{"properties" => [_ | _] = names})
+  def add({:ok, text, structured} = reply, tool, user, scope, %{"properties" => names})
       when is_map_key(@tools, tool) do
     {list, path_key} = @tools[tool]
     rows = structured[list] || []
+    # A hidden parameter, so nothing has checked that it is a list.
+    wanted = names |> List.wrap() |> wanted()
 
-    if rows != [] and VaultIndex.enabled?(),
-      do: put(text, structured, {list, path_key}, rows, wanted(names), user, scope),
+    if rows != [] and wanted != [] and VaultIndex.enabled?(),
+      do: put(text, structured, {list, path_key}, rows, wanted, user, scope),
       else: reply
   catch
     _kind, reason ->

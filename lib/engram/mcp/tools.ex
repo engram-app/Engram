@@ -322,7 +322,7 @@ defmodule Engram.MCP.Tools do
     )
     |> put_in(["inputSchema", "properties", "overview"], %{
       "type" => "boolean",
-      "description" => "Facts for writing the folder's index, instead of the note list"
+      "description" => "Instead of the notes"
     })
     |> put_in(["outputSchema", "properties", "overview"], %{"type" => "string"})
     |> put_shown_properties("notes")
@@ -366,7 +366,6 @@ defmodule Engram.MCP.Tools do
 
   # What another tool's description also says: the room for `overview`.
   @repeats %{
-    "create_note" => {" To choose the exact path use write_note.", ""},
     "read_notes" => {" A reply that did not fit gives a next_cursor.", ""},
     "write_note" => {" create_note takes a title and can pick the folder.", ""},
     "append_to_note" => {" To change existing text use edit_note or write_note.", ""},
