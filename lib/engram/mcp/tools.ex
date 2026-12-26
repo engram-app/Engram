@@ -4,8 +4,16 @@ defmodule Engram.MCP.Tools do
   Each tool maps to a handler function in Engram.MCP.Handlers.
   """
 
-  alias Engram.MCP.Citations
-  alias Engram.MCP.{BulkProperties, Handlers, Items, Mentions, Profile, ToolMeta, VaultIndex}
+  alias Engram.MCP.{
+    BulkProperties,
+    Citations,
+    Handlers,
+    Items,
+    Mentions,
+    Profile,
+    ToolMeta,
+    VaultIndex
+  }
 
   # `outputSchema` is OPTIONAL and added per-tool (#1660). Declaring it is a
   # promise: a tool that advertises one MUST return `structuredContent` on
