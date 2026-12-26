@@ -452,6 +452,14 @@ defmodule EngramWeb.McpVaultIndexTest do
       refute Map.has_key?(note, "properties")
     end
 
+    test "a property whose value cannot be read is not called absent", ctx do
+      note(ctx, "a.md", "---\ndate: {{date}}\nmood: {1: a}\nok: 1\n---\nx")
+      args = %{"properties" => ~w(date mood)}
+      {text, %{"notes" => [note]}} = call(ctx, "list_folder", args)
+      refute text =~ "none of these"
+      assert note["properties"] == %{"date" => "{{date}}", "mood" => "{1: a}"}
+    end
+
     test "a note too long to show leaves room for the ones after it", ctx do
       long = Enum.map_join(1..10, "\n", &"p#{&1}: #{String.duplicate("😀", 200)}")
       names = for n <- 1..10, do: "p#{n}"
