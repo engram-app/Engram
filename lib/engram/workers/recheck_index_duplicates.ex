@@ -35,7 +35,7 @@ defmodule Engram.Workers.RecheckIndexDuplicates do
   alias Engram.{Accounts, Crypto, Jobs, Notes, Repo}
   alias Engram.Crypto.RotationGate
   alias Engram.Logger.Metadata
-  alias Engram.Notes.{CrdtIndexDoc, CrdtIndexPersistence, Enqueue}
+  alias Engram.Notes.{CrdtIndexPersistence, Enqueue}
   alias Engram.Workers.ProjectVaultIndex
 
   require Logger
@@ -87,8 +87,7 @@ defmodule Engram.Workers.RecheckIndexDuplicates do
   # An error is returned, so Oban retries: nothing else would bring a quiet
   # vault back.
   defp heal(user, vault_id, first_seen) do
-    with {:ok, doc} <- CrdtIndexPersistence.load_doc(user, vault_id),
-         entries = doc |> Yex.Doc.get_map(CrdtIndexDoc.map_name()) |> Yex.Map.to_map(),
+    with {:ok, entries} <- CrdtIndexPersistence.load_entries(user, vault_id),
          {_kept, duplicates} = ProjectVaultIndex.split_duplicates(entries),
          {:ok, prints} <- fingerprints(user, vault_id, duplicates),
          {standing, waiting} = Map.split_with(prints, &stood?(&1, first_seen)),

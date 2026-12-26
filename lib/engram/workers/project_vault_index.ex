@@ -55,12 +55,16 @@ defmodule Engram.Workers.ProjectVaultIndex do
   a later checkpoint enqueueing a fresh pass is what heals a chain the previous
   run left one rename short.
 
-  ## Consistency it actually provides
+  ## Never from the snapshot alone
 
-  Eventually consistent with the last PERSISTED snapshot. The job may execute
-  after a new room has bound that snapshot and moved on, in which case it
-  applies paths the live room has already superseded; the next checkpoint's run
-  corrects that. It is NOT a claim that the worker sees the newest doc.
+  The moves to make come from the saved snapshot alone. A claim made since is
+  left out on purpose: its rename may still be moving the row, and doing that
+  move here would make the rename itself answer `:conflict`.
+
+  The snapshot can be minutes old, so a move is made only if the index still
+  claims it now (`still_claimed/4`). Without that check a note renamed since
+  went back to its old path on every device: the room exits when the vault goes
+  quiet and this job runs 5 s later (e2e test_113).
 
   ## Why it goes through `rename_note/4`
 
@@ -75,10 +79,10 @@ defmodule Engram.Workers.ProjectVaultIndex do
     max_attempts: 3,
     unique: Engram.Jobs.unique(__MODULE__)
 
-  alias Engram.{Accounts, Cache, Crypto, Notes, Repo}
+  alias Engram.{Accounts, Cache, Notes}
   alias Engram.Crypto.RotationGate
   alias Engram.Logger.Metadata
-  alias Engram.Notes.{CrdtIndexDoc, VaultIndexState}
+  alias Engram.Notes.CrdtIndexPersistence
   alias Engram.Workers.{RecheckIndexDuplicates, ReleaseIndexEntries}
 
   require Logger
@@ -200,7 +204,7 @@ defmodule Engram.Workers.ProjectVaultIndex do
   end
 
   defp project(user, vault_id) do
-    case load_entries(user, vault_id) do
+    case CrdtIndexPersistence.saved_entries(user, vault_id) do
       {:ok, entries} ->
         run(user, vault_id, entries)
 
@@ -231,28 +235,6 @@ defmodule Engram.Workers.ProjectVaultIndex do
         )
 
         {:error, reason}
-    end
-  end
-
-  defp load_entries(user, vault_id) do
-    row = Repo.with_tenant!(user.id, fn -> Repo.get(VaultIndexState, vault_id) end)
-
-    case row do
-      nil -> :none
-      row -> with {:ok, snapshot} <- Crypto.decrypt_index_state(row, user), do: decode(snapshot)
-    end
-  end
-
-  # NOT `:ok = Yex.apply_update(...)`. A snapshot that decrypts but is corrupt
-  # raised a bare MatchError — burning all three attempts, landing in
-  # `discarded`, carrying no vault_id — while the LESS corrupt case (would not
-  # decrypt at all) was handled cleanly. That had the severity backwards.
-  defp decode(snapshot) do
-    doc = Yex.Doc.new()
-
-    case Yex.apply_update(doc, snapshot) do
-      :ok -> {:ok, doc |> Yex.Doc.get_map(CrdtIndexDoc.map_name()) |> Yex.Map.to_map()}
-      _ -> {:error, :corrupt_snapshot}
     end
   end
 
@@ -370,13 +352,48 @@ defmodule Engram.Workers.ProjectVaultIndex do
     # Ids with no row here that name a note of ANOTHER vault of this user are
     # marked `:foreign` (one by-id read, only when something is missing).
     # Another user's ids stay invisible (tenant-scoped) and read as unknown.
-    with {:ok, notes} <- Notes.get_note_meta_by_ids(user, vault, ids) do
+    with {:ok, notes} <- Notes.get_note_meta_by_ids(user, vault, ids),
+         {:ok, entries} <- still_claimed(user, vault_id, entries, notes) do
       missing = Enum.reject(ids, &Map.has_key?(notes, &1))
       foreign = Notes.ids_in_other_vaults(user, vault_id, missing)
       notes = Enum.reduce(foreign, notes, &Map.put(&2, &1, :foreign))
       pass(user, vault, vault_id, entries, notes, passes_left, acc)
     end
   end
+
+  # A note renamed after the entries were read has a newer row than its entry,
+  # and applying that entry would undo the rename. A rename claims its path
+  # before it moves the row, so an index read AFTER the rows names every move
+  # they show: an entry gone from it is dropped. Read only when something is
+  # about to move, which is rare.
+  defp still_claimed(user, vault_id, entries, notes) do
+    if Enum.any?(entries, &moves?(&1, notes)) do
+      case CrdtIndexPersistence.load_entries(user, vault_id) do
+        {:ok, now} -> {:ok, drop_outdated(entries, notes, now)}
+        error -> error
+      end
+    else
+      {:ok, entries}
+    end
+  end
+
+  defp drop_outdated(entries, notes, now) do
+    {now, _duplicates} = split_duplicates(now)
+    now = MapSet.new(now, &claim/1)
+    Enum.filter(entries, &(not moves?(&1, notes) or claim(&1) in now))
+  end
+
+  defp moves?({path, %{"note_id" => id}}, notes) do
+    case notes do
+      %{^id => note} -> note.path != path
+      _ -> false
+    end
+  end
+
+  defp moves?(_entry, _notes), do: false
+
+  defp claim({path, %{"note_id" => id}}), do: {path, id}
+  defp claim({path, _malformed}), do: {path, nil}
 
   defp pass(user, vault, vault_id, entries, notes, passes_left, acc) do
     {outcome, retry, stale} =

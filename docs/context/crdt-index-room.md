@@ -173,6 +173,9 @@ connection count. `crdt_index_room_test.exs` "the room runs an INDEX-mode timer"
 ## Projection onto the notes rows (#1151 step 2)
 
 `Engram.Workers.ProjectVaultIndex` walks `filemeta_v0` and corrects the row each entry names.
+It takes the moves from the saved snapshot (`saved_entries/2`), so it never does the move of a rename
+still in progress, and makes one only if the index still claims it now (`load_entries/2`: the live
+room, else snapshot plus tail). Without that check a rename newer than the snapshot was undone (e2e test_113).
 This is what keeps REST, search and MCP working against a client-owned index — the server answers
 "what is this note's path" from `notes.path_*`, never from Yjs state, exactly as `CrdtCheckpoint`
 projects note CONTENT for the same reason.
