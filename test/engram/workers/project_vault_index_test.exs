@@ -393,6 +393,59 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
       refute read_live(room, "Old/live.md")
     end
 
+    # The room exits when a vault goes quiet and the job runs 5 s later. What a
+    # new room took in meanwhile is in the tail log only (e2e test_113).
+    test "a rename made since the last snapshot is not undone", ctx do
+      n = note(ctx, "Old/late.md")
+      seed_index(ctx, [{"Old/late.md", n.id}])
+      {:ok, room} = CrdtIndexRegistry.ensure_observed(ctx.user.id, ctx.vault.id)
+      assert {:ok, _} = Notes.genesis_crdt_note(ctx.user, ctx.vault, n.id, "New/late.md")
+
+      assert :ok = run(ctx)
+      assert path_of(ctx, n.id) == "New/late.md"
+      :ok = SharedDoc.unobserve(room)
+    end
+
+    test "a rename made while the job runs is not undone", ctx do
+      n = note(ctx, "Old/during.md")
+      seed_index(ctx, [{"Old/during.md", n.id}])
+      test_pid = self()
+      handler_id = {__MODULE__, make_ref()}
+
+      # The rename lands once the job has read the index, before it reads the
+      # rows: right after the transaction that read the tail log.
+      :telemetry.attach(
+        handler_id,
+        [:engram, :repo, :query],
+        fn _event, _measurements, %{query: q}, _config ->
+          cond do
+            self() != test_pid or Process.get(:renamed) ->
+              :ok
+
+            q =~ "vault_index_update_log" ->
+              Process.put(:index_read, true)
+
+            Process.get(:index_read) == true and not Repo.in_transaction?() ->
+              Process.put(:renamed, true)
+              {:ok, _} = Notes.rename_note(ctx.user, ctx.vault, "Old/during.md", "New/during.md")
+
+            true ->
+              :ok
+          end
+        end,
+        nil
+      )
+
+      try do
+        assert :ok = run(ctx)
+      after
+        :telemetry.detach(handler_id)
+      end
+
+      assert Process.get(:renamed), "the rename never ran"
+      assert path_of(ctx, n.id) == "New/during.md"
+    end
+
     # #1341. The snapshot path encrypts, and users.encrypted_dek holds the OLD
     # wrapped dek until final_flip — so a mid-rotation write lands a blob no
     # surviving key can read, on a row the sweep already re-wrapped.
@@ -862,6 +915,7 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
       ServiceConfig.put_override(:index_duplicate_heal, true)
       n = note(ctx, "New/n.md")
       seed_index(ctx, [{"Old/n.md", n.id}, {"New/n.md", n.id}])
+      assert :ok = run(ctx)
       {:ok, room} = CrdtIndexRegistry.ensure_observed(ctx.user.id, ctx.vault.id)
 
       # An older plugin's rename: it drops the path it left, not the stale one.
@@ -875,7 +929,6 @@ defmodule Engram.Workers.ProjectVaultIndexTest do
           end)
         end)
 
-      assert :ok = run(ctx)
       assert :ok = recheck_an_hour_later()
 
       assert %{"note_id" => id} = read_live(room, "Fresh/n.md")

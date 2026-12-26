@@ -80,7 +80,7 @@ defmodule Engram.Notes.CrdtIndexPersistence do
   """
   @behaviour Yex.Sync.SharedDoc.PersistenceBehaviour
 
-  import Ecto.Query, only: [where: 3, order_by: 3]
+  import Ecto.Query, only: [from: 2, where: 3, order_by: 3]
 
   alias Engram.Accounts
   alias Engram.Backfill.IdWindows
@@ -91,6 +91,7 @@ defmodule Engram.Notes.CrdtIndexPersistence do
   alias Engram.Notes.{
     CrdtBridge,
     CrdtCheckpointTimer,
+    CrdtIndexDoc,
     CrdtRoom,
     Enqueue,
     VaultIndexState,
@@ -637,6 +638,25 @@ defmodule Engram.Notes.CrdtIndexPersistence do
     |> case do
       {:ok, result} -> result
       other -> other
+    end
+  end
+
+  @doc """
+  The vault's index entries as of now (`load_doc/2`: snapshot plus tail), or
+  `:none` for a vault that never saved a snapshot.
+  """
+  @spec load_entries(map(), String.t()) :: {:ok, map()} | :none | {:error, term()}
+  def load_entries(user, vault_id) do
+    saved? =
+      Repo.with_tenant!(user.id, fn ->
+        Repo.exists?(from(s in VaultIndexState, where: s.vault_id == ^vault_id))
+      end)
+
+    with true <- saved?, {:ok, doc} <- load_doc(user, vault_id) do
+      {:ok, doc |> Yex.Doc.get_map(CrdtIndexDoc.map_name()) |> Yex.Map.to_map()}
+    else
+      false -> :none
+      error -> error
     end
   end
 
