@@ -14,6 +14,7 @@ defmodule Engram.MCP.ShownProperties do
   alias Engram.MCP.KeepReply
   alias Engram.MCP.VaultIndex
   alias Engram.Notes
+  alias Engram.Notes.Frontmatter
   alias Engram.Notes.FrontmatterEdit
   alias Engram.Repo
   alias Engram.Search.FieldFilters
@@ -129,10 +130,23 @@ defmodule Engram.MCP.ShownProperties do
 
   defp pick(content, wanted) do
     with {:ok, properties} <- FrontmatterEdit.read(content) do
-      for {name, value} <- properties,
+      for {name, value} <- Map.merge(unread(content), properties),
           FieldFilters.same_as(name) in wanted,
           into: %{},
           do: {name, short(value)}
+    end
+  end
+
+  # A value that is not JSON (`date: {{date}}` in a template) as it is written:
+  # `read/1` leaves the property out.
+  defp unread(content) do
+    with {block, _body} when is_binary(block) <- Frontmatter.split(content),
+         {:ok, _order, _values, raws} <- Frontmatter.parse_for_ingest(block) do
+      Map.new(raws, fn {name, raw} ->
+        {name, raw |> String.split(":", parts: 2) |> List.last() |> String.trim()}
+      end)
+    else
+      _ -> %{}
     end
   end
 
