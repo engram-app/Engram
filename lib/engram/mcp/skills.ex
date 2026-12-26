@@ -16,7 +16,7 @@ defmodule Engram.MCP.Skills do
 
   @extension "io.modelcontextprotocol/skills"
   @scheme "skill://"
-  @names ~w(get-started save recall organize tidy make-a-template)
+  @names ~w(get-started save recall organize tidy make-a-template make-a-skill bring-skills-in)
   @dir "openai-plugin/skills"
 
   @skills (for name <- @names do
