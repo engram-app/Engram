@@ -149,6 +149,14 @@ flip PR.
   lacks), `nodes_*`, `edges_*` and `*_bytes` per side, `keys_only` (the state
   holds top-level keys and no card) and `device_empty` (a device shows that
   canvas with no card today). `created` is `before_2026_12` or `since_2026_12`.
+- For the cause of an unexplained note, the same line has `hash_of`: whose text
+  the row's `content_hash` is, `state` (CRDT copy), `body` (stored copy) or
+  `neither` (also a hash under a rotated key). The save that set the hash wrote
+  that copy. A text note also has `changed_state` and `changed_body`: per side,
+  the changed `lines`, how many are `tasks` or hold `links`, and the differing
+  characters counted by kind (`letter`, `digit`, `quote`, `nbsp`, `replacement`,
+  `control`, ...: `Engram.Notes.DriftReason.changed/2`). Two more `quote` in
+  `changed_state` and all else equal points at lost quotes.
 - Every unexplained note is counted by why, past the logged ones too:
   `drift_reasons` in the `done` line (`kind.reason.age=count`, adding up to
   `unexplained` plus `tail_unexplained`), `reasons` in the saved row, and
@@ -167,7 +175,8 @@ flip PR.
   cannot be compared. Each also as `trashed_*`; none is a gate of its own, each
   such note already fails one.
 - `frontmatter_quotes_only` (own gauge, `trashed_*` too; no gate): the stored
-  YAML holds a text value without the quotes the CRDT copy writes (`.5`). No
+  YAML holds a text value, a property's own or one in its list or map, without
+  the quotes the CRDT copy writes (`.5`). No
   character is lost, but it is a type change: readers of the stored body see a
   number. Before 0.122.0 we wrote it so. A result stored before this class
   existed reads 0 here and counts such notes as `unexplained`.

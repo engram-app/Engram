@@ -26,11 +26,12 @@ defmodule Engram.Notes.BodyDrift do
     * `:frontmatter_quotes_only` (markdown): the same body, keys and order,
       and each differing value is text in the state whose exact characters
       the stored YAML holds without the quotes (`Frontmatter.quotes_only?/2`),
-      as releases before 0.122.0 wrote `.5` or `+`. No character is only in
-      one side, but the values are NOT equal: a YAML reader takes the bare
-      one for a number, or cuts it at a `#`. Who was served the bare form saw
-      that. It does not say which one the user meant, nor that the old
-      release caused it.
+      also as an item of a list or an entry of a map (Engram#3395), as
+      releases before 0.122.0 wrote `.5` or `+`. No character is only in one
+      side, but the values are NOT equal: a YAML reader takes the bare one for
+      a number, or cuts it at a `#`. Who was served the bare form saw that. It
+      does not say which one the user meant, nor that the old release caused
+      it.
     * `:canvas_blank` (canvas): the doc has no board and the stored body is
       an empty board too (`{}`, `{"nodes":[],"edges":[]}`, or ""), only
       written differently.

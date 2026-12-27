@@ -396,6 +396,31 @@ defmodule Engram.Notes.BodyDriftTest do
       assert quotes("a: 1\np: 'x\t#y'\n", "a: 1\np: x\t#y\n") == :frontmatter_quotes_only
     end
 
+    # What Engram#3395 left: a list item or map entry, not only a top-level value.
+    test "is its own class inside a list or map too" do
+      for {ours, stored} <- [
+            {"p:\n  - '.5'\n", "p:\n  - .5\n"},
+            {"p:\n  - a\n  - '.5'\n  - '+'\nq: 1\n", "p:\n  - a\n  - .5\n  - +\nq: 1\n"},
+            {"p:\n  a: '.5'\n  b: x\n", "p:\n  a: .5\n  b: x\n"},
+            {"p:\n  - a: '.5'\n    b: 1\n", "p:\n  - a: .5\n    b: 1\n"},
+            {"a: '.5'\np:\n  - '.5'\n", "a: .5\np:\n  - .5\n"}
+          ] do
+        assert {stored, quotes(ours, stored)} == {stored, :frontmatter_quotes_only}
+      end
+    end
+
+    # The state's side as our own emitter writes it, not as a test spells it.
+    test "matches what the emitter writes for text in a list and a map" do
+      for {value, stored} <- [
+            {~s([".5","a"]), "p:\n  - .5\n  - a\n"},
+            {~s({"a":".5","b":"x"}), "p:\n  a: .5\n  b: x\n"}
+          ] do
+        ours = Engram.Notes.Frontmatter.emit(["p"], %{"p" => value})
+        assert byte_size(ours) == byte_size(stored) + 2
+        assert {value, quotes(ours, stored)} == {value, :frontmatter_quotes_only}
+      end
+    end
+
     test "any other difference stays unexplained" do
       for {ours, stored} <- [
             # another number, the characters differ
@@ -410,7 +435,17 @@ defmodule Engram.Notes.BodyDriftTest do
             {"p: '.5'\n", "p: .5 # half\n"},
             {"p: '.5'\n", "# half\np: .5\n"},
             {"p: '.5'\nq: a\n", "p: .5\nq: b\n"},
-            {"p:\n  - '.5'\n", "p:\n  - .5\n"}
+            # in a list or map: another value, order, depth or list style
+            {"p:\n  - '.5'\n", "p:\n  - .6\n"},
+            {"p:\n  - '.5'\n  - a\n", "p:\n  - .5\n  - b\n"},
+            {"p:\n  - '.5'\n  - a\n", "p:\n  - a\n  - .5\n"},
+            {"p:\n  - '.5'\n", "p:\n    - .5\n"},
+            {"p:\n  - '.5'\n", "p: [.5]\n"},
+            {"p:\n  a: '.5'\n", "p:\n  b: .5\n"},
+            # quotes that are part of a text: plain, or inside block text
+            {"p:\n  - a - 'x'\n", "p:\n  - a - x\n"},
+            {"p: |\n  - 'x'\n  - b\n", "p: |\n  - x\n  - b\n"},
+            {"p:\n  - |\n    - 'x'\n    - b\n", "p:\n  - |\n    - x\n    - b\n"}
           ] do
         assert {stored, quotes(ours, stored)} == {stored, :unexplained}
       end

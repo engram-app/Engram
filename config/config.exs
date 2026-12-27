@@ -511,6 +511,8 @@ config :logger, :default_formatter,
     :cap,
     :category,
     :chain_broken,
+    :changed_body,
+    :changed_state,
     # Emitted by every OAuth/MCP refusal via Engram.OAuth.log_refusal/3. Credo's
     # MissedMetadataKeyInLoggerConfig never flagged it because the key is built
     # inside Metadata.with_category/3, where the static check cannot see it — so
@@ -568,6 +570,7 @@ config :logger, :default_formatter,
     :first_reason,
     :from_table,
     :grant_type,
+    :hash_of,
     :held,
     :ip_matched,
     :job_id,
