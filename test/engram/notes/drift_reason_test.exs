@@ -273,6 +273,16 @@ defmodule Engram.Notes.DriftReasonTest do
       refute inspect(changed) =~ "SECRET"
     end
 
+    test "over 1,000 changed lines a side is compared as a whole, not line by line" do
+      changed = fn n ->
+        text = fn end_ -> Enum.map_join(1..n, "\n", &"k#{&1} #{end_}") end
+        DriftReason.changed(text.("a"), text.("b")).state
+      end
+
+      assert changed.(1_000) == %{lines: 1_000, letter: 1_000}
+      assert %{lines: 1_001, digit: _} = changed.(1_001)
+    end
+
     test "line endings alone change nothing, a very long change is cut" do
       assert DriftReason.changed("a\nb\n", "a\r\nb\r\n") == %{state: %{}, body: %{}}
 

@@ -782,8 +782,8 @@ defmodule Engram.Notes.Frontmatter do
   around some values of one line, a property's own or an entry's of its list or
   map: the same keys in the same order, and each differing value is text in
   `emitted` whose exact characters `stored` holds bare. A bare one can read as
-  a number, so this is no proof of equal values. But text whose bare characters
-  `parse/1` reads as another type (`5`, `true`) is false, as any other difference,
+  a number, so this is no proof of equal values. But text no release of ours wrote
+  bare (`5`, `true`, `a: b`, `x # y`) is false, as any other difference,
   as is one in a list or map with a line that is not complete in itself (block
   text, where quotes are characters of the text) or over #{@keep_max_bytes} bytes.
   """
@@ -803,17 +803,20 @@ defmodule Engram.Notes.Frontmatter do
     key != nil and unquoted?(key, ours, String.replace_suffix(old, "\n", ""))
   end
 
-  # `bare_text/3`, unless the bare characters are of another type: `5`, `true`,
-  # `null` or `[a]` against that text is a changed value, not lost quotes.
-  # Characters no parser reads alone (`:,x`) have no other type.
+  # `bare_text/3`, only of a text that a release of ours can have written bare.
+  # Any other is a changed value, not lost quotes.
   defp unquoted?(lead, ours, old) do
-    with text when is_binary(text) <- bare_text(lead, ours, old),
-         {:ok, _order, %{"p" => json}, _degraded} <- parse("p: " <> text) do
-      String.starts_with?(json, "\"")
-    else
-      nil -> false
-      _unread -> true
-    end
+    text = bare_text(lead, ours, old)
+    is_binary(text) and once_bare?(text)
+  end
+
+  # It reads back as that text, or it is one of the shapes #3140 and #3165
+  # fixed. Never what reads as a number, a map or a list, or is cut at a `#`.
+  defp once_bare?(text) do
+    not String.starts_with?(text, @opens) and not String.contains?(text, [": ", " #"]) and
+      (String.starts_with?(text, "\uFEFF") or
+         text =~ ~r/\A(?:[-?]\t|:[,\[\]{}])|:\t|\t#/ or
+         parse("p: " <> text) == {:ok, ["p"], %{"p" => Jason.encode!(text)}, []})
   end
 
   # `bare?/2` for the lines below a property's key.

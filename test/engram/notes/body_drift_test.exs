@@ -445,6 +445,17 @@ defmodule Engram.Notes.BodyDriftTest do
       end
     end
 
+    test "text against a nested map or list, or cut text, stays unexplained" do
+      for text <- ["a: b", "a:", "- x", "? x", "x # y", "\"x\"", "&a b"],
+          {ours, stored} <- [
+            {"p: '#{text}'\n", "p: #{text}\n"},
+            {"p:\n  - '#{text}'\n", "p:\n  - #{text}\n"},
+            {"p:\n  a: '#{text}'\n", "p:\n  a: #{text}\n"}
+          ] do
+        assert {stored, quotes(ours, stored)} == {stored, :unexplained}
+      end
+    end
+
     # A state from before #3392 holds the value, its characters are lost.
     test "a number held by value is not lost quotes, a typed one held as text is" do
       for {ours, stored, class} <- [

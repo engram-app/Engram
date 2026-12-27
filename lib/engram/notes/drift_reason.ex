@@ -53,6 +53,8 @@ defmodule Engram.Notes.DriftReason do
              repeated_key number_precision)a
   # Bytes of one side's changed text whose characters `changed/2` counts.
   @max_counted 50_000
+  # Changed lines a side that `changed/2` compares in pairs, one native call each.
+  @max_pairs 1_000
   @task ~r/\A\s*(?:[-*+]|\d+[.)])\s+\[[^\]]{1,4}\](?:\s|\z)/
   @text ~w(line_endings property_only_in_body property_only_in_state property_value
            property_order empty_frontmatter frontmatter_unreadable frontmatter_text whitespace
@@ -94,8 +96,9 @@ defmodule Engram.Notes.DriftReason do
   What sort of change two note texts differ by (Engram#3395): per side, the
   `lines` the other lacks, how many of them are `tasks` or hold a link
   (`links`), and the characters that differ in them, counted by kind
-  (`kind/1`), never shown. As many changed lines on both sides are compared in
-  pairs, so a changed letter is not a changed line; else each side as a whole.
+  (`kind/1`), never shown. As many changed lines on both sides, up to
+  #{@max_pairs}, are compared in pairs, so a changed letter is not a changed
+  line; else each side as a whole.
   Kinds with none are left out. `uncounted_bytes`: what is past the first
   #{@max_counted} bytes.
   """
@@ -108,7 +111,7 @@ defmodule Engram.Notes.DriftReason do
     {state, body} = {state -- body, body -- state}
 
     pairs =
-      if length(state) == length(body),
+      if length(state) == length(body) and length(state) <= @max_pairs,
         do: Enum.zip(state, body),
         else: [{Enum.join(state, "\n"), Enum.join(body, "\n")}]
 
