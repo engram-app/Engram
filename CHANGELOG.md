@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.131.0](https://github.com/engram-app/Engram/compare/0.130.1...0.131.0) (2026-12-27)
+
+
+### Features
+
+* change properties on many notes, flag off ([#3384](https://github.com/engram-app/Engram/issues/3384)) ([248b98f](https://github.com/engram-app/Engram/commit/248b98f2ec892502127b864b7776447c81fb7092))
+* email users stuck on an old plugin ([#3374](https://github.com/engram-app/Engram/issues/3374)) ([8306de8](https://github.com/engram-app/Engram/commit/8306de845a7072b60306d52e45134515cfc623d7))
+* faster push checks, dialyzer after push ([#3375](https://github.com/engram-app/Engram/issues/3375)) ([56e7e21](https://github.com/engram-app/Engram/commit/56e7e2168b139b3edc7780a4d7975833bb7f9e5e))
+* folder index in MCP replies, flag off ([#3379](https://github.com/engram-app/Engram/issues/3379)) ([cf49d8d](https://github.com/engram-app/Engram/commit/cf49d8d3d49b5ff513f7fc637ec7483f15c7cbe3))
+* folder overview and new-property notes for AI ([#3381](https://github.com/engram-app/Engram/issues/3381)) ([69a3c1b](https://github.com/engram-app/Engram/commit/69a3c1b6475af9bfd58e29afeb235c5d8a4509b2))
+* properties in search results, missing filter ([#3383](https://github.com/engram-app/Engram/issues/3383)) ([7c5d405](https://github.com/engram-app/Engram/commit/7c5d405bb11896d0c7b765309ea8b0e3a337d9fd))
+* skills to make and bring in your own skills ([#3391](https://github.com/engram-app/Engram/issues/3391)) ([fe6fd34](https://github.com/engram-app/Engram/commit/fe6fd34be12c79aa93c1a381a17e283eea8ab22d))
+* skills to organize, tidy and template notes ([#3387](https://github.com/engram-app/Engram/issues/3387)) ([09c498f](https://github.com/engram-app/Engram/commit/09c498fc62c8254d62c05582304e384299dc525a))
+
+
+### Bug Fixes
+
+* **auth:** log if a signed-out plugin has the fix ([#3377](https://github.com/engram-app/Engram/issues/3377)) ([4d58bb0](https://github.com/engram-app/Engram/commit/4d58bb0fe26d4114c38de2ee4e5aedd7bfe3fb90))
+* keep punctuation out of i18n URL checks ([#3388](https://github.com/engram-app/Engram/issues/3388)) ([2ce344a](https://github.com/engram-app/Engram/commit/2ce344a21ada4e7a922adac62205fe7656de9aa6))
+* keep renames newer than the saved index ([#3378](https://github.com/engram-app/Engram/issues/3378)) ([6667708](https://github.com/engram-app/Engram/commit/666770825177623d25874cb43de8a34ce664bf29))
+
 ## [0.130.1](https://github.com/engram-app/Engram/compare/0.130.0...0.130.1) (2026-12-26)
 
 
