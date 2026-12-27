@@ -17,11 +17,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from helpers.log_oracle import (
-    _read_if_settled,
-    wait_for_binary_delivery,
-    wait_for_delivery,
-)
+from helpers.log_oracle import wait_for_binary_delivery, wait_for_delivery
+from helpers.vault import read_if_settled, wait_for_file
 
 
 class _FakeApi:
@@ -109,7 +106,23 @@ def test_emptied_between_stat_and_read_is_not_settled(tmp_path, monkeypatch, enc
         return result
 
     monkeypatch.setattr(Path, "stat", stat_then_truncate)
-    assert _read_if_settled(full, encoding) is None
+    assert read_if_settled(full, encoding) is None
+
+
+def test_wait_for_file_skips_read_emptied_after_stat(tmp_path, monkeypatch):
+    full = tmp_path / "Raced.md"
+    full.write_text("body", encoding="utf-8")
+    real_stat = Path.stat
+
+    def stat_then_truncate(self, **kwargs):
+        result = real_stat(self, **kwargs)
+        if self == full and result.st_size:
+            os.truncate(full, 0)
+        return result
+
+    monkeypatch.setattr(Path, "stat", stat_then_truncate)
+    with pytest.raises(TimeoutError):
+        wait_for_file(tmp_path, "Raced.md", timeout=0.2, poll=0.05)
 
 
 def test_note_that_stays_empty_after_a_raced_read_still_times_out(tmp_path, monkeypatch):
