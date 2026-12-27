@@ -24,46 +24,46 @@ function sortDeep(v: unknown): unknown {
 	return v;
 }
 
-/** A float as the emitter writes it (`erlang_float`, native/engram_core/src/
- *  frontmatter_emit.rs; frontmatter-codec.test.ts holds the two together):
- *  the shortest digits, as a decimal or with an exponent, whichever is
- *  shorter. Still a float when read again: `1.0` never becomes `1`. */
-function floatText(n: number): string {
+/** A float's JSON, still a float to the emitter: `1.0` never becomes `1`. */
+function floatJson(n: number): string {
 	if (!Number.isFinite(n)) {
 		return "null";
 	}
-	const sign = n < 0 || Object.is(n, -0) ? "-" : "";
-	const [mantissa = "0", power = "0"] = Math.abs(n).toExponential().split("e");
-	const digits = mantissa.replace(".", "");
-	const exponent = Number(power);
-	const scientific = `${digits[0]}.${digits.slice(1) || "0"}e${exponent}`;
-	const point = exponent + 1;
-	let decimal = `${digits.slice(0, point)}.${digits.slice(point)}`;
-	if (point <= 0) {
-		decimal = `0.${"0".repeat(-point)}${digits}`;
-	} else if (point >= digits.length) {
-		decimal = `${digits.padEnd(point, "0")}.0`;
-	}
-	const wholeAndBig = Number.isInteger(n) && Math.abs(n) >= 2 ** 53;
-	return sign + (wholeAndBig || scientific.length < decimal.length ? scientific : decimal);
+	const text = Object.is(n, -0) ? "-0" : String(n);
+	return /[.e]/.test(text) ? text : `${text}.0`;
 }
 
 /** A number the emitter would write with other characters (`01234`, `1.10`,
  *  `+5`) becomes text, its source: for a postcode or a version those are the
- *  value (#3392). Same rule as the backend's `Frontmatter.parse/1`. */
-function keepNumbersAsTyped(doc: Document.Parsed): void {
+ *  value (#3392). Same rule as the backend's `Frontmatter.parse/1`. A key is
+ *  always its source, or `1.0` would be named `1`. */
+function keepNumbersAsTyped(doc: Document.Parsed, emit: FrontmatterEmit): void {
+	const written = (n: bigint | number) =>
+		typeof n === "bigint" ? `${n}` : emit(["v"], { v: floatJson(n) }).slice("v: ".length, -1);
 	visit(doc, {
-		Scalar(_key, node) {
+		Scalar(at, node) {
 			const { value, source } = node;
 			if (source === undefined || (typeof value !== "bigint" && typeof value !== "number")) {
 				return;
 			}
-			const written = typeof value === "bigint" ? value.toString() : floatText(value);
-			if (written !== source) {
+			if (at === "key" || written(value) !== source) {
 				node.value = source;
 			}
 		},
 	});
+}
+
+/** Whether a map, at any depth, has two keys with one name (`01` and `"01"`):
+ *  one of their values would be lost. */
+function namesTwice(doc: Document.Parsed): boolean {
+	let twice = false;
+	visit(doc, {
+		Map(_at, { items }) {
+			const names = items.map(({ key }) => (isScalar(key) ? String(key.value ?? "") : key));
+			twice ||= new Set(names).size !== names.length;
+		},
+	});
+	return twice;
 }
 
 /** JSON for a value `parseDocument` read with `intAsBigInt`: an integer is a
@@ -73,7 +73,7 @@ function toJson(v: unknown): string {
 		return v.toString();
 	}
 	if (typeof v === "number") {
-		return floatText(v);
+		return floatJson(v);
 	}
 	if (Array.isArray(v)) {
 		return `[${v.map(toJson).join(",")}]`;
@@ -139,8 +139,9 @@ export interface ParsedFrontmatter {
 /** The block's keys in source order, read off the YAML document itself, so a
  *  quoted key or one holding a colon keeps its place (a line regex skipped
  *  them, and a key missing from the order is never written). Null when the
- *  block is not a map with scalar keys. */
-export function parseFrontmatter(fmBlock: string): ParsedFrontmatter | null {
+ *  block is not a map with scalar keys, or two keys share a name. `emit` says how
+ *  a number would be written. */
+export function parseFrontmatter(fmBlock: string, emit: FrontmatterEmit): ParsedFrontmatter | null {
 	if (fmBlock === "") {
 		return { order: [], values: {} };
 	}
@@ -148,7 +149,10 @@ export function parseFrontmatter(fmBlock: string): ParsedFrontmatter | null {
 	if (doc.errors.length > 0 || !isMap(doc.contents)) {
 		return null;
 	}
-	keepNumbersAsTyped(doc);
+	keepNumbersAsTyped(doc, emit);
+	if (namesTwice(doc)) {
+		return null;
+	}
 	const entries: [string, string][] = [];
 	try {
 		for (const { key, value } of doc.contents.items) {

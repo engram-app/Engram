@@ -407,7 +407,7 @@ export function emitFrontmatterText(doc: Y.Doc, emit: FrontmatterEmit): string {
  * read alone; an unreadable one gets "" (never JSON), so fixing it is a change.
  */
 export function readEmitted(doc: Y.Doc, emit: FrontmatterEmit): ParsedFrontmatter {
-	const whole = parseFrontmatter(emitFrontmatterText(doc, emit));
+	const whole = parseFrontmatter(emitFrontmatterText(doc, emit), emit);
 	if (whole !== null) {
 		return whole;
 	}
@@ -421,7 +421,7 @@ export function readEmitted(doc: Y.Doc, emit: FrontmatterEmit): ParsedFrontmatte
 			value === undefined ? {} : { [key]: value },
 			raw === undefined ? {} : { [key]: raw },
 		);
-		const one = parseFrontmatter(block);
+		const one = parseFrontmatter(block, emit);
 		return one === null ? [[key, ""]] : Object.entries(one.values);
 	});
 	return { order: entries.map(([key]) => key), values: Object.fromEntries(entries) };

@@ -1,7 +1,7 @@
 import { beforeAll, describe, expect, test } from "vitest";
 import { type FrontmatterEmit, frontmatterEmitter, setSegmentCoreBytes } from "../lib/engram-core";
 import { wasmBytes } from "../lib/engram-core-wasm.test-support";
-import { parseFrontmatter, projectNote, splitFrontmatter } from "./frontmatter-codec";
+import { parseFrontmatter as parseWith, projectNote, splitFrontmatter } from "./frontmatter-codec";
 import { VECTORS } from "./frontmatter-codec.vectors";
 
 let emit: FrontmatterEmit;
@@ -12,6 +12,8 @@ beforeAll(async () => {
 
 const project = (order: string[], values: Record<string, string>, body: string) =>
 	projectNote(order, values, body, emit);
+
+const parseFrontmatter = (block: string) => parseWith(block, emit);
 
 describe("frontmatter-codec vectors", () => {
 	for (const v of VECTORS) {
@@ -102,8 +104,9 @@ describe("frontmatter-codec vectors", () => {
 	test.each(["0", "7", "-12", "1.5", "-1.5", "1.0", "0.25", "1.0e3", "12345678901234567890"])(
 		"%s, a number we write as typed, stays a number",
 		(typed) => {
-			expect(parseFrontmatter(`v: ${typed}\n`)?.values).toEqual({ v: typed });
-			expect(emit(["v"], { v: typed }, {})).toBe(`v: ${typed}\n`);
+			const values = parseFrontmatter(`v: ${typed}\n`)?.values ?? {};
+			expect(JSON.parse(values.v ?? "null")).toBe(Number(typed));
+			expect(emit(["v"], values, {})).toBe(`v: ${typed}\n`);
 		},
 	);
 
@@ -131,9 +134,19 @@ describe("frontmatter-codec vectors", () => {
 			const json = /[.e]/.test(String(n)) ? String(n) : `${Object.is(n, -0) ? "-0" : n}e0`;
 			const block = emit(["v"], { v: json }, {});
 			const read = parseFrontmatter(block)?.values ?? {};
-			expect(block).toBe(`v: ${read.v}\n`);
+			expect(emit(["v"], read, {})).toBe(block);
 			expect(JSON.parse(read.v ?? "null")).toBe(n);
 		}
+	});
+
+	test.each(["1.0", "0.0", "1.0e3", "7"])("a nested key typed %s keeps its characters", (key) => {
+		expect(parseFrontmatter(`v:\n  ${key}: x\n`)?.values.v).toBe(JSON.stringify({ [key]: "x" }));
+	});
+
+	test("nested keys 1.0 and 1 are two", () => {
+		expect(parseFrontmatter("v:\n  1.0: first\n  1: other\n")?.values.v).toBe(
+			'{"1":"other","1.0":"first"}',
+		);
 	});
 
 	test.each([
@@ -141,6 +154,8 @@ describe("frontmatter-codec vectors", () => {
 		["a key that is not a scalar", "[a, b]: 1\n"],
 		["one name spelled as two keys", '1: x\n"1": y\n'],
 		["an alias with no anchor", "a: *nope\n"],
+		["a nested number key beside its quoted twin", 'v:\n  01: a\n  "01": b\n'],
+		["the same in a list", "v:\n  - {1.10: a, '1.10': b}\n"],
 	])("refuses %s rather than lose one", (_name, block) => {
 		expect(parseFrontmatter(block)).toBeNull();
 	});

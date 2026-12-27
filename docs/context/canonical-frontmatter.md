@@ -33,7 +33,7 @@ A key missing from `frontmatter_order` is never written back, so a second readin
 
 ## A number typed another way is text (#3392)
 A plain number whose characters we would not write back (`01234`, `1.10`, `+5`, `1e3`, `.5`, `1000.0`) is read as text, its source, at any depth, and is then written quoted (`'01234'`). For a postcode, a phone number or a version the characters are the value. Decided by Todd 2026-12-27: kept as typed, although a number filter then skips it (`4.50` is text, `4.5` is a number).
-- The rule is one comparison, "the source is what the emitter writes for this value", in each reader: `yaml.rs` (integers; floats go to yamerl), `Frontmatter.term/2`, and `keepNumbersAsTyped` in the web app's `frontmatter-codec.ts`. One list of cases is in the tests of each.
+- The rule is one comparison, "the source is what the emitter writes for this value", in each reader: `yaml.rs` (integers; floats go to yamerl), `Frontmatter.term/2`, and `keepNumbersAsTyped` in the web app's `frontmatter-codec.ts` (it asks the wasm emitter, so there is no second float printer). A nested map where `01` and `"01"` would share a name is kept as source, never merged. One list of cases is in the tests of each.
 - The quotes make the note safe for a client that does not have the rule yet.
 - State written before this can hold 1.1 for a stored `1.10`. `Frontmatter.parse_by_value/1` reads that way, so the drift audit still calls such a note `frontmatter_lost_number_text`.
 

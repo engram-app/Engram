@@ -109,7 +109,25 @@ defmodule Engram.Notes.FrontmatterTest do
       assert {:ok, ["a", "b"], %{"a" => ~s("007"), "b" => ~s("007")}, []} =
                Frontmatter.parse("a: &x 007\nb: *x\n")
 
-      assert {:ok, ["a"], %{"a" => _}, []} = Frontmatter.parse("a: !!int 7\n")
+      for {typed, json} <- [
+            {"!!int 7", "7"},
+            {"!!int 007", ~s("007")},
+            {"!!float 1.10", ~s("1.10")}
+          ] do
+        assert Frontmatter.parse("a: #{typed}\n") == {:ok, ["a"], %{"a" => json}, []}
+      end
+    end
+
+    test "a number key beside its quoted twin keeps the property's source" do
+      for block <- [
+            "v:\n  01: a\n  \"01\": b\n",
+            "v: {01: a, 01: b}\n",
+            "v: {+5: a, \"+5\": b}\n",
+            "v:\n  - {1.10: a, '1.10': b}\n"
+          ] do
+        raw = String.trim_trailing(block, "\n")
+        assert Frontmatter.parse_for_ingest(block) == {:ok, ["v"], %{}, %{"v" => raw}}
+      end
     end
 
     test "parse_by_value/1 reads the number, however typed" do

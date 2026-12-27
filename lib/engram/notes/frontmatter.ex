@@ -248,15 +248,20 @@ defmodule Engram.Notes.Frontmatter do
     do: Enum.map(items, &term(&1, lines))
 
   defp term({:yamerl_map, _, _, _, pairs}, lines) do
+    # Two keys that would get one name (`01` beside `"01"`): numbers stay
+    # numbers, so the property is kept as its source (a degraded key).
+    names = Enum.map(pairs, fn {k, _} -> term(k, lines) end)
+    named = if names == Enum.uniq(names), do: lines
+
     Enum.reduce(pairs, %{}, fn {k, v}, map ->
-      Map.put_new(map, term(k, lines), term(v, lines))
+      Map.put_new(map, term(k, named), term(v, lines))
     end)
   end
 
   defp term({type, _, _, at, value}, lines)
        when is_tuple(lines) and type in [:yamerl_int, :yamerl_float] do
     source = source_word(lines, at, [" ", "\t", ",", "]", "}", ":"])
-    # Not a number's start: the node is placed at its tag, not at its text.
+    # Not a number's start: a byte order mark before the block moves the place.
     if source == to_string(value) or not (source =~ ~r/\A[-+.\d]/), do: value, else: source
   end
 

@@ -3,6 +3,7 @@ import * as syncProtocol from "y-protocols/sync";
 import * as Y from "yjs";
 import { toB64 } from "@/lib/base64";
 import { toLf } from "@/lib/line-endings";
+import type { FrontmatterEmit } from "../lib/engram-core";
 import { parseFrontmatter, splitFrontmatter } from "./frontmatter-codec";
 import { applyParsedFrontmatter } from "./frontmatter-doc";
 
@@ -20,13 +21,17 @@ const MESSAGE_SYNC = 0;
  * + content insert), then its full state is wrapped as a messageSync update —
  * byte-identical to a live `crdt_msg` (CrdtChannel.sendUpdateRaw) and to the
  * plugin's batch-genesis frame, so the backend room applies it uniformly.
+ *
+ * `emit` null (its wasm was refused): properties cannot be read without risk to
+ * a number's characters, so they go in as text, which the server reads.
  */
-export function buildGenesisFrame(source: string): string {
+export function buildGenesisFrame(source: string, emit: FrontmatterEmit | null): string {
 	// Docs hold LF only; a duplicated legacy note can still be CRLF.
 	const markdown = toLf(source);
 	const doc = new Y.Doc();
 	const { fmBlock, body } = splitFrontmatter(markdown);
-	const parsed = fmBlock === null ? { order: [], values: {} } : parseFrontmatter(fmBlock);
+	const read = (block: string) => (emit === null ? null : parseFrontmatter(block, emit));
+	const parsed = fmBlock === null ? { order: [], values: {} } : read(fmBlock);
 	doc.transact(() => {
 		if (parsed === null) {
 			// Malformed frontmatter YAML — don't drop it. Seed the whole markdown as
