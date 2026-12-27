@@ -384,16 +384,20 @@ defmodule Engram.Attachments.Direct do
   # and the client seals it v2. Retries of existing sessions were matched
   # first (`classify/6`) and are never refused here: open sessions finish.
   # The lane is read (from this node's cache) only when a new v3 file asks. A
-  # small staged file never enters it (`Seal.job/1`), so its wait says nothing.
+  # small staged file never enters it (`Seal.job/1`): its own queue answers,
+  # and not draining it is `:sealing_busy`, retry later. It is not sent to the
+  # server route: that would carry the bytes.
   defp admit_v3(classified) do
     if Enum.any?(classified, &match?({:new, %{format: 3}}, &1)) do
       enabled? = v3_enabled?()
       behind? = VerifyLane.behind?()
+      small_behind? = VerifyLane.small_behind?()
 
       Enum.map(classified, fn
         {:new, %{format: 3} = r} = new ->
           cond do
             not enabled? -> {:error, {:format_unsupported, :flag}}
+            own_lane?(r) and small_behind? -> {:error, :sealing_busy}
             behind? and not own_lane?(r) -> {:error, {:format_unsupported, :backpressure}}
             true -> new
           end
@@ -434,6 +438,7 @@ defmodule Engram.Attachments.Direct do
   end
 
   defp start_result({:error, {:format_unsupported, why}}), do: why
+  defp start_result({:error, :sealing_busy}), do: :backpressure
   defp start_result({:error, _}), do: :refused
   defp start_result(_ok), do: :ok
 

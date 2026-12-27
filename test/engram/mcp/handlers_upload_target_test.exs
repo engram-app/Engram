@@ -129,6 +129,12 @@ defmodule Engram.MCP.HandlersUploadTargetTest do
       {parts_at, _} = :binary.match(text, "/parts/<n>")
       assert staged_at < raw_at and raw_at < parts_at
       assert text =~ "after two 429s in a row use the fallback"
+      assert text =~ "503 sealing_busy: nothing was stored"
+      assert text =~ "do not use the fallback"
+
+      assert text =~
+               "FALLBACK only, for the cases above that name it (never for 503 sealing_busy)"
+
       assert text =~ "any size"
       assert is_integer(payload["staged_max_bytes"])
       # The parts protocol stays as the fallback.

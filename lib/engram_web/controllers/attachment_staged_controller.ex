@@ -43,7 +43,9 @@ defmodule EngramWeb.AttachmentStagedController do
         "`staged_unavailable` when staged uploads are off, the seal lane is busy, the hourly " <>
         "budget is spent or the file is over 20 GiB: use the parts protocol. URLs live 10 " <>
         "minutes; a session stays open 12 hours. At most 50 sessions of files up to 11 MB " <>
-        "and 4 of larger ones may be open at once (429 `too_many_uploads`: retry shortly).",
+        "and 4 of larger ones may be open at once (429 `too_many_uploads`: retry shortly). " <>
+        "503 `sealing_busy`: files up to 11 MB are not being saved right now; nothing was " <>
+        "stored, retry the same start after `Retry-After` seconds.",
     tags: ["Attachments"],
     request_body:
       {"File", "application/json", Schemas.AttachmentStagedStartRequest, required: true},
@@ -59,7 +61,8 @@ defmodule EngramWeb.AttachmentStagedController do
         {"`invalid_request`, `invalid_path`, `invalid_mime_type`, or `note_path`: `.md` and " <>
            "`.canvas` files are notes, not attachments", "application/json", Schemas.Error},
       too_many_requests: {"`too_many_uploads`", "application/json", Schemas.Error},
-      service_unavailable: {"`rotation_in_progress`", "application/json", Schemas.MessageError},
+      service_unavailable:
+        {"`rotation_in_progress` or `sealing_busy`", "application/json", Schemas.MessageError},
       bad_gateway: {"Storage backend failure", "application/json", Schemas.MessageError}
     ]
   )

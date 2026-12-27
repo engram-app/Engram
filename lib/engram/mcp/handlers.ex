@@ -1044,10 +1044,12 @@ defmodule Engram.MCP.Handlers do
              Poll GET #{base}/api/attachment-uploads/<upload_id> until committed.
           Up to #{staged_max} bytes. 429 too_many_uploads: DELETE any session you gave up on,
           then retry after the Retry-After seconds; after two 429s in a row use the fallback below.
+          503 sealing_busy: nothing was stored. Wait the Retry-After seconds, then repeat
+          step 1; do not use the fallback. Still busy after 5 tries: tell the user to try later.
           409 staged_unavailable, or a network error reaching the storage host:
           DELETE any open session and use the fallback for the file's size below.
 
-        FALLBACK only, when direct to storage is refused or unreachable:
+        FALLBACK only, for the cases above that name it (never for 503 sealing_busy):
 
         """
       else

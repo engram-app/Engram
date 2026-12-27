@@ -399,6 +399,43 @@ defmodule Engram.Attachments.StagedTest do
       assert {:ok, [{:ok, _}]} = start(user, vault, item("small", "b.csv"))
     end
 
+    test "small seals not drained: a new small start is told to retry, nothing opens",
+         %{user: user, vault: vault} do
+      cid = Ecto.UUID.generate()
+      open = start!(user, vault, "first", "a.csv", %{"client_upload_id" => cid})
+      waiting_small_seal!(VerifyLane.small_wait_limit_s() + 60)
+      # The start above cached the drained reading; the poller replaces it.
+      VerifyLane.refresh()
+
+      assert {:ok, [{:error, :sealing_busy}]} = start(user, vault, item("small", "b.csv"))
+      assert Repo.aggregate(Upload, :count, skip_tenant_check: true) == 1
+
+      # An open session is replayed, and a large file has its own lane.
+      again = start!(user, vault, "first", "a.csv", %{"client_upload_id" => cid})
+      assert again.upload_id == open.upload_id
+      assert {:ok, [{:ok, _}]} = start(user, vault, item(big(), "c.csv"))
+
+      # Drained: small starts work again.
+      Repo.delete_all(Oban.Job)
+      VerifyLane.refresh()
+      assert {:ok, [{:ok, _}]} = start(user, vault, item("small", "b.csv"))
+    end
+
+    test "a small seal waiting under the limit, or already running, refuses nothing",
+         %{user: user, vault: vault} do
+      waiting_small_seal!(VerifyLane.small_wait_limit_s() - 30)
+      waiting_small_seal!(VerifyLane.small_wait_limit_s() * 10, "executing")
+      assert {:ok, [{:ok, _}]} = start(user, vault, item("small", "b.csv"))
+    end
+
+    defp waiting_small_seal!(age_s, state \\ "available") do
+      %{"upload_id" => Ecto.UUID.generate(), "size_bytes" => 10}
+      |> Oban.Job.new(worker: SealAttachment, queue: VerifyLane.small_queue())
+      |> Ecto.Changeset.put_change(:state, state)
+      |> Ecto.Changeset.put_change(:scheduled_at, DateTime.add(DateTime.utc_now(), -age_s))
+      |> Repo.insert!()
+    end
+
     test "a retried start replays the session; another size conflicts",
          %{user: user, vault: vault} do
       bytes = big()

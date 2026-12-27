@@ -66,8 +66,11 @@ defmodule Engram.PromEx.Reliability do
       with `max`.
     * `[:engram, :attachments, :direct_start]` →
       `..._attachment_direct_start_files_total`, tags `[:format, :mime_class,
-      :result]` (`result`: `ok`, `refused`, or why a v3 file was sent back
-      to v2: `flag`, `backpressure`, `budget`); and
+      :result, :kind]` (`result`: `ok`, `refused`, or why a v3 file was sent
+      back to v2: `flag`, `backpressure`, `budget`; `kind`: `staged` or
+      `client`). With `kind="staged"`, `backpressure` also counts small
+      starts answered `503 sealing_busy`: queue `attachment_seal_small` is
+      not drained, which the v3 lane gauge above does not show; and
       `[:engram, :attachments, :direct_complete]` →
       `..._attachment_direct_complete_plaintext_bytes_total` and
       `..._attachment_direct_complete_sealed_bytes_total`, tags `[:format,

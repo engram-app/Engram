@@ -151,4 +151,22 @@ defmodule EngramWeb.AttachmentStagedControllerTest do
     assert %{"error" => "staged_unavailable", "reason" => "busy"} =
              conn |> start(bytes()) |> json_response(409)
   end
+
+  test "small seals not drained is 503 sealing_busy with Retry-After and no other route",
+       %{conn: conn} do
+    lane = Engram.Attachments.VerifyLane
+
+    %{"upload_id" => Ecto.UUID.generate(), "size_bytes" => 10}
+    |> Oban.Job.new(worker: Engram.Workers.SealAttachment, queue: lane.small_queue())
+    |> Ecto.Changeset.put_change(:state, "available")
+    |> Ecto.Changeset.put_change(
+      :scheduled_at,
+      DateTime.add(DateTime.utc_now(), -(lane.small_wait_limit_s() + 60))
+    )
+    |> Engram.Repo.insert!()
+
+    res = start(conn, "small", "small.csv")
+    assert json_response(res, 503) == %{"error" => "sealing_busy"}
+    assert get_resp_header(res, "retry-after") == ["30"]
+  end
 end

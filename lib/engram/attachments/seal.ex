@@ -49,7 +49,6 @@ defmodule Engram.Attachments.Seal do
   # AAD of the sealed part sums: this prefix, then the raw 16-byte upload id.
   @sums_aad "attachments\0staged-part-sums\0"
   @event [:engram, :attachments, :staged_seal]
-  @small_queue "attachment_seal_small"
   # Segment GETs in flight when a small file is read back: all it has.
   @read_back_concurrency 2
 
@@ -129,7 +128,11 @@ defmodule Engram.Attachments.Seal do
         "vault_id" => up.vault_id,
         "size_bytes" => up.size_bytes
       },
-      queue: if(Uploads.small_staged?(up.size_bytes), do: @small_queue, else: VerifyLane.queue())
+      queue:
+        if(Uploads.small_staged?(up.size_bytes),
+          do: VerifyLane.small_queue(),
+          else: VerifyLane.queue()
+        )
     )
   end
 

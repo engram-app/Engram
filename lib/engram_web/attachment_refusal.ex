@@ -124,6 +124,11 @@ defmodule EngramWeb.AttachmentRefusal do
          use: "/api/attachment-uploads"
        }, []}
 
+  # Small staged files are not being sealed (worker down or far behind).
+  # Nothing was opened: retry the same start, no other route.
+  def reply(_user, :sealing_busy),
+    do: {503, %{error: "sealing_busy"}, [{"retry-after", "30"}]}
+
   # An empty file takes one raw `POST /api/attachments`
   # (`Direct.staged_min_bytes/0`).
   def reply(_user, :use_single_request), do: {400, %{error: "use_single_request"}, []}
