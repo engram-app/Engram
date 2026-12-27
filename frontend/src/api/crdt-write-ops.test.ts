@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { englishT } from "@/i18n/translate";
+import { setSegmentCoreBytes } from "../lib/engram-core";
+import { wasmBytes } from "../lib/engram-core-wasm.test-support";
 import { setActiveVaultId } from "./active-vault";
 import {
 	connectChannel,
@@ -8,6 +10,7 @@ import {
 	crdtDeleteNote,
 	disconnectChannel,
 } from "./channel";
+import { withVault } from "./request-vault";
 
 // Phoenix mock that distinguishes the crdt channel (joined with { crdt_proto: 2 })
 // so the test can drive its join outcome and capture its push. vi.hoisted +
@@ -143,6 +146,36 @@ describe("crdtCreateNoteWithContent — adopt detection (occupied path)", () => 
 			"crdt_create",
 			expect.objectContaining({ doc_id: "minted-new", path: "folder/copy.md" }),
 		);
+	});
+
+	// The properties writer (wasm) may still be loading when the user switches.
+	it("refuses a copy whose vault was left while the writer loaded", async () => {
+		const connect = async (vaultId: string) => {
+			setActiveVaultId(vaultId);
+			await connectChannel({ ...opts, vaultId });
+			h.joins.ok?.();
+		};
+		let answer: (r: Response) => void = () => undefined;
+		setSegmentCoreBytes();
+		const loading = new Promise<Response>((resolve) => {
+			answer = resolve;
+		});
+		vi.stubGlobal("fetch", () => loading);
+		try {
+			await connect("v1");
+			const copy = withVault("v1", () =>
+				crdtCreateNoteWithContent("n1", "copy.md", "---\na: 1\n---\nsecret\n"),
+			);
+			copy.catch(() => undefined);
+			await connect("v2");
+			answer(new Response(wasmBytes(), { headers: { "content-type": "application/wasm" } }));
+			await expect(copy).rejects.toMatchObject({ reason: "vault_switched" });
+			expect(h.crdtPush).not.toHaveBeenCalled();
+		} finally {
+			vi.unstubAllGlobals();
+			setSegmentCoreBytes();
+			setActiveVaultId(null);
+		}
 	});
 
 	it("throws create_failed when the server ADOPTS a different note (occupied path)", async () => {

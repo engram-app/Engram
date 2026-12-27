@@ -224,7 +224,7 @@ fn scalar(s: &str, flow: bool) -> Option<String> {
         Value::Null => Some("null".to_string()),
         Value::Bool(b) => Some(b.to_string()),
         Value::Int(i) => Some(i.to_string()),
-        Value::Str => Some(json_string(plain)),
+        Value::Str | Value::NumberText => Some(json_string(plain)),
     }
 }
 
@@ -232,6 +232,10 @@ enum Value {
     Null,
     Bool(bool),
     Int(i64),
+    /// An integer we would write with other characters (`01234`, `+5`): kept
+    /// as text, because for a postcode or an id those are the value (#3392).
+    /// Its own case: as a key it is still a number, which yamerl's path names.
+    NumberText,
     Str,
 }
 
@@ -264,7 +268,12 @@ fn resolve(s: &str) -> Option<Value> {
         } else {
             digits.parse().ok()?
         };
-        return Some(Value::Int(if neg { -n } else { n }));
+        let n = if neg { -n } else { n };
+        return Some(if n.to_string() == s {
+            Value::Int(n)
+        } else {
+            Value::NumberText
+        });
     }
     let float = re!(r"\A(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?\z");
     if float.is_match(body) || matches!(body, ".nan" | ".NaN" | ".NAN" | ".inf" | ".Inf" | ".INF") {
@@ -418,6 +427,24 @@ mod tests {
         ] {
             assert_eq!(parse(b), None, "{b:?}");
         }
+    }
+
+    #[test]
+    fn a_number_typed_another_way_is_text() {
+        let b = "zip: 01234\nplus: +5\nzero: -0\nids: [007, 7]\nl:\n  - 010\n  - 0\nn: -12\n";
+        assert_eq!(
+            parse(b),
+            kv(&[
+                ("zip", "\"01234\""),
+                ("plus", "\"+5\""),
+                ("zero", "\"-0\""),
+                ("ids", "[\"007\",7]"),
+                ("l", "[\"010\",0]"),
+                ("n", "-12"),
+            ])
+        );
+        // As a key it stays with yamerl, which knows `7` beside `"7"`.
+        assert_eq!(parse("007: x\n"), None);
     }
 
     #[test]

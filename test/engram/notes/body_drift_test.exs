@@ -75,8 +75,9 @@ defmodule Engram.Notes.BodyDriftTest do
   # Parsing drops these, so equal parsed values do not mean equal text.
   describe "frontmatter text only the stored body holds" do
     # The derived side is the emit of what the stored block parses to.
+    # The state of a note saved before #3392: numbers as values.
     defp fm_class(block) do
-      {:ok, order, values, []} = Frontmatter.parse(block)
+      {:ok, order, values, []} = Frontmatter.parse_by_value(block)
       derived = "---\n" <> Frontmatter.emit(Enum.uniq(order), values) <> "---\nbody\n"
       class(derived, "---\n" <> block <> "---\nbody\n")
     end
@@ -396,6 +397,14 @@ defmodule Engram.Notes.BodyDriftTest do
       assert quotes("a: 1\np: 'x\t#y'\n", "a: 1\np: x\t#y\n") == :frontmatter_quotes_only
     end
 
+    # A bare `.5` reads as the text the state holds, so what is left to lose
+    # is named. Never format only: a reader without that rule sees a number.
+    test "beside a comment or in a list is never format only" do
+      assert quotes("p: '.5'\n", "p: .5 # half\n") == :frontmatter_lost_comment
+      assert quotes("p: '.5'\n", "# half\np: .5\n") == :frontmatter_lost_comment
+      assert quotes("p:\n  - '.5'\n", "p:\n  - .5\n") == :frontmatter_lost_number_text
+    end
+
     test "any other difference stays unexplained" do
       for {ours, stored} <- [
             # another number, the characters differ
@@ -403,14 +412,10 @@ defmodule Engram.Notes.BodyDriftTest do
             {"p: '.5'\n", "p: .6\n"},
             # the state holds the number, the body the text
             {"p: 0.5\n", "p: '.5'\n"},
-            {"p: .5\n", "p: '.5'\n"},
-            # one more key, another order, a comment beside it
+            # one more key, another order
             {"p: '.5'\n", "p: .5\nq: 1\n"},
             {"p: '.5'\nq: 1\n", "q: 1\np: .5\n"},
-            {"p: '.5'\n", "p: .5 # half\n"},
-            {"p: '.5'\n", "# half\np: .5\n"},
-            {"p: '.5'\nq: a\n", "p: .5\nq: b\n"},
-            {"p:\n  - '.5'\n", "p:\n  - .5\n"}
+            {"p: '.5'\nq: a\n", "p: .5\nq: b\n"}
           ] do
         assert {stored, quotes(ours, stored)} == {stored, :unexplained}
       end

@@ -52,13 +52,13 @@ const settle = () =>
 describe("commitYaml", () => {
 	test("applies valid YAML as a canonical (non-double-encoded) string value", () => {
 		const doc = new Y.Doc();
-		expect(commitYaml(doc, "title: Hi\n")).toBe("ok");
+		expect(commitYaml(doc, "title: Hi\n", emit)).toBe("ok");
 		expect(readRows(doc)).toEqual([{ key: "title", value: "Hi", typeOverride: null }]);
 	});
 
 	test("applies valid YAML with number typing end-to-end", () => {
 		const doc = new Y.Doc();
-		expect(commitYaml(doc, "count: 3\n")).toBe("ok");
+		expect(commitYaml(doc, "count: 3\n", emit)).toBe("ok");
 		expect(readRows(doc)).toEqual([{ key: "count", value: 3, typeOverride: null }]);
 	});
 
@@ -69,14 +69,14 @@ describe("commitYaml", () => {
 			doc.getArray<string>("frontmatter_order").insert(0, ["title"]);
 		});
 		const before = readRows(doc);
-		expect(commitYaml(doc, "title: [broken\n")).toBe("invalid");
+		expect(commitYaml(doc, "title: [broken\n", emit)).toBe("invalid");
 		expect(readRows(doc)).toEqual(before);
 		expect(readRows(doc)).toEqual([{ key: "title", value: "Keep", typeOverride: null }]);
 	});
 
 	test("tolerates a missing trailing newline", () => {
 		const doc = new Y.Doc();
-		expect(commitYaml(doc, "title: Hi")).toBe("ok");
+		expect(commitYaml(doc, "title: Hi", emit)).toBe("ok");
 		expect(readRows(doc)).toEqual([{ key: "title", value: "Hi", typeOverride: null }]);
 	});
 });
@@ -114,8 +114,8 @@ describe("editing one property leaves the others alone", () => {
 		const before = emitFrontmatterText(doc, emit);
 		const stored = frontmatterMaps(doc).values.toJSON();
 		// A degraded span can be no YAML at all: the edit is refused whole.
-		const readable = parseFrontmatter(before) !== null;
-		expect(commitYaml(doc, `${before}zz_new: 1\n`, readEmitted(doc, emit))).toBe(
+		const readable = parseFrontmatter(before, emit) !== null;
+		expect(commitYaml(doc, `${before}zz_new: 1\n`, emit, readEmitted(doc, emit))).toBe(
 			readable ? "ok" : "invalid",
 		);
 		if (!readable) {
@@ -134,7 +134,7 @@ describe("editing one property leaves the others alone", () => {
 		doc.on("update", () => {
 			updates += 1;
 		});
-		expect(commitYaml(doc, text, readEmitted(doc, emit))).toBe("ok");
+		expect(commitYaml(doc, text, emit, readEmitted(doc, emit))).toBe("ok");
 		expect(updates).toBe(0);
 	});
 
@@ -147,28 +147,28 @@ describe("editing one property leaves the others alone", () => {
 		order.push(["d"]);
 		values.delete("c");
 		order.delete(2, 1);
-		expect(commitYaml(doc, "a: 9\nb: 1\nc: 1\ne: 5\n", base)).toBe("ok");
+		expect(commitYaml(doc, "a: 9\nb: 1\nc: 1\ne: 5\n", emit, base)).toBe("ok");
 		expect(emitFrontmatterText(doc, emit)).toBe("a: 9\nb: 2\ne: 5\nd: 4\n");
 	});
 
 	test("blank text removes every property", () => {
 		const doc = docOf(["a", "b"], { a: "1", b: "2" });
 		const base = readEmitted(doc, emit);
-		expect(commitYaml(doc, "\n", base)).toBe("ok");
+		expect(commitYaml(doc, "\n", emit, base)).toBe("ok");
 		expect(emitFrontmatterText(doc, emit)).toBe("");
 	});
 
 	test("a removed degraded property leaves no span behind", () => {
 		const doc = docOf(["a", "bad"], { a: "1" }, { bad: "bad: .nan" });
 		const base = readEmitted(doc, emit);
-		expect(commitYaml(doc, "a: 1\n", base)).toBe("ok");
+		expect(commitYaml(doc, "a: 1\n", emit, base)).toBe("ok");
 		expect(rawMap(doc).toJSON()).toEqual({});
 	});
 
 	test("a removed property goes, a rewritten degraded one takes the edit", () => {
 		const doc = docOf(["a", "bad"], { a: "1" }, { bad: "bad: .nan" });
 		const base = readEmitted(doc, emit);
-		expect(commitYaml(doc, "bad: 3\n", base)).toBe("ok");
+		expect(commitYaml(doc, "bad: 3\n", emit, base)).toBe("ok");
 		expect(emitFrontmatterText(doc, emit)).toBe("bad: 3\n");
 	});
 });

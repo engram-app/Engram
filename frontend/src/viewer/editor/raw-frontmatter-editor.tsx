@@ -37,9 +37,10 @@ export const COMMIT_DEBOUNCE_MS = 400;
 export function commitYaml(
 	doc: Y.Doc,
 	text: string,
+	emit: FrontmatterEmit,
 	base: ParsedFrontmatter | null = null,
 ): "ok" | "invalid" {
-	const parsed = parseFrontmatter(asBlock(text));
+	const parsed = parseFrontmatter(asBlock(text), emit);
 	if (parsed === null) {
 		return "invalid";
 	}
@@ -83,12 +84,12 @@ export function RawFrontmatterEditor({ doc }: { doc: Y.Doc }) {
 		// The shown text is not valid YAML, so only this editor holds it.
 		let unsaved = false;
 		const commit = (text: string) => {
-			const result = commitYaml(doc, text, base);
+			const result = commitYaml(doc, text, emit, base);
 			timer.current = null;
 			unsaved = result === "invalid";
 			setInvalid(unsaved);
 			if (!unsaved) {
-				base = parseFrontmatter(asBlock(text)) ?? base;
+				base = parseFrontmatter(asBlock(text), emit) ?? base;
 				refresh();
 			}
 		};
@@ -140,7 +141,7 @@ export function RawFrontmatterEditor({ doc }: { doc: Y.Doc }) {
 				// Closed before the debounce ran: save now, or the edit is lost.
 				clearTimeout(timer.current);
 				timer.current = null;
-				commitYaml(doc, view.state.doc.toString(), base);
+				commitYaml(doc, view.state.doc.toString(), emit, base);
 			}
 			view.destroy();
 		};

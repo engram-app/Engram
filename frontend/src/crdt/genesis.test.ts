@@ -33,15 +33,15 @@ function applyAndRead(frameB64: string): string {
 describe("buildGenesisFrame", () => {
 	it("round-trips a plain body (no frontmatter)", () => {
 		const md = "# Title\n\nsome body\nsecond line\n";
-		expect(applyAndRead(buildGenesisFrame(md))).toBe(md);
+		expect(applyAndRead(buildGenesisFrame(md, emit))).toBe(md);
 	});
 
 	it("round-trips body + frontmatter", () => {
 		const md = "---\ntitle: Hi\ntags: a\n---\n# Body\ntext\n";
 		// Codec normalizes frontmatter; assert the reconstruction is stable
 		// (idempotent) rather than byte-identical to arbitrary input.
-		const once = applyAndRead(buildGenesisFrame(md));
-		const twice = applyAndRead(buildGenesisFrame(once));
+		const once = applyAndRead(buildGenesisFrame(md, emit));
+		const twice = applyAndRead(buildGenesisFrame(once, emit));
 		expect(twice).toBe(once);
 		// Body survives verbatim after the frontmatter block.
 		expect(once.endsWith("# Body\ntext\n")).toBe(true);
@@ -50,20 +50,30 @@ describe("buildGenesisFrame", () => {
 	// Docs hold LF only: a CRLF or classic-Mac source (a duplicated legacy note)
 	// enters the doc as LF.
 	it("seeds a CRLF or lone-CR source as LF", () => {
-		expect(applyAndRead(buildGenesisFrame("# T\r\nbody\rmore\r\n"))).toBe("# T\nbody\nmore\n");
+		expect(applyAndRead(buildGenesisFrame("# T\r\nbody\rmore\r\n", emit))).toBe(
+			"# T\nbody\nmore\n",
+		);
 	});
 
 	it("round-trips empty content", () => {
-		expect(applyAndRead(buildGenesisFrame(""))).toBe("");
+		expect(applyAndRead(buildGenesisFrame("", emit))).toBe("");
 	});
 
 	it("preserves malformed-frontmatter content as body (no data loss)", () => {
 		const md = "---\na: [unclosed\n---\nbody here\n";
-		expect(applyAndRead(buildGenesisFrame(md))).toBe(md);
+		expect(applyAndRead(buildGenesisFrame(md, emit))).toBe(md);
+	});
+
+	it("keeps a number's characters, and leaves the block to the server without the writer", () => {
+		const md = "---\nzip: 01234\nversions:\n  1.0: first\n  1.10: x\n---\nbody\n";
+		expect(applyAndRead(buildGenesisFrame(md, emit))).toBe(
+			"zip: '01234'\nversions:\n  '1.0': first\n  '1.10': x\nbody\n",
+		);
+		expect(applyAndRead(buildGenesisFrame(md, null))).toBe(md);
 	});
 
 	it("produces a messageSync-wrapped update frame", () => {
-		const bytes = Uint8Array.from(atob(buildGenesisFrame("x")), (c) => c.charCodeAt(0));
+		const bytes = Uint8Array.from(atob(buildGenesisFrame("x", emit)), (c) => c.charCodeAt(0));
 		expect(decoding.readVarUint(decoding.createDecoder(bytes))).toBe(MESSAGE_SYNC);
 	});
 });

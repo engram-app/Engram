@@ -407,14 +407,14 @@ defmodule Engram.Native.FrontmatterParseTest do
   end
 
   @tag timeout: :infinity
-  test "the yamerl path reads the values YamlElixir does" do
+  test "the yamerl path reads the values YamlElixir does, numbers by value" do
     :rand.seed(:exsss, {1877, 6, 7})
 
     for b <- Enum.map(1..@cases, fn _ -> block() end),
         not String.contains?(b, ["<<", "..."]),
         {:ok, map} when is_map(map) <- [YamlElixir.read_from_string(b)],
         Enum.all?(Map.keys(map), &is_binary/1),
-        {:ok, order, values, degraded} <- [Frontmatter.parse_yaml(b)] do
+        {:ok, order, values, degraded} <- [Frontmatter.parse_by_value(b)] do
       {want, bad} = Frontmatter.encode_values(map)
       assert values == want, inspect(b)
       assert Enum.sort(order) == Enum.sort(Map.keys(want)), inspect(b)
