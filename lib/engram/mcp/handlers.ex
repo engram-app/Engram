@@ -5,7 +5,7 @@ defmodule Engram.MCP.Handlers do
   """
 
   alias Engram.Attachments.{Direct, DownloadCopies, UploadLinks, Uploads}
-  alias Engram.Folders.Rows
+  alias Engram.Folders.{Children, Rows}
   alias Engram.JsonStrings
   alias Engram.KeywordStore.Shadow.Opens
 
@@ -21,8 +21,8 @@ defmodule Engram.MCP.Handlers do
     VaultIndex
   }
 
-  alias Engram.{Notes, Pager, Repo, Search}
-  alias Engram.Notes.{Frontmatter, FrontmatterEdit, TitleHeading}
+  alias Engram.{Notes, Pager, Repo, Search, Vaults}
+  alias Engram.Notes.{Frontmatter, FrontmatterEdit, TitleHeading, VaultScanCache}
   alias Engram.Workers.EmbedNote
   alias EngramWeb.Endpoint
 
@@ -326,7 +326,7 @@ defmodule Engram.MCP.Handlers do
     do: folder_overview(user, vault, args["folder"] || "")
 
   def handle("list_folder", user, vault, args) do
-    folder = args["folder"] || ""
+    folder = Rows.normalize(args["folder"] || "")
     recursive? = args["recursive"] || false
 
     # Attachments come first (by id), then the subfolders (by a hash of their
@@ -2232,18 +2232,8 @@ defmodule Engram.MCP.Handlers do
   # `[{cursor key, entry}]` past `after_key`, and the key to go on after when
   # these are not all. The subfolders are read once the attachments are through.
   defp extras_after(user, vault, folder, recursive?, {:folder, hash}) do
-    # `all_folders/2` lists the WHOLE vault, not just `folder`'s children (its
-    # two reads are cached per vault seq), then `subfolders/3` slices it down
-    # in BEAM.
-    with {:ok, all_folders} <- all_folders(user, vault) do
-      folders =
-        for f <- subfolders(all_folders, folder, recursive?),
-            key = NotesPage.hash(f["folder"]),
-            key > hash,
-            do: {{:folder, key}, f}
-
-      {:ok, Enum.sort_by(folders, &elem(&1, 0)), nil}
-    end
+    with {:ok, folders} <- paged_subfolders(user, vault, folder, recursive?),
+         do: {:ok, Enum.drop_while(folders, fn {{:folder, key}, _} -> key <= hash end), nil}
   end
 
   defp extras_after(user, vault, folder, recursive?, after_key) do
@@ -2388,7 +2378,7 @@ defmodule Engram.MCP.Handlers do
   defp folder_overview(user, vault, folder) do
     folder = folder |> Notes.PathSanitizer.sanitize() |> String.trim("/")
 
-    case all_folders(user, vault) do
+    case folders_in(user, vault, folder) do
       {:ok, folders} when folder == "" or is_map_key(folders, folder) ->
         indexed = VaultIndex.folders(user, vault)
         text = FolderOverview.text(user, vault, folder, folders, indexed)
@@ -2408,45 +2398,82 @@ defmodule Engram.MCP.Handlers do
 
   # Every folder of the vault, `%{path => notes directly inside}`: the folders
   # that hold a note (or were created on purpose), those that hold an
-  # attachment, and every ancestor of either. The one map behind `list_folders`
-  # and `list_folder`, so they agree. A folder without notes of its own counts
-  # 0, which is what listing its notes returns. The root ("") is here only when
-  # it holds notes.
+  # attachment, and every ancestor of either. `list_folder` of a folder reads
+  # by `Folders.Children`, which must agree (`Folders.ChildrenTest`). A folder
+  # without notes of its own counts 0, which is what listing its notes returns.
+  # The root ("") is here only when it holds notes.
   defp all_folders(user, vault) do
     with {:ok, counted} <- Notes.list_folders_with_counts(user, vault),
          {:ok, attachment_folders} <- Engram.Attachments.list_folders(user, vault) do
       counts = Map.new(counted, &{&1.folder || "", &1.count})
       paths = Map.keys(counts) ++ attachment_folders
 
-      {:ok, Enum.reduce(paths, counts, &put_with_ancestors/2)}
+      {:ok, Enum.reduce(paths, counts, &Rows.put_with_ancestors(&2, &1))}
     end
   end
 
-  # Climbs only to the first folder already there (its own ancestors are added
-  # on its own turn), so the whole map costs one step per folder, not one per
-  # folder and depth: this runs on every call, cached reads or not.
-  defp put_with_ancestors("", counts), do: counts
+  # `subfolders/4` as `[{cursor key, row}]` in cursor order. A listing too long
+  # for one reply is kept until the vault's next write, so its later pages do
+  # not read the folder again. One per vault, the last one read
+  # (`VaultScanCache`). The seq is read before the rows: they are never older.
+  # The whole vault is not kept twice: `all_folders/2` caches its own reads.
+  defp paged_subfolders(user, vault, folder, recursive?) do
+    seq = Repo.with_tenant!(user.id, fn -> Vaults.raw_current_seq(vault.id) end)
 
-  defp put_with_ancestors(path, counts) do
-    counts = Map.put_new(counts, path, 0)
-    parent = Rows.parent_path(path)
+    case VaultScanCache.get(vault.id, seq, :long_listing) do
+      {:ok, {^folder, ^recursive?, folders}} ->
+        {:ok, folders}
 
-    if is_map_key(counts, parent), do: counts, else: put_with_ancestors(parent, counts)
+      _ ->
+        with {:ok, rows} <- subfolders(user, vault, folder, recursive?) do
+          folders =
+            rows
+            |> Enum.map(&{{:folder, NotesPage.hash(&1["folder"])}, &1})
+            |> Enum.sort_by(&elem(&1, 0))
+
+          {_page, cut} = Page.take(folders, 0, &extra_bytes/1)
+
+          if cut && not (recursive? and folder == ""),
+            do: VaultScanCache.put(vault.id, seq, :long_listing, {folder, recursive?, folders})
+
+          {:ok, folders}
+        end
+    end
   end
 
-  # Direct subfolders of `folder`, or every descendant when `recursive?`, out
-  # of `all_folders/2`, which already holds every intermediate folder.
-  defp subfolders(all_folders, folder, recursive?) do
+  # The subfolders `list_folder` shows: the direct ones, or every one below
+  # (`recursive?`). Read from the folder down (`Folders.Children`), except on a
+  # self-host whose folder upgrade has not run (`Rows.explicit_reads?/0`).
+  defp subfolders(user, vault, folder, recursive?) do
+    if recursive? or not Rows.explicit_reads?() do
+      with {:ok, all} <- folders_in(user, vault, folder),
+           do: {:ok, under(all, folder, recursive?)}
+    else
+      with {:ok, counts} <- Children.counts(user, vault, folder), do: {:ok, folder_rows(counts)}
+    end
+  end
+
+  # `all_folders/2` for `folder` and below: only its subtree is read. The root
+  # is the whole vault.
+  defp folders_in(user, vault, folder) do
+    if folder != "" and Rows.explicit_reads?(),
+      do: Children.tree(user, vault, folder),
+      else: all_folders(user, vault)
+  end
+
+  defp under(all_folders, folder, recursive?) do
     prefix = if folder == "", do: "", else: folder <> "/"
 
-    rows =
-      for {path, count} <- all_folders,
+    folder_rows(
+      for {path, _count} = row <- all_folders,
           path != "" and path != folder and String.starts_with?(path, prefix),
           recursive? or not String.contains?(String.replace_prefix(path, prefix, ""), "/"),
-          do: %{"folder" => path, "count" => count}
-
-    Enum.sort_by(rows, & &1["folder"])
+          do: row
+    )
   end
+
+  defp folder_rows(counts),
+    do: for({path, count} <- counts, do: %{"folder" => path, "count" => count})
 
   defp format_search_result(r, i, names) do
     ["## Result #{i} (score: #{Float.round(r.score, 3)})"]

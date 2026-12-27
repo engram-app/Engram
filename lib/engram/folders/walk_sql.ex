@@ -122,6 +122,29 @@ defmodule Engram.Folders.WalkSql do
       ") SELECT 1 FROM up WHERE up.moved)"
   end
 
+  # Whether the folder `?` or a live folder under it was made on purpose or
+  # holds a live note or attachment, walking down breadth first and stopping
+  # at the first that does (Postgres runs a recursive term only as far as its
+  # reader asks). `OFFSET 0` keeps each level a probe by parent, and the scalar
+  # `LIMIT 1` subqueries (not `EXISTS`, which may be hashed) keep each check a
+  # probe by folder: neither can become a scan of the vault. The note probe's
+  # order is `notes_folder_ref_live_id`'s, so it reads no note row. The attachment
+  # test is `Engram.Folders.Rows.attachment_ref_current/0`.
+  # Params: the folder id, vault id x3.
+  @filled "EXISTS (WITH RECURSIVE down(id, explicit, d) AS (" <>
+            "SELECT ?, false, 0 UNION ALL " <>
+            "SELECT c.id, c.explicit, down.d + 1 FROM down CROSS JOIN LATERAL (" <>
+            "SELECT f.id, f.explicit FROM folders f WHERE f.vault_id = ? " <>
+            "AND f.parent_id = down.id AND f.deleted_at IS NULL OFFSET 0) c " <>
+            "WHERE down.d < " <>
+            max_depth_sql <>
+            ") SELECT 1 FROM down WHERE down.explicit " <>
+            "OR (SELECT 1 FROM notes n WHERE n.vault_id = ? AND n.folder_ref_id = down.id " <>
+            "AND n.deleted_at IS NULL AND n.kind = 'note' " <>
+            "ORDER BY n.vault_id, n.folder_ref_id, n.id LIMIT 1) IS NOT NULL " <>
+            "OR (SELECT 1 FROM attachments a WHERE a.vault_id = ? AND a.folder_ref_id = down.id " <>
+            "AND a.deleted_at IS NULL AND a.folder_ref_stamp = a.path_nonce LIMIT 1) IS NOT NULL)"
+
   # The note a path's folder row and name name: `notes.name_key` (the
   # casefolded name hash plus the folder row's id, kept by the
   # `notes_set_name_key` trigger, NULL unless the name keys are current)
@@ -363,4 +386,10 @@ defmodule Engram.Folders.WalkSql do
   stored paths are stale (S5). O(depth) primary-key probes.
   """
   defmacro moved_chain, do: @moved_chain
+
+  @doc """
+  Whether a folder, or a live one under it, was made on purpose or holds a live
+  note or attachment. Params: the folder id, vault id x3.
+  """
+  defmacro filled, do: @filled
 end

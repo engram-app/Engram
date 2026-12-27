@@ -5,8 +5,8 @@ defmodule Engram.MCP.FolderOverview do
   tags and properties in use and how many notes carry them, and how notes are
   named. Facts only; it suggests no rule.
 
-  Notes are judged by the newest 200, and folders come from the map
-  `list_folder` already caches. A large folder whose notes are all old costs
+  Notes are judged by the newest 200, and folders come from the read a
+  recursive `list_folder` makes. A large folder whose notes are all old costs
   more: the recency index is walked past every newer note of the vault.
   Properties come from the search index, so a note edited a moment ago can be
   missing from them.
@@ -35,8 +35,8 @@ defmodule Engram.MCP.FolderOverview do
   @examples 5
 
   @doc """
-  The overview of `folder` ("" = the vault) as text. `folders` is every folder
-  of the vault with the number of notes directly inside.
+  The overview of `folder` ("" = the vault) as text. `folders` is at least
+  `folder` and every folder below it, with the number of notes directly inside.
   """
   @spec text(map(), map(), String.t(), %{String.t() => non_neg_integer()}, [String.t()]) ::
           String.t()

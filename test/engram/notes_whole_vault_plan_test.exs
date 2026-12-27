@@ -134,17 +134,28 @@ defmodule Engram.NotesWholeVaultPlanTest do
     end
   end
 
-  test "folder counts group by reference on a vault-scoped index", %{user: u, vault: v} do
-    plans =
-      QueryPlan.after_runs(
-        fn -> Repo.with_tenant!(u.id, fn -> Notes.raw_folder_count_rows(u, v) end) end,
-        ~r/GROUP BY n0\."folder_ref_id"/
-      )
+  # Any other vault index (`notes_recent_index` in prod, 2026-12-27) lacks
+  # `folder_ref_id`, so the count fetches every live note's row: 13,711 pages
+  # for 13,539 notes, up to the 5 s statement timeout on a cold cache.
+  # `vacuumed!`: prod's heap is all-visible, a sandbox's never is.
+  test "folder counts are an index-only scan of the reference index", %{user: u, vault: v} do
+    QueryPlan.vacuumed!(["notes"])
 
-    # A whole-vault aggregate whichever vault-scoped index serves it (the
-    # covering reference index once the heap is all-visible: reads_test.exs
-    # pins that); never a scan of the table.
-    assert_index(plans, ~r/Index Cond: .*vault_id = (\$\d+|')/)
+    {_, queries} =
+      QueryRecorder.record(fn ->
+        Repo.with_tenant!(u.id, fn -> Notes.raw_folder_count_rows(u, v) end)
+      end)
+
+    me = self()
+
+    assert [%{sql: sql, params: params}] =
+             for(%{pid: ^me} = q <- queries, q.sql =~ ~r/GROUP BY \w+\."folder_ref_id"/, do: q)
+
+    # The custom plan only: the statement is sent unnamed (`ExplicitReadsTest`).
+    %{custom: plan} = QueryPlan.rls_plans(u.id, sql, params, bitmapscan: false)
+
+    assert plan =~ ~r/Index Only Scan using notes_folder_ref_live(_id)? on notes/, plan
+    refute plan =~ "notes_recent_index", plan
   end
 
   test "tag counts read notes_user_vault_live", %{user: u, vault: v} do

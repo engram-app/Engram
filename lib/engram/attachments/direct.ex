@@ -1929,7 +1929,7 @@ defmodule Engram.Attachments.Direct do
     case Crypto.dek_filter_key(user) do
       {:ok, filter_key} ->
         named? = Location.named?(user.id, vault.id)
-        where = Location.at_any(filter_key, vault.id, paths, named?)
+        where = Location.at_any(user, filter_key, vault.id, paths, named?)
         user |> fetch_rows(vault, where) |> Map.new(&{&1.path, &1})
 
       _ ->

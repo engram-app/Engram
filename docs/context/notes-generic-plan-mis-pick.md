@@ -1,6 +1,6 @@
 # Keyed `notes` lookups run unnamed: the generic-plan mis-pick
 
-_Last verified: 2026-12-23_
+_Last verified: 2026-12-27_
 
 ## What this is
 
@@ -242,6 +242,43 @@ separates them.
 - Rule: a lookup by primary key composes from `scoped_live_id/3`. Test keyed
   lookups on a never-analyzed vault too, not only at the 40-tenant shape.
 - Not measured in prod: which plan the burst really ran.
+
+## Seventh instance: the folder counts, on a CUSTOM plan (prod, 2026-12-27)
+
+- MCP `list_folder` recounts the whole vault after any write to it
+  (`VaultScanCache` is keyed on the vault's `change_seq`). Its `notes`
+  statement ran 2 to 5 s in prod; 17 calls in 7 days hit the 5 s statement
+  timeout (`mcp tool call shed`, `query_canceled`).
+- The count groups live notes by `folder_ref_id`. `notes_folder_ref_live_id`
+  covers it, but on 3 of the 4 largest vaults the planner took
+  `notes_recent_index`, which lacks the column: one heap fetch per note
+  (13,711 pages for 13,539 notes). Warm that is 25 ms; the 5 s is those
+  pages read from storage, inferred from the page count, not reproduced.
+- Fix: the leg reads its rows from a subquery ordered as the covering index
+  is, `(vault_id, folder_ref_id, id)`. Any other index then pays for a sort.
+  Postgres does not flatten a subquery that has an ORDER BY.
+- Prod EXPLAIN of that shape: index-only on all four (10,493 to 39,543
+  notes). A 2,000-note vault still takes `notes_recent_index` plus a sort:
+  about 2,000 pages, 0.6 s cold.
+- Root fix: `list_folder` of one folder no longer reads the vault. It counts
+  the folder's own children (`Engram.Folders.Children`), so its cost follows
+  the folder's width. Prod EXPLAIN of that SQL, on the root and the two
+  widest folders of five vaults: 0.2 to 5 ms warm; first read 2 to 58 ms, except the
+  widest folder of all (754 children) at 138 ms. A recursive listing
+  or overview of a folder reads its subtree (`Children.tree/3`). Only a request
+  for the whole vault (`list_folders`, or either at the root) counts it all.
+- Rule: a plan test that accepts "any vault index" does not guard a covering
+  read. Name the index, with the heap all-visible (`QueryPlan.vacuumed!/1`).
+
+## Not a mis-pick: one arm per path in a batch (prod, 2026-12-26)
+
+- `POST /attachments/hash-match` ran 6.1 and 6.7 s and answered 503. In a vault
+  with a folder moved without a cascade, the filter was one `at/4` arm per
+  path: up to 500 folder walks in one statement.
+- Fix: `Attachments.Location.at_any/5` resolves the names in one walk and one
+  probe set (`Notes.Location.named_ids_at/4`), then filters by two lists.
+- Rule: a batch lookup must send the same SQL text for 2 paths as for 60. That
+  is what its test compares.
 
 ## Not a mis-pick: an index a test built that the planner may not use (2026-12-23, Engram#3141)
 

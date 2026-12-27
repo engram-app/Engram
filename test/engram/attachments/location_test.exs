@@ -86,6 +86,74 @@ defmodule Engram.Attachments.LocationTest do
     assert {:ok, nil} = Engram.Fixtures.get_attachment(u, v, "A/x.png")
   end
 
+  describe "a batch lookup (match_digests/3)" do
+    defp pair(path, bytes),
+      do: {path, Engram.Attachments.SegmentedCipher.plaintext_digest([bytes])}
+
+    defp matched(user, vault, pairs) do
+      {:ok, matches} = Attachments.match_digests(user, vault, pairs)
+      matches |> Enum.map(& &1.path) |> Enum.sort()
+    end
+
+    test "finds each file at its shown path only", %{user: u, vault: v} do
+      put_att(u, v, "C/plain.png", "plain")
+      put_att(u, v, "root.png", "root")
+
+      pairs = [
+        pair("A/x.png", "old bytes"),
+        pair("B/x.png", "old bytes"),
+        pair("C/plain.png", "plain"),
+        pair("root.png", "root"),
+        pair("No/such.png", "none")
+      ]
+
+      assert matched(u, v, pairs) == ["B/x.png", "C/plain.png", "root.png"]
+    end
+
+    test "a new file at the old path is the one found there", %{user: u, vault: v} do
+      put_att(u, v, "A/x.png", "new bytes")
+
+      assert matched(u, v, [pair("A/x.png", "new bytes"), pair("B/x.png", "old bytes")]) ==
+               ["A/x.png", "B/x.png"]
+    end
+
+    # Prod 2026-12-26: one folder walk per path in one statement, 6.7 s and a
+    # 503 on a full batch.
+    test "sends the same statements for many paths as for two", %{user: u, vault: v} do
+      two = for i <- 1..2, do: pair("B/f#{i}/x.png", "b")
+      many = for i <- 1..60, do: pair("B/f#{i}/x.png", "b")
+
+      # Warm the per-user caches first, so both runs read the same.
+      matched(u, v, two)
+      assert statements(u, v, many) == statements(u, v, two)
+    end
+
+    defp statements(user, vault, pairs) do
+      me = self()
+      id = "batch-lookup-#{System.unique_integer([:positive])}"
+      :telemetry.attach(id, [:engram, :repo, :query], &__MODULE__.forward_sql/4, me)
+
+      try do
+        matched(user, vault, pairs)
+      after
+        :telemetry.detach(id)
+      end
+
+      drain_sql([])
+    end
+
+    def forward_sql(_event, _measurements, meta, pid),
+      do: if(pid == self(), do: send(pid, {:sql, meta.query}))
+
+    defp drain_sql(acc) do
+      receive do
+        {:sql, sql} -> drain_sql([sql | acc])
+      after
+        0 -> Enum.reverse(acc)
+      end
+    end
+  end
+
   test "listings and the feed serve the shown path", %{user: u, vault: v} do
     assert {:ok, [%{path: "B/x.png"}]} = Attachments.list_attachments(u, v)
     assert {:ok, [%{path: "B/x.png"}]} = Attachments.list_in_folder(u, v, "B")
@@ -165,6 +233,28 @@ defmodule Engram.Attachments.LocationTest do
     assert {:ok, %{}} = Notes.get_note(u, v, "B/n.md")
     assert before == live(v) |> Enum.map(&{&1.id, &1.path_hmac, &1.storage_key}) |> Enum.sort()
     assert Enum.any?(live(v), &(&1.id == att.id))
+  end
+
+  # The batch lookup's holder rule. On the ids, not on `match_digests/3`,
+  # whose answer for two rows at one path depends on their order.
+  test "a batch lookup finds the file that holds the path, not the one shown there",
+       %{user: u, vault: v} do
+    other = put_att(u, v, "C/z.png", "other file")
+    {:ok, fk} = Engram.Crypto.dek_filter_key(u)
+
+    Repo.query!(
+      "UPDATE attachments SET path_hmac = $2, folder_ref_stamp = NULL WHERE id = $1",
+      [Ecto.UUID.dump!(other.id), Engram.Crypto.hmac_field(fk, "B/x.png")]
+    )
+
+    at = Engram.Attachments.Location.at_any(u, fk, v.id, ["B/x.png"], true)
+
+    ids =
+      Repo.with_tenant!(u.id, fn ->
+        Repo.all(from(a in Attachments.scoped_live(u, v.id), where: ^at, select: a.id))
+      end)
+
+    assert ids == [other.id]
   end
 
   test "a client older than S4 is told to move it; the S4 plugin is not",
