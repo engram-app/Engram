@@ -227,9 +227,11 @@ def _read_if_settled(full: Path, encoding: str | None):
     try:
         if full.stat().st_size == 0:
             return None
-        return (
+        content = (
             full.read_bytes() if encoding is None else full.read_text(encoding=encoding)
         )
+        # A rewrite can empty the file after the stat (#2270).
+        return content or None
     except FileNotFoundError:
         return None
 

@@ -53,6 +53,27 @@ async def _wait_for_issue(cdp, path: str, timeout: float = 30) -> list[dict]:
     )
 
 
+async def _wait_until_ignored(cdp, path: str, timeout: float = 15) -> None:
+    """Poll until `path` has left the "Too large" issues for the Ignored panel."""
+    deadline = time.monotonic() + timeout
+    while True:
+        in_issues = any(
+            item.get("path") == path
+            for group in await cdp.get_issue_groups()
+            if group.get("category", "").startswith("Too large")
+            for item in group.get("items", [])
+        )
+        ignored = await cdp.get_ignored_files()
+        if not in_issues and path in ignored:
+            return
+        if time.monotonic() >= deadline:
+            raise TimeoutError(
+                f"{path!r} not ignored within {timeout}s of the click: "
+                f"still in Issues={in_issues}, Ignored panel={ignored}"
+            )
+        await asyncio.sleep(0.5)
+
+
 @pytest.mark.asyncio
 async def test_too_large_issue_ignore(vault_a, cdp_a):
     """11 MB note → fullSync → too_large issue appears → Ignore → Ignored panel."""
@@ -102,23 +123,8 @@ async def test_too_large_issue_ignore(vault_a, cdp_a):
         # ── 4. Click Ignore ───────────────────────────────────────────────────
         await cdp_a.click_issue_action(NOTE_PATH, "Ignore")
 
-        # Give the UI a moment to refresh (ignoreFilePermanently → refresh())
-        await asyncio.sleep(0.5)
-
-        # ── 5a. Confirm row is gone from Issues ───────────────────────────────
-        groups_after = await cdp_a.get_issue_groups()
-        for g in groups_after:
-            if g.get("category", "").startswith("Too large"):
-                remaining = [i["path"] for i in g.get("items", [])]
-                assert NOTE_PATH not in remaining, (
-                    f"{NOTE_PATH!r} still appears in Issues after Ignore"
-                )
-
-        # ── 5b. Confirm row appears in Ignored panel ──────────────────────────
-        ignored = await cdp_a.get_ignored_files()
-        assert NOTE_PATH in ignored, (
-            f"Expected {NOTE_PATH!r} in Ignored panel; got: {ignored}"
-        )
+        # ── 5. The row leaves Issues and appears in the Ignored panel ─────────
+        await _wait_until_ignored(cdp_a, NOTE_PATH)
 
     finally:
         # ── Cleanup ───────────────────────────────────────────────────────────
