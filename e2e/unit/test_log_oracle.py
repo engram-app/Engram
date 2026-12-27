@@ -11,10 +11,14 @@ the "Harness unit tests" step; locally:
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from helpers.log_oracle import wait_for_binary_delivery, wait_for_delivery
+from helpers.vault import read_if_settled, wait_for_file
 
 
 class _FakeApi:
@@ -86,6 +90,56 @@ def test_waits_past_empty_window_then_returns_content(tmp_path):
 
     assert content == "flushed body"
     assert api.get_calls == 0
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", None])
+def test_emptied_between_stat_and_read_is_not_settled(tmp_path, monkeypatch, encoding):
+    """stat() sees the body, the read right after it sees a rewrite's empty file (#2270)."""
+    full = tmp_path / "Raced.md"
+    full.write_text("body", encoding="utf-8")
+    real_stat = Path.stat
+
+    def stat_then_truncate(self, **kwargs):
+        result = real_stat(self, **kwargs)
+        if self == full:
+            os.truncate(full, 0)
+        return result
+
+    monkeypatch.setattr(Path, "stat", stat_then_truncate)
+    assert read_if_settled(full, encoding) is None
+
+
+def test_wait_for_file_skips_read_emptied_after_stat(tmp_path, monkeypatch):
+    full = tmp_path / "Raced.md"
+    full.write_text("body", encoding="utf-8")
+    real_stat = Path.stat
+
+    def stat_then_truncate(self, **kwargs):
+        result = real_stat(self, **kwargs)
+        if self == full and result.st_size:
+            os.truncate(full, 0)
+        return result
+
+    monkeypatch.setattr(Path, "stat", stat_then_truncate)
+    with pytest.raises(TimeoutError):
+        wait_for_file(tmp_path, "Raced.md", timeout=0.2, poll=0.05)
+
+
+def test_note_that_stays_empty_after_a_raced_read_still_times_out(tmp_path, monkeypatch):
+    rel = "E2E/StaysEmpty.md"
+    full = tmp_path / rel
+    full.parent.mkdir(parents=True)
+    full.write_text("", encoding="utf-8")
+    monkeypatch.setattr(Path, "read_text", lambda self, **_: "")
+    real_stat = Path.stat
+    # Every stat() reports a body, every read finds none.
+    monkeypatch.setattr(
+        Path,
+        "stat",
+        lambda self, **kw: SimpleNamespace(st_size=4) if self == full else real_stat(self, **kw),
+    )
+    with pytest.raises(TimeoutError):
+        wait_for_delivery(tmp_path, rel, _FakeApi(), timeout=0.2, poll=0.05)
 
 
 def test_timeout_reports_received_but_not_materialized(tmp_path):

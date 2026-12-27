@@ -41,6 +41,40 @@ def delete_note(vault_path: Path, rel_path: str) -> None:
     full.unlink(missing_ok=True)
 
 
+def read_if_settled(full: Path, encoding: str | None):
+    """Return the file's contents once it exists and is non-empty, else None.
+
+    One function for all four file waiters (two here, two in log_oracle.py)
+    because the race is the same, and it is not the 0-byte window their
+    callers already document. `exists()`,
+    `stat()` and the read are three separate syscalls, and the thing being
+    polled is a file Obsidian may be concurrently creating, writing, renaming
+    or deleting. A folder rename lands on disk as a delete plus a create, so
+    `exists()` can answer True and `stat()` raise FileNotFoundError a
+    microsecond later.
+
+    When that happened the poll loop died with a bare FileNotFoundError from
+    pathlib, so the caller never reached the log oracle's causal-chain
+    TimeoutError — the one diagnostic that says WHY a note failed to arrive.
+    A real delivery failure got reported as a stack trace inside stdlib.
+    Observed on test_34_folder_rename_propagation.
+
+    Catching FileNotFoundError here is not swallowing a failure: "not on disk
+    yet" is precisely the condition being polled for, and the loop still fails
+    loudly with a TimeoutError if it never settles.
+    """
+    try:
+        if full.stat().st_size == 0:
+            return None
+        content = (
+            full.read_bytes() if encoding is None else full.read_text(encoding=encoding)
+        )
+        # A rewrite can empty the file after the stat (#2270).
+        return content or None
+    except FileNotFoundError:
+        return None
+
+
 def wait_for_file(
     vault_path: Path, rel_path: str, timeout: float = DELIVERY_TIMEOUT, poll: float = 0.3
 ) -> str:
@@ -55,8 +89,9 @@ def wait_for_file(
     full = vault_path / rel_path
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if full.exists() and full.stat().st_size > 0:
-            return full.read_text(encoding="utf-8")
+        content = read_if_settled(full, "utf-8")
+        if content is not None:
+            return content
         time.sleep(poll)
     raise TimeoutError(f"File {rel_path} did not appear within {timeout}s")
 
@@ -68,8 +103,9 @@ def wait_for_binary(
     full = vault_path / rel_path
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        if full.exists() and full.stat().st_size > 0:
-            return full.read_bytes()
+        content = read_if_settled(full, None)
+        if content is not None:
+            return content
         time.sleep(poll)
     raise TimeoutError(f"Binary file {rel_path} did not appear within {timeout}s")
 
