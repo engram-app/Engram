@@ -969,7 +969,7 @@ defmodule Engram.Attachments.RemoteImport do
 
   defp open_session(state), do: {:cont, state}
 
-  defp start_refusal(:too_many_uploads), do: :waiting
+  defp start_refusal(reason) when reason in [:too_many_uploads, :sealing_busy], do: :waiting
   defp start_refusal({:format_unsupported, _why}), do: :waiting
   defp start_refusal({:staged_unavailable, why}) when why in [:busy, :budget], do: :waiting
   defp start_refusal({:staged_unavailable, _why}), do: {:error, "too_large_for_import"}

@@ -748,6 +748,7 @@ OAuth grant from the existing MCP E2E fixture) and an API-key client.
 | Staging object deleted under a sealing session (fixture) | `failed: staging_expired`; no row |
 | Hand-tampered staging object of equal length (fixture via admin path) | `hash_mismatch`; no row |
 | Lane behind (`v3_backpressure_age` lowered) | staged start `409 staged_unavailable/busy`; parts protocol works |
+| Small seals not drained (worker down, oldest waits over 120 s) | small staged start `503 sealing_busy` with `Retry-After`, no session; works again once drained |
 | Budget spent | `409 staged_unavailable/budget` |
 | Flag off mid-session | open session seals; next start refused |
 | Self-host database adapter | tool shows no staged section; staged start `disabled` |

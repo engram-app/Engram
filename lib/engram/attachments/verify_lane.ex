@@ -16,6 +16,12 @@ defmodule Engram.Attachments.VerifyLane do
   rescues it, and a job in retry backoff is `retryable`; neither is in the
   lane's wait, so neither counts here.
 
+  Small staged files (`Uploads.small_staged?/1`) seal on their own queue,
+  `attachment_seal_small`. Its wait is read in the same query and answers
+  `small_behind?/0`: past `small_wait_limit_s/0` nothing is draining it (the
+  worker is down, or far behind), so a new small staged start is told to
+  retry (`:sealing_busy`) instead of being accepted into a wait with no end.
+
   `oban_jobs` has no RLS, so the read runs on the app pool: one query on
   Oban's `(state, queue, priority, scheduled_at, id)` index. Each node reads
   it at most every 30 s (`refresh/0`, polled by
@@ -34,14 +40,28 @@ defmodule Engram.Attachments.VerifyLane do
   alias Engram.ServiceConfig
 
   @queue "attachment_verify_v3"
+  @small_queue "attachment_seal_small"
+  # A small seal takes about 2 s and one user may queue 50 of them, two at a
+  # time, so a healthy worker stays well under this.
+  @small_wait_s 120
   @default_age_s 600
   @default_bytes 200 * 1024 * 1024 * 1024
   @gauge_event [:engram, :attachments, :verify_v3_lane]
 
-  @type stats :: %{oldest_wait_s: non_neg_integer() | nil, bytes: non_neg_integer()}
+  @type stats :: %{
+          oldest_wait_s: non_neg_integer() | nil,
+          bytes: non_neg_integer(),
+          small_wait_s: non_neg_integer() | nil
+        }
 
   @doc "The verify queue this lane measures."
   def queue, do: @queue
+
+  @doc "The queue small staged files are sealed on."
+  def small_queue, do: @small_queue
+
+  @doc "How long the oldest small seal may wait before `small_behind?/0`, seconds."
+  def small_wait_limit_s, do: @small_wait_s
 
   @doc "Default `v3_backpressure_age`, seconds."
   def default_age_s, do: @default_age_s
@@ -60,6 +80,16 @@ defmodule Engram.Attachments.VerifyLane do
 
     (wait != nil and wait > ServiceConfig.get(:v3_backpressure_age, @default_age_s)) or
       bytes > ServiceConfig.get(:v3_backpressure_bytes, @default_bytes)
+  end
+
+  @doc """
+  Whether small seals are not being drained: the oldest available one has
+  waited past `small_wait_limit_s/0`.
+  """
+  @spec small_behind?() :: boolean()
+  def small_behind? do
+    wait = stats().small_wait_s
+    wait != nil and wait > @small_wait_s
   end
 
   @doc "The lane as this node last read it (read now on a cache miss)."
@@ -84,20 +114,26 @@ defmodule Engram.Attachments.VerifyLane do
   # Only `available`: an `executing`, `retryable` or `scheduled` job is not
   # waiting in the lane.
   defp read do
-    {oldest, bytes} =
-      Repo.one(
+    lanes =
+      Repo.all(
         from(j in Oban.Job,
-          where: j.state == "available" and j.queue == @queue,
+          where: j.state == "available" and j.queue in [@queue, @small_queue],
+          group_by: j.queue,
           select:
-            {min(j.scheduled_at),
-             type(
-               coalesce(sum(fragment("(?->>'size_bytes')::bigint", j.args)), 0),
-               :integer
-             )}
+            {j.queue,
+             {min(j.scheduled_at),
+              type(
+                coalesce(sum(fragment("(?->>'size_bytes')::bigint", j.args)), 0),
+                :integer
+              )}}
         )
       )
+      |> Map.new()
 
-    %{oldest_wait_s: wait_s(oldest), bytes: bytes}
+    {oldest, bytes} = Map.get(lanes, @queue, {nil, 0})
+    {small_oldest, _bytes} = Map.get(lanes, @small_queue, {nil, 0})
+
+    %{oldest_wait_s: wait_s(oldest), bytes: bytes, small_wait_s: wait_s(small_oldest)}
   end
 
   defp wait_s(nil), do: nil
