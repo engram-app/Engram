@@ -44,7 +44,7 @@ import {
 	toastJoinRefused,
 } from "./crdt-ops";
 import { applyVaultTreeEvents, invalidateVaultTree, type VaultTree } from "./queries";
-import { requestVaultId } from "./request-vault";
+import { requestVaultId, withVault } from "./request-vault";
 import { captureServerFeatures } from "./server-features";
 import { isBlankNote, makeServerRow } from "./server-row";
 import { createSocketToken, type GetToken, type SocketToken } from "./socket-token";
@@ -1054,9 +1054,11 @@ export async function crdtCreateNoteWithContent(
 	if (!path.endsWith(".md")) {
 		throw new CrdtOpError("not_markdown", "crdt_create");
 	}
-	// Before the vault check: the vault can change while this loads.
+	// The vault can change while the writer loads, and a caller's `withVault`
+	// covers only the part before an await.
+	const wanted = requestVaultId();
 	const emit = markdown.startsWith("---") ? await frontmatterEmitter().catch(() => null) : null;
-	assertVault("crdt_create");
+	withVault(wanted, () => assertVault("crdt_create"));
 	const b64 = buildGenesisFrame(markdown, emit);
 	const res = await sendCrdtCreateWithContent(joinedCrdtChannel(), docId, path, b64);
 	// ADOPT guard: unlike a bare crdt_create (adopt-safe — no content to lose),
