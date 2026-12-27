@@ -131,6 +131,11 @@ defmodule Engram.Notes.BodyDriftAudit do
   its cards only in the old text, or not at all). `drift_reasons` counts
   every unexplained note, tail or not and past the logged ones too, as
   `kind.reason.age`: `before_2026_12` when it was created before 2026-12-01.
+  An unexplained note's line also has `hash_of`, whose text the row's
+  `content_hash` is (`state`, `body` or `neither`): the save that set the hash
+  wrote that copy. `neither` is also what a hash under a rotated key reads as.
+  For a text note, `changed_state` and `changed_body` count what differs on each
+  side by kind (`Engram.Notes.DriftReason.changed/2`).
 
   Paced and gated: `batch:` notes per page (default #{100}), then
   `pause_ms:` (default #{50}), and before each page
@@ -153,7 +158,8 @@ defmodule Engram.Notes.BodyDriftAudit do
   alias Engram.DataMigration
   alias Engram.Logger.Metadata
   alias Engram.Notes.{BodyDrift, BodyShadow, CanvasCodec, CrdtBridge, CrdtPersistence, CrdtText}
-  alias Engram.Notes.{CrdtUpdateLog, DriftReason, LeftoverProperties, Location, Note, NoteScan}
+  alias Engram.Notes.{CrdtUpdateLog, DriftedBody, DriftReason, LeftoverProperties}
+  alias Engram.Notes.{Location, Note, NoteScan}
   alias Engram.Repo
 
   require Logger
@@ -521,7 +527,8 @@ defmodule Engram.Notes.BodyDriftAudit do
     with {:ok, plain} <- decrypt(Crypto.decrypt_note_fields_stored(note, user)),
          {:ok, state} <- decrypt(Crypto.decrypt_crdt_state(note, user)),
          plain = Location.with_keyless_path(user, plain),
-         {:ok, outcome} <- compare_note(plain, state, tail?, note.id) do
+         {:ok, outcome} <- compare_note(plain, state, tail?, note.id),
+         {:ok, outcome} <- cause_facts(outcome, plain, user) do
       # The text stops here: what is tallied runs outside `NoteScan.safe/1`,
       # and an error there is stored with its arguments.
       {text, outcome} = Map.pop(outcome, :text)
@@ -535,6 +542,32 @@ defmodule Engram.Notes.BodyDriftAudit do
       end
     end
   end
+
+  # What tells the cause of an unexplained note, without a word of it.
+  defp cause_facts(%{class: :unexplained, text: text} = outcome, plain, user) do
+    with {:ok, key} <- decrypt(Crypto.dek_content_hash_key(user)) do
+      stored = plain.content || ""
+
+      hash_of =
+        cond do
+          DriftedBody.stored?(plain, text, key) -> :state
+          DriftedBody.stored?(plain, stored, key) -> :body
+          true -> :neither
+        end
+
+      facts = Map.put(changed(outcome.kind, text, stored), :hash_of, hash_of)
+      {:ok, Map.update!(outcome, :why, &Map.merge(&1, facts))}
+    end
+  end
+
+  defp cause_facts(outcome, _plain, _user), do: {:ok, outcome}
+
+  defp changed(:text, text, stored) do
+    %{state: state, body: body} = DriftReason.changed(text, stored)
+    %{changed_state: labels(state), changed_body: labels(body)}
+  end
+
+  defp changed(:canvas, _text, _stored), do: %{}
 
   # Read apart from the compare, under its own rescue: a tail row this cannot
   # read must not fail the drift compare.

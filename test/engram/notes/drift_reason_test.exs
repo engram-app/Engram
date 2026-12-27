@@ -218,6 +218,79 @@ defmodule Engram.Notes.DriftReasonTest do
     end
   end
 
+  describe "changed/2" do
+    test "counts only what differs in a changed line, by kind, for each side" do
+      assert DriftReason.changed("same\nab 1\n", "same\nab 23\n") ==
+               %{state: %{lines: 1, digit: 1}, body: %{lines: 1, digit: 2}}
+
+      assert DriftReason.changed("a b\n", "a\u00A0b\n") ==
+               %{state: %{lines: 1, space: 1}, body: %{lines: 1, nbsp: 1}}
+
+      assert DriftReason.changed("---\np:\n  - '.5'\n---\n", "---\np:\n  - .5\n---\n") ==
+               %{
+                 state: %{lines: 1, quote: 2, digit: 1, other: 1},
+                 body: %{lines: 1, digit: 1, other: 1}
+               }
+    end
+
+    test "names each kind of character" do
+      for {char, kind} <- [
+            {"x", :letter},
+            {"é", :letter},
+            {"日", :letter},
+            {"\u0301", :mark},
+            {"7", :digit},
+            {"\u0663", :digit},
+            {"\"", :quote},
+            {"\u2019", :curly_quote},
+            {"\t", :space},
+            {"\u2003", :space},
+            {"\u00A0", :nbsp},
+            {"\uFFFD", :replacement},
+            {"\u200B", :invisible},
+            {"\uFEFF", :invisible},
+            {"\u0007", :control},
+            {"\u0085", :control},
+            {"!", :other},
+            {"\u{1F600}", :other}
+          ] do
+        assert {char, DriftReason.changed("a\n", "a" <> char <> "\n").body} ==
+                 {char, %{:lines => 1, kind => 1}}
+      end
+
+      # No diff inside a line that is not valid UTF-8: all of it counts.
+      assert DriftReason.changed("a\n", <<"a", 0xFF, "\n">>).body ==
+               %{lines: 1, letter: 1, invalid_byte: 1}
+    end
+
+    test "changed lines that are tasks or hold a link are counted per side" do
+      state = "- [ ] SECRET\n[[SECRET a]]\n[t](u)\n"
+      body = "- [x] SECRET\n[[SECRET b]]\nplain\n"
+
+      assert %{state: %{lines: 3, tasks: 1, links: 2}, body: %{lines: 3, tasks: 1, links: 1}} =
+               changed = DriftReason.changed(state, body)
+
+      refute inspect(changed) =~ "SECRET"
+    end
+
+    test "over 1,000 changed lines a side is compared as a whole, not line by line" do
+      changed = fn n ->
+        text = fn end_ -> Enum.map_join(1..n, "\n", &"k#{&1} #{end_}") end
+        DriftReason.changed(text.("a"), text.("b")).state
+      end
+
+      assert changed.(1_000) == %{lines: 1_000, letter: 1_000}
+      assert %{lines: 1_001, digit: _} = changed.(1_001)
+    end
+
+    test "line endings alone change nothing, a very long change is cut" do
+      assert DriftReason.changed("a\nb\n", "a\r\nb\r\n") == %{state: %{}, body: %{}}
+
+      assert %{body: %{letter: 50_000, uncounted_bytes: 10}} =
+               DriftReason.changed("", String.duplicate("a", 50_010))
+    end
+  end
+
   test "every reason is in the fixed list, and nothing of the note is in the result" do
     pairs = [
       {state(board(["n1"])), board(["n2"], [{"SECRET", 1}]), :canvas},

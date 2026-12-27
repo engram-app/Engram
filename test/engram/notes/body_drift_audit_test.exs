@@ -146,6 +146,40 @@ defmodule Engram.Notes.BodyDriftAuditTest do
     refute log =~ "SECRET"
   end
 
+  # What tells a cause apart (Engram#3395): which characters differ, and whose
+  # text the row's content hash is, so which copy the last save wrote.
+  test "an unexplained note says what kind of characters differ and which copy the hash is of",
+       %{user: user, vault: vault} do
+    {:ok, key} = Crypto.dek_content_hash_key(user)
+
+    lines =
+      for {name, of} <- [state: "a SECRET\n", body: "a\u00A0SECRET\n", neither: "gone\n"] do
+        n = note(user, vault, "H/#{name}.md", "a SECRET\n")
+        drift!(user, n.id, "a\u00A0SECRET\n")
+
+        {1, _} =
+          Engram.Repo.update_all(
+            from(n in Note, where: n.id == ^n.id),
+            [set: [content_hash: Crypto.hmac_content_hash(key, of)]],
+            skip_tenant_check: true
+          )
+
+        {name, HMAC.hash_id(n.id)}
+      end
+
+    log = capture_log(fn -> assert {:ok, _} = BodyDriftAudit.run(user_id: user.id) end)
+
+    for {name, hmac} <- lines do
+      assert [line] = log |> String.split("\n") |> Enum.filter(&(&1 =~ hmac))
+      assert line =~ "hash_of=#{name}"
+      assert line =~ "changed_state=lines=1 space=1"
+      assert line =~ "changed_body=lines=1 nbsp=1"
+    end
+
+    refute log =~ "SECRET"
+    refute log =~ Crypto.hmac_content_hash(key, "a SECRET\n")
+  end
+
   # Prod notes store no path: `.canvas` is known only from the derived one.
   test "a note with no stored path is compared by its derived path",
        %{user: user, vault: vault} do

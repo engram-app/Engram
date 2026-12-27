@@ -45,11 +45,17 @@ defmodule Engram.Notes.DriftReason do
   risk", not lost: what a user deleted before the body caught up looks the same.
   """
 
+  alias Engram.Native
   alias Engram.Notes.{BodyDrift, CanvasCodec, Frontmatter}
 
   @canvas ~w(body_not_a_canvas no_cards body_never_written board_only_in_body cards_only_in_body
              cards_only_in_state repeated_card_id card_fields card_order top_level_keys
              repeated_key number_precision)a
+  # Bytes of one side's changed text whose characters `changed/2` counts.
+  @max_counted 50_000
+  # Changed lines a side that `changed/2` compares in pairs, one native call each.
+  @max_pairs 1_000
+  @task ~r/\A\s*(?:[-*+]|\d+[.)])\s+\[[^\]]{1,4}\](?:\s|\z)/
   @text ~w(line_endings property_only_in_body property_only_in_state property_value
            property_order empty_frontmatter frontmatter_unreadable frontmatter_text whitespace
            line_order text_only_in_body text_only_in_state text_on_both_sides)a
@@ -83,6 +89,96 @@ defmodule Engram.Notes.DriftReason do
     case properties_only_in(lf(stored), lf(derived)) do
       :error -> []
       names -> names
+    end
+  end
+
+  @doc """
+  What sort of change two note texts differ by (Engram#3395): per side, the
+  `lines` the other lacks, how many of them are `tasks` or hold a link
+  (`links`), and the characters that differ in them, counted by kind
+  (`kind/1`), never shown. As many changed lines on both sides, up to
+  #{@max_pairs}, are compared in pairs, so a changed letter is not a changed
+  line; else each side as a whole.
+  Kinds with none are left out. `uncounted_bytes`: what is past the first
+  #{@max_counted} bytes.
+  """
+  @spec changed(String.t(), String.t()) :: %{
+          state: %{atom() => pos_integer()},
+          body: %{atom() => pos_integer()}
+        }
+  def changed(derived, stored) do
+    {state, body} = {String.split(lf(derived), "\n"), String.split(lf(stored), "\n")}
+    {state, body} = {state -- body, body -- state}
+
+    pairs =
+      if length(state) == length(body) and length(state) <= @max_pairs,
+        do: Enum.zip(state, body),
+        else: [{Enum.join(state, "\n"), Enum.join(body, "\n")}]
+
+    %{
+      state: side(state, Enum.map_join(pairs, "\n", fn {ours, old} -> differing(ours, old) end)),
+      body: side(body, Enum.map_join(pairs, "\n", fn {ours, old} -> differing(old, ours) end))
+    }
+  end
+
+  defp side(lines, differing) do
+    %{
+      lines: length(lines),
+      tasks: Enum.count(lines, &(&1 =~ @task)),
+      links: Enum.count(lines, &String.contains?(&1, ["[[", "]("]))
+    }
+    |> Map.reject(fn {_name, n} -> n == 0 end)
+    |> count_kinds(differing, @max_counted)
+  end
+
+  # `text` without the start and end it shares with `other`; all of it when one
+  # is no valid UTF-8, which the native diff does not take.
+  defp differing(text, other) do
+    if String.valid?(text) and String.valid?(other) do
+      {_prefix, _deleted, start, len} = Native.text_diff(other, text)
+      binary_part(text, start, len)
+    else
+      text
+    end
+  end
+
+  defp count_kinds(counts, "", _left), do: counts
+
+  defp count_kinds(counts, rest, left) when left <= 0,
+    do: Map.put(counts, :uncounted_bytes, byte_size(rest))
+
+  # What joins the lines here, no character of a line.
+  defp count_kinds(counts, "\n" <> rest, left), do: count_kinds(counts, rest, left)
+
+  defp count_kinds(counts, <<char::utf8, rest::binary>>, left) do
+    counts
+    |> Map.update(kind(char), 1, &(&1 + 1))
+    |> count_kinds(rest, left - byte_size(<<char::utf8>>))
+  end
+
+  defp count_kinds(counts, <<_byte, rest::binary>>, left),
+    do: counts |> Map.update(:invalid_byte, 1, &(&1 + 1)) |> count_kinds(rest, left - 1)
+
+  defp kind(c) when c in ?a..?z or c in ?A..?Z, do: :letter
+  defp kind(c) when c in ?0..?9, do: :digit
+  defp kind(c) when c in [?', ?"], do: :quote
+  defp kind(c) when c in [?\s, ?\t], do: :space
+  defp kind(c) when c < 0x20 or c in 0x7F..0x9F, do: :control
+  defp kind(c) when c < 0x80, do: :other
+  defp kind(0xA0), do: :nbsp
+  defp kind(0xFFFD), do: :replacement
+  defp kind(c) when c in 0x2018..0x201F, do: :curly_quote
+
+  defp kind(c) do
+    char = <<c::utf8>>
+
+    cond do
+      char =~ ~r/\p{L}/u -> :letter
+      char =~ ~r/\p{M}/u -> :mark
+      char =~ ~r/\p{N}/u -> :digit
+      char =~ ~r/\p{Z}/u -> :space
+      char =~ ~r/\p{Cf}/u -> :invisible
+      true -> :other
     end
   end
 

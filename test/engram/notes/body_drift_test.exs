@@ -397,12 +397,77 @@ defmodule Engram.Notes.BodyDriftTest do
       assert quotes("a: 1\np: 'x\t#y'\n", "a: 1\np: x\t#y\n") == :frontmatter_quotes_only
     end
 
+    # What Engram#3395 left: a list item or map entry, not only a top-level value.
+    test "is its own class inside a list or map too" do
+      for {ours, stored} <- [
+            {"p:\n  - '.5'\n", "p:\n  - .5\n"},
+            {"p:\n  - a\n  - '.5'\n  - '+'\nq: 1\n", "p:\n  - a\n  - .5\n  - +\nq: 1\n"},
+            {"p:\n  a: '.5'\n  b: x\n", "p:\n  a: .5\n  b: x\n"},
+            {"p:\n  - a: '.5'\n    b: 1\n", "p:\n  - a: .5\n    b: 1\n"},
+            {"a: '.5'\np:\n  - '.5'\n", "a: .5\np:\n  - .5\n"}
+          ] do
+        assert {stored, quotes(ours, stored)} == {stored, :frontmatter_quotes_only}
+      end
+    end
+
+    # The state's side as our own emitter writes it, not as a test spells it.
+    test "matches what the emitter writes for text in a list and a map" do
+      for {value, stored} <- [
+            {~s([".5","a"]), "p:\n  - .5\n  - a\n"},
+            {~s({"a":".5","b":"x"}), "p:\n  a: .5\n  b: x\n"}
+          ] do
+        ours = Engram.Notes.Frontmatter.emit(["p"], %{"p" => value})
+        assert byte_size(ours) == byte_size(stored) + 2
+        assert {value, quotes(ours, stored)} == {value, :frontmatter_quotes_only}
+      end
+    end
+
     # A bare `.5` reads as the text the state holds, so what is left to lose
     # is named. Never format only: a reader without that rule sees a number.
-    test "beside a comment or in a list is never format only" do
+    test "beside a comment or in another list style is never format only" do
       assert quotes("p: '.5'\n", "p: .5 # half\n") == :frontmatter_lost_comment
       assert quotes("p: '.5'\n", "# half\np: .5\n") == :frontmatter_lost_comment
-      assert quotes("p:\n  - '.5'\n", "p:\n  - .5\n") == :frontmatter_lost_number_text
+      assert quotes("p:\n  - '.5'\n", "p: [.5]\n") == :frontmatter_lost_number_text
+      assert quotes("p:\n  - '.5'\n", "p:\n    - .5\n") == :frontmatter_lost_number_text
+    end
+
+    # Text against another type is a real difference: a number we write as it
+    # is typed, true, null, a list. No release wrote such text bare.
+    test "text against a number, boolean, null or list stays unexplained" do
+      for text <- ["5", "-1.5", "true", "null", "~", "[a]", "{a: 1}"],
+          {ours, stored} <- [
+            {"p: '#{text}'\n", "p: #{text}\n"},
+            {"p:\n  - '#{text}'\n", "p:\n  - #{text}\n"},
+            {"p:\n  a: '#{text}'\n", "p:\n  a: #{text}\n"},
+            {"p:\n  - '.5'\n  - '#{text}'\n", "p:\n  - .5\n  - #{text}\n"}
+          ] do
+        assert {stored, quotes(ours, stored)} == {stored, :unexplained}
+      end
+    end
+
+    test "text against a nested map or list, or cut text, stays unexplained" do
+      for text <- ["a: b", "a:", "- x", "? x", "x # y", "\"x\"", "&a b"],
+          {ours, stored} <- [
+            {"p: '#{text}'\n", "p: #{text}\n"},
+            {"p:\n  - '#{text}'\n", "p:\n  - #{text}\n"},
+            {"p:\n  a: '#{text}'\n", "p:\n  a: #{text}\n"}
+          ] do
+        assert {stored, quotes(ours, stored)} == {stored, :unexplained}
+      end
+    end
+
+    # A state from before #3392 holds the value, its characters are lost.
+    test "a number held by value is not lost quotes, a typed one held as text is" do
+      for {ours, stored, class} <- [
+            {"p:\n  - 1.1\n", "p:\n  - 1.10\n", :frontmatter_lost_number_text},
+            {"p:\n  a: 1234\n", "p:\n  a: 01234\n", :frontmatter_lost_number_text},
+            {"p:\n  - '1.1'\n", "p:\n  - 1.10\n", :unexplained},
+            {"p:\n  - '.5'\n  - 1.1\n", "p:\n  - .5\n  - 1.10\n", :unexplained},
+            {"p:\n  - '1.10'\n", "p:\n  - 1.10\n", :frontmatter_quotes_only},
+            {"p:\n  a: '01234'\n", "p:\n  a: 01234\n", :frontmatter_quotes_only}
+          ] do
+        assert {stored, quotes(ours, stored)} == {stored, class}
+      end
     end
 
     test "any other difference stays unexplained" do
@@ -415,7 +480,16 @@ defmodule Engram.Notes.BodyDriftTest do
             # one more key, another order
             {"p: '.5'\n", "p: .5\nq: 1\n"},
             {"p: '.5'\nq: 1\n", "q: 1\np: .5\n"},
-            {"p: '.5'\nq: a\n", "p: .5\nq: b\n"}
+            {"p: '.5'\nq: a\n", "p: .5\nq: b\n"},
+            # in a list or map: another value, order or key
+            {"p:\n  - '.5'\n", "p:\n  - .6\n"},
+            {"p:\n  - '.5'\n  - a\n", "p:\n  - .5\n  - b\n"},
+            {"p:\n  - '.5'\n  - a\n", "p:\n  - a\n  - .5\n"},
+            {"p:\n  a: '.5'\n", "p:\n  b: .5\n"},
+            # quotes that are part of a text: plain, or inside block text
+            {"p:\n  - a - 'x'\n", "p:\n  - a - x\n"},
+            {"p: |\n  - 'x'\n  - b\n", "p: |\n  - x\n  - b\n"},
+            {"p:\n  - |\n    - 'x'\n    - b\n", "p:\n  - |\n    - x\n    - b\n"}
           ] do
         assert {stored, quotes(ours, stored)} == {stored, :unexplained}
       end

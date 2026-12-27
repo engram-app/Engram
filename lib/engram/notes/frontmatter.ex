@@ -779,23 +779,67 @@ defmodule Engram.Notes.Frontmatter do
 
   @doc """
   Whether `stored` is `emitted` (a block of ours) but for the single quotes
-  around some values of one line: the same keys in the same order, and each
-  differing value is text in `emitted` whose exact characters `stored` holds
-  bare. A bare one can read as a number, so this is no proof of equal values.
-  Quotes inside a list or map, and any other difference, are false.
+  around some values of one line, a property's own or an entry's of its list or
+  map: the same keys in the same order, and each differing value is text in
+  `emitted` whose exact characters `stored` holds bare. A bare one can read as
+  a number, so this is no proof of equal values. But text no release of ours wrote
+  bare (`5`, `true`, `a: b`, `x # y`) is false, as any other difference,
+  as is one in a list or map with a line that is not complete in itself (block
+  text, where quotes are characters of the text) or over #{@keep_max_bytes} bytes.
   """
   @spec quotes_only?(String.t(), String.t()) :: boolean()
   def quotes_only?(emitted, stored) do
     {emitted, stored} = {spans(emitted), spans(stored)}
 
     emitted != stored and length(emitted) == length(stored) and
-      Enum.all?(Enum.zip(emitted, stored), fn {ours, old} -> ours == old or bare?(ours, old) end)
+      Enum.all?(Enum.zip(emitted, stored), fn {ours, old} ->
+        ours == old or bare?(ours, old) or bare_entries?(ours, old)
+      end)
   end
 
   defp bare?(ours, old) do
     key = span_key(ours)
     ours = String.replace_suffix(ours, "\n", "")
-    key != nil and is_binary(bare_text(key, ours, String.replace_suffix(old, "\n", "")))
+    key != nil and unquoted?(key, ours, String.replace_suffix(old, "\n", ""))
+  end
+
+  # `bare_text/3`, only of a text that a release of ours can have written bare.
+  # Any other is a changed value, not lost quotes.
+  defp unquoted?(lead, ours, old) do
+    text = bare_text(lead, ours, old)
+    is_binary(text) and once_bare?(text)
+  end
+
+  # It reads back as that text, or it is one of the shapes #3140 and #3165
+  # fixed. Never what reads as a number, a map or a list, or is cut at a `#`.
+  defp once_bare?(text) do
+    not String.starts_with?(text, @opens) and not String.contains?(text, [": ", " #"]) and
+      (String.starts_with?(text, "\uFEFF") or
+         text =~ ~r/\A(?:[-?]\t|:[,\[\]{}])|:\t|\t#/ or
+         parse("p: " <> text) == {:ok, ["p"], %{"p" => Jason.encode!(text)}, []})
+  end
+
+  # `bare?/2` for the lines below a property's key.
+  defp bare_entries?(ours, _old) when byte_size(ours) > @keep_max_bytes, do: false
+
+  defp bare_entries?(ours, old) do
+    {ours, old} = {String.split(ours, "\n"), String.split(old, "\n")}
+
+    length(ours) == length(old) and
+      Enum.all?(Enum.zip(ours, old), fn {our_line, line} ->
+        our_line == line or bare_entry?(our_line, line)
+      end) and one_line_each?(ours, %{}, line_patterns())
+  end
+
+  defp bare_entry?(ours, old) do
+    case Regex.run(~r/\A[ ]*(?:-[ ]+)*(?:#{@one_key}:[ ]+)?(?=')/, ours) do
+      [lead] when lead != "" ->
+        lead = String.trim_trailing(lead, " ")
+        unquoted?(lead, ours, old)
+
+      _ ->
+        false
+    end
   end
 
   # The text of our line `key: 'text'` where `old` is `key: text`, else nil.
