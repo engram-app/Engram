@@ -75,8 +75,9 @@ defmodule Engram.Notes.BodyDriftTest do
   # Parsing drops these, so equal parsed values do not mean equal text.
   describe "frontmatter text only the stored body holds" do
     # The derived side is the emit of what the stored block parses to.
+    # The state of a note saved before #3392: numbers as values.
     defp fm_class(block) do
-      {:ok, order, values, []} = Frontmatter.parse(block)
+      {:ok, order, values, []} = Frontmatter.parse_by_value(block)
       derived = "---\n" <> Frontmatter.emit(Enum.uniq(order), values) <> "---\nbody\n"
       class(derived, "---\n" <> block <> "---\nbody\n")
     end
@@ -421,6 +422,43 @@ defmodule Engram.Notes.BodyDriftTest do
       end
     end
 
+    # A bare `.5` reads as the text the state holds, so what is left to lose
+    # is named. Never format only: a reader without that rule sees a number.
+    test "beside a comment or in another list style is never format only" do
+      assert quotes("p: '.5'\n", "p: .5 # half\n") == :frontmatter_lost_comment
+      assert quotes("p: '.5'\n", "# half\np: .5\n") == :frontmatter_lost_comment
+      assert quotes("p:\n  - '.5'\n", "p: [.5]\n") == :frontmatter_lost_number_text
+      assert quotes("p:\n  - '.5'\n", "p:\n    - .5\n") == :frontmatter_lost_number_text
+    end
+
+    # Text against another type is a real difference: a number we write as it
+    # is typed, true, null, a list. No release wrote such text bare.
+    test "text against a number, boolean, null or list stays unexplained" do
+      for text <- ["5", "-1.5", "true", "null", "~", "[a]", "{a: 1}"],
+          {ours, stored} <- [
+            {"p: '#{text}'\n", "p: #{text}\n"},
+            {"p:\n  - '#{text}'\n", "p:\n  - #{text}\n"},
+            {"p:\n  a: '#{text}'\n", "p:\n  a: #{text}\n"},
+            {"p:\n  - '.5'\n  - '#{text}'\n", "p:\n  - .5\n  - #{text}\n"}
+          ] do
+        assert {stored, quotes(ours, stored)} == {stored, :unexplained}
+      end
+    end
+
+    # A state from before #3392 holds the value, its characters are lost.
+    test "a number held by value is not lost quotes, a typed one held as text is" do
+      for {ours, stored, class} <- [
+            {"p:\n  - 1.1\n", "p:\n  - 1.10\n", :frontmatter_lost_number_text},
+            {"p:\n  a: 1234\n", "p:\n  a: 01234\n", :frontmatter_lost_number_text},
+            {"p:\n  - '1.1'\n", "p:\n  - 1.10\n", :unexplained},
+            {"p:\n  - '.5'\n  - 1.1\n", "p:\n  - .5\n  - 1.10\n", :unexplained},
+            {"p:\n  - '1.10'\n", "p:\n  - 1.10\n", :frontmatter_quotes_only},
+            {"p:\n  a: '01234'\n", "p:\n  a: 01234\n", :frontmatter_quotes_only}
+          ] do
+        assert {stored, quotes(ours, stored)} == {stored, class}
+      end
+    end
+
     test "any other difference stays unexplained" do
       for {ours, stored} <- [
             # another number, the characters differ
@@ -428,19 +466,14 @@ defmodule Engram.Notes.BodyDriftTest do
             {"p: '.5'\n", "p: .6\n"},
             # the state holds the number, the body the text
             {"p: 0.5\n", "p: '.5'\n"},
-            {"p: .5\n", "p: '.5'\n"},
-            # one more key, another order, a comment beside it
+            # one more key, another order
             {"p: '.5'\n", "p: .5\nq: 1\n"},
             {"p: '.5'\nq: 1\n", "q: 1\np: .5\n"},
-            {"p: '.5'\n", "p: .5 # half\n"},
-            {"p: '.5'\n", "# half\np: .5\n"},
             {"p: '.5'\nq: a\n", "p: .5\nq: b\n"},
-            # in a list or map: another value, order, depth or list style
+            # in a list or map: another value, order or key
             {"p:\n  - '.5'\n", "p:\n  - .6\n"},
             {"p:\n  - '.5'\n  - a\n", "p:\n  - .5\n  - b\n"},
             {"p:\n  - '.5'\n  - a\n", "p:\n  - a\n  - .5\n"},
-            {"p:\n  - '.5'\n", "p:\n    - .5\n"},
-            {"p:\n  - '.5'\n", "p: [.5]\n"},
             {"p:\n  a: '.5'\n", "p:\n  b: .5\n"},
             # quotes that are part of a text: plain, or inside block text
             {"p:\n  - a - 'x'\n", "p:\n  - a - x\n"},

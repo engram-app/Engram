@@ -6,7 +6,7 @@
 // of the Rust fence rule (native/engram_core/src/frontmatter.rs); the fixture
 // table native/engram_core/fixtures/frontmatter_fence.json pins both. (The
 // plugin's copy still opens only on LF: a follow-up there.)
-import { isMap, isNode, isScalar, parseDocument } from "yaml";
+import { type Document, isMap, isNode, isScalar, parseDocument, visit } from "yaml";
 import type { FrontmatterEmit } from "../lib/engram-core";
 
 const FENCE = "---";
@@ -31,6 +31,39 @@ function floatJson(n: number): string {
 	}
 	const text = Object.is(n, -0) ? "-0" : String(n);
 	return /[.e]/.test(text) ? text : `${text}.0`;
+}
+
+/** A number the emitter would write with other characters (`01234`, `1.10`,
+ *  `+5`) becomes text, its source: for a postcode or a version those are the
+ *  value (#3392). Same rule as the backend's `Frontmatter.parse/1`. A key is
+ *  always its source, or `1.0` would be named `1`. */
+function keepNumbersAsTyped(doc: Document.Parsed, emit: FrontmatterEmit): void {
+	const written = (n: bigint | number) =>
+		typeof n === "bigint" ? `${n}` : emit(["v"], { v: floatJson(n) }).slice("v: ".length, -1);
+	visit(doc, {
+		Scalar(at, node) {
+			const { value, source } = node;
+			if (source === undefined || (typeof value !== "bigint" && typeof value !== "number")) {
+				return;
+			}
+			if (at === "key" || written(value) !== source) {
+				node.value = source;
+			}
+		},
+	});
+}
+
+/** Whether a map, at any depth, has two keys with one name (`01` and `"01"`):
+ *  one of their values would be lost. */
+function namesTwice(doc: Document.Parsed): boolean {
+	let twice = false;
+	visit(doc, {
+		Map(_at, { items }) {
+			const names = items.map(({ key }) => (isScalar(key) ? String(key.value ?? "") : key));
+			twice ||= new Set(names).size !== names.length;
+		},
+	});
+	return twice;
 }
 
 /** JSON for a value `parseDocument` read with `intAsBigInt`: an integer is a
@@ -106,13 +139,18 @@ export interface ParsedFrontmatter {
 /** The block's keys in source order, read off the YAML document itself, so a
  *  quoted key or one holding a colon keeps its place (a line regex skipped
  *  them, and a key missing from the order is never written). Null when the
- *  block is not a map with scalar keys. */
-export function parseFrontmatter(fmBlock: string): ParsedFrontmatter | null {
+ *  block is not a map with scalar keys, or two keys share a name. `emit` says how
+ *  a number would be written. */
+export function parseFrontmatter(fmBlock: string, emit: FrontmatterEmit): ParsedFrontmatter | null {
 	if (fmBlock === "") {
 		return { order: [], values: {} };
 	}
 	const doc = parseDocument(fmBlock, { intAsBigInt: true });
 	if (doc.errors.length > 0 || !isMap(doc.contents)) {
+		return null;
+	}
+	keepNumbersAsTyped(doc, emit);
+	if (namesTwice(doc)) {
 		return null;
 	}
 	const entries: [string, string][] = [];

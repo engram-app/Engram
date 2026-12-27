@@ -30,6 +30,7 @@ import { UnsentEdits } from "../crdt/unsent-edits";
 import { uuid7 } from "../crdt/uuid7";
 import { toB64 } from "../lib/base64";
 import { createCoalescer } from "../lib/coalesce";
+import { frontmatterEmitter } from "../lib/engram-core";
 import { rlog } from "../observability/remote-log";
 import {
 	CrdtOpError,
@@ -43,7 +44,7 @@ import {
 	toastJoinRefused,
 } from "./crdt-ops";
 import { applyVaultTreeEvents, invalidateVaultTree, type VaultTree } from "./queries";
-import { requestVaultId } from "./request-vault";
+import { requestVaultId, withVault } from "./request-vault";
 import { captureServerFeatures } from "./server-features";
 import { isBlankNote, makeServerRow } from "./server-row";
 import { createSocketToken, type GetToken, type SocketToken } from "./socket-token";
@@ -1053,8 +1054,12 @@ export async function crdtCreateNoteWithContent(
 	if (!path.endsWith(".md")) {
 		throw new CrdtOpError("not_markdown", "crdt_create");
 	}
-	assertVault("crdt_create");
-	const b64 = buildGenesisFrame(markdown);
+	// The vault can change while the writer loads, and a caller's `withVault`
+	// covers only the part before an await.
+	const wanted = requestVaultId();
+	const emit = markdown.startsWith("---") ? await frontmatterEmitter().catch(() => null) : null;
+	withVault(wanted, () => assertVault("crdt_create"));
+	const b64 = buildGenesisFrame(markdown, emit);
 	const res = await sendCrdtCreateWithContent(joinedCrdtChannel(), docId, path, b64);
 	// ADOPT guard: unlike a bare crdt_create (adopt-safe — no content to lose),
 	// a create-WITH-content that adopts a DIFFERENT note at an occupied path

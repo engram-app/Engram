@@ -189,14 +189,10 @@ defmodule Engram.Notes.BodyDrift do
   def classify(derived, stored, :text) do
     with {d_block, d_body} when is_binary(d_block) <- Frontmatter.split(derived),
          {s_block, ^d_body} when is_binary(s_block) <- Frontmatter.split(stored) do
-      with {:ok, parsed} <- parsed(d_block),
-           {:ok, ^parsed} <- parsed(s_block) do
-        same_frontmatter(s_block, d_block)
-      else
-        _ ->
-          if Frontmatter.quotes_only?(d_block, s_block),
-            do: :frontmatter_quotes_only,
-            else: :unexplained
+      cond do
+        same_values?(d_block, s_block) -> same_frontmatter(s_block, d_block)
+        Frontmatter.quotes_only?(d_block, s_block) -> :frontmatter_quotes_only
+        true -> :unexplained
       end
     else
       _ -> :unexplained
@@ -208,9 +204,16 @@ defmodule Engram.Notes.BodyDrift do
       nil -> :frontmatter_format_only
       :comment -> :frontmatter_lost_comment
       :repeated_key -> :frontmatter_lost_repeated_key
-      :number_text -> :frontmatter_lost_number_text
+      :number_text -> number_text(s_block, d_block)
       :other_text -> :frontmatter_lost_other_text
     end
+  end
+
+  # `.5` stored, `'.5'` from the state: the characters are all there.
+  defp number_text(s_block, d_block) do
+    if Frontmatter.quotes_only?(d_block, s_block),
+      do: :frontmatter_quotes_only,
+      else: :frontmatter_lost_number_text
   end
 
   @doc "The projection of a doc with no board: what an empty canvas state derives to."
@@ -406,11 +409,22 @@ defmodule Engram.Notes.BodyDrift do
     String.trim(stored) == "" or canvas_data(stored) == {:ok, %{"nodes" => [], "edges" => []}}
   end
 
+  # A state written before #3392 holds 1.1 for a stored `1.10`: the same value,
+  # with its text lost.
+  defp same_values?(one, other) do
+    Enum.any?([&Frontmatter.parse/1, &Frontmatter.parse_by_value/1], fn parse ->
+      with {:ok, data} <- parsed(one, parse),
+           {:ok, ^data} <- parsed(other, parse),
+           do: true,
+           else: (_ -> false)
+    end)
+  end
+
   # The frontmatter as data: each key once in source order, and each value
   # decoded (the JSON strings could differ in encoding, not in meaning). A
   # degraded key carries raw YAML, not a value, so it is never "format".
-  defp parsed(block) do
-    case Frontmatter.parse(block) do
+  defp parsed(block, parse) do
+    case parse.(block) do
       {:ok, order, values, []} ->
         {:ok, {Enum.uniq(order), Map.new(values, fn {k, v} -> {k, decoded(v)} end)}}
 
