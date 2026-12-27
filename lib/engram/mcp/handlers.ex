@@ -5,7 +5,7 @@ defmodule Engram.MCP.Handlers do
   """
 
   alias Engram.Attachments.{Direct, DownloadCopies, UploadLinks, Uploads}
-  alias Engram.Folders.Rows
+  alias Engram.Folders.{Children, Rows}
   alias Engram.JsonStrings
   alias Engram.KeywordStore.Shadow.Opens
 
@@ -2230,12 +2230,9 @@ defmodule Engram.MCP.Handlers do
   # `[{cursor key, entry}]` past `after_key`, and the key to go on after when
   # these are not all. The subfolders are read once the attachments are through.
   defp extras_after(user, vault, folder, recursive?, {:folder, hash}) do
-    # `all_folders/2` lists the WHOLE vault, not just `folder`'s children (its
-    # two reads are cached per vault seq), then `subfolders/3` slices it down
-    # in BEAM.
-    with {:ok, all_folders} <- all_folders(user, vault) do
+    with {:ok, rows} <- subfolders(user, vault, folder, recursive?) do
       folders =
-        for f <- subfolders(all_folders, folder, recursive?),
+        for f <- rows,
             key = NotesPage.hash(f["folder"]),
             key > hash,
             do: {{:folder, key}, f}
@@ -2386,7 +2383,7 @@ defmodule Engram.MCP.Handlers do
   defp folder_overview(user, vault, folder) do
     folder = folder |> Notes.PathSanitizer.sanitize() |> String.trim("/")
 
-    case all_folders(user, vault) do
+    case folders_in(user, vault, folder) do
       {:ok, folders} when folder == "" or is_map_key(folders, folder) ->
         indexed = VaultIndex.folders(user, vault)
         text = FolderOverview.text(user, vault, folder, folders, indexed)
@@ -2406,10 +2403,10 @@ defmodule Engram.MCP.Handlers do
 
   # Every folder of the vault, `%{path => notes directly inside}`: the folders
   # that hold a note (or were created on purpose), those that hold an
-  # attachment, and every ancestor of either. The one map behind `list_folders`
-  # and `list_folder`, so they agree. A folder without notes of its own counts
-  # 0, which is what listing its notes returns. The root ("") is here only when
-  # it holds notes.
+  # attachment, and every ancestor of either. `list_folder` of a folder reads
+  # by `Folders.Children`, which must agree (`Folders.ChildrenTest`). A folder
+  # without notes of its own counts 0, which is what listing its notes returns.
+  # The root ("") is here only when it holds notes.
   defp all_folders(user, vault) do
     with {:ok, counted} <- Notes.list_folders_with_counts(user, vault),
          {:ok, attachment_folders} <- Engram.Attachments.list_folders(user, vault) do
@@ -2432,19 +2429,39 @@ defmodule Engram.MCP.Handlers do
     if is_map_key(counts, parent), do: counts, else: put_with_ancestors(parent, counts)
   end
 
-  # Direct subfolders of `folder`, or every descendant when `recursive?`, out
-  # of `all_folders/2`, which already holds every intermediate folder.
-  defp subfolders(all_folders, folder, recursive?) do
+  # The subfolders `list_folder` shows: the direct ones, or every one below
+  # (`recursive?`). Read from the folder down (`Folders.Children`), except on a
+  # self-host whose folder upgrade has not run (`Rows.explicit_reads?/0`).
+  defp subfolders(user, vault, folder, recursive?) do
+    if recursive? or not Rows.explicit_reads?() do
+      with {:ok, all} <- folders_in(user, vault, folder),
+           do: {:ok, under(all, folder, recursive?)}
+    else
+      with {:ok, counts} <- Children.counts(user, vault, folder), do: {:ok, folder_rows(counts)}
+    end
+  end
+
+  # `all_folders/2` for `folder` and below: only its subtree is read. The root
+  # is the whole vault.
+  defp folders_in(user, vault, folder) do
+    if String.trim(folder, "/") != "" and Rows.explicit_reads?(),
+      do: Children.tree(user, vault, folder),
+      else: all_folders(user, vault)
+  end
+
+  defp under(all_folders, folder, recursive?) do
     prefix = if folder == "", do: "", else: folder <> "/"
 
-    rows =
-      for {path, count} <- all_folders,
+    folder_rows(
+      for {path, _count} = row <- all_folders,
           path != "" and path != folder and String.starts_with?(path, prefix),
           recursive? or not String.contains?(String.replace_prefix(path, prefix, ""), "/"),
-          do: %{"folder" => path, "count" => count}
-
-    Enum.sort_by(rows, & &1["folder"])
+          do: row
+    )
   end
+
+  defp folder_rows(counts),
+    do: for({path, count} <- counts, do: %{"folder" => path, "count" => count})
 
   defp format_search_result(r, i, names) do
     ["## Result #{i} (score: #{Float.round(r.score, 3)})"]

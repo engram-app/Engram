@@ -86,6 +86,74 @@ defmodule Engram.Attachments.LocationTest do
     assert {:ok, nil} = Engram.Fixtures.get_attachment(u, v, "A/x.png")
   end
 
+  describe "a batch lookup (match_digests/3)" do
+    defp pair(path, bytes),
+      do: {path, Engram.Attachments.SegmentedCipher.plaintext_digest([bytes])}
+
+    defp matched(user, vault, pairs) do
+      {:ok, matches} = Attachments.match_digests(user, vault, pairs)
+      matches |> Enum.map(& &1.path) |> Enum.sort()
+    end
+
+    test "finds each file at its shown path only", %{user: u, vault: v} do
+      put_att(u, v, "C/plain.png", "plain")
+      put_att(u, v, "root.png", "root")
+
+      pairs = [
+        pair("A/x.png", "old bytes"),
+        pair("B/x.png", "old bytes"),
+        pair("C/plain.png", "plain"),
+        pair("root.png", "root"),
+        pair("No/such.png", "none")
+      ]
+
+      assert matched(u, v, pairs) == ["B/x.png", "C/plain.png", "root.png"]
+    end
+
+    test "a new file at the old path is the one found there", %{user: u, vault: v} do
+      put_att(u, v, "A/x.png", "new bytes")
+
+      assert matched(u, v, [pair("A/x.png", "new bytes"), pair("B/x.png", "old bytes")]) ==
+               ["A/x.png", "B/x.png"]
+    end
+
+    # Prod 2026-12-26: one folder walk per path in one statement, 6.7 s and a
+    # 503 on a full batch.
+    test "sends the same statements for many paths as for two", %{user: u, vault: v} do
+      two = for i <- 1..2, do: pair("B/f#{i}/x.png", "b")
+      many = for i <- 1..60, do: pair("B/f#{i}/x.png", "b")
+
+      # Warm the per-user caches first, so both runs read the same.
+      matched(u, v, two)
+      assert statements(u, v, many) == statements(u, v, two)
+    end
+
+    defp statements(user, vault, pairs) do
+      me = self()
+      id = "batch-lookup-#{System.unique_integer([:positive])}"
+      :telemetry.attach(id, [:engram, :repo, :query], &__MODULE__.forward_sql/4, me)
+
+      try do
+        matched(user, vault, pairs)
+      after
+        :telemetry.detach(id)
+      end
+
+      drain_sql([])
+    end
+
+    def forward_sql(_event, _measurements, meta, pid),
+      do: if(pid == self(), do: send(pid, {:sql, meta.query}))
+
+    defp drain_sql(acc) do
+      receive do
+        {:sql, sql} -> drain_sql([sql | acc])
+      after
+        0 -> Enum.reverse(acc)
+      end
+    end
+  end
+
   test "listings and the feed serve the shown path", %{user: u, vault: v} do
     assert {:ok, [%{path: "B/x.png"}]} = Attachments.list_attachments(u, v)
     assert {:ok, [%{path: "B/x.png"}]} = Attachments.list_in_folder(u, v, "B")

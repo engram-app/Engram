@@ -2628,7 +2628,7 @@ defmodule Engram.Attachments do
   # `paths` (sanitized), each at the path it is shown at (`Location`).
   defp matchable_hashes(user, vault, filter_key, paths) do
     vault_id = vault_id(vault)
-    at = Location.at_any(filter_key, vault_id, paths, Location.named?(user.id, vault_id))
+    at = Location.at_any(user, filter_key, vault_id, paths, Location.named?(user.id, vault_id))
 
     {:ok, rows} =
       Repo.with_tenant(user.id, fn ->
@@ -3337,6 +3337,18 @@ defmodule Engram.Attachments do
     end
   end
 
+  @doc """
+  The folders (full paths, one per attachment, "" the root) of the live
+  attachments whose folder reference is not trusted, by decrypted path: none
+  once the drain has healed a vault. MUST run inside the caller's tenant block.
+  """
+  @spec unplaced_folders(map(), map()) :: [String.t()]
+  def unplaced_folders(user, vault),
+    do: user |> stale_candidates(vault) |> Repo.all() |> folders_by_path(user)
+
+  defp folders_by_path(stale, user),
+    do: stale |> decrypt_tree_rows(user) |> Enum.map(&attachment_folder(&1.path))
+
   # Stale rows first, as in `candidate_rows/4`: a row stamped between the two
   # reads is then in both, never in neither.
   defp raw_folder_rows(user, vault) do
@@ -3366,7 +3378,7 @@ defmodule Engram.Attachments do
 
   defp folder_paths({stale, ids, chains}, user, dek) do
     placed = dek |> Rows.chain_paths(chains, ids) |> Map.values()
-    by_path = stale |> decrypt_tree_rows(user) |> Enum.map(&attachment_folder(&1.path))
+    by_path = folders_by_path(stale, user)
 
     (placed ++ by_path) |> Enum.reject(&(&1 == "")) |> Enum.uniq() |> Enum.sort()
   end

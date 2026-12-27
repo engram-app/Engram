@@ -9259,9 +9259,19 @@ defmodule Engram.Notes do
     # compat: goes with the marker rows (S6 step 4, phase 3, #2523).
     markers = drift_select(from(n in scoped_live(user, vault), where: n.kind == "folder"), 3, 0)
 
-    groups =
+    # The order is `notes_folder_ref_live_id`'s own, so that index needs no
+    # sort. Grouped without it the planner took `notes_recent_index`, which
+    # lacks `folder_ref_id`: one heap fetch per live note, up to the 5 s
+    # statement timeout on a cold cache (prod 2026-12-27).
+    by_reference =
       from(n in scoped_live(user, vault),
         where: n.kind == "note",
+        order_by: [n.vault_id, n.folder_ref_id, n.id],
+        select: %{folder_ref_id: n.folder_ref_id}
+      )
+
+    groups =
+      from(n in subquery(by_reference),
         group_by: n.folder_ref_id,
         select: %{
           leg: fragment("4"),

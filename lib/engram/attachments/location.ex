@@ -16,7 +16,7 @@ defmodule Engram.Attachments.Location do
   its folder row puts it, so a later release can stop the attachment
   cascade and this release (its rollback target) still reads it right.
 
-    * **lookup** (`at/4`, `at_any/4`): in a vault holding such a folder
+    * **lookup** (`at/4`, `at_any/5`): in a vault holding such a folder
       (`named?/2`, one probe), `(path_key AND here) OR id = <name match>`,
       `Engram.Folders.WalkSql.attachment_name_match/0`; otherwise the
       stored path key alone, the statement the previous release sent.
@@ -198,18 +198,52 @@ defmodule Engram.Attachments.Location do
         do: {row, stored, moved}
   end
 
-  @doc "`at/4` for any of `paths` (a batch op's few hundred at most: one walk each when named)."
-  @spec at_any(binary(), Ecto.UUID.t(), [String.t()], boolean()) :: Ecto.Query.dynamic_expr()
-  def at_any(filter_key, _vault_id, paths, false) do
-    hmacs = Enum.map(paths, &Crypto.hmac_field(filter_key, &1))
-    dynamic([a], a.path_hmac in ^hmacs)
+  @doc """
+  `at/4` for any of `paths`. A batch costs the same statements whatever its
+  size: named, one folder walk and one probe set find the ids
+  (`Engram.Notes.Location.named_ids_at/4`), one read drops those whose path
+  is held, then the filter is two lists. One
+  `at/4` arm per path put a folder walk for each of up to 500 paths in one
+  statement, which ran into the statement timeout (prod 2026-12-26, 6.7 s).
+  """
+  @spec at_any(map(), binary(), Ecto.UUID.t(), [String.t()], boolean()) ::
+          Ecto.Query.dynamic_expr()
+  def at_any(user, filter_key, vault_id, paths, named?) do
+    hmacs = paths |> Enum.uniq() |> Enum.map(&Crypto.hmac_field(filter_key, &1))
+    key = dynamic([a], a.path_hmac in ^hmacs)
+
+    if named? do
+      ids = named_ids(user, filter_key, vault_id, paths)
+      dynamic([a], (^key and ^here()) or a.id in ^ids)
+    else
+      key
+    end
   end
 
-  def at_any(filter_key, vault_id, paths, true) do
-    paths
-    |> Enum.uniq()
-    |> Enum.map(&at(filter_key, vault_id, &1, true))
-    |> Enum.reduce(dynamic(false), &dynamic(^&2 or ^&1))
+  # The ids of the attachments shown at `paths` by name, less those at a path
+  # another attachment still holds by its stored key: the holder wins, as in
+  # `at/4`. A root path is found by its stored key only, as there.
+  defp named_ids(user, filter_key, vault_id, paths) do
+    nested = Enum.filter(paths, &String.contains?(&1, "/"))
+    named = NoteLocation.named_ids_at(user, vault_id, nested, :attachments)
+    id_of = Map.new(named, fn {path, id} -> {Crypto.hmac_field(filter_key, path), id} end)
+
+    held =
+      if id_of == %{} do
+        []
+      else
+        Engram.Repo.with_tenant!(user.id, fn ->
+          Engram.Repo.all(
+            from(a in Engram.Attachments.scoped_live(user, vault_id),
+              where: a.path_hmac in ^Map.keys(id_of),
+              where: ^here(),
+              select: a.path_hmac
+            )
+          )
+        end)
+      end
+
+    id_of |> Map.drop(held) |> Map.values()
   end
 
   # A row found by its stored path key is at that path unless it is current
