@@ -37,6 +37,10 @@ defmodule Engram.Notes.Frontmatter do
   value cannot be JSON-encoded are dropped from `order`/`values` and reported
   in `degraded` (a list of `%{key, line, snippet}`) instead.
 
+  A number we would write with other characters (`01234`, `1.10`, `+5`) is
+  text: its source, as typed. For a postcode, a phone number or a version
+  those characters are the value (#3392).
+
   Returns `:error` only when the block is not YAML-map-shaped at all (whole
   block failure), never for a single bad key.
   """
@@ -93,14 +97,15 @@ defmodule Engram.Notes.Frontmatter do
   # The block's top-level entries in source order, repeats included, and the
   # keys that cannot name a property (null, a list or map, or `1` beside
   # `"1"`: two YAML keys, one property name).
-  @spec read_yaml(String.t()) :: {:ok, [map()], [term()]} | :error
-  defp read_yaml(block) when byte_size(block) > @yaml_max_bytes, do: :error
+  @spec read_yaml(String.t(), :as_typed | :by_value) :: {:ok, [map()], [term()]} | :error
+  defp read_yaml(block, numbers \\ :as_typed)
+  defp read_yaml(block, _numbers) when byte_size(block) > @yaml_max_bytes, do: :error
 
-  defp read_yaml(block) do
+  defp read_yaml(block, numbers) do
     case not flow_alias?(block) and yaml_documents(block) do
       [] -> {:ok, [], []}
       [{:yamerl_doc, {:yamerl_null, _, _, _}}] -> {:ok, [], []}
-      [{:yamerl_doc, {:yamerl_map, _, _, _, pairs}}] -> read_pairs(pairs, block)
+      [{:yamerl_doc, {:yamerl_map, _, _, _, pairs}}] -> read_pairs(pairs, block, numbers)
       # Not a map, or several documents (`...`): one of them would be lost.
       _ -> :error
     end
@@ -127,14 +132,14 @@ defmodule Engram.Notes.Frontmatter do
     _, _ -> :error
   end
 
-  defp read_pairs(pairs, block) do
+  defp read_pairs(pairs, block, numbers) do
     lines = source_lines(block)
 
     # Not one odd key: its name would hold a value, and names are stored in
     # the plaintext `parse_reason`.
     if joined_key?(pairs, lines),
       do: :error,
-      else: read_keys(pairs, lines)
+      else: read_keys(pairs, lines, if(numbers == :as_typed, do: lines))
   end
 
   # Codepoints by line and column: each key is looked up in O(its length).
@@ -146,7 +151,8 @@ defmodule Engram.Notes.Frontmatter do
     |> List.to_tuple()
   end
 
-  defp read_keys(pairs, lines) do
+  # `spelled`: the lines numbers are read back from, nil for their values alone.
+  defp read_keys(pairs, lines, spelled) do
     {entries, odd} =
       Enum.reduce(pairs, {[], []}, fn {key, value}, {entries, odd} ->
         case key_name(key, lines) do
@@ -159,7 +165,7 @@ defmodule Engram.Notes.Frontmatter do
             entry = %{
               key: name,
               term: term(key),
-              value: term(value),
+              value: term(value, spelled),
               line: at[:line],
               column: at[:column]
             }
@@ -233,14 +239,28 @@ defmodule Engram.Notes.Frontmatter do
 
   # A yamerl node as a plain term, as YamlElixir maps it (the first of a
   # repeated key wins), except that `<<` keeps its name: YamlElixir numbers
-  # it (`<<17`), a new name on every parse.
-  defp term({:yamerl_null, _, _, _}), do: nil
-  defp term({:yamerl_seq, _, _, _, items, _count}), do: Enum.map(items, &term/1)
+  # it (`<<17`), a new name on every parse. Given the source lines, a number
+  # we would write with other characters is its source as text.
+  defp term(node, lines \\ nil)
+  defp term({:yamerl_null, _, _, _}, _lines), do: nil
 
-  defp term({:yamerl_map, _, _, _, pairs}),
-    do: Enum.reduce(pairs, %{}, fn {k, v}, map -> Map.put_new(map, term(k), term(v)) end)
+  defp term({:yamerl_seq, _, _, _, items, _count}, lines),
+    do: Enum.map(items, &term(&1, lines))
 
-  defp term({_type, _, _, _, value}), do: value
+  defp term({:yamerl_map, _, _, _, pairs}, lines) do
+    Enum.reduce(pairs, %{}, fn {k, v}, map ->
+      Map.put_new(map, term(k, lines), term(v, lines))
+    end)
+  end
+
+  defp term({type, _, _, at, value}, lines)
+       when is_tuple(lines) and type in [:yamerl_int, :yamerl_float] do
+    source = source_word(lines, at, [" ", "\t", ",", "]", "}", ":"])
+    # Not a number's start: the node is placed at its tag, not at its text.
+    if source == to_string(value) or not (source =~ ~r/\A[-+.\d]/), do: value, else: source
+  end
+
+  defp term({_type, _, _, _, value}, _lines), do: value
 
   # Each property once: the first of a repeated key wins, as in `term/1`.
   defp properties(entries) do
@@ -251,8 +271,18 @@ defmodule Engram.Notes.Frontmatter do
 
   # The yamerl path: the reference semantics, and the fallback.
   @doc false
-  def parse_yaml(block) when is_binary(block) do
-    with {:ok, entries, odd} <- read_yaml(block) do
+  def parse_yaml(block) when is_binary(block), do: parse_nodes(block, :as_typed)
+
+  @doc """
+  `parse/1` with every number as its value, however typed: `1.10` is 1.1. How a
+  save read it before #3392, so what the state of an older note can hold.
+  Always yamerl, so for a check of a few notes.
+  """
+  @spec parse_by_value(String.t()) :: parse_result()
+  def parse_by_value(block) when is_binary(block), do: parse_nodes(block, :by_value)
+
+  defp parse_nodes(block, numbers) do
+    with {:ok, entries, odd} <- read_yaml(block, numbers) do
       {entries, values, bad} = properties(entries)
       {degraded, good} = Enum.split_with(entries, &(&1.key in bad))
 

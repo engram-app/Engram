@@ -31,6 +31,12 @@ A key missing from `frontmatter_order` is never written back, so a second readin
 - A number or boolean key is a property named by its source spelling (`1.50`). A null, list or map key, `1` beside `"1"`, or a second YAML document (`...`) keeps the whole block as text. So do two shapes yamerl misreads: `date:2024` above `b: 1` (it joins them into one key, at any depth, also across a blank line) and an alias of a flow collection (`a: &x [p, q]`, `b: *x` reads `b` as `p`).
 - A stored value with no place in the order is a lost property's last copy: a save that lacks it keeps it (`CrdtBridge.apply_frontmatter`). A key IN the order and missing from the text is a real delete. Compaction rebuilds from text, so it still drops these.
 
+## A number typed another way is text (#3392)
+A plain number whose characters we would not write back (`01234`, `1.10`, `+5`, `1e3`, `.5`, `1000.0`) is read as text, its source, at any depth, and is then written quoted (`'01234'`). For a postcode, a phone number or a version the characters are the value. Decided by Todd 2026-12-27: kept as typed, although a number filter then skips it (`4.50` is text, `4.5` is a number).
+- The rule is one comparison, "the source is what the emitter writes for this value", in each reader: `yaml.rs` (integers; floats go to yamerl), `Frontmatter.term/2`, and `keepNumbersAsTyped` in the web app's `frontmatter-codec.ts`. One list of cases is in the tests of each.
+- The quotes make the note safe for a client that does not have the rule yet.
+- State written before this can hold 1.1 for a stored `1.10`. `Frontmatter.parse_by_value/1` reads that way, so the drift audit still calls such a note `frontmatter_lost_number_text`.
+
 ## Cost of a format-only change
 A pass over a note whose text changed only in frontmatter format sends nothing to Voyage: body chunk fingerprints exclude byte offsets, and the raw frontmatter chunk is keyword-only (BM25, computed locally). The properties-only dense chunk reads parsed values, so it is unchanged too. Pinned by "a frontmatter format-only change" in `test/engram/indexing_chunk_reuse_test.exs`.
 

@@ -69,6 +69,54 @@ defmodule Engram.Notes.FrontmatterTest do
       assert Frontmatter.parse("") == {:ok, [], %{}, []}
     end
 
+    # For a postcode, a phone number or a version the characters are the value.
+    # `parse_yaml/1` too: the native rules answer only some of these.
+    for typed <- ~w(01234 0044123 007 -0 +5 1.10 4.50 1.00 -2.50 1e3 .5 5. 0x1F 0o17 1000.0
+                    3.14159265358979323846 00000000000000000000123) do
+      test "a number typed as #{typed} keeps every character" do
+        typed = unquote(typed)
+
+        for parse <- [&Frontmatter.parse/1, &Frontmatter.parse_yaml/1],
+            {block, want} <- [
+              {"v: #{typed}\n", typed},
+              {"v: #{typed} # c\n", typed},
+              {"v: [#{typed}, x]\n", [typed, "x"]},
+              {"v:\n  - #{typed}\n", [typed]},
+              {"v:\n  n: #{typed}\n", %{"n" => typed}},
+              {"v: {n: #{typed}}\n", %{"n" => typed}},
+              {"v:\n  #{typed}: x\n", %{typed => "x"}}
+            ] do
+          assert {:ok, ["v"], %{"v" => json}, []} = parse.(block)
+          assert Jason.decode!(json) == want, block
+          # And on every later save.
+          again = Frontmatter.emit(["v"], %{"v" => json})
+          assert parse.(again) == {:ok, ["v"], %{"v" => json}, []}, again
+        end
+      end
+    end
+
+    test "a number we write as typed stays a number" do
+      for typed <- ~w(0 7 -12 1.5 -1.5 1.0 0.25 1.0e3 12345678901234567890) do
+        for parse <- [&Frontmatter.parse/1, &Frontmatter.parse_yaml/1] do
+          assert parse.("v: #{typed}\n") == {:ok, ["v"], %{"v" => typed}, []}
+        end
+
+        assert Frontmatter.emit(["v"], %{"v" => typed}) == "v: #{typed}\n"
+      end
+    end
+
+    test "a tagged number and an alias of one still read" do
+      assert {:ok, ["a", "b"], %{"a" => ~s("007"), "b" => ~s("007")}, []} =
+               Frontmatter.parse("a: &x 007\nb: *x\n")
+
+      assert {:ok, ["a"], %{"a" => _}, []} = Frontmatter.parse("a: !!int 7\n")
+    end
+
+    test "parse_by_value/1 reads the number, however typed" do
+      assert Frontmatter.parse_by_value("a: 1.10\nb: 007\n") ==
+               {:ok, ["a", "b"], %{"a" => "1.1", "b" => "7"}, []}
+    end
+
     test "malformed yaml returns :error" do
       assert Frontmatter.parse("title: : : broken\n  - bad indent\n") == :error
     end

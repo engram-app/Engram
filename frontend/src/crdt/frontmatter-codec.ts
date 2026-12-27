@@ -6,7 +6,7 @@
 // of the Rust fence rule (native/engram_core/src/frontmatter.rs); the fixture
 // table native/engram_core/fixtures/frontmatter_fence.json pins both. (The
 // plugin's copy still opens only on LF: a follow-up there.)
-import { isMap, isNode, isScalar, parseDocument } from "yaml";
+import { type Document, isMap, isNode, isScalar, parseDocument, visit } from "yaml";
 import type { FrontmatterEmit } from "../lib/engram-core";
 
 const FENCE = "---";
@@ -24,13 +24,46 @@ function sortDeep(v: unknown): unknown {
 	return v;
 }
 
-/** A float's JSON, still a float to the emitter: `1.0` never becomes `1`. */
-function floatJson(n: number): string {
+/** A float as the emitter writes it (`erlang_float`, native/engram_core/src/
+ *  frontmatter_emit.rs; frontmatter-codec.test.ts holds the two together):
+ *  the shortest digits, as a decimal or with an exponent, whichever is
+ *  shorter. Still a float when read again: `1.0` never becomes `1`. */
+function floatText(n: number): string {
 	if (!Number.isFinite(n)) {
 		return "null";
 	}
-	const text = Object.is(n, -0) ? "-0" : String(n);
-	return /[.e]/.test(text) ? text : `${text}.0`;
+	const sign = n < 0 || Object.is(n, -0) ? "-" : "";
+	const [mantissa = "0", power = "0"] = Math.abs(n).toExponential().split("e");
+	const digits = mantissa.replace(".", "");
+	const exponent = Number(power);
+	const scientific = `${digits[0]}.${digits.slice(1) || "0"}e${exponent}`;
+	const point = exponent + 1;
+	let decimal = `${digits.slice(0, point)}.${digits.slice(point)}`;
+	if (point <= 0) {
+		decimal = `0.${"0".repeat(-point)}${digits}`;
+	} else if (point >= digits.length) {
+		decimal = `${digits.padEnd(point, "0")}.0`;
+	}
+	const wholeAndBig = Number.isInteger(n) && Math.abs(n) >= 2 ** 53;
+	return sign + (wholeAndBig || scientific.length < decimal.length ? scientific : decimal);
+}
+
+/** A number the emitter would write with other characters (`01234`, `1.10`,
+ *  `+5`) becomes text, its source: for a postcode or a version those are the
+ *  value (#3392). Same rule as the backend's `Frontmatter.parse/1`. */
+function keepNumbersAsTyped(doc: Document.Parsed): void {
+	visit(doc, {
+		Scalar(_key, node) {
+			const { value, source } = node;
+			if (source === undefined || (typeof value !== "bigint" && typeof value !== "number")) {
+				return;
+			}
+			const written = typeof value === "bigint" ? value.toString() : floatText(value);
+			if (written !== source) {
+				node.value = source;
+			}
+		},
+	});
 }
 
 /** JSON for a value `parseDocument` read with `intAsBigInt`: an integer is a
@@ -40,7 +73,7 @@ function toJson(v: unknown): string {
 		return v.toString();
 	}
 	if (typeof v === "number") {
-		return floatJson(v);
+		return floatText(v);
 	}
 	if (Array.isArray(v)) {
 		return `[${v.map(toJson).join(",")}]`;
@@ -115,6 +148,7 @@ export function parseFrontmatter(fmBlock: string): ParsedFrontmatter | null {
 	if (doc.errors.length > 0 || !isMap(doc.contents)) {
 		return null;
 	}
+	keepNumbersAsTyped(doc);
 	const entries: [string, string][] = [];
 	try {
 		for (const { key, value } of doc.contents.items) {

@@ -328,11 +328,11 @@ defmodule Engram.Notes.PropertyCopiesTest do
 
         for {name, from, to, want} <- [
               {"another", "r: plain", "r: new", [{"p", ".5"}, {"q", "a\t#x"}, {"r", "new"}]},
-              {"this", "p: .5", "p: .7", [{"p", 0.7}, {"q", "a\t#x"}, {"r", "plain"}]},
+              {"this", "p: .5", "p: .7", [{"p", ".7"}, {"q", "a\t#x"}, {"r", "plain"}]},
               {"quoted", "p: .5", "p: '.7'", [{"p", ".7"}, {"q", "a\t#x"}, {"r", "plain"}]},
               {"removed", "p: .5\n", "", [{"q", "a\t#x"}, {"r", "plain"}]},
               {"added", "p: .5", "n: .5\np: .5",
-               [{"n", 0.5}, {"p", ".5"}, {"q", "a\t#x"}, {"r", "plain"}]},
+               [{"n", ".5"}, {"p", ".5"}, {"q", "a\t#x"}, {"r", "plain"}]},
               {"order", "p: .5\nq: a\t#x\n", "q: a\t#x\np: .5\n",
                [{"q", "a\t#x"}, {"p", ".5"}, {"r", "plain"}]}
             ] do
@@ -380,7 +380,8 @@ defmodule Engram.Notes.PropertyCopiesTest do
   end
 
   # Its text is no longer what the server serves, so nothing says it was left
-  # alone: the bare value is read as YAML reads it. A version check refuses it.
+  # alone. A bare `.5` is read as typed all the same (#3392), so nothing is lost.
+  # A version check refuses the write.
   test "a client that read before the last save", %{user: u, vault: v} do
     {id, old} = old!(u, v, "V.md", [{"p", ".5"}])
     {:ok, %{content_hash: base}} = Notes.get_note(u, v, "V.md")
@@ -394,7 +395,7 @@ defmodule Engram.Notes.PropertyCopiesTest do
 
     assert held(u, id) == [{"p", ".5"}]
     {:ok, _} = Notes.upsert_note(u, v, late, actor: "api")
-    assert held(u, id) == [{"p", 0.5}]
+    assert held(u, id) == [{"p", ".5"}]
   end
 
   # `doc`: the state's own text. `old`: what is stored and served instead.
@@ -712,8 +713,8 @@ defmodule Engram.Notes.PropertyCopiesTest do
   end
 
   # With an edit waiting in the update log, reads serve the state's own text.
-  # Taking the quotes away from that is the client's change.
-  test "quotes the client was served and removed stay removed", %{user: u, vault: v} do
+  # A number typed without the quotes we served is still its characters.
+  test "quotes the client was served and removed change no value", %{user: u, vault: v} do
     for door <- [:rest, :mcp, :rest_no_hash] do
       path = "T/#{door}.md"
       {id, _old} = old!(u, v, path, [{"p", ".5"}, {"q", "x"}])
@@ -727,7 +728,7 @@ defmodule Engram.Notes.PropertyCopiesTest do
         do: mcp!(u, v, "write_note", args),
         else: assert({:ok, _} = Notes.upsert_note(u, v, args, actor: "api"))
 
-      assert {door, held(u, id)} == {door, [{"p", 0.5}, {"q", "x"}]}
+      assert {door, held(u, id)} == {door, [{"p", ".5"}, {"q", "x"}]}
     end
   end
 
@@ -751,9 +752,9 @@ defmodule Engram.Notes.PropertyCopiesTest do
   end
 
   # An agent may write again without a read, with the hash its write returned.
-  # Its own text would now turn the kept property into a number.
+  # Its own text would now cut the kept property at the `#`.
   test "write_note returns no hash when the note kept another value", %{user: u, vault: v} do
-    {id, old} = old!(u, v, "W.md", [{"p", ".5"}])
+    {id, old} = old!(u, v, "W.md", [{"p", "a\t#x"}])
     {:ok, %{content_hash: base}} = Notes.get_note(u, v, "W.md")
 
     write = fn text, base ->
@@ -768,16 +769,16 @@ defmodule Engram.Notes.PropertyCopiesTest do
     assert said =~ "another value than in the text you sent. Read it with read_notes"
     refute Map.has_key?(reply, "content_hash")
     assert {:error, _} = write.(old <> "second\n", reply["content_hash"])
-    assert held(u, id) == [{"p", ".5"}]
+    assert held(u, id) == [{"p", "a\t#x"}]
 
     {:ok, %{content: now, content_hash: base}} = Notes.get_note(u, v, "W.md")
     {:ok, _, reply} = write.(now <> "second\n", base)
     # Only spelled another way (`"x"` is stored as `x`): the hash is there.
     {:ok, _, reply} = write.(now <> "third\n", reply["content_hash"])
-    respelled = String.replace(now, "p: '.5'", ~s(p: ".5"))
+    respelled = String.replace(now, "p: 'a\t#x'", ~s(p: "a\t#x"))
     {:ok, _, reply} = write.(respelled <> "fourth\n", reply["content_hash"])
     assert is_binary(reply["content_hash"])
-    assert held(u, id) == [{"p", ".5"}]
+    assert held(u, id) == [{"p", "a\t#x"}]
   end
 
   # The open loss: REST returns the hash all the same, so a client can write its
@@ -801,7 +802,7 @@ defmodule Engram.Notes.PropertyCopiesTest do
       assert kept(u, id) == [old]
 
       {:ok, _} = write.(old <> "first\nsecond\n", first.content_hash)
-      assert held(u, id) == [{"p", 0.5}, {"q", "a"}]
+      assert held(u, id) == [{"p", ".5"}, {"q", "a"}]
       assert kept(u, id) == [old]
     end
   end

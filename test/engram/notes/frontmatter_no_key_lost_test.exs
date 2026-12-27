@@ -63,6 +63,16 @@ defmodule Engram.Notes.FrontmatterNoKeyLostTest do
     end
   end
 
+  # #3392: `zip: 01234` was saved as 1234.
+  test "a number keeps its characters through this save and the next" do
+    doc = ingested(note("zip: 01234\nphone: 0044123\nver: 1.10\nn: 3\n"))
+    shown = CrdtBridge.project_doc(doc)
+    assert shown == note("zip: '01234'\nphone: '0044123'\nver: '1.10'\n'n': 3\n")
+
+    :ok = CrdtBridge.ingest_plaintext(doc, String.replace(shown, "'n': 3", "'n': 4"))
+    assert CrdtBridge.project_doc(doc) == String.replace(shown, "'n': 3", "'n': 4")
+  end
+
   test "both parsers read the same keys" do
     for {block, keys} <- @blocks do
       assert {:ok, ^keys, values, []} = Frontmatter.parse(block)
