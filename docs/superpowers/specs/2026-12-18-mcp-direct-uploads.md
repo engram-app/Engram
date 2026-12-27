@@ -397,6 +397,9 @@ decision with its own data.
   "staged_unavailable", reason: "disabled" | "busy" | "budget" | "too_large", use:
   "<parts protocol URL>"}`; internally it is the existing `{:format_unsupported,
   why}`, mapped by the staged controller to an answer an agent can act on.
+  A small file (section 8) has its own queue: when its oldest waiting seal
+  is over 120 s old, start answers `503 {error: "sealing_busy"}` with
+  `Retry-After: 30`, opens nothing and names no other route.
 - **Budget**: staged sessions are `format = 3` session rows, so the
   existing `sum(size_bytes) ... WHERE format = 3 AND inserted_at > now() -
   1 hour` term in `capacity/2` counts them, under the same lock. One
@@ -459,7 +462,9 @@ decision with its own data.
 > and 7. The cost is that a small file is readable only after its seal job.
 >
 > Deploys: a worker on an older release does not run this queue, so uploads
-> accepted by a new web node wait until the new worker is up. After a rollback
+> accepted by a new web node wait until the new worker is up. Once the oldest
+> has waited 120 s, new small starts answer `503 sealing_busy` until the queue
+> drains (section 7). After a rollback
 > such jobs stay queued and the session expires (24 h); the path keeps its old
 > file. The text below is the original reasoning.
 

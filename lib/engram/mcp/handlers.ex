@@ -1049,7 +1049,7 @@ defmodule Engram.MCP.Handlers do
           409 staged_unavailable, or a network error reaching the storage host:
           DELETE any open session and use the fallback for the file's size below.
 
-        FALLBACK only, when direct to storage is refused or unreachable:
+        FALLBACK only, for the cases above that name it (never for 503 sealing_busy):
 
         """
       else
