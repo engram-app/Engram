@@ -1,7 +1,7 @@
 defmodule Engram.Notes.VaultScanCache do
   @moduledoc """
   Whole-vault aggregates (tag list, type list, folder counts, attachment
-  folders) keyed on the vault's `change_seq`.
+  folders) and the last long `list_folder` listing, keyed on the vault's `change_seq`.
 
   These reads group or decrypt every live row of a vault, while their answer
   only moves when a note, attachment or folder row does, and every such write

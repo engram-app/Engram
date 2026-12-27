@@ -21,8 +21,8 @@ defmodule Engram.MCP.Handlers do
     VaultIndex
   }
 
-  alias Engram.{Notes, Pager, Repo, Search}
-  alias Engram.Notes.{Frontmatter, FrontmatterEdit, TitleHeading}
+  alias Engram.{Notes, Pager, Repo, Search, Vaults}
+  alias Engram.Notes.{Frontmatter, FrontmatterEdit, TitleHeading, VaultScanCache}
   alias Engram.Workers.EmbedNote
   alias EngramWeb.Endpoint
 
@@ -326,7 +326,7 @@ defmodule Engram.MCP.Handlers do
     do: folder_overview(user, vault, args["folder"] || "")
 
   def handle("list_folder", user, vault, args) do
-    folder = args["folder"] || ""
+    folder = Rows.normalize(args["folder"] || "")
     recursive? = args["recursive"] || false
 
     # Attachments come first (by id), then the subfolders (by a hash of their
@@ -2230,15 +2230,8 @@ defmodule Engram.MCP.Handlers do
   # `[{cursor key, entry}]` past `after_key`, and the key to go on after when
   # these are not all. The subfolders are read once the attachments are through.
   defp extras_after(user, vault, folder, recursive?, {:folder, hash}) do
-    with {:ok, rows} <- subfolders(user, vault, folder, recursive?) do
-      folders =
-        for f <- rows,
-            key = NotesPage.hash(f["folder"]),
-            key > hash,
-            do: {{:folder, key}, f}
-
-      {:ok, Enum.sort_by(folders, &elem(&1, 0)), nil}
-    end
+    with {:ok, folders} <- paged_subfolders(user, vault, folder, recursive?),
+         do: {:ok, Enum.drop_while(folders, fn {{:folder, key}, _} -> key <= hash end), nil}
   end
 
   defp extras_after(user, vault, folder, recursive?, after_key) do
@@ -2413,20 +2406,37 @@ defmodule Engram.MCP.Handlers do
       counts = Map.new(counted, &{&1.folder || "", &1.count})
       paths = Map.keys(counts) ++ attachment_folders
 
-      {:ok, Enum.reduce(paths, counts, &put_with_ancestors/2)}
+      {:ok, Enum.reduce(paths, counts, &Rows.put_with_ancestors(&2, &1))}
     end
   end
 
-  # Climbs only to the first folder already there (its own ancestors are added
-  # on its own turn), so the whole map costs one step per folder, not one per
-  # folder and depth: this runs on every call, cached reads or not.
-  defp put_with_ancestors("", counts), do: counts
+  # `subfolders/4` as `[{cursor key, row}]` in cursor order. A listing too long
+  # for one reply is kept until the vault's next write, so its later pages do
+  # not read the folder again. One per vault, the last one read
+  # (`VaultScanCache`). The seq is read before the rows: they are never older.
+  # The whole vault is not kept twice: `all_folders/2` caches its own reads.
+  defp paged_subfolders(user, vault, folder, recursive?) do
+    seq = Repo.with_tenant!(user.id, fn -> Vaults.raw_current_seq(vault.id) end)
 
-  defp put_with_ancestors(path, counts) do
-    counts = Map.put_new(counts, path, 0)
-    parent = Rows.parent_path(path)
+    case VaultScanCache.get(vault.id, seq, :long_listing) do
+      {:ok, {^folder, ^recursive?, folders}} ->
+        {:ok, folders}
 
-    if is_map_key(counts, parent), do: counts, else: put_with_ancestors(parent, counts)
+      _ ->
+        with {:ok, rows} <- subfolders(user, vault, folder, recursive?) do
+          folders =
+            rows
+            |> Enum.map(&{{:folder, NotesPage.hash(&1["folder"])}, &1})
+            |> Enum.sort_by(&elem(&1, 0))
+
+          {_page, cut} = Page.take(folders, 0, &extra_bytes/1)
+
+          if cut && not (recursive? and folder == ""),
+            do: VaultScanCache.put(vault.id, seq, :long_listing, {folder, recursive?, folders})
+
+          {:ok, folders}
+        end
+    end
   end
 
   # The subfolders `list_folder` shows: the direct ones, or every one below
@@ -2444,7 +2454,7 @@ defmodule Engram.MCP.Handlers do
   # `all_folders/2` for `folder` and below: only its subtree is read. The root
   # is the whole vault.
   defp folders_in(user, vault, folder) do
-    if String.trim(folder, "/") != "" and Rows.explicit_reads?(),
+    if folder != "" and Rows.explicit_reads?(),
       do: Children.tree(user, vault, folder),
       else: all_folders(user, vault)
   end

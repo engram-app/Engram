@@ -130,23 +130,85 @@ defmodule Engram.Folders.ChildrenTest do
     end
   end
 
-  # The row count of each statement one `list_folder` of `Small` runs. A
-  # handler runs in the process that queried, so only this test's are taken.
+  for {kind, args} <- [direct: %{}, recursive: %{"recursive" => true}] do
+    test "a later page of a long #{kind} listing does not read the folder again", ctx do
+      %{user: u, vault: v} = ctx
+      args = Map.put(unquote(Macro.escape(args)), "folder", "Long")
+      # Long names: 300 rows are over one reply's 40,000 bytes.
+      name = fn i -> "Long/#{String.duplicate("n", 120)}#{i}" end
+      {:ok, _} = Folders.create_markers(u, v, for(i <- 1..300, do: name.(i)))
+
+      {{:ok, _, first}, _} = recorded(fn -> Handlers.handle("list_folder", u, v, args) end)
+      assert is_binary(first["next_cursor"])
+      next = Map.put(args, "cursor", first["next_cursor"])
+      {{:ok, _, second}, read} = recorded(fn -> Handlers.handle("list_folder", u, v, next) end)
+
+      assert second["folders"] != []
+      assert read |> Enum.filter(&is_integer/1) |> Enum.sum() < 50, inspect(read)
+
+      # A write between pages is seen: the kept listing is for its seq only.
+      {:ok, _} = Folders.create_markers(u, v, for(i <- 301..320, do: name.(i)))
+      paths = MapSet.new(first["folders"] ++ rest(u, v, args, first), & &1["folder"])
+      assert MapSet.size(paths) > 300
+    end
+  end
+
+  defp rest(_user, _vault, _args, %{"next_cursor" => nil}), do: []
+
+  defp rest(user, vault, args, %{"next_cursor" => cursor}) do
+    {:ok, _, page} = Handlers.handle("list_folder", user, vault, Map.put(args, "cursor", cursor))
+    page["folders"] ++ rest(user, vault, args, page)
+  end
+
+  test "slashes around a folder's name change nothing", %{user: u, vault: v} do
+    note!(u, v, "A/B/c.md")
+
+    for folder <- ["A", "A/", "/A"], recursive? <- [false, true] do
+      args = %{"folder" => folder, "recursive" => recursive?}
+      {:ok, _, %{"folders" => folders}} = Handlers.handle("list_folder", u, v, args)
+
+      assert {folder, recursive?, folders} ==
+               {folder, recursive?, [%{"folder" => "A/B", "count" => 1}]}
+    end
+  end
+
+  test "a user loaded before their first upload sees its folder" do
+    before = insert(:user)
+    vault = insert(:vault, user: before)
+    assert before.encrypted_dek == nil
+    {:ok, user} = Engram.Crypto.ensure_user_dek(before)
+    file!(user, vault, "Pics/a.png")
+
+    assert Children.counts(before, vault, "") == {:ok, %{"Pics" => 0}}
+    assert Children.tree(before, vault, "Pics") == {:ok, %{"Pics" => 0}}
+  end
+
+  # The row count of each statement one `list_folder` of `Small` runs.
   defp rows_returned(user, vault, args) do
+    {{:ok, _, %{"folders" => folders}}, rows} =
+      recorded(fn ->
+        Handlers.handle("list_folder", user, vault, Map.put(args, "folder", "Small"))
+      end)
+
+    assert folders == [%{"folder" => "Small/Sub", "count" => 1}]
+    rows
+  end
+
+  # `fun`'s result and the row count of each statement it ran. A handler runs
+  # in the process that queried, so only this test's are taken.
+  defp recorded(fun) do
     me = self()
     id = "children-test-#{System.unique_integer([:positive])}"
     :telemetry.attach(id, [:engram, :repo, :query], &__MODULE__.forward/4, me)
 
-    try do
-      {:ok, _, %{"folders" => folders}} =
-        Handlers.handle("list_folder", user, vault, Map.put(args, "folder", "Small"))
+    result =
+      try do
+        fun.()
+      after
+        :telemetry.detach(id)
+      end
 
-      assert folders == [%{"folder" => "Small/Sub", "count" => 1}]
-    after
-      :telemetry.detach(id)
-    end
-
-    drain([])
+    {result, drain([])}
   end
 
   def forward(_event, _measurements, meta, pid) do

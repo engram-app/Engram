@@ -235,6 +235,28 @@ defmodule Engram.Attachments.LocationTest do
     assert Enum.any?(live(v), &(&1.id == att.id))
   end
 
+  # The batch lookup's holder rule. On the ids, not on `match_digests/3`,
+  # whose answer for two rows at one path depends on their order.
+  test "a batch lookup finds the file that holds the path, not the one shown there",
+       %{user: u, vault: v} do
+    other = put_att(u, v, "C/z.png", "other file")
+    {:ok, fk} = Engram.Crypto.dek_filter_key(u)
+
+    Repo.query!(
+      "UPDATE attachments SET path_hmac = $2, folder_ref_stamp = NULL WHERE id = $1",
+      [Ecto.UUID.dump!(other.id), Engram.Crypto.hmac_field(fk, "B/x.png")]
+    )
+
+    at = Engram.Attachments.Location.at_any(u, fk, v.id, ["B/x.png"], true)
+
+    ids =
+      Repo.with_tenant!(u.id, fn ->
+        Repo.all(from(a in Attachments.scoped_live(u, v.id), where: ^at, select: a.id))
+      end)
+
+    assert ids == [other.id]
+  end
+
   test "a client older than S4 is told to move it; the S4 plugin is not",
        %{user: u, vault: v, cursor: cursor} do
     assert feed(u, v, cursor) == [{"A/x.png", true}, {"B/x.png", false}]

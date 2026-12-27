@@ -2,7 +2,8 @@ defmodule Engram.Folders.Children do
   @moduledoc """
   The folders in one folder, with the notes directly in each: what
   `list_folder` shows. `counts/3` reads the folder's own children, `tree/3`
-  its whole subtree; neither reads the rest of the vault's folders or notes. The whole-vault listing it replaces there
+  its whole subtree; neither reads the rest of the vault's folders or notes.
+  The whole-vault listing it replaces there
   (`Engram.Notes.list_folders_with_counts/2`) recounts every note after any
   write, which took seconds on a cold cache (prod 2026-12-27).
 
@@ -15,6 +16,7 @@ defmodule Engram.Folders.Children do
 
   alias Engram.{Attachments, Crypto, Notes, Repo}
   alias Engram.Folders.{Rows, WalkSql}
+  alias Engram.Notes.PathSanitizer
 
   require WalkSql
 
@@ -28,7 +30,8 @@ defmodule Engram.Folders.Children do
   """
   @spec counts(map(), map(), String.t()) ::
           {:ok, %{String.t() => non_neg_integer()}} | {:error, term()}
-  def counts(user, vault, folder), do: with_dek(user, &read(user, vault, normal(folder), &1))
+  def counts(user, vault, folder),
+    do: with_dek(user, &read(&1, vault, Rows.normalize(folder), &2))
 
   @doc """
   `%{path => notes directly inside}` for `folder` (not the root: that is the
@@ -41,13 +44,15 @@ defmodule Engram.Folders.Children do
   """
   @spec tree(map(), map(), String.t()) ::
           {:ok, %{String.t() => non_neg_integer()}} | {:error, term()}
-  def tree(user, vault, folder), do: with_dek(user, &read_tree(user, vault, normal(folder), &1))
+  def tree(user, vault, folder),
+    do: with_dek(user, &read_tree(&1, vault, Rows.normalize(folder), &2))
 
-  defp normal(folder), do: folder |> String.split("/", trim: true) |> Enum.join("/")
-
+  # `fresh_user/1`: a copy loaded before the user's first upload has no DEK.
   defp with_dek(user, fun) do
+    user = Crypto.fresh_user(user)
+
     case Crypto.get_dek(user) do
-      {:ok, dek} -> {:ok, fun.(dek)}
+      {:ok, dek} -> {:ok, fun.(user, dek)}
       {:error, :no_dek} -> {:ok, %{}}
       {:error, _} = error -> error
     end
@@ -78,22 +83,13 @@ defmodule Engram.Folders.Children do
           do: {folder <> below, row.count}
 
     placed = Enum.map(drift, fn {_id, at} -> {at, 1} end) ++ Enum.map(stale, &{&1, 0})
-    inside = for {at, n} <- placed, at == folder or under?(at, folder), do: {at, n}
+    inside = for {at, n} <- placed, at == folder or PathSanitizer.under?(at, folder), do: {at, n}
+
+    above = Rows.parent_path(folder)
 
     Enum.reduce(shown ++ inside, %{}, fn {path, count}, acc ->
-      acc |> Map.update(path, count, &(&1 + count)) |> climb(path, folder)
+      acc |> Rows.put_with_ancestors(path, above) |> Map.update!(path, &(&1 + count))
     end)
-  end
-
-  defp under?(path, folder), do: String.starts_with?(path, folder <> "/")
-
-  # Adds the folders from `path` up to `folder`, stopping at one already there:
-  # its own ancestors were added with it.
-  defp climb(acc, folder, folder), do: acc
-
-  defp climb(acc, path, folder) do
-    parent = Rows.parent_path(path)
-    if is_map_key(acc, parent), do: acc, else: acc |> Map.put(parent, 0) |> climb(parent, folder)
   end
 
   # Unplaced rows are read first: one healed between two reads is then in both,

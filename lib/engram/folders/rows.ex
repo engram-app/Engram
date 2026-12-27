@@ -87,6 +87,23 @@ defmodule Engram.Folders.Rows do
   def parent_path(path), do: Helpers.extract_folder(path)
 
   @doc """
+  `counts` with `path` and the folders above it, up to but without `stop` ("" is
+  the root), each at 0 unless already there. It climbs only to the first folder
+  already there (its own ancestors are added on its own turn), so filling a
+  whole map costs one step per folder, not one per folder and depth.
+  """
+  @spec put_with_ancestors(%{String.t() => integer()}, String.t(), String.t()) ::
+          %{String.t() => integer()}
+  def put_with_ancestors(counts, path, stop \\ "")
+  def put_with_ancestors(counts, stop, stop), do: counts
+
+  def put_with_ancestors(counts, path, stop) do
+    counts = Map.put_new(counts, path, 0)
+    parent = parent_path(path)
+    if is_map_key(counts, parent), do: counts, else: put_with_ancestors(counts, parent, stop)
+  end
+
+  @doc """
   The id of `vault_id`'s root folder row: the vault's own id (S6 step 1,
   Engram#2523). The root row has `parent_id` NULL and the empty name, and
   no children: top-level folders keep `parent_id` NULL. A note at the root
@@ -234,9 +251,12 @@ defmodule Engram.Folders.Rows do
     end
   end
 
-  # "A//B", "/A/" and "A/B/" name the same folders `prefixes/1` walks (it drops
-  # empty segments): key every result by this one form.
-  defp normalize(folder), do: folder |> String.split("/", trim: true) |> Enum.join("/")
+  @doc """
+  The one form of a folder path: "A//B", "/A/" and "A/B/" name the same folders
+  `prefixes/1` walks (it drops empty segments), so key every result by this.
+  """
+  @spec normalize(String.t()) :: String.t()
+  def normalize(folder), do: folder |> String.split("/", trim: true) |> Enum.join("/")
 
   # Both entry points below are `ensure/4` for a set: one code path, set-based.
   defp ensure_set(user, vault_id, targets, stamp? \\ true, cap \\ nil) do

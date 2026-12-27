@@ -186,7 +186,7 @@ defmodule Engram.Cache.Registry do
       pg_channel: "note_counts_changed"
     },
     # {vault_id, what} => {change_seq, a decrypted whole-vault aggregate} (tags,
-    # types, folder counts, attachment folders; Engram.Notes.VaultScanCache).
+    # types, folder counts, attachment folders, last long listing; Engram.Notes.VaultScanCache).
     # Never evicted: every write to a note or attachment row takes a new
     # change_seq, and an entry answers only for the seq it holds, so a write
     # turns every node's copy into a miss at once. The next read replaces it;
