@@ -37,6 +37,7 @@ import uuid
 
 import pytest
 
+from helpers.copy_reasons import copy_reasons, stop_watching, watch_copy_reasons
 from helpers.room_probe import arm_room_starts, read_room_starts
 
 logger = logging.getLogger(__name__)
@@ -122,7 +123,7 @@ async def _ensure_connected(cdp) -> None:
     await cdp.wait_for_stream_connected()
 
 
-async def _cleanup(api_sync, vault, folder: str) -> None:
+async def _cleanup(api_sync, vault, cdp, folder: str) -> None:
     """Delete this test's notes and wait until A has applied every delete.
 
     This file sorts first in tests/crdt/ and the session vault is shared, so
@@ -134,6 +135,9 @@ async def _cleanup(api_sync, vault, folder: str) -> None:
         for n in api_sync.get_manifest().get("notes", [])
         if n.get("id") and n.get("path", "").startswith(folder)
     ]
+    # Engram-obsidian#885: a false conflict copy is left here now and then.
+    if not await watch_copy_reasons(cdp):
+        logger.warning("cold-heal cleanup: copy reasons cannot be recorded")
     for start in range(0, len(ids), 500):
         status = api_sync.batch_delete_notes(ids[start : start + 500])
         assert status < 300, f"cold-heal cleanup: batch-delete returned {status}"
@@ -146,7 +150,12 @@ async def _cleanup(api_sync, vault, folder: str) -> None:
         if not left:
             break
         await asyncio.sleep(1)
-    assert not left, f"cold-heal cleanup: A still holds {len(left)} files in {folder}"
+    reasons = await copy_reasons(cdp)
+    await stop_watching(cdp)
+    assert not left, (
+        f"cold-heal cleanup: A still holds {len(left)} files in {folder}: "
+        f"{[p.name for p in left[:5]]}\n{reasons}"
+    )
     shutil.rmtree(local, ignore_errors=True)
 
 
@@ -225,7 +234,7 @@ async def test_resume_cold_heals_stay_in_room_budget(vault_a, cdp_a, api_sync, c
     finally:
         try:
             await _ensure_connected(cdp_a)
-            await _cleanup(api_sync, vault_a, folder)
+            await _cleanup(api_sync, vault_a, cdp_a, folder)
         except Exception:
             logger.exception("cold-heal cleanup failed; %s residue may leak", folder)
             raise
