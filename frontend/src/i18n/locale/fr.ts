@@ -301,6 +301,7 @@ export default {
 	"Go to Engram": "Va à Engram",
 	"Opening secure checkout…": "Ouverture du processus de paiement sécurisé…",
 	"This payment link is invalid or has expired": "Ce lien de paiement n'est pas valide ou a expiré",
+	"Your current plan": "Ton abonnement actuel",
 	"This payment has already been made": "Ce paiement a déjà été effectué",
 	"This payment was canceled": "Ce paiement a été annulé",
 	"Checkout closed": "Processus de paiement fermé",
@@ -339,7 +340,6 @@ export default {
 	"billed monthly": "Facturation mensuelle",
 	"Your plan": "Ton abonnement",
 	"Most popular": "Le plus populaire",
-	"Your current plan": "Ton abonnement actuel",
 	"You're on this plan": "Tu es sur cet abonnement",
 	Popular: "Populaire",
 	"2,000 notes · 50 AI searches a day · 1 vault":

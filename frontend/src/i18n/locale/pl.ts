@@ -300,6 +300,7 @@ export default {
 	"Opening secure checkout…": "Otwieranie bezpiecznej strony płatności…",
 	"This payment link is invalid or has expired":
 		"Ten link do płatności jest nieprawidłowy lub wygasł",
+	"Your current plan": "Twój aktualny plan",
 	"This payment has already been made": "Ta płatność została już dokonana",
 	"This payment was canceled": "Ta płatność została anulowana",
 	"Checkout closed": "Strona płatności zamknięta",
@@ -338,7 +339,6 @@ export default {
 	"billed monthly": "płatność miesięczna",
 	"Your plan": "Twój plan",
 	"Most popular": "Najpopularniejszy",
-	"Your current plan": "Twój aktualny plan",
 	"You're on this plan": "Jesteś na tym planie",
 	Popular: "Popularny",
 	"2,000 notes · 50 AI searches a day · 1 vault": "2000 notatek · 50 zapytań AI dziennie · 1 sejf",

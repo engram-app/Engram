@@ -304,6 +304,7 @@ export default {
 	"Opening secure checkout…": "Відкриття захищеної сторінки оплати…",
 	"This payment link is invalid or has expired":
 		"Цей посилання для оплати недійсне або закінчилося термін дії",
+	"Your current plan": "Ваш поточний тарифний план",
 	"This payment has already been made": "Цю оплату вже здійснено",
 	"This payment was canceled": "Цю оплату було скасовано",
 	"Checkout closed": "Сторінка оплати закрито",
@@ -342,7 +343,6 @@ export default {
 	"billed monthly": "оплата щомісяця",
 	"Your plan": "Ваш тарифний план",
 	"Most popular": "Найпопулярніший",
-	"Your current plan": "Ваш поточний тарифний план",
 	"You're on this plan": "Ви користуєтеся цим тарифним планом",
 	Popular: "Популярні",
 	"2,000 notes · 50 AI searches a day · 1 vault":

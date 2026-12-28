@@ -284,6 +284,7 @@ export default {
 	"Opening secure checkout…": "Đang mở trang thanh toán an toàn…",
 	"This payment link is invalid or has expired":
 		"Liên kết thanh toán này không hợp lệ hoặc đã hết hạn",
+	"Your current plan": "Gói hiện tại của bạn",
 	"This payment has already been made": "Thanh toán này đã được thực hiện",
 	"This payment was canceled": "Thanh toán này đã bị hủy",
 	"Checkout closed": "Trang thanh toán đã đóng",
@@ -322,7 +323,6 @@ export default {
 	"billed monthly": "Tính phí hàng tháng",
 	"Your plan": "Gói của bạn",
 	"Most popular": "Phổ biến nhất",
-	"Your current plan": "Gói hiện tại của bạn",
 	"You're on this plan": "Bạn đang sử dụng gói này",
 	Popular: "Phổ biến",
 	"2,000 notes · 50 AI searches a day · 1 vault":
