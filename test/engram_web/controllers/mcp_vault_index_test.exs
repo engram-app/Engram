@@ -226,6 +226,18 @@ defmodule EngramWeb.McpVaultIndexTest do
       assert next =~ "with write_note at _index.md."
     end
 
+    test "an index.md is offered to the user, not taken for the index", ctx do
+      note(ctx, "A/Index.md", "A web page")
+      {_, %{"index" => index, "next" => next}} = overview(ctx, %{"folder" => "A"})
+      assert index =~ "A has NO index of its own"
+      refute index =~ "A web page"
+      assert next =~ "0. A/Index.md is there"
+      assert next =~ "move_item it to A/_index.md"
+      {_, %{"next" => next}} = overview(ctx)
+      refute next =~ "is there"
+      assert next =~ "in the language of the notes"
+    end
+
     test "with an index of its own the steps change that note, whatever its spelling", ctx do
       note(ctx, "A/_Index.md", "A rules")
       {_, %{"next" => next}} = overview(ctx, %{"folder" => "A"})

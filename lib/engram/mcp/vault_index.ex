@@ -159,7 +159,7 @@ defmodule Engram.MCP.VaultIndex do
       |> Enum.reject(&(&1 in [nil, ""]))
       |> Enum.join("\n\n")
 
-    next = next_steps(own, index_path(folder))
+    next = next_steps(own, index_path(folder), own == nil && near_index(user, vault, folder))
 
     {:ok, Enum.join([index, text, next], "\n\n"),
      Map.merge(structured, %{"index" => index, "next" => next})}
@@ -241,22 +241,40 @@ defmodule Engram.MCP.VaultIndex do
 
   # Without them ChatGPT saved a list of links, with no rules in it, and told
   # the user it was done.
-  defp next_steps(nil, path) do
+  defp next_steps(nil, path, near) do
     "NOTHING IS SAVED YET. Next:\n" <>
+      convert(near, path) <>
       "1. Read three to five of the notes, then draft #{path}: what belongs here and what does " <>
       "not, how notes are named, tagged and formatted, and links to at most 10 key notes. " <>
+      "Write it in the language of the notes. " <>
       "Write no rule the notes do not show, and do not list every note.\n" <>
       "2. Show the user the whole draft, ask what to change, and STOP. Being asked to set up " <>
       "an index is not a yes to the draft.\n" <>
       "3. When they agree, save it with write_note at #{path}."
   end
 
-  defp next_steps(own, _path) do
+  defp next_steps(own, _path, _near) do
     "NOTHING IS CHANGED YET. Next:\n" <>
       "1. Compare the index with the facts above: what it misses, and what the notes do " <>
       "differently.\n" <>
       "2. Show the user each change you suggest, ask, and STOP.\n" <>
       "3. Make the ones they agree to with edit_note on #{own}."
+  end
+
+  # An `index.md` can be a web page or an old list of links, so it is never taken
+  # for the index: the user says whether it is.
+  defp convert(path, right) when is_binary(path) do
+    "0. #{path} is there, and Engram does not use it as the index. Ask the user whether it " <>
+      "should be. If yes, move_item it to #{right}, call setup_index again and skip the rest. " <>
+      "If no, leave it as it is.\n"
+  end
+
+  defp convert(_none, _right), do: ""
+
+  defp near_index(user, vault, folder) do
+    ~w(index.md Index.md INDEX.md)
+    |> Enum.map(&Path.join(folder, &1))
+    |> Enum.find(&Notes.note_exists?(user, vault, &1))
   end
 
   # ChatGPT saved the index it was asked for as `Index.md`, twice, with the right
