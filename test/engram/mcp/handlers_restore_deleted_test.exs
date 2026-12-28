@@ -54,7 +54,17 @@ defmodule Engram.MCP.HandlersRestoreDeletedTest do
     assert {:ok, _} = Notes.get_note(user, vault, "a.md")
 
     # Idempotent: a second call restores nothing and still succeeds.
-    assert {:ok, _text, %{"notes" => 0}} = restore(user, vault, op)
+    assert {:ok, text, %{"notes" => 0}} = restore(user, vault, op)
+    assert text =~ "Nothing restored"
+    refute text =~ "Restored 0"
+  end
+
+  test "an unknown op id succeeds and says nothing was restored", %{user: user, vault: vault} do
+    assert {:ok, text, %{"notes" => 0, "folders" => 0, "attachments" => 0, "skipped" => []}} =
+             restore(user, vault, Ecto.UUID.generate())
+
+    assert text =~ "Nothing restored"
+    refute text =~ "Restored 0"
   end
 
   test "an absent delete returns no op id", %{user: user, vault: vault} do
@@ -97,6 +107,7 @@ defmodule Engram.MCP.HandlersRestoreDeletedTest do
     assert {:ok, text, %{"notes" => 0, "skipped" => [skip]}} = restore(user, vault, op)
     assert skip == %{"path" => "a.md", "kind" => "note", "reason" => "path_taken"}
     assert text =~ "a.md"
+    refute text =~ "Nothing restored"
   end
 
   test "a malformed op id is an invalid-arguments error", %{user: user, vault: vault} do

@@ -405,6 +405,15 @@ defmodule EngramWeb.McpController do
           "requested" => safe_header_label(version)
         })
 
+      # The same when only the header names it. A later date than ours lands
+      # here by `modern_header?/1`, and complaining about a missing `_meta` key
+      # would hide the versions the client can retry with (#3405).
+      is_nil(version) and is_binary(header) and header not in @supported_protocol_versions ->
+        modern_error(conn, id, -32_022, "Unsupported protocol version", %{
+          "supported" => @supported_protocol_versions,
+          "requested" => safe_header_label(header)
+        })
+
       # The ERA is whatever the client DECLARED, not whatever shape its
       # metadata took. A client can carry modern per-request `_meta` while
       # asking for a revision that has no `resultType` and no caching model;

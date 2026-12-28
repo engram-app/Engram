@@ -36,7 +36,7 @@ defmodule Engram.MCP.HandlersGetNoteTest do
       content = "## Subheading\n\nBody."
       out = Handlers.format_get_note(note(title: "Real Title", tags: [], content: content))
 
-      assert String.starts_with?(out, "# Real Title")
+      assert String.starts_with?(out, "**Title:** Real Title\n")
     end
 
     test "frontmatter without a tags: key still injects inline-derived tags" do
@@ -50,7 +50,7 @@ defmodule Engram.MCP.HandlersGetNoteTest do
       content = "---\ntags:\n  - x\n---\nBody."
       out = Handlers.format_get_note(note(title: "Derived", tags: ["x"], content: content))
 
-      assert String.starts_with?(out, "# Derived")
+      assert String.starts_with?(out, "**Title:** Derived\n")
       refute String.contains?(out, "**Tags:**"), "tags live in frontmatter, not injected"
     end
 
@@ -63,7 +63,7 @@ defmodule Engram.MCP.HandlersGetNoteTest do
       {us, out} =
         :timer.tc(fn -> Handlers.format_get_note(note(title: "T", content: content)) end)
 
-      assert String.starts_with?(out, "# T\n")
+      assert String.starts_with?(out, "**Title:** T\n")
       assert us < 1_000_000, "took #{div(us, 1000)} ms"
     end
 
@@ -74,13 +74,15 @@ defmodule Engram.MCP.HandlersGetNoteTest do
 
     test "a key split across lines is not a key" do
       content = "---\ntitle\n: T\n---\nBody."
-      assert Handlers.format_get_note(note(title: "T", content: content)) =~ ~r/\A# T\n/
+
+      assert Handlers.format_get_note(note(title: "T", content: content)) =~
+               ~r/\A\*\*Title:\*\* T\n/
     end
 
     test "nil tags and nil folder render without crashing" do
       out = Handlers.format_get_note(note(title: "N", tags: nil, folder: nil, content: "plain"))
 
-      assert String.contains?(out, "# N")
+      assert String.contains?(out, "**Title:** N\n")
       assert String.contains?(out, "**Folder:** \n")
       refute String.contains?(out, "**Tags:**")
     end
@@ -89,9 +91,19 @@ defmodule Engram.MCP.HandlersGetNoteTest do
       content = "Just a plain body, no frontmatter."
       out = Handlers.format_get_note(note(title: "Plain", tags: ["x"], content: content))
 
-      assert String.contains?(out, "# Plain")
+      assert String.contains?(out, "**Title:** Plain\n")
       assert String.contains?(out, "**Tags:** x")
       assert String.contains?(out, content)
+    end
+
+    # Text put above the note's own H1: a `# T` line on top showed the heading
+    # twice, and copying the reply into write_note saved the extra one (#3405).
+    test "an H1 below the first line is shown once" do
+      content = "On top.\n# T\n\nBody."
+      out = Handlers.format_get_note(note(title: "T", tags: [], content: content))
+
+      assert String.starts_with?(out, "**Title:** T\n")
+      assert Enum.count(String.split(out, "\n"), &(&1 == "# T")) == 1
     end
 
     test "a frontmatter-less note that opens with an H1 does not get a duplicate injected title" do

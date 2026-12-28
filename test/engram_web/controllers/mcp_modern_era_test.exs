@@ -141,6 +141,24 @@ defmodule EngramWeb.McpModernEraTest do
   end
 
   describe "version errors" do
+    # The header alone, no `_meta`: answered "protocolVersion is required" (#3405).
+    test "an unknown later version in the header only is -32022 too", %{conn: conn} do
+      resp =
+        conn
+        |> put_req_header("mcp-protocol-version", "2099-01-01")
+        |> post("/api/mcp", %{
+          "jsonrpc" => "2.0",
+          "id" => 1,
+          "method" => "initialize",
+          "params" => %{"protocolVersion" => "2099-01-01"}
+        })
+        |> json_response(400)
+
+      assert resp["error"]["code"] == -32_022
+      assert resp["error"]["data"]["supported"] == McpController.supported_protocol_versions()
+      assert resp["error"]["data"]["requested"] == "2099-01-01"
+    end
+
     test "an unsupported version is -32022 naming what we support", %{conn: conn} do
       meta = modern_meta(%{@meta_version => "1900-01-01"})
 
