@@ -24,7 +24,7 @@ const REFUSALS = new Map<string, MsgKey>([
 	],
 	["expired", msg("It was in the trash too long and can't be restored.")],
 	["unavailable", msg("It was in the trash too long and can't be restored.")],
-	["not_found", msg("It is no longer in the trash.")],
+	["not_found", msg("This item is not in the trash.")],
 ]);
 
 function TrashRow({
@@ -38,7 +38,7 @@ function TrashRow({
 	onRestored: () => void;
 }) {
 	const { t, tn, renderedLocale } = useT();
-	const { t: stableT } = useStableT();
+	const { t: tLater } = useStableT();
 	const restore = useRestoreTrashItem();
 	const Icon = item.kind === "note" ? FileText : Paperclip;
 
@@ -52,8 +52,8 @@ function TrashRow({
 		if (err instanceof ApiError && err.status === 402) {
 			return;
 		}
-		notify.error(stableT("Couldn't restore {name}", { name }), {
-			description: stableT(REFUSALS.get(err.message) ?? msg("Try again in a moment.")),
+		notify.error(tLater(msg("Couldn't restore {name}"), { name }), {
+			description: tLater(REFUSALS.get(err.message) ?? msg("Try again in a moment.")),
 		});
 	};
 
@@ -87,7 +87,7 @@ function TrashRow({
 					<time dateTime={item.expires_at}>
 						{left > 1
 							? tn({ one: "{count} day left", other: "{count} days left" }, left)
-							: t("Less than a day left")}
+							: t("Less than 1 day left")}
 					</time>
 				</p>
 			</article>
@@ -99,7 +99,7 @@ function TrashRow({
 					onClick={() =>
 						restore.mutate(item, {
 							onSuccess: () => {
-								notify.success(stableT("Restored {name}", { name }));
+								notify.success(tLater(msg("Restored {name}"), { name }));
 								onRestored();
 							},
 							onError,
@@ -150,7 +150,7 @@ export default function TrashPage() {
 				{trash.data && items.length === 0 && !trash.hasNextPage ? (
 					<section className="flex flex-col items-center gap-3 py-16 text-center">
 						<Trash2 aria-hidden className="size-10 text-muted-foreground" />
-						<p className="text-muted-foreground text-sm">{t("Trash is empty.")}</p>
+						<p className="text-muted-foreground text-sm">{t("There are no deleted items.")}</p>
 					</section>
 				) : (
 					<ul>
@@ -166,10 +166,10 @@ export default function TrashPage() {
 				)}
 				{trash.isError ? (
 					<section role="alert" className="flex flex-col items-start gap-3 py-3">
-						<p className="text-destructive text-sm">{t("Couldn't load your trash.")}</p>
+						<p className="text-destructive text-sm">{t("Couldn't load the deleted items.")}</p>
 						<Button
 							variant="outline"
-							onClick={() => (trash.data ? trash.fetchNextPage() : trash.refetch())}
+							onClick={() => (trash.isFetchNextPageError ? trash.fetchNextPage() : trash.refetch())}
 						>
 							{t("Try again")}
 						</Button>

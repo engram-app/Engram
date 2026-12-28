@@ -1383,20 +1383,22 @@ export default {
 	"Unreadable note": "Catatan tidak terbaca",
 	"Unreadable file": "File tidak terbaca",
 	"Its name can't be read, so it can't be restored here.":
-		"Namanya tidak dapat dibaca, sehingga tidak dapat dipulihkan di sini.",
+		"Namanya tidak dapat dibaca, jadi tidak dapat dipulihkan di sini.",
 	"Deleted {date}": "Dihapus {date}",
-	"Less than a day left": "Kurang dari sehari lagi",
+	"Less than 1 day left": "Kurang dari 1 hari",
 	"Restore {name}": "Pulihkan {name}",
-	"Trash is empty.": "Sampah kosong.",
-	"Couldn't load your trash.": "Tidak dapat memuat sampah Anda.",
+	"There are no deleted items.": "Tidak ada item yang dihapus.",
+	"Couldn't load the deleted items.": "Tidak dapat memuat item yang dihapus.",
 	"Show more": "Tampilkan lebih banyak",
 	"Its old folder already has an item with this name. Rename or move that one first.":
-		"Folder lamanya sudah memiliki item dengan nama ini. Ganti nama atau pindahkan item tersebut terlebih dahulu.",
+		"Folder lamanya sudah memiliki item dengan nama ini. Ubah namanya atau pindahkan item tersebut terlebih dahulu.",
 	"It was in the trash too long and can't be restored.":
-		"File tersebut terlalu lama berada di tempat sampah dan tidak dapat dipulihkan.",
-	"It is no longer in the trash.": "File tersebut tidak lagi berada di tempat sampah.",
+		"Sudah terlalu lama di tempat sampah dan tidak dapat dipulihkan.",
+	"This item is not in the trash.": "Item ini tidak ada di tempat sampah.",
+	"Couldn't restore {name}": "Tidak dapat memulihkan {name}",
 	"Try again in a moment.": "Coba lagi beberapa saat.",
-	"{count} days left": { other: "{count} hari lagi" },
+	"Restored {name}": "Berhasil memulihkan {name}",
+	"{count} days left": { other: "{count} hari tersisa" },
 	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
 		other:
 			"Catatan yang dihapus tetap di sini selama {count} hari. Lampiran mungkin dihapus lebih cepat.",
@@ -1814,8 +1816,10 @@ export default {
 	"Delete {count} items": { other: "Hapus {count} item" },
 	"Delete?": "Hapus?",
 	"Delete {path}?": "Hapus {path}?",
-	"You can restore it from Trash for a limited time.":
-		"Anda dapat memulihkannya dari Tempat Sampah dalam waktu terbatas.",
+	"It stays in the trash for a limited time and can be restored until then.":
+		"Tetap di tempat sampah untuk sementara waktu dan dapat dipulihkan.",
+	"Notes and files stay in the trash for a limited time and can be restored until then.":
+		"Catatan dan berkas tetap ada di tempat sampah untuk sementara waktu dan dapat dipulihkan sampai saat itu.",
 	"Delete {count} items?": { other: "Hapus {count} item?" },
 	"Delete {path}/ and {count} items?": { other: "Hapus {path}/ dan {count} item?" },
 	"{folder} already has a file named {name}": "{folder} sudah memiliki file bernama {name}",

@@ -38,11 +38,12 @@ const post = vi.spyOn(api, "post");
 
 function renderPage() {
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-	return render(
+	render(
 		<QueryClientProvider client={client}>
 			<TrashPage />
 		</QueryClientProvider>,
 	);
+	return client;
 }
 
 const row = async (name: string) => {
@@ -66,7 +67,7 @@ describe("Trash page", () => {
 		expect(note.getByText("27 days left")).toBeInTheDocument();
 		const file = await row("photo.png");
 		expect(file.getByText("Vault root")).toBeInTheDocument();
-		expect(file.getByText("Less than a day left")).toBeInTheDocument();
+		expect(file.getByText("Less than 1 day left")).toBeInTheDocument();
 		// The server's number, not one of ours.
 		expect(screen.getByText(/stay here for 28 days/u)).toBeInTheDocument();
 	});
@@ -124,14 +125,37 @@ describe("Trash page", () => {
 	it("says when the trash is empty", async () => {
 		get.mockResolvedValue(page([]));
 		renderPage();
-		expect(await screen.findByText("Trash is empty.")).toBeInTheDocument();
+		expect(await screen.findByText("There are no deleted items.")).toBeInTheDocument();
 	});
 
 	it("offers a retry when the list cannot be loaded", async () => {
 		get.mockRejectedValueOnce(new Error("down"));
 		renderPage();
-		expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load your trash.");
+		expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't load the deleted items.");
 		fireEvent.click(screen.getByRole("button", { name: "Try again" }));
 		expect(await screen.findByText("Plan")).toBeInTheDocument();
+	});
+
+	it("retries the re-read that failed, not the next page", async () => {
+		get.mockResolvedValue(page([NOTE], "c1"));
+		const client = renderPage();
+		await row("Plan");
+		get.mockRejectedValueOnce(new Error("down")).mockResolvedValue(page([FILE, NOTE], "c1"));
+		await client.invalidateQueries({ queryKey: ["trash"] });
+		get.mockClear();
+		fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+		expect(await screen.findByText("photo.png")).toBeInTheDocument();
+		expect(get.mock.calls).toEqual([["/trash"]]);
+	});
+
+	it("retries the next page when that is what failed", async () => {
+		get.mockResolvedValueOnce(page([NOTE], "c1")).mockRejectedValueOnce(new Error("down"));
+		renderPage();
+		fireEvent.click(await screen.findByRole("button", { name: "Show more" }));
+		get.mockClear();
+		get.mockResolvedValue(page([FILE]));
+		fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+		expect(await screen.findByText("photo.png")).toBeInTheDocument();
+		expect(get.mock.calls).toEqual([["/trash?cursor=c1"]]);
 	});
 });

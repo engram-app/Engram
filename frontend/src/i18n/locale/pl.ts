@@ -1482,17 +1482,19 @@ export default {
 	"Its name can't be read, so it can't be restored here.":
 		"Nie można odczytać jego nazwy, więc nie można go tutaj przywrócić.",
 	"Deleted {date}": "Usunięto {date}",
-	"Less than a day left": "Pozostało mniej niż jeden dzień",
+	"Less than 1 day left": "Pozostało mniej niż 1 dzień",
 	"Restore {name}": "Przywróć {name}",
-	"Trash is empty.": "Kosz jest pusty.",
-	"Couldn't load your trash.": "Nie można załadować kosza.",
+	"There are no deleted items.": "Nie ma usuniętych elementów.",
+	"Couldn't load the deleted items.": "Nie można załadować usuniętych elementów.",
 	"Show more": "Pokaż więcej",
 	"Its old folder already has an item with this name. Rename or move that one first.":
-		"Stary folder już zawiera element o tej nazwie. Najpierw zmień nazwę lub przenieś ten element.",
+		"Jego stary folder już zawiera element o tej nazwie. Najpierw zmień nazwę lub przenieś ten element.",
 	"It was in the trash too long and can't be restored.":
-		"Była w koszu zbyt długo i nie można jej odzyskać.",
-	"It is no longer in the trash.": "Już nie ma jej w koszu.",
+		"Była za długo w koszu i nie można jej odzyskać.",
+	"This item is not in the trash.": "Ten element nie znajduje się w koszu.",
+	"Couldn't restore {name}": "Nie udało się przywrócić {name}",
 	"Try again in a moment.": "Spróbuj ponownie za chwilę.",
+	"Restored {name}": "Przywrócono {name}",
 	"{count} days left": {
 		one: "{count} dzień pozostał",
 		few: "{count} dni pozostało",
@@ -1975,8 +1977,10 @@ export default {
 	},
 	"Delete?": "Usuń?",
 	"Delete {path}?": "Usuń {path}?",
-	"You can restore it from Trash for a limited time.":
-		"Możesz ją odzyskać z kosza przez ograniczony czas.",
+	"It stays in the trash for a limited time and can be restored until then.":
+		"Pozostaje w koszu przez ograniczony czas i możesz go odzyskać do tego czasu.",
+	"Notes and files stay in the trash for a limited time and can be restored until then.":
+		"Notatki i pliki pozostają w koszu przez ograniczony czas i można je odzyskać do tego czasu.",
 	"Delete {count} items?": {
 		one: "Usuń {count} element?",
 		few: "Usuń {count} elementy?",

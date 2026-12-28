@@ -1393,19 +1393,21 @@ export default {
 	"Unreadable note": "Okunamayan not",
 	"Unreadable file": "Okunamayan dosya",
 	"Its name can't be read, so it can't be restored here.":
-		"Adı okunamadığı için buraya geri getirilemiyor.",
-	"Deleted {date}": "Silindi: {date}",
-	"Less than a day left": "Bir günden az süre kaldı",
+		"Adı okunamadığı için, burada geri yüklenemez.",
+	"Deleted {date}": "Silindi {date}",
+	"Less than 1 day left": "1 günden az kaldı",
 	"Restore {name}": "Geri yükle: {name}",
-	"Trash is empty.": "Çöp boş.",
-	"Couldn't load your trash.": "Çöpünüz yüklenemedi.",
-	"Show more": "Daha fazlasını göster",
+	"There are no deleted items.": "Silinmiş öğe bulunamadı.",
+	"Couldn't load the deleted items.": "Silinen öğeler yüklenemedi.",
+	"Show more": "Daha fazla göster",
 	"Its old folder already has an item with this name. Rename or move that one first.":
-		"Eski klasörde zaten aynı ada sahip bir öğe var. Öncelikle onu yeniden adlandırın veya taşıyın.",
+		"Mevcut klasöründe aynı isimde bir öğe var. Önce onu yeniden adlandırın veya taşıyın.",
 	"It was in the trash too long and can't be restored.":
-		"Çöp kutusunda çok uzun süre kaldı ve geri yüklenemez.",
-	"It is no longer in the trash.": "Artık çöp kutusunda değil.",
+		"Çöp kutusunda çok uzun süre kaldığı için geri yüklenemiyor.",
+	"This item is not in the trash.": "Bu öğe çöp kutusunda değil.",
+	"Couldn't restore {name}": "{name} geri yüklenemedi",
 	"Try again in a moment.": "Lütfen birazdan tekrar deneyin.",
+	"Restored {name}": "{name} geri yüklendi",
 	"{count} days left": { one: "{count} gün kaldı", other: "{count} gün kaldı" },
 	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
 		one: "Silinen notlar burada {count} gün kalır. Ekler daha önce silinebilir.",
@@ -1846,8 +1848,10 @@ export default {
 	"Delete {count} items": { one: "{count} öğeyi sil", other: "{count} öğeyi sil" },
 	"Delete?": "Sil?",
 	"Delete {path}?": "{path}'ı sil?",
-	"You can restore it from Trash for a limited time.":
-		"Belirli bir süre için çöp kutusundan geri yükleyebilirsiniz.",
+	"It stays in the trash for a limited time and can be restored until then.":
+		"Belirli bir süre çöp kutusunda kalır ve bu süre içinde geri yüklenebilir.",
+	"Notes and files stay in the trash for a limited time and can be restored until then.":
+		"Notlar ve dosyalar, belirli bir süre çöp kutusunda kalır ve bu süre içinde geri yüklenebilir.",
 	"Delete {count} items?": { one: "{count} öğeyi sil?", other: "{count} öğeyi sil?" },
 	"Delete {path}/ and {count} items?": {
 		one: "{path}/ ve {count} öğeyi sil?",

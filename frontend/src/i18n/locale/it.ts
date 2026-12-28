@@ -1443,22 +1443,24 @@ export default {
 	"Unreadable file": "File illeggibile",
 	"Its name can't be read, so it can't be restored here.":
 		"Il suo nome non può essere letto, quindi non può essere ripristinato qui.",
-	"Deleted {date}": "Eliminati {date}",
-	"Less than a day left": "Meno di un giorno rimanente",
+	"Deleted {date}": "Eliminato {date}",
+	"Less than 1 day left": "Meno di 1 giorno",
 	"Restore {name}": "Ripristina {name}",
-	"Trash is empty.": "Il cestino è vuoto.",
-	"Couldn't load your trash.": "Impossibile caricare il tuo cestino.",
+	"There are no deleted items.": "Non ci sono elementi eliminati.",
+	"Couldn't load the deleted items.": "Impossibile caricare gli elementi eliminati.",
 	"Show more": "Mostra altro",
 	"Its old folder already has an item with this name. Rename or move that one first.":
-		"La cartella originale contiene già un elemento con questo nome. Rinomina o sposta prima quello.",
+		"La sua vecchia cartella contiene già un elemento con questo nome. Rinominalo o spostalo prima.",
 	"It was in the trash too long and can't be restored.":
 		"Era nel cestino da troppo tempo e non può essere ripristinato.",
-	"It is no longer in the trash.": "Non è più nel cestino.",
+	"This item is not in the trash.": "Questo elemento non è nel cestino.",
+	"Couldn't restore {name}": "Impossibile ripristinare {name}",
 	"Try again in a moment.": "Riprova tra un momento.",
+	"Restored {name}": "Ripristinato {name}",
 	"{count} days left": {
 		one: "{count} giorno rimanente",
 		many: "{count} giorni rimanenti",
-		other: "{count} giorni",
+		other: "{count} giorni rimanenti",
 	},
 	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
 		one: "Le note eliminate rimangono qui per {count} giorno. Gli allegati possono essere eliminati prima.",
@@ -1924,8 +1926,10 @@ export default {
 	},
 	"Delete?": "Elimina?",
 	"Delete {path}?": "Elimina {path}?",
-	"You can restore it from Trash for a limited time.":
-		"Puoi ripristinarlo dal cestino per un periodo limitato.",
+	"It stays in the trash for a limited time and can be restored until then.":
+		"Rimane nel cestino per un tempo limitato e può essere ripristinato.",
+	"Notes and files stay in the trash for a limited time and can be restored until then.":
+		"Le note e i file rimangono nel cestino per un periodo limitato e possono essere ripristinati fino ad allora.",
 	"Delete {count} items?": {
 		one: "Eliminare {count} elemento?",
 		many: "Elimina {count} elementi?",

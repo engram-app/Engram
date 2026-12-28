@@ -1437,19 +1437,21 @@ export default {
 	"Unreadable note": "Nota ilegível",
 	"Unreadable file": "Arquivo ilegível",
 	"Its name can't be read, so it can't be restored here.":
-		"Seu nome não pode ser lido, portanto, não pode ser restaurado aqui.",
+		"Seu nome não pode ser lido, então não pode ser restaurado aqui.",
 	"Deleted {date}": "Excluído {date}",
-	"Less than a day left": "Menos de um dia restante",
+	"Less than 1 day left": "Menos de 1 dia restante",
 	"Restore {name}": "Restaurar {name}",
-	"Trash is empty.": "A lixeira está vazia.",
-	"Couldn't load your trash.": "Não foi possível carregar sua lixeira.",
+	"There are no deleted items.": "Não há itens excluídos.",
+	"Couldn't load the deleted items.": "Não foi possível carregar os itens excluídos.",
 	"Show more": "Mostrar mais",
 	"Its old folder already has an item with this name. Rename or move that one first.":
-		"A pasta antiga já possui um item com este nome. Renomeie ou mova esse item primeiro.",
+		"A pasta antiga já tem um item com esse nome. Renomeie ou mova esse item primeiro.",
 	"It was in the trash too long and can't be restored.":
 		"Estava na lixeira por muito tempo e não pode ser restaurado.",
-	"It is no longer in the trash.": "Não está mais na lixeira.",
+	"This item is not in the trash.": "Este item não está na lixeira.",
+	"Couldn't restore {name}": "Não foi possível restaurar {name}",
 	"Try again in a moment.": "Tente novamente em um momento.",
+	"Restored {name}": "Restaurado {name}",
 	"{count} days left": {
 		one: "{count} dia restante",
 		many: "{count} dias restantes",
@@ -1919,8 +1921,10 @@ export default {
 	},
 	"Delete?": "Excluir?",
 	"Delete {path}?": "Excluir {path}?",
-	"You can restore it from Trash for a limited time.":
-		"Você pode restaurá-lo da Lixeira por um tempo limitado.",
+	"It stays in the trash for a limited time and can be restored until then.":
+		"Permanece na lixeira por um tempo limitado e pode ser restaurado até então.",
+	"Notes and files stay in the trash for a limited time and can be restored until then.":
+		"Notas e arquivos ficam na lixeira por um tempo limitado e podem ser restaurados até então.",
 	"Delete {count} items?": {
 		one: "Excluir {count} item?",
 		many: "Excluir {count} itens?",

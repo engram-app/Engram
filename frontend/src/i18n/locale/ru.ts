@@ -1502,22 +1502,24 @@ export default {
 	"Its name can't be read, so it can't be restored here.":
 		"Его имя не может быть прочитано, поэтому его нельзя восстановить здесь.",
 	"Deleted {date}": "Удалено {date}",
-	"Less than a day left": "Осталось меньше суток",
+	"Less than 1 day left": "Осталось меньше суток",
 	"Restore {name}": "Восстановить {name}",
-	"Trash is empty.": "Корзина пуста.",
-	"Couldn't load your trash.": "Не удалось загрузить вашу корзину.",
+	"There are no deleted items.": "Удалённых элементов нет.",
+	"Couldn't load the deleted items.": "Не удалось загрузить удалённые элементы.",
 	"Show more": "Показать больше",
 	"Its old folder already has an item with this name. Rename or move that one first.":
-		"В его старой папке уже есть элемент с таким именем. Переименуйте или переместите его сначала.",
+		"В его старой папке уже есть элемент с таким именем. Сначала переименуйте или переместите его.",
 	"It was in the trash too long and can't be restored.":
-		"Она находилась в корзине слишком долго и не может быть восстановлена.",
-	"It is no longer in the trash.": "Её больше нет в корзине.",
+		"Он был в корзине слишком долго и не может быть восстановлен.",
+	"This item is not in the trash.": "Этот элемент отсутствует в корзине.",
+	"Couldn't restore {name}": "Не удалось восстановить {name}",
 	"Try again in a moment.": "Попробуйте повторить через некоторое время.",
+	"Restored {name}": "Восстановлено {name}",
 	"{count} days left": {
 		one: "Осталось {count} день",
-		few: "{count} дня осталось",
+		few: "Осталось {count} дня",
 		many: "Осталось {count} дней",
-		other: "{count} дня осталось",
+		other: "Осталось {count} дня",
 	},
 	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
 		one: "Удалённые заметки хранятся здесь в течение {count} дня. Вложения могут удаляться раньше.",
@@ -1998,8 +2000,10 @@ export default {
 	},
 	"Delete?": "Удалить?",
 	"Delete {path}?": "Удалить {path}?",
-	"You can restore it from Trash for a limited time.":
-		"Вы можете восстановить её из корзины в течение ограниченного времени.",
+	"It stays in the trash for a limited time and can be restored until then.":
+		"Остаётся в корзине ограниченное время и может быть восстановлено до этого момента.",
+	"Notes and files stay in the trash for a limited time and can be restored until then.":
+		"Заметки и файлы остаются в корзине ограниченное время и могут быть восстановлены до этого момента.",
 	"Delete {count} items?": {
 		one: "Удалить {count} элемент?",
 		few: "Удалить {count} элемента?",

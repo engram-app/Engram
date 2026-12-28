@@ -33,15 +33,28 @@ function buildMessage(nodes: Node[], { t, tn }: Pick<ReturnType<typeof useT>, "t
 			);
 }
 
+// What can come back, or null when nothing can: only notes and files go to the
+// Trash, never a folder.
+function restoreHint(nodes: Node[], t: ReturnType<typeof useT>["t"]): string | null {
+	if (nodes.every((n) => n.kind === "folder" && n.childCount === 0)) {
+		return null;
+	}
+	return nodes.length === 1 && nodes[0]?.kind === "file"
+		? t("It stays in the trash for a limited time and can be restored until then.")
+		: t("Notes and files stay in the trash for a limited time and can be restored until then.");
+}
+
 export function DeleteConfirm({ nodes, onConfirm, onCancel }: Props) {
 	const { t, tn } = useT();
+	const hint = restoreHint(nodes, t);
 	return (
 		<Dialog open onOpenChange={(open) => !open && onCancel()}>
-			<DialogContent showCloseButton={false}>
+			<DialogContent
+				showCloseButton={false}
+				{...(hint === null ? { "aria-describedby": undefined } : {})}
+			>
 				<DialogTitle className="text-sm">{buildMessage(nodes, { t, tn })}</DialogTitle>
-				<DialogDescription className="text-xs">
-					{t("You can restore it from Trash for a limited time.")}
-				</DialogDescription>
+				{hint === null ? null : <DialogDescription className="text-xs">{hint}</DialogDescription>}
 				<DialogFooter>
 					<Button variant="outline" onClick={onCancel}>
 						{t("Cancel")}

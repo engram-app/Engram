@@ -230,6 +230,33 @@ const DESCRIPTIONS: Readonly<Record<string, string>> = {
 	// es read it as "sync all files" (2026-12-22).
 	"Try all files again":
 		"Button next to a list of files whose upload failed: tries every one of them again. Say 'all files'. This is not about syncing or downloading.",
+	// Trash page and delete dialog (2026-12-28). Without notes: zh-CN, id, ms and
+	// tr named the trash can differently from one string to the next, ko said
+	// "one day left" for under a day, it dropped "left", and ja read "Show more"
+	// as "show details".
+	Trash:
+		"Title of the page that lists deleted notes and files: the trash can of the app. A noun, one or two words.",
+	"Couldn't load the deleted items.":
+		"Error on the page that lists deleted notes and files: the list did not load. Trash is the trash can of the app.",
+	"It was in the trash too long and can't be restored.":
+		"Why a deleted note or file could not be restored: it was in the trash can of the app for too many days.",
+	"This item is not in the trash.":
+		"Why a deleted note or file could not be restored: it is not in the trash can of the app now. Do not say that it was removed.",
+	"It stays in the trash for a limited time and can be restored until then.":
+		"Under the question whether to delete one note or file: for some days the user can still take it back out of the trash can of the app.",
+	"Notes and files stay in the trash for a limited time and can be restored until then.":
+		"Under the question whether to delete several items: for some days the user can still take the notes and files back out of the trash can of the app. Mention the trash can.",
+	"Less than 1 day left":
+		"Time until a deleted item is removed for good, next to labels like '5 days left': less than one day remains. Say that it remains.",
+	"{count} days left":
+		"Time until a deleted item is removed for good, like '5 days left'. Say that the days remain; the number of days alone is not enough.",
+	"Show more":
+		"Button under a list: loads more items of the list. Not more details about one item.",
+	"Deleted {date}": "Date label on one deleted item: when it was deleted. One item, so singular.",
+	"Its name can't be read, so it can't be restored here.":
+		"Under a damaged item in the trash: the app cannot read the item's name, so this page cannot restore it. A full, natural sentence.",
+	"Its old folder already has an item with this name. Rename or move that one first.":
+		"Why a deleted item could not be restored: another item with the same name is now in its folder. The second sentence tells the user to rename or move that other item first.",
 	// Email strings (priv/i18n/email). zh/ja greeted with a casual "嗨" while the
 	// body used the polite form.
 	"Hi,":

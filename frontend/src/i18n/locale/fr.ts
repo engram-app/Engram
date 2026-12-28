@@ -1445,19 +1445,21 @@ export default {
 	"Unreadable note": "Note illisible",
 	"Unreadable file": "Fichier illisible",
 	"Its name can't be read, so it can't be restored here.":
-		"Son nom ne peut pas être lu, il ne peut donc pas être restauré ici.",
+		"Son nom ne peut être lu, donc il ne peut pas être restauré ici.",
 	"Deleted {date}": "Supprimé {date}",
-	"Less than a day left": "Moins d'une journée restante",
+	"Less than 1 day left": "Moins d'un jour",
 	"Restore {name}": "Restaurer {name}",
-	"Trash is empty.": "La corbeille est vide.",
-	"Couldn't load your trash.": "Impossible de charger ta corbeille.",
+	"There are no deleted items.": "Il n'y a aucun élément supprimé.",
+	"Couldn't load the deleted items.": "Impossible de charger les éléments supprimés.",
 	"Show more": "Afficher plus",
 	"Its old folder already has an item with this name. Rename or move that one first.":
 		"Son ancien dossier contient déjà un élément avec ce nom. Renomme-le ou déplace-le d'abord.",
 	"It was in the trash too long and can't be restored.":
-		"Elle était dans la corbeille depuis trop longtemps et ne peut pas être restaurée.",
-	"It is no longer in the trash.": "Elle n'est plus dans la corbeille.",
+		"Il était dans la corbeille depuis trop longtemps et ne peut pas être restauré.",
+	"This item is not in the trash.": "Cet élément n'est pas dans la corbeille.",
+	"Couldn't restore {name}": "Impossible de restaurer {name}",
 	"Try again in a moment.": "Réessaie dans un instant.",
+	"Restored {name}": "Restauré {name}",
 	"{count} days left": {
 		one: "{count} jour restant",
 		many: "{count} jours restants",
@@ -1931,8 +1933,10 @@ export default {
 	},
 	"Delete?": "Supprimer ?",
 	"Delete {path}?": "Supprimer {path} ?",
-	"You can restore it from Trash for a limited time.":
-		"Tu peux la restaurer depuis la corbeille pendant une durée limitée.",
+	"It stays in the trash for a limited time and can be restored until then.":
+		"Il reste dans la corbeille pendant un temps limité et peut être restauré.",
+	"Notes and files stay in the trash for a limited time and can be restored until then.":
+		"Les notes et fichiers restent dans la corbeille pendant un temps limité et peuvent être restaurés.",
 	"Delete {count} items?": {
 		one: "Supprimer {count} élément ?",
 		many: "Supprimer {count} éléments ?",

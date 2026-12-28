@@ -456,6 +456,11 @@ describe("FolderTree (HT)", () => {
 		const media = await screen.findByRole("treeitem", { name: "Media" });
 		fireEvent.contextMenu(media, { clientX: 5, clientY: 5 });
 		fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+		// Its one file goes too and can come back, though the row counts no notes.
+		expect(await screen.findByRole("dialog")).toHaveAccessibleName("Delete Media/ and 1 item?");
+		expect(screen.getByRole("dialog")).toHaveAccessibleDescription(
+			/in the trash for a limited time/u,
+		);
 		fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
 
 		expect(deleteFolderMutate).toHaveBeenCalledWith({ path: "Media" });

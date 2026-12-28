@@ -9,7 +9,7 @@ import { api } from "@/api/client";
 import { invalidateVaultTree } from "@/api/queries";
 import { withVault } from "@/api/request-vault";
 
-interface TrashPageData {
+export interface TrashPageData {
 	items: TrashItem[];
 	/** Days a deleted note stays restorable on this plan. */
 	retention_days: number;

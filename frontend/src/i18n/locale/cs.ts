@@ -1480,22 +1480,24 @@ export default {
 	"Unreadable file": "Soubor, který nelze číst",
 	"Its name can't be read, so it can't be restored here.":
 		"Jeho název nelze přečíst, takže jej nelze zde obnovit.",
-	"Deleted {date}": "Smazáno: {date}",
-	"Less than a day left": "Zbývá méně než jeden den",
+	"Deleted {date}": "Smazáno {date}",
+	"Less than 1 day left": "Zbývá méně než jeden den",
 	"Restore {name}": "Obnovit {name}",
-	"Trash is empty.": "Koš je prázdný.",
-	"Couldn't load your trash.": "Nelze načíst váš koš.",
+	"There are no deleted items.": "Nejsou k dispozici žádné smazané položky.",
+	"Couldn't load the deleted items.": "Nepodařilo se načíst smazané položky.",
 	"Show more": "Zobrazit více",
 	"Its old folder already has an item with this name. Rename or move that one first.":
-		"Jeho původní složka již obsahuje položku se stejným názvem. Nejprve ji přejmenujte nebo přesuňte.",
+		"Jeho stará složka již obsahuje položku se stejným názvem. Nejprve ji přejmenujte nebo přesuňte.",
 	"It was in the trash too long and can't be restored.":
 		"Byla příliš dlouho v koši a nelze ji obnovit.",
-	"It is no longer in the trash.": "Už není v koši.",
+	"This item is not in the trash.": "Tato položka není v koši.",
+	"Couldn't restore {name}": "Nelze obnovit {name}",
 	"Try again in a moment.": "Zkuste to znovu za chvíli.",
+	"Restored {name}": "Obnoveno {name}",
 	"{count} days left": {
-		one: "Zbývá {count} den",
-		few: "Zbývají {count} dny",
-		many: "Zbývají {count} dny",
+		one: "{count} den zbývá",
+		few: "{count} dny zbývají",
+		many: "{count} dny zbývají",
 		other: "{count} dní zbývá",
 	},
 	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
@@ -1974,7 +1976,10 @@ export default {
 	},
 	"Delete?": "Smazat?",
 	"Delete {path}?": "Smazat {path}?",
-	"You can restore it from Trash for a limited time.": "Můžete ji obnovit z koše po omezenou dobu.",
+	"It stays in the trash for a limited time and can be restored until then.":
+		"Zůstane v koši po omezenou dobu a můžete jej obnovit do té doby.",
+	"Notes and files stay in the trash for a limited time and can be restored until then.":
+		"Poznámky a soubory zůstávají v koši po omezenou dobu a můžete je obnovit do té doby.",
 	"Delete {count} items?": {
 		one: "Smazat {count} položku?",
 		few: "Smazat {count} položky?",
