@@ -136,10 +136,7 @@ defmodule Engram.DataMigrations.NoteMetaTest do
   # v2: `[[Gamma\|G]]`, the table-cell form of an aliased link, targets
   # Gamma (it stored `Gamma\`, dangling). A note checked under v1 must be
   # re-derived without anyone editing it.
-  test "a note checked under v1 is re-derived at v2 and gains the table-alias edge", ctx do
-    assert Helpers.meta_version() == 2
-    assert NoteMeta.name() == "note_meta:2"
-
+  test "a note checked under v1 is re-derived and gains the table-alias edge", ctx do
     gamma = upsert!(ctx, "Gamma.md", "# Gamma\n")
     note = upsert!(ctx, "t.md", "| a | b |\n|---|---|\n| [[Gamma\\|G]] | x |\n")
 
@@ -150,10 +147,38 @@ defmodule Engram.DataMigrations.NoteMetaTest do
     )
 
     assert :done = run_until_done()
-    assert decrypted(note, ctx.user).meta_version == 2
+    assert decrypted(note, ctx.user).meta_version == Helpers.meta_version()
 
     assert [%{target_text: "Gamma", alias: "G", target_path: "Gamma.md", dangling: false}] =
              Links.links_for_note(ctx.user, note.id)
+  end
+
+  # v3: the file cards of a canvas are links (Engram#3196). A board checked
+  # under v2 has no row for them, so a rename would not find it.
+  test "a board checked under v2 gains its file-card link; every other note is re-checked",
+       ctx do
+    assert Helpers.meta_version() == 3
+    assert NoteMeta.name() == "note_meta:3"
+
+    file = upsert!(ctx, "Notes/T.md", "# T\n")
+    card = %{"id" => "a", "type" => "file", "file" => "Notes/T.md", "subpath" => "#H"}
+    place = %{"x" => 0, "y" => 0, "width" => 100, "height" => 100}
+    json = Jason.encode!(%{"nodes" => [Map.merge(card, place)], "edges" => []})
+    board = upsert!(ctx, "B.canvas", json)
+
+    Repo.update_all(
+      from(n in Note, where: n.id in ^[board.id, file.id]),
+      [set: [meta_version: 2]],
+      skip_tenant_check: true
+    )
+
+    assert :done = run_until_done()
+
+    assert [%{target_text: "Notes/T.md", anchor: "H", target_path: "Notes/T.md", dangling: false}] =
+             Links.links_for_note(ctx.user, board.id)
+
+    # The walk is not limited to boards.
+    assert Enum.map([board, file], &decrypted(&1, ctx.user).meta_version) == [3, 3]
   end
 
   test "a note already stamped with the current rules is not read again", ctx do

@@ -129,13 +129,15 @@ defmodule Engram.Notes.Helpers do
   defp scrub_broadcast_tag(tag) when is_binary(tag), do: scrub_utf8(tag, :broadcast)
   defp scrub_broadcast_tag(tag), do: tag
 
-  # Bump when a rule below (meta.rs), or link extraction (`Engram.Links.Parser`),
+  # Bump when a rule below (meta.rs), or link extraction (`Engram.Links.CanvasLinks`),
   # changes what an UNCHANGED note derives: `Engram.DataMigrations.NoteMeta`
   # then re-checks every note's stored title, tags and links once.
   # v1: the shared frontmatter fence rule (#2564).
   # v2: a wikilink target drops one trailing `\`, so the table form
   #     `[[Gamma\|G]]` links to Gamma, as in Obsidian.
-  @meta_version 2
+  # v3: a canvas's links are its cards' (Engram#3196): the path of a file card
+  #     is one, and a group or edge label is not.
+  @meta_version 3
 
   @doc "The title/tags/links derivation rules' version, stamped as `notes.meta_version`."
   # No @spec: dialyzer's :underspecs flags `pos_integer()` against the literal.
