@@ -108,8 +108,9 @@ or file: a folder holding one stays. Always `dry_run` first.
 - The engram-infra `service_flags/schema.json` needs the property first.
 
 `plugin_update_email` (boolean, default OFF, flags-only) sends the "update your
-plugin" email to a user still refused a day after the first refusal, once per
-user and plugin floor (`Engram.PluginRefusals`). Off, each due user is logged
+plugin" email to a user still refused three days after the first refusal, once
+per user and plugin floor and at most once per user in 90 days
+(`Engram.PluginRefusals`). Off, each due user is logged
 once: Loki `|= "plugin update email due"`. On prod it needs the owner's yes with
 that count and the wording (`Engram.Mailer.send_plugin_update/3`).
 

@@ -21,7 +21,7 @@ defmodule EngramWeb.Plugs.RequirePluginVersion do
   many words, "data loss beats a stale row". Message precedence is worth less.
 
   The version is assigned whether or not the request is refused. A refusal
-  is recorded (`Engram.PluginRefusals`, which emails a user refused for a day)
+  is recorded (`Engram.PluginRefusals`, which emails a user refused for three days)
   and carries its reason and bounded version on the request log line. The tracked
   signal for "who is on what version" is the `ws connect` log line
   (`EngramWeb.UserSocket`), which costs one field per socket rather than one

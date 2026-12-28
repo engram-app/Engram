@@ -11,7 +11,7 @@ defmodule Engram.PluginRefusals.Refusal do
     field :plugin_version, :string
     field :first_refused_at, :utc_datetime
     field :last_refused_at, :utc_datetime
-    # First refusal at least a day after `first_refused_at`, flag on or off.
+    # First refusal at least three days after `first_refused_at`, flag on or off.
     field :due_at, :utc_datetime
     field :email_queued_at, :utc_datetime
   end

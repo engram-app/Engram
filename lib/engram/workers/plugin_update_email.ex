@@ -1,7 +1,7 @@
 defmodule Engram.Workers.PluginUpdateEmail do
   @moduledoc """
   Tells a user one of their devices runs a plugin too old to sync
-  (`Engram.PluginRefusals`, which queues it once per user and floor). Sends
+  (`Engram.PluginRefusals`, which decides who is due and how often). Sends
   nothing if the flag went off, the floor moved or the account is gone since.
   """
 
