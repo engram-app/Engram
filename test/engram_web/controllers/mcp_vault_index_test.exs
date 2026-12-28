@@ -337,6 +337,42 @@ defmodule EngramWeb.McpVaultIndexTest do
       end
     end
 
+    test "a new note named Index.md is told the name an index needs", ctx do
+      for {tool, args} <- [
+            {"write_note", %{"path" => "Plays/Index.md", "content" => "- [[a]]"}},
+            {"append_to_note", %{"path" => "Runs/index.md", "text" => "- [[a]]"}}
+          ] do
+        {text, %{"path" => path, "index" => index}} = call(ctx, tool, args)
+        assert text =~ index
+        assert index =~ "from #{path} to #{Path.dirname(path)}/_index.md."
+        # It is an index itself: the one from further up does not apply to it.
+        refute index =~ "TOP rules"
+      end
+
+      # At the top of a vault without one.
+      {:ok, bare, _} = Engram.Vaults.register_vault(ctx.user, "Bare", Ecto.UUID.generate())
+
+      {_, %{"index" => index}} =
+        call(%{ctx | vault: bare}, "write_note", %{"path" => "Index.md", "content" => "x"})
+
+      assert index =~ "from Index.md to _index.md."
+    end
+
+    test "Index.md says nothing of its name beside a real index, or once it is there", ctx do
+      {_, %{"index" => index}} =
+        call(ctx, "write_note", %{"path" => "Clients/Index.md", "content" => "x"})
+
+      refute index =~ "move_item"
+      assert index =~ "CLIENT rules"
+
+      note(ctx, "Plays/Index.md", "mine")
+
+      {_, structured} =
+        call(ctx, "append_to_note", %{"path" => "Plays/Index.md", "text" => "more"})
+
+      refute structured["index"] =~ "move_item"
+    end
+
     test "a save that makes a folder names the ones already beside it", ctx do
       note(ctx, "Clients/Birch/a.md", "a")
 
