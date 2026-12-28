@@ -189,12 +189,11 @@ defmodule EngramWeb.McpVaultIndexTest do
     end
   end
 
-  describe "list_folder with overview" do
+  describe "setup_index" do
     defp indexed(ctx, path, content),
       do: Engram.FieldCatalogHelpers.write_indexed!(ctx.user, ctx.vault, path, content)
 
-    defp overview(ctx, args \\ %{}),
-      do: call(ctx, "list_folder", Map.put(args, "overview", true))
+    defp overview(ctx, args \\ %{}), do: call(ctx, "setup_index", args)
 
     test "counts tags and properties of the folder alone, folders below included", ctx do
       indexed(ctx, "Labs/a.md", "---\ntags: [labs]\nprovider: Reyes\nglucose: 90\n---\nx")
@@ -213,12 +212,26 @@ defmodule EngramWeb.McpVaultIndexTest do
       refute facts =~ "Other"
     end
 
-    test "still answers in the shape list_folder promises", ctx do
+    test "ends with the steps: a draft the user sees before anything is saved", ctx do
       note(ctx, "A/n.md", "x")
-      {_, reply} = overview(ctx, %{"folder" => "A"})
+      {text, reply} = overview(ctx, %{"folder" => "A"})
+      assert reply["folder"] == "A"
+      assert reply["next"] =~ "NOTHING IS SAVED YET"
+      assert reply["next"] =~ "Show the user the whole draft"
+      assert reply["next"] =~ "save it with write_note at A/_index.md."
+      assert String.ends_with?(text, reply["next"])
+      assert {:error, :not_found} = Notes.get_note(ctx.user, ctx.vault, "A/_index.md")
 
-      assert %{"folder" => "A", "notes" => [], "attachments" => [], "folders" => []} = reply
-      assert %{"next_cursor" => nil, "truncated" => false} = reply
+      assert {_, %{"next" => next}} = overview(ctx)
+      assert next =~ "with write_note at _index.md."
+    end
+
+    test "with an index of its own the steps change that note, whatever its spelling", ctx do
+      note(ctx, "A/_Index.md", "A rules")
+      {_, %{"next" => next}} = overview(ctx, %{"folder" => "A"})
+      assert next =~ "NOTHING IS CHANGED YET"
+      assert next =~ "with edit_note on A/_Index.md."
+      refute next =~ "write_note"
     end
 
     test "without an index says so and why it matters, and drafts nothing", ctx do
@@ -229,7 +242,7 @@ defmodule EngramWeb.McpVaultIndexTest do
       {_, %{"index" => index}} = overview(ctx, %{"folder" => "A"})
       assert index =~ "A has NO index of its own"
       assert index =~ "A/_index.md"
-      # Only when asked for the overview.
+      # Only when asked to set one up.
       {text, page} = call(ctx, "list_folder", %{"folder" => "A"})
       refute Map.has_key?(page, "index")
       refute text =~ "NO index"
@@ -265,10 +278,10 @@ defmodule EngramWeb.McpVaultIndexTest do
 
     test "a folder that is not there is an error", ctx do
       conn = put_req_header(build_conn(), "authorization", "Bearer #{ctx.key}")
-      args = %{"vault_id" => ctx.vault.id, "folder" => "Nope", "overview" => true}
+      args = %{"vault_id" => ctx.vault.id, "folder" => "Nope"}
 
       result =
-        conn |> call_tool("list_folder", args) |> json_response(200) |> Map.fetch!("result")
+        conn |> call_tool("setup_index", args) |> json_response(200) |> Map.fetch!("result")
 
       assert result["isError"]
     end
@@ -280,15 +293,12 @@ defmodule EngramWeb.McpVaultIndexTest do
       assert facts =~ ~S[c\\\|d (1)]
     end
 
-    test "an overview that is not true or false is an error", ctx do
-      assert refused(ctx, "list_folder", %{"overview" => "true"}) =~ "overview"
-    end
-
-    test "with the flag off the argument is unknown, and not named as valid", ctx do
+    test "listed and callable with the flag on only", ctx do
+      names = fn -> Enum.map(Tools.wire_list(), & &1["name"]) end
+      assert "setup_index" in names.()
       Engram.ServiceConfig.put_override(:mcp_vault_index, false)
-      text = refused(ctx, "list_folder", %{"overview" => true})
-      assert text =~ ~s(Unknown argument "overview")
-      refute text =~ ~r/Valid arguments:.*overview/
+      refute "setup_index" in names.()
+      assert refused(ctx, "setup_index", %{}) =~ "not available"
     end
   end
 

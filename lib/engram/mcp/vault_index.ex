@@ -6,7 +6,8 @@ defmodule Engram.MCP.VaultIndex do
 
   AI rarely opens one unasked, so the replies where it matters carry it:
   `list_vaults` the first paragraph of each vault's top index, `list_folder`
-  every index that applies, a save the closest one.
+  every index that applies, a save the closest one. `setup_index` says how to
+  write one.
 
   Added after the call's transaction has ended (`EngramWeb.McpController`), to
   a reply that is already complete, so no failure here can undo a save or cost
@@ -34,7 +35,7 @@ defmodule Engram.MCP.VaultIndex do
   # Lookups by path are exact, so the spellings people use are asked for.
   @names ~w(_index.md _Index.md _INDEX.md)
   @saves ~w(create_note write_note append_to_note)
-  @tools ~w(list_vaults list_folder update_frontmatter) ++ @saves
+  @tools ~w(list_vaults list_folder setup_index update_frontmatter) ++ @saves
   # Shared by the vaults of one list: ten can each say 600 characters. Measured
   # 2026-12-26 (24 notes, 5 vaults): one line places the plain ones, the
   # awkward ones need the sentences that say what goes where, and a cut at 300
@@ -147,21 +148,21 @@ defmodule Engram.MCP.VaultIndex do
        when cursor not in [nil, ""],
        do: nil
 
-  # Asked how the folder is organized: say what an index is where one is missing.
-  # Only here, so nobody is told who did not ask.
-  defp put("list_folder", text, %{"overview" => _} = structured, user, vault, _args) do
-    folder = structured["folder"]
+  # Asked to set one up: say what an index is where one is missing, then the
+  # steps, last because that is what the model does next.
+  defp put("setup_index", text, %{"folder" => folder} = structured, user, vault, _args) do
     found = indexes(user, vault, folder)
+    own = if own?(found, folder), do: hd(found).path
 
     index =
-      [
-        if(own?(found, folder), do: nil, else: missing(folder, found)),
-        render(found, @index_bytes, @reply_bytes)
-      ]
+      [if(own, do: nil, else: missing(folder, found)), render(found, @index_bytes, @reply_bytes)]
       |> Enum.reject(&(&1 in [nil, ""]))
       |> Enum.join("\n\n")
 
-    {:ok, index <> "\n\n" <> text, Map.put(structured, "index", index)}
+    next = next_steps(own, index_path(folder))
+
+    {:ok, Enum.join([index, text, next], "\n\n"),
+     Map.merge(structured, %{"index" => index, "next" => next})}
   end
 
   defp put("list_folder", text, structured, user, vault, args) do
@@ -235,8 +236,27 @@ defmodule Engram.MCP.VaultIndex do
       "Without one, AI guesses where notes go and how they are written, and guesses " <>
       "differently each time. An index is a note at #{path} that says, in the user's own " <>
       "way, what belongs here and how notes are named, tagged and formatted. It covers the " <>
-      "folders below too. Draft one from the facts below, show it to the user, and save it " <>
-      "with write_note only after they agree."
+      "folders below too."
+  end
+
+  # Without them ChatGPT saved a list of links, with no rules in it, and told
+  # the user it was done.
+  defp next_steps(nil, path) do
+    "NOTHING IS SAVED YET. Next:\n" <>
+      "1. Read three to five of the notes, then draft #{path}: what belongs here and what does " <>
+      "not, how notes are named, tagged and formatted, and links to at most 10 key notes. " <>
+      "Write no rule the notes do not show, and do not list every note.\n" <>
+      "2. Show the user the whole draft, ask what to change, and STOP. Being asked to set up " <>
+      "an index is not a yes to the draft.\n" <>
+      "3. When they agree, save it with write_note at #{path}."
+  end
+
+  defp next_steps(own, _path) do
+    "NOTHING IS CHANGED YET. Next:\n" <>
+      "1. Compare the index with the facts above: what it misses, and what the notes do " <>
+      "differently.\n" <>
+      "2. Show the user each change you suggest, ask, and STOP.\n" <>
+      "3. Make the ones they agree to with edit_note on #{own}."
   end
 
   # ChatGPT saved the index it was asked for as `Index.md`, twice, with the right

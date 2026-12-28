@@ -557,6 +557,7 @@ defmodule EngramWeb.VaultAccessAttackTest do
     "read_notes" => %{"paths" => ["Dir/a.md"], "include_links" => true},
     "search_notes" => %{"query" => "secret"},
     "list_folder" => %{"folder" => "Dir"},
+    "setup_index" => %{"folder" => "Dir"},
     "suggest_folder" => %{"description" => "secret"}
   }
 
