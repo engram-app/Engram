@@ -13,9 +13,9 @@ job_groups() {
     native)            echo "native ci-meta" ;;
     storage-database)  echo "elixir-src priv docker-image ci-meta" ;;
     # e2e-crdt also runs tests/api_only/ (absorbed the old e2e-local job).
-    # Neither suite exercises the SPA, so `frontend` is deliberately absent:
-    # a React-only change can't alter REST responses served from lib/.
-    e2e-clerk|e2e-crdt) echo "docker-image elixir-src e2e-harness priv +plugin ci-meta" ;;
+    # Both suites drive the SPA in a browser: tests/crdt edits notes in it, and
+    # test_105 signs in and links a device through it.
+    e2e-clerk|e2e-crdt) echo "docker-image elixir-src e2e-harness frontend priv +plugin ci-meta" ;;
     e2e-browser)       echo "docker-image elixir-src e2e-harness frontend priv ci-meta" ;;
     n1-compat)         echo "elixir-src priv ci-meta" ;;
     build-and-publish-image) echo "docker-image elixir-src frontend priv ci-meta" ;;

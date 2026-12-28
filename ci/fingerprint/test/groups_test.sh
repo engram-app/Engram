@@ -46,6 +46,8 @@ lint .sobelow-conf Sobelow
 lint .sobelow-skips Sobelow
 lint mix.lock Hex-CVE-audit-mix_audit
 e2e-browser frontend browser-e2e-serves-the-SPA
+e2e-crdt frontend tests/crdt-drives-the-SPA
+e2e-clerk frontend test_105-signs-in-through-the-SPA
 frontend-lint frontend frontend-lint-types-unit
 frontend-lint lib/engram/mailer.ex frontend-lint-path-guard
 frontend-lint priv/i18n/email frontend-lint-path-guard
