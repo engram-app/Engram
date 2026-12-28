@@ -135,6 +135,91 @@ defmodule EngramWeb.BillingControllerTest do
       Application.put_env(:engram, :billing_enabled, false)
       assert get(build_conn(), "/api/billing/paddle-client").status == 404
     end
+
+    # #2832: the client token opens the checkout, so /pay names its transaction
+    # and gets no token for one that would start a second subscription.
+    @link_txn "txn_01h2b0qpjc0xt8k5aw6nsdec4p"
+
+    defp pay_link(txn, id \\ @link_txn) do
+      if txn, do: stub(Engram.Paddle.ClientMock, :get_transaction, fn ^id -> txn end)
+      get(build_conn(), "/api/billing/paddle-client", %{"transaction_id" => id})
+    end
+
+    defp new_checkout(user, overrides \\ %{}) do
+      %{user_id: id, sig: sig} = Engram.Billing.CheckoutBinding.custom_data(user.id)
+
+      {:ok,
+       Map.merge(
+         %{
+           "status" => "ready",
+           "subscription_id" => nil,
+           "custom_data" => %{"user_id" => id, "sig" => sig}
+         },
+         overrides
+       )}
+    end
+
+    test "refuses a new checkout for a user whose subscription is live at Paddle", %{user: user} do
+      sub = insert(:subscription, user: user, paddle_subscription_id: "sub_live")
+
+      for status <- ~w(paused past_due active) do
+        sub
+        |> Ecto.Changeset.change(status: status)
+        |> Engram.Repo.update!(skip_tenant_check: true)
+
+        Engram.Cache.evict(:subscription, user.id)
+
+        body = json_response(pay_link(new_checkout(user)), 409)
+        assert body == %{"error" => "subscription_exists"}
+      end
+    end
+
+    test "opens a renewal or card update of that same subscription", %{user: user} do
+      insert(:subscription, user: user, paddle_subscription_id: "sub_live", status: "past_due")
+      txn = new_checkout(user, %{"subscription_id" => "sub_live"})
+      assert %{"client_token" => _} = json_response(pay_link(txn), 200)
+    end
+
+    # Paddle.js then says "already paid" or "canceled" itself.
+    test "opens a settled checkout", %{user: user} do
+      insert(:subscription, user: user, paddle_subscription_id: "sub_live", status: "active")
+
+      for status <- ~w(completed paid canceled) do
+        assert json_response(pay_link(new_checkout(user, %{"status" => status})), 200)
+      end
+    end
+
+    test "opens a new checkout for a user with no live subscription", %{user: user} do
+      assert json_response(pay_link(new_checkout(user)), 200)
+
+      insert(:subscription, user: user, paddle_subscription_id: "sub_old", status: "canceled")
+      assert json_response(pay_link(new_checkout(user)), 200)
+    end
+
+    # `custom_data` is the buyer's to edit: an unsigned id names nobody, so it
+    # cannot be used to ask whether someone has a subscription.
+    test "ignores a user id we did not sign", %{user: user} do
+      insert(:subscription, user: user, paddle_subscription_id: "sub_live", status: "paused")
+      txn = new_checkout(user, %{"custom_data" => %{"user_id" => user.id, "sig" => "forged"}})
+      assert json_response(pay_link(txn), 200)
+    end
+
+    test "leaves a transaction Paddle does not know to Paddle.js" do
+      assert json_response(pay_link({:error, {:paddle_error, 404, %{}}}), 200)
+    end
+
+    @tag capture_log: true
+    test "hands out nothing when Paddle cannot say what the transaction is" do
+      assert %{"error" => _} = body = json_response(pay_link({:error, :timeout}), 502)
+      refute Map.has_key?(body, "client_token")
+    end
+
+    # The id goes into a Paddle API path under our server key.
+    test "never asks Paddle about an id that is not one" do
+      for bad <- ["txn_x", "../customers", ["txn_x"], %{"a" => "b"}] do
+        assert json_response(pay_link(nil, bad), 400)
+      end
+    end
   end
 
   describe "GET /api/billing/config" do

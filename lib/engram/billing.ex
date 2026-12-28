@@ -798,7 +798,9 @@ defmodule Engram.Billing do
   end
 
   defp validate_transaction_id(id) do
-    if Regex.match?(@paddle_transaction_id, id), do: :ok, else: {:error, :invalid_id}
+    if is_binary(id) and Regex.match?(@paddle_transaction_id, id),
+      do: :ok,
+      else: {:error, :invalid_id}
   end
 
   defp spend_checkout_status_budget(user_id) do
@@ -821,6 +823,45 @@ defmodule Engram.Billing do
       {:ok, _other} -> {:error, :not_found}
       {:error, {:paddle_error, 404, _}} -> {:error, :not_found}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
+  Whether the logged-out `/pay` page may open `transaction_id`. Everything
+  may, except an unpaid checkout for a new subscription whose buyer already
+  has one that is live at Paddle: a paused or past-due plan can still resume
+  and bill beside the second one (#2832). Renewals and card updates carry the
+  subscription they belong to, so they always open.
+
+  An id Paddle does not know is `:ok`: Paddle.js tells the buyer. Any other
+  failed read is an error, since the transaction could be that checkout.
+  """
+  @spec check_payment_link(term()) ::
+          :ok | {:error, :invalid_id | :subscription_exists | term()}
+  def check_payment_link(transaction_id) do
+    with :ok <- validate_transaction_id(transaction_id) do
+      case Client.impl().get_transaction(transaction_id) do
+        {:ok, txn} -> refuse_second_subscription(txn)
+        {:error, {:paddle_error, 404, _}} -> :ok
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  defp refuse_second_subscription(%{"subscription_id" => id}) when is_binary(id), do: :ok
+
+  defp refuse_second_subscription(%{"status" => status})
+       when status in ~w(completed paid canceled),
+       do: :ok
+
+  defp refuse_second_subscription(txn) do
+    with {:ok, user_id} <- CheckoutBinding.verify(txn["custom_data"]),
+         %Subscription{paddle_subscription_id: id, status: status}
+         when is_binary(id) and status != "canceled" <-
+           get_subscription(%Engram.Accounts.User{id: user_id}) do
+      {:error, :subscription_exists}
+    else
+      _ -> :ok
     end
   end
 

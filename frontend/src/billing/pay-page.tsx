@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router";
 import { Button } from "@/components/ui/button";
 import { heading } from "@/lib/ui-classes";
+import { ApiError } from "../api/client";
 import { usePaddleClientConfig } from "../api/queries";
 import { useT } from "../i18n/locale-provider";
 import { Trans } from "../i18n/trans";
@@ -12,6 +13,7 @@ import AuthPanel from "../layout/auth-panel";
 import AuthShell from "../layout/auth-shell";
 import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "../lib/support";
 import { ROUTES } from "../routes";
+import { settingsHash } from "../settings/settings-hash";
 import { checkoutSettings, initPaddle } from "./paddle-checkout";
 
 // Paddle's own id shape (`txn_` + 26 lowercase base32 chars, per its API spec).
@@ -27,7 +29,15 @@ const DEAD_TRANSACTION_CODES = new Set([
 	"transaction_immutable",
 ]);
 
-type View = "loading" | "invalid" | "paid" | "canceled" | "closed" | "completed" | "error";
+type View =
+	| "loading"
+	| "invalid"
+	| "subscribed"
+	| "paid"
+	| "canceled"
+	| "closed"
+	| "completed"
+	| "error";
 
 /** The page's view for a Paddle.js event, or null to keep the current one. */
 export function viewForEvent(event: PaddleEventData, settled: boolean): View | null {
@@ -63,7 +73,7 @@ export default function PayPage() {
 	const [params] = useSearchParams();
 	const transactionId = params.get("_ptxn");
 	const valid = transactionId !== null && TRANSACTION_ID.test(transactionId);
-	const { data: config, isError } = usePaddleClientConfig();
+	const { data: config, error } = usePaddleClientConfig(valid ? transactionId : null);
 	const { t, renderedLocale } = useT();
 	const [view, setView] = useState<View>(valid ? "loading" : "invalid");
 	const paddleRef = useRef<Paddle | undefined>(undefined);
@@ -127,7 +137,8 @@ export default function PayPage() {
 		};
 	}, [valid, config, open]);
 
-	const shownView: View = valid && isError ? "error" : view;
+	const refusal: View = error instanceof ApiError && error.status === 409 ? "subscribed" : "error";
+	const shownView: View = error ? refusal : view;
 	const home = (
 		<Button asChild variant="outline">
 			<Link to={ROUTES.HOME}>{t("Go to Engram")}</Link>
@@ -159,6 +170,19 @@ export default function PayPage() {
 							/>
 						</p>
 						{home}
+					</>
+				)}
+				{shownView === "subscribed" && (
+					<>
+						<h1 className={heading}>{t("Your current plan")}</h1>
+						<p className="text-muted-foreground text-sm">
+							{t("Manage your plan and payment method.")}
+						</p>
+						<Button asChild>
+							<Link to={{ pathname: ROUTES.HOME, hash: settingsHash("billing") }}>
+								{t("Billing")}
+							</Link>
+						</Button>
 					</>
 				)}
 				{shownView === "paid" && (

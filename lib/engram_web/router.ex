@@ -381,9 +381,10 @@ defmodule EngramWeb.Router do
   # NOT :public_cacheable: CORS echoes the request Origin here, so a shared
   # cache would replay one origin's ACAO to another (and keep a self-host 404),
   # see docs/context/edge-cache-request-varying-headers.md. One fetch per
-  # page load does not need an edge cache.
+  # page load does not need an edge cache. Rate limited per IP: with a
+  # transaction id it reads Paddle under our server key.
   scope "/api", EngramWeb do
-    pipe_through :api
+    pipe_through [:api, :rate_limit_auth]
     get "/billing/paddle-client", BillingController, :paddle_client
   end
 

@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ApiError } from "../api/client";
 import PayPage from "./pay-page";
 
 const { initializePaddle, get } = vi.hoisted(() => ({
@@ -17,7 +18,10 @@ vi.mock("@paddle/paddle-js", () => ({
 		CHECKOUT_ERROR: "checkout.error",
 	},
 }));
-vi.mock("../api/client", () => ({ api: { get } }));
+vi.mock("../api/client", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../api/client")>()),
+	api: { get },
+}));
 vi.mock("../theme/theme-toggle", () => ({
 	default: () => <button type="button">theme</button>,
 }));
@@ -55,7 +59,7 @@ describe("PayPage (Paddle default payment link)", () => {
 	it("opens the overlay checkout for the ?_ptxn transaction", async () => {
 		renderAt(`/pay?_ptxn=${TXN}`);
 		await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
-		expect(get).toHaveBeenCalledWith("/billing/paddle-client");
+		expect(get).toHaveBeenCalledWith(`/billing/paddle-client?transaction_id=${TXN}`);
 		expect(initializePaddle).toHaveBeenCalledWith(
 			expect.objectContaining({ token: "live_tok", environment: "production" }),
 		);
@@ -80,8 +84,30 @@ describe("PayPage (Paddle default payment link)", () => {
 			);
 			expect(screen.getByRole("link", { name: "Go to Engram" })).toHaveAttribute("href", "/");
 			expect(initializePaddle).not.toHaveBeenCalled();
+			expect(get).not.toHaveBeenCalled();
 		},
 	);
+
+	// #2832: Paddle.js opens the ?_ptxn checkout as soon as it boots, so a buyer
+	// whose paused or past-due plan is still live must never reach it.
+	it("sends a buyer who already has a subscription to billing, without booting Paddle", async () => {
+		get.mockRejectedValue(new ApiError(409, "subscription_exists"));
+		renderAt(`/pay?_ptxn=${TXN}`);
+		expect(await screen.findByRole("heading", { name: "Your current plan" })).toBeInTheDocument();
+		expect(screen.getByRole("link", { name: "Billing" })).toHaveAttribute(
+			"href",
+			"/#settings/billing",
+		);
+		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+		expect(initializePaddle).not.toHaveBeenCalled();
+	});
+
+	it("shows an error and never boots Paddle when the server cannot check the link", async () => {
+		get.mockRejectedValue(new ApiError(502, "payment provider error"));
+		renderAt(`/pay?_ptxn=${TXN}`);
+		expect(await screen.findByRole("alert")).toBeInTheDocument();
+		expect(initializePaddle).not.toHaveBeenCalled();
+	});
 
 	it("shows an error instead of spinning when Paddle.js fails to load", async () => {
 		initializePaddle.mockImplementation(async () => undefined);
