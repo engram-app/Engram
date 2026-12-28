@@ -6,6 +6,12 @@ defmodule Engram.Auth.DeviceFlowTest do
   alias Engram.Auth.{DeviceFlow, DeviceRefreshToken}
   alias Engram.Repo
 
+  defp expire_in(auth, seconds) do
+    auth
+    |> Ecto.Changeset.change(expires_at: DateTime.add(DateTime.utc_now(:second), seconds))
+    |> Repo.update!()
+  end
+
   describe "start_device_flow/1" do
     test "creates a pending device authorization" do
       assert {:ok, auth} = DeviceFlow.start_device_flow("test_client_id")
@@ -266,6 +272,29 @@ defmodule Engram.Auth.DeviceFlowTest do
     test "returns authorization_pending for pending device code" do
       {:ok, auth} = DeviceFlow.start_device_flow("client_1")
       assert {:error, :authorization_pending} = DeviceFlow.exchange_device_code(auth.device_code)
+    end
+
+    # On a phone the plugin is frozen while the browser is in front, so a code
+    # approved near its deadline is collected after it (Engram-obsidian#682).
+    test "a code approved just before its deadline can still be collected after it" do
+      user = insert(:user)
+      vault = insert(:vault, user: user)
+      {:ok, auth} = DeviceFlow.start_device_flow("client_1")
+      expire_in(auth, 30)
+      {:ok, approved} = DeviceFlow.authorize_device(auth.user_code, user, vault.id)
+
+      assert DateTime.diff(approved.expires_at, DateTime.utc_now()) in 590..600
+      assert {:ok, _} = DeviceFlow.exchange_device_code(auth.device_code)
+    end
+
+    test "an approved code nobody collects still expires" do
+      user = insert(:user)
+      vault = insert(:vault, user: user)
+      {:ok, auth} = DeviceFlow.start_device_flow("client_1")
+      {:ok, approved} = DeviceFlow.authorize_device(auth.user_code, user, vault.id)
+      expire_in(approved, -1)
+
+      assert {:error, :expired_or_invalid} = DeviceFlow.exchange_device_code(auth.device_code)
     end
 
     test "returns expired_or_invalid for unknown device code" do
@@ -1167,6 +1196,30 @@ defmodule Engram.Auth.DeviceFlowTest do
 
       {deleted, _} = DeviceFlow.cleanup_expired()
       assert deleted >= 1
+    end
+
+    test "warns about approved codes that were never collected, and only those" do
+      user = insert(:user)
+      vault = insert(:vault, user: user)
+
+      [_never_approved, collected, lost] =
+        for client <- ~w(a b c) do
+          {:ok, auth} = DeviceFlow.start_device_flow(client)
+          auth
+        end
+
+      for auth <- [collected, lost],
+          do: {:ok, _} = DeviceFlow.authorize_device(auth.user_code, user, vault.id)
+
+      {:ok, _} = DeviceFlow.exchange_device_code(collected.device_code)
+      past = DateTime.utc_now(:second) |> DateTime.add(-7200, :second)
+
+      Repo.update_all(Engram.Auth.DeviceAuthorization, [set: [expires_at: past]],
+        skip_tenant_check: true
+      )
+
+      log = ExUnit.CaptureLog.capture_log(fn -> DeviceFlow.cleanup_expired() end)
+      assert log =~ "device links approved but never collected: 1"
     end
 
     # A refresh token that expired without ever being rotated (an abandoned

@@ -49,8 +49,8 @@ defmodule Engram.Auth.DeviceAuthorization do
 
   def authorize_changeset(auth, attrs) do
     auth
-    |> cast(attrs, [:user_id, :vault_id, :status, :label])
-    |> validate_required([:user_id, :vault_id, :status])
+    |> cast(attrs, [:user_id, :vault_id, :status, :label, :expires_at])
+    |> validate_required([:user_id, :vault_id, :status, :expires_at])
     |> foreign_key_constraint(:user_id)
     |> foreign_key_constraint(:vault_id)
   end

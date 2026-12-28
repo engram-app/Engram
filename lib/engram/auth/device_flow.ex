@@ -21,6 +21,10 @@ defmodule Engram.Auth.DeviceFlow do
   @refresh_token_body_chars ceil(@refresh_token_bytes * 4 / 3)
   @refresh_token_ttl_days 90
   @device_code_ttl_seconds 300
+  # How long an approved code waits for its device. Counted from the approval:
+  # a phone freezes the plugin while the browser is in front, so an approval
+  # near the end of the code's life left no time to come back and collect it.
+  @pickup_ttl_seconds 600
   # Leeway-window policy lives in `Engram.Auth.RefreshLeeway` so both
   # local-auth and device-flow refresh paths share the same window.
 
@@ -225,7 +229,8 @@ defmodule Engram.Auth.DeviceFlow do
               user_id: user.id,
               vault_id: vault_id,
               status: "authorized",
-              label: label
+              label: label,
+              expires_at: DateTime.add(DateTime.utc_now(:second), @pickup_ttl_seconds)
             })
             |> Repo.update(skip_tenant_check: true)
         end
@@ -507,8 +512,17 @@ defmodule Engram.Auth.DeviceFlow do
   def cleanup_expired do
     cutoff = DateTime.utc_now() |> DateTime.add(-3600, :second)
 
+    expired = from(da in DeviceAuthorization, where: da.expires_at < ^cutoff)
+
+    # The user approved and saw "linked" in the browser, the device never came
+    # for its tokens. Nothing else records that (Engram-obsidian#682).
+    lost =
+      Repo.aggregate(where(expired, status: "authorized"), :count, skip_tenant_check: true)
+
+    if lost > 0, do: Logger.warning("device links approved but never collected: #{lost}")
+
     {auth_count, _} =
-      from(da in DeviceAuthorization, where: da.expires_at < ^cutoff)
+      expired
       |> Repo.delete_all(skip_tenant_check: true)
 
     revoke_cutoff = DateTime.utc_now() |> DateTime.add(-7 * 24 * 3600, :second)
