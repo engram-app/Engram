@@ -23,6 +23,8 @@ defmodule EngramWeb.Plugs.McpBodyParser do
 
   import Plug.Conn
 
+  alias EngramWeb.Plugs.SettleUnreadBody
+
   require Logger
 
   # `after_auth: true` marks the `:authed_api` mount, which parses the body
@@ -59,6 +61,7 @@ defmodule EngramWeb.Plugs.McpBodyParser do
     )
 
     conn
+    |> SettleUnreadBody.close_after()
     |> assign(:reject_reason, "mcp #{message}")
     |> put_resp_content_type("application/json")
     |> send_resp(

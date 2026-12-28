@@ -87,16 +87,16 @@ defmodule EngramWeb.NotesControllerTest do
       assert json_response(huge, 400)
     end
 
-    # Jason decodes it to an integer the float cast cannot hold.
-    test "422, not 500, for an integer mtime past the largest double", %{conn: conn} do
+    # The Rust body decoder refuses it, as every decoder refuses `1e400`.
+    # `FileTime` still guards the paths that do not parse a body.
+    test "400, not 500, for an integer mtime past the largest double", %{conn: conn} do
       body = ~s({"path": "huge.md", "content": "x", "mtime": 1#{String.duplicate("0", 400)}})
 
-      conn =
+      assert_error_sent(400, fn ->
         conn
         |> put_req_header("content-type", "application/json")
         |> post("/api/notes", body)
-
-      assert json_response(conn, 422)["error"] == "mtime is out of range"
+      end)
     end
 
     test "422 for an out-of-range mtime or ctime", %{conn: conn} do

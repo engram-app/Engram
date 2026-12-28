@@ -705,6 +705,31 @@ Same Xeon at load 52 (other agents), `mix run`, us per call, best of 7:
 `frame_class_b64/1`'s 4-character prefix decode stays on `Base`: at 3 bytes
 the NIF does not win.
 
+### Request bodies (`json_decode/2`, 2026-12-28)
+
+`EngramWeb.BodyJSON` is the `Plug.Parsers` decoder. Plug decodes a body over
+250 KB in a process capped at 32 MB of heap and answers 413 past it; Jason's
+escape lists crossed that at a few MB, so prod refused a 5.8 MB note sync and
+1.7 MB MCP appends. Through `Plug.Parsers`, dev box, best of 5-15:
+
+| Body | Jason | OTP `:json` | Rust |
+|---|---|---|---|
+| note, 5 KB | 0.09 ms | 0.08 ms | 0.04 ms |
+| note, 200 KB | 3.7 ms | 1.6 ms | 0.62 ms |
+| note, 1.7 MB | 25 ms | 15 ms | 4.5 ms |
+| note, 5.8 MB | refused | 51 ms | 17 ms |
+| `\uXXXX` text, 11 MB | refused | 363 ms | 101 ms |
+
+Plug's cap cannot see native memory, and decode cost follows the number of
+values, not the bytes. Client text therefore passes `max_values`, set per
+parser in `EngramWeb.BodyLimits` (20,000 before auth, 100,000 after). Worst
+measured at 100,000 on an 11 MB body: 17 MB native, plus 15 MB of decoded
+terms and their strings. Do not raise a limit without timing the dirty call
+it allows: nothing can stop one. Object keys are compared by hash, and only
+when the VM reports a repeat (the old scan per key was quadratic). Strings
+are built with `NewBinary` (on the heap up to 64 bytes), about twice as fast
+on bodies of many short strings as `str::encode`.
+
 ### JSON string escape (`json_string`, 2026-12-04)
 
 `Engram.JsonStrings.prepare/1` swaps every string of 1 KB or more in an

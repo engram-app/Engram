@@ -157,6 +157,9 @@ preflight, tooling locations): `docs/context/migrations-playbook.md`.
   Never restate the limit matrix in a doc. Self-host (no `PADDLE_API_KEY`) has no billing.
 - **CPU-bound pure work defaults to a Rust NIF**; keep Elixir for orchestration
   and I/O (`docs/context/native-nifs.md`).
+- **JSON goes through Rust**: `Engram.Native.json_decode/2` (pass `max_values`
+  for client text) and `Engram.JsonStrings`. No new `Jason`, `JSON` or `:json`
+  calls in `lib/`; `test/engram/json_library_guard_test.exs` enforces it.
 - **Hot paths have pinned query budgets** (`test/engram/query_budget_test.exs`,
   `docs/context/request-query-budget.md`).
 - **Translations come from the translategemma pipeline**, never hand-written:

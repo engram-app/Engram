@@ -141,7 +141,7 @@ defmodule Engram.Native do
     {:utf16_offsets, :utf16_offsets_nif, :utf16_offsets_dirty_nif, 2},
     {:hmac_hex_many, :hmac_hex_many_nif, :hmac_hex_many_dirty_nif, 3},
     {:cache_digests, :cache_digests_nif, :cache_digests_dirty_nif, 2},
-    {:json_decode, :json_decode_nif, :json_decode_dirty_nif, 1},
+    {:json_decode, :json_decode_nif, :json_decode_dirty_nif, 2},
     {:json_string, :json_string_nif, :json_string_dirty_nif, 1},
     {:envelope_seal, :envelope_seal_nif, :envelope_seal_dirty_nif, 4},
     {:envelope_open, :envelope_open_nif, :envelope_open_dirty_nif, 4},
@@ -766,13 +766,20 @@ defmodule Engram.Native do
 
   @doc """
   `Jason.decode/1`'s result, in Rust: string keys, the first of a repeated
-  key wins, integers stay integers, floats correctly rounded. Differs only
-  where Qdrant never goes: integers past 64 bits and `-0` decode as floats. Malformed text
-  (or nesting past 128 levels) is `{:error, :invalid_json}`. Up to 16 KB runs
-  on the calling scheduler.
+  key wins, integers stay integers, floats correctly rounded. Two
+  differences: integers past 64 bits and `-0` decode as floats. Malformed
+  text, nesting past 128 levels or a number past the largest double is
+  `{:error, :invalid_json}`. Up to 16 KB runs on the calling scheduler.
+
+  Text a client controls passes `max_values`, the most values and object keys
+  to decode (native memory: up to about 85 bytes each); more is
+  `{:error, :too_many_values}`.
   """
-  def json_decode(text) when is_binary(text) do
-    {:ok, sized(:json_decode, text, [text])}
+  def json_decode(text, max_values \\ 0xFFFF_FFFF) when is_binary(text) do
+    case sized(:json_decode, text, [text, max_values]) do
+      :too_many_values -> {:error, :too_many_values}
+      term -> {:ok, term}
+    end
   rescue
     ArgumentError -> {:error, :invalid_json}
   end

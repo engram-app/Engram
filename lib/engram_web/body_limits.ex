@@ -14,12 +14,20 @@ defmodule EngramWeb.BodyLimits do
       body. Raw `application/octet-stream` attachment bodies are never
       parsed; the upload reads them itself under this same ceiling.
 
+  Each parse also has a limit on JSON values (every value and object key
+  counts), because decode cost follows the count, not the bytes: 20,000 before
+  auth and 100,000 after. Real bodies carry their bytes in a few long strings,
+  and the batch endpoints cap at 500 items. Past it the answer is a 400.
+
   Before this split every body up to 11 MB was decoded for anyone, on any
   path, before auth.
   """
 
   @public_bytes 1_000_000
   @max_bytes 11_000_000
+
+  @public_json_values 20_000
+  @max_json_values 100_000
 
   # Bandit's HTTP/1 body read is a passive recv of `read_length` bytes under a
   # single `read_timeout` (Bandit.HTTP1.Socket.read_exactly!/5, bandit 1.12.5),
@@ -44,25 +52,33 @@ defmodule EngramWeb.BodyLimits do
   # `contract_supertype` (as `Engram.Jobs.retention_seconds/0`).
   def read_length, do: @read_length
 
-  @doc """
-  Parser options for the `:authed_api` mount: `max_bytes/0`, marked to parse
-  the bodies `EngramWeb.Plugs.DeferAuthedBody` deferred. Every after-auth
-  parse (the router pipeline, `EngramWeb.Plugs.ClientLogsThrottle`) uses this.
-  """
-  @spec authed_parser_opts() :: keyword()
-  def authed_parser_opts, do: parser_opts(@max_bytes) ++ [after_auth: true]
+  @doc "Parser options for the endpoint mount: `public_bytes/0`, for any caller."
+  @spec public_parser_opts() :: keyword()
+  def public_parser_opts, do: parser_opts(@public_bytes, @public_json_values)
 
   @doc """
-  `Plug.Parsers` options at `length`. `pass: ["*/*"]` leaves
-  `application/octet-stream` unread for the raw attachment upload.
+  Parser options for the `:authed_api` mount: `max_bytes/0`, marked to parse
+  the bodies `EngramWeb.Plugs.DeferAuthedBody` deferred.
   """
-  @spec parser_opts(pos_integer()) :: keyword()
-  def parser_opts(length) do
+  @spec authed_parser_opts() :: keyword()
+  def authed_parser_opts, do: parser_opts(@max_bytes, @max_json_values) ++ [after_auth: true]
+
+  @doc """
+  Parser options for `EngramWeb.Plugs.ClientLogsThrottle`: a deferred body,
+  but parsed before the rate limit and auth, so the public value limit.
+  """
+  @spec client_logs_parser_opts() :: keyword()
+  def client_logs_parser_opts,
+    do: parser_opts(@max_bytes, @public_json_values) ++ [after_auth: true]
+
+  # `pass: ["*/*"]` leaves `application/octet-stream` unread for the raw
+  # attachment upload.
+  defp parser_opts(length, max_json_values) do
     [
       parsers: [:urlencoded, :multipart, :json],
       pass: ["*/*"],
       body_reader: {EngramWeb.Plugs.CacheRawBody, :read_body, []},
-      json_decoder: Phoenix.json_library(),
+      json_decoder: {EngramWeb.BodyJSON, :decode!, [max_json_values]},
       length: length,
       read_length: @read_length
     ]
