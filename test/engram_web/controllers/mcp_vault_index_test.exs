@@ -232,10 +232,32 @@ defmodule EngramWeb.McpVaultIndexTest do
       assert index =~ "A has NO index of its own"
       refute index =~ "A web page"
       assert next =~ "0. A/Index.md is there"
-      assert next =~ "move_item it to A/_index.md"
+      assert next =~ "with move_item, from A/Index.md to A/_index.md."
       {_, %{"next" => next}} = overview(ctx)
       refute next =~ "is there"
       assert next =~ "in the language of the notes"
+    end
+
+    test "a blank index is filled, not moved onto or duplicated", ctx do
+      note(ctx, "A/_Index.md", "---\ntags: [x]\n---\n")
+      note(ctx, "A/Index.md", "old links")
+      {_, %{"index" => index, "next" => next}} = overview(ctx, %{"folder" => "A"})
+      refute next =~ "move_item"
+      refute next =~ "A/_index.md"
+      refute index =~ "A/_index.md"
+      assert next =~ "put its text in A/_Index.md"
+      assert next =~ "write_note at A/_Index.md, with the base_hash"
+    end
+
+    test "the steps fit an empty folder, a read-only client and a request to sort notes", ctx do
+      {_, %{"next" => next}} = overview(ctx)
+      assert next =~ "With no notes yet, ask the user"
+      assert next =~ "If you have no write_note, give the user the text"
+      assert next =~ "asked to sort or move notes"
+      note(ctx, "_index.md", "TOP rules")
+      {_, %{"next" => next}} = overview(ctx)
+      assert next =~ "If you have no edit_note, give the user the new text"
+      assert next =~ "asked to sort or move notes"
     end
 
     test "with an index of its own the steps change that note, whatever its spelling", ctx do

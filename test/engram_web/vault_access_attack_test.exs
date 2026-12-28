@@ -28,6 +28,8 @@ defmodule EngramWeb.VaultAccessAttackTest do
   alias Engram.MCP.Tools
 
   setup do
+    # Without it setup_index refuses every vault alike, and proves nothing here.
+    Engram.ServiceConfig.put_override(:mcp_vault_index, true)
     user = insert(:user)
     insert(:user_limit_override, user: user, key: "vaults_cap", value: %{"v" => -1})
     insert(:user_limit_override, user: user, key: "api_rps_cap", value: %{"v" => 1000})
@@ -478,6 +480,7 @@ defmodule EngramWeb.VaultAccessAttackTest do
           refute text =~ "Unknown argument", "#{t.name}: #{text}"
           refute text =~ "read-only", "#{t.name}: #{text}"
           refute text =~ "restricted to a subset", "#{t.name}: #{text}"
+          if t.name == "setup_index", do: refute(body["result"]["isError"], text)
         end
       end
 
