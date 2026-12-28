@@ -75,6 +75,29 @@ defmodule EngramWeb.ParseHeapLimitTest do
     end
   end
 
+  # `ProcessPeak` reads the heap before and after a collection; the VM's cap
+  # also counts the copy made during one. So this decodes under a real cap,
+  # below the socket's, as Phoenix's worker does.
+  test "a ~8 MB frame of many small JSON objects decodes under 3/4 of the cap" do
+    frame = many_objects_frame()
+    size = div(parse_heap_limit_words() * 3, 4)
+
+    {pid, ref} =
+      :erlang.spawn_opt(
+        fn ->
+          exit({:topic, EngramWeb.MeteredSerializer.decode!(frame, opcode: :text).topic})
+        end,
+        [
+          :monitor,
+          min_heap_size: min(div(byte_size(frame), 4), div(size, 8)),
+          max_heap_size: %{size: size, kill: true, error_logger: false}
+        ]
+      )
+
+    assert_receive {:DOWN, ^ref, :process, ^pid, reason}, 10_000
+    assert reason == {:topic, "crdt:none"}
+  end
+
   test "a frame whose decode outgrows max_parse_heap_size closes the socket", ctx do
     # The guard itself: one-byte list elements cost a 16-byte cons cell each,
     # so a frame this size needs far more heap than any limit we configure.
