@@ -52,6 +52,8 @@ type Reply = (status: "ok" | "error" | "timeout", resp?: unknown) => void;
 const h = vi.hoisted(() => ({
 	server: new Map<string, unknown>(),
 	joins: [] as (() => void)[],
+	/** The same, for the answer that refuses the join. */
+	joinErrors: [] as ((resp: unknown) => void)[],
 	/** The connection of each page load, lost. */
 	drops: [] as (() => void)[],
 	/** Every push: where it went, and a way to answer one that is on hold. */
@@ -60,6 +62,8 @@ const h = vi.hoisted(() => ({
 	hold: new Set<string>(),
 	refuse: new Map<string, string>(),
 	toast: vi.fn(),
+	/** The whole-list read fails, as it does for a refused account. */
+	listFails: false,
 	/** Whole-list reads, REST deletes with their vault, and a held source read. */
 	treeReads: 0,
 	deletes: [] as string[],
@@ -173,7 +177,14 @@ vi.mock("phoenix", () => {
 						}
 						return receiver((s, cb) => cbs.set(s, cb));
 					},
-					join: () => receiver((s, cb) => crdt && s === "ok" && h.joins.push(() => cb())),
+					join: () =>
+						receiver((s, cb) => {
+							if (crdt && s === "ok") {
+								h.joins.push(() => cb());
+							} else if (crdt && s === "error") {
+								h.joinErrors.push(cb);
+							}
+						}),
 				};
 			}
 		},
@@ -195,6 +206,9 @@ vi.mock("./client", async () => ({
 			}
 			if (id === undefined) {
 				h.treeReads += 1;
+				if (h.listFails) {
+					throw new ApiError(403, "refused");
+				}
 				return tree();
 			}
 			const row = server.get(id);
@@ -247,6 +261,7 @@ async function openPage({ noteId = null as string | null, userId = "u" } = {}) {
 	const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 	qc.setQueryData(["vault-tree", vaultId], tree());
 	h.joins.length = 0;
+	h.joinErrors.length = 0;
 	await connectChannel({
 		userId,
 		vaultId,
@@ -286,6 +301,14 @@ async function openPage({ noteId = null as string | null, userId = "u" } = {}) {
 				await settle();
 			}
 		},
+		/** The server refuses the join. Phoenix tries again, so it does so twice. */
+		refuse: async (reason: string) => {
+			h.listFails = true;
+			for (const refuse of [...h.joinErrors, ...h.joinErrors]) {
+				refuse({ reason });
+			}
+			await settle();
+		},
 		close: () => {
 			unmount();
 			disconnectChannel();
@@ -317,6 +340,7 @@ beforeEach(() => {
 	h.onRefused.mockReset();
 	h.oldServer = false;
 	h.stale = null;
+	h.listFails = false;
 });
 afterEach(() => {
 	disconnectChannel();
@@ -1855,4 +1879,134 @@ describe("an edit to an existing note without a connection", () => {
 		await settle();
 		expect(await saved()).toEqual([]);
 	});
+});
+
+// #3227: the refusal can end (terms accepted, no longer suspended).
+describe.each(["onboarding_required", "account_suspended"])("a join refused: %s", (reason) => {
+	const creates = () => h.pushes.filter((p) => p.event === "crdt_create");
+	const accepted = async (page: Page) => {
+		h.listFails = false;
+		await page.connect();
+	};
+
+	it.each([false, true])("keeps an unsent note and sends it once (reload: %s)", async (reload) => {
+		let page = await openPage();
+		await createAndType(page);
+		await page.refuse(reason);
+		if (reload) {
+			page.close();
+			page = await openPage();
+			await page.refuse(reason);
+		}
+		expect(page.list()).toEqual(["Untitled.md"]);
+		expect(page.qc.getQueryData<VaultTree>(["vault-tree", vaultId])?.notes[0]?.pending).toBe(true);
+		expect(creates()).toEqual([]);
+		await accepted(page);
+		await page.connect();
+		expect(creates()).toHaveLength(1);
+		expect(text(NEW())).toBe("One. Two. Three.");
+		expect(page.list()).toEqual(["Untitled.md"]);
+	});
+
+	it.each(["before", "after"])("a rename made %s it holds", async (when) => {
+		const page = await openPage();
+		await createAndType(page);
+		if (when === "after") {
+			await page.refuse(reason);
+		}
+		const names = { old_path: "Untitled.md", new_path: "Trip.md" };
+		act(() => page.result.current.rename.mutate({ id: NEW(), ...names }));
+		await settle();
+		if (when === "before") {
+			await page.refuse(reason);
+		}
+		expect(page.list()).toEqual(["Trip.md"]);
+		await accepted(page);
+		expect([...server.values()].map((r) => r.path)).toEqual(["Trip.md"]);
+		expect(text(NEW())).toBe("One. Two. Three.");
+	});
+
+	it.each(["before", "after"])("a delete made %s it holds", async (when) => {
+		const page = await openPage();
+		await createAndType(page);
+		if (when === "after") {
+			await page.refuse(reason);
+		}
+		act(() => page.result.current.del.mutate({ id: NEW(), path: "Untitled.md" }));
+		await settle();
+		if (when === "before") {
+			await page.refuse(reason);
+		}
+		expect(page.list()).toEqual([]);
+		await accepted(page);
+		expect(server.size).toBe(0);
+		expect(page.list()).toEqual([]);
+	});
+
+	it.each(["before", "after"])(
+		"a batch made %s it holds for the unsent note only",
+		async (when) => {
+			put("old", "old.md");
+			put("gone", "gone.md");
+			const page = await openPage();
+			await createAndType(page);
+			if (when === "after") {
+				await page.refuse(reason);
+			}
+			const paths = { [NEW()]: "Untitled.md", old: "old.md" };
+			act(() =>
+				page.result.current.move.mutate({ ids: [NEW(), "old"], target_folder: "Trips", paths }),
+			);
+			await settle();
+			if (when === "before") {
+				await page.refuse(reason);
+			}
+			expect(page.list()?.sort()).toEqual(["Trips/Untitled.md", "gone.md", "old.md"]);
+			act(() => page.result.current.batchDelete.mutate({ ids: [NEW(), "gone"] }));
+			await settle();
+			expect(page.list()?.sort()).toEqual(["gone.md", "old.md"]);
+			await accepted(page);
+			expect([...server.keys()].sort()).toEqual(["gone", "old"]);
+			expect(server.get("old")?.path).toBe("old.md");
+		},
+	);
+
+	it.each([
+		{ what: "another user", userId: "someone-else", sameVault: true },
+		{ what: "another vault", userId: "u", sameVault: false },
+	])("$what gets none of it", async ({ userId, sameVault }) => {
+		const page = await openPage();
+		await createAndType(page);
+		await page.refuse(reason);
+		page.close();
+		h.pushes.length = 0;
+		h.listFails = false;
+		if (!sameVault) {
+			vaultId = `${vaultId}-other`;
+			setActiveVaultId(vaultId);
+		}
+		const next = await openPage({ userId });
+		await next.connect();
+		expect(next.list()).toEqual([]);
+		expect(h.pushes).toEqual([]);
+		expect(server.size).toBe(0);
+	});
+
+	it("a sign-out ends it", async () => {
+		const page = await openPage();
+		await createAndType(page);
+		await page.refuse(reason);
+		markWiped();
+		await accepted(page);
+		expect(creates()).toEqual([]);
+		expect(server.size).toBe(0);
+	});
+});
+
+it("a deleted account drops an unsent note", async () => {
+	const page = await openPage();
+	await createAndType(page);
+	await page.refuse("account_deleted");
+	expect(page.list()).toEqual([]);
+	expect(pendingOps()).toEqual([]);
 });

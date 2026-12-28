@@ -53,13 +53,13 @@ function supersede(prev: CrdtOp, next: CrdtOp): CrdtOp | null {
 	if (next.kind === "delete" && madeHere(prev) && next.baseSv === null) {
 		// The server may have made the note without us hearing of it. It is empty:
 		// this browser never had text for it.
-		return { ...next, baseSv: EMPTY_SV };
+		return { ...next, baseSv: EMPTY_SV, unsent: isUnsent(prev) };
 	}
 	if (prev.kind === "delete") {
-		return next;
+		return next.kind === "delete" ? { ...next, unsent: prev.unsent } : next;
 	}
 	if (next.kind === "delete") {
-		return { ...next, textFirst, base: prev.base };
+		return { ...next, textFirst, base: prev.base, unsent: isUnsent(prev) };
 	}
 	if (prev.kind === "text") {
 		return { ...next, owesText: true, textFirst, edit: prev.edit, base: prev.base };
@@ -89,6 +89,12 @@ function supersede(prev: CrdtOp, next: CrdtOp): CrdtOp | null {
 /** The note was made in this browser, and the server has not confirmed all of it. */
 export function madeHere(op: CrdtOp): boolean {
 	return op.genesis === true || (!op.edit && (op.kind === "text" || op.owesText === true));
+}
+
+/** The op is about a note the server has not confirmed at all: its create, or the
+ *  delete that took the place of its create. */
+export function isUnsent(op: CrdtOp): boolean {
+	return op.genesis === true || op.unsent === true;
 }
 
 /** One outbound CRDT op. `attempts` counts failed send attempts so far. */
@@ -122,6 +128,8 @@ export interface CrdtOp {
 	/** Delete only: the note's text as this browser had it when the user deleted
 	 *  it (a base64 state vector). Null: it never had the text. */
 	baseSv?: string | null;
+	/** Delete only: it replaced the create of a note the server never confirmed. */
+	unsent?: boolean;
 	/** The op waited: for a connection, for a reload, or for long. */
 	held?: boolean;
 }

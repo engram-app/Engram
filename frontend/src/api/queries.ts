@@ -162,6 +162,26 @@ function settledElsewhere(err: unknown): boolean {
 	return err instanceof CrdtOpError && NOT_FAILED.has(err.reason);
 }
 
+/** The op is queued and goes out later, so the list must keep showing it. */
+function isSavedForLater(err: unknown): boolean {
+	return err instanceof CrdtOpError && err.reason === OP_SAVED;
+}
+
+/** All of a batch, or its failure. That one op is only saved for later says
+ *  nothing about the others, so then a real failure among them counts. */
+async function allOfBatch(ops: readonly Promise<unknown>[]): Promise<void> {
+	try {
+		await Promise.all(ops);
+	} catch (err) {
+		if (!isSavedForLater(err)) {
+			throw err;
+		}
+		const answers = await Promise.allSettled(ops);
+		const failed = answers.find((a) => a.status === "rejected" && !settledElsewhere(a.reason));
+		throw failed?.status === "rejected" ? failed.reason : err;
+	}
+}
+
 /** The rows a delete takes off the tree, kept by `onMutate` for its
  *  `mutationFn`, which runs after. Keyed by the mutation's variables object. */
 const deletedRows = new WeakMap<object, ReadonlyMap<string, VaultTreeNote>>();
@@ -629,6 +649,7 @@ function restoreTree(
 	vaultId: string | null | undefined,
 	snapshot: VaultTree | undefined,
 	patched: VaultTree | undefined,
+	err?: unknown,
 ): void {
 	// `patched === undefined` means this mutation never wrote (the tree wasn't
 	// cached, or an early return skipped the patch), so there is nothing of ours
@@ -640,7 +661,10 @@ function restoreTree(
 	if (qc.getQueryData<VaultTree>(["vault-tree", vaultId]) !== patched) {
 		return;
 	}
-	qc.setQueryData<VaultTree>(["vault-tree", vaultId], snapshot);
+	// A refused account keeps the ops of notes only this browser has, and the
+	// server gives it no list to put them right with.
+	const kept = isPermanentJoinRefusal(err) ? heldOps(vaultId) : [];
+	qc.setQueryData<VaultTree>(["vault-tree", vaultId], applyHeldOps(snapshot, kept));
 }
 
 // Types matching backend JSON responses
@@ -2579,7 +2603,7 @@ export function useDeleteNote() {
 			return { tree, patched, noteId: id, prevNote };
 		},
 		onError: (err, _vars, ctx) => {
-			if (!ctx) {
+			if (!ctx || isSavedForLater(err)) {
 				return;
 			}
 			restoreTree(qc, vaultId, ctx.tree, ctx.patched);
@@ -2752,7 +2776,7 @@ export function useBatchDeleteNotes() {
 		} satisfies TreeWriteMeta,
 		mutationFn: async (vars) => {
 			const rows = deletedRows.get(vars);
-			await Promise.all(vars.ids.map((id) => crdtDeleteNote(id, rows?.get(id))));
+			await allOfBatch(vars.ids.map((id) => crdtDeleteNote(id, rows?.get(id))));
 			return { deleted: vars.ids.length };
 		},
 		networkMode: "always", // as in useCreateNote
@@ -2772,7 +2796,10 @@ export function useBatchDeleteNotes() {
 			return { tree, patched };
 		},
 		onError: (err, _vars, ctx) => {
-			restoreTree(qc, vaultId, ctx?.tree, ctx?.patched);
+			if (isSavedForLater(err)) {
+				return;
+			}
+			restoreTree(qc, vaultId, ctx?.tree, ctx?.patched, err);
 			if (!(settledElsewhere(err) || joinRefused(err, t))) {
 				notify.error(t("Batch delete failed."));
 			}
@@ -2808,7 +2835,7 @@ export function useBatchMoveNotes() {
 		// concurrent, non-atomic; a reject rolls back the whole optimistic move.
 		// Replaces POST /notes/batch-move.
 		mutationFn: async ({ ids, target_folder, paths = {} }) => {
-			await Promise.all(
+			await allOfBatch(
 				ids.map((id) => {
 					const cur = paths[id];
 					if (cur === undefined) {
@@ -2837,7 +2864,7 @@ export function useBatchMoveNotes() {
 			if (settledElsewhere(err)) {
 				return;
 			}
-			restoreTree(qc, vaultId, ctx?.tree, ctx?.patched);
+			restoreTree(qc, vaultId, ctx?.tree, ctx?.patched, err);
 			if (!joinRefused(err, t)) {
 				notify.error(t("Batch move failed."));
 			}

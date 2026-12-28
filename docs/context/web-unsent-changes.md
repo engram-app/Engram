@@ -1,6 +1,6 @@
 # Context Doc: what the web app does with changes the server did not get
 
-_Last verified: 2026-12-24 (Engram #3226, #3255)_
+_Last verified: 2026-12-28 (Engram #3226, #3255, #3227)_
 
 ## What This Is
 
@@ -35,8 +35,13 @@ sent, so one op covers any amount of typing.
   and stays. A new op would start without the failures of the old one (no backoff: the
   whole note went out every few seconds while typing), and the answer to the later edit
   would withdraw what the earlier one still owed.
-- **A refused account keeps text, and drops the rest** (`refuse`): the refusal can end,
-  and nobody rolls typed text back. Only `account_deleted` drops all.
+- **A refused account keeps text and notes only this browser has, and drops the rest**
+  (`refuse`, #3227): the refusal can end. The create of an unsent note stays, with a
+  rename or delete of it (`isUnsent`), also one made while refused. Its caller gets
+  `op_saved` and undoes nothing. Changes to notes the server has are refused and rolled
+  back, and so is a new note made while refused. Only `account_deleted` drops all.
+- **The server gives a refused account no note list** (403), so the cached list must be
+  right without a refetch (`restoreTree`, `applyHeldOps`).
 - **Loading a stored note is not an edit.** y-indexeddb applies the stored bytes as an
   update; `manager.ts` tells them apart by origin.
 

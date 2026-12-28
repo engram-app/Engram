@@ -30,6 +30,7 @@ import {
 	CrdtOpQueue,
 	type CrdtOpQueueOptions,
 	type DropReason,
+	isUnsent,
 	MAX_ATTEMPTS,
 	madeHere,
 } from "./op-queue";
@@ -199,8 +200,7 @@ export class CrdtOpQueueController {
 			onStuck: deps.onStuck,
 			onFlushed: deps.onFlushed,
 			onChange: deps.onChange,
-			// It stays queued with nothing more to wait for: free the caller.
-			onRest: (op) => this.settleReject(op.docId, new CrdtOpError(OP_SAVED, opEvent(op))),
+			onRest: (op) => this.settleSaved(op),
 			onDrop: (op, reason) => {
 				// A refusal settles callers with the server's reason, not "refused".
 				const settled = reason === "refused" ? (this.refusedReason ?? reason) : reason;
@@ -279,12 +279,27 @@ export class CrdtOpQueueController {
 	 * the refusal reason (the mutations roll back) and reject new ones at once
 	 * until a join succeeds. The ops are discarded, not kept for later: their
 	 * callers already rolled back, so a later delivery would be a ghost write.
-	 * Text is kept: nothing rolls that back, and the refusal can end (new terms
-	 * accepted, account no longer suspended). Not if the account is gone.
+	 * Kept, as the refusal can end (new terms accepted, account no longer
+	 * suspended): text, which nothing rolls back, and whatever is about a note only
+	 * this browser has (#3227). Its callers are told it is saved, so they undo
+	 * nothing. Not if the account is gone.
 	 */
 	refuse(reason: string): void {
 		this.refusedReason = reason;
-		this.queue.dropAll("refused", (op) => (reason === ACCOUNT_GONE ? null : this.textOwedBy(op)));
+		this.queue.dropAll("refused", (op) => (reason === ACCOUNT_GONE ? null : this.keptOf(op)));
+		for (const op of this.queue.all()) {
+			this.settleSaved(op);
+		}
+	}
+
+	/** What stays of `op` when the account is refused. */
+	private keptOf(op: CrdtOp): CrdtOp | null {
+		return isUnsent(op) ? op : this.textOwedBy(op);
+	}
+
+	/** It stays queued with nothing more to wait for now: free the caller. */
+	private settleSaved(op: CrdtOp): void {
+		this.settleReject(op.docId, new CrdtOpError(OP_SAVED, opEvent(op)));
 	}
 
 	/** What is left of `op` without the change its caller rolled back. */
@@ -292,7 +307,7 @@ export class CrdtOpQueueController {
 		if (op.kind === "text") {
 			return op;
 		}
-		if (op.genesis || !(op.owesText || op.textFirst)) {
+		if (!(op.owesText || op.textFirst)) {
 			return null;
 		}
 		const path = op.from?.[0] ?? opPath(op) ?? "";
@@ -484,10 +499,15 @@ export class CrdtOpQueueController {
 		spec: Pick<CrdtOp, "kind" | "docId" | "payload" | "genesis" | "from" | "seen" | "baseSv">,
 		parse: (v: unknown) => T,
 	): Promise<T> {
+		const wiped = this.endIfWiped();
 		if (this.refusedReason !== null) {
-			return Promise.reject(new CrdtOpError(this.refusedReason, opEvent(spec)));
+			// A note only this browser has can still be renamed or deleted.
+			const queued = this.queue.get(spec.docId);
+			if (!(queued && isUnsent(queued))) {
+				return Promise.reject(new CrdtOpError(this.refusedReason, opEvent(spec)));
+			}
 		}
-		if (this.endIfWiped()) {
+		if (wiped) {
 			this.persister.renew();
 		}
 		// A newer op for the same doc supersedes the queued one — settle the prior
@@ -516,6 +536,10 @@ export class CrdtOpQueueController {
 				reject,
 			});
 			this.queue.enqueue(op);
+			if (this.refusedReason !== null) {
+				this.settleSaved(op);
+				return;
+			}
 			// Kick an immediate flush so an op issued while joined sends now rather
 			// than waiting up to tickMs; a no-op when the topic isn't joined (held).
 			this.kickTick();
