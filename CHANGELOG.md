@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.131.1](https://github.com/engram-app/Engram/compare/0.131.0...0.131.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **attachments:** busy answer when seals stall ([#3400](https://github.com/engram-app/Engram/issues/3400)) ([3a22716](https://github.com/engram-app/Engram/commit/3a227161ae2731b75d0883ae691f5cbbdd93d139))
+* audit explains quotes lost in lists and maps ([#3398](https://github.com/engram-app/Engram/issues/3398)) ([66b5388](https://github.com/engram-app/Engram/commit/66b5388c60fe0f56469be60a4d3dadd945656c72))
+* keep numbers in properties as typed ([#3396](https://github.com/engram-app/Engram/issues/3396)) ([dd338a3](https://github.com/engram-app/Engram/commit/dd338a340be38167706b7f6cddff8f0e1cb1376c))
+* read one folder, not the vault, in listings ([#3401](https://github.com/engram-app/Engram/issues/3401)) ([02a4ffa](https://github.com/engram-app/Engram/commit/02a4ffa049a0e43d64656de653f2ba82471d6a8e))
+
 ## [0.131.0](https://github.com/engram-app/Engram/compare/0.130.1...0.131.0) (2026-12-27)
 
 
