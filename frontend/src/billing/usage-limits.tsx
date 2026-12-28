@@ -1,6 +1,7 @@
 import { Link } from "react-router";
 import { useT } from "@/i18n/locale-provider";
 import type { UIText } from "@/i18n/ui-text";
+import { intlLocale } from "@/lib/intl-locale";
 import { type BillingUsage, type UsageEntry, useBillingUsage } from "../api/queries";
 import { SettingsSectionCard } from "../settings/account/section-card";
 
@@ -95,13 +96,36 @@ function Banner() {
 	);
 }
 
+// Free's daily AI search limit. `remaining` comes from the counter that refuses
+// the search, so this can never disagree with it.
+function SearchesLeft({ meter }: { meter: BillingUsage["usage"]["ai_searches"] }) {
+	const { t, renderedLocale } = useT();
+	if (!meter?.resets_at || meter.limit === null || typeof meter.remaining !== "number") {
+		return null;
+	}
+	const time = new Date(meter.resets_at).toLocaleTimeString(intlLocale(renderedLocale), {
+		timeStyle: "short",
+	});
+	return (
+		<li>
+			{t("AI searches: {left} of {cap} left today", { left: meter.remaining, cap: meter.limit })}
+			<p className="text-muted-foreground">
+				{t(
+					"The count starts again at {time}. Searches in the web app, the Obsidian plugin and your AI apps all count.",
+					{ time },
+				)}
+			</p>
+		</li>
+	);
+}
+
 function Panel() {
 	const { t, tn } = useT();
-	const { data } = useBillingUsage();
+	const { data } = useBillingUsage({ fresh: true });
 	if (!data) {
 		return null;
 	}
-	const { notes, index_points: points, floor_notes: floor = 0 } = data.usage;
+	const { notes, index_points: points, floor_notes: floor = 0, ai_searches: searches } = data.usage;
 
 	return (
 		<SettingsSectionCard title={t("Usage")}>
@@ -132,6 +156,7 @@ function Panel() {
 						)}
 					</li>
 				) : null}
+				<SearchesLeft meter={searches} />
 			</ul>
 		</SettingsSectionCard>
 	);

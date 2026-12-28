@@ -70,6 +70,43 @@ describe("UsagePanel", () => {
 			await screen.findByText("3 notes are found by keyword only (exact words, not meaning)."),
 		).toBeTruthy();
 	});
+
+	it("shows how many AI searches are left today and when they come back", async () => {
+		serve(usage({ ai_searches: { limit: 50, remaining: 47, resets_at: "2030-01-02T00:00:00Z" } }));
+		render(<UsagePanel />, { wrapper: Wrapper });
+
+		expect(await screen.findByText("AI searches: 47 of 50 left today")).toBeTruthy();
+		const time = new Date("2030-01-02T00:00:00Z").toLocaleTimeString(undefined, {
+			timeStyle: "short",
+		});
+		expect(
+			screen.getByText(
+				`The count starts again at ${time}. Searches in the web app, the Obsidian plugin and your AI apps all count.`,
+			),
+		).toBeTruthy();
+	});
+
+	it.each([
+		["an unlimited plan", { limit: null, remaining: null, resets_at: null }],
+		["a backend that does not send the count yet", { limit: 50, resets_at: null }],
+	])("has no AI search row for %s", async (_name, ai_searches) => {
+		serve(usage({ ai_searches }));
+		render(<UsagePanel />, { wrapper: Wrapper });
+
+		expect(await screen.findByText("Notes: 100 of 2000")).toBeTruthy();
+		expect(screen.queryByText(/AI searches/)).toBeNull();
+	});
+
+	it("asks again when opened, so a search made since then is counted", async () => {
+		qc.setQueryData(
+			["billing", "usage"],
+			usage({ ai_searches: { limit: 50, remaining: 50, resets_at: "2030-01-02T00:00:00Z" } }),
+		);
+		serve(usage({ ai_searches: { limit: 50, remaining: 49, resets_at: "2030-01-02T00:00:00Z" } }));
+		render(<UsagePanel />, { wrapper: Wrapper });
+
+		expect(await screen.findByText("AI searches: 49 of 50 left today")).toBeTruthy();
+	});
 });
 
 describe("UsageBanner", () => {

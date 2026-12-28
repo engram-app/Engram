@@ -8,6 +8,7 @@ defmodule EngramWeb.BillingUsageTest do
 
   import Ecto.Query
 
+  alias Engram.DailyBudget
   alias Engram.UsageMeters
 
   setup %{conn: conn} do
@@ -33,8 +34,8 @@ defmodule EngramWeb.BillingUsageTest do
       assert is_integer(entry["used"]), "#{key}.used must always be a number"
     end
 
-    # `ai_searches` is the one entry with no current value: the budget lives in
-    # the cluster-synced ETS counter, which has no read-without-spend API.
+    # `ai_searches` reports `remaining` instead: shipped plugins expect a null
+    # `used` here.
     assert body["usage"]["ai_searches"]["used"] == nil
     assert is_integer(body["usage"]["ai_searches"]["limit"])
   end
@@ -65,11 +66,46 @@ defmodule EngramWeb.BillingUsageTest do
     assert usage(conn)["usage"]["notes"]["used"] == 3
   end
 
-  test "the AI meter publishes its cap; used is nil by design", %{conn: conn} do
-    # The budget lives in the cluster-synced ETS counter, which has no
-    # read-without-spend API — asking how much is left must not cost any. The
-    # cap is still published so the UI can name the limit in an upgrade prompt.
-    assert usage(conn)["usage"]["ai_searches"] == %{"used" => nil, "limit" => 50}
+  # #2298. `used` stays null for shipped plugins (`plan-usage.ts` renders a
+  # filled one as "3 per day / 50 per day").
+  test "says how many AI searches are left, and reading spends nothing", %{
+    conn: conn,
+    user: user
+  } do
+    DailyBudget.charge(user, :ai_searches_per_day)
+
+    for _ <- 1..2 do
+      assert %{"used" => nil, "limit" => 50, "remaining" => 49, "resets_at" => resets_at} =
+               usage(conn)["usage"]["ai_searches"]
+
+      assert {:ok, %DateTime{hour: 0, minute: 0}, 0} = DateTime.from_iso8601(resets_at)
+    end
+  end
+
+  test "the AI searches left reach zero exactly when a search is refused", %{
+    conn: conn,
+    user: user
+  } do
+    insert(:user_limit_override, user: user, key: "ai_searches_per_day", value: %{"v" => 1})
+    Engram.Billing.OverrideCache.evict(user.id)
+
+    assert usage(conn)["usage"]["ai_searches"]["remaining"] == 1
+    assert :ok = DailyBudget.check(user, :ai_searches_per_day)
+
+    DailyBudget.charge(user, :ai_searches_per_day)
+
+    assert usage(conn)["usage"]["ai_searches"]["remaining"] == 0
+
+    assert {:error, :search_cap_exceeded, 1} =
+             DailyBudget.check(user, :ai_searches_per_day)
+  end
+
+  test "an unlimited user's AI searches are all null", %{conn: conn, user: user} do
+    insert(:user_limit_override, user: user, key: "ai_searches_per_day", value: %{"v" => -1})
+    Engram.Billing.OverrideCache.evict(user.id)
+
+    assert usage(conn)["usage"]["ai_searches"] ==
+             %{"used" => nil, "limit" => nil, "remaining" => nil, "resets_at" => nil}
   end
 
   # Reviewer finding on PR 2875: the tool-call limit must not be invisible.
@@ -77,7 +113,7 @@ defmodule EngramWeb.BillingUsageTest do
     conn: conn,
     user: user
   } do
-    Engram.DailyBudget.charge(user, :interactions_per_day)
+    DailyBudget.charge(user, :interactions_per_day)
 
     for _ <- 1..2 do
       assert %{"used" => 1, "limit" => 60, "resets_at" => resets_at} =

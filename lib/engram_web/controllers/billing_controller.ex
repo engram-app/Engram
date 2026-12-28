@@ -39,13 +39,9 @@ defmodule EngramWeb.BillingController do
   `embed_bucket` is `{available, capacity, refill_per_day, full_at}` (or null
   when the user has no bucket), for the same reason as below: it refills.
 
-  The two daily search caps are `{remaining, limit}` instead, because a token
-  bucket genuinely cannot answer "how many did you run today": it refills
-  continuously, so a derived `used` DECAYS over the day (10 searches at 09:00
-  reads as 0 by 13:00) and misreports outright after a cap change (raise the
-  cap to 100 while the row still holds 15 tokens and `limit - remaining` claims
-  85 used). `remaining` is the number the bucket actually holds and the number
-  the user needs.
+  The two daily meters (`ai_searches`, `interactions`) read the counter that
+  refuses the call (`Engram.DailyBudget`) and spend nothing. `resets_at` is the
+  next 00:00 UTC; everything is null when unlimited.
 
   Advisory only. `Billing.check_limit/3` and the plugs remain the authority —
   a client must not gate on this, and a stale read here can never grant
@@ -75,21 +71,19 @@ defmodule EngramWeb.BillingController do
           # this; `limit: nil` (uncapped) hides it there. Every stored note is
           # searchable, so `used` is the stored count.
           indexed_notes: %{used: meters.notes, limit: nil},
-          # `used` is still nil: shipped plugins render this row as the cap
-          # alone when `used` is null (plugin `plan-usage.ts`). Filling it from
-          # `DailyBudget.usage/2` (a peek, spends nothing) is a contract change
-          # for those clients, so it is left to its own PR.
-          ai_searches: %{
-            used: nil,
-            limit: cap_json(Billing.cap(user, :ai_searches_per_day))
-          },
-          # `interactions_per_day` (MCP tool calls and API-key REST): a peek,
-          # so reading it spends nothing. `resets_at` is the next 00:00 UTC;
-          # all three are nil when unlimited.
+          ai_searches: ai_searches(user),
+          # `interactions_per_day`: MCP tool calls and API-key REST.
           interactions: DailyBudget.usage(user, :interactions_per_day)
         }
         |> Map.merge(index_budget_usage(user))
     })
+  end
+
+  # `used` stays nil: shipped plugins (`plan-usage.ts`) render a filled one as
+  # "3 per day / 50 per day". Clients that show the count read `remaining`.
+  defp ai_searches(user) do
+    %{used: used, limit: limit} = meter = DailyBudget.usage(user, :ai_searches_per_day)
+    Map.merge(meter, %{used: nil, remaining: limit && limit - used})
   end
 
   # The index budget (review H3, "no invisible limits"): the account's search

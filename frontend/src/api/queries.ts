@@ -1629,9 +1629,19 @@ export interface EmbedBucket {
 	parked_ready_at: string | null;
 }
 
+/** A plan limit counted per day. Every field is null when the plan has none. */
+export interface DailyMeter {
+	limit: number | null;
+	/** Next 00:00 UTC, when the count starts again. */
+	resets_at: string | null;
+}
+
 export interface BillingUsage {
 	tier: string;
 	usage: {
+		// Absent on an older backend. `remaining` is the count the limit is
+		// enforced with. `used` is null here (older plugins need it so).
+		ai_searches?: DailyMeter & { remaining?: number | null };
 		notes: UsageEntry;
 		index_points?: UsageEntry;
 		// Notes on keyword-only search (the floor tier).
@@ -1640,11 +1650,13 @@ export interface BillingUsage {
 	};
 }
 
-export function useBillingUsage() {
+export function useBillingUsage({ fresh = false } = {}) {
 	return useQuery({
 		queryKey: ["billing", "usage"],
 		queryFn: () => api.get<BillingUsage>("/billing/usage"),
 		staleTime: 60_000,
+		// `fresh`: someone opened the page to read the numbers, so ask again.
+		refetchOnMount: fresh ? "always" : true,
 	});
 }
 
