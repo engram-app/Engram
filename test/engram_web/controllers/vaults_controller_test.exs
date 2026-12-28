@@ -593,6 +593,32 @@ defmodule EngramWeb.VaultsControllerTest do
       assert note.content =~ "## Try these"
     end
 
+    # The plugin uploads the vault on disk next. A note already on the server
+    # turns its one-click first upload into a mixed preview (#2116).
+    for credential <- [:device_token, :api_key] do
+      test "a vault the plugin registers starts empty (#{credential})", %{conn: conn, user: user} do
+        conn =
+          if unquote(credential) == :device_token do
+            token = user |> ensure_external_id() |> Accounts.generate_jwt()
+            put_req_header(conn, "authorization", "Bearer #{token}")
+          else
+            conn
+          end
+
+        body =
+          conn
+          |> put_req_header("x-plugin-version", "1.49.2")
+          |> post("/api/vaults/register", %{name: "From disk", client_id: "obsidian-new"})
+          |> json_response(201)
+
+        assert body["note_count"] == 0
+
+        {:ok, user} = Engram.Crypto.ensure_user_dek(user)
+        {:ok, vault} = Vaults.get_vault(user, body["id"])
+        assert {:error, :not_found} = Engram.Notes.get_note(user, vault, WelcomeNote.path())
+      end
+    end
+
     # A brand-new user's DEK is created by the welcome seed inside this request,
     # after the controller already holds the user. The response must still
     # recognise the seed, or `populated` reads true for a welcome-only vault.
