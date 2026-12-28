@@ -1255,10 +1255,31 @@ defmodule Engram.Billing do
   defp settle_rejected_cancel(sub, status) do
     case Client.impl().get_subscription(sub.paddle_subscription_id) do
       {:ok, %{"status" => "canceled"} = canceled} -> apply_paddle_cancel(canceled)
-      {:ok, _live} -> {:error, {:adjustment_cancel_rejected, status}}
+      {:ok, live} -> reject_cancel(sub, live, status)
       {:error, reason} -> {:error, {:adjustment_cancel_failed, reason}}
     end
   end
+
+  # The refunded customer must not be charged again, so a period-end cancel
+  # has to be in place before the webhook is acked. Judged by what Paddle holds
+  # now, not by what this delivery did: an earlier one may have removed the
+  # customer's own cancel (`Subscriptions.cancel_now/1`) and failed to put it
+  # back.
+  defp reject_cancel(sub, live, status) do
+    case ensure_period_end_cancel(sub, live["scheduled_change"]) do
+      :ok -> {:error, {:adjustment_cancel_rejected, status}}
+      {:error, reason} -> {:error, {:adjustment_cancel_failed, reason}}
+    end
+  end
+
+  defp ensure_period_end_cancel(_sub, %{"action" => "cancel"}), do: :ok
+
+  defp ensure_period_end_cancel(sub, _change),
+    do:
+      Engram.Billing.Subscriptions.schedule_cancel(%Engram.Accounts.User{
+        id: sub.user_id,
+        subscription: sub
+      })
 
   # Stamped with the entity's own update time, so a subscription.updated
   # from before the refund, delivered late, is skipped as stale.
