@@ -419,6 +419,27 @@ defmodule EngramWeb.McpVaultIndexTest do
       refute next =~ "write_note"
     end
 
+    test "moving a note that already had the name names nothing", ctx do
+      spanish(ctx)
+      note(ctx, "Notas/_índice.md", "- [[x]]")
+      call(ctx, "move_item", %{"paths" => ["Notas/_índice.md"], "to" => "Archivo/"})
+      assert {:ok, _} = Notes.get_note(ctx.user, ctx.vault, "Archivo/_índice.md")
+      assert named(ctx) == nil
+    end
+
+    test "the steps name the note that is there, and a blank one needs the setting", ctx do
+      spanish(ctx)
+      note(ctx, "Notas/_Índice.md", "- [[x]]")
+      {_, %{"next" => next}} = call(ctx, "setup_index", %{"folder" => "Notas"})
+      assert next =~ "Read Notas/_Índice.md"
+
+      note(ctx, "Otras/_índice.md", "---\ntags: [x]\n---\n")
+      {_, %{"next" => next}} = call(ctx, "setup_index", %{"folder" => "Otras"})
+      assert next =~ "with the base_hash of the empty note"
+      assert next =~ "set the index note name to _índice.md"
+      refute next =~ "every index of this vault will be named"
+    end
+
     test "is set by a name suggested for this vault only; another word is told the name", ctx do
       {_, %{"index" => index}} =
         call(ctx, "write_note", %{"path" => "A/_inhalt.md", "content" => "x"})

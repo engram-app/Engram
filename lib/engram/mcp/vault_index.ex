@@ -177,12 +177,16 @@ defmodule Engram.MCP.VaultIndex do
         # As the vault will be once it has the name.
         named = %{vault | index_name: name}
 
-        if IndexName.of(vault) != name and own?(indexes(user, named, folder), folder) do
-          unnamed(folder, name)
+        there = if IndexName.of(vault) != name, do: indexes(user, named, folder), else: []
+
+        if own?(there, folder) do
+          unnamed(hd(there).path, name)
         else
           {blank, near} = blank_and_near(user, named, folder)
           path = blank || Path.join(folder, name)
-          {draft_steps(path, blank, near, new_name(vault, name)), missing(folder, found, path)}
+
+          {draft_steps(path, blank, near, new_name(vault, name, blank)),
+           missing(folder, found, path)}
         end
       end
 
@@ -231,11 +235,19 @@ defmodule Engram.MCP.VaultIndex do
   end
 
   # `setup_index` asks for an old index.md to be renamed: that names the vault as
-  # a first save does.
+  # a first save does. A note that had the name before says nothing by moving.
   defp put(tool, text, structured, user, vault, _args) when tool in @moves do
-    moved = for %{"ok" => true, "to" => to} <- List.wrap(structured["results"]), do: to
+    moved =
+      for %{"ok" => true, "from" => from, "to" => to} <- List.wrap(structured["results"]),
+          do: {from, to}
 
-    case Enum.find_value(moved ++ List.wrap(structured["new_path"]), &adopt(user, vault, &1)) do
+    renamed =
+      for {from, to} <- [{structured["old_path"], structured["new_path"]} | moved],
+          is_binary(from) and is_binary(to),
+          IndexName.suggested(Path.basename(from)) != IndexName.suggested(Path.basename(to)),
+          do: to
+
+    case Enum.find_value(renamed, &adopt(user, vault, &1)) do
       {:adopted, said} -> {:ok, text <> "\n\n" <> said, structured}
       nil -> nil
     end
@@ -409,19 +421,25 @@ defmodule Engram.MCP.VaultIndex do
   defp chosen?(_user, %{index_name_ciphertext: ct}) when is_binary(ct), do: true
   defp chosen?(user, vault), do: folders(user, vault) != []
 
-  defp new_name(vault, name) do
-    if IndexName.of(vault) == name,
-      do: "",
-      else:
+  defp new_name(vault, name, blank) do
+    cond do
+      IndexName.of(vault) == name ->
+        ""
+
+      # Filling a note that is there does not name the vault (`adopt/3`).
+      blank ->
+        " Ask them to set the index note name to #{name} in the vault settings of the Engram " <>
+          "web app too: until then Engram shows this index to no AI."
+
+      true ->
         " Tell them its name too: every index of this vault will be named #{name}, which they " <>
           "can change in the vault settings of the Engram web app."
+    end
   end
 
   # A note is there under the name the vault would get, made in Obsidian or by
   # hand. Whether it is an index is the user's to say, and its text stays.
-  defp unnamed(folder, name) do
-    path = Path.join(folder, name)
-
+  defp unnamed(path, name) do
     {"NOTHING IS CHANGED YET. Next:\n" <>
        "1. Read #{path}, show the user what it says, and ask whether it is the index. STOP.\n" <>
        "2. If yes, ask them to open the vault settings of the Engram web app and set the index " <>
