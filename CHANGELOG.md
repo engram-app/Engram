@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.134.0](https://github.com/engram-app/Engram/compare/0.133.0...0.134.0) (2026-12-28)
+
+
+### Features
+
+* add a Trash page to the web app ([#3426](https://github.com/engram-app/Engram/issues/3426)) ([b1cd025](https://github.com/engram-app/Engram/commit/b1cd025e5a77dfd340da4d61550e5c318dab9289))
+* direct uploads can refuse a stale base ([#3425](https://github.com/engram-app/Engram/issues/3425)) ([253855c](https://github.com/engram-app/Engram/commit/253855c347d34be3c92776fe434a78c403c0d8fa))
+* **i18n:** translate new web-app and email strings ([#3419](https://github.com/engram-app/Engram/issues/3419)) ([6c97bf1](https://github.com/engram-app/Engram/commit/6c97bf1dededdae5ba10afd474892d7deaf83e30))
+* **i18n:** translate new web-app and email strings ([#3427](https://github.com/engram-app/Engram/issues/3427)) ([a78b6d9](https://github.com/engram-app/Engram/commit/a78b6d92a3bd7c511ef659d0268ada3110c13175))
+* **i18n:** translate new web-app and email strings ([#3430](https://github.com/engram-app/Engram/issues/3430)) ([07af5c9](https://github.com/engram-app/Engram/commit/07af5c90b6490cc02a6c9242388fed8196788c4f))
+* index note name per vault ([#3416](https://github.com/engram-app/Engram/issues/3416)) ([39a016c](https://github.com/engram-app/Engram/commit/39a016ca6e5b8fe28fe12c57b2e84ea098f1cceb))
+* log why a refresh token reuse was a kill ([#3436](https://github.com/engram-app/Engram/issues/3436)) ([34d2c5b](https://github.com/engram-app/Engram/commit/34d2c5b7a7b1fa283f3ac5b6662387cdf26a1241)), refs [#2299](https://github.com/engram-app/Engram/issues/2299)
+
+
+### Bug Fixes
+
+* block deleted Clerk ids, email on new access ([#3428](https://github.com/engram-app/Engram/issues/3428)) ([4aa2ffb](https://github.com/engram-app/Engram/commit/4aa2ffb684d9ac6a8bc4312bdca3585159e6dfbd))
+* departed-user cleanup, refunds and /pay ([#3421](https://github.com/engram-app/Engram/issues/3421)) ([c0d400c](https://github.com/engram-app/Engram/commit/c0d400c1a734bcec5feddc3e5b731943cce069f0))
+* give approved device links time to finish ([#3420](https://github.com/engram-app/Engram/issues/3420)) ([bf79d8c](https://github.com/engram-app/Engram/commit/bf79d8cbbbbcf4df69217b8e4b3504ea5778b4a5))
+* keep large socket frames in the JSON NIF ([#3441](https://github.com/engram-app/Engram/issues/3441)) ([7b1030c](https://github.com/engram-app/Engram/commit/7b1030c40709db4302ad60ea246bab658366bd7b))
+* restore during a key outage, raw YAML rename ([#3431](https://github.com/engram-app/Engram/issues/3431)) ([49c498c](https://github.com/engram-app/Engram/commit/49c498c1e4e3648842db8a72e6a4fc01e962dbd6))
+* send a canvas board the feed sent as empty ([#3434](https://github.com/engram-app/Engram/issues/3434)) ([7ea5d95](https://github.com/engram-app/Engram/commit/7ea5d95319318ef9bfa624a74145fde5f5c929e2))
+* show limits, send welcome, clean first sync ([#3422](https://github.com/engram-app/Engram/issues/3422)) ([1a2dad3](https://github.com/engram-app/Engram/commit/1a2dad3003ff3b0ba276d22aef052725f50a0832))
+* sign-in and device-link follow-ups ([#3432](https://github.com/engram-app/Engram/issues/3432)) ([058b9c3](https://github.com/engram-app/Engram/commit/058b9c3c9b30810e78a45001a0b15f6cabae352d))
+* system parks never spend the user's bucket ([#3437](https://github.com/engram-app/Engram/issues/3437)) ([7df5154](https://github.com/engram-app/Engram/commit/7df5154aa2bb7ad28ae65c02747451ff02f731e7))
+* update canvas links after a rename ([#3438](https://github.com/engram-app/Engram/issues/3438)) ([7860b70](https://github.com/engram-app/Engram/commit/7860b70cd52906f071fd19c0817594e9e32b6223))
+* **web:** keep unsent notes when refused ([#3435](https://github.com/engram-app/Engram/issues/3435)) ([4d8bf7b](https://github.com/engram-app/Engram/commit/4d8bf7bf249a4f5b7e4b33dace0541646c4434aa))
+* **web:** property edit clears the raw YAML ([#3429](https://github.com/engram-app/Engram/issues/3429)) ([de5aae7](https://github.com/engram-app/Engram/commit/de5aae7a5fc28c1683b890ed0c397acdef3729f4))
+
+
+### Performance Improvements
+
+* JSON and S3 XML in Rust, one JSON module ([#3423](https://github.com/engram-app/Engram/issues/3423)) ([2c67c79](https://github.com/engram-app/Engram/commit/2c67c7981449a39dc6d05a1245b42bb3597fc3c3))
+
 ## [0.133.0](https://github.com/engram-app/Engram/compare/0.132.0...0.133.0) (2026-12-28)
 
 
