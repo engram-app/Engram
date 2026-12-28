@@ -473,9 +473,9 @@ defmodule Engram.Accounts.Lifecycle do
     :ok
   end
 
-  # The exports in the attachments bucket, when Step 3 stopped at them. Its
-  # other prefixes have a backstop, the orphan sweep: that finds a departed
-  # user by `<user_id>/`, which one who only ever wrote notes does not have.
+  # The exports in the attachments bucket, when Step 3 stopped at them. The
+  # orphan sweep is the daily backstop for every prefix; exports also get the
+  # retry job, so a full zip of the account does not wait for it.
   defp unwiped_exports(user, wiped) do
     left = Store.prefix_entry(user.id, nil, nil)
 
@@ -486,7 +486,7 @@ defmodule Engram.Accounts.Lifecycle do
   end
 
   # Single retry on first failure. Second failure: log, and
-  # `Storage.delete_user_blobs/2` stops there, leaving `<user_id>/` for the
+  # `Storage.delete_user_blobs/2` stops there, leaving the rest for the
   # orphan sweep to find and retry.
   defp wipe_storage_prefix(user, prefix) do
     case Storage.adapter().delete_prefix(prefix) do

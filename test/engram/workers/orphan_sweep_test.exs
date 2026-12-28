@@ -330,6 +330,77 @@ defmodule Engram.Workers.OrphanSweepTest do
     assert {:ok, "x"} = Storage.adapter().get("revisions/#{live.id}/v/n/r")
   end
 
+  # #2808: a text-only user never had a `<user_id>/` prefix, so a failed
+  # delete of their note versions stayed invisible to every later sweep.
+  test "a departed user with only note versions or only an export is swept", %{bypass: bypass} do
+    live = for _ <- 1..3, do: insert(:user)
+    [versions_only, export_only] = for _ <- 1..2, do: Ecto.UUID.generate()
+
+    for u <- live, do: Storage.adapter().put("revisions/#{u.id}/v/n/r", "x")
+    Storage.adapter().put("revisions/#{versions_only}/v/n/r", "x")
+    Storage.adapter().put("exports/#{export_only}/e/v.part-1of1.zip", "x")
+
+    stub_qdrant(bypass, [])
+
+    assert :ok = perform_job(OrphanSweep, %{})
+
+    assert {:error, :not_found} = Storage.adapter().get("revisions/#{versions_only}/v/n/r")
+
+    assert {:error, :not_found} =
+             Storage.adapter().get("exports/#{export_only}/e/v.part-1of1.zip")
+
+    for u <- live, do: assert({:ok, "x"} = Storage.adapter().get("revisions/#{u.id}/v/n/r"))
+  end
+
+  describe "the S3 pass deletes nothing when" do
+    # Answers the prefix listing from the test process and reports deletes.
+    defmodule ListingStorage do
+      def list_user_prefixes, do: Process.get(:prefix_listing).()
+
+      def delete_prefix(prefix) do
+        send(self(), {:s3_delete, prefix})
+        {:ok, 1}
+      end
+    end
+
+    setup do
+      Application.put_env(:engram, :storage, ListingStorage)
+    end
+
+    # Control: with a good listing and a good `users` read it does delete.
+    test "nothing fails (control: it deletes)", %{bypass: bypass} do
+      ghost = Ecto.UUID.generate()
+      Process.put(:prefix_listing, fn -> {:ok, [ghost]} end)
+      stub_qdrant(bypass, [])
+
+      assert :ok = perform_job(OrphanSweep, %{})
+      anchor = "#{ghost}/"
+      assert_received {:s3_delete, ^anchor}
+    end
+
+    @tag capture_log: true
+    test "the listing fails", %{bypass: bypass} do
+      Process.put(:prefix_listing, fn -> {:error, {:http_error, 503}} end)
+      stub_qdrant(bypass, [])
+
+      assert :ok = perform_job(OrphanSweep, %{})
+      refute_received {:s3_delete, _}
+    end
+
+    # Failing the last re-read must not fall back to the earlier snapshot.
+    test "the candidate re-read from users fails", %{bypass: bypass} do
+      Process.put(:prefix_listing, fn ->
+        Repo.query!("ALTER TABLE users RENAME TO users_gone")
+        {:ok, [Ecto.UUID.generate()]}
+      end)
+
+      stub_qdrant(bypass, [])
+
+      assert_raise Postgrex.Error, fn -> perform_job(OrphanSweep, %{}) end
+      refute_received {:s3_delete, _}
+    end
+  end
+
   # The attachment-prefix pass diffs the same `users` read and drops a whole
   # user's attachments, so it goes through the same guard.
   test "S3 refuses when most attachment prefixes look departed", %{bypass: bypass} do

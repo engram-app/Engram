@@ -131,5 +131,22 @@ defmodule Engram.Storage.DatabaseTest do
       assert {:ok, ids} = Database.list_user_prefixes()
       assert Enum.sort(ids) == [u1, u2]
     end
+
+    # #2808: a user with note versions or an export and no attachment.
+    test "finds users under revisions/ and exports/, each id once" do
+      u1 = "00000000-0000-0000-0000-000000000001"
+      u2 = "00000000-0000-0000-0000-000000000002"
+      u3 = "00000000-0000-0000-0000-000000000003"
+      assert :ok = Database.put("#{u1}/2/a.png", @binary)
+      assert :ok = Database.put("revisions/#{u1}/v/n/r", @binary)
+      assert :ok = Database.put("revisions/#{u2}/v/n/r", @binary)
+      assert :ok = Database.put("exports/#{u3}/e/v.part-1of1.zip", @binary)
+      assert :ok = Database.put("revisions/notauuid/d", @binary)
+      # 16 bytes: `Ecto.UUID.cast/1` would read it as a raw uuid.
+      assert :ok = Database.put("aaaaaaaaaaaaaaaa/d.png", @binary)
+
+      assert {:ok, ids} = Database.list_user_prefixes()
+      assert Enum.sort(ids) == [u1, u2, u3]
+    end
   end
 end
