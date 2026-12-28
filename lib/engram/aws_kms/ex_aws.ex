@@ -32,9 +32,18 @@ defmodule Engram.AwsKms.ExAws do
   @event_request [:engram, :crypto, :kms, :request]
   @event_failure [:engram, :crypto, :kms, :failure]
 
+  # A stalled KMS call is dropped and tried again: ExAws's own limit is 30 s an
+  # attempt, while a request waiting on the same DEK gives up after 15 s
+  # (`Engram.Crypto.DekCache`). Three attempts of 1.5 s to connect and 3 s to
+  # answer fit in that. Every operation here is safe to repeat.
+  # `recv_timeout`, not `receive_timeout`: ExAws.Request.Req overwrites the
+  # latter.
+  @http_opts [recv_timeout: 3_000, connect_options: [timeout: 1_500]]
+
   # Do not retry client errors at the ExAws level — let callers (Oban) handle
   # retry scheduling. Server errors (5xx) retain the ExAws default retry.
   @ex_aws_opts [
+    http_opts: @http_opts,
     retries: [
       client_error_max_attempts: 1,
       max_attempts: 3,
@@ -117,7 +126,7 @@ defmodule Engram.AwsKms.ExAws do
   defp classify({:http_error, _status, %{"__type" => type}}), do: classify_type(type, "")
 
   defp classify({:http_error, _status, %{body: body}}) when is_binary(body) do
-    case Jason.decode(body) do
+    case Engram.Json.decode(body) do
       {:ok, %{"__type" => type} = parsed} ->
         classify_type(type, Map.get(parsed, "message", ""))
 
