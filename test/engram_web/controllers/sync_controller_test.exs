@@ -536,6 +536,15 @@ defmodule EngramWeb.SyncControllerTest do
         assert {"retry-after", "30"} in headers
       end)
     end
+
+    test "a throttled KMS is a retryable 503", %{conn: conn, user: user} do
+      {:ok, _} = Engram.Crypto.ensure_user_dek(user)
+      Engram.FailingKmsLoad.fail!(user.id, :throttled)
+
+      capture_log(fn ->
+        assert_error_sent(503, fn -> get(conn, "/api/sync/manifest") end)
+      end)
+    end
   end
 end
 
