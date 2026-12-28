@@ -21,8 +21,9 @@ defmodule EngramWeb.DeviceChannel do
   Under RFC 8628 the `device_code` is already the bearer credential for the
   token exchange, so knowing it is equivalent to being able to redeem it —
   subscribing leaks nothing that POSTing it wouldn't. It carries 256 bits of
-  entropy, is single-use, and expires in 300s. Phoenix routes topics by exact
-  name, so there is nothing to enumerate.
+  entropy, is single-use, and expires 300s after the start, or 600s after its
+  approval. Phoenix routes topics by exact name, so there is nothing to
+  enumerate.
 
   Join is still gated on the code being real, pending and unexpired: without
   that, the topic space would be an unauthenticated, unbounded fan-out
@@ -32,7 +33,8 @@ defmodule EngramWeb.DeviceChannel do
   # "JOIN {topic}" at :info, and this topic embeds the device_code — the
   # bearer credential for the token exchange. RedactFilter only scrubs
   # metadata, never message bodies, so the default would put a live
-  # 300s credential into Loki on every link. `log_handle_in` likewise.
+  # credential, good for up to 900s, into Loki on every link. `log_handle_in`
+  # likewise.
   use Phoenix.Channel, log_join: false, log_handle_in: false
 
   alias Engram.Auth.DeviceFlow

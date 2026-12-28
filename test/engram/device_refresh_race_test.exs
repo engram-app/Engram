@@ -1,7 +1,7 @@
 defmodule Engram.DeviceRefreshRaceTest do
   @moduledoc """
-  Device refresh vs revoke races on REAL, separately committing connections
-  (#2231 review).
+  Device refresh vs revoke races, and overlapping uses of one device link
+  code, on REAL, separately committing connections (#2231 review).
 
   `Engram.DataCase` runs a test and its tasks on one sandbox connection, so
   races there are serialized away. These check out with `sandbox: false`
@@ -18,7 +18,7 @@ defmodule Engram.DeviceRefreshRaceTest do
   import Engram.Factory
 
   alias Ecto.Adapters.SQL.Sandbox
-  alias Engram.Auth.{DeviceFlow, DeviceRefreshToken, RefreshLeeway}
+  alias Engram.Auth.{DeviceAuthorization, DeviceFlow, DeviceRefreshToken, RefreshLeeway}
   alias Engram.Crypto.OneTimeToken
   alias Engram.Repo
 
@@ -254,6 +254,125 @@ defmodule Engram.DeviceRefreshRaceTest do
 
     assert [%{revoked_at: nil}] =
              Repo.all(from(rt in DeviceRefreshToken, where: rt.family_id == ^token.family_id))
+  end
+
+  describe "one device link code" do
+    setup ctx do
+      {:ok, code} = DeviceFlow.start_device_flow("race")
+
+      on_exit(fn ->
+        real_checkout!()
+        Repo.delete_all(from(da in DeviceAuthorization, where: da.id == ^code.id))
+      end)
+
+      # The family of the shared setup is not part of these tests.
+      Repo.delete_all(from(rt in DeviceRefreshToken, where: rt.user_id == ^ctx.user.id))
+      %{code: code}
+    end
+
+    defp approve(ctx), do: DeviceFlow.authorize_device(ctx.code.user_code, ctx.user, ctx.vault.id)
+    defp exchange(ctx), do: DeviceFlow.exchange_device_code(ctx.code.device_code)
+    defp code_row(ctx), do: Repo.get!(DeviceAuthorization, ctx.code.id)
+
+    # Every use reads the row first and queues behind this lock to write it.
+    defp hold_code(ctx, changes) do
+      hold(fn ->
+        {1, _} =
+          Repo.update_all(from(da in DeviceAuthorization, where: da.id == ^ctx.code.id),
+            set: changes
+          )
+      end)
+    end
+
+    defp release(holder) do
+      send(holder.pid, :commit)
+      Task.await(holder)
+    end
+
+    defp live_families(ctx) do
+      from(rt in DeviceRefreshToken,
+        where: rt.user_id == ^ctx.user.id and is_nil(rt.revoked_at),
+        select: rt.family_id
+      )
+      |> Repo.all()
+    end
+
+    test "overlapping approvals give one success", ctx do
+      holder = hold_code(ctx, vault_name: "held")
+      approvals = for _ <- 1..2, do: async_real(fn -> approve(ctx) end)
+      await_lock_waiters(2)
+      release(holder)
+
+      results = Task.await_many(approvals, 20_000)
+      assert Enum.count(results, &match?({:ok, %{status: "authorized"}}, &1)) == 1
+      assert {:error, :not_found_or_expired} in results
+    end
+
+    test "a late approval leaves a used code used, its expiry unchanged", ctx do
+      expires_at = DateTime.add(DateTime.utc_now(:second), 42)
+
+      holder =
+        hold_code(ctx, status: "consumed", user_id: ctx.user.id, expires_at: expires_at)
+
+      late = async_real(fn -> approve(ctx) end)
+      await_lock_waiters(1)
+      release(holder)
+
+      assert {:error, :not_found_or_expired} = Task.await(late, 20_000)
+      assert %{status: "consumed", expires_at: ^expires_at} = code_row(ctx)
+    end
+
+    test "overlapping exchanges give one token family", ctx do
+      {:ok, _} = approve(ctx)
+      holder = hold_code(ctx, vault_name: "held")
+      exchanges = for _ <- 1..2, do: async_real(fn -> exchange(ctx) end)
+      await_lock_waiters(2)
+      release(holder)
+
+      results = Task.await_many(exchanges, 20_000)
+      assert Enum.count(results, &match?({:ok, _}, &1)) == 1
+      assert {:error, :expired_or_invalid} in results
+      assert [_] = live_families(ctx)
+    end
+
+    test "sign-out-everywhere racing an exchange leaves no live token", ctx do
+      {:ok, _} = approve(ctx)
+      holder = hold_code(ctx, vault_name: "held")
+      exchange = async_real(fn -> exchange(ctx) end)
+      await_lock_waiters(1)
+      sign_out = async_real(fn -> revoke(:logout_everywhere, ctx) end)
+      await_lock_waiters(2)
+      release(holder)
+
+      Task.await(exchange, 20_000)
+      Task.await(sign_out, 20_000)
+      assert live_families(ctx) == []
+    end
+
+    # The token cannot be stored: its owner's row is locked past the timeout.
+    test "a failed token write leaves the code usable", ctx do
+      {:ok, _} = approve(ctx)
+
+      holder =
+        hold(fn ->
+          Repo.query!("SELECT id FROM users WHERE id = $1 FOR UPDATE", [
+            Ecto.UUID.dump!(ctx.user.id)
+          ])
+        end)
+
+      Repo.query!("SET lock_timeout = '200ms'")
+
+      try do
+        assert_raise Postgrex.Error, ~r/lock_not_available/, fn -> exchange(ctx) end
+      after
+        Repo.query!("RESET lock_timeout")
+        release(holder)
+      end
+
+      assert %{status: "authorized"} = code_row(ctx)
+      assert {:ok, _} = exchange(ctx)
+      assert [_] = live_families(ctx)
+    end
   end
 
   defp other_user do
