@@ -53,7 +53,8 @@ defmodule Engram.JsonTest do
     end
 
     test "more field names than the encoder keeps, in every row" do
-      row = Map.new(1..300, &{:"field \"#{&1}\" é", :"value#{&1}"})
+      names = for {module, _} <- Enum.take(:code.all_loaded(), 300), do: module
+      row = Map.new([:"a \"quoted\" é" | names], &{&1, &1})
       same!(List.duplicate(row, 5))
     end
 
