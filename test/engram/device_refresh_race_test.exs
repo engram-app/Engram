@@ -374,6 +374,42 @@ defmodule Engram.DeviceRefreshRaceTest do
       end
     end
 
+    # The exchange has read the code, and waits for the lock.
+    test "the vault deleted while an exchange waits: no token", ctx do
+      {:ok, _} = approve(ctx)
+
+      holder =
+        hold(fn ->
+          RefreshLeeway.lock_user!(ctx.user.id)
+
+          ctx.vault
+          |> Ecto.Changeset.change(deleted_at: DateTime.utc_now(:second))
+          |> Repo.update!(skip_tenant_check: true)
+        end)
+
+      exchange = async_real(fn -> exchange(ctx) end)
+      await_lock_waiters(1)
+      release(holder)
+
+      assert {:error, :expired_or_invalid} = Task.await(exchange, 20_000)
+      assert live_families(ctx) == []
+      assert %{status: "authorized"} = code_row(ctx)
+    end
+
+    test "a vault delete racing an exchange leaves no live token", ctx do
+      {:ok, _} = approve(ctx)
+      holder = hold_code(ctx, vault_name: "held")
+      exchange = async_real(fn -> exchange(ctx) end)
+      await_lock_waiters(1)
+      delete = async_real(fn -> Engram.Vaults.delete_vault(ctx.user, ctx.vault.id) end)
+      await_lock_waiters(2)
+      release(holder)
+
+      assert {:ok, _} = Task.await(exchange, 20_000)
+      assert {:ok, _} = Task.await(delete, 20_000)
+      assert live_families(ctx) == []
+    end
+
     test "an exchange that loses its code queues no email", ctx do
       ServiceConfig.put_override(:new_access_email, true)
       ref = :telemetry_test.attach_event_handlers(self(), [[:oban, :engine, :insert_job, :start]])

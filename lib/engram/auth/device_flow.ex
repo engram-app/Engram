@@ -598,14 +598,21 @@ defmodule Engram.Auth.DeviceFlow do
   # Token first: its foreign key locks the vault row, which a vault purge or an
   # account delete locks before the code's row. The other order could deadlock.
   #
-  # The owner is read again under the lock: the account may have been deleted or
-  # suspended since the approval. That refusal writes nothing, like a refused
-  # refresh, so the code is not marked used. It gives nothing while the account
-  # is refused, and it still expires. The plugin reads the answer as final.
+  # The owner and the vault are read again under the lock: the account may have
+  # been deleted or suspended, or the vault deleted, since the approval. That
+  # refusal writes nothing, like a refused refresh, so the code is not marked
+  # used. It gives nothing while the account is refused or the vault is in the
+  # trash, and it still expires. The plugin reads the answer as final. A vault
+  # delete still in flight waits for this lock, then revokes the new token
+  # (`Connections.revoke_by_vault/2`).
   defp consume_and_issue_tokens(auth) do
     Repo.transaction_after_commit(fn ->
       RefreshLeeway.lock_user!(auth.user_id)
       user = active_user(auth.user_id) || Repo.rollback(:expired_or_invalid)
+
+      if auth.vault_id not in Vaults.active_vault_ids(user.id),
+        do: Repo.rollback(:expired_or_invalid)
+
       {:ok, tokens} = issue_first_tokens(auth, user)
       now = DateTime.utc_now()
 
