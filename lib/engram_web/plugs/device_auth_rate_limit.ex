@@ -18,6 +18,7 @@ defmodule EngramWeb.Plugs.DeviceAuthRateLimit do
 
   alias EngramWeb.KeyedRateLimit
   alias EngramWeb.Plugs.Halt
+  alias EngramWeb.RequestMeta
 
   @policy %{
     "/api/auth/device" => {:ip, 300},
@@ -44,13 +45,15 @@ defmodule EngramWeb.Plugs.DeviceAuthRateLimit do
 
   # Keyed on the route's own credential only: an extra parameter the route
   # ignores must not buy a fresh bucket.
-  defp credential(%{path_info: ~w(api auth device token), params: %{"device_code" => code}})
+  defp credential(conn), do: credential(RequestMeta.matched_route(conn), conn.params)
+
+  defp credential("/api/auth/device/token", %{"device_code" => code})
        when is_binary(code) and code != "",
        do: code
 
-  defp credential(%{path_info: ~w(api auth token refresh), params: %{"refresh_token" => token}})
+  defp credential("/api/auth/token/refresh", %{"refresh_token" => token})
        when is_binary(token) and token != "",
        do: token
 
-  defp credential(_conn), do: nil
+  defp credential(_route, _params), do: nil
 end

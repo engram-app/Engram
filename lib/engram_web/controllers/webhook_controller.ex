@@ -18,7 +18,7 @@ defmodule EngramWeb.WebhookController do
          {:ok, ts} <- get_header(conn, "svix-timestamp"),
          {:ok, payload} <- read_body_once(conn),
          :ok <- Svix.verify(id, ts, payload, sig_header, clerk_webhook_secret()) do
-      event = Jason.decode!(payload)
+      event = Engram.Json.decode!(payload)
 
       case WebhookIdempotency.check(:clerk, id) do
         :duplicate ->
@@ -49,7 +49,7 @@ defmodule EngramWeb.WebhookController do
     with {:ok, sig_header} <- get_signature(conn),
          {:ok, payload} <- read_body_once(conn),
          :ok <- verify_signature(payload, sig_header) do
-      event = Jason.decode!(payload)
+      event = Engram.Json.decode!(payload)
       event_type = event["event_type"]
       event_id = event["event_id"]
 
@@ -189,7 +189,8 @@ defmodule EngramWeb.WebhookController do
   defp permanent_paddle_error?(%Ecto.Changeset{}), do: true
 
   # Paddle refused our refund cancel with a non-retryable 4xx and still
-  # holds the subscription live: logged at error above, for a human. Lock
+  # holds the subscription live, with a cancel scheduled at period end: logged
+  # at error above, for a human. Lock
   # errors never get here (Billing keeps them transient).
   defp permanent_paddle_error?({:adjustment_cancel_rejected, _status}), do: true
   defp permanent_paddle_error?(_reason), do: false
@@ -203,7 +204,7 @@ defmodule EngramWeb.WebhookController do
       # Same `svix-id` replay store as `clerk/2`: a signed delivery replayed
       # inside the age window is acknowledged and not handled again.
       if WebhookIdempotency.check(:resend, id) == :proceed do
-        payload |> Jason.decode!() |> handle_resend_event()
+        payload |> Engram.Json.decode!() |> handle_resend_event()
         _ = WebhookIdempotency.mark_processed(:resend, id)
       end
 

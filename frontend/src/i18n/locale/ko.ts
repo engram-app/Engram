@@ -15,6 +15,7 @@ export default {
 		'"{name}"은 아직 서버에 저장되지 않았습니다. 계속 시도 중입니다.',
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		'"{name}"은 아직 서버에서 삭제되지 않았습니다. 계속 시도 중입니다.',
+	Upgrade: "업그레이드",
 	"Changes can't be saved: your account can't sync right now.":
 		"변경 사항을 저장할 수 없습니다. 현재 계정 동기화가 되지 않습니다.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -28,8 +29,6 @@ export default {
 	"Reconnecting — can't create notes while offline.":
 		"다시 연결 중입니다. 오프라인 상태에서는 노트를 만들 수 없습니다.",
 	"Couldn't create the note. Try again.": "노트 생성에 실패했습니다. 다시 시도해 주세요.",
-	"This vault has too many empty folders. Delete some before you add more.":
-		"이 보관함에는 비어 있는 폴더가 너무 많습니다. 더 추가하기 전에 일부를 삭제하세요.",
 	"That folder name isn't allowed.": "해당 폴더 이름은 사용할 수 없습니다.",
 	"You don't have permission to create folders here.": "여기에서 폴더를 만들 권한이 없습니다.",
 	"Couldn't create the folder. Try again.": "폴더 생성에 실패했습니다. 다시 시도해 주세요.",
@@ -253,6 +252,9 @@ export default {
 	"Daily AI search limit reached": "일일 AI 검색 제한에 도달했습니다",
 	"Your Free plan includes 50 AI searches per day, shared across the web app, the Obsidian plugin, and MCP clients. Upgrade for unlimited.":
 		"무료 플랜은 하루 50회 AI 검색을 제공하며, 웹 앱, Obsidian 플러그인, MCP 클라이언트에서 공유됩니다. 무제한 사용을 원하시면 업그레이드하세요.",
+	"Daily tool call limit reached": "일일 도구 사용 제한에 도달했습니다",
+	"Your AI apps and API keys have used today's tool calls on the Free plan. Upgrade for unlimited.":
+		"AI 앱 및 API 키가 무료 플랜에서 오늘 할당된 도구 사용량을 모두 사용했습니다. 무제한 사용을 원하시면 업그레이드하세요.",
 	"Free plan: text attachments only": "무료 플랜: 텍스트 첨부 파일만 가능",
 	"Your Free plan can attach text files (.md, .txt, .csv, .html, code). Upgrade to attach images, audio, video, PDFs, and office documents.":
 		"무료 플랜에서는 텍스트 파일(.md, .txt, .csv, .html, 코드)만 첨부할 수 있습니다. 이미지, 오디오, 비디오, PDF 및 오피스 문서를 첨부하려면 업그레이드하세요.",
@@ -274,6 +276,7 @@ export default {
 	"Go to Engram": "Engram으로 이동합니다",
 	"Opening secure checkout…": "안전 결제 진행 중…",
 	"This payment link is invalid or has expired": "이 결제 링크가 유효하지 않거나 만료되었습니다",
+	"Your current plan": "현재 요금제",
 	"This payment has already been made": "이 결제는 이미 완료되었습니다",
 	"This payment was canceled": "이 결제는 취소되었습니다",
 	"Checkout closed": "결제 완료",
@@ -312,7 +315,6 @@ export default {
 	"billed monthly": "월간 요금 부과",
 	"Your plan": "귀하의 요금제",
 	"Most popular": "가장 인기 있는 요금제",
-	"Your current plan": "현재 요금제",
 	"You're on this plan": "현재 이 요금제를 사용 중입니다",
 	Popular: "인기 요금제",
 	"2,000 notes · 50 AI searches a day · 1 vault": "2,000개 노트 · 하루 50회 AI 검색 · 1개 보관함",
@@ -367,7 +369,6 @@ export default {
 		'"현재 요금제" 섹션 아래에 있는 {action}을 사용하여 취소를 되돌릴 수 있습니다.',
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"무료 체험 기간입니다. 결제 처리 업체인 Paddle은 구독이 체험 기간 중인 경우 요금제 변경을 허용하지 않습니다. 체험 기간은 {date}에 종료됩니다.",
-	Upgrade: "업그레이드",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"{cap}개의 노트를 모두 사용했습니다. 새 노트는 업그레이드하거나 일부 노트를 삭제할 때까지 동기화되지 않습니다.",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -375,6 +376,9 @@ export default {
 	"You have used {percent}% of your {cap} full-search passages. Past that, older notes are found by keyword only (exact words, not meaning). Nothing is deleted.":
 		"전체 검색 기능을 {cap}개의 항목 중 {percent}% 사용했습니다. 이 제한을 초과하면 이전 노트는 키워드만으로 검색되며 (단어 일치, 의미 불문). 데이터는 삭제되지 않습니다.",
 	"See usage": "사용량 확인",
+	"AI searches: {left} of {cap} left today": "AI 검색: 오늘 남은 횟수 {left} / {cap}",
+	"The count starts again at {time}. Searches in the web app, the Obsidian plugin and your AI apps all count.":
+		"횟수는 매일 {time}으로 초기화됩니다. 웹 앱, Obsidian 플러그인 및 AI 앱에서의 검색 횟수는 모두 포함됩니다.",
 	Usage: "사용량",
 	"Notes: {used}": "노트: {used}개",
 	"Notes: {used} of {cap}": "노트: {cap}개 중 {used}개",
@@ -522,8 +526,6 @@ export default {
 	"a number": "숫자",
 	"How much the note matters, as a number.": "노트의 중요도 (숫자로 표시).",
 	"A one-line summary of the note.": "노트의 한 줄 요약.",
-	"You've hit your note limit — upgrade to add more.":
-		"노트 제한에 도달했습니다. 더 많은 노트를 사용하려면 업그레이드하세요.",
 	"Your changes are saved in this browser. Waiting to be sent: {count}":
 		"변경 사항은 이 브라우저에 저장되었습니다. 전송 대기 중: {count}",
 	"Link Obsidian Vault": "Obsidian 보관함 연결",

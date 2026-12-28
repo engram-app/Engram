@@ -13,8 +13,10 @@ defmodule Engram.Workers.OrphanSweep do
     2. Qdrant: facet the indexed tenant key `u` (plus legacy points that
        carry only `user_id`); for each user_id NOT in the live set, call
        `Qdrant.delete_by_user/2`.
-    3. S3 — list bucket with `delimiter: "/"` to get user_id prefixes;
-       for each prefix NOT in the live set, call `Storage.delete_prefix/1`.
+    3. S3: list every user id with a blob under any root (attachments,
+       `exports/`, `revisions/`); for each one NOT in the live set, call
+       `Storage.delete_user_blobs/2`. A listing that fails part way deletes
+       nothing.
     4. Qdrant points — scroll every point id; delete the ones no
        `chunks.qdrant_point_id` names. Catches a LIVE user's stranded points,
        which step 2 is blind to (it only reaps whole departed user_ids).
@@ -1016,8 +1018,7 @@ defmodule Engram.Workers.OrphanSweep do
     end
   end
 
-  # Discovery only sees `<user_id>/`, but once a user is known departed,
-  # every prefix of theirs goes (exports and note versions included).
+  # Every prefix of a departed user goes, whichever one they were found by.
   defp delete_prefix([user_id]) do
     case Storage.delete_user_blobs(user_id) do
       {:ok, _count} ->

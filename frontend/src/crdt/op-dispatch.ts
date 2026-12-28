@@ -25,8 +25,6 @@
  */
 
 import { CrdtOpError } from "../api/crdt-ops";
-import { msg } from "../i18n/msg";
-import type { MsgKey } from "../i18n/ui-text";
 import { opPath } from "./held-ops";
 import { LocalStoreError } from "./local-store";
 import type { CrdtOp, SendResult } from "./op-queue";
@@ -88,20 +86,13 @@ export const TERMINAL_REASONS: ReadonlySet<string> = new Set([
 	"implausible_state_vector",
 ]);
 
-/** What to tell the user when a new note is refused for `reason`, one of
- *  `LIMIT_REASONS`. */
-export function limitMessage(reason: string): MsgKey {
-	return reason === "folders_cap_reached"
-		? msg("This vault is at its folder limit")
-		: msg("You've hit your note limit — upgrade to add more.");
-}
-
 /** Server reasons that are TRANSIENT plan limits: the user can clear them (free
  *  a note, upgrade). A new note waits for that and is tried again on the next
- *  connection or after a delete; the user is told. */
-export const LIMIT_REASONS: ReadonlySet<string> = new Set([
-	"notes_cap_reached",
-	"folders_cap_reached",
+ *  connection or after a delete; the user is told. Each maps to the REST 402
+ *  reason of the same cap, which names its copy and upgrade dialog. */
+export const LIMIT_REASONS: ReadonlyMap<string, string> = new Map([
+	["notes_cap_reached", "notes_cap_exceeded"],
+	["folders_cap_reached", "folders_cap_exceeded"],
 ]);
 
 /** The acked socket calls the queue dispatches over. `docId → serverId`

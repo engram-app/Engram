@@ -723,8 +723,15 @@ config :logger, :default_formatter,
     :written
   ]
 
-# Use Jason for JSON parsing in Phoenix
-config :phoenix, :json_library, Jason
+# JSON has one owner, `Engram.Json` (Rust). Phoenix: every `json/2` reply and
+# socket message. Postgrex: `json` and `jsonb` columns.
+config :phoenix, :json_library, Engram.Json
+config :postgrex, :json_library, Engram.Json
+config :ex_aws, :json_codec, Engram.Json
+
+# Reply bodies of every HTTP client in the app; request bodies are encoded at
+# the call (`Engram.Json.fragment/1`), as Req has no option for its encoder.
+config :req, default_options: [decoders: [json: Engram.Json, json_api: Engram.Json]]
 
 # Audio formats Obsidian recorders produce that the `mime` library does not
 # name. Without these, Storage.MimeWhitelist.detect_mime/1 calls them
@@ -903,6 +910,13 @@ config :engram, :vault_tree_children_gate,
 # request, against the API quota the webhook follow-ups and reconciliation
 # share. The SPA calls it once per "Try again". Keyed per user.
 config :engram, :checkout_transaction_rate_limit, limit: 10, period_ms: 60_000
+
+# GET /api/billing/paddle-client?transaction_id= makes one live Paddle call for
+# anyone, logged out. One budget for the whole app, on top of the per-IP limit:
+# Paddle allows 240 requests a minute per address and then refuses that address
+# for 60 s, refund cancels and plan changes included. The window is fixed, so
+# up to twice the limit can pass around its edge: 120, half of Paddle's.
+config :engram, :payment_link_rate_limit, limit: 60, period_ms: 60_000
 
 # Attempts to test a device user code, per signed-in user
 # (EngramWeb.Plugs.UserCodeRateLimit). A person typing a code makes a handful.

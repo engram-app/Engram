@@ -63,12 +63,14 @@ UI (Clerk), the plugin (device token, or an API key on a request carrying
 (45 of 60) every successful MCP result carries one extra text block with the
 calls left and the reset time (`DailyBudget.near_cap_notice/1`), so the user
 can be warned before the wall. `/billing/usage` reports `interactions`
-(`used`, `limit`, `resets_at`). `ai_searches_per_day` (Free 50) counts embed
-searches only, so a search spends from both.
+(`used`, `limit`, `resets_at`) and `ai_searches` (`remaining`, `limit`,
+`resets_at`; `used` stays null for shipped plugins). `ai_searches_per_day`
+(Free 50) counts embed searches only, so a search spends from both.
 
 MCP output never pitches an upgrade or links to checkout: the Anthropic and
 OpenAI app directories bar tools that promote a product. State the limit and
-the reset time only. The REST 402 keeps `upgrade_url`
+the reset time only. The offer is made in the web app instead: its usage
+banner names either daily limit once it is used up. The REST 402 keeps `upgrade_url`
 (`LimitCopy.upgrade_url/0`); `McpErrorEnvelope` drops it. The web app still
 reads `?src=mcp` and `?src=mcp_warn`, because old chats contain those links.
 

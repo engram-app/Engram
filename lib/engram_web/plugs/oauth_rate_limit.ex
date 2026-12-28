@@ -50,7 +50,7 @@ defmodule EngramWeb.Plugs.OAuthRateLimit do
     "/oauth/revoke" => {:client, 300},
     "/oauth/register" => {:ip, 60},
     "/oauth/authorize" => @consent_path_policy,
-    "/api/oauth/clients" => @consent_path_policy
+    "/api/oauth/clients/:client_id" => @consent_path_policy
   }
   @default_policy {:ip, 10}
 
@@ -62,8 +62,7 @@ defmodule EngramWeb.Plugs.OAuthRateLimit do
       default: @default_policy,
       prefix: "oauth",
       purpose: :oauth,
-      credential: &client_id/1,
-      route: &route/1
+      credential: &client_id/1
     }
 
     case KeyedRateLimit.check(conn, config) do
@@ -71,10 +70,6 @@ defmodule EngramWeb.Plugs.OAuthRateLimit do
       {:deny, path, retry_after_ms} -> deny(conn, path, retry_after_ms)
     end
   end
-
-  # Every client id shares one bucket, or inventing ids would dodge the limit.
-  defp route(["api", "oauth", "clients", _client_id]), do: ~w(api oauth clients)
-  defp route(path_info), do: path_info
 
   defp client_id(conn) do
     case Plug.BasicAuth.parse_basic_auth(conn) do

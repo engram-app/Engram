@@ -99,7 +99,7 @@ defmodule EngramWeb.SpaController do
 
     json =
       config
-      |> Jason.encode!()
+      |> Engram.Json.encode!()
       |> String.replace("</", "<\\/")
       |> String.replace("<!--", "<\\!--")
 

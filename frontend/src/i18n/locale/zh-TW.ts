@@ -15,6 +15,7 @@ export default {
 		"「{name}」尚未儲存到伺服器。正在嘗試中。",
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		"「{name}」尚未從伺服器刪除。正在嘗試中。",
+	Upgrade: "升級",
 	"Changes can't be saved: your account can't sync right now.":
 		"無法儲存變更：您的帳戶目前無法同步。",
 	"This folder can't be moved right now. Try again shortly.": "目前無法移動此資料夾。請稍後再試。",
@@ -26,8 +27,6 @@ export default {
 	"File no longer exists.": "檔案已不存在。",
 	"Reconnecting — can't create notes while offline.": "重新連線 — 離線時無法建立筆記。",
 	"Couldn't create the note. Try again.": "建立筆記失敗。請再試一次。",
-	"This vault has too many empty folders. Delete some before you add more.":
-		"這個儲存庫包含過多的空資料夾。請先刪除一些，再新增更多。",
 	"That folder name isn't allowed.": "此資料夾名稱無效。",
 	"You don't have permission to create folders here.": "您沒有在此處建立資料夾的權限。",
 	"Couldn't create the folder. Try again.": "建立資料夾失敗。請再試一次。",
@@ -239,6 +238,9 @@ export default {
 	"Daily AI search limit reached": "每日 AI 搜尋次數已達",
 	"Your Free plan includes 50 AI searches per day, shared across the web app, the Obsidian plugin, and MCP clients. Upgrade for unlimited.":
 		"您的免費方案包含每日 50 次 AI 搜尋，可在網頁應用程式、Obsidian 插件和 MCP 應用程式中使用。升級至無限制方案。",
+	"Daily tool call limit reached": "每日工具使用次數已達上限",
+	"Your AI apps and API keys have used today's tool calls on the Free plan. Upgrade for unlimited.":
+		"您的 AI 應用程式和 API 金鑰已在免費方案中用完今日的工具使用次數。升級以獲得無限使用。",
 	"Free plan: text attachments only": "免費方案：僅限文字附件",
 	"Your Free plan can attach text files (.md, .txt, .csv, .html, code). Upgrade to attach images, audio, video, PDFs, and office documents.":
 		"您的免費方案可以附加文字檔案（.md、.txt、.csv、.html、程式碼）。升級以附加圖片、音訊、影片、PDF 和 Office 文件。",
@@ -260,6 +262,7 @@ export default {
 	"Go to Engram": "前往 Engram",
 	"Opening secure checkout…": "正在開啟安全結帳…",
 	"This payment link is invalid or has expired": "該付款連結無效或已過期",
+	"Your current plan": "您目前的方案",
 	"This payment has already been made": "該筆付款已完成",
 	"This payment was canceled": "該筆付款已取消",
 	"Checkout closed": "結帳已關閉",
@@ -297,7 +300,6 @@ export default {
 	"billed monthly": "每月計費",
 	"Your plan": "您的方案",
 	"Most popular": "最受歡迎",
-	"Your current plan": "您目前的方案",
 	"You're on this plan": "您正在使用此方案",
 	Popular: "熱門",
 	"2,000 notes · 50 AI searches a day · 1 vault": "2000 筆記 · 每日 50 次 AI 搜尋 · 1 個儲存庫",
@@ -352,7 +354,6 @@ export default {
 		"使用下方「目前方案」區塊中的 {action} 來取消取消。",
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"您正在使用免費試用版。我們的付款處理器 Paddle 不允許在試用期間變更方案 — 您的試用期將於 {date} 結束。",
-	Upgrade: "升級",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"您已達到 {cap} 個筆記的上限。除非您升級或刪除部分筆記，否則新增筆記將停止同步。",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -360,6 +361,9 @@ export default {
 	"You have used {percent}% of your {cap} full-search passages. Past that, older notes are found by keyword only (exact words, not meaning). Nothing is deleted.":
 		"您已使用 {percent}% 的 {cap} 個可完整搜尋的段落。超過此限制，較舊的筆記僅能透過關鍵字搜尋（完全匹配的單字，而非意義）。不會刪除任何內容。",
 	"See usage": "檢視使用情況",
+	"AI searches: {left} of {cap} left today": "AI 搜尋：今日剩餘 {left} 次，共 {cap} 次",
+	"The count starts again at {time}. Searches in the web app, the Obsidian plugin and your AI apps all count.":
+		"每日計數將在 {time} 重置。網頁應用程式、Obsidian 插件以及您的 AI 應用程式的搜尋都會計算在內。",
 	Usage: "使用情況",
 	"Notes: {used}": "筆記：{used}",
 	"Notes: {used} of {cap}": "筆記：{used} / {cap}",
@@ -504,7 +508,6 @@ export default {
 	"a number": "一個數字",
 	"How much the note matters, as a number.": "筆記的重要性，以數字表示。",
 	"A one-line summary of the note.": "筆記的簡短摘要。",
-	"You've hit your note limit — upgrade to add more.": "您已達到筆記數量上限，升級以增加上限。",
 	"Your changes are saved in this browser. Waiting to be sent: {count}":
 		"您的變更已在本瀏覽器中儲存。正在傳送：{count}",
 	"Link Obsidian Vault": "連結 Obsidian 儲存庫",

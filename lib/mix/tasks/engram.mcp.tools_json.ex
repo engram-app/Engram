@@ -31,7 +31,7 @@ defmodule Mix.Tasks.Engram.Mcp.ToolsJson do
     path = List.first(argv) || @default_path
 
     json =
-      Jason.encode!(
+      Engram.Json.encode!(
         %{
           "tools" => Engram.MCP.Tools.wire_list(&(not Engram.MCP.Tools.dark?(&1))),
           "prompts" => Engram.MCP.Prompts.wire_list(),
@@ -47,7 +47,7 @@ defmodule Mix.Tasks.Engram.Mcp.ToolsJson do
 
   # Atom keys come out in another order on another VM, which fails CI's check
   # that the committed file is fresh. String keys are sorted.
-  defp string_keys(docs), do: docs |> Jason.encode!() |> Jason.decode!()
+  defp string_keys(docs), do: docs |> Engram.Json.encode!() |> Engram.Json.decode!()
 
   # `null` = no limit.
   defp limits do

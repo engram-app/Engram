@@ -182,7 +182,7 @@ defmodule Engram.Embedders.Ollama do
     result =
       Req.post(
         "#{url}/api/embed",
-        [json: request_body(model, texts, purpose)] ++
+        [json: Engram.Json.fragment(request_body(model, texts, purpose))] ++
           Keyword.merge(request_defaults(purpose), req_opts)
       )
 

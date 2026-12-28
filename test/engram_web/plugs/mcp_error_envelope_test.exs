@@ -32,6 +32,17 @@ defmodule EngramWeb.Plugs.McpErrorEnvelopeTest do
       assert decoded(conn)["error"]["code"] == -32_001
     end
 
+    test "wraps a refusal sent with json/2" do
+      conn =
+        conn(:post, "/api/mcp")
+        |> Map.put(:body_params, %{})
+        |> McpErrorEnvelope.call([])
+        |> put_status(403)
+        |> Phoenix.Controller.json(%{error: "onboarding_required"})
+
+      assert decoded(conn)["error"]["data"] == %{"error" => "onboarding_required"}
+    end
+
     test "keeps the original body verbatim under error.data" do
       original = %{"error" => "plugin_upgrade_required", "minimum" => "1.2.0"}
 

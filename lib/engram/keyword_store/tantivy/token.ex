@@ -23,7 +23,7 @@ defmodule Engram.KeywordStore.Tantivy.Token do
 
   @spec sign(map(), binary()) :: String.t()
   def sign(payload, key) when is_map(payload) and is_binary(key) do
-    body = payload |> Jason.encode!() |> Base.url_encode64(padding: false)
+    body = payload |> Engram.Json.encode!() |> Base.url_encode64(padding: false)
     body <> "." <> Base.url_encode64(mac(key, body), padding: false)
   end
 
@@ -49,7 +49,7 @@ defmodule Engram.KeywordStore.Tantivy.Token do
          {:ok, sig} <- Base.url_decode64(sig, padding: false),
          {:ok, _, _} <- Engram.KeyRing.verify(keys, &check_mac(&1, body, sig)),
          {:ok, json} <- Base.url_decode64(body, padding: false),
-         {:ok, %{"exp" => exp} = payload} when is_integer(exp) <- Jason.decode(json),
+         {:ok, %{"exp" => exp} = payload} when is_integer(exp) <- Engram.Json.decode(json),
          true <- exp >= now and exp <= now + @max_ahead_s do
       {:ok, payload}
     else

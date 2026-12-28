@@ -97,7 +97,8 @@ defmodule Engram.Notes.FrontmatterEdit do
     end
   end
 
-  defp decoded(values), do: Map.new(values, fn {key, json} -> {key, Jason.decode!(json)} end)
+  defp decoded(values),
+    do: Map.new(values, fn {key, json} -> {key, Engram.Json.decode!(json)} end)
 
   defp parse(block) do
     case Frontmatter.parse_for_ingest(block) do
@@ -155,7 +156,7 @@ defmodule Engram.Notes.FrontmatterEdit do
   end
 
   defp current(values, key) do
-    case Jason.decode!(Map.get(values, key, "[]")) do
+    case Engram.Json.decode!(Map.get(values, key, "[]")) do
       list when is_list(list) -> {:ok, list}
       nil -> {:ok, []}
       _scalar -> :error
@@ -164,7 +165,7 @@ defmodule Engram.Notes.FrontmatterEdit do
 
   # An edit that changes nothing leaves the key as it was, absent included.
   defp put_list(values, _key, list, list), do: values
-  defp put_list(values, key, _old, list), do: Map.put(values, key, Jason.encode!(list))
+  defp put_list(values, key, _old, list), do: Map.put(values, key, Engram.Json.encode!(list))
 
   defp add_items(list, items),
     do: Enum.reduce(items, list, &if(member?(&2, &1), do: &2, else: &2 ++ [&1]))

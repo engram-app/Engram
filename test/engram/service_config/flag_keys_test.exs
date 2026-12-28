@@ -58,6 +58,14 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     refute Engram.PluginRefusals.sending?()
   end
 
+  test "the welcome email's switch is a flags-only boolean, default off" do
+    assert {:ok, :welcome_email} = Overrides.flag_key("welcome_email")
+    assert :welcome_email in Overrides.flags_only()
+    assert :ok = Overrides.validate(:welcome_email, true)
+    assert {:error, _} = Overrides.validate(:welcome_email, "on")
+    refute Engram.Workers.WelcomeEmail.sending?()
+  end
+
   test "the rebuild's switch and pause are flag keys, the drop's two flags-only" do
     for {key, ok, bad} <- [{:index_rebuild, "dry_run", true}, {:rebuild_max_disk_percent, 1, 0}] do
       assert {:ok, ^key} = Overrides.flag_key(Atom.to_string(key))

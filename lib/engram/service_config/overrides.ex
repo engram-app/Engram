@@ -390,6 +390,8 @@ defmodule Engram.ServiceConfig.Overrides do
     # The "your plugin is too old to sync" email (`Engram.PluginRefusals`),
     # flags-only, default OFF: off only logs who is due.
     plugin_update_email: :boolean,
+    # The welcome email (`Engram.Workers.WelcomeEmail`), flags-only, default OFF.
+    welcome_email: :boolean,
     # Flags-only (`Engram.ServiceConfig.Flags.paused?/1`, `Engram.ClientGate`):
     # `[%{"id" => uuid, "until" => UTC ISO 8601}]`. Never a DB row.
     paused_accounts: :paused_accounts
@@ -543,6 +545,7 @@ defmodule Engram.ServiceConfig.Overrides do
     rebuild_report: :flags_only,
     account_export: :flags_only,
     plugin_update_email: :flags_only,
+    welcome_email: :flags_only,
     body_keep: :flags_only,
     tool_folder_cleanup: :flags_only,
     path_write_stop: :flags_only,

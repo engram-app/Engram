@@ -118,12 +118,13 @@ defmodule Engram.Storage do
               {:ok, non_neg_integer()} | {:error, term()}
 
   @doc """
-  Enumerates the top-level user_id prefixes in the bucket (one per active
-  user). Used by `Engram.Workers.OrphanSweep` to diff against the live
-  users table without listing every blob.
+  The id of every user with a blob under any of `user_roots/0`, each once.
+  Used by `Engram.Workers.OrphanSweep` to diff against the live users table
+  without listing every blob. All or nothing: a listing that could not be
+  read to its end is an error, never a shorter list.
   """
   @callback list_user_prefixes() ::
-              {:ok, [non_neg_integer()]} | {:error, term()}
+              {:ok, [String.t()]} | {:error, term()}
 
   @doc """
   Whether this adapter is a self-host backend that cannot mint pre-signed
@@ -440,9 +441,6 @@ defmodule Engram.Storage do
   has one. Every segment is a UUID, so no plaintext reaches storage URLs or
   access logs, and `revisions` can never equal a user id, so these keys cannot
   collide with `<user_id>/<vault_id>/objects/...`.
-
-  `Engram.Storage.S3.list_user_prefixes/0` skips this prefix (it is not a
-  UUID), so the orphan sweep does not see these blobs until #1715 teaches it to.
   """
   def revision_key(user_id, vault_id, note_id, revision_id)
       when is_binary(user_id) and is_binary(vault_id) and is_binary(note_id) and
@@ -476,6 +474,32 @@ defmodule Engram.Storage do
   end
 
   @doc """
+  The roots a user id sits directly under: `exports/`, `revisions/` and `""`
+  (attachments), which stays last (see `delete_user_blobs/2`).
+  """
+  @spec user_roots() :: [String.t()]
+  def user_roots, do: @user_roots ++ [""]
+
+  @doc """
+  The user id a key or listed prefix belongs to (the reverse of
+  `user_prefixes/1`), or nil when it is no user's.
+  """
+  @spec key_user_id(String.t()) :: String.t() | nil
+  def key_user_id(@exports_root <> rest), do: first_segment_id(rest)
+  def key_user_id(@revisions_root <> rest), do: first_segment_id(rest)
+  def key_user_id(key) when is_binary(key), do: first_segment_id(key)
+
+  # 36 bytes: see `user_prefixes/1`, which raises on any other id.
+  defp first_segment_id(key) do
+    with [segment, _rest] when byte_size(segment) == 36 <- String.split(key, "/", parts: 2),
+         {:ok, id} <- Ecto.UUID.cast(segment) do
+      id
+    else
+      _ -> nil
+    end
+  end
+
+  @doc """
   Every storage prefix that holds one user's blobs: the top-level `exports/`
   and `revisions/` trees, then attachments under `<user_id>/`, always last
   (see `delete_user_blobs/2`). The only list account hard-delete wipes, so a
@@ -492,7 +516,7 @@ defmodule Engram.Storage do
   def user_prefixes(user_id) when is_binary(user_id) and byte_size(user_id) == 36 do
     case Ecto.UUID.cast(user_id) do
       {:ok, id} ->
-        Enum.map(@user_roots ++ [""], &"#{&1}#{id}/")
+        Enum.map(user_roots(), &"#{&1}#{id}/")
 
       :error ->
         raise FunctionClauseError, module: __MODULE__, function: :user_prefixes, arity: 1
@@ -504,9 +528,8 @@ defmodule Engram.Storage do
   (default: the adapter's `delete_prefix/1`), stopping at the first failure.
   Returns `{:ok, count}` or `{:error, prefix, reason}`.
 
-  `<user_id>/` goes last, only once the rest are gone: it is the one prefix
-  the orphan sweep discovers departed users by, so a user whose `revisions/`
-  delete failed must keep it to be found and retried.
+  `<user_id>/` goes last, only once the rest are gone. The orphan sweep finds
+  a departed user by any prefix that is left, so a failed one is retried.
   """
   def delete_user_blobs(user_id, delete \\ &adapter_delete_prefix/1) do
     user_id

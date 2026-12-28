@@ -60,10 +60,39 @@ defmodule EngramWeb.RequestMeta do
       when is_atom(controller) and controller != nil and is_atom(action) and action != nil,
       do: "#{inspect(controller)}##{action}"
 
-  def log_route(%Plug.Conn{private: %{phoenix_router: router}} = conn),
-    do: route_name(Phoenix.Router.route_info(router, conn.method, conn.path_info, conn.host))
+  def log_route(%Plug.Conn{} = conn), do: route_name(route_info(conn))
 
-  def log_route(%Plug.Conn{}), do: nil
+  @doc """
+  The pattern of the matched route (`"/api/oauth/clients/:client_id"`): the
+  path to key a limiter on, because nothing the caller writes in the path,
+  parameters included, changes it. Without a matched route (a plug called
+  outside the router) it is the decoded path.
+  """
+  @spec matched_route(Plug.Conn.t()) :: String.t()
+  def matched_route(%Plug.Conn{} = conn) do
+    case route_info(conn) do
+      %{route: route} -> route
+      :error -> "/" <> Enum.join(decoded_path(conn), "/")
+    end
+  end
+
+  # Matched on the decoded path, as the router itself does.
+  defp route_info(%Plug.Conn{private: %{phoenix_router: router}} = conn),
+    do: Phoenix.Router.route_info(router, conn.method, decoded_path(conn), conn.host)
+
+  defp route_info(%Plug.Conn{}), do: :error
+
+  # The router answers 400 for a segment that does not decode, and that
+  # request is still logged: keep the segment as it came.
+  defp decoded_path(conn) do
+    Enum.map(conn.path_info, fn segment ->
+      try do
+        URI.decode(segment)
+      rescue
+        ArgumentError -> segment
+      end
+    end)
+  end
 
   @doc "`log_route/1`'s `\"Module#action\"` from a `Phoenix.Router.route_info/4` result."
   @spec route_name(map() | :error) :: String.t() | nil

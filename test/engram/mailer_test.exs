@@ -20,7 +20,7 @@ defmodule Engram.MailerTest do
     :ok
   end
 
-  describe "send_welcome/1" do
+  describe "send_welcome/2" do
     test "sends a welcome email to the user's address" do
       user = insert(:user)
 
@@ -55,7 +55,7 @@ defmodule Engram.MailerTest do
     end
   end
 
-  describe "send_welcome/1 — content assertions" do
+  describe "send_welcome/2 — content assertions" do
     test "subject is 'Welcome to Engram'" do
       user = insert(:user, email: "user@example.com", display_name: "Sam")
 

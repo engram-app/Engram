@@ -1,13 +1,17 @@
 defmodule Engram.Vaults.WelcomeNote do
   @moduledoc """
-  The sample note seeded into every newly created vault, so a first-run vault
+  The sample note seeded into a newly created vault, so a first-run vault
   explains the web app instead of being empty.
 
-  Seeded from the two controllers that create vaults — `VaultsController.register`
-  and `DeviceAuthController.authorize` — rather than from `Vaults.register_vault`
-  itself. Those two are the only production callers, so this covers every real
-  vault creation, while `register_vault`'s ~270 test callers keep registering
-  empty vaults. Seeding in the context would also make `change_seq` and
+  Seeded where a vault starts with nothing coming to fill it:
+  `VaultsController.register` for every caller except the plugin, and the vault
+  `Engram.Onboarding` makes for a connector signup. NOT for a vault the plugin
+  registers, nor on `/link` (`DeviceAuthController.authorize`): those are about
+  to receive the vault on disk, and a note already on the server turned the
+  plugin's one-click first upload into a mixed preview (#2116).
+
+  Not seeded from `Vaults.register_vault` itself, so its ~270 test callers keep
+  registering empty vaults. Seeding in the context would also make `change_seq` and
   `usage_meters.notes_count` start at 1 for a "fresh" vault, which several tests
   correctly assert is 0.
 

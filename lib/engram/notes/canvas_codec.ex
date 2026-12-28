@@ -87,7 +87,7 @@ defmodule Engram.Notes.CanvasCodec do
   end
 
   defp decode(json) do
-    case Jason.decode(json) do
+    case Engram.Json.decode(json) do
       {:ok, %{} = obj} -> {:ok, obj}
       {:ok, _} -> {:error, "canvas body must be a JSON object"}
       {:error, _} -> {:error, "canvas body is not valid JSON"}
@@ -232,7 +232,7 @@ defmodule Engram.Notes.CanvasCodec do
     (Enum.map(Enum.sort(meta), fn {k, v} -> {k, ordered(v)} end) ++
        [{@nodes, nodes}, {@edges, edges}])
     |> Jason.OrderedObject.new()
-    |> Jason.encode!(pretty: [indent: "\t"])
+    |> Engram.Json.encode!(pretty: [indent: "\t"])
   end
 
   # Order-array order, then map entries the array missed (sorted), each id once:

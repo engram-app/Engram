@@ -25,6 +25,6 @@ defmodule Engram.MCP.Profile do
         _ -> %{"id" => id}
       end
 
-    {:ok, Jason.encode!(payload), payload}
+    {:ok, Engram.Json.encode!(payload), payload}
   end
 end

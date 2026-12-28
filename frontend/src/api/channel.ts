@@ -4,9 +4,10 @@ import { encodeStateVector } from "yjs";
 import type { Translate } from "@/i18n/translate";
 import { noteName } from "@/lib/note-name";
 import { notify } from "@/lib/notify";
+import { copyFor } from "../billing/limit-copy";
 import { buildGenesisFrame } from "../crdt/genesis";
 import { heldOps, heldOpsChanged, opPath, setHeldOps } from "../crdt/held-ops";
-import { limitMessage } from "../crdt/op-dispatch";
+import { LIMIT_REASONS } from "../crdt/op-dispatch";
 import { CrdtOpQueueController, type CreateKind } from "../crdt/op-queue-controller";
 import { createIndexedDbPersister } from "../crdt/op-queue-persist";
 import {
@@ -32,6 +33,7 @@ import { toB64 } from "../lib/base64";
 import { createCoalescer } from "../lib/coalesce";
 import { frontmatterEmitter } from "../lib/engram-core";
 import { rlog } from "../observability/remote-log";
+import { showUpgrade } from "./client";
 import {
 	CrdtOpError,
 	isPermanentJoinRefusal,
@@ -910,7 +912,16 @@ export async function connectChannel({
 				notify.error(t("“{name}” isn't deleted on the server yet. Still trying.", { name }));
 			}
 		},
-		onLimitSurfaced: (_op, reason) => notify.error(t(limitMessage(reason))),
+		// A message, not the dialog: the queue also tries notes left from an
+		// earlier visit, when the user has not just asked for anything.
+		onLimitSurfaced: (_op, reason) => {
+			const limit = LIMIT_REASONS.get(reason) ?? reason;
+			const { title, body } = copyFor(limit);
+			notify.error(t(title), {
+				description: t(body),
+				action: { label: t("Upgrade"), onClick: () => showUpgrade(limit) },
+			});
+		},
 		persister,
 		mintId: () => uuid7(),
 	});

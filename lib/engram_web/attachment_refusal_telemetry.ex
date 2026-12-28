@@ -69,7 +69,7 @@ defmodule EngramWeb.AttachmentRefusalTelemetry do
   # `reason` (its `error` is the generic "limit_exceeded"), every other refusal
   # in `error`. Both are server-chosen constants, never client input.
   defp sent_body(conn) do
-    case Jason.decode(IO.iodata_to_binary(conn.resp_body || "")) do
+    case Engram.Json.decode(IO.iodata_to_binary(conn.resp_body || "")) do
       {:ok, %{} = body} -> body
       _ -> %{}
     end

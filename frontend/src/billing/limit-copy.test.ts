@@ -30,6 +30,10 @@ describe("limit-copy", () => {
 		expect(copyFor("concurrent_devices_exceeded").body).not.toMatch(/\b1 device/iu);
 	});
 
+	it("maps interactions_per_day_exceeded", () => {
+		expect(copyFor("interactions_per_day_exceeded").title).toMatch(/tool call limit/iu);
+	});
+
 	it("falls back for unknown reason", () => {
 		expect(copyFor("zzz_unknown").title).toMatch(/limit reached/iu);
 	});

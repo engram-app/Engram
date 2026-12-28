@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { CrdtOpError } from "../api/crdt-ops";
-import { type CrdtOpChannel, limitMessage, makeCrdtOpSend } from "./op-dispatch";
+import { copyFor } from "../billing/limit-copy";
+import { type CrdtOpChannel, LIMIT_REASONS, makeCrdtOpSend } from "./op-dispatch";
 import type { CrdtOp } from "./op-queue";
 
 function op(kind: CrdtOp["kind"], docId = "n1", path = "a.md"): CrdtOp {
@@ -100,7 +101,7 @@ describe("makeCrdtOpSend — error taxonomy", () => {
 		["notes_cap_reached", /note limit/u],
 		["folders_cap_reached", /folder limit/u],
 	])("%s → limit (kept) AND onLimit fires once across retries", async (reason, message) => {
-		expect(limitMessage(reason)).toMatch(message);
+		expect(copyFor(LIMIT_REASONS.get(reason) ?? "").title).toMatch(message);
 		const onLimit = vi.fn();
 		const { ch } = sendThatRejects(reason);
 		const send = makeCrdtOpSend({

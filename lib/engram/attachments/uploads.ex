@@ -469,9 +469,10 @@ defmodule Engram.Attachments.Uploads do
 
   # A concurrent complete committed the session while this one ran: answer
   # with that attachment. Otherwise this call's own error (:not_found when an
-  # abort got there first).
-  defp lost_race(user, vault, upload_id, err) do
-    case fetch(user, vault, upload_id) do
+  # abort got there first). Both completes; `direct?` as in `fetch/4`.
+  @doc false
+  def lost_race(user, vault, upload_id, err, direct? \\ false) do
+    case fetch(user, vault, upload_id, direct?) do
       {:ok, %Upload{completed_at: %DateTime{}} = up} -> replayed(user, vault, up)
       _ -> err
     end

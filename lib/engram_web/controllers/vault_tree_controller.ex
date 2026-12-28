@@ -175,7 +175,7 @@ defmodule EngramWeb.VaultTreeController do
   defp put_json(conn, body) do
     conn
     |> put_resp_content_type("application/json")
-    |> resp(200, Phoenix.json_library().encode_to_iodata!(body))
+    |> resp(200, Engram.Json.encode_to_iodata!(body))
   end
 
   defp render_tree(conn, raw, dek, user) do

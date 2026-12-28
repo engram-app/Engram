@@ -96,6 +96,28 @@ defmodule Engram.AwsKms.ExAwsTest do
              KmsExAws.decrypt(<<0xCA, 0xFE>>, %{"user_id" => "9", "purpose" => "dek_wrap"})
   end
 
+  test "a stalled call is dropped and tried again, not waited for", %{bypass: bypass} do
+    calls = :counters.new(1, [])
+
+    Bypass.expect(bypass, "POST", "/", fn conn ->
+      :counters.add(calls, 1, 1)
+
+      if :counters.get(calls, 1) == 1 do
+        # The dropped connection kills this handler, which is no failure here.
+        Bypass.pass(bypass)
+        Process.sleep(6_000)
+      end
+
+      Plug.Conn.resp(conn, 200, Jason.encode!(%{"Plaintext" => Base.encode64(<<2::256>>)}))
+    end)
+
+    {us, result} = :timer.tc(fn -> KmsExAws.decrypt(<<0xCA, 0xFE>>, %{"user_id" => "9"}) end)
+
+    assert result == {:ok, <<2::256>>}
+    assert :counters.get(calls, 1) == 2
+    assert us < 5_000_000
+  end
+
   test "decrypt/2 maps AccessDeniedException to :access_denied", %{bypass: bypass} do
     Bypass.expect_once(bypass, "POST", "/", fn conn ->
       Plug.Conn.resp(

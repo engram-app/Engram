@@ -21,7 +21,7 @@ import { encodePathSegments } from "@/lib/path";
 import { randomUuid } from "@/lib/random-uuid";
 import type { PaddleClientConfig } from "../billing/paddle-checkout";
 import { heldOps } from "../crdt/held-ops";
-import { LIMIT_REASONS, limitMessage, STALE_OP, UNSURE_OP } from "../crdt/op-dispatch";
+import { LIMIT_REASONS, STALE_OP, UNSURE_OP } from "../crdt/op-dispatch";
 import { OP_SAVED } from "../crdt/op-queue-controller";
 import { isUnsentNote } from "../crdt/op-queue-persist";
 import { uuid7 } from "../crdt/uuid7";
@@ -37,7 +37,7 @@ import type { NoteLinkEdge } from "../viewer/wiki-link";
 import { reconcileActiveVault, useActiveVaultId } from "./active-vault";
 import { type UploadResult, uploadAttachment } from "./attachment-transfer";
 import { crdtCreateNote, crdtCreateNoteWithContent, crdtDeleteNote } from "./channel";
-import { ApiError, api, isNotFound, UnsentNoteError } from "./client";
+import { ApiError, api, isNotFound, showUpgrade, UnsentNoteError } from "./client";
 import { CrdtOpError, isNameTaken, isPermanentJoinRefusal, toastJoinRefused } from "./crdt-ops";
 import { withVault } from "./request-vault";
 import { captureVaultListFeatures, pagedTreeEnabled } from "./server-features";
@@ -1362,8 +1362,9 @@ export function useCreateNote() {
 			if (joinRefused(err, t)) {
 				return;
 			}
-			if (err instanceof CrdtOpError && LIMIT_REASONS.has(err.reason)) {
-				notify.error(t(limitMessage(err.reason)));
+			const limit = err instanceof CrdtOpError ? LIMIT_REASONS.get(err.reason) : undefined;
+			if (limit) {
+				showUpgrade(limit);
 			} else if (err instanceof CrdtOpError && err.reason === "disconnected") {
 				notify.error(t("Reconnecting — can't create notes while offline."));
 			} else {
@@ -1416,7 +1417,7 @@ export function useCreateFolder() {
 		},
 		onError: (err) => {
 			if (err instanceof ApiError && err.code === "folder_limit") {
-				notify.error(t("This vault has too many empty folders. Delete some before you add more."));
+				showUpgrade("folders_cap_exceeded");
 			} else if (err instanceof ApiError && err.status === 422) {
 				notify.error(t("That folder name isn't allowed."));
 			} else if (err instanceof ApiError && err.status === 403) {
@@ -1629,9 +1630,20 @@ export interface EmbedBucket {
 	parked_ready_at: string | null;
 }
 
+/** A plan limit counted per day. Every field is null when the plan has none. */
+export interface DailyMeter {
+	limit: number | null;
+	/** Next 00:00 UTC, when the count starts again. */
+	resets_at: string | null;
+}
+
 export interface BillingUsage {
 	tier: string;
 	usage: {
+		// Absent on an older backend. `remaining` is the count the limit is
+		// enforced with. `used` is null here (older plugins need it so).
+		ai_searches?: DailyMeter & { remaining?: number | null };
+		interactions?: DailyMeter & { used: number | null };
 		notes: UsageEntry;
 		index_points?: UsageEntry;
 		// Notes on keyword-only search (the floor tier).
@@ -1640,11 +1652,13 @@ export interface BillingUsage {
 	};
 }
 
-export function useBillingUsage() {
+export function useBillingUsage({ fresh = false } = {}) {
 	return useQuery({
 		queryKey: ["billing", "usage"],
 		queryFn: () => api.get<BillingUsage>("/billing/usage"),
 		staleTime: 60_000,
+		// `fresh`: someone opened the page to read the numbers, so ask again.
+		refetchOnMount: fresh ? "always" : true,
 	});
 }
 
@@ -1683,11 +1697,14 @@ export interface BillingConfig extends PaddleClientConfig {
 export type BillingCadence = "monthly" | "annual";
 
 /** Paddle.js boot config without a session: /pay opens checkout from Paddle
- *  email links, which land in fresh, often logged-out tabs. */
-export function usePaddleClientConfig() {
+ *  email links, which land in fresh, often logged-out tabs. The server answers
+ *  409 for a checkout that would start a second subscription. Null: no fetch. */
+export function usePaddleClientConfig(transactionId: string | null) {
 	return useQuery({
-		queryKey: ["billing", "paddle-client"],
-		queryFn: () => api.get<PaddleClientConfig>("/billing/paddle-client"),
+		queryKey: ["billing", "paddle-client", transactionId],
+		queryFn: () =>
+			api.get<PaddleClientConfig>(`/billing/paddle-client?transaction_id=${transactionId}`),
+		enabled: transactionId !== null,
 		staleTime: Number.POSITIVE_INFINITY,
 		retry: false,
 	});
@@ -1759,6 +1776,7 @@ export type OnboardingAction =
 	| "plugin_connected"
 	| "ai_connected"
 	| "connector_vault_provisioned"
+	| "welcome_email"
 	| `dismissed:${string}`;
 
 export interface OnboardingStatus {

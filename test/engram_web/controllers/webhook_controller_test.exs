@@ -764,8 +764,13 @@ defmodule EngramWeb.WebhookControllerTest do
          ]}
       end)
 
-      expect(Engram.Paddle.ClientMock, :cancel_subscription, fn _, _, _ ->
+      expect(Engram.Paddle.ClientMock, :cancel_subscription, fn _, :immediately, _ ->
         {:error, {:paddle_error, 422, %{}}}
+      end)
+
+      # Acked only once the plan is sure to end: no later delivery would do it.
+      expect(Engram.Paddle.ClientMock, :cancel_subscription, fn _, :next_billing_period, _ ->
+        {:ok, %{}}
       end)
 
       expect(Engram.Paddle.ClientMock, :get_subscription, fn _ ->

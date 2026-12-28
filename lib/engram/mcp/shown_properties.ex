@@ -154,7 +154,7 @@ defmodule Engram.MCP.ShownProperties do
   defp short(value) when is_binary(value), do: Text.truncate(value, @value_chars)
 
   defp short(value) when is_list(value) or is_map(value) do
-    json = Jason.encode!(value)
+    json = Engram.Json.encode!(value)
     if String.length(json) > @value_chars, do: Text.truncate(json, @value_chars), else: value
   end
 

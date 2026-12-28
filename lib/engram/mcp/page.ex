@@ -22,7 +22,7 @@ defmodule Engram.MCP.Page do
 
   @doc "What a listing row costs: its JSON, and at most as much again as a text row."
   @spec row_bytes(map()) :: pos_integer()
-  def row_bytes(row), do: 2 * (byte_size(Jason.encode!(row)) + 1)
+  def row_bytes(row), do: 2 * (byte_size(Engram.Json.encode!(row)) + 1)
 
   @doc """
   The items from `offset` on that fit in `max` bytes by `size`, and the

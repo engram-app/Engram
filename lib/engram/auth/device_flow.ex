@@ -21,6 +21,10 @@ defmodule Engram.Auth.DeviceFlow do
   @refresh_token_body_chars ceil(@refresh_token_bytes * 4 / 3)
   @refresh_token_ttl_days 90
   @device_code_ttl_seconds 300
+  # How long an approved code waits for its device. Counted from the approval:
+  # a phone freezes the plugin while the browser is in front, so an approval
+  # near the end of the code's life left no time to come back and collect it.
+  @pickup_ttl_seconds 600
   # Leeway-window policy lives in `Engram.Auth.RefreshLeeway` so both
   # local-auth and device-flow refresh paths share the same window.
 
@@ -220,16 +224,44 @@ defmodule Engram.Auth.DeviceFlow do
             {:error, :vault_not_found}
 
           _vault ->
-            auth
-            |> DeviceAuthorization.authorize_changeset(%{
+            approve(from(da in query, where: da.id == ^auth.id),
               user_id: user.id,
               vault_id: vault_id,
               status: "authorized",
-              label: label
-            })
-            |> Repo.update(skip_tenant_check: true)
+              label: label,
+              expires_at: DateTime.add(DateTime.utc_now(:second), @pickup_ttl_seconds)
+            )
         end
     end
+  end
+
+  # `pending` still says "pending and unexpired", so the write itself decides:
+  # a code is approved once, and one already used is never changed.
+  defp approve(pending, changes) do
+    from(da in pending, select: da)
+    |> Repo.update_all([set: changes], skip_tenant_check: true)
+    |> case do
+      {1, [auth]} -> {:ok, auth}
+      {0, _} -> {:error, :not_found_or_expired}
+    end
+  end
+
+  @doc """
+  Ends every approved code of `user_id` that no device has collected yet, for
+  the paths that end all of the user's tokens. The caller holds
+  `RefreshLeeway.lock_user!/1`, as an exchange does, so none is in flight.
+  """
+  @spec end_approved_codes(Ecto.UUID.t()) :: :ok
+  def end_approved_codes(user_id) do
+    # Not a tenant table: no RLS, and the tenant guard never fires here.
+    _ =
+      Repo.delete_all(
+        from(da in DeviceAuthorization,
+          where: da.user_id == ^user_id and da.status == "authorized"
+        )
+      )
+
+    :ok
   end
 
   def exchange_device_code(device_code) do
@@ -249,9 +281,10 @@ defmodule Engram.Auth.DeviceFlow do
         {:error, :authorization_pending}
 
       %{status: "authorized", user: %{id: user_id}} = auth ->
-        {:ok, _} = result = consume_and_issue_tokens(auth)
-        _ = Engram.Onboarding.record_action(user_id, :plugin_connected)
-        result
+        with {:ok, _} = result <- consume_and_issue_tokens(auth) do
+          _ = Engram.Onboarding.record_action(user_id, :plugin_connected)
+          result
+        end
 
       _other ->
         {:error, :expired_or_invalid}
@@ -507,9 +540,20 @@ defmodule Engram.Auth.DeviceFlow do
   def cleanup_expired do
     cutoff = DateTime.utc_now() |> DateTime.add(-3600, :second)
 
-    {auth_count, _} =
-      from(da in DeviceAuthorization, where: da.expires_at < ^cutoff)
+    {auth_count, statuses} =
+      from(da in DeviceAuthorization, where: da.expires_at < ^cutoff, select: da.status)
       |> Repo.delete_all(skip_tenant_check: true)
+
+    # The user approved and saw "linked" in the browser, the device never came
+    # for its tokens. Nothing else records that (Engram-obsidian#682).
+    lost = Enum.count(statuses, &(&1 == "authorized"))
+
+    if lost > 0 do
+      Logger.warning(
+        "device links approved but never collected: #{lost}",
+        Engram.Logger.Metadata.with_category(:warning, :auth, [])
+      )
+    end
 
     revoke_cutoff = DateTime.utc_now() |> DateTime.add(-7 * 24 * 3600, :second)
 
@@ -542,11 +586,30 @@ defmodule Engram.Auth.DeviceFlow do
   # (`family_claims/1`), not at `exp`.
   defp device_claims(family_id), do: %{"cred" => "device", @family_claim => family_id}
 
+  # A code is exchanged once: the token is stored and the code marked used
+  # together, or neither. The user lock serializes this with every other
+  # exchange and with every revoke of the user's tokens.
+  #
+  # Token first: its foreign key locks the vault row, which a vault purge or an
+  # account delete locks before the code's row. The other order could deadlock.
   defp consume_and_issue_tokens(auth) do
-    auth
-    |> Ecto.Changeset.change(%{status: "consumed"})
-    |> Repo.update!(skip_tenant_check: true)
+    Repo.transaction_after_commit(fn ->
+      RefreshLeeway.lock_user!(auth.user_id)
+      {:ok, tokens} = issue_first_tokens(auth)
+      now = DateTime.utc_now()
 
+      from(da in DeviceAuthorization,
+        where: da.id == ^auth.id and da.status == "authorized" and da.expires_at > ^now
+      )
+      |> Repo.update_all([set: [status: "consumed"]], skip_tenant_check: true)
+      |> case do
+        {1, _} -> tokens
+        {0, _} -> Repo.rollback(:expired_or_invalid)
+      end
+    end)
+  end
+
+  defp issue_first_tokens(auth) do
     family_id = Ecto.UUID.generate()
     access_token = Accounts.generate_jwt(auth.user, device_claims(family_id))
 

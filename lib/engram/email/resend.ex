@@ -38,7 +38,7 @@ defmodule Engram.Email.Resend do
           Req.post(
             @endpoint,
             [
-              json: body,
+              json: Engram.Json.fragment(body),
               headers: [{"authorization", "Bearer #{key}"} | idempotency_header(opts)],
               receive_timeout: 10_000,
               retry: &retry?/2,

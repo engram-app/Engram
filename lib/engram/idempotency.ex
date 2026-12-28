@@ -46,7 +46,7 @@ defmodule Engram.Idempotency do
 
     case Crypto.get_dek(user) do
       {:ok, dek} ->
-        {ciphertext, nonce} = Envelope.encrypt(Jason.encode!(body), dek, aad(user.id, key))
+        {ciphertext, nonce} = Envelope.encrypt(Engram.Json.encode!(body), dek, aad(user.id, key))
 
         {:ok, _} =
           Repo.with_tenant(user.id, fn ->
@@ -100,7 +100,7 @@ defmodule Engram.Idempotency do
          {:ok, dek} <- Crypto.get_dek(user),
          {:ok, json} <-
            decrypt_response(row.response_ciphertext, row.response_nonce, dek, user.id, key) do
-      {:ok, %{status: row.status, body: Jason.decode!(json)}}
+      {:ok, %{status: row.status, body: Engram.Json.decode!(json)}}
     else
       _ -> :miss
     end

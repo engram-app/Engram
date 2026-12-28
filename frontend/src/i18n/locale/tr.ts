@@ -15,6 +15,7 @@ export default {
 		'"{name}" henüz sunucuya kaydedilmedi. Hala deniyor.',
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		'"{name}" henüz sunucudan silinmedi. Hala deniyor.',
+	Upgrade: "Yükselt",
 	"Changes can't be saved: your account can't sync right now.":
 		"Değişiklikler kaydedilemedi: hesabınız şu anda senkronize olamıyor.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -28,8 +29,6 @@ export default {
 	"Reconnecting — can't create notes while offline.":
 		"Bağlantı kuruluyor — çevrimdışı olduğunuzda not oluşturamazsınız.",
 	"Couldn't create the note. Try again.": "Not oluşturulamadı. Lütfen tekrar deneyin.",
-	"This vault has too many empty folders. Delete some before you add more.":
-		"Bu kasada çok fazla boş klasör var. Devam etmeden önce bazılarını silin.",
 	"That folder name isn't allowed.": "Bu klasör adı izin verilmiyor.",
 	"You don't have permission to create folders here.": "Burada klasör oluşturma izniniz yok.",
 	"Couldn't create the folder. Try again.": "Klasörü oluşturulamadı. Lütfen tekrar deneyin.",
@@ -267,6 +266,9 @@ export default {
 	"Daily AI search limit reached": "Günlük yapay zeka arama sınırına ulaşıldı",
 	"Your Free plan includes 50 AI searches per day, shared across the web app, the Obsidian plugin, and MCP clients. Upgrade for unlimited.":
 		"Ücretsiz planınızda, web uygulaması, Obsidian eklentisi ve MCP istemciler arasında paylaşılan günde 50 AI araması bulunur. Sınırsız kullanım için yükseltin.",
+	"Daily tool call limit reached": "Günlük araç kullanım limiti aşıldı",
+	"Your AI apps and API keys have used today's tool calls on the Free plan. Upgrade for unlimited.":
+		"AI uygulamalarınız ve API anahtarlarınız, Ücretsiz planın günlük araç kullanım limitini doldurdu. Sınırsız kullanım için yükseltin.",
 	"Free plan: text attachments only": "Ücretsiz plan: Sadece metin ekleri",
 	"Your Free plan can attach text files (.md, .txt, .csv, .html, code). Upgrade to attach images, audio, video, PDFs, and office documents.":
 		"Ücretsiz planınızla metin dosyaları (.md, .txt, .csv, .html, kod) ekleyebilirsiniz. Resim, ses, video, PDF ve ofis belgeleri eklemek için yükseltin.",
@@ -288,6 +290,7 @@ export default {
 	"Go to Engram": "Engram bölümüne gidin",
 	"Opening secure checkout…": "Güvenli ödeme işlemine başlanıyor…",
 	"This payment link is invalid or has expired": "Bu ödeme bağlantısı geçersiz veya süresi dolmuş",
+	"Your current plan": "Mevcut aboneliğiniz",
 	"This payment has already been made": "Bu ödeme zaten yapılmış",
 	"This payment was canceled": "Bu ödeme iptal edildi",
 	"Checkout closed": "Ödeme işlemi kapatıldı",
@@ -326,7 +329,6 @@ export default {
 	"billed monthly": "Aylık olarak faturalandırılır",
 	"Your plan": "Aboneliğiniz",
 	"Most popular": "En popüler",
-	"Your current plan": "Mevcut aboneliğiniz",
 	"You're on this plan": "Şu paketi kullanıyorsunuz",
 	Popular: "Popüler",
 	"2,000 notes · 50 AI searches a day · 1 vault":
@@ -382,7 +384,6 @@ export default {
 		'İptali geri almak için, "Mevcut Plan" bölümünün hemen altındaki {action} seçeneğini kullanın.',
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Ücretsiz bir deneme sürümündesiniz. Paddle, ödeme işlemcimiz, bir abonelik deneme süresi boyunca plan değişikliklerine izin vermiyor; denemeniz {date} tarihinde sona erecek.",
-	Upgrade: "Yükselt",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"{cap} notaya ulaştınız. Yeni notlar, yükseltme yapana veya bazılarını silene kadar senkronize olmayacaktır.",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -390,6 +391,10 @@ export default {
 	"You have used {percent}% of your {cap} full-search passages. Past that, older notes are found by keyword only (exact words, not meaning). Nothing is deleted.":
 		"{cap} tam arama bölümünün %{percent}'ını kullandınız. Bu sınırın ötesinde, eski notlar yalnızca anahtar kelimeyle bulunur (tam kelimeler, anlam değil). Hiçbir şey silinmez.",
 	"See usage": "Kullanımı görüntüleyin",
+	"AI searches: {left} of {cap} left today":
+		"AI aramaları: Bugün {left} hakkınız kaldı, toplam {cap}",
+	"The count starts again at {time}. Searches in the web app, the Obsidian plugin and your AI apps all count.":
+		"Haklar her gün {time} ile yeniden başlar. Web uygulamasındaki, Obsidian eklentisindeki ve AI uygulamalarınızdaki aramalar hepsi sayılır.",
 	Usage: "Kullanım",
 	"Notes: {used}": "Notlar: {used}",
 	"Notes: {used} of {cap}": "Notlar: {cap}'den {used}",
@@ -539,8 +544,6 @@ export default {
 	"a number": "bir sayı",
 	"How much the note matters, as a number.": "Notun önemi, bir sayı olarak.",
 	"A one-line summary of the note.": "Notun tek cümlelik bir özeti.",
-	"You've hit your note limit — upgrade to add more.":
-		"Not sayınızın limiti aşıldı — daha fazla not için yükseltin.",
 	"Your changes are saved in this browser. Waiting to be sent: {count}":
 		"Değişiklikleriniz bu tarayıcıda kaydedildi. Gönderilmeyi bekleyen: {count}",
 	"Link Obsidian Vault": "Obsidian Kasasına Bağlan",

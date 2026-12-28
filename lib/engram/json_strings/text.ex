@@ -18,7 +18,7 @@ defmodule Engram.JsonStrings.Text do
   process still holds, not what it sent.
   """
 
-  alias Engram.JsonStrings
+  alias Engram.Json
 
   @enforce_keys [:body, :bytes]
   defstruct [:body, :bytes, read: 0]
@@ -38,7 +38,7 @@ defmodule Engram.JsonStrings.Text do
   """
   @spec shared(String.t()) :: {t(), fragment()}
   def shared(s) when is_binary(s) do
-    esc = JsonStrings.encode(s)
+    esc = Json.encode!(s)
 
     {%__MODULE__{body: binary_part(esc, 1, byte_size(esc) - 2), bytes: byte_size(s)},
      Jason.Fragment.new(esc)}
@@ -84,7 +84,7 @@ defmodule Engram.JsonStrings.Text do
   defp escaped(""), do: []
 
   defp escaped(plain) do
-    esc = JsonStrings.encode(plain)
+    esc = Json.encode!(plain)
     binary_part(esc, 1, byte_size(esc) - 2)
   end
 end

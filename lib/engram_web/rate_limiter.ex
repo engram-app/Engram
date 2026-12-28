@@ -44,6 +44,7 @@ defmodule EngramWeb.RateLimiter do
           | :rest_write
           | :vault_create
           | :checkout_status
+          | :payment_link
           | :device_user_code
           | :email
           | :plugin_refusal

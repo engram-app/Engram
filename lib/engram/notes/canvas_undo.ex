@@ -239,7 +239,7 @@ defmodule Engram.Notes.CanvasUndo do
 
   # Whole document: cards, edges, their order and unknown keys.
   defp same_board?(a, b) do
-    case {Jason.decode(a || ""), Jason.decode(b || "")} do
+    case {Engram.Json.decode(a || ""), Engram.Json.decode(b || "")} do
       {{:ok, x}, {:ok, y}} -> x == y
       _ -> a == b
     end

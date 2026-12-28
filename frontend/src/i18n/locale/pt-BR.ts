@@ -15,6 +15,7 @@ export default {
 		"“{name}” ainda não foi salvo no servidor. Tentando novamente.",
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		"“{name}” ainda não foi excluído do servidor. Tentando novamente.",
+	Upgrade: "Atualizar",
 	"Changes can't be saved: your account can't sync right now.":
 		"As alterações não podem ser salvas: sua conta não pode sincronizar neste momento.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -28,8 +29,6 @@ export default {
 	"Reconnecting — can't create notes while offline.":
 		"Reconectando — não é possível criar notas offline.",
 	"Couldn't create the note. Try again.": "Não foi possível criar a nota. Tente novamente.",
-	"This vault has too many empty folders. Delete some before you add more.":
-		"Este cofre tem muitas pastas vazias. Exclua algumas antes de adicionar mais.",
 	"That folder name isn't allowed.": "Esse nome de pasta não é permitido.",
 	"You don't have permission to create folders here.":
 		"Você não tem permissão para criar pastas aqui.",
@@ -277,6 +276,9 @@ export default {
 	"Daily AI search limit reached": "Limite diário de buscas por IA atingido",
 	"Your Free plan includes 50 AI searches per day, shared across the web app, the Obsidian plugin, and MCP clients. Upgrade for unlimited.":
 		"Seu plano gratuito inclui 50 buscas por IA por dia, compartilhadas entre o aplicativo web, o plugin Obsidian e os clientes MCP. Faça um upgrade para acesso ilimitado.",
+	"Daily tool call limit reached": "Limite diário de uso de ferramentas atingido",
+	"Your AI apps and API keys have used today's tool calls on the Free plan. Upgrade for unlimited.":
+		"Seus aplicativos de IA e chaves de API utilizaram o limite de chamadas de ferramentas do plano Gratuito hoje. Faça um upgrade para acesso ilimitado.",
 	"Free plan: text attachments only": "Plano gratuito: apenas anexos de texto",
 	"Your Free plan can attach text files (.md, .txt, .csv, .html, code). Upgrade to attach images, audio, video, PDFs, and office documents.":
 		"Seu plano gratuito permite anexar arquivos de texto (.md, .txt, .csv, .html, código). Atualize para anexar imagens, áudio, vídeo, PDFs e documentos do Office.",
@@ -298,6 +300,7 @@ export default {
 	"Go to Engram": "Vá para Engram",
 	"Opening secure checkout…": "Abrindo o processo de pagamento seguro…",
 	"This payment link is invalid or has expired": "Este link de pagamento é inválido ou expirou",
+	"Your current plan": "Seu plano atual",
 	"This payment has already been made": "Este pagamento já foi realizado",
 	"This payment was canceled": "Este pagamento foi cancelado",
 	"Checkout closed": "Processo de pagamento encerrado",
@@ -336,7 +339,6 @@ export default {
 	"billed monthly": "cobrança mensal",
 	"Your plan": "Seu plano",
 	"Most popular": "Mais popular",
-	"Your current plan": "Seu plano atual",
 	"You're on this plan": "Você está neste plano",
 	Popular: "Popular",
 	"2,000 notes · 50 AI searches a day · 1 vault": "2.000 notas · 50 buscas de IA por dia · 1 cofre",
@@ -391,7 +393,6 @@ export default {
 		"Use {action} logo abaixo da seção Plano Atual para reverter o cancelamento.",
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Você está em um período de teste gratuito. O Paddle, nosso processador de pagamentos, não permite alterações de plano durante o período de teste — seu período de teste termina em {date}.",
-	Upgrade: "Atualizar",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"Você atingiu o limite de {cap} notas. Novas notas param de sincronizar até que você faça um upgrade ou remova algumas.",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -399,6 +400,9 @@ export default {
 	"You have used {percent}% of your {cap} full-search passages. Past that, older notes are found by keyword only (exact words, not meaning). Nothing is deleted.":
 		"Você utilizou {percent}% das suas {cap} passagens com busca completa. Após esse limite, notas mais antigas são encontradas apenas por palavra-chave (palavras exatas, não significado). Nada é excluído.",
 	"See usage": "Ver uso",
+	"AI searches: {left} of {cap} left today": "Pesquisas de IA: {left} de {cap} restantes hoje",
+	"The count starts again at {time}. Searches in the web app, the Obsidian plugin and your AI apps all count.":
+		"A contagem é reiniciada em {time}. As pesquisas no aplicativo web, no plugin Obsidian e em seus aplicativos de IA são contadas.",
 	Usage: "Uso",
 	"Notes: {used}": "Notas: {used}",
 	"Notes: {used} of {cap}": "Notas: {used} de {cap}",
@@ -552,8 +556,6 @@ export default {
 	"a number": "um número",
 	"How much the note matters, as a number.": "Quão importante é a nota, como um número.",
 	"A one-line summary of the note.": "Um resumo de uma linha da nota.",
-	"You've hit your note limit — upgrade to add more.":
-		"Você atingiu o limite de notas — faça um upgrade para adicionar mais.",
 	"Your changes are saved in this browser. Waiting to be sent: {count}":
 		"Suas alterações foram salvas neste navegador. Aguardando para serem enviadas: {count}",
 	"Link Obsidian Vault": "Linkar Cofre Obsidian",

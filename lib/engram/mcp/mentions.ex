@@ -41,7 +41,7 @@ defmodule Engram.MCP.Mentions do
   def search(user, vaults, args) do
     items = user |> entries(vaults, String.trim(args["query"] || ""), args[:client]) |> links()
     payload = %{"items" => items}
-    {:ok, Jason.encode!(payload), payload}
+    {:ok, Engram.Json.encode!(payload), payload}
   end
 
   # Nothing typed yet: the notes changed last, in any vault.

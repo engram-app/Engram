@@ -126,6 +126,7 @@ defmodule EngramWeb.Schemas.AttachmentDirectItem do
       error: %Schema{type: :string},
       assembled: %Schema{type: :boolean},
       retry_after: %Schema{type: :integer},
+      server_attachment: EngramWeb.Schemas.AttachmentMeta,
       format: %Schema{type: :integer, description: "3 for a format 3 session or target"},
       parts: %Schema{
         type: :array,
@@ -229,7 +230,8 @@ defmodule EngramWeb.Schemas.AttachmentDirectCompleteRequest do
               type: :string,
               format: :byte,
               description: "SHA-256 (base64) of the whole plaintext"
-            }
+            },
+            base_hash: EngramWeb.Schemas.AttachmentBaseHash
           },
           required: [:upload_id, :plaintext_digest]
         }

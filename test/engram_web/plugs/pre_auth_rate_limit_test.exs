@@ -134,6 +134,14 @@ defmodule EngramWeb.Plugs.PreAuthRateLimitTest do
     refute ip_phase(notes_conn(path: "/api/search")).halted
   end
 
+  test "a family is one bucket however its path is written" do
+    Enum.each(1..@test_limit, fn i ->
+      rejected(notes_conn(path: "/api/#{String.duplicate("/", i)}%6Eotes/a.md"))
+    end)
+
+    assert ip_phase(notes_conn()).status == 429
+  end
+
   test "varying the trailing path within a family does not mint fresh buckets" do
     Enum.each(1..@test_limit, fn i -> rejected(notes_conn(path: "/api/notes/#{i}.md")) end)
     assert ip_phase(notes_conn(path: "/api/notes/new.md")).status == 429

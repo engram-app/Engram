@@ -184,6 +184,13 @@ a plain `Base.decode64!` left `mix sobelow --exit low --skip` **silent at exit 0
 Keeping the invariants in the triage above true is a code-review responsibility,
 not something CI checks.
 
+### Engine: `legacy`, set by the `sobelow` alias in `mix.exs`
+
+Sobelow 0.20 defaults to `--engine next`, which rescues a crashing rule and still
+exits 0, and needs a complete scan for `--mark-skip-all` (ours is partial). The
+alias adds `--engine legacy --private` to every `mix sobelow`, so do not repeat
+the flags in CI, hooks or docs.
+
 ### Regenerating: `rm` first
 
 `mix sobelow --mark-skip-all` **APPENDS, it does not replace.** Re-running it

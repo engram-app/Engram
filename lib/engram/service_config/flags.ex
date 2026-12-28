@@ -544,7 +544,7 @@ defmodule Engram.ServiceConfig.Flags do
 
     with {:ok, resp} <- http(cfg, method: :post, url: "/configurationsessions", json: body),
          {:ok, %{"InitialConfigurationToken" => token}} when is_binary(token) <-
-           Jason.decode(resp.body) do
+           Engram.Json.decode(resp.body) do
       {:ok, token}
     else
       {:error, _} = e -> e
@@ -611,7 +611,7 @@ defmodule Engram.ServiceConfig.Flags do
 
   # Duplicate keys at any depth reject the document.
   defp decode(body) do
-    with {:ok, doc} <- Jason.decode(body, objects: :ordered_objects), do: plain(doc)
+    with {:ok, doc} <- Engram.Json.decode(body, objects: :ordered_objects), do: plain(doc)
   end
 
   defp plain(%Jason.OrderedObject{values: pairs}) do

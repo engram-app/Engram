@@ -96,7 +96,7 @@ defmodule Engram.Notes.OkfFields do
   defp decode_values(values) do
     values
     |> Map.new(fn {k, json} ->
-      case Jason.decode(json) do
+      case Engram.Json.decode(json) do
         {:ok, decoded} -> {k, decoded}
         {:error, _} -> {k, nil}
       end

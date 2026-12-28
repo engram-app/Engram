@@ -35,7 +35,11 @@ time = fn runs, fun ->
   Float.round(us / runs, 1)
 end
 
-for {label, size, runs} <- [{"1 KiB", 1024, 20_000}, {"64 KiB", 65_536, 2_000}, {"8 MiB", 8_388_608, 40}] do
+for {label, size, runs} <- [
+      {"1 KiB", 1024, 20_000},
+      {"64 KiB", 65_536, 2_000},
+      {"8 MiB", 8_388_608, 40}
+    ] do
   plain = :crypto.strong_rand_bytes(size)
   sealed = SegmentedCipher.seal_segment(plain, key, up, 0, 2)
   {:ok, ^plain} = old_open.(sealed, 0, 2)

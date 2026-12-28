@@ -219,6 +219,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - A test fails or passes strangely on one branch right after another branch changed the Rust NIF (shared CARGO_TARGET_DIR loads the other branch's .so) → `docs/context/native-nifs.md`
 - Deriving note text from `crdt_ct` instead of `content_ct` (store body once, `crdt_text`, `CrdtText.derive/3`, `BodyDriftAudit`) → `docs/context/native-nifs.md` "Note text from the CRDT state"; running the full body audit in prod (`body_drift_audit` flag) → `docs/context/service-flags.md`
 - Changing how a note's title or chunks are parsed (`note_title`, `chunk`, `{:derive, fallback}`, parse once, the title lookahead) → `docs/context/native-nifs.md` "Parse once"
+- Encoding or decoding JSON anywhere (`Engram.Json`, Phoenix `:json_library`, Req `json:`), or its output differs from Jason → `docs/context/native-nifs.md` "All JSON"
 - A JSON reply carrying note bodies (MCP tool results, REST note reads) is slow or grows process heap, or Jason escape shows in a profile (`json_string`, `Engram.JsonStrings`) → `docs/context/native-nifs.md` "JSON string escape"
 - Adding a path that takes Yjs bytes from a client (channel frame, upload, state vector), or bumping yrs/y_ex (the bounds walk must match the decoder) → `docs/context/native-nifs.md` "Client Yjs bytes"
 - `mjml` vs `lingua` rustler_precompiled version conflict — pin override → `docs/context/rustler-precompiled-nif-conflict.md`

@@ -5,9 +5,8 @@ defmodule Engram.Storage.S3 do
 
   @behaviour Engram.Storage
 
-  import SweetXml, only: [sigil_x: 2]
-
   alias Engram.Logger.Metadata
+  alias Engram.Native
 
   # `opts[:bucket]` names another bucket (the staged-upload staging bucket,
   # `Engram.Storage.staging_opts/0`); omitted, the attachments bucket.
@@ -176,38 +175,31 @@ defmodule Engram.Storage.S3 do
   end
 
   defp parse_versions(xml) do
-    entry = [
-      key: ~x"./Key/text()"s,
-      version_id: ~x"./VersionId/text()"s,
-      is_latest: ~x"./IsLatest/text()"s,
-      # ISO 8601 UTC, all the same width, so string order is time order.
-      last_modified: ~x"./LastModified/text()"s
-    ]
-
-    page =
-      SweetXml.xpath(xml, ~x"//ListVersionsResult",
-        truncated: ~x"./IsTruncated/text()"s,
-        next_key: ~x"./NextKeyMarker/text()"s,
-        next_version: ~x"./NextVersionIdMarker/text()"s,
-        versions: [~x"./Version"l | entry],
-        markers: [~x"./DeleteMarker"l | entry]
+    {[truncated, next_key, next_version], [versions, markers]} =
+      Native.xml_records(
+        xml,
+        "ListVersionsResult",
+        ~w(IsTruncated NextKeyMarker NextVersionIdMarker),
+        ~w(Version DeleteMarker),
+        ~w(Key VersionId IsLatest LastModified)
       )
 
     %{
-      truncated?: page.truncated == "true",
-      next_key: page.next_key,
-      next_version: page.next_version,
-      versions:
-        Enum.map(page.versions, &version(&1, false)) ++ Enum.map(page.markers, &version(&1, true))
+      truncated?: truncated == "true",
+      next_key: next_key,
+      next_version: next_version,
+      versions: Enum.map(versions, &version(&1, false)) ++ Enum.map(markers, &version(&1, true))
     }
   end
 
-  defp version(v, marker?),
+  # `last_modified` is ISO 8601 UTC, all the same width, so string order is
+  # time order.
+  defp version([key, version_id, latest, last_modified], marker?),
     do: %{
-      key: v.key,
-      version_id: v.version_id,
-      last_modified: v.last_modified,
-      latest?: v.is_latest == "true",
+      key: key,
+      version_id: version_id,
+      last_modified: last_modified,
+      latest?: latest == "true",
       delete_marker?: marker?
     }
 
@@ -237,24 +229,40 @@ defmodule Engram.Storage.S3 do
 
   @impl true
   def list_user_prefixes do
-    case ExAws.S3.list_objects(bucket(), delimiter: "/") |> ExAws.request() do
-      {:ok, %{body: %{common_prefixes: prefixes}}} ->
-        ids =
-          prefixes
-          |> Enum.map(& &1.prefix)
-          |> Enum.flat_map(&parse_user_id_from_prefix/1)
-
-        {:ok, ids}
-
-      {:error, reason} ->
-        {:error, reason}
+    Engram.Storage.user_roots()
+    |> Enum.reduce_while({:ok, MapSet.new()}, fn root, {:ok, ids} ->
+      case collect_user_ids(root, "", ids) do
+        {:ok, _ids} = ok -> {:cont, ok}
+        {:error, _reason} = error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, ids} -> {:ok, MapSet.to_list(ids)}
+      {:error, _reason} = error -> error
     end
   end
 
-  defp parse_user_id_from_prefix(prefix) do
-    case Ecto.UUID.cast(String.trim_trailing(prefix, "/")) do
-      {:ok, id} -> [id]
-      :error -> []
+  # One root, a page of up to 1,000 prefixes at a time, keeping only the ids.
+  # A failed page fails the whole list: the orphan sweep deletes by it.
+  defp collect_user_ids(root, marker, ids) do
+    opts =
+      [delimiter: "/", prefix: root, marker: marker]
+      |> Enum.reject(fn {_name, value} -> value == "" end)
+
+    with {:ok, %{body: body}} <- ExAws.S3.list_objects(bucket(), opts) |> ExAws.request() do
+      ids =
+        for %{prefix: prefix} <- body.common_prefixes,
+            id = Engram.Storage.key_user_id(prefix),
+            into: ids,
+            do: id
+
+      cond do
+        body.is_truncated != "true" -> {:ok, ids}
+        # S3 lists in key order, so a marker that is not past the last one
+        # (or is absent) would read the same page forever.
+        body.next_marker > marker -> collect_user_ids(root, body.next_marker, ids)
+        true -> {:error, :listing_did_not_advance}
+      end
     end
   end
 
@@ -368,31 +376,26 @@ defmodule Engram.Storage.S3 do
   end
 
   defp parse_parts(xml) do
-    page =
-      SweetXml.xpath(xml, ~x"//ListPartsResult",
-        truncated: ~x"./IsTruncated/text()"s,
-        next: ~x"./NextPartNumberMarker/text()"s,
-        parts: [
-          ~x"./Part"l,
-          part_number: ~x"./PartNumber/text()"s,
-          etag: ~x"./ETag/text()"s,
-          size: ~x"./Size/text()"s,
-          checksum_sha256: ~x"./ChecksumSHA256/text()"s
-        ]
+    {[truncated, next], [parts]} =
+      Native.xml_records(
+        xml,
+        "ListPartsResult",
+        ~w(IsTruncated NextPartNumberMarker),
+        ~w(Part),
+        ~w(PartNumber ETag Size ChecksumSHA256)
       )
 
     parts =
-      for p <- page.parts do
+      for [number, etag, size, checksum] <- parts do
         %{
-          part_number: String.to_integer(p.part_number),
-          etag: p.etag,
-          size: String.to_integer(p.size),
-          checksum_sha256: if(p.checksum_sha256 == "", do: nil, else: p.checksum_sha256)
+          part_number: String.to_integer(number),
+          etag: etag,
+          size: String.to_integer(size),
+          checksum_sha256: if(checksum == "", do: nil, else: checksum)
         }
       end
 
-    next = if page.truncated == "true" and page.next != "", do: String.to_integer(page.next)
-    {parts, next}
+    {parts, if(truncated == "true" and next != "", do: String.to_integer(next))}
   end
 
   @impl true

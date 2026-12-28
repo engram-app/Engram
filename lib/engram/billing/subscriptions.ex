@@ -9,14 +9,18 @@ defmodule Engram.Billing.Subscriptions do
   for explicit user actions on their own subscription — the `/api/billing`
   cancel/update endpoints route here.
 
-  Each call to Paddle carries a deterministic `idempotency_key` so retries
-  (network blips, user re-clicks) cannot double-cancel.
+  User actions carry a deterministic `idempotency_key` so retries (network
+  blips, user re-clicks) cannot double-cancel; the calls that go without one
+  say why.
   """
 
   alias Engram.Accounts.User
   alias Engram.Billing
   alias Engram.Billing.Subscription
+  alias Engram.Logger.Metadata
   alias Engram.Paddle.Client
+
+  require Logger
 
   @doc """
   Cancel the user's Paddle subscription.
@@ -66,6 +70,96 @@ defmodule Engram.Billing.Subscriptions do
       idempotency_key: idempotency_key(:cancel, user, sub_id, effective_from)
     )
     |> normalize_paddle_result()
+  end
+
+  @doc """
+  End the subscription now, for a refund or chargeback, even when a scheduled
+  change (a cancel at period end) locks it.
+
+  Paddle documents that an immediate cancel replaces a scheduled change, and
+  lists `subscription_locked_pending_changes` for a second cancel at period
+  end. So the lock should not come back here. #2220 reports that it did, so
+  clearing the change and canceling once more stays as a fallback, not proven
+  against Paddle.
+
+  When that second cancel fails, the period-end cancel is scheduled again, or
+  the refunded customer would be charged at renewal. The error returned is
+  then the cancel's own. `:period_end_cancel_failed` means nothing stops the
+  renewal: the caller must retry.
+  """
+  @spec cancel_now(User.t()) ::
+          {:ok, map()}
+          | {:error,
+             :no_active_subscription
+             | :paddle_unavailable
+             | :period_end_cancel_failed
+             | {:paddle_error, integer(), map()}}
+  def cancel_now(user) do
+    case cancel(user, :immediately) do
+      {:error,
+       {:paddle_error, _, %{"error" => %{"code" => "subscription_locked_pending_changes"}}}} ->
+        clear_and_cancel(user)
+
+      result ->
+        result
+    end
+  end
+
+  # Any error puts the schedule back, a failed clear too: a timeout can have
+  # removed it.
+  defp clear_and_cancel(user) do
+    with {:ok, _} <- clear_scheduled_change(user),
+         {:ok, canceled} <- with_active_sub(user, &cancel_unkeyed(&1, :immediately)) do
+      {:ok, canceled}
+    else
+      {:error, _} = error -> with :ok <- schedule_cancel(user), do: error
+    end
+  end
+
+  # Codes that mean the renewal is already stopped: something is scheduled, or
+  # the subscription has ended.
+  @renewal_stopped ~w(subscription_locked_pending_changes subscription_is_canceled_action_invalid)
+
+  @doc """
+  Make sure a refunded subscription ends at period end when Paddle will not
+  end it now. `:ok` when the cancel is scheduled or nothing is left to stop.
+  A failure is logged at error for a human.
+  """
+  @spec schedule_cancel(User.t()) :: :ok | {:error, :period_end_cancel_failed}
+  def schedule_cancel(user) do
+    case with_active_sub(user, &cancel_unkeyed(&1, :next_billing_period)) do
+      {:ok, _} ->
+        :ok
+
+      {:error, {:paddle_error, _, %{"error" => %{"code" => code}}}}
+      when code in @renewal_stopped ->
+        :ok
+
+      {:error, reason} ->
+        Logger.error(
+          "paddle_period_end_cancel_failed",
+          Metadata.with_category(:error, :billing,
+            user_id: user.id,
+            reason: inspect(reason)
+          )
+        )
+
+        {:error, :period_end_cancel_failed}
+    end
+  end
+
+  # No idempotency key: `cancel/2`'s key already answered the lock error, and a
+  # webhook redelivered days later must reach Paddle again. Repeating a call is
+  # harmless: clearing nothing is a no-op, and Paddle refuses to cancel a
+  # canceled subscription.
+  defp cancel_unkeyed(sub_id, effective_from),
+    do: Client.impl().cancel_subscription(sub_id, effective_from, [])
+
+  # `opts` builds the extra request options from the subscription id.
+  defp clear_scheduled_change(user, opts \\ fn _sub_id -> [] end) do
+    with_active_sub(user, fn sub_id ->
+      Client.impl().update_subscription(sub_id, [], [scheduled_change: nil] ++ opts.(sub_id))
+    end)
   end
 
   # Paddle HTTP layer returns `{:error, {:paddle_error, status, body}}`
@@ -167,14 +261,10 @@ defmodule Engram.Billing.Subscriptions do
              | {:paddle_error, integer(), map()}}
   def reverse_cancel(user) do
     result =
-      with_active_sub(user, fn sub_id ->
-        Client.impl().update_subscription(
-          sub_id,
-          [],
-          idempotency_key: idempotency_key(:reverse_cancel, user, sub_id, :clear),
-          scheduled_change: nil
-        )
-      end)
+      clear_scheduled_change(
+        user,
+        &[idempotency_key: idempotency_key(:reverse_cancel, user, &1, :clear)]
+      )
 
     # Ends the cancel episode, so the reason given for it is not counted for
     # a later cancel (`Engram.Feedback.record_missing_cancel_reason/4`).

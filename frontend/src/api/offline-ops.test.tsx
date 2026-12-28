@@ -21,7 +21,7 @@ import { markWiped } from "../crdt/wipe-mark";
 import { fromB64, toB64 } from "../lib/base64";
 import { setActiveVaultId } from "./active-vault";
 import { connectChannel, disconnectChannel } from "./channel";
-import { ApiError } from "./client";
+import { ApiError, setUpgradeHandler } from "./client";
 import type { VaultTree } from "./queries";
 import {
 	useBatchDeleteNotes,
@@ -705,6 +705,14 @@ describe("a new note the server refuses", () => {
 		await settle();
 		expect(creates()).toHaveLength(1);
 		expect(h.toast).toHaveBeenCalledTimes(1);
+		// #2332: the message offers the upgrade, through the shared dialog.
+		const [title, options] = h.toast.mock.calls[0] ?? [];
+		expect(title).toBe("You've hit your note limit");
+		const upgrade = vi.fn();
+		setUpgradeHandler(upgrade);
+		options?.action?.onClick();
+		expect(upgrade).toHaveBeenCalledWith("notes_cap_exceeded");
+		setUpgradeHandler(null);
 		expect(page.list()).toHaveLength(51);
 		h.refuse.clear();
 		act(() => page.result.current.del.mutate({ id: "old", path: "old.md" }));

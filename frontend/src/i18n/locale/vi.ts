@@ -15,6 +15,7 @@ export default {
 		'"{name}" chưa được lưu trên máy chủ. Đang thử lại.',
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		'"{name}" chưa được xóa khỏi máy chủ. Đang thử lại.',
+	Upgrade: "Nâng cấp",
 	"Changes can't be saved: your account can't sync right now.":
 		"Không thể lưu thay đổi: tài khoản của bạn không thể đồng bộ hóa ngay bây giờ.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -28,8 +29,6 @@ export default {
 	"Reconnecting — can't create notes while offline.":
 		"Đang kết nối lại — không thể tạo ghi chú khi ngoại tuyến.",
 	"Couldn't create the note. Try again.": "Không thể tạo ghi chú. Thử lại.",
-	"This vault has too many empty folders. Delete some before you add more.":
-		"Kho lưu trữ này có quá nhiều thư mục trống. Xóa bớt trước khi thêm nữa.",
 	"That folder name isn't allowed.": "Tên thư mục này không được phép.",
 	"You don't have permission to create folders here.": "Bạn không có quyền tạo thư mục ở đây.",
 	"Couldn't create the folder. Try again.": "Không thể tạo thư mục. Thử lại.",
@@ -260,6 +259,9 @@ export default {
 	"Daily AI search limit reached": "Giới hạn tìm kiếm AI hàng ngày đã đạt",
 	"Your Free plan includes 50 AI searches per day, shared across the web app, the Obsidian plugin, and MCP clients. Upgrade for unlimited.":
 		"Gói miễn phí của bạn bao gồm 50 lượt tìm kiếm AI mỗi ngày, được chia sẻ trên ứng dụng web, tiện ích Obsidian và các ứng dụng MCP. Nâng cấp để có số lượt không giới hạn.",
+	"Daily tool call limit reached": "Đã đạt giới hạn sử dụng công cụ hàng ngày",
+	"Your AI apps and API keys have used today's tool calls on the Free plan. Upgrade for unlimited.":
+		"Các ứng dụng AI và khóa API của bạn đã sử dụng hết lượt gọi công cụ trong ngày với gói Free. Nâng cấp để có số lượt không giới hạn.",
 	"Free plan: text attachments only": "Gói miễn phí: chỉ hỗ trợ tệp văn bản",
 	"Your Free plan can attach text files (.md, .txt, .csv, .html, code). Upgrade to attach images, audio, video, PDFs, and office documents.":
 		"Gói miễn phí của bạn có thể đính kèm các tệp văn bản (.md, .txt, .csv, .html, code). Nâng cấp để đính kèm hình ảnh, âm thanh, video, PDF và tài liệu văn phòng.",
@@ -282,6 +284,7 @@ export default {
 	"Opening secure checkout…": "Đang mở trang thanh toán an toàn…",
 	"This payment link is invalid or has expired":
 		"Liên kết thanh toán này không hợp lệ hoặc đã hết hạn",
+	"Your current plan": "Gói hiện tại của bạn",
 	"This payment has already been made": "Thanh toán này đã được thực hiện",
 	"This payment was canceled": "Thanh toán này đã bị hủy",
 	"Checkout closed": "Trang thanh toán đã đóng",
@@ -320,7 +323,6 @@ export default {
 	"billed monthly": "Tính phí hàng tháng",
 	"Your plan": "Gói của bạn",
 	"Most popular": "Phổ biến nhất",
-	"Your current plan": "Gói hiện tại của bạn",
 	"You're on this plan": "Bạn đang sử dụng gói này",
 	Popular: "Phổ biến",
 	"2,000 notes · 50 AI searches a day · 1 vault":
@@ -376,7 +378,6 @@ export default {
 		'Sử dụng {action} ngay dưới phần "Gói hiện tại" để hủy việc hủy đăng ký.',
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Bạn đang dùng bản dùng thử miễn phí. Paddle, dịch vụ thanh toán của chúng tôi, không cho phép thay đổi gói trong thời gian dùng thử — bản dùng thử của bạn sẽ kết thúc vào ngày {date}.",
-	Upgrade: "Nâng cấp",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"Bạn đã đạt giới hạn {cap} ghi chú. Các ghi chú mới sẽ ngừng đồng bộ hóa cho đến khi bạn nâng cấp hoặc xóa một số.",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -384,6 +385,9 @@ export default {
 	"You have used {percent}% of your {cap} full-search passages. Past that, older notes are found by keyword only (exact words, not meaning). Nothing is deleted.":
 		"Bạn đã sử dụng {percent}% trong tổng số {cap} đoạn văn có thể tìm kiếm đầy đủ. Vượt quá giới hạn này, các ghi chú cũ hơn chỉ được tìm thấy bằng từ khóa (các từ chính xác, không phải ý nghĩa). Không có gì bị xóa.",
 	"See usage": "Xem thông tin sử dụng",
+	"AI searches: {left} of {cap} left today": "Lượt tìm kiếm AI còn: {left} trong số {cap} hôm nay",
+	"The count starts again at {time}. Searches in the web app, the Obsidian plugin and your AI apps all count.":
+		"Số lượt được tính lại vào lúc {time}. Các lượt tìm kiếm trong ứng dụng web, tiện ích Obsidian và các ứng dụng AI của bạn đều được tính.",
 	Usage: "Thông tin sử dụng",
 	"Notes: {used}": "Ghi chú: {used}",
 	"Notes: {used} of {cap}": "Ghi chú: {used} trong {cap}",
@@ -535,8 +539,6 @@ export default {
 	"a number": "một số",
 	"How much the note matters, as a number.": "Mức độ quan trọng của ghi chú, dưới dạng một số.",
 	"A one-line summary of the note.": "Tóm tắt một dòng của ghi chú.",
-	"You've hit your note limit — upgrade to add more.":
-		"Bạn đã đạt giới hạn ghi chú — nâng cấp để thêm nhiều hơn.",
 	"Your changes are saved in this browser. Waiting to be sent: {count}":
 		"Các thay đổi của bạn đã được lưu trong trình duyệt này. Đang chờ gửi: {count}",
 	"Link Obsidian Vault": "Liên kết Kho lưu trữ Obsidian",

@@ -1,8 +1,15 @@
 import { Link } from "react-router";
 import { useT } from "@/i18n/locale-provider";
 import type { UIText } from "@/i18n/ui-text";
-import { type BillingUsage, type UsageEntry, useBillingUsage } from "../api/queries";
+import { intlLocale } from "@/lib/intl-locale";
+import {
+	type BillingUsage,
+	type DailyMeter,
+	type UsageEntry,
+	useBillingUsage,
+} from "../api/queries";
 import { SettingsSectionCard } from "../settings/account/section-card";
+import { copyFor } from "./limit-copy";
 
 // No invisible limits (review H3 of #2067): the notes cap and the v5 search
 // passage budget are shown where they are spent, and a banner says what
@@ -68,6 +75,22 @@ function notices(usage: BillingUsage["usage"], { t, tn }: Pick<T, "t" | "tn">): 
 	return out;
 }
 
+// Daily limits used up right now. AI apps, the plugin and API keys spend them,
+// and an AI reply may not offer an upgrade (`Engram.DailyBudget.message/2`),
+// so this is where their user meets the offer.
+function dailyLimitsHit({ ai_searches: searches, interactions: calls }: BillingUsage["usage"]) {
+	const today = (meter: DailyMeter) =>
+		meter.resets_at !== null && Date.parse(meter.resets_at) > Date.now();
+	const hit: string[] = [];
+	if (searches?.remaining === 0 && today(searches)) {
+		hit.push("ai_searches_per_day_exceeded");
+	}
+	if (calls && calls.limit !== null && (calls.used ?? 0) >= calls.limit && today(calls)) {
+		hit.push("interactions_per_day_exceeded");
+	}
+	return hit;
+}
+
 function Banner() {
 	const { t, tn } = useT();
 	const { data } = useBillingUsage();
@@ -75,7 +98,8 @@ function Banner() {
 		return null;
 	}
 	const lines = notices(data.usage, { t, tn });
-	if (lines.length === 0) {
+	const daily = dailyLimitsHit(data.usage);
+	if (lines.length + daily.length === 0) {
 		return <span hidden data-testid="usage-banner-ready" />;
 	}
 	return (
@@ -87,6 +111,14 @@ function Banner() {
 				{lines.map((line) => (
 					<li key={line}>{line}</li>
 				))}
+				{daily.map((reason) => {
+					const { title, body } = copyFor(reason);
+					return (
+						<li key={reason}>
+							<strong>{t(title)}</strong> {t(body)}
+						</li>
+					);
+				})}
 			</ul>
 			<Link to={{ hash: "#settings/billing" }} className="font-medium underline underline-offset-4">
 				{t("See usage")}
@@ -95,13 +127,36 @@ function Banner() {
 	);
 }
 
+// Free's daily AI search limit. `remaining` comes from the counter that refuses
+// the search, so this can never disagree with it.
+function SearchesLeft({ meter }: { meter: BillingUsage["usage"]["ai_searches"] }) {
+	const { t, renderedLocale } = useT();
+	if (!meter?.resets_at || meter.limit === null || typeof meter.remaining !== "number") {
+		return null;
+	}
+	const time = new Date(meter.resets_at).toLocaleTimeString(intlLocale(renderedLocale), {
+		timeStyle: "short",
+	});
+	return (
+		<li>
+			{t("AI searches: {left} of {cap} left today", { left: meter.remaining, cap: meter.limit })}
+			<p className="text-muted-foreground">
+				{t(
+					"The count starts again at {time}. Searches in the web app, the Obsidian plugin and your AI apps all count.",
+					{ time },
+				)}
+			</p>
+		</li>
+	);
+}
+
 function Panel() {
 	const { t, tn } = useT();
-	const { data } = useBillingUsage();
+	const { data } = useBillingUsage({ fresh: true });
 	if (!data) {
 		return null;
 	}
-	const { notes, index_points: points, floor_notes: floor = 0 } = data.usage;
+	const { notes, index_points: points, floor_notes: floor = 0, ai_searches: searches } = data.usage;
 
 	return (
 		<SettingsSectionCard title={t("Usage")}>
@@ -132,6 +187,7 @@ function Panel() {
 						)}
 					</li>
 				) : null}
+				<SearchesLeft meter={searches} />
 			</ul>
 		</SettingsSectionCard>
 	);
