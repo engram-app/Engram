@@ -125,20 +125,40 @@ describe("ActiveVaultsSection", () => {
 		expect(screen.getByText(/Vaults \(2 \/ 5\)/iu)).toBeInTheDocument();
 	});
 
-	it("changes the index note name", () => {
+	it("the pencil edits the vault name and the index note name together", () => {
 		work.index_name = "_index.md";
 		renderSection();
-		fireEvent.click(screen.getByRole("button", { name: /index note name of work/iu }));
-		const input = screen.getByRole("textbox", { name: /index note name of work/iu });
-		fireEvent.change(input, { target: { value: " _inhalt " } });
-		fireEvent.keyDown(input, { key: "Enter" });
-		expect(updateMutate).toHaveBeenCalledWith({ id: 1, index_name: "_inhalt" }, expect.anything());
-		expect(updateMutate).toHaveBeenCalledTimes(1);
+		fireEvent.click(screen.getByRole("button", { name: /edit work/iu }));
+		fireEvent.change(screen.getByLabelText("Vault name"), { target: { value: "Job" } });
+		fireEvent.change(screen.getByLabelText("Index note name"), { target: { value: " _inhalt " } });
+		fireEvent.click(screen.getByRole("button", { name: "Save" }));
+		expect(updateMutate).toHaveBeenCalledExactlyOnceWith(
+			{ id: 1, name: "Job", index_name: "_inhalt" },
+			expect.anything(),
+		);
+	});
+
+	it("sends only the name that changed, and nothing on cancel", () => {
+		work.index_name = "_index.md";
+		renderSection();
+		fireEvent.click(screen.getByRole("button", { name: /edit work/iu }));
+		fireEvent.change(screen.getByLabelText("Vault name"), { target: { value: "Job" } });
+		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+		expect(updateMutate).not.toHaveBeenCalled();
+		fireEvent.click(screen.getByRole("button", { name: /edit work/iu }));
+		fireEvent.change(screen.getByLabelText("Index note name"), { target: { value: "" } });
+		fireEvent.click(screen.getByRole("button", { name: "Save" }));
+		expect(updateMutate).toHaveBeenCalledExactlyOnceWith(
+			{ id: 1, index_name: "" },
+			expect.anything(),
+		);
 	});
 
 	it("shows no index note name where the server has none", () => {
 		work.index_name = null;
 		renderSection();
 		expect(screen.queryByText(/index notes/iu)).not.toBeInTheDocument();
+		fireEvent.click(screen.getByRole("button", { name: /edit work/iu }));
+		expect(screen.queryByLabelText("Index note name")).not.toBeInTheDocument();
 	});
 });

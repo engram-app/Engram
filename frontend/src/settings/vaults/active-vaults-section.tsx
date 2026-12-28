@@ -1,5 +1,5 @@
 import { Pencil, Star, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Link, useLocation } from "react-router";
 import { useBillingStatus, useUpdateVault, useVaults, type Vault } from "@/api/queries";
 import { Button } from "@/components/ui/button";
@@ -13,113 +13,129 @@ import { SettingsSectionCard } from "@/settings/account/section-card";
 import { settingsTo } from "../settings-hash";
 import { DeleteVaultDialog } from "./delete-vault-dialog";
 
-// What AI looks for in a folder to learn its rules. Blank goes back to the default.
-function IndexNameField({ vault, label }: { vault: Vault; label: string }) {
+// Both names of a vault. A blank index note name goes back to the default.
+function VaultNamesForm({
+	vault,
+	label,
+	onClose,
+}: {
+	vault: Vault;
+	label: string;
+	onClose: () => void;
+}) {
 	const { t } = useT();
 	const update = useUpdateVault();
-	const current = vault.index_name ?? "";
-	const [editing, setEditing] = useState(false);
-	const [value, setValue] = useState(current);
-	const inputRef = useAutofocus<HTMLInputElement>(editing);
-	const action = t("Change the index note name of {name}", { name: label });
+	const id = useId();
+	const currentIndex = vault.index_name ?? "";
+	const [name, setName] = useState(label);
+	const [indexName, setIndexName] = useState(currentIndex);
+	const nameRef = useAutofocus<HTMLInputElement>(true);
 
 	function save() {
-		const next = value.trim();
-		if (next !== current) {
-			update.mutate(
-				{ id: vault.id, index_name: next },
-				{
-					onSuccess: () =>
+		const nextName = name.trim();
+		const nextIndex = indexName.trim();
+		const renamed = nextName !== "" && nextName !== label;
+		const indexChanged = nextIndex !== currentIndex;
+		if (!(renamed || indexChanged)) {
+			onClose();
+			return;
+		}
+		update.mutate(
+			{
+				id: vault.id,
+				...(renamed && { name: nextName }),
+				...(indexChanged && { index_name: nextIndex }),
+			},
+			{
+				onSuccess: () => {
+					if (indexChanged) {
 						notify.success(
 							t("Index note name changed. Rename the index notes you already have to match."),
-						),
-					onError: () => notify.error(t("That name cannot be used for a note")),
+						);
+					}
+					onClose();
 				},
-			);
-		}
-		setEditing(false);
-	}
-
-	if (editing) {
-		return (
-			<Input
-				ref={inputRef}
-				className="mt-1 block"
-				value={value}
-				aria-label={action}
-				onChange={(e) => setValue(e.target.value)}
-				onBlur={save}
-				onKeyDown={(e) => e.key === "Enter" && save()}
-			/>
+				onError: () => notify.error(t("Could not save. Check the names.")),
+			},
 		);
 	}
+
 	return (
-		<Button
-			variant="link"
-			className="h-auto shrink whitespace-normal break-all p-0 text-left font-normal text-muted-foreground text-xs"
-			title={action}
-			aria-label={action}
-			onClick={() => {
-				setValue(current);
-				setEditing(true);
+		<form
+			className="space-y-3"
+			onSubmit={(e) => {
+				e.preventDefault();
+				save();
 			}}
 		>
-			{t("Index notes: {file}", { file: current })}
-		</Button>
+			<label className="block text-muted-foreground text-xs" htmlFor={`${id}-name`}>
+				{t("Vault name")}
+				<Input
+					ref={nameRef}
+					id={`${id}-name`}
+					className="mt-1 text-foreground"
+					value={name}
+					onChange={(e) => setName(e.target.value)}
+				/>
+			</label>
+			{Boolean(vault.index_name) && (
+				<label className="block text-muted-foreground text-xs" htmlFor={`${id}-index`}>
+					{t("Index note name")}
+					<Input
+						id={`${id}-index`}
+						className="mt-1 text-foreground"
+						value={indexName}
+						onChange={(e) => setIndexName(e.target.value)}
+					/>
+				</label>
+			)}
+			<span className="flex gap-2">
+				<Button type="submit" size="sm" disabled={update.isPending}>
+					{t("Save")}
+				</Button>
+				<Button type="button" size="sm" variant="ghost" onClick={onClose}>
+					{t("Cancel")}
+				</Button>
+			</span>
+		</form>
 	);
 }
 
 function VaultRow({ vault, onDelete }: { vault: Vault; onDelete: () => void }) {
 	const { t } = useT();
 	const update = useUpdateVault();
-	const [renaming, setRenaming] = useState(false);
+	const [editing, setEditing] = useState(false);
 	const label = displayVaultName(vault.name, t);
-	const [name, setName] = useState(label);
-	const nameRef = useAutofocus<HTMLInputElement>(renaming);
-
-	function saveName() {
-		const next = name.trim();
-		if (next && next !== label) {
-			update.mutate(
-				{ id: vault.id, name: next },
-				{ onError: () => notify.error(t("Rename failed")) },
-			);
-		}
-		setRenaming(false);
-	}
-
 	return (
 		<tr>
 			<td className="py-3">
-				{renaming ? (
-					<Input
-						ref={nameRef}
-						className="block"
-						value={name}
-						aria-label={t("Rename {name}", { name: label })}
-						onChange={(e) => setName(e.target.value)}
-						onBlur={saveName}
-						onKeyDown={(e) => e.key === "Enter" && saveName()}
-					/>
+				{editing ? (
+					<VaultNamesForm vault={vault} label={label} onClose={() => setEditing(false)} />
 				) : (
-					<span className="flex items-center gap-2">
-						<span className="font-medium text-foreground">{label}</span>
-						{Boolean(vault.is_default) && (
-							<span className="rounded bg-muted px-2 py-0.5 text-muted-foreground text-xs">
-								{t("Default")}
-							</span>
+					<>
+						<span className="flex items-center gap-2">
+							<span className="font-medium text-foreground">{label}</span>
+							{Boolean(vault.is_default) && (
+								<span className="rounded bg-muted px-2 py-0.5 text-muted-foreground text-xs">
+									{t("Default")}
+								</span>
+							)}
+						</span>
+						{Boolean(vault.index_name) && (
+							<small className="mt-1 block break-all text-muted-foreground text-xs">
+								{t("Index notes: {file}", { file: vault.index_name ?? "" })}
+							</small>
 						)}
-					</span>
+					</>
 				)}
-				{Boolean(vault.index_name) && <IndexNameField vault={vault} label={label} />}
 			</td>
-			<td className="py-3 text-right text-muted-foreground tabular-nums">
+			<td className="py-3 pl-4 text-right text-muted-foreground tabular-nums">
 				{vault.note_count ?? 0}
 			</td>
-			<td className="py-3 text-right text-muted-foreground tabular-nums">
+			<td className="py-3 pl-4 text-right text-muted-foreground tabular-nums">
 				{vault.attachment_count ?? 0}
 			</td>
-			<td className="py-3">
+			<td className="py-3 pl-4">
 				<span className="flex items-center justify-end gap-1">
 					{!vault.is_default && (
 						<Button
@@ -140,9 +156,9 @@ function VaultRow({ vault, onDelete }: { vault: Vault; onDelete: () => void }) {
 					<Button
 						variant="ghost"
 						size="icon-sm"
-						title={t("Rename {name}", { name: label })}
-						aria-label={t("Rename {name}", { name: label })}
-						onClick={() => setRenaming(true)}
+						title={t("Edit {name}", { name: label })}
+						aria-label={t("Edit {name}", { name: label })}
+						onClick={() => setEditing(!editing)}
 					>
 						<Pencil />
 					</Button>
@@ -231,8 +247,8 @@ export function ActiveVaultsSection() {
 				<thead>
 					<tr className="border-border border-b text-left text-muted-foreground text-xs">
 						<th className="py-2 font-medium">{t("Name")}</th>
-						<th className="py-2 text-right font-medium">{t("Files")}</th>
-						<th className="py-2 text-right font-medium">{t("Attachments")}</th>
+						<th className="py-2 pl-4 text-right font-medium">{t("Files")}</th>
+						<th className="py-2 pl-4 text-right font-medium">{t("Attachments")}</th>
 						<th className="py-2" aria-label={t("Actions")} />
 					</tr>
 				</thead>
