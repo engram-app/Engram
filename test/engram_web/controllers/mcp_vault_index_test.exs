@@ -337,6 +337,66 @@ defmodule EngramWeb.McpVaultIndexTest do
       end
     end
 
+    test "a new note named Index.md is told the name an index needs", ctx do
+      for {tool, args} <- [
+            {"write_note", %{"path" => "Plays/Index.md", "content" => "- [[a]]"}},
+            {"append_to_note", %{"path" => "Runs/index.md", "text" => "- [[a]]"}}
+          ] do
+        {text, %{"path" => path, "index" => index}} = call(ctx, tool, args)
+        assert text =~ index
+        assert index =~ "from #{path} to #{Path.dirname(path)}/_index.md."
+        # It is an index itself: the one from further up does not apply to it.
+        refute index =~ "TOP rules"
+      end
+
+      # At the top of a vault without one.
+      {:ok, bare, _} = Engram.Vaults.register_vault(ctx.user, "Bare", Ecto.UUID.generate())
+
+      {_, %{"index" => index}} =
+        call(%{ctx | vault: bare}, "write_note", %{"path" => "Index.md", "content" => "x"})
+
+      assert index =~ "from Index.md to _index.md."
+    end
+
+    test "Index.md says nothing of its name beside a real index, or once it is there", ctx do
+      {_, %{"index" => index}} =
+        call(ctx, "write_note", %{"path" => "Clients/Index.md", "content" => "x"})
+
+      refute index =~ "move_item"
+      assert index =~ "CLIENT rules"
+
+      note(ctx, "Plays/Index.md", "mine")
+
+      {_, structured} =
+        call(ctx, "append_to_note", %{"path" => "Plays/Index.md", "text" => "more"})
+
+      refute structured["index"] =~ "move_item"
+    end
+
+    test "Index.md in a new folder still names the folders beside it", ctx do
+      Engram.Repo.with_tenant!(ctx.user.id, fn ->
+        Engram.Repo.update_all(Engram.Folders.Folder,
+          set: [inserted_at: ~U[2026-01-01 00:00:00.000000Z]]
+        )
+      end)
+
+      {_, %{"index" => index}} =
+        call(ctx, "write_note", %{"path" => "Client/Index.md", "content" => "x"})
+
+      assert index =~ "Folders already in the vault: Clients."
+      assert index =~ "from Client/Index.md to Client/_index.md."
+    end
+
+    test "Index.md beside an empty _index.md is not told to move onto it", ctx do
+      note(ctx, "Plays/_index.md", "---\ntags: [x]\n---\n")
+
+      {_, %{"index" => index}} =
+        call(ctx, "write_note", %{"path" => "Plays/Index.md", "content" => "x"})
+
+      refute index =~ "move_item"
+      assert index =~ "put its text in Plays/_index.md"
+    end
+
     test "a save that makes a folder names the ones already beside it", ctx do
       note(ctx, "Clients/Birch/a.md", "a")
 
