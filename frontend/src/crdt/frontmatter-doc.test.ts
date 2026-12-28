@@ -10,6 +10,7 @@ import {
 	fieldKeyLabel,
 	frontmatterMaps,
 	isOkfMatch,
+	keyOrder,
 	OKF_FIELD_HELP,
 	ORDER_KEY,
 	okfAliasOf,
@@ -560,14 +561,58 @@ describe("editing a key held in frontmatter_raw", () => {
 		expect(readRaws(doc)).toEqual({});
 	});
 
-	// The span spells the old name itself, so it cannot move as it is.
+	// The span spells the old name itself, so the name in it changes too.
 	test.each([
 		["no value", undefined],
 		["an empty value an older type change left", ""],
 		["a cleared number field", null],
-	])("renameKey refuses, and loses nothing, when there is %s", (_name, value) => {
+	])("renameKey carries the span over when there is %s", (_name, value) => {
 		const doc = degraded(value);
+		setType(doc, "date", "list");
+		expect(renameKey(doc, "date", "when")).toBe(true);
+		expect(text(doc)).toBe("status: draft\nwhen: {[a, b]: 1}\n");
+		expect(readRaws(doc)).toEqual({ when: "when: {[a, b]: 1}" });
+		expect(readRows(doc)[1]).toMatchObject({ key: "when", typeOverride: "list" });
+		expect(frontmatterMaps(doc).values.has("date")).toBe(false);
+	});
+
+	// Only the name changes: spacing, comments and a value that repeats the
+	// name stay byte for byte.
+	test.each([
+		[
+			"date:   !!binary |\n  Zm9v\n# date: note\n",
+			"when",
+			"when:   !!binary |\n  Zm9v\n# date: note\n",
+		],
+		['"date" : {[date]: 1} # why', "when", "when : {[date]: 1} # why"],
+		["'date': {[a]: 1}", "種類", "種類: {[a]: 1}"],
+		["date: {[a]: 1}", "a: b", '"a: b": {[a]: 1}'],
+		["date: {[a]: 1}", "null", '"null": {[a]: 1}'],
+		["date: {[a]: 1}", "2024", '"2024": {[a]: 1}'],
+		["date: {[a]: 1}", "due date", "due date: {[a]: 1}"],
+	])("renameKey rewrites only the name in %j to %s", (span, to, expected) => {
+		const doc = degraded();
+		rawMap(doc).set("date", span);
+		expect(renameKey(doc, "date", to)).toBe(true);
+		expect(readRaws(doc)).toEqual({ [to]: expected });
+		expect(keyOrder(doc)).toEqual(["status", to]);
+	});
+
+	test.each([
+		["is not readable YAML", "date: [a, b"],
+		["spells another name", "other: {[a]: 1}"],
+		["holds two properties", "date: {[a]: 1}\nmore: 2"],
+	])("renameKey refuses, and loses nothing, when the span %s", (_name, span) => {
+		const doc = degraded();
+		rawMap(doc).set("date", span);
 		expect(renameKey(doc, "date", "when")).toBe(false);
+		expect(text(doc)).toBe(`status: draft\n${span}\n`);
+		expect(keyOrder(doc)).toEqual(["status", "date"]);
+	});
+
+	test("renameKey refuses a taken name for a key that holds only a span", () => {
+		const doc = degraded();
+		expect(renameKey(doc, "date", "status")).toBe(false);
 		expect(text(doc)).toBe(`status: draft\n${SPAN}\n`);
 	});
 

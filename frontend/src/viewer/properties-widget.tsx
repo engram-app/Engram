@@ -14,6 +14,7 @@ import {
 	fieldKeyLabel,
 	frontmatterMaps,
 	isOkfMatch,
+	isTaken,
 	OKF_FIELD_HELP,
 	type PropertyRow,
 	readRows,
@@ -113,7 +114,11 @@ function PropertyKeyInput({
 				// field a name snapping back is easy to miss, and the user walks away
 				// believing the rename landed.
 				if (!renameKey(doc, name, next)) {
-					notify.error(t("A property named \u0022{name}\u0022 already exists", { name: next }));
+					notify.error(
+						isTaken(doc, next)
+							? t("A property named \u0022{name}\u0022 already exists", { name: next })
+							: t("Cannot rename \u0022{name}\u0022: invalid YAML", { name }),
+					);
 				}
 			}}
 			onCancel={() => setEditing(false)}

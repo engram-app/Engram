@@ -86,21 +86,21 @@ function toJson(v: unknown): string {
 	return JSON.stringify(v ?? null);
 }
 
-/** A top-level key as text. A number, date or boolean key keeps its source
- *  spelling (`1.0` is not renamed to `1`); null for a key that is no scalar. */
-function keyText(key: unknown): string | null {
-	if (!isScalar(key)) {
-		return null;
-	}
-	return typeof key.value === "string" ? key.value : (key.source ?? null);
-}
-
 // Length of an opening fence (`---` then LF or CRLF) at the start of `s`, else 0.
 function openFence(s: string): number {
 	if (s.startsWith(`${FENCE}\r\n`)) {
 		return FENCE.length + 2;
 	}
 	return s.startsWith(`${FENCE}\n`) ? FENCE.length + 1 : 0;
+}
+
+/** A top-level key as text. A number, date or boolean key keeps its source
+ *  spelling (`1.0` is not renamed to `1`); null for a key that is no scalar. */
+export function keyText(key: unknown): string | null {
+	if (!isScalar(key)) {
+		return null;
+	}
+	return typeof key.value === "string" ? key.value : (key.source ?? null);
 }
 
 /** The order with each key once, at its first position (as the emitter does). */

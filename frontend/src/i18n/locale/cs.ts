@@ -1787,6 +1787,7 @@ export default {
 	"Couldn't render {filename}.": "Nelze zobrazit {filename}.",
 	"Rename {name}": "Přejmenovat {name}",
 	'A property named "{name}" already exists': 'Vlastnost s názvem "{name}" již existuje',
+	'Cannot rename "{name}": invalid YAML': 'Nelze přejmenovat "{name}": neplatný formát YAML',
 	frontmatter: "frontmatter",
 	reads: "čte",
 	"{what} Wants {expectsLabel}.": "{what} chce {expectsLabel}.",

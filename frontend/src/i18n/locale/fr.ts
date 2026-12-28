@@ -1746,6 +1746,7 @@ export default {
 	"Couldn't render {filename}.": "Impossible d'afficher {filename}.",
 	"Rename {name}": "Renommer {name}",
 	'A property named "{name}" already exists': 'Une propriété nommée "{name}" existe déjà',
+	'Cannot rename "{name}": invalid YAML': 'Impossible de renommer "{name}": YAML invalide',
 	frontmatter: "en-tête",
 	reads: "lectures",
 	"{what} Wants {expectsLabel}.": "{what} veut {expectsLabel}.",

@@ -1568,6 +1568,7 @@ export default {
 	"Couldn't render {filename}.": "無法渲染 {filename}。",
 	"Rename {name}": "重新命名 {name}",
 	'A property named "{name}" already exists': '已存在名為 "{name}" 的屬性',
+	'Cannot rename "{name}": invalid YAML': '無法重新命名 "{name}": YAML 格式錯誤',
 	frontmatter: "前置資料",
 	reads: "讀取",
 	"{what} Wants {expectsLabel}.": "{what} 想要 {expectsLabel}.",

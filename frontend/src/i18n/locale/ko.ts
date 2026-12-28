@@ -1626,6 +1626,8 @@ export default {
 	"Couldn't render {filename}.": "{filename}을(를) 렌더링하지 못했습니다.",
 	"Rename {name}": "{name} 이름 바꾸기",
 	'A property named "{name}" already exists': '"{name}"이라는 이름의 속성이 이미 존재합니다',
+	'Cannot rename "{name}": invalid YAML':
+		'"{name}" 이름 변경에 실패했습니다: 잘못된 YAML 형식입니다',
 	frontmatter: "프론트매터",
 	reads: "읽기",
 	"{what} Wants {expectsLabel}.": "{what}이(가) {expectsLabel}을(를) 원합니다.",

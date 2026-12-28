@@ -1704,6 +1704,7 @@ export default {
 	"Rename {name}": "{name} umbenennen",
 	'A property named "{name}" already exists':
 		'Eine Eigenschaft mit dem Namen "{name}" existiert bereits',
+	'Cannot rename "{name}": invalid YAML': '"{name}" konnte nicht umbenannt werden: ungültiges YAML',
 	frontmatter: "Frontmatter",
 	reads: "liest",
 	"{what} Wants {expectsLabel}.": "{what} möchte {expectsLabel}.",

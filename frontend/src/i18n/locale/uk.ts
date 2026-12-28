@@ -1803,6 +1803,7 @@ export default {
 	"Couldn't render {filename}.": "Не вдалося відобразити {filename}.",
 	"Rename {name}": "Перейменувати {name}",
 	'A property named "{name}" already exists': 'Вже існує властивість з назвою "{name}"',
+	'Cannot rename "{name}": invalid YAML': 'Не вдалося перейменувати "{name}": невірний YAML',
 	frontmatter: "frontmatter",
 	reads: "читає",
 	"{what} Wants {expectsLabel}.": "{what} хоче {expectsLabel}.",

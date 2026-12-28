@@ -1739,6 +1739,7 @@ export default {
 	"Couldn't render {filename}.": "Impossibile rendere {filename}.",
 	"Rename {name}": "Rinomina {name}",
 	'A property named "{name}" already exists': 'Esiste già una proprietà chiamata "{name}"',
+	'Cannot rename "{name}": invalid YAML': 'Impossibile rinominare "{name}": YAML non valido',
 	frontmatter: "frontmatter",
 	reads: "letture",
 	"{what} Wants {expectsLabel}.": "{what} vuole {expectsLabel}.",

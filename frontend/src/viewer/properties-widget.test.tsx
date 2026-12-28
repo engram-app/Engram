@@ -175,6 +175,32 @@ describe("PropertiesWidget", () => {
 					.map((r) => r.key)
 					.sort(),
 			).toEqual(["status", "taken"]);
+			expect(toastError).toHaveBeenLastCalledWith('A property named "taken" already exists');
+		});
+
+		const renameRaw = async (doc: Y.Doc, span: string) => {
+			toastError.mockClear();
+			rawMap(doc).set("date", span);
+			frontmatterMaps(doc).order.push(["date"]);
+			render(<PropertiesWidget doc={doc} />);
+			const key = await tapToEdit("Rename date");
+			fireEvent.change(key, { target: { value: "when" } });
+			fireEvent.keyDown(key, { key: "Enter" });
+		};
+
+		test("renames a property kept as raw YAML, with its text", async () => {
+			const doc = new Y.Doc();
+			await renameRaw(doc, "date: {[a, b]: 1}");
+			expect(await screen.findByRole("button", { name: "Rename when" })).toBeInTheDocument();
+			expect(rawMap(doc).toJSON()).toEqual({ when: "when: {[a, b]: 1}" });
+			expect(toastError).not.toHaveBeenCalled();
+		});
+
+		test("says why when the raw YAML cannot be renamed, and keeps it", async () => {
+			const doc = new Y.Doc();
+			await renameRaw(doc, "date: [a, b");
+			expect(toastError).toHaveBeenCalledWith('Cannot rename "date": invalid YAML');
+			expect(rawMap(doc).toJSON()).toEqual({ date: "date: [a, b" });
 		});
 	});
 

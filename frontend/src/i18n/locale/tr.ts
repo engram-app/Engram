@@ -1667,6 +1667,7 @@ export default {
 	"Couldn't render {filename}.": '"{filename}" görüntülenemedi.',
 	"Rename {name}": "{name} öğesini yeniden adlandır",
 	'A property named "{name}" already exists': '"{name}" adında bir özellik zaten var',
+	'Cannot rename "{name}": invalid YAML': '"{name}" yeniden adlandırılamadı: Geçersiz YAML',
 	frontmatter: "ön bilgi",
 	reads: "okur",
 	"{what} Wants {expectsLabel}.": "{what}, {expectsLabel} istiyor.",
