@@ -17,9 +17,11 @@ defmodule Engram.EmbedAllowance do
   rebuild, a re-read. Every write moves `updated_at` past the park, so an
   edited note is the user's again at once.
 
-  In doubt the user's allowance pays (no recorded time, a park within the
-  day, a rename since): the other way round, a write past the allowance
-  could be embedded free.
+  In doubt the user's allowance pays (a park within the day, a rename since):
+  the other way round, a write past the allowance could be embedded free. A
+  park from before the time was recorded is the user's too, until its next
+  refused pass stamps that pass's time: a day or more after the last write,
+  the note is then ours.
   """
 
   import Ecto.Query, only: [dynamic: 2]

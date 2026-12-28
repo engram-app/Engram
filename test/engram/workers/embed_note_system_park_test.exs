@@ -239,6 +239,34 @@ defmodule Engram.Workers.EmbedNoteSystemParkTest do
       assert ReconcileEmbeddings.wake_system_parks() == 0
     end
 
+    # Every try may have been paid, so a failed one is not repeated that day.
+    test "it is tried once a day, whatever came of it", %{user: user, vault: vault} do
+      _note = system_park(user, vault, "Note")
+      assert ReconcileEmbeddings.wake_system_parks() == 1
+
+      Repo.update_all(Oban.Job, set: [state: "discarded"])
+      assert ReconcileEmbeddings.wake_system_parks() == 0
+    end
+
+    # A format-only rewrite moves both hashes and keeps `updated_at`.
+    for {name, fields} <- [
+          current: [content_hash: "rewritten", embed_hash: "rewritten"],
+          lost_points: [content_hash: "rewritten", embed_hash: nil]
+        ] do
+      test "a job for text since replaced does not run (#{name})", %{user: user, vault: vault} do
+        note = system_park(user, vault, "Note")
+        assert ReconcileEmbeddings.wake_system_parks() == 1
+        [job] = system_jobs()
+
+        set!(note, unquote(fields))
+        assert EmbedAllowance.system_park?(reload(note))
+        assert :ok = perform_job(RebuildStaleNote, job.args)
+
+        refute_received {:embedded, _}
+        assert reload(note).embed_budget_parked == true
+      end
+    end
+
     test "a user has at most 2,000 points of it a day", %{user: user, vault: vault} do
       note = system_park(user, vault, "Note")
 
@@ -258,6 +286,83 @@ defmodule Engram.Workers.EmbedNoteSystemParkTest do
       assert ReconcileEmbeddings.wake_system_parks() == 1
       assert [%{args: %{"note_id" => id}}] = system_jobs()
       assert id == note.id
+    end
+  end
+
+  # Two shapes whose hashes SQL's `=` never matches: the index points were lost
+  # (`Indexing.flag_notes_for_rebuild/2`), and a legacy row with no checkpoint.
+  describe "a system park with a NULL hash" do
+    for {name, fields} <- [
+          lost_points: [embed_hash: nil],
+          never_checkpointed: [content_hash: nil]
+        ] do
+      test "#{name}: still woken, unmetered", %{user: user, vault: vault} do
+        note = system_park(user, vault, "Note")
+        set!(note, unquote(fields))
+        set_bucket(user, cap())
+
+        assert ReconcileEmbeddings.wake_system_parks() == 1
+        [job] = system_jobs()
+        assert :ok = perform_job(RebuildStaleNote, job.args)
+
+        assert_received {:embedded, _}
+        assert %{embed_budget_parked: nil, dense_indexed_hash: <<_::binary>>} = reload(note)
+        assert UsageMeters.bucket_available(user.id, cap()) == cap()
+      end
+
+      test "#{name}: the same shape the user wrote is not free", %{user: user, vault: vault} do
+        note = user_park(user, vault, "Note")
+        set!(note, unquote(fields))
+        assert ReconcileEmbeddings.wake_system_parks() == 0
+
+        set!(note, embed_budget_parked: nil, embed_retry_after: nil)
+        set_bucket(user, cap())
+        assert :ok = perform_job(EmbedNote, %{note_id: note.id, user_id: user.id})
+
+        assert_received {:embedded, _}
+        assert UsageMeters.bucket_available(user.id, cap()) < cap()
+      end
+
+      test "#{name}: edited while the job is queued, metered", %{user: user, vault: vault} do
+        note = system_park(user, vault, "Note")
+        set!(note, unquote(fields))
+        assert ReconcileEmbeddings.wake_system_parks() == 1
+        [job] = system_jobs()
+
+        set_bucket(user, cap())
+        edit(user, vault, content("Edited"))
+        assert :ok = perform_job(RebuildStaleNote, job.args)
+
+        assert_received {:embedded, _}
+        assert UsageMeters.bucket_available(user.id, cap()) < cap()
+      end
+    end
+
+    # Its need may be only what a partial pass left over; now every chunk is.
+    test "lost points count in full against the ceiling", %{user: user, vault: vault} do
+      note = system_park(user, vault, "Note")
+      set!(note, embed_hash: nil, embed_budget_need: 1)
+
+      assert ReconcileEmbeddings.wake_system_parks() == 1
+      assert [%{args: %{"budget_tokens" => tokens}}] = system_jobs()
+      assert tokens > 1
+    end
+
+    # A poison cooldown or the crash guard clears the flag and keeps the time.
+    test "a plain pass over it spends nothing", %{user: user, vault: vault} do
+      note = system_park(user, vault, "Note")
+      set!(note, embed_hash: nil, embed_budget_parked: nil, embed_retry_after: nil)
+      set_bucket(user, cap())
+
+      assert :ok = perform_job(EmbedNote, %{note_id: note.id, user_id: user.id})
+
+      refute_received {:embedded, _}
+      assert UsageMeters.bucket_available(user.id, cap()) == cap()
+
+      # Indexed for keywords again, and ours to finish.
+      row = reload(note)
+      assert row.embed_hash == row.content_hash
+      assert ReconcileEmbeddings.wake_system_parks() == 1
     end
   end
 

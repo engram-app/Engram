@@ -284,8 +284,13 @@ defmodule Engram.Workers.EmbedNote do
       {:ok, %Note{content_hash: hash, dense_indexed_hash: hash} = note} when hash != nil ->
         load_for_run(note, maintenance: true)
 
+      # The re-verify's turn for a system park whose hashes do not match: its
+      # index points were lost (`embed_hash` NULL) or it was never checkpointed
+      # (`content_hash` NULL). Written since, it is the user's: metered below.
       {:ok, note} ->
-        load_for_run(note, [])
+        if args["system_park"] == true and EmbedAllowance.system_park?(note),
+          do: load_system_park(note, args),
+          else: load_for_run(note, [])
     end
   end
 
@@ -300,9 +305,10 @@ defmodule Engram.Workers.EmbedNote do
   end
 
   # Free only while the park is still the system's and the content is what the
-  # sweep counted. A note written since is the user's: its own pass pays.
+  # sweep counted (a format-only rewrite changes it and keeps `updated_at`).
+  # A note written since is the user's: its own pass pays.
   defp load_system_park(note, args) do
-    if EmbedAllowance.system_park?(note) and args["indexed_hash"] == note.embed_hash,
+    if EmbedAllowance.system_park?(note) and args["content_hash"] == note.content_hash,
       do: load_for_run(note, maintenance: true),
       else: :ok
   end
@@ -695,7 +701,8 @@ defmodule Engram.Workers.EmbedNote do
   #
   # The system's own pass over a keyword-only note never spends a bucket, nor
   # takes a waiting note's turn: it runs keyword-only and parks the note, and
-  # `EmbedAllowance.system_park?/1` then decides who pays for its vectors.
+  # `EmbedAllowance.system_park?/1` then decides who pays for its vectors. So
+  # does any other pass over a note the system parked, whatever queued it.
   defp with_queue_position(note, user, opts) do
     bucket? = match?({:bucket, _}, EmbedAllowance.of(user))
 
@@ -704,6 +711,9 @@ defmodule Engram.Workers.EmbedNote do
         opts
 
       opts[:system_pass] && (bucket? or note.embed_budget_parked_at != nil) ->
+        Keyword.put(opts, :budget_spent, true)
+
+      bucket? and EmbedAllowance.system_park?(note) ->
         Keyword.put(opts, :budget_spent, true)
 
       bucket? ->

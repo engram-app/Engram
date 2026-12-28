@@ -999,6 +999,9 @@ defmodule Engram.Workers.ReconcileEmbeddings do
     end
   end
 
+  # No term on the hashes: `system_park/0` already says nothing was written
+  # since the park, and either may be NULL (index points lost, or a row never
+  # checkpointed), a park nothing else would ever wake.
   defp pick_system_parks(user_id, room, limit, now) do
     jobs = budget_jobs(user_id, now)
     # One try per note and day, whatever came of it: every try may be paid.
@@ -1007,11 +1010,11 @@ defmodule Engram.Workers.ReconcileEmbeddings do
     parks =
       IndexVersions.live_notes()
       |> where([n], n.user_id == ^user_id and n.embed_budget_parked == true)
-      |> where([n], n.embed_hash == n.content_hash and n.id not in ^tried)
+      |> where([n], n.id not in ^tried)
       |> where(^EmbedAllowance.system_park())
       |> order_by([n], asc: n.embed_budget_parked_at, asc: n.id)
       |> limit(^limit)
-      |> select([n], {n.id, n.embed_hash, n.embed_budget_need})
+      |> select([n], {n.id, n.content_hash, n.embed_budget_need, is_nil(n.embed_hash)})
       |> Repo.all()
 
     fresh =
@@ -1022,11 +1025,14 @@ defmodule Engram.Workers.ReconcileEmbeddings do
     {picked, _} =
       parks
       |> Enum.filter(&(elem(&1, 0) in fresh))
-      |> Enum.flat_map_reduce({unmetered_points(jobs), room}, fn {id, hash, need},
+      |> Enum.flat_map_reduce({unmetered_points(jobs), room}, fn {id, hash, need, lost?},
                                                                  {spent, room} ->
         {points, all_tokens} = Map.get(sizes, id, {0, 0})
+        # A need may be only what a partial pass left over; a note whose points
+        # were lost embeds every chunk again.
+        tokens = if lost?, do: max(need || 0, all_tokens), else: need || all_tokens
         # At least 1: a job of 0 would never count against the ceiling.
-        tokens = max(need || all_tokens, 1)
+        tokens = max(tokens, 1)
 
         if spent + points <= @unmetered_points_per_day and tokens <= room do
           # `shrink`: the note's points are in the index already, so they are
@@ -1035,7 +1041,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
             note_id: to_string(id),
             user_id: user_id,
             system_park: true,
-            indexed_hash: hash,
+            content_hash: hash,
             budget_points: points,
             budget_tokens: tokens,
             unmetered: true,
