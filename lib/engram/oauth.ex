@@ -657,17 +657,34 @@ defmodule Engram.OAuth do
          :ok <- check_pkce_verifier(code_row, params["code_verifier"]),
          :ok <- check_unconsumed(code_row, opts[:user_agent]),
          {:ok, user} <- fetch_user(code_row.user_id),
-         :ok <- consume_code(code_row),
-         # The family is the code's own id, so a replay of the code can find
-         # and revoke exactly the tokens it minted (RFC 6749 §4.1.2).
-         {:ok, refresh_raw, refresh_row} <-
-           code_row
-           |> grant_attrs(code_row.id, ip)
-           |> Map.put(:granted_at, DateTime.utc_now())
-           |> insert_refresh_token() do
+         {:ok, response} <- redeem_code(code_row, user, ip) do
       announce_connection(user.id, code_row)
-      {:ok, build_token_response(user, code_row, refresh_raw, refresh_row)}
+      {:ok, response}
     end
+  end
+
+  # One transaction: the code is marked used and its first token stored
+  # together, or neither, so a failure leaves the code usable.
+  #
+  # Token first: its foreign keys lock the user and vault rows, which an
+  # account or vault purge locks before the code's row. The other order could
+  # deadlock.
+  defp redeem_code(code_row, user, ip) do
+    Repo.transaction_after_commit(fn ->
+      # The family is the code's own id, so a replay of the code can find
+      # and revoke exactly the tokens it minted (RFC 6749 §4.1.2).
+      attrs =
+        code_row
+        |> grant_attrs(code_row.id, ip)
+        |> Map.put(:granted_at, DateTime.utc_now())
+
+      with {:ok, refresh_raw, refresh_row} <- insert_refresh_token(attrs),
+           :ok <- consume_code(code_row) do
+        build_token_response(user, code_row, refresh_raw, refresh_row)
+      else
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
   end
 
   # The exchange is when a connection exists: the consent tab hands straight
@@ -1442,7 +1459,7 @@ defmodule Engram.OAuth do
 
   # Single-use enforcement (OAuth 2.1 §4.1.3): the conditional UPDATE is the
   # sole guarantee against an authorization-code double-spend race. The
-  # app-level consumed_at==nil check in find_unconsumed_code/1 is a TOCTOU and
+  # app-level consumed_at==nil check in check_unconsumed/2 is a TOCTOU and
   # cannot serialize concurrent exchanges; only `WHERE consumed_at IS NULL` in
   # the UPDATE can. A 0-row result means another request already consumed it.
   defp consume_code(%AuthorizationCode{id: id}) do
