@@ -1404,8 +1404,9 @@ export default {
 	"Couldn't restore {name}": "Không thể khôi phục {name}",
 	"Try again in a moment.": "Thử lại sau một lát.",
 	"Restored {name}": "Đã khôi phục {name}",
-	"{count} days left": { other: "{count} ngày còn lại" },
+	"{count} days left": { one: "{count} ngày còn lại", other: "{count} ngày còn lại" },
 	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
+		one: "Ghi chú đã xóa sẽ ở đây trong {count} ngày. Tệp đính kèm có thể bị xóa sớm hơn.",
 		other:
 			"Các ghi chú đã xóa sẽ ở đây trong {count} ngày. Các tệp đính kèm có thể bị xóa sớm hơn.",
 	},
