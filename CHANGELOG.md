@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.133.0](https://github.com/engram-app/Engram/compare/0.132.0...0.133.0) (2026-12-28)
+
+
+### Features
+
+* **mcp:** setup_index tool for a folder's index ([#3412](https://github.com/engram-app/Engram/issues/3412)) ([6a45c95](https://github.com/engram-app/Engram/commit/6a45c9589cfe388f776f0e64d56a8a02ba37bad4))
+
+
+### Bug Fixes
+
+* decode large request bodies in Rust ([#3413](https://github.com/engram-app/Engram/issues/3413)) ([bd6636a](https://github.com/engram-app/Engram/commit/bd6636a3c29530d5ac2934f2b4a1135d66c850c7))
+
 ## [0.132.0](https://github.com/engram-app/Engram/compare/0.131.2...0.132.0) (2026-12-28)
 
 
