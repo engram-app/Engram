@@ -94,8 +94,6 @@ function TrashRow({
 			{item.readable ? (
 				<Button
 					variant="outline"
-					size="sm"
-					className="pointer-coarse:h-10"
 					aria-label={t("Restore {name}", { name })}
 					disabled={restore.isPending}
 					onClick={() =>

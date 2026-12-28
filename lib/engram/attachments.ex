@@ -3173,7 +3173,7 @@ defmodule Engram.Attachments do
     end
   end
 
-  defp restorable(user, vault, {:op, op_id}),
+  defp restorable(user, vault, op_id) when is_binary(op_id),
     do:
       from(a in scoped(user, vault), where: a.delete_op_id == ^op_id and not is_nil(a.deleted_at))
 

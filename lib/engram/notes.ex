@@ -11564,11 +11564,11 @@ defmodule Engram.Notes do
   @restore_chunk 100
 
   @typedoc "Which trashed rows a restore is about."
-  @type restore_which :: {:op, Ecto.UUID.t()} | {:ids, [Ecto.UUID.t()]}
+  @type restore_which :: Ecto.UUID.t() | {:ids, [Ecto.UUID.t()]}
 
   @doc """
   The notes half of `Engram.Folders.restore_op/3`, read-only: the rows
-  `which` names in this vault's trash (`{:op, op_id}`: what that undoable
+  `which` names in this vault's trash (an `op_id`: what that undoable
   delete stamped; `{:ids, ids}`: those trashed notes, however they were
   deleted), split into what can come back and what
   is skipped. A note whose path a live note now holds is skipped as
@@ -11638,7 +11638,7 @@ defmodule Engram.Notes do
 
   # A rename's old-path tombstone is never restorable: it is unstamped, and
   # `only_trashed/1` leaves it out by id.
-  defp restorable(user, vault, {:op, op_id}),
+  defp restorable(user, vault, op_id) when is_binary(op_id),
     do:
       from(n in scoped(user, vault), where: n.delete_op_id == ^op_id and not is_nil(n.deleted_at))
 

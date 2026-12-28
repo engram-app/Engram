@@ -816,14 +816,14 @@ defmodule Engram.Folders do
   defp do_restore_op(user, vault, op_id) do
     cutoff = Trash.cutoff(DateTime.utc_now(), Billing.trash_retention_days(user))
 
-    with {:ok, notes} <- Notes.plan_restore(user, vault, {:op, op_id}, cutoff),
-         {:ok, atts} <- Attachments.plan_restore(user, vault, {:op, op_id}, cutoff),
+    with {:ok, notes} <- Notes.plan_restore(user, vault, op_id, cutoff),
+         {:ok, atts} <- Attachments.plan_restore(user, vault, op_id, cutoff),
          # Folder rows before anything that points at them. The plans above
          # refuse without writing, so a refused restore leaves them deleted.
          explicit = restore_rows(user, vault, op_id),
          {:ok, folders} <- restore_markers(user, vault, notes.folders),
          :ok <- broadcast_restored(user, vault, explicit),
-         {:ok, n} <- Notes.restore_notes(user, vault, {:op, op_id}, notes.notes),
+         {:ok, n} <- Notes.restore_notes(user, vault, op_id, notes.notes),
          {:ok, a} <- Attachments.restore_attachments(user, vault, atts.attachments) do
       {:ok,
        %{

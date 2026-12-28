@@ -92,6 +92,7 @@ defmodule Engram.Logger.LogCallComplianceTest do
     "lib/engram/tls.ex",
     # Dates only and no Logger call today; in scope for the same reason.
     "lib/engram/trash.ex",
+    "lib/engram/trash/",
     # Reads note and user ids to drive repairs and logs COUNTS only; in scope
     # so a future log of an id or a raw term is scanned.
     "lib/engram/bookkeeping/",
