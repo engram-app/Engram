@@ -2203,6 +2203,8 @@ export interface Vault {
 	attachment_count?: number;
 	/** A note other than the seeded welcome note exists. */
 	populated?: boolean;
+	/** File name of the vault's index notes. Null while the server has them off. */
+	index_name?: string | null;
 }
 
 // Vault hooks
@@ -2291,8 +2293,15 @@ export function usePurgeVault() {
 export function useUpdateVault() {
 	const qc = useQueryClient();
 	return useMutation({
-		mutationFn: ({ id, ...attrs }: { id: string; name?: string; is_default?: boolean }) =>
-			api.patch<{ vault: Vault }>(`/vaults/${id}`, attrs),
+		mutationFn: ({
+			id,
+			...attrs
+		}: {
+			id: string;
+			name?: string;
+			is_default?: boolean;
+			index_name?: string;
+		}) => api.patch<{ vault: Vault }>(`/vaults/${id}`, attrs),
 		onSuccess: () => qc.invalidateQueries({ queryKey: ["vaults"] }),
 	});
 }

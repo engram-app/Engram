@@ -13,6 +13,62 @@ import { SettingsSectionCard } from "@/settings/account/section-card";
 import { settingsTo } from "../settings-hash";
 import { DeleteVaultDialog } from "./delete-vault-dialog";
 
+// What AI looks for in a folder to learn its rules. Blank goes back to the default.
+function IndexNameField({ vault, label }: { vault: Vault; label: string }) {
+	const { t } = useT();
+	const update = useUpdateVault();
+	const current = vault.index_name ?? "";
+	const [editing, setEditing] = useState(false);
+	const [value, setValue] = useState(current);
+	const inputRef = useAutofocus<HTMLInputElement>(editing);
+	const action = t("Change the index note name of {name}", { name: label });
+
+	function save() {
+		const next = value.trim();
+		if (next !== current) {
+			update.mutate(
+				{ id: vault.id, index_name: next },
+				{
+					onSuccess: () =>
+						notify.success(
+							t("Index note name changed. Rename the index notes you already have to match."),
+						),
+					onError: () => notify.error(t("That name cannot be used for a note")),
+				},
+			);
+		}
+		setEditing(false);
+	}
+
+	if (editing) {
+		return (
+			<Input
+				ref={inputRef}
+				className="mt-1 block"
+				value={value}
+				aria-label={action}
+				onChange={(e) => setValue(e.target.value)}
+				onBlur={save}
+				onKeyDown={(e) => e.key === "Enter" && save()}
+			/>
+		);
+	}
+	return (
+		<Button
+			variant="link"
+			className="h-auto p-0 font-normal text-muted-foreground text-xs"
+			title={action}
+			aria-label={action}
+			onClick={() => {
+				setValue(current);
+				setEditing(true);
+			}}
+		>
+			{t("Index notes: {file}", { file: current })}
+		</Button>
+	);
+}
+
 function VaultRow({ vault, onDelete }: { vault: Vault; onDelete: () => void }) {
 	const { t } = useT();
 	const update = useUpdateVault();
@@ -55,6 +111,7 @@ function VaultRow({ vault, onDelete }: { vault: Vault; onDelete: () => void }) {
 						)}
 					</span>
 				)}
+				{Boolean(vault.index_name) && <IndexNameField vault={vault} label={label} />}
 			</td>
 			<td className="py-3 text-right text-muted-foreground tabular-nums">
 				{vault.note_count ?? 0}
