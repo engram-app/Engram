@@ -48,7 +48,7 @@ defmodule EngramWeb.OAuthTokenRejectionLogTest do
     client
   end
 
-  defp mint_code(client, challenge) do
+  defp mint_code(client, challenge, user, selection) do
     {:ok, validated} =
       OAuth.validate_authorization_request(%{
         "client_id" => client.client_id,
@@ -59,16 +59,16 @@ defmodule EngramWeb.OAuthTokenRejectionLogTest do
         "scope" => "mcp"
       })
 
-    {:ok, url} = OAuth.mint_authorization_code(insert(:user), validated, :all, nil)
+    {:ok, url} = OAuth.mint_authorization_code(user, validated, selection, nil)
     code_from_redirect(url)
   end
 
-  defp code_params(client) do
+  defp code_params(client, user \\ insert(:user), selection \\ :all) do
     {verifier, challenge} = pkce_pair()
 
     %{
       "grant_type" => "authorization_code",
-      "code" => mint_code(client, challenge),
+      "code" => mint_code(client, challenge, user, selection),
       "redirect_uri" => @redirect,
       "client_id" => client.client_id,
       "code_verifier" => verifier
@@ -186,6 +186,26 @@ defmodule EngramWeb.OAuthTokenRejectionLogTest do
       params = %{code_params(register_client()) | "redirect_uri" => "https://elsewhere/cb"}
       meta = reject(params, 400, "invalid_grant")
       assert_rejected(meta, :authorization_code, "invalid_grant", :redirect_uri_mismatch)
+    end
+
+    # One answer for every refused grant: only the log and metric say which.
+    test "suspended account" do
+      user = insert(:user)
+      params = code_params(register_client(), user)
+      user |> Ecto.Changeset.change(suspended_at: DateTime.utc_now()) |> Repo.update!()
+
+      meta = reject(params, 400, "invalid_grant")
+      assert_rejected(meta, :authorization_code, "invalid_grant", :user_suspended)
+    end
+
+    test "every listed vault deleted" do
+      user = insert(:user)
+      vault = insert(:vault, user: user)
+      params = code_params(register_client(), user, [vault.id])
+      {:ok, _} = Engram.Vaults.delete_vault(user, vault.id)
+
+      meta = reject(params, 400, "invalid_grant")
+      assert_rejected(meta, :authorization_code, "invalid_grant", :vault_deleted)
     end
 
     test "code issued to a different client" do
