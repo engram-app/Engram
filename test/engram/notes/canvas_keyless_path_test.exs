@@ -2,8 +2,8 @@ defmodule Engram.Notes.CanvasKeylessPathTest do
   @moduledoc """
   A canvas with no stored path (prod's shape) is read as a canvas by link
   extraction, which gets the raw row: read as markdown its board projects
-  as "" and every link is deleted. The catch-up feed is deliberately left as
-  it was.
+  as "" and every link is deleted. The catch-up feed deliberately keeps
+  serving a stored body (an empty one: `CanvasFeedEmptyTest`).
   """
   use Engram.DataCase, async: false
   use Oban.Testing, repo: Engram.Repo
