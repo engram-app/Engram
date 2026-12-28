@@ -185,7 +185,8 @@ defmodule Engram.MCP.VaultIndex do
          false <- Path.basename(path) in @names,
          found = indexes(user, vault, folder),
          index when is_binary(index) <-
-           misnamed(tool, structured, folder, found) || closest(ask, user, vault, folder, found) do
+           misnamed(tool, structured, user, vault, folder, found) ||
+             closest(ask, user, vault, folder, found) do
       {:ok, text <> "\n\n" <> index, Map.put(structured, "index", index)}
     else
       _ -> nil
@@ -226,8 +227,8 @@ defmodule Engram.MCP.VaultIndex do
   defp new_content(_tool, _structured, _args), do: nil
 
   defp missing(folder, found) do
-    {what, path} =
-      if folder == "", do: {"This vault", "_index.md"}, else: {folder, folder <> "/_index.md"}
+    what = if folder == "", do: "This vault", else: folder
+    path = index_path(folder)
 
     "#{what} has NO index of its own" <>
       if(found == [], do: ". ", else: "; the one below, from further up, applies. ") <>
@@ -241,15 +242,25 @@ defmodule Engram.MCP.VaultIndex do
   # ChatGPT saved the index it was asked for as `Index.md`, twice, with the right
   # name in the tool text: no other AI would have been shown it. Said once, on
   # the save that made the note, and never where the folder has a real index.
-  defp misnamed("append_to_note", %{"created" => false}, _folder, _found), do: nil
+  defp misnamed("append_to_note", %{"created" => false}, _user, _vault, _folder, _found), do: nil
 
-  defp misnamed(_tool, %{"path" => path}, folder, found) do
+  defp misnamed(_tool, %{"path" => path}, user, vault, folder, found) do
     if String.downcase(Path.basename(path)) == "index.md" and not own?(found, folder) do
-      "If this note is the folder's index, it is NOT DONE: Engram shows an index to AI only " <>
-        "when it is named _index.md. Unless the user asked for this name, rename it now with " <>
-        "move_item, from #{path} to #{Path.join(folder, "_index.md")}."
+      right = index_path(folder)
+
+      # A blank one is no index yet, but holds the path: a move onto it fails.
+      fix =
+        if Notes.note_exists?(user, vault, right),
+          do: "put its text in #{right} now: that note is there but empty.",
+          else: "rename it now with move_item, from #{path} to #{right}."
+
+      beside(user, vault, folder) <>
+        "If this note is the folder's index, it is NOT DONE: Engram shows an index to AI " <>
+        "only when it is named _index.md. Unless the user asked for this name, " <> fix
     end
   end
+
+  defp index_path(folder), do: Path.join(folder, hd(@names))
 
   defp closest(_ask, _user, _vault, _folder, []), do: nil
 
