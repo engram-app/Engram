@@ -66,7 +66,8 @@ defmodule Engram.Json do
 
   Text of more than `max_values` values and object keys (20,000) is decoded by
   Jason: a NIF cannot be stopped, and no heap cap sees its memory. Pass
-  `max_values: :infinity` only for a reply of our own service.
+  `max_values: :infinity` only for a reply of our own service, and time any
+  higher limit for client text (`EngramWeb.MeteredSerializer` has one).
   """
   @spec decode(iodata(), keyword()) :: {:ok, term()} | {:error, Jason.DecodeError.t()}
   def decode(text, opts \\ []) do

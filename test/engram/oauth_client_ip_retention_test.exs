@@ -67,7 +67,11 @@ defmodule Engram.OAuthClientIpRetentionTest do
   test "each batch is an ordered read of the partial index" do
     registered(31)
     {_, queries} = QueryRecorder.record(fn -> OAuth.clear_old_client_ips() end)
-    [sql] = for %{sql: "UPDATE" <> _ = sql} <- queries, sql =~ "oauth_clients", do: sql
+    me = self()
+
+    # `pid`: other async tests run the same cleanup, and the recorder sees them.
+    [sql] =
+      for %{sql: "UPDATE" <> _ = sql, pid: ^me} <- queries, sql =~ "oauth_clients", do: sql
 
     refute sql =~ ~r/LIMIT \$\d/i, sql
     plan = QueryPlan.generic_plan(sql, analyze: ["oauth_clients"], fresh: true)

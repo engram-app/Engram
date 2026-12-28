@@ -46,9 +46,13 @@ defmodule EngramWeb.MeteredSerializer do
   @known_prefixes ["phoenix" | Engram.Telemetry.WebSocketPoller.channel_prefixes()]
 
   @impl true
-  def fastlane!(%Broadcast{} = msg) do
+  def fastlane!(%Broadcast{} = msg), do: fastlane!(msg, __MODULE__)
+
+  @doc "`fastlane!/1` for a serializer that wraps this one: counts its own subscribers."
+  def fastlane!(%Broadcast{} = msg, serializer) do
     encoded = Inner.fastlane!(msg)
-    emit(:out, :broadcast, msg.topic, frame_bytes(encoded), fastlane_recipients(msg))
+    recipients = fastlane_recipients(msg, serializer)
+    emit(:out, :broadcast, msg.topic, frame_bytes(encoded), recipients)
     encoded
   end
 
@@ -62,14 +66,37 @@ defmodule EngramWeb.MeteredSerializer do
     encoded
   end
 
+  # A full frame (8 MB) of note-sized maps holds about 592,000 values and keys.
+  # Rust decodes it in 70% of the socket's heap cap; Jason needs all of it, so
+  # `Engram.Json`'s lower default closed the socket. The worst frame under this
+  # limit holds the dirty scheduler for 0.3 to 0.5 s (native-nifs.md), so only
+  # the signed-in socket has it, and a smaller frame gets less: real batches
+  # carry more than 11 bytes per value.
+  @max_values 600_000
+  @min_values 20_000
+  @bytes_per_value 10
+
   @impl true
   def decode!(raw, opts) do
-    msg = Inner.decode!(raw, opts)
+    msg = decode_frame(raw, opts)
     bytes = IO.iodata_length(raw)
     emit(:in, :push, msg.topic, bytes, 1)
     LargeFrame.collect_after(bytes)
     msg
   end
+
+  # `Inner`'s own text decode, with our value limit.
+  defp decode_frame(raw, opcode: :text) do
+    max_values = raw |> IO.iodata_length() |> div(@bytes_per_value)
+    max_values = max_values |> max(@min_values) |> min(@max_values)
+
+    [join_ref, ref, topic, event, payload | _] =
+      Engram.Json.decode!(raw, max_values: max_values)
+
+    %Message{topic: topic, event: event, payload: payload, ref: ref, join_ref: join_ref}
+  end
+
+  defp decode_frame(raw, opts), do: Inner.decode!(raw, opts)
 
   defp emit(direction, kind, topic, bytes, count) do
     :telemetry.execute(@event, %{count: count, bytes: bytes * count}, %{
@@ -97,9 +124,11 @@ defmodule EngramWeb.MeteredSerializer do
   # ponytail: a second O(topic subscribers) walk per broadcast, next to
   # PubSub dispatch's own. Fine at our fan-out; count inside dispatch if a
   # topic ever holds thousands of sockets.
-  defp fastlane_recipients(%Broadcast{topic: topic, event: event}) do
+  defp fastlane_recipients(%Broadcast{topic: topic, event: event}, serializer) do
+    guards = sender_guards(serializer)
+
     @pubsub
-    |> Registry.select([{{topic, :"$2", :"$3"}, sender_guards(), [{:element, 3, {:tl, :"$3"}}]}])
+    |> Registry.select([{{topic, :"$2", :"$3"}, guards, [{:element, 3, {:tl, :"$3"}}]}])
     |> Enum.count(&(event not in &1))
   end
 
@@ -107,7 +136,7 @@ defmodule EngramWeb.MeteredSerializer do
   # intercepts}]`. It is taken apart with `hd`/`tl` guards rather than an
   # improper-list match pattern, which dialyzer rejects (improper_list_constr).
   # A guard that hits a non-list just fails, so other subscriptions are skipped.
-  defp sender_guards do
+  defp sender_guards(serializer) do
     meta = {:tl, :"$3"}
 
     [
@@ -116,7 +145,7 @@ defmodule EngramWeb.MeteredSerializer do
       {:"=:=", {:hd, :"$3"}, Phoenix.Channel.Server},
       {:is_tuple, meta},
       {:"=:=", {:tuple_size, meta}, 3},
-      {:"=:=", {:element, 2, meta}, __MODULE__}
+      {:"=:=", {:element, 2, meta}, serializer}
     ]
   end
 end

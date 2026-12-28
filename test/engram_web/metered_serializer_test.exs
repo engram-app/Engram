@@ -7,7 +7,9 @@ defmodule EngramWeb.MeteredSerializerTest do
 
   use ExUnit.Case, async: false
 
-  alias EngramWeb.MeteredSerializer
+  import Engram.JasonCalls, only: [calls_jason?: 2]
+
+  alias EngramWeb.{MeteredSerializer, SmallMessageSerializer}
   alias Phoenix.Socket.{Broadcast, Message, Reply}
   alias Phoenix.Socket.V2.JSONSerializer
 
@@ -143,13 +145,93 @@ defmodule EngramWeb.MeteredSerializerTest do
     assert {{:duplicate, _}, 1, _} = :ets.lookup_element(Engram.PubSub, -2, 2)
   end
 
-  test "is the v2 serializer on both channel sockets, with v1 still accepted" do
-    for path <- ["/socket", "/socket/device"] do
-      {^path, _handler, opts} = List.keyfind(EngramWeb.Endpoint.__sockets__(), path, 0)
-      serializers = Keyword.fetch!(opts[:websocket], :serializer)
-
-      assert {MeteredSerializer, "~> 2.0.0"} in serializers
-      assert {Phoenix.Socket.V1.JSONSerializer, "~> 1.0.0"} in serializers
+  test "decode!/2 gives Rust one value per 10 bytes of the frame, 20,000 at least" do
+    message = fn values, pad ->
+      list = "[" <> Enum.map_join(1..values, ",", fn _ -> "0" end) <> "]"
+      ~s([null,"1","sync:v1","push",{"l":#{list},"pad":"#{String.duplicate("a", pad)}"}])
     end
+
+    for {values, pad, jason?} <- [
+          {19_000, 0, false},
+          {50_000, 0, true},
+          {50_000, 500_000, false},
+          {610_000, 7_000_000, true}
+        ] do
+      raw = message.(values, pad)
+      decode = fn -> MeteredSerializer.decode!(raw, opcode: :text) end
+      assert decode.() == JSONSerializer.decode!(raw, opcode: :text)
+      assert calls_jason?(:decode, decode) == jason?, "#{values} values, #{byte_size(raw)} bytes"
+    end
+  end
+
+  test "is the v2 serializer on the signed-in socket, with v1 still accepted" do
+    assert serializers("/socket") == [
+             {Phoenix.Socket.V1.JSONSerializer, "~> 1.0.0"},
+             {MeteredSerializer, "~> 2.0.0"}
+           ]
+  end
+
+  test "every socket that needs no token refuses a large message in both protocols" do
+    for {path, _, _} <- EngramWeb.Endpoint.__sockets__(), path != "/socket" do
+      assert serializers(path) == [
+               {SmallMessageSerializer.V1, "~> 1.0.0"},
+               {SmallMessageSerializer, "~> 2.0.0"}
+             ],
+             path
+    end
+  end
+
+  describe "SmallMessageSerializer" do
+    @v1 ~s({"topic":"device:x","event":"phx_join","payload":{},"ref":"1"})
+    @v2 ~s(["1","1","device:x","phx_join",{}])
+
+    test "decodes up to its limit and refuses past it, before any decode" do
+      max = SmallMessageSerializer.max_bytes()
+
+      for {module, text} <- [{SmallMessageSerializer, @v2}, {SmallMessageSerializer.V1, @v1}] do
+        full = String.pad_trailing(text, max)
+        assert %Message{topic: "device:x"} = module.decode!(full, opcode: :text)
+
+        # Not JSON: a decode would raise another error.
+        assert_raise ArgumentError, "message too large", fn ->
+          module.decode!(String.duplicate("x", max + 1), opcode: :text)
+        end
+      end
+    end
+
+    test "encodes as the serializers it wraps" do
+      msg = %Message{topic: "device:x", event: "approved", payload: %{"a" => 1}, ref: "1"}
+      assert SmallMessageSerializer.encode!(msg) == JSONSerializer.encode!(msg)
+
+      assert SmallMessageSerializer.V1.encode!(msg) ==
+               Phoenix.Socket.V1.JSONSerializer.encode!(msg)
+    end
+
+    test "fastlane!/1 counts its own subscribers" do
+      topic = "device:#{System.unique_integer([:positive])}"
+      test_pid = self()
+
+      for serializer <- [SmallMessageSerializer, SmallMessageSerializer, MeteredSerializer] do
+        spawn_link(fn ->
+          Phoenix.PubSub.subscribe(Engram.PubSub, topic,
+            sender: {Phoenix.Channel.Server, {self(), serializer, []}}
+          )
+
+          send(test_pid, :subscribed)
+          Process.sleep(5_000)
+        end)
+
+        assert_receive :subscribed
+      end
+
+      msg = %Broadcast{topic: topic, event: "approved", payload: %{}}
+      assert SmallMessageSerializer.fastlane!(msg) == JSONSerializer.fastlane!(msg)
+      assert_receive {:frame, %{count: 2}, %{kind: :broadcast, topic_prefix: "device"}}
+    end
+  end
+
+  defp serializers(path) do
+    {^path, _handler, opts} = List.keyfind(EngramWeb.Endpoint.__sockets__(), path, 0)
+    Keyword.fetch!(opts[:websocket], :serializer)
   end
 end
