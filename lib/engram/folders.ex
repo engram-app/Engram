@@ -784,8 +784,8 @@ defmodule Engram.Folders do
   Its folder comes back with it when that is gone too.
 
   `{:ok, path}`, `{:error, reason}` with a `restore_op/3` skip reason,
-  `{:error, {:limit_reached, ...}}`, or `{:error, :not_found}` when no
-  trashed item of `kind` has that id in this vault.
+  `{:error, {:limit_reached, ...}}`, `{:error, :not_found}` when no trashed
+  item of `kind` has that id in this vault, or `Crypto.key_ready/1`'s error.
   """
   @spec restore_item(map(), map(), :note | :attachment, Ecto.UUID.t()) ::
           {:ok, String.t()} | {:error, term()}
@@ -793,11 +793,13 @@ defmodule Engram.Folders do
     user = Crypto.fresh_user(user)
     cutoff = Trash.cutoff(DateTime.utc_now(), Billing.trash_retention_days(user))
 
-    case restore_one(kind, user, vault, {:ids, [id]}, cutoff) do
-      {:ok, [path], _skipped} -> {:ok, path}
-      {:ok, [], [%{reason: reason} | _]} -> {:error, reason}
-      {:ok, [], []} -> {:error, :not_found}
-      {:error, _} = err -> err
+    with :ok <- Crypto.key_ready(user) do
+      case restore_one(kind, user, vault, {:ids, [id]}, cutoff) do
+        {:ok, [path], _skipped} -> {:ok, path}
+        {:ok, [], [%{reason: reason} | _]} -> {:error, reason}
+        {:ok, [], []} -> {:error, :not_found}
+        {:error, _} = err -> err
+      end
     end
   end
 

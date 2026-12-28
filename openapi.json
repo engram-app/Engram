@@ -10166,6 +10166,16 @@
               }
             },
             "description": "`unreadable`: the item is damaged"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "`dek_unavailable`: try again shortly"
           }
         },
         "summary": "Restore a deleted note or attachment",
@@ -10223,6 +10233,16 @@
               }
             },
             "description": "Invalid cursor"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "`dek_unavailable`: try again shortly"
           }
         },
         "summary": "List deleted notes and attachments",

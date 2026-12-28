@@ -1,7 +1,7 @@
 defmodule EngramWeb.TrashControllerTest do
   use EngramWeb.ConnCase, async: true
 
-  alias Engram.Notes
+  alias Engram.{Attachments, Notes}
 
   setup %{conn: conn} do
     user = insert(:user)
@@ -53,6 +53,31 @@ defmodule EngramWeb.TrashControllerTest do
 
     assert %{"error" => "path_taken"} =
              ctx.conn |> post("/api/trash/note/#{ctx.note.id}/restore") |> json_response(409)
+  end
+
+  # A key outage must read as one: without the check every row was listed as
+  # damaged and a restore answered 500 (note) or 422 `unreadable` (attachment).
+  test "503 dek_unavailable while the user's key cannot load", ctx do
+    %{conn: conn, user: user, vault: vault, note: note} = ctx
+
+    {:ok, att} =
+      Attachments.upsert_attachment(user, vault, %{
+        "path" => "a.png",
+        "content_base64" => Base.encode64("x")
+      })
+
+    :ok = Attachments.delete_attachment(user, vault, "a.png")
+    Engram.StalledDekLoad.stall!(user.id)
+
+    replies = [
+      get(conn, "/api/trash"),
+      post(conn, "/api/trash/note/#{note.id}/restore"),
+      post(conn, "/api/trash/attachment/#{att.id}/restore")
+    ]
+
+    for reply <- replies do
+      assert json_response(reply, 503) == %{"error" => "dek_unavailable"}
+    end
   end
 
   test "404 for an unknown item, kind or malformed id; 400 for a bad cursor", ctx do

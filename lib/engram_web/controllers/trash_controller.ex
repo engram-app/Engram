@@ -2,10 +2,19 @@ defmodule EngramWeb.TrashController do
   use EngramWeb, :controller
   use OpenApiSpex.ControllerSpecs
 
+  action_fallback EngramWeb.FallbackController
+
   alias Engram.{Folders, Pager}
   alias Engram.Trash.Items
   alias EngramWeb.LimitResponse
   alias EngramWeb.Schemas
+
+  # Why a restore is refused while the item stays in the trash.
+  @conflicts [:path_taken, :note_path, :conflict, :changed]
+
+  # A stalled key load (`EngramWeb.FallbackController`).
+  @key_unavailable {"`dek_unavailable`: try again shortly", "application/json",
+                    Schemas.MessageError}
 
   operation(:index,
     operation_id: "trash",
@@ -17,7 +26,8 @@ defmodule EngramWeb.TrashController do
     parameters: Schemas.Paging.parameters(Items.page_default()),
     responses: [
       ok: {"Trash", "application/json", Schemas.TrashResponse},
-      bad_request: {"Invalid cursor", "application/json", Schemas.MessageError}
+      bad_request: {"Invalid cursor", "application/json", Schemas.MessageError},
+      service_unavailable: @key_unavailable
     ]
   )
 
@@ -27,6 +37,7 @@ defmodule EngramWeb.TrashController do
     case Items.list(conn.assigns.current_user, conn.assigns.current_vault, opts) do
       {:ok, page} -> json(conn, page)
       {:error, :invalid_cursor} -> error(conn, 400, :invalid_cursor)
+      {:error, _reason} = err -> err
     end
   end
 
@@ -57,7 +68,8 @@ defmodule EngramWeb.TrashController do
         {"`expired` or `unavailable`: it can no longer be restored", "application/json",
          Schemas.MessageError},
       unprocessable_entity:
-        {"`unreadable`: the item is damaged", "application/json", Schemas.MessageError}
+        {"`unreadable`: the item is damaged", "application/json", Schemas.MessageError},
+      service_unavailable: @key_unavailable
     ]
   )
 
@@ -73,7 +85,8 @@ defmodule EngramWeb.TrashController do
       {:error, :not_found} -> error(conn, 404, :not_found)
       {:error, reason} when reason in [:expired, :unavailable] -> error(conn, 410, reason)
       {:error, :unreadable} -> error(conn, 422, :unreadable)
-      {:error, reason} when is_atom(reason) -> error(conn, 409, reason)
+      {:error, reason} when reason in @conflicts -> error(conn, 409, reason)
+      {:error, _reason} = err -> err
     end
   end
 
