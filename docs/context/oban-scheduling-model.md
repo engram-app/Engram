@@ -21,7 +21,9 @@ that marks rows for later processing.
    (`scheduled_at`), never a sweep that polls and never a snooze loop. A
    failed embed's cooldown inserts its `EmbedNote` retry for the cooldown's
    end; a Free budget park inserts a per-user `WakeBudgetParked` for when
-   the refilling bucket can pay.
+   the refilling bucket can pay. The exception is a park the system made
+   (`Engram.EmbedAllowance.system_park?/1`): it never spends the user's bucket,
+   so the daily re-verify wakes it on our maintenance token ceiling.
 3. **The queue is the throttle.** Queue concurrency and job priority set the
    rate (backfill runs at priority 9, behind every live edit; Voyage 429s
    snooze). A discovery job never caps how much it queues per tick.

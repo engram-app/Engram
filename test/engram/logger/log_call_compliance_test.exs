@@ -120,6 +120,8 @@ defmodule Engram.Logger.LogCallComplianceTest do
     "lib/engram/workers/backfill_crdt_state.ex",
     "lib/engram/workers/checkpoint_note.ex",
     "lib/engram/workers/project_vault_index.ex",
+    # Takes whole %Note{} structs (it reads two timestamps). No Logger call today.
+    "lib/engram/embed_allowance.ex",
     "lib/engram/workers/embed_note.ex",
     # Note ids from job args only, and silent today; in scope so a log line
     # added later is still scanned.

@@ -68,18 +68,14 @@ defmodule Engram.EmbedCeiling do
   @doc """
   The user's ceiling in tokens, or nil when none applies: the switch off, a
   Free bucket, an unlimited bucket (`-1` override, self-host), or an unlimited
-  or malformed `embed_tokens_per_day`. A malformed bucket keeps its own
-  fail-closed path.
+  `embed_tokens_per_day`. An unusable `embed_tokens_per_day` override is 0
+  (`Billing.enforced_cap/2`), never "no ceiling". Which of bucket and ceiling
+  applies: `Engram.EmbedAllowance.of/1`.
   """
   @spec tokens(map()) :: non_neg_integer() | nil
   def tokens(user) do
-    with true <- enabled?(),
-         nil <- Billing.effective_limit(user, :embed_token_bucket),
-         n when is_integer(n) and n >= 0 <- Billing.effective_limit(user, :embed_tokens_per_day) do
-      n
-    else
-      _ -> nil
-    end
+    if enabled?() and is_nil(Billing.effective_limit(user, :embed_token_bucket)),
+      do: Billing.enforced_cap(user, :embed_tokens_per_day)
   end
 
   @doc "Tokens left today under `ceiling`; 0 once fewer than `floor/0` are."

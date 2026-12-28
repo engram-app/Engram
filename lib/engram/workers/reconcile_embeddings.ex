@@ -66,6 +66,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   alias Engram.Billing.Subscription
   alias Engram.DataMigrations.IndexVersions
   alias Engram.DataMigrations.NoteSizes
+  alias Engram.EmbedAllowance
   alias Engram.Indexing
   alias Engram.KeywordStore.SparseGap
   alias Engram.Logger.Metadata
@@ -92,6 +93,10 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   # Notes stamped and enqueued per statement (`Engram.Batch.reconcile_page/0`).
   # Tests pass a smaller `"page"` arg to exercise the loop.
   @page Batch.reconcile_page()
+
+  # Notes `wake_system_parks/1` queues per run (a day has up to
+  # `@reverify_hops` runs); the token ceiling is the real limit.
+  @system_parks_per_run 200
 
   # The index points budget (`index_points_cap`): users per tick, and notes
   # per user per tick.
@@ -588,14 +593,15 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   # Everything after the main sweep: the daily re-verify's sweeps, the
   # budget-park backstop, the dry run, the keyword top-up, and the chain.
   defp finish(args, run) do
-    # Both daily: the backlog is a one-off, new notes are capped and
+    # All daily: the backlog is a one-off, new notes are capped and
     # budget-checked as they are indexed (`Indexing`), and a promotion after
-    # deletes can wait a day. Both queue RebuildStaleNote, so not into a
+    # deletes can wait a day. All queue RebuildStaleNote, so not into a
     # shut Qdrant gate. `true` = a page came back full: more remains.
     reverify_more? =
       run.reverify? and run.qdrant_open? and
         Enum.any?([
           sweep_over_note_cap(run.now),
+          wake_system_parks(run.now) == @system_parks_per_run,
           elem(budget_sweep(@budget_users, run.now), 1).users == @budget_users
         ])
 
@@ -867,10 +873,9 @@ defmodule Engram.Workers.ReconcileEmbeddings do
       |> Enum.flat_map_reduce(room, fn {user_id, note_ids}, room ->
         user = Engram.Accounts.get_user_with_subscription!(user_id)
         cap = Billing.effective_limit(user, :note_points_cap)
-        tokens = Repo.with_tenant!(user_id, fn -> chunk_tokens(note_ids) end)
+        sizes = Repo.with_tenant!(user_id, fn -> chunk_sizes(note_ids) end)
 
-        spent =
-          for j <- budget_jobs(user_id, now), j.unmetered, reduce: 0, do: (acc -> acc + j.points)
+        spent = unmetered_points(budget_jobs(user_id, now))
 
         {picked, {_spent, room}} =
           Enum.flat_map_reduce(note_ids, {spent, room}, fn id, {spent, room} ->
@@ -878,7 +883,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
             # projection the way a queued promotion's are (`budget_user/2`).
             args = %{
               budget_points: cap,
-              budget_tokens: Map.get(tokens, id, 0),
+              budget_tokens: elem(Map.get(sizes, id, {0, 0}), 1),
               unmetered: true,
               shrink: true
             }
@@ -895,11 +900,14 @@ defmodule Engram.Workers.ReconcileEmbeddings do
     kept
   end
 
-  # Estimated Voyage tokens a full re-embed of each note costs: its rows at
+  defp unmetered_points(jobs),
+    do: for(j <- jobs, j.unmetered, reduce: 0, do: (acc -> acc + j.points))
+
+  # Each note's chunk rows, and the Voyage tokens a full re-embed costs: rows at
   # a full chunk each (`Markdown.max_chunk/1` bytes / 4, an upper bound for
   # most text; 512 at the v5 sizes). By the note's own stamp: a note at 6
   # keeps its larger rows after `chunk_2x` goes off.
-  defp chunk_tokens(note_ids) do
+  defp chunk_sizes(note_ids) do
     from(c in ChunkPoint,
       join: n in Note,
       on: n.id == c.note_id,
@@ -909,7 +917,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
     )
     |> Repo.all()
     |> Map.new(fn {id, chunker, rows} ->
-      {id, rows * UsageMeters.estimate_tokens(Markdown.max_chunk(chunker))}
+      {id, {rows, rows * UsageMeters.estimate_tokens(Markdown.max_chunk(chunker))}}
     end)
   end
 
@@ -945,6 +953,110 @@ defmodule Engram.Workers.ReconcileEmbeddings do
 
   defp first_promotion_room(room) when is_integer(room),
     do: room - div(maintenance_token_ceiling(), 2)
+
+  @doc """
+  Queues the dense pass of notes the system parked on a Free bucket
+  (`EmbedAllowance.system_park?/1`: before #3403 the daily sweep promoted
+  notes on the user's allowance and parked what did not fit; a version
+  rebuild or re-read of a keyword-only note parks it too). Ours to pay, so it
+  shares the first promotions' half of the daily token ceiling and the
+  per-user points limit. Oldest park first. Returns how many it queued.
+
+  The park itself stays until the pass commits, so a lost job costs a day. A
+  user with no bucket (paid, self-host), or a bucket of 0, is left to
+  `WakeBudgetParked`.
+  """
+  @spec wake_system_parks(DateTime.t()) :: non_neg_integer()
+  def wake_system_parks(now \\ DateTime.utc_now()) do
+    room = first_promotion_room(now)
+
+    # Users only while there is room: a spent day reads nothing.
+    users = if room > 0, do: parked_user_ids(EmbedAllowance.system_park()), else: []
+
+    {_room, queued} =
+      Enum.reduce_while(users, {room, 0}, fn user_id, {room, queued} ->
+        {tokens, count} = wake_system_parks(user_id, room, @system_parks_per_run - queued, now)
+        acc = {room - tokens, queued + count}
+
+        if elem(acc, 0) > 0 and elem(acc, 1) < @system_parks_per_run,
+          do: {:cont, acc},
+          else: {:halt, acc}
+      end)
+
+    queued
+  end
+
+  defp wake_system_parks(user_id, room, limit, now) do
+    with %{} = user <- Engram.Accounts.get_user_with_subscription(user_id),
+         {:bucket, cap} when cap > 0 <- EmbedAllowance.of(user) do
+      Repo.with_tenant!(user_id, fn ->
+        jobs = pick_system_parks(user_id, room, limit, now)
+        _ = Oban.insert_all(jobs)
+        {Enum.sum(Enum.map(jobs, & &1.changes.args.budget_tokens)), length(jobs)}
+      end)
+    else
+      _ -> {0, 0}
+    end
+  end
+
+  # No term on the hashes: `system_park/0` already says nothing was written
+  # since the park, and either may be NULL (index points lost, or a row never
+  # checkpointed), a park nothing else would ever wake.
+  defp pick_system_parks(user_id, room, limit, now) do
+    jobs = budget_jobs(user_id, now)
+    # One try per note and day, whatever came of it: every try may be paid.
+    tried = for j <- jobs, uniq: true, do: j.note_id
+
+    parks =
+      IndexVersions.live_notes()
+      |> where([n], n.user_id == ^user_id and n.embed_budget_parked == true)
+      |> where([n], n.id not in ^tried)
+      |> where(^EmbedAllowance.system_park())
+      |> order_by([n], asc: n.embed_budget_parked_at, asc: n.id)
+      |> limit(^limit)
+      |> select([n], {n.id, n.content_hash, n.embed_budget_need, is_nil(n.embed_hash)})
+      |> Repo.all()
+
+    fresh =
+      MapSet.new(Engram.Jobs.reject_pending(RebuildStaleNote, Enum.map(parks, &elem(&1, 0))))
+
+    sizes = chunk_sizes(MapSet.to_list(fresh))
+
+    {picked, _} =
+      parks
+      |> Enum.filter(&(elem(&1, 0) in fresh))
+      |> Enum.flat_map_reduce({unmetered_points(jobs), room}, fn {id, hash, need, lost?},
+                                                                 {spent, room} ->
+        {points, all_tokens} = Map.get(sizes, id, {0, 0})
+        # A need may be only what a partial pass left over; a note whose points
+        # were lost embeds every chunk again.
+        tokens = if lost?, do: max(need || 0, all_tokens), else: need || all_tokens
+        # At least 1: a job of 0 would never count against the ceiling.
+        tokens = max(tokens, 1)
+
+        if spent + points <= @unmetered_points_per_day and tokens <= room do
+          # `shrink`: the note's points are in the index already, so they are
+          # not added to a projection (`budget_user/2`).
+          args = %{
+            note_id: to_string(id),
+            user_id: user_id,
+            system_park: true,
+            content_hash: hash,
+            budget_points: points,
+            budget_tokens: tokens,
+            unmetered: true,
+            shrink: true
+          }
+
+          job = RebuildStaleNote.new(args, priority: EmbedNote.backfill_priority())
+          {[job], {spent + points, room - tokens}}
+        else
+          {[], {spent, room}}
+        end
+      end)
+
+    picked
+  end
 
   # A promotion costs the note's `chunk_count` (stamped by the pass that
   # floored or merged it), at most its per-note cap: exact for a note under
@@ -1519,8 +1631,9 @@ defmodule Engram.Workers.ReconcileEmbeddings do
     Enum.each(parked_user_ids(), &wake_user(&1, backoff_until))
   end
 
-  defp parked_user_ids do
-    parked = from(n in Note, where: n.kind == "note" and n.embed_budget_parked == true)
+  defp parked_user_ids(where \\ true) do
+    parked =
+      from(n in Note, where: n.kind == "note" and n.embed_budget_parked == true, where: ^where)
 
     case Repo.maintenance() do
       # No cross-tenant pool (self-host): the per-user scan the sweep uses.

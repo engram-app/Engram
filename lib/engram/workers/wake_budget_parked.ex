@@ -26,6 +26,10 @@ defmodule Engram.Workers.WakeBudgetParked do
   and the parked notes, and an unmetered user (self-host, a -1 override, the
   daily ceiling off) wakes everything and schedules nothing.
 
+  Only the user's own work wakes on the bucket: a note the system parked
+  (`Engram.EmbedAllowance.system_park?/1`) wakes in the daily re-verify, on
+  our maintenance ceiling (`ReconcileEmbeddings.wake_system_parks/1`).
+
   Paid users park on the same queue against the daily embed ceiling
   (`Engram.EmbedCeiling`): the wake spends what today has left, and what
   does not fit waits for the next UTC day at `EmbedCeiling.resume_at/2`
@@ -43,8 +47,8 @@ defmodule Engram.Workers.WakeBudgetParked do
 
   import Ecto.Query
 
-  alias Engram.Billing
   alias Engram.DataMigrations.IndexVersions
+  alias Engram.EmbedAllowance
   alias Engram.EmbedCeiling
   alias Engram.Jobs
   alias Engram.Notes.IndexState
@@ -80,7 +84,7 @@ defmodule Engram.Workers.WakeBudgetParked do
   """
   @spec schedule_park(map(), pos_integer() | nil, pos_integer() | nil) :: :ok
   def schedule_park(user, need, next) do
-    case budget(user) do
+    case EmbedAllowance.of(user) do
       {:bucket, cap} when cap > 0 ->
         schedule_for(user.id, min(need || 1, next || @unknown_next_chunk), cap)
 
@@ -99,22 +103,24 @@ defmodule Engram.Workers.WakeBudgetParked do
   """
   @spec wake(map(), DateTime.t()) :: :ok
   def wake(user, backoff_until) do
-    budget = spendable(user)
+    allowance = EmbedAllowance.of(user)
+    budget = spendable(user, allowance)
 
     # An empty bucket wakes nothing; with its wake already scheduled there is
     # nothing to compute either, so skip the tenant transaction and the
     # queue read (the backstop sweep calls this for every parked user).
     if is_integer(budget) and budget <= 0 and pending?(user.id),
       do: :ok,
-      else: wake(user, budget, backoff_until)
+      else: wake(user, allowance, budget, backoff_until)
   end
 
-  defp wake(user, budget, backoff_until) do
+  defp wake(user, allowance, budget, backoff_until) do
     {woken, left, waiting, full_page?} =
       Repo.with_tenant!(user.id, fn ->
         candidates =
           from(n in IndexVersions.live_notes(),
             where: n.embed_budget_parked == true,
+            where: ^wakes_here(allowance),
             order_by: [asc_nulls_last: n.embed_budget_parked_at, asc: n.id],
             limit: ^page_size(),
             select: {n.id, n.embed_budget_need, n.embed_budget_next}
@@ -159,6 +165,11 @@ defmodule Engram.Workers.WakeBudgetParked do
       else: reschedule(user, left, waiting)
   end
 
+  # A bucket never pays for a note the system parked. A ceiling is not the
+  # user's to spend (it only bounds a runaway writer), so it wakes them all.
+  defp wakes_here({:bucket, _}), do: dynamic(not (^EmbedAllowance.system_park()))
+  defp wakes_here(_allowance), do: true
+
   defp page_size, do: Application.get_env(:engram, :wake_budget_page, @wake_page)
 
   defp backoff_until,
@@ -179,7 +190,7 @@ defmodule Engram.Workers.WakeBudgetParked do
   defp reschedule(user, left, [{_, _, head_next} | _] = waiting) do
     need = Enum.min([head_next || @unknown_next_chunk | Enum.map(waiting, &(elem(&1, 1) || 1))])
 
-    case budget(user) do
+    case EmbedAllowance.of(user) do
       # Nothing parked can ever fit (every need and the oldest's next chunk
       # exceed the whole bucket or ceiling, e.g. a tiny override): no clock
       # to wait for. An edit (a new need) or a raised cap re-parks and
@@ -223,25 +234,9 @@ defmodule Engram.Workers.WakeBudgetParked do
   def schedule(user_id, %DateTime{} = at),
     do: Jobs.schedule_for_user(__MODULE__, user_id, at)
 
-  # What meters this user's embeds: Free's bucket, the daily ceiling
-  # (`Engram.EmbedCeiling`, paid), or nothing (self-host, a -1 override, the
-  # ceiling switched off).
-  defp budget(user) do
-    case Billing.effective_limit(user, :embed_token_bucket) do
-      cap when is_integer(cap) and cap >= 0 ->
-        {:bucket, cap}
-
-      _ ->
-        case EmbedCeiling.tokens(user) do
-          nil -> :unmetered
-          ceiling -> {:ceiling, ceiling}
-        end
-    end
-  end
-
   # What the bucket or today's ceiling holds now, or `:unmetered`.
-  defp spendable(user) do
-    case budget(user) do
+  defp spendable(user, allowance) do
+    case allowance do
       {:bucket, cap} -> UsageMeters.bucket_available(user.id, cap)
       {:ceiling, ceiling} -> EmbedCeiling.wake_budget(user.id, ceiling)
       :unmetered -> :unmetered
