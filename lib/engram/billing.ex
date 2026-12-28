@@ -792,7 +792,12 @@ defmodule Engram.Billing do
     # The id goes into the Paddle API path under our server key, and Phoenix
     # decodes `%2F`/`%3F`: only Paddle's own id pattern reaches it.
     with :ok <- validate_transaction_id(transaction_id),
-         :ok <- spend_checkout_status_budget(user.id) do
+         :ok <-
+           spend_paddle_budget(
+             "checkout_status:#{user.id}",
+             :checkout_transaction_rate_limit,
+             :checkout_status
+           ) do
       fetch_checkout_status(user.id, transaction_id)
     end
   end
@@ -803,14 +808,14 @@ defmodule Engram.Billing do
       else: {:error, :invalid_id}
   end
 
-  defp spend_checkout_status_budget(user_id) do
-    opts = Application.fetch_env!(:engram, :checkout_transaction_rate_limit)
+  defp spend_paddle_budget(key, config_key, purpose) do
+    opts = Application.fetch_env!(:engram, config_key)
 
     case EngramWeb.RateLimiter.hit(
-           "checkout_status:#{user_id}",
+           key,
            Keyword.fetch!(opts, :period_ms),
            Keyword.fetch!(opts, :limit),
-           :checkout_status
+           purpose
          ) do
       {:allow, _} -> :ok
       {:deny, retry_after_ms} -> {:error, {:rate_limited, retry_after_ms}}
@@ -835,11 +840,19 @@ defmodule Engram.Billing do
 
   An id Paddle does not know is `:ok`: Paddle.js tells the buyer. Any other
   failed read is an error, since the transaction could be that checkout.
+
+  So is an empty budget (`:payment_link_rate_limit`, one for the whole app).
+  Refusing costs a wait: the link still works a minute later. Letting it
+  through unchecked can charge a customer for two plans, and would let anyone
+  switch this check off by draining the budget.
   """
   @spec check_payment_link(term()) ::
-          :ok | {:error, :invalid_id | :subscription_exists | term()}
+          :ok
+          | {:error,
+             :invalid_id | :subscription_exists | {:rate_limited, non_neg_integer()} | term()}
   def check_payment_link(transaction_id) do
-    with :ok <- validate_transaction_id(transaction_id) do
+    with :ok <- validate_transaction_id(transaction_id),
+         :ok <- spend_paddle_budget("payment_link", :payment_link_rate_limit, :payment_link) do
       case Client.impl().get_transaction(transaction_id) do
         {:ok, txn} -> refuse_second_subscription(txn)
         {:error, {:paddle_error, 404, _}} -> :ok

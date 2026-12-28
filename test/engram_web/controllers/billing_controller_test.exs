@@ -214,6 +214,40 @@ defmodule EngramWeb.BillingControllerTest do
       refute Map.has_key?(body, "client_token")
     end
 
+    # Paddle's quota is per address, and every refund and plan change uses it
+    # too. Refused rather than waved through: a pass can start a second plan.
+    test "one app-wide budget bounds the Paddle reads, whoever asks" do
+      prev = Application.fetch_env!(:engram, :payment_link_rate_limit)
+      Application.put_env(:engram, :payment_link_rate_limit, limit: 2, period_ms: 60_000)
+      on_exit(fn -> Application.put_env(:engram, :payment_link_rate_limit, prev) end)
+      EngramWeb.RateLimiter.reset_buckets!()
+
+      expect(Engram.Paddle.ClientMock, :get_transaction, 2, fn _ -> {:ok, %{}} end)
+
+      ask = fn i, id ->
+        get(
+          %{build_conn() | remote_ip: {10, 0, 0, i}},
+          "/api/billing/paddle-client",
+          %{"transaction_id" => id}
+        )
+      end
+
+      # An id that never reaches Paddle spends nothing.
+      assert json_response(ask.(9, "txn_x"), 400)
+      for i <- 1..2, do: assert(json_response(ask.(i, @link_txn), 200))
+
+      refused = ask.(3, @link_txn)
+      assert json_response(refused, 429) == %{"error" => "rate_limited"}
+      # The web client waits out a `retry-after` silently, for up to a minute.
+      assert get_resp_header(refused, "retry-after") == []
+    end
+
+    test "the shipped budget stays far under Paddle's 240 a minute" do
+      opts = Application.fetch_env!(:engram, :payment_link_rate_limit)
+      # A fixed window lets twice the limit through around its edge.
+      assert opts[:period_ms] == 60_000 and opts[:limit] * 2 <= 120
+    end
+
     # The id goes into a Paddle API path under our server key.
     test "never asks Paddle about an id that is not one" do
       for bad <- ["txn_x", "../customers", ["txn_x"], %{"a" => "b"}] do

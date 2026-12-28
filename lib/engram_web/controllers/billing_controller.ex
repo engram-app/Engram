@@ -271,6 +271,11 @@ defmodule EngramWeb.BillingController do
         {:error, :subscription_exists} ->
           conn |> put_status(409) |> json(%{error: "subscription_exists"})
 
+        # No `retry-after`: the web client would wait it out behind the loading
+        # view. The page says to try again in a moment instead.
+        {:error, {:rate_limited, _retry_after_ms}} ->
+          Halt.json(conn, 429, %{error: "rate_limited"})
+
         {:error, reason} ->
           paddle_error(conn, reason)
       end
