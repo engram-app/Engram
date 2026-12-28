@@ -21,6 +21,7 @@ defmodule Engram.DeviceRefreshRaceTest do
   alias Engram.Auth.{DeviceAuthorization, DeviceFlow, DeviceRefreshToken, RefreshLeeway}
   alias Engram.Crypto.OneTimeToken
   alias Engram.Repo
+  alias Engram.ServiceConfig
 
   setup do
     real_checkout!()
@@ -347,6 +348,46 @@ defmodule Engram.DeviceRefreshRaceTest do
       Task.await(exchange, 20_000)
       Task.await(sign_out, 20_000)
       assert live_families(ctx) == []
+    end
+
+    for field <- [:deleted_at, :suspended_at] do
+      # The exchange has read the code and its owner, and waits for the lock.
+      test "#{field} set while an exchange waits: no token", ctx do
+        {:ok, _} = approve(ctx)
+
+        holder =
+          hold(fn ->
+            RefreshLeeway.lock_user!(ctx.user.id)
+
+            ctx.user
+            |> Ecto.Changeset.change(%{unquote(field) => DateTime.utc_now()})
+            |> Repo.update!()
+          end)
+
+        exchange = async_real(fn -> exchange(ctx) end)
+        await_lock_waiters(1)
+        release(holder)
+
+        assert {:error, :expired_or_invalid} = Task.await(exchange, 20_000)
+        assert live_families(ctx) == []
+        assert %{status: "authorized"} = code_row(ctx)
+      end
+    end
+
+    test "an exchange that loses its code queues no email", ctx do
+      ServiceConfig.put_override(:new_access_email, true)
+      ref = :telemetry_test.attach_event_handlers(self(), [[:oban, :engine, :insert_job, :start]])
+
+      {:ok, _} = approve(ctx)
+      holder = hold_code(ctx, status: "consumed")
+      exchange = async_real(fn -> exchange(ctx) end)
+      await_lock_waiters(1)
+      release(holder)
+
+      assert {:error, :expired_or_invalid} = Task.await(exchange, 20_000)
+      assert live_families(ctx) == []
+      # Not even tried: the rollback would also undo a job queued inside it.
+      refute_received {_, ^ref, _, _}
     end
 
     # The token cannot be stored: its owner's row is locked past the timeout.
