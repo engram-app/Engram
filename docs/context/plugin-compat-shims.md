@@ -35,13 +35,13 @@ them. Ship such a flag one release AFTER the behavior it advertises: during a
 rolling deploy a socket can join a new task (flag on) while its requests still
 reach an old one.
 
-- `attachment_batch_delete_origin` (planned, #2361): `POST
+- `attachment_batch_delete_origin`: hardcoded `true` (#2361). `POST
   /attachments/batch-delete` stamps the caller's `X-Device-Id` on every delete
-  broadcast (since #2360). The plugin batches attachment deletes only when the
-  flag is true (Engram-obsidian#671), and until then falls back to serial
-  single deletes, which already stamp it, so it is safe without the flag.
-  `EngramWeb.AttachmentBatchDeleteTest` pins the stamping and, until #2361,
-  the flag's absence.
+  broadcast (since #2360, 0.70.0). The plugin batches attachment deletes only when the
+  flag is true (Engram-obsidian#671), and otherwise falls back to serial
+  single deletes, which already stamp it.
+  `EngramWeb.AttachmentBatchDeleteTest` pins the stamping and the flag
+  together.
 - `attachment_base_hash`: hardcoded `true`. Every attachment upload route
   (`POST /attachments`, chunked complete, and per item in
   `/attachment-uploads/complete`) checks an optional `base_hash` and answers

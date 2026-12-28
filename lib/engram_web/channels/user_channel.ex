@@ -63,6 +63,10 @@ defmodule EngramWeb.UserChannel do
       # (`version_conflict`), and a retry of a landed upload is not stale
       # (Engram-obsidian#662).
       attachment_base_hash: true,
+      # `POST /api/attachments/batch-delete` stamps the caller's `X-Device-Id`
+      # on every delete broadcast, so the plugin can batch its deletes without
+      # applying its own echo (since #2360, engram 0.70.0).
+      attachment_batch_delete_origin: true,
       # The web app has no plan feed (it never joins `user:`), so it gets the
       # executable list here to refuse those files before the upload dialog.
       blocked_extensions: Engram.Billing.advertised_blocked_extensions(),
