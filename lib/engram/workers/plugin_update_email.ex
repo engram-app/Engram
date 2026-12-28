@@ -2,7 +2,8 @@ defmodule Engram.Workers.PluginUpdateEmail do
   @moduledoc """
   Tells a user one of their devices runs a plugin too old to sync
   (`Engram.PluginRefusals`, which decides who is due and how often). Sends
-  nothing if the flag went off, the floor moved or the account is gone since.
+  nothing if the flag went off, the floor moved or the account is gone since,
+  and gives the claim back.
   """
 
   use Oban.Worker, queue: :events, max_attempts: 10
@@ -31,7 +32,7 @@ defmodule Engram.Workers.PluginUpdateEmail do
       |> Mailer.send_plugin_update(version, idempotency_key: "plugin-update-#{user_id}-#{floor}")
       |> Mailer.job_result(job)
     else
-      _ -> :ok
+      _ -> PluginRefusals.release(user_id, floor)
     end
   end
 end

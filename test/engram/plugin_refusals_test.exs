@@ -134,6 +134,20 @@ defmodule Engram.PluginRefusalsTest do
     assert ["1.43.0", "1.50.0", "1.50.0"] = queued_floors()
   end
 
+  test "an email that was never sent does not use up the 90 days" do
+    ServiceConfig.put_override(:plugin_update_email, true)
+    user = insert(:user)
+    refuse(user, 0, "1.36.0")
+    refuse(user, 72, "1.36.0")
+
+    # The floor moved before the job ran, so it sends nothing.
+    assert :ok = perform_job(PluginUpdateEmail, %{user_id: user.id, floor: "1.36.0"})
+
+    refuse(user, 100)
+    refuse(user, 172)
+    assert_enqueued(worker: PluginUpdateEmail, args: %{user_id: user.id, floor: @floor})
+  end
+
   test "turned on later, a user who is still refused is mailed" do
     user = insert(:user)
     refuse(user, 0)

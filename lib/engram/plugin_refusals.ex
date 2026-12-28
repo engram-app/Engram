@@ -77,6 +77,21 @@ defmodule Engram.PluginRefusals do
     kind, reason -> failed("#{kind}: #{Metadata.safe_exit_reason(reason)}")
   end
 
+  @doc """
+  Gives back the claim of an email that was not sent, so it does not count
+  toward the 90 days. Never call it after a send was tried: a lost reply may
+  hide a delivered email.
+  """
+  @spec release(Ecto.UUID.t(), String.t()) :: :ok
+  def release(user_id, floor) do
+    Repo.with_tenant!(user_id, fn ->
+      from(r in Refusal, where: r.user_id == ^user_id and r.floor == ^floor)
+      |> Repo.update_all(set: [email_queued_at: nil])
+    end)
+
+    :ok
+  end
+
   defp failed(reason) do
     Logger.warning(
       "plugin refusal not recorded",
