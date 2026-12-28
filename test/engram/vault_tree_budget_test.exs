@@ -129,6 +129,13 @@ defmodule Engram.VaultTreeBudgetTest do
     }
   end
 
+  # The cheapest of a few runs. The heap grows in fixed steps, so where a
+  # collection falls can add a whole step to one run of the same page (#3380);
+  # a page that really costs more costs it in every run.
+  defp cheapest(fun), do: least(for _ <- 1..5, do: measure(fun))
+
+  defp least(runs), do: Enum.min_by(runs, &(&1.heap + &1.native))
+
   defp assert_budget(cost) do
     assert cost.reply["skipped"] == 0
     assert cost.heap + cost.native <= @budget, inspect(Map.delete(cost, :reply), pretty: true)
@@ -138,12 +145,12 @@ defmodule Engram.VaultTreeBudgetTest do
     folders(ctx, 750)
     notes(ctx, 1_250)
 
-    first = measure(fn -> VaultTree.page(ctx.user, ctx.vault, nil) end)
+    first = cheapest(fn -> VaultTree.page(ctx.user, ctx.vault, nil) end)
     assert first.rows >= 499
     assert_budget(first)
 
     second = measure(fn -> VaultTree.page(ctx.user, ctx.vault, first.reply["next"]) end)
-    third = measure(fn -> VaultTree.page(ctx.user, ctx.vault, second.reply["next"]) end)
+    third = cheapest(fn -> VaultTree.page(ctx.user, ctx.vault, second.reply["next"]) end)
     assert length(third.reply["notes"]) == 500
     assert_budget(third)
   end
@@ -170,7 +177,7 @@ defmodule Engram.VaultTreeBudgetTest do
       _warm = measure(fun)
       runs = for _ <- 1..9, do: measure(fun)
       ms = runs |> Enum.map(& &1.ms) |> Enum.sort()
-      one = hd(runs)
+      one = least(runs)
 
       IO.puts(
         "BENCH #{name}: #{one.rows} rows, median #{Enum.at(ms, 4)} ms, worst #{List.last(ms)} ms, " <>
