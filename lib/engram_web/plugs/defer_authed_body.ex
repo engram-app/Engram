@@ -19,6 +19,8 @@ defmodule EngramWeb.Plugs.DeferAuthedBody do
 
   import Plug.Conn
 
+  alias EngramWeb.RequestMeta
+
   @flag :engram_body_after_auth
 
   @impl true
@@ -26,7 +28,7 @@ defmodule EngramWeb.Plugs.DeferAuthedBody do
 
   @impl true
   def call(conn, router) do
-    case Phoenix.Router.route_info(router, conn.method, conn.path_info, conn.host) do
+    case RequestMeta.route_info(conn, router) do
       %{pipe_through: pipe_through} when is_list(pipe_through) ->
         if :authed_api in pipe_through, do: put_private(conn, @flag, true), else: conn
 

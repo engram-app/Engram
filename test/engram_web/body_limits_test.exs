@@ -43,7 +43,8 @@ defmodule EngramWeb.BodyLimitsTest do
   test "the authenticated pipeline does not parse a body before auth" do
     body = json_of(BodyLimits.public_bytes() * 2)
 
-    for path <- ["/api/notes", "/api/mcp"] do
+    # The router matches the decoded path, so the last two are the same routes.
+    for path <- ["/api/notes", "/api/mcp", "/api/n%6Ftes", "/api/m%63p"] do
       conn =
         build_conn()
         |> put_req_header("authorization", "Bearer garbage")
@@ -52,6 +53,17 @@ defmodule EngramWeb.BodyLimitsTest do
       assert conn.status == 401
       assert %Plug.Conn.Unfetched{} = conn.body_params
     end
+  end
+
+  test "the refusal names the route of the decoded path" do
+    body = json_of(BodyLimits.public_bytes() + 10)
+
+    log =
+      ExUnit.CaptureLog.capture_log([metadata: [:route]], fn ->
+        assert_error_sent(413, fn -> raw_post(build_conn(), "/api/%61uth/device", body) end)
+      end)
+
+    assert log =~ "route=EngramWeb.DeviceAuthController#start"
   end
 
   describe "authenticated" do

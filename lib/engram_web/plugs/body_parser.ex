@@ -82,9 +82,7 @@ defmodule EngramWeb.Plugs.BodyParser do
   end
 
   defp record_too_large(conn) do
-    route_info =
-      Phoenix.Router.route_info(EngramWeb.Router, conn.method, conn.path_info, conn.host)
-
+    route_info = RequestMeta.route_info(conn, EngramWeb.Router)
     declared = RequestMeta.declared_length(conn)
 
     content_type =
