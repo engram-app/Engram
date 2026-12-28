@@ -177,16 +177,25 @@ defmodule EngramWeb.AttachmentUploadsControllerTest do
                conn |> start("a.exe", 10) |> json_response(415)
     end
 
-    test "an mtime out of range is 422, even past the largest double", %{conn: conn} do
-      for mtime <- ["1.0e19", "1#{String.duplicate("0", 400)}"] do
-        body = ~s({"path": "a.bin", "size_bytes": 10, "mtime": #{mtime}})
+    test "an mtime out of range is 422", %{conn: conn} do
+      assert %{"error" => "mtime is out of range"} =
+               conn |> start_with_mtime("1.0e19") |> json_response(422)
+    end
 
-        assert %{"error" => "mtime is out of range"} =
-                 conn
-                 |> put_req_header("content-type", "application/json")
-                 |> post("/api/attachment-uploads", body)
-                 |> json_response(422)
-      end
+    # The body decoder refuses it before the mtime check, as it does `1e400`.
+    test "an integer mtime past the largest double is 400, not 500", %{conn: conn} do
+      assert_error_sent(400, fn ->
+        start_with_mtime(conn, "1" <> String.duplicate("0", 400))
+      end)
+    end
+
+    defp start_with_mtime(conn, mtime) do
+      conn
+      |> put_req_header("content-type", "application/json")
+      |> post(
+        "/api/attachment-uploads",
+        ~s({"path": "a.bin", "size_bytes": 10, "mtime": #{mtime}})
+      )
     end
 
     test "a mime_type with header bytes is 422", %{conn: conn} do
