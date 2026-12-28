@@ -44,6 +44,7 @@ defmodule Engram.Workers.EmbedNote do
   alias Engram.Billing
   alias Engram.Crypto
   alias Engram.Crypto.RotationGate
+  alias Engram.EmbedAllowance
   alias Engram.EmbedCeiling
   alias Engram.Embedders.UsageLabels
   alias Engram.EmbedModels
@@ -228,29 +229,22 @@ defmodule Engram.Workers.EmbedNote do
           # another embed model. Content unchanged, so this is OUR maintenance,
           # not the user's usage: a note that has dense vectors gets them
           # rebuilt unmetered, even over a spent cap, and keeps them. A
-          # sparse-only note stays on the normal budget, so a version bump
-          # never grants dense vectors the cap refused. `run_and_stamp`
+          # keyword-only note is rebuilt keyword-only and parked
+          # (`rebuild_opts/2`), so a version bump neither spends the user's
+          # bucket nor grants dense vectors it refused. `run_and_stamp`
           # re-stamps both versions, so this matches at most once per bump.
           #
           # While the v5 rebuild is `on`, its tokens go through the ledger
           # (`rebuild: true`, see `index/5`).
           #
-          # A note waiting in the Free bucket queue that the wake did not
-          # send (no `budget_cap`) keeps its place (#2197): rebuilt without
-          # spending the bucket, its dense vectors kept and the rest
-          # keyword-only, then parked again with its need. One whose
-          # current content is fully dense is not `budget_spent`: its
-          # rebuild is `maintenance` (`version_rebuild_opts/1`), which never
-          # reserves from the bucket, and keeps its dense leg (review L2).
+          # A note already waiting keeps its place (#2197).
           version_stale?(note) ->
-            queued = note.embed_budget_parked_at != nil and is_nil(args["budget_cap"])
+            load_for_run(note, rebuild_opts(note, args) ++ [rebuild: Rebuild.mode() == :on])
 
-            load_for_run(
-              note,
-              Indexing.version_rebuild_opts(note) ++
-                [rebuild: Rebuild.mode() == :on] ++
-                if(queued and note.dense_indexed_hash != hash, do: [budget_spent: true], else: [])
-            )
+          # The daily re-verify's turn for a note the system parked
+          # (`ReconcileEmbeddings.wake_system_parks/1`): our maintenance.
+          args["system_park"] == true ->
+            load_system_park(note, args)
 
           # Holds more chunks than its tier's per-note cap (ReconcileEmbeddings
           # found it): re-merge it, unmetered. It already has dense vectors, so
@@ -262,8 +256,9 @@ defmodule Engram.Workers.EmbedNote do
           # differently (`Engram.Workers.HealKeyAliases`): a pass that reuses
           # every unchanged vector (0 Voyage) and refreshes the payload; only a
           # changed chunk-0 lead line (a type/description alias) re-embeds.
+          # A keyword-only note stays keyword-only, as in a version rebuild.
           args["key_aliases"] == true ->
-            load_for_run(note, Indexing.version_rebuild_opts(note))
+            load_for_run(note, rebuild_opts(note, args))
 
           # Current content, chunker and model, with dense vectors: skip.
           note.dense_indexed_hash == hash ->
@@ -300,6 +295,28 @@ defmodule Engram.Workers.EmbedNote do
     if Map.get(args, "indexed_hash", note.embed_hash) == note.embed_hash,
       do: load_for_run(note, index_tier: nil, maintenance: true),
       else: :ok
+  end
+
+  # Free only while the park is still the system's and the content is what the
+  # sweep counted. A note written since is the user's: its own pass pays.
+  defp load_system_park(note, args) do
+    if EmbedAllowance.system_park?(note) and args["indexed_hash"] == note.embed_hash,
+      do: load_for_run(note, maintenance: true),
+      else: :ok
+  end
+
+  # The opts of a pass the system started on unchanged content. A dense note's
+  # is maintenance. A keyword-only note's (`system_pass`) embeds nothing on a
+  # bucket (`with_queue_position/3`), unless it is the wake's own pass
+  # (`budget_cap`), and not even then for a park of the system's.
+  defp rebuild_opts(note, args) do
+    opts = Indexing.version_rebuild_opts(note)
+
+    woken? = args["budget_cap"] != nil and not EmbedAllowance.system_park?(note)
+
+    if opts[:maintenance] || woken?,
+      do: opts,
+      else: [{:system_pass, true} | opts]
   end
 
   defp dense_backfill(note) do
@@ -508,11 +525,13 @@ defmodule Engram.Workers.EmbedNote do
   # partly-fitting pass keeps every dense vector the note already has
   # (`Indexing` re-plans only the new chunks).
   #
+  # Which allowance applies: `Engram.EmbedAllowance.of/1`.
+  #
   # A user without a bucket (paid, a -1 override) under the daily ceiling
   # (`Engram.EmbedCeiling`) reserves against today's counter instead: same
   # atomic take-or-refuse, same partial fit, the same queue on a refusal, and
   # a woken head note spends at most its `:budget_cap`.
-  defp budget_opts(user, opts, false, ceiling) when is_integer(ceiling) do
+  defp budget_opts(user, opts, {:ceiling, ceiling}) do
     limit = Keyword.get(opts, :budget_cap)
 
     [
@@ -528,50 +547,49 @@ defmodule Engram.Workers.EmbedNote do
     ]
   end
 
-  defp budget_opts(user, opts, maintenance?, _ceiling), do: budget_opts(user, opts, maintenance?)
+  defp budget_opts(user, opts, {:bucket, cap}) do
+    blocked? = Keyword.get(opts, :queued_behind, false)
+    limit = Keyword.get(opts, :budget_cap)
 
-  # A pass's reservation: none for a budget-spent pass (it already knows),
-  # else `budget_opts/4`.
-  defp pass_budget(user, opts, ceiling) do
-    if opts[:budget_spent],
-      do: [reserve_tokens: fn _ -> false end, release_tokens: fn _ -> :ok end],
-      else: budget_opts(user, opts, Keyword.get(opts, :maintenance, false), ceiling)
+    [
+      reserve_tokens: fn tokens ->
+        not blocked? and (is_nil(limit) or tokens <= limit) and
+          match?({:ok, _}, UsageMeters.bucket_take(user.id, tokens, cap))
+      end,
+      budget_available: fn ->
+        cond do
+          blocked? -> 0
+          limit -> min(limit, UsageMeters.bucket_available(user.id, cap))
+          true -> UsageMeters.bucket_available(user.id, cap)
+        end
+      end,
+      release_tokens: &UsageMeters.release_embed_tokens(user.id, &1)
+    ]
   end
 
-  defp budget_opts(user, opts, false) do
-    case Billing.effective_limit(user, :embed_token_bucket) do
-      cap when is_integer(cap) and cap >= 0 ->
-        blocked? = Keyword.get(opts, :queued_behind, false)
-        limit = Keyword.get(opts, :budget_cap)
+  # Nothing meters the user: still recorded.
+  defp budget_opts(user, _opts, :unmetered) do
+    [
+      reserve_tokens: fn tokens ->
+        _ = UsageMeters.add_embed_tokens(user.id, tokens)
+        true
+      end,
+      release_tokens: &UsageMeters.release_embed_tokens(user.id, &1)
+    ]
+  end
 
-        [
-          reserve_tokens: fn tokens ->
-            not blocked? and (is_nil(limit) or tokens <= limit) and
-              match?({:ok, _}, UsageMeters.bucket_take(user.id, tokens, cap))
-          end,
-          budget_available: fn ->
-            cond do
-              blocked? -> 0
-              limit -> min(limit, UsageMeters.bucket_available(user.id, cap))
-              true -> UsageMeters.bucket_available(user.id, cap)
-            end
-          end,
-          release_tokens: &UsageMeters.release_embed_tokens(user.id, &1)
-        ]
-
-      # nil / :unlimited / a negative sentinel: unmetered, still recorded.
-      cap when is_nil(cap) or cap == :unlimited or is_integer(cap) ->
-        [
-          reserve_tokens: fn tokens ->
-            _ = UsageMeters.add_embed_tokens(user.id, tokens)
-            true
-          end,
-          release_tokens: &UsageMeters.release_embed_tokens(user.id, &1)
-        ]
-
-      # A malformed override fails CLOSED, as `check_limit/3` always did.
-      _malformed ->
+  # A pass's reservation: none for a budget-spent pass (it already knows),
+  # ours for maintenance, else the user's allowance.
+  defp pass_budget(user, opts, allowance) do
+    cond do
+      opts[:budget_spent] ->
         [reserve_tokens: fn _ -> false end, release_tokens: fn _ -> :ok end]
+
+      opts[:maintenance] ->
+        maintenance_budget_opts()
+
+      true ->
+        budget_opts(user, opts, allowance)
     end
   end
 
@@ -579,7 +597,7 @@ defmodule Engram.Workers.EmbedNote do
   # maintenance: never refused, never charged to the user. Its spend is ours,
   # reported as `[:engram, :embed, :maintenance]`: + at the reservation, - on
   # release.
-  defp budget_opts(_user, _opts, true) do
+  defp maintenance_budget_opts do
     [
       reserve_tokens: fn tokens ->
         :telemetry.execute([:engram, :embed, :maintenance], %{tokens: tokens}, %{})
@@ -647,22 +665,21 @@ defmodule Engram.Workers.EmbedNote do
   end
 
   # Cheap pre-check for the dense backfill of an already-indexed note: when
-  # the queue is ahead of it or the bucket is empty, park it (keeping its
-  # place) without a rebuild that could only be refused. A note woken by
-  # ReconcileEmbeddings fits by construction.
+  # the queue is ahead of it, the bucket is empty, or the system parked it (the
+  # daily re-verify wakes it on our ceiling), park it, keeping its place,
+  # without a rebuild that could only be refused. A note WakeBudgetParked woke
+  # fits by construction.
   defp budget_blocks?(user, note) do
-    case Billing.effective_limit(user, :embed_token_bucket) do
-      cap when is_integer(cap) and cap >= 0 ->
-        queue_blocked?(note) or UsageMeters.bucket_available(user.id, cap) == 0
+    case EmbedAllowance.of(user) do
+      {:bucket, cap} ->
+        EmbedAllowance.system_park?(note) or queue_blocked?(note) or
+          UsageMeters.bucket_available(user.id, cap) == 0
 
-      cap when is_nil(cap) or cap == :unlimited or is_integer(cap) ->
-        case EmbedCeiling.tokens(user) do
-          nil -> false
-          ceiling -> EmbedCeiling.available(user.id, ceiling) == 0
-        end
+      {:ceiling, ceiling} ->
+        EmbedCeiling.available(user.id, ceiling) == 0
 
-      _malformed ->
-        true
+      :unmetered ->
+        false
     end
   end
 
@@ -670,16 +687,25 @@ defmodule Engram.Workers.EmbedNote do
   # is re-entrant), so the budget check costs no transaction of its own.
   # Only a metered pass can wait: maintenance, a known-spent backfill and a
   # user with no bucket (paid, a -1 override) skip the query.
+  #
+  # The system's own pass over a keyword-only note never spends a bucket, nor
+  # takes a waiting note's turn: it runs keyword-only and parks the note, and
+  # `EmbedAllowance.system_park?/1` then decides who pays for its vectors.
   defp with_queue_position(note, user, opts) do
-    if opts[:maintenance] || opts[:budget_spent] || not free_bucket?(user),
-      do: opts,
-      else: Keyword.put(opts, :queued_behind, queue_blocked?(note))
-  end
+    bucket? = match?({:bucket, _}, EmbedAllowance.of(user))
 
-  defp free_bucket?(user) do
-    case Billing.effective_limit(user, :embed_token_bucket) do
-      cap when is_integer(cap) and cap >= 0 -> true
-      _ -> false
+    cond do
+      opts[:maintenance] || opts[:budget_spent] ->
+        opts
+
+      opts[:system_pass] && (bucket? or note.embed_budget_parked_at != nil) ->
+        Keyword.put(opts, :budget_spent, true)
+
+      bucket? ->
+        Keyword.put(opts, :queued_behind, queue_blocked?(note))
+
+      true ->
+        opts
     end
   end
 
@@ -690,7 +716,8 @@ defmodule Engram.Workers.EmbedNote do
   ReconcileEmbeddings woke (`embed_budget_parked` cleared, place kept) is never
   blocked: the wake is first fit, so it may run while an older, bigger note
   still waits. Woken notes do not block others either, so a note that keeps
-  failing after waking cannot stall the queue.
+  failing after waking cannot stall the queue. Nor does a note the system
+  parked: it waits on our ceiling, not on the bucket.
   """
   def queue_blocked?(%Note{embed_budget_parked: nil, embed_budget_parked_at: %DateTime{}}),
     do: false
@@ -701,7 +728,8 @@ defmodule Engram.Workers.EmbedNote do
         from(n in Note,
           where:
             n.kind == "note" and is_nil(n.deleted_at) and n.id != ^note.id and
-              n.embed_budget_parked == true
+              n.embed_budget_parked == true,
+          where: ^dynamic(not (^EmbedAllowance.system_park()))
         )
 
       query =
@@ -814,18 +842,18 @@ defmodule Engram.Workers.EmbedNote do
         WakeBudgetParked.schedule_park(user, need, note.embed_budget_next)
       end)
 
-    report_park(note, user, EmbedCeiling.tokens(user), false)
+    report_park(note, user, EmbedAllowance.of(user), false)
   end
 
   # One park's report. A ceiling park is counted every time and logged once
   # per user-day (`EmbedCeiling.parked/2`). A bucket park is logged once, when
   # the note joins the queue, and a budget-spent backfill stays quiet (one
   # event per note of a former over-cap vault).
-  defp report_park(_note, user, ceiling, _spent?) when is_integer(ceiling),
+  defp report_park(_note, user, {:ceiling, ceiling}, _spent?),
     do: EmbedCeiling.parked(user, ceiling)
 
-  defp report_park(_note, _user, nil, true = _spent?), do: :ok
-  defp report_park(note, user, nil, false), do: newly_parked(note, user)
+  defp report_park(_note, _user, _allowance, true = _spent?), do: :ok
+  defp report_park(note, user, _allowance, false), do: newly_parked(note, user)
 
   # The need a park records when the pass priced nothing: the one already
   # recorded, else the whole note (an upper bound).
@@ -1000,10 +1028,9 @@ defmodule Engram.Workers.EmbedNote do
         # If renamed, clean up old path's Qdrant points before re-indexing
         _ = drop_old_path_points(decrypted_note, old_path_hmac_b64)
 
-        # The daily ceiling, or nil (`EmbedCeiling.tokens/1`): read once, so
-        # the reservation and the park report agree.
-        ceiling = EmbedCeiling.tokens(user)
-        budget = pass_budget(user, opts, ceiling)
+        # Read once, so the reservation and the park report agree.
+        allowance = EmbedAllowance.of(user)
+        budget = pass_budget(user, opts, allowance)
 
         # `dense?` is what Indexing actually wrote. Do NOT re-check the
         # budget here: a second read can land a DIFFERENT answer, and
@@ -1062,7 +1089,7 @@ defmodule Engram.Workers.EmbedNote do
           # Parked on the bucket or the daily ceiling (not a floor pass: that
           # is sparse by design), reported by `report_park/4`.
           {:ok, _count, embedded_bytes, _dense?} ->
-            if parked?, do: report_park(note, user, ceiling, opts[:budget_spent] == true)
+            if parked?, do: report_park(note, user, allowance, opts[:budget_spent] == true)
             :ok = after_pass(note, opts, embedded_bytes, deferred?)
             {:ok, :stamp_cleared}
 
