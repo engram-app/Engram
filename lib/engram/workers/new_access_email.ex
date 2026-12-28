@@ -37,11 +37,15 @@ defmodule Engram.Workers.NewAccessEmail do
 
   @doc """
   Queues the email for `kind`: `id` is the device's token family id, or the API
-  key's id. The access already exists, so nothing here may fail the caller: a
-  failure is logged.
+  key's id. Inside a transaction that owns the `Repo.after_commit/1` queue it
+  waits for the commit: a rollback queues nothing, and a failed insert cannot
+  undo the access. That failure is logged, never raised.
   """
   @spec announce(Ecto.UUID.t(), kind(), Ecto.UUID.t()) :: :ok
-  def announce(user_id, kind, id) when kind in [:device, :api_key] do
+  def announce(user_id, kind, id) when kind in [:device, :api_key],
+    do: Repo.after_commit(fn -> enqueue(user_id, kind, id) end)
+
+  defp enqueue(user_id, kind, id) do
     _ = if sending?(), do: Oban.insert!(new(%{user_id: user_id, kind: kind, id: id}))
     :ok
   catch

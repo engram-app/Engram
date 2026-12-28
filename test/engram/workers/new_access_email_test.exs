@@ -185,8 +185,63 @@ defmodule Engram.Workers.NewAccessEmailTest do
     assert :ok = NewAccessEmail.perform(job)
   end
 
+  describe "inside a transaction" do
+    test "queued once it commits, not before", ctx do
+      flag_on()
+
+      Repo.transaction_after_commit(fn ->
+        :ok = NewAccessEmail.announce(ctx.user.id, :device, Ecto.UUID.generate())
+        assert jobs() == []
+      end)
+
+      assert [_] = jobs()
+    end
+
+    test "a rollback queues nothing", ctx do
+      flag_on()
+      ref = :telemetry_test.attach_event_handlers(self(), [[:oban, :engine, :insert_job, :start]])
+
+      assert {:error, :undone} =
+               Repo.transaction_after_commit(fn ->
+                 :ok = NewAccessEmail.announce(ctx.user.id, :device, Ecto.UUID.generate())
+                 Repo.rollback(:undone)
+               end)
+
+      assert jobs() == []
+      # Not even tried: a job undone by the database would also leave none.
+      refute_received {_, ^ref, _, _}
+    end
+  end
+
+  describe "the database refuses the job" do
+    @describetag capture_log: true
+
+    setup do
+      flag_on()
+
+      # Undone with the test's own transaction.
+      Repo.query!(
+        "ALTER TABLE oban_jobs ADD CONSTRAINT refuse_new_access CHECK (worker <> 'Engram.Workers.NewAccessEmail') NOT VALID"
+      )
+
+      :ok
+    end
+
+    test "the device is linked and its token works", ctx do
+      tokens = link(ctx, "Laptop")
+      assert jobs() == []
+      assert {:ok, _} = DeviceFlow.refresh_access_token(tokens.refresh_token)
+    end
+
+    test "the API key is created", ctx do
+      assert {:ok, _, key} = Accounts.create_api_key(ctx.user, "ci")
+      assert jobs() == []
+      assert Repo.with_tenant!(ctx.user.id, fn -> Repo.reload(key) end)
+    end
+  end
+
   @tag capture_log: true
-  test "a failure to queue never fails the link", ctx do
+  test "a failure to queue never fails the caller", ctx do
     flag_on()
     assert :ok = NewAccessEmail.announce(ctx.user.id, :device, {:not, :json})
   end
