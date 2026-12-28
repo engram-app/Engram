@@ -36,11 +36,11 @@ defmodule EngramWeb.Endpoint do
     auth_token: true,
     # Phoenix 1.8.19+ decodes each frame over max_parse_heap_size/16 bytes in a
     # worker whose heap is capped at this many words, and CLOSES THE SOCKET if
-    # the decode needs more. The default (4_000_000 words = 32 MB) is below what
-    # a frame at max_frame_size can legitimately need: 7.7 MB of note-sized
-    # JSON maps peaks at ~35 MB of decode heap (ParseHeapLimitTest). 10_000_000
-    # words (80 MB) keeps 2x headroom over that; a base64 CRDT frame is one
-    # off-heap binary and needs almost none. Before 1.8.19 there was no cap.
+    # the decode needs more. The cap counts both copies of the heap during a
+    # collection, so it must be about twice the terms' size: 7.7 MB of
+    # note-sized JSON maps needs 6_500_000 words (ParseHeapLimitTest), above
+    # the default of 4_000_000. A base64 CRDT frame is one off-heap binary and
+    # needs almost none. Before 1.8.19 there was no cap.
     max_parse_heap_size: 10_000_000,
     drainer: [batch_size: 1_000, batch_interval: 2_000, shutdown: 25_000]
 

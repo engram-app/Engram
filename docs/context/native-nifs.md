@@ -747,7 +747,11 @@ known before it is walked. Decoding wins on long strings, not on rows.
 Text of more than 20,000 values and object keys is decoded by Jason, whatever
 its size: a NIF cannot be stopped, and no heap cap sees native memory. Only a
 reply of our own service (Qdrant search) passes `max_values: :infinity`, as
-the 5,000-row decode above does. About 15 small `Req` request bodies (Paddle,
+the 5,000-row decode above does. Socket frames get 600,000
+(`EngramWeb.MeteredSerializer`): an 8 MB batch of note-sized maps holds about
+550,000, Rust decodes it under 6.5M words of heap cap, and Jason needs about
+10M, which is the socket's whole cap. Worst frame timed at 600,000: 234 ms on
+the dirty scheduler, 28 MB native (dev box). About 15 small `Req` request bodies (Paddle,
 the heartbeat, some Qdrant and Tantivy calls) are still encoded by Jason: Req
 calls it on whatever `json:` holds.
 

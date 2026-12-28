@@ -62,14 +62,30 @@ defmodule EngramWeb.MeteredSerializer do
     encoded
   end
 
+  # A full frame (8 MB) of note-sized maps holds about 550,000 values and keys.
+  # Rust decodes it in 65% of the socket's heap cap; Jason needs all of it, so
+  # `Engram.Json`'s lower default closed the socket. The worst frame under this
+  # limit holds the dirty scheduler for about 0.2 s (native-nifs.md).
+  @max_values 600_000
+
   @impl true
   def decode!(raw, opts) do
-    msg = Inner.decode!(raw, opts)
+    msg = decode_frame(raw, opts)
     bytes = IO.iodata_length(raw)
     emit(:in, :push, msg.topic, bytes, 1)
     LargeFrame.collect_after(bytes)
     msg
   end
+
+  # `Inner`'s own text decode, with our value limit.
+  defp decode_frame(raw, opcode: :text) do
+    [join_ref, ref, topic, event, payload | _] =
+      Engram.Json.decode!(raw, max_values: @max_values)
+
+    %Message{topic: topic, event: event, payload: payload, ref: ref, join_ref: join_ref}
+  end
+
+  defp decode_frame(raw, opts), do: Inner.decode!(raw, opts)
 
   defp emit(direction, kind, topic, bytes, count) do
     :telemetry.execute(@event, %{count: count, bytes: bytes * count}, %{
