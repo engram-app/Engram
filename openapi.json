@@ -4024,6 +4024,9 @@
                   "type": "string",
                   "x-struct": null,
                   "x-validate": null
+                },
+                "base_hash": {
+                  "$ref": "#/components/schemas/AttachmentBaseHash"
                 }
               },
               "required": [
@@ -4153,6 +4156,9 @@
             "type": "string",
             "x-struct": null,
             "x-validate": null
+          },
+          "server_attachment": {
+            "$ref": "#/components/schemas/AttachmentMeta"
           }
         },
         "title": "AttachmentDirectItem",
@@ -8895,7 +8901,7 @@
     "/api/attachment-uploads/complete": {
       "post": {
         "callbacks": {},
-        "description": "Checks what storage holds for each session (up to 50, 10,000 parts in total), runs every commit gate before storage assembles it, assembles it and commits the attachment, pending its read-back (`pending: true`; the read-back's verdict is announced on the sync channel). A format 3 session is checked against its plan. Per file: the attachment, or a refusal. Retryable, session kept: 409 `missing_parts` (PUT them, complete again), 503 `rotation_in_progress` (`assembled` says whether storage already holds the file: if so retry complete, never fall back), 502. Terminal, session dropped: 402 quota, 409 `direct_refused_unverified`, 422 `bad_part_size`, 404 `upload_gone`. A replayed complete of a committed session returns its attachment, or 404 `upload_superseded` once a later write replaced it (done); 404 `not_found` means no such session.",
+        "description": "Checks what storage holds for each session (up to 50, 10,000 parts in total), runs every commit gate before storage assembles it, assembles it and commits the attachment, pending its read-back (`pending: true`; the read-back's verdict is announced on the sync channel). A format 3 session is checked against its plan. Per file: the attachment, or a refusal. Retryable, session kept: 409 `missing_parts` (PUT them, complete again), 409 `version_conflict` with `server_attachment` (the item's `base_hash` is not the live version's: pull it), 503 `rotation_in_progress` (`assembled` says whether storage already holds the file: if so retry complete, never fall back), 502. Terminal, session dropped: 402 quota, 409 `direct_refused_unverified`, 422 `bad_part_size`, 404 `upload_gone`. A replayed complete of a committed session returns its attachment, or 404 `upload_superseded` once a later write replaced it (done); 404 `not_found` means no such session.",
         "operationId": "attachment-direct-complete",
         "parameters": [],
         "requestBody": {

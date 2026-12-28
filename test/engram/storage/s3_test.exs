@@ -295,6 +295,97 @@ defmodule Engram.Storage.S3Test do
     end
   end
 
+  describe "list_user_prefixes/0" do
+    @u1 "00000000-0000-0000-0000-000000000001"
+    @u2 "00000000-0000-0000-0000-000000000002"
+    @u3 "00000000-0000-0000-0000-000000000003"
+    @u4 "00000000-0000-0000-0000-000000000004"
+
+    # `next` is the page's NextMarker: nil on the last page, "" when a store
+    # says there is more but not where.
+    defp prefix_page(conn, prefixes, next \\ nil) do
+      Plug.Conn.resp(
+        conn,
+        200,
+        "<ListBucketResult><IsTruncated>#{next != nil}</IsTruncated>" <>
+          "<NextMarker>#{next}</NextMarker>" <>
+          Enum.map_join(prefixes, &"<CommonPrefixes><Prefix>#{&1}</Prefix></CommonPrefixes>") <>
+          "</ListBucketResult>"
+      )
+    end
+
+    defp expect_listings(bypass, answer) do
+      Bypass.expect(bypass, "GET", "/#{@bucket}/", fn conn ->
+        conn = Plug.Conn.fetch_query_params(conn)
+        assert conn.query_params["delimiter"] == "/"
+        answer.(conn, conn.query_params["prefix"] || "", conn.query_params["marker"])
+      end)
+    end
+
+    # #2119: a listing page holds at most 1,000 prefixes.
+    test "follows truncated listings to the last page", %{bypass: bypass} do
+      expect_listings(bypass, fn
+        conn, "", nil -> prefix_page(conn, ["#{@u1}/", "#{@u2}/"], "#{@u2}/")
+        conn, "", @u2 <> "/" -> prefix_page(conn, ["#{@u3}/", "exports/", "revisions/"])
+        conn, _root, nil -> prefix_page(conn, [])
+      end)
+
+      assert {:ok, ids} = S3.list_user_prefixes()
+      assert Enum.sort(ids) == [@u1, @u2, @u3]
+    end
+
+    # #2808: a text-only user has note versions (or an export) and no
+    # `<user_id>/` prefix at all. Those roots page like the bucket root.
+    test "finds users under exports/ and revisions/, each id once", %{bypass: bypass} do
+      expect_listings(bypass, fn
+        conn, "", nil ->
+          prefix_page(conn, ["#{@u1}/", "exports/", "revisions/", "mcp-widget/"])
+
+        conn, "exports/", nil ->
+          prefix_page(conn, ["exports/#{@u2}/"])
+
+        conn, "revisions/", nil ->
+          prefix_page(conn, ["revisions/#{@u1}/", "revisions/#{@u3}/"], "revisions/#{@u3}/")
+
+        conn, "revisions/", "revisions/" <> @u3 <> "/" ->
+          prefix_page(conn, ["revisions/#{@u4}/", "revisions/notauuid/"])
+      end)
+
+      assert {:ok, ids} = S3.list_user_prefixes()
+      assert Enum.sort(ids) == [@u1, @u2, @u3, @u4]
+    end
+
+    # The orphan sweep deletes by this list, so half a list is an error.
+    test "a later page that fails is an error, not a shorter list", %{bypass: bypass} do
+      expect_listings(bypass, fn
+        conn, "", nil -> prefix_page(conn, ["#{@u1}/"], "#{@u1}/")
+        conn, "", _marker -> Plug.Conn.resp(conn, 500, "boom")
+        conn, _root, nil -> prefix_page(conn, [])
+      end)
+
+      assert {:error, _} = S3.list_user_prefixes()
+    end
+
+    test "a root that fails is an error, not a shorter list", %{bypass: bypass} do
+      expect_listings(bypass, fn
+        conn, "revisions/", nil -> Plug.Conn.resp(conn, 500, "boom")
+        conn, _root, nil -> prefix_page(conn, ["#{@u1}/"])
+      end)
+
+      assert {:error, _} = S3.list_user_prefixes()
+    end
+
+    test "a truncated page that does not advance is an error, not a loop", %{bypass: bypass} do
+      for marker <- ["", "#{@u1}/"] do
+        expect_listings(bypass, fn conn, _root, _marker ->
+          prefix_page(conn, ["#{@u1}/"], marker)
+        end)
+
+        assert {:error, :listing_did_not_advance} = S3.list_user_prefixes()
+      end
+    end
+  end
+
   describe "list_versions/2" do
     test "keeps versions and delete markers apart, across pages", %{bypass: bypass} do
       page = fn conn, body -> Plug.Conn.resp(conn, 200, body) end

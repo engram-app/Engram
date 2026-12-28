@@ -274,6 +274,26 @@ defmodule Engram.Paddle.Client.HTTPTest do
     end
   end
 
+  # A buyer on /pay waits for this read, and its quota is shared.
+  describe "get_transaction/1" do
+    test "asks once, whatever Paddle answers", %{bypass: bypass} do
+      calls = :counters.new(1, [])
+
+      for {status, n} <- [{500, 1}, {429, 2}] do
+        Bypass.expect(bypass, "GET", "/transactions/txn_1", fn conn ->
+          :counters.add(calls, 1, 1)
+
+          conn
+          |> Plug.Conn.put_resp_header("retry-after", "1")
+          |> Plug.Conn.send_resp(status, "{}")
+        end)
+
+        assert {:error, {:paddle_error, ^status, _}} = HTTP.get_transaction("txn_1")
+        assert :counters.get(calls, 1) == n
+      end
+    end
+  end
+
   describe "cancel_subscription/3" do
     test "POSTs effective_from + forwards idempotency key", %{bypass: bypass} do
       Bypass.expect_once(bypass, "POST", "/subscriptions/sub_abc/cancel", fn conn ->

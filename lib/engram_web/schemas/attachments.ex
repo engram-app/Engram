@@ -84,7 +84,7 @@ defmodule EngramWeb.Schemas.AttachmentsResponse do
 end
 
 defmodule EngramWeb.Schemas.AttachmentBaseHash do
-  @moduledoc "Compare-and-swap guard shared by attachment upload and chunked complete."
+  @moduledoc "Compare-and-swap guard shared by every attachment upload route."
   require OpenApiSpex
 
   OpenApiSpex.schema(%{

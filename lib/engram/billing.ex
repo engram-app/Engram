@@ -792,23 +792,30 @@ defmodule Engram.Billing do
     # The id goes into the Paddle API path under our server key, and Phoenix
     # decodes `%2F`/`%3F`: only Paddle's own id pattern reaches it.
     with :ok <- validate_transaction_id(transaction_id),
-         :ok <- spend_checkout_status_budget(user.id) do
+         :ok <-
+           spend_paddle_budget(
+             "checkout_status:#{user.id}",
+             :checkout_transaction_rate_limit,
+             :checkout_status
+           ) do
       fetch_checkout_status(user.id, transaction_id)
     end
   end
 
   defp validate_transaction_id(id) do
-    if Regex.match?(@paddle_transaction_id, id), do: :ok, else: {:error, :invalid_id}
+    if is_binary(id) and Regex.match?(@paddle_transaction_id, id),
+      do: :ok,
+      else: {:error, :invalid_id}
   end
 
-  defp spend_checkout_status_budget(user_id) do
-    opts = Application.fetch_env!(:engram, :checkout_transaction_rate_limit)
+  defp spend_paddle_budget(key, config_key, purpose) do
+    opts = Application.fetch_env!(:engram, config_key)
 
     case EngramWeb.RateLimiter.hit(
-           "checkout_status:#{user_id}",
+           key,
            Keyword.fetch!(opts, :period_ms),
            Keyword.fetch!(opts, :limit),
-           :checkout_status
+           purpose
          ) do
       {:allow, _} -> :ok
       {:deny, retry_after_ms} -> {:error, {:rate_limited, retry_after_ms}}
@@ -821,6 +828,53 @@ defmodule Engram.Billing do
       {:ok, _other} -> {:error, :not_found}
       {:error, {:paddle_error, 404, _}} -> {:error, :not_found}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
+  Whether the logged-out `/pay` page may open `transaction_id`. Everything
+  may, except an unpaid checkout for a new subscription whose buyer already
+  has one that is live at Paddle: a paused or past-due plan can still resume
+  and bill beside the second one (#2832). Renewals and card updates carry the
+  subscription they belong to, so they always open.
+
+  An id Paddle does not know is `:ok`: Paddle.js tells the buyer. Any other
+  failed read is an error, since the transaction could be that checkout.
+
+  So is an empty budget (`:payment_link_rate_limit`, one for the whole app).
+  Refusing costs a wait: the link still works a minute later. Letting it
+  through unchecked can charge a customer for two plans, and would let anyone
+  switch this check off by draining the budget.
+  """
+  @spec check_payment_link(term()) ::
+          :ok
+          | {:error,
+             :invalid_id | :subscription_exists | {:rate_limited, non_neg_integer()} | term()}
+  def check_payment_link(transaction_id) do
+    with :ok <- validate_transaction_id(transaction_id),
+         :ok <- spend_paddle_budget("payment_link", :payment_link_rate_limit, :payment_link) do
+      case Client.impl().get_transaction(transaction_id) do
+        {:ok, txn} -> refuse_second_subscription(txn)
+        {:error, {:paddle_error, 404, _}} -> :ok
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  defp refuse_second_subscription(%{"subscription_id" => id}) when is_binary(id), do: :ok
+
+  defp refuse_second_subscription(%{"status" => status})
+       when status in ~w(completed paid canceled),
+       do: :ok
+
+  defp refuse_second_subscription(txn) do
+    with {:ok, user_id} <- CheckoutBinding.verify(txn["custom_data"]),
+         %Subscription{paddle_subscription_id: id, status: status}
+         when is_binary(id) and status != "canceled" <-
+           get_subscription(%Engram.Accounts.User{id: user_id}) do
+      {:error, :subscription_exists}
+    else
+      _ -> :ok
     end
   end
 
@@ -1149,12 +1203,12 @@ defmodule Engram.Billing do
     end
   end
 
-  # The user-facing cancel with `:immediately`: same Paddle call, same
-  # deterministic idempotency key, so created + updated cancel once.
+  # Created + updated both land here; the second finds the row canceled, or
+  # (when they race) `settle_rejected_cancel/2` applies Paddle's state.
   defp cancel_for_adjustment(sub, adjustment_id) do
     user = %Engram.Accounts.User{id: sub.user_id, subscription: sub}
 
-    case Engram.Billing.Subscriptions.cancel(user, :immediately) do
+    case Engram.Billing.Subscriptions.cancel_now(user) do
       {:ok, canceled} ->
         Logger.info(
           "paddle_adjustment_canceled_subscription",
@@ -1178,8 +1232,9 @@ defmodule Engram.Billing do
 
   # Paddle's "wait, then try again" answers: 429, 409 (the renewal,
   # processing and consent-review locks), any `subscription_locked_*` code
-  # (400 pending changes included), and 401/403, which is our key or config
-  # and heals when we fix it. Retried (500) so Paddle redelivers.
+  # (pending changes too, when `cancel_now/1` could not lift that lock), and
+  # 401/403, which is our key or config and heals when we fix it. Retried
+  # (500) so Paddle redelivers.
   defp retryable_cancel_error?(status, _body) when status in [401, 403, 409, 429], do: true
 
   defp retryable_cancel_error?(_status, %{"error" => %{"code" => "subscription_locked_" <> _}}),
@@ -1200,10 +1255,31 @@ defmodule Engram.Billing do
   defp settle_rejected_cancel(sub, status) do
     case Client.impl().get_subscription(sub.paddle_subscription_id) do
       {:ok, %{"status" => "canceled"} = canceled} -> apply_paddle_cancel(canceled)
-      {:ok, _live} -> {:error, {:adjustment_cancel_rejected, status}}
+      {:ok, live} -> reject_cancel(sub, live, status)
       {:error, reason} -> {:error, {:adjustment_cancel_failed, reason}}
     end
   end
+
+  # The refunded customer must not be charged again, so a period-end cancel
+  # has to be in place before the webhook is acked. Judged by what Paddle holds
+  # now, not by what this delivery did: an earlier one may have removed the
+  # customer's own cancel (`Subscriptions.cancel_now/1`) and failed to put it
+  # back.
+  defp reject_cancel(sub, live, status) do
+    case ensure_period_end_cancel(sub, live["scheduled_change"]) do
+      :ok -> {:error, {:adjustment_cancel_rejected, status}}
+      {:error, reason} -> {:error, {:adjustment_cancel_failed, reason}}
+    end
+  end
+
+  defp ensure_period_end_cancel(_sub, %{"action" => "cancel"}), do: :ok
+
+  defp ensure_period_end_cancel(sub, _change),
+    do:
+      Engram.Billing.Subscriptions.schedule_cancel(%Engram.Accounts.User{
+        id: sub.user_id,
+        subscription: sub
+      })
 
   # Stamped with the entity's own update time, so a subscription.updated
   # from before the refund, delivered late, is skipped as stale.

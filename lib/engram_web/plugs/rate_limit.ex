@@ -3,6 +3,8 @@ defmodule EngramWeb.Plugs.RateLimit do
   Configurable rate-limiting plug backed by `EngramWeb.RateLimiter`.
   Usage: `plug EngramWeb.Plugs.RateLimit, limit: 10, period: 60_000`
 
+  One bucket per matched route per IP (`RequestMeta.matched_route/1`).
+
   ## `:purpose`
 
   Tags this mount's limiter telemetry (`Engram.PromEx.RateLimiter`), defaulting
@@ -17,6 +19,7 @@ defmodule EngramWeb.Plugs.RateLimit do
 
   alias EngramWeb.KeyedRateLimit
   alias EngramWeb.Plugs.Halt
+  alias EngramWeb.RequestMeta
 
   def init(opts) do
     %{
@@ -41,6 +44,6 @@ defmodule EngramWeb.Plugs.RateLimit do
   end
 
   defp rate_limit_key(conn) do
-    "#{conn.request_path}:#{EngramWeb.RemoteIp.rate_limit_key(conn)}"
+    "#{RequestMeta.matched_route(conn)}:#{EngramWeb.RemoteIp.rate_limit_key(conn)}"
   end
 end

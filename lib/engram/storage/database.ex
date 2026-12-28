@@ -210,18 +210,20 @@ defmodule Engram.Storage.Database do
 
   @impl true
   def list_user_prefixes do
+    # The first segment, plus the second one under a root: enough to tell
+    # whose key it is without reading every key.
     %{rows: rows} =
-      Repo.query!("SELECT DISTINCT split_part(storage_key, '/', 1) FROM storage_objects", [])
+      Repo.query!(
+        """
+        SELECT DISTINCT split_part(storage_key, '/', 1) || '/' ||
+               CASE WHEN split_part(storage_key, '/', 1) || '/' = ANY($1)
+                    THEN split_part(storage_key, '/', 2) || '/' ELSE '' END
+        FROM storage_objects
+        """,
+        [Engram.Storage.user_roots()]
+      )
 
-    ids =
-      Enum.flat_map(rows, fn [segment] ->
-        case Ecto.UUID.cast(segment) do
-          {:ok, id} -> [id]
-          :error -> []
-        end
-      end)
-
-    {:ok, ids}
+    {:ok, for([key] <- rows, id = Engram.Storage.key_user_id(key), uniq: true, do: id)}
   rescue
     e -> {:error, e}
   end

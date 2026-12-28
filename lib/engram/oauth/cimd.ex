@@ -483,8 +483,12 @@ defmodule Engram.OAuth.Cimd do
   @spec host_of(String.t()) :: String.t()
   def host_of(url) do
     case URI.parse(url) do
-      %URI{host: host} when is_binary(host) -> host
-      _no_host -> "unknown"
+      # DNS ignores case and one trailing dot, so one host is one bucket.
+      %URI{host: host} when is_binary(host) ->
+        host |> String.downcase() |> String.trim_trailing(".")
+
+      _no_host ->
+        "unknown"
     end
   end
 

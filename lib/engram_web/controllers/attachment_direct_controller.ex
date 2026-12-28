@@ -132,7 +132,9 @@ defmodule EngramWeb.AttachmentDirectController do
         "attachment, pending its read-back (`pending: true`; the read-back's verdict is " <>
         "announced on the sync channel). A format 3 session is checked against its plan. " <>
         "Per file: the attachment, or a refusal. Retryable, " <>
-        "session kept: 409 `missing_parts` (PUT them, complete again), 503 " <>
+        "session kept: 409 `missing_parts` (PUT them, complete again), 409 " <>
+        "`version_conflict` with `server_attachment` (the item's `base_hash` is not the live " <>
+        "version's: pull it), 503 " <>
         "`rotation_in_progress` (`assembled` says whether storage already holds the file: " <>
         "if so retry complete, never fall back), 502. Terminal, session dropped: 402 quota, " <>
         "409 `direct_refused_unverified`, 422 `bad_part_size`, 404 `upload_gone`. A replayed " <>

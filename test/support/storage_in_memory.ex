@@ -488,24 +488,7 @@ defmodule Engram.Storage.InMemory do
   def list_user_prefixes do
     ensure_table()
 
-    ids =
-      :ets.foldl(
-        fn {k, _}, acc ->
-          case String.split(k, "/", parts: 2) do
-            [user_id_str, _rest] ->
-              case Ecto.UUID.cast(user_id_str) do
-                {:ok, id} -> [id | acc]
-                :error -> acc
-              end
-
-            _ ->
-              acc
-          end
-        end,
-        [],
-        @table
-      )
-
-    {:ok, Enum.uniq(ids)}
+    keys = :ets.foldl(fn {k, _}, acc -> [k | acc] end, [], @table)
+    {:ok, for(k <- keys, id = Engram.Storage.key_user_id(k), uniq: true, do: id)}
   end
 end

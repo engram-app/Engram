@@ -974,6 +974,14 @@ defmodule Engram.OAuth.CimdTest do
       assert Enum.count(results, &(&1 == {:error, :rate_limited})) == 2
     end
 
+    test "one host is one budget, however it is written" do
+      hosts =
+        for url <- ~w(https://claude.ai/a https://CLAUDE.ai/a https://claude.ai./a),
+            do: Cimd.host_of(url)
+
+      assert Enum.uniq(hosts) == ["claude.ai"]
+    end
+
     # THE reason discovery and refresh have separate budgets. If they shared one,
     # an attacker cycling hosts would consume it and every legitimate refresh would
     # be stuck serving a stale document — the anti-amplification control turned

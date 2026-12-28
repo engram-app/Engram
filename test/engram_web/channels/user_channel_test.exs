@@ -65,6 +65,7 @@ defmodule EngramWeb.UserChannelTest do
                crdt_diff_refusal: true,
                folder_ops: true,
                attachment_hash_match: true,
+               attachment_base_hash: true,
                chunked_attachment_upload: true,
                attachment_part_size: 8_388_608,
                blocked_extensions: Engram.Billing.advertised_blocked_extensions(),

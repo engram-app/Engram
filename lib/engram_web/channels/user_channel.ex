@@ -59,6 +59,10 @@ defmodule EngramWeb.UserChannel do
       # `POST /api/attachments/hash-match`: a syncing client skips downloading
       # files it already holds byte-identical.
       attachment_hash_match: true,
+      # Every attachment upload route takes `base_hash` and refuses a stale one
+      # (`version_conflict`), and a retry of a landed upload is not stale
+      # (Engram-obsidian#662).
+      attachment_base_hash: true,
       # The web app has no plan feed (it never joins `user:`), so it gets the
       # executable list here to refuse those files before the upload dialog.
       blocked_extensions: Engram.Billing.advertised_blocked_extensions(),
