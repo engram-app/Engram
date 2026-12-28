@@ -8,6 +8,7 @@ defmodule EngramWeb.BillingUsageTest do
 
   import Ecto.Query
 
+  alias Engram.Billing.OverrideCache
   alias Engram.DailyBudget
   alias Engram.UsageMeters
 
@@ -87,7 +88,7 @@ defmodule EngramWeb.BillingUsageTest do
     user: user
   } do
     insert(:user_limit_override, user: user, key: "ai_searches_per_day", value: %{"v" => 1})
-    Engram.Billing.OverrideCache.evict(user.id)
+    OverrideCache.evict(user.id)
 
     assert usage(conn)["usage"]["ai_searches"]["remaining"] == 1
     assert :ok = DailyBudget.check(user, :ai_searches_per_day)
@@ -102,7 +103,7 @@ defmodule EngramWeb.BillingUsageTest do
 
   test "an unlimited user's AI searches are all null", %{conn: conn, user: user} do
     insert(:user_limit_override, user: user, key: "ai_searches_per_day", value: %{"v" => -1})
-    Engram.Billing.OverrideCache.evict(user.id)
+    OverrideCache.evict(user.id)
 
     assert usage(conn)["usage"]["ai_searches"] ==
              %{"used" => nil, "limit" => nil, "remaining" => nil, "resets_at" => nil}
@@ -125,7 +126,7 @@ defmodule EngramWeb.BillingUsageTest do
 
   test "an unlimited user's interactions are all null", %{conn: conn, user: user} do
     insert(:user_limit_override, user: user, key: "interactions_per_day", value: %{"v" => -1})
-    Engram.Billing.OverrideCache.evict(user.id)
+    OverrideCache.evict(user.id)
 
     assert usage(conn)["usage"]["interactions"] ==
              %{"used" => nil, "limit" => nil, "resets_at" => nil}
