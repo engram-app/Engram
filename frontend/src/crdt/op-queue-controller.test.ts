@@ -276,6 +276,94 @@ describe("CrdtOpQueueController — permanent join refusal (#1430)", () => {
 		await expect(p).resolves.toBe("a");
 	});
 
+	describe.each(["onboarding_required", "account_suspended"])("%s and a new note", (reason) => {
+		const genesis = { genesis: true } as const;
+		/** What the server is asked to do from here on. */
+		const recorder = () => {
+			const sent: string[] = [];
+			const channel: CrdtOpChannel = {
+				...okChannel,
+				crdtCreate: async (id, path) => {
+					sent.push(`create ${id} ${path}`);
+					return id;
+				},
+				crdtDelete: async (id) => {
+					sent.push(`delete ${id}`);
+					return { doc_id: id };
+				},
+			};
+			return { sent, channel: () => channel };
+		};
+
+		it("keeps its create, also over a reload, and sends it once", async () => {
+			const persister = memPersister();
+			const first = makeController({ persister });
+			await first.ctrl.start();
+			const made = first.ctrl.enqueueCreate("a", "a.md", genesis);
+			first.ctrl.refuse(reason);
+			await expect(made).rejects.toMatchObject({ reason: OP_SAVED });
+			first.ctrl.refuse(reason); // Phoenix rejoins every few seconds
+			expect(first.onDropSurfaced).not.toHaveBeenCalled();
+			first.ctrl.stop();
+
+			const { sent, channel } = recorder();
+			const { ctrl } = makeController({ persister, channel });
+			const started = ctrl.start();
+			ctrl.refuse(reason); // before the saved ops are there
+			await started;
+			expect(ctrl.pending()).toMatchObject([{ kind: "create", docId: "a", genesis: true }]);
+			await ctrl.joined();
+			await ctrl.joined();
+			expect(sent).toEqual(["create a a.md"]);
+			ctrl.stop();
+		});
+
+		it("takes a rename and a retry of it while refused, as one create", async () => {
+			const { sent, channel } = recorder();
+			const { ctrl } = makeController({ channel });
+			ctrl.enqueueCreate("a", "a.md", genesis).catch(() => {});
+			ctrl.refuse(reason);
+			const saved = { reason: OP_SAVED };
+			await expect(ctrl.enqueueCreate("a", "a.md", genesis)).rejects.toMatchObject(saved);
+			await expect(ctrl.enqueueCreate("a", "b.md", { from: "a.md" })).rejects.toMatchObject(saved);
+			expect(ctrl.pending()).toMatchObject([{ genesis: true, payload: { path: "b.md" } }]);
+			await ctrl.joined();
+			expect(new Set(sent)).toEqual(new Set(["create a b.md"]));
+		});
+
+		it.each(["before", "after"])("a delete made %s the refusal is kept", async (when) => {
+			const { ctrl, onDropSurfaced } = makeController();
+			ctrl.enqueueCreate("a", "a.md", genesis).catch(() => {});
+			if (when === "after") {
+				ctrl.refuse(reason);
+			}
+			const gone = ctrl.enqueueDelete("a");
+			if (when === "before") {
+				ctrl.refuse(reason);
+			}
+			await expect(gone).rejects.toMatchObject({ reason: OP_SAVED });
+			expect(ctrl.pending()).toMatchObject([{ kind: "delete", docId: "a" }]);
+			expect(onDropSurfaced).not.toHaveBeenCalled();
+		});
+
+		it("still refuses changes to a note the server has, and other new notes", async () => {
+			const { ctrl } = makeController();
+			ctrl.enqueueCreate("a", "a.md", genesis).catch(() => {});
+			ctrl.refuse(reason);
+			await expect(ctrl.enqueueDelete("old")).rejects.toMatchObject({ reason });
+			await expect(ctrl.enqueueCreate("new", "n.md", genesis)).rejects.toMatchObject({ reason });
+			expect(ctrl.pending().map((op) => op.docId)).toEqual(["a"]);
+		});
+	});
+
+	it("a deleted account drops a new note too", async () => {
+		const { ctrl } = makeController();
+		const made = ctrl.enqueueCreate("a", "a.md", { genesis: true });
+		ctrl.refuse("account_deleted");
+		await expect(made).rejects.toMatchObject({ reason: "account_deleted" });
+		expect(ctrl.size()).toBe(0);
+	});
+
 	it("a later successful join clears the refusal", async () => {
 		const { ctrl } = makeController();
 		ctrl.refuse("onboarding_required");

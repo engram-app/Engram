@@ -117,7 +117,14 @@ export function applyHeldOps(tree: VaultTree, ops: readonly CrdtOp[]): VaultTree
 	let next = deletes.length > 0 ? removeNotes(tree, deletes) : tree;
 	for (const op of ops) {
 		const path = opPath(op);
-		if (makesNote(op) && path !== null && !next.notes.some((n) => n.id === op.docId)) {
+		// Before the search: most queued ops are edits to notes the server has.
+		if (path === null || !makesNote(op)) {
+			continue;
+		}
+		const listed = next.notes.find((n) => n.id === op.docId);
+		if (listed?.pending && op.genesis && listed.path !== path) {
+			next = renameNotes(next, [{ id: op.docId, newPath: path }]);
+		} else if (!listed) {
 			const at = new Date(op.enqueuedAt).toISOString();
 			const row = { id: op.docId, path, pending: true, created_at: at, updated_at: at };
 			next = upsertNote(next, row);

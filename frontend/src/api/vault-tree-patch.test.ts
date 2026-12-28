@@ -1,8 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { VaultTree } from "./queries";
 import {
 	applyAttachmentEvents,
 	applyFolderMarkers,
+	applyHeldOps,
 	applyNoteEvents,
 	isUnder,
 	moveAttachments,
@@ -380,5 +381,23 @@ describe("attachment patches", () => {
 
 	it("removeAttachments drops by path", () => {
 		expect(removeAttachments(tree, ["pics/b.png"]).attachments.map((a) => a.id)).toEqual(["a1"]);
+	});
+});
+
+describe("applyHeldOps", () => {
+	it("does not search the list for edits to notes the server has", () => {
+		const tree: VaultTree = { folders: [], attachments: [], notes: [note("a", "a.md")] };
+		const find = vi.spyOn(tree.notes, "find");
+		const op = {
+			id: "1",
+			kind: "text" as const,
+			docId: "a",
+			payload: { path: "a.md" },
+			enqueuedAt: 0,
+			attempts: 0,
+			edit: true,
+		};
+		expect(applyHeldOps(tree, [op])).toBe(tree);
+		expect(find).not.toHaveBeenCalled();
 	});
 });
