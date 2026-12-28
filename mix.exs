@@ -206,7 +206,7 @@ defmodule Engram.MixProject do
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
       {:mix_audit, "~> 2.1", only: [:dev, :test], runtime: false},
-      {:sobelow, "~> 0.19.0", only: [:dev, :test], runtime: false},
+      {:sobelow, "~> 0.20.0", only: [:dev, :test], runtime: false},
 
       # Tidewave MCP — runtime introspection of the running dev app
       # (project_eval, DB queries, logs). Dev-only: it is RCE by design
@@ -223,6 +223,11 @@ defmodule Engram.MixProject do
   # See the documentation for `Mix` for more info on aliases.
   defp aliases do
     [
+      # The one place for these flags (CI, pre-push and skip regeneration all
+      # go through `mix sobelow`; `.sobelow-conf` cannot set the engine).
+      # 0.20's default `next` engine exits 0 when a rule crashes and refuses
+      # `--mark-skip-all` on this repo's partial scan.
+      sobelow: "sobelow --engine legacy --private",
       setup: ["deps.get", "ecto.setup"],
       # `engram.prepare_database` mirrors the prod `entrypoint.sh`:
       # cluster-level role/grant bootstrap runs BEFORE migrations so
