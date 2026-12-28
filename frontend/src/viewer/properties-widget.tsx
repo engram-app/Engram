@@ -27,6 +27,7 @@ import { htmlInputType, PropertyField } from "./property-fields";
 import { type Focusable, PropertyTypeMenu } from "./property-type-menu";
 import { coerceValue, effectiveType, type PropertyType } from "./property-types";
 import { RenameInput } from "./tree-actions/rename-input";
+import { useFrontmatterEmitter } from "./use-frontmatter-emitter";
 
 // Obsidian's --metadata-label-width is 9em against the 16px root, so 144px,
 // and it does NOT shrink — long values never squeeze the key column. The right
@@ -79,6 +80,7 @@ function PropertyKeyInput({
 }) {
 	const { t } = useT();
 	const [editing, setEditing] = useState(false);
+	const emit = useFrontmatterEmitter(editing);
 	useEffect(() => {
 		handleRef?.({ focus: () => setEditing(true) });
 		return () => handleRef?.(null);
@@ -113,7 +115,7 @@ function PropertyKeyInput({
 				// Refusing is right; refusing in silence is not. In a chromeless
 				// field a name snapping back is easy to miss, and the user walks away
 				// believing the rename landed.
-				if (!renameKey(doc, name, next)) {
+				if (!renameKey(doc, name, next, typeof emit === "function" ? emit : null)) {
 					notify.error(
 						isTaken(doc, next)
 							? t("A property named \u0022{name}\u0022 already exists", { name: next })

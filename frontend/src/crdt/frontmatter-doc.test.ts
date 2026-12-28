@@ -113,7 +113,7 @@ describe("frontmatter-doc mutations", () => {
 		addKey(doc, "z", "text");
 		setValue(doc, "status", ["draft"]);
 
-		expect(renameKey(doc, "status", "state")).toBe(true);
+		expect(renameKey(doc, "status", "state", emit)).toBe(true);
 
 		const rows = readRows(doc);
 		// Renaming is not remove-then-add: it must not fall to the end.
@@ -134,7 +134,7 @@ describe("frontmatter-doc mutations", () => {
 		rawMap(doc).set("weird", "weird: !!binary |\n  Zm9v\n");
 		frontmatterMaps(doc).order.push(["weird"]);
 
-		expect(renameKey(doc, "good", "weird")).toBe(false);
+		expect(renameKey(doc, "good", "weird", emit)).toBe(false);
 		expect(frontmatterMaps(doc).order.toArray()).toEqual(["good", "weird"]);
 		expect(readRows(doc).find((r) => r.key === "good")?.value).toBe("keepme");
 	});
@@ -152,16 +152,16 @@ describe("frontmatter-doc mutations", () => {
 		const doc = new Y.Doc();
 		addKey(doc, "a", "text");
 		addKey(doc, "b", "text");
-		expect(renameKey(doc, "a", "   ")).toBe(false);
-		expect(renameKey(doc, "a", "b")).toBe(false);
-		expect(renameKey(doc, "a", "a")).toBe(false);
+		expect(renameKey(doc, "a", "   ", emit)).toBe(false);
+		expect(renameKey(doc, "a", "b", emit)).toBe(false);
+		expect(renameKey(doc, "a", "a", emit)).toBe(false);
 		expect(readRows(doc).map((r) => r.key)).toEqual(["a", "b"]);
 	});
 
 	test("renameKey trims, so a stray space cannot mint a second property", () => {
 		const doc = new Y.Doc();
 		addKey(doc, "a", "text");
-		expect(renameKey(doc, "a", "  b  ")).toBe(true);
+		expect(renameKey(doc, "a", "  b  ", emit)).toBe(true);
 		expect(readRows(doc).map((r) => r.key)).toEqual(["b"]);
 	});
 
@@ -436,7 +436,7 @@ describe("frontmatter_order holding a key twice", () => {
 	test("renameKey renames at the first position and drops the other copies", () => {
 		const doc = new Y.Doc();
 		dup(doc);
-		expect(renameKey(doc, "title", "name")).toBe(true);
+		expect(renameKey(doc, "title", "name", emit)).toBe(true);
 		expect(doc.getArray<string>(ORDER_KEY).toArray()).toEqual(["name", "tags"]);
 	});
 
@@ -556,7 +556,7 @@ describe("editing a key held in frontmatter_raw", () => {
 
 	test("renameKey moves a shown value and drops the old name's span", () => {
 		const doc = degraded("x");
-		expect(renameKey(doc, "date", "when")).toBe(true);
+		expect(renameKey(doc, "date", "when", emit)).toBe(true);
 		expect(text(doc)).toBe("status: draft\nwhen: x\n");
 		expect(readRaws(doc)).toEqual({});
 	});
@@ -569,7 +569,7 @@ describe("editing a key held in frontmatter_raw", () => {
 	])("renameKey carries the span over when there is %s", (_name, value) => {
 		const doc = degraded(value);
 		setType(doc, "date", "list");
-		expect(renameKey(doc, "date", "when")).toBe(true);
+		expect(renameKey(doc, "date", "when", emit)).toBe(true);
 		expect(text(doc)).toBe("status: draft\nwhen: {[a, b]: 1}\n");
 		expect(readRaws(doc)).toEqual({ when: "when: {[a, b]: 1}" });
 		expect(readRows(doc)[1]).toMatchObject({ key: "when", typeOverride: "list" });
@@ -586,17 +586,33 @@ describe("editing a key held in frontmatter_raw", () => {
 		],
 		['"date" : {[date]: 1} # why', "when", "when : {[date]: 1} # why"],
 		["'date': {[a]: 1}", "種類", "種類: {[a]: 1}"],
-		["date: {[a]: 1}", "a: b", '"a: b": {[a]: 1}'],
-		["date: {[a]: 1}", "null", '"null": {[a]: 1}'],
-		["date: {[a]: 1}", "2024", '"2024": {[a]: 1}'],
+		["date: {[a]: 1}", "a: b", "'a: b': {[a]: 1}"],
+		["date: {[a]: 1}", "null", "'null': {[a]: 1}"],
+		["date: {[a]: 1}", "2024", "'2024': {[a]: 1}"],
 		["date: {[a]: 1}", "due date", "due date: {[a]: 1}"],
 	])("renameKey rewrites only the name in %j to %s", (span, to, expected) => {
 		const doc = degraded();
 		rawMap(doc).set("date", span);
-		expect(renameKey(doc, "date", to)).toBe(true);
+		expect(renameKey(doc, "date", to, emit)).toBe(true);
 		expect(readRaws(doc)).toEqual({ [to]: expected });
 		expect(keyOrder(doc)).toEqual(["status", to]);
 	});
+
+	// Plain text to Engram's parser, but `true`/`false` to a YAML 1.1 reader.
+	test.each(["yes", "no", "on", "off", "y", "n"])("a rename quotes %s", (to) => {
+		const doc = degraded();
+		expect(renameKey(doc, "date", to, emit)).toBe(true);
+		expect(rawMap(doc).get(to)).toMatch(/^["']/);
+	});
+
+	test.each(["when", "on", 'a "b": c'])(
+		"without the shared writer a rename to %s is quoted",
+		(to) => {
+			const doc = degraded();
+			expect(renameKey(doc, "date", to, null)).toBe(true);
+			expect(readRaws(doc)).toEqual({ [to]: `${JSON.stringify(to)}: {[a, b]: 1}` });
+		},
+	);
 
 	test.each([
 		["is not readable YAML", "date: [a, b"],
@@ -605,14 +621,14 @@ describe("editing a key held in frontmatter_raw", () => {
 	])("renameKey refuses, and loses nothing, when the span %s", (_name, span) => {
 		const doc = degraded();
 		rawMap(doc).set("date", span);
-		expect(renameKey(doc, "date", "when")).toBe(false);
+		expect(renameKey(doc, "date", "when", emit)).toBe(false);
 		expect(text(doc)).toBe(`status: draft\n${span}\n`);
 		expect(keyOrder(doc)).toEqual(["status", "date"]);
 	});
 
 	test("renameKey refuses a taken name for a key that holds only a span", () => {
 		const doc = degraded();
-		expect(renameKey(doc, "date", "status")).toBe(false);
+		expect(renameKey(doc, "date", "status", emit)).toBe(false);
 		expect(text(doc)).toBe(`status: draft\n${SPAN}\n`);
 	});
 

@@ -1,4 +1,4 @@
-import { isMap, isScalar, parseDocument, stringify } from "yaml";
+import { isMap, isScalar, parseDocument } from "yaml";
 import type * as Y from "yjs";
 import { buildAliases, canonicalKey, type KeyCatalog } from "@/i18n/frontmatter-keys";
 import { LOCALES, type Locale } from "@/i18n/locales";
@@ -72,12 +72,13 @@ function holdsOnlyRaw(doc: Y.Doc, key: string): boolean {
 	);
 }
 
-// A name no YAML reader takes for anything but plain text.
-const PLAIN_NAME = /^[\p{L}_][\p{L}\p{M}\p{N}_-]*(?: [\p{L}\p{M}\p{N}_-]+)*$/u;
-
-/** `to` as a YAML key: bare when that is safe, else double-quoted. */
-function spellKey(to: string): string {
-	return PLAIN_NAME.test(to) && stringify(to) === `${to}\n` ? to : JSON.stringify(to);
+/** `to` as a YAML key, spelled by the shared writer (engram_core's
+ *  `frontmatter_emit`), which quotes what some reader takes for more than text
+ *  (`on`, `2024`). Always quoted while that writer is not loaded. */
+function spellKey(to: string, emit: FrontmatterEmit | null): string {
+	const rest = ": 0\n";
+	const line = emit?.([to], { [to]: "0" });
+	return line?.endsWith(rest) ? line.slice(0, -rest.length) : JSON.stringify(to);
 }
 
 /** The scalar key node of a span that is exactly one property, else null. */
@@ -92,13 +93,18 @@ function spanKey(span: string) {
  * other byte is copied. Null when the key cannot be found for certain (the span
  * is not readable YAML, or spells another name).
  */
-function respellSpan(span: string, from: string, to: string): string | null {
+function respellSpan(
+	span: string,
+	from: string,
+	to: string,
+	emit: FrontmatterEmit | null,
+): string | null {
 	const key = spanKey(span);
 	if (!key?.range || keyText(key) !== from) {
 		return null;
 	}
 	const [start, end] = key.range;
-	const next = span.slice(0, start) + spellKey(to) + span.slice(end);
+	const next = span.slice(0, start) + spellKey(to, emit) + span.slice(end);
 	return keyText(spanKey(next)) === to ? next : null;
 }
 
@@ -407,13 +413,19 @@ export function removeKey(doc: Y.Doc, key: string): void {
  *
  * A key that holds only a raw span keeps its text: the span spells the name
  * itself, so that is rewritten in it (`respellSpan`), or the rename is refused.
+ * `emit` spells that name; null when it is not loaded.
  */
-export function renameKey(doc: Y.Doc, from: string, to: string): boolean {
+export function renameKey(
+	doc: Y.Doc,
+	from: string,
+	to: string,
+	emit: FrontmatterEmit | null,
+): boolean {
 	const trimmed = to.trim();
 	const { values, order, types } = frontmatterMaps(doc);
 	const value = values.get(from);
 	const held = holdsOnlyRaw(doc, from) ? rawMap(doc).get(from) : undefined;
-	const span = held === undefined ? null : respellSpan(held, from, trimmed);
+	const span = held === undefined ? null : respellSpan(held, from, trimmed, emit);
 	if (
 		trimmed === "" ||
 		trimmed === from ||

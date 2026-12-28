@@ -1,5 +1,5 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { describe, expect, test, vi } from "vitest";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { beforeEach, describe, expect, test, vi } from "vitest";
 import * as Y from "yjs";
 import {
 	addKey,
@@ -9,6 +9,8 @@ import {
 	readRows,
 	setValue,
 } from "../crdt/frontmatter-doc";
+import { frontmatterEmitter, setSegmentCoreBytes } from "../lib/engram-core";
+import { wasmBytes } from "../lib/engram-core-wasm.test-support";
 import { PropertiesWidget } from "./properties-widget";
 import type { PropertyType } from "./property-types";
 
@@ -26,6 +28,8 @@ async function tapToEdit(name: string): Promise<HTMLInputElement> {
 }
 
 describe("PropertiesWidget", () => {
+	beforeEach(() => setSegmentCoreBytes(wasmBytes()));
+
 	// iOS prev/next walks the page's text inputs, and these sit right above the
 	// editor: "previous" from the note body landed in the last property value,
 	// which then zoomed the page. At rest there must be nothing to land on.
@@ -178,12 +182,15 @@ describe("PropertiesWidget", () => {
 			expect(toastError).toHaveBeenLastCalledWith('A property named "taken" already exists');
 		});
 
+		const noop = () => undefined;
 		const renameRaw = async (doc: Y.Doc, span: string) => {
 			toastError.mockClear();
 			rawMap(doc).set("date", span);
 			frontmatterMaps(doc).order.push(["date"]);
 			render(<PropertiesWidget doc={doc} />);
 			const key = await tapToEdit("Rename date");
+			// Opening the name loads the shared YAML writer.
+			await act(() => frontmatterEmitter().then(noop, noop));
 			fireEvent.change(key, { target: { value: "when" } });
 			fireEvent.keyDown(key, { key: "Enter" });
 		};
@@ -194,6 +201,16 @@ describe("PropertiesWidget", () => {
 			expect(await screen.findByRole("button", { name: "Rename when" })).toBeInTheDocument();
 			expect(rawMap(doc).toJSON()).toEqual({ when: "when: {[a, b]: 1}" });
 			expect(toastError).not.toHaveBeenCalled();
+		});
+
+		test("renames it with a quoted name when the shared writer cannot load", async () => {
+			setSegmentCoreBytes();
+			const fetched = vi.spyOn(globalThis, "fetch").mockRejectedValue(new TypeError("offline"));
+			const doc = new Y.Doc();
+			await renameRaw(doc, "date: {[a, b]: 1}");
+			fetched.mockRestore();
+			expect(await screen.findByRole("button", { name: "Rename when" })).toBeInTheDocument();
+			expect(rawMap(doc).toJSON()).toEqual({ when: '"when": {[a, b]: 1}' });
 		});
 
 		test("says why when the raw YAML cannot be renamed, and keeps it", async () => {

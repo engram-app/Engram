@@ -1,8 +1,16 @@
-import { describe, expect, test } from "vitest";
+import { beforeAll, describe, expect, test } from "vitest";
 import * as Y from "yjs";
+import { type FrontmatterEmit, frontmatterEmitter, setSegmentCoreBytes } from "../lib/engram-core";
+import { wasmBytes } from "../lib/engram-core-wasm.test-support";
 import { addKey, frontmatterMaps, rawMap, removeKey, renameKey, setValue } from "./frontmatter-doc";
 import { REMOTE_ORIGIN } from "./manager";
 import { undoKeyHandler, undoManagerFor } from "./undo";
+
+let emit: FrontmatterEmit;
+beforeAll(async () => {
+	setSegmentCoreBytes(wasmBytes());
+	emit = await frontmatterEmitter();
+});
 
 // No capture window, so every transaction is its own undo step.
 function fresh() {
@@ -84,7 +92,7 @@ describe("undoManagerFor", () => {
 			rawMap(doc).set("weird", "weird: {[a]: 1}");
 			frontmatterMaps(doc).order.push(["weird"]);
 		});
-		expect(renameKey(doc, "weird", "odd")).toBe(true);
+		expect(renameKey(doc, "weird", "odd", emit)).toBe(true);
 		um.undo();
 		expect(rawMap(doc).toJSON()).toEqual({ weird: "weird: {[a]: 1}" });
 		expect(frontmatterMaps(doc).order.toArray()).toEqual(["weird"]);
