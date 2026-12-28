@@ -222,7 +222,7 @@ defmodule Engram.Workers.EmbedNote do
           # emptied Free buckets that take a year to refill). The pass
           # refuses to commit if the tier moved meanwhile.
           args["index_budget"] == "promote" and Indexing.floor_tier(note) != nil ->
-            load_for_run(note, index_tier: nil, maintenance: true)
+            load_promotion(note, args)
 
           # Indexed by an older chunker (#1620; NULL predates the stamp) or
           # another embed model. Content unchanged, so this is OUR maintenance,
@@ -290,6 +290,16 @@ defmodule Engram.Workers.EmbedNote do
       {:ok, note} ->
         load_for_run(note, [])
     end
+  end
+
+  # Only the content the sweep counted against its limits: a note that has
+  # changed since stays on the floor, and the next sweep counts it at its new
+  # size. Otherwise a note grown in between would embed free past every
+  # limit. A job from an older release names no content and runs.
+  defp load_promotion(note, args) do
+    if Map.get(args, "indexed_hash", note.embed_hash) == note.embed_hash,
+      do: load_for_run(note, index_tier: nil, maintenance: true),
+      else: :ok
   end
 
   defp dense_backfill(note) do

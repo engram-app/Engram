@@ -939,6 +939,13 @@ defmodule Engram.Workers.ReconcileEmbeddings do
     max(maintenance_token_ceiling() - Decimal.to_integer(Decimal.new(used)), 0)
   end
 
+  # What first promotions may still take: they stop at half the ceiling.
+  defp first_promotion_room(%DateTime{} = now),
+    do: now |> maintenance_token_room() |> first_promotion_room()
+
+  defp first_promotion_room(room) when is_integer(room),
+    do: room - div(maintenance_token_ceiling(), 2)
+
   # A promotion costs the note's `chunk_count` (stamped by the pass that
   # floored or merged it), at most its per-note cap: exact for a note under
   # the cap, an upper bound for one that merges. A note with no stamp falls
@@ -1063,7 +1070,14 @@ defmodule Engram.Workers.ReconcileEmbeddings do
       |> Map.new()
     end
 
-    floors = smallest.(dynamic([n], n.index_tier in ^Note.index_tiers()))
+    # With under 1% of the ceiling left for first promotions, a user with only
+    # "floor" notes has nothing to do today and would only hold a slot.
+    tiers =
+      if 100 * first_promotion_room(now) <= maintenance_token_ceiling(),
+        do: ["floor_paid"],
+        else: Note.index_tiers()
+
+    floors = smallest.(dynamic([n], n.index_tier in ^tiers))
     merged = smallest.(dynamic([n], is_nil(n.index_tier) and not is_nil(n.chunk_count)))
 
     # Users with an indexed note the version pass can still reach and has not
@@ -1235,6 +1249,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
     |> select([n, c], %{
       id: n.id,
       tier: n.index_tier,
+      embed_hash: n.embed_hash,
       updated_at: n.updated_at,
       dense: n.dense_indexed_hash == n.embed_hash,
       # A pass is running, or the note sits out a cooldown: left alone.
@@ -1343,7 +1358,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
           do: (acc -> acc + j.points)
 
     room = maintenance_token_room(now)
-    first_room = room - div(maintenance_token_ceiling(), 2)
+    first_room = first_promotion_room(room)
 
     {_acc, _spent, _tokens, picked} =
       notes
@@ -1406,7 +1421,18 @@ defmodule Engram.Workers.ReconcileEmbeddings do
 
     cond do
       floored?(n) ->
-        [{n, %{index_budget: "promote", budget_points: est, unmetered: true, budget_tokens: tok}}]
+        # `indexed_hash`: the content these numbers are for
+        # (`EmbedNote.load_promotion/2`).
+        [
+          {n,
+           %{
+             index_budget: "promote",
+             indexed_hash: n.embed_hash,
+             budget_points: est,
+             unmetered: true,
+             budget_tokens: tok
+           }}
+        ]
 
       is_nil(n.tier) and n.dense == true and n.chunk_count != nil and
           (is_nil(note_cap) or not Indexing.merges?(n.chunk_count, note_cap, true)) ->
