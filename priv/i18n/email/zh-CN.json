@@ -51,6 +51,7 @@
 	"Go to your export": "前往导出页面",
 	"After that date we delete it. If you did not ask for this export, write to us at {email}.": "之后我们会删除它。如果您没有请求此导出，请联系我们：{email}。",
 	"Your Engram export is ready": "您的 Engram 导出已准备好",
+	"Thank you for using Engram. It looks like one of your devices has an older version of the Engram plugin for Obsidian, which can no longer sync. We are sorry for the trouble.": "感谢您使用 Engram。看起来您的某个设备安装了旧版本的 Engram 插件，无法同步 Obsidian。我们对此感到抱歉。",
 	"Changes you make on that device will not reach Engram until the plugin there is updated to version {version} or newer.": "您在该设备上所做的更改，除非该设备的插件更新到版本 {version} 或更高版本，否则无法同步到 Engram。",
 	"To update, open Obsidian on that device, go to Settings, then Community plugins, and choose Check for updates. Then update {plugin}.": "要更新，请在该设备上打开 Obsidian，进入设置，然后选择社区插件，并选择检查更新。然后更新 {plugin}。",
 	"If you have already updated, or something else went wrong, reply to this email or write to {email} and we will help.": "如果您已经更新过，或者出现其他问题，请回复此邮件或联系 {email}，我们将提供帮助。",

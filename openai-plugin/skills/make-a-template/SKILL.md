@@ -13,7 +13,7 @@ Ask which notes, or use the ones the user named. Read 5 to 10 of them with `read
 - where they differ
 - any that are not the same kind of note
 
-Look for a template that is already there: a folder with "template" in its name, or a link in the folder's index, `_index.md`. Improve that one instead of making a second.
+Look for a template that is already there: a folder with "template" in its name, or a link in the folder's index, `_index.md` or this vault's own name for it. Improve that one instead of making a second.
 
 ## 2. Draft
 

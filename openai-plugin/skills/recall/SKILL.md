@@ -7,7 +7,7 @@ description: Finds and answers from the user's Engram notes, with the note paths
 
 ## 1. Search
 
-If you know the area, start there. Call `list_folder` on it: its index, `_index.md`, names the key notes. If the reply does not show one, try `read_notes` on that path. Then search with `folder` set. If you do not know the area, search wide.
+If you know the area, start there. Call `list_folder` on it: its index, `_index.md` or this vault's own name for it, names the key notes. If the reply does not show one, try `read_notes` on that path. Then search with `folder` set. If you do not know the area, search wide.
 
 Call `search_notes`. Leave out `vault_id` to search every vault.
 

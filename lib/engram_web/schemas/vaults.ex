@@ -11,6 +11,13 @@ defmodule EngramWeb.Schemas.Vault do
       name: %Schema{type: :string},
       slug: %Schema{type: :string, nullable: true},
       is_default: %Schema{type: :boolean},
+      index_name: %Schema{
+        type: :string,
+        nullable: true,
+        description:
+          "File name of the vault's index notes; `_index.md` until one is chosen. " <>
+            "Null where index notes are not available."
+      },
       created_at: %Schema{type: :string, format: :"date-time", nullable: true},
       encrypted: %Schema{
         type: :boolean,
@@ -124,7 +131,14 @@ defmodule EngramWeb.Schemas.UpdateVaultRequest do
     type: :object,
     properties: %{
       name: %Schema{type: :string},
-      is_default: %Schema{type: :boolean}
+      is_default: %Schema{type: :boolean},
+      index_name: %Schema{
+        type: :string,
+        nullable: true,
+        description:
+          "File name of the vault's index notes, at most 60 characters. `.md` is added. " <>
+            "Null or blank goes back to `_index.md`. Notes already there keep their name."
+      }
     },
     example: %{
       "name" => "Research (renamed)",

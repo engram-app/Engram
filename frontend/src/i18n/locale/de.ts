@@ -1369,11 +1369,15 @@ export default {
 	"Settings sections": "Einstellungen",
 	"Manage, create, and recover your vaults.":
 		"Verwalte, erstelle und stelle deine Vaults wieder her.",
-	"Rename failed": "Umbenennen fehlgeschlagen",
-	"Rename {name}": "{name} umbenennen",
+	"Index note name changed. Rename the index notes you already have to match.":
+		"Der Name der Index-Notiz wurde geändert. Benenne deine bestehenden Index-Notizen entsprechend um.",
+	"Could not save. Check the names.": "Speichern fehlgeschlagen. Überprüfe die Namen.",
+	"Index note name": "Name der Index-Notiz",
 	Default: "Standard",
+	"Index notes: {file}": "Index-Notizen: {file}",
 	"Set {name} as default": "{name} als Standard festlegen",
 	"Could not set default": "Standard konnte nicht festgelegt werden",
+	"Edit {name}": "Bearbeite {name}",
 	"Delete {name}": "{name} löschen",
 	"Vaults ({used} / {cap})": "Vaults ({used} / {cap})",
 	"Rename, set a default, or delete your vaults.":
@@ -1670,6 +1674,7 @@ export default {
 	"On this page": "Auf dieser Seite",
 	'Create "{page}"': 'Erstelle "{page}"',
 	"Couldn't render {filename}.": "Fehler beim Anzeigen von {filename}.",
+	"Rename {name}": "{name} umbenennen",
 	'A property named "{name}" already exists':
 		'Eine Eigenschaft mit dem Namen "{name}" existiert bereits',
 	frontmatter: "Frontmatter",

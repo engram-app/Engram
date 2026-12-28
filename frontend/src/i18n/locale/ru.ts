@@ -1435,11 +1435,15 @@ export default {
 	"Settings sections": "Разделы настроек",
 	"Manage, create, and recover your vaults.":
 		"Управляйте, создавайте и восстанавливайте свои хранилища.",
-	"Rename failed": "Переименование не удалось",
-	"Rename {name}": "Переименовать {name}",
+	"Index note name changed. Rename the index notes you already have to match.":
+		"Изменено имя заметки-индекса. Переименуйте существующие заметки-индексы, чтобы они соответствовали.",
+	"Could not save. Check the names.": "Не удалось сохранить. Проверьте имена.",
+	"Index note name": "Имя заметки-индекса",
 	Default: "По умолчанию",
+	"Index notes: {file}": "Заметки-индексы: {file}",
 	"Set {name} as default": "Установить {name} как хранилище по умолчанию",
 	"Could not set default": "Не удалось установить хранилище по умолчанию",
+	"Edit {name}": "Редактировать {name}",
 	"Delete {name}": "Удалить {name}",
 	"Vaults ({used} / {cap})": "Хранилища ({used} / {cap})",
 	"Rename, set a default, or delete your vaults.":
@@ -1769,6 +1773,7 @@ export default {
 	"On this page": "На этой странице",
 	'Create "{page}"': 'Создать "{page}"',
 	"Couldn't render {filename}.": "Не удалось отобразить {filename}.",
+	"Rename {name}": "Переименовать {name}",
 	'A property named "{name}" already exists': 'Свойство с именем "{name}" уже существует',
 	frontmatter: "метаданные",
 	reads: "читает",

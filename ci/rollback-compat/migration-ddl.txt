@@ -303,3 +303,8 @@
 20261226020000 CREATE POLICY tenant_isolation_plugin_refusals on public.plugin_refusals
 20261226020000 CREATE POLICY maintenance_all on public.plugin_refusals
 20261226020000 GRANT -
+
+# add_index_name_to_vaults_expand: two nullable columns, one ALTER, and the
+# cache trigger re-created to name them.
+20261228110000 ALTER TABLE public.vaults
+20261228110000 CREATE TRIGGER vaults_cache_notify_1 on public.vaults
