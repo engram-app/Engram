@@ -10,6 +10,7 @@ defmodule EngramWeb.AttachmentRefusal do
   """
 
   alias Engram.Attachments
+  alias EngramWeb.AttachmentsController
   alias EngramWeb.LimitResponse
   alias EngramWeb.Plugs.RotationLockCheck
 
@@ -67,6 +68,16 @@ defmodule EngramWeb.AttachmentRefusal do
 
   def reply(_user, {:missing_parts, missing}),
     do: {409, %{error: "missing_parts", missing: missing}, []}
+
+  # A stale `base_hash` (#2163), on every upload route: the notes 409's error
+  # key, carrying the live row so the client sees its hash.
+  def reply(_user, {:stale_base, att}),
+    do:
+      {409,
+       %{
+         error: "version_conflict",
+         server_attachment: AttachmentsController.serialize_metadata(att)
+       }, []}
 
   def reply(_user, {:storage, _reason}),
     do: {502, %{error: "failed to upload to storage backend"}, []}

@@ -42,6 +42,13 @@ reach an old one.
   single deletes, which already stamp it, so it is safe without the flag.
   `EngramWeb.AttachmentBatchDeleteTest` pins the stamping and, until #2361,
   the flag's absence.
+- `attachment_base_hash`: hardcoded `true`. Every attachment upload route
+  (`POST /attachments`, chunked complete, and per item in
+  `/attachment-uploads/complete`) checks an optional `base_hash` and answers
+  409 `version_conflict` with `server_attachment` (Engram-obsidian#662). It
+  ships with the behavior, not one release after: a server without the check
+  ignores the field and the last write wins, as it does without the flag, so
+  a request that reaches an old task during a deploy is no worse off.
 - `folder_ops`: hardcoded `true` in `EngramWeb.UserChannel.features/0`. The
   folder-op wire is always on since release Q2 and the `folder_ops` service
   flag key is gone (T1e), but plugins still read the feature

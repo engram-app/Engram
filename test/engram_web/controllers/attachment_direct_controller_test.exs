@@ -160,6 +160,51 @@ defmodule EngramWeb.AttachmentDirectControllerTest do
     assert %{"uploads" => [%{"status" => 200}]} = conn |> complete(file) |> json_response(200)
   end
 
+  # Engram-obsidian#662: the per-file answer is the single-request route's 409.
+  test "a stale base_hash is a per-file 409 version_conflict", %{conn: conn} do
+    single = fn bytes, extra ->
+      post(
+        conn,
+        "/api/attachments",
+        Map.merge(%{path: "a.png", content_base64: Base.encode64(bytes), mtime: 1.0}, extra)
+      )
+    end
+
+    %{"attachment" => %{"content_hash" => h1}} = "v1" |> single.(%{}) |> json_response(200)
+    %{"attachment" => %{"content_hash" => h2}} = "v2" |> single.(%{}) |> json_response(200)
+    whole = "v3" |> single.(%{base_hash: h1}) |> json_response(409)
+
+    stale = sealed("v3")
+    fresh = sealed("other")
+
+    %{"uploads" => sessions} =
+      conn |> start([item(stale, "a.png"), item(fresh, "b.png")]) |> json_response(200)
+
+    for {%{"urls" => [%{"url" => url}]}, file} <- Enum.zip(sessions, [stale, fresh]),
+        do: {:ok, _} = InMemory.put_presigned(url, hd(file.parts))
+
+    uploads =
+      for {file, extra} <- [{stale, %{base_hash: h1}}, {fresh, %{}}],
+          do:
+            Map.merge(
+              %{upload_id: file.id, plaintext_digest: Base.encode64(file.digest)},
+              extra
+            )
+
+    assert %{"uploads" => [conflict, ok]} =
+             conn
+             |> post("/api/attachment-uploads/complete", %{uploads: uploads})
+             |> json_response(200)
+
+    assert conflict["error"] == "version_conflict"
+    assert conflict["server_attachment"]["content_hash"] == h2
+    assert conflict["server_attachment"]["path"] == "a.png"
+    assert conflict == Map.merge(whole, %{"status" => 409, "upload_id" => stale.id})
+    # One stale file does not hold back the rest of the batch.
+    assert ok["status"] == 200
+    assert conn |> get("/api/attachments/a.png?raw=1") |> response(200) == "v2"
+  end
+
   test "per-file refusals carry their status and no URL", %{conn: conn, user: user} do
     insert(:user_limit_override, user: user, key: "attachment_bytes_cap", value: %{"v" => 10})
     big = sealed(String.duplicate("a", 100))
