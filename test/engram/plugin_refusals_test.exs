@@ -51,6 +51,13 @@ defmodule Engram.PluginRefusalsTest do
     for %{msg: {:string, "plugin update email due"}, meta: meta} <- events, do: meta
   end
 
+  defp queued_floors do
+    [worker: PluginUpdateEmail]
+    |> all_enqueued()
+    |> Enum.map(& &1.args["floor"])
+    |> Enum.sort()
+  end
+
   test "one row per user and floor, from the first refusal to the last" do
     user = insert(:user)
     refuse(user, 0)
@@ -83,44 +90,72 @@ defmodule Engram.PluginRefusalsTest do
     user = insert(:user)
     refuse(user, 0)
 
-    assert [] = due_lines(fn -> refuse(user, 23) end)
-    assert [meta] = due_lines(fn -> refuse(user, 24) end)
+    assert [] = due_lines(fn -> refuse(user, 71) end)
+    assert [meta] = due_lines(fn -> refuse(user, 72) end)
     assert %{user_id: id, sending: false, min_version: @floor, plugin_version: "1.30.0"} = meta
     assert id == user.id
-    assert [] = due_lines(fn -> refuse(user, 25) end)
+    assert [] = due_lines(fn -> refuse(user, 73) end)
 
     refute_enqueued(worker: PluginUpdateEmail)
     assert [%{email_queued_at: nil, due_at: %DateTime{}}] = rows(user)
   end
 
-  test "on: queued at the first refusal a day later, once per floor" do
+  test "on: queued at the first refusal three days later, once per floor" do
     ServiceConfig.put_override(:plugin_update_email, true)
     user = insert(:user)
 
     refuse(user, 0)
-    refuse(user, 23)
+    refuse(user, 71)
     refute_enqueued(worker: PluginUpdateEmail)
 
-    for h <- [24, 25, 90], do: refuse(user, h)
-    assert [_] = all_enqueued(worker: PluginUpdateEmail)
+    for h <- [72, 73, 72 + 100 * 24], do: refuse(user, h)
+    assert ["1.43.0"] = queued_floors()
+  end
 
-    for h <- [91, 116], do: refuse(user, h, "1.50.0")
+  test "a raised floor mails the same user again only 90 days after the last email" do
+    ServiceConfig.put_override(:plugin_update_email, true)
+    [user, other] = insert_pair(:user)
+    refuse(user, 0)
+    refuse(user, 72)
 
-    assert ["1.43.0", "1.50.0"] =
-             [worker: PluginUpdateEmail]
-             |> all_enqueued()
-             |> Enum.map(& &1.args["floor"])
-             |> Enum.sort()
+    # Refused by the new floor for over three days, but mailed too recently.
+    refuse(user, 100, "1.50.0")
+    assert [] = due_lines(fn -> refuse(user, 72 + 90 * 24 - 1, "1.50.0") end)
+    assert ["1.43.0"] = queued_floors()
+
+    # The limit is per user.
+    refuse(other, 100, "1.50.0")
+    refuse(other, 172, "1.50.0")
+    assert ["1.43.0", "1.50.0"] = queued_floors()
+
+    assert [%{sending: true}] =
+             due_lines(fn -> refuse(user, 72 + 90 * 24, "1.50.0") end)
+
+    assert ["1.43.0", "1.50.0", "1.50.0"] = queued_floors()
+  end
+
+  test "an email that was never sent does not use up the 90 days" do
+    ServiceConfig.put_override(:plugin_update_email, true)
+    user = insert(:user)
+    refuse(user, 0, "1.36.0")
+    refuse(user, 72, "1.36.0")
+
+    # The floor moved before the job ran, so it sends nothing.
+    assert :ok = perform_job(PluginUpdateEmail, %{user_id: user.id, floor: "1.36.0"})
+
+    refuse(user, 100)
+    refuse(user, 172)
+    assert_enqueued(worker: PluginUpdateEmail, args: %{user_id: user.id, floor: @floor})
   end
 
   test "turned on later, a user who is still refused is mailed" do
     user = insert(:user)
     refuse(user, 0)
-    refuse(user, 24)
+    refuse(user, 72)
     refute_enqueued(worker: PluginUpdateEmail)
 
     ServiceConfig.put_override(:plugin_update_email, true)
-    refuse(user, 30)
+    refuse(user, 78)
     assert_enqueued(worker: PluginUpdateEmail, args: %{user_id: user.id, floor: @floor})
   end
 

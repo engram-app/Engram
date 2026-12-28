@@ -1,7 +1,7 @@
 defmodule Engram.PluginRefusals do
   @moduledoc """
   Remembers who is refused for an old plugin, and emails them once when it has
-  gone on for a day (#3373). Plugins older than 1.37 retry forever and tell the
+  gone on for three days (#3373). Plugins older than 1.37 retry forever and tell the
   user little or nothing, so only the server can.
 
   Both refusal seams call `record/2`: `EngramWeb.Plugs.RequirePluginVersion`
@@ -14,10 +14,13 @@ defmodule Engram.PluginRefusals do
 
   ## When the email goes out
 
-  A refusal at least 24 hours after the first one is the trigger, so a user
+  A refusal at least three days after the first one is the trigger, so a user
   who updated is never mailed: there is no later refusal, and no sweep that
   could guess. The row lock of the upsert makes it once per user and floor
   across nodes, and the job is inserted in the same transaction.
+
+  Raising the floor starts a new row, so a user is also mailed at most once in
+  90 days whatever the floor. One still refused when that ends is mailed then.
 
   ## The flag
 
@@ -40,7 +43,8 @@ defmodule Engram.PluginRefusals do
   require Logger
 
   @record_window_ms :timer.hours(1)
-  @due_after_s 24 * 3600
+  @due_after_s 3 * 24 * 3600
+  @email_gap_s 90 * 24 * 3600
 
   @doc "Whether the email is sent (`plugin_update_email`, default off)."
   @spec sending?() :: boolean()
@@ -71,6 +75,21 @@ defmodule Engram.PluginRefusals do
     e -> failed(Metadata.safe_reason(e))
   catch
     kind, reason -> failed("#{kind}: #{Metadata.safe_exit_reason(reason)}")
+  end
+
+  @doc """
+  Gives back the claim of an email that was not sent, so it does not count
+  toward the 90 days. Never call it after a send was tried: a lost reply may
+  hide a delivered email.
+  """
+  @spec release(Ecto.UUID.t(), String.t()) :: :ok
+  def release(user_id, floor) do
+    Repo.with_tenant!(user_id, fn ->
+      from(r in Refusal, where: r.user_id == ^user_id and r.floor == ^floor)
+      |> Repo.update_all(set: [email_queued_at: nil])
+    end)
+
+    :ok
   end
 
   defp failed(reason) do
@@ -113,6 +132,17 @@ defmodule Engram.PluginRefusals do
   defp due(%Refusal{due_at: %DateTime{}}, _now, false), do: :ok
 
   defp due(row, now, sending?) do
+    if emailed_recently?(row.user_id, now), do: :ok, else: claim(row, now, sending?)
+  end
+
+  # At most one row per floor the user was ever refused by.
+  defp emailed_recently?(user_id, now) do
+    since = DateTime.add(now, -@email_gap_s)
+
+    Repo.exists?(from r in Refusal, where: r.user_id == ^user_id and r.email_queued_at > ^since)
+  end
+
+  defp claim(row, now, sending?) do
     _ = if sending?, do: PluginUpdateEmail.enqueue!(row.user_id, row.floor)
 
     {1, _} =
