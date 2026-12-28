@@ -1697,11 +1697,14 @@ export interface BillingConfig extends PaddleClientConfig {
 export type BillingCadence = "monthly" | "annual";
 
 /** Paddle.js boot config without a session: /pay opens checkout from Paddle
- *  email links, which land in fresh, often logged-out tabs. */
-export function usePaddleClientConfig() {
+ *  email links, which land in fresh, often logged-out tabs. The server answers
+ *  409 for a checkout that would start a second subscription. Null: no fetch. */
+export function usePaddleClientConfig(transactionId: string | null) {
 	return useQuery({
-		queryKey: ["billing", "paddle-client"],
-		queryFn: () => api.get<PaddleClientConfig>("/billing/paddle-client"),
+		queryKey: ["billing", "paddle-client", transactionId],
+		queryFn: () =>
+			api.get<PaddleClientConfig>(`/billing/paddle-client?transaction_id=${transactionId}`),
+		enabled: transactionId !== null,
 		staleTime: Number.POSITIVE_INFINITY,
 		retry: false,
 	});

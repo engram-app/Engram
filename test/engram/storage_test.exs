@@ -54,10 +54,44 @@ defmodule Engram.StorageTest do
     end
   end
 
+  describe "key_user_id/1" do
+    @uid "11111111-1111-1111-1111-111111111111"
+
+    test "reads the id back from every prefix and key of a user" do
+      id = "33333333-3333-3333-3333-333333333333"
+
+      keys =
+        Storage.user_prefixes(@uid) ++
+          [
+            Storage.object_key(@uid, id, id),
+            Storage.revision_key(@uid, id, id, id),
+            Storage.export_key(@uid, id, id, 1, 1)
+          ]
+
+      for key <- keys, do: assert(Storage.key_user_id(key) == @uid, key)
+    end
+
+    # The orphan sweep deletes what this names, and `user_prefixes/1` raises
+    # on an id it would not accept.
+    test "is nil for a key that is no user's" do
+      for key <- [
+            "",
+            "exports/",
+            "revisions/notauuid/x",
+            "mcp-widget/a.js",
+            "aaaaaaaaaaaaaaaa/x",
+            "other/#{@uid}/x",
+            @uid,
+            @uid <> "0/x"
+          ],
+          do: assert(Storage.key_user_id(key) == nil, key)
+    end
+  end
+
   describe "delete_user_blobs/2" do
     @uid "11111111-1111-1111-1111-111111111111"
 
-    test "wipes every prefix, the <user_id>/ one the orphan sweep finds users by last" do
+    test "wipes every prefix, <user_id>/ last" do
       test_pid = self()
 
       delete = fn prefix ->
@@ -77,8 +111,7 @@ defmodule Engram.StorageTest do
       assert List.last(deleted) == "#{@uid}/"
     end
 
-    # The sweep only discovers a departed user through `<user_id>/`. Deleting
-    # it while `revisions/<user_id>/` failed would orphan those blobs forever.
+    # A failed prefix stops the wipe, so what is left still names the user.
     test "keeps <user_id>/ when another prefix fails, so the sweep can retry" do
       test_pid = self()
 

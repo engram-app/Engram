@@ -1623,7 +1623,7 @@ defmodule Engram.BillingTest do
     end
 
     # Paddle's lock errors say "wait, then try again" (409 renewal/processing/
-    # consent lock, 400 pending changes): they must stay retryable, and the
+    # consent lock, 400 pending refund): they must stay retryable, and the
     # follow-up read is skipped since its answer would only say "active".
     test "a Paddle lock error on the refund cancel stays transient" do
       user = insert(:user)
@@ -1633,7 +1633,6 @@ defmodule Engram.BillingTest do
             {409, "subscription_locked_renewal"},
             {409, "subscription_locked_processing"},
             {409, "subscription_locked_consent_review_period"},
-            {400, "subscription_locked_pending_changes"},
             {400, "subscription_outstanding_pending_refund"},
             {409, nil}
           ] do
@@ -1653,6 +1652,157 @@ defmodule Engram.BillingTest do
                  )
       end
     end
+
+    # #2220 reports this lock on a refund cancel, and waiting never lifts it.
+    # Paddle documents that an immediate cancel replaces a scheduled change, so
+    # this is a fallback, not proven against Paddle.
+    test "a refund on a subscription with a scheduled cancel clears it, then cancels" do
+      user = insert(:user)
+      insert(:subscription, user: user, paddle_subscription_id: "sub_sched", status: "active")
+      paddle = locked_until_cleared("sub_sched", {:ok, %{}}, {:ok, canceled_entity("sub_sched")})
+
+      assert {:ok, %Subscription{status: "canceled"}} = redeliver_refund("sub_sched")
+
+      assert [{:cancel, first}, :clear, {:cancel, second}] = paddle_calls(paddle)
+      # Under the same key Paddle could replay the lock error it answered.
+      refute first == second
+      assert Billing.tier(Engram.Repo.reload!(user, skip_tenant_check: true)) == :free
+    end
+
+    # The scheduled cancel may be gone by now, so the webhook must be retried,
+    # and the cancel is put back in case the retries run out.
+    test "a refund cancel that fails after the clear stays transient and is rescheduled" do
+      lock = {:error, {:paddle_error, 400, pending_changes()}}
+      down = {:error, :timeout}
+      insert(:subscription, user: insert(:user), paddle_subscription_id: "sub_sched2")
+
+      for {clear, cancel} <- [{down, nil}, {{:ok, %{}}, lock}, {{:ok, %{}}, down}] do
+        paddle = locked_until_cleared("sub_sched2", clear, cancel)
+
+        assert {:error, {:adjustment_cancel_failed, _}} = redeliver_refund("sub_sched2")
+        assert List.last(paddle_calls(paddle)) == :reschedule
+        assert renewal_stopped?(paddle)
+      end
+    end
+
+    # Acked, not retried: Paddle will never accept the immediate cancel. The
+    # customer's own scheduled cancel must survive, or they are charged again.
+    test "a permanent refusal after the clear keeps the period-end cancel, on every delivery" do
+      insert(:subscription, user: insert(:user), paddle_subscription_id: "sub_keep")
+      paddle = locked_until_cleared("sub_keep", {:ok, %{}}, {:error, {:paddle_error, 422, %{}}})
+
+      for delivery <- 1..2 do
+        assert {:error, {:adjustment_cancel_rejected, 422}} = redeliver_refund("sub_keep")
+        assert renewal_stopped?(paddle)
+
+        assert [{:cancel, _}, :clear, {:cancel, _}, :reschedule] =
+                 paddle |> paddle_calls() |> Enum.drop(4 * (delivery - 1))
+      end
+    end
+
+    # The retry finds no lock, only the refusal: it must still see that nothing
+    # stops the renewal, and schedule the cancel then.
+    test "a failed reschedule is logged and retried, and the retry reschedules" do
+      insert(:subscription, user: insert(:user), paddle_subscription_id: "sub_lost")
+
+      paddle =
+        locked_until_cleared(
+          "sub_lost",
+          {:ok, %{}},
+          {:error, {:paddle_error, 422, %{}}},
+          [{:error, :timeout}, {:error, {:paddle_error, 500, %{}}}, {:ok, %{}}]
+        )
+
+      for _ <- 1..2 do
+        log =
+          ExUnit.CaptureLog.capture_log(fn ->
+            assert {:error, {:adjustment_cancel_failed, _}} = redeliver_refund("sub_lost")
+          end)
+
+        assert log =~ "[error]"
+        assert log =~ "paddle_period_end_cancel_failed"
+        refute renewal_stopped?(paddle)
+      end
+
+      assert {:error, {:adjustment_cancel_rejected, 422}} = redeliver_refund("sub_lost")
+      assert renewal_stopped?(paddle)
+    end
+
+    # A second delivery ended it between our clear and our cancel.
+    test "a subscription canceled meanwhile is applied, not reported as a lost cancel" do
+      insert(:subscription, user: insert(:user), paddle_subscription_id: "sub_raced")
+      gone = %{"error" => %{"code" => "subscription_is_canceled_action_invalid"}}
+      refused = {:error, {:paddle_error, 400, gone}}
+      locked_until_cleared("sub_raced", {:ok, %{}}, refused, [refused])
+
+      stub(Engram.Paddle.ClientMock, :get_subscription, fn "sub_raced" ->
+        {:ok, canceled_entity("sub_raced")}
+      end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:ok, %Subscription{status: "canceled"}} = redeliver_refund("sub_raced")
+        end)
+
+      refute log =~ "paddle_period_end_cancel_failed"
+    end
+
+    defp pending_changes, do: %{"error" => %{"code" => "subscription_locked_pending_changes"}}
+
+    defp redeliver_refund(sub_id) do
+      expect_history(sub_id)
+      Billing.upsert_from_paddle_event(refund_event("adjustment.updated", sub_id, %{}))
+    end
+
+    # A subscription with a cancel scheduled: Paddle refuses the immediate
+    # cancel until that is removed. `clear` answers the removal, `cancel` the
+    # immediate cancel after it, `reschedule` each period-end cancel in turn.
+    defp locked_until_cleared(sub_id, clear, cancel, reschedule \\ []) do
+      {:ok, paddle} =
+        Agent.start_link(fn -> %{scheduled?: true, reschedule: reschedule, calls: []} end)
+
+      called = fn call -> Agent.update(paddle, &%{&1 | calls: [call | &1.calls]}) end
+
+      schedule = fn answer, value ->
+        if match?({:ok, _}, answer), do: Agent.update(paddle, &%{&1 | scheduled?: value})
+        answer
+      end
+
+      stub(Engram.Paddle.ClientMock, :cancel_subscription, fn
+        ^sub_id, :immediately, opts ->
+          called.({:cancel, opts[:idempotency_key]})
+
+          if renewal_stopped?(paddle),
+            do: {:error, {:paddle_error, 400, pending_changes()}},
+            else: cancel
+
+        ^sub_id, :next_billing_period, _opts ->
+          called.(:reschedule)
+
+          paddle
+          |> Agent.get_and_update(fn state ->
+            {answer, rest} = List.pop_at(state.reschedule, 0, {:ok, %{}})
+            {answer, %{state | reschedule: rest}}
+          end)
+          |> schedule.(true)
+      end)
+
+      stub(Engram.Paddle.ClientMock, :update_subscription, fn ^sub_id, [], opts ->
+        assert Keyword.fetch!(opts, :scheduled_change) == nil
+        called.(:clear)
+        schedule.(clear, false)
+      end)
+
+      stub(Engram.Paddle.ClientMock, :get_subscription, fn ^sub_id ->
+        change = if renewal_stopped?(paddle), do: %{"action" => "cancel"}
+        {:ok, %{"id" => sub_id, "status" => "active", "scheduled_change" => change}}
+      end)
+
+      paddle
+    end
+
+    defp paddle_calls(paddle), do: paddle |> Agent.get(& &1.calls) |> Enum.reverse()
+    defp renewal_stopped?(paddle), do: Agent.get(paddle, & &1.scheduled?)
 
     test "a failed follow-up read after a 4xx on the refund cancel stays transient" do
       user = insert(:user)
@@ -1680,8 +1830,13 @@ defmodule Engram.BillingTest do
 
       expect_history("sub_4xx_2")
 
-      expect(Engram.Paddle.ClientMock, :cancel_subscription, fn _, _, _ ->
+      expect(Engram.Paddle.ClientMock, :cancel_subscription, fn _, :immediately, _ ->
         {:error, {:paddle_error, 422, %{}}}
+      end)
+
+      # Nothing is scheduled at Paddle, so the plan would renew after a refund.
+      expect(Engram.Paddle.ClientMock, :cancel_subscription, fn _, :next_billing_period, _ ->
+        {:ok, %{}}
       end)
 
       expect(Engram.Paddle.ClientMock, :get_subscription, fn "sub_4xx_2" ->

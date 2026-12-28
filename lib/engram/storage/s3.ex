@@ -229,24 +229,40 @@ defmodule Engram.Storage.S3 do
 
   @impl true
   def list_user_prefixes do
-    case ExAws.S3.list_objects(bucket(), delimiter: "/") |> ExAws.request() do
-      {:ok, %{body: %{common_prefixes: prefixes}}} ->
-        ids =
-          prefixes
-          |> Enum.map(& &1.prefix)
-          |> Enum.flat_map(&parse_user_id_from_prefix/1)
-
-        {:ok, ids}
-
-      {:error, reason} ->
-        {:error, reason}
+    Engram.Storage.user_roots()
+    |> Enum.reduce_while({:ok, MapSet.new()}, fn root, {:ok, ids} ->
+      case collect_user_ids(root, "", ids) do
+        {:ok, _ids} = ok -> {:cont, ok}
+        {:error, _reason} = error -> {:halt, error}
+      end
+    end)
+    |> case do
+      {:ok, ids} -> {:ok, MapSet.to_list(ids)}
+      {:error, _reason} = error -> error
     end
   end
 
-  defp parse_user_id_from_prefix(prefix) do
-    case Ecto.UUID.cast(String.trim_trailing(prefix, "/")) do
-      {:ok, id} -> [id]
-      :error -> []
+  # One root, a page of up to 1,000 prefixes at a time, keeping only the ids.
+  # A failed page fails the whole list: the orphan sweep deletes by it.
+  defp collect_user_ids(root, marker, ids) do
+    opts =
+      [delimiter: "/", prefix: root, marker: marker]
+      |> Enum.reject(fn {_name, value} -> value == "" end)
+
+    with {:ok, %{body: body}} <- ExAws.S3.list_objects(bucket(), opts) |> ExAws.request() do
+      ids =
+        for %{prefix: prefix} <- body.common_prefixes,
+            id = Engram.Storage.key_user_id(prefix),
+            into: ids,
+            do: id
+
+      cond do
+        body.is_truncated != "true" -> {:ok, ids}
+        # S3 lists in key order, so a marker that is not past the last one
+        # (or is absent) would read the same page forever.
+        body.next_marker > marker -> collect_user_ids(root, body.next_marker, ids)
+        true -> {:error, :listing_did_not_advance}
+      end
     end
   end
 

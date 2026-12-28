@@ -147,6 +147,46 @@ defmodule EngramWeb.Plugs.RateLimitTest do
     end
   end
 
+  # The router decodes a path and drops empty segments before it matches, so
+  # every spelling below runs the same action and must draw from its bucket.
+  describe "one bucket per route, however its path is written" do
+    setup do
+      Application.delete_env(:engram, :rate_limit_override)
+      EngramWeb.RateLimiter.reset_buckets!()
+      :ok
+    end
+
+    defp spelling(path, i) do
+      [last | rest] = path |> String.split("/", trim: true) |> Enum.reverse()
+      <<first, tail::binary>> = last
+      encoded = "%" <> Base.encode16(<<first>>) <> tail
+      last = if rem(i, 2) == 0, do: encoded, else: last
+
+      "/" <>
+        Enum.join(Enum.reverse(rest), String.duplicate("/", i)) <>
+        "/" <> last <> String.duplicate("/", i)
+    end
+
+    # Shipped limits of RateLimit, DeviceAuthRateLimit and OAuthRateLimit.
+    for {method, path, limit} <- [
+          {:get, "/api/billing/paddle-client", 10},
+          {:post, "/api/upload-links/redeem", 10},
+          {:post, "/api/auth/password/reset", 10},
+          {:post, "/api/auth/device/token", 30},
+          {:post, "/oauth/register", 60}
+        ] do
+      test "#{method} #{path}" do
+        send_as = fn i ->
+          params = Map.put(@body, :device_code, "fake_code")
+          dispatch(build_conn(), @endpoint, unquote(method), spelling(unquote(path), i), params)
+        end
+
+        for i <- 1..unquote(limit), do: refute(send_as.(i).status == 429)
+        assert send_as.(unquote(limit) + 1).status == 429
+      end
+    end
+  end
+
   describe "rate limit buckets are per-path" do
     test "exhausting device start limit does not affect token poll" do
       for _ <- 1..(@test_limit + 1) do

@@ -94,6 +94,24 @@ defmodule EngramWeb.RequestMetaTest do
     end
   end
 
+  describe "matched_route/1" do
+    defp routed(path),
+      do: Plug.Test.conn(:get, path) |> Plug.Conn.put_private(:phoenix_router, EngramWeb.Router)
+
+    test "is the pattern, so neither a parameter nor a spelling changes it" do
+      for path <- ~w(/api/oauth/clients/a /api/oauth/clients/b /api//oauth/%63lients/c/) do
+        assert RequestMeta.matched_route(routed(path)) == "/api/oauth/clients/:client_id"
+        assert RequestMeta.log_route(routed(path)) == "EngramWeb.OAuthClientsController#show"
+      end
+    end
+
+    # The logger runs on the 400 the router answers for one of these.
+    test "a path that does not decode never raises" do
+      assert RequestMeta.log_route(routed("/api/%zz")) == nil
+      assert RequestMeta.matched_route(routed("/api/%zz")) == "/api/%zz"
+    end
+  end
+
   defp mcp_assigns(extra) do
     %{
       current_auth_method: :internal_jwt,

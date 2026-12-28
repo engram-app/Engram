@@ -248,7 +248,34 @@ defmodule EngramWeb.BillingController do
   @doc """
   Public Paddle.js boot config (client-side token + environment) for the
   logged-out `/pay` page. 404 when billing is off (self-host).
+
+  `/pay` names its `transaction_id`, and gets no token for a checkout that
+  would start a second subscription (`Billing.check_payment_link/1`): Paddle.js
+  opens the link's transaction as soon as it boots.
   """
+  def paddle_client(conn, %{"transaction_id" => transaction_id}) do
+    with_billing(conn, fn ->
+      case Billing.check_payment_link(transaction_id) do
+        :ok ->
+          json(conn, paddle_client_config())
+
+        {:error, :invalid_id} ->
+          conn |> put_status(400) |> json(%{error: "invalid transaction id"})
+
+        {:error, :subscription_exists} ->
+          conn |> put_status(409) |> json(%{error: "subscription_exists"})
+
+        # No `retry-after`: the web client would wait it out behind the loading
+        # view. The page says to try again in a moment instead.
+        {:error, {:rate_limited, _retry_after_ms}} ->
+          Halt.json(conn, 429, %{error: "rate_limited"})
+
+        {:error, reason} ->
+          paddle_error(conn, reason)
+      end
+    end)
+  end
+
   def paddle_client(conn, _params) do
     with_billing(conn, fn -> json(conn, paddle_client_config()) end)
   end

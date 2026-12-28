@@ -71,10 +71,20 @@ defmodule Engram.Paddle.Client.HTTP do
 
   @impl true
   def get_transaction(transaction_id) when is_binary(transaction_id) do
-    request(:get, "/transactions/" <> transaction_id, "transaction", fn
-      %Req.Response{status: 200, body: %{"data" => data}} -> {:ok, data}
-      _ -> :error
-    end)
+    request(
+      :get,
+      "/transactions/" <> transaction_id,
+      "transaction",
+      fn
+        %Req.Response{status: 200, body: %{"data" => data}} -> {:ok, data}
+        _ -> :error
+      end,
+      # A buyer waits for this read and has a "Try again" button. Req's retries
+      # would hold the page and spend the shared Paddle quota up to four times.
+      retry: false,
+      receive_timeout: 5_000,
+      connect_options: [timeout: 3_000]
+    )
   end
 
   @impl true
@@ -301,8 +311,10 @@ defmodule Engram.Paddle.Client.HTTP do
         end
 
       req_opts =
-        [headers: req_headers, receive_timeout: 10_000] ++
-          Keyword.take(opts, [:json, :params])
+        Keyword.merge(
+          [headers: req_headers, receive_timeout: 10_000],
+          Keyword.take(opts, [:json, :params, :retry, :receive_timeout, :connect_options])
+        )
 
       case do_req(verb, url, req_opts) do
         {:ok, %Req.Response{status: status, body: body} = resp} ->
