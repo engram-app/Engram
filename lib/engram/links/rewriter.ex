@@ -45,7 +45,16 @@ defmodule Engram.Links.Rewriter do
   JSON is never written over the board, so whatever else people do on it at
   that moment stays; a card they are editing keeps THEIR version
   (`CrdtBridge.yielding_doc/0`), and the extraction their edit triggers queues
-  the repair.
+  the repair. Two accepted limits, as a card is one value in the CRDT map (the
+  text of a markdown note merges, so it has neither):
+
+    * The repair reaches back 10 minutes, and only to the newest rename of a
+      file with that basename. A card edited offline and synced later, or after
+      a second such rename, keeps the old path until someone fixes it.
+    * A card deleted offline that the rename rewrote comes back when the device
+      syncs: a map delete removes only the value it saw. Any other edit of the
+      card at that moment does the same. A card the rename does not touch stays
+      deleted.
 
   Occurrence membership is decided by `Links.pre_rename_winner?/4`
   (pre-rename candidate reconstruction, prefetched once per walk via
@@ -57,7 +66,7 @@ defmodule Engram.Links.Rewriter do
 
   alias Engram.Attachments.Attachment
   alias Engram.Attachments.Location, as: AttLocation
-  alias Engram.{Crypto, Repo}
+  alias Engram.{Casefold, Crypto, Repo}
   alias Engram.Crypto.HMAC
   alias Engram.Links
   alias Engram.Links.{CanvasLinks, LinkAge}
@@ -179,34 +188,42 @@ defmodule Engram.Links.Rewriter do
   # nobody has taken the old name since (a note typed offline that arrives
   # late); once another row holds or held it, they stay as typed.
   defp by_age(winners, occurrences, user, candidates, target) do
-    older = among(winners, older_only(occurrences, user, target))
-    newer = length(winners) - length(older)
-
-    cond do
-      newer == 0 ->
+    case split_among(winners, older_only(occurrences, user, target)) do
+      {_all, []} ->
         winners
 
-      name_taken?(candidates, target) ->
-        :ok = report_reused_name(newer, target)
-        older
-
-      true ->
-        free = %{target | older_links: target.free_links}
-        among(winners, older_only(occurrences, user, free))
+      {older, newer} ->
+        {taken, free} = Enum.split_with(newer, name_taken(candidates, target))
+        if taken != [], do: :ok = report_reused_name(length(taken), target)
+        older ++ free_only(free, occurrences, user, target)
     end
   end
 
-  # `winners` that are also in `eligible`, in order.
-  defp among(winners, eligible) do
-    starts = MapSet.new(eligible, & &1.target_start)
-    Enum.filter(winners, &MapSet.member?(starts, &1.target_start))
+  defp free_only([], _occurrences, _user, _target), do: []
+
+  defp free_only(links, occurrences, user, target) do
+    eligible = older_only(occurrences, user, %{target | older_links: target.free_links})
+    links |> split_among(eligible) |> elem(0)
   end
 
-  # Held now (the candidate sets have it), or taken and freed since the rename.
-  defp name_taken?(candidates, target) do
-    holders = candidates.notes.sorted ++ candidates.attachments.sorted
+  # `links` that are also in `eligible`, and the rest, each in order.
+  defp split_among(links, eligible) do
+    starts = MapSet.new(eligible, & &1.target_start)
+    Enum.split_with(links, &MapSet.member?(starts, &1.target_start))
+  end
 
-    Enum.any?(holders, fn {id, _path} -> id != target.id end) or target.taken_since.()
+  # `fn link -> taken?`: held now by another row (the candidate sets have it), or
+  # taken and freed since the rename. Any row of that basename holds a name; a
+  # file card means one path, so only a row at that path holds it.
+  defp name_taken(candidates, target) do
+    holders = candidates.notes.sorted ++ candidates.attachments.sorted
+    others = for {id, path} <- holders, id != target.id, do: Casefold.downcase(path)
+    path_held? = Casefold.downcase(target.old_path) in others
+
+    fn
+      %{form: :file} -> path_held? or target.taken_since.()
+      _link -> others != [] or target.taken_since.()
+    end
   end
 
   # A rename job's target carries the note's `:older_links`; without it (a

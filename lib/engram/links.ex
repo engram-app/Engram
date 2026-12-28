@@ -444,7 +444,9 @@ defmodule Engram.Links do
 
   @doc """
   The `target_basename_hmac`s among `hmacs` that some link in `parsed`
-  names without resolving: the danglers a recent rename may explain.
+  names without resolving: the danglers a recent rename may explain. A canvas
+  file card (`form: :file`) is its exact path, letter case included, so it
+  dangles when no file is there, even if its name finds one elsewhere.
   """
   @spec dangling_basenames(map(), map(), [map()], [binary()]) :: [binary()]
   def dangling_basenames(_user, _vault, _parsed, []), do: []
@@ -460,13 +462,25 @@ defmodule Engram.Links do
           hmac = Crypto.hmac_field(filter_key, basename_key(p.target)),
           MapSet.member?(wanted, hmac),
           uniq: true,
-          do: {hmac, p.target}
+          do: {hmac, p.target, p[:form]}
 
     Repo.with_tenant!(user.id, fn ->
-      candidates = target_candidates(user, vault.id, targets, dek)
+      names = Enum.map(targets, fn {hmac, target, _form} -> {hmac, target} end)
+      candidates = target_candidates(user, vault.id, names, dek)
 
-      for {hmac, target} <- targets,
-          resolve_prefetched(candidates, hmac, target) == :dangling,
+      paths =
+        for by_hmac <- [candidates.notes, candidates.attachments],
+            {_id, path} <- candidate_paths(by_hmac),
+            into: MapSet.new(),
+            do: path
+
+      dangling? = fn
+        _hmac, path, :file -> not MapSet.member?(paths, path)
+        hmac, target, _form -> resolve_prefetched(candidates, hmac, target) == :dangling
+      end
+
+      for {hmac, target, form} <- targets,
+          dangling?.(hmac, target, form),
           uniq: true,
           do: hmac
     end)

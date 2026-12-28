@@ -8,6 +8,10 @@ defmodule Engram.Links.CanvasLinks do
   path (`form: :file`, stored as an embed; its `subpath` is the anchor). Group
   and edge labels are plain text in Obsidian, so nothing in them is a link.
 
+  Accepted: links and backlinks are read by name, so a card whose file is gone
+  can show as linked to another file of that name, where Obsidian shows it
+  missing. A rename never goes by that (`Rewriter`, `Links.dangling_basenames/4`).
+
   Every link field gets a range of its own (`base`) on one running offset, so
   `position` is unique over the board (the key of `note_links`) and a planned
   edit maps back to its card. The offsets mean nothing in the stored JSON.

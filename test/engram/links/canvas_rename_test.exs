@@ -7,12 +7,19 @@ defmodule Engram.Links.CanvasRenameTest do
   use Engram.DataCase, async: false
   use Oban.Testing, repo: Engram.Repo
 
+  import Ecto.Query, only: [from: 2]
+
   alias Ecto.Adapters.SQL.Sandbox
   alias Engram.{Attachments, Fixtures, Folders, Links, Notes, Vaults}
   alias Engram.Links.Rewriter
   alias Engram.Notes.{CrdtBridge, CrdtPersistence, CrdtRegistry}
   alias Engram.Workers.{ExtractNoteLinks, RewriteNoteLinks}
   alias Yex.Sync.SharedDoc
+
+  # A device's client id at its hardest: one above the highest id the rewrite
+  # may draw (`CrdtBridge.yielding_doc/0`), so a rewrite that drew from the full
+  # range would beat it nearly every time.
+  @device_id 0x10_0001
 
   setup do
     tenant!()
@@ -47,7 +54,8 @@ defmodule Engram.Links.CanvasRenameTest do
   defp extract!(%{user: user}, note),
     do: assert(:ok = perform_job(ExtractNoteLinks, %{note_id: note.id, user_id: user.id}))
 
-  # Every rewrite the rename enqueued, its sweep and repairs included.
+  # Every rewrite the rename enqueued, its sweep and repairs included. The rows
+  # stay, completed as Oban leaves them: the repair finds a rename by its row.
   defp settle! do
     case all_enqueued(worker: RewriteNoteLinks) do
       [] ->
@@ -56,11 +64,17 @@ defmodule Engram.Links.CanvasRenameTest do
       jobs ->
         for job <- jobs do
           assert :ok = perform_job(RewriteNoteLinks, job.args)
-          Repo.delete!(job)
+          complete!(job.id)
         end
 
         settle!()
     end
+  end
+
+  defp complete!(job_id) do
+    Repo.update_all(from(j in Oban.Job, where: j.id == ^job_id),
+      set: [state: "completed", completed_at: DateTime.utc_now()]
+    )
   end
 
   defp rename!(%{user: user, vault: vault}, old, new) do
@@ -87,6 +101,45 @@ defmodule Engram.Links.CanvasRenameTest do
       end)
 
     doc
+  end
+
+  # A device's own copy of the board as it is now, to edit offline.
+  defp device_copy(ctx, note) do
+    device = Yex.Doc.with_options(%{CrdtBridge.doc_options() | client_id: @device_id})
+    :ok = Yex.apply_update(device, Yex.encode_state_as_update!(doc!(ctx, note)))
+    device
+  end
+
+  defp edit!(doc, id, changes) do
+    nodes = Yex.Doc.get_map(doc, "nodes")
+    Yex.Map.set(nodes, id, Map.merge(Yex.Map.fetch!(nodes, id), changes))
+  end
+
+  # The device comes online: its edits reach the board, and the jobs they queue run.
+  defp sync!(%{user: user, vault: vault} = ctx, device, note) do
+    delta = Yex.encode_state_as_update!(device, Yex.encode_state_vector!(doc!(ctx, note)))
+    state = %{user_id: user.id, vault_id: vault.id, note_id: note.id}
+    _ = CrdtPersistence.update_v1(state, delta, nil, device)
+
+    # The column defaults to now(), which in the sandbox is when the TEST began,
+    # so the edit would read as older than the rename before it.
+    Repo.update_all(
+      from(l in Engram.Notes.CrdtUpdateLog, where: l.note_id == ^note.id),
+      [set: [inserted_at: DateTime.utc_now()]],
+      skip_tenant_check: true
+    )
+
+    extract!(ctx, note)
+    settle!()
+  end
+
+  defp attachment!(%{user: user, vault: vault}, path) do
+    {:ok, _} =
+      Attachments.upsert_attachment(user, vault, %{
+        "path" => path,
+        "content_base64" => Base.encode64("png bytes"),
+        "mime_type" => "image/png"
+      })
   end
 
   defp nodes!(doc), do: Engram.Notes.CanvasCodec.nodes(doc)
@@ -173,13 +226,7 @@ defmodule Engram.Links.CanvasRenameTest do
     end
 
     test "an attachment's path follows its move", %{user: user, vault: vault} = ctx do
-      {:ok, _} =
-        Attachments.upsert_attachment(user, vault, %{
-          "path" => "img/old.png",
-          "content_base64" => Base.encode64("png bytes"),
-          "mime_type" => "image/png"
-        })
-
+      attachment!(ctx, "img/old.png")
       board = canvas!(ctx, "B.canvas", [file("a", "img/old.png"), text("b", "![[old.png]]")])
 
       {:ok, _} = Attachments.move_attachment(user, vault, "img/old.png", "pics/new.png")
@@ -338,19 +385,14 @@ defmodule Engram.Links.CanvasRenameTest do
       board =
         canvas!(ctx, "B.canvas", [file("a", "Old.md"), text("b", "[[Old]]"), text("c", "mine")])
 
-      # A device's copy, taken before the rename and edited offline.
-      # Its id is one a device draws: 32 bits, so above the rewrite's.
-      device = Yex.Doc.with_options(%{CrdtBridge.doc_options() | client_id: 0x7FFF_FFFF})
-      :ok = Yex.apply_update(device, Yex.encode_state_as_update!(doc!(ctx, board)))
+      # Taken before the rename and edited offline.
+      device = device_copy(ctx, board)
       rename!(ctx, "Old.md", "Fresh.md")
       server = doc!(ctx, board)
       %{board: board, device: device, server: server}
     end
 
-    defp edit!(doc, id, changes) do
-      nodes = Yex.Doc.get_map(doc, "nodes")
-      Yex.Map.set(nodes, id, Map.merge(Yex.Map.fetch!(nodes, id), changes))
-    end
+    defp delete!(doc, id), do: Yex.Map.delete(Yex.Doc.get_map(doc, "nodes"), id)
 
     defp merged(device, server) do
       :ok = Yex.apply_update(device, Yex.encode_state_as_update!(server))
@@ -360,16 +402,37 @@ defmodule Engram.Links.CanvasRenameTest do
       Map.new(Jason.decode!(json)["nodes"], &{&1["id"], &1})
     end
 
-    test "another card's edit, a new card and a deleted one survive", ctx do
+    test "another card's edit and a new card survive", ctx do
       %{device: device, server: server} = ctx
       edit!(device, "c", %{"text" => "typed offline", "x" => 99})
       Yex.Map.set(Yex.Doc.get_map(device, "nodes"), "d", text("d", "new"))
-      Yex.Map.delete(Yex.Doc.get_map(device, "nodes"), "b")
 
       cards = merged(device, server)
       assert cards["a"]["file"] == "Fresh.md"
       assert %{"text" => "typed offline", "x" => 99} = cards["c"]
       assert cards["d"]["text"] == "new"
+    end
+
+    test "a card deleted offline that the rename does not touch stays deleted", ctx do
+      %{device: device, server: server} = ctx
+      delete!(device, "c")
+
+      cards = merged(device, server)
+      assert cards |> Map.keys() |> Enum.sort() == ["a", "b"]
+      assert cards["a"]["file"] == "Fresh.md"
+    end
+
+    # Accepted: a map delete removes only the value it saw, so the rewrite's
+    # write at the same moment brings the card back, as any other edit would.
+    test "a card deleted offline that the rename rewrote comes back", ctx do
+      %{device: device, server: server} = ctx
+      delete!(device, "a")
+      delete!(device, "b")
+
+      cards = merged(device, server)
+      assert cards |> Map.keys() |> Enum.sort() == ["a", "b", "c"]
+      assert cards["a"]["file"] == "Fresh.md"
+      assert cards["b"]["text"] == "[[Fresh]]"
     end
 
     # The whole card is one value: one of the two writes wins, and it must be
@@ -379,6 +442,100 @@ defmodule Engram.Links.CanvasRenameTest do
       edit!(device, "b", %{"text" => "[[Old]] plus my words"})
 
       assert merged(device, server)["b"]["text"] == "[[Old]] plus my words"
+    end
+  end
+
+  # The rewrite gave way to a person's edit of the same card, so the old path is
+  # back. A file card names one exact path: it is broken whenever no file is
+  # there, also when its NAME still finds a file somewhere else.
+  describe "a file card whose rewrite lost to an edit is repaired" do
+    for {old, new, others} <- [
+          {"docs/Old.md", "docs/Fresh.md", []},
+          {"docs/Old.md", "other/Old.md", []},
+          {"Old.md", "Archive/Old.md", []},
+          {"docs/Old.md", "archive/docs/Old.md", []},
+          {"Old.md", "Fresh.md", ["Else/Old.md"]},
+          # The path differs by case alone.
+          {"Old.md", "OLD.md", []}
+        ] do
+      test "#{old} -> #{new}, next to #{inspect(others)}", ctx do
+        {old, new} = {unquote(old), unquote(new)}
+        for path <- [old | unquote(others)], do: write!(ctx, path, "# #{path}")
+        board = canvas!(ctx, "B.canvas", [file("a", old), text("b", "x")])
+        device = device_copy(ctx, board)
+        edit!(device, "a", %{"x" => 777})
+
+        rename!(ctx, old, new)
+        assert card(ctx, board, "a")["file"] == new
+
+        sync!(ctx, device, board)
+        assert %{"x" => 777, "file" => ^new} = card(ctx, board, "a")
+      end
+    end
+
+    test "an attachment moved to another folder", %{user: user, vault: vault} = ctx do
+      attachment!(ctx, "pic.png")
+      board = canvas!(ctx, "B.canvas", [file("a", "pic.png")])
+      device = device_copy(ctx, board)
+      edit!(device, "a", %{"x" => 777})
+
+      {:ok, _} = Attachments.move_attachment(user, vault, "pic.png", "img/pic.png")
+      settle!()
+      sync!(ctx, device, board)
+
+      assert %{"x" => 777, "file" => "img/pic.png"} = card(ctx, board, "a")
+    end
+
+    test "a board that arrives after the move with the old path", ctx do
+      write!(ctx, "Old.md", "# t")
+      rename!(ctx, "Old.md", "Archive/Old.md")
+
+      board = canvas!(ctx, "Late.canvas", [file("a", "Old.md"), text("b", "[[Old]]")])
+      settle!()
+
+      assert card(ctx, board, "a")["file"] == "Archive/Old.md"
+      assert card(ctx, board, "b")["text"] == "[[Old]]"
+    end
+
+    test "only the card at the old path changes, not one of a same-named file", ctx do
+      for path <- ["Old.md", "Else/Old.md"], do: write!(ctx, path, "# #{path}")
+
+      others = [file("b", "Else/Old.md"), file("c", "Gone/Old.md"), file("d", "old.md")]
+      board = canvas!(ctx, "B.canvas", [file("a", "Old.md") | others])
+      device = device_copy(ctx, board)
+      for id <- ~w(a b c d), do: edit!(device, id, %{"x" => 777})
+
+      rename!(ctx, "Old.md", "Archive/Old.md")
+      sync!(ctx, device, board)
+
+      assert Enum.map(~w(a b c d), &card(ctx, board, &1)["file"]) ==
+               ["Archive/Old.md", "Else/Old.md", "Gone/Old.md", "old.md"]
+    end
+
+    test "a card of a new file at the old path stays", ctx do
+      write!(ctx, "Old.md", "# first")
+      rename!(ctx, "Old.md", "Archive/Old.md")
+      write!(ctx, "Old.md", "# second")
+
+      board = canvas!(ctx, "New.canvas", [file("a", "Old.md"), file("b", "Gone/Old.md")])
+      settle!()
+
+      assert card(ctx, board, "a")["file"] == "Old.md"
+    end
+
+    test "not once the rename is over 10 minutes old", ctx do
+      write!(ctx, "docs/Old.md", "# t")
+      board = canvas!(ctx, "B.canvas", [file("a", "docs/Old.md")])
+      device = device_copy(ctx, board)
+      edit!(device, "a", %{"x" => 777})
+      rename!(ctx, "docs/Old.md", "docs/Fresh.md")
+
+      Repo.update_all(from(j in Oban.Job, where: j.worker == "Engram.Workers.RewriteNoteLinks"),
+        set: [inserted_at: DateTime.add(DateTime.utc_now(), -11, :minute)]
+      )
+
+      sync!(ctx, device, board)
+      assert %{"x" => 777, "file" => "docs/Old.md"} = card(ctx, board, "a")
     end
   end
 
