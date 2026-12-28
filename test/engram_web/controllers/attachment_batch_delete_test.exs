@@ -30,11 +30,10 @@ defmodule EngramWeb.AttachmentBatchDeleteTest do
 
   # Without the tag the plugin applied its own delete echo and trashed the
   # files it had just recreated. The `attachment_batch_delete_origin` feature
-  # flag that tells the plugin it may batch ships one release LATER than this
-  # stamping (a mixed-version rolling deploy must never advertise it before
-  # every task stamps), so it is deliberately absent here.
+  # tells the plugin it may batch, so it must never be advertised without the
+  # stamping: this test holds the two together.
   test "each delete broadcast carries the caller's X-Device-Id", ctx do
-    refute Map.has_key?(EngramWeb.UserChannel.features(), :attachment_batch_delete_origin)
+    assert EngramWeb.UserChannel.features().attachment_batch_delete_origin
     %{conn: conn, user: user, vault: vault} = ctx
 
     {:ok, _} =

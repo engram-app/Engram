@@ -2,8 +2,10 @@ import * as Y from "yjs";
 import {
 	CONTENT_KEY,
 	FRONTMATTER_KEY,
+	frontmatterMaps,
 	ORDER_KEY,
 	RAW_FRONTMATTER_KEY,
+	rawMap,
 	TYPES_KEY,
 } from "./frontmatter-doc";
 
@@ -33,6 +35,39 @@ function isTextEntry(el: EventTarget | null): boolean {
 	return el instanceof HTMLInputElement && !NON_TEXT_INPUTS.has(el.type);
 }
 
+/** Origin of `dropStaleSpans`' write. Not `null`, which would make it an undo step
+ *  of its own, and not REMOTE_ORIGIN, which would keep it from being sent. */
+const SPAN_CLEANUP = "undo-span-cleanup";
+
+/** The keys an undo or redo changed in one frontmatter map. */
+function keysChangedIn(changed: Y.Transaction["changedParentTypes"], map: Y.Map<string>) {
+	const events = [...changed].find(([type]) => Object.is(type, map))?.[1] ?? [];
+	return new Set(events.flatMap((e) => (e instanceof Y.YMapEvent ? [...e.keysChanged] : [])));
+}
+
+/**
+ * A property edit clears the key's raw span, so undoing it brings the span
+ * back, and every reader writes a span in place of the value. Drop it again
+ * when it would cover a value this undo did not touch (another device wrote it
+ * since), or when the key has left the order: a hidden span only blocks the name.
+ */
+function dropStaleSpans(doc: Y.Doc, changed: Y.Transaction["changedParentTypes"]): void {
+	const { values, order } = frontmatterMaps(doc);
+	const raws = rawMap(doc);
+	const own = keysChangedIn(changed, values);
+	const shown = new Set(order.toArray());
+	const stale = [...keysChangedIn(changed, raws)].filter(
+		(key) => raws.has(key) && (!shown.has(key) || (values.has(key) && !own.has(key))),
+	);
+	if (stale.length > 0) {
+		doc.transact(() => {
+			for (const key of stale) {
+				raws.delete(key);
+			}
+		}, SPAN_CLEANUP);
+	}
+}
+
 /**
  * The note's one undo history: body text AND every frontmatter type, so Ctrl+Z
  * walks back a property edit the same as a typed word, in the order they were
@@ -55,6 +90,7 @@ export function undoManagerFor(doc: Y.Doc): Y.UndoManager {
 			doc.getMap(TYPES_KEY),
 			doc.getMap(RAW_FRONTMATTER_KEY),
 		]);
+		um.on("stack-item-popped", ({ changedParentTypes }) => dropStaleSpans(doc, changedParentTypes));
 		managers.set(doc, um);
 	}
 	return um;

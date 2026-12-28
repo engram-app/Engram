@@ -1,7 +1,14 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
 import * as Y from "yjs";
-import { addKey, OKF_FIELD_HELP, readRows, setValue } from "../crdt/frontmatter-doc";
+import {
+	addKey,
+	frontmatterMaps,
+	OKF_FIELD_HELP,
+	rawMap,
+	readRows,
+	setValue,
+} from "../crdt/frontmatter-doc";
 import { PropertiesWidget } from "./properties-widget";
 import type { PropertyType } from "./property-types";
 
@@ -68,6 +75,25 @@ describe("PropertiesWidget", () => {
 		fireEvent.change(input, { target: { value: "Bye" } });
 		fireEvent.blur(input);
 		expect(readRows(doc).find((r) => r.key === "title")?.value).toBe("Bye");
+	});
+
+	// The server keeps YAML it cannot model as raw text, which every reader writes
+	// in place of the value: left there, the edit shows here and never syncs (#1932).
+	test("an edit of a property kept as raw text replaces that text", async () => {
+		const doc = new Y.Doc();
+		rawMap(doc).set("date", "date: {[a, b]: 1}");
+		frontmatterMaps(doc).order.push(["date"]);
+		render(<PropertiesWidget doc={doc} />);
+
+		// Opening the field and leaving it is no edit: the text stays.
+		fireEvent.blur(await tapToEdit("date value"));
+		expect(rawMap(doc).get("date")).toBe("date: {[a, b]: 1}");
+
+		const field = await tapToEdit("date value");
+		fireEvent.change(field, { target: { value: "2026-10-10" } });
+		fireEvent.blur(field);
+		expect(readRows(doc)[0]?.value).toBe("2026-10-10");
+		expect(rawMap(doc).has("date")).toBe(false);
 	});
 
 	test("reflects a remote add live", async () => {
