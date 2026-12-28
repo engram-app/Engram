@@ -1,7 +1,7 @@
 defmodule Engram.DataMigrations.FolderTableLockTest do
   @moduledoc """
   FolderTable's SKIP LOCKED path, on REAL connections (see
-  `Engram.CheckpointInterleave`): in the sandbox every process shares one
+  `Engram.RealConnections`): in the sandbox every process shares one
   connection, so a row lock never blocks and SKIP LOCKED never skips.
 
   A pass that skipped a note a writer held pointed nothing at its folder, but
@@ -12,13 +12,14 @@ defmodule Engram.DataMigrations.FolderTableLockTest do
 
   import Ecto.Query, only: [from: 2]
   import Engram.Factory
+  import Engram.RealConnections
 
   alias Engram.CheckpointInterleave
   alias Engram.DataMigrations.FolderTable
   alias Engram.Repo
 
   setup do
-    CheckpointInterleave.checkout_real!()
+    checkout!()
     # A live note with no folder reference, which this backfill heals, is one
     # an older release wrote: it stores its path (the shape CHECK needs it).
     Engram.Fixtures.keyed_writes!()
@@ -47,6 +48,15 @@ defmodule Engram.DataMigrations.FolderTableLockTest do
     ref
   end
 
+  defp hold_note(user, note) do
+    hold(fn ->
+      {:ok, _} =
+        Repo.with_tenant(user.id, fn ->
+          Repo.query!("SELECT id FROM notes WHERE id = $1 FOR UPDATE", [Ecto.UUID.dump!(note.id)])
+        end)
+    end)
+  end
+
   test "a note a writer holds keeps the pass open and is taken once released", %{
     user: user,
     vault: vault
@@ -65,33 +75,14 @@ defmodule Engram.DataMigrations.FolderTableLockTest do
         Repo.query!("DELETE FROM folders WHERE user_id = $1", [Ecto.UUID.dump!(user.id)])
       end)
 
-    test = self()
-
-    holder =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
-
-        Repo.with_tenant(user.id, fn ->
-          Repo.query!("SELECT id FROM notes WHERE id = $1 FOR UPDATE", [Ecto.UUID.dump!(note.id)])
-          send(test, :locked)
-
-          receive do
-            :release -> :ok
-          after
-            15_000 -> Repo.rollback(:test_timeout)
-          end
-        end)
-      end)
-
-    assert_receive :locked, 5_000
+    holder = hold_note(user, note)
 
     # The folder row is created, the held note skipped: never `:done`.
     refute FolderTable.run_pass(user_ids: [user.id]) == :done
     refute FolderTable.run_pass(user_ids: [user.id]) == :done
     assert ref(user, note.id) == nil
 
-    send(holder.pid, :release)
-    Task.await(holder)
+    release(holder)
 
     assert {:more, _} = FolderTable.run_pass(user_ids: [user.id])
     assert ref(user, note.id) != nil
@@ -130,31 +121,12 @@ defmodule Engram.DataMigrations.FolderTableLockTest do
         ])
       end)
 
-    test = self()
-
-    holder =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
-
-        Repo.with_tenant(user.id, fn ->
-          Repo.query!("SELECT id FROM notes WHERE id = $1 FOR UPDATE", [Ecto.UUID.dump!(note.id)])
-          send(test, :locked)
-
-          receive do
-            :release -> :ok
-          after
-            15_000 -> Repo.rollback(:test_timeout)
-          end
-        end)
-      end)
-
-    assert_receive :locked, 5_000
+    holder = hold_note(user, note)
 
     refute FolderTable.run_pass(user_ids: [user.id]) == :done
     assert ref(user, note.id) == Ecto.UUID.dump!(dead)
 
-    send(holder.pid, :release)
-    Task.await(holder)
+    release(holder)
 
     assert {:more, _} = FolderTable.run_pass(user_ids: [user.id])
     assert ref(user, note.id) == live
@@ -184,35 +156,25 @@ defmodule Engram.DataMigrations.FolderTableLockTest do
         Repo.query!("DELETE FROM folders WHERE user_id = $1", [Ecto.UUID.dump!(user.id)])
       end)
 
-    test = self()
-
+    # The two halves of Lifecycle.hard_delete's transaction.
     deleter =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
-
-        Repo.with_tenant(user.id, fn ->
-          # The first half of Lifecycle.hard_delete's transaction.
-          Repo.delete_all(from(v in Engram.Vaults.Vault, where: v.user_id == ^user.id))
-          send(test, :vaults_deleted)
-
-          receive do
-            :continue -> :ok
-          after
-            15_000 -> Repo.rollback(:test_timeout)
-          end
-
-          # The second half: the user row.
-          Repo.delete_all(from(u in Engram.Accounts.User, where: u.id == ^user.id),
-            skip_tenant_check: true
-          )
-        end)
-      end)
-
-    assert_receive :vaults_deleted, 5_000
+      hold(
+        fn ->
+          Repo.with_tenant(user.id, fn ->
+            Repo.delete_all(from(v in Engram.Vaults.Vault, where: v.user_id == ^user.id))
+          end)
+        end,
+        fn ->
+          Repo.with_tenant(user.id, fn ->
+            Repo.delete_all(from(u in Engram.Accounts.User, where: u.id == ^user.id),
+              skip_tenant_check: true
+            )
+          end)
+        end
+      )
 
     pass =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
+      async(fn ->
         FolderTable.run_pass(user_ids: [user.id])
       end)
 
@@ -221,8 +183,7 @@ defmodule Engram.DataMigrations.FolderTableLockTest do
     assert {:ok, {:more, stats}} = Task.yield(pass, 3_000) || Task.shutdown(pass, :brutal_kill)
     assert stats[:blocked] >= 1
 
-    send(deleter.pid, :continue)
-    assert {:ok, _} = Task.await(deleter, 15_000)
+    assert {:ok, _} = release(deleter)
     assert note.id
   end
 
@@ -241,41 +202,29 @@ defmodule Engram.DataMigrations.FolderTableLockTest do
         ])
       end)
 
-    test = self()
-
     writer =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
-
-        Repo.with_tenant(user.id, fn ->
-          :ok = Engram.Vaults.lock_seq!(vault.id)
-          send(test, :locked)
-
-          receive do
-            :continue -> :ok
-          after
-            15_000 -> Repo.rollback(:test_timeout)
-          end
-
-          # NOWAIT: a pass that holds the row fails this at once.
-          Repo.query!(
-            "SELECT id FROM folders WHERE vault_id = $1 AND id <> $1 FOR SHARE NOWAIT",
-            [vault_id]
-          ).num_rows
-        end)
-      end)
-
-    assert_receive :locked, 5_000
+      hold(
+        fn ->
+          {:ok, :ok} = Repo.with_tenant(user.id, fn -> Engram.Vaults.lock_seq!(vault.id) end)
+        end,
+        fn ->
+          Repo.with_tenant(user.id, fn ->
+            # NOWAIT: a pass that holds the row fails this at once.
+            Repo.query!(
+              "SELECT id FROM folders WHERE vault_id = $1 AND id <> $1 FOR SHARE NOWAIT",
+              [vault_id]
+            ).num_rows
+          end)
+        end
+      )
 
     pass =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
+      async(fn ->
         FolderTable.run_pass(user_ids: [user.id])
       end)
 
-    CheckpointInterleave.await_lock_wait()
-    send(writer.pid, :continue)
-    assert {:ok, 1} = Task.await(writer, 15_000)
+    await_lock_waiters()
+    assert {:ok, 1} = release(writer)
     assert {:more, _} = Task.await(pass, 15_000)
 
     assert {:ok, %{rows: [[true]]}} =

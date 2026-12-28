@@ -40,7 +40,7 @@ defmodule EngramWeb.McpDownloadCopyTxnTest do
     on_exit(fn ->
       unboxed(fn ->
         uid = Ecto.UUID.dump!(user.id)
-        Repo.query!("DELETE FROM oban_jobs WHERE args->>'user_id' = $1", [user.id])
+        Engram.RealConnections.delete_jobs(user.id)
         Repo.query!("DELETE FROM attachment_download_copies WHERE user_id = $1", [uid])
         Repo.query!("DELETE FROM attachments WHERE user_id = $1", [uid])
         Repo.query!("DELETE FROM vaults WHERE user_id = $1", [uid])

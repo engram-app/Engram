@@ -7,18 +7,19 @@ defmodule Engram.Attachments.HealLockOrderTest do
   vault lock after was the reverse order (a 40P01 deadlock against a
   cascade), and let a folder move between the heal and the write.
 
-  On REAL connections (see `Engram.CheckpointInterleave`): the test holds the
+  On REAL connections (see `Engram.RealConnections`): the test holds the
   vault row; a write at the shown path must wait for it with the stale row
   untouched, then heal and land once it is released.
   """
   use ExUnit.Case, async: false
 
   import Engram.Factory
+  import Engram.RealConnections
 
   alias Engram.{Attachments, CheckpointInterleave, Crypto, Notes, Repo, Vaults}
 
   setup do
-    CheckpointInterleave.checkout_real!()
+    checkout!()
     user_id = Ecto.UUID.generate()
     on_exit(fn -> CheckpointInterleave.cleanup(user_id) end)
 
@@ -58,32 +59,19 @@ defmodule Engram.Attachments.HealLockOrderTest do
     {:ok, fk} = Crypto.dek_filter_key(u)
     stale = Crypto.hmac_field(fk, "A/x.png")
     assert stored_hmac(u, att.id) == stale
-    test = self()
 
     holder =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
-
-        Repo.with_tenant(u.id, fn ->
-          :ok = Vaults.lock_seq!(v.id)
-          send(test, :held)
-          receive do: (:release -> :ok), after: (15_000 -> Repo.rollback(:test_timeout))
-        end)
-      end)
-
-    assert_receive :held, 5_000
+      hold(fn -> {:ok, :ok} = Repo.with_tenant(u.id, fn -> Vaults.lock_seq!(v.id) end) end)
 
     write =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
-
+      async(fn ->
         Attachments.upsert_attachment(u, v, %{
           "path" => "B/x.png",
           "content_base64" => Base.encode64("new bytes")
         })
       end)
 
-    CheckpointInterleave.await_lock_wait()
+    await_lock_waiters()
     # Waiting, and nothing healed yet: the stale row is as it was, and no
     # other transaction holds it.
     assert stored_hmac(u, att.id) == stale
@@ -95,8 +83,7 @@ defmodule Engram.Attachments.HealLockOrderTest do
         ])
       end)
 
-    send(holder.pid, :release)
-    assert {:ok, :ok} = Task.await(holder, 15_000)
+    release(holder)
     assert {:ok, %{id: id}} = Task.await(write, 15_000)
     assert id == att.id
     assert stored_hmac(u, att.id) == Crypto.hmac_field(fk, "B/x.png")

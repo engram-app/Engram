@@ -24,7 +24,7 @@ defmodule Engram.CheckpointInterleave do
 
   ## Real connections
 
-  Tests using this helper check out with `sandbox: false`, so writes really
+  Tests using this helper run on `Engram.RealConnections`, so writes really
   commit and are visible across connections. CI gives each `MIX_TEST_PARTITION`
   its own database (`config/test.exs`), so committed rows cannot leak between
   partitions — but they DO outlive the test, hence `cleanup/1`.
@@ -44,8 +44,7 @@ defmodule Engram.CheckpointInterleave do
       on_exit(CheckpointInterleave.arm(:after_row_read))
 
       task =
-        Task.async(fn ->
-          CheckpointInterleave.checkout_real!()
+        RealConnections.async(fn ->
           CrdtCheckpoint.checkpoint(uid, vid, nid, doc)
         end)
 
@@ -65,7 +64,7 @@ defmodule Engram.CheckpointInterleave do
   """
 
   alias Ecto.Adapters.SQL
-  alias Ecto.Adapters.SQL.Sandbox
+  alias Engram.RealConnections
   alias Engram.Repo
   alias Yex.Sync.SharedDoc
 
@@ -191,24 +190,6 @@ defmodule Engram.CheckpointInterleave do
   @doc "Let the parked checkpoint continue."
   def release(point, pid) when is_pid(pid), do: send(pid, {:checkpoint_release, point})
 
-  @doc """
-  Check out a REAL (non-sandbox) connection for the calling process.
-
-  Every process that touches the DB needs its own: the test, any `Task` it
-  spawns, and the `on_exit` callback (which runs in `ExUnit.OnExitHandler`, not
-  the test process). Register `cleanup/2` with `on_exit` BEFORE the first
-  committing write — these rows really commit, so nothing else removes them.
-  """
-  def checkout_real! do
-    # Idempotent. Two `on_exit` callbacks both run in the same OnExitHandler
-    # process, so the second would otherwise get `{:already, :owner}` and raise
-    # — turning a successful test into a failure during teardown.
-    case Sandbox.checkout(Repo, sandbox: false) do
-      :ok -> :ok
-      {:already, :owner} -> :ok
-    end
-  end
-
   # `attachments`, `notes` and `vaults` reference `users` with NO ACTION, not
   # CASCADE: deleting the user first raises a FK violation and leaves the
   # whole tree behind. (`chunks`, dropped in release R5, no longer gets rows.)
@@ -240,7 +221,7 @@ defmodule Engram.CheckpointInterleave do
     # `on_exit` callbacks run in ExUnit.OnExitHandler, NOT the test process, so
     # this process owns no connection and every query would raise
     # DBConnection.OwnershipError. Check one out here.
-    checkout_real!()
+    RealConnections.checkout!()
 
     # A committed checkpoint ENQUEUES: EmbedNote and ExtractNoteLinks keyed by
     # `note_id`, RebindNoteLinks keyed by `user_id`. Those rows commit too, and
@@ -297,18 +278,5 @@ defmodule Engram.CheckpointInterleave do
 
     if left > 0, do: raise("#{left} oban_jobs still reference user #{user_id} after cleanup")
     :ok
-  end
-
-  @doc "Returns once some connection waits on a lock; fails the test after 5 s."
-  def await_lock_wait(tries \\ 100)
-  def await_lock_wait(0), do: ExUnit.Assertions.flunk("nothing ever waited on a lock")
-
-  def await_lock_wait(tries) do
-    %{rows: [[n]]} =
-      Engram.Repo.query!(
-        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
-      )
-
-    if n > 0, do: :ok, else: Process.sleep(50) && await_lock_wait(tries - 1)
   end
 end

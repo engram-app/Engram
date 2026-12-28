@@ -22,6 +22,7 @@ defmodule Engram.Notes.FeedInterleaveTest do
   use ExUnit.Case, async: false
 
   import Engram.Factory
+  import Engram.RealConnections, only: [async: 1, checkout!: 0]
 
   alias Engram.CheckpointInterleave
   alias Engram.Crypto
@@ -31,7 +32,7 @@ defmodule Engram.Notes.FeedInterleaveTest do
   alias Engram.Repo
 
   setup do
-    CheckpointInterleave.checkout_real!()
+    checkout!()
 
     email = "feed-interleave-#{System.unique_integer([:positive])}-#{System.os_time()}@test.com"
 
@@ -95,8 +96,7 @@ defmodule Engram.Notes.FeedInterleaveTest do
     on_exit(CheckpointInterleave.arm(:feed_after_page_read))
 
     reader =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
+      async(fn ->
         Notes.list_changes_by_seq(user, vault, 0)
       end)
 
@@ -107,8 +107,7 @@ defmodule Engram.Notes.FeedInterleaveTest do
     # PRUNES the tail — so a resolution still trusting the page's captured row
     # would find a nil snapshot and nothing to replay.
     checkpointer =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
+      async(fn ->
         {:ok, live} = CrdtBridge.doc_from_state(state)
         CrdtCheckpoint.checkpoint(user.id, vault.id, note.id, live)
       end)

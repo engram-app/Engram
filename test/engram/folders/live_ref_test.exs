@@ -15,6 +15,7 @@ defmodule Engram.Folders.LiveRefTest do
       else: Engram.Fixtures.mid_upgrade_shape(ctx)
   end
 
+  import Engram.RealConnections, only: [async: 1, hold: 1, release: 1]
   alias Ecto.Adapters.SQL.Sandbox
   alias Engram.{Attachments, Crypto, Notes, Repo, Vaults}
   alias Engram.DataMigrations.FolderTable
@@ -186,36 +187,8 @@ defmodule Engram.Folders.LiveRefTest do
       %{owner: user, locked_vault: vault}
     end
 
-    # Runs `fun` in a transaction on its own connection until told to stop.
-    defp hold(fun) do
-      parent = self()
-
-      task =
-        Task.async(fn ->
-          Sandbox.unboxed_run(Repo, fn ->
-            Repo.transaction(fn ->
-              fun.()
-              send(parent, :held)
-
-              receive do
-                :release -> :ok
-              end
-            end)
-          end)
-        end)
-
-      assert_receive :held, 5_000
-      task
-    end
-
-    defp release(task) do
-      send(task.pid, :release)
-      Task.await(task)
-    end
-
     defp on_own_connection(fun) do
-      Task.async(fn -> Sandbox.unboxed_run(Repo, fn -> Repo.transaction(fun) end) end)
-      |> Task.await(10_000)
+      async(fn -> Repo.transaction(fun) end) |> Task.await(10_000)
     end
 
     test "the heal skips the user while a folder write holds a vault", ctx do

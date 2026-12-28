@@ -656,17 +656,56 @@ defmodule Engram.OAuth do
          :ok <- check_code_redirect_uri(code_row, params["redirect_uri"]),
          :ok <- check_pkce_verifier(code_row, params["code_verifier"]),
          :ok <- check_unconsumed(code_row, opts[:user_agent]),
-         {:ok, user} <- fetch_user(code_row.user_id),
-         :ok <- consume_code(code_row),
-         # The family is the code's own id, so a replay of the code can find
-         # and revoke exactly the tokens it minted (RFC 6749 §4.1.2).
-         {:ok, refresh_raw, refresh_row} <-
-           code_row
-           |> grant_attrs(code_row.id, ip)
-           |> Map.put(:granted_at, DateTime.utc_now())
-           |> insert_refresh_token() do
-      announce_connection(user.id, code_row)
-      {:ok, build_token_response(user, code_row, refresh_raw, refresh_row)}
+         {:ok, response} <- redeem_code(code_row, ip) do
+      announce_connection(code_row.user_id, code_row)
+      {:ok, response}
+    end
+  end
+
+  # One transaction: the code is marked used and its first token stored
+  # together, or neither, so a failure leaves the code usable.
+  #
+  # The owner and the vaults are read under the user's grant lock, which a
+  # vault or account delete also takes: one that committed first is seen here,
+  # and one still in flight waits, then revokes the new token.
+  #
+  # Token first: its foreign keys lock the user and vault rows, which an
+  # account or vault purge locks before the code's row. The other order could
+  # deadlock.
+  defp redeem_code(code_row, ip) do
+    Repo.transaction_after_commit(fn ->
+      lock_grants!(code_row.user_id)
+
+      with {:ok, user} <- fetch_active_user(code_row.user_id),
+           {:ok, code_row} <- narrow_to_live_vaults(code_row),
+           {:ok, refresh_raw, refresh_row} <- insert_first_token(code_row, ip),
+           :ok <- consume_code(code_row) do
+        build_token_response(user, code_row, refresh_raw, refresh_row)
+      else
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+  end
+
+  defp insert_first_token(code_row, ip) do
+    # The family is the code's own id, so a replay of the code can find
+    # and revoke exactly the tokens it minted (RFC 6749 §4.1.2).
+    code_row
+    |> grant_attrs(code_row.id, ip)
+    |> Map.put(:granted_at, DateTime.utc_now())
+    |> insert_refresh_token()
+    |> case do
+      {:error, %Ecto.Changeset{errors: errors} = changeset} ->
+        # The row it names was removed while the insert waited on it. Every
+        # delete in the app is seen before that (`redeem_code/2`).
+        cond do
+          Keyword.has_key?(errors, :user_id) -> grant_error(:user_not_found)
+          Keyword.has_key?(errors, :vault_id) -> grant_error(:vault_deleted)
+          true -> {:error, changeset}
+        end
+
+      inserted ->
+        inserted
     end
   end
 
@@ -800,13 +839,17 @@ defmodule Engram.OAuth do
   end
 
   @doc """
-  Serializes, for one user, rotation (`rotate_refresh_token/3`) with every
-  writer that narrows or revokes that user's grants: vault deletion
-  (`Engram.Connections.drop_vault_from_grants/3`) and every revoke
+  Serializes, for one user, code exchange (`exchange_authorization_code/2`)
+  and rotation (`rotate_refresh_token/3`) with every writer that narrows or
+  revokes that user's grants: vault deletion
+  (`Engram.Connections.drop_vault_from_grants/3`), account deletion
+  (`Engram.Accounts.mark_deleted_in_transaction!/2`), every revoke
   (`revoke_refresh_tokens/2`), and the token deletes in `cleanup_expired/0`.
   A transaction-scoped
   advisory lock: the caller must be inside a transaction, and must take it
-  before any refresh-token row lock.
+  before any refresh-token row lock and before the `users` row. A vault delete
+  or purge holds its vault's row when it takes this lock, so a holder must not
+  wait for the row of a deleted vault.
   """
   @spec lock_grants!(Ecto.UUID.t()) :: :ok
   def lock_grants!(user_id), do: Repo.advisory_lock!("oauth_grants:#{user_id}")
@@ -1267,6 +1310,8 @@ defmodule Engram.OAuth do
           | :pkce_mismatch
           | :user_not_found
           | :user_deleted
+          | :user_suspended
+          | :vault_deleted
           | :refresh_token_unknown
           | :refresh_token_revoked
           | :refresh_token_reuse
@@ -1442,7 +1487,7 @@ defmodule Engram.OAuth do
 
   # Single-use enforcement (OAuth 2.1 §4.1.3): the conditional UPDATE is the
   # sole guarantee against an authorization-code double-spend race. The
-  # app-level consumed_at==nil check in find_unconsumed_code/1 is a TOCTOU and
+  # app-level consumed_at==nil check in check_unconsumed/2 is a TOCTOU and
   # cannot serialize concurrent exchanges; only `WHERE consumed_at IS NULL` in
   # the UPDATE can. A 0-row result means another request already consumed it.
   defp consume_code(%AuthorizationCode{id: id}) do
@@ -1454,18 +1499,51 @@ defmodule Engram.OAuth do
     end
   end
 
-  # The one user read of the token endpoint: code exchange and both rotation
-  # paths (`with_user/2`). A soft-deleted account is refused like a missing
+  # The user read of both rotation paths (`with_user/2`); a code exchange reads
+  # with `fetch_active_user/1`. A soft-deleted account is refused like a missing
   # one, under its own reason: deletion ends its grants
   # (`revoke_account_grants/1`), so this only meets a token that outlived
   # that, and `user_not_found` stays the anomaly worth alerting on.
-  defp fetch_user(user_id) do
-    case Accounts.get_user(user_id) do
-      %Accounts.User{deleted_at: nil} = user -> {:ok, user}
-      %Accounts.User{} -> grant_error(:user_deleted)
-      _ -> grant_error(:user_not_found)
+  # A suspended account still refreshes: refusing would make apps drop a
+  # connection that works again once the account is reinstated.
+  defp fetch_user(user_id), do: user_id |> Accounts.get_user() |> undeleted()
+
+  # A new grant: read fresh, not from the `:user` cache, and a suspended
+  # account is refused, as for a new device link.
+  defp fetch_active_user(user_id) do
+    with {:ok, user} <- user_id |> Accounts.get_user_uncached() |> undeleted() do
+      if user.suspended_at, do: grant_error(:user_suspended), else: {:ok, user}
     end
   end
+
+  defp undeleted(%Accounts.User{deleted_at: nil} = user), do: {:ok, user}
+  defp undeleted(%Accounts.User{}), do: grant_error(:user_deleted)
+  defp undeleted(nil), do: grant_error(:user_not_found)
+
+  # What a vault deletion does to an issued grant
+  # (`Connections.drop_vault_from_grants/3`), for one still a code: refused
+  # when it reaches no live vault, else a pre-levels list loses its deleted
+  # vaults. An unrestricted grant, or one that covers new vaults, always
+  # passes. Keeping a deleted vault as the token's `vault_id` would also make
+  # the insert wait on a purge that holds the vault's row and waits for the
+  # grant lock.
+  defp narrow_to_live_vaults(code_row) do
+    scope = code_row |> access_claims() |> Engram.Permissions.from_claims()
+    live = Engram.Vaults.active_vault_ids(code_row.user_id)
+
+    if Engram.Permissions.reaches_anything?(scope, live),
+      do: {:ok, drop_deleted_vaults(code_row, live)},
+      else: grant_error(:vault_deleted)
+  end
+
+  # Never leaves the list empty, which would read as every vault: the caller
+  # checked that a listed vault is live.
+  defp drop_deleted_vaults(%{vault_access: nil, vault_ids: [_ | _] = ids} = code_row, live) do
+    kept = Enum.filter(ids, &(&1 in live))
+    %{code_row | vault_ids: kept, vault_id: scalar_vault_id(kept)}
+  end
+
+  defp drop_deleted_vaults(code_row, _live), do: code_row
 
   # The columns a grant carries from its authorization code into its first
   # refresh token, and from each refresh token into its successor. Both source

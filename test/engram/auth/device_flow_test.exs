@@ -331,6 +331,32 @@ defmodule Engram.Auth.DeviceFlowTest do
       end
     end
 
+    test "an approved code for a deleted vault gives no token and is left as it was" do
+      user = insert(:user)
+      vault = insert(:vault, user: user)
+      {:ok, auth} = DeviceFlow.start_device_flow("client_1")
+      {:ok, _} = DeviceFlow.authorize_device(auth.user_code, user, vault.id)
+      {:ok, _} = Engram.Vaults.delete_vault(user, vault.id)
+
+      assert {:error, :expired_or_invalid} = DeviceFlow.exchange_device_code(auth.device_code)
+
+      refute Repo.exists?(from(rt in DeviceRefreshToken, where: rt.user_id == ^user.id))
+      assert Repo.get!(DeviceAuthorization, auth.id).status == "authorized"
+      assert Engram.Onboarding.list_actions(user.id) == []
+    end
+
+    test "deleting another vault leaves an approved code usable" do
+      user = insert(:user)
+      vault = insert(:vault, user: user)
+      other = insert(:vault, user: user)
+      {:ok, auth} = DeviceFlow.start_device_flow("client_1")
+      {:ok, _} = DeviceFlow.authorize_device(auth.user_code, user, vault.id)
+      {:ok, _} = Engram.Vaults.delete_vault(user, other.id)
+
+      assert {:ok, %{vault_id: vault_id}} = DeviceFlow.exchange_device_code(auth.device_code)
+      assert vault_id == vault.id
+    end
+
     test "returns expired_or_invalid for unknown device code" do
       assert {:error, :expired_or_invalid} = DeviceFlow.exchange_device_code("nonexistent")
     end

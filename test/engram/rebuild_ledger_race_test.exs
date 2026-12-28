@@ -10,81 +10,33 @@ defmodule Engram.RebuildLedgerRaceTest do
   """
   use ExUnit.Case, async: false
 
-  alias Ecto.Adapters.SQL.Sandbox
+  import Engram.RealConnections
+
   alias Engram.Rebuild
   alias Engram.Repo
 
   @debits 8
 
   setup do
-    real_checkout!()
+    checkout!()
     Repo.query!("DELETE FROM rebuild_ledger")
 
     on_exit(fn ->
-      real_checkout!()
+      checkout!()
       Repo.query!("DELETE FROM rebuild_ledger")
     end)
 
     :ok
   end
 
-  defp real_checkout! do
-    case Sandbox.checkout(Repo, sandbox: false) do
-      :ok -> true
-      {:already, :owner} -> true
-    end
-  end
-
-  defp lock_waiters do
-    %{rows: [[n]]} =
-      Repo.query!(
-        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
-      )
-
-    n
-  end
-
-  defp await_lock_waiters(n, deadline \\ System.monotonic_time(:millisecond) + 10_000) do
-    cond do
-      lock_waiters() >= n -> :ok
-      System.monotonic_time(:millisecond) > deadline -> flunk("only #{lock_waiters()} blocked")
-      true -> Process.sleep(10) && await_lock_waiters(n, deadline)
-    end
-  end
-
   test "concurrent debits never overspend and never lose a token" do
     :ok = Rebuild.set_budget(500)
-    test = self()
+    holder = hold(fn -> Repo.query!("SELECT 1 FROM rebuild_ledger FOR UPDATE") end)
 
-    holder =
-      Task.async(fn ->
-        real_checkout!()
-
-        Repo.transaction(fn ->
-          Repo.query!("SELECT 1 FROM rebuild_ledger FOR UPDATE")
-          send(test, :locked)
-
-          receive do
-            :commit -> :ok
-          after
-            15_000 -> Repo.rollback(:test_timeout)
-          end
-        end)
-      end)
-
-    assert_receive :locked, 5_000
-
-    debits =
-      for _ <- 1..@debits do
-        Task.async(fn ->
-          real_checkout!()
-          Rebuild.debit(100)
-        end)
-      end
+    debits = for _ <- 1..@debits, do: async(fn -> Rebuild.debit(100) end)
 
     await_lock_waiters(@debits)
-    send(holder.pid, :commit)
-    assert {:ok, :ok} = Task.await(holder)
+    release(holder)
 
     results = Enum.map(debits, &Task.await/1)
 

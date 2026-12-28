@@ -4,9 +4,8 @@ defmodule Engram.DeviceRefreshRaceTest do
   code, on REAL, separately committing connections (#2231 review).
 
   `Engram.DataCase` runs a test and its tasks on one sandbox connection, so
-  races there are serialized away. These check out with `sandbox: false`
-  (as `Engram.OAuthRotationRaceTest` does), so writes commit and row locks
-  really block. Rows outlive the test, hence the cleanup.
+  races there are serialized away. These run on `Engram.RealConnections`, so
+  writes commit and row locks really block. Rows outlive the test, hence the cleanup.
 
   Determinism comes from a row lock, not timing: a holder takes `FOR UPDATE`
   on the device token, the racers queue behind it (seen in
@@ -16,15 +15,15 @@ defmodule Engram.DeviceRefreshRaceTest do
 
   import Ecto.Query
   import Engram.Factory
+  import Engram.RealConnections
 
-  alias Ecto.Adapters.SQL.Sandbox
   alias Engram.Auth.{DeviceAuthorization, DeviceFlow, DeviceRefreshToken, RefreshLeeway}
   alias Engram.Crypto.OneTimeToken
   alias Engram.Repo
   alias Engram.ServiceConfig
 
   setup do
-    real_checkout!()
+    checkout!()
     user = insert(:user)
     vault = insert(:vault, user: user)
     raw = "engram_rt_race_" <> Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)
@@ -40,19 +39,13 @@ defmodule Engram.DeviceRefreshRaceTest do
     %{user: user, vault: vault, raw: raw, family_id: token.family_id}
   end
 
-  defp real_checkout! do
-    case Sandbox.checkout(Repo, sandbox: false) do
-      :ok -> :ok
-      {:already, :owner} -> :ok
-    end
-  end
-
   defp cleanup(user_id) do
-    real_checkout!()
+    checkout!()
     uid = Ecto.UUID.dump!(user_id)
     Repo.query!("DELETE FROM device_refresh_tokens WHERE user_id = $1", [uid])
     Repo.query!("DELETE FROM vaults WHERE user_id = $1", [uid])
     Repo.query!("DELETE FROM users WHERE id = $1", [uid])
+    delete_jobs(user_id)
   end
 
   defp hold_row_lock(raw) do
@@ -60,59 +53,6 @@ defmodule Engram.DeviceRefreshRaceTest do
 
     hold(fn ->
       Repo.query!("SELECT id FROM device_refresh_tokens WHERE token_hash = $1 FOR UPDATE", [hash])
-    end)
-  end
-
-  # Runs `fun` in a transaction that stays open until it is sent `:commit`.
-  defp hold(fun) do
-    test = self()
-
-    holder =
-      Task.async(fn ->
-        real_checkout!()
-
-        Repo.transaction(fn ->
-          fun.()
-          send(test, :locked)
-
-          receive do
-            :commit -> :ok
-          after
-            15_000 -> Repo.rollback(:test_timeout)
-          end
-        end)
-      end)
-
-    assert_receive :locked, 5_000
-    holder
-  end
-
-  defp lock_waiters do
-    %{rows: [[n]]} =
-      Repo.query!(
-        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
-      )
-
-    n
-  end
-
-  defp await_lock_waiters(n, deadline \\ System.monotonic_time(:millisecond) + 10_000) do
-    cond do
-      lock_waiters() >= n ->
-        :ok
-
-      System.monotonic_time(:millisecond) > deadline ->
-        flunk("only #{lock_waiters()} of #{n} blocked")
-
-      true ->
-        Process.sleep(10) && await_lock_waiters(n, deadline)
-    end
-  end
-
-  defp async_real(fun) do
-    Task.async(fn ->
-      real_checkout!()
-      fun.()
     end)
   end
 
@@ -136,14 +76,13 @@ defmodule Engram.DeviceRefreshRaceTest do
     # commits first, nothing in the family may be live afterwards.
     test "#{name} racing an in-flight refresh leaves no live token", ctx do
       holder = hold_row_lock(ctx.raw)
-      refresh = async_real(fn -> DeviceFlow.refresh_access_token(ctx.raw) end)
+      refresh = async(fn -> DeviceFlow.refresh_access_token(ctx.raw) end)
       await_lock_waiters(1)
 
-      revoke = async_real(fn -> revoke(unquote(name), ctx) end)
+      revoke = async(fn -> revoke(unquote(name), ctx) end)
       await_lock_waiters(2)
 
-      send(holder.pid, :commit)
-      Task.await(holder)
+      release(holder)
       Task.await(refresh, 20_000)
       Task.await(revoke, 20_000)
 
@@ -156,11 +95,10 @@ defmodule Engram.DeviceRefreshRaceTest do
   # no logout, no deadlock.
   test "two concurrent refreshes of one token both succeed", ctx do
     holder = hold_row_lock(ctx.raw)
-    refreshes = for _ <- 1..2, do: async_real(fn -> DeviceFlow.refresh_access_token(ctx.raw) end)
+    refreshes = for _ <- 1..2, do: async(fn -> DeviceFlow.refresh_access_token(ctx.raw) end)
     await_lock_waiters(2)
 
-    send(holder.pid, :commit)
-    Task.await(holder)
+    release(holder)
 
     results = Task.await_many(refreshes, 20_000)
     assert Enum.all?(results, &match?({:ok, _}, &1)), inspect(results)
@@ -174,11 +112,10 @@ defmodule Engram.DeviceRefreshRaceTest do
     holder = hold_row_lock(ctx.raw)
 
     refreshes =
-      for _ <- 1..2, do: async_real(fn -> DeviceFlow.refresh_access_token(ctx.raw, next) end)
+      for _ <- 1..2, do: async(fn -> DeviceFlow.refresh_access_token(ctx.raw, next) end)
 
     await_lock_waiters(2)
-    send(holder.pid, :commit)
-    Task.await(holder)
+    release(holder)
 
     results = Task.await_many(refreshes, 20_000)
     assert Enum.all?(results, &match?({:ok, %{refresh_token: ^next}}, &1)), inspect(results)
@@ -190,13 +127,12 @@ defmodule Engram.DeviceRefreshRaceTest do
     {:ok, _} = DeviceFlow.refresh_access_token(ctx.raw, next)
     holder = hold_row_lock(next)
 
-    revoke = async_real(fn -> revoke(:disconnect, ctx) end)
+    revoke = async(fn -> revoke(:disconnect, ctx) end)
     await_lock_waiters(1)
-    repeat = async_real(fn -> DeviceFlow.refresh_access_token(ctx.raw, next) end)
+    repeat = async(fn -> DeviceFlow.refresh_access_token(ctx.raw, next) end)
     await_lock_waiters(2)
 
-    send(holder.pid, :commit)
-    Task.await(holder)
+    release(holder)
     Task.await(revoke, 20_000)
     assert {:error, :invalid_refresh_token} = Task.await(repeat, 20_000)
     assert live(ctx.family_id) == 0
@@ -217,10 +153,9 @@ defmodule Engram.DeviceRefreshRaceTest do
         )
       end)
 
-    refresh = async_real(fn -> DeviceFlow.refresh_access_token(ctx.raw, next) end)
+    refresh = async(fn -> DeviceFlow.refresh_access_token(ctx.raw, next) end)
     await_lock_waiters(1)
-    send(holder.pid, :commit)
-    Task.await(holder)
+    release(holder)
 
     assert {:error, :invalid_refresh_token} = Task.await(refresh, 20_000)
     assert live(ctx.family_id) == 1
@@ -246,10 +181,9 @@ defmodule Engram.DeviceRefreshRaceTest do
         Repo.delete_all(from(rt in DeviceRefreshToken, where: rt.family_id == ^ctx.family_id))
       end)
 
-    refresh = async_real(fn -> DeviceFlow.refresh_access_token(ctx.raw, next) end)
+    refresh = async(fn -> DeviceFlow.refresh_access_token(ctx.raw, next) end)
     await_lock_waiters(1)
-    send(holder.pid, :commit)
-    Task.await(holder)
+    release(holder)
 
     assert {:error, :invalid_refresh_token} = Task.await(refresh, 20_000)
 
@@ -262,7 +196,7 @@ defmodule Engram.DeviceRefreshRaceTest do
       {:ok, code} = DeviceFlow.start_device_flow("race")
 
       on_exit(fn ->
-        real_checkout!()
+        checkout!()
         Repo.delete_all(from(da in DeviceAuthorization, where: da.id == ^code.id))
       end)
 
@@ -285,11 +219,6 @@ defmodule Engram.DeviceRefreshRaceTest do
       end)
     end
 
-    defp release(holder) do
-      send(holder.pid, :commit)
-      Task.await(holder)
-    end
-
     defp live_families(ctx) do
       from(rt in DeviceRefreshToken,
         where: rt.user_id == ^ctx.user.id and is_nil(rt.revoked_at),
@@ -300,7 +229,7 @@ defmodule Engram.DeviceRefreshRaceTest do
 
     test "overlapping approvals give one success", ctx do
       holder = hold_code(ctx, vault_name: "held")
-      approvals = for _ <- 1..2, do: async_real(fn -> approve(ctx) end)
+      approvals = for _ <- 1..2, do: async(fn -> approve(ctx) end)
       await_lock_waiters(2)
       release(holder)
 
@@ -315,7 +244,7 @@ defmodule Engram.DeviceRefreshRaceTest do
       holder =
         hold_code(ctx, status: "consumed", user_id: ctx.user.id, expires_at: expires_at)
 
-      late = async_real(fn -> approve(ctx) end)
+      late = async(fn -> approve(ctx) end)
       await_lock_waiters(1)
       release(holder)
 
@@ -326,7 +255,7 @@ defmodule Engram.DeviceRefreshRaceTest do
     test "overlapping exchanges give one token family", ctx do
       {:ok, _} = approve(ctx)
       holder = hold_code(ctx, vault_name: "held")
-      exchanges = for _ <- 1..2, do: async_real(fn -> exchange(ctx) end)
+      exchanges = for _ <- 1..2, do: async(fn -> exchange(ctx) end)
       await_lock_waiters(2)
       release(holder)
 
@@ -339,9 +268,9 @@ defmodule Engram.DeviceRefreshRaceTest do
     test "sign-out-everywhere racing an exchange leaves no live token", ctx do
       {:ok, _} = approve(ctx)
       holder = hold_code(ctx, vault_name: "held")
-      exchange = async_real(fn -> exchange(ctx) end)
+      exchange = async(fn -> exchange(ctx) end)
       await_lock_waiters(1)
-      sign_out = async_real(fn -> revoke(:logout_everywhere, ctx) end)
+      sign_out = async(fn -> revoke(:logout_everywhere, ctx) end)
       await_lock_waiters(2)
       release(holder)
 
@@ -364,7 +293,7 @@ defmodule Engram.DeviceRefreshRaceTest do
             |> Repo.update!()
           end)
 
-        exchange = async_real(fn -> exchange(ctx) end)
+        exchange = async(fn -> exchange(ctx) end)
         await_lock_waiters(1)
         release(holder)
 
@@ -374,13 +303,49 @@ defmodule Engram.DeviceRefreshRaceTest do
       end
     end
 
+    # The exchange has read the code, and waits for the lock.
+    test "the vault deleted while an exchange waits: no token", ctx do
+      {:ok, _} = approve(ctx)
+
+      holder =
+        hold(fn ->
+          RefreshLeeway.lock_user!(ctx.user.id)
+
+          ctx.vault
+          |> Ecto.Changeset.change(deleted_at: DateTime.utc_now(:second))
+          |> Repo.update!(skip_tenant_check: true)
+        end)
+
+      exchange = async(fn -> exchange(ctx) end)
+      await_lock_waiters(1)
+      release(holder)
+
+      assert {:error, :expired_or_invalid} = Task.await(exchange, 20_000)
+      assert live_families(ctx) == []
+      assert %{status: "authorized"} = code_row(ctx)
+    end
+
+    test "a vault delete racing an exchange leaves no live token", ctx do
+      {:ok, _} = approve(ctx)
+      holder = hold_code(ctx, vault_name: "held")
+      exchange = async(fn -> exchange(ctx) end)
+      await_lock_waiters(1)
+      delete = async(fn -> Engram.Vaults.delete_vault(ctx.user, ctx.vault.id) end)
+      await_lock_waiters(2)
+      release(holder)
+
+      assert {:ok, _} = Task.await(exchange, 20_000)
+      assert {:ok, _} = Task.await(delete, 20_000)
+      assert live_families(ctx) == []
+    end
+
     test "an exchange that loses its code queues no email", ctx do
       ServiceConfig.put_override(:new_access_email, true)
       ref = :telemetry_test.attach_event_handlers(self(), [[:oban, :engine, :insert_job, :start]])
 
       {:ok, _} = approve(ctx)
       holder = hold_code(ctx, status: "consumed")
-      exchange = async_real(fn -> exchange(ctx) end)
+      exchange = async(fn -> exchange(ctx) end)
       await_lock_waiters(1)
       release(holder)
 

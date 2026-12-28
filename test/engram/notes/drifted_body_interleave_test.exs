@@ -8,6 +8,7 @@ defmodule Engram.Notes.DriftedBodyInterleaveTest do
 
   import Ecto.Query, only: [from: 2]
   import Engram.Factory
+  import Engram.RealConnections, only: [async: 1, checkout!: 0]
 
   alias Engram.{CheckpointInterleave, Crypto, Notes, Repo}
   alias Engram.Notes.{CrdtBridge, CrdtCheckpoint, CrdtRegistry, Revision, Revisions}
@@ -26,7 +27,7 @@ defmodule Engram.Notes.DriftedBodyInterleaveTest do
       end
     end)
 
-    CheckpointInterleave.checkout_real!()
+    checkout!()
     user_id = Ecto.UUID.generate()
     on_exit(fn -> CheckpointInterleave.cleanup(user_id) end)
     user = insert(:user, id: user_id, email: "drift-#{user_id}@test.com")
@@ -73,8 +74,7 @@ defmodule Engram.Notes.DriftedBodyInterleaveTest do
     end
 
     parked =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
+      async(fn ->
         save.()
       end)
 

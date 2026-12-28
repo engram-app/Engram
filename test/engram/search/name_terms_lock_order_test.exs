@@ -8,12 +8,13 @@ defmodule Engram.Search.NameTermsLockOrderTest do
   CONFLICT DO NOTHING`, 8 times in 14 days, every one on a drain tick.
 
   Every `name_terms` writer must take the ref's row first. On REAL
-  connections (see `Engram.CheckpointInterleave`), since the sandbox runs
+  connections (see `Engram.RealConnections`), since the sandbox runs
   everything on one connection and can never deadlock.
   """
   use ExUnit.Case, async: false
 
   import Engram.Factory
+  import Engram.RealConnections
   import Ecto.Query
   import ExUnit.CaptureLog
 
@@ -24,7 +25,7 @@ defmodule Engram.Search.NameTermsLockOrderTest do
   alias Engram.Search.NameTerms.Row
 
   setup do
-    CheckpointInterleave.checkout_real!()
+    checkout!()
     user_id = Ecto.UUID.generate()
     on_exit(fn -> CheckpointInterleave.cleanup(user_id) end)
 
@@ -75,15 +76,6 @@ defmodule Engram.Search.NameTermsLockOrderTest do
     n
   end
 
-  defp lock_waiters do
-    %{rows: [[n]]} =
-      Repo.query!(
-        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
-      )
-
-    n
-  end
-
   # Until `task` has finished or some backend waits on a lock.
   defp await_done_or_waiting(task, tries \\ 100)
   defp await_done_or_waiting(_task, 0), do: flunk("neither finished nor waited")
@@ -96,41 +88,25 @@ defmodule Engram.Search.NameTermsLockOrderTest do
     end
   end
 
-  defp await_lock_wait(tries \\ 100)
-  defp await_lock_wait(0), do: flunk("never waited on a lock")
-
-  defp await_lock_wait(tries) do
-    if lock_waiters() > 0, do: :ok, else: Process.sleep(50) && await_lock_wait(tries - 1)
-  end
-
   test "the drain heal and an index pass on the same note never deadlock",
        %{user: u, note: note} do
     :ok = make_stale!(u, note)
     assert stale_count(u) == 1
-    test = self()
 
     log =
       capture_log(fn ->
         # The index pass: the note row first (`content_current!/1`), then its
         # name terms in the same transaction (`run_in_commit/6`).
         writer =
-          Task.async(fn ->
-            CheckpointInterleave.checkout_real!()
-
-            Repo.with_tenant(u.id, fn ->
-              :ok = ChunkRows.lock_notes!([note.id])
-              send(test, :locked)
-              receive do: (:go -> :ok), after: (15_000 -> Repo.rollback(:test_timeout))
-              NameTerms.on_note_written(u, note)
-            end)
-          end)
-
-        assert_receive :locked, 5_000
+          hold(
+            fn ->
+              {:ok, :ok} = Repo.with_tenant(u.id, fn -> ChunkRows.lock_notes!([note.id]) end)
+            end,
+            fn -> Repo.with_tenant(u.id, fn -> NameTerms.on_note_written(u, note) end) end
+          )
 
         drain =
-          Task.async(fn ->
-            CheckpointInterleave.checkout_real!()
-
+          async(fn ->
             try do
               {:ok, NameTerms.heal_user(Note, u.id)}
             rescue
@@ -141,9 +117,7 @@ defmodule Engram.Search.NameTermsLockOrderTest do
         # Before the fix the heal inserts the note's terms and then waits on
         # the note row; the writer's insert then waits on the heal: 40P01.
         _ = await_done_or_waiting(drain)
-        send(writer.pid, :go)
-
-        assert {:ok, :ok} = Task.await(writer, 15_000)
+        assert {:ok, :ok} = release(writer)
         assert {:ok, n} = Task.await(drain, 15_000)
         assert is_integer(n)
       end)
@@ -186,8 +160,7 @@ defmodule Engram.Search.NameTermsLockOrderTest do
     on_exit(fn -> :telemetry.detach(handler) end)
 
     heal =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
+      async(fn ->
         Process.put(:nt_heal, true)
         NameTerms.heal_user(Note, u.id)
       end)
@@ -210,28 +183,18 @@ defmodule Engram.Search.NameTermsLockOrderTest do
        %{user: u, note: note} do
     :ok = NameTerms.on_note_written(u, note)
     assert terms(u, note.id) > 0
-    test = self()
 
     holder =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
-
-        Repo.with_tenant(u.id, fn ->
-          :ok = ChunkRows.lock_notes!([note.id])
-          send(test, :held)
-          receive do: (:release -> :ok), after: (15_000 -> Repo.rollback(:test_timeout))
-        end)
+      hold(fn ->
+        {:ok, :ok} = Repo.with_tenant(u.id, fn -> ChunkRows.lock_notes!([note.id]) end)
       end)
 
-    assert_receive :held, 5_000
-
     forget =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
+      async(fn ->
         NameTerms.on_note_deleted(u.id, note.id)
       end)
 
-    await_lock_wait()
+    await_lock_waiters()
 
     # Waiting on the note, and holding none of its term rows: a heal that
     # holds the note and writes those rows can always finish.
@@ -242,8 +205,7 @@ defmodule Engram.Search.NameTermsLockOrderTest do
         ])
       end)
 
-    send(holder.pid, :release)
-    assert {:ok, :ok} = Task.await(holder, 15_000)
+    release(holder)
     assert :ok = Task.await(forget, 15_000)
     assert terms(u, note.id) == 0
   end

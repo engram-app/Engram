@@ -1347,6 +1347,9 @@ defmodule Engram.Accounts do
   @spec mark_deleted_in_transaction!(User.t(), (User.t() -> boolean())) ::
           {:marked | :already_deleted, User.t()}
   def mark_deleted_in_transaction!(%User{} = user, due? \\ fn _user -> true end) do
+    # Taken here too: the revoke takes it only for a user who has a live token,
+    # and that user's first code exchange may be in flight.
+    :ok = Engram.OAuth.lock_grants!(user.id)
     :ok = Engram.OAuth.revoke_account_grants(user.id)
 
     # Read under the lock the update takes, so a racing delete is seen.

@@ -1,7 +1,7 @@
 defmodule Engram.Folders.RowsConcurrencyTest do
   @moduledoc """
   Two writers creating the same new folder at once, on REAL connections (see
-  `Engram.CheckpointInterleave`; in the sandbox every process shares one
+  `Engram.RealConnections`; in the sandbox every process shares one
   connection and nothing ever blocks). The loser must neither crash nor leave
   a duplicate: the insert is `ON CONFLICT DO NOTHING`, so the transaction is
   never aborted (no 25P02) and it reads the winner's row.
@@ -10,13 +10,14 @@ defmodule Engram.Folders.RowsConcurrencyTest do
 
   import Ecto.Query
   import Engram.Factory
+  import Engram.RealConnections
 
   alias Engram.CheckpointInterleave
   alias Engram.Folders.{Folder, Rows}
   alias Engram.Repo
 
   setup do
-    CheckpointInterleave.checkout_real!()
+    checkout!()
     user_id = Ecto.UUID.generate()
     on_exit(fn -> CheckpointInterleave.cleanup(user_id) end)
 
@@ -39,27 +40,15 @@ defmodule Engram.Folders.RowsConcurrencyTest do
     test = self()
 
     first =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
+      hold(fn ->
+        {:ok, {:ok, id}} =
+          Repo.with_tenant(user.id, fn -> Rows.ensure(user, vault.id, "Race/Inner") end)
 
-        Repo.with_tenant(user.id, fn ->
-          {:ok, id} = Rows.ensure(user, vault.id, "Race/Inner")
-          send(test, {:first_created, id})
-
-          receive do
-            :commit -> id
-          after
-            10_000 -> Repo.rollback(:test_timeout)
-          end
-        end)
+        id
       end)
 
-    assert_receive {:first_created, _}, 5_000
-
     second =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
-
+      async(fn ->
         Repo.with_tenant(user.id, fn ->
           {:ok, id} = Rows.ensure(user, vault.id, "Race/Inner")
           send(test, {:second_done, id})
@@ -69,9 +58,7 @@ defmodule Engram.Folders.RowsConcurrencyTest do
 
     # The second creator waits on the first one's uncommitted unique entry.
     refute_receive {:second_done, _}, 300
-    send(first.pid, :commit)
-
-    assert {:ok, a} = Task.await(first)
+    a = release(first)
     assert {:ok, b} = Task.await(second)
     assert a == b
 

@@ -10,13 +10,14 @@ defmodule Engram.Notes.HardDeleteRaceTest do
 
   import Ecto.Query, only: [from: 2]
   import Engram.Factory
+  import Engram.RealConnections
 
   alias Engram.{CheckpointInterleave, Crypto, Repo, Storage}
   alias Engram.Notes.{HardDelete, Revision, Revisions}
   alias Engram.Workers.{DeleteBlobs, FinalizeRevision}
 
   setup do
-    CheckpointInterleave.checkout_real!()
+    checkout!()
     user_id = Ecto.UUID.generate()
     on_exit(fn -> CheckpointInterleave.cleanup(user_id) end)
     n = System.unique_integer([:positive])
@@ -47,22 +48,28 @@ defmodule Engram.Notes.HardDeleteRaceTest do
       key = "revisions/late/#{rev.id}"
       finalize = hold_uncommitted_key(user, rev, key)
 
+      test = self()
+
       purge =
-        in_other_connection(user, fn ->
-          case call do
-            :strip_rows! -> HardDelete.strip_rows!(user.id, [note.id])
-            :delete_rows! -> HardDelete.delete_rows!([note.id])
-          end
-          # The job carries no user id, so `cleanup/1` could not find it: the
-          # answer is what matters here, not the row.
-          |> then(fn {_rows, jobs} -> Repo.rollback(Enum.flat_map(jobs, & &1.args.keys)) end)
+        async(fn ->
+          send(test, {:purge_backend, backend_pid()})
+
+          Repo.with_tenant(user.id, fn ->
+            case call do
+              :strip_rows! -> HardDelete.strip_rows!(user.id, [note.id])
+              :delete_rows! -> HardDelete.delete_rows!([note.id])
+            end
+            # The job carries no user id, so `cleanup/1` could not find it: the
+            # answer is what matters here, not the row.
+            |> then(fn {_rows, jobs} -> Repo.rollback(Enum.flat_map(jobs, & &1.args.keys)) end)
+          end)
         end)
 
-      await_blocked(purge.backend)
-      send(finalize.task.pid, :commit)
-      assert {:ok, _} = Task.await(finalize.task, 10_000)
+      assert_receive {:purge_backend, purge_backend}, 5_000
+      await_backend_waiting(purge_backend)
+      release(finalize)
 
-      assert {:error, [^key]} = Task.await(purge.task, 10_000)
+      assert {:error, [^key]} = Task.await(purge, 10_000)
     end
   end
 
@@ -71,25 +78,15 @@ defmodule Engram.Notes.HardDeleteRaceTest do
   test "a blob stored while the purge runs, whose key write timed out, is queued", ctx do
     %{user: user, vault: vault, rev: rev} = pending_version(ctx)
     key = Storage.revision_key(user.id, vault.id, rev.note_id, rev.id)
-    me = self()
 
     purge =
-      in_other_connection(user, fn ->
-        {_rows, _jobs} = HardDelete.delete_rows!([rev.note_id])
-        send(me, :rows_deleted)
-
-        receive do
-          :commit -> :ok
-        after
-          10_000 -> raise "never told to commit"
-        end
+      hold(fn ->
+        {:ok, {_rows, _jobs}} =
+          Repo.with_tenant(user.id, fn -> HardDelete.delete_rows!([rev.note_id]) end)
       end)
 
-    assert_receive :rows_deleted, 5_000
-
     finalize =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
+      async(fn ->
         Repo.query!("SET lock_timeout = '300ms'")
 
         try do
@@ -104,8 +101,7 @@ defmodule Engram.Notes.HardDeleteRaceTest do
     assert Task.await(finalize, 10_000) == :lock_not_available
     assert {:ok, _} = Storage.adapter().get(key)
 
-    send(purge.task.pid, :commit)
-    assert {:ok, :ok} = Task.await(purge.task, 10_000)
+    release(purge)
     assert :ok = FinalizeRevision.finalize_one(rev.id, user)
 
     assert [job] = blob_jobs(user)
@@ -170,62 +166,17 @@ defmodule Engram.Notes.HardDeleteRaceTest do
   defp blob_jobs(user), do: Repo.all(blob_jobs_query(user))
 
   defp delete_blob_jobs(user) do
-    CheckpointInterleave.checkout_real!()
+    checkout!()
     Repo.delete_all(blob_jobs_query(user))
   end
 
   # `FinalizeRevision`'s write, held open until told to commit.
   defp hold_uncommitted_key(user, rev, key) do
-    me = self()
-
-    held =
-      in_other_connection(user, fn ->
-        {1, _} =
-          Repo.update_all(from(r in Revision, where: r.id == ^rev.id), set: [storage_key: key])
-
-        send(me, :key_written)
-
-        receive do
-          :commit -> :ok
-        after
-          10_000 -> raise "never told to commit"
-        end
-      end)
-
-    assert_receive :key_written, 5_000
-    held
-  end
-
-  defp in_other_connection(user, fun) do
-    me = self()
-
-    task =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
-
+    hold(fn ->
+      {:ok, {1, _}} =
         Repo.with_tenant(user.id, fn ->
-          %{rows: [[backend]]} = Repo.query!("SELECT pg_backend_pid()")
-          send(me, {:backend, self(), backend})
-          fun.()
+          Repo.update_all(from(r in Revision, where: r.id == ^rev.id), set: [storage_key: key])
         end)
-      end)
-
-    pid = task.pid
-    assert_receive {:backend, ^pid, backend}, 5_000
-    %{task: task, backend: backend}
-  end
-
-  defp await_blocked(backend, tries \\ 200)
-  defp await_blocked(_backend, 0), do: flunk("the delete never waited on the open transaction")
-
-  defp await_blocked(backend, tries) do
-    case Repo.query!("SELECT cardinality(pg_blocking_pids($1))", [backend]) do
-      %{rows: [[n]]} when n > 0 ->
-        :ok
-
-      _ ->
-        Process.sleep(25)
-        await_blocked(backend, tries - 1)
-    end
+    end)
   end
 end

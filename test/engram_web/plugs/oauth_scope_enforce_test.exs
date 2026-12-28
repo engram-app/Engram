@@ -248,4 +248,13 @@ defmodule EngramWeb.Plugs.OAuthScopeEnforceTest do
       assert n == 0
     end
   end
+
+  test "a chunked upload route is a write under every spelling of its path" do
+    for path <- ["/api/attachment-uploads/1", "/api/attachment%2Duploads/1"] do
+      assert EngramWeb.ReadOnlyRoutes.writes?(Plug.Test.conn(:get, path)), path
+    end
+
+    refute EngramWeb.ReadOnlyRoutes.writes?(Plug.Test.conn(:post, "/api/se%61rch"))
+    assert EngramWeb.ReadOnlyRoutes.writes?(Plug.Test.conn(:post, "/api/%zz"))
+  end
 end

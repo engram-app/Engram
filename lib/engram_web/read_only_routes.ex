@@ -35,6 +35,8 @@ defmodule EngramWeb.ReadOnlyRoutes do
   exemption is needed for them.
   """
 
+  alias EngramWeb.RequestMeta
+
   @safe_methods ~w(GET HEAD OPTIONS)
   @read_only_posts [
     ["api", "mcp"],
@@ -53,8 +55,10 @@ defmodule EngramWeb.ReadOnlyRoutes do
   # because a writer opened one, so a read-only credential has no business
   # probing it.
   @spec writes?(Plug.Conn.t()) :: boolean()
-  def writes?(%Plug.Conn{path_info: ["api", "attachment-uploads" | _]}), do: true
+  def writes?(%Plug.Conn{} = conn), do: writes?(conn.method, RequestMeta.decoded_path(conn))
 
-  def writes?(%Plug.Conn{method: method, path_info: path}),
+  defp writes?(_method, ["api", "attachment-uploads" | _]), do: true
+
+  defp writes?(method, path),
     do: method not in @safe_methods and not (method == "POST" and path in @read_only_posts)
 end

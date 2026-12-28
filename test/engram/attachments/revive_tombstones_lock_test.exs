@@ -12,6 +12,7 @@ defmodule Engram.Attachments.ReviveTombstonesLockTest do
   """
   use Engram.DataCase, async: false
 
+  import Engram.RealConnections
   import Ecto.Query
 
   alias Ecto.Adapters.SQL.Sandbox
@@ -52,33 +53,25 @@ defmodule Engram.Attachments.ReviveTombstonesLockTest do
     vault: vault,
     att: att
   } do
-    test_pid = self()
-
     # The GC claim's shape: vault row FOR NO KEY UPDATE, then the stamp,
     # held open until told to commit.
     claim =
-      Task.async(fn ->
-        Sandbox.unboxed_run(Repo, fn ->
-          Repo.transaction(fn ->
-            Repo.query!("SELECT 1 FROM vaults WHERE id = $1 FOR NO KEY UPDATE", [
-              Ecto.UUID.dump!(vault.id)
-            ])
-
-            # Vault lock held, the row not touched yet: only the vault lock
-            # can make the revive wait here (the row lock comes later).
-            send(test_pid, :claim_open)
-            receive do: (:commit -> :ok)
-
-            Repo.update_all(
-              from(a in Attachment, where: a.id == ^att.id),
-              [set: [blob_gc_claimed_at: DateTime.utc_now()]],
-              skip_tenant_check: true
-            )
-          end)
-        end)
-      end)
-
-    assert_receive :claim_open, 5_000
+      hold(
+        fn ->
+          Repo.query!("SELECT 1 FROM vaults WHERE id = $1 FOR NO KEY UPDATE", [
+            Ecto.UUID.dump!(vault.id)
+          ])
+        end,
+        # Vault lock held, the row not touched yet: only the vault lock can
+        # make the revive wait here (the row lock comes later).
+        fn ->
+          Repo.update_all(
+            from(a in Attachment, where: a.id == ^att.id),
+            [set: [blob_gc_claimed_at: DateTime.utc_now()]],
+            skip_tenant_check: true
+          )
+        end
+      )
 
     revive =
       Task.async(fn ->
@@ -89,8 +82,7 @@ defmodule Engram.Attachments.ReviveTombstonesLockTest do
 
     assert Task.yield(revive, 500) == nil, "the revive did not wait on the vault lock"
 
-    send(claim.pid, :commit)
-    Task.await(claim, 5_000)
+    release(claim)
 
     assert {:ok, %{restored: [], unrestored: [id]}} = Task.await(revive, 5_000)
     assert id == att.id

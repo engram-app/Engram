@@ -32,8 +32,7 @@ defmodule Engram.Repo.TenancyGuardOutermostTest do
   alias Engram.Repo.TenancyGuard
 
   setup do
-    :ok = Ecto.Adapters.SQL.Sandbox.checkout(Repo, sandbox: false)
-    :ok
+    Engram.RealConnections.checkout!()
   end
 
   describe "probe_opts/0" do

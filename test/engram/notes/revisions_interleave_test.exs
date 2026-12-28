@@ -15,12 +15,13 @@ defmodule Engram.Notes.RevisionsInterleaveTest do
 
   import Ecto.Query, only: [from: 2]
   import Engram.Factory
+  import Engram.RealConnections, only: [async: 1, checkout!: 0]
 
   alias Engram.{CheckpointInterleave, Crypto, Notes, Repo}
   alias Engram.Notes.{CrdtBridge, CrdtCheckpoint, Revision, Revisions}
 
   setup do
-    CheckpointInterleave.checkout_real!()
+    checkout!()
     email = "rev-interleave-#{System.unique_integer([:positive])}-#{System.os_time()}@test.com"
     user_id = Ecto.UUID.generate()
     on_exit(fn -> CheckpointInterleave.cleanup(user_id) end)
@@ -45,9 +46,7 @@ defmodule Engram.Notes.RevisionsInterleaveTest do
     on_exit(CheckpointInterleave.arm(:after_note_read))
 
     writer =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
-
+      async(fn ->
         Notes.upsert_note(user, vault, %{"path" => "race.md", "content" => "BODY REST"},
           actor: "mcp"
         )

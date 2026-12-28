@@ -83,5 +83,7 @@ defmodule Engram.OAuth.RefreshToken do
     |> cast(attrs, @cast)
     |> validate_required(@required)
     |> unique_constraint(:token_hash)
+    |> foreign_key_constraint(:user_id)
+    |> foreign_key_constraint(:vault_id)
   end
 end

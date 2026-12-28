@@ -15,12 +15,13 @@ defmodule Engram.Attachments.LocationRaceTest do
 
   import Ecto.Query, only: [from: 2]
   import Engram.Factory
+  import Engram.RealConnections
 
   alias Engram.{Attachments, CheckpointInterleave, Notes, Repo, Sync}
   alias Engram.Attachments.Attachment
 
   setup do
-    CheckpointInterleave.checkout_real!()
+    checkout!()
     user_id = Ecto.UUID.generate()
     on_exit(fn -> CheckpointInterleave.cleanup(user_id) end)
 
@@ -48,56 +49,31 @@ defmodule Engram.Attachments.LocationRaceTest do
     %{user: user, vault: vault, att: att, cursor: cursor}
   end
 
-  # A backend of this database waiting on a row lock (the write's repoint).
-  defp await_lock_wait(tries \\ 100)
-  defp await_lock_wait(0), do: flunk("the write never waited on the renamed row")
-
-  defp await_lock_wait(tries) do
-    %{rows: [[n]]} =
-      Repo.query!(
-        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
-      )
-
-    if n > 0, do: :ok, else: Process.sleep(50) && await_lock_wait(tries - 1)
-  end
-
   test "a write at the shown path waits out a rename of the same row",
        %{user: u, vault: v, att: att, cursor: cursor} do
     test = self()
 
     rename =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
-
-        Repo.transaction(fn ->
-          moved = Attachments.move_attachment(u, v, "B/x.png", "B/y.png")
-          send(test, {:renamed, moved})
-
-          receive do
-            :commit -> moved
-          after
-            15_000 -> Repo.rollback(:test_timeout)
-          end
-        end)
+      hold(fn ->
+        moved = Attachments.move_attachment(u, v, "B/x.png", "B/y.png")
+        send(test, {:renamed, moved})
+        moved
       end)
 
-    assert_receive {:renamed, renamed}, 10_000
+    assert_received {:renamed, renamed}
     assert {:ok, %{id: id, path: "B/y.png"}} = renamed
     assert id == att.id
 
     write =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
-
+      async(fn ->
         Attachments.upsert_attachment(u, v, %{
           "path" => "B/x.png",
           "content_base64" => Base.encode64("new bytes")
         })
       end)
 
-    await_lock_wait()
-    send(rename.pid, :commit)
-    assert {:ok, {:ok, _}} = Task.await(rename, 15_000)
+    await_lock_waiters()
+    assert {:ok, _} = release(rename)
     assert {:ok, fresh} = Task.await(write, 15_000)
 
     assert fresh.id != att.id

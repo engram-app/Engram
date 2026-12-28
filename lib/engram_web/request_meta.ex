@@ -76,15 +76,26 @@ defmodule EngramWeb.RequestMeta do
     end
   end
 
-  # Matched on the decoded path, as the router itself does.
   defp route_info(%Plug.Conn{private: %{phoenix_router: router}} = conn),
-    do: Phoenix.Router.route_info(router, conn.method, decoded_path(conn), conn.host)
+    do: route_info(conn, router)
 
   defp route_info(%Plug.Conn{}), do: :error
 
-  # The router answers 400 for a segment that does not decode, and that
-  # request is still logged: keep the segment as it came.
-  defp decoded_path(conn) do
+  @doc """
+  `Phoenix.Router.route_info/4` for this request, matched on the decoded path,
+  as the router itself does. For a plug that runs before `router`.
+  """
+  @spec route_info(Plug.Conn.t(), module()) :: map() | :error
+  def route_info(%Plug.Conn{} = conn, router),
+    do: Phoenix.Router.route_info(router, conn.method, decoded_path(conn), conn.host)
+
+  @doc """
+  `path_info` decoded, as the router matches it: what any check on the path
+  must compare. The router answers 400 for a segment that does not decode, and
+  that request is still logged, so such a segment stays as it came.
+  """
+  @spec decoded_path(Plug.Conn.t()) :: [String.t()]
+  def decoded_path(%Plug.Conn{} = conn) do
     Enum.map(conn.path_info, fn segment ->
       try do
         URI.decode(segment)
