@@ -843,8 +843,8 @@ defmodule Engram.MCP.Handlers do
         done =
           if n + a + f == 0 and skipped == [],
             do:
-              "Nothing restored: no deleted items match this op_id. It is wrong, was " <>
-                "already restored, or its trash time has passed.",
+              "Nothing restored: no deleted items in this vault match this op_id. It is wrong " <>
+                "or from another vault, was already restored, or its trash time has passed.",
             else: "Restored #{n} notes, #{a} attachments and #{f} folders."
 
         reply =

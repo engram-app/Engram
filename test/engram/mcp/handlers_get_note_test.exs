@@ -110,7 +110,8 @@ defmodule Engram.MCP.HandlersGetNoteTest do
       content = "# Heading\n\nBody."
       out = Handlers.format_get_note(note(title: "Heading", tags: [], content: content))
 
-      # Only the body's own H1 should remain — no injected `# Heading` on top of it.
+      # Only the body's own H1: nothing injected above the Path block.
+      assert String.starts_with?(out, "**Path:** n.md")
       assert Enum.count(String.split(out, "\n"), &(&1 == "# Heading")) == 1
     end
   end

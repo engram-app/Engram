@@ -64,6 +64,7 @@ defmodule Engram.MCP.HandlersRestoreDeletedTest do
              restore(user, vault, Ecto.UUID.generate())
 
     assert text =~ "Nothing restored"
+    assert text =~ "in this vault"
     refute text =~ "Restored 0"
   end
 
