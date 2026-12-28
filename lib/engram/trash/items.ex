@@ -37,6 +37,9 @@ defmodule Engram.Trash.Items do
   @doc """
   One page (`opts`: `Pager.opts/2`), its `next_cursor`, and `retention_days`:
   the days a delete stays restorable on this user's plan.
+
+  `{:error, :invalid_cursor}`, or `Crypto.key_ready/1`'s error: a key that
+  will not load is an outage, not a page of damaged rows.
   """
   @spec list(map(), map(), keyword()) ::
           {:ok,
@@ -45,22 +48,27 @@ defmodule Engram.Trash.Items do
              next_cursor: String.t() | nil,
              retention_days: pos_integer()
            }}
-          | {:error, :invalid_cursor}
+          | {:error, term()}
   def list(user, vault, opts \\ []) do
     limit = Pager.limit(opts[:limit], @page_default)
     scope = Pager.scope(:trash, user, vault)
 
-    with {:ok, after_key} <- Pager.decode(scope, opts[:cursor]) do
-      user = Crypto.fresh_user(user)
+    user = Crypto.fresh_user(user)
+
+    with {:ok, after_key} <- Pager.decode(scope, opts[:cursor]),
+         :ok <- Crypto.key_ready(user) do
       now = DateTime.utc_now()
       days = Billing.trash_retention_days(user)
       switch_at = Trash.switch_at()
       cutoff = Trash.cutoff(now, days, switch_at)
 
-      {notes, atts} =
+      [notes, atts] =
         Repo.with_tenant!(user.id, fn ->
-          {Repo.all(page(notes(user, vault, cutoff), after_key, limit)),
-           Repo.all(page(attachments(user, vault, cutoff, now), after_key, limit))}
+          # Unnamed: a generic plan costs an average vault and may walk another
+          # trash index past other vaults' rows (`ItemsPlanTest`,
+          # docs/context/notes-generic-plan-mis-pick.md).
+          for query <- [notes(user, vault, cutoff), attachments(user, vault, cutoff, now)],
+              do: Repo.all(page(query, after_key, limit), prepare: :unnamed)
         end)
 
       {rows, next_cursor} =
@@ -88,7 +96,9 @@ defmodule Engram.Trash.Items do
     end
   end
 
-  # Served by `notes_trashed_user_deleted_at (user_id, deleted_at)`.
+  # Served by `notes_trashed_vault_page` and `attachments_trashed_vault_page`,
+  # both `(vault_id, deleted_at, id)`: other vaults' and users' trash is never
+  # read. Their predicates are `only_trashed/1`'s (keep them in step).
   defp notes(user, vault, cutoff) do
     from(n in HardDelete.only_trashed(Notes.scoped(user, vault)),
       where: n.deleted_at >= ^cutoff,
