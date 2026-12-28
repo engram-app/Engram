@@ -1,7 +1,7 @@
 defmodule Engram.MCP.FolderOverview do
   @moduledoc """
   What a folder (or a whole vault) looks like, for an AI asked to organize it
-  or to write its index (`list_folder` with `overview`): the folders below, the
+  or to write its index (`setup_index`): the folders below, the
   tags and properties in use and how many notes carry them, and how notes are
   named. Facts only; it suggests no rule.
 

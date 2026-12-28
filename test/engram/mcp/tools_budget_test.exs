@@ -14,8 +14,9 @@ defmodule Engram.MCP.ToolsBudgetTest do
   @output_schemas 10_500
 
   # import_chat_files is listed for ChatGPT's file picker and keeps OpenAI's
-  # exact schema (#3082).
-  @not_counted ~w(import_chat_files)
+  # exact schema (#3082). setup_index is listed only with `mcp_vault_index` on,
+  # which shortens other text: `McpBulkPropertiesTest` counts that list.
+  @not_counted ~w(import_chat_files setup_index)
 
   # Flagged tools are counted: prod lists them.
   defp tools, do: Tools.wire_list(&(&1 not in @not_counted))

@@ -44,7 +44,6 @@ defmodule Engram.MCP.Tools do
                                    | {:error, String.t()})
         }
 
-  @overview_param %{"type" => "boolean", "description" => "Instead of the notes"}
   @properties_param %{
     "type" => "array",
     "items" => %{"type" => "string"},
@@ -149,6 +148,7 @@ defmodule Engram.MCP.Tools do
     "list_fields" => {"List Fields", true, false, true},
     "list_folders" => {"List Folders", true, false, true},
     "list_folder" => {"List Folder Contents", true, false, true},
+    "setup_index" => {"Set Up Folder Index", true, false, true},
     "create_folder" => {"Create Folder", false, false, true},
     "suggest_folder" => {"Suggest Folder", true, false, true},
     "get_note" => {"Read Note", true, false, true},
@@ -214,6 +214,7 @@ defmodule Engram.MCP.Tools do
       search_notes_def(),
       list_properties_def(),
       list_folder_def(),
+      setup_index_def(),
       read_notes_def(),
       create_note_def(),
       write_note_def(),
@@ -356,7 +357,11 @@ defmodule Engram.MCP.Tools do
       update_in(
         tool,
         ["inputSchema", "properties", "vault_id", "description"],
-        &String.replace(&1, "Required if you have several.", "Required if several.")
+        &String.replace(
+          &1,
+          "Vault name or ID. Required if you have several.",
+          "Name or ID. Required if several."
+        )
       )
 
   defp short_vault_id(tool), do: tool
@@ -386,13 +391,14 @@ defmodule Engram.MCP.Tools do
     tool
     |> Map.put(
       "description",
-      "List the notes, attachments and subfolders directly in one folder, after its index: " <>
-        "what belongs there and how notes are written. With recursive, also every folder " <>
-        "below it, with note counts. With overview, how the folder or vault is organized: " <>
-        "use to organize notes or write an index, always _index.md."
+      "List the notes, attachments and subfolders directly in one folder, after its index. " <>
+        "With recursive, also every folder below it, with note counts."
     )
-    |> put_in(["inputSchema", "properties", "overview"], @overview_param)
-    |> put_in(["outputSchema", "properties", "overview"], %{"type" => "string"})
+    |> update_in(["outputSchema", "properties"], fn properties ->
+      properties
+      |> put_in(["next_cursor", "description"], "Pass as cursor for the next page")
+      |> put_in(["truncated", "description"], "More pages remain")
+    end)
     |> put_shown_properties("notes")
     |> put_index_schema()
   end
@@ -431,7 +437,7 @@ defmodule Engram.MCP.Tools do
     )
   end
 
-  # What another tool's description also says: the room for `overview`.
+  # What another tool's description also says: the room for `setup_index`.
   @repeats %{
     "read_notes" => {" A reply that did not fit gives a next_cursor.", ""},
     "write_note" => {" create_note takes a title and can pick the folder.", ""},
@@ -442,7 +448,10 @@ defmodule Engram.MCP.Tools do
     "list_properties" =>
       {"Use it to see what topics exist, or to get exact names and values for the tags and " <>
          "fields filters of search_notes.",
-       "Use it for the tags and fields filters of search_notes."}
+       "Use it for the tags and fields filters of search_notes."},
+    # Said by `idempotentHint` and in the reply.
+    "delete_item" => {" A path that holds nothing succeeds with deleted: false.", ""},
+    "restore_deleted" => {" Safe to repeat.", ""}
   }
 
   defp without_repeats(%{"name" => name} = tool) do
@@ -549,7 +558,7 @@ defmodule Engram.MCP.Tools do
 
   # Tools behind a default-off flag: unlisted while it is off (their handler
   # refuses a direct call too).
-  @dark ~w(import_chat_files)
+  @dark ~w(import_chat_files setup_index)
 
   @doc "Whether `name` is listed only while its feature flag is on."
   @spec dark?(String.t()) :: boolean()
@@ -557,6 +566,7 @@ defmodule Engram.MCP.Tools do
 
   defp listed?("create_upload_link"), do: Engram.Attachments.UploadLinks.enabled?()
   defp listed?("import_chat_files"), do: Engram.Attachments.RemoteImport.enabled?()
+  defp listed?("setup_index"), do: VaultIndex.enabled?()
   defp listed?(_name), do: true
 
   defp with_annotations(%{name: name} = tool) do
@@ -1209,15 +1219,41 @@ defmodule Engram.MCP.Tools do
     }
   end
 
+  # A tool of its own, not a `list_folder` option: with the option, three ChatGPT
+  # trials out of three saved an index without showing a draft (2026-12-28).
+  defp setup_index_def do
+    %{
+      name: "setup_index",
+      description:
+        "Call first to write or improve a folder's index (_index.md: what belongs there, " <>
+          "how notes are written) or to organize it. Returns facts and steps; saves nothing.",
+      inputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "folder" => %{"type" => "string", "description" => "Omit for the whole vault"}
+        }
+      },
+      outputSchema: %{
+        "type" => "object",
+        "properties" => %{
+          "folder" => %{"type" => "string"},
+          "overview" => %{"type" => "string"},
+          "index" => %{"type" => "string"},
+          "next" => %{"type" => "string"}
+        },
+        "required" => ["folder", "overview"]
+      },
+      handler: &Handlers.handle("setup_index", &1, &2, &3)
+    }
+  end
+
   defp list_folder_def do
     %{
       name: "list_folder",
       description:
         "List the notes, attachments and subfolders directly in one folder. With recursive, also every folder below it, with note counts. To find notes by content use search_notes.",
       # Listed by `says_index/1` with the flag on only.
-      gated_params:
-        {&VaultIndex.enabled?/0,
-         %{"overview" => @overview_param, "properties" => @properties_param}},
+      gated_params: {&VaultIndex.enabled?/0, %{"properties" => @properties_param}},
       inputSchema: %{
         "type" => "object",
         "properties" => %{
