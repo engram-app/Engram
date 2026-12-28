@@ -60,6 +60,16 @@ describe("undoManagerFor", () => {
 		expect(rawMap(doc).has("weird")).toBe(false);
 	});
 
+	test("undoing an edit of a degraded property brings its own YAML back", () => {
+		const { doc, um } = fresh();
+		doc.transact(() => rawMap(doc).set("weird", "weird: {[a]: 1}"));
+		setValue(doc, "weird", "x");
+		expect(rawMap(doc).has("weird")).toBe(false);
+		um.undo();
+		expect(rawMap(doc).get("weird")).toBe("weird: {[a]: 1}");
+		expect(frontmatterMaps(doc).values.has("weird")).toBe(false);
+	});
+
 	test("never undoes a remote peer's edit", () => {
 		const { doc, um } = fresh();
 		const peer = new Y.Doc();

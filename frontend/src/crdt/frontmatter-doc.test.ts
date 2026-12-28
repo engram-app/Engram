@@ -453,3 +453,168 @@ describe("frontmatter_order holding a key twice", () => {
 		expect(updates).toBe(0);
 	});
 });
+
+// Every reader (server, plugin, web) writes a key's raw span in place of its
+// value, so an edit that leaves the span behind is shown here and then lost
+// from the note (#1932).
+describe("editing a key held in frontmatter_raw", () => {
+	const SPAN = "date: {[a, b]: 1}";
+
+	/** `status: draft` plus the degraded `date`, as the server stores them. */
+	function degraded(value?: unknown): Y.Doc {
+		const doc = new Y.Doc();
+		const { values, order } = frontmatterMaps(doc);
+		values.set("status", JSON.stringify("draft"));
+		rawMap(doc).set("date", SPAN);
+		order.push(["status", "date"]);
+		if (value !== undefined) {
+			// An older web client's edit: the value, with the span left in place.
+			values.set("date", JSON.stringify(value));
+		}
+		return doc;
+	}
+	const text = (doc: Y.Doc) => emitFrontmatterText(doc, emit);
+
+	/** Two replicas of one doc, edited apart and then merged both ways. */
+	function merged(editA: (doc: Y.Doc) => void, editB: (doc: Y.Doc) => void): [Y.Doc, Y.Doc] {
+		const a = degraded();
+		const b = new Y.Doc();
+		Y.applyUpdate(b, Y.encodeStateAsUpdate(a));
+		editA(a);
+		editB(b);
+		const fromA = Y.encodeStateAsUpdate(a);
+		Y.applyUpdate(a, Y.encodeStateAsUpdate(b));
+		Y.applyUpdate(b, fromA);
+		return [a, b];
+	}
+
+	test("setValue reaches the note's text, in one update", () => {
+		const doc = degraded();
+		expect(text(doc)).toBe(`status: draft\n${SPAN}\n`);
+		let updates = 0;
+		doc.on("update", () => {
+			updates++;
+		});
+		setValue(doc, "date", "2026-10-10");
+		expect(text(doc)).toBe("status: draft\ndate: 2026-10-10\n");
+		expect(readRaws(doc)).toEqual({});
+		// A peer must never see the new value beside the old span.
+		expect(updates).toBe(1);
+	});
+
+	test("setValue clears the span when an older client already wrote the same value", () => {
+		const doc = degraded("2026-10-10");
+		setValue(doc, "date", "2026-10-10");
+		expect(text(doc)).toBe("status: draft\ndate: 2026-10-10\n");
+	});
+
+	test("adding and removing a list item reach the note's text", () => {
+		const doc = degraded();
+		setType(doc, "date", "list");
+		setValue(doc, "date", ["a"]);
+		expect(text(doc)).toBe("status: draft\ndate:\n  - a\n");
+		setValue(doc, "date", []);
+		expect(text(doc)).toBe("status: draft\ndate: []\n");
+	});
+
+	test("setValue leaves another key's span alone", () => {
+		const doc = degraded();
+		setValue(doc, "status", "done");
+		expect(text(doc)).toBe(`status: done\n${SPAN}\n`);
+	});
+
+	test("removeKey drops the span, so the name is free again", () => {
+		const doc = degraded();
+		removeKey(doc, "date");
+		expect(readRaws(doc)).toEqual({});
+		expect(addKey(doc, "date", "text")).toBe(true);
+		setValue(doc, "date", "new");
+		expect(text(doc)).toBe("status: draft\ndate: new\n");
+	});
+
+	test("setType on a shown value reaches the note's text", () => {
+		const doc = degraded("x");
+		setType(doc, "date", "list");
+		expect(text(doc)).toBe("status: draft\ndate:\n  - x\n");
+	});
+
+	// The widget shows such a key as empty. Picking a type is not typing a
+	// value: writing the type's empty one would wipe the user's YAML.
+	test.each([
+		["no value", undefined],
+		["an empty value an older type change left", ""],
+	])("setType keeps the span when there is %s", (_name, value) => {
+		for (const type of ["text", "list", "number", "checkbox", "date", "datetime"] as const) {
+			const doc = degraded(value);
+			setType(doc, "date", type);
+			expect(text(doc)).toBe(`status: draft\n${SPAN}\n`);
+			expect(readRows(doc)[1]?.typeOverride).toBe(type);
+		}
+	});
+
+	test("renameKey moves a shown value and drops the old name's span", () => {
+		const doc = degraded("x");
+		expect(renameKey(doc, "date", "when")).toBe(true);
+		expect(text(doc)).toBe("status: draft\nwhen: x\n");
+		expect(readRaws(doc)).toEqual({});
+	});
+
+	// The span spells the old name itself, so it cannot move as it is.
+	test.each([
+		["no value", undefined],
+		["an empty value an older type change left", ""],
+	])("renameKey refuses, and loses nothing, when there is %s", (_name, value) => {
+		const doc = degraded(value);
+		expect(renameKey(doc, "date", "when")).toBe(false);
+		expect(text(doc)).toBe(`status: draft\n${SPAN}\n`);
+	});
+
+	test("an edit in the raw editor clears the span with or without a base", () => {
+		const doc = degraded();
+		applyParsedFrontmatter(doc, {
+			order: ["status", "date"],
+			values: { status: JSON.stringify("draft"), date: JSON.stringify("2026-10-10") },
+		});
+		expect(text(doc)).toBe("status: draft\ndate: 2026-10-10\n");
+	});
+
+	test("a concurrent edit of another key keeps both", () => {
+		const [a, b] = merged(
+			(d) => setValue(d, "date", "2026-10-10"),
+			(d) => setValue(d, "status", "done"),
+		);
+		expect(text(a)).toBe("status: done\ndate: 2026-10-10\n");
+		expect(text(b)).toBe(text(a));
+	});
+
+	test("two devices set the same degraded key: one value wins, no span", () => {
+		const [a, b] = merged(
+			(d) => setValue(d, "date", "2026-10-10"),
+			(d) => setValue(d, "date", "2026-11-11"),
+		);
+		expect(text(b)).toBe(text(a));
+		expect(readRaws(a)).toEqual({});
+	});
+
+	test("an older client writing only the value cannot bring the span back", () => {
+		const [a, b] = merged(
+			(d) => setValue(d, "date", "2026-10-10"),
+			(d) => frontmatterMaps(d).values.set("date", JSON.stringify("2026-11-11")),
+		);
+		expect(text(b)).toBe(text(a));
+		expect(readRaws(a)).toEqual({});
+	});
+
+	// A new span written meanwhile is a new edit, and the readers prefer it.
+	// The value stays in the doc, so the next edit of the key wins again.
+	test("a new span written meanwhile wins, the same on both devices", () => {
+		const [a, b] = merged(
+			(d) => setValue(d, "date", "2026-10-10"),
+			(d) => rawMap(d).set("date", "date: {[c]: 2}"),
+		);
+		expect(text(a)).toBe("status: draft\ndate: {[c]: 2}\n");
+		expect(text(b)).toBe(text(a));
+		setValue(a, "date", "2026-10-11");
+		expect(text(a)).toBe("status: draft\ndate: 2026-10-11\n");
+	});
+});

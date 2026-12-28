@@ -190,6 +190,17 @@ describe("RawFrontmatterEditor", () => {
 		expect(updates).toBe(0);
 	});
 
+	// A property edit elsewhere can clear just the raw span: the value was already
+	// there, written by an older client.
+	test("a remote change of only a raw span is shown", async () => {
+		const doc = docOf(["date"], { date: '"2026-10-10"' });
+		rawMap(doc).set("date", "date: {[a, b]: 1}");
+		const { container } = await mount(doc);
+		expect(container.querySelector(".cm-content")?.textContent).toContain("{[a, b]: 1}");
+		rawMap(doc).delete("date");
+		expect(container.querySelector(".cm-content")?.textContent).toContain("date: 2026-10-10");
+	});
+
 	test("a remote change during a pending edit is merged, not reverted", async () => {
 		vi.useFakeTimers();
 		const doc = docOf(["a", "b"], { a: "1", b: "1" });

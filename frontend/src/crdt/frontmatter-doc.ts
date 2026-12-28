@@ -5,7 +5,7 @@ import type { MsgKey } from "@/i18n/ui-text";
 import { isMember } from "@/lib/is-member";
 import { msg } from "../i18n/msg";
 import type { FrontmatterEmit } from "../lib/engram-core";
-import { coerceValue, type PropertyType } from "../viewer/property-types";
+import { coerceValue, PROPERTY_TYPES, type PropertyType } from "../viewer/property-types";
 import { type ParsedFrontmatter, parseFrontmatter, uniqueKeys } from "./frontmatter-codec";
 
 const EMPTY_DEFAULT: Record<PropertyType, unknown> = {
@@ -37,6 +37,48 @@ function positionsOf(order: Y.Array<string>, key: string): number[] {
 
 function isTaken(doc: Y.Doc, key: string): boolean {
 	return frontmatterMaps(doc).values.has(key) || rawMap(doc).has(key);
+}
+
+/**
+ * The one way to write a property's value (a JSON string). Every reader writes a
+ * key's raw span in place of its value, so the span goes in the same
+ * transaction: left behind, it silently reverts the edit (#1932). Writes only
+ * what changes, and a span is a change even when the value is the same.
+ */
+function putValue(doc: Y.Doc, key: string, encoded: string): void {
+	const { values } = frontmatterMaps(doc);
+	const raws = rawMap(doc);
+	doc.transact(() => {
+		if (values.get(key) !== encoded) {
+			values.set(key, encoded);
+		}
+		if (raws.has(key)) {
+			raws.delete(key);
+		}
+	});
+}
+
+/** The one way to drop a property's value, with its span: a span left behind
+ *  would keep the name taken. */
+function dropValue(doc: Y.Doc, key: string): void {
+	doc.transact(() => {
+		frontmatterMaps(doc).values.delete(key);
+		rawMap(doc).delete(key);
+	});
+}
+
+/**
+ * Is the raw span all this key holds? Its row then shows an empty field. An
+ * empty value beside a span counts too: older web clients wrote one on a type
+ * change, and nobody typed it. Replacing the span with it would lose the text.
+ */
+function holdsOnlyRaw(doc: Y.Doc, key: string): boolean {
+	const value = frontmatterMaps(doc).values.get(key);
+	return (
+		rawMap(doc).has(key) &&
+		(value === undefined ||
+			PROPERTY_TYPES.some((type) => value === JSON.stringify(coerceValue(undefined, type))))
+	);
 }
 
 /** The order after an edit: the text's own when the user changed it, minus
@@ -289,12 +331,7 @@ export function readRows(doc: Y.Doc): PropertyRow[] {
 }
 
 export function setValue(doc: Y.Doc, key: string, value: unknown): void {
-	const { values } = frontmatterMaps(doc);
-	const encoded = JSON.stringify(value);
-	if (values.get(key) === encoded) {
-		return;
-	}
-	values.set(key, encoded);
+	putValue(doc, key, JSON.stringify(value));
 }
 
 export function addKey(doc: Y.Doc, key: string, type: PropertyType): boolean {
@@ -302,12 +339,12 @@ export function addKey(doc: Y.Doc, key: string, type: PropertyType): boolean {
 	if (trimmed === "") {
 		return false;
 	}
-	const { values, order, types } = frontmatterMaps(doc);
+	const { order, types } = frontmatterMaps(doc);
 	if (isTaken(doc, trimmed)) {
 		return false;
 	}
 	doc.transact(() => {
-		values.set(trimmed, JSON.stringify(EMPTY_DEFAULT[type]));
+		putValue(doc, trimmed, JSON.stringify(EMPTY_DEFAULT[type]));
 		types.set(trimmed, type);
 		order.push([trimmed]);
 	});
@@ -315,9 +352,9 @@ export function addKey(doc: Y.Doc, key: string, type: PropertyType): boolean {
 }
 
 export function removeKey(doc: Y.Doc, key: string): void {
-	const { values, order, types } = frontmatterMaps(doc);
+	const { order, types } = frontmatterMaps(doc);
 	doc.transact(() => {
-		values.delete(key);
+		dropValue(doc, key);
 		types.delete(key);
 		for (const i of positionsOf(order, key)) {
 			order.delete(i, 1);
@@ -332,23 +369,29 @@ export function removeKey(doc: Y.Doc, key: string): void {
  * property to the end of the order, so renaming a key would silently reshuffle
  * the frontmatter. One transaction, so peers never observe the old and new
  * names at once.
+ *
+ * Refused for a key that holds only a raw span: the span spells the old name.
  */
 export function renameKey(doc: Y.Doc, from: string, to: string): boolean {
 	const trimmed = to.trim();
 	const { values, order, types } = frontmatterMaps(doc);
-	if (trimmed === "" || trimmed === from || !values.has(from) || isTaken(doc, trimmed)) {
+	const value = values.get(from);
+	if (
+		trimmed === "" ||
+		trimmed === from ||
+		value === undefined ||
+		holdsOnlyRaw(doc, from) ||
+		isTaken(doc, trimmed)
+	) {
 		return false;
 	}
 	doc.transact(() => {
-		const value = values.get(from);
 		const type = types.get(from);
-		if (value !== undefined) {
-			values.set(trimmed, value);
-		}
+		putValue(doc, trimmed, value);
 		if (type !== undefined) {
 			types.set(trimmed, type);
 		}
-		values.delete(from);
+		dropValue(doc, from);
 		types.delete(from);
 		// Every copy goes; the new name takes the first one's place.
 		const at = positionsOf(order, from);
@@ -365,14 +408,16 @@ export function renameKey(doc: Y.Doc, from: string, to: string): boolean {
 	return true;
 }
 
+/** Choose a property's type and coerce its value to it. A key that holds only a
+ *  raw span has no value to coerce, so its text stays until one is typed. */
 export function setType(doc: Y.Doc, key: string, type: PropertyType): void {
-	const { values, types } = frontmatterMaps(doc);
+	const { types } = frontmatterMaps(doc);
 	const rows = readRows(doc);
 	const row = rows.find((r) => r.key === key);
 	doc.transact(() => {
 		types.set(key, type);
-		if (row) {
-			values.set(key, JSON.stringify(coerceValue(row.value, type)));
+		if (row && !holdsOnlyRaw(doc, key)) {
+			putValue(doc, key, JSON.stringify(coerceValue(row.value, type)));
 		}
 	});
 }
@@ -452,22 +497,16 @@ export function applyParsedFrontmatter(
 	doc.transact(() => {
 		for (const [key, next] of Object.entries(parsed.values)) {
 			const touched = !(base && Object.hasOwn(base.values, key) && base.values[key] === next);
-			if (touched && values.get(key) !== next) {
-				values.set(key, next);
-			}
-			// The user rewrote a degraded key: its raw span would win over the edit.
-			if (touched && base) {
-				raws.delete(key);
+			if (touched) {
+				putValue(doc, key, next);
 			}
 		}
 		const removed = (key: string) =>
 			!Object.hasOwn(parsed.values, key) && (base === null || Object.hasOwn(base.values, key));
 		for (const key of [...values.keys(), ...raws.keys()]) {
-			// With a base the user saw the degraded key and took it out. A span left
-			// behind would keep its name taken.
+			// With a base the user saw the degraded key and took it out.
 			if (removed(key) && (base !== null || !raws.has(key))) {
-				values.delete(key);
-				raws.delete(key);
+				dropValue(doc, key);
 			}
 		}
 		// Compared as readers see it: a duplicate alone is not a change to write.

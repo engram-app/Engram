@@ -4,8 +4,6 @@ import { isMember } from "../lib/is-member";
 // Values here are already-decoded JS values (the result of JSON.parse on a
 // Y.Map("frontmatter") entry), not YAML text.
 
-const ALL: readonly PropertyType[] = ["text", "list", "number", "checkbox", "date", "datetime"];
-
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
 const DATE_TIME = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/;
 
@@ -19,10 +17,19 @@ function scalarToString(v: unknown): string {
 	return String(v);
 }
 
+export const PROPERTY_TYPES: readonly PropertyType[] = [
+	"text",
+	"list",
+	"number",
+	"checkbox",
+	"date",
+	"datetime",
+];
+
 export type PropertyType = "text" | "list" | "number" | "checkbox" | "date" | "datetime";
 
 export function isPropertyType(s: unknown): s is PropertyType {
-	return isMember(ALL, s);
+	return isMember(PROPERTY_TYPES, s);
 }
 
 export function inferType(value: unknown): PropertyType {
