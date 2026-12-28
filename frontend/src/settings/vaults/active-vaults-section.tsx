@@ -56,7 +56,7 @@ function IndexNameField({ vault, label }: { vault: Vault; label: string }) {
 	return (
 		<Button
 			variant="link"
-			className="h-auto p-0 font-normal text-muted-foreground text-xs"
+			className="h-auto shrink whitespace-normal break-all p-0 text-left font-normal text-muted-foreground text-xs"
 			title={action}
 			aria-label={action}
 			onClick={() => {
