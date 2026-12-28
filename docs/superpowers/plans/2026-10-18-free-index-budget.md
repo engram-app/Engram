@@ -22,7 +22,7 @@ Two Free accounts created on 2026-10-18 hold 68% of prod's 447,263 points (156,6
 - Sync and writes never fail because of this budget. No note is deleted or truncated.
 - A floor point carries no display text: its payload text is the empty string, encrypted as today (`crypto.ex:821` encrypts `text || ""`), so `decrypt_one` accepts it before and after the storage plan's Task 5. The search snippet for a floor hit is the note title and path from `notes`.
 - A floor `chunks` row has `token_count` NULL, so it never enters `avgdl` (`keyword_index/stats.ex:51` filters NULL).
-- Floor and trim work is unmetered maintenance. Promotion of a note whose dense vectors we deleted is unmetered too: we never charge twice. A first-ever embed (a note that was never dense) is metered as usual.
+- Floor and trim work is unmetered maintenance. Promotion of a note whose dense vectors we deleted is unmetered too: we never charge twice. A first-ever embed (a note that was never dense) is metered when the user writes the note, never when this sweep promotes it (Todd, 2026-12-27, #3382).
 - Cross-tenant selection runs on `Repo.maintenance()` with a zero-rows control under the app role; per-user counts run inside `Repo.with_tenant/2` (`docs/context/rls-enforcement-testing-traps.md`).
 - No raw `user_id` in metrics labels. Emails: "we" voice, signed "The Engram team", no em dashes. New UI strings go through translategemma (`make i18n-core-sync`).
 - Upgrades need zero operator action; existing over-budget accounts heal through the reconcile cron.
@@ -104,7 +104,7 @@ Two Free accounts created on 2026-10-18 hold 68% of prod's 447,263 points (156,6
 **Interfaces:**
 - `ReconcileEmbeddings.budget_sweep(limit_users :: pos_integer()) :: {:ok, %{demoted: n, promoted: n}}`. Selection on `Repo.maintenance()`: at most 20 users per tick with chunk count > cap, or with floor notes and room below 90%.
 - Demote: rank full notes by `updated_at` desc, running sum of chunk counts; every note past the cap gets `"floor_paid"` if it had dense (`dense_indexed_hash == embed_hash`), else `"floor"`, and is enqueued at backfill priority. At most 200 notes per user per tick. A tick does nothing while `Qdrant.collection_health/1` is `:red`.
-- Promote: under 90%, newest floor notes first, while the projected count stays under 90%. `"floor_paid"` promotes as maintenance (unmetered); `"floor"` promotes metered and respects the token cap. `ponytail:` ceiling: at most 2,000 unmetered promoted points per user per day, so delete-and-promote cycles cannot spend unbounded Voyage.
+- Promote: under 90%, newest floor notes first, while the projected count stays under 90%. `"floor_paid"` promotes as maintenance (unmetered); `"floor"` does too since 2026-12-27 (#3382), within half of the day's token ceiling. `ponytail:` ceiling: at most 2,000 unmetered promoted points per user per day, so delete-and-promote cycles cannot spend unbounded Voyage.
 
 - [ ] **Step 1: Failing tests:**
   - Free with 12,000 points over 40 notes demotes oldest-first to at or under 10,000; note count unchanged; a second sweep does nothing

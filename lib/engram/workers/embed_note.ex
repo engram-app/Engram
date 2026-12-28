@@ -217,12 +217,12 @@ defmodule Engram.Workers.EmbedNote do
           args["index_budget"] == "demote" and Indexing.floor_tier(note) != nil ->
             load_for_run(note, maintenance: true)
 
-          # The budget has room again: a full pass. A "floor_paid" note had
-          # dense vectors we deleted, so its are rebuilt unmetered; a
-          # "floor" one never had them and is metered as a first embed. The
-          # pass refuses to commit if the tier moved meanwhile.
+          # The budget has room again: a full pass, never on the user's
+          # allowance (#3382: the sweep chose the moment, not the user, and
+          # emptied Free buckets that take a year to refill). The pass
+          # refuses to commit if the tier moved meanwhile.
           args["index_budget"] == "promote" and Indexing.floor_tier(note) != nil ->
-            load_promotion(note, note.index_tier == "floor_paid")
+            load_for_run(note, index_tier: nil, maintenance: true)
 
           # Indexed by an older chunker (#1620; NULL predates the stamp) or
           # another embed model. Content unchanged, so this is OUR maintenance,
@@ -672,43 +672,6 @@ defmodule Engram.Workers.EmbedNote do
       _ -> false
     end
   end
-
-  # A metered promotion asks again for room: the user may have spent it since
-  # the sweep, whose estimate also leaves out titles and headings.
-  defp load_promotion(note, paid?) do
-    case load_for_run(note, index_tier: nil, maintenance: paid?) do
-      {:run, _note, user, _vault, _opts} = run ->
-        if paid? or sweep_room(user) != 0, do: run, else: :ok
-
-      other ->
-        other
-    end
-  end
-
-  @doc """
-  Tokens a background sweep may spend from this user's own allowance: what is
-  above half of it, so the rest stays for the notes they write (#3382: one
-  sweep emptied Free buckets that take a year to refill). The allowance is
-  Free's bucket or the daily ceiling; `:unlimited` when neither binds.
-  """
-  @spec sweep_room(Engram.Accounts.User.t()) :: non_neg_integer() | :unlimited
-  def sweep_room(user) do
-    case Billing.effective_limit(user, :embed_token_bucket) do
-      cap when is_integer(cap) and cap >= 0 ->
-        above_half(UsageMeters.bucket_available(user.id, cap), cap)
-
-      cap when is_nil(cap) or cap == :unlimited or is_integer(cap) ->
-        case EmbedCeiling.tokens(user) do
-          nil -> :unlimited
-          ceiling -> above_half(EmbedCeiling.available(user.id, ceiling), ceiling)
-        end
-
-      _malformed ->
-        0
-    end
-  end
-
-  defp above_half(available, allowance), do: max(available - div(allowance + 1, 2), 0)
 
   @doc """
   True when another of the user's notes waits on the embed bucket ahead of
