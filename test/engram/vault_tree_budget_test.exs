@@ -129,6 +129,13 @@ defmodule Engram.VaultTreeBudgetTest do
     }
   end
 
+  # The middle of a few runs: one run can take an extra heap step (#3380), while
+  # a page over budget in most runs still fails.
+  defp typical(fun), do: median(for _ <- 1..5, do: measure(fun))
+
+  defp median(runs),
+    do: runs |> Enum.sort_by(&(&1.heap + &1.native)) |> Enum.at(div(length(runs), 2))
+
   defp assert_budget(cost) do
     assert cost.reply["skipped"] == 0
     assert cost.heap + cost.native <= @budget, inspect(Map.delete(cost, :reply), pretty: true)
@@ -138,12 +145,13 @@ defmodule Engram.VaultTreeBudgetTest do
     folders(ctx, 750)
     notes(ctx, 1_250)
 
+    # One reading, cold: a cost only the first request pays counts.
     first = measure(fn -> VaultTree.page(ctx.user, ctx.vault, nil) end)
     assert first.rows >= 499
     assert_budget(first)
 
     second = measure(fn -> VaultTree.page(ctx.user, ctx.vault, first.reply["next"]) end)
-    third = measure(fn -> VaultTree.page(ctx.user, ctx.vault, second.reply["next"]) end)
+    third = typical(fn -> VaultTree.page(ctx.user, ctx.vault, second.reply["next"]) end)
     assert length(third.reply["notes"]) == 500
     assert_budget(third)
   end
@@ -170,7 +178,7 @@ defmodule Engram.VaultTreeBudgetTest do
       _warm = measure(fun)
       runs = for _ <- 1..9, do: measure(fun)
       ms = runs |> Enum.map(& &1.ms) |> Enum.sort()
-      one = hd(runs)
+      one = median(runs)
 
       IO.puts(
         "BENCH #{name}: #{one.rows} rows, median #{Enum.at(ms, 4)} ms, worst #{List.last(ms)} ms, " <>
