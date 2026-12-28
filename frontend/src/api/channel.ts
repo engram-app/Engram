@@ -1,9 +1,10 @@
-import type { QueryClient } from "@tanstack/react-query";
+import type { InfiniteData, QueryClient } from "@tanstack/react-query";
 import type { Channel, Socket } from "phoenix";
 import { encodeStateVector } from "yjs";
 import type { Translate } from "@/i18n/translate";
 import { noteName } from "@/lib/note-name";
 import { notify } from "@/lib/notify";
+import type { TrashPageData } from "@/trash/use-trash";
 import { copyFor } from "../billing/limit-copy";
 import { buildGenesisFrame } from "../crdt/genesis";
 import { heldOps, heldOpsChanged, opPath, setHeldOps } from "../crdt/held-ops";
@@ -379,6 +380,32 @@ function toNoteEvent(p: NoteChangedPayload): NoteEvent | null {
 	return null;
 }
 
+// Whether a burst can change what the Trash page lists: a delete adds to it,
+// and an upsert of an item it shows is a restore made elsewhere. Every other
+// edit leaves it alone, so an open Trash page is not read again on each save.
+// An event the tree could not read may be either, so it counts.
+function changesTrash(batch: PendingBatch): boolean {
+	const { queryClient, vaultId, events, attachmentEvents } = batch;
+	if (batch.needsRefetch || [...events, ...attachmentEvents].some((e) => e.kind === "delete")) {
+		return true;
+	}
+	const listed = queryClient
+		.getQueryData<InfiniteData<TrashPageData>>(["trash", vaultId])
+		?.pages.flatMap((page) => page.items);
+	if (!listed?.length) {
+		return false;
+	}
+	const ids = new Set(listed.map((item) => item.id));
+	// An older server's attachment event carries no id.
+	const files = new Set(listed.filter((i) => i.kind === "attachment").map((i) => i.path));
+	return (
+		events.some((e) => ids.has(e.id)) ||
+		attachmentEvents.some(
+			(e) => e.kind === "upsert" && (e.id === undefined ? files.has(e.path) : ids.has(e.id)),
+		)
+	);
+}
+
 function flushBatch(batch: PendingBatch): void {
 	const { queryClient, vaultId, folders } = batch;
 	// The sidebar's folders, attachments and note lists are all `select` views
@@ -391,6 +418,9 @@ function flushBatch(batch: PendingBatch): void {
 		oweRefetch(queryClient, vaultId);
 	}
 	queryClient.invalidateQueries({ queryKey: ["search", vaultId] });
+	if (changesTrash(batch)) {
+		queryClient.invalidateQueries({ queryKey: ["trash", vaultId] });
+	}
 	// Path-keyed, and NOT derived from the tree: `/folders/list` is its own
 	// endpoint feeding the dashboard folder-browse view, which renders tags the
 	// tree payload doesn't carry.

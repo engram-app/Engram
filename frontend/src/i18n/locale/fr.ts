@@ -904,6 +904,8 @@ export default {
 		other: "{count} résultats",
 	},
 	"Sidebar views": "Vues latérales",
+	"Deleted items": "Éléments supprimés",
+	Trash: "Corbeille",
 	"User menu": "Menu utilisateur",
 	Settings: "Paramètres",
 	Theme: "Thème",
@@ -1440,6 +1442,35 @@ export default {
 	"Theme: light": "Thème : clair",
 	"Theme: dark": "Thème : sombre",
 	"Theme: system": "Thème : système",
+	"Unreadable note": "Note illisible",
+	"Unreadable file": "Fichier illisible",
+	"Its name can't be read, so it can't be restored here.":
+		"Son nom ne peut être lu, donc il ne peut pas être restauré ici.",
+	"Deleted {date}": "Supprimé {date}",
+	"Less than 1 day left": "Moins d'un jour",
+	"Restore {name}": "Restaurer {name}",
+	"There are no deleted items.": "Il n'y a aucun élément supprimé.",
+	"Couldn't load the deleted items.": "Impossible de charger les éléments supprimés.",
+	"Show more": "Afficher plus",
+	"Its old folder already has an item with this name. Rename or move that one first.":
+		"Son ancien dossier contient déjà un élément avec ce nom. Renomme-le ou déplace-le d'abord.",
+	"It was in the trash too long and can't be restored.":
+		"Il était dans la corbeille depuis trop longtemps et ne peut pas être restauré.",
+	"This item is not in the trash.": "Cet élément n'est pas dans la corbeille.",
+	"Couldn't restore {name}": "Impossible de restaurer {name}",
+	"Try again in a moment.": "Réessaie dans un instant.",
+	"Restored {name}": "Restauré {name}",
+	"{count} days left": {
+		one: "{count} jour restant",
+		many: "{count} jours restants",
+		other: "{count} jours restants",
+	},
+	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
+		one: "Les notes supprimées restent ici pendant {count} jour. Les pièces jointes peuvent être supprimées plus tôt.",
+		many: "Les notes supprimées restent ici pendant {count} jours. Les pièces jointes peuvent être supprimées plus tôt.",
+		other:
+			"Les notes supprimées restent ici pendant {count} jours. Les pièces jointes peuvent être supprimées plus tôt.",
+	},
 	"Saves to {place}": "Sauvegardes vers {place}",
 	"Saves to your vault": "Sauvegardes vers ton coffre",
 	"Drop to upload": "Fais glisser pour télécharger",
@@ -1902,6 +1933,10 @@ export default {
 	},
 	"Delete?": "Supprimer ?",
 	"Delete {path}?": "Supprimer {path} ?",
+	"It stays in the trash for a limited time and can be restored until then.":
+		"Il reste dans la corbeille pendant un temps limité et peut être restauré.",
+	"Notes and files stay in the trash for a limited time and can be restored until then.":
+		"Les notes et fichiers restent dans la corbeille pendant un temps limité et peuvent être restaurés.",
 	"Delete {count} items?": {
 		one: "Supprimer {count} élément ?",
 		many: "Supprimer {count} éléments ?",

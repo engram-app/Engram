@@ -836,6 +836,8 @@ export default {
 		"이 필드는 {okf}에서 요구하는 필수 필드이며, Engram도 이를 따릅니다. 이 필드를 채우면 노트를 다른 OKF를 지원하는 앱에서도 사용할 수 있습니다.",
 	"{count} results": { other: "{count}개의 결과" },
 	"Sidebar views": "사이드바 보기",
+	"Deleted items": "삭제된 항목",
+	Trash: "휴지통",
 	"User menu": "사용자 메뉴",
 	Settings: "설정",
 	Theme: "테마",
@@ -1360,6 +1362,29 @@ export default {
 	"Theme: light": "테마: 밝음",
 	"Theme: dark": "테마: 어두움",
 	"Theme: system": "테마: 시스템",
+	"Unreadable note": "읽을 수 없는 노트",
+	"Unreadable file": "읽을 수 없는 파일",
+	"Its name can't be read, so it can't be restored here.":
+		"이름을 읽을 수 없으므로, 여기서는 복구할 수 없습니다.",
+	"Deleted {date}": "삭제됨 {date}",
+	"Less than 1 day left": "1일 미만 남음",
+	"Restore {name}": "복구: {name}",
+	"There are no deleted items.": "삭제된 항목이 없습니다.",
+	"Couldn't load the deleted items.": "삭제된 항목을 불러오지 못했습니다.",
+	"Show more": "더 보기",
+	"Its old folder already has an item with this name. Rename or move that one first.":
+		"해당 폴더에 이미 같은 이름의 항목이 있습니다. 먼저 이름을 바꾸거나 이동하세요.",
+	"It was in the trash too long and can't be restored.":
+		"휴지통에 너무 오래 있어 복구할 수 없습니다.",
+	"This item is not in the trash.": "이 항목은 휴지통에 없습니다.",
+	"Couldn't restore {name}": "{name} 복원을 실패했습니다",
+	"Try again in a moment.": "잠시 후 다시 시도해 주세요.",
+	"Restored {name}": "{name} 복원되었습니다",
+	"{count} days left": { other: "{count}일 남았습니다" },
+	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
+		other:
+			"삭제된 노트는 {count}일 동안 여기에서 보관됩니다. 첨부 파일은 더 빨리 삭제될 수 있습니다.",
+	},
 	"Saves to {place}": "{place}에 저장합니다",
 	"Saves to your vault": "보관함에 저장합니다",
 	"Drop to upload": "파일을 올려주세요",
@@ -1775,6 +1800,10 @@ export default {
 	"Delete {count} items": { other: "{count}개 항목 삭제" },
 	"Delete?": "삭제하시겠습니까?",
 	"Delete {path}?": "{path} 삭제하시겠습니까?",
+	"It stays in the trash for a limited time and can be restored until then.":
+		"일정 시간 동안 휴지통에 보관되며, 해당 기간 내에 복구할 수 있습니다.",
+	"Notes and files stay in the trash for a limited time and can be restored until then.":
+		"노트와 파일은 일정 기간 동안 휴지통에 보관되며, 해당 기간 동안 복구할 수 있습니다.",
 	"Delete {count} items?": { other: "{count}개의 항목을 삭제하시겠습니까?" },
 	"Delete {path}/ and {count} items?": { other: "{path}/ 및 {count}개 항목을 삭제하시겠습니까?" },
 	"{folder} already has a file named {name}":

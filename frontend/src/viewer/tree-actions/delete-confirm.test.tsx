@@ -12,6 +12,9 @@ describe("DeleteConfirm", () => {
 			/>,
 		);
 		expect(screen.getByText(/Delete a\.md\?/u)).toBeInTheDocument();
+		expect(screen.getByRole("dialog")).toHaveAccessibleDescription(
+			/stays in the trash for a limited time/u,
+		);
 		expect(screen.getByRole("button", { name: "Delete" })).toBeInTheDocument();
 		expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
 	});
@@ -25,6 +28,35 @@ describe("DeleteConfirm", () => {
 			/>,
 		);
 		expect(screen.getByText(/Delete src\/ and 4 items\?/u)).toBeInTheDocument();
+	});
+
+	// Only notes and files go to the Trash; a folder is not listed there.
+	it("promises back a folder's notes and files, not the folder", () => {
+		render(
+			<DeleteConfirm
+				nodes={[{ kind: "folder", path: "src", childCount: 4 }]}
+				onConfirm={() => {}}
+				onCancel={() => {}}
+			/>,
+		);
+		expect(screen.getByRole("dialog")).toHaveAccessibleDescription(
+			"Notes and files stay in the trash for a limited time and can be restored until then.",
+		);
+	});
+
+	it("promises no restore when only empty folders go", () => {
+		render(
+			<DeleteConfirm
+				nodes={[
+					{ kind: "folder", path: "old", childCount: 0 },
+					{ kind: "folder", path: "older", childCount: 0 },
+				]}
+				onConfirm={() => {}}
+				onCancel={() => {}}
+			/>,
+		);
+		expect(screen.getByRole("dialog")).not.toHaveAccessibleDescription();
+		expect(screen.queryByText(/trash/iu)).toBeNull();
 	});
 
 	it("Delete button calls onConfirm", () => {

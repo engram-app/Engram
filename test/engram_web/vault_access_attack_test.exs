@@ -181,6 +181,7 @@ defmodule EngramWeb.VaultAccessAttackTest do
       {:delete, "/api/attachments/f.png", %{}},
       {:post, "/api/attachments/batch-move", %{"paths" => ["f.png"], "target_folder" => "X"}},
       {:post, "/api/attachments/batch-delete", %{"paths" => ["f.png"]}},
+      {:post, "/api/trash/note/#{Ecto.UUID.generate()}/restore", %{}},
       {:post, "/api/logs", %{"logs" => [%{"level" => "info", "message" => "m"}]}}
     ] ++ upload_routes(ctx, vault) ++ direct_upload_routes() ++ staged_upload_routes()
   end
@@ -586,6 +587,7 @@ defmodule EngramWeb.VaultAccessAttackTest do
     {:get, "/api/notes/*path"},
     {:get, "/api/tags"},
     {:get, "/api/types"},
+    {:get, "/api/trash"},
     {:get, "/api/fields"},
     {:get, "/api/folders/explicit"},
     {:get, "/api/folders/list"},

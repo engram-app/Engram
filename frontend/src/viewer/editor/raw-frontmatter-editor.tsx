@@ -10,6 +10,7 @@ import {
 	applyParsedFrontmatter,
 	emitFrontmatterText,
 	frontmatterMaps,
+	rawMap,
 	readEmitted,
 } from "../../crdt/frontmatter-doc";
 import { type FrontmatterEmit, frontmatterEmitter } from "../../lib/engram-core";
@@ -118,6 +119,7 @@ export function RawFrontmatterEditor({ doc }: { doc: Y.Doc }) {
 		// unfocused with nothing left to commit: otherwise a remote pill edit
 		// yanks the caret mid-type. `commit` re-seeds once it has merged.
 		const { values, order } = frontmatterMaps(doc);
+		const raws = rawMap(doc);
 		function refresh() {
 			if (view.hasFocus || timer.current || unsaved) {
 				return;
@@ -133,10 +135,12 @@ export function RawFrontmatterEditor({ doc }: { doc: Y.Doc }) {
 		}
 		values.observeDeep(refresh);
 		order.observe(refresh);
+		raws.observe(refresh);
 
 		return () => {
 			values.unobserveDeep(refresh);
 			order.unobserve(refresh);
+			raws.unobserve(refresh);
 			if (timer.current) {
 				// Closed before the debounce ran: save now, or the edit is lost.
 				clearTimeout(timer.current);

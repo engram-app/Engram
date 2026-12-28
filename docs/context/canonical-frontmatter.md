@@ -1,6 +1,6 @@
 # The canonical frontmatter block: one Rust serializer
 
-_Last verified: 2026-12-21 (#3036, quoted keys)_
+_Last verified: 2026-12-28 (#1932, web edits of a degraded key)_
 
 ## Where it lives
 - `native/engram_core/src/frontmatter_emit.rs`: `emit(order, value, raw)`, `emit_key`, `unique_keys`, `erlang_float`. Pure, no deps, so the plugin can run it as wasm32.
@@ -42,6 +42,13 @@ A pass over a note whose text changed only in frontmatter format sends nothing t
 
 ## Reading the block back in the web app
 The raw editor parses the text it was shown, and a YAML reader does not always get the stored value back: the text `.5` is written plain and reads as a number, and a plain JS number would lose the digits of a long integer or turn `1.0` into `1` (hence `intAsBigInt`). So `applyParsedFrontmatter` compares against the text the edit started from and writes only the keys that differ. Key order comes from the YAML document, never from a `^key:` line regex, which skips the quoted keys this serializer writes.
+
+## Editing a degraded key in the web app (#1932)
+The span wins over a value in every reader, so a value written beside a span is shown in the properties widget and never reaches the text. `putValue` and `dropValue` in `frontmatter-doc.ts` are the only writers: they clear the span in the same transaction. A type change or rename of a key that holds only a span leaves the span alone (nothing was typed, and an empty value would wipe it).
+- A new span written by another device at the same time survives the clear and wins everywhere; the value stays in the doc, hidden, until the next edit of that key.
+- Undo brings a cleared span back, so `dropStaleSpans` (`undo.ts`) drops it again when another device has written the value since, or the key has left the order.
+- A span holds the comment lines below its property too, so clearing it removes them.
+- A web page loaded before this fix still leaves the span. The next edit of the key from a current page clears it.
 
 ## Not yet
 - The plugin still renders with the `yaml` npm package until it switches to the WASM build (#3036 PR B).

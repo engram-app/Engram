@@ -931,6 +931,8 @@ export default {
 		other: "{count} результатов",
 	},
 	"Sidebar views": "Виды боковой панели",
+	"Deleted items": "Удалённые элементы",
+	Trash: "Корзина",
 	"User menu": "Меню пользователя",
 	Settings: "Настройки",
 	Theme: "Тема оформления",
@@ -1495,6 +1497,37 @@ export default {
 	"Theme: light": "Тема: светлая",
 	"Theme: dark": "Тема: темная",
 	"Theme: system": "Тема: системная",
+	"Unreadable note": "Нечитаемая заметка",
+	"Unreadable file": "Нечитаемый файл",
+	"Its name can't be read, so it can't be restored here.":
+		"Его имя не может быть прочитано, поэтому его нельзя восстановить здесь.",
+	"Deleted {date}": "Удалено {date}",
+	"Less than 1 day left": "Осталось меньше суток",
+	"Restore {name}": "Восстановить {name}",
+	"There are no deleted items.": "Удалённых элементов нет.",
+	"Couldn't load the deleted items.": "Не удалось загрузить удалённые элементы.",
+	"Show more": "Показать больше",
+	"Its old folder already has an item with this name. Rename or move that one first.":
+		"В его старой папке уже есть элемент с таким именем. Сначала переименуйте или переместите его.",
+	"It was in the trash too long and can't be restored.":
+		"Он был в корзине слишком долго и не может быть восстановлен.",
+	"This item is not in the trash.": "Этот элемент отсутствует в корзине.",
+	"Couldn't restore {name}": "Не удалось восстановить {name}",
+	"Try again in a moment.": "Попробуйте повторить через некоторое время.",
+	"Restored {name}": "Восстановлено {name}",
+	"{count} days left": {
+		one: "Осталось {count} день",
+		few: "Осталось {count} дня",
+		many: "Осталось {count} дней",
+		other: "Осталось {count} дня",
+	},
+	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
+		one: "Удалённые заметки хранятся здесь в течение {count} дня. Вложения могут удаляться раньше.",
+		few: "Удалённые заметки хранятся здесь в течение {count} дней. Вложения могут удаляться раньше.",
+		many: "Удалённые заметки хранятся здесь в течение {count} дней. Вложения могут удаляться раньше.",
+		other:
+			"Удалённые заметки хранятся здесь в течение {count} дней. Вложения могут удаляться раньше.",
+	},
 	"Saves to {place}": "Сохраняется в {place}",
 	"Saves to your vault": "Сохраняется в вашем хранилище",
 	"Drop to upload": "Перетащите для загрузки",
@@ -1967,6 +2000,10 @@ export default {
 	},
 	"Delete?": "Удалить?",
 	"Delete {path}?": "Удалить {path}?",
+	"It stays in the trash for a limited time and can be restored until then.":
+		"Остаётся в корзине ограниченное время и может быть восстановлено до этого момента.",
+	"Notes and files stay in the trash for a limited time and can be restored until then.":
+		"Заметки и файлы остаются в корзине ограниченное время и могут быть восстановлены до этого момента.",
 	"Delete {count} items?": {
 		one: "Удалить {count} элемент?",
 		few: "Удалить {count} элемента?",

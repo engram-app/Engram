@@ -315,3 +315,8 @@
 20261228130000 CREATE INDEX public.deleted_clerk_ids_pkey
 20261228130000 CREATE INDEX public.deleted_clerk_ids_expires_at
 20261228130000 GRANT -
+
+# index_trash_page_expand (Engram#3347): two partial indexes built
+# CONCURRENTLY (BoundedIndexBuildV2), nothing to drop on a fresh build.
+20261228140000 CREATE INDEX public.notes_trashed_vault_page
+20261228140000 CREATE INDEX public.attachments_trashed_vault_page

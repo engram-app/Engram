@@ -855,6 +855,8 @@ export default {
 		"Ia juga merupakan medan yang diperlukan oleh {okf}, sebuah standard terbuka yang Engram ikut. Mengisinya memastikan nota anda boleh dibawa ke aplikasi lain yang membaca OKF.",
 	"{count} results": { other: "{count} hasil" },
 	"Sidebar views": "Tampilan sisi",
+	"Deleted items": "Item yang dipadamkan",
+	Trash: "Sampah",
 	"User menu": "Menu pengguna",
 	Settings: "Tetapan",
 	Theme: "Tema",
@@ -1384,6 +1386,29 @@ export default {
 	"Theme: light": "Tema: terang",
 	"Theme: dark": "Tema: gelap",
 	"Theme: system": "Tema: sistem",
+	"Unreadable note": "Nota yang tidak dapat dibaca",
+	"Unreadable file": "Fail yang tidak dapat dibaca",
+	"Its name can't be read, so it can't be restored here.":
+		"Nama failnya tidak dapat dibaca, jadi ia tidak boleh dipulihkan di sini.",
+	"Deleted {date}": "Dihapuskan {date}",
+	"Less than 1 day left": "Kurang daripada 1 hari lagi",
+	"Restore {name}": "Pulihkan {name}",
+	"There are no deleted items.": "Tiada item yang dipadamkan.",
+	"Couldn't load the deleted items.": "Tidak dapat memuatkan item yang dipadam.",
+	"Show more": "Tunjukkan lebih banyak",
+	"Its old folder already has an item with this name. Rename or move that one first.":
+		"Folder lamanya sudah ada item dengan nama ini. Tukar nama atau pindahkan item itu terlebih dahulu.",
+	"It was in the trash too long and can't be restored.":
+		"Ia sudah lama berada dalam tong sampah dan tidak dapat dipulihkan.",
+	"This item is not in the trash.": "Item ini tidak berada dalam tong sampah.",
+	"Couldn't restore {name}": "Tidak dapat memulihkan {name}",
+	"Try again in a moment.": "Cuba lagi sebentar.",
+	"Restored {name}": "Telah dipulihkan {name}",
+	"{count} days left": { other: "{count} hari lagi" },
+	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
+		other:
+			"Nota yang dipadam kekal di sini selama {count} hari. Lampiran mungkin dipadam lebih awal.",
+	},
 	"Saves to {place}": "Simpan ke {place}",
 	"Saves to your vault": "Simpan ke peti nota anda",
 	"Drop to upload": "Seret untuk memuat naik",
@@ -1797,6 +1822,10 @@ export default {
 	"Delete {count} items": { other: "Buang {count} item" },
 	"Delete?": "Padam?",
 	"Delete {path}?": "Padam {path}?",
+	"It stays in the trash for a limited time and can be restored until then.":
+		"Ia kekal dalam tong sampah untuk sementara waktu dan boleh dipulihkan sehingga itu.",
+	"Notes and files stay in the trash for a limited time and can be restored until then.":
+		"Nota dan fail kekal dalam tong sampah untuk sementara waktu dan boleh dipulihkan.",
 	"Delete {count} items?": { other: "Hapus {count} item?" },
 	"Delete {path}/ and {count} items?": { other: "Hapus {path}/ dan {count} item?" },
 	"{folder} already has a file named {name}": "{folder} sudah mempunyai fail bernama {name}",

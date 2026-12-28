@@ -19,9 +19,7 @@ import {
 import { useT } from "@/i18n/locale-provider";
 import { msg } from "@/i18n/msg";
 import type { MsgKey } from "@/i18n/ui-text";
-import type { PropertyType } from "./property-types";
-
-const TYPES: PropertyType[] = ["text", "list", "number", "checkbox", "date", "datetime"];
+import { PROPERTY_TYPES, type PropertyType } from "./property-types";
 
 // Obsidian shows the property's type as the leading icon of the key cell, and
 // that icon IS the type picker. The old uppercase text label ate most of the
@@ -108,7 +106,7 @@ export function PropertyTypeMenu({
 					el.focus();
 				}}
 			>
-				{TYPES.map((type) => {
+				{PROPERTY_TYPES.map((type) => {
 					const ItemIcon = TYPE_ICONS[type];
 					return (
 						<DropdownMenuItem

@@ -918,6 +918,8 @@ export default {
 		other: "{count} wyników",
 	},
 	"Sidebar views": "Widoki paska bocznego",
+	"Deleted items": "Usunięte elementy",
+	Trash: "Kosz",
 	"User menu": "Menu użytkownika",
 	Settings: "Ustawienia",
 	Theme: "Motyw",
@@ -1475,6 +1477,36 @@ export default {
 	"Theme: light": "Motyw: jasny",
 	"Theme: dark": "Motyw: ciemny",
 	"Theme: system": "Motyw: systemowy",
+	"Unreadable note": "Nie można odczytać notatki",
+	"Unreadable file": "Nie można odczytać pliku",
+	"Its name can't be read, so it can't be restored here.":
+		"Nie można odczytać jego nazwy, więc nie można go tutaj przywrócić.",
+	"Deleted {date}": "Usunięto {date}",
+	"Less than 1 day left": "Pozostało mniej niż 1 dzień",
+	"Restore {name}": "Przywróć {name}",
+	"There are no deleted items.": "Nie ma usuniętych elementów.",
+	"Couldn't load the deleted items.": "Nie można załadować usuniętych elementów.",
+	"Show more": "Pokaż więcej",
+	"Its old folder already has an item with this name. Rename or move that one first.":
+		"Jego stary folder już zawiera element o tej nazwie. Najpierw zmień nazwę lub przenieś ten element.",
+	"It was in the trash too long and can't be restored.":
+		"Była za długo w koszu i nie można jej odzyskać.",
+	"This item is not in the trash.": "Ten element nie znajduje się w koszu.",
+	"Couldn't restore {name}": "Nie udało się przywrócić {name}",
+	"Try again in a moment.": "Spróbuj ponownie za chwilę.",
+	"Restored {name}": "Przywrócono {name}",
+	"{count} days left": {
+		one: "{count} dzień pozostał",
+		few: "{count} dni pozostało",
+		many: "{count} dni pozostało",
+		other: "{count} dni pozostało",
+	},
+	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
+		one: "Usunięte notatki są tutaj przez {count} dzień. Załączniki mogą być usuwane szybciej.",
+		few: "Usunięte notatki są tutaj przez {count} dni. Załączniki mogą być usuwane szybciej.",
+		many: "Usunięte notatki są tutaj przez {count} dni. Załączniki mogą być usuwane szybciej.",
+		other: "Usunięte notatki są tutaj przez {count} dni. Załączniki mogą być usuwane szybciej.",
+	},
 	"Saves to {place}": "Zapisy do {place}",
 	"Saves to your vault": "Zapisy do twojego sejfu",
 	"Drop to upload": "Przeciągnij, aby przesłać",
@@ -1945,6 +1977,10 @@ export default {
 	},
 	"Delete?": "Usuń?",
 	"Delete {path}?": "Usuń {path}?",
+	"It stays in the trash for a limited time and can be restored until then.":
+		"Pozostaje w koszu przez ograniczony czas i możesz go odzyskać do tego czasu.",
+	"Notes and files stay in the trash for a limited time and can be restored until then.":
+		"Notatki i pliki pozostają w koszu przez ograniczony czas i można je odzyskać do tego czasu.",
 	"Delete {count} items?": {
 		one: "Usuń {count} element?",
 		few: "Usuń {count} elementy?",

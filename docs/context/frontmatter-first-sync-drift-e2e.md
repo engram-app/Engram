@@ -56,7 +56,7 @@ Fix: in the shell, export the runbook's CI key plus `CRDT_ENABLED=true CI_PG_POR
 
 ## References
 - Regression test: `e2e/tests/test_101_first_sync_frontmatter_no_conflict.py` + `e2e/helpers/frontmatter_first_sync.py` (branch `fix/first-sync-fm-drift`, PR #1930)
-- Red proofs: `test_102` + `tests/crdt/test_frontmatter_raw_precedence.py` on branch `test/frontmatter-fidelity-repro`
+- Red proof: `test_102` on branch `test/frontmatter-fidelity-repro`; `tests/crdt/test_frontmatter_raw_precedence.py` is on main since #1932
 - Plugin fix: Engram-obsidian#567
 - Issues: #1928 (drift copies), #1931 (unpushed copy trashed by reconcile), #1932
 - Workspace runbook: `docs/context/local-crdt-e2e-repro.md`

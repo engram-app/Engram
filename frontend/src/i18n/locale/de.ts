@@ -879,6 +879,8 @@ export default {
 		"Es ist auch das einzige Feld, das von {okf}, einem offenen Standard, benötigt wird, dem Engram folgt. Das Ausfüllen macht deine Notizen portabel für jede andere App, die OKF unterstützt.",
 	"{count} results": { one: "{count} Ergebnis", other: "{count} Ergebnisse" },
 	"Sidebar views": "Seitenleistenansichten",
+	"Deleted items": "Gelöschte Elemente",
+	Trash: "Papierkorb",
 	"User menu": "Benutzermenü",
 	Settings: "Einstellungen",
 	Theme: "Design",
@@ -1421,6 +1423,29 @@ export default {
 	"Theme: light": "Design: hell",
 	"Theme: dark": "Design: dunkel",
 	"Theme: system": "Design: System",
+	"Unreadable note": "Nicht lesbare Notiz",
+	"Unreadable file": "Nicht lesbare Datei",
+	"Its name can't be read, so it can't be restored here.":
+		"Sein Name kann nicht gelesen werden, daher kann er hier nicht wiederhergestellt werden.",
+	"Deleted {date}": "Gelöscht {date}",
+	"Less than 1 day left": "Weniger als 1 Tag",
+	"Restore {name}": "Wiederherstellen von {name}",
+	"There are no deleted items.": "Es gibt keine gelöschten Elemente.",
+	"Couldn't load the deleted items.": "Gelöschte Elemente konnten nicht geladen werden.",
+	"Show more": "Mehr anzeigen",
+	"Its old folder already has an item with this name. Rename or move that one first.":
+		"Der Ordner enthält bereits einen Eintrag mit diesem Namen. Benenne oder verschiebe diesen zuerst.",
+	"It was in the trash too long and can't be restored.":
+		"Es war zu lange im Papierkorb und kann nicht wiederhergestellt werden.",
+	"This item is not in the trash.": "Dieser Eintrag ist nicht im Papierkorb.",
+	"Couldn't restore {name}": "Konnte {name} nicht wiederherstellen",
+	"Try again in a moment.": "Versuche es in einem Moment noch einmal.",
+	"Restored {name}": "{name} erfolgreich wiederhergestellt",
+	"{count} days left": { one: "{count} Tag verbleibend", other: "{count} Tage verbleibend" },
+	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
+		one: "Gelöschte Notizen bleiben hier {count} Tag. Anhänge können früher gelöscht werden.",
+		other: "Gelöschte Notizen bleiben hier {count} Tage. Anhänge können früher gelöscht werden.",
+	},
 	"Saves to {place}": "Speichert in {place}",
 	"Saves to your vault": "Speichert in deinem Vault",
 	"Drop to upload": "Hierher ziehen, um hochzuladen",
@@ -1857,6 +1882,10 @@ export default {
 	"Delete {count} items": { one: "{count} Element löschen", other: "{count} Elemente löschen" },
 	"Delete?": "Löschen?",
 	"Delete {path}?": "{path} löschen?",
+	"It stays in the trash for a limited time and can be restored until then.":
+		"Es bleibt für eine begrenzte Zeit im Papierkorb und kann bis dahin wiederhergestellt werden.",
+	"Notes and files stay in the trash for a limited time and can be restored until then.":
+		"Notizen und Dateien bleiben für eine begrenzte Zeit im Papierkorb und können bis dahin wiederhergestellt werden.",
 	"Delete {count} items?": { one: "{count} Element löschen?", other: "{count} Elemente löschen?" },
 	"Delete {path}/ and {count} items?": {
 		one: "Löschen von {path}/ und {count} Element?",

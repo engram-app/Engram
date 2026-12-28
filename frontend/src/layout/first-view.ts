@@ -1,7 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { matchPath } from "react-router";
 import { noteQueryOptions, vaultTreeQueryOptions } from "../api/queries";
-import { VAULT_PREFIX } from "../routes";
+import { TRASH_SEGMENT, VAULT_PREFIX } from "../routes";
 import { preloadNoteChunks } from "../viewer/note-chunks";
 
 /**
@@ -22,7 +22,7 @@ export function prefetchFirstView(qc: QueryClient, pathname: string, vaultId: st
 	}
 	qc.prefetchQuery(vaultTreeQueryOptions(vaultId)).catch(() => undefined);
 	const item = matchPath(`${VAULT_PREFIX}/:slug/:itemId`, pathname)?.params.itemId;
-	if (item) {
+	if (item && item !== TRASH_SEGMENT) {
 		// An attachment id 404s here; the attachment page fetches its own.
 		qc.prefetchQuery(noteQueryOptions(vaultId, item)).catch(() => undefined);
 		preloadNoteChunks();

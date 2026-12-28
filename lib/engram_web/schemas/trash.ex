@@ -1,0 +1,64 @@
+defmodule EngramWeb.Schemas.TrashResponse do
+  @moduledoc false
+  alias EngramWeb.Schemas.Paging
+  alias OpenApiSpex.Schema
+  require OpenApiSpex
+
+  OpenApiSpex.schema(%{
+    title: "TrashResponse",
+    type: :object,
+    properties: %{
+      items: %Schema{
+        type: :array,
+        description: "Newest deletion first.",
+        items: %Schema{
+          type: :object,
+          properties: %{
+            id: %Schema{type: :string, format: :uuid},
+            kind: %Schema{type: :string, enum: ["note", "attachment"]},
+            path: %Schema{
+              type: :string,
+              nullable: true,
+              description: "Where a restore puts it back; null when it cannot be read."
+            },
+            readable: %Schema{
+              type: :boolean,
+              description:
+                "False when the item is damaged: it has no name and cannot be restored."
+            },
+            deleted_at: %Schema{type: :string, format: :"date-time"},
+            expires_at: %Schema{
+              type: :string,
+              format: :"date-time",
+              description: "When the item stops being restorable."
+            }
+          },
+          required: [:id, :kind, :path, :readable, :deleted_at, :expires_at]
+        }
+      },
+      retention_days: %Schema{
+        type: :integer,
+        description:
+          "Days a deleted item stays restorable on this plan. Each item's `expires_at` is " <>
+            "exact: an attachment deleted without an undo id lasts one day."
+      },
+      next_cursor: Paging.next_cursor()
+    },
+    required: [:items, :retention_days, :next_cursor]
+  })
+end
+
+defmodule EngramWeb.Schemas.TrashRestoreResponse do
+  @moduledoc false
+  alias OpenApiSpex.Schema
+  require OpenApiSpex
+
+  OpenApiSpex.schema(%{
+    title: "TrashRestoreResponse",
+    type: :object,
+    properties: %{
+      path: %Schema{type: :string, description: "Where the item is back."}
+    },
+    required: [:path]
+  })
+end

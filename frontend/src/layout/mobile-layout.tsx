@@ -25,6 +25,7 @@ import { useRailView } from "./rail-view-context";
 import RightToolPanel from "./right-tool-panel";
 import { RIGHT_TOOLS, useRightTools } from "./right-tools-context";
 import SidebarViewToggle from "./sidebar-view-toggle";
+import TrashLink from "./trash-link";
 import UpgradeFooter from "./upgrade-footer";
 import UserMenu from "./user-menu";
 import VaultSwitcher from "./vault-switcher";
@@ -131,6 +132,7 @@ export default function MobileLayout() {
 										>
 											<FolderTree />
 										</ScrollArea>
+										<TrashLink onNavigate={() => setLeftOpen(false)} />
 										{/* New note / new folder belong to the files view only. */}
 										<FolderActions />
 									</>

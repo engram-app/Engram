@@ -30,6 +30,8 @@ defmodule Engram.Trash do
 
   @days 28
   @days_before 30
+  # A file nothing stamped with an undo id (deleted in Obsidian or the web app).
+  @plain_attachment_hours 24
   @switch "trash_window_28_days"
   @never ~U[9999-01-01 00:00:00Z]
 
@@ -71,6 +73,23 @@ defmodule Engram.Trash do
   end
 
   def expires_at(deleted_at, days, _switch_at), do: DateTime.add(deleted_at, days, :day)
+
+  @doc """
+  When a deleted attachment stops being restorable. One an undoable delete
+  stamped (`stamped?`: it has a `delete_op_id`) follows `expires_at/3`. Any
+  other keeps its stored file only for `plain_attachment_cutoff/1`'s day.
+  """
+  @spec attachment_expires_at(DateTime.t(), boolean(), pos_integer(), DateTime.t()) ::
+          DateTime.t()
+  def attachment_expires_at(deleted_at, true, days, switch_at),
+    do: expires_at(deleted_at, days, switch_at)
+
+  def attachment_expires_at(deleted_at, false, _days, _switch_at),
+    do: DateTime.add(deleted_at, @plain_attachment_hours, :hour)
+
+  @doc "An unstamped attachment deleted before this moment may lose its stored file at `now`."
+  @spec plain_attachment_cutoff(DateTime.t()) :: DateTime.t()
+  def plain_attachment_cutoff(now), do: DateTime.add(now, -@plain_attachment_hours, :hour)
 
   @doc """
   When the purge may erase something deleted at `deleted_at` by an owner whose

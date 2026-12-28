@@ -29,6 +29,9 @@ export function vaultPath(slug: string, itemId?: string): string {
 	return itemId ? `${VAULT_PREFIX}/${slug}/${itemId}` : `${VAULT_PREFIX}/${slug}`;
 }
 
+/** A vault's Trash page. Item ids are UUIDs, so the word can never be one. */
+export const TRASH_SEGMENT = "trash";
+
 // The nullable-slug policy, owned in ONE place. Seven call sites used to
 // inline `slug ? vaultPath(slug, id) : `/note/${id}`` (and two of them
 // answered it differently, with `"/"`), which is the same
