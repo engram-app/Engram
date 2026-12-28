@@ -165,7 +165,7 @@ defmodule Engram.QueryBudgetTest do
     "mcp append_to_note with index" => 27,
     "mcp list_vaults with index" => 8,
     # Facts of the folder, its index, and the titles a name is suggested from.
-    "mcp setup_index" => 30,
+    "mcp setup_index" => 29,
     # As append_to_note, but the note read (and the section parse it feeds)
     # runs before the request transaction, in its own short one (+3: begin,
     # enter, commit), so a seconds-long parse holds no pool connection.
