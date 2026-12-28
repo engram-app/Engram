@@ -62,7 +62,7 @@ defmodule EngramWeb.BodyLimits do
       parsers: [:urlencoded, :multipart, :json],
       pass: ["*/*"],
       body_reader: {EngramWeb.Plugs.CacheRawBody, :read_body, []},
-      json_decoder: Phoenix.json_library(),
+      json_decoder: EngramWeb.BodyJSON,
       length: length,
       read_length: @read_length
     ]

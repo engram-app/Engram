@@ -7,34 +7,79 @@
 //! Terms are built straight from the parser (a `DeserializeSeed` carrying the
 //! `Env`), with no intermediate Rust tree.
 //!
-//! Three documented differences, none reachable from Qdrant: integers beyond
-//! i64/u64 come back as floats (Jason: bignum), `-0` comes back as the float
-//! `-0.0` (Jason: the integer 0), and nesting past serde_json's 128 levels is
-//! an error (Jason: no limit).
+//! Client request bodies pass `max_values`: a dense body (`[1,1,...]`) costs
+//! about 22 times its size in native memory, which no BEAM heap cap sees.
+//!
+//! Three documented differences: integers beyond i64/u64 come back as floats
+//! (Jason: bignum; past the largest double it is an error), `-0` comes
+//! back as the float `-0.0` (Jason: the integer 0), and nesting past
+//! serde_json's 128 levels is an error (Jason: no limit).
 
 use rustler::{Encoder, Env, Term};
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
+use std::cell::Cell;
+use std::collections::HashSet;
 use std::fmt;
 
-pub fn decode<'a>(env: Env<'a>, text: &[u8]) -> Result<Term<'a>, serde_json::Error> {
+#[derive(Debug, PartialEq)]
+pub enum DecodeError {
+    Invalid,
+    TooManyValues,
+}
+
+/// `max_values` bounds the values and object keys decoded; `usize::MAX` is
+/// no limit.
+pub fn decode<'a>(env: Env<'a>, text: &[u8], max_values: usize) -> Result<Term<'a>, DecodeError> {
+    let budget = Budget {
+        left: Cell::new(max_values),
+        over: Cell::new(false),
+    };
     let mut de = serde_json::Deserializer::from_slice(text);
-    let term = TermSeed(env).deserialize(&mut de)?;
-    de.end()?;
-    Ok(term)
+    TermSeed(env, &budget)
+        .deserialize(&mut de)
+        .and_then(|term| de.end().map(|()| term))
+        .map_err(|_| {
+            if budget.over.get() {
+                DecodeError::TooManyValues
+            } else {
+                DecodeError::Invalid
+            }
+        })
+}
+
+struct Budget {
+    left: Cell<usize>,
+    over: Cell<bool>,
+}
+
+impl Budget {
+    fn take<E: serde::de::Error>(&self) -> Result<(), E> {
+        match self.left.get().checked_sub(1) {
+            Some(left) => {
+                self.left.set(left);
+                Ok(())
+            }
+            None => {
+                self.over.set(true);
+                Err(E::custom("too many values"))
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
-struct TermSeed<'a>(Env<'a>);
+struct TermSeed<'a, 'b>(Env<'a>, &'b Budget);
 
-impl<'de, 'a> DeserializeSeed<'de> for TermSeed<'a> {
+impl<'de, 'a> DeserializeSeed<'de> for TermSeed<'a, '_> {
     type Value = Term<'a>;
 
     fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Term<'a>, D::Error> {
+        self.1.take()?;
         d.deserialize_any(self)
     }
 }
 
-impl<'de, 'a> Visitor<'de> for TermSeed<'a> {
+impl<'de, 'a> Visitor<'de> for TermSeed<'a, '_> {
     type Value = Term<'a>;
 
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -66,20 +111,30 @@ impl<'de, 'a> Visitor<'de> for TermSeed<'a> {
         Ok(items.encode(self.0))
     }
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Term<'a>, A::Error> {
+        let mut names: Vec<String> = Vec::new();
         let mut keys: Vec<Term<'a>> = Vec::new();
         let mut values: Vec<Term<'a>> = Vec::new();
-        let mut seen: Vec<String> = Vec::new();
-        while let Some(key) = map.next_key::<String>()? {
-            let value = map.next_value_seed(self)?;
-            // First occurrence wins. Objects here are small (payload fields),
-            // so a linear scan beats hashing.
-            if !seen.contains(&key) {
-                keys.push(key.as_str().encode(self.0));
-                values.push(value);
-                seen.push(key);
-            }
+        while let Some(name) = map.next_key::<String>()? {
+            self.1.take()?;
+            values.push(map.next_value_seed(self)?);
+            keys.push(name.as_str().encode(self.0));
+            names.push(name);
         }
-        Ok(Term::map_from_term_arrays(self.0, &keys, &values).expect("keys de-duplicated above"))
+        // The VM refuses a repeated key, so names are compared only then, and
+        // by hash: a scan per key is quadratic in a body a client controls.
+        if let Ok(term) = Term::map_from_term_arrays(self.0, &keys, &values) {
+            return Ok(term);
+        }
+        let mut seen = HashSet::with_capacity(names.len());
+        let first: Vec<bool> = names.iter().map(|n| seen.insert(n.as_str())).collect();
+        let kept = |terms: Vec<Term<'a>>| -> Vec<Term<'a>> {
+            let pairs = terms.into_iter().zip(&first);
+            pairs.filter(|(_, f)| **f).map(|(t, _)| t).collect()
+        };
+        Ok(
+            Term::map_from_term_arrays(self.0, &kept(keys), &kept(values))
+                .expect("keys de-duplicated above"),
+        )
     }
 }
 

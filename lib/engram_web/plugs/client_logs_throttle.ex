@@ -104,7 +104,8 @@ defmodule EngramWeb.Plugs.ClientLogsThrottle do
       _ -> {conn, 0}
     end
   rescue
-    _e in [Plug.Parsers.ParseError, Plug.Parsers.RequestTooLargeError] -> {conn, 0}
+    _e in [Plug.Parsers.ParseError, Plug.Parsers.RequestTooLargeError] ->
+      {EngramWeb.Plugs.SettleUnreadBody.close_after(conn), 0}
   end
 
   @doc """

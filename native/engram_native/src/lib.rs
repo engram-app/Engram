@@ -916,12 +916,22 @@ fn hmac_hex_many<'a>(
 
 sized_nif!(hmac_hex_many, hmac_hex_many_nif, hmac_hex_many_dirty_nif, <'a>(env, key: Binary<'a>, prefix: Binary<'a>, texts: Vec<Binary<'a>>) [key, prefix, texts] -> NifResult<(Vec<Binary<'a>>, usize)>);
 
-fn json_decode<'a>(env: Env<'a>, text: Binary<'a>) -> NifResult<(Term<'a>, usize)> {
-    let (term, peak) = memory::measured(|| json::decode(env, text.as_slice()));
-    Ok((term.map_err(|_| Error::BadArg)?, peak))
+/// The decoded term, or the atom `too_many_values` (no JSON decodes to it),
+/// and the call's native peak. Malformed text is `badarg`.
+fn json_decode<'a>(
+    env: Env<'a>,
+    text: Binary<'a>,
+    max_values: usize,
+) -> NifResult<(Term<'a>, usize)> {
+    let (term, peak) = memory::measured(|| json::decode(env, text.as_slice(), max_values));
+    match term {
+        Ok(term) => Ok((term, peak)),
+        Err(json::DecodeError::TooManyValues) => Ok((too_many_values().encode(env), peak)),
+        Err(json::DecodeError::Invalid) => Err(Error::BadArg),
+    }
 }
 
-sized_nif!(json_decode, json_decode_nif, json_decode_dirty_nif, <'a>(env, text: Binary<'a>) [text] -> NifResult<(Term<'a>, usize)>);
+sized_nif!(json_decode, json_decode_nif, json_decode_dirty_nif, <'a>(env, text: Binary<'a>, max_values: usize) [text, max_values] -> NifResult<(Term<'a>, usize)>);
 
 /// `Jason.encode!/1` of one string, quotes included, byte for byte, built
 /// straight into its BEAM binary: no iodata, nothing on the caller's heap.
@@ -1362,7 +1372,7 @@ fn crdt_text_of(state: Option<Binary>, tail: Vec<Binary>) -> ((CrdtText, usize, 
 
 sized_nif!(crdt_text_of, crdt_text_nif, crdt_text_dirty_nif, (state: Option<Binary>, tail: Vec<Binary>) [state, tail] -> ((CrdtText, usize, usize), usize));
 
-rustler::atoms! { none, zstd, auto, reschedule, derive, v2 }
+rustler::atoms! { none, zstd, auto, reschedule, derive, v2, too_many_values }
 
 fn envelope_mode(mode: Atom) -> NifResult<envelope::Mode> {
     match mode {

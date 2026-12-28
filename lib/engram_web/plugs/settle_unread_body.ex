@@ -59,7 +59,10 @@ defmodule EngramWeb.Plugs.SettleUnreadBody do
 
   @doc """
   Marks the connection to close after this response, and skips the drain. For
-  a body that will not be read (stalled, over the ceiling, read error).
+  a body that will not be read (stalled, over the ceiling, read error), and for
+  a refusal answered from a rescued `Plug.Parsers` error: that conn predates the
+  read, so a drain waits out two 15 s timeouts for bytes already taken off the
+  socket.
   """
   def close_after(conn) do
     conn = put_private(conn, :engram_skip_drain, true)

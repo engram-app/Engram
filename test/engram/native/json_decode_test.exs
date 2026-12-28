@@ -68,6 +68,27 @@ defmodule Engram.Native.JsonDecodeTest do
     assert Native.json_decode(String.duplicate("[", 100_000)) == {:error, :invalid_json}
   end
 
+  test "a repeated key keeps the first value, however many keys there are" do
+    pairs = Enum.map_join(1..5_000, ",", &~s("k#{&1}":#{&1}))
+    doc = "{" <> pairs <> "," <> String.replace(pairs, ":", ":9") <> "}"
+    assert Native.json_decode(doc) == Jason.decode(doc)
+  end
+
+  # Comparing each key with every earlier one is quadratic, inside a call that
+  # nothing can stop.
+  test "a huge object decodes in linear time" do
+    doc = "{" <> Enum.map_join(1..300_000, ",", &~s("k#{&1}":1)) <> "}"
+    {us, {:ok, map}} = :timer.tc(fn -> Native.json_decode(doc) end)
+    assert map_size(map) == 300_000
+    assert us < 10_000_000
+  end
+
+  test "max_values counts values and keys, and is not an invalid_json" do
+    assert Native.json_decode(~s({"a":[1,2]}), 5) == {:ok, %{"a" => [1, 2]}}
+    assert Native.json_decode(~s({"a":[1,2]}), 4) == {:error, :too_many_values}
+    assert Native.json_decode("[1,", 5) == {:error, :invalid_json}
+  end
+
   # RUSTSEC-2026-0650: serde_json's own `Value` re-parsed the string under a
   # "$serde_json::private::RawValue" key with a fresh depth counter. This
   # decoder has its own visitor, so that key is ordinary data, as in Jason.
@@ -93,13 +114,13 @@ defmodule Engram.Native.JsonDecodeTest do
       body =
         Jason.encode!(%{"points" => for(_ <- 1..200, do: for(_ <- 1..1024, do: :rand.uniform()))})
 
-      {_, peak} = Native.json_decode_dirty_nif(body)
+      {_, peak} = Native.json_decode_dirty_nif(body, 1_000_000)
       assert peak <= 4 * byte_size(body) + 65_536
     end
 
     test "repeated calls leak nothing" do
       doc = ~s({"a":[1,2.5,"x",{"b":null}]})
-      Engram.NativeLeak.assert_no_leak(fn -> Native.json_decode_nif(doc) end)
+      Engram.NativeLeak.assert_no_leak(fn -> Native.json_decode_nif(doc, 100) end)
     end
 
     test "every call emits [:engram, :nif, :call, :stop]" do
