@@ -112,7 +112,7 @@ defmodule Engram.Aws.TaskRole do
             "Expiration" => expiration
           } = doc}
          when is_binary(id) and is_binary(secret) and is_binary(token) and is_binary(expiration) <-
-           Jason.decode(body),
+           Engram.Json.decode(body),
          {:ok, at, _offset} <- DateTime.from_iso8601(expiration),
          expires_at = DateTime.to_unix(at, :millisecond),
          true <- expires_at > now() do
@@ -138,7 +138,7 @@ defmodule Engram.Aws.TaskRole do
   # `retry_at` plus the lead time is the real expiry outside the lead time.
   defp answer(%{creds: creds, retry_at: retry_at}) do
     expiration = DateTime.from_unix!(retry_at + lead_ms(), :millisecond)
-    body = Jason.encode!(%{creds | "Expiration" => DateTime.to_iso8601(expiration)})
+    body = Engram.Json.encode!(%{creds | "Expiration" => DateTime.to_iso8601(expiration)})
     {:ok, %{status_code: 200, headers: [], body: body}}
   end
 

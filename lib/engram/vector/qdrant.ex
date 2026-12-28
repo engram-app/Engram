@@ -497,7 +497,8 @@ defmodule Engram.Vector.Qdrant do
   # `timeout` makes Qdrant give up before the client does (`req_opts/1`), so a
   # slow write ends as a server timeout, not a hang-up that leaves it running.
   defp write_opts(body, purpose \\ :indexing) do
-    [json: body, params: [wait: true, timeout: server_timeout_s(purpose)]] ++ req_opts(purpose)
+    [json: Engram.Json.fragment(body), params: [wait: true, timeout: server_timeout_s(purpose)]] ++
+      req_opts(purpose)
   end
 
   @doc """
@@ -711,7 +712,7 @@ defmodule Engram.Vector.Qdrant do
         end
       end)
 
-    opts = [json: body] ++ req_opts()
+    opts = [json: Engram.Json.fragment(body)] ++ req_opts()
 
     instrument(:ensure_collection, fn ->
       case Req.put("#{base_url()}/collections/#{col}", opts) do
@@ -1330,7 +1331,10 @@ defmodule Engram.Vector.Qdrant do
 
   defp patch_collection(col, body) do
     instrument(:update_collection, fn ->
-      case Req.patch("#{base_url()}/collections/#{col}", [json: body] ++ req_opts()) do
+      case Req.patch(
+             "#{base_url()}/collections/#{col}",
+             [json: Engram.Json.fragment(body)] ++ req_opts()
+           ) do
         {:ok, %{status: 200}} -> :ok
         {:ok, %{status: status, body: body}} -> {:error, {status, body}}
         {:error, reason} -> {:error, reason}
@@ -1683,7 +1687,7 @@ defmodule Engram.Vector.Qdrant do
         |> Enum.map(&elem(&1, 1))
       end)
 
-    batch = [json: %{operations: ops}, params: [wait: false]] ++ req_opts()
+    batch = [json: Engram.Json.fragment(%{operations: ops}), params: [wait: false]] ++ req_opts()
     barrier = write_opts(%{keys: [@barrier_key], points: Enum.map(entries, &elem(&1, 0))})
 
     instrument(:set_payload, fn ->
@@ -1718,7 +1722,9 @@ defmodule Engram.Vector.Qdrant do
   # of the set keys only, no vectors.
   defp verify_applied(col, entries) do
     want =
-      Map.new(entries, fn {id, payload, _} -> {id, Jason.decode!(Jason.encode!(payload))} end)
+      Map.new(entries, fn {id, payload, _} ->
+        {id, Engram.Json.decode!(Engram.Json.encode!(payload))}
+      end)
 
     gone = Map.new(entries, fn {id, _, gone} -> {id, gone} end)
 
@@ -1963,7 +1969,7 @@ defmodule Engram.Vector.Qdrant do
       end
 
     instrument(:scroll, fn ->
-      case Req.post(url, [json: body] ++ req_opts()) do
+      case Req.post(url, [json: Engram.Json.fragment(body)] ++ req_opts()) do
         {:ok,
          %Req.Response{
            status: 200,
@@ -2010,7 +2016,9 @@ defmodule Engram.Vector.Qdrant do
               for(ids <- Enum.chunk_every(seen, @max_ids), do: %{key: key, match: match(ids)})
           })
 
-    opts = [json: body, params: [timeout: server_timeout_s(:indexing)]] ++ req_opts()
+    opts =
+      [json: Engram.Json.fragment(body), params: [timeout: server_timeout_s(:indexing)]] ++
+        req_opts()
 
     result =
       instrument(:facet, fn ->
@@ -2071,7 +2079,7 @@ defmodule Engram.Vector.Qdrant do
   end
 
   defp search_req(body, search_opts) do
-    opts = [json: body] ++ req_opts(:search)
+    opts = [json: Engram.Json.fragment(body)] ++ req_opts(:search)
 
     case search_opts[:timeout_ms] do
       nil -> opts
@@ -2362,7 +2370,11 @@ defmodule Engram.Vector.Qdrant do
 
   defp batch_legs(col, dense, sparse, search_opts) do
     search_opts = using_dense(col, search_opts)
-    opts = [json: hybrid_search_body(dense, sparse, search_opts)] ++ req_opts(:search)
+
+    opts =
+      [json: Engram.Json.fragment(hybrid_search_body(dense, sparse, search_opts))] ++
+        req_opts(:search)
+
     do_query(col, "/points/query/batch", opts, &batch_results/1)
   end
 
@@ -2470,7 +2482,12 @@ defmodule Engram.Vector.Qdrant do
     body = %{ids: ids, with_payload: Keyword.get(opts, :with_payload, false)}
 
     ask = fn body ->
-      do_query(col, "/points", [json: body] ++ req_opts(:search), &{:ok, search_results(&1)})
+      do_query(
+        col,
+        "/points",
+        [json: Engram.Json.fragment(body)] ++ req_opts(:search),
+        &{:ok, search_results(&1)}
+      )
     end
 
     case Keyword.get(opts, :with_vector, false) do
@@ -2575,7 +2592,10 @@ defmodule Engram.Vector.Qdrant do
     search_opts = using_dense(col, search_opts)
 
     instrument(:recommend, fn ->
-      do_search(col, [json: recommend_body(point_ids, search_opts)] ++ req_opts(:search))
+      do_search(
+        col,
+        [json: Engram.Json.fragment(recommend_body(point_ids, search_opts))] ++ req_opts(:search)
+      )
     end)
   end
 
@@ -2608,7 +2628,7 @@ defmodule Engram.Vector.Qdrant do
   # One condition per `max_ids/0` ids (`has_id`, `n` any).
   defp id_blocks(ids, condition), do: ids |> Enum.chunk_every(@max_ids) |> Enum.map(condition)
 
-  # The body is decoded in Rust (`Engram.Native.json_decode/1`): with vectors
+  # The body is decoded in Rust (`Engram.Json`): with vectors
   # requested it is ~200 x 1024 floats, 2.3 MB of JSON that took Jason ~290 ms
   # per search, ten times the MMR pass that consumes it.
   # The `qdrant.query` span covers the HTTP call only, with no attributes
@@ -2634,7 +2654,7 @@ defmodule Engram.Vector.Qdrant do
 
     case resp do
       {:ok, %{status: 200, body: raw}} when is_binary(raw) ->
-        case Engram.Native.json_decode(raw) do
+        case Engram.Json.decode(raw) do
           {:ok, %{"result" => result}} -> parse.(result)
           {:ok, other} -> {:error, {200, other}}
           {:error, _} -> {:error, {200, raw}}
@@ -2653,7 +2673,7 @@ defmodule Engram.Vector.Qdrant do
   defp decode_error_body(resp, body) when is_binary(body) do
     json? = Enum.any?(Req.Response.get_header(resp, "content-type"), &(&1 =~ "json"))
 
-    case json? && Jason.decode(body) do
+    case json? && Engram.Json.decode(body) do
       {:ok, decoded} -> decoded
       _ -> body
     end

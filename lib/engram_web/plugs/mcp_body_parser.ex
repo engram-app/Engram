@@ -66,7 +66,7 @@ defmodule EngramWeb.Plugs.McpBodyParser do
     |> put_resp_content_type("application/json")
     |> send_resp(
       status,
-      Jason.encode!(%{jsonrpc: "2.0", id: nil, error: %{code: code, message: message}})
+      Engram.Json.encode!(%{jsonrpc: "2.0", id: nil, error: %{code: code, message: message}})
     )
     |> halt()
   end

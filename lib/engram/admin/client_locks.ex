@@ -281,7 +281,7 @@ defmodule Engram.Admin.ClientLocks do
              [receive_timeout: 5_000, retry: false, decode_body: false] ++
                Application.get_env(:engram, :plugin_manifest_req_options, [])
            ),
-         {:ok, %{"version" => v}} when is_binary(v) <- Jason.decode(body) do
+         {:ok, %{"version" => v}} when is_binary(v) <- Engram.Json.decode(body) do
       {:ok, v}
     else
       other -> {:error, {:manifest_unavailable, Metadata.safe_reason(other)}}

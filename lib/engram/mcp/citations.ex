@@ -150,5 +150,5 @@ defmodule Engram.MCP.Citations do
   defp url(vault, note_id), do: FrontendUrl.url("/v/#{vault.slug}/#{note_id}")
 
   # `read`: the bytes of the text this was made from (`JsonStrings.Text`).
-  defp reply(payload, read \\ 0), do: {:ok, Text.new(Jason.encode!(payload), read), payload}
+  defp reply(payload, read \\ 0), do: {:ok, Text.new(Engram.Json.encode!(payload), read), payload}
 end

@@ -45,6 +45,7 @@ mod frontmatter;
 mod fuzz;
 mod gzip;
 mod json;
+mod json_encode;
 mod lang_detect;
 mod links;
 mod memory;
@@ -59,6 +60,7 @@ mod tokenizer;
 mod tree_rows;
 mod utf8;
 mod vectors;
+mod xml;
 mod yaml;
 mod yjs_bounds;
 mod yjs_lineage;
@@ -922,8 +924,11 @@ fn json_decode<'a>(
     env: Env<'a>,
     text: Binary<'a>,
     max_values: usize,
+    exact: bool,
+    ordered: bool,
 ) -> NifResult<(Term<'a>, usize)> {
-    let (term, peak) = memory::measured(|| json::decode(env, text.as_slice(), max_values));
+    let shape = json::Shape { exact, ordered };
+    let (term, peak) = memory::measured(|| json::decode(env, text.as_slice(), max_values, shape));
     match term {
         Ok(term) => Ok((term, peak)),
         Err(json::DecodeError::TooManyValues) => Ok((too_many_values().encode(env), peak)),
@@ -931,7 +936,68 @@ fn json_decode<'a>(
     }
 }
 
-sized_nif!(json_decode, json_decode_nif, json_decode_dirty_nif, <'a>(env, text: Binary<'a>, max_values: usize) [text, max_values] -> NifResult<(Term<'a>, usize)>);
+sized_nif!(json_decode, json_decode_nif, json_decode_dirty_nif, <'a>(env, text: Binary<'a>, max_values: usize, exact: bool, ordered: bool) [text, max_values, exact, ordered] -> NifResult<(Term<'a>, usize)>);
+
+/// Most output bytes `json_encode_nif` writes on the calling scheduler.
+const INLINE_JSON: usize = 64 * 1024;
+
+// `Jason.encode!/1` of a term (json_encode.rs). A term's size is not known
+// before it is walked, so the inline variant stops at its budget and answers
+// `:reschedule` for the dirty one (the envelope_open pattern).
+// `indent` is one level's text of the pretty form, empty for compact.
+fn json_encode<'a>(
+    env: Env<'a>,
+    term: Term<'a>,
+    indent: Binary<'a>,
+    budget: usize,
+) -> (Term<'a>, usize) {
+    memory::measured(|| {
+        json_encode::encode(env, term, indent.as_slice(), budget)
+            .unwrap_or_else(|| reschedule().encode(env))
+    })
+}
+
+#[rustler::nif]
+fn json_encode_nif<'a>(env: Env<'a>, term: Term<'a>, indent: Binary<'a>) -> (Term<'a>, usize) {
+    json_encode(env, term, indent, INLINE_JSON)
+}
+
+#[rustler::nif(schedule = "DirtyCpu")]
+fn json_encode_dirty_nif<'a>(
+    env: Env<'a>,
+    term: Term<'a>,
+    indent: Binary<'a>,
+) -> (Term<'a>, usize) {
+    json_encode(env, term, indent, usize::MAX)
+}
+
+/// `{head, rows}` of `xml::records`, and the call's native peak. Malformed
+/// XML, a DTD or no `root` element is `badarg`.
+fn xml_records<'a>(
+    env: Env<'a>,
+    text: &str,
+    root: &str,
+    head: Vec<&str>,
+    tags: Vec<&str>,
+    fields: Vec<&str>,
+) -> NifResult<(Term<'a>, usize)> {
+    let (term, peak) = memory::measured(|| {
+        let doc = roxmltree::Document::parse(text).ok()?;
+        let found = xml::records(&doc, root, &head, &tags, &fields)?;
+        let list = |texts: Vec<&str>| -> Vec<Term<'a>> {
+            texts.iter().map(|t| json::string_term(env, t)).collect()
+        };
+        let rows: Vec<Vec<Vec<Term<'a>>>> = found
+            .rows
+            .into_iter()
+            .map(|tag| tag.into_iter().map(list).collect())
+            .collect();
+        Some((list(found.head), rows).encode(env))
+    });
+    Ok((term.ok_or(Error::BadArg)?, peak))
+}
+
+sized_nif!(xml_records, xml_records_nif, xml_records_dirty_nif, <'a>(env, text: &str, root: &str, head: Vec<&str>, tags: Vec<&str>, fields: Vec<&str>) [text, root, head, tags, fields] -> NifResult<(Term<'a>, usize)>);
 
 /// `Jason.encode!/1` of one string, quotes included, byte for byte, built
 /// straight into its BEAM binary: no iodata, nothing on the caller's heap.

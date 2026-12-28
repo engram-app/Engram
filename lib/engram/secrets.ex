@@ -20,7 +20,7 @@ defmodule Engram.Secrets do
   def unpack(nil, _getenv), do: %{}
 
   def unpack(blob, getenv) when is_binary(blob) and is_function(getenv, 1) do
-    case Jason.decode!(blob) do
+    case Engram.Json.decode!(blob) do
       map when is_map(map) ->
         map
         |> Enum.reject(fn {k, _v} -> getenv.(k) != nil end)

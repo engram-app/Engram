@@ -141,7 +141,8 @@ defmodule Engram.Native do
     {:utf16_offsets, :utf16_offsets_nif, :utf16_offsets_dirty_nif, 2},
     {:hmac_hex_many, :hmac_hex_many_nif, :hmac_hex_many_dirty_nif, 3},
     {:cache_digests, :cache_digests_nif, :cache_digests_dirty_nif, 2},
-    {:json_decode, :json_decode_nif, :json_decode_dirty_nif, 2},
+    {:json_decode, :json_decode_nif, :json_decode_dirty_nif, 4},
+    {:xml_records, :xml_records_nif, :xml_records_dirty_nif, 5},
     {:json_string, :json_string_nif, :json_string_dirty_nif, 1},
     {:envelope_seal, :envelope_seal_nif, :envelope_seal_dirty_nif, 4},
     {:envelope_open, :envelope_open_nif, :envelope_open_dirty_nif, 4},
@@ -776,13 +777,67 @@ defmodule Engram.Native do
   `{:error, :too_many_values}`.
   """
   def json_decode(text, max_values \\ 0xFFFF_FFFF) when is_binary(text) do
-    case sized(:json_decode, text, [text, max_values]) do
+    case sized(:json_decode, text, [text, max_values, false, false]) do
       :too_many_values -> {:error, :too_many_values}
       term -> {:ok, term}
     end
   rescue
     ArgumentError -> {:error, :invalid_json}
   end
+
+  @doc """
+  `Jason.decode/1`'s result with no difference, or `:error` for text Rust
+  cannot promise that for: malformed, nested past 128 levels, `-0`, or a
+  number of 2^63 or more. Call `Engram.Json`, which gives those to Jason.
+  `ordered` returns objects as `Jason.OrderedObject`.
+  """
+  def json_decode_exact(text, ordered) when is_binary(text) and is_boolean(ordered) do
+    args = [text, 0xFFFF_FFFF, true, ordered]
+
+    if byte_size(text) <= @inline_max,
+      do: {:ok, elem(apply(__MODULE__, :json_decode_nif, args), 0)},
+      else: {:ok, sized(:json_decode, text, args)}
+  rescue
+    ArgumentError -> :error
+  end
+
+  @doc """
+  `term` as JSON, the bytes `Jason.encode!/1` writes: one binary, or a list
+  of binaries and the terms Rust left for Jason (`{false, value}`,
+  `{true, key}`; `native/engram_native/src/json_encode.rs`). Call
+  `Engram.Json`, which fills those in.
+
+  Runs on the calling scheduler until it has written 64 KB, then starts over
+  on a dirty one. An inline call emits no event: it would cost more than the
+  encode, as for `encode64/1`. `indent` is one level's text of the pretty
+  form, `""` for compact.
+  """
+  def json_encode(term, indent \\ "") when is_binary(indent) do
+    case json_encode_nif(term, indent) do
+      {:reschedule, _peak} ->
+        call(:json_encode, 0, %{dirty: true}, fn -> json_encode_dirty_nif(term, indent) end)
+
+      {json, _peak} ->
+        json
+    end
+  end
+
+  @doc false
+  def json_encode_nif(_term, _indent), do: :erlang.nif_error(:nif_not_loaded)
+  @doc false
+  def json_encode_dirty_nif(_term, _indent), do: :erlang.nif_error(:nif_not_loaded)
+
+  @doc """
+  Flat records of a small XML reply: `{head, rows}`, where `head` is the text
+  of each `head` child of the first `root` element and `rows` has one list
+  per tag in `tags`, each entry the text of its `fields`. Namespaces are
+  ignored and a missing or empty element is `""`. Malformed XML, a DTD or no
+  `root` element raises `ArgumentError`.
+  """
+  @spec xml_records(String.t(), String.t(), [String.t()], [String.t()], [String.t()]) ::
+          {[String.t()], [[[String.t()]]]}
+  def xml_records(xml, root, head, tags, fields) when is_binary(xml),
+    do: sized(:xml_records, xml, [xml, root, head, tags, fields])
 
   @doc """
   `Jason.encode!/1` of one string, byte for byte (quotes included, Jason's

@@ -416,7 +416,7 @@ defmodule Engram.VaultTree do
   defp members(map),
     do: Enum.map_intersperse(map, ?,, fn {k, v} -> [?", Atom.to_string(k), ~s(":), json(v)] end)
 
-  defp json(value), do: Phoenix.json_library().encode_to_iodata!(value)
+  defp json(value), do: Engram.Json.encode_to_iodata!(value)
 
   defp kind_json(kind, rows, dek) do
     {dead, live} = Enum.split_with(rows, & &1.deleted_at)

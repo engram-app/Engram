@@ -34,7 +34,7 @@ defmodule Engram.Rerankers.Jina do
     }
 
     case Req.post("#{url}/rerank",
-           json: body,
+           json: Engram.Json.fragment(body),
            receive_timeout: 15_000,
            retry: false
          ) do

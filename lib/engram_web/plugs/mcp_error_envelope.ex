@@ -76,7 +76,7 @@ defmodule EngramWeb.Plugs.McpErrorEnvelope do
   defp envelope(conn, _id), do: conn
 
   defp encode(body, id, status) do
-    Jason.encode!(%{
+    Engram.Json.encode!(%{
       "jsonrpc" => "2.0",
       "id" => id,
       "error" => %{
@@ -134,6 +134,6 @@ defmodule EngramWeb.Plugs.McpErrorEnvelope do
     |> Kernel.<>(".")
   end
 
-  defp decode(body) when is_binary(body), do: Jason.decode(body)
+  defp decode(body) when is_binary(body), do: Engram.Json.decode(body)
   defp decode(_), do: :error
 end

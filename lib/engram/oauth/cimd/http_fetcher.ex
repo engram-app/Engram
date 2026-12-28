@@ -219,7 +219,7 @@ defmodule Engram.OAuth.Cimd.HttpFetcher do
 
   defp decode(%{body: body} = response) do
     if json_content_type?(response) do
-      case Jason.decode(body) do
+      case Engram.Json.decode(body) do
         {:ok, document} when is_map(document) -> {:ok, put_max_age(document, response)}
         _ -> {:error, :invalid_json}
       end

@@ -261,7 +261,7 @@ defmodule Engram.MCP.Handlers do
         {page, next} =
           Page.take(rows, offset || 0, fn {_kind, row, json} ->
             # Plus the newline and the comma between rows.
-            byte_size(row) + byte_size(Jason.encode!(json)) + 2
+            byte_size(row) + byte_size(Engram.Json.encode!(json)) + 2
           end)
 
         next = next && Pager.encode(scope, next)
@@ -2041,7 +2041,7 @@ defmodule Engram.MCP.Handlers do
     kept
   end
 
-  defp payload_bytes(payload), do: byte_size(Jason.encode!(payload)) + 1
+  defp payload_bytes(payload), do: byte_size(Engram.Json.encode!(payload)) + 1
 
   # `:recent` when query is blank AND similar_to is absent. `similar_to` and a
   # non-blank query never combine: naming a source note AND asking a question
@@ -3446,7 +3446,7 @@ defmodule Engram.MCP.Handlers do
 
   # The larger of the two halves: a client counts the one it reads.
   defp entry_bytes(text, payload),
-    do: max(IO.iodata_length(text), byte_size(Jason.encode!(payload)))
+    do: max(IO.iodata_length(text), byte_size(Engram.Json.encode!(payload)))
 
   defp missing_entry(path),
     do: {"Note not found: #{path}", %{"path" => path, "found" => false}}

@@ -1208,7 +1208,7 @@ defmodule EngramWeb.AttachmentsController do
   end
 
   defp encode_mtime(nil), do: nil
-  defp encode_mtime(mtime), do: Jason.encode!(mtime)
+  defp encode_mtime(mtime), do: Engram.Json.encode!(mtime)
 
   @doc false
   def serialize_metadata(att) do

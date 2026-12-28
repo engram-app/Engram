@@ -14,11 +14,15 @@
 //! (Jason: bignum; past the largest double it is an error), `-0` comes
 //! back as the float `-0.0` (Jason: the integer 0), and nesting past
 //! serde_json's 128 levels is an error (Jason: no limit).
+//!
+//! `Shape::exact` turns the first two into an error as well, so
+//! `Engram.Json` can hand those texts to Jason; `Shape::ordered` returns each
+//! object as a `Jason.OrderedObject`, every pair in source order.
 
-use rustler::{Encoder, Env, NewBinary, Term};
+use rustler::{Binary, Encoder, Env, NewBinary, Term};
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
-use std::cell::Cell;
-use std::collections::HashSet;
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 
 #[derive(Debug, PartialEq)]
@@ -27,12 +31,25 @@ pub enum DecodeError {
     TooManyValues,
 }
 
+#[derive(Clone, Copy, Default)]
+pub struct Shape {
+    pub exact: bool,
+    pub ordered: bool,
+}
+
 /// `max_values` bounds the values and object keys decoded; `usize::MAX` is
 /// no limit.
-pub fn decode<'a>(env: Env<'a>, text: &[u8], max_values: usize) -> Result<Term<'a>, DecodeError> {
+pub fn decode<'a>(
+    env: Env<'a>,
+    text: &[u8],
+    max_values: usize,
+    shape: Shape,
+) -> Result<Term<'a>, DecodeError> {
     let budget = Budget {
+        shape,
         left: Cell::new(max_values),
         over: Cell::new(false),
+        keys: RefCell::default(),
     };
     let mut de = serde_json::Deserializer::from_slice(text);
     TermSeed(env, &budget)
@@ -47,12 +64,48 @@ pub fn decode<'a>(env: Env<'a>, text: &[u8], max_values: usize) -> Result<Term<'
         })
 }
 
-struct Budget {
-    left: Cell<usize>,
-    over: Cell<bool>,
+const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
+
+pub mod atoms {
+    rustler::atoms! {
+        struct_key = "__struct__",
+        ordered_object = "Elixir.Jason.OrderedObject",
+        values,
+    }
 }
 
-impl Budget {
+fn ordered_object<'a>(env: Env<'a>, pairs: Vec<(Term<'a>, Term<'a>)>) -> Term<'a> {
+    let keys = [atoms::struct_key().encode(env), atoms::values().encode(env)];
+    let values = [atoms::ordered_object().encode(env), pairs.encode(env)];
+    Term::map_from_term_arrays(env, &keys, &values).expect("two distinct keys")
+}
+
+/// Most distinct object keys one decode shares; keys past it get a term each.
+const SHARED_KEYS: usize = 256;
+
+struct Budget<'a> {
+    shape: Shape,
+    left: Cell<usize>,
+    over: Cell<bool>,
+    keys: RefCell<HashMap<Box<str>, Term<'a>>>,
+}
+
+impl<'a> Budget<'a> {
+    /// A list of like objects repeats its keys in each one. They share one
+    /// term: copies were a third of the decoded heap of a frame of small
+    /// objects, and Phoenix closes the socket past its heap cap.
+    fn key(&self, env: Env<'a>, name: &str) -> Term<'a> {
+        let mut keys = self.keys.borrow_mut();
+        if let Some(&term) = keys.get(name) {
+            return term;
+        }
+        let term = string_term(env, name);
+        if keys.len() < SHARED_KEYS {
+            keys.insert(name.into(), term);
+        }
+        term
+    }
+
     fn take<E: serde::de::Error>(&self) -> Result<(), E> {
         match self.left.get().checked_sub(1) {
             Some(left) => {
@@ -70,14 +123,36 @@ impl Budget {
 /// Up to 64 bytes this is a heap binary. `str::encode` always allocates a
 /// separate one plus its reference, so a body of many short strings crossed
 /// Plug's heap cap where Jason's did not.
-fn string_term<'a>(env: Env<'a>, s: &str) -> Term<'a> {
+pub fn string_term<'a>(env: Env<'a>, s: &str) -> Term<'a> {
     let mut b = NewBinary::new(env, s.len());
     b.as_mut_slice().copy_from_slice(s.as_bytes());
     b.into()
 }
 
 #[derive(Clone, Copy)]
-struct TermSeed<'a, 'b>(Env<'a>, &'b Budget);
+struct TermSeed<'a, 'b>(Env<'a>, &'b Budget<'a>);
+
+struct KeySeed<'a, 'b>(TermSeed<'a, 'b>);
+
+impl<'de, 'a> DeserializeSeed<'de> for KeySeed<'a, '_> {
+    type Value = Term<'a>;
+
+    fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Term<'a>, D::Error> {
+        d.deserialize_str(self)
+    }
+}
+
+impl<'a> Visitor<'_> for KeySeed<'a, '_> {
+    type Value = Term<'a>;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("an object key")
+    }
+    fn visit_str<E>(self, name: &str) -> Result<Term<'a>, E> {
+        let TermSeed(env, budget) = self.0;
+        Ok(budget.key(env, name))
+    }
+}
 
 impl<'de, 'a> DeserializeSeed<'de> for TermSeed<'a, '_> {
     type Value = Term<'a>;
@@ -106,7 +181,12 @@ impl<'de, 'a> Visitor<'de> for TermSeed<'a, '_> {
     fn visit_u64<E>(self, u: u64) -> Result<Term<'a>, E> {
         Ok(u.encode(self.0))
     }
-    fn visit_f64<E>(self, f: f64) -> Result<Term<'a>, E> {
+    fn visit_f64<E: serde::de::Error>(self, f: f64) -> Result<Term<'a>, E> {
+        // An integer literal past 64 bits, or `-0`, arrives here already
+        // rounded. A float written that way is refused too: also Jason's.
+        if self.1.shape.exact && (f.abs() >= TWO_POW_63 || (f == 0.0 && f.is_sign_negative())) {
+            return Err(E::custom("integer past 64 bits"));
+        }
         Ok(f.encode(self.0))
     }
     fn visit_str<E>(self, s: &str) -> Result<Term<'a>, E> {
@@ -120,22 +200,28 @@ impl<'de, 'a> Visitor<'de> for TermSeed<'a, '_> {
         Ok(items.encode(self.0))
     }
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Term<'a>, A::Error> {
-        let mut names: Vec<String> = Vec::new();
         let mut keys: Vec<Term<'a>> = Vec::new();
         let mut values: Vec<Term<'a>> = Vec::new();
-        while let Some(name) = map.next_key::<String>()? {
+        while let Some(key) = map.next_key_seed(KeySeed(self))? {
             self.1.take()?;
             values.push(map.next_value_seed(self)?);
-            keys.push(string_term(self.0, &name));
-            names.push(name);
+            keys.push(key);
+        }
+        if self.1.shape.ordered {
+            let pairs: Vec<(Term<'a>, Term<'a>)> = keys.into_iter().zip(values).collect();
+            return Ok(ordered_object(self.0, pairs));
         }
         // The VM refuses a repeated key, so names are compared only then, and
         // by hash: a scan per key is quadratic in a body a client controls.
         if let Ok(term) = Term::map_from_term_arrays(self.0, &keys, &values) {
             return Ok(term);
         }
+        let names: Vec<Binary<'a>> = keys
+            .iter()
+            .map(|key| Binary::from_term(*key).expect("keys are binaries"))
+            .collect();
         let mut seen = HashSet::with_capacity(names.len());
-        let first: Vec<bool> = names.iter().map(|n| seen.insert(n.as_str())).collect();
+        let first: Vec<bool> = names.iter().map(|n| seen.insert(n.as_slice())).collect();
         let kept = |terms: Vec<Term<'a>>| -> Vec<Term<'a>> {
             let pairs = terms.into_iter().zip(&first);
             pairs.filter(|(_, f)| **f).map(|(t, _)| t).collect()

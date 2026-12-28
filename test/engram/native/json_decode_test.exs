@@ -114,13 +114,13 @@ defmodule Engram.Native.JsonDecodeTest do
       body =
         Jason.encode!(%{"points" => for(_ <- 1..200, do: for(_ <- 1..1024, do: :rand.uniform()))})
 
-      {_, peak} = Native.json_decode_dirty_nif(body, 1_000_000)
+      {_, peak} = Native.json_decode_dirty_nif(body, 1_000_000, false, false)
       assert peak <= 4 * byte_size(body) + 65_536
     end
 
     test "repeated calls leak nothing" do
       doc = ~s({"a":[1,2.5,"x",{"b":null}]})
-      Engram.NativeLeak.assert_no_leak(fn -> Native.json_decode_nif(doc, 100) end)
+      Engram.NativeLeak.assert_no_leak(fn -> Native.json_decode_nif(doc, 100, false, false) end)
     end
 
     test "every call emits [:engram, :nif, :call, :stop]" do

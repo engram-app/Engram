@@ -73,7 +73,7 @@ defmodule EngramWeb.Plugs.RequireSession do
   defp reject(conn, error) do
     conn
     |> put_resp_content_type("application/json")
-    |> send_resp(403, Jason.encode!(%{error: error}))
+    |> send_resp(403, Engram.Json.encode!(%{error: error}))
     |> halt()
   end
 end

@@ -32,6 +32,8 @@ ryu = "1"
 nucleo-matcher = "0.3"
 serde = "1"
 serde_json = { version = "1", features = ["float_roundtrip"] }
+# S3 listing replies (xml.rs): read-only, entities resolved, a DTD refused.
+roxmltree = "0.21"
 # Parse options match mdex_native 0.2.9 (the parser Sections used before
 # md_outline), so section boundaries did not move in the port. Pinned exactly:
 # check each bump's changelog for changes to the default (non-extension) parse.

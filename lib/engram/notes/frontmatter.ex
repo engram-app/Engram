@@ -623,7 +623,7 @@ defmodule Engram.Notes.Frontmatter do
   # non-binary map key. deep_sort MUST run inside this rescue so its raise is
   # trapped too, keeping the codec total.
   defp safe_encode(term) do
-    case Jason.encode(deep_sort(term)) do
+    case Engram.Json.encode(deep_sort(term)) do
       {:ok, s} -> {:ok, s}
       {:error, _} -> :error
     end
@@ -816,7 +816,7 @@ defmodule Engram.Notes.Frontmatter do
     not String.starts_with?(text, @opens) and not String.contains?(text, [": ", " #"]) and
       (String.starts_with?(text, "\uFEFF") or
          text =~ ~r/\A(?:[-?]\t|:[,\[\]{}])|:\t|\t#/ or
-         parse("p: " <> text) == {:ok, ["p"], %{"p" => Jason.encode!(text)}, []})
+         parse("p: " <> text) == {:ok, ["p"], %{"p" => Engram.Json.encode!(text)}, []})
   end
 
   # `bare?/2` for the lines below a property's key.
@@ -936,7 +936,7 @@ defmodule Engram.Notes.Frontmatter do
   defp json_value(value) when is_binary(value), do: {:ok, value}
 
   defp json_value(value) do
-    Jason.encode(value)
+    Engram.Json.encode(value)
   rescue
     _ -> :error
   end

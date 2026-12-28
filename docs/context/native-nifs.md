@@ -705,9 +705,45 @@ Same Xeon at load 52 (other agents), `mix run`, us per call, best of 7:
 `frame_class_b64/1`'s 4-character prefix decode stays on `Base`: at 3 bytes
 the NIF does not win.
 
+### S3 listing pages (`xml_records/5`, 2026-12-28)
+
+`S3.list_versions/2` and `list_parts/3` read their replies in Rust. The daily
+`ReconcileAttachmentBlobs` run (10:45 UTC) parsed them with SweetXml (xmerl):
+about 88 s of the worker's 113 s of CPU in its 14 minutes on 2026-12-28.
+`bench/s3_xml.exs`, dev box, best of 7:
+
+| Reply | SweetXml | Rust |
+|---|---|---|
+| 1 entry | 0.37 ms | 0.013 ms |
+| 20 entries, 7 KB | 2.0 ms | 0.09 ms |
+| 1,000 entries, 390 KB | 591 ms | 11 ms |
+
+`roxmltree` refuses a DTD, so no entity is ever expanded or fetched. ExAws
+still parses its own replies (`list_objects`, multipart start) with SweetXml,
+so the dependency stays.
+
+### All JSON (`Engram.Json`, 2026-12-28)
+
+`Engram.Json` is the one JSON module: `json/2` replies, socket messages,
+request bodies, `jsonb` columns, Req and ExAws all end there, and
+`test/engram/json_library_guard_test.exs` refuses Jason or a JSON NIF called
+from anywhere else in `lib/`. Results are Jason's. What Rust cannot name (a
+`Decimal`, a fragment, a derived struct, a bignum) comes back as a hole that
+Jason fills, and text Rust cannot decode to exactly Jason's term goes to
+Jason whole. `bench/json_encode.exs`, dev box, best of 7:
+
+@@JSON@@
+
+Two traps, both measured here. Copy nothing per row: reading a field name out
+of the VM for every row made the first encoder slower than Jason, and a new
+key term per object took an 8 MB socket frame to 50 MB of heap
+(`parse_heap_limit_test.exs`), so both directions keep one copy per distinct
+name. And a NIF call costs more than Jason on a small message, so short text
+is decoded by Jason.
+
 ### Request bodies (`json_decode/2`, 2026-12-28)
 
-`EngramWeb.BodyJSON` is the `Plug.Parsers` decoder. Plug decodes a body over
+`Engram.Json.decode_body!/2` is the `Plug.Parsers` decoder. Plug decodes a body over
 250 KB in a process capped at 32 MB of heap and answers 413 past it; Jason's
 escape lists crossed that at a few MB, so prod refused a 5.8 MB note sync and
 1.7 MB MCP appends. Through `Plug.Parsers`, dev box, best of 5-15:
@@ -734,7 +770,7 @@ on bodies of many short strings as `str::encode`.
 
 `Engram.JsonStrings.prepare/1` swaps every string of 1 KB or more in an
 MCP tool result or a REST note reply for a `Jason.Fragment` holding
-`Native.json_string/1`: Jason's default escape, quotes included, byte for
+`Engram.Json.fragment/1` (`Native.json_string/1`): Jason's default escape, quotes included, byte for
 byte, written straight into one binary. Jason's own escape builds a slice
 and two list cells per escaped byte on the request process's heap, and a
 note body has a `\n` every ~60 bytes: a 4 MB get_notes reply (its content
@@ -973,7 +1009,7 @@ EXCEPT small inputs on a hot path. Eighteen NIFs export a normal and a
 `_dirty_nif` variant: `link_extract`, `note_title`, `note_meta`, `utf8_scrub`,
 `cache_digests`, `chunk`,
 `frontmatter_split`, `frontmatter_parse`, `text_diff`, `utf16_offsets`,
-`hmac_hex_many`, `json_decode`, `json_string`, `envelope_seal`, `envelope_open`, `envelope_open_many`, `tree_rows`,
+`hmac_hex_many`, `json_decode`, `json_string`, `xml_records`, `envelope_seal`, `envelope_open`, `envelope_open_many`, `tree_rows`,
 `b64_decode`, `b64_encode`, `yjs_inserts_cr`. `tokens_with_len` is always
 dirty (through `call/4`): it allocates and stems per token, and
 `keyword_encode_bench` found no size small enough to be safely inline.

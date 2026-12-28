@@ -78,7 +78,7 @@ defmodule EngramWeb.BodyLimits do
       parsers: [:urlencoded, :multipart, :json],
       pass: ["*/*"],
       body_reader: {EngramWeb.Plugs.CacheRawBody, :read_body, []},
-      json_decoder: {EngramWeb.BodyJSON, :decode!, [max_json_values]},
+      json_decoder: {Engram.Json, :decode_body!, [max_json_values]},
       length: length,
       read_length: @read_length
     ]

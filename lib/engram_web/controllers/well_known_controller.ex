@@ -233,7 +233,7 @@ defmodule EngramWeb.WellKnownController do
   # flag `put_resp_content_type`/`send_resp` fed a variable, so this shape keeps
   # them quiet without a `.sobelow-skips` entry.
   defp send_cacheable_json(conn, doc) do
-    representation = [get_resp_header(conn, "content-type"), Jason.encode!(doc)]
+    representation = [get_resp_header(conn, "content-type"), Engram.Json.encode!(doc)]
     hash = :crypto.hash(:sha256, representation) |> Base.url_encode64(padding: false)
     etag = ~s("#{hash}")
 

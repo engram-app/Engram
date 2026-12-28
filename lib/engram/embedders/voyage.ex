@@ -178,7 +178,8 @@ defmodule Engram.Embedders.Voyage do
 
     body =
       %{
-        input: texts,
+        # The texts alone: `retry_query?/2` reads the model from this map.
+        input: Engram.Json.fragment(texts),
         model: model,
         # #1614: Voyage prepends its retrieval prompts only when told which
         # side an input is on, and its docs say not to omit this for
