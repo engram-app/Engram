@@ -85,7 +85,7 @@ export default function Dashboard() {
 	const { data: vaults } = useVaults();
 	const slug = useActiveVaultSlug();
 	// A vault holding exactly ONE note opens it instead of showing an empty
-	// pane. That is every brand-new vault: `Engram.Vaults.WelcomeNote` seeds
+	// pane. That is every vault made in the web app: `Engram.Vaults.WelcomeNote` seeds
 	// "Welcome to Engram.md" on create, and landing on "No note is open" with a
 	// welcome note sitting unread one click away is the wrong first screen.
 	//

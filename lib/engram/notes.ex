@@ -12459,8 +12459,8 @@ defmodule Engram.Notes do
   # The notes both `vault_populated` probes count: live notes (no folder
   # markers, no tombstones) other than the seeded welcome note.
   #
-  # The welcome note is excluded because every vault created through /link or
-  # the web app gets it FIRST (`Engram.Vaults.WelcomeNote`). Its own write
+  # The welcome note is excluded because every vault created in the web app gets
+  # it FIRST (`Engram.Vaults.WelcomeNote`), as /link vaults did before #2116. Its own write
   # suppresses the event, but counting it afterwards made the user's first real
   # note #2, so the 0->1 probe never fired and the /link success page and the
   # wizard's Obsidian step waited forever. `note_count` still counts the
