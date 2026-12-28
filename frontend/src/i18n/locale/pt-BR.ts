@@ -897,6 +897,8 @@ export default {
 		other: "{count} resultados",
 	},
 	"Sidebar views": "Visualizações da barra lateral",
+	"Deleted items": "Itens excluídos",
+	Trash: "Lixeira",
 	"User menu": "Menu do usuário",
 	Settings: "Configurações",
 	Theme: "Tema",
@@ -1430,6 +1432,32 @@ export default {
 	"Theme: light": "Tema: claro",
 	"Theme: dark": "Tema: escuro",
 	"Theme: system": "Tema: sistema",
+	"Unreadable note": "Nota ilegível",
+	"Unreadable file": "Arquivo ilegível",
+	"Its name can't be read, so it can't be restored here.":
+		"Seu nome não pode ser lido, portanto, não pode ser restaurado aqui.",
+	"Deleted {date}": "Excluído {date}",
+	"Less than a day left": "Menos de um dia restante",
+	"Restore {name}": "Restaurar {name}",
+	"Trash is empty.": "A lixeira está vazia.",
+	"Couldn't load your trash.": "Não foi possível carregar sua lixeira.",
+	"Show more": "Mostrar mais",
+	"Its old folder already has an item with this name. Rename or move that one first.":
+		"A pasta antiga já possui um item com este nome. Renomeie ou mova esse item primeiro.",
+	"It was in the trash too long and can't be restored.":
+		"Estava na lixeira por muito tempo e não pode ser restaurado.",
+	"It is no longer in the trash.": "Não está mais na lixeira.",
+	"Try again in a moment.": "Tente novamente em um momento.",
+	"{count} days left": {
+		one: "{count} dia restante",
+		many: "{count} dias restantes",
+		other: "{count} dias restantes",
+	},
+	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
+		one: "Notas excluídas ficam aqui por {count} dia. Anexos podem ser removidos antes.",
+		many: "Notas excluídas ficam aqui por {count} dias. Anexos podem ser removidos antes.",
+		other: "Notas excluídas ficam aqui por {count} dias. Anexos podem ser removidos antes.",
+	},
 	"Saves to {place}": "Salva em {place}",
 	"Saves to your vault": "Salva no seu cofre",
 	"Drop to upload": "Arraste para enviar",
@@ -1889,6 +1917,8 @@ export default {
 	},
 	"Delete?": "Excluir?",
 	"Delete {path}?": "Excluir {path}?",
+	"You can restore it from Trash for a limited time.":
+		"Você pode restaurá-lo da Lixeira por um tempo limitado.",
 	"Delete {count} items?": {
 		one: "Excluir {count} item?",
 		many: "Excluir {count} itens?",

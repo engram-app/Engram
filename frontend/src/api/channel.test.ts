@@ -156,6 +156,8 @@ describe("handleNoteChanged", () => {
 		vi.advanceTimersByTime(FLUSH_MS);
 		const keys = qc.invalidateQueries.mock.calls.map((c) => c[0].queryKey);
 		expect(keys).toContainEqual(["folderNotes", "7", "docs"]);
+		// The Trash page now lists it.
+		expect(keys).toContainEqual(["trash", "7"]);
 	});
 
 	it("ignores payloads from a different vault (avoids cross-vault noise)", () => {

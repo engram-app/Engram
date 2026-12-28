@@ -851,6 +851,8 @@ export default {
 		"Ini juga merupakan bidang yang diperlukan oleh {okf}, sebuah standar terbuka yang Engram ikuti. Mengisinya menjaga catatan Anda tetap portabel ke aplikasi lain yang membaca OKF.",
 	"{count} results": { other: "{count} hasil" },
 	"Sidebar views": "Tampilan bilah sisi",
+	"Deleted items": "Item yang dihapus",
+	Trash: "Sampah",
 	"User menu": "Menu pengguna",
 	Settings: "Pengaturan",
 	Theme: "Tema",
@@ -1376,6 +1378,27 @@ export default {
 	"Theme: light": "Tema: terang",
 	"Theme: dark": "Tema: gelap",
 	"Theme: system": "Tema: sistem",
+	"Unreadable note": "Catatan tidak terbaca",
+	"Unreadable file": "File tidak terbaca",
+	"Its name can't be read, so it can't be restored here.":
+		"Namanya tidak dapat dibaca, sehingga tidak dapat dipulihkan di sini.",
+	"Deleted {date}": "Dihapus {date}",
+	"Less than a day left": "Kurang dari sehari lagi",
+	"Restore {name}": "Pulihkan {name}",
+	"Trash is empty.": "Sampah kosong.",
+	"Couldn't load your trash.": "Tidak dapat memuat sampah Anda.",
+	"Show more": "Tampilkan lebih banyak",
+	"Its old folder already has an item with this name. Rename or move that one first.":
+		"Folder lamanya sudah memiliki item dengan nama ini. Ganti nama atau pindahkan item tersebut terlebih dahulu.",
+	"It was in the trash too long and can't be restored.":
+		"File tersebut terlalu lama berada di tempat sampah dan tidak dapat dipulihkan.",
+	"It is no longer in the trash.": "File tersebut tidak lagi berada di tempat sampah.",
+	"Try again in a moment.": "Coba lagi beberapa saat.",
+	"{count} days left": { other: "{count} hari lagi" },
+	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
+		other:
+			"Catatan yang dihapus tetap di sini selama {count} hari. Lampiran mungkin dihapus lebih cepat.",
+	},
 	"Saves to {place}": "Menyimpan ke {place}",
 	"Saves to your vault": "Menyimpan ke vault Anda",
 	"Drop to upload": "Seret untuk mengunggah",
@@ -1789,6 +1812,8 @@ export default {
 	"Delete {count} items": { other: "Hapus {count} item" },
 	"Delete?": "Hapus?",
 	"Delete {path}?": "Hapus {path}?",
+	"You can restore it from Trash for a limited time.":
+		"Anda dapat memulihkannya dari Tempat Sampah dalam waktu terbatas.",
 	"Delete {count} items?": { other: "Hapus {count} item?" },
 	"Delete {path}/ and {count} items?": { other: "Hapus {path}/ dan {count} item?" },
 	"{folder} already has a file named {name}": "{folder} sudah memiliki file bernama {name}",

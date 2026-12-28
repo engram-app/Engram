@@ -10,7 +10,7 @@ import { UpgradeDialogProvider } from "./billing/upgrade-dialog-provider";
 import type { EngramConfig } from "./config";
 import LoadingScreen from "./layout/loading-screen";
 import RouteErrorBoundary from "./route-error-boundary";
-import { ROUTES, VAULT_PREFIX } from "./routes";
+import { ROUTES, TRASH_SEGMENT, VAULT_PREFIX } from "./routes";
 // Settings is a hash overlay mounted at the AuthGuard level (not inside
 // AppLayout) so /link and /oauth/consent, which sit outside the app shell
 // and link to `#settings/billing`, still resolve the overlay. Eager: it is a
@@ -53,6 +53,7 @@ const VaultRoute = lazy(() =>
 const VaultRedirect = lazy(() => whenLoaded(import("./viewer/vault-redirect")));
 const LegacyNoteRedirect = lazy(() => whenLoaded(import("./viewer/legacy-note-redirect")));
 // Wikilink hrefs name notes by path/title; this resolves them to /v/:slug/:id.
+const TrashPage = lazy(() => whenLoaded(import("./trash/trash-page")));
 const PayPage = lazy(() => whenLoaded(import("./billing/pay-page")));
 const ResetPasswordPage = lazy(() => whenLoaded(import("./features/auth/ResetPasswordPage")));
 const UploadLinkPage = lazy(() => whenLoaded(import("./upload-link/upload-page")));
@@ -255,6 +256,7 @@ export function createAppRouter(_config: EngramConfig): AppRouter {
 															element: suspended(<VaultRoute />),
 															children: [
 																{ index: true, element: suspended(<Dashboard />) },
+																{ path: TRASH_SEGMENT, element: suspended(<TrashPage />) },
 																{ path: ":itemId", element: suspended(<VaultItemPage />) },
 															],
 														},

@@ -389,6 +389,8 @@ function flushBatch(batch: PendingBatch): void {
 		oweRefetch(queryClient, vaultId);
 	}
 	queryClient.invalidateQueries({ queryKey: ["search", vaultId] });
+	// A delete, or a restore made elsewhere, changes what the Trash page lists.
+	queryClient.invalidateQueries({ queryKey: ["trash", vaultId] });
 	// Path-keyed, and NOT derived from the tree: `/folders/list` is its own
 	// endpoint feeding the dashboard folder-browse view, which renders tags the
 	// tree payload doesn't carry.

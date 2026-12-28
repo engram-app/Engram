@@ -893,6 +893,8 @@ export default {
 		other: "{count} risultati",
 	},
 	"Sidebar views": "Visualizzazioni laterali",
+	"Deleted items": "Elementi eliminati",
+	Trash: "Cestino",
 	"User menu": "Menu utente",
 	Settings: "Impostazioni",
 	Theme: "Tema",
@@ -1435,6 +1437,33 @@ export default {
 	"Theme: light": "Tema: chiaro",
 	"Theme: dark": "Tema: scuro",
 	"Theme: system": "Tema: sistema",
+	"Unreadable note": "Nota illeggibile",
+	"Unreadable file": "File illeggibile",
+	"Its name can't be read, so it can't be restored here.":
+		"Il suo nome non può essere letto, quindi non può essere ripristinato qui.",
+	"Deleted {date}": "Eliminati {date}",
+	"Less than a day left": "Meno di un giorno rimanente",
+	"Restore {name}": "Ripristina {name}",
+	"Trash is empty.": "Il cestino è vuoto.",
+	"Couldn't load your trash.": "Impossibile caricare il tuo cestino.",
+	"Show more": "Mostra altro",
+	"Its old folder already has an item with this name. Rename or move that one first.":
+		"La cartella originale contiene già un elemento con questo nome. Rinomina o sposta prima quello.",
+	"It was in the trash too long and can't be restored.":
+		"Era nel cestino da troppo tempo e non può essere ripristinato.",
+	"It is no longer in the trash.": "Non è più nel cestino.",
+	"Try again in a moment.": "Riprova tra un momento.",
+	"{count} days left": {
+		one: "{count} giorno rimanente",
+		many: "{count} giorni rimanenti",
+		other: "{count} giorni",
+	},
+	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
+		one: "Le note eliminate rimangono qui per {count} giorno. Gli allegati possono essere eliminati prima.",
+		many: "Le note eliminate rimangono qui per {count} giorni. Gli allegati possono essere eliminati prima.",
+		other:
+			"Le note eliminate rimangono qui per {count} giorni. Gli allegati possono essere eliminati prima.",
+	},
 	"Saves to {place}": "Salva in {place}",
 	"Saves to your vault": "Salva nella tua vault",
 	"Drop to upload": "Trascina per caricare",
@@ -1893,6 +1922,8 @@ export default {
 	},
 	"Delete?": "Elimina?",
 	"Delete {path}?": "Elimina {path}?",
+	"You can restore it from Trash for a limited time.":
+		"Puoi ripristinarlo dal cestino per un periodo limitato.",
 	"Delete {count} items?": {
 		one: "Eliminare {count} elemento?",
 		many: "Elimina {count} elementi?",

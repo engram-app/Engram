@@ -33,6 +33,12 @@ describe("prefetchFirstView", () => {
 		expect(preloadNoteChunks).not.toHaveBeenCalled();
 	});
 
+	it("asks for no note on the Trash page", () => {
+		prefetchFirstView(new QueryClient(), "/v/my-vault/trash", "vault-1");
+		expect(get.mock.calls.map(([url]) => url)).toEqual(["/vault/tree"]);
+		expect(preloadNoteChunks).not.toHaveBeenCalled();
+	});
+
 	it("does nothing outside a vault, or with no vault remembered yet", () => {
 		prefetchFirstView(new QueryClient(), "/settings", "vault-1");
 		prefetchFirstView(new QueryClient(), "/v/my-vault/n-1", null);

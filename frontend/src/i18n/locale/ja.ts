@@ -848,6 +848,8 @@ export default {
 		"これは、{okf}（オープンスタンダード）で必須の項目であり、Engram が準拠しています。入力することで、ノートを他の OKF 対応アプリでも利用できるようになります。",
 	"{count} results": { other: "{count}件の結果" },
 	"Sidebar views": "サイドバー表示",
+	"Deleted items": "削除された項目",
+	Trash: "ゴミ箱",
 	"User menu": "ユーザーメニュー",
 	Settings: "設定",
 	Theme: "テーマ",
@@ -1380,6 +1382,27 @@ export default {
 	"Theme: light": "テーマ: 明るい",
 	"Theme: dark": "テーマ: 濃い",
 	"Theme: system": "テーマ: システム",
+	"Unreadable note": "読み込めないノート",
+	"Unreadable file": "読み込めないファイル",
+	"Its name can't be read, so it can't be restored here.":
+		"ファイル名が読み込めないため、ここで復元できません。",
+	"Deleted {date}": "削除済み: {date}",
+	"Less than a day left": "残り1日未満",
+	"Restore {name}": "{name}を復元",
+	"Trash is empty.": "ゴミ箱は空です。",
+	"Couldn't load your trash.": "ゴミ箱の読み込みに失敗しました。",
+	"Show more": "詳細を表示",
+	"Its old folder already has an item with this name. Rename or move that one first.":
+		"古いフォルダに同じ名前の項目が既に存在します。まず、それらを名前を変更するか移動してください。",
+	"It was in the trash too long and can't be restored.":
+		"ゴミ箱に長期間入っており、復元できません。",
+	"It is no longer in the trash.": "ゴミ箱にはもうありません。",
+	"Try again in a moment.": "しばらくしてからもう一度お試しください。",
+	"{count} days left": { other: "{count} 日 残り" },
+	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
+		other:
+			"削除されたノートは{count}日間こちらに保存されます。添付ファイルは、より早く削除される場合があります。",
+	},
 	"Saves to {place}": "{place} に保存",
 	"Saves to your vault": "保管庫に保存",
 	"Drop to upload": "ドラッグしてアップロード",
@@ -1797,6 +1820,7 @@ export default {
 	"Delete {count} items": { other: "{count}件を削除します" },
 	"Delete?": "削除しますか？",
 	"Delete {path}?": "{path} を削除しますか？",
+	"You can restore it from Trash for a limited time.": "一定期間、ゴミ箱から復元できます。",
 	"Delete {count} items?": { other: "{count}件を削除しますか？" },
 	"Delete {path}/ and {count} items?": { other: "{path}/ と、さらに{count}件を削除しますか？" },
 	"{folder} already has a file named {name}":

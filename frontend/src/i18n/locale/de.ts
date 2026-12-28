@@ -877,6 +877,8 @@ export default {
 		"Es ist auch das einzige Feld, das von {okf}, einem offenen Standard, benötigt wird, dem Engram folgt. Das Ausfüllen macht deine Notizen portabel für jede andere App, die OKF unterstützt.",
 	"{count} results": { one: "{count} Ergebnis", other: "{count} Ergebnisse" },
 	"Sidebar views": "Seitenleistenansichten",
+	"Deleted items": "Gelöschte Elemente",
+	Trash: "Papierkorb",
 	"User menu": "Benutzermenü",
 	Settings: "Einstellungen",
 	Theme: "Design",
@@ -1419,6 +1421,27 @@ export default {
 	"Theme: light": "Design: hell",
 	"Theme: dark": "Design: dunkel",
 	"Theme: system": "Design: System",
+	"Unreadable note": "Nicht lesbare Notiz",
+	"Unreadable file": "Nicht lesbare Datei",
+	"Its name can't be read, so it can't be restored here.":
+		"Sein Name ist nicht lesbar, daher kann er hier nicht wiederhergestellt werden.",
+	"Deleted {date}": "Gelöscht: {date}",
+	"Less than a day left": "Weniger als einen Tag übrig",
+	"Restore {name}": "Wiederherstellen von {name}",
+	"Trash is empty.": "Der Papierkorb ist leer.",
+	"Couldn't load your trash.": "Fehler beim Laden deines Papierkorbs.",
+	"Show more": "Mehr anzeigen",
+	"Its old folder already has an item with this name. Rename or move that one first.":
+		"Der alte Ordner enthält bereits ein Element mit diesem Namen. Benenne oder verschiebe dieses zuerst um.",
+	"It was in the trash too long and can't be restored.":
+		"Es war zu lange im Papierkorb und kann nicht wiederhergestellt werden.",
+	"It is no longer in the trash.": "Es ist nicht mehr im Papierkorb.",
+	"Try again in a moment.": "Versuche es in einem Moment noch einmal.",
+	"{count} days left": { one: "{count} Tag Rest", other: "{count} Tage verbleibend" },
+	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
+		one: "Gelöschte Notizen bleiben hier {count} Tag. Anhänge können früher gelöscht werden.",
+		other: "Gelöschte Notizen bleiben hier {count} Tage. Anhänge können früher gelöscht werden.",
+	},
 	"Saves to {place}": "Speichert in {place}",
 	"Saves to your vault": "Speichert in deinem Vault",
 	"Drop to upload": "Hierher ziehen, um hochzuladen",
@@ -1855,6 +1878,8 @@ export default {
 	"Delete {count} items": { one: "{count} Element löschen", other: "{count} Elemente löschen" },
 	"Delete?": "Löschen?",
 	"Delete {path}?": "{path} löschen?",
+	"You can restore it from Trash for a limited time.":
+		"Du kannst es für eine begrenzte Zeit aus dem Papierkorb wiederherstellen.",
 	"Delete {count} items?": { one: "{count} Element löschen?", other: "{count} Elemente löschen?" },
 	"Delete {path}/ and {count} items?": {
 		one: "Löschen von {path}/ und {count} Element?",

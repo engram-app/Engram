@@ -12,6 +12,11 @@ vi.mock("../viewer/attachment-upload/provider", () => ({
 	useFileDropUpload: () => null,
 }));
 
+vi.mock("@/api/vault-slug", async (original) => ({
+	...(await original<typeof import("@/api/vault-slug")>()),
+	useActiveVaultSlug: () => "work",
+}));
+
 function renderPanel() {
 	const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 	return render(
@@ -30,6 +35,11 @@ describe("FilesPanel", () => {
 	it('renders the panel header "Files"', () => {
 		renderPanel();
 		expect(screen.getByRole("heading", { name: "Files", level: 2 })).toBeInTheDocument();
+	});
+
+	it("links to the vault's Trash page", () => {
+		renderPanel();
+		expect(screen.getByRole("link", { name: "Trash" })).toHaveAttribute("href", "/v/work/trash");
 	});
 
 	it("mounts the folder tree region", () => {

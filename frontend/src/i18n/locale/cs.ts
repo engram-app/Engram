@@ -918,6 +918,8 @@ export default {
 		other: "{count} výsledků",
 	},
 	"Sidebar views": "Zobrazení postranního panelu",
+	"Deleted items": "Smazané položky",
+	Trash: "Koš",
 	"User menu": "Uživatelské menu",
 	Settings: "Nastavení",
 	Theme: "Téma",
@@ -1472,6 +1474,35 @@ export default {
 	"Theme: light": "Motiv: světlý",
 	"Theme: dark": "Motiv: tmavý",
 	"Theme: system": "Motiv: systémový",
+	"Unreadable note": "Poznámka, kterou nelze číst",
+	"Unreadable file": "Soubor, který nelze číst",
+	"Its name can't be read, so it can't be restored here.":
+		"Jeho název nelze přečíst, takže jej nelze zde obnovit.",
+	"Deleted {date}": "Smazáno: {date}",
+	"Less than a day left": "Zbývá méně než jeden den",
+	"Restore {name}": "Obnovit {name}",
+	"Trash is empty.": "Koš je prázdný.",
+	"Couldn't load your trash.": "Nelze načíst váš koš.",
+	"Show more": "Zobrazit více",
+	"Its old folder already has an item with this name. Rename or move that one first.":
+		"Jeho původní složka již obsahuje položku se stejným názvem. Nejprve ji přejmenujte nebo přesuňte.",
+	"It was in the trash too long and can't be restored.":
+		"Byla příliš dlouho v koši a nelze ji obnovit.",
+	"It is no longer in the trash.": "Už není v koši.",
+	"Try again in a moment.": "Zkuste to znovu za chvíli.",
+	"{count} days left": {
+		one: "Zbývá {count} den",
+		few: "Zbývají {count} dny",
+		many: "Zbývají {count} dny",
+		other: "{count} dní zbývá",
+	},
+	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
+		one: "Smazané poznámky jsou zde uloženy {count} den. Přílohy mohou být smazány dříve.",
+		few: "Smazané poznámky jsou zde uloženy {count} dny. Přílohy mohou být smazány dříve.",
+		many: "Smazané poznámky jsou zde uloženy {count} dny. Přílohy mohou být smazány dříve.",
+		other:
+			"Smazané poznámky jsou zde uloženy po dobu {count} dnů. Přílohy mohou být smazány dříve.",
+	},
 	"Saves to {place}": "Ukládá do {place}",
 	"Saves to your vault": "Ukládá do vašeho trezoru",
 	"Drop to upload": "Přetáhněte pro nahrání",
@@ -1941,6 +1972,7 @@ export default {
 	},
 	"Delete?": "Smazat?",
 	"Delete {path}?": "Smazat {path}?",
+	"You can restore it from Trash for a limited time.": "Můžete ji obnovit z koše po omezenou dobu.",
 	"Delete {count} items?": {
 		one: "Smazat {count} položku?",
 		few: "Smazat {count} položky?",

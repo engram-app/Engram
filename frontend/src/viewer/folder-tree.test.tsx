@@ -893,7 +893,7 @@ describe("FolderTree while the first load runs", () => {
 		row.focus();
 		fireEvent.keyDown(row, { key: "Delete", code: "Delete" });
 		fireEvent.keyUp(row, { key: "Delete", code: "Delete" });
-		expect(screen.queryByText(/cannot be undone/u)).toBeNull();
+		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 
 	it("asks for what is in a folder when it is opened", async () => {

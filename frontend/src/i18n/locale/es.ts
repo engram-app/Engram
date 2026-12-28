@@ -902,6 +902,8 @@ export default {
 		other: "{count} resultados",
 	},
 	"Sidebar views": "Vistas de la barra lateral",
+	"Deleted items": "Elementos eliminados",
+	Trash: "Papelera",
 	"User menu": "Menú de usuario",
 	Settings: "Ajustes",
 	Theme: "Tema",
@@ -1442,6 +1444,33 @@ export default {
 	"Theme: light": "Tema: claro",
 	"Theme: dark": "Tema: oscuro",
 	"Theme: system": "Tema: sistema",
+	"Unreadable note": "Nota ilegible",
+	"Unreadable file": "Archivo ilegible",
+	"Its name can't be read, so it can't be restored here.":
+		"No se puede leer su nombre, por lo que no se puede restaurar aquí.",
+	"Deleted {date}": "Eliminado {date}",
+	"Less than a day left": "Quedan menos de un día",
+	"Restore {name}": "Restaurar {name}",
+	"Trash is empty.": "La papelera está vacía.",
+	"Couldn't load your trash.": "No se pudo cargar tu papelera.",
+	"Show more": "Mostrar más",
+	"Its old folder already has an item with this name. Rename or move that one first.":
+		"Su carpeta original ya tiene un elemento con este nombre. Renombra o mueve ese primero.",
+	"It was in the trash too long and can't be restored.":
+		"Estuvo en la papelera durante demasiado tiempo y no se puede restaurar.",
+	"It is no longer in the trash.": "Ya no está en la papelera.",
+	"Try again in a moment.": "Inténtalo de nuevo en un momento.",
+	"{count} days left": {
+		one: "{count} día restante",
+		many: "Quedan {count} días",
+		other: "Quedan {count} días",
+	},
+	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
+		one: "Las notas eliminadas permanecen aquí durante {count} día. Los adjuntos pueden borrarse antes.",
+		many: "Las notas eliminadas permanecen aquí durante {count} días. Los adjuntos pueden borrarse antes.",
+		other:
+			"Las notas eliminadas permanecen aquí durante {count} días. Los adjuntos pueden borrarse antes.",
+	},
 	"Saves to {place}": "Guarda en {place}",
 	"Saves to your vault": "Guarda en tu bóveda",
 	"Drop to upload": "Arrastra para subir",
@@ -1902,6 +1931,8 @@ export default {
 	},
 	"Delete?": "¿Borrar?",
 	"Delete {path}?": "¿Borrar {path}?",
+	"You can restore it from Trash for a limited time.":
+		"Puedes restaurarla desde la papelera por un tiempo limitado.",
 	"Delete {count} items?": {
 		one: "¿Eliminar {count} elemento?",
 		many: "¿Eliminar {count} elementos?",

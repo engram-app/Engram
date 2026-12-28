@@ -12,6 +12,7 @@ describe("DeleteConfirm", () => {
 			/>,
 		);
 		expect(screen.getByText(/Delete a\.md\?/u)).toBeInTheDocument();
+		expect(screen.getByRole("dialog")).toHaveAccessibleDescription(/restore it from Trash/u);
 		expect(screen.getByRole("button", { name: "Delete" })).toBeInTheDocument();
 		expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
 	});

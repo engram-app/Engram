@@ -3,6 +3,7 @@ import FolderTree from "../viewer/folder-tree";
 import CollapseSidebarButton from "./collapse-sidebar-button";
 import FolderActions from "./folder-actions";
 import { FolderTreeProvider } from "./folder-tree-context";
+import TrashLink from "./trash-link";
 import VaultSwitcher from "./vault-switcher";
 
 export default function FilesPanel() {
@@ -17,6 +18,7 @@ export default function FilesPanel() {
 					<CollapseSidebarButton />
 				</header>
 				<FolderTree />
+				<TrashLink />
 				<FolderActions />
 				<VaultSwitcher />
 			</div>

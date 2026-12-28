@@ -39,7 +39,9 @@ export function DeleteConfirm({ nodes, onConfirm, onCancel }: Props) {
 		<Dialog open onOpenChange={(open) => !open && onCancel()}>
 			<DialogContent showCloseButton={false}>
 				<DialogTitle className="text-sm">{buildMessage(nodes, { t, tn })}</DialogTitle>
-				<DialogDescription className="text-xs">{t("This cannot be undone.")}</DialogDescription>
+				<DialogDescription className="text-xs">
+					{t("You can restore it from Trash for a limited time.")}
+				</DialogDescription>
 				<DialogFooter>
 					<Button variant="outline" onClick={onCancel}>
 						{t("Cancel")}

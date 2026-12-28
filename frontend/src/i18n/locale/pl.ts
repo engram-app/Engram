@@ -916,6 +916,8 @@ export default {
 		other: "{count} wyników",
 	},
 	"Sidebar views": "Widoki paska bocznego",
+	"Deleted items": "Usunięte elementy",
+	Trash: "Kosz",
 	"User menu": "Menu użytkownika",
 	Settings: "Ustawienia",
 	Theme: "Motyw",
@@ -1473,6 +1475,34 @@ export default {
 	"Theme: light": "Motyw: jasny",
 	"Theme: dark": "Motyw: ciemny",
 	"Theme: system": "Motyw: systemowy",
+	"Unreadable note": "Nie można odczytać notatki",
+	"Unreadable file": "Nie można odczytać pliku",
+	"Its name can't be read, so it can't be restored here.":
+		"Nie można odczytać jego nazwy, więc nie można go tutaj przywrócić.",
+	"Deleted {date}": "Usunięto {date}",
+	"Less than a day left": "Pozostało mniej niż jeden dzień",
+	"Restore {name}": "Przywróć {name}",
+	"Trash is empty.": "Kosz jest pusty.",
+	"Couldn't load your trash.": "Nie można załadować kosza.",
+	"Show more": "Pokaż więcej",
+	"Its old folder already has an item with this name. Rename or move that one first.":
+		"Stary folder już zawiera element o tej nazwie. Najpierw zmień nazwę lub przenieś ten element.",
+	"It was in the trash too long and can't be restored.":
+		"Była w koszu zbyt długo i nie można jej odzyskać.",
+	"It is no longer in the trash.": "Już nie ma jej w koszu.",
+	"Try again in a moment.": "Spróbuj ponownie za chwilę.",
+	"{count} days left": {
+		one: "{count} dzień pozostał",
+		few: "{count} dni pozostało",
+		many: "{count} dni pozostało",
+		other: "{count} dni pozostało",
+	},
+	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
+		one: "Usunięte notatki są tutaj przez {count} dzień. Załączniki mogą być usuwane szybciej.",
+		few: "Usunięte notatki są tutaj przez {count} dni. Załączniki mogą być usuwane szybciej.",
+		many: "Usunięte notatki są tutaj przez {count} dni. Załączniki mogą być usuwane szybciej.",
+		other: "Usunięte notatki są tutaj przez {count} dni. Załączniki mogą być usuwane szybciej.",
+	},
 	"Saves to {place}": "Zapisy do {place}",
 	"Saves to your vault": "Zapisy do twojego sejfu",
 	"Drop to upload": "Przeciągnij, aby przesłać",
@@ -1943,6 +1973,8 @@ export default {
 	},
 	"Delete?": "Usuń?",
 	"Delete {path}?": "Usuń {path}?",
+	"You can restore it from Trash for a limited time.":
+		"Możesz ją odzyskać z kosza przez ograniczony czas.",
 	"Delete {count} items?": {
 		one: "Usuń {count} element?",
 		few: "Usuń {count} elementy?",
