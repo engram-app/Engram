@@ -15,6 +15,7 @@ export default {
 		'"{name}" belum disimpan di pelayan lagi. Masih cuba.',
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		'"{name}" belum dipadam di pelayan lagi. Masih cuba.',
+	Upgrade: "Tingkatkan",
 	"Changes can't be saved: your account can't sync right now.":
 		"Perubahan tidak dapat disimpan: akaun anda tidak dapat disegerakkan sekarang.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -28,8 +29,6 @@ export default {
 	"Reconnecting — can't create notes while offline.":
 		"Menyambung semula — tidak boleh mencipta nota semasa luar talian.",
 	"Couldn't create the note. Try again.": "Tidak dapat mencipta nota. Cuba lagi.",
-	"This vault has too many empty folders. Delete some before you add more.":
-		"Peti nota ini mempunyai terlalu banyak folder kosong. Padamkan beberapa sebelum anda menambah lagi.",
 	"That folder name isn't allowed.": "Nama folder itu tidak dibenarkan.",
 	"You don't have permission to create folders here.":
 		"Anda tidak mempunyai kebenaran untuk mencipta folder di sini.",
@@ -263,6 +262,9 @@ export default {
 	"Daily AI search limit reached": "Had carian AI harian telah dicapai",
 	"Your Free plan includes 50 AI searches per day, shared across the web app, the Obsidian plugin, and MCP clients. Upgrade for unlimited.":
 		"Pelan percuma anda termasuk 50 carian AI sehari, yang dikongsi merentasi aplikasi web, plugin Obsidian, dan klien MCP. Tingkatkan untuk penggunaan tanpa had.",
+	"Daily tool call limit reached": "Had penggunaan alat harian telah dicapai",
+	"Your AI apps and API keys have used today's tool calls on the Free plan. Upgrade for unlimited.":
+		"Aplikasi AI anda dan kekunci API telah menggunakan jumlah penggunaan alat hari ini dalam pakej percuma. Tingkatkan untuk penggunaan tanpa had.",
 	"Free plan: text attachments only": "Pelan percuma: Hanya lampiran teks",
 	"Your Free plan can attach text files (.md, .txt, .csv, .html, code). Upgrade to attach images, audio, video, PDFs, and office documents.":
 		"Pelan percuma anda boleh melampirkan fail teks (.md, .txt, .csv, .html, kod). Tingkatkan untuk melampirkan gambar, audio, video, PDF, dan dokumen pejabat.",
@@ -378,7 +380,6 @@ export default {
 		"Gunakan {action} di bawah bahagian Pelan Semasa untuk membatalkan pembatalan.",
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Anda sedang dalam tempoh percubaan. Paddle, pemproses pembayaran kami, tidak membenarkan perubahan pelan semasa langganan dalam tempoh percubaan — tempoh percubaan anda akan tamat pada {date}.",
-	Upgrade: "Tingkatkan",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"Anda telah mencapai had {cap} nota. Nota baharu berhenti disegerakkan sehingga anda meningkatkan atau menghapuskan beberapa.",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -386,6 +387,10 @@ export default {
 	"You have used {percent}% of your {cap} full-search passages. Past that, older notes are found by keyword only (exact words, not meaning). Nothing is deleted.":
 		"Anda telah menggunakan {percent}% daripada {cap} bahagian yang boleh dicari sepenuhnya. Melebihi itu, nota lama hanya dicari berdasarkan kata kunci (kata tepat, bukan makna). Tiada apa yang dipadam.",
 	"See usage": "Lihat penggunaan",
+	"AI searches: {left} of {cap} left today":
+		"Carian AI: {left} daripada {cap} yang tinggal hari ini",
+	"The count starts again at {time}. Searches in the web app, the Obsidian plugin and your AI apps all count.":
+		"Jumlah ini akan ditetapkan semula pada {time}. Carian dalam aplikasi web, plugin Obsidian dan aplikasi AI anda semua dikira.",
 	Usage: "Penggunaan",
 	"Notes: {used}": "Nota: {used}",
 	"Notes: {used} of {cap}": "Nota: {used} daripada {cap}",
@@ -534,8 +539,6 @@ export default {
 	"a number": "sebuah nombor",
 	"How much the note matters, as a number.": "Seberapa pentingnya nota ini, sebagai nombor.",
 	"A one-line summary of the note.": "Ringkasan satu baris nota tersebut.",
-	"You've hit your note limit — upgrade to add more.":
-		"Anda telah mencapai had nota anda — tingkatkan untuk menambah lebih banyak.",
 	"Your changes are saved in this browser. Waiting to be sent: {count}":
 		"Perubahan anda disimpan dalam penyemak imbas ini. Menunggu untuk dihantar: {count}",
 	"Link Obsidian Vault": "Pautkan Peti Nota Obsidian",

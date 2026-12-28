@@ -398,7 +398,10 @@ defmodule EngramWeb.VaultsController do
               _ -> user
             end
 
-          WelcomeNote.seed(user, vault)
+          # The plugin is about to upload the vault on disk (#2116). Asked of the
+          # client, not of `surface/1`: on self-host a device token reads as "web",
+          # and the plugin can also run on an API key.
+          if not EngramWeb.WriteActor.plugin_client?(conn), do: WelcomeNote.seed(user, vault)
           Vaults.track_created(user, vault, EngramWeb.RequestMeta.surface(conn.assigns))
 
           conn

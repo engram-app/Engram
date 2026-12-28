@@ -180,7 +180,9 @@ defmodule EngramWeb.DeviceAuthControllerTest do
       assert {:ok, _} = Ecto.UUID.cast(vault_id)
     end
 
-    test "seeds the welcome note into a vault created by the link", %{
+    # A linked vault is about to receive the vault on disk. A note already on the
+    # server would turn the plugin's one-click first sync into a mixed preview.
+    test "leaves a vault created by the link empty", %{
       authed_conn: conn,
       user: user
     } do
@@ -196,8 +198,7 @@ defmodule EngramWeb.DeviceAuthControllerTest do
       assert %{"vault_id" => vault_id} = json_response(conn, 200)
       {:ok, user} = Engram.Crypto.ensure_user_dek(user)
       {:ok, vault} = Engram.Vaults.get_vault(user, vault_id)
-      assert {:ok, note} = Engram.Notes.get_note(user, vault, WelcomeNote.path())
-      assert note.content =~ "## Try these"
+      assert {:error, :not_found} = Engram.Notes.get_note(user, vault, WelcomeNote.path())
     end
 
     test "rejects non-uuid vault_id with 400", %{authed_conn: conn} do

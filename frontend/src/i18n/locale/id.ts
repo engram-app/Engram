@@ -15,6 +15,7 @@ export default {
 		"“{name}” belum disimpan di server. Masih mencoba.",
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		"“{name}” belum dihapus dari server. Masih mencoba.",
+	Upgrade: "Tingkatkan",
 	"Changes can't be saved: your account can't sync right now.":
 		"Perubahan tidak dapat disimpan: akun Anda tidak dapat disinkronkan saat ini.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -28,8 +29,6 @@ export default {
 	"Reconnecting — can't create notes while offline.":
 		"Menghubungkan kembali — tidak dapat membuat catatan saat offline.",
 	"Couldn't create the note. Try again.": "Catatan tidak dapat dibuat. Coba lagi.",
-	"This vault has too many empty folders. Delete some before you add more.":
-		"Vault ini memiliki terlalu banyak folder kosong. Hapus beberapa sebelum menambahkan lebih banyak.",
 	"That folder name isn't allowed.": "Nama folder itu tidak diperbolehkan.",
 	"You don't have permission to create folders here.":
 		"Anda tidak memiliki izin untuk membuat folder di sini.",
@@ -261,6 +260,9 @@ export default {
 	"Daily AI search limit reached": "Batas pencarian AI harian tercapai",
 	"Your Free plan includes 50 AI searches per day, shared across the web app, the Obsidian plugin, and MCP clients. Upgrade for unlimited.":
 		"Paket Gratis Anda mencakup 50 pencarian AI per hari, yang dibagi untuk aplikasi web, plugin Obsidian, dan klien MCP. Tingkatkan untuk pencarian tanpa batas.",
+	"Daily tool call limit reached": "Batas penggunaan fitur harian tercapai",
+	"Your AI apps and API keys have used today's tool calls on the Free plan. Upgrade for unlimited.":
+		"Aplikasi AI dan kunci API Anda telah menggunakan kuota fitur hari ini pada paket Gratis. Tingkatkan untuk penggunaan tanpa batas.",
 	"Free plan: text attachments only": "Paket Gratis: hanya lampiran teks",
 	"Your Free plan can attach text files (.md, .txt, .csv, .html, code). Upgrade to attach images, audio, video, PDFs, and office documents.":
 		"Paket Gratis Anda dapat melampirkan file teks (.md, .txt, .csv, .html, kode). Lakukan upgrade untuk melampirkan gambar, audio, video, PDF, dan dokumen office.",
@@ -377,7 +379,6 @@ export default {
 		"Gunakan {action} di bawah bagian Paket Saat Ini untuk membatalkan pembatalan.",
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Anda sedang dalam masa uji coba gratis. Paddle, pemroses pembayaran kami, tidak mengizinkan perubahan paket selama masa uji coba — uji coba Anda akan berakhir pada {date}.",
-	Upgrade: "Tingkatkan",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"Anda telah mencapai batas {cap} catatan. Catatan baru berhenti disinkronkan sampai Anda meningkatkan atau menghapus beberapa.",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -385,6 +386,9 @@ export default {
 	"You have used {percent}% of your {cap} full-search passages. Past that, older notes are found by keyword only (exact words, not meaning). Nothing is deleted.":
 		"Anda telah menggunakan {percent}% dari {cap} bagian yang dapat dicari sepenuhnya. Melebihi itu, catatan yang lebih lama hanya ditemukan berdasarkan kata kunci (kata yang tepat, bukan makna). Tidak ada yang dihapus.",
 	"See usage": "Lihat penggunaan",
+	"AI searches: {left} of {cap} left today": "Pencarian AI: {left} dari {cap} tersisa hari ini",
+	"The count starts again at {time}. Searches in the web app, the Obsidian plugin and your AI apps all count.":
+		"Jumlah penggunaan akan direset pada {time}. Pencarian di aplikasi web, plugin Obsidian dan aplikasi AI Anda semuanya dihitung.",
 	Usage: "Penggunaan",
 	"Notes: {used}": "Catatan: {used}",
 	"Notes: {used} of {cap}": "Catatan: {used} dari {cap}",
@@ -532,8 +536,6 @@ export default {
 	"a number": "sebuah angka",
 	"How much the note matters, as a number.": "Seberapa pentingnya catatan, sebagai angka.",
 	"A one-line summary of the note.": "Ringkasan satu baris dari catatan tersebut.",
-	"You've hit your note limit — upgrade to add more.":
-		"Anda telah mencapai batas catatan — tingkatkan untuk menambahkan lebih banyak.",
 	"Your changes are saved in this browser. Waiting to be sent: {count}":
 		"Perubahan Anda disimpan di browser ini. Menunggu untuk dikirim: {count}",
 	"Link Obsidian Vault": "Tautkan Obsidian Vault",

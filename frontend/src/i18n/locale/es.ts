@@ -15,6 +15,7 @@ export default {
 		"“{name}” aún no se ha guardado en el servidor. Todavía intentando.",
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		"“{name}” aún no se ha eliminado del servidor. Todavía intentando.",
+	Upgrade: "Actualizar",
 	"Changes can't be saved: your account can't sync right now.":
 		"No se pueden guardar los cambios: tu cuenta no puede sincronizarse ahora mismo.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -28,8 +29,6 @@ export default {
 	"Reconnecting — can't create notes while offline.":
 		"Reconectando — no puedes crear notas sin conexión.",
 	"Couldn't create the note. Try again.": "No se pudo crear la nota. Inténtalo de nuevo.",
-	"This vault has too many empty folders. Delete some before you add more.":
-		"Esta bóveda tiene demasiadas carpetas vacías. Elimina algunas antes de añadir más.",
 	"That folder name isn't allowed.": "Ese nombre de carpeta no está permitido.",
 	"You don't have permission to create folders here.":
 		"No tienes permiso para crear carpetas aquí.",
@@ -277,6 +276,9 @@ export default {
 	"Daily AI search limit reached": "Límite diario de búsquedas con IA alcanzado",
 	"Your Free plan includes 50 AI searches per day, shared across the web app, the Obsidian plugin, and MCP clients. Upgrade for unlimited.":
 		"Tu plan gratuito incluye 50 búsquedas de IA por día, compartidas entre la aplicación web, el plugin Obsidian y los clientes MCP. Actualiza para obtener búsquedas ilimitadas.",
+	"Daily tool call limit reached": "Límite diario de uso de herramientas alcanzado",
+	"Your AI apps and API keys have used today's tool calls on the Free plan. Upgrade for unlimited.":
+		"Tus aplicaciones de IA y tus claves de API han consumido el límite de uso de herramientas del plan Gratuito. Actualiza para tener uso ilimitado.",
 	"Free plan: text attachments only": "Plan gratuito: solo adjuntos de texto",
 	"Your Free plan can attach text files (.md, .txt, .csv, .html, code). Upgrade to attach images, audio, video, PDFs, and office documents.":
 		"Tu plan gratuito puede adjuntar archivos de texto (.md, .txt, .csv, .html, código). Actualiza para adjuntar imágenes, audio, video, PDFs y documentos de oficina.",
@@ -392,7 +394,6 @@ export default {
 		"Usa {action} justo debajo de la sección Plan actual para revertir la cancelación.",
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Estás en una prueba gratuita. Paddle, nuestro procesador de pagos, no permite cambiar de plan mientras la suscripción está en período de prueba; tu prueba finaliza el {date}.",
-	Upgrade: "Actualizar",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"Has alcanzado tu límite de {cap} notas. Las nuevas notas dejarán de sincronizarse hasta que actualices o elimines algunas.",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -400,6 +401,9 @@ export default {
 	"You have used {percent}% of your {cap} full-search passages. Past that, older notes are found by keyword only (exact words, not meaning). Nothing is deleted.":
 		"Has utilizado el {percent}% de tus {cap} fragmentos con búsqueda completa. Más allá de eso, las notas más antiguas se encuentran solo por palabra clave (palabras exactas, no significado). Nada se elimina.",
 	"See usage": "Ver uso",
+	"AI searches: {left} of {cap} left today": "Búsquedas de IA: te quedan {left} de {cap} hoy",
+	"The count starts again at {time}. Searches in the web app, the Obsidian plugin and your AI apps all count.":
+		"El contador se reinicia a {time}. Las búsquedas en la aplicación web, el plugin Obsidian y tus aplicaciones de IA cuentan.",
 	Usage: "Uso",
 	"Notes: {used}": "Notas: {used}",
 	"Notes: {used} of {cap}": "Notas: {used} de {cap}",
@@ -554,8 +558,6 @@ export default {
 	"a number": "un número",
 	"How much the note matters, as a number.": "Cuánta importancia tiene la nota, como un número.",
 	"A one-line summary of the note.": "Un resumen de una línea de la nota.",
-	"You've hit your note limit — upgrade to add more.":
-		"Has alcanzado el límite de notas. Actualiza para añadir más.",
 	"Your changes are saved in this browser. Waiting to be sent: {count}":
 		"Tus cambios se guardan en este navegador. Esperando a ser enviados: {count}",
 	"Link Obsidian Vault": "Vincular bóveda de Obsidian",

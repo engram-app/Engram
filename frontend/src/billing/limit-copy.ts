@@ -42,6 +42,13 @@ const TABLE: Record<LimitReason, LimitCopy> = {
 			"Your Free plan includes 50 AI searches per day, shared across the web app, the Obsidian plugin, and MCP clients. Upgrade for unlimited.",
 		),
 	},
+	// Reached outside the web app, so it is shown by the usage banner.
+	interactions_per_day_exceeded: {
+		title: msg("Daily tool call limit reached"),
+		body: msg(
+			"Your AI apps and API keys have used today's tool calls on the Free plan. Upgrade for unlimited.",
+		),
+	},
 	attachment_must_be_text: {
 		title: msg("Free plan: text attachments only"),
 		body: msg(
@@ -79,6 +86,7 @@ type LimitReason =
 	| "concurrent_devices_exceeded"
 	| "device_swap_cooldown"
 	| "ai_searches_per_day_exceeded"
+	| "interactions_per_day_exceeded"
 	| "attachment_must_be_text"
 	| "obsidian_connections_exceeded"
 	| "account_suspended"

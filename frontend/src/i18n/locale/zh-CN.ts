@@ -15,6 +15,7 @@ export default {
 		"“{name}” 尚未保存在服务器上。正在尝试。",
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		"“{name}” 尚未从服务器上删除。正在尝试。",
+	Upgrade: "升级",
 	"Changes can't be saved: your account can't sync right now.":
 		"无法保存更改：您的账号当前无法同步。",
 	"This folder can't be moved right now. Try again shortly.": "暂时无法移动此文件夹。请稍后再试。",
@@ -26,8 +27,6 @@ export default {
 	"File no longer exists.": "文件已不存在。",
 	"Reconnecting — can't create notes while offline.": "正在重新连接 — 离线时无法创建笔记。",
 	"Couldn't create the note. Try again.": "无法创建笔记。请重试。",
-	"This vault has too many empty folders. Delete some before you add more.":
-		"这个仓库包含太多空文件夹。请先删除一些再添加更多。",
 	"That folder name isn't allowed.": "文件夹名称无效。",
 	"You don't have permission to create folders here.": "您没有在此处创建文件夹的权限。",
 	"Couldn't create the folder. Try again.": "无法创建文件夹。请重试。",
@@ -239,6 +238,9 @@ export default {
 	"Daily AI search limit reached": "每日 AI 搜索次数已达",
 	"Your Free plan includes 50 AI searches per day, shared across the web app, the Obsidian plugin, and MCP clients. Upgrade for unlimited.":
 		"你的免费计划包含每天 50 次 AI 搜索，可在网页应用、Obsidian 插件和 MCP 客户端中使用。升级到付费版，享受无限次。",
+	"Daily tool call limit reached": "每日工具调用次数已达上限",
+	"Your AI apps and API keys have used today's tool calls on the Free plan. Upgrade for unlimited.":
+		"您的 AI 应用和 API 密钥已用完免费版今天的工具调用次数。升级以获得无限次数。",
 	"Free plan: text attachments only": "免费版：仅支持文本附件",
 	"Your Free plan can attach text files (.md, .txt, .csv, .html, code). Upgrade to attach images, audio, video, PDFs, and office documents.":
 		"免费版支持附加文本文件（.md, .txt, .csv, .html, 代码）。升级以附加图片、音频、视频、PDF 和 Office 文档。",
@@ -351,7 +353,6 @@ export default {
 		"使用下方“当前计划”区域下的 {action} 按钮来撤销取消。",
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"您正在使用免费试用版。我们的支付处理商 Paddle 不允许在试用期间更改订阅计划——您的试用将于 {date} 结束。",
-	Upgrade: "升级",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"您已达到 {cap} 个笔记的上限。新的笔记将停止同步，直到您升级或删除一些笔记。",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -359,6 +360,9 @@ export default {
 	"You have used {percent}% of your {cap} full-search passages. Past that, older notes are found by keyword only (exact words, not meaning). Nothing is deleted.":
 		"您已使用 {percent}% 的 {cap} 个可全文搜索的段落。超过此限制，旧笔记只能通过关键词搜索（精确词语，而非含义）。不会删除任何内容。",
 	"See usage": "查看使用情况",
+	"AI searches: {left} of {cap} left today": "AI 搜索：今天剩余 {left} 次，共 {cap} 次",
+	"The count starts again at {time}. Searches in the web app, the Obsidian plugin and your AI apps all count.":
+		"计数每天重置为 {time}。Web 应用、Obsidian 插件以及您的 AI 应用中的搜索都计入此数。",
 	Usage: "使用情况",
 	"Notes: {used}": "笔记：{used}",
 	"Notes: {used} of {cap}": "笔记：{used} / {cap}",
@@ -503,7 +507,6 @@ export default {
 	"a number": "一个数字",
 	"How much the note matters, as a number.": "笔记的重要性，用数字表示。",
 	"A one-line summary of the note.": "笔记的简短摘要。",
-	"You've hit your note limit — upgrade to add more.": "您已达到笔记数量限制，升级以增加限制。",
 	"Your changes are saved in this browser. Waiting to be sent: {count}":
 		"你的更改已保存在此浏览器中。等待发送：{count}",
 	"Link Obsidian Vault": "链接 Obsidian 仓库",

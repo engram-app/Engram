@@ -3,7 +3,6 @@ defmodule EngramWeb.DeviceAuthController do
 
   alias Engram.Auth.DeviceFlow
   alias Engram.Vaults
-  alias Engram.Vaults.WelcomeNote
 
   require Logger
 
@@ -82,12 +81,10 @@ defmodule EngramWeb.DeviceAuthController do
     # resolves to the vault the first tap made instead of minting a second.
     case Vaults.register_vault(user, vault_name, "device-link:" <> user_code) do
       {:ok, vault, status} ->
-        # Only on :created — a re-tapped Authorize resolves to the existing
-        # vault, and re-seeding there would resurrect a note the user deleted.
-        if status == :created do
-          WelcomeNote.seed(user, vault)
-          Vaults.track_created(user, vault, "obsidian_sync")
-        end
+        # No welcome note here (`Engram.Vaults.WelcomeNote`): the vault on disk
+        # is about to be uploaded into this one. Only on :created, as a
+        # re-tapped Authorize resolves to the existing vault.
+        if status == :created, do: Vaults.track_created(user, vault, "obsidian_sync")
 
         do_authorize(conn, user_code, user, vault.id, params["label"])
 

@@ -51,8 +51,6 @@ FRONTMATTER_BODY = (
     "# Roadmap\n\nShip the plugin-first journey.\n"
 )
 UNICODE_NOTE = "Journal/Café ☕ 日本語.md"
-# Seeded server-side into every new vault (lib/engram/vaults/welcome_note.ex).
-WELCOME_NOTE = "Welcome to Engram.md"
 
 
 def _vault_notes() -> dict[str, str]:
@@ -182,27 +180,32 @@ async def test_plugin_first_journey(fresh_unlinked_instance, clerk_client, ts, s
             api = ApiClient(API_URL, token).with_vault(linked["vaultId"])
 
         with timed_step("first-sync"):
-            # Linking opens the first-sync preview. The server vault is not empty:
-            # creating it on /link seeds the welcome note, so this is the full
-            # preview, and its safe default ("Sync", smart-merge) is the user's click.
-            # Pins plugin UI: the `.engram-sync-preview-modal` class, the "Sync" option
-            # label and the English plan copy (Obsidian runs with locale en-US).
+            # Linking opens the first-sync preview. A vault made on /link starts empty
+            # (#2116), so this is the one-click upload screen: nothing to decide.
+            # Pins plugin UI: the `.engram-sync-preview-modal` and
+            # `.engram-sync-preview-simple-action` classes and the English copy
+            # (Obsidian runs with locale en-US).
             await cdp.wait_for_sync_preview_modal(timeout=30)
-            plan = "Uploads 21, downloads 1."
+            plan = "This vault is empty on the server."
             deadline = time.monotonic() + 30
             while plan not in (shown := await cdp.evaluate(
                 "document.querySelector('.engram-sync-preview-modal')?.innerText || ''"
             )) and time.monotonic() < deadline:
                 await asyncio.sleep(0.5)
             assert plan in shown, f"first-sync preview shows: {shown!r}"
-            await cdp.pick_modal_option("Sync")
+            clicked = await cdp.evaluate(
+                "(() => { const b = document.querySelector("
+                "'.engram-sync-preview-modal .engram-sync-preview-simple-action');"
+                " b?.click(); return b?.textContent.trim() ?? ''; })()"
+            )
+            assert clicked == "Upload everything", f"first-sync button reads {clicked!r}"
             await cdp.wait_for_modal_closed(timeout=10)
             await cdp.trigger_full_sync()
             await await_quiescent(cdp, api, deadline_s=90)
 
         with timed_step("server-has-vault"):
             manifest = api.get_manifest()
-            assert sorted(n["path"] for n in manifest["notes"]) == sorted([*notes, WELCOME_NOTE])
+            assert sorted(n["path"] for n in manifest["notes"]) == sorted(notes)
             assert [a["path"] for a in manifest["attachments"]] == [ATTACHMENT]
             raw = api.get_attachment(ATTACHMENT, raw=True)
             assert raw.status_code == 200 and raw.content == TINY_PNG
