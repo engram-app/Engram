@@ -310,6 +310,13 @@
             "x-struct": null,
             "x-validate": null
           },
+          "index_name": {
+            "description": "File name of the vault's index notes, at most 60 characters. `.md` is added. Null or blank goes back to `_index.md`. Notes already there keep their name.",
+            "nullable": true,
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          },
           "name": {
             "type": "string",
             "x-struct": null,
@@ -2778,6 +2785,13 @@
           },
           "is_default": {
             "type": "boolean",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "index_name": {
+            "description": "File name of the vault's index notes; `_index.md` until one is chosen. Null where index notes are not available.",
+            "nullable": true,
+            "type": "string",
             "x-struct": null,
             "x-validate": null
           },
@@ -8637,7 +8651,7 @@
       },
       "patch": {
         "callbacks": {},
-        "description": "Updates a vault's `name` or `is_default` flag and returns the updated vault. Returns 404 when no such vault exists and 422 on validation errors.",
+        "description": "Updates a vault's `name`, `is_default` flag or `index_name` and returns the updated vault. Returns 404 when no such vault exists and 422 on validation errors.",
         "operationId": "vaults-update",
         "parameters": [
           {

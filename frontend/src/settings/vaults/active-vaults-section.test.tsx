@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ActiveVaultsSection } from "./active-vaults-section";
@@ -21,22 +21,23 @@ function renderSection() {
 
 const deleteMutate = vi.fn();
 const updateMutate = vi.fn();
+const work: { index_name?: string | null; [key: string]: unknown } = {
+	id: 1,
+	name: "Work",
+	slug: "work",
+	is_default: true,
+	created_at: "",
+	encrypted: true,
+	encryption_status: "none",
+	encrypted_at: null,
+	decrypt_requested_at: null,
+	last_toggle_at: null,
+	cooldown_days: null,
+	note_count: 12,
+	attachment_count: 3,
+};
 const vaults = [
-	{
-		id: 1,
-		name: "Work",
-		slug: "work",
-		is_default: true,
-		created_at: "",
-		encrypted: true,
-		encryption_status: "none",
-		encrypted_at: null,
-		decrypt_requested_at: null,
-		last_toggle_at: null,
-		cooldown_days: null,
-		note_count: 12,
-		attachment_count: 3,
-	},
+	work,
 	{
 		id: 2,
 		name: "Personal",
@@ -122,5 +123,59 @@ describe("ActiveVaultsSection", () => {
 		expect(screen.getByRole("button", { name: /new vault/iu })).toBeInTheDocument();
 		expect(screen.queryByText(/Free plan allows/iu)).not.toBeInTheDocument();
 		expect(screen.getByText(/Vaults \(2 \/ 5\)/iu)).toBeInTheDocument();
+	});
+
+	it("the pencil edits the vault name and the index note name together", () => {
+		work.index_name = "_index.md";
+		renderSection();
+		fireEvent.click(screen.getByRole("button", { name: /edit work/iu }));
+		fireEvent.change(screen.getByLabelText("Vault name"), { target: { value: "Job" } });
+		fireEvent.change(screen.getByLabelText("Index note name"), { target: { value: " _inhalt " } });
+		fireEvent.click(screen.getByRole("button", { name: "Save" }));
+		expect(updateMutate).toHaveBeenCalledExactlyOnceWith(
+			{ id: 1, name: "Job", index_name: "_inhalt" },
+			expect.anything(),
+		);
+	});
+
+	it("sends only the name that changed, and nothing on cancel", () => {
+		work.index_name = "_index.md";
+		renderSection();
+		fireEvent.click(screen.getByRole("button", { name: /edit work/iu }));
+		fireEvent.change(screen.getByLabelText("Vault name"), { target: { value: "Job" } });
+		fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+		expect(updateMutate).not.toHaveBeenCalled();
+		fireEvent.click(screen.getByRole("button", { name: /edit work/iu }));
+		fireEvent.change(screen.getByLabelText("Index note name"), { target: { value: "" } });
+		fireEvent.click(screen.getByRole("button", { name: "Save" }));
+		expect(updateMutate).toHaveBeenCalledExactlyOnceWith(
+			{ id: 1, index_name: "" },
+			expect.anything(),
+		);
+	});
+
+	it("says to rename the notes only when the name did change", async () => {
+		const { toast } = await import("sonner");
+		work.index_name = "_index.md";
+		renderSection();
+		for (const [saved, times] of [
+			["_index.md", 0],
+			["_inhalt.md", 1],
+		] as const) {
+			fireEvent.click(screen.getByRole("button", { name: /edit work/iu }));
+			fireEvent.change(screen.getByLabelText("Index note name"), { target: { value: "x" } });
+			fireEvent.click(screen.getByRole("button", { name: "Save" }));
+			const { onSuccess } = updateMutate.mock.lastCall?.[1] ?? {};
+			act(() => onSuccess({ vault: { ...work, index_name: saved } }));
+			expect(toast.success).toHaveBeenCalledTimes(times);
+		}
+	});
+
+	it("shows no index note name where the server has none", () => {
+		work.index_name = null;
+		renderSection();
+		expect(screen.queryByText(/index notes/iu)).not.toBeInTheDocument();
+		fireEvent.click(screen.getByRole("button", { name: /edit work/iu }));
+		expect(screen.queryByLabelText("Index note name")).not.toBeInTheDocument();
 	});
 });

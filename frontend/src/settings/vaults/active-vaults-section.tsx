@@ -1,5 +1,5 @@
 import { Pencil, Star, Trash2 } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { Link, useLocation } from "react-router";
 import { useBillingStatus, useUpdateVault, useVaults, type Vault } from "@/api/queries";
 import { Button } from "@/components/ui/button";
@@ -13,56 +13,129 @@ import { SettingsSectionCard } from "@/settings/account/section-card";
 import { settingsTo } from "../settings-hash";
 import { DeleteVaultDialog } from "./delete-vault-dialog";
 
-function VaultRow({ vault, onDelete }: { vault: Vault; onDelete: () => void }) {
+// Both names of a vault. A blank index note name goes back to the default.
+function VaultNamesForm({
+	vault,
+	label,
+	onClose,
+}: {
+	vault: Vault;
+	label: string;
+	onClose: () => void;
+}) {
 	const { t } = useT();
 	const update = useUpdateVault();
-	const [renaming, setRenaming] = useState(false);
-	const label = displayVaultName(vault.name, t);
+	const id = useId();
+	const currentIndex = vault.index_name ?? "";
 	const [name, setName] = useState(label);
-	const nameRef = useAutofocus<HTMLInputElement>(renaming);
+	const [indexName, setIndexName] = useState(currentIndex);
+	const nameRef = useAutofocus<HTMLInputElement>(true);
 
-	function saveName() {
-		const next = name.trim();
-		if (next && next !== label) {
-			update.mutate(
-				{ id: vault.id, name: next },
-				{ onError: () => notify.error(t("Rename failed")) },
-			);
+	function save() {
+		const nextName = name.trim();
+		const nextIndex = indexName.trim();
+		const renamed = nextName !== "" && nextName !== label;
+		const indexChanged = nextIndex !== currentIndex;
+		if (!(renamed || indexChanged)) {
+			onClose();
+			return;
 		}
-		setRenaming(false);
+		update.mutate(
+			{
+				id: vault.id,
+				...(renamed && { name: nextName }),
+				...(indexChanged && { index_name: nextIndex }),
+			},
+			{
+				onSuccess: ({ vault: saved }) => {
+					if (saved.index_name !== vault.index_name) {
+						notify.success(
+							t("Index note name changed. Rename the index notes you already have to match."),
+						);
+					}
+					onClose();
+				},
+				onError: () => notify.error(t("Could not save. Check the names.")),
+			},
+		);
 	}
 
 	return (
+		<form
+			className="space-y-3"
+			onSubmit={(e) => {
+				e.preventDefault();
+				save();
+			}}
+		>
+			<label className="block text-muted-foreground text-xs" htmlFor={`${id}-name`}>
+				{t("Vault name")}
+				<Input
+					ref={nameRef}
+					id={`${id}-name`}
+					className="mt-1 text-foreground"
+					value={name}
+					onChange={(e) => setName(e.target.value)}
+				/>
+			</label>
+			{Boolean(vault.index_name) && (
+				<label className="block text-muted-foreground text-xs" htmlFor={`${id}-index`}>
+					{t("Index note name")}
+					<Input
+						id={`${id}-index`}
+						className="mt-1 text-foreground"
+						value={indexName}
+						onChange={(e) => setIndexName(e.target.value)}
+					/>
+				</label>
+			)}
+			<span className="flex gap-2">
+				<Button type="submit" size="sm" disabled={update.isPending}>
+					{t("Save")}
+				</Button>
+				<Button type="button" size="sm" variant="ghost" onClick={onClose}>
+					{t("Cancel")}
+				</Button>
+			</span>
+		</form>
+	);
+}
+
+function VaultRow({ vault, onDelete }: { vault: Vault; onDelete: () => void }) {
+	const { t } = useT();
+	const update = useUpdateVault();
+	const [editing, setEditing] = useState(false);
+	const label = displayVaultName(vault.name, t);
+	return (
 		<tr>
 			<td className="py-3">
-				{renaming ? (
-					<Input
-						ref={nameRef}
-						className="block"
-						value={name}
-						aria-label={t("Rename {name}", { name: label })}
-						onChange={(e) => setName(e.target.value)}
-						onBlur={saveName}
-						onKeyDown={(e) => e.key === "Enter" && saveName()}
-					/>
+				{editing ? (
+					<VaultNamesForm vault={vault} label={label} onClose={() => setEditing(false)} />
 				) : (
-					<span className="flex items-center gap-2">
-						<span className="font-medium text-foreground">{label}</span>
-						{Boolean(vault.is_default) && (
-							<span className="rounded bg-muted px-2 py-0.5 text-muted-foreground text-xs">
-								{t("Default")}
-							</span>
+					<>
+						<span className="flex items-center gap-2">
+							<span className="font-medium text-foreground">{label}</span>
+							{Boolean(vault.is_default) && (
+								<span className="rounded bg-muted px-2 py-0.5 text-muted-foreground text-xs">
+									{t("Default")}
+								</span>
+							)}
+						</span>
+						{Boolean(vault.index_name) && (
+							<small className="mt-1 block break-all text-muted-foreground text-xs">
+								{t("Index notes: {file}", { file: vault.index_name ?? "" })}
+							</small>
 						)}
-					</span>
+					</>
 				)}
 			</td>
-			<td className="py-3 text-right text-muted-foreground tabular-nums">
+			<td className="py-3 pl-4 text-right text-muted-foreground tabular-nums">
 				{vault.note_count ?? 0}
 			</td>
-			<td className="py-3 text-right text-muted-foreground tabular-nums">
+			<td className="py-3 pl-4 text-right text-muted-foreground tabular-nums">
 				{vault.attachment_count ?? 0}
 			</td>
-			<td className="py-3">
+			<td className="py-3 pl-4">
 				<span className="flex items-center justify-end gap-1">
 					{!vault.is_default && (
 						<Button
@@ -83,9 +156,9 @@ function VaultRow({ vault, onDelete }: { vault: Vault; onDelete: () => void }) {
 					<Button
 						variant="ghost"
 						size="icon-sm"
-						title={t("Rename {name}", { name: label })}
-						aria-label={t("Rename {name}", { name: label })}
-						onClick={() => setRenaming(true)}
+						title={t("Edit {name}", { name: label })}
+						aria-label={t("Edit {name}", { name: label })}
+						onClick={() => setEditing(!editing)}
 					>
 						<Pencil />
 					</Button>
@@ -174,8 +247,8 @@ export function ActiveVaultsSection() {
 				<thead>
 					<tr className="border-border border-b text-left text-muted-foreground text-xs">
 						<th className="py-2 font-medium">{t("Name")}</th>
-						<th className="py-2 text-right font-medium">{t("Files")}</th>
-						<th className="py-2 text-right font-medium">{t("Attachments")}</th>
+						<th className="py-2 pl-4 text-right font-medium">{t("Files")}</th>
+						<th className="py-2 pl-4 text-right font-medium">{t("Attachments")}</th>
 						<th className="py-2" aria-label={t("Actions")} />
 					</tr>
 				</thead>

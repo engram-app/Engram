@@ -336,6 +336,164 @@ defmodule EngramWeb.McpVaultIndexTest do
     end
   end
 
+  describe "a vault's own index name" do
+    @spanish [
+      "Reunión con el equipo de diseño",
+      "Cómo renovar el pasaporte",
+      "Revisión semanal",
+      "Lista de la compra",
+      "Ideas para el jardín"
+    ]
+
+    defp spanish(ctx), do: for(t <- @spanish, do: note(ctx, "Notas/#{t}.md", "# #{t}\n\nx"))
+
+    defp named(ctx) do
+      {:ok, vault} = Engram.Vaults.get_vault(ctx.user, ctx.vault.id)
+      vault.index_name
+    end
+
+    test "is suggested in the language of the notes, and set by the first index saved", ctx do
+      spanish(ctx)
+      {_, %{"next" => next, "index" => index}} = call(ctx, "setup_index", %{"folder" => "Notas"})
+      assert next =~ "save it with write_note at Notas/_índice.md."
+      assert next =~ "every index of this vault will be named _índice.md"
+      assert index =~ "Notas/_índice.md"
+      assert named(ctx) == nil
+
+      {text, _} =
+        call(ctx, "write_note", %{"path" => "Notas/_Índice.md", "content" => "REGLAS"})
+
+      assert text =~ "Every index of this vault is now named _índice.md"
+      assert named(ctx) == "_índice.md"
+
+      {_, %{"index" => index}} =
+        call(ctx, "write_note", %{"path" => "Notas/n.md", "content" => "x"})
+
+      assert index =~ "REGLAS"
+      {_, %{"next" => next}} = call(ctx, "setup_index", %{})
+      assert next =~ "with write_note at _índice.md."
+      refute next =~ "every index of this vault"
+    end
+
+    test "is never changed by a save once there is an index or a name", ctx do
+      note(ctx, "_index.md", "RULES")
+      spanish(ctx)
+      {_, %{"next" => next}} = call(ctx, "setup_index", %{"folder" => "Notas"})
+      assert next =~ "with write_note at Notas/_index.md."
+      call(ctx, "write_note", %{"path" => "Notas/_índice.md", "content" => "x"})
+      assert named(ctx) == nil
+
+      {:ok, _} = Engram.Vaults.update_vault(ctx.user, ctx.vault.id, %{index_name: "_reglas"})
+      call(ctx, "write_note", %{"path" => "Otras/_índice.md", "content" => "x"})
+      assert named(ctx) == "_reglas.md"
+    end
+
+    test "is set by the rename setup_index asks for", ctx do
+      spanish(ctx)
+      note(ctx, "Notas/index.md", "REGLAS")
+      {_, %{"next" => next}} = call(ctx, "setup_index", %{"folder" => "Notas"})
+      assert next =~ "from Notas/index.md to Notas/_índice.md."
+
+      {text, _} =
+        call(ctx, "move_item", %{"paths" => ["Notas/index.md"], "to" => "Notas/_índice.md"})
+
+      assert text =~ "now named _índice.md"
+      assert named(ctx) == "_índice.md"
+      {_, %{"index" => index}} = call(ctx, "setup_index", %{"folder" => "Notas"})
+      assert index =~ "REGLAS"
+      refute index =~ "NO index"
+    end
+
+    test "a note already there is not taken for an index, nor written over", ctx do
+      spanish(ctx)
+      note(ctx, "Notas/_índice.md", "- [[x]]")
+      call(ctx, "append_to_note", %{"path" => "Notas/_índice.md", "text" => "- [[y]]"})
+      assert named(ctx) == nil
+
+      {_, %{"next" => next, "index" => index}} =
+        call(ctx, "setup_index", %{"folder" => "Notas"})
+
+      assert index =~ "Notas/_índice.md is there"
+      assert next =~ "note name to _índice.md"
+      assert next =~ "Never replace its text"
+      refute next =~ "write_note"
+    end
+
+    test "moving a note that already had the name names nothing", ctx do
+      spanish(ctx)
+      note(ctx, "Notas/_índice.md", "- [[x]]")
+      call(ctx, "move_item", %{"paths" => ["Notas/_índice.md"], "to" => "Archivo/"})
+      assert {:ok, _} = Notes.get_note(ctx.user, ctx.vault, "Archivo/_índice.md")
+      assert named(ctx) == nil
+    end
+
+    test "the steps name the note that is there, and a blank one needs the setting", ctx do
+      spanish(ctx)
+      note(ctx, "Notas/_Índice.md", "- [[x]]")
+      {_, %{"next" => next}} = call(ctx, "setup_index", %{"folder" => "Notas"})
+      assert next =~ "Read Notas/_Índice.md"
+
+      note(ctx, "Otras/_índice.md", "---\ntags: [x]\n---\n")
+      {_, %{"next" => next}} = call(ctx, "setup_index", %{"folder" => "Otras"})
+      assert next =~ "with the base_hash of the empty note"
+      assert next =~ "set the index note name to _índice.md"
+      refute next =~ "every index of this vault will be named"
+    end
+
+    test "is set by a name suggested for this vault only; another word is told the name", ctx do
+      {_, %{"index" => index}} =
+        call(ctx, "write_note", %{"path" => "A/_inhalt.md", "content" => "x"})
+
+      assert index =~ "from A/_inhalt.md to A/_index.md."
+      assert named(ctx) == nil
+      spanish(ctx)
+
+      {_, %{"index" => index}} =
+        call(ctx, "write_note", %{"path" => "B/Índice.md", "content" => "x"})
+
+      assert index =~ "from B/Índice.md to B/_índice.md."
+    end
+
+    test "one the user set meanwhile is kept, the default too", ctx do
+      for {given, stored} <- [{"_reglas", "_reglas.md"}, {" ", "_index.md"}] do
+        {:ok, _} = Engram.Vaults.update_vault(ctx.user, ctx.vault.id, %{index_name: given})
+
+        assert {:ok, %{index_name: ^stored}} =
+                 Engram.Vaults.name_index(ctx.user, ctx.vault.id, "_índice.md")
+
+        assert named(ctx) == stored
+      end
+
+      spanish(ctx)
+      call(ctx, "write_note", %{"path" => "Notas/_índice.md", "content" => "x"})
+      assert named(ctx) == "_index.md"
+    end
+
+    test "is the one every reply reads, in both forms of an accent", ctx do
+      {:ok, _} = Engram.Vaults.update_vault(ctx.user, ctx.vault.id, %{index_name: "_índice"})
+      note(ctx, String.normalize("A/_índice.md", :nfd), "REGLAS de A")
+      note(ctx, "B/_índice.md", "REGLAS de B")
+      note(ctx, "C/_index.md", "OLD rules")
+      {:ok, vault} = Engram.Vaults.get_vault(ctx.user, ctx.vault.id)
+      assert Enum.sort(VaultIndex.folders(ctx.user, vault)) == ["A", "B"]
+
+      for {folder, rules} <- [{"A", "REGLAS de A"}, {"B", "REGLAS de B"}] do
+        {_, %{"index" => index}} = call(ctx, "list_folder", %{"folder" => folder})
+        assert index =~ rules
+      end
+
+      # An index under the name from before is offered, not lost.
+      {_, %{"next" => next}} = call(ctx, "setup_index", %{"folder" => "C"})
+      assert next =~ "from C/_index.md to C/_índice.md."
+
+      {_, %{"index" => index}} =
+        call(ctx, "write_note", %{"path" => "D/Index.md", "content" => "x"})
+
+      assert index =~ "from D/Index.md to D/_índice.md."
+      assert index =~ "named _índice.md"
+    end
+  end
+
   describe "saves" do
     setup ctx do
       note(ctx, "_index.md", "TOP rules")

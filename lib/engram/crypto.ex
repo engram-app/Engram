@@ -1023,10 +1023,37 @@ defmodule Engram.Crypto do
       # The slug is not stored (the slug_hmac change):
       # it is derived from the decrypted name here, where every read path
       # already passes.
-      {:ok, %{vault | name: name, slug: Engram.Vaults.derive_slug(name, vault)}}
+      {:ok,
+       %{
+         vault
+         | name: name,
+           slug: Engram.Vaults.derive_slug(name, vault),
+           index_name: vault_index_name(vault, dek)
+       }}
     else
       :error -> {:error, :decrypt_failed}
       {:error, _} = err -> err
+    end
+  end
+
+  # Always bound to the row: the column is younger than the bound AAD. An
+  # unreadable one falls back to the default name rather than cost the vault.
+  defp vault_index_name(%{index_name_ciphertext: nil}, _dek), do: nil
+
+  defp vault_index_name(vault, dek) do
+    aad = aad_for_row(:vaults, :index_name, vault.id)
+
+    case Envelope.decrypt(vault.index_name_ciphertext, vault.index_name_nonce, dek, aad) do
+      {:ok, name} ->
+        name
+
+      :error ->
+        Logger.error(
+          "vault index name decrypt_failed",
+          Metadata.with_category(:error, :crypto, vault_id: vault.id)
+        )
+
+        nil
     end
   end
 

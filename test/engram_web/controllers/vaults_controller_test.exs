@@ -338,6 +338,33 @@ defmodule EngramWeb.VaultsControllerTest do
       conn = patch(conn, "/api/vaults/#{vault.id}", %{is_default: "banana"})
       assert %{"errors" => %{"is_default" => [_ | _]}} = json_response(conn, 422)
     end
+
+    test "sets the name of the index notes; blank goes back to the default", %{
+      conn: conn,
+      user: user
+    } do
+      Engram.ServiceConfig.put_override(:mcp_vault_index, true)
+      {:ok, vault, _} = Vaults.register_vault(user, "Valid", Ecto.UUID.generate())
+
+      set = fn name ->
+        conn |> patch("/api/vaults/#{vault.id}", %{index_name: name}) |> json_response(200)
+      end
+
+      assert %{"vault" => %{"index_name" => "_índice.md", "name" => "Valid"}} = set.("_índice")
+      {:ok, stored} = Vaults.get_vault(user, vault.id)
+      assert stored.index_name == "_índice.md"
+      refute stored.index_name_ciphertext =~ "ndice"
+      assert %{"vault" => %{"index_name" => "_index.md"}} = set.(" ")
+
+      bad = patch(conn, "/api/vaults/#{vault.id}", %{index_name: "a/b"})
+      assert %{"errors" => %{"index_name" => [_ | _]}} = json_response(bad, 422)
+    end
+
+    test "names no index note while indexes are off", %{conn: conn, user: user} do
+      {:ok, vault, _} = Vaults.register_vault(user, "Valid", Ecto.UUID.generate())
+      body = conn |> patch("/api/vaults/#{vault.id}", %{name: "B"}) |> json_response(200)
+      assert body["vault"]["index_name"] == nil
+    end
   end
 
   describe "DELETE /api/vaults/:id" do
