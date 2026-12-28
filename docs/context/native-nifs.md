@@ -730,9 +730,19 @@ request bodies, `jsonb` columns, Req and ExAws all end there, and
 from anywhere else in `lib/`. Results are Jason's. What Rust cannot name (a
 `Decimal`, a fragment, a derived struct, a bignum) comes back as a hole that
 Jason fills, and text Rust cannot decode to exactly Jason's term goes to
-Jason whole. `bench/json_encode.exs`, dev box, best of 7:
+Jason whole. `bench/json_encode.exs`, best of 25 on a busy dev box, so read the ratios:
 
-@@JSON@@
+| Payload | Encode: Jason | Rust | Decode: Jason | Rust |
+|---|---|---|---|---|
+| socket push, 71 B | 1.3 us | 4.0 us | 1.6 us | (Jason) |
+| one note row, 277 B | 5.0 us | 16.5 us | 11.2 us | (Jason) |
+| 20 rows, 5.6 KB | 89 us | 90 us | 134 us | 126 us |
+| 200 rows, 57 KB | 1.6 ms | 1.0 ms | 1.7 ms | 1.8 ms |
+| 5,000 rows, 1.5 MB | 86 ms | 24 ms | 49 ms | 47 ms |
+| 200 KB note | 4.2 ms | 1.1 ms | 4.0 ms | 0.9 ms |
+
+Encoding a small message costs a few us more than Jason did: its size is not
+known before it is walked. Decoding wins on long strings, not on rows.
 
 Two traps, both measured here. Copy nothing per row: reading a field name out
 of the VM for every row made the first encoder slower than Jason, and a new
