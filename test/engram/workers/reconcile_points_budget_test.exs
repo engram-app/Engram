@@ -663,6 +663,50 @@ defmodule Engram.Workers.ReconcilePointsBudgetTest do
       assert UsageMeters.lifetime_embed_tokens(user.id) > before
     end
 
+    # #3382: one morning's sweep emptied Free buckets that take a year to
+    # refill, for notes nobody had touched.
+    test "metered promotions leave half of a Free user's allowance", %{user: user, vault: vault} do
+      allowance = LimitKeys.default_for(:embed_token_bucket, :free)
+      # Ten notes of a tenth of the allowance each.
+      floor_notes(user, vault, 10, "floor", div(allowance, 10) * 4, chunk_count: 1)
+
+      assert {:ok, %{promoted: 5}} = ReconcileEmbeddings.budget_sweep(20)
+      # The queued five have not paid yet and still count.
+      assert {:ok, %{promoted: 0}} = ReconcileEmbeddings.budget_sweep(20)
+    end
+
+    test "a Free user at half their allowance gets no metered promotion", %{
+      user: user,
+      vault: vault
+    } do
+      allowance = LimitKeys.default_for(:embed_token_bucket, :free)
+      {:ok, _left} = UsageMeters.bucket_take(user.id, div(allowance * 6, 10), allowance)
+      floor_notes(user, vault, 3, "floor", 100)
+      [paid] = floor_notes(user, vault, 1, "floor_paid", 100)
+
+      # The one we already charged for still comes back.
+      assert {:ok, %{promoted: 1}} = ReconcileEmbeddings.budget_sweep(20)
+      assert [%{args: %{"note_id" => ^paid}}] = all_enqueued(worker: RebuildStaleNote)
+    end
+
+    test "a queued metered promotion does nothing once the allowance is at half", %{
+      user: user,
+      vault: vault
+    } do
+      note = floored_note(user, vault, "floor")
+      assert {:ok, %{promoted: 1}} = ReconcileEmbeddings.budget_sweep(20)
+
+      allowance = LimitKeys.default_for(:embed_token_bucket, :free)
+      {:ok, _left} = UsageMeters.bucket_take(user.id, div(allowance * 6, 10), allowance)
+      before = UsageMeters.lifetime_embed_tokens(user.id)
+      run_budget_jobs()
+
+      assert reload(note).index_tier == "floor"
+      assert UsageMeters.lifetime_embed_tokens(user.id) == before
+      # Not parked: a parked note would hold back the user's new ones.
+      refute reload(note).embed_budget_parked
+    end
+
     test "an upgraded user promotes every floor note over successive sweeps", %{
       user: user,
       vault: vault
@@ -940,19 +984,32 @@ defmodule Engram.Workers.ReconcilePointsBudgetTest do
       assert tokens == 200 * 1_024
     end
 
-    test "nothing is queued past the global maintenance-token ceiling", %{
-      user: user,
-      vault: vault
-    } do
+    defp with_daily_tokens(tokens) do
       prev = Application.get_env(:engram, :maintenance_tokens_per_day)
-      Application.put_env(:engram, :maintenance_tokens_per_day, 0)
+      Application.put_env(:engram, :maintenance_tokens_per_day, tokens)
 
       on_exit(fn ->
         if is_nil(prev),
           do: Application.delete_env(:engram, :maintenance_tokens_per_day),
           else: Application.put_env(:engram, :maintenance_tokens_per_day, prev)
       end)
+    end
 
+    # #3382: the ceiling left metered promotions out, and they passed it
+    # threefold in one morning.
+    test "metered promotions count against the global ceiling", %{user: user, vault: vault} do
+      with_daily_tokens(250)
+      floor_notes(user, vault, 5, "floor", 400)
+
+      assert {:ok, %{promoted: 2}} = ReconcileEmbeddings.budget_sweep(20)
+      assert {:ok, %{promoted: 0}} = ReconcileEmbeddings.budget_sweep(20)
+    end
+
+    test "nothing is queued past the global maintenance-token ceiling", %{
+      user: user,
+      vault: vault
+    } do
+      with_daily_tokens(0)
       full_notes(user, vault, 3, 200)
       assert :ok = perform_job(ReconcileEmbeddings, %{"mode" => "reverify"})
       assert recap_jobs() == []
