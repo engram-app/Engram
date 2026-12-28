@@ -13,7 +13,8 @@ defmodule Engram.Onboarding.ActionTest do
           "tour_completed",
           "first_vault_created",
           "plugin_connected",
-          "ai_connected"
+          "ai_connected",
+          "welcome_email"
         ] do
       assert Action.changeset(%Action{}, %{user_id: @user_id, action: action}).valid?
     end

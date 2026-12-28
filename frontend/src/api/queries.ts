@@ -1773,6 +1773,7 @@ export type OnboardingAction =
 	| "plugin_connected"
 	| "ai_connected"
 	| "connector_vault_provisioned"
+	| "welcome_email"
 	| `dismissed:${string}`;
 
 export interface OnboardingStatus {

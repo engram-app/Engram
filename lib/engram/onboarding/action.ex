@@ -19,6 +19,7 @@ defmodule Engram.Onboarding.Action do
     plugin_connected
     ai_connected
     connector_vault_provisioned
+    welcome_email
   )
 
   schema "onboarding_actions" do

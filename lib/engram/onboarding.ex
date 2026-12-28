@@ -19,6 +19,7 @@ defmodule Engram.Onboarding do
   alias Engram.Onboarding.GateCache
   alias Engram.Repo
   alias Engram.Vaults
+  alias Engram.Workers.WelcomeEmail
 
   require Logger
 
@@ -390,8 +391,9 @@ defmodule Engram.Onboarding do
   @doc """
   Runs `fun` (a mutation that can complete onboarding) and logs
   `onboarding gate opened` when it moved `user`'s runtime gate from closed
-  to open. Returns `fun`'s result. `user` is a struct or a user id; `trigger`
-  names the mutation.
+  to open, which is also when the welcome email is due
+  (`Engram.Workers.WelcomeEmail`, once per user). Returns `fun`'s result.
+  `user` is a struct or a user id; `trigger` names the mutation.
 
   The other half of `onboarding refused`, keyed the same way (`user_id`,
   category `:lifecycle`) so one LogQL query joins them: a refusal with no
@@ -423,6 +425,8 @@ defmodule Engram.Onboarding do
             "onboarding gate opened",
             Metadata.with_category(:info, :lifecycle, user_id: user_id, trigger: trigger)
           )
+
+          WelcomeEmail.first_finish(user_id)
         end
 
         result

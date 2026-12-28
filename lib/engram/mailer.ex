@@ -6,7 +6,7 @@ defmodule Engram.Mailer do
   responsive HTML before sending.
 
   Templates today:
-  - `send_welcome/1`
+  - `send_welcome/2`
   - `send_inactivity_warning_60/1`
   - `send_inactivity_warning_80/1`
   - `send_account_deleted_notice/2`
@@ -38,7 +38,8 @@ defmodule Engram.Mailer do
   # the translate script finds keys by scanning for that shape. Keys hold no
   # HTML; markup stays here.
 
-  def send_welcome(%User{email: email} = user) do
+  # `Engram.Workers.WelcomeEmail` passes `:idempotency_key`.
+  def send_welcome(%User{email: email} = user, opts \\ []) do
     l = I18n.locale_for(user)
 
     heading =
@@ -55,7 +56,7 @@ defmodule Engram.Mailer do
     <mj-text>#{t(l, "The Engram team")}</mj-text>
     """
 
-    render_and_deliver(email, I18n.t(l, "Welcome to Engram"), body, l)
+    render_and_deliver(email, I18n.t(l, "Welcome to Engram"), body, l, opts)
   end
 
   defp display_name(%User{display_name: name}) when is_binary(name) and name != "", do: name
