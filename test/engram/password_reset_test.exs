@@ -1,6 +1,7 @@
 defmodule Engram.PasswordResetTest do
   use Engram.DataCase, async: false
   alias Engram.Accounts.PasswordReset
+  alias Engram.Auth.DeviceFlow
 
   defp seeded_member do
     {:ok, _} =
@@ -56,6 +57,17 @@ defmodule Engram.PasswordResetTest do
     {:ok, {raw, _}} = PasswordReset.issue(user, admin)
     assert {:ok, _} = PasswordReset.redeem(raw, "newpassword2")
     assert {:error, _} = Engram.Accounts.consume_refresh_token(raw_refresh)
+  end
+
+  test "redeem/2 ends an approved device link code nobody collected" do
+    user = seeded_member()
+    vault = insert(:vault, user: user)
+    admin = insert(:user, role: "admin")
+    {:ok, code} = DeviceFlow.start_device_flow("client_1")
+    {:ok, _} = DeviceFlow.authorize_device(code.user_code, user, vault.id)
+    {:ok, {raw, _}} = PasswordReset.issue(user, admin)
+    assert {:ok, _} = PasswordReset.redeem(raw, "newpassword2")
+    assert {:error, :expired_or_invalid} = DeviceFlow.exchange_device_code(code.device_code)
   end
 
   # The revoke's cache evictions and socket kick must wait for the reset's

@@ -546,7 +546,8 @@ defmodule Engram.Accounts do
 
   @doc """
   Spec §8/§10 — revokes all of a user's refresh tokens (logout-everywhere,
-  password reset, account delete): session tokens and plugin device tokens.
+  password reset, account delete): session tokens and plugin device tokens,
+  and any approved device link code not collected yet.
   Device rows take the sentinel too, so this never reads as a Disconnect
   and starts no device-swap cooldown (`Connections.most_recent_device_revoke/1`).
   """
@@ -556,6 +557,7 @@ defmodule Engram.Accounts do
     {:ok, result} =
       Repo.transaction_after_commit(fn ->
         RefreshLeeway.lock_user!(user_id)
+        DeviceFlow.end_approved_codes(user_id)
 
         result =
           RefreshToken

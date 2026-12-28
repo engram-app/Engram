@@ -297,6 +297,22 @@ defmodule Engram.Auth.DeviceFlowTest do
       assert {:error, :expired_or_invalid} = DeviceFlow.exchange_device_code(auth.device_code)
     end
 
+    test "sign-out-everywhere ends an approved code nobody collected" do
+      user = insert(:user)
+      vault = insert(:vault, user: user)
+      other = insert(:user)
+      other_vault = insert(:vault, user: other)
+      {:ok, auth} = DeviceFlow.start_device_flow("client_1")
+      {:ok, _} = DeviceFlow.authorize_device(auth.user_code, user, vault.id)
+      {:ok, others} = DeviceFlow.start_device_flow("client_2")
+      {:ok, _} = DeviceFlow.authorize_device(others.user_code, other, other_vault.id)
+
+      Engram.Accounts.revoke_all_user_tokens(user)
+
+      assert {:error, :expired_or_invalid} = DeviceFlow.exchange_device_code(auth.device_code)
+      assert {:ok, _} = DeviceFlow.exchange_device_code(others.device_code)
+    end
+
     test "returns expired_or_invalid for unknown device code" do
       assert {:error, :expired_or_invalid} = DeviceFlow.exchange_device_code("nonexistent")
     end
@@ -1218,8 +1234,12 @@ defmodule Engram.Auth.DeviceFlowTest do
         skip_tenant_check: true
       )
 
-      log = ExUnit.CaptureLog.capture_log(fn -> DeviceFlow.cleanup_expired() end)
-      assert log =~ "device links approved but never collected: 1"
+      log =
+        ExUnit.CaptureLog.capture_log([metadata: [:category]], fn ->
+          DeviceFlow.cleanup_expired()
+        end)
+
+      assert log =~ ~r/category=auth.*device links approved but never collected: 1/
     end
 
     # A refresh token that expired without ever being rotated (an abandoned
