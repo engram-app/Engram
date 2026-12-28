@@ -955,6 +955,8 @@ if config_env() == :prod do
   # and self-host releases that haven't wired the env var get a per-boot random
   # — telemetry hashes still don't leak plaintext ids, they just don't
   # correlate across reboots. The warning is intentional so operators notice.
+  # With Clerk it must be set: `Engram.Accounts.DeletedIdentities` stores hashes
+  # under it for up to two days.
   case System.get_env("TELEMETRY_HMAC_KEY_USER_ID") do
     nil ->
       require Logger

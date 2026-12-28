@@ -9,6 +9,8 @@ defmodule Engram.Accounts.DeletedIdentities do
 
   Each row is a keyed hash of the id and the time it stops counting. A person
   who signs up again gets a new Clerk id, so a row never stands in their way.
+  The key is `TELEMETRY_HMAC_KEY_USER_ID`: unset or changed, rows written under
+  the old key stop matching.
 
   ## The race with a request in flight
 
@@ -27,8 +29,8 @@ defmodule Engram.Accounts.DeletedIdentities do
   # token lives 60 seconds.
   @blocked_seconds 2 * 24 * 3600
 
-  # Clerk kept the user (our delete call failed), so its owner signs in with
-  # the same id: only the tokens already out there must be refused.
+  # Until Clerk confirms that the user is gone, its owner may still sign in
+  # with the same id: only the tokens already out there must be refused.
   @token_seconds 5 * 60
 
   @prune_batch 5_000
@@ -38,53 +40,32 @@ defmodule Engram.Accounts.DeletedIdentities do
   def hash(clerk_id) when is_binary(clerk_id), do: HMAC.hash_id("clerk_identity:" <> clerk_id)
 
   @doc """
-  Blocks `clerk_id` from now on. Inside a transaction, call it before touching
-  the user's rows: `unless_deleted/2` takes the lock first too, so the two
-  cannot deadlock. Returns when the block ends, for `shorten/2`.
+  Blocks `clerk_id` from now on. `:full` once Clerk said the user is gone;
+  `:tokens` before that, only as long as tokens already issued live. Never cuts
+  a longer block short. Inside a transaction, call it before touching the
+  user's rows: `unless_deleted/2` takes the lock first too, so the two cannot
+  deadlock.
   """
-  @spec record!(String.t()) :: DateTime.t()
-  def record!(clerk_id) when is_binary(clerk_id) do
+  @spec record!(String.t(), :full | :tokens) :: :ok
+  def record!(clerk_id, how_long \\ :full) when is_binary(clerk_id) do
     hash = hash(clerk_id)
 
-    {:ok, expires_at} =
+    {:ok, _} =
       Repo.transaction(fn ->
         :ok = lock!(hash)
 
         # clock_timestamp(): now() is when the transaction began, before the
         # wait for the lock.
-        %{rows: [[expires_at]]} =
-          Repo.query!(
-            """
-            INSERT INTO deleted_clerk_ids (id_hash, expires_at)
-            VALUES ($1, clock_timestamp() + make_interval(secs => $2))
-            ON CONFLICT (id_hash) DO UPDATE SET expires_at = EXCLUDED.expires_at
-            RETURNING expires_at
-            """,
-            [hash, @blocked_seconds]
-          )
-
-        expires_at
+        Repo.query!(
+          """
+          INSERT INTO deleted_clerk_ids (id_hash, expires_at)
+          VALUES ($1, clock_timestamp() + make_interval(secs => $2))
+          ON CONFLICT (id_hash) DO UPDATE
+          SET expires_at = GREATEST(deleted_clerk_ids.expires_at, EXCLUDED.expires_at)
+          """,
+          [hash, seconds(how_long)]
+        )
       end)
-
-    expires_at
-  end
-
-  @doc """
-  Ends the block written by the `record!/1` that returned `recorded` once the
-  tokens already issued have expired. A later record (Clerk's own webhook said
-  the user is gone) is left as it is.
-  """
-  @spec shorten(String.t(), DateTime.t()) :: :ok
-  def shorten(clerk_id, %DateTime{} = recorded) when is_binary(clerk_id) do
-    _ =
-      Repo.query!(
-        """
-        UPDATE deleted_clerk_ids
-        SET expires_at = clock_timestamp() + make_interval(secs => $3)
-        WHERE id_hash = $1 AND expires_at = $2
-        """,
-        [hash(clerk_id), recorded, @token_seconds]
-      )
 
     :ok
   end
@@ -137,6 +118,9 @@ defmodule Engram.Accounts.DeletedIdentities do
       max_batches
     )
   end
+
+  defp seconds(:full), do: @blocked_seconds
+  defp seconds(:tokens), do: @token_seconds
 
   defp lock!(hash), do: Repo.advisory_lock!("deleted_clerk_id:" <> hash)
 

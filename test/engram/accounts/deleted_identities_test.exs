@@ -209,6 +209,26 @@ defmodule Engram.Accounts.DeletedIdentitiesTest do
       assert blocked_for("clerk_origin") > 28 * 3600
     end
 
+    # A deploy can stop us between our commit and Clerk's answer, and then
+    # Clerk still has the user: its owner must be able to sign in again.
+    @tag capture_log: true
+    test "only the life of a session token when the delete stopped before Clerk answered" do
+      {:ok, user} = sign_in("clerk_cut")
+      expect(Engram.Auth.Clerk.ApiMock, :delete_user, fn _ -> exit(:killed) end)
+      assert catch_exit(Lifecycle.hard_delete(user, :inactivity)) == :killed
+
+      assert {:error, :account_deleted} = sign_in("clerk_cut")
+      assert blocked_for("clerk_cut") > 60
+      assert blocked_for("clerk_cut") <= 300
+    end
+
+    test "in full once Clerk confirmed our delete" do
+      {:ok, user} = sign_in("clerk_confirmed")
+      clerk_answers(:ok)
+      assert :ok = Lifecycle.delete_account(user, :user)
+      assert blocked_for("clerk_confirmed") > 28 * 3600
+    end
+
     test "prune drops ended rows only, in capped batches" do
       for id <- ~w(old_a old_b old_c live), do: assert(:ok = user_deleted(id))
       for id <- ~w(old_a old_b old_c), do: expire(id)

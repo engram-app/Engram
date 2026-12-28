@@ -282,7 +282,8 @@ defmodule Engram.Accounts.Lifecycle do
            user.id,
            fn ->
              # First: `DeletedIdentities` takes its lock before any row lock.
-             blocked_until = user.external_id && DeletedIdentities.record!(user.external_id)
+             # Briefly: we can be stopped before Clerk confirms its delete.
+             _ = user.external_id && DeletedIdentities.record!(user.external_id, :tokens)
 
              Repo.delete_all(from(v in Engram.Vaults.Vault, where: v.user_id == ^user.id))
 
@@ -303,8 +304,7 @@ defmodule Engram.Accounts.Lifecycle do
                {1, _} ->
                  _ = enqueue_vector_purge!(user.id)
                  _ = enqueue_export_purge!(exports_left)
-                 _ = enqueue_owed_jobs!(user, paddle_retry)
-                 blocked_until
+                 enqueue_owed_jobs!(user, paddle_retry)
 
                {0, _} ->
                  Repo.rollback(:already_deleted)
@@ -319,7 +319,7 @@ defmodule Engram.Accounts.Lifecycle do
 
         :ok
 
-      {:ok, blocked_until} ->
+      {:ok, _} ->
         Accounts.evict_user(user.id)
 
         :telemetry.execute(
@@ -336,11 +336,7 @@ defmodule Engram.Accounts.Lifecycle do
         # Step 5: Clerk delete (saas only). Best-effort; Clerk row may
         # outlive ours. Future Clerk webhooks find_by_external_id →
         # :user_not_found → :ok.
-        # When Clerk kept the user, its owner signs in with the same id, so
-        # that id is blocked only while tokens already issued live. Not when
-        # Clerk itself told us the user is gone.
-        if delete_clerk_identity(user) == :error and reason != :clerk,
-          do: DeletedIdentities.shorten(user.external_id, blocked_until)
+        :ok = delete_clerk_identity(user)
 
         _ = Engram.Feedback.capture_delete_reason(profile)
 
@@ -544,13 +540,16 @@ defmodule Engram.Accounts.Lifecycle do
       {:error, e}
   end
 
+  # Clerk confirmed: block the id in full. When it did not, or this raises, the
+  # user may still be there and the brief block from the delete stands; Clerk's
+  # own `user.deleted` webhook sets the full one either way.
   defp delete_clerk_identity(%User{external_id: nil}), do: :ok
 
   defp delete_clerk_identity(%User{external_id: external_id} = user)
        when is_binary(external_id) do
     case clerk_api().delete_user(external_id) do
       :ok ->
-        :ok
+        DeletedIdentities.record!(external_id)
 
       {:error, reason} ->
         Logger.error(
@@ -561,8 +560,6 @@ defmodule Engram.Accounts.Lifecycle do
             reason: inspect(reason)
           )
         )
-
-        :error
     end
   rescue
     e ->
@@ -574,8 +571,6 @@ defmodule Engram.Accounts.Lifecycle do
           exception: inspect(e)
         )
       )
-
-      :error
   end
 
   defp clerk_api, do: Engram.Auth.Clerk.Api.impl()
