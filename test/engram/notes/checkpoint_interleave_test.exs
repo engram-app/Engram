@@ -23,6 +23,7 @@ defmodule Engram.Notes.CheckpointInterleaveTest do
 
   import Ecto.Query, only: [from: 2]
   import Engram.Factory
+  import Engram.RealConnections, only: [async: 1, checkout!: 0]
 
   import ExUnit.CaptureLog
 
@@ -43,7 +44,7 @@ defmodule Engram.Notes.CheckpointInterleaveTest do
   alias Yex.Sync.SharedDoc
 
   setup do
-    CheckpointInterleave.checkout_real!()
+    checkout!()
 
     email = "cp-interleave-#{System.unique_integer([:positive])}-#{System.os_time()}@test.com"
 
@@ -72,9 +73,7 @@ defmodule Engram.Notes.CheckpointInterleaveTest do
     on_exit(CheckpointInterleave.arm(:after_row_read))
 
     checkpointer =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
-
+      async(fn ->
         # Built INSIDE the task: a Yex.Doc is a NIF resource behind a process
         # and every operation is a call to its OWNER, so a doc created in the
         # test process deadlocks the moment that process blocks on its own DB
@@ -136,8 +135,7 @@ defmodule Engram.Notes.CheckpointInterleaveTest do
     on_exit(CheckpointInterleave.arm(:after_row_read))
 
     checkpointer =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
+      async(fn ->
         {:ok, live} = CrdtBridge.doc_from_state(seed_state)
         CrdtCheckpoint.checkpoint(user.id, vault.id, note.id, live)
       end)
@@ -205,7 +203,7 @@ defmodule Engram.Notes.CheckpointInterleaveTest do
       # Runs before the outer cleanup (on_exit is LIFO): the room's unbind
       # needs a connection, and the test process is gone by then.
       on_exit(fn ->
-        CheckpointInterleave.checkout_real!()
+        checkout!()
         Sandbox.mode(Repo, {:shared, self()})
         CrdtRegistry.terminate_room(note.id)
         Sandbox.mode(Repo, :manual)
@@ -231,8 +229,7 @@ defmodule Engram.Notes.CheckpointInterleaveTest do
       parked = CheckpointInterleave.await_parked(:after_row_read, timer)
 
       rename =
-        Task.async(fn ->
-          CheckpointInterleave.checkout_real!()
+        async(fn ->
           Notes.rename_folder(user, vault, "Old", "New")
         end)
 
@@ -291,7 +288,7 @@ defmodule Engram.Notes.CheckpointInterleaveTest do
     defp bump_seq!(note_id) do
       {_, ref} =
         spawn_monitor(fn ->
-          CheckpointInterleave.checkout_real!()
+          checkout!()
           seq = Engram.Fixtures.raw_note!(note_id).seq
           Engram.Fixtures.write_note_body!(note_id, seq: seq + 1)
         end)

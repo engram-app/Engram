@@ -6,6 +6,7 @@ defmodule Engram.Notes.NameLiveRaceTest do
   use Engram.DataCase, async: false
 
   import Ecto.Query
+  import Engram.RealConnections
 
   alias Ecto.Adapters.SQL.Sandbox
   alias Engram.{Crypto, Notes, Repo, Vaults}
@@ -54,59 +55,20 @@ defmodule Engram.Notes.NameLiveRaceTest do
 
   # Runs `first` and `second` queued on the vault row, in that order.
   defp race(vault, first, second) do
-    test = self()
-
     holder =
-      Task.async(fn ->
-        db(fn ->
-          Repo.transaction(fn ->
-            Repo.query!("SELECT 1 FROM vaults WHERE id = $1 FOR UPDATE", [
-              Ecto.UUID.dump!(vault.id)
-            ])
-
-            send(test, :held)
-
-            receive do
-              :release -> :ok
-            end
-          end)
-        end)
+      hold(fn ->
+        Repo.query!("SELECT 1 FROM vaults WHERE id = $1 FOR UPDATE", [Ecto.UUID.dump!(vault.id)])
       end)
-
-    assert_receive :held, 5_000
 
     tasks =
       for {writer, waiting} <- [{first, 1}, {second, 2}] do
-        task = Task.async(fn -> db(writer) end)
-        await_waiting(waiting)
+        task = async(writer)
+        db(fn -> await_lock_waiters(waiting) end)
         task
       end
 
-    send(holder.pid, :release)
-    Task.await(holder)
+    release(holder)
     Enum.map(tasks, &Task.await(&1, 15_000))
-  end
-
-  defp await_waiting(n, tries \\ 500) do
-    %{rows: [[waiting]]} =
-      db(fn ->
-        Repo.query!(
-          "SELECT count(*) FROM pg_stat_activity " <>
-            "WHERE wait_event_type = 'Lock' AND datname = current_database()"
-        )
-      end)
-
-    cond do
-      waiting >= n ->
-        :ok
-
-      tries == 0 ->
-        flunk("writer #{n} never queued on the vault row")
-
-      true ->
-        Process.sleep(10)
-        await_waiting(n, tries - 1)
-    end
   end
 
   defp live_notes(vault) do

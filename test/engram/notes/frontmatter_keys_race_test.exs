@@ -7,15 +7,15 @@ defmodule Engram.Notes.FrontmatterKeysRaceTest do
   use ExUnit.Case, async: false
 
   import Engram.Factory
+  import Engram.RealConnections
 
-  alias Ecto.Adapters.SQL.Sandbox
   alias Engram.Crypto
   alias Engram.Notes.FrontmatterKeys
   alias Engram.Repo
   alias Engram.Vector.FilterId
 
   setup do
-    real_checkout!()
+    checkout!()
     {:ok, user} = Crypto.ensure_user_dek(insert(:user))
     on_exit(fn -> cleanup(user.id) end)
     {:ok, dek} = Crypto.get_dek(user)
@@ -23,15 +23,8 @@ defmodule Engram.Notes.FrontmatterKeysRaceTest do
     %{user: user, dek: dek, fk: fk}
   end
 
-  defp real_checkout! do
-    case Sandbox.checkout(Repo, sandbox: false) do
-      :ok -> :ok
-      {:already, :owner} -> :ok
-    end
-  end
-
   defp cleanup(user_id) do
-    real_checkout!()
+    checkout!()
     Repo.query!("DELETE FROM users WHERE id = $1", [Ecto.UUID.dump!(user_id)])
   end
 
@@ -45,8 +38,7 @@ defmodule Engram.Notes.FrontmatterKeysRaceTest do
         slice = keys |> Enum.drop(rem(n * 3, 10)) |> Enum.take(20)
         names = Map.new(slice, &{FilterId.key_hmac(ctx.fk, &1), &1})
 
-        Task.async(fn ->
-          real_checkout!()
+        async(fn ->
           {ids, 0} = FrontmatterKeys.resolve(ctx.user.id, ctx.dek, names)
           ids
         end)

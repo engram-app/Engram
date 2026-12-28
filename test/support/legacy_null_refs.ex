@@ -30,7 +30,7 @@ defmodule Engram.LegacyNullRefs do
   `on_exit` puts the check back as the catalog held it (the migration's
   text, NOT VALID), so no later test runs without it. `:unboxed` for a
   sandboxed test that commits through `Sandbox.unboxed_run/2`; `:real` for
-  one checked out with `sandbox: false` (`Engram.CheckpointInterleave`).
+  one checked out with `Engram.RealConnections`.
   """
   def allow_committed!(mode) do
     run = runner(mode)
@@ -59,7 +59,7 @@ defmodule Engram.LegacyNullRefs do
 
   defp runner(:real) do
     fn fun ->
-      Engram.CheckpointInterleave.checkout_real!()
+      Engram.RealConnections.checkout!()
       fun.()
     end
   end

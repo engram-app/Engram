@@ -18,6 +18,7 @@ defmodule Engram.Notes.CrdtHeadCasRaceTest do
   use ExUnit.Case, async: false
 
   import Engram.Factory
+  import Engram.RealConnections
 
   alias Ecto.Adapters.SQL.Sandbox
   alias Engram.{Notes, Repo, Vaults}
@@ -32,7 +33,7 @@ defmodule Engram.Notes.CrdtHeadCasRaceTest do
       on_exit(fn ->
         Sandbox.unboxed_run(Repo, fn ->
           id = Ecto.UUID.dump!(user.id)
-          Repo.query!("DELETE FROM oban_jobs WHERE args->>'user_id' = $1", [user.id])
+          delete_jobs(user.id)
 
           for table <- ~w(note_revisions crdt_update_log note_bodies notes vaults) do
             Repo.query!("DELETE FROM #{table} WHERE user_id = $1", [id])
@@ -96,28 +97,19 @@ defmodule Engram.Notes.CrdtHeadCasRaceTest do
 
     # The self-heal took its watermark and rebuilt the doc before the edit.
     wm = watermark(user, note.id)
-    parent = self()
 
+    # The append statement ran (row inserted, head already NULL so nothing to
+    # reset) and its transaction has not committed yet.
     appender =
-      Task.async(fn ->
-        Sandbox.unboxed_run(Repo, fn ->
-          Repo.with_tenant(user.id, fn ->
-            # The append statement ran (row inserted, head already NULL so
-            # nothing to reset) and its transaction has not committed yet.
-            tail_row!(user, vault, note.id)
-            send(parent, :appended)
-            receive do: (:commit -> :ok)
-          end)
-        end)
+      hold(fn ->
+        {:ok, _} = Repo.with_tenant(user.id, fn -> tail_row!(user, vault, note.id) end)
       end)
 
-    assert_receive :appended, 5_000
     storer = Task.async(fn -> store(user, note.id, wm) end)
     # Whether the CAS waits on the appender or refuses outright, it must not
     # have stored by the time the append commits.
     Process.sleep(200)
-    send(appender.pid, :commit)
-    Task.await(appender, 10_000)
+    release(appender)
     assert {:ok, {0, nil}} = Task.await(storer, 10_000)
 
     assert head(note.id) == nil,
@@ -157,28 +149,26 @@ defmodule Engram.Notes.CrdtHeadCasRaceTest do
     %{user: user, vault: vault, note: note} = ctx
     append!(user, vault, note.id)
     assert head(note.id) == nil, "precondition: the head is NULL"
-    parent = self()
     id = Ecto.UUID.dump!(note.id)
 
     # The CAS of `store_head_if_unchanged/4`, paused between its row lock and
     # its write. Its watermark check would pass: the append row is invisible.
     cas =
-      Task.async(fn ->
-        Sandbox.unboxed_run(Repo, fn ->
+      hold(
+        fn ->
           Repo.with_tenant(user.id, fn ->
             Repo.query!("SELECT 1 FROM notes WHERE id = $1 FOR UPDATE", [id])
-            send(parent, :locked)
-            receive do: (:store -> :ok)
-
+          end)
+        end,
+        fn ->
+          Repo.with_tenant(user.id, fn ->
             Repo.query!(
               "UPDATE notes SET crdt_head = $2 WHERE id = $1 AND crdt_head IS NULL",
               [id, @stale]
             )
           end)
-        end)
-      end)
-
-    assert_receive :locked, 5_000
+        end
+      )
 
     appender =
       Task.async(fn ->
@@ -189,9 +179,8 @@ defmodule Engram.Notes.CrdtHeadCasRaceTest do
         Sandbox.unboxed_run(Repo, fn -> CrdtPersistence.update_v1(st, upd, note.id, doc) end)
       end)
 
-    await_lock_waiter!()
-    send(cas.pid, :store)
-    Task.await(cas, 10_000)
+    Sandbox.unboxed_run(Repo, fn -> await_lock_waiters() end)
+    assert {:ok, _} = release(cas)
     Task.await(appender, 10_000)
 
     assert tail_count(note.id) == 2, "precondition: the append committed"
@@ -250,27 +239,21 @@ defmodule Engram.Notes.CrdtHeadCasRaceTest do
     end)
 
     wm = watermark(user, note.id)
-    parent = self()
 
     # What the append statement and its body reset do, held open.
     appender =
-      Task.async(fn ->
-        Sandbox.unboxed_run(Repo, fn ->
+      hold(fn ->
+        {:ok, _} =
           Repo.with_tenant(user.id, fn ->
             tail_row!(user, vault, note.id)
             Repo.query!("UPDATE notes SET crdt_head = NULL WHERE id = $1", [id])
-            _ = Engram.Notes.NoteBody.put!({note.id, crdt_head: nil})
-            send(parent, :appended)
-            receive do: (:commit -> :ok)
+            Engram.Notes.NoteBody.put!({note.id, crdt_head: nil})
           end)
-        end)
       end)
 
-    assert_receive :appended, 5_000
     storer = Task.async(fn -> store(user, note.id, wm) end)
     Process.sleep(300)
-    send(appender.pid, :commit)
-    Task.await(appender, 10_000)
+    release(appender)
     assert {:ok, {0, nil}} = Task.await(storer, 10_000)
 
     assert head(note.id) == nil
@@ -297,22 +280,5 @@ defmodule Engram.Notes.CrdtHeadCasRaceTest do
       end)
 
     head
-  end
-
-  # Until another session waits on a row lock (the appender behind the CAS).
-  defp await_lock_waiter!(tries \\ 100) do
-    %{rows: [[n]]} =
-      Sandbox.unboxed_run(Repo, fn ->
-        Repo.query!(
-          "SELECT count(*) FROM pg_stat_activity " <>
-            "WHERE datname = current_database() AND wait_event_type = 'Lock'"
-        )
-      end)
-
-    cond do
-      n > 0 -> :ok
-      tries == 0 -> flunk("the appender never waited on the CAS lock")
-      true -> Process.sleep(50) && await_lock_waiter!(tries - 1)
-    end
   end
 end

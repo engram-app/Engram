@@ -213,6 +213,8 @@ defmodule Engram.Crypto.RowUpgradeTwoConnectionsTest do
 
   import Ecto.Query
 
+  import Engram.RealConnections
+
   alias Ecto.Adapters.SQL.Sandbox
   alias Engram.{Crypto, Fixtures, Folders, Notes, Repo, Vaults}
   alias Engram.Crypto.{AadRebind, RowFormat}
@@ -250,29 +252,19 @@ defmodule Engram.Crypto.RowUpgradeTwoConnectionsTest do
 
   test "a delete waits for the upgrade and seals in the new format", ctx do
     %{user: u, vault: v, note: note} = ctx
-    test = self()
 
     upgrade =
-      Task.async(fn ->
-        db(fn ->
-          {:ok, dek} = Crypto.get_dek(u)
+      hold(fn ->
+        {:ok, dek} = Crypto.get_dek(u)
 
-          Repo.with_tenant!(u.id, fn ->
-            :ok = AadRebind.rebind_note(Fixtures.raw_note!(note.id), dek)
-            send(test, :upgraded)
-
-            receive do
-              :commit -> :ok
-            end
-          end)
+        Repo.with_tenant!(u.id, fn ->
+          :ok = AadRebind.rebind_note(Fixtures.raw_note!(note.id), dek)
         end)
       end)
 
-    assert_receive :upgraded, 10_000
     delete = Task.async(fn -> db(fn -> Notes.delete_note(u, v, "B/n.md") end) end)
-    await_blocked()
-    send(upgrade.pid, :commit)
-    Task.await(upgrade, 15_000)
+    db(fn -> await_lock_waiters() end)
+    release(upgrade)
     assert :ok = Task.await(delete, 15_000)
 
     row = db(fn -> Fixtures.raw_note!(note.id) end)
@@ -283,25 +275,14 @@ defmodule Engram.Crypto.RowUpgradeTwoConnectionsTest do
 
   test "the format lock holds off the upgrade but not typing", ctx do
     %{user: u, vault: v, note: note} = ctx
-    test = self()
 
     holder =
-      Task.async(fn ->
-        db(fn ->
-          Repo.with_tenant!(u.id, fn ->
-            %RowFormat{dek_version: 1} =
-              RowFormat.lock_one(Note, %{id: note.id, dek_version: note.dek_version})
-
-            send(test, :locked)
-
-            receive do
-              :commit -> :ok
-            end
-          end)
+      hold(fn ->
+        Repo.with_tenant!(u.id, fn ->
+          %RowFormat{dek_version: 1} =
+            RowFormat.lock_one(Note, %{id: note.id, dek_version: note.dek_version})
         end)
       end)
-
-    assert_receive :locked, 10_000
 
     # What a keystroke writes: its foreign key locks the note `FOR KEY SHARE`.
     db(fn ->
@@ -342,23 +323,6 @@ defmodule Engram.Crypto.RowUpgradeTwoConnectionsTest do
       end
     end
 
-    send(holder.pid, :commit)
-    Task.await(holder, 15_000)
-  end
-
-  defp await_blocked(tries \\ 500) do
-    %{rows: [[blocked]]} =
-      db(fn ->
-        Repo.query!(
-          "SELECT count(*) FROM pg_stat_activity " <>
-            "WHERE wait_event_type = 'Lock' AND datname = current_database()"
-        )
-      end)
-
-    cond do
-      blocked >= 1 -> :ok
-      tries == 0 -> flunk("the delete never waited on the upgraded row")
-      true -> Process.sleep(10) && await_blocked(tries - 1)
-    end
+    release(holder)
   end
 end

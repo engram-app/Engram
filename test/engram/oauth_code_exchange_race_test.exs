@@ -68,7 +68,7 @@ defmodule Engram.OAuthCodeExchangeRaceTest do
     Repo.query!("DELETE FROM oauth_clients WHERE client_id = $1", [Ecto.UUID.dump!(client_id)])
     Repo.query!("DELETE FROM vaults WHERE user_id = $1", [uid])
     Repo.query!("DELETE FROM users WHERE id = $1", [uid])
-    Repo.query!("DELETE FROM oban_jobs WHERE args->>'user_id' = $1", [user_id])
+    delete_jobs(user_id)
   end
 
   defp hold_row(sql, id) do

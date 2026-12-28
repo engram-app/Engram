@@ -9,6 +9,7 @@ defmodule Engram.Workers.BackfillNoteNamesFleetTest do
   """
   use Engram.DataCase, async: false
 
+  import Engram.RealConnections, only: [hold: 1, release: 1]
   import Ecto.Query
 
   alias Ecto.Adapters.SQL.Sandbox
@@ -114,27 +115,15 @@ defmodule Engram.Workers.BackfillNoteNamesFleetTest do
   test "a row another transaction holds is skipped and counted as left, not waited on", %{
     made: [held, free] = made
   } do
-    test_pid = self()
     {_user, held_note} = held
 
     locker =
-      Task.async(fn ->
-        Sandbox.unboxed_run(Repo, fn ->
-          Repo.transaction(fn ->
-            Repo.query!("SELECT 1 FROM notes WHERE id = $1 FOR UPDATE", [
-              Ecto.UUID.dump!(held_note.id)
-            ])
-
-            send(test_pid, :locked)
-
-            receive do
-              :release -> :ok
-            end
-          end)
-        end)
+      hold(fn ->
+        Repo.query!("SELECT 1 FROM notes WHERE id = $1 FOR UPDATE", [
+          Ecto.UUID.dump!(held_note.id)
+        ])
       end)
 
-    assert_receive :locked, 5_000
     ids = Enum.map(made, fn {_user, note} -> note.id end)
     started = System.monotonic_time(:millisecond)
 
@@ -144,8 +133,7 @@ defmodule Engram.Workers.BackfillNoteNamesFleetTest do
     # Well under the 2 s lock_timeout: it never waited on the held row.
     assert System.monotonic_time(:millisecond) - started < 1_500
 
-    send(locker.pid, :release)
-    Task.await(locker)
+    release(locker)
 
     assert name_of(held) == nil
     assert name_of(free) == "n2.md"

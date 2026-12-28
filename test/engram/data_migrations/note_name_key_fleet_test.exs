@@ -45,7 +45,7 @@ defmodule Engram.DataMigrations.NoteNameKeyFleetTest do
         # and `oban_jobs` has no FK to users: left behind, the next test that
         # runs every pending dispatcher (`NoteCommittedDispatch.run/0`)
         # enqueues this note's jobs (ExtractNoteLinksTest, CI 2026-12-03).
-        Repo.query!("DELETE FROM oban_jobs WHERE args->>'user_id' = $1", [user.id])
+        Engram.RealConnections.delete_jobs(user.id)
 
         Repo.delete_all(from(v in Engram.Vaults.Vault, where: v.user_id == ^user.id),
           skip_tenant_check: true

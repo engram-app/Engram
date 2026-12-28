@@ -1,7 +1,7 @@
 defmodule Engram.DataMigrations.NoteSplitLockTest do
   @moduledoc """
   NoteSplit's SKIP LOCKED path, on REAL connections (see
-  `Engram.CheckpointInterleave`): in the sandbox every process shares one
+  `Engram.RealConnections`): in the sandbox every process shares one
   connection, so a row lock never blocks and SKIP LOCKED never skips.
 
   A pass that skipped a row a writer held touched nothing, but the row still
@@ -11,6 +11,7 @@ defmodule Engram.DataMigrations.NoteSplitLockTest do
   use ExUnit.Case, async: false
 
   import Engram.Factory
+  import Engram.RealConnections
 
   alias Engram.CheckpointInterleave
   alias Engram.DataMigrations.NoteSplit
@@ -18,7 +19,7 @@ defmodule Engram.DataMigrations.NoteSplitLockTest do
   alias Engram.Repo
 
   setup do
-    CheckpointInterleave.checkout_real!()
+    checkout!()
 
     user_id = Ecto.UUID.generate()
     on_exit(fn -> CheckpointInterleave.cleanup(user_id) end)
@@ -47,31 +48,18 @@ defmodule Engram.DataMigrations.NoteSplitLockTest do
         Repo.query!("UPDATE notes SET is_folder = NULL WHERE id = $1", [id])
       end)
 
-    test = self()
-
     holder =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
-
-        Repo.with_tenant(user.id, fn ->
-          Repo.query!("SELECT id FROM notes WHERE id = $1 FOR UPDATE", [id])
-          send(test, :locked)
-
-          receive do
-            :release -> :ok
-          after
-            15_000 -> Repo.rollback(:test_timeout)
-          end
-        end)
+      hold(fn ->
+        {:ok, _} =
+          Repo.with_tenant(user.id, fn ->
+            Repo.query!("SELECT id FROM notes WHERE id = $1 FOR UPDATE", [id])
+          end)
       end)
-
-    assert_receive :locked, 5_000
 
     # Skipped, not fixed: the pass must not report done.
     refute NoteSplit.run_pass() == :done
 
-    send(holder.pid, :release)
-    Task.await(holder)
+    release(holder)
 
     assert {:more, _} = NoteSplit.run_pass()
 

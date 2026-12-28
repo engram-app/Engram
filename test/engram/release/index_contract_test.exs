@@ -10,6 +10,7 @@ defmodule Engram.Release.IndexContractTest do
   """
   use Engram.DataCase, async: false
 
+  import Engram.RealConnections, only: [hold: 1, release: 1]
   import Engram.ServiceFlagsHelpers, only: [start_flags: 1, use_source: 1]
 
   import ExUnit.CaptureLog
@@ -213,29 +214,10 @@ defmodule Engram.Release.IndexContractTest do
   # bound (3 attempts, about 4 s), not the 5 s default (about 16 s, the
   # whole boot budget).
   test "a busy name_terms defers the swap within the short lock wait" do
-    parent = self()
-
-    blocker =
-      Task.async(fn ->
-        unboxed(fn ->
-          Repo.transaction(fn ->
-            Repo.query!("LOCK TABLE name_terms IN ACCESS SHARE MODE")
-            send(parent, :locked)
-
-            receive do
-              :release -> :ok
-            after
-              30_000 -> :ok
-            end
-          end)
-        end)
-      end)
-
-    assert_receive :locked, 5_000
+    blocker = hold(fn -> Repo.query!("LOCK TABLE name_terms IN ACCESS SHARE MODE") end)
 
     {us, result} = :timer.tc(fn -> swap() end)
-    send(blocker.pid, :release)
-    Task.await(blocker, 35_000)
+    release(blocker)
 
     assert {:defer, _} = result
     assert {"name_terms_pkey", false} = key_index("name_terms")

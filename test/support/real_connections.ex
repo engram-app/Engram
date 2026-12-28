@@ -90,9 +90,11 @@ defmodule Engram.RealConnections do
   transaction, so inside one the count would never change.
   """
   @spec await_lock_waiters(pos_integer()) :: :ok
-  def await_lock_waiters(n \\ 1) do
-    await(n, "datname = current_database() AND wait_event_type = 'Lock'", [])
-  end
+  def await_lock_waiters(n \\ 1), do: await(n, &lock_waiters/0)
+
+  @doc "How many backends of this database wait on a lock now."
+  @spec lock_waiters() :: non_neg_integer()
+  def lock_waiters, do: count_waiting("datname = current_database()", [])
 
   @doc """
   Waits until the backend with this pid (`backend_pid/0`) waits on a lock, for
@@ -100,7 +102,7 @@ defmodule Engram.RealConnections do
   """
   @spec await_backend_waiting(integer()) :: :ok
   def await_backend_waiting(backend) do
-    await(1, "pid = $1 AND wait_event_type = 'Lock'", [backend])
+    await(1, fn -> count_waiting("pid = $1", [backend]) end)
   end
 
   @doc "The Postgres pid of the calling process's connection."
@@ -110,9 +112,29 @@ defmodule Engram.RealConnections do
     pid
   end
 
-  defp await(n, where, params, deadline \\ now() + @wait_timeout) do
-    %{rows: [[waiting]]} =
-      Repo.query!("SELECT count(*) FROM pg_stat_activity WHERE " <> where, params)
+  @doc """
+  For `on_exit`: deletes the committed jobs that name this user. No foreign key
+  ties `oban_jobs` to users, and a job left behind fails suites that assert on
+  the queue.
+  """
+  @spec delete_jobs(String.t()) :: :ok
+  def delete_jobs(user_id) do
+    Repo.query!("DELETE FROM oban_jobs WHERE args->>'user_id' = $1", [user_id])
+    :ok
+  end
+
+  defp count_waiting(where, params) do
+    %{rows: [[n]]} =
+      Repo.query!(
+        "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND " <> where,
+        params
+      )
+
+    n
+  end
+
+  defp await(n, count, deadline \\ now() + @wait_timeout) do
+    waiting = count.()
 
     cond do
       waiting >= n ->
@@ -123,7 +145,7 @@ defmodule Engram.RealConnections do
 
       true ->
         Process.sleep(10)
-        await(n, where, params, deadline)
+        await(n, count, deadline)
     end
   end
 

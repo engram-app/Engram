@@ -10,6 +10,7 @@ defmodule Engram.Workers.FinalizeRevisionRaceTest do
 
   import Ecto.Query, only: [from: 2]
   import Engram.Factory
+  import Engram.RealConnections, only: [async: 1, checkout!: 0]
 
   alias Engram.{CheckpointInterleave, Crypto, Notes, Repo, Storage}
   alias Engram.Crypto.Envelope
@@ -17,7 +18,7 @@ defmodule Engram.Workers.FinalizeRevisionRaceTest do
   alias Engram.Workers.FinalizeRevision
 
   setup do
-    CheckpointInterleave.checkout_real!()
+    checkout!()
     # The in-memory adapter's ETS table is owned by whichever process first
     # touches it; created lazily inside a Task it would die with that Task.
     :ok = Engram.Storage.InMemory.ensure_table()
@@ -56,8 +57,7 @@ defmodule Engram.Workers.FinalizeRevisionRaceTest do
 
     tasks =
       for _ <- 1..2 do
-        Task.async(fn ->
-          CheckpointInterleave.checkout_real!()
+        async(fn ->
           FinalizeRevision.finalize_one(rev_id, user)
         end)
       end

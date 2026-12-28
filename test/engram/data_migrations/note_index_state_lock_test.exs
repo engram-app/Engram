@@ -1,7 +1,7 @@
 defmodule Engram.DataMigrations.NoteIndexStateLockTest do
   @moduledoc """
   NoteIndexState's SKIP LOCKED path, on REAL connections (see
-  `Engram.CheckpointInterleave`): in the sandbox every process shares one
+  `Engram.RealConnections`): in the sandbox every process shares one
   connection, so a row lock never blocks and SKIP LOCKED never skips.
 
   A drifted note a writer holds is skipped, not recounted. The walk is the
@@ -11,6 +11,7 @@ defmodule Engram.DataMigrations.NoteIndexStateLockTest do
   use ExUnit.Case, async: false
 
   import Engram.Factory
+  import Engram.RealConnections
 
   alias Engram.CheckpointInterleave
   alias Engram.DataMigrations
@@ -19,7 +20,7 @@ defmodule Engram.DataMigrations.NoteIndexStateLockTest do
   alias Engram.Repo
 
   setup do
-    CheckpointInterleave.checkout_real!()
+    checkout!()
     DataMigrations.reset_cache()
 
     user_id = Ecto.UUID.generate()
@@ -57,32 +58,19 @@ defmodule Engram.DataMigrations.NoteIndexStateLockTest do
         Repo.query!("UPDATE note_index_state SET points = 99 WHERE note_id = $1", [id])
       end)
 
-    test = self()
-
     holder =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
-
-        Repo.with_tenant(user.id, fn ->
-          Repo.query!("SELECT id FROM notes WHERE id = $1 FOR UPDATE", [id])
-          send(test, :locked)
-
-          receive do
-            :release -> :ok
-          after
-            15_000 -> Repo.rollback(:test_timeout)
-          end
-        end)
+      hold(fn ->
+        {:ok, _} =
+          Repo.with_tenant(user.id, fn ->
+            Repo.query!("SELECT id FROM notes WHERE id = $1 FOR UPDATE", [id])
+          end)
       end)
-
-    assert_receive :locked, 5_000
 
     # Skipped, not fixed: the pass must not report done.
     refute NoteIndexState.run_pass() == :done
     assert points(user.id, id) == 99
 
-    send(holder.pid, :release)
-    Task.await(holder)
+    release(holder)
 
     assert {:more, _} = NoteIndexState.run_pass()
     assert points(user.id, id) == 0

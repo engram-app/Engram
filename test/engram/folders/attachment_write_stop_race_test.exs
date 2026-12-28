@@ -6,7 +6,7 @@ defmodule Engram.Folders.AttachmentWriteStopRaceTest do
   that commits between that scan and the transaction must not leave a row
   the move orphans (one read at its stored path under a folder that is gone).
 
-  On REAL connections (see `Engram.CheckpointInterleave`): the test holds the
+  On REAL connections (see `Engram.RealConnections`): the test holds the
   vault's folder-write lock, so the rename scans, then waits at the lock;
   a restore and an upload under the folder commit in that window; then the
   rename runs.
@@ -14,11 +14,12 @@ defmodule Engram.Folders.AttachmentWriteStopRaceTest do
   use ExUnit.Case, async: false
 
   import Engram.Factory
+  import Engram.RealConnections
 
-  alias Engram.{Attachments, CheckpointInterleave, Folders, Notes, Repo, ServiceConfig, Vaults}
+  alias Engram.{Attachments, CheckpointInterleave, Folders, Notes, ServiceConfig, Vaults}
 
   setup do
-    CheckpointInterleave.checkout_real!()
+    checkout!()
     user_id = Ecto.UUID.generate()
     on_exit(fn -> CheckpointInterleave.cleanup(user_id) end)
 
@@ -50,43 +51,18 @@ defmodule Engram.Folders.AttachmentWriteStopRaceTest do
     att
   end
 
-  defp await_lock_wait(tries \\ 100)
-  defp await_lock_wait(0), do: flunk("the rename never waited on the folder-write lock")
-
-  defp await_lock_wait(tries) do
-    %{rows: [[n]]} =
-      Repo.query!(
-        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
-      )
-
-    if n > 0, do: :ok, else: Process.sleep(50) && await_lock_wait(tries - 1)
-  end
-
   test "a restore and an upload between the rename's scan and its transaction",
        %{user: u, vault: v, op: op} do
     assert Attachments.WriteStop.on?()
-    test = self()
 
-    holder =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
-
-        Repo.transaction(fn ->
-          :ok = Vaults.lock_folder_writes!(v.id)
-          send(test, :held)
-          receive do: (:release -> :ok), after: (15_000 -> Repo.rollback(:test_timeout))
-        end)
-      end)
-
-    assert_receive :held, 5_000
+    holder = hold(fn -> Vaults.lock_folder_writes!(v.id) end)
 
     rename =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
+      async(fn ->
         Folders.rename(u, v, "A", "B")
       end)
 
-    await_lock_wait()
+    await_lock_waiters()
 
     # In the window: both commit while the rename waits.
     {:ok, %{attachments: metas}} =
@@ -95,8 +71,7 @@ defmodule Engram.Folders.AttachmentWriteStopRaceTest do
     assert {:ok, %{restored: ["A/t.png"]}} = Attachments.restore_attachments(u, v, metas)
     _ = put!(u, v, "A/u.png")
 
-    send(holder.pid, :release)
-    assert {:ok, _} = Task.await(holder, 15_000)
+    release(holder)
     assert {:ok, %{notes: 1}} = Task.await(rename, 15_000)
 
     # Every file under the folder is read, and listed, under its new name.

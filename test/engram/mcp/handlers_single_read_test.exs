@@ -836,6 +836,7 @@ defmodule Engram.MCP.HandlersSingleReadConcurrencyTest do
   use ExUnit.Case, async: false
 
   import Engram.Factory
+  import Engram.RealConnections, only: [await_lock_waiters: 0]
   import Ecto.Query, only: [from: 2]
 
   alias Ecto.Adapters.SQL.Sandbox
@@ -883,22 +884,6 @@ defmodule Engram.MCP.HandlersSingleReadConcurrencyTest do
     {:ok, note} = Notes.get_note(user, vault, path)
     {:ok, text} = Notes.authoritative_content(user, note)
     text
-  end
-
-  # Waits until some backend of this database is blocked on a lock (not a
-  # sleep: a test that releases before the waiter got there proves nothing).
-  defp await_lock_wait do
-    assert eventually(fn ->
-             %{rows: [[n]]} =
-               Repo.query!(
-                 "SELECT count(*) FROM pg_stat_activity " <>
-                   "WHERE datname = current_database() AND wait_event_type = 'Lock'",
-                 []
-               )
-
-             n > 0
-           end),
-           "no backend ever waited on a lock"
   end
 
   # An MCP-shaped read-modify-write in its own request transaction whose rebuild
@@ -968,7 +953,7 @@ defmodule Engram.MCP.HandlersSingleReadConcurrencyTest do
         )
       end)
 
-    await_lock_wait()
+    await_lock_waiters()
     CheckpointInterleave.release(:after_note_read, parked)
 
     assert_all_ok([Task.await(append, 30_000)])
@@ -997,7 +982,7 @@ defmodule Engram.MCP.HandlersSingleReadConcurrencyTest do
 
     assert_receive :winner_deleted, 15_000
     loser = Task.async(fn -> Notes.delete_note_reporting(user, vault, "c.md") end)
-    await_lock_wait()
+    await_lock_waiters()
     send(winner.pid, :commit)
 
     assert Task.await(winner, 30_000) == :deleted

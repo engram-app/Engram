@@ -11,6 +11,8 @@ defmodule Engram.KeywordStore.TantivyBulkLockTest do
   """
   use ExUnit.Case, async: false
 
+  import Engram.RealConnections
+
   alias Ecto.Adapters.SQL.Sandbox
   alias Engram.Indexing.ChunkRows
   alias Engram.KeywordStore.Tantivy.Bulk
@@ -20,28 +22,19 @@ defmodule Engram.KeywordStore.TantivyBulkLockTest do
   alias Engram.Workers.ReconcileKeywordIndex
 
   test "a bulk read waits for a pass holding the note lock, then stamps above it" do
-    test_pid = self()
     {user_id, note_id} = setup_note()
 
     try do
       pass =
-        Task.async(fn ->
-          Sandbox.unboxed_run(Repo, fn ->
-            Repo.with_tenant(user_id, fn ->
-              :ok = ChunkRows.lock_notes!([note_id])
-              send(test_pid, :locked)
-
-              receive do
-                :go -> :ok
-              end
-
-              %{rows: [[stamp]]} = Repo.query!("SELECT nextval('keyword_stamp_seq')", [])
-              stamp
-            end)
-          end)
-        end)
-
-      assert_receive :locked, 5_000
+        hold(
+          fn ->
+            {:ok, :ok} = Repo.with_tenant(user_id, fn -> ChunkRows.lock_notes!([note_id]) end)
+          end,
+          fn ->
+            %{rows: [[stamp]]} = Repo.query!("SELECT nextval('keyword_stamp_seq')", [])
+            stamp
+          end
+        )
 
       read =
         Task.async(fn ->
@@ -49,8 +42,7 @@ defmodule Engram.KeywordStore.TantivyBulkLockTest do
         end)
 
       refute Task.yield(read, 300), "the bulk read did not wait for the note lock"
-      send(pass.pid, :go)
-      {:ok, pass_stamp} = Task.await(pass, 5_000)
+      pass_stamp = release(pass)
       read = Task.await(read, 5_000)
       assert read.stamps[note_id] > pass_stamp
     after

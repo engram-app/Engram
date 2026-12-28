@@ -14,6 +14,7 @@ defmodule Engram.Release.ChunksContractTest do
   """
   use Engram.DataCase, async: false
 
+  import Engram.RealConnections, only: [hold: 1, release: 1]
   import ExUnit.CaptureLog
 
   alias Ecto.Adapters.SQL.Sandbox
@@ -279,31 +280,14 @@ defmodule Engram.Release.ChunksContractTest do
   # the step gives up after about 1 s an attempt (3 attempts), not 5 s.
   test "a key drop waits at most 1 s an attempt on its hot parent" do
     copy_done!()
-    parent = self()
-
-    holder =
-      Task.async(fn ->
-        unboxed(fn ->
-          Repo.transaction(fn ->
-            Repo.query!("LOCK TABLE notes IN ACCESS SHARE MODE")
-            send(parent, :held)
-
-            receive do
-              :release -> :ok
-            end
-          end)
-        end)
-      end)
-
-    assert_receive :held, 5_000
+    holder = hold(fn -> Repo.query!("LOCK TABLE notes IN ACCESS SHARE MODE") end)
 
     {us, log} =
       :timer.tc(fn ->
         capture_log(fn -> assert [{"chunks_contract", :deferred}] = run() end)
       end)
 
-    send(holder.pid, :release)
-    Task.await(holder)
+    release(holder)
 
     assert log =~ "chunks_contract drop lock timeout attempt=1"
     assert table?()

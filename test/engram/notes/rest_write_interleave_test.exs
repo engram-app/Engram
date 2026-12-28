@@ -32,6 +32,7 @@ defmodule Engram.Notes.RestWriteInterleaveTest do
   use ExUnit.Case, async: false
 
   import Engram.Factory
+  import Engram.RealConnections, only: [async: 1, checkout!: 0]
 
   alias Engram.CheckpointInterleave
   alias Engram.Crypto
@@ -39,7 +40,7 @@ defmodule Engram.Notes.RestWriteInterleaveTest do
   alias Engram.Notes.{CrdtBridge, CrdtCheckpoint, CrdtPersistence}
 
   setup do
-    CheckpointInterleave.checkout_real!()
+    checkout!()
 
     # The factory's email sequence restarts at 0 every run, and these rows really
     # commit and outlive the test, so a sequence-derived address collides with a
@@ -76,9 +77,7 @@ defmodule Engram.Notes.RestWriteInterleaveTest do
     on_exit(CheckpointInterleave.arm(:after_note_read))
 
     writer =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
-
+      async(fn ->
         Notes.upsert_note(user, vault, %{"path" => "race.md", "content" => "BODY REST"},
           actor: "api"
         )
@@ -186,8 +185,7 @@ defmodule Engram.Notes.RestWriteInterleaveTest do
     on_exit(CheckpointInterleave.arm(:after_note_read))
 
     writer =
-      Task.async(fn ->
-        CheckpointInterleave.checkout_real!()
+      async(fn ->
         attrs = %{"path" => "race.md", "content" => "BODY REST"}
         Notes.upsert_note(user, vault, attrs, [actor: "api"] ++ opts)
       end)
