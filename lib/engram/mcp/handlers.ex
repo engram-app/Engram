@@ -21,7 +21,7 @@ defmodule Engram.MCP.Handlers do
     VaultIndex
   }
 
-  alias Engram.{Notes, Pager, Repo, Search, Vaults}
+  alias Engram.{Crypto, Notes, Pager, Repo, Search, Vaults}
   alias Engram.Notes.{Frontmatter, FrontmatterEdit, TitleHeading, VaultScanCache}
   alias Engram.Workers.EmbedNote
   alias EngramWeb.Endpoint
@@ -45,6 +45,11 @@ defmodule Engram.MCP.Handlers do
   @restore_retry "The restore stopped partway. What it brought back is kept. " <>
                    "restore_deleted is safe to call again with the same op_id: it only " <>
                    "restores what is still in trash."
+
+  # True wherever the key failed: before anything was restored, or partway.
+  @restore_key_retry "Your encryption key could not be loaded just now. This is temporary. " <>
+                       "What was not restored is still in trash. Try again in a minute with " <>
+                       "the same op_id."
 
   def handle("list_vaults", _user, vaults, _args) when is_list(vaults) do
     # Structured as well as rendered (#1660). The empty case still carries
@@ -871,7 +876,10 @@ defmodule Engram.MCP.Handlers do
         {:error, "#{key}: restoring would pass your plan's limit of #{limit}."}
 
       {:error, reason} ->
-        log_and_error("restore_deleted", reason, @restore_retry)
+        message =
+          if Crypto.transient_dek_error?(reason), do: @restore_key_retry, else: @restore_retry
+
+        log_and_error("restore_deleted", reason, message)
     end
   end
 

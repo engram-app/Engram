@@ -111,6 +111,46 @@ defmodule Engram.MCP.HandlersRestoreDeletedTest do
     refute text =~ "Nothing restored"
   end
 
+  # One op holding both kinds, so neither half can hide the other's answer.
+  test "a key outage says to try again and restores nothing", %{user: user, vault: vault} do
+    put_note(user, vault, "Docs/a.md")
+    put_att(user, vault, "Docs/a.png")
+
+    {:ok, _, %{"delete_op_id" => op}} =
+      Handlers.handle("delete_folder", user, vault, %{"folder" => "Docs", "recursive" => true})
+
+    Engram.StalledDekLoad.stall!(user.id)
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      assert {:error, message} = restore(user, vault, op)
+      assert message =~ "encryption key"
+      assert message =~ "Try again"
+      assert message =~ "still in trash"
+      refute message =~ "partway"
+    end)
+
+    # The outage ends: the next call loads the key again.
+    :ok = Engram.Crypto.DekCache.invalidate(user.id)
+
+    assert {:ok, _text, %{"notes" => 1, "attachments" => 1, "skipped" => []}} =
+             restore(user, vault, op)
+  end
+
+  # The key can expire between the two halves: the files must not come back as
+  # damaged (`skipped`) in a restore that otherwise succeeds.
+  test "the attachments half reports a key outage, not damaged files", ctx do
+    %{user: user, vault: vault} = ctx
+    put_att(user, vault, "a.png")
+
+    {:ok, _, %{"delete_op_id" => op}} =
+      Handlers.handle("delete_attachment", user, vault, %{"path" => "a.png"})
+
+    Engram.StalledDekLoad.stall!(user.id)
+    cutoff = DateTime.add(DateTime.utc_now(), -1, :day)
+
+    assert {:error, :dek_load_timeout} = Attachments.plan_restore(user, vault, op, cutoff)
+  end
+
   test "a malformed op id is an invalid-arguments error", %{user: user, vault: vault} do
     assert {:error, {:invalid_arguments, _}} = restore(user, vault, "nope")
   end

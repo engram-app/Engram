@@ -3111,7 +3111,8 @@ defmodule Engram.Attachments do
   unstamped one before `Trash.plain_attachment_cutoff/1`).
 
   Refuses with `{:error, {:limit_reached, :attachment_bytes_cap, limit,
-  used}}` when the restorable bytes would take the user past their quota.
+  used}}` when the restorable bytes would take the user past their quota, and
+  with `Crypto.key_ready/1`'s error when the key will not load.
   """
   @spec plan_restore(map(), map(), Engram.Notes.restore_which(), DateTime.t()) ::
           {:ok, %{attachments: [map()], skipped: [map()]}} | {:error, term()}
@@ -3119,7 +3120,8 @@ defmodule Engram.Attachments do
     user = fresh_user(user)
     plain_cutoff = Trash.plain_attachment_cutoff(DateTime.utc_now())
 
-    with {:ok, rows} <-
+    with :ok <- Crypto.key_ready(user),
+         {:ok, rows} <-
            Repo.with_tenant(user.id, fn ->
              Repo.all(
                from(a in restorable(user, vault, which),

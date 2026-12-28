@@ -22,7 +22,8 @@ without an op id; those rows are restored one at a time from the web Trash page.
   vaults or users have in their trash. Their predicates are `only_trashed/1`'s:
   change one, change the other (`test/engram/trash/items_plan_test.exs`).
 - A user key that will not load is a retryable 503 `dek_unavailable` for the list
-  and the restore (`Crypto.key_ready/1`), never a page of unreadable rows.
+  and the restore (`Crypto.key_ready/1`), never a page of unreadable rows. MCP
+  `restore_deleted` asks the same first and answers "try again", nothing restored.
 - A row whose name cannot be decrypted is listed as unreadable with no Restore
   button. Restore answers `unreadable` for it; its text may still be readable.
 

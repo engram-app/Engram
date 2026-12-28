@@ -769,6 +769,7 @@ defmodule Engram.Folders do
 
   Idempotent: a restored row leaves the op, so a repeat restores nothing.
   An unknown op id, including another user's, restores nothing too.
+  `Crypto.key_ready/1`'s error, with nothing restored, when the key will not load.
   """
   @spec restore_op(map(), map(), String.t()) :: {:ok, restored()} | {:error, term()}
   def restore_op(user, vault, op_id) do
@@ -818,7 +819,8 @@ defmodule Engram.Folders do
   defp do_restore_op(user, vault, op_id) do
     cutoff = Trash.cutoff(DateTime.utc_now(), Billing.trash_retention_days(user))
 
-    with {:ok, notes} <- Notes.plan_restore(user, vault, op_id, cutoff),
+    with :ok <- Crypto.key_ready(user),
+         {:ok, notes} <- Notes.plan_restore(user, vault, op_id, cutoff),
          {:ok, atts} <- Attachments.plan_restore(user, vault, op_id, cutoff),
          # Folder rows before anything that points at them. The plans above
          # refuse without writing, so a refused restore leaves them deleted.
