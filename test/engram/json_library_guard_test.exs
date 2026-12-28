@@ -61,6 +61,9 @@ defmodule Engram.JsonLibraryGuardTest do
     "lib/mix/tasks/engram.mcp.tools_json.ex" => 3
   }
 
+  # The protocol, its values and the error structs: no encode or decode.
+  @data_only [:Encoder, :Fragment, :OrderedObject, :DecodeError, :EncodeError]
+
   test "no new use of an Elixir JSON library in lib/" do
     found =
       for path <- Path.wildcard("lib/**/*.ex"),
@@ -87,7 +90,12 @@ defmodule Engram.JsonLibraryGuardTest do
           "JSON.encode!(x)",
           "Elixir.Jason.encode!(x)",
           ":json.decode(x)",
-          "Phoenix.json_library().encode!(x)"
+          "Phoenix.json_library().encode!(x)",
+          "{:json, :decode, []}",
+          "apply(:json, :decode, [x])",
+          "Jason.Decoder.parse(x, y)",
+          "Jason.Formatter.pretty_print(x)",
+          "Jason.Helpers.json_map(a: 1)"
         ],
         do: assert(references(code) == 1, code)
 
@@ -108,7 +116,10 @@ defmodule Engram.JsonLibraryGuardTest do
 
   defp json_library?({:__aliases__, _, [name]}) when name in [:Jason, :JSON], do: true
   defp json_library?({:__aliases__, _, [:"Elixir", name]}) when name in [:Jason, :JSON], do: true
+  defp json_library?({:__aliases__, _, [:Jason, part | _]}), do: part not in @data_only
   defp json_library?({:., _, [:json, _fun]}), do: true
+  defp json_library?({:{}, _, [:json, fun, args]}) when is_atom(fun) and is_list(args), do: true
+  defp json_library?({:apply, _, [:json | _]}), do: true
   defp json_library?({:., _, [_module, :json_library]}), do: true
   defp json_library?(_node), do: false
 end

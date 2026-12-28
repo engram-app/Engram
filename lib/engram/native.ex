@@ -766,13 +766,13 @@ defmodule Engram.Native do
 
   @doc """
   `Jason.decode/1`'s result, in Rust: string keys, the first of a repeated
-  key wins, integers stay integers, floats correctly rounded. Differs only
-  where Qdrant never goes: integers past 64 bits and `-0` decode as floats. Malformed text
-  (or nesting past 128 levels) is `{:error, :invalid_json}`. Up to 16 KB runs
-  on the calling scheduler.
+  key wins, integers stay integers, floats correctly rounded. Two
+  differences: integers past 64 bits and `-0` decode as floats. Malformed
+  text, nesting past 128 levels or a number past the largest double is
+  `{:error, :invalid_json}`. Up to 16 KB runs on the calling scheduler.
 
   Text a client controls passes `max_values`, the most values and object keys
-  to decode (native memory is about 45 bytes each); more is
+  to decode (native memory: up to about 85 bytes each); more is
   `{:error, :too_many_values}`.
   """
   def json_decode(text, max_values \\ 0xFFFF_FFFF) when is_binary(text) do

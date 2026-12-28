@@ -43,6 +43,27 @@ defmodule EngramWeb.LargeJsonBodyTest do
     assert conn.body_params["content"] == content
   end
 
+  # Each short string must cost no more heap than Jason's, or this is a 413.
+  test "20,000 log-shaped rows are accepted" do
+    rows =
+      for i <- 1..20_000 do
+        %{
+          "ts" => "2026-12-28T03:36:#{rem(i, 60)}Z",
+          "level" => "info",
+          "category" => "sync",
+          "message" => "pushed note #{i} to the server"
+        }
+      end
+
+    conn =
+      :post
+      |> Plug.Test.conn("/x", Jason.encode!(%{"logs" => rows}))
+      |> put_req_header("content-type", "application/json")
+      |> Plug.Parsers.call(Plug.Parsers.init(authed_opts()))
+
+    assert conn.body_params["logs"] == rows
+  end
+
   test "a dense body that needs far more memory than its size is still refused" do
     body = ~s({"a":[) <> String.duplicate("1,", 4_000_000) <> "1]}"
 

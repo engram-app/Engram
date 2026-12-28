@@ -12,7 +12,7 @@ defmodule EngramWeb.BodyJSON do
   body made of millions of tiny values is refused as a parse error.
   """
 
-  # About 22 MB of native memory at worst. Real bodies carry their bytes in a
+  # About 42 MB of native memory at worst. Real bodies carry their bytes in a
   # few long strings.
   @max_values 500_000
 

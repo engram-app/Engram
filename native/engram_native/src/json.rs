@@ -15,7 +15,7 @@
 //! back as the float `-0.0` (Jason: the integer 0), and nesting past
 //! serde_json's 128 levels is an error (Jason: no limit).
 
-use rustler::{Encoder, Env, Term};
+use rustler::{Encoder, Env, NewBinary, Term};
 use serde::de::{DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 use std::cell::Cell;
 use std::collections::HashSet;
@@ -67,6 +67,15 @@ impl Budget {
     }
 }
 
+/// Up to 64 bytes this is a heap binary. `str::encode` always allocates a
+/// separate one plus its reference, so a body of many short strings crossed
+/// Plug's heap cap where Jason's did not.
+fn string_term<'a>(env: Env<'a>, s: &str) -> Term<'a> {
+    let mut b = NewBinary::new(env, s.len());
+    b.as_mut_slice().copy_from_slice(s.as_bytes());
+    b.into()
+}
+
 #[derive(Clone, Copy)]
 struct TermSeed<'a, 'b>(Env<'a>, &'b Budget);
 
@@ -101,7 +110,7 @@ impl<'de, 'a> Visitor<'de> for TermSeed<'a, '_> {
         Ok(f.encode(self.0))
     }
     fn visit_str<E>(self, s: &str) -> Result<Term<'a>, E> {
-        Ok(s.encode(self.0))
+        Ok(string_term(self.0, s))
     }
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Term<'a>, A::Error> {
         let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0));
@@ -117,7 +126,7 @@ impl<'de, 'a> Visitor<'de> for TermSeed<'a, '_> {
         while let Some(name) = map.next_key::<String>()? {
             self.1.take()?;
             values.push(map.next_value_seed(self)?);
-            keys.push(name.as_str().encode(self.0));
+            keys.push(string_term(self.0, &name));
             names.push(name);
         }
         // The VM refuses a repeated key, so names are compared only then, and
