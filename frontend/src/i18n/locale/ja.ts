@@ -15,6 +15,7 @@ export default {
 		"“{name}” はまだサーバーに保存されていません。試行中です。",
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		"“{name}” はまだサーバーから削除されていません。試行中です。",
+	Upgrade: "アップグレード",
 	"Changes can't be saved: your account can't sync right now.":
 		"変更を保存できません。現在、アカウントの同期ができません。",
 	"This folder can't be moved right now. Try again shortly.":
@@ -28,8 +29,6 @@ export default {
 	"Reconnecting — can't create notes while offline.":
 		"再接続中 — オフライン時はノートを作成できません。",
 	"Couldn't create the note. Try again.": "ノートの作成に失敗しました。もう一度お試しください。",
-	"This vault has too many empty folders. Delete some before you add more.":
-		"この保管庫は空のフォルダが多すぎます。追加する前に、いくつか削除してください。",
 	"That folder name isn't allowed.": "そのフォルダ名は使用できません。",
 	"You don't have permission to create folders here.":
 		"ここではフォルダを作成する権限がありません。",
@@ -260,6 +259,9 @@ export default {
 	"Daily AI search limit reached": "1日のAI検索上限に達しました",
 	"Your Free plan includes 50 AI searches per day, shared across the web app, the Obsidian plugin, and MCP clients. Upgrade for unlimited.":
 		"無料プランでは、ウェブアプリ、Obsidianプラグイン、およびMCPクライアント全体で、1日50回のAI検索が利用可能です。無制限の検索をご希望の場合は、アップグレードしてください。",
+	"Daily tool call limit reached": "毎日のツール利用上限に達しました",
+	"Your AI apps and API keys have used today's tool calls on the Free plan. Upgrade for unlimited.":
+		"無料プランでは、AIアプリとAPIキーの利用回数が上限に達しました。無制限にするには、アップグレードしてください。",
 	"Free plan: text attachments only": "無料プラン：テキスト添付ファイルのみ",
 	"Your Free plan can attach text files (.md, .txt, .csv, .html, code). Upgrade to attach images, audio, video, PDFs, and office documents.":
 		"無料プランでは、テキストファイル（.md、.txt、.csv、.html、コード）を添付できます。画像、音声、動画、PDF、Officeドキュメントを添付するには、アップグレードしてください。",
@@ -374,7 +376,6 @@ export default {
 		"現在のプランのすぐ下の {action} を使用して、キャンセルを解除できます。",
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"無料トライアル中です。支払い処理サービス Paddle では、トライアル期間中のプラン変更はできません。トライアルは {date} に終了します。",
-	Upgrade: "アップグレード",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"{cap}個のノートに達しました。新しいノートの同期は、アップグレードするかノートを削除するまで停止します。",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -382,6 +383,9 @@ export default {
 	"You have used {percent}% of your {cap} full-search passages. Past that, older notes are found by keyword only (exact words, not meaning). Nothing is deleted.":
 		"フル検索可能な箇所は{cap}個のうち、{percent}%を使用しています。これを超えると、古いノートはキーワードでのみ検索されます（意味ではなく、完全一致）。何も削除されません。",
 	"See usage": "使用状況を確認",
+	"AI searches: {left} of {cap} left today": "AI検索: 残り {left} 回 ( {cap} 回中 )",
+	"The count starts again at {time}. Searches in the web app, the Obsidian plugin and your AI apps all count.":
+		"毎日のカウントは {time} にリセットされます。ウェブアプリ、Obsidian プラグイン、およびAIアプリでの検索はすべてカウントされます。",
 	Usage: "使用状況",
 	"Notes: {used}": "ノート: {used}個",
 	"Notes: {used} of {cap}": "ノート: {cap}個中 {used}個",
@@ -530,8 +534,6 @@ export default {
 	"a number": "数字",
 	"How much the note matters, as a number.": "ノートの重要度（数値）。",
 	"A one-line summary of the note.": "ノートの簡単な概要。",
-	"You've hit your note limit — upgrade to add more.":
-		"ノートの制限に達しました。追加するには、アップグレードしてください。",
 	"Your changes are saved in this browser. Waiting to be sent: {count}":
 		"このブラウザで変更が保存されています。送信待ち: {count}",
 	"Link Obsidian Vault": "Obsidian 保管庫へのリンク",

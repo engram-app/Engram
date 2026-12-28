@@ -15,6 +15,7 @@ export default {
 		'"{name}" ще не збережено на сервері. Спроба триває.',
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		'"{name}" ще не видалено з сервера. Спроба триває.',
+	Upgrade: "Оновити",
 	"Changes can't be saved: your account can't sync right now.":
 		"Зміни не вдалося зберегти: ваш обліковий запис не може синхронізуватися зараз.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -28,8 +29,6 @@ export default {
 	"Reconnecting — can't create notes while offline.":
 		"Відновлення з'єднання — неможливо створювати нотатки в офлайн-режимі.",
 	"Couldn't create the note. Try again.": "Не вдалося створити нотатку. Спробуйте ще раз.",
-	"This vault has too many empty folders. Delete some before you add more.":
-		"У цьому сховищі занадто багато порожніх папок. Видаліть деякі, перш ніж додавати нові.",
 	"That folder name isn't allowed.": "Таке ім'я папки не дозволено.",
 	"You don't have permission to create folders here.":
 		"У вас немає дозволу на створення папок тут.",
@@ -280,6 +279,9 @@ export default {
 	"Daily AI search limit reached": "Досягнуто денний ліміт пошуку за допомогою ШІ",
 	"Your Free plan includes 50 AI searches per day, shared across the web app, the Obsidian plugin, and MCP clients. Upgrade for unlimited.":
 		"Ваш безкоштовний план включає 50 AI-запитів на день, що діють для веб-додатка, плагіна Obsidian та клієнтів MCP. Оновіть, щоб отримати необмежену кількість.",
+	"Daily tool call limit reached": "Досягнуто денний ліміт використання інструментів",
+	"Your AI apps and API keys have used today's tool calls on the Free plan. Upgrade for unlimited.":
+		"Ваші AI-додатки та API-ключі використали сьогодні ліміт інструментів у безкоштовному плані. Оновіть підписку для необмеженого використання.",
 	"Free plan: text attachments only": "Безкоштовний план: лише текстові вкладення",
 	"Your Free plan can attach text files (.md, .txt, .csv, .html, code). Upgrade to attach images, audio, video, PDFs, and office documents.":
 		"Ваш безкоштовний план дозволяє додавати текстові файли (.md, .txt, .csv, .html, код). Оновіть, щоб додавати зображення, аудіо, відео, PDF-файли та офісні документи.",
@@ -397,7 +399,6 @@ export default {
 		'Використовуйте {action} в розділі "Поточний план", щоб скасувати відміну.',
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Ви перебуваєте на безкоштовному пробному періоді. Paddle, наш платіжний процесор, не дозволяє змінювати план під час пробної підписки — ваш пробний період закінчується {date}.",
-	Upgrade: "Оновити",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"Ви досягли ліміту у {cap} заміток. Синхронізація нових заміток припиняється, поки ви не оновите підписку або не видалите деякі.",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -405,6 +406,9 @@ export default {
 	"You have used {percent}% of your {cap} full-search passages. Past that, older notes are found by keyword only (exact words, not meaning). Nothing is deleted.":
 		"Ви використали {percent}% з вашого ліміту у {cap} фрагментів для повного пошуку. Після цього, старіші замітки знаходяться лише за ключовими словами (точні слова, а не значення). Нічого не видаляється.",
 	"See usage": "Переглянути використання",
+	"AI searches: {left} of {cap} left today": "Залишилося {left} з {cap} пошуків AI сьогодні",
+	"The count starts again at {time}. Searches in the web app, the Obsidian plugin and your AI apps all count.":
+		"Ліміт відновлюється щодня о {time}. Пошуки в веб-додатку, плагіні Obsidian та ваших AI-додатках враховуються.",
 	Usage: "Використання",
 	"Notes: {used}": "Замітки: {used}",
 	"Notes: {used} of {cap}": "Замітки: {used} з {cap}",
@@ -570,8 +574,6 @@ export default {
 	"a number": "число",
 	"How much the note matters, as a number.": "Наскільки важлива замітка, числом.",
 	"A one-line summary of the note.": "Короткий опис замітки.",
-	"You've hit your note limit — upgrade to add more.":
-		"Ви досягли ліміту нотаток — оновіть підписку, щоб додати більше.",
 	"Your changes are saved in this browser. Waiting to be sent: {count}":
 		"Ваші зміни збережено в цьому браузері. Очікує відправки: {count}",
 	"Link Obsidian Vault": "Посилання на Obsidian сховище",

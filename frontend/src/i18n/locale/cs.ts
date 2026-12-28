@@ -15,6 +15,7 @@ export default {
 		"„{name}“ ještě nebyla uložena na serveru. Stále se to pokouším.",
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		"„{name}“ ještě nebyla smazána ze serveru. Stále se to pokouším.",
+	Upgrade: "Aktualizovat",
 	"Changes can't be saved: your account can't sync right now.":
 		"Změny nelze uložit: váš účet nemůže být synchronizován.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -28,8 +29,6 @@ export default {
 	"Reconnecting — can't create notes while offline.":
 		"Navazuji spojení – nelze vytvářet poznámky v režimu offline.",
 	"Couldn't create the note. Try again.": "Poznámku nelze vytvořit. Zkuste to znovu.",
-	"This vault has too many empty folders. Delete some before you add more.":
-		"Tento trezor obsahuje příliš mnoho prázdných složek. Smažte některé, než přidáte další.",
 	"That folder name isn't allowed.": "Tento název složky není povolen.",
 	"You don't have permission to create folders here.": "Nemáte oprávnění vytvářet složky zde.",
 	"Couldn't create the folder. Try again.": "Nepodařilo se vytvořit složku. Zkuste to znovu.",
@@ -276,6 +275,9 @@ export default {
 	"Daily AI search limit reached": "Denní limit vyhledávání pomocí AI byl dosažen",
 	"Your Free plan includes 50 AI searches per day, shared across the web app, the Obsidian plugin, and MCP clients. Upgrade for unlimited.":
 		"Váš bezplatný plán zahrnuje 50 AI vyhledávání denně, sdílených mezi webovou aplikací, pluginem Obsidian a klienty MCP. Upgradujte pro neomezený počet.",
+	"Daily tool call limit reached": "Dosazeno denního limitu použití nástrojů",
+	"Your AI apps and API keys have used today's tool calls on the Free plan. Upgrade for unlimited.":
+		"Vaše AI aplikace a API klíče spotřebovaly dnešní limit volání nástrojů v bezplatném plánu. Upgradujte pro neomezené použití.",
 	"Free plan: text attachments only": "Bezplatný plán: pouze textové přílohy",
 	"Your Free plan can attach text files (.md, .txt, .csv, .html, code). Upgrade to attach images, audio, video, PDFs, and office documents.":
 		"Váš bezplatný plán umožňuje připojovat textové soubory (.md, .txt, .csv, .html, kód). Upgradujte pro připojování obrázků, audia, videa, PDF a kancelářských dokumentů.",
@@ -391,7 +393,6 @@ export default {
 		"Použijte {action} přímo pod sekcí Aktuální plán, abyste zrušili zrušení.",
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Používáte bezplatnou zkušební verzi. Paddle, náš platební procesor, neumožňuje změny plánu během zkušební verze – vaše zkušební verze končí dne {date}.",
-	Upgrade: "Aktualizovat",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"Dosařili jste limit {cap} poznámek. Nové poznámky se nebudou synchronizovat, dokud neprovedete upgrade nebo neodstraníte některé.",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -399,6 +400,9 @@ export default {
 	"You have used {percent}% of your {cap} full-search passages. Past that, older notes are found by keyword only (exact words, not meaning). Nothing is deleted.":
 		"Využili jste {percent}% z celkového počtu {cap} pasáží pro úplné vyhledávání. Pokud překročíte toto množství, starší poznámky se budou vyhledávat pouze podle klíčových slov (přesné výrazy, ne význam). Nic se nemaže.",
 	"See usage": "Zobrazit využití",
+	"AI searches: {left} of {cap} left today": "AI vyhledávání: zbývá {left} z {cap} na dnes",
+	"The count starts again at {time}. Searches in the web app, the Obsidian plugin and your AI apps all count.":
+		"Počet se resetuje na {time}. Vyhledávání v webové aplikaci, v pluginu Obsidian a ve vašich AI aplikacích se počítají.",
 	Usage: "Využití",
 	"Notes: {used}": "Poznámky: {used}",
 	"Notes: {used} of {cap}": "Poznámky: {used} z {cap}",
@@ -564,8 +568,6 @@ export default {
 	"a number": "číslo",
 	"How much the note matters, as a number.": "Důležitost poznámky, jako číslo.",
 	"A one-line summary of the note.": "Stručný popis poznámky.",
-	"You've hit your note limit — upgrade to add more.":
-		"Dosařili jste limit poznámek – upgradujte pro přidání dalších.",
 	"Your changes are saved in this browser. Waiting to be sent: {count}":
 		"Vaše změny jsou uloženy v tomto prohlížeči. Čeká se na odeslání: {count}",
 	"Link Obsidian Vault": "Propojit trezor Obsidian",

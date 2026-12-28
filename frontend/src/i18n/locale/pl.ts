@@ -15,6 +15,7 @@ export default {
 		"“{name}” jeszcze nie został zapisany na serwerze. Nadal próbuję.",
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		"“{name}” jeszcze nie został usunięty z serwera. Nadal próbuję.",
+	Upgrade: "Zaktualizuj",
 	"Changes can't be saved: your account can't sync right now.":
 		"Nie można zapisać zmian: aktualnie nie można zsynchronizować konta.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -28,8 +29,6 @@ export default {
 	"Reconnecting — can't create notes while offline.":
 		"Ponowne łączenie — nie można tworzyć notatek w trybie offline.",
 	"Couldn't create the note. Try again.": "Nie można utworzyć notatki. Spróbuj ponownie.",
-	"This vault has too many empty folders. Delete some before you add more.":
-		"Ten sejf zawiera zbyt wiele pustych folderów. Usuń niektóre, zanim dodasz więcej.",
 	"That folder name isn't allowed.": "Ta nazwa folderu jest niedozwolona.",
 	"You don't have permission to create folders here.":
 		"Nie masz uprawnień do tworzenia folderów tutaj.",
@@ -276,6 +275,9 @@ export default {
 	"Daily AI search limit reached": "Osiągnięto dzienny limit wyszukiwań AI",
 	"Your Free plan includes 50 AI searches per day, shared across the web app, the Obsidian plugin, and MCP clients. Upgrade for unlimited.":
 		"Twój darmowy plan obejmuje 50 zapytań AI dziennie, rozdzielonych między aplikację internetową, wtyczkę Obsidian i klientów MCP. Zaktualizuj, aby uzyskać nieograniczoną liczbę.",
+	"Daily tool call limit reached": "Osiągnięto dzienny limit użycia narzędzi",
+	"Your AI apps and API keys have used today's tool calls on the Free plan. Upgrade for unlimited.":
+		"Twoje aplikacje AI i klucze API wykorzystały dzisiejszy limit z planu Free. Zaktualizuj, aby uzyskać nieograniczone użycie.",
 	"Free plan: text attachments only": "Darmowy plan: tylko załączniki tekstowe",
 	"Your Free plan can attach text files (.md, .txt, .csv, .html, code). Upgrade to attach images, audio, video, PDFs, and office documents.":
 		"Twój darmowy plan umożliwia dołączanie plików tekstowych (.md, .txt, .csv, .html, kod). Zaktualizuj, aby dołączać obrazy, audio, wideo, pliki PDF i dokumenty biurowe.",
@@ -391,7 +393,6 @@ export default {
 		'Użyj {action} znajdującego się pod sekcją "Aktualny plan", aby odwrócić anulowanie.',
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Korzystasz z bezpłatnego okresu próbnego. Paddle, nasz procesor płatności, nie pozwala na zmiany planu podczas okresu próbnego – Twój okres próbny kończy się {date}.",
-	Upgrade: "Zaktualizuj",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"Osiągnąłeś limit {cap} notatek. Nowe notatki przestają się synchronizować, dopóki nie wykupisz dodatkowej przestrzeni lub nie usuniesz niektórych.",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -399,6 +400,9 @@ export default {
 	"You have used {percent}% of your {cap} full-search passages. Past that, older notes are found by keyword only (exact words, not meaning). Nothing is deleted.":
 		"Wykorzystałeś {percent}% z {cap} fragmentów przeszukiwanych. Po przekroczeniu tego limitu, starsze notatki są wyszukiwane tylko po słowach kluczowych (dokładne słowa, nie znaczenie). Nic nie jest usuwane.",
 	"See usage": "Zobacz użycie",
+	"AI searches: {left} of {cap} left today": "Pozostało: {left} z {cap} wyszukiwań AI dzisiaj",
+	"The count starts again at {time}. Searches in the web app, the Obsidian plugin and your AI apps all count.":
+		"Licznik resetuje się o {time}. Wyszukiwania w aplikacji internetowej, wtyczce Obsidian i Twoich aplikacjach AI są brane pod uwagę.",
 	Usage: "Użycie",
 	"Notes: {used}": "Notatki: {used}",
 	"Notes: {used} of {cap}": "Notatki: {used} z {cap}",
@@ -566,8 +570,6 @@ export default {
 	"a number": "liczba",
 	"How much the note matters, as a number.": "Jak ważna jest notatka, jako liczba.",
 	"A one-line summary of the note.": "Krótkie podsumowanie notatki.",
-	"You've hit your note limit — upgrade to add more.":
-		"Osiągnąłeś limit notatek — rozważ aktualizację, aby dodać więcej.",
 	"Your changes are saved in this browser. Waiting to be sent: {count}":
 		"Twoje zmiany zostały zapisane w tej przeglądarce. Oczekuje na wysłanie: {count}",
 	"Link Obsidian Vault": "Link do sejfu Obsidian",

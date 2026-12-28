@@ -15,6 +15,7 @@ export default {
 		"“{name}” ещё не сохранена на сервере. Попытка продолжается.",
 	"“{name}” isn't deleted on the server yet. Still trying.":
 		"“{name}” ещё не удалена с сервера. Попытка продолжается.",
+	Upgrade: "Обновить",
 	"Changes can't be saved: your account can't sync right now.":
 		"Изменения не могут быть сохранены: в данный момент ваша учётная запись не может синхронизироваться.",
 	"This folder can't be moved right now. Try again shortly.":
@@ -28,8 +29,6 @@ export default {
 	"Reconnecting — can't create notes while offline.":
 		"Повторное подключение — создание заметок невозможно в автономном режиме.",
 	"Couldn't create the note. Try again.": "Не удалось создать заметку. Попробуйте ещё раз.",
-	"This vault has too many empty folders. Delete some before you add more.":
-		"В этом хранилище слишком много пустых папок. Удалите некоторые, прежде чем добавлять новые.",
 	"That folder name isn't allowed.": "Это имя папки недопустимо.",
 	"You don't have permission to create folders here.":
 		"У вас нет разрешения на создание папок здесь.",
@@ -281,6 +280,9 @@ export default {
 	"Daily AI search limit reached": "Достигнут дневной лимит поиска по AI",
 	"Your Free plan includes 50 AI searches per day, shared across the web app, the Obsidian plugin, and MCP clients. Upgrade for unlimited.":
 		"Ваш бесплатный план включает 50 AI-запросов в день, которые суммируются для веб-приложения, плагина Obsidian и клиентов MCP. Обновите подписку для неограниченного доступа.",
+	"Daily tool call limit reached": "Превышен лимит вызовов инструментов на сегодня",
+	"Your AI apps and API keys have used today's tool calls on the Free plan. Upgrade for unlimited.":
+		"Ваши приложения с ИИ и ключи API использовали все доступные вызовы инструментов сегодня в рамках бесплатного плана. Обновите подписку для неограниченного использования.",
 	"Free plan: text attachments only": "Бесплатный тариф: только текстовые вложения",
 	"Your Free plan can attach text files (.md, .txt, .csv, .html, code). Upgrade to attach images, audio, video, PDFs, and office documents.":
 		"Ваш бесплатный тариф позволяет добавлять текстовые файлы (.md, .txt, .csv, .html, код). Обновите подписку, чтобы добавлять изображения, аудио, видео, PDF-файлы и офисные документы.",
@@ -398,7 +400,6 @@ export default {
 		'Используйте {action}, расположенную под разделом "Текущий тарифный план", чтобы отменить отмену.',
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Вы используете бесплатный пробный период. Paddle, наш платежный процессор, не позволяет изменять тарифный план во время пробного периода — ваш пробный период закончится {date}.",
-	Upgrade: "Обновить",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"Вы достигли лимита в {cap} заметок. Добавление новых заметок прекращается до тех пор, пока вы не обновите подписку или не удалите некоторые заметки.",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -406,6 +407,9 @@ export default {
 	"You have used {percent}% of your {cap} full-search passages. Past that, older notes are found by keyword only (exact words, not meaning). Nothing is deleted.":
 		"Вы использовали {percent}% из {cap} фрагментов, доступных для полного поиска. После этого, более старые заметки находятся только по ключевым словам (точные слова, а не смысл). Ничто не удаляется.",
 	"See usage": "Просмотреть использование",
+	"AI searches: {left} of {cap} left today": "Осталось {left} из {cap} запросов к ИИ на сегодня",
+	"The count starts again at {time}. Searches in the web app, the Obsidian plugin and your AI apps all count.":
+		"Количество запросов сбрасывается каждый день в {time}. Запросы в веб-приложении, плагине Obsidian и ваших приложениях с ИИ учитываются.",
 	Usage: "Использование",
 	"Notes: {used}": "Заметок: {used}",
 	"Notes: {used} of {cap}": "Заметок: {used} из {cap}",
@@ -572,8 +576,6 @@ export default {
 	"a number": "число",
 	"How much the note matters, as a number.": "Насколько важна заметка, в виде числа.",
 	"A one-line summary of the note.": "Краткое описание заметки.",
-	"You've hit your note limit — upgrade to add more.":
-		"Вы достигли лимита заметок — обновите подписку, чтобы добавить больше.",
 	"Your changes are saved in this browser. Waiting to be sent: {count}":
 		"Ваши изменения сохранены в этом браузере. Ожидание отправки: {count}",
 	"Link Obsidian Vault": "Подключить хранилище Obsidian",
