@@ -272,7 +272,7 @@ if config_env() != :test do
     nil -> :ok
     "normal" -> config :engram, :background_job_priority, :normal
     "low" -> config :engram, :background_job_priority, :low
-    other -> raise "BACKGROUND_JOB_PRIORITY must be \"normal\" or \"low\", got: #{inspect(other)}"
+    other -> raise ~s(BACKGROUND_JOB_PRIORITY must be "normal" or "low", got: #{inspect(other)})
   end
 
   # Voyage 429 → snooze duration (seconds). Tune as Voyage RPM grows: lower
@@ -1258,7 +1258,7 @@ if config_env() == :prod do
           :ok
 
         other ->
-          raise "ENGRAM_NODE_ROLE must be \"web\" or \"worker\", got: #{inspect(other)}"
+          raise ~s(ENGRAM_NODE_ROLE must be "web" or "worker", got: #{inspect(other)})
       end
   end
 
