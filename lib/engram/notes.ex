@@ -8660,7 +8660,7 @@ defmodule Engram.Notes do
         # so on purpose (Engram#3195): a canvas's doc can hold fewer cards than
         # its body, and a plugin with no CRDT channel writes what the feed
         # sends. A GET gets here with a path (`rebuilt_note/3`).
-        text = doc_text(doc, state, row.path, stored)
+        text = doc |> doc_text(state, row.path, stored) |> or_board(doc, fresh)
 
         if trust_projection?("feed", row.id, user, {text, applied, tail_rows}, stored),
           do: %{fresh | content: text},
@@ -8679,6 +8679,34 @@ defmodule Engram.Notes do
         fresh
     end
   end
+
+  # The board in place of a canvas row the feed would send as "" (Engram#3209):
+  # one never checkpointed, or whose body was never projected. A plugin with no
+  # CRDT channel writes that "" over its file. Only "" is replaced, so no other
+  # row changes, and with nothing stored there is no card to lose. A doc with
+  # no board, new or emptied by its user, stays "". No query and no second
+  # rebuild: one projection of the doc already built, for these rows only.
+  defp or_board("", doc, %Note{} = fresh) do
+    if unprojected_canvas?(fresh) and not CrdtBridge.blank?(doc, fresh.path),
+      do: CrdtBridge.project(doc, fresh.path),
+      else: ""
+  rescue
+    # A board the codec cannot read fails the same way on every retry, and the
+    # feed is ordered by seq: a raise here stops the vault's catch-up for good.
+    # Not in `resolve_one/4`: a GET shares it, and should fail, not answer "".
+    err ->
+      Logger.error(
+        "feed: canvas board unreadable, serving last checkpoint",
+        Metadata.with_category(:error, :sync,
+          note_id: fresh.id,
+          reason_label: Metadata.safe_reason(err)
+        )
+      )
+
+      ""
+  end
+
+  defp or_board(text, _doc, _fresh), do: text
 
   # The ONE rule for trusting a tail-replayed projection over the stored
   # facade, shared by the sync feed (`project_resolved/5`) and move_note's
