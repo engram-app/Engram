@@ -168,25 +168,32 @@ defmodule EngramWeb.NotesController do
           invalid_canvas(conn, rule)
 
         {:error, reason} ->
-          require Logger
-
-          # T3.0.1 follow-up — log a low-cardinality label, not the raw
-          # struct. The catch-all branch can be reached with %Ecto.Changeset{},
-          # %Postgrex.Error{}, plain atoms, or future variants. Any of those
-          # could carry virtual decrypted note fields if a future regression
-          # surfaces a %Note{} inside a reason tuple. Label keeps the metric
-          # signal without the leak surface.
-          Logger.error(
-            "upsert_note returned unexpected error",
-            Metadata.with_category(:error, :sync,
-              reason_label: classify_reason(reason),
-              user_id: user.id,
-              vault_id: vault.id
-            )
-          )
-
-          conn |> put_status(500) |> json(%{error: "internal"})
+          upsert_failed(conn, user, vault, reason)
       end
+    end
+  end
+
+  defp upsert_failed(conn, user, vault, reason) do
+    # A transient DEK failure is the shared retryable 503.
+    if Engram.Crypto.transient_dek_error?(reason) do
+      EngramWeb.FallbackController.call(conn, {:error, reason})
+    else
+      # T3.0.1 follow-up — log a low-cardinality label, not the raw
+      # struct. The catch-all branch can be reached with %Ecto.Changeset{},
+      # %Postgrex.Error{}, plain atoms, or future variants. Any of those
+      # could carry virtual decrypted note fields if a future regression
+      # surfaces a %Note{} inside a reason tuple. Label keeps the metric
+      # signal without the leak surface.
+      Logger.error(
+        "upsert_note returned unexpected error",
+        Metadata.with_category(:error, :sync,
+          reason_label: classify_reason(reason),
+          user_id: user.id,
+          vault_id: vault.id
+        )
+      )
+
+      conn |> put_status(500) |> json(%{error: "internal"})
     end
   end
 

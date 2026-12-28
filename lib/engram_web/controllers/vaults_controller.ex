@@ -216,7 +216,8 @@ defmodule EngramWeb.VaultsController do
         {:error, :not_found} ->
           not_found(conn)
 
-        {:error, %Ecto.Changeset{}} = error ->
+        # A changeset, or a DEK that could not be created for the new name.
+        {:error, _reason} = error ->
           error
       end
     end)

@@ -1627,7 +1627,7 @@ defmodule EngramWeb.McpController do
         end
 
       {:error, reason} ->
-        {:error, "Encryption key unavailable (#{Crypto.format_dek_error(reason)})"}
+        {:error, Handlers.key_unavailable(reason)}
     end
   end
 

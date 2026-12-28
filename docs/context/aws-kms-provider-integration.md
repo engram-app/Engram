@@ -172,7 +172,8 @@ IAM policy can further restrict via a `kms:EncryptionContext:purpose` StringEqua
 
 ## Error Class Mapping
 
-From `KeyProvider.AwsKms.unwrap_dek/2`. `Crypto.transient_dek_error?/1` is the one
+From `KeyProvider.AwsKms.unwrap_dek/2` (every load) and `wrap_dek/2` (the first
+write, which creates the key; nothing is stored when it fails). `Crypto.transient_dek_error?/1` is the one
 rule for "try again": the web layer answers those with a 503, the rest with a 500.
 
 | Error | Cause | Temporary |
@@ -183,6 +184,9 @@ rule for "try again": the web layer answers those with a 503, the rest with a 50
 | `:kms_key_not_found` | no such key | no |
 | `:invalid_wrapping` | wrong context or damaged ciphertext | no |
 | `{:kms_decrypt_failed, {:aws, type, msg}}` | everything else, for example `DisabledException` | no |
+| `{:kms_encrypt_failed, :throttled}` | `ThrottlingException`, HTTP 429 on a wrap | yes |
+| `{:kms_encrypt_failed, :network_error}` | any 5xx or 408, time-out, connection failure on a wrap | yes |
+| `{:kms_encrypt_failed, _}` | any other wrap refusal, for example `:access_denied` | no |
 
 ## Testing Model
 

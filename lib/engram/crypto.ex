@@ -227,20 +227,23 @@ defmodule Engram.Crypto do
 
   @dek_load_retries 2
 
-  # DEK load failures that clear on retry: the load stalled behind another
-  # loader (a slow KMS call) or kept losing its claim, or KMS throttled it, was
-  # down or could not be reached. Not a crypto fault. A refusal (access denied,
+  # DEK failures that clear on retry: the load stalled behind another loader (a
+  # slow KMS call) or kept losing its claim, or KMS throttled it, was down or
+  # could not be reached, on a load (unwrap) or on the first write that creates
+  # the DEK (`:kms_encrypt_failed`, the wrap). Not a crypto fault. A refusal (access denied,
   # a disabled or missing key), a blob that does not open and any error not
   # listed here are permanent.
   @transient_dek_errors [
     :dek_load_timeout,
     :dek_load_contended,
     :kms_throttled,
-    {:kms_decrypt_failed, :network_error}
+    {:kms_decrypt_failed, :network_error},
+    {:kms_encrypt_failed, :throttled},
+    {:kms_encrypt_failed, :network_error}
   ]
 
   @doc """
-  True for a `get_dek/1` error that a retry can clear (`#{inspect(@transient_dek_errors)}`).
+  True for a `get_dek/1` or `ensure_user_dek/1` error that a retry can clear (`#{inspect(@transient_dek_errors)}`).
   The web layer answers these with a retryable 503, every other DEK error
   with a 500.
   """
