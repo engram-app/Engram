@@ -21,7 +21,7 @@ import { encodePathSegments } from "@/lib/path";
 import { randomUuid } from "@/lib/random-uuid";
 import type { PaddleClientConfig } from "../billing/paddle-checkout";
 import { heldOps } from "../crdt/held-ops";
-import { LIMIT_REASONS, limitMessage, STALE_OP, UNSURE_OP } from "../crdt/op-dispatch";
+import { LIMIT_REASONS, STALE_OP, UNSURE_OP } from "../crdt/op-dispatch";
 import { OP_SAVED } from "../crdt/op-queue-controller";
 import { isUnsentNote } from "../crdt/op-queue-persist";
 import { uuid7 } from "../crdt/uuid7";
@@ -37,7 +37,7 @@ import type { NoteLinkEdge } from "../viewer/wiki-link";
 import { reconcileActiveVault, useActiveVaultId } from "./active-vault";
 import { type UploadResult, uploadAttachment } from "./attachment-transfer";
 import { crdtCreateNote, crdtCreateNoteWithContent, crdtDeleteNote } from "./channel";
-import { ApiError, api, isNotFound, UnsentNoteError } from "./client";
+import { ApiError, api, isNotFound, showUpgrade, UnsentNoteError } from "./client";
 import { CrdtOpError, isNameTaken, isPermanentJoinRefusal, toastJoinRefused } from "./crdt-ops";
 import { withVault } from "./request-vault";
 import { captureVaultListFeatures, pagedTreeEnabled } from "./server-features";
@@ -1362,8 +1362,9 @@ export function useCreateNote() {
 			if (joinRefused(err, t)) {
 				return;
 			}
-			if (err instanceof CrdtOpError && LIMIT_REASONS.has(err.reason)) {
-				notify.error(t(limitMessage(err.reason)));
+			const limit = err instanceof CrdtOpError ? LIMIT_REASONS.get(err.reason) : undefined;
+			if (limit) {
+				showUpgrade(limit);
 			} else if (err instanceof CrdtOpError && err.reason === "disconnected") {
 				notify.error(t("Reconnecting — can't create notes while offline."));
 			} else {
@@ -1416,7 +1417,7 @@ export function useCreateFolder() {
 		},
 		onError: (err) => {
 			if (err instanceof ApiError && err.code === "folder_limit") {
-				notify.error(t("This vault has too many empty folders. Delete some before you add more."));
+				showUpgrade("folders_cap_exceeded");
 			} else if (err instanceof ApiError && err.status === 422) {
 				notify.error(t("That folder name isn't allowed."));
 			} else if (err instanceof ApiError && err.status === 403) {
@@ -1642,6 +1643,7 @@ export interface BillingUsage {
 		// Absent on an older backend. `remaining` is the count the limit is
 		// enforced with. `used` is null here (older plugins need it so).
 		ai_searches?: DailyMeter & { remaining?: number | null };
+		interactions?: DailyMeter & { used: number | null };
 		notes: UsageEntry;
 		index_points?: UsageEntry;
 		// Notes on keyword-only search (the floor tier).

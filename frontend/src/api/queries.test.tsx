@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from "v
 import { noteName } from "../lib/note-name";
 import { syntheticFolderId } from "../viewer/tree/synthesize-folders";
 import { getActiveVaultId, setActiveVaultId } from "./active-vault";
-import { ApiError, api } from "./client";
+import { ApiError, api, setUpgradeHandler } from "./client";
 import { CrdtOpError } from "./crdt-ops";
 import {
 	type Connection,
@@ -1511,7 +1511,9 @@ describe("useCreateNote — optimistic placeholder", () => {
 		expect(crdtCreateNote).toHaveBeenCalledWith(MINTED_ID, "songebobsss.md", { genesis: true });
 	});
 
-	it("surfaces notes_cap_reached without retrying", async () => {
+	it("offers the upgrade at notes_cap_reached without retrying", async () => {
+		const upgrade = vi.fn();
+		setUpgradeHandler(upgrade);
 		crdtCreateNote.mockRejectedValue(new CrdtOpError("notes_cap_reached", "crdt_create"));
 
 		const { result } = renderHook(() => useCreateNote(), { wrapper });
@@ -1519,6 +1521,8 @@ describe("useCreateNote — optimistic placeholder", () => {
 			reason: "notes_cap_reached",
 		});
 		expect(crdtCreateNote).toHaveBeenCalledTimes(1);
+		await waitFor(() => expect(upgrade).toHaveBeenCalledWith("notes_cap_exceeded"));
+		setUpgradeHandler(null);
 	});
 });
 
@@ -2910,10 +2914,7 @@ describe("useFolderNotes", () => {
 });
 
 describe("useCreateFolder refusals", () => {
-	it.each([
-		["folder_limit", /too many empty folders/],
-		["tool_folder", /isn't allowed/],
-	])("a 422 %s says why", async (code, said) => {
+	it.each([["tool_folder", /isn't allowed/]])("a 422 %s says why", async (code, said) => {
 		vi.mocked(toast.error).mockClear();
 		const post = vi
 			.spyOn(api, "post")
@@ -2926,6 +2927,22 @@ describe("useCreateFolder refusals", () => {
 		result.current.mutate({ parent: "" });
 		await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringMatching(said)));
 		post.mockRestore();
+	});
+
+	// #2332: over the plan's folder limit, the shared upgrade dialog says so.
+	it("a 422 folder_limit opens the upgrade dialog", async () => {
+		vi.mocked(toast.error).mockClear();
+		const upgrade = vi.fn();
+		setUpgradeHandler(upgrade);
+		const post = vi
+			.spyOn(api, "post")
+			.mockRejectedValue(new ApiError(422, "refused", undefined, "folder_limit"));
+		const { result } = renderHook(() => useCreateFolder(), { wrapper });
+		result.current.mutate({ parent: "" });
+		await waitFor(() => expect(upgrade).toHaveBeenCalledWith("folders_cap_exceeded"));
+		expect(toast.error).not.toHaveBeenCalled();
+		post.mockRestore();
+		setUpgradeHandler(null);
 	});
 });
 

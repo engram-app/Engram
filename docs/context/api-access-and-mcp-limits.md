@@ -69,7 +69,8 @@ can be warned before the wall. `/billing/usage` reports `interactions`
 
 MCP output never pitches an upgrade or links to checkout: the Anthropic and
 OpenAI app directories bar tools that promote a product. State the limit and
-the reset time only. The REST 402 keeps `upgrade_url`
+the reset time only. The offer is made in the web app instead: its usage
+banner names either daily limit once it is used up. The REST 402 keeps `upgrade_url`
 (`LimitCopy.upgrade_url/0`); `McpErrorEnvelope` drops it. The web app still
 reads `?src=mcp` and `?src=mcp_warn`, because old chats contain those links.
 

@@ -79,6 +79,7 @@ export const LIMIT_REASONS = [
 	"concurrent_devices_exceeded",
 	"device_swap_cooldown",
 	"ai_searches_per_day_exceeded",
+	"interactions_per_day_exceeded",
 	"attachment_must_be_text",
 	"obsidian_connections_exceeded",
 	"account_suspended",

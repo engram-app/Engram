@@ -23,8 +23,8 @@ defmodule Engram.Analytics.ClientEvents do
     "limit_reason" =>
       ~w(notes_cap_exceeded folders_cap_exceeded vaults_cap_exceeded attachments_disabled
       attachments_quota_exceeded file_too_large concurrent_devices_exceeded device_swap_cooldown
-      ai_searches_per_day_exceeded attachment_must_be_text obsidian_connections_exceeded
-      account_suspended no_tier other),
+      ai_searches_per_day_exceeded interactions_per_day_exceeded attachment_must_be_text
+      obsidian_connections_exceeded account_suspended no_tier other),
     "checklist_item" => ~w(vault join_discord install_obsidian_plugin claude chatgpt grok mistral
       open_webui lobechat muse claude_code cursor devin windsurf cline continue opencode
       github_copilot antigravity other_mcp),

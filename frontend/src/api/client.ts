@@ -425,6 +425,12 @@ export class LimitExceededError extends Error {
 	}
 }
 
+/** Open the shared upgrade dialog for a limit, named by its 402 `reason`. For
+ *  a limit that did not arrive as a 402. */
+export function showUpgrade(reason: string): void {
+	upgradeHandler?.(reason);
+}
+
 /** A 402 `limit_exceeded` body as the error every caller expects, opening the
  *  upgrade dialog as it goes. Also for a 402 inside a batch reply's per-item
  *  answer (direct attachment uploads), so both reach the user the same way. */
@@ -436,7 +442,7 @@ export function limitExceeded(body: {
 	upgrade_url?: string | null;
 }): LimitExceededError {
 	const reason = body.reason ?? "unknown";
-	upgradeHandler?.(reason);
+	showUpgrade(reason);
 	return new LimitExceededError(
 		reason,
 		body.limit_key ?? null,

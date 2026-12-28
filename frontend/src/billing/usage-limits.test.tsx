@@ -138,4 +138,36 @@ describe("UsageBanner", () => {
 			),
 		).toBeTruthy();
 	});
+
+	// #2332: an AI app and the plugin spend these, so the web app is where the
+	// person learns of it (an AI reply may not carry an upgrade offer).
+	it.each([
+		[
+			"AI searches",
+			{ ai_searches: { limit: 50, remaining: 0, resets_at: "2999-01-02T00:00:00Z" } },
+			"Daily AI search limit reached",
+		],
+		[
+			"tool calls",
+			{ interactions: { used: 60, limit: 60, resets_at: "2999-01-02T00:00:00Z" } },
+			"Daily tool call limit reached",
+		],
+	])("offers the upgrade once today's %s are used up", async (_name, over, title) => {
+		serve(usage(over));
+		render(<UsageBanner />, { wrapper: Wrapper });
+
+		expect(await screen.findByText(title)).toBeTruthy();
+		expect(screen.getByRole("status").textContent).toMatch(/Upgrade for unlimited/);
+		expect(screen.getByRole("link", { name: "See usage" })).toBeTruthy();
+	});
+
+	it.each([
+		["one is left", 1, "2999-01-02T00:00:00Z"],
+		["the day they belong to is over", 0, "2020-01-02T00:00:00Z"],
+	])("says nothing about AI searches when %s", async (_name, remaining, resets_at) => {
+		serve(usage({ ai_searches: { limit: 50, remaining, resets_at } }));
+		render(<UsageBanner />, { wrapper: Wrapper });
+
+		expect(await screen.findByTestId("usage-banner-ready")).toBeTruthy();
+	});
 });
