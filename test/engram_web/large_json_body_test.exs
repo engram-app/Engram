@@ -43,7 +43,7 @@ defmodule EngramWeb.LargeJsonBodyTest do
     assert conn.body_params["content"] == content
   end
 
-  # Each short string must cost no more heap than Jason's, or this is a 413.
+  # Under Plug's heap cap, so not a 413.
   test "many short strings under the value limit are accepted" do
     rows = List.duplicate("abcde", 99_000)
     assert parse(%{"a" => rows}, authed_opts()).body_params["a"] == rows
@@ -58,6 +58,29 @@ defmodule EngramWeb.LargeJsonBodyTest do
     for {n, opts} <- [{40_000, public_opts()}, {7_000, public_opts()}, {40_000, authed_opts()}] do
       assert_raise Plug.Parsers.ParseError, ~r/too many values/, fn -> parse(maps.(n), opts) end
     end
+  end
+
+  # This plug parses before the rate limit and the token check.
+  test "a spent log budget decodes only small bodies" do
+    alias EngramWeb.Plugs.ClientLogsThrottle
+
+    refuse = fn lines ->
+      conn =
+        :post
+        |> Plug.Test.conn("/api/logs", Jason.encode!(%{"logs" => lines}))
+        |> put_req_header("content-type", "application/json")
+        |> put_req_header("authorization", "Bearer #{Ecto.UUID.generate()}")
+
+      ClientLogsThrottle.mark_spent(conn, Ecto.UUID.generate())
+      ClientLogsThrottle.call(conn, [])
+    end
+
+    line = %{"k" => 1}
+    small = refuse.(List.duplicate(line, 200))
+    large = refuse.(List.duplicate(line, 7_000))
+
+    assert {small.status, length(small.body_params["logs"])} == {200, 200}
+    assert {large.status, large.body_params} == {200, %Plug.Conn.Unfetched{aspect: :body_params}}
   end
 
   test "a dense body that needs far more memory than its size is still refused" do

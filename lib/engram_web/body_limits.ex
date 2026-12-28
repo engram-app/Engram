@@ -58,11 +58,18 @@ defmodule EngramWeb.BodyLimits do
 
   @doc """
   Parser options for the `:authed_api` mount: `max_bytes/0`, marked to parse
-  the bodies `EngramWeb.Plugs.DeferAuthedBody` deferred. Every after-auth
-  parse (the router pipeline, `EngramWeb.Plugs.ClientLogsThrottle`) uses this.
+  the bodies `EngramWeb.Plugs.DeferAuthedBody` deferred.
   """
   @spec authed_parser_opts() :: keyword()
   def authed_parser_opts, do: parser_opts(@max_bytes, @max_json_values) ++ [after_auth: true]
+
+  @doc """
+  Parser options for `EngramWeb.Plugs.ClientLogsThrottle`: a deferred body,
+  but parsed before the rate limit and auth, so the public value limit.
+  """
+  @spec client_logs_parser_opts() :: keyword()
+  def client_logs_parser_opts,
+    do: parser_opts(@max_bytes, @public_json_values) ++ [after_auth: true]
 
   # `pass: ["*/*"]` leaves `application/octet-stream` unread for the raw
   # attachment upload.
