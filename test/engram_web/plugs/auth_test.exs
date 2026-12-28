@@ -442,6 +442,20 @@ defmodule EngramWeb.Plugs.AuthTest do
       assert Engram.Repo.reload!(user, skip_tenant_check: true).external_id == "clerk_victim"
     end
 
+    # #2893. 401, not the 403 conflict: the session itself is over.
+    @tag capture_log: true
+    test "401s a Clerk JWT that outlived its deleted account, and creates no user" do
+      Engram.Accounts.DeletedIdentities.record!("clerk_deleted")
+
+      conn = clerk_conn("clerk_deleted", "deleted@test.com")
+
+      assert conn.status == 401
+      assert conn.halted
+
+      assert {:error, :user_not_found} =
+               Engram.Accounts.find_by_external_id("clerk_deleted")
+    end
+
     # Was a 500: the normalized-email unique violation came back as a raw
     # changeset and format_reason/1 had no clause for it.
     @tag capture_log: true

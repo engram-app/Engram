@@ -26,6 +26,7 @@ defmodule Engram.Auth.Clerk.Webhook do
   """
 
   alias Engram.Accounts
+  alias Engram.Accounts.DeletedIdentities
   alias Engram.Accounts.Lifecycle
   alias Engram.Auth.Clerk.UserPayload
   alias Engram.Auth.EmailNormalizer
@@ -78,7 +79,13 @@ defmodule Engram.Auth.Clerk.Webhook do
   # retries one message 8 times over about 27 hours, so a non-2xx would only
   # help if ops acted inside that window, and the error line is what tells ops
   # to act either way. It acks, logs, and leaves the user soft-deleted.
+  #
+  # The id is blocked first, and also when no user has it yet: a request or a
+  # `user.created` delivery still in flight must not create one after this
+  # (`DeletedIdentities`).
   defp handle_user_deleted(%{"id" => clerk_id}) when is_binary(clerk_id) do
+    _ = DeletedIdentities.record!(clerk_id)
+
     case Accounts.find_by_external_id(clerk_id) do
       {:ok, user} -> purge_deleted_user(user)
       {:error, :user_not_found} -> :ok

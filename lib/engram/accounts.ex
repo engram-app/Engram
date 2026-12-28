@@ -5,7 +5,7 @@ defmodule Engram.Accounts do
 
   import Ecto.Query
   alias Bcrypt
-  alias Engram.Accounts.{ApiKey, Lifecycle, User}
+  alias Engram.Accounts.{ApiKey, DeletedIdentities, Lifecycle, User}
 
   alias Engram.Auth.{
     DeviceFlow,
@@ -127,47 +127,61 @@ defmodule Engram.Accounts do
   another account is refused by `users_normalized_email_index`:
   `{:error, :account_conflict}`. The auth plug answers both conflicts 403.
 
+  An id whose account was just deleted gets no user, new or linked:
+  `{:error, :account_deleted}` (`Engram.Accounts.DeletedIdentities`).
+
   Consequence: a Clerk instance swap mints new ids for every user, so existing
   rows need an explicit `external_id` migration; sign-in will not relink them.
   """
   def find_or_create_by_external_id(external_id, attrs, retries \\ 1)
 
-  def find_or_create_by_external_id(external_id, %{email: email} = attrs, retries) do
+  def find_or_create_by_external_id(external_id, %{email: _} = attrs, retries) do
     case Repo.one(from(u in User, where: u.external_id == ^external_id), skip_tenant_check: true) do
       %User{} = user ->
         {:ok, user}
 
       nil ->
-        verified? = Map.get(attrs, :email_verified) == true
+        # Before the email lookup, or a person who signed up again would get
+        # their old token reported as an account conflict. The check that holds
+        # against a racing delete is the one around each write below.
+        if DeletedIdentities.deleted?(external_id),
+          do: {:error, :account_deleted},
+          else: link_or_insert_user(external_id, attrs, retries)
+    end
+  end
 
-        case Repo.one(where_email(User, email), skip_tenant_check: true) do
-          # Linking hands the row, and its vaults, to this identity, so the
-          # provider must vouch for the address: `email_verified: true` (the
-          # Clerk JWT claim, or the webhook's verified primary email).
-          %User{external_id: nil} when not verified? ->
-            {:error, :email_unverified}
+  defp link_or_insert_user(external_id, %{email: email} = attrs, retries) do
+    verified? = Map.get(attrs, :email_verified) == true
 
-          %User{external_id: nil} = user ->
-            user
-            |> Ecto.Changeset.change(%{external_id: external_id})
-            |> Repo.update(skip_tenant_check: true)
+    case Repo.one(where_email(User, email), skip_tenant_check: true) do
+      # Linking hands the row, and its vaults, to this identity, so the
+      # provider must vouch for the address: `email_verified: true` (the
+      # Clerk JWT claim, or the webhook's verified primary email).
+      %User{external_id: nil} when not verified? ->
+        {:error, :email_unverified}
 
-          %User{} = user ->
-            require Logger
+      %User{external_id: nil} = user ->
+        DeletedIdentities.unless_deleted(external_id, fn ->
+          user
+          |> Ecto.Changeset.change(%{external_id: external_id})
+          |> Repo.update(skip_tenant_check: true)
+        end)
 
-            Logger.warning(
-              "Clerk external_id conflict: email already bound to another Clerk user; refusing relink",
-              Metadata.with_category(:warning, :auth,
-                user_id: user.id,
-                clerk_user_id: external_id
-              )
-            )
+      %User{} = user ->
+        require Logger
 
-            {:error, :external_id_conflict}
+        Logger.warning(
+          "Clerk external_id conflict: email already bound to another Clerk user; refusing relink",
+          Metadata.with_category(:warning, :auth,
+            user_id: user.id,
+            clerk_user_id: external_id
+          )
+        )
 
-          nil ->
-            insert_new_user(external_id, email, retries)
-        end
+        {:error, :external_id_conflict}
+
+      nil ->
+        insert_new_user(external_id, email, retries)
     end
   end
 
@@ -176,19 +190,25 @@ defmodule Engram.Accounts do
   # cannot be interleaved deterministically through the public function.
   @doc false
   def insert_new_user(external_id, email, retries) do
-    %User{}
-    |> Ecto.Changeset.change(%{
-      external_id: external_id,
-      email: email,
-      normalized_email: EmailNormalizer.normalize(email)
-    })
-    |> Ecto.Changeset.unique_constraint(:email, name: :users_email_lower_index)
-    |> Ecto.Changeset.unique_constraint(:external_id, name: :users_clerk_id_index)
-    |> Ecto.Changeset.unique_constraint(:normalized_email, name: :users_normalized_email_index)
-    |> Repo.insert(skip_tenant_check: true)
-    |> case do
+    changeset =
+      %User{}
+      |> Ecto.Changeset.change(%{
+        external_id: external_id,
+        email: email,
+        normalized_email: EmailNormalizer.normalize(email)
+      })
+      |> Ecto.Changeset.unique_constraint(:email, name: :users_email_lower_index)
+      |> Ecto.Changeset.unique_constraint(:external_id, name: :users_clerk_id_index)
+      |> Ecto.Changeset.unique_constraint(:normalized_email, name: :users_normalized_email_index)
+
+    insert = fn -> Repo.insert(changeset, skip_tenant_check: true) end
+
+    case DeletedIdentities.unless_deleted(external_id, insert) do
       {:ok, user} ->
         {:ok, user}
+
+      {:error, :account_deleted} = refused ->
+        refused
 
       # Any unique violation may be a concurrent insert of this same user (the
       # webhook vs the first request) winning, and Postgres reports whichever

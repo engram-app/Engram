@@ -14,6 +14,7 @@ defmodule Engram.Accounts.Lifecycle do
   import Ecto.Query
 
   alias Engram.Accounts
+  alias Engram.Accounts.DeletedIdentities
   alias Engram.Accounts.Export
   alias Engram.Accounts.Export.Store
   alias Engram.Accounts.User
@@ -280,6 +281,9 @@ defmodule Engram.Accounts.Lifecycle do
     case Repo.with_tenant(
            user.id,
            fn ->
+             # First: `DeletedIdentities` takes its lock before any row lock.
+             blocked_until = user.external_id && DeletedIdentities.record!(user.external_id)
+
              Repo.delete_all(from(v in Engram.Vaults.Vault, where: v.user_id == ^user.id))
 
              # No `usage_buckets` purge any more: the AI search budget moved out
@@ -299,7 +303,8 @@ defmodule Engram.Accounts.Lifecycle do
                {1, _} ->
                  _ = enqueue_vector_purge!(user.id)
                  _ = enqueue_export_purge!(exports_left)
-                 enqueue_owed_jobs!(user, paddle_retry)
+                 _ = enqueue_owed_jobs!(user, paddle_retry)
+                 blocked_until
 
                {0, _} ->
                  Repo.rollback(:already_deleted)
@@ -314,7 +319,7 @@ defmodule Engram.Accounts.Lifecycle do
 
         :ok
 
-      {:ok, _} ->
+      {:ok, blocked_until} ->
         Accounts.evict_user(user.id)
 
         :telemetry.execute(
@@ -331,7 +336,11 @@ defmodule Engram.Accounts.Lifecycle do
         # Step 5: Clerk delete (saas only). Best-effort; Clerk row may
         # outlive ours. Future Clerk webhooks find_by_external_id →
         # :user_not_found → :ok.
-        _ = delete_clerk_identity(user)
+        # When Clerk kept the user, its owner signs in with the same id, so
+        # that id is blocked only while tokens already issued live. Not when
+        # Clerk itself told us the user is gone.
+        if delete_clerk_identity(user) == :error and reason != :clerk,
+          do: DeletedIdentities.shorten(user.external_id, blocked_until)
 
         _ = Engram.Feedback.capture_delete_reason(profile)
 
