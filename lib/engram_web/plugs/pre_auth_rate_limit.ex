@@ -114,5 +114,11 @@ defmodule EngramWeb.Plugs.PreAuthRateLimit do
   defp ip_key(conn),
     do: "preauth:#{family(conn)}:ip:#{EngramWeb.RemoteIp.rate_limit_key(conn)}"
 
-  defp family(conn), do: conn.path_info |> Enum.take(2) |> Enum.join("/")
+  defp family(conn) do
+    conn
+    |> EngramWeb.RequestMeta.matched_route()
+    |> String.split("/", trim: true)
+    |> Enum.take(2)
+    |> Enum.join("/")
+  end
 end
