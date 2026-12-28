@@ -12,9 +12,11 @@ defmodule Engram.Workers.AttachmentBlobGC do
   `storage_key`, and no live row references that key. The window: the
   owner's trash retention (`Engram.Billing.trash_retention_days/1`, #609)
   for a row an undoable delete stamped (`delete_op_id`), since a restore can
-  bring it back until then; a day (`Trash.plain_attachment_cutoff/1`) for every other tombstone (plugin
-  and REST deletes), which nothing can restore, so holding its bytes longer
-  would only cost storage. Per vault and batch,
+  bring it back until then; a day (`Trash.plain_attachment_cutoff/1`) for
+  every other tombstone (plugin and REST deletes). Those can be restored for
+  that day from the web Trash page (`Engram.Folders.restore_item/4`, which
+  shows and refuses by the same cutoff), so shortening it takes restores away
+  from users. Per vault and batch,
   in three phases so no transaction is held across S3 and no crash orphans
   a blob:
 
