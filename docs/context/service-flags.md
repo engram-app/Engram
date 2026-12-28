@@ -110,7 +110,9 @@ or file: a folder holding one stays. Always `dry_run` first.
 `new_access_email` (boolean, default OFF, flags-only) emails a user when a
 device is linked or an API key is created (`Engram.Workers.NewAccessEmail`),
 and adds the time to the "app is connected" email, which goes out either way.
-Token refreshes and an app connected in the last 30 days send nothing. Off,
+Token refreshes and an app connected in the last 30 days send nothing. A daily
+cap per user limits the device and key emails (`@per_day` in the worker); access
+beyond it shares one email up to an hour later. Off,
 nothing is queued, and a job already queued sends nothing. The engram-infra
 `service_flags/schema.json` needs the property first.
 

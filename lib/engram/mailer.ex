@@ -14,6 +14,7 @@ defmodule Engram.Mailer do
   - `send_legal_notice/3`
   - `send_connected/4`
   - `send_new_access/5`
+  - `send_more_access/2`
   - `send_plugin_update/3`
   - `send_plan_ended/2`
   - `send_export_ready/3`
@@ -277,15 +278,46 @@ defmodule Engram.Mailer do
     l = I18n.locale_for(user)
     {subject, what} = new_access_copy(l, kind, UntrustedName.clean(name), utc_time(l, at))
 
-    body = """
+    ask =
+      t(
+        l,
+        "If this was you, you do not need to do anything. If it was not, remove it in your connections now."
+      )
+
+    render_and_deliver(email, subject, access_body(l, user, what, ask), l, opts)
+  end
+
+  @doc """
+  Tells a user that more devices or API keys were added than get an email each
+  (`Engram.Workers.NewAccessEmail`), with the page that lists them.
+  """
+  def send_more_access(%User{email: email} = user, opts \\ []) do
+    l = I18n.locale_for(user)
+
+    what =
+      t(
+        l,
+        "More devices or API keys were added to your Engram account. This one email covers several, because there were many."
+      )
+
+    ask =
+      t(
+        l,
+        "If this was you, you do not need to do anything. If it was not, remove them in your connections now."
+      )
+
+    subject = I18n.t(l, "More devices or API keys were added to your Engram account")
+    render_and_deliver(email, subject, access_body(l, user, what, ask), l, opts)
+  end
+
+  defp access_body(l, user, what, ask) do
+    """
     <mj-text>#{greeting(l, user)}</mj-text>
     <mj-text>#{what}</mj-text>
-    <mj-text>#{t(l, "If this was you, you do not need to do anything. If it was not, remove it in your connections now.")}</mj-text>
+    <mj-text>#{ask}</mj-text>
     #{button(EngramWeb.FrontendUrl.url("/#settings/connections"), t(l, "Review your connections"))}
     <mj-text>#{t(l, "The Engram team")}</mj-text>
     """
-
-    render_and_deliver(email, subject, body, l, opts)
   end
 
   defp new_access_copy(l, "device", nil, time) do

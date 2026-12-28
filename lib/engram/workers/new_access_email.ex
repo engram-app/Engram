@@ -8,6 +8,10 @@ defmodule Engram.Workers.NewAccessEmail do
   skipped because "a device of that name" is known: whoever links the device
   chooses the name, so that would let them silence the warning.
 
+  A user gets at most `@per_day` of these a day, because all outgoing mail
+  shares one pace. Access added beyond that is not silent: it shares one more
+  email, sent within about an hour (`"more"`), so at most one an hour.
+
   The job holds ids only. The name is read when it runs, so a key's name never
   sits in the job table; if the row is gone by then, the email goes out without
   the name. Behind the `new_access_email` flag, default OFF
@@ -22,12 +26,16 @@ defmodule Engram.Workers.NewAccessEmail do
   alias Engram.Accounts.ApiKey
   alias Engram.Accounts.User
   alias Engram.Auth.DeviceRefreshToken
-  alias Engram.Logger.Metadata
+  alias Engram.Jobs
   alias Engram.Mailer
   alias Engram.Repo
   alias Engram.ServiceConfig
+  alias EngramWeb.RateLimiter
 
-  require Logger
+  # Emails of their own per user and UTC day; the rest share one (`"more"`).
+  @per_day 20
+  @day_ms :timer.hours(24)
+  @more_delay_s 3600
 
   @type kind :: :device | :api_key
 
@@ -46,19 +54,22 @@ defmodule Engram.Workers.NewAccessEmail do
     do: Repo.after_commit(fn -> enqueue(user_id, kind, id) end)
 
   defp enqueue(user_id, kind, id) do
-    _ = if sending?(), do: Oban.insert!(new(%{user_id: user_id, kind: kind, id: id}))
-    :ok
-  catch
-    failure, reason ->
-      Logger.error(
-        "new_access_announce_failed",
-        Metadata.with_category(:error, :auth,
-          kind: failure,
-          reason: Metadata.safe_reason(reason)
-        )
-      )
+    Jobs.never_fail("new_access_announce_failed", fn ->
+      if sending?(), do: user_id |> job(kind, id) |> Oban.insert!()
+    end)
+  end
 
-      :ok
+  defp job(user_id, kind, id) do
+    case RateLimiter.hit("new_access_email:#{user_id}", @day_ms, @per_day, :email) do
+      {:allow, _} ->
+        new(%{user_id: user_id, kind: kind, id: id})
+
+      {:deny, _} ->
+        new(%{user_id: user_id, kind: "more"},
+          schedule_in: @more_delay_s,
+          unique: Jobs.unique({__MODULE__, :more})
+        )
+    end
   end
 
   # One send: the pacer's wait plus the HTTP retries.
@@ -66,18 +77,23 @@ defmodule Engram.Workers.NewAccessEmail do
   def timeout(_job), do: :timer.minutes(2)
 
   @impl Oban.Worker
-  def perform(%Oban.Job{args: %{"user_id" => user_id, "kind" => kind, "id" => id}} = job) do
+  def perform(%Oban.Job{args: %{"user_id" => user_id} = args} = job) do
     with true <- sending?(),
          %User{deleted_at: nil, email: email} = user when is_binary(email) <-
            Accounts.get_user_uncached(user_id) do
-      user
-      |> Mailer.send_new_access(kind, name(kind, user_id, id), at(job),
-        idempotency_key: "new-access-#{kind}-#{id}"
-      )
-      |> Mailer.job_result(job)
+      user |> send_email(args, job) |> Mailer.job_result(job)
     else
       _ -> :ok
     end
+  end
+
+  defp send_email(user, %{"kind" => "more"}, job),
+    do: Mailer.send_more_access(user, idempotency_key: "new-access-more-#{job.id}")
+
+  defp send_email(user, %{"kind" => kind, "id" => id}, job) do
+    Mailer.send_new_access(user, kind, name(kind, user.id, id), at(job),
+      idempotency_key: "new-access-#{kind}-#{id}"
+    )
   end
 
   @doc "When the access began: when its job was queued."

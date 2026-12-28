@@ -185,6 +185,62 @@ defmodule Engram.Workers.NewAccessEmailTest do
     assert :ok = NewAccessEmail.perform(job)
   end
 
+  describe "many in one day" do
+    setup ctx do
+      flag_on()
+      # A fresh window: the count starts over at midnight UTC.
+      EngramWeb.RateLimiter.reset_buckets!(5_000)
+      for i <- 1..30, do: {:ok, _, _} = Accounts.create_api_key(ctx.user, "k#{i}")
+      {summaries, single} = Enum.split_with(jobs(), &(&1.args["kind"] == "more"))
+      %{summaries: summaries, single: single}
+    end
+
+    test "one account's emails are capped, the rest share one later email", ctx do
+      assert length(ctx.single) == 20
+      assert Enum.all?(ctx.single, &(&1.state == "available"))
+
+      assert [%{state: "scheduled", args: args} = summary] = ctx.summaries
+      assert args == %{"user_id" => ctx.user.id, "kind" => "more"}
+      assert_in_delta DateTime.diff(summary.scheduled_at, DateTime.utc_now()), 3600, 60
+    end
+
+    test "the shared email says more was added and where to remove it", ctx do
+      assert [summary] = ctx.summaries
+      parent = self()
+
+      expect(Engram.Email.ProviderMock, :send, fn "u@example.com", subject, html, opts ->
+        send(parent, {:sent, subject, html, opts})
+        :ok
+      end)
+
+      assert :ok = NewAccessEmail.perform(summary)
+      assert_received {:sent, subject, html, opts}
+      assert subject == "More devices or API keys were added to your Engram account"
+      assert html =~ "More devices or API keys were added to your Engram account."
+      assert html =~ ~s(href="https://app.example.test/#settings/connections")
+      assert opts[:idempotency_key] == "new-access-more-#{summary.id}"
+    end
+
+    # Oban marks it `executing` first; access added from then on needs its own.
+    test "access added after the shared email started gets another one", ctx do
+      assert [summary] = ctx.summaries
+      summary |> Ecto.Changeset.change(state: "executing") |> Repo.update!()
+      {:ok, _, _} = Accounts.create_api_key(ctx.user, "later")
+      assert [%{args: %{"kind" => "more"}, id: id}] = jobs() -- ctx.single
+      assert id != summary.id
+    end
+
+    test "another account is still told at once", ctx do
+      other = insert(:user, email: "o@example.com")
+      {:ok, _, key} = Accounts.create_api_key(other, "first")
+
+      assert [%{args: %{"kind" => "api_key", "id" => id}}] =
+               jobs() -- (ctx.single ++ ctx.summaries)
+
+      assert id == key.id
+    end
+  end
+
   describe "inside a transaction" do
     test "queued once it commits, not before", ctx do
       flag_on()
