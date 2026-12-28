@@ -308,3 +308,10 @@
 # cache trigger re-created to name them.
 20261228110000 ALTER TABLE public.vaults
 20261228110000 CREATE TRIGGER vaults_cache_notify_1 on public.vaults
+
+# create_deleted_clerk_ids_expand: a table with a text key, no foreign key and
+# no RLS, then one index.
+20261228130000 CREATE TABLE public.deleted_clerk_ids
+20261228130000 CREATE INDEX public.deleted_clerk_ids_pkey
+20261228130000 CREATE INDEX public.deleted_clerk_ids_expires_at
+20261228130000 GRANT -
