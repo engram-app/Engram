@@ -31,7 +31,7 @@ defmodule Engram.Trash.Items do
         }
 
   @doc "Rows per page when the caller asks for none."
-  @spec page_default() :: pos_integer()
+  @spec page_default() :: 50
   def page_default, do: @page_default
 
   @doc """

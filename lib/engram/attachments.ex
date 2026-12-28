@@ -2988,7 +2988,7 @@ defmodule Engram.Attachments do
                              vault_id deleted_at folder_ref_id folder_ref_stamp name_ciphertext name_nonce name_stamp)a
 
   @doc "The columns `decrypt_tree_rows/3` needs of a row."
-  @spec tree_fields() :: [atom()]
+  @spec tree_fields() :: [atom(), ...]
   def tree_fields, do: @tree_attachment_fields
 
   # Returns the raw rows alongside the decrypted metas so a caller can tell
