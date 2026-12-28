@@ -92,6 +92,9 @@ defmodule Engram.SkipTenantCheckInventoryTest do
     "engram/oauth.ex" => 21,
     "engram/oauth/cimd.ex" => 3,
     "engram/oauth/cimd/jwks_cache.ex" => 2,
+    # Reuse kill diagnosis (#2299): successors of one locked refresh-token row,
+    # by family and parent id, before any user context, as in oauth.ex.
+    "engram/oauth/reuse_facts.ex" => 1,
     "engram/onboarding.ex" => 2,
     # TenancyGuard's behavioural probe. The one site in this inventory where
     # the keyword is an accurate DECLARATION rather than a concession: the

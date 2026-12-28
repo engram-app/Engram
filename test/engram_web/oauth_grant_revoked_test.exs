@@ -211,6 +211,24 @@ defmodule EngramWeb.OAuthGrantRevokedTest do
       props = assert_one("refresh_reuse", family_id, user)
       assert props["client_agent"] == "codex"
       assert props["families"] == 1
+      # #2299: the facts of the kill's log line.
+      assert props["client_version"] == "0.163"
+      assert props["successor"] == "unused"
+      assert props["ip_matched"] == "true"
+      assert props["used_seconds_ago"] in 120..180
+    end
+
+    test "the counter gets no version, time or other new label", %{client: client, user: user} do
+      {rt1, _family_id} = grant(client, user)
+      assert refresh(client, rt1).status == 200
+      age_consumed(rt1, 120)
+      ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :oauth, :family_revoked]])
+
+      assert_invalid_grant(refresh(client, rt1))
+
+      assert_receive {[:engram, :oauth, :family_revoked], ^ref, %{count: 1}, tags}
+      assert tags == %{reason: :refresh_reuse, client_agent: "codex"}
+      :telemetry.detach(ref)
     end
 
     test "a used token of an already-ended family", %{client: client, user: user} do

@@ -120,6 +120,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - Gating a Phoenix **channel** on onboarding/billing, or a paywalled account is syncing anyway (`RequireOnboarding` is a Plug and never runs on a socket; `user:` must stay UNGATED) → `docs/context/onboarding-gate-is-http-only.md`
 - A test asserting paywall/tier/onboarding behavior passes but shouldn't (`config/runtime.exs` clobbers `billing_enabled` to false for the whole suite) → `docs/context/onboarding-gate-is-http-only.md`
 - OAuth 2.1 + DCR on `/api/mcp` — wire flow, endpoints, token model, scopes → `docs/context/mcp-oauth.md`
+- An `oauth_refresh_reuse` line or a killed OAuth grant: lost reply, two processes or a stolen copy (`successor`, `ip_matched`, `used_seconds_ago`) → `docs/context/mcp-oauth.md`
 - Codex MCP connections die and retry a dead refresh token forever, or the OAuth refresh-loop alert fires on one family kill (Codex <= 0.163 race; alert on families killed, not rejections) → `docs/context/mcp-oauth.md`
 - OAuth discovery advertises a `:80` port, or an MCP client can't reach the auth server behind edge-terminated TLS → `docs/context/oauth-discovery-urls-behind-edge-tls.md`
 - What the MCP conformance suite does and does not prove (green means a lenient client coped; CIMD coverage is one vendor's document; OAuth stage runs on staging only) → `docs/context/mcp-conformance-suite-limits.md`

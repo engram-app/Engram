@@ -19,7 +19,7 @@ defmodule Engram.OAuth do
   alias Engram.Jobs
   alias Engram.Logger.Metadata
   alias Engram.Maintenance.Prune
-  alias Engram.OAuth.{AuthorizationCode, Cimd, Client, RefreshToken}
+  alias Engram.OAuth.{AuthorizationCode, Cimd, Client, RefreshToken, ReuseFacts}
   alias Engram.Repo
 
   require Logger
@@ -857,51 +857,42 @@ defmodule Engram.OAuth do
   # What the client is told. Its side effects are `report/3`'s.
   defp answer({:ok, response}), do: {:ok, response}
   defp answer({:ok, response, {:grace, _ip_matched}}), do: {:ok, response}
-  defp answer({:error, :refresh_token_reuse}), do: grant_error(:refresh_token_reuse)
-
-  defp answer({:error, killed}) when killed in [:revoked_after_use, :superseded_reuse],
-    do: grant_error(:refresh_token_revoked)
-
+  defp answer({:killed, :refresh_reuse, _facts}), do: grant_error(:refresh_token_reuse)
+  defp answer({:killed, _cause, _facts}), do: grant_error(:refresh_token_revoked)
   defp answer({:error, reason}), do: grant_error(reason)
 
   defp report({:ok, _response, {:grace, ip_matched}}, rt, _ua),
     do: log_reuse(rt, within_grace: true, ip_matched: ip_matched)
 
-  defp report({:error, :refresh_token_reuse}, rt, ua),
-    do: log_reuse(rt, within_grace: false, killed: :refresh_reuse, user_agent: ua)
-
-  defp report({:error, :revoked_after_use}, rt, ua) do
+  defp report({:killed, cause, facts}, rt, ua) do
     log_reuse(rt,
       within_grace: false,
-      reason: "family_revoked",
-      killed: :revoked_after_use,
-      user_agent: ua
-    )
-  end
-
-  defp report({:error, :superseded_reuse}, rt, ua) do
-    log_reuse(rt,
-      within_grace: false,
-      reason: "superseded_reuse",
-      killed: :superseded_reuse,
+      reason: logged_reason(cause),
+      killed: cause,
+      facts: facts,
       user_agent: ua
     )
   end
 
   defp report(_outcome, _rt, _ua), do: :ok
 
+  defp logged_reason(:refresh_reuse), do: nil
+  defp logged_reason(:revoked_after_use), do: "family_revoked"
+  defp logged_reason(:superseded_reuse), do: "superseded_reuse"
+
   # Revoked first, even when also consumed: Disconnect, RFC 7009 or an
   # earlier replay. Each revokes every row of the family, consumed ones
   # included, so a disconnected client presenting its old token lands here.
   # Answered as revoked; logged as reuse only when this presentation is what
-  # revokes the family (`refuse_revoked/1`). Liveness is family-wide
+  # revokes the family (`refuse_revoked/3`). Liveness is family-wide
   # (`family_unrevoked/1`), so a family with any revoked row mints nothing,
   # whichever of its rows was marked: one read just before a family revoke,
   # or one a release that revoked a single row left unmarked.
-  defp decide({%RefreshToken{revoked_at: %DateTime{}} = rt, family_live}, _ip),
-    do: refuse_revoked(rt, family_live)
+  defp decide({%RefreshToken{revoked_at: %DateTime{}} = rt, family_live}, ip),
+    do: refuse_revoked(rt, family_live, ip)
 
-  defp decide({%RefreshToken{} = rt, false = _family_live}, _ip), do: refuse_revoked(rt, false)
+  defp decide({%RefreshToken{} = rt, false = _family_live}, ip),
+    do: refuse_revoked(rt, false, ip)
 
   # Consumed, in a live family: a replay. Inside the grace window it may be a
   # lost rotation response (`grace_reissue/2`); otherwise it is reuse.
@@ -910,11 +901,11 @@ defmodule Engram.OAuth do
       with_user(rt, fn user ->
         case grace_reissue(rt, user, ip) do
           {:ok, response, ip_matched} -> {:ok, response, {:grace, ip_matched}}
-          :not_eligible -> refuse_reuse(rt)
+          :not_eligible -> refuse_reuse(rt, ip)
         end
       end)
     else
-      refuse_reuse(rt)
+      refuse_reuse(rt, ip)
     end
   end
 
@@ -937,9 +928,10 @@ defmodule Engram.OAuth do
     end
   end
 
-  defp refuse_reuse(rt) do
+  defp refuse_reuse(rt, ip) do
+    facts = ReuseFacts.read(rt, ip)
     _ = revoke_family(rt.family_id, :refresh_reuse)
-    {:error, :refresh_token_reuse}
+    {:killed, :refresh_reuse, facts}
   end
 
   # The token's user, loaded before anything is written, for both minting
@@ -964,13 +956,17 @@ defmodule Engram.OAuth do
   # of killed connections (2026-10-24 triage). Once the family is dead
   # (Disconnect, RFC 7009, an earlier replay), presenting any of its tokens
   # changes nothing and is not logged again.
-  defp refuse_revoked(rt, family_live) do
+  #
+  # Only the revoke tells whether this was a kill, and clients retry dead
+  # tokens forever, so the facts are read after it, on a kill only. The revoke
+  # writes `revoked_at` alone, which they do not use.
+  defp refuse_revoked(rt, family_live, ip) do
     cause = if rt.consumed_at, do: :revoked_after_use, else: :superseded_reuse
     killed = revoke_family(rt.family_id, cause) != []
 
     cond do
-      killed and rt.consumed_at -> {:error, :revoked_after_use}
-      killed and family_live -> {:error, :superseded_reuse}
+      killed and rt.consumed_at -> {:killed, cause, ReuseFacts.read(rt, ip)}
+      killed and family_live -> {:killed, cause, ReuseFacts.read(rt, ip)}
       true -> {:error, :refresh_token_revoked}
     end
   end
@@ -1239,11 +1235,14 @@ defmodule Engram.OAuth do
       client: family
     })
 
+    kill_facts = kill_facts(opts, family)
+
     # Strings: the text formatter drops `false` metadata entirely.
     metadata =
       [within_grace: to_string(within_grace), client_id: rt.client_id, family_id: rt.family_id] ++
         if(within_grace, do: [ip_matched: to_string(Keyword.fetch!(opts, :ip_matched))], else: []) ++
-        if(opts[:reason], do: [reason: opts[:reason]], else: [])
+        if(opts[:reason], do: [reason: opts[:reason]], else: []) ++
+        Map.to_list(kill_facts)
 
     Logger.warning(
       if(within_grace, do: "oauth_refresh_grace_reissue", else: "oauth_refresh_reuse"),
@@ -1251,8 +1250,27 @@ defmodule Engram.OAuth do
     )
 
     if opts[:killed],
-      do:
-        emit_family_revoked(opts[:killed], {rt.user_id, rt.family_id}, family, opts[:user_agent])
+      do: emit_family_revoked(opts[:killed], {rt.user_id, rt.family_id}, family, kill_facts)
+  end
+
+  # What a kill logs and its `mcp_oauth_grant_revoked` carries (#2299). The
+  # User-Agent is client text: only a known agent label and a digits-only
+  # `major.minor` leave here. A grace re-issue kills nothing: none.
+  defp kill_facts(opts, family) do
+    case opts[:facts] do
+      nil ->
+        %{}
+
+      facts ->
+        ua = opts[:user_agent]
+
+        facts
+        |> Map.reject(fn {_key, value} -> is_nil(value) end)
+        |> Map.merge(%{
+          client_agent: McpClient.agent(ua, family),
+          client_version: McpClient.version(nil, ua) || "unknown"
+        })
+    end
   end
 
   @typedoc "Why reuse detection killed a family: the `reason` tag of `family_revoked`."
@@ -1270,26 +1288,26 @@ defmodule Engram.OAuth do
   # `kill_reason()`. PromEx: `engram_prom_ex_oauth_family_revoked_total`.
   # Runs from an after-commit callback (`report/3`, `check_unconsumed/2`),
   # so it also emits that grant's `mcp_oauth_grant_revoked` (cause = the
-  # kill reason) under the queue's rescue.
+  # kill reason) under the queue's rescue, with all of `props`. Only
+  # `client_agent` of them tags the counter: the others would add series.
   @spec emit_family_revoked(
           kill_reason(),
           {Ecto.UUID.t(), Ecto.UUID.t()},
           String.t(),
-          String.t() | nil
+          %{required(:client_agent) => String.t(), optional(atom()) => term()}
         ) :: :ok
-  defp emit_family_revoked(reason, {user_id, family_id}, family, user_agent) do
-    agent = McpClient.agent(user_agent, family)
-
+  defp emit_family_revoked(reason, {user_id, family_id}, family, props) do
     :telemetry.execute([:engram, :oauth, :family_revoked], %{count: 1}, %{
       reason: reason,
-      client_agent: agent
+      client_agent: props.client_agent
     })
 
-    track_grant_revoked(user_id, family_id, reason, %{
-      client: family,
-      client_agent: agent,
-      families: 1
-    })
+    track_grant_revoked(
+      user_id,
+      family_id,
+      reason,
+      Map.merge(props, %{client: family, families: 1})
+    )
   end
 
   @typedoc """
@@ -1432,14 +1450,13 @@ defmodule Engram.OAuth do
     end
   end
 
-  defp emit_code_replay_kill(code, user_agent),
-    do:
-      emit_family_revoked(
-        :code_replay,
-        {code.user_id, code.id},
-        client_family(code.client_id),
-        user_agent
-      )
+  defp emit_code_replay_kill(code, user_agent) do
+    family = client_family(code.client_id)
+
+    emit_family_revoked(:code_replay, {code.user_id, code.id}, family, %{
+      client_agent: McpClient.agent(user_agent, family)
+    })
+  end
 
   # The `McpClient` family of an internal client id, for labels. Keyed by
   # client id, before any user context: no tenant to scope to.
