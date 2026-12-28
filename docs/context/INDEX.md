@@ -248,3 +248,4 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - Adding/reading a WebSocket metric, or a socket panel reads No data (`EngramWeb.Telemetry.metrics/0` never reaches Prometheus; Phoenix encodes a broadcast once per serializer; ChannelTest bypasses the serializer) → `docs/context/websocket-metrics.md`
 - Who pulls how many bytes, per account reply bytes, egress per user, the `egress_heavy_account` alert, wire vs uncompressed bytes, `EgressMeter.put_body_bytes` for a compressing plug → `docs/context/egress-per-account.md`
 - A user stuck on a plugin below the floor (426 retry loop, who is due the update email, `plugin_refusals`, `plugin_update_email`) → `Engram.PluginRefusals` moduledoc, flag in `docs/context/service-flags.md`
+- A deleted account coming back empty, or a sign-in answered 401 `account_deleted` (`deleted_clerk_ids`, how long an id stays blocked) → `Engram.Accounts.DeletedIdentities` moduledoc

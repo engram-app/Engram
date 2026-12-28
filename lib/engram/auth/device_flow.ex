@@ -8,9 +8,11 @@ defmodule Engram.Auth.DeviceFlow do
   import Ecto.Query
 
   alias Engram.{Accounts, Vaults}
+  alias Engram.Accounts.User
   alias Engram.Auth.{DeviceAuthorization, DeviceRefreshToken, RefreshLeeway}
   alias Engram.Crypto.OneTimeToken
   alias Engram.Repo
+  alias Engram.Workers.NewAccessEmail
 
   require Logger
 
@@ -269,8 +271,7 @@ defmodule Engram.Auth.DeviceFlow do
 
     query =
       from(da in DeviceAuthorization,
-        where: da.device_code == ^device_code and da.expires_at > ^now,
-        preload: [:user]
+        where: da.device_code == ^device_code and da.expires_at > ^now
       )
 
     case Repo.one(query, skip_tenant_check: true) do
@@ -280,7 +281,7 @@ defmodule Engram.Auth.DeviceFlow do
       %{status: "pending"} ->
         {:error, :authorization_pending}
 
-      %{status: "authorized", user: %{id: user_id}} = auth ->
+      %{status: "authorized", user_id: user_id} = auth when is_binary(user_id) ->
         with {:ok, _} = result <- consume_and_issue_tokens(auth) do
           _ = Engram.Onboarding.record_action(user_id, :plugin_connected)
           result
@@ -419,18 +420,22 @@ defmodule Engram.Auth.DeviceFlow do
 
   # Looks the token up regardless of revocation state — a *revoked* token still
   # has to be classified (benign retry within leeway vs. reuse breach), not
-  # silently rejected. Expired tokens are out of scope entirely. A deleted or
-  # suspended account mints nothing (same chokepoint as
-  # `Accounts.verify_password/2`); its rows are left for the revoke paths.
+  # silently rejected. Expired tokens are out of scope entirely. A refused
+  # account's rows (`active_users/0`) are left for the revoke paths.
   defp usable_token(token_hash, now) do
     from(rt in DeviceRefreshToken,
-      join: u in assoc(rt, :user),
+      join: u in ^active_users(),
+      on: u.id == rt.user_id,
       where: rt.token_hash == ^token_hash and rt.expires_at > ^now,
-      where: is_nil(u.deleted_at) and is_nil(u.suspended_at),
       preload: [user: u]
     )
     |> Repo.one(skip_tenant_check: true)
   end
+
+  # Who may be given a token, on exchange and refresh alike: a deleted or
+  # suspended account mints nothing (same rule as `Accounts.verify_password/2`).
+  defp active_users,
+    do: from(u in User, where: is_nil(u.deleted_at) and is_nil(u.suspended_at))
 
   # `next` (or nil: the server mints one) becomes the child's token.
   # `client_next` is what the client named, for the breach log only.
@@ -592,10 +597,16 @@ defmodule Engram.Auth.DeviceFlow do
   #
   # Token first: its foreign key locks the vault row, which a vault purge or an
   # account delete locks before the code's row. The other order could deadlock.
+  #
+  # The owner is read again under the lock: the account may have been deleted or
+  # suspended since the approval. That refusal writes nothing, like a refused
+  # refresh, so the code is not marked used. It gives nothing while the account
+  # is refused, and it still expires. The plugin reads the answer as final.
   defp consume_and_issue_tokens(auth) do
     Repo.transaction_after_commit(fn ->
       RefreshLeeway.lock_user!(auth.user_id)
-      {:ok, tokens} = issue_first_tokens(auth)
+      user = active_user(auth.user_id) || Repo.rollback(:expired_or_invalid)
+      {:ok, tokens} = issue_first_tokens(auth, user)
       now = DateTime.utc_now()
 
       from(da in DeviceAuthorization,
@@ -609,9 +620,14 @@ defmodule Engram.Auth.DeviceFlow do
     end)
   end
 
-  defp issue_first_tokens(auth) do
+  defp active_user(user_id) do
+    # Not a tenant table: no RLS (see `cleanup_expired/0`).
+    Repo.one(from(u in active_users(), where: u.id == ^user_id))
+  end
+
+  defp issue_first_tokens(auth, user) do
     family_id = Ecto.UUID.generate()
-    access_token = Accounts.generate_jwt(auth.user, device_claims(family_id))
+    access_token = Accounts.generate_jwt(user, device_claims(family_id))
 
     {raw_refresh, _hash} =
       create_refresh_token(
@@ -622,13 +638,15 @@ defmodule Engram.Auth.DeviceFlow do
         new_refresh_token()
       )
 
+    :ok = NewAccessEmail.announce(auth.user_id, :device, family_id)
+
     {:ok,
      %{
        access_token: access_token,
        refresh_token: raw_refresh,
        vault_id: auth.vault_id,
-       user_email: auth.user.email,
-       user: auth.user,
+       user_email: user.email,
+       user: user,
        expires_in: Engram.Token.ttl_seconds()
      }}
   end

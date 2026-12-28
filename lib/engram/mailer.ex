@@ -12,7 +12,9 @@ defmodule Engram.Mailer do
   - `send_account_deleted_notice/2`
   - `send_vault_deletion_notice/4`
   - `send_legal_notice/3`
-  - `send_connected/3`
+  - `send_connected/4`
+  - `send_new_access/5`
+  - `send_more_access/2`
   - `send_plugin_update/3`
   - `send_plan_ended/2`
   - `send_export_ready/3`
@@ -23,6 +25,7 @@ defmodule Engram.Mailer do
   alias Engram.Email.Suppression
   alias Engram.Email.Template
   alias Engram.Email.Tokens
+  alias Engram.Email.UntrustedName
   alias Engram.I18n
   alias Engram.Legal
 
@@ -210,10 +213,12 @@ defmodule Engram.Mailer do
   Tells a user an MCP client just connected, with a link into their vault.
   The consent tab hands straight back to the client, so this (and the
   `connection_created` notice in any open tab) is how they find the vault.
-  `client_name` is the client's registered name, which is optional.
+  `client_name` is the client's registered name, which is optional and chosen
+  by the client. `at:` adds when it connected.
   """
-  def send_connected(%User{email: email} = user, client_name, app_url) do
+  def send_connected(%User{email: email} = user, client_name, app_url, opts \\ []) do
     l = I18n.locale_for(user)
+    client_name = UntrustedName.clean(client_name)
     app_url = String.trim_trailing(app_url, "/")
 
     link =
@@ -222,7 +227,7 @@ defmodule Engram.Mailer do
     disconnect = link.(t(l, "disconnect it in your connections"))
 
     {subject, heading, can, ask, footer} =
-      if is_binary(client_name) and client_name != "" do
+      if client_name do
         vars = [client: client_name]
 
         {I18n.t(l, "{client} is connected to Engram", vars), t(l, "{client} is connected", vars),
@@ -246,6 +251,7 @@ defmodule Engram.Mailer do
     <mj-text font-size="22px" font-weight="700" line-height="1.3" padding-bottom="4px">#{heading}</mj-text>
     <mj-text>#{greeting(l, user)}</mj-text>
     <mj-text>#{can}</mj-text>
+    #{connected_at(l, opts[:at])}
     <mj-text>#{ask}</mj-text>
     #{button(app_url <> "/", t(l, "Open your vault"), ~s( font-size="16px" font-weight="600" inner-padding="14px 28px" border-radius="6px" padding="16px 25px 20px"))}
     <mj-text>#{t(l, "The Engram team")}</mj-text>
@@ -255,6 +261,94 @@ defmodule Engram.Mailer do
       {:ok, html} -> deliver(email, subject, html, [])
       {:error, reason} -> {:error, {:render_failed, reason}}
     end
+  end
+
+  defp connected_at(_l, nil), do: ""
+
+  defp connected_at(l, at),
+    do: "<mj-text>#{t(l, "Connected on {time}.", time: utc_time(l, at))}</mj-text>"
+
+  @doc """
+  Tells a user a device was linked (`"device"`) or an API key was created
+  (`"api_key"`) at `at`, with the page where it can be removed. `name` was typed
+  by whoever did it, so it stays out of the subject.
+  """
+  def send_new_access(%User{email: email} = user, kind, name, %DateTime{} = at, opts \\ [])
+      when kind in ["device", "api_key"] do
+    l = I18n.locale_for(user)
+    {subject, what} = new_access_copy(l, kind, UntrustedName.clean(name), utc_time(l, at))
+
+    ask =
+      t(
+        l,
+        "If this was you, you do not need to do anything. If it was not, remove it in your connections now."
+      )
+
+    render_and_deliver(email, subject, access_body(l, user, what, ask), l, opts)
+  end
+
+  @doc """
+  Tells a user that more devices or API keys were added than get an email each
+  (`Engram.Workers.NewAccessEmail`), with the page that lists them.
+  """
+  def send_more_access(%User{email: email} = user, opts \\ []) do
+    l = I18n.locale_for(user)
+
+    what =
+      t(
+        l,
+        "More devices or API keys were added to your Engram account. This one email covers several, because there were many."
+      )
+
+    ask =
+      t(
+        l,
+        "If this was you, you do not need to do anything. If it was not, remove them in your connections now."
+      )
+
+    subject = I18n.t(l, "More devices or API keys were added to your Engram account")
+    render_and_deliver(email, subject, access_body(l, user, what, ask), l, opts)
+  end
+
+  defp access_body(l, user, what, ask) do
+    """
+    <mj-text>#{greeting(l, user)}</mj-text>
+    <mj-text>#{what}</mj-text>
+    <mj-text>#{ask}</mj-text>
+    #{button(EngramWeb.FrontendUrl.url("/#settings/connections"), t(l, "Review your connections"))}
+    <mj-text>#{t(l, "The Engram team")}</mj-text>
+    """
+  end
+
+  defp new_access_copy(l, "device", nil, time) do
+    {I18n.t(l, "A new device was linked to your Engram account"),
+     t(l, "A new device was linked to your Engram account on {time}.", time: time)}
+  end
+
+  defp new_access_copy(l, "device", name, time) do
+    {I18n.t(l, "A new device was linked to your Engram account"),
+     t(l, "A new device named “{name}” was linked to your Engram account on {time}.",
+       time: time,
+       name: name
+     )}
+  end
+
+  defp new_access_copy(l, "api_key", nil, time) do
+    {I18n.t(l, "A new API key was created in your Engram account"),
+     t(l, "A new API key was created in your Engram account on {time}.", time: time)}
+  end
+
+  defp new_access_copy(l, "api_key", name, time) do
+    {I18n.t(l, "A new API key was created in your Engram account"),
+     t(l, "A new API key named “{name}” was created in your Engram account on {time}.",
+       time: time,
+       name: name
+     )}
+  end
+
+  defp utc_time(l, at) do
+    at = DateTime.shift_zone!(at, "Etc/UTC")
+    I18n.date(l, DateTime.to_date(at)) <> Calendar.strftime(at, ", %H:%M UTC")
   end
 
   @doc """

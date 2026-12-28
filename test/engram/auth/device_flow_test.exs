@@ -3,7 +3,7 @@ defmodule Engram.Auth.DeviceFlowTest do
 
   import Ecto.Query
 
-  alias Engram.Auth.{DeviceFlow, DeviceRefreshToken}
+  alias Engram.Auth.{DeviceAuthorization, DeviceFlow, DeviceRefreshToken}
   alias Engram.Repo
 
   defp expire_in(auth, seconds) do
@@ -311,6 +311,24 @@ defmodule Engram.Auth.DeviceFlowTest do
 
       assert {:error, :expired_or_invalid} = DeviceFlow.exchange_device_code(auth.device_code)
       assert {:ok, _} = DeviceFlow.exchange_device_code(others.device_code)
+    end
+
+    for field <- [:deleted_at, :suspended_at] do
+      test "a #{field} user's approved code gives no token and is left as it was" do
+        user = insert(:user)
+        vault = insert(:vault, user: user)
+        {:ok, auth} = DeviceFlow.start_device_flow("client_1")
+        {:ok, _} = DeviceFlow.authorize_device(auth.user_code, user, vault.id)
+
+        user
+        |> Ecto.Changeset.change(%{unquote(field) => DateTime.utc_now()})
+        |> Repo.update!(skip_tenant_check: true)
+
+        assert {:error, :expired_or_invalid} = DeviceFlow.exchange_device_code(auth.device_code)
+
+        refute Repo.exists?(from(rt in DeviceRefreshToken, where: rt.user_id == ^user.id))
+        assert Repo.get!(DeviceAuthorization, auth.id).status == "authorized"
+      end
     end
 
     test "returns expired_or_invalid for unknown device code" do

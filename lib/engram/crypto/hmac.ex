@@ -5,8 +5,12 @@ defmodule Engram.Crypto.HMAC do
 
   Distinct from per-user filter keys (`Engram.Crypto.dek_filter_key/1`) and
   domain HMAC subkeys used inside the encryption envelope — this module's
-  key is a single global secret used only to obscure user and note ids in
-  metric labels and log lines.
+  key is a single global secret used to obscure ids in metric labels and log
+  lines.
+
+  One stored use depends on the key staying the same:
+  `Engram.Accounts.DeletedIdentities` keeps hashed Clerk ids for up to two days.
+  A changed key makes those rows stop matching.
   """
 
   @doc """

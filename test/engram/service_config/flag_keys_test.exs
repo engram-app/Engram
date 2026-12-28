@@ -50,6 +50,14 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
     assert {:error, _} = Overrides.validate(:account_export, "on")
   end
 
+  test "the new access email's switch is a flags-only boolean, default off" do
+    assert {:ok, :new_access_email} = Overrides.flag_key("new_access_email")
+    assert :new_access_email in Overrides.flags_only()
+    assert :ok = Overrides.validate(:new_access_email, true)
+    assert {:error, _} = Overrides.validate(:new_access_email, "on")
+    refute Engram.Workers.NewAccessEmail.sending?()
+  end
+
   test "the plugin update email's switch is a flags-only boolean, default off" do
     assert {:ok, :plugin_update_email} = Overrides.flag_key("plugin_update_email")
     assert :plugin_update_email in Overrides.flags_only()

@@ -15,7 +15,7 @@ endpoint and no write path for it.
 Exactly the schema's properties (`Overrides.flag_keys/0`; change both
 together): `keyword_reconcile`, `client_logs_stop_writes`, `plugin_floor_enabled`,
 `plugin_floor`, `paused_accounts`, `folder_path_hash_drop`,
-`notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `notes_path_contract`, `path_write_stop`, `chunks_write_stop`, `analytics_raw_retention`, `body_drift_audit`, `body_audit_leftovers`, `canvas_shape_heal`, `index_duplicate_heal`, `reindex_c3`, `index_key_swap`, `index_window_abort`, `keyword_read`, `keyword_sparse_write`, `index_rebuild`, `rebuild_max_disk_percent`, `rebuild_report`, `account_export`, `plugin_update_email`, `welcome_email`, `keyword_vector_drop`, `keyword_vector_drop_confirm`, `dense4_add`, `dense4_write`, `dense4_fill`, `dense4_fill_points_per_s`, `dense4_read`, `dense4_oversampling`, `dense4_hnsw_ef`, `dense4_create`, `dense4_shadow` (a number from 0 to 1), `dense_vector_drop`, `dense_vector_drop_confirm`, `empty_point_skip`, `empty_point_purge`, `empty_point_purge_confirm`, and the other DataMigration kill switches
+`notes_shape_relax`, `notes_name_unique_build`, `notes_manifest_name_build`, `notes_path_contract`, `path_write_stop`, `chunks_write_stop`, `analytics_raw_retention`, `body_drift_audit`, `body_audit_leftovers`, `canvas_shape_heal`, `index_duplicate_heal`, `reindex_c3`, `index_key_swap`, `index_window_abort`, `keyword_read`, `keyword_sparse_write`, `index_rebuild`, `rebuild_max_disk_percent`, `rebuild_report`, `account_export`, `new_access_email`, `plugin_update_email`, `welcome_email`, `keyword_vector_drop`, `keyword_vector_drop_confirm`, `dense4_add`, `dense4_write`, `dense4_fill`, `dense4_fill_points_per_s`, `dense4_read`, `dense4_oversampling`, `dense4_hnsw_ef`, `dense4_create`, `dense4_shadow` (a number from 0 to 1), `dense_vector_drop`, `dense_vector_drop_confirm`, `empty_point_skip`, `empty_point_purge`, `empty_point_purge_confirm`, and the other DataMigration kill switches
 (`attachment_name_key`, `attachment_reseal` with its `_scope`, `_per_s` and `_undo`, `folder_table_backfill`, `name_terms_backfill`, `note_meta_backfill`,
 `note_name_backfill`, `root_refs`; `FlagKeysTest` fails on any DataMigration kill switch left out). One map in `Overrides` (`@flags`) holds
 them and marks the flags-only ones, so a flags-only key cannot miss the flag-key list. Every key is optional; absent means the
@@ -106,6 +106,15 @@ or file: a folder holding one stays. Always `dry_run` first.
 - Undo, per vault: `Engram.Folders.restore_op(user, vault, op_id)`. Any size,
   5,000 folders a transaction; one cut short is finished by running it again.
 - The engram-infra `service_flags/schema.json` needs the property first.
+
+`new_access_email` (boolean, default OFF, flags-only) emails a user when a
+device is linked or an API key is created (`Engram.Workers.NewAccessEmail`),
+and adds the time to the "app is connected" email, which goes out either way.
+Token refreshes and an app connected in the last 30 days send nothing. A daily
+cap per user limits the device and key emails (`@per_day` in the worker); access
+beyond it shares one email up to an hour later. Off,
+nothing is queued, and a job already queued sends nothing. The engram-infra
+`service_flags/schema.json` needs the property first.
 
 `plugin_update_email` (boolean, default OFF, flags-only) sends the "update your
 plugin" email to a user still refused three days after the first refusal, once

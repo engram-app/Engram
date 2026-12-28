@@ -16,6 +16,7 @@ defmodule Engram.OAuth do
   alias Engram.Accounts
   alias Engram.Analytics.McpClient
   alias Engram.Crypto.OneTimeToken
+  alias Engram.Jobs
   alias Engram.Logger.Metadata
   alias Engram.Maintenance.Prune
   alias Engram.OAuth.{AuthorizationCode, Cimd, Client, RefreshToken}
@@ -677,19 +678,9 @@ defmodule Engram.OAuth do
   # that replay revokes the family just minted. A failure is logged and the
   # token is still returned. The code id is the token family id.
   defp announce_connection(user_id, code_row) do
-    announcer().enqueue(user_id, code_row.client_id, code_row.id)
-    :ok
-  catch
-    kind, reason ->
-      Logger.error(
-        "oauth_connection_announce_failed",
-        Metadata.with_category(:error, :auth,
-          kind: kind,
-          reason: Metadata.safe_reason(reason)
-        )
-      )
-
-      :ok
+    Jobs.never_fail("oauth_connection_announce_failed", fn ->
+      announcer().enqueue(user_id, code_row.client_id, code_row.id)
+    end)
   end
 
   # Test seam: a raising announcer proves the exchange survives one.

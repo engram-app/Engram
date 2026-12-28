@@ -11,7 +11,7 @@ defmodule Engram.Workers.ConnectionCreated do
       shows as "{client} is connected" (first run only, so a retried or
       snoozed email does not repeat it);
     * for an MCP client, sends the "you're connected" email with the vault
-      link (`Engram.Mailer.send_connected/3`), its result mapped by
+      link (`Engram.Mailer.send_connected/4`), its result mapped by
       `Engram.Mailer.job_result/2`: a failed send is retried, a 429 snoozes,
       a suppressed address is not retried.
 
@@ -35,6 +35,7 @@ defmodule Engram.Workers.ConnectionCreated do
   alias Engram.OAuth
   alias Engram.OAuth.Client
   alias Engram.Repo
+  alias Engram.Workers.NewAccessEmail
 
   @impl Oban.Worker
   def timeout(_job), do: :timer.minutes(2)
@@ -75,8 +76,14 @@ defmodule Engram.Workers.ConnectionCreated do
   defp first_run?(%Oban.Job{attempt: 1, meta: meta}), do: not is_map_key(meta || %{}, "snoozed")
   defp first_run?(_job), do: false
 
-  defp email(user, client, job),
-    do: user |> Mailer.send_connected(client.client_name, app_url()) |> Mailer.job_result(job)
+  defp email(user, client, job) do
+    # The time is new with the other access emails (#855), behind their flag.
+    opts = if NewAccessEmail.sending?(), do: [at: NewAccessEmail.at(job)], else: []
+
+    user
+    |> Mailer.send_connected(client.client_name, app_url(), opts)
+    |> Mailer.job_result(job)
+  end
 
   # The SPA host (app.engram.page in SaaS), not this endpoint's api/mcp host.
   defp app_url, do: EngramWeb.FrontendUrl.url("/")

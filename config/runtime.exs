@@ -272,7 +272,7 @@ if config_env() != :test do
     nil -> :ok
     "normal" -> config :engram, :background_job_priority, :normal
     "low" -> config :engram, :background_job_priority, :low
-    other -> raise "BACKGROUND_JOB_PRIORITY must be \"normal\" or \"low\", got: #{inspect(other)}"
+    other -> raise ~s(BACKGROUND_JOB_PRIORITY must be "normal" or "low", got: #{inspect(other)})
   end
 
   # Voyage 429 → snooze duration (seconds). Tune as Voyage RPM grows: lower
@@ -955,6 +955,8 @@ if config_env() == :prod do
   # and self-host releases that haven't wired the env var get a per-boot random
   # — telemetry hashes still don't leak plaintext ids, they just don't
   # correlate across reboots. The warning is intentional so operators notice.
+  # With Clerk it must be set: `Engram.Accounts.DeletedIdentities` stores hashes
+  # under it for up to two days.
   case System.get_env("TELEMETRY_HMAC_KEY_USER_ID") do
     nil ->
       require Logger
@@ -1256,7 +1258,7 @@ if config_env() == :prod do
           :ok
 
         other ->
-          raise "ENGRAM_NODE_ROLE must be \"web\" or \"worker\", got: #{inspect(other)}"
+          raise ~s(ENGRAM_NODE_ROLE must be "web" or "worker", got: #{inspect(other)})
       end
   end
 

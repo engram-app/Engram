@@ -12,7 +12,10 @@ defmodule Engram.Jobs do
   import Ecto.Query
 
   alias Engram.Batch
+  alias Engram.Logger.Metadata
   alias Engram.Repo
+
+  require Logger
 
   # Ids per lookup query. Postgres plans `args->>'note_id' = ANY($1)` as an
   # index probe up to ~50 ids and flips to a scan of `oban_jobs` above that
@@ -140,6 +143,13 @@ defmodule Engram.Jobs do
     ],
     Engram.Workers.ConnectionCreated => [keys: [:user_id, :client_id], period: 30 * 24 * 3600],
     Engram.Workers.DailySnapshot => [period: 3000],
+    # One shared email per user while it waits. Once it runs, newer access
+    # needs its own.
+    {Engram.Workers.NewAccessEmail, :more} => [
+      keys: [:user_id, :kind],
+      period: :infinity,
+      states: [:available, :scheduled, :retryable]
+    ],
     # OrphanSweep's re-enqueue of a stranded trashed-note delete only
     # (`DeleteNoteIndex.job(note, dedupe: true)`): one open job per note. A
     # completed or discarded one does not block it.
@@ -649,6 +659,28 @@ defmodule Engram.Jobs do
       other ->
         other
     end
+  end
+
+  @doc """
+  Runs `queue`, which announces something already done (a token minted, a key
+  created), so it may never fail the caller: a raise, exit or throw is logged
+  as `event`.
+  """
+  @spec never_fail(String.t(), (-> term())) :: :ok
+  def never_fail(event, queue) when is_function(queue, 0) do
+    _ = queue.()
+    :ok
+  catch
+    kind, reason ->
+      Logger.error(
+        event,
+        Metadata.with_category(:error, :auth,
+          kind: kind,
+          reason: Metadata.safe_reason(reason)
+        )
+      )
+
+      :ok
   end
 
   @doc "Job `id` while it has not started (`pending_states/0`)."

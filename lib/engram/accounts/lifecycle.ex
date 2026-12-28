@@ -14,6 +14,7 @@ defmodule Engram.Accounts.Lifecycle do
   import Ecto.Query
 
   alias Engram.Accounts
+  alias Engram.Accounts.DeletedIdentities
   alias Engram.Accounts.Export
   alias Engram.Accounts.Export.Store
   alias Engram.Accounts.User
@@ -280,6 +281,10 @@ defmodule Engram.Accounts.Lifecycle do
     case Repo.with_tenant(
            user.id,
            fn ->
+             # First: `DeletedIdentities` takes its lock before any row lock.
+             # Briefly: we can be stopped before Clerk confirms its delete.
+             _ = user.external_id && DeletedIdentities.record!(user.external_id, :tokens)
+
              Repo.delete_all(from(v in Engram.Vaults.Vault, where: v.user_id == ^user.id))
 
              # No `usage_buckets` purge any more: the AI search budget moved out
@@ -331,7 +336,7 @@ defmodule Engram.Accounts.Lifecycle do
         # Step 5: Clerk delete (saas only). Best-effort; Clerk row may
         # outlive ours. Future Clerk webhooks find_by_external_id →
         # :user_not_found → :ok.
-        _ = delete_clerk_identity(user)
+        :ok = delete_clerk_identity(user)
 
         _ = Engram.Feedback.capture_delete_reason(profile)
 
@@ -535,13 +540,16 @@ defmodule Engram.Accounts.Lifecycle do
       {:error, e}
   end
 
+  # Clerk confirmed: block the id in full. When it did not, or this raises, the
+  # user may still be there and the brief block from the delete stands; Clerk's
+  # own `user.deleted` webhook sets the full one either way.
   defp delete_clerk_identity(%User{external_id: nil}), do: :ok
 
   defp delete_clerk_identity(%User{external_id: external_id} = user)
        when is_binary(external_id) do
     case clerk_api().delete_user(external_id) do
       :ok ->
-        :ok
+        DeletedIdentities.record!(external_id)
 
       {:error, reason} ->
         Logger.error(
@@ -552,8 +560,6 @@ defmodule Engram.Accounts.Lifecycle do
             reason: inspect(reason)
           )
         )
-
-        :error
     end
   rescue
     e ->
@@ -565,8 +571,6 @@ defmodule Engram.Accounts.Lifecycle do
           exception: inspect(e)
         )
       )
-
-      :error
   end
 
   defp clerk_api, do: Engram.Auth.Clerk.Api.impl()

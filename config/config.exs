@@ -796,8 +796,8 @@ config :engram, EngramWeb.RateLimiter, backend: :ets
 
 # Telemetry/log HMAC key for hashing user ids (Engram.Crypto.HMAC).
 # Throwaway default for dev/test; prod overrides via runtime.exs from a
-# high-entropy secret. NOT an encryption key — used only to obscure user
-# identifiers in metric labels and log lines.
+# high-entropy secret. NOT an encryption key — it obscures identifiers in metric
+# labels and log lines, and in `Engram.Accounts.DeletedIdentities`' rows.
 config :engram, :hmac_key_user_id, "dev-hmac-key-do-not-use-in-prod"
 
 # Analytics-id HMAC key (Engram.Observability.PostHog.analytics_id/1).
