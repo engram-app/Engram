@@ -645,10 +645,19 @@ defmodule Engram.Crypto.UserDekRotation do
                log: "T3.7 sweep_vaults: decrypt failed under both old and new DEK",
                log_meta: [user_id: vault.user_id, row_id: vault.id, column: column],
                on_both_failed:
-                 {:raise,
-                  "T3.7 sweep_vaults: decrypt failed under both old and new DEK " <>
-                    "for vault id=#{vault.id} column=#{column} new_dek_version=#{new_dek_version}"}
+                 if(column == :index_name,
+                   do: {:error, :unreadable},
+                   else:
+                     {:raise,
+                      "T3.7 sweep_vaults: decrypt failed under both old and new DEK " <>
+                        "for vault id=#{vault.id} column=#{column} new_dek_version=#{new_dek_version}"}
+                 )
              ) do
+          # Reads already fall back to the default name. Raising would stop every
+          # rotation of this user over a file name.
+          {:error, :unreadable} ->
+            [{ct_field, nil}, {nonce_field, nil}]
+
           {:ok, plaintext} ->
             {new_ct, new_nonce} = Envelope.encrypt(plaintext, new_dek, new_aad)
 

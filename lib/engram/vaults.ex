@@ -918,6 +918,32 @@ defmodule Engram.Vaults do
     end
   end
 
+  @doc """
+  Names the vault's index notes `name` if it has no name stored, and returns the
+  vault with the name it has now. The row is locked, so a name the user sets
+  meanwhile is never replaced.
+  """
+  @spec name_index(map(), Ecto.UUID.t(), String.t()) :: {:ok, Vault.t()} | {:error, term()}
+  def name_index(user, vault_id, name) do
+    Repo.with_tenant(user.id, fn ->
+      query = from(v in active(scoped(user.id)), where: v.id == ^vault_id, lock: "FOR UPDATE")
+
+      case Repo.one(query) do
+        nil ->
+          {:error, :not_found}
+
+        %{index_name_ciphertext: nil} = vault ->
+          with {:ok, attrs} <- inject_index_name(%{index_name: name}, user, vault),
+               do: do_update_vault(user, vault, attrs)
+
+        vault ->
+          {:ok, decrypt_vault_if_needed(vault, user)}
+      end
+    end)
+    |> unwrap_transaction()
+    |> tap(fn _ -> evict_vaults(user.id) end)
+  end
+
   defp do_update_vault(user, vault, attrs) do
     attrs =
       attrs
@@ -1279,9 +1305,6 @@ defmodule Engram.Vaults do
   # is always bound to its row (`Crypto.maybe_decrypt_vault_fields/2`).
   defp inject_index_name(%{index_name: given} = attrs, user, vault) do
     case IndexName.cast(given) do
-      {:ok, nil} ->
-        {:ok, Map.merge(attrs, %{index_name_ciphertext: nil, index_name_nonce: nil})}
-
       {:ok, name} ->
         {:ok, dek} = Engram.Crypto.get_dek(user)
         aad = Engram.Crypto.aad_for_row(:vaults, :index_name, vault.id)

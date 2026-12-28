@@ -47,8 +47,8 @@ function VaultNamesForm({
 				...(indexChanged && { index_name: nextIndex }),
 			},
 			{
-				onSuccess: () => {
-					if (indexChanged) {
+				onSuccess: ({ vault: saved }) => {
+					if (saved.index_name !== vault.index_name) {
 						notify.success(
 							t("Index note name changed. Rename the index notes you already have to match."),
 						);

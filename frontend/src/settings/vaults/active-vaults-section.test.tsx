@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ActiveVaultsSection } from "./active-vaults-section";
@@ -152,6 +152,23 @@ describe("ActiveVaultsSection", () => {
 			{ id: 1, index_name: "" },
 			expect.anything(),
 		);
+	});
+
+	it("says to rename the notes only when the name did change", async () => {
+		const { toast } = await import("sonner");
+		work.index_name = "_index.md";
+		renderSection();
+		for (const [saved, times] of [
+			["_index.md", 0],
+			["_inhalt.md", 1],
+		] as const) {
+			fireEvent.click(screen.getByRole("button", { name: /edit work/iu }));
+			fireEvent.change(screen.getByLabelText("Index note name"), { target: { value: "x" } });
+			fireEvent.click(screen.getByRole("button", { name: "Save" }));
+			const { onSuccess } = updateMutate.mock.lastCall?.[1] ?? {};
+			act(() => onSuccess({ vault: { ...work, index_name: saved } }));
+			expect(toast.success).toHaveBeenCalledTimes(times);
+		}
 	});
 
 	it("shows no index note name where the server has none", () => {

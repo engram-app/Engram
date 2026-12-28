@@ -846,6 +846,18 @@ defmodule Engram.Crypto.UserDekRotationTest do
       assert {:ok, %{index_name: "_inhalt.md", name: "Personal"}} =
                Crypto.maybe_decrypt_vault_fields(rotated, load.(Engram.Accounts.User, user.id))
     end
+
+    test "an unreadable index name is dropped, not a stop for the rotation", %{user: user} do
+      vault = Engram.Fixtures.insert_vault!(user, "Personal")
+      query = from(v in Engram.Vaults.Vault, where: v.id == ^vault.id)
+      junk = [index_name_ciphertext: :crypto.strong_rand_bytes(40), index_name_nonce: <<0::96>>]
+      Repo.update_all(query, [set: junk], skip_tenant_check: true)
+
+      assert :ok = UserDekRotation.rotate_user(user.id)
+
+      assert %{index_name_ciphertext: nil, index_name_nonce: nil, dek_version: 2} =
+               Repo.one!(query, skip_tenant_check: true)
+    end
   end
 
   describe "rotate_user/1 — HMAC re-derivation" do
