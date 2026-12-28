@@ -129,12 +129,14 @@ defmodule EngramWeb.BillingController do
     end
   end
 
-  # Tenant-scoped: `notes` is under FORCE RLS.
+  # Tenant-scoped: `notes` is under FORCE RLS. Not the notes the system parked:
+  # they wait on our daily re-verify, so the bucket's refill gives no date.
   defp parked_notes(user) do
     Engram.Repo.with_tenant!(user.id, fn ->
       Engram.Repo.one(
         from(n in Engram.Notes.Note,
           where: n.kind == "note" and is_nil(n.deleted_at) and n.embed_budget_parked == true,
+          where: ^dynamic(not (^Engram.EmbedAllowance.system_park())),
           select: {count(n.id), type(coalesce(sum(n.embed_budget_need), 0), :integer)}
         )
       )

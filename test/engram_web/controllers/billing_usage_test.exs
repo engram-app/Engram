@@ -229,6 +229,30 @@ defmodule EngramWeb.BillingUsageTest do
       assert abs(DateTime.diff(ready_at, DateTime.add(DateTime.utc_now(), seconds))) < 60
     end
 
+    # It waits on our daily re-verify, not on the user's refill.
+    test "a note the system parked is not counted", %{conn: conn, user: user} do
+      {:ok, _} = UsageMeters.bucket_take(user.id, 6_000_000, 6_000_000)
+      vault = Engram.Repo.one!(Engram.Vaults.Vault, skip_tenant_check: true)
+      note = Engram.Fixtures.insert_note!(user, vault, %{path: "A.md", content: "# A"})
+      now = DateTime.utc_now()
+
+      Engram.Repo.update_all(
+        from(n in Engram.Notes.Note, where: n.id == ^note.id),
+        [
+          set: [
+            embed_budget_parked: true,
+            embed_budget_need: 2_000_000,
+            embed_budget_parked_at: now,
+            updated_at: DateTime.add(now, -30, :day)
+          ]
+        ],
+        skip_tenant_check: true
+      )
+
+      bucket = usage(conn)["usage"]["embed_bucket"]
+      assert %{"parked_notes" => 0, "parked_ready_at" => nil} = bucket
+    end
+
     test "is null for a paid user", %{conn: conn, user: user} do
       insert(:subscription, user: user, tier: "pro", status: "active")
       # Setup's rps-cap override warmed the Free entitlement snapshot.
