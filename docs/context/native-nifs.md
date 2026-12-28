@@ -720,15 +720,15 @@ escape lists crossed that at a few MB, so prod refused a 5.8 MB note sync and
 | note, 5.8 MB | refused | 51 ms | 17 ms |
 | `\uXXXX` text, 11 MB | refused | 363 ms | 101 ms |
 
-Plug's cap cannot see native memory: `[1,1,...]` at 11 MB took 245 MB of it.
-Client text therefore passes `max_values` (500,000 for a body: 42 MB at
-worst measured, many long keys with one repeated). Bodies of well over
-100,000 short strings can still hit Plug's 32 MB heap cap. Strings are built
-with `NewBinary` (on the heap up to 64 bytes): `str::encode` gave each one its
-own off-heap binary, and 20,000 log rows were refused that Jason took. Object
-keys are compared by hash, and only when the VM
-reports a repeat: the old scan per key was quadratic, inside a dirty call
-that nothing can stop.
+Plug's cap cannot see native memory, and decode cost follows the number of
+values, not the bytes. Client text therefore passes `max_values`, set per
+parser in `EngramWeb.BodyLimits` (20,000 before auth, 100,000 after). Worst
+measured at 100,000 on an 11 MB body: 17 MB native, plus 15 MB of decoded
+terms and their strings. Do not raise a limit without timing the dirty call
+it allows: nothing can stop one. Object keys are compared by hash, and only
+when the VM reports a repeat (the old scan per key was quadratic). Strings
+are built with `NewBinary` (on the heap up to 64 bytes), about twice as fast
+on bodies of many short strings as `str::encode`.
 
 ### JSON string escape (`json_string`, 2026-12-04)
 

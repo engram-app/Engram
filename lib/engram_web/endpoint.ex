@@ -177,7 +177,7 @@ defmodule EngramWeb.Endpoint do
       read_timeout: Application.get_env(:engram, :body_read_timeout, 15_000)
     ]
 
-  @parser_opts EngramWeb.BodyLimits.parser_opts(EngramWeb.BodyLimits.public_bytes())
+  @parser_opts EngramWeb.BodyLimits.public_parser_opts()
 
   # Routes on the authenticated API pipeline keep their body for that
   # pipeline to parse after auth; the two parsers below skip them.

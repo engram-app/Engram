@@ -44,24 +44,20 @@ defmodule EngramWeb.LargeJsonBodyTest do
   end
 
   # Each short string must cost no more heap than Jason's, or this is a 413.
-  test "20,000 log-shaped rows are accepted" do
-    rows =
-      for i <- 1..20_000 do
-        %{
-          "ts" => "2026-12-28T03:36:#{rem(i, 60)}Z",
-          "level" => "info",
-          "category" => "sync",
-          "message" => "pushed note #{i} to the server"
-        }
-      end
+  test "many short strings under the value limit are accepted" do
+    rows = List.duplicate("abcde", 99_000)
+    assert parse(%{"a" => rows}, authed_opts()).body_params["a"] == rows
+  end
 
-    conn =
-      :post
-      |> Plug.Test.conn("/x", Jason.encode!(%{"logs" => rows}))
-      |> put_req_header("content-type", "application/json")
-      |> Plug.Parsers.call(Plug.Parsers.init(authed_opts()))
+  test "small maps past the value limit are refused, sooner before login" do
+    maps = fn n -> %{"a" => List.duplicate(%{"k" => 1}, n)} end
 
-    assert conn.body_params["logs"] == rows
+    assert parse(maps.(6_000), public_opts()).body_params == maps.(6_000)
+    assert parse(maps.(30_000), authed_opts()).body_params == maps.(30_000)
+
+    for {n, opts} <- [{40_000, public_opts()}, {7_000, public_opts()}, {40_000, authed_opts()}] do
+      assert_raise Plug.Parsers.ParseError, ~r/too many values/, fn -> parse(maps.(n), opts) end
+    end
   end
 
   test "a dense body that needs far more memory than its size is still refused" do
@@ -75,6 +71,14 @@ defmodule EngramWeb.LargeJsonBodyTest do
     end
   end
 
+  defp parse(params, opts) do
+    :post
+    |> Plug.Test.conn("/x", Jason.encode!(params))
+    |> put_req_header("content-type", "application/json")
+    |> Plug.Parsers.call(Plug.Parsers.init(opts))
+  end
+
+  defp public_opts, do: EngramWeb.BodyLimits.public_parser_opts()
   defp authed_opts, do: Keyword.delete(EngramWeb.BodyLimits.authed_parser_opts(), :after_auth)
 
   describe "over a real Bandit socket" do

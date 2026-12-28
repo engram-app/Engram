@@ -34,13 +34,13 @@ defmodule EngramWeb.BodyJSONTest do
   ]
 
   test "decodes to the same terms as Jason" do
-    for json <- @valid, do: assert(BodyJSON.decode!(json) === Jason.decode!(json), json)
+    for json <- @valid, do: assert(BodyJSON.decode!(json, 100) === Jason.decode!(json), json)
   end
 
   test "refuses what Jason refuses" do
     for json <- @invalid do
       assert {:error, _} = Jason.decode(json)
-      assert catch_error(BodyJSON.decode!(json)), inspect(json)
+      assert catch_error(BodyJSON.decode!(json, 100)), inspect(json)
     end
   end
 end

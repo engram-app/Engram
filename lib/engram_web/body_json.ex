@@ -8,17 +8,14 @@ defmodule EngramWeb.BodyJSON do
   that heap, so a 5.8 MB note needed about 64 MB: notes well inside the 10 MB
   limit were refused. Rust builds strings off that heap.
 
-  Plug's cap cannot see native memory, so a value limit bounds it here: a
+  Plug's cap cannot see native memory, so the caller's value limit bounds it: a
   body made of millions of tiny values is refused as a parse error.
   """
 
-  # About 42 MB of native memory at worst. Real bodies carry their bytes in a
-  # few long strings.
-  @max_values 500_000
-
-  @spec decode!(binary()) :: term()
-  def decode!(body) do
-    case Engram.Native.json_decode(body, @max_values) do
+  @doc "Decodes `body`, or raises past `max_values` values and object keys."
+  @spec decode!(binary(), pos_integer()) :: term()
+  def decode!(body, max_values) do
+    case Engram.Native.json_decode(body, max_values) do
       {:ok, term} -> term
       # No body bytes in the message: it can reach logs.
       {:error, :invalid_json} -> raise ArgumentError, "invalid JSON"
