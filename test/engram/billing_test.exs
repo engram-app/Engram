@@ -1623,7 +1623,7 @@ defmodule Engram.BillingTest do
     end
 
     # Paddle's lock errors say "wait, then try again" (409 renewal/processing/
-    # consent lock, 400 pending changes): they must stay retryable, and the
+    # consent lock, 400 pending refund): they must stay retryable, and the
     # follow-up read is skipped since its answer would only say "active".
     test "a Paddle lock error on the refund cancel stays transient" do
       user = insert(:user)
@@ -1633,7 +1633,6 @@ defmodule Engram.BillingTest do
             {409, "subscription_locked_renewal"},
             {409, "subscription_locked_processing"},
             {409, "subscription_locked_consent_review_period"},
-            {400, "subscription_locked_pending_changes"},
             {400, "subscription_outstanding_pending_refund"},
             {409, nil}
           ] do
@@ -1652,6 +1651,73 @@ defmodule Engram.BillingTest do
                    refund_event("adjustment.updated", "sub_lock", %{})
                  )
       end
+    end
+
+    # #2220: a scheduled cancel locks the subscription until it is removed, so
+    # waiting never helps: the refunded user kept paid access to period end.
+    test "a refund on a subscription with a scheduled cancel clears it, then cancels" do
+      user = insert(:user)
+      insert(:subscription, user: user, paddle_subscription_id: "sub_sched", status: "active")
+      calls = locked_until_cleared("sub_sched", {:ok, %{}}, {:ok, canceled_entity("sub_sched")})
+
+      assert {:ok, %Subscription{status: "canceled"}} =
+               Billing.upsert_from_paddle_event(
+                 refund_event("adjustment.updated", "sub_sched", %{})
+               )
+
+      assert [{:cancel, first}, :clear, {:cancel, second}] = Agent.get(calls, &Enum.reverse/1)
+      # Under the same key Paddle could replay the lock error it answered.
+      refute first == second
+      assert Billing.tier(Engram.Repo.reload!(user, skip_tenant_check: true)) == :free
+    end
+
+    # The scheduled cancel may be gone by now, so the webhook must be retried:
+    # an acked failure would leave the refunded plan renewing.
+    test "a refund cancel that fails after the clear stays transient, tried once" do
+      lock = {:error, {:paddle_error, 400, pending_changes()}}
+      down = {:error, :timeout}
+      user = insert(:user)
+      insert(:subscription, user: user, paddle_subscription_id: "sub_sched2", status: "active")
+
+      for {clear, cancel, calls_made} <- [
+            {down, nil, 2},
+            {{:ok, %{}}, lock, 3},
+            {{:ok, %{}}, down, 3}
+          ] do
+        calls = locked_until_cleared("sub_sched2", clear, cancel)
+
+        assert {:error, {:adjustment_cancel_failed, _}} =
+                 Billing.upsert_from_paddle_event(
+                   refund_event("adjustment.updated", "sub_sched2", %{})
+                 )
+
+        assert length(Agent.get(calls, & &1)) == calls_made
+        assert %{status: "active"} = Billing.get_subscription(user)
+      end
+    end
+
+    defp pending_changes, do: %{"error" => %{"code" => "subscription_locked_pending_changes"}}
+
+    # Paddle refuses the cancel until the scheduled change is removed; `clear`
+    # answers the removal and `cancel` the cancel after it. Returns the calls,
+    # newest first.
+    defp locked_until_cleared(sub_id, clear, cancel) do
+      {:ok, calls} = Agent.start_link(fn -> [] end)
+      expect_history(sub_id)
+
+      stub(Engram.Paddle.ClientMock, :cancel_subscription, fn ^sub_id, :immediately, opts ->
+        cleared? = :clear in Agent.get(calls, & &1)
+        Agent.update(calls, &[{:cancel, opts[:idempotency_key]} | &1])
+        if cleared?, do: cancel, else: {:error, {:paddle_error, 400, pending_changes()}}
+      end)
+
+      stub(Engram.Paddle.ClientMock, :update_subscription, fn ^sub_id, [], opts ->
+        assert Keyword.fetch!(opts, :scheduled_change) == nil
+        Agent.update(calls, &[:clear | &1])
+        clear
+      end)
+
+      calls
     end
 
     test "a failed follow-up read after a 4xx on the refund cancel stays transient" do

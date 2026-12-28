@@ -1149,12 +1149,12 @@ defmodule Engram.Billing do
     end
   end
 
-  # The user-facing cancel with `:immediately`: same Paddle call, same
-  # deterministic idempotency key, so created + updated cancel once.
+  # Created + updated both land here; the second finds the row canceled, or
+  # (when they race) `settle_rejected_cancel/2` applies Paddle's state.
   defp cancel_for_adjustment(sub, adjustment_id) do
     user = %Engram.Accounts.User{id: sub.user_id, subscription: sub}
 
-    case Engram.Billing.Subscriptions.cancel(user, :immediately) do
+    case Engram.Billing.Subscriptions.cancel_now(user) do
       {:ok, canceled} ->
         Logger.info(
           "paddle_adjustment_canceled_subscription",
@@ -1178,8 +1178,9 @@ defmodule Engram.Billing do
 
   # Paddle's "wait, then try again" answers: 429, 409 (the renewal,
   # processing and consent-review locks), any `subscription_locked_*` code
-  # (400 pending changes included), and 401/403, which is our key or config
-  # and heals when we fix it. Retried (500) so Paddle redelivers.
+  # (pending changes too, when `cancel_now/1` could not lift that lock), and
+  # 401/403, which is our key or config and heals when we fix it. Retried
+  # (500) so Paddle redelivers.
   defp retryable_cancel_error?(status, _body) when status in [401, 403, 409, 429], do: true
 
   defp retryable_cancel_error?(_status, %{"error" => %{"code" => "subscription_locked_" <> _}}),

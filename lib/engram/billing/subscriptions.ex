@@ -9,8 +9,9 @@ defmodule Engram.Billing.Subscriptions do
   for explicit user actions on their own subscription — the `/api/billing`
   cancel/update endpoints route here.
 
-  Each call to Paddle carries a deterministic `idempotency_key` so retries
-  (network blips, user re-clicks) cannot double-cancel.
+  User actions carry a deterministic `idempotency_key` so retries (network
+  blips, user re-clicks) cannot double-cancel; the calls that go without one
+  say why.
   """
 
   alias Engram.Accounts.User
@@ -66,6 +67,45 @@ defmodule Engram.Billing.Subscriptions do
       idempotency_key: idempotency_key(:cancel, user, sub_id, effective_from)
     )
     |> normalize_paddle_result()
+  end
+
+  @doc """
+  End the subscription now, for a refund or chargeback, even when a scheduled
+  change (a cancel at period end) locks it. Paddle answers that lock until the
+  change is removed, so this removes it and cancels once more.
+
+  An error after the removal must be retried by the caller: the scheduled
+  cancel is gone, so the plan would renew. Returns as `cancel/2` does.
+  """
+  @spec cancel_now(User.t()) ::
+          {:ok, map()}
+          | {:error,
+             :no_active_subscription
+             | :paddle_unavailable
+             | {:paddle_error, integer(), map()}}
+  def cancel_now(user) do
+    case cancel(user, :immediately) do
+      {:error,
+       {:paddle_error, _, %{"error" => %{"code" => "subscription_locked_pending_changes"}}}} ->
+        with {:ok, _} <- clear_scheduled_change(user),
+             do: with_active_sub(user, &cancel_unlocked/1)
+
+      result ->
+        result
+    end
+  end
+
+  # No idempotency key on either call: `cancel/2`'s key already answered the
+  # lock error, and a webhook redelivered days later must reach Paddle again.
+  # Repeating them is harmless: clearing nothing is a no-op, and Paddle
+  # refuses to cancel a canceled subscription.
+  defp cancel_unlocked(sub_id), do: Client.impl().cancel_subscription(sub_id, :immediately, [])
+
+  # `opts` builds the extra request options from the subscription id.
+  defp clear_scheduled_change(user, opts \\ fn _sub_id -> [] end) do
+    with_active_sub(user, fn sub_id ->
+      Client.impl().update_subscription(sub_id, [], [scheduled_change: nil] ++ opts.(sub_id))
+    end)
   end
 
   # Paddle HTTP layer returns `{:error, {:paddle_error, status, body}}`
@@ -167,14 +207,10 @@ defmodule Engram.Billing.Subscriptions do
              | {:paddle_error, integer(), map()}}
   def reverse_cancel(user) do
     result =
-      with_active_sub(user, fn sub_id ->
-        Client.impl().update_subscription(
-          sub_id,
-          [],
-          idempotency_key: idempotency_key(:reverse_cancel, user, sub_id, :clear),
-          scheduled_change: nil
-        )
-      end)
+      clear_scheduled_change(
+        user,
+        &[idempotency_key: idempotency_key(:reverse_cancel, user, &1, :clear)]
+      )
 
     # Ends the cancel episode, so the reason given for it is not counted for
     # a later cancel (`Engram.Feedback.record_missing_cancel_reason/4`).
