@@ -46,6 +46,8 @@ The raw editor parses the text it was shown, and a YAML reader does not always g
 ## Editing a degraded key in the web app (#1932)
 The span wins over a value in every reader, so a value written beside a span is shown in the properties widget and never reaches the text. `putValue` and `dropValue` in `frontmatter-doc.ts` are the only writers: they clear the span in the same transaction. A type change or rename of a key that holds only a span leaves the span alone (nothing was typed, and an empty value would wipe it).
 - A new span written by another device at the same time survives the clear and wins everywhere; the value stays in the doc, hidden, until the next edit of that key.
+- Undo brings a cleared span back, so `dropStaleSpans` (`undo.ts`) drops it again when another device has written the value since, or the key has left the order.
+- A span holds the comment lines below its property too, so clearing it removes them.
 - A web page loaded before this fix still leaves the span. The next edit of the key from a current page clears it.
 
 ## Not yet

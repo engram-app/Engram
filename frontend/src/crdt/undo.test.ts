@@ -62,12 +62,20 @@ describe("undoManagerFor", () => {
 
 	test("undoing an edit of a degraded property brings its own YAML back", () => {
 		const { doc, um } = fresh();
-		doc.transact(() => rawMap(doc).set("weird", "weird: {[a]: 1}"));
+		doc.transact(() => {
+			rawMap(doc).set("weird", "weird: {[a]: 1}");
+			frontmatterMaps(doc).order.push(["weird"]);
+		});
 		setValue(doc, "weird", "x");
 		expect(rawMap(doc).has("weird")).toBe(false);
 		um.undo();
 		expect(rawMap(doc).get("weird")).toBe("weird: {[a]: 1}");
 		expect(frontmatterMaps(doc).values.has("weird")).toBe(false);
+		um.redo();
+		expect(rawMap(doc).has("weird")).toBe(false);
+		expect(frontmatterMaps(doc).values.get("weird")).toBe('"x"');
+		um.undo();
+		expect(rawMap(doc).get("weird")).toBe("weird: {[a]: 1}");
 	});
 
 	test("never undoes a remote peer's edit", () => {
@@ -144,5 +152,110 @@ describe("undoKeyHandler", () => {
 		press(document.querySelector("button") as Element, { key: "z" });
 		expect(frontmatterMaps(doc).values.has("tags")).toBe(true);
 		cleanup();
+	});
+});
+
+// Every reader writes a raw span in place of the value, so a span that an undo
+// brings back must not cover what another device wrote since.
+describe("undoing an edit of a degraded property that another device changed", () => {
+	const SPAN = "date: {[a, b]: 1}";
+	const pull = (to: Y.Doc, from: Y.Doc) =>
+		Y.applyUpdate(to, Y.encodeStateAsUpdate(from), REMOTE_ORIGIN);
+
+	/** This page (`doc`) and another device (`peer`), both holding the span. */
+	function pair(value?: string) {
+		const { doc, um } = fresh();
+		const peer = new Y.Doc();
+		rawMap(peer).set("date", SPAN);
+		frontmatterMaps(peer).order.push(["date"]);
+		if (value !== undefined) {
+			frontmatterMaps(peer).values.set("date", value);
+		}
+		pull(doc, peer);
+		return { doc, um, peer };
+	}
+	/** What the plugin's applyFrontmatterInto writes for an edit in Obsidian. */
+	const editInObsidian = (peer: Y.Doc) =>
+		peer.transact(() => {
+			frontmatterMaps(peer).values.set("date", '"theirs"');
+			rawMap(peer).delete("date");
+		});
+
+	test("keeps the other device's value, through undo and redo, on both", () => {
+		const { doc, um, peer } = pair();
+		setValue(doc, "date", "mine");
+		pull(peer, doc);
+		editInObsidian(peer);
+		pull(doc, peer);
+		// The page's own updates, as the provider sends them.
+		doc.on("update", (update: Uint8Array, origin: unknown) => {
+			if (origin !== REMOTE_ORIGIN) {
+				Y.applyUpdate(peer, update);
+			}
+		});
+		for (const step of [() => um.undo(), () => um.redo(), () => um.undo()]) {
+			step();
+			for (const d of [doc, peer]) {
+				expect(frontmatterMaps(d).values.get("date")).toBe('"theirs"');
+				expect(rawMap(d).has("date")).toBe(false);
+			}
+		}
+	});
+
+	test("keeps it when undone past, from a later body edit", () => {
+		const { doc, um, peer } = pair();
+		setValue(doc, "date", "mine");
+		pull(peer, doc);
+		editInObsidian(peer);
+		pull(doc, peer);
+		doc.getText("content").insert(0, "body");
+		um.undo();
+		um.undo();
+		expect(doc.getText("content").toString()).toBe("");
+		expect(frontmatterMaps(doc).values.get("date")).toBe('"theirs"');
+		expect(rawMap(doc).has("date")).toBe(false);
+	});
+
+	test("leaves no hidden span when the other device removed the property", () => {
+		const { doc, um, peer } = pair();
+		setValue(doc, "date", "mine");
+		pull(peer, doc);
+		removeKey(peer, "date");
+		pull(doc, peer);
+		um.undo();
+		expect(rawMap(doc).has("date")).toBe(false);
+		expect(addKey(doc, "date", "text")).toBe(true);
+	});
+
+	test("brings the span back when only another property changed", () => {
+		const { doc, um, peer } = pair();
+		setValue(doc, "date", "mine");
+		pull(peer, doc);
+		addKey(peer, "status", "text");
+		pull(doc, peer);
+		um.undo();
+		expect(rawMap(doc).get("date")).toBe(SPAN);
+		expect(frontmatterMaps(doc).values.has("status")).toBe(true);
+	});
+
+	test("brings back a removed span, with its place in the order", () => {
+		const { doc, um } = pair();
+		removeKey(doc, "date");
+		um.undo();
+		expect(rawMap(doc).get("date")).toBe(SPAN);
+		expect(frontmatterMaps(doc).order.toArray()).toEqual(["date"]);
+	});
+
+	// An older client left the value beside the span; writing the same value
+	// again only clears the span, which must still be undoable.
+	test("brings the span back over a value that was already there", () => {
+		const { doc, um } = pair('"mine"');
+		setValue(doc, "date", "mine");
+		expect(rawMap(doc).has("date")).toBe(false);
+		um.undo();
+		expect(rawMap(doc).get("date")).toBe(SPAN);
+		um.redo();
+		expect(rawMap(doc).has("date")).toBe(false);
+		expect(frontmatterMaps(doc).values.get("date")).toBe('"mine"');
 	});
 });

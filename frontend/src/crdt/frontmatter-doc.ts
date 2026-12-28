@@ -42,17 +42,19 @@ function isTaken(doc: Y.Doc, key: string): boolean {
 /**
  * The one way to write a property's value (a JSON string). Every reader writes a
  * key's raw span in place of its value, so the span goes in the same
- * transaction: left behind, it silently reverts the edit (#1932). Writes only
- * what changes, and a span is a change even when the value is the same.
+ * transaction: left behind, it silently reverts the edit (#1932). Clearing a
+ * span writes the value even when it is the same: an undo tells its own edits
+ * from another device's by the value it changed (`dropStaleSpans`).
  */
 function putValue(doc: Y.Doc, key: string, encoded: string): void {
 	const { values } = frontmatterMaps(doc);
 	const raws = rawMap(doc);
 	doc.transact(() => {
-		if (values.get(key) !== encoded) {
+		const held = raws.has(key);
+		if (held || values.get(key) !== encoded) {
 			values.set(key, encoded);
 		}
-		if (raws.has(key)) {
+		if (held) {
 			raws.delete(key);
 		}
 	});
@@ -70,13 +72,15 @@ function dropValue(doc: Y.Doc, key: string): void {
 /**
  * Is the raw span all this key holds? Its row then shows an empty field. An
  * empty value beside a span counts too: older web clients wrote one on a type
- * change, and nobody typed it. Replacing the span with it would lose the text.
+ * change, and a cleared number field is `null`. Replacing the span with it would
+ * lose the text.
  */
 function holdsOnlyRaw(doc: Y.Doc, key: string): boolean {
 	const value = frontmatterMaps(doc).values.get(key);
 	return (
 		rawMap(doc).has(key) &&
 		(value === undefined ||
+			value === "null" ||
 			PROPERTY_TYPES.some((type) => value === JSON.stringify(coerceValue(undefined, type))))
 	);
 }

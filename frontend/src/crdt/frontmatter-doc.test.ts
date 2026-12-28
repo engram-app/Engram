@@ -543,6 +543,7 @@ describe("editing a key held in frontmatter_raw", () => {
 	test.each([
 		["no value", undefined],
 		["an empty value an older type change left", ""],
+		["a cleared number field", null],
 	])("setType keeps the span when there is %s", (_name, value) => {
 		for (const type of ["text", "list", "number", "checkbox", "date", "datetime"] as const) {
 			const doc = degraded(value);
@@ -563,6 +564,7 @@ describe("editing a key held in frontmatter_raw", () => {
 	test.each([
 		["no value", undefined],
 		["an empty value an older type change left", ""],
+		["a cleared number field", null],
 	])("renameKey refuses, and loses nothing, when there is %s", (_name, value) => {
 		const doc = degraded(value);
 		expect(renameKey(doc, "date", "when")).toBe(false);
