@@ -30,16 +30,16 @@ defmodule Engram.Analytics.EventLog do
   # updates are never facts about the event.
   @allowed ~w(
     action amount_bucket app_locale app_version area attachments auth_method cadence calls
-    category cause choice client client_agent client_type contact_ok cross_vault
+    category cause choice client client_agent client_type client_version contact_ok cross_vault
     currency device device_number discounted duration_ms error error_code errors events failed folders
-    families from_tier grant_id grant_type heard_from initiated_by interval item
+    families from_tier grant_id grant_type heard_from initiated_by interval ip_matched item
     jwks_source kind languages latency_ms limit_key method missing mood next_step
     note_count notes notes_bucket origin outcome paddle_subscription_id phase
     plan platform plugin_version price_id quoted reason referrer_domain registration
     result result_count scopes_granted scopes_requested server_version
-    signup_source signup_tool silent skipped source status step surface
+    signup_source signup_tool silent skipped source status step successor surface
     surfaces_used tenure_bucket tier to to_tier tool tool_name tools total trigger
-    use_cases utm_campaign utm_content utm_medium utm_source vault_id
+    use_cases used_seconds_ago utm_campaign utm_content utm_medium utm_source vault_id
     vault_number vaults_left via within_grace
   )
   # Every allowed value is short; a longer one is cut, never stored whole.

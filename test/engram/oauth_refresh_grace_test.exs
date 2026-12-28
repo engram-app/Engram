@@ -394,6 +394,177 @@ defmodule Engram.OAuthRefreshGraceTest do
     assert {:ok, _} = OAuth.rotate_refresh_token(rt2, ctx.client_id)
   end
 
+  # #2299: the kill line says what tells a lost reply from two processes or a
+  # copy. Read from the formatted text, so an unregistered metadata key fails.
+  describe "a family kill logs what the rows say" do
+    @codex "codex-mcp-client/0.165.2 (linux)"
+
+    test "successor never used, replay from the same IP", ctx do
+      {:ok, _} = OAuth.rotate_refresh_token(ctx.rt1, ctx.client_id, ip: "203.0.113.7")
+      age_consumed(ctx.rt1, 300)
+
+      line = kill_line(ctx.rt1, ctx, ip: "203.0.113.7", user_agent: @codex)
+
+      assert [_, seconds] = Regex.run(~r/used_seconds_ago=(\d+)/, line)
+      assert String.to_integer(seconds) in 300..360
+      assert line =~ "successor=unused"
+      assert line =~ "ip_matched=true"
+      assert line =~ "client_agent=codex"
+      assert line =~ "client_version=0.165"
+      refute line =~ "203.0.113.7"
+    end
+
+    test "successor used, replay from another IP", ctx do
+      {:ok, %{refresh_token: rt2}} =
+        OAuth.rotate_refresh_token(ctx.rt1, ctx.client_id, ip: "203.0.113.7")
+
+      {:ok, _} = OAuth.rotate_refresh_token(rt2, ctx.client_id, ip: "203.0.113.7")
+
+      line = kill_line(ctx.rt1, ctx, ip: "198.51.100.9")
+
+      assert line =~ "successor=used"
+      assert line =~ "ip_matched=false"
+      refute line =~ "198.51.100.9"
+    end
+
+    # The IP of the first successor counts, as for a grace re-issue, and one
+    # used re-issue is enough for "used".
+    test "several successors", ctx do
+      {:ok, _} = OAuth.rotate_refresh_token(ctx.rt1, ctx.client_id, ip: "203.0.113.7")
+
+      {:ok, %{refresh_token: rt3}} =
+        OAuth.rotate_refresh_token(ctx.rt1, ctx.client_id, ip: "198.51.100.9")
+
+      {:ok, _} = OAuth.rotate_refresh_token(rt3, ctx.client_id, ip: "198.51.100.9")
+
+      line = kill_line(ctx.rt1, ctx, ip: "198.51.100.9")
+      assert line =~ "successor=used"
+      assert line =~ "ip_matched=false"
+    end
+
+    test "an IP missing on either side is unknown", ctx do
+      {:ok, _} = OAuth.rotate_refresh_token(ctx.rt1, ctx.client_id, ip: "203.0.113.7")
+      age_consumed(ctx.rt1, 300)
+      assert kill_line(ctx.rt1, ctx, []) =~ "ip_matched=unknown"
+    end
+
+    test "no IP recorded for the successor is unknown", ctx do
+      {:ok, _} = OAuth.rotate_refresh_token(ctx.rt1, ctx.client_id)
+      age_consumed(ctx.rt1, 300)
+      assert kill_line(ctx.rt1, ctx, ip: "203.0.113.7") =~ "ip_matched=unknown"
+    end
+
+    test "a superseded token was never used and has no successor", ctx do
+      {:ok, %{refresh_token: rt2}} = OAuth.rotate_refresh_token(ctx.rt1, ctx.client_id)
+      {:ok, _} = OAuth.rotate_refresh_token(ctx.rt1, ctx.client_id)
+
+      line = kill_line(rt2, ctx, user_agent: @codex)
+      assert line =~ "reason=superseded_reuse"
+      assert line =~ "successor=none"
+      assert line =~ "ip_matched=unknown"
+      refute line =~ "used_seconds_ago"
+    end
+
+    test "a used token of a family that was already partly revoked", ctx do
+      {:ok, _} = OAuth.rotate_refresh_token(ctx.rt1, ctx.client_id, ip: "203.0.113.7")
+
+      ctx.rt1
+      |> row()
+      |> Ecto.Changeset.change(revoked_at: DateTime.utc_now(:second))
+      |> Repo.update!(skip_tenant_check: true)
+
+      line = kill_line(ctx.rt1, ctx, ip: "203.0.113.7")
+      assert line =~ "reason=family_revoked"
+      assert line =~ "successor=unused"
+      assert line =~ "ip_matched=true"
+    end
+
+    test "a User-Agent never reaches the line as text", ctx do
+      {:ok, _} = OAuth.rotate_refresh_token(ctx.rt1, ctx.client_id)
+      age_consumed(ctx.rt1, 300)
+
+      line = kill_line(ctx.rt1, ctx, user_agent: "codex-mcp-client/9evil\nsuccessor=used")
+      assert line =~ "client_agent=codex"
+      assert line =~ "client_version=unknown"
+      refute line =~ "evil"
+    end
+
+    # A NUL byte makes Postgres refuse the query itself, which aborts a
+    # transaction that has no savepoint: the revoke would then fail too.
+    test "a failed read still refuses, revokes and logs", ctx do
+      {:ok, %{refresh_token: rt2}} = OAuth.rotate_refresh_token(ctx.rt1, ctx.client_id)
+      age_consumed(ctx.rt1, 300)
+
+      line = kill_line(ctx.rt1, ctx, ip: "\0")
+
+      assert line =~ "successor=unknown"
+      assert line =~ "ip_matched=unknown"
+      assert line =~ "used_seconds_ago=30"
+      assert row(rt2).revoked_at
+      assert live_in_family(row(rt2).family_id) == 0
+    end
+
+    test "one query, on a kill only", ctx do
+      {{:ok, %{refresh_token: rt2}}, 0} = fact_reads(ctx.rt1, ctx)
+      {{:ok, _}, 0} = fact_reads(ctx.rt1, ctx)
+      {{:error, _}, 0} = fact_reads(rt2, ctx)
+      {{:error, _}, 0} = fact_reads(ctx.rt1, ctx)
+    end
+
+    test "one query for a replayed token, none for its retries", ctx do
+      {{:ok, _}, 0} = fact_reads(ctx.rt1, ctx)
+      age_consumed(ctx.rt1, 300)
+      {{:error, _}, 1} = fact_reads(ctx.rt1, ctx)
+      {{:error, _}, 0} = fact_reads(ctx.rt1, ctx)
+    end
+  end
+
+  # The kill's own log line, naming this test's client.
+  defp kill_line(raw, ctx, opts) do
+    log =
+      capture_log(fn ->
+        assert {:error, {:invalid_grant, _}} =
+                 OAuth.rotate_refresh_token(raw, ctx.client_id, opts)
+      end)
+
+    client_id = row(ctx.rt1).client_id
+
+    assert [line] =
+             log
+             |> String.split("\n")
+             |> Enum.filter(&(&1 =~ "oauth_refresh_reuse" and &1 =~ "client_id=#{client_id}"))
+
+    line
+  end
+
+  # The rotation's result and how many times it read the successors' facts.
+  # Query telemetry runs in the calling process, so other tests never count.
+  defp fact_reads(raw, ctx) do
+    me = self()
+    ref = make_ref()
+
+    :telemetry.attach(
+      ref,
+      [:engram, :repo, :query],
+      fn _event, _measurements, %{query: sql}, _config ->
+        if self() == me and sql =~ ~r/"last_used_ip" = \$/, do: send(me, ref)
+      end,
+      nil
+    )
+
+    result = OAuth.rotate_refresh_token(raw, ctx.client_id, ip: "203.0.113.7")
+    :telemetry.detach(ref)
+    {result, received(ref, 0)}
+  end
+
+  defp received(ref, n) do
+    receive do
+      ^ref -> received(ref, n + 1)
+    after
+      0 -> n
+    end
+  end
+
   # `capture_log/1` sees every process's logs and this module is async, so a
   # concurrent test's reuse line (e.g. `OAuthTokenRejectionLogTest`) lands
   # here too. Only a line naming this test's client (the row's internal id) counts.
