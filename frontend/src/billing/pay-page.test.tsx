@@ -109,11 +109,36 @@ describe("PayPage (Paddle default payment link)", () => {
 		expect(initializePaddle).not.toHaveBeenCalled();
 	});
 
-	it("shows an error instead of spinning when Paddle.js fails to load", async () => {
+	it("Try again after a failed link check asks the server again and opens checkout", async () => {
+		get.mockRejectedValueOnce(new ApiError(502, "payment provider error"));
+		renderAt(`/pay?_ptxn=${TXN}`);
+		fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
+		await waitFor(() => expect(open).toHaveBeenCalledTimes(1));
+		expect(get).toHaveBeenCalledTimes(2);
+		expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+	});
+
+	it("says to wait when the server refuses for load, and offers Try again", async () => {
+		get.mockRejectedValue(new ApiError(429, "rate_limited"));
+		renderAt(`/pay?_ptxn=${TXN}`);
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"Too many requests. Try again in a moment.",
+		);
+		expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+		expect(initializePaddle).not.toHaveBeenCalled();
+	});
+
+	// paddle-js keeps its failed script load for the life of the page.
+	it("reloads the page on Try again when Paddle.js itself failed to load", async () => {
+		const reload = vi.fn();
+		vi.stubGlobal("location", { ...window.location, reload });
 		initializePaddle.mockImplementation(async () => undefined);
 		renderAt(`/pay?_ptxn=${TXN}`);
 		expect(await screen.findByRole("alert")).toBeInTheDocument();
 		expect(open).not.toHaveBeenCalled();
+		fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+		expect(reload).toHaveBeenCalledTimes(1);
+		vi.unstubAllGlobals();
 	});
 
 	it("offers to reopen the same transaction when the buyer closes the overlay", async () => {

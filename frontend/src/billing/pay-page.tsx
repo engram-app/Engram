@@ -11,6 +11,7 @@ import { Trans } from "../i18n/trans";
 import { paddleLocale } from "../i18n/vendor-locales";
 import AuthPanel from "../layout/auth-panel";
 import AuthShell from "../layout/auth-shell";
+import { serverErrorMessage } from "../lib/server-error";
 import { SUPPORT_EMAIL, SUPPORT_MAILTO } from "../lib/support";
 import { ROUTES } from "../routes";
 import { settingsHash } from "../settings/settings-hash";
@@ -73,7 +74,7 @@ export default function PayPage() {
 	const [params] = useSearchParams();
 	const transactionId = params.get("_ptxn");
 	const valid = transactionId !== null && TRANSACTION_ID.test(transactionId);
-	const { data: config, error } = usePaddleClientConfig(valid ? transactionId : null);
+	const { data: config, error, refetch } = usePaddleClientConfig(valid ? transactionId : null);
 	const { t, renderedLocale } = useT();
 	const [view, setView] = useState<View>(valid ? "loading" : "invalid");
 	const paddleRef = useRef<Paddle | undefined>(undefined);
@@ -139,6 +140,16 @@ export default function PayPage() {
 
 	const refusal: View = error instanceof ApiError && error.status === 409 ? "subscribed" : "error";
 	const shownView: View = error ? refusal : view;
+	const retry = () => {
+		if (error) {
+			refetch();
+		} else if (paddleReady) {
+			open();
+		} else {
+			// paddle-js keeps a failed script load for the life of the page.
+			window.location.reload();
+		}
+	};
 	const home = (
 		<Button asChild variant="outline">
 			<Link to={ROUTES.HOME}>{t("Go to Engram")}</Link>
@@ -215,12 +226,16 @@ export default function PayPage() {
 				)}
 				{shownView === "error" && (
 					<>
-						<p role="alert">{t("Something went wrong with checkout. Please try again.")}</p>
-						{paddleReady ? (
-							<Button type="button" onClick={open}>
-								{t("Try again")}
-							</Button>
-						) : null}
+						<p role="alert">
+							{serverErrorMessage(
+								error,
+								t("Something went wrong with checkout. Please try again."),
+								t,
+							)}
+						</p>
+						<Button type="button" onClick={retry}>
+							{t("Try again")}
+						</Button>
 						{home}
 					</>
 				)}
