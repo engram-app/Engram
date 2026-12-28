@@ -41,6 +41,7 @@ defmodule Engram.Notes do
     Enqueue,
     FlatFields,
     Frontmatter,
+    HardDelete,
     Helpers,
     Identity,
     Keys,
@@ -11562,9 +11563,14 @@ defmodule Engram.Notes do
   # so the chunk is well under `Attachments.delete_chunk_size/0`.
   @restore_chunk 100
 
+  @typedoc "Which trashed rows a restore is about."
+  @type restore_which :: {:op, Ecto.UUID.t()} | {:ids, [Ecto.UUID.t()]}
+
   @doc """
-  The notes half of `Engram.Folders.restore_op/3`, read-only: the rows op
-  `op_id` tombstoned in this vault, split into what can come back and what
+  The notes half of `Engram.Folders.restore_op/3`, read-only: the rows
+  `which` names in this vault's trash (`{:op, op_id}`: what that undoable
+  delete stamped; `{:ids, ids}`: those trashed notes, however they were
+  deleted), split into what can come back and what
   is skipped. A note whose path a live note now holds is skipped as
   `:path_taken`; a row deleted before `cutoff` (past trash retention) as
   `:expired`. Folder markers come back as folder names.
@@ -11572,28 +11578,23 @@ defmodule Engram.Notes do
   Refuses with `{:error, {:limit_reached, :notes_cap, limit, current}}` when
   the restorable notes would take the user past `notes_cap`.
   """
-  @spec plan_restore(map(), map(), Ecto.UUID.t(), DateTime.t()) ::
+  @spec plan_restore(map(), map(), restore_which(), DateTime.t()) ::
           {:ok, %{notes: [Note.t()], folders: [String.t()], skipped: [map()]}}
           | {:error, term()}
-  def plan_restore(user, vault, op_id, cutoff) do
+  def plan_restore(user, vault, which, cutoff) do
     user = Crypto.fresh_user(user)
 
     case Crypto.get_dek(user) do
-      {:ok, dek} -> plan_restore(user, vault, op_id, cutoff, dek)
+      {:ok, dek} -> plan_restore(user, vault, which, cutoff, dek)
       {:error, :no_dek} -> {:ok, %{notes: [], folders: [], skipped: []}}
       {:error, reason} -> {:error, {:dek_unavailable, Crypto.format_dek_error(reason)}}
     end
   end
 
-  defp plan_restore(user, vault, op_id, cutoff, dek) do
+  defp plan_restore(user, vault, which, cutoff, dek) do
     rows =
       Repo.with_tenant!(user.id, fn ->
-        Repo.all(
-          from(n in scoped(user, vault),
-            where: n.delete_op_id == ^op_id and not is_nil(n.deleted_at),
-            select: struct(n, @note_meta_fields)
-          )
-        )
+        Repo.all(from(n in restorable(user, vault, which), select: struct(n, @note_meta_fields)))
       end)
 
     {rows, expired} = Enum.split_with(rows, &(DateTime.compare(&1.deleted_at, cutoff) != :lt))
@@ -11635,6 +11636,15 @@ defmodule Engram.Notes do
     end
   end
 
+  # A rename's old-path tombstone is never restorable: it is unstamped, and
+  # `only_trashed/1` leaves it out by id.
+  defp restorable(user, vault, {:op, op_id}),
+    do:
+      from(n in scoped(user, vault), where: n.delete_op_id == ^op_id and not is_nil(n.deleted_at))
+
+  defp restorable(user, vault, {:ids, ids}),
+    do: from(n in HardDelete.only_trashed(scoped(user, vault)), where: n.id in ^ids)
+
   # Restoring is not exempt from `notes_cap` the way a sync resurrect is: an
   # undo of a 5,000-note delete brings back 5,000 notes at once.
   defp restore_cap(_user, 0), do: :ok
@@ -11658,21 +11668,21 @@ defmodule Engram.Notes do
   The paths are claimed in the index authority FIRST, outside any
   transaction (see `docs/context/crdt-create-is-a-rename.md`), then the rows
   come back in chunks of #{@restore_chunk}, each its own transaction, each
-  row re-checked against `op_id` so a row that changed since the plan is
+  row re-checked against `which` so a row that changed since the plan is
   left alone. Each restored note gets a fresh seq, an upsert broadcast and
   a re-embed (its Qdrant points went with the delete).
 
   Returns the restored notes and any that could not come back (`:changed`).
   """
-  @spec restore_notes(map(), map(), Ecto.UUID.t(), [Note.t()]) ::
+  @spec restore_notes(map(), map(), restore_which(), [Note.t()]) ::
           {:ok, %{restored: [Note.t()], skipped: [map()]}} | {:error, term()}
-  def restore_notes(_user, _vault, _op_id, []), do: {:ok, %{restored: [], skipped: []}}
+  def restore_notes(_user, _vault, _which, []), do: {:ok, %{restored: [], skipped: []}}
 
-  def restore_notes(user, vault, op_id, notes) do
+  def restore_notes(user, vault, which, notes) do
     user = Crypto.fresh_user(user)
 
     with {:ok, claimed, taken} <- claim_restore_paths(user, vault, Enum.sort_by(notes, & &1.path)) do
-      {restored, skipped} = restore_chunks(user, vault, op_id, claimed)
+      {restored, skipped} = restore_chunks(user, vault, which, claimed)
       {:ok, %{restored: restored, skipped: Enum.map(taken, &path_taken/1) ++ skipped}}
     end
   end
@@ -11683,7 +11693,7 @@ defmodule Engram.Notes do
   # (crdt-create-is-a-rename.md). Release those after each chunk, and for the
   # rest on a raise. `ReleaseIndexEntries` re-checks the note is still gone,
   # so a later retry that restores the row is not undone.
-  defp restore_chunks(user, vault, op_id, claimed) do
+  defp restore_chunks(user, vault, which, claimed) do
     claimed
     |> Enum.chunk_every(restore_chunk_size())
     |> Enum.reduce({[], [], claimed}, fn chunk, {restored, skipped, pending} ->
@@ -11691,7 +11701,7 @@ defmodule Engram.Notes do
 
       {r, s} =
         try do
-          restore_chunk(user, vault, op_id, chunk)
+          restore_chunk(user, vault, which, chunk)
         rescue
           e ->
             release_claims(user, vault, pending)
@@ -11744,16 +11754,12 @@ defmodule Engram.Notes do
   # One transaction per chunk, and every row in its own savepoint
   # (`restore_one/2`), so a path a live note took since the plan is a skip,
   # not an aborted chunk. Broadcasts go out after the chunk commits.
-  defp restore_chunk(user, vault, op_id, chunk) do
+  defp restore_chunk(user, vault, which, chunk) do
     ids = Enum.map(chunk, & &1.id)
 
     {:ok, results} =
       Repo.with_tenant(user.id, fn ->
-        from(n in scoped(user, vault),
-          where:
-            n.id in ^ids and n.kind == "note" and n.delete_op_id == ^op_id and
-              not is_nil(n.deleted_at)
-        )
+        from(n in restorable(user, vault, which), where: n.id in ^ids and n.kind == "note")
         # The restored body is the one `note_bodies` holds (`NoteBody`). The
         # vault's moved-folder bit rides the read (`moved__`): a vault with
         # none frees no stale key, one statement per note less.
@@ -11782,7 +11788,7 @@ defmodule Engram.Notes do
     {restored, skipped}
   end
 
-  # Gone from the op since the plan (restored or deleted again elsewhere).
+  # Gone from the trash since the plan (restored or deleted again elsewhere).
   defp skip_reason(nil), do: :changed
   defp skip_reason({:ok, _note}), do: nil
   defp skip_reason({:skip, reason}), do: reason

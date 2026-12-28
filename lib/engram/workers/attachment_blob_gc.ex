@@ -12,7 +12,7 @@ defmodule Engram.Workers.AttachmentBlobGC do
   `storage_key`, and no live row references that key. The window: the
   owner's trash retention (`Engram.Billing.trash_retention_days/1`, #609)
   for a row an undoable delete stamped (`delete_op_id`), since a restore can
-  bring it back until then; `@grace_hours` for every other tombstone (plugin
+  bring it back until then; a day (`Trash.plain_attachment_cutoff/1`) for every other tombstone (plugin
   and REST deletes), which nothing can restore, so holding its bytes longer
   would only cost storage. Per vault and batch,
   in three phases so no transaction is held across S3 and no crash orphans
@@ -55,9 +55,6 @@ defmodule Engram.Workers.AttachmentBlobGC do
 
   require Logger
 
-  # Unstamped tombstones. Also the floor for candidate discovery: no
-  # retention is shorter (`Billing.trash_retention_days/1` floors at 1 day).
-  @grace_hours 24
   # Well above the 15 min job timeout: a claim this old belongs to a run
   # that died, so it may be taken again.
   @stale_claim_minutes 60
@@ -89,7 +86,9 @@ defmodule Engram.Workers.AttachmentBlobGC do
   @spec sweep() :: non_neg_integer()
   def sweep do
     now = DateTime.utc_now()
-    grace = DateTime.add(now, -@grace_hours * 3600, :second)
+    # Unstamped tombstones. Also the floor for candidate discovery: no
+    # retention is shorter (`Billing.trash_retention_days/1` floors at 1 day).
+    grace = Trash.plain_attachment_cutoff(now)
     switch_at = Trash.switch_at()
     _ = settle_stranded_claims(now, grace, switch_at)
 

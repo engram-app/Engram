@@ -40,6 +40,7 @@ defmodule Engram.Attachments do
   alias Engram.Storage
   alias Engram.Storage.MimeWhitelist
   alias Engram.Sync.Broadcast
+  alias Engram.Trash
   alias Engram.Vaults.SeqGate
   alias Engram.Workers.ReconcileAttachmentBlobs
 
@@ -2986,6 +2987,10 @@ defmodule Engram.Attachments do
   @tree_attachment_fields ~w(id dek_version path_ciphertext path_nonce mime_type size_bytes mtime_at updated_at content_hash
                              vault_id deleted_at folder_ref_id folder_ref_stamp name_ciphertext name_nonce name_stamp)a
 
+  @doc "The columns `decrypt_tree_rows/3` needs of a row."
+  @spec tree_fields() :: [atom()]
+  def tree_fields, do: @tree_attachment_fields
+
   # Returns the raw rows alongside the decrypted metas so a caller can tell
   # whether `decrypt_each/3` dropped any of them. Each skip is already logged
   # there; this only makes the drop visible in the return value.
@@ -3095,30 +3100,40 @@ defmodule Engram.Attachments do
 
   @doc """
   The attachments half of `Engram.Folders.restore_op/3`, read-only: the rows
-  op `op_id` tombstoned in this vault, split into what can come back and what
+  `which` names in this vault's trash (`Notes.restore_which/0`; by id also
+  one no undoable delete stamped), split into what can come back and what
   is skipped (`:path_taken` when a live attachment holds the path,
   `:note_path` when it sits at a note's path (`note_path_gate/1`),
-  `:expired` when deleted before `cutoff`, past trash retention).
+  `:expired` past trash retention: deleted before `cutoff`, or for an
+  unstamped one before `Trash.plain_attachment_cutoff/1`).
 
   Refuses with `{:error, {:limit_reached, :attachment_bytes_cap, limit,
   used}}` when the restorable bytes would take the user past their quota.
   """
-  @spec plan_restore(map(), map(), Ecto.UUID.t(), DateTime.t()) ::
+  @spec plan_restore(map(), map(), Engram.Notes.restore_which(), DateTime.t()) ::
           {:ok, %{attachments: [map()], skipped: [map()]}} | {:error, term()}
-  def plan_restore(user, vault, op_id, cutoff) do
+  def plan_restore(user, vault, which, cutoff) do
     user = fresh_user(user)
+    plain_cutoff = Trash.plain_attachment_cutoff(DateTime.utc_now())
 
     with {:ok, rows} <-
            Repo.with_tenant(user.id, fn ->
              Repo.all(
-               from(a in scoped(user, vault),
-                 where: a.delete_op_id == ^op_id and not is_nil(a.deleted_at),
-                 select: struct(a, [:deleted_at, :path_hmac | @tree_attachment_fields])
+               from(a in restorable(user, vault, which),
+                 select:
+                   struct(a, [:deleted_at, :delete_op_id, :path_hmac | @tree_attachment_fields])
                )
              )
            end)
            |> unwrap_tenant() do
-      {rows, expired} = Enum.split_with(rows, &(DateTime.compare(&1.deleted_at, cutoff) != :lt))
+      {rows, expired} =
+        Enum.split_with(rows, fn row ->
+          until =
+            if row.delete_op_id, do: cutoff, else: Enum.max([cutoff, plain_cutoff], DateTime)
+
+          DateTime.compare(row.deleted_at, until) != :lt
+        end)
+
       by_id = Map.new(rows, &{&1.id, &1})
 
       # `path_nonce`: the restore re-points each row's folder reference stamped
@@ -3128,6 +3143,9 @@ defmodule Engram.Attachments do
           decrypt_tree_rows(rows, user),
           &Map.merge(&1, Map.take(by_id[&1.id], [:path_hmac, :path_nonce]))
         )
+
+      # `decrypt_tree_rows/3` leaves out (and logs) a row it cannot read.
+      unreadable = rows |> Enum.map(& &1.id) |> Kernel.--(Enum.map(metas, & &1.id))
 
       # Reviving one announces an upsert over the note (`note_path_gate/1`):
       # it stays in the trash and the rest of the undo goes on.
@@ -3145,13 +3163,34 @@ defmodule Engram.Attachments do
              skipped:
                Enum.map(taken, &%{path: &1.path, kind: "attachment", reason: :path_taken}) ++
                  Enum.map(note_paths, &%{path: &1.path, kind: "attachment", reason: :note_path}) ++
-                 Enum.map(expired, &%{id: &1.id, kind: "attachment", reason: :expired})
+                 Enum.map(expired, &%{id: &1.id, kind: "attachment", reason: :expired}) ++
+                 Enum.map(unreadable, &%{id: &1, kind: "attachment", reason: :unreadable})
            }}
 
         {:error, {:storage_cap_reached, used, limit}} ->
           {:error, {:limit_reached, :attachment_bytes_cap, limit, used}}
       end
     end
+  end
+
+  defp restorable(user, vault, {:op, op_id}),
+    do:
+      from(a in scoped(user, vault), where: a.delete_op_id == ^op_id and not is_nil(a.deleted_at))
+
+  defp restorable(user, vault, {:ids, ids}),
+    do: from(a in only_trashed(scoped(user, vault)), where: a.id in ^ids)
+
+  @doc """
+  The rows of `query` a user deleted whose stored file is still there. A
+  move's old-path tombstone never had one (`storage_key` nil); a claimed or
+  reaped one is on its way out or gone (`Engram.Workers.AttachmentBlobGC`).
+  """
+  @spec only_trashed(Ecto.Queryable.t()) :: Ecto.Query.t()
+  def only_trashed(query) do
+    from(a in query,
+      where:
+        not is_nil(a.deleted_at) and not is_nil(a.storage_key) and is_nil(a.blob_gc_claimed_at)
+    )
   end
 
   # The paths of `metas` (tombstones, shown at their stored path) a live

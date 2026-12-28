@@ -309,16 +309,20 @@ defmodule Engram.Notes.HardDelete do
   whose content never landed) is left out too: kept, never purged.
   """
   @spec user_trashed() :: Ecto.Query.t()
-  def user_trashed do
-    from(n in Note,
-      where: not is_nil(n.deleted_at) and n.kind == "note" and n.content_hash != ""
-    )
-  end
+  def user_trashed, do: only_trashed(Note)
 
   @doc "`user_trashed/0` trashed before `cutoff`."
   @spec user_trashed(DateTime.t()) :: Ecto.Query.t()
   def user_trashed(%DateTime{} = cutoff),
     do: where(user_trashed(), [n], n.deleted_at < ^cutoff)
+
+  @doc "The rows of `query` (notes, e.g. `Notes.scoped/2`) that `user_trashed/0` covers."
+  @spec only_trashed(Ecto.Queryable.t()) :: Ecto.Query.t()
+  def only_trashed(query) do
+    from(n in query,
+      where: not is_nil(n.deleted_at) and n.kind == "note" and n.content_hash != ""
+    )
+  end
 
   defp delete_job_blobs(%Oban.Job{args: %{keys: keys}} = job) do
     case Storage.delete_keys(keys) do
