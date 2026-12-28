@@ -174,6 +174,10 @@ defmodule Engram.Notes.CrdtBridge do
   # concurrent sets of one map key: any edit beats the seed.
   @seed_client_id 1
 
+  # How many ids above it `yielding_doc/0` draws from: enough that two rewrites
+  # of one board at once do not share one, few enough to rank below a device.
+  @yielding_ids 0xFFFFF
+
   @doc """
   A copy of `doc` that mints under the seed client id: what a repair writes
   into, so any concurrent device edit of the same key wins over it. It holds
@@ -186,6 +190,16 @@ defmodule Engram.Notes.CrdtBridge do
     with {:ok, state} <- Yex.encode_state_as_update(doc),
          do: apply_state(Yex.Doc.with_options(doc_options(@seed_client_id)), state)
   end
+
+  @doc """
+  A fresh Y.Doc whose map writes lose to any other writer's at the same moment:
+  a random id far below the 32-bit ids devices draw, and never the seed's. Two
+  writers of one Y.Map key keep the value of the higher id, so a mechanical
+  write to a canvas card (the rename rewrite) gives way to a person's.
+  """
+  @spec yielding_doc() :: Yex.Doc.t()
+  def yielding_doc,
+    do: Yex.Doc.with_options(doc_options(@seed_client_id + :rand.uniform(@yielding_ids)))
 
   @doc "Applies to `doc`, as one update, what its `seed_doc/1` copy was given since."
   @spec adopt(Yex.Doc.t(), Yex.Doc.t()) :: :ok | {:error, term()}

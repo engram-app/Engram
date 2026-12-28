@@ -182,6 +182,24 @@ defmodule Engram.MCP.HandlersLinksTest do
   end
 
   # A section's text is part of the note: its outgoing links stay the note's.
+  test "a canvas read lists its file cards and its text cards' links", %{user: u, a: a} do
+    board =
+      Jason.encode!(%{
+        "nodes" => [
+          %{"id" => "f", "type" => "file", "file" => "Notes/Target.md"},
+          %{"id" => "t", "type" => "text", "text" => "[[Source]]"},
+          %{"id" => "g", "type" => "group", "label" => "[[Label]]"}
+        ],
+        "edges" => []
+      })
+
+    seed(u, a, [{"Notes/Target.md", "# T"}, {"Source.md", "# S"}, {"B.canvas", board}])
+
+    assert {:ok, _text, %{"notes" => [canvas]}} = get(u, a, %{"paths" => ["B.canvas"]})
+    assert Enum.sort(canvas["outgoing"]) == ["Notes/Target.md", "Source.md"]
+    assert canvas["unresolved"] == []
+  end
+
   test "a section read keeps the whole note's outgoing links", %{user: u, a: a} do
     seed(u, a, [{"X.md", "x"}, {"Y.md", "y"}, {"Source.md", "## A\n[[X]]\n\n## B\n[[Y]]\n"}])
 

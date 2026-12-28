@@ -17,6 +17,15 @@ rewritten (issue 3155).
   counts.
 - A spelling with more copies in the note than eligible rows is left whole.
 
+## Canvases
+
+- All links of a board are planned together, so copies are counted over the
+  whole board, as over a whole note.
+- A file card counts as a link spelled as its full path. It is changed only when
+  that path is exactly the old one.
+- A file card of a board last extracted before file cards were stored has no
+  row, so a rename does not find it until the board's next edit.
+
 ## "Taken since the rename": what is seen
 
 - Held now: a live row with the basename.

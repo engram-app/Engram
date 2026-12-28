@@ -5362,19 +5362,22 @@ defmodule Engram.Notes do
     end
   end
 
-  # What gives a note's type, nil when nothing does: its path, the stored one
-  # decrypted on a raw row (a row may have one and no name yet), else its name
-  # (`Name.type_path/2`).
-  defp type_path(_user, %Note{path: path}) when is_binary(path), do: path
+  @doc """
+  What gives a note's type (`CrdtBridge.shape/1`), nil when nothing does: its
+  path, the stored one decrypted on a raw row (a row may have one and no name
+  yet), else its name (`Name.type_path/2`). Not where the note is shown.
+  """
+  @spec type_path(map(), Note.t()) :: String.t() | nil
+  def type_path(_user, %Note{path: path}) when is_binary(path), do: path
 
-  defp type_path(user, %Note{path_ciphertext: ct} = note) when is_binary(ct) do
+  def type_path(user, %Note{path_ciphertext: ct} = note) when is_binary(ct) do
     case Crypto.maybe_decrypt_note_meta(note, user) do
       {:ok, %{path: path}} -> path
       {:error, _} -> nil
     end
   end
 
-  defp type_path(user, %Note{} = note) do
+  def type_path(user, %Note{} = note) do
     case Crypto.get_dek(user) do
       {:ok, dek} -> Name.type_path(note, dek)
       _ -> nil

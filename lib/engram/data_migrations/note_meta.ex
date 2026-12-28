@@ -16,7 +16,7 @@ defmodule Engram.DataMigrations.NoteMeta do
   statement, the authoritative text (`Notes.authoritative_content/3`, not the
   facade, see `docs/context/worker-reads-stale-content-facade.md`), title and
   tags from `Helpers.extract_title_and_tags/2`, links from
-  `Links.Parser.extract/1`. One short transaction per note: a compare-and-set
+  `Links.CanvasLinks.extract/2`. One short transaction per note: a compare-and-set
   on the row's `version` and `content_hash` writes the stamp (and the title
   and tags only when they moved), then the links are synced (written only
   when they differ). A note whose title moved is re-read by
@@ -49,7 +49,7 @@ defmodule Engram.DataMigrations.NoteMeta do
   alias Engram.Crypto.RotationGate
   alias Engram.DataMigrations.IndexVersions
   alias Engram.Links
-  alias Engram.Links.Parser
+  alias Engram.Links.CanvasLinks
   alias Engram.Logger.DecryptFailure
   alias Engram.Notes
   alias Engram.Notes.{CrdtUpdateLog, Helpers, NameIndex, Note}
@@ -181,7 +181,7 @@ defmodule Engram.DataMigrations.NoteMeta do
          {:ok, text} <- Notes.authoritative_content(user, dec, tail) do
       {title, tags} = Helpers.extract_title_and_tags(text, dec.path)
       meta? = (title || "") != (dec.title || "") or tags != (dec.tags || [])
-      write(user, dec, tail, meta? && {title, tags}, Parser.extract(text))
+      write(user, dec, tail, meta? && {title, tags}, CanvasLinks.extract(text, dec.path))
     else
       {:error, reason} ->
         DecryptFailure.log("note_meta_decrypt_failed", reason, user_id: user.id, note_id: note.id)

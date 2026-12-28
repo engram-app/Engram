@@ -123,6 +123,37 @@ defmodule Engram.Notes.CanvasCodec do
     end
   end
 
+  @doc """
+  The board's nodes as `{id, node}`, in no order. One the BEAM cannot read
+  (`read/2`), or that is no plain object, is left out. Cards that only canvas
+  JSON in the doc's text has (`project/1`) are not nodes of the board yet.
+  """
+  @spec nodes(Yex.Doc.t()) :: [{String.t(), map()}]
+  def nodes(%Yex.Doc{} = doc) do
+    for {id, node} <- doc |> Yex.Doc.get_map(@nodes) |> read_map(),
+        is_map(node) and not is_struct(node),
+        do: {id, node}
+  end
+
+  @doc """
+  Sets one field on each named node, in one transaction with `origin`: `sets`
+  are `{id, key, value}`. The rest of each node is written back as it is, and
+  no other node, edge, order or meta entry is touched. A node is one value in
+  the map, so that is the smallest write the board has.
+  """
+  @spec put_fields(Yex.Doc.t(), String.t(), [{String.t(), String.t(), term()}]) :: :ok
+  def put_fields(%Yex.Doc{} = doc, origin, sets) do
+    map = Yex.Doc.get_map(doc, @nodes)
+
+    Yex.Doc.transaction(doc, origin, fn ->
+      for {id, key, value} <- sets,
+          %{} = node <- [fetch(map, id)],
+          do: Yex.Map.set(map, id, node |> Map.put(key, value) |> js_numbers())
+    end)
+
+    :ok
+  end
+
   defp upsert(doc, map_name, order_name, elements) do
     map = Yex.Doc.get_map(doc, map_name)
 

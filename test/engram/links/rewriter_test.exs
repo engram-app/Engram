@@ -707,9 +707,9 @@ defmodule Engram.Links.RewriterTest do
     end
 
     # A canvas that is valid JSON must stay valid: a rename to a name with a tab
-    # would splice a raw tab into a JSON string, so the rewrite is refused and the
-    # stored bytes are untouched. (`keep_opaque_canvas: true` stored the bad JSON.)
-    test "valid canvas is refused, not stored as invalid JSON, on a tab rename", %{
+    # used to splice a raw tab into a JSON string. The card's field is written
+    # now, so the tab is escaped (Engram#3196).
+    test "valid canvas stays valid JSON on a tab rename", %{
       user: user,
       vault: vault
     } do
@@ -726,11 +726,10 @@ defmodule Engram.Links.RewriterTest do
 
       {:ok, target} = Rewriter.build_target(user, vault, :note, renamed.id, "Old.md")
 
-      assert {:error, {:invalid_canvas, _}} =
-               Rewriter.rewrite_source_note(user, vault, canvas.id, target)
+      assert {:ok, :rewritten} = Rewriter.rewrite_source_note(user, vault, canvas.id, target)
 
       {:ok, note} = Notes.get_note(user, vault, "V.canvas")
-      assert note.content == body
+      assert %{"nodes" => [%{"text" => "see [[Tab\tName]]"}]} = Jason.decode!(note.content)
     end
   end
 

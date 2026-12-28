@@ -103,7 +103,7 @@ defmodule Engram.Notes.CanvasKeylessPathTest do
 
     assert :ok = perform_job(ExtractNoteLinks, %{note_id: canvas.id, user_id: user.id})
 
-    assert Enum.sort(linked(user, canvas.id)) == ["Later", "Target"]
+    assert Enum.sort(linked(user, canvas.id)) == ["Later", "Other.md", "Target"]
   end
 
   # The body is still encrypted on the row the job reads.
@@ -114,7 +114,7 @@ defmodule Engram.Notes.CanvasKeylessPathTest do
 
     assert :ok = perform_job(ExtractNoteLinks, %{note_id: canvas.id, user_id: user.id})
 
-    assert linked(user, canvas.id) == ["Target"]
+    assert linked(user, canvas.id) == ["Target", "Other.md"]
   end
 
   # Cost: the type comes from the row's own name, so a markdown note with no
@@ -167,7 +167,7 @@ defmodule Engram.Notes.CanvasKeylessPathTest do
     write!(user, vault, "Target.md", "# t")
     canvas = write!(user, vault, "Board.canvas", @board)
     assert :ok = perform_job(ExtractNoteLinks, %{note_id: canvas.id, user_id: user.id})
-    assert linked(user, canvas.id) == ["Target"]
+    assert linked(user, canvas.id) == ["Target", "Other.md"]
 
     card = %{"id" => "n3", "type" => "text", "text" => "new", "x" => 0, "y" => 200}
     add_card!(user, vault, canvas.id, card)
@@ -178,7 +178,7 @@ defmodule Engram.Notes.CanvasKeylessPathTest do
     ])
 
     assert {:error, _} = perform_job(ExtractNoteLinks, %{note_id: canvas.id, user_id: user.id})
-    assert linked(user, canvas.id) == ["Target"]
+    assert linked(user, canvas.id) == ["Target", "Other.md"]
 
     {:ok, %{changes: changes}} = Notes.list_changes_by_seq(user, vault, 0)
     assert [%{content: content}] = Enum.filter(changes, &(&1.id == canvas.id))

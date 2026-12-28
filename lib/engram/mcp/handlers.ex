@@ -3485,7 +3485,7 @@ defmodule Engram.MCP.Handlers do
   # text (`Links.links_for_notes/2`), not from rows the extract job may not
   # have rewritten yet. A section or an outline reads the stored rows by id.
   # `false` (no links) is never read.
-  defp link_source(note, :text), do: Map.take(note, [:id, :vault_id, :content])
+  defp link_source(note, :text), do: Map.take(note, [:id, :vault_id, :path, :content])
   defp link_source(note, _stored_or_none), do: note.id
 
   defp with_links(user, rendered, room) do
