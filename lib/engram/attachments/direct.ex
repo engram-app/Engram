@@ -70,6 +70,7 @@ defmodule Engram.Attachments.Direct do
   alias Engram.Crypto.RotationGate
   alias Engram.Crypto.RotationLock
   alias Engram.Native
+  alias Engram.Notes
   alias Engram.Notes.PathSanitizer
   alias Engram.Repo
   alias Engram.ServiceConfig
@@ -1309,8 +1310,8 @@ defmodule Engram.Attachments.Direct do
 
   @doc """
   Completes client-sealed sessions (spec section 5 step 3): `items` is
-  `[%{"upload_id" => id, "plaintext_digest" => base64}]`, at most
-  #{@max_files} per call and #{@max_complete_parts} parts in total
+  `[%{"upload_id" => id, "plaintext_digest" => base64}]`, each with an
+  optional `"base_hash"`, at most #{@max_files} per call and #{@max_complete_parts} parts in total
   (`:too_many_parts`, before any S3 call).
 
   Per upload, in order: `ListParts` (every part present and exactly its
@@ -1318,7 +1319,8 @@ defmodule Engram.Attachments.Direct do
   section 5), every commit gate before S3 assembles (quota, the
   rotation gate, a live row whose read-back failed, then the identical
   check, which completes the session onto a live row already holding these
-  bytes and aborts the multipart upload), `CompleteMultipartUpload` with
+  bytes and aborts the multipart upload, then a stale `base_hash`),
+  `CompleteMultipartUpload` with
   each part's checksum, the `assembled_at` marker, and the shared row
   commit, pending its read-back. A session S3 already assembled goes
   straight to the commit.
@@ -1328,16 +1330,23 @@ defmodule Engram.Attachments.Direct do
   session (`{:storage_cap_reached, _, _}`, `:direct_refused_unverified`,
   `:bad_part_size`, `:upload_gone`); retryable ones keep it
   (`{:missing_parts, ns}`, `{:rotation_in_progress, assembled?}`,
-  `{:storage, _}`). A replayed complete of a committed session returns its
+  `{:storage, _}`, `{:stale_base, live}`). A replayed complete of a committed session returns its
   row, or `:upload_superseded` once a later write replaced it: unlike
   `:not_found` (no session, e.g. one a terminal refusal dropped), that one
   proves these bytes were committed.
+
+  `"base_hash"` is the compare-and-swap guard of `Attachments.commit_row/8`
+  (Engram-obsidian#662): the `content_hash` the upload was made from. It is
+  checked before S3 assembles, and again under the path lock, which decides.
+  A live row on another hash refuses `{:stale_base, live}`, unless it holds
+  the uploaded bytes: that is this upload's own earlier attempt. Absent, null
+  or empty, the last write wins.
   """
   @spec complete(map(), map(), term(), keyword()) :: {:ok, [term()]} | {:error, term()}
   def complete(user, vault, items, opts \\ []) do
     with :ok <- batch_size(items, @max_files) do
       reqs = Enum.map(items, &cast_complete/1)
-      sessions = sessions_by_id(user, vault, for({:ok, {id, _}} <- reqs, do: id), opts[:link])
+      sessions = sessions_by_id(user, vault, for({:ok, {id, _, _}} <- reqs, do: id), opts[:link])
       direct = Map.filter(sessions, fn {_id, up} -> up.direct and not up.server_seal end)
 
       with :ok <- parts_bound(direct) do
@@ -1347,9 +1356,9 @@ defmodule Engram.Attachments.Direct do
           reqs
           |> Task.async_stream(
             fn
-              {:ok, {id, digest}} ->
+              {:ok, {id, digest, base}} ->
                 case direct[id] do
-                  %Upload{} = up -> complete_one(user, vault, up, digest)
+                  %Upload{} = up -> complete_one(user, vault, up, digest, base)
                   nil -> {:error, :not_found}
                 end
 
@@ -1367,11 +1376,11 @@ defmodule Engram.Attachments.Direct do
     end
   end
 
-  defp cast_complete(%{"upload_id" => id, "plaintext_digest" => digest})
+  defp cast_complete(%{"upload_id" => id, "plaintext_digest" => digest} = item)
        when is_binary(id) and is_binary(digest) do
     with {:ok, id} <- cast_uuid(id),
          {:ok, digest} <- decode32(digest, :plaintext_digest),
-         do: {:ok, {id, digest}}
+         do: {:ok, {id, digest, Notes.put_base_hash_opt([], item)}}
   end
 
   defp cast_complete(_item), do: {:error, {:invalid, :upload}}
@@ -1388,17 +1397,27 @@ defmodule Engram.Attachments.Direct do
     if parts > @max_complete_parts, do: {:error, :too_many_parts}, else: :ok
   end
 
-  defp complete_one(user, vault, %Upload{completed_at: %DateTime{}} = up, _digest),
+  defp complete_one(user, vault, %Upload{completed_at: %DateTime{}} = up, _digest, _base),
     do: Uploads.replayed(user, vault, up)
 
-  defp complete_one(user, vault, %Upload{} = up, digest) do
-    with :ok <- rotation_gate(user, up),
-         {:ok, up, parts} <- stored_parts(user, vault, up),
-         {:ok, file_key} <- Uploads.file_key(user, up, up.attachment_id),
-         {:ok, hash} <- claimed_hash(user, digest),
-         :changed <- before_assembly(user, vault, up, parts, hash),
-         {:ok, up} <- assemble(user, vault, up, parts) do
-      commit(user, vault, up, file_key, hash)
+  # `base`: `[]` or `[base_hash: hash]` (`Notes.put_base_hash_opt/2`).
+  defp complete_one(user, vault, %Upload{} = up, digest, base) do
+    result =
+      with :ok <- rotation_gate(user, up),
+           {:ok, up, parts} <- stored_parts(user, vault, up),
+           {:ok, file_key} <- Uploads.file_key(user, up, up.attachment_id),
+           {:ok, hash} <- claimed_hash(user, digest),
+           :changed <- before_assembly(user, vault, up, parts, hash, base),
+           {:ok, up} <- assemble(user, vault, up, parts) do
+        commit(user, vault, up, file_key, hash, base)
+      end
+
+    # The first attempt of a retried complete may commit while this one runs:
+    # this upload is then done, whatever this attempt met. Only for a client
+    # that sends a base: the others keep the answers they were built for.
+    case result do
+      {:error, _} = err when base != [] -> Uploads.lost_race(user, vault, up.id, err, true)
+      result -> result
     end
   end
 
@@ -1488,9 +1507,11 @@ defmodule Engram.Attachments.Direct do
   # Every gate before S3 assembles anything (spec section 5 step 3, step
   # 2). An assembled session skips them: its bytes are already in S3, and
   # the commit's own gates decide.
-  defp before_assembly(_user, _vault, _up, :assembled, _hash), do: :changed
+  defp before_assembly(user, vault, up, parts, hash, base \\ [])
 
-  defp before_assembly(user, vault, up, _parts, hash) do
+  defp before_assembly(_user, _vault, _up, :assembled, _hash, _base), do: :changed
+
+  defp before_assembly(user, vault, up, _parts, hash, base) do
     with :ok <- plan_room(user, vault, up),
          {:ok, dek} <- Crypto.get_dek(user),
          {:ok, path} <- Uploads.decrypt_path(up, dek),
@@ -1511,14 +1532,25 @@ defmodule Engram.Attachments.Direct do
           {:ok, att} ->
             Uploads.adopt(user, vault, up, att)
 
-          :changed when existing != nil and up.no_replace ->
-            terminal(user, vault, up, {:error, :exists})
-
           :changed ->
-            :changed
+            with :ok <- stale_gate(user, up, existing, path, hash, base[:base_hash]) do
+              if existing != nil and up.no_replace,
+                do: terminal(user, vault, up, {:error, :exists}),
+                else: :changed
+            end
         end
       end
     end
+  end
+
+  # The early `base_hash` check: saves S3 the assembly, the commit's decides.
+  # Refused as a rotation first, as in `commit_row/8`: across one, `hash` is
+  # under the old content key and could not match the upload's own row.
+  defp stale_gate(_user, _up, _existing, _path, _hash, nil), do: :ok
+
+  defp stale_gate(user, up, existing, path, hash, base) do
+    with :ok <- rotation_gate(user, up),
+         do: Attachments.base_hash_gate(existing, path, base, hash)
   end
 
   # A key that would not load says nothing about the plan: the session stays
@@ -1551,8 +1583,8 @@ defmodule Engram.Attachments.Direct do
   # The shared commit (`Uploads.commit/6` -> `Attachments.commit_row/8`),
   # as a client-sealed write: pending, its job in the same transaction, no
   # broadcast, and the read-back-failed refusal after `lock_seq!`.
-  defp commit(user, vault, up, file_key, hash) do
-    case Uploads.commit(user, vault, up, file_key, hash, []) do
+  defp commit(user, vault, up, file_key, hash, base) do
+    case Uploads.commit(user, vault, up, file_key, hash, base) do
       {:ok, att} ->
         :ok = complete_telemetry(up)
         {:ok, att}
@@ -1579,10 +1611,7 @@ defmodule Engram.Attachments.Direct do
 
       # Another complete of this session committed first.
       {:error, :not_found} = err ->
-        case Uploads.fetch(user, vault, up.id, true) do
-          {:ok, %Upload{completed_at: %DateTime{}} = done} -> Uploads.replayed(user, vault, done)
-          _ -> err
-        end
+        Uploads.lost_race(user, vault, up.id, err, true)
 
       {:error, _} = err ->
         err

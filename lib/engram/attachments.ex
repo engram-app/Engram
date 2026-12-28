@@ -437,21 +437,6 @@ defmodule Engram.Attachments do
         unless opts[:direct], do: broadcast_attachment(user.id, vault.id, "upsert", path, att)
         {:ok, att}
 
-      {:error, {:stale_base, live}} = err ->
-        # Distinct greppable key, as `note_stale_base_rejected`.
-        require Logger
-
-        Logger.warning(
-          "attachment_stale_base_rejected",
-          Metadata.with_category(:warning, :sync,
-            user_id: user.id,
-            vault_id: vault.id,
-            attachment_id: live.id
-          )
-        )
-
-        err
-
       {:error, _} = err ->
         err
     end
@@ -559,14 +544,32 @@ defmodule Engram.Attachments do
   # The notes stale-base check (`Notes.stale_base?/3`): a live row that already
   # holds the incoming bytes passes, so a retry after a lost response is not
   # refused as a conflict with itself. No live row means no check, as for
-  # notes; the resurrection risk is #2311.
-  defp base_hash_gate(%Attachment{content_hash: current} = live, path, base, incoming) do
-    if Notes.stale_base?(current, base, incoming),
-      do: {:error, {:stale_base, %{live | path: path}}},
-      else: :ok
+  # notes; the resurrection risk is #2311. Decides under the path lock
+  # (`commit_row/8`); `Direct` also asks it early, before S3 assembles.
+  @doc false
+  @spec base_hash_gate(Attachment.t() | nil, String.t(), String.t() | nil, String.t() | nil) ::
+          :ok | {:error, {:stale_base, Attachment.t()}}
+  def base_hash_gate(%Attachment{content_hash: current} = live, path, base, incoming) do
+    if Notes.stale_base?(current, base, incoming) do
+      # Distinct greppable key, as `note_stale_base_rejected`.
+      require Logger
+
+      Logger.warning(
+        "attachment_stale_base_rejected",
+        Metadata.with_category(:warning, :sync,
+          user_id: live.user_id,
+          vault_id: live.vault_id,
+          attachment_id: live.id
+        )
+      )
+
+      {:error, {:stale_base, %{live | path: path}}}
+    else
+      :ok
+    end
   end
 
-  defp base_hash_gate(_existing, _path, _base, _incoming), do: :ok
+  def base_hash_gate(_existing, _path, _base, _incoming), do: :ok
 
   @doc false
   # The `commit_row/8` opts that let an upload of bytes the live row already

@@ -11,6 +11,7 @@ defmodule Engram.Attachments.DirectTest do
   use Oban.Testing, repo: Engram.Repo
 
   import Ecto.Query
+  import Mox, only: [stub: 3, stub_with: 2]
 
   alias Engram.Attachments
   alias Engram.Attachments.Attachment
@@ -94,10 +95,13 @@ defmodule Engram.Attachments.DirectTest do
     :ok
   end
 
-  defp complete(user, vault, file) do
+  defp complete(user, vault, file, extra \\ %{}) do
     {:ok, [result]} =
       Direct.complete(user, vault, [
-        %{"upload_id" => file.id, "plaintext_digest" => Base.encode64(file.digest)}
+        Map.merge(
+          %{"upload_id" => file.id, "plaintext_digest" => Base.encode64(file.digest)},
+          extra
+        )
       ])
 
     result
@@ -772,6 +776,182 @@ defmodule Engram.Attachments.DirectTest do
   end
 
   # ── Download targets ───────────────────────────────────────────────
+
+  # Engram-obsidian#662: a complete that declares the `content_hash` its edit
+  # was made from never replaces a version the device has not seen.
+  describe "complete with a base_hash" do
+    # Two server versions of a.png, then a direct upload of "mine" made from
+    # the first one.
+    setup %{user: user, vault: vault} do
+      {:ok, v1} = Attachments.upsert_attachment(user, vault, %{path: "a.png", content: "v1"})
+      {:ok, v2} = Attachments.upsert_attachment(user, vault, %{path: "a.png", content: "v2"})
+      file = sealed("mine")
+      session = start!(user, vault, file, "a.png")
+      :ok = put_all!(session, file)
+      %{h1: v1.content_hash, h2: v2.content_hash, v2: v2, upload: file}
+    end
+
+    # Runs `fun` once, right after the first ListParts of `complete` read
+    # storage and before any gate looks at the live row.
+    defp after_list_parts(fun) do
+      prev = Application.get_env(:engram, :storage)
+      Application.put_env(:engram, :storage, Engram.MockStorage)
+      on_exit(fn -> Application.put_env(:engram, :storage, prev) end)
+      stub_with(Engram.MockStorage, InMemory)
+      ran = :counters.new(1, [])
+
+      stub(Engram.MockStorage, :list_parts, fn key, upload_id, opts ->
+        parts = InMemory.list_parts(key, upload_id, opts)
+
+        if :counters.get(ran, 1) == 0 do
+          :counters.add(ran, 1, 1)
+          fun.()
+        end
+
+        parts
+      end)
+    end
+
+    test "a stale one is refused before S3 assembles, the session kept", ctx do
+      %{user: user, vault: vault, upload: file, h1: h1, h2: h2, v2: v2} = ctx
+      before = raw(v2.id)
+      up = session(file.id)
+
+      assert {:error, {:stale_base, live}} = complete(user, vault, file, %{"base_hash" => h1})
+      assert {live.id, live.content_hash, live.path} == {v2.id, h2, "a.png"}
+
+      # The live row and its bytes are untouched, and no object was written.
+      assert raw(v2.id) == before
+      assert InMemory.exists?(before.storage_key)
+      assert data_versions(up.storage_key) == []
+      assert {:ok, [_], _} = InMemory.list_parts(up.storage_key, up.s3_upload_id, [])
+
+      # The client may still complete it over the version it has now seen.
+      assert {:ok, %Attachment{}} = complete(user, vault, file, %{"base_hash" => h2})
+      refute raw(v2.id).content_hash == h2
+    end
+
+    test "a stale one on an assembled session is refused under the path lock", ctx do
+      %{user: user, vault: vault, upload: file, h1: h1, h2: h2, v2: v2} = ctx
+      before = raw(v2.id)
+      # An assembled session skips the pre-S3 checks: only the commit's holds.
+      assemble_only!(user, vault, file)
+
+      assert {:error, {:stale_base, live}} = complete(user, vault, file, %{"base_hash" => h1})
+      assert live.content_hash == h2
+      assert raw(v2.id) == before
+      assert InMemory.exists?(before.storage_key)
+      refute session(file.id).completed_at
+
+      assert {:ok, %Attachment{}} = complete(user, vault, file, %{"base_hash" => h2})
+    end
+
+    test "the current one commits, in any letter case", ctx do
+      %{user: user, vault: vault, upload: file, h2: h2, v2: v2} = ctx
+
+      assert {:ok, %Attachment{id: id}} =
+               complete(user, vault, file, %{"base_hash" => String.upcase(h2)})
+
+      assert id == v2.id
+      refute raw(id).content_hash == h2
+    end
+
+    test "none sent, null or empty: the last write wins, as before", ctx do
+      %{user: user, vault: vault, upload: file, v2: v2} = ctx
+      assert {:ok, %Attachment{id: id}} = complete(user, vault, file)
+      assert id == v2.id
+
+      for {base, bytes} <- [{nil, "null"}, {"", "empty"}] do
+        file = sealed(bytes)
+        session = start!(user, vault, file, "a.png")
+        :ok = put_all!(session, file)
+        assert {:ok, %Attachment{id: ^id}} = complete(user, vault, file, %{"base_hash" => base})
+      end
+    end
+
+    test "a lost reply: the same session, and a new one with the same bytes, both succeed", ctx do
+      %{user: user, vault: vault, upload: file, h2: h2, v2: v2} = ctx
+      base = %{"base_hash" => h2}
+      assert {:ok, %Attachment{}} = complete(user, vault, file, base)
+      written = raw(v2.id)
+
+      assert {:ok, %Attachment{} = again} = complete(user, vault, file, base)
+      assert again.content_hash == written.content_hash
+
+      # The client sealed the file again: another key, id and session.
+      retry = sealed("mine")
+      session = start!(user, vault, retry, "a.png")
+      :ok = put_all!(session, retry)
+      assert {:ok, %Attachment{} = again} = complete(user, vault, retry, base)
+      assert again.content_hash == written.content_hash
+      assert raw(v2.id) == written
+
+      # And through the single-request route.
+      assert {:ok, %Attachment{} = again} =
+               Attachments.upsert_attachment(user, vault, %{
+                 path: "a.png",
+                 content: "mine",
+                 base_hash: h2
+               })
+
+      assert again.content_hash == written.content_hash
+      assert raw(v2.id) == written
+    end
+
+    test "an assembled retry with the same bytes as the live row succeeds", ctx do
+      %{user: user, vault: vault, upload: file, h2: h2, v2: v2} = ctx
+      assert {:ok, %Attachment{}} = complete(user, vault, file, %{"base_hash" => h2})
+      written = raw(v2.id)
+
+      retry = sealed("mine")
+      session = start!(user, vault, retry, "a.png")
+      :ok = put_all!(session, retry)
+      assemble_only!(user, vault, retry)
+
+      assert {:ok, %Attachment{}} = complete(user, vault, retry, %{"base_hash" => h2})
+      assert raw(v2.id) == written
+    end
+
+    test "a retry whose session committed meanwhile answers its row", ctx do
+      %{user: user, vault: vault, upload: file, h2: h2, v2: v2} = ctx
+      base = %{"base_hash" => h2}
+      after_list_parts(fn -> {:ok, _} = complete(user, vault, file, base) end)
+
+      assert {:ok, %Attachment{id: id}} = complete(user, vault, file, base)
+      assert id == v2.id
+      assert session(file.id).completed_at
+    end
+
+    # The first attempt commits, and another device writes over it, while the
+    # retry is in flight: the upload is done, not in conflict.
+    test "a retry whose session committed meanwhile is superseded, not a conflict", ctx do
+      %{user: user, vault: vault, upload: file, h2: h2, v2: v2} = ctx
+      base = %{"base_hash" => h2}
+
+      after_list_parts(fn ->
+        assert {:ok, %Attachment{}} = complete(user, vault, file, base)
+        {:ok, _} = Attachments.upsert_attachment(user, vault, %{path: "a.png", content: "v4"})
+      end)
+
+      assert {:error, :upload_superseded} = complete(user, vault, file, base)
+      {:ok, v4} = Engram.Fixtures.get_attachment(user, vault, "a.png")
+      assert v4.id == v2.id
+      assert v4.content == "v4"
+    end
+
+    # Across a rotation the incoming hash is keyed by the old DEK and can
+    # match nothing, so a stale answer would be a guess.
+    test "a rotation that started meanwhile is the answer, not a conflict", ctx do
+      %{user: user, vault: vault, upload: file, h1: h1} = ctx
+      after_list_parts(fn -> lock!(user) end)
+
+      assert {:error, {:rotation_in_progress, false}} =
+               complete(user, vault, file, %{"base_hash" => h1})
+
+      unlock!(user)
+      assert {:error, {:stale_base, _}} = complete(user, vault, file, %{"base_hash" => h1})
+    end
+  end
 
   describe "download-targets" do
     test "a verified v2 row: a URL pinned to its version and the key that opens it",

@@ -265,8 +265,6 @@ defmodule EngramWeb.AttachmentUploadsController do
     end
   end
 
-  defp refuse(conn, {:stale_base, att}), do: AttachmentsController.version_conflict(conn, att)
-
   # Changesets (422) and anything unforeseen go through the fallback.
   defp refuse(conn, reason), do: AttachmentRefusal.send_refusal(conn, reason)
 end

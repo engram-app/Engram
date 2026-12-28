@@ -348,8 +348,8 @@ defmodule EngramWeb.AttachmentsController do
       {:error, :rotation_in_progress} ->
         EngramWeb.Plugs.RotationLockCheck.halt_rotating(conn)
 
-      {:error, {:stale_base, att}} ->
-        version_conflict(conn, att)
+      {:error, {:stale_base, _} = reason} ->
+        EngramWeb.AttachmentRefusal.send_refusal(conn, reason)
 
       # Defense in depth: the context enforces the gate too. The pre-check
       # above answers first on the HTTP path; these keep a context rejection
@@ -1178,15 +1178,6 @@ defmodule EngramWeb.AttachmentsController do
   @doc false
   def attachments_disabled(conn),
     do: EngramWeb.AttachmentRefusal.send_refusal(conn, :attachments_disabled)
-
-  # #2163: a stale `base_hash` on upload or chunked complete. Same error key
-  # as the notes 409, carrying the live row so the client sees its hash.
-  @doc false
-  def version_conflict(conn, att) do
-    conn
-    |> put_status(409)
-    |> json(%{error: "version_conflict", server_attachment: serialize_metadata(att)})
-  end
 
   # The JSON body's metadata for a `?raw=1` download, so a client can take the
   # bytes without the base64 envelope (`features.raw_attachment_download`).
