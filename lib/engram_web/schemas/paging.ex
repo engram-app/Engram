@@ -7,7 +7,7 @@ defmodule EngramWeb.Schemas.Paging do
   alias OpenApiSpex.Schema
 
   @doc "Query parameters for `operation/2`'s `:parameters`."
-  def parameters do
+  def parameters(default \\ Batch.rest_page_default()) do
     [
       cursor: [
         in: :query,
@@ -21,8 +21,7 @@ defmodule EngramWeb.Schemas.Paging do
         in: :query,
         type: :integer,
         required: false,
-        description:
-          "Rows per page. Defaults to #{Batch.rest_page_default()}, clamped to #{Batch.page_max()}."
+        description: "Rows per page. Defaults to #{default}, clamped to #{Batch.page_max()}."
       ]
     ]
   end
