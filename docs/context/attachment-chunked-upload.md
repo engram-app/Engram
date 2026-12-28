@@ -58,6 +58,10 @@ under the server's key and compared with the live row's hash, so equal content
 is success, never 409. Not covered: a DEK rotation between the two attempts
 (the row keeps its old-key hash), where a fresh upload gets a 409 for its own
 bytes. Advertised as `features.attachment_base_hash`.
+An upload-link session has no base: its `base_hash` is ignored and an occupied
+path answers `exists`. After a 409 the pull can answer 410 `unverified` (the live
+version failed its read-back): the client keeps its bytes as a copy, does not
+retry the push, and waits until the device that holds the live bytes heals it.
 
 Auth: the MCP OAuth token works on all five routes, like `POST /api/attachments`.
 An `mcp:read` token gets 403 `read_only_grant`, a read-only vault 403

@@ -1402,6 +1402,9 @@ defmodule Engram.Attachments.Direct do
 
   # `base`: `[]` or `[base_hash: hash]` (`Notes.put_base_hash_opt/2`).
   defp complete_one(user, vault, %Upload{} = up, digest, base) do
+    # A no-replace session has no base: a taken path is `:exists`, never a conflict.
+    base = if up.no_replace, do: [], else: base
+
     result =
       with :ok <- rotation_gate(user, up),
            {:ok, up, parts} <- stored_parts(user, vault, up),

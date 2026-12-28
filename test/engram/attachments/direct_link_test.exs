@@ -16,6 +16,7 @@ defmodule Engram.Attachments.DirectLinkTest do
   alias Engram.Attachments.Upload
   alias Engram.Attachments.UploadLink
   alias Engram.Attachments.UploadLinks
+  alias Engram.Attachments.Uploads
   alias Engram.Repo
   alias Engram.ServiceConfig
   alias Engram.Storage.InMemory
@@ -83,16 +84,18 @@ defmodule Engram.Attachments.DirectLinkTest do
     :ok
   end
 
-  defp complete(user, vault, file, link) do
-    {:ok, [result]} =
-      Direct.complete(
-        user,
-        vault,
-        [%{"upload_id" => file.id, "plaintext_digest" => Base.encode64(file.digest)}],
-        link: link
-      )
-
+  defp complete(user, vault, file, link, extra \\ %{}) do
+    item = %{"upload_id" => file.id, "plaintext_digest" => Base.encode64(file.digest)}
+    {:ok, [result]} = Direct.complete(user, vault, [Map.merge(item, extra)], link: link)
     result
+  end
+
+  # S3 has joined the parts, the commit has not run.
+  defp assemble!(user, vault, file) do
+    up = Repo.get!(Upload, file.id, skip_tenant_check: true)
+    {:ok, parts, nil} = InMemory.list_parts(up.storage_key, up.s3_upload_id, [])
+    {:ok, version} = InMemory.complete_multipart_upload(up.storage_key, up.s3_upload_id, parts)
+    {:ok, _} = Uploads.mark_assembled(user, vault, up, version)
   end
 
   defp live(user, vault, path) do
@@ -187,6 +190,26 @@ defmodule Engram.Attachments.DirectLinkTest do
 
       assert {:error, :exists} = complete(user, vault, file, link)
       assert live(user, vault, "in/a.txt").content_hash == owners.content_hash
+    end
+
+    for state <- [:uploaded, :assembled] do
+      test "a base_hash does not change the `exists` answer (#{state} session)",
+           %{user: user, vault: vault} do
+        link = link!(user, vault, "in")
+        file = sealed("theirs")
+        assert {:ok, session} = start(user, vault, file, "in/a.txt", link)
+        :ok = put_all!(session, file)
+        if unquote(state) == :assembled, do: assemble!(user, vault, file)
+
+        {:ok, owners} =
+          Attachments.upsert_attachment(user, vault, %{path: "in/a.txt", content: "mine"})
+
+        assert {:error, :exists} =
+                 complete(user, vault, file, link, %{"base_hash" => String.duplicate("0", 64)})
+
+        refute Repo.get(Upload, file.id, skip_tenant_check: true)
+        assert live(user, vault, "in/a.txt").content_hash == owners.content_hash
+      end
     end
 
     test "a non-link overwrite still replaces the live row", %{user: user, vault: vault} do
