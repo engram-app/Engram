@@ -1,0 +1,106 @@
+defmodule Engram.Workers.NewAccessEmail do
+  @moduledoc """
+  Tells a user that something new can reach their notes: a device was linked,
+  or an API key was created (#855). A connected app has its own email,
+  `Engram.Workers.ConnectionCreated`.
+
+  One email per device link or key, never per token refresh. A link is never
+  skipped because "a device of that name" is known: whoever links the device
+  chooses the name, so that would let them silence the warning.
+
+  The job holds ids only. The name is read when it runs, so a key's name never
+  sits in the job table; if the row is gone by then, the email goes out without
+  the name. Behind the `new_access_email` flag, default OFF
+  (`docs/context/service-flags.md`).
+  """
+
+  use Oban.Worker, queue: :events, max_attempts: 10
+
+  import Ecto.Query, only: [from: 2]
+
+  alias Engram.Accounts
+  alias Engram.Accounts.ApiKey
+  alias Engram.Accounts.User
+  alias Engram.Auth.DeviceRefreshToken
+  alias Engram.Logger.Metadata
+  alias Engram.Mailer
+  alias Engram.Repo
+  alias Engram.ServiceConfig
+
+  require Logger
+
+  @type kind :: :device | :api_key
+
+  @doc "Whether the flag is on."
+  @spec sending?() :: boolean()
+  def sending?, do: ServiceConfig.get(:new_access_email, false) == true
+
+  @doc """
+  Queues the email for `kind`: `id` is the device's token family id, or the API
+  key's id. The access already exists, so nothing here may fail the caller: a
+  failure is logged.
+  """
+  @spec announce(Ecto.UUID.t(), kind(), Ecto.UUID.t()) :: :ok
+  def announce(user_id, kind, id) when kind in [:device, :api_key] do
+    _ = if sending?(), do: Oban.insert!(new(%{user_id: user_id, kind: kind, id: id}))
+    :ok
+  catch
+    failure, reason ->
+      Logger.error(
+        "new_access_announce_failed",
+        Metadata.with_category(:error, :auth,
+          kind: failure,
+          reason: Metadata.safe_reason(reason)
+        )
+      )
+
+      :ok
+  end
+
+  # One send: the pacer's wait plus the HTTP retries.
+  @impl Oban.Worker
+  def timeout(_job), do: :timer.minutes(2)
+
+  @impl Oban.Worker
+  def perform(%Oban.Job{args: %{"user_id" => user_id, "kind" => kind, "id" => id}} = job) do
+    with true <- sending?(),
+         %User{deleted_at: nil, email: email} = user when is_binary(email) <-
+           Accounts.get_user_uncached(user_id) do
+      user
+      |> Mailer.send_new_access(kind, name(kind, user_id, id), at(job),
+        idempotency_key: "new-access-#{kind}-#{id}"
+      )
+      |> Mailer.job_result(job)
+    else
+      _ -> :ok
+    end
+  end
+
+  @doc "When the access began: when its job was queued."
+  @spec at(Oban.Job.t()) :: DateTime.t()
+  def at(%Oban.Job{inserted_at: %DateTime{} = at}), do: at
+  def at(%Oban.Job{}), do: DateTime.utc_now()
+
+  defp name("device", user_id, family_id) do
+    scoped_one(
+      user_id,
+      from(t in DeviceRefreshToken,
+        where: t.user_id == ^user_id and t.family_id == ^family_id,
+        select: t.label,
+        limit: 1
+      )
+    )
+  end
+
+  defp name("api_key", user_id, key_id) do
+    scoped_one(
+      user_id,
+      from(k in ApiKey, where: k.user_id == ^user_id and k.id == ^key_id, select: k.name)
+    )
+  end
+
+  defp scoped_one(user_id, query) do
+    {:ok, name} = Repo.with_tenant(user_id, fn -> Repo.one(query) end)
+    name
+  end
+end

@@ -19,6 +19,7 @@ defmodule Engram.Accounts do
   alias Engram.Crypto.OneTimeToken
   alias Engram.Logger.Metadata
   alias Engram.Repo
+  alias Engram.Workers.NewAccessEmail
 
   @api_key_prefix "engram_"
 
@@ -992,8 +993,12 @@ defmodule Engram.Accounts do
       end)
 
     case result do
-      {:ok, {:ok, api_key}} -> {:ok, raw_key, api_key}
-      {:ok, {:error, reason}} -> {:error, reason}
+      {:ok, {:ok, api_key}} ->
+        :ok = NewAccessEmail.announce(user.id, :api_key, api_key.id)
+        {:ok, raw_key, api_key}
+
+      {:ok, {:error, reason}} ->
+        {:error, reason}
     end
   end
 

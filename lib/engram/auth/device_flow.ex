@@ -11,6 +11,7 @@ defmodule Engram.Auth.DeviceFlow do
   alias Engram.Auth.{DeviceAuthorization, DeviceRefreshToken, RefreshLeeway}
   alias Engram.Crypto.OneTimeToken
   alias Engram.Repo
+  alias Engram.Workers.NewAccessEmail
 
   require Logger
 
@@ -621,6 +622,8 @@ defmodule Engram.Auth.DeviceFlow do
         auth.label,
         new_refresh_token()
       )
+
+    :ok = NewAccessEmail.announce(auth.user_id, :device, family_id)
 
     {:ok,
      %{

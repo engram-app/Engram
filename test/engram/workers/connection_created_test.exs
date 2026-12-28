@@ -74,6 +74,27 @@ defmodule Engram.Workers.ConnectionCreatedTest do
     }
   end
 
+  test "the email says when, only with the new access email flag on", ctx do
+    at = ~U[2026-12-28 09:05:00Z]
+    parent = self()
+
+    stub(Engram.Email.ProviderMock, :send, fn _, _, html, _ ->
+      send(parent, {:html, html})
+      :ok
+    end)
+
+    run = fn ->
+      job = %{job(ctx.user, ctx.client) | inserted_at: at}
+      assert :ok = ConnectionCreated.perform(job)
+      assert_received {:html, html}
+      html
+    end
+
+    refute run.() =~ "Connected on"
+    Engram.ServiceConfig.put_override(:new_access_email, true)
+    assert run.() =~ "Connected on December 28, 2026, 09:05 UTC."
+  end
+
   test "an Obsidian connection is announced but not emailed", %{user: user} do
     obsidian = insert(:oauth_client, client_name: "Obsidian", kind: "obsidian")
     assert :ok = ConnectionCreated.perform(job(user, obsidian, family(user, obsidian)))
