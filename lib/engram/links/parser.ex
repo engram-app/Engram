@@ -55,7 +55,7 @@ defmodule Engram.Links.Parser do
   end
 
   @doc "How many links `extract/1` keeps before only new targets count."
-  @spec max_links() :: pos_integer()
+  @spec max_links() :: unquote(@max_links)
   def max_links, do: @max_links
 
   @doc "Counts a note whose links were cut at `max_links/0`."
