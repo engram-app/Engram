@@ -170,8 +170,7 @@ defmodule Engram.MCP.VaultIndex do
         {change_steps(hd(found).path), nil}
       else
         name = name_for(user, vault)
-        blank = blank_index(user, vault, folder)
-        near = near_index(user, vault, folder, name)
+        {blank, near} = blank_and_near(user, vault, folder, name)
         path = blank || Path.join(folder, name)
         {draft_steps(path, blank, near, new_name(vault, name)), missing(folder, found, path)}
       end
@@ -312,18 +311,27 @@ defmodule Engram.MCP.VaultIndex do
         "base_hash."
 
   # Asked only where the folder has no index: a note at an index path is blank.
-  defp blank_index(user, vault, folder), do: first_note(user, vault, folder, names(vault))
+  defp blank_index(user, vault, folder),
+    do: user |> there(vault, folder, names(vault)) |> List.first()
 
   # The default too, where the vault has another name: an index from before.
-  defp near_index(user, vault, folder, name) do
+  defp blank_and_near(user, vault, folder, name) do
+    own = names(vault)
     old = if name == IndexName.default(), do: [], else: IndexName.spellings(IndexName.default())
-    first_note(user, vault, folder, old ++ IndexName.spellings("index.md"))
+    near = (old ++ IndexName.spellings("index.md")) -- own
+    found = there(user, vault, folder, own ++ near)
+    {blank, others} = Enum.split_with(found, &(Path.basename(&1) in own))
+    {List.first(blank), List.first(others)}
   end
 
-  defp first_note(user, vault, folder, names) do
-    names
-    |> Enum.map(&Path.join(folder, &1))
-    |> Enum.find(&Notes.note_exists?(user, vault, &1))
+  # The paths of `folder` that hold a note under one of `names`, in that order,
+  # in one read however many names. `fetch` is nil where there is none.
+  defp there(user, vault, folder, names) do
+    paths = Enum.map(names, &Path.join(folder, &1))
+
+    for {path, fetch} <- Notes.get_notes_within(user, vault, paths, @read_bytes),
+        fetch.() != nil,
+        do: path
   end
 
   # ChatGPT saved the index it was asked for as `Index.md`, twice, with the right
