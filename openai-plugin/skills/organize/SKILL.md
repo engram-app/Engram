@@ -5,7 +5,7 @@ description: Sets up index notes (_index.md) that tell every AI what a vault or 
 
 # Organize a vault with index notes
 
-An index is a normal note named `_index.md`. It applies to its folder and every folder below, and the closest one wins. The user owns it: any wording and any format works. Your job is to write down how they already work, not to bring in a new system.
+An index is a normal note named `_index.md`, or the name this vault uses, which `setup_index` gives. Use that name wherever these steps say `_index.md`. It applies to its folder and every folder below, and the closest one wins. The user owns it: any wording and any format works. Your job is to write down how they already work, not to bring in a new system.
 
 This skill writes index notes only. It moves, renames and changes nothing else.
 

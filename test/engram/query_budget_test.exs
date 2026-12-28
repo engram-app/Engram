@@ -164,6 +164,8 @@ defmodule Engram.QueryBudgetTest do
     # adds its lookup per vault inside one transaction; this user has one.
     "mcp append_to_note with index" => 27,
     "mcp list_vaults with index" => 8,
+    # Facts of the folder, its index, and the titles a name is suggested from.
+    "mcp setup_index" => 0,
     # As append_to_note, but the note read (and the section parse it feeds)
     # runs before the request transaction, in its own short one (+3: begin,
     # enter, commit), so a seconds-long parse holds no pool connection.
@@ -456,6 +458,14 @@ defmodule Engram.QueryBudgetTest do
 
       measure("mcp list_vaults with index", true, fn ->
         conn |> call_tool("list_vaults", %{}) |> tool_ok!()
+      end)
+    end
+
+    test "mcp setup_index", %{conn: conn} do
+      Engram.ServiceConfig.put_override(:mcp_vault_index, true)
+
+      measure("mcp setup_index", true, fn ->
+        conn |> call_tool("setup_index", %{"folder" => "Work"}) |> tool_ok!()
       end)
     end
 

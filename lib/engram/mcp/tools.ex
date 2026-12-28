@@ -1225,7 +1225,7 @@ defmodule Engram.MCP.Tools do
     %{
       name: "setup_index",
       description:
-        "Call first to write or improve a folder's index (_index.md: what belongs there, " <>
+        "Call first to write or improve a folder's index (a note: what belongs there, " <>
           "how notes are written) or to organize it. Returns facts and steps; saves nothing.",
       inputSchema: %{
         "type" => "object",

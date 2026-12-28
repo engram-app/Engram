@@ -9,6 +9,7 @@ defmodule Engram.Vaults do
   alias Engram.Billing
   alias Engram.Logger.Metadata
   alias Engram.Repo
+  alias Engram.Vaults.IndexName
   alias Engram.Vaults.Vault
 
   @doc """
@@ -907,7 +908,8 @@ defmodule Engram.Vaults do
               # from "".
               {:error, blank_name_changeset(vault)}
             else
-              do_update_vault(user, vault, attrs)
+              with {:ok, attrs} <- inject_index_name(attrs, user, vault),
+                   do: do_update_vault(user, vault, attrs)
             end
         end
       end)
@@ -1272,6 +1274,27 @@ defmodule Engram.Vaults do
       attrs
     end
   end
+
+  # `dek_version` is left alone: it says how the NAME is bound, and this column
+  # is always bound to its row (`Crypto.maybe_decrypt_vault_fields/2`).
+  defp inject_index_name(%{index_name: given} = attrs, user, vault) do
+    case IndexName.cast(given) do
+      {:ok, nil} ->
+        {:ok, Map.merge(attrs, %{index_name_ciphertext: nil, index_name_nonce: nil})}
+
+      {:ok, name} ->
+        {:ok, dek} = Engram.Crypto.get_dek(user)
+        aad = Engram.Crypto.aad_for_row(:vaults, :index_name, vault.id)
+        {ct, nonce} = Engram.Crypto.Envelope.encrypt(name, dek, aad)
+        {:ok, Map.merge(attrs, %{index_name_ciphertext: ct, index_name_nonce: nonce})}
+
+      {:error, message} ->
+        {:error,
+         vault |> Ecto.Changeset.change() |> Ecto.Changeset.add_error(:index_name, message)}
+    end
+  end
+
+  defp inject_index_name(attrs, _user, _vault), do: {:ok, attrs}
 
   defp count_vaults(user_id) do
     Repo.one!(from(v in active(scoped(user_id)), select: count(v.id)))

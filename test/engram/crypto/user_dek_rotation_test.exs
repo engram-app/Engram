@@ -825,6 +825,26 @@ defmodule Engram.Crypto.UserDekRotationTest do
       refute reloaded_vault.name_ciphertext == old_ct
       assert {:ok, decrypted} = Crypto.maybe_decrypt_vault_fields(reloaded_vault, reloaded_user)
       assert decrypted.name == "Personal"
+      assert decrypted.index_name == nil
+    end
+
+    test "the index name re-encrypts and still opens", %{user: user} do
+      vault = Engram.Fixtures.insert_vault!(user, "Personal")
+      {:ok, _} = Engram.Vaults.update_vault(user, vault.id, %{index_name: "_inhalt"})
+
+      load = fn schema, id ->
+        Repo.one!(from(r in schema, where: r.id == ^id), skip_tenant_check: true)
+      end
+
+      before = load.(Engram.Vaults.Vault, vault.id)
+
+      assert :ok = UserDekRotation.rotate_user(user.id)
+
+      rotated = load.(Engram.Vaults.Vault, vault.id)
+      refute rotated.index_name_ciphertext == before.index_name_ciphertext
+
+      assert {:ok, %{index_name: "_inhalt.md", name: "Personal"}} =
+               Crypto.maybe_decrypt_vault_fields(rotated, load.(Engram.Accounts.User, user.id))
     end
   end
 

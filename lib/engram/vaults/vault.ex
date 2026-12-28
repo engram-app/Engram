@@ -34,6 +34,11 @@ defmodule Engram.Vaults.Vault do
     field :name_ciphertext, :binary
     field :name_nonce, :binary
     field :name_hmac, :binary
+    # What the vault's index notes are called (`Engram.Vaults.IndexName`),
+    # encrypted like the name; nil until someone chooses one.
+    field :index_name, :string, virtual: true, redact: true
+    field :index_name_ciphertext, :binary
+    field :index_name_nonce, :binary
     # T3.4 / H5 — DEK version this row's ciphertext was wrapped under.
     field :dek_version, :integer, default: 1
     # Sync change-log backbone — per-vault monotonic seq allocator counter.
@@ -68,6 +73,8 @@ defmodule Engram.Vaults.Vault do
       :name_ciphertext,
       :name_nonce,
       :name_hmac,
+      :index_name_ciphertext,
+      :index_name_nonce,
       :dek_version
     ])
     |> validate_required([:user_id])

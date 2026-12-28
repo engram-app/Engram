@@ -1,7 +1,8 @@
 defmodule Engram.MCP.VaultIndex do
   @moduledoc """
-  A folder's index: an ordinary note named `_index.md` that says, in the user's
-  own words, what belongs in that folder and those below it, and how notes
+  A folder's index: an ordinary note, `_index.md` or what the vault calls it
+  (`Engram.Vaults.IndexName`), that says, in the user's own words, what belongs
+  in that folder and those below it, and how notes
   there are written. The closest one wins. Engram checks nothing in it.
 
   AI rarely opens one unasked, so the replies where it matters carry it:
@@ -17,7 +18,7 @@ defmodule Engram.MCP.VaultIndex do
   Behind the `mcp_vault_index` flag, default off.
   """
 
-  import Ecto.Query, only: [from: 2]
+  import Ecto.Query, only: [dynamic: 1, from: 2]
 
   alias Engram.Crypto
   alias Engram.Folders.Rows
@@ -31,9 +32,9 @@ defmodule Engram.MCP.VaultIndex do
   alias Engram.Notes.PathSanitizer
   alias Engram.Repo
   alias Engram.Text
+  alias Engram.Vaults
+  alias Engram.Vaults.IndexName
 
-  # Lookups by path are exact, so the spellings people use are asked for.
-  @names ~w(_index.md _Index.md _INDEX.md)
   @saves ~w(create_note write_note append_to_note)
   @tools ~w(list_vaults list_folder setup_index update_frontmatter) ++ @saves
   # Shared by the vaults of one list: ten can each say 600 characters. Measured
@@ -55,6 +56,8 @@ defmodule Engram.MCP.VaultIndex do
   # A folder row this young was made by the call that just ended.
   @new_folder_s 10
   @folders 40
+  # Note titles read to tell the language of a vault without an index.
+  @titles 50
 
   @spec enabled?() :: boolean()
   def enabled?, do: Engram.ServiceConfig.get(:mcp_vault_index, false) == true
@@ -64,17 +67,26 @@ defmodule Engram.MCP.VaultIndex do
   def folders(user, vault) do
     with {:ok, fk} <- Crypto.dek_filter_key(user),
          {:ok, dek} <- Crypto.get_dek(user) do
-      # Every spelling of the name shares one key, and `name_key` is that key
-      # then the folder's id: one range of `notes_name_key_live`.
-      key = Name.ci_hmac(fk, hd(@names))
-      {from, to} = {key <> <<0::128>>, key <> :binary.copy(<<255>>, 16)}
+      # Every capitalization of the name shares one key, and `name_key` is that
+      # key then the folder's id: one range of `notes_name_key_live`. A name
+      # with accents has two forms, so two ranges.
+      in_range =
+        vault
+        |> names()
+        |> Enum.map(&Name.ci_hmac(fk, &1))
+        |> Enum.uniq()
+        |> Enum.reduce(dynamic(false), fn key, any ->
+          {from, to} = {key <> <<0::128>>, key <> :binary.copy(<<255>>, 16)}
+          dynamic(^any or fragment("name_key BETWEEN ? AND ?", ^from, ^to))
+        end)
+
       root = Rows.root_id(vault.id)
 
       Repo.with_tenant!(user.id, fn ->
         ids =
           Repo.all(
             from(n in Notes.scoped_live(user, vault),
-              where: fragment("name_key BETWEEN ? AND ?", ^from, ^to),
+              where: ^in_range,
               select: n.folder_ref_id,
               limit: 500
             )
@@ -157,10 +169,11 @@ defmodule Engram.MCP.VaultIndex do
       if own?(found, folder) do
         {change_steps(hd(found).path), nil}
       else
+        name = name_for(user, vault)
         blank = blank_index(user, vault, folder)
-        near = near_index(user, vault, folder)
-        path = blank || index_path(folder)
-        {draft_steps(path, blank, near), missing(folder, found, path)}
+        near = near_index(user, vault, folder, name)
+        path = blank || Path.join(folder, name)
+        {draft_steps(path, blank, near, new_name(vault, name)), missing(folder, found, path)}
       end
 
     next =
@@ -192,9 +205,10 @@ defmodule Engram.MCP.VaultIndex do
   defp put(tool, text, %{"path" => path} = structured, user, vault, args)
        when tool in @saves do
     folder = Helpers.extract_folder(path)
+    vault = adopt(user, vault, Path.basename(path))
 
     with ask when is_binary(ask) <- ask(tool, structured, args),
-         false <- Path.basename(path) in @names,
+         false <- Path.basename(path) in names(vault),
          found = indexes(user, vault, folder),
          index when is_binary(index) <-
            misnamed(tool, structured, user, vault, folder, found) ||
@@ -251,7 +265,7 @@ defmodule Engram.MCP.VaultIndex do
 
   # Without them ChatGPT saved a list of links, with no rules in it, and told
   # the user it was done.
-  defp draft_steps(path, blank, near) do
+  defp draft_steps(path, blank, near, new_name) do
     "NOTHING IS SAVED YET. Next:\n" <>
       convert(near, blank, path) <>
       "1. Read three to five of the notes, then draft #{path}: what belongs here and what does " <>
@@ -260,7 +274,9 @@ defmodule Engram.MCP.VaultIndex do
       "Write no rule the notes do not show, and do not list every note. With no notes yet, ask " <>
       "the user what belongs here.\n" <>
       "2. Show the user the whole draft, ask what to change, and STOP. Being asked to set up " <>
-      "an index is not a yes to the draft.\n" <>
+      "an index is not a yes to the draft." <>
+      new_name <>
+      "\n" <>
       "3. When they agree, save it with write_note at #{path}" <>
       if(blank, do: ", with the base_hash of the empty note there", else: "") <>
       ". If you have no write_note, give the user the text to save."
@@ -296,10 +312,13 @@ defmodule Engram.MCP.VaultIndex do
         "base_hash."
 
   # Asked only where the folder has no index: a note at an index path is blank.
-  defp blank_index(user, vault, folder), do: first_note(user, vault, folder, @names)
+  defp blank_index(user, vault, folder), do: first_note(user, vault, folder, names(vault))
 
-  defp near_index(user, vault, folder),
-    do: first_note(user, vault, folder, ~w(index.md Index.md INDEX.md))
+  # The default too, where the vault has another name: an index from before.
+  defp near_index(user, vault, folder, name) do
+    old = if name == IndexName.default(), do: [], else: IndexName.spellings(IndexName.default())
+    first_note(user, vault, folder, old ++ IndexName.spellings("index.md"))
+  end
 
   defp first_note(user, vault, folder, names) do
     names
@@ -313,16 +332,53 @@ defmodule Engram.MCP.VaultIndex do
   defp misnamed("append_to_note", %{"created" => false}, _user, _vault, _folder, _found), do: nil
 
   defp misnamed(_tool, %{"path" => path}, user, vault, folder, found) do
-    if String.downcase(Path.basename(path)) == "index.md" and not own?(found, folder) do
-      fix = make_index(path, blank_index(user, vault, folder), index_path(folder))
+    name = IndexName.of(vault)
+
+    if String.downcase(Path.basename(path)) in ["index.md", IndexName.default()] and
+         not own?(found, folder) do
+      fix = make_index(path, blank_index(user, vault, folder), Path.join(folder, name))
 
       beside(user, vault, folder) <>
         "If this note is the folder's index, it is NOT DONE: Engram shows an index to AI " <>
-        "only when it is named _index.md. Unless the user asked for this name, " <> fix
+        "only when it is named #{name}. Unless the user asked for this name, " <> fix
     end
   end
 
-  defp index_path(folder), do: Path.join(folder, hd(@names))
+  defp names(vault), do: vault |> IndexName.of() |> IndexName.spellings()
+
+  # The name a new index gets: the vault's, or while nobody chose one and no
+  # index is there yet, the word for it in the language of the notes.
+  defp name_for(user, vault) do
+    if chosen?(user, vault) do
+      IndexName.of(vault)
+    else
+      {:ok, notes} = Notes.list_recent_notes(user, vault, @titles)
+      IndexName.suggest(for(%{title: title} when is_binary(title) <- notes, do: title), user)
+    end
+  end
+
+  defp chosen?(_user, %{index_name: name}) when is_binary(name), do: true
+  defp chosen?(user, vault), do: folders(user, vault) != []
+
+  defp new_name(vault, name) do
+    if IndexName.of(vault) == name,
+      do: "",
+      else:
+        " Tell them its name too: every index of this vault will be named #{name}, which they " <>
+          "can change in the vault settings of the Engram web app."
+  end
+
+  # The first index saved under a name Engram suggested makes it the vault's.
+  # Only a vault with no name and no index: a name never changes by itself.
+  defp adopt(user, vault, name) do
+    with true <- IndexName.suggested?(name),
+         false <- chosen?(user, vault),
+         {:ok, named} <- Vaults.update_vault(user, vault.id, %{index_name: name}) do
+      named
+    else
+      _ -> vault
+    end
+  end
 
   defp closest(_ask, _user, _vault, _folder, []), do: nil
 
@@ -367,7 +423,7 @@ defmodule Engram.MCP.VaultIndex do
 
   # The indexes that apply to `folder`, closest first, blank ones left out.
   defp indexes(user, vault, folder) do
-    paths = for level <- levels(folder), name <- @names, do: Path.join(level, name)
+    paths = for level <- levels(folder), name <- names(vault), do: Path.join(level, name)
 
     for {path, fetch} <- Notes.get_notes_within(user, vault, paths, @read_bytes),
         text = index_text(fetch.()),

@@ -336,6 +336,74 @@ defmodule EngramWeb.McpVaultIndexTest do
     end
   end
 
+  describe "a vault's own index name" do
+    @spanish ["Reunión con el equipo de diseño", "Cómo renovar el pasaporte", "Revisión semanal"]
+
+    defp spanish(ctx), do: for(t <- @spanish, do: note(ctx, "Notas/#{t}.md", "# #{t}\n\nx"))
+
+    defp named(ctx) do
+      {:ok, vault} = Engram.Vaults.get_vault(ctx.user, ctx.vault.id)
+      vault.index_name
+    end
+
+    test "is suggested in the language of the notes, and set by the first index saved", ctx do
+      spanish(ctx)
+      {_, %{"next" => next, "index" => index}} = call(ctx, "setup_index", %{"folder" => "Notas"})
+      assert next =~ "save it with write_note at Notas/_índice.md."
+      assert next =~ "every index of this vault will be named _índice.md"
+      assert index =~ "Notas/_índice.md"
+      assert named(ctx) == nil
+
+      call(ctx, "write_note", %{"path" => "Notas/_índice.md", "content" => "REGLAS"})
+      assert named(ctx) == "_índice.md"
+
+      {_, %{"index" => index}} =
+        call(ctx, "write_note", %{"path" => "Notas/n.md", "content" => "x"})
+
+      assert index =~ "REGLAS"
+      {_, %{"next" => next}} = call(ctx, "setup_index", %{})
+      assert next =~ "with write_note at _índice.md."
+      refute next =~ "every index of this vault"
+    end
+
+    test "is never changed by a save once there is an index or a name", ctx do
+      note(ctx, "_index.md", "RULES")
+      spanish(ctx)
+      {_, %{"next" => next}} = call(ctx, "setup_index", %{"folder" => "Notas"})
+      assert next =~ "with write_note at Notas/_index.md."
+      call(ctx, "write_note", %{"path" => "Notas/_índice.md", "content" => "x"})
+      assert named(ctx) == nil
+
+      {:ok, _} = Engram.Vaults.update_vault(ctx.user, ctx.vault.id, %{index_name: "_reglas"})
+      call(ctx, "write_note", %{"path" => "Otras/_índice.md", "content" => "x"})
+      assert named(ctx) == "_reglas.md"
+    end
+
+    test "is the one every reply reads, in both forms of an accent", ctx do
+      {:ok, _} = Engram.Vaults.update_vault(ctx.user, ctx.vault.id, %{index_name: "_índice"})
+      note(ctx, String.normalize("A/_índice.md", :nfd), "REGLAS de A")
+      note(ctx, "B/_índice.md", "REGLAS de B")
+      note(ctx, "C/_index.md", "OLD rules")
+      {:ok, vault} = Engram.Vaults.get_vault(ctx.user, ctx.vault.id)
+      assert Enum.sort(VaultIndex.folders(ctx.user, vault)) == ["A", "B"]
+
+      for {folder, rules} <- [{"A", "REGLAS de A"}, {"B", "REGLAS de B"}] do
+        {_, %{"index" => index}} = call(ctx, "list_folder", %{"folder" => folder})
+        assert index =~ rules
+      end
+
+      # An index under the name from before is offered, not lost.
+      {_, %{"next" => next}} = call(ctx, "setup_index", %{"folder" => "C"})
+      assert next =~ "from C/_index.md to C/_índice.md."
+
+      {_, %{"index" => index}} =
+        call(ctx, "write_note", %{"path" => "D/Index.md", "content" => "x"})
+
+      assert index =~ "from D/Index.md to D/_índice.md."
+      assert index =~ "named _índice.md"
+    end
+  end
+
   describe "saves" do
     setup ctx do
       note(ctx, "_index.md", "TOP rules")

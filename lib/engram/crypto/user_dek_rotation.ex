@@ -624,7 +624,9 @@ defmodule Engram.Crypto.UserDekRotation do
          new_dek_version
        ) do
     [
-      {:name, :name_ciphertext, :name_nonce, :name_hmac}
+      {:name, :name_ciphertext, :name_nonce, :name_hmac},
+      # No HMAC: nothing looks a vault up by it.
+      {:index_name, :index_name_ciphertext, :index_name_nonce, nil}
     ]
     |> Enum.flat_map(fn {column, ct_field, nonce_field, hmac_key} ->
       ct = Map.get(vault, ct_field)
@@ -633,8 +635,9 @@ defmodule Engram.Crypto.UserDekRotation do
       if is_nil(ct) or is_nil(nonce) do
         []
       else
-        old_aad = old_aad_for(:vaults, column, vault)
         new_aad = Crypto.aad_for_row(:vaults, column, vault.id)
+        # The index name is bound to its row whatever `dek_version` says.
+        old_aad = if column == :index_name, do: new_aad, else: old_aad_for(:vaults, column, vault)
 
         case try_rewrap(ct, nonce, old_dek, new_dek, old_aad, new_aad,
                table: :vaults,
@@ -651,10 +654,12 @@ defmodule Engram.Crypto.UserDekRotation do
 
             [
               {ct_field, new_ct},
-              {nonce_field, new_nonce},
-              {hmac_key, Crypto.hmac_field(new_filter_key, plaintext)}
-              | slug_hmac_update(column, plaintext, vault, new_filter_key)
-            ]
+              {nonce_field, new_nonce}
+              | if(hmac_key,
+                  do: [{hmac_key, Crypto.hmac_field(new_filter_key, plaintext)}],
+                  else: []
+                )
+            ] ++ slug_hmac_update(column, plaintext, vault, new_filter_key)
 
           :already_rotated ->
             # Already rotated under this run's new_dek — skip

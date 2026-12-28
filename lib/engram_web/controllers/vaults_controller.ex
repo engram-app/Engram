@@ -186,7 +186,7 @@ defmodule EngramWeb.VaultsController do
     operation_id: "vaults-update",
     summary: "Update a vault",
     description:
-      "Updates a vault's `name` or `is_default` flag and returns the updated " <>
+      "Updates a vault's `name`, `is_default` flag or `index_name` and returns the updated " <>
         "vault. Returns 404 when no such vault exists and 422 on validation errors.",
     tags: ["Vaults"],
     parameters: [id: [in: :path, type: :string, required: true, description: "Vault UUID"]],
@@ -206,7 +206,7 @@ defmodule EngramWeb.VaultsController do
 
   def update(conn, %{"id" => id} = params) do
     user = conn.assigns.current_user
-    attrs = Map.take(params, ["name", "is_default"])
+    attrs = Map.take(params, ["name", "is_default", "index_name"])
 
     with_writable_vault(conn, id, fn vault_id ->
       case Vaults.update_vault(user, vault_id, attrs) do
@@ -460,6 +460,8 @@ defmodule EngramWeb.VaultsController do
       name: vault.name,
       slug: vault.slug,
       is_default: vault.is_default,
+      # Null while indexes are off, which hides the setting in the web app.
+      index_name: if(Engram.MCP.VaultIndex.enabled?(), do: Engram.Vaults.IndexName.of(vault)),
       created_at: vault.created_at,
       # Phase B.4: encryption is mandatory and one-way. Surfaced as a
       # constant `true` for clients still consuming this field; the toggle
