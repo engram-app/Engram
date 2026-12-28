@@ -57,7 +57,7 @@ defmodule Engram.Workers.ExtractNoteLinks do
   alias Engram.Crypto
   alias Engram.Crypto.RotationGate
   alias Engram.Links
-  alias Engram.Links.Parser
+  alias Engram.Links.CanvasLinks
   alias Engram.Logger.DecryptFailure
   alias Engram.Notes.Note
   alias Engram.Repo
@@ -141,7 +141,7 @@ defmodule Engram.Workers.ExtractNoteLinks do
   defp extract(note, tail, user, vault) do
     case current_text(user, note, tail) do
       {:ok, content} ->
-        parsed = Parser.extract(content)
+        parsed = CanvasLinks.extract(content, Engram.Notes.type_path(user, note))
         opts = written_at(note, tail)
         basenames = Links.replace_links_basenames(user, vault, note.id, parsed, opts)
         :ok = repair_rename_danglers(user, vault, parsed, basenames)

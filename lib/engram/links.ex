@@ -2,7 +2,7 @@ defmodule Engram.Links do
   @moduledoc """
   Persistence + resolution for wikilink/embed edges (issue #591).
 
-  Consumes `Engram.Links.Parser.extract/1` output and turns it into
+  Consumes `Engram.Links.CanvasLinks.extract/2` output and turns it into
   `note_links` rows that keep each target's NAME (encrypted text plus HMAC
   keys). Reads resolve that name against the vault's live notes and
   attachments, the way Obsidian does: case-insensitive, and path-agnostic
@@ -48,9 +48,9 @@ defmodule Engram.Links do
   alias Engram.Crypto
   alias Engram.Crypto.Envelope
   alias Engram.Folders.WalkSql
+  alias Engram.Links.CanvasLinks
   alias Engram.Links.LinkAge
   alias Engram.Links.NoteLink
-  alias Engram.Links.Parser
   alias Engram.Logger.DecryptFailure
   alias Engram.Notes.Location
   alias Engram.Notes.Note
@@ -272,7 +272,7 @@ defmodule Engram.Links do
 
   @doc """
   Deletes all outgoing edges for `source_note_id` and inserts fresh ones
-  from `parsed` (as produced by `Engram.Links.Parser.extract/1`).
+  from `parsed` (as produced by `Engram.Links.CanvasLinks.extract/2`).
   Idempotent — safe to call on every note write.
   """
   @spec replace_links(map(), map(), binary(), [map()], keyword()) :: :ok
@@ -444,7 +444,9 @@ defmodule Engram.Links do
 
   @doc """
   The `target_basename_hmac`s among `hmacs` that some link in `parsed`
-  names without resolving: the danglers a recent rename may explain.
+  names without resolving: the danglers a recent rename may explain. A canvas
+  file card (`form: :file`) is its exact path, letter case included, so it
+  dangles when no file is there, even if its name finds one elsewhere.
   """
   @spec dangling_basenames(map(), map(), [map()], [binary()]) :: [binary()]
   def dangling_basenames(_user, _vault, _parsed, []), do: []
@@ -460,13 +462,25 @@ defmodule Engram.Links do
           hmac = Crypto.hmac_field(filter_key, basename_key(p.target)),
           MapSet.member?(wanted, hmac),
           uniq: true,
-          do: {hmac, p.target}
+          do: {hmac, p.target, p[:form]}
 
     Repo.with_tenant!(user.id, fn ->
-      candidates = target_candidates(user, vault.id, targets, dek)
+      names = Enum.map(targets, fn {hmac, target, _form} -> {hmac, target} end)
+      candidates = target_candidates(user, vault.id, names, dek)
 
-      for {hmac, target} <- targets,
-          resolve_prefetched(candidates, hmac, target) == :dangling,
+      paths =
+        for by_hmac <- [candidates.notes, candidates.attachments],
+            {_id, path} <- candidate_paths(by_hmac),
+            into: MapSet.new(),
+            do: path
+
+      dangling? = fn
+        _hmac, path, :file -> not MapSet.member?(paths, path)
+        hmac, target, _form -> resolve_prefetched(candidates, hmac, target) == :dangling
+      end
+
+      for {hmac, target, form} <- targets,
+          dangling?.(hmac, target, form),
           uniq: true,
           do: hmac
     end)
@@ -1173,7 +1187,8 @@ defmodule Engram.Links do
   query for the whole set, not one per note.
 
   Each entry of `notes` is either a note id or a map with `:id`, `:vault_id`
-  and `:content`, the text the caller is about to return. An id reads the
+  and `:content`, the text the caller is about to return, and its `:path`,
+  which tells a canvas (nil or absent reads as markdown). An id reads the
   stored `note_links` rows. A map has its links parsed from `content` with
   the parser `ExtractNoteLinks` runs and resolved by the same rules, so a
   read right after an edit sees the edit: the stored rows trail it by that
@@ -1219,9 +1234,13 @@ defmodule Engram.Links do
 
     {parsed, _left} =
       Enum.reduce(notes, {%{}, @read_parse_budget}, fn
-        %{id: id, vault_id: vault_id, content: text}, {acc, left}
+        %{id: id, vault_id: vault_id, content: text} = note, {acc, left}
         when is_binary(text) and byte_size(text) <= left ->
-          links = text |> Parser.extract() |> Enum.map(&parsed_link(&1, id, vault_id, filter_key))
+          links =
+            text
+            |> CanvasLinks.extract(Map.get(note, :path))
+            |> Enum.map(&parsed_link(&1, id, vault_id, filter_key))
+
           {Map.put(acc, id, links), left - byte_size(text)}
 
         _id_or_over_budget, acc ->

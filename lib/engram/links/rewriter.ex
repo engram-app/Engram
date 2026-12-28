@@ -39,6 +39,23 @@ defmodule Engram.Links.Rewriter do
   (`CrdtPersistence.update_v1/4`, or the live room when one exists), so
   live editors converge and no content snapshot is ever written.
 
+  A canvas (Engram#3196) is written through its own maps, one card at a time
+  (`CanvasLinks`, `CanvasCodec.put_fields/3`): the text of a text card by the
+  same rules as a note, the path of a file card to the file's new path. Its
+  JSON is never written over the board, so whatever else people do on it at
+  that moment stays; a card they are editing keeps THEIR version
+  (`CrdtBridge.yielding_doc/0`), and the extraction their edit triggers queues
+  the repair. Two accepted limits, as a card is one value in the CRDT map (the
+  text of a markdown note merges, so it has neither):
+
+    * The repair reaches back 10 minutes, and only to the newest rename of a
+      file with that basename. A card edited offline and synced later, or after
+      a second such rename, keeps the old path until someone fixes it.
+    * A card deleted offline that the rename rewrote comes back when the device
+      syncs: a map delete removes only the value it saw. Any other edit of the
+      card at that moment does the same. A card the rename does not touch stays
+      deleted.
+
   Occurrence membership is decided by `Links.pre_rename_winner?/4`
   (pre-rename candidate reconstruction, prefetched once per walk via
   `Links.pre_rename_candidates/5` on the `build_target/5` map): edges store
@@ -49,10 +66,10 @@ defmodule Engram.Links.Rewriter do
 
   alias Engram.Attachments.Attachment
   alias Engram.Attachments.Location, as: AttLocation
-  alias Engram.{Crypto, Repo}
+  alias Engram.{Casefold, Crypto, Repo}
   alias Engram.Crypto.HMAC
   alias Engram.Links
-  alias Engram.Links.LinkAge
+  alias Engram.Links.{CanvasLinks, LinkAge}
   alias Engram.Links.Parser
   alias Engram.Logger.Metadata
   alias Engram.Native
@@ -99,10 +116,18 @@ defmodule Engram.Links.Rewriter do
   def plan_edits(user, vault, full_text, body, targets) do
     body_start = byte_size(full_text) - byte_size(body)
 
-    by_key =
-      full_text
-      |> Parser.extract_all()
-      |> Enum.group_by(&Links.basename_key(&1.target))
+    user
+    |> plan_links(vault, Parser.extract_all(full_text), targets)
+    |> Enum.map(&Map.update!(&1, :rel_start, fn start -> start - body_start end))
+    # Occurrence sits before the body (frontmatter): the parser already
+    # excludes frontmatter, so this is belt-and-suspenders only.
+    |> Enum.reject(&(&1.rel_start < 0))
+  end
+
+  # The edits for `links`, ALL the links of one note: link age counts how often
+  # a spelling occurs in the whole note (`LinkAge.older_only/3`).
+  defp plan_links(user, vault, links, targets) do
+    by_key = Enum.group_by(links, &Links.basename_key(&1.target))
 
     targets
     |> List.wrap()
@@ -114,10 +139,6 @@ defmodule Engram.Links.Rewriter do
     # basename could both claim one occurrence; overlapping splices would
     # corrupt the note. First claim wins, as the per-note chains' order did.
     |> Enum.uniq_by(& &1.rel_start)
-    |> Enum.map(&Map.update!(&1, :rel_start, fn start -> start - body_start end))
-    # Occurrence sits before the body (frontmatter) — the parser already
-    # excludes frontmatter, so this is belt-and-suspenders only.
-    |> Enum.reject(&(&1.rel_start < 0))
   end
 
   defp plan_target(_user, _vault, [], _target), do: []
@@ -137,7 +158,7 @@ defmodule Engram.Links.Rewriter do
     # that is what gets spliced: a markdown occurrence is percent-encoded here.
     winners =
       for occ <- occurrences,
-          Links.pre_rename_winner?(occ.target, target.old_path, target.id, candidates),
+          names?(occ, target, candidates),
           replacement = replacement_target(occ, target),
           occ.target_raw != replacement,
           do: Map.put(occ, :replacement, replacement)
@@ -150,43 +171,59 @@ defmodule Engram.Links.Rewriter do
         len: occ.target_len,
         old: occ.target_raw,
         new: occ.replacement,
+        field: Map.get(occ, :field),
         respelled: {occ.target, decoded(occ.form, occ.replacement)}
       }
     end)
   end
 
+  # A file card holds the whole path, so it names the file at that path alone;
+  # any other link goes through name resolution.
+  defp names?(%{form: :file, target: file}, target, _candidates), do: file == target.old_path
+
+  defp names?(occ, target, candidates),
+    do: Links.pre_rename_winner?(occ.target, target.old_path, target.id, candidates)
+
   # A rename job changes the links older than its rename. Newer ones too while
   # nobody has taken the old name since (a note typed offline that arrives
   # late); once another row holds or held it, they stay as typed.
   defp by_age(winners, occurrences, user, candidates, target) do
-    older = among(winners, older_only(occurrences, user, target))
-    newer = length(winners) - length(older)
-
-    cond do
-      newer == 0 ->
+    case split_among(winners, older_only(occurrences, user, target)) do
+      {_all, []} ->
         winners
 
-      name_taken?(candidates, target) ->
-        :ok = report_reused_name(newer, target)
-        older
-
-      true ->
-        free = %{target | older_links: target.free_links}
-        among(winners, older_only(occurrences, user, free))
+      {older, newer} ->
+        {taken, free} = Enum.split_with(newer, name_taken(candidates, target))
+        if taken != [], do: :ok = report_reused_name(length(taken), target)
+        older ++ free_only(free, occurrences, user, target)
     end
   end
 
-  # `winners` that are also in `eligible`, in order.
-  defp among(winners, eligible) do
-    starts = MapSet.new(eligible, & &1.target_start)
-    Enum.filter(winners, &MapSet.member?(starts, &1.target_start))
+  defp free_only([], _occurrences, _user, _target), do: []
+
+  defp free_only(links, occurrences, user, target) do
+    eligible = older_only(occurrences, user, %{target | older_links: target.free_links})
+    links |> split_among(eligible) |> elem(0)
   end
 
-  # Held now (the candidate sets have it), or taken and freed since the rename.
-  defp name_taken?(candidates, target) do
-    holders = candidates.notes.sorted ++ candidates.attachments.sorted
+  # `links` that are also in `eligible`, and the rest, each in order.
+  defp split_among(links, eligible) do
+    starts = MapSet.new(eligible, & &1.target_start)
+    Enum.split_with(links, &MapSet.member?(starts, &1.target_start))
+  end
 
-    Enum.any?(holders, fn {id, _path} -> id != target.id end) or target.taken_since.()
+  # `fn link -> taken?`: held now by another row (the candidate sets have it), or
+  # taken and freed since the rename. Any row of that basename holds a name; a
+  # file card means one path, so only a row at that path holds it.
+  defp name_taken(candidates, target) do
+    holders = candidates.notes.sorted ++ candidates.attachments.sorted
+    others = for {id, path} <- holders, id != target.id, do: Casefold.downcase(path)
+    path_held? = Casefold.downcase(target.old_path) in others
+
+    fn
+      %{form: :file} -> path_held? or target.taken_since.()
+      _link -> others != [] or target.taken_since.()
+    end
   end
 
   # A rename job's target carries the note's `:older_links`; without it (a
@@ -252,6 +289,10 @@ defmodule Engram.Links.Rewriter do
   # Syntax is preserved too (#1302): a markdown occurrence comes back as a
   # markdown target, percent-encoded. The server never converts one syntax
   # to the other — that would be authoring content the user didn't write.
+  #
+  # A canvas file card is always the whole path, extension included.
+  defp replacement_target(%{form: :file}, %{new_path: new_path}), do: new_path
+
   defp replacement_target(occ, %{new_path: new_path, collision?: collision?}) do
     %{target: occ_target, form: form} = occ
     qualified? = Links.qualified?(occ_target) or collision?
@@ -707,16 +748,13 @@ defmodule Engram.Links.Rewriter do
         rewrite_legacy(user, vault, note, content, target)
 
       {:loaded, note, doc, head} ->
-        full = CrdtBridge.project_doc(doc)
-        body = CrdtBridge.body_of(doc)
-
-        case plan_edits(user, vault, full, body, target) do
-          [] ->
+        case plan_doc(user, vault, note, doc, target) do
+          {[], _apply} ->
             {:ok, :noop}
 
-          edits ->
+          {edits, apply_fun} ->
             sv_before = Yex.encode_state_vector!(doc)
-            :ok = apply_edits!(doc, body, edits)
+            :ok = apply_fun.()
             delta = Yex.encode_state_as_update!(doc, sv_before)
             _ = before_persist.()
 
@@ -732,6 +770,56 @@ defmodule Engram.Links.Rewriter do
     end
   end
 
+  # `{edits, apply}`: what changes in `note`'s doc, and the write that does it.
+  defp plan_doc(user, vault, note, doc, target) do
+    body = CrdtBridge.body_of(doc)
+
+    case CrdtBridge.shape(note.path) do
+      :text ->
+        edits = plan_edits(user, vault, CrdtBridge.project_doc(doc), body, target)
+        {edits, fn -> apply_edits!(doc, body, edits) end}
+
+      :canvas ->
+        cards = plan_cards(user, vault, CanvasCodec.nodes(doc), target)
+        text = plan_json(user, vault, body, target)
+
+        {cards ++ text,
+         fn ->
+           :ok = apply_cards!(doc, cards)
+           apply_edits!(doc, body, text)
+         end}
+    end
+  end
+
+  defp plan_cards(user, vault, cards, target),
+    do: plan_links(user, vault, CanvasLinks.occurrences(cards), target)
+
+  # Links in canvas JSON that is only text: a board the server's first canvas
+  # writes left in the doc's Y.Text (`CanvasHeal`), or one that is not valid
+  # canvas JSON. Edited where it stands, escaped so the JSON stays valid. File
+  # cards are not links to the markdown parser and stay.
+  defp plan_json(_user, _vault, "", _target), do: []
+
+  defp plan_json(user, vault, json, target) do
+    user
+    |> plan_edits(vault, json, json, target)
+    |> Enum.map(&Map.update!(&1, :new, fn new -> json_escape(new) end))
+  end
+
+  defp json_escape(text), do: text |> Engram.Json.encode!() |> String.slice(1..-2//1)
+
+  defp apply_cards!(_doc, []), do: :ok
+
+  defp apply_cards!(doc, edits) do
+    sets =
+      for {{id, key, base, text}, in_field} <- Enum.group_by(edits, & &1.field) do
+        moved = Enum.map(in_field, &Map.update!(&1, :rel_start, fn start -> start - base end))
+        {id, key, splice(text, moved)}
+      end
+
+    CanvasCodec.put_fields(doc, "link_rewrite", sets)
+  end
+
   # Snapshot + tail — bind/3's recipe, same as Notes.maybe_merge_crdt/4 and
   # Workers.CheckpointNote.rebuild_detached/3. `head` is {tail row count,
   # max inserted_at} captured in the SAME tenant transaction as the replay.
@@ -741,10 +829,11 @@ defmodule Engram.Links.Rewriter do
   # TAIL, fenced only by the tail head, never by the snapshot's seq and nonce.
   # Under the server id it would mint at the snapshot's clock while a REST
   # write, which loads the same snapshot, mints the same ids: whichever
-  # reached a doc second would be dropped as a duplicate.
+  # reached a doc second would be dropped as a duplicate. On a canvas the id is
+  # a low one, so that a person editing the same card wins.
+  #
+  # The note comes back with its type path (`Notes.type_path/2`) as `:path`.
   defp load_doc(user, note_id) do
-    {:ok, doc} = CrdtBridge.doc_from_state(nil)
-
     {:ok, result} =
       Repo.with_tenant(user.id, fn ->
         case NoteBody.get(note_id) do
@@ -755,6 +844,9 @@ defmodule Engram.Links.Rewriter do
             :skip
 
           %Note{} = note ->
+            note = %{note | path: Notes.type_path(user, note)}
+            doc = rewrite_doc(note.path)
+
             case Crypto.decrypt_crdt_state(note, user) do
               {:error, reason} ->
                 {:error, reason}
@@ -777,6 +869,13 @@ defmodule Engram.Links.Rewriter do
       end)
 
     result
+  end
+
+  defp rewrite_doc(path) do
+    case CrdtBridge.shape(path) do
+      :canvas -> CrdtBridge.yielding_doc()
+      :text -> CrdtBridge.new_doc()
+    end
   end
 
   # Runs inside the caller's Repo.with_tenant (crdt_update_log is RLS-scoped).
@@ -919,14 +1018,14 @@ defmodule Engram.Links.Rewriter do
 
   defp finish(user, vault, note, doc, opts) do
     :ok = Engram.Notes.WriteMetric.count("link_rewrite")
-    new_full = CrdtBridge.project_doc(doc)
-    :ok = Links.replace_links(user, vault, note.id, Parser.extract(new_full), opts)
+    parsed = doc |> CrdtBridge.project(note.path) |> CanvasLinks.extract(note.path)
+    :ok = Links.replace_links(user, vault, note.id, parsed, opts)
 
     # The path the note is SHOWN at: under a folder moved without a cascade
     # (S5) its stored path is the old one, and a plugin handed that path
     # re-maps the id to it and moves the file back (`discoverAnnouncedNote`).
     _ =
-      case Location.shown_path(user, note) do
+      case shown_path(user, note) do
         path when is_binary(path) -> CrdtDeliver.announce_ready(user.id, vault.id, path, note.id)
         _ -> :ok
       end
@@ -939,16 +1038,16 @@ defmodule Engram.Links.Rewriter do
   # (upsert_note = convergent diff-merge + broadcast + deliver-out) — a
   # diff-based write, not a snapshot clobber.
   defp rewrite_legacy(user, vault, note, content, target) do
-    case plan_edits(user, vault, content, content, target) do
-      [] ->
+    case plan_legacy(user, vault, note, content, target) do
+      {[], _apply} ->
         {:ok, :noop}
 
-      edits ->
-        new_text = splice(content, edits)
+      {edits, apply_fun} ->
+        new_text = apply_fun.()
 
         # By its shown path: a write at a moved note's stored (old) path
         # would create a second note there (S5).
-        with path when is_binary(path) <- Location.shown_path(user, note),
+        with path when is_binary(path) <- shown_path(user, note),
              {:ok, _updated} <-
                Notes.upsert_note(user, vault, %{"path" => path, "content" => new_text},
                  actor: "link_rewrite",
@@ -956,7 +1055,7 @@ defmodule Engram.Links.Rewriter do
                  # (unparseable) canvas keeps them, never refused (#2295).
                  keep_opaque_canvas: match?({:error, _}, CanvasCodec.validate(content))
                ) do
-          parsed = Parser.extract(new_text)
+          parsed = CanvasLinks.extract(new_text, note.path)
           :ok = Links.replace_links(user, vault, note.id, parsed, respellings(edits))
           {:ok, :rewritten}
         else
@@ -966,6 +1065,34 @@ defmodule Engram.Links.Rewriter do
         end
     end
   end
+
+  # `{edits, apply}`, `apply` giving the note's new text. A valid canvas goes
+  # through a scratch doc, so its cards are found and changed as on a live one.
+  defp plan_legacy(user, vault, note, content, target) do
+    scratch = CrdtBridge.new_doc()
+
+    with :canvas <- CrdtBridge.shape(note.path),
+         :ok <- CanvasCodec.seed_into(scratch, content) do
+      edits = plan_cards(user, vault, CanvasCodec.nodes(scratch), target)
+
+      {edits,
+       fn ->
+         :ok = apply_cards!(scratch, edits)
+         CanvasCodec.project(scratch)
+       end}
+    else
+      :text ->
+        edits = plan_edits(user, vault, content, content, target)
+        {edits, fn -> splice(content, edits) end}
+
+      :error ->
+        edits = plan_json(user, vault, content, target)
+        {edits, fn -> splice(content, edits) end}
+    end
+  end
+
+  # `load_doc/2` put the type path on the row, which is not where it is shown.
+  defp shown_path(user, note), do: Location.shown_path(user, %{note | path: nil})
 
   # Guarded room call. UNLIKE CrdtDeliver.room_apply/3 (which pushes a
   # broadcast AFTER a write already committed to the row — a dead room there

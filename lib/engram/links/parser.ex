@@ -50,9 +50,18 @@ defmodule Engram.Links.Parser do
   @spec extract(String.t()) :: [map()]
   def extract(content) when is_binary(content) do
     {links, cut?} = extract(content, @max_links)
-    if cut?, do: :telemetry.execute([:engram, :links, :truncated], %{count: 1}, %{})
+    if cut?, do: report_truncated()
     links
   end
+
+  @doc "How many links `extract/1` keeps before only new targets count."
+  @spec max_links() :: unquote(@max_links)
+  def max_links, do: @max_links
+
+  @doc "Counts a note whose links were cut at `max_links/0`."
+  @spec report_truncated() :: :ok
+  def report_truncated,
+    do: :telemetry.execute([:engram, :links, :truncated], %{count: 1}, %{})
 
   @doc """
   Every link of `content`, uncapped. For the rename rewrite, which must
