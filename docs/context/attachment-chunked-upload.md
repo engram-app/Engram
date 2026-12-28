@@ -33,7 +33,7 @@ lives in an `uploads/` folder.
 | `POST /api/attachment-uploads` json `{path, size_bytes, mime_type?}` | 201 `{upload_id, part_size, part_count}` | Same up-front refusals as the raw route, plus the open-session limits below. Clients must use the returned `part_size`. |
 | `PUT /api/attachment-uploads/:id/parts/:n` (n from 1), octet-stream | 200 `{part}` | Every part is exactly `part_size` bytes except the last. Re-sending a part replaces it. 409 `upload_completed` once completed. |
 | `GET /api/attachment-uploads/:id` | 200 `{done, part_count, part_size, completed}` | Resume: send what is not in `done`. `completed: true`: call complete again for the attachment. |
-| `POST /api/attachment-uploads/:id/complete` | 200 `{attachment}` | Idempotent: a repeat on a completed session returns the same attachment, read fresh (404 if it was deleted or overwritten since). |
+| `POST /api/attachment-uploads/:id/complete` | 200 `{attachment}` | Idempotent: a repeat on a completed session returns the same attachment, read fresh (404 if it was deleted or overwritten since). Optional `base_hash`: see below. |
 | `DELETE /api/attachment-uploads/:id` | 204 | Idempotent; an unknown, foreign or completed id is also 204 and touches nothing (a completed session's blob is the attachment's). |
 
 Status codes by failure: 402 plan, size or quota (a file over 10,000 parts is
@@ -45,6 +45,19 @@ part PUT to a completed session; 415 executable extension; 422
 `invalid_mime_type`; 429 `too_many_uploads` with `retry-after: 10` on start; 501 `multipart_unsupported` (self-host database storage
 has no multipart; the MCP tool omits `uploads_url` there); 502 storage failure; 503 `rotation_in_progress` with
 `retry-after`.
+
+**`base_hash` (compare-and-swap, all three upload routes).** The `content_hash`
+the client's edit was made from: in the body of `POST /api/attachments` and
+`/:id/complete`, per item in `POST /api/attachment-uploads/complete` (direct).
+A live row on another hash is 409 `version_conflict` with `server_attachment`
+(per item with `status: 409` on the direct route); the session stays open.
+Absent, null or empty: last write wins. `Attachments.base_hash_gate/4` decides
+under the path lock. A retry whose first reply was lost is recognised two ways:
+a completed session answers its own row, and a fresh upload's bytes are hashed
+under the server's key and compared with the live row's hash, so equal content
+is success, never 409. Not covered: a DEK rotation between the two attempts
+(the row keeps its old-key hash), where a fresh upload gets a 409 for its own
+bytes. Advertised as `features.attachment_base_hash`.
 
 Auth: the MCP OAuth token works on all five routes, like `POST /api/attachments`.
 An `mcp:read` token gets 403 `read_only_grant`, a read-only vault 403
