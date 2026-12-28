@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.132.0](https://github.com/engram-app/Engram/compare/0.131.2...0.132.0) (2026-12-28)
+
+
+### Features
+
+* old-plugin email waits 3 days, 90-day cap ([#3407](https://github.com/engram-app/Engram/issues/3407)) ([50fb31e](https://github.com/engram-app/Engram/commit/50fb31ea4b100664647576adede9c9bd5cf45319))
+
+
+### Bug Fixes
+
+* **mcp:** tell AI when an index has the wrong name ([#3408](https://github.com/engram-app/Engram/issues/3408)) ([250e3e2](https://github.com/engram-app/Engram/commit/250e3e2450285ba927ab77474f259b7cc7a3a493))
+* **mcp:** three replies that misled AI clients ([#3406](https://github.com/engram-app/Engram/issues/3406)) ([19b8c43](https://github.com/engram-app/Engram/commit/19b8c435550250bd420302e429b5acf05d202ad2))
+
 ## [0.131.2](https://github.com/engram-app/Engram/compare/0.131.1...0.131.2) (2026-12-28)
 
 
