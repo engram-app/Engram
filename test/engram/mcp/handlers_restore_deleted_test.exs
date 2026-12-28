@@ -7,7 +7,8 @@ defmodule Engram.MCP.HandlersRestoreDeletedTest do
   """
   use Engram.DataCase, async: false
 
-  alias Engram.{Attachments, Notes}
+  alias Engram.{Attachments, FailingKmsLoad, Notes, StalledDekLoad}
+  alias Engram.Crypto.DekCache
   alias Engram.MCP.{Handlers, Tools}
 
   setup do
@@ -109,6 +110,109 @@ defmodule Engram.MCP.HandlersRestoreDeletedTest do
     assert skip == %{"path" => "a.md", "kind" => "note", "reason" => "path_taken"}
     assert text =~ "a.md"
     refute text =~ "Nothing restored"
+  end
+
+  # One op holding both kinds, so neither half can hide the other's answer.
+  test "a key outage says to try again and restores nothing", %{user: user, vault: vault} do
+    put_note(user, vault, "Docs/a.md")
+    put_att(user, vault, "Docs/a.png")
+
+    {:ok, _, %{"delete_op_id" => op}} =
+      Handlers.handle("delete_folder", user, vault, %{"folder" => "Docs", "recursive" => true})
+
+    StalledDekLoad.stall!(user.id)
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      assert {:error, message} = restore(user, vault, op)
+      assert message =~ "encryption key"
+      assert message =~ "Try again"
+      assert message =~ "still in trash"
+      refute message =~ "partway"
+    end)
+
+    # The outage ends: the next call loads the key again.
+    :ok = DekCache.invalidate(user.id)
+
+    assert {:ok, _text, %{"notes" => 1, "attachments" => 1, "skipped" => []}} =
+             restore(user, vault, op)
+  end
+
+  # The key can expire between the two halves: the files must not come back as
+  # damaged (`skipped`) in a restore that otherwise succeeds.
+  test "the attachments half reports a key outage, not damaged files", ctx do
+    %{user: user, vault: vault} = ctx
+    put_att(user, vault, "a.png")
+
+    {:ok, _, %{"delete_op_id" => op}} =
+      Handlers.handle("delete_attachment", user, vault, %{"path" => "a.png"})
+
+    StalledDekLoad.stall!(user.id)
+    cutoff = DateTime.add(DateTime.utc_now(), -1, :day)
+
+    assert {:error, :dek_load_timeout} = Attachments.plan_restore(user, vault, op, cutoff)
+  end
+
+  for error <- [:network_error, :throttled] do
+    test "a key service that answers #{error} says to try again", %{user: user, vault: vault} do
+      put_note(user, vault, "a.md")
+
+      {:ok, _, %{"delete_op_id" => op}} =
+        Handlers.handle("delete_note", user, vault, %{"path" => "a.md"})
+
+      FailingKmsLoad.fail!(user.id, unquote(error))
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, message} = restore(user, vault, op)
+        assert message =~ "Try again"
+        refute message =~ "partway"
+      end)
+    end
+  end
+
+  test "a key lost between two note chunks is not a damaged note", %{user: user, vault: vault} do
+    Application.put_env(:engram, :restore_chunk, 1)
+    on_exit(fn -> Application.delete_env(:engram, :restore_chunk) end)
+    put_note(user, vault, "Docs/a.md")
+    put_note(user, vault, "Docs/b.md")
+    put_att(user, vault, "Docs/a.png")
+
+    {:ok, _, %{"delete_op_id" => op}} =
+      Handlers.handle("delete_folder", user, vault, %{"folder" => "Docs", "recursive" => true})
+
+    # The first chunk's re-embed job: its last write.
+    :ok = StalledDekLoad.stall_after!(user.id, ~r/INSERT.*oban_jobs/s)
+
+    ExUnit.CaptureLog.capture_log(fn ->
+      assert {:error, message} = restore(user, vault, op)
+      assert message =~ "Try again"
+    end)
+
+    :ok = DekCache.invalidate(user.id)
+    assert {:ok, _} = Notes.get_note(user, vault, "Docs/a.md")
+
+    # The same op id brings back exactly the rest.
+    assert {:ok, _text, %{"notes" => 1, "attachments" => 1, "skipped" => []}} =
+             restore(user, vault, op)
+  end
+
+  test "a key lost before the files come back is an answer, not a crash", ctx do
+    %{user: user, vault: vault} = ctx
+    put_att(user, vault, "Docs/a.png")
+
+    {:ok, _, %{"delete_op_id" => op}} =
+      Handlers.handle("delete_attachment", user, vault, %{"path" => "Docs/a.png"})
+
+    cutoff = DateTime.add(DateTime.utc_now(), -1, :day)
+    {:ok, plan} = Attachments.plan_restore(user, vault, op, cutoff)
+    StalledDekLoad.stall!(user.id)
+
+    assert {:error, :dek_load_timeout} =
+             Attachments.restore_attachments(user, vault, plan.attachments)
+
+    :ok = DekCache.invalidate(user.id)
+
+    assert {:ok, %{restored: ["Docs/a.png"], skipped: []}} =
+             Attachments.restore_attachments(user, vault, plan.attachments)
   end
 
   test "a malformed op id is an invalid-arguments error", %{user: user, vault: vault} do

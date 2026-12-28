@@ -1788,6 +1788,7 @@ export default {
 	"Couldn't render {filename}.": "Nie można wyświetlić {filename}.",
 	"Rename {name}": "Zmień nazwę {name}",
 	'A property named "{name}" already exists': 'Istnieje już atrybut o nazwie "{name}"',
+	'Cannot rename "{name}": invalid YAML': 'Nie można zmienić nazwy "{name}": nieprawidłowy YAML',
 	frontmatter: "metadane",
 	reads: "odczytuje",
 	"{what} Wants {expectsLabel}.": "{what} potrzebuje {expectsLabel}.",

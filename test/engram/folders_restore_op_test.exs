@@ -332,6 +332,50 @@ defmodule Engram.FoldersRestoreOpTest do
     assert {:ok, _} = Notes.rename_note(user, vault, "c.md", "b.md")
   end
 
+  # Every path is claimed before the first chunk, so a restore that stops
+  # there must give back the claims of the chunks it never reached.
+  test "a key lost between chunks releases the paths not restored", ctx do
+    Application.put_env(:engram, :restore_chunk, 1)
+    on_exit(fn -> Application.delete_env(:engram, :restore_chunk) end)
+    op = trash_a_and_b(ctx)
+    :ok = Engram.StalledDekLoad.stall_after!(ctx.user.id, ~r/INSERT.*oban_jobs/s)
+
+    assert {:error, :dek_load_timeout} = Folders.restore_op(ctx.user, ctx.vault, op)
+    assert_released(ctx, "b.md")
+  end
+
+  # A held path makes the restore claim one by one. The key goes right after
+  # a.md's claim is stored.
+  test "a key lost while claiming one by one releases what was claimed", ctx do
+    squatter = put_note(ctx.user, ctx.vault, "elsewhere.md")
+    op = trash_a_and_b(ctx)
+    :ok = Engram.Notes.Identity.claim(ctx.user, ctx.vault.id, [{"b.md", squatter.id}])
+    :ok = Engram.StalledDekLoad.stall_after!(ctx.user.id, ~r/INSERT.*vault_index_states/s)
+
+    assert {:error, :dek_load_timeout} = Folders.restore_op(ctx.user, ctx.vault, op)
+    assert_released(ctx, "a.md")
+  end
+
+  defp trash_a_and_b(%{user: user, vault: vault}) do
+    op = Ecto.UUID.generate()
+
+    for path <- ["a.md", "b.md"] do
+      put_note(user, vault, path, "body of " <> path)
+      :deleted = Notes.delete_note_reporting(user, vault, path, op_id: op)
+    end
+
+    drain_index_releases()
+    op
+  end
+
+  # The key is back: a note can be renamed into `path` once the queue has run.
+  defp assert_released(%{user: user, vault: vault}, path) do
+    :ok = Engram.Crypto.DekCache.invalidate(user.id)
+    drain_index_releases()
+    put_note(user, vault, "c.md", "a different note")
+    assert {:ok, _} = Notes.rename_note(user, vault, "c.md", path)
+  end
+
   test "a note whose path will not decrypt is skipped as unreadable", %{
     user: user,
     vault: vault

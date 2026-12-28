@@ -22,7 +22,11 @@ without an op id; those rows are restored one at a time from the web Trash page.
   vaults or users have in their trash. Their predicates are `only_trashed/1`'s:
   change one, change the other (`test/engram/trash/items_plan_test.exs`).
 - A user key that will not load is a retryable 503 `dek_unavailable` for the list
-  and the restore (`Crypto.key_ready/1`), never a page of unreadable rows.
+  and the restore (`Crypto.key_ready/1`), never a page of unreadable rows. MCP
+  `restore_deleted` asks the same first and answers "try again", nothing restored.
+  Both restores ask again before every chunk of notes and of files, so a key lost
+  partway is that same answer, not `unreadable` rows: the chunks before it stay
+  restored, and the same op id brings back the rest.
 - A row whose name cannot be decrypted is listed as unreadable with no Restore
   button. Restore answers `unreadable` for it; its text may still be readable.
 
@@ -151,9 +155,10 @@ sweep and restore time, not stamped at delete time. A Pro user who deletes
    Never write `deleted_at: nil` on an attachment anywhere else.
 2. **Every claimed-but-not-restored path is released.** The restore claims
    all paths up front; a row that then does not come back (`path_taken`,
-   `changed`, `unreadable`, or every row from a chunk that raised) would leave
+   `changed`, `unreadable`, or every row from a chunk that raised or had no key) would leave
    a durable claim naming a tombstone, a path nothing can be renamed into.
-   After each chunk (and for the rest on a raise) `ReleaseIndexEntries` is
+   After each chunk (and for the rest when the restore stops, also while still
+   claiming one by one) `ReleaseIndexEntries` is
    enqueued for them; it re-checks the note is still gone. A damaged note
    (path or content will not decrypt) is a skip as `unreadable`, never a
    raise, so it cannot stop every retry at the same row.

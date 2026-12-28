@@ -1662,6 +1662,7 @@ export default {
 	"Couldn't render {filename}.": "Không thể hiển thị {filename}.",
 	"Rename {name}": "Đổi tên {name}",
 	'A property named "{name}" already exists': 'Đã có thuộc tính tên "{name}"',
+	'Cannot rename "{name}": invalid YAML': 'Không thể đổi tên "{name}": YAML không hợp lệ',
 	frontmatter: "frontmatter",
 	reads: "đọc",
 	"{what} Wants {expectsLabel}.": "{what} muốn {expectsLabel}.",

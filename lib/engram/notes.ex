@@ -11673,6 +11673,8 @@ defmodule Engram.Notes do
   a re-embed (its Qdrant points went with the delete).
 
   Returns the restored notes and any that could not come back (`:changed`).
+  `Crypto.key_ready/1`'s error when the key is lost partway: the chunks before
+  that stay restored, and the same call brings back the rest.
   """
   @spec restore_notes(map(), map(), restore_which(), [Note.t()]) ::
           {:ok, %{restored: [Note.t()], skipped: [map()]}} | {:error, term()}
@@ -11681,38 +11683,55 @@ defmodule Engram.Notes do
   def restore_notes(user, vault, which, notes) do
     user = Crypto.fresh_user(user)
 
-    with {:ok, claimed, taken} <- claim_restore_paths(user, vault, Enum.sort_by(notes, & &1.path)) do
-      {restored, skipped} = restore_chunks(user, vault, which, claimed)
+    with {:ok, claimed, taken} <- claim_restore_paths(user, vault, Enum.sort_by(notes, & &1.path)),
+         {:ok, restored, skipped} <- restore_chunks(user, vault, which, claimed) do
       {:ok, %{restored: restored, skipped: Enum.map(taken, &path_taken/1) ++ skipped}}
     end
   end
 
   # Every path was claimed up front, so a row that does not come back (a skip,
-  # or every row from a chunk that raised on) would leave a durable claim
+  # or every row from a chunk that failed on) would leave a durable claim
   # naming a tombstone: a path nothing can be renamed into again
   # (crdt-create-is-a-rename.md). Release those after each chunk, and for the
-  # rest on a raise. `ReleaseIndexEntries` re-checks the note is still gone,
-  # so a later retry that restores the row is not undone.
+  # rest when the restore stops. `ReleaseIndexEntries` re-checks the note is
+  # still gone, so a later retry that restores the row is not undone.
   defp restore_chunks(user, vault, which, claimed) do
     claimed
     |> Enum.chunk_every(restore_chunk_size())
-    |> Enum.reduce({[], [], claimed}, fn chunk, {restored, skipped, pending} ->
-      rest = Enum.drop(pending, length(chunk))
+    |> Enum.reduce_while({:ok, [], [], claimed}, fn chunk, {:ok, restored, skipped, pending} ->
+      case releasing(user, vault, pending, fn -> restore_ready(user, vault, which, chunk) end) do
+        {:ok, {r, s}} ->
+          back = MapSet.new(r, & &1.id)
+          release_claims(user, vault, Enum.reject(chunk, &MapSet.member?(back, &1.id)))
+          {:cont, {:ok, restored ++ r, skipped ++ s, Enum.drop(pending, length(chunk))}}
 
-      {r, s} =
-        try do
-          restore_chunk(user, vault, which, chunk)
-        rescue
-          e ->
-            release_claims(user, vault, pending)
-            reraise e, __STACKTRACE__
-        end
-
-      back = MapSet.new(r, & &1.id)
-      release_claims(user, vault, Enum.reject(chunk, &MapSet.member?(back, &1.id)))
-      {restored ++ r, skipped ++ s, rest}
+        {:error, _} = err ->
+          {:halt, err}
+      end
     end)
-    |> then(fn {restored, skipped, _pending} -> {restored, skipped} end)
+    |> case do
+      {:ok, restored, skipped, _pending} -> {:ok, restored, skipped}
+      {:error, _} = err -> err
+    end
+  end
+
+  # The key is asked for before EVERY chunk: lost between two, it would make
+  # every note of the later ones read as damaged (`decrypt_tomb/2`).
+  defp restore_ready(user, vault, which, chunk) do
+    with :ok <- Crypto.key_ready(user),
+         do: {:ok, restore_chunk(user, vault, which, chunk)}
+  end
+
+  # `fun`'s answer; `notes` lose their claims when it is an error or `fun`
+  # does not return.
+  defp releasing(user, vault, notes, fun) do
+    result = fun.()
+    if match?({:error, _}, result), do: release_claims(user, vault, notes)
+    result
+  catch
+    kind, reason ->
+      release_claims(user, vault, notes)
+      :erlang.raise(kind, reason, __STACKTRACE__)
   end
 
   defp release_claims(_user, _vault, []), do: :ok
@@ -11739,15 +11758,22 @@ defmodule Engram.Notes do
 
       {:error, :conflict} ->
         Enum.reduce_while(notes, {:ok, [], []}, fn note, {:ok, claimed, taken} ->
-          case claim_cascade(user, vault, [{note.path, note.id}], MapSet.new()) do
+          case releasing(user, vault, claimed, fn -> claim_restore_path(user, vault, note) end) do
             :ok -> {:cont, {:ok, claimed ++ [note], taken}}
-            {:error, :conflict} -> {:cont, {:ok, claimed, taken ++ [note]}}
+            :taken -> {:cont, {:ok, claimed, taken ++ [note]}}
             {:error, _} = err -> {:halt, err}
           end
         end)
 
       {:error, _} = err ->
         err
+    end
+  end
+
+  defp claim_restore_path(user, vault, note) do
+    case claim_cascade(user, vault, [{note.path, note.id}], MapSet.new()) do
+      {:error, :conflict} -> :taken
+      other -> other
     end
   end
 

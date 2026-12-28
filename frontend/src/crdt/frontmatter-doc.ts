@@ -1,3 +1,4 @@
+import { isMap, isScalar, parseDocument } from "yaml";
 import type * as Y from "yjs";
 import { buildAliases, canonicalKey, type KeyCatalog } from "@/i18n/frontmatter-keys";
 import { LOCALES, type Locale } from "@/i18n/locales";
@@ -6,7 +7,7 @@ import { isMember } from "@/lib/is-member";
 import { msg } from "../i18n/msg";
 import type { FrontmatterEmit } from "../lib/engram-core";
 import { coerceValue, PROPERTY_TYPES, type PropertyType } from "../viewer/property-types";
-import { type ParsedFrontmatter, parseFrontmatter, uniqueKeys } from "./frontmatter-codec";
+import { keyText, type ParsedFrontmatter, parseFrontmatter, uniqueKeys } from "./frontmatter-codec";
 
 const EMPTY_DEFAULT: Record<PropertyType, unknown> = {
 	text: "",
@@ -17,26 +18,12 @@ const EMPTY_DEFAULT: Record<PropertyType, unknown> = {
 	datetime: "",
 };
 
-/**
- * Is this name already spoken for?
- *
- * Checking `values` alone is NOT enough: a DEGRADED key — one whose YAML we
- * could not model, kept verbatim — lives in `order` and the raw map and
- * deliberately never appears in `values`. Waving one of those through puts the
- * name in `order` twice, and since the emitter gives raws precedence the
- * other property's value stops being emitted at all. That corruption then
- * materialises and syncs out to the vault.
- */
 /** Every index `key` holds in the order, highest first, ready to delete. */
 function positionsOf(order: Y.Array<string>, key: string): number[] {
 	return order
 		.toArray()
 		.flatMap((k, i) => (k === key ? [i] : []))
 		.reverse();
-}
-
-function isTaken(doc: Y.Doc, key: string): boolean {
-	return frontmatterMaps(doc).values.has(key) || rawMap(doc).has(key);
 }
 
 /**
@@ -83,6 +70,42 @@ function holdsOnlyRaw(doc: Y.Doc, key: string): boolean {
 			value === "null" ||
 			PROPERTY_TYPES.some((type) => value === JSON.stringify(coerceValue(undefined, type))))
 	);
+}
+
+/** `to` as a YAML key, spelled by the shared writer (engram_core's
+ *  `frontmatter_emit`), which quotes what some reader takes for more than text
+ *  (`on`, `2024`). Always quoted while that writer is not loaded. */
+function spellKey(to: string, emit: FrontmatterEmit | null): string {
+	const rest = ": 0\n";
+	const line = emit?.([to], { [to]: "0" });
+	return line?.endsWith(rest) ? line.slice(0, -rest.length) : JSON.stringify(to);
+}
+
+/** The scalar key node of a span that is exactly one property, else null. */
+function spanKey(span: string) {
+	const { contents, errors } = parseDocument(span, { intAsBigInt: true });
+	const only = isMap(contents) && contents.items.length === 1 ? contents.items[0]?.key : null;
+	return errors.length === 0 && isScalar(only) ? only : null;
+}
+
+/**
+ * A raw span under another name: only the key's own characters change, every
+ * other byte is copied. Null when the key cannot be found for certain (the span
+ * is not readable YAML, or spells another name).
+ */
+function respellSpan(
+	span: string,
+	from: string,
+	to: string,
+	emit: FrontmatterEmit | null,
+): string | null {
+	const key = spanKey(span);
+	if (!key?.range || keyText(key) !== from) {
+		return null;
+	}
+	const [start, end] = key.range;
+	const next = span.slice(0, start) + spellKey(to, emit) + span.slice(end);
+	return keyText(spanKey(next)) === to ? next : null;
 }
 
 /** The order after an edit: the text's own when the user changed it, minus
@@ -338,6 +361,20 @@ export function setValue(doc: Y.Doc, key: string, value: unknown): void {
 	putValue(doc, key, JSON.stringify(value));
 }
 
+/**
+ * Is this name already spoken for?
+ *
+ * Checking `values` alone is NOT enough: a DEGRADED key — one whose YAML we
+ * could not model, kept verbatim — lives in `order` and the raw map and
+ * deliberately never appears in `values`. Waving one of those through puts the
+ * name in `order` twice, and since the emitter gives raws precedence the
+ * other property's value stops being emitted at all. That corruption then
+ * materialises and syncs out to the vault.
+ */
+export function isTaken(doc: Y.Doc, key: string): boolean {
+	return frontmatterMaps(doc).values.has(key) || rawMap(doc).has(key);
+}
+
 export function addKey(doc: Y.Doc, key: string, type: PropertyType): boolean {
 	const trimmed = key.trim();
 	if (trimmed === "") {
@@ -374,24 +411,37 @@ export function removeKey(doc: Y.Doc, key: string): void {
  * the frontmatter. One transaction, so peers never observe the old and new
  * names at once.
  *
- * Refused for a key that holds only a raw span: the span spells the old name.
+ * A key that holds only a raw span keeps its text: the span spells the name
+ * itself, so that is rewritten in it (`respellSpan`), or the rename is refused.
+ * `emit` spells that name; null when it is not loaded.
  */
-export function renameKey(doc: Y.Doc, from: string, to: string): boolean {
+export function renameKey(
+	doc: Y.Doc,
+	from: string,
+	to: string,
+	emit: FrontmatterEmit | null,
+): boolean {
 	const trimmed = to.trim();
 	const { values, order, types } = frontmatterMaps(doc);
 	const value = values.get(from);
+	const held = holdsOnlyRaw(doc, from) ? rawMap(doc).get(from) : undefined;
+	const span = held === undefined ? null : respellSpan(held, from, trimmed, emit);
 	if (
 		trimmed === "" ||
 		trimmed === from ||
-		value === undefined ||
-		holdsOnlyRaw(doc, from) ||
+		(held === undefined ? value === undefined : span === null) ||
 		isTaken(doc, trimmed)
 	) {
 		return false;
 	}
 	doc.transact(() => {
 		const type = types.get(from);
-		putValue(doc, trimmed, value);
+		if (value !== undefined) {
+			putValue(doc, trimmed, value);
+		}
+		if (span !== null) {
+			rawMap(doc).set(trimmed, span);
+		}
 		if (type !== undefined) {
 			types.set(trimmed, type);
 		}

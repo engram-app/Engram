@@ -3111,7 +3111,8 @@ defmodule Engram.Attachments do
   unstamped one before `Trash.plain_attachment_cutoff/1`).
 
   Refuses with `{:error, {:limit_reached, :attachment_bytes_cap, limit,
-  used}}` when the restorable bytes would take the user past their quota.
+  used}}` when the restorable bytes would take the user past their quota, and
+  with `Crypto.key_ready/1`'s error when the key will not load.
   """
   @spec plan_restore(map(), map(), Engram.Notes.restore_which(), DateTime.t()) ::
           {:ok, %{attachments: [map()], skipped: [map()]}} | {:error, term()}
@@ -3119,7 +3120,8 @@ defmodule Engram.Attachments do
     user = fresh_user(user)
     plain_cutoff = Trash.plain_attachment_cutoff(DateTime.utc_now())
 
-    with {:ok, rows} <-
+    with :ok <- Crypto.key_ready(user),
+         {:ok, rows} <-
            Repo.with_tenant(user.id, fn ->
              Repo.all(
                from(a in restorable(user, vault, which),
@@ -3238,7 +3240,8 @@ defmodule Engram.Attachments do
   Brings back `metas` (from `plan_restore/4`) through `revive_tombstones/4`,
   in chunks, and announces each restored path. Rows the revive refuses (blob
   reaped or mid-reap, path taken since the plan) come back as skipped
-  `:unavailable`.
+  `:unavailable`. `Crypto.key_ready/1`'s error when the key is lost partway:
+  the chunks before that stay restored.
   """
   @spec restore_attachments(map(), map(), [map()]) ::
           {:ok, %{restored: [String.t()], skipped: [map()]}} | {:error, term()}
@@ -3246,36 +3249,36 @@ defmodule Engram.Attachments do
     metas
     |> Enum.chunk_every(delete_chunk_size())
     |> Enum.reduce_while({:ok, %{restored: [], skipped: []}}, fn chunk, {:ok, acc} ->
+      # The key first, for every chunk: the revive names folder rows with it.
       # A row shown elsewhere but stored at a restored path holds its unique
-      # slot: repointed first (`settle/3`). One that cannot be skips only its
+      # slot: repointed next (`settle/3`). One that cannot be skips only its
       # own tombstone (never revived, so never two files at one path).
-      {chunk, conflicts} = settle_restorable(user, vault, chunk)
+      with :ok <- Crypto.key_ready(user),
+           {chunk, conflicts} = settle_restorable(user, vault, chunk),
+           {:ok, %{restored: ids, seqs: seqs}} <-
+             revive_tombstones(user, vault, Enum.map(chunk, & &1.id), chunk) do
+        back = MapSet.new(ids)
+        {restored, refused} = Enum.split_with(chunk, &MapSet.member?(back, &1.id))
+        now = DateTime.utc_now(:second)
 
-      case revive_tombstones(user, vault, Enum.map(chunk, & &1.id), chunk) do
-        {:ok, %{restored: ids, seqs: seqs}} ->
-          back = MapSet.new(ids)
-          {restored, refused} = Enum.split_with(chunk, &MapSet.member?(back, &1.id))
-          now = DateTime.utc_now(:second)
+        for m <- restored do
+          fields = Map.take(m, @tree_attachment_fields)
+          att = struct(Attachment, Map.merge(fields, %{updated_at: now, seq: seqs[m.id]}))
 
-          for m <- restored do
-            fields = Map.take(m, @tree_attachment_fields)
-            att = struct(Attachment, Map.merge(fields, %{updated_at: now, seq: seqs[m.id]}))
+          broadcast_attachment(user.id, vault.id, "upsert", m.path, att)
+        end
 
-            broadcast_attachment(user.id, vault.id, "upsert", m.path, att)
-          end
-
-          {:cont,
-           {:ok,
-            %{
-              restored: acc.restored ++ Enum.map(restored, & &1.path),
-              skipped:
-                acc.skipped ++
-                  Enum.map(refused, &%{path: &1.path, kind: "attachment", reason: :unavailable}) ++
-                  Enum.map(conflicts, &%{path: &1.path, kind: "attachment", reason: :conflict})
-            }}}
-
-        {:error, _} = err ->
-          {:halt, err}
+        {:cont,
+         {:ok,
+          %{
+            restored: acc.restored ++ Enum.map(restored, & &1.path),
+            skipped:
+              acc.skipped ++
+                Enum.map(refused, &%{path: &1.path, kind: "attachment", reason: :unavailable}) ++
+                Enum.map(conflicts, &%{path: &1.path, kind: "attachment", reason: :conflict})
+          }}}
+      else
+        {:error, _} = err -> {:halt, err}
       end
     end)
   end

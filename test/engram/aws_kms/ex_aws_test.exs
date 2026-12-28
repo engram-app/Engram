@@ -2,6 +2,8 @@ defmodule Engram.AwsKms.ExAwsTest do
   use ExUnit.Case, async: false
 
   alias Engram.AwsKms.ExAws, as: KmsExAws
+  alias Engram.Crypto
+  alias Engram.Crypto.KeyProvider.AwsKms
   alias Engram.Test.PromExMetrics
 
   setup do
@@ -171,6 +173,70 @@ defmodule Engram.AwsKms.ExAwsTest do
 
     assert {:error, :key_not_found} =
              KmsExAws.decrypt(<<0xCA, 0xFE>>, %{"user_id" => "9", "purpose" => "dek_wrap"})
+  end
+
+  describe "decrypt/2 on a response with no KMS error type" do
+    for {status, expected} <- [
+          {500, :network_error},
+          {503, :network_error},
+          {408, :network_error},
+          {429, :throttled},
+          {400, {:aws, "HTTP 400", ""}},
+          {403, {:aws, "HTTP 403", ""}},
+          {301, {:aws, "HTTP 301", ""}}
+        ] do
+      test "maps HTTP #{status} to #{inspect(expected)}", %{bypass: bypass} do
+        Bypass.expect(bypass, "POST", "/", fn conn ->
+          Plug.Conn.resp(conn, unquote(status), "<html>not from KMS</html>")
+        end)
+
+        assert KmsExAws.decrypt(<<0xCA, 0xFE>>, %{"user_id" => "9"}) ==
+                 {:error, unquote(Macro.escape(expected))}
+      end
+    end
+  end
+
+  # From the wire to the one rule every caller asks. A 5xx keeps no error type:
+  # ex_aws hands it over as a raw body.
+  describe "a failed decrypt, as Crypto.transient_dek_error?/1 sees it" do
+    for {status, type, transient?} <- [
+          {400, "ThrottlingException", true},
+          {500, "KMSInternalException", true},
+          {500, "KeyUnavailableException", true},
+          {503, "DependencyTimeoutException", true},
+          {400, "AccessDeniedException", false},
+          {400, "DisabledException", false},
+          {400, "KMSInvalidStateException", false},
+          {400, "NotFoundException", false},
+          {400, "InvalidCiphertextException", false},
+          {400, "IncorrectKeyException", false},
+          {400, "SomethingNewException", false}
+        ] do
+      test "#{type} is #{if transient?, do: "temporary", else: "permanent"}", %{bypass: bypass} do
+        Bypass.expect(bypass, "POST", "/", fn conn ->
+          body = Jason.encode!(%{"__type" => unquote(type), "message" => "m"})
+          Plug.Conn.resp(conn, unquote(status), body)
+        end)
+
+        assert unwrap_transient?() == unquote(transient?)
+      end
+    end
+
+    test "a refused connection is temporary", %{bypass: bypass} do
+      Bypass.down(bypass)
+      assert unwrap_transient?()
+    end
+
+    test "a call that never answers is temporary", %{bypass: bypass} do
+      Bypass.expect(bypass, "POST", "/", fn conn ->
+        # The dropped connection kills this handler, which is no failure here.
+        Bypass.pass(bypass)
+        Process.sleep(4_000)
+        Plug.Conn.resp(conn, 200, "{}")
+      end)
+
+      assert unwrap_transient?()
+    end
   end
 
   test "describe_key/0 returns :ok on 200", %{bypass: bypass} do
@@ -389,6 +455,15 @@ defmodule Engram.AwsKms.ExAwsTest do
       assert {:error, :network_error} = KmsExAws.describe_key()
       refute_received {:counted, _}
     end
+  end
+
+  defp unwrap_transient? do
+    prev = Application.get_env(:engram, :aws_kms_client)
+    Application.put_env(:engram, :aws_kms_client, KmsExAws)
+    on_exit(fn -> Application.put_env(:engram, :aws_kms_client, prev) end)
+
+    {:error, reason} = AwsKms.unwrap_dek(<<0xAA, 0x01, 0xCA, 0xFE>>, %{user_id: 9})
+    Crypto.transient_dek_error?(reason)
   end
 
   # Mirrors what PromEx does with the metric: keep filter, then tag values.

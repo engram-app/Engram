@@ -1651,6 +1651,7 @@ export default {
 	"Couldn't render {filename}.": "{filename} の表示に失敗しました。",
 	"Rename {name}": "{name} の名前を変更",
 	'A property named "{name}" already exists': '"{name}" という名前のプロパティは既に存在します',
+	'Cannot rename "{name}": invalid YAML': '"{name}" の名前変更に失敗しました：無効な YAML です',
 	frontmatter: "フロントマター",
 	reads: "閲覧数",
 	"{what} Wants {expectsLabel}.": "{what} は {expectsLabel} を希望",

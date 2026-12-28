@@ -80,6 +80,35 @@ defmodule EngramWeb.TrashControllerTest do
     end
   end
 
+  test "503 when the key is lost between the plan and the write, then restores", ctx do
+    path = "/api/trash/note/#{ctx.note.id}/restore"
+    :ok = Engram.StalledDekLoad.stall_after!(ctx.user.id, ~r/INSERT.*vault_index_states/s)
+
+    assert ctx.conn |> post(path) |> json_response(503) == %{"error" => "dek_unavailable"}
+
+    :ok = Engram.Crypto.DekCache.invalidate(ctx.user.id)
+    assert ctx.conn |> post(path) |> json_response(200) == %{"path" => "Docs/n.md"}
+  end
+
+  test "503 with a Retry-After while KMS throttles or is down", ctx do
+    for error <- [:throttled, :network_error] do
+      Engram.FailingKmsLoad.fail!(ctx.user.id, error)
+      reply = get(ctx.conn, "/api/trash")
+
+      assert json_response(reply, 503) == %{"error" => "dek_unavailable"}
+      assert get_resp_header(reply, "retry-after") == ["30"]
+    end
+  end
+
+  test "500 when KMS refuses the user's key", ctx do
+    for error <- [:access_denied, :key_not_found, :context_mismatch] do
+      Engram.FailingKmsLoad.fail!(ctx.user.id, error)
+      reply = get(ctx.conn, "/api/trash")
+
+      assert json_response(reply, 500) == %{"error" => "internal"}
+    end
+  end
+
   test "404 for an unknown item, kind or malformed id; 400 for a bad cursor", ctx do
     %{conn: conn, note: note} = ctx
 

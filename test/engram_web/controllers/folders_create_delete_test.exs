@@ -285,6 +285,21 @@ defmodule EngramWeb.FoldersCreateDeleteTest do
       assert {:ok, _} = Engram.Notes.get_note_by_id(user, vault, child.id)
     end
 
+    test "recursive=true while KMS is down is a retryable 503 and deletes nothing", ctx do
+      %{conn: conn, user: user, vault: vault} = ctx
+      {:ok, child} = Engram.Notes.upsert_note(user, vault, %{path: "Derived/a.md"}, actor: "api")
+
+      for error <- [:throttled, :network_error] do
+        Engram.FailingKmsLoad.fail!(user.id, error)
+
+        reply = delete(conn, ~p"/api/folders/Derived?recursive=true")
+        assert json_response(reply, 503) == %{"error" => "dek_unavailable"}
+      end
+
+      row = Engram.Repo.get!(Engram.Notes.Note, child.id, skip_tenant_check: true)
+      assert is_nil(row.deleted_at)
+    end
+
     test "recursive=true broadcasts folders.batch delete", %{
       conn: conn,
       user: user,

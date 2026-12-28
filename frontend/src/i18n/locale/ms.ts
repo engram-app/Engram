@@ -1648,6 +1648,7 @@ export default {
 	"Couldn't render {filename}.": "Tidak dapat memaparkan {filename}.",
 	"Rename {name}": "Tukar nama {name}",
 	'A property named "{name}" already exists': 'Sifat bernama "{name}" sudah wujud',
+	'Cannot rename "{name}": invalid YAML': 'Tidak dapat menukar nama "{name}": YAML tidak sah',
 	frontmatter: "frontmatter",
 	reads: "bacaan",
 	"{what} Wants {expectsLabel}.": "{what} mahu {expectsLabel}.",

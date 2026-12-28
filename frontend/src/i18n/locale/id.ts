@@ -1643,6 +1643,7 @@ export default {
 	"Couldn't render {filename}.": "Tidak dapat menampilkan {filename}.",
 	"Rename {name}": "Ganti nama {name}",
 	'A property named "{name}" already exists': 'Properti dengan nama "{name}" sudah ada',
+	'Cannot rename "{name}": invalid YAML': 'Tidak dapat mengganti nama "{name}": YAML tidak valid',
 	frontmatter: "metadata awal",
 	reads: "membaca",
 	"{what} Wants {expectsLabel}.": "{what} menginginkan {expectsLabel}.",

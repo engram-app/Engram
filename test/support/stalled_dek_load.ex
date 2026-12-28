@@ -31,4 +31,26 @@ defmodule Engram.StalledDekLoad do
     assert_receive {:stalled_dek_claim, token}
     token
   end
+
+  @doc """
+  `stall!/1` right after the calling process first runs a query matching
+  `pattern`: the key is lost partway through an operation.
+  """
+  @spec stall_after!(term(), Regex.t()) :: :ok
+  def stall_after!(user_id, pattern) do
+    caller = self()
+    id = {__MODULE__, make_ref()}
+    on_exit(fn -> :telemetry.detach(id) end)
+
+    :telemetry.attach(
+      id,
+      [:engram, :repo, :query],
+      fn _event, _measurements, %{query: query}, _config ->
+        # Marked first: `stall!/1` may query, which comes back here.
+        if self() == caller and query =~ pattern and is_nil(Process.put(id, true)),
+          do: stall!(user_id)
+      end,
+      nil
+    )
+  end
 end

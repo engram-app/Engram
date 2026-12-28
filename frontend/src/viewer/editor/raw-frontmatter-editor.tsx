@@ -2,7 +2,7 @@ import { defaultKeymap } from "@codemirror/commands";
 import { yaml } from "@codemirror/lang-yaml";
 import { Annotation, EditorState } from "@codemirror/state";
 import { EditorView, keymap } from "@codemirror/view";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type * as Y from "yjs";
 import { useT } from "@/i18n/locale-provider";
 import { type ParsedFrontmatter, parseFrontmatter } from "../../crdt/frontmatter-codec";
@@ -13,7 +13,8 @@ import {
 	rawMap,
 	readEmitted,
 } from "../../crdt/frontmatter-doc";
-import { type FrontmatterEmit, frontmatterEmitter } from "../../lib/engram-core";
+import type { FrontmatterEmit } from "../../lib/engram-core";
+import { useFrontmatterEmitter } from "../use-frontmatter-emitter";
 
 /** Marks a re-seed from the doc: shown, never committed back. */
 const Reseed = Annotation.define<boolean>();
@@ -53,21 +54,8 @@ export function RawFrontmatterEditor({ doc }: { doc: Y.Doc }) {
 	const { t } = useT();
 	const hostRef = useRef<HTMLDivElement>(null);
 	const [invalid, setInvalid] = useState(false);
-	// The writer is engram_core.wasm: it loads once per page, and may be refused
-	// (no WebAssembly, e.g. iOS Lockdown Mode).
-	const [emit, setEmit] = useState<FrontmatterEmit | "unavailable" | null>(null);
+	const emit = useFrontmatterEmitter();
 	const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-	useEffect(() => {
-		let live = true;
-		frontmatterEmitter().then(
-			(loaded) => live && setEmit(() => loaded),
-			() => live && setEmit("unavailable"),
-		);
-		return () => {
-			live = false;
-		};
-	}, []);
 
 	// Layout, not passive: leaving the page destroys the doc in the page's own
 	// effect cleanup, which React runs before a child's. The save on close has to
