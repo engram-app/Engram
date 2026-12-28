@@ -230,9 +230,9 @@ defmodule Engram.Crypto do
   # DEK failures that clear on retry: the load stalled behind another loader (a
   # slow KMS call) or kept losing its claim, or KMS throttled it, was down or
   # could not be reached, on a load (unwrap) or on the first write that creates
-  # the DEK (`:kms_encrypt_failed`, the wrap). Not a crypto fault. A refusal (access denied,
-  # a disabled or missing key), a blob that does not open and any error not
-  # listed here are permanent.
+  # the DEK (`:kms_encrypt_failed`, the wrap). Not a crypto fault. A refusal
+  # (access denied, a disabled or missing key), a blob that does not open and
+  # any error not listed here are permanent.
   @transient_dek_errors [
     :dek_load_timeout,
     :dek_load_contended,

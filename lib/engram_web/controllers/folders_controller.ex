@@ -531,7 +531,6 @@ defmodule EngramWeb.FoldersController do
     end
   end
 
-  # Low-cardinality error formatter for JSON responses; avoids inspect/1 leaking term shape.
   # A transient DEK failure is the shared retryable 503.
   defp folder_error(conn, reason) do
     if Engram.Crypto.transient_dek_error?(reason),
@@ -539,6 +538,7 @@ defmodule EngramWeb.FoldersController do
       else: conn |> put_status(500) |> json(%{error: format_error(reason)})
   end
 
+  # Low-cardinality error formatter for JSON responses; avoids inspect/1 leaking term shape.
   defp format_error(%{__exception__: true} = e), do: Exception.message(e)
   defp format_error(atom) when is_atom(atom), do: Atom.to_string(atom)
   defp format_error(binary) when is_binary(binary), do: binary
