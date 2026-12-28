@@ -107,7 +107,8 @@ defmodule Engram.Json do
   `term` already encoded, for a library that will call Jason on it (Req's
   `json:` option).
   """
-  @spec fragment(term()) :: Jason.Fragment.t()
+  # A `Jason.Fragment`, which declares no type of its own.
+  @spec fragment(term()) :: struct()
   def fragment(term), do: term |> encode_to_iodata!() |> Jason.Fragment.new()
 
   defp part!(json) when is_binary(json), do: json

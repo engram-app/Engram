@@ -54,7 +54,9 @@ fn texts<'d>(node: Node<'d, '_>, names: &[&str]) -> Vec<&'d str> {
 mod tests {
     use super::*;
 
-    fn read(xml: &str) -> Option<(Vec<String>, Vec<Vec<Vec<String>>>)> {
+    type Row = Vec<String>;
+
+    fn read(xml: &str) -> Option<(Row, Vec<Vec<Row>>)> {
         let doc = Document::parse(xml).ok()?;
         let r = records(&doc, "R", &["More"], &["A", "B"], &["K", "V"])?;
         let own = |v: Vec<&str>| v.into_iter().map(String::from).collect::<Vec<_>>();
