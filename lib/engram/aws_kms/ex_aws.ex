@@ -125,25 +125,34 @@ defmodule Engram.AwsKms.ExAws do
   # Raw :http_error shapes (e.g. non-JSON bodies, network-level 4xx/5xx).
   defp classify({:http_error, _status, %{"__type" => type}}), do: classify_type(type, "")
 
-  defp classify({:http_error, _status, %{body: body}}) when is_binary(body) do
+  defp classify({:http_error, status, %{body: body}}) when is_binary(body) do
     case Engram.Json.decode(body) do
       {:ok, %{"__type" => type} = parsed} ->
         classify_type(type, Map.get(parsed, "message", ""))
 
       _ ->
-        :network_error
+        classify_status(status)
     end
   end
 
-  defp classify({:http_error, _status, _other}), do: :network_error
+  # A 5xx: ex_aws passes its raw body, so any error type in it is not read.
+  defp classify({:http_error, status, _other}), do: classify_status(status)
 
   # Transport-level failures under the Req/Finch/Mint stack arrive as exception
   # structs (for example %Req.TransportError{reason: :econnrefused}), unwrapped
   # by ex_aws from the http client's {:error, %{reason: reason}}. The old hackney
   # adapter produced bare :timeout / {:socket_error, _} atoms, which Req never
-  # emits, so match any exception struct as a network error.
-  defp classify(%{__exception__: true}), do: :network_error
+  # emits. Req turns every connection failure into one of these two structs.
+  defp classify(%Req.TransportError{}), do: :network_error
+  defp classify(%Req.HTTPError{}), do: :network_error
   defp classify(_other), do: {:aws, "Unknown", "unrecognised_error_shape"}
+
+  # An answer without a KMS error type. Callers retry `:network_error` and
+  # `:throttled` (`Engram.Crypto.transient_dek_error?/1`), so a refusal such as
+  # a proxy's 403 must be neither.
+  defp classify_status(status) when status >= 500 or status == 408, do: :network_error
+  defp classify_status(429), do: :throttled
+  defp classify_status(status), do: {:aws, "HTTP #{status}", ""}
 
   defp classify_type(type, msg) do
     case String.split(type, "#", parts: 2) |> List.last() do

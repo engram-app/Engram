@@ -172,15 +172,17 @@ IAM policy can further restrict via a `kms:EncryptionContext:purpose` StringEqua
 
 ## Error Class Mapping
 
-From `KeyProvider.AwsKms.unwrap_dek/2`:
+From `KeyProvider.AwsKms.unwrap_dek/2`. `Crypto.transient_dek_error?/1` is the one
+rule for "try again": the web layer answers those with a 503, the rest with a 500.
 
-```elixir
-{:error, :access_denied}         # IAM denies the decrypt call
-{:error, :throttled}             # Rate-limited; Oban will retry
-{:error, :invalid_wrapping}      # Context mismatch (wrong user_id)
-{:error, :kms_key_not_found}     # CMK deleted or disabled (distinct signal)
-{:error, {:kms_decrypt_failed, reason}}  # Catch-all for other AWS errors
-```
+| Error | Cause | Temporary |
+|---|---|---|
+| `:kms_throttled` | `ThrottlingException`, HTTP 429 | yes |
+| `{:kms_decrypt_failed, :network_error}` | any 5xx or 408, time-out, connection failure | yes |
+| `:kms_access_denied` | IAM denies the call | no |
+| `:kms_key_not_found` | no such key | no |
+| `:invalid_wrapping` | wrong context or damaged ciphertext | no |
+| `{:kms_decrypt_failed, {:aws, type, msg}}` | everything else, for example `DisabledException` | no |
 
 ## Testing Model
 

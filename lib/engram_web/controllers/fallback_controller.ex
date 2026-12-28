@@ -72,8 +72,9 @@ defmodule EngramWeb.FallbackController do
     conn |> put_status(409) |> json(%{error: "last_admin"})
   end
 
-  # A stalled or contended DEK load (`Engram.Crypto.transient_dek_error?/1`)
-  # clears on retry, so it must not read as the terminal 500. Its Retry-After
+  # A DEK load that failed on contention, a throttle or an outage
+  # (`Engram.Crypto.transient_dek_error?/1`) clears on retry, so it must not
+  # read as the terminal 500. Its Retry-After
   # comes from `EngramWeb.Plugs.RetryAfter`, as every 503's does. Same body as
   # `Engram.Crypto.DekUnavailableError` renders for the raising paths.
   def call(conn, {:error, reason}) do
