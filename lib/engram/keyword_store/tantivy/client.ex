@@ -37,7 +37,10 @@ defmodule Engram.KeywordStore.Tantivy.Client do
         |> put_scope(Keyword.get(search_opts, :note_scope))
 
       token = Token.search(user_id, vault_ids, signing_key())
-      req |> Req.post(url: "/search", json: body, auth: {:bearer, token}) |> hits()
+
+      req
+      |> Req.post(url: "/search", json: Engram.Json.fragment(body), auth: {:bearer, token})
+      |> hits()
     end
   end
 
@@ -153,7 +156,7 @@ defmodule Engram.KeywordStore.Tantivy.Client do
       req
       |> Req.post(
         url: "/bulk",
-        json: %{gen: gen, age_ms: age_ms, notes: notes},
+        json: Engram.Json.fragment(%{gen: gen, age_ms: age_ms, notes: notes}),
         auth: {:bearer, Token.bulk(user_id, signing_key())},
         receive_timeout: 60_000
       )

@@ -37,7 +37,7 @@ defmodule Engram.MCP.FieldTable do
   @spec value(term(), pos_integer() | :all) :: String.t()
   def value(value, chars \\ :all)
   def value(value, chars) when is_binary(value), do: value |> one_line() |> short(chars)
-  def value(value, chars), do: value |> Jason.encode!() |> short(chars)
+  def value(value, chars), do: value |> Engram.Json.encode!() |> short(chars)
 
   defp one_line(text), do: String.replace(text, ~r/\s+/u, " ")
 

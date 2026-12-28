@@ -76,7 +76,7 @@ defmodule Engram.MCP.BulkProperties do
 
   # The new values are in the reply once per note.
   defp fits(ops, count) do
-    if byte_size(Jason.encode!(ops)) * count <= @reply_bytes,
+    if byte_size(Engram.Json.encode!(ops)) * count <= @reply_bytes,
       do: :ok,
       else:
         ToolError.error(
@@ -95,7 +95,7 @@ defmodule Engram.MCP.BulkProperties do
     |> Notes.get_notes_within(vault, paths, @read_bytes)
     |> Enum.map_reduce(0, fn {path, fetch}, bytes ->
       plan = plan(path, fetch.(), ops, names)
-      size = max(byte_size(Jason.encode!(item(plan))), byte_size(line(plan)))
+      size = max(byte_size(Engram.Json.encode!(item(plan))), byte_size(line(plan)))
 
       if match?({:change, _, _, _}, plan) and bytes + size > @reply_bytes,
         do:

@@ -383,7 +383,7 @@ defmodule Engram.Notes.BodyDrift do
   """
   @spec canvas_data(String.t()) :: {:ok, map()} | :repeated_key | :error
   def canvas_data(json) do
-    case Jason.decode(json, objects: :ordered_objects) do
+    case Engram.Json.decode(json, objects: :ordered_objects) do
       {:ok, %Jason.OrderedObject{} = board} ->
         {:ok, Map.merge(%{"nodes" => [], "edges" => []}, plain(board))}
 
@@ -434,7 +434,7 @@ defmodule Engram.Notes.BodyDrift do
   end
 
   defp decoded(value) when is_binary(value) do
-    case Jason.decode(value) do
+    case Engram.Json.decode(value) do
       {:ok, term} -> term
       {:error, _} -> {:raw, value}
     end

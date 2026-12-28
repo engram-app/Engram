@@ -279,7 +279,7 @@ defmodule Engram.MCP.VaultIndex do
     lines =
       for {key, value} <- all,
           String.downcase(key) in named,
-          do: [Jason.encode!(key), ": ", Jason.encode!(value), "\n"]
+          do: [Engram.Json.encode!(key), ": ", Engram.Json.encode!(value), "\n"]
 
     if lines != [], do: IO.iodata_to_binary(["---\n", lines, "---\n"])
   end

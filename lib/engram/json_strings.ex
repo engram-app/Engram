@@ -6,8 +6,8 @@ defmodule Engram.JsonStrings do
   Jason's string escape builds an iolist on the caller's heap: a slice and
   two list cells per escaped byte. A note body carries a `\\n` every ~60
   bytes, so one 4 MB `get_notes` reply built tens of MB of iolist in the
-  request process. `Engram.Native.json_string/1` writes the same bytes
-  straight into one off-heap binary, and `Jason.Fragment` embeds it as is.
+  request process. `Engram.Json` writes the same bytes straight into one
+  off-heap binary, and `Jason.Fragment` embeds it as is.
 
   `prepare/1` walks plain maps and lists and swaps every string of at least
   `min_bytes/0` for a fragment, and every `Engram.JsonStrings.Text` (a
@@ -39,16 +39,8 @@ defmodule Engram.JsonStrings do
   @spec prepare_sized(term()) :: {term(), non_neg_integer()}
   def prepare_sized(term), do: walk(term, 0)
 
-  @doc """
-  `Jason.encode!/1` of one string, quotes included: in Rust from
-  `min_bytes/0` up, by Jason under it. Same bytes either way.
-  """
-  @spec encode(String.t()) :: binary()
-  def encode(s) when is_binary(s) and byte_size(s) >= @min_bytes, do: Engram.Native.json_string(s)
-  def encode(s) when is_binary(s), do: Jason.encode!(s)
-
   defp walk(s, sum) when is_binary(s) and byte_size(s) >= @min_bytes,
-    do: {Jason.Fragment.new(encode(s)), sum + byte_size(s)}
+    do: {Engram.Json.fragment(s), sum + byte_size(s)}
 
   defp walk(%Text{bytes: n, read: read} = text, sum),
     do: {Text.fragment(text), sum + max(n, read)}

@@ -219,7 +219,7 @@ defmodule Engram.Parsers.Markdown do
   defp canvas_cards([{text, ctx, embed, hs, s, e, _kind} | rest] = chunks, path, content) do
     with ".canvas" <- Path.extname(path),
          true <- byte_size(content) <= @max_canvas_decode,
-         {:ok, %{"nodes" => nodes}} when is_list(nodes) <- Jason.decode(content),
+         {:ok, %{"nodes" => nodes}} when is_list(nodes) <- Engram.Json.decode(content),
          cards when cards != "" <- card_text(nodes) do
       # The prefix and its "\n\n", or "" (no title, R3c).
       prefix = binary_part(embed, 0, byte_size(embed) - byte_size(text))

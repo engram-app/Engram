@@ -32,7 +32,7 @@ defmodule EngramWeb.LimitResponse do
 
     conn
     |> put_resp_content_type("application/json")
-    |> send_resp(402, Jason.encode!(body))
+    |> send_resp(402, Engram.Json.encode!(body))
     |> Plug.Conn.halt()
   end
 

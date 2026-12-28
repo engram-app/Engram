@@ -10,7 +10,7 @@ defmodule Engram.Legal.Manifest do
   @spec read() :: %{String.t() => %{String.t() => String.t()}}
   def read do
     path = Application.app_dir(:engram, "priv/legal/legal-manifest.json")
-    path |> File.read!() |> Jason.decode!()
+    path |> File.read!() |> Engram.Json.decode!()
   end
 
   @doc "The newest version of `document` this build ships, or nil."

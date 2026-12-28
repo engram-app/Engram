@@ -223,13 +223,13 @@ defmodule Engram.MCP.Resources do
   defp encode_cursor(vault, note),
     do: pack(%{"v" => vault.id, "u" => DateTime.to_iso8601(note.updated_at), "i" => note.id})
 
-  defp pack(map), do: Base.url_encode64(Jason.encode!(map), padding: false)
+  defp pack(map), do: Base.url_encode64(Engram.Json.encode!(map), padding: false)
 
   defp decode_cursor(nil, _vaults), do: {:ok, 0, nil}
 
   defp decode_cursor(cursor, vaults) when is_binary(cursor) do
     with {:ok, json} <- Base.url_decode64(cursor, padding: false),
-         {:ok, %{"v" => vault_id} = fields} <- Jason.decode(json),
+         {:ok, %{"v" => vault_id} = fields} <- Engram.Json.decode(json),
          index when is_integer(index) <- Enum.find_index(vaults, &(&1.id == vault_id)),
          {:ok, before} <- decode_position(fields) do
       {:ok, index, before}

@@ -789,7 +789,7 @@ defmodule Engram.Attachments.UploadLinks do
   defp open_sources(%UploadLink{} = link, dek) do
     with {:ok, json} <-
            Envelope.decrypt(link.sources_ct, link.sources_nonce, dek, sources_aad(link.id)),
-         {:ok, files} when is_list(files) <- Jason.decode(json) do
+         {:ok, files} when is_list(files) <- Engram.Json.decode(json) do
       {:ok, files}
     else
       _ -> {:error, :link_unavailable}
@@ -800,7 +800,7 @@ defmodule Engram.Attachments.UploadLinks do
     files
     |> Enum.filter(& &1["download_url"])
     |> Enum.map(&Map.take(&1, ~w(download_url file_id name mime_type)))
-    |> Jason.encode!()
+    |> Engram.Json.encode!()
     |> Envelope.encrypt(dek, sources_aad(id))
   end
 

@@ -184,6 +184,13 @@ defmodule EngramWeb.EndpointConfigTest do
       assert Keyword.get(opts[:websocket], :max_frame_size) == 8_000_000
     end
 
+    test "the sockets that need no token take small frames only" do
+      for {path, _, opts} <- EngramWeb.Endpoint.__sockets__(),
+          path in ["/socket/device", "/socket/origin-probe"] do
+        assert Keyword.get(opts[:websocket], :max_frame_size) == 64_000, path
+      end
+    end
+
     # Ordering invariant, not a magic number: an oversize crdt_msg must keep
     # hitting the CHANNEL's guard (clean `frame_too_large` reply) rather than
     # having the socket killed underneath it. Equal limits would race.

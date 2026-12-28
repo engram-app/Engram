@@ -96,7 +96,7 @@ defmodule Engram.Observability.PostHog do
       end)
 
     case Req.post(host <> "/batch/",
-           json: %{api_key: key, batch: batch},
+           json: Engram.Json.fragment(%{api_key: key, batch: batch}),
            receive_timeout: 15_000,
            retry: false
          ) do

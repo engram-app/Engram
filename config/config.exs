@@ -723,8 +723,15 @@ config :logger, :default_formatter,
     :written
   ]
 
-# Use Jason for JSON parsing in Phoenix
-config :phoenix, :json_library, Jason
+# JSON has one owner, `Engram.Json` (Rust). Phoenix: every `json/2` reply and
+# socket message. Postgrex: `json` and `jsonb` columns.
+config :phoenix, :json_library, Engram.Json
+config :postgrex, :json_library, Engram.Json
+config :ex_aws, :json_codec, Engram.Json
+
+# Reply bodies of every HTTP client in the app; request bodies are encoded at
+# the call (`Engram.Json.fragment/1`), as Req has no option for its encoder.
+config :req, default_options: [decoders: [json: Engram.Json, json_api: Engram.Json]]
 
 # Audio formats Obsidian recorders produce that the `mime` library does not
 # name. Without these, Storage.MimeWhitelist.detect_mime/1 calls them
