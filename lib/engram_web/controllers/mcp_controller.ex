@@ -378,6 +378,8 @@ defmodule EngramWeb.McpController do
     meta = request_meta(params)
     id = jsonrpc_id(params["id"])
     version = meta[@meta_protocol_version]
+    # The revision asked for: `_meta`'s, or the header's when `_meta` names none.
+    requested = if is_nil(version), do: header, else: version
 
     cond do
       # A contradiction is refused before either value is interpreted: the
@@ -398,11 +400,12 @@ defmodule EngramWeb.McpController do
       #
       # A version we do not implement is -32022 whichever era it names: the
       # client needs the supported list to retry with, and has no other way to
-      # get it.
-      is_binary(version) and version not in @supported_protocol_versions ->
+      # get it. Also when only the header names it: complaining about a missing
+      # `_meta` key would hide that list (#3405).
+      is_binary(requested) and requested not in @supported_protocol_versions ->
         modern_error(conn, id, -32_022, "Unsupported protocol version", %{
           "supported" => @supported_protocol_versions,
-          "requested" => safe_header_label(version)
+          "requested" => safe_header_label(requested)
         })
 
       # The ERA is whatever the client DECLARED, not whatever shape its

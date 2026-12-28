@@ -838,8 +838,17 @@ defmodule Engram.MCP.Handlers do
             _ -> "\nNot restored: " <> Enum.map_join(skipped, ", ", &skip_label/1)
           end
 
+        # An id that matches nothing cannot be told from a repeat of a finished
+        # undo, which must stay safe: still a success, but never "Restored 0".
+        done =
+          if n + a + f == 0 and skipped == [],
+            do:
+              "Nothing restored: no deleted items in this vault match this op_id. It is wrong " <>
+                "or from another vault, was already restored, or its trash time has passed.",
+            else: "Restored #{n} notes, #{a} attachments and #{f} folders."
+
         reply =
-          {:ok, "Restored #{n} notes, #{a} attachments and #{f} folders.#{skip_text}",
+          {:ok, done <> skip_text,
            %{"notes" => n, "folders" => f, "attachments" => a, "skipped" => skipped}}
 
         # A restored note re-embeds through the default settle: the delete
@@ -2924,7 +2933,9 @@ defmodule Engram.MCP.Handlers do
   The note body is returned verbatim (read-modify-write callers depend on it).
   Title/Tags are only injected as a convenience header when the body does not
   already carry them — a note's own frontmatter or leading `# H1` is the
-  canonical source, so we don't repeat it (#731). Path/Folder are filesystem
+  canonical source, so we don't repeat it (#731). The title is a `**Title:**`
+  line, never a `#` heading: a heading reads as part of the note, and a client
+  that copies the reply into write_note would save it (#3405). Path/Folder are filesystem
   metadata that never live in the body, so they are always included.
   """
   def format_get_note(note), do: note |> get_note_iodata() |> IO.iodata_to_binary()
@@ -2945,7 +2956,7 @@ defmodule Engram.MCP.Handlers do
     body_has_title = fm_has_key?(fm, "title") or body_has_h1?(body)
     inject_tags? = note.tags && note.tags != [] && not fm_has_key?(fm, "tags")
 
-    title_lines = if body_has_title, do: [], else: ["# #{note.title}"]
+    title_lines = if body_has_title, do: [], else: ["**Title:** #{note.title}"]
     tag_lines = if inject_tags?, do: ["**Tags:** #{Enum.join(note.tags, ", ")}"], else: []
 
     # iodata: `get_notes` joins every note into its text block in ONE copy
