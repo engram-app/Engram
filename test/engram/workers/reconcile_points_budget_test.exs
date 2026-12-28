@@ -650,7 +650,10 @@ defmodule Engram.Workers.ReconcilePointsBudgetTest do
       assert UsageMeters.lifetime_embed_tokens(user.id) == before
     end
 
-    test "a floor promotion is metered", %{user: user, vault: vault} do
+    # #3382: the sweep picks the moment, not the user. It emptied Free buckets
+    # that take a year to refill.
+    test "a first promotion never spends the user's allowance", %{user: user, vault: vault} do
+      allowance = LimitKeys.default_for(:embed_token_bucket, :free)
       note = floored_note(user, vault, "floor")
       before = UsageMeters.lifetime_embed_tokens(user.id)
       stub_embedder()
@@ -658,9 +661,61 @@ defmodule Engram.Workers.ReconcilePointsBudgetTest do
       assert {:ok, %{promoted: 1}} = ReconcileEmbeddings.budget_sweep(20)
       run_budget_jobs()
 
-      assert reload(note).index_tier == nil
+      promoted = reload(note)
+      assert promoted.index_tier == nil
+      assert promoted.dense_indexed_hash == promoted.content_hash
       assert length(rows_for(note)) == 5
-      assert UsageMeters.lifetime_embed_tokens(user.id) > before
+      assert UsageMeters.lifetime_embed_tokens(user.id) == before
+      assert UsageMeters.bucket_available(user.id, allowance) == allowance
+    end
+
+    # The limits counted the note at its old size; the pass is free, so a note
+    # grown in between would embed past all of them.
+    test "a note grown after the sweep is not embedded free at its new size", %{
+      user: user,
+      vault: vault
+    } do
+      stub_embedder()
+      note = floored_note(user, vault, "floor")
+      assert {:ok, %{promoted: 1}} = ReconcileEmbeddings.budget_sweep(20)
+      [job] = all_enqueued(worker: RebuildStaleNote)
+
+      big =
+        "# Five\n\n" <>
+          Enum.map_join(1..100, "\n", fn i ->
+            "## S#{i}\n\n#{String.duplicate("w#{i} other text ", 250)}\n"
+          end)
+
+      attrs = %{"path" => "Five.md", "content" => big}
+      {:ok, _} = Engram.Notes.upsert_note(user, vault, attrs, actor: "api")
+      assert :ok = perform_job(EmbedNote, %{"note_id" => note.id, "user_id" => user.id})
+      assert reload(note).index_tier == "floor"
+
+      ref = :telemetry_test.attach_event_handlers(self(), [[:engram, :embed, :maintenance]])
+      assert :ok = perform_job(RebuildStaleNote, job.args)
+      refute_received {[:engram, :embed, :maintenance], ^ref, _, _}
+      assert reload(note).index_tier == "floor"
+    end
+
+    # Queued by an older release: such a job says it is metered.
+    test "a promotion queued as metered does not spend the allowance either", %{
+      user: user,
+      vault: vault
+    } do
+      note = floored_note(user, vault, "floor")
+      before = UsageMeters.lifetime_embed_tokens(user.id)
+      stub_embedder()
+
+      args = %{
+        "note_id" => note.id,
+        "user_id" => user.id,
+        "index_budget" => "promote",
+        "unmetered" => false
+      }
+
+      assert :ok = perform_job(RebuildStaleNote, args)
+      assert reload(note).index_tier == nil
+      assert UsageMeters.lifetime_embed_tokens(user.id) == before
     end
 
     test "an upgraded user promotes every floor note over successive sweeps", %{
@@ -940,19 +995,65 @@ defmodule Engram.Workers.ReconcilePointsBudgetTest do
       assert tokens == 200 * 1_024
     end
 
-    test "nothing is queued past the global maintenance-token ceiling", %{
-      user: user,
-      vault: vault
-    } do
+    defp with_daily_tokens(tokens) do
       prev = Application.get_env(:engram, :maintenance_tokens_per_day)
-      Application.put_env(:engram, :maintenance_tokens_per_day, 0)
+      Application.put_env(:engram, :maintenance_tokens_per_day, tokens)
 
       on_exit(fn ->
         if is_nil(prev),
           do: Application.delete_env(:engram, :maintenance_tokens_per_day),
           else: Application.put_env(:engram, :maintenance_tokens_per_day, prev)
       end)
+    end
 
+    # #3382: first promotions were left out of the ceiling and passed it
+    # threefold in one morning. 100 estimated tokens a note.
+    test "first promotions stop at half the ceiling; the rest stays for the others", %{
+      user: user,
+      vault: vault
+    } do
+      with_daily_tokens(1_000)
+      floor_notes(user, vault, 8, "floor", 400)
+
+      assert {:ok, %{promoted: 5}} = ReconcileEmbeddings.budget_sweep(20)
+      assert {:ok, %{promoted: 0}} = ReconcileEmbeddings.budget_sweep(20)
+
+      # Notes that had vectors still get the other half.
+      paid = floor_notes(user, vault, 8, "floor_paid", 400)
+      assert {:ok, %{promoted: 5}} = ReconcileEmbeddings.budget_sweep(20)
+
+      queued = for j <- all_enqueued(worker: RebuildStaleNote), do: j.args["note_id"]
+      assert Enum.count(queued, &(&1 in paid)) == 5
+    end
+
+    test "users with only first promotions never crowd out the others" do
+      with_daily_tokens(10_000)
+      tick = div(DateTime.to_unix(DateTime.utc_now()), 300)
+      now = DateTime.from_unix!(tick * 300)
+
+      users =
+        for _ <- 1..25 do
+          {:ok, u} = Crypto.ensure_user_dek(insert(:user))
+          {u, insert(:vault, user: u, is_default: true)}
+        end
+
+      # The one with a "floor_paid" note is last in the sweep's own order.
+      {held, [{last, last_vault}]} =
+        users |> Enum.sort_by(fn {u, _} -> :erlang.phash2({u.id, tick}) end) |> Enum.split(24)
+
+      for {u, v} <- held, do: floor_notes(u, v, 6, "floor", 400)
+      floor_notes(last, last_vault, 1, "floor_paid", 400)
+
+      # The first sweep fills the first-time half.
+      assert {:ok, %{promoted: 50}} = ReconcileEmbeddings.budget_sweep(20, now)
+      assert {:ok, %{promoted: 1}} = ReconcileEmbeddings.budget_sweep(20, now)
+    end
+
+    test "nothing is queued past the global maintenance-token ceiling", %{
+      user: user,
+      vault: vault
+    } do
+      with_daily_tokens(0)
       full_notes(user, vault, 3, 200)
       assert :ok = perform_job(ReconcileEmbeddings, %{"mode" => "reverify"})
       assert recap_jobs() == []

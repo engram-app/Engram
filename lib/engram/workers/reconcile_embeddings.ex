@@ -850,8 +850,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   # ponytail: at most 2,000 unmetered promoted points per user per rolling
   # day, read back from the jobs this sweep enqueued (`budget_points`, kept
   # for `ledger_window_seconds/0` by Oban's pruner), so delete-and-promote
-  # cycles cannot spend unbounded Voyage. A metered promotion spends the user's own budget and
-  # is not counted.
+  # cycles cannot spend unbounded Voyage.
   @unmetered_points_per_day 2_000
 
   # Recaps are unmetered maintenance (review L3): each job carries its
@@ -921,11 +920,11 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   # `budget_tokens` (Oban prunes completed jobs after the same day).
   @maintenance_tokens_per_day 9_000_000
 
+  defp maintenance_token_ceiling,
+    do: Application.get_env(:engram, :maintenance_tokens_per_day, @maintenance_tokens_per_day)
+
   defp maintenance_token_room(now) do
     day_ago = DateTime.add(now, -@ledger_window_seconds, :second)
-
-    ceiling =
-      Application.get_env(:engram, :maintenance_tokens_per_day, @maintenance_tokens_per_day)
 
     used =
       from(j in Oban.Job,
@@ -937,8 +936,15 @@ defmodule Engram.Workers.ReconcileEmbeddings do
       |> Repo.one()
 
     # `sum` over a cast comes back as a Decimal.
-    max(ceiling - Decimal.to_integer(Decimal.new(used)), 0)
+    max(maintenance_token_ceiling() - Decimal.to_integer(Decimal.new(used)), 0)
   end
+
+  # What first promotions may still take: they stop at half the ceiling.
+  defp first_promotion_room(%DateTime{} = now),
+    do: now |> maintenance_token_room() |> first_promotion_room()
+
+  defp first_promotion_room(room) when is_integer(room),
+    do: room - div(maintenance_token_ceiling(), 2)
 
   # A promotion costs the note's `chunk_count` (stamped by the pass that
   # floored or merged it), at most its per-note cap: exact for a note under
@@ -956,9 +962,10 @@ defmodule Engram.Workers.ReconcileEmbeddings do
   keyword point per MiB of body, `Indexing.floor_plan/2`): `"floor_paid"` if they had
   dense vectors, else `"floor"`. Below 90%, floor notes are promoted back,
   newest first, while the projected count stays under 90%, and merged notes
-  whose per-note cap has since risen are rebuilt at it. A `"floor_paid"` or
-  merged note promotes unmetered (we never charge twice), a `"floor"` one on
-  the user's embed budget.
+  whose per-note cap has since risen are rebuilt at it.
+  All of it is unmetered: the user asked for none of it. `"floor"` notes,
+  which never had vectors, may fill only half of the day's token ceiling, so
+  a backlog of them never holds up the others.
 
   Users are selected on `Repo.maintenance/0` (at most `limit_users`); each is
   counted and written inside its own tenant. The tier is written here with a
@@ -980,11 +987,13 @@ defmodule Engram.Workers.ReconcileEmbeddings do
 
       Logger.info(
         "reconcile_embeddings: swept index points budget",
-        Metadata.with_category(:info, :search,
+        :info
+        |> Metadata.with_category(:search,
           user_count: length(users),
           demoted_count: totals.demoted,
           promoted_count: totals.promoted
         )
+        |> Metadata.ship_to_loki()
       )
 
       {:ok, Map.put(totals, :users, length(users))}
@@ -1061,7 +1070,14 @@ defmodule Engram.Workers.ReconcileEmbeddings do
       |> Map.new()
     end
 
-    floors = smallest.(dynamic([n], n.index_tier in ^Note.index_tiers()))
+    # With under 1% of the ceiling left for first promotions, a user with only
+    # "floor" notes has nothing to do today and would only hold a slot.
+    tiers =
+      if 100 * first_promotion_room(now) <= maintenance_token_ceiling(),
+        do: ["floor_paid"],
+        else: Note.index_tiers()
+
+    floors = smallest.(dynamic([n], n.index_tier in ^tiers))
     merged = smallest.(dynamic([n], is_nil(n.index_tier) and not is_nil(n.chunk_count)))
 
     # Users with an indexed note the version pass can still reach and has not
@@ -1233,6 +1249,7 @@ defmodule Engram.Workers.ReconcileEmbeddings do
     |> select([n, c], %{
       id: n.id,
       tier: n.index_tier,
+      embed_hash: n.embed_hash,
       updated_at: n.updated_at,
       dense: n.dense_indexed_hash == n.embed_hash,
       # A pass is running, or the note sits out a cooldown: left alone.
@@ -1341,31 +1358,30 @@ defmodule Engram.Workers.ReconcileEmbeddings do
           do: (acc -> acc + j.points)
 
     room = maintenance_token_room(now)
+    first_room = first_promotion_room(room)
 
-    {_acc, _spent, picked} =
+    {_acc, _spent, _tokens, picked} =
       notes
       |> Enum.reject(&(&1.busy or Map.has_key?(pending, to_string(&1.id))))
       |> Enum.flat_map(&promotion(&1, user.note_cap))
-      |> Enum.reduce_while({projected, spent, []}, fn {n, args}, {acc, spent, picked} ->
-        tokens = for({_id, a} <- picked, a.unmetered, reduce: 0, do: (t -> t + a.budget_tokens))
-
+      |> Enum.reduce_while({projected, spent, 0, []}, fn {n, args},
+                                                         {acc, spent, tokens, picked} ->
         cond do
-          args.unmetered and tokens + args.budget_tokens > room ->
-            {:cont, {acc, spent, picked}}
+          tokens + args.budget_tokens > if(n.tier == "floor", do: first_room, else: room) ->
+            {:cont, {acc, spent, tokens, picked}}
 
           length(picked) == @budget_notes ->
-            {:halt, {acc, spent, picked}}
+            {:halt, {acc, spent, tokens, picked}}
 
           user.cap && 10 * (acc + args.budget_points) >= 9 * user.cap ->
-            {:halt, {acc, spent, picked}}
+            {:halt, {acc, spent, tokens, picked}}
 
-          args.unmetered and spent + args.budget_points > @unmetered_points_per_day ->
-            {:cont, {acc, spent, picked}}
+          spent + args.budget_points > @unmetered_points_per_day ->
+            {:cont, {acc, spent, tokens, picked}}
 
           true ->
             {:cont,
-             {acc + args.budget_points,
-              spent + if(args.unmetered, do: args.budget_points, else: 0),
+             {acc + args.budget_points, spent + args.budget_points, tokens + args.budget_tokens,
               [{n.id, args} | picked]}}
         end
       end)
@@ -1405,14 +1421,15 @@ defmodule Engram.Workers.ReconcileEmbeddings do
 
     cond do
       floored?(n) ->
-        unmetered = n.tier == "floor_paid"
-
+        # `indexed_hash`: the content these numbers are for
+        # (`EmbedNote.load_promotion/2`).
         [
           {n,
            %{
              index_budget: "promote",
+             indexed_hash: n.embed_hash,
              budget_points: est,
-             unmetered: unmetered,
+             unmetered: true,
              budget_tokens: tok
            }}
         ]
