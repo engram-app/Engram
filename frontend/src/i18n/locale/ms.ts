@@ -287,6 +287,7 @@ export default {
 	"Opening secure checkout…": "Membuka semakan selamat…",
 	"This payment link is invalid or has expired":
 		"Pautan pembayaran ini tidak sah atau telah tamat tempoh",
+	"Your current plan": "Pelan anda sekarang",
 	"This payment has already been made": "Pembayaran ini telah dibuat",
 	"This payment was canceled": "Pembayaran ini telah dibatalkan",
 	"Checkout closed": "Semakan ditutup",
@@ -325,7 +326,6 @@ export default {
 	"billed monthly": "dicaj setiap bulan",
 	"Your plan": "Pelan anda",
 	"Most popular": "Paling popular",
-	"Your current plan": "Pelan anda sekarang",
 	"You're on this plan": "Anda menggunakan pelan ini",
 	Popular: "Popular",
 	"2,000 notes · 50 AI searches a day · 1 vault": "2,000 nota · 50 carian AI sehari · 1 peti nota",

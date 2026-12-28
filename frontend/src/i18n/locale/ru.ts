@@ -305,6 +305,7 @@ export default {
 	"Opening secure checkout…": "Открытие безопасной страницы оплаты…",
 	"This payment link is invalid or has expired":
 		"Эта ссылка для оплаты недействительна или истекла",
+	"Your current plan": "Ваш текущий тарифный план",
 	"This payment has already been made": "Этот платёж уже был произведён",
 	"This payment was canceled": "Этот платёж был отменён",
 	"Checkout closed": "Страница оплаты закрыта",
@@ -343,7 +344,6 @@ export default {
 	"billed monthly": "Оплата производится ежемесячно",
 	"Your plan": "Ваш тарифный план",
 	"Most popular": "Самый популярный",
-	"Your current plan": "Ваш текущий тарифный план",
 	"You're on this plan": "Вы используете этот тарифный план",
 	Popular: "Популярный",
 	"2,000 notes · 50 AI searches a day · 1 vault":

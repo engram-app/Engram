@@ -285,6 +285,7 @@ export default {
 	"Opening secure checkout…": "Membuka proses pembayaran yang aman…",
 	"This payment link is invalid or has expired":
 		"Tautan pembayaran ini tidak valid atau telah kedaluwarsa",
+	"Your current plan": "Paket langganan Anda saat ini",
 	"This payment has already been made": "Pembayaran ini sudah dilakukan",
 	"This payment was canceled": "Pembayaran ini dibatalkan",
 	"Checkout closed": "Proses pembayaran ditutup",
@@ -323,7 +324,6 @@ export default {
 	"billed monthly": "ditagih setiap bulan",
 	"Your plan": "Paket langganan Anda",
 	"Most popular": "Paling populer",
-	"Your current plan": "Paket langganan Anda saat ini",
 	"You're on this plan": "Anda menggunakan paket ini",
 	Popular: "Populer",
 	"2,000 notes · 50 AI searches a day · 1 vault":

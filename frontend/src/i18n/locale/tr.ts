@@ -290,6 +290,7 @@ export default {
 	"Go to Engram": "Engram bölümüne gidin",
 	"Opening secure checkout…": "Güvenli ödeme işlemine başlanıyor…",
 	"This payment link is invalid or has expired": "Bu ödeme bağlantısı geçersiz veya süresi dolmuş",
+	"Your current plan": "Mevcut aboneliğiniz",
 	"This payment has already been made": "Bu ödeme zaten yapılmış",
 	"This payment was canceled": "Bu ödeme iptal edildi",
 	"Checkout closed": "Ödeme işlemi kapatıldı",
@@ -328,7 +329,6 @@ export default {
 	"billed monthly": "Aylık olarak faturalandırılır",
 	"Your plan": "Aboneliğiniz",
 	"Most popular": "En popüler",
-	"Your current plan": "Mevcut aboneliğiniz",
 	"You're on this plan": "Şu paketi kullanıyorsunuz",
 	Popular: "Popüler",
 	"2,000 notes · 50 AI searches a day · 1 vault":

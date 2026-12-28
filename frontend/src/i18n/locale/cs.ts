@@ -299,6 +299,7 @@ export default {
 	"Go to Engram": "Přejít na Engram",
 	"Opening secure checkout…": "Otevírání zabezpečené platby…",
 	"This payment link is invalid or has expired": "Tento platební odkaz je neplatný nebo vypršel",
+	"Your current plan": "Váš aktuální tarif",
 	"This payment has already been made": "Tato platba již byla provedena",
 	"This payment was canceled": "Tato platba byla zrušena",
 	"Checkout closed": "Platba byla ukončena",
@@ -337,7 +338,6 @@ export default {
 	"billed monthly": "Fakturace probíhá měsíčně",
 	"Your plan": "Váš tarif",
 	"Most popular": "Nejpopulárnější",
-	"Your current plan": "Váš aktuální tarif",
 	"You're on this plan": "Používáte tento tarif",
 	Popular: "Oblíbené",
 	"2,000 notes · 50 AI searches a day · 1 vault":
