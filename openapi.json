@@ -5000,6 +5000,111 @@
         "type": "object",
         "x-struct": "Elixir.EngramWeb.Schemas.AccountExportsResponse",
         "x-validate": null
+      },
+      "TrashResponse": {
+        "properties": {
+          "items": {
+            "description": "Newest deletion first.",
+            "items": {
+              "properties": {
+                "deleted_at": {
+                  "format": "date-time",
+                  "type": "string",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "expires_at": {
+                  "description": "When the item stops being restorable.",
+                  "format": "date-time",
+                  "type": "string",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "id": {
+                  "format": "uuid",
+                  "type": "string",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "kind": {
+                  "enum": [
+                    "note",
+                    "attachment"
+                  ],
+                  "type": "string",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "path": {
+                  "description": "Where a restore puts it back; null when it cannot be read.",
+                  "nullable": true,
+                  "type": "string",
+                  "x-struct": null,
+                  "x-validate": null
+                },
+                "readable": {
+                  "description": "False when the item is damaged: it has no name and cannot be restored.",
+                  "type": "boolean",
+                  "x-struct": null,
+                  "x-validate": null
+                }
+              },
+              "required": [
+                "id",
+                "kind",
+                "path",
+                "readable",
+                "deleted_at",
+                "expires_at"
+              ],
+              "type": "object",
+              "x-struct": null,
+              "x-validate": null
+            },
+            "type": "array",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "next_cursor": {
+            "description": "Pass as `cursor` to get the next page; null when this is the last page. A client that sends no cursor gets the first page only and must follow this to see the rest.",
+            "nullable": true,
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "retention_days": {
+            "description": "Days a deleted item stays restorable on this plan. Each item's `expires_at` is exact: an attachment deleted without an undo id lasts one day.",
+            "type": "integer",
+            "x-struct": null,
+            "x-validate": null
+          }
+        },
+        "required": [
+          "items",
+          "retention_days",
+          "next_cursor"
+        ],
+        "title": "TrashResponse",
+        "type": "object",
+        "x-struct": "Elixir.EngramWeb.Schemas.TrashResponse",
+        "x-validate": null
+      },
+      "TrashRestoreResponse": {
+        "properties": {
+          "path": {
+            "description": "Where the item is back.",
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "title": "TrashRestoreResponse",
+        "type": "object",
+        "x-struct": "Elixir.EngramWeb.Schemas.TrashRestoreResponse",
+        "x-validate": null
       }
     },
     "securitySchemes": {
@@ -9966,6 +10071,184 @@
           "Account"
         ],
         "x-internal": true
+      }
+    },
+    "/api/trash/{kind}/{id}/restore": {
+      "post": {
+        "callbacks": {},
+        "description": "Puts one deleted item back where it was, recreating its folder when that is gone. Nothing is overwritten: 409 `path_taken` when something else now has its path.",
+        "operationId": "trash-restore",
+        "parameters": [
+          {
+            "description": "The item's `kind`",
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "note",
+                "attachment"
+              ],
+              "type": "string",
+              "x-struct": null,
+              "x-validate": null
+            }
+          },
+          {
+            "description": "The item's `id`",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "x-struct": null,
+              "x-validate": null
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrashRestoreResponse"
+                }
+              }
+            },
+            "description": "Restored"
+          },
+          "402": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LimitError"
+                }
+              }
+            },
+            "description": "Plan limit reached"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "No such deleted item"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "`path_taken`, `note_path`, `conflict` or `changed`: the item stays in the trash"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "`expired` or `unavailable`: it can no longer be restored"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "`unreadable`: the item is damaged"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "`dek_unavailable`: try again shortly"
+          }
+        },
+        "summary": "Restore a deleted note or attachment",
+        "tags": [
+          "Trash"
+        ]
+      }
+    },
+    "/api/trash": {
+      "get": {
+        "callbacks": {},
+        "description": "The notes and attachments deleted from the current vault that can still be restored, newest deletion first, each with the moment it stops being restorable.",
+        "operationId": "trash",
+        "parameters": [
+          {
+            "description": "Opaque `next_cursor` from the previous page. Omit for the first page. A forged or foreign cursor is a 400 `invalid_cursor`.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "x-struct": null,
+              "x-validate": null
+            }
+          },
+          {
+            "description": "Rows per page. Defaults to 50, clamped to 1000.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "x-struct": null,
+              "x-validate": null
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrashResponse"
+                }
+              }
+            },
+            "description": "Trash"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "Invalid cursor"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "`dek_unavailable`: try again shortly"
+          }
+        },
+        "summary": "List deleted notes and attachments",
+        "tags": [
+          "Trash"
+        ]
       }
     }
   },

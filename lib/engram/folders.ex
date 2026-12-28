@@ -778,6 +778,43 @@ defmodule Engram.Folders do
     end
   end
 
+  @doc """
+  Brings back ONE trashed note or attachment by id, however it was deleted
+  (the Trash page): `restore_op/3` for a single row, same caps, same skips.
+  Its folder comes back with it when that is gone too.
+
+  `{:ok, path}`, `{:error, reason}` with a `restore_op/3` skip reason,
+  `{:error, {:limit_reached, ...}}`, `{:error, :not_found}` when no trashed
+  item of `kind` has that id in this vault, or `Crypto.key_ready/1`'s error.
+  """
+  @spec restore_item(map(), map(), :note | :attachment, Ecto.UUID.t()) ::
+          {:ok, String.t()} | {:error, term()}
+  def restore_item(user, vault, kind, id) do
+    user = Crypto.fresh_user(user)
+    cutoff = Trash.cutoff(DateTime.utc_now(), Billing.trash_retention_days(user))
+
+    with :ok <- Crypto.key_ready(user) do
+      case restore_one(kind, user, vault, {:ids, [id]}, cutoff) do
+        {:ok, [path], _skipped} -> {:ok, path}
+        {:ok, [], [%{reason: reason} | _]} -> {:error, reason}
+        {:ok, [], []} -> {:error, :not_found}
+        {:error, _} = err -> err
+      end
+    end
+  end
+
+  defp restore_one(:note, user, vault, which, cutoff) do
+    with {:ok, plan} <- Notes.plan_restore(user, vault, which, cutoff),
+         {:ok, done} <- Notes.restore_notes(user, vault, which, plan.notes),
+         do: {:ok, Enum.map(done.restored, & &1.path), plan.skipped ++ done.skipped}
+  end
+
+  defp restore_one(:attachment, user, vault, which, cutoff) do
+    with {:ok, plan} <- Attachments.plan_restore(user, vault, which, cutoff),
+         {:ok, done} <- Attachments.restore_attachments(user, vault, plan.attachments),
+         do: {:ok, done.restored, plan.skipped ++ done.skipped}
+  end
+
   defp do_restore_op(user, vault, op_id) do
     cutoff = Trash.cutoff(DateTime.utc_now(), Billing.trash_retention_days(user))
 

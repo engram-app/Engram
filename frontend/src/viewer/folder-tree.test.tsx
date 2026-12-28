@@ -456,6 +456,11 @@ describe("FolderTree (HT)", () => {
 		const media = await screen.findByRole("treeitem", { name: "Media" });
 		fireEvent.contextMenu(media, { clientX: 5, clientY: 5 });
 		fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+		// Its one file goes too and can come back, though the row counts no notes.
+		expect(await screen.findByRole("dialog")).toHaveAccessibleName("Delete Media/ and 1 item?");
+		expect(screen.getByRole("dialog")).toHaveAccessibleDescription(
+			/in the trash for a limited time/u,
+		);
 		fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
 
 		expect(deleteFolderMutate).toHaveBeenCalledWith({ path: "Media" });
@@ -893,7 +898,7 @@ describe("FolderTree while the first load runs", () => {
 		row.focus();
 		fireEvent.keyDown(row, { key: "Delete", code: "Delete" });
 		fireEvent.keyUp(row, { key: "Delete", code: "Delete" });
-		expect(screen.queryByText(/cannot be undone/u)).toBeNull();
+		expect(screen.queryByRole("dialog")).toBeNull();
 	});
 
 	it("asks for what is in a folder when it is opened", async () => {

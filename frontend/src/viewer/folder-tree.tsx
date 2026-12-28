@@ -428,13 +428,18 @@ export default function FolderTree() {
 			if (!folder) {
 				return [];
 			}
-			const direct = folder.count;
+			if (mode === "move") {
+				return [{ kind: "folder", path: folder.name }];
+			}
+			// A folder row counts its own notes only; its files go with it too.
+			const below = `${folder.name}/`;
 			const descendants = allFolders
-				.filter((f) => f.name.startsWith(`${folder.name}/`))
+				.filter((f) => f.name.startsWith(below))
 				.reduce((sum, f) => sum + f.count, 0);
-			return mode === "delete"
-				? [{ kind: "folder", path: folder.name, childCount: direct + descendants }]
-				: [{ kind: "folder", path: folder.name }];
+			const files = attachments.filter((a) => a.path.startsWith(below)).length;
+			return [
+				{ kind: "folder", path: folder.name, childCount: folder.count + descendants + files },
+			];
 		}
 		if (p.kind === "attachment") {
 			return [{ kind: "file", path: p.path }];

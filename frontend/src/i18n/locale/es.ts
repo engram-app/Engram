@@ -904,6 +904,8 @@ export default {
 		other: "{count} resultados",
 	},
 	"Sidebar views": "Vistas de la barra lateral",
+	"Deleted items": "Elementos eliminados",
+	Trash: "Papelera",
 	"User menu": "Menú de usuario",
 	Settings: "Ajustes",
 	Theme: "Tema",
@@ -1444,6 +1446,35 @@ export default {
 	"Theme: light": "Tema: claro",
 	"Theme: dark": "Tema: oscuro",
 	"Theme: system": "Tema: sistema",
+	"Unreadable note": "Nota ilegible",
+	"Unreadable file": "Archivo ilegible",
+	"Its name can't be read, so it can't be restored here.":
+		"No se puede leer su nombre, así que no se puede restaurar aquí.",
+	"Deleted {date}": "Eliminado {date}",
+	"Less than 1 day left": "Queda menos de 1 día",
+	"Restore {name}": "Restaurar {name}",
+	"There are no deleted items.": "No hay elementos eliminados.",
+	"Couldn't load the deleted items.": "No se pudieron cargar los elementos eliminados.",
+	"Show more": "Mostrar más",
+	"Its old folder already has an item with this name. Rename or move that one first.":
+		"Su carpeta ya tiene un elemento con ese nombre. Renombra o mueve ese elemento primero.",
+	"It was in the trash too long and can't be restored.":
+		"Estuvo en la papelera demasiado tiempo y no se puede restaurar.",
+	"This item is not in the trash.": "Este elemento no está en la papelera.",
+	"Couldn't restore {name}": "No se pudo restaurar {name}",
+	"Try again in a moment.": "Inténtalo de nuevo en un momento.",
+	"Restored {name}": "Restaurado {name}",
+	"{count} days left": {
+		one: "{count} día restante",
+		many: "{count} días restantes",
+		other: "{count} días restantes",
+	},
+	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
+		one: "Las notas eliminadas permanecen aquí durante {count} día. Los adjuntos pueden borrarse antes.",
+		many: "Las notas eliminadas permanecen aquí durante {count} días. Los adjuntos pueden borrarse antes.",
+		other:
+			"Las notas eliminadas permanecen aquí durante {count} días. Los adjuntos pueden borrarse antes.",
+	},
 	"Saves to {place}": "Guarda en {place}",
 	"Saves to your vault": "Guarda en tu bóveda",
 	"Drop to upload": "Arrastra para subir",
@@ -1904,6 +1935,10 @@ export default {
 	},
 	"Delete?": "¿Borrar?",
 	"Delete {path}?": "¿Borrar {path}?",
+	"It stays in the trash for a limited time and can be restored until then.":
+		"Permanece en la papelera por un tiempo limitado y puedes recuperarlo hasta entonces.",
+	"Notes and files stay in the trash for a limited time and can be restored until then.":
+		"Las notas y archivos permanecen en la papelera durante un tiempo limitado y puedes recuperarlos hasta entonces.",
 	"Delete {count} items?": {
 		one: "¿Eliminar {count} elemento?",
 		many: "¿Eliminar {count} elementos?",

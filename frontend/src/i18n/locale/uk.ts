@@ -928,6 +928,8 @@ export default {
 		other: "{count} результатів",
 	},
 	"Sidebar views": "Перегляди бічної панелі",
+	"Deleted items": "Видалені елементи",
+	Trash: "Кошик",
 	"User menu": "Меню користувача",
 	Settings: "Налаштування",
 	Theme: "Тема",
@@ -1487,6 +1489,37 @@ export default {
 	"Theme: light": "Тема: світла",
 	"Theme: dark": "Тема: темна",
 	"Theme: system": "Тема: системна",
+	"Unreadable note": "Нечитабельна замітка",
+	"Unreadable file": "Нечитабельний файл",
+	"Its name can't be read, so it can't be restored here.":
+		"Його назву неможливо прочитати, тому його не можна відновити тут.",
+	"Deleted {date}": "Видалено {date}",
+	"Less than 1 day left": "Залишилося менше доби",
+	"Restore {name}": "Відновити {name}",
+	"There are no deleted items.": "Видалених елементів немає.",
+	"Couldn't load the deleted items.": "Не вдалося завантажити видалені елементи.",
+	"Show more": "Показати більше",
+	"Its old folder already has an item with this name. Rename or move that one first.":
+		"У його старій папці вже є елемент з таким іменем. Спочатку перейменуйте або перемістіть цей елемент.",
+	"It was in the trash too long and can't be restored.":
+		"Вона була у кошику занадто довго і не може бути відновлена.",
+	"This item is not in the trash.": "Цей елемент немає в кошику.",
+	"Couldn't restore {name}": "Не вдалося відновити {name}",
+	"Try again in a moment.": "Спробуйте ще раз через деякий час.",
+	"Restored {name}": "Відновлено {name}",
+	"{count} days left": {
+		one: "{count} день залишився",
+		few: "{count} дні залишилося",
+		many: "{count} днів залишилося",
+		other: "{count} дні залишилося",
+	},
+	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
+		one: "Видалені замітки зберігаються тут протягом {count} дня. Вкладення можуть бути видалені раніше.",
+		few: "Видалені замітки зберігаються тут протягом {count} днів. Вкладення можуть бути видалені раніше.",
+		many: "Видалені замітки зберігаються тут протягом {count} днів. Вкладення можуть бути видалені раніше.",
+		other:
+			"Видалені замітки зберігаються тут протягом {count} днів. Вкладення можуть бути видалені раніше.",
+	},
 	"Saves to {place}": "Збережено в {place}",
 	"Saves to your vault": "Збережено у вашому сховищі",
 	"Drop to upload": "Перетягніть для завантаження",
@@ -1959,6 +1992,10 @@ export default {
 	},
 	"Delete?": "Видалити?",
 	"Delete {path}?": "Видалити {path}?",
+	"It stays in the trash for a limited time and can be restored until then.":
+		"Він залишається в кошику обмежений час і може бути відновлений до цього моменту.",
+	"Notes and files stay in the trash for a limited time and can be restored until then.":
+		"Замітки та файли залишаються в кошику обмежений час і їх можна відновити до цього часу.",
 	"Delete {count} items?": {
 		one: "Видалити {count} елемент?",
 		few: "Видалити {count} елементи?",

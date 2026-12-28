@@ -899,6 +899,8 @@ export default {
 		other: "{count} resultados",
 	},
 	"Sidebar views": "Visualizações da barra lateral",
+	"Deleted items": "Itens excluídos",
+	Trash: "Lixeira",
 	"User menu": "Menu do usuário",
 	Settings: "Configurações",
 	Theme: "Tema",
@@ -1432,6 +1434,34 @@ export default {
 	"Theme: light": "Tema: claro",
 	"Theme: dark": "Tema: escuro",
 	"Theme: system": "Tema: sistema",
+	"Unreadable note": "Nota ilegível",
+	"Unreadable file": "Arquivo ilegível",
+	"Its name can't be read, so it can't be restored here.":
+		"Seu nome não pode ser lido, então não pode ser restaurado aqui.",
+	"Deleted {date}": "Excluído {date}",
+	"Less than 1 day left": "Menos de 1 dia restante",
+	"Restore {name}": "Restaurar {name}",
+	"There are no deleted items.": "Não há itens excluídos.",
+	"Couldn't load the deleted items.": "Não foi possível carregar os itens excluídos.",
+	"Show more": "Mostrar mais",
+	"Its old folder already has an item with this name. Rename or move that one first.":
+		"A pasta antiga já tem um item com esse nome. Renomeie ou mova esse item primeiro.",
+	"It was in the trash too long and can't be restored.":
+		"Estava na lixeira por muito tempo e não pode ser restaurado.",
+	"This item is not in the trash.": "Este item não está na lixeira.",
+	"Couldn't restore {name}": "Não foi possível restaurar {name}",
+	"Try again in a moment.": "Tente novamente em um momento.",
+	"Restored {name}": "Restaurado {name}",
+	"{count} days left": {
+		one: "{count} dia restante",
+		many: "{count} dias restantes",
+		other: "{count} dias restantes",
+	},
+	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
+		one: "Notas excluídas ficam aqui por {count} dia. Anexos podem ser removidos antes.",
+		many: "Notas excluídas ficam aqui por {count} dias. Anexos podem ser removidos antes.",
+		other: "Notas excluídas ficam aqui por {count} dias. Anexos podem ser removidos antes.",
+	},
 	"Saves to {place}": "Salva em {place}",
 	"Saves to your vault": "Salva no seu cofre",
 	"Drop to upload": "Arraste para enviar",
@@ -1891,6 +1921,10 @@ export default {
 	},
 	"Delete?": "Excluir?",
 	"Delete {path}?": "Excluir {path}?",
+	"It stays in the trash for a limited time and can be restored until then.":
+		"Permanece na lixeira por um tempo limitado e pode ser restaurado até então.",
+	"Notes and files stay in the trash for a limited time and can be restored until then.":
+		"Notas e arquivos ficam na lixeira por um tempo limitado e podem ser restaurados até então.",
 	"Delete {count} items?": {
 		one: "Excluir {count} item?",
 		many: "Excluir {count} itens?",

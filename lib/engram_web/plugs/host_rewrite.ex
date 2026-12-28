@@ -45,7 +45,7 @@ defmodule EngramWeb.Plugs.HostRewrite do
     admin billing
     tasks health user me onboarding bootstrap api-keys connections tags sync
     logs telemetry embed-status index-status openapi types fields feedback
-    analytics operator account
+    analytics operator account trash
   )
 
   # Test-only accessor exposing the @api_top_segments allowlist so the

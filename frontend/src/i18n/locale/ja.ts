@@ -850,6 +850,8 @@ export default {
 		"これは、{okf}（オープンスタンダード）で必須の項目であり、Engram が準拠しています。入力することで、ノートを他の OKF 対応アプリでも利用できるようになります。",
 	"{count} results": { other: "{count}件の結果" },
 	"Sidebar views": "サイドバー表示",
+	"Deleted items": "削除された項目",
+	Trash: "ゴミ箱",
 	"User menu": "ユーザーメニュー",
 	Settings: "設定",
 	Theme: "テーマ",
@@ -1382,6 +1384,29 @@ export default {
 	"Theme: light": "テーマ: 明るい",
 	"Theme: dark": "テーマ: 濃い",
 	"Theme: system": "テーマ: システム",
+	"Unreadable note": "読み込めないノート",
+	"Unreadable file": "読み込めないファイル",
+	"Its name can't be read, so it can't be restored here.":
+		"名前が読み込めないため、ここで復元できません。",
+	"Deleted {date}": "削除済み {date}",
+	"Less than 1 day left": "残り1日未満",
+	"Restore {name}": "{name}を復元",
+	"There are no deleted items.": "削除された項目はありません。",
+	"Couldn't load the deleted items.": "削除された項目を読み込めませんでした。",
+	"Show more": "もっと表示",
+	"Its old folder already has an item with this name. Rename or move that one first.":
+		"そのフォルダにはすでに同じ名前の項目があります。まず、そちらの名前を変更するか移動してください。",
+	"It was in the trash too long and can't be restored.":
+		"ゴミ箱に長期間入っていたため、復元できません。",
+	"This item is not in the trash.": "この項目はゴミ箱にありません。",
+	"Couldn't restore {name}": "{name} の復元に失敗しました",
+	"Try again in a moment.": "しばらくしてからもう一度お試しください。",
+	"Restored {name}": "{name} を復元しました",
+	"{count} days left": { other: "残り{count}日" },
+	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
+		other:
+			"削除されたノートは{count}日間こちらに保存されます。添付ファイルは、より早く削除される場合があります。",
+	},
 	"Saves to {place}": "{place} に保存",
 	"Saves to your vault": "保管庫に保存",
 	"Drop to upload": "ドラッグしてアップロード",
@@ -1799,6 +1824,10 @@ export default {
 	"Delete {count} items": { other: "{count}件を削除します" },
 	"Delete?": "削除しますか？",
 	"Delete {path}?": "{path} を削除しますか？",
+	"It stays in the trash for a limited time and can be restored until then.":
+		"一時的にゴミ箱に保存され、その間は復元可能です。",
+	"Notes and files stay in the trash for a limited time and can be restored until then.":
+		"ノートとファイルは一時的にゴミ箱に保存され、その間は復元可能です。",
 	"Delete {count} items?": { other: "{count}件を削除しますか？" },
 	"Delete {path}/ and {count} items?": { other: "{path}/ と、さらに{count}件を削除しますか？" },
 	"{folder} already has a file named {name}":

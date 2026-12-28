@@ -1,10 +1,30 @@
 # Context Doc: Safer delete — op ids, restore, trash retention
 
-_Last verified: 2026-10-25 (safer delete phase 1, epic #609, after review round 1)_
+_Last verified: 2026-12-28 (Trash page); 2026-10-25 (safer delete phase 1, epic #609, after review round 1)_
 
 ## Status
-Phase 1 shipped behind MCP only. REST and the web app still delete without an
-op id (their rows are restorable by nobody until they pass one).
+Phase 1 shipped behind MCP. REST, the web app and the plugin still delete
+without an op id; those rows are restored one at a time from the web Trash page.
+
+## The Trash page (web)
+
+- `GET /api/trash` (`Engram.Trash.Items.list/3`) pages the vault's restorable
+  tombstones, newest first, each with `expires_at`. Rename tombstones, purged
+  notes and attachments without a stored file are left out.
+- `POST /api/trash/:kind/:id/restore` is `Folders.restore_item/4`: the same plan,
+  limit check and write as `restore_op/3`, picked by id instead of op id.
+- **An attachment deleted without an op id lasts 24 hours, not the plan's window**:
+  the blob GC takes its file (`Trash.plain_attachment_cutoff/1`, one constant for
+  the GC, the restore and the list). A note deleted the same way keeps the full
+  window.
+- Each page reads one range of `notes_trashed_vault_page` and
+  `attachments_trashed_vault_page` (`(vault_id, deleted_at, id)`), whatever other
+  vaults or users have in their trash. Their predicates are `only_trashed/1`'s:
+  change one, change the other (`test/engram/trash/items_plan_test.exs`).
+- A user key that will not load is a retryable 503 `dek_unavailable` for the list
+  and the restore (`Crypto.key_ready/1`), never a page of unreadable rows.
+- A row whose name cannot be decrypted is listed as unreadable with no Restore
+  button. Restore answers `unreadable` for it; its text may still be readable.
 
 ## What This Is
 
@@ -97,9 +117,8 @@ purge was killed or storage failed (20 attempts over days). A discard alerts:
 its args are the last record of the keys, and the Pruner deletes it 24 h later.
 
 **Only stamped tombstones get the retention.** A tombstone with no
-`delete_op_id` (plugin and REST deletes, which nothing can restore in phase 1)
-keeps the old 24 h GC grace: holding its bytes for the window would only cost
-storage. `eligible/2` in the GC: `deleted_at < grace AND (delete_op_id IS NULL
+`delete_op_id` (plugin and REST deletes) keeps the old 24 h GC grace. The web
+Trash page can restore it for that day and refuses it after, by the same cutoff. `eligible/2` in the GC: `deleted_at < grace AND (delete_op_id IS NULL
 OR deleted_at < retention)`.
 
 **Accepted risk: the window follows the CURRENT plan.** Retention is read at

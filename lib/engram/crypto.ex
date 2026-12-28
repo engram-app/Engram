@@ -307,6 +307,20 @@ defmodule Engram.Crypto do
     end
   end
 
+  @doc """
+  `:ok` once `user`'s key is loaded (or they have none, so nothing encrypted
+  either), else `get_dek/1`'s error. For a read that skips rows it cannot
+  decrypt: ask first, or a key outage reads as every row damaged.
+  """
+  @spec key_ready(User.t()) :: :ok | {:error, term()}
+  def key_ready(user) do
+    case get_dek(user) do
+      {:ok, _dek} -> :ok
+      {:error, :no_dek} -> :ok
+      {:error, _reason} = err -> err
+    end
+  end
+
   # Single flight: one caller per node unwraps, concurrent misses wait for its
   # DEK or share its error. A `:retry` (loader died, or an invalidate landed)
   # asks again; past the budget the caller fails rather than claim over the

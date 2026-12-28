@@ -858,6 +858,8 @@ export default {
 		"Đây cũng là trường bắt buộc theo tiêu chuẩn mở {okf}, mà Engram tuân theo. Điền vào nó giúp ghi chú của bạn có thể sử dụng được trên bất kỳ ứng dụng nào khác hỗ trợ OKF.",
 	"{count} results": { one: "{count} kết quả", other: "{count} kết quả" },
 	"Sidebar views": "Chế độ hiển thị thanh bên",
+	"Deleted items": "Các mục đã xóa",
+	Trash: "Thùng rác",
 	"User menu": "Menu người dùng",
 	Settings: "Cài đặt",
 	Theme: "Chủ đề",
@@ -1385,6 +1387,28 @@ export default {
 	"Theme: light": "Chủ đề: sáng",
 	"Theme: dark": "Chủ đề: tối",
 	"Theme: system": "Chủ đề: hệ thống",
+	"Unreadable note": "Ghi chú không thể đọc",
+	"Unreadable file": "Tệp không thể đọc",
+	"Its name can't be read, so it can't be restored here.":
+		"Tên của nó không thể đọc được, nên không thể khôi phục ở đây.",
+	"Deleted {date}": "Đã xóa {date}",
+	"Less than 1 day left": "Còn ít hơn 1 ngày",
+	"Restore {name}": "Khôi phục {name}",
+	"There are no deleted items.": "Không có mục nào bị xóa.",
+	"Couldn't load the deleted items.": "Không tải được các mục đã xóa.",
+	"Show more": "Xem thêm",
+	"Its old folder already has an item with this name. Rename or move that one first.":
+		"Thư mục cũ của nó đã có một mục với tên này. Đổi tên hoặc di chuyển mục đó trước.",
+	"It was in the trash too long and can't be restored.": "Đã bị xóa quá lâu không thể khôi phục.",
+	"This item is not in the trash.": "Vật này không có trong thùng rác.",
+	"Couldn't restore {name}": "Không thể khôi phục {name}",
+	"Try again in a moment.": "Thử lại sau một lát.",
+	"Restored {name}": "Đã khôi phục {name}",
+	"{count} days left": { other: "{count} ngày còn lại" },
+	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
+		other:
+			"Các ghi chú đã xóa sẽ ở đây trong {count} ngày. Các tệp đính kèm có thể bị xóa sớm hơn.",
+	},
 	"Saves to {place}": "Lưu vào {place}",
 	"Saves to your vault": "Lưu vào kho lưu trữ của bạn",
 	"Drop to upload": "Kéo thả để tải lên",
@@ -1818,6 +1842,10 @@ export default {
 	"Delete {count} items": { one: "Xóa {count} mục", other: "Xóa {count} mục" },
 	"Delete?": "Xóa?",
 	"Delete {path}?": "Xóa {path}?",
+	"It stays in the trash for a limited time and can be restored until then.":
+		"Nó sẽ ở trong thùng rác trong một thời gian giới hạn và bạn có thể khôi phục lại.",
+	"Notes and files stay in the trash for a limited time and can be restored until then.":
+		"Ghi chú và tệp ở trong thùng rác trong một thời gian giới hạn và bạn có thể khôi phục chúng trong khoảng thời gian đó.",
 	"Delete {count} items?": { one: "Xóa {count} mục?", other: "Xóa {count} mục?" },
 	"Delete {path}/ and {count} items?": {
 		one: "Xóa {path}/ và {count} mục?",

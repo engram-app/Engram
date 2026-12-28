@@ -794,6 +794,8 @@ defmodule EngramWeb.Router do
     # Metadata
     get "/tags", TagsController, :index
     get "/types", TypesController, :index
+    get "/trash", TrashController, :index
+    post "/trash/:kind/:id/restore", TrashController, :restore
     get "/fields", FieldsController, :index
     get "/folders/explicit", FoldersController, :explicit
     get "/folders/list", FoldersController, :list

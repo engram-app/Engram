@@ -920,6 +920,8 @@ export default {
 		other: "{count} výsledků",
 	},
 	"Sidebar views": "Zobrazení postranního panelu",
+	"Deleted items": "Smazané položky",
+	Trash: "Koš",
 	"User menu": "Uživatelské menu",
 	Settings: "Nastavení",
 	Theme: "Téma",
@@ -1474,6 +1476,37 @@ export default {
 	"Theme: light": "Motiv: světlý",
 	"Theme: dark": "Motiv: tmavý",
 	"Theme: system": "Motiv: systémový",
+	"Unreadable note": "Poznámka, kterou nelze číst",
+	"Unreadable file": "Soubor, který nelze číst",
+	"Its name can't be read, so it can't be restored here.":
+		"Jeho název nelze přečíst, takže jej nelze zde obnovit.",
+	"Deleted {date}": "Smazáno {date}",
+	"Less than 1 day left": "Zbývá méně než jeden den",
+	"Restore {name}": "Obnovit {name}",
+	"There are no deleted items.": "Nejsou k dispozici žádné smazané položky.",
+	"Couldn't load the deleted items.": "Nepodařilo se načíst smazané položky.",
+	"Show more": "Zobrazit více",
+	"Its old folder already has an item with this name. Rename or move that one first.":
+		"Jeho stará složka již obsahuje položku se stejným názvem. Nejprve ji přejmenujte nebo přesuňte.",
+	"It was in the trash too long and can't be restored.":
+		"Byla příliš dlouho v koši a nelze ji obnovit.",
+	"This item is not in the trash.": "Tato položka není v koši.",
+	"Couldn't restore {name}": "Nelze obnovit {name}",
+	"Try again in a moment.": "Zkuste to znovu za chvíli.",
+	"Restored {name}": "Obnoveno {name}",
+	"{count} days left": {
+		one: "{count} den zbývá",
+		few: "{count} dny zbývají",
+		many: "{count} dny zbývají",
+		other: "{count} dní zbývá",
+	},
+	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
+		one: "Smazané poznámky jsou zde uloženy {count} den. Přílohy mohou být smazány dříve.",
+		few: "Smazané poznámky jsou zde uloženy {count} dny. Přílohy mohou být smazány dříve.",
+		many: "Smazané poznámky jsou zde uloženy {count} dny. Přílohy mohou být smazány dříve.",
+		other:
+			"Smazané poznámky jsou zde uloženy po dobu {count} dnů. Přílohy mohou být smazány dříve.",
+	},
 	"Saves to {place}": "Ukládá do {place}",
 	"Saves to your vault": "Ukládá do vašeho trezoru",
 	"Drop to upload": "Přetáhněte pro nahrání",
@@ -1943,6 +1976,10 @@ export default {
 	},
 	"Delete?": "Smazat?",
 	"Delete {path}?": "Smazat {path}?",
+	"It stays in the trash for a limited time and can be restored until then.":
+		"Zůstane v koši po omezenou dobu a můžete jej obnovit do té doby.",
+	"Notes and files stay in the trash for a limited time and can be restored until then.":
+		"Poznámky a soubory zůstávají v koši po omezenou dobu a můžete je obnovit do té doby.",
 	"Delete {count} items?": {
 		one: "Smazat {count} položku?",
 		few: "Smazat {count} položky?",

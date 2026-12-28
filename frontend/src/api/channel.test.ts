@@ -156,6 +156,8 @@ describe("handleNoteChanged", () => {
 		vi.advanceTimersByTime(FLUSH_MS);
 		const keys = qc.invalidateQueries.mock.calls.map((c) => c[0].queryKey);
 		expect(keys).toContainEqual(["folderNotes", "7", "docs"]);
+		// The Trash page now lists it.
+		expect(keys).toContainEqual(["trash", "7"]);
 	});
 
 	it("ignores payloads from a different vault (avoids cross-vault noise)", () => {
@@ -175,6 +177,46 @@ describe("handleNoteChanged", () => {
 			"7",
 		);
 		expect(qc.invalidateQueries).toHaveBeenCalled();
+	});
+});
+
+// What the Trash page lists changes on a delete, or on a restore made
+// elsewhere: an upsert of an item it lists. Any other edit leaves it alone.
+describe("the Trash list", () => {
+	const upsert = { event_type: "upsert", path: "a.md", vault_id: "7" } as const;
+	const listed = [
+		{ id: "n1", kind: "note", path: "a.md" },
+		{ id: "f1", kind: "attachment", path: "a.png" },
+	];
+	const file = { ...upsert, kind: "attachment", path: "a.png" } as const;
+	const meta = { mime_type: "image/png", size_bytes: 1, mtime: 1 };
+
+	const rereads = (payload: Parameters<typeof handleNoteChanged>[0], items?: object[]) => {
+		const qc = new QueryClient();
+		if (items) {
+			qc.setQueryData(["trash", "7"], { pages: [{ items }], pageParams: [""] });
+		}
+		const spy = vi.spyOn(qc, "invalidateQueries");
+		handleNoteChanged(payload, qc, "7");
+		vi.advanceTimersByTime(FLUSH_MS);
+		return spy.mock.calls.some(([filters]) => filters?.queryKey?.[0] === "trash");
+	};
+
+	it("is not read again for a plain edit", () => {
+		expect(rereads({ ...upsert, id: "n9" }, listed)).toBe(false);
+		expect(rereads({ ...upsert, id: "n9" })).toBe(false);
+		expect(rereads({ ...file, ...meta, path: "b.png", id: "f9" }, listed)).toBe(false);
+	});
+
+	it("is read again after a delete", () => {
+		expect(rereads({ ...upsert, event_type: "delete", id: "n9" }, listed)).toBe(true);
+		expect(rereads({ ...file, event_type: "delete" }, listed)).toBe(true);
+	});
+
+	it("is read again after a restore of an item it lists", () => {
+		expect(rereads({ ...upsert, id: "n1" }, listed)).toBe(true);
+		expect(rereads({ ...file, ...meta, id: "f1" }, listed)).toBe(true);
+		expect(rereads({ ...file, ...meta }, listed)).toBe(true);
 	});
 });
 

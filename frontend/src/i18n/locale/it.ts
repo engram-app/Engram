@@ -895,6 +895,8 @@ export default {
 		other: "{count} risultati",
 	},
 	"Sidebar views": "Visualizzazioni laterali",
+	"Deleted items": "Elementi eliminati",
+	Trash: "Cestino",
 	"User menu": "Menu utente",
 	Settings: "Impostazioni",
 	Theme: "Tema",
@@ -1437,6 +1439,35 @@ export default {
 	"Theme: light": "Tema: chiaro",
 	"Theme: dark": "Tema: scuro",
 	"Theme: system": "Tema: sistema",
+	"Unreadable note": "Nota illeggibile",
+	"Unreadable file": "File illeggibile",
+	"Its name can't be read, so it can't be restored here.":
+		"Il suo nome non può essere letto, quindi non può essere ripristinato qui.",
+	"Deleted {date}": "Eliminato {date}",
+	"Less than 1 day left": "Meno di 1 giorno",
+	"Restore {name}": "Ripristina {name}",
+	"There are no deleted items.": "Non ci sono elementi eliminati.",
+	"Couldn't load the deleted items.": "Impossibile caricare gli elementi eliminati.",
+	"Show more": "Mostra altro",
+	"Its old folder already has an item with this name. Rename or move that one first.":
+		"La sua vecchia cartella contiene già un elemento con questo nome. Rinominalo o spostalo prima.",
+	"It was in the trash too long and can't be restored.":
+		"Era nel cestino da troppo tempo e non può essere ripristinato.",
+	"This item is not in the trash.": "Questo elemento non è nel cestino.",
+	"Couldn't restore {name}": "Impossibile ripristinare {name}",
+	"Try again in a moment.": "Riprova tra un momento.",
+	"Restored {name}": "Ripristinato {name}",
+	"{count} days left": {
+		one: "{count} giorno rimanente",
+		many: "{count} giorni rimanenti",
+		other: "{count} giorni rimanenti",
+	},
+	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
+		one: "Le note eliminate rimangono qui per {count} giorno. Gli allegati possono essere eliminati prima.",
+		many: "Le note eliminate rimangono qui per {count} giorni. Gli allegati possono essere eliminati prima.",
+		other:
+			"Le note eliminate rimangono qui per {count} giorni. Gli allegati possono essere eliminati prima.",
+	},
 	"Saves to {place}": "Salva in {place}",
 	"Saves to your vault": "Salva nella tua vault",
 	"Drop to upload": "Trascina per caricare",
@@ -1895,6 +1926,10 @@ export default {
 	},
 	"Delete?": "Elimina?",
 	"Delete {path}?": "Elimina {path}?",
+	"It stays in the trash for a limited time and can be restored until then.":
+		"Rimane nel cestino per un tempo limitato e può essere ripristinato.",
+	"Notes and files stay in the trash for a limited time and can be restored until then.":
+		"Le note e i file rimangono nel cestino per un periodo limitato e possono essere ripristinati fino ad allora.",
 	"Delete {count} items?": {
 		one: "Eliminare {count} elemento?",
 		many: "Elimina {count} elementi?",
