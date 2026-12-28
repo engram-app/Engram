@@ -45,6 +45,11 @@ pub fn decode<'a>(
     max_values: usize,
     shape: Shape,
 ) -> Result<Term<'a>, DecodeError> {
+    // An exact caller decodes a refused text again on the same heap: refuse
+    // before building terms, or the garbage takes Phoenix's socket past its cap.
+    if shape.exact && text.len() / 2 > max_values && separators_exceed(text, max_values) {
+        return Err(DecodeError::TooManyValues);
+    }
     let budget = Budget {
         shape,
         left: Cell::new(max_values),
@@ -62,6 +67,36 @@ pub fn decode<'a>(
                 DecodeError::Invalid
             }
         })
+}
+
+/// More than `max` commas and colons outside strings, so more than `max`
+/// values and object keys. Allocates nothing and stops at the first one over.
+fn separators_exceed(text: &[u8], max: usize) -> bool {
+    let mut seen = 0;
+    let mut bytes = text.iter();
+    while let Some(b) = bytes.next() {
+        match b {
+            b',' | b':' => {
+                seen += 1;
+                if seen > max {
+                    return true;
+                }
+            }
+            b'"' => {
+                while let Some(b) = bytes.next() {
+                    match b {
+                        b'"' => break,
+                        b'\\' => {
+                            bytes.next();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 const TWO_POW_63: f64 = 9_223_372_036_854_775_808.0;
@@ -304,6 +339,27 @@ pub fn escape_string_into(s: &str, out: &mut [u8]) {
     o += run.len();
     out[o] = b'"';
     debug_assert_eq!(o + 1, out.len());
+}
+
+#[cfg(test)]
+mod separator_tests {
+    use super::separators_exceed;
+
+    #[test]
+    fn counts_only_outside_strings() {
+        for (text, count) in [
+            (r#"{"a":[1,2],"b":3}"#, 4),
+            (r#"["a,b:c\",,", "\\", 1]"#, 2),
+            (r#"["never closed, , "#, 0),
+            (r#"["ends in an escape,\"#, 0),
+        ] {
+            assert!(!separators_exceed(text.as_bytes(), count), "{text}");
+            assert!(
+                count == 0 || separators_exceed(text.as_bytes(), count - 1),
+                "{text}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

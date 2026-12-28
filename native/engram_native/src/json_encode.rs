@@ -167,11 +167,6 @@ impl<'a> Writer<'a> {
     }
 
     fn string(&mut self, s: &str) -> Result<(), Stop> {
-        // Checked before the escape scan, so an inline call never reads a
-        // string longer than its budget.
-        if s.len() > self.left {
-            return Err(Stop::OverBudget);
-        }
         let len = escaped_len(s);
         self.spend(len)?;
         if len >= OWN_BINARY {
@@ -198,6 +193,11 @@ impl<'a> Writer<'a> {
             return Ok(true);
         }
         if let Ok(b) = term.decode::<Binary<'a>>() {
+            // Before any byte is read, so an inline call never scans a string
+            // longer than its budget.
+            if b.len() > self.left {
+                return Err(Stop::OverBudget);
+            }
             return match std::str::from_utf8(b.as_slice()) {
                 Ok(s) => self.string(s).map(|()| true),
                 Err(_) => Ok(false),

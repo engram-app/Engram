@@ -744,6 +744,13 @@ Jason whole. `bench/json_encode.exs`, best of 25 on a busy dev box, so read the 
 Encoding a small message costs a few us more than Jason did: its size is not
 known before it is walked. Decoding wins on long strings, not on rows.
 
+Text of more than 20,000 values and object keys is decoded by Jason, whatever
+its size: a NIF cannot be stopped, and no heap cap sees native memory. Only a
+reply of our own service (Qdrant search) passes `max_values: :infinity`, as
+the 5,000-row decode above does. About 15 small `Req` request bodies (Paddle,
+the heartbeat, some Qdrant and Tantivy calls) are still encoded by Jason: Req
+calls it on whatever `json:` holds.
+
 Two traps, both measured here. Copy nothing per row: reading a field name out
 of the VM for every row made the first encoder slower than Jason, and a new
 key term per object took an 8 MB socket frame to 50 MB of heap

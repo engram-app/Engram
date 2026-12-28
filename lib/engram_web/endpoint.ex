@@ -70,7 +70,9 @@ defmodule EngramWeb.Endpoint do
   # moduledoc and engram-infra ops/post-apply-smoke/ws.sh.
   socket "/socket/origin-probe", EngramWeb.OriginProbeSocket,
     websocket: [
-      check_origin: {__MODULE__, :check_origin, []}
+      check_origin: {__MODULE__, :check_origin, []},
+      # No token here either, and nothing is ever sent up.
+      max_frame_size: 64_000
     ],
     longpoll: false
 

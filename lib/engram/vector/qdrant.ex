@@ -2654,7 +2654,7 @@ defmodule Engram.Vector.Qdrant do
 
     case resp do
       {:ok, %{status: 200, body: raw}} when is_binary(raw) ->
-        case Engram.Json.decode(raw) do
+        case Engram.Json.decode(raw, max_values: :infinity) do
           {:ok, %{"result" => result}} -> parse.(result)
           {:ok, other} -> {:error, {200, other}}
           {:error, _} -> {:error, {200, raw}}

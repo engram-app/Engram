@@ -20,6 +20,31 @@ defmodule Engram.JsonTest do
     end
   end
 
+  # Traces one process, so tests running beside this one do not count.
+  defp calls_jason?(name, fun) do
+    task =
+      Task.async(fn ->
+        receive do
+          :go -> fun.()
+        end
+      end)
+
+    pid = task.pid
+    :erlang.trace_pattern({Jason, name, :_}, true, [])
+    :erlang.trace(pid, true, [:call])
+    send(pid, :go)
+    Task.await(task)
+    ref = :erlang.trace_delivered(:all)
+    assert_receive {:trace_delivered, :all, ^ref}
+    :erlang.trace_pattern({Jason, name, :_}, false, [])
+
+    receive do
+      {:trace, ^pid, :call, {Jason, ^name, _}} -> true
+    after
+      0 -> false
+    end
+  end
+
   defp failure(fun) do
     fun.()
     :ok
@@ -115,6 +140,14 @@ defmodule Engram.JsonTest do
       same!(for i <- 1..3_000, do: %{id: i, path: "Notes/#{i}.md", at: ~U[2026-12-28 10:45:00Z]})
     end
 
+    test "encode/1 leaves Rust only for a value Rust cannot write" do
+      term = %{a: String.duplicate("é\n", 50_000), b: 1}
+      assert Json.encode(term) == Jason.encode(term)
+      same!(term, pretty: true)
+      refute calls_jason?(:encode, fn -> Json.encode(term) end)
+      assert calls_jason?(:encode, fn -> Json.encode(%{d: Decimal.new("1.5")}) end)
+    end
+
     test "terms nested past the Rust limit" do
       for n <- [127, 128, 129, 400] do
         same!(Enum.reduce(1..n, 1, fn _, acc -> [acc] end))
@@ -174,6 +207,17 @@ defmodule Engram.JsonTest do
 
     test "ordered objects keep repeated keys, nested too" do
       same_decode!(~s({"b":1,"a":{"z":1,"z":2},"b":[{}]}))
+    end
+
+    test "text past the value limit is left to Jason, unless the caller lifts it" do
+      text = ~s({"a":[) <> Enum.map_join(1..200_000, ",", fn _ -> "1" end) <> "]}"
+      expected = Jason.decode(text)
+
+      assert Engram.Native.json_decode_exact(text, false, 20_000) == :error
+      assert Json.decode(text) === expected
+      assert Json.decode(text, max_values: :infinity) === expected
+      assert calls_jason?(:decode, fn -> Json.decode(text) end)
+      refute calls_jason?(:decode, fn -> Json.decode(text, max_values: :infinity) end)
     end
 
     test "more distinct keys than one decode shares, in every row" do

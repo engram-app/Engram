@@ -49,7 +49,7 @@ for {name, term, n} <- cases do
   je = best.(fn -> Jason.encode_to_iodata!(term) end, n)
   re = best.(fn -> Json.encode_to_iodata!(term) end, n)
   jd = best.(fn -> Jason.decode!(json) end, n)
-  rd = best.(fn -> Json.decode!(json) end, n)
+  rd = best.(fn -> Json.decode!(json, max_values: :infinity) end, n)
 
   IO.puts(
     Enum.join(

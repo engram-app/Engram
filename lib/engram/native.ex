@@ -787,16 +787,21 @@ defmodule Engram.Native do
 
   @doc """
   `Jason.decode/1`'s result with no difference, or `:error` for text Rust
-  cannot promise that for: malformed, nested past 128 levels, `-0`, or a
-  number of 2^63 or more. Call `Engram.Json`, which gives those to Jason.
-  `ordered` returns objects as `Jason.OrderedObject`.
+  cannot promise that for: malformed, nested past 128 levels, `-0`, a number
+  of 2^63 or more, or more than `max_values` values and object keys. Call
+  `Engram.Json`, which gives those to Jason. `ordered` returns objects as
+  `Jason.OrderedObject`.
   """
-  def json_decode_exact(text, ordered) when is_binary(text) and is_boolean(ordered) do
-    args = [text, 0xFFFF_FFFF, true, ordered]
+  def json_decode_exact(text, ordered, max_values)
+      when is_binary(text) and is_boolean(ordered) do
+    args = [text, max_values, true, ordered]
 
-    if byte_size(text) <= @inline_max,
-      do: {:ok, elem(apply(__MODULE__, :json_decode_nif, args), 0)},
-      else: {:ok, sized(:json_decode, text, args)}
+    decoded =
+      if byte_size(text) <= @inline_max,
+        do: elem(apply(__MODULE__, :json_decode_nif, args), 0),
+        else: sized(:json_decode, text, args)
+
+    if decoded == :too_many_values, do: :error, else: {:ok, decoded}
   rescue
     ArgumentError -> :error
   end

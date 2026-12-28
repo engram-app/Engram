@@ -23,6 +23,9 @@ defmodule Engram.Json do
   # (`bench/json_encode.exs`): most socket messages.
   @rust_decode_min 1024
 
+  # The most values and object keys `decode/2` gives Rust.
+  @max_values 20_000
+
   # From here a string on its own (a note body) has a NIF of its own.
   @large_string 1024
 
@@ -46,29 +49,32 @@ defmodule Engram.Json do
   end
 
   def encode_to_iodata!(term, pretty: pretty) do
-    case Native.json_encode(term, indent(pretty)) do
-      json when is_binary(json) -> json
-      # A value Rust left could hold more structure to indent.
-      _parts -> Jason.encode_to_iodata!(term, pretty: pretty)
-    end
+    json = Native.json_encode(term, indent(pretty))
+    # A value Rust left could hold more structure to indent.
+    if whole?(json), do: json, else: Jason.encode_to_iodata!(term, pretty: pretty)
   end
 
   @doc "`Jason.encode/1`."
   @spec encode(term()) :: {:ok, String.t()} | {:error, Exception.t()}
   def encode(term) do
-    case Native.json_encode(term) do
-      json when is_binary(json) -> {:ok, json}
-      _parts -> Jason.encode(term)
-    end
+    json = Native.json_encode(term)
+    if whole?(json), do: {:ok, IO.iodata_to_binary(json)}, else: Jason.encode(term)
   end
 
-  @doc "`Jason.decode/2`; the one option is `objects: :ordered_objects`."
+  @doc """
+  `Jason.decode/2`, with its `objects: :ordered_objects`.
+
+  Text of more than `max_values` values and object keys (20,000) is decoded by
+  Jason: a NIF cannot be stopped, and no heap cap sees its memory. Pass
+  `max_values: :infinity` only for a reply of our own service.
+  """
   @spec decode(iodata(), keyword()) :: {:ok, term()} | {:error, Jason.DecodeError.t()}
   def decode(text, opts \\ []) do
     text = IO.iodata_to_binary(text)
+    {max_values, opts} = Keyword.pop(opts, :max_values, @max_values)
 
     with true <- byte_size(text) >= @rust_decode_min,
-         {:ok, term} <- Native.json_decode_exact(text, ordered?(opts)) do
+         {:ok, term} <- Native.json_decode_exact(text, ordered?(opts), limit(max_values)) do
       {:ok, term}
     else
       _ -> Jason.decode(text, opts)
@@ -111,12 +117,18 @@ defmodule Engram.Json do
   @spec fragment(term()) :: struct()
   def fragment(term), do: term |> encode_to_iodata!() |> Jason.Fragment.new()
 
+  # Rust wrote all of it (a long string is a part of its own).
+  defp whole?(json), do: is_binary(json) or Enum.all?(json, &is_binary/1)
+
   defp part!(json) when is_binary(json), do: json
   defp part!({false, value}), do: Jason.encode_to_iodata!(value)
   defp part!({true, key}), do: key |> to_string() |> Jason.encode_to_iodata!()
 
   defp indent(true), do: "  "
   defp indent(indent: text), do: text
+
+  defp limit(:infinity), do: 0xFFFF_FFFF
+  defp limit(max_values), do: max_values
 
   defp ordered?([]), do: false
   defp ordered?(objects: :ordered_objects), do: true
