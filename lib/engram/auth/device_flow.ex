@@ -512,18 +512,14 @@ defmodule Engram.Auth.DeviceFlow do
   def cleanup_expired do
     cutoff = DateTime.utc_now() |> DateTime.add(-3600, :second)
 
-    expired = from(da in DeviceAuthorization, where: da.expires_at < ^cutoff)
+    {auth_count, statuses} =
+      from(da in DeviceAuthorization, where: da.expires_at < ^cutoff, select: da.status)
+      |> Repo.delete_all(skip_tenant_check: true)
 
     # The user approved and saw "linked" in the browser, the device never came
     # for its tokens. Nothing else records that (Engram-obsidian#682).
-    lost =
-      Repo.aggregate(where(expired, status: "authorized"), :count, skip_tenant_check: true)
-
+    lost = Enum.count(statuses, &(&1 == "authorized"))
     if lost > 0, do: Logger.warning("device links approved but never collected: #{lost}")
-
-    {auth_count, _} =
-      expired
-      |> Repo.delete_all(skip_tenant_check: true)
 
     revoke_cutoff = DateTime.utc_now() |> DateTime.add(-7 * 24 * 3600, :second)
 
