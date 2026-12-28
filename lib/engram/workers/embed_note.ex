@@ -123,7 +123,7 @@ defmodule Engram.Workers.EmbedNote do
     # T3.2 — `old_path_hmac` is a base64-encoded HMAC, never plaintext path.
     old_path_hmac_b64 = args["old_path_hmac"]
 
-    case load(args, old_path_hmac_b64) do
+    case load(job, old_path_hmac_b64) do
       {:run, note, user, vault, opts} ->
         opts = if cap = args["budget_cap"], do: [{:budget_cap, cap} | opts], else: opts
         opts = defer_dense(args, opts)
@@ -149,10 +149,11 @@ defmodule Engram.Workers.EmbedNote do
 
   # A RebuildStaleNote job is our maintenance: its Voyage calls never retry
   # once they may have been billed (`Voyage.request_defaults(:maintenance)`, H6).
-  defp embed_purpose(%Oban.Job{worker: "Engram.Workers.RebuildStaleNote"}),
-    do: [embed_purpose: :maintenance]
+  defp embed_purpose(job),
+    do: if(maintenance_job?(job), do: [embed_purpose: :maintenance], else: [])
 
-  defp embed_purpose(_job), do: []
+  defp maintenance_job?(%Oban.Job{worker: worker}),
+    do: worker == "Engram.Workers.RebuildStaleNote"
 
   # A typed edit's pass (`defer_dense`, `new_debounced/3`) indexes the
   # keyword leg only; its dense pass waits for the note to settle
@@ -199,12 +200,13 @@ defmodule Engram.Workers.EmbedNote do
   #
   # A legacy job (no `user_id` in args) has no tenant to open it with; it takes
   # the unscoped path, which discards under an RLS-enforcing role anyway.
-  defp load(%{"user_id" => user_id} = args, old_path_hmac_b64) when is_binary(user_id),
-    do: Repo.with_tenant!(user_id, fn -> route(args, old_path_hmac_b64) end)
+  defp load(%Oban.Job{args: %{"user_id" => user_id}} = job, old_path_hmac_b64)
+       when is_binary(user_id),
+       do: Repo.with_tenant!(user_id, fn -> route(job, old_path_hmac_b64) end)
 
-  defp load(args, old_path_hmac_b64), do: route(args, old_path_hmac_b64)
+  defp load(job, old_path_hmac_b64), do: route(job, old_path_hmac_b64)
 
-  defp route(args, old_path_hmac_b64) do
+  defp route(%Oban.Job{args: args} = job, old_path_hmac_b64) do
     case Engram.Notes.fetch_note_for_worker_job(args) do
       {:discard, _reason} = discard ->
         discard
@@ -229,9 +231,9 @@ defmodule Engram.Workers.EmbedNote do
           # another embed model. Content unchanged, so this is OUR maintenance,
           # not the user's usage: a note that has dense vectors gets them
           # rebuilt unmetered, even over a spent cap, and keeps them. A
-          # keyword-only note is rebuilt keyword-only and parked
-          # (`rebuild_opts/2`), so a version bump neither spends the user's
-          # bucket nor grants dense vectors it refused. `run_and_stamp`
+          # keyword-only note the sweep picked is rebuilt keyword-only and
+          # parked (`rebuild_opts/2`), so a version bump neither spends the
+          # user's bucket nor grants dense vectors it refused. `run_and_stamp`
           # re-stamps both versions, so this matches at most once per bump.
           #
           # While the v5 rebuild is `on`, its tokens go through the ledger
@@ -239,7 +241,7 @@ defmodule Engram.Workers.EmbedNote do
           #
           # A note already waiting keeps its place (#2197).
           version_stale?(note) ->
-            load_for_run(note, rebuild_opts(note, args) ++ [rebuild: Rebuild.mode() == :on])
+            load_for_run(note, rebuild_opts(note, job) ++ [rebuild: Rebuild.mode() == :on])
 
           # The daily re-verify's turn for a note the system parked
           # (`ReconcileEmbeddings.wake_system_parks/1`): our maintenance.
@@ -258,7 +260,7 @@ defmodule Engram.Workers.EmbedNote do
           # changed chunk-0 lead line (a type/description alias) re-embeds.
           # A keyword-only note stays keyword-only, as in a version rebuild.
           args["key_aliases"] == true ->
-            load_for_run(note, rebuild_opts(note, args))
+            load_for_run(note, rebuild_opts(note, job))
 
           # Current content, chunker and model, with dense vectors: skip.
           note.dense_indexed_hash == hash ->
@@ -305,18 +307,21 @@ defmodule Engram.Workers.EmbedNote do
       else: :ok
   end
 
-  # The opts of a pass the system started on unchanged content. A dense note's
-  # is maintenance. A keyword-only note's (`system_pass`) embeds nothing on a
-  # bucket (`with_queue_position/3`), unless it is the wake's own pass
-  # (`budget_cap`), and not even then for a park of the system's.
-  defp rebuild_opts(note, args) do
+  # The opts of a rebuild or re-read of unchanged content. A dense note's is
+  # maintenance. A keyword-only note's embeds nothing on a bucket
+  # (`:system_pass`, `with_queue_position/3`) when our maintenance started it,
+  # or when the note waits in the queue and this is not its woken pass
+  # (`budget_cap`). A park of the system's has no turn on the bucket at all.
+  defp rebuild_opts(note, %Oban.Job{args: args} = job) do
     opts = Indexing.version_rebuild_opts(note)
 
-    woken? = args["budget_cap"] != nil and not EmbedAllowance.system_park?(note)
+    waits? =
+      note.embed_budget_parked_at != nil and
+        (is_nil(args["budget_cap"]) or EmbedAllowance.system_park?(note))
 
-    if opts[:maintenance] || woken?,
-      do: opts,
-      else: [{:system_pass, true} | opts]
+    if not opts[:maintenance] and (maintenance_job?(job) or waits?),
+      do: [{:system_pass, true} | opts],
+      else: opts
   end
 
   defp dense_backfill(note) do
