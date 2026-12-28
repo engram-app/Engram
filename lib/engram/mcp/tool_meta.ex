@@ -27,6 +27,7 @@ defmodule Engram.MCP.ToolMeta do
     "list_fields" => {"Looking up note properties…", "Checked note properties"},
     "list_folder" => {"Looking in your folders…", "Looked in your folders"},
     "list_folders" => {"Looking in your folders…", "Looked in your folders"},
+    "setup_index" => {"Looking at how the folder is organized…", "Looked at the folder"},
     "suggest_folder" => {"Finding a good folder…", "Looked for a good folder"},
     "read_notes" => {"Reading your notes…", "Finished reading"},
     "get_note" => {"Reading your note…", "Finished reading"},

@@ -321,9 +321,11 @@ defmodule Engram.MCP.Handlers do
     {:ok, text, %{"folders" => structured}}
   end
 
-  # Refused before this while the flag is off (`Tools.params/1`).
-  def handle("list_folder", user, vault, %{"overview" => true} = args),
-    do: folder_overview(user, vault, args["folder"] || "")
+  def handle("setup_index", user, vault, args) do
+    if VaultIndex.enabled?(),
+      do: folder_overview(user, vault, args["folder"] || ""),
+      else: {:error, "setup_index is not available on this server"}
+  end
 
   def handle("list_folder", user, vault, args) do
     folder = Rows.normalize(args["folder"] || "")
@@ -2382,8 +2384,7 @@ defmodule Engram.MCP.Handlers do
   defp folder_label(folder) when folder in ["", nil], do: "(root)"
   defp folder_label(folder), do: folder
 
-  # The summary instead of the lists, which stay in the reply (empty) because
-  # the tool's outputSchema requires them.
+  # `VaultIndex` adds the index and the steps.
   defp folder_overview(user, vault, folder) do
     folder = folder |> Notes.PathSanitizer.sanitize() |> String.trim("/")
 
@@ -2391,13 +2392,12 @@ defmodule Engram.MCP.Handlers do
       {:ok, folders} when folder == "" or is_map_key(folders, folder) ->
         indexed = VaultIndex.folders(user, vault)
         text = FolderOverview.text(user, vault, folder, folders, indexed)
-        {:ok, _, lists} = render_folder({:ok, [], [], []}, folder)
-        {:ok, text, Map.put(lists, "overview", text)}
+        {:ok, text, %{"folder" => folder, "overview" => text}}
 
       {:ok, _folders} ->
         ToolError.error(
           :invalid_arguments,
-          "No folder #{folder}. list_folder without overview shows what is there."
+          "No folder #{folder}. list_folder shows what is there."
         )
 
       error ->

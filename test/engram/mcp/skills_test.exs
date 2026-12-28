@@ -45,8 +45,8 @@ defmodule Engram.MCP.SkillsTest do
       Enum.flat_map(tools, fn tool -> Map.keys(tool["inputSchema"]["properties"] || %{}) end)
 
     # Values, reply fields and file names the text also puts in code style, and
-    # `overview`, which is listed with `mcp_vault_index` on only.
-    other = ~w(keyword content_hash next_cursor overview _index.md _templates
+    # `setup_index`, which is listed with `mcp_vault_index` on only.
+    other = ~w(keyword content_hash next_cursor setup_index _index.md _templates
       _skills _skills/<name>.md _skills/<name>/<file>.md name description
       ~/.claude/skills .claude/skills)
     known = Enum.map(tools, & &1["name"]) ++ arguments ++ other
