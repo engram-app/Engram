@@ -38,7 +38,7 @@ defmodule EngramWeb.Endpoint do
     # worker whose heap is capped at this many words, and CLOSES THE SOCKET if
     # the decode needs more. The cap counts both copies of the heap during a
     # collection, so it must be about twice the terms' size: 7.7 MB of
-    # note-sized JSON maps needs 6_500_000 words (ParseHeapLimitTest), above
+    # note-sized JSON maps needs 7_000_000 words (ParseHeapLimitTest), above
     # the default of 4_000_000. A base64 CRDT frame is one off-heap binary and
     # needs almost none. Before 1.8.19 there was no cap.
     max_parse_heap_size: 10_000_000,
@@ -50,17 +50,17 @@ defmodule EngramWeb.Endpoint do
   socket "/socket/device", EngramWeb.DeviceSocket,
     websocket: [
       check_origin: {__MODULE__, :check_origin, []},
-      # Frame meter (message rate + wire bytes). V1 kept so old clients still
-      # negotiate, matching Phoenix's default list.
+      # The frame meter, and a cap on the whole message. V1 kept so old
+      # clients still negotiate, matching Phoenix's default list.
       serializer: [
-        {Phoenix.Socket.V1.JSONSerializer, "~> 1.0.0"},
-        {EngramWeb.MeteredSerializer, "~> 2.0.0"}
+        {EngramWeb.SmallMessageSerializer.V1, "~> 1.0.0"},
+        {EngramWeb.SmallMessageSerializer, "~> 2.0.0"}
       ],
-      # Phoenix defaults to :infinity. This is the only socket reachable
-      # WITHOUT a token, and the frame is buffered before join/3 ever runs,
-      # so the default would let anyone stream unbounded bytes into memory
-      # pre-auth. Join payloads are `%{}` and nothing is ever sent up.
-      max_frame_size: 64_000
+      # Phoenix defaults to :infinity. This socket is reachable WITHOUT a
+      # token, and the frame is buffered before join/3 ever runs, so the
+      # default would let anyone stream unbounded bytes into memory pre-auth.
+      # Join payloads are `%{}` and nothing is ever sent up.
+      max_frame_size: EngramWeb.SmallMessageSerializer.max_bytes()
     ],
     longpoll: false
 
@@ -72,7 +72,11 @@ defmodule EngramWeb.Endpoint do
     websocket: [
       check_origin: {__MODULE__, :check_origin, []},
       # No token here either, and nothing is ever sent up.
-      max_frame_size: 64_000
+      serializer: [
+        {EngramWeb.SmallMessageSerializer.V1, "~> 1.0.0"},
+        {EngramWeb.SmallMessageSerializer, "~> 2.0.0"}
+      ],
+      max_frame_size: EngramWeb.SmallMessageSerializer.max_bytes()
     ],
     longpoll: false
 
