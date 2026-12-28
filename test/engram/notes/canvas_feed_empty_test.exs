@@ -123,6 +123,19 @@ defmodule Engram.Notes.CanvasFeedEmptyTest do
 
       assert node_ids(served(ctx, id)) == ["n1"]
     end
+
+    # A node held as a Y.Text: valid Yjs, but not a shape the codec can write.
+    test "a board that cannot be projected does not stop the page", ctx do
+      odd = genesis!(ctx, "Odd.canvas")
+      doc = Yex.Doc.new()
+      :ok = Yex.Map.set(Yex.Doc.get_map(doc, "nodes"), "n1", Yex.TextPrelim.from("x"))
+      tail!(ctx, odd, encode!(doc))
+      good = genesis!(ctx, "Good.canvas")
+      tail!(ctx, good, encode!(doc!([@board])))
+
+      assert served(ctx, odd) == ""
+      assert node_ids(served(ctx, good)) == ["n1"]
+    end
   end
 
   # A stored empty board is never "" (`stored_current?/2`), so "" means the
