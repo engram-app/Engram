@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.131.2](https://github.com/engram-app/Engram/compare/0.131.1...0.131.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* daily re-index never charges users ([#3403](https://github.com/engram-app/Engram/issues/3403)) ([5359afe](https://github.com/engram-app/Engram/commit/5359afe0874bfe4250a4d65be181bada50b36d48))
+
 ## [0.131.1](https://github.com/engram-app/Engram/compare/0.131.0...0.131.1) (2026-12-27)
 
 
