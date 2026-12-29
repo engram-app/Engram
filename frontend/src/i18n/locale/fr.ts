@@ -20,6 +20,8 @@ export default {
 		"Les modifications ne peuvent pas être enregistrées : ton compte ne peut pas se synchroniser actuellement.",
 	"This folder can't be moved right now. Try again shortly.":
 		"Ce dossier ne peut pas être déplacé pour le moment. Réessayez dans un instant.",
+	"Can't move this folder. A name is already taken at the destination.":
+		"Impossible de déplacer ce dossier. Un nom est déjà utilisé à la destination.",
 	"A note with that name already exists.": "Une note avec ce nom existe déjà.",
 	"A folder with that name already exists.": "Un dossier avec ce nom existe déjà.",
 	"A file with that name already exists.": "Un fichier avec ce nom existe déjà.",
@@ -261,9 +263,9 @@ export default {
 		"Les dossiers existants continuent de fonctionner. Supprime des dossiers ou passe à une version payante pour en ajouter.",
 	"You've reached your vault limit": "Tu as atteint ta limite de coffres",
 	"Upgrade for more vaults.": "Passe à une version payante pour plus de coffres.",
-	"Attachments are a Pro feature": "Les pièces jointes sont une fonctionnalité Pro",
-	"Upgrade to sync images, PDFs, and other files.":
-		"Passe à une version payante pour synchroniser les images, les PDF et autres fichiers.",
+	"Attachments are turned off": "Les pièces jointes sont désactivées",
+	"Images, PDFs, and other files cannot be synced or uploaded on this account.":
+		"Les images, les fichiers PDF et autres fichiers ne peuvent pas être synchronisés ou téléchargés sur ce compte.",
 	"Attachment storage full": "Espace de stockage des pièces jointes plein",
 	"Upgrade for more storage.": "Mets à niveau pour plus d'espace.",
 	"File too large": "Fichier trop volumineux",
@@ -395,6 +397,7 @@ export default {
 		'Utilise {action} juste en dessous de la section "Abonnement actuel" pour annuler l\'annulation.',
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Tu profites d'un essai gratuit. Paddle, notre processeur de paiement, ne permet pas de modifier ton abonnement pendant la période d'essai – ton essai se termine le {date}.",
+	"The count starts again at {time}.": "Le compteur recommence à {time}.",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"Tu as atteint ta limite de {cap} notes. Les nouvelles notes cessent de se synchroniser jusqu'à ce que tu passes à une version supérieure ou que tu en supprimes.",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -955,6 +958,7 @@ export default {
 	"Wire transfer": "Virement bancaire",
 	"Korean payment methods": "Modes de paiement coréens",
 	"{prorated} of {total} days": "{prorated} sur {total} jours",
+	"This account is suspended. Contact support.": "Ce compte est suspendu. Contacte le support.",
 	"Can't remove the last admin.": "Impossible de supprimer le dernier administrateur.",
 	"Check the invite's label, uses and expiry, then try again.":
 		"Vérifie l'étiquette, les utilisations et la date d'expiration de l'invitation, puis réessaie.",
@@ -1484,7 +1488,6 @@ export default {
 	"Connection lost.": "Connexion perdue.",
 	"A file with this name and five numbered copies already exist.":
 		"Un fichier avec ce nom et cinq copies numérotées existent déjà.",
-	"This account is suspended. Contact support.": "Ce compte est suspendu. Contacte le support.",
 	"This vault is read-only for this link.": "Ce coffre est en lecture seule pour cette connexion.",
 	"This link expired or was turned off. Ask the assistant for a new one.":
 		"Ce lien a expiré ou a été désactivé. Demande un nouveau lien à l'assistant.",

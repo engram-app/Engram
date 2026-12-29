@@ -20,6 +20,8 @@ export default {
 		"Изменения не могут быть сохранены: в данный момент ваша учётная запись не может синхронизироваться.",
 	"This folder can't be moved right now. Try again shortly.":
 		"Сейчас эту папку нельзя переместить. Повторите попытку чуть позже.",
+	"Can't move this folder. A name is already taken at the destination.":
+		"Невозможно переместить эту папку. Имя уже занято в месте назначения.",
 	"A note with that name already exists.": "Заметка с таким именем уже существует.",
 	"A folder with that name already exists.": "Папка с таким именем уже существует.",
 	"A file with that name already exists.": "Файл с таким именем уже существует.",
@@ -264,9 +266,9 @@ export default {
 		"Существующие папки продолжают работать. Чтобы добавить новые, удалите часть папок или перейдите на более высокий тариф.",
 	"You've reached your vault limit": "Вы достигли лимита хранилищ",
 	"Upgrade for more vaults.": "Обновите подписку, чтобы получить больше хранилищ.",
-	"Attachments are a Pro feature": "Вложения – функция Pro",
-	"Upgrade to sync images, PDFs, and other files.":
-		"Обновите подписку, чтобы синхронизировать изображения, PDF-файлы и другие файлы.",
+	"Attachments are turned off": "Вложения отключены",
+	"Images, PDFs, and other files cannot be synced or uploaded on this account.":
+		"Изображения, PDF-файлы и другие файлы нельзя синхронизировать или загружать в этой учётной записи.",
 	"Attachment storage full": "Место для хранения вложений заполнено",
 	"Upgrade for more storage.": "Обновите подписку для увеличения объёма хранилища.",
 	"File too large": "Файл слишком большой",
@@ -400,6 +402,7 @@ export default {
 		'Используйте {action}, расположенную под разделом "Текущий тарифный план", чтобы отменить отмену.',
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Вы используете бесплатный пробный период. Paddle, наш платежный процессор, не позволяет изменять тарифный план во время пробного периода — ваш пробный период закончится {date}.",
+	"The count starts again at {time}.": "Счетчик начинается снова с {time}.",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"Вы достигли лимита в {cap} заметок. Добавление новых заметок прекращается до тех пор, пока вы не обновите подписку или не удалите некоторые заметки.",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -1002,6 +1005,8 @@ export default {
 	"Wire transfer": "Банковский перевод",
 	"Korean payment methods": "Способы оплаты в Корее",
 	"{prorated} of {total} days": "{prorated} из {total} дней",
+	"This account is suspended. Contact support.":
+		"Эта учётная запись заблокирована. Обратитесь в службу поддержки.",
 	"Can't remove the last admin.": "Невозможно удалить последнего администратора.",
 	"Check the invite's label, uses and expiry, then try again.":
 		"Проверьте метку, использование и срок действия приглашения, затем попробуйте снова.",
@@ -1542,8 +1547,6 @@ export default {
 	"Connection lost.": "Соединение потеряно.",
 	"A file with this name and five numbered copies already exist.":
 		"Файл с таким именем и пятью нумерованными копиями уже существует.",
-	"This account is suspended. Contact support.":
-		"Эта учётная запись заблокирована. Обратитесь в службу поддержки.",
 	"This vault is read-only for this link.":
 		"Это хранилище доступно только для чтения по этой ссылке.",
 	"This link expired or was turned off. Ask the assistant for a new one.":

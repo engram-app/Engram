@@ -20,6 +20,8 @@ export default {
 		"Không thể lưu thay đổi: tài khoản của bạn không thể đồng bộ hóa ngay bây giờ.",
 	"This folder can't be moved right now. Try again shortly.":
 		"Không thể di chuyển thư mục này lúc này. Hãy thử lại sau ít phút.",
+	"Can't move this folder. A name is already taken at the destination.":
+		"Không thể di chuyển thư mục này. Tên này đã được sử dụng ở vị trí đích.",
 	"A note with that name already exists.": "Một ghi chú với tên đó đã tồn tại.",
 	"A folder with that name already exists.": "Một thư mục với tên đó đã tồn tại.",
 	"A file with that name already exists.": "Đã có một tệp với tên đó.",
@@ -244,9 +246,9 @@ export default {
 		"Các thư mục hiện có vẫn hoạt động. Hãy xóa bớt thư mục hoặc nâng cấp để thêm.",
 	"You've reached your vault limit": "Bạn đã đạt giới hạn kho lưu trữ",
 	"Upgrade for more vaults.": "Nâng cấp để có thêm kho lưu trữ.",
-	"Attachments are a Pro feature": "Tệp đính kèm là tính năng Pro",
-	"Upgrade to sync images, PDFs, and other files.":
-		"Nâng cấp để đồng bộ hóa hình ảnh, PDF và các tệp khác.",
+	"Attachments are turned off": "Tệp đính kèm đã bị tắt",
+	"Images, PDFs, and other files cannot be synced or uploaded on this account.":
+		"Hình ảnh, PDF và các tệp khác không thể đồng bộ hóa hoặc tải lên trên tài khoản này.",
 	"Attachment storage full": "Bộ nhớ lưu trữ tệp đính kèm đã đầy",
 	"Upgrade for more storage.": "Nâng cấp để có thêm dung lượng lưu trữ.",
 	"File too large": "Tệp quá lớn",
@@ -378,6 +380,7 @@ export default {
 		'Sử dụng {action} ngay dưới phần "Gói hiện tại" để hủy việc hủy đăng ký.',
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Bạn đang dùng bản dùng thử miễn phí. Paddle, dịch vụ thanh toán của chúng tôi, không cho phép thay đổi gói trong thời gian dùng thử — bản dùng thử của bạn sẽ kết thúc vào ngày {date}.",
+	"The count starts again at {time}.": "Số lượng bắt đầu lại từ {time}.",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"Bạn đã đạt giới hạn {cap} ghi chú. Các ghi chú mới sẽ ngừng đồng bộ hóa cho đến khi bạn nâng cấp hoặc xóa một số.",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -909,6 +912,8 @@ export default {
 	"Wire transfer": "Chuyển khoản ngân hàng",
 	"Korean payment methods": "Các phương thức thanh toán Hàn Quốc",
 	"{prorated} of {total} days": "{prorated} trong {total} ngày",
+	"This account is suspended. Contact support.":
+		"Tài khoản này đã bị đình chỉ. Liên hệ với bộ phận hỗ trợ.",
 	"Can't remove the last admin.": "Không thể xóa người quản trị cuối cùng.",
 	"Check the invite's label, uses and expiry, then try again.":
 		"Kiểm tra nhãn mục đích và thời hạn của lời mời, sau đó thử lại.",
@@ -1424,8 +1429,6 @@ export default {
 	"Connection lost.": "Mất kết nối.",
 	"A file with this name and five numbered copies already exist.":
 		"Đã có một tệp với tên này và năm bản sao được đánh số.",
-	"This account is suspended. Contact support.":
-		"Tài khoản này đã bị đình chỉ. Liên hệ với bộ phận hỗ trợ.",
 	"This vault is read-only for this link.": "Liên kết này chỉ cho phép đọc dữ liệu từ kho lưu trữ.",
 	"This link expired or was turned off. Ask the assistant for a new one.":
 		"Liên kết này đã hết hạn hoặc bị tắt. Yêu cầu trợ lý tạo một liên kết mới.",

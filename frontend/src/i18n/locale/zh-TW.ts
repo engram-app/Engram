@@ -19,6 +19,8 @@ export default {
 	"Changes can't be saved: your account can't sync right now.":
 		"無法儲存變更：您的帳戶目前無法同步。",
 	"This folder can't be moved right now. Try again shortly.": "目前無法移動此資料夾。請稍後再試。",
+	"Can't move this folder. A name is already taken at the destination.":
+		"無法移動此資料夾。目標位置已存在同名資料夾。",
 	"A note with that name already exists.": "已經存在同名的筆記。",
 	"A folder with that name already exists.": "已經存在同名的資料夾。",
 	"A file with that name already exists.": "已經存在同名的檔案。",
@@ -224,8 +226,9 @@ export default {
 		"現有的資料夾可繼續使用。如需新增更多，請刪除一些資料夾或升級。",
 	"You've reached your vault limit": "您已達到儲存庫上限",
 	"Upgrade for more vaults.": "升級以獲得更多儲存庫。",
-	"Attachments are a Pro feature": "附件是 Pro 版功能",
-	"Upgrade to sync images, PDFs, and other files.": "升級以同步圖片、PDF 及其他檔案。",
+	"Attachments are turned off": "附件功能已關閉",
+	"Images, PDFs, and other files cannot be synced or uploaded on this account.":
+		"此帳戶無法同步或上傳圖片、PDF 及其他檔案。",
 	"Attachment storage full": "附件儲存空間已滿",
 	"Upgrade for more storage.": "升級以獲得更多儲存空間。",
 	"File too large": "檔案太大",
@@ -354,6 +357,7 @@ export default {
 		"使用下方「目前方案」區塊中的 {action} 來取消取消。",
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"您正在使用免費試用版。我們的付款處理器 Paddle 不允許在試用期間變更方案 — 您的試用期將於 {date} 結束。",
+	"The count starts again at {time}.": "重新計算，從 {time} 開始。",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"您已達到 {cap} 個筆記的上限。除非您升級或刪除部分筆記，否則新增筆記將停止同步。",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -864,6 +868,7 @@ export default {
 	"Wire transfer": "銀行轉帳",
 	"Korean payment methods": "韓國付款方式",
 	"{prorated} of {total} days": "{prorated} 天，共 {total} 天",
+	"This account is suspended. Contact support.": "帳戶已停用。請聯繫客服。",
 	"Can't remove the last admin.": "無法移除最後一位管理員。",
 	"Check the invite's label, uses and expiry, then try again.":
 		"檢查邀請的標籤、用途和有效期限，然後再試。",
@@ -1350,7 +1355,6 @@ export default {
 	"Connection lost.": "連線中斷。",
 	"A file with this name and five numbered copies already exist.":
 		"已存在同名檔案，且有五個編號副本。",
-	"This account is suspended. Contact support.": "帳戶已停用。請聯繫客服。",
 	"This vault is read-only for this link.": "此連結僅供讀取，無法修改此儲存庫。",
 	"This link expired or was turned off. Ask the assistant for a new one.":
 		"此連結已過期或已關閉。請詢問助理以取得新的連結。",

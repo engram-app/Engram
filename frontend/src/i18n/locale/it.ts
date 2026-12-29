@@ -20,6 +20,8 @@ export default {
 		"Le modifiche non possono essere salvate: il tuo account non può sincronizzarsi al momento.",
 	"This folder can't be moved right now. Try again shortly.":
 		"Al momento non è possibile spostare questa cartella. Riprova tra poco.",
+	"Can't move this folder. A name is already taken at the destination.":
+		"Non è possibile spostare questa cartella. Un nome è già in uso nella destinazione.",
 	"A note with that name already exists.": "Esiste già una nota con quel nome.",
 	"A folder with that name already exists.": "Esiste già una cartella con quel nome.",
 	"A file with that name already exists.": "Un file con quel nome esiste già.",
@@ -257,9 +259,9 @@ export default {
 		"Le cartelle già presenti continuano a funzionare. Elimina alcune cartelle o passa a un piano superiore per aggiungerne altre.",
 	"You've reached your vault limit": "Hai raggiunto il limite di vault",
 	"Upgrade for more vaults.": "Aggiorna per avere più vault.",
-	"Attachments are a Pro feature": "Gli allegati sono una funzionalità Pro",
-	"Upgrade to sync images, PDFs, and other files.":
-		"Aggiorna per sincronizzare immagini, PDF e altri file.",
+	"Attachments are turned off": "Gli allegati sono disabilitati",
+	"Images, PDFs, and other files cannot be synced or uploaded on this account.":
+		"Immagini, PDF e altri file non possono essere sincronizzati o caricati su questo account.",
 	"Attachment storage full": "Spazio di archiviazione degli allegati esaurito",
 	"Upgrade for more storage.": "Aggiorna per avere più spazio.",
 	"File too large": "File troppo grande",
@@ -391,6 +393,7 @@ export default {
 		"Usa {action} nella sezione Piano attuale per annullare la cancellazione.",
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Sei in prova gratuita. Paddle, il nostro processore di pagamenti, non permette modifiche al piano durante il periodo di prova: la tua prova terminerà il {date}.",
+	"The count starts again at {time}.": "Il conteggio riparte da {time}.",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"Hai raggiunto il limite di {cap} note. Le nuove note smettono di sincronizzarsi finché non effettui un upgrade o ne elimini alcune.",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -950,6 +953,7 @@ export default {
 	"Wire transfer": "Bonifico bancario",
 	"Korean payment methods": "Metodi di pagamento coreani",
 	"{prorated} of {total} days": "{prorated} di {total} giorni",
+	"This account is suspended. Contact support.": "Questo account è sospeso. Contatta l'assistenza.",
 	"Can't remove the last admin.": "Impossibile rimuovere l'ultimo amministratore.",
 	"Check the invite's label, uses and expiry, then try again.":
 		"Controlla l'etichetta, gli usi e la scadenza dell'invito, quindi riprova.",
@@ -1481,7 +1485,6 @@ export default {
 	"Connection lost.": "Connessione persa.",
 	"A file with this name and five numbered copies already exist.":
 		"Esiste già un file con questo nome e cinque copie numerate.",
-	"This account is suspended. Contact support.": "Questo account è sospeso. Contatta l'assistenza.",
 	"This vault is read-only for this link.":
 		"Questa vault è in sola lettura per questo collegamento.",
 	"This link expired or was turned off. Ask the assistant for a new one.":

@@ -13,7 +13,7 @@ describe("limit-copy", () => {
 	});
 
 	it("maps attachments_disabled", () => {
-		expect(copyFor("attachments_disabled").title).toMatch(/pro feature/iu);
+		expect(copyFor("attachments_disabled").title).toBe("Attachments are turned off");
 	});
 
 	// The Obsidian cap is a device count (Free 2 since #1981); MCP is uncapped.

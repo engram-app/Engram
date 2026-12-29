@@ -20,6 +20,8 @@ export default {
 		"변경 사항을 저장할 수 없습니다. 현재 계정 동기화가 되지 않습니다.",
 	"This folder can't be moved right now. Try again shortly.":
 		"지금은 이 폴더를 이동할 수 없습니다. 잠시 후 다시 시도하세요.",
+	"Can't move this folder. A name is already taken at the destination.":
+		"이 폴더는 이동할 수 없습니다. 대상 위치에 이미 같은 이름이 있습니다.",
 	"A note with that name already exists.": "해당 이름의 노트가 이미 존재합니다.",
 	"A folder with that name already exists.": "해당 이름의 폴더가 이미 존재합니다.",
 	"A file with that name already exists.": "해당 이름의 파일이 이미 존재합니다.",
@@ -237,9 +239,9 @@ export default {
 		"기존 폴더는 계속 사용할 수 있습니다. 더 추가하려면 폴더를 삭제하거나 업그레이드하세요.",
 	"You've reached your vault limit": "보관함 제한에 도달했습니다",
 	"Upgrade for more vaults.": "더 많은 보관함을 원하시면 업그레이드하세요.",
-	"Attachments are a Pro feature": "첨부 파일은 Pro 기능입니다",
-	"Upgrade to sync images, PDFs, and other files.":
-		"이미지, PDF 및 기타 파일을 동기화하려면 업그레이드하세요.",
+	"Attachments are turned off": "첨부 파일 기능이 꺼져 있습니다",
+	"Images, PDFs, and other files cannot be synced or uploaded on this account.":
+		"이미지, PDF 및 기타 파일은 이 계정에서 동기화하거나 업로드할 수 없습니다.",
 	"Attachment storage full": "첨부 파일 저장 공간이 가득 찼습니다",
 	"Upgrade for more storage.": "더 많은 저장 공간을 원하시면 업그레이드하세요.",
 	"File too large": "파일 크기가 너무 큽니다",
@@ -369,6 +371,7 @@ export default {
 		'"현재 요금제" 섹션 아래에 있는 {action}을 사용하여 취소를 되돌릴 수 있습니다.',
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"무료 체험 기간입니다. 결제 처리 업체인 Paddle은 구독이 체험 기간 중인 경우 요금제 변경을 허용하지 않습니다. 체험 기간은 {date}에 종료됩니다.",
+	"The count starts again at {time}.": "개수가 {time}부터 다시 시작됩니다.",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"{cap}개의 노트를 모두 사용했습니다. 새 노트는 업그레이드하거나 일부 노트를 삭제할 때까지 동기화되지 않습니다.",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -887,6 +890,7 @@ export default {
 	"Wire transfer": "은행 송금",
 	"Korean payment methods": "한국 결제 방법",
 	"{prorated} of {total} days": "{prorated}일 중 {total}일",
+	"This account is suspended. Contact support.": "이 계정은 정지되었습니다. 지원팀에 문의하세요.",
 	"Can't remove the last admin.": "마지막 관리자를 삭제할 수 없습니다.",
 	"Check the invite's label, uses and expiry, then try again.":
 		"초대 링크의 정보(라벨, 사용 횟수, 만료일)를 확인한 후 다시 시도해 주세요.",
@@ -1399,7 +1403,6 @@ export default {
 	"Connection lost.": "연결이 끊어졌습니다.",
 	"A file with this name and five numbered copies already exist.":
 		"같은 이름의 파일이 이미 다섯 개 있습니다.",
-	"This account is suspended. Contact support.": "이 계정은 정지되었습니다. 지원팀에 문의하세요.",
 	"This vault is read-only for this link.": "이 링크는 읽기 전용입니다.",
 	"This link expired or was turned off. Ask the assistant for a new one.":
 		"이 링크가 만료되었거나 비활성화되었습니다. 어시스턴트에게 새 링크를 요청하세요.",

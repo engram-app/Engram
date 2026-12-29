@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +7,8 @@ import type { BillingUsage } from "../api/queries";
 import { UsageBanner, UsagePanel } from "./usage-limits";
 
 const { get } = vi.hoisted(() => ({ get: vi.fn() }));
+const { track } = vi.hoisted(() => ({ track: vi.fn() }));
+vi.mock("../analytics/track", () => ({ track }));
 vi.mock("../api/client", () => ({
 	api: { get, post: vi.fn(), patch: vi.fn(), del: vi.fn() },
 	setTokenGetter: vi.fn(),
@@ -16,6 +18,7 @@ let qc: QueryClient;
 
 beforeEach(() => {
 	get.mockReset();
+	track.mockReset();
 	qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 });
 
@@ -169,5 +172,35 @@ describe("UsageBanner", () => {
 		render(<UsageBanner />, { wrapper: Wrapper });
 
 		expect(await screen.findByTestId("usage-banner-ready")).toBeTruthy();
+	});
+});
+
+describe("UsageBanner paywall event", () => {
+	const spent = () =>
+		usage({
+			ai_searches: { limit: 50, remaining: 0, resets_at: "2999-01-02T00:00:00Z" },
+			interactions: { used: 60, limit: 60, resets_at: "2999-01-02T00:00:00Z" },
+		});
+
+	it("records each used-up daily limit once, not again on a refetch", async () => {
+		serve(spent());
+		render(<UsageBanner />, { wrapper: Wrapper });
+		await screen.findByText("Daily AI search limit reached");
+
+		serve({ ...spent(), usage: { ...spent().usage, notes: { used: 101, limit: 2000 } } });
+		await act(() => qc.refetchQueries());
+		expect(get).toHaveBeenCalledTimes(2);
+
+		expect(track.mock.calls).toEqual([
+			["paywall_shown", { limit_key: "ai_searches_per_day_exceeded" }],
+			["paywall_shown", { limit_key: "interactions_per_day_exceeded" }],
+		]);
+	});
+
+	it("records nothing while no daily limit is used up", async () => {
+		serve(usage({ notes: { used: 2000, limit: 2000 } }));
+		render(<UsageBanner />, { wrapper: Wrapper });
+		await screen.findByRole("status");
+		expect(track).not.toHaveBeenCalled();
 	});
 });

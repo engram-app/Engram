@@ -19,6 +19,8 @@ export default {
 	"Changes can't be saved: your account can't sync right now.":
 		"无法保存更改：您的账号当前无法同步。",
 	"This folder can't be moved right now. Try again shortly.": "暂时无法移动此文件夹。请稍后再试。",
+	"Can't move this folder. A name is already taken at the destination.":
+		"无法移动此文件夹。目标位置已存在同名文件。",
 	"A note with that name already exists.": "已经存在同名的笔记。",
 	"A folder with that name already exists.": "已经存在同名的文件夹。",
 	"A file with that name already exists.": "已经存在同名文件。",
@@ -224,8 +226,9 @@ export default {
 		"已有的文件夹可继续使用。如需添加更多，请删除一些文件夹或升级。",
 	"You've reached your vault limit": "您已达到仓库数量限制",
 	"Upgrade for more vaults.": "升级以获得更多仓库。",
-	"Attachments are a Pro feature": "附件是 Pro 版功能",
-	"Upgrade to sync images, PDFs, and other files.": "升级以同步图片、PDF 和其他文件。",
+	"Attachments are turned off": "附件已禁用",
+	"Images, PDFs, and other files cannot be synced or uploaded on this account.":
+		"此账户无法同步或上传图片、PDF和其他文件。",
 	"Attachment storage full": "附件存储已满",
 	"Upgrade for more storage.": "升级以获得更多存储空间。",
 	"File too large": "文件过大",
@@ -353,6 +356,7 @@ export default {
 		"使用下方“当前计划”区域下的 {action} 按钮来撤销取消。",
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"您正在使用免费试用版。我们的支付处理商 Paddle 不允许在试用期间更改订阅计划——您的试用将于 {date} 结束。",
+	"The count starts again at {time}.": "计数从 {time} 开始。",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"您已达到 {cap} 个笔记的上限。新的笔记将停止同步，直到您升级或删除一些笔记。",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -863,6 +867,7 @@ export default {
 	"Wire transfer": "银行转账",
 	"Korean payment methods": "韩国支付方式",
 	"{prorated} of {total} days": "{prorated} 天，共 {total} 天",
+	"This account is suspended. Contact support.": "此账号已禁用。请联系客服。",
 	"Can't remove the last admin.": "无法删除最后一位管理员。",
 	"Check the invite's label, uses and expiry, then try again.":
 		"检查邀请的标签、用途和有效期，然后重试。",
@@ -1347,7 +1352,6 @@ export default {
 	"Connection lost.": "连接已断开。",
 	"A file with this name and five numbered copies already exist.":
 		"已存在同名文件及其五个编号副本。",
-	"This account is suspended. Contact support.": "此账号已禁用。请联系客服。",
 	"This vault is read-only for this link.": "此仓库在此链接下为只读。",
 	"This link expired or was turned off. Ask the assistant for a new one.":
 		"此链接已过期或已关闭。请向助手请求新的链接。",

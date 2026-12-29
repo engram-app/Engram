@@ -1,15 +1,12 @@
+import { useEffect } from "react";
 import { Link } from "react-router";
 import { useT } from "@/i18n/locale-provider";
 import type { UIText } from "@/i18n/ui-text";
-import { intlLocale } from "@/lib/intl-locale";
-import {
-	type BillingUsage,
-	type DailyMeter,
-	type UsageEntry,
-	useBillingUsage,
-} from "../api/queries";
+import { track } from "../analytics/track";
+import { type BillingUsage, type UsageEntry, useBillingUsage } from "../api/queries";
 import { SettingsSectionCard } from "../settings/account/section-card";
 import { copyFor } from "./limit-copy";
+import { isUpcoming, resetTime } from "./reset-time";
 
 // No invisible limits (review H3 of #2067): the notes cap and the v5 search
 // passage budget are shown where they are spent, and a banner says what
@@ -79,16 +76,34 @@ function notices(usage: BillingUsage["usage"], { t, tn }: Pick<T, "t" | "tn">): 
 // and an AI reply may not offer an upgrade (`Engram.DailyBudget.message/2`),
 // so this is where their user meets the offer.
 function dailyLimitsHit({ ai_searches: searches, interactions: calls }: BillingUsage["usage"]) {
-	const today = (meter: DailyMeter) =>
-		meter.resets_at !== null && Date.parse(meter.resets_at) > Date.now();
 	const hit: string[] = [];
-	if (searches?.remaining === 0 && today(searches)) {
+	if (searches?.remaining === 0 && isUpcoming(searches.resets_at)) {
 		hit.push("ai_searches_per_day_exceeded");
 	}
-	if (calls && calls.limit !== null && (calls.used ?? 0) >= calls.limit && today(calls)) {
+	if (
+		calls &&
+		calls.limit !== null &&
+		(calls.used ?? 0) >= calls.limit &&
+		isUpcoming(calls.resets_at)
+	) {
 		hit.push("interactions_per_day_exceeded");
 	}
 	return hit;
+}
+
+// Mounted while its limit is used up, so the effect runs once per appearance:
+// this is "saw the paywall" for a limit spent outside the web app.
+function DailyNotice({ reason }: { reason: string }) {
+	const { t } = useT();
+	const { title, body } = copyFor(reason);
+	useEffect(() => {
+		track("paywall_shown", { limit_key: reason });
+	}, [reason]);
+	return (
+		<li>
+			<strong>{t(title)}</strong> {t(body)}
+		</li>
+	);
 }
 
 function Banner() {
@@ -111,14 +126,9 @@ function Banner() {
 				{lines.map((line) => (
 					<li key={line}>{line}</li>
 				))}
-				{daily.map((reason) => {
-					const { title, body } = copyFor(reason);
-					return (
-						<li key={reason}>
-							<strong>{t(title)}</strong> {t(body)}
-						</li>
-					);
-				})}
+				{daily.map((reason) => (
+					<DailyNotice key={reason} reason={reason} />
+				))}
 			</ul>
 			<Link to={{ hash: "#settings/billing" }} className="font-medium underline underline-offset-4">
 				{t("See usage")}
@@ -134,9 +144,7 @@ function SearchesLeft({ meter }: { meter: BillingUsage["usage"]["ai_searches"] }
 	if (!meter?.resets_at || meter.limit === null || typeof meter.remaining !== "number") {
 		return null;
 	}
-	const time = new Date(meter.resets_at).toLocaleTimeString(intlLocale(renderedLocale), {
-		timeStyle: "short",
-	});
+	const time = resetTime(meter.resets_at, renderedLocale);
 	return (
 		<li>
 			{t("AI searches: {left} of {cap} left today", { left: meter.remaining, cap: meter.limit })}

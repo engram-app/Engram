@@ -15,8 +15,8 @@ const TABLE: Record<LimitReason, LimitCopy> = {
 		body: msg("Upgrade for more vaults."),
 	},
 	attachments_disabled: {
-		title: msg("Attachments are a Pro feature"),
-		body: msg("Upgrade to sync images, PDFs, and other files."),
+		title: msg("Attachments are turned off"),
+		body: msg("Images, PDFs, and other files cannot be synced or uploaded on this account."),
 	},
 	attachments_quota_exceeded: {
 		title: msg("Attachment storage full"),

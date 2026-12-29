@@ -20,6 +20,8 @@ export default {
 		"Perubahan tidak dapat disimpan: akun Anda tidak dapat disinkronkan saat ini.",
 	"This folder can't be moved right now. Try again shortly.":
 		"Folder ini tidak dapat dipindahkan sekarang. Coba lagi sebentar lagi.",
+	"Can't move this folder. A name is already taken at the destination.":
+		"Tidak dapat memindahkan folder ini. Nama tersebut sudah digunakan di lokasi tujuan.",
 	"A note with that name already exists.": "Catatan dengan nama itu sudah ada.",
 	"A folder with that name already exists.": "Folder dengan nama itu sudah ada.",
 	"A file with that name already exists.": "File dengan nama tersebut sudah ada.",
@@ -244,9 +246,9 @@ export default {
 		"Folder yang sudah ada tetap berfungsi. Hapus beberapa folder atau tingkatkan paket untuk menambah lagi.",
 	"You've reached your vault limit": "Anda telah mencapai batas vault",
 	"Upgrade for more vaults.": "Tingkatkan untuk lebih banyak vault.",
-	"Attachments are a Pro feature": "Lampiran adalah fitur Pro",
-	"Upgrade to sync images, PDFs, and other files.":
-		"Tingkatkan untuk menyinkronkan gambar PDF dan file lainnya.",
+	"Attachments are turned off": "Lampiran dimatikan",
+	"Images, PDFs, and other files cannot be synced or uploaded on this account.":
+		"Gambar, PDF, dan file lainnya tidak dapat disinkronkan atau diunggah pada akun ini.",
 	"Attachment storage full": "Ruang penyimpanan lampiran penuh",
 	"Upgrade for more storage.": "Tingkatkan untuk lebih banyak ruang penyimpanan.",
 	"File too large": "File terlalu besar",
@@ -379,6 +381,7 @@ export default {
 		"Gunakan {action} di bawah bagian Paket Saat Ini untuk membatalkan pembatalan.",
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Anda sedang dalam masa uji coba gratis. Paddle, pemroses pembayaran kami, tidak mengizinkan perubahan paket selama masa uji coba — uji coba Anda akan berakhir pada {date}.",
+	"The count starts again at {time}.": "Jumlahnya dimulai ulang dari {time}.",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"Anda telah mencapai batas {cap} catatan. Catatan baru berhenti disinkronkan sampai Anda meningkatkan atau menghapus beberapa.",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -904,6 +907,7 @@ export default {
 	"Wire transfer": "Transfer bank",
 	"Korean payment methods": "Metode pembayaran Korea",
 	"{prorated} of {total} days": "{prorated} dari {total} hari",
+	"This account is suspended. Contact support.": "Akun ini telah ditangguhkan. Hubungi dukungan.",
 	"Can't remove the last admin.": "Tidak dapat menghapus admin terakhir.",
 	"Check the invite's label, uses and expiry, then try again.":
 		"Periksa label undangan, penggunaan, dan tanggal kedaluwarsa, lalu coba lagi.",
@@ -1417,7 +1421,6 @@ export default {
 	"Connection lost.": "Koneksi terputus.",
 	"A file with this name and five numbered copies already exist.":
 		"File dengan nama ini dan lima salinan bernomor sudah ada.",
-	"This account is suspended. Contact support.": "Akun ini telah ditangguhkan. Hubungi dukungan.",
 	"This vault is read-only for this link.": "Vault ini hanya bisa dibaca untuk tautan ini.",
 	"This link expired or was turned off. Ask the assistant for a new one.":
 		"Tautan ini telah kedaluwarsa atau dinonaktifkan. Minta asisten untuk tautan baru.",
