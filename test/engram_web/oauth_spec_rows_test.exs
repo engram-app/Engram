@@ -63,13 +63,14 @@ defmodule EngramWeb.OAuthSpecRowsTest do
     assert status in [404, 405]
   end
 
-  # OAuth 2.1 §7.1.3 / MCP "Token Theft": short-lived access tokens.
-  test "OAuth 2.1 §7.1.3: access tokens live 15 minutes" do
+  # OAuth 2.1 §7.1.3 / MCP "Token Theft": short-lived access tokens. Meta's Muse
+  # refuses a server whose tokens live under an hour, so 90 minutes.
+  test "OAuth 2.1 §7.1.3: access tokens live 90 minutes" do
     body = tokens(insert(:user))
-    assert body["expires_in"] == 900
+    assert body["expires_in"] == 5400
 
     {:ok, claims} = Joken.peek_claims(body["access_token"])
-    assert claims["exp"] - claims["iat"] == 900
+    assert claims["exp"] - claims["iat"] == 5400
   end
 
   # RFC 6750 §2.3 / MCP "Token Requirements": never from the query string.

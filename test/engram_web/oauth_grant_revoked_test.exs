@@ -364,7 +364,7 @@ defmodule EngramWeb.OAuthGrantRevokedTest do
                ~w(access_token expires_in refresh_token scope token_type)
 
       assert body["token_type"] == "Bearer"
-      assert body["expires_in"] == 900
+      assert body["expires_in"] == Engram.Token.mcp_ttl_seconds()
       assert body["scope"] == "mcp"
     end
 

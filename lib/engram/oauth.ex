@@ -1156,7 +1156,7 @@ defmodule Engram.OAuth do
 
   # #1974: a client whose rotation response was lost retries with the token it
   # still holds. Revoking the family for that killed the connection every
-  # time a response went missing, and access tokens last 15 min.
+  # time a response went missing.
   #
   # So inside the window, while nothing minted since has been USED (the client
   # cannot have received it, or it would have used it), the replay re-issues:
@@ -1733,8 +1733,8 @@ defmodule Engram.OAuth do
   # No `gid`. For an OAuth access token that means nothing names its grant,
   # so a revoke, narrowing or vault-delete narrowing does not reach it: it
   # keeps the claims it was minted with until `exp`. Only tokens minted
-  # before the `gid` claim existed lack it, so the window is bounded by the
-  # 15-minute access-token TTL (`Engram.Token.ttl_seconds/0`). No lookup can
+  # before the `gid` claim existed lack it, so the window was bounded by
+  # their access-token TTL and closed long ago. No lookup can
   # close it: the token carries no family id, and its `jti` is random and
   # stored nowhere. Its refresh token, once revoked or narrowed, mints
   # nothing wider.
@@ -1886,7 +1886,7 @@ defmodule Engram.OAuth do
     do:
       Accounts.generate_jwt(
         user,
-        Map.put(token_claims(refresh_row), "aud", Engram.Token.mcp_audience())
+        Map.merge(token_claims(refresh_row), Engram.Token.mcp_claims())
       )
 
   defp maybe_put(map, _k, nil), do: map
@@ -2169,7 +2169,7 @@ defmodule Engram.OAuth do
       access_token: issue_access_token(user, refresh_row),
       refresh_token: refresh_raw,
       token_type: "Bearer",
-      expires_in: Engram.Token.ttl_seconds(),
+      expires_in: Engram.Token.mcp_ttl_seconds(),
       scope: grant.scope
     }
   end
