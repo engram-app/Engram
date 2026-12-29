@@ -25,9 +25,9 @@ defmodule Engram.Attachments.RemoteImport do
     * saved: nothing, while the attachment is still live in the vault. Once
       it was deleted (trash included) the file is imported again;
     * ended by the source or the transport (`@retryable`): pulled again;
-    * refused for a reason that can change (`@changeable`, e.g. `exists`):
-      pulled again only once a finished reply told the client about it
-      (`mark_reported/3`), so a poll never restarts it, and at most
+    * refused for a reason that can change (`@changeable`, e.g. `exists` or
+      full storage): pulled again only once a finished reply told the client
+      about it (`mark_reported/3`), so a poll never restarts it, and at most
       #{5} times per import;
     * any other refusal: final for the import's life.
 
@@ -102,7 +102,8 @@ defmodule Engram.Attachments.RemoteImport do
                 link_refused owner_unchecked gone)
   # Refusals whose cause can go away: retried on a new call, not on a poll,
   # at most `@max_retries` times.
-  @changeable ~w(exists encoding_refused redirect_refused ssrf_refused owner_refused)
+  @changeable ~w(exists encoding_refused redirect_refused ssrf_refused owner_refused
+                 storage_cap_reached folders_cap_reached)
   @max_retries 5
   # Done, or handed to the seal lane.
   @success ~w(committed sealing)
@@ -339,7 +340,14 @@ defmodule Engram.Attachments.RemoteImport do
         {id, rerun(settled[id] || %{"status" => "link_refused"}, file, busy?, id in held)}
       end)
 
-    {Map.merge(settled, next), Enum.count(settled, fn {_id, r} -> r["status"] == "gone" end)}
+    # A file refused at the seal kept its slot; reopened, it gives it back.
+    back? = fn {id, r} ->
+      r["status"] == "gone" or
+        (r["status"] in @changeable and is_binary(r["upload_id"]) and
+           next[id]["status"] == "pending")
+    end
+
+    {Map.merge(settled, next), Enum.count(settled, back?)}
   end
 
   defp rerun(%{"status" => status} = r, file, busy?, held?) do
@@ -377,13 +385,15 @@ defmodule Engram.Attachments.RemoteImport do
   """
   @spec mark_reported(User.t(), UploadLink.t(), [map()]) :: :ok
   def mark_reported(user, link, statuses) do
-    if Enum.all?(statuses, &terminal?(&1["status"])) and Enum.any?(statuses, &unreported?/1) do
+    told = for s <- statuses, unreported?(s), into: MapSet.new(), do: s["file_id"]
+
+    if Enum.all?(statuses, &terminal?(&1["status"])) and MapSet.size(told) > 0 do
       UploadLinks.update_results(user, link, fn results ->
         if Enum.any?(results, fn {_id, r} -> r["status"] in @open end),
           do: results,
           else:
             Map.new(results, fn {id, r} ->
-              {id, if(unreported?(r), do: Map.put(r, "reported", true), else: r)}
+              {id, if(id in told, do: Map.put(r, "reported", true), else: r)}
             end)
       end)
     else
@@ -606,7 +616,14 @@ defmodule Engram.Attachments.RemoteImport do
         {:snooze, 1}
 
       cap <= 0 ->
-        record(user, link, file, result, %{"status" => "link_limit"}, ctx)
+        record(
+          user,
+          link,
+          file,
+          result,
+          %{"status" => size_code(user, ctx.vault, link, cap)},
+          ctx
+        )
 
       true ->
         case import_file(user, ctx, link, file, result, cap) do
@@ -670,6 +687,35 @@ defmodule Engram.Attachments.RemoteImport do
   defp file_cap(user, link, result) do
     reserved = result["reserved_bytes"] || 0
     min(Direct.staged_max_bytes(user), link.max_bytes - link.used_bytes + reserved)
+  end
+
+  # Which limit a file past `cap` (`file_cap/3`) met: the plan's file size, the
+  # storage left, or this import's own allowance. A file still sealing holds
+  # storage that no attachment row counts yet.
+  defp size_code(user, vault, link, cap) do
+    cond do
+      cap >= Direct.staged_max_bytes(user) ->
+        "too_large"
+
+      storage_full?(user, max(cap, 0) + 1 + sealing_bytes(user, vault, link)) ->
+        "storage_cap_reached"
+
+      true ->
+        "link_limit"
+    end
+  end
+
+  defp storage_full?(user, bytes),
+    do: match?({:error, _}, Attachments.validate_storage_cap(user, nil, bytes))
+
+  defp sealing_bytes(user, vault, link) do
+    link = UploadLinks.get_import(user, link.id) || link
+
+    for {_id, %{"status" => "sealing", "upload_id" => id}} <- link.results || %{},
+        {:ok, %Upload{} = up} <- [Uploads.fetch(user, vault, id, true)],
+        Uploads.staged_status(up).status == "sealing",
+        reduce: 0,
+        do: (sum -> sum + up.size_bytes)
   end
 
   # Common signed-URL expiry parameters, when present: Azure SAS `se`,
@@ -765,7 +811,8 @@ defmodule Engram.Attachments.RemoteImport do
         link: link,
         id: upload_id,
         file: file,
-        result: result
+        result: result,
+        cap: cap
       })
 
     telemetry(outcome, started)
@@ -1122,6 +1169,10 @@ defmodule Engram.Attachments.RemoteImport do
   end
 
   defp store({:ok, {:error, code}}, c), do: abandon(c, code)
+
+  defp store({:error, :too_large}, c),
+    do: abandon(c, size_code(c.user, c.vault, c.link, c.cap))
+
   defp store({:error, refusal}, c), do: abandon(c, fetch_code(refusal))
 
   defp staged_outcome(%{status: "committed"}, id),
@@ -1134,6 +1185,7 @@ defmodule Engram.Attachments.RemoteImport do
   # A refusal the user can act on keeps its own code.
   defp seal_code(%{seal_error: "note_path"}), do: "note_path"
   defp seal_code(%{seal_error: "folder_limit"}), do: "folders_cap_reached"
+  defp seal_code(%{seal_error: "quota"}), do: "storage_cap_reached"
   defp seal_code(_status), do: "seal_failed"
 
   # A failed attempt's staged session (if it opened) is aborted through the

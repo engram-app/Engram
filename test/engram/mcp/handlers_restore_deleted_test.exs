@@ -232,6 +232,38 @@ defmodule Engram.MCP.HandlersRestoreDeletedTest do
     assert msg =~ "notes_cap"
   end
 
+  test "past the storage cap the refusal states the limit in MB, not bytes", %{
+    user: user,
+    vault: vault
+  } do
+    insert(:user_limit_override,
+      user: user,
+      key: "attachment_bytes_cap",
+      value: %{"v" => 3 * 1_048_576}
+    )
+
+    put_big = fn path ->
+      {:ok, _} =
+        Attachments.upsert_attachment(user, vault, %{
+          "path" => path,
+          "content_base64" => Base.encode64(:binary.copy("x", 2 * 1_048_576))
+        })
+    end
+
+    put_big.("a.png")
+
+    {:ok, _, %{"delete_op_id" => op}} =
+      Handlers.handle("delete_attachment", user, vault, %{"path" => "a.png"})
+
+    put_big.("b.png")
+
+    assert {:error, msg} = restore(user, vault, op)
+
+    assert msg ==
+             "attachment storage: restoring would pass your plan's limit of 3 MB. " <>
+               "Delete files, then restore again."
+  end
+
   test "deleting an attachment at a note's path offers no undo", %{user: user, vault: vault} do
     Engram.Fixtures.note_path_attachment!(user, vault, "todo.md")
 

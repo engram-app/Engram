@@ -2,6 +2,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import { MemoryRouter, useLocation } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { LimitExceededError } from "@/api/client";
 import { RailViewProvider, useRailView } from "./rail-view-context";
 import SearchPanel from "./search-panel";
 
@@ -44,7 +45,15 @@ const useSearchSpy = vi.fn((q: string, _filters?: unknown) => ({
 						]
 					: [],
 	isLoading: false,
-	error: null,
+	error:
+		q === "capped"
+			? new LimitExceededError("ai_searches_per_day_exceeded", null, 50, 50, null)
+			: null,
+}));
+
+const showUpgrade = vi.fn();
+vi.mock("@/billing/upgrade-dialog-provider", () => ({
+	useUpgradeDialog: () => ({ showUpgrade }),
 }));
 
 vi.mock("../api/queries", () => ({
@@ -639,5 +648,20 @@ describe("SearchPanel", () => {
 			openField("Folder");
 			expect(document.querySelector('[data-slot="combobox-content"]')).not.toBeNull();
 		});
+	});
+});
+
+describe("SearchPanel over the daily search limit", () => {
+	it("names the limit and offers the upgrade where the results would be", async () => {
+		renderPanel();
+		fireEvent.change(screen.getByPlaceholderText(/search your notes/iu), {
+			target: { value: "capped" },
+		});
+
+		expect(await screen.findByText("Daily AI search limit reached")).toBeInTheDocument();
+		expect(screen.getByText(/50 AI searches per day/u)).toBeInTheDocument();
+		expect(screen.queryByText(/unknown error/iu)).not.toBeInTheDocument();
+		fireEvent.click(screen.getByRole("button", { name: "Upgrade" }));
+		expect(showUpgrade).toHaveBeenCalledWith("ai_searches_per_day_exceeded");
 	});
 });

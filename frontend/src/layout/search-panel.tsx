@@ -1,6 +1,9 @@
 import { SlidersHorizontal, X } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
+import { LimitExceededError } from "@/api/client";
+import { copyFor } from "@/billing/limit-copy";
+import { useUpgradeDialog } from "@/billing/upgrade-dialog-provider";
 import { SearchField } from "@/components/search-field";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -591,13 +594,7 @@ function SearchPanel({
 				{Boolean(deferred && isLoading) && (
 					<p className="px-3 py-2 text-muted-foreground text-xs">{t("Searching…")}</p>
 				)}
-				{error ? (
-					<p className="px-3 py-2 text-destructive text-xs">
-						{t("Search failed: {message}", {
-							message: serverErrorMessage(error, t("unknown error"), t),
-						})}
-					</p>
-				) : null}
+				<SearchError error={error} />
 				{deferred && results && results.length === 0 && !isLoading && (
 					<p className="px-3 py-2 text-muted-foreground text-xs">
 						{t("No results for \u0022{term}\u0022", { term: deferred })}
@@ -624,6 +621,40 @@ function SearchPanel({
 				)}
 			</ScrollArea>
 		</div>
+	);
+}
+
+// A failed search. A plan limit is named where the results would be, with the
+// way to the upgrade dialog, which the 402 opened and the user may have closed.
+function SearchError({ error }: { error: Error | null }) {
+	const { t } = useT();
+	if (!error) {
+		return null;
+	}
+	if (error instanceof LimitExceededError) {
+		return <SearchLimit reason={error.reason} />;
+	}
+	return (
+		<p className="px-3 py-2 text-destructive text-xs">
+			{t("Search failed: {message}", {
+				message: serverErrorMessage(error, t("unknown error"), t),
+			})}
+		</p>
+	);
+}
+
+function SearchLimit({ reason }: { reason: string }) {
+	const { t } = useT();
+	const { showUpgrade } = useUpgradeDialog();
+	const { title, body } = copyFor(reason);
+	return (
+		<section role="alert" className="space-y-2 px-3 py-2 text-xs">
+			<p className="font-medium">{t(title)}</p>
+			<p className="text-muted-foreground">{t(body)}</p>
+			<Button size="sm" onClick={() => showUpgrade(reason)}>
+				{t("Upgrade")}
+			</Button>
+		</section>
 	);
 }
 

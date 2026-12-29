@@ -207,6 +207,30 @@ defmodule EngramWeb.McpImportChatFilesTest do
     assert %{"done" => false, "files" => [%{"status" => "pending"}]} = call.()
   end
 
+  for {status, words} <- [
+        {"storage_cap_reached", "not saved: the plan's attachment storage is full"},
+        {"link_limit", "not saved: this import reached its own size limit, not the plan's"}
+      ] do
+    test "a file refused with #{status} says so in words", %{conn: conn, user: user} do
+      args = %{"folder" => "Inbox", "files" => files(1)}
+
+      call = fn ->
+        conn
+        |> recycle()
+        |> call_tool("import_chat_files", args)
+        |> json_response(200)
+        |> Map.fetch!("result")
+      end
+
+      call.()
+      [link] = Repo.all(UploadLink, skip_tenant_check: true)
+      :ok = UploadLinks.put_result(user, link, "file-1", %{"status" => unquote(status)})
+
+      text = call.() |> Map.fetch!("content") |> hd() |> Map.fetch!("text")
+      assert text =~ "doc-1.pdf: " <> unquote(words)
+    end
+  end
+
   describe "a refused host is counted and logged" do
     defmodule ShipProbe do
       def log(event, %{config: %{pid: pid}}), do: send(pid, {:shipped, event})

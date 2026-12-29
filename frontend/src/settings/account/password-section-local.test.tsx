@@ -16,7 +16,7 @@ vi.mock("../../auth/use-auth-adapter", () => ({
 }));
 
 vi.mock("../../api/client", async (importOriginal) => ({
-	ApiError: (await importOriginal<typeof import("../../api/client")>()).ApiError,
+	...(await importOriginal<typeof import("../../api/client")>()),
 	api: { post: apiPost },
 }));
 

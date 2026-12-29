@@ -235,7 +235,7 @@ export default {
 	"This vault is at its folder limit": "이 보관함이 폴더 한도에 도달했습니다",
 	"Folders it already has keep working. Delete some folders or upgrade to add more.":
 		"기존 폴더는 계속 사용할 수 있습니다. 더 추가하려면 폴더를 삭제하거나 업그레이드하세요.",
-	"Free includes 1 vault": "무료 버전은 1개의 보관함을 제공합니다",
+	"You've reached your vault limit": "보관함 제한에 도달했습니다",
 	"Upgrade for more vaults.": "더 많은 보관함을 원하시면 업그레이드하세요.",
 	"Attachments are a Pro feature": "첨부 파일은 Pro 기능입니다",
 	"Upgrade to sync images, PDFs, and other files.":
@@ -820,8 +820,8 @@ export default {
 	To: "종료",
 	"Clear filters": "필터 초기화",
 	"Searching…": "검색 중…",
-	"Search failed: {message}": "검색 실패: {message}",
 	'No results for "{term}"': '"{term}"에 대한 검색 결과 없음',
+	"Search failed: {message}": "검색 실패: {message}",
 	Recent: "최근",
 	"Any time": "언제든지",
 	"7 days": "7일",
@@ -1348,7 +1348,7 @@ export default {
 	"Restoring would exceed your vault limit. Upgrade or delete another vault first.":
 		"복원을 하면 보관함 제한을 초과합니다. 업그레이드하거나 다른 보관함을 먼저 삭제하세요.",
 	"Vault restored": "보관함 복원 완료",
-	"Could not restore (vault limit reached?)": "복원할 수 없습니다 (보관함 제한에 도달했습니까?)",
+	"Could not restore the vault": "보관함 복원에 실패했습니다",
 	Restore: "복원",
 	"Permanently delete {name}": "{name}을 영구 삭제",
 	'Permanently delete "{name}"? This cannot be undone.':

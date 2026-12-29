@@ -892,8 +892,11 @@ defmodule Engram.MCP.Handlers do
             "notes, then restore again."
         )
 
-      {:error, {:limit_reached, key, limit, _current}} ->
-        {:error, "#{key}: restoring would pass your plan's limit of #{limit}."}
+      # `Folders.restore_op/3` refuses on the note cap or attachment storage.
+      {:error, {:limit_reached, :attachment_bytes_cap, limit, _current}} ->
+        {:error,
+         "attachment storage: restoring would pass your plan's limit of " <>
+           "#{div(limit, 1_048_576)} MB. Delete files, then restore again."}
 
       {:error, reason} ->
         message =
@@ -3836,6 +3839,14 @@ defmodule Engram.MCP.Handlers do
     do:
       "not saved: this vault is at the plan's folder limit; use a folder it already has, " <>
         "or delete one first"
+
+  defp import_status_text("storage_cap_reached"),
+    do: "not saved: the plan's attachment storage is full; delete files to make room"
+
+  defp import_status_text("link_limit"),
+    do:
+      "not saved: this import reached its own size limit, not the plan's; " <>
+        "call import_chat_files again with the files that are left"
 
   defp import_status_text("executable_refused"), do: "refused: executables are not allowed"
 

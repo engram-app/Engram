@@ -222,7 +222,7 @@ export default {
 	"This vault is at its folder limit": "此儲存庫已達到資料夾數量上限",
 	"Folders it already has keep working. Delete some folders or upgrade to add more.":
 		"現有的資料夾可繼續使用。如需新增更多，請刪除一些資料夾或升級。",
-	"Free includes 1 vault": "免費版包含 1 個儲存庫",
+	"You've reached your vault limit": "您已達到儲存庫上限",
 	"Upgrade for more vaults.": "升級以獲得更多儲存庫。",
 	"Attachments are a Pro feature": "附件是 Pro 版功能",
 	"Upgrade to sync images, PDFs, and other files.": "升級以同步圖片、PDF 及其他檔案。",
@@ -797,8 +797,8 @@ export default {
 	To: "到",
 	"Clear filters": "清除篩選",
 	"Searching…": "搜尋中…",
-	"Search failed: {message}": "搜尋失敗：{message}",
 	'No results for "{term}"': '"{term}" 無任何結果',
+	"Search failed: {message}": "搜尋失敗：{message}",
 	Recent: "最近",
 	"Any time": "任何時間",
 	"7 days": "7 天",
@@ -1303,7 +1303,7 @@ export default {
 	"Restoring would exceed your vault limit. Upgrade or delete another vault first.":
 		"還原操作會超出您的儲存庫限制。請先升級或刪除另一個儲存庫。",
 	"Vault restored": "儲存庫已還原",
-	"Could not restore (vault limit reached?)": "還原失敗 (是否已達到儲存庫限制？)",
+	"Could not restore the vault": "無法還原儲存庫",
 	Restore: "還原",
 	"Permanently delete {name}": "永久刪除 {name}",
 	'Permanently delete "{name}"? This cannot be undone.': '永久刪除 "{name}"？此動作無法撤銷。',

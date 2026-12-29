@@ -1,4 +1,5 @@
-import { ApiError } from "@/api/client";
+import { ApiError, LimitExceededError } from "@/api/client";
+import { copyFor } from "@/billing/limit-copy";
 import { msg } from "@/i18n/msg";
 import type { Translate } from "@/i18n/translate";
 import type { MsgKey, UIText } from "@/i18n/ui-text";
@@ -18,6 +19,9 @@ const BY_STATUS: Record<number, MsgKey> = {
 
 // The translated message for a failed request, for the UI boundary.
 export function serverErrorMessage(e: unknown, fallback: UIText, t: Translate): UIText {
+	if (e instanceof LimitExceededError) {
+		return t(copyFor(e.reason).title);
+	}
 	if (!(e instanceof ApiError)) {
 		return fallback;
 	}

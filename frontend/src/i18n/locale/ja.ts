@@ -240,7 +240,7 @@ export default {
 	"This vault is at its folder limit": "この保管庫はフォルダ数の上限に達しました",
 	"Folders it already has keep working. Delete some folders or upgrade to add more.":
 		"既存のフォルダは引き続き使えます。追加するには、フォルダを削除するか、アップグレードしてください。",
-	"Free includes 1 vault": "無料版には1つの保管庫が含まれます",
+	"You've reached your vault limit": "保管庫の制限に達しました",
 	"Upgrade for more vaults.": "より多くの保管庫が必要な場合は、アップグレードしてください。",
 	"Attachments are a Pro feature": "添付ファイルはPro版の機能です",
 	"Upgrade to sync images, PDFs, and other files.":
@@ -834,8 +834,8 @@ export default {
 	To: "終了",
 	"Clear filters": "フィルタをクリア",
 	"Searching…": "検索中…",
-	"Search failed: {message}": "検索エラー: {message}",
 	'No results for "{term}"': '"{term}" に一致する結果はありません',
+	"Search failed: {message}": "検索エラー: {message}",
 	Recent: "最近",
 	"Any time": "いつでも",
 	"7 days": "7日間",
@@ -1369,8 +1369,7 @@ export default {
 	"Restoring would exceed your vault limit. Upgrade or delete another vault first.":
 		"リストアすると、保管庫の制限を超えます。アップグレードするか、別の保管庫を削除してください。",
 	"Vault restored": "保管庫を復元しました",
-	"Could not restore (vault limit reached?)":
-		"復元できませんでした（保管庫の制限に達しましたか？）",
+	"Could not restore the vault": "保管庫の復元に失敗しました",
 	Restore: "復元",
 	"Permanently delete {name}": "{name} を完全に削除",
 	'Permanently delete "{name}"? This cannot be undone.':

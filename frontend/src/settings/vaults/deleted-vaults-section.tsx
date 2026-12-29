@@ -1,5 +1,6 @@
 import { RotateCcw, Trash2 } from "lucide-react";
 import { useSearchParams } from "react-router";
+import { LimitExceededError } from "@/api/client";
 import {
 	useBillingConfig,
 	useDeletedVaults,
@@ -59,7 +60,12 @@ function DeletedRow({ vault }: { vault: Vault }) {
 						onClick={() =>
 							restore.mutate(vault.id, {
 								onSuccess: () => notify.success(t("Vault restored")),
-								onError: () => notify.error(t("Could not restore (vault limit reached?)")),
+								onError: (err) => {
+									// A plan limit has already opened the upgrade dialog.
+									if (!(err instanceof LimitExceededError)) {
+										notify.error(t("Could not restore the vault"));
+									}
+								},
 							})
 						}
 					>

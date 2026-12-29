@@ -1,7 +1,9 @@
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { ReactElement } from "react";
 import { MemoryRouter } from "react-router";
+import { toast } from "sonner";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { LimitExceededError } from "@/api/client";
 import { DeletedVaultsSection } from "./deleted-vaults-section";
 
 const restoreMutate = vi.fn();
@@ -63,6 +65,25 @@ describe("DeletedVaultsSection", () => {
 		expect(btn).toBeEnabled();
 		fireEvent.click(btn);
 		await waitFor(() => expect(restoreMutate).toHaveBeenCalledWith(5, expect.anything()));
+	});
+
+	it("leaves a plan limit to the upgrade dialog, and names no limit otherwise", () => {
+		activeCount = 0;
+		const failWith = (err: Error) =>
+			restoreMutate.mockImplementation((_id, opts: { onError: (e: Error) => void }) =>
+				opts.onError(err),
+			);
+		renderWithRouter(<DeletedVaultsSection />);
+		const button = screen.getByRole("button", { name: /restore/iu });
+
+		failWith(new LimitExceededError("vaults_cap_exceeded", "vaults_cap", 1, 1, null));
+		fireEvent.click(button);
+		expect(toast.error).not.toHaveBeenCalled();
+
+		failWith(new Error("boom"));
+		fireEvent.click(button);
+		expect(toast.error).toHaveBeenCalledTimes(1);
+		expect(vi.mocked(toast.error).mock.calls[0]?.[0]).toBe("Could not restore the vault");
 	});
 
 	it("purges permanently when confirmed", async () => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ApiError } from "@/api/client";
+import { ApiError, LimitExceededError } from "@/api/client";
 import { englishT } from "@/i18n/translate";
 import { untranslated } from "@/i18n/ui-text";
 import { serverErrorMessage } from "./server-error";
@@ -19,6 +19,11 @@ describe("serverErrorMessage", () => {
 		expect(serverErrorMessage(new ApiError(429, "slow down"), fallback, englishT)).toBe(
 			"Too many requests. Try again in a moment.",
 		);
+	});
+	// A 402 is a LimitExceededError, not an ApiError: it must name the limit.
+	it("names the plan limit that refused the request", () => {
+		const refused = new LimitExceededError("ai_searches_per_day_exceeded", null, 50, 50, null);
+		expect(serverErrorMessage(refused, fallback, englishT)).toBe("Daily AI search limit reached");
 	});
 	// Server text is English whatever the UI language, so it never reaches the user.
 	it("falls back for unknown codes, plain errors and non-errors", () => {

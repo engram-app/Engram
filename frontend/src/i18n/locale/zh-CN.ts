@@ -222,7 +222,7 @@ export default {
 	"This vault is at its folder limit": "此仓库已达到文件夹数量上限",
 	"Folders it already has keep working. Delete some folders or upgrade to add more.":
 		"已有的文件夹可继续使用。如需添加更多，请删除一些文件夹或升级。",
-	"Free includes 1 vault": "免费版包含 1 个仓库",
+	"You've reached your vault limit": "您已达到仓库数量限制",
 	"Upgrade for more vaults.": "升级以获得更多仓库。",
 	"Attachments are a Pro feature": "附件是 Pro 版功能",
 	"Upgrade to sync images, PDFs, and other files.": "升级以同步图片、PDF 和其他文件。",
@@ -796,8 +796,8 @@ export default {
 	To: "到",
 	"Clear filters": "清除筛选",
 	"Searching…": "搜索中…",
-	"Search failed: {message}": "搜索失败：{message}",
 	'No results for "{term}"': '没有找到 "{term}" 的结果',
+	"Search failed: {message}": "搜索失败：{message}",
 	Recent: "最近",
 	"Any time": "任何时间",
 	"7 days": "7天",
@@ -1300,7 +1300,7 @@ export default {
 	"Restoring would exceed your vault limit. Upgrade or delete another vault first.":
 		"恢复操作会超出你的仓库限制。请先升级或删除另一个仓库。",
 	"Vault restored": "仓库已恢复",
-	"Could not restore (vault limit reached?)": "无法恢复（是否已达到仓库限制？）",
+	"Could not restore the vault": "无法恢复该仓库",
 	Restore: "恢复",
 	"Permanently delete {name}": "永久删除 {name}",
 	'Permanently delete "{name}"? This cannot be undone.': '永久删除 "{name}"？此操作不可撤销。',

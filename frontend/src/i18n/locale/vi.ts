@@ -242,7 +242,7 @@ export default {
 	"This vault is at its folder limit": "Kho lưu trữ này đã đạt giới hạn thư mục",
 	"Folders it already has keep working. Delete some folders or upgrade to add more.":
 		"Các thư mục hiện có vẫn hoạt động. Hãy xóa bớt thư mục hoặc nâng cấp để thêm.",
-	"Free includes 1 vault": "Bản miễn phí bao gồm 1 kho lưu trữ",
+	"You've reached your vault limit": "Bạn đã đạt giới hạn kho lưu trữ",
 	"Upgrade for more vaults.": "Nâng cấp để có thêm kho lưu trữ.",
 	"Attachments are a Pro feature": "Tệp đính kèm là tính năng Pro",
 	"Upgrade to sync images, PDFs, and other files.":
@@ -842,8 +842,8 @@ export default {
 	To: "Đến",
 	"Clear filters": "Xóa bộ lọc",
 	"Searching…": "Đang tìm kiếm…",
-	"Search failed: {message}": "Tìm kiếm thất bại: {message}",
 	'No results for "{term}"': 'Không có kết quả cho "{term}"',
+	"Search failed: {message}": "Tìm kiếm thất bại: {message}",
 	Recent: "Gần đây",
 	"Any time": "Bất kỳ lúc nào",
 	"7 days": "7 ngày",
@@ -1373,7 +1373,7 @@ export default {
 	"Restoring would exceed your vault limit. Upgrade or delete another vault first.":
 		"Khôi phục sẽ vượt quá giới hạn kho lưu trữ của bạn. Hãy nâng cấp hoặc xóa một kho lưu trữ khác trước.",
 	"Vault restored": "Kho lưu trữ đã được khôi phục",
-	"Could not restore (vault limit reached?)": "Không thể khôi phục (đã đạt giới hạn kho lưu trữ?)",
+	"Could not restore the vault": "Không thể khôi phục kho lưu trữ",
 	Restore: "Khôi phục",
 	"Permanently delete {name}": "Xóa vĩnh viễn {name}",
 	'Permanently delete "{name}"? This cannot be undone.':

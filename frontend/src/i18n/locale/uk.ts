@@ -261,7 +261,7 @@ export default {
 	"This vault is at its folder limit": "У цьому сховищі досягнуто ліміту папок",
 	"Folders it already has keep working. Delete some folders or upgrade to add more.":
 		"Наявні папки й надалі працюють. Щоб додати нові, видаліть частину папок або перейдіть на вищий тариф.",
-	"Free includes 1 vault": "Безкоштовна версія включає 1 сховище",
+	"You've reached your vault limit": "Ви досягли ліміту сховищ",
 	"Upgrade for more vaults.": "Оновіть для отримання більшої кількості сховищ.",
 	"Attachments are a Pro feature": "Вкладення – це функція Pro",
 	"Upgrade to sync images, PDFs, and other files.":
@@ -907,8 +907,8 @@ export default {
 	To: "До",
 	"Clear filters": "Очистити фільтри",
 	"Searching…": "Пошук…",
-	"Search failed: {message}": "Пошук не вдалий: {message}",
 	'No results for "{term}"': 'Результатів для "{term}" не знайдено',
+	"Search failed: {message}": "Пошук не вдалий: {message}",
 	Recent: "Останні",
 	"Any time": "Будь-коли",
 	"7 days": "7 днів",
@@ -1475,7 +1475,7 @@ export default {
 	"Restoring would exceed your vault limit. Upgrade or delete another vault first.":
 		"Відновлення перевищить ліміт вашого сховища. Оновіть підписку або спочатку видаліть інше сховище.",
 	"Vault restored": "Сховище відновлено",
-	"Could not restore (vault limit reached?)": "Не вдалося відновити (досягнуто ліміт сховища?)",
+	"Could not restore the vault": "Не вдалося відновити сховище",
 	Restore: "Відновити",
 	"Permanently delete {name}": "Назавжди видалити {name}",
 	'Permanently delete "{name}"? This cannot be undone.':

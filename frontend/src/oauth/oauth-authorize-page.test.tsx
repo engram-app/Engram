@@ -23,7 +23,7 @@ const { apiDel } = vi.hoisted(() => ({ apiDel: vi.fn() }));
 const { updateVaultMock } = vi.hoisted(() => ({ updateVaultMock: vi.fn() }));
 
 vi.mock("../api/client", async (importOriginal) => ({
-	ApiError: (await importOriginal<typeof import("../api/client")>()).ApiError,
+	...(await importOriginal<typeof import("../api/client")>()),
 	api: { del: apiDel, get: vi.fn(), post: vi.fn(), put: vi.fn() },
 }));
 

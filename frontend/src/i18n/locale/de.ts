@@ -258,7 +258,7 @@ export default {
 	"This vault is at its folder limit": "Dieser Vault hat sein Ordnerlimit erreicht",
 	"Folders it already has keep working. Delete some folders or upgrade to add more.":
 		"Bereits vorhandene Ordner funktionieren weiter. Lösche einige Ordner oder führe ein Upgrade durch, um weitere hinzuzufügen.",
-	"Free includes 1 vault": "Kostenlos beinhaltet 1 Vault",
+	"You've reached your vault limit": "Du hast dein Vault-Limit erreicht",
 	"Upgrade for more vaults.": "Upgrade für mehr Vaults.",
 	"Attachments are a Pro feature": "Anhänge sind eine Pro-Funktion",
 	"Upgrade to sync images, PDFs, and other files.":
@@ -863,8 +863,8 @@ export default {
 	To: "Nach",
 	"Clear filters": "Filter löschen",
 	"Searching…": "Suchen…",
-	"Search failed: {message}": "Suche fehlgeschlagen: {message}",
 	'No results for "{term}"': 'Keine Ergebnisse für "{term}"',
+	"Search failed: {message}": "Suche fehlgeschlagen: {message}",
 	Recent: "Letzte Änderungen",
 	"Any time": "Irgendwann",
 	"7 days": "7 Tage",
@@ -1408,8 +1408,7 @@ export default {
 	"Restoring would exceed your vault limit. Upgrade or delete another vault first.":
 		"Das Wiederherstellen würde dein Vault-Limit überschreiten. Upgrade oder lösche zuerst ein anderes Vault.",
 	"Vault restored": "Vault wiederhergestellt",
-	"Could not restore (vault limit reached?)":
-		"Wiederherstellung fehlgeschlagen (Vault-Limit erreicht?)",
+	"Could not restore the vault": "Fehler beim Wiederherstellen des Vaults",
 	Restore: "Wiederherstellen",
 	"Permanently delete {name}": "{name} dauerhaft löschen",
 	'Permanently delete "{name}"? This cannot be undone.':
