@@ -152,7 +152,7 @@ describe("AttachmentUploadDialog", () => {
 		expect(mutateAsync).toHaveBeenCalledTimes(2);
 	});
 
-	it("shows an upgrade hint on a 402 LimitExceededError", async () => {
+	it("402 attachments_disabled says they are off and offers no upgrade", async () => {
 		mutateAsync.mockRejectedValue(
 			new LimitExceededError("attachments_disabled", "attachments_enabled", false, null, null),
 		);
@@ -160,7 +160,8 @@ describe("AttachmentUploadDialog", () => {
 			<AttachmentUploadDialog initialFiles={[file("a.txt")]} folders={[]} onClose={() => {}} />,
 		);
 		fireEvent.click(screen.getByRole("button", { name: /^upload$/iu }));
-		await waitFor(() => expect(screen.getByText(/upgrade to upload/iu)).toBeInTheDocument());
+		expect(await screen.findByText("Attachments are turned off")).toBeInTheDocument();
+		expect(screen.queryByRole("button", { name: "Upgrade" })).toBeNull();
 	});
 });
 

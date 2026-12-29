@@ -7,6 +7,12 @@ import { serverErrorMessage } from "./server-error";
 const fallback = untranslated("FALLBACK");
 
 describe("serverErrorMessage", () => {
+	it("says a suspended account is suspended, not that permission is missing", () => {
+		expect(serverErrorMessage(new ApiError(403, "account_suspended"), fallback, englishT)).toBe(
+			"This account is suspended. Contact support.",
+		);
+	});
+
 	it("maps a known error code to translated text", () => {
 		expect(serverErrorMessage(new ApiError(409, "last_admin"), fallback, englishT)).toBe(
 			"Can't remove the last admin.",

@@ -20,6 +20,8 @@ export default {
 		"Perubahan tidak dapat disimpan: akaun anda tidak dapat disegerakkan sekarang.",
 	"This folder can't be moved right now. Try again shortly.":
 		"Folder ini tidak boleh dialihkan sekarang. Cuba lagi sebentar lagi.",
+	"Can't move this folder. A name is already taken at the destination.":
+		"Tidak dapat memindahkan folder ini. Nama tersebut sudah digunakan di lokasi tujuan.",
 	"A note with that name already exists.": "Nota dengan nama itu sudah wujud.",
 	"A folder with that name already exists.": "Folder dengan nama itu sudah wujud.",
 	"A file with that name already exists.": "Fail dengan nama itu sudah wujud.",
@@ -247,9 +249,9 @@ export default {
 		"Folder sedia ada terus berfungsi. Padam beberapa folder atau naik taraf untuk menambah lagi.",
 	"You've reached your vault limit": "Anda telah mencapai had peti nota anda",
 	"Upgrade for more vaults.": "Tingkatkan untuk lebih banyak peti nota.",
-	"Attachments are a Pro feature": "Lampiran adalah ciri Pro",
-	"Upgrade to sync images, PDFs, and other files.":
-		"Tingkatkan untuk menyegerakkan gambar, fail PDF dan fail lain.",
+	"Attachments are turned off": "Lampiran telah dimatikan",
+	"Images, PDFs, and other files cannot be synced or uploaded on this account.":
+		"Imej, fail PDF, dan fail lain tidak boleh disegerakkan atau dimuat naik pada akaun ini.",
 	"Attachment storage full": "Ruang simpanan lampiran telah penuh",
 	"Upgrade for more storage.": "Tingkatkan untuk lebih banyak ruang simpanan.",
 	"File too large": "Fail terlalu besar",
@@ -380,6 +382,7 @@ export default {
 		"Gunakan {action} di bawah bahagian Pelan Semasa untuk membatalkan pembatalan.",
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Anda sedang dalam tempoh percubaan. Paddle, pemproses pembayaran kami, tidak membenarkan perubahan pelan semasa langganan dalam tempoh percubaan — tempoh percubaan anda akan tamat pada {date}.",
+	"The count starts again at {time}.": "Kiraan bermula semula pada {time}.",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"Anda telah mencapai had {cap} nota. Nota baharu berhenti disegerakkan sehingga anda meningkatkan atau menghapuskan beberapa.",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -906,6 +909,7 @@ export default {
 	"Wire transfer": "Pemindahan wang",
 	"Korean payment methods": "Kaedah pembayaran Korea",
 	"{prorated} of {total} days": "{prorated} daripada {total} hari",
+	"This account is suspended. Contact support.": "Akaun ini telah ditangguhkan. Hubungi sokongan.",
 	"Can't remove the last admin.": "Tidak boleh menghapuskan pentadbir terakhir.",
 	"Check the invite's label, uses and expiry, then try again.":
 		"Semak label, kegunaan dan tempoh tamat pautan jemputan, kemudian cuba lagi.",
@@ -1422,7 +1426,6 @@ export default {
 	"Connection lost.": "Sambungan terputus.",
 	"A file with this name and five numbered copies already exist.":
 		"Fail dengan nama ini dan lima salinan bernombor sudah wujud.",
-	"This account is suspended. Contact support.": "Akaun ini telah ditangguhkan. Hubungi sokongan.",
 	"This vault is read-only for this link.": "Peti nota ini hanya boleh dibaca melalui pautan ini.",
 	"This link expired or was turned off. Ask the assistant for a new one.":
 		"Pautan ini telah tamat tempoh atau telah dimatikan. Minta pembantu untuk pautan baru.",
@@ -1497,7 +1500,6 @@ export default {
 	"Open in new tab": "Buka dalam tab baharu",
 	Rename: "Tukar nama",
 	"Move to…": "Pindahkan ke…",
-	"Upgrade to view attachments": "Tingkatkan untuk melihat lampiran",
 	"Missing attachment: {path}": "Lampiran hilang: {path}",
 	"Couldn't load {path} (temporarily unavailable)":
 		"Tidak dapat memuat {path} (sementara tidak tersedia)",
@@ -1537,7 +1539,6 @@ export default {
 	Upload: "Muat naik",
 	"You signed out or changed accounts, so the upload stopped.":
 		"Anda telah log keluar atau menukar akaun, jadi muat naik dihentikan.",
-	"Upgrade to upload attachments": "Tingkatkan untuk memuat naik lampiran",
 	"Free tier: text files only": "Pakej percuma: hanya fail teks",
 	"This file is over your plan's size limit.": "Fail ini melebihi had saiz langganan anda.",
 	"Your storage is full.": "Ruang penyimpanan anda sudah penuh.",

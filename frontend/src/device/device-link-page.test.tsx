@@ -865,6 +865,18 @@ describe("DeviceLinkPage", () => {
 		expect(screen.getByRole("radio", { name: /personal/iu })).toBeChecked();
 	});
 
+	it("says the account is suspended when the vaults are refused for it", async () => {
+		get.mockRejectedValue(new ApiError(403, "account_suspended"));
+		renderPage();
+
+		fireEvent.change(screen.getByPlaceholderText(/XXXX-XXXX/iu), { target: { value: "ENGR7X4K" } });
+		fireEvent.click(screen.getByRole("button", { name: /verify/iu }));
+
+		expect(await screen.findByRole("alert")).toHaveTextContent(
+			"This account is suspended. Contact support.",
+		);
+	});
+
 	// No vault yet: greet rather than ask to "choose" from an empty list.
 	it("welcomes a first vault instead of asking to choose one", async () => {
 		get.mockResolvedValue({ vaults: [], user_code_valid: true, suggested_vault_name: "My Notes" });

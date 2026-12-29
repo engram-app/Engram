@@ -1,3 +1,4 @@
+import { useBillingUsage } from "@/api/queries";
 import { Button } from "@/components/ui/button";
 import {
 	Dialog,
@@ -11,6 +12,7 @@ import { useT } from "@/i18n/locale-provider";
 
 import { ExistingConnectionsPanel } from "./existing-connections-panel";
 import { copyFor } from "./limit-copy";
+import { isUpcoming, resetTime } from "./reset-time";
 import { useOpenBilling } from "./use-open-billing";
 
 function isConnectionCap(reason: string): "obsidian" | null {
@@ -26,6 +28,20 @@ function isConnectionCap(reason: string): "obsidian" | null {
 	return null;
 }
 
+// Mounted only for the daily AI search limit, so no other dialog asks for usage.
+function SearchesResetNote() {
+	const { t, renderedLocale } = useT();
+	const resetsAt = useBillingUsage({ fresh: true }).data?.usage.ai_searches?.resets_at;
+	if (!isUpcoming(resetsAt)) {
+		return null;
+	}
+	return (
+		<p className="text-muted-foreground text-sm">
+			{t("The count starts again at {time}.", { time: resetTime(resetsAt, renderedLocale) })}
+		</p>
+	);
+}
+
 export interface UpgradeRequiredDialogProps {
 	reason: string;
 	open: boolean;
@@ -35,7 +51,7 @@ export interface UpgradeRequiredDialogProps {
 export function UpgradeRequiredDialog({ reason, open, onOpenChange }: UpgradeRequiredDialogProps) {
 	const { t } = useT();
 	const openBilling = useOpenBilling("paywall");
-	const { title, body } = copyFor(reason);
+	const { title, body, upgradeHelps = true } = copyFor(reason);
 	const connKind = isConnectionCap(reason);
 
 	return (
@@ -46,20 +62,24 @@ export function UpgradeRequiredDialog({ reason, open, onOpenChange }: UpgradeReq
 					<DialogDescription>{t(body)}</DialogDescription>
 				</DialogHeader>
 
+				{reason === "ai_searches_per_day_exceeded" ? <SearchesResetNote /> : null}
+
 				{connKind ? (
 					<ExistingConnectionsPanel kind={connKind} onChanged={() => onOpenChange(false)} />
 				) : null}
 
-				<DialogFooter>
-					<Button
-						onClick={() => {
-							onOpenChange(false);
-							openBilling();
-						}}
-					>
-						{t("Upgrade")}
-					</Button>
-				</DialogFooter>
+				{upgradeHelps ? (
+					<DialogFooter>
+						<Button
+							onClick={() => {
+								onOpenChange(false);
+								openBilling();
+							}}
+						>
+							{t("Upgrade")}
+						</Button>
+					</DialogFooter>
+				) : null}
 			</DialogContent>
 		</Dialog>
 	);

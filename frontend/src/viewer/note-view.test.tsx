@@ -8,7 +8,6 @@ import type { ManifestNote, NoteLinkEdge } from "./wiki-link";
 let mockTier: "free" | "starter" | "pro" | "trial" | "none" = "free";
 // SaaS by default; self-host flips false (no billing → attachments ungated).
 let billingEnabled = true;
-const showUpgradeMock = vi.fn();
 
 vi.mock("../api/queries", async () => {
 	const actual = await vi.importActual<typeof import("../api/queries")>("../api/queries");
@@ -29,10 +28,6 @@ vi.mock("../config-context", async () => {
 beforeEach(() => {
 	billingEnabled = true;
 });
-
-vi.mock("@/billing/upgrade-dialog-provider", () => ({
-	useUpgradeDialog: () => ({ showUpgrade: showUpgradeMock }),
-}));
 
 // AttachmentImg fires a network request via api.getBlob; stub so the
 // integration assertion only inspects which branch was taken.
@@ -188,12 +183,12 @@ describe("NoteView frontmatter table removal", () => {
 	});
 });
 
-describe("NoteView attachment gating", () => {
-	it("renders fallback lock for Free user on non-text embeds", () => {
+describe("NoteView attachments on every plan", () => {
+	it("renders the image for a Free user: every plan includes attachments", () => {
 		mockTier = "free";
 		renderNote("Here is an embed:\n\n![[image.png]]\n");
-		expect(screen.getByTestId("attachment-fallback-lock")).toBeInTheDocument();
-		expect(screen.queryByTestId("attachment-img")).toBeNull();
+		expect(screen.getByTestId("attachment-img")).toHaveTextContent("image.png");
+		expect(screen.queryByTestId("attachment-fallback-lock")).toBeNull();
 	});
 
 	it("renders AttachmentImg for paid tier on the same embed", () => {

@@ -20,6 +20,8 @@ export default {
 		"Зміни не вдалося зберегти: ваш обліковий запис не може синхронізуватися зараз.",
 	"This folder can't be moved right now. Try again shortly.":
 		"Зараз цю папку не можна перемістити. Спробуйте ще раз трохи згодом.",
+	"Can't move this folder. A name is already taken at the destination.":
+		"Не вдалося перемістити цю папку. Назва вже зайнята в місці призначення.",
 	"A note with that name already exists.": "Замітка з таким іменем вже існує.",
 	"A folder with that name already exists.": "Папка з таким іменем вже існує.",
 	"A file with that name already exists.": "Файл з таким іменем вже існує.",
@@ -263,9 +265,9 @@ export default {
 		"Наявні папки й надалі працюють. Щоб додати нові, видаліть частину папок або перейдіть на вищий тариф.",
 	"You've reached your vault limit": "Ви досягли ліміту сховищ",
 	"Upgrade for more vaults.": "Оновіть для отримання більшої кількості сховищ.",
-	"Attachments are a Pro feature": "Вкладення – це функція Pro",
-	"Upgrade to sync images, PDFs, and other files.":
-		"Оновіть, щоб синхронізувати зображення, PDF-файли та інші файли.",
+	"Attachments are turned off": "Вкладення вимкнено",
+	"Images, PDFs, and other files cannot be synced or uploaded on this account.":
+		"Зображення, PDF-файли та інші файли не можна синхронізувати або завантажувати в цьому обліковому записі.",
 	"Attachment storage full": "Обсяг пам'яті для вкладень заповнено",
 	"Upgrade for more storage.": "Оновіть для отримання більшого обсягу пам'яті.",
 	"File too large": "Файл занадто великий",
@@ -399,6 +401,7 @@ export default {
 		'Використовуйте {action} в розділі "Поточний план", щоб скасувати відміну.',
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Ви перебуваєте на безкоштовному пробному періоді. Paddle, наш платіжний процесор, не дозволяє змінювати план під час пробної підписки — ваш пробний період закінчується {date}.",
+	"The count starts again at {time}.": "Лічильник знову починається з {time}.",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"Ви досягли ліміту у {cap} заміток. Синхронізація нових заміток припиняється, поки ви не оновите підписку або не видалите деякі.",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -999,6 +1002,8 @@ export default {
 	"Wire transfer": "Банківський переказ",
 	"Korean payment methods": "Корейські способи оплати",
 	"{prorated} of {total} days": "{prorated} з {total} днів",
+	"This account is suspended. Contact support.":
+		"Цей обліковий запис заблоковано. Зв'яжіться зі службою підтримки.",
 	"Can't remove the last admin.": "Не можна видалити останнього адміністратора.",
 	"Check the invite's label, uses and expiry, then try again.":
 		"Перевірте мітку запрошення, його використання та термін дії, а потім спробуйте ще раз.",
@@ -1534,8 +1539,6 @@ export default {
 	"Connection lost.": "З'єднання втрачено.",
 	"A file with this name and five numbered copies already exist.":
 		"Файл з такою назвою та п'ятьма копіями вже існує.",
-	"This account is suspended. Contact support.":
-		"Цей обліковий запис заблоковано. Зв'яжіться зі службою підтримки.",
 	"This vault is read-only for this link.":
 		"Це сховище доступне лише для читання для цього з'єднання.",
 	"This link expired or was turned off. Ask the assistant for a new one.":
@@ -1636,7 +1639,6 @@ export default {
 	"Open in new tab": "Відкрити у новій вкладці",
 	Rename: "Перейменувати",
 	"Move to…": "Перемістити в…",
-	"Upgrade to view attachments": "Оновіть, щоб переглянути вкладення",
 	"Missing attachment: {path}": "Відсутнє вкладення: {path}",
 	"Couldn't load {path} (temporarily unavailable)":
 		"Не вдалося завантажити {path} (тимчасово недоступно)",
@@ -1677,7 +1679,6 @@ export default {
 	Upload: "Завантажити",
 	"You signed out or changed accounts, so the upload stopped.":
 		"Ви вийшли з облікового запису або змінили його, тому завантаження зупинено.",
-	"Upgrade to upload attachments": "Оновіть підписку, щоб завантажувати вкладення",
 	"Free tier: text files only": "Безкоштовний тариф: лише текстові файли",
 	"This file is over your plan's size limit.": "Цей файл перевищує ліміт розміру вашого плану.",
 	"Your storage is full.": "Ваше сховище заповнене.",

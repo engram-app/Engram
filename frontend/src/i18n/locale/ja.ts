@@ -20,6 +20,8 @@ export default {
 		"変更を保存できません。現在、アカウントの同期ができません。",
 	"This folder can't be moved right now. Try again shortly.":
 		"このフォルダーは現在移動できません。しばらくしてからもう一度お試しください。",
+	"Can't move this folder. A name is already taken at the destination.":
+		"このフォルダは移動できません。宛先に同じ名前のものがあります。",
 	"A note with that name already exists.": "同じ名前のノートが既に存在します。",
 	"A folder with that name already exists.": "同じ名前のフォルダが既に存在します。",
 	"A file with that name already exists.": "同じ名前のファイルが既に存在します。",
@@ -242,9 +244,9 @@ export default {
 		"既存のフォルダは引き続き使えます。追加するには、フォルダを削除するか、アップグレードしてください。",
 	"You've reached your vault limit": "保管庫の制限に達しました",
 	"Upgrade for more vaults.": "より多くの保管庫が必要な場合は、アップグレードしてください。",
-	"Attachments are a Pro feature": "添付ファイルはPro版の機能です",
-	"Upgrade to sync images, PDFs, and other files.":
-		"画像、PDF、その他のファイルを同期するには、アップグレードしてください。",
+	"Attachments are turned off": "添付ファイルが無効になっています",
+	"Images, PDFs, and other files cannot be synced or uploaded on this account.":
+		"このアカウントでは、画像、PDF、その他のファイルを同期したりアップロードしたりできません。",
 	"Attachment storage full": "添付ファイルの保存領域がいっぱです",
 	"Upgrade for more storage.": "より多くの保存領域のためにアップグレードしてください。",
 	"File too large": "ファイルが大きすぎます",
@@ -376,6 +378,7 @@ export default {
 		"現在のプランのすぐ下の {action} を使用して、キャンセルを解除できます。",
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"無料トライアル中です。支払い処理サービス Paddle では、トライアル期間中のプラン変更はできません。トライアルは {date} に終了します。",
+	"The count starts again at {time}.": "カウントが {time} から再開されます。",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"{cap}個のノートに達しました。新しいノートの同期は、アップグレードするかノートを削除するまで停止します。",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -901,6 +904,8 @@ export default {
 	"Wire transfer": "銀行振込",
 	"Korean payment methods": "韓国の支払い方法",
 	"{prorated} of {total} days": "{prorated} / {total} 日",
+	"This account is suspended. Contact support.":
+		"このアカウントは停止されています。サポートにお問い合わせください。",
 	"Can't remove the last admin.": "最後の管理者ユーザーは削除できません。",
 	"Check the invite's label, uses and expiry, then try again.":
 		"招待のラベル、利用状況、有効期限を確認し、再度お試しください。",
@@ -1420,8 +1425,6 @@ export default {
 	"Connection lost.": "接続が失われました。",
 	"A file with this name and five numbered copies already exist.":
 		"同じ名前のファイルが5つ既に存在します。",
-	"This account is suspended. Contact support.":
-		"このアカウントは停止されています。サポートにお問い合わせください。",
 	"This vault is read-only for this link.": "この保管庫は、このリンクでは読み取り専用です。",
 	"This link expired or was turned off. Ask the assistant for a new one.":
 		"このリンクは期限切れ、または無効になっています。アシスタントに新しいものを要求してください。",
@@ -1496,7 +1499,6 @@ export default {
 	"Open in new tab": "新しいタブで開く",
 	Rename: "名前を変更",
 	"Move to…": "フォルダへ移動",
-	"Upgrade to view attachments": "添付ファイルを表示するにはアップグレードしてください",
 	"Missing attachment: {path}": "添付ファイルが見つかりません: {path}",
 	"Couldn't load {path} (temporarily unavailable)":
 		"{path} の読み込みに失敗しました (一時的に利用できません)",
@@ -1537,7 +1539,6 @@ export default {
 	Upload: "アップロード",
 	"You signed out or changed accounts, so the upload stopped.":
 		"ログアウトしたか、アカウントを切り替えたため、アップロードを停止しました。",
-	"Upgrade to upload attachments": "添付ファイルをアップロードするには、アップグレードしてください",
 	"Free tier: text files only": "無料版：テキストファイルのみ",
 	"This file is over your plan's size limit.": "このファイルは、プランのサイズ制限を超えています。",
 	"Your storage is full.": "ストレージ容量がいっぱいです。",

@@ -584,6 +584,23 @@ describe("useRenameFolder", () => {
 		});
 		expect(toast.error).toHaveBeenCalledWith(copy);
 	});
+
+	// A refused move may be about something inside the folder, so it must not
+	// claim that a folder of this name is at the destination.
+	it.each([
+		["a/b", "c/b"],
+		["a/b", "b"],
+	])("does not blame the folder name for a refused move (%s to %s)", async (from, to) => {
+		vi.mocked(toast.error).mockClear();
+		post.mockRejectedValue(new ApiError(409, "conflict"));
+		const { result } = renderHook(() => useRenameFolder(), { wrapper });
+		await act(async () => {
+			await result.current.mutateAsync({ old_path: from, new_path: to }).catch(() => {});
+		});
+		expect(toast.error).toHaveBeenCalledWith(
+			"Can't move this folder. A name is already taken at the destination.",
+		);
+	});
 });
 
 describe("useDeleteNote", () => {

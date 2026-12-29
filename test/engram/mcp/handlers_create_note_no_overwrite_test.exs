@@ -170,4 +170,29 @@ defmodule Engram.MCP.HandlersCreateNoteNoOverwriteTest do
       assert note.content == "# Plain\n\njust text"
     end
   end
+
+  test "says why no folder was suggested when the daily search limit is used up",
+       %{user: user, vault: vault} do
+    insert(:user_limit_override, user: user, key: "ai_searches_per_day", value: %{"v" => 0})
+    Engram.Billing.OverrideCache.evict(user.id)
+
+    args = %{"title" => "Unplaced", "content" => "x"}
+
+    assert {:ok, text, %{"path" => "Unplaced.md"}} =
+             Handlers.handle("create_note", user, vault, args)
+
+    assert text =~
+             "Note created: Unplaced.md (no folder was suggested because today's AI search " <>
+               "limit is used up, so it is at the vault root)"
+
+    # The same answer when the folder was looked up before the transaction.
+    args = Handlers.before_txn("create_note", user, vault, %{"title" => "Too", "content" => "x"})
+    assert {:ok, text, %{"path" => "Too.md"}} = Handlers.handle("create_note", user, vault, args)
+    assert text =~ "no folder was suggested"
+
+    # A named folder needs no search, so there is nothing to explain.
+    named = %{"title" => "Named", "content" => "x", "suggested_folder" => "Dir"}
+    assert {:ok, text, _} = Handlers.handle("create_note", user, vault, named)
+    refute text =~ "no folder was suggested"
+  end
 end

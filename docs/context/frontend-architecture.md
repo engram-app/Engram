@@ -49,7 +49,7 @@ Tree:
 ## Viewer + editor (`src/viewer/`)
 - `note-view.tsx`: Reading mode, remark/rehype Obsidian-style render (GFM, wikilinks, embeds, callouts, KaTeX, `mermaid-block`, `note-toc`). Wikilinks: `spa-wikilink-resolution.md`.
 - `note-page.tsx` + `note-editor.tsx` + `editor/`: live-preview editor on `@atomic-editor/editor` with our decorations. See `codemirror-live-preview-extensions.md`; mobile toolbar in `mobile-editor-toolbar.md`.
-- `vault-item-page.tsx` resolves an item to `note-page` or `attachment-page` (`attachment-img`/`pdf-view`/`attachment-fallback`). `folder-tree.tsx` + `tree/` + `tree-actions/` are the headless-tree file tree; see `folder-tree-optimistic-rebuild.md`. Decrypt perf in `read-path-decrypt-perf.md`.
+- `vault-item-page.tsx` resolves an item to `note-page` or `attachment-page` (`attachment-img`/`pdf-view`). `folder-tree.tsx` + `tree/` + `tree-actions/` are the headless-tree file tree; see `folder-tree-optimistic-rebuild.md`. Decrypt perf in `read-path-decrypt-perf.md`.
 
 ## App shell (`src/layout/`)
 `app-shell.ts` (one lazy barrel for layouts, see `frontend-login-boot-perf.md`) + `app-layout` + `app-sidebar`/`rail`/`files-panel` (left nav + folder tree) + `search-panel` (the only search surface) + `user-menu` + `vault-switcher` + `mobile-layout`. Shared auth chrome (`auth-shell`/`auth-panel`/`auth-backdrop`) is reused by sign-in/up + device-link + OAuth consent.

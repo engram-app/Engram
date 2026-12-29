@@ -20,6 +20,8 @@ export default {
 		"Změny nelze uložit: váš účet nemůže být synchronizován.",
 	"This folder can't be moved right now. Try again shortly.":
 		"Tuto složku teď nelze přesunout. Zkuste to za chvíli znovu.",
+	"Can't move this folder. A name is already taken at the destination.":
+		"Tuto složku nelze přesunout. Jméno je již obsazeno v cílovém umístění.",
 	"A note with that name already exists.": "Poznámka s tímto názvem již existuje.",
 	"A folder with that name already exists.": "Složka s tímto názvem již existuje.",
 	"A file with that name already exists.": "Soubor s tímto názvem již existuje.",
@@ -260,9 +262,9 @@ export default {
 		"Složky, které už obsahuje, fungují dál. Chcete-li přidat další, smažte některé složky nebo upgradujte.",
 	"You've reached your vault limit": "Dosáhli jste limitu pro váš trezor",
 	"Upgrade for more vaults.": "Upgradujte pro více trezorů.",
-	"Attachments are a Pro feature": "Přílohy jsou funkce Pro",
-	"Upgrade to sync images, PDFs, and other files.":
-		"Aktualizujte pro synchronizaci obrázků PDF a dalších souborů.",
+	"Attachments are turned off": "Přílohy jsou vypnuty",
+	"Images, PDFs, and other files cannot be synced or uploaded on this account.":
+		"Obrázky, PDF a další soubory nelze synchronizovat ani nahrávat v tomto účtu.",
 	"Attachment storage full": "Úložiště příloh je plné",
 	"Upgrade for more storage.": "Aktualizujte pro více úložiště.",
 	"File too large": "Soubor je příliš velký",
@@ -393,6 +395,7 @@ export default {
 		"Použijte {action} přímo pod sekcí Aktuální plán, abyste zrušili zrušení.",
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Používáte bezplatnou zkušební verzi. Paddle, náš platební procesor, neumožňuje změny plánu během zkušební verze – vaše zkušební verze končí dne {date}.",
+	"The count starts again at {time}.": "Počet se znovu začíná od {time}.",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"Dosařili jste limit {cap} poznámek. Nové poznámky se nebudou synchronizovat, dokud neprovedete upgrade nebo neodstraníte některé.",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -991,6 +994,7 @@ export default {
 	"Wire transfer": "Bankovní převod",
 	"Korean payment methods": "Korejské platební metody",
 	"{prorated} of {total} days": "{prorated} z {total} dní",
+	"This account is suspended. Contact support.": "Tento účet je pozastaven. Kontaktujte podporu.",
 	"Can't remove the last admin.": "Nelze odstranit posledního administrátora.",
 	"Check the invite's label, uses and expiry, then try again.":
 		"Zkontrolujte štítek pozvánky, její použití a datum expirace, a zkuste to znovu.",
@@ -1521,7 +1525,6 @@ export default {
 	"Connection lost.": "Připojení ztraceno.",
 	"A file with this name and five numbered copies already exist.":
 		"Soubor se stejným názvem a pěti čísly již existuje.",
-	"This account is suspended. Contact support.": "Tento účet je pozastaven. Kontaktujte podporu.",
 	"This vault is read-only for this link.": "Tento trezor je pro toto připojení pouze pro čtení.",
 	"This link expired or was turned off. Ask the assistant for a new one.":
 		"Tento odkaz vypršel nebo byl deaktivován. Požádejte asistenta o nový.",
@@ -1621,7 +1624,6 @@ export default {
 	"Open in new tab": "Otevřít v nové záložce",
 	Rename: "Přejmenovat",
 	"Move to…": "Přesunout do…",
-	"Upgrade to view attachments": "Aktualizujte, abyste mohli zobrazit přílohy",
 	"Missing attachment: {path}": "Chybějící příloha: {path}",
 	"Couldn't load {path} (temporarily unavailable)": "Nelze načíst {path} (dočasně nedostupné)",
 	"Loading {path}…": "Načítá se {path}…",
@@ -1660,7 +1662,6 @@ export default {
 	Upload: "Nahrát",
 	"You signed out or changed accounts, so the upload stopped.":
 		"Odhlásili jste se nebo jste změnili účet, takže nahrávání bylo zastaveno.",
-	"Upgrade to upload attachments": "Upgradujte pro nahrávání příloh",
 	"Free tier: text files only": "Bezplatná verze: pouze textové soubory",
 	"This file is over your plan's size limit.":
 		"Tento soubor překračuje limit velikosti vašeho plánu.",

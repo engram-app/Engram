@@ -13,10 +13,8 @@ import type { PluggableList } from "unified";
 // hljs + KaTeX styles ride this lazy chunk, not the eager main stylesheet.
 import "./markdown.css";
 import { useT } from "@/i18n/locale-provider";
-import { useIsFreeTier } from "../billing/use-is-free-tier";
 import { stripComments } from "../lib/comments";
 import { escapeNonMathDollars } from "../lib/math-delimiters";
-import { AttachmentFallback } from "./attachment-fallback";
 import AttachmentImg from "./attachment-img";
 import MermaidBlock from "./mermaid-block";
 import { ATTACHMENT_SCHEME, noteBody, remarkEmbeds } from "./note-body";
@@ -83,17 +81,12 @@ const rehypePlugins: PluggableList = [
 	rehypeHighlight,
 ] as const;
 
-// Attachment file extensions are anything OTHER than markdown / canvas — those
-// are first-class note types that should still link normally on Free.
-const TEXT_EMBED = /\.(?:md|canvas)$/iu;
-
 // memo: NotePage re-renders on every editor keystroke (draft state) while
 // the preview stays force-mounted with identical props; react-markdown has
 // no internal memoization, so an unmemoized NoteView re-ran the full
 // remark/rehype pipeline (gfm + KaTeX + highlight) per keystroke.
 function NoteView({ content, tags, links, manifestNotes, onCreateWikiTarget }: NoteViewProps) {
 	const { t } = useT();
-	const isFreeTier = useIsFreeTier();
 	const { slug } = useParams();
 	const wikiMap = useMemo(() => buildWikiMap(links), [links]);
 	// TanStack's structural sharing keeps manifestNotes referentially stable
@@ -245,12 +238,6 @@ function NoteView({ content, tags, links, manifestNotes, onCreateWikiTarget }: N
 						img({ src, alt }) {
 							if (typeof src === "string" && src.startsWith(ATTACHMENT_SCHEME)) {
 								const path = src.slice(ATTACHMENT_SCHEME.length);
-								// Free tier: gate any non-text attachment (images, pdfs, etc).
-								// `.md` / `.canvas` embeds remain free-tier-allowed because
-								// they're first-class note types, not stored attachments.
-								if (isFreeTier && !TEXT_EMBED.test(path)) {
-									return <AttachmentFallback filename={path} />;
-								}
 								return <AttachmentImg path={path} alt={alt} />;
 							}
 							return <img src={src} alt={alt ?? ""} className="my-2 max-w-full rounded" />;

@@ -243,8 +243,10 @@ function DeviceLinkPage() {
 			// (RFC 8628 §5.4). Never go from a prefilled URL straight to the
 			// vault picker: stop on an explicit "did you start this?" first.
 			setStep(arrivedWithCode ? "confirm-device" : "pick-vault");
-		} catch {
-			setError(tLater(msg("Failed to load vaults. Please try again.")));
+		} catch (e: unknown) {
+			setError(
+				serverErrorMessage(e, tLater(msg("Failed to load vaults. Please try again.")), tLater),
+			);
 			setStep("enter-code");
 		} finally {
 			setLoading(false);

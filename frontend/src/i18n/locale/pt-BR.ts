@@ -20,6 +20,8 @@ export default {
 		"As alterações não podem ser salvas: sua conta não pode sincronizar neste momento.",
 	"This folder can't be moved right now. Try again shortly.":
 		"Não é possível mover esta pasta agora. Tente novamente em instantes.",
+	"Can't move this folder. A name is already taken at the destination.":
+		"Não é possível mover esta pasta. Um nome já está em uso no destino.",
 	"A note with that name already exists.": "Uma nota com esse nome já existe.",
 	"A folder with that name already exists.": "Uma pasta com esse nome já existe.",
 	"A file with that name already exists.": "Um arquivo com esse nome já existe.",
@@ -260,9 +262,9 @@ export default {
 		"As pastas que ele já tem continuam funcionando. Exclua algumas pastas ou faça um upgrade para adicionar mais.",
 	"You've reached your vault limit": "Você atingiu o limite de cofres",
 	"Upgrade for more vaults.": "Assine para ter mais cofres.",
-	"Attachments are a Pro feature": "Anexos são um recurso da versão Pro",
-	"Upgrade to sync images, PDFs, and other files.":
-		"Assine para sincronizar imagens, PDFs e outros arquivos.",
+	"Attachments are turned off": "Anexos estão desativados",
+	"Images, PDFs, and other files cannot be synced or uploaded on this account.":
+		"Imagens, PDFs e outros arquivos não podem ser sincronizados ou enviados neste conta.",
 	"Attachment storage full": "Armazenamento de anexos cheio",
 	"Upgrade for more storage.": "Atualize para mais espaço de armazenamento.",
 	"File too large": "Arquivo muito grande",
@@ -393,6 +395,7 @@ export default {
 		"Use {action} logo abaixo da seção Plano Atual para reverter o cancelamento.",
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Você está em um período de teste gratuito. O Paddle, nosso processador de pagamentos, não permite alterações de plano durante o período de teste — seu período de teste termina em {date}.",
+	"The count starts again at {time}.": "A contagem recomeça em {time}.",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"Você atingiu o limite de {cap} notas. Novas notas param de sincronizar até que você faça um upgrade ou remova algumas.",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -950,6 +953,8 @@ export default {
 	"Wire transfer": "Transferência bancária",
 	"Korean payment methods": "Métodos de pagamento coreanos",
 	"{prorated} of {total} days": "{prorated} de {total} dias",
+	"This account is suspended. Contact support.":
+		"Esta conta está suspensa. Entre em contato com o suporte.",
 	"Can't remove the last admin.": "Não é possível remover o último administrador.",
 	"Check the invite's label, uses and expiry, then try again.":
 		"Verifique o rótulo, os usos e a validade do convite, e tente novamente.",
@@ -1475,8 +1480,6 @@ export default {
 	"Connection lost.": "Conexão perdida.",
 	"A file with this name and five numbered copies already exist.":
 		"Um arquivo com este nome e cinco cópias numeradas já existe.",
-	"This account is suspended. Contact support.":
-		"Esta conta está suspensa. Entre em contato com o suporte.",
 	"This vault is read-only for this link.": "Este cofre é somente leitura para este link.",
 	"This link expired or was turned off. Ask the assistant for a new one.":
 		"Este link expirou ou foi desativado. Peça ao assistente um novo.",
@@ -1568,7 +1571,6 @@ export default {
 	"Open in new tab": "Abrir em nova aba",
 	Rename: "Renomear",
 	"Move to…": "Mover para…",
-	"Upgrade to view attachments": "Faça upgrade para visualizar anexos",
 	"Missing attachment: {path}": "Anexo ausente: {path}",
 	"Couldn't load {path} (temporarily unavailable)":
 		"Não foi possível carregar {path} (temporariamente indisponível)",
@@ -1609,7 +1611,6 @@ export default {
 	Upload: "Enviar",
 	"You signed out or changed accounts, so the upload stopped.":
 		"Você saiu ou trocou de conta, então o envio foi interrompido.",
-	"Upgrade to upload attachments": "Faça upgrade para enviar anexos",
 	"Free tier: text files only": "Plano gratuito: apenas arquivos de texto",
 	"This file is over your plan's size limit.":
 		"Este arquivo excede o limite de tamanho do seu plano.",

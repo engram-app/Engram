@@ -199,7 +199,12 @@ function rememberRows(vars: object, tree: VaultTree | undefined, ids: readonly s
 // crdt_create's `id_conflict` (`create_failed` on older servers); the REST
 // paths use HTTP 409/404.
 // "file" is a note (the tree's word for it); "attachment" is any other file.
-function renameErrorToast(err: unknown, kind: "file" | "folder" | "attachment", t: Translate) {
+function renameErrorToast(
+	err: unknown,
+	kind: "file" | "folder" | "attachment",
+	t: Translate,
+	moved = false,
+) {
 	if (joinRefused(err, t)) {
 		return;
 	}
@@ -211,7 +216,10 @@ function renameErrorToast(err: unknown, kind: "file" | "folder" | "attachment", 
 	}
 	const conflict = (err instanceof ApiError && err.status === 409) || isNameTaken(err);
 	const gone = err instanceof ApiError && err.status === 404;
-	if (conflict) {
+	if (conflict && moved) {
+		// The clash can be anything inside the folder, not the folder's name.
+		notify.error(t("Can't move this folder. A name is already taken at the destination."));
+	} else if (conflict) {
 		notify.error(
 			{
 				file: t("A note with that name already exists."),
@@ -2549,9 +2557,10 @@ export function useRenameFolder() {
 			// refetch below moves them once the server confirms.
 			return { tree, patched };
 		},
-		onError: (err, _vars, ctx) => {
+		onError: (err, { old_path, new_path }, ctx) => {
 			restoreTree(qc, vaultId, ctx?.tree, ctx?.patched);
-			renameErrorToast(err, "folder", t);
+			// A move reaches this endpoint as a rename into another parent.
+			renameErrorToast(err, "folder", t, folderOf(old_path) !== folderOf(new_path));
 		},
 		onSettled: () => {
 			invalidateVaultTree(qc, vaultId);

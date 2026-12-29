@@ -1,5 +1,6 @@
 import { AccountEndedError } from "@/api/account-work";
 import { ApiError, LimitExceededError } from "@/api/client";
+import { copyFor } from "@/billing/limit-copy";
 import type { Translate } from "@/i18n/translate";
 import type { UIText } from "@/i18n/ui-text";
 
@@ -29,7 +30,8 @@ export function uploadFailure(err: unknown, t: Translate): UploadFailure {
 	if (isLimit(err)) {
 		switch (err.reason) {
 			case "attachments_disabled":
-				return { text: t("Upgrade to upload attachments"), upgradeReason: err.reason };
+				// An override turned them off, so no plan turns them on.
+				return { text: t(copyFor(err.reason).title) };
 			case "attachment_must_be_text":
 				return { text: t("Free tier: text files only"), upgradeReason: err.reason };
 			case "file_too_large":

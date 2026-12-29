@@ -9,7 +9,6 @@ import { ActiveEditorProvider, useActiveEditor } from "../editor/active-editor-c
 import MarkdownReferencePanel from "./markdown-reference-panel";
 
 vi.setConfig({ testTimeout: 20_000 });
-vi.mock("../../billing/use-is-free-tier", () => ({ useIsFreeTier: () => false }));
 
 const GERMAN = {
 	"Claim.": "Behauptung.",

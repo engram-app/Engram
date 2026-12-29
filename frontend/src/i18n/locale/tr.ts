@@ -20,6 +20,8 @@ export default {
 		"Değişiklikler kaydedilemedi: hesabınız şu anda senkronize olamıyor.",
 	"This folder can't be moved right now. Try again shortly.":
 		"Bu klasör şu anda taşınamıyor. Birazdan tekrar deneyin.",
+	"Can't move this folder. A name is already taken at the destination.":
+		"Bu klasörü taşıyamazsınız. Hedefte aynı isim zaten kullanılıyor.",
 	"A note with that name already exists.": "Bu isimde bir not zaten var.",
 	"A folder with that name already exists.": "Bu isimde bir klasör zaten var.",
 	"A file with that name already exists.": "Aynı isimde bir dosya zaten var.",
@@ -250,9 +252,9 @@ export default {
 		"Mevcut klasörler çalışmaya devam eder. Daha fazla eklemek için bazı klasörleri silin veya planınızı yükseltin.",
 	"You've reached your vault limit": "Kasa limitine ulaştınız",
 	"Upgrade for more vaults.": "Daha fazla kasa için yükseltin.",
-	"Attachments are a Pro feature": "Ekler, Pro özelliğidir",
-	"Upgrade to sync images, PDFs, and other files.":
-		"Resimleri, PDF'leri ve diğer dosyaları senkronize etmek için yükseltin.",
+	"Attachments are turned off": "Ekler özelliği devre dışı",
+	"Images, PDFs, and other files cannot be synced or uploaded on this account.":
+		"Resimler, PDF'ler ve diğer dosyalar bu hesapta senkronize edilemez veya yüklenemez.",
 	"Attachment storage full": "Ek depolama alanı doldu",
 	"Upgrade for more storage.": "Daha fazla depolama için yükseltin.",
 	"File too large": "Dosya çok büyük",
@@ -384,6 +386,7 @@ export default {
 		'İptali geri almak için, "Mevcut Plan" bölümünün hemen altındaki {action} seçeneğini kullanın.',
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Ücretsiz bir deneme sürümündesiniz. Paddle, ödeme işlemcimiz, bir abonelik deneme süresi boyunca plan değişikliklerine izin vermiyor; denemeniz {date} tarihinde sona erecek.",
+	"The count starts again at {time}.": "Sayım {time} ile yeniden başlıyor.",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"{cap} notaya ulaştınız. Yeni notlar, yükseltme yapana veya bazılarını silene kadar senkronize olmayacaktır.",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -912,6 +915,8 @@ export default {
 	"Wire transfer": "Havale",
 	"Korean payment methods": "Kore ödeme yöntemleri",
 	"{prorated} of {total} days": "{prorated} / {total} gün",
+	"This account is suspended. Contact support.":
+		"Bu hesap askıya alınmış. Destek ile iletişime geçin.",
 	"Can't remove the last admin.": "Son yöneticiyi kaldıramazsınız.",
 	"Check the invite's label, uses and expiry, then try again.":
 		"Davetin etiketini, kullanımını ve son geçerlilik tarihini kontrol edin, sonra tekrar deneyin.",
@@ -1427,8 +1432,6 @@ export default {
 	"Connection lost.": "Bağlantı kesildi.",
 	"A file with this name and five numbered copies already exist.":
 		"Bu ada sahip ve numaralandırılmış beş kopya zaten mevcut.",
-	"This account is suspended. Contact support.":
-		"Bu hesap askıya alınmış. Destek ile iletişime geçin.",
 	"This vault is read-only for this link.": "Bu kasa, bu bağlantı için yalnızca okunabilir.",
 	"This link expired or was turned off. Ask the assistant for a new one.":
 		"Bu bağlantı süresi doldu veya kapatıldı. Yeni bir bağlantı için asistana sorun.",
@@ -1510,7 +1513,6 @@ export default {
 	"Open in new tab": "Yeni sekmede aç",
 	Rename: "Yeniden adlandır",
 	"Move to…": "Şuna taşı:",
-	"Upgrade to view attachments": "Ekleri görmek için yükseltin",
 	"Missing attachment: {path}": "Eksik ek: {path}",
 	"Couldn't load {path} (temporarily unavailable)":
 		"{path} yüklenemedi (geçici olarak kullanılamıyor)",
@@ -1550,7 +1552,6 @@ export default {
 	Upload: "Yükle",
 	"You signed out or changed accounts, so the upload stopped.":
 		"Oturumu kapattınız veya hesap değiştirdiniz, bu yüzden yükleme durduruldu.",
-	"Upgrade to upload attachments": "Ek yüklemek için yükseltin",
 	"Free tier: text files only": "Ücretsiz sürüm: sadece metin dosyaları",
 	"This file is over your plan's size limit.": "Bu dosya, aboneliğinizin boyut sınırını aşıyor.",
 	"Your storage is full.": "Depolama alanınız dolu.",

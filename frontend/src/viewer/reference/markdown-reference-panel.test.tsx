@@ -25,11 +25,6 @@ import { SYNTAX_ENTRIES } from "./markdown-syntax";
 // become a callout.
 vi.setConfig({ testTimeout: 20_000 });
 
-// The real NoteView renders the previews (that is the point of this panel), but
-// its free-tier attachment gate needs billing + query context this harness has
-// no business standing up.
-vi.mock("../../billing/use-is-free-tier", () => ({ useIsFreeTier: () => false }));
-
 // jsdom neither maps <details> to role="group" nor hides collapsed content, so
 // sections are located structurally.
 function section(name: string): HTMLDetailsElement {

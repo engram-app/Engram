@@ -20,6 +20,8 @@ export default {
 		"Änderungen können nicht gespeichert werden: Dein Konto kann derzeit nicht synchronisiert werden.",
 	"This folder can't be moved right now. Try again shortly.":
 		"Dieser Ordner kann gerade nicht verschoben werden. Versuche es gleich noch einmal.",
+	"Can't move this folder. A name is already taken at the destination.":
+		"Dieser Ordner kann nicht verschoben werden. Ein Name ist bereits am Zielort vergeben.",
 	"A note with that name already exists.": "Eine Notiz mit diesem Namen existiert bereits.",
 	"A folder with that name already exists.": "Ein Ordner mit diesem Namen existiert bereits.",
 	"A file with that name already exists.": "Eine Datei mit diesem Namen existiert bereits.",
@@ -260,9 +262,9 @@ export default {
 		"Bereits vorhandene Ordner funktionieren weiter. Lösche einige Ordner oder führe ein Upgrade durch, um weitere hinzuzufügen.",
 	"You've reached your vault limit": "Du hast dein Vault-Limit erreicht",
 	"Upgrade for more vaults.": "Upgrade für mehr Vaults.",
-	"Attachments are a Pro feature": "Anhänge sind eine Pro-Funktion",
-	"Upgrade to sync images, PDFs, and other files.":
-		"Upgrade, um Bilder, PDFs und andere Dateien zu synchronisieren.",
+	"Attachments are turned off": "Anhänge sind deaktiviert",
+	"Images, PDFs, and other files cannot be synced or uploaded on this account.":
+		"Bilder, PDFs und andere Dateien können in diesem Konto nicht synchronisiert oder hochgeladen werden.",
 	"Attachment storage full": "Speicherplatz für Anhänge voll",
 	"Upgrade for more storage.": "Upgrade für mehr Speicherplatz.",
 	"File too large": "Datei zu groß",
@@ -393,6 +395,7 @@ export default {
 		'Verwende {action} direkt unter dem Abschnitt "Aktueller Plan", um die Kündigung rückgängig zu machen.',
 	"You're on a free trial. Paddle, our payment processor, doesn't allow plan changes while a subscription is in trial — your trial converts on {date}.":
 		"Du bist in einer kostenlosen Testphase. Paddle, unser Zahlungsdienstleister, erlaubt keine Änderungen des Abonnements während der Testphase – deine Testphase endet am {date}.",
+	"The count starts again at {time}.": "Die Anzahl beginnt wieder bei {time}.",
 	"You have reached your {cap} notes. New notes stop syncing until you upgrade or remove some.":
 		"Du hast dein Limit von {cap} Notizen erreicht. Neue Notizen werden nicht mehr synchronisiert, bis du ein Upgrade kaufst oder einige löschst.",
 	"You have used {percent}% of your {cap} notes. At {cap}, new notes stop syncing until you upgrade or remove some.":
@@ -930,6 +933,8 @@ export default {
 	"Wire transfer": "Überweisung",
 	"Korean payment methods": "Koreanische Zahlungsmethoden",
 	"{prorated} of {total} days": "{prorated} von {total} Tagen",
+	"This account is suspended. Contact support.":
+		"Dieses Konto ist gesperrt. Kontaktiere den Support.",
 	"Can't remove the last admin.": "Letzten Administrator nicht entfernen.",
 	"Check the invite's label, uses and expiry, then try again.":
 		"Überprüfe die Bezeichnung, die Nutzung und das Ablaufdatum der Einladung und versuche es erneut.",
@@ -1459,8 +1464,6 @@ export default {
 	"Connection lost.": "Verbindung verloren.",
 	"A file with this name and five numbered copies already exist.":
 		"Eine Datei mit diesem Namen und fünf nummerierten Kopien existiert bereits.",
-	"This account is suspended. Contact support.":
-		"Dieses Konto ist gesperrt. Kontaktiere den Support.",
 	"This vault is read-only for this link.": "Dieser Vault ist für diesen Link schreibgeschützt.",
 	"This link expired or was turned off. Ask the assistant for a new one.":
 		"Dieser Link ist abgelaufen oder wurde deaktiviert. Frage den Assistenten nach einem neuen Link.",
@@ -1542,7 +1545,6 @@ export default {
 	"Open in new tab": "In neuem Tab öffnen",
 	Rename: "Umbenennen",
 	"Move to…": "Verschieben nach…",
-	"Upgrade to view attachments": "Upgrade, um Anhänge anzuzeigen",
 	"Missing attachment: {path}": "Fehlende Datei: {path}",
 	"Couldn't load {path} (temporarily unavailable)":
 		"Konnte {path} nicht laden (vorübergehend nicht verfügbar)",
@@ -1583,7 +1585,6 @@ export default {
 	Upload: "Hochladen",
 	"You signed out or changed accounts, so the upload stopped.":
 		"Du hast dich abgemeldet oder das Konto gewechselt, daher wurde der Upload gestoppt.",
-	"Upgrade to upload attachments": "Upgrade, um Anhänge hochzuladen",
 	"Free tier: text files only": "Kostenlose Version: Nur Textdateien",
 	"This file is over your plan's size limit.":
 		"Diese Datei überschreitet das Größenlimit deines Abos.",

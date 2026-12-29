@@ -7,6 +7,7 @@ import type { MsgKey, UIText } from "@/i18n/ui-text";
 // API error codes (the `error` field) worth their own sentence. The server writes
 // English, so its text is never shown: an unlisted code gets the caller's fallback.
 const BY_CODE: Record<string, MsgKey> = {
+	account_suspended: msg("This account is suspended. Contact support."),
 	last_admin: msg("Can't remove the last admin."),
 	invalid_invite: msg("Check the invite's label, uses and expiry, then try again."),
 	invalid_password: msg("Incorrect password."),
