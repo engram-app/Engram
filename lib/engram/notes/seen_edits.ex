@@ -4,22 +4,22 @@ defmodule Engram.Notes.SeenEdits do
   (#3478).
 
   A save without a `base_hash` does not say which text its writer had. Reads
-  serve the stored snapshot plus the log, so the writer had the text of the
-  log up to some row. `count/3` finds the newest such row the saved body shows
-  every change of. The save is then a change FROM that text: taken as a change
-  from the snapshot, the waiting edits it holds go into the note twice.
+  serve the stored snapshot plus the log, so the writer had the text of the log
+  up to some row. `count/3` finds a row whose text the saved body still agrees
+  with at every change made so far. The save is then a change FROM that text:
+  taken as a change from the snapshot, the waiting edits it holds go in twice.
 
-  A row counts only when the saved body shows all changes up to it, so the
-  merge never drops waiting text that the save does not hold: in doubt the
-  answer is an older row (0 = the snapshot), and the edits after it stay in the
-  note beside the save, as they always did.
+  The one rule: the body is that row's text, or each change lies whole in the
+  start or the end the two have in common. So a save that edits one region is
+  recognised, and one that edits both sides of a waiting edit is not (0 = the
+  snapshot): that edit then goes in beside the save's own copy. Only a
+  `base_hash` settles that.
 
-  A change is seen when either
-    * the saved body equals the row's text from the start of the note past the
-      change, or from the change to the end of the note, or
-    * the saved body shows it, by itself when it is long enough and else next
-      to its own surroundings, and the snapshot's text does not (a repeated
-      line is no sign).
+  What holds for every save:
+    * Waiting text the save does not hold is never deleted. A row counts only
+      when the body holds all text added up to it, and later rows merge beside
+      the save.
+    * A save counted as holding every row lands exactly as sent.
 
   Bodies are compared with LF line ends, as the merge compares them. The scans
   are `:binary` BIFs, so there is no byte loop to move to the native code.
@@ -31,23 +31,11 @@ defmodule Engram.Notes.SeenEdits do
   # last few; the older ones are searched by halves.
   @one_by_one 8
 
-  # Bytes of text around a change that must match too. The short one is for an
-  # edit in a line that the save also changed near by.
-  @contexts [32, 8]
-
-  # An added text this long (bytes) is known by itself, wherever it stands.
-  @telling 8
-
-  # How far from its place a change is looked for, in bytes: bounds the scan of
-  # a big note with many changes.
-  @reach 65_536
-
   @type change :: %{
           at: non_neg_integer(),
           was_at: non_neg_integer(),
           ins: binary(),
-          del: binary(),
-          kept: {non_neg_integer(), non_neg_integer()}
+          del: binary()
         }
 
   @doc """
@@ -58,7 +46,7 @@ defmodule Engram.Notes.SeenEdits do
   def count(state, updates, body) do
     body = LineEndings.to_lf(body)
     total = length(updates)
-    seen? = fn n -> seen?(state, Enum.take(updates, n), body) end
+    seen? = fn n -> seen?(state, Enum.take(updates, n), body, n == total) end
     oldest = max(total - @one_by_one, 0)
 
     Enum.find(total..oldest//-1, seen?) || search(seen?, 0, oldest)
@@ -73,10 +61,10 @@ defmodule Engram.Notes.SeenEdits do
     if seen?.(mid), do: search(seen?, mid, high), else: search(seen?, low, mid)
   end
 
-  defp seen?(state, updates, body) do
+  defp seen?(state, updates, body, all?) do
     case changes(state, updates) do
       {:ok, before, now, changes} ->
-        body == now or Enum.all?(changes, &change_seen?(&1, before, now, body))
+        body == now or in_common?(changes, before, now, body, all?)
 
       :error ->
         false
@@ -90,7 +78,7 @@ defmodule Engram.Notes.SeenEdits do
          {:ok, delta} <- CrdtBridge.body_delta(doc, updates),
          {:ok, pieces} <- pieces(delta, utf16(before), []) do
       {before, now, changes} = Enum.reduce(pieces, {"", "", []}, &place/2)
-      {:ok, before, now, with_kept(changes, byte_size(now), [])}
+      {:ok, before, now, Enum.reverse(changes)}
     else
       _ -> :error
     end
@@ -137,8 +125,7 @@ defmodule Engram.Notes.SeenEdits do
           {last, older}
 
         _ ->
-          {%{at: byte_size(now), was_at: byte_size(before), ins: "", del: "", kept: {0, 0}},
-           changes}
+          {%{at: byte_size(now), was_at: byte_size(before), ins: "", del: ""}, changes}
       end
 
     case kind do
@@ -147,58 +134,42 @@ defmodule Engram.Notes.SeenEdits do
     end
   end
 
-  # How much text next to each change was left alone, on both sides. Takes the
-  # changes last to first, gives them first to last.
-  defp with_kept([], _until, done), do: done
+  # Each change is whole in the common start or, from some change on, the common
+  # end. Those two may overlap in a shorter body, so the last change of the start
+  # must also end in the body before the first one of the end begins.
+  defp in_common?(changes, before, now, body, all?) do
+    size = byte_size(now)
+    start = :binary.longest_common_prefix([now, body])
+    stop = size - common_end(now, body, start, all?)
 
-  defp with_kept([change | older], until, done) do
-    from =
-      case older do
-        [%{at: at, ins: ins} | _] -> at + byte_size(ins)
-        [] -> 0
+    spans =
+      for change <- changes, change = trim(change), change.ins != "" or change.del != "" do
+        {left, right} = slack(change, before, now)
+        margin = margin(change, all?)
+        until = change.at + byte_size(change.ins)
+        {change.at, until, change.at - left - margin >= stop, until + right + margin <= start}
       end
 
-    kept = {change.at - from, until - change.at - byte_size(change.ins)}
-    with_kept(older, change.at, [%{change | kept: kept} | done])
+    {first, rest} = Enum.split_while(spans, &elem(&1, 3))
+    Enum.all?(rest, &elem(&1, 2)) and in_order?(List.last(first), rest, byte_size(body) - size)
   end
 
-  defp change_seen?(change, before, now, body) do
-    change = trim(change)
-
-    (change.ins == "" and change.del == "") or in_place?(change, before, now, body) or
-      change |> places(before, now) |> Enum.any?(&in_context?(&1, before, now, body))
+  # With rows still to merge, the end is what the merge's own diff keeps: it
+  # takes the start first (`CrdtBridge.diff_into_text/3`), and would delete the
+  # rest.
+  defp common_end(now, body, start, all?) do
+    common = :binary.longest_common_suffix([now, body])
+    if all?, do: common, else: min(common, min(byte_size(now), byte_size(body)) - start)
   end
 
-  # An added "tail\n" among other lines is logged as "ail\nt" when the next line
-  # starts with a "t" too (a cut line the same way). The save may have changed
-  # that next line, so the change is also looked for where it could be instead:
-  # as far left and right as it goes, and at a line start.
-  defp places(%{ins: ins, del: del} = change, _before, _now) when ins != "" and del != "",
-    do: [change]
+  # A byte more must agree next to a deletion, which leaves no text to compare,
+  # and next to any change when later rows may go on where it ends: else
+  # "foo" would hold the first letter of a waiting "far", and split the word.
+  defp margin(%{ins: ins}, true) when ins != "", do: 0
+  defp margin(_change, _all?), do: 1
 
-  defp places(change, before, now) do
-    # Only over text that no other change touched: there both texts are the same.
-    {left, right} = slack(change, before, now)
-    left = min(left, elem(change.kept, 0))
-    right = min(right, elem(change.kept, 1))
-    {text, at} = if change.del == "", do: {now, change.at}, else: {before, change.was_at}
-
-    line =
-      case text |> binary_part(at - left, left + right) |> :binary.matches("\n") do
-        [] -> []
-        found -> [elem(List.last(found), 0) + 1 - left]
-      end
-
-    for by <- Enum.uniq([0, -left, right | line]) do
-      %{
-        change
-        | at: change.at + by,
-          was_at: change.was_at + by,
-          ins: binary_part(now, change.at + by, byte_size(change.ins)),
-          del: binary_part(before, change.was_at + by, byte_size(change.del))
-      }
-    end
-  end
+  defp in_order?({_, until, _, _}, [{at, _, _, _} | _], shift), do: until <= at + shift
+  defp in_order?(_last, _rest, _shift), do: true
 
   # What the edit took out and put back is no change.
   defp trim(%{ins: ins, del: del} = change) do
@@ -207,10 +178,7 @@ defmodule Engram.Notes.SeenEdits do
     del = drop(del, head)
     tail = :binary.longest_common_suffix([ins, del])
 
-    {left, right} = change.kept
-
     %{
-      kept: {left + head, right + tail},
       at: change.at + head,
       was_at: change.was_at + head,
       ins: binary_part(ins, 0, byte_size(ins) - tail),
@@ -218,18 +186,8 @@ defmodule Engram.Notes.SeenEdits do
     }
   end
 
-  # `body` equals `now` from one end past the change. A change among like text
-  # ("bb" to "bbb") could sit anywhere in it, so all of that must be equal, and
-  # one byte more.
-  defp in_place?(change, before, now, body) do
-    {left, right} = slack(change, before, now)
-    from = max(change.at - left - 1, 0)
-    until = min(change.at + byte_size(change.ins) + right + 1, byte_size(now))
-
-    until <= :binary.longest_common_prefix([now, body]) or
-      from >= byte_size(now) - :binary.longest_common_suffix([now, body])
-  end
-
+  # A change among like text ("bb" to "bbb") could sit anywhere in it, so the
+  # body must agree on all of that.
   defp slack(%{del: "", ins: ins, at: at}, _before, now), do: slide(now, at, byte_size(ins))
 
   defp slack(%{ins: "", del: del, was_at: at}, before, _now),
@@ -243,107 +201,6 @@ defmodule Engram.Notes.SeenEdits do
      :binary.longest_common_prefix([drop(text, at), drop(text, at + size)])}
   end
 
-  # A deletion is seen when the saved body shows its two sides joined, or shows
-  # neither end of the deleted text where that was.
-  defp in_context?(%{ins: "", del: del} = change, before, now, body) do
-    size = Enum.min(@contexts)
-    {left, right} = around(now, change, size)
-    saved = near(body, change.at, byte_size(body) - byte_size(now))
-
-    joined? =
-      Enum.any?(@contexts, fn size ->
-        {left, right} = around(now, change, size)
-
-        left != "" and right != "" and shows?(saved, left <> right) and
-          not shows?(old(before, change, body), left <> right)
-      end)
-
-    joined? or
-      not (shows?(saved, left <> head(del, size)) or shows?(saved, last(del, size) <> right))
-  end
-
-  defp in_context?(%{ins: ins} = change, before, now, body) do
-    saved = near(body, change.at, byte_size(body) - byte_size(now))
-    old = old(before, change, body)
-
-    (byte_size(ins) >= @telling and covers?(saved, ins) and not covers?(old, ins)) or
-      Enum.any?(@contexts, fn size ->
-        around = around(now, change, size)
-
-        Enum.any?(saved, &holds?(&1, ins, around)) and
-          not Enum.any?(old, &holds?(&1, ins, around))
-      end)
-  end
-
-  defp around(now, %{at: at, ins: ins}, size),
-    do: {last(head(now, at), size), head(drop(now, at + byte_size(ins)), size)}
-
-  # The parts of `text` where the place `at` may be now: a save that changed the
-  # text by `shift` bytes did so after it or before it. `{part, first?, last?}`:
-  # whether the part reaches the start and the end of the text.
-  defp near(text, at, shift, reach \\ @reach) do
-    size = byte_size(text)
-
-    [at, at + shift]
-    |> Enum.map(&{clamp(&1 - reach, size), clamp(&1 + reach, size)})
-    |> Enum.uniq()
-    |> Enum.map(fn {from, to} -> {binary_part(text, from, to - from), from == 0, to == size} end)
-  end
-
-  # Wider than the saved body's, so a repeat found there is found here too.
-  defp old(before, change, body),
-    do: near(before, change.was_at, byte_size(body) - byte_size(before), 2 * @reach)
-
-  defp clamp(at, size), do: at |> max(0) |> min(size)
-
-  defp shows?(parts, wanted),
-    do: Enum.any?(parts, fn {text, _, _} -> :binary.match(text, wanted) != :nomatch end)
-
-  # All of `ins` is in one part, in order, in pieces of `@telling` bytes or more
-  # (the last one may be shorter): a long addition the save changed in places.
-  defp covers?(parts, ins), do: Enum.any?(parts, fn {text, _, _} -> in_pieces?(text, ins) end)
-
-  defp in_pieces?(_text, ""), do: true
-
-  defp in_pieces?(text, ins) do
-    case :binary.match(text, head(ins, @telling)) do
-      :nomatch ->
-        false
-
-      {at, _size} ->
-        text = drop(text, at)
-        size = :binary.longest_common_prefix([text, ins])
-        in_pieces?(drop(text, size), drop(ins, size))
-    end
-  end
-
-  # All of `ins` is in the part: after `left`, before `right`, or split between
-  # them with something new in the middle.
-  defp holds?({text, first?, last?}, ins, {left, right}) do
-    size = byte_size(ins)
-    starts = if left == "", do: if(first?, do: [0], else: []), else: ends_of(text, left)
-
-    stops =
-      if right == "", do: if(last?, do: [byte_size(text)], else: []), else: starts_of(text, right)
-
-    {start, front} = best(starts, &:binary.longest_common_prefix([drop(text, &1), ins]))
-    {stop, back} = best(stops, &:binary.longest_common_suffix([head(text, &1), ins]))
-
-    front == size or back == size or
-      (front + back >= size and start + front <= stop - back)
-  end
-
-  defp best(places, length_at),
-    do: places |> Enum.map(&{&1, length_at.(&1)}) |> Enum.max_by(&elem(&1, 1), fn -> {0, 0} end)
-
-  defp ends_of(text, left), do: for({at, size} <- :binary.matches(text, left), do: at + size)
-  defp starts_of(text, right), do: for({at, _size} <- :binary.matches(text, right), do: at)
-
-  defp head(text, size), do: binary_part(text, 0, min(size, byte_size(text)))
+  defp head(text, size), do: binary_part(text, 0, size)
   defp drop(text, size), do: binary_part(text, size, byte_size(text) - size)
-
-  defp last(text, size) do
-    size = min(size, byte_size(text))
-    binary_part(text, byte_size(text) - size, size)
-  end
 end

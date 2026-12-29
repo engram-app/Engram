@@ -218,9 +218,17 @@ Cause: such a save was taken as a change from the stored snapshot, and then
 applied to snapshot + update log. Reads serve the log's edits, so the saved text
 held them already, and the diff added them again beside the log's own copy.
 
-Now `Engram.Notes.SeenEdits` finds the newest log row whose changes the saved
-text all shows, and the save is a change from that text. An edit the saved text
-does not show stays in the note, once (`save_without_base_test.exs`).
+Now `Engram.Notes.SeenEdits` finds the newest log row it can tell the save
+holds, and the save is a change from that row's text. One rule: the saved body is
+that text, or every change up to the row lies whole in the start or the end the
+two have in common. Waiting text the save does not hold is never deleted.
 
-Still a guess: a save that deliberately removed a waiting edit looks the same as
-one that never saw it, so the edit stays. Only `base_hash` settles that.
+Not covered, so still doubled or mixed as before:
+
+- edits on both sides of a waiting edit in one save;
+- text added inside a waiting passage, or part of that passage removed;
+- text put exactly where a waiting row cut some.
+
+A save that removed a waiting edit on purpose looks the same as one that never
+saw it, so the edit stays. Only `base_hash` settles these; the plugin is to send
+it. Do not add text matching here to guess them.

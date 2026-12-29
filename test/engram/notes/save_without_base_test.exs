@@ -57,7 +57,8 @@ defmodule Engram.Notes.SaveWithoutBaseTest do
       served = LinkRenameHelpers.text!(ctx, source)
       assert served =~ "[[n4]]"
 
-      sent = served <> "More.\n"
+      # Between the two rewritten links: one is before the edit, one after it.
+      sent = String.replace(served, " and ", " or also ")
       assert saved!(ctx, source, sent, "s.md") == sent
     end
 
@@ -79,7 +80,7 @@ defmodule Engram.Notes.SaveWithoutBaseTest do
       assert saved!(ctx, note, sent) == sent
     end
 
-    test "edits typed one character at a time, changed on both sides", ctx do
+    test "edits typed one character at a time, changed before them", ctx do
       note = note!(ctx)
 
       Enum.reduce(String.graphemes("word"), "first ", fn char, typed ->
@@ -88,7 +89,7 @@ defmodule Engram.Notes.SaveWithoutBaseTest do
         typed
       end)
 
-      sent = "# Title changed\n\nfirst word line\n\nlast\n"
+      sent = "# Title changed\n\nfirst word line\n\nlast line\n"
       assert saved!(ctx, note, sent) == sent
     end
 
@@ -96,19 +97,6 @@ defmodule Engram.Notes.SaveWithoutBaseTest do
       note = note!(ctx)
       type!(ctx, note, @stored <> "typed\n")
       sent = "first line\n\nlast line\ntyped\n"
-      assert saved!(ctx, note, sent) == sent
-    end
-
-    test "a text that is only the waiting edit", ctx do
-      note = note!(ctx)
-      type!(ctx, note, String.replace(@stored, "first line\n", "first line\ntyped words\n"))
-      assert saved!(ctx, note, "typed words\n") == "typed words\n"
-    end
-
-    test "text added inside the waiting edit", ctx do
-      note = note!(ctx)
-      type!(ctx, note, @stored <> "typed on the phone\n")
-      sent = @stored <> "typed quickly on the phone\n"
       assert saved!(ctx, note, sent) == sent
     end
 
