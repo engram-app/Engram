@@ -8,6 +8,7 @@ import {
 import {
 	discardRetriedFailure,
 	isBusyRetriedByClient,
+	LimitExceededError,
 	noteEarlierAttempts,
 	type QueryAttempt,
 	runInQueryAttempt,
@@ -28,8 +29,10 @@ const queryClient = new QueryClient({
 		queries: {
 			staleTime: 30_000,
 			// One retry, except a 429 the api client already waited out and
-			// resent: retrying it here too would stack the two layers.
-			retry: (failureCount, error) => failureCount < 1 && !isBusyRetriedByClient(error),
+			// resent (retrying it here too would stack the two layers), and a
+			// plan limit, which asking again cannot lift.
+			retry: (failureCount, error) =>
+				failureCount < 1 && !isBusyRetriedByClient(error) && !(error instanceof LimitExceededError),
 			// Runs every queryFn attempt inside a QueryAttempt (client.ts), so a
 			// retried attempt's request failures are dropped however the queryFn
 			// combined or wrapped them. React Query's own hook for wrapping the

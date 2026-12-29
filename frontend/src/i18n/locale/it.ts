@@ -255,7 +255,7 @@ export default {
 	"This vault is at its folder limit": "Questo vault ha raggiunto il limite di cartelle",
 	"Folders it already has keep working. Delete some folders or upgrade to add more.":
 		"Le cartelle già presenti continuano a funzionare. Elimina alcune cartelle o passa a un piano superiore per aggiungerne altre.",
-	"Free includes 1 vault": "Gratuito include 1 vault",
+	"You've reached your vault limit": "Hai raggiunto il limite di vault",
 	"Upgrade for more vaults.": "Aggiorna per avere più vault.",
 	"Attachments are a Pro feature": "Gli allegati sono una funzionalità Pro",
 	"Upgrade to sync images, PDFs, and other files.":
@@ -875,8 +875,8 @@ export default {
 	To: "A",
 	"Clear filters": "Cancella i filtri",
 	"Searching…": "Ricerca in corso…",
-	"Search failed: {message}": "Ricerca fallita: {message}",
 	'No results for "{term}"': 'Nessun risultato per "{term}"',
+	"Search failed: {message}": "Ricerca fallita: {message}",
 	Recent: "Recenti",
 	"Any time": "Qualsiasi momento",
 	"7 days": "7 giorni",
@@ -1424,8 +1424,7 @@ export default {
 	"Restoring would exceed your vault limit. Upgrade or delete another vault first.":
 		"Il ripristino supererebbe il limite della tua vault. Aggiorna o elimina un'altra vault prima.",
 	"Vault restored": "Vault ripristinata",
-	"Could not restore (vault limit reached?)":
-		"Impossibile ripristinare (limite di vault raggiunto?)",
+	"Could not restore the vault": "Impossibile ripristinare il vault",
 	Restore: "Ripristina",
 	"Permanently delete {name}": "Elimina definitivamente {name}",
 	'Permanently delete "{name}"? This cannot be undone.':

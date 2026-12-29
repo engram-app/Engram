@@ -242,7 +242,7 @@ export default {
 	"This vault is at its folder limit": "Vault ini sudah mencapai batas folder",
 	"Folders it already has keep working. Delete some folders or upgrade to add more.":
 		"Folder yang sudah ada tetap berfungsi. Hapus beberapa folder atau tingkatkan paket untuk menambah lagi.",
-	"Free includes 1 vault": "Gratis termasuk 1 vault",
+	"You've reached your vault limit": "Anda telah mencapai batas vault",
 	"Upgrade for more vaults.": "Tingkatkan untuk lebih banyak vault.",
 	"Attachments are a Pro feature": "Lampiran adalah fitur Pro",
 	"Upgrade to sync images, PDFs, and other files.":
@@ -837,8 +837,8 @@ export default {
 	To: "Ke",
 	"Clear filters": "Hapus filter",
 	"Searching…": "Mencari…",
-	"Search failed: {message}": "Pencarian gagal: {message}",
 	'No results for "{term}"': 'Tidak ada hasil untuk "{term}"',
+	"Search failed: {message}": "Pencarian gagal: {message}",
 	Recent: "Terbaru",
 	"Any time": "Kapan saja",
 	"7 days": "7 hari",
@@ -1366,7 +1366,7 @@ export default {
 	"Restoring would exceed your vault limit. Upgrade or delete another vault first.":
 		"Memulihkan akan melebihi batas vault Anda. Tingkatkan atau hapus vault lain terlebih dahulu.",
 	"Vault restored": "Vault telah dipulihkan",
-	"Could not restore (vault limit reached?)": "Tidak dapat memulihkan (batas vault tercapai?)",
+	"Could not restore the vault": "Tidak dapat memulihkan vault",
 	Restore: "Pulihkan",
 	"Permanently delete {name}": "Hapus {name} secara permanen",
 	'Permanently delete "{name}"? This cannot be undone.':

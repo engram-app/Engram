@@ -258,7 +258,7 @@ export default {
 	"This vault is at its folder limit": "Tento trezor dosáhl limitu složek",
 	"Folders it already has keep working. Delete some folders or upgrade to add more.":
 		"Složky, které už obsahuje, fungují dál. Chcete-li přidat další, smažte některé složky nebo upgradujte.",
-	"Free includes 1 vault": "Bezplatná verze zahrnuje 1 trezor",
+	"You've reached your vault limit": "Dosáhli jste limitu pro váš trezor",
 	"Upgrade for more vaults.": "Upgradujte pro více trezorů.",
 	"Attachments are a Pro feature": "Přílohy jsou funkce Pro",
 	"Upgrade to sync images, PDFs, and other files.":
@@ -899,8 +899,8 @@ export default {
 	To: "Do",
 	"Clear filters": "Vymazat filtry",
 	"Searching…": "Probíhá vyhledávání…",
-	"Search failed: {message}": "Vyhledávání selhalo: {message}",
 	'No results for "{term}"': 'Žádné výsledky pro "{term}"',
+	"Search failed: {message}": "Vyhledávání selhalo: {message}",
 	Recent: "Nedávno",
 	"Any time": "Kdykoli",
 	"7 days": "7 dní",
@@ -1462,7 +1462,7 @@ export default {
 	"Restoring would exceed your vault limit. Upgrade or delete another vault first.":
 		"Obnova by překročila limit vašeho trezoru. Nejdříve upgradujte nebo odstraňte jiný trezor.",
 	"Vault restored": "Trezor obnoven",
-	"Could not restore (vault limit reached?)": "Nelze obnovit (dosaženo limitu trezorů?)",
+	"Could not restore the vault": "Nelze obnovit trezor",
 	Restore: "Obnovit",
 	"Permanently delete {name}": "Trvale smazat {name}",
 	'Permanently delete "{name}"? This cannot be undone.':

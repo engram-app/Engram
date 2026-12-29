@@ -11,7 +11,7 @@ const TABLE: Record<LimitReason, LimitCopy> = {
 		body: msg("Folders it already has keep working. Delete some folders or upgrade to add more."),
 	},
 	vaults_cap_exceeded: {
-		title: msg("Free includes 1 vault"),
+		title: msg("You've reached your vault limit"),
 		body: msg("Upgrade for more vaults."),
 	},
 	attachments_disabled: {

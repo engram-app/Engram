@@ -257,7 +257,7 @@ export default {
 	"This vault is at its folder limit": "Ten sejf osiągnął limit folderów",
 	"Folders it already has keep working. Delete some folders or upgrade to add more.":
 		"Istniejące foldery nadal działają. Aby dodać kolejne, usuń część folderów lub przejdź na wyższy plan.",
-	"Free includes 1 vault": "W wersji darmowej masz 1 sejf",
+	"You've reached your vault limit": "Osiągnąłeś limit sejfów",
 	"Upgrade for more vaults.": "Zaktualizuj, aby mieć więcej sejfów.",
 	"Attachments are a Pro feature": "Załączniki to funkcja dla Pro",
 	"Upgrade to sync images, PDFs, and other files.":
@@ -897,8 +897,8 @@ export default {
 	To: "Do",
 	"Clear filters": "Wyczyść filtry",
 	"Searching…": "Wyszukiwanie…",
-	"Search failed: {message}": "Wyszukiwanie nie powiodło się: {message}",
 	'No results for "{term}"': 'Brak wyników dla "{term}"',
+	"Search failed: {message}": "Wyszukiwanie nie powiodło się: {message}",
 	Recent: "Ostatnie",
 	"Any time": "W dowolnym momencie",
 	"7 days": "7 dni",
@@ -1463,7 +1463,7 @@ export default {
 	"Restoring would exceed your vault limit. Upgrade or delete another vault first.":
 		"Przywrócenie przekroczy limit twojego sejfu. Najpierw zaktualizuj plan lub usuń inny sejf.",
 	"Vault restored": "Sejf przywrócony",
-	"Could not restore (vault limit reached?)": "Nie udało się przywrócić (osiągnięto limit sejfów?)",
+	"Could not restore the vault": "Nie udało się przywrócić sejfu",
 	Restore: "Przywróć",
 	"Permanently delete {name}": "Trwale usuń {name}",
 	'Permanently delete "{name}"? This cannot be undone.':

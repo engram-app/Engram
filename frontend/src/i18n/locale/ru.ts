@@ -262,7 +262,7 @@ export default {
 	"This vault is at its folder limit": "В этом хранилище достигнут лимит папок",
 	"Folders it already has keep working. Delete some folders or upgrade to add more.":
 		"Существующие папки продолжают работать. Чтобы добавить новые, удалите часть папок или перейдите на более высокий тариф.",
-	"Free includes 1 vault": "Бесплатная версия включает 1 хранилище",
+	"You've reached your vault limit": "Вы достигли лимита хранилищ",
 	"Upgrade for more vaults.": "Обновите подписку, чтобы получить больше хранилищ.",
 	"Attachments are a Pro feature": "Вложения – функция Pro",
 	"Upgrade to sync images, PDFs, and other files.":
@@ -910,8 +910,8 @@ export default {
 	To: "До",
 	"Clear filters": "Очистить фильтры",
 	"Searching…": "Поиск…",
-	"Search failed: {message}": "Поиск не удался: {message}",
 	'No results for "{term}"': 'Нет результатов для "{term}"',
+	"Search failed: {message}": "Поиск не удался: {message}",
 	Recent: "Недавние",
 	"Any time": "Всегда",
 	"7 days": "7 дней",
@@ -1483,7 +1483,7 @@ export default {
 	"Restoring would exceed your vault limit. Upgrade or delete another vault first.":
 		"Восстановление превысит лимит вашего хранилища. Обновите подписку или удалите другое хранилище.",
 	"Vault restored": "Хранилище восстановлено",
-	"Could not restore (vault limit reached?)": "Не удалось восстановить (превышен лимит хранилища?)",
+	"Could not restore the vault": "Не удалось восстановить хранилище",
 	Restore: "Восстановить",
 	"Permanently delete {name}": "Окончательно удалить {name}",
 	'Permanently delete "{name}"? This cannot be undone.':

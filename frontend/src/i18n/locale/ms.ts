@@ -245,7 +245,7 @@ export default {
 	"This vault is at its folder limit": "Peti nota ini telah mencapai had folder",
 	"Folders it already has keep working. Delete some folders or upgrade to add more.":
 		"Folder sedia ada terus berfungsi. Padam beberapa folder atau naik taraf untuk menambah lagi.",
-	"Free includes 1 vault": "Versi percuma termasuk 1 peti nota",
+	"You've reached your vault limit": "Anda telah mencapai had peti nota anda",
 	"Upgrade for more vaults.": "Tingkatkan untuk lebih banyak peti nota.",
 	"Attachments are a Pro feature": "Lampiran adalah ciri Pro",
 	"Upgrade to sync images, PDFs, and other files.":
@@ -839,8 +839,8 @@ export default {
 	To: "Ke",
 	"Clear filters": "Kosongkan penapis",
 	"Searching…": "Mencari…",
-	"Search failed: {message}": "Pencarian gagal: {message}",
 	'No results for "{term}"': 'Tiada hasil untuk "{term}"',
+	"Search failed: {message}": "Pencarian gagal: {message}",
 	Recent: "Terkini",
 	"Any time": "Sebarang masa",
 	"7 days": "7 hari",
@@ -1371,8 +1371,7 @@ export default {
 	"Restoring would exceed your vault limit. Upgrade or delete another vault first.":
 		"Memulihkan akan melebihi had peti nota anda. Tingkatkan atau padam peti nota lain terlebih dahulu.",
 	"Vault restored": "Peti nota dipulihkan",
-	"Could not restore (vault limit reached?)":
-		"Tidak dapat memulihkan (had peti nota telah dicapai?)",
+	"Could not restore the vault": "Tidak dapat memulihkan peti nota",
 	Restore: "Pulihkan",
 	"Permanently delete {name}": "Padam {name} secara kekal",
 	'Permanently delete "{name}"? This cannot be undone.':

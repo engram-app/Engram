@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError, api } from "@/api/client";
+import { ApiError, api, LimitExceededError } from "@/api/client";
 import { notify } from "@/lib/notify";
 import TrashPage from "./trash-page";
 
@@ -96,7 +96,8 @@ describe("Trash page", () => {
 	});
 
 	it("leaves a plan limit to the upgrade dialog", async () => {
-		post.mockRejectedValue(new ApiError(402, "limit_exceeded"));
+		// What the api client throws for a 402: not an ApiError.
+		post.mockRejectedValue(new LimitExceededError("notes_cap_exceeded", "notes_cap", 1, 1, null));
 		renderPage();
 		const button = await screen.findByRole("button", { name: "Restore Plan" });
 		fireEvent.click(button);

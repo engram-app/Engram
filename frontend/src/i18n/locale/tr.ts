@@ -248,7 +248,7 @@ export default {
 	"This vault is at its folder limit": "Bu kasa klasör sınırına ulaştı",
 	"Folders it already has keep working. Delete some folders or upgrade to add more.":
 		"Mevcut klasörler çalışmaya devam eder. Daha fazla eklemek için bazı klasörleri silin veya planınızı yükseltin.",
-	"Free includes 1 vault": "Ücretsiz sürümde 1 kasa bulunur",
+	"You've reached your vault limit": "Kasa limitine ulaştınız",
 	"Upgrade for more vaults.": "Daha fazla kasa için yükseltin.",
 	"Attachments are a Pro feature": "Ekler, Pro özelliğidir",
 	"Upgrade to sync images, PDFs, and other files.":
@@ -844,8 +844,8 @@ export default {
 	To: "Hedefe:",
 	"Clear filters": "Filtreleri temizle",
 	"Searching…": "Aranıyor…",
-	"Search failed: {message}": "Arama başarısız: {message}",
 	'No results for "{term}"': '"{term}" için sonuç bulunamadı',
+	"Search failed: {message}": "Arama başarısız: {message}",
 	Recent: "Yakın zamanda",
 	"Any time": "Her zaman",
 	"7 days": "7 gün",
@@ -1376,7 +1376,7 @@ export default {
 	"Restoring would exceed your vault limit. Upgrade or delete another vault first.":
 		"Geri yükleme, kasa limitinizi aşacaktır. Önce yükseltin veya başka bir kasayı silin.",
 	"Vault restored": "Kasa geri yüklendi",
-	"Could not restore (vault limit reached?)": "Geri yükleme başarısız (kasa limiti aşıldı mı?)",
+	"Could not restore the vault": "Kasa geri yüklenemedi",
 	Restore: "Geri yükle",
 	"Permanently delete {name}": "{name} öğesini kalıcı olarak sil",
 	'Permanently delete "{name}"? This cannot be undone.':

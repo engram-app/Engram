@@ -258,7 +258,7 @@ export default {
 	"This vault is at its folder limit": "Este cofre atingiu o limite de pastas",
 	"Folders it already has keep working. Delete some folders or upgrade to add more.":
 		"As pastas que ele já tem continuam funcionando. Exclua algumas pastas ou faça um upgrade para adicionar mais.",
-	"Free includes 1 vault": "A versão gratuita inclui 1 cofre",
+	"You've reached your vault limit": "Você atingiu o limite de cofres",
 	"Upgrade for more vaults.": "Assine para ter mais cofres.",
 	"Attachments are a Pro feature": "Anexos são um recurso da versão Pro",
 	"Upgrade to sync images, PDFs, and other files.":
@@ -879,8 +879,8 @@ export default {
 	To: "Para",
 	"Clear filters": "Limpar filtros",
 	"Searching…": "Buscando…",
-	"Search failed: {message}": "Busca falhou: {message}",
 	'No results for "{term}"': 'Nenhum resultado para "{term}"',
+	"Search failed: {message}": "Busca falhou: {message}",
 	Recent: "Recentes",
 	"Any time": "Qualquer período",
 	"7 days": "7 dias",
@@ -1419,8 +1419,7 @@ export default {
 	"Restoring would exceed your vault limit. Upgrade or delete another vault first.":
 		"Restaurar excederia o limite do seu cofre. Faça um upgrade ou exclua outro cofre primeiro.",
 	"Vault restored": "Cofre restaurado",
-	"Could not restore (vault limit reached?)":
-		"Não foi possível restaurar (limite do cofre atingido?)",
+	"Could not restore the vault": "Não foi possível restaurar o cofre",
 	Restore: "Restaurar",
 	"Permanently delete {name}": "Excluir permanentemente {name}",
 	'Permanently delete "{name}"? This cannot be undone.':

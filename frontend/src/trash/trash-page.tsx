@@ -1,6 +1,6 @@
 import { FileText, Paperclip, RotateCcw, Trash2 } from "lucide-react";
 import { useRef } from "react";
-import { ApiError } from "@/api/client";
+import { LimitExceededError } from "@/api/client";
 import { Button } from "@/components/ui/button";
 import { useStableT, useT } from "@/i18n/locale-provider";
 import { msg } from "@/i18n/msg";
@@ -49,7 +49,7 @@ function TrashRow({
 
 	const onError = (err: Error) => {
 		// A 402 has already opened the upgrade dialog, which says it better.
-		if (err instanceof ApiError && err.status === 402) {
+		if (err instanceof LimitExceededError) {
 			return;
 		}
 		notify.error(tLater(msg("Couldn't restore {name}"), { name }), {

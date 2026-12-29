@@ -259,7 +259,7 @@ export default {
 	"This vault is at its folder limit": "Ce coffre a atteint sa limite de dossiers",
 	"Folders it already has keep working. Delete some folders or upgrade to add more.":
 		"Les dossiers existants continuent de fonctionner. Supprime des dossiers ou passe à une version payante pour en ajouter.",
-	"Free includes 1 vault": "La version gratuite comprend 1 coffre",
+	"You've reached your vault limit": "Tu as atteint ta limite de coffres",
 	"Upgrade for more vaults.": "Passe à une version payante pour plus de coffres.",
 	"Attachments are a Pro feature": "Les pièces jointes sont une fonctionnalité Pro",
 	"Upgrade to sync images, PDFs, and other files.":
@@ -884,8 +884,8 @@ export default {
 	To: "À",
 	"Clear filters": "Effacer les filtres",
 	"Searching…": "Recherche en cours…",
-	"Search failed: {message}": "Recherche impossible : {message}",
 	'No results for "{term}"': 'Aucun résultat pour "{term}"',
+	"Search failed: {message}": "Recherche impossible : {message}",
 	Recent: "Récents",
 	"Any time": "N'importe quand",
 	"7 days": "7 jours",
@@ -1427,8 +1427,7 @@ export default {
 	"Restoring would exceed your vault limit. Upgrade or delete another vault first.":
 		"La restauration dépasserait ta limite de coffres. Mets à niveau ou supprime un autre coffre d'abord.",
 	"Vault restored": "Coffre restauré",
-	"Could not restore (vault limit reached?)":
-		"Impossible de restaurer (limite de coffres atteinte ?)",
+	"Could not restore the vault": "Impossible de restaurer le coffre",
 	Restore: "Restaurer",
 	"Permanently delete {name}": "Supprimer définitivement {name}",
 	'Permanently delete "{name}"? This cannot be undone.':
