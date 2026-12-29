@@ -271,7 +271,7 @@ defmodule Engram.Workers.ExtractNoteLinks do
     ]
     |> Enum.flat_map(&newest_renames(&1, paths_b64))
     |> Enum.sort_by(& &1.at, {:desc, DateTime})
-    |> Enum.uniq_by(&{&1.name, if(&1.path in named, do: &1.path)})
+    |> Enum.uniq_by(&{&1.name_hmac, if(&1.path_hmac in named, do: &1.path_hmac)})
     |> Enum.map(&rename_args(&1, user_id, vault_id))
   end
 
@@ -280,12 +280,12 @@ defmodule Engram.Workers.ExtractNoteLinks do
     Repo.all(
       from(r in subquery(renames),
         distinct: [
-          r.name,
+          r.name_hmac,
           fragment(
             "CASE WHEN ? = ANY(?) THEN ? END",
-            r.path,
+            r.path_hmac,
             type(^paths_b64, {:array, :string}),
-            r.path
+            r.path_hmac
           )
         ],
         order_by: [
@@ -295,8 +295,8 @@ defmodule Engram.Workers.ExtractNoteLinks do
         ],
         select: %{
           entry: r.entry,
-          name: r.name,
-          path: r.path,
+          name_hmac: r.name_hmac,
+          path_hmac: r.path_hmac,
           renamed_at: r.renamed_at,
           seq: r.seq,
           folder_move: r.folder_move,
@@ -341,8 +341,8 @@ defmodule Engram.Workers.ExtractNoteLinks do
       where: fragment("? ->> 'vault_id' = ?", j.args, ^to_string(vault_id)),
       select: %{
         entry: j.args,
-        name: fragment("? ->> 'old_basename_hmac'", j.args),
-        path: fragment("? ->> 'old_path_hmac'", j.args),
+        name_hmac: fragment("? ->> 'old_basename_hmac'", j.args),
+        path_hmac: fragment("? ->> 'old_path_hmac'", j.args),
         renamed_at: fragment("? ->> 'renamed_at'", j.args),
         seq: fragment("? -> 'seq'", j.args),
         folder_move: fragment("? -> 'folder_move'", j.args),
@@ -376,8 +376,8 @@ defmodule Engram.Workers.ExtractNoteLinks do
         ),
       select: %{
         entry: t.value,
-        name: fragment("? ->> 'old_basename_hmac'", t.value),
-        path: fragment("? ->> 'old_path_hmac'", t.value),
+        name_hmac: fragment("? ->> 'old_basename_hmac'", t.value),
+        path_hmac: fragment("? ->> 'old_path_hmac'", t.value),
         renamed_at: fragment("? ->> 'renamed_at'", j.args),
         seq: fragment("? -> 'seq'", j.args),
         folder_move: fragment("? -> 'folder_move'", j.args),
