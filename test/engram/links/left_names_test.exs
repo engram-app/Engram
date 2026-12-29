@@ -8,7 +8,7 @@ defmodule Engram.Links.LeftNamesTest do
 
   alias Engram.{Attachments, Folders, Links, Notes, ServiceConfig}
   alias Engram.Links.CanvasLinks
-  alias Engram.Workers.RewriteNoteLinks
+  alias Engram.Workers.{ExtractNoteLinks, RewriteNoteLinks}
 
   setup do
     {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
@@ -576,6 +576,132 @@ defmodule Engram.Links.LeftNamesTest do
       reads.()
       assert reads.() == few
     end
+  end
+
+  # Typed offline, or extracted late: the rename's jobs, sweeps included, are done
+  # (#3471).
+  describe "a link to the old path that arrives after its folder moved" do
+    test "to a note", ctx do
+      note!(ctx, "b/c/x.md")
+      rename_folder!(ctx, "b/c", "d")
+      drain!()
+
+      assert late!(ctx, "Late.md", "[[b/c/x]] [x](b/c/x.md)") == "[[d/x]] [x](d/x.md)"
+    end
+
+    test "to an attachment, as an embed and as a file card", ctx do
+      %{user: user, vault: vault} = ctx
+      ServiceConfig.put_override(:attachment_name_key_ledger, :done)
+      note!(ctx, "b/c/keep.md")
+      file!(ctx, "b/c/x.png")
+      {:ok, _} = Folders.rename(user, vault, "b/c", "d")
+      assert Enum.all?(jobs(), & &1.args["folder_move"])
+      drain!()
+
+      assert late!(ctx, "Late.md", "![[b/c/x.png]]") == "![[d/x.png]]"
+      node = %{id: "a", type: "file", file: "b/c/x.png", x: 0, y: 0, width: 1, height: 1}
+      board = late!(ctx, "Late.canvas", Jason.encode!(%{nodes: [node], edges: []}))
+      assert %{"nodes" => [%{"file" => "d/x.png"}]} = Jason.decode!(board)
+    end
+
+    test "to a note renamed since", ctx do
+      note!(ctx, "b/c/x.md")
+      rename_folder!(ctx, "b/c", "d")
+      rename!(ctx, "d/x.md", "d/y.md")
+      drain!()
+
+      assert late!(ctx, "Late.md", "[[b/c/x]] [[d/x]]") == "[[d/y]] [[d/y]]"
+    end
+
+    test "to a note renamed since, whose sweep still waits", ctx do
+      note!(ctx, "b/c/x.md")
+      rename_folder!(ctx, "b/c", "d")
+      drain!()
+      run!(rename!(ctx, "d/x.md", "d/y.md"))
+      assert [%{args: %{"sweep" => true}}] = jobs()
+
+      assert late!(ctx, "Late.md", "[[b/c/x]]") == "[[d/y]]"
+    end
+
+    test "to notes of one name, from a note written before the move", ctx do
+      for path <- ["b/c/x.md", "b/c/e/x.md"], do: note!(ctx, path)
+      late = note!(ctx, "Late.md", "[[b/c/x]] [[b/c/e/x]]")
+      rename_folder!(ctx, "b/c", "d")
+      drain!()
+      extract!(ctx, late)
+
+      drain!()
+      assert text!(ctx, late) == "[[d/x]] [[d/e/x]]"
+    end
+
+    # The rule for every rename (`link-rewrite-link-age.md`): a link newer than
+    # it is left alone while another file has the name.
+    test "stays when it was typed after the move and another note has the name", ctx do
+      for path <- ["b/c/x.md", "q/x.md"], do: note!(ctx, path)
+      rename_folder!(ctx, "b/c", "d")
+      drain!()
+
+      assert late!(ctx, "Late.md", "[[b/c/x]]") == "[[b/c/x]]"
+    end
+
+    test "to a note whose folder moved twice", ctx do
+      note!(ctx, "b/c/x.md")
+      rename_folder!(ctx, "b/c", "d")
+      rename_folder!(ctx, "d", "e/f")
+      drain!()
+
+      assert late!(ctx, "Late.md", "[[b/c/x]]") == "[[e/f/x]]"
+    end
+
+    test "stays when another note has the old path", ctx do
+      for path <- ["b/c/x.md", "q/x.md"], do: note!(ctx, path)
+      rename_folder!(ctx, "b/c", "d")
+      rename!(ctx, "q/x.md", "b/c/x.md")
+      drain!()
+
+      assert late!(ctx, "Late.md", "[[b/c/x]]") == "[[b/c/x]]"
+    end
+
+    test "stays when another note takes the old path before the repair runs", ctx do
+      for path <- ["b/c/x.md", "q/y.md"], do: note!(ctx, path)
+      rename_folder!(ctx, "b/c", "d")
+      drain!()
+      late = extract_late!(ctx, "Late.md", "[[b/c/x]]")
+      assert [%{args: %{"sweep" => true}}] = jobs()
+      rename!(ctx, "q/y.md", "b/c/x.md")
+
+      drain!()
+      assert text!(ctx, late) == "[[b/c/x]]"
+    end
+
+    test "a repair queued by an older release ends without a change", ctx do
+      note!(ctx, "b/c/x.md")
+      rename_folder!(ctx, "b/c", "d")
+      drain!()
+      late = extract_late!(ctx, "Late.md", "[[b/c/x]]")
+      assert [%{args: args}] = jobs()
+
+      assert {:discard, :old_path_unrecoverable} =
+               perform_job(RewriteNoteLinks, Map.delete(args, "folder_move"))
+
+      assert text!(ctx, late) == "[[b/c/x]]"
+    end
+  end
+
+  defp extract_late!(ctx, path, content) do
+    note = note!(ctx, path, content)
+    extract!(ctx, note)
+    note
+  end
+
+  defp extract!(%{user: user}, note),
+    do: assert(:ok = perform_job(ExtractNoteLinks, %{note_id: note.id, user_id: user.id}))
+
+  # The text of a note that arrives now, once every job it queued has run.
+  defp late!(ctx, path, content) do
+    note = extract_late!(ctx, path, content)
+    drain!()
+    text!(ctx, note)
   end
 
   defp count_queries(fun) do

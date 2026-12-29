@@ -23,7 +23,7 @@ defmodule Engram.Links.RewriterRlsTest do
   zero source notes are found, `rewrite_each/4` does nothing, and the walk
   terminates having rewritten nothing.
 
-  `tombstone_old_path/4` in the worker is already scoped (it carries the
+  `tombstone_old_paths/4` is already scoped (it carries the
   comment explaining exactly this failure mode), which is what makes the two
   reads here the remaining half of the same bug.
 

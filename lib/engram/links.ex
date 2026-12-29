@@ -192,6 +192,22 @@ defmodule Engram.Links do
   def target_key_hmac(filter_key, target), do: ci_hmac(filter_key, target)
 
   @doc """
+  The hashes, as a rename's `old_path_hmac`, of the paths the links in `parsed`
+  name: each folder-qualified target as written, and with each note extension.
+  """
+  @spec named_path_hmacs(map(), [map()]) :: [binary()]
+  def named_path_hmacs(user, parsed) do
+    case for(%{target: t} <- parsed, qualified?(t), uniq: true, do: t) do
+      [] ->
+        []
+
+      targets ->
+        {:ok, filter_key} = Crypto.dek_filter_key(user)
+        for t <- targets, ext <- ["" | @note_exts], do: Crypto.hmac_field(filter_key, t <> ext)
+    end
+  end
+
+  @doc """
   True when a link names its target by path (`[[Folder/Note]]`, `[[../Note]]`,
   `[x](Folder/Note.md)`) rather than by name alone (`[[Note]]`). `target` is
   the parser's DECODED target (`Engram.Links.Parser`), so alias, heading and

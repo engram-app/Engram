@@ -381,7 +381,7 @@ defmodule Engram.Workers.ExtractNoteLinksTest do
       assert :ok = perform_job(ExtractNoteLinks, %{note_id: late.id})
 
       # Still exactly one job: the repair insert deduped via unique keys
-      # [target_id, old_basename_hmac] over available/scheduled.
+      # [target_id, old_basename_hmac, old_path_hmac] over available/scheduled.
       assert [_only] = all_enqueued(worker: RewriteNoteLinks)
     end
 

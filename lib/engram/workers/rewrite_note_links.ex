@@ -382,11 +382,11 @@ defmodule Engram.Workers.RewriteNoteLinks do
     batch_size = args["batch_size"] || @default_batch_size
     kind = kind_from(kind_s)
 
-    with {:ok, old_path_hmac} <- decode_b64(old_path_hmac_b64),
+    with {:ok, _old_path_hmac} <- decode_b64(old_path_hmac_b64),
          {:ok, old_basename_hmac} <- decode_b64(old_basename_hmac_b64),
          {:ok, user} <- load_user(user_id),
          {:ok, vault} <- load_vault(user, vault_id),
-         {:ok, old_path} <- recover_old_path(user, vault, kind, old_path_hmac, args),
+         {:ok, old_path} <- recover_old_path(user, vault, args),
          {:ok, target} <- build_target(user, vault, kind, target_id, old_path) do
       ids = Rewriter.source_note_ids(user, vault, old_basename_hmac, cursor, batch_size)
       since = earlier_renames(args, %{old_path_hmac_b64 => target_id})[old_path_hmac_b64]
@@ -718,7 +718,7 @@ defmodule Engram.Workers.RewriteNoteLinks do
           fragment("? ->> 'old_path_hmac'", e.value),
           fragment("COALESCE(? ->> 'renamed_at', ?::text)", j.args, j.inserted_at)
         ],
-        # A repair of a folder's rename does not carry its `folder_move`.
+        # A repair an older release queued does not carry its `folder_move`.
         order_by: fragment("(? -> 'folder_move') IS NULL", j.args),
         limit: ^(@history_limit + 1),
         select:
@@ -935,31 +935,19 @@ defmodule Engram.Workers.RewriteNoteLinks do
     end
   end
 
-  # The rename tombstone at the OLD path carries the plaintext we must not
-  # put in args: decrypt it. Newest tombstone wins (repeated renames
-  # through the same path).
-  defp tombstone_old_path(user, vault, kind, old_path_hmac) do
-    case Rewriter.tombstone_old_paths(user, vault, kind, [old_path_hmac]) do
-      %{^old_path_hmac => path} -> {:ok, path}
-      _ -> {:discard, :old_path_unrecoverable}
-    end
-  end
+  # The old path of a single rename, whose args never hold it in plaintext
+  # (T3.2). `entry_paths/4` has every source: the tombstone at the old path; the
+  # args' own ciphertext, for a rename in place, AAD-bound to target_id so one
+  # job's cannot be replayed onto another; and, for a repair of a folder's move,
+  # its `folder_move` (#3471). A DEK rotation between enqueue and run makes a
+  # ciphertext undecryptable, which discards too (rare; any later rename
+  # enqueues its own fresh job).
+  defp recover_old_path(user, vault, args) do
+    [entry] = decoded_entries([args], args)
 
-  # Old-path recovery, two sources in order:
-  #   1. The REST-rename tombstone at the old path (Phase 1 — do_rename_note_inner
-  #      inserts it; decrypt its path field).
-  #   2. Phase 2 (CRDT relocate): genesis_relocate_live/move_note repoints the
-  #      row IN PLACE — no tombstone exists — so the enqueue site rides the old
-  #      path in args as user-DEK AES-GCM ciphertext, AAD-bound to target_id
-  #      (T3.2: plaintext never enters oban_jobs.args; the AAD stops replaying
-  #      one job's ciphertext onto another). A DEK rotation between enqueue and
-  #      run makes the ciphertext undecryptable — that degrades to the same
-  #      {:discard, :old_path_unrecoverable} class (rare; any later rename
-  #      enqueues its own fresh job).
-  defp recover_old_path(user, vault, kind, old_path_hmac, args) do
-    case tombstone_old_path(user, vault, kind, old_path_hmac) do
-      {:ok, path} -> {:ok, path}
-      {:discard, :old_path_unrecoverable} -> args_old_path(user, args)
+    case entry_paths(user, vault, [entry], args["folder_move"])[path_key(entry)] do
+      nil -> {:discard, :old_path_unrecoverable}
+      path -> {:ok, path}
     end
   end
 

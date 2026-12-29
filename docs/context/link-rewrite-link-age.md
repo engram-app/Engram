@@ -165,6 +165,18 @@ folder plus where the note was under it, and checks it against the hash
 A note given another name by the Obsidian plugin leaves no job, so the old path
 stays unknown and the links to it stay as typed.
 
+### A link that arrives after the move's jobs are done (issue 3471)
+
+`ExtractNoteLinks` repeats a rename of the last 10 minutes for a link that
+dangles. For a folder's move that repair carries the job's `folder_move`, and
+the single-note job finds the old path the same way (`entry_paths/4`). The key is
+optional: a repair without it (an older release queued it) is discarded as
+`old_path_unrecoverable`, as before.
+
+For each basename it repeats the newest rename away from each path the note's
+links name, and the newest of the others for a bare link. The newest alone would
+miss `[[a/x]]` when `x` was renamed again after folder `a` moved.
+
 ## Which row a name meant (`Engram.Links.NameHistory`)
 
 `[[x]]` names one of all rows called `x`, by where they were when it was written.

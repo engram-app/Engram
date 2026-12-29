@@ -400,7 +400,7 @@ defmodule Engram.Links.Rewriter do
   end
 
   # Only the READ is scoped; the decrypt below stays OUTSIDE the scope, the
-  # same split `RewriteNoteLinks.tombstone_old_path/4` documents — a KMS
+  # same split `tombstone_old_paths/4` has: a KMS
   # provider round trip inside the scope would hold the transaction open for
   # the provider's latency.
   #

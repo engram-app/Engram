@@ -288,7 +288,7 @@ defmodule Engram.Jobs do
     ],
     # Period is the caller's repair window (`ExtractNoteLinks`).
     {Engram.Workers.RewriteNoteLinks, :repair} => [
-      keys: [:target_id, :old_basename_hmac],
+      keys: [:target_id, :old_basename_hmac, :old_path_hmac],
       states: [:available, :scheduled]
     ],
     Engram.Workers.RotateUserDek => [keys: [:user_id], states: :incomplete],

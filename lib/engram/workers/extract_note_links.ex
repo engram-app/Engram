@@ -207,7 +207,7 @@ defmodule Engram.Workers.ExtractNoteLinks do
   # with the cursor reset and "sweep" => true:
   #   * "sweep" => true makes the repair chain terminate WITHOUT enqueueing
   #     another sweep (RewriteNoteLinks.maybe_enqueue_sweep/1) — one walk.
-  #   * insert-time unique on [target_id, old_basename_hmac] over
+  #   * insert-time unique on [target_id, old_basename_hmac, old_path_hmac] over
   #     available/scheduled collapses concurrent repairs AND defers to a
   #     per-note rename's own still-pending sweep (identical work, already
   #     scheduled). A folder chain's pending sweep carries neither key at top
@@ -225,12 +225,15 @@ defmodule Engram.Workers.ExtractNoteLinks do
   # write with no recent rename on any of them (nearly all writes) resolves
   # nothing. Only names with evidence are resolved, to keep the danglers.
   defp repair_rename_danglers(user, vault, parsed, basenames) do
-    case basenames |> Enum.map(&Base.encode64/1) |> recent_rename_job_args(user.id, vault.id) do
+    names = Enum.map(basenames, &Base.encode64/1)
+    paths = user |> Links.named_path_hmacs(parsed) |> Enum.map(&Base.encode64/1)
+
+    case recent_rename_job_args(names, paths, user.id, vault.id) do
       [] ->
         :ok
 
       args ->
-        hmacs = Enum.map(args, &Base.decode64!(&1["old_basename_hmac"]))
+        hmacs = args |> Enum.map(&Base.decode64!(&1["old_basename_hmac"])) |> Enum.uniq()
 
         dangling =
           user
@@ -243,42 +246,109 @@ defmodule Engram.Workers.ExtractNoteLinks do
     end
   end
 
-  # Per dangler hmac, the newest rewrite-job row (ANY state, completed
-  # included) inside the window whose old_basename_hmac matches. One query for
-  # all danglers (first sync makes most links dangling; this was one query
-  # each, #1877). oban_jobs is not a tenant table; user/vault are filtered as
-  # args (JSONB ->>, as Engram.Jobs.reject_pending/3 does). `= ANY` on
-  # the hmac expression still uses
+  # The recent rewrite jobs (ANY state, completed included) that may explain a
+  # dangler, as per-note args. For each basename: the newest rename away from
+  # each path in `paths_b64`, which the note's own links name, and the newest
+  # of the others, for a link that names no path. Only the newest of all would
+  # miss `[[a/x]]` once `x` was renamed again after its folder moved (#3471).
+  # The note's links bound how many come back, not the folder that moved.
+  # One query per evidence shape for all danglers (first sync makes most links
+  # dangling; this was one query each, #1877). oban_jobs is not a tenant table;
+  # user/vault are filtered as args (JSONB ->>, as Engram.Jobs.reject_pending/3
+  # does). `= ANY` on the hmac expression still uses
   # oban_jobs_rewrite_note_links_old_basename_hmac_index.
-  defp recent_rename_job_args([], _user_id, _vault_id), do: []
+  defp recent_rename_job_args([], _paths_b64, _user_id, _vault_id), do: []
 
-  defp recent_rename_job_args(hmacs_b64, user_id, vault_id) do
+  defp recent_rename_job_args(hmacs_b64, paths_b64, user_id, vault_id) do
     cutoff = DateTime.add(DateTime.utc_now(), -@repair_window_seconds, :second)
+    named = MapSet.new(paths_b64)
 
-    note_rows =
-      Repo.all(
-        from(j in Oban.Job,
-          where: j.worker == "Engram.Workers.RewriteNoteLinks",
-          where: j.inserted_at > ^cutoff,
-          where:
-            fragment(
-              "? ->> 'old_basename_hmac' = ANY(?)",
-              j.args,
-              type(^hmacs_b64, {:array, :string})
-            ),
-          where: fragment("? ->> 'user_id' = ?", j.args, ^to_string(user_id)),
-          where: fragment("? ->> 'vault_id' = ?", j.args, ^to_string(vault_id)),
-          distinct: fragment("? ->> 'old_basename_hmac'", j.args),
-          order_by: [desc: j.inserted_at],
-          select: {j.args, j.inserted_at}
-        )
+    # Folder rows first: the sort is stable, and a repair an older release
+    # queued for the same rename lacks the chain's `folder_move`.
+    [
+      folder_renames(hmacs_b64, user_id, vault_id, cutoff),
+      note_renames(hmacs_b64, user_id, vault_id, cutoff)
+    ]
+    |> Enum.flat_map(&newest_renames(&1, paths_b64))
+    |> Enum.sort_by(& &1.at, {:desc, DateTime})
+    |> Enum.uniq_by(&{&1.name, if(&1.path in named, do: &1.path)})
+    |> Enum.map(&rename_args(&1, user_id, vault_id))
+  end
+
+  # By the rename's own time: a repair repeats an older rename in a newer row.
+  defp newest_renames(renames, paths_b64) do
+    Repo.all(
+      from(r in subquery(renames),
+        distinct: [
+          r.name,
+          fragment(
+            "CASE WHEN ? = ANY(?) THEN ? END",
+            r.path,
+            type(^paths_b64, {:array, :string}),
+            r.path
+          )
+        ],
+        order_by: [
+          desc:
+            fragment("COALESCE(?::timestamptz AT TIME ZONE 'UTC', ?)", r.renamed_at, r.queued),
+          desc: r.queued
+        ],
+        select: %{
+          entry: r.entry,
+          name: r.name,
+          path: r.path,
+          renamed_at: r.renamed_at,
+          seq: r.seq,
+          folder_move: r.folder_move,
+          queued: r.queued,
+          at:
+            type(
+              fragment("COALESCE(?::timestamptz AT TIME ZONE 'UTC', ?)", r.renamed_at, r.queued),
+              :utc_datetime_usec
+            )
+        }
       )
-      |> Enum.map(fn {args, inserted_at} ->
-        Map.put_new(args, "renamed_at", DateTime.to_iso8601(inserted_at))
-      end)
+    )
+  end
 
-    (note_rows ++ folder_rename_job_args(hmacs_b64, user_id, vault_id, cutoff))
-    |> Enum.uniq_by(& &1["old_basename_hmac"])
+  # The job's rename time rides along (#3155), its insert time for a job queued
+  # before there was one. So does the old path of a folder that moved without a
+  # cascade, the only trace of its notes' old paths (#3471); a job without it
+  # gets no key. Entries carry their own target_kind; "note" is the pre-kind
+  # default.
+  defp rename_args(rename, user_id, vault_id) do
+    move = if rename.folder_move, do: %{"folder_move" => rename.folder_move}, else: %{}
+
+    head(user_id, vault_id)
+    |> Map.put("target_kind", "note")
+    |> Map.put("renamed_at", rename.renamed_at || DateTime.to_iso8601(rename.queued))
+    |> Map.put("seq", rename.seq)
+    |> Map.merge(move)
+    |> Map.merge(rename.entry)
+  end
+
+  defp note_renames(hmacs_b64, user_id, vault_id, cutoff) do
+    from(j in Oban.Job,
+      where: j.worker == "Engram.Workers.RewriteNoteLinks",
+      where: j.inserted_at > ^cutoff,
+      where:
+        fragment(
+          "? ->> 'old_basename_hmac' = ANY(?)",
+          j.args,
+          type(^hmacs_b64, {:array, :string})
+        ),
+      where: fragment("? ->> 'user_id' = ?", j.args, ^to_string(user_id)),
+      where: fragment("? ->> 'vault_id' = ?", j.args, ^to_string(vault_id)),
+      select: %{
+        entry: j.args,
+        name: fragment("? ->> 'old_basename_hmac'", j.args),
+        path: fragment("? ->> 'old_path_hmac'", j.args),
+        renamed_at: fragment("? ->> 'renamed_at'", j.args),
+        seq: fragment("? -> 'seq'", j.args),
+        folder_move: fragment("? -> 'folder_move'", j.args),
+        queued: j.inserted_at
+      }
+    )
   end
 
   # A folder rename queues ONE chain whose args list every moved note under
@@ -289,7 +359,7 @@ defmodule Engram.Workers.ExtractNoteLinks do
   # containment on args uses `oban_jobs_args_index` (GIN). `"targets" => []`
   # adds the GIN key `targets` (an empty array is contained in any array), so
   # only folder chains match, not every rewrite head the vault kept for a day.
-  defp folder_rename_job_args(hmacs_b64, user_id, vault_id, cutoff) do
+  defp folder_renames(hmacs_b64, user_id, vault_id, cutoff) do
     probe = Map.put(head(user_id, vault_id), "targets", [])
 
     from(j in Oban.Job,
@@ -304,23 +374,16 @@ defmodule Engram.Workers.ExtractNoteLinks do
           t.value,
           type(^hmacs_b64, {:array, :string})
         ),
-      distinct: fragment("? ->> 'old_basename_hmac'", t.value),
-      order_by: [desc: j.inserted_at],
-      # The chain's rename time rides along (#3155), its insert time for a
-      # chain queued before there was one.
-      select:
-        {t.value, fragment("? ->> 'renamed_at'", j.args), fragment("? -> 'seq'", j.args),
-         j.inserted_at}
+      select: %{
+        entry: t.value,
+        name: fragment("? ->> 'old_basename_hmac'", t.value),
+        path: fragment("? ->> 'old_path_hmac'", t.value),
+        renamed_at: fragment("? ->> 'renamed_at'", j.args),
+        seq: fragment("? -> 'seq'", j.args),
+        folder_move: fragment("? -> 'folder_move'", j.args),
+        queued: j.inserted_at
+      }
     )
-    |> Repo.all()
-    # Entries carry their own target_kind; "note" is the pre-kind default.
-    |> Enum.map(fn {entry, renamed_at, seq, inserted_at} ->
-      head(user_id, vault_id)
-      |> Map.put("target_kind", "note")
-      |> Map.put("renamed_at", renamed_at || DateTime.to_iso8601(inserted_at))
-      |> Map.put("seq", seq)
-      |> Map.merge(entry)
-    end)
   end
 
   defp head(user_id, vault_id),
