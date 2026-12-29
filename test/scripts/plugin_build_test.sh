@@ -35,10 +35,21 @@ run 0 no --deps-only || fail "--deps-only needs no build"
 if grep -q '^run build' "$TMP/calls"; then fail "--deps-only does not build"; fi
 echo "ok: only this run's main.js counts"
 
+cat > "$TMP/home/.bun/bin/curl" <<'SH'
+#!/bin/sh
+echo 'echo "installer $*" >> "$CALLS"'
+SH
+chmod +x "$TMP/home/.bun/bin/curl"
+BUN_VERSION=9.9.9 run 0 yes --deps-only || fail "a pinned bun installs"
+grep -q '^installer bun-v9.9.9$' "$TMP/calls" || fail "another bun version is replaced by the pinned one"
+run 0 yes --deps-only
+if grep -q '^installer' "$TMP/calls"; then fail "without a pin the bun that is there stays"; fi
+echo "ok: keeps a pinned bun version"
+
 cd "$ROOT/.github"
 [ "$(cat workflows/verify.yml actions/obsidian-stack/action.yml | grep -c 'if ci/bin/plugin-build plugin-src ')" = 2 ] ||
   fail "both Obsidian suites build through it and mark a failure"
-if grep -n 'cd plugin-src && bun install\|^ *bun run build' workflows/verify.yml actions/obsidian-stack/action.yml; then
+if grep -rn 'cd plugin-src && bun install\|^ *bun run build' workflows/verify.yml workflows/staging-load.yml actions; then
   fail "no second copy of the plugin build"
 fi
 [ "$(cat workflows/verify.yml actions/obsidian-crdt-tests/action.yml | grep -c "steps.plugin.outcome == 'success'")" = 2 ] ||

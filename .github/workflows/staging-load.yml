@@ -88,13 +88,7 @@ jobs:
         env:
           BUN_VERSION: "1.3.11"
         run: |
-          # Pinned: a persistent $HOME would otherwise keep whatever version
-          # an unpinned install fetched first.
-          if [ "$("$HOME/.bun/bin/bun" --version 2>/dev/null)" != "$BUN_VERSION" ]; then
-            curl -fsSL https://bun.sh/install | bash -s "bun-v$BUN_VERSION"
-          fi
-          export PATH="$HOME/.bun/bin:$PATH"
-          (cd plugin-src && bun install --frozen-lockfile --registry http://10.0.20.214:4873)
+          ci/bin/plugin-build plugin-src http://10.0.20.214:4873 --deps-only
           python3 -m venv .venv-load
           .venv-load/bin/pip install -q 'requests>=2.33' 'websockets>=13' urllib3
 

@@ -14,7 +14,13 @@ registry="${2:?npm registry required}"
 . "$(dirname "$0")/ghcr-retry.sh"
 
 export PATH="$HOME/.bun/bin:$PATH"
-if [ ! -x "$HOME/.bun/bin/bun" ]; then curl -fsSL https://bun.sh/install | bash; fi
+if [ -n "${BUN_VERSION:-}" ]; then
+  # A caller that pins bun (staging-load): a kept $HOME may hold another one.
+  [ "$("$HOME/.bun/bin/bun" --version 2>/dev/null)" = "$BUN_VERSION" ] ||
+    curl -fsSL https://bun.sh/install | bash -s "bun-v$BUN_VERSION"
+elif [ ! -x "$HOME/.bun/bin/bun" ]; then
+  curl -fsSL https://bun.sh/install | bash
+fi
 echo "bun $(bun --version)"
 
 cd "$dir"
