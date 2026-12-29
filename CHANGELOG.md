@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.135.0](https://github.com/engram-app/Engram/compare/0.134.0...0.135.0) (2026-12-29)
+
+
+### Features
+
+* serve the Muse domain challenge file ([#3444](https://github.com/engram-app/Engram/issues/3444)) ([5e819f0](https://github.com/engram-app/Engram/commit/5e819f095dd7ec5dccab01935b984f3ee2eb90f8))
+
+
+### Bug Fixes
+
+* retry a KMS blip on a user's first write ([#3439](https://github.com/engram-app/Engram/issues/3439)) ([3115395](https://github.com/engram-app/Engram/commit/3115395f543ce40241d297da3fe2ca3ad7f03a48))
+
 ## [0.134.0](https://github.com/engram-app/Engram/compare/0.133.0...0.134.0) (2026-12-28)
 
 
