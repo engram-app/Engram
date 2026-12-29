@@ -10,6 +10,7 @@ defmodule Engram.Notes do
   alias Engram.Backfill.IdWindows
   alias Engram.Batch
   alias Engram.Billing
+  alias Engram.Casefold
   alias Engram.Crypto
   alias Engram.Crypto.Envelope
   alias Engram.Crypto.NameKeys
@@ -7398,13 +7399,25 @@ defmodule Engram.Notes do
   end
 
   # Does a note end on a path another note of the same op leaves? In memory,
-  # because a batch's later step can leave a path no row holds yet. Exact
-  # paths, as the live-path indexes compare them (a hash of the path as is).
+  # because a batch's later step can leave a path no row holds yet. Names that
+  # differ only by case are one file on macOS and Windows, so there the
+  # tombstone deletes the live note's file too. A step that changes only the
+  # case of a path (`Foo` to `foo`) leaves its exact path but not that file.
   defp lands_on_left_path?(claims, moves) do
-    left = for {from, to, id} <- moves, from != to, do: {from, id}
+    left =
+      for {from, to, id} <- moves,
+          from != to,
+          file = Casefold.downcase(from),
+          key <- if(file == Casefold.downcase(to), do: [from], else: [from, {:file, file}]),
+          do: {key, id}
+
     left = Enum.group_by(left, &elem(&1, 0), &elem(&1, 1))
 
-    Enum.any?(claims, fn {path, id} -> Enum.any?(Map.get(left, path, []), &(&1 != id)) end)
+    Enum.any?(claims, fn {path, id} ->
+      [path, {:file, Casefold.downcase(path)}]
+      |> Enum.flat_map(&Map.get(left, &1, []))
+      |> Enum.any?(&(&1 != id))
+    end)
   end
 
   defp claim_moves(user, vault, moves) do

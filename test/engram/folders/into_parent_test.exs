@@ -144,6 +144,8 @@ defmodule Engram.Folders.IntoParentTest do
           {"at every level of a deeper chain", "a/b", "a",
            ["a/b/x.md", "a/b/b/x.md", "a/b/b/b/x.md"]},
           {"only below the top", "a/b", "a", ["a/b/c/x.md", "a/b/b/c/x.md"]},
+          # One file on macOS and Windows.
+          {"names that differ only by case", "a/b", "a", ["a/b/X.md", "a/b/b/x.md"]},
           {"two levels up", "a/b/c", "a", ["a/b/c/x.md", "a/b/c/b/c/x.md"]}
         ] do
       test "Folders.rename refuses the whole move: #{name}", %{user: u, vault: v} do
@@ -207,6 +209,14 @@ defmodule Engram.Folders.IntoParentTest do
   end
 
   describe "still allowed" do
+    test "changing only the case of a folder whose notes differ only by case", ctx do
+      %{user: u, vault: v} = ctx
+      for path <- ["Foo/a.md", "Foo/A.md"], do: note!(u, v, path)
+
+      assert {:ok, _} = Folders.rename(u, v, "Foo", "foo")
+      for path <- ["foo/a.md", "foo/A.md"], do: assert({:ok, _} = Notes.get_note(u, v, path))
+    end
+
     test "an offline device ends with every file after a/b to a", %{user: u, vault: v} do
       for path <- ["a/b/x.md", "a/b/b/y.md"], do: note!(u, v, path)
       seq = top_seq(u, v)
