@@ -833,28 +833,26 @@ defmodule Engram.Vaults do
   defp resolve_name_ref(user, ref) do
     vaults = list_vaults(user)
 
-    case vaults_named(user, vaults, ref) do
+    # Both lookups need the key. One that does not load raises: "no such
+    # vault" would have the caller pick another one, or make it.
+    case user |> fresh_user() |> Engram.Crypto.filter_key_or_nil!() do
+      nil -> {:error, :not_found}
+      filter_key -> resolve_name_ref(filter_key, vaults, ref)
+    end
+  end
+
+  defp resolve_name_ref(filter_key, vaults, ref) do
+    name_hmac = Engram.Crypto.hmac_field(filter_key, ref)
+
+    case Enum.filter(vaults, &(&1.name_hmac == name_hmac)) do
       [vault] -> {:ok, vault}
       [_ | _] = many -> {:error, {:ambiguous_ref, Enum.map(many, &to_string(&1.id))}}
-      [] -> get_vault_by_slug(user, vaults, ref)
+      [] -> get_vault_by_slug(filter_key, vaults, ref)
     end
   end
 
-  # Returns [] rather than raising when the user has no usable DEK: this is a
-  # read path, and a crypto failure here must degrade to the slug lookup rather
-  # than take down every vault-scoped MCP call.
-  defp vaults_named(user, vaults, ref) do
-    with {:ok, filter_key} <- Engram.Crypto.dek_filter_key(user),
-         hmac when is_binary(hmac) <- Engram.Crypto.hmac_field(filter_key, ref) do
-      Enum.filter(vaults, &(&1.name_hmac == hmac))
-    else
-      _ -> []
-    end
-  end
-
-  defp get_vault_by_slug(user, vaults, ref) do
+  defp get_vault_by_slug(filter_key, vaults, ref) do
     with {:ok, slug} <- slugify_ref(ref),
-         {:ok, filter_key} <- Engram.Crypto.dek_filter_key(fresh_user(user)),
          slug_hmac = Engram.Crypto.hmac_field(filter_key, slug),
          %Vault{} = vault <- Enum.find(vaults, &(&1.slug_hmac == slug_hmac)) do
       {:ok, vault}

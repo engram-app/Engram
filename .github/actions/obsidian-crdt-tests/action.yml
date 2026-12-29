@@ -62,6 +62,7 @@ runs:
     # !cancelled(): a local-auth API failure above must not mask the CRDT suite's
     # signal (the job still fails on the failed step).
     - name: Wait for plugin + Playwright
+      id: plugin
       if: ${{ !cancelled() }}
       shell: bash
       run: |
@@ -90,7 +91,7 @@ runs:
         echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
 
     - name: Run CRDT E2E tests
-      if: ${{ !cancelled() && inputs.run-crdt-tests == 'true' }}
+      if: ${{ !cancelled() && steps.plugin.outcome == 'success' && inputs.run-crdt-tests == 'true' }}
       shell: bash
       working-directory: e2e
       # Single-process (no -n): the CRDT suite runs serially. It stays green

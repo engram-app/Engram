@@ -152,7 +152,7 @@ defmodule Engram.Workers.CheckpointNote do
                 {false, [], 0}
 
               %Note{} = note ->
-                case Crypto.decrypt_crdt_state(note, user) do
+                case Crypto.open_crdt_state!(note, user) do
                   {:ok, snapshot} when is_binary(snapshot) ->
                     :ok = Yex.apply_update(doc, snapshot)
                     applied_ids = CrdtPersistence.replay_tail(doc, user, note_id, vault_id)
@@ -174,7 +174,8 @@ defmodule Engram.Workers.CheckpointNote do
                   # proved it wrong. bind/3 raises on this exact signal
                   # (unreadable != absent); the detached path used to swallow
                   # it. Skip: nothing is written, nothing is pruned, and the
-                  # row keeps every byte it had. #1341.
+                  # row keeps every byte it had. #1341. A key that does not
+                  # load raises instead, so Oban runs the job again.
                   {:error, reason} ->
                     Logger.warning(
                       "crdt checkpoint skipped — unreadable snapshot note_id=#{note_id} reason=#{Metadata.safe_reason(reason)}",

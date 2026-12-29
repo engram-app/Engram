@@ -36,7 +36,7 @@ defmodule Engram.Notes.Location do
       probes. Never a scan of a folder or a vault.
     * **output paths** (`chains/1`, `put_paths/3`, `paths/3`, the
       listings): release M reads every live note's path from its folder
-      row plus its name (`shown/4`, the one rule), in every vault: one chain
+      row plus its name (`shown/3`, the one rule), in every vault: one chain
       statement per batch. The derived path is used when the note's own
       chain moved without a cascade (S5), when it has no stored path
       (release N's write shape: M is N's rollback target), or, while
@@ -114,7 +114,7 @@ defmodule Engram.Notes.Location do
   @doc """
   The columns `paths/2` reads from a row, beside `id`, `vault_id`,
   `deleted_at` and the path ciphertext: the name address, and the stored
-  path key a derived path is checked against (release M, `shown/4`).
+  path key a derived path is checked against (release M, `shown/3`).
   """
   @spec fields() :: [
           :folder_ref_id
@@ -163,7 +163,7 @@ defmodule Engram.Notes.Location do
   #       found by name: it has no stored path to fall back to.
   # Every read release M added is gated here: the chain read of a keyed
   # row (`chains/1`, `page_chains/2`), the derived shown path of a keyed row
-  # (`shown/4` `:off`, `shown_path/3`), and the whole-vault location read of
+  # (`shown/3` `:off`, `shown_path/3`), and the whole-vault location read of
   # the listings (`listing_moves/3`, `vault_moves/2`).
   @doc "Whether readers use names (the `note_name` ledger is done, or the stored path keys are gone)."
   @spec on?() :: boolean()
@@ -415,8 +415,9 @@ defmodule Engram.Notes.Location do
   @spec named_ids_at(map(), Ecto.UUID.t(), [String.t()], :notes | :attachments) ::
           %{String.t() => Ecto.UUID.t()}
   def named_ids_at(user, vault_id, paths, table \\ :notes) do
-    with {:ok, fk} <- Crypto.dek_filter_key(user),
-         split when split != [] <- folder_split(paths) do
+    # A key that does not load raises: %{} says that no note is there.
+    with split when split != [] <- folder_split(paths),
+         fk when is_binary(fk) <- Crypto.filter_key_or_nil!(user) do
       Repo.with_tenant!(user.id, fn ->
         folders = for {_, f, _} <- split, f != "", uniq: true, do: f
         ids = if folders == [], do: %{}, else: Rows.ids_by_path(user, vault_id, folders)
@@ -640,7 +641,7 @@ defmodule Engram.Notes.Location do
   are: `Rows.chain_rows/3` for the folders of the rows `derivable?/1`
   picks, one statement per vault among them, O(distinct folders x depth)
   primary-key probes. Release M reads them in every vault (the derived path
-  is the primary read, `shown/4`). Call it inside the tenant transaction
+  is the primary read, `shown/3`). Call it inside the tenant transaction
   that read `rows`; nil when no row has a name address.
   """
   @spec chains([map()]) :: [map()] | nil
@@ -719,25 +720,19 @@ defmodule Engram.Notes.Location do
 
   @doc """
   `%{id => path}`: where each row IS. A row gets its folder row's path plus
-  its name by `shown/4`'s rule (one chain read, in its own tenant block
+  its name by `shown/3`'s rule (one chain read, in its own tenant block
   unless the caller is in one); any other row, or one whose name or chain
   does not open, its stored path: the decrypted `:path` it carries, else its
   `path_ciphertext` decrypted here. Rows are notes of one user, from any of
-  their vaults. `derive?` false reads stored paths only.
+  their vaults. `derive?` false reads stored paths only. A key that does not
+  load raises: with no path, a note that is there answers no path at all.
   """
   @spec paths(map(), [map()], boolean()) :: %{Ecto.UUID.t() => String.t() | nil}
   def paths(user, rows, derive? \\ true)
   def paths(_user, [], _derive?), do: %{}
 
-  def paths(user, rows, derive?) do
-    dek =
-      case Crypto.get_dek(user) do
-        {:ok, dek} -> dek
-        _ -> nil
-      end
-
-    paths_with(user, dek, rows, derive?)
-  end
+  def paths(user, rows, derive?),
+    do: paths_with(user, Crypto.dek_or_nil!(user), rows, derive?)
 
   @doc """
   `paths/3` under an explicit `dek`: a DEK rotation reads rows under the
@@ -752,7 +747,7 @@ defmodule Engram.Notes.Location do
     derived =
       if dek && derive? do
         chains = Repo.with_tenant!(user.id, fn -> chains(rows) end)
-        shown(user, dek, rows, chains)
+        shown(dek, rows, chains)
       else
         %{}
       end
@@ -872,8 +867,10 @@ defmodule Engram.Notes.Location do
 
   @doc """
   `notes` (decrypted `%Note{}`s of one user) with `path` and `folder` set to
-  where `shown/4` puts them (`chains/1`'s result, read with the notes;
-  `:read` reads it here). A note that falls back keeps its stored path.
+  where `shown/3` puts them (`chains/1`'s result, read with the notes;
+  `:read` reads it here). A note that falls back keeps its stored path. A
+  key that does not load raises: the stored path of a note under a moved
+  folder is where it was, so a cascade would miss it and a device misplace it.
   """
   @spec put_paths(map(), [struct()], [map()] | nil | :read) :: [struct()]
   def put_paths(user, notes, chains \\ :read)
@@ -885,9 +882,12 @@ defmodule Engram.Notes.Location do
         do: Repo.with_tenant!(user.id, fn -> chains(notes) end),
         else: chains
 
-    case Crypto.get_dek(user) do
-      {:ok, dek} ->
-        shown = shown(user, dek, notes, chains)
+    case Crypto.dek_or_nil!(user) do
+      nil ->
+        notes
+
+      dek ->
+        shown = shown(dek, notes, chains)
 
         Enum.map(notes, fn note ->
           case Map.fetch(shown, note.id) do
@@ -898,9 +898,6 @@ defmodule Engram.Notes.Location do
               note
           end
         end)
-
-      _ ->
-        notes
     end
   end
 
@@ -968,16 +965,22 @@ defmodule Engram.Notes.Location do
   end
 
   @doc """
-  `%{id => path}` for the notes of `listing_moves/3`'s answer that `shown/4`
+  `%{id => path}` for the notes of `listing_moves/3`'s answer that `shown/3`
   derives: a listing serves those at that path and every other note at its
   stored path. One name decrypt and one HMAC per derivable note.
+
+  A listing passes the DEK it holds. Given the user, a key that does not load
+  derives nothing: for a path that is only a hint.
   """
-  @spec listing_paths(map(), {[map()], [map()]} | nil) :: %{Ecto.UUID.t() => String.t()}
-  def listing_paths(_user, nil), do: %{}
+  @spec listing_paths(map() | <<_::256>>, {[map()], [map()]} | nil) ::
+          %{Ecto.UUID.t() => String.t()}
+  def listing_paths(_user_or_dek, nil), do: %{}
+
+  def listing_paths(dek, {rows, chains}) when is_binary(dek), do: shown(dek, rows, chains)
 
   def listing_paths(user, {rows, chains}) do
     case Crypto.get_dek(user) do
-      {:ok, dek} -> shown(user, dek, rows, chains)
+      {:ok, dek} -> shown(dek, rows, chains)
       _ -> %{}
     end
   end
@@ -1063,7 +1066,7 @@ defmodule Engram.Notes.Location do
   # (`[:engram, :location, :read]`; a log line when anything fell back), so
   # staging reads the fallback rate. CPU: one batch name decrypt, one HMAC
   # per derived row that carries only a stored key.
-  defp shown(user, dek, rows, chains) do
+  defp shown(dek, rows, chains) do
     {named, unnamed} = Enum.split_with(rows, &derivable?/1)
 
     info =
@@ -1073,7 +1076,7 @@ defmodule Engram.Notes.Location do
       derive(dek, named, fn _ids -> Map.new(info, fn {id, {path, _}} -> {id, path} end) end)
 
     # One filter key per call, only when a row is checked by its HMAC.
-    fk = if Enum.any?(named, &hmac_only?/1), do: filter_key(user)
+    fk = if Enum.any?(named, &hmac_only?/1), do: Crypto.dek_filter_key_from_bytes(dek)
     on? = on?()
     # Drift is retired only where names are the only address (release O).
     mode = if on? and PathWrites.name_guard_valid?(), do: :names_only, else: on?
@@ -1186,13 +1189,6 @@ defmodule Engram.Notes.Location do
   end
 
   defp hmac_only?(row), do: is_nil(Map.get(row, :path)) and is_binary(Map.get(row, :path_hmac))
-
-  defp filter_key(user) do
-    case Crypto.dek_filter_key(user) do
-      {:ok, fk} -> fk
-      _ -> nil
-    end
-  end
 
   defp stored_key(row) do
     # `path_nonce` too: a keyed row read without its stored path columns

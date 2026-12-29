@@ -8,7 +8,8 @@
 # non-zero exit means "transient, try again"; <command> prints its own error
 # to stderr. Returns 1 after the 3rd failure, so a caller can tell a registry
 # outage from a definite answer. Callers: ci/bin/ghcr-tag-state and
-# ci/bin/latest-release-sha (ghcr_retry), ci/mix-builder/setup.sh (retry_cmd).
+# ci/bin/latest-release-sha (ghcr_retry), ci/mix-builder/setup.sh and
+# ci/bin/plugin-build (retry_cmd).
 retry_cmd() {
   local what="$1" i
   shift

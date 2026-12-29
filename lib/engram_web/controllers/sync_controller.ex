@@ -454,7 +454,7 @@ defmodule EngramWeb.SyncController do
          current_seq
        ) do
     user = conn.assigns.current_user
-    moved = Location.listing_paths(user, moves)
+    moved = Location.listing_paths(dek, moves)
     moved_seqs = Location.listing_seqs(moves)
     note_rows = with_stored_paths(user, note_rows, moved)
     notes = listed_notes(note_rows, moved, moved_seqs, dek)

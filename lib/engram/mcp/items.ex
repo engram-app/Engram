@@ -10,7 +10,8 @@ defmodule Engram.MCP.Items do
   succeed is a success whose payload names the failures.
   """
 
-  alias Engram.{Attachments, Notes, Repo}
+  alias Engram.{Attachments, Crypto, Notes, Repo}
+  alias Engram.Crypto.DekUnavailableError
   alias Engram.Folders.Rows
   alias Engram.Logger.Metadata
   alias Engram.MCP.{Handlers, ToolError}
@@ -132,6 +133,9 @@ defmodule Engram.MCP.Items do
 
     {level, error} =
       case reason do
+        %DekUnavailableError{plug_status: 503} ->
+          {:warning, ToolError.busy(partly)}
+
         %SeqGate.BusyError{} ->
           {:warning, ToolError.busy(partly)}
 
@@ -282,9 +286,18 @@ defmodule Engram.MCP.Items do
     cond do
       String.ends_with?(path, "/") -> "folder"
       Notes.note_exists?(user, vault, name) -> "note"
-      match?({:ok, %{}}, Attachments.get_attachment_meta(user, vault, name)) -> "attachment"
+      attachment?(user, vault, name) -> "attachment"
       Path.extname(name) == "" or folder?(user, vault, name) -> "folder"
       true -> "note"
+    end
+  end
+
+  # A key that does not load raises, like the note and folder checks around it:
+  # "no such file" would send the call on to delete or move something else.
+  defp attachment?(user, vault, path) do
+    case Attachments.get_attachment_meta(user, vault, path) do
+      {:error, :decrypt_failed} -> false
+      found -> Crypto.unwrap_key!(found) != nil
     end
   end
 

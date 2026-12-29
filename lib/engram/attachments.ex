@@ -831,15 +831,17 @@ defmodule Engram.Attachments do
     vid = vault_id(vault)
 
     with true <- Location.named?(user.id, vid),
-         {:ok, dek} <- Crypto.get_dek(user),
-         {:ok, filter_key} <- Crypto.dek_filter_key(user) do
+         dek when is_binary(dek) <- Crypto.dek_or_nil!(user) do
+      filter_key = Crypto.dek_filter_key_from_bytes(dek)
+
       Repo.with_tenant!(user.id, fn ->
         user
         |> stale_at(vid, filter_key, paths)
         |> repoint_all(user, vid, {dek, filter_key})
       end)
     else
-      # No moved folder in the vault, or no key (nothing to repoint).
+      # No moved folder in the vault, or no key yet (nothing to repoint). A key
+      # that does not load raises: the write would miss the row at `paths`.
       _ -> {:ok, 0}
     end
   end
@@ -1398,7 +1400,7 @@ defmodule Engram.Attachments do
   """
   @spec segment_stream(map(), Attachment.t(), non_neg_integer(), non_neg_integer()) ::
           {:ok, Enumerable.t()}
-          | {:error, :decrypt_failed | :read_busy | {:storage, term()}}
+          | {:error, :decrypt_failed | :read_busy | {:storage, term()} | term()}
   def segment_stream(user, %Attachment{size_bytes: size} = att, first, last)
       when is_integer(first) and is_integer(last) and 0 <= first and first <= last and
              last < size do
@@ -1411,11 +1413,9 @@ defmodule Engram.Attachments do
 
   defp unwrap_file_key(user, att) do
     with {:ok, dek} <- Crypto.get_dek(fresh_user(user)),
-         {:ok, key} <-
+         :error <-
            SegmentedCipher.unwrap_key(att.wrapped_file_key, att.file_key_nonce, dek, att.id) do
-      {:ok, key}
-    else
-      _ -> {:error, :decrypt_failed}
+      {:error, :decrypt_failed}
     end
   end
 
@@ -1935,7 +1935,7 @@ defmodule Engram.Attachments do
             # pull must never see the repoint at seq S, advance past S, and miss
             # the tombstone also at S.
             seq = Engram.Vaults.next_seq!(vault.id)
-            {:ok, folder_ref} = Rows.ensure(user, vault.id, Helpers.extract_folder(new_path))
+            folder_ref = Rows.ensure!(user, vault.id, Helpers.extract_folder(new_path))
 
             # Repoint the live row: re-encrypt path under the SAME id-AAD (id is
             # unchanged, so the AAD bind is unchanged), recompute path_hmac, bump
@@ -2304,8 +2304,8 @@ defmodule Engram.Attachments do
     last_seq = Engram.Vaults.next_seq_block!(vault.id, n)
 
     # One folder row per distinct destination folder, after the vault lock.
-    {:ok, refs} =
-      Rows.ensure_all(user, vault.id, Enum.map(moving, &Helpers.extract_folder(&1.new_path)))
+    refs =
+      Rows.ensure_all!(user, vault.id, Enum.map(moving, &Helpers.extract_folder(&1.new_path)))
 
     formats = RowFormat.lock(Attachment, Map.values(live))
 
@@ -2370,7 +2370,7 @@ defmodule Engram.Attachments do
   def queue_uncascaded_rewrites(_user, _vault, [], _folder_move), do: :ok
 
   def queue_uncascaded_rewrites(user, vault, old_paths, folder_move) do
-    {:ok, fk} = Crypto.dek_filter_key(user)
+    fk = Crypto.filter_key!(user)
     by_hmac = Map.new(old_paths, &{Crypto.hmac_field(fk, &1), &1})
 
     Repo.with_tenant!(user.id, fn ->
@@ -3376,8 +3376,8 @@ defmodule Engram.Attachments do
   defp repoint_folder_refs(_user, _vault, []), do: :ok
 
   defp repoint_folder_refs(user, vault, metas) do
-    {:ok, refs} =
-      Rows.ensure_all(user, vault.id, Enum.map(metas, &Helpers.extract_folder(&1.path)))
+    refs =
+      Rows.ensure_all!(user, vault.id, Enum.map(metas, &Helpers.extract_folder(&1.path)))
 
     # One statement for the chunk, however many folders it spans: the stamp is
     # the row's own nonce, matched against the nonce the path was decrypted under.
@@ -4239,7 +4239,7 @@ defmodule Engram.Attachments do
   # A format 1 object opened whole: `att` with its plaintext in `content`.
   # Shared by the read path and the re-seal (`Engram.Attachments.Reseal`).
   @spec open_whole(Attachment.t(), binary(), map()) ::
-          {:ok, Attachment.t()} | {:error, :decrypt_failed}
+          {:ok, Attachment.t()} | {:error, :decrypt_failed | term()}
   def open_whole(%Attachment{content_nonce: nonce} = att, ciphertext, user) do
     aad =
       if is_integer(att.dek_version) and att.dek_version >= 2,
@@ -4251,7 +4251,8 @@ defmodule Engram.Attachments do
       {:ok, %{att | content: plaintext}}
     else
       :error -> {:error, :decrypt_failed}
-      {:error, _} -> {:error, :decrypt_failed}
+      # The key did not load: the file itself may be fine.
+      {:error, _reason} = err -> err
     end
   end
 
@@ -4302,12 +4303,16 @@ defmodule Engram.Attachments do
   # row_aad/3 builds: the row's own id when dek_version >= the bound
   # version, empty for legacy rows. Any failure (a corrupt or mis-bound row,
   # a nil-ciphertext legacy row, no DEK) falls back to decrypt_each/3, so the
-  # skip-and-log behavior and every result stay exactly what they were.
+  # skip-and-log behavior and every result stay exactly what they were. A key
+  # that exists but does not load raises: it is not every row being damaged.
   # ponytail: one bad row costs the vault the old per-row path on every read;
   # split the batch around it if that ever shows up in the decrypt metrics.
+  defp decrypt_batch([], _user, _extra), do: []
+
   defp decrypt_batch(atts, user, extra) do
-    with true <- Enum.all?(atts, &is_binary(&1.path_ciphertext)),
-         {:ok, dek} <- Crypto.get_dek(user),
+    dek = Crypto.dek_or_nil!(user)
+
+    with true <- is_binary(dek) and Enum.all?(atts, &is_binary(&1.path_ciphertext)),
          fields =
            Enum.map(atts, fn att ->
              {Ecto.UUID.dump!(att.id), Crypto.aad_bound?(att.dek_version), att.path_ciphertext,
@@ -4317,17 +4322,17 @@ defmodule Engram.Attachments do
            Envelope.decrypt_many(dek, Crypto.aad_prefix(:attachments, :path), fields) do
       Enum.zip_with(atts, paths, fn att, path -> extra.(att, metadata(%{att | path: path})) end)
     else
-      _ -> decrypt_each(atts, user, extra)
+      _ -> decrypt_each(atts, dek, extra)
     end
   end
 
   # Decrypts each row, skipping (and logging) any that fail. `extra.(att, meta)`
   # post-processes a successful metadata map (e.g. drop :deleted_at, add :id).
-  defp decrypt_each(atts, user, extra) do
+  defp decrypt_each(atts, dek, extra) do
     Enum.flat_map(atts, fn att ->
-      case decrypt_metadata(att, user) do
-        {:ok, meta} ->
-          [extra.(att, meta)]
+      case Crypto.decrypt_attachment_fields_under(att, dek) do
+        {:ok, decrypted} ->
+          [extra.(att, metadata(decrypted))]
 
         {:error, reason} ->
           log_skipped(att, reason)

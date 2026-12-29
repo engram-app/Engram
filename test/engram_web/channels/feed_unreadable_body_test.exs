@@ -142,7 +142,16 @@ defmodule EngramWeb.FeedUnreadableBodyTest do
       assert_raise RuntimeError, ~r/key_not_proven/, fn -> feed(ctx) end
     end
 
-    for error <- [:throttled, :access_denied, :key_not_found, :timeout] do
+    test "KMS is throttled: the retryable key error", ctx do
+      damage!(ctx.b.id, "content_ct")
+      Mox.stub(Engram.AwsKmsMock, :decrypt, fn _, _ -> {:error, :throttled} end)
+
+      only_kms_unwraps!(ctx.user)
+
+      assert_raise Crypto.DekUnavailableError, ~r/kms_throttled/, fn -> feed(ctx) end
+    end
+
+    for error <- [:access_denied, :key_not_found, :timeout] do
       test "KMS answers #{error}", ctx do
         damage!(ctx.b.id, "content_ct")
         Mox.stub(Engram.AwsKmsMock, :decrypt, fn _, _ -> {:error, unquote(error)} end)
@@ -218,7 +227,7 @@ defmodule EngramWeb.FeedUnreadableBodyTest do
 
         only_kms_unwraps!(ctx.user)
 
-        assert_raise RuntimeError, ~r/attachment decryption failed.*kms_/, ctx.att_feed
+        assert_raise Crypto.DekUnavailableError, ~r/kms_throttled/, ctx.att_feed
         # The next request gets the key, and with it both files.
         assert ctx.att_feed.() == Enum.sort([ctx.x.id, ctx.y.id])
       end

@@ -126,7 +126,7 @@ defmodule Engram.Notes.NameIndex do
         {rows, keyless, Location.vault_moves(user, vault)}
       end)
 
-    {:ok, dek} = Crypto.get_dek(user)
+    dek = Crypto.dek!(user)
 
     result =
       Native.name_index_build(
@@ -138,7 +138,7 @@ defmodule Engram.Notes.NameIndex do
 
     case result do
       {:ok, handle, bytes} ->
-        _ = put_shown_paths(handle, user, moves)
+        _ = put_shown_paths(handle, dek, moves)
         _ = put_keyless(handle, user, dek, keyless)
         GenServer.call(__MODULE__, {:built, vault.id, handle, bytes}, @build_timeout)
         {:ok, handle}
@@ -156,10 +156,10 @@ defmodule Engram.Notes.NameIndex do
   # one place this module holds plaintext paths as Elixir terms, and only in
   # a vault holding such a folder (none before S5); `vault_moves/2` is one
   # index probe otherwise.
-  defp put_shown_paths(_handle, _user, nil), do: :ok
+  defp put_shown_paths(_handle, _dek, nil), do: :ok
 
-  defp put_shown_paths(handle, user, moves) do
-    case Location.listing_paths(user, moves) do
+  defp put_shown_paths(handle, dek, moves) do
+    case Location.listing_paths(dek, moves) do
       shown when shown == %{} ->
         :ok
 

@@ -118,9 +118,9 @@ defmodule Engram.Notes.FieldCatalog do
   @doc "The fields of `vault`, most used first. `{:ok, []}` for a user without a DEK."
   @spec list(map(), map()) :: {:ok, [field()]}
   def list(user, vault) do
-    with {:ok, fk} <- Crypto.dek_filter_key(user),
-         {:ok, dek} <- Crypto.get_dek(user),
+    with dek when is_binary(dek) <- Crypto.dek_or_nil!(user),
          seq when is_integer(seq) <- current_seq(user, vault) do
+      fk = Crypto.dek_filter_key_from_bytes(dek)
       {:ok, cached(user, vault, seq, fn -> build(user, vault, fk, dek, :all, @top_values) end)}
     else
       _no_dek_or_vault -> {:ok, []}

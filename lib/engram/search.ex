@@ -1216,6 +1216,9 @@ defmodule Engram.Search do
 
       :no_vault ->
         {:ok, []}
+
+      {:error, _reason} = key_error ->
+        key_error
     end
   end
 
@@ -1264,6 +1267,9 @@ defmodule Engram.Search do
           :no_vault ->
             :ok = Dense4Shadow.sample(vector, nil, search_opts)
             qdrant(user, fn -> Qdrant.search(collection(), vector, search_opts) end)
+
+          {:error, _reason} = key_error ->
+            key_error
         end
 
       {:error, reason} = err ->
@@ -1282,6 +1288,9 @@ defmodule Engram.Search do
 
           :no_vault ->
             embed_failed(err)
+
+          {:error, _reason} = key_error ->
+            key_error
         end
     end
   end
@@ -1528,6 +1537,9 @@ defmodule Engram.Search do
 
       {:error, :no_dek} ->
         :no_vault
+
+      {:error, _reason} = err ->
+        err
     end
   end
 

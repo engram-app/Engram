@@ -300,10 +300,10 @@ defmodule Engram.Search.NoteFilter do
   end
 
   defp compile(user, vault, filter) do
-    case Crypto.dek_filter_key(user) do
-      {:ok, fk} -> node(filter, %{fk: fk, user: user, vault: vault})
+    case Crypto.filter_key_or_nil!(user) do
       # No DEK, no encrypted notes: nothing can match.
-      {:error, _} -> {:ok, dynamic(false)}
+      nil -> {:ok, dynamic(false)}
+      fk -> node(filter, %{fk: fk, user: user, vault: vault})
     end
   end
 

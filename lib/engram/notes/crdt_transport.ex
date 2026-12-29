@@ -75,7 +75,7 @@ defmodule Engram.Notes.CrdtTransport do
   """
   @spec read_delta(map(), map(), String.t(), binary() | nil) ::
           {:ok, %{update: binary(), head: String.t(), generation: non_neg_integer()}}
-          | {:error, :not_found | :bad_since | :unreadable}
+          | {:error, :not_found | :bad_since | :unreadable | term()}
   def read_delta(user, vault, note_id, since_sv) do
     # `generation`: the lineage the bytes are, read in the same row read as
     # the state (`CrdtGeneration`). A caller must not hand them to a client
@@ -105,7 +105,7 @@ defmodule Engram.Notes.CrdtTransport do
   crafted vectors, so an implausible one is `{:error, :bad_since}`.
   """
   @spec unseen_by?(map(), map(), String.t(), binary()) ::
-          {:ok, boolean()} | {:error, :not_found | :bad_since | :unreadable}
+          {:ok, boolean()} | {:error, :not_found | :bad_since | :unreadable | term()}
   def unseen_by?(user, vault, note_id, base_sv) do
     with {:ok, %{update: diff}} <- read_delta(user, vault, note_id, base_sv) do
       # An update opens with varUint(number of clients with structs in it).
@@ -124,7 +124,8 @@ defmodule Engram.Notes.CrdtTransport do
   between show as a newer `updated_at`; read after, their vector would come
   with the older date, and the client would delete an edit it never showed.
 
-  `{:ok, map}`, or `{:error, :not_found | :unreadable}`.
+  `{:ok, map}`, or `{:error, :not_found | :unreadable}`, or the error of a
+  key that does not load.
   """
   def delete_retry_base(user, vault, note_id) do
     with {:ok, doc, _generation, tail} <- load_doc_tail(user, vault, note_id) do
@@ -689,6 +690,11 @@ defmodule Engram.Notes.CrdtTransport do
   # "loud rather than silently empty"; an explicit error is equally loud without
   # requiring every caller to be crash-tolerant.
   #
+  # `:unreadable` means damaged. A key that does not load is its own error: a
+  # delete goes ahead on a damaged note, never on one nobody could look at
+  # (`Notes.delete_note_by_id/4`). One DEK, loaded once, opens the snapshot and
+  # the tail, so a key lost in between cannot drop the tail's edits.
+  #
   # Being TOTAL is load-bearing now: `read_delta/4` had no caller after its REST
   # route was deleted (#1088), so a raise only ever unwound into a Task. It is
   # reachable from a socket frame today, where a raise kills the channel, takes
@@ -708,10 +714,8 @@ defmodule Engram.Notes.CrdtTransport do
   # path can grow error terms, and a CaseClauseError here kills the channel,
   # taking `socket.assigns.rooms` and every monitor with it.
   #
-  # Flattened, the `else` catch-all is genuinely reachable (the decrypt and
-  # decode legs contribute their own error shapes), so it is total AND has no
-  # dead pattern. `:not_found` keeps its own arm because the caller
-  # distinguishes it.
+  # Flattened, every leg answers `{:ok, _}` or `{:error, _}`, so it is total
+  # with no `else`; `readable_doc/2` folds the decrypt and decode errors.
   defp load_doc(user, vault, note_id) do
     with {:ok, doc, _generation} <- load_doc_gen(user, vault, note_id), do: {:ok, doc}
   end
@@ -725,18 +729,24 @@ defmodule Engram.Notes.CrdtTransport do
   # `load_doc_gen/3` with the log rows found, those that would not decrypt too.
   defp load_doc_tail(user, vault, note_id) do
     with {:ok, note} <- Notes.get_note_crdt_row_by_id(user, vault, note_id),
-         {:ok, snapshot} <- Crypto.decrypt_crdt_state(note, user),
-         {:ok, doc} <- CrdtBridge.doc_from_state(snapshot) do
+         {:ok, dek} <- Crypto.get_dek(Crypto.fresh_user(user)),
+         {:ok, doc} <- readable_doc(note, dek) do
       {:ok, tail} =
         Repo.with_tenant(user.id, fn ->
           tail = CrdtPersistence.tail_rows(note_id, vault.id)
-          _applied = CrdtPersistence.apply_tail_rows(doc, user, note_id, tail)
+          _applied = CrdtPersistence.apply_tail_rows(doc, dek, note_id, tail)
           tail
         end)
 
       {:ok, doc, note.crdt_generation || 0, tail}
+    end
+  end
+
+  defp readable_doc(note, dek) do
+    with {:ok, snapshot} <- Crypto.decrypt_crdt_state_under(note, dek),
+         {:ok, doc} <- CrdtBridge.doc_from_state(snapshot) do
+      {:ok, doc}
     else
-      {:error, :not_found} -> {:error, :not_found}
       _ -> {:error, :unreadable}
     end
   end

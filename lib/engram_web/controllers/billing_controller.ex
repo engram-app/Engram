@@ -46,7 +46,21 @@ defmodule EngramWeb.BillingController do
   Advisory only. `Billing.check_limit/3` and the plugs remain the authority —
   a client must not gate on this, and a stale read here can never grant
   anything.
+
+  `?fields=notes` answers `tier` and `usage.notes` alone, in constant time: a
+  full account's plugin asks it every 10 minutes whether notes fit again. Any
+  other `fields` value is ignored and gets the full answer, which is also what
+  a server older than the parameter sends.
   """
+  def usage(conn, %{"fields" => "notes"}) do
+    user = conn.assigns.current_user
+
+    json(conn, %{
+      tier: to_string(Billing.tier(user)),
+      usage: %{notes: notes_usage(user, UsageMeters.snapshot(user.id))}
+    })
+  end
+
   def usage(conn, _params) do
     user = conn.assigns.current_user
     meters = UsageMeters.snapshot(user.id)
@@ -55,7 +69,7 @@ defmodule EngramWeb.BillingController do
       tier: to_string(Billing.tier(user)),
       usage:
         %{
-          notes: used_limit(meters.notes, Billing.cap(user, :notes_cap)),
+          notes: notes_usage(user, meters),
           vaults: used_limit(Vaults.count_for(user), Billing.cap(user, :vaults_cap)),
           attachment_bytes:
             used_limit(
@@ -98,6 +112,10 @@ defmodule EngramWeb.BillingController do
       floor_notes: Engram.Indexing.floor_note_count(user.id)
     }
   end
+
+  # The one builder of `usage.notes`, for the full and the narrow answer.
+  # `meters.notes` is the maintained `usage_meters.notes_count`, not a count.
+  defp notes_usage(user, meters), do: used_limit(meters.notes, Billing.cap(user, :notes_cap))
 
   defp used_limit(used, limit), do: %{used: used, limit: cap_json(limit)}
 
