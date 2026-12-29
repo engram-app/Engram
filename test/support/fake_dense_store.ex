@@ -210,12 +210,29 @@ defmodule Engram.FakeDenseStore do
   defp batch(state, body),
     do: ok(for q <- body["searches"], {200, %{result: points}} <- [found(state, q)], do: points)
 
+  # The stored points themselves, not `:hits`.
+  defp found(state, %{"query" => %{"sample" => "random"}} = body) do
+    ids = state |> matching(body["filter"]) |> Enum.take_random(body["limit"])
+
+    ok(%{
+      points:
+        for(id <- ids, do: %{id: id, vector: Map.take(state.points[id], body["with_vector"])})
+    })
+  end
+
   defp found(state, body) do
     case state.hits.(body) do
-      :down -> refused(500, "down")
-      hits -> ok(%{points: for({id, score} <- hits, do: %{id: id, score: score})})
+      :down ->
+        refused(500, "down")
+
+      hits ->
+        ok(%{points: for({id, score} <- hits, id not in out(body), do: %{id: id, score: score})})
     end
   end
+
+  # The ids a top-level `must_not` leaves out.
+  defp out(body),
+    do: Enum.flat_map(body["filter"]["must_not"] || [], &(&1["has_id"] || []))
 
   defp retrieve(state, body) do
     with nil <- unknown_vector(state, body["with_vector"] || []) do

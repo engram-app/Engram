@@ -520,40 +520,40 @@ defmodule Engram.PromEx.Search do
       counter(metric_prefix ++ [:dense4_shadow, :total],
         event_name: @dense4_shadow_event,
         description: "Compares of the 4-bit and the 16-bit vector, by outcome.",
-        tags: [:outcome, :failed, :reference, :size]
+        tags: [:source, :outcome, :failed, :reference, :size]
       ),
       distribution(metric_prefix ++ [:dense4_shadow_top5, :percent],
         event_name: @dense4_agreement_event,
         measurement: :top5_pct,
         description: "Hits shared with the reference's top 5, percent.",
         reporter_options: Buckets.opts(ShareBuckets),
-        tags: [:vector, :stage, :size, :reference]
+        tags: [:source, :vector, :stage, :size, :reference]
       ),
       distribution(metric_prefix ++ [:dense4_shadow_top10, :percent],
         event_name: @dense4_agreement_event,
         measurement: :top10_pct,
         description: "Share of the reference's top 10 also returned, percent.",
         reporter_options: Buckets.opts(ShareBuckets),
-        tags: [:vector, :stage, :size, :reference]
+        tags: [:source, :vector, :stage, :size, :reference]
       ),
       counter(metric_prefix ++ [:dense4_shadow_top1, :total],
         event_name: @dense4_agreement_event,
         description: "Compares by whether the first hit is the reference's.",
-        tags: [:vector, :stage, :size, :reference, :top1]
+        tags: [:source, :vector, :stage, :size, :reference, :top1]
       ),
       distribution(metric_prefix ++ [:dense4_shadow_similarity, :per_10k],
         event_name: @dense4_similarity_event,
         measurement: :per_10k,
         description: "Mean exact similarity of the top 10 over the reference's (10000 = equal).",
         reporter_options: Buckets.opts(SimilarityBuckets),
-        tags: [:vector, :size, :reference]
+        tags: [:source, :vector, :size, :reference]
       ),
       distribution(metric_prefix ++ [:dense4_shadow, :milliseconds],
         event_name: @dense4_duration_event,
         measurement: :ms,
         description: "Latency of each vector search of a compare, failed ones too.",
         reporter_options: Buckets.opts(FilterResolveBuckets),
-        tags: [:vector, :size, :status]
+        tags: [:source, :vector, :size, :status]
       ),
       distribution(metric_prefix ++ [:dense4_shadow_open_dense4, :rank],
         event_name: @dense4_open_event,

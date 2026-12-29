@@ -20,6 +20,18 @@ defmodule Engram.PromEx.SearchTest do
       assert Enum.any?(metrics, fn m -> Enum.at(m.name, 2) == :search end)
     end
 
+    test "every number of a 4-bit compare says whether it is a live one or a check" do
+      metrics =
+        PromExMetrics.of(SearchPlugin)
+        |> List.wrap()
+        |> Enum.flat_map(& &1.metrics)
+        |> Enum.filter(&(inspect(&1.event_name) =~ "dense4_shadow"))
+        |> Enum.reject(&(&1.event_name == [:engram, :search, :dense4_shadow_open]))
+
+      assert length(metrics) == 6
+      assert Enum.all?(metrics, &(:source in &1.tags))
+    end
+
     # Duration and result-count histograms had no reader; search latency is
     # in Tempo. The request counter stays.
     test "declares only a counter on [:engram, :search, :request, :stop]" do

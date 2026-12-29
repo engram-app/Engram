@@ -2065,6 +2065,7 @@ defmodule Engram.Vector.Qdrant do
   - `:using`: the dense vector to search, whatever `dense4_read` says
   - `:exact`: compare every vector: no graph, no quantization
   - `:point_ids`: only these points, on top of the filter
+  - `:exclude_point_ids`: never these points
   - `:timeout_ms`: a shorter client timeout; the server's is 1 s under it
   - `:op`: the request metric's `op` (default `:search`)
   """
@@ -2075,6 +2076,30 @@ defmodule Engram.Vector.Qdrant do
 
     instrument(Keyword.get(search_opts, :op, :search), fn ->
       do_search(col, search_req(search_body(vector, search_opts), search_opts))
+    end)
+  end
+
+  @doc """
+  Up to `n` of the user's points, picked at random by the server, each with
+  its stored `dense` vector as `:vector`. A point without one is never picked.
+  For a background compare: `search/3`'s `:timeout_ms` and that compare's op.
+  """
+  @spec random_points(String.t(), Ecto.UUID.t(), pos_integer(), pos_integer()) ::
+          {:ok, [map()]} | {:error, term()}
+  def random_points(col, user_id, n, timeout_ms) do
+    dense = QdrantLayout.float16()
+    %{must: tenant} = build_tenant_filter(user_id: user_id)
+
+    body = %{
+      query: %{sample: "random"},
+      filter: %{must: tenant ++ [%{has_vector: dense}]},
+      limit: n,
+      with_payload: false,
+      with_vector: [dense]
+    }
+
+    instrument(:shadow_search, fn ->
+      do_search(col, search_req(body, timeout_ms: timeout_ms))
     end)
   end
 
@@ -2099,7 +2124,11 @@ defmodule Engram.Vector.Qdrant do
     base = %{
       query: DenseVectors.fit(vector, using(search_opts)),
       using: using(search_opts),
-      filter: search_opts |> build_tenant_filter() |> only_points(search_opts[:point_ids]),
+      filter:
+        search_opts
+        |> build_tenant_filter()
+        |> only_points(search_opts[:point_ids])
+        |> without_points(search_opts[:exclude_point_ids]),
       limit: Keyword.get(search_opts, :limit, 5),
       with_payload: false
     }
@@ -2113,6 +2142,11 @@ defmodule Engram.Vector.Qdrant do
 
   defp only_points(filter, nil), do: filter
   defp only_points(filter, ids), do: Map.update!(filter, :must, &(&1 ++ [%{has_id: ids}]))
+
+  # A top-level `must_not`. The note scope puts its own inside its per-point
+  # `should`, never at the top.
+  defp without_points(filter, nil), do: filter
+  defp without_points(filter, ids), do: Map.put(filter, :must_not, has_ids(ids))
 
   # MMR's vectors ride on the pool query itself (one call), and only when
   # MMR runs (`:with_vector`, set by `Engram.Search` at diversity > 0).
@@ -2604,9 +2638,7 @@ defmodule Engram.Vector.Qdrant do
     %{
       query: %{recommend: %{positive: point_ids, strategy: "average_vector"}},
       using: using(search_opts),
-      # The source points under a top-level `must_not`. The note scope puts
-      # its own `must_not` inside its per-point `should`, never at the top.
-      filter: Map.put(build_tenant_filter(search_opts), :must_not, has_ids(point_ids)),
+      filter: search_opts |> build_tenant_filter() |> without_points(point_ids),
       limit: Keyword.get(search_opts, :limit, 5),
       with_payload: false
     }

@@ -241,6 +241,30 @@ defmodule Engram.Vector.QdrantTurbo4Test do
     assert {:ok, ["dense", "dense4_512"]} = Qdrant.dense_vectors_stored(col)
   end
 
+  # What `Engram.Workers.CheckDense4` asks.
+  test "random points of one user, and a search that leaves one out", %{col: col, points: points} do
+    other = put_in(point().payload["u"], Engram.Vector.FilterId.uuid(Ecto.UUID.generate()))
+    empty = %{point() | vector: %{}}
+    :ok = Qdrant.upsert_points(col, [other, empty])
+
+    assert {:ok, picked} = Qdrant.random_points(col, @user_id, @points + 10, 3_000)
+    assert Enum.sort(Enum.map(picked, & &1.qdrant_id)) == Enum.sort(Enum.map(points, & &1.id))
+    assert Enum.all?(picked, &(length(&1.vector) == @dims))
+
+    draws = for _ <- 1..20, {:ok, [p]} <- [Qdrant.random_points(col, @user_id, 1, 3_000)], do: p
+    assert length(draws) == 20
+    assert length(Enum.uniq_by(draws, & &1.qdrant_id)) > 5
+
+    [%{qdrant_id: id, vector: query} | _] = picked
+    assert {:ok, [%{qdrant_id: ^id} | _]} = Qdrant.search(col, query, @opts)
+
+    for how <- [[], [exact: true]] do
+      opts = [exclude_point_ids: [id]] ++ how ++ @opts
+      assert {:ok, [_ | _] = hits} = Qdrant.search(col, query, opts)
+      refute id in Enum.map(hits, & &1.qdrant_id)
+    end
+  end
+
   test "an upsert that names one vector drops the other", %{col: col, points: [p | _]} do
     :ok = Qdrant.add_turbo4_vector(col)
     :ok = Qdrant.update_vectors(col, copies([p]))
