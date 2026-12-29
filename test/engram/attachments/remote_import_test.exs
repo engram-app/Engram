@@ -25,6 +25,7 @@ defmodule Engram.Attachments.RemoteImportTest do
   alias Engram.Attachments.UploadLink
   alias Engram.Attachments.UploadLinks
   alias Engram.Attachments.Uploads
+  alias Engram.Billing.OverrideCache
   alias Engram.Repo
   alias Engram.ServiceConfig
   alias Engram.Workers.ImportRemoteAttachments
@@ -400,7 +401,7 @@ defmodule Engram.Attachments.RemoteImportTest do
 
       assert [job] = all_enqueued(worker: SealAttachment)
       insert(:user_limit_override, user: user, key: "folders_cap", value: %{"v" => 0})
-      Engram.Billing.OverrideCache.evict(user.id)
+      OverrideCache.evict(user.id)
       assert :ok = perform_job(SealAttachment, job.args)
 
       assert [%{"status" => "folders_cap_reached"}] = RemoteImport.status(user, vault, link)
@@ -413,7 +414,7 @@ defmodule Engram.Attachments.RemoteImportTest do
 
       assert [job] = all_enqueued(worker: SealAttachment)
       insert(:user_limit_override, user: user, key: "attachment_bytes_cap", value: %{"v" => 1})
-      Engram.Billing.OverrideCache.evict(user.id)
+      OverrideCache.evict(user.id)
       assert :ok = perform_job(SealAttachment, job.args)
 
       assert [%{"status" => "storage_cap_reached"}] = RemoteImport.status(user, vault, link)
@@ -583,7 +584,7 @@ defmodule Engram.Attachments.RemoteImportTest do
   describe "calling again with the same files" do
     test "full storage imports once room was made", %{user: user, vault: vault} do
       insert(:user_limit_override, user: user, key: "attachment_bytes_cap", value: %{"v" => 100})
-      Engram.Billing.OverrideCache.evict(user.id)
+      OverrideCache.evict(user.id)
 
       {:ok, _} =
         Attachments.upsert_attachment(user, vault, %{
@@ -608,7 +609,7 @@ defmodule Engram.Attachments.RemoteImportTest do
       vault: vault
     } do
       insert(:user_limit_override, user: user, key: "attachment_bytes_cap", value: %{"v" => 5})
-      Engram.Billing.OverrideCache.evict(user.id)
+      OverrideCache.evict(user.id)
       old = %{content: "12345", path: "Inbox/old.txt"}
       {:ok, _} = Attachments.upsert_attachment(user, vault, old)
       port = host(%{"/a" => ok("new")})
@@ -633,12 +634,12 @@ defmodule Engram.Attachments.RemoteImportTest do
       o =
         insert(:user_limit_override, user: user, key: "attachment_bytes_cap", value: %{"v" => 1})
 
-      Engram.Billing.OverrideCache.evict(user.id)
+      OverrideCache.evict(user.id)
       assert :ok = perform_job(SealAttachment, job.args)
       assert reply(user, vault, link) == %{"big" => "storage_cap_reached"}
       report!(user, vault, link)
       Repo.delete!(o, skip_tenant_check: true)
-      Engram.Billing.OverrideCache.evict(user.id)
+      OverrideCache.evict(user.id)
       assert reply(user, vault, start!(user, vault, files)) == %{"big" => "pending"}
       assert :ok = run(link, port)
       assert reply(user, vault, link) == %{"big" => "sealing"}
