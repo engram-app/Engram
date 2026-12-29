@@ -385,7 +385,8 @@ defmodule Engram.Crypto do
   The value of a call that can only fail on the user's key: its error is
   raised as `DekUnavailableError`, so no caller can read it as "nothing".
   """
-  @spec unwrap_key!({:ok, value} | {:error, term()}) :: value when value: term()
+  # `{:error, reason}` is taken too. Dialyzer wants only what returns here.
+  @spec unwrap_key!({:ok, value}) :: value when value: term()
   def unwrap_key!({:ok, value}), do: value
   def unwrap_key!({:error, reason}), do: raise(DekUnavailableError, reason)
 

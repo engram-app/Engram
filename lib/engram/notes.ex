@@ -4830,7 +4830,6 @@ defmodule Engram.Notes do
 
   # A by-path lookup that got no filter key: a user without one has no note.
   # A key that does not load is no answer, so it raises.
-  @spec no_key_no_note!(term()) :: {:error, :not_found}
   defp no_key_no_note!(:no_dek), do: {:error, :not_found}
   defp no_key_no_note!(reason), do: raise(Crypto.DekUnavailableError, reason)
 
@@ -9838,7 +9837,7 @@ defmodule Engram.Notes do
   """
   @spec list_folder_notes_by_id(map(), map(), String.t(), keyword()) ::
           {:ok, %{notes: [Note.t()], next_cursor: String.t() | nil}}
-          | {:error, :not_found | :invalid_cursor}
+          | {:error, :not_found | :invalid_cursor | term()}
   def list_folder_notes_by_id(user, vault, marker_id, opts \\ []) when is_binary(marker_id) do
     with {:ok, user} <- Crypto.ensure_user_dek(user),
          {:ok, dek} <- Crypto.get_dek(user),
