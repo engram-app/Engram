@@ -11,7 +11,16 @@ defmodule Engram.Trash.EraseTest do
 
   alias Engram.{Attachments, Folders, Notes, Repo, Storage}
   alias Engram.Attachments.Attachment
-  alias Engram.Notes.{ChunkPoint, Note, Revision}
+
+  alias Engram.Notes.{
+    ChunkPoint,
+    CrdtCompaction,
+    CrdtLineageArchive,
+    HardDelete,
+    Note,
+    Revision
+  }
+
   alias Engram.Test.HookedStorage
   alias Engram.Trash.{Erase, Items}
   alias Engram.Workers.EmptyTrash
@@ -38,9 +47,9 @@ defmodule Engram.Trash.EraseTest do
     %{user: user, vault: vault, bypass: bypass}
   end
 
-  defp put_note(user, vault, path) do
+  defp put_note(user, vault, path, content \\ "body") do
     {:ok, note} =
-      Notes.upsert_note(user, vault, %{"path" => path, "content" => "body"}, actor: "api")
+      Notes.upsert_note(user, vault, %{"path" => path, "content" => content}, actor: "api")
 
     note
   end
@@ -126,6 +135,26 @@ defmodule Engram.Trash.EraseTest do
       assert listed(user, vault) == []
       assert {:error, _} = Folders.restore_item(user, vault, :note, note.id)
       assert Erase.item(user, vault, :note, note.id) == {:error, :not_found}
+    end
+
+    test "erases the old state a compaction archived", ctx do
+      %{user: user, vault: vault} = ctx
+      note = put_note(user, vault, "s.md", String.duplicate("A line of text.\n", 40))
+      _ = Engram.Fixtures.bloat_crdt_state!(user, note)
+
+      assert {:ok, _} =
+               CrdtCompaction.compact(user, note.id,
+                 min_state_bytes: 1,
+                 min_ratio: 1.5,
+                 generation_floor: 0
+               )
+
+      archives = from(a in CrdtLineageArchive, where: a.note_id == ^note.id)
+      assert [_] = Repo.all(archives, @opts)
+
+      :ok = Notes.delete_note(user, vault, "s.md")
+      assert :ok = Erase.item(user, vault, :note, note.id)
+      assert Repo.all(archives, @opts) == []
     end
 
     test "erases an attachment's stored file now, inside its window", ctx do
@@ -259,6 +288,44 @@ defmodule Engram.Trash.EraseTest do
     end)
 
     for a <- [one, two], do: assert(reload(Attachment, a.id).storage_key == a.storage_key)
+  end
+
+  # Tables that name a note and that a strip leaves out of its delete list.
+  @not_deleted %{
+    {"note_revisions", "note_id"} => "deleted by delete_revisions!/2, which needs the blob keys",
+    {"note_bodies", "note_id"} => "emptied: every note keeps one row",
+    {"note_index_state", "note_id"} => "emptied: every note keeps one row",
+    {"note_links", "target_note_id"} => "unused column of another note's own link",
+    {"keyword_feed", "note_id"} => "keyed term hashes, trimmed after 48 h at most",
+    {"keyword_deletions", "note_id"} => "ids only: the log of deletes itself"
+  }
+
+  # A strip keeps the notes row, so no ON DELETE CASCADE helps it: a new table
+  # must be put on its list, or here with the reason it need not be.
+  test "every table that names a note is stripped or a known exception" do
+    %{rows: rows} =
+      Repo.query!("""
+      SELECT c.conrelid::regclass::text, a.attname::text
+      FROM pg_constraint c
+      CROSS JOIN LATERAL unnest(c.conkey, c.confkey) AS k(col, ref)
+      JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = k.col
+      JOIN pg_attribute r ON r.attrelid = c.confrelid AND r.attnum = k.ref
+      WHERE c.contype = 'f' AND c.confrelid = 'notes'::regclass AND r.attname = 'id'
+      UNION
+      SELECT a.attrelid::regclass::text, a.attname::text
+      FROM pg_attribute a
+      JOIN pg_class t ON t.oid = a.attrelid
+      WHERE t.relkind IN ('r', 'p') AND t.relnamespace = 'public'::regnamespace
+        AND NOT t.relispartition AND NOT a.attisdropped AND a.attname LIKE '%note_id'
+      """)
+
+    named = MapSet.new(rows, &List.to_tuple/1)
+    stripped = MapSet.new(HardDelete.stripped_children(), fn {t, c} -> {t, to_string(c)} end)
+    known = MapSet.union(stripped, MapSet.new(Map.keys(@not_deleted)))
+
+    assert MapSet.difference(named, known) == MapSet.new()
+    # A dropped table or column leaves its entry behind.
+    assert MapSet.difference(known, named) == MapSet.new()
   end
 
   describe "empty" do

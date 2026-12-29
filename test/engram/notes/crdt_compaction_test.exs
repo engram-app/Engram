@@ -46,25 +46,9 @@ defmodule Engram.Notes.CrdtCompactionTest do
     %{user: user, vault: vault, note: note}
   end
 
-  # The client-id accretion this exists for: every write under a fresh
-  # random client id, each adding and removing one character, so the text is
-  # unchanged and the state grows by an id, a struct section and a delete set
-  # per write. Written straight onto the row, as the writers left it. The
-  # writes touch the body only, never the properties.
-  defp bloat!(user, note, rounds \\ 300) do
-    bloated =
-      Enum.reduce(1..rounds, stored_state(user, note.id), fn _, acc ->
-        {:ok, doc} = CrdtBridge.doc_from_state(acc)
-        body = Yex.Doc.get_text(doc, "content")
-        :ok = Yex.Text.insert(body, 0, "x")
-        :ok = Yex.Text.delete(body, 0, 1)
-        {:ok, next} = Yex.encode_state_as_update(doc)
-        next
-      end)
-
-    put_state!(user, note.id, bloated)
-    bloated
-  end
+  # The client-id accretion this exists for: the text is unchanged and the
+  # state grows by an id, a struct section and a delete set per write.
+  defp bloat!(user, note), do: Engram.Fixtures.bloat_crdt_state!(user, note)
 
   defp put_state!(user, note_id, state) do
     {:ok, {ct, nonce}} = Crypto.encrypt_crdt_state(state, user, note_id)

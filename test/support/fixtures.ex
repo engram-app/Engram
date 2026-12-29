@@ -5,8 +5,10 @@ defmodule Engram.Fixtures do
 
   alias Engram.Accounts.User
   alias Engram.Attachments.Attachment
+  alias Engram.Crypto
   alias Engram.Crypto.Envelope
   alias Engram.Folders.Rows
+  alias Engram.Notes.CrdtBridge
   alias Engram.Notes.Location
   alias Engram.Notes.Note
   alias Engram.Notes.NoteBody
@@ -1058,6 +1060,30 @@ defmodule Engram.Fixtures do
     |> where([n], n.id == ^id)
     |> NoteBody.select_note()
     |> Repo.one(skip_tenant_check: true)
+  end
+
+  @doc """
+  Bloats `note`'s stored Yjs state, text unchanged, so
+  `Engram.Notes.CrdtCompaction` has something to rebuild: `rounds` writes,
+  each under a fresh client id, adding and removing one character. Returns
+  the bloated state.
+  """
+  def bloat_crdt_state!(user, note, rounds \\ 300) do
+    {:ok, state} = Crypto.decrypt_crdt_state(raw_note!(note.id), user)
+
+    bloated =
+      Enum.reduce(1..rounds, state, fn _, acc ->
+        {:ok, doc} = CrdtBridge.doc_from_state(acc)
+        body = Yex.Doc.get_text(doc, "content")
+        :ok = Yex.Text.insert(body, 0, "x")
+        :ok = Yex.Text.delete(body, 0, 1)
+        {:ok, next} = Yex.encode_state_as_update(doc)
+        next
+      end)
+
+    {:ok, {ct, nonce}} = Crypto.encrypt_crdt_state(bloated, user, note.id)
+    write_note_body!(note.id, crdt_state_ciphertext: ct, crdt_state_nonce: nonce)
+    bloated
   end
 
   @doc """

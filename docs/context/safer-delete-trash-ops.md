@@ -50,6 +50,9 @@ owner's tenant).
 - **Refused is said.** Index or storage down: the item is still listed; one item
   answers 503 `not_erased`, the job fails and retries. `GET /api/trash` says
   `emptying` until then, and the page polls it.
+- **A new table that names a note** goes on `HardDelete`'s strip list: the notes
+  row stays, so its `ON DELETE CASCADE` never fires. A test in `erase_test.exs`
+  reads the Postgres catalog and fails for one that is on neither list.
 - **Not behind `trash_purge`**: that switch is for the timed purge.
 - **What stays**: the tombstone row (encrypted path, title, tags; dates), as
   after the nightly purge. Backups hold the content for up to 90 days, which the

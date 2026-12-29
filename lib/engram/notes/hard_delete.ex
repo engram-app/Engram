@@ -5,7 +5,7 @@ defmodule Engram.Notes.HardDelete do
 
     * `delete_rows!/3`, the row delete, for `Engram.Workers.CleanupVault`
       (vault purge). FK `ON DELETE CASCADE` from `notes` takes chunks,
-      chunk_points, note_attrs, note_index_state, note_bodies,
+      chunk_points, crdt_lineage_archive, note_attrs, note_index_state, note_bodies,
       note_revisions, note_links (as source), crdt_update_log,
       rebuild_manifest, embedding_cache.
     * `strip_batch/3` / `strip_trashed/2` / `strip_rows!/2`, the strip, for
@@ -305,8 +305,13 @@ defmodule Engram.Notes.HardDelete do
     {"note_links", :source_note_id},
     {"rebuild_manifest", :note_id},
     {"embedding_cache", :note_id},
-    {"chunk_points", :note_id}
+    {"chunk_points", :note_id},
+    {"crdt_lineage_archive", :note_id}
   ]
+
+  @doc "The `{table, column}` pairs whose rows a strip deletes. For the test that no table is missed."
+  @spec stripped_children() :: [{String.t(), atom()}]
+  def stripped_children, do: @children
 
   # Everything on `notes` a strip clears. Kept, unchanged: what the catch-up
   # delete reads (id, user, vault, kind, seq, deleted_at, the frozen path,
