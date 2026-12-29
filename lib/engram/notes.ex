@@ -6622,6 +6622,9 @@ defmodule Engram.Notes do
   @doc """
   Soft-deletes a note. Idempotent — returns :ok even if note doesn't exist.
   Also cleans up Qdrant points and chunk records for the deleted note.
+  `{:error, reason}` when the user's key could not be loaded: nothing was
+  looked for and nothing was deleted (`Crypto.transient_dek_error?/1` says
+  whether a retry can clear it).
 
   Options:
     * `:origin_device_id` — opaque device identity of the caller (from the
@@ -6632,23 +6635,29 @@ defmodule Engram.Notes do
     * `:gate_timeout` — how long to queue on the vault's `SeqGate` before
       raising `BusyError` (default `SeqGate.wait_ms/0`).
   """
-  @spec delete_note(Engram.Accounts.User.t(), map(), String.t(), keyword()) :: :ok
+  @spec delete_note(Engram.Accounts.User.t(), map(), String.t(), keyword()) ::
+          :ok | {:error, term()}
   def delete_note(user, vault, path, opts \\ []) do
-    _ = delete_note_reporting(user, vault, path, opts)
-    :ok
+    case delete_note_reporting(user, vault, path, opts) do
+      {:error, _reason} = err -> err
+      _deleted_or_absent -> :ok
+    end
   end
 
   @doc """
   `delete_note/4`, reporting whether a live note was there: `:deleted` or
-  `:absent`. The find and the tombstone share one tenant transaction, so a
-  caller that needs the answer does not probe first.
+  `:absent` (also for a user with no key, who has no notes), or `{:error,
+  reason}` when the key could not be loaded, so nobody knows. The find and the
+  tombstone share one tenant transaction, so a caller that needs the answer
+  does not probe first.
   """
-  @spec delete_note_reporting(map(), map(), String.t(), keyword()) :: :deleted | :absent
+  @spec delete_note_reporting(map(), map(), String.t(), keyword()) ::
+          :deleted | :absent | {:error, term()}
   def delete_note_reporting(user, vault, path, opts \\ []) do
     # The filter key before the transaction: a DekCache miss unwraps through
     # KMS. The query inside it, so its moved-folder probe is one statement.
-    case Crypto.dek_filter_key(user) do
-      {:ok, filter_key} ->
+    case delete_key(user) do
+      {:ok, user, filter_key} ->
         SeqGate.with_vault(
           vault.id,
           fn ->
@@ -6665,8 +6674,25 @@ defmodule Engram.Notes do
           timeout: Keyword.get_lazy(opts, :gate_timeout, &SeqGate.wait_ms/0)
         )
 
-      {:error, _} ->
+      :no_key ->
         :absent
+
+      {:error, _reason} = err ->
+        err
+    end
+  end
+
+  # What a delete finds its note with. A user with no key has no notes; a key
+  # that exists and will not load says nothing about the note (#3459). Asked of
+  # `fresh_user/1`: a socket opened before the first write holds a user with no
+  # key.
+  defp delete_key(user) do
+    user = Crypto.fresh_user(user)
+
+    case Crypto.dek_filter_key(user) do
+      {:ok, filter_key} -> {:ok, user, filter_key}
+      {:error, :no_dek} -> :no_key
+      {:error, _reason} = err -> err
     end
   end
 
@@ -6751,7 +6777,8 @@ defmodule Engram.Notes do
 
   Returns `:ok` on success, `{:error, :not_found}` when the id doesn't resolve
   to a live note owned by the caller (unlike `delete_note/4` which is
-  idempotent — callers of URL-by-id endpoints want a hard 404 signal).
+  idempotent — callers of URL-by-id endpoints want a hard 404 signal). Any
+  other `{:error, reason}` is a key that could not be loaded, as there.
 
   Tombstones THE row it read, by id, at its shown path (`tombstone_note/5`,
   as `delete_note/4` does once it found the row), so the index cleanup,
@@ -6768,13 +6795,13 @@ defmodule Engram.Notes do
   note undeletable from that device.
   """
   @spec delete_note_by_id(Engram.Accounts.User.t(), map(), String.t(), keyword()) ::
-          :ok | {:error, :not_found | :stale_base | :bad_base}
+          :ok | {:error, :not_found | :stale_base | :bad_base | term()}
   def delete_note_by_id(user, vault, id, opts \\ []) when is_binary(id) do
-    # A user with no key has no note to delete (`delete_note_reporting/4`
-    # answers `:absent` the same way); no key is provisioned on a delete.
-    case Crypto.dek_filter_key(user) do
-      {:ok, _} -> delete_by_id(user, vault, id, opts)
-      {:error, _} -> {:error, :not_found}
+    # No key is provisioned on a delete.
+    case delete_key(user) do
+      {:ok, user, _filter_key} -> delete_by_id(user, vault, id, opts)
+      :no_key -> {:error, :not_found}
+      {:error, _reason} = err -> err
     end
   end
 
@@ -6920,7 +6947,8 @@ defmodule Engram.Notes do
   def batch_delete_notes(user, vault, ids, opts) when is_list(ids) do
     ids = Enum.uniq(ids)
 
-    with {:ok, user} <- Crypto.ensure_user_dek(user) do
+    # Loaded, not only there: the shown paths and the broadcasts below decrypt.
+    with {:ok, user} <- Crypto.ensure_dek_loaded(user) do
       # Gated (Vaults.SeqGate): concurrent batches to one vault queue without
       # a pool connection instead of waiting on the vault lock inside one.
       {:ok, result} =

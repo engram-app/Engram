@@ -293,6 +293,11 @@ defmodule EngramWeb.Schemas.MessageError do
     },
     required: [:error]
   })
+
+  @doc "The 503 response for a key that could not be loaded (`EngramWeb.FallbackController`)."
+  @spec key_unavailable() :: {String.t(), String.t(), module()}
+  def key_unavailable,
+    do: {"`dek_unavailable`: try again shortly", "application/json", __MODULE__}
 end
 
 defmodule EngramWeb.Schemas.LimitError do
