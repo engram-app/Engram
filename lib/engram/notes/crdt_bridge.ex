@@ -484,6 +484,41 @@ defmodule Engram.Notes.CrdtBridge do
   end
 
   @doc """
+  Applies `updates` to `doc` as one change and returns what they did to the
+  body: a Yjs text delta (`%{retain: n}`, `%{delete: n}`, `%{insert: text}`, in
+  UTF-16 units), `[]` when they left it alone.
+  """
+  @spec body_delta(Yex.Doc.t(), [binary()]) :: {:ok, Yex.Text.delta()} | {:error, term()}
+  def body_delta(%Yex.Doc{} = doc, updates) do
+    ref = doc |> Yex.Doc.get_text(@text_name) |> Yex.SharedType.observe()
+
+    try do
+      with :ok <- apply_updates(doc, updates) do
+        receive do
+          {:observe_event, ^ref, %Yex.TextEvent{delta: delta}, _origin, _meta} -> {:ok, delta}
+        after
+          # The event is in the mailbox once the transaction returns.
+          0 -> {:ok, []}
+        end
+      end
+    after
+      Yex.SharedType.unobserve(ref)
+    end
+  end
+
+  # One transaction, so observers see one change.
+  defp apply_updates(doc, updates) do
+    Yex.Doc.transaction(doc, fn ->
+      Enum.reduce_while(updates, :ok, fn update, :ok ->
+        case Yex.apply_update(doc, update) do
+          :ok -> {:cont, :ok}
+          {:error, _} = error -> {:halt, error}
+        end
+      end)
+    end)
+  end
+
+  @doc """
   Load `state` into a fresh doc, converge its content to `incoming` via a
   minimal edit, and return the re-encoded v1 state plus the resulting text.
 
@@ -559,6 +594,12 @@ defmodule Engram.Notes.CrdtBridge do
   lost. Nothing should append server-id ops to the tail alone, but when the
   tail is ahead anyway the change is minted under a fresh random id instead,
   and `[:engram, :crdt, :server_clock]` counts it (`outcome: :behind_tail`).
+
+  `opts[:seen]`: tail updates `incoming` may already hold. It is called with the
+  incoming body and returns the ones it does hold (`Engram.Notes.SeenEdits`).
+  The body is then diffed against the snapshot WITH those, or their text would
+  go in a second time. Properties are always taken against the snapshot: a key
+  set twice is still one key.
   """
   @spec merge_plaintext_relative_to_snapshot(Yex.Doc.t(), Yex.Doc.t(), String.t(), keyword()) ::
           {:ok, %{state: binary(), text: String.t(), doc: Yex.Doc.t()}} | {:error, term()}
@@ -730,6 +771,7 @@ defmodule Engram.Notes.CrdtBridge do
       end
 
     apply_frontmatter(doc, order, values, raws)
+    if seen = opts[:seen], do: :ok = apply_updates(doc, seen.(body))
     :ok = diff_into_text(Yex.Doc.get_text(doc, @text_name), body, opts)
     :ok
   end

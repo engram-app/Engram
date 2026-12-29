@@ -160,7 +160,7 @@ defmodule Engram.Notes.CrdtPersistence do
                 raise "CrdtPersistence.bind/3: crdt_state decrypt failed for note #{note_id} (#{inspect(reason)}) — refusing to bind an empty doc over existing state"
             end
 
-            applied = replay_loaded(doc, user, note_id, tail_rows(note_id, vault_id))
+            applied = apply_tail_rows(doc, user, note_id, tail_rows(note_id, vault_id))
 
             # y_ex installs the doc's update monitor BEFORE bind/3 runs
             # (doc_server_worker.ex: monitor_update_v1, then module.init), so
@@ -769,7 +769,13 @@ defmodule Engram.Notes.CrdtPersistence do
   """
   @spec apply_tail_rows(Yex.Doc.t(), map() | <<_::256>>, String.t(), [struct()]) ::
           [Ecto.UUID.t()]
-  def apply_tail_rows(doc, key, note_id, rows), do: replay_loaded(doc, key, note_id, rows)
+  def apply_tail_rows(doc, key, note_id, rows),
+    do: doc |> replay_loaded(key, note_id, rows) |> Enum.map(&elem(&1, 0))
+
+  @doc "`apply_tail_rows/4`, returning the decrypted updates it applied, oldest first."
+  @spec replay_updates(Yex.Doc.t(), map() | <<_::256>>, String.t(), [struct()]) :: [binary()]
+  def replay_updates(doc, key, note_id, rows),
+    do: doc |> replay_loaded(key, note_id, rows) |> Enum.map(&elem(&1, 1))
 
   # Test-only seam (`Engram.CheckpointInterleave`): nil outside those tests.
   defp interleave_hook(point), do: Engram.InterleaveHook.run(point)
@@ -902,7 +908,7 @@ defmodule Engram.Notes.CrdtPersistence do
       case decrypt_tail_row(row, key, note_id) do
         {:ok, upd} when is_binary(upd) ->
           if apply_loaded(doc, upd) == :ok do
-            [row.id | applied]
+            [{row.id, upd} | applied]
           else
             # Decrypted but did not apply: not in the doc, so never "held".
             # It stays in the tail for a later replay to retry.
