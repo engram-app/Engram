@@ -507,7 +507,8 @@ describe("Uploader when things go wrong", () => {
 		await waitFor(() => expect(leaving()).toBe(true));
 		act(() => finish());
 		await screen.findByRole("heading", { name: "1 file saved" });
-		expect(leaving()).toBe(false);
+		// The effect that drops the warning runs just after the heading shows.
+		await waitFor(() => expect(leaving()).toBe(false));
 	});
 
 	it("refuses note files before upload", async () => {
