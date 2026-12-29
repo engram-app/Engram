@@ -1958,14 +1958,14 @@ defmodule Engram.Attachments.Direct do
     paths = paths |> Enum.map(&PathSanitizer.sanitize/1) |> Enum.uniq()
 
     # No filter key: a user with no DEK, so no rows.
-    case Crypto.dek_filter_key(user) do
-      {:ok, filter_key} ->
+    case Crypto.filter_key_or_nil!(user) do
+      nil ->
+        %{}
+
+      filter_key ->
         named? = Location.named?(user.id, vault.id)
         where = Location.at_any(user, filter_key, vault.id, paths, named?)
         user |> fetch_rows(vault, where) |> Map.new(&{&1.path, &1})
-
-      _ ->
-        %{}
     end
   end
 
@@ -1982,9 +1982,18 @@ defmodule Engram.Attachments.Direct do
         Repo.all(from(a in Attachments.scoped_live(user, vault), where: ^where))
       end)
 
-    shown = Location.shown_paths(user, rows)
+    decrypt_rows(rows, user)
+  end
 
-    for row <- rows, {:ok, att} <- [Crypto.maybe_decrypt_attachment_fields(row, user)] do
+  # Leaves out a row that is damaged; a key that does not load raises, since
+  # a row left out is answered `not_found`.
+  defp decrypt_rows([], _user), do: []
+
+  defp decrypt_rows(rows, user) do
+    shown = Location.shown_paths(user, rows)
+    dek = Crypto.dek_or_nil!(user)
+
+    for row <- rows, {:ok, att} <- [Crypto.decrypt_attachment_fields_under(row, dek)] do
       %{att | path: Map.get(shown, att.id, att.path)}
     end
   end

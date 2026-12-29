@@ -9,7 +9,7 @@ defmodule Engram.Crypto do
 
   alias Engram.Accounts
   alias Engram.Accounts.User
-  alias Engram.Crypto.{DekCache, Envelope, KeyProvider}
+  alias Engram.Crypto.{DekCache, DekUnavailableError, Envelope, KeyProvider}
   alias Engram.Crypto.KeyProvider.Resolver
   alias Engram.Logger.DecryptFailure
   alias Engram.Logger.Metadata
@@ -363,6 +363,34 @@ defmodule Engram.Crypto do
       {:error, _reason} = err -> err
     end
   end
+
+  @doc """
+  `user`'s DEK for a read whose empty answer means "nothing is there": nil
+  only when they have none, so nothing encrypted either. A key that exists but
+  does not load raises `DekUnavailableError`, since the caller cannot tell.
+  """
+  @spec dek_or_nil!(User.t()) :: <<_::256>> | nil
+  def dek_or_nil!(user) do
+    case get_dek(user) do
+      {:ok, dek} -> dek
+      {:error, :no_dek} -> nil
+      {:error, reason} -> raise DekUnavailableError, reason
+    end
+  end
+
+  @doc "`dek_or_nil!/1` for a read that already found encrypted rows: no key raises too."
+  @spec dek!(User.t()) :: <<_::256>>
+  def dek!(user), do: dek_or_nil!(user) || raise(DekUnavailableError, :no_dek)
+
+  @doc "`dek_filter_key/1` under the rule of `dek_or_nil!/1`."
+  @spec filter_key_or_nil!(User.t()) :: binary() | nil
+  def filter_key_or_nil!(user) do
+    if dek = dek_or_nil!(user), do: dek_filter_key_from_bytes(dek)
+  end
+
+  @doc "`dek_filter_key/1` under the rule of `dek!/1`."
+  @spec filter_key!(User.t()) :: binary()
+  def filter_key!(user), do: user |> dek!() |> dek_filter_key_from_bytes()
 
   # Single flight: one caller per node unwraps, concurrent misses wait for its
   # DEK or share its error. A `:retry` (loader died, or an invalidate landed)
@@ -1052,14 +1080,29 @@ defmodule Engram.Crypto do
         %Engram.Attachments.Attachment{} = att,
         %User{} = user
       ) do
+    with {:ok, dek} <- get_dek(user), do: decrypt_attachment_fields_under(att, dek)
+  end
+
+  @doc """
+  `maybe_decrypt_attachment_fields/2` under a DEK the caller already holds, so
+  one key load serves a list. nil (the user has none) opens no ciphertext.
+  """
+  @spec decrypt_attachment_fields_under(Engram.Attachments.Attachment.t(), <<_::256>> | nil) ::
+          {:ok, Engram.Attachments.Attachment.t()} | {:error, :decrypt_failed | :no_dek}
+  def decrypt_attachment_fields_under(
+        %Engram.Attachments.Attachment{path_ciphertext: nil} = att,
+        _dek
+      ),
+      do: {:ok, att}
+
+  def decrypt_attachment_fields_under(_att, nil), do: {:error, :no_dek}
+
+  def decrypt_attachment_fields_under(%Engram.Attachments.Attachment{} = att, dek) do
     path_aad = row_aad(att, :attachments, :path)
 
-    with {:ok, dek} <- get_dek(user),
-         {:ok, path} <- Envelope.decrypt(att.path_ciphertext, att.path_nonce, dek, path_aad) do
-      {:ok, %{att | path: path}}
-    else
+    case Envelope.decrypt(att.path_ciphertext, att.path_nonce, dek, path_aad) do
+      {:ok, path} -> {:ok, %{att | path: path}}
       :error -> {:error, :decrypt_failed}
-      {:error, _} = err -> err
     end
   end
 

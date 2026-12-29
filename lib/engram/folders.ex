@@ -586,6 +586,8 @@ defmodule Engram.Folders do
 
   Returns `{:ok, %{notes: n, attachments: a}}` where n/a are the content rows
   removed (0/0 when only a marker was cleared, or the folder did not exist).
+  A key that does not load is its own `{:error, reason}`, also when it is lost
+  after some of the content was deleted; what is left is still live.
 
   `op_id:` stamps every row this call deletes with that undo id (#609); see
   `restore_op/3`.
@@ -658,6 +660,8 @@ defmodule Engram.Folders do
         end
       end
     end
+  rescue
+    e in Crypto.DekUnavailableError -> {:error, e.reason}
   end
 
   # Markers stopped (S6 step 4): the vault seq before the scan, so the row
@@ -881,7 +885,7 @@ defmodule Engram.Folders do
   defp restored_entries(_user, _vault, []), do: []
 
   defp restored_entries(user, vault, ids) do
-    {:ok, dek} = Crypto.get_dek(user)
+    dek = Crypto.dek!(user)
     live = Repo.with_tenant!(user.id, fn -> Rows.paths_by_ids(dek, vault.id, ids) end)
     for {id, name} <- live, do: %{created: true, id: id, name: name}
   end

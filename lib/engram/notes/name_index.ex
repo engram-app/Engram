@@ -126,7 +126,7 @@ defmodule Engram.Notes.NameIndex do
         {rows, keyless, Location.vault_moves(user, vault)}
       end)
 
-    {:ok, dek} = Crypto.get_dek(user)
+    dek = Crypto.dek!(user)
 
     result =
       Native.name_index_build(

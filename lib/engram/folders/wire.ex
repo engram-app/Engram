@@ -199,29 +199,35 @@ defmodule Engram.Folders.Wire do
     parents = Map.new(folders, &{&1, Rows.parent_path(&1)})
 
     Repo.with_tenant!(user.id, fn ->
-      ids = Rows.ids_by_path(user, vault.id, Enum.uniq(folders ++ Map.values(parents)))
-      seq = Vaults.raw_current_seq(vault.id)
-      topic = "sync:#{user.id}:#{vault.id}"
-
-      for {f, id} <- Enum.map(folders, &{&1, ids[&1]}), id != nil do
-        Broadcast.emit(topic, "folder_changed", %{
-          folder_id: id,
-          parent_id: ids[parents[f]],
-          name: f |> String.split("/") |> List.last(),
-          seq: seq,
-          deleted: false,
-          device_id: device_id
-        })
-
-        Broadcast.emit(topic, "note_changed", %{
-          event_type: "upsert",
-          kind: "note",
-          path: nudge_path(f)
-        })
+      case Rows.find_ids(user, vault.id, Enum.uniq(folders ++ Map.values(parents))) do
+        {:ok, ids} -> emit_found(user, vault, folders, parents, ids, device_id)
+        {:error, _reason} -> nil
       end
-
-      seq
     end)
+  end
+
+  defp emit_found(user, vault, folders, parents, ids, device_id) do
+    seq = Vaults.raw_current_seq(vault.id)
+    topic = "sync:#{user.id}:#{vault.id}"
+
+    for {f, id} <- Enum.map(folders, &{&1, ids[&1]}), id != nil do
+      Broadcast.emit(topic, "folder_changed", %{
+        folder_id: id,
+        parent_id: ids[parents[f]],
+        name: f |> String.split("/") |> List.last(),
+        seq: seq,
+        deleted: false,
+        device_id: device_id
+      })
+
+      Broadcast.emit(topic, "note_changed", %{
+        event_type: "upsert",
+        kind: "note",
+        path: nudge_path(f)
+      })
+    end
+
+    seq
   end
 
   @doc """
@@ -285,13 +291,20 @@ defmodule Engram.Folders.Wire do
   # folder's parent chain walked from the root (`Rows.ids_by_path/3`, one
   # probe per prefix); names are the path's own segments, so nothing is decrypted. The
   # chain stops at the first prefix with no row (a writer creates ancestors
-  # first, so that is only drift).
+  # first, so that is only drift). Empty when the key does not load: the
+  # folder exists by now, and the client reads the chain at its next sync.
   defp chain(_user, _vault, ""), do: []
 
   defp chain(user, vault, folder) do
     prefixes = Rows.prefixes(folder)
-    ids = Repo.with_tenant!(user.id, fn -> Rows.ids_by_path(user, vault.id, prefixes) end)
 
+    case Repo.with_tenant!(user.id, fn -> Rows.find_ids(user, vault.id, prefixes) end) do
+      {:ok, ids} -> chain_entries(prefixes, ids)
+      {:error, _reason} -> []
+    end
+  end
+
+  defp chain_entries(prefixes, ids) do
     prefixes
     |> Enum.reduce_while({[], nil}, fn prefix, {acc, parent} ->
       case ids[prefix] do

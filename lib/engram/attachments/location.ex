@@ -189,11 +189,12 @@ defmodule Engram.Attachments.Location do
 
   def stale_of(user, rows, holders) do
     shown = shown_paths(user, rows)
+    dek = Crypto.dek_or_nil!(user)
 
     for row <- Enum.sort_by(rows, &(not MapSet.member?(holders, &1.path_hmac))),
         moved = shown[row.id],
         moved != nil,
-        {:ok, %{path: stored}} <- [Crypto.maybe_decrypt_attachment_fields(row, user)],
+        {:ok, %{path: stored}} <- [Crypto.decrypt_attachment_fields_under(row, dek)],
         moved != stored,
         do: {row, stored, moved}
   end
@@ -271,14 +272,15 @@ defmodule Engram.Attachments.Location do
   caller's transaction when it is in one), and one batch name decrypt for
   the rows it places. `folder_rows`: every live folder row of the
   vault (`Notes.live_folder_rows/1`), when the caller read them with `rows`;
-  then no chain is read.
+  then no chain is read. A key that does not load raises: the stored path
+  of such a file is where it was, so it would be missed under its folder.
   """
   @spec shown_paths(map(), [map()], boolean() | :probe, [map()] | nil) ::
           %{Ecto.UUID.t() => String.t()}
   def shown_paths(user, rows, on? \\ :probe, folder_rows \\ nil) do
     with true <- if(on? == :probe, do: NoteLocation.on?(), else: on?),
          [_ | _] = named <- Enum.filter(rows, &derivable?/1),
-         {:ok, dek} <- Crypto.get_dek(user),
+         dek when is_binary(dek) <- Crypto.dek_or_nil!(user),
          [_ | _] = chains <- moved_chains(user, named, folder_rows) do
       NoteLocation.derive(:attachments, dek, named, &Rows.moved_paths(dek, chains, &1))
     else

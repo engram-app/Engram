@@ -239,7 +239,7 @@ defmodule Engram.Links.Rewriter do
   defp meant(_occ, _user, _target), do: :unknown
 
   defp spelling(link, user) do
-    {:ok, filter_key} = Crypto.dek_filter_key(user)
+    filter_key = Crypto.filter_key!(user)
     {PropertyLinks.property?(link), Links.target_key_hmac(filter_key, link.target)}
   end
 
@@ -488,7 +488,7 @@ defmodule Engram.Links.Rewriter do
     {:ok, rows} =
       Repo.with_tenant(user.id, fn -> Repo.all(tombstones_query(user, vault, kind, hmacs)) end)
 
-    {:ok, filter_key} = Crypto.dek_filter_key(user)
+    filter_key = Crypto.filter_key!(user)
 
     decrypt =
       if kind == :note,
@@ -630,7 +630,7 @@ defmodule Engram.Links.Rewriter do
       end)
 
     sets = Links.pre_move_candidate_sets(user, vault, same)
-    {:ok, filter_key} = Crypto.dek_filter_key(user)
+    filter_key = Crypto.filter_key!(user)
 
     batched =
       Enum.map(same, fn m ->

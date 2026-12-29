@@ -554,15 +554,15 @@ defmodule Engram.Notes.CrdtCheckpoint do
   defp reresolve(_user, nil, path, _announce?), do: path
   defp reresolve(_user, _row, path, false), do: path
 
-  # A re-read that hits a database error after the commit falls back to
+  # A re-read that hits a database or key error after the commit falls back to
   # the path read before the lock, so the announces still go out.
   defp reresolve(user, row, path, true) do
     # Test seam (nil outside tests): the re-read is about to run.
     interleave_hook(:reresolve)
     Location.shown_path(user, row, true) || path
   rescue
-    # Database errors only: anything else is a bug and raises as before.
-    err in [DBConnection.ConnectionError, Postgrex.Error] ->
+    # These only: anything else is a bug and raises as before.
+    err in [DBConnection.ConnectionError, Postgrex.Error, Crypto.DekUnavailableError] ->
       reresolve_failed(row.id, Metadata.safe_reason(err), path)
   catch
     # A pool checkout that timed out.

@@ -300,6 +300,24 @@ defmodule Engram.Folders.Rows do
     end
   end
 
+  @doc "`ensure/4` with no `cap`: the id, or a raise (`ensure_all!/4`)."
+  @spec ensure!(map(), Ecto.UUID.t(), String.t(), keyword()) :: Ecto.UUID.t() | nil
+  def ensure!(user, vault_id, folder, opts \\ []),
+    do: ensured!(ensure(user, vault_id, folder, opts))
+
+  @doc """
+  `ensure_all/4` in a write that already holds its rows: the ids, or a raise
+  (`Crypto.DekUnavailableError`) that rolls the write back.
+  """
+  @spec ensure_all!(map(), Ecto.UUID.t(), [String.t()], keyword()) ::
+          %{String.t() => Ecto.UUID.t() | nil}
+  def ensure_all!(user, vault_id, folders, opts \\ []),
+    do: ensured!(ensure_all(user, vault_id, folders, opts))
+
+  # With no cap, the key is all that can fail.
+  defp ensured!({:ok, ids}), do: ids
+  defp ensured!({:error, reason}), do: raise(Crypto.DekUnavailableError, reason)
+
   defp root_ref(user, vault_id, folders, opts) do
     if opts[:root] && Enum.any?(folders, &(normalize(&1) == "")),
       do: ensure_root(user, vault_id),
@@ -326,7 +344,7 @@ defmodule Engram.Folders.Rows do
       |> Enum.reverse()
       |> Map.new(fn {folder, marker_id} -> {normalize(folder), marker_id} end)
 
-    {:ok, _} = ensure_set(user, vault_id, targets, stamp?)
+    _ = ensured!(ensure_set(user, vault_id, targets, stamp?))
     :ok
   end
 
@@ -737,15 +755,10 @@ defmodule Engram.Folders.Rows do
         %{}
 
       {at, rows} ->
-        paths = chain_names(dek!(user), rows, at)
+        # An unreadable vault is not an empty folder: no DEK raises.
+        paths = chain_names(Crypto.dek!(user), rows, at)
         Map.new(rows, &{&1.id, Map.get(paths, &1.id)})
     end
-  end
-
-  # An unreadable vault is not an empty folder: no DEK raises.
-  defp dek!(user) do
-    {:ok, dek} = Crypto.get_dek(user)
-    dek
   end
 
   @doc "The ids of the live rows at exactly `folders` (no descendants)."
@@ -802,7 +815,7 @@ defmodule Engram.Folders.Rows do
       )
       |> Repo.all(prepare: :unnamed)
 
-    for {:ok, name} <- decrypt_names(dek!(user), rows), do: name
+    for {:ok, name} <- decrypt_names(Crypto.dek!(user), rows), do: name
   end
 
   defp roots(user, vault_id, folders) do
@@ -827,12 +840,31 @@ defmodule Engram.Folders.Rows do
   prefixes once), never a scan of a vault's or a tenant's folders. Sent
   unnamed, so each call is planned with the tenant's own statistics (see
   `WalkSql`). Runs inside the caller's tenant transaction.
+
+  A user with no key has no folders. A key that exists but does not load
+  raises (`Crypto.dek_or_nil!/1`): "no such folder" would let a delete report
+  a folder gone that is still there.
   """
   @spec ids_by_path(map(), Ecto.UUID.t(), [String.t()]) :: %{String.t() => Ecto.UUID.t() | nil}
   def ids_by_path(user, vault_id, paths) do
+    case find_ids(user, vault_id, paths) do
+      {:ok, ids} -> ids
+      {:error, reason} -> raise Crypto.DekUnavailableError, reason
+    end
+  end
+
+  @doc """
+  `ids_by_path/3` with the key error as a value, for a reader that runs after
+  the write it reports on, or inside its transaction: a raise there would fail
+  a write that landed, or roll it back.
+  """
+  @spec find_ids(map(), Ecto.UUID.t(), [String.t()]) ::
+          {:ok, %{String.t() => Ecto.UUID.t() | nil}} | {:error, term()}
+  def find_ids(user, vault_id, paths) do
     case Crypto.dek_filter_key(user) do
-      {:ok, fk} -> walk_ids(user.id, fk, vault_id, paths)
-      _ -> Map.new(paths, &{&1, nil})
+      {:ok, fk} -> {:ok, walk_ids(user.id, fk, vault_id, paths)}
+      {:error, :no_dek} -> {:ok, Map.new(paths, &{&1, nil})}
+      {:error, _reason} = err -> err
     end
   end
 
@@ -870,12 +902,13 @@ defmodule Engram.Folders.Rows do
   @doc """
   The full path of the live folder row `id`, from its chain of parents up to
   the root (`paths_by_ids/3` for one id). `{:error, :not_found}` when the
-  row, or any ancestor, is missing or dead, or a name will not open.
+  row, or any ancestor, is missing or dead, or a name will not open. A key
+  that does not load raises: "not found" ends a client's folder op for good.
   """
   @spec path_by_id(map(), Ecto.UUID.t(), Ecto.UUID.t()) ::
           {:ok, String.t()} | {:error, :not_found}
   def path_by_id(user, vault_id, id) do
-    with {:ok, dek} <- Crypto.get_dek(user),
+    with dek when is_binary(dek) <- Crypto.dek_or_nil!(user),
          %{^id => path} <- paths_by_ids(dek, vault_id, [id]) do
       {:ok, path}
     else
@@ -1825,7 +1858,7 @@ defmodule Engram.Folders.Rows do
   # `{those of `ids` whose current path satisfies `match?`, those with a live
   # note, file or marker}`.
   defp matching_and_filled(user, vault_id, ids, match?) do
-    dek = dek!(user)
+    dek = Crypto.dek!(user)
     paths = chain_paths(dek, chain_rows(vault_id, ids), ids)
     matching = Map.filter(paths, fn {_id, path} -> match?.(path) end)
     marked = marked_ids(user, vault_id, dek, matching)
@@ -1949,7 +1982,7 @@ defmodule Engram.Folders.Rows do
   # the way a marker's `folder_hmac` is. A row whose name will not open is
   # not matched (its content still keeps it).
   defp live_marker_folders(user, vault_id, rows, at) do
-    dek = dek!(user)
+    dek = Crypto.dek!(user)
     marked_ids(user, vault_id, dek, chain_names(dek, rows, at))
   end
 

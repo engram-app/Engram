@@ -71,7 +71,8 @@ defmodule Engram.Notes.Unreadable do
 
   @doc """
   Logs and raises for a row (a note or an attachment) that did not open: the
-  one way a failed decrypt is reported.
+  one way a failed decrypt is reported. A key that did not load for now is
+  its own error (`Crypto.DekUnavailableError`, a retryable 503).
   """
   @spec raise_undecryptable!(Note.t() | Attachment.t(), User.t(), term()) :: no_return()
   def raise_undecryptable!(row, user, reason) do
@@ -82,6 +83,8 @@ defmodule Engram.Notes.Unreadable do
       end
 
     DecryptFailure.log("decrypt_failed", reason, [{:user_id, user.id}, {id_key, row.id}])
+
+    if Crypto.transient_dek_error?(reason), do: raise(Crypto.DekUnavailableError, reason)
 
     raise "Phase B #{kind} decryption failed (user_id=#{user.id} " <>
             "#{id_key}=#{row.id} error_kind=#{Telemetry.error_kind(reason)})"

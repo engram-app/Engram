@@ -756,9 +756,12 @@ defmodule Engram.Notes.CrdtPersistence do
   idempotent and commutative, so replaying a buffer a checkpoint has since
   folded in is harmless — holding the rows is strictly safer than re-reading
   them.
+
+  `key`: the user, or a DEK the caller already holds.
   """
-  @spec apply_tail_rows(Yex.Doc.t(), map(), String.t(), [struct()]) :: [Ecto.UUID.t()]
-  def apply_tail_rows(doc, user, note_id, rows), do: replay_loaded(doc, user, note_id, rows)
+  @spec apply_tail_rows(Yex.Doc.t(), map() | <<_::256>>, String.t(), [struct()]) ::
+          [Ecto.UUID.t()]
+  def apply_tail_rows(doc, key, note_id, rows), do: replay_loaded(doc, key, note_id, rows)
 
   # Test-only seam (`Engram.CheckpointInterleave`): nil outside those tests.
   defp interleave_hook(point), do: Engram.InterleaveHook.run(point)
@@ -821,17 +824,21 @@ defmodule Engram.Notes.CrdtPersistence do
   `Crypto.decrypt_crdt_state/2`'s result. For a caller that must tell a row
   that will not decrypt from one that decrypts but will not apply.
   """
-  @spec decrypt_tail_row(struct(), map(), String.t()) :: {:ok, binary() | nil} | {:error, term()}
-  def decrypt_tail_row(row, user, note_id) do
-    Crypto.decrypt_crdt_state(
-      %Note{
-        id: note_id,
-        dek_version: Crypto.row_version_aad_bound(),
-        crdt_state_ciphertext: row.update_ciphertext,
-        crdt_state_nonce: row.update_nonce
-      },
-      user
-    )
+  @spec decrypt_tail_row(struct(), map() | <<_::256>>, String.t()) ::
+          {:ok, binary() | nil} | {:error, term()}
+  def decrypt_tail_row(row, dek, note_id) when is_binary(dek),
+    do: row |> tail_note(note_id) |> Crypto.decrypt_crdt_state_under(dek)
+
+  def decrypt_tail_row(row, user, note_id),
+    do: row |> tail_note(note_id) |> Crypto.decrypt_crdt_state(user)
+
+  defp tail_note(row, note_id) do
+    %Note{
+      id: note_id,
+      dek_version: Crypto.row_version_aad_bound(),
+      crdt_state_ciphertext: row.update_ciphertext,
+      crdt_state_nonce: row.update_nonce
+    }
   end
 
   @doc """
@@ -873,10 +880,10 @@ defmodule Engram.Notes.CrdtPersistence do
   end
 
   # apply_tail_rows/4 in @load_origin transactions: the applied row ids.
-  defp replay_loaded(doc, user, note_id, rows) do
+  defp replay_loaded(doc, key, note_id, rows) do
     rows
     |> Enum.reduce([], fn row, applied ->
-      case decrypt_tail_row(row, user, note_id) do
+      case decrypt_tail_row(row, key, note_id) do
         {:ok, upd} when is_binary(upd) ->
           if apply_loaded(doc, upd) == :ok do
             [row.id | applied]

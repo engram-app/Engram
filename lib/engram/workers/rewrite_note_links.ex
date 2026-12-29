@@ -234,7 +234,7 @@ defmodule Engram.Workers.RewriteNoteLinks do
   """
   @spec folder_move_args(map(), Ecto.UUID.t(), String.t()) :: map()
   def folder_move_args(user, folder_id, old_folder) do
-    {:ok, dek} = Crypto.get_dek(user)
+    dek = Crypto.dek!(user)
     aad = Crypto.aad_for_row("oban_rewrite_note_links", "old_folder", folder_id)
     {ct, nonce} = Envelope.encrypt(old_folder, dek, aad)
     %{folder_id: folder_id, ciphertext: Base.encode64(ct), nonce: Base.encode64(nonce)}
@@ -468,7 +468,7 @@ defmodule Engram.Workers.RewriteNoteLinks do
   # No other row left the name (nearly every rename): one `oban_jobs` read, and
   # one for `with_histories/3`.
   defp settle_left_names(user, vault, pairs, entries, started) do
-    {:ok, filter_key} = Crypto.dek_filter_key(user)
+    filter_key = Crypto.filter_key!(user)
     seen = MapSet.new(entries, &entry_key/1)
 
     with_histories(
