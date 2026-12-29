@@ -25,8 +25,7 @@ defmodule Engram.PromEx.SearchTest do
         PromExMetrics.of(SearchPlugin)
         |> List.wrap()
         |> Enum.flat_map(& &1.metrics)
-        |> Enum.filter(&(inspect(&1.event_name) =~ "dense4_shadow"))
-        |> Enum.reject(&(&1.event_name == [:engram, :search, :dense4_shadow_open]))
+        |> Enum.filter(&(inspect(&1.event_name) =~ ~r/dense4_shadow(?!_open)/))
 
       assert length(metrics) == 6
       assert Enum.all?(metrics, &(:source in &1.tags))
