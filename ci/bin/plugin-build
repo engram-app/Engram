@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# ci/bin/plugin-build <plugin dir> <npm registry> [--deps-only]
+#
+# Installs bun when missing, then the plugin's packages, then builds main.js.
+# Exits non-zero on any failure, so a caller in the background can say so at
+# once instead of leaving the job to wait out its 5 minutes (#3460).
+#
+# The install is tried 3 times (ci/bin/ghcr-retry.sh): the LAN package cache
+# answers 503 for a moment on a package it has not fetched before.
+set -euo pipefail
+
+dir="${1:?usage: plugin-build <plugin dir> <npm registry> [--deps-only]}"
+registry="${2:?npm registry required}"
+. "$(dirname "$0")/ghcr-retry.sh"
+
+export PATH="$HOME/.bun/bin:$PATH"
+if [ ! -x "$HOME/.bun/bin/bun" ]; then curl -fsSL https://bun.sh/install | bash; fi
+echo "bun $(bun --version)"
+
+cd "$dir"
+retry_cmd "plugin package install" bun install --frozen-lockfile --registry "$registry"
+[ "${3:-}" != "--deps-only" ] || exit 0
+
+# A runner keeps its checkout, so an old build must not pass for this one.
+rm -f main.js
+bun run build
+[ -f main.js ] && [ -f manifest.json ] || {
+  echo "::error::plugin build left no main.js or manifest.json"
+  exit 1
+}
+echo "Plugin build OK: $(ls -la main.js)"
