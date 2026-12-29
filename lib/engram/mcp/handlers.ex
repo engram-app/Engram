@@ -1293,11 +1293,19 @@ defmodule Engram.MCP.Handlers do
   defp create_markdown_note(user, vault, args, title) do
     content = args["content"] || ""
 
-    folder =
-      explicit_folder(args) ||
-        Map.get_lazy(args, :placed_folder, fn ->
-          auto_place_folder(user, vault, title, content)
-        end)
+    {folder, unplaced_note} =
+      case explicit_folder(args) ||
+             Map.get_lazy(args, :placed_folder, fn ->
+               auto_place_folder(user, vault, title, content)
+             end) do
+        :budget_spent ->
+          {"",
+           " (no folder was suggested because today's AI search limit is used up, " <>
+             "so it is at the vault root)"}
+
+        folder ->
+          {folder, ""}
+      end
 
     # The folder is cleaned like any folder target (`../x` lands in `x`); the
     # joined note path then has to pass the note-path rule in upsert_note.
@@ -1337,7 +1345,7 @@ defmodule Engram.MCP.Handlers do
       upsert_reply(
         result,
         [
-          ok: written_text("Note created: #{stored}", structured),
+          ok: written_text("Note created: #{stored}#{unplaced_note}", structured),
           conflict: "Note changed on the server, retry: #{stored}",
           deleted: "Note was deleted: #{stored}",
           error: "Failed to create note: #{stored}"
@@ -2944,12 +2952,14 @@ defmodule Engram.MCP.Handlers do
           log_failure(:warning, "auto_place_folder", reason)
           ""
 
-        # Also the `{:error, :search_cap_exceeded, _}` path, deliberately.
-        # `""` means "no suggestion", so a spent budget drops the note in the
-        # default folder instead of failing the create — auto-placement is
-        # incidental to a write. The search IS charged either way: it costs a
-        # Voyage embed and a Qdrant query like any other, and leaving it
+        # A spent budget drops the note in the default folder instead of
+        # failing the create (auto-placement is incidental to a write), and
+        # the reply says why. The search IS charged otherwise: it costs a
+        # Voyage embed and a vector query like any other, and leaving it
         # uncharged made the write path an unmetered search channel.
+        {:error, :search_cap_exceeded, _cap} ->
+          :budget_spent
+
         _ ->
           ""
       end
