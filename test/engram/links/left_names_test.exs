@@ -181,6 +181,154 @@ defmodule Engram.Links.LeftNamesTest do
     end
   end
 
+  # `[[x]]` says nothing about which x it means: the vault as it was when the
+  # link was written does.
+  describe "a bare link follows the note it named when it was written" do
+    for {label, order} <- [{"in order", :asc}, {"newest first", :desc}] do
+      test "its note's path is taken by another, jobs run #{label}", ctx do
+        note!(ctx, "p/x.md")
+        note!(ctx, "q/x.md")
+        s = source!(ctx, "S.md", "[[x]]")
+        renames = [rename!(ctx, "p/x.md", "r/x.md"), rename!(ctx, "q/x.md", "p/x.md")]
+
+        renames |> Enum.sort_by(& &1.id, unquote(order)) |> Enum.each(&run!/1)
+        drain!()
+        assert text!(ctx, s) == "[[r/x]]"
+      end
+
+      test "its note takes a path another left, jobs run #{label}", ctx do
+        note!(ctx, "p/x.md")
+        note!(ctx, "a/x.md")
+        s = source!(ctx, "S.md", "[[x]]")
+        renames = [rename!(ctx, "p/x.md", "r/x.md"), rename!(ctx, "a/x.md", "p/x.md")]
+
+        renames |> Enum.sort_by(& &1.id, unquote(order)) |> Enum.each(&run!/1)
+        drain!()
+        assert text!(ctx, s) == "[[p/x]]"
+      end
+
+      test "a folder moves, then another note takes its note's path, #{label}", ctx do
+        note!(ctx, "p/x.md")
+        note!(ctx, "q/x.md")
+        s = source!(ctx, "S.md", "[[x]]")
+        renames = [rename_folder!(ctx, "p", "r"), rename!(ctx, "q/x.md", "p/x.md")]
+
+        renames |> Enum.sort_by(& &1.id, unquote(order)) |> Enum.each(&run!/1)
+        drain!()
+        assert text!(ctx, s) == "[[r/x]]"
+      end
+
+      test "two notes of one name swap paths, jobs run #{label}", ctx do
+        note!(ctx, "p/x.md")
+        note!(ctx, "q/x.md")
+        s = source!(ctx, "S.md", "[[x]] [[q/x]]")
+
+        renames = [
+          rename!(ctx, "p/x.md", "tmp/x.md"),
+          rename!(ctx, "q/x.md", "p/x.md"),
+          rename!(ctx, "tmp/x.md", "q/x.md")
+        ]
+
+        renames |> Enum.sort_by(& &1.id, unquote(order)) |> Enum.each(&run!/1)
+        drain!()
+        assert text!(ctx, s) == "[[q/x]] [[p/x]]"
+      end
+
+      # The first rename leaves another path of that name, so no path is shared.
+      test "both notes move elsewhere, jobs run #{label}", ctx do
+        note!(ctx, "p/x.md")
+        note!(ctx, "q/x.md")
+        s = source!(ctx, "S.md", "[[x]]")
+        renames = [rename!(ctx, "p/x.md", "r/x.md"), rename!(ctx, "q/x.md", "s/x.md")]
+
+        renames |> Enum.sort_by(& &1.id, unquote(order)) |> Enum.each(&run!/1)
+        drain!()
+        assert text!(ctx, s) == "[[r/x]]"
+      end
+    end
+
+    test "a note that goes away and comes back keeps its links", ctx do
+      note!(ctx, "a/x.md")
+      note!(ctx, "b/x.md")
+      s = source!(ctx, "S.md", "[[x]]")
+      rename!(ctx, "a/x.md", "q/x.md")
+      last = rename!(ctx, "b/x.md", "z/x.md")
+      rename!(ctx, "q/x.md", "a/x.md")
+
+      run!(last)
+      drain!()
+      assert text!(ctx, s) in ["[[x]]", "[[a/x]]"]
+    end
+
+    test "a note created after the first rename is not the one meant", ctx do
+      note!(ctx, "m/n/x.md")
+      s = source!(ctx, "S.md", "[[x]]")
+      first = rename!(ctx, "m/n/x.md", "x.md")
+      note!(ctx, "a/x.md")
+      second = rename!(ctx, "a/x.md", "b/x.md")
+      third = rename!(ctx, "x.md", "w.md")
+
+      for job <- [first, third, second], do: run!(job)
+      drain!()
+      assert text!(ctx, s) == "[[w]]"
+    end
+  end
+
+  # The first job finds nothing to change and ends, so it no longer bounds the
+  # jobs of the note that used the path in between.
+  test "a note that comes back to its path keeps its links", ctx do
+    note!(ctx, "b/x.md")
+    note!(ctx, "c/x.md")
+    s = source!(ctx, "S.md", "[[b/x]] [[c/x]]")
+
+    jobs =
+      for {from, to} <- [{"b", "e"}, {"c", "b"}, {"b", "d"}, {"e", "b"}],
+          do: rename!(ctx, "#{from}/x.md", "#{to}/x.md")
+
+    for job <- jobs, do: run!(job)
+    drain!()
+    assert text!(ctx, s) == "[[b/x]] [[d/x]]"
+  end
+
+  # A rewrite made the first link read like the second, which means another note.
+  test "two copies of one spelling that meant different notes", ctx do
+    note!(ctx, "a/x.md")
+    note!(ctx, "a/y.md")
+    note!(ctx, "c/y.md")
+    s = source!(ctx, "S.md", "[[x]] [[y]]")
+    run!(rename!(ctx, "a/x.md", "y.md"))
+    assert text!(ctx, s) == "[[y]] [[y]]"
+    jobs = [rename!(ctx, "a/y.md", "c/x.md"), rename!(ctx, "c/x.md", "b/y.md")]
+
+    for job <- jobs, do: run!(job)
+    drain!()
+    # The second one's own note is at b/y now, but which copy is which is unknown.
+    assert text!(ctx, s) == "[[y]] [[y]]"
+  end
+
+  # Two nodes: the second job runs once the first has read its page and written
+  # one note.
+  test "a job that runs while another job's page is being written", ctx do
+    note!(ctx, "p/x.md")
+    note!(ctx, "q/x.md")
+    sources = for n <- 1..2, do: source!(ctx, "S#{n}.md", "[[p/x]] [[q/x]]")
+    first = rename!(ctx, "p/x.md", "r/x.md")
+    second = rename!(ctx, "q/x.md", "p/x.md")
+
+    :telemetry.attach(
+      "left-names-overlap",
+      [:engram, :notes, :write],
+      fn _, _, _, _ -> if Process.put(:overlapped, true) == nil, do: run!(second) end,
+      nil
+    )
+
+    run!(first)
+    :telemetry.detach("left-names-overlap")
+    assert Process.get(:overlapped)
+    drain!()
+    for s <- sources, do: assert(text!(ctx, s) == "[[r/x]] [[p/x]]")
+  end
+
   test "the first rename's sweep leaves a link rewritten onto its old path", ctx do
     note!(ctx, "p/x.md")
     note!(ctx, "q/y.md")

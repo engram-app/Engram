@@ -134,23 +134,67 @@ A moves `p/x` to `r/x`, then B moves `q/x` to `p/x`. Once B's job has run, B's
 links read `[[p/x]]`, exactly as A's did. A's job, its sweep a minute later, a
 retry or a repair would take them for A's. Two rules in `settle_left_names/4`:
 
-- **Age.** A link rewritten onto a name that another row left gets at least that
-  row's `renamed_at` as its time. So A's rename counts it as newer, and B's later
-  renames still count it as older. The name is the basename, read from every
-  rewrite job still stored, finished ones too (a repair repeats those).
+- **Age.** A link rewritten onto a name that another row has or left gets at
+  least the time its page began, and that row's `renamed_at`. So A's rename
+  counts it as newer, and B's later renames still count it as older. The name is
+  the basename, read from every rewrite job still stored, finished ones too (a
+  repair repeats those). A new name no other row has or left keeps its time.
 - **Together.** While A's rename from that very path still waits, B's job changes
   A's links in the same write, in the notes it writes anyway. Two copies of one
   spelling could not be told apart afterwards. A's new path may be one that C
   left, so this repeats, up to 5 steps and 20 jobs a step.
 
 Job args did not change, so jobs from an older release run, and an older node can
-run new ones. Cost: one `oban_jobs` read per page when no other row left the name.
+run new ones.
 
 Past the step or job limit, or when A's waiting rename differs from B's new path
 only by letter case, a note that links both keeps A's link as typed.
 
+## Which row a name meant (`Engram.Links.NameHistory`)
+
+`[[x]]` names one of all rows called `x`, by where they were when it was written.
+Judged by the paths of today, it moves to whichever row a later rename left in
+the right place. So when two or more rows were renamed from or to the name:
+
+- The vault just before the first stored rename after the link's time is the
+  vault the link was written in, for that name. The link is resolved there, and
+  only the row it names may change it.
+- That counts only if the row was itself renamed then or later. A row with no
+  stored rename may have come to its path unseen (a move by the Obsidian plugin
+  leaves no job), so the paths of today decide, as they do for any other name.
+- The paths of today decide too when an old path cannot be read, and past 2,000
+  stored renames of those rows.
+- Copies of one spelling in a note that meant different rows are taken only by
+  the row the oldest meant, and only if the paths of today agree.
+
+## Two jobs at once
+
+The queue limit is per node, so two jobs of one vault can overlap. A note's link
+times are read again right before that note is written. This narrows the window
+from a page of 100 notes to one note; it does not close it, as a job's text write
+and its `note_links` write are separate.
+
+## What the two rules cost
+
+- Per page: two `oban_jobs` reads over the vault's stored rewrite jobs, so linear
+  in its renames over the job retention (24 h). One takes about 0.1 s at 20,000
+  finished jobs in one vault.
+- When two or more rows were renamed from or to the name: one more such read,
+  the old paths (tombstones), and one read of creation times per kind.
+- Per linking note: one `note_links` read by source note.
+
 ## Not covered
 
-Still left as typed or taken by the later note: a note holding the same spelling
-for both notes (which copy meant which is unknown), and two same-named notes at
-*different* paths.
+- A note holding one spelling for two notes: which copy meant which is unknown.
+  The copies are left as typed or follow the later note.
+- A link whose own note has no stored rename (older than 24 h, or moved by the
+  Obsidian plugin), while a note of the same name was renamed: the paths of today
+  decide, so a bare link can go to the wrong note.
+- A link typed for a note created after it, once that name was renamed about.
+- A note moved to the vault root, whose full path then reads like a bare link.
+- A note that leaves its path and comes back while another note uses that path in
+  between and moves on (four renames inside one queue delay). The first job finds
+  nothing to change and ends, so it no longer bounds the other note's job. The
+  rule above settles it (tested), but not when it falls back to the paths of
+  today: then the link goes to the other note.
+- Two jobs that write the same note at the same moment (see above).

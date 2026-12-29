@@ -1094,22 +1094,30 @@ defmodule Engram.Links do
           notes: [{binary(), String.t()}] | candidate_index(),
           attachments: [{binary(), String.t()}] | candidate_index()
         }) :: boolean()
-  def pre_rename_winner?(target, old_path, renamed_id, %{notes: notes, attachments: attachments}) do
-    if basename_key(target) != basename_key(old_path) do
-      false
-    else
-      ext = target |> Path.basename() |> Path.extname() |> Casefold.downcase()
+  def pre_rename_winner?(target, old_path, renamed_id, candidates) do
+    basename_key(target) == basename_key(old_path) and
+      match?({_kind, ^renamed_id}, resolve_among(candidates, target))
+  end
 
-      case route_resolution(
-             ext,
-             fn -> resolve_from_candidates(notes, target, :note) end,
-             fn -> resolve_from_candidates(attachments, target, :attachment) end
-           ) do
-        {:note, ^renamed_id} -> true
-        {:attachment, ^renamed_id} -> true
-        _ -> false
-      end
-    end
+  @doc """
+  The row `target` names among `candidates`, the rows sharing its basename, under
+  `resolve_target/4`'s rules (extension routing, path filter, tiebreak).
+  """
+  @spec resolve_among(
+          %{
+            notes: [{binary(), String.t()}] | candidate_index(),
+            attachments: [{binary(), String.t()}] | candidate_index()
+          },
+          String.t()
+        ) :: {:note | :attachment, binary()} | :dangling
+  def resolve_among(%{notes: notes, attachments: attachments}, target) do
+    ext = target |> Path.basename() |> Path.extname() |> Casefold.downcase()
+
+    route_resolution(
+      ext,
+      fn -> resolve_from_candidates(notes, target, :note) end,
+      fn -> resolve_from_candidates(attachments, target, :attachment) end
+    )
   end
 
   @doc """
