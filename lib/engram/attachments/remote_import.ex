@@ -616,8 +616,14 @@ defmodule Engram.Attachments.RemoteImport do
         {:snooze, 1}
 
       cap <= 0 ->
-        code = if storage_full?(user, cap), do: "storage_cap_reached", else: "link_limit"
-        record(user, link, file, result, %{"status" => code}, ctx)
+        record(
+          user,
+          link,
+          file,
+          result,
+          %{"status" => size_code(user, ctx.vault, link, cap)},
+          ctx
+        )
 
       true ->
         case import_file(user, ctx, link, file, result, cap) do
@@ -683,11 +689,33 @@ defmodule Engram.Attachments.RemoteImport do
     min(Direct.staged_max_bytes(user), link.max_bytes - link.used_bytes + reserved)
   end
 
-  # Whether a file past `cap` (`file_cap/3`) does not fit because of the storage
-  # left, not the plan's file size limit or the link's own allowance.
-  defp storage_full?(user, cap) do
-    cap < Direct.staged_max_bytes(user) and
-      match?({:error, _}, Attachments.validate_storage_cap(user, nil, max(cap, 0) + 1))
+  # Which limit a file past `cap` (`file_cap/3`) met: the plan's file size, the
+  # storage left, or this import's own allowance. A file still sealing holds
+  # storage that no attachment row counts yet.
+  defp size_code(user, vault, link, cap) do
+    cond do
+      cap >= Direct.staged_max_bytes(user) ->
+        "too_large"
+
+      storage_full?(user, max(cap, 0) + 1 + sealing_bytes(user, vault, link)) ->
+        "storage_cap_reached"
+
+      true ->
+        "link_limit"
+    end
+  end
+
+  defp storage_full?(user, bytes),
+    do: match?({:error, _}, Attachments.validate_storage_cap(user, nil, bytes))
+
+  defp sealing_bytes(user, vault, link) do
+    link = UploadLinks.get_import(user, link.id) || link
+
+    for {_id, %{"status" => "sealing", "upload_id" => id}} <- link.results || %{},
+        {:ok, %Upload{} = up} <- [Uploads.fetch(user, vault, id, true)],
+        Uploads.staged_status(up).status == "sealing",
+        reduce: 0,
+        do: (sum -> sum + up.size_bytes)
   end
 
   # Common signed-URL expiry parameters, when present: Azure SAS `se`,
@@ -1143,7 +1171,7 @@ defmodule Engram.Attachments.RemoteImport do
   defp store({:ok, {:error, code}}, c), do: abandon(c, code)
 
   defp store({:error, :too_large}, c),
-    do: abandon(c, if(storage_full?(c.user, c.cap), do: "storage_cap_reached", else: "too_large"))
+    do: abandon(c, size_code(c.user, c.vault, c.link, c.cap))
 
   defp store({:error, refusal}, c), do: abandon(c, fetch_code(refusal))
 

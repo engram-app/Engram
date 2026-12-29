@@ -3836,6 +3836,11 @@ defmodule Engram.MCP.Handlers do
   defp import_status_text("storage_cap_reached"),
     do: "not saved: the plan's attachment storage is full; delete files to make room"
 
+  defp import_status_text("link_limit"),
+    do:
+      "not saved: this import reached its own size limit, not the plan's; " <>
+        "call import_chat_files again with the files that are left"
+
   defp import_status_text("executable_refused"), do: "refused: executables are not allowed"
 
   defp import_status_text("attachment_must_be_text"),

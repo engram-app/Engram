@@ -538,7 +538,8 @@ defmodule Engram.Attachments.UploadLinks do
   `plan` says, from the locked results, which files are `pending` again.
   Those take their new URL, and `purge_after` moves to now +
   #{div(@import_max_s, 3600)} h in the same update. A saved file that left
-  the vault gives its slot back, and the link gets a fresh byte allowance.
+  the vault, and one refused at the seal, gives its slot back. The link gets a
+  fresh byte allowance when a finished file is pulled again, never on a poll.
 
   At most #{@max_unredeemed} imports per user are open (sources not yet
   dropped) at once: a new row, or a re-run reopening a finished one, past
@@ -549,7 +550,7 @@ defmodule Engram.Attachments.UploadLinks do
   :links_refused | :too_many_links}`.
   `opts`: `issuer` (as `mint/4`), `plan` (`(results, held_ids -> {results,
   gone})`, where `held_ids` are the files whose URL the row still holds and
-  `gone` counts the saved files that left the vault; default: no change).
+  `gone` counts the files that give their slot back; default: no change).
   """
   @spec import_link(User.t(), map(), term(), [map()], keyword()) ::
           {:ok, UploadLink.t(), :new | :existing} | {:error, term()}
@@ -697,6 +698,13 @@ defmodule Engram.Attachments.UploadLinks do
               source = if(file["download_url"], do: file, else: held[id]),
               do: source
 
+        # A finished file pulled again, not a poll of one still open.
+        reopened? =
+          Enum.any?(next, fn {id, r} ->
+            r["status"] in @open_statuses and
+              get_in(results, [id, "status"]) not in @open_statuses
+          end)
+
         fresh? = Enum.any?(files, &(&1["download_url"] && open?.(&1["file_id"])))
 
         cond do
@@ -709,7 +717,7 @@ defmodule Engram.Attachments.UploadLinks do
           true ->
             set =
               [results: next] ++
-                if(fresh? or gone > 0, do: refund(user, locked, gone), else: []) ++
+                if(reopened? or gone > 0, do: refund(user, locked, gone), else: []) ++
                 if(fresh?, do: reopen(sources, dek, locked.id, now), else: [])
 
             {1, [updated]} =

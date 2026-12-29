@@ -624,25 +624,60 @@ defmodule Engram.Attachments.RemoteImportTest do
       assert status(user, link, "a") == "committed"
     end
 
-    test "full storage met at the seal imports once room was made", %{user: user, vault: vault} do
-      port = host(%{"/big" => ok(random_text(12 * @mib))})
-      files = [file("big", "big.csv")]
+    for {name, key, cap, code} <- [
+          {"full storage", "attachment_bytes_cap", 1, "storage_cap_reached"},
+          {"a folder limit", "folders_cap", 0, "folders_cap_reached"}
+        ] do
+      test "#{name} met at the seal imports once room was made", %{user: user, vault: vault} do
+        port = host(%{"/big" => ok(random_text(12 * @mib))})
+        files = [file("big", "big.csv")]
+        link = start!(user, vault, files)
+        assert :ok = run(link, port)
+        assert [job] = all_enqueued(worker: SealAttachment)
+
+        o =
+          insert(:user_limit_override,
+            user: user,
+            key: unquote(key),
+            value: %{"v" => unquote(cap)}
+          )
+
+        OverrideCache.evict(user.id)
+        assert :ok = perform_job(SealAttachment, job.args)
+        assert reply(user, vault, link) == %{"big" => unquote(code)}
+        report!(user, vault, link)
+        Repo.delete!(o, skip_tenant_check: true)
+        OverrideCache.evict(user.id)
+        assert reply(user, vault, start!(user, vault, files)) == %{"big" => "pending"}
+        assert :ok = run(link, port)
+        assert reply(user, vault, link) == %{"big" => "sealing"}
+      end
+    end
+
+    test "a second large file is told storage is full while the first still seals", %{
+      user: user,
+      vault: vault
+    } do
+      cap = %{"v" => 20 * @mib}
+      insert(:user_limit_override, user: user, key: "attachment_bytes_cap", value: cap)
+      OverrideCache.evict(user.id)
+      port = host(%{"/a" => ok(random_text(12 * @mib)), "/b" => ok(random_text(12 * @mib))})
+      link = start!(user, vault, [file("a", "a.csv"), file("b", "b.csv")])
+      assert :ok = run(link, port)
+      assert reply(user, vault, link) == %{"a" => "sealing", "b" => "storage_cap_reached"}
+    end
+
+    test "a poll leaves the import's byte allowance alone", %{user: user, vault: vault} do
+      files = [file("a", "a.txt"), file("b", "b.txt")]
       link = start!(user, vault, files)
-      assert :ok = run(link, port)
-      assert [job] = all_enqueued(worker: SealAttachment)
 
-      o =
-        insert(:user_limit_override, user: user, key: "attachment_bytes_cap", value: %{"v" => 1})
+      Repo.update_all(from(l in UploadLink, where: l.id == ^link.id), [set: [used_bytes: 900]],
+        skip_tenant_check: true
+      )
 
-      OverrideCache.evict(user.id)
-      assert :ok = perform_job(SealAttachment, job.args)
-      assert reply(user, vault, link) == %{"big" => "storage_cap_reached"}
-      report!(user, vault, link)
-      Repo.delete!(o, skip_tenant_check: true)
-      OverrideCache.evict(user.id)
-      assert reply(user, vault, start!(user, vault, files)) == %{"big" => "pending"}
-      assert :ok = run(link, port)
-      assert reply(user, vault, link) == %{"big" => "sealing"}
+      before = UploadLinks.get_import(user, link.id).max_bytes
+      for _ <- 1..3, do: start!(user, vault, files)
+      assert UploadLinks.get_import(user, link.id).max_bytes == before
     end
 
     # What the tool does with a finished answer: tells the client.
