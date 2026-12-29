@@ -8,11 +8,14 @@ defmodule Engram.Links.LinkAge do
   changes only links older than its rename (`older_only/3`); anything newer
   stays as typed.
 
-  A spelling is the `target_key_hmac` of a link's target (case-blind, path
-  included). Both functions are pure.
+  A spelling is the place of a link (a property or not) with the
+  `target_key_hmac` of its target (case-blind, path included). A property and
+  the body never share an age or a count: notes last read before properties
+  counted have rows for the body alone. Both functions are pure.
   """
 
-  @type spelling :: binary()
+  @typedoc "`{property?, target_key_hmac}`"
+  @type spelling :: {boolean(), binary()}
 
   @doc """
   The time for each new link, in the order of `spellings`.
@@ -69,19 +72,19 @@ defmodule Engram.Links.LinkAge do
 
   @doc """
   The `occurrences` a rename may change. `older` counts the note's links first
-  written before the rename, per spelling; the `nil` entry (rows with no
-  current key) counts toward any spelling. A spelling with more copies in the
+  written before the rename, per spelling; a `nil` key (rows with no
+  current key) counts toward any spelling of its place. A spelling with more copies in the
   text than older rows is left whole: which copy is new is unknown.
   """
-  @spec older_only([map()], %{(spelling() | nil) => non_neg_integer()}, (map() -> spelling())) ::
+  @spec older_only([map()], %{{boolean(), binary() | nil} => non_neg_integer()}, (map() ->
+                                                                                    spelling())) ::
           [map()]
   def older_only(occurrences, older, spelling_of) do
-    unkeyed = Map.get(older, nil, 0)
-
     occurrences
     |> Enum.group_by(spelling_of)
-    |> Enum.flat_map(fn {spelling, copies} ->
-      if length(copies) <= Map.get(older, spelling, 0) + unkeyed, do: copies, else: []
+    |> Enum.flat_map(fn {{property?, _key} = spelling, copies} ->
+      rows = Map.get(older, spelling, 0) + Map.get(older, {property?, nil}, 0)
+      if length(copies) <= rows, do: copies, else: []
     end)
   end
 end

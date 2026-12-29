@@ -1,7 +1,8 @@
 defmodule Engram.Links.CanvasLinks do
   @moduledoc """
   The links inside a canvas (Engram#3196), and `extract/2`, the one way to get
-  the links of a note of any type.
+  the links of a note of any type (a text note's are those of its properties,
+  `PropertyLinks`, then those of its body).
 
   A board links in two places: the markdown of a text card, read by the same
   parser as a note's body, and the `file` of a file card, which is a full vault
@@ -17,8 +18,8 @@ defmodule Engram.Links.CanvasLinks do
   edit maps back to its card. The offsets mean nothing in the stored JSON.
   """
 
-  alias Engram.Links.Parser
-  alias Engram.Notes.{CanvasCodec, CrdtBridge}
+  alias Engram.Links.{Parser, PropertyLinks}
+  alias Engram.Notes.{CanvasCodec, CrdtBridge, Frontmatter}
 
   @typedoc "A field that holds links: its card's id, its name, its offset, its text."
   @type field :: {String.t(), String.t(), non_neg_integer(), String.t()}
@@ -26,12 +27,39 @@ defmodule Engram.Links.CanvasLinks do
   @doc "The links to store for a note at `path` whose text is `text`, capped as `Parser.extract/1`."
   @spec extract(String.t(), String.t() | nil) :: [map()]
   def extract(text, path) do
+    {:all, links} = extract(text, path, &Frontmatter.parse_for_ingest/1)
+    links
+  end
+
+  @doc """
+  `extract/2` for a reader that cannot wait: `{:body, links}`, without the
+  property links, when those need the slow YAML parser or the block is past
+  what that one takes (32 KB). A property link costs several body links to read.
+  """
+  @spec extract_fast(String.t(), String.t() | nil) :: {:all | :body, [map()]}
+  def extract_fast(text, path) do
+    extract(text, path, fn block ->
+      if Frontmatter.too_large?(block), do: :slow, else: Frontmatter.parse_fast(block)
+    end)
+  end
+
+  defp extract(text, path, read) do
     with :canvas <- CrdtBridge.shape(path),
          {:ok, %{nodes: nodes}} <- CanvasCodec.parse(text) do
-      nodes |> Enum.map(&{&1["id"], &1}) |> capped()
+      # A stream: a board never holds all its links at once.
+      links =
+        nodes
+        |> Enum.map(&{&1["id"], &1})
+        |> fields()
+        |> Stream.flat_map(&links(&1, :capped))
+        |> Stream.map(&Map.delete(&1, :field))
+        |> Parser.cap()
+
+      {:all, links}
     else
+      :text -> extract_text(text, read)
       # A board that is not valid canvas JSON is read as the text it is.
-      _ -> Parser.extract(text)
+      _ -> {:all, Parser.extract(text)}
     end
   end
 
@@ -42,28 +70,12 @@ defmodule Engram.Links.CanvasLinks do
   @spec occurrences([{String.t(), map()}]) :: [map()]
   def occurrences(cards), do: cards |> fields() |> Enum.flat_map(&links(&1, :all))
 
-  # The first `max_links/0`, then one per new target, as the parser caps one
-  # text. Field by field, so a huge board never holds all its links at once.
-  defp capped(cards) do
-    max = Parser.max_links()
-
-    {kept, _count, _seen, cut?} =
-      cards
-      |> fields()
-      |> Enum.reduce({[], 0, MapSet.new(), false}, fn field, acc ->
-        field |> links(:capped) |> Enum.reduce(acc, &keep(&1, &2, max))
-      end)
-
-    if cut?, do: Parser.report_truncated()
-    Enum.reverse(kept)
-  end
-
-  defp keep(link, {kept, count, seen, cut?}, max) do
-    new? = not MapSet.member?(seen, link.target)
-
-    if count < max or (new? and count < 2 * max),
-      do: {[Map.delete(link, :field) | kept], count + 1, MapSet.put(seen, link.target), cut?},
-      else: {kept, count, seen, true}
+  defp extract_text(text, read) do
+    case PropertyLinks.of_text(text, read) do
+      :slow -> {:body, Parser.extract(text)}
+      [] -> {:all, Parser.extract(text)}
+      links -> {:all, Parser.cap(links ++ Parser.extract(text))}
+    end
   end
 
   defp fields(cards) do

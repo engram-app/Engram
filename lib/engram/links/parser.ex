@@ -58,9 +58,27 @@ defmodule Engram.Links.Parser do
   @spec max_links() :: unquote(@max_links)
   def max_links, do: @max_links
 
-  @doc "Counts a note whose links were cut at `max_links/0`."
-  @spec report_truncated() :: :ok
-  def report_truncated,
+  @doc """
+  Caps `links`, found in several texts, as `extract/1` caps one text's: the
+  first `max_links/0`, then one per new target. A stream is never held whole.
+  """
+  @spec cap(Enumerable.t()) :: [map()]
+  def cap(links) do
+    {kept, _count, _seen, cut?} = Enum.reduce(links, {[], 0, MapSet.new(), false}, &keep/2)
+
+    if cut?, do: report_truncated()
+    Enum.reverse(kept)
+  end
+
+  defp keep(link, {kept, count, seen, cut?}) do
+    new? = not MapSet.member?(seen, link.target)
+
+    if count < @max_links or (new? and count < 2 * @max_links),
+      do: {[link | kept], count + 1, MapSet.put(seen, link.target), cut?},
+      else: {kept, count, seen, true}
+  end
+
+  defp report_truncated,
     do: :telemetry.execute([:engram, :links, :truncated], %{count: 1}, %{})
 
   @doc """

@@ -5,30 +5,18 @@ defmodule Engram.Links.CanvasRenameTest do
   the extraction job stores the links, a real rename enqueues the rewrite.
   """
   use Engram.DataCase, async: false
-  use Oban.Testing, repo: Engram.Repo
 
   import Ecto.Query, only: [from: 2]
+  import Engram.LinkRenameHelpers
 
   alias Ecto.Adapters.SQL.Sandbox
-  alias Engram.{Attachments, Fixtures, Folders, Links, Notes, Vaults}
+  alias Engram.{Attachments, Fixtures, Folders, Links, Notes}
   alias Engram.Links.Rewriter
-  alias Engram.Notes.{CrdtBridge, CrdtPersistence, CrdtRegistry}
-  alias Engram.Workers.{ExtractNoteLinks, RewriteNoteLinks}
+  alias Engram.Notes.{CrdtBridge, CrdtRegistry}
   alias Yex.Sync.SharedDoc
-
-  # A device's client id at its hardest: one above the highest id the rewrite
-  # may draw (`CrdtBridge.yielding_doc/0`), so a rewrite that drew from the full
-  # range would beat it nearly every time.
-  @device_id 0x10_0001
 
   setup do
     tenant!()
-  end
-
-  defp tenant! do
-    {:ok, user} = Fixtures.user_with_dek_fixture()
-    {:ok, vault, _} = Vaults.register_vault(user, "Boards", Ecto.UUID.generate())
-    %{user: user, vault: vault}
   end
 
   defp text(id, text), do: %{"id" => id, "type" => "text", "text" => text} |> placed()
@@ -37,13 +25,6 @@ defmodule Engram.Links.CanvasRenameTest do
   defp placed(node),
     do: Map.merge(%{"x" => 1.5, "y" => 0, "width" => 250, "height" => 60, "color" => "4"}, node)
 
-  defp write!(%{user: user, vault: vault}, path, content) do
-    {:ok, note} =
-      Notes.upsert_note(user, vault, %{"path" => path, "content" => content}, actor: "api")
-
-    note
-  end
-
   defp canvas!(ctx, path, nodes) do
     edges = [%{"id" => "e1", "fromNode" => "a", "toNode" => "b"}]
     note = write!(ctx, path, Jason.encode!(%{"nodes" => nodes, "edges" => edges}))
@@ -51,86 +32,13 @@ defmodule Engram.Links.CanvasRenameTest do
     note
   end
 
-  defp extract!(%{user: user}, note),
-    do: assert(:ok = perform_job(ExtractNoteLinks, %{note_id: note.id, user_id: user.id}))
-
-  # Every rewrite the rename enqueued, its sweep and repairs included. The rows
-  # stay, completed as Oban leaves them: the repair finds a rename by its row.
-  defp settle! do
-    case all_enqueued(worker: RewriteNoteLinks) do
-      [] ->
-        :ok
-
-      jobs ->
-        for job <- jobs do
-          assert :ok = perform_job(RewriteNoteLinks, job.args)
-          complete!(job.id)
-        end
-
-        settle!()
-    end
-  end
-
-  defp complete!(job_id) do
-    Repo.update_all(from(j in Oban.Job, where: j.id == ^job_id),
-      set: [state: "completed", completed_at: DateTime.utc_now()]
-    )
-  end
-
-  defp rename!(%{user: user, vault: vault}, old, new) do
-    {:ok, note} = Notes.rename_note(user, vault, old, new, actor: "mcp")
-    settle!()
-    note
-  end
-
-  defp board(%{user: user}, note) do
-    {:ok, text} = Notes.authoritative_content(user, Fixtures.raw_note!(note.id))
-    Jason.decode!(text)
-  end
+  defp board(ctx, note), do: ctx |> text!(note) |> Jason.decode!()
 
   defp card(ctx, note, id), do: Enum.find(board(ctx, note)["nodes"], &(&1["id"] == id))
-
-  defp doc!(%{user: user}, note) do
-    row = Fixtures.raw_note!(note.id)
-    {:ok, state} = Engram.Crypto.decrypt_crdt_state(row, user)
-    {:ok, doc} = CrdtBridge.doc_from_state(state)
-
-    {:ok, _} =
-      Repo.with_tenant(user.id, fn ->
-        CrdtPersistence.replay_tail(doc, user, note.id, row.vault_id)
-      end)
-
-    doc
-  end
-
-  # A device's own copy of the board as it is now, to edit offline.
-  defp device_copy(ctx, note) do
-    device = Yex.Doc.with_options(%{CrdtBridge.doc_options() | client_id: @device_id})
-    :ok = Yex.apply_update(device, Yex.encode_state_as_update!(doc!(ctx, note)))
-    device
-  end
 
   defp edit!(doc, id, changes) do
     nodes = Yex.Doc.get_map(doc, "nodes")
     Yex.Map.set(nodes, id, Map.merge(Yex.Map.fetch!(nodes, id), changes))
-  end
-
-  # The device comes online: its edits reach the board, and the jobs they queue run.
-  defp sync!(%{user: user, vault: vault} = ctx, device, note) do
-    delta = Yex.encode_state_as_update!(device, Yex.encode_state_vector!(doc!(ctx, note)))
-    state = %{user_id: user.id, vault_id: vault.id, note_id: note.id}
-    _ = CrdtPersistence.update_v1(state, delta, nil, device)
-
-    # The column defaults to now(), which in the sandbox is when the TEST began,
-    # so the edit would read as older than the rename before it.
-    Repo.update_all(
-      from(l in Engram.Notes.CrdtUpdateLog, where: l.note_id == ^note.id),
-      [set: [inserted_at: DateTime.utc_now()]],
-      skip_tenant_check: true
-    )
-
-    extract!(ctx, note)
-    settle!()
   end
 
   defp attachment!(%{user: user, vault: vault}, path) do
@@ -143,14 +51,6 @@ defmodule Engram.Links.CanvasRenameTest do
   end
 
   defp nodes!(doc), do: Engram.Notes.CanvasCodec.nodes(doc)
-
-  defp tail_count(note) do
-    Repo.aggregate(
-      from(l in Engram.Notes.CrdtUpdateLog, where: l.note_id == ^note.id),
-      :count,
-      skip_tenant_check: true
-    )
-  end
 
   describe "text cards" do
     test "a wikilink follows the rename, with its alias, heading and embed", ctx do
@@ -336,8 +236,7 @@ defmodule Engram.Links.CanvasRenameTest do
     |> then(fn log -> refute log =~ "Old.md" or log =~ "Fresh.md" end)
 
     for board <- rest, do: assert(card(ctx, board, "a")["file"] == "Fresh.md")
-    {:ok, text} = Notes.authoritative_content(ctx.user, Fixtures.raw_note!(note.id))
-    assert text == "[[Fresh]]"
+    assert text!(ctx, note) == "[[Fresh]]"
   end
 
   # A device can store a number the BEAM cannot read (a double Infinity).

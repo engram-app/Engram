@@ -157,9 +157,6 @@ defmodule Engram.DataMigrations.NoteMetaTest do
   # under v2 has no row for them, so a rename would not find it.
   test "a board checked under v2 gains its file-card link; every other note is re-checked",
        ctx do
-    assert Helpers.meta_version() == 3
-    assert NoteMeta.name() == "note_meta:3"
-
     file = upsert!(ctx, "Notes/T.md", "# T\n")
     card = %{"id" => "a", "type" => "file", "file" => "Notes/T.md", "subpath" => "#H"}
     place = %{"x" => 0, "y" => 0, "width" => 100, "height" => 100}
@@ -178,7 +175,28 @@ defmodule Engram.DataMigrations.NoteMetaTest do
              Links.links_for_note(ctx.user, board.id)
 
     # The walk is not limited to boards.
-    assert Enum.map([board, file], &decrypted(&1, ctx.user).meta_version) == [3, 3]
+    current = Helpers.meta_version()
+    assert Enum.map([board, file], &decrypted(&1, ctx.user).meta_version) == [current, current]
+  end
+
+  # v4: a property that is one link is a link (Engram#3231). A note checked
+  # under v3 has no row for it, so a rename would not find it.
+  test "a note checked under v3 gains its property link", ctx do
+    assert Helpers.meta_version() == 4
+    assert NoteMeta.name() == "note_meta:4"
+
+    upsert!(ctx, "T.md", "# T\n")
+    note = upsert!(ctx, "N.md", ~s(---\nup: "[[T#H]]"\n---\nbody\n))
+
+    Repo.update_all(from(n in Note, where: n.id == ^note.id), [set: [meta_version: 3]],
+      skip_tenant_check: true
+    )
+
+    assert :done = run_until_done()
+    assert decrypted(note, ctx.user).meta_version == 4
+
+    assert [%{target_text: "T", anchor: "H", target_path: "T.md", dangling: false}] =
+             Links.links_for_note(ctx.user, note.id)
   end
 
   test "a note already stamped with the current rules is not read again", ctx do
