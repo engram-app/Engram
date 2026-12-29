@@ -2033,7 +2033,7 @@ defmodule Engram.Attachments.Direct do
       nil ->
         case Storage.adapter().head(att.storage_key) do
           {:ok, %{version_id: v}} ->
-            :ok = save_version(user, att, v)
+            :ok = Attachments.pin_version(user, att.vault_id, att.id, att.storage_key, v)
             {:ok, v}
 
           {:error, :not_found} ->
@@ -2043,19 +2043,5 @@ defmodule Engram.Attachments.Direct do
             Uploads.storage_error("direct download head", att.storage_key, reason)
         end
     end
-  end
-
-  defp save_version(user, att, version) do
-    {:ok, _} =
-      Repo.with_tenant(user.id, fn ->
-        Repo.update_all(
-          from(a in Attachments.scoped(user, att.vault_id),
-            where: a.id == ^att.id and a.storage_key == ^att.storage_key
-          ),
-          set: [storage_version_id: version, storage_key_fp: Attachments.key_fp(att.storage_key)]
-        )
-      end)
-
-    :ok
   end
 end

@@ -408,7 +408,7 @@ defmodule Engram.Attachments.VerifyTest do
     test "the unique policy is per row version, executing included, with no window, across queues" do
       assert Engram.Jobs.unique(VerifyAttachment) == [
                fields: [:worker, :args],
-               keys: [:attachment_id, :storage_key],
+               keys: [:attachment_id, :storage_key, :storage_version_id],
                period: :infinity,
                states: [:available, :scheduled, :executing, :retryable]
              ]

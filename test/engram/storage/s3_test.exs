@@ -481,10 +481,21 @@ defmodule Engram.Storage.S3Test do
         assert Plug.Conn.get_req_header(conn, "x-amz-copy-source") ==
                  ["/#{@bucket}/u/v/objects/a?versionId=v%2B1"]
 
-        Plug.Conn.resp(conn, 200, "<CopyObjectResult/>")
+        conn
+        |> Plug.Conn.put_resp_header("x-amz-version-id", "v2")
+        |> Plug.Conn.resp(200, "<CopyObjectResult/>")
       end)
 
-      assert :ok = S3.restore_version("u/v/objects/a", "v+1")
+      assert {:ok, "v2"} = S3.restore_version("u/v/objects/a", "v+1")
+    end
+
+    # CopyObject can answer 200 and put the failure in the body.
+    test "an error inside a 200 is an error, not a restore", %{bypass: bypass} do
+      Bypass.expect_once(bypass, "PUT", "/#{@bucket}/u/v/objects/a", fn conn ->
+        Plug.Conn.resp(conn, 200, "<Error><Code>InternalError</Code></Error>")
+      end)
+
+      assert {:error, {:copy_failed, "InternalError"}} = S3.restore_version("u/v/objects/a", "v1")
     end
   end
 

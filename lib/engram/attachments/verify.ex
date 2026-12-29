@@ -297,7 +297,9 @@ defmodule Engram.Attachments.Verify do
     end)
   end
 
-  defp verdict_set(verified, reason),
+  @doc false
+  # The verify columns of a decided row (also `Attachments.pin_version/5`).
+  def verdict_set(verified, reason),
     do: [verified: verified, verify_failure: reason, verify_requested_at: nil]
 
   defp log_verdict(_row, true, _reason), do: :ok

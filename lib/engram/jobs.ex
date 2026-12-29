@@ -308,6 +308,8 @@ defmodule Engram.Jobs do
     # no time window and `executing` included: a verify that runs or
     # retries for over a minute must not be duplicated and counted by the
     # sweep, or a transient S3 outage could give up on correct bytes.
+    # `storage_version_id` is in the key because a restored blob keeps its
+    # storage key: its read-back must not lose to the old version's job.
     # Across BOTH verify queues (spec 2026-12-16 section 6): `fields` leaves
     # out `queue`, so a v3 job wrongly inserted on `attachment_verify` still
     # conflicts with its `attachment_verify_v3` copy (`cross_queue: true`,
@@ -317,7 +319,7 @@ defmodule Engram.Jobs do
     Engram.Workers.VerifyAttachment => [
       fields: [:worker, :args],
       cross_queue: true,
-      keys: [:attachment_id, :storage_key],
+      keys: [:attachment_id, :storage_key, :storage_version_id],
       period: :infinity,
       states: [:available, :scheduled, :executing, :retryable]
     ],

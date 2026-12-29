@@ -221,10 +221,7 @@ defmodule Engram.Storage.S3 do
       headers: %{"x-amz-copy-source" => source}
     }
     |> ExAws.request()
-    |> case do
-      {:ok, _} -> :ok
-      {:error, reason} -> {:error, reason}
-    end
+    |> written(:copy_failed)
   end
 
   @impl true
@@ -464,27 +461,24 @@ defmodule Engram.Storage.S3 do
             Enum.map(sorted, &{&1.part_number, &1.etag})
           )
 
-    case ExAws.request(op) do
-      # S3 can answer 200 and put the failure in the body (the checksummed
-      # op has no parser, so its body is the raw XML).
-      {:ok, %{body: "<" <> _ = body} = resp} ->
-        if body =~ "<Error>",
-          do: {:error, {:complete_failed, error_code(body)}},
-          else: {:ok, header(Map.get(resp, :headers), "x-amz-version-id")}
-
-      {:ok, %{headers: headers}} ->
-        {:ok, header(headers, "x-amz-version-id")}
-
-      {:ok, _} ->
-        {:ok, nil}
-
-      {:error, {:http_error, 404, _}} ->
-        {:error, :no_such_upload}
-
-      {:error, reason} ->
-        {:error, reason}
+    case op |> ExAws.request() |> written(:complete_failed) do
+      {:error, {:http_error, 404, _}} -> {:error, :no_such_upload}
+      result -> result
     end
   end
+
+  # The new version's id from a CompleteMultipartUpload or CopyObject answer.
+  # S3 can answer either with 200 and put the failure in the body (an op with
+  # no parser has the raw XML as its body).
+  defp written({:ok, %{body: "<" <> _ = body} = resp}, failure) do
+    if body =~ "<Error>",
+      do: {:error, {failure, error_code(body)}},
+      else: {:ok, header(Map.get(resp, :headers), "x-amz-version-id")}
+  end
+
+  defp written({:ok, %{headers: headers}}, _), do: {:ok, header(headers, "x-amz-version-id")}
+  defp written({:ok, _}, _), do: {:ok, nil}
+  defp written({:error, _} = err, _), do: err
 
   # ExAws 2.6.1's `complete_multipart_upload` sends number and ETag only
   # (F10): a checksummed upload needs each part's `ChecksumSHA256` too.
