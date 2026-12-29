@@ -1143,7 +1143,10 @@ defmodule Engram.Attachments do
   or `{:error, :unverified}` once it failed. Every read route asks this
   before any header or byte goes out.
   """
-  @spec servable(Attachment.t() | map()) :: :ok | {:error, :verify_pending | :unverified}
+  @spec servable(
+          Attachment.t()
+          | %{required(:verified) => boolean() | nil, optional(atom()) => term()}
+        ) :: :ok | {:error, :verify_pending | :unverified}
   def servable(%{} = att) do
     case verified_state(att) do
       true -> :ok

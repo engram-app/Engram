@@ -99,7 +99,14 @@ defmodule Engram.Attachments.Verify do
   A release without rechecks finds no pending row for the job and drops it;
   the next daily `ReconcileAttachmentBlobs` queues it again.
   """
-  @spec queue_recheck(Attachment.t() | map(), String.t()) :: :ok
+  @spec queue_recheck(
+          %{
+            required(:encryption_version) => Format.version(),
+            required(:storage_version_id) => String.t() | nil,
+            optional(atom()) => term()
+          },
+          String.t()
+        ) :: :ok
   def queue_recheck(row, version) when is_binary(version) do
     {:ok, _job} =
       %{row | storage_version_id: version}
