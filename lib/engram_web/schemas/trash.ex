@@ -42,9 +42,13 @@ defmodule EngramWeb.Schemas.TrashResponse do
           "Days a deleted item stays restorable on this plan. Each item's `expires_at` is " <>
             "exact: an attachment deleted without an undo id lasts one day."
       },
+      emptying: %Schema{
+        type: :boolean,
+        description: "True while an \"empty trash\" of this vault is still running."
+      },
       next_cursor: Paging.next_cursor()
     },
-    required: [:items, :retention_days, :next_cursor]
+    required: [:items, :retention_days, :emptying, :next_cursor]
   })
 end
 
@@ -60,5 +64,24 @@ defmodule EngramWeb.Schemas.TrashRestoreResponse do
       path: %Schema{type: :string, description: "Where the item is back."}
     },
     required: [:path]
+  })
+end
+
+defmodule EngramWeb.Schemas.TrashEmptyResponse do
+  @moduledoc false
+  alias OpenApiSpex.Schema
+  require OpenApiSpex
+
+  OpenApiSpex.schema(%{
+    title: "TrashEmptyResponse",
+    type: :object,
+    properties: %{
+      before: %Schema{
+        type: :string,
+        format: :"date-time",
+        description: "Items deleted before this moment are being erased; later ones stay."
+      }
+    },
+    required: [:before]
   })
 end

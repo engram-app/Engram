@@ -1,5 +1,6 @@
 defmodule EngramWeb.TrashControllerTest do
-  use EngramWeb.ConnCase, async: true
+  # Not async: the erase tests point the vector store at a stub.
+  use EngramWeb.ConnCase, async: false
 
   alias Engram.{Attachments, Notes}
 
@@ -119,5 +120,75 @@ defmodule EngramWeb.TrashControllerTest do
 
     assert %{"error" => "invalid_cursor"} =
              conn |> get("/api/trash?cursor=nope") |> json_response(400)
+  end
+
+  describe "delete forever, web app only" do
+    setup ctx do
+      bypass = Bypass.open()
+      Application.put_env(:engram, :qdrant_url, "http://localhost:#{bypass.port}")
+      on_exit(fn -> Application.delete_env(:engram, :qdrant_url) end)
+
+      Bypass.stub(bypass, "POST", "/collections/engram_notes/points/delete", fn conn ->
+        conn |> put_resp_content_type("application/json") |> send_resp(200, ~s({"result": true}))
+      end)
+
+      user = ensure_external_id(ctx.user)
+      {:ok, token} = Engram.Auth.Providers.Local.issue_access_token(user.external_id, user.email)
+      %{web: put_req_header(build_conn(), "authorization", "Bearer #{token}"), bypass: bypass}
+    end
+
+    test "erases one item for good", %{web: web, note: note} do
+      assert web |> delete("/api/trash/note/#{note.id}") |> response(204) == ""
+      assert %{"items" => []} = web |> get("/api/trash") |> json_response(200)
+      assert web |> post("/api/trash/note/#{note.id}/restore") |> json_response(404)
+
+      assert web |> delete("/api/trash/note/#{note.id}") |> json_response(404) ==
+               %{"error" => "not_found"}
+    end
+
+    test "503 and still listed while the search index is down", ctx do
+      Bypass.down(ctx.bypass)
+
+      assert ctx.web |> delete("/api/trash/note/#{ctx.note.id}") |> json_response(503) ==
+               %{"error" => "not_erased"}
+
+      assert %{"items" => [_]} = ctx.web |> get("/api/trash") |> json_response(200)
+      Bypass.up(ctx.bypass)
+      assert ctx.web |> delete("/api/trash/note/#{ctx.note.id}") |> response(204)
+    end
+
+    test "404 for an unknown item, kind or malformed id, and a live note", ctx do
+      {:ok, live} =
+        Notes.upsert_note(ctx.user, ctx.vault, %{"path" => "live.md", "content" => "x"},
+          actor: "api"
+        )
+
+      for path <- [
+            "note/#{Ecto.UUID.generate()}",
+            "folder/#{ctx.note.id}",
+            "note/nope",
+            "note/#{live.id}"
+          ] do
+        assert %{"error" => "not_found"} =
+                 ctx.web |> delete("/api/trash/#{path}") |> json_response(404)
+      end
+
+      assert %{"content" => "x"} = ctx.web |> get("/api/notes/live.md") |> json_response(200)
+    end
+
+    test "starts emptying the trash, and the list says so", %{web: web} do
+      assert %{"emptying" => false} = web |> get("/api/trash") |> json_response(200)
+      assert %{"before" => before} = web |> post("/api/trash/empty") |> json_response(202)
+      assert {:ok, _, 0} = DateTime.from_iso8601(before)
+      assert %{"emptying" => true} = web |> get("/api/trash") |> json_response(200)
+    end
+
+    test "an API key that can restore cannot erase", %{conn: conn, note: note} do
+      assert conn |> delete("/api/trash/note/#{note.id}") |> json_response(403)
+      assert conn |> post("/api/trash/empty") |> json_response(403)
+
+      assert %{"items" => [_], "emptying" => false} =
+               conn |> get("/api/trash") |> json_response(200)
+    end
   end
 end

@@ -186,6 +186,15 @@ defmodule EngramWeb.VaultAccessAttackTest do
     ] ++ upload_routes(ctx, vault) ++ direct_upload_routes() ++ staged_upload_routes()
   end
 
+  # Erasing for good: a web app session only, so a key is refused these on a
+  # WRITE vault too.
+  defp session_only_routes do
+    [
+      {:delete, "/api/trash/note/#{Ecto.UUID.generate()}", %{}},
+      {:post, "/api/trash/empty", %{}}
+    ]
+  end
+
   # The direct-to-S3 client-sealed upload (#2896): first-party credentials
   # only, so not in `upload_routes/2`, which the MCP token surface shares.
   # Every route writes (`EngramWeb.ReadOnlyRoutes`).
@@ -262,7 +271,7 @@ defmodule EngramWeb.VaultAccessAttackTest do
     test "every vault-scoped write route is refused 403 and changes nothing", ctx do
       token = credential(ctx, @kind, levels(ctx))
 
-      for {method, path, body} <- write_routes(ctx, ctx.r) do
+      for {method, path, body} <- write_routes(ctx, ctx.r) ++ session_only_routes() do
         conn = token |> in_vault(ctx.r) |> send_req(method, path, body)
 
         assert conn.status == 403,
@@ -280,6 +289,15 @@ defmodule EngramWeb.VaultAccessAttackTest do
 
         refute conn.status in [401, 403],
                "#{method} #{path} on W -> #{conn.status} #{conn.resp_body}"
+      end
+    end
+
+    test "erasing for good is refused on the WRITE vault too", ctx do
+      token = credential(ctx, @kind, levels(ctx))
+
+      for {method, path, body} <- session_only_routes() do
+        conn = token |> in_vault(ctx.w) |> send_req(method, path, body)
+        assert conn.status == 403, "#{method} #{path} on W returned #{conn.status}"
       end
     end
 
@@ -652,7 +670,8 @@ defmodule EngramWeb.VaultAccessAttackTest do
   end
 
   test "classifies every vault route as a read or an attacked write", ctx do
-    attacked = ctx |> write_routes(ctx.r) |> Enum.map(&template_of/1)
+    attacked =
+      Enum.map(write_routes(ctx, ctx.r) ++ session_only_routes(), &template_of/1)
 
     unclassified = vault_routes() -- (@vault_reads ++ attacked)
 

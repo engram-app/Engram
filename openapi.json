@@ -5077,11 +5077,18 @@
             "type": "integer",
             "x-struct": null,
             "x-validate": null
+          },
+          "emptying": {
+            "description": "True while an \"empty trash\" of this vault is still running.",
+            "type": "boolean",
+            "x-struct": null,
+            "x-validate": null
           }
         },
         "required": [
           "items",
           "retention_days",
+          "emptying",
           "next_cursor"
         ],
         "title": "TrashResponse",
@@ -5104,6 +5111,24 @@
         "title": "TrashRestoreResponse",
         "type": "object",
         "x-struct": "Elixir.EngramWeb.Schemas.TrashRestoreResponse",
+        "x-validate": null
+      },
+      "TrashEmptyResponse": {
+        "properties": {
+          "before": {
+            "description": "Items deleted before this moment are being erased; later ones stay.",
+            "format": "date-time",
+            "type": "string",
+            "x-struct": null,
+            "x-validate": null
+          }
+        },
+        "required": [
+          "before"
+        ],
+        "title": "TrashEmptyResponse",
+        "type": "object",
+        "x-struct": "Elixir.EngramWeb.Schemas.TrashEmptyResponse",
         "x-validate": null
       }
     },
@@ -10276,6 +10301,114 @@
           }
         },
         "summary": "List deleted notes and attachments",
+        "tags": [
+          "Trash"
+        ]
+      }
+    },
+    "/api/trash/{kind}/{id}": {
+      "delete": {
+        "callbacks": {},
+        "description": "Erases one item that is in the trash: its content, older versions, search data and stored file. It cannot be restored afterwards. Backups hold it for up to 90 days. Web app sessions only.",
+        "operationId": "trash-delete-forever",
+        "parameters": [
+          {
+            "description": "The item's `kind`",
+            "in": "path",
+            "name": "kind",
+            "required": true,
+            "schema": {
+              "enum": [
+                "note",
+                "attachment"
+              ],
+              "type": "string",
+              "x-struct": null,
+              "x-validate": null
+            }
+          },
+          {
+            "description": "The item's `id`",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "x-struct": null,
+              "x-validate": null
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Erased"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "Not a web app session"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "No such deleted item"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "`not_erased`: the item is still in the trash, try again"
+          }
+        },
+        "summary": "Erase a deleted note or attachment for good",
+        "tags": [
+          "Trash"
+        ]
+      }
+    },
+    "/api/trash/empty": {
+      "post": {
+        "callbacks": {},
+        "description": "Starts erasing every item deleted from the current vault before this moment, as `trash-delete-forever` does for one. It runs in the background: `emptying` of the trash list is true until it ends. Web app sessions only.",
+        "operationId": "trash-empty",
+        "parameters": [],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrashEmptyResponse"
+                }
+              }
+            },
+            "description": "Started"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "Not a web app session"
+          }
+        },
+        "summary": "Erase everything in the trash for good",
         "tags": [
           "Trash"
         ]

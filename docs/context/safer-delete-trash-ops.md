@@ -30,6 +30,31 @@ without an op id; those rows are restored one at a time from the web Trash page.
 - A row whose name cannot be decrypted is listed as unreadable with no Restore
   button. Restore answers `unreadable` for it; its text may still be readable.
 
+## Delete forever and Empty trash (web only)
+
+`DELETE /api/trash/:kind/:id` and `POST /api/trash/empty` (#3347), behind
+`RequireSession`: an API key, plugin token or AI connection can delete and
+restore, but never erase. Both live in `Engram.Trash.Erase`, which owns no erase
+of its own: notes go through `HardDelete`, files through
+`AttachmentBlobGC.erase_page/4` (the reaper's claim, delete, finalize, in the
+owner's tenant).
+
+- **A restore wins.** Both paths re-check `deleted_at` under the row's lock (a
+  file: the vault lock too), so an item restored a moment before survives
+  (`test/engram/trash/erase_race_test.exs`). One item goes only by the deletion
+  the user saw: restored and deleted again in between, it answers `not_erased`.
+- **Empty is a job** (`Engram.Workers.EmptyTrash`, args: ids and `before`).
+  `before` is the press, in whole seconds, since a file's `deleted_at` has no
+  more: something deleted in that very second stays. Batches for 30 s, then
+  snoozes.
+- **Refused is said.** Index or storage down: the item is still listed; one item
+  answers 503 `not_erased`, the job fails and retries. `GET /api/trash` says
+  `emptying` until then, and the page polls it.
+- **Not behind `trash_purge`**: that switch is for the timed purge.
+- **What stays**: the tombstone row (encrypted path, title, tags; dates), as
+  after the nightly purge. Backups hold the content for up to 90 days, which the
+  confirm says.
+
 ## What This Is
 
 Every MCP delete (`delete_note`, `delete_folder`, `delete_attachment`) is a soft
@@ -184,6 +209,8 @@ sweep and restore time, not stamped at delete time. A Pro user who deletes
 
 ## Tests
 
+- `test/engram/trash/erase_test.exs`, `erase_race_test.exs`: delete forever and
+  empty trash; a restore that commits meanwhile, on real connections.
 - `test/engram/attachments/revive_tombstones_test.exs` — the race itself (revive
   from inside the GC's S3 delete stub), stale claims refused.
 - `test/engram/attachments/revive_tombstones_lock_test.exs` — the revive waits

@@ -1,0 +1,361 @@
+defmodule Engram.Trash.EraseTest do
+  @moduledoc """
+  "Delete forever" and "Empty trash": only what is in this vault's trash goes,
+  and what the search index or the storage would not let go stays there.
+  """
+  use Engram.DataCase, async: false
+  use Oban.Testing, repo: Engram.Repo
+
+  import Ecto.Query
+  import ExUnit.CaptureLog
+
+  alias Engram.{Attachments, Folders, Notes, Repo, Storage}
+  alias Engram.Attachments.Attachment
+  alias Engram.Notes.{ChunkPoint, Note, Revision}
+  alias Engram.Test.HookedStorage
+  alias Engram.Trash.{Erase, Items}
+  alias Engram.Workers.EmptyTrash
+
+  @opts [skip_tenant_check: true]
+
+  setup do
+    bypass = Bypass.open()
+    Application.put_env(:engram, :qdrant_url, "http://localhost:#{bypass.port}")
+    on_exit(fn -> Application.delete_env(:engram, :qdrant_url) end)
+    test_pid = self()
+
+    Bypass.stub(bypass, "POST", "/collections/engram_notes/points/delete", fn conn ->
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
+      send(test_pid, {:qdrant_delete, body})
+
+      conn
+      |> Plug.Conn.put_resp_content_type("application/json")
+      |> Plug.Conn.send_resp(200, ~s({"result": true}))
+    end)
+
+    {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
+    vault = insert(:vault, user: user)
+    %{user: user, vault: vault, bypass: bypass}
+  end
+
+  defp put_note(user, vault, path) do
+    {:ok, note} =
+      Notes.upsert_note(user, vault, %{"path" => path, "content" => "body"}, actor: "api")
+
+    note
+  end
+
+  defp trash_note(user, vault, path, deleted_at \\ nil) do
+    note = put_note(user, vault, path)
+    :ok = Notes.delete_note(user, vault, path)
+    if deleted_at, do: set!(Note, note.id, deleted_at: deleted_at)
+    note
+  end
+
+  defp trash_att(user, vault, path, deleted_at \\ nil) do
+    {:ok, att} =
+      Attachments.upsert_attachment(user, vault, %{
+        "path" => path,
+        "content_base64" => Base.encode64("bytes of " <> path)
+      })
+
+    :ok = Attachments.delete_attachment(user, vault, path)
+    if deleted_at, do: set!(Attachment, att.id, deleted_at: deleted_at)
+    reload(Attachment, att.id)
+  end
+
+  defp set!(schema, id, set) do
+    {1, _} = Repo.update_all(from(r in schema, where: r.id == ^id), [set: set], @opts)
+  end
+
+  defp reload(schema, id), do: Repo.get!(schema, id, @opts)
+  defp stripped?(note), do: reload(Note, note.id).content_hash == ""
+  defp blob?(att), do: match?({:ok, _}, Storage.adapter().get(att.storage_key))
+
+  defp listed(user, vault) do
+    {:ok, page} = Items.list(user, vault, [])
+    page.items |> Enum.map(& &1.id) |> Enum.sort()
+  end
+
+  defp ago(seconds), do: DateTime.add(DateTime.utc_now(), -seconds, :second)
+  defp ago_s(seconds), do: DateTime.add(DateTime.utc_now(:second), -seconds, :second)
+  defp soon, do: DateTime.add(DateTime.utc_now(:second), 60, :second)
+
+  defp empty(user, vault, before),
+    do: perform_job(EmptyTrash, Map.new(EmptyTrash.job(user, vault, before).changes.args))
+
+  describe "item/4" do
+    test "erases a note's content, versions, search points and version file", ctx do
+      %{user: user, vault: vault} = ctx
+      note = trash_note(user, vault, "Docs/gone.md")
+      point = Ecto.UUID.generate()
+
+      Repo.insert!(
+        %ChunkPoint{point_id: point, note_id: note.id, user_id: user.id, position: 0},
+        @opts
+      )
+
+      rev =
+        Repo.insert!(
+          %Revision{
+            note_id: note.id,
+            user_id: user.id,
+            vault_id: vault.id,
+            actor: "api",
+            origin: "edit",
+            session_started_at: DateTime.utc_now()
+          },
+          @opts
+        )
+
+      key = Storage.revision_key(user.id, vault.id, note.id, rev.id)
+      {:ok, _} = Storage.adapter().put(key, "v1", [])
+      set!(Revision, rev.id, storage_key: key)
+      assert Engram.Fixtures.raw_note!(note.id).content_ciphertext
+
+      assert :ok = Erase.item(user, vault, :note, note.id)
+
+      after_ = Engram.Fixtures.raw_note!(note.id)
+      assert after_.content_hash == "" and is_nil(after_.content_ciphertext)
+      assert after_.deleted_at, "the tombstone offline devices read must stay"
+      assert Repo.aggregate(from(r in Revision, where: r.note_id == ^note.id), :count, @opts) == 0
+      assert Storage.adapter().get(key) == {:error, :not_found}
+      assert_received {:qdrant_delete, body}
+      assert body =~ point
+
+      assert listed(user, vault) == []
+      assert {:error, _} = Folders.restore_item(user, vault, :note, note.id)
+      assert Erase.item(user, vault, :note, note.id) == {:error, :not_found}
+    end
+
+    test "erases an attachment's stored file now, inside its window", ctx do
+      %{user: user, vault: vault} = ctx
+      att = trash_att(user, vault, "a.png")
+      kept = trash_att(user, vault, "b.png")
+
+      assert :ok = Erase.item(user, vault, :attachment, att.id)
+
+      refute blob?(att)
+      assert is_nil(reload(Attachment, att.id).storage_key)
+      assert blob?(kept)
+      assert listed(user, vault) == [kept.id]
+      assert Erase.item(user, vault, :attachment, att.id) == {:error, :not_found}
+    end
+
+    test "refuses what is live, in another vault or another user's", ctx do
+      %{user: user, vault: vault} = ctx
+      {:ok, other} = Engram.Fixtures.user_with_dek_fixture()
+      other_vault = insert(:vault, user: other)
+      insert(:user_limit_override, user: user, key: "vaults_cap", value: %{"v" => -1})
+      second = insert(:vault, user: user)
+
+      live = put_note(user, vault, "live.md")
+      note = trash_note(user, second, "n.md")
+      att = trash_att(user, second, "a.png")
+      foreign = trash_note(other, other_vault, "f.md")
+
+      for {kind, id} <- [
+            note: live.id,
+            note: note.id,
+            attachment: att.id,
+            note: foreign.id,
+            attachment: note.id
+          ] do
+        assert Erase.item(user, vault, kind, id) == {:error, :not_found}
+      end
+
+      for n <- [live, note, foreign], do: refute(stripped?(n))
+      assert blob?(att)
+    end
+
+    test "an item whose name cannot be read can go", ctx do
+      %{user: user, vault: vault} = ctx
+      note = trash_note(user, vault, "n.md")
+      att = trash_att(user, vault, "a.png")
+      set!(Note, note.id, dek_version: 1)
+      set!(Attachment, att.id, dek_version: 1, path_ciphertext: <<0::256>>)
+
+      {:ok, page} = Items.list(user, vault, [])
+      refute Enum.all?(page.items, & &1.readable)
+
+      assert :ok = Erase.item(user, vault, :note, note.id)
+      assert :ok = Erase.item(user, vault, :attachment, att.id)
+      assert listed(user, vault) == []
+    end
+
+    test "a note the search index would not let go is still in the trash", ctx do
+      %{user: user, vault: vault, bypass: bypass} = ctx
+      note = trash_note(user, vault, "n.md")
+
+      Repo.insert!(
+        %ChunkPoint{
+          point_id: Ecto.UUID.generate(),
+          note_id: note.id,
+          user_id: user.id,
+          position: 0
+        },
+        @opts
+      )
+
+      Bypass.stub(bypass, "POST", "/collections/engram_notes/points/delete", fn conn ->
+        Plug.Conn.send_resp(conn, 400, "no")
+      end)
+
+      log =
+        capture_log(fn ->
+          assert Erase.item(user, vault, :note, note.id) == {:error, :not_erased}
+        end)
+
+      refute stripped?(note)
+      assert listed(user, vault) == [note.id]
+      refute log =~ "n.md"
+    end
+
+    test "a file storage would not delete is still in the trash and restorable", ctx do
+      %{user: user, vault: vault} = ctx
+      att = trash_att(user, vault, "a.png")
+      HookedStorage.install()
+
+      refusals = [
+        fn _ -> {:error, :boom} end,
+        # The client raised: the reaper asks storage whether the file is there.
+        fn _ -> raise "timeout" end
+      ]
+
+      for refuse <- refusals do
+        HookedStorage.hook({:delete_many, 1}, refuse)
+        HookedStorage.hook({:delete, 1}, refuse)
+
+        capture_log(fn ->
+          assert Erase.item(user, vault, :attachment, att.id) == {:error, :not_erased}
+        end)
+
+        assert is_nil(reload(Attachment, att.id).blob_gc_claimed_at)
+        assert listed(user, vault) == [att.id]
+      end
+
+      assert {:ok, _} = Folders.restore_item(user, vault, :attachment, att.id)
+      assert blob?(att)
+    end
+  end
+
+  # The claim stays for the reaper, so the list leaves the file out; it may
+  # still come back, so nobody is told it is gone.
+  test "a file storage says nothing about is not reported as erased", ctx do
+    %{user: user, vault: vault} = ctx
+    one = trash_att(user, vault, "a.png", ago_s(60))
+    two = trash_att(user, vault, "b.png", ago_s(60))
+    HookedStorage.install()
+
+    for call <- [delete_many: 1, delete: 1],
+        do: HookedStorage.hook(call, fn _ -> raise "down" end)
+
+    for call <- [get_range: 3, get_range: 4],
+        do: HookedStorage.hook(call, fn _ -> {:error, :down} end)
+
+    capture_log(fn ->
+      assert Erase.item(user, vault, :attachment, one.id) == {:error, :not_erased}
+      assert {:error, _} = empty(user, vault, soon())
+    end)
+
+    for a <- [one, two], do: assert(reload(Attachment, a.id).storage_key == a.storage_key)
+  end
+
+  describe "empty" do
+    test "erases both kinds deleted before the press, and nothing else", ctx do
+      %{user: user, vault: vault} = ctx
+      {:ok, other} = Engram.Fixtures.user_with_dek_fixture()
+      other_vault = insert(:vault, user: other)
+      insert(:user_limit_override, user: user, key: "vaults_cap", value: %{"v" => -1})
+      second = insert(:vault, user: user)
+
+      note = trash_note(user, vault, "n.md", ago(60))
+      att = trash_att(user, vault, "a.png", ago_s(60))
+      live = put_note(user, vault, "live.md")
+      elsewhere = trash_note(user, second, "n.md", ago(60))
+      foreign = trash_att(other, other_vault, "f.png", ago_s(60))
+
+      assert {:ok, before} = Erase.request_empty(user, vault)
+      late_note = trash_note(user, vault, "late.md")
+      late_att = trash_att(user, vault, "late.png")
+      set!(Note, late_note.id, deleted_at: %{before | microsecond: {0, 6}})
+      set!(Attachment, late_att.id, deleted_at: before)
+
+      assert [job] = all_enqueued(worker: EmptyTrash)
+      assert Erase.emptying?(vault)
+      refute Erase.emptying?(second)
+      {:ok, %{emptying: true}} = Items.list(user, vault, [])
+
+      assert %{success: 1} = Oban.drain_queue(queue: :cleanup)
+      assert job.queue == "cleanup"
+
+      assert stripped?(note)
+      refute blob?(att)
+      for n <- [live, elsewhere, late_note], do: refute(stripped?(n))
+      for a <- [foreign, late_att], do: assert(blob?(a))
+      assert listed(user, vault) == Enum.sort([late_note.id, late_att.id])
+      {:ok, %{emptying: false}} = Items.list(user, vault, [])
+    end
+
+    test "goes through more than one batch, and a second run is harmless", ctx do
+      %{user: user, vault: vault} = ctx
+      at = ago(60)
+
+      # One shared time: the page after must break the tie on the id.
+      for _ <- 1..205, do: insert(:note, user: user, vault: vault, deleted_at: at)
+
+      assert :ok = empty(user, vault, soon())
+
+      left =
+        from(n in Note, where: n.vault_id == ^vault.id and n.content_hash != "")
+        |> Repo.aggregate(:count, @opts)
+
+      assert left == 0
+      assert :ok = empty(user, vault, soon())
+    end
+
+    test "pressed twice in one second it is one job", %{user: user, vault: vault} do
+      before = ~U[2026-01-01 00:00:00Z]
+      {:ok, first} = Oban.insert(EmptyTrash.job(user, vault, before))
+      {:ok, second} = Oban.insert(EmptyTrash.job(user, vault, before))
+      assert first.id == second.id
+
+      # A later press covers more, so it cannot join the first.
+      {:ok, later} = Oban.insert(EmptyTrash.job(user, vault, ~U[2026-01-01 00:00:09Z]))
+      refute later.id == first.id
+    end
+
+    test "out of time it goes on later, after at least one batch", ctx do
+      %{user: user, vault: vault} = ctx
+      for _ <- 1..101, do: insert(:note, user: user, vault: vault, deleted_at: ago(60))
+      spent = System.monotonic_time(:millisecond) - 1
+
+      assert Erase.empty(user, vault, soon(), spent) == :more
+      assert Erase.empty(user, vault, soon(), spent) == :done
+    end
+
+    test "one refused file does not hold the rest, and the job retries", ctx do
+      %{user: user, vault: vault} = ctx
+      stuck = trash_att(user, vault, "stuck.png", ago_s(60))
+      gone = trash_att(user, vault, "gone.png", ago_s(60))
+      note = trash_note(user, vault, "n.md", ago(60))
+      HookedStorage.install()
+
+      HookedStorage.hook({:delete_many, 1}, fn _ -> {:ok, 0} end)
+
+      HookedStorage.hook({:delete, 1}, fn [key] ->
+        if key == stuck.storage_key, do: {:error, :boom}, else: :pass
+      end)
+
+      capture_log(fn -> assert {:error, _} = empty(user, vault, soon()) end)
+      assert stripped?(note)
+      refute blob?(gone)
+      assert listed(user, vault) == [stuck.id]
+
+      HookedStorage.unhook({:delete_many, 1})
+      HookedStorage.unhook({:delete, 1})
+      assert :ok = empty(user, vault, soon())
+      assert listed(user, vault) == []
+    end
+  end
+end

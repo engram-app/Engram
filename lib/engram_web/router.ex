@@ -797,6 +797,15 @@ defmodule EngramWeb.Router do
     get "/types", TypesController, :index
     get "/trash", TrashController, :index
     post "/trash/:kind/:id/restore", TrashController, :restore
+
+    # Erases for good, so the web app only: no API key, plugin token or AI
+    # connection, which can all delete and restore, gets this.
+    scope "/" do
+      pipe_through EngramWeb.Plugs.RequireSession
+      post "/trash/empty", TrashController, :empty
+      delete "/trash/:kind/:id", TrashController, :delete
+    end
+
     get "/fields", FieldsController, :index
     get "/folders/explicit", FoldersController, :explicit
     get "/folders/list", FoldersController, :list

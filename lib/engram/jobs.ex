@@ -177,6 +177,13 @@ defmodule Engram.Jobs do
       period: :infinity,
       states: [:available, :scheduled, :executing, :retryable, :discarded]
     ],
+    # A second press in the same second joins the first. Later presses are jobs
+    # of their own: each has its own cutoff, and a run that finds nothing is cheap.
+    Engram.Workers.EmptyTrash => [
+      keys: [:vault_id, :before],
+      period: :infinity,
+      states: :incomplete
+    ],
     # One trim chain: each run schedules the next 5 min out, the hourly cron
     # restarts a lost one.
     Engram.Workers.TrimKeywordFeed => [period: 240, states: [:available, :scheduled]],
