@@ -14,11 +14,13 @@ defmodule Engram.Workers.ReconcileAttachmentBlobsTest do
   alias Engram.Accounts.User
   alias Engram.Attachments
   alias Engram.Attachments.Attachment
+  alias Engram.Attachments.Verify
   alias Engram.Repo
   alias Engram.Storage
   alias Engram.Storage.InMemory
   alias Engram.Vaults.Vault
   alias Engram.Workers.ReconcileAttachmentBlobs
+  alias Engram.Workers.VerifyAttachment
 
   setup do
     {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
@@ -38,6 +40,16 @@ defmodule Engram.Workers.ReconcileAttachmentBlobsTest do
   end
 
   defp reload(att), do: Repo.get!(Attachment, att.id, skip_tenant_check: true)
+
+  defp set!(att, set) do
+    {1, _} =
+      Repo.update_all(from(a in Attachment, where: a.id == ^att.id), [set: set],
+        skip_tenant_check: true
+      )
+
+    reload(att)
+  end
+
   defp args(user, vault), do: %{"user_id" => user.id, "vault_id" => vault.id}
 
   test "restores a blob behind one delete marker and bumps the row's seq", %{
@@ -65,13 +77,7 @@ defmodule Engram.Workers.ReconcileAttachmentBlobsTest do
     key = att.storage_key
     {:ok, [%{version_id: old}], nil} = Storage.adapter().list_versions(key, [])
 
-    {1, _} =
-      Repo.update_all(
-        from(a in Attachment, where: a.id == ^att.id),
-        [set: [storage_version_id: old, storage_key_fp: Attachments.key_fp(key)]],
-        skip_tenant_check: true
-      )
-
+    set!(att, storage_version_id: old, storage_key_fp: Attachments.key_fp(key))
     :ok = Storage.adapter().delete(key)
     assert :ok = perform_job(ReconcileAttachmentBlobs, args(user, vault))
 
@@ -79,6 +85,76 @@ defmodule Engram.Workers.ReconcileAttachmentBlobsTest do
     current = Enum.find(versions, & &1.latest?).version_id
     assert current != old
     assert Attachments.pinned_version(reload(att)) == current
+  end
+
+  test "the pinned version comes back, not a later overwrite", %{user: user, vault: vault} do
+    att = put_att(user, vault, "a.png", "good bytes")
+    key = att.storage_key
+    {:ok, good} = Storage.adapter().get(key)
+    assert is_binary(Attachments.pinned_version(att))
+    {:ok, _} = Storage.adapter().put(key, "overwritten", [])
+    :ok = Storage.adapter().delete(key)
+
+    assert :ok = perform_job(ReconcileAttachmentBlobs, args(user, vault))
+
+    assert {:ok, ^good} = Storage.adapter().get(key)
+    pin = Attachments.pinned_version(reload(att))
+    assert pin != att.storage_version_id
+    assert {:ok, ^good} = Storage.adapter().get_range_version(key, pin, 0, byte_size(good))
+  end
+
+  test "the newest data version comes back when the pinned one has expired", %{
+    user: user,
+    vault: vault
+  } do
+    att = put_att(user, vault, "a.png", "good bytes")
+    {:ok, good} = Storage.adapter().get(att.storage_key)
+    set!(att, storage_version_id: "1")
+    :ok = Storage.adapter().delete(att.storage_key)
+
+    assert :ok = perform_job(ReconcileAttachmentBlobs, args(user, vault))
+    assert {:ok, ^good} = Storage.adapter().get(att.storage_key)
+  end
+
+  test "a restore does not revive the verdict an older release's rewrite outdated", %{
+    user: user,
+    vault: vault
+  } do
+    att = put_att(user, vault, "a.png", "old")
+    {:ok, sealed} = Storage.adapter().get(put_att(user, vault, "b.png", "new").storage_key)
+    key = Storage.object_key(user.id, vault.id, Ecto.UUID.generate())
+    {:ok, _} = Storage.adapter().put(key, sealed, [])
+    att = set!(att, verified: false, verify_failure: :hash_mismatch, storage_key: key)
+    assert Attachments.servable(att) == :ok
+    :ok = Storage.adapter().delete(key)
+
+    assert :ok = perform_job(ReconcileAttachmentBlobs, args(user, vault))
+
+    assert {:ok, ^sealed} = Storage.adapter().get(key)
+    assert Attachments.servable(reload(att)) == :ok
+  end
+
+  # The old job is still queued, so the new one must not count as its duplicate.
+  test "a pending row's read-back is queued again for the restored version", %{
+    user: user,
+    vault: vault
+  } do
+    att =
+      user
+      |> put_att(vault, "a.png", "bytes")
+      |> set!(verified: nil, verify_requested_at: DateTime.utc_now())
+
+    {:ok, _} = Oban.insert(Verify.job(att))
+    :ok = Storage.adapter().delete(att.storage_key)
+    assert :ok = perform_job(ReconcileAttachmentBlobs, args(user, vault))
+
+    jobs = all_enqueued(worker: VerifyAttachment)
+    versions = Enum.map(jobs, & &1.args["storage_version_id"])
+    pin = Attachments.pinned_version(reload(att))
+    assert Enum.sort(versions) == Enum.sort([att.storage_version_id, pin])
+
+    for job <- jobs, do: assert(:ok = perform_job(VerifyAttachment, job.args))
+    assert reload(att).verified == true
   end
 
   test "restores the newest DATA version from under two stacked markers", %{

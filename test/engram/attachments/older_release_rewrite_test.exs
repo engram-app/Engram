@@ -100,4 +100,36 @@ defmodule Engram.Attachments.OlderReleaseRewriteTest do
     assert row.verified == true
     assert row.verify_failure == nil
   end
+
+  for {state, failure} <- [{false, :hash_mismatch}, {nil, nil}] do
+    test "(b) pinning a rewritten row (verified: #{inspect(state)}) keeps it served",
+         %{user: user, vault: vault} do
+      att =
+        upload!(user, vault, "a.png", "bytes")
+        |> set!(verified: unquote(state), verify_failure: unquote(failure))
+        |> older_release_rewrite!()
+
+      assert Attachments.servable(att) == :ok
+      :ok = Attachments.pin_version(user, vault.id, att.id, att.storage_key, "7")
+
+      row = raw(att.id)
+      assert Attachments.pinned_version(row) == "7"
+      assert Attachments.servable(row) == :ok
+      assert row.verify_failure == nil
+      refute_enqueued(worker: VerifyAttachment)
+    end
+  end
+
+  test "pinning keeps a failed verdict that belongs to the row's own bytes",
+       %{user: user, vault: vault} do
+    for {path, fp} <- [{"a.png", :keep}, {"b.png", nil}] do
+      att = upload!(user, vault, path, "bytes")
+      fp = if fp == :keep, do: att.storage_key_fp
+      att = set!(att, verified: false, verify_failure: :hash_mismatch, storage_key_fp: fp)
+      :ok = Attachments.pin_version(user, vault.id, att.id, att.storage_key, "7")
+
+      assert Attachments.servable(raw(att.id)) == {:error, :unverified}
+      assert raw(att.id).verify_failure == :hash_mismatch
+    end
+  end
 end

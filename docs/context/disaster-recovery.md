@@ -49,7 +49,7 @@ Proof run 2026-09-05 with the `engram-breakglass` identity: put, delete, confirm
 
 #### The automatic restore, drilled on real S3 (2026-12-28, staging)
 
-`Engram.Workers.ReconcileAttachmentBlobs` runs daily, and when a read through the server finds a live row whose object is gone. It copies the newest data version back over the delete markers. The drill ran in the staging release with the app's own storage credentials:
+`Engram.Workers.ReconcileAttachmentBlobs` runs daily, and when a read through the server finds a live row whose object is gone. It copies the version the row is pinned to back over the delete markers, or the newest data version when the pinned one is no longer listed. The drill ran in the staging release with the app's own storage credentials:
 
 | Case | Result |
 |---|---|
@@ -58,7 +58,7 @@ Proof run 2026-09-05 with the `engram-breakglass` identity: put, delete, confirm
 | Old version gone (only a marker left) | the worker returns `:ok` and logs `attachment blob unrecoverable`; row untouched, reads answer 410 `blob_missing` |
 | Copy of a version the key does not have | `NoSuchVersion`, current object untouched |
 
-**What the drill found (#2381):** the restored row stayed pinned (`storage_version_id`) to the old version. Direct downloads are signed for the pinned version, so they would have started failing once the bucket expired it, with a healthy object in place. The worker now pins the row to the new version.
+**What the drill found (#2381):** the restored row stayed pinned (`storage_version_id`) to the old version. Direct downloads are signed for the pinned version, so they would have started failing once the bucket expired it, with a healthy object in place. The worker now pins the row to the new version, and a file whose read-back check was still waiting gets a new check of that version. If the node dies between the copy and the pin, the old pin stays and no later run corrects it: server reads work, direct downloads stop when the old version expires.
 
 **Not automatic:** an object overwritten in place has a current version, so the worker sees nothing wrong. The app never overwrites a key (every write gets a new one); if something else did, restore by hand, below. A direct download of a deleted blob queues nothing either, because the pinned old version still answers: only the daily run or a read through the server notices.
 
@@ -76,7 +76,8 @@ The app cannot delete object versions, so the drill's old versions stay until th
 # One vault, the normal path. Safe to repeat.
 Engram.Workers.ReconcileAttachmentBlobs.enqueue(user_id, vault_id)
 
-# One key whose current object is wrong (not missing). Pick the version first.
+# One key whose current object is wrong (not missing). Pick the version first:
+# the row's `storage_version_id` if it is still listed, not simply the newest.
 {:ok, versions, _next} = Engram.Storage.adapter().list_versions(key, [])
 {:ok, version} = Engram.Storage.adapter().restore_version(key, version_id)
 :ok = Engram.Attachments.pin_version(%{id: user_id}, vault_id, attachment_id, key, version)
