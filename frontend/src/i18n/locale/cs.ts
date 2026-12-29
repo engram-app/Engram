@@ -1624,7 +1624,6 @@ export default {
 	"Open in new tab": "Otevřít v nové záložce",
 	Rename: "Přejmenovat",
 	"Move to…": "Přesunout do…",
-	"Upgrade to view attachments": "Aktualizujte, abyste mohli zobrazit přílohy",
 	"Missing attachment: {path}": "Chybějící příloha: {path}",
 	"Couldn't load {path} (temporarily unavailable)": "Nelze načíst {path} (dočasně nedostupné)",
 	"Loading {path}…": "Načítá se {path}…",
@@ -1663,7 +1662,6 @@ export default {
 	Upload: "Nahrát",
 	"You signed out or changed accounts, so the upload stopped.":
 		"Odhlásili jste se nebo jste změnili účet, takže nahrávání bylo zastaveno.",
-	"Upgrade to upload attachments": "Upgradujte pro nahrávání příloh",
 	"Free tier: text files only": "Bezplatná verze: pouze textové soubory",
 	"This file is over your plan's size limit.":
 		"Tento soubor překračuje limit velikosti vašeho plánu.",

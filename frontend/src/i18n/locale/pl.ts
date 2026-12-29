@@ -1625,7 +1625,6 @@ export default {
 	"Open in new tab": "Otwórz w nowej zakładce",
 	Rename: "Zmień nazwę",
 	"Move to…": "Przenieś do…",
-	"Upgrade to view attachments": "Zaktualizuj, aby zobaczyć załączniki",
 	"Missing attachment: {path}": "Brakujący załącznik: {path}",
 	"Couldn't load {path} (temporarily unavailable)":
 		"Nie można załadować {path} (tymczasowo niedostępne)",
@@ -1665,7 +1664,6 @@ export default {
 	Upload: "Wgraj",
 	"You signed out or changed accounts, so the upload stopped.":
 		"Wylogowano się lub zmieniono konto, więc przesyłanie zostało zatrzymane.",
-	"Upgrade to upload attachments": "Zaktualizuj, aby móc przesyłać załączniki",
 	"Free tier: text files only": "Wersja darmowa: tylko pliki tekstowe",
 	"This file is over your plan's size limit.": "Ten plik przekracza limit rozmiaru Twojego planu.",
 	"Your storage is full.": "Twoja przestrzeń dyskowa jest pełna.",

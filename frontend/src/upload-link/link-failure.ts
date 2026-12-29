@@ -3,6 +3,7 @@ import { ApiError, LimitExceededError } from "@/api/client";
 import type { Translate } from "@/i18n/translate";
 import type { UIText } from "@/i18n/ui-text";
 import { SegmentCoreUnavailable } from "@/lib/engram-core";
+import { serverErrorMessage } from "@/lib/server-error";
 import { isNotePath, uploadFailure } from "@/viewer/attachment-upload/upload-failure";
 import { isExists } from "./upload-file";
 
@@ -60,7 +61,7 @@ function linkFailure(e: unknown, t: Translate): LinkFailure {
 	const status = root instanceof ApiError ? root.status : null;
 	const code = root instanceof ApiError ? root.message : null;
 	if (code === SUSPENDED || (root instanceof LimitExceededError && root.reason === SUSPENDED)) {
-		return { text: t("This account is suspended. Contact support."), stop: true };
+		return { text: serverErrorMessage(root, t("Upload failed."), t), stop: true };
 	}
 	if (code !== null && READ_ONLY.has(code)) {
 		return { text: t("This vault is read-only for this link."), stop: true };

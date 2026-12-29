@@ -1576,7 +1576,6 @@ export default {
 	"Open in new tab": "Apri in una nuova scheda",
 	Rename: "Rinomina",
 	"Move to…": "Sposta in…",
-	"Upgrade to view attachments": "Aggiorna per visualizzare gli allegati",
 	"Missing attachment: {path}": "Allegato mancante: {path}",
 	"Couldn't load {path} (temporarily unavailable)":
 		"Impossibile caricare {path} (temporaneamente non disponibile)",
@@ -1616,7 +1615,6 @@ export default {
 	Upload: "Carica",
 	"You signed out or changed accounts, so the upload stopped.":
 		"Ti sei disconnesso o hai cambiato account, quindi il caricamento è stato interrotto.",
-	"Upgrade to upload attachments": "Aggiorna per caricare allegati",
 	"Free tier: text files only": "Piano gratuito: solo file di testo",
 	"This file is over your plan's size limit.":
 		"Questo file supera il limite di dimensione del tuo piano.",

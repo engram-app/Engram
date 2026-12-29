@@ -1513,7 +1513,6 @@ export default {
 	"Open in new tab": "Yeni sekmede aç",
 	Rename: "Yeniden adlandır",
 	"Move to…": "Şuna taşı:",
-	"Upgrade to view attachments": "Ekleri görmek için yükseltin",
 	"Missing attachment: {path}": "Eksik ek: {path}",
 	"Couldn't load {path} (temporarily unavailable)":
 		"{path} yüklenemedi (geçici olarak kullanılamıyor)",
@@ -1553,7 +1552,6 @@ export default {
 	Upload: "Yükle",
 	"You signed out or changed accounts, so the upload stopped.":
 		"Oturumu kapattınız veya hesap değiştirdiniz, bu yüzden yükleme durduruldu.",
-	"Upgrade to upload attachments": "Ek yüklemek için yükseltin",
 	"Free tier: text files only": "Ücretsiz sürüm: sadece metin dosyaları",
 	"This file is over your plan's size limit.": "Bu dosya, aboneliğinizin boyut sınırını aşıyor.",
 	"Your storage is full.": "Depolama alanınız dolu.",

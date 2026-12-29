@@ -1646,7 +1646,6 @@ export default {
 	"Open in new tab": "Открыть во вкладке",
 	Rename: "Переименовать",
 	"Move to…": "Переместить в…",
-	"Upgrade to view attachments": "Обновите, чтобы просматривать вложения",
 	"Missing attachment: {path}": "Отсутствует вложение: {path}",
 	"Couldn't load {path} (temporarily unavailable)":
 		"Не удалось загрузить {path} (временно недоступно)",
@@ -1686,7 +1685,6 @@ export default {
 	Upload: "Загрузить",
 	"You signed out or changed accounts, so the upload stopped.":
 		"Вы вышли из аккаунта или сменили его, поэтому загрузка остановлена.",
-	"Upgrade to upload attachments": "Обновите подписку, чтобы загружать вложения",
 	"Free tier: text files only": "Бесплатный тариф: только текстовые файлы",
 	"This file is over your plan's size limit.": "Этот файл превышает лимит размера вашего плана.",
 	"Your storage is full.": "Ваше хранилище заполнено.",

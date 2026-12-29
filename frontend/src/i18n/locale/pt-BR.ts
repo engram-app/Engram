@@ -1571,7 +1571,6 @@ export default {
 	"Open in new tab": "Abrir em nova aba",
 	Rename: "Renomear",
 	"Move to…": "Mover para…",
-	"Upgrade to view attachments": "Faça upgrade para visualizar anexos",
 	"Missing attachment: {path}": "Anexo ausente: {path}",
 	"Couldn't load {path} (temporarily unavailable)":
 		"Não foi possível carregar {path} (temporariamente indisponível)",
@@ -1612,7 +1611,6 @@ export default {
 	Upload: "Enviar",
 	"You signed out or changed accounts, so the upload stopped.":
 		"Você saiu ou trocou de conta, então o envio foi interrompido.",
-	"Upgrade to upload attachments": "Faça upgrade para enviar anexos",
 	"Free tier: text files only": "Plano gratuito: apenas arquivos de texto",
 	"This file is over your plan's size limit.":
 		"Este arquivo excede o limite de tamanho do seu plano.",

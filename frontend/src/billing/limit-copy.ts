@@ -17,6 +17,7 @@ const TABLE: Record<LimitReason, LimitCopy> = {
 	attachments_disabled: {
 		title: msg("Attachments are turned off"),
 		body: msg("Images, PDFs, and other files cannot be synced or uploaded on this account."),
+		upgradeHelps: false,
 	},
 	attachments_quota_exceeded: {
 		title: msg("Attachment storage full"),
@@ -95,6 +96,8 @@ type LimitReason =
 interface LimitCopy {
 	title: MsgKey;
 	body: MsgKey;
+	/** False when no plan lifts the limit, so no upgrade is offered. */
+	upgradeHelps?: boolean;
 }
 
 // `reason` arrives off the wire, so it is a plain string; TABLE's own keys are

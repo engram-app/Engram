@@ -1507,7 +1507,6 @@ export default {
 	"Open in new tab": "Mở trong tab mới",
 	Rename: "Đổi tên",
 	"Move to…": "Di chuyển đến…",
-	"Upgrade to view attachments": "Nâng cấp để xem tệp đính kèm",
 	"Missing attachment: {path}": "Tệp đính kèm bị thiếu: {path}",
 	"Couldn't load {path} (temporarily unavailable)":
 		"Không thể tải {path} (tạm thời không khả dụng)",
@@ -1547,7 +1546,6 @@ export default {
 	Upload: "Tải lên",
 	"You signed out or changed accounts, so the upload stopped.":
 		"Bạn đã đăng xuất hoặc đổi tài khoản, vì vậy quá trình tải lên đã dừng.",
-	"Upgrade to upload attachments": "Nâng cấp để tải tệp đính kèm",
 	"Free tier: text files only": "Phiên bản miễn phí: chỉ hỗ trợ tệp văn bản",
 	"This file is over your plan's size limit.":
 		"Tệp này vượt quá giới hạn kích thước của gói của bạn.",

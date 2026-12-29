@@ -1494,7 +1494,6 @@ export default {
 	"Open in new tab": "Buka di tab baru",
 	Rename: "Ganti nama",
 	"Move to…": "Pindahkan ke…",
-	"Upgrade to view attachments": "Tingkatkan untuk melihat lampiran",
 	"Missing attachment: {path}": "Lampiran tidak ditemukan: {path}",
 	"Couldn't load {path} (temporarily unavailable)":
 		"Tidak dapat memuat {path} (sementara tidak tersedia)",
@@ -1534,7 +1533,6 @@ export default {
 	Upload: "Unggah",
 	"You signed out or changed accounts, so the upload stopped.":
 		"Anda keluar atau berganti akun, sehingga unggahan dihentikan.",
-	"Upgrade to upload attachments": "Tingkatkan untuk mengunggah lampiran",
 	"Free tier: text files only": "Paket gratis: hanya berkas teks",
 	"This file is over your plan's size limit.": "Berkas ini melebihi batas ukuran paket Anda.",
 	"Your storage is full.": "Ruang penyimpanan Anda penuh.",

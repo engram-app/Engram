@@ -1584,7 +1584,6 @@ export default {
 	"Open in new tab": "Ouvrir dans un nouvel onglet",
 	Rename: "Renommer",
 	"Move to…": "Déplacer vers…",
-	"Upgrade to view attachments": "Passe à la version payante pour voir les pièces jointes",
 	"Missing attachment: {path}": "Pièce jointe manquante : {path}",
 	"Couldn't load {path} (temporarily unavailable)":
 		"Impossible de charger {path} (temporairement indisponible)",
@@ -1624,7 +1623,6 @@ export default {
 	Upload: "Téléverser",
 	"You signed out or changed accounts, so the upload stopped.":
 		"Tu t'es déconnecté ou tu as changé de compte, donc le chargement s'est arrêté.",
-	"Upgrade to upload attachments": "Mettre à niveau pour télécharger les pièces jointes",
 	"Free tier: text files only": "Version gratuite : seuls les fichiers texte",
 	"This file is over your plan's size limit.":
 		"Ce fichier dépasse la limite de taille de ton abonnement.",

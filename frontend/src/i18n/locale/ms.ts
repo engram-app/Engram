@@ -1500,7 +1500,6 @@ export default {
 	"Open in new tab": "Buka dalam tab baharu",
 	Rename: "Tukar nama",
 	"Move to…": "Pindahkan ke…",
-	"Upgrade to view attachments": "Tingkatkan untuk melihat lampiran",
 	"Missing attachment: {path}": "Lampiran hilang: {path}",
 	"Couldn't load {path} (temporarily unavailable)":
 		"Tidak dapat memuat {path} (sementara tidak tersedia)",
@@ -1540,7 +1539,6 @@ export default {
 	Upload: "Muat naik",
 	"You signed out or changed accounts, so the upload stopped.":
 		"Anda telah log keluar atau menukar akaun, jadi muat naik dihentikan.",
-	"Upgrade to upload attachments": "Tingkatkan untuk memuat naik lampiran",
 	"Free tier: text files only": "Pakej percuma: hanya fail teks",
 	"This file is over your plan's size limit.": "Fail ini melebihi had saiz langganan anda.",
 	"Your storage is full.": "Ruang penyimpanan anda sudah penuh.",

@@ -35,6 +35,8 @@ describe("UpgradeRequiredDialog", () => {
 		);
 		expect(screen.getByText("Attachments are turned off")).toBeInTheDocument();
 		expect(screen.queryByText(/pro feature/iu)).not.toBeInTheDocument();
+		// Off by an override, which no plan lifts.
+		expect(screen.queryByRole("button", { name: "Upgrade" })).not.toBeInTheDocument();
 	});
 
 	it("says when the daily AI search count starts again", async () => {

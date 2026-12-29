@@ -1585,7 +1585,6 @@ export default {
 	"Open in new tab": "Abrir en una nueva pestaña",
 	Rename: "Renombrar",
 	"Move to…": "Mover a…",
-	"Upgrade to view attachments": "Actualiza para ver los adjuntos",
 	"Missing attachment: {path}": "Adjunto faltante: {path}",
 	"Couldn't load {path} (temporarily unavailable)":
 		"No se pudo cargar {path} (temporalmente no disponible)",
@@ -1626,7 +1625,6 @@ export default {
 	Upload: "Subir",
 	"You signed out or changed accounts, so the upload stopped.":
 		"Cerraste sesión o cambiaste de cuenta, así que la subida se detuvo.",
-	"Upgrade to upload attachments": "Actualiza para subir adjuntos",
 	"Free tier: text files only": "Plan gratuito: solo archivos de texto",
 	"This file is over your plan's size limit.":
 		"Este archivo supera el límite de tamaño de tu plan.",

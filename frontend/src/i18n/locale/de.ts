@@ -1545,7 +1545,6 @@ export default {
 	"Open in new tab": "In neuem Tab öffnen",
 	Rename: "Umbenennen",
 	"Move to…": "Verschieben nach…",
-	"Upgrade to view attachments": "Upgrade, um Anhänge anzuzeigen",
 	"Missing attachment: {path}": "Fehlende Datei: {path}",
 	"Couldn't load {path} (temporarily unavailable)":
 		"Konnte {path} nicht laden (vorübergehend nicht verfügbar)",
@@ -1586,7 +1585,6 @@ export default {
 	Upload: "Hochladen",
 	"You signed out or changed accounts, so the upload stopped.":
 		"Du hast dich abgemeldet oder das Konto gewechselt, daher wurde der Upload gestoppt.",
-	"Upgrade to upload attachments": "Upgrade, um Anhänge hochzuladen",
 	"Free tier: text files only": "Kostenlose Version: Nur Textdateien",
 	"This file is over your plan's size limit.":
 		"Diese Datei überschreitet das Größenlimit deines Abos.",

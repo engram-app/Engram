@@ -1419,7 +1419,6 @@ export default {
 	"Open in new tab": "在新标签页打开",
 	Rename: "重命名",
 	"Move to…": "移动到…",
-	"Upgrade to view attachments": "升级以查看附件",
 	"Missing attachment: {path}": "缺少附件：{path}",
 	"Couldn't load {path} (temporarily unavailable)": "无法加载 {path} (暂时不可用)",
 	"Loading {path}…": "正在加载 {path}…",
@@ -1457,7 +1456,6 @@ export default {
 	Upload: "上传",
 	"You signed out or changed accounts, so the upload stopped.":
 		"您已退出登录或切换了账号，因此上传已停止。",
-	"Upgrade to upload attachments": "升级以上传附件",
 	"Free tier: text files only": "免费版：仅支持文本文件",
 	"This file is over your plan's size limit.": "此文件超过了你的套餐限制。",
 	"Your storage is full.": "存储空间已满。",

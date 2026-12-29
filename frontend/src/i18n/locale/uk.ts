@@ -1639,7 +1639,6 @@ export default {
 	"Open in new tab": "Відкрити у новій вкладці",
 	Rename: "Перейменувати",
 	"Move to…": "Перемістити в…",
-	"Upgrade to view attachments": "Оновіть, щоб переглянути вкладення",
 	"Missing attachment: {path}": "Відсутнє вкладення: {path}",
 	"Couldn't load {path} (temporarily unavailable)":
 		"Не вдалося завантажити {path} (тимчасово недоступно)",
@@ -1680,7 +1679,6 @@ export default {
 	Upload: "Завантажити",
 	"You signed out or changed accounts, so the upload stopped.":
 		"Ви вийшли з облікового запису або змінили його, тому завантаження зупинено.",
-	"Upgrade to upload attachments": "Оновіть підписку, щоб завантажувати вкладення",
 	"Free tier: text files only": "Безкоштовний тариф: лише текстові файли",
 	"This file is over your plan's size limit.": "Цей файл перевищує ліміт розміру вашого плану.",
 	"Your storage is full.": "Ваше сховище заповнене.",

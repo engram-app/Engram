@@ -1477,7 +1477,6 @@ export default {
 	"Open in new tab": "새 탭에서 열기",
 	Rename: "이름 바꾸기",
 	"Move to…": "이동",
-	"Upgrade to view attachments": "첨부 파일을 보려면 업그레이드하세요",
 	"Missing attachment: {path}": "첨부 파일 누락: {path}",
 	"Couldn't load {path} (temporarily unavailable)":
 		"{path}을(를) 불러올 수 없습니다 (일시적으로 사용 불가)",
@@ -1518,7 +1517,6 @@ export default {
 	Upload: "업로드",
 	"You signed out or changed accounts, so the upload stopped.":
 		"로그아웃했거나 계정을 변경하여 업로드가 중단되었습니다.",
-	"Upgrade to upload attachments": "첨부 파일 업로드를 위해 업그레이드하세요",
 	"Free tier: text files only": "무료 버전: 텍스트 파일만 가능합니다",
 	"This file is over your plan's size limit.": "이 파일은 구독 제한 용량을 초과했습니다.",
 	"Your storage is full.": "저장 공간이 가득 찼습니다.",

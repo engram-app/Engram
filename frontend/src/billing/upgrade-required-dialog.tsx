@@ -51,7 +51,7 @@ export interface UpgradeRequiredDialogProps {
 export function UpgradeRequiredDialog({ reason, open, onOpenChange }: UpgradeRequiredDialogProps) {
 	const { t } = useT();
 	const openBilling = useOpenBilling("paywall");
-	const { title, body } = copyFor(reason);
+	const { title, body, upgradeHelps = true } = copyFor(reason);
 	const connKind = isConnectionCap(reason);
 
 	return (
@@ -68,16 +68,18 @@ export function UpgradeRequiredDialog({ reason, open, onOpenChange }: UpgradeReq
 					<ExistingConnectionsPanel kind={connKind} onChanged={() => onOpenChange(false)} />
 				) : null}
 
-				<DialogFooter>
-					<Button
-						onClick={() => {
-							onOpenChange(false);
-							openBilling();
-						}}
-					>
-						{t("Upgrade")}
-					</Button>
-				</DialogFooter>
+				{upgradeHelps ? (
+					<DialogFooter>
+						<Button
+							onClick={() => {
+								onOpenChange(false);
+								openBilling();
+							}}
+						>
+							{t("Upgrade")}
+						</Button>
+					</DialogFooter>
+				) : null}
 			</DialogContent>
 		</Dialog>
 	);

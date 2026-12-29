@@ -1499,7 +1499,6 @@ export default {
 	"Open in new tab": "新しいタブで開く",
 	Rename: "名前を変更",
 	"Move to…": "フォルダへ移動",
-	"Upgrade to view attachments": "添付ファイルを表示するにはアップグレードしてください",
 	"Missing attachment: {path}": "添付ファイルが見つかりません: {path}",
 	"Couldn't load {path} (temporarily unavailable)":
 		"{path} の読み込みに失敗しました (一時的に利用できません)",
@@ -1540,7 +1539,6 @@ export default {
 	Upload: "アップロード",
 	"You signed out or changed accounts, so the upload stopped.":
 		"ログアウトしたか、アカウントを切り替えたため、アップロードを停止しました。",
-	"Upgrade to upload attachments": "添付ファイルをアップロードするには、アップグレードしてください",
 	"Free tier: text files only": "無料版：テキストファイルのみ",
 	"This file is over your plan's size limit.": "このファイルは、プランのサイズ制限を超えています。",
 	"Your storage is full.": "ストレージ容量がいっぱいです。",
