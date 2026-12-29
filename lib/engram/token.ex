@@ -8,7 +8,7 @@ defmodule Engram.Token do
 
   use Joken.Config
 
-  # Single source of truth for access-token lifetime. Used both as the JWT
+  # Single source of truth for the default access-token lifetime. Used both as the JWT
   # `exp` claim duration and as the `expires_in` field returned to clients —
   # keeping these in sync is required for clients to refresh on time.
   @ttl_seconds 15 * 60
@@ -23,8 +23,22 @@ defmodule Engram.Token do
   @doc "The `aud` of access tokens minted at `/oauth/token`."
   def mcp_audience, do: @mcp_audience
 
-  @doc "Access-token lifetime in seconds."
+  # Meta's Muse refuses an MCP server whose access tokens live under an hour,
+  # refresh token or not. Longer is safe here because `exp` is not what ends
+  # access: every request resolves the grant (`Engram.OAuth.expand_claims/1`),
+  # so a revoke or a narrowed grant applies at once.
+  @mcp_ttl_seconds 90 * 60
+
+  @doc "Lifetime in seconds of device-flow and session access tokens."
   def ttl_seconds, do: @ttl_seconds
+
+  @doc "Lifetime in seconds of access tokens minted at `/oauth/token`."
+  def mcp_ttl_seconds, do: @mcp_ttl_seconds
+
+  @doc "The claims that make an access token an MCP one: its audience and `exp`."
+  def mcp_claims do
+    %{"aud" => @mcp_audience, "exp" => Joken.current_time() + @mcp_ttl_seconds}
+  end
 
   @impl true
   def token_config do

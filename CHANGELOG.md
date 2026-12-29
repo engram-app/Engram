@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.136.0](https://github.com/engram-app/Engram/compare/0.135.0...0.136.0) (2026-12-29)
+
+
+### Features
+
+* MCP access tokens live 90 minutes ([#3451](https://github.com/engram-app/Engram/issues/3451)) ([49f2f22](https://github.com/engram-app/Engram/commit/49f2f222b14a1e97a1f978eb1104dd98acdce43a))
+
 ## [0.135.0](https://github.com/engram-app/Engram/compare/0.134.0...0.135.0) (2026-12-29)
 
 

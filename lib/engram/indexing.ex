@@ -1066,16 +1066,20 @@ defmodule Engram.Indexing do
   not), one LATERAL count per note on `(note_id, position)`: linear in the
   rows whatever the planner estimates. A plain join planned under RLS as a
   hash of the whole `chunk_points` index filtered by tenant.
+
+  `min: n` leaves out users with fewer points (default 1).
   """
   @spec points_by_user(keyword()) :: Ecto.Query.t()
   def points_by_user(opts \\ []) do
+    min = Keyword.get(opts, :min, 1)
+
     if not Keyword.get(opts, :exact, false) and NoteIndexStateLedger.counted?() do
       from(v in Engram.Vaults.Vault,
         as: :owner,
         join: s in Engram.Notes.NoteIndexState,
         on: s.vault_id == v.id,
         group_by: v.user_id,
-        having: sum(s.points) > 0,
+        having: sum(s.points) >= ^min,
         select: {v.user_id, type(sum(s.points), :integer)}
       )
     else
@@ -1085,7 +1089,7 @@ defmodule Engram.Indexing do
         inner_lateral_join: c in subquery(ChunkRows.note_count(:owner)),
         on: true,
         group_by: n.user_id,
-        having: sum(c.n) > 0,
+        having: sum(c.n) >= ^min,
         select: {n.user_id, type(sum(c.n), :integer)}
       )
     end

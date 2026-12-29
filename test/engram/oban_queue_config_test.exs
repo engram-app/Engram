@@ -50,6 +50,7 @@ defmodule Engram.ObanQueueConfigTest do
   # as that takes; on `maintenance` each would hold half the backstops' slots
   # meanwhile. FillDense4 is the same over every stored point, for hours, and
   # rewrites Qdrant segments as the index rebuild does: it takes one of its slots.
+  # CheckDense4, which its job starts, reads for about an hour on the same slot.
   # PurgeEmptyPoints deletes stored points on the same terms, minutes to an hour.
   # ToolFolderCleanup walks every vault with an explicit folder, minutes a run.
   @own_queue_crons %{
@@ -57,6 +58,7 @@ defmodule Engram.ObanQueueConfigTest do
     Engram.Workers.BodyKeepRun => :crdt_backfill,
     Engram.Workers.ToolFolderCleanup => :crdt_backfill,
     Engram.Workers.FillDense4 => :rebuild,
+    Engram.Workers.CheckDense4 => :rebuild,
     Engram.Workers.PurgeEmptyPoints => :rebuild
   }
 

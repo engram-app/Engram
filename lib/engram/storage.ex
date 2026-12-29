@@ -100,10 +100,12 @@ defmodule Engram.Storage do
   @doc """
   Makes `version_id` of `key` its current version again by copying it on top
   (a new version). Never deletes a version or marker, so the app needs no
-  permanent-delete permission.
+  permanent-delete permission. `{:ok, version_id}` names the new version, as
+  `put/3` does (read it through `written_version/1`): the row must be pinned
+  to it (`Engram.Attachments.pin_version/5`), because the old one expires.
   """
   @callback restore_version(key :: String.t(), version_id :: String.t()) ::
-              :ok | {:error, :unsupported | term()}
+              :ok | {:ok, String.t() | nil} | {:error, :unsupported | term()}
 
   @doc """
   Deletes every object under `prefix`. `{:ok, count}` means nothing is left:

@@ -87,7 +87,14 @@ defmodule Engram.ServiceConfig.FlagKeysTest do
   end
 
   test "the 4-bit vector's steps are flag keys, the drop's two flags-only, none set by default" do
-    for key <- [:dense4_add, :dense4_write, :dense4_fill, :dense4_read, :dense4_create] do
+    for key <- [
+          :dense4_add,
+          :dense4_write,
+          :dense4_fill,
+          :dense4_read,
+          :dense4_create,
+          :dense4_check
+        ] do
       assert {:ok, ^key} = Overrides.flag_key(Atom.to_string(key))
       refute key in Overrides.flags_only()
       assert :ok = Overrides.validate(key, true)

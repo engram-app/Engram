@@ -127,6 +127,19 @@ defmodule Engram.Search.Gate do
   def try_qdrant(fun), do: try_run(fn -> pool_busy(:qdrant, fun) end)
 
   @doc """
+  1 while `try_run/1` would run something on this node, else 0. A node's gate
+  counts only that node's searches, so a background compare on a worker asks
+  the nodes that serve searches (`Engram.Workers.CheckDense4`).
+  """
+  @spec spare() :: 0 | 1
+  def spare do
+    case try_run(fn -> 1 end) do
+      1 -> 1
+      {:error, :search_busy} -> 0
+    end
+  end
+
+  @doc """
   Admit one WHOLE search (query embed, Postgres reads, every Qdrant request)
   of `user_id`: at most `:admission_per_user` per user and `:admission_limit`
   per node in flight, waiting up to `:acquire_timeout` ms (at most

@@ -18,6 +18,7 @@ defmodule Engram.Attachments do
   alias Engram.Attachments.Format
   alias Engram.Attachments.Location
   alias Engram.Attachments.SegmentedCipher
+  alias Engram.Attachments.Verify
   alias Engram.Batch
   alias Engram.Billing
   alias Engram.Crypto
@@ -533,13 +534,12 @@ defmodule Engram.Attachments do
   # A client-sealed write's read-back job, inserted in the commit's own
   # transaction (Oban's repo is `Engram.Repo`): a pending row always has a
   # job, and a rolled-back commit leaves none (spec section 4).
-  defp enqueue_verify(%Attachment{} = att, opts) do
-    if opts[:direct] do
-      {:ok, _job} = Oban.insert(Engram.Attachments.Verify.job(att))
-      :ok
-    else
-      :ok
-    end
+  defp enqueue_verify(%Attachment{} = att, opts),
+    do: if(opts[:direct], do: enqueue_verify(att), else: :ok)
+
+  defp enqueue_verify(%Attachment{} = att) do
+    {:ok, _job} = Oban.insert(Verify.job(att))
+    :ok
   end
 
   # The notes stale-base check (`Notes.stale_base?/3`): a live row that already
@@ -1200,6 +1200,42 @@ defmodule Engram.Attachments do
       do: if(fp == key_fp(key), do: v)
 
   def pinned_version(%Attachment{}), do: nil
+
+  @doc """
+  Pins row `id` to `version` of `key`, unless the row has moved to another
+  key since. No seq: nothing a client compares changed. nil (a store without
+  versions) unpins it.
+
+  The new fingerprint makes the row's verify columns count again, so in the
+  same transaction:
+    * a row an older release rewrote (`rewritten_by_older_release?/1`) is
+      settled verified, as `Verify.run/1` settles it. It is served already;
+      pending would answer 503 until a read-back that never reads it;
+    * a row still pending gets a read-back of `version`. Its queued one
+      matches on the version it was enqueued for, and finds no row.
+  """
+  @spec pin_version(map(), String.t(), String.t(), String.t(), String.t() | nil) :: :ok
+  def pin_version(user, vault_id, id, key, version) do
+    row = from(a in scoped(user, vault_id), where: a.id == ^id and a.storage_key == ^key)
+
+    Repo.with_tenant!(user.id, fn ->
+      case Repo.one(lock(row, "FOR UPDATE")) do
+        nil -> :ok
+        att -> pin_locked(att, row, version)
+      end
+    end)
+  end
+
+  defp pin_locked(att, row, version) do
+    settled = if rewritten_by_older_release?(att), do: Verify.verdict_set(true, nil), else: []
+    set = [storage_version_id: version, storage_key_fp: key_fp(att.storage_key)] ++ settled
+    {1, _} = Repo.update_all(row, set: set)
+
+    case struct(att, set) do
+      %Attachment{verified: nil} = pending -> enqueue_verify(pending)
+      _ -> :ok
+    end
+  end
 
   defp load_servable(user, att, opts) do
     case att do

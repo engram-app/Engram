@@ -50,6 +50,7 @@ defmodule Engram.Workers.FillDense4 do
   alias Engram.Vector.DenseVectors
   alias Engram.Vector.Qdrant
   alias Engram.Vector.QdrantLayout
+  alias Engram.Workers.CheckDense4
 
   require Logger
 
@@ -63,7 +64,11 @@ defmodule Engram.Workers.FillDense4 do
   def timeout(_job), do: :timer.minutes(5)
 
   @impl Oban.Worker
-  def perform(%Oban.Job{}), do: run()
+  def perform(%Oban.Job{}) do
+    # The crontab has no free minute left, so the check shares this one.
+    :ok = CheckDense4.tick()
+    run()
+  end
 
   @doc false
   # Options: `:now` (unix seconds), `:hop_ms`, and `Readiness.peers_report/4`'s.

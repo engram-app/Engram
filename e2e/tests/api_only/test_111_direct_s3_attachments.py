@@ -425,3 +425,174 @@ def test_f_abandoned_session_is_swept(tenant_a, run_dir):
     assert r.status_code == 404 and "NoSuchUpload" in d.brief(r), (
         f"part 2 after sweep: {d.brief(r)}"
     )
+
+
+# ── g. a lost blob comes back from its old version (#2381) ──────────────
+
+# Everything a client or the decrypt path reads from the row. A restore may
+# change only `seq` (clients pull again) and the pinned version.
+_ROW_FACTS = (
+    "select storage_key, content_hash, size_bytes, version, encryption_version, "
+    "segment_count, upload_id::text, verified, md5(wrapped_file_key) "
+    "from attachments where id = $1"
+)
+
+
+def _versions(key: str) -> str:
+    return (
+        f'({{:ok, es, nil}} = Engram.Storage.adapter().list_versions("{key}", []); es)'
+    )
+
+
+def _current_version(key: str) -> str:
+    return rpc(
+        f"Enum.find({_versions(key)}, &(&1.latest? and not &1.delete_marker?)).version_id"
+    ).strip('"')
+
+
+def _object_facts(key: str) -> str:
+    """Size, type and encryption headers S3 holds for the current object."""
+    return rpc(
+        "(b = Application.fetch_env!(:engram, :storage_bucket); "
+        f'{{:ok, %{{headers: h}}}} = ExAws.S3.head_object(b, "{key}") |> ExAws.request(); '
+        "h |> Enum.map(fn {k, v} -> {String.downcase(k), v} end) "
+        '|> Enum.filter(fn {k, _} -> k in ["content-length", "content-type", '
+        '"x-amz-server-side-encryption"] end) |> Enum.sort())'
+    )
+
+
+def _live_rows_without_object(vault_id: str) -> str:
+    """How many live rows of the vault have no current object. The worker
+    repairs the whole vault, so this must be 0 before the drill breaks its own."""
+    rows = _cross_tenant_sql(
+        "select user_id::text, storage_key from attachments where vault_id = $1 "
+        "and deleted_at is null and storage_key is not null",
+        vault_id,
+    )
+    return rpc(
+        f"(rows = {rows}; "
+        f'prefix = hd(hd(rows)) <> "/{vault_id}/objects/"; '
+        "page = fn page, m, acc -> "
+        "{:ok, es, next} = Engram.Storage.adapter().list_versions(prefix, marker: m); "
+        "acc = for e <- es, e.latest?, not e.delete_marker?, into: acc, do: e.key; "
+        "if next, do: page.(page, next, acc), else: acc end; "
+        "current = page.(page, nil, MapSet.new()); "
+        "Enum.count(rows, fn [_, k] -> k not in current end))",
+        timeout=180,
+    )
+
+
+def _server_read(client, path: str):
+    return client.http.get(
+        f"{API_URL}/attachments/{path}", params={"raw": "1"}, timeout=120
+    )
+
+
+def _reconcile(att_id: str) -> str:
+    owner = _row(
+        "select user_id::text, vault_id::text from attachments where id = $1", att_id
+    )
+    user_id, vault_id = re.findall(r'"([0-9a-f-]{36})"', owner)
+    # In a task owned by the server's own IO: Logger drops what a process of
+    # the remote rpc shell logs, and the alerts read these lines.
+    return rpc(
+        "Task.await(Task.async(fn -> "
+        "Process.group_leader(self(), Process.whereis(:user)); "
+        "Engram.Workers.ReconcileAttachmentBlobs.perform(%Oban.Job{args: "
+        f'%{{"user_id" => "{user_id}", "vault_id" => "{vault_id}"}}}}) end), 240_000)',
+        timeout=300,
+    )
+
+
+@pytest.fixture(scope="module")
+def drill(tenant_a, run_dir):
+    """One small verified file, in a vault where nothing else is broken."""
+    data = os.urandom(MIB)
+    path = f"{run_dir}/restore-g.bin"
+    _, done = _upload(tenant_a, path, data)
+    _ready(tenant_a, path)
+    att_id = done["attachment"]["id"]
+    vault_id = re.search(
+        r'"([0-9a-f-]{36})"',
+        _row("select vault_id::text from attachments where id = $1", att_id),
+    ).group(1)
+    assert _live_rows_without_object(vault_id) == "0", (
+        "another live row in this vault has no object: the worker would touch it"
+    )
+    return {"id": att_id, "path": path, "data": data, "key": _storage_key(att_id)}
+
+
+@staging_only("CI's MinIO bucket keeps no versions")
+def test_g1_overwritten_object_is_restored(drill):
+    """The storage call alone: the app never overwrites a key in place."""
+    key = drill["key"]
+    sha = f'({{:ok, b}} = Engram.Storage.adapter().get("{key}"); Base.encode16(:crypto.hash(:sha256, b)))'
+    before, facts, first = rpc(sha), _object_facts(key), _current_version(key)
+
+    rpc(
+        f'Engram.Storage.adapter().put("{key}", "overwritten", content_type: "text/plain")'
+    )
+    assert rpc(sha) != before
+    # A version this key does not have, as once it expired: S3 says so, and
+    # the current object is untouched. (The id is real, of another key.)
+    other = re.sub(r"[^/]+$", str(uuid.uuid4()), key)
+    rpc(f'Engram.Storage.adapter().put("{other}", "other", [])')
+    current, foreign = _current_version(key), _current_version(other)
+    assert rpc(f'Engram.Storage.adapter().delete("{other}")') == ":ok"
+    gone = rpc(f'Engram.Storage.adapter().restore_version("{key}", "{foreign}")')
+    assert ":error" in gone and "NoSuchVersion" in gone, d.redact(gone)
+    assert _current_version(key) == current
+
+    out = rpc(f'Engram.Storage.adapter().restore_version("{key}", "{first}")')
+    assert "ok" in out, out
+    assert rpc(sha) == before
+    assert _object_facts(key) == facts
+
+
+@staging_only("CI's MinIO bucket keeps no versions")
+def test_g2_deleted_blob_is_restored_by_a_read(tenant_a, drill):
+    key, att_id = drill["key"], drill["id"]
+    row, facts = _row(_ROW_FACTS, att_id), _object_facts(key)
+    seq = _row("select seq from attachments where id = $1", att_id)
+    for _ in range(2):  # two stacked markers, as in the incident
+        assert rpc(f'Engram.Storage.adapter().delete("{key}")') == ":ok"
+    assert rpc(f"Enum.count({_versions(key)}, & &1.delete_marker?)") == "2"
+
+    # The read that finds it missing queues the restore.
+    r = _server_read(tenant_a, drill["path"])
+    assert r.status_code == 410, d.brief(r)
+    deadline = time.monotonic() + 180
+    while (r := _server_read(tenant_a, drill["path"])).status_code == 410:
+        assert time.monotonic() < deadline, "the queued restore never ran"
+        time.sleep(3)
+
+    want = hashlib.sha256(drill["data"]).hexdigest()
+    assert r.status_code == 200 and hashlib.sha256(r.content).hexdigest() == want
+    assert _row(_ROW_FACTS, att_id) == row
+    assert _object_facts(key) == facts
+    assert _row("select seq from attachments where id = $1", att_id) != seq
+    t = _ready(tenant_a, drill["path"])
+    assert hashlib.sha256(d.fetch_and_open(t)).hexdigest() == want
+    # The old version expires after the bucket's noncurrent window: a row
+    # still pinned to it would stop downloading then.
+    assert t["storage_version_id"] == _current_version(key)
+
+
+@staging_only("CI's MinIO bucket keeps no versions")
+def test_g3_no_version_left_is_reported_not_repaired(tenant_a, drill):
+    """What is left once the old version expired: only a delete marker."""
+    key, att_id = drill["key"], drill["id"]
+    lost = re.sub(r"[^/]+$", str(uuid.uuid4()), key)
+    assert rpc(f'Engram.Storage.adapter().delete("{lost}")') == ":ok"
+    move = "update attachments set storage_key = '{}' where id = $1"
+    _row(move.format(lost), att_id)
+    try:
+        row = _row(_ROW_FACTS, att_id)
+        assert _reconcile(att_id) == ":ok"
+        assert _row(_ROW_FACTS, att_id) == row
+        r = _server_read(tenant_a, drill["path"])
+        assert r.status_code == 410 and r.json()["code"] == "blob_missing", d.brief(r)
+    finally:
+        _row(move.format(key), att_id)
+    r = _server_read(tenant_a, drill["path"])
+    assert r.status_code == 200 and r.content == drill["data"]

@@ -370,6 +370,9 @@ defmodule Engram.ServiceConfig.Overrides do
     # `dense4_read` goes on (`Engram.Search.Dense4Shadow`). Default 0: off.
     # Metrics only, never changes a search.
     dense4_shadow: :share,
+    # The same compare on stored points of the larger accounts
+    # (`Engram.Workers.CheckDense4`), default OFF: `true` runs it once.
+    dense4_check: :boolean,
     # The one-off drop of the 16-bit vectors (`Engram.Workers.DropDenseVectors`),
     # flags-only, NO undo: the order and its confirmation.
     dense_vector_drop: :vector_drop_order,
@@ -540,6 +543,7 @@ defmodule Engram.ServiceConfig.Overrides do
     dense4_hnsw_ef: :db_fallback,
     dense4_create: :db_fallback,
     dense4_shadow: :db_fallback,
+    dense4_check: :db_fallback,
     dense_vector_drop: :flags_only,
     dense_vector_drop_confirm: :flags_only,
     empty_point_skip: :flags_only,

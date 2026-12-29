@@ -1031,6 +1031,7 @@ defmodule Engram.Attachments.DirectTest do
       assert saved.storage_key_fp == Attachments.key_fp(att.storage_key)
       assert target.url =~ "versionId=#{saved.storage_version_id}"
       assert raw(att.id).seq == att.seq
+      refute_enqueued(worker: VerifyAttachment)
     end
 
     test "at most 100 items", %{user: user, vault: vault} do

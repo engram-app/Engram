@@ -42,9 +42,15 @@ defmodule Engram.Search.Dense4Shadow do
     * `..._similarity`: the summed exact similarity of the top 10 over the
       reference's, in ten-thousandths (Peep keeps whole numbers).
     * `..._duration`: each vector search, `exact` included, by `status`.
+      `dense4_warm` is the 4-bit search once more, right after the first: its
+      data is loaded by then, as `dense`'s is by the live search. A time only:
+      nothing else of a compare depends on it.
 
-  Each carries `size`, the account's points in steps (`size/1`), and the
-  middle two `reference`.
+  Each carries `source` (`live`, or `check` for `check/3`) and `size`, the
+  account's points in steps (`size_step/1`), and the middle two `reference`.
+
+  `check/3` is the same compare for `Engram.Workers.CheckDense4`: the query is
+  a stored point's own vector, and that point is left out of every list.
   """
 
   alias Engram.BoundedTask
@@ -54,6 +60,7 @@ defmodule Engram.Search.Dense4Shadow do
   alias Engram.Logger.Metadata
   alias Engram.Search
   alias Engram.Search.Gate
+  alias Engram.Search.SearchProfile
   alias Engram.Search.VectorOutage
   alias Engram.ServiceConfig
   alias Engram.Vector.DenseVectors
@@ -112,16 +119,36 @@ defmodule Engram.Search.Dense4Shadow do
     if Cache.get(:dense4_shadow_user, user) == :miss do
       case BoundedTask.start(__MODULE__, @max_in_flight, fn -> compare(vector, sparse, opts) end) do
         :ok -> Cache.put(:dense4_shadow_user, user, true)
-        :busy -> emit(done(:busy), :unknown)
+        :busy -> emit(done(:busy), %{size: :unknown, source: :live})
       end
     end
   end
 
-  @doc "Runs and emits one compare."
+  @doc "Runs and emits one compare of a live search."
   @spec compare([number()] | binary(), map() | nil, keyword()) :: :ok
   def compare(vector, sparse, search_opts) do
+    _ = compared(vector, sparse, search_opts, :live)
+    :ok
+  end
+
+  @doc """
+  Runs and emits one compare with a stored point's `vector` as the query, over
+  all of the user's vaults, and says how it ended. The point itself is in no
+  list. As wide as a user's search: Qdrant rescores a multiple of the limit.
+  `:not_comparable`: nothing ran (`DenseVectors.comparable?/1`). It is not
+  kept for the note opened next, and does not use the user's 10 minutes.
+  """
+  @spec check(Ecto.UUID.t(), String.t(), [number()]) ::
+          :ok | :empty | :busy | :error | :not_comparable
+  def check(user_id, point_id, vector) do
+    width = %SearchProfile{}.candidate_pool
+    opts = [user_id: user_id, exclude_point_ids: [point_id], limit: width]
+    compared(vector, nil, opts, :check)
+  end
+
+  defp compared(vector, sparse, search_opts, source) do
     if DenseVectors.comparable?(Qdrant.collection_name()) do
-      size = size(Keyword.fetch!(search_opts, :user_id))
+      base = %{size: size(Keyword.fetch!(search_opts, :user_id)), source: source}
 
       opts =
         Keyword.merge(search_opts,
@@ -131,14 +158,14 @@ defmodule Engram.Search.Dense4Shadow do
           op: :shadow_search
         )
 
-      emit(run(vector, sparse, opts, size), size)
+      vector |> run(sparse, opts, base) |> emit(base)
     else
-      :ok
+      :not_comparable
     end
   catch
     kind, reason ->
       warn("4-bit shadow compare failed", kind, reason)
-      emit(done(:error), :unknown)
+      emit(done(:error), %{size: :unknown, source: source})
   end
 
   defp warn(message, kind, reason) do
@@ -154,23 +181,28 @@ defmodule Engram.Search.Dense4Shadow do
   defp done(outcome, failed \\ :none, reference \\ :none),
     do: %{outcome: outcome, failed: failed, reference: reference}
 
-  defp emit(done, size),
-    do: :telemetry.execute(@event, %{count: 1}, Map.put(done, :size, size))
+  defp emit(done, base) do
+    :telemetry.execute(@event, %{count: 1}, Map.merge(done, base))
+    done.outcome
+  end
 
-  defp run(vector, sparse, opts, size) do
-    with {:ok, dense} <- timed(:dense, size, vector, opts, using: QdrantLayout.float16()),
-         {:ok, dense4} <- timed(:dense4, size, vector, opts, using: QdrantLayout.turbo4()),
-         {:ok, exact, failed} <- exact(vector, opts, size),
+  defp run(vector, sparse, opts, %{source: source} = base) do
+    with {:ok, _hits} <- load_dense(vector, opts, base),
+         {:ok, dense} <- timed(:dense, base, vector, opts, using: QdrantLayout.float16()),
+         {:ok, dense4} <- timed(:dense4, base, vector, opts, using: QdrantLayout.turbo4()),
+         :ok = time_warm(vector, opts, base),
+         {:ok, exact, failed} <- exact(vector, opts, base),
          {:ok, scores} <- scores(vector, opts, exact || [], top(dense) ++ top(dense4)),
          [_ | _] = best <- exact || ranked(scores) do
-      labels = %{size: size, reference: if(exact, do: :exact, else: :union)}
+      labels = Map.put(base, :reference, if(exact, do: :exact, else: :union))
       meaning = %{dense: dense, dense4: dense4, best: best}
       fused = fused(sparse, meaning, opts)
 
       :ok = agreement(:meaning, meaning, labels)
       :ok = similarity(meaning, scores, labels)
+      :ok = against_union(meaning, scores, labels)
       :ok = if fused, do: agreement(:fused, fused, labels), else: :ok
-      :ok = remember(opts[:user_id], if(sparse, do: fused, else: meaning))
+      :ok = remember(source, opts[:user_id], if(sparse, do: fused, else: meaning))
 
       done(:ok, failed, labels.reference)
     else
@@ -180,13 +212,28 @@ defmodule Engram.Search.Dense4Shadow do
     end
   end
 
+  # A live search has just read `dense`'s data for this query. A check has no
+  # live search, so one goes first, thrown away.
+  defp load_dense(_vector, _opts, %{source: :live}), do: {:ok, []}
+
+  defp load_dense(vector, opts, %{source: :check}),
+    do: search(:dense, vector, Keyword.put(opts, :using, QdrantLayout.float16()))
+
+  # Its hits, a failure and a crash are all dropped: this is a time only.
+  defp time_warm(vector, opts, base) do
+    _ = timed(:dense4_warm, base, vector, opts, using: QdrantLayout.turbo4())
+    :ok
+  catch
+    kind, reason -> warn("4-bit shadow compare has no warm time", kind, reason)
+  end
+
   # A search given no slot took no time, so only one that ran has a duration.
-  defp timed(name, size, vector, opts, how) do
+  defp timed(name, base, vector, opts, how) do
     {us, result} = :timer.tc(fn -> search(name, vector, Keyword.merge(opts, how)) end)
 
     if not match?({:failed, _name, :search_busy}, result) do
       status = if match?({:ok, _hits}, result), do: :ok, else: :error
-      labels = %{vector: name, size: size, status: status}
+      labels = Map.merge(base, %{vector: name, status: status})
       :telemetry.execute(@duration, %{ms: us / 1000}, labels)
     end
 
@@ -202,15 +249,15 @@ defmodule Engram.Search.Dense4Shadow do
 
   # The exact search's hits, or nil when the union has to do: the account is
   # too large to read, its size is not known, or the search failed.
-  defp exact(vector, opts, size) when size in [:under_5k, :under_25k] do
-    case timed(:exact, size, vector, opts, using: QdrantLayout.float16(), exact: true) do
+  defp exact(vector, opts, %{size: size} = base) when size in [:under_5k, :under_25k] do
+    case timed(:exact, base, vector, opts, using: QdrantLayout.float16(), exact: true) do
       {:ok, hits} -> {:ok, hits, :none}
       {:failed, _name, :search_busy} = busy -> busy
       {:failed, name, _reason} -> {:ok, nil, name}
     end
   end
 
-  defp exact(_vector, _opts, _size), do: {:ok, nil, :none}
+  defp exact(_vector, _opts, _base), do: {:ok, nil, :none}
 
   # The exact similarity of every point listed: the exact search's own, and
   # one more exact search over just the points it did not return.
@@ -258,12 +305,27 @@ defmodule Engram.Search.Dense4Shadow do
     end
   end
 
+  # A check's control sizes are held against the union too, so that the large
+  # sizes, which have no other reference, can be read against the same thing.
+  defp against_union(meaning, scores, %{source: :check, reference: :exact} = labels) do
+    listed = Shadow.point_ids(top(meaning.dense) ++ top(meaning.dense4))
+    union = %{meaning | best: scores |> Map.take(listed) |> ranked()}
+    labels = %{labels | reference: :union}
+
+    :ok = agreement(:meaning, union, labels)
+    similarity(union, scores, labels)
+  end
+
+  defp against_union(_meaning, _scores, _labels), do: :ok
+
   # The nearest to what the user saw, for the note they open next. Nothing
   # when a hybrid search's keyword read failed: they saw no meaning-only list.
-  # The numbers are out by now, so a failure here is not the compare's.
-  defp remember(_user_id, nil), do: :ok
+  # Nor for a check, whose user searched for nothing. The numbers are out by
+  # now, so a failure here is not the compare's.
+  defp remember(:check, _user_id, _lists), do: :ok
+  defp remember(:live, _user_id, nil), do: :ok
 
-  defp remember(user_id, lists) do
+  defp remember(:live, user_id, lists) do
     Shadow.remember(user_id, top(lists.dense4), top(lists.dense), :dense4)
   catch
     kind, reason -> warn("4-bit shadow compare not kept for the next open", kind, reason)
@@ -306,16 +368,24 @@ defmodule Engram.Search.Dense4Shadow do
 
   defp top(hits), do: Enum.take(hits, @top)
 
-  # 25,000 is the exact search's ceiling: 51 MB of 2,048-byte vectors, 0.4 s
-  # at an assumed 125 MB/s. 5,000 is about where Qdrant stops comparing every
-  # 16-bit vector and walks the graph. 0 is a count that failed.
+  # 0 is a count that failed.
   defp size(user_id) do
     case Search.tenant_points(%{id: user_id}) do
       0 -> :unknown
-      n when n < 5_000 -> :under_5k
-      n when n < 25_000 -> :under_25k
-      n when n < 100_000 -> :under_100k
-      _ -> :over_100k
+      n -> size_step(n)
     end
   end
+
+  @doc """
+  The `size` label of an account with `points` points.
+
+  25,000 is the exact search's ceiling: 51 MB of 2,048-byte vectors, 0.4 s
+  at an assumed 125 MB/s. 5,000 is about where Qdrant stops comparing every
+  16-bit vector and walks the graph.
+  """
+  @spec size_step(pos_integer()) :: :under_5k | :under_25k | :under_100k | :over_100k
+  def size_step(points) when points < 5_000, do: :under_5k
+  def size_step(points) when points < 25_000, do: :under_25k
+  def size_step(points) when points < 100_000, do: :under_100k
+  def size_step(_points), do: :over_100k
 end

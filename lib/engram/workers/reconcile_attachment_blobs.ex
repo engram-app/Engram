@@ -6,11 +6,13 @@ defmodule Engram.Workers.ReconcileAttachmentBlobs do
   of it fails. In a versioned bucket the bytes are still there as a
   noncurrent version until the lifecycle rule expires them. Per vault, this
   lists every version under `<user>/<vault>/objects/`, and for each live
-  row's key whose latest entry is a delete marker it copies the newest DATA
-  version back on top (CopyObject; never DeleteObjectVersion, so the app
-  needs no permanent-delete permission). The restored rows then get a fresh
-  seq so clients pull them again. A live key with no data version left is
-  logged as `attachment blob unrecoverable`.
+  row's key whose latest entry is a delete marker it copies a DATA version
+  back on top (CopyObject; never DeleteObjectVersion, so the app needs no
+  permanent-delete permission): the version the row is pinned to, or the
+  newest one when that is not listed. The restored rows are pinned to the new
+  version (the old one expires) and get a fresh seq so clients pull them
+  again. A live key with no data version left is logged as
+  `attachment blob unrecoverable`.
 
   Scope comes from live rows only: a tombstone's key is never restored, its
   blob is `Engram.Workers.AttachmentBlobGC`'s to reap.
@@ -352,16 +354,21 @@ defmodule Engram.Workers.ReconcileAttachmentBlobs do
   #     no row references).
   defp restore_key({user_id, vault_id, id}, key, versions) do
     with :missing <- presence(key, vault_id),
-         true <- still_restorable?(user_id, vault_id, id, key) do
-      newest_data =
-        versions
-        |> Enum.reject(& &1.delete_marker?)
-        |> Enum.max_by(& &1.last_modified, fn -> nil end)
-
-      copy_back(id, key, newest_data)
+         %Attachment{} = att <- restorable_row(user_id, vault_id, id, key) do
+      copy_back({user_id, vault_id, id}, key, version_to_restore(att, versions))
     else
       _ -> false
     end
+  end
+
+  # The pinned version holds the row's bytes. The newest one is a guess:
+  # something else may have overwritten the key before it was deleted.
+  defp version_to_restore(att, versions) do
+    data = Enum.reject(versions, & &1.delete_marker?)
+    pinned = Attachments.pinned_version(att)
+
+    Enum.find(data, &(&1.version_id == pinned)) ||
+      Enum.max_by(data, & &1.last_modified, fn -> nil end)
   end
 
   # `Storage.presence/1`, with this worker's log on an unknown answer.
@@ -384,9 +391,9 @@ defmodule Engram.Workers.ReconcileAttachmentBlobs do
     end
   end
 
-  defp still_restorable?(user_id, vault_id, id, key) do
+  defp restorable_row(user_id, vault_id, id, key) do
     Repo.with_tenant!(user_id, fn ->
-      Repo.exists?(
+      Repo.one(
         from(a in Attachment,
           join: v in Engram.Vaults.Vault,
           on: v.id == a.vault_id,
@@ -395,13 +402,14 @@ defmodule Engram.Workers.ReconcileAttachmentBlobs do
           where:
             a.id == ^id and a.vault_id == ^vault_id and a.storage_key == ^key and
               is_nil(a.deleted_at) and is_nil(v.deleted_at) and is_nil(v.purge_started_at) and
-              is_nil(u.deleted_at)
+              is_nil(u.deleted_at),
+          select: struct(a, [:id, :storage_key, :storage_key_fp, :storage_version_id])
         )
       )
     end)
   end
 
-  defp copy_back(id, _key, nil) do
+  defp copy_back({_user_id, _vault_id, id}, _key, nil) do
     Logger.error(
       "attachment blob unrecoverable",
       Metadata.with_category(:error, :sync, attachment_id: id)
@@ -410,9 +418,10 @@ defmodule Engram.Workers.ReconcileAttachmentBlobs do
     false
   end
 
-  defp copy_back(id, key, %{version_id: version_id}) do
-    case Storage.adapter().restore_version(key, version_id) do
-      :ok ->
+  defp copy_back({user_id, vault_id, id}, key, %{version_id: version_id}) do
+    case key |> Storage.adapter().restore_version(version_id) |> Storage.written_version() do
+      {:ok, version} ->
+        :ok = Attachments.pin_version(%{id: user_id}, vault_id, id, key, version)
         true
 
       {:error, reason} ->
