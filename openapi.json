@@ -8366,6 +8366,16 @@
               }
             },
             "description": "No such folder"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MessageError"
+                }
+              }
+            },
+            "description": "`dek_unavailable`: try again shortly"
           }
         },
         "summary": "List notes in a folder by id (metadata only)",

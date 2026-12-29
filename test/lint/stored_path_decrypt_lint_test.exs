@@ -12,7 +12,8 @@ defmodule Engram.StoredPathDecryptLintTest do
     * `decrypt_column(..., :path, ...)` (links.ex's batch decrypt);
     * `Envelope.decrypt_many(..., aad_prefix(_, :path), ...)`;
     * `PathCrypto.decrypt_many!/3`;
-    * `maybe_decrypt_attachment_fields` (a call or a capture).
+    * `maybe_decrypt_attachment_fields` and `decrypt_attachment_fields_under`
+      (a call or a capture).
 
   `@allowed` is keyed by file and function, and every entry says why the
   stored path is right there (a fallback under a derived path, a writer
@@ -31,6 +32,8 @@ defmodule Engram.StoredPathDecryptLintTest do
     engram/crypto/envelope.ex
   )
 
+  @attachment_decrypts [:maybe_decrypt_attachment_fields, :decrypt_attachment_fields_under]
+
   @allowed %{
     {"engram/accounts/export/contents.ex", :stored_path} =>
       "the stored fallback under `AttachmentLocation.shown_paths/2`",
@@ -43,7 +46,8 @@ defmodule Engram.StoredPathDecryptLintTest do
     {"engram/attachments.ex", :decrypt_metadata} =>
       "every caller overlays `Location.put_paths/3` / `shown_paths/2`",
     {"engram/attachments.ex", :decrypt_batch} => "every caller overlays `Location.put_paths/3`",
-    {"engram/attachments/direct.ex", :fetch_rows} =>
+    {"engram/attachments.ex", :decrypt_each} => "every caller overlays `Location.put_paths/3`",
+    {"engram/attachments/direct.ex", :decrypt_rows} =>
       "the decrypted row's path is replaced by `Location.shown_paths/2` before it is returned",
     {"engram/attachments/uploads.ex", :committed} =>
       "the row an upload just committed, at the path it was written to",
@@ -91,6 +95,7 @@ defmodule Engram.StoredPathDecryptLintTest do
           many: "def f(d, x), do: Envelope.decrypt_many(d, Crypto.aad_prefix(:notes, :path), x)",
           path_crypto: "def f(d, x), do: PathCrypto.decrypt_many!(:notes, x, d)",
           call: "def f(a, u), do: Crypto.maybe_decrypt_attachment_fields(a, u)",
+          under: "def f(a, d), do: Crypto.decrypt_attachment_fields_under(a, d)",
           capture: "def f(), do: &Crypto.maybe_decrypt_attachment_fields/2"
         ] do
       test "#{shape}" do
@@ -141,8 +146,8 @@ defmodule Engram.StoredPathDecryptLintTest do
   defp banned?({{:., _, [{:__aliases__, _, mods}, :decrypt_many!]}, _, _}),
     do: List.last(mods) == :PathCrypto
 
-  defp banned?({{:., _, [_, :maybe_decrypt_attachment_fields]}, _, _}), do: true
-  defp banned?({:maybe_decrypt_attachment_fields, _, _}), do: true
+  defp banned?({{:., _, [_, name]}, _, _}) when name in @attachment_decrypts, do: true
+  defp banned?({name, _, _}) when name in @attachment_decrypts, do: true
   defp banned?(_), do: false
 
   defp path_prefix?({{:., _, [_, :aad_prefix]}, _, [_, :path]}), do: true

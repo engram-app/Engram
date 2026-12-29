@@ -68,6 +68,16 @@ defmodule Engram.MCP.Handlers do
       else: "Encryption key unavailable (#{Crypto.format_dek_error(reason)})"
   end
 
+  @doc "`key_unavailable/1` for a tool that commits in steps, when the key was lost partway."
+  @spec key_lost(term()) :: String.t()
+  def key_lost(reason) do
+    if Crypto.transient_dek_error?(reason),
+      do:
+        @key_retry <>
+          "Part of it may already be applied. Check the result, then try again in a minute.",
+      else: key_unavailable(reason)
+  end
+
   def handle("list_vaults", _user, vaults, _args) when is_list(vaults) do
     # Structured as well as rendered (#1660). The empty case still carries
     # `vaults: []` rather than dropping the key — the outputSchema requires it,
@@ -2075,8 +2085,11 @@ defmodule Engram.MCP.Handlers do
   # Was `{:ok, "Search unavailable."}` — an outage reported as success, which
   # no client could distinguish from a genuine zero-hit search, and which a
   # retry loop would never retry.
-  def render_search({:error, reason}, _names, _query),
-    do: {:error, Search.input_error_message(reason) || "Search unavailable."}
+  def render_search({:error, reason}, _names, _query) do
+    if Crypto.transient_dek_error?(reason),
+      do: {:error, key_unavailable(reason)},
+      else: {:error, Search.input_error_message(reason) || "Search unavailable."}
+  end
 
   # A listing's or a search's rows, counted as sent: escapes, titles, paths,
   # tags. In bytes, so text that costs a token per character (Chinese) also

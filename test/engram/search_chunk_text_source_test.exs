@@ -427,7 +427,8 @@ defmodule Engram.SearchChunkTextSourceTest do
     answer(ctx, [v5_point(ctx, id, 0.9)])
     keyless = %{ctx.user | encrypted_dek: nil}
 
-    assert {{:error, :decrypt_failed}, _log} =
+    # The key's own reason, so a passing one can answer a retryable 503.
+    assert {{:error, :no_dek}, _log} =
              with_log(fn ->
                Search.search(keyless, ctx.vault, "ferritin", mode: :vector, limit: 5)
              end)

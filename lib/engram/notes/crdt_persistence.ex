@@ -105,7 +105,7 @@ defmodule Engram.Notes.CrdtPersistence do
             # empty: nothing here re-seeds it from `notes.content` (see the
             # NOTE below). CrdtCheckpoint guards against that empty doc being
             # materialized back over the body.
-            case Crypto.decrypt_crdt_state(note, user) do
+            case Crypto.open_crdt_state!(note, user) do
               {:ok, snapshot} when is_binary(snapshot) ->
                 case apply_loaded(doc, snapshot) do
                   :ok ->
@@ -143,9 +143,11 @@ defmodule Engram.Notes.CrdtPersistence do
               # over the real content. A *transient* decrypt failure (DEK cache
               # miss, a read mid-DEK-rotation) would become permanent data loss.
               #
-              # Raising fails the room start instead, so the client's join errors
-              # and retries. A genuinely corrupt snapshot then surfaces as a loud,
-              # repeated failure rather than as silent truncation.
+              # Raising fails the room start instead. A key that did not load
+              # raises its own error (`open_crdt_state!/2`), which the client is
+              # told to retry (`CrdtRegistry.ensure_started/4`); a genuinely
+              # corrupt snapshot is this loud, repeated failure rather than
+              # silent truncation.
               {:error, reason} ->
                 Logger.error(
                   "crdt bind refused: crdt_state decrypt failed for note #{note_id}",
@@ -756,9 +758,18 @@ defmodule Engram.Notes.CrdtPersistence do
   idempotent and commutative, so replaying a buffer a checkpoint has since
   folded in is harmless — holding the rows is strictly safer than re-reading
   them.
+
+  `key`: the user, or a DEK the caller already holds.
+
+  A row that will not open or apply is skipped: nothing can ever read it, so it
+  never folds in later. A key that did not load is another matter: the rows are
+  fine and the next replay folds them, so skipping them now would show the log
+  as empty and a write would store its text a second time, as new (#2373). That
+  raises `Crypto.DekUnavailableError`.
   """
-  @spec apply_tail_rows(Yex.Doc.t(), map(), String.t(), [struct()]) :: [Ecto.UUID.t()]
-  def apply_tail_rows(doc, user, note_id, rows), do: replay_loaded(doc, user, note_id, rows)
+  @spec apply_tail_rows(Yex.Doc.t(), map() | <<_::256>>, String.t(), [struct()]) ::
+          [Ecto.UUID.t()]
+  def apply_tail_rows(doc, key, note_id, rows), do: replay_loaded(doc, key, note_id, rows)
 
   # Test-only seam (`Engram.CheckpointInterleave`): nil outside those tests.
   defp interleave_hook(point), do: Engram.InterleaveHook.run(point)
@@ -821,17 +832,21 @@ defmodule Engram.Notes.CrdtPersistence do
   `Crypto.decrypt_crdt_state/2`'s result. For a caller that must tell a row
   that will not decrypt from one that decrypts but will not apply.
   """
-  @spec decrypt_tail_row(struct(), map(), String.t()) :: {:ok, binary() | nil} | {:error, term()}
-  def decrypt_tail_row(row, user, note_id) do
-    Crypto.decrypt_crdt_state(
-      %Note{
-        id: note_id,
-        dek_version: Crypto.row_version_aad_bound(),
-        crdt_state_ciphertext: row.update_ciphertext,
-        crdt_state_nonce: row.update_nonce
-      },
-      user
-    )
+  @spec decrypt_tail_row(struct(), map() | <<_::256>>, String.t()) ::
+          {:ok, binary() | nil} | {:error, term()}
+  def decrypt_tail_row(row, dek, note_id) when is_binary(dek),
+    do: row |> tail_note(note_id) |> Crypto.decrypt_crdt_state_under(dek)
+
+  def decrypt_tail_row(row, user, note_id),
+    do: row |> tail_note(note_id) |> Crypto.decrypt_crdt_state(user)
+
+  defp tail_note(row, note_id) do
+    %Note{
+      id: note_id,
+      dek_version: Crypto.row_version_aad_bound(),
+      crdt_state_ciphertext: row.update_ciphertext,
+      crdt_state_nonce: row.update_nonce
+    }
   end
 
   @doc """
@@ -873,10 +888,18 @@ defmodule Engram.Notes.CrdtPersistence do
   end
 
   # apply_tail_rows/4 in @load_origin transactions: the applied row ids.
-  defp replay_loaded(doc, user, note_id, rows) do
+  # One key load for the whole log, and none for an empty one. With rows
+  # there, a key that does not load raises, `:no_dek` too: the doc would show
+  # a body that is behind, or none, as the note's text.
+  defp replay_loaded(_doc, _key, _note_id, []), do: []
+
+  defp replay_loaded(doc, %{id: _} = user, note_id, rows),
+    do: replay_loaded(doc, Crypto.dek!(user), note_id, rows)
+
+  defp replay_loaded(doc, key, note_id, rows) do
     rows
     |> Enum.reduce([], fn row, applied ->
-      case decrypt_tail_row(row, user, note_id) do
+      case decrypt_tail_row(row, key, note_id) do
         {:ok, upd} when is_binary(upd) ->
           if apply_loaded(doc, upd) == :ok do
             [row.id | applied]
@@ -891,13 +914,10 @@ defmodule Engram.Notes.CrdtPersistence do
             applied
           end
 
-        {:error, reason} ->
+        {:error, :decrypt_failed} ->
           Logger.warning(
-            "crdt replay_tail decrypt failed note_id=#{note_id} reason=#{Metadata.safe_reason(reason)}",
-            Metadata.with_category(:warning, :sync,
-              note_id: note_id,
-              reason: Metadata.safe_reason(reason)
-            )
+            "crdt replay_tail decrypt failed note_id=#{note_id} reason=decrypt_failed",
+            Metadata.with_category(:warning, :sync, note_id: note_id, reason: "decrypt_failed")
           )
 
           applied

@@ -69,8 +69,8 @@ defmodule Engram.MCP.VaultIndex do
   @doc "The folders of `vault` that have an index of their own (\"\" = the vault), at most 500."
   @spec folders(map(), map()) :: [String.t()]
   def folders(user, vault) do
-    with {:ok, fk} <- Crypto.dek_filter_key(user),
-         {:ok, dek} <- Crypto.get_dek(user) do
+    if dek = Crypto.dek_or_nil!(user) do
+      fk = Crypto.dek_filter_key_from_bytes(dek)
       # Every capitalization of the name shares one key, and `name_key` is that
       # key then the folder's id: one range of `notes_name_key_live`. A name
       # with accents has two forms, so two ranges.
@@ -101,7 +101,7 @@ defmodule Engram.MCP.VaultIndex do
         top ++ (paths |> Map.values() |> Enum.reject(&is_nil/1))
       end)
     else
-      _no_dek -> []
+      []
     end
   end
 

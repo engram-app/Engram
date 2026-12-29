@@ -13,17 +13,25 @@ defmodule EngramWeb.KmsFirstWriteTest do
   import EngramWeb.ConnCase,
     only: [authed_api_conn: 1, call_tool: 3, ensure_external_id: 1, tool_text: 1]
 
+  import Engram.LostKey, only: [each_lost_key_load: 5, lose_key_load: 3, no_key_cache: 0]
   import ExUnit.CaptureLog
   import Plug.Conn, only: [get_resp_header: 2, put_req_header: 3]
 
   alias Engram.Accounts.User
-  alias Engram.Attachments.Attachment
+  alias Engram.Attachments
+  alias Engram.Attachments.{Attachment, Direct}
   alias Engram.Auth.DeviceFlow
+  alias Engram.Crypto
   alias Engram.Crypto.DekCache
+  alias Engram.Folders
+  alias Engram.Folders.Rows
+  alias Engram.LostKey
   alias Engram.MCP.Handlers
   alias Engram.Notes
-  alias Engram.Notes.Note
+  alias Engram.Notes.{CrdtBridge, CrdtTransport, Location, Note}
   alias Engram.Repo
+  alias Engram.Search.NoteFilter
+  alias Engram.ServiceConfig
   alias Engram.Vaults.Vault
 
   require Record
@@ -35,12 +43,12 @@ defmodule EngramWeb.KmsFirstWriteTest do
   @temporary [:throttled, :network_error]
   # What a real AWS message can name. It must reach no reply and no log line.
   @secret "arn:aws:kms:us-east-1:000000000000:key/secret"
+  @nothing [false, [], {:error, :not_found}]
+  @lost {:error, {:kms_decrypt_failed, :network_error}}
   @permanent [:access_denied, :key_not_found, {:aws, "DisabledException", @secret}]
 
   setup do
-    original = Application.get_env(:engram, :key_provider)
-    Application.put_env(:engram, :key_provider, Engram.Crypto.KeyProvider.AwsKms)
-    on_exit(fn -> Application.put_env(:engram, :key_provider, original) end)
+    LostKey.use_kms()
 
     ctx = authed_api_conn(%{conn: build_conn()})
     insert(:subscription, user: ctx.user, tier: "pro", status: "active")
@@ -61,7 +69,7 @@ defmodule EngramWeb.KmsFirstWriteTest do
 
   defp kms_works do
     stub_wrap(fn dek -> {:ok, "wrapped" <> dek} end)
-    Mox.stub(Engram.AwsKmsMock, :decrypt, fn "wrapped" <> dek, _context -> {:ok, dek} end)
+    LostKey.key_loads()
   end
 
   defp assert_nothing_written(user) do
@@ -239,6 +247,18 @@ defmodule EngramWeb.KmsFirstWriteTest do
     refute tool_text(call_tool(conn, "write_note", args)) =~ "Error"
   end
 
+  test "with no key yet a read finds nothing and a delete succeeds", ctx do
+    %{user: user, vault: vault} = ctx
+    kms_fails(:network_error)
+    ServiceConfig.put_override(:direct_attachments, true)
+
+    for {name, read} <- reads(user, vault),
+        do: assert({name, read.("A")} in for(none <- @nothing, do: {name, none}))
+
+    assert Folders.delete(user, vault, "A", recursive: true) ==
+             {:ok, %{notes: 0, attachments: 0}}
+  end
+
   test "POST /attachments/rename with no key yet", %{conn: conn, user: user} do
     body = %{old_path: "a.png", new_path: "b.png"}
     assert_one_rule(user, fn -> post(conn, "/api/attachments/rename", body) end, 404)
@@ -313,10 +333,7 @@ defmodule EngramWeb.KmsFirstWriteTest do
   describe "a delete while the key cannot be loaded" do
     setup %{conn: conn, user: user} do
       kms_works()
-      note = %{path: "A/a.md", content: "hello", mtime: 1_709_234_567.0}
-      file = %{path: "A/a.png", content_base64: Base.encode64("png"), mtime: 1_709_234_567.0}
-      assert %{"note" => %{"id" => id}} = json_response(post(conn, "/api/notes", note), 200)
-      assert json_response(post(conn, "/api/attachments", file), 200)
+      %{note: id} = put_content(conn)
       # As a request or a socket opened after the key was made holds it.
       %{id: id, user: Repo.get!(User, user.id, skip_tenant_check: true)}
     end
@@ -421,6 +438,145 @@ defmodule EngramWeb.KmsFirstWriteTest do
       assert live(user) == [note: 0, file: 1]
     end
 
+    # #3466: the key can be lost after the call started. With no caching every
+    # key load asks KMS, and each load of the call fails in its turn: it alone
+    # (`:once`), or it and every later one (`:from`).
+    for {mode, moved?} <- [from: false, once: true] do
+      test "a folder delete, key lost partway (#{mode}, moved: #{moved?})", ctx do
+        %{conn: conn, user: user, vault: vault} = ctx
+
+        prepare = fn n ->
+          item = put_content(conn, "F#{n}", "text #{n}")
+          # A moved folder's notes and files keep their old stored paths.
+          if unquote(moved?), do: move_folder!(user, vault, "F#{n}", "G#{n}")
+          Map.put(item, :folder, if(unquote(moved?), do: "G#{n}", else: "F#{n}"))
+        end
+
+        run = fn %{folder: folder} ->
+          args = %{"folder" => folder, "recursive" => true}
+          Handlers.handle("delete_folder", user, vault, args)
+        end
+
+        replies =
+          each_lost_key_load(user, unquote(mode), prepare, run, fn
+            _n, _item, {:error, text} -> assert text =~ "This is temporary."
+            n, item, {:ok, _text, _payload} -> assert {n, live_of(item)} == {n, []}
+          end)
+
+        assert Enum.count(replies, &match?({:error, _}, &1)) > 2
+      end
+    end
+
+    test "a folder delete whose key is lost during the scan", %{user: user, vault: vault} do
+      no_key_cache()
+
+      for n <- 0..9 do
+        lose_key_load(user, :from, n)
+        args = %{"folder" => "A", "recursive" => true}
+        {reply, _log} = with_log(fn -> Handlers.handle("delete_folder", user, vault, args) end)
+        assert {n, :error} == {n, elem(reply, 0)}
+        assert live(user) == [note: 1, file: 1]
+      end
+    end
+
+    for mode <- [:from, :once] do
+      test "an old delete, key lost partway (#{mode})", ctx do
+        %{user: user, vault: vault, id: id} = ctx
+        {base, copy} = device_copy(user, vault, id)
+        # Newer text from another device, in the log only.
+        CrdtBridge.ingest_plaintext(copy, "hello, edited elsewhere")
+        {:ok, update} = Yex.encode_state_as_update(copy, base)
+        {:ok, _} = CrdtTransport.apply_update(user, vault, id, update)
+        run = fn _ -> Notes.delete_note_by_id(user, vault, id, base_sv: base) end
+
+        replies =
+          each_lost_key_load(user, unquote(mode), & &1, run, fn n, _, reply ->
+            assert {n, live(user)} == {n, [note: 1, file: 1]}
+            assert {n, reply} in [{n, @lost}, {n, {:error, :stale_base}}]
+          end)
+
+        assert @lost in replies
+        assert List.last(replies) == {:error, :stale_base}
+      end
+
+      # Each answers as it does with the key, or with an error: never "nothing".
+      test "reads, key lost partway (#{mode})", %{conn: conn, user: user, vault: vault} do
+        put_content(conn, "F", "moved")
+        move_folder!(user, vault, "F", "G")
+        ServiceConfig.put_override(:direct_attachments, true)
+
+        for {name, read} <- reads(user, vault), dir <- ["A", "G"] do
+          kms_works()
+          full = read.(dir)
+
+          refute full in [nil, false, [], [nil], {:error, :not_found}],
+                 "#{name} finds nothing in #{dir}"
+
+          replies =
+            each_lost_key_load(user, unquote(mode), & &1, fn _ -> read.(dir) end, fn
+              _n, _, {:raised, reason} ->
+                assert Crypto.transient_dek_error?(reason)
+
+              n, _, reply ->
+                assert {name, dir, n, reply} in [{name, dir, n, full}, {name, dir, n, @lost}]
+            end)
+
+          assert Enum.any?(replies, &(&1 != full)), "#{name} loads no key"
+        end
+      end
+
+      # The reply is one the client tries again, and the socket stays up.
+      test "socket ops, key lost partway (#{mode})", %{user: user, vault: vault} do
+        socket = join_crdt(user, vault)
+        in_a = Repo.with_tenant!(user.id, fn -> Rows.ids_by_path(user, vault.id, ["A"]) end)
+        folder = fn op, id, n -> %{"op" => op, "folder_id" => id, "name" => "#{op}#{n}"} end
+
+        for {event, failed, payload} <- [
+              {"folder_op", "failed", &folder.("create", Ecto.UUID.generate(), &1)},
+              {"folder_op", "failed", &folder.("move", in_a["A"], &1)},
+              {"crdt_create", "create_failed",
+               &%{"doc_id" => Ecto.UUID.generate(), "path" => "T/U#{&1}/s.md"}}
+            ] do
+          ask = fn payload ->
+            ref = push(socket, event, payload)
+            assert_receive %Phoenix.Socket.Reply{ref: ^ref} = reply, 2_000
+            reply
+          end
+
+          replies =
+            each_lost_key_load(user, unquote(mode), payload, ask, fn
+              _n, _, %{status: :ok} -> :ok
+              n, _, %{payload: %{reason: reason}} -> assert {n, reason} == {n, failed}
+            end)
+
+          assert Enum.any?(replies, &(&1.status == :error))
+        end
+
+        assert Process.alive?(socket.channel_pid)
+      end
+    end
+
+    # The tool ran and lost the key: the text says so, and never that the path
+    # names nothing.
+    test "an AI tool whose key is lost partway", %{conn: conn} = ctx do
+      %{user: user, vault: vault} = ctx
+
+      for {tool, args} <- [
+            {"read_notes", %{"paths" => ["A/a.md"]}},
+            {"delete_item", %{"paths" => ["A"], "recursive" => true}}
+          ] do
+        run = fn _ -> tool_text(call_tool(conn, tool, Map.put(args, "vault_id", vault.id))) end
+
+        texts =
+          each_lost_key_load(user, :once, & &1, run, fn n, _, text ->
+            if text =~ ~r/not found|No note|nothing there|DekUnavailable/i,
+              do: flunk("#{tool} #{n}: #{text}")
+          end)
+
+        assert Enum.any?(texts, &(&1 =~ "This is temporary."))
+      end
+    end
+
     # A socket opened before the first write holds a user with no key.
     test "a user loaded before their key was made", %{user: user, vault: vault, id: id} do
       stale = %{user | encrypted_dek: nil}
@@ -518,6 +674,73 @@ defmodule EngramWeb.KmsFirstWriteTest do
   defp key_will_not_load(user, error) do
     DekCache.invalidate(user.id)
     Mox.stub(Engram.AwsKmsMock, :decrypt, fn _blob, _context -> {:error, error} end)
+  end
+
+  # What each says is in a folder that holds one note and one file.
+  defp reads(user, vault) do
+    in_tenant = fn fun -> Repo.with_tenant!(user.id, fun) end
+
+    [
+      note_exists?: &Notes.note_exists?(user, vault, "#{&1}/a.md"),
+      get_notes_within: fn dir ->
+        for {_path, fetch} <- Notes.get_notes_within(user, vault, ["#{dir}/a.md"], 1_000_000),
+            note = fetch.(),
+            do: note.content
+      end,
+      named_ids_at: &Map.values(Location.named_ids_at(user, vault.id, ["#{&1}/a.md"])),
+      ids_at: fn dir -> in_tenant.(fn -> Rows.ids_at(user, vault.id, [dir]) end) end,
+      attachments_under: fn dir ->
+        {:ok, %{metas: metas}} = Attachments.scan_under(user, vault, [dir])
+        Enum.map(metas, & &1.path)
+      end,
+      note_filter: fn dir ->
+        {:ok, %{notes: notes}} = NoteFilter.page(user, vault, %{folder: dir})
+        Enum.map(notes, & &1.path)
+      end,
+      download_path: fn dir ->
+        request = {:paths, ["#{dir}/a.png"]}
+
+        with {:ok, [target]} <- Direct.download_targets(user, vault, request),
+             do: with({:ok, %{att: att}} <- target, do: att.id)
+      end
+    ]
+  end
+
+  defp put_content(conn, folder \\ "A", text \\ "hello") do
+    note = %{path: "#{folder}/a.md", content: text, mtime: 1_709_234_567.0}
+
+    file = %{
+      path: "#{folder}/a.png",
+      content_base64: Base.encode64(text),
+      mtime: 1_709_234_567.0
+    }
+
+    assert %{"note" => %{"id" => id}} = json_response(post(conn, "/api/notes", note), 200)
+
+    assert %{"attachment" => %{"id" => file_id}} =
+             json_response(post(conn, "/api/attachments", file), 200)
+
+    %{note: id, file: file_id}
+  end
+
+  defp live_of(%{note: note, file: file}) do
+    for {schema, id} <- [{Note, note}, {Attachment, file}],
+        is_nil(Repo.get!(schema, id, skip_tenant_check: true).deleted_at),
+        do: schema
+  end
+
+  # The folder row alone moves, as a large rename does it.
+  defp move_folder!(user, vault, old, new) do
+    {:ok, {:ok, 1}} =
+      Repo.with_tenant(user.id, fn -> Notes.rename_folder_uncascaded(user, vault, old, new) end)
+  end
+
+  # `{state vector, doc}` of a device that has the note as it is now.
+  defp device_copy(user, vault, id) do
+    {:ok, %{update: full}} = CrdtTransport.read_delta(user, vault, id, nil)
+    doc = CrdtBridge.new_doc()
+    :ok = Yex.apply_update(doc, full)
+    {Yex.encode_state_vector!(doc), doc}
   end
 
   defp join_crdt(user, vault) do

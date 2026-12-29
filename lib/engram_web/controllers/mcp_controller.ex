@@ -1548,6 +1548,18 @@ defmodule EngramWeb.McpController do
     :error, %Engram.Crypto.RotationInProgressError{} ->
       busy_result(tool, :rotation_in_progress)
 
+    # The key was lost while the tool ran. A tool in one transaction rolled
+    # back; one that commits in steps may have saved some of them.
+    :error, %Engram.Crypto.DekUnavailableError{reason: reason} ->
+      log_shed(tool, Crypto.format_dek_error(reason))
+
+      message =
+        if tool.name in @no_request_txn or tool.name == "update_frontmatter",
+          do: Handlers.key_lost(reason),
+          else: Handlers.key_unavailable(reason)
+
+      {error_result(message), :error, byte_size(message)}
+
     # A statement past its bound is not load (it would time out again), so it
     # says so instead of inviting a retry.
     :error, %Engram.Repo.ShedError{code: code} ->
@@ -1855,6 +1867,13 @@ defmodule EngramWeb.McpController do
     end
   end
 
+  # A vault named by its name or slug is found with the user's key.
+  defp vault_by_ref(user, ref) do
+    Engram.Vaults.get_vault_by_ref(user, ref)
+  rescue
+    e in Engram.Crypto.DekUnavailableError -> {:error, Handlers.key_unavailable(e.reason)}
+  end
+
   # Picks the vault context for a bare (no vault_id) search. A credential that
   # reaches exactly one vault searches it directly; anything wider goes through
   # one Qdrant query carrying an any-match filter over the accessible set, so
@@ -1971,7 +1990,7 @@ defmodule EngramWeb.McpController do
     # should not have to spend a list_vaults call first just to learn the UUID.
     # The scope check below is unchanged and still runs on the resolved vault,
     # so a name cannot reach anything a UUID could not.
-    with {:ok, vault} <- Engram.Vaults.get_vault_by_ref(user, requested),
+    with {:ok, vault} <- vault_by_ref(user, requested),
          :ok <- Engram.Permissions.decide(Engram.Permissions.vault_scope(conn), vault, :read) do
       {:ok, vault}
     else
@@ -1989,6 +2008,9 @@ defmodule EngramWeb.McpController do
         else
           {:error, {:vault_not_found, vault_denied_message(requested, conn)}}
         end
+
+      {:error, message} when is_binary(message) ->
+        {:error, message}
 
       _ ->
         {:error, {:vault_not_found, vault_denied_message(requested, conn)}}

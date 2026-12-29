@@ -12,6 +12,7 @@ defmodule Engram.Notes.CrdtRegistry do
   `DynamicSupervisor` wired in `Engram.Application`).
   """
 
+  alias Engram.Crypto.DekUnavailableError
   alias Engram.Notes.{CrdtPersistence, CrdtRoom, DocUpdateDedup}
   alias Yex.Sync.SharedDoc
 
@@ -129,6 +130,8 @@ defmodule Engram.Notes.CrdtRegistry do
           {:error, {:already_started, pid}} -> {:ok, pid}
           # bind/3 found no live note for this user and vault.
           {:error, {:shutdown, :note_not_found}} -> {:error, :not_found}
+          # bind/3 could not load the user's key: the client's retry may.
+          {:error, {%DekUnavailableError{}, _stack}} -> {:error, :room_unavailable}
           {:error, _} = err -> err
         end
     end

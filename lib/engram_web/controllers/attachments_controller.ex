@@ -844,8 +844,12 @@ defmodule EngramWeb.AttachmentsController do
   defp fetch_error(conn, {:storage, _reason}),
     do: conn |> put_status(502) |> json(%{error: "failed to fetch attachment from storage"})
 
-  defp fetch_error(conn, _reason),
-    do: conn |> put_status(500) |> json(%{error: "internal error fetching attachment"})
+  # A key that did not load is the retryable 503 of every other route.
+  defp fetch_error(conn, reason) do
+    if Crypto.transient_dek_error?(reason),
+      do: EngramWeb.FallbackController.call(conn, {:error, reason}),
+      else: conn |> put_status(500) |> json(%{error: "internal error fetching attachment"})
+  end
 
   # Conditional GET (data-transfer audit D2): the web app re-fetched every
   # image and PDF on each page load. `content_hash` is a keyed HMAC of the

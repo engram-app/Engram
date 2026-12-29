@@ -239,7 +239,7 @@ defmodule Engram.Links.Rewriter do
   defp meant(_occ, _user, _target), do: :unknown
 
   defp spelling(link, user) do
-    {:ok, filter_key} = Crypto.dek_filter_key(user)
+    filter_key = Crypto.filter_key!(user)
     {PropertyLinks.property?(link), Links.target_key_hmac(filter_key, link.target)}
   end
 
@@ -488,7 +488,7 @@ defmodule Engram.Links.Rewriter do
     {:ok, rows} =
       Repo.with_tenant(user.id, fn -> Repo.all(tombstones_query(user, vault, kind, hmacs)) end)
 
-    {:ok, filter_key} = Crypto.dek_filter_key(user)
+    filter_key = Crypto.filter_key!(user)
 
     decrypt =
       if kind == :note,
@@ -574,7 +574,7 @@ defmodule Engram.Links.Rewriter do
            Repo.with_tenant!(user.id, fn ->
              Engram.Folders.Rows.path_by_id(user, vault.id, folder_id)
            end),
-         {:ok, fk} <- Crypto.dek_filter_key(user),
+         fk = Crypto.filter_key!(user),
          {:ok, by_id} <- shown_by_id(user, vault, kind, Enum.map(entries, & &1.id)) do
       prefix = now <> "/"
 
@@ -630,7 +630,7 @@ defmodule Engram.Links.Rewriter do
       end)
 
     sets = Links.pre_move_candidate_sets(user, vault, same)
-    {:ok, filter_key} = Crypto.dek_filter_key(user)
+    filter_key = Crypto.filter_key!(user)
 
     batched =
       Enum.map(same, fn m ->
@@ -958,6 +958,8 @@ defmodule Engram.Links.Rewriter do
       end)
 
     result
+  rescue
+    e in Crypto.DekUnavailableError -> {:error, e.reason}
   end
 
   # Runs inside the caller's Repo.with_tenant (crdt_update_log is RLS-scoped).

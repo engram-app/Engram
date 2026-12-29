@@ -369,8 +369,8 @@ defmodule Engram.Links do
   """
   @spec sync_links(map(), map(), binary(), [map()], keyword()) :: {boolean(), [binary()]}
   def sync_links(user, vault, source_note_id, parsed, opts \\ []) do
-    {:ok, dek} = Crypto.get_dek(user)
-    {:ok, filter_key} = Crypto.dek_filter_key(user)
+    dek = Crypto.dek!(user)
+    filter_key = Crypto.filter_key!(user)
 
     with_hmacs = Enum.map(parsed, &{&1, Crypto.hmac_field(filter_key, basename_key(&1.target))})
 
@@ -455,7 +455,7 @@ defmodule Engram.Links do
 
   def dangling_basenames(user, vault, parsed, hmacs) do
     user = reload_for_dek(user)
-    {:ok, dek} = Crypto.get_dek(user)
+    dek = Crypto.dek!(user)
     filter_key = Crypto.dek_filter_key_from_bytes(dek)
     wanted = MapSet.new(hmacs)
 
@@ -675,7 +675,7 @@ defmodule Engram.Links do
     #
     # `dek_filter_key_from_bytes/1` rather than `dek_filter_key/1`: same HMAC,
     # one `get_dek/1` instead of two.
-    {:ok, dek} = Crypto.get_dek(user)
+    dek = Crypto.dek!(user)
     filter_key = Crypto.dek_filter_key_from_bytes(dek)
 
     {:ok, result} =
@@ -935,7 +935,7 @@ defmodule Engram.Links do
   @spec live_basename_count(map(), map(), String.t()) :: non_neg_integer()
   def live_basename_count(user, vault, key) do
     # Outside the scope: see `resolve_target/4` above.
-    {:ok, filter_key} = Crypto.dek_filter_key(user)
+    filter_key = Crypto.filter_key!(user)
 
     {:ok, result} =
       Repo.with_tenant(user.id, fn -> do_live_basename_count(user, vault, key, filter_key) end)
@@ -996,7 +996,7 @@ defmodule Engram.Links do
     # keys are needed here — the filter key for the hmac, the raw DEK because
     # `fetch_decrypted_candidates/5` decrypts a path per candidate row, once
     # per table.
-    {:ok, dek} = Crypto.get_dek(user)
+    dek = Crypto.dek!(user)
     filter_key = Crypto.dek_filter_key_from_bytes(dek)
 
     {:ok, result} =
@@ -1044,7 +1044,7 @@ defmodule Engram.Links do
 
   def pre_move_candidate_sets(user, vault, moves) do
     # Outside the scope and threaded down: see `resolve_target/4` above.
-    {:ok, dek} = Crypto.get_dek(user)
+    dek = Crypto.dek!(user)
     filter_key = Crypto.dek_filter_key_from_bytes(dek)
     by_hmac = Enum.group_by(moves, &Crypto.hmac_field(filter_key, basename_key(&1.old_path)))
     hmacs = Map.keys(by_hmac)
@@ -1163,7 +1163,7 @@ defmodule Engram.Links do
   # paths. Its own change, with its own tests — not a silent omission.
   @spec basename_hmac(Engram.Accounts.User.t(), String.t()) :: binary()
   def basename_hmac(user, key) do
-    {:ok, filter_key} = Crypto.dek_filter_key(user)
+    filter_key = Crypto.filter_key!(user)
     Crypto.hmac_field(filter_key, key)
   end
 
@@ -1231,7 +1231,7 @@ defmodule Engram.Links do
     # tenant. This is the hottest of the nine — `note_json/2` calls it on every
     # single-note response.
     user = reload_for_dek(user)
-    {:ok, dek} = Crypto.get_dek(user)
+    dek = Crypto.dek!(user)
     notes = Enum.uniq_by(notes, &note_key/1)
     parsed = read_time_links(notes, dek)
     ids = Enum.map(notes, &note_key/1)
@@ -1762,7 +1762,7 @@ defmodule Engram.Links do
   def backlinks_for_notes(user, note_ids, opts \\ []) do
     # Both outside the scope: see `resolve_target/4` above.
     user = reload_for_dek(user)
-    {:ok, dek} = Crypto.get_dek(user)
+    dek = Crypto.dek!(user)
     limit = Keyword.get(opts, :limit, backlinks_limit())
     distinct? = Keyword.get(opts, :distinct_sources, false)
     note_ids = Enum.uniq(note_ids)
@@ -1794,7 +1794,7 @@ defmodule Engram.Links do
     # yet, and any id they ask about is someone else's or nobody's.
     if in_vault? do
       user = reload_for_dek(user)
-      {:ok, dek} = Crypto.get_dek(user)
+      dek = Crypto.dek!(user)
       ids = [attachment_id]
 
       user.id

@@ -161,6 +161,7 @@ defmodule Engram.Attachments.Reseal do
         case Attachments.open_whole(att, sealed, user) do
           {:ok, %{content: plaintext}} -> {:ok, plaintext}
           {:error, :decrypt_failed} -> {:skip, :decrypt_failed}
+          {:error, _key_reason} -> {:skip, :no_key}
         end
 
       {:error, :not_found} ->
