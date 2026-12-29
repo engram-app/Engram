@@ -29,6 +29,7 @@ defmodule Engram.Attachments do
   alias Engram.Folders.Rows
   alias Engram.Links
   alias Engram.Logger.Metadata
+  alias Engram.MoveClash
   alias Engram.Notes
   alias Engram.Notes.Enqueue
   alias Engram.Notes.Helpers
@@ -2104,7 +2105,9 @@ defmodule Engram.Attachments do
   # that each repoint and its old-path tombstone share ONE seq (distinct
   # items get distinct seqs). A target held by ANY live row is a conflict,
   # including a row that is itself moving in this batch: one UPDATE cannot
-  # order a chain of moves past the live-path unique index. `on_error.(reason,
+  # order a chain of moves past the live-path unique index. So is a path that
+  # differs only by case from one the batch leaves (`Engram.MoveClash`).
+  # `on_error.(reason,
   # old_path)` shapes the error so each surface keeps its own contract (bare
   # `:conflict` for folder rename, `{:conflict, path}` for `batch_move`).
   # Returns `{:ok, count}` | `{:error, _}`.
@@ -2253,9 +2256,16 @@ defmodule Engram.Attachments do
         if MapSet.member?(seen, h), do: {MapSet.put(d, h), seen}, else: {d, MapSet.put(seen, h)}
       end)
 
+    clash =
+      MoveClash.find(
+        Enum.map(moving, &{&1.new_path, &1.old_path}),
+        Enum.map(moving, &{&1.old_path, &1.new_path, &1.old_path})
+      )
+
     case Enum.find(
            moving,
-           &(MapSet.member?(held, &1.new_hmac) or MapSet.member?(dupes, &1.new_hmac))
+           &(MapSet.member?(held, &1.new_hmac) or MapSet.member?(dupes, &1.new_hmac) or
+               &1.old_path == clash)
          ) do
       nil -> :ok
       item -> {:error, on_error.(:conflict, item.old_path)}
