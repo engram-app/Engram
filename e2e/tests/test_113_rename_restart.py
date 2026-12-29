@@ -8,7 +8,7 @@ server merged that with its own copy: the old text was there twice, everywhere.
 
 What the bug needs, and how the test makes sure of it:
   * a note this device only ever caught up on, so its document has no history:
-    B is offline while A creates it, and never opens it;
+    B is offline until A's note and its live update are out, and never opens it;
   * a rename that is saved but not sent: `relocating` on its row in data.json;
   * a startup pass that looks for edited files before the socket is up. Against
     a local server that is a race, so B's sockets stay refused until it is done.
@@ -37,6 +37,7 @@ import uuid
 import pytest
 
 from helpers.cdp import PLUGIN_ID, PLUGIN_PATH
+from helpers.fanout import wait_fanout_sent
 from helpers.folder_ops import run_cleanup
 from helpers.latency import DELIVERY_TIMEOUT
 from helpers.vault import files_under, read_note, wait_for_content, write_note
@@ -200,7 +201,9 @@ def _problems(places: dict, new: str, base: str, edit: str, peer: str | None) ->
     return found
 
 
-async def _rename_edit_restart(inst_a, inst_b, cdp_b, api, restart, peer_edits: bool) -> None:
+async def _rename_edit_restart(
+    inst_a, inst_b, cdp_a, cdp_b, api, restart, peer_edits: bool
+) -> None:
     run = uuid.uuid4().hex[:12]
     folder = f"E2E/RenameRestart113-{run}"
     old, new = f"{folder}/old.md", f"{folder}/new.md"
@@ -213,6 +216,9 @@ async def _rename_edit_restart(inst_a, inst_b, cdp_b, api, restart, peer_edits: 
         await cdp_b.disconnect_stream()
         write_note(inst_a.vault_path, old, f"# Note\n\n{base}\n")
         note_id = api.wait_for_note_id(old)
+        # The note can be read before its live update is sent. B back online by
+        # then gets it live, and its document has a history (#3367).
+        await wait_fanout_sent(cdp_a, api, note_id)
         await cdp_b.allow_socket()
         await cdp_b.reconnect_stream()
         await cdp_b.wait_for_stream_connected()
@@ -279,7 +285,7 @@ async def test_plugin_reload_keeps_the_text_once(
     async def restart() -> None:
         await cdp_b.reload_plugin(before_load=lambda: _start_offline_and_watched(cdp_b))
 
-    await _rename_edit_restart(obsidian_a, obsidian_b, cdp_b, api_sync, restart, peer_edits)
+    await _rename_edit_restart(obsidian_a, obsidian_b, cdp_a, cdp_b, api_sync, restart, peer_edits)
 
 
 @pytest.mark.asyncio
@@ -303,4 +309,6 @@ async def test_obsidian_restart_keeps_the_text_once(kill, fresh_instance_pair, r
             restart=True, before_plugin=lambda: _start_offline_and_watched(cdp_b)
         )
 
-    await _rename_edit_restart(inst_a, inst_b, cdp_b, resumed_api, restart, peer_edits=False)
+    await _rename_edit_restart(
+        inst_a, inst_b, cdp_a, cdp_b, resumed_api, restart, peer_edits=False
+    )
