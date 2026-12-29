@@ -1539,6 +1539,7 @@ export default {
 	"Connection lost.": "З'єднання втрачено.",
 	"A file with this name and five numbered copies already exist.":
 		"Файл з такою назвою та п'ятьма копіями вже існує.",
+	"Upload failed.": "Завантаження не вдалося.",
 	"This vault is read-only for this link.":
 		"Це сховище доступне лише для читання для цього з'єднання.",
 	"This link expired or was turned off. Ask the assistant for a new one.":
@@ -1546,7 +1547,6 @@ export default {
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"Завантаження з цього посилання припинено. Попросіть асистента надати нове.",
 	"Executable files can't be uploaded.": "Виконані файли не можна завантажувати.",
-	"Upload failed.": "Завантаження не вдалося.",
 	"{count} more files": {
 		one: "Ще {count} файл",
 		few: "Ще {count} файли",

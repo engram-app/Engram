@@ -1480,13 +1480,13 @@ export default {
 	"Connection lost.": "Conexão perdida.",
 	"A file with this name and five numbered copies already exist.":
 		"Um arquivo com este nome e cinco cópias numeradas já existe.",
+	"Upload failed.": "Upload falhou.",
 	"This vault is read-only for this link.": "Este cofre é somente leitura para este link.",
 	"This link expired or was turned off. Ask the assistant for a new one.":
 		"Este link expirou ou foi desativado. Peça ao assistente um novo.",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"O envio através deste link foi interrompido. Peça ao assistente um novo link.",
 	"Executable files can't be uploaded.": "Arquivos executáveis não podem ser enviados.",
-	"Upload failed.": "Upload falhou.",
 	"{count} more files": {
 		one: "{count} arquivo a mais",
 		many: "{count} arquivos a mais",

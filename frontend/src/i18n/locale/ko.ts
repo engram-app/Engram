@@ -1403,13 +1403,13 @@ export default {
 	"Connection lost.": "연결이 끊어졌습니다.",
 	"A file with this name and five numbered copies already exist.":
 		"같은 이름의 파일이 이미 다섯 개 있습니다.",
+	"Upload failed.": "업로드에 실패했습니다.",
 	"This vault is read-only for this link.": "이 링크는 읽기 전용입니다.",
 	"This link expired or was turned off. Ask the assistant for a new one.":
 		"이 링크가 만료되었거나 비활성화되었습니다. 어시스턴트에게 새 링크를 요청하세요.",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"이 링크를 통한 업로드가 중단되었습니다. 어시스턴트에게 새 링크를 요청하세요.",
 	"Executable files can't be uploaded.": "실행 파일은 업로드할 수 없습니다.",
-	"Upload failed.": "업로드에 실패했습니다.",
 	"{count} more files": { other: "{count} 개의 파일 더" },
 	"Opening your upload link...": "업로드 링크를 엽니다...",
 	"Link unavailable": "링크를 사용할 수 없습니다",

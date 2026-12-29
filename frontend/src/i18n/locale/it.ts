@@ -1485,6 +1485,7 @@ export default {
 	"Connection lost.": "Connessione persa.",
 	"A file with this name and five numbered copies already exist.":
 		"Esiste già un file con questo nome e cinque copie numerate.",
+	"Upload failed.": "Caricamento fallito.",
 	"This vault is read-only for this link.":
 		"Questa vault è in sola lettura per questo collegamento.",
 	"This link expired or was turned off. Ask the assistant for a new one.":
@@ -1492,7 +1493,6 @@ export default {
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"Caricamenti da questo link interrotti. Chiedi all'assistente un nuovo link.",
 	"Executable files can't be uploaded.": "I file eseguibili non possono essere caricati.",
-	"Upload failed.": "Caricamento fallito.",
 	"{count} more files": {
 		one: "{count} altro file",
 		many: "{count} file in più",

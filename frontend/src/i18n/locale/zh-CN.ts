@@ -1352,13 +1352,13 @@ export default {
 	"Connection lost.": "连接已断开。",
 	"A file with this name and five numbered copies already exist.":
 		"已存在同名文件及其五个编号副本。",
+	"Upload failed.": "上传失败。",
 	"This vault is read-only for this link.": "此仓库在此链接下为只读。",
 	"This link expired or was turned off. Ask the assistant for a new one.":
 		"此链接已过期或已关闭。请向助手请求新的链接。",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"从此链接上传已停止。请向助手询问新的链接。",
 	"Executable files can't be uploaded.": "无法上传可执行文件。",
-	"Upload failed.": "上传失败。",
 	"{count} more files": { other: "{count} 个文件更多" },
 	"Opening your upload link...": "正在打开上传链接...",
 	"Link unavailable": "链接不可用",

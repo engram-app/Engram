@@ -1526,6 +1526,7 @@ export default {
 	"Connection lost.": "Połączenie utracone.",
 	"A file with this name and five numbered copies already exist.":
 		"Plik o tej nazwie i pięciu numerowanych kopiach już istnieje.",
+	"Upload failed.": "Przesyłanie nie powiodło się.",
 	"This vault is read-only for this link.":
 		"Ten sejf jest dostępny tylko do odczytu dla tego połączenia.",
 	"This link expired or was turned off. Ask the assistant for a new one.":
@@ -1533,7 +1534,6 @@ export default {
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"Przesyłanie z tego linku zostało zatrzymane. Poproś asystenta o nowy link.",
 	"Executable files can't be uploaded.": "Nie można przesyłać plików wykonywalnych.",
-	"Upload failed.": "Przesyłanie nie powiodło się.",
 	"{count} more files": {
 		one: "{count} więcej plików",
 		few: "{count} więcej plików",

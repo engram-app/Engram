@@ -1493,13 +1493,13 @@ export default {
 	"Connection lost.": "Conexión perdida.",
 	"A file with this name and five numbered copies already exist.":
 		"Ya existe un archivo con este nombre y cinco copias numeradas.",
+	"Upload failed.": "La subida falló.",
 	"This vault is read-only for this link.": "Esta bóveda es de solo lectura para este enlace.",
 	"This link expired or was turned off. Ask the assistant for a new one.":
 		"Este enlace ha expirado o fue desactivado. Pídele al asistente uno nuevo.",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"La subida desde este enlace se detuvo. Pide al asistente uno nuevo.",
 	"Executable files can't be uploaded.": "No se pueden subir archivos ejecutables.",
-	"Upload failed.": "La subida falló.",
 	"{count} more files": {
 		one: "{count} archivo más",
 		many: "{count} archivos más",

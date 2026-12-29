@@ -1488,6 +1488,7 @@ export default {
 	"Connection lost.": "Connexion perdue.",
 	"A file with this name and five numbered copies already exist.":
 		"Un fichier avec ce nom et cinq copies numérotées existent déjà.",
+	"Upload failed.": "Téléchargement échoué.",
 	"This vault is read-only for this link.": "Ce coffre est en lecture seule pour cette connexion.",
 	"This link expired or was turned off. Ask the assistant for a new one.":
 		"Ce lien a expiré ou a été désactivé. Demande un nouveau lien à l'assistant.",
@@ -1495,7 +1496,6 @@ export default {
 		"Les téléchargements depuis ce lien sont interrompus. Demande à l'assistant un nouveau lien.",
 	"Executable files can't be uploaded.":
 		"Les fichiers exécutables ne peuvent pas être téléchargés.",
-	"Upload failed.": "Téléchargement échoué.",
 	"{count} more files": {
 		one: "{count} fichier de plus",
 		many: "{count} fichiers supplémentaires",

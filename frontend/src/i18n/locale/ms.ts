@@ -1426,13 +1426,13 @@ export default {
 	"Connection lost.": "Sambungan terputus.",
 	"A file with this name and five numbered copies already exist.":
 		"Fail dengan nama ini dan lima salinan bernombor sudah wujud.",
+	"Upload failed.": "Muat naik gagal.",
 	"This vault is read-only for this link.": "Peti nota ini hanya boleh dibaca melalui pautan ini.",
 	"This link expired or was turned off. Ask the assistant for a new one.":
 		"Pautan ini telah tamat tempoh atau telah dimatikan. Minta pembantu untuk pautan baru.",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"Pemulihan fail dari pautan ini telah dihentikan. Tanya pembantu untuk pautan baru.",
 	"Executable files can't be uploaded.": "Fail boleh laksana tidak boleh dimuat naik.",
-	"Upload failed.": "Muat naik gagal.",
 	"{count} more files": { other: "{count} fail lagi" },
 	"Opening your upload link...": "Membuka pautan muat naik anda...",
 	"Link unavailable": "Pautan tidak tersedia",

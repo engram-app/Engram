@@ -1525,13 +1525,13 @@ export default {
 	"Connection lost.": "Připojení ztraceno.",
 	"A file with this name and five numbered copies already exist.":
 		"Soubor se stejným názvem a pěti čísly již existuje.",
+	"Upload failed.": "Nahrávání selhalo.",
 	"This vault is read-only for this link.": "Tento trezor je pro toto připojení pouze pro čtení.",
 	"This link expired or was turned off. Ask the assistant for a new one.":
 		"Tento odkaz vypršel nebo byl deaktivován. Požádejte asistenta o nový.",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"Nahrávání z tohoto odkazu bylo zastaveno. Požádejte asistenta o nový.",
 	"Executable files can't be uploaded.": "Soubory spustitelného kódu nelze nahrávat.",
-	"Upload failed.": "Nahrávání selhalo.",
 	"{count} more files": {
 		one: "Ještě {count} soubor",
 		few: "Ještě {count} soubory",
