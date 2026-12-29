@@ -1,7 +1,8 @@
 defmodule Engram.Links.CanvasLinks do
   @moduledoc """
   The links inside a canvas (Engram#3196), and `extract/2`, the one way to get
-  the links of a note of any type.
+  the links of a note of any type (a text note's are those of its properties,
+  `PropertyLinks`, then those of its body).
 
   A board links in two places: the markdown of a text card, read by the same
   parser as a note's body, and the `file` of a file card, which is a full vault
@@ -17,7 +18,7 @@ defmodule Engram.Links.CanvasLinks do
   edit maps back to its card. The offsets mean nothing in the stored JSON.
   """
 
-  alias Engram.Links.Parser
+  alias Engram.Links.{Parser, PropertyLinks}
   alias Engram.Notes.{CanvasCodec, CrdtBridge}
 
   @typedoc "A field that holds links: its card's id, its name, its offset, its text."
@@ -28,8 +29,13 @@ defmodule Engram.Links.CanvasLinks do
   def extract(text, path) do
     with :canvas <- CrdtBridge.shape(path),
          {:ok, %{nodes: nodes}} <- CanvasCodec.parse(text) do
-      nodes |> Enum.map(&{&1["id"], &1}) |> capped()
+      nodes
+      |> Enum.map(&{&1["id"], &1})
+      |> fields()
+      |> Stream.flat_map(&links(&1, :capped))
+      |> capped()
     else
+      :text -> extract_text(text)
       # A board that is not valid canvas JSON is read as the text it is.
       _ -> Parser.extract(text)
     end
@@ -42,17 +48,20 @@ defmodule Engram.Links.CanvasLinks do
   @spec occurrences([{String.t(), map()}]) :: [map()]
   def occurrences(cards), do: cards |> fields() |> Enum.flat_map(&links(&1, :all))
 
+  defp extract_text(text) do
+    case PropertyLinks.of_text(text) do
+      [] -> Parser.extract(text)
+      links -> capped(links ++ Parser.extract(text))
+    end
+  end
+
   # The first `max_links/0`, then one per new target, as the parser caps one
-  # text. Field by field, so a huge board never holds all its links at once.
-  defp capped(cards) do
+  # text. A stream for a board: it never holds all its links at once.
+  defp capped(links) do
     max = Parser.max_links()
 
     {kept, _count, _seen, cut?} =
-      cards
-      |> fields()
-      |> Enum.reduce({[], 0, MapSet.new(), false}, fn field, acc ->
-        field |> links(:capped) |> Enum.reduce(acc, &keep(&1, &2, max))
-      end)
+      Enum.reduce(links, {[], 0, MapSet.new(), false}, &keep(&1, &2, max))
 
     if cut?, do: Parser.report_truncated()
     Enum.reverse(kept)

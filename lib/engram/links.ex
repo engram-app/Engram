@@ -51,6 +51,7 @@ defmodule Engram.Links do
   alias Engram.Links.CanvasLinks
   alias Engram.Links.LinkAge
   alias Engram.Links.NoteLink
+  alias Engram.Links.PropertyLinks
   alias Engram.Logger.DecryptFailure
   alias Engram.Notes.Location
   alias Engram.Notes.Note
@@ -1197,7 +1198,8 @@ defmodule Engram.Links do
 
   The parse is bounded by bytes: at most #{div(@read_parse_budget, 1024)} KB
   of text per call, taken note by note in order. A note that does not fit
-  in what is left reads its stored rows instead (never an error). The link
+  in what is left reads its stored rows instead (never an error), and so does
+  one whose properties link and need the slow YAML reader. The link
   scanner is linear (75-121 ms per MB, docs/context/native-nifs.md), so a
   call spends at most a few tens of ms parsing, wherever it runs: callers
   may be inside a transaction (an MCP request, a REST read), and nothing
@@ -1236,12 +1238,16 @@ defmodule Engram.Links do
       Enum.reduce(notes, {%{}, @read_parse_budget}, fn
         %{id: id, vault_id: vault_id, content: text} = note, {acc, left}
         when is_binary(text) and byte_size(text) <= left ->
-          links =
-            text
-            |> CanvasLinks.extract(Map.get(note, :path))
-            |> Enum.map(&parsed_link(&1, id, vault_id, filter_key))
+          if PropertyLinks.slow?(text) do
+            {acc, left}
+          else
+            links =
+              text
+              |> CanvasLinks.extract(Map.get(note, :path))
+              |> Enum.map(&parsed_link(&1, id, vault_id, filter_key))
 
-          {Map.put(acc, id, links), left - byte_size(text)}
+            {Map.put(acc, id, links), left - byte_size(text)}
+          end
 
         _id_or_over_budget, acc ->
           acc

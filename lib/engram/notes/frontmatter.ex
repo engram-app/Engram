@@ -56,6 +56,10 @@ defmodule Engram.Notes.Frontmatter do
     end
   end
 
+  @doc "Whether `block` is read by the fast native rules, without yamerl."
+  @spec fast?(String.t()) :: boolean()
+  def fast?(block) when is_binary(block), do: native_parse(block) != nil
+
   # The common block shapes (scalars, flow and block lists of scalars,
   # comments) parse in Rust: YamlElixir costs ~1.5 ms for 10 keys. Anything
   # else, and any block the rules are unsure of, returns nil and goes to

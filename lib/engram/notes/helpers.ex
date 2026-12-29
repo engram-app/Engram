@@ -137,7 +137,8 @@ defmodule Engram.Notes.Helpers do
   #     `[[Gamma\|G]]` links to Gamma, as in Obsidian.
   # v3: a canvas's links are its cards' (Engram#3196): the path of a file card
   #     is one, and a group or edge label is not.
-  @meta_version 3
+  # v4: a property that is one link is a link of the note (Engram#3231).
+  @meta_version 4
 
   @doc "The title/tags/links derivation rules' version, stamped as `notes.meta_version`."
   # No @spec: dialyzer's :underspecs flags `pos_integer()` against the literal.
