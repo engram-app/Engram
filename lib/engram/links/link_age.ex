@@ -21,14 +21,16 @@ defmodule Engram.Links.LinkAge do
   The time for each new link, in the order of `spellings`.
 
   `stored` is `{spelling, time}` of the rows being replaced. `respelled` is
-  `{old, new}` for each link a rename rewrite changed, which keeps its time.
+  `{old, new, left_at}` for each link a rename rewrite changed. It keeps its
+  time, or takes `left_at` (may be nil) if that is newer: when another row left
+  the new name, so that row's rename does not take the link for its own (#3456).
   A link with no stored copy gets `written_at.()`, called at most once. With
   fewer copies than before, the newest times are kept (the safe side).
   """
   @spec carry(
           [spelling()],
           [{spelling(), DateTime.t()}],
-          [{spelling(), spelling()}],
+          [{spelling(), spelling(), DateTime.t() | nil}],
           (-> DateTime.t())
         ) :: [DateTime.t()]
   def carry(spellings, stored, respelled, written_at) do
@@ -56,19 +58,27 @@ defmodule Engram.Links.LinkAge do
     times
   end
 
+  # All times leave their old spelling before any joins a new one: one write may
+  # respell `a` to `b` and `b` to `a`.
   defp respell(pool, respelled) do
-    Enum.reduce(respelled, pool, fn {old, new}, pool ->
-      case pool do
-        %{^old => [time | rest]} when old != new ->
-          pool
-          |> Map.put(old, rest)
-          |> Map.update(new, [time], &Enum.sort([time | &1], DateTime))
+    {moved, pool} =
+      Enum.flat_map_reduce(respelled, pool, fn {old, new, left_at}, pool ->
+        case pool do
+          %{^old => [time | rest]} when old != new ->
+            {[{new, newest(time, left_at)}], Map.put(pool, old, rest)}
 
-        _ ->
-          pool
-      end
+          _ ->
+            {[], pool}
+        end
+      end)
+
+    Enum.reduce(moved, pool, fn {new, time}, pool ->
+      Map.update(pool, new, [time], &Enum.sort([time | &1], DateTime))
     end)
   end
+
+  defp newest(time, nil), do: time
+  defp newest(time, left_at), do: Enum.max([time, left_at], DateTime)
 
   @doc """
   The `occurrences` a rename may change. `older` counts the note's links first

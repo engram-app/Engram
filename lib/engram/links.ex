@@ -362,8 +362,9 @@ defmodule Engram.Links do
   `replace_links_basenames/4`, also saying whether the stored edges changed
   (false: they already matched `parsed` and nothing was written).
 
-  `respelled: [{property?, old_target, new_target}]`: links a rename rewrite
-  changed, which keep their age (`Engram.Links.LinkAge`). `written_at: fun`
+  `respelled: [{property?, old_target, new_target, name_left_at}]`: links a
+  rename rewrite changed, which keep their age, or take `name_left_at` if that
+  is newer (`Engram.Links.LinkAge`). `written_at: fun`
   gives the note's last write when the caller's own read already holds it.
   """
   @spec sync_links(map(), map(), binary(), [map()], keyword()) :: {boolean(), [binary()]}
@@ -537,8 +538,8 @@ defmodule Engram.Links do
           do: {spelling.(property?.(edge), target), at}
 
     respelled =
-      for {place, from, to} <- Keyword.get(opts, :respelled, []),
-          do: {spelling.(place, from), spelling.(place, to)}
+      for {place, from, to, left_at} <- Keyword.get(opts, :respelled, []),
+          do: {spelling.(place, from), spelling.(place, to), left_at}
 
     LinkAge.carry(Enum.map(edges, &{property?.(&1), elem(&1, 3)}), old, respelled, written_at)
   end
@@ -1070,11 +1071,14 @@ defmodule Engram.Links do
   end
 
   # Moved rows back at their old paths; a moved row this read missed is added
-  # there, as `pre_rename_candidates/5` adds its one synthetic candidate.
+  # there, as `pre_rename_candidates/5` adds its one synthetic candidate. They
+  # come first: when another row has since taken an old path, a link of that
+  # path named the row that left it (`index_candidates/1` keeps the first).
   defp at_old_paths(live, old, group, kind) do
     seen = MapSet.new(live, &elem(&1, 0))
     missing = for %{kind: ^kind, id: id} <- group, id not in seen, do: {id, old[id]}
-    Enum.map(live, fn {id, path} -> {id, Map.get(old, id, path)} end) ++ missing
+    {moved, others} = Enum.split_with(live, fn {id, _path} -> is_map_key(old, id) end)
+    Enum.map(moved, fn {id, _path} -> {id, old[id]} end) ++ missing ++ others
   end
 
   @doc """
@@ -1090,22 +1094,30 @@ defmodule Engram.Links do
           notes: [{binary(), String.t()}] | candidate_index(),
           attachments: [{binary(), String.t()}] | candidate_index()
         }) :: boolean()
-  def pre_rename_winner?(target, old_path, renamed_id, %{notes: notes, attachments: attachments}) do
-    if basename_key(target) != basename_key(old_path) do
-      false
-    else
-      ext = target |> Path.basename() |> Path.extname() |> Casefold.downcase()
+  def pre_rename_winner?(target, old_path, renamed_id, candidates) do
+    basename_key(target) == basename_key(old_path) and
+      match?({_kind, ^renamed_id}, resolve_among(candidates, target))
+  end
 
-      case route_resolution(
-             ext,
-             fn -> resolve_from_candidates(notes, target, :note) end,
-             fn -> resolve_from_candidates(attachments, target, :attachment) end
-           ) do
-        {:note, ^renamed_id} -> true
-        {:attachment, ^renamed_id} -> true
-        _ -> false
-      end
-    end
+  @doc """
+  The row `target` names among `candidates`, the rows sharing its basename, under
+  `resolve_target/4`'s rules (extension routing, path filter, tiebreak).
+  """
+  @spec resolve_among(
+          %{
+            notes: [{binary(), String.t()}] | candidate_index(),
+            attachments: [{binary(), String.t()}] | candidate_index()
+          },
+          String.t()
+        ) :: {:note | :attachment, binary()} | :dangling
+  def resolve_among(%{notes: notes, attachments: attachments}, target) do
+    ext = target |> Path.basename() |> Path.extname() |> Casefold.downcase()
+
+    route_resolution(
+      ext,
+      fn -> resolve_from_candidates(notes, target, :note) end,
+      fn -> resolve_from_candidates(attachments, target, :attachment) end
+    )
   end
 
   @doc """

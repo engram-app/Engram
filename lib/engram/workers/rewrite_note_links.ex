@@ -83,6 +83,13 @@ defmodule Engram.Workers.RewriteNoteLinks do
   leaves the links older than that one: they meant the note that held the path
   then (`earlier_renames/2`, one `oban_jobs` read per page).
 
+  A name another row left (#3456): a link rewritten onto it must not be taken
+  for a link to that row when its rename's job (or sweep, retry, repair) runs
+  later. `settle_left_names/4` gives such a link the age of that rename, and
+  takes that rename's own links along in the same write while it still waits.
+  Which row a link means is read from the vault as it was when the link was
+  written (`Engram.Links.NameHistory`), not from the paths of today.
+
   Args carry ids + base64 HMACs only (T3.2/H3 — plaintext in
   `oban_jobs.args` JSONB defeats at-rest encryption). The old plaintext
   path is recovered at run time from one of two sources: the rename
@@ -106,7 +113,7 @@ defmodule Engram.Workers.RewriteNoteLinks do
   alias Engram.Crypto.Envelope
   alias Engram.Crypto.RotationGate
   alias Engram.Links
-  alias Engram.Links.Rewriter
+  alias Engram.Links.{NameHistory, Rewriter}
   alias Engram.Logger.Metadata
   alias Engram.Repo
   alias Engram.Vaults
@@ -130,6 +137,12 @@ defmodule Engram.Workers.RewriteNoteLinks do
   @pressure_snooze_max 600
   # The vault id again, under a key no other worker writes (`rewrite_entries/3`).
   @vault_key "rewrite_vault"
+  # Bounds on the waiting renames of other rows one page takes along: how far a
+  # row of moves onto each other's old paths is followed, and jobs per step.
+  @left_steps 5
+  @left_jobs 20
+  # Renames of one page's names read to tell what a link meant (`histories/3`).
+  @history_limit 2_000
   @waiting_states ~w(available scheduled executing retryable)
   @folder_priority 1
 
@@ -334,50 +347,28 @@ defmodule Engram.Workers.RewriteNoteLinks do
   end
 
   defp run(%{"targets" => entries} = args) do
+    started = DateTime.utc_now()
     cursor = args["cursor"] || @start_cursor
     batch_size = args["batch_size"] || @default_batch_size
 
     with {:ok, user} <- load_user(args["user_id"]),
          {:ok, vault} <- load_vault(user, args["vault_id"]) do
-      by_hmac = entries |> decoded_entries(args) |> Enum.group_by(& &1.basename_hmac)
-      hmacs = Map.keys(by_hmac)
+      decoded = decoded_entries(entries, args)
+      hmacs = decoded |> Enum.map(& &1.basename_hmac) |> Enum.uniq()
       ids = Rewriter.source_note_ids(user, vault, hmacs, cursor, batch_size)
-      linked = Rewriter.linked_basenames(user, vault, ids, hmacs)
-      older = Rewriter.older_links(linked)
-      path_hmacs = Map.new(entries, &{&1["target_id"], &1["old_path_hmac"]})
-      earlier = earlier_renames(args, Map.new(entries, &{&1["old_path_hmac"], &1["target_id"]}))
+      {pairs, lost, gone} = entry_targets(user, vault, ids, decoded, args)
 
-      targets =
-        linked
-        |> Enum.map(&elem(&1, 1))
-        |> Enum.uniq()
-        |> Enum.flat_map(&Map.fetch!(by_hmac, &1))
-        |> then(&folder_targets(user, vault, &1, args["folder_move"]))
-        |> Enum.group_by(& &1.old_basename_hmac)
-
-      taken = taken_once(user, vault, targets |> Map.values() |> Enum.concat(), args)
-
-      wanted =
-        linked
-        |> Enum.map(&{elem(&1, 0), elem(&1, 1)})
-        |> Enum.uniq()
-        |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
-
-      ids
-      |> Enum.map(fn id ->
-        {id, wanted |> Map.get(id, []) |> Enum.flat_map(&Map.get(targets, &1, []))}
-      end)
-      |> Enum.reject(fn {_id, ts} -> ts == [] end)
-      |> Enum.map(fn {id, ts} ->
-        {id, Enum.map(ts, &aged(&1, id, older, args, earlier[path_hmacs[&1.id]], taken))}
-      end)
-      |> then(&rewrite_each(user, vault, &1))
+      count_failed(:old_path_unrecoverable, lost)
+      count_failed(:target_gone, gone)
+      rewrite_each(user, vault, settle_left_names(user, vault, pairs, entries, started))
 
       continue(args, ids, batch_size)
     end
   end
 
   defp run(args) do
+    started = DateTime.utc_now()
+
     %{
       "user_id" => user_id,
       "vault_id" => vault_id,
@@ -398,16 +389,11 @@ defmodule Engram.Workers.RewriteNoteLinks do
          {:ok, old_path} <- recover_old_path(user, vault, kind, old_path_hmac, args),
          {:ok, target} <- build_target(user, vault, kind, target_id, old_path) do
       ids = Rewriter.source_note_ids(user, vault, old_basename_hmac, cursor, batch_size)
-
-      older =
-        user
-        |> Rewriter.linked_basenames(vault, ids, [old_basename_hmac])
-        |> Rewriter.older_links()
-
       since = earlier_renames(args, %{old_path_hmac_b64 => target_id})[old_path_hmac_b64]
 
       taken = taken_once(user, vault, [target], args)
-      rewrite_each(user, vault, Enum.map(ids, &{&1, aged(target, &1, older, args, since, taken)}))
+      pairs = Enum.map(ids, &{&1, [aged(target, &1, args, since, taken)]})
+      rewrite_each(user, vault, settle_left_names(user, vault, pairs, [args], started))
 
       continue(args, ids, batch_size)
     end
@@ -429,27 +415,362 @@ defmodule Engram.Workers.RewriteNoteLinks do
     end
   end
 
+  # `{pairs, lost, gone}`: for each note of the page that links one of `entries`
+  # (decoded), `{note_id, targets}` with each target `aged/5` for that note, and how
+  # many entries could not be built.
+  defp entry_targets(user, vault, ids, entries, args) do
+    by_hmac = Enum.group_by(entries, & &1.basename_hmac)
+    linked = Rewriter.linked_basenames(user, vault, ids, Map.keys(by_hmac))
+    path_hmacs = Map.new(entries, &{&1.id, Base.encode64(&1.path_hmac)})
+    earlier = earlier_renames(args, Map.new(path_hmacs, fn {id, hmac} -> {hmac, id} end))
+
+    {built, lost, gone} =
+      linked
+      |> Enum.map(&elem(&1, 1))
+      |> Enum.uniq()
+      |> Enum.flat_map(&Map.fetch!(by_hmac, &1))
+      |> then(&folder_targets(user, vault, &1, args["folder_move"]))
+
+    taken = taken_once(user, vault, built, args)
+    targets = Enum.group_by(built, & &1.old_basename_hmac)
+
+    wanted =
+      linked
+      |> Enum.map(&{elem(&1, 0), elem(&1, 1)})
+      |> Enum.uniq()
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+
+    pairs =
+      for id <- ids,
+          [_ | _] = ts <- [wanted |> Map.get(id, []) |> Enum.flat_map(&Map.get(targets, &1, []))],
+          do: {id, Enum.map(ts, &aged(&1, id, args, earlier[path_hmacs[&1.id]], taken))}
+
+    {pairs, lost, gone}
+  end
+
+  # The page's `pairs`, safe to write onto names other rows left (#3456).
+  #
+  # A link rewritten to `p/x` says the same as an old link to the row that left
+  # `p/x`, whose job, sweep, retry or repair may run after this write. So:
+  #
+  #   * each target carries `:name_left_at`, the newest rename of ANOTHER row
+  #     away from its new name. The rewritten link is given at least that age
+  #     (`LinkAge.carry/4`), so that rename never counts it as one of its own.
+  #   * while such a rename from the very same path still waits, its links in
+  #     these notes are changed in the same write. Later, the two would be
+  #     copies of one spelling that nothing tells apart. Its own new path may be
+  #     one that a third row left, so this repeats, up to `@left_steps`.
+  #
+  # `started` is a time before any path of the page was read. A rewritten link
+  # whose new name is or was another row's gets at least that age too: before it,
+  # the same text named another row (`NameHistory`).
+  #
+  # No other row left the name (nearly every rename): one `oban_jobs` read, and
+  # one for `with_histories/3`.
+  defp settle_left_names(user, vault, pairs, entries, started) do
+    {:ok, filter_key} = Crypto.dek_filter_key(user)
+    seen = MapSet.new(entries, &entry_key/1)
+
+    with_histories(
+      user,
+      vault,
+      settle(user, vault, {filter_key, started}, pairs, seen, @left_steps)
+    )
+  end
+
+  defp entry_key(entry), do: {entry["target_id"], entry["old_path_hmac"]}
+
+  defp settle(_user, _vault, _page, [], _seen, _steps), do: []
+
+  defp settle(user, vault, {filter_key, started} = page, pairs, seen, steps) do
+    landed =
+      for {_id, targets} <- pairs, t <- targets, uniq: true do
+        name = Crypto.hmac_field(filter_key, Links.basename_key(t.new_path))
+        path = Crypto.hmac_field(filter_key, t.new_path)
+        {t.id, Base.encode64(name), Base.encode64(path)}
+      end
+
+    left = names_left(vault.id, landed)
+
+    pairs =
+      for {id, targets} <- pairs,
+          do: {id, Enum.map(targets, &Map.put(&1, :name_left_at, left_at(&1, left, started)))}
+
+    jobs = if left == %{} or steps == 0, do: [], else: waiting_left(vault.id, landed, seen)
+    ids = Enum.map(pairs, &elem(&1, 0))
+
+    along =
+      jobs
+      |> Enum.flat_map(fn {job, entries} ->
+        {pairs, _lost, _gone} =
+          entry_targets(user, vault, ids, decoded_entries(entries, job), job)
+
+        pairs
+      end)
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+      |> Enum.map(fn {id, targets} -> {id, Enum.concat(targets)} end)
+
+    seen = for {_job, entries} <- jobs, e <- entries, into: seen, do: entry_key(e)
+    along = user |> settle(vault, page, along, seen, steps - 1) |> Map.new()
+
+    for {id, targets} <- pairs, do: {id, targets ++ Map.get(along, id, [])}
+  end
+
+  defp left_at(target, left, started) do
+    case left[target.id] do
+      nil -> if target.collision?, do: started
+      at -> Enum.max([at, started], DateTime)
+    end
+  end
+
+  # Gives each target that shares its old name with other renamed rows a
+  # `:history`: which of them a link of that name meant (`NameHistory`).
+  defp with_histories(_user, _vault, []), do: []
+
+  defp with_histories(user, vault, pairs) do
+    targets =
+      for({_id, targets} <- pairs, t <- targets, do: t) |> Enum.uniq_by(&{&1.id, &1.old_path})
+
+    histories = histories(user, vault, Enum.group_by(targets, & &1.old_basename_hmac))
+
+    for {id, targets} <- pairs, do: {id, Enum.map(targets, &with_history(&1, histories))}
+  end
+
+  defp with_history(target, histories) do
+    case Map.fetch(histories, target.old_basename_hmac) do
+      {:ok, history} -> Map.put(target, :history, history)
+      :error -> target
+    end
+  end
+
+  # `%{old basename hmac => fn target, written -> {:ok, id} | :unknown}`, only
+  # for the names that two rows or more were renamed from or to: with one, its
+  # own old path says it all. Two reads of this vault's jobs (one when there is
+  # no such name), then one of tombstones and one of creation times per kind,
+  # whatever the number of rows or renames.
+  defp histories(user, vault, by_name) do
+    rows = Map.new(by_name, fn {name, targets} -> {name, rows_now(targets)} end)
+    ids = rows |> Enum.flat_map(fn {_name, rows} -> Map.keys(rows) end) |> Enum.uniq()
+    names = by_name |> Map.keys() |> Enum.map(&Base.encode64/1)
+    found = renames_of(vault.id, names, ids)
+    left = Enum.group_by(found, & &1.basename_hmac, & &1.id)
+    renamed = MapSet.new(found, & &1.id)
+
+    shared =
+      for {name, now} <- rows,
+          ids = Enum.uniq(Map.get(left, name, []) ++ Enum.filter(Map.keys(now), &(&1 in renamed))),
+          match?([_, _ | _], ids),
+          into: %{},
+          do: {name, ids}
+
+    # Every rename of those rows: one that has left the name may have come to it
+    # from elsewhere.
+    renames = renames_of(vault.id, [], shared |> Enum.flat_map(&elem(&1, 1)) |> Enum.uniq())
+    paths = rename_paths(user, vault, Enum.filter(renames, &is_map_key(shared, &1.basename_hmac)))
+    created = Rewriter.created_at(user, vault, renames)
+    by_id = Enum.group_by(renames, & &1.id)
+
+    for {name, ids} <- shared, renames != [], into: %{} do
+      moves = for id <- ids, r <- Map.get(by_id, id, []), do: left_path(r, name, paths)
+      {name, remember(NameHistory.new(rows[name], moves, Map.take(created, ids)))}
+    end
+  end
+
+  defp left_path(%{basename_hmac: name} = rename, name, paths),
+    do: Map.put(rename, :path, Map.get(paths, {rename.kind, rename.path_hmac}, :unknown))
+
+  defp left_path(rename, _name, _paths), do: Map.put(rename, :path, :elsewhere)
+
+  # `%{id => {kind, path}}` of the rows that have the name of `targets` now. A
+  # target's own candidates hold it, and its siblings, at their old paths.
+  defp rows_now(targets) do
+    rows =
+      for t <- targets, {kind, rows} <- candidate_rows(t), {id, path} <- rows, into: %{} do
+        {id, {kind, path}}
+      end
+
+    Enum.reduce(targets, rows, fn t, rows ->
+      if Links.basename_key(t.new_path) == Links.basename_key(t.old_path),
+        do: Map.put(rows, t.id, {t.kind, t.new_path}),
+        else: Map.delete(rows, t.id)
+    end)
+  end
+
+  defp candidate_rows(%{candidate_index: %{notes: notes, attachments: attachments}}),
+    do: [note: notes.sorted, attachment: attachments.sorted]
+
+  defp candidate_rows(%{pre_rename_candidates: %{notes: notes, attachments: attachments}}),
+    do: [note: notes, attachment: attachments]
+
+  # The rows at each time are put together once per page, when a link asks.
+  defp remember(history) do
+    key = {__MODULE__, make_ref()}
+
+    fn target, written ->
+      case NameHistory.first_after(history, written) do
+        nil ->
+          :unknown
+
+        at ->
+          rows =
+            with nil <- Process.get({key, at}) do
+              rows = NameHistory.before(history, at)
+              Process.put({key, at}, rows)
+              rows
+            end
+
+          NameHistory.meant(history, rows, at, target)
+      end
+    end
+  end
+
+  # `%{{kind, old_path_hmac} => old path}` of `renames`. Folders moved without a
+  # cascade each need reads of their own: past `@left_jobs`, their paths stay
+  # unknown.
+  defp rename_paths(user, vault, renames) do
+    renames
+    |> Enum.group_by(&{&1.folder_move, &1.kind})
+    |> Enum.take(2 * @left_jobs)
+    |> Enum.flat_map(fn {{folder_move, kind}, group} ->
+      user
+      |> old_paths(vault, kind, group, folder_move)
+      |> Enum.map(fn {hmac, path} -> {{kind, hmac}, path} end)
+    end)
+    |> Map.new()
+  end
+
+  # This vault's renames from one of `names`, or of one of the rows `ids`, each
+  # once however many jobs repeat it. None at all past `@history_limit`.
+  defp renames_of(_vault_id, [], []), do: []
+
+  defp renames_of(vault_id, names, ids) do
+    rows =
+      from([j, e] in vault_entries(vault_id),
+        where:
+          fragment(
+            "? ->> 'old_basename_hmac' = ANY(?)",
+            e.value,
+            type(^names, {:array, :string})
+          ) or fragment("? ->> 'target_id' = ANY(?)", e.value, type(^ids, {:array, :string})),
+        distinct: [
+          fragment("? ->> 'target_id'", e.value),
+          fragment("? ->> 'old_path_hmac'", e.value),
+          fragment("COALESCE(? ->> 'renamed_at', ?::text)", j.args, j.inserted_at)
+        ],
+        # A repair of a folder's rename does not carry its `folder_move`.
+        order_by: fragment("(? -> 'folder_move') IS NULL", j.args),
+        limit: ^(@history_limit + 1),
+        select:
+          {e.value, fragment("? ->> 'renamed_at'", j.args),
+           fragment("? -> 'folder_move'", j.args), j.inserted_at}
+      )
+      |> Repo.all()
+
+    if length(rows) > @history_limit do
+      []
+    else
+      for {entry, iso, folder_move, inserted_at} <- rows,
+          decoded <- decoded_entries([entry], %{"sweep" => true}) do
+        at = renamed_at(%{"renamed_at" => iso}) || inserted_at
+        Map.merge(decoded, %{at: at, folder_move: folder_move})
+      end
+    end
+  end
+
+  # `%{target_id => time}` of the newest rename of another row away from the
+  # name each of `landed` (`{target_id, name, path}`) has now, whatever became
+  # of its job: a finished one can still be repeated as a repair.
+  defp names_left(vault_id, landed) do
+    names = landed |> Enum.map(&elem(&1, 1)) |> Enum.uniq()
+
+    by_name =
+      from([j, e] in entries_query(vault_id, "old_basename_hmac", names),
+        group_by: [
+          fragment("? ->> 'old_basename_hmac'", e.value),
+          fragment("? ->> 'target_id'", e.value)
+        ],
+        select:
+          {fragment("? ->> 'old_basename_hmac'", e.value), fragment("? ->> 'target_id'", e.value),
+           type(
+             fragment(
+               "max(COALESCE((? ->> 'renamed_at')::timestamptz AT TIME ZONE 'UTC', ?))",
+               j.args,
+               j.inserted_at
+             ),
+             :utc_datetime_usec
+           )}
+      )
+      |> Repo.all()
+      |> Enum.group_by(&elem(&1, 0), &{elem(&1, 1), elem(&1, 2)})
+
+    for {id, name, _path} <- landed,
+        times = for({other, at} <- Map.get(by_name, name, []), other != id, do: at),
+        times != [],
+        into: %{},
+        do: {id, Enum.max(times, DateTime)}
+  end
+
+  # `{job args, entries}` of the waiting renames of other rows away from the
+  # paths of `landed`, oldest first, at most `@left_jobs`.
+  defp waiting_left(vault_id, landed, seen) do
+    owners = Enum.group_by(landed, &elem(&1, 2), &elem(&1, 0))
+
+    from([j, e] in entries_query(vault_id, "old_path_hmac", Map.keys(owners)),
+      select: {e.value, fragment("? - 'targets'", j.args), j.inserted_at}
+    )
+    |> in_states(@waiting_states)
+    |> Repo.all()
+    |> Enum.reject(fn {entry, _job, _at} ->
+      entry["target_id"] in owners[entry["old_path_hmac"]] or entry_key(entry) in seen
+    end)
+    |> Enum.map(fn {entry, job, inserted_at} -> {stamp_renamed_at(job, inserted_at), entry} end)
+    # A chain waits as its next page and as its sweep: once is enough.
+    |> Enum.uniq_by(fn {job, entry} -> {job["renamed_at"], entry_key(entry)} end)
+    |> Enum.group_by(fn {job, _} -> Map.take(job, ~w(renamed_at vault_id seq folder_move)) end)
+    |> Enum.sort_by(fn {job, _} -> renamed_at(job) end, DateTime)
+    |> Enum.take(@left_jobs)
+    # Its own run counts and logs what is wrong with an entry; a sweep does not.
+    |> Enum.map(fn {job, found} ->
+      {Map.put(job, "sweep", true), Enum.map(found, &elem(&1, 1))}
+    end)
+  end
+
   # A page's folder entries to rewrite targets, in a constant number of
   # queries: one tombstone read per kind for the old paths, then
   # `Rewriter.build_folder_targets/3`. An entry whose old path cannot be
-  # recovered, or whose row is gone, is counted and skipped, so it never stops
+  # recovered, or whose row is gone, is skipped, so it never stops
   # the rest of the folder's rewrite (the per-note chain discards instead).
+  # Returns `{targets, lost, gone}`, the last two as counts.
   defp folder_targets(user, vault, entries, folder_move) do
     {moves, lost} =
       entries
       |> Enum.group_by(& &1.kind)
       |> Enum.flat_map(fn {kind, group} ->
-        paths = Rewriter.tombstone_old_paths(user, vault, kind, Enum.map(group, & &1.path_hmac))
-        paths = Map.merge(moved_old_paths(user, vault, kind, group, paths, folder_move), paths)
+        paths = old_paths(user, vault, kind, group, folder_move)
         Enum.map(group, &{kind, &1.id, Map.get(paths, &1.path_hmac)})
       end)
       |> Enum.split_with(fn {_kind, _id, path} -> is_binary(path) end)
 
     {targets, gone} = Rewriter.build_folder_targets(user, vault, moves)
 
-    count_failed(:old_path_unrecoverable, length(lost))
-    count_failed(:target_gone, length(gone))
-    targets
+    {targets, length(lost), length(gone)}
+  end
+
+  # `%{old_path_hmac => old path}` of `group`, from every source there is.
+  defp old_paths(user, vault, kind, group, folder_move) do
+    paths = Rewriter.tombstone_old_paths(user, vault, kind, Enum.map(group, & &1.path_hmac))
+    paths = Map.merge(moved_old_paths(user, vault, kind, group, paths, folder_move), paths)
+    Map.merge(sealed_old_paths(user, group, paths), paths)
+  end
+
+  # `%{old_path_hmac => old path}` for single renames taken along that carry
+  # their old path themselves (a rename in place leaves no tombstone).
+  defp sealed_old_paths(user, group, paths) do
+    for %{path_hmac: hmac, args: args} <- group,
+        not Map.has_key?(paths, hmac),
+        {:ok, path} <- [args_old_path(user, args)],
+        into: %{},
+        do: {hmac, path}
   end
 
   # S5: `%{old_path_hmac => old path}` for the notes or attachments of `group` that no
@@ -496,7 +817,7 @@ defmodule Engram.Workers.RewriteNoteLinks do
       Enum.reduce(entries, {[], []}, fn e, {good, bad} ->
         with {:ok, path_hmac} <- decode_b64(e["old_path_hmac"]),
              {:ok, basename_hmac} <- decode_b64(e["old_basename_hmac"]) do
-          entry = %{kind: kind_from(e["target_kind"]), id: e["target_id"]}
+          entry = %{kind: kind_from(e["target_kind"]), id: e["target_id"], args: e}
           {[Map.merge(entry, %{path_hmac: path_hmac, basename_hmac: basename_hmac}) | good], bad}
         else
           {:discard, :invalid_hmac_base64} -> {good, [e["target_id"] | bad]}
@@ -622,25 +943,62 @@ defmodule Engram.Workers.RewriteNoteLinks do
 
   defp args_old_path(_user, _args), do: {:discard, :old_path_unrecoverable}
 
-  # The target as `source_id` may take it: how many of its links are old enough
-  # for this rename (`:older_links`), and how many if the name stayed free
+  # The target with `:ages`, what `source_id` lets it take, from the note's
+  # `Rewriter.older_links/1`: how many of its links are old enough for this
+  # rename (`:older_links`), and how many if the name stayed free
   # (`:free_links`). Neither counts links older than an earlier rename of the
   # same path that still waits (`since`).
-  defp aged(target, source_id, older, args, since, taken) do
+  defp aged(target, source_id, args, since, taken) do
     case renamed_at(args) do
       nil ->
         target
 
       until ->
-        times = Map.get(older, {source_id, target.old_basename_hmac}, %{})
+        Map.put(target, :ages, fn target, older ->
+          times = Map.get(older, {source_id, target.old_basename_hmac}, %{})
 
-        Map.merge(target, %{
-          older_links: counts(times, &(not before?(&1, since) and before?(&1, until))),
-          free_links: counts(times, &(not before?(&1, since))),
-          taken_since: fn -> MapSet.member?(taken.(), target.id) end,
-          source_note_id: source_id
-        })
+          target
+          |> Map.merge(%{
+            older_links: counts(times, &(not before?(&1, since) and before?(&1, until))),
+            free_links: counts(times, &(not before?(&1, since))),
+            taken_since: fn -> MapSet.member?(taken.(), target.id) end,
+            source_note_id: source_id
+          })
+          |> Map.merge(past_meaning(target, times, until))
+        end)
     end
+  end
+
+  # A link written after the rename is not judged by the vault before it.
+  defp past_meaning(%{history: history}, times, until) do
+    %{
+      written: Map.new(times, fn {spelling, at} -> {spelling, Enum.uniq(at)} end),
+      meant: fn target, written ->
+        if before?(written, until), do: history.(target, written), else: :unknown
+      end
+    }
+  end
+
+  defp past_meaning(_target, _times, _until), do: %{}
+
+  # `targets` with the note's link times as they are now: another node's job may
+  # have written this note since the page was read. One probe of `note_links` by
+  # source note.
+  defp with_ages(user, vault, source_id, targets) do
+    hmacs = for %{ages: _} = t <- targets, uniq: true, do: t.old_basename_hmac
+
+    older =
+      if hmacs == [],
+        do: %{},
+        else:
+          user
+          |> Rewriter.linked_basenames(vault, [source_id], hmacs)
+          |> Rewriter.older_links()
+
+    Enum.map(targets, fn
+      %{ages: ages} = target -> ages.(target, older)
+      target -> target
+    end)
   end
 
   defp counts(times, fun),
@@ -704,24 +1062,7 @@ defmodule Engram.Workers.RewriteNoteLinks do
   # jobs (in `states`, if given) whose `key` is in `values`: a single job's args, or each of a
   # folder chain's targets.
   defp rewrite_entries(vault_id, key, values, states \\ nil) do
-    from(j in Oban.Job,
-      cross_lateral_join:
-        e in fragment(
-          "jsonb_array_elements(COALESCE(? -> 'targets', jsonb_build_array(?)))",
-          j.args,
-          j.args
-        ),
-      on: true,
-      # `oban_jobs_args_index` (GIN). The key is this worker's own, so the
-      # read is this vault's rewrite jobs and no other job's.
-      where: fragment("? @> ?", j.args, ^%{@vault_key => vault_id}),
-      where:
-        fragment(
-          "? ->> ? = ANY(?)",
-          e.value,
-          type(^key, :string),
-          type(^values, {:array, :string})
-        ),
+    from([j, e] in entries_query(vault_id, key, values),
       select:
         {fragment("? ->> ?", e.value, type(^key, :string)),
          fragment("? ->> 'target_id'", e.value), fragment("? ->> 'renamed_at'", j.args),
@@ -732,6 +1073,33 @@ defmodule Engram.Workers.RewriteNoteLinks do
     |> Enum.map(fn {value, id, iso, inserted_at} ->
       {value, id, renamed_at(%{"renamed_at" => iso}) || inserted_at}
     end)
+  end
+
+  defp entries_query(vault_id, key, values) do
+    from([_j, e] in vault_entries(vault_id),
+      where:
+        fragment(
+          "? ->> ? = ANY(?)",
+          e.value,
+          type(^key, :string),
+          type(^values, {:array, :string})
+        )
+    )
+  end
+
+  defp vault_entries(vault_id) do
+    from(j in Oban.Job,
+      cross_lateral_join:
+        e in fragment(
+          "jsonb_array_elements(COALESCE(? -> 'targets', jsonb_build_array(?)))",
+          j.args,
+          j.args
+        ),
+      on: true,
+      # `oban_jobs_args_index` (GIN). The key is this worker's own, so the
+      # read is this vault's rewrite jobs and no other job's.
+      where: fragment("? @> ?", j.args, ^%{@vault_key => vault_id})
+    )
   end
 
   # Cast to text so no `state` index competes with the args one.
@@ -759,12 +1127,13 @@ defmodule Engram.Workers.RewriteNoteLinks do
     end
   end
 
-  # `{source_id, target_or_targets}` pairs: each linking note is written once.
+  # `{source_id, targets}` pairs: each linking note is written once.
   defp rewrite_each(user, vault, pairs) do
-    Enum.each(pairs, fn {source_id, target} ->
+    Enum.each(pairs, fn {source_id, targets} ->
       result =
         try do
-          Rewriter.rewrite_source_note(user, vault, source_id, target)
+          targets = with_ages(user, vault, source_id, targets)
+          Rewriter.rewrite_source_note(user, vault, source_id, targets)
         rescue
           # Every note after this one is refused too: the job runs again.
           e in Engram.Crypto.RotationInProgressError -> reraise e, __STACKTRACE__
@@ -782,7 +1151,7 @@ defmodule Engram.Workers.RewriteNoteLinks do
             "link rewrite failed for source note",
             Metadata.with_category(:warning, :sync,
               note_id: source_id,
-              target_id: if(is_map(target), do: target.id),
+              target_id: if(match?([_], targets), do: hd(targets).id),
               # Full error_kind detail (exception module etc.) — logs are
               # not cardinality-bound the way the metric label below is.
               reason: inspect(Engram.Telemetry.error_kind(reason))

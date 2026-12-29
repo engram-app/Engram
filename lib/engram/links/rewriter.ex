@@ -179,7 +179,7 @@ defmodule Engram.Links.Rewriter do
     # that is what gets spliced: a markdown occurrence is percent-encoded here.
     winners =
       for occ <- occurrences,
-          names?(occ, target, candidates),
+          names?(occ, user, target, candidates),
           replacement = replacement_target(occ, target),
           occ.target_raw != replacement,
           do: Map.put(occ, :replacement, replacement)
@@ -194,17 +194,54 @@ defmodule Engram.Links.Rewriter do
         new: occ.replacement,
         field: Map.get(occ, :field),
         property?: PropertyLinks.property?(occ),
-        respelled: {PropertyLinks.property?(occ), occ.target, decoded(occ.form, occ.replacement)}
+        respelled:
+          {PropertyLinks.property?(occ), occ.target, decoded(occ.form, occ.replacement),
+           Map.get(target, :name_left_at)}
       }
     end)
   end
 
   # A file card holds the whole path, so it names the file at that path alone;
-  # any other link goes through name resolution.
-  defp names?(%{form: :file, target: file}, target, _candidates), do: file == target.old_path
+  # any other link goes through name resolution: among the rows as they were when
+  # it was written, where the renames since tell, else as they are now.
+  defp names?(%{form: :file, target: file}, _user, target, _candidates),
+    do: file == target.old_path
 
-  defp names?(occ, target, candidates),
+  defp names?(occ, user, target, candidates) do
+    case meant(occ, user, target) do
+      {:ok, id} -> id == target.id
+      {:mixed, id} -> id == target.id and names_now?(occ, target, candidates)
+      :unknown -> names_now?(occ, target, candidates)
+    end
+  end
+
+  defp names_now?(occ, target, candidates),
     do: Links.pre_rename_winner?(occ.target, target.old_path, target.id, candidates)
+
+  # `:meant` and `:written` (the times of each spelling's copies) come from a
+  # rename job, for a name that other rows were renamed from or to. Copies that
+  # meant different rows cannot be told apart: only the row of the oldest may
+  # take them, and only if the paths of today say so too.
+  defp meant(occ, user, %{meant: meant, written: written}) do
+    {property?, _key} = spelling = spelling(occ, user)
+
+    (Map.get(written, spelling, []) ++ Map.get(written, {property?, nil}, []))
+    |> Enum.sort(DateTime)
+    |> Enum.map(&meant.(occ.target, &1))
+    |> Enum.uniq()
+    |> case do
+      [{:ok, id}] -> {:ok, id}
+      [{:ok, id}, {:ok, _} | _] -> {:mixed, id}
+      _ -> :unknown
+    end
+  end
+
+  defp meant(_occ, _user, _target), do: :unknown
+
+  defp spelling(link, user) do
+    {:ok, filter_key} = Crypto.dek_filter_key(user)
+    {PropertyLinks.property?(link), Links.target_key_hmac(filter_key, link.target)}
+  end
 
   # A rename job changes the links older than its rename. Newer ones too while
   # nobody has taken the old name since (a note typed offline that arrives
@@ -244,13 +281,8 @@ defmodule Engram.Links.Rewriter do
 
   # A rename job's target carries the note's `:older_links`; without it (a
   # direct walk) every occurrence is eligible.
-  defp older_only(occurrences, user, %{older_links: older}) do
-    {:ok, filter_key} = Crypto.dek_filter_key(user)
-
-    LinkAge.older_only(occurrences, older, fn link ->
-      {PropertyLinks.property?(link), Links.target_key_hmac(filter_key, link.target)}
-    end)
-  end
+  defp older_only(occurrences, user, %{older_links: older}),
+    do: LinkAge.older_only(occurrences, older, &spelling(&1, user))
 
   defp older_only(occurrences, _user, _target), do: occurrences
 
@@ -472,6 +504,25 @@ defmodule Engram.Links.Rewriter do
           acc
       end
     end)
+  end
+
+  @doc "`%{id => time}`: when each of `rows` (`%{id:, kind:}`) was created, one read per kind."
+  @spec created_at(map(), map(), [map()]) :: %{binary() => DateTime.t()}
+  def created_at(user, vault, rows) do
+    rows
+    |> Enum.group_by(& &1.kind, & &1.id)
+    |> Enum.flat_map(fn {kind, ids} ->
+      schema = if kind == :note, do: Note, else: Attachment
+
+      scoped_rows(
+        user,
+        from(r in schema,
+          where: r.id in ^Enum.uniq(ids) and r.user_id == ^user.id and r.vault_id == ^vault.id,
+          select: {r.id, type(r.created_at, :utc_datetime_usec)}
+        )
+      )
+    end)
+    |> Map.new()
   end
 
   defp tombstones_query(user, vault, :note, hmacs) do
