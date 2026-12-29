@@ -472,7 +472,7 @@ defmodule Engram.Workers.RewriteNoteLinks do
 
       taken = taken_once(user, vault, [target], args)
       pairs = Enum.map(ids, &{&1, [aged(target, &1, args, since, taken)]})
-      rewrite_each(user, vault, settle_left_names(user, vault, pairs, [args], started))
+      _failed = rewrite_each(user, vault, settle_left_names(user, vault, pairs, [args], started))
 
       continue(args, ids, batch_size)
     end
