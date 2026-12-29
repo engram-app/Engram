@@ -406,6 +406,19 @@ defmodule Engram.Attachments.RemoteImportTest do
       assert [%{"status" => "folders_cap_reached"}] = RemoteImport.status(user, vault, link)
     end
 
+    test "full storage met at the seal is reported as one", %{user: user, vault: vault} do
+      port = host(%{"/big" => ok(random_text(12 * @mib))})
+      link = start!(user, vault, [file("big", "big.csv")])
+      assert :ok = run(link, port)
+
+      assert [job] = all_enqueued(worker: SealAttachment)
+      insert(:user_limit_override, user: user, key: "attachment_bytes_cap", value: %{"v" => 1})
+      Engram.Billing.OverrideCache.evict(user.id)
+      assert :ok = perform_job(SealAttachment, job.args)
+
+      assert [%{"status" => "storage_cap_reached"}] = RemoteImport.status(user, vault, link)
+    end
+
     test "a large file sent without a Content-Length is counted, then staged",
          %{user: user, vault: vault} do
       body = random_text(12 * @mib)
