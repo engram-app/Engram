@@ -1836,18 +1836,19 @@ defmodule Engram.Attachments do
   defp do_move_attachment(user, vault, old_path, new_path) do
     old_path = PathSanitizer.sanitize(old_path)
     new_path = PathSanitizer.sanitize(new_path)
-    user = fresh_user(user)
 
-    settled(user, vault, [old_path, new_path], fn ->
-      move_settled(user, vault, old_path, new_path)
-    end)
+    # Before the transaction: creating or loading the DEK can call KMS.
+    with {:ok, user} <- Crypto.ensure_dek_loaded(user) do
+      settled(user, vault, [old_path, new_path], fn ->
+        move_settled(user, vault, old_path, new_path)
+      end)
+    end
   end
 
   defp move_settled(user, vault, old_path, new_path) do
     now = DateTime.utc_now(:second)
 
-    with {:ok, user} <- Crypto.ensure_user_dek(user),
-         {:ok, dek} <- Crypto.get_dek(user),
+    with {:ok, dek} <- Crypto.get_dek(user),
          {:ok, filter_key} <- Crypto.dek_filter_key(user) do
       old_hmac = Crypto.hmac_field(filter_key, old_path)
       new_hmac = Crypto.hmac_field(filter_key, new_path)
@@ -3868,16 +3869,13 @@ defmodule Engram.Attachments do
   @doc """
   `precheck_folder/3` before the body is read, for a path as the client sent
   it. Pass `folder_checked: true` to the upsert that follows, which then does
-  not ask twice; the commit still decides under the vault lock.
+  not ask twice; the commit still decides under the vault lock. The caller has
+  run `Crypto.ensure_dek_loaded/1`.
   """
   @spec check_folder_cap(map(), map(), String.t()) ::
           :ok | {:error, {:folders_cap_reached, non_neg_integer(), non_neg_integer()}}
-  def check_folder_cap(user, vault, path) do
-    case Crypto.ensure_user_dek(user) do
-      {:ok, user} -> precheck_folder(user, vault, PathSanitizer.sanitize(path))
-      _ -> :ok
-    end
-  end
+  def check_folder_cap(user, vault, path),
+    do: precheck_folder(user, vault, PathSanitizer.sanitize(path))
 
   # A key error stands the early check down rather than guessing "no file to
   # net out", which is the stricter answer.

@@ -10,6 +10,7 @@ defmodule EngramWeb.AttachmentsController do
   alias Engram.Attachments
   alias Engram.Attachments.Format
   alias Engram.Billing
+  alias Engram.Crypto
   alias Engram.FileTime
   alias Engram.Links
   alias Engram.Notes.PathSanitizer
@@ -173,6 +174,9 @@ defmodule EngramWeb.AttachmentsController do
 
     with {:ok, mtime} <- parse_mtime(params["mtime"]),
          :ok <- check_declared_length(conn, limit),
+         # Once, here: a KMS stall is answered before the body is read, and
+         # the checks and the upsert below never ask KMS again.
+         {:ok, user} <- Crypto.ensure_dek_loaded(user),
          :ok <- check_declared_quota(conn, user, vault, params["path"]),
          :ok <- Attachments.check_folder_cap(user, vault, params["path"]) do
       params = params |> Map.put("mtime", mtime) |> Map.put(:folder_checked, true)
@@ -191,6 +195,10 @@ defmodule EngramWeb.AttachmentsController do
 
       {:error, {:folders_cap_reached, _, _} = reason} ->
         EngramWeb.AttachmentRefusal.send_refusal(conn, reason)
+
+      # A DEK that could not be loaded or created.
+      {:error, _reason} = error ->
+        error
     end
   end
 

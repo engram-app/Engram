@@ -24,6 +24,10 @@ defmodule EngramWeb.KmsFirstWriteTest do
   alias Engram.Repo
   alias Engram.Vaults.Vault
 
+  require Record
+  @fields Record.extract(:span, from_lib: "opentelemetry/include/otel_span.hrl")
+  Record.defrecordp(:span, @fields)
+
   @endpoint EngramWeb.Endpoint
 
   @temporary [:throttled, :network_error]
@@ -231,6 +235,35 @@ defmodule EngramWeb.KmsFirstWriteTest do
 
     kms_works()
     refute tool_text(call_tool(conn, "write_note", args)) =~ "Error"
+  end
+
+  test "POST /attachments/rename with no key yet", %{conn: conn, user: user} do
+    body = %{old_path: "a.png", new_path: "b.png"}
+    assert_one_rule(user, fn -> post(conn, "/api/attachments/rename", body) end, 404)
+  end
+
+  test "a raw upload asks KMS once, before its body is read", %{conn: conn, user: user} do
+    test_pid = self()
+    :application.set_env(:opentelemetry, :traces_exporter, {:otel_exporter_pid, test_pid})
+    :otel_simple_processor.set_exporter(:otel_exporter_pid, test_pid)
+    conn = put_req_header(conn, "content-type", "application/octet-stream")
+    upload = fn -> post(conn, "/api/attachments?path=A/a.png&mtime=1709234567", "png") end
+
+    stub_wrap(fn _dek ->
+      send(test_pid, :kms_asked)
+      {:error, :network_error}
+    end)
+
+    assert json_response(upload.(), 503) == %{"error" => "dek_unavailable"}
+    assert_received :kms_asked
+    refute_received :kms_asked
+    assert_nothing_written(user)
+
+    # One body read across both requests: the one that worked.
+    kms_works()
+    assert json_response(upload.(), 200)
+    assert_receive {:span, span(name: "http.request.body_read")}, 2_000
+    refute_receive {:span, span(name: "http.request.body_read")}, 200
   end
 
   # The socket's own retryable answers, which released clients already retry.
