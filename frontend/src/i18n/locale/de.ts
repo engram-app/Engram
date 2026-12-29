@@ -1434,6 +1434,17 @@ export default {
 	"Deleted {date}": "Gelöscht {date}",
 	"Less than 1 day left": "Weniger als 1 Tag",
 	"Restore {name}": "Wiederherstellen von {name}",
+	"Delete {name} forever": "{name} für immer löschen",
+	"Delete forever": "Für immer löschen",
+	"Delete {name} forever?": "{name} wirklich für immer löschen?",
+	"It will be erased, and you can't restore it after this. Backups can still hold a copy for up to 90 days.":
+		"Es wird gelöscht, und du kannst es danach nicht wiederherstellen. Backups können noch eine Kopie für bis zu 90 Tage enthalten.",
+	"Empty trash": "Papierkorb leeren",
+	"Empty the trash?": "Papierkorb wirklich leeren?",
+	"All deleted notes and files in this vault will be erased, and you can't restore them after this. Backups can still hold copies for up to 90 days.":
+		"Alle gelöschten Notizen und Dateien in dieser Vault werden gelöscht, und du kannst sie danach nicht wiederherstellen. Backups können noch Kopien für bis zu 90 Tage enthalten.",
+	"Emptying the trash. This can take a few minutes.":
+		"Papierkorb wird geleert. Das kann ein paar Minuten dauern.",
 	"There are no deleted items.": "Es gibt keine gelöschten Elemente.",
 	"Couldn't load the deleted items.": "Gelöschte Elemente konnten nicht geladen werden.",
 	"Show more": "Mehr anzeigen",
@@ -1442,9 +1453,17 @@ export default {
 	"It was in the trash too long and can't be restored.":
 		"Es war zu lange im Papierkorb und kann nicht wiederhergestellt werden.",
 	"This item is not in the trash.": "Dieser Eintrag ist nicht im Papierkorb.",
-	"Couldn't restore {name}": "Konnte {name} nicht wiederherstellen",
+	"It is still in the trash. Try again in a moment.":
+		"Es befindet sich noch im Papierkorb. Versuche es später noch einmal.",
 	"Try again in a moment.": "Versuche es in einem Moment noch einmal.",
 	"Restored {name}": "{name} erfolgreich wiederhergestellt",
+	"Couldn't restore {name}": "Konnte {name} nicht wiederherstellen",
+	"Deleted {name} forever": "{name} für immer gelöscht",
+	"Couldn't delete {name}": "{name} konnte nicht gelöscht werden",
+	"Couldn't empty the trash": "Papierkorb konnte nicht geleert werden",
+	"Some items are still in it. Try again in a moment.":
+		"Einige Elemente sind noch vorhanden. Versuche es später noch einmal.",
+	"Emptied the trash": "Papierkorb geleert",
 	"{count} days left": { one: "{count} Tag verbleibend", other: "{count} Tage verbleibend" },
 	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
 		one: "Gelöschte Notizen bleiben hier {count} Tag. Anhänge können früher gelöscht werden.",

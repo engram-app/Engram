@@ -177,6 +177,13 @@ defmodule Engram.Jobs do
       period: :infinity,
       states: [:available, :scheduled, :executing, :retryable, :discarded]
     ],
+    # A second press in the same second joins the first. Later presses are jobs
+    # of their own: each has its own cutoff, and a run that finds nothing is cheap.
+    Engram.Workers.EmptyTrash => [
+      keys: [:vault_id, :before],
+      period: :infinity,
+      states: :incomplete
+    ],
     # One trim chain: each run schedules the next 5 min out, the hourly cron
     # restarts a lost one.
     Engram.Workers.TrimKeywordFeed => [period: 240, states: [:available, :scheduled]],
@@ -855,19 +862,34 @@ defmodule Engram.Jobs do
 
   @doc """
   The vault's `worker` jobs that are pending or running, as `%{id, state,
-  args}`, oldest first. `@>` so the GIN `oban_jobs_args_index` serves it.
+  args}`, oldest first.
   """
   @spec unfinished_for_vault(module(), String.t()) ::
           [%{id: pos_integer(), state: String.t(), args: map()}]
   def unfinished_for_vault(worker, vault_id) do
     Repo.all(
-      from(j in Oban.Job,
-        where: j.worker == ^inspect(worker),
+      from(j in for_vault(worker, vault_id),
         where: j.state in ^["executing" | @pending_states],
-        where: fragment("? @> ?", j.args, ^%{vault_id: vault_id}),
         order_by: [asc: j.id],
         select: map(j, [:id, :state, :args])
       )
+    )
+  end
+
+  @doc "The state of the vault's newest `worker` job, nil when there is none."
+  @spec last_state_for_vault(module(), String.t()) :: String.t() | nil
+  def last_state_for_vault(worker, vault_id) do
+    # No LIMIT: it can make the planner walk every job by id instead.
+    from(j in for_vault(worker, vault_id), order_by: j.id, select: j.state)
+    |> Repo.all()
+    |> List.last()
+  end
+
+  # `@>` so the GIN `oban_jobs_args_index` serves it.
+  defp for_vault(worker, vault_id) do
+    from(j in Oban.Job,
+      where: j.worker == ^inspect(worker),
+      where: fragment("? @> ?", j.args, ^%{vault_id: vault_id})
     )
   end
 

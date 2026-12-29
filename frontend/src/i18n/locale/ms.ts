@@ -1396,6 +1396,17 @@ export default {
 	"Deleted {date}": "Dihapuskan {date}",
 	"Less than 1 day left": "Kurang daripada 1 hari lagi",
 	"Restore {name}": "Pulihkan {name}",
+	"Delete {name} forever": "Padam {name} secara kekal",
+	"Delete forever": "Padam secara kekal",
+	"Delete {name} forever?": "Padam {name} secara kekal?",
+	"It will be erased, and you can't restore it after this. Backups can still hold a copy for up to 90 days.":
+		"Ia akan dipadam, dan anda tidak boleh memulihkannya selepas ini. Sandaran masih boleh menyimpan salinan selama sehingga 90 hari.",
+	"Empty trash": "Kosongkan tong sampah",
+	"Empty the trash?": "Kosongkan tong sampah?",
+	"All deleted notes and files in this vault will be erased, and you can't restore them after this. Backups can still hold copies for up to 90 days.":
+		"Semua nota dan fail yang dipadam dalam peti nota ini akan dihapus, dan anda tidak boleh memulihkannya selepas ini. Sandaran masih boleh menyimpan salinan selama sehingga 90 hari.",
+	"Emptying the trash. This can take a few minutes.":
+		"Mengosongkan tong sampah. Ini mungkin mengambil beberapa minit.",
 	"There are no deleted items.": "Tiada item yang dipadamkan.",
 	"Couldn't load the deleted items.": "Tidak dapat memuatkan item yang dipadam.",
 	"Show more": "Tunjukkan lebih banyak",
@@ -1404,9 +1415,17 @@ export default {
 	"It was in the trash too long and can't be restored.":
 		"Ia sudah lama berada dalam tong sampah dan tidak dapat dipulihkan.",
 	"This item is not in the trash.": "Item ini tidak berada dalam tong sampah.",
-	"Couldn't restore {name}": "Tidak dapat memulihkan {name}",
+	"It is still in the trash. Try again in a moment.":
+		"Ia masih berada dalam tong sampah. Cuba lagi sebentar.",
 	"Try again in a moment.": "Cuba lagi sebentar.",
 	"Restored {name}": "Telah dipulihkan {name}",
+	"Couldn't restore {name}": "Tidak dapat memulihkan {name}",
+	"Deleted {name} forever": "Telah padam {name} secara kekal",
+	"Couldn't delete {name}": "Tidak dapat padam {name}",
+	"Couldn't empty the trash": "Tidak dapat mengosongkan tong sampah",
+	"Some items are still in it. Try again in a moment.":
+		"Sesetengah item masih ada di dalamnya. Cuba lagi sebentar.",
+	"Emptied the trash": "Kosongkan tong sampah",
 	"{count} days left": { other: "{count} hari lagi" },
 	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
 		other:

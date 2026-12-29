@@ -1501,6 +1501,17 @@ export default {
 	"Deleted {date}": "Видалено {date}",
 	"Less than 1 day left": "Залишилося менше доби",
 	"Restore {name}": "Відновити {name}",
+	"Delete {name} forever": "Видалити {name} назавжди",
+	"Delete forever": "Видалити назавжди",
+	"Delete {name} forever?": "Видалити {name} назавжди?",
+	"It will be erased, and you can't restore it after this. Backups can still hold a copy for up to 90 days.":
+		"Це буде видалено, і ви не зможете відновити це після цього. Резервні копії можуть зберігати копію до 90 днів.",
+	"Empty trash": "Очистити кошик",
+	"Empty the trash?": "Очистити кошик?",
+	"All deleted notes and files in this vault will be erased, and you can't restore them after this. Backups can still hold copies for up to 90 days.":
+		"Усі видалені замітки та файли в цьому сховищі будуть видалені, і ви не зможете їх відновити після цього. Резервні копії можуть зберігати копії до 90 днів.",
+	"Emptying the trash. This can take a few minutes.":
+		"Очищення кошика. Це може зайняти кілька хвилин.",
 	"There are no deleted items.": "Видалених елементів немає.",
 	"Couldn't load the deleted items.": "Не вдалося завантажити видалені елементи.",
 	"Show more": "Показати більше",
@@ -1509,9 +1520,17 @@ export default {
 	"It was in the trash too long and can't be restored.":
 		"Вона була у кошику занадто довго і не може бути відновлена.",
 	"This item is not in the trash.": "Цей елемент немає в кошику.",
-	"Couldn't restore {name}": "Не вдалося відновити {name}",
+	"It is still in the trash. Try again in a moment.":
+		"Це все ще в кошику. Спробуйте ще раз через деякий час.",
 	"Try again in a moment.": "Спробуйте ще раз через деякий час.",
 	"Restored {name}": "Відновлено {name}",
+	"Couldn't restore {name}": "Не вдалося відновити {name}",
+	"Deleted {name} forever": "Видалено {name} назавжди",
+	"Couldn't delete {name}": "Не вдалося видалити {name}",
+	"Couldn't empty the trash": "Не вдалося очистити кошик",
+	"Some items are still in it. Try again in a moment.":
+		"Деякі елементи все ще там. Спробуйте ще раз через деякий час.",
+	"Emptied the trash": "Кошик очищено",
 	"{count} days left": {
 		one: "{count} день залишився",
 		few: "{count} дні залишилося",

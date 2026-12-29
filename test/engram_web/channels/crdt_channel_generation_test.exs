@@ -31,7 +31,7 @@ defmodule EngramWeb.CrdtChannelGenerationTest do
     {:ok, note} =
       Notes.upsert_note(user, vault, %{"path" => @path, "content" => @body}, actor: "api")
 
-    old_state = bloat!(user, note)
+    old_state = Engram.Fixtures.bloat_crdt_state!(user, note)
 
     assert {:ok, %{generation: 1}} =
              CrdtCompaction.compact(user, note.id,
@@ -51,26 +51,6 @@ defmodule EngramWeb.CrdtChannelGenerationTest do
     Sandbox.allow(Repo, self(), socket.channel_pid)
 
     %{socket: socket, user: user, vault: vault, note: note, old_state: old_state}
-  end
-
-  defp bloat!(user, note) do
-    {:ok, state} = Crypto.decrypt_crdt_state(Engram.Fixtures.raw_note!(note.id), user)
-    opts = CrdtBridge.merge_opts(@path)
-
-    bloated =
-      Enum.reduce(1..60, state, fn _, acc ->
-        {:ok, doc} = CrdtBridge.doc_from_state(acc)
-        {:ok, _} = CrdtBridge.merge_plaintext_into_doc(doc, @body <> "x", opts)
-        {:ok, _} = CrdtBridge.merge_plaintext_into_doc(doc, @body, opts)
-        {:ok, next} = Yex.encode_state_as_update(doc)
-        next
-      end)
-
-    {:ok, {ct, nonce}} = Crypto.encrypt_crdt_state(bloated, user, note.id)
-
-    Engram.Fixtures.write_note_body!(note.id, crdt_state_ciphertext: ct, crdt_state_nonce: nonce)
-
-    bloated
   end
 
   defp stored_text(user, note_id) do

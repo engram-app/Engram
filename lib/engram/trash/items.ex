@@ -36,7 +36,9 @@ defmodule Engram.Trash.Items do
 
   @doc """
   One page (`opts`: `Pager.opts/2`), its `next_cursor`, and `retention_days`:
-  the days a delete stays restorable on this user's plan.
+  the days a delete stays restorable on this user's plan, and `emptying`: an
+  "Empty trash" is still at work on this vault, `empty_failed`: the last one
+  gave up (`Engram.Trash.Erase`).
 
   `{:error, :invalid_cursor}`, or `Crypto.key_ready/1`'s error: a key that
   will not load is an outage, not a page of damaged rows.
@@ -46,7 +48,9 @@ defmodule Engram.Trash.Items do
            %{
              items: [item()],
              next_cursor: String.t() | nil,
-             retention_days: pos_integer()
+             retention_days: pos_integer(),
+             emptying: boolean(),
+             empty_failed: boolean()
            }}
           | {:error, term()}
   def list(user, vault, opts \\ []) do
@@ -57,6 +61,10 @@ defmodule Engram.Trash.Items do
 
     with {:ok, after_key} <- Pager.decode(scope, opts[:cursor]),
          :ok <- Crypto.key_ready(user) do
+      # Before the rows: read after them, a run ending in between would say
+      # "finished" beside items it erased.
+      emptying = Trash.Erase.emptying?(vault)
+      empty_failed = not emptying and Trash.Erase.empty_failed?(vault)
       now = DateTime.utc_now()
       days = Billing.trash_retention_days(user)
       switch_at = Trash.switch_at()
@@ -92,7 +100,14 @@ defmodule Engram.Trash.Items do
           }
         end
 
-      {:ok, %{items: items, next_cursor: next_cursor, retention_days: days}}
+      {:ok,
+       %{
+         items: items,
+         next_cursor: next_cursor,
+         retention_days: days,
+         emptying: emptying,
+         empty_failed: empty_failed
+       }}
     end
   end
 

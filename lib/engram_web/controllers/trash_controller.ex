@@ -5,12 +5,22 @@ defmodule EngramWeb.TrashController do
   action_fallback EngramWeb.FallbackController
 
   alias Engram.{Folders, Pager}
-  alias Engram.Trash.Items
+  alias Engram.Trash.{Erase, Items}
   alias EngramWeb.LimitResponse
   alias EngramWeb.Schemas
 
   # Why a restore is refused while the item stays in the trash.
   @conflicts [:path_taken, :note_path, :conflict, :changed]
+
+  @item [
+    kind: [
+      in: :path,
+      schema: %OpenApiSpex.Schema{type: :string, enum: ["note", "attachment"]},
+      required: true,
+      description: "The item's `kind`"
+    ],
+    id: [in: :path, type: :string, required: true, description: "The item's `id`"]
+  ]
 
   operation(:index,
     operation_id: "trash",
@@ -44,15 +54,7 @@ defmodule EngramWeb.TrashController do
       "Puts one deleted item back where it was, recreating its folder when that is gone. " <>
         "Nothing is overwritten: 409 `path_taken` when something else now has its path.",
     tags: ["Trash"],
-    parameters: [
-      kind: [
-        in: :path,
-        schema: %OpenApiSpex.Schema{type: :string, enum: ["note", "attachment"]},
-        required: true,
-        description: "The item's `kind`"
-      ],
-      id: [in: :path, type: :string, required: true, description: "The item's `id`"]
-    ],
+    parameters: @item,
     responses: [
       ok: {"Restored", "application/json", Schemas.TrashRestoreResponse},
       payment_required: {"Plan limit reached", "application/json", Schemas.LimitError},
@@ -83,6 +85,58 @@ defmodule EngramWeb.TrashController do
       {:error, :unreadable} -> error(conn, 422, :unreadable)
       {:error, reason} when reason in @conflicts -> error(conn, 409, reason)
       {:error, _reason} = err -> err
+    end
+  end
+
+  operation(:delete,
+    operation_id: "trash-delete-forever",
+    summary: "Erase a deleted note or attachment for good",
+    description:
+      "Erases one item that is in the trash: its content, older versions, search data and " <>
+        "stored file. It cannot be restored afterwards. Backups hold it for up to 90 days. " <>
+        "Web app sessions only.",
+    tags: ["Trash"],
+    parameters: @item,
+    responses: [
+      no_content: "Erased",
+      forbidden: {"Not a web app session", "application/json", Schemas.MessageError},
+      not_found: {"No such deleted item", "application/json", Schemas.MessageError},
+      service_unavailable:
+        {"`not_erased`: the item is still in the trash, try again", "application/json",
+         Schemas.MessageError}
+    ]
+  )
+
+  def delete(conn, %{"kind" => kind, "id" => id}) do
+    with {:ok, kind} <- kind(kind),
+         {:ok, id} <- Ecto.UUID.cast(id),
+         :ok <- Erase.item(conn.assigns.current_user, conn.assigns.current_vault, kind, id) do
+      send_resp(conn, 204, "")
+    else
+      :error -> error(conn, 404, :not_found)
+      {:error, :not_found} -> error(conn, 404, :not_found)
+      {:error, :not_erased} -> error(conn, 503, :not_erased)
+    end
+  end
+
+  operation(:empty,
+    operation_id: "trash-empty",
+    summary: "Erase everything in the trash for good",
+    description:
+      "Starts erasing every item deleted from the current vault before this moment, as " <>
+        "`trash-delete-forever` does for one. It runs in the background: `emptying` of the " <>
+        "trash list is true until it ends. Web app sessions only.",
+    tags: ["Trash"],
+    responses: [
+      accepted: {"Started", "application/json", Schemas.TrashEmptyResponse},
+      forbidden: {"Not a web app session", "application/json", Schemas.MessageError}
+    ]
+  )
+
+  def empty(conn, _params) do
+    with {:ok, before} <-
+           Erase.request_empty(conn.assigns.current_user, conn.assigns.current_vault) do
+      conn |> put_status(202) |> json(%{before: before})
     end
   end
 

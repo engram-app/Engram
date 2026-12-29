@@ -1402,6 +1402,17 @@ export default {
 	"Deleted {date}": "Silindi {date}",
 	"Less than 1 day left": "1 günden az kaldı",
 	"Restore {name}": "Geri yükle: {name}",
+	"Delete {name} forever": "{name} öğesini kalıcı olarak sil",
+	"Delete forever": "Kalıcı olarak sil",
+	"Delete {name} forever?": "{name} öğesini kalıcı olarak silmek istediğinizden emin misiniz?",
+	"It will be erased, and you can't restore it after this. Backups can still hold a copy for up to 90 days.":
+		"Bu silinir ve geri getirilemez. Yedeklemeler 90 güne kadar bir kopyasını saklayabilir.",
+	"Empty trash": "Çöpü boşalt",
+	"Empty the trash?": "Çöpü boşaltmak istediğinizden emin misiniz?",
+	"All deleted notes and files in this vault will be erased, and you can't restore them after this. Backups can still hold copies for up to 90 days.":
+		"Bu kasadaki tüm silinmiş notlar ve dosyalar silinecek ve geri getirilemeyecektir. Yedeklemeler hala 90 güne kadar bir kopyasını saklayabilir.",
+	"Emptying the trash. This can take a few minutes.":
+		"Çöp boşaltılıyor. Bu birkaç dakika sürebilir.",
 	"There are no deleted items.": "Silinmiş öğe bulunamadı.",
 	"Couldn't load the deleted items.": "Silinen öğeler yüklenemedi.",
 	"Show more": "Daha fazla göster",
@@ -1410,9 +1421,17 @@ export default {
 	"It was in the trash too long and can't be restored.":
 		"Çöp kutusunda çok uzun süre kaldığı için geri yüklenemiyor.",
 	"This item is not in the trash.": "Bu öğe çöp kutusunda değil.",
-	"Couldn't restore {name}": "{name} geri yüklenemedi",
+	"It is still in the trash. Try again in a moment.":
+		"Hala çöp kutusunda. Lütfen birazdan tekrar deneyin.",
 	"Try again in a moment.": "Lütfen birazdan tekrar deneyin.",
 	"Restored {name}": "{name} geri yüklendi",
+	"Couldn't restore {name}": "{name} geri yüklenemedi",
+	"Deleted {name} forever": "{name} öğesi kalıcı olarak silindi",
+	"Couldn't delete {name}": "{name} silinemedi",
+	"Couldn't empty the trash": "Çöp boşaltılamadı",
+	"Some items are still in it. Try again in a moment.":
+		"Bazı öğeler hala içinde. Lütfen birazdan tekrar deneyin.",
+	"Emptied the trash": "Geri dönüşüm kutusu boşaltıldı",
 	"{count} days left": { one: "{count} gün kaldı", other: "{count} gün kaldı" },
 	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
 		one: "Silinen notlar burada {count} gün kalır. Ekler daha önce silinebilir.",

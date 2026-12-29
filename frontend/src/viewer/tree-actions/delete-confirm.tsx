@@ -1,11 +1,4 @@
-import { Button } from "@/components/ui/button";
-import {
-	Dialog,
-	DialogContent,
-	DialogDescription,
-	DialogFooter,
-	DialogTitle,
-} from "@/components/ui/dialog";
+import { ConfirmDialog } from "@/components/confirm-dialog";
 import { useT } from "@/i18n/locale-provider";
 
 type Node = { kind: "file"; path: string } | { kind: "folder"; path: string; childCount: number };
@@ -46,24 +39,14 @@ function restoreHint(nodes: Node[], t: ReturnType<typeof useT>["t"]): string | n
 
 export function DeleteConfirm({ nodes, onConfirm, onCancel }: Props) {
 	const { t, tn } = useT();
-	const hint = restoreHint(nodes, t);
 	return (
-		<Dialog open onOpenChange={(open) => !open && onCancel()}>
-			<DialogContent
-				showCloseButton={false}
-				{...(hint === null ? { "aria-describedby": undefined } : {})}
-			>
-				<DialogTitle className="text-sm">{buildMessage(nodes, { t, tn })}</DialogTitle>
-				{hint === null ? null : <DialogDescription className="text-xs">{hint}</DialogDescription>}
-				<DialogFooter>
-					<Button variant="outline" onClick={onCancel}>
-						{t("Cancel")}
-					</Button>
-					<Button variant="destructive" onClick={onConfirm}>
-						{t("Delete")}
-					</Button>
-				</DialogFooter>
-			</DialogContent>
-		</Dialog>
+		<ConfirmDialog
+			small
+			title={buildMessage(nodes, { t, tn })}
+			description={restoreHint(nodes, t)}
+			action={t("Delete")}
+			onConfirm={onConfirm}
+			onCancel={onCancel}
+		/>
 	);
 }

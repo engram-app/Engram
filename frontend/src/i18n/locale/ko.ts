@@ -1373,6 +1373,17 @@ export default {
 	"Deleted {date}": "삭제됨 {date}",
 	"Less than 1 day left": "1일 미만 남음",
 	"Restore {name}": "복구: {name}",
+	"Delete {name} forever": "{name}을(를) 영구 삭제",
+	"Delete forever": "영구 삭제",
+	"Delete {name} forever?": "{name}을(를) 영구 삭제하시겠습니까?",
+	"It will be erased, and you can't restore it after this. Backups can still hold a copy for up to 90 days.":
+		"삭제되며, 이후에는 복구할 수 없습니다. 백업은 최대 90일 동안 복사본을 보관할 수 있습니다.",
+	"Empty trash": "휴지통 비우기",
+	"Empty the trash?": "휴지통을 비우시겠습니까?",
+	"All deleted notes and files in this vault will be erased, and you can't restore them after this. Backups can still hold copies for up to 90 days.":
+		"이 보관함의 모든 삭제된 노트와 파일이 삭제되며, 이후에는 복구할 수 없습니다. 백업은 최대 90일 동안 복사본을 보관할 수 있습니다.",
+	"Emptying the trash. This can take a few minutes.":
+		"휴지통을 비우는 중입니다. 이 작업은 몇 분 정도 걸릴 수 있습니다.",
 	"There are no deleted items.": "삭제된 항목이 없습니다.",
 	"Couldn't load the deleted items.": "삭제된 항목을 불러오지 못했습니다.",
 	"Show more": "더 보기",
@@ -1381,9 +1392,17 @@ export default {
 	"It was in the trash too long and can't be restored.":
 		"휴지통에 너무 오래 있어 복구할 수 없습니다.",
 	"This item is not in the trash.": "이 항목은 휴지통에 없습니다.",
-	"Couldn't restore {name}": "{name} 복원을 실패했습니다",
+	"It is still in the trash. Try again in a moment.":
+		"아직 휴지통에 있습니다. 잠시 후 다시 시도해 주세요.",
 	"Try again in a moment.": "잠시 후 다시 시도해 주세요.",
 	"Restored {name}": "{name} 복원되었습니다",
+	"Couldn't restore {name}": "{name} 복원을 실패했습니다",
+	"Deleted {name} forever": "{name}을(를) 영구 삭제했습니다",
+	"Couldn't delete {name}": "{name}을(를) 삭제하지 못했습니다",
+	"Couldn't empty the trash": "휴지통을 비우지 못했습니다",
+	"Some items are still in it. Try again in a moment.":
+		"일부 항목이 아직 남아 있습니다. 잠시 후 다시 시도해 주세요.",
+	"Emptied the trash": "휴지통을 비웠습니다",
 	"{count} days left": { other: "{count}일 남았습니다" },
 	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
 		other:

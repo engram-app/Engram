@@ -1395,6 +1395,17 @@ export default {
 	"Deleted {date}": "削除済み {date}",
 	"Less than 1 day left": "残り1日未満",
 	"Restore {name}": "{name}を復元",
+	"Delete {name} forever": "{name} を完全に削除",
+	"Delete forever": "完全に削除",
+	"Delete {name} forever?": "{name} を完全に削除しますか？",
+	"It will be erased, and you can't restore it after this. Backups can still hold a copy for up to 90 days.":
+		"削除されます。その後は復元できません。バックアップには最大90日間コピーが残ります。",
+	"Empty trash": "ゴミ箱を空にする",
+	"Empty the trash?": "ゴミ箱を空にしますか？",
+	"All deleted notes and files in this vault will be erased, and you can't restore them after this. Backups can still hold copies for up to 90 days.":
+		"この保管庫内のすべての削除されたノートとファイルが削除され、その後は復元できません。バックアップには最大90日間コピーが残ります。",
+	"Emptying the trash. This can take a few minutes.":
+		"ゴミ箱を空いています。数分かかる場合があります。",
 	"There are no deleted items.": "削除された項目はありません。",
 	"Couldn't load the deleted items.": "削除された項目を読み込めませんでした。",
 	"Show more": "もっと表示",
@@ -1403,9 +1414,17 @@ export default {
 	"It was in the trash too long and can't be restored.":
 		"ゴミ箱に長期間入っていたため、復元できません。",
 	"This item is not in the trash.": "この項目はゴミ箱にありません。",
-	"Couldn't restore {name}": "{name} の復元に失敗しました",
+	"It is still in the trash. Try again in a moment.":
+		"まだゴミ箱にあります。しばらくしてから再度お試しください。",
 	"Try again in a moment.": "しばらくしてからもう一度お試しください。",
 	"Restored {name}": "{name} を復元しました",
+	"Couldn't restore {name}": "{name} の復元に失敗しました",
+	"Deleted {name} forever": "{name} を完全に削除しました",
+	"Couldn't delete {name}": "{name} の削除に失敗しました",
+	"Couldn't empty the trash": "ゴミ箱の空拭いに失敗しました",
+	"Some items are still in it. Try again in a moment.":
+		"一部の項目がまだ残っています。しばらくしてから再度お試しください。",
+	"Emptied the trash": "ゴミ箱を空にしました",
 	"{count} days left": { other: "残り{count}日" },
 	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
 		other:

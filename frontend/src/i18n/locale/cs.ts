@@ -1487,6 +1487,17 @@ export default {
 	"Deleted {date}": "Smazáno {date}",
 	"Less than 1 day left": "Zbývá méně než jeden den",
 	"Restore {name}": "Obnovit {name}",
+	"Delete {name} forever": "Smazat {name} nenávratně",
+	"Delete forever": "Smazat nenávratně",
+	"Delete {name} forever?": "Smazat {name} nenávratně?",
+	"It will be erased, and you can't restore it after this. Backups can still hold a copy for up to 90 days.":
+		"Bude smazána a po této akci ji nelze obnovit. Zálohy mohou stále obsahovat kopii až po dobu 90 dnů.",
+	"Empty trash": "Vyprázdnit koš",
+	"Empty the trash?": "Vyprázdnit koš?",
+	"All deleted notes and files in this vault will be erased, and you can't restore them after this. Backups can still hold copies for up to 90 days.":
+		"Všechny smazané poznámky a soubory v tomto trezoru budou smazány a po této akci je nelze obnovit. Zálohy mohou stále obsahovat kopie až po dobu 90 dnů.",
+	"Emptying the trash. This can take a few minutes.":
+		"Probíhá vyprázdňování koše. To může trvat několik minut.",
 	"There are no deleted items.": "Nejsou k dispozici žádné smazané položky.",
 	"Couldn't load the deleted items.": "Nepodařilo se načíst smazané položky.",
 	"Show more": "Zobrazit více",
@@ -1495,9 +1506,16 @@ export default {
 	"It was in the trash too long and can't be restored.":
 		"Byla příliš dlouho v koši a nelze ji obnovit.",
 	"This item is not in the trash.": "Tato položka není v koši.",
-	"Couldn't restore {name}": "Nelze obnovit {name}",
+	"It is still in the trash. Try again in a moment.": "Stále je v koši. Zkuste to znovu za chvíli.",
 	"Try again in a moment.": "Zkuste to znovu za chvíli.",
 	"Restored {name}": "Obnoveno {name}",
+	"Couldn't restore {name}": "Nelze obnovit {name}",
+	"Deleted {name} forever": "Smazáno {name} nenávratně",
+	"Couldn't delete {name}": "Nelze smazat {name}",
+	"Couldn't empty the trash": "Nelze vyprázdnit koš",
+	"Some items are still in it. Try again in a moment.":
+		"Některé položky jsou stále v něm. Zkuste to znovu za chvíli.",
+	"Emptied the trash": "Koš byl vyprázdněn",
 	"{count} days left": {
 		one: "{count} den zbývá",
 		few: "{count} dny zbývají",

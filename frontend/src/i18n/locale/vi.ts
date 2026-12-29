@@ -1399,6 +1399,17 @@ export default {
 	"Deleted {date}": "Đã xóa {date}",
 	"Less than 1 day left": "Còn ít hơn 1 ngày",
 	"Restore {name}": "Khôi phục {name}",
+	"Delete {name} forever": "Xóa {name} vĩnh viễn",
+	"Delete forever": "Xóa vĩnh viễn",
+	"Delete {name} forever?": "Xóa {name} vĩnh viễn?",
+	"It will be erased, and you can't restore it after this. Backups can still hold a copy for up to 90 days.":
+		"Nó sẽ bị xóa và bạn không thể khôi phục sau khi xóa. Bản sao lưu vẫn có thể giữ một bản sao trong tối đa 90 ngày.",
+	"Empty trash": "Xóa thùng rác",
+	"Empty the trash?": "Xóa thùng rác?",
+	"All deleted notes and files in this vault will be erased, and you can't restore them after this. Backups can still hold copies for up to 90 days.":
+		"Tất cả các ghi chú và tệp đã xóa trong kho lưu trữ này sẽ bị xóa và bạn không thể khôi phục chúng sau khi xóa. Bản sao lưu vẫn có thể giữ các bản sao trong tối đa 90 ngày.",
+	"Emptying the trash. This can take a few minutes.":
+		"Đang xóa thùng rác. Quá trình này có thể mất vài phút.",
 	"There are no deleted items.": "Không có mục nào bị xóa.",
 	"Couldn't load the deleted items.": "Không tải được các mục đã xóa.",
 	"Show more": "Xem thêm",
@@ -1406,9 +1417,16 @@ export default {
 		"Thư mục cũ của nó đã có một mục với tên này. Đổi tên hoặc di chuyển mục đó trước.",
 	"It was in the trash too long and can't be restored.": "Đã bị xóa quá lâu không thể khôi phục.",
 	"This item is not in the trash.": "Vật này không có trong thùng rác.",
-	"Couldn't restore {name}": "Không thể khôi phục {name}",
+	"It is still in the trash. Try again in a moment.":
+		"Nó vẫn còn trong thùng rác. Thử lại sau một lát.",
 	"Try again in a moment.": "Thử lại sau một lát.",
 	"Restored {name}": "Đã khôi phục {name}",
+	"Couldn't restore {name}": "Không thể khôi phục {name}",
+	"Deleted {name} forever": "Đã xóa {name} vĩnh viễn",
+	"Couldn't delete {name}": "Không thể xóa {name}",
+	"Couldn't empty the trash": "Không thể xóa thùng rác",
+	"Some items are still in it. Try again in a moment.": "Một số mục vẫn còn trong đó. Thử lại sau.",
+	"Emptied the trash": "Đã xóa hết dữ liệu trong thùng rác",
 	"{count} days left": { one: "{count} ngày còn lại", other: "{count} ngày còn lại" },
 	"Deleted notes stay here for {count} days. Attachments can go sooner.": {
 		one: "Ghi chú đã xóa sẽ ở đây trong {count} ngày. Tệp đính kèm có thể bị xóa sớm hơn.",

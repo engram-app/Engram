@@ -1452,6 +1452,17 @@ export default {
 	"Deleted {date}": "Supprimé {date}",
 	"Less than 1 day left": "Moins d'un jour",
 	"Restore {name}": "Restaurer {name}",
+	"Delete {name} forever": "Supprimer {name} définitivement",
+	"Delete forever": "Supprimer définitivement",
+	"Delete {name} forever?": "Supprimer {name} définitivement ?",
+	"It will be erased, and you can't restore it after this. Backups can still hold a copy for up to 90 days.":
+		"Cela sera effacé, et tu ne pourras pas le restaurer après. Les sauvegardes peuvent encore conserver une copie pendant 90 jours.",
+	"Empty trash": "Vider la corbeille",
+	"Empty the trash?": "Vider la corbeille ?",
+	"All deleted notes and files in this vault will be erased, and you can't restore them after this. Backups can still hold copies for up to 90 days.":
+		"Toutes les notes et fichiers supprimés dans ce coffre seront effacés, et tu ne pourras pas les restaurer après. Les sauvegardes peuvent encore conserver des copies pendant 90 jours.",
+	"Emptying the trash. This can take a few minutes.":
+		"La corbeille est en cours de vidage. Cela peut prendre quelques minutes.",
 	"There are no deleted items.": "Il n'y a aucun élément supprimé.",
 	"Couldn't load the deleted items.": "Impossible de charger les éléments supprimés.",
 	"Show more": "Afficher plus",
@@ -1460,9 +1471,17 @@ export default {
 	"It was in the trash too long and can't be restored.":
 		"Il était dans la corbeille depuis trop longtemps et ne peut pas être restauré.",
 	"This item is not in the trash.": "Cet élément n'est pas dans la corbeille.",
-	"Couldn't restore {name}": "Impossible de restaurer {name}",
+	"It is still in the trash. Try again in a moment.":
+		"Cela est toujours dans la corbeille. Réessaie dans un moment.",
 	"Try again in a moment.": "Réessaie dans un instant.",
 	"Restored {name}": "Restauré {name}",
+	"Couldn't restore {name}": "Impossible de restaurer {name}",
+	"Deleted {name} forever": "Supprimé {name} définitivement",
+	"Couldn't delete {name}": "Impossible de supprimer {name}",
+	"Couldn't empty the trash": "Impossible de vider la corbeille",
+	"Some items are still in it. Try again in a moment.":
+		"Certains éléments s'y trouvent encore. Réessaie dans un instant.",
+	"Emptied the trash": "Corbeille vidée",
 	"{count} days left": {
 		one: "{count} jour restant",
 		many: "{count} jours restants",
