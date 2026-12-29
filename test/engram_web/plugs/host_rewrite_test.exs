@@ -143,6 +143,8 @@ defmodule EngramWeb.Plugs.HostRewriteTest do
             "/.well-known/openai-apps-challenge",
             # Google Connected Console does the same.
             "/.well-known/google-connected-apps",
+            # Meta's Muse portal does too, with the token in the path.
+            "/.well-known/muse-challenge/tok_abc123",
             # SEP-1649 server card. Smithery and MCPRush read it when they
             # cannot scan through the OAuth wall.
             "/.well-known/mcp/server-card.json"
