@@ -10,6 +10,7 @@ defmodule EngramWeb.BillingUsageTest do
 
   alias Engram.Billing.OverrideCache
   alias Engram.DailyBudget
+  alias Engram.QueryRecorder
   alias Engram.UsageMeters
 
   setup %{conn: conn} do
@@ -180,6 +181,61 @@ defmodule EngramWeb.BillingUsageTest do
       body = usage(conn)
       assert body["usage"]["index_points"] == %{"used" => 7, "limit" => 12_000}
       assert body["usage"]["floor_notes"] == 1
+    end
+  end
+
+  # #3448. A full account's plugin asks every 10 minutes whether notes fit.
+  describe "?fields=notes" do
+    defp narrow(conn), do: conn |> get("/api/billing/usage?fields=notes") |> json_response(200)
+
+    test "answers the same tier and notes entry as the full answer, and nothing else", %{
+      conn: conn,
+      user: user
+    } do
+      UsageMeters.inc_notes_count(user.id, 7)
+
+      full = usage(conn)
+
+      assert narrow(conn) == %{
+               "tier" => full["tier"],
+               "usage" => %{"notes" => full["usage"]["notes"]}
+             }
+
+      assert full["usage"]["notes"] == %{"used" => 7, "limit" => 2_000}
+    end
+
+    test "reads no table that grows with the account", %{conn: conn} do
+      growing = ~r/\b(FROM|JOIN)\s+("public"\.)?"?(notes|chunk_points|chunks|attachments)\b/
+
+      reads = fn path ->
+        {_, queries} =
+          QueryRecorder.record(fn -> conn |> get(path) |> json_response(200) end)
+
+        for q <- queries, q.pid == self(), q.sql =~ growing, do: q
+      end
+
+      # The full answer does read them, so the matcher can see such a read.
+      assert reads.("/api/billing/usage") != []
+
+      narrow_reads = reads.("/api/billing/usage?fields=notes")
+      assert narrow_reads == [], QueryRecorder.format(narrow_reads)
+    end
+
+    test "an unknown fields value gets the full answer", %{conn: conn} do
+      for query <- ["fields=vaults", "fields=", "fields[]=notes"] do
+        body = conn |> get("/api/billing/usage?" <> query) |> json_response(200)
+        assert Map.has_key?(body["usage"], "attachment_bytes"), query
+      end
+    end
+
+    test "self-host without plan limits reports no limit", %{conn: conn, user: user} do
+      previous = Application.get_env(:engram, :limits_enforced, true)
+      Application.put_env(:engram, :limits_enforced, false)
+      on_exit(fn -> Application.put_env(:engram, :limits_enforced, previous) end)
+      UsageMeters.inc_notes_count(user.id, 2)
+
+      assert narrow(conn)["usage"] == %{"notes" => %{"used" => 2, "limit" => nil}}
+      assert usage(conn)["usage"]["notes"] == %{"used" => 2, "limit" => nil}
     end
   end
 
