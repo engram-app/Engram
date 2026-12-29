@@ -176,7 +176,7 @@ defmodule Engram.Storage.InMemory do
     seq = String.to_integer(version_id)
 
     case Enum.find(:ets.lookup(@versions, key), &match?({_, {^seq, {:data, _}}}, &1)) do
-      {_, {_, {:data, binary}}} -> with {:ok, _} <- put(key, binary), do: :ok
+      {_, {_, {:data, binary}}} -> put(key, binary)
       nil -> {:error, :not_found}
     end
   end

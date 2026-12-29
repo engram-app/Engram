@@ -8,8 +8,9 @@ defmodule Engram.Workers.ReconcileAttachmentBlobs do
   lists every version under `<user>/<vault>/objects/`, and for each live
   row's key whose latest entry is a delete marker it copies the newest DATA
   version back on top (CopyObject; never DeleteObjectVersion, so the app
-  needs no permanent-delete permission). The restored rows then get a fresh
-  seq so clients pull them again. A live key with no data version left is
+  needs no permanent-delete permission). The restored rows are pinned to the
+  new version (the old one expires) and get a fresh seq so clients pull them
+  again. A live key with no data version left is
   logged as `attachment blob unrecoverable`.
 
   Scope comes from live rows only: a tombstone's key is never restored, its
@@ -358,7 +359,7 @@ defmodule Engram.Workers.ReconcileAttachmentBlobs do
         |> Enum.reject(& &1.delete_marker?)
         |> Enum.max_by(& &1.last_modified, fn -> nil end)
 
-      copy_back(id, key, newest_data)
+      copy_back({user_id, vault_id, id}, key, newest_data)
     else
       _ -> false
     end
@@ -401,7 +402,7 @@ defmodule Engram.Workers.ReconcileAttachmentBlobs do
     end)
   end
 
-  defp copy_back(id, _key, nil) do
+  defp copy_back({_user_id, _vault_id, id}, _key, nil) do
     Logger.error(
       "attachment blob unrecoverable",
       Metadata.with_category(:error, :sync, attachment_id: id)
@@ -410,9 +411,10 @@ defmodule Engram.Workers.ReconcileAttachmentBlobs do
     false
   end
 
-  defp copy_back(id, key, %{version_id: version_id}) do
-    case Storage.adapter().restore_version(key, version_id) do
-      :ok ->
+  defp copy_back({user_id, vault_id, id}, key, %{version_id: version_id}) do
+    case key |> Storage.adapter().restore_version(version_id) |> Storage.written_version() do
+      {:ok, version} ->
+        :ok = Attachments.pin_version(%{id: user_id}, vault_id, id, key, version)
         true
 
       {:error, reason} ->

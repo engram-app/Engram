@@ -1201,6 +1201,23 @@ defmodule Engram.Attachments do
 
   def pinned_version(%Attachment{}), do: nil
 
+  @doc """
+  Pins row `id` to `version` of `key`, unless the row has moved to another
+  key since. No seq: nothing a client compares changed. nil (a store without
+  versions) unpins it.
+  """
+  @spec pin_version(map(), String.t(), String.t(), String.t(), String.t() | nil) :: :ok
+  def pin_version(user, vault_id, id, key, version) do
+    Repo.with_tenant!(user.id, fn ->
+      Repo.update_all(
+        from(a in scoped(user, vault_id), where: a.id == ^id and a.storage_key == ^key),
+        set: [storage_version_id: version, storage_key_fp: key_fp(key)]
+      )
+    end)
+
+    :ok
+  end
+
   defp load_servable(user, att, opts) do
     case att do
       # A row with no storage_key is a broken row, not a legacy shape to be

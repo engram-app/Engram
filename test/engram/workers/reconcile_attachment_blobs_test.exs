@@ -58,6 +58,29 @@ defmodule Engram.Workers.ReconcileAttachmentBlobsTest do
     assert reload(att).seq > att.seq
   end
 
+  # The old version expires after the bucket's noncurrent window. A row still
+  # pinned to it would then refuse every direct download of a healthy object.
+  test "the row is pinned to the restored version, not the old one", %{user: user, vault: vault} do
+    att = put_att(user, vault, "a.png", "original bytes")
+    key = att.storage_key
+    {:ok, [%{version_id: old}], nil} = Storage.adapter().list_versions(key, [])
+
+    {1, _} =
+      Repo.update_all(
+        from(a in Attachment, where: a.id == ^att.id),
+        [set: [storage_version_id: old, storage_key_fp: Attachments.key_fp(key)]],
+        skip_tenant_check: true
+      )
+
+    :ok = Storage.adapter().delete(key)
+    assert :ok = perform_job(ReconcileAttachmentBlobs, args(user, vault))
+
+    {:ok, versions, nil} = Storage.adapter().list_versions(key, [])
+    current = Enum.find(versions, & &1.latest?).version_id
+    assert current != old
+    assert Attachments.pinned_version(reload(att)) == current
+  end
+
   test "restores the newest DATA version from under two stacked markers", %{
     user: user,
     vault: vault
@@ -258,7 +281,7 @@ defmodule Engram.Workers.ReconcileAttachmentBlobsTest do
 
     Mox.stub(Engram.MockStorage, :restore_version, fn key, vid ->
       send(test_pid, {:restored, key})
-      :ok = InMemory.restore_version(key, vid)
+      {:ok, _} = InMemory.restore_version(key, vid)
 
       # Account deletion begins after the first copy.
       Repo.update_all(
