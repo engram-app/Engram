@@ -8,7 +8,8 @@ rewritten (issue 3155).
 
 - `note_links.inserted_at` is the time of the note write that **first carried**
   the link, not the time the row was inserted. Re-inserts hand it on, and so does
-  a rewrite's new spelling (`Engram.Links.LinkAge`).
+  a rewrite's new spelling (`Engram.Links.LinkAge`), unless another row left the
+  new name (see "A note that takes a path another note left").
 - A rename job changes the links older than its `renamed_at`.
 - It changes newer links too **while the old name is free**: a note typed offline
   that reaches the server late is still repaired (up to 10 minutes).
@@ -126,6 +127,29 @@ Both rename jobs may still be waiting, in either order. The later rename changes
 only links written after the earlier one (`earlier_renames/2`), so each link
 follows its own note. One `oban_jobs` read per page of 100 linking notes, over
 the vault's rewrite jobs.
+
+## A note that takes a path another note left (issue 3456)
+
+A moves `p/x` to `r/x`, then B moves `q/x` to `p/x`. Once B's job has run, B's
+links read `[[p/x]]`, exactly as A's did. A's job, its sweep a minute later, a
+retry or a repair would take them for A's. Two rules in `settle_left_names/4`:
+
+- **Age.** A link rewritten onto a name that another row left gets at least that
+  row's `renamed_at` as its time. So A's rename counts it as newer, and B's later
+  renames still count it as older. The name is the basename, read from every
+  rewrite job still stored, finished ones too (a repair repeats those).
+- **Together.** While A's rename from that very path still waits, B's job changes
+  A's links in the same write, in the notes it writes anyway. Two copies of one
+  spelling could not be told apart afterwards. A's new path may be one that C
+  left, so this repeats, up to 5 steps and 20 jobs a step.
+
+Job args did not change, so jobs from an older release run, and an older node can
+run new ones. Cost: one `oban_jobs` read per page when no other row left the name.
+
+Past the step or job limit, or when A's waiting rename differs from B's new path
+only by letter case, a note that links both keeps A's link as typed.
+
+## Not covered
 
 Still left as typed or taken by the later note: a note holding the same spelling
 for both notes (which copy meant which is unknown), and two same-named notes at

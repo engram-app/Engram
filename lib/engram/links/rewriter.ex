@@ -194,7 +194,9 @@ defmodule Engram.Links.Rewriter do
         new: occ.replacement,
         field: Map.get(occ, :field),
         property?: PropertyLinks.property?(occ),
-        respelled: {PropertyLinks.property?(occ), occ.target, decoded(occ.form, occ.replacement)}
+        respelled:
+          {PropertyLinks.property?(occ), occ.target, decoded(occ.form, occ.replacement),
+           Map.get(target, :name_left_at)}
       }
     end)
   end
