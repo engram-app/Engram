@@ -129,21 +129,9 @@ runs:
 
         # --- Plugin build (background) ---
         (
-          if [ -x "$HOME/.bun/bin/bun" ]; then
-            echo "bun already installed: $($HOME/.bun/bin/bun --version)"
-          else
-            curl -fsSL https://bun.sh/install | bash
-          fi
-          export PATH="$HOME/.bun/bin:$PATH"
-          cd plugin-src
-          bun install --frozen-lockfile --registry "$NPM_REGISTRY"
-          bun run build
-          # Verify build
-          if [ -f main.js ] && [ -f manifest.json ]; then
+          if ci/bin/plugin-build plugin-src "$NPM_REGISTRY"; then
             touch "${MARKER_PREFIX}-plugin.marker"
-            echo "Plugin build OK: $(ls -la main.js)"
           else
-            echo "ERROR: Plugin build failed — missing main.js or manifest.json" >&2
             touch "${MARKER_PREFIX}-plugin-failed.marker"
           fi
         ) > "${MARKER_PREFIX}-plugin.log" 2>&1 &
