@@ -1457,6 +1457,17 @@ export default {
 	"Deleted {date}": "Eliminado {date}",
 	"Less than 1 day left": "Queda menos de 1 día",
 	"Restore {name}": "Restaurar {name}",
+	"Delete {name} forever": "Eliminar {name} para siempre",
+	"Delete forever": "Eliminar para siempre",
+	"Delete {name} forever?": "¿Eliminar {name} para siempre?",
+	"It will be erased, and you can't restore it after this. Backups can still hold a copy for up to 90 days.":
+		"Se borrará y no podrás restaurarla después. Las copias de seguridad aún pueden tener una copia durante hasta 90 días.",
+	"Empty trash": "Vaciar la papelera",
+	"Empty the trash?": "¿Vaciar la papelera?",
+	"All deleted notes and files in this vault will be erased, and you can't restore them after this. Backups can still hold copies for up to 90 days.":
+		"Todas las notas y archivos eliminados en esta bóveda se borrarán y no podrás restaurarlos después. Las copias de seguridad aún pueden tener copias durante hasta 90 días.",
+	"Emptying the trash. This can take a few minutes.":
+		"Vaciando la papelera. Esto puede tardar unos minutos.",
 	"There are no deleted items.": "No hay elementos eliminados.",
 	"Couldn't load the deleted items.": "No se pudieron cargar los elementos eliminados.",
 	"Show more": "Mostrar más",
@@ -1465,9 +1476,17 @@ export default {
 	"It was in the trash too long and can't be restored.":
 		"Estuvo en la papelera demasiado tiempo y no se puede restaurar.",
 	"This item is not in the trash.": "Este elemento no está en la papelera.",
-	"Couldn't restore {name}": "No se pudo restaurar {name}",
+	"It is still in the trash. Try again in a moment.":
+		"Todavía está en la papelera. Inténtalo de nuevo en un momento.",
 	"Try again in a moment.": "Inténtalo de nuevo en un momento.",
 	"Restored {name}": "Restaurado {name}",
+	"Couldn't restore {name}": "No se pudo restaurar {name}",
+	"Deleted {name} forever": "Eliminado {name} para siempre",
+	"Couldn't delete {name}": "No se pudo eliminar {name}",
+	"Couldn't empty the trash": "No se pudo vaciar la papelera",
+	"Some items are still in it. Try again in a moment.":
+		"Algunos elementos aún están allí. Inténtalo de nuevo en un momento.",
+	"Emptied the trash": "Se vació la papelera",
 	"{count} days left": {
 		one: "{count} día restante",
 		many: "{count} días restantes",

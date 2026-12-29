@@ -1445,6 +1445,17 @@ export default {
 	"Deleted {date}": "Excluído {date}",
 	"Less than 1 day left": "Menos de 1 dia restante",
 	"Restore {name}": "Restaurar {name}",
+	"Delete {name} forever": "Excluir {name} para sempre",
+	"Delete forever": "Excluir para sempre",
+	"Delete {name} forever?": "Excluir {name} para sempre?",
+	"It will be erased, and you can't restore it after this. Backups can still hold a copy for up to 90 days.":
+		"Ele será apagado e você não poderá restaurá-lo depois disso. Os backups ainda podem ter uma cópia por até 90 dias.",
+	"Empty trash": "Esvaziar a lixeira",
+	"Empty the trash?": "Esvaziar a lixeira?",
+	"All deleted notes and files in this vault will be erased, and you can't restore them after this. Backups can still hold copies for up to 90 days.":
+		"Todas as notas e arquivos excluídos neste cofre serão apagados e você não poderá restaurá-los depois disso. Os backups ainda podem ter cópias por até 90 dias.",
+	"Emptying the trash. This can take a few minutes.":
+		"Esvaziando a lixeira. Isso pode levar alguns minutos.",
 	"There are no deleted items.": "Não há itens excluídos.",
 	"Couldn't load the deleted items.": "Não foi possível carregar os itens excluídos.",
 	"Show more": "Mostrar mais",
@@ -1453,9 +1464,17 @@ export default {
 	"It was in the trash too long and can't be restored.":
 		"Estava na lixeira por muito tempo e não pode ser restaurado.",
 	"This item is not in the trash.": "Este item não está na lixeira.",
-	"Couldn't restore {name}": "Não foi possível restaurar {name}",
+	"It is still in the trash. Try again in a moment.":
+		"Ele ainda está na lixeira. Tente novamente em um momento.",
 	"Try again in a moment.": "Tente novamente em um momento.",
 	"Restored {name}": "Restaurado {name}",
+	"Couldn't restore {name}": "Não foi possível restaurar {name}",
+	"Deleted {name} forever": "Excluiu {name} para sempre",
+	"Couldn't delete {name}": "Não foi possível excluir {name}",
+	"Couldn't empty the trash": "Não foi possível esvaziar a lixeira",
+	"Some items are still in it. Try again in a moment.":
+		"Alguns itens ainda estão lá. Tente novamente em um momento.",
+	"Emptied the trash": "Lixeira esvaziada",
 	"{count} days left": {
 		one: "{count} dia restante",
 		many: "{count} dias restantes",

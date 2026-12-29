@@ -1489,6 +1489,17 @@ export default {
 	"Deleted {date}": "Usunięto {date}",
 	"Less than 1 day left": "Pozostało mniej niż 1 dzień",
 	"Restore {name}": "Przywróć {name}",
+	"Delete {name} forever": "Usuń {name} na zawsze",
+	"Delete forever": "Usuń na zawsze",
+	"Delete {name} forever?": "Usuń {name} na zawsze?",
+	"It will be erased, and you can't restore it after this. Backups can still hold a copy for up to 90 days.":
+		"Zostanie usunięte, a nie będzie można go odzyskać. Kopie zapasowe mogą przechowywać kopię przez maksymalnie 90 dni.",
+	"Empty trash": "Opróżnij kosz",
+	"Empty the trash?": "Opróżnić kosz?",
+	"All deleted notes and files in this vault will be erased, and you can't restore them after this. Backups can still hold copies for up to 90 days.":
+		"Wszystkie usunięte notatki i pliki w tym sejfie zostaną usunięte, a nie będzie można ich odzyskać. Kopie zapasowe mogą przechowywać kopie przez maksymalnie 90 dni.",
+	"Emptying the trash. This can take a few minutes.":
+		"Opróżnianie kosza. Może to potrwać kilka minut.",
 	"There are no deleted items.": "Nie ma usuniętych elementów.",
 	"Couldn't load the deleted items.": "Nie można załadować usuniętych elementów.",
 	"Show more": "Pokaż więcej",
@@ -1497,9 +1508,17 @@ export default {
 	"It was in the trash too long and can't be restored.":
 		"Była za długo w koszu i nie można jej odzyskać.",
 	"This item is not in the trash.": "Ten element nie znajduje się w koszu.",
-	"Couldn't restore {name}": "Nie udało się przywrócić {name}",
+	"It is still in the trash. Try again in a moment.":
+		"Nadal znajduje się w koszu. Spróbuj ponownie za chwilę.",
 	"Try again in a moment.": "Spróbuj ponownie za chwilę.",
 	"Restored {name}": "Przywrócono {name}",
+	"Couldn't restore {name}": "Nie udało się przywrócić {name}",
+	"Deleted {name} forever": "Usunięto {name} na zawsze",
+	"Couldn't delete {name}": "Nie można usunąć {name}",
+	"Couldn't empty the trash": "Nie można opróżnić kosza",
+	"Some items are still in it. Try again in a moment.":
+		"Niektóre elementy są wciąż przetwarzane. Spróbuj ponownie za chwilę.",
+	"Emptied the trash": "Kosz został opróżniony",
 	"{count} days left": {
 		one: "{count} dzień pozostał",
 		few: "{count} dni pozostało",

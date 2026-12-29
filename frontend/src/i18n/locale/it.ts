@@ -1449,6 +1449,17 @@ export default {
 	"Deleted {date}": "Eliminato {date}",
 	"Less than 1 day left": "Meno di 1 giorno",
 	"Restore {name}": "Ripristina {name}",
+	"Delete {name} forever": "Elimina {name} definitivamente",
+	"Delete forever": "Elimina definitivamente",
+	"Delete {name} forever?": "Elimina {name} definitivamente?",
+	"It will be erased, and you can't restore it after this. Backups can still hold a copy for up to 90 days.":
+		"Verrà cancellato e non potrai ripristinarlo. I backup possono conservare una copia per un massimo di 90 giorni.",
+	"Empty trash": "Svuota il cestino",
+	"Empty the trash?": "Vuoti il cestino?",
+	"All deleted notes and files in this vault will be erased, and you can't restore them after this. Backups can still hold copies for up to 90 days.":
+		"Tutte le note e i file eliminati in questo vault verranno cancellati e non potrai ripristarli. I backup possono conservare copie per un massimo di 90 giorni.",
+	"Emptying the trash. This can take a few minutes.":
+		"Svuotamento del cestino. Potrebbe richiedere alcuni minuti.",
 	"There are no deleted items.": "Non ci sono elementi eliminati.",
 	"Couldn't load the deleted items.": "Impossibile caricare gli elementi eliminati.",
 	"Show more": "Mostra altro",
@@ -1457,9 +1468,17 @@ export default {
 	"It was in the trash too long and can't be restored.":
 		"Era nel cestino da troppo tempo e non può essere ripristinato.",
 	"This item is not in the trash.": "Questo elemento non è nel cestino.",
-	"Couldn't restore {name}": "Impossibile ripristinare {name}",
+	"It is still in the trash. Try again in a moment.":
+		"È ancora nel cestino. Riprova tra un momento.",
 	"Try again in a moment.": "Riprova tra un momento.",
 	"Restored {name}": "Ripristinato {name}",
+	"Couldn't restore {name}": "Impossibile ripristinare {name}",
+	"Deleted {name} forever": "Eliminato {name} definitivamente",
+	"Couldn't delete {name}": "Impossibile eliminare {name}",
+	"Couldn't empty the trash": "Impossibile svuotare il cestino",
+	"Some items are still in it. Try again in a moment.":
+		"Alcuni elementi sono ancora presenti. Riprova tra un momento.",
+	"Emptied the trash": "Svuotato il cestino",
 	"{count} days left": {
 		one: "{count} giorno rimanente",
 		many: "{count} giorni rimanenti",

@@ -1509,6 +1509,17 @@ export default {
 	"Deleted {date}": "Удалено {date}",
 	"Less than 1 day left": "Осталось меньше суток",
 	"Restore {name}": "Восстановить {name}",
+	"Delete {name} forever": "Удалить {name} навсегда",
+	"Delete forever": "Удалить навсегда",
+	"Delete {name} forever?": "Удалить {name} навсегда?",
+	"It will be erased, and you can't restore it after this. Backups can still hold a copy for up to 90 days.":
+		"Это будет удалено, и вы не сможете восстановить его после этого. Резервные копии могут содержать копию в течение до 90 дней.",
+	"Empty trash": "Очистить корзину",
+	"Empty the trash?": "Очистить корзину?",
+	"All deleted notes and files in this vault will be erased, and you can't restore them after this. Backups can still hold copies for up to 90 days.":
+		"Все удаленные заметки и файлы в этом хранилище будут удалены, и вы не сможете восстановить их после этого. Резервные копии могут содержать копии в течение до 90 дней.",
+	"Emptying the trash. This can take a few minutes.":
+		"Очистка корзины. Это может занять несколько минут.",
 	"There are no deleted items.": "Удалённых элементов нет.",
 	"Couldn't load the deleted items.": "Не удалось загрузить удалённые элементы.",
 	"Show more": "Показать больше",
@@ -1517,9 +1528,17 @@ export default {
 	"It was in the trash too long and can't be restored.":
 		"Он был в корзине слишком долго и не может быть восстановлен.",
 	"This item is not in the trash.": "Этот элемент отсутствует в корзине.",
-	"Couldn't restore {name}": "Не удалось восстановить {name}",
+	"It is still in the trash. Try again in a moment.":
+		"Это все еще находится в корзине. Попробуйте еще раз через некоторое время.",
 	"Try again in a moment.": "Попробуйте повторить через некоторое время.",
 	"Restored {name}": "Восстановлено {name}",
+	"Couldn't restore {name}": "Не удалось восстановить {name}",
+	"Deleted {name} forever": "Удалено {name} навсегда",
+	"Couldn't delete {name}": "Не удалось удалить {name}",
+	"Couldn't empty the trash": "Не удалось очистить корзину",
+	"Some items are still in it. Try again in a moment.":
+		"Некоторые элементы все еще находятся там. Попробуйте еще раз через некоторое время.",
+	"Emptied the trash": "Очищена корзина",
 	"{count} days left": {
 		one: "Осталось {count} день",
 		few: "Осталось {count} дня",

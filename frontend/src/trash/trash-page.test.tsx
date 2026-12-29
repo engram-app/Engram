@@ -27,14 +27,16 @@ const FILE = {
 };
 const DAMAGED = { ...NOTE, id: "n2", path: null, readable: false };
 
-const page = (items: object[], next_cursor: string | null = null) => ({
+const page = (items: object[], next_cursor: string | null = null, emptying = false) => ({
 	items,
 	next_cursor,
 	retention_days: 28,
+	emptying,
 });
 
 const get = vi.spyOn(api, "get");
 const post = vi.spyOn(api, "post");
+const del = vi.spyOn(api, "del");
 
 function renderPage() {
 	const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -110,7 +112,7 @@ describe("Trash page", () => {
 		get.mockResolvedValue(page([DAMAGED, NOTE]));
 		renderPage();
 		const damaged = await row("Unreadable note");
-		expect(damaged.queryByRole("button")).toBeNull();
+		expect(damaged.queryByRole("button", { name: /Restore/u })).toBeNull();
 		expect(screen.getByRole("button", { name: "Restore Plan" })).toBeEnabled();
 	});
 
@@ -158,5 +160,128 @@ describe("Trash page", () => {
 		fireEvent.click(await screen.findByRole("button", { name: "Try again" }));
 		expect(await screen.findByText("photo.png")).toBeInTheDocument();
 		expect(get.mock.calls).toEqual([["/trash?cursor=c1"]]);
+	});
+
+	const confirm = async (name: string) =>
+		fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name }));
+
+	it("erases an item only after the confirm, which names it and the backups", async () => {
+		del.mockResolvedValue(undefined);
+		renderPage();
+		fireEvent.click(await screen.findByRole("button", { name: "Delete Plan forever" }));
+		const dialog = await screen.findByRole("dialog", { name: "Delete Plan forever?" });
+		expect(dialog).toHaveTextContent("can't restore it");
+		expect(dialog).toHaveTextContent("up to 90 days");
+		expect(del).not.toHaveBeenCalled();
+
+		await confirm("Delete forever");
+		await waitFor(() => expect(screen.queryByText("Plan")).toBeNull());
+		expect(del).toHaveBeenCalledWith("/trash/note/n1");
+		expect(notify.success).toHaveBeenCalledWith("Deleted Plan forever");
+		expect(screen.getByText("photo.png")).toBeInTheDocument();
+		await waitFor(() => expect(screen.getByRole("heading", { name: "Trash" })).toHaveFocus());
+	});
+
+	it("erases nothing on Cancel", async () => {
+		renderPage();
+		fireEvent.click(await screen.findByRole("button", { name: "Delete Plan forever" }));
+		await confirm("Cancel");
+		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+		fireEvent.click(screen.getByRole("button", { name: "Empty trash" }));
+		await confirm("Cancel");
+		expect(del).not.toHaveBeenCalled();
+		expect(post).not.toHaveBeenCalled();
+	});
+
+	it("keeps the row and says so when the erase failed", async () => {
+		del.mockRejectedValue(new ApiError(503, "not_erased"));
+		renderPage();
+		fireEvent.click(await screen.findByRole("button", { name: "Delete Plan forever" }));
+		await confirm("Delete forever");
+		await waitFor(() =>
+			expect(notify.error).toHaveBeenCalledWith("Couldn't delete Plan", {
+				description: expect.stringContaining("still in the trash") as string,
+			}),
+		);
+		expect(notify.success).not.toHaveBeenCalled();
+		expect(screen.getByText("Plan")).toBeInTheDocument();
+	});
+
+	it("can erase an item whose name cannot be read", async () => {
+		del.mockResolvedValue(undefined);
+		get.mockResolvedValue(page([DAMAGED]));
+		renderPage();
+		const damaged = await row("Unreadable note");
+		fireEvent.click(damaged.getByRole("button", { name: "Delete Unreadable note forever" }));
+		await confirm("Delete forever");
+		await waitFor(() => expect(del).toHaveBeenCalledWith("/trash/note/n2"));
+	});
+
+	describe("Empty trash", () => {
+		beforeEach(() => {
+			post.mockResolvedValue({ before: new Date().toISOString() });
+		});
+
+		const press = async () => {
+			fireEvent.click(await screen.findByRole("button", { name: "Empty trash" }));
+			await screen.findByRole("dialog", { name: "Empty the trash?" });
+			await confirm("Empty trash");
+		};
+
+		it("follows the server until it is done, then says so", async () => {
+			renderPage();
+			await row("Plan");
+			get.mockResolvedValue(page([NOTE], null, true));
+			await press();
+			expect(post).toHaveBeenCalledWith("/trash/empty");
+			expect(await screen.findByText(/^Emptying the trash/u)).toBeInTheDocument();
+			expect(screen.getByRole("button", { name: "Empty trash" })).toBeDisabled();
+			expect(notify.success).not.toHaveBeenCalled();
+
+			get.mockResolvedValue(page([]));
+			// The real poll, so this waits for it.
+			await waitFor(() => expect(notify.success).toHaveBeenCalledWith("Emptied the trash"), {
+				timeout: 6000,
+			});
+			expect(screen.getByText("There are no deleted items.")).toBeInTheDocument();
+			expect(screen.queryByText(/^Emptying the trash/u)).toBeNull();
+			expect(notify.error).not.toHaveBeenCalled();
+		}, 15_000);
+
+		it("counts an item deleted after the press as kept, not as a failure", async () => {
+			renderPage();
+			await row("Plan");
+			get.mockResolvedValue(page([{ ...NOTE, id: "n9", deleted_at: hours(1) }]));
+			await press();
+			await waitFor(() => expect(notify.success).toHaveBeenCalledWith("Emptied the trash"));
+		});
+
+		it("never reports success while items it should have erased remain", async () => {
+			renderPage();
+			await row("Plan");
+			get.mockResolvedValue(page([FILE]));
+			await press();
+			await waitFor(() =>
+				expect(notify.error).toHaveBeenCalledWith("Couldn't empty the trash", {
+					description: expect.stringContaining("still in it") as string,
+				}),
+			);
+			expect(notify.success).not.toHaveBeenCalled();
+		});
+
+		it("says when it could not start", async () => {
+			post.mockRejectedValue(new Error("down"));
+			renderPage();
+			await press();
+			await waitFor(() => expect(notify.error).toHaveBeenCalled());
+			expect(screen.getByText("Plan")).toBeInTheDocument();
+		});
+	});
+
+	it("has nothing to empty when the trash is empty", async () => {
+		get.mockResolvedValue(page([]));
+		renderPage();
+		await screen.findByText("There are no deleted items.");
+		expect(screen.queryByRole("button", { name: "Empty trash" })).toBeNull();
 	});
 });
