@@ -76,6 +76,8 @@ defmodule Engram.Logger.LogCallComplianceTest do
     "lib/engram/crypto/",
     # Lowercases the names the stored keys hash: pure, no Logger call.
     "lib/engram/casefold.ex",
+    # Compares the paths of a move: pure, no Logger call.
+    "lib/engram/move_clash.ex",
     # Decodes whole request bodies, notes included. No Logger call; its
     # own raises are fixed messages.
     "lib/engram/json.ex",
