@@ -471,10 +471,11 @@ defmodule EngramWeb.NotesController do
       {:error, {:room_exit, _reason}} ->
         retry_later(conn, :room_exit)
 
-      # INTERNAL — a snapshot that will not decrypt, will not encode, or will
-      # not persist. Genuinely our problem, and not fixed by retrying.
-      {:error, _reason} ->
-        conn |> put_status(500) |> json(%{error: "internal"})
+      # The fallback answers a key that cannot be loaded right now with its
+      # retryable 503. The rest is INTERNAL (500): a snapshot that will not
+      # decrypt, encode or persist, which a retry does not fix.
+      {:error, _reason} = error ->
+        error
     end
   end
 

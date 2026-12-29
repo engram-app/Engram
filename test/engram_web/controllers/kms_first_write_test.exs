@@ -107,7 +107,7 @@ defmodule EngramWeb.KmsFirstWriteTest do
     assert_one_rule(user, fn -> post(conn, "/api/notes", body) end, 200)
   end
 
-  # Its own retryable refusal, for every key failure (NotesController.append_response/4).
+  # Its own retryable refusal when the key cannot be created (NotesController.append_response/4).
   test "POST /notes/append", %{conn: conn, user: user} do
     body = %{path: "a.md", text: "hello"}
     kms_fails(:network_error)
@@ -152,6 +152,31 @@ defmodule EngramWeb.KmsFirstWriteTest do
     conn = put_req_header(conn, "content-type", "application/octet-stream")
     path = "/api/attachments?path=a.png&mtime=1709234567"
     assert_one_rule(user, fn -> post(conn, path, "png") end, 200)
+  end
+
+  test "renames while the key cannot be loaded", %{conn: conn, user: user} do
+    kms_works()
+    file = %{path: "a.png", content_base64: Base.encode64("png"), mtime: 1_709_234_567.0}
+    note = %{path: "a.md", content: "hello", mtime: 1_709_234_567.0}
+    assert json_response(post(conn, "/api/attachments", file), 200)
+    assert json_response(post(conn, "/api/notes", note), 200)
+
+    for {path, ext} <- [{"/api/attachments/rename", "png"}, {"/api/notes/rename", "md"}] do
+      body = %{old_path: "a.#{ext}", new_path: "b.#{ext}"}
+
+      for {error, status, code} <- [
+            {:throttled, 503, "dek_unavailable"},
+            {:network_error, 503, "dek_unavailable"},
+            {:access_denied, 500, "internal"}
+          ] do
+        DekCache.invalidate(user.id)
+        Mox.stub(Engram.AwsKmsMock, :decrypt, fn _, _ -> {:error, error} end)
+        assert json_response(post(conn, path, body), status) == %{"error" => code}
+      end
+
+      kms_works()
+      assert json_response(post(conn, path, body), 200)
+    end
   end
 
   test "POST /auth/device/authorize for a new vault", %{user: user} do
