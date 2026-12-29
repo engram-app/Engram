@@ -50,6 +50,11 @@ owner's tenant).
 - **Refused is said.** Index or storage down: the item is still listed; one item
   answers 503 `not_erased`, the job fails and retries. `GET /api/trash` says
   `emptying` until then, and the page polls it.
+- **A killed run's files are finished later.** They stay claimed for
+  `AttachmentBlobGC.stale_claim_seconds/0` and the list hides claimed files, so
+  the job's retries wait longer than that in all (`EmptyTrash.backoff/1`). If it
+  still gives up, `GET /api/trash` says `empty_failed`, and the page does not
+  say "emptied" over an empty list.
 - **A new table that names a note** goes on `HardDelete`'s strip list: the notes
   row stays, so its `ON DELETE CASCADE` never fires. A test in `erase_test.exs`
   reads the Postgres catalog and fails for one that is on neither list.

@@ -173,10 +173,13 @@ function useEmptying(trash: ReturnType<typeof useTrash>) {
 	// Set by a request made here, until its end was told below.
 	const before = data?.before;
 	const ended = before !== undefined && !emptying;
-	// A further page holds older items than these, so it counts as left too.
+	// A further page holds older items than these, so it counts as left too, and
+	// what the server gave up on may not be listed at all.
 	const anyLeft =
 		before !== undefined &&
-		(trash.hasNextPage || items.some((i) => Date.parse(i.deleted_at) < Date.parse(before)));
+		((trash.data?.pages[0]?.empty_failed ?? false) ||
+			trash.hasNextPage ||
+			items.some((i) => Date.parse(i.deleted_at) < Date.parse(before)));
 
 	useEffect(() => {
 		if (!ended) {

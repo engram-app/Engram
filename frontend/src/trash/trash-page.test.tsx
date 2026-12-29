@@ -32,6 +32,7 @@ const page = (items: object[], next_cursor: string | null = null, emptying = fal
 	next_cursor,
 	retention_days: 28,
 	emptying,
+	empty_failed: false,
 });
 
 const get = vi.spyOn(api, "get");
@@ -260,6 +261,20 @@ describe("Trash page", () => {
 			renderPage();
 			await row("Plan");
 			get.mockResolvedValue(page([FILE]));
+			await press();
+			await waitFor(() =>
+				expect(notify.error).toHaveBeenCalledWith("Couldn't empty the trash", {
+					description: expect.stringContaining("still in it") as string,
+				}),
+			);
+			expect(notify.success).not.toHaveBeenCalled();
+		});
+
+		// A file the server started to erase is not listed while it is unsettled.
+		it("never reports success when the server gave up, though nothing is listed", async () => {
+			renderPage();
+			await row("Plan");
+			get.mockResolvedValue({ ...page([]), empty_failed: true });
 			await press();
 			await waitFor(() =>
 				expect(notify.error).toHaveBeenCalledWith("Couldn't empty the trash", {

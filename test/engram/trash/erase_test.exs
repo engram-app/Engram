@@ -23,7 +23,7 @@ defmodule Engram.Trash.EraseTest do
 
   alias Engram.Test.HookedStorage
   alias Engram.Trash.{Erase, Items}
-  alias Engram.Workers.EmptyTrash
+  alias Engram.Workers.{AttachmentBlobGC, EmptyTrash}
 
   @opts [skip_tenant_check: true]
 
@@ -326,6 +326,56 @@ defmodule Engram.Trash.EraseTest do
     assert MapSet.difference(named, known) == MapSet.new()
     # A dropped table or column leaves its entry behind.
     assert MapSet.difference(known, named) == MapSet.new()
+  end
+
+  # The waits between the attempts, with the lowest jitter of many draws.
+  defp shortest_retries do
+    attempts = EmptyTrash.__opts__()[:max_attempts]
+
+    Enum.sum_by(1..(attempts - 1), fn attempt ->
+      1..50 |> Enum.map(fn _ -> EmptyTrash.backoff(%Oban.Job{attempt: attempt}) end) |> Enum.min()
+    end)
+  end
+
+  describe "a run killed between claim and finalize" do
+    setup %{user: user, vault: vault} do
+      att = trash_att(user, vault, "a.png", ago_s(60))
+      set!(Attachment, att.id, blob_gc_claimed_at: DateTime.utc_now())
+      %{att: att}
+    end
+
+    test "is finished by a later retry, once its claim is stale", ctx do
+      %{user: user, vault: vault, att: att} = ctx
+      assert {:error, _} = empty(user, vault, soon())
+      assert blob?(att)
+
+      assert shortest_retries() > AttachmentBlobGC.stale_claim_seconds()
+
+      # When the last retry runs.
+      set!(Attachment, att.id, blob_gc_claimed_at: ago(shortest_retries()))
+      assert :ok = empty(user, vault, soon())
+      refute blob?(att)
+      assert is_nil(reload(Attachment, att.id).storage_key)
+    end
+
+    test "is never reported as an empty trash when the job gives up", ctx do
+      %{user: user, vault: vault, att: att} = ctx
+      {:ok, _} = Erase.request_empty(user, vault)
+      Repo.update_all(Oban.Job, set: [attempt: 9])
+      set!(Attachment, att.id, deleted_at: ago_s(120))
+
+      assert %{discard: 1} = Oban.drain_queue(queue: :cleanup)
+
+      assert {:ok, %{items: [], emptying: false, empty_failed: true}} =
+               Items.list(user, vault, [])
+
+      # A later run that ends well covers it.
+      set!(Attachment, att.id, blob_gc_claimed_at: nil)
+      {:ok, _} = Oban.insert(EmptyTrash.job(user, vault, soon()))
+      assert {:ok, %{emptying: true, empty_failed: false}} = Items.list(user, vault, [])
+      assert %{success: 1} = Oban.drain_queue(queue: :cleanup)
+      assert {:ok, %{emptying: false, empty_failed: false}} = Items.list(user, vault, [])
+    end
   end
 
   describe "empty" do

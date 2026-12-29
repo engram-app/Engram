@@ -88,6 +88,15 @@ defmodule Engram.Trash.Erase do
   def emptying?(vault), do: Jobs.unfinished_for_vault(EmptyTrash, vault.id) != []
 
   @doc """
+  Whether the vault's last `request_empty/2` gave up. What it left is not always
+  in the list: a file it had claimed is hidden until the hourly reaper settles
+  it, so an empty list alone does not mean the trash was emptied.
+  """
+  @spec empty_failed?(map()) :: boolean()
+  def empty_failed?(vault),
+    do: Jobs.last_state_for_vault(EmptyTrash, vault.id) in ["discarded", "cancelled"]
+
+  @doc """
   Erases the vault's trash from before `before`, oldest first, in batches until
   `deadline` (monotonic ms). `:done`; `:more` when time ran out with progress
   made; `:left` when items could not be erased (each is still in the trash).

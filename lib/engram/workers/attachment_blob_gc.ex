@@ -65,6 +65,10 @@ defmodule Engram.Workers.AttachmentBlobGC do
   @stale_claim_minutes 60
   @batch 1_000
 
+  @doc "Seconds a dead run's claim blocks its files (`Engram.Workers.EmptyTrash.backoff/1`)."
+  # No `@spec`: a constant body makes pos_integer() a dialyzer `contract_supertype`.
+  def stale_claim_seconds, do: @stale_claim_minutes * 60
+
   @impl Oban.Worker
   def timeout(_job), do: :timer.minutes(15)
 
@@ -169,7 +173,7 @@ defmodule Engram.Workers.AttachmentBlobGC do
   # (the normal sweep clears the due ones meanwhile). Filter `due?` in SQL if
   # that ever matters.
   defp settle_stranded_claims(now, grace, switch_at) do
-    stale = DateTime.add(now, -@stale_claim_minutes * 60, :second)
+    stale = DateTime.add(now, -stale_claim_seconds(), :second)
 
     query =
       from(a in Attachment,
@@ -289,7 +293,7 @@ defmodule Engram.Workers.AttachmentBlobGC do
   # Unlocked, and only to find work: every decision is re-made under the
   # locks in `claim/4`.
   defp candidate_vaults(cutoff) do
-    stale = DateTime.add(DateTime.utc_now(), -@stale_claim_minutes * 60, :second)
+    stale = DateTime.add(DateTime.utc_now(), -stale_claim_seconds(), :second)
 
     query =
       from(a in eligible(reapable(stale), cutoff),
@@ -338,7 +342,7 @@ defmodule Engram.Workers.AttachmentBlobGC do
   # every claimed row (#2195). Finalize also refuses to touch a live row.
   defp claim(db, vault_id, narrow, after_id) do
     claimed_at = DateTime.utc_now()
-    stale = DateTime.add(claimed_at, -@stale_claim_minutes * 60, :second)
+    stale = DateTime.add(claimed_at, -stale_claim_seconds(), :second)
 
     transact(db, fn repo ->
       :ok = lock_vault(repo, vault_id)

@@ -34,6 +34,8 @@ export interface TrashPageData {
 	retention_days: number;
 	/** An "Empty trash" is still at work on the server. */
 	emptying: boolean;
+	/** The last "Empty trash" gave up. What it left may not be listed. */
+	empty_failed: boolean;
 	next_cursor: string | null;
 }
 

@@ -46,9 +46,15 @@ defmodule EngramWeb.Schemas.TrashResponse do
         type: :boolean,
         description: "True while an \"empty trash\" of this vault is still running."
       },
+      empty_failed: %Schema{
+        type: :boolean,
+        description:
+          "True when the last \"empty trash\" of this vault gave up. What it left may be " <>
+            "missing from `items` for an hour or two: files whose erase was cut off."
+      },
       next_cursor: Paging.next_cursor()
     },
-    required: [:items, :retention_days, :emptying, :next_cursor]
+    required: [:items, :retention_days, :emptying, :empty_failed, :next_cursor]
   })
 end
 

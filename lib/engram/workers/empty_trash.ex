@@ -10,8 +10,12 @@ defmodule Engram.Workers.EmptyTrash do
 
   Items the search index or the storage would not let go stay in the trash and
   the job fails, to be retried; the Trash page says it is still working until
-  then. If every attempt fails, the discard alerts and the items are still
-  listed.
+  then. If every attempt fails, the discard alerts and the Trash page says it
+  was not emptied (`Engram.Trash.Erase.empty_failed?/1`).
+
+  A run killed while it erased files leaves them claimed, and a claim blocks
+  everyone until it is stale (`AttachmentBlobGC.stale_claim_seconds/0`). So the
+  retries together wait longer than that, and a later one finishes the files.
   """
   use Oban.Worker,
     queue: :cleanup,
@@ -19,6 +23,7 @@ defmodule Engram.Workers.EmptyTrash do
     unique: Engram.Jobs.unique(__MODULE__)
 
   alias Engram.Trash.Erase
+  alias Engram.Workers.AttachmentBlobGC
 
   @budget_ms :timer.seconds(30)
 
@@ -29,6 +34,14 @@ defmodule Engram.Workers.EmptyTrash do
 
   @impl Oban.Worker
   def timeout(_job), do: :timer.minutes(5)
+
+  # Shares of the claim's time, so the nine waits add up to about 1.2 claims
+  # whatever it is: 15 s doubling to 20 min for a claim of an hour.
+  @impl Oban.Worker
+  def backoff(%Oban.Job{attempt: attempt}) do
+    claim = AttachmentBlobGC.stale_claim_seconds()
+    Engram.Jobs.capped_backoff(div(claim, 240), attempt - 1, div(claim, 3), 0.1)
+  end
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: args}) do

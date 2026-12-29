@@ -5003,6 +5003,18 @@
       },
       "TrashResponse": {
         "properties": {
+          "empty_failed": {
+            "description": "True when the last \"empty trash\" of this vault gave up. What it left may be missing from `items` for an hour or two: files whose erase was cut off.",
+            "type": "boolean",
+            "x-struct": null,
+            "x-validate": null
+          },
+          "emptying": {
+            "description": "True while an \"empty trash\" of this vault is still running.",
+            "type": "boolean",
+            "x-struct": null,
+            "x-validate": null
+          },
           "items": {
             "description": "Newest deletion first.",
             "items": {
@@ -5077,18 +5089,13 @@
             "type": "integer",
             "x-struct": null,
             "x-validate": null
-          },
-          "emptying": {
-            "description": "True while an \"empty trash\" of this vault is still running.",
-            "type": "boolean",
-            "x-struct": null,
-            "x-validate": null
           }
         },
         "required": [
           "items",
           "retention_days",
           "emptying",
+          "empty_failed",
           "next_cursor"
         ],
         "title": "TrashResponse",
