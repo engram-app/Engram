@@ -168,6 +168,17 @@ defmodule Engram.Workers.ReconcileAttachmentBlobsTest do
   defp reconcile!(user, vault),
     do: assert(:ok = perform_job(ReconcileAttachmentBlobs, args(user, vault)))
 
+  defp page_size!(entries) do
+    prev = Application.get_env(:engram, :reconcile_versions_page)
+    Application.put_env(:engram, :reconcile_versions_page, entries)
+
+    on_exit(fn ->
+      if prev,
+        do: Application.put_env(:engram, :reconcile_versions_page, prev),
+        else: Application.delete_env(:engram, :reconcile_versions_page)
+    end)
+  end
+
   # Runs the queued checks, as Oban would, and returns how many there were.
   defp run_checks! do
     jobs = all_enqueued(worker: VerifyAttachment)
@@ -229,6 +240,54 @@ defmodule Engram.Workers.ReconcileAttachmentBlobsTest do
         assert run_checks!() == 1
         assert Attachments.pinned_version(reload(att)) == copy
         assert reload(att).content_hash == "not comparable"
+      end
+    end
+
+    test "is found when its versions are split across two pages", ctx do
+      # Three entries each, so the second file's go on on the second page.
+      page_size!(4)
+
+      for p <- ["a.png", "b.png"],
+          do: ctx.user |> put_att(ctx.vault, p, "bytes of " <> p) |> unpinned_copy!()
+
+      reconcile!(ctx.user, ctx.vault)
+      assert run_checks!() == 2
+    end
+
+    test "is left alone when its bytes open but do not match its hash", ctx do
+      att =
+        ctx.user
+        |> put_att(ctx.vault, "a.png", "original bytes")
+        |> set!(content_hash: "another hash")
+
+      unpinned_copy!(att)
+      reconcile!(ctx.user, ctx.vault)
+      log = capture_log(fn -> assert run_checks!() == 1 end)
+
+      assert log =~ "current attachment version does not hold its row's bytes"
+      assert reload(att) == att
+    end
+
+    for {name, set} <- [
+          {"went pending", [verified: nil]},
+          {"was refused", [verified: false, verify_failure: :hash_mismatch]},
+          {"was deleted", [deleted_at: ~U[2026-12-01 00:00:00.000000Z]]}
+        ] do
+      test "is not decided when it #{name} while its bytes were read", ctx do
+        att = put_att(ctx.user, ctx.vault, "a.png", "original bytes")
+        unpinned_copy!(att)
+        reconcile!(ctx.user, ctx.vault)
+        use_mock_storage()
+        test_pid = self()
+
+        Mox.stub(Engram.MockStorage, :get_range_version, fn key, version, first, last ->
+          send(test_pid, {:meanwhile, set!(att, unquote(Macro.escape(set)))})
+          InMemory.get_range_version(key, version, first, last)
+        end)
+
+        capture_log(fn -> assert run_checks!() == 1 end)
+        assert_received {:meanwhile, changed}
+        assert reload(att) == changed
       end
     end
 
@@ -472,14 +531,7 @@ defmodule Engram.Workers.ReconcileAttachmentBlobsTest do
     user: user,
     vault: vault
   } do
-    prev = Application.get_env(:engram, :reconcile_versions_page)
-    Application.put_env(:engram, :reconcile_versions_page, 1)
-
-    on_exit(fn ->
-      if prev,
-        do: Application.put_env(:engram, :reconcile_versions_page, prev),
-        else: Application.delete_env(:engram, :reconcile_versions_page)
-    end)
+    page_size!(1)
 
     atts = for p <- ["a.png", "b.png"], do: put_att(user, vault, p, "bytes of " <> p)
     # Each key: data version + two markers, so every key spans three pages.

@@ -184,11 +184,17 @@ defmodule Engram.Storage.S3 do
         ~w(Key VersionId IsLatest LastModified)
       )
 
+    # S3 mixes both kinds in key order; read apart, they are put back in it. A
+    # caller takes the last entry's key as the one the next page may go on with.
     %{
       truncated?: truncated == "true",
       next_key: next_key,
       next_version: next_version,
-      versions: Enum.map(versions, &version(&1, false)) ++ Enum.map(markers, &version(&1, true))
+      versions:
+        Enum.sort_by(
+          Enum.map(versions, &version(&1, false)) ++ Enum.map(markers, &version(&1, true)),
+          & &1.key
+        )
     }
   end
 
