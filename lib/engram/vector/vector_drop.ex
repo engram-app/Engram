@@ -257,6 +257,11 @@ defmodule Engram.Vector.VectorDrop do
       {:ok, state} ->
         done(drop, state, "dropped")
 
+      # Marked, but the step between the mark and the request failed: none was
+      # sent, so the same order may start over.
+      {{:error, {:segment_cap, _} = reason}, %{"state" => "called"} = marked} ->
+        disarm(drop, marked, reason)
+
       {{:error, reason}, %{"state" => "called"}} ->
         error(drop, "request failed, outcome read at the next run", reason: safe(reason))
 

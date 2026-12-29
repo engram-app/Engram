@@ -22,3 +22,5 @@ cba1e8c2a67f8cdb4468af6f7655a337cccbbce2 note text from CRDT state behind body_f
 cdae2e82da306b9315466e3c7577ed2d61dcbc58 keyword write stop for the vector store (Engram#3156, first in 0.122.0): once the stored keyword vectors are dropped, a release without it refuses the collection at boot and still writes the dropped vector
 af66aa39c496475b29ceb5804b013da5bed22023 2x chunk sizes (Engram#3135, first in 0.123.0): an older release cannot cut a note the 2x rebuild wrote at the sizes its stored points have
 97ef692f7740cc0c0adb8dab965737a713838215 rebuild and drop by flag (Engram#3247, first in 0.125.0): an older release ignores the index_rebuild, pause and drop flags, the only switches prod has for them
+6b49799aa79e08b3d17885f050b3dfe14d72dc91 512-number 4-bit search vector dense4_512 (Engram#3346, first in 0.130.0): once the 16-bit vectors are deleted, a release without it refuses the collection at boot and stops indexing
+5359afe0874bfe4250a4d65be181bada50b36d48 the daily re-index never charges users (Engram#3403, first in 0.131.2): a rollback target without it can charge a user's allowance for work the sweep picked
