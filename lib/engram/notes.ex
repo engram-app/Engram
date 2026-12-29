@@ -10,6 +10,7 @@ defmodule Engram.Notes do
   alias Engram.Backfill.IdWindows
   alias Engram.Batch
   alias Engram.Billing
+  alias Engram.Casefold
   alias Engram.Crypto
   alias Engram.Crypto.Envelope
   alias Engram.Crypto.NameKeys
@@ -7378,26 +7379,45 @@ defmodule Engram.Notes do
     end
   end
 
-  # Row validation + claim for a folder cascade. `movers` are the notes this
-  # cascade is itself relocating; a target they currently hold is about to be
-  # vacated, so it is not a collision.
-  defp claim_cascade(user, vault, claims, movers) do
-    case note_ids_at(user, vault, Enum.map(claims, fn {path, _id} -> path end)) do
-      {:error, reason} ->
-        {:error, reason}
-
-      held ->
-        collision =
-          Enum.find_value(claims, fn {new_path, note_id} ->
-            case Map.get(held, new_path) do
-              nil -> nil
-              id when id == note_id -> nil
-              other -> if MapSet.member?(movers, other), do: nil, else: new_path
-            end
-          end)
-
-        if collision, do: {:error, :conflict}, else: Identity.claim(user, vault.id, claims)
+  # Row validation + claim for a folder cascade. `claims` is where each note
+  # ends up, `moves` every step that takes it there. A target held by ANY other
+  # live note is a conflict, including one that is itself moving, as for
+  # attachments (`Attachments.move_pairs/5`): the change feed would carry a live
+  # row and a tombstone for one path at one seq, and a device that applies the
+  # tombstone last deletes the live note's file; the link rewrite would take a
+  # link to the second note for one to the first.
+  defp claim_cascade(user, vault, claims, moves) do
+    with false <- lands_on_left_path?(claims, moves),
+         held when is_map(held) <-
+           note_ids_at(user, vault, Enum.map(claims, fn {path, _id} -> path end)),
+         true <- Enum.all?(claims, fn {path, id} -> Map.get(held, path, id) == id end) do
+      Identity.claim(user, vault.id, claims)
+    else
+      {:error, _} = err -> err
+      _collision -> {:error, :conflict}
     end
+  end
+
+  # Does a note end on a path another note of the same op leaves? In memory,
+  # because a batch's later step can leave a path no row holds yet. Names that
+  # differ only by case are one file on macOS and Windows, so there the
+  # tombstone deletes the live note's file too. A step that changes only the
+  # case of a path (`Foo` to `foo`) leaves its exact path but not that file.
+  defp lands_on_left_path?(claims, moves) do
+    left =
+      for {from, to, id} <- moves,
+          from != to,
+          file = Casefold.downcase(from),
+          key <- if(file == Casefold.downcase(to), do: [from], else: [from, {:file, file}]),
+          do: {key, id}
+
+    left = Enum.group_by(left, &elem(&1, 0), &elem(&1, 1))
+
+    Enum.any?(claims, fn {path, id} ->
+      [path, {:file, Casefold.downcase(path)}]
+      |> Enum.flat_map(&Map.get(left, &1, []))
+      |> Enum.any?(&(&1 != id))
+    end)
   end
 
   defp claim_moves(user, vault, moves) do
@@ -10025,9 +10045,9 @@ defmodule Engram.Notes do
   # the planned step (every note at its own path) is consumed, so the op
   # commits; a direct call claims those same paths (a no-op claim).
   defp same_folder(user, vault, notes, markers) do
-    claims = Enum.map(notes, &{&1.path, &1.id})
+    moves = Enum.map(notes, &{&1.path, &1.path, &1.id})
 
-    with :ok <- claim_or_consume(user, vault, claims, nil),
+    with :ok <- claim_or_consume(user, vault, moves),
          do: {:bare, length(notes) + length(markers)}
   end
 
@@ -10068,7 +10088,8 @@ defmodule Engram.Notes do
   defp move_folder_row(user, vault, folder_id, {old_folder, new_folder}, notes, markers) do
     old_len = String.length(old_folder)
     relocate = fn path -> new_folder <> String.slice(path, old_len..-1//1) end
-    claims = Enum.map(notes, &{relocate.(&1.path), &1.id})
+    moves = Enum.map(notes, &{&1.path, relocate.(&1.path), &1.id})
+    claims = move_claims(moves)
 
     grouped =
       markers
@@ -10104,7 +10125,7 @@ defmodule Engram.Notes do
              {grouped, links},
              orphan
            ),
-         :ok <- if(preclaimed?, do: claim_or_consume(user, vault, claims, nil), else: :ok) do
+         :ok <- if(preclaimed?, do: claim_or_consume(user, vault, moves), else: :ok) do
       # Every row under the folder, markers included (REST and MCP answer
       # 404 for 0).
       {:ok, length(notes) + length(markers)}
@@ -10287,11 +10308,12 @@ defmodule Engram.Notes do
   # `with_folder_claims/4`.
   #
   # Inside, the cascade re-scans under the lock as before and, instead of
-  # claiming, CONSUMES the plan: each cascade step's claims must equal the
-  # planned step's, and every planned step must be consumed before commit
-  # (`folder_claims_consumed/0`). A row that appeared or left between the plan
-  # and the lock makes the attempt `:claims_stale`: it is settled, re-planned
-  # and re-claimed ONCE, and a second disagreement is a `:conflict`. Never a
+  # claiming, CONSUMES the plan: each cascade step's moves must equal the
+  # planned step's (so a landing `claim_cascade/4` refuses in the plan cannot
+  # appear under the lock either), and every planned step must be consumed
+  # before commit (`folder_claims_consumed/0`). A row that appeared or left
+  # between the plan and the lock makes the attempt `:claims_stale`: it is
+  # settled, re-planned and re-claimed ONCE, and a second disagreement is a `:conflict`. Never a
   # moved row the index did not claim. After the transaction, whatever it did,
   # the moved notes are settled onto their committed rows (`settle_claims/4`,
   # shared with the batch note move and `rename_note/5`): an op the API reports
@@ -10302,7 +10324,10 @@ defmodule Engram.Notes do
   # (`@preclaim_key` is set above `move_folder_row/6`, its first reader.)
 
   @typedoc "A folder op's claims, made before its transaction."
-  @type folder_claims :: %{steps: [[{String.t(), String.t()}]], moves: [{map(), String.t()}]}
+  @type folder_claims :: %{
+          steps: [[{String.t(), String.t(), String.t()}]],
+          moves: [{map(), String.t()}]
+        }
 
   @typedoc """
   The caller's own refusals, run on the planned `[{old_folder, new_folder}]`
@@ -10432,16 +10457,17 @@ defmodule Engram.Notes do
   defp claim_planned(user, vault, rows, pairs, precheck) do
     {steps, _rows} =
       Enum.map_reduce(pairs, rows, fn {old, new}, rows ->
-        {step_claims(rows, old, new), advance_renamed_rows(rows, old, new)}
+        {step_moves(rows, old, new), advance_renamed_rows(rows, old, new)}
       end)
 
     steps = Enum.reject(steps, &(&1 == []))
-    final = steps |> List.flatten() |> Map.new(fn {path, id} -> {id, path} end)
+    moves = Enum.concat(steps)
+    final = Map.new(moves, fn {_from, to, id} -> {id, to} end)
     claims = Enum.map(final, fn {id, path} -> {path, id} end)
     from = Map.new(rows, &{&1.id, &1.path})
 
     with :ok <- precheck.(pairs),
-         :ok <- claim_cascade(user, vault, claims, MapSet.new(Map.keys(final))) do
+         :ok <- claim_cascade(user, vault, claims, moves) do
       {:ok,
        %{
          steps: steps,
@@ -10450,16 +10476,17 @@ defmodule Engram.Notes do
     end
   end
 
-  # What `do_rename_folder/6` claims for one step, from the same arithmetic
-  # (`advance_renamed_rows/3` mirrors it).
-  defp step_claims(rows, old, new) do
-    rows
-    |> Enum.filter(&folder_in?(&1.folder || "", [old]))
-    |> advance_renamed_rows(old, new)
-    |> Enum.reject(&(&1.kind == "folder"))
-    |> Enum.map(&{&1.path, &1.id})
+  # The `{from, to, id}` of the notes `do_rename_folder/6` moves in one step,
+  # from the same arithmetic (`advance_renamed_rows/3` mirrors it).
+  defp step_moves(rows, old, new) do
+    notes = Enum.filter(rows, &(&1.kind != "folder" and folder_in?(&1.folder || "", [old])))
+
+    notes
+    |> Enum.zip_with(advance_renamed_rows(notes, old, new), &{&1.path, &2.path, &1.id})
     |> Enum.sort()
   end
+
+  defp move_claims(moves), do: Enum.map(moves, fn {_from, to, id} -> {to, id} end)
 
   defp moved_folder(folder, old, new) do
     cond do
@@ -10477,11 +10504,11 @@ defmodule Engram.Notes do
   # Inside `with_folder_claims/4`, consume the next planned step instead of
   # claiming; otherwise claim (a direct `rename_folder/4` call, outside any
   # transaction).
-  defp claim_or_consume(user, vault, claims, movers) do
+  defp claim_or_consume(user, vault, moves) do
     case Process.get(@preclaim_key) do
-      nil -> claim_cascade(user, vault, claims, movers)
-      _steps when claims == [] -> :ok
-      [step | rest] -> consume_step(step, Enum.sort(claims), rest)
+      nil -> claim_cascade(user, vault, move_claims(moves), moves)
+      _steps when moves == [] -> :ok
+      [step | rest] -> consume_step(step, Enum.sort(moves), rest)
       [] -> {:error, :claims_stale}
     end
   end
@@ -10491,7 +10518,7 @@ defmodule Engram.Notes do
     :ok
   end
 
-  defp consume_step(_planned, _claims, _rest), do: {:error, :claims_stale}
+  defp consume_step(_planned, _moves, _rest), do: {:error, :claims_stale}
 
   # True if any non-deleted row lives directly in `folder`: a note by its
   # reference (`directly_in/4`), a folder marker by its path hash (markers
@@ -10977,8 +11004,8 @@ defmodule Engram.Notes do
       # rather than N rename_note/4 calls, so it needs its own hook — and doing
       # it in a single call makes the cascade atomic in the authority the way it
       # already is in Postgres, at the cost of one snapshot rewrite instead of N.
-      claims =
-        Enum.map(real_note_updates, fn {n, _old, new_path, _f} -> {new_path, n.id} end)
+      note_moves =
+        Enum.map(real_note_updates, fn {n, old, new_path, _f} -> {old, new_path, n.id} end)
 
       # Validate against the ROWS before claiming, for the same reason
       # `claim_rename/5` does: `Identity.claim/3` only sees collisions recorded
@@ -10989,13 +11016,12 @@ defmodule Engram.Notes do
       # claim, leaving the cascade claimed at paths the rows never took, and
       # projection would then apply whichever of them do not collide. Markers
       # are not claimed: a landed one merges (`merge_landed_markers!/5`).
-      movers = MapSet.new(real_note_updates, fn {n, _o, _np, _f} -> n.id end)
 
       # A caller holding claims made before its transaction (`Engram.Folders`)
       # owns undoing them, so only a claim made HERE is reported as orphaned.
       preclaimed? = Process.get(@preclaim_key) != nil
 
-      case claim_or_consume(user, vault, claims, movers) do
+      case claim_or_consume(user, vault, note_moves) do
         {:error, reason} ->
           {:error, reason}
 
@@ -11185,11 +11211,11 @@ defmodule Engram.Notes do
             {:ok, length(notes)}
           rescue
             e ->
-              _ = unless preclaimed?, do: orphan_claim(user, vault, length(claims), e)
+              _ = unless preclaimed?, do: orphan_claim(user, vault, length(note_moves), e)
               reraise e, __STACKTRACE__
           catch
             {:rename_refused, reason} ->
-              _ = unless preclaimed?, do: orphan_claim(user, vault, length(claims), reason)
+              _ = unless preclaimed?, do: orphan_claim(user, vault, length(note_moves), reason)
               {:error, reason}
           end
       end

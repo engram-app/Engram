@@ -1427,6 +1427,11 @@ defmodule Engram.Folders.Rows do
   reference and the move write it again: two writes per row (#2468 reviews).
   After them it releases only the stragglers.
 
+  Such a row stays live until then, but gives up its name at once
+  (`give_up_name/2`): it holds no place any more. A later row of this merge
+  (a/b/b, when a/b merges into a), a later move of the same owner, or a path
+  lookup would otherwise land on it and be retired with it (#3442).
+
   `uncascaded: seq` (S5, `Engram.Folders.WriteStop`): the notes under the
   folder do not move, so the moved row is stamped `notes_cascaded = false`
   at the op's `seq` and readers derive its notes' paths from it. Refused
@@ -1616,6 +1621,7 @@ defmodule Engram.Folders.Rows do
             {placed, merged, moved}
 
           {:ok, _path} when row.id == root_id ->
+            :ok = give_up_name(ctx, row)
             {placed, [{row, occupant} | merged], moved}
 
           {:ok, _path} ->
@@ -1623,6 +1629,7 @@ defmodule Engram.Folders.Rows do
 
             case live_child(ctx.vault_id, parent, row.name_hmac) do
               %{id: taken} when taken != row.id ->
+                :ok = give_up_name(ctx, row)
                 {Map.put(placed, row.id, taken), [{row, taken} | merged], moved}
 
               _ ->
@@ -1636,6 +1643,18 @@ defmodule Engram.Folders.Rows do
 
     :ok = stamp_placed(ctx.vault_id, moved)
     retire_later(ctx.user_id, Enum.reverse(merged))
+  end
+
+  # A merged row's name hash becomes one no folder can have (a segment holds no
+  # "/"), unique per row, so its old place is free. `retire/2` puts it back.
+  # The encrypted name stays: a reader of the chain still opens it.
+  defp give_up_name(ctx, row) do
+    {1, _} =
+      Repo.update_all(from(f in Folder, where: f.id == ^row.id),
+        set: [name_hmac: name_hmac(ctx.fk, "/" <> row.id)]
+      )
+
+    :ok
   end
 
   @retires :engram_folder_retires
@@ -1705,8 +1724,9 @@ defmodule Engram.Folders.Rows do
     # And, once markers stop, with this op's seq, like every row a move places.
     :ok = stamp_placed(row.vault_id, [keeper])
 
+    # Dead, it is out of the live-name index: its own name hash back.
     from(f in Folder, where: f.id == ^row.id)
-    |> Repo.update_all(set: [deleted_at: now(), updated_at: now()])
+    |> Repo.update_all(set: [deleted_at: now(), name_hmac: row.name_hmac, updated_at: now()])
 
     NameTerms.on_folders_deleted([row.id])
   end

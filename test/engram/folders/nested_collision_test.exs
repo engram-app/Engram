@@ -130,6 +130,44 @@ defmodule Engram.Folders.NestedCollisionTest do
     end
   end
 
+  # a/a to its parent, with a note of one name in a/a and a/a/a: the target
+  # folder itself is fine to merge into, so the text names the item in the way.
+  describe "a note landing where another moving note leaves is the same conflict" do
+    setup %{user: u, vault: v} do
+      {:ok, %{folders: [m]}} = Notes.create_folder_markers(u, v, ["a/a"])
+      note!(u, v, "a/a/x.md")
+      note!(u, v, "a/a/a/x.md")
+      %{marker: m}
+    end
+
+    test "REST rename and batch-move are a 409", %{conn: conn, user: u, vault: v, marker: m} do
+      assert %{"error" => "conflict"} =
+               conn
+               |> post(~p"/api/folders/rename", %{"old_path" => "a/a", "new_path" => "a"})
+               |> json_response(409)
+
+      assert %{"error" => "conflict"} =
+               conn
+               |> put_req_header("x-idempotency-key", Ecto.UUID.generate())
+               |> post(~p"/api/folders/batch-move", %{"ids" => [m.id], "target_parent" => ""})
+               |> json_response(409)
+
+      assert live?(u, v, "a/a/x.md")
+      assert live?(u, v, "a/a/a/x.md")
+    end
+
+    test "MCP rename_folder says what is in the way", %{user: u, vault: v} do
+      assert {:error, {:path_conflict, text}} =
+               Handlers.handle("rename_folder", u, v, %{
+                 "old_folder" => "a/a",
+                 "new_folder" => "a"
+               })
+
+      assert text =~ "a note or file in a/a would land on a path that is already in use"
+      assert live?(u, v, "a/a/a/x.md")
+    end
+  end
+
   # The race backstop in `Folders.atomic/2`. The cascade's checks leave no
   # natural way to reach it, so the hook raises from inside the transaction.
   describe "a unique violation raised inside the transaction" do
