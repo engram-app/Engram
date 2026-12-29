@@ -380,7 +380,12 @@ defmodule Engram.Crypto do
 
   @doc "`dek_or_nil!/1` for a read that already found encrypted rows: no key raises too."
   @spec dek!(User.t()) :: <<_::256>>
-  def dek!(user), do: dek_or_nil!(user) || raise(DekUnavailableError, :no_dek)
+  def dek!(user) do
+    case get_dek(user) do
+      {:ok, dek} -> dek
+      {:error, reason} -> raise DekUnavailableError, reason
+    end
+  end
 
   @doc "`dek_filter_key/1` under the rule of `dek_or_nil!/1`."
   @spec filter_key_or_nil!(User.t()) :: binary() | nil

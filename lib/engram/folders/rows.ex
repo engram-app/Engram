@@ -302,8 +302,13 @@ defmodule Engram.Folders.Rows do
 
   @doc "`ensure/4` with no `cap`: the id, or a raise (`ensure_all!/4`)."
   @spec ensure!(map(), Ecto.UUID.t(), String.t(), keyword()) :: Ecto.UUID.t() | nil
-  def ensure!(user, vault_id, folder, opts \\ []),
-    do: ensured!(ensure(user, vault_id, folder, opts))
+  def ensure!(user, vault_id, folder, opts \\ []) do
+    # With no cap, the key is all that can fail.
+    case ensure(user, vault_id, folder, opts) do
+      {:ok, id} -> id
+      {:error, reason} -> raise Crypto.DekUnavailableError, reason
+    end
+  end
 
   @doc """
   `ensure_all/4` in a write that already holds its rows: the ids, or a raise
@@ -311,8 +316,12 @@ defmodule Engram.Folders.Rows do
   """
   @spec ensure_all!(map(), Ecto.UUID.t(), [String.t()], keyword()) ::
           %{String.t() => Ecto.UUID.t() | nil}
-  def ensure_all!(user, vault_id, folders, opts \\ []),
-    do: ensured!(ensure_all(user, vault_id, folders, opts))
+  def ensure_all!(user, vault_id, folders, opts \\ []) do
+    case ensure_all(user, vault_id, folders, opts) do
+      {:ok, ids} -> ids
+      {:error, reason} -> raise Crypto.DekUnavailableError, reason
+    end
+  end
 
   # With no cap, the key is all that can fail.
   defp ensured!({:ok, ids}), do: ids
@@ -845,7 +854,9 @@ defmodule Engram.Folders.Rows do
   raises (`Crypto.dek_or_nil!/1`): "no such folder" would let a delete report
   a folder gone that is still there.
   """
-  @spec ids_by_path(map(), Ecto.UUID.t(), [String.t()]) :: %{String.t() => Ecto.UUID.t() | nil}
+  @spec ids_by_path(Engram.Accounts.User.t(), Ecto.UUID.t(), [String.t()]) :: %{
+          String.t() => Ecto.UUID.t() | nil
+        }
   def ids_by_path(user, vault_id, paths) do
     case find_ids(user, vault_id, paths) do
       {:ok, ids} -> ids
