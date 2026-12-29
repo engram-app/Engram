@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.137.0](https://github.com/engram-app/Engram/compare/0.136.0...0.137.0) (2026-12-29)
+
+
+### Features
+
+* check 4-bit search on large accounts ([#3454](https://github.com/engram-app/Engram/issues/3454)) ([2077ce5](https://github.com/engram-app/Engram/commit/2077ce5845a6b6c07a6e0366733b6ac4e4d36924))
+
+
+### Bug Fixes
+
+* keep a KMS stall out of transactions ([#3458](https://github.com/engram-app/Engram/issues/3458)) ([a43e59d](https://github.com/engram-app/Engram/commit/a43e59db1f77d17270ab05e40aba44916cfee6b3))
+* move a folder into its same-named parent ([#3452](https://github.com/engram-app/Engram/issues/3452)) ([feae076](https://github.com/engram-app/Engram/commit/feae0765eced6553053f3305590d8146772af55e))
+* pin a restored file to its new version ([#3450](https://github.com/engram-app/Engram/issues/3450)) ([cf3d8bb](https://github.com/engram-app/Engram/commit/cf3d8bb703c39b202b7b7dcefbb5315acf14920f))
+* update property links after a rename ([#3449](https://github.com/engram-app/Engram/issues/3449)) ([d8e5907](https://github.com/engram-app/Engram/commit/d8e5907f60727f84b28a9ccaec6d11893b9753aa))
+
 ## [0.136.0](https://github.com/engram-app/Engram/compare/0.135.0...0.136.0) (2026-12-29)
 
 
