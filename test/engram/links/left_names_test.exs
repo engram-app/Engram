@@ -6,8 +6,9 @@ defmodule Engram.Links.LeftNamesTest do
   use Engram.DataCase, async: false
   use Oban.Testing, repo: Engram.Repo
 
-  alias Engram.{Attachments, Folders, Links, Notes, ServiceConfig}
+  alias Engram.{Attachments, Crypto, Folders, Links, Notes, ServiceConfig}
   alias Engram.Links.CanvasLinks
+  alias Engram.QueryRecorder
   alias Engram.Workers.{ExtractNoteLinks, RewriteNoteLinks}
 
   setup do
@@ -674,19 +675,241 @@ defmodule Engram.Links.LeftNamesTest do
       assert text!(ctx, late) == "[[b/c/x]]"
     end
 
+    # One repair per rename, not one per link (review of #3474).
+    test "to many notes, in one repair", ctx do
+      late = move_many!(ctx, 1..25, &"n#{&1}")
+
+      assert [job] = jobs()
+      assert job.priority == RewriteNoteLinks.folder_priority()
+      drain!()
+      assert text!(ctx, late) == Enum.map_join(1..25, " ", &"[[d/n#{&1}]]")
+    end
+
+    # Typed after the move, with other files of the name: nothing may change, so
+    # the next edits must not repeat the work.
+    test "to many notes of one name, in one repair that later edits do not repeat", ctx do
+      late = move_many!(ctx, 1..25, &"s#{&1}/README")
+      text = text!(ctx, late)
+
+      assert [_one] = jobs()
+      drain!()
+      assert text!(ctx, late) == text
+
+      for n <- 1..3 do
+        edit!(ctx, late, text <> " edit #{n}")
+        assert jobs() == []
+      end
+    end
+
+    test "edited again before its repair runs, in one repair", ctx do
+      late = move_many!(ctx, 1..3, &"n#{&1}")
+      assert [%{id: id}] = jobs()
+
+      edit!(ctx, late, text!(ctx, late) <> " more")
+      assert [%{id: ^id}] = jobs()
+    end
+
+    test "that gains links before its repair runs has them all repaired", ctx do
+      for n <- 1..4, do: note!(ctx, "b/n#{n}.md")
+      rename_folder!(ctx, "b", "d")
+      drain!()
+      late = extract_late!(ctx, "Late.md", "[[b/n1]] [[b/n2]]")
+      edit!(ctx, late, "[[b/n3]] [[b/n4]]")
+
+      assert [_, _] = jobs()
+      drain!()
+      assert text!(ctx, late) == "[[d/n3]] [[d/n4]]"
+    end
+
+    test "and is written again with the old path after its repair", ctx do
+      late = move_many!(ctx, 1..2, &"n#{&1}")
+      text = text!(ctx, late)
+      drain!()
+      assert text!(ctx, late) == "[[d/n1]] [[d/n2]]"
+
+      edit!(ctx, late, text)
+      drain!()
+      assert text!(ctx, late) == "[[d/n1]] [[d/n2]]"
+    end
+
+    test "in two notes, two vaults and two accounts, each repaired", ctx do
+      {:ok, user} = Engram.Fixtures.user_with_dek_fixture()
+      other = %{user: user, vault: insert(:vault, user: user)}
+      second = %{ctx | vault: insert(:vault, user: ctx.user)}
+
+      for c <- [ctx, second, other] do
+        for n <- 1..2, do: note!(c, "b/n#{n}.md")
+        rename_folder!(c, "b", "d")
+      end
+
+      drain!()
+
+      late =
+        for {c, path} <- [{ctx, "L.md"}, {ctx, "M.md"}, {second, "L.md"}, {other, "L.md"}],
+            do: {c, extract_late!(c, path, "[[b/n1]] [[b/n2]]")}
+
+      assert [_, _, _, _] = jobs()
+      drain!()
+      for {c, note} <- late, do: assert(text!(c, note) == "[[d/n1]] [[d/n2]]")
+    end
+
+    test "past the limit of one job, in more jobs with no link left out", ctx do
+      %{user: user, vault: vault} = ctx
+      {:ok, key} = Crypto.dek_filter_key(user)
+      hmac = &(key |> Crypto.hmac_field(&1) |> Base.encode64())
+
+      moves =
+        for n <- 1..1_001,
+            do: {:note, Ecto.UUID.generate(), hmac.("b/n#{n}.md"), hmac.("n#{n}")}
+
+      # One rename's rows from before there was a `renamed_at` share their
+      # insert time, so they are one group of more than 1,000.
+      for job <- RewriteNoteLinks.new_for_folder(user.id, vault.id, moves) do
+        args = job |> Ecto.Changeset.get_field(:args) |> Map.delete("renamed_at")
+        Oban.insert!(RewriteNoteLinks.new(args))
+      end
+
+      Repo.update_all(Oban.Job,
+        set: [
+          state: "completed",
+          inserted_at: DateTime.utc_now(),
+          completed_at: DateTime.utc_now()
+        ]
+      )
+
+      extract_late!(ctx, "Late.md", Enum.map_join(1..1_001, " ", &"[[b/n#{&1}]]"))
+
+      sizes = for job <- jobs(), do: length(job.args["targets"])
+      assert Enum.sort(sizes) == [1, 1_000]
+
+      assert jobs() |> Enum.flat_map(& &1.args["targets"]) |> MapSet.new(& &1["target_id"]) ==
+               MapSet.new(moves, &elem(&1, 1))
+    end
+
+    # A repair is a new row for an old rename: judged by its own age, it would
+    # keep the 10 minutes from ever ending.
+    for {label, old, new} <- [{"folder", "b", "d"}, {"note", "b/n1.md", "b/m1.md"}] do
+      test "more than 10 minutes after the #{label}'s rename stays, however new its job", ctx do
+        note!(ctx, "b/n1.md")
+
+        if unquote(label) == "folder",
+          do: rename_folder!(ctx, unquote(old), unquote(new)),
+          else: rename!(ctx, unquote(old), unquote(new))
+
+        drain!()
+        at = DateTime.utc_now() |> DateTime.add(-601) |> DateTime.to_iso8601()
+
+        Repo.update_all(from(j in Oban.Job, where: j.worker == "Engram.Workers.RewriteNoteLinks"),
+          set: [args: dynamic([j], fragment("? || ?", j.args, ^%{"renamed_at" => at}))]
+        )
+
+        extract_late!(ctx, "Late.md", "[[b/n1]]")
+        assert jobs() == []
+      end
+    end
+
+    test "is repaired without reading the other notes that link there", ctx do
+      reads = fn others ->
+        c = %{ctx | vault: insert(:vault, user: ctx.user)}
+        note!(c, "b/n1.md")
+        for n <- 1..others//1, do: source!(c, "O#{n}.md", "[[n1]] [[gone/n1]]")
+        rename_folder!(c, "b", "d")
+        drain!()
+        late = extract_late!(c, "Late.md", "[[b/n1]]")
+        assert [job] = jobs()
+        n = count_queries(fn -> run!(job) end)
+        assert text!(c, late) == "[[d/n1]]"
+        n
+      end
+
+      assert reads.(1) == reads.(6)
+    end
+
+    test "whose repair fails is repaired after the next edit", ctx do
+      late = move_many!(ctx, 1..2, &"n#{&1}")
+      text = text!(ctx, late)
+
+      {:ok, raw} = Repo.with_tenant(ctx.user.id, fn -> Engram.Fixtures.raw_note(late.id) end)
+      state = Map.to_list(Map.take(raw, [:crdt_state_ciphertext, :crdt_state_nonce]))
+
+      put_state!(ctx, late, crdt_state_ciphertext: <<1, 2, 3>>, crdt_state_nonce: <<0>>)
+      assert %{cancelled: 1} = Oban.drain_queue(queue: :link_rewrite)
+      put_state!(ctx, late, state)
+
+      edit!(ctx, late, text <> " more")
+      drain!()
+      assert text!(ctx, late) == "[[d/n1]] [[d/n2]] more"
+    end
+
+    # Finished jobs count for a folder's repair, and the queue keeps a day of
+    # them: the check must find its key, not read them all.
+    test "looks for the same repair by its key", ctx do
+      late = move_many!(ctx, 1..2, &"n#{&1}")
+
+      Repo.query!("""
+      INSERT INTO oban_jobs (state, queue, worker, args, inserted_at, completed_at)
+      SELECT 'completed', q, w,
+             jsonb_build_object('vault_id', 'v' || n, 'old_basename_hmac', 'h' || n) ||
+               CASE WHEN n % 50 = 0 THEN jsonb_build_object('repair_key', 'k' || n) ELSE '{}' END,
+             now() AT TIME ZONE 'UTC', now() AT TIME ZONE 'UTC'
+      FROM generate_series(1, 5000) n,
+           (VALUES ('link_rewrite', 'Engram.Workers.RewriteNoteLinks'), ('embed', 'Other')) t (q, w)
+      """)
+
+      # As autovacuum does: new rows wait in the index's pending list.
+      Repo.query!("SELECT gin_clean_pending_list('oban_jobs_args_index')")
+      Repo.query!("ANALYZE oban_jobs")
+
+      {_, queries} = QueryRecorder.record(fn -> extract!(ctx, late) end)
+      # Oban's unique check: the one read of a whole job by its args.
+      assert [sql] = for(%{sql: q} <- queries, q =~ ~r/@> \$\d+.*LIMIT 1/s, uniq: true, do: q)
+
+      %{rows: plan} =
+        Repo.query!("EXPLAIN (ANALYZE, BUFFERS) " <> sql, [
+          ~w(available scheduled retryable completed),
+          DateTime.add(DateTime.utc_now(), -600),
+          "Engram.Workers.RewriteNoteLinks",
+          "link_rewrite",
+          %{"repair_key" => "never queued"},
+          true
+        ])
+
+      plan = Enum.join(plan, "\n")
+      assert plan =~ "oban_jobs_args_index", plan
+    end
+
+    # The shape a release before this one queues: one job per link.
     test "a repair queued by an older release ends without a change", ctx do
       note!(ctx, "b/c/x.md")
       rename_folder!(ctx, "b/c", "d")
       drain!()
       late = extract_late!(ctx, "Late.md", "[[b/c/x]]")
-      assert [%{args: args}] = jobs()
+      assert [%{args: %{"targets" => [entry]} = args}] = jobs()
 
-      assert {:discard, :old_path_unrecoverable} =
-               perform_job(RewriteNoteLinks, Map.delete(args, "folder_move"))
+      old =
+        args |> Map.drop(~w(targets folder_move source_note_id repair_key)) |> Map.merge(entry)
 
+      assert {:discard, :old_path_unrecoverable} = perform_job(RewriteNoteLinks, old)
       assert text!(ctx, late) == "[[b/c/x]]"
     end
   end
+
+  # Moves the folder `b` of notes `name.(n)` to `d`, then a note arrives that
+  # links each by its old path.
+  defp move_many!(ctx, range, name) do
+    for n <- range, do: note!(ctx, "b/#{name.(n)}.md")
+    rename_folder!(ctx, "b", "d")
+    drain!()
+    extract_late!(ctx, "Late.md", Enum.map_join(range, " ", &"[[b/#{name.(&1)}]]"))
+  end
+
+  defp put_state!(%{user: user}, note, state) do
+    {:ok, _} =
+      Repo.with_tenant(user.id, fn -> Engram.Fixtures.write_note_body!(note.id, state) end)
+  end
+
+  # The whole note written again, as an agent does, and its links extracted.
+  defp edit!(ctx, note, content), do: extract!(ctx, note!(ctx, note.path, content))
 
   defp extract_late!(ctx, path, content) do
     note = note!(ctx, path, content)

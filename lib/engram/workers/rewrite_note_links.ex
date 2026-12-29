@@ -69,6 +69,12 @@ defmodule Engram.Workers.RewriteNoteLinks do
   counted; the rest proceed. Folder chains run at `folder_priority/0`,
   behind single renames and repairs.
 
+  A note that arrives after the chain is done and links moved notes by their
+  old paths gets ONE chain more, for itself alone (`folder_repairs/5`): the
+  targets it links, and its id as `source_note_id`, so the other notes that
+  link those names are not read again. A release that does not know that key
+  walks them too, to the same result.
+
   Queue `:link_rewrite` (limit 1 per node, worker and single-node only), off
   `:indexing`: a big move waited out other tenants' extraction there. Kill
   switch `:link_rewrite` (`enabled?/0`, a runtime ServiceConfig override):
@@ -228,6 +234,66 @@ defmodule Engram.Workers.RewriteNoteLinks do
   end
 
   @doc """
+  The repairs of note `note_id`, whose links name files by paths that folder
+  renames took away: one job per rename (per 1,000 files), each at
+  `folder_priority/0` and for this note only. `moved` are `{rename, entry}`, the
+  args every file of one rename shares and that file's `"targets"` entry.
+
+  A job is not queued again within `period` seconds, done or waiting, for the
+  same rename, files and links. The times of the links count, so a link typed
+  again after its repair gets a new one. One read of the note's links.
+  """
+  @spec folder_repairs(map(), map(), binary(), [{map(), map()}], pos_integer()) ::
+          [Ecto.Changeset.t()]
+  def folder_repairs(_user, _vault, _note_id, [], _period), do: []
+
+  def folder_repairs(user, vault, note_id, moved, period) do
+    links = links_by_name(user, vault, note_id, Enum.map(moved, &elem(&1, 1)))
+
+    for {rename, entries} <- Enum.group_by(moved, &elem(&1, 0), &elem(&1, 1)),
+        chunk <-
+          entries |> Enum.sort_by(& &1["old_path_hmac"]) |> Enum.chunk_every(@max_folder_targets) do
+      args =
+        Map.merge(rename, %{
+          "cursor" => @start_cursor,
+          "sweep" => true,
+          "source_note_id" => note_id,
+          "targets" => chunk,
+          @vault_key => rename["vault_id"]
+        })
+
+      names = chunk |> Enum.map(& &1["old_basename_hmac"]) |> Enum.uniq()
+
+      args
+      |> Map.put("repair_key", repair_key({args, Map.take(links, names)}))
+      |> new(
+        priority: @folder_priority,
+        unique: Engram.Jobs.unique({__MODULE__, :folder_repair}, period: period)
+      )
+    end
+  end
+
+  # `%{basename hmac (base64) => its links in the note, with their times}`.
+  defp links_by_name(user, vault, note_id, entries) do
+    hmacs = for e <- entries, uniq: true, do: Base.decode64!(e["old_basename_hmac"])
+
+    user
+    |> Rewriter.linked_basenames(vault, [note_id], hmacs)
+    |> Enum.group_by(
+      fn {_id, hmac, _property?, _key, _times} -> Base.encode64(hmac) end,
+      fn {_id, _hmac, property?, key, times} ->
+        {property?, key, times |> Enum.map(&DateTime.to_unix(&1, :microsecond)) |> Enum.sort()}
+      end
+    )
+    |> Map.new(fn {name, links} -> {name, Enum.sort(links)} end)
+  end
+
+  # Ids, HMACs, ciphertext and times only, so the hash reveals nothing.
+  defp repair_key(term) do
+    :sha256 |> :crypto.hash(:erlang.term_to_binary(term, [:deterministic])) |> Base.encode64()
+  end
+
+  @doc """
   The `folder_move:` option of `new_for_folder/4` for folder `folder_id`
   moved without a cascade from `old_folder`: the old path as user-DEK
   ciphertext bound to the folder id, base64.
@@ -355,14 +421,27 @@ defmodule Engram.Workers.RewriteNoteLinks do
          {:ok, vault} <- load_vault(user, args["vault_id"]) do
       decoded = decoded_entries(entries, args)
       hmacs = decoded |> Enum.map(& &1.basename_hmac) |> Enum.uniq()
-      ids = Rewriter.source_note_ids(user, vault, hmacs, cursor, batch_size)
+
+      ids =
+        case args do
+          %{"source_note_id" => id} -> [id]
+          _ -> Rewriter.source_note_ids(user, vault, hmacs, cursor, batch_size)
+        end
+
       {pairs, lost, gone} = entry_targets(user, vault, ids, decoded, args)
 
       count_failed(:old_path_unrecoverable, lost)
       count_failed(:target_gone, gone)
-      rewrite_each(user, vault, settle_left_names(user, vault, pairs, entries, started))
 
-      continue(args, ids, batch_size)
+      failed =
+        rewrite_each(user, vault, settle_left_names(user, vault, pairs, entries, started))
+
+      case {args, failed} do
+        {%{"source_note_id" => _}, []} -> :ok
+        # Cancelled, not completed, so the note's next edit queues it again.
+        {%{"source_note_id" => _}, [reason | _]} -> {:cancel, reason}
+        _ -> continue(args, ids, batch_size)
+      end
     end
   end
 
@@ -936,16 +1015,15 @@ defmodule Engram.Workers.RewriteNoteLinks do
   end
 
   # The old path of a single rename, whose args never hold it in plaintext
-  # (T3.2). `entry_paths/4` has every source: the tombstone at the old path; the
-  # args' own ciphertext, for a rename in place, AAD-bound to target_id so one
-  # job's cannot be replayed onto another; and, for a repair of a folder's move,
-  # its `folder_move` (#3471). A DEK rotation between enqueue and run makes a
+  # (T3.2): from the tombstone at the old path, or the args' own ciphertext, for
+  # a rename in place, AAD-bound to target_id so one job's cannot be replayed
+  # onto another. A DEK rotation between enqueue and run makes a
   # ciphertext undecryptable, which discards too (rare; any later rename
   # enqueues its own fresh job).
   defp recover_old_path(user, vault, args) do
     [entry] = decoded_entries([args], args)
 
-    case entry_paths(user, vault, [entry], args["folder_move"])[path_key(entry)] do
+    case rename_paths(user, vault, [Map.put(entry, :folder_move, nil)])[path_key(entry)] do
       nil -> {:discard, :old_path_unrecoverable}
       path -> {:ok, path}
     end
@@ -1153,9 +1231,10 @@ defmodule Engram.Workers.RewriteNoteLinks do
     end
   end
 
-  # `{source_id, targets}` pairs: each linking note is written once.
+  # `{source_id, targets}` pairs: each linking note is written once. Returns why
+  # the ones that failed did, as `telemetry_failure_reason/1`.
   defp rewrite_each(user, vault, pairs) do
-    Enum.each(pairs, fn {source_id, targets} ->
+    Enum.flat_map(pairs, fn {source_id, targets} ->
       result =
         try do
           targets = with_ages(user, vault, source_id, targets)
@@ -1170,9 +1249,11 @@ defmodule Engram.Workers.RewriteNoteLinks do
 
       case result do
         {:ok, _} ->
-          :ok
+          []
 
         {:error, reason} ->
+          label = telemetry_failure_reason(reason)
+
           Logger.warning(
             "link rewrite failed for source note",
             Metadata.with_category(:warning, :sync,
@@ -1184,9 +1265,8 @@ defmodule Engram.Workers.RewriteNoteLinks do
             )
           )
 
-          :telemetry.execute([:engram, :links, :rewrite, :failed], %{count: 1}, %{
-            reason: telemetry_failure_reason(reason)
-          })
+          :telemetry.execute([:engram, :links, :rewrite, :failed], %{count: 1}, %{reason: label})
+          [label]
       end
     end)
   end

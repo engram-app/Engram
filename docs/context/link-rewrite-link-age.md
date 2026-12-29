@@ -168,10 +168,27 @@ stays unknown and the links to it stay as typed.
 ### A link that arrives after the move's jobs are done (issue 3471)
 
 `ExtractNoteLinks` repeats a rename of the last 10 minutes for a link that
-dangles. For a folder's move that repair carries the job's `folder_move`, and
-the single-note job finds the old path the same way (`entry_paths/4`). The key is
-optional: a repair without it (an older release queued it) is discarded as
-`old_path_unrecoverable`, as before.
+dangles, counted from the rename's own `renamed_at`: a repair is a newer row for
+the same rename and does not extend it.
+
+- **A single rename**: one repair per renamed file, walking every note that links
+  the name, as its own job did.
+- **A folder's rename**: one repair for the late note, however many links it has
+  (`RewriteNoteLinks.folder_repairs/5`; one more per 1,000 files). It is a folder
+  chain with the files the note links as `targets`, and `source_note_id`, so it
+  reads that note only and not the others that link those names.
+
+A repair can end with nothing changed: a link newer than the rename stays while
+another file has the name, as with many notes named `README`. The link still
+dangles, so each edit asks again. For a folder's rename `repair_key` stops that:
+a hash of the rename, the files, and the note's links to them with their times.
+The same key is queued once in 10 minutes, a finished job included. A link typed
+again has a new time, so it gets a new repair. A repair that failed is cancelled
+rather than completed, so the next edit repeats it. A single rename has no such
+key: each edit may queue one job per renamed file until the 10 minutes are over.
+
+A per-file repair of a folder's rename without `folder_move` (an older release
+queued it) is discarded as `old_path_unrecoverable`, as before.
 
 For each basename it repeats the newest rename away from each path the note's
 links name, and the newest of the others for a bare link. The newest alone would

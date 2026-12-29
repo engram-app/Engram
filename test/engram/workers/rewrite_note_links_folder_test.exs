@@ -314,9 +314,10 @@ defmodule Engram.Workers.RewriteNoteLinksFolderTest do
     assert :ok = perform_job(ExtractNoteLinks, %{note_id: late.id})
     assert [repair] = all_enqueued(worker: RewriteNoteLinks)
     assert repair.args["sweep"] == true
-    assert repair.args["target_id"] == n1.id
+    # For the late note only, with the linked file's own entry of the chain.
+    assert repair.args["source_note_id"] == late.id
     entry = Enum.find(folder_job.args["targets"], &(&1["target_id"] == n1.id))
-    assert repair.args["old_basename_hmac"] == entry["old_basename_hmac"]
+    assert repair.args["targets"] == [entry]
 
     assert :ok = perform_job(RewriteNoteLinks, repair.args)
     assert authoritative!(user, late.id) == "see [[archive/n1]]"

@@ -144,7 +144,7 @@ defmodule Engram.Workers.ExtractNoteLinks do
         parsed = CanvasLinks.extract(content, Engram.Notes.type_path(user, note))
         opts = written_at(note, tail)
         basenames = Links.replace_links_basenames(user, vault, note.id, parsed, opts)
-        :ok = repair_rename_danglers(user, vault, parsed, basenames)
+        :ok = repair_rename_danglers(user, vault, note.id, parsed, basenames)
         :ok
 
       {:error, reason} ->
@@ -207,47 +207,59 @@ defmodule Engram.Workers.ExtractNoteLinks do
   # with the cursor reset and "sweep" => true:
   #   * "sweep" => true makes the repair chain terminate WITHOUT enqueueing
   #     another sweep (RewriteNoteLinks.maybe_enqueue_sweep/1) — one walk.
-  #   * insert-time unique on [target_id, old_basename_hmac, old_path_hmac] over
-  #     available/scheduled collapses concurrent repairs AND defers to a
-  #     per-note rename's own still-pending sweep (identical work, already
-  #     scheduled). A folder chain's pending sweep carries neither key at top
-  #     level, so a late edge inside its window gets both that sweep and a
-  #     per-note repair walk: extra reads only, both rewrites are idempotent.
-  #     Chain successors insert via plain new/1 and are unaffected — this is
-  #     a single-shot entry, not the self-re-enqueueing cursor-chain case the
-  #     worker's no-unique rule exists for.
+  #   * a single rename gets one repair per renamed file. Its insert-time unique
+  #     on [target_id, old_basename_hmac, old_path_hmac] over
+  #     available/scheduled collapses concurrent repairs AND defers to the
+  #     rename's own still-pending sweep (identical work, already scheduled).
+  #   * a folder's rename gets one repair for this note, whatever the number of
+  #     its links (`RewriteNoteLinks.folder_repairs/5`, with its own unique).
+  #     A pending sweep of the folder's chain does not stop it: that costs one
+  #     more pass over one note, and both rewrites are idempotent.
+  #     Chain successors insert via plain new/1 and are unaffected.
   # Loop-safety: a repair rewrite changes content → re-extraction produces
   # edges under the NEW basename hmac → no window match → terminates. A no-op
-  # rewrite persists nothing → no re-extraction → no re-trigger.
+  # rewrite persists nothing → no re-extraction → no re-trigger. An edit does
+  # extract again: a folder's repair that already ran for the same links is then
+  # not repeated, and no repair keeps the window open (`newest_renames/3`).
   # Plugin/Obsidian-origin renames never enqueued a rewrite (one-rewriter
   # invariant) → no evidence row → correctly never repaired here.
   # The rename evidence is probed first, for every name this note links: a
   # write with no recent rename on any of them (nearly all writes) resolves
   # nothing. Only names with evidence are resolved, to keep the danglers.
-  defp repair_rename_danglers(user, vault, parsed, basenames) do
+  defp repair_rename_danglers(user, vault, note_id, parsed, basenames) do
     names = Enum.map(basenames, &Base.encode64/1)
     paths = user |> Links.named_path_hmacs(parsed) |> Enum.map(&Base.encode64/1)
 
-    case recent_rename_job_args(names, paths, user.id, vault.id) do
+    case recent_renames(names, paths, user.id, vault.id) do
       [] ->
         :ok
 
-      args ->
-        hmacs = args |> Enum.map(&Base.decode64!(&1["old_basename_hmac"])) |> Enum.uniq()
+      renames ->
+        hmacs = renames |> Enum.map(&Base.decode64!(&1.name_hmac)) |> Enum.uniq()
 
         dangling =
           user
           |> Links.dangling_basenames(vault, parsed, hmacs)
           |> MapSet.new(&Base.encode64/1)
 
-        args
-        |> Enum.filter(&MapSet.member?(dangling, &1["old_basename_hmac"]))
+        {in_folders, single} =
+          renames
+          |> Enum.filter(&MapSet.member?(dangling, &1.name_hmac))
+          |> Enum.split_with(& &1.folder?)
+
+        Enum.each(single, &enqueue_repair(single_repair(&1, user.id, vault.id)))
+
+        in_folders
+        |> Enum.map(&{rename_args(&1, user.id, vault.id), &1.entry})
+        |> then(
+          &RewriteNoteLinks.folder_repairs(user, vault, note_id, &1, @repair_window_seconds)
+        )
         |> Enum.each(&enqueue_repair/1)
     end
   end
 
   # The recent rewrite jobs (ANY state, completed included) that may explain a
-  # dangler, as per-note args. For each basename: the newest rename away from
+  # dangler, one per moved file. For each basename: the newest rename away from
   # each path in `paths_b64`, which the note's own links name, and the newest
   # of the others, for a link that names no path. Only the newest of all would
   # miss `[[a/x]]` once `x` was renamed again after its folder moved (#3471).
@@ -257,28 +269,35 @@ defmodule Engram.Workers.ExtractNoteLinks do
   # user/vault are filtered as args (JSONB ->>, as Engram.Jobs.reject_pending/3
   # does). `= ANY` on the hmac expression still uses
   # oban_jobs_rewrite_note_links_old_basename_hmac_index.
-  defp recent_rename_job_args([], _paths_b64, _user_id, _vault_id), do: []
+  defp recent_renames([], _paths_b64, _user_id, _vault_id), do: []
 
-  defp recent_rename_job_args(hmacs_b64, paths_b64, user_id, vault_id) do
+  defp recent_renames(hmacs_b64, paths_b64, user_id, vault_id) do
     cutoff = DateTime.add(DateTime.utc_now(), -@repair_window_seconds, :second)
     named = MapSet.new(paths_b64)
 
     # Folder rows first: the sort is stable, and a repair an older release
     # queued for the same rename lacks the chain's `folder_move`.
     [
-      folder_renames(hmacs_b64, user_id, vault_id, cutoff),
-      note_renames(hmacs_b64, user_id, vault_id, cutoff)
+      {true, folder_renames(hmacs_b64, user_id, vault_id, cutoff)},
+      {false, note_renames(hmacs_b64, user_id, vault_id, cutoff)}
     ]
-    |> Enum.flat_map(&newest_renames(&1, paths_b64))
+    |> Enum.flat_map(fn {folder?, renames} ->
+      for r <- newest_renames(renames, paths_b64, cutoff), do: Map.put(r, :folder?, folder?)
+    end)
     |> Enum.sort_by(& &1.at, {:desc, DateTime})
     |> Enum.uniq_by(&{&1.name_hmac, if(&1.path_hmac in named, do: &1.path_hmac)})
-    |> Enum.map(&rename_args(&1, user_id, vault_id))
   end
 
-  # By the rename's own time: a repair repeats an older rename in a newer row.
-  defp newest_renames(renames, paths_b64) do
+  # By the rename's own time, which also ends the window: a repair (and a sweep)
+  # repeats an older rename in a newer row, and judged by that row's age each
+  # edit would keep the window open. `renames` bounds the rows by insert time,
+  # never earlier than the rename's.
+  defp newest_renames(renames, paths_b64, cutoff) do
     Repo.all(
       from(r in subquery(renames),
+        where:
+          fragment("COALESCE(?::timestamptz AT TIME ZONE 'UTC', ?)", r.renamed_at, r.queued) >
+            type(^cutoff, :utc_datetime_usec),
         distinct: [
           r.name_hmac,
           fragment(
@@ -314,17 +333,14 @@ defmodule Engram.Workers.ExtractNoteLinks do
   # The job's rename time rides along (#3155), its insert time for a job queued
   # before there was one. So does the old path of a folder that moved without a
   # cascade, the only trace of its notes' old paths (#3471); a job without it
-  # gets no key. Entries carry their own target_kind; "note" is the pre-kind
-  # default.
+  # gets no key. Equal for every file of one rename.
   defp rename_args(rename, user_id, vault_id) do
     move = if rename.folder_move, do: %{"folder_move" => rename.folder_move}, else: %{}
 
     head(user_id, vault_id)
-    |> Map.put("target_kind", "note")
     |> Map.put("renamed_at", rename.renamed_at || DateTime.to_iso8601(rename.queued))
     |> Map.put("seq", rename.seq)
     |> Map.merge(move)
-    |> Map.merge(rename.entry)
   end
 
   defp note_renames(hmacs_b64, user_id, vault_id, cutoff) do
@@ -359,6 +375,8 @@ defmodule Engram.Workers.ExtractNoteLinks do
   # containment on args uses `oban_jobs_args_index` (GIN). `"targets" => []`
   # adds the GIN key `targets` (an empty array is contained in any array), so
   # only folder chains match, not every rewrite head the vault kept for a day.
+  # A late note's repair repeats some of a chain's targets: the chain's own row
+  # is still there, so it is not read.
   defp folder_renames(hmacs_b64, user_id, vault_id, cutoff) do
     probe = Map.put(head(user_id, vault_id), "targets", [])
 
@@ -368,6 +386,7 @@ defmodule Engram.Workers.ExtractNoteLinks do
       where: j.worker == "Engram.Workers.RewriteNoteLinks",
       where: j.inserted_at > ^cutoff,
       where: fragment("? @> ?", j.args, type(^probe, :map)),
+      where: is_nil(fragment("? -> 'source_note_id'", j.args)),
       where:
         fragment(
           "? ->> 'old_basename_hmac' = ANY(?)",
@@ -393,16 +412,23 @@ defmodule Engram.Workers.ExtractNoteLinks do
       "cursor" => @start_cursor
     }
 
-  defp enqueue_repair(args) do
-    :telemetry.execute([:engram, :links, :repair_enqueued], %{count: 1}, %{origin: :extract})
-
-    args
-    |> Map.put("cursor", @start_cursor)
-    |> Map.put("sweep", true)
-    |> Map.put(RewriteNoteLinks.vault_key(), args["vault_id"])
+  # A single rename's args again, cursor reset. "note" is the pre-kind default.
+  defp single_repair(rename, user_id, vault_id) do
+    %{"target_kind" => "note"}
+    |> Map.merge(rename_args(rename, user_id, vault_id))
+    |> Map.merge(rename.entry)
+    |> Map.merge(%{
+      "cursor" => @start_cursor,
+      "sweep" => true,
+      RewriteNoteLinks.vault_key() => to_string(vault_id)
+    })
     |> RewriteNoteLinks.new(
       unique: Engram.Jobs.unique({RewriteNoteLinks, :repair}, period: @repair_window_seconds)
     )
-    |> Engram.Notes.Enqueue.enqueue("rewrite_note_links")
+  end
+
+  defp enqueue_repair(job) do
+    :telemetry.execute([:engram, :links, :repair_enqueued], %{count: 1}, %{origin: :extract})
+    Engram.Notes.Enqueue.enqueue(job, "rewrite_note_links")
   end
 end
