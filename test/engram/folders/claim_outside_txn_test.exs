@@ -278,6 +278,62 @@ defmodule Engram.Folders.ClaimOutsideTxnTest do
     assert live_path(room, a.id) == "Dest/Docs/a.md"
   end
 
+  # The plan was clean; both notes of one name are written between the claim and
+  # the lock. They have no index entry (a server create writes none, and the
+  # first attempt never claimed them), so the index cannot refuse the landing.
+  for op <- [:rename, :batch_move] do
+    test "#{op}: notes created after the claim cannot land on a leaving note's path", ctx do
+      write = fn path ->
+        {:ok, n} =
+          Notes.upsert_note(ctx.user, ctx.vault, %{"path" => path, "content" => "x"},
+            actor: "api"
+          )
+
+        n.id
+      end
+
+      {:ok, m} = Notes.create_folder_marker(ctx.user, ctx.vault, "b/b")
+      k_id = write.("b/b/k.md")
+      counter = :counters.new(1, [])
+      test_pid = self()
+
+      Application.put_env(:engram, :checkpoint_interleave_hook, fn
+        :folder_claimed ->
+          if :counters.get(counter, 1) == 0 do
+            :counters.add(counter, 1, 1)
+            send(test_pid, {:raced, Enum.map(["b/b/x.md", "b/b/b/x.md"], write)})
+          end
+
+          :ok
+
+        _ ->
+          :ok
+      end)
+
+      result =
+        case unquote(op) do
+          :rename -> Folders.rename(ctx.user, ctx.vault, "b/b", "b")
+          :batch_move -> Folders.batch_move(ctx.user, ctx.vault, [m.id], "root")
+        end
+
+      assert result == {:error, :conflict}
+      assert_received {:raced, [x_id, late_id]}
+
+      for {id, path} <- [{k_id, "b/b/k.md"}, {x_id, "b/b/x.md"}, {late_id, "b/b/b/x.md"}] do
+        assert {:ok, %{path: ^path}} = Notes.get_note_by_id(ctx.user, ctx.vault, id)
+      end
+    end
+  end
+
+  test "a same-named landing is refused before anything is claimed", ctx do
+    {:ok, _room} = CrdtIndexRegistry.ensure_observed(ctx.user.id, ctx.vault.id)
+    for path <- ["a/b/x.md", "a/b/b/x.md"], do: note(ctx, path)
+    flush_index_writes()
+
+    assert {:error, :conflict} = Folders.rename(ctx.user, ctx.vault, "a/b", "a")
+    refute_received {:index_write, :claim, _}
+  end
+
   test "a batch whose later folder has a known target conflict claims nothing", ctx do
     {:ok, room} = CrdtIndexRegistry.ensure_observed(ctx.user.id, ctx.vault.id)
     {:ok, m1} = Notes.create_folder_marker(ctx.user, ctx.vault, "Docs")

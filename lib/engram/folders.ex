@@ -325,6 +325,12 @@ defmodule Engram.Folders do
   user's key could not be read for it). `origin_device_id:` names the device
   that asked, for its `folder_changed` echo.
 
+  `{:error, :conflict}`, nothing moved, when a note or attachment would land
+  on a path in use, also one that another item of the same move is leaving:
+  `a/b` to `a` with `a/b/x.md` and `a/b/b/x.md` (`batch_move/4` too, across
+  its folders). Clients cannot be told of two notes trading one path at one
+  seq (`Notes.claim_cascade/4`).
+
   `expect: {folder_id, parent_id}` (the folder-op wire, which names folders
   by id): under the folder lock, before anything moves, the live rows at
   `old_folder` and at `new_folder`'s parent must still be those ids (nil

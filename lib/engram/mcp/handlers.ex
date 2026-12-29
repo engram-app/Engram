@@ -663,7 +663,14 @@ defmodule Engram.MCP.Handlers do
 
       {:error, :conflict} ->
         {:ok, stored} = Notes.PathSanitizer.sanitize_target(new_folder)
-        ToolError.error(:path_conflict, "Folder rename conflict: #{stored} already exists")
+
+        # The target folder may be fine to merge into and one note or file in
+        # the way (`Folders.rename/5`), so this never says only "exists".
+        ToolError.error(
+          :path_conflict,
+          "Folder rename conflict: #{stored} already exists, or a note or file in " <>
+            "#{old_folder} would land on a path that is already in use. Nothing was moved."
+        )
 
       {:error, :invalid_path} ->
         ToolError.error(

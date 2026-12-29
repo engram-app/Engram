@@ -3,11 +3,16 @@ defmodule Engram.Folders.IntoParentTest do
   # moved folder holds a subfolder that lands at the moved folder's own old
   # path (a/b to a, with a/b/b). The row being merged away must not hold that
   # place, or the notes end up on a row that is retired with them on it (#3442).
+  #
+  # When a note lands on the path another moving note is leaving, the move is
+  # refused: the feed would delete the landed note's file on an offline device.
   use Engram.DataCase, async: true
+  use Oban.Testing, repo: Engram.Repo
 
   alias Engram.{Attachments, Folders, Notes, Repo}
   alias Engram.FolderRows
   alias Engram.Folders.Rows
+  alias Engram.Workers.{ExtractNoteLinks, RewriteNoteLinks}
 
   setup do
     user = insert(:user)
@@ -85,23 +90,175 @@ defmodule Engram.Folders.IntoParentTest do
     end
   end
 
+  # Every row of the vault as stored (paths, folders, seqs, links), and what the
+  # change feed holds.
+  defp stored(u, v) do
+    rows =
+      for table <- ["folders", "notes", "attachments", "note_links"], into: %{} do
+        %{rows: rows} =
+          Repo.query!(
+            "SELECT t::text FROM #{table} t WHERE t.vault_id = $1 ORDER BY t::text",
+            [Ecto.UUID.dump!(v.id)]
+          )
+
+        {table, rows}
+      end
+
+    {:ok, %{changes: changes}} = Notes.list_changes_by_seq(u, v, 0)
+    Map.put(rows, :feed, Enum.map(changes, &{&1.seq, &1.id, &1.path, &1.deleted}))
+  end
+
+  # `move` is refused and nothing changed: folders, notes, attachments, feed,
+  # links, and no link rewrite waits.
+  defp assert_refused(u, v, move) do
+    file!(u, v, "a/b/pic.png")
+    before = stored(u, v)
+
+    assert {:error, :conflict} = move.()
+
+    assert stored(u, v) == before
+    refute_enqueued(worker: RewriteNoteLinks)
+  end
+
+  # What a device that was offline has on disk once it applied the feed after
+  # `seq` in order, deletes by path as the plugin does.
+  defp disk_after(u, v, seq) do
+    {:ok, %{changes: changes}} = Notes.list_changes_by_seq(u, v, seq)
+
+    changes
+    |> Enum.reduce(MapSet.new(), fn c, disk ->
+      if c.deleted, do: MapSet.delete(disk, c.path), else: MapSet.put(disk, c.path)
+    end)
+    |> Enum.sort()
+  end
+
+  defp top_seq(u, v) do
+    {:ok, %{changes: changes}} = Notes.list_changes_by_seq(u, v, 0)
+    changes |> Enum.map(& &1.seq) |> Enum.max()
+  end
+
+  describe "a note that would land where another moving note leaves" do
+    for {name, from, to, paths} <- [
+          {"the parent's note first", "a/b", "a", ["a/b/x.md", "a/b/b/x.md"]},
+          {"the subfolder's note first", "a/b", "a", ["a/b/b/x.md", "a/b/x.md"]},
+          {"at every level of a deeper chain", "a/b", "a",
+           ["a/b/x.md", "a/b/b/x.md", "a/b/b/b/x.md"]},
+          {"only below the top", "a/b", "a", ["a/b/c/x.md", "a/b/b/c/x.md"]},
+          {"two levels up", "a/b/c", "a", ["a/b/c/x.md", "a/b/c/b/c/x.md"]}
+        ] do
+      test "Folders.rename refuses the whole move: #{name}", %{user: u, vault: v} do
+        for path <- unquote(paths), do: note!(u, v, path)
+        note!(u, v, "a/b/other.md")
+
+        assert_refused(u, v, fn -> Folders.rename(u, v, unquote(from), unquote(to)) end)
+      end
+    end
+
+    test "Notes.rename_folder/4, called directly, refuses it too", %{user: u, vault: v} do
+      for path <- ["a/b/x.md", "a/b/b/x.md"], do: note!(u, v, path)
+
+      assert_refused(u, v, fn -> Notes.rename_folder(u, v, "a/b", "a") end)
+    end
+
+    test "links keep naming the notes they named", %{user: u, vault: v} do
+      note!(u, v, "a/b/x.md")
+      note!(u, v, "a/b/b/x.md")
+      text = "[[a/b/x]] | [[a/b/b/x]]"
+
+      {:ok, linking} =
+        Notes.upsert_note(u, v, %{"path" => "links.md", "content" => text}, actor: "api")
+
+      :ok = perform_job(ExtractNoteLinks, %{note_id: linking.id})
+
+      assert_refused(u, v, fn -> Folders.rename(u, v, "a/b", "a") end)
+
+      Oban.drain_queue(queue: :link_rewrite, with_scheduled: true, with_recursion: true)
+      assert {:ok, %{content: ^text}} = Notes.get_note(u, v, "links.md")
+    end
+
+    test "Folders.batch_move refuses a folder moved onto its own parent", ctx do
+      %{user: u, vault: v} = ctx
+      {:ok, _} = Folders.create_markers(u, v, ["a/a"])
+      for path <- ["a/a/x.md", "a/a/a/x.md"], do: note!(u, v, path)
+
+      assert_refused(u, v, fn -> Folders.batch_move(u, v, [folder_id(u, "a/a")], "root") end)
+    end
+
+    # p/b/x.md goes to b/x.md, and q/p/b/x.md to p/b/x.md.
+    test "Folders.batch_move refuses it between two folders of one batch", ctx do
+      %{user: u, vault: v} = ctx
+      {:ok, _} = Folders.create_markers(u, v, ["p/b", "q/p"])
+      for path <- ["p/b/x.md", "q/p/b/x.md"], do: note!(u, v, path)
+      picked = Enum.map(["p/b", "q/p"], &folder_id(u, &1))
+
+      assert_refused(u, v, fn -> Folders.batch_move(u, v, picked, "root") end)
+    end
+
+    # q/a goes to a, then a/a (it moved along) to a: q/a/a/a/x.md ends on
+    # a/a/x.md, which no row held before the batch and q/a/a/x.md just left.
+    test "Folders.batch_move refuses it on a path only the batch itself used", ctx do
+      %{user: u, vault: v} = ctx
+      {:ok, _} = Folders.create_markers(u, v, ["q/a", "q/a/a"])
+      for path <- ["q/a/a/x.md", "q/a/a/a/x.md"], do: note!(u, v, path)
+      picked = Enum.map(["q/a", "q/a/a"], &folder_id(u, &1))
+
+      assert_refused(u, v, fn -> Folders.batch_move(u, v, picked, "root") end)
+    end
+  end
+
+  describe "still allowed" do
+    test "an offline device ends with every file after a/b to a", %{user: u, vault: v} do
+      for path <- ["a/b/x.md", "a/b/b/y.md"], do: note!(u, v, path)
+      seq = top_seq(u, v)
+
+      assert {:ok, _} = Folders.rename(u, v, "a/b", "a")
+      assert disk_after(u, v, seq) == ["a/b/y.md", "a/x.md"]
+    end
+
+    test "a rename that changes only the letter case", %{user: u, vault: v} do
+      moves = %{"Foo/x.md" => "foo/x.md", "Foo/Foo/x.md" => "foo/Foo/x.md"}
+      ids = Map.new(moves, fn {old, _} -> {old, note!(u, v, old)} end)
+
+      assert {:ok, %{notes: 2}} = Folders.rename(u, v, "Foo", "foo")
+      assert_notes(u, v, ids, moves)
+    end
+
+    test "a rename to its own path, and a batch move to where the folder is", ctx do
+      %{user: u, vault: v} = ctx
+      {:ok, _} = Folders.create_markers(u, v, ["a/b"])
+      moves = %{"a/b/x.md" => "a/b/x.md", "a/b/b/x.md" => "a/b/b/x.md"}
+      ids = Map.new(moves, fn {old, _} -> {old, note!(u, v, old)} end)
+
+      assert {:ok, %{notes: _}} = Folders.rename(u, v, "a/b", "a/b")
+      assert {:ok, _} = Folders.batch_move(u, v, [folder_id(u, "a/b")], {:path, "a"})
+      assert_notes(u, v, ids, moves)
+    end
+
+    test "a plain rename with same-named notes at two depths", %{user: u, vault: v} do
+      moves = %{"a/b/x.md" => "a/z/x.md", "a/b/b/x.md" => "a/z/b/x.md"}
+      ids = Map.new(moves, fn {old, _} -> {old, note!(u, v, old)} end)
+
+      assert {:ok, %{notes: 2}} = Folders.rename(u, v, "a/b", "a/z")
+      assert_notes(u, v, ids, moves)
+    end
+  end
+
   describe "Folders.rename/5 of a/b to a" do
     for {name, moves} <- [
           {"only the same-named subfolder holds a note", %{"a/b/b/x.md" => "a/b/x.md"}},
-          {"both hold a note of one name", %{"a/b/x.md" => "a/x.md", "a/b/b/x.md" => "a/b/x.md"}},
           {"both hold a note", %{"a/b/x.md" => "a/x.md", "a/b/b/y.md" => "a/b/y.md"}},
           {"a deeper chain", %{"a/b/b/b/x.md" => "a/b/b/x.md"}},
           {"a note at every level of a deeper chain",
            %{
              "a/b/x.md" => "a/x.md",
-             "a/b/b/x.md" => "a/b/x.md",
-             "a/b/b/b/x.md" => "a/b/b/x.md"
+             "a/b/b/y.md" => "a/b/y.md",
+             "a/b/b/b/z.md" => "a/b/b/z.md"
            }},
           {"siblings beside the same-named subfolder",
            %{
              "a/b/b/x.md" => "a/b/x.md",
-             "a/b/b/c/x.md" => "a/b/c/x.md",
-             "a/b/c/x.md" => "a/c/x.md"
+             "a/b/b/c/y.md" => "a/b/c/y.md",
+             "a/b/c/z.md" => "a/c/z.md"
            }}
         ] do
       test name, %{user: u, vault: v} do
@@ -176,7 +333,7 @@ defmodule Engram.Folders.IntoParentTest do
 
   # The place is the moved folder's own, two levels up: a/b/c to a, a/b/c/b/c.
   test "a move up two levels", %{user: u, vault: v} do
-    moves = %{"a/b/c/b/c/x.md" => "a/b/c/x.md", "a/b/c/x.md" => "a/x.md"}
+    moves = %{"a/b/c/b/c/x.md" => "a/b/c/x.md", "a/b/c/y.md" => "a/y.md"}
     ids = Map.new(moves, fn {old, _} -> {old, note!(u, v, old)} end)
 
     assert {:ok, %{notes: 2}} = Folders.rename(u, v, "a/b/c", "a")
@@ -186,7 +343,7 @@ defmodule Engram.Folders.IntoParentTest do
   describe "Folders.batch_move/4" do
     test "a folder moved to the root, onto its own parent", %{user: u, vault: v} do
       {:ok, _} = Folders.create_markers(u, v, ["a/a"])
-      moves = %{"a/a/x.md" => "a/x.md", "a/a/a/x.md" => "a/a/x.md"}
+      moves = %{"a/a/x.md" => "a/x.md", "a/a/a/y.md" => "a/a/y.md"}
       ids = Map.new(moves, fn {old, _} -> {old, note!(u, v, old)} end)
       file!(u, v, "a/a/a/deep.png")
 
@@ -210,7 +367,7 @@ defmodule Engram.Folders.IntoParentTest do
 
       moves = %{
         "p/b/x.md" => "b/x.md",
-        "q/p/b/x.md" => "p/b/x.md",
+        "q/p/b/z.md" => "p/b/z.md",
         "b/c/y.md" => "b/c/y.md"
       }
 
