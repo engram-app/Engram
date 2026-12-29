@@ -1,9 +1,12 @@
 name: Sync API and MCP tool docs to marketing
 
-# When the API spec or the MCP tool list changes on main, open a PR in
-# engram-marketing updating the docs site. The backend is the source of
-# truth (openapi.json and mcp-tools.json are drift-gated in CI on PRs);
-# this just propagates them.
+# When a release is live in prod, open a PR in engram-marketing with that
+# release's API spec and MCP tool list. The backend is the source of truth
+# (openapi.json and mcp-tools.json are drift-gated in CI on PRs); this just
+# propagates them.
+#
+# Never from main: the docs then describe changes that prod does not have yet
+# (engram-marketing#353).
 #
 # Mirrors the engram-infra image-bump job in verify.yml: App token →
 # checkout target repo → edit file → peter-evans/create-pull-request.
@@ -15,12 +18,20 @@ name: Sync API and MCP tool docs to marketing
 # is very likely installed org-wide. If a step below 403s, fix the App
 # installation/permissions in the org App settings.
 on:
-  push:
-    branches: [main]
-    paths: ["openapi.json", "mcp-tools.json"]
+  # Sent by engram-infra once the prod rollout is healthy; frontend-promote.yml
+  # listens to the same event. A rollback sends the older commit, and the docs
+  # follow it.
+  repository_dispatch:
+    types: [frontend-promote]
+  # By hand, when the dispatched run failed.
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: "Full 40-char commit SHA that prod runs"
+        required: true
 
-# Serialize overlapping merges so two rapid spec changes don't race on the
-# shared bot branch.
+# Serialize overlapping releases so two of them don't race on the shared bot
+# branch.
 concurrency:
   group: sync-openapi-to-marketing
   cancel-in-progress: false
@@ -28,13 +39,23 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  SHA: ${{ github.event.client_payload.sha || github.event.inputs.sha }}
+
 jobs:
   sync:
     environment: release  # release credentials; admits main + release-v* only
     runs-on: [self-hosted, linux, x64, isolated]
     steps:
+      # An empty ref would check out main.
+      - name: Require the released commit
+        run: |
+          [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::no full commit SHA in the event"; exit 1; }
+
       - name: Checkout backend (for openapi.json and mcp-tools.json)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SHA }}
 
       - name: Generate engram-marketing App installation token
         id: app-token
@@ -83,14 +104,14 @@ jobs:
           commit-message: |
             docs: sync API and MCP docs from backend
 
-            Automated sync from engram-app/Engram@${{ github.sha }}.
+            Automated sync from engram-app/Engram@${{ env.SHA }}.
           title: "docs: sync API and MCP docs from backend"
           body: |
             Automated sync of `src/openapi/engram.json` and
             `src/mcp/tools.json` from the backend, with the MCP tools page
             generated from the second.
 
-            Source commit: ${{ github.repository }}@${{ github.sha }}
+            Source commit, live in prod: ${{ github.repository }}@${{ env.SHA }}
 
             The backend is the source of truth (both files are drift-gated
             in its CI). This PR updates `/docs/api` and `/docs/mcp/tools`.
@@ -101,7 +122,8 @@ jobs:
 
       - name: Enable auto-merge on bot PR
         # Same pattern as the engram-infra image bump in verify.yml: without
-        # this the spec PR sits open until someone clicks merge. Marketing has
+        # this the spec PR sits open until someone clicks merge. The text is
+        # generated from a commit that was reviewed and is live. Marketing has
         # allow_auto_merge=true; required checks still gate the merge.
         if: steps.open-pr.outputs.pull-request-number != ''
         env:
