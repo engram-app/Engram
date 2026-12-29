@@ -213,6 +213,7 @@ Grouped index into `docs/context/`. Each entry is a trigger → doc; read the do
 - Checking whether a frontend change shipped by grepping the deployed SPA, or a `version` field that won't move after a deploy (the entry bundle proves nothing — routes are lazy chunks; trust `build_sha`) → `docs/context/frontend-ship-verification-bundle-grep.md`
 - Expecting a main merge to move prod frontend traffic (`deploy-frontend` only uploads a zero-traffic version; only `frontend-promote.yml` shifts traffic) → `docs/context/frontend-ship-verification-bundle-grep.md`
 - Baseline DR runbook — RDS snapshots, S3 versioning, Qdrant reindex fallback → `docs/context/disaster-recovery.md`
+- An attachment's stored file was deleted or overwritten, or reads answer 410 `blob_missing`: `ReconcileAttachmentBlobs`, restoring an S3 version by hand, the staging restore drill (`direct_s3_staging.sh -k test_g`) → `docs/context/disaster-recovery.md`
 - Why `_build` cache mount across Docker RUN steps ships stale beams → `docs/context/docker-build-cache-pitfalls.md`
 - Local dev loop, hot reload, IEx tricks → `docs/context/dev-iteration-loop.md`
 - Local Qdrant dies mid-upsert with `Req.TransportError: socket closed` while `docker inspect` still says healthy (SIGILL, not OOM — this host has no AVX2; read `RestartCount`, not `oom`) → `docs/context/local-qdrant-sigill-no-avx2.md`

@@ -47,6 +47,41 @@ Proof run 2026-09-05 with the `engram-breakglass` identity: put, delete, confirm
 
 **Recovery window is 55 days, not forever.** The bucket lifecycle rule `expire-noncurrent-versions` sets `NoncurrentDays: 55` (engram-infra `main/envs/prod/s3.tf`; 30 days of trash plus 55 stays under the 90 days the privacy policy promises), so a deleted or overwritten attachment is recoverable for 55 days after its blob goes and then gone permanently. No cross-region replication at launch.
 
+#### The automatic restore, drilled on real S3 (2026-12-28, staging)
+
+`Engram.Workers.ReconcileAttachmentBlobs` runs daily, and when a read through the server finds a live row whose object is gone. It copies the newest data version back over the delete markers. The drill ran in the staging release with the app's own storage credentials:
+
+| Case | Result |
+|---|---|
+| Object overwritten, old version copied back by hand | same SHA-256, size, content type and SSE header |
+| Object deleted twice (two stacked markers), then read | 410, the restore queued by that read, then the same SHA-256; the row is unchanged except `seq` and the pinned version |
+| Old version gone (only a marker left) | the worker returns `:ok` and logs `attachment blob unrecoverable`; row untouched, reads answer 410 `blob_missing` |
+| Copy of a version the key does not have | `NoSuchVersion`, current object untouched |
+
+**What the drill found (#2381):** the restored row stayed pinned (`storage_version_id`) to the old version. Direct downloads are signed for the pinned version, so they would have started failing once the bucket expired it, with a healthy object in place. The worker now pins the row to the new version.
+
+**Not automatic:** an object overwritten in place has a current version, so the worker sees nothing wrong. The app never overwrites a key (every write gets a new one); if something else did, restore by hand, below. A direct download of a deleted blob queues nothing either, because the pinned old version still answers: only the daily run or a read through the server notices.
+
+**Run the drill again** (about a minute; it writes one small file under `zz-validation/`, deletes it after, and refuses to start if any other live file in that vault has no object):
+
+```bash
+e2e/scripts/direct_s3_staging.sh -k test_g
+```
+
+The app cannot delete object versions, so the drill's old versions stay until the bucket's noncurrent window ends.
+
+**Restore by hand**, through `bin/engram rpc`. On prod this is a data step: get a yes first.
+
+```elixir
+# One vault, the normal path. Safe to repeat.
+Engram.Workers.ReconcileAttachmentBlobs.enqueue(user_id, vault_id)
+
+# One key whose current object is wrong (not missing). Pick the version first.
+{:ok, versions, _next} = Engram.Storage.adapter().list_versions(key, [])
+{:ok, version} = Engram.Storage.adapter().restore_version(key, version_id)
+:ok = Engram.Attachments.pin_version(%{id: user_id}, vault_id, attachment_id, key, version)
+```
+
 ### Qdrant Cloud: daily Cloud backups; re-embed is the fallback
 
 Read 2026-10-25 from engram-infra `origin/main:main/envs/prod/qdrant.tf` (TF config, not a live API read):
