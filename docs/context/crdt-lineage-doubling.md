@@ -208,3 +208,19 @@ state) repairs itself on the first fence miss by clearing that exact stale nonce
 the next `syncStep1` and spreads, so the only fix is a manual edit. When chasing
 this, read the console logs in the e2e artifacts: the plugin's remote logger send
 budget dropped the decisive lines.
+
+## A save without `base_hash` over a waiting edit (#3478)
+
+Symptom: the newest edits of a note appear twice right after a whole-note REST
+save, e.g. `[[q/n1q/n2]]` after a link rewrite.
+
+Cause: such a save was taken as a change from the stored snapshot, and then
+applied to snapshot + update log. Reads serve the log's edits, so the saved text
+held them already, and the diff added them again beside the log's own copy.
+
+Now `Engram.Notes.SeenEdits` finds the newest log row whose changes the saved
+text all shows, and the save is a change from that text. An edit the saved text
+does not show stays in the note, once (`save_without_base_test.exs`).
+
+Still a guess: a save that deliberately removed a waiting edit looks the same as
+one that never saw it, so the edit stays. Only `base_hash` settles that.
