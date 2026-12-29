@@ -1,6 +1,6 @@
 # Context Doc: move the search vectors from 16-bit to 4-bit
 
-_Last verified: 2026-12-28 (code and Qdrant v1.19.2 source; `QdrantTurbo4Test` checks it on CI's real Qdrant; the 512-number vector has not run on staging or prod)_
+_Last verified: 2026-12-29 (code and Qdrant v1.19.2 source; `QdrantTurbo4Test` checks it on CI's real Qdrant; `dense4_512` serves staging since 2026-12-25 and prod since 2026-12-29; the delete ran on staging on 2026-12-25, without the segment cap change, and not yet on prod)_
 
 ## What this is
 
@@ -430,10 +430,29 @@ It looks at minute 40 (not at 00, 05, 09 and 10 UTC). Its own refusals:
 | `not_on_disk` | The 4-bit vector was never moved on disk |
 | `points_without_4bit` | A count taken at that moment found some |
 | `points_not_counted` | Qdrant did not answer the count |
+| `segment_cap` | The segment cap could not be lowered (below). Nothing was deleted, and the same order starts its 30 minutes over |
 
 **Raise the rollback floor first**, as for the keyword drop: every release
 without `dense4_512` refuses the collection at boot once `dense` is gone, and
-stops indexing (`rollback-floor.md`).
+stops indexing (`rollback-floor.md`). It is `release-v0.131.2`: 0.130.0 is the
+first with `dense4_512`, and before 0.131.2 the daily re-index can charge users.
+Every release from there on has the same `DenseVectors` and `QdrantLayout` and
+accepts a collection with only the 4-bit vector (read in each tag, 0.131.2 to
+0.138.0).
+
+**The flags may stay on.** Only which vector searches read blocks the delete:
+
+- `dense4_shadow` does not count as a use. After the delete a node goes on
+  comparing until it reads the collection again, at most about a minute. Such a
+  compare ends as `outcome="error", failed="dense"`, in the background: users'
+  searches are not touched. After that no compare is sent.
+- `dense4_fill` counts the missing points at minute 15 and then does nothing: with
+  `dense` gone there is nothing to copy. Before the delete, points it finds missing
+  send searches back to 16-bit, which does block it, as it should.
+- Nothing adds `dense` again. A boot asks to create the collection, and Qdrant
+  answers that it exists; the reconcile only changes settings; `dense4_add` adds
+  the 4-bit vector only. A collection that is gone altogether is made new, with
+  `dense` unless `dense4_create` is on.
 
 **Afterwards 512 numbers are all there is.** Vectors used again (an unchanged
 chunk in a rebuild, the average of a merged chunk) are read from `dense4_512` and
@@ -449,11 +468,50 @@ vector's own size: up to about 39,000 matching points in a segment at 260 bytes,
 After the delete the threshold for building a graph, also in KB and by a
 segment's largest vector, takes about eight times as many points as well.
 
-Afterwards the segment cap, a size in KB, holds about eight times as many points,
-because Qdrant sizes a segment by its largest vector: the optimizer may merge
-segments, each build taking more RAM. A collection made with `dense4_create` has
-the smaller cap from the start (`QdrantLayout.create_params/3`). Decide on
-lowering prod's `max_segment_size` before the delete.
+### The segment cap
+
+Qdrant sizes a segment by its largest vector, and `max_segment_size` is in KB. So
+128,000 KB is 64,000 points while `dense` is there, and 504,000 once only 260
+bytes a point are left. The merge optimizer would then join prod's 29 segments
+into about three, each a new search graph over some 500,000 points on half a CPU.
+From the v1.19.2 source:
+
+- `MergeOptimizer::plan_optimizations` (`lib/shard/src/optimizers/merge_optimizer.rs`)
+  joins the smallest segments while the sum of
+  `max_available_vectors_size_in_bytes` stays under the cap, and tries whenever
+  there are more segments than `default_segment_number` (0 = by CPU, at least 2).
+- **The delete starts it itself.** `delete_named_vector` ends with
+  `recreate_optimizers_background`, whose last step wakes the new optimizers. A cap
+  set after the delete comes after that wake: PATCH 16,250 at once then, which also
+  cancels a merge that is running.
+- A PATCH of the cap also restarts the optimizers, and cancels an optimization
+  that is running. It splits no segment and gives no reason for a new merge.
+
+So the job sends the lower cap (16,250 KB, 64,000 points at 260 bytes, what
+`dense4_create` uses), then the delete right after it. Loki and the drop's checks
+come before both. It only lowers: a cap that is smaller already stays.
+
+- **With `dense` still there, 16,250 KB is about 8,000 points.** Large segments
+  stay as they are. Only new, small ones would not be joined past that, so
+  a few minutes, or hours, do no harm.
+- **The PATCH fails:** no delete is sent, and the order is not used up.
+- **The delete fails:** the next look, 10 minutes later, puts the cap back to
+  128,000 (also when it was another number before). If the node died, the hourly
+  run does it. An answer that was lost while the delete worked changes nothing: the
+  cap already fits.
+- Every hourly look compares the cap with the vectors that are there, flags or not,
+  also after `done`. So a cap over 16,250 set by hand does not last on a
+  collection with only the 4-bit vector.
+- Drop the keyword vectors first, as planned: they are larger than 260 bytes, so
+  with them the same cap holds fewer points.
+
+**Every node must run the release with Engram#3479 before either drop flag is set,
+and prod must not go back below it until `done`.** No check enforces this: an older
+worker, 0.138.0 included, deletes without lowering the cap. If that happens, PATCH
+`max_segment_size` to 16,250 at once.
+
+Check after `done`: `GET /collections/engram_notes` shows `max_segment_size`
+16250, and `segments_count` stays near what it was.
 
 ## Staging's older `dense4`
 
@@ -472,6 +530,8 @@ metrics count its memory under `dense`.
 ## Not proven
 
 - Search latency on prod's CPU, and at `hnsw_ef` 512 under load.
+- The segment cap's effect at prod size: read in Qdrant's source, not watched on a
+  large collection. CI checks that the cap is set, on 200 points.
 - The disk peak and the time of the fill at prod size.
 - Quality on large accounts beyond the evaluation above (`dense4_shadow`
   measures it).

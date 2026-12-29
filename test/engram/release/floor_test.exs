@@ -199,4 +199,22 @@ defmodule Engram.Release.FloorTest do
       assert String.starts_with?(line, sha <> " "), pr
     end
   end
+
+  # The delete of the 16-bit search vectors (`Engram.Workers.DropDenseVectors`)
+  # has no way back: every rollback target must write and search `dense4_512`
+  # (3346, first in 0.130.0). 0.131.2 and not 0.130.0, because the daily
+  # re-index of a release before it can charge users (3403).
+  test "the floor covers the 16-bit vector's delete" do
+    assert Floor.at_least?("release-v0.131.2")
+
+    pinned = File.read!("priv/release_floor_contains") |> String.split("\n")
+
+    for {pr, sha} <- [
+          {"Engram#3346", "6b49799aa79e08b3d17885f050b3dfe14d72dc91"},
+          {"Engram#3403", "5359afe0874bfe4250a4d65be181bada50b36d48"}
+        ] do
+      assert [line] = Enum.filter(pinned, &String.contains?(&1, pr)), pr
+      assert String.starts_with?(line, sha <> " "), pr
+    end
+  end
 end

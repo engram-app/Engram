@@ -53,7 +53,7 @@ defmodule Engram.Workers.CronScanBoundTest do
     Engram.Workers.DropKeywordVectors =>
       "one maintenance_cursors row by name; off unless both keyword_vector_drop flags are set",
     Engram.Workers.DropDenseVectors =>
-      "two maintenance_cursors rows by name; off unless both dense_vector_drop flags are set",
+      "two maintenance_cursors rows by name and one read of the collection's settings; the drop is off unless both dense_vector_drop flags are set",
     Engram.Workers.FillDense4 =>
       "one maintenance_cursors row by name, no table walk (points are read from the vector store, 64 a page behind the rebuild's disk and optimizer gate); off unless dense4_add or dense4_fill is on; one more cursor row for CheckDense4, which sums note_index_state per account once per flip of dense4_check",
     Engram.Workers.PurgeEmptyPoints =>

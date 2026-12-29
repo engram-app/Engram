@@ -247,6 +247,12 @@ defmodule Engram.Vector.Qdrant do
 
   `before_delete` gets the collection's info once every check has passed,
   right before the request, and anything but `:ok` from it stops the drop.
+
+  When only the 4-bit vector will be left, the segment cap is lowered between
+  the two (`QdrantLayout.segment_cap_change/2`). Before the delete, because the
+  delete itself restarts Qdrant's optimizers, which plan merges at once by the
+  cap they find: the 16-bit vector's would allow about 500k points a segment.
+  After `{:error, {:segment_cap, reason}}` no delete was sent.
   """
   @spec drop_vector(
           String.t(),
@@ -268,8 +274,33 @@ defmodule Engram.Vector.Qdrant do
           {:error, {:not_settled, info["status"], info["optimizer_status"]}}
 
         true ->
-          with :ok <- before_delete.(info), do: delete_vector(col, name)
+          left = List.delete(QdrantLayout.dense_names(config["params"]), name)
+
+          with :ok <- before_delete.(info),
+               :ok <- if(name == QdrantLayout.float16(), do: cap(col, config, left), else: :ok),
+               do: delete_vector(col, name)
       end
+    end
+  end
+
+  @doc """
+  Gives the collection the segment cap that fits the dense vectors it has now
+  (`QdrantLayout.segment_cap_change/2`). No PATCH when it has it.
+  """
+  @spec fit_segment_cap(String.t()) :: :ok | {:error, term()}
+  def fit_segment_cap(col) do
+    with {:ok, info} <- readable_info(col),
+         do: cap(col, info["config"], QdrantLayout.dense_names(info["config"]["params"]))
+  end
+
+  # One try: the drop's job has 4 minutes, and the delete after this can take 2.
+  defp cap(col, config, names) do
+    with kb when is_integer(kb) <- QdrantLayout.segment_cap_change(config, names),
+         body = %{"optimizers_config" => %{"max_segment_size" => kb}},
+         {:error, reason} <- patch_collection(col, body, retry: false) do
+      {:error, {:segment_cap, reason}}
+    else
+      _nothing_or_ok -> :ok
     end
   end
 
@@ -1327,13 +1358,14 @@ defmodule Engram.Vector.Qdrant do
     :telemetry.execute([:engram, :qdrant, :config_reconciled], %{count: 1}, %{changed: changed})
   end
 
-  defp patch_collection(_col, body) when map_size(body) == 0, do: :ok
+  defp patch_collection(col, body, opts \\ [])
+  defp patch_collection(_col, body, _opts) when map_size(body) == 0, do: :ok
 
-  defp patch_collection(col, body) do
+  defp patch_collection(col, body, opts) do
     instrument(:update_collection, fn ->
       case Req.patch(
              "#{base_url()}/collections/#{col}",
-             [json: Engram.Json.fragment(body)] ++ req_opts()
+             [json: Engram.Json.fragment(body)] ++ Keyword.merge(req_opts(), opts)
            ) do
         {:ok, %{status: 200}} -> :ok
         {:ok, %{status: status, body: body}} -> {:error, {status, body}}

@@ -80,6 +80,11 @@ defmodule Engram.Vector.QdrantTurbo4Test do
     dot / (norm(a) * norm(b))
   end
 
+  defp segment_cap(col) do
+    {:ok, info} = Qdrant.collection_info(col)
+    info["config"]["optimizer_config"]["max_segment_size"]
+  end
+
   # The drop refuses a collection that is still optimizing.
   defp drop(col, name, tries \\ 100) do
     case Qdrant.drop_vector(col, name, Qdrant.server_version()) do
@@ -140,8 +145,11 @@ defmodule Engram.Vector.QdrantTurbo4Test do
     assert id == first.id
     assert_in_delta score, 1, 0.2
 
+    assert :ok = Qdrant.fit_segment_cap(col)
+    assert segment_cap(col) == nil
     assert :ok = drop(col, "dense")
     assert Map.keys(stored(col, first.id)) == ["dense4_512"]
+    assert segment_cap(col) == 16_250
 
     # Another node, which has not read the collection since the drop, reads the
     # vector back to write it again.

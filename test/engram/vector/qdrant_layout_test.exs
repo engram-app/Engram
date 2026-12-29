@@ -539,7 +539,28 @@ defmodule Engram.Vector.QdrantLayoutTest do
              ] == 128_000
     end
 
-    # The cap is create-time only. v2 (the serving cluster and revert target)
+    # The 16-bit vector's delete changes what a KB holds, not how many points a
+    # segment build may take.
+    test "both caps are the same points, each for its own largest vector" do
+      f16 = %{"size" => 1024, "datatype" => "float16"}
+      t4 = %{"size" => 512, "datatype" => "turbo4"}
+      both = %{"dense" => f16, "dense4_512" => t4}
+
+      config = fn kb, vectors ->
+        %{"optimizer_config" => %{"max_segment_size" => kb}, "params" => %{"vectors" => vectors}}
+      end
+
+      points = &QdrantLayout.segment_points(%{"config" => &1})
+      left = Map.delete(both, "dense")
+
+      assert QdrantLayout.segment_cap_change(config.(128_000, both), ["dense4_512"]) == 16_250
+      assert points.(config.(128_000, both)) == 64_000
+      assert points.(config.(16_250, left)) == 64_000
+      # What the merge optimizer could build with the old cap left in place.
+      assert points.(config.(128_000, left)) == 504_123
+    end
+
+    # The reconcile never sends the cap. v2 (the serving cluster and revert target)
     # and the v3 collection were created at 1,000,000 KB; the boot reconcile
     # must not PATCH them to the new cap.
     test "a v2-shaped live collection gets no optimizer or hnsw PATCH" do

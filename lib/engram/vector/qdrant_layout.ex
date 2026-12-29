@@ -11,8 +11,8 @@ defmodule Engram.Vector.QdrantLayout do
 
   On Qdrant >= 1.19.2 (`tenant_layout?/1`, Task 8.1) `u` is the `is_tenant`
   index, every other payload index sets `enable_hnsw: false`, every payload
-  index is on disk, and a new collection caps its segments (create-time
-  only, `@max_segment_size_kb`). The per-tenant graph (`m: 0`,
+  index is on disk, and a new collection caps its segments
+  (`@max_segment_size_kb`, never reconciled). The per-tenant graph (`m: 0`,
   `payload_m: 16`, one graph per `u` value) waits for `tenant_graph?/3`
   (legacy filters off): while legacy `user_id` points and v5 `u` points
   coexist, m 0 would split one user into two disconnected subgraphs. Below 1.19.2 (prod's old 1.18.2
@@ -88,10 +88,10 @@ defmodule Engram.Vector.QdrantLayout do
   # appendable segment, whose sparse index stays in RAM until indexed, at
   # ~170 MB. Half Qdrant's own default for one indexing thread (256,000).
   #
-  # CREATE-TIME ONLY: `storage/2` (the reconcile) never sends it. Collections
-  # created at 1,000,000 (prod v2, the revert target) keep their value. A
-  # lower cap does not rebuild anything (no optimizer splits a segment), but
-  # the serving cluster is not where to find out.
+  # Set at create, and by the 16-bit vector's delete (`segment_cap_change/2`):
+  # `storage/2` (the reconcile) never sends it. Collections created at
+  # 1,000,000 (prod v2, the revert target) keep their value. A lower cap does
+  # not rebuild anything (no optimizer splits a segment).
   @max_segment_size_kb 128_000
 
   # The same ~64k points for a collection whose largest vector is the 4-bit
@@ -206,6 +206,30 @@ defmodule Engram.Vector.QdrantLayout do
   def dense_names(params) do
     vectors = params["vectors"]
     if is_map(vectors), do: Enum.filter([@float16, @turbo4], &is_map_key(vectors, &1)), else: []
+  end
+
+  @doc """
+  The segment cap, in KB, to give a collection with `config` (a GET
+  `result.config`) whose dense vectors are `names`, or nil to leave it.
+
+  Without the 16-bit vector: the 4-bit one's, when the cap is larger, or unset
+  (Qdrant's own is larger). With it: the 16-bit one's again, but only from
+  exactly the 4-bit one's, left by a delete that did not happen.
+  """
+  @spec segment_cap_change(map(), [String.t()]) :: pos_integer() | nil
+  def segment_cap_change(config, names) do
+    kb = get_in(config, ["optimizer_config", "max_segment_size"])
+
+    cond do
+      names == [@turbo4] and (kb == nil or kb > @turbo4_max_segment_size_kb) ->
+        @turbo4_max_segment_size_kb
+
+      @float16 in names and kb == @turbo4_max_segment_size_kb ->
+        @max_segment_size_kb
+
+      true ->
+        nil
+    end
   end
 
   @doc "Cloud `max_timeout`, seconds: every server `timeout` the app sends is at most this."

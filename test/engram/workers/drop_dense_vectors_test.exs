@@ -62,6 +62,7 @@ defmodule Engram.Workers.DropDenseVectorsTest do
   defp later(ctx), do: DateTime.add(ctx.now, 1800)
   defp run(now, opts \\ []), do: capture_log(fn -> assert :ok = Drop.run([now: now] ++ opts) end)
   defp refute_deleted, do: refute_received({:store, "DELETE", _, _})
+  defp refute_capped, do: refute_received({:store, "PATCH", _, _})
 
   test "armed, then the 16-bit vector is deleted and the 4-bit one serves", ctx do
     start_flags(flags())
@@ -145,5 +146,128 @@ defmodule Engram.Workers.DropDenseVectorsTest do
     File.write!(path, Jason.encode!(%{doc | "dense4_read" => false}))
     assert run(later(ctx)) =~ "store_flags_changed"
     refute_deleted()
+    refute_capped()
+  end
+
+  # Qdrant sizes a segment by its largest vector, and the delete itself makes it
+  # plan merges. So the cap is lowered first.
+  describe "the segment cap" do
+    @collection "/collections/#{@col}"
+
+    # What was sent that changes the collection, in order.
+    defp changes do
+      receive do
+        {:store, "PATCH", @collection, body} ->
+          [body["optimizers_config"]["max_segment_size"] | changes()]
+
+        {:store, "DELETE", @delete, _} ->
+          [:delete | changes()]
+
+        {:store, _, _, _} ->
+          changes()
+      after
+        0 -> []
+      end
+    end
+
+    defp arm(ctx) do
+      start_flags(flags())
+      run(ctx.now)
+      assert state() == "armed"
+      assert changes() == []
+    end
+
+    test "is lowered right before the delete, and stays", ctx do
+      arm(ctx)
+      run(later(ctx))
+      assert changes() == [16_250, :delete]
+
+      run(DateTime.add(ctx.now, 7200))
+      assert changes() == []
+      assert Store.get(ctx.store).cap == 16_250
+    end
+
+    test "is set when the collection has none, and left when it is lower", ctx do
+      arm(ctx)
+      Store.set(ctx.store, %{cap: nil})
+      run(later(ctx))
+      assert changes() == [16_250, :delete]
+
+      Cursor.reset("dense_vector_drop")
+      Store.set(ctx.store, %{cap: 8_000, vectors: ["dense", "dense4_512"]})
+      Enum.each(@caches, &Engram.Cache.clear_local/1)
+      run(ctx.now)
+      run(later(ctx))
+      assert changes() == [:delete]
+    end
+
+    test "that could not be lowered stops the delete, and the same order starts over", ctx do
+      arm(ctx)
+      Store.set(ctx.store, %{fail: {"PATCH", @collection}})
+      log = run(later(ctx))
+      assert log =~ "refused"
+      assert log =~ "segment_cap"
+      assert [16_250] = changes()
+      assert state() == nil
+
+      Store.set(ctx.store, %{fail: nil})
+      run(DateTime.add(ctx.now, 2400))
+      assert state() == "armed"
+      run(DateTime.add(ctx.now, 4200))
+      assert changes() == [16_250, :delete]
+      assert state() == "done"
+    end
+
+    # The answer was lost, not the change.
+    test "that was lowered by a refused step is put back at the next look", ctx do
+      start_flags(%{})
+      Store.set(ctx.store, %{cap: 16_250})
+      run(ctx.now)
+      assert changes() == [128_000]
+      run(later(ctx))
+      assert changes() == []
+    end
+
+    test "is put back when the delete failed, but not while it may still run", ctx do
+      arm(ctx)
+      Store.set(ctx.store, %{fail: {"DELETE", @delete}})
+      assert run(later(ctx)) =~ "request failed"
+      assert changes() == [16_250, :delete]
+      assert state() == "called"
+
+      run(DateTime.add(later(ctx), 60))
+      assert changes() == []
+
+      assert run(DateTime.add(later(ctx), 600)) =~ "still there"
+      assert changes() == [128_000]
+      assert state() == "called"
+    end
+
+    test "stays when the delete worked and only its answer was lost", ctx do
+      arm(ctx)
+      Store.set(ctx.store, %{fail: {"DELETE", @delete}})
+      run(later(ctx))
+      assert changes() == [16_250, :delete]
+
+      Store.set(ctx.store, %{fail: nil, vectors: ["dense4_512"]})
+      run(DateTime.add(later(ctx), 600))
+      assert changes() == []
+      assert state() == "done"
+    end
+
+    test "the job itself checks it too", ctx do
+      Store.set(ctx.store, %{cap: 16_250})
+      capture_log(fn -> assert :ok = Drop.perform(%Oban.Job{}) end)
+      assert changes() == [128_000]
+    end
+
+    test "is not touched by the keyword drop", ctx do
+      for vectors <- [["dense", "dense4_512"], ["dense4_512"]], cap <- [128_000, 16_250] do
+        Store.set(ctx.store, %{vectors: vectors, cap: cap})
+        _ = Engram.Vector.Qdrant.drop_keyword_vector(@col)
+        assert_received {:store, "DELETE", "/collections/engram_notes/vectors/keyword", _}
+        assert changes() == []
+      end
+    end
   end
 end

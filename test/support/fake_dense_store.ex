@@ -18,7 +18,7 @@ defmodule Engram.FakeDenseStore do
   Starts it and points this test at it. `state` over the defaults: `:vectors`
   (names the collection has), `:dims` (their sizes), `:keyword` (whether it has
   the sparse one too), `:points` (`%{id => %{name => vector}}`), `:payloads` (`%{id => map}`),
-  `:hits` (what one query, its body given, answers: `[{id, score}]`, or `:down`).
+  `:cap` (its `max_segment_size`), `:hits` (what one query, its body given, answers: `[{id, score}]`, or `:down`).
   Every request is sent to the test as `{:store, method, path, body}`.
   """
   def start(state \\ %{}) do
@@ -35,6 +35,7 @@ defmodule Engram.FakeDenseStore do
             points: %{},
             payloads: %{},
             on_disk: false,
+            cap: 128_000,
             status: "green",
             version: "1.19.2",
             used: 10,
@@ -107,7 +108,7 @@ defmodule Engram.FakeDenseStore do
       {"GET", "/metrics"} -> {:text, "memory_resident_bytes #{state.resident}\n"}
       {"GET", @col <> "/memory"} -> ok(%{total: %{disk_bytes: 1_000_000_000}})
       {"GET", @col <> "/optimizations"} -> ok(%{summary: %{queued_points: 0}})
-      {"PATCH", @col} -> set(store, %{on_disk: true}) && ok(true)
+      {"PATCH", @col} -> patch(store, body)
       {"PUT", @col <> "/vectors/dense4_512"} -> add(store, state, body["dense"]["size"])
       {"DELETE", @col <> "/vectors/dense"} -> drop(store, state)
       {"PUT", @col <> "/points"} -> upsert(store, state, body["points"])
@@ -137,7 +138,7 @@ defmodule Engram.FakeDenseStore do
           vectors: vectors,
           sparse_vectors: if(state.keyword, do: %{keyword: %{modifier: "idf"}}, else: %{})
         },
-        optimizer_config: %{}
+        optimizer_config: %{max_segment_size: state.cap}
       },
       status: state.status,
       optimizer_status: "ok",
@@ -151,6 +152,11 @@ defmodule Engram.FakeDenseStore do
     kubelet_volume_stats_used_bytes{persistentvolumeclaim="qdrant-storage-qdrant-0"} #{state.used}.0e+08
     """
   end
+
+  defp patch(store, %{"optimizers_config" => %{"max_segment_size" => kb}}),
+    do: set(store, %{cap: kb}) && ok(true)
+
+  defp patch(store, _body), do: set(store, %{on_disk: true}) && ok(true)
 
   defp add(store, state, size) do
     vectors = Enum.uniq(state.vectors ++ ["dense4_512"])
