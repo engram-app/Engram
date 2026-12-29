@@ -68,6 +68,16 @@ defmodule Engram.MCP.Handlers do
       else: "Encryption key unavailable (#{Crypto.format_dek_error(reason)})"
   end
 
+  @doc "`key_unavailable/1` for a tool that commits in steps, when the key was lost partway."
+  @spec key_lost(term()) :: String.t()
+  def key_lost(reason) do
+    if Crypto.transient_dek_error?(reason),
+      do:
+        @key_retry <>
+          "Part of it may already be applied. Check the result, then try again in a minute.",
+      else: key_unavailable(reason)
+  end
+
   def handle("list_vaults", _user, vaults, _args) when is_list(vaults) do
     # Structured as well as rendered (#1660). The empty case still carries
     # `vaults: []` rather than dropping the key — the outputSchema requires it,

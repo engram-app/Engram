@@ -1548,6 +1548,18 @@ defmodule EngramWeb.McpController do
     :error, %Engram.Crypto.RotationInProgressError{} ->
       busy_result(tool, :rotation_in_progress)
 
+    # The key was lost while the tool ran. A tool in one transaction rolled
+    # back; one that commits in steps may have saved some of them.
+    :error, %Engram.Crypto.DekUnavailableError{reason: reason} ->
+      log_shed(tool, Crypto.format_dek_error(reason))
+
+      message =
+        if tool.name in @no_request_txn or tool.name == "update_frontmatter",
+          do: Handlers.key_lost(reason),
+          else: Handlers.key_unavailable(reason)
+
+      {error_result(message), :error, byte_size(message)}
+
     # A statement past its bound is not load (it would time out again), so it
     # says so instead of inviting a retry.
     :error, %Engram.Repo.ShedError{code: code} ->

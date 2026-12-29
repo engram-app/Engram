@@ -401,7 +401,7 @@ defmodule EngramWeb.CrdtChannel do
   # as real STEP1s.
   @impl true
   def handle_in("crdt_create", %{"doc_id" => doc_id, "path" => path} = payload, socket) do
-    gated_reply(socket, fn ->
+    gated_reply(socket, "create_failed", fn ->
       b64 = Map.get(payload, "b64")
 
       with :ok <- check_rate(socket, state_frame_class(b64)),
@@ -628,8 +628,8 @@ defmodule EngramWeb.CrdtChannel do
       {:error, :not_found} ->
         {:reply, {:error, %{reason: "note_not_found", doc_id: doc_id}}, socket}
 
-      # Everything else — `:unreadable` (undecryptable snapshot, DEK/KMS
-      # failure) and `:bad_since`, which had NO arm and raised WithClauseError.
+      # Everything else — `:unreadable` (undecryptable snapshot), a key that
+      # did not load, and `:bad_since`, which had NO arm and raised WithClauseError.
       # Answering is not optional here: this frame runs ON the channel process,
       # so an unmatched clause costs the whole socket its rooms, not one note.
       {:error, _} ->
@@ -973,7 +973,7 @@ defmodule EngramWeb.CrdtChannel do
   # The plugin's folder op (#2523 S4), owned by `Engram.Folders.Wire`.
   @impl true
   def handle_in("folder_op", payload, socket) when is_map(payload) do
-    gated_reply(socket, fn ->
+    gated_reply(socket, "failed", fn ->
       case check_rate(socket, :handshake) do
         :ok ->
           %{current_user: user, vault: vault} = socket.assigns
@@ -1030,8 +1030,12 @@ defmodule EngramWeb.CrdtChannel do
   # after that lock and before the disconnect. `rate_limited` with a wait, not
   # `busy`: the plugin takes any other reason for a folder op as final, and a
   # create that is only told to wait spends none of its attempts.
+  #
+  # A key lost partway raises (`DekUnavailableError`): answered with the
+  # event's own retryable `failed_reason`. Unrescued it would end the socket
+  # with every room on it.
   @rotation_retry_ms 10_000
-  defp gated_reply(socket, fun) do
+  defp gated_reply(socket, failed_reason, fun) do
     case RotationGate.run(fun) do
       {:error, :rotation_in_progress} ->
         reply = %{reason: "rate_limited", retry_after_ms: @rotation_retry_ms}
@@ -1040,6 +1044,17 @@ defmodule EngramWeb.CrdtChannel do
       result ->
         result
     end
+  rescue
+    e in Engram.Crypto.DekUnavailableError ->
+      Logger.warning(
+        "crdt channel: #{failed_reason}, key unavailable",
+        Metadata.with_category(:warning, :websocket,
+          vault_id: socket.assigns.vault.id,
+          reason: Engram.Crypto.format_dek_error(e.reason)
+        )
+      )
+
+      {:reply, {:error, %{reason: failed_reason}}, socket}
   end
 
   defp delete_off_channel(socket, note_id, base_sv) do
