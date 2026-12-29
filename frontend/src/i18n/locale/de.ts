@@ -1464,13 +1464,13 @@ export default {
 	"Connection lost.": "Verbindung verloren.",
 	"A file with this name and five numbered copies already exist.":
 		"Eine Datei mit diesem Namen und fünf nummerierten Kopien existiert bereits.",
+	"Upload failed.": "Upload fehlgeschlagen.",
 	"This vault is read-only for this link.": "Dieser Vault ist für diesen Link schreibgeschützt.",
 	"This link expired or was turned off. Ask the assistant for a new one.":
 		"Dieser Link ist abgelaufen oder wurde deaktiviert. Frage den Assistenten nach einem neuen Link.",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"Uploads von diesem Link wurden gestoppt. Frage den Assistenten nach einem neuen Link.",
 	"Executable files can't be uploaded.": "Ausführbare Dateien können nicht hochgeladen werden.",
-	"Upload failed.": "Upload fehlgeschlagen.",
 	"{count} more files": { one: "{count} weitere Datei", other: "{count} weitere Dateien" },
 	"Opening your upload link...": "Öffne deinen Upload-Link...",
 	"Link unavailable": "Link nicht verfügbar",

@@ -1432,13 +1432,13 @@ export default {
 	"Connection lost.": "Bağlantı kesildi.",
 	"A file with this name and five numbered copies already exist.":
 		"Bu ada sahip ve numaralandırılmış beş kopya zaten mevcut.",
+	"Upload failed.": "Yükleme başarısız oldu.",
 	"This vault is read-only for this link.": "Bu kasa, bu bağlantı için yalnızca okunabilir.",
 	"This link expired or was turned off. Ask the assistant for a new one.":
 		"Bu bağlantı süresi doldu veya kapatıldı. Yeni bir bağlantı için asistana sorun.",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"Bu bağlantıdan yapılan yüklemeler durduruldu. Yeni bir bağlantı için asistana sorun.",
 	"Executable files can't be uploaded.": "Çalıştırılabilir dosyalar yüklenemez.",
-	"Upload failed.": "Yükleme başarısız oldu.",
 	"{count} more files": { one: "{count} tane daha dosya", other: "{count} dosya daha" },
 	"Opening your upload link...": "Yükleme bağlantınız açılıyor...",
 	"Link unavailable": "Bağlantı kullanılamıyor",

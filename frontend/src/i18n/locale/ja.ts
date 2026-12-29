@@ -1425,13 +1425,13 @@ export default {
 	"Connection lost.": "接続が失われました。",
 	"A file with this name and five numbered copies already exist.":
 		"同じ名前のファイルが5つ既に存在します。",
+	"Upload failed.": "アップロードに失敗しました。",
 	"This vault is read-only for this link.": "この保管庫は、このリンクでは読み取り専用です。",
 	"This link expired or was turned off. Ask the assistant for a new one.":
 		"このリンクは期限切れ、または無効になっています。アシスタントに新しいものを要求してください。",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"このリンクからのアップロードは停止しました。アシスタントに新しいものを依頼してください。",
 	"Executable files can't be uploaded.": "実行ファイルはアップロードできません。",
-	"Upload failed.": "アップロードに失敗しました。",
 	"{count} more files": { other: "{count} 個のファイルを追加" },
 	"Opening your upload link...": "アップロードリンクを開いています...",
 	"Link unavailable": "リンクが利用できません",

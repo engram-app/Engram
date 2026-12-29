@@ -1429,13 +1429,13 @@ export default {
 	"Connection lost.": "Mất kết nối.",
 	"A file with this name and five numbered copies already exist.":
 		"Đã có một tệp với tên này và năm bản sao được đánh số.",
+	"Upload failed.": "Tải lên thất bại.",
 	"This vault is read-only for this link.": "Liên kết này chỉ cho phép đọc dữ liệu từ kho lưu trữ.",
 	"This link expired or was turned off. Ask the assistant for a new one.":
 		"Liên kết này đã hết hạn hoặc bị tắt. Yêu cầu trợ lý tạo một liên kết mới.",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"Việc tải lên từ liên kết này đã dừng. Hãy hỏi trợ lý để lấy một liên kết mới.",
 	"Executable files can't be uploaded.": "Không thể tải lên các tệp thực thi.",
-	"Upload failed.": "Tải lên thất bại.",
 	"{count} more files": { one: "{count} tệp khác", other: "{count} tệp khác" },
 	"Opening your upload link...": "Đang mở liên kết tải lên của bạn...",
 	"Link unavailable": "Liên kết không khả dụng",

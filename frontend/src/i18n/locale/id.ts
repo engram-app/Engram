@@ -1421,13 +1421,13 @@ export default {
 	"Connection lost.": "Koneksi terputus.",
 	"A file with this name and five numbered copies already exist.":
 		"File dengan nama ini dan lima salinan bernomor sudah ada.",
+	"Upload failed.": "Unggahan gagal.",
 	"This vault is read-only for this link.": "Vault ini hanya bisa dibaca untuk tautan ini.",
 	"This link expired or was turned off. Ask the assistant for a new one.":
 		"Tautan ini telah kedaluwarsa atau dinonaktifkan. Minta asisten untuk tautan baru.",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"Unggahan dari tautan ini telah dihentikan. Minta asisten untuk tautan baru.",
 	"Executable files can't be uploaded.": "File yang dapat dieksekusi tidak dapat diunggah.",
-	"Upload failed.": "Unggahan gagal.",
 	"{count} more files": { other: "{count} berkas lagi" },
 	"Opening your upload link...": "Membuka tautan unggah Anda...",
 	"Link unavailable": "Tautan tidak tersedia",

@@ -1355,13 +1355,13 @@ export default {
 	"Connection lost.": "連線中斷。",
 	"A file with this name and five numbered copies already exist.":
 		"已存在同名檔案，且有五個編號副本。",
+	"Upload failed.": "上傳失敗。",
 	"This vault is read-only for this link.": "此連結僅供讀取，無法修改此儲存庫。",
 	"This link expired or was turned off. Ask the assistant for a new one.":
 		"此連結已過期或已關閉。請詢問助理以取得新的連結。",
 	"Uploads from this link stopped. Ask the assistant for a new one.":
 		"來自此連結的上傳已停止。請向助理詢問新的連結。",
 	"Executable files can't be uploaded.": "不支援上傳可執行檔案。",
-	"Upload failed.": "上傳失敗。",
 	"{count} more files": { other: "{count} 個檔案更多" },
 	"Opening your upload link...": "正在開啟上傳連結...",
 	"Link unavailable": "連結無效",
