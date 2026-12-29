@@ -2,18 +2,12 @@ defmodule EngramWeb.GoogleConnectedAppsTest do
   # async: false, mutates the global :google_connected_apps_token app env.
   use EngramWeb.ConnCase, async: false
 
+  import Engram.AppEnv
+
   @path "/.well-known/google-connected-apps"
 
   setup do
-    prev = Application.get_env(:engram, :google_connected_apps_token)
-
-    on_exit(fn ->
-      if prev,
-        do: Application.put_env(:engram, :google_connected_apps_token, prev),
-        else: Application.delete_env(:engram, :google_connected_apps_token)
-    end)
-
-    Application.put_env(:engram, :google_connected_apps_token, "tok_abc123")
+    put_app_env(:google_connected_apps_token, "tok_abc123")
     :ok
   end
 
@@ -25,15 +19,7 @@ defmodule EngramWeb.GoogleConnectedAppsTest do
   end
 
   test "is reachable on the dedicated MCP host", %{conn: conn} do
-    prev = Application.get_env(:engram, :host_rewrite)
-
-    on_exit(fn ->
-      if prev,
-        do: Application.put_env(:engram, :host_rewrite, prev),
-        else: Application.delete_env(:engram, :host_rewrite)
-    end)
-
-    Application.put_env(:engram, :host_rewrite, mcp_host: "mcp.engram.page")
+    put_app_env(:host_rewrite, mcp_host: "mcp.engram.page")
 
     assert %{conn | host: "mcp.engram.page"} |> get(@path) |> json_response(200)
   end

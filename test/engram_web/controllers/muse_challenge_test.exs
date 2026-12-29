@@ -2,18 +2,12 @@ defmodule EngramWeb.MuseChallengeTest do
   # async: false: mutates the global :muse_challenge app env.
   use EngramWeb.ConnCase, async: false
 
+  import Engram.AppEnv
+
   @path "/.well-known/muse-challenge/"
 
   setup do
-    prev = Application.get_env(:engram, :muse_challenge)
-
-    on_exit(fn ->
-      if prev,
-        do: Application.put_env(:engram, :muse_challenge, prev),
-        else: Application.delete_env(:engram, :muse_challenge)
-    end)
-
-    Application.put_env(:engram, :muse_challenge, "tok_abc123")
+    put_app_env(:muse_challenge, "tok_abc123")
   end
 
   test "serves exactly the file Muse asks for, uncached, as plain text", %{conn: conn} do
