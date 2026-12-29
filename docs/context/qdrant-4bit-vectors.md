@@ -1,6 +1,6 @@
 # Context Doc: move the search vectors from 16-bit to 4-bit
 
-_Last verified: 2026-12-29 (code and Qdrant v1.19.2 source; `QdrantTurbo4Test` checks it on CI's real Qdrant; the 512-number vector has not run on staging or prod)_
+_Last verified: 2026-12-29 (code and Qdrant v1.19.2 source; `QdrantTurbo4Test` checks it on CI's real Qdrant; `dense4_512` serves staging since 2026-12-25 and prod since 2026-12-29; the delete ran on staging on 2026-12-25, without the segment cap change, and not yet on prod)_
 
 ## What this is
 
@@ -482,7 +482,8 @@ From the v1.19.2 source:
   there are more segments than `default_segment_number` (0 = by CPU, at least 2).
 - **The delete starts it itself.** `delete_named_vector` ends with
   `recreate_optimizers_background`, whose last step wakes the new optimizers. A cap
-  set after the delete always comes too late.
+  set after the delete comes after that wake: PATCH 16,250 at once then, which also
+  cancels a merge that is running.
 - A PATCH of the cap also restarts the optimizers, and cancels an optimization
   that is running. It splits no segment and gives no reason for a new merge.
 
@@ -503,6 +504,11 @@ come before both. It only lowers: a cap that is smaller already stays.
   collection with only the 4-bit vector.
 - Drop the keyword vectors first, as planned: they are larger than 260 bytes, so
   with them the same cap holds fewer points.
+
+**Every node must run the release with Engram#3479 before either drop flag is set,
+and prod must not go back below it until `done`.** No check enforces this: an older
+worker, 0.138.0 included, deletes without lowering the cap. If that happens, PATCH
+`max_segment_size` to 16,250 at once.
 
 Check after `done`: `GET /collections/engram_notes` shows `max_segment_size`
 16250, and `segments_count` stays near what it was.
