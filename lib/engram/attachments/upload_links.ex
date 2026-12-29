@@ -709,7 +709,7 @@ defmodule Engram.Attachments.UploadLinks do
           true ->
             set =
               [results: next] ++
-                refund(user, locked, gone) ++
+                if(fresh? or gone > 0, do: refund(user, locked, gone), else: []) ++
                 if(fresh?, do: reopen(sources, dek, locked.id, now), else: [])
 
             {1, [updated]} =
@@ -745,8 +745,6 @@ defmodule Engram.Attachments.UploadLinks do
   # Saved files that left the vault are pulled again: their slots come back,
   # and the byte allowance is what a new import would get on top of what this
   # one used.
-  defp refund(_user, _locked, 0), do: []
-
   defp refund(user, locked, gone) do
     {:ok, fresh} = max_bytes_opt(user, nil)
     [used_files: max(locked.used_files - gone, 0), max_bytes: locked.used_bytes + fresh]

@@ -581,6 +581,69 @@ defmodule Engram.Attachments.RemoteImportTest do
   # ── Repeat calls ──────────────────────────────────────────────────
 
   describe "calling again with the same files" do
+    test "full storage imports once room was made", %{user: user, vault: vault} do
+      insert(:user_limit_override, user: user, key: "attachment_bytes_cap", value: %{"v" => 100})
+      Engram.Billing.OverrideCache.evict(user.id)
+
+      {:ok, _} =
+        Attachments.upsert_attachment(user, vault, %{
+          content: String.duplicate("m", 95),
+          path: "Inbox/old.txt"
+        })
+
+      port = host(%{"/a" => ok("theirs, twenty bytes")})
+      files = [file("a", "a.txt")]
+      link = start!(user, vault, files)
+      assert :ok = run(link, port)
+      assert status(user, link, "a") == "storage_cap_reached"
+      report!(user, vault, link)
+      :ok = Attachments.delete_attachment(user, vault, "Inbox/old.txt")
+      assert reply(user, vault, start!(user, vault, files)) == %{"a" => "pending"}
+      assert :ok = run(link, port)
+      assert status(user, link, "a") == "committed"
+    end
+
+    test "storage with no byte left is told as full, not as the import's limit", %{
+      user: user,
+      vault: vault
+    } do
+      insert(:user_limit_override, user: user, key: "attachment_bytes_cap", value: %{"v" => 5})
+      Engram.Billing.OverrideCache.evict(user.id)
+      old = %{content: "12345", path: "Inbox/old.txt"}
+      {:ok, _} = Attachments.upsert_attachment(user, vault, old)
+      port = host(%{"/a" => ok("new")})
+      files = [file("a", "a.txt")]
+      link = start!(user, vault, files)
+      assert :ok = run(link, port)
+      assert status(user, link, "a") == "storage_cap_reached"
+      report!(user, vault, link)
+      :ok = Attachments.delete_attachment(user, vault, "Inbox/old.txt")
+      assert reply(user, vault, start!(user, vault, files)) == %{"a" => "pending"}
+      assert :ok = run(link, port)
+      assert status(user, link, "a") == "committed"
+    end
+
+    test "full storage met at the seal imports once room was made", %{user: user, vault: vault} do
+      port = host(%{"/big" => ok(random_text(12 * @mib))})
+      files = [file("big", "big.csv")]
+      link = start!(user, vault, files)
+      assert :ok = run(link, port)
+      assert [job] = all_enqueued(worker: SealAttachment)
+
+      o =
+        insert(:user_limit_override, user: user, key: "attachment_bytes_cap", value: %{"v" => 1})
+
+      Engram.Billing.OverrideCache.evict(user.id)
+      assert :ok = perform_job(SealAttachment, job.args)
+      assert reply(user, vault, link) == %{"big" => "storage_cap_reached"}
+      report!(user, vault, link)
+      Repo.delete!(o, skip_tenant_check: true)
+      Engram.Billing.OverrideCache.evict(user.id)
+      assert reply(user, vault, start!(user, vault, files)) == %{"big" => "pending"}
+      assert :ok = run(link, port)
+      assert reply(user, vault, link) == %{"big" => "sealing"}
+    end
+
     # What the tool does with a finished answer: tells the client.
     defp report!(user, vault, link),
       do:
