@@ -11787,7 +11787,7 @@ defmodule Engram.Notes do
   # the held paths: one stale index entry must not fail the whole undo. Returns
   # `{:ok, claimed, taken}`.
   defp claim_restore_paths(user, vault, notes) do
-    case claim_cascade(user, vault, Enum.map(notes, &{&1.path, &1.id}), MapSet.new()) do
+    case claim_cascade(user, vault, Enum.map(notes, &{&1.path, &1.id}), []) do
       :ok ->
         {:ok, notes, []}
 
@@ -11806,7 +11806,7 @@ defmodule Engram.Notes do
   end
 
   defp claim_restore_path(user, vault, note) do
-    case claim_cascade(user, vault, [{note.path, note.id}], MapSet.new()) do
+    case claim_cascade(user, vault, [{note.path, note.id}], []) do
       {:error, :conflict} -> :taken
       other -> other
     end
