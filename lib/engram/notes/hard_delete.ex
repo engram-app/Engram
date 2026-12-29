@@ -9,7 +9,8 @@ defmodule Engram.Notes.HardDelete do
       note_revisions, note_links (as source), crdt_update_log,
       rebuild_manifest, embedding_cache.
     * `strip_batch/3` / `strip_trashed/2` / `strip_rows!/2`, the strip, for
-      `Engram.Workers.TrashPurgeOwner` (trash past its window): the same children
+      `Engram.Workers.TrashPurgeOwner` (trash past its window) and
+      `Engram.Trash.Erase` (a user's "delete forever"): the same children
       deleted explicitly, the body emptied, and the row kept as a tombstone
       the catch-up feed serves forever, since the plugin applies a catch-up
       delete by path (docs/context/tombstone-shown-path-plugin-deletes-by-path.md).
@@ -197,6 +198,68 @@ defmodule Engram.Notes.HardDelete do
 
     :ok = delete_blobs(blob_jobs)
     {stripped, failed}
+  end
+
+  @typedoc "What `strip_isolated/3` did with a batch."
+  @type isolated :: %{
+          stripped: non_neg_integer(),
+          kept: non_neg_integer(),
+          failed: [{map(), term()}],
+          raised: [{map(), term()}],
+          outage?: boolean()
+        }
+
+  @doc """
+  `strip_batch/3`, but one bad note does not hold the others: when the batch
+  raises (and so rolls back), its notes are stripped one at a time. `failed`
+  are the notes whose index delete failed, `raised` those that raised alone;
+  both are untouched and still in the trash. `outage?`: the vector store is
+  down, so the notes after the one that found out were not tried.
+  """
+  @spec strip_isolated(Ecto.UUID.t(), [map()], DateTime.t()) :: isolated()
+  def strip_isolated(_user_id, [], _cutoff), do: isolated(0, 0, [], [])
+
+  def strip_isolated(user_id, notes, %DateTime{} = cutoff) do
+    {stripped, failed} = strip_batch(user_id, notes, cutoff)
+    count = length(stripped)
+    isolated(count, length(notes) - count - length(failed), failed, [])
+  rescue
+    _error -> strip_each(notes, cutoff, isolated(0, 0, [], []))
+  catch
+    :exit, _reason -> strip_each(notes, cutoff, isolated(0, 0, [], []))
+  end
+
+  defp isolated(stripped, kept, failed, raised) do
+    outage? = Enum.any?(failed, fn {_note, reason} -> index_outage?(reason) end)
+    %{stripped: stripped, kept: kept, failed: failed, raised: raised, outage?: outage?}
+  end
+
+  defp strip_each([], _cutoff, acc), do: acc
+
+  defp strip_each([note | rest] = notes, cutoff, acc) do
+    case strip_alone(note, cutoff) do
+      {:error, reason} ->
+        # Each further try can wait out a full timeout, so the rest fail untried.
+        if index_outage?(reason) do
+          %{acc | failed: Enum.map(notes, &{&1, reason}) ++ acc.failed, outage?: true}
+        else
+          strip_each(rest, cutoff, %{acc | failed: [{note, reason} | acc.failed]})
+        end
+
+      {:raised, error} ->
+        strip_each(rest, cutoff, %{acc | raised: [{note, error} | acc.raised]})
+
+      stripped_or_kept ->
+        strip_each(rest, cutoff, Map.update!(acc, stripped_or_kept, &(&1 + 1)))
+    end
+  end
+
+  defp strip_alone(note, cutoff) do
+    strip_trashed(note, cutoff)
+  rescue
+    e -> {:raised, e}
+  catch
+    :exit, reason -> {:raised, reason}
   end
 
   defp delete_leftover_index(user_id, notes) do

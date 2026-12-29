@@ -200,58 +200,26 @@ defmodule Engram.Workers.TrashPurgeOwner do
   defp strip(_user_id, [], _cutoff), do: {@none, [], false}
 
   defp strip(user_id, notes, cutoff) do
-    {stripped, failed} = HardDelete.strip_batch(user_id, notes, cutoff)
-    Enum.each(failed, fn {note, reason} -> index_delete_failed(note, reason) end)
-    kept = length(notes) - length(stripped) - length(failed)
+    done = HardDelete.strip_isolated(user_id, notes, cutoff)
+    Enum.each(done.failed, fn {note, reason} -> index_delete_failed(note, reason) end)
 
-    {%{@none | stripped: length(stripped), kept: kept, failed: length(failed)},
-     Enum.map(failed, fn {note, _reason} -> note.id end),
-     Enum.any?(failed, fn {_note, reason} -> HardDelete.index_outage?(reason) end)}
-  rescue
-    # The batch rolled back. One bad note must not hold the others.
-    _error -> strip_each(notes, cutoff)
-  catch
-    :exit, _reason -> strip_each(notes, cutoff)
-  end
+    # One bad note must not hold the others: it gets a job of its own.
+    {handed_off, unqueued} =
+      Enum.split_with(done.raised, fn {note, error} -> hand_off(note, error) == :handed_off end)
 
-  defp strip_each(notes, cutoff), do: strip_each(notes, cutoff, @none, [])
+    counts = %{
+      stripped: done.stripped,
+      kept: done.kept,
+      failed: length(done.failed) + length(unqueued),
+      handed_off: length(handed_off)
+    }
 
-  defp strip_each([], _cutoff, counts, left), do: {counts, left, false}
-
-  defp strip_each([note | rest] = notes, cutoff, counts, left) do
-    case strip_one(note, cutoff) do
-      # Each further try can wait out a full timeout, so the rest fail untried.
-      {:outage, reason} ->
-        Enum.each(notes, &index_delete_failed(&1, reason))
-        counts = Map.update!(counts, :failed, &(&1 + length(notes)))
-        {counts, Enum.map(notes, & &1.id) ++ left, true}
-
-      result ->
-        left = if result in [:failed, :handed_off], do: [note.id | left], else: left
-        strip_each(rest, cutoff, Map.update!(counts, result, &(&1 + 1)), left)
-    end
-  end
-
-  defp strip_one(note, cutoff) do
-    case HardDelete.strip_trashed(note, cutoff) do
-      {:error, reason} ->
-        if HardDelete.index_outage?(reason),
-          do: {:outage, reason},
-          else: index_delete_failed(note, reason)
-
-      result ->
-        result
-    end
-  rescue
-    e -> hand_off(note, e)
-  catch
-    :exit, reason -> hand_off(note, reason)
+    {counts, for({note, _reason} <- done.failed ++ done.raised, do: note.id), done.outage?}
   end
 
   defp index_delete_failed(note, reason) do
     log_failed("trash_purge index delete failed, retried later", note, reason)
     count_failed("index_delete")
-    :failed
   end
 
   defp hand_off(note, error) do

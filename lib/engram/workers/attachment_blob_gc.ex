@@ -36,7 +36,10 @@ defmodule Engram.Workers.AttachmentBlobGC do
   Recovery window: the window above, plus the bucket's
   noncurrent-version retention once the blob is gone.
 
-  Refuses under `Repo.tenancy_unsafe?/0`. A blind role reads zero rows, so
+  A user's "delete forever" (`erase_page/4`) runs the same three phases on
+  the rows it names, in the owner's tenant.
+
+  The sweep refuses under `Repo.tenancy_unsafe?/0`. A blind role reads zero rows, so
   today that would reap nothing rather than something wrong; the guard keeps
   it that way if the tombstone read and the live-row check ever stop being
   blind together (one on a pool that sees, one that does not), and makes the
@@ -82,6 +85,43 @@ defmodule Engram.Workers.AttachmentBlobGC do
         :ok
       end
     )
+  end
+
+  @doc """
+  Erases one page of the files `narrow` picks from `user_id`'s trash in
+  `vault_id`, now instead of at the end of their window (a user's "delete
+  forever", `Engram.Trash.Erase`): the same claim, delete and finalize, in the
+  owner's own tenant. `narrow` gets the reapable tombstones and may only filter.
+
+  Returns how many are gone and the id to pass as `after_id` for the next page
+  (nil: that was the last). A file storage would not delete is back in the
+  trash when this returns: its claim is released, or, when the client raised
+  and nobody knows, settled by asking storage (`settle_vault/3`).
+  """
+  @spec erase_page(
+          Ecto.UUID.t(),
+          Ecto.UUID.t(),
+          (Ecto.Query.t() -> Ecto.Query.t()),
+          Ecto.UUID.t() | nil
+        ) :: {non_neg_integer(), Ecto.UUID.t() | nil}
+  def erase_page(user_id, vault_id, narrow, after_id \\ nil) do
+    db = {:owner, user_id}
+    # The tenant setting alone would not filter on an install without RLS.
+    mine = fn query -> query |> narrow.() |> where([a], a.user_id == ^user_id) end
+    {claimed, claimed_at, last} = claim(db, vault_id, mine, after_id)
+
+    case finish(db, claimed, claimed_at) do
+      {:ok, n} ->
+        {n, last}
+
+      :storage_raised ->
+        rows =
+          for {id, key} <- claimed,
+              do: %{id: id, key: key, claimed_at: claimed_at, vault_id: vault_id}
+
+        _ = settle_vault(db, vault_id, rows)
+        {0, last}
+    end
   end
 
   @doc "Reaps every eligible tombstone blob. Returns how many were reaped."
@@ -159,7 +199,9 @@ defmodule Engram.Workers.AttachmentBlobGC do
     rows
     |> Enum.reject(&due?(&1, grace, retention[&1.user_id]))
     |> Enum.group_by(& &1.vault_id)
-    |> Enum.reduce(0, fn {vault_id, stranded}, n -> n + settle_vault(vault_id, stranded) end)
+    |> Enum.reduce(0, fn {vault_id, stranded}, n ->
+      n + settle_vault(:sweep, vault_id, stranded)
+    end)
   end
 
   # `eligible/2`'s window, for one row already in hand.
@@ -168,7 +210,7 @@ defmodule Engram.Workers.AttachmentBlobGC do
       (not row.stamped? or DateTime.compare(row.deleted_at, retention) == :lt)
   end
 
-  defp settle_vault(vault_id, stranded) do
+  defp settle_vault(db, vault_id, stranded) do
     # Storage first, outside the transaction (no I/O under the lock).
     checked =
       Enum.flat_map(stranded, fn row ->
@@ -178,34 +220,27 @@ defmodule Engram.Workers.AttachmentBlobGC do
         end
       end)
 
-    repo = Repo.maintenance()
+    settled =
+      transact(db, fn repo ->
+        :ok = lock_vault(repo, vault_id)
 
-    {:ok, settled} =
-      Repo.cross_tenant(fn ->
-        repo.transaction(fn ->
-          _ =
-            repo.all(
-              from(v in Vault, where: v.id == ^vault_id, lock: "FOR NO KEY UPDATE", select: v.id)
+        Enum.reduce(checked, 0, fn {row, presence}, n ->
+          set =
+            if presence == :present,
+              do: [blob_gc_claimed_at: nil],
+              else: [storage_key: nil, blob_gc_claimed_at: nil]
+
+          {count, _} =
+            repo.update_all(
+              from(a in Attachment,
+                where:
+                  a.id == ^row.id and a.blob_gc_claimed_at == ^row.claimed_at and
+                    not is_nil(a.deleted_at)
+              ),
+              set: set
             )
 
-          Enum.reduce(checked, 0, fn {row, presence}, n ->
-            set =
-              if presence == :present,
-                do: [blob_gc_claimed_at: nil],
-                else: [storage_key: nil, blob_gc_claimed_at: nil]
-
-            {count, _} =
-              repo.update_all(
-                from(a in Attachment,
-                  where:
-                    a.id == ^row.id and a.blob_gc_claimed_at == ^row.claimed_at and
-                      not is_nil(a.deleted_at)
-                ),
-                set: set
-              )
-
-            n + count
-          end)
+          n + count
         end)
       end)
 
@@ -217,6 +252,25 @@ defmodule Engram.Workers.AttachmentBlobGC do
     end
 
     settled
+  end
+
+  # `:sweep`: every tenant, on the maintenance pool. `{:owner, user_id}`: one
+  # user's own rows, in their tenant.
+  defp transact(:sweep, fun) do
+    repo = Repo.maintenance()
+    {:ok, result} = Repo.cross_tenant(fn -> repo.transaction(fn -> fun.(repo) end) end)
+    result
+  end
+
+  defp transact({:owner, user_id}, fun), do: Repo.with_tenant!(user_id, fn -> fun.(Repo) end)
+
+  defp lock_vault(repo, vault_id) do
+    _ =
+      repo.all(
+        from(v in Vault, where: v.id == ^vault_id, lock: "FOR NO KEY UPDATE", select: v.id)
+      )
+
+    :ok
   end
 
   defp unknown(row, reason) do
@@ -233,12 +287,12 @@ defmodule Engram.Workers.AttachmentBlobGC do
   end
 
   # Unlocked, and only to find work: every decision is re-made under the
-  # locks in `claim/3`.
+  # locks in `claim/4`.
   defp candidate_vaults(cutoff) do
     stale = DateTime.add(DateTime.utc_now(), -@stale_claim_minutes * 60, :second)
 
     query =
-      from(a in eligible(cutoff, stale),
+      from(a in eligible(reapable(stale), cutoff),
         distinct: true,
         order_by: a.vault_id,
         select: {a.vault_id, a.user_id}
@@ -248,12 +302,12 @@ defmodule Engram.Workers.AttachmentBlobGC do
   end
 
   defp sweep_vault(vault_id, cutoff, after_id, reaped) do
-    case claim(vault_id, cutoff, after_id) do
+    case claim(:sweep, vault_id, &eligible(&1, cutoff), after_id) do
       {[], _claimed_at, _last} ->
         reaped
 
       {claimed, claimed_at, last} ->
-        case finish(claimed, claimed_at) do
+        case finish(:sweep, claimed, claimed_at) do
           {:ok, n} when is_binary(last) -> sweep_vault(vault_id, cutoff, last, reaped + n)
           {:ok, n} -> reaped + n
           # The storage client raised: stop this vault (pages already reaped
@@ -282,56 +336,54 @@ defmodule Engram.Workers.AttachmentBlobGC do
   # (its blob may be mid-delete, or gone if the run died after it);
   # `Attachments.revive_tombstones/4` is that path, takes the lock and refuses
   # every claimed row (#2195). Finalize also refuses to touch a live row.
-  defp claim(vault_id, cutoff, after_id) do
-    repo = Repo.maintenance()
+  defp claim(db, vault_id, narrow, after_id) do
     claimed_at = DateTime.utc_now()
     stale = DateTime.add(claimed_at, -@stale_claim_minutes * 60, :second)
 
-    {:ok, result} =
-      Repo.cross_tenant(fn ->
-        repo.transaction(fn ->
-          _ =
-            repo.all(
-              from(v in Vault, where: v.id == ^vault_id, lock: "FOR NO KEY UPDATE", select: v.id)
-            )
+    transact(db, fn repo ->
+      :ok = lock_vault(repo, vault_id)
 
-          query =
-            from(a in eligible(cutoff, stale),
-              where: a.vault_id == ^vault_id,
-              order_by: a.id,
-              limit: @batch,
-              lock: "FOR UPDATE SKIP LOCKED",
-              select: {a.id, a.storage_key}
-            )
+      query =
+        from(a in narrow.(reapable(stale)),
+          where: a.vault_id == ^vault_id,
+          order_by: a.id,
+          limit: @batch,
+          lock: "FOR UPDATE SKIP LOCKED",
+          select: {a.id, a.storage_key}
+        )
 
-          query = if after_id, do: where(query, [a], a.id > ^after_id), else: query
-          rows = repo.all(query)
-          ids = Enum.map(rows, &elem(&1, 0))
+      query = if after_id, do: where(query, [a], a.id > ^after_id), else: query
+      rows = repo.all(query)
+      ids = Enum.map(rows, &elem(&1, 0))
 
-          {_n, _} =
-            repo.update_all(from(a in Attachment, where: a.id in ^ids),
-              set: [blob_gc_claimed_at: claimed_at]
-            )
+      {_n, _} =
+        repo.update_all(from(a in Attachment, where: a.id in ^ids),
+          set: [blob_gc_claimed_at: claimed_at]
+        )
 
-          {rows, claimed_at, if(length(rows) == @batch, do: List.last(ids))}
-        end)
-      end)
-
-    result
+      {rows, claimed_at, if(length(rows) == @batch, do: List.last(ids))}
+    end)
   end
 
-  # A tombstone past its window (`grace` for every row, and `retention` too
-  # for one an undoable delete stamped) that still holds a key no live row
-  # has, unclaimed or holding a claim older than the stale threshold (a run
-  # that died between claim and finalize). `retention` is never after
-  # `grace` (retention floors at a day).
-  defp eligible({grace, retention}, stale) do
+  # The rows of `query` past their window: `grace` for every row, and
+  # `retention` too for one an undoable delete stamped. `retention` is never
+  # after `grace` (retention floors at a day).
+  defp eligible(query, {grace, retention}) do
+    where(
+      query,
+      [a],
+      a.deleted_at < ^grace and (is_nil(a.delete_op_id) or a.deleted_at < ^retention)
+    )
+  end
+
+  # Tombstones that still hold a key no live row has, unclaimed or holding a
+  # claim older than the stale threshold (a run that died between claim and
+  # finalize).
+  defp reapable(stale) do
     from(a in Attachment,
       as: :tomb,
       where:
-        not is_nil(a.deleted_at) and a.deleted_at < ^grace and
-          (is_nil(a.delete_op_id) or a.deleted_at < ^retention) and
-          not is_nil(a.storage_key) and
+        not is_nil(a.deleted_at) and not is_nil(a.storage_key) and
           (is_nil(a.blob_gc_claimed_at) or a.blob_gc_claimed_at < ^stale) and
           not exists(
             from(l in Attachment,
@@ -348,18 +400,18 @@ defmodule Engram.Workers.AttachmentBlobGC do
   # since is left alone. Failed keys: the stamp cleared, so the next run
   # retries. A crash anywhere here leaves the stamp and the key, and the
   # stale threshold brings the row back. Returns how many were reaped.
-  defp finish(claimed, claimed_at) do
+  defp finish(db, claimed, claimed_at) do
     case deleted_keys(claimed) do
       {:ok, gone} ->
         {done, failed} = Enum.split_with(claimed, fn {_id, key} -> MapSet.member?(gone, key) end)
 
         reaped =
-          finalize(done, claimed_at,
+          finalize(db, done, claimed_at,
             set: [storage_key: nil, blob_gc_claimed_at: nil],
             label: "deleted"
           )
 
-        _ = finalize(failed, claimed_at, set: [blob_gc_claimed_at: nil], label: "released")
+        _ = finalize(db, failed, claimed_at, set: [blob_gc_claimed_at: nil], label: "released")
         {:ok, reaped}
 
       :storage_raised ->
@@ -367,15 +419,15 @@ defmodule Engram.Workers.AttachmentBlobGC do
     end
   end
 
-  defp finalize([], _claimed_at, _opts), do: 0
+  defp finalize(_db, [], _claimed_at, _opts), do: 0
 
-  defp finalize(rows, claimed_at, set: set, label: label) do
+  defp finalize(db, rows, claimed_at, set: set, label: label) do
     ids = Enum.map(rows, &elem(&1, 0))
     keys = Enum.map(rows, &elem(&1, 1))
 
     {_n, matched} =
-      Repo.cross_tenant(fn ->
-        Repo.maintenance().update_all(
+      transact(db, fn repo ->
+        repo.update_all(
           from(a in Attachment,
             where:
               a.id in ^ids and a.storage_key in ^keys and a.blob_gc_claimed_at == ^claimed_at and
