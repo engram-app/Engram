@@ -56,6 +56,13 @@ defmodule Engram.Links.Rewriter do
       card at that moment does the same. A card the rename does not touch stays
       deleted.
 
+  A property (Engram#3231) is written the same way: one value in the doc's
+  frontmatter map (`PropertyLinks`, `CrdtBridge.put_properties/3`), of which only
+  the link changes. So a property someone is editing keeps their version whole,
+  with the same repair and its 10 minutes. One they remove stays removed, as
+  the order no longer names it. A property kept as its raw source, because its
+  YAML could not be read, is not rewritten.
+
   Occurrence membership is decided by `Links.pre_rename_winner?/4`
   (pre-rename candidate reconstruction, prefetched once per walk via
   `Links.pre_rename_candidates/5` on the `build_target/5` map): edges store
@@ -69,7 +76,7 @@ defmodule Engram.Links.Rewriter do
   alias Engram.{Casefold, Crypto, Repo}
   alias Engram.Crypto.HMAC
   alias Engram.Links
-  alias Engram.Links.{CanvasLinks, LinkAge}
+  alias Engram.Links.{CanvasLinks, LinkAge, PropertyLinks}
   alias Engram.Links.Parser
   alias Engram.Logger.Metadata
   alias Engram.Native
@@ -85,6 +92,7 @@ defmodule Engram.Links.Rewriter do
     CrdtRoom,
     CrdtUpdateLog,
     Enqueue,
+    Helpers,
     Keys,
     Location,
     Note,
@@ -114,10 +122,23 @@ defmodule Engram.Links.Rewriter do
   """
   @spec plan_edits(map(), map(), String.t(), String.t(), map() | [map()]) :: [map()]
   def plan_edits(user, vault, full_text, body, targets) do
-    body_start = byte_size(full_text) - byte_size(body)
+    {_none, edits} = plan_text(user, vault, [], full_text, body, targets)
+    edits
+  end
 
-    user
-    |> plan_links(vault, Parser.extract_all(full_text), targets)
+  # `{property edits, body edits}` of a text note. Planned together, as all the
+  # links of a note are; `properties` are its `PropertyLinks.occurrences/1`.
+  defp plan_text(user, vault, properties, full_text, body, targets) do
+    {of_properties, of_body} =
+      user
+      |> plan_links(vault, properties ++ Parser.extract_all(full_text), targets)
+      |> Enum.split_with(& &1.property?)
+
+    {of_properties, in_body(of_body, byte_size(full_text) - byte_size(body))}
+  end
+
+  defp in_body(edits, body_start) do
+    edits
     |> Enum.map(&Map.update!(&1, :rel_start, fn start -> start - body_start end))
     # Occurrence sits before the body (frontmatter): the parser already
     # excludes frontmatter, so this is belt-and-suspenders only.
@@ -125,7 +146,7 @@ defmodule Engram.Links.Rewriter do
   end
 
   # The edits for `links`, ALL the links of one note: link age counts how often
-  # a spelling occurs in the whole note (`LinkAge.older_only/3`).
+  # a spelling occurs in its body and in its properties (`LinkAge.older_only/3`).
   defp plan_links(user, vault, links, targets) do
     by_key = Enum.group_by(links, &Links.basename_key(&1.target))
 
@@ -172,7 +193,8 @@ defmodule Engram.Links.Rewriter do
         old: occ.target_raw,
         new: occ.replacement,
         field: Map.get(occ, :field),
-        respelled: {occ.target, decoded(occ.form, occ.replacement)}
+        property?: PropertyLinks.property?(occ),
+        respelled: {PropertyLinks.property?(occ), occ.target, decoded(occ.form, occ.replacement)}
       }
     end)
   end
@@ -195,15 +217,9 @@ defmodule Engram.Links.Rewriter do
       {older, newer} ->
         {taken, free} = Enum.split_with(newer, name_taken(candidates, target))
         if taken != [], do: :ok = report_reused_name(length(taken), target)
-        older ++ free_only(free, occurrences, user, target)
+        eligible = older_only(occurrences, user, %{target | older_links: target.free_links})
+        older ++ elem(split_among(free, eligible), 0)
     end
-  end
-
-  defp free_only([], _occurrences, _user, _target), do: []
-
-  defp free_only(links, occurrences, user, target) do
-    eligible = older_only(occurrences, user, %{target | older_links: target.free_links})
-    links |> split_among(eligible) |> elem(0)
   end
 
   # `links` that are also in `eligible`, and the rest, each in order.
@@ -230,7 +246,10 @@ defmodule Engram.Links.Rewriter do
   # direct walk) every occurrence is eligible.
   defp older_only(occurrences, user, %{older_links: older}) do
     {:ok, filter_key} = Crypto.dek_filter_key(user)
-    LinkAge.older_only(occurrences, older, &Links.target_key_hmac(filter_key, &1.target))
+
+    LinkAge.older_only(occurrences, older, fn link ->
+      {PropertyLinks.property?(link), Links.target_key_hmac(filter_key, link.target)}
+    end)
   end
 
   defp older_only(occurrences, _user, _target), do: occurrences
@@ -639,12 +658,13 @@ defmodule Engram.Links.Rewriter do
   end
 
   @doc """
-  `{source_note_id, target_basename_hmac}` pairs among `source_ids` (one
-  `source_note_ids/5` page) for the basenames in `hmacs`: which moved notes
-  each linking note may name. One probe of the source-id index per page.
+  `{source_note_id, target_basename_hmac, property?, target_key, times}` among
+  `source_ids` (one `source_note_ids/5` page) for the basenames in `hmacs`:
+  which moved notes each linking note may name, and since when. One probe of
+  the source-id index per page.
   """
   @spec linked_basenames(map(), map(), [binary()], [binary()]) ::
-          [{binary(), binary(), binary() | nil, [DateTime.t()]}]
+          [{binary(), binary(), boolean(), binary() | nil, [DateTime.t()]}]
   def linked_basenames(_user, _vault, [], _hmacs), do: []
 
   def linked_basenames(user, vault, source_ids, hmacs) do
@@ -656,10 +676,17 @@ defmodule Engram.Links.Rewriter do
           where:
             l.user_id == ^user.id and l.vault_id == ^vault.id and
               l.source_note_id in ^source_ids and l.target_basename_hmac in ^hmacs,
-          group_by: [l.source_note_id, l.target_basename_hmac, selected_as(:spelling)],
+          group_by: [
+            l.source_note_id,
+            l.target_basename_hmac,
+            selected_as(:property),
+            selected_as(:key)
+          ],
           select: {
             l.source_note_id,
             l.target_basename_hmac,
+            # `PropertyLinks.property?/1`
+            selected_as(l.position < 0, :property),
             selected_as(
               fragment(
                 "CASE WHEN ? = ? || ?::bytea THEN ? END",
@@ -668,7 +695,7 @@ defmodule Engram.Links.Rewriter do
                 ^version,
                 l.target_key_hmac
               ),
-              :spelling
+              :key
             ),
             fragment("array_agg(?)", l.inserted_at)
           }
@@ -682,10 +709,11 @@ defmodule Engram.Links.Rewriter do
   `linked_basenames/4`: when each of a note's links was first written, from
   which a rename job takes each target's `:older_links` counts.
   """
-  @spec older_links([{binary(), binary(), binary() | nil, [DateTime.t()]}]) :: map()
+  @spec older_links([{binary(), binary(), boolean(), binary() | nil, [DateTime.t()]}]) :: map()
   def older_links(linked) do
-    Enum.reduce(linked, %{}, fn {id, hmac, spelling, times}, acc ->
-      Map.update(acc, {id, hmac}, %{spelling => times}, &Map.put(&1, spelling, times))
+    Enum.reduce(linked, %{}, fn {id, hmac, property?, key, times}, acc ->
+      by_spelling = %{{property?, key} => times}
+      Map.update(acc, {id, hmac}, by_spelling, &Map.merge(&1, by_spelling))
     end)
   end
 
@@ -776,8 +804,15 @@ defmodule Engram.Links.Rewriter do
 
     case CrdtBridge.shape(note.path) do
       :text ->
-        edits = plan_edits(user, vault, CrdtBridge.project_doc(doc), body, target)
-        {edits, fn -> apply_edits!(doc, body, edits) end}
+        links = doc |> CrdtBridge.properties_of() |> PropertyLinks.occurrences()
+        full_text = CrdtBridge.project_doc(doc)
+        {properties, text} = plan_text(user, vault, links, full_text, body, target)
+
+        {properties ++ text,
+         fn ->
+           :ok = apply_properties!(doc, properties)
+           apply_edits!(doc, body, text)
+         end}
 
       :canvas ->
         cards = plan_cards(user, vault, CanvasCodec.nodes(doc), target)
@@ -808,6 +843,9 @@ defmodule Engram.Links.Rewriter do
 
   defp json_escape(text), do: text |> Engram.Json.encode!() |> String.slice(1..-2//1)
 
+  defp apply_properties!(doc, edits),
+    do: CrdtBridge.put_properties(doc, "link_rewrite", PropertyLinks.splice(edits))
+
   defp apply_cards!(_doc, []), do: :ok
 
   defp apply_cards!(doc, edits) do
@@ -829,8 +867,8 @@ defmodule Engram.Links.Rewriter do
   # TAIL, fenced only by the tail head, never by the snapshot's seq and nonce.
   # Under the server id it would mint at the snapshot's clock while a REST
   # write, which loads the same snapshot, mints the same ids: whichever
-  # reached a doc second would be dropped as a duplicate. On a canvas the id is
-  # a low one, so that a person editing the same card wins.
+  # reached a doc second would be dropped as a duplicate. The id is a low one,
+  # so that a person editing the same card or property wins.
   #
   # The note comes back with its type path (`Notes.type_path/2`) as `:path`.
   defp load_doc(user, note_id) do
@@ -845,7 +883,7 @@ defmodule Engram.Links.Rewriter do
 
           %Note{} = note ->
             note = %{note | path: Notes.type_path(user, note)}
-            doc = rewrite_doc(note.path)
+            doc = CrdtBridge.yielding_doc()
 
             case Crypto.decrypt_crdt_state(note, user) do
               {:error, reason} ->
@@ -869,13 +907,6 @@ defmodule Engram.Links.Rewriter do
       end)
 
     result
-  end
-
-  defp rewrite_doc(path) do
-    case CrdtBridge.shape(path) do
-      :canvas -> CrdtBridge.yielding_doc()
-      :text -> CrdtBridge.new_doc()
-    end
   end
 
   # Runs inside the caller's Repo.with_tenant (crdt_update_log is RLS-scoped).
@@ -1082,12 +1113,29 @@ defmodule Engram.Links.Rewriter do
        end}
     else
       :text ->
-        edits = plan_edits(user, vault, content, content, target)
-        {edits, fn -> splice(content, edits) end}
+        plan_legacy_text(user, vault, scratch, content, target)
 
       :error ->
         edits = plan_json(user, vault, content, target)
         {edits, fn -> splice(content, edits) end}
+    end
+  end
+
+  # The body is spliced where it stands. With links in its properties, the note
+  # goes through the scratch doc, as a valid canvas does.
+  defp plan_legacy_text(user, vault, scratch, content, target) do
+    if PropertyLinks.of_text(content) == [] do
+      edits = plan_edits(user, vault, content, content, target)
+      {edits, fn -> splice(content, edits) end}
+    else
+      :ok = CrdtBridge.ingest_plaintext(scratch, Helpers.scrub_utf8(content, :write))
+      {edits, apply_fun} = plan_doc(user, vault, %{path: nil}, scratch, target)
+
+      {edits,
+       fn ->
+         :ok = apply_fun.()
+         CrdtBridge.project_doc(scratch)
+       end}
     end
   end
 

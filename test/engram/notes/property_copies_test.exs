@@ -156,8 +156,8 @@ defmodule Engram.Notes.PropertyCopiesTest do
     assert_same(u, :mcp_after_device, ids)
   end
 
-  # The rewrite changes the links in the text. It leaves those in properties as
-  # they are (the parser skips them), and must keep the properties beside them.
+  # The rewrite changes the links in the text and in the properties (Engram#3231).
+  # The property values beside them must stay as they are.
   test "a rename that rewrites links keeps both copies equal", %{user: u, vault: v} do
     put!(u, v, "Old.md", "# t\n")
 
@@ -180,15 +180,27 @@ defmodule Engram.Notes.PropertyCopiesTest do
     for {id, _} <- notes,
         do: :ok = perform_job(CheckpointNote, %{user_id: u.id, vault_id: v.id, note_id: id})
 
+    renamed = fn properties ->
+      for {key, value} <- properties do
+        case value do
+          items when is_list(items) -> {key, Enum.map(items, &fresh/1)}
+          one -> {key, fresh(one)}
+        end
+      end
+    end
+
     for {id, properties} <- notes do
       {_, stored} = copies(u, id)
       assert String.ends_with?(stored, "\n---\nsee [[Fresh]]\n")
-      assert held(u, id) == properties
+      assert held(u, id) == renamed.(properties)
     end
 
     ids = for {id, _} <- notes, do: id
     assert_same(u, :rename, ids)
   end
+
+  defp fresh("[[Old" <> rest), do: "[[Fresh" <> rest
+  defp fresh(value), do: value
 
   # A canvas made by the plugin once kept an empty stored body: its save wrote
   # the state alone (until #2737).

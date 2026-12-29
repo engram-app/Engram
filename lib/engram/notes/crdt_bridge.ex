@@ -71,6 +71,35 @@ defmodule Engram.Notes.CrdtBridge do
   end
 
   @doc """
+  Everything a doc holds of its note's properties, as
+  `Frontmatter.parse_for_ingest/1` gives it: order, JSON values, raw spans.
+  """
+  @spec properties_of(Yex.Doc.t()) ::
+          {[String.t()], %{String.t() => String.t()}, %{String.t() => String.t()}}
+  def properties_of(%Yex.Doc{} = doc) do
+    {order, values} = frontmatter_of(doc)
+    {order, values, raw_frontmatter_of(doc)}
+  end
+
+  @doc """
+  Sets the JSON value of each named property (`{key, json}`), in one
+  transaction with `origin`. No other property, nor the order, is touched. A
+  property is one value in the map, so that is the smallest write it has.
+  """
+  @spec put_properties(Yex.Doc.t(), String.t(), [{String.t(), String.t()}]) :: :ok
+  def put_properties(%Yex.Doc{}, _origin, []), do: :ok
+
+  def put_properties(%Yex.Doc{} = doc, origin, sets) do
+    map = Yex.Doc.get_map(doc, @frontmatter_name)
+
+    Yex.Doc.transaction(doc, origin, fn ->
+      Enum.each(sets, fn {k, v} -> Yex.Map.set(map, k, v) end)
+    end)
+
+    :ok
+  end
+
+  @doc """
   A fresh Y.Doc with the UTF-16 offset kind. The SINGLE source of truth for
   doc creation in the backend CRDT path — `SharedDoc` (Task 6) passes the same
   `offset_kind: :utf16` via its `:doc_option` launch param, so every doc that
@@ -195,7 +224,8 @@ defmodule Engram.Notes.CrdtBridge do
   A fresh Y.Doc whose map writes lose to any other writer's at the same moment:
   a random id far below the 32-bit ids devices draw, and never the seed's. Two
   writers of one Y.Map key keep the value of the higher id, so a mechanical
-  write to a canvas card (the rename rewrite) gives way to a person's.
+  write to a canvas card or a property (the rename rewrite) gives way to a
+  person's.
   """
   @spec yielding_doc() :: Yex.Doc.t()
   def yielding_doc,
