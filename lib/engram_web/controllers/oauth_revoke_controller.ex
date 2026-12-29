@@ -11,8 +11,8 @@ defmodule EngramWeb.OAuthRevokeController do
   Once authenticated the answer is always 200 (§2.2), whether or not the token
   existed, so the endpoint never confirms which tokens are live. Only refresh
   tokens are stored server-side, so an access token is `unsupported_token_type`
-  (400); it expires within 15 minutes on its own. A token owned by another
-  client is a 200 no-op.
+  (400); revoking its refresh token ends it at once, else it expires on its own
+  (`Engram.Token.mcp_ttl_seconds/0`). A token owned by another client is a 200 no-op.
   """
   use EngramWeb, :controller
 

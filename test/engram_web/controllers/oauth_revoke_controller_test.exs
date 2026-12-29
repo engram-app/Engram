@@ -218,7 +218,7 @@ defmodule EngramWeb.OAuthRevokeControllerTest do
     end
 
     # RFC 7009 §2.2.1: access tokens are stateless JWTs we cannot revoke, and a
-    # 200 would tell the client it had. It expires in 15 minutes on its own.
+    # 200 would tell the client it had. It expires on its own.
     test "an access token is unsupported_token_type", %{conn: conn} do
       {client, _rt} = full_flow_refresh_token(conn)
       access = Engram.Accounts.generate_jwt(insert(:user), %{"aud" => "engram:mcp"})
