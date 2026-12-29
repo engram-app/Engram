@@ -261,6 +261,18 @@ defmodule EngramWeb.WellKnownController do
         json(conn, %{"verification_tokens" => [token]})
       end)
 
+  @doc """
+  Meta Muse connector-portal domain verification. Muse puts the token in the
+  file's path and its body (`muse-challenge=<token>`), so any token but the one
+  in `MUSE_CHALLENGE` is a 404, as is an unset one (self-host).
+  """
+  def muse_challenge(conn, %{"token" => requested}),
+    do:
+      domain_proof(conn, :muse_challenge, fn
+        ^requested -> text(conn, "muse-challenge=" <> requested)
+        _other -> send_resp(conn, 404, "")
+      end)
+
   defp domain_proof(conn, key, render) do
     case Application.get_env(:engram, key) do
       token when is_binary(token) and token != "" -> render.(token)

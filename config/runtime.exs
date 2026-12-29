@@ -1331,11 +1331,12 @@ if config_env() == :prod do
       allowed_extra_hosts: extra_hosts
   end
 
-  # Tokens OpenAI's plugin portal and Google Connected Console issue for domain
-  # verification, served under /.well-known. See EngramWeb.WellKnownController.
+  # Tokens OpenAI's plugin portal, Google Connected Console and Meta's Muse portal
+  # issue for domain verification, served under /.well-known. See EngramWeb.WellKnownController.
   for {key, token} <- [
         openai_apps_challenge: System.get_env("OPENAI_APPS_CHALLENGE"),
-        google_connected_apps_token: System.get_env("GOOGLE_CONNECTED_APPS_TOKEN")
+        google_connected_apps_token: System.get_env("GOOGLE_CONNECTED_APPS_TOKEN"),
+        muse_challenge: System.get_env("MUSE_CHALLENGE")
       ],
       token do
     config :engram, [{key, String.trim(token)}]
