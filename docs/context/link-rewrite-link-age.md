@@ -31,6 +31,27 @@ rewritten (issue 3155).
   `NoteMeta` v3 pass reaches it (`note_meta_backfill`, off by default; see
   `data-migrations-ledger.md`).
 
+## Properties
+
+- A property is a link when the link is its whole text (`[[Note]]` or
+  `[label](Note.md)`), alone, in a list or nested, as in Obsidian 1.12.7. An
+  embed or a link with words around it is not (`Engram.Links.PropertyLinks`).
+- Property and body links of a note are planned together, so copies are counted
+  over both.
+- A note last extracted before properties counted has no row for them:
+  - Only a property names the file: a rename does not find the note until its
+    next edit, or until the `NoteMeta` v4 pass reaches it
+    (`note_meta_backfill`, off by default; see `data-migrations-ledger.md`).
+  - The body names it too: while the old name is free the body link is changed at
+    once, and the property by the rename's sweep about a minute later. If the
+    name is taken by then, both stay as typed.
+- A property is one value in the CRDT map. Edited at the same moment, the
+  person's version wins whole, and their edit's extraction queues the repair.
+- Not rewritten: a property kept as its raw source because its YAML could not be
+  read, and any property of a block kept as body text.
+- A read of a note whose linking properties need yamerl uses the stored links,
+  as yamerl takes milliseconds where the native reader takes microseconds.
+
 ## "Taken since the rename": what is seen
 
 - Held now: a live row with the basename.

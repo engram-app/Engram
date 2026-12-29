@@ -56,6 +56,13 @@ defmodule Engram.Links.Rewriter do
       card at that moment does the same. A card the rename does not touch stays
       deleted.
 
+  A property (Engram#3231) is written the same way: one value in the doc's
+  frontmatter map (`PropertyLinks`, `CrdtBridge.put_properties/3`), of which only
+  the link changes. So a property someone is editing keeps their version whole,
+  with the same repair and its 10 minutes. One they remove stays removed, as
+  the order no longer names it. A property kept as its raw source, because its
+  YAML could not be read, is not rewritten.
+
   Occurrence membership is decided by `Links.pre_rename_winner?/4`
   (pre-rename candidate reconstruction, prefetched once per walk via
   `Links.pre_rename_candidates/5` on the `build_target/5` map): edges store
@@ -69,7 +76,7 @@ defmodule Engram.Links.Rewriter do
   alias Engram.{Casefold, Crypto, Repo}
   alias Engram.Crypto.HMAC
   alias Engram.Links
-  alias Engram.Links.{CanvasLinks, LinkAge}
+  alias Engram.Links.{CanvasLinks, LinkAge, PropertyLinks}
   alias Engram.Links.Parser
   alias Engram.Logger.Metadata
   alias Engram.Native
@@ -85,6 +92,7 @@ defmodule Engram.Links.Rewriter do
     CrdtRoom,
     CrdtUpdateLog,
     Enqueue,
+    Helpers,
     Keys,
     Location,
     Note,
@@ -114,10 +122,23 @@ defmodule Engram.Links.Rewriter do
   """
   @spec plan_edits(map(), map(), String.t(), String.t(), map() | [map()]) :: [map()]
   def plan_edits(user, vault, full_text, body, targets) do
-    body_start = byte_size(full_text) - byte_size(body)
+    {_none, edits} = plan_text(user, vault, [], full_text, body, targets)
+    edits
+  end
 
-    user
-    |> plan_links(vault, Parser.extract_all(full_text), targets)
+  # `{property edits, body edits}` of a text note. Planned together, as all the
+  # links of a note are; `properties` are its `PropertyLinks.occurrences/1`.
+  defp plan_text(user, vault, properties, full_text, body, targets) do
+    {of_properties, of_body} =
+      user
+      |> plan_links(vault, properties ++ Parser.extract_all(full_text), targets)
+      |> Enum.split_with(& &1.field)
+
+    {of_properties, in_body(of_body, byte_size(full_text) - byte_size(body))}
+  end
+
+  defp in_body(edits, body_start) do
+    edits
     |> Enum.map(&Map.update!(&1, :rel_start, fn start -> start - body_start end))
     # Occurrence sits before the body (frontmatter): the parser already
     # excludes frontmatter, so this is belt-and-suspenders only.
@@ -201,8 +222,14 @@ defmodule Engram.Links.Rewriter do
 
   defp free_only([], _occurrences, _user, _target), do: []
 
+  # A note last read before properties counted has no row for one, so a name it
+  # also links in its body has more copies than rows, and nothing would change.
+  # Its body links go by themselves then; the rewrite stores the property's row,
+  # and the rename's sweep changes that link.
   defp free_only(links, occurrences, user, target) do
-    eligible = older_only(occurrences, user, %{target | older_links: target.free_links})
+    target = %{target | older_links: target.free_links}
+    in_body = Enum.reject(occurrences, &PropertyLinks.property?/1)
+    eligible = older_only(occurrences, user, target) ++ older_only(in_body, user, target)
     links |> split_among(eligible) |> elem(0)
   end
 
@@ -776,8 +803,15 @@ defmodule Engram.Links.Rewriter do
 
     case CrdtBridge.shape(note.path) do
       :text ->
-        edits = plan_edits(user, vault, CrdtBridge.project_doc(doc), body, target)
-        {edits, fn -> apply_edits!(doc, body, edits) end}
+        links = doc |> CrdtBridge.properties_of() |> PropertyLinks.occurrences()
+        full_text = CrdtBridge.project_doc(doc)
+        {properties, text} = plan_text(user, vault, links, full_text, body, target)
+
+        {properties ++ text,
+         fn ->
+           :ok = apply_properties!(doc, properties)
+           apply_edits!(doc, body, text)
+         end}
 
       :canvas ->
         cards = plan_cards(user, vault, CanvasCodec.nodes(doc), target)
@@ -808,6 +842,9 @@ defmodule Engram.Links.Rewriter do
 
   defp json_escape(text), do: text |> Engram.Json.encode!() |> String.slice(1..-2//1)
 
+  defp apply_properties!(doc, edits),
+    do: CrdtBridge.put_properties(doc, "link_rewrite", PropertyLinks.splice(edits))
+
   defp apply_cards!(_doc, []), do: :ok
 
   defp apply_cards!(doc, edits) do
@@ -829,8 +866,8 @@ defmodule Engram.Links.Rewriter do
   # TAIL, fenced only by the tail head, never by the snapshot's seq and nonce.
   # Under the server id it would mint at the snapshot's clock while a REST
   # write, which loads the same snapshot, mints the same ids: whichever
-  # reached a doc second would be dropped as a duplicate. On a canvas the id is
-  # a low one, so that a person editing the same card wins.
+  # reached a doc second would be dropped as a duplicate. The id is a low one,
+  # so that a person editing the same card or property wins.
   #
   # The note comes back with its type path (`Notes.type_path/2`) as `:path`.
   defp load_doc(user, note_id) do
@@ -845,7 +882,7 @@ defmodule Engram.Links.Rewriter do
 
           %Note{} = note ->
             note = %{note | path: Notes.type_path(user, note)}
-            doc = rewrite_doc(note.path)
+            doc = CrdtBridge.yielding_doc()
 
             case Crypto.decrypt_crdt_state(note, user) do
               {:error, reason} ->
@@ -869,13 +906,6 @@ defmodule Engram.Links.Rewriter do
       end)
 
     result
-  end
-
-  defp rewrite_doc(path) do
-    case CrdtBridge.shape(path) do
-      :canvas -> CrdtBridge.yielding_doc()
-      :text -> CrdtBridge.new_doc()
-    end
   end
 
   # Runs inside the caller's Repo.with_tenant (crdt_update_log is RLS-scoped).
@@ -1082,12 +1112,29 @@ defmodule Engram.Links.Rewriter do
        end}
     else
       :text ->
-        edits = plan_edits(user, vault, content, content, target)
-        {edits, fn -> splice(content, edits) end}
+        plan_legacy_text(user, vault, scratch, content, target)
 
       :error ->
         edits = plan_json(user, vault, content, target)
         {edits, fn -> splice(content, edits) end}
+    end
+  end
+
+  # The body is spliced where it stands. With links in its properties, the note
+  # goes through the scratch doc, as a valid canvas does.
+  defp plan_legacy_text(user, vault, scratch, content, target) do
+    if PropertyLinks.of_text(content) == [] do
+      edits = plan_edits(user, vault, content, content, target)
+      {edits, fn -> splice(content, edits) end}
+    else
+      :ok = CrdtBridge.ingest_plaintext(scratch, Helpers.scrub_utf8(content, :write))
+      {edits, apply_fun} = plan_doc(user, vault, %{path: nil}, scratch, target)
+
+      {edits,
+       fn ->
+         :ok = apply_fun.()
+         CrdtBridge.project_doc(scratch)
+       end}
     end
   end
 
