@@ -60,6 +60,7 @@ defmodule Engram.Search.Dense4Shadow do
   alias Engram.Logger.Metadata
   alias Engram.Search
   alias Engram.Search.Gate
+  alias Engram.Search.SearchProfile
   alias Engram.Search.VectorOutage
   alias Engram.ServiceConfig
   alias Engram.Vector.DenseVectors
@@ -133,13 +134,17 @@ defmodule Engram.Search.Dense4Shadow do
   @doc """
   Runs and emits one compare with a stored point's `vector` as the query, over
   all of the user's vaults, and says how it ended. The point itself is in no
-  list. `:not_comparable`: nothing ran (`DenseVectors.comparable?/1`). It is not
+  list. As wide as a user's search: Qdrant rescores a multiple of the limit.
+  `:not_comparable`: nothing ran (`DenseVectors.comparable?/1`). It is not
   kept for the note opened next, and does not use the user's 10 minutes.
   """
   @spec check(Ecto.UUID.t(), String.t(), [number()]) ::
           :ok | :empty | :busy | :error | :not_comparable
-  def check(user_id, point_id, vector),
-    do: compared(vector, nil, [user_id: user_id, exclude_point_ids: [point_id]], :check)
+  def check(user_id, point_id, vector) do
+    width = %SearchProfile{}.candidate_pool
+    opts = [user_id: user_id, exclude_point_ids: [point_id], limit: width]
+    compared(vector, nil, opts, :check)
+  end
 
   defp compared(vector, sparse, search_opts, source) do
     if DenseVectors.comparable?(Qdrant.collection_name()) do

@@ -342,6 +342,27 @@ defmodule Engram.Workers.CheckDense4Test do
     assert compares(ctx.ref) == []
   end
 
+  test "failed reads with good compares between them leave no account out", ctx do
+    asked = :counters.new(1, [])
+
+    # Asked before every compare: each other one cannot read its point.
+    each_other = fn ->
+      :counters.add(asked, 1, 1)
+      down? = rem(:counters.get(asked, 1), 2) == 1
+      Store.set(ctx.store, %{fail: if(down?, do: {"POST", @query})})
+      {:ok, 1}
+    end
+
+    opts = [per_size: 6, per_account: 6] ++ peer(each_other)
+
+    capture_log(fn ->
+      ends = Stream.repeatedly(fn -> run(opts) end) |> Enum.take_while(&(&1 != :ok))
+      assert ends == List.duplicate({:snooze, 60}, 12)
+    end)
+
+    assert length(compares(ctx.ref)) == 12
+  end
+
   test "it waits, armed, while the two vectors cannot be compared" do
     fill("filling")
     assert capture_log(fn -> assert :ok = run() end) =~ "cannot be compared yet"

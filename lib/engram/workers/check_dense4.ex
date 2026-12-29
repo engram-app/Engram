@@ -76,7 +76,7 @@ defmodule Engram.Workers.CheckDense4 do
   @busy_s 10
   @wait_s 60
   @timeout_ms 3_000
-  # Failed reads of an account's points before it is left out.
+  # Failed reads in a row of an account's points before it is left out.
   @misses 3
 
   @impl Oban.Worker
@@ -236,7 +236,7 @@ defmodule Engram.Workers.CheckDense4 do
 
   defp counted(outcome, row, size, opts) do
     [account | rest] = row["accounts"][size]
-    account = Map.update!(account, "n", &(&1 + 1))
+    account = %{account | "n" => account["n"] + 1, "misses" => 0}
     more? = account["n"] < Keyword.get(opts, :per_account, @per_account)
 
     row =

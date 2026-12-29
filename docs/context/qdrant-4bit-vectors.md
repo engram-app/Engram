@@ -304,6 +304,11 @@ turns, the size with the fewest first. Each takes one random point of the accoun
 - The point itself is left out of every list, the reference included.
 - One `dense` search goes first and is thrown away, so `dense` is loaded as it is
   after a live search.
+- It asks for 20 hits, as an ordinary search does (30 on pro), and scores the top 10.
+  Qdrant rescores a multiple of that number, so a narrower search would read worse
+  and faster than the real one.
+- The pick is random, not even: Qdrant picks a segment by all its points, so an
+  account's points in a segment where it has few are drawn more often.
 - No keyword half (`stage` is `meaning` only), no opened notes, and no use of the
   user's one compare in 10 minutes.
 
@@ -312,8 +317,14 @@ search and a lookup), so at most about 9,500 for a full run, with a pause of a
 second after each compare. Before each it asks the web nodes for a free search
 slot, and Qdrant's disk, queue and optimizer gate; a "no" or a failed compare
 holds it for a minute. About 1 to 1.5 hours when a compare takes under a second
-(estimated, not measured). A node that stops loses at most one hop (20 s), which is
-compared and counted again. Watch the live search p95 while it runs.
+(estimated, not measured). The control's exact searches weigh the most: up to 500 of
+up to 51 MB each, so up to 25 GB read through the memory of a small node, and each
+can hold all 4 search threads for 0.4 to 2 s. Watch the live search p95 while it
+runs, and set the flag to false if it climbs.
+
+**When its node stops:** a clean stop loses at most one hop (20 s), which is compared
+and counted again. After a hard kill (out of memory) the run stands still until the
+job is rescued, up to 60 minutes, and the 3 hours go on.
 
 **Read it against its own control.** A stored point is an easier query than a typed
 one: it is a whole piece of text, near its neighbours. So never hold
@@ -342,6 +353,8 @@ histogram_quantile(0.95, sum by (vector, size, le) (max_over_time(engram_prom_ex
   queries and the same reference.
 - The limits under "Go or stop" were set on typed questions. Here they are a floor:
   under them is a stop, over them alone is not a pass.
+- **A second run adds to the first.** The queries sum every run in their range. Set
+  the range to start after the last run ended, or wait until it is out of `[1d]`.
 - `busy` counts compares that got no slot. They are tried again and are not in the
   500.
 - A size with few accounts rests on those few, however many compares it has.

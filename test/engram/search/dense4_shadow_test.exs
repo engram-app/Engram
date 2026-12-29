@@ -515,6 +515,21 @@ defmodule Engram.Search.Dense4ShadowTest do
       assert Enum.sort(List.last(lookup["filter"]["must"])["has_id"]) == Enum.sort([b, c])
     end
 
+    test "is as wide as an ordinary search", ctx do
+      expect(Engram.MockEmbedder, :embed_texts, 1, fn [@text], _ -> {:ok, [@vector]} end)
+      assert {:ok, [_ | _]} = Search.search(ctx.user, ctx.vault, @text, [])
+      settle()
+      assert [live] = widths()
+
+      {a, _, _} = ctx.points
+      assert :ok = Dense4Shadow.check(ctx.user.id, a, @vector)
+      assert widths() == [live]
+    end
+
+    defp widths do
+      Enum.uniq(for %{"using" => "dense4_512"} = q <- requests(@query), do: q["limit"])
+    end
+
     test "loads the 16-bit data first, in a search that is not timed", ctx do
       {a, _, _} = ctx.points
       assert :ok = Dense4Shadow.check(ctx.user.id, a, @vector)
